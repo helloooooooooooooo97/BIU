@@ -3594,6 +3594,7 @@ function NoticeBell({
           className="shell-side-pop shell-notify-pop"
           role="dialog"
           aria-label="通知"
+          data-sidebar-flyout-keep=""
           data-testid="chrome-notify-pop"
         >
           <div className="shell-notify-head">

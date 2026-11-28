@@ -989,8 +989,12 @@ export class DatabaseService extends Service implements Database {
     overlay: boolean,
   ) {
     const load = specListQuery(query)
-    // /views 与 /channels 均在各自实时存储内高频变动，不走 visibleCache 避免脏读
-    if (spec.path === VIEWS_COLLECTION_PATH || spec.path === CHANNELS_COLLECTION_PATH) {
+    // /views、/channels、/notices 均在各自实时存储内变动，不走 visibleCache 避免脏读
+    if (
+      spec.path === VIEWS_COLLECTION_PATH ||
+      spec.path === CHANNELS_COLLECTION_PATH ||
+      spec.path === NOTICES_COLLECTION_PATH
+    ) {
       return this.visibleSortedCollectionRowsNow(spec, query, sortField, sortDir, sorts, overlay)
     }
     const actor = this.authorization()?.currentActor()
