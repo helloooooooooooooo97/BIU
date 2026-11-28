@@ -407,6 +407,7 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
         canPrev={canStepPrev}
         canNext={canStepNext}
         collectionPath={collectionPath}
+        localOnly={localData}
         recordKind={recordKind}
         inspectorPaneId={inspectorPaneId}
         visibleColumns={visibleColumns}

@@ -1655,13 +1655,14 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
 
   authedRoute('POST', '/api/account/presence', async (route, me) => {
     const body = (await route.json()) as { workspaceId?: string; collection?: string; recordId?: string }
-    requireCollaborativeWorkspace(String(body.workspaceId ?? ''))
+    const workspaceId = String(body.workspaceId ?? '').trim() || (resolveScopedWorkspaceId(ctx) ?? '')
+    requireCollaborativeWorkspace(workspaceId)
     account.store.pulse(
       me.id,
-      String(body.workspaceId ?? ''),
+      workspaceId,
       String(body.collection ?? ''),
       String(body.recordId ?? ''),
     )
-    route.send(200, { presence: account.store.presence(me.id, String(body.workspaceId ?? '')) })
+    route.send(200, { presence: account.store.presence(me.id, workspaceId) })
   })
 }

@@ -9,6 +9,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  ClockIcon,
   CodeBracketIcon,
   Cog6ToothIcon,
   EyeSlashIcon,
@@ -93,6 +94,7 @@ export function RecordDetailBar({
   onVisiblePropertyKeys,
   columnMenu,
   onRetry,
+  onHistory,
   configMenu,
   share,
   shareLabel,
@@ -1055,6 +1057,18 @@ export function RecordDetailBar({
             </HeadlessDismiss>
           ) : null}
         </div>
+        {onHistory ? (
+          <button
+            type="button"
+            className="tasks-refresh tasks-rbar-btn"
+            aria-label="历史记录"
+            title="历史记录"
+            data-testid="page-history-toggle"
+            onClick={onHistory}
+          >
+            <ClockIcon aria-hidden className="size-[14px]" />
+          </button>
+        ) : null}
         <button
           type="button"
           className={`tasks-refresh${refreshing ? ' is-spinning' : ''}`}

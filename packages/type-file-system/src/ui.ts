@@ -91,6 +91,7 @@ export type FsDetailBarProps = {
   onVisiblePropertyKeys?: (keys: string[]) => void
   columnMenu?: ReactNode
   onRetry?: () => void
+  onHistory?: () => void
   configMenu?: ReactNode
   share?: ReactNode
   shareLabel?: string
