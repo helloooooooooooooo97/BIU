@@ -7,7 +7,7 @@ import {
   BellSlashIcon,
   BookmarkIcon,
   ChatBubbleBottomCenterTextIcon,
-  ChatBubbleLeftRightIcon,
+  NewspaperIcon,
   ChatBubbleOvalLeftIcon,
   CheckIcon,
   ChevronRightIcon,
@@ -305,7 +305,7 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
                 ) : ch.kind === 'announcement' ? (
                   <MegaphoneIcon className="size-4 opacity-80" aria-hidden />
                 ) : ch.kind === 'forum' ? (
-                  <ChatBubbleLeftRightIcon className="size-4 opacity-80" aria-hidden />
+                  <NewspaperIcon className="size-4 opacity-80" aria-hidden />
                 ) : (
                   <HashtagIcon className="size-4 opacity-80" aria-hidden />
                 )}
@@ -426,7 +426,7 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
                     ) : ch.kind === 'announcement' ? (
                       <MegaphoneIcon className="size-4 shrink-0" data-testid={`sidebar-channel-icon-announcement-${ch.id}`} />
                     ) : ch.kind === 'forum' ? (
-                      <ChatBubbleLeftRightIcon className="size-4 shrink-0" data-testid={`sidebar-channel-icon-forum-${ch.id}`} />
+                      <NewspaperIcon className="size-4 shrink-0" data-testid={`sidebar-channel-icon-forum-${ch.id}`} />
                     ) : (
                       <HashtagIcon
                         className="size-4 shrink-0"
@@ -789,7 +789,7 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
                                   ) : group.key === 'kind:announcement' ? (
                                     <MegaphoneIcon className="size-4 shrink-0" />
                                   ) : group.key === 'kind:forum' ? (
-                                    <ChatBubbleLeftRightIcon className="size-4 shrink-0" />
+                                    <NewspaperIcon className="size-4 shrink-0" />
                                   ) : (
                                     <HashtagIcon className="size-4 shrink-0" />
                                   )}
@@ -1132,7 +1132,7 @@ function CreateChannelDialog({
                   data-testid="create-channel-kind-forum"
                   onClick={() => setChannelKind('forum')}
                 >
-                  <ChatBubbleLeftRightIcon className="size-3.5" />
+                  <NewspaperIcon className="size-3.5" />
                   <span>论坛</span>
                 </Button>
               </div>
