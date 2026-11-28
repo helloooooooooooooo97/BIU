@@ -116,6 +116,7 @@ function DockSessionMascot({
     if (!id) return false
     return Boolean(state.busySessions[id])
   })
+  if (!onChatPage && overlayOpen) return null
   return (
     <BrandCornerMascot
       agents={agents}
