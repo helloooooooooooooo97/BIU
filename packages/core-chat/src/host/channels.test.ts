@@ -1830,4 +1830,90 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       env.cleanup()
     }
   })
+
+  it('dynamically syncs record_grants bound to a channel when members join, leave, are removed, or channel is disbanded', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'biu-channels-dyn-authz-'))
+    const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+    const store = new CollabStore(db)
+    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
+    const carol = store.register('Carol', Date.now(), 'pass123456', 'carol@example.com')
+    const ws = store.createWorkspace(alice.id, 'Dyn Authz WS')
+    store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
+    store.addMemberByEmail(alice.id, ws.id, 'carol@example.com')
+
+    const fakeCtx = {
+      get: (key: string) => (key === 'account' ? { store } : undefined),
+      account: { store },
+      sessions: { peekSummary: () => null },
+      tools: { schemas: () => [], invoke: async () => ({ ok: true }) },
+      http: { broadcast: () => undefined, broadcastAccount: () => undefined },
+      effect: () => undefined,
+    } as unknown as Context
+
+    const svc = new ChannelService(
+      fakeCtx,
+      () => ({ chat: async () => ({ content: 'ok', toolCalls: [] }) }),
+      { db },
+    )
+    const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
+
+    try {
+      const grp = asUser(alice.id, () => svc.createChannel({ name: '产品核心群', memberAccountIds: [bob.id] }))
+      const chId = grp.channel.id
+      const resRef = { type: 'record' as const, workspaceId: ws.id, collection: '/pages', recordId: 'p-secret' }
+      store.authorization.attach({ type: 'account', accountId: alice.id, workspaceId: ws.id }, resRef, { accessMode: 'private' })
+
+      // 批量授权给该聊天组
+      const res = asUser(alice.id, () =>
+        store.batchUpdateRecordPermissions(alice.id, {
+          collection: '/pages',
+          recordIds: ['p-secret'],
+          mode: 'grant',
+          role: 'editor',
+          subjects: [{ subjectType: 'channel', subjectId: chId }],
+        }),
+      )
+      assert.equal(res.updatedCount, 1)
+
+      // Bob 在群内 → 立刻拥有编辑权；Carol 不在群内 → 无权
+      const bobRead1 = store.authorization.authorize({ type: 'account', accountId: bob.id, workspaceId: ws.id }, 'resource:update', resRef)
+      assert.equal(bobRead1.allowed, true)
+      if (bobRead1.allowed) assert.equal(bobRead1.source, 'channel-grant')
+      assert.equal(
+        store.authorization.authorize({ type: 'account', accountId: carol.id, workspaceId: ws.id }, 'resource:read', resRef).allowed,
+        false,
+      )
+
+      // Bob 主动退群 → 权限立即失效
+      asUser(bob.id, () => svc.leaveChannel(chId))
+      assert.equal(
+        store.authorization.authorize({ type: 'account', accountId: bob.id, workspaceId: ws.id }, 'resource:read', resRef).allowed,
+        false,
+      )
+
+      // Carol 入群 → 立刻获得权限；被移出群 → 权限立即失效
+      asUser(alice.id, () => svc.addMember(chId, 'account', carol.id))
+      assert.equal(
+        store.authorization.authorize({ type: 'account', accountId: carol.id, workspaceId: ws.id }, 'resource:update', resRef).allowed,
+        true,
+      )
+      asUser(alice.id, () => svc.removeMember(chId, 'account', carol.id))
+      assert.equal(
+        store.authorization.authorize({ type: 'account', accountId: carol.id, workspaceId: ws.id }, 'resource:read', resRef).allowed,
+        false,
+      )
+
+      // 群解散 → 动态授权记录一并清理
+      asUser(alice.id, () => svc.deleteChannel(chId))
+      const leftover = db
+        .prepare(`SELECT COUNT(*) AS cnt FROM record_grants WHERE subject_type = 'channel' AND subject_id = ?`)
+        .get(chId) as { cnt: number }
+      assert.equal(leftover.cnt, 0)
+    } finally {
+      svc.dispose()
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

@@ -29,14 +29,14 @@ export type AccessExplanation = {
       id: string
       sourceRecordId: string
       sourceTitle: string
-      subjectType: 'account' | 'member_view' | 'workspace_members'
+      subjectType: 'account' | 'member_view' | 'channel' | 'workspace_members'
       subjectName: string
       audienceKind: 'internal' | 'external'
       role: ViewGrantRole
     }>
     direct: Array<{
       id: string
-      subjectType: 'account' | 'member_view' | 'workspace_members'
+      subjectType: 'account' | 'member_view' | 'channel' | 'workspace_members'
       subjectId: string
       subjectName: string
       audienceKind: 'internal' | 'external'
@@ -80,7 +80,7 @@ export type RoleChainInput = {
   title: string
   detail: string
   role: string
-  source?: 'ownership' | 'direct-grant' | 'member-view-grant' | 'workspace-default' | 'inherited'
+  source?: 'ownership' | 'direct-grant' | 'member-view-grant' | 'channel-grant' | 'workspace-default' | 'inherited'
 }
 
 export type AncestorAccessInput = {
@@ -92,6 +92,7 @@ export type AncestorAccessInput = {
   ownerId: string
   people: Array<{ id: string; name: string; role: string; memberKind: 'member' | 'external' | 'guest' }>
   memberViews?: Array<{ id: string; name: string; role: string }>
+  channels?: Array<{ id: string; name: string; role: string }>
 }
 
 export type PublicShareInput = {
@@ -117,6 +118,7 @@ export type BuildAccessExplanationInput = {
     ownerId: string
     people: Array<{ id: string; name: string; role: string; memberKind: 'member' | 'external' | 'guest' }>
     memberViews?: Array<{ id: string; name: string; role: string }>
+    channels?: Array<{ id: string; name: string; role: string }>
     roleChain: RoleChainInput[]
     inheritance?: {
       mode: 'inherit' | 'custom'
@@ -282,6 +284,17 @@ export function buildAccessExplanation(input: BuildAccessExplanationInput): Acce
           role: normalizeRole(mv.role),
         })
       }
+      for (const ch of ancestor.channels ?? []) {
+        inheritedAudience.push({
+          id: `inh:${ancestor.recordId}:channel:${ch.id}`,
+          sourceRecordId: ancestor.recordId,
+          sourceTitle,
+          subjectType: 'channel',
+          subjectName: ch.name,
+          audienceKind: 'internal',
+          role: normalizeRole(ch.role),
+        })
+      }
       if (ancestor.scope === 'workspace') {
         inheritedAudience.push({
           id: `inh:${ancestor.recordId}:workspace_members`,
@@ -317,6 +330,16 @@ export function buildAccessExplanation(input: BuildAccessExplanationInput): Acce
       subjectName: mv.name,
       audienceKind: 'internal',
       role: normalizeRole(mv.role),
+    })
+  }
+  for (const ch of access?.channels ?? []) {
+    directAudience.push({
+      id: `direct:channel:${ch.id}`,
+      subjectType: 'channel',
+      subjectId: ch.id,
+      subjectName: ch.name,
+      audienceKind: 'internal',
+      role: normalizeRole(ch.role),
     })
   }
   if (inheritanceMode !== 'inherit' && storedScope === 'workspace') {

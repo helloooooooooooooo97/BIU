@@ -1461,6 +1461,135 @@ export class CollabStore {
     return this.members(actorId, workspaceId).find((row) => row.id === accountId)!
   }
 
+  /** 将单条记录动态授权给聊天组（成员入群自动生效、退群/被移出/群解散自动失效）。 */
+  grantChannel(
+    actorId: string,
+    collection: string,
+    recordId: string,
+    channelId: string,
+    role: ResourceRole,
+    now = Date.now(),
+  ) {
+    const workspaceId = this.activeWorkspaceId()
+    if (!workspaceId) throw new CollabError('没有工作区', 400)
+    this.requireMember(actorId, workspaceId)
+    const normalizedChannelId = channelId.trim()
+    if (!normalizedChannelId) throw new CollabError('聊天组不能为空', 400)
+    const target = this.resolveRecordTarget(collection, recordId)
+    if (target.collection === '/notices') {
+      throw new CollabError('该数据类型仅自己可见，不支持分享', 400)
+    }
+    if (target.collection === '/comments' || target.collection === '/editor-blocks') {
+      throw new CollabError('该衍生数据类型权限跟随源记录，不支持独立分享', 400)
+    }
+    const effectiveRole: ResourceRole =
+      target.collection === '/agents' ? this.validateAgentShareRole(workspaceId, role, 'internal') : role
+    const owned = this.db
+      .prepare('SELECT 1 AS ok FROM resource_policies WHERE workspace_id = ? AND collection = ? AND record_id = ?')
+      .get(workspaceId, target.collection, target.recordId) as { ok: number } | undefined
+    if (!owned) throw new CollabError('记录不在这个工作区', 404)
+    try {
+      this.authorization.grant(
+        actorId,
+        { type: 'record', workspaceId, collection: target.collection, recordId: target.recordId },
+        'channel',
+        normalizedChannelId,
+        effectiveRole,
+        now,
+      )
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      if (msg.includes('INVALID_CHANNEL_SUBJECT')) {
+        throw new CollabError('仅支持授权给当前空间内可见的群聊', 400)
+      }
+      if (msg.includes('permission denied')) throw new CollabError('没有权限', 403)
+      throw new CollabError(msg, 400)
+    }
+    const chName = this.channelName(workspaceId, normalizedChannelId)
+    this.recordActivity({
+      workspaceId,
+      actorId,
+      category: 'access',
+      action: 'access.grant',
+      collection: target.collection,
+      recordId: target.recordId,
+      detail: `授权给聊天组「${chName}」（${effectiveRole}）`,
+      now,
+    })
+    return this.accessRows(workspaceId, target.collection, target.recordId)
+  }
+
+  /** 列出当前用户在工作区内可用于动态授权的群聊（排除 1v1 私聊）。 */
+  listGrantableChannels(
+    actorId: string,
+    workspaceId: string,
+  ): Array<{ id: string; name: string; memberCount: number; accessMode: 'private' | 'workspace'; grantCount: number }> {
+    if (!workspaceId || !actorId) return []
+    try {
+      const memberRow = this.db
+        .prepare(`SELECT role FROM workspace_members WHERE workspace_id = ? AND account_id = ? LIMIT 1`)
+        .get(workspaceId, actorId) as { role?: string } | undefined
+      const isWsAdmin = memberRow?.role === 'owner' || memberRow?.role === 'admin'
+      const rows = this.db
+        .prepare(
+          `SELECT c.id, c.name, c.access_mode,
+                  (SELECT COUNT(*) FROM channel_members cm
+                   WHERE cm.channel_id = c.id AND cm.member_type = 'account') AS member_count,
+                  (SELECT COUNT(*) FROM record_grants g
+                   WHERE g.workspace_id = c.workspace_id AND g.subject_type = 'channel' AND g.subject_id = c.id) AS grant_count
+           FROM channels c
+           WHERE c.workspace_id = ?
+             AND COALESCE(c.kind, 'channel') != 'dm'
+             AND (
+               ? = 1
+               OR c.access_mode = 'workspace'
+               OR EXISTS (
+                 SELECT 1 FROM channel_members cm2
+                 WHERE cm2.channel_id = c.id AND cm2.member_type = 'account' AND cm2.member_id = ?
+               )
+             )
+           ORDER BY c.updated_at DESC, c.created_at DESC
+           LIMIT 200`,
+        )
+        .all(workspaceId, isWsAdmin ? 1 : 0, actorId) as Array<{
+          id: string
+          name: string
+          access_mode: string
+          member_count: number
+          grant_count: number
+        }>
+      return rows.map((r) => ({
+        id: r.id,
+        name: String(r.name || r.id).trim(),
+        memberCount: Number(r.member_count ?? 0),
+        accessMode: r.access_mode === 'workspace' ? 'workspace' : 'private',
+        grantCount: Number(r.grant_count ?? 0),
+      }))
+    } catch {
+      return []
+    }
+  }
+
+  /** 群聊解散时清理所有绑定该聊天组的动态授权记录，并立即失效权限缓存。 */
+  cleanupChannelGrants(workspaceId: string, channelId: string): number {
+    if (!channelId) return 0
+    const removed = workspaceId
+      ? this.db
+          .prepare(
+            `DELETE FROM record_grants
+             WHERE workspace_id = ? AND subject_type = 'channel' AND subject_id = ?`,
+          )
+          .run(workspaceId, channelId)
+      : this.db
+          .prepare(
+            `DELETE FROM record_grants
+             WHERE subject_type = 'channel' AND subject_id = ?`,
+          )
+          .run(channelId)
+    this.authorization.invalidateAll()
+    return Number(removed.changes ?? 0)
+  }
+
   /** 将单条记录授权给 `/workspace-members` 管理员锁定视图（动态成员组）。 */
   grantMemberView(
     actorId: string,
@@ -2472,7 +2601,8 @@ export class CollabStore {
           (a) =>
             a.scope === 'shared' ||
             a.people.some((p) => p.id !== a.ownerId) ||
-            a.memberViews.length > 0,
+            a.memberViews.length > 0 ||
+            a.channels.length > 0,
         )
       ) {
         effectiveScope = 'shared'
@@ -2493,6 +2623,11 @@ export class CollabStore {
         return { ...row, canEdit: editable, canRevoke: editable }
       }),
       memberViews: base.memberViews.map((row) => ({
+        ...row,
+        canEdit: canManage,
+        canRevoke: canManage,
+      })),
+      channels: base.channels.map((row) => ({
         ...row,
         canEdit: canManage,
         canRevoke: canManage,
@@ -2742,7 +2877,7 @@ export class CollabStore {
     actorId: string,
     collection: string,
     recordId: string,
-    subjectType: 'account' | 'member_view',
+    subjectType: 'account' | 'member_view' | 'channel',
     subjectId: string,
   ) {
     const workspaceId = this.activeWorkspaceId()
@@ -3175,11 +3310,12 @@ export class CollabStore {
       .map((s) => ({ subjectType: s.subjectType, subjectId: String(s.subjectId ?? '').trim() }))
       .filter(
         (s): s is BatchPermissionSubject =>
-          (s.subjectType === 'account' || s.subjectType === 'member_view') && Boolean(s.subjectId),
+          (s.subjectType === 'account' || s.subjectType === 'member_view' || s.subjectType === 'channel') &&
+          Boolean(s.subjectId),
       )
 
     if (input.mode === 'grant') {
-      if (!subjects.length) throw new CollabError('请至少选择一个协作者或成员视图', 400)
+      if (!subjects.length) throw new CollabError('请至少选择一个协作者、成员视图或聊天组', 400)
       if (!input.role || !['viewer', 'commenter', 'editor', 'manager'].includes(input.role)) {
         throw new CollabError('不支持的权限角色', 400)
       }
@@ -3187,9 +3323,12 @@ export class CollabStore {
         if (s.subjectType === 'member_view' && !this.authorization.isLockedMemberView(workspaceId, s.subjectId)) {
           throw new CollabError('只有管理员锁定的成员视图可以作为动态组授权', 400)
         }
+        if (s.subjectType === 'channel' && !this.authorization.isGrantableChannel(workspaceId, s.subjectId, actorId)) {
+          throw new CollabError('仅支持授权给当前空间内可见的群聊', 400)
+        }
       }
     } else if (input.mode === 'revoke') {
-      if (!subjects.length) throw new CollabError('请至少选择一个要移除的协作者或成员视图', 400)
+      if (!subjects.length) throw new CollabError('请至少选择一个要移除的协作者、成员视图或聊天组', 400)
     } else if (input.mode === 'access_mode') {
       if (input.accessMode !== 'private' && input.accessMode !== 'members') {
         throw new CollabError('不支持的访问模式', 400)
@@ -3319,6 +3458,29 @@ export class CollabStore {
     }
   }
 
+  private channelName(workspaceId: string, channelId: string): string {
+    try {
+      const row = this.db
+        .prepare(`SELECT name FROM channels WHERE id = ? AND workspace_id = ? LIMIT 1`)
+        .get(channelId, workspaceId) as { name?: string } | undefined
+      if (row?.name && row.name.trim()) return row.name.trim()
+    } catch {
+      /* ignore */
+    }
+    return channelId
+  }
+
+  private channelMemberCount(channelId: string): number {
+    try {
+      const row = this.db
+        .prepare(`SELECT COUNT(*) AS cnt FROM channel_members WHERE channel_id = ? AND member_type = 'account'`)
+        .get(channelId) as { cnt?: number } | undefined
+      return Number(row?.cnt ?? 0)
+    } catch {
+      return 0
+    }
+  }
+
   private memberViewName(workspaceId: string, viewId: string): string {
     try {
       const row = this.db
@@ -3372,6 +3534,20 @@ export class CollabStore {
       name: this.memberViewName(workspaceId, row.id),
       role: row.role,
     }))
+    const channelRows = this.db
+      .prepare(
+        `SELECT subject_id AS id, role
+         FROM record_grants
+         WHERE workspace_id = ? AND collection = ? AND record_id = ? AND subject_type = 'channel'
+         ORDER BY created_at`,
+      )
+      .all(workspaceId, collection, recordId) as Array<{ id: string; role: string }>
+    const channels = channelRows.map((row) => ({
+      id: row.id,
+      name: this.channelName(workspaceId, row.id),
+      role: row.role,
+      memberCount: this.channelMemberCount(row.id),
+    }))
     const policy = this.db
       .prepare(
         `SELECT access_mode, member_default_role, owner_account_id FROM resource_policies
@@ -3381,7 +3557,7 @@ export class CollabStore {
       | { access_mode: string; member_default_role: 'viewer' | 'editor'; owner_account_id: string }
       | undefined
     const ownerId = policy?.owner_account_id || ''
-    const collaboratorCount = rows.filter((row) => row.id !== ownerId).length + memberViews.length
+    const collaboratorCount = rows.filter((row) => row.id !== ownerId).length + memberViews.length + channels.length
     const hasExternalCollaborator = rows.some(
       (row) => row.id !== ownerId && (row.member_kind === 'external' || row.member_kind === 'guest'),
     )
@@ -3409,6 +3585,7 @@ export class CollabStore {
       ownerId,
       people: rows.map(({ member_kind, ...row }) => ({ ...row, memberKind: member_kind })),
       memberViews,
+      channels,
     }
   }
 

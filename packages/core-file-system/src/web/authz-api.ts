@@ -108,6 +108,14 @@ export type MemberViewSummary = {
   grantCount?: number
 }
 
+export type AuthzChannelSummary = {
+  id: string
+  name: string
+  memberCount: number
+  accessMode: 'private' | 'workspace'
+  grantCount?: number
+}
+
 export function fetchRecordShare<T>(collection: string, recordId: string, opts?: { fresh?: boolean }): Promise<T> {
   const params = new URLSearchParams({ kind: 'record', collection, recordId })
   return readJson<T>(`/api/db/shares?${params.toString()}`, undefined, opts)
@@ -140,6 +148,7 @@ export function grantRecordAccess(payload: {
   collaboratorKind?: 'internal' | 'external'
   email?: string
   memberViewId?: string
+  channelId?: string
 }) {
   return readJson('/api/account/access', {
     method: 'POST',
@@ -165,7 +174,7 @@ export function patchRecordAccess(payload: {
 export function revokeRecordAccess(payload: {
   collection: string
   recordId: string
-  subjectType: 'account' | 'member_view'
+  subjectType: 'account' | 'member_view' | 'channel'
   subjectId: string
 }) {
   return readJson('/api/account/access', {
@@ -203,8 +212,8 @@ export function fetchAccessExplanation(params: {
   return readJson<AccessExplanation>(`/api/db/access-explain?${search.toString()}`, undefined, { fresh: true })
 }
 
-export function fetchMemberViews(): Promise<{ views?: MemberViewSummary[] }> {
-  return readJson<{ views?: MemberViewSummary[] }>('/api/db/member-views')
+export function fetchMemberViews(): Promise<{ views?: MemberViewSummary[]; channels?: AuthzChannelSummary[] }> {
+  return readJson<{ views?: MemberViewSummary[]; channels?: AuthzChannelSummary[] }>('/api/db/member-views')
 }
 
 export function resolveMemberView<T = { id: string; name?: string; email?: string; avatar?: string }>(

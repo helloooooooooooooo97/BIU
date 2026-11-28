@@ -130,6 +130,7 @@ export function ShareButton({
             ownerId?: string
             people?: Array<{ id?: string; role?: string }>
             memberViews?: unknown[]
+            channels?: unknown[]
           }>(target.collection, target.recordId).catch(() => null)
           if (gone) return
           const nonOwnerPeople = (accessData?.people ?? []).filter(
@@ -138,6 +139,7 @@ export function ShareButton({
           if (
             nonOwnerPeople.length > 0 ||
             (accessData?.memberViews?.length ?? 0) > 0 ||
+            (accessData?.channels?.length ?? 0) > 0 ||
             (accessData?.scope && accessData.scope !== 'personal')
           ) {
             setHasActiveShare(true)

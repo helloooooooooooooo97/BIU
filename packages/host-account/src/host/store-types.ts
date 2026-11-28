@@ -108,6 +108,7 @@ export type PresenceRow = {
 export type BatchPermissionSubject =
   | { subjectType: 'account'; subjectId: string }
   | { subjectType: 'member_view'; subjectId: string }
+  | { subjectType: 'channel'; subjectId: string }
 
 export type BatchPermissionApplyInput = {
   collection: string
