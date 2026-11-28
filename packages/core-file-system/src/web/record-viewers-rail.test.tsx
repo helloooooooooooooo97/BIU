@@ -1,18 +1,21 @@
 /** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vitest'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { writeWorkspaceProfile } from '@biu/biu-ui/workspace-profile'
-import { RecordViewersRail } from './record-viewers-rail.tsx'
+import { RecordViewersRail, resetRecordViewersWorkspaceCache } from './record-viewers-rail.tsx'
 
 afterEach(() => {
   cleanup()
+  resetRecordViewersWorkspaceCache()
   window.localStorage.removeItem('biu.account.token')
+  window.localStorage.removeItem('biu.workspaceId')
+  window.sessionStorage.removeItem('biu.workspaceId')
   writeWorkspaceProfile({ name: '', avatar: '', accountId: '', hydrated: false })
   vi.unstubAllGlobals()
 })
 
-test('RecordViewersRail pulses presence for active record, portals into .fsdb-right, and expands viewer list on hover', async () => {
+test('RecordViewersRail resolves workspaceId, pulses presence for active record, portals into .fsdb-right, and expands viewer list on hover', async () => {
   window.localStorage.setItem('biu.account.token', 'tok-live')
   writeWorkspaceProfile({ name: '97', avatar: '', accountId: 'acc-97', hydrated: true })
 
@@ -20,6 +23,9 @@ test('RecordViewersRail pulses presence for active record, portals into .fsdb-ri
   const bodies: Array<Record<string, unknown>> = []
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
+    if (url.includes('/api/account/active')) {
+      return new Response(JSON.stringify({ workspaceId: 'ws-team-1' }), { status: 200 })
+    }
     if (url.includes('/api/account/presence')) {
       const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
       bodies.push(parsed)
@@ -54,11 +60,12 @@ test('RecordViewersRail pulses presence for active record, portals into .fsdb-ri
     assert.ok(view.getByTestId('record-viewers-capsule'))
   })
 
-  // 已通过 portal 挂载到 .fsdb-right，且仅展示当前页面正在观看的 2 位成员（过滤掉 pg-other）
+  // 已通过 portal 挂载到 .fsdb-right，传递了 workspaceId，且仅展示当前页面正在观看的 2 位成员（过滤掉 pg-other）
   assert.equal(view.getByTestId('record-viewers-rail').parentElement, view.getByTestId('portal-host'))
   assert.ok(view.getByTestId('record-viewer-avatar-acc-97'))
   assert.ok(view.getByTestId('record-viewer-avatar-acc-lulu'))
   assert.equal(view.queryByTestId('record-viewer-avatar-acc-other'), null)
+  assert.equal(bodies[0]?.workspaceId, 'ws-team-1')
   assert.equal(bodies[0]?.collection, '/pages')
   assert.equal(bodies[0]?.recordId, 'pg-1')
 
@@ -70,6 +77,70 @@ test('RecordViewersRail pulses presence for active record, portals into .fsdb-ri
     assert.ok(panel.textContent?.includes('2 人'))
     assert.ok(view.getByTestId('record-viewer-item-acc-97').textContent?.includes('你'))
     assert.ok(view.getByTestId('record-viewer-item-acc-lulu').textContent?.includes('lulu'))
+  })
+})
+
+test('inactive inspector tab does not pulse presence or clobber active tab until activated', async () => {
+  window.localStorage.setItem('biu.account.token', 'tok-live')
+  window.sessionStorage.setItem('biu.workspaceId', 'ws-team-2')
+  writeWorkspaceProfile({ name: '97', avatar: '', accountId: 'acc-97', hydrated: true })
+
+  const pulsedIds: string[] = []
+  const now = Date.now()
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/api/account/presence')) {
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as { recordId?: string }
+      if (parsed.recordId) pulsedIds.push(parsed.recordId)
+      return new Response(
+        JSON.stringify({
+          presence: [
+            { accountId: 'acc-97', name: '97', avatar: '', collection: '/pages', recordId: parsed.recordId, seenAt: now },
+          ],
+        }),
+        { status: 200 },
+      )
+    }
+    return new Response(JSON.stringify({}), { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const view = render(
+    <div>
+      <div className="inspector-stage-pane" aria-hidden="true" data-testid="hidden-tab">
+        <div className="fsdb-right">
+          <div className="fsdb-detail-stage">
+            <div className="fsdb-detail-main" />
+            <RecordViewersRail collectionPath="/pages" recordId="pg-hidden" />
+          </div>
+        </div>
+      </div>
+      <div className="inspector-stage-pane is-active" data-testid="active-tab">
+        <div className="fsdb-right">
+          <div className="fsdb-detail-stage">
+            <div className="fsdb-detail-main" />
+            <RecordViewersRail collectionPath="/pages" recordId="pg-active" />
+          </div>
+        </div>
+      </div>
+    </div>,
+  )
+
+  await waitFor(() => {
+    assert.ok(view.getByTestId('record-viewers-rail'))
+  })
+  assert.deepEqual(pulsedIds, ['pg-active'])
+
+  // 切换标签页后，新激活的 tab 才开始上报自身 recordId
+  await act(async () => {
+    view.getByTestId('active-tab').classList.remove('is-active')
+    view.getByTestId('active-tab').setAttribute('aria-hidden', 'true')
+    view.getByTestId('hidden-tab').classList.add('is-active')
+    view.getByTestId('hidden-tab').removeAttribute('aria-hidden')
+  })
+
+  await waitFor(() => {
+    assert.equal(pulsedIds.includes('pg-hidden'), true)
   })
 })
 
