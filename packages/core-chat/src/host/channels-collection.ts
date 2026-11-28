@@ -148,7 +148,7 @@ export function channelsCollection(service: ChannelService): CollectionSpec {
       route: '/db-channels',
       title: '聊天',
       inspector: false,
-      sidebar: false,
+      sidebar: true,
       icon: 'chat-bubble-left-right',
       blurb:
         '群聊与私聊频道。列表 db_list /channels；读频道成员与近期聊天记录 db_read /channels/<id> include_content=true；替当前用户在群聊或私聊发消息用 db_action /channels/<id> action=send args={text, replyToId?, threadRootId?}（消息同时署名用户与当前 Agent；auto 模式下可直接发送，hold 模式下需用户审批）；翻更多历史消息用 action=messages；搜索历史消息用 action=search；标记已读用 action=mark-read。',
