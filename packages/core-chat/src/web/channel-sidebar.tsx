@@ -317,7 +317,7 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
                 ) : null}
                 {unread > 0 && !ch.muted ? (
                   <span
-                    className={`absolute -top-0.5 -right-0.5 size-2 rounded-full ${mentions > 0 ? 'bg-rose-500' : 'bg-(--biu-color-text)'}`}
+                    className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-rose-500"
                     aria-hidden
                   />
                 ) : null}
@@ -571,7 +571,7 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
                               </span>
                             ) : unread > 0 && !ch.muted ? (
                               <span
-                                className="shrink-0 rounded-full bg-(--biu-color-bg-muted) px-1.5 py-0.5 text-[10px] leading-none font-semibold text-(--biu-color-text) tabular-nums"
+                                className="shrink-0 rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] leading-none font-semibold text-white tabular-nums"
                                 data-testid={`sidebar-channel-unread-${ch.id}`}
                                 title={`${unread} 条未读消息`}
                               >
