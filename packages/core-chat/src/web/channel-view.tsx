@@ -11,6 +11,7 @@ import {
   BookmarkSquareIcon,
   ChatBubbleBottomCenterTextIcon,
   ChatBubbleLeftRightIcon,
+  NewspaperIcon,
   CheckIcon,
   ChevronDoubleLeftIcon,
   ChevronDoubleRightIcon,
@@ -933,7 +934,7 @@ export const ChannelStage = memo(function ChannelStage({
                   ) : isAnnouncement ? (
                     <MegaphoneIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" aria-hidden />
                   ) : isForum ? (
-                    <ChatBubbleLeftRightIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" aria-hidden />
+                    <NewspaperIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" aria-hidden />
                   ) : (
                     <HashtagIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" aria-hidden />
                   )}
@@ -1057,7 +1058,7 @@ export const ChannelStage = memo(function ChannelStage({
                   ) : isAnnouncement ? (
                     <MegaphoneIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" aria-hidden />
                   ) : isForum ? (
-                    <ChatBubbleLeftRightIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" aria-hidden />
+                    <NewspaperIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" aria-hidden />
                   ) : (
                     <HashtagIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" aria-hidden />
                   )}

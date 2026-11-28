@@ -8,7 +8,7 @@ import {
   BoltIcon,
   BookmarkIcon,
   ChatBubbleLeftEllipsisIcon,
-  ChatBubbleLeftRightIcon,
+  NewspaperIcon,
   CheckIcon,
   Cog6ToothIcon,
   DocumentDuplicateIcon,
@@ -1542,7 +1542,7 @@ export const ChannelFloatingSidebar = memo(function ChannelFloatingSidebar({
                       [
                         { id: 'channel', label: '群聊', Icon: HashtagIcon },
                         { id: 'announcement', label: '公告', Icon: MegaphoneIcon },
-                        { id: 'forum', label: '论坛', Icon: ChatBubbleLeftRightIcon },
+                        { id: 'forum', label: '论坛', Icon: NewspaperIcon },
                       ] as const
                     ).map(({ id, label, Icon }) => {
                       const active = (channel.kind || 'channel') === id
