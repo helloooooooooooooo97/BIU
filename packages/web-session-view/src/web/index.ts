@@ -1332,7 +1332,12 @@ export class SessionViewService extends Service {
   releaseTrajectory() {
     if (!this.trajectoryLive) return
     this.trajectoryLive = false
+    if (this.wantsTrajectory()) return
     this.trajGen += 1
+    this.trajFetchSessionId = null
+    if (this.value.trajectoryLoading) {
+      this.replace({ trajectoryLoading: false })
+    }
   }
 
   async refreshTrajectoryIndex() {
