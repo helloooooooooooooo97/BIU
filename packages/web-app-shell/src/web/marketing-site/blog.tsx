@@ -1,4 +1,5 @@
 import { Link, useParams } from 'react-router-dom'
+import { BrandMark, useBrandConfig } from './brand-mark.tsx'
 import { SiteChrome, SiteFinalCta, type SiteAction } from './site-chrome.tsx'
 import { usePageMeta } from './use-page-meta.ts'
 import { BLOG_AUTHOR, BLOG_POSTS, BLOG_SERIES, readingMinutes, type Paragraph } from './blog-posts.ts'
@@ -265,6 +266,7 @@ export function MarketingBlog({ onLogin, onStart }: { onLogin: SiteAction; onSta
 /** 博客文章页 */
 export function MarketingBlogPost({ onLogin, onStart }: { onLogin: SiteAction; onStart: SiteAction }) {
   const { locale } = useSiteLocale()
+  const brand = useBrandConfig()
   const copy = BLOG_COPY[locale]
   const posts = locale === 'zh' ? ZH_BLOG_POSTS : BLOG_POSTS
   const author = locale === 'zh' ? ZH_BLOG_AUTHOR : BLOG_AUTHOR
@@ -299,7 +301,19 @@ export function MarketingBlogPost({ onLogin, onStart }: { onLogin: SiteAction; o
           <h1>{post.title}</h1>
           <p className="site-page-lead">{post.summary}</p>
           <p className="site-article-byline">
-            <span className="site-article-avatar" aria-hidden>B</span>
+            <span className="site-article-avatar" aria-hidden>
+              <BrandMark
+                colors={[brand.c0, brand.c1, brand.c2]}
+                stroke={brand.stroke}
+                strokeWidth={brand.strokeWidth}
+                lineWidth={brand.lineWidth}
+                background={brand.background}
+                showBackground={brand.showBackground}
+                circleRatio={brand.circleRatio}
+                displayWidth={28}
+                title=""
+              />
+            </span>
             <span>{author.name}</span>
             <span>{copy.postMinutes(readingMinutes(post, locale))}</span>
             <a href={`mailto:${author.email}`}>{copy.emailUs}</a>
