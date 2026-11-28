@@ -1575,6 +1575,58 @@ test('trajectory refresh collapses a burst and skips an unchanged index', async 
   assert.equal(trajHits, 2)
 })
 
+test('releaseTrajectory during in-flight ensureTrajectory does not leave trajectoryLoading stuck', async () => {
+  let resolveFetch: (() => void) | null = null
+  let hits = 0
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/api/agents/s-race/trajectory')) {
+      hits += 1
+      if (hits === 1) {
+        await new Promise<void>((resolve) => {
+          resolveFetch = resolve
+        })
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          rows: [{ seq: 1, type: 'user/message', ts: 100, turn: 1, summary: 'hi' }],
+          hasMore: false,
+          totalTurns: 1,
+        }),
+      } as Response
+    }
+    return { ok: false, status: 404, json: async () => ({}) } as Response
+  }) as typeof fetch
+
+  const ctx = new Context()
+  await ctx.plugin(sessionView)
+  const view = ctx.sessionView as SessionViewService
+  view.ingest('s-race', { type: 'session/open', version: 1, seq: 0, ts: 1 })
+
+  // 1) In chat view: releaseTrajectory cancels in-flight fetch and resets trajectoryLoading so retry succeeds.
+  const first = view.ensureTrajectory()
+  assert.equal(view.get().trajectoryLoading, true)
+  view.releaseTrajectory()
+  assert.equal(view.get().trajectoryLoading, false)
+  resolveFetch?.()
+  await first
+  await view.ensureTrajectory()
+  assert.equal(view.get().trajectoryLoading, false)
+  assert.equal(view.get().trajectory.length, 1)
+
+  // 2) In debug (trajectory) view: inspector calling releaseTrajectory must not abort the main trajectory fetch.
+  hits = 0
+  resolveFetch = null
+  view.setView('debug')
+  assert.equal(view.get().trajectoryLoading, true)
+  view.releaseTrajectory()
+  resolveFetch?.()
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(view.get().trajectoryLoading, false)
+  assert.equal(view.get().trajectory.length, 1)
+})
+
 test('optimistic user/message with negative seq stays at the bottom after persisted events', async () => {
   const ctx = new Context()
   await ctx.plugin(sessionView)
