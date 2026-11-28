@@ -14454,10 +14454,14 @@ html:not(.has-js) .site [data-reveal] {
   width: 28px;
   height: 28px;
   border-radius: 50%;
-  background: var(--biu-color-on-emphasis);
-  color: #000;
-  font-size: var(--biu-font-size-3);
-  font-weight: var(--biu-font-weight-bold);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.site-article-avatar svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .site-article-figure {
