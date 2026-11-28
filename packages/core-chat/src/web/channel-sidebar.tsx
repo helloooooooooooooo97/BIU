@@ -598,7 +598,7 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
                     />
                     {hasThreads ? (
                       <SidebarFold open={threadExpanded} className="sidebar-session-list min-w-0">
-                        <div className="flex min-w-0 flex-col" data-testid={`sidebar-channel-threads-${ch.id}`}>
+                        <div className="flex min-w-0 flex-col pl-[11px]" data-testid={`sidebar-channel-threads-${ch.id}`}>
                           {subThreads.map((t) => {
                             const threadActive = isChannelActive && activeThreadId === t.rootId
                             return (
@@ -622,10 +622,10 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
                                   >
                                     <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
                                       <span className="sidebar-rail-icon">
-                                        <ChatBubbleBottomCenterTextIcon className="size-4 shrink-0 opacity-75" />
+                                        <ChatBubbleBottomCenterTextIcon className="size-4 shrink-0" />
                                       </span>
                                     </span>
-                                    <span className="sidebar-label min-w-0 flex-1 truncate text-[13px]">
+                                    <span className="sidebar-label min-w-0 flex-1 truncate font-medium">
                                       {t.title}
                                     </span>
                                     <span className="shrink-0 text-[11px] leading-none text-(--biu-color-text-subtle) tabular-nums">
