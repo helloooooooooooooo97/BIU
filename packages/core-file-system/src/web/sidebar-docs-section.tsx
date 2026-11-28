@@ -346,7 +346,7 @@ export const SidebarDocsSection = memo(function SidebarDocsSection({
             }
             trail={
               <>
-                {hasKids ? <ChatCount count={kids.length} title={`${kids.length} 篇子文档`} /> : null}
+                {hasKids ? <ChatCount count={kids.length} title={`${kids.length} 篇子文档`} className="is-always-visible" /> : null}
                 {scopeKey !== 'shared' ? (
                   <button
                     type="button"

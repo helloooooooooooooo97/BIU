@@ -855,7 +855,10 @@ html.dark .fsdb-views {
 .fsdb-views .sidebar-section-head:hover .sidebar-chat-count,
 .app-side-bar .chat-session-row:hover .sidebar-chat-count,
 .chat-sidebar-popover .chat-session-row:hover .sidebar-chat-count,
-.fsdb-views .chat-session-row:hover .sidebar-chat-count{
+.fsdb-views .chat-session-row:hover .sidebar-chat-count,
+.app-side-bar .sidebar-chat-count.is-always-visible,
+.chat-sidebar-popover .sidebar-chat-count.is-always-visible,
+.fsdb-views .sidebar-chat-count.is-always-visible {
   width: auto;
   min-width: 24px;
   padding: 0 4px;
