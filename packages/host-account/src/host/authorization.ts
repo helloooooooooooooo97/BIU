@@ -62,7 +62,7 @@ export type ResourceRole = 'viewer' | 'commenter' | 'editor' | 'manager' | 'owne
 export type Capability = 'read' | 'comment' | 'write' | 'delete' | 'move' | 'grant' | 'owner'
 export type AccessMode = 'inherit' | 'private' | 'members'
 export type WorkspaceRole = 'viewer' | 'member' | 'admin' | 'owner'
-export type GrantSubjectType = 'account' | 'member_view'
+export type GrantSubjectType = 'account' | 'member_view' | 'channel'
 
 export type MemberViewMatcher = (
   workspaceId: string,
@@ -79,7 +79,7 @@ export type Decision =
   | {
       allowed: true
       effectiveRole: ResourceRole
-      source: 'ownership' | 'direct-grant' | 'member-view-grant' | 'workspace-default' | 'inherited'
+      source: 'ownership' | 'direct-grant' | 'member-view-grant' | 'channel-grant' | 'workspace-default' | 'inherited'
     }
   | {
       allowed: false
@@ -125,6 +125,7 @@ type CollectionScan = {
   policies: Map<string, PolicyRow>
   grants: Map<string, ScanGrant[]>
   matchedMemberViews: Set<string>
+  matchedChannels: Set<string>
   membership: WorkspaceRole | null
   membershipKind: 'member' | 'external' | 'guest'
 }
@@ -411,6 +412,7 @@ export class AuthorizationService {
     }
     const grants = new Map<string, ScanGrant[]>()
     const referencedMemberViews = new Set<string>()
+    const referencedChannels = new Set<string>()
     for (const row of this.db
       .prepare(
         `SELECT record_id, subject_type, subject_id, role
@@ -423,12 +425,20 @@ export class AuthorizationService {
       grants.set(row.record_id, list)
       if (row.subject_type === 'member_view' && row.subject_id) {
         referencedMemberViews.add(row.subject_id)
+      } else if (row.subject_type === 'channel' && row.subject_id) {
+        referencedChannels.add(row.subject_id)
       }
     }
     const matchedMemberViews = new Set<string>()
     for (const viewId of referencedMemberViews) {
       if (this.matchesMemberView(workspaceId, viewId, accountId)) {
         matchedMemberViews.add(viewId)
+      }
+    }
+    const matchedChannels = new Set<string>()
+    for (const channelId of referencedChannels) {
+      if (this.matchesChannel(workspaceId, channelId, accountId)) {
+        matchedChannels.add(channelId)
       }
     }
     const membership = this.readMembership(accountId, workspaceId)
@@ -441,6 +451,7 @@ export class AuthorizationService {
       policies,
       grants,
       matchedMemberViews,
+      matchedChannels,
       membership,
       membershipKind,
     })
@@ -737,6 +748,10 @@ export class AuthorizationService {
     if (subjectType === 'member_view' && !this.isLockedMemberView(resource.workspaceId, subjectId)) {
       throw new Error('permission denied: LOCKED_MEMBER_VIEW_REQUIRED')
     }
+    // 原则 2b（动态聊天组门禁）：channel 仅允许引用当前空间内可见的非私聊群组
+    if (subjectType === 'channel' && !this.isGrantableChannel(resource.workspaceId, subjectId, actorId)) {
+      throw new Error('permission denied: INVALID_CHANNEL_SUBJECT')
+    }
     // 原则 3（禁止角色放大）：授权人不能授予高于自己有效角色的权限（例如 manager 不能授出 owner）
     if (policy) {
       const actorRole: ResourceRole = isOwner ? 'owner' : (decision.allowed ? decision.effectiveRole : 'viewer')
@@ -985,7 +1000,7 @@ export class AuthorizationService {
     policy: PolicyRow | null | undefined,
   ): {
     role: ResourceRole
-    source: 'ownership' | 'direct-grant' | 'member-view-grant' | 'workspace-default'
+    source: 'ownership' | 'direct-grant' | 'member-view-grant' | 'channel-grant' | 'workspace-default'
     detail: string
   } | null {
     if (!policy) return null
@@ -1010,9 +1025,11 @@ export class AuthorizationService {
     if (direct && (!workspaceBaseline || ROLE_RANK[direct.effectiveRole] >= ROLE_RANK[workspaceBaseline.role])) {
       const detail = direct.source === 'member-view-grant'
         ? '通过锁定成员视图（动态组）授权'
-        : direct.source === 'direct-grant'
-          ? '直接授权给你'
-          : '按空间角色授权'
+        : direct.source === 'channel-grant'
+          ? '通过聊天组（动态组）授权'
+          : direct.source === 'direct-grant'
+            ? '直接授权给你'
+            : '按空间角色授权'
       return { role: direct.effectiveRole, source: direct.source, detail }
     }
     return workspaceBaseline
@@ -1031,7 +1048,7 @@ export class AuthorizationService {
     title: string
     detail: string
     role: ResourceRole
-    source: 'ownership' | 'direct-grant' | 'member-view-grant' | 'workspace-default' | 'inherited'
+    source: 'ownership' | 'direct-grant' | 'member-view-grant' | 'channel-grant' | 'workspace-default' | 'inherited'
   }> {
     const key = `${resource.workspaceId}\t${resource.collection}\t${resource.recordId}`
     if (visited.has(key) || depth > 64) return []
@@ -1102,6 +1119,49 @@ export class AuthorizationService {
     return candidates[0]!
   }
 
+  /** 动态校验账号当前是否仍在指定群聊中（退群/被移出/群解散后立即返回 false）。 */
+  matchesChannel(workspaceId: string, channelId: string, accountId: string): boolean {
+    if (!workspaceId || !channelId || !accountId) return false
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT 1 AS ok
+           FROM channels c
+           JOIN channel_members cm ON cm.channel_id = c.id
+           WHERE c.id = ?
+             AND c.workspace_id = ?
+             AND COALESCE(c.kind, 'channel') != 'dm'
+             AND cm.member_type = 'account'
+             AND cm.member_id = ?
+           LIMIT 1`,
+        )
+        .get(channelId, workspaceId, accountId) as { ok?: number } | undefined
+      return Boolean(row?.ok)
+    } catch {
+      return false
+    }
+  }
+
+  /** 校验聊天组是否允许作为动态授权对象：必须同空间、非私聊，且授权人对该群可见（群成员、空间公开群或空间管理员）。 */
+  isGrantableChannel(workspaceId: string, channelId: string, actorId: string): boolean {
+    if (!workspaceId || !channelId || !actorId) return false
+    try {
+      const ch = this.db
+        .prepare(
+          `SELECT id, access_mode, kind FROM channels
+           WHERE id = ? AND workspace_id = ? LIMIT 1`,
+        )
+        .get(channelId, workspaceId) as { id?: string; access_mode?: string; kind?: string } | undefined
+      if (!ch || ch.kind === 'dm') return false
+      if (ch.access_mode === 'workspace') return true
+      const wsRole = this.membership(actorId, workspaceId)
+      if (wsRole === 'owner' || wsRole === 'admin') return true
+      return this.matchesChannel(workspaceId, channelId, actorId)
+    } catch {
+      return false
+    }
+  }
+
   private directRole(accountId: string, resource: Extract<ResourceRef, { type: 'record' }>) {
     const scan = this.scans.get(collectionScanKey(resource.workspaceId, resource.collection, accountId))
     const matched = scan ? this.scanGrantsFor(scan, resource.recordId) : this.queryDirectGrants(accountId, resource)
@@ -1109,7 +1169,9 @@ export class AuthorizationService {
     if (!role) return null
     const source = matched.some((row) => row.subject_type === 'account' && row.role === role)
       ? 'direct-grant'
-      : 'member-view-grant'
+      : matched.some((row) => row.subject_type === 'member_view' && row.role === role)
+        ? 'member-view-grant'
+        : 'channel-grant'
     return { effectiveRole: role, source } as const
   }
 
@@ -1122,6 +1184,7 @@ export class AuthorizationService {
            AND (
              (g.subject_type = 'account' AND g.subject_id = ?)
              OR g.subject_type = 'member_view'
+             OR g.subject_type = 'channel'
            )`,
       )
       .all(
@@ -1130,16 +1193,19 @@ export class AuthorizationService {
         resource.recordId,
         accountId,
       ) as ScanGrant[]
-    if (!rows.some((row) => row.subject_type === 'member_view')) return rows
-    return rows.filter(
-      (row) => row.subject_type !== 'member_view' || this.matchesMemberView(resource.workspaceId, row.subject_id, accountId),
-    )
+    if (!rows.some((row) => row.subject_type === 'member_view' || row.subject_type === 'channel')) return rows
+    return rows.filter((row) => {
+      if (row.subject_type === 'member_view') return this.matchesMemberView(resource.workspaceId, row.subject_id, accountId)
+      if (row.subject_type === 'channel') return this.matchesChannel(resource.workspaceId, row.subject_id, accountId)
+      return true
+    })
   }
 
   private scanGrantsFor(scan: CollectionScan, recordId: string) {
     return (scan.grants.get(recordId) ?? []).filter((row) => {
       if (row.subject_type === 'account') return row.subject_id === scan.accountId
       if (row.subject_type === 'member_view') return scan.matchedMemberViews.has(row.subject_id)
+      if (row.subject_type === 'channel') return scan.matchedChannels.has(row.subject_id)
       return false
     })
   }

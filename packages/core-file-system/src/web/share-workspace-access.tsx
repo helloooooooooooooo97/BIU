@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { LinkIcon, LockClosedIcon, UserGroupIcon, XMarkIcon } from '@heroicons/react/16/solid'
+import { ChatBubbleLeftRightIcon, LinkIcon, LockClosedIcon, UserGroupIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import {
   applyBatchPermissions,
   createGuestInvite,
@@ -13,6 +13,7 @@ import {
   revokeRecordAccess,
   type AccessRequestItem,
   type AccessRequestRole,
+  type AuthzChannelSummary,
 } from './authz-api.ts'
 import { WORKSPACE_MEMBERS_COLLECTION_PATH } from './database-path.ts'
 import { listCollection } from './db-client.ts'
@@ -48,6 +49,15 @@ type AccessMemberView = {
   canRevoke?: boolean
 }
 
+type AccessChannel = {
+  id: string
+  name: string
+  role: string
+  memberCount?: number
+  canEdit?: boolean
+  canRevoke?: boolean
+}
+
 type InheritedAncestor = {
   collection: string
   recordId: string
@@ -57,6 +67,7 @@ type InheritedAncestor = {
   ownerId?: string
   people?: Array<Omit<AccessPerson, 'canEdit' | 'canRevoke'>>
   memberViews?: Array<Omit<AccessMemberView, 'canEdit' | 'canRevoke'>>
+  channels?: Array<Omit<AccessChannel, 'canEdit' | 'canRevoke'>>
 }
 
 export function WorkspaceAccess({
@@ -77,12 +88,14 @@ export function WorkspaceAccess({
   const [statusNotice, setStatusNotice] = useState('')
   const [people, setPeople] = useState<AccessPerson[]>([])
   const [memberViews, setMemberViews] = useState<AccessMemberView[]>([])
+  const [channels, setChannels] = useState<AccessChannel[]>([])
   const [availableMemberViews, setAvailableMemberViews] = useState<Array<{
     id: string
     name: string
     isLocked: boolean
     memberCount: number
   }>>([])
+  const [availableChannels, setAvailableChannels] = useState<AuthzChannelSummary[]>([])
   const [workspaceMembers, setWorkspaceMembers] = useState<Array<{
     id: string
     name: string
@@ -94,6 +107,7 @@ export function WorkspaceAccess({
   const [selectedTarget, setSelectedTarget] = useState<
     | { kind: 'member'; id: string; email: string; name: string }
     | { kind: 'member_view'; id: string; name: string; isLocked: boolean; memberCount: number }
+    | { kind: 'channel'; id: string; name: string; memberCount: number }
     | null
   >(null)
   const [memberPickerOpen, setMemberPickerOpen] = useState(false)
@@ -192,6 +206,7 @@ export function WorkspaceAccess({
       canManage?: boolean
       people?: AccessPerson[]
       memberViews?: AccessMemberView[]
+      channels?: AccessChannel[]
       policy?: {
         allowExternalShare?: boolean
         allowAgentEditShare?: boolean
@@ -212,6 +227,7 @@ export function WorkspaceAccess({
     setCanManage(data.canManage !== false)
     setPeople(data.people ?? [])
     setMemberViews(data.memberViews ?? [])
+    setChannels(data.channels ?? [])
     if (data.canManage !== false) {
       void fetchAccessRequests({ scope: 'inbox', status: 'pending', collection, recordId })
         .then((res) => {
@@ -256,10 +272,12 @@ export function WorkspaceAccess({
     void fetchMemberViews()
       .then((res) => {
         setAvailableMemberViews(Array.isArray(res.views) ? res.views : [])
+        setAvailableChannels(Array.isArray(res.channels) ? res.channels : [])
       })
       .catch((error) => {
         console.warn('[share-popover] load member views failed', error)
         setAvailableMemberViews([])
+        setAvailableChannels([])
       })
     void listCollection({
       path: WORKSPACE_MEMBERS_COLLECTION_PATH,
@@ -288,7 +306,7 @@ export function WorkspaceAccess({
   }, [collection, recordId])
 
   function grant(
-    input: { email?: string; memberViewId?: string },
+    input: { email?: string; memberViewId?: string; channelId?: string },
     collaboratorKind: 'internal' | 'external' = 'internal',
     nextRole?: string,
   ) {
@@ -346,7 +364,7 @@ export function WorkspaceAccess({
     }
   }
 
-  async function revoke(subjectType: 'account' | 'member_view', subjectId: string) {
+  async function revoke(subjectType: 'account' | 'member_view' | 'channel', subjectId: string) {
     setError('')
     setStatusNotice('')
     try {
@@ -435,7 +453,12 @@ export function WorkspaceAccess({
   const shownScope = scope
   const grantedAccountIds = new Set(people.map((row) => row.id))
   const grantedViewIds = new Set(memberViews.map((row) => row.id))
+  const grantedChannelIds = new Set(channels.map((row) => row.id))
   const normalizedMemberQuery = memberQuery.trim().toLowerCase()
+  const matchingChannels = availableChannels
+    .filter((row) => !grantedChannelIds.has(row.id))
+    .filter((row) => !normalizedMemberQuery || `${row.name} 聊天组 群聊 动态组`.toLowerCase().includes(normalizedMemberQuery))
+    .slice(0, 6)
   const matchingMemberViews = availableMemberViews
     .filter((row) => !(row.isLocked && grantedViewIds.has(row.id)))
     .filter((row) => !normalizedMemberQuery || `${row.name} 成员视图 动态组 快捷名单`.toLowerCase().includes(normalizedMemberQuery))
@@ -467,7 +490,7 @@ export function WorkspaceAccess({
     />
   )
 
-  const internalCount = internalPeople.length + memberViews.length
+  const internalCount = internalPeople.length + memberViews.length + channels.length
   const externalCount = externalPeople.length
 
   const isMembersOpen = accessMode === 'members' || (accessMode === 'inherit' && shownScope === 'workspace')
@@ -477,7 +500,7 @@ export function WorkspaceAccess({
       r === 'owner' ? 5 : r === 'manager' ? 4 : r === 'editor' ? 3 : r === 'commenter' ? 2 : 1
     type InheritedRow = {
       key: string
-      kind: 'workspace_members' | 'account' | 'member_view'
+      kind: 'workspace_members' | 'account' | 'member_view' | 'channel'
       id: string
       name: string
       avatar?: string
@@ -524,6 +547,16 @@ export function WorkspaceAccess({
           id: mv.id,
           name: mv.name,
           role: mv.role,
+          sourceTitle,
+        })
+      }
+      for (const ch of anc.channels ?? []) {
+        upsert({
+          key: `channel:${ch.id}`,
+          kind: 'channel',
+          id: ch.id,
+          name: ch.name,
+          role: ch.role,
           sourceTitle,
         })
       }
@@ -783,6 +816,8 @@ export function WorkspaceAccess({
                   <span className="fsdb-share-avatar is-view" aria-hidden><UserGroupIcon className="size-3.5" /></span>
                 ) : row.kind === 'member_view' ? (
                   <span className="fsdb-share-avatar is-view" aria-hidden><LockClosedIcon className="size-3.5" /></span>
+                ) : row.kind === 'channel' ? (
+                  <span className="fsdb-share-avatar is-view" aria-hidden><ChatBubbleLeftRightIcon className="size-3.5" /></span>
                 ) : (
                   renderShareAvatar(row.id || row.name, row.avatar, {
                     extraClass: row.memberKind !== 'member' ? 'is-external' : '',
@@ -795,7 +830,9 @@ export function WorkspaceAccess({
                       ? `空间全员 · 来自「${row.sourceTitle}」`
                       : row.kind === 'member_view'
                         ? `锁定成员视图 · 来自「${row.sourceTitle}」`
-                        : `${row.memberKind === 'member' ? '空间成员' : '外部协作者'} · 来自「${row.sourceTitle}」`}
+                        : row.kind === 'channel'
+                          ? `聊天组 · 来自「${row.sourceTitle}」`
+                          : `${row.memberKind === 'member' ? '空间成员' : '外部协作者'} · 来自「${row.sourceTitle}」`}
                   </em>
                 </span>
                 <span className="fsdb-share-collaborator-role">{roleLabel(row.role)}</span>
@@ -882,6 +919,41 @@ export function WorkspaceAccess({
               </li>
             )
           })}
+          {channels.map((row) => {
+            const canEdit = canManage && row.canEdit !== false
+            const canRevoke = canManage && row.canRevoke !== false
+            return (
+              <li key={`channel:${row.id}`}>
+                <span className="fsdb-share-avatar is-view" aria-hidden><ChatBubbleLeftRightIcon className="size-3.5" /></span>
+                <span className="fsdb-share-collaborator-copy">
+                  <strong>{row.name}</strong>
+                  <em>聊天组 · 动态同步（退群自动失效）</em>
+                </span>
+                {canEdit ? (
+                  <ShareSelect
+                    inline
+                    value={(row.role || 'editor') as ShareRole}
+                    options={effectiveRoleOptions}
+                    ariaLabel={`调整 ${row.name} 的权限`}
+                    placement="bottom-end"
+                    minMenuWidth={208}
+                    onChange={(next) => {
+                      if (next !== row.role) {
+                        void grant({ channelId: row.id }, 'internal', next)
+                      }
+                    }}
+                  />
+                ) : (
+                  <span className="fsdb-share-collaborator-role">{roleLabel(row.role)}</span>
+                )}
+                {canRevoke ? (
+                  <button type="button" className="fsdb-share-remove" title="移除聊天组授权" aria-label={`移除 ${row.name}`} onClick={() => void revoke('channel', row.id)}>
+                    <XMarkIcon aria-hidden className="size-3.5" />
+                  </button>
+                ) : null}
+              </li>
+            )
+          })}
           {!internalCount ? <li className="is-empty">尚未添加内部协作者</li> : null}
         </ul>
         {canManage ? (
@@ -891,12 +963,12 @@ export function WorkspaceAccess({
                 className="fsdb-share-link-field"
                 type="search"
                 role="combobox"
-                aria-label="搜索空间成员或成员视图"
+                aria-label="搜索空间成员、成员视图或聊天组"
                 aria-expanded={memberPickerOpen}
                 aria-controls="fsdb-share-member-options"
                 autoComplete="off"
                 value={memberQuery}
-                placeholder="搜索空间成员或成员视图"
+                placeholder="搜索空间成员、成员视图或聊天组"
                 data-testid="fsdb-share-member-search"
                 onFocus={() => setMemberPickerOpen(true)}
                 onBlur={() => window.setTimeout(() => setMemberPickerOpen(false), 120)}
@@ -908,6 +980,29 @@ export function WorkspaceAccess({
               />
               {memberPickerOpen ? (
                 <div className="fsdb-share-member-options" id="fsdb-share-member-options" role="listbox">
+                  {matchingChannels.map((row) => (
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={selectedTarget?.kind === 'channel' && selectedTarget.id === row.id}
+                      data-testid="fsdb-share-channel-option"
+                      key={`channel:${row.id}`}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => {
+                        setSelectedTarget({ kind: 'channel', id: row.id, name: row.name, memberCount: row.memberCount })
+                        setMemberQuery(row.name)
+                        setMemberPickerOpen(false)
+                      }}
+                    >
+                      <span className="fsdb-share-avatar is-view is-sm" aria-hidden>
+                        <ChatBubbleLeftRightIcon className="size-3.5" />
+                      </span>
+                      <span className="fsdb-share-member-option-copy">
+                        <strong>{row.name}</strong>
+                        <em>{`聊天组 · ${row.memberCount} 人 · 动态同步（退群自动失效）`}</em>
+                      </span>
+                    </button>
+                  ))}
                   {matchingMemberViews.map((row) => (
                     <button
                       type="button"
@@ -951,14 +1046,16 @@ export function WorkspaceAccess({
                       </span>
                     </button>
                   ))}
-                  {!matchingMemberViews.length && !matchingMembers.length ? <p>没有可添加的成员或成员视图</p> : null}
+                  {!matchingChannels.length && !matchingMemberViews.length && !matchingMembers.length ? <p>没有可添加的成员、成员视图或聊天组</p> : null}
                 </div>
               ) : null}
             </div>
             {roleSelect}
             <button type="button" className="fsdb-share-publish" disabled={!selectedTarget} data-testid="fsdb-share-member-add" onClick={() => {
               if (!selectedTarget) return
-              if (selectedTarget.kind === 'member_view') {
+              if (selectedTarget.kind === 'channel') {
+                void grant({ channelId: selectedTarget.id }, 'internal')
+              } else if (selectedTarget.kind === 'member_view') {
                 if (selectedTarget.isLocked) void grant({ memberViewId: selectedTarget.id }, 'internal')
                 else void grantUnlockedMemberViewSnapshot(selectedTarget.id, selectedTarget.name)
               } else {

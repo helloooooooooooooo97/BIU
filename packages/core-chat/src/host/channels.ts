@@ -737,9 +737,11 @@ export class ChannelService {
           publicMemberProfile?: (workspaceId: string, accountId: string) => { accountId: string; name: string; avatar: string } | null
           members?: (accountId: string, workspaceId: string) => Array<{ id: string; name?: string; email?: string; avatar?: string; role?: string; member_kind?: string }>
           isMember?: (accountId: string, workspaceId: string) => boolean
+          cleanupChannelGrants?: (workspaceId: string, channelId: string) => number
           authorization?: {
             membership?: (accountId: string, workspaceId: string) => string | null
             membershipKind?: (accountId: string, workspaceId: string) => string
+            invalidateAll?: () => void
           }
         }
       | undefined
@@ -1542,6 +1544,17 @@ export class ChannelService {
     db.prepare(`DELETE FROM channel_messages WHERE channel_id = ?`).run(channelId)
     db.prepare(`DELETE FROM channel_members WHERE channel_id = ?`).run(channelId)
     db.prepare(`DELETE FROM channels WHERE id = ?`).run(channelId)
+    const accStore = this.accountStore()
+    if (accStore?.cleanupChannelGrants) {
+      accStore.cleanupChannelGrants(row.workspace_id, channelId)
+    } else {
+      try {
+        db.prepare(`DELETE FROM record_grants WHERE subject_type = 'channel' AND subject_id = ?`).run(channelId)
+      } catch {
+        /* ignore when record_grants table absent in isolated tests */
+      }
+      accStore?.authorization?.invalidateAll?.()
+    }
     this.broadcastToAccounts(humanIds, row.workspace_id, 'channel/deleted', { id: channelId })
     return { ok: true, id: channelId }
   }
@@ -1588,6 +1601,7 @@ export class ChannelService {
     const members = this.listMembers(channelId, accountId, row.workspace_id)
     this.broadcastToChannel(channelId, row.workspace_id, 'channel/members', { channelId, members })
     if (memberType === 'account') {
+      this.accountStore()?.authorization?.invalidateAll?.()
       this.broadcastChannelSummaryPerViewer(row)
     }
     return members
@@ -1674,6 +1688,7 @@ export class ChannelService {
     if (addedIds.length > 0) {
       this.broadcastToChannel(channelId, row.workspace_id, 'channel/members', { channelId, members })
       if (memberType === 'account') {
+        this.accountStore()?.authorization?.invalidateAll?.()
         this.broadcastChannelSummaryPerViewer(row)
       }
     }
@@ -1810,6 +1825,7 @@ export class ChannelService {
     const members = this.listMembers(channelId, accountId)
     this.broadcastToChannel(channelId, row.workspace_id, 'channel/members', { channelId, members })
     if (memberType === 'account') {
+      this.accountStore()?.authorization?.invalidateAll?.()
       if (row.access_mode === 'private' || !this.isInternalWorkspaceMember(cleanId, row.workspace_id)) {
         this.broadcastToAccounts([cleanId], row.workspace_id, 'channel/deleted', { id: channelId })
       }
@@ -2763,6 +2779,7 @@ export class ChannelService {
       .run(channelId, accountId)
     db.prepare(`DELETE FROM channel_thread_follows WHERE channel_id = ? AND account_id = ?`)
       .run(channelId, accountId)
+    this.accountStore()?.authorization?.invalidateAll?.()
     const members = this.listMembers(channelId, accountId, row.workspace_id)
     this.broadcastToChannel(channelId, row.workspace_id, 'channel/members', { channelId, members })
     if (row.access_mode === 'private') {

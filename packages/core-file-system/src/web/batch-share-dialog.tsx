@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { CheckIcon, LockClosedIcon, ShieldCheckIcon, UserGroupIcon, XMarkIcon } from '@heroicons/react/16/solid'
+import {
+  ChatBubbleLeftRightIcon,
+  CheckIcon,
+  LockClosedIcon,
+  ShieldCheckIcon,
+  UserGroupIcon,
+  XMarkIcon,
+} from '@heroicons/react/16/solid'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { OVERLAY_Z, overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { emitFsdbChange } from '@biu/type-file-system'
@@ -9,6 +16,7 @@ import {
   fetchMemberViews,
   previewBatchPermissions,
   resolveMemberView,
+  type AuthzChannelSummary,
 } from './authz-api.ts'
 import { WORKSPACE_MEMBERS_COLLECTION_PATH } from './database-path.ts'
 import { listCollection } from './db-client.ts'
@@ -55,6 +63,7 @@ type MemberViewOption = {
 type SelectedSubject =
   | { type: 'account'; id: string; label: string; avatar?: string }
   | { type: 'member_view'; id: string; label: string; memberCount: number }
+  | { type: 'channel'; id: string; label: string; memberCount: number }
 
 type PreviewResult = {
   totalCount: number
@@ -64,10 +73,12 @@ type PreviewResult = {
 
 let cachedBatchMembers: MemberOption[] | null = null
 let cachedBatchMemberViews: MemberViewOption[] | null = null
+let cachedBatchChannels: AuthzChannelSummary[] | null = null
 
 registerWorkspaceCache('batch-share-dialog', () => {
   cachedBatchMembers = null
   cachedBatchMemberViews = null
+  cachedBatchChannels = null
 })
 
 export function BatchShareDialog({
@@ -87,6 +98,7 @@ export function BatchShareDialog({
   const [memberDefaultRole, setMemberDefaultRole] = useState<'viewer' | 'editor'>('viewer')
   const [members, setMembers] = useState<MemberOption[]>(() => cachedBatchMembers ?? [])
   const [memberViews, setMemberViews] = useState<MemberViewOption[]>(() => cachedBatchMemberViews ?? [])
+  const [channels, setChannels] = useState<AuthzChannelSummary[]>(() => cachedBatchChannels ?? [])
   const [selected, setSelected] = useState<SelectedSubject[]>([])
   const [search, setSearch] = useState('')
   const [preview, setPreview] = useState<PreviewResult | null>(null)
@@ -139,11 +151,12 @@ export function BatchShareDialog({
     }
   }, [open, scopePayloadJson])
 
-  // 2. 独立拉取成员视图列表与空间成员列表（各自返回即渲染，不互相阻塞，并用工作区级内存缓存实现二次秒开）
+  // 2. 独立拉取成员视图/聊天组列表与空间成员列表（各自返回即渲染，不互相阻塞，并用工作区级内存缓存实现二次秒开）
   useEffect(() => {
     if (!open) return
     let alive = true
     if (cachedBatchMemberViews) setMemberViews(cachedBatchMemberViews)
+    if (cachedBatchChannels) setChannels(cachedBatchChannels)
     if (cachedBatchMembers) setMembers(cachedBatchMembers)
 
     void fetchMemberViews()
@@ -153,8 +166,13 @@ export function BatchShareDialog({
         const rawViews = Array.isArray(viewsRes.views)
           ? (viewsRes.views as MemberViewOption[])
           : []
+        const rawChannels = Array.isArray(viewsRes.channels)
+          ? viewsRes.channels
+          : []
         cachedBatchMemberViews = rawViews
+        cachedBatchChannels = rawChannels
         setMemberViews(rawViews)
+        setChannels(rawChannels)
       })
 
     void listCollection({
@@ -201,6 +219,12 @@ export function BatchShareDialog({
     return memberViews.filter((v) => v.name.toLowerCase().includes(q))
   }, [memberViews, search])
 
+  const filteredChannels = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    if (!q) return channels
+    return channels.filter((c) => c.name.toLowerCase().includes(q))
+  }, [channels, search])
+
   const toggleMember = (m: MemberOption) => {
     const key = `account:${m.id}`
     setSelected((prev) =>
@@ -216,6 +240,15 @@ export function BatchShareDialog({
       prev.some((s) => `${s.type}:${s.id}` === key)
         ? prev.filter((s) => `${s.type}:${s.id}` !== key)
         : [...prev, { type: 'member_view', id: v.id, label: v.name, memberCount: v.memberCount }],
+    )
+  }
+
+  const toggleChannel = (c: AuthzChannelSummary) => {
+    const key = `channel:${c.id}`
+    setSelected((prev) =>
+      prev.some((s) => `${s.type}:${s.id}` === key)
+        ? prev.filter((s) => `${s.type}:${s.id}` !== key)
+        : [...prev, { type: 'channel', id: c.id, label: c.name, memberCount: c.memberCount }],
     )
   }
 
@@ -422,7 +455,7 @@ export function BatchShareDialog({
                   className="fsdb-batch-search"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="搜索成员或成员视图…"
+                  placeholder="搜索成员、成员视图或聊天组…"
                 />
                 {mode === 'grant' ? (
                   <ShareSelect
@@ -439,7 +472,11 @@ export function BatchShareDialog({
                 <div className="fsdb-batch-chips">
                   {selected.map((s) => (
                     <span key={`${s.type}:${s.id}`} className="fsdb-batch-chip">
-                      {s.type === 'member_view' ? <LockClosedIcon className="size-3" /> : null}
+                      {s.type === 'member_view' ? (
+                        <LockClosedIcon className="size-3" />
+                      ) : s.type === 'channel' ? (
+                        <ChatBubbleLeftRightIcon className="size-3" />
+                      ) : null}
                       <span>{s.label}</span>
                       <button
                         type="button"
@@ -454,6 +491,37 @@ export function BatchShareDialog({
               ) : null}
 
               <div className="fsdb-batch-list">
+                {filteredChannels.length > 0 ? (
+                  <div>
+                    <div className="fsdb-batch-section-title">聊天组（动态同步 · 退群自动失效）</div>
+                    <div className="fsdb-batch-rows">
+                      {filteredChannels.map((c) => {
+                        const picked = selectedKeySet.has(`channel:${c.id}`)
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            data-testid={`fsdb-batch-channel-${c.id}`}
+                            className={`fsdb-batch-row${picked ? ' is-picked' : ''}`}
+                            onClick={() => toggleChannel(c)}
+                          >
+                            <span className="fsdb-batch-row-main">
+                              <ChatBubbleLeftRightIcon className="fsdb-batch-row-icon size-3.5" />
+                              <span className="fsdb-batch-row-name">{c.name}</span>
+                              <span className="fsdb-batch-row-meta">
+                                动态群 · {c.memberCount} 人
+                              </span>
+                            </span>
+                            <span className="fsdb-batch-row-action">
+                              {picked ? <CheckIcon className="size-3.5" /> : '选择'}
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+
                 {filteredViews.length > 0 ? (
                   <div>
                     <div className="fsdb-batch-section-title">成员视图</div>

@@ -1327,13 +1327,13 @@ export function registerDatabaseHttpRoutes(
     return matched
   }
 
-  // 成员视图列表：区分「管理员锁定动态成员组」与「个人/公开快捷名单」
+  // 成员视图与聊天组列表：区分「管理员锁定动态成员组」「个人/公开快捷名单」与「动态聊天组」
   ctx.http.route('GET', '/api/db/member-views', async (route) => {
     try {
       const account = getAccountService(ctx)
       const { actorId, workspaceId } = resolveWorkspaceContext(account)
       if (!workspaceId) {
-        route.send(200, { views: [] })
+        route.send(200, { views: [], channels: [] })
         return
       }
       const visibleViews = savedViews.listMemberViews(workspaceId, actorId)
@@ -1350,7 +1350,8 @@ export function registerDatabaseHttpRoutes(
           grantCount: isLocked ? (account?.store?.memberViewGrantCount?.(workspaceId, String(view.id)) ?? 0) : 0,
         }
       })
-      route.send(200, { views: items })
+      const channels = account?.store?.listGrantableChannels?.(actorId, workspaceId) ?? []
+      route.send(200, { views: items, channels })
     } catch (error) {
       const failure = databaseHttpFailure(error)
       route.send(failure.status, failure.body)
@@ -1569,11 +1570,14 @@ export function registerDatabaseHttpRoutes(
             .map((s) => {
               const subjectType = s?.subjectType ?? s?.type
               const subjectId = String(s?.subjectId ?? s?.id ?? '').trim()
-              return subjectType === 'account' || subjectType === 'member_view'
+              return subjectType === 'account' || subjectType === 'member_view' || subjectType === 'channel'
                 ? { subjectType, subjectId }
                 : null
             })
-            .filter((s): s is { subjectType: 'account' | 'member_view'; subjectId: string } => Boolean(s && s.subjectId))
+            .filter(
+              (s): s is { subjectType: 'account' | 'member_view' | 'channel'; subjectId: string } =>
+                Boolean(s && s.subjectId),
+            )
         : undefined
       const result = account.store.batchUpdateRecordPermissions(actorId, {
         collection,

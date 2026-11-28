@@ -77,7 +77,8 @@ async function setupHttpEnv(dataLocation: 'cloud' | 'device' = 'cloud') {
   const dir = mkdtempSync(join(tmpdir(), 'biu-batch-mv-'))
   dirs.push(dir)
   const dbPath = join(dir, 'biu.sqlite')
-  const collab = new CollabStore(openAndMigrateBiu(dbPath))
+  const sqlite = openAndMigrateBiu(dbPath)
+  const collab = new CollabStore(sqlite)
   const http = createMockHttp()
   const ctx = new Context()
   ;(ctx as unknown as { http: typeof http }).http = http
@@ -212,7 +213,7 @@ async function setupHttpEnv(dataLocation: 'cloud' | 'device' = 'cloud') {
   const asUser = <T>(accId: string, fn: () => Promise<T> | T) =>
     runWithRequestWorkspace(ws.id, () => runWithAccount(accId, fn))
 
-  return { db, collab, savedViews, http, ws, ada, bob, cara, asUser }
+  return { db, collab, savedViews, http, sqlite, ws, ada, bob, cara, asUser }
 }
 
 test('member views API supports locked dynamic groups, unlocked snapshot resolve, and freeze/revoke release', async () => {
@@ -572,4 +573,150 @@ test('local device workspace LAN view share exposes all rows matching the view w
     if (prevOnline === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = prevOnline
   }
+})
+
+test('dynamic chat group (channel) batch authorization grants live access to members and revokes immediately upon leaving', async () => {
+  const { db, collab, http, sqlite, ada, bob, cara, asUser } = await setupHttpEnv()
+  const wsId = collab.activeWorkspaceId()!
+  const now = Date.now()
+
+  // Seed a private group channel (Ada + Bob) and a 1v1 DM channel (Ada + Bob)
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS channels (
+      id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL DEFAULT '',
+      kind TEXT NOT NULL DEFAULT 'channel',
+      dm_key TEXT NOT NULL DEFAULT '',
+      name TEXT NOT NULL,
+      topic TEXT NOT NULL DEFAULT '',
+      access_mode TEXT NOT NULL DEFAULT 'private',
+      created_by TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS channel_members (
+      channel_id TEXT NOT NULL,
+      member_type TEXT NOT NULL,
+      member_id TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'member',
+      context_mode TEXT NOT NULL DEFAULT 'summary',
+      last_read_seq INTEGER NOT NULL DEFAULT 0,
+      muted INTEGER NOT NULL DEFAULT 0,
+      pinned INTEGER NOT NULL DEFAULT 0,
+      hidden_at INTEGER NOT NULL DEFAULT 0,
+      added_by TEXT NOT NULL DEFAULT '',
+      added_at INTEGER NOT NULL,
+      PRIMARY KEY (channel_id, member_type, member_id)
+    );
+  `)
+  sqlite
+    .prepare(
+      `INSERT INTO channels (id, workspace_id, kind, dm_key, name, topic, access_mode, created_by, created_at, updated_at)
+       VALUES (?, ?, 'channel', '', '核心研发群', '', 'private', ?, ?, ?),
+              (?, ?, 'dm', 'dm-key', 'Bob', '', 'private', ?, ?, ?)`,
+    )
+    .run('ch-dev', wsId, ada.id, now, now, 'dm-ada-bob', wsId, ada.id, now, now)
+  sqlite
+    .prepare(
+      `INSERT INTO channel_members (channel_id, member_type, member_id, role, added_by, added_at)
+       VALUES ('ch-dev', 'account', ?, 'owner', ?, ?),
+              ('ch-dev', 'account', ?, 'member', ?, ?),
+              ('dm-ada-bob', 'account', ?, 'owner', ?, ?),
+              ('dm-ada-bob', 'account', ?, 'member', ?, ?)`,
+    )
+    .run(ada.id, ada.id, now, bob.id, ada.id, now, ada.id, ada.id, now, bob.id, ada.id, now)
+
+  await asUser(ada.id, () =>
+    db.create(
+      '/docs',
+      [
+        { id: 'doc-ch-1', title: '研发架构文档', status: 'done' },
+        { id: 'doc-ch-2', title: '发布清单', status: 'done' },
+      ],
+      { scope: 'personal' },
+    ),
+  )
+
+  // 1. GET /api/db/member-views exposes visible group channels (excluding DM)
+  const listed = await asUser(ada.id, () => http.call('GET', '/api/db/member-views'))
+  assert.equal(listed.status, 200)
+  const channels = (listed.body.channels ?? []) as Array<{ id: string; name: string; memberCount: number }>
+  assert.equal(channels.length, 1)
+  assert.equal(channels[0]?.id, 'ch-dev')
+  assert.equal(channels[0]?.name, '核心研发群')
+  assert.equal(channels[0]?.memberCount, 2)
+
+  // 2. DM channel is rejected as dynamic grant subject
+  const dmGrant = await asUser(ada.id, () =>
+    http.call('POST', '/api/db/batch-permissions/apply', {
+      collection: '/docs',
+      recordIds: ['doc-ch-1'],
+      mode: 'grant',
+      role: 'viewer',
+      subjects: [{ type: 'channel', id: 'dm-ada-bob' }],
+    }),
+  )
+  assert.equal(dmGrant.status, 400)
+
+  // 3. Batch-grant both docs to ch-dev dynamically -> Bob sees both, Cara sees neither
+  const batchGrant = await asUser(ada.id, () =>
+    http.call('POST', '/api/db/batch-permissions/apply', {
+      collection: '/docs',
+      recordIds: ['doc-ch-1', 'doc-ch-2'],
+      mode: 'grant',
+      role: 'editor',
+      subjects: [{ type: 'channel', id: 'ch-dev' }],
+    }),
+  )
+  assert.equal(batchGrant.status, 200)
+  assert.equal(batchGrant.body.updatedCount, 2)
+
+  const bobList1 = await asUser(bob.id, () => db.list('/docs'))
+  assert.deepEqual(bobList1.items.map((r) => r.id).sort(), ['doc-ch-1', 'doc-ch-2'])
+  const caraList1 = await asUser(cara.id, () => db.list('/docs'))
+  assert.equal(caraList1.items.length, 0)
+
+  // recordAccess surfaces the channel grant and roleChain explains dynamic channel source
+  const bobAccess = await asUser(bob.id, () => collab.recordAccess(bob.id, '/docs', 'doc-ch-1'))
+  assert.equal(bobAccess.scope, 'shared')
+  assert.equal(bobAccess.channels.length, 1)
+  assert.equal(bobAccess.channels[0]?.name, '核心研发群')
+  assert.equal(bobAccess.channels[0]?.role, 'editor')
+  assert.equal(bobAccess.roleChain[0]?.source, 'channel-grant')
+  assert.match(bobAccess.roleChain[0]?.detail ?? '', /聊天组/)
+
+  // 4. Cara joins ch-dev -> immediately gains access; Bob leaves ch-dev -> immediately loses access!
+  sqlite
+    .prepare(
+      `INSERT INTO channel_members (channel_id, member_type, member_id, role, added_by, added_at)
+       VALUES ('ch-dev', 'account', ?, 'member', ?, ?)`,
+    )
+    .run(cara.id, ada.id, now + 10)
+  sqlite
+    .prepare(`DELETE FROM channel_members WHERE channel_id = 'ch-dev' AND member_type = 'account' AND member_id = ?`)
+    .run(bob.id)
+  collab.authorization.invalidateAll()
+
+  const bobListAfterLeave = await asUser(bob.id, () => db.list('/docs'))
+  assert.equal(bobListAfterLeave.items.length, 0)
+  const caraListAfterJoin = await asUser(cara.id, () => db.list('/docs'))
+  assert.deepEqual(caraListAfterJoin.items.map((r) => r.id).sort(), ['doc-ch-1', 'doc-ch-2'])
+
+  // 5. Batch revoke on doc-ch-1 removes channel grant from doc-ch-1 only; cleanupChannelGrants cleans remaining
+  const batchRevoke = await asUser(ada.id, () =>
+    http.call('POST', '/api/db/batch-permissions/apply', {
+      collection: '/docs',
+      recordIds: ['doc-ch-1'],
+      mode: 'revoke',
+      subjects: [{ type: 'channel', id: 'ch-dev' }],
+    }),
+  )
+  assert.equal(batchRevoke.status, 200)
+  assert.equal(batchRevoke.body.updatedCount, 1)
+  const caraAfterRevokeOne = await asUser(cara.id, () => db.list('/docs'))
+  assert.deepEqual(caraAfterRevokeOne.items.map((r) => r.id), ['doc-ch-2'])
+
+  assert.equal(collab.cleanupChannelGrants(wsId, 'ch-dev'), 1)
+  const caraAfterCleanup = await asUser(cara.id, () => db.list('/docs'))
+  assert.equal(caraAfterCleanup.items.length, 0)
 })

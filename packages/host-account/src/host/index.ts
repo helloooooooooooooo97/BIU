@@ -1240,6 +1240,7 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
         ownerId: me.id,
         people: [],
         memberViews: [],
+        channels: [],
         roleChain: [],
         local: true,
       })
@@ -1323,6 +1324,7 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
       collection?: string
       recordId?: string
       memberViewId?: string
+      channelId?: string
       email?: string
       role?: ResourceRole
       collaboratorKind?: 'internal' | 'external'
@@ -1346,7 +1348,9 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
     const kind = body.collaboratorKind === 'internal' ? 'internal' : 'external'
     const result = body.memberViewId
       ? account.store.grantMemberView(me.id, collection, recordId, String(body.memberViewId), role)
-      : account.store.shareWithEmail(me.id, collection, recordId, String(body.email ?? ''), role, kind)
+      : body.channelId
+        ? account.store.grantChannel(me.id, collection, recordId, String(body.channelId), role)
+        : account.store.shareWithEmail(me.id, collection, recordId, String(body.email ?? ''), role, kind)
     broadcastRecordAccessChange(activeWorkspace, collection, recordId)
     route.send(200, result)
   })
@@ -1392,12 +1396,17 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
     const body = (await route.json()) as {
       collection?: string
       recordId?: string
-      subjectType?: 'account' | 'member_view'
+      subjectType?: 'account' | 'member_view' | 'channel'
       subjectId?: string
     }
     const collection = String(body.collection ?? '')
     const recordId = String(body.recordId ?? '')
-    const subjectType = body.subjectType === 'member_view' ? 'member_view' : 'account'
+    const subjectType =
+      body.subjectType === 'member_view'
+        ? 'member_view'
+        : body.subjectType === 'channel'
+          ? 'channel'
+          : 'account'
     const result = account.store.revokeRecordGrant(
       me.id,
       collection,
