@@ -683,6 +683,20 @@ const CSS = `
 .fsdb-right:has(.fsdb-viewers-host),.fsdb-right-body:has(.fsdb-viewers-host),.fsdb-detail-stage:has(.fsdb-viewers-host){position:relative}
 .fsdb-viewers-host{position:absolute;top:56px;right:12px;bottom:96px;z-index:25;display:flex;align-items:flex-start;justify-content:flex-end;pointer-events:none}
 .fsdb-right:has(> .chat-view-header) > .fsdb-viewers-host{top:100px}
+.fsdb-viewers-capsule{pointer-events:auto;display:flex;flex-direction:column;align-items:center;gap:8px;padding:8px 6px;border-radius:9999px;border:var(--biu-stroke-width) solid var(--biu-color-border-popover);background:color-mix(in srgb,var(--biu-color-bg-popover) 90%,transparent);box-shadow:var(--biu-shadow-popover);backdrop-filter:blur(20px);cursor:pointer;transition:background .15s ease}
+.fsdb-viewers-capsule:hover{background:var(--biu-color-bg-popover)}
+.fsdb-viewers-avatar-slot{position:relative;display:flex;flex:none;align-items:center;justify-content:center}
+.fsdb-viewers-dot{position:absolute;right:0;bottom:0;width:8px;height:8px;border-radius:9999px;background:#10b981;box-shadow:0 0 0 1.5px var(--biu-color-bg-popover)}
+.fsdb-viewers-overflow{font-size:10px;font-weight:500;color:var(--biu-color-text-subtle);font-variant-numeric:tabular-nums}
+.fsdb-viewers-panel{pointer-events:auto;display:flex;flex-direction:column;width:228px;max-height:100%;overflow:hidden;border-radius:14px;border:var(--biu-stroke-width) solid var(--biu-color-border-popover);background:color-mix(in srgb,var(--biu-color-bg-popover) 95%,transparent);box-shadow:var(--biu-shadow-popover);backdrop-filter:blur(20px)}
+.fsdb-viewers-panel-head{display:flex;flex:none;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px 8px}
+.fsdb-viewers-panel-title{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--biu-color-text)}
+.fsdb-viewers-panel-ico{width:14px;height:14px;color:var(--biu-color-icon)}
+.fsdb-viewers-panel-count{font-size:11px;font-weight:500;color:var(--biu-color-text-subtle);font-variant-numeric:tabular-nums}
+.fsdb-viewers-panel-list{display:flex;flex-direction:column;gap:2px;max-height:260px;overflow-y:auto;padding:0 6px 8px}
+.fsdb-viewers-panel-row{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px}
+.fsdb-viewers-panel-name{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:500;color:var(--biu-color-text)}
+.fsdb-viewers-self-badge{flex:none;padding:2px 6px;border-radius:4px;background:var(--biu-color-bg-muted);font-size:10px;color:var(--biu-color-text-subtle)}
 .fsdb-detail-float-nav{box-sizing:border-box;position:absolute;right:8px;top:50%;z-index:24;display:flex;flex-direction:column;gap:4px;width:auto;min-width:0;margin:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;overflow:visible;transform:translateY(-50%);opacity:1;pointer-events:none}
 .fsdb-detail-float-nav::before{content:'';position:absolute;z-index:0;top:-120px;bottom:-120px;right:0;width:12px;pointer-events:auto}
 .fsdb-detail-float-nav:hover,.fsdb-detail-float-nav:focus-within,.fsdb-detail-float-nav:has([aria-expanded=true]),html[data-nav-pin="1"] .fsdb-detail-float-nav{opacity:1}

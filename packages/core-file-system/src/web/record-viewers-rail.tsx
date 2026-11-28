@@ -4,9 +4,10 @@ import { EyeIcon } from '@heroicons/react/16/solid'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { onAppEvents } from '@biu/biu-ui/app-events'
+import { registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { readStorageString } from '@biu/biu-ui/client-storage'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
-import { resolveAssetUrl } from '@biu/biu-ui/workspace-transport'
+import { getWorkspaceEndpoint, resolveAssetUrl } from '@biu/biu-ui/workspace-transport'
 import { normalizeCollectionPath } from '../paths.ts'
 
 export type RecordViewer = {
@@ -19,12 +20,66 @@ export type RecordViewer = {
 }
 
 const ACCOUNT_TOKEN_KEY = 'biu.account.token'
+const WORKSPACE_ID_KEY = 'biu.workspaceId'
 const HEARTBEAT_MS = 12_000
+const LEAVE_DEBOUNCE_MS = 350
 const MAX_RAIL_VIEWERS = 6
 const RAIL_SLOT_PX = 24
 const RAIL_HUMAN_PX = 22
 
-let mountedViewersCount = 0
+let activeRailCount = 0
+let pendingLeaveTimer: number | null = null
+let cachedActiveWorkspaceId = ''
+let activeWorkspaceInflight: Promise<string> | null = null
+
+registerWorkspaceCache('record-viewers-workspace-id', () => {
+  cachedActiveWorkspaceId = ''
+  activeWorkspaceInflight = null
+})
+
+export function resetRecordViewersWorkspaceCache() {
+  cachedActiveWorkspaceId = ''
+  activeWorkspaceInflight = null
+  activeRailCount = 0
+  if (pendingLeaveTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(pendingLeaveTimer)
+    pendingLeaveTimer = null
+  }
+}
+
+async function resolvePresenceWorkspaceId(token: string): Promise<string> {
+  const fromEndpoint = getWorkspaceEndpoint().workspaceId?.trim() || ''
+  if (fromEndpoint) return fromEndpoint
+  const fromStorage =
+    readStorageString(WORKSPACE_ID_KEY, 'session')?.trim() ||
+    readStorageString(WORKSPACE_ID_KEY)?.trim() ||
+    ''
+  if (fromStorage) return fromStorage
+  if (cachedActiveWorkspaceId) return cachedActiveWorkspaceId
+  if (!activeWorkspaceInflight) {
+    activeWorkspaceInflight = apiFetch('/api/account/active', {
+      headers: { authorization: `Bearer ${token}` },
+    })
+      .then((res) => (res.ok ? (res.json().catch(() => null) as Promise<{ workspaceId?: string } | null>) : null))
+      .then((data) => {
+        const id = String(data?.workspaceId ?? '').trim()
+        if (id) cachedActiveWorkspaceId = id
+        return id
+      })
+      .catch(() => '')
+      .finally(() => {
+        activeWorkspaceInflight = null
+      })
+  }
+  return activeWorkspaceInflight
+}
+
+function isElementInActivePane(el: HTMLElement | null): boolean {
+  if (!el || !el.isConnected) return false
+  if (el.closest('.inspector-stage-pane:not(.is-active), .app-stage-pane:not(.is-active)')) return false
+  if (el.closest('[inert], [aria-hidden="true"]')) return false
+  return true
+}
 
 function ViewerAvatar({ avatar, seed, size }: { avatar?: string; seed: string; size: number }) {
   const [imgFailed, setImgFailed] = useState(false)
@@ -39,8 +94,7 @@ function ViewerAvatar({ avatar, seed, size }: { avatar?: string; seed: string; s
         alt=""
         width={size}
         height={size}
-        style={{ width: size, height: size }}
-        className="shrink-0 rounded-full object-cover"
+        style={{ width: size, height: size, borderRadius: '9999px', objectFit: 'cover', flexShrink: 0 }}
         onError={() => setImgFailed(true)}
       />
     )
@@ -62,6 +116,7 @@ export const RecordViewersRail = memo(function RecordViewersRail({
   const mark = useRef<HTMLSpanElement>(null)
   const closeTimerRef = useRef<number | null>(null)
   const [host, setHost] = useState<HTMLElement | null>(null)
+  const [paneActive, setPaneActive] = useState(true)
   const [viewers, setViewers] = useState<RecordViewer[]>([])
   const [open, setOpen] = useState(false)
 
@@ -70,6 +125,7 @@ export const RecordViewersRail = memo(function RecordViewersRail({
   useLayoutEffect(() => {
     if (!enabled) {
       setHost(null)
+      setPaneActive(false)
       return
     }
     const stage = mark.current?.closest('.fsdb-detail-stage')
@@ -80,11 +136,23 @@ export const RecordViewersRail = memo(function RecordViewersRail({
         : null) ?? stage
     const nextHost = root instanceof HTMLElement ? root : null
     setHost((prev) => (prev === nextHost ? prev : nextHost))
+
+    const syncPane = () => {
+      const target = (nextHost ?? (stage instanceof HTMLElement ? stage : null)) as HTMLElement | null
+      setPaneActive(isElementInActivePane(target))
+    }
+    syncPane()
+
+    const paneEl = nextHost?.closest('.inspector-stage-pane, .app-stage-pane')
+    if (!paneEl || typeof MutationObserver === 'undefined') return
+    const mo = new MutationObserver(syncPane)
+    mo.observe(paneEl, { attributes: true, attributeFilter: ['class', 'aria-hidden', 'inert'] })
+    return () => mo.disconnect()
   }, [enabled, normalizedCollection, recordId])
 
   useEffect(() => {
-    if (!enabled) {
-      setViewers([])
+    if (!enabled || !paneActive) {
+      if (!enabled) setViewers([])
       return
     }
     const token = readStorageString(ACCOUNT_TOKEN_KEY) ?? ''
@@ -94,7 +162,11 @@ export const RecordViewersRail = memo(function RecordViewersRail({
     }
 
     let cancelled = false
-    mountedViewersCount += 1
+    if (pendingLeaveTimer !== null) {
+      window.clearTimeout(pendingLeaveTimer)
+      pendingLeaveTimer = null
+    }
+    activeRailCount += 1
 
     const pulse = async () => {
       if (cancelled) return
@@ -105,6 +177,8 @@ export const RecordViewersRail = memo(function RecordViewersRail({
         return
       }
       try {
+        const workspaceId = await resolvePresenceWorkspaceId(curToken)
+        if (cancelled) return
         const res = await apiFetch('/api/account/presence', {
           method: 'POST',
           headers: {
@@ -112,6 +186,7 @@ export const RecordViewersRail = memo(function RecordViewersRail({
             authorization: `Bearer ${curToken}`,
           },
           body: JSON.stringify({
+            ...(workspaceId ? { workspaceId } : {}),
             collection: normalizedCollection,
             recordId,
           }),
@@ -156,30 +231,42 @@ export const RecordViewersRail = memo(function RecordViewersRail({
     }
     document.addEventListener('visibilitychange', onVisibility)
     const offApp = onAppEvents(['biu:account-token', 'biu:workspace-profile'], () => {
+      cachedActiveWorkspaceId = ''
       void pulse()
     })
 
     return () => {
       cancelled = true
-      mountedViewersCount = Math.max(0, mountedViewersCount - 1)
+      activeRailCount = Math.max(0, activeRailCount - 1)
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisibility)
       offApp()
-      if (mountedViewersCount === 0) {
-        const curToken = readStorageString(ACCOUNT_TOKEN_KEY) ?? ''
-        if (curToken) {
-          void apiFetch('/api/account/presence', {
-            method: 'POST',
-            headers: {
-              'content-type': 'application/json',
-              authorization: `Bearer ${curToken}`,
-            },
-            body: JSON.stringify({ collection: '', recordId: '' }),
-          }).catch(() => undefined)
-        }
+      if (activeRailCount === 0) {
+        if (pendingLeaveTimer !== null) window.clearTimeout(pendingLeaveTimer)
+        pendingLeaveTimer = window.setTimeout(() => {
+          pendingLeaveTimer = null
+          if (activeRailCount > 0) return
+          const curToken = readStorageString(ACCOUNT_TOKEN_KEY) ?? ''
+          if (!curToken) return
+          void resolvePresenceWorkspaceId(curToken).then((wsId) => {
+            if (activeRailCount > 0) return
+            return apiFetch('/api/account/presence', {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                authorization: `Bearer ${curToken}`,
+              },
+              body: JSON.stringify({
+                ...(wsId ? { workspaceId: wsId } : {}),
+                collection: '',
+                recordId: '',
+              }),
+            }).catch(() => undefined)
+          })
+        }, LEAVE_DEBOUNCE_MS)
       }
     }
-  }, [enabled, normalizedCollection, recordId])
+  }, [enabled, paneActive, normalizedCollection, recordId])
 
   useEffect(
     () => () => {
@@ -236,38 +323,27 @@ export const RecordViewersRail = memo(function RecordViewersRail({
         onMouseLeave={handleMouseLeave}
       >
         {open ? (
-          <div
-            className="pointer-events-auto flex max-h-full w-[228px] flex-col overflow-hidden rounded-[14px] border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover)/95 shadow-(--biu-shadow-popover) backdrop-blur-xl"
-            data-testid="record-viewers-panel"
-          >
-            <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2.5 pb-2">
-              <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-(--biu-color-text)">
-                <EyeIcon className="size-3.5 text-(--biu-color-icon)" aria-hidden />
+          <div className="fsdb-viewers-panel" data-testid="record-viewers-panel">
+            <div className="fsdb-viewers-panel-head">
+              <span className="fsdb-viewers-panel-title">
+                <EyeIcon className="fsdb-viewers-panel-ico" aria-hidden />
                 <span>正在观看</span>
               </span>
-              <span className="text-[11px] font-medium text-(--biu-color-text-subtle) tabular-nums">
-                {resolvedViewers.length} 人
-              </span>
+              <span className="fsdb-viewers-panel-count">{resolvedViewers.length} 人</span>
             </div>
-            <div className="max-h-[260px] space-y-0.5 overflow-y-auto px-1.5 pb-2">
+            <div className="fsdb-viewers-panel-list">
               {resolvedViewers.map((viewer) => (
                 <div
                   key={viewer.accountId}
-                  className="flex items-center gap-2 rounded-[8px] px-2 py-1.5"
+                  className="fsdb-viewers-panel-row"
                   data-testid={`record-viewer-item-${viewer.accountId}`}
                 >
-                  <span className="relative flex size-6 shrink-0 items-center justify-center">
-                    <ViewerAvatar avatar={viewer.avatar} seed={viewer.accountId} size={22} />
-                    <span className="absolute right-0 bottom-0 size-2 rounded-full bg-emerald-500 ring-[1.5px] ring-(--biu-color-bg-popover)" />
+                  <span className="fsdb-viewers-avatar-slot" style={{ width: RAIL_SLOT_PX, height: RAIL_SLOT_PX }}>
+                    <ViewerAvatar avatar={viewer.avatar} seed={viewer.accountId} size={RAIL_HUMAN_PX} />
+                    <span className="fsdb-viewers-dot" />
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-(--biu-color-text)">
-                    {viewer.name}
-                  </span>
-                  {viewer.isSelf ? (
-                    <span className="shrink-0 rounded bg-(--biu-color-bg-muted) px-1.5 py-0.5 text-[10px] text-(--biu-color-text-subtle)">
-                      你
-                    </span>
-                  ) : null}
+                  <span className="fsdb-viewers-panel-name">{viewer.name}</span>
+                  {viewer.isSelf ? <span className="fsdb-viewers-self-badge">你</span> : null}
                 </div>
               ))}
             </div>
@@ -279,25 +355,21 @@ export const RecordViewersRail = memo(function RecordViewersRail({
             title={`正在观看（${resolvedViewers.length} 人）`}
             aria-label={`正在观看（${resolvedViewers.length} 人）`}
             onClick={() => setOpen(true)}
-            className="pointer-events-auto flex cursor-pointer flex-col items-center gap-2 rounded-full border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover)/90 px-1.5 py-2 shadow-(--biu-shadow-popover) backdrop-blur-xl transition-all hover:bg-(--biu-color-bg-popover)"
+            className="fsdb-viewers-capsule"
           >
             {visible.map((viewer) => (
               <span
                 key={viewer.accountId}
                 data-testid={`record-viewer-avatar-${viewer.accountId}`}
-                className="relative flex shrink-0 items-center justify-center"
+                className="fsdb-viewers-avatar-slot"
                 style={{ width: RAIL_SLOT_PX, height: RAIL_SLOT_PX }}
                 title={`${viewer.name} 正在观看`}
               >
                 <ViewerAvatar avatar={viewer.avatar} seed={viewer.accountId} size={RAIL_HUMAN_PX} />
-                <span className="absolute right-0 bottom-0 size-2 rounded-full bg-emerald-500 ring-[1.5px] ring-(--biu-color-bg-popover)" />
+                <span className="fsdb-viewers-dot" />
               </span>
             ))}
-            {overflow > 0 ? (
-              <span className="text-[10px] font-medium text-(--biu-color-text-subtle) tabular-nums">
-                +{overflow}
-              </span>
-            ) : null}
+            {overflow > 0 ? <span className="fsdb-viewers-overflow">+{overflow}</span> : null}
           </button>
         )}
       </aside>
