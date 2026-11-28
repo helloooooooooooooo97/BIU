@@ -4076,3 +4076,59 @@ test('list preserves schema kind field on /notices and update marks read + broad
     true,
   )
 })
+
+test('list on /notices bypasses visibleCache so direct store mutations like read-all take effect immediately', async () => {
+  const ctx = new Context()
+  const db = new DatabaseService(ctx)
+  const rows = [
+    { id: 'n1', title: '97 在 97 中 @ 了你', body: '@lulu 你说呢?', kind: 'channel', read: false, href: '/channels/c1', createdAt: 100, updatedAt: 100 },
+  ]
+  db.register({
+    id: 'notices',
+    path: '/notices',
+    records: { update: true, create: false, delete: false },
+    schema: {
+      columns: ['title', 'kind', 'read', 'body', 'href', 'updatedAt', 'createdAt'],
+      fields: {
+        title: { type: 'string' },
+        body: { type: 'string' },
+        kind: { type: 'select', enum: ['approval', 'task', 'session', 'channel', 'system'] },
+        read: { type: 'boolean', writable: true },
+        href: { type: 'string' },
+      },
+    },
+    list: async () => rows.map((r) => ({ ...r })),
+    get: async (id) => rows.find((r) => r.id === id) ?? null,
+    update: async (id, patch) => {
+      const target = rows.find((r) => r.id === id)!
+      if (patch.read !== undefined) target.read = Boolean(patch.read)
+      return { ...target }
+    },
+  })
+
+  // 1. 首次读取 /notices（若走 visibleCache 会把 read: false 缓存住）
+  const first = await db.list('/notices', undefined, {
+    sortField: 'updatedAt',
+    sortDir: 'desc',
+    limit: 40,
+    columns: ['id', 'title', 'body', 'kind', 'read', 'href', 'createdAt', 'updatedAt'],
+  })
+  assert.equal(first.kind, 'collection')
+  if (first.kind !== 'collection') return
+  assert.equal(first.items[0]?.read, false)
+
+  // 2. 模拟 POST /api/db/notices/read-all 直接修改底层 NoticesStore（不经过 db.update）
+  rows[0]!.read = true
+  rows[0]!.updatedAt = 200
+
+  // 3. 紧接着重新查询 /notices 必须立即读到 read: true，不能命中脏缓存闪回未读
+  const second = await db.list('/notices', undefined, {
+    sortField: 'updatedAt',
+    sortDir: 'desc',
+    limit: 40,
+    columns: ['id', 'title', 'body', 'kind', 'read', 'href', 'createdAt', 'updatedAt'],
+  })
+  assert.equal(second.kind, 'collection')
+  if (second.kind !== 'collection') return
+  assert.equal(second.items[0]?.read, true)
+})

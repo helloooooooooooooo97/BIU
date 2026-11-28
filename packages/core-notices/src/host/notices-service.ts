@@ -68,6 +68,8 @@ export class NoticesService extends Service {
   }
 
   private bump(targetWorkspaceId?: string, targetAccountId?: string) {
+    const db = this.ctx.get('database') as { purgeWorkspaceCaches?: () => void } | undefined
+    db?.purgeWorkspaceCaches?.()
     const scope = currentTenantScope()
     const workspaceId = (targetWorkspaceId ?? scope.workspaceId).trim()
     const accountId = (targetAccountId ?? scope.accountId).trim()
