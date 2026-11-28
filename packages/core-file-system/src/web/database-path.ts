@@ -1,6 +1,7 @@
 import { buildAppPath, type AppRoute } from '@biu/web-session-view'
 import {
   AGENTS_COLLECTION_PATH,
+  CHANNELS_COLLECTION_PATH,
   COMMENTS_COLLECTION_PATH,
   DATA_COLLECTION_PATH,
   EDITOR_BLOCKS_COLLECTION_PATH,
@@ -23,6 +24,7 @@ import {
 
 export {
   AGENTS_COLLECTION_PATH,
+  CHANNELS_COLLECTION_PATH,
   COMMENTS_COLLECTION_PATH,
   DATA_COLLECTION_PATH,
   DATA_MODULE_ID,
@@ -78,8 +80,9 @@ export function isRecordTreeCollection(path: string) {
   return normalized === PAGES_COLLECTION_PATH
 }
 
-/** 侧栏「核心数据」：代理、页面、组件。 */
+/** 侧栏「核心数据」：聊天、代理、页面、组件。 */
 const CORE_COLLECTION_ORDER = [
+  CHANNELS_COLLECTION_PATH,
   AGENTS_COLLECTION_PATH,
   PAGES_COLLECTION_PATH,
   PAGE_BLOCKS_COLLECTION_PATH,
