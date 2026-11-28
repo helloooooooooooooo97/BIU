@@ -22,6 +22,7 @@ import { dismissInspectorPaneMenu } from './inspector-pane-menu.tsx'
 import { PaneConfigMenuItem } from './pane-more-menu.tsx'
 import { PageContentFailed, PageContentLoading } from './page-content-status.tsx'
 import { RecordProperties } from './record-prop-host.tsx'
+import { RecordViewersRail } from './record-viewers-rail.tsx'
 import { useRecordContentBody } from './record-content.tsx'
 import { isRecordActive } from './browser-row-title.tsx'
 
@@ -314,6 +315,7 @@ export function RecordDetail({
   actionProperty,
   share,
   collectionPath,
+  localOnly = false,
   recordKind = 'record',
   onDelete,
   onHistory,
@@ -346,6 +348,7 @@ export function RecordDetail({
   actionProperty?: ReactNode
   share?: ReactNode
   collectionPath?: string
+  localOnly?: boolean
   recordKind?: string
   onDelete?: () => void
   onHistory?: () => void
@@ -577,6 +580,7 @@ export function RecordDetail({
                     }}
                     columnMenu={columnMenu}
                     onRetry={onRetryBody}
+                    onHistory={onHistory}
                     share={share}
                     shareLabel={shareLabel}
                     onPrev={onPrev}
@@ -778,6 +782,7 @@ export function RecordDetail({
             </div>
           </div>
           <HeadingOutline enabled={outlineOn} />
+          <RecordViewersRail collectionPath={collectionPath} recordId={selected.id} localOnly={localOnly} />
           <RecordFloatNav canPrev={canPrev} canNext={canNext} onPrev={onPrev} onNext={onNext} />
         </div>
   )

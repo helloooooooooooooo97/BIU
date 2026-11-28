@@ -2227,6 +2227,7 @@ export class CollabStore {
       workspaceId,
       accountId: actorId,
       name: person?.name || account.name,
+      avatar: person?.avatar || account.avatar || '',
       collection,
       recordId,
       seenAt: now,
@@ -2237,7 +2238,7 @@ export class CollabStore {
     this.requireMember(actorId, workspaceId)
     const rows = this.db
       .prepare(
-        `SELECT p.workspace_id, p.account_id, COALESCE(NULLIF(m.display_name, ''), NULLIF(a.name, ''), NULLIF(a.email, ''), '未设置') AS name, p.collection, p.record_id, p.seen_at
+        `SELECT p.workspace_id, p.account_id, COALESCE(NULLIF(m.display_name, ''), NULLIF(a.name, ''), NULLIF(a.email, ''), '未设置') AS name, COALESCE(NULLIF(m.avatar, ''), NULLIF(a.avatar, ''), '') AS avatar, p.collection, p.record_id, p.seen_at
          FROM presence p
          JOIN accounts a ON a.id = p.account_id
          LEFT JOIN workspace_members m ON m.workspace_id = p.workspace_id AND m.account_id = p.account_id
@@ -2248,6 +2249,7 @@ export class CollabStore {
       workspace_id: string
       account_id: string
       name: string
+      avatar: string
       collection: string
       record_id: string
       seen_at: number
@@ -2256,6 +2258,7 @@ export class CollabStore {
       workspaceId: row.workspace_id,
       accountId: row.account_id,
       name: row.name,
+      avatar: row.avatar || '',
       collection: row.collection,
       recordId: row.record_id,
       seenAt: row.seen_at,

@@ -190,9 +190,13 @@ test('each member loads plugins for themselves', () => {
 test('presence drops a heartbeat older than the stale window', () => {
   const collab = store()
   const ada = collab.register('Ada')
+  const avatarDataUrl = 'data:image/png;base64,iVBORw0KGgo='
+  collab.saveAccountProfile(ada.id, { avatar: avatarDataUrl })
   const workspace = collab.createWorkspace(ada.id, 'Notes')
   collab.pulse(ada.id, workspace.id, '/pages', 'p1', 10_000)
-  assert.equal(collab.presence(ada.id, workspace.id, 10_000).length, 1)
+  const rows = collab.presence(ada.id, workspace.id, 10_000)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0]?.avatar, avatarDataUrl)
   assert.equal(collab.presence(ada.id, workspace.id, 10_000 + 30_001).length, 0)
 })
 

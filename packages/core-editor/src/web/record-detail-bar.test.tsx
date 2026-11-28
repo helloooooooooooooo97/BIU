@@ -353,3 +353,18 @@ test('detail bar sort and filter write page view state', async () => {
   fireEvent.click(getByText('标题'))
   await waitFor(() => assert.deepEqual(getActiveRecordLayout('/pages', 'p0133', 'doc').filterKinds, ['heading']))
 })
+
+test('detail bar renders 历史记录 action button when onHistory is provided', () => {
+  const withoutHistory = render(<RecordDetailBar record={{ id: 'p0133' }} collectionPath="/pages" />)
+  assert.equal(withoutHistory.queryByTestId('page-history-toggle'), null)
+  withoutHistory.unmount()
+
+  let opened = 0
+  const withHistory = render(
+    <RecordDetailBar record={{ id: 'p0133' }} collectionPath="/pages" onHistory={() => { opened += 1 }} />,
+  )
+  const btn = withHistory.getByTestId('page-history-toggle')
+  assert.equal(btn.getAttribute('aria-label'), '历史记录')
+  fireEvent.click(btn)
+  assert.equal(opened, 1)
+})

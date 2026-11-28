@@ -4034,7 +4034,6 @@ export function CollectionBrowser({
           onCrumbTarget={onCrumbTarget}
           onToggleLayout={() => toggleMenu('layout')}
           onCloseLayout={() => setLayoutOpen(false)}
-          onOpenHistory={detailId && collectionPath === PAGES_COLLECTION_PATH ? () => setHistoryOpen(true) : undefined}
         />
       ),
     [listHeaderLock],

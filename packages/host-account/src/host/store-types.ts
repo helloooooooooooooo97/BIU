@@ -99,6 +99,7 @@ export type PresenceRow = {
   workspaceId: string
   accountId: string
   name: string
+  avatar?: string
   collection: string
   recordId: string
   seenAt: number

@@ -680,6 +680,9 @@ const CSS = `
 .fsdb-detail-screen .fsdb-detail-split,.fsdb-detail-screen > :not(header){flex:none;width:100%;min-height:min-content;overflow:visible}
 .fsdb-detail-screen > .fsdb-detail-actionbar{height:0;min-height:0}
 .fsdb-detail-float-host{position:absolute;inset:0 0 0 auto;width:12px;z-index:24;pointer-events:none;overflow:visible}
+.fsdb-right:has(.fsdb-viewers-host),.fsdb-right-body:has(.fsdb-viewers-host),.fsdb-detail-stage:has(.fsdb-viewers-host){position:relative}
+.fsdb-viewers-host{position:absolute;top:56px;right:12px;bottom:96px;z-index:25;display:flex;align-items:flex-start;justify-content:flex-end;pointer-events:none}
+.fsdb-right:has(> .chat-view-header) > .fsdb-viewers-host{top:100px}
 .fsdb-detail-float-nav{box-sizing:border-box;position:absolute;right:8px;top:50%;z-index:24;display:flex;flex-direction:column;gap:4px;width:auto;min-width:0;margin:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;overflow:visible;transform:translateY(-50%);opacity:1;pointer-events:none}
 .fsdb-detail-float-nav::before{content:'';position:absolute;z-index:0;top:-120px;bottom:-120px;right:0;width:12px;pointer-events:auto}
 .fsdb-detail-float-nav:hover,.fsdb-detail-float-nav:focus-within,.fsdb-detail-float-nav:has([aria-expanded=true]),html[data-nav-pin="1"] .fsdb-detail-float-nav{opacity:1}
@@ -1482,6 +1485,7 @@ html.share .fsdb-crumb-menu.is-fixed,html.share .fsdb-cellselect-menu,html.share
 .fsdb-share-page .fsdb-detail-main:not(:has(> .fsdb-page-banner)){padding-top:var(--fsdb-share-pad)}
 .fsdb-share-record-nav{display:inline-flex}
 .fsdb-share-page .fsdb-detail-float-host,.fsdb-share-page .fsdb-detail-float-nav{display:none}
+.fsdb-share-page .fsdb-viewers-host{display:none}
 .fsdb-share-page .heading-outline-host:not(.is-sheet){display:none}
 .fsdb-share-page .fsdb-detail-float-nav::before{display:none}
 }
