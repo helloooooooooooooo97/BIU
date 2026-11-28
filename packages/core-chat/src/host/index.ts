@@ -1174,6 +1174,7 @@ export async function openSessionHttpPayload(ctx: Context, id: string, limitTurn
   const payload: Record<string, unknown> = {
     id: record.id,
     version: record.version,
+    busy: Boolean(ctx.agents?.isBusy?.(record.id)),
     events: window.events,
     hasMore: window.hasMore,
     totalTurns: window.totalTurns,
@@ -1827,11 +1828,13 @@ export function apply(ctx: Context) {
     }
     try {
       const turn = await agent.send(text, sendOpts)
+      const busy = ctx.agents.isBusy(agent.sessionId)
       route.send(200, {
         sessionId: agent.sessionId,
         text: turn.text,
         steps: turn.steps,
-        queued: Boolean(sendOpts.wait === false || ctx.agents.isBusy(agent.sessionId)),
+        busy,
+        queued: Boolean(sendOpts.wait === false || busy),
         inbox: ctx.agents.listInbox(agent.sessionId),
       })
     } catch (error) {

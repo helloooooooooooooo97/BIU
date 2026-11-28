@@ -40,6 +40,7 @@ test('a sent message is still readable after refresh, even if another session de
     }
     const opened = await openSessionHttpPayload(reloaded.ctx, record.id, 100)
     assert.equal(opened.status, 200)
+    assert.equal(opened.body.busy, false)
     const events = opened.body.events as Array<{ type: string; text?: string }>
     assert.equal(events.some((event) => event.type === 'user/message' && event.text === '你好'), true)
     await reloaded.stop()

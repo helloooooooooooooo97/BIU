@@ -226,6 +226,7 @@ const empty: SessionViewState = {
 
 type SessionPayload = {
   id: string
+  busy?: boolean
   events: SessionEvent[]
   hasMore?: boolean
   totalTurns?: number
@@ -334,6 +335,7 @@ export class SessionViewService extends Service {
   private sessionsRefreshTimer: ReturnType<typeof setTimeout> | null = null
   private sessionsRefreshForce = false
   private recordDetailTimer: ReturnType<typeof setTimeout> | null = null
+  private busyReconcileTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(ctx: Context) {
     super(ctx, 'sessionView')
@@ -355,10 +357,16 @@ export class SessionViewService extends Service {
     this.ctx.effect(() => () => {
       this.stopDispatchedPoll()
       if (this.recordDetailTimer != null) clearTimeout(this.recordDetailTimer)
+      if (this.busyReconcileTimer != null) clearTimeout(this.busyReconcileTimer)
     })
     const unregisterCache = registerWorkspaceCache('web-session-view-service', () => {
       this.cache.clear()
       this.locallyIdle.clear()
+      this.busyHoldUntil = 0
+      if (this.busyReconcileTimer != null) {
+        clearTimeout(this.busyReconcileTimer)
+        this.busyReconcileTimer = null
+      }
       this.loadGen += 1
       this.trajGen += 1
     })
@@ -553,9 +561,16 @@ export class SessionViewService extends Service {
   /** 路由指向已删除/不存在的会话：不报 404，回首页并打开最近一条。 */
   private async leaveMissingSession(sessionId: string) {
     this.cache.delete(sessionId)
+    this.busyHoldUntil = 0
+    this.clearBusyReconcileTimer()
+    const busySessions = { ...this.value.busySessions }
+    delete busySessions[sessionId]
     this.replace({
       error: undefined,
       sessionId: null,
+      busySessions,
+      pending: false,
+      agentStatus: 'idle',
       events: [],
       nodes: [],
       trajectory: [],
@@ -577,6 +592,7 @@ export class SessionViewService extends Service {
   }
 
   onSocketReconnect() {
+    void this.refreshSessions({ refresh: true })
     if (!this.value.sessionId || this.value.switchingSession) return
     void this.revalidate(this.value.sessionId, this.value.view)
   }
@@ -683,7 +699,7 @@ export class SessionViewService extends Service {
         this.value.events.some((item) => item.type === 'turn/end')
       if (!holdOpen && (locallyIdle || currentEnded)) return
       this.markLocalRun(id)
-      if (!holdOpen) this.markBusyHold()
+      if (!isOther && !holdOpen) this.markBusyHold()
       const alreadyBusy = Boolean(id && this.value.busySessions[id])
       const sessions = this.patchSessionBusy(id, true)
       if (isOther) {
@@ -720,7 +736,10 @@ export class SessionViewService extends Service {
 
     // idle
     this.markLocalIdle(id)
-    if (!isOther) this.busyHoldUntil = 0
+    if (!isOther) {
+      this.busyHoldUntil = 0
+      this.clearBusyReconcileTimer()
+    }
     const nextBusy = { ...this.value.busySessions }
     if (id && nextBusy[id]) delete nextBusy[id]
     const busyChanged = Boolean(id && this.value.busySessions[id])
@@ -764,6 +783,28 @@ export class SessionViewService extends Service {
     this.busyHoldUntil = Date.now() + BUSY_HOLD_MS
   }
 
+  private clearBusyReconcileTimer() {
+    if (this.busyReconcileTimer != null) {
+      clearTimeout(this.busyReconcileTimer)
+      this.busyReconcileTimer = null
+    }
+  }
+
+  /**
+   * 乐观 busy 保护期内若服务端已返回 not-busy，先暂缓清除，并在保护期结束后自动复核一次；
+   * 避免保护期挡掉唯一一次 idle 快照后，小人永远停在呼吸态。
+   */
+  private scheduleBusyHoldReconcile() {
+    if (this.busyReconcileTimer != null) return
+    const delay = Math.max(80, this.busyHoldUntil - Date.now() + 60)
+    this.busyReconcileTimer = setTimeout(() => {
+      this.busyReconcileTimer = null
+      const currentId = this.value.sessionId
+      if (!currentId || !this.value.busySessions[currentId]) return
+      void this.refreshSessions({ refresh: true })
+    }, delay)
+  }
+
   private markLocalRun(sessionId?: string | null) {
     if (sessionId) this.locallyIdle.delete(sessionId)
   }
@@ -804,7 +845,10 @@ export class SessionViewService extends Service {
     } else {
       this.markLocalIdle(sessionId)
       delete busySessions[sessionId]
-      if (sessionId === this.value.sessionId) this.busyHoldUntil = 0
+      if (sessionId === this.value.sessionId) {
+        this.busyHoldUntil = 0
+        this.clearBusyReconcileTimer()
+      }
     }
     const current = sessionId === this.value.sessionId
     const running = Boolean(busySessions[sessionId])
@@ -821,7 +865,9 @@ export class SessionViewService extends Service {
     let changed = false
     const currentId = this.value.sessionId
     const holdOpen = Date.now() < this.busyHoldUntil
+    const presentIds = new Set<string>()
     for (const item of sessions) {
+      presentIds.add(item.id)
       if (item.busy) {
         if (this.locallyIdle.has(item.id)) {
           if (busySessions[item.id]) {
@@ -835,12 +881,101 @@ export class SessionViewService extends Service {
           changed = true
         }
       } else if (busySessions[item.id]) {
-        if (item.id === currentId && holdOpen) continue
+        if (item.id === currentId && holdOpen) {
+          this.scheduleBusyHoldReconcile()
+          continue
+        }
         delete busySessions[item.id]
         changed = true
       }
     }
+    // 清理已被删除或已不在当前工作区列表中的过期 busySessions 键
+    for (const id of Object.keys(busySessions)) {
+      if (presentIds.has(id)) continue
+      if (id === currentId && holdOpen) {
+        this.scheduleBusyHoldReconcile()
+        continue
+      }
+      delete busySessions[id]
+      changed = true
+    }
+    for (const id of [...this.locallyIdle]) {
+      if (!presentIds.has(id)) this.locallyIdle.delete(id)
+    }
     return changed ? busySessions : null
+  }
+
+  /** 按 GET /api/agents/:id 的服务端权威 busy（或已结束的 turn/end 尾事件）校正当前会话呼吸态。 */
+  private reconcileBusyFromDetail(
+    sessionId: string,
+    body: SessionPayload,
+    events: SessionEvent[],
+  ): Partial<SessionViewState> {
+    const holdOpen = Date.now() < this.busyHoldUntil && sessionId === this.value.sessionId
+    const isCurrentBusy = Boolean(
+      this.value.busySessions[sessionId] ||
+        (sessionId === this.value.sessionId && (this.value.pending || this.value.agentStatus === 'running')),
+    )
+    if (typeof body.busy === 'boolean') {
+      if (!body.busy) {
+        if (holdOpen) {
+          if (isCurrentBusy) this.scheduleBusyHoldReconcile()
+          return {}
+        }
+        if (!isCurrentBusy) return {}
+        this.markLocalIdle(sessionId)
+        this.busyHoldUntil = 0
+        this.clearBusyReconcileTimer()
+        const busySessions = { ...this.value.busySessions }
+        delete busySessions[sessionId]
+        const sessions = this.patchSessionBusy(sessionId, false)
+        return {
+          busySessions,
+          ...(sessions ? { sessions } : {}),
+          pending: false,
+          agentStatus: 'idle',
+        }
+      }
+      if (this.locallyIdle.has(sessionId)) return {}
+      if (
+        this.value.busySessions[sessionId] &&
+        this.value.pending &&
+        this.value.agentStatus === 'running'
+      ) {
+        return {}
+      }
+      const busySessions = this.value.busySessions[sessionId]
+        ? this.value.busySessions
+        : { ...this.value.busySessions, [sessionId]: true as const }
+      const sessions = this.patchSessionBusy(sessionId, true)
+      return {
+        ...(busySessions === this.value.busySessions ? {} : { busySessions }),
+        ...(sessions ? { sessions } : {}),
+        pending: true,
+        agentStatus: 'running',
+      }
+    }
+    // 兼容未返回 body.busy 的旧接口/桩：若保护期已过且事件尾明确停在 turn/end，清掉过期呼吸态
+    if (
+      !holdOpen &&
+      isCurrentBusy &&
+      !turnInProgress(events) &&
+      events.some((item) => item.type === 'turn/end')
+    ) {
+      this.markLocalIdle(sessionId)
+      this.busyHoldUntil = 0
+      this.clearBusyReconcileTimer()
+      const busySessions = { ...this.value.busySessions }
+      delete busySessions[sessionId]
+      const sessions = this.patchSessionBusy(sessionId, false)
+      return {
+        busySessions,
+        ...(sessions ? { sessions } : {}),
+        pending: false,
+        agentStatus: 'idle',
+      }
+    }
+    return {}
   }
 
   upsertApproval(item: ApprovalItem) {
@@ -1168,6 +1303,7 @@ export class SessionViewService extends Service {
         dispatchedTasksByTurn: tasksByTurn,
         ...(dispatchedUsage ? { dispatchedUsage } : {}),
       })
+      const busyPatch = this.reconcileBusyFromDetail(sessionId, body, events)
       // 切会话 hold 期间即使 tail「碰巧相同」也必须落地，否则会一直停在上一段画面
       if (
         !this.value.switchingSession &&
@@ -1181,6 +1317,7 @@ export class SessionViewService extends Service {
           dispatchedTasksByTurn: tasksByTurn,
           dispatchedUsage,
           nodes,
+          ...busyPatch,
           ...this.rememberSessionInspector(sessionId, this.inspectorFromPayload(body), body.config?.goal),
         })
         this.syncDispatchedPoll()
@@ -1199,6 +1336,7 @@ export class SessionViewService extends Service {
         trajectory: this.wantsTrajectory(view) ? this.value.trajectory : [],
         switchingSession: false,
         error: undefined,
+        ...busyPatch,
         ...this.rememberSessionInspector(sessionId, this.inspectorFromPayload(body), body.config?.goal),
       })
       this.holdPreviousThread = false
@@ -1745,12 +1883,17 @@ export class SessionViewService extends Service {
         error?: string
         sessionId?: string
         text?: string
+        busy?: boolean
         queued?: boolean
         inbox?: InboxQueueItem[]
       }
       if (localId) this.removeLocalInbox(localId)
       if (!res.ok) throw new Error(data.error || `发送失败：${res.status}`)
       if (Array.isArray(data.inbox)) this.setInbox(data.inbox, data.sessionId ?? sessionId)
+      // 服务端同步执行完（如 /goal 斜杠命令或瞬间结束）且明确回报 busy:false 时，立即结束乐观呼吸态
+      if (data.busy === false) {
+        this.setAgentStatus('idle', undefined, data.sessionId ?? sessionId)
+      }
       // wait:false：HTTP 立刻返回，token / 状态走 WS。不要 GET 整页，会和首包 chunk 抢，看起来像先卡再整段弹出。
       if (typeof data.text === 'string' && data.text.startsWith('模型调用失败：')) {
         this.replace({ error: data.text })
