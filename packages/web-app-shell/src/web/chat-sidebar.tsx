@@ -293,7 +293,7 @@ const SessionRow = memo(function SessionRow({
       />
       {canExpand && expanded ? (
         <SidebarFold open animate={false} className="sidebar-session-list min-w-0">
-          <div className="flex min-w-0 flex-col" data-testid={`sidebar-session-subviews-${item.id}`}>
+          <div className="flex min-w-0 flex-col pl-[11px]" data-testid={`sidebar-session-subviews-${item.id}`}>
             <SidebarRow
               active={active && activeView === 'trajectory'}
               attrs={{
@@ -310,10 +310,10 @@ const SessionRow = memo(function SessionRow({
                 >
                   <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
                     <span className="sidebar-rail-icon">
-                      <MapIcon className="size-4 shrink-0 opacity-75" />
+                      <MapIcon className="size-4 shrink-0" />
                     </span>
                   </span>
-                  <span className="sidebar-label min-w-0 flex-1 truncate text-[13px]">轨迹</span>
+                  <span className="sidebar-label min-w-0 flex-1 truncate font-medium">轨迹</span>
                 </Link>
               }
             />
@@ -333,10 +333,10 @@ const SessionRow = memo(function SessionRow({
                 >
                   <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
                     <span className="sidebar-rail-icon">
-                      <SignalIcon className="size-4 shrink-0 opacity-75" />
+                      <SignalIcon className="size-4 shrink-0" />
                     </span>
                   </span>
-                  <span className="sidebar-label min-w-0 flex-1 truncate text-[13px]">用量</span>
+                  <span className="sidebar-label min-w-0 flex-1 truncate font-medium">用量</span>
                 </Link>
               }
             />
