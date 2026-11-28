@@ -739,7 +739,7 @@ export const ChannelFloatingSidebar = memo(function ChannelFloatingSidebar({
 
   return (
     <aside
-      className="pointer-events-none absolute top-14 right-3 bottom-24 z-15 flex items-start justify-end"
+      className="pointer-events-none absolute top-0 right-3 bottom-24 z-15 flex items-start justify-end"
       data-testid="channel-floating-sidebar"
       data-open={open ? 'true' : 'false'}
       data-pinned={pinned ? 'true' : 'false'}
