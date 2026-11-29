@@ -224,6 +224,65 @@ describe('PageRecordPreviewCard', () => {
     })
   })
 
+  test('in DM falls back to workspace-members email when older backend rejects accountId with 邮箱不能为空', async () => {
+    const accessBodies: Array<Record<string, unknown>> = []
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/api/db/read?path=%2Fpages%2Fp205')) {
+        return new Response(
+          JSON.stringify({ value: { id: 'p205', title: '分享测试', shareScope: '共享', shareRole: '管理' } }),
+          { status: 200 },
+        )
+      }
+      if (url.includes('/api/db/content?path=%2Fpages%2Fp205')) {
+        return new Response(JSON.stringify({ value: '正文' }), { status: 200 })
+      }
+      if (url.includes('/api/db/read?path=%2Fworkspace-members%2Facc-lulu')) {
+        return new Response(
+          JSON.stringify({ value: { id: 'acc-lulu', email: 'lulu@example.com', membershipKind: 'member' } }),
+          { status: 200 },
+        )
+      }
+      if (url.includes('/api/account/access')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        accessBodies.push(body)
+        if (!body.email) {
+          return new Response(JSON.stringify({ error: '邮箱不能为空' }), { status: 400 })
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      return new Response('{}', { status: 404 })
+    }) as typeof fetch
+
+    const view = render(
+      <PageRecordPreviewCard
+        pick={{ kind: 'page', id: 'p205', label: '分享测试', path: '/pages/p205', route: '/database/pages/record/p205' }}
+        channelId="dm-1"
+        isDm
+        peerAccountId="acc-lulu"
+        peerName="lulu"
+      />,
+    )
+
+    await waitFor(() => {
+      expect(view.getByTestId('chat-page-preview-grant-p205')).toBeTruthy()
+    })
+    fireEvent.click(view.getByTestId('chat-page-preview-grant-p205'))
+    fireEvent.click(document.body.querySelector('[data-testid="chat-page-preview-grant-role-editor-p205"]')!)
+
+    await waitFor(() => {
+      expect(view.container.textContent).toContain('已授权给lulu（可编辑）')
+    })
+    expect(accessBodies).toHaveLength(2)
+    expect(accessBodies[1]).toEqual({
+      collection: '/pages',
+      recordId: 'p205',
+      role: 'editor',
+      email: 'lulu@example.com',
+      collaboratorKind: 'internal',
+    })
+  })
+
   test('hides grant button when viewer only has non-manager shareRole', async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
