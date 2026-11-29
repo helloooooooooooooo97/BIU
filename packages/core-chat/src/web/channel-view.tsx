@@ -1848,9 +1848,9 @@ export const ChannelStage = memo(function ChannelStage({
                         ) : null}
                         {!activeThreadRootId && showUnreadDivider ? (
                           <div className="my-2 flex items-center gap-3" data-testid="channel-unread-divider">
-                            <span className="h-px flex-1 bg-rose-500/40" />
-                            <span className="text-[11px] font-medium text-rose-500">以下是新消息</span>
-                            <span className="h-px flex-1 bg-rose-500/40" />
+                            <span className="h-px flex-1 bg-(--biu-color-emphasis-border)" />
+                            <span className="text-[11px] font-medium text-(--biu-color-emphasis)">以下是新消息</span>
+                            <span className="h-px flex-1 bg-(--biu-color-emphasis-border)" />
                           </div>
                         ) : null}
                         <div
@@ -1896,7 +1896,7 @@ export const ChannelStage = memo(function ChannelStage({
                       <button
                         type="button"
                         data-testid="channel-new-messages-pill"
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-(--biu-color-border) bg-(--biu-color-bg) px-3 py-1 text-[12px] font-medium text-(--biu-color-text) shadow-sm hover:bg-(--biu-color-bg-hover)"
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-(--biu-color-emphasis-border) bg-(--biu-color-bg) px-3 py-1 text-[12px] font-medium text-(--biu-color-emphasis) shadow-sm hover:bg-(--biu-color-emphasis-muted)"
                         onClick={scrollToBottom}
                       >
                         <ArrowDownIcon className="size-3.5" />
