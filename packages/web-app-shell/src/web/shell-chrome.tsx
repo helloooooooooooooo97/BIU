@@ -25,6 +25,7 @@ import { TagChip } from '@biu/biu-ui/tag-chip'
 import { ConfirmDialog } from '@biu/biu-ui/confirm-dialog'
 import { chromeIcon } from './chrome-icon.ts'
 import { applyNoticeClick, markAllNoticesRead, noticeIdOf } from './notice-open.ts'
+import { NoticeApprovalModal } from './notice-approval-modal.tsx'
 import {
   THEME_ACCENTS,
   applyAccent,
@@ -3543,6 +3544,7 @@ function NoticeBell({
   const inbox = rows.filter((row) => row.read !== true)
   const badge = unread.length > 99 ? '99+' : unread.length ? String(unread.length) : ''
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const [approvalNotice, setApprovalNotice] = useState<NoticeRow | null>(null)
 
   const markAllRead = () => {
     const targets = inbox.map((item) => item.id).filter(Boolean)
@@ -3554,6 +3556,11 @@ function NoticeBell({
 
   const openRow = (row: NoticeRow) => {
     if (!row.id) return
+    if (String(row.kind ?? '').trim() === 'approval') {
+      onOpenChange(false)
+      setApprovalNotice(row)
+      return
+    }
     setRows((prev) => prev.map((item) => (item.id === row.id ? { ...item, read: true } : item)))
     const href = applyNoticeClick(row)
     void apiFetch('/api/db/update', {
@@ -3655,6 +3662,20 @@ function NoticeBell({
             <p className="shell-chrome-pop-empty">暂无通知</p>
           )}
         </AnchorMenu>
+      ) : null}
+      {approvalNotice ? (
+        <NoticeApprovalModal
+          noticeId={approvalNotice.id}
+          noticeTitle={approvalNotice.title}
+          noticeBody={approvalNotice.body}
+          onClose={() => setApprovalNotice(null)}
+          onResolved={() => {
+            setRows((prev) =>
+              prev.map((item) => (item.id === approvalNotice.id ? { ...item, read: true } : item)),
+            )
+            load()
+          }}
+        />
       ) : null}
     </div>
   )

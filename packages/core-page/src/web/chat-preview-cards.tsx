@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   ArrowPathIcon,
   ArrowsPointingInIcon,
@@ -14,7 +15,6 @@ import {
   UserPlusIcon,
   ViewColumnsIcon,
 } from '@heroicons/react/16/solid'
-import { HeadlessDismiss } from '@biu/biu-ui'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { onAppEvents } from '@biu/biu-ui/app-events'
 import type { DbRecord } from '@biu/type-file-system'
@@ -45,13 +45,13 @@ export type ChatEmbedSlotProps = {
 type GrantRole = 'viewer' | 'commenter' | 'editor'
 
 const GRANT_ROLE_OPTIONS: Array<{ role: GrantRole; label: string; desc: string }> = [
-  { role: 'viewer', label: '可查看', desc: '仅可浏览页面内容' },
+  { role: 'editor', label: '可编辑', desc: '默认 · 可查看、评论并修改正文' },
   { role: 'commenter', label: '可评论', desc: '可查看并发表评论' },
-  { role: 'editor', label: '可编辑', desc: '可查看、评论并修改正文' },
+  { role: 'viewer', label: '可查看', desc: '仅可浏览页面内容' },
 ]
 
 function grantRoleLabel(role: GrantRole): string {
-  return GRANT_ROLE_OPTIONS.find((item) => item.role === role)?.label ?? '可查看'
+  return GRANT_ROLE_OPTIONS.find((item) => item.role === role)?.label ?? '可编辑'
 }
 
 type PreviewFetchResult<T> =
@@ -491,14 +491,14 @@ function useViewportVisibility(node: HTMLElement | null) {
   return { everVisible, currentlyVisible }
 }
 
-async function submitAccessRequest(collection: string, recordId: string) {
+async function submitAccessRequest(collection: string, recordId: string, requestedRole: GrantRole = 'editor') {
   const res = await apiFetch('/api/account/access-requests', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       collection,
       recordId,
-      requestedRole: 'viewer',
+      requestedRole,
       note: '来自聊天预览卡片申请访问',
     }),
   })
@@ -546,10 +546,55 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
   const [reqPhase, setReqPhase] = useState<'idle' | 'submitting' | 'sent' | 'error'>('idle')
   const [reqError, setReqError] = useState('')
   const [grantMenuOpen, setGrantMenuOpen] = useState(false)
+  const [grantMenuPos, setGrantMenuPos] = useState<{ top?: number; bottom?: number; right: number } | null>(null)
   const [grantPhase, setGrantPhase] = useState<'idle' | 'granting' | 'granted' | 'error'>('idle')
   const [grantedRole, setGrantedRole] = useState<GrantRole | null>(null)
   const [grantError, setGrantError] = useState('')
+  const grantBtnRef = useRef<HTMLButtonElement | null>(null)
   const grantMenuRef = useRef<HTMLDivElement | null>(null)
+
+  const toggleGrantMenu = () => {
+    if (grantMenuOpen) {
+      setGrantMenuOpen(false)
+      return
+    }
+    const rect = grantBtnRef.current?.getBoundingClientRect()
+    if (rect && typeof window !== 'undefined') {
+      const right = Math.max(8, window.innerWidth - rect.right)
+      const spaceBelow = window.innerHeight - rect.bottom
+      if (spaceBelow < 190 && rect.top > 190) {
+        setGrantMenuPos({ bottom: Math.max(8, window.innerHeight - rect.top + 6), right })
+      } else {
+        setGrantMenuPos({ top: Math.max(8, rect.bottom + 6), right })
+      }
+    } else {
+      setGrantMenuPos({ top: 48, right: 16 })
+    }
+    setGrantMenuOpen(true)
+  }
+
+  useEffect(() => {
+    if (!grantMenuOpen) return
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null
+      if (grantBtnRef.current?.contains(target) || grantMenuRef.current?.contains(target)) return
+      setGrantMenuOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setGrantMenuOpen(false)
+    }
+    const onScrollOrResize = () => setGrantMenuOpen(false)
+    window.addEventListener('mousedown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('scroll', onScrollOrResize, true)
+    window.addEventListener('resize', onScrollOrResize)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('scroll', onScrollOrResize, true)
+      window.removeEventListener('resize', onScrollOrResize)
+    }
+  }, [grantMenuOpen])
 
   useEffect(() => {
     if (!recordId || !everVisible) return
@@ -714,8 +759,9 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
 
           <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
             {showGrant && grantTarget ? (
-              <div className="relative" ref={grantMenuRef}>
+              <div className="relative">
                 <button
+                  ref={grantBtnRef}
                   type="button"
                   disabled={grantPhase === 'granting'}
                   data-testid={`chat-page-preview-grant-${recordId}`}
@@ -729,13 +775,13 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
                       ? `将此页面直接授权给 ${grantTarget.label}`
                       : '将此页面动态授权给当前群聊（退群自动收回）'
                   }
-                  onClick={() => setGrantMenuOpen((open) => !open)}
+                  onClick={toggleGrantMenu}
                 >
                   {grantPhase === 'granted' ? (
                     <>
                       <CheckIcon className="size-3.5" />
                       <span>
-                        已授权给{grantTarget.label}（{grantRoleLabel(grantedRole ?? 'viewer')}）
+                        已授权给{grantTarget.label}（{grantRoleLabel(grantedRole ?? 'editor')}）
                       </span>
                     </>
                   ) : (
@@ -750,34 +796,43 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
                     </>
                   )}
                 </button>
-                {grantMenuOpen ? (
-                  <HeadlessDismiss onDismiss={() => setGrantMenuOpen(false)} insideRef={grantMenuRef}>
-                    <div
-                      role="menu"
-                      data-testid={`chat-page-preview-grant-menu-${recordId}`}
-                      className="absolute top-[calc(100%+4px)] right-0 z-50 w-44 rounded-[var(--biu-radius-popover)] border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover) p-1 shadow-(--biu-shadow-popover)"
-                    >
-                      <div className="px-2 py-1 text-[10.5px] font-medium text-(--biu-color-text-subtle)">
-                        {grantTarget.kind === 'account'
-                          ? `个人授权 · ${grantTarget.label}`
-                          : '动态群授权 · 退群收回'}
-                      </div>
-                      {GRANT_ROLE_OPTIONS.map((opt) => (
-                        <button
-                          key={opt.role}
-                          type="button"
-                          role="menuitem"
-                          data-testid={`chat-page-preview-grant-role-${opt.role}-${recordId}`}
-                          className="flex w-full cursor-pointer flex-col items-start rounded-md border-0 bg-transparent px-2 py-1.5 text-left transition-colors hover:bg-(--biu-color-bg-popover-hover)"
-                          onClick={() => runGrant(opt.role)}
-                        >
-                          <span className="text-[12px] font-medium text-(--biu-color-text)">{opt.label}</span>
-                          <span className="text-[10.5px] text-(--biu-color-text-subtle)">{opt.desc}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </HeadlessDismiss>
-                ) : null}
+                {grantMenuOpen && grantMenuPos && typeof document !== 'undefined'
+                  ? createPortal(
+                      <div
+                        ref={grantMenuRef}
+                        role="menu"
+                        data-testid={`chat-page-preview-grant-menu-${recordId}`}
+                        style={{
+                          position: 'fixed',
+                          zIndex: 9999,
+                          right: grantMenuPos.right,
+                          ...(grantMenuPos.top !== undefined ? { top: grantMenuPos.top } : {}),
+                          ...(grantMenuPos.bottom !== undefined ? { bottom: grantMenuPos.bottom } : {}),
+                        }}
+                        className="w-48 rounded-[var(--biu-radius-popover)] border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover) p-1 shadow-(--biu-shadow-popover)"
+                      >
+                        <div className="px-2 py-1 text-[10.5px] font-medium text-(--biu-color-text-subtle)">
+                          {grantTarget.kind === 'account'
+                            ? `个人授权 · ${grantTarget.label}`
+                            : '动态群授权 · 退群收回'}
+                        </div>
+                        {GRANT_ROLE_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.role}
+                            type="button"
+                            role="menuitem"
+                            data-testid={`chat-page-preview-grant-role-${opt.role}-${recordId}`}
+                            className="flex w-full cursor-pointer flex-col items-start rounded-md border-0 bg-transparent px-2 py-1.5 text-left transition-colors hover:bg-(--biu-color-bg-popover-hover)"
+                            onClick={() => runGrant(opt.role)}
+                          >
+                            <span className="text-[12px] font-medium text-(--biu-color-text)">{opt.label}</span>
+                            <span className="text-[10.5px] text-(--biu-color-text-subtle)">{opt.desc}</span>
+                          </button>
+                        ))}
+                      </div>,
+                      document.body,
+                    )
+                  : null}
               </div>
             ) : null}
             <button

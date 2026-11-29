@@ -144,7 +144,11 @@ describe('PageRecordPreviewCard', () => {
     expect(revealed).toEqual([{ collection: '/pages', recordId: 'p100', unique: true }])
 
     fireEvent.click(view.getByTestId('chat-page-preview-grant-p100'))
-    fireEvent.click(view.getByTestId('chat-page-preview-grant-role-viewer-p100'))
+    const menu = document.body.querySelector('[data-testid="chat-page-preview-grant-menu-p100"]') as HTMLElement | null
+    expect(menu).toBeTruthy()
+    expect(menu?.style.position).toBe('fixed')
+    expect(view.container.contains(menu)).toBe(false)
+    fireEvent.click(menu!.querySelector('[data-testid="chat-page-preview-grant-role-viewer-p100"]')!)
     await waitFor(() => {
       expect(view.container.textContent).toContain('已授权给本群（可查看）')
     })
@@ -200,22 +204,22 @@ describe('PageRecordPreviewCard', () => {
 
     // 首次失败必须明确展示错误，绝不静默吞错或藏按钮
     fireEvent.click(view.getByTestId('chat-page-preview-grant-p200'))
-    fireEvent.click(view.getByTestId('chat-page-preview-grant-role-editor-p200'))
+    fireEvent.click(document.body.querySelector('[data-testid="chat-page-preview-grant-role-editor-p200"]')!)
     await waitFor(() => {
       expect(view.getByTestId('chat-page-preview-grant-error-p200').textContent).toContain('对方不是当前空间的成员')
     })
 
     // 重试成功发送 accountId（而非 channelId）
     fireEvent.click(view.getByTestId('chat-page-preview-grant-p200'))
-    fireEvent.click(view.getByTestId('chat-page-preview-grant-role-viewer-p200'))
+    fireEvent.click(document.body.querySelector('[data-testid="chat-page-preview-grant-role-editor-p200"]')!)
     await waitFor(() => {
-      expect(view.container.textContent).toContain('已授权给lulu（可查看）')
+      expect(view.container.textContent).toContain('已授权给lulu（可编辑）')
     })
     const payload = JSON.parse(posted[1] || '{}')
     expect(payload).toEqual({
       collection: '/pages',
       recordId: 'p200',
-      role: 'viewer',
+      role: 'editor',
       accountId: 'acc-lulu',
     })
   })
@@ -286,7 +290,7 @@ describe('PageRecordPreviewCard', () => {
     expect(JSON.parse(posted[0] || '{}')).toMatchObject({
       collection: '/pages',
       recordId: 'secret1',
-      requestedRole: 'viewer',
+      requestedRole: 'editor',
     })
 
     // 授权后收到 fsdb:change 自动刷新并亮起
@@ -519,7 +523,7 @@ describe('PageBlockPreviewCard', () => {
     expect(JSON.parse(posted[0] || '{}')).toMatchObject({
       collection: '/pages',
       recordId: 'p300',
-      requestedRole: 'viewer',
+      requestedRole: 'editor',
     })
   })
 

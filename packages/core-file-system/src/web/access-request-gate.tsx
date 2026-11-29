@@ -47,7 +47,7 @@ export function AccessRequestGate({
   onRetry?: () => void
   onBack?: () => void
 }) {
-  const [role, setRole] = useState<AccessRequestRole>('viewer')
+  const [role, setRole] = useState<AccessRequestRole>('editor')
   const [note, setNote] = useState('')
   const [pending, setPending] = useState<AccessRequestItem | null>(null)
   const [submittedSilent, setSubmittedSilent] = useState(false)
