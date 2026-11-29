@@ -421,7 +421,7 @@ test('text style bubble opens for text selected inside a table cell while table 
   editor.destroy()
 })
 
-test('registerBlock requires plugin id', () => {
+test('registerBlock requires plugin id, kind, and View function', () => {
   const ctx = new Context()
   new BlockEditorService(ctx)
   assert.throws(
@@ -433,6 +433,26 @@ test('registerBlock requires plugin id', () => {
         View: () => null,
       }),
     /plugin id/,
+  )
+  assert.throws(
+    () =>
+      ctx.blockEditor.registerBlock({
+        type: 'reading-meter',
+        plugin: 'page-reading-meter',
+        label: '阅读时长',
+        render: () => null,
+      } as unknown as Parameters<BlockEditorService['registerBlock']>[0]),
+    /kind.*type/,
+  )
+  assert.throws(
+    () =>
+      ctx.blockEditor.registerBlock({
+        kind: 'reading-meter',
+        plugin: 'page-reading-meter',
+        label: '阅读时长',
+        render: () => null,
+      } as unknown as Parameters<BlockEditorService['registerBlock']>[0]),
+    /View.*render/,
   )
 })
 
