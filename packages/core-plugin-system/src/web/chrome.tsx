@@ -1,6 +1,6 @@
 import { ActivationScopeCell } from '@biu/biu-ui/activation-scope-cell'
 import type { DbRecord } from '@biu/type-file-system'
-import type { CollectionChrome, FsCellProps } from '@biu/type-file-system/ui'
+import type { CollectionChrome, FsActionProps, FsCellProps } from '@biu/type-file-system/ui'
 
 function PluginTitle({ record, label }: { record: DbRecord; label: string }) {
   const enabled =
@@ -29,8 +29,27 @@ function PluginActivationCell({ value, record }: FsCellProps) {
   )
 }
 
+function PluginActivationAction({ action, record, busy, renderDefault }: FsActionProps) {
+  const installed = record?.installed === true || record?.installed === 'true'
+  if ((action.id === 'start' || action.id === 'stop') && installed) {
+    const trigger = renderDefault?.({ onClick: (event) => event.stopPropagation() })
+    return (
+      <ActivationScopeCell
+        kind="plugin"
+        resourceId={String(record?.id ?? '')}
+        summary={String(record?.activationScope ?? '')}
+        disabled={busy}
+        trigger={trigger}
+        align="end"
+      />
+    )
+  }
+  return renderDefault?.() ?? null
+}
+
 export const pluginsChrome: CollectionChrome = {
   Title: PluginTitle,
+  Action: PluginActivationAction,
   cells: {
     activationScope: PluginActivationCell,
   },

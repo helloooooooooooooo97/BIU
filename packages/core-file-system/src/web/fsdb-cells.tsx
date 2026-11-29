@@ -21,6 +21,7 @@ import {
   PaperAirplaneIcon,
   PencilSquareIcon,
   PlayIcon,
+  ShareIcon,
   SparklesIcon,
   StopIcon,
   TrashIcon,
@@ -38,6 +39,7 @@ import {
   resolveFieldType,
   type ViewMode,
 } from './fields.ts'
+import { isShareableCollection } from './database-path.ts'
 import { isViewCatalogField, selectedViewCatalogOption, subscribeViewCatalog } from './view-catalog.ts'
 import { ViewCatalogGlyph } from './view-catalog-glyph.tsx'
 import { AttachmentFile, UrlHref } from './cell-media.tsx'
@@ -58,6 +60,7 @@ export function actionIcon(id: string, opts?: { fallback?: boolean; className?: 
   if (id === 'sync-from-directory') return <ArrowDownTrayIcon aria-hidden className={cls} />
   if (id === 'sync-to-directory') return <ArrowUpTrayIcon aria-hidden className={cls} />
   if (id === 'deliver') return <PaperAirplaneIcon aria-hidden className={cls} />
+  if (id === 'share') return <ShareIcon aria-hidden className={cls} />
   if (id === 'add-child' || id === 'add-subpage' || id === 'add-subtask') return <PlusIcon aria-hidden className={cls} />
   if (id === 'chat' || id === 'report' || id === 'progress') return <ChatBubbleLeftRightIcon aria-hidden className={cls} />
   if (id === 'fork') {
@@ -532,4 +535,9 @@ export function placedActions(schema: CollectionSchema | undefined, place: 'row'
 
 export function visibleActions(schema: CollectionSchema | undefined, row: DbRecord, place: 'row' | 'detail') {
   return placedActions(schema, place).filter((action) => matchActionWhen(row, action.when))
+}
+
+/** 集合在表格中是否展示「动作」列：声明了行级动作或支持记录级分享的集合统一展示。 */
+export function hasRowActionColumn(collectionPath: string, schema?: CollectionSchema | null) {
+  return placedActions(schema ?? undefined, 'row').length > 0 || isShareableCollection(collectionPath, schema)
 }

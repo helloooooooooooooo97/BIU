@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactElement } from 'react'
 import { apiFetch } from './api-client.ts'
 import { HeadlessPopover } from './headless-popover.tsx'
 
@@ -67,12 +67,17 @@ export function ActivationScopeCell({
   summary,
   builtin,
   disabled,
+  trigger,
+  align = 'start',
 }: {
   kind: ActivationResourceKind
   resourceId: string
   summary: string
   builtin?: boolean
   disabled?: boolean
+  /** 自定义触发器（例如表格「启用 / 停用」动作按钮）；不传则渲染默认胶囊按钮。 */
+  trigger?: ReactElement
+  align?: 'start' | 'center' | 'end'
 }) {
   ensureStyle()
   const [open, setOpen] = useState(false)
@@ -141,6 +146,7 @@ export function ActivationScopeCell({
   }, [detail?.agents, query])
 
   if ((kind === 'mcp' && builtin) || disabled) {
+    if (trigger) return trigger
     return (
       <span className={`biu-act-pill is-readonly${displaySummary !== '停用' ? ' is-on' : ''}`}>
         {displaySummary || '内置'}
@@ -163,16 +169,18 @@ export function ActivationScopeCell({
       open={open}
       onOpenChange={setOpen}
       side="bottom"
-      align="start"
+      align={align}
       trigger={
-        <button
-          type="button"
-          className={`biu-act-pill${isOnVisual ? ' is-on' : ''}`}
-          data-testid={`activation-scope-${kind}-${resourceId}`}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {displaySummary || '停用'}
-        </button>
+        trigger ?? (
+          <button
+            type="button"
+            className={`biu-act-pill${isOnVisual ? ' is-on' : ''}`}
+            data-testid={`activation-scope-${kind}-${resourceId}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {displaySummary || '停用'}
+          </button>
+        )
       }
     >
       <div
@@ -260,6 +268,8 @@ export function ActivationScopeCell({
             >
               关闭全空间默认
             </button>
+          ) : kind !== 'plugin' && isOff ? (
+            <p className="biu-act-hint">选择「仅自己」或「空间默认」启用后，可继续指定生效的代理范围。</p>
           ) : null}
         </div>
 

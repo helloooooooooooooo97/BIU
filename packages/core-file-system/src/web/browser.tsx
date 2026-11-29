@@ -134,7 +134,7 @@ import { BrowserDialogs } from './browser-dialogs.tsx'
 export { WindowedTable } from './windowed-table.tsx'
 import { useStickyToolbar } from './sticky-toolbar.ts'
 import { useToolbarOverflow } from './toolbar-overflow.ts'
-import { draftFromRecord, sameStringDraft, placedActions } from './fsdb-cells.tsx'
+import { draftFromRecord, hasRowActionColumn, sameStringDraft } from './fsdb-cells.tsx'
 import { ensureFsdbStyle } from './fsdb-style.ts'
 import {
   DATA_COLLECTION_PATH,
@@ -891,7 +891,7 @@ export function CollectionBrowser({
         view,
         sheet
           ? collectSheetColumns(sheetPack)
-          : pinActionColumn(schema, view.columns, placedActions(schema, 'row').length > 0),
+          : pinActionColumn(schema, view.columns, hasRowActionColumn(dataPath, schema)),
       )
     }
     if (cached) {
@@ -1276,7 +1276,7 @@ export function CollectionBrowser({
           view,
           sheet
             ? collectSheetColumns(sheetPack)
-            : pinActionColumn(nextSchema, view.columns, placedActions(nextSchema, 'row').length > 0),
+            : pinActionColumn(nextSchema, view.columns, hasRowActionColumn(dataPath, nextSchema)),
           {
             sorts: pendingView.sorts,
             groupBy: pendingView.groupBy,
@@ -1573,7 +1573,7 @@ export function CollectionBrowser({
             : pinActionColumn(
                 cached?.stat?.schema,
                 next.columns,
-                placedActions(cached?.stat?.schema, 'row').length > 0,
+                hasRowActionColumn(collectionPath, cached?.stat?.schema),
               ),
         )
       }
@@ -1811,7 +1811,7 @@ export function CollectionBrowser({
   }, [collectionPath])
   const bodyKey = contentFieldKey(schema)
   const entries = useMemo(() => fieldEntries(schema), [schema])
-  const rowActionColumn = placedActions(schema, 'row').length > 0
+  const rowActionColumn = hasRowActionColumn(collectionPath, schema)
   const allColumns = useMemo(
     () => [
       ...entries.filter((item) => isListColumn(item.key) && item.key !== bodyKey && resolveFieldType(item.field) !== 'file'),
@@ -3434,6 +3434,7 @@ export function CollectionBrowser({
         busy={acting}
         nested={nested}
         labelOf={labelOf}
+        share={isShareableCollection(collectionPath, paintSchema) ? { collectionPath, localOnly: localData } : null}
         onRunAction={(target, action) => {
           void runAction(target, action)
         }}

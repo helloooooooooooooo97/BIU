@@ -2,7 +2,7 @@ import { apiFetch } from '@biu/biu-ui/api-client'
 import { ActivationScopeCell } from '@biu/biu-ui/activation-scope-cell'
 import { useRef, useState, type ChangeEvent } from 'react'
 import type { Context } from 'cordis'
-import type { DatabaseUi, FsCellProps, FsViewProps } from '@biu/type-file-system/ui'
+import type { CollectionChrome, DatabaseUi, FsActionProps, FsCellProps, FsViewProps } from '@biu/type-file-system/ui'
 import { AttachmentList } from '@biu/biu-ui'
 
 export const name = 'host-skills-ui'
@@ -44,7 +44,25 @@ export function SkillActivationCell({ value, record }: FsCellProps) {
   )
 }
 
-export const skillsChrome = {
+export function SkillActivationAction({ action, record, busy, renderDefault }: FsActionProps) {
+  if (action.id === 'enable' || action.id === 'disable') {
+    const trigger = renderDefault?.({ onClick: (event) => event.stopPropagation() })
+    return (
+      <ActivationScopeCell
+        kind="skill"
+        resourceId={String(record?.id ?? '')}
+        summary={String(record?.activationScope ?? '')}
+        disabled={busy}
+        trigger={trigger}
+        align="end"
+      />
+    )
+  }
+  return renderDefault?.() ?? null
+}
+
+export const skillsChrome: CollectionChrome = {
+  Action: SkillActivationAction,
   cells: {
     activationScope: SkillActivationCell,
     fileList: SkillFilesCell,

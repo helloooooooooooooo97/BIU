@@ -1,10 +1,65 @@
-import { memo, type ReactNode } from 'react'
-import { CheckIcon } from '@heroicons/react/16/solid'
+import { Fragment, Suspense, lazy, memo, useState, type MouseEventHandler, type ReactNode } from 'react'
+import { CheckIcon, ShareIcon } from '@heroicons/react/16/solid'
 import { BoolBox } from '@biu/biu-ui/bool-box'
+import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { actionTone } from '@biu/biu-ui/tag-chip'
 import type { CollectionActionInfo, CollectionSchema, DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
+import { PLUGINS_COLLECTION_PATH } from './database-path.ts'
 import { actionIcon, placedActions, visibleActions } from './fsdb-cells.tsx'
+
+const LazySharePanel = lazy(() => import('./share-popover.tsx').then((m) => ({ default: m.SharePanel })))
+
+function RowShareAction({
+  collection,
+  recordId,
+  title,
+  localOnly,
+  disabled,
+}: {
+  collection: string
+  recordId: string
+  title: string
+  localOnly: boolean
+  disabled: boolean
+}) {
+  const [open, setOpen] = useState(false)
+  return (
+    <HeadlessPopover
+      open={open}
+      onOpenChange={setOpen}
+      side="bottom"
+      align="end"
+      exclusiveGroup="fsdb-share-popover"
+      trigger={
+        <button
+          type="button"
+          className="fsdb-action-btn"
+          style={{ ['--biu-tag' as string]: actionTone('share') }}
+          aria-label={`分享 ${title}`}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          data-testid={`fsdb-row-share-${recordId}`}
+          disabled={disabled}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <ShareIcon aria-hidden className="size-[14px]" />
+          <span>分享</span>
+        </button>
+      }
+    >
+      <div onClick={(event) => event.stopPropagation()}>
+        <Suspense fallback={null}>
+          <LazySharePanel
+            target={{ kind: 'record', collection, recordId, title }}
+            localOnly={localOnly}
+            embedded
+          />
+        </Suspense>
+      </div>
+    </HeadlessPopover>
+  )
+}
 
 export const RowCheck = memo(function RowCheck({
   id,
@@ -50,6 +105,7 @@ export const RecordActions = memo(function RecordActions({
   busy,
   nested,
   labelOf,
+  share,
   onRunAction,
 }: {
   row: DbRecord
@@ -59,6 +115,7 @@ export const RecordActions = memo(function RecordActions({
   busy: boolean
   nested: boolean
   labelOf: (row: DbRecord) => string
+  share?: { collectionPath: string; localOnly: boolean } | null
   onRunAction: (row: DbRecord, action: CollectionActionInfo) => void
 }) {
   const Actions = useChrome ? chrome?.Actions : undefined
@@ -66,6 +123,22 @@ export const RecordActions = memo(function RecordActions({
   const placed = placedActions(paintSchema, 'row').filter(
     (action) => !nested || (action.id !== 'open-split' && action.id !== 'open-page'),
   )
+  const canShareRow = Boolean(
+    share &&
+      row.id &&
+      !(share.collectionPath === PLUGINS_COLLECTION_PATH && row.builtin === true),
+  )
+  const shareButton =
+    canShareRow && share ? (
+      <RowShareAction
+        key="row-share"
+        collection={share.collectionPath}
+        recordId={String(row.id)}
+        title={labelOf(row)}
+        localOnly={share.localOnly}
+        disabled={busy}
+      />
+    ) : null
   const finish = (action: CollectionActionInfo) => {
     onRunAction(row, action)
   }
@@ -75,8 +148,13 @@ export const RecordActions = memo(function RecordActions({
     </div>
   )
   if (Actions) {
-    if (!placed.length) return null
-    return wrap(<Actions actions={placed} record={row} busy={busy} place="row" run={finish} />)
+    if (!placed.length && !shareButton) return null
+    return wrap(
+      <>
+        {placed.length ? <Actions actions={placed} record={row} busy={busy} place="row" run={finish} /> : null}
+        {shareButton}
+      </>,
+    )
   }
   const allowedActionIds = Array.isArray(row.actionIds) ? new Set(row.actionIds.map(String)) : null
   const rowSource = String(row.tablePath ?? '')
@@ -85,26 +163,60 @@ export const RecordActions = memo(function RecordActions({
     .filter((action) => !action.collection || !rowSource || action.collection === rowSource)
     .filter((action) => !nested || (action.id !== 'open-split' && action.id !== 'open-page'))
     .filter((action) => Action || actionIcon(action.id) || action.id === 'open-split' || action.id === 'open-page')
-  if (!rowShown.length) return null
-  return wrap(
-    rowShown.map((action) => {
-      const run = () => finish(action)
-      if (Action) return <Action key={action.id} action={action} record={row} busy={busy} run={run} />
-      const glyph = actionIcon(action.id)
-      return (
-        <button
-          key={action.id}
-          type="button"
-          className={`fsdb-action-btn${action.tone === 'danger' ? ' is-danger' : ''}`}
-          style={{ ['--biu-tag' as string]: actionTone(action.id, action.tone) }}
-          aria-label={`${action.label} ${labelOf(row)}`}
-          disabled={busy}
-          onClick={run}
-        >
-          {glyph}
-          <span>{action.label}</span>
-        </button>
+  if (!rowShown.length && !shareButton) return null
+  const hasEnableDisablePair =
+    rowShown.some((item) => item.id === 'enable') && rowShown.some((item) => item.id === 'disable')
+  const hasStartStopPair =
+    rowShown.some((item) => item.id === 'start') && rowShown.some((item) => item.id === 'stop')
+  const keyOf = (action: CollectionActionInfo) => {
+    if (!hasEnableDisablePair && (action.id === 'enable' || action.id === 'disable')) {
+      return 'activation-enable-disable'
+    }
+    if (!hasStartStopPair && (action.id === 'start' || action.id === 'stop')) {
+      return 'activation-start-stop'
+    }
+    return action.id
+  }
+  const items: ReactNode[] = []
+  let shareInserted = false
+  for (const action of rowShown) {
+    if (shareButton && !shareInserted && action.tone === 'danger') {
+      items.push(shareButton)
+      shareInserted = true
+    }
+    const run = () => finish(action)
+    const glyph = actionIcon(action.id)
+    const renderDefault = (overrides?: { onClick?: MouseEventHandler<HTMLButtonElement> }) => (
+      <button
+        type="button"
+        className={`fsdb-action-btn${action.tone === 'danger' ? ' is-danger' : ''}`}
+        style={{ ['--biu-tag' as string]: actionTone(action.id, action.tone) }}
+        aria-label={`${action.label} ${labelOf(row)}`}
+        disabled={busy}
+        onClick={overrides?.onClick ?? run}
+      >
+        {glyph}
+        <span>{action.label}</span>
+      </button>
+    )
+    const key = keyOf(action)
+    if (Action) {
+      items.push(
+        <Action
+          key={key}
+          action={action}
+          record={row}
+          busy={busy}
+          run={run}
+          renderDefault={renderDefault}
+        />,
       )
-    }),
-  )
+    } else {
+      items.push(<Fragment key={key}>{renderDefault()}</Fragment>)
+    }
+  }
+  if (shareButton && !shareInserted) {
+    items.push(shareButton)
+  }
+  return wrap(items)
 })
