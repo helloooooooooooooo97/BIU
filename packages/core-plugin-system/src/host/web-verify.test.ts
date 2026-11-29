@@ -5,7 +5,8 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { Context } from 'cordis'
+import { Context, Service } from 'cordis'
+import { runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
 import { PluginStoreService } from './store.ts'
 import { pluginsCollection } from './collection.ts'
 import { verifyWebPluginContract } from './web-verify.ts'
@@ -157,5 +158,88 @@ test('verifyWebPluginContract accepts all built-in .plugin-dev web entries with 
       sources: [{ path: 'web/index.tsx', code }],
     })
     assert.ok(report.inject.length > 0, `${id} should declare inject`)
+  }
+})
+
+test('cloud repack remounts hub with new ?v=codeVersion even when store.json enabled is empty', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'plugin-cloud-remount-'))
+  const prevOnline = process.env.BIU_ONLINE
+  try {
+    process.env.BIU_ONLINE = '1'
+    const ctx = new Context()
+    const adopted: Array<{ id: string; web?: string }> = []
+    Object.defineProperty(ctx, 'hub', {
+      configurable: true,
+      value: {
+        snapshot: () => ({ plugins: adopted.map((row) => ({ ...row, enabled: true, state: 'active' })) }),
+        adopt: async (entry: { id: string; web?: string }) => {
+          const idx = adopted.findIndex((row) => row.id === entry.id)
+          if (idx >= 0) adopted[idx] = { id: entry.id, web: entry.web }
+          else adopted.push({ id: entry.id, web: entry.web })
+        },
+        drop: async (id: string) => {
+          const idx = adopted.findIndex((row) => row.id === id)
+          if (idx >= 0) adopted.splice(idx, 1)
+        },
+      },
+    })
+    const loads = new Set<string>()
+    class StubAccount extends Service {
+      store = {
+        isMember: () => true,
+        isSuperAdmin: () => false,
+        isRecordTakenByOtherWorkspace: () => false,
+        pluginLoadsFor: () => [...loads],
+        loadedPluginIds: () => [...loads],
+        setPluginLoad: (_a: string, _w: string, id: string, on: boolean) => {
+          if (on) loads.add(id)
+          else loads.delete(id)
+        },
+        canAccessPlugin: (_a: string, _w: string, id: string) => loads.has(id),
+        recordPluginPackage: () => {},
+      }
+      constructor(c: Context) {
+        super(c, 'account')
+      }
+    }
+    new StubAccount(ctx)
+
+    const store = new PluginStoreService(
+      ctx,
+      join(dir, '.plugin'),
+      join(dir, '.plugin', 'store.json'),
+      join(dir, '.plugin-dev'),
+    ).open()
+
+    const asMember = <T>(fn: () => Promise<T>) =>
+      runWithAccount('acc-1', () => runWithRequestWorkspace('ws-1', fn))
+
+    const makeWeb = (marker: string) =>
+      [
+        `export const name = 'cloud-meter'`,
+        `export const inject = ['blockEditor']`,
+        `function Meter({ data }: { data: Record<string, unknown> }) { return <div>{String(data.title ?? '${marker}')}</div> }`,
+        `export function apply(ctx: any) {`,
+        `  ctx.blockEditor.registerBlock({ kind: 'meter', plugin: name, label: 'Meter', blockType: 'basic', assets: [], View: Meter })`,
+        `}`,
+      ].join('\n')
+
+    await asMember(() =>
+      store.initSandbox({ id: 'cloud-meter', name: 'Meter', headless: true, webJs: makeWeb('V1_CLOUD') }),
+    )
+    const v1 = await asMember(() => store.pack('cloud-meter'))
+    await asMember(() => store.openPlugin('cloud-meter'))
+    assert.equal(adopted.length, 1)
+    assert.equal(adopted[0]?.web, `/api/plugin-store/files/cloud-meter/web.js?v=${v1.codeVersion}`)
+
+    // 修改源码并 repack：虽然 store.json 里 enabled 为空（云端只写 plugin_loads），hub 仍必须热更新到新 ?v=
+    await asMember(() => store.writeSandboxFile('cloud-meter', 'web/index.tsx', { content: makeWeb('V2_CLOUD') }))
+    const v2 = await asMember(() => store.pack('cloud-meter'))
+    assert.notEqual(v2.codeVersion, v1.codeVersion)
+    assert.equal(adopted[0]?.web, `/api/plugin-store/files/cloud-meter/web.js?v=${v2.codeVersion}`)
+  } finally {
+    if (prevOnline === undefined) delete process.env.BIU_ONLINE
+    else process.env.BIU_ONLINE = prevOnline
+    await rm(dir, { recursive: true, force: true })
   }
 })
