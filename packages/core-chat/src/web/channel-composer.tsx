@@ -16,6 +16,7 @@ import {
   AtSymbolIcon,
   DocumentIcon,
   PlusIcon,
+  RectangleGroupIcon,
   UserGroupIcon,
 } from '@heroicons/react/16/solid'
 import { useLocation } from 'react-router-dom'
@@ -70,7 +71,8 @@ const INPUT_DEBOUNCE_MS = 120
 const DRAFT_DEBOUNCE_MS = 300
 const PAGE_MENTION_DEBOUNCE_MS = 160
 const MAX_CHANNEL_ATTACHMENTS = 12
-const MAX_PAGE_MENTION_ITEMS = 8
+const MAX_PAGE_MENTION_ITEMS = 6
+const MAX_BLOCK_MENTION_ITEMS = 6
 
 type PageMentionItem = Awaited<ReturnType<typeof fetchMentionItems>>[number]
 
@@ -89,9 +91,18 @@ type PageMentionOption = {
   id: string
   label: string
   kindLabel: string
+  sub?: string
 }
 
-type UnifiedMentionOption = MemberMentionOption | PageMentionOption
+type BlockMentionOption = {
+  section: 'block'
+  id: string
+  label: string
+  kindLabel: string
+  sub?: string
+}
+
+type UnifiedMentionOption = MemberMentionOption | PageMentionOption | BlockMentionOption
 
 export type ChannelComposerHandle = {
   focus: () => void
@@ -276,7 +287,7 @@ export const ChannelComposer = memo(
         void fetchMentionItems(query, controller.signal)
           .then((items) => {
             if (!controller.signal.aborted) {
-              setPageMentions(items.slice(0, MAX_PAGE_MENTION_ITEMS))
+              setPageMentions(items)
             }
           })
           .catch(() => {
@@ -291,18 +302,37 @@ export const ChannelComposer = memo(
 
     const pageOptions = useMemo<PageMentionOption[]>(
       () =>
-        pageMentions.map((item) => ({
-          section: 'page',
-          id: item.id,
-          label: item.label,
-          kindLabel: item.kindLabel,
-        })),
+        pageMentions
+          .filter((item) => item.kind !== 'block')
+          .slice(0, MAX_PAGE_MENTION_ITEMS)
+          .map((item) => ({
+            section: 'page',
+            id: item.id,
+            label: item.label,
+            kindLabel: item.kindLabel,
+            ...(item.sub ? { sub: item.sub } : {}),
+          })),
+      [pageMentions],
+    )
+
+    const blockOptions = useMemo<BlockMentionOption[]>(
+      () =>
+        pageMentions
+          .filter((item) => item.kind === 'block')
+          .slice(0, MAX_BLOCK_MENTION_ITEMS)
+          .map((item) => ({
+            section: 'block',
+            id: item.id,
+            label: item.label,
+            kindLabel: item.kindLabel,
+            ...(item.sub ? { sub: item.sub } : {}),
+          })),
       [pageMentions],
     )
 
     const allMentionOptions = useMemo<UnifiedMentionOption[]>(
-      () => [...memberOptions, ...pageOptions],
-      [memberOptions, pageOptions],
+      () => [...memberOptions, ...pageOptions, ...blockOptions],
+      [memberOptions, pageOptions, blockOptions],
     )
 
     useEffect(() => {
@@ -904,6 +934,33 @@ export const ChannelComposer = memo(
                       <DocumentIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
                       <span className="composer-slash-name !font-sans font-medium">{opt.label}</span>
                       <span className="composer-slash-desc ml-auto">{opt.kindLabel}</span>
+                    </button>
+                  )
+                })}
+              </>
+            ) : null}
+
+            {blockOptions.length > 0 ? (
+              <>
+                <div className="composer-slash-head">页面组件 · 插入活体组件预览</div>
+                {blockOptions.map((opt, blockOffset) => {
+                  const idx = memberOptions.length + pageOptions.length + blockOffset
+                  return (
+                    <button
+                      key={`block:${opt.id}`}
+                      type="button"
+                      role="option"
+                      aria-selected={idx === mentionIdx}
+                      className={`composer-slash-item !flex items-center gap-2${idx === mentionIdx ? ' is-active' : ''}`}
+                      onMouseEnter={() => setMentionIdx(idx)}
+                      onMouseDown={(e) => {
+                        e.preventDefault()
+                        pickOption(opt)
+                      }}
+                    >
+                      <RectangleGroupIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
+                      <span className="composer-slash-name !font-sans font-medium">{opt.label}</span>
+                      <span className="composer-slash-desc ml-auto">{opt.sub || opt.kindLabel}</span>
                     </button>
                   )
                 })}

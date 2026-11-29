@@ -71,7 +71,8 @@ export function apply(ctx: Context) {
   ctx.slots.place('channel-stage', ChannelStage, {
     key: 'chat-channel-stage',
     order: 1,
-    props: () => ({ ...slotProps, pick: ctx.get('pick') as PickService | undefined }),
+    children: { 'channel-message-embed': { kind: 'list' } },
+    props: () => ({ ...slotProps, slots: ctx.slots, pick: ctx.get('pick') as PickService | undefined }),
   })
   ctx.slots.place('root-overlays', ChatSelectBubble, { key: 'chat-select-bubble', order: 12 })
   ctx.slots.place('stage', ChatThread, { key: 'chat-thread', order: 1, props })

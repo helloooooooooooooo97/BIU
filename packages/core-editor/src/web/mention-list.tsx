@@ -7,6 +7,7 @@ export type MentionPick = {
   label: string
   kind: MentionKind
   kindLabel: string
+  sub?: string
 }
 
 export const MentionList = forwardRef(function MentionList(
@@ -112,6 +113,7 @@ export const MentionList = forwardRef(function MentionList(
                   >
                     <MentionKindGlyph kind={item.kind} />
                     <span className="page-slash-label">{item.label}</span>
+                    {item.sub ? <span className="page-slash-desc">{item.sub}</span> : null}
                   </button>
                 )
               })}

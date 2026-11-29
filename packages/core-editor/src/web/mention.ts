@@ -41,6 +41,16 @@ function recordTitle(row: Record<string, unknown>) {
   return text || String(row.id ?? '')
 }
 
+function blockMentionSub(row: Record<string, unknown>) {
+  const parts: string[] = []
+  const pageTitle = String(row.pageTitle ?? '').trim()
+  const pageId = String(row.pageId ?? '').trim()
+  if (pageTitle && pageTitle !== pageId) parts.push(pageTitle)
+  const blockKind = String(row.blockKind ?? row.kind ?? '').trim()
+  if (blockKind) parts.push(blockKind)
+  return parts.join(' · ')
+}
+
 export async function fetchMentionItems(query: string, signal?: AbortSignal): Promise<MentionPick[]> {
   const q = query.trim()
   const groups = await Promise.all(
@@ -54,21 +64,28 @@ export async function fetchMentionItems(query: string, signal?: AbortSignal): Pr
         dir: 'desc',
         filter: '{}',
       })
-      const res = await apiFetch(`/api/db/list?${params}`, { signal })
-      const body = (await res.json()) as { items?: Array<Record<string, unknown>> }
-      const items = Array.isArray(body.items) ? body.items : []
-      return items
-        .map((row) => {
-          const recordId = String(row.id ?? '').trim()
-          if (!recordId) return null
-          return {
-            id: encodeMentionId(scope.kind, recordId),
-            label: recordTitle(row),
-            kind: scope.kind,
-            kindLabel: scope.label,
-          } satisfies MentionPick
-        })
-        .filter((item): item is MentionPick => Boolean(item))
+      try {
+        const res = await apiFetch(`/api/db/list?${params}`, { signal })
+        if (!res.ok) return []
+        const body = (await res.json()) as { items?: Array<Record<string, unknown>> }
+        const items = Array.isArray(body.items) ? body.items : []
+        return items
+          .map((row) => {
+            const recordId = String(row.id ?? '').trim()
+            if (!recordId) return null
+            const sub = scope.kind === 'block' ? blockMentionSub(row) : ''
+            return {
+              id: encodeMentionId(scope.kind, recordId),
+              label: recordTitle(row),
+              kind: scope.kind,
+              kindLabel: scope.label,
+              ...(sub ? { sub } : {}),
+            } satisfies MentionPick
+          })
+          .filter((item): item is MentionPick => Boolean(item))
+      } catch {
+        return []
+      }
     }),
   )
   return groups.flat()

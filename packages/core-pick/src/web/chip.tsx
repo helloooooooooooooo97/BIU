@@ -42,6 +42,8 @@ const PICK_KIND_ALIAS: Record<string, string> = {
   'views-db': 'view',
   tags: 'tag',
   'tags-db': 'tag',
+  blocks: 'block',
+  'editor-blocks': 'block',
   channels: 'channel',
   threads: 'thread',
 }
@@ -104,6 +106,7 @@ const COLLECTION_KIND: Record<string, string> = {
   notices: 'notice',
   notifications: 'notice',
   'page-blocks': 'widgets',
+  'editor-blocks': 'widgets',
   channels: 'channel',
   usage: 'usage',
 }

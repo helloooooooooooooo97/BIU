@@ -1,7 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import type { Editor } from '@tiptap/core'
-import { ArrowDownIcon, ArrowUpIcon, Square2StackIcon, TrashIcon } from '@heroicons/react/16/solid'
+import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  ChatBubbleLeftEllipsisIcon,
+  LinkIcon,
+  Square2StackIcon,
+  TrashIcon,
+} from '@heroicons/react/16/solid'
 import { HeadlessDismiss } from '@biu/biu-ui'
+import { getPick, rememberPickClipboard, type PickRef } from '@biu/core-pick/web'
+import { pageBlockRecordId } from '../page-block-fence.ts'
+import { pageResourcePath } from './sandbox/page-file.ts'
+import { getBlockEditor } from './service.ts'
 import {
   beginHandleDrag,
   deleteHandleBlock,
@@ -19,6 +30,41 @@ const GRIP_H = 26
 const HIDE_DELAY_MS = 200
 
 type HandleTarget = HandleBlock & { top: number; left: number; height: number }
+
+function parseHostRecordPath(raw: string): { collection: string; pageId: string } | null {
+  const clean = raw.trim().replace(/^\/+/, '')
+  const slash = clean.indexOf('/')
+  if (slash <= 0) return null
+  const collection = `/${clean.slice(0, slash)}`
+  const pageId = clean.slice(slash + 1).split('/')[0]?.trim() ?? ''
+  if (!pageId) return null
+  return { collection, pageId }
+}
+
+export function resolveHandleBlockPick(editor: Editor, target: HandleBlock): PickRef | null {
+  if (target.node.type.name !== 'pageBlock') return null
+  const blockId = String(target.node.attrs?.id ?? '').trim()
+  if (!blockId) return null
+  const hostEl = editor.view.dom.closest('[data-biu-path]')
+  const rawPath = hostEl?.getAttribute('data-biu-path') || pageResourcePath()
+  const host = parseHostRecordPath(rawPath)
+  if (!host) return null
+  const recordId = pageBlockRecordId(host.collection, host.pageId, blockId)
+  const kind = String(target.node.attrs?.kind ?? '').trim()
+  const plugin = String(target.node.attrs?.plugin ?? '').trim()
+  const data = target.node.attrs?.data as Record<string, unknown> | undefined
+  const spec = kind ? getBlockEditor()?.block(kind) : undefined
+  const label = String(data?.title ?? '').trim() || spec?.label || kind || blockId
+  return {
+    kind: 'block',
+    id: recordId,
+    label,
+    title: label,
+    path: `/editor-blocks/${recordId}`,
+    route: `/database/editor-blocks/record/${encodeURIComponent(recordId)}`,
+    ...(plugin ? { plugin } : {}),
+  }
+}
 
 function readTarget(editor: Editor, host: HTMLElement, clientX: number, clientY: number): HandleTarget | null {
   const found = handleBlockAtPointer(editor, clientX, clientY)
@@ -162,6 +208,25 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
     setMenuOpen((open) => !open)
   }
 
+  const blockPick = resolveHandleBlockPick(editor, target)
+
+  const quoteBlockToChat = () => {
+    if (!blockPick) return
+    getPick()?.attach([blockPick])
+  }
+
+  const copyBlockRef = () => {
+    if (!blockPick) return
+    const url =
+      typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
+        ? `${window.location.origin}${blockPick.route}`
+        : blockPick.route
+    rememberPickClipboard(url, [blockPick])
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(url).catch(() => undefined)
+    }
+  }
+
   return (
     <div
       className="page-block-handle"
@@ -188,6 +253,28 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
             role="menu"
             data-testid="page-block-handle-menu"
           >
+            {blockPick ? (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="page-block-handle-quote"
+                  onMouseDown={run(quoteBlockToChat)}
+                >
+                  <ChatBubbleLeftEllipsisIcon aria-hidden className="size-[14px]" />
+                  引用到对话
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="page-block-handle-copy-ref"
+                  onMouseDown={run(copyBlockRef)}
+                >
+                  <LinkIcon aria-hidden className="size-[14px]" />
+                  复制引用
+                </button>
+              </>
+            ) : null}
             <button type="button" role="menuitem" onMouseDown={run(() => insertParagraphBefore(editor, target.pos))}>
               <ArrowUpIcon aria-hidden className="size-[14px]" />
               向上插入

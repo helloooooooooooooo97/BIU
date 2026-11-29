@@ -3,9 +3,11 @@ import { afterEach, test, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
 import { BlockEditorService } from '@biu/core-editor/web'
+import { PickService, readPickClipboard } from '@biu/core-pick/web'
 import {
   PageBlocksView,
   PageBlockContent,
+  buildBlockPickRef,
   openSourcePage,
   openBlockInInspector,
   pageLabelOf,
@@ -113,4 +115,29 @@ test('page-block detail content paints the registered View', () => {
   )
   assert.ok(container.querySelector('[data-testid="page-blocks-detail"]'))
   assert.equal(container.querySelector('[data-testid="html-detail"]')?.textContent, '<i>detail</i>')
+})
+
+test('block gallery cards support quoting to chat and copying structured pick ref', () => {
+  const ctx = new Context()
+  new BlockEditorService(ctx)
+  const pick = new PickService(ctx)
+  const { container } = render(
+    <PageBlocksView
+      path="/editor-blocks"
+      rows={[
+        { id: '/pages::p1::a1b2c3d4', title: '进度看板', pageId: 'p1', blockKind: 'sandbox', plugin: 'page-sandbox', data: '{}' },
+      ]}
+      onOpen={() => undefined}
+    />,
+  )
+
+  fireEvent.click(container.querySelector('[data-testid="page-blocks-view-quote"]')!)
+  assert.equal(pick.refs.length, 1)
+  assert.deepEqual(pick.refs[0], buildBlockPickRef({ id: '/pages::p1::a1b2c3d4', title: '进度看板', plugin: 'page-sandbox' }))
+
+  fireEvent.click(container.querySelector('[data-testid="page-blocks-view-copy-ref"]')!)
+  const copiedUrl = `${window.location.origin}/database/editor-blocks/record/${encodeURIComponent('/pages::p1::a1b2c3d4')}`
+  const restored = readPickClipboard(undefined, copiedUrl)
+  assert.equal(restored?.length, 1)
+  assert.equal(restored?.[0]?.path, '/editor-blocks//pages::p1::a1b2c3d4')
 })

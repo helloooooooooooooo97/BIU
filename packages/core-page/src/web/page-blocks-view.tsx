@@ -1,12 +1,35 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { useEffect, useState } from 'react'
-import { ArrowsPointingOutIcon, RectangleGroupIcon, ViewColumnsIcon } from '@heroicons/react/16/solid'
+import {
+  ArrowsPointingOutIcon,
+  ChatBubbleLeftEllipsisIcon,
+  CheckIcon,
+  LinkIcon,
+  RectangleGroupIcon,
+  ViewColumnsIcon,
+} from '@heroicons/react/16/solid'
 import type { DbRecord } from '@biu/type-file-system'
 import type { CollectionViewType, FsContentProps, FsViewProps } from '@biu/type-file-system/ui'
 import { PageBlockStage, getBlockEditor, useBlockEditorVersion } from '@biu/core-editor/web'
+import { getPick, rememberPickClipboard, type PickRef } from '@biu/core-pick/web'
 
 export const PAGE_BLOCKS_VIEW_ID = 'blocks'
 const PAGE_REVEAL_EVENT = 'biu:inspector-reveal'
+
+export function buildBlockPickRef(row: DbRecord, title?: string): PickRef {
+  const id = String(row.id ?? '').trim()
+  const label = String(title ?? row.title ?? row.blockKind ?? row.kind ?? id).trim() || id
+  const plugin = String(row.plugin ?? '').trim()
+  return {
+    kind: 'block',
+    id,
+    label,
+    title: label,
+    path: `/editor-blocks/${id}`,
+    route: `/database/editor-blocks/record/${encodeURIComponent(id)}`,
+    ...(plugin ? { plugin } : {}),
+  }
+}
 
 async function writeBlockTitle(id: string, title: string) {
   const res = await apiFetch('/api/db/update', {
@@ -120,12 +143,31 @@ function BlockCard({
   const spec = getBlockEditor()?.block(kind)
   const title = String(row.title ?? spec?.label ?? kind)
   const [draft, setDraft] = useState(title)
+  const [copiedRef, setCopiedRef] = useState(false)
   useEffect(() => {
     setDraft(title)
   }, [title])
   const pageId = String(row.pageId ?? '').trim()
   const pageLabel = pageLabelOf(row, pageName)
   const kindLabel = spec?.label || kind
+
+  const quoteToChat = () => {
+    getPick()?.attach([buildBlockPickRef(row, draft || title)])
+  }
+
+  const copyRef = () => {
+    const ref = buildBlockPickRef(row, draft || title)
+    const url =
+      typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
+        ? `${window.location.origin}${ref.route}`
+        : ref.route
+    rememberPickClipboard(url, [ref])
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(url).catch(() => undefined)
+    }
+    setCopiedRef(true)
+    window.setTimeout(() => setCopiedRef(false), 1600)
+  }
 
   const commitTitle = () => {
     const next = draft.trim()
@@ -165,6 +207,26 @@ function BlockCard({
               {pageLabel || '…'}
             </button>
           ) : null}
+          <button
+            type="button"
+            className="page-blocks-view-open"
+            data-testid="page-blocks-view-quote"
+            aria-label="引用到对话"
+            title="引用到对话"
+            onClick={quoteToChat}
+          >
+            <ChatBubbleLeftEllipsisIcon />
+          </button>
+          <button
+            type="button"
+            className="page-blocks-view-open"
+            data-testid="page-blocks-view-copy-ref"
+            aria-label="复制组件引用"
+            title={copiedRef ? '已复制引用' : '复制组件引用'}
+            onClick={copyRef}
+          >
+            {copiedRef ? <CheckIcon /> : <LinkIcon />}
+          </button>
           <button
             type="button"
             className="page-blocks-view-open"

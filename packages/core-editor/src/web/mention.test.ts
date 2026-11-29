@@ -40,13 +40,21 @@ test('mention suggestion inserts pickChip when the schema has it', () => {
   assert.equal((mentionOnly[0] as { attrs: { label?: string } }).attrs.label, undefined)
 })
 
-test('fetchMentionItems lists pages tags and sessions', async () => {
+test('fetchMentionItems lists pages blocks tags and sessions', async () => {
   const seen: string[] = []
   const orig = globalThis.fetch
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input)
     seen.push(url)
     const path = new URL(url, 'http://local.test').searchParams.get('path')
+    if (path === '/editor-blocks') {
+      return {
+        ok: true,
+        json: async () => ({
+          items: [{ id: '/pages::p1::ab12cd34', title: '首页看板', pageId: 'p1', pageTitle: '首页', blockKind: 'html' }],
+        }),
+      } as Response
+    }
     const id = path === '/pages' ? 'p1' : path === '/tags' ? 'f1' : 's1'
     const title = path === '/pages' ? '首页' : path === '/tags' ? '标签' : '代理'
     return {
@@ -56,8 +64,9 @@ test('fetchMentionItems lists pages tags and sessions', async () => {
   }) as typeof fetch
   try {
     const items = await fetchMentionItems('首')
-    assert.equal(seen.length, 3)
+    assert.equal(seen.length, 4)
     assert.ok(items.some((item) => item.id === 'page/p1' && item.label === '首页'))
+    assert.ok(items.some((item) => item.id === 'block//pages::p1::ab12cd34' && item.sub === '首页 · html'))
     assert.ok(items.some((item) => item.id === 'tag/f1'))
     assert.ok(items.some((item) => item.id === 'session/s1'))
   } finally {
