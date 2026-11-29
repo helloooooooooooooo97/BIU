@@ -11,7 +11,7 @@ import {
 import { HeadlessDismiss } from '@biu/biu-ui'
 import { getPick, rememberPickClipboard, type PickRef } from '@biu/core-pick/web'
 import { pageBlockRecordId } from '../page-block-fence.ts'
-import { pageResourcePath } from './sandbox/page-file.ts'
+import { pageResourcePath } from './editor-image.ts'
 import { getBlockEditor } from './service.ts'
 import {
   beginHandleDrag,
@@ -32,12 +32,23 @@ const HIDE_DELAY_MS = 200
 type HandleTarget = HandleBlock & { top: number; left: number; height: number }
 
 function parseHostRecordPath(raw: string): { collection: string; pageId: string } | null {
-  const clean = raw.trim().replace(/^\/+/, '')
-  const slash = clean.indexOf('/')
-  if (slash <= 0) return null
-  const collection = `/${clean.slice(0, slash)}`
-  const pageId = clean.slice(slash + 1).split('/')[0]?.trim() ?? ''
-  if (!pageId) return null
+  const clean = raw.trim().replace(/^\/+/, '').replace(/\/+$/, '')
+  if (!clean) return null
+  const parts = clean.split('/')
+  if (parts[0] === 'database' && parts.length >= 4 && parts[2] === 'record') {
+    const col = parts[1]?.trim()
+    const id = parts[3]?.trim()
+    if (!col || !id) return null
+    try {
+      return { collection: `/${col}`, pageId: decodeURIComponent(id) }
+    } catch {
+      return { collection: `/${col}`, pageId: id }
+    }
+  }
+  if (parts.length < 2) return null
+  const collection = `/${parts[0]}`
+  const pageId = parts[1]?.trim() ?? ''
+  if (!pageId || collection === '/database') return null
   return { collection, pageId }
 }
 
@@ -45,9 +56,11 @@ export function resolveHandleBlockPick(editor: Editor, target: HandleBlock): Pic
   if (target.node.type.name !== 'pageBlock') return null
   const blockId = String(target.node.attrs?.id ?? '').trim()
   if (!blockId) return null
+  const editorPath = pageResourcePath(editor)
   const hostEl = editor.view.dom.closest('[data-biu-path]')
-  const rawPath = hostEl?.getAttribute('data-biu-path') || pageResourcePath()
-  const host = parseHostRecordPath(rawPath)
+  const host =
+    parseHostRecordPath(editorPath) ??
+    parseHostRecordPath(hostEl?.getAttribute('data-biu-path') ?? '')
   if (!host) return null
   const recordId = pageBlockRecordId(host.collection, host.pageId, blockId)
   const kind = String(target.node.attrs?.kind ?? '').trim()
