@@ -36,6 +36,7 @@ import {
   formatField,
   filterFieldValueOptions,
   groupField,
+  groupListFilter,
   groupListKeys,
   mergeListFilters,
   groupRecords,
@@ -56,7 +57,7 @@ import { placeCreatedRow } from './group-insert.ts'
 import { TableEditHistory } from './table-edit-history.ts'
 import { collectionListCachePath } from './list-cache-scope.ts'
 import { listAttributeGroups, listGroupedCollection } from './group-list.ts'
-import { TREE_HAS_KIDS, listTreeChildren, listTreeCollection, treeRootFilter } from './tree-list.ts'
+import { TREE_HAS_KIDS, listTreeChildren, listTreeCollection } from './tree-list.ts'
 import { buildCrumbs, crumbHotkeyPane, crumbParentHotkey, parentCrumbTarget, type CrumbTarget } from './sidebar-nav.ts'
 import { fieldPickAttrs, pickDomAttrs, recordPickKind, recordSourcePath } from './pick-dom.ts'
 import { recordPreviewEmoji, crumbRecordLabel } from './sidebar-preview.ts'
@@ -1202,10 +1203,9 @@ export function CollectionBrowser({
           ...listOpts,
           groupBy: reqGroupBy,
           groupValues: () => listAttributeGroups({
-            ...listOpts, groupBy: reqGroupBy,
-            filters: reqTree && reqParentKey
-              ? mergeListFilters(reqFilters, treeRootFilter(reqParentKey)) ?? reqFilters
-              : reqFilters,
+            ...listOpts,
+            groupBy: reqGroupBy,
+            filters: reqFilters,
           }),
           schema,
           packs: tagCatalog,
@@ -1341,7 +1341,7 @@ export function CollectionBrowser({
       if (reqViewId) rememberPreviewTotalForView(collectionPath, reqViewId, listed.total)
       setError('')
       loadedIdentityRef.current = pendingView
-        ? `${dataPath}\0${reqPageSize}\0${pendingView.fetchQuery}\0${pendingView.sortField}\0${pendingView.sortDir}\0${sortsStateKey(pendingView.sorts)}\0${JSON.stringify(pendingView.queryFilters)}\0${pendingView.activeViewId}\0${customView ? 'full' : 'proj'}\0${pendingView.groupBy}`
+        ? `${dataPath}\0${reqPageSize}\0${pendingView.fetchQuery}\0${pendingView.sortField}\0${pendingView.sortDir}\0${sortsStateKey(pendingView.sorts)}\0${JSON.stringify(pendingView.queryFilters)}\0${pendingView.activeViewId}\0${customView ? 'full' : 'proj'}\0${pendingView.groupBy}\0tree:${pendingView.tree && reqParentKey && dataPath !== DATA_COLLECTION_PATH ? reqParentKey : ''}`
         : listIdentityKey
       loadedColumnsRef.current = reqColumns ? new Set(reqColumns) : null
       loadedPagesRef.current = { ...groupPagesRef.current }
@@ -2036,13 +2036,31 @@ export function CollectionBrowser({
       }
       treeKidsInflight.current.add(key)
       try {
+        let childBaseFilters: Record<string, unknown> | undefined = queryFiltersRef.current
+        const activeGroupBy = groupByRef.current
+        if (activeGroupBy) {
+          const ownerBucket = groupBucketsRef.current.find((bucket) =>
+            rowsWithTreeKids(bucket.rows, treeKidsByParentRef.current).some(
+              (row) => String(row.id) === key || String(row.sourceId ?? '') === key,
+            ),
+          )
+          if (ownerBucket) {
+            const merged = mergeListFilters(
+              childBaseFilters ?? {},
+              groupListFilter(activeGroupBy, ownerBucket.key, schemaRef.current, tagCatalogRef.current),
+            )
+            childBaseFilters = merged ?? undefined
+          }
+        }
         const listed = await listTreeChildren({
           path: dataPath,
           parentKey: field,
           parentId: key,
+          query: fetchQuery,
           sortField,
           sortDir,
           sorts,
+          filters: childBaseFilters,
           columns: listColumns,
           list: (input) => listCollection({ ...input, fresh: true }),
         })
@@ -2059,7 +2077,7 @@ export function CollectionBrowser({
         treeKidsInflight.current.delete(key)
       }
     },
-    [dataPath, listColumns, parentKey, sortDir, sortField, sorts, treeOn],
+    [dataPath, fetchQuery, listColumns, parentKey, sortDir, sortField, sorts, treeOn],
   )
   loadTreeKidsRef.current = loadTreeKids
   const pickableIds = useMemo(() => {

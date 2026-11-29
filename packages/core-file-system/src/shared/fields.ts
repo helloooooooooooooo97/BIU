@@ -150,8 +150,9 @@ export function flattenTree(rows: DbRecord[], parentKey: string, collapsed: Reco
   for (const row of rows) {
     const raw = String(row[parentKey] ?? '')
     const linked = Boolean(raw) && raw !== row.id
-    if (linked && !ids.has(raw)) continue
-    const parent = linked ? raw : ''
+    const orphanRoot = Boolean((row as Record<string, unknown>).__treeRoot)
+    if (linked && !ids.has(raw) && !orphanRoot) continue
+    const parent = linked && ids.has(raw) ? raw : ''
     if (parent) hasKids.add(parent)
     const bucket = children.get(parent)
     if (bucket) bucket.push(row)
@@ -189,7 +190,8 @@ export function flattenTree(rows: DbRecord[], parentKey: string, collapsed: Reco
   for (const row of rows) {
     if (seen.has(row.id)) continue
     const raw = String(row[parentKey] ?? '')
-    if (raw && raw !== row.id && !ids.has(raw)) continue
+    const orphanRoot = Boolean((row as Record<string, unknown>).__treeRoot)
+    if (raw && raw !== row.id && !ids.has(raw) && !orphanRoot) continue
     seen.add(row.id)
     out.push({ row, depth: 0, hasKids: hasKids.has(row.id), kidCount: kidCountOf(row.id) })
     if (!treeNodeCollapsed(collapsed, row.id)) visit(row.id, 1)
@@ -405,6 +407,23 @@ export function inferPackFieldType(value: unknown): AtomicFieldType {
     return value > 1e11 ? 'datetime' : 'number'
   }
   if (Array.isArray(value)) {
+    if (
+      value.length > 0 &&
+      value.every((item) => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return false
+        const rec = item as Record<string, unknown>
+        if (Array.isArray(rec.tags)) return false
+        const looksPerson =
+          rec.kind === 'user' ||
+          rec.kind === 'agent' ||
+          rec.kind === 'system' ||
+          Boolean(String(rec.accountId ?? '').trim()) ||
+          Boolean(String(rec.sessionId ?? '').trim())
+        return looksPerson && Boolean(asPerson(item))
+      })
+    ) {
+      return 'person'
+    }
     if (asAttachmentList(value).length) return 'attachment'
     return 'multi-select'
   }

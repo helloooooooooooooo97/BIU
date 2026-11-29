@@ -4,6 +4,7 @@ import { afterEach, describe, it, vi } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import type { CollectionSchemaPack } from '@biu/type-file-system'
 import { adaptTagFieldValue, isLossyFieldTypeChange, retainArchivedSchemaValue } from '../shared/tag-value-compat.ts'
+import { inferPackFieldType } from '../shared/fields.ts'
 import { coerceTagPatch } from '../host/schema-coerce.ts'
 import { TagStore } from '../host/tags-store.ts'
 import { DefaultCell } from './fsdb-cells.tsx'
@@ -227,5 +228,45 @@ describe('tag field type compatibility & archived value preservation', () => {
     // Soft-deleting live field shows non-destructive archive notice
     fireEvent.click(view.getByLabelText('删除 优先级'))
     assert.ok(view.getByTestId('fsdb-type-change-hint').textContent?.includes('已归档字段「优先级」'))
+  })
+
+  it('adapts multiple person arrays (such as updatedBy editors) without showing mismatch warnings', () => {
+    const user97 = { kind: 'user' as const, name: '97', accountId: 'acc-97' }
+    const agent = { kind: 'agent' as const, name: '栗豆新', sessionId: 'sess-1' }
+
+    // Multiple-person field (e.g. builtin updatedBy) accepts 1-element and multi-element PersonValue[]
+    const singleEditor = adaptTagFieldValue({ type: 'person', multiple: true }, [user97])
+    assert.equal(singleEditor.incompatible, false)
+    assert.deepEqual(singleEditor.value, [user97])
+
+    const multiEditors = adaptTagFieldValue({ type: 'person', multiple: true }, [user97, agent])
+    assert.equal(multiEditors.incompatible, false)
+    assert.deepEqual(multiEditors.value, [user97, agent])
+
+    // Single-person field losslessly unwraps a 1-person array, but flags multi-person arrays or plain string arrays
+    const unwrapped = adaptTagFieldValue({ type: 'person' }, [user97])
+    assert.equal(unwrapped.incompatible, false)
+    assert.deepEqual(unwrapped.value, user97)
+
+    const tooMany = adaptTagFieldValue({ type: 'person' }, [user97, agent])
+    assert.equal(tooMany.incompatible, true)
+    assert.equal(tooMany.rawType, 'person')
+
+    const plainStrings = adaptTagFieldValue({ type: 'person', multiple: true }, ['P0', 'P1'])
+    assert.equal(plainStrings.incompatible, true)
+
+    assert.equal(inferPackFieldType([user97, agent]), 'person')
+
+    // DefaultCell renders updatedBy PersonValue[] via PersonFace with no fsdb-compat-mismatch warning pill
+    const rendered = render(
+      <DefaultCell
+        field={{ type: 'person', label: '编辑人', writable: false, multiple: true }}
+        fieldKey="updatedBy"
+        value={[user97, agent]}
+      />,
+    )
+    assert.equal(rendered.queryByTestId('fsdb-compat-mismatch'), null)
+    assert.ok(rendered.container.textContent?.includes('97'))
+    assert.ok(rendered.container.textContent?.includes('栗豆新'))
   })
 })

@@ -3,6 +3,7 @@ import {
   asHttpHref,
   asImageSrcList,
   asPerson,
+  asPersonList,
   isEmptySchemaValue,
   normalizeSchemaValue,
   type AtomicFieldType,
@@ -193,7 +194,17 @@ function parseCompatibleTimestamp(raw: unknown): number | null {
  * - 真正不兼容的旧值（如文本 "待定" 落入 number/datetime/boolean、多选项落入单选 select）绝不静默清空，
  *   标记 `incompatible: true` 并完整保留 `raw` 与可读预览，供界面提示、复制、改写或切回原类型无损恢复。
  */
-export function adaptTagFieldValue(field: FieldSpec | { type?: FieldType }, raw: unknown): AdaptedFieldValue {
+function isPersonRecord(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const rec = value as Record<string, unknown>
+  if (Array.isArray(rec.tags)) return false
+  if (rec.kind === 'user' || rec.kind === 'agent' || rec.kind === 'system') return Boolean(asPerson(value))
+  if (typeof rec.accountId === 'string' && rec.accountId.trim()) return Boolean(asPerson(value))
+  if (typeof rec.sessionId === 'string' && rec.sessionId.trim()) return Boolean(asPerson(value))
+  return false
+}
+
+export function adaptTagFieldValue(field: FieldSpec | { type?: FieldType; multiple?: boolean }, raw: unknown): AdaptedFieldValue {
   const kind = resolveFieldType(field as FieldSpec)
   if (isBlankRaw(raw)) {
     return { value: raw, incompatible: false, raw, rawPreview: '', rawType: 'string' }
@@ -267,8 +278,19 @@ export function adaptTagFieldValue(field: FieldSpec | { type?: FieldType }, raw:
   }
 
   if (kind === 'person') {
+    const multiple = Boolean((field as FieldSpec)?.multiple)
+    if (Array.isArray(raw)) {
+      const allPersonObjects = raw.length > 0 && raw.every((item) => isPersonRecord(item))
+      const people = allPersonObjects ? asPersonList(raw) : []
+      if (multiple) {
+        if (people.length) return ok(people, raw, 'person')
+        return mismatch(raw, rawType)
+      }
+      if (people.length === 1) return ok(people[0]!, raw, 'person')
+      return mismatch(raw, allPersonObjects ? 'person' : rawType)
+    }
     const person = asPerson(raw)
-    if (person) return ok(person, raw, rawType)
+    if (person) return ok(multiple ? [person] : person, raw, rawType)
     return mismatch(raw, rawType)
   }
 
