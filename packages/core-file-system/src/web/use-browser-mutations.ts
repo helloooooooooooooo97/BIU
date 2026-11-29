@@ -15,6 +15,7 @@ import {
   overlayListedRow,
   publishDeletedRowsToTrash,
   publishListedMutation,
+  trashRecordId,
 } from './browser-list-cache.ts'
 import { createdRowGroupKey, placeCreatedRow } from './group-insert.ts'
 import { setViaDataCrumbs } from './data-chrome.ts'
@@ -522,30 +523,46 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
   async function executeDeleteRecord(row: DbRecord) {
     try {
       const target = sourceDeleteTarget(row)
+      let res: { path?: string; ids?: string[] } | undefined
       if (dataPath === TRASH_COLLECTION_PATH) {
-        await readJson('/api/db/action', {
+        res = await readJson<{ path?: string; ids?: string[] }>('/api/db/action', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ path: `${dataPath}/${row.id}`, action: 'delete' }),
         })
       } else {
-        await readJson('/api/db/delete', {
+        res = await readJson<{ path?: string; ids?: string[] }>('/api/db/delete', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ path: target.path, ids: [target.id] }),
         })
       }
+      const returnedSourceIds = res?.ids?.length ? res.ids.map(String) : [String(target.id)]
+      const returnedPath = String(res?.path ?? target.path)
+      const dropIds = [
+        ...new Set([
+          String(row.id),
+          ...returnedSourceIds.map((id) =>
+            dataPath === returnedPath ? id : trashRecordId(returnedPath, id),
+          ),
+        ]),
+      ]
       if (!embed) onCloseRecord?.()
-      dropListedRecords([String(row.id)])
+      dropListedRecords(dropIds)
       publishListedMutation({
         path: dataPath,
         op: 'remove',
-        ids: [String(row.id)],
+        ids: dropIds,
         viewId: activeViewIdRef.current,
         total: totalRef.current,
       })
       if (dataPath !== TRASH_COLLECTION_PATH) {
-        publishDeletedRowsToTrash(target.path, [{ ...row, id: target.id }], title)
+        const rowsById = new Map(itemsRef.current.map((item) => [String(item.id), item]))
+        const deletedRows = returnedSourceIds.map((id) => {
+          const hit = rowsById.get(dataPath === target.path ? id : trashRecordId(target.path, id))
+          return hit ? { ...hit, id } : { ...(id === target.id ? row : { title: id }), id }
+        })
+        publishDeletedRowsToTrash(target.path, deletedRows, title)
       }
       announceListChange()
       quietUntil.current = 0
@@ -558,16 +575,22 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
   async function executeDeleteRecords(ids: string[]) {
     try {
       const rowsById = new Map(itemsRef.current.map((item) => [String(item.id), item]))
+      const extraDropIds = new Set<string>(ids.map(String))
+      const deletedByTable = new Map<string, Set<string>>()
       if (dataPath === TRASH_COLLECTION_PATH) {
-        await Promise.all(
+        const results = await Promise.all(
           ids.map((id) =>
-            readJson('/api/db/action', {
+            readJson<{ path?: string; ids?: string[] }>('/api/db/action', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ path: `${dataPath}/${id}`, action: 'delete' }),
             }),
           ),
         )
+        for (const res of results) {
+          if (!res?.path || !res?.ids?.length) continue
+          for (const sourceId of res.ids) extraDropIds.add(trashRecordId(res.path, String(sourceId)))
+        }
       } else {
         const groupedTargets = new Map<string, string[]>()
         for (const id of ids) {
@@ -577,25 +600,36 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
           bucket.push(target.id)
           groupedTargets.set(target.path, bucket)
         }
-        await Promise.all(
-          [...groupedTargets].map(([path, sourceIds]) =>
-            readJson('/api/db/delete', {
+        const results = await Promise.all(
+          [...groupedTargets].map(async ([path, sourceIds]) => ({
+            path,
+            res: await readJson<{ path?: string; ids?: string[] }>('/api/db/delete', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ path, ids: sourceIds }),
             }),
-          ),
+          })),
         )
+        for (const { path, res } of results) {
+          const returnedIds = res?.ids?.length ? res.ids.map(String) : []
+          const bucket = deletedByTable.get(path) ?? new Set<string>()
+          for (const sourceId of returnedIds) {
+            bucket.add(sourceId)
+            extraDropIds.add(dataPath === path ? sourceId : trashRecordId(path, sourceId))
+          }
+          deletedByTable.set(path, bucket)
+        }
       }
-      const gone = new Set(ids.map(String))
+      const allDropIds = [...extraDropIds]
+      const gone = new Set(allDropIds)
       if (!embed && detailId && gone.has(String(detailId))) onCloseRecord?.()
       const deletedRows = itemsRef.current.filter((row) => gone.has(String(row.id)))
       setPickedIds([])
-      dropListedRecords(ids)
+      dropListedRecords(allDropIds)
       publishListedMutation({
         path: dataPath,
         op: 'remove',
-        ids: ids.map(String),
+        ids: allDropIds,
         viewId: activeViewIdRef.current,
         total: totalRef.current,
       })
@@ -606,6 +640,14 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
           const bucket = byTable.get(target.path) ?? []
           bucket.push({ ...row, id: target.id })
           byTable.set(target.path, bucket)
+        }
+        for (const [path, sourceIds] of deletedByTable) {
+          const bucket = byTable.get(path) ?? []
+          const have = new Set(bucket.map((r) => String(r.id)))
+          for (const sourceId of sourceIds) {
+            if (!have.has(sourceId)) bucket.push({ id: sourceId, title: sourceId })
+          }
+          byTable.set(path, bucket)
         }
         for (const [path, rows] of byTable) publishDeletedRowsToTrash(path, rows, title)
       }

@@ -244,13 +244,14 @@ export const SidebarDocsSection = memo(function SidebarDocsSection({
 
   const deleteDoc = useCallback(async (row: DbRecord) => {
     try {
-      await readJson('/api/db/delete', {
+      const res = await readJson<{ ids?: string[] }>('/api/db/delete', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ path: PAGES_COLLECTION_PATH, ids: [row.id] }),
       })
       invalidateListReads()
-      setDocs((prev) => prev.filter((item) => item.id !== row.id))
+      const gone = new Set((res?.ids?.length ? res.ids : [row.id]).map(String))
+      setDocs((prev) => prev.filter((item) => !gone.has(String(item.id))))
       window.dispatchEvent(new Event(FSDB_CHANGE_EVENT))
     } catch {
       /* 忽略删除失败 */

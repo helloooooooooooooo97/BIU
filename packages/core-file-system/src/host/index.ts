@@ -417,6 +417,48 @@ function overlayListField(field: string) {
   return OVERLAY_LIST_FIELDS.has(String(field ?? '')) || String(field ?? '').startsWith('tag::')
 }
 
+export function collectCascadeDescendants(
+  pool: DbRecord[],
+  seedIds: Iterable<string>,
+  parentKey: string,
+  allow?: (row: DbRecord, parentId: string) => boolean,
+): DbRecord[] {
+  if (!parentKey || !pool.length) return []
+  const byParent = new Map<string, DbRecord[]>()
+  for (const row of pool) {
+    const id = String(row.id ?? '')
+    const parent = String(row[parentKey] ?? '').trim()
+    if (!id || !parent || parent === id) continue
+    const list = byParent.get(parent)
+    if (list) list.push(row)
+    else byParent.set(parent, [row])
+  }
+  const seen = new Set<string>()
+  const queue: string[] = []
+  for (const rawId of seedIds) {
+    const id = String(rawId ?? '')
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    queue.push(id)
+  }
+  const out: DbRecord[] = []
+  let head = 0
+  while (head < queue.length) {
+    const parentId = queue[head++]!
+    const kids = byParent.get(parentId)
+    if (!kids) continue
+    for (const child of kids) {
+      const childId = String(child.id ?? '')
+      if (!childId || seen.has(childId)) continue
+      if (allow && !allow(child, parentId)) continue
+      seen.add(childId)
+      out.push(child)
+      queue.push(childId)
+    }
+  }
+  return out
+}
+
 export function selectTreeRootRows(rows: DbRecord[], parentKey: string): DbRecord[] {
   if (!parentKey || !rows.length) return rows
   const byId = new Map<string, DbRecord>()
@@ -2441,11 +2483,32 @@ export class DatabaseService extends Service implements Database {
     }
     const matchedTrash = await this.matchCollectionRows(spec, { ...listQuery, trash: true }, filter, q)
     const matchedLive = await this.matchCollectionRows(spec, { ...listQuery, trash: false }, filter, q)
-    const matched = this.visibleRecords(
+    const direct = this.visibleRecords(
       spec.path,
       query.purge ? (matchedTrash.length ? matchedTrash : matchedLive) : matchedLive,
       'resource:delete',
     )
+    let matched = direct
+    const parentKey = spec.schema.parentField || (schema.fields.parentId ? 'parentId' : '')
+    if (parentKey && direct.length) {
+      const livePool = await this.loadCollectionRows(spec, { trash: false })
+      let pool = livePool
+      if (query.purge) {
+        const trashPool = await this.loadCollectionRows(spec, { trash: true })
+        const seenPool = new Set(trashPool.map((row) => String(row.id)))
+        pool = [...trashPool, ...livePool.filter((row) => !seenPool.has(String(row.id)))]
+      }
+      const allowedIds = new Set(
+        this.visibleRecords(spec.path, pool, 'resource:delete').map((row) => String(row.id)),
+      )
+      const descendants = collectCascadeDescendants(
+        pool,
+        direct.map((row) => String(row.id)),
+        parentKey,
+        (row) => allowedIds.has(String(row.id)),
+      )
+      if (descendants.length) matched = [...direct, ...descendants]
+    }
     const ids = [...new Set(matched.map((row) => row.id))]
     if (!ids.length) return { kind: 'deleted' as const, path: spec.path, ids }
     const hard = Boolean(query.purge) || HARD_DELETE_PATHS.has(spec.path)
@@ -2508,7 +2571,7 @@ export class DatabaseService extends Service implements Database {
     const spec = this.collection(`/${parts[0]}`)
     if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
     if (!hasCollectionDeleteQuery(query)) throw new Error('restore requires ids, q, or filter')
-    const matched = this.visibleRecords(
+    const direct = this.visibleRecords(
       spec.path,
       await this.matchCollectionRows(
         spec,
@@ -2518,6 +2581,36 @@ export class DatabaseService extends Service implements Database {
       ),
       'resource:restore',
     )
+    let matched = direct
+    const schema = schemaFor(spec)
+    const parentKey = spec.schema.parentField || (schema.fields.parentId ? 'parentId' : '')
+    if (parentKey && direct.length) {
+      const trashPool = await this.loadCollectionRows(spec, { trash: true })
+      const allowedIds = new Set(
+        this.visibleRecords(spec.path, trashPool, 'resource:restore').map((row) => String(row.id)),
+      )
+      const deletedAtOf = (id: string) => this.tags.recordMeta(spec.path, id)?.deletedAt ?? null
+      const batchDeletedAt = new Map<string, number>()
+      for (const row of direct) {
+        const at = deletedAtOf(String(row.id))
+        if (at != null) batchDeletedAt.set(String(row.id), at)
+      }
+      const descendants = collectCascadeDescendants(
+        trashPool,
+        direct.map((row) => String(row.id)),
+        parentKey,
+        (row, parentId) => {
+          const childId = String(row.id)
+          if (!allowedIds.has(childId)) return false
+          const parentAt = batchDeletedAt.get(parentId)
+          const childAt = deletedAtOf(childId)
+          if (parentAt == null || childAt == null || childAt !== parentAt) return false
+          batchDeletedAt.set(childId, childAt)
+          return true
+        },
+      )
+      if (descendants.length) matched = [...direct, ...descendants]
+    }
     const ids = [...new Set(matched.map((row) => row.id))]
     for (const id of ids) this.tags.restoreDeleted(spec.path, id)
     this.bump(spec.path)
