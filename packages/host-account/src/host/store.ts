@@ -2879,7 +2879,7 @@ export class CollabStore {
     collection: string,
     recordId: string,
     targetAccountId: string,
-    role: ResourceRole = 'viewer',
+    role: ResourceRole = 'editor',
     now = Date.now(),
   ) {
     const workspaceId = this.activeWorkspaceId()

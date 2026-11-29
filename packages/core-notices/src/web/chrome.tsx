@@ -116,6 +116,8 @@ function AccessRequestNoticeCard({ payload }: { payload: AccessRequestNoticePayl
       setStatus(data.request?.status ?? (decision === 'approve' ? 'approved' : 'rejected'))
       if (data.request?.grantedRole) setGrantedRole(data.request.grantedRole)
       if (data.request?.handledByName) setHandledByName(data.request.handledByName)
+      window.dispatchEvent(new Event('fsdb:change'))
+      window.dispatchEvent(new Event('biu:notices-change'))
     } catch (err) {
       setError(err instanceof Error ? err.message : '审批失败')
     } finally {
