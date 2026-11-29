@@ -509,6 +509,44 @@ async function submitAccessRequest(collection: string, recordId: string, request
   }
 }
 
+async function resolveWorkspaceMemberContact(
+  accountId: string,
+): Promise<{ email: string; collaboratorKind: 'internal' | 'external' } | null> {
+  const cleanId = accountId.trim()
+  if (!cleanId) return null
+  const parseRow = (row: Record<string, unknown> | undefined) => {
+    const email = String(row?.email ?? '').trim()
+    if (!email) return null
+    const kind = String(row?.membershipKind ?? row?.member_kind ?? 'member').trim()
+    return {
+      email,
+      collaboratorKind: (kind === 'member' ? 'internal' : 'external') as 'internal' | 'external',
+    }
+  }
+  try {
+    const readRes = await apiFetch(`/api/db/read?path=${encodeURIComponent(`/workspace-members/${cleanId}`)}`)
+    if (readRes.ok) {
+      const readBody = (await readRes.json().catch(() => ({}))) as { value?: Record<string, unknown> }
+      const hit = parseRow(readBody.value)
+      if (hit) return hit
+    }
+  } catch {
+    /* fallback to list */
+  }
+  try {
+    const listRes = await apiFetch('/api/db/list?path=%2Fworkspace-members&limit=200')
+    if (listRes.ok) {
+      const listBody = (await listRes.json().catch(() => ({}))) as { items?: Array<Record<string, unknown>> }
+      const matched = (listBody.items ?? []).find((item) => String(item.id ?? '').trim() === cleanId)
+      const hit = parseRow(matched)
+      if (hit) return hit
+    }
+  } catch {
+    /* ignore */
+  }
+  return null
+}
+
 async function grantRecordFromChat(payload: {
   collection: string
   recordId: string
@@ -523,7 +561,33 @@ async function grantRecordFromChat(payload: {
   })
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string }
-    throw new Error(body.error || '授权失败')
+    const errMsg = body.error || '授权失败'
+    // 兼容尚未重启/升级到 accountId 路由的后端：自动反查 /workspace-members 邮箱并降级按 email 授权
+    if (payload.accountId && res.status === 400 && errMsg.includes('邮箱')) {
+      const contact = await resolveWorkspaceMemberContact(payload.accountId)
+      if (contact) {
+        const retryRes = await apiFetch('/api/account/access', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            collection: payload.collection,
+            recordId: payload.recordId,
+            role: payload.role,
+            email: contact.email,
+            collaboratorKind: contact.collaboratorKind,
+          }),
+        })
+        if (retryRes.ok) {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new Event('fsdb:change'))
+          }
+          return
+        }
+        const retryBody = (await retryRes.json().catch(() => ({}))) as { error?: string }
+        throw new Error(retryBody.error || errMsg)
+      }
+    }
+    throw new Error(errMsg)
   }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('fsdb:change'))
