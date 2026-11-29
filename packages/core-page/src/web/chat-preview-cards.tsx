@@ -13,7 +13,7 @@ import {
 } from '@heroicons/react/16/solid'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { onAppEvents } from '@biu/biu-ui/app-events'
-import type { DbRecord } from '@biu/type-file-system'
+import { parseFsdbChange, type DbRecord } from '@biu/type-file-system'
 import {
   PageBlockStage,
   getBlockEditor,
@@ -43,6 +43,8 @@ type PreviewFetchResult<T> =
 const CACHE_TTL_MS = 15_000
 const previewCache = new Map<string, { at: number; data: PreviewFetchResult<unknown> }>()
 const inflightMap = new Map<string, Promise<PreviewFetchResult<unknown>>>()
+const sourcePageProbeCache = new Map<string, { at: number; data: { alive: boolean; title: string } }>()
+const sourcePageProbeInflight = new Map<string, Promise<{ alive: boolean; title: string }>>()
 let cacheRevision = 0
 const revisionListeners = new Set<() => void>()
 
@@ -50,6 +52,8 @@ export function invalidateChatPreviewCache() {
   cacheRevision += 1
   previewCache.clear()
   inflightMap.clear()
+  sourcePageProbeCache.clear()
+  sourcePageProbeInflight.clear()
   for (const fn of revisionListeners) fn()
 }
 
@@ -58,7 +62,15 @@ function ensurePreviewCacheEvents() {
   if (eventsBound || typeof window === 'undefined') return
   eventsBound = true
   const bump = () => invalidateChatPreviewCache()
-  window.addEventListener('fsdb:change', bump)
+  const onFsdbChange = (event: Event) => {
+    const detail = parseFsdbChange(event)
+    if (detail.scope === 'tags' || detail.scope === 'views') return
+    if (detail.path && detail.path !== '/' && detail.path !== '/pages' && detail.path !== '/editor-blocks') {
+      return
+    }
+    invalidateChatPreviewCache()
+  }
+  window.addEventListener('fsdb:change', onFsdbChange)
   onAppEvents(['biu:account-token', 'biu:workspace-profile'], bump)
 }
 
@@ -293,17 +305,46 @@ async function probeSourcePage(recordId: string): Promise<{ alive: boolean; titl
   if (!parsed || parsed.collection !== '/pages' || !parsed.pageId) {
     return { alive: false, title: '' }
   }
-  try {
-    const pRes = await apiFetch(`/api/db/read?path=${encodeURIComponent(`/pages/${parsed.pageId}`)}`)
-    if (!pRes.ok) return { alive: false, title: '' }
-    const pBody = (await pRes.json().catch(() => ({}))) as { value?: DbRecord }
-    return {
-      alive: true,
-      title: pageNameFromRecord(pBody.value, parsed.pageId),
+  const pageId = parsed.pageId
+  const now = Date.now()
+  const cachedPage = previewCache.get(`page:${pageId}`)
+  if (cachedPage && now - cachedPage.at < CACHE_TTL_MS) {
+    if (cachedPage.data.status === 'ok') {
+      return { alive: true, title: pageNameFromRecord(cachedPage.data.record, pageId) }
     }
-  } catch {
-    return { alive: false, title: '' }
+    if (cachedPage.data.status === 'deleted' || cachedPage.data.status === 'forbidden') {
+      return { alive: false, title: '' }
+    }
   }
+  const cachedProbe = sourcePageProbeCache.get(pageId)
+  if (cachedProbe && now - cachedProbe.at < CACHE_TTL_MS) {
+    return cachedProbe.data
+  }
+  const inflight = sourcePageProbeInflight.get(pageId)
+  if (inflight) return inflight
+
+  const req = (async (): Promise<{ alive: boolean; title: string }> => {
+    try {
+      const pRes = await apiFetch(`/api/db/read?path=${encodeURIComponent(`/pages/${pageId}`)}`)
+      if (!pRes.ok) return { alive: false, title: '' }
+      const pBody = (await pRes.json().catch(() => ({}))) as { value?: DbRecord }
+      return {
+        alive: true,
+        title: pageNameFromRecord(pBody.value, pageId),
+      }
+    } catch {
+      return { alive: false, title: '' }
+    }
+  })()
+    .then((result) => {
+      sourcePageProbeCache.set(pageId, { at: Date.now(), data: result })
+      return result
+    })
+    .finally(() => {
+      if (sourcePageProbeInflight.get(pageId) === req) sourcePageProbeInflight.delete(pageId)
+    })
+  sourcePageProbeInflight.set(pageId, req)
+  return req
 }
 
 async function fetchRecordWithCache<T>(
@@ -392,6 +433,11 @@ async function loadBlockRecordPreview(recordId: string): Promise<PreviewFetchRes
       return { status: 'deleted', sourcePageAlive: parent.alive }
     }
 
+    // 后端合成的已删除块若已附带 sourcePageAlive，直接返回，避免无意义的 /api/db/content 与 404 /pages/<id> 探活请求
+    if (isSyntheticMissingBlock(body.value, body.value.data) && typeof body.value.sourcePageAlive === 'boolean') {
+      return { status: 'deleted', sourcePageAlive: body.value.sourcePageAlive }
+    }
+
     let content: unknown = body.value.data
     try {
       const cRes = await apiFetch(`/api/db/content?path=${encodeURIComponent(path)}`)
@@ -405,6 +451,9 @@ async function loadBlockRecordPreview(recordId: string): Promise<PreviewFetchRes
 
     // page-blocks-collection 对索引中不存在的块会返回 syntheticBlockRecord（无 blockKind/plugin/data）
     if (isSyntheticMissingBlock(body.value, content)) {
+      if (typeof body.value.sourcePageAlive === 'boolean') {
+        return { status: 'deleted', sourcePageAlive: body.value.sourcePageAlive }
+      }
       const parent = await probeSourcePage(recordId)
       return { status: 'deleted', sourcePageAlive: parent.alive }
     }

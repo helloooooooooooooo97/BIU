@@ -16,13 +16,19 @@ function asDataObject(raw: unknown): Record<string, unknown> | undefined {
   throw new Error('data must be a JSON object')
 }
 
-function syntheticBlockRecord(id: string, parsed: NonNullable<ReturnType<typeof parsePageBlockRecordId>>): DbRecord {
+function syntheticBlockRecord(
+  id: string,
+  parsed: NonNullable<ReturnType<typeof parsePageBlockRecordId>>,
+  parentPage?: { title?: string } | null,
+): DbRecord {
   return {
     id,
     title: parsed.blockId,
     collection: parsed.collection,
     pageId: parsed.pageId,
     blockId: parsed.blockId,
+    ...(parsed.collection === '/pages' ? { sourcePageAlive: Boolean(parentPage) } : {}),
+    ...(parentPage?.title ? { pageTitle: parentPage.title } : {}),
     ...recordBuiltinValues({}),
   }
 }
@@ -31,13 +37,16 @@ function touchesBlockBody(patch: Record<string, unknown>) {
   return ['data', 'plugin', 'title', 'deck', 'width', 'height', 'replace'].some((key) => key in patch)
 }
 
-async function recordOf(_store: PagesStore, index: PageBlocksIndex, id: string) {
+async function recordOf(store: PagesStore, index: PageBlocksIndex, id: string) {
   const hit = await index.get(id)
   if (hit) return hit
   const parsed = parsePageBlockRecordId(id)
   if (!parsed) return null
   await index.reindexRecord(parsed.collection, parsed.pageId)
-  return (await index.get(id)) ?? syntheticBlockRecord(id, parsed)
+  const reindexed = await index.get(id)
+  if (reindexed) return reindexed
+  const parentPage = parsed.collection === '/pages' ? await store.get(parsed.pageId) : null
+  return syntheticBlockRecord(id, parsed, parentPage)
 }
 
 async function hydratedRecord(index: PageBlocksIndex, row: DbRecord | null) {
