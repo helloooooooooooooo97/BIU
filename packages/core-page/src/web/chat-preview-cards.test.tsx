@@ -286,6 +286,116 @@ describe('PageBlockPreviewCard', () => {
     window.removeEventListener('biu:inspector-reveal', onReveal)
   })
 
+  test('keeps rendering PageBlockStage across loading->ok when IntersectionObserver is active', async () => {
+    const id = '/pages::p160::ee11ff22'
+    const observed: Element[] = []
+    class FakeIO {
+      cb: IntersectionObserverCallback
+      constructor(cb: IntersectionObserverCallback) {
+        this.cb = cb
+      }
+      observe(el: Element) {
+        observed.push(el)
+        this.cb([{ isIntersecting: true, target: el } as IntersectionObserverEntry], this as unknown as IntersectionObserver)
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    const origIO = globalThis.IntersectionObserver
+    globalThis.IntersectionObserver = FakeIO as unknown as typeof IntersectionObserver
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/db/read')) {
+        return new Response(
+          JSON.stringify({
+            value: {
+              id,
+              title: '静态HTML',
+              pageId: 'p160',
+              pageTitle: '总结页',
+              blockId: 'ee11ff22',
+              blockKind: 'html',
+              plugin: 'page-html',
+              data: { html: '<p>live</p>' },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.includes('/api/db/content')) {
+        return new Response(JSON.stringify({ value: { html: '<p>live</p>' } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response('{}', { status: 404 })
+    }) as typeof fetch
+
+    try {
+      const view = render(
+        <PageBlockPreviewCard
+          pick={{
+            kind: 'block',
+            id,
+            label: '静态HTML',
+            path: `/editor-blocks/${id}`,
+            route: `/database/editor-blocks/record/${encodeURIComponent(id)}`,
+          }}
+        />,
+      )
+      await waitFor(() => {
+        expect(view.getByTestId(`chat-block-preview-${id}`)).toBeTruthy()
+      })
+      // 稳定外层容器不应因 loading -> ok 重新挂载或误判为滚出视口
+      expect(observed.length).toBe(1)
+      expect(view.container.textContent).not.toContain('组件滚出视口已暂停渲染')
+      expect(view.container.querySelector('[data-testid="page-block-stage"]')).toBeTruthy()
+    } finally {
+      globalThis.IntersectionObserver = origIO
+    }
+  })
+
+  test('treats synthetic missing block records without blockKind/data as deleted', async () => {
+    const id = '/pages::p210::d4e38759'
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('editor-blocks') && url.includes('/api/db/read')) {
+        return new Response(
+          JSON.stringify({
+            value: { id, title: 'd4e38759', collection: '/pages', pageId: 'p210', blockId: 'd4e38759' },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.includes('editor-blocks') && url.includes('/api/db/content')) {
+        return new Response(JSON.stringify({ value: '' }), { status: 200 })
+      }
+      if (url.includes('%2Fpages%2Fp210')) {
+        return new Response(JSON.stringify({ value: { id: 'p210', title: '原画板页' } }), { status: 200 })
+      }
+      return new Response('{}', { status: 404 })
+    }) as typeof fetch
+
+    const view = render(
+      <PageBlockPreviewCard
+        pick={{
+          kind: 'block',
+          id,
+          label: '画板',
+          path: `/editor-blocks/${id}`,
+          route: `/database/editor-blocks/record/${encodeURIComponent(id)}`,
+        }}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(view.getByTestId(`chat-block-preview-deleted-${id}`)).toBeTruthy()
+    })
+    expect(view.container.textContent).toContain('该组件已从原页面移除')
+    expect(view.container.textContent).toContain('原引用：画板')
+  })
+
   test('renders deleted block with source page link when parent page still exists', async () => {
     const id = '/pages::p200::bb11cc22'
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
