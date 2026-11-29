@@ -4,7 +4,7 @@ import { Context, Service } from 'cordis'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseService, selectTreeRootRows } from './index.ts'
+import { DatabaseService, collectCascadeDescendants, selectTreeRootRows } from './index.ts'
 import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
 import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
 import { openAndMigrateBiu, runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
@@ -78,9 +78,12 @@ async function setupEnv() {
   await ctx.plugin(AccountBridge)
 
   const ada = collab.register('Ada', Date.now(), 'secret1', 'ada@example.com')
+  const bob = collab.register('Bob', Date.now(), 'secret1', 'bob@example.com')
   const workspace = collab.createWorkspace(ada.id, 'Team')
+  collab.addMemberByEmail(ada.id, workspace.id, bob.email)
   collab.setActive(ada.id, workspace.id)
-  return { db, collab, ada, workspace }
+  collab.setActive(bob.id, workspace.id)
+  return { db, collab, ada, bob, workspace }
 }
 
 test('selectTreeRootRows promotes orphans, cross-scope children, and cycle roots while keeping normal children nested', () => {
@@ -165,4 +168,96 @@ test('$treeRoot promotes children whose parent is soft-deleted or in another sha
       ['ws-child'],
     )
   })
+})
+
+test('deleting a parent page cascades to all authorized descendants across soft-delete, restore, and purge', async () => {
+  const { db, ada, bob, workspace } = await setupEnv()
+  const asAda = <T,>(fn: () => Promise<T>) =>
+    runWithRequestWorkspace(workspace.id, () => runWithAccount(ada.id, fn))
+  const asBob = <T,>(fn: () => Promise<T>) =>
+    runWithRequestWorkspace(workspace.id, () => runWithAccount(bob.id, fn))
+
+  await asAda(async () => {
+    await db.create(
+      '/pages',
+      [
+        { id: 'root-a', title: '项目文档', parentId: '' },
+        { id: 'other', title: '独立页面', parentId: '' },
+      ],
+      { scope: 'workspace' },
+    )
+    await db.create(
+      '/pages',
+      [
+        { id: 'child-1', title: '子页 1', parentId: 'root-a' },
+        { id: 'child-old', title: '早先已删子页', parentId: 'root-a' },
+      ],
+      { scope: 'workspace' },
+    )
+    await db.create(
+      '/pages',
+      [{ id: 'grand-1', title: '孙页 1', parentId: 'child-1' }],
+      { scope: 'workspace' },
+    )
+  })
+
+  // Bob creates a private page and attaches it under root-a; Ada must NOT be able to delete Bob's private page
+  await asBob(async () => {
+    await db.create('/pages', [{ id: 'bob-priv', title: 'Bob 私密子页', parentId: '' }], { scope: 'personal' })
+    await db.update('/pages/bob-priv', { parentId: 'root-a' })
+  })
+
+  await asAda(async () => {
+    // Delete child-old earlier with an older deletedAt timestamp
+    db.tags.markDeleted('/pages', 'child-old', 1000)
+    db.bump('/pages')
+
+    // Soft-delete root-a: must cascade to child-1 and grand-1, leave other & bob-priv untouched
+    const deleted = await db.remove('/pages', { ids: ['root-a'] })
+    assert.deepEqual(deleted.ids.sort(), ['child-1', 'grand-1', 'root-a'])
+    assert.equal(deleted.trash, true)
+
+    const live = await db.list('/pages')
+    assert.equal(live.kind, 'collection')
+    assert.deepEqual(live.items.map((r) => r.id), ['other'])
+
+    // Restore root-a from trash: must restore root-a + child-1 + grand-1, but NOT child-old deleted earlier!
+    const restored = await db.restore('/pages', { ids: ['root-a'] })
+    assert.deepEqual(restored.ids.sort(), ['child-1', 'grand-1', 'root-a'])
+
+    const liveAfterRestore = await db.list('/pages')
+    assert.equal(liveAfterRestore.kind, 'collection')
+    assert.deepEqual(
+      liveAfterRestore.items.map((r) => r.id).sort(),
+      ['child-1', 'grand-1', 'other', 'root-a'],
+    )
+    assert.equal(db.tags.isDeleted('/pages', 'child-old'), true)
+
+    // Soft-delete again, then permanently purge root-a from trash: purges entire subtree including child-old
+    await db.remove('/pages', { ids: ['root-a'] })
+    const purged = await db.remove('/pages', { ids: ['root-a'], purge: true })
+    assert.deepEqual(purged.ids.sort(), ['child-1', 'child-old', 'grand-1', 'root-a'])
+
+    const trashAfterPurge = await db.listTrash()
+    assert.deepEqual(trashAfterPurge.items.map((item) => item.id), [])
+  })
+
+  // Bob's private page was never deleted by Ada and still appears cleanly in Bob's personal tree view!
+  await asBob(async () => {
+    const bobPages = await db.list('/pages', { $scope: 'personal', $treeRoot: 'parentId' })
+    assert.equal(bobPages.kind, 'collection')
+    assert.deepEqual(bobPages.items.map((r) => r.id), ['bob-priv'])
+  })
+})
+
+test('collectCascadeDescendants terminates cleanly on parent cycles', () => {
+  const rows: DbRecord[] = [
+    { id: 'a', parentId: 'b' },
+    { id: 'b', parentId: 'a' },
+    { id: 'c', parentId: 'b' },
+  ]
+  assert.deepEqual(
+    collectCascadeDescendants(rows, ['a'], 'parentId').map((r) => r.id),
+    ['b', 'c'],
+  )
 })
