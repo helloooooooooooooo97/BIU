@@ -942,6 +942,54 @@ export class AuthorizationService {
     this.dropScans(resource.workspaceId, resource.collection)
   }
 
+  /**
+   * 系统级清理：当父记录被彻底删除（purge）后，将所有仍指向它的幸存子记录脱钩：
+   * 继承模式先固化为当前生效的 access_mode，再清空 parent_collection / parent_record_id，
+   * 避免留下悬空外键且不越权修改子记录归属。
+   */
+  detachPurgedParents(workspaceId: string, parentCollection: string, parentRecordIds: string[]): number {
+    const cleanWs = String(workspaceId ?? '').trim()
+    const cleanCol = String(parentCollection ?? '').trim()
+    const targets = [...new Set(parentRecordIds.map((id) => String(id ?? '').trim()).filter(Boolean))]
+    if (!cleanWs || !cleanCol || !targets.length) return 0
+    const selectKids = this.db.prepare(
+      `SELECT collection, record_id, access_mode
+       FROM resource_policies
+       WHERE workspace_id = ? AND parent_collection = ? AND parent_record_id = ?`,
+    )
+    const updateKid = this.db.prepare(
+      `UPDATE resource_policies
+       SET parent_collection = '', parent_record_id = '', access_mode = ?
+       WHERE workspace_id = ? AND collection = ? AND record_id = ?`,
+    )
+    const touchedCollections = new Set<string>()
+    let count = 0
+    for (const parentId of targets) {
+      const kids = selectKids.all(cleanWs, cleanCol, parentId) as Array<{
+        collection: string
+        record_id: string
+        access_mode: string
+      }>
+      for (const kid of kids) {
+        const mode = normalizeStoredAccessMode(kid.access_mode)
+        const nextMode: AccessMode =
+          mode === 'inherit'
+            ? this.effectiveAccessMode({
+                type: 'record',
+                workspaceId: cleanWs,
+                collection: kid.collection,
+                recordId: kid.record_id,
+              })
+            : mode
+        updateKid.run(nextMode, cleanWs, kid.collection, kid.record_id)
+        touchedCollections.add(kid.collection)
+        count += 1
+      }
+    }
+    for (const col of touchedCollections) this.dropScans(cleanWs, col)
+    return count
+  }
+
   /** 返回记录的父子继承配置与祖先链（从最顶层祖先到直接父级）。 */
   inheritanceInfo(resource: Extract<ResourceRef, { type: 'record' }>): {
     mode: 'inherit' | 'custom'

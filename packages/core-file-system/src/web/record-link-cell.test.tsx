@@ -154,3 +154,33 @@ test('ref picker lists titles and does not print ids beside them', () => {
   assert.doesNotMatch(src, /fsdb-ref-id/)
   assert.doesNotMatch(src, /id\.slice\(0, 8\)/)
 })
+
+test('missing or trashed parent ref renders a non-clickable muted badge instead of raw id or 404 link', async () => {
+  const original = globalThis.fetch
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ error: 'not found' }), {
+      status: 404,
+      headers: { 'Content-Type': 'application/json' },
+    })) as typeof fetch
+  try {
+    const { container } = render(
+      <RecordLinkChips
+        field={{ type: 'ref' }}
+        fieldKey="parentId"
+        value="trashed-parent-1"
+        collectionPath="/pages"
+        records={[]}
+      />,
+    )
+    await waitFor(() => {
+      const missing = container.querySelector('[data-testid="fsdb-ref-missing"]')
+      assert.ok(missing)
+      assert.equal(missing.tagName, 'SPAN')
+      assert.equal(missing.textContent, '上级已移除')
+    })
+    assert.equal(container.querySelector('button'), null)
+    assert.equal(container.textContent?.includes('trashed-parent-1'), false)
+  } finally {
+    globalThis.fetch = original
+  }
+})

@@ -5,6 +5,7 @@ import type { DbRecord, FieldSpec } from '@biu/type-file-system'
 import { PAGES_COLLECTION_PATH } from './database-path.ts'
 import { listCollection, readJson } from './db-client.ts'
 import { getDatabaseUi } from './database-ui.ts'
+import { FSDB_CHANGE_EVENT, FSDB_SHARES_CHANGE_EVENT } from './fsdb-events.ts'
 import { showRecordInInspector } from './inspector-db-route.ts'
 import { RecordMark, recordMarkStub } from './record-mark.tsx'
 import { crumbRecordLabel, normalizeRecordEmoji } from './sidebar-preview.ts'
@@ -39,6 +40,26 @@ const peerReads = new Map<string, Promise<RecordLinkPeer | null>>()
 registerWorkspaceCache('record-link-peers', () => {
   peerReads.clear()
 })
+
+if (typeof window !== 'undefined') {
+  const clearPeers = () => {
+    peerReads.clear()
+  }
+  window.addEventListener(FSDB_CHANGE_EVENT, clearPeers)
+  window.addEventListener(FSDB_SHARES_CHANGE_EVENT, clearPeers)
+}
+
+function isParentRefField(fieldKey: string) {
+  return fieldKey === 'parentId' || fieldKey === 'parent'
+}
+
+function missingPeerLabel(fieldKey: string) {
+  return isParentRefField(fieldKey) ? '上级已移除' : '已移除'
+}
+
+function missingPeerTitle(fieldKey: string) {
+  return isParentRefField(fieldKey) ? '上级页面已移入回收站或无权查看' : '关联记录已移入回收站或无权查看'
+}
 
 async function readPeer(collectionPath: string, id: string, labelField?: string): Promise<RecordLinkPeer | null> {
   const key = `${collectionPath}\0${id}\0${labelField ?? ''}`
@@ -103,7 +124,7 @@ function useResolvedPeerLabels(
 ) {
   const seedMap = useMemo(() => new Map((seed ?? []).map((item) => [item.id, item])), [seed])
   const idKey = ids.join('\0')
-  const [extra, setExtra] = useState<Record<string, RecordLinkPeer>>({})
+  const [extra, setExtra] = useState<Record<string, RecordLinkPeer | null>>({})
   useEffect(() => {
     const missing = ids.filter((id) => !seedMap.has(id))
     if (deferMissing || !collectionPath || !missing.length) {
@@ -113,10 +134,9 @@ function useResolvedPeerLabels(
     let cancelled = false
     void Promise.all(missing.map((id) => readPeer(collectionPath, id, labelField))).then((rows) => {
       if (cancelled) return
-      const next: Record<string, RecordLinkPeer> = {}
+      const next: Record<string, RecordLinkPeer | null> = {}
       missing.forEach((id, index) => {
-        const peer = rows[index]
-        if (peer) next[id] = peer
+        next[id] = rows[index] ?? null
       })
       setExtra(next)
     })
@@ -124,7 +144,11 @@ function useResolvedPeerLabels(
       cancelled = true
     }
   }, [collectionPath, deferMissing, idKey, labelField, seedMap])
-  return (id: string) => seedMap.get(id) ?? extra[id]
+  return (id: string): RecordLinkPeer | null | undefined => {
+    const hit = seedMap.get(id)
+    if (hit) return hit
+    return Object.prototype.hasOwnProperty.call(extra, id) ? extra[id] : undefined
+  }
 }
 
 export function RecordLinkChips({
@@ -156,6 +180,18 @@ export function RecordLinkChips({
     <span className="fsdb-ref-chips">
       {ids.map((id) => {
         const peer = labelOfId(id)
+        if (peer === null) {
+          return (
+            <span
+              key={id}
+              className="fsdb-ref-chip is-missing"
+              data-testid="fsdb-ref-missing"
+              title={missingPeerTitle(fieldKey)}
+            >
+              <span className="fsdb-ref-chip-title">{missingPeerLabel(fieldKey)}</span>
+            </span>
+          )
+        }
         const label = (peer?.label ?? '').replace(/\s+/g, ' ').trim()
         return (
           <button
@@ -227,7 +263,7 @@ export function RecordPickPanel({
 
   const byId = useMemo(() => new Map(peers.map((item) => [item.id, item])), [peers])
   const selectedKey = selected.join('\0')
-  const [extra, setExtra] = useState<Record<string, RecordLinkPeer>>({})
+  const [extra, setExtra] = useState<Record<string, RecordLinkPeer | null>>({})
   useEffect(() => {
     const missing = selected.filter((id) => !byId.has(id))
     if (!missing.length) {
@@ -237,10 +273,9 @@ export function RecordPickPanel({
     let cancelled = false
     void Promise.all(missing.map((id) => readPeer(peerPath, id, labelField))).then((rows) => {
       if (cancelled) return
-      const next: Record<string, RecordLinkPeer> = {}
+      const next: Record<string, RecordLinkPeer | null> = {}
       missing.forEach((id, index) => {
-        const peer = rows[index]
-        if (peer) next[id] = peer
+        next[id] = rows[index] ?? null
       })
       setExtra(next)
     })
@@ -248,9 +283,15 @@ export function RecordPickPanel({
       cancelled = true
     }
   }, [byId, peerPath, labelField, selectedKey])
-  const peerOf = (id: string) => byId.get(id) ?? extra[id]
+  const peerOf = (id: string): RecordLinkPeer | null | undefined => {
+    const hit = byId.get(id)
+    if (hit) return hit
+    return Object.prototype.hasOwnProperty.call(extra, id) ? extra[id] : undefined
+  }
   const titleOf = (id: string) => {
-    const labeled = peerOf(id)?.label
+    const peer = peerOf(id)
+    if (peer === null) return missingPeerLabel(fieldKey)
+    const labeled = peer?.label
     return labeled && labeled.trim() ? labeled : ''
   }
   const q = query.trim().toLowerCase()
@@ -292,22 +333,35 @@ export function RecordPickPanel({
       }}
       picked={
         selected.length
-          ? selected.map((id) => (
-              <div key={id} className="fsdb-ref-picked-row">
-                <button type="button" className="fsdb-ref-jump" onClick={() => jump(id)} title={titleOf(id) || '在右侧打开'}>
-                  <PeerMark id={id} emoji={peerOf(id)?.emoji} collectionPath={peerPath} />
-                  <span className="fsdb-ref-title">{titleOf(id) || '…'}</span>
-                </button>
-                <button
-                  type="button"
-                  className="fsdb-ref-x"
-                  aria-label={`取消引用 ${titleOf(id) || '记录'}`}
-                  onClick={() => commit(selected.filter((item) => item !== id))}
-                >
-                  ×
-                </button>
-              </div>
-            ))
+          ? selected.map((id) => {
+              const peer = peerOf(id)
+              return (
+                <div key={id} className="fsdb-ref-picked-row">
+                  {peer === null ? (
+                    <span
+                      className="fsdb-ref-jump is-missing"
+                      data-testid="fsdb-ref-missing"
+                      title={missingPeerTitle(fieldKey)}
+                    >
+                      <span className="fsdb-ref-title">{missingPeerLabel(fieldKey)}</span>
+                    </span>
+                  ) : (
+                    <button type="button" className="fsdb-ref-jump" onClick={() => jump(id)} title={titleOf(id) || '在右侧打开'}>
+                      <PeerMark id={id} emoji={peer?.emoji} collectionPath={peerPath} />
+                      <span className="fsdb-ref-title">{titleOf(id) || '…'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="fsdb-ref-x"
+                    aria-label={`取消引用 ${titleOf(id) || '记录'}`}
+                    onClick={() => commit(selected.filter((item) => item !== id))}
+                  >
+                    ×
+                  </button>
+                </div>
+              )
+            })
           : null
       }
       empty={

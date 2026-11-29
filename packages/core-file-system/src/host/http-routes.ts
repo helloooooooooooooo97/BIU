@@ -225,9 +225,14 @@ export function registerDatabaseHttpRoutes(
           explicitFilter = undefined
         }
       }
+      const rawTreeRoot = (route.query.get('treeRoot') ?? '').trim()
       const mergedFilter =
-        viewResolved || explicitFilter
-          ? { ...(viewResolved?.filter ?? {}), ...(explicitFilter ?? {}) }
+        viewResolved || explicitFilter || rawTreeRoot
+          ? {
+              ...(viewResolved?.filter ?? {}),
+              ...(explicitFilter ?? {}),
+              ...(rawTreeRoot ? { $treeRoot: rawTreeRoot } : {}),
+            }
           : undefined
       const rawQ = route.query.get('q')
       const rawSort = route.query.get('sort')

@@ -220,7 +220,20 @@ test('deleting a parent page cascades to all authorized descendants across soft-
     const live = await db.list('/pages')
     assert.equal(live.kind, 'collection')
     assert.deepEqual(live.items.map((r) => r.id), ['other'])
+  })
 
+  // Scheme A: while root-a is soft-deleted in trash, Bob's surviving private child keeps parentId
+  // so restoring root-a preserves the link, while still rendering as a top-level root in Bob's tree view.
+  await asBob(async () => {
+    const bobRead = await db.read('/pages/bob-priv')
+    assert.equal(bobRead.kind, 'record')
+    assert.equal(bobRead.value.parentId, 'root-a')
+    const bobPages = await db.list('/pages', { $scope: 'personal', $treeRoot: 'parentId' })
+    assert.equal(bobPages.kind, 'collection')
+    assert.deepEqual(bobPages.items.map((r) => r.id), ['bob-priv'])
+  })
+
+  await asAda(async () => {
     // Restore root-a from trash: must restore root-a + child-1 + grand-1, but NOT child-old deleted earlier!
     const restored = await db.restore('/pages', { ids: ['root-a'] })
     assert.deepEqual(restored.ids.sort(), ['child-1', 'grand-1', 'root-a'])
@@ -242,8 +255,11 @@ test('deleting a parent page cascades to all authorized descendants across soft-
     assert.deepEqual(trashAfterPurge.items.map((item) => item.id), [])
   })
 
-  // Bob's private page was never deleted by Ada and still appears cleanly in Bob's personal tree view!
+  // After permanent purge of root-a, Bob's surviving private page is still alive AND detached (parentId & policy parent cleared)!
   await asBob(async () => {
+    const bobRead = await db.read('/pages/bob-priv')
+    assert.equal(bobRead.kind, 'record')
+    assert.equal(bobRead.value.parentId ?? '', '')
     const bobPages = await db.list('/pages', { $scope: 'personal', $treeRoot: 'parentId' })
     assert.equal(bobPages.kind, 'collection')
     assert.deepEqual(bobPages.items.map((r) => r.id), ['bob-priv'])
