@@ -25,6 +25,7 @@ export { LayoutPicker, LayoutGlyph, type LayoutPreset } from './layout-picker.ts
 export { markdownLocusFromRange, markdownLocusFromSelection, markdownLocusFromElement } from './markdown-locus.ts'
 export { PageBlockStage } from './page-blocks-view.tsx'
 export { PageHostView } from './page-host-view.tsx'
+export { isPageBlockId, pageBlockRecordId, parsePageBlockRecordId } from '../page-block-fence.ts'
 
 export const name = 'core-editor-ui'
 export const inject = ['databaseUi']

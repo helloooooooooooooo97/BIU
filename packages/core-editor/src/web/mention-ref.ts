@@ -2,6 +2,7 @@ import type { MentionKind } from './mention-kind.tsx'
 
 export const MENTION_SCOPES: Array<{ kind: MentionKind; label: string; path: string }> = [
   { kind: 'page', label: '页面', path: '/pages' },
+  { kind: 'block', label: '组件', path: '/editor-blocks' },
   { kind: 'tag', label: '标签', path: '/tags' },
   { kind: 'session', label: '代理', path: '/agents' },
 ]
@@ -25,6 +26,7 @@ export function decodeMentionId(id: string) {
 }
 
 export function mentionCollection(kind: MentionKind) {
+  if (kind === 'block') return '/editor-blocks'
   if (kind === 'session') return '/agents'
   if (kind === 'tag') return '/tags'
   return '/pages'
@@ -56,11 +58,13 @@ export function mentionPickFromAttrs(attrs: Record<string, unknown>) {
   const kind = parsed?.kind ?? 'page'
   const recordId = parsed?.recordId ?? id
   const label = String(attrs.label ?? recordId)
+  const collection = mentionCollection(kind)
   return {
     kind,
     id: recordId,
     label,
     title: label,
+    path: recordId ? `${collection}/${recordId}` : collection,
     route: mentionHref(id),
   }
 }

@@ -45,6 +45,8 @@ import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
 import { PickChip, pickPreview, splitPickStream, type PickService } from '@biu/core-pick/web'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { bindSessionView, channelAppPath, sessionAppPath, type SessionViewService } from '@biu/web-session-view'
+import type { SlotsService } from '@biu/web-slots'
+import { ChannelMessageEmbeds } from './channel-message-embeds.tsx'
 import type {
   ChannelMemberView,
   ChannelMention,
@@ -337,6 +339,7 @@ export const ChannelStage = memo(function ChannelStage({
   toggleInspector,
   useSessionView,
   sessionView,
+  slots,
   pick,
 }: {
   channelId: string
@@ -346,6 +349,7 @@ export const ChannelStage = memo(function ChannelStage({
   toggleInspector?: () => void
   useSessionView?: ReturnType<typeof bindSessionView>
   sessionView?: SessionViewService
+  slots?: SlotsService
   pick?: PickService
 }) {
   const navigate = useNavigate()
@@ -1529,6 +1533,15 @@ export const ChannelStage = memo(function ChannelStage({
                                 ) : (
                                   <ChannelMessageBody text={msg.text} mentions={msg.mentions} />
                                 )
+                              ) : null}
+
+                              {msg.text && !isEphemeral ? (
+                                <ChannelMessageEmbeds
+                                  slots={slots}
+                                  text={msg.text}
+                                  channelId={channelId}
+                                  messageId={msg.id}
+                                />
                               ) : null}
 
                               {msgAttachments.length > 0 ? (
