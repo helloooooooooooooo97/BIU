@@ -396,6 +396,96 @@ describe('PageBlockPreviewCard', () => {
     expect(view.container.textContent).toContain('原引用：画板')
   })
 
+  test('skips /pages 404 probe when synthetic block carries sourcePageAlive and deduplicates fallback probes', async () => {
+    const pageReads: string[] = []
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('%2Fpages%2F')) {
+        pageReads.push(url)
+        return new Response(JSON.stringify({ code: 'NOT_FOUND' }), { status: 404 })
+      }
+      if (url.includes('p-known-dead') && url.includes('/api/db/read')) {
+        return new Response(
+          JSON.stringify({
+            value: {
+              id: '/pages::p-known-dead::b1',
+              title: 'b1',
+              collection: '/pages',
+              pageId: 'p-known-dead',
+              blockId: 'b1',
+              sourcePageAlive: false,
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.includes('p-dedup-dead') && url.includes('/api/db/read')) {
+        const blockId = url.includes('b2') ? 'b2' : 'b1'
+        return new Response(
+          JSON.stringify({
+            value: {
+              id: `/pages::p-dedup-dead::${blockId}`,
+              title: blockId,
+              collection: '/pages',
+              pageId: 'p-dedup-dead',
+              blockId,
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response(JSON.stringify({ value: '' }), { status: 200 })
+    }) as typeof fetch
+
+    const view = render(
+      <>
+        <PageBlockPreviewCard
+          pick={{
+            kind: 'block',
+            id: '/pages::p-known-dead::b1',
+            label: '已删页块',
+            path: '/editor-blocks//pages::p-known-dead::b1',
+            route: '/database/editor-blocks/record/%2Fpages%3A%3Ap-known-dead%3A%3Ab1',
+          }}
+        />
+        <PageBlockPreviewCard
+          pick={{
+            kind: 'block',
+            id: '/pages::p-dedup-dead::b1',
+            label: '旧块1',
+            path: '/editor-blocks//pages::p-dedup-dead::b1',
+            route: '/database/editor-blocks/record/%2Fpages%3A%3Ap-dedup-dead%3A%3Ab1',
+          }}
+        />
+        <PageBlockPreviewCard
+          pick={{
+            kind: 'block',
+            id: '/pages::p-dedup-dead::b2',
+            label: '旧块2',
+            path: '/editor-blocks//pages::p-dedup-dead::b2',
+            route: '/database/editor-blocks/record/%2Fpages%3A%3Ap-dedup-dead%3A%3Ab2',
+          }}
+        />
+      </>,
+    )
+
+    await waitFor(() => {
+      expect(view.getByTestId('chat-block-preview-deleted-/pages::p-known-dead::b1')).toBeTruthy()
+      expect(view.getByTestId('chat-block-preview-deleted-/pages::p-dedup-dead::b1')).toBeTruthy()
+      expect(view.getByTestId('chat-block-preview-deleted-/pages::p-dedup-dead::b2')).toBeTruthy()
+    })
+
+    // 1. 服务端已携带 sourcePageAlive: false 时，绝不再请求 /pages/p-known-dead 触发 404
+    expect(pageReads.filter((u) => u.includes('p-known-dead')).length).toBe(0)
+    // 2. 多个块共用同一已删源页且无 sourcePageAlive 时，并发探活只发 1 次请求
+    expect(pageReads.filter((u) => u.includes('p-dedup-dead')).length).toBe(1)
+
+    // 3. 无关表（如 /tasks）的 fsdb:change 不应清空预览缓存重发 404
+    window.dispatchEvent(new CustomEvent('fsdb:change', { detail: { scope: 'records', path: '/tasks' } }))
+    await new Promise((r) => setTimeout(r, 30))
+    expect(pageReads.filter((u) => u.includes('p-dedup-dead')).length).toBe(1)
+  })
+
   test('renders deleted block with source page link when parent page still exists', async () => {
     const id = '/pages::p200::bb11cc22'
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
