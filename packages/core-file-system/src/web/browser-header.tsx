@@ -10,8 +10,7 @@ import {
   PLUGINS_COLLECTION_PATH,
   VIEWS_COLLECTION_PATH,
   WORKSPACE_MEMBERS_COLLECTION_PATH,
-  isIndexCollection,
-  isSystemCollection,
+  isShareableCollection,
 } from './database-path.ts'
 import { normalizeCollectionPath } from '../paths.ts'
 import { EXPAND_SHELL_SIDEBAR_EVENT, INSPECTOR_TOGGLE_EVENT } from './fsdb-events.ts'
@@ -145,7 +144,7 @@ export const BrowserHeader = memo(function BrowserHeader({
           </button>
         ) : null}
         {detailId ? (
-          isSystemCollection(collectionPath) || isIndexCollection(collectionPath) || (collectionPath === PLUGINS_COLLECTION_PATH && detailRow?.builtin === true) ? null : (
+          !isShareableCollection(collectionPath, schema) || (collectionPath === PLUGINS_COLLECTION_PATH && detailRow?.builtin === true) ? null : (
             <ShareButton
               localOnly={localData}
               target={{
@@ -158,7 +157,7 @@ export const BrowserHeader = memo(function BrowserHeader({
           )
         ) : !nested && activeView && !activeView.ephemeral && (
           normalizeCollectionPath(collectionPath) === WORKSPACE_MEMBERS_COLLECTION_PATH ||
-          (!isSystemCollection(collectionPath) && !isIndexCollection(collectionPath))
+          isShareableCollection(collectionPath, schema)
         ) ? (
           <ShareButton
             localOnly={localData}

@@ -832,9 +832,20 @@ export function registerDatabaseHttpRoutes(
         route.send(400, { error: '该衍生数据类型权限跟随源记录，不支持独立分享' })
         return
       }
+      const isViewShare = normalizeCollectionPath(collection) === VIEWS_COLLECTION_PATH
+      const policyCollection = isViewShare
+        ? (parseViewShareRecordId(recordId)?.targetCollection || collection)
+        : collection
+      if (
+        !(isViewShare && normalizeCollectionPath(policyCollection) === WORKSPACE_MEMBERS_COLLECTION_PATH) &&
+        !db.collectionShareAllowed(policyCollection)
+      ) {
+        route.send(400, { error: '该数据类型不支持分享' })
+        return
+      }
       await db.requirePath(`${collection}/${recordId}`, 'resource:share')
       const notifyViewShare = () => {
-        if (normalizeCollectionPath(collection) !== VIEWS_COLLECTION_PATH) return
+        if (!isViewShare) return
         const parsed = parseViewShareRecordId(recordId)
         db.notifyViewCatalog(parsed?.targetCollection || VIEWS_COLLECTION_PATH)
       }
@@ -846,10 +857,6 @@ export function registerDatabaseHttpRoutes(
         return
       }
       const shareWsId = currentRequestWorkspaceId()
-      const policyCollection =
-        normalizeCollectionPath(collection) === VIEWS_COLLECTION_PATH
-          ? (parseViewShareRecordId(recordId)?.targetCollection || collection)
-          : collection
       if (
         shareWsId &&
         !isLocalDeviceShare(shareWsId) &&
@@ -1511,6 +1518,10 @@ export function registerDatabaseHttpRoutes(
         route.send(400, { error: '该衍生数据类型权限跟随源记录，不支持独立分享' })
         return
       }
+      if (!db.collectionBatchPermissionsAllowed(collection)) {
+        route.send(400, { error: '该数据类型不支持批量授权' })
+        return
+      }
       const account = getAccountService(ctx)
       const { actorId } = resolveWorkspaceContext(account)
       if (!actorId || !account?.store?.previewBatchRecordPermissions) {
@@ -1557,6 +1568,10 @@ export function registerDatabaseHttpRoutes(
       }
       if (isIndexCollection(collection)) {
         route.send(400, { error: '该衍生数据类型权限跟随源记录，不支持独立分享' })
+        return
+      }
+      if (!db.collectionBatchPermissionsAllowed(collection)) {
+        route.send(400, { error: '该数据类型不支持批量授权' })
         return
       }
       const account = getAccountService(ctx)

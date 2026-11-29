@@ -180,6 +180,17 @@ function columnAfter(columns: string[] | undefined, key: string, after: string) 
   return [...columns.slice(0, index + 1), key, ...columns.slice(index + 1)]
 }
 
+function collectionShareCap(spec: CollectionSpec): boolean {
+  if (typeof spec.records?.share === 'boolean') return spec.records.share
+  return !isSystemCollection(spec.path) && !isIndexCollection(spec.path) && !isPersonalOnlyCollection(spec.path)
+}
+
+function collectionBatchPermissionsCap(spec: CollectionSpec): boolean {
+  if (typeof spec.records?.batchPermissions === 'boolean') return spec.records.batchPermissions
+  if (normalizeCollectionPath(spec.path) === WORKSPACE_MEMBERS_COLLECTION_PATH) return false
+  return collectionShareCap(spec)
+}
+
 function schemaFor(spec: CollectionSpec): CollectionSchema {
   const contentField = spec.schema.contentField ?? 'content'
   const raw = withBuiltinFields(spec.schema.fields, contentField, 'title')
@@ -187,8 +198,10 @@ function schemaFor(spec: CollectionSpec): CollectionSchema {
   for (const [key, field] of Object.entries(raw)) {
     fields[key] = field.computed ? { ...field, writable: false } : field
   }
+  const share = collectionShareCap(spec)
+  const batchPermissions = collectionBatchPermissionsCap(spec)
   let columns = ensureColumn(spec.schema.columns, 'tag')
-  if (!isSystemCollection(spec.path) && !isIndexCollection(spec.path) && !isPersonalOnlyCollection(spec.path)) {
+  if (share) {
     fields.shareScope = {
       type: 'select',
       label: '分享',
@@ -220,6 +233,8 @@ function schemaFor(spec: CollectionSpec): CollectionSchema {
       update: Boolean(spec.records?.update),
       create: Boolean(spec.records?.create),
       delete: Boolean(spec.records?.delete),
+      share,
+      batchPermissions,
     },
   }
 }
@@ -348,6 +363,8 @@ function publicCollection(item: CollectionSpec): CollectionInfo {
       update,
       delete: del,
       overviewCreate: create && item.view?.sidebar !== false,
+      share: collectionShareCap(item),
+      batchPermissions: collectionBatchPermissionsCap(item),
     },
   }
 }
@@ -699,6 +716,21 @@ export class DatabaseService extends Service implements Database {
 
   publishCollection(item: CollectionSpec): CollectionInfo {
     return publicCollection(item)
+  }
+
+  collectionShareAllowed(path: string): boolean {
+    const normalized = normalizeCollectionPath(path)
+    const spec = this.collection(normalized)
+    if (spec) return collectionShareCap(spec)
+    return !isSystemCollection(normalized) && !isIndexCollection(normalized) && !isPersonalOnlyCollection(normalized)
+  }
+
+  collectionBatchPermissionsAllowed(path: string): boolean {
+    const normalized = normalizeCollectionPath(path)
+    const spec = this.collection(normalized)
+    if (spec) return collectionBatchPermissionsCap(spec)
+    if (normalized === WORKSPACE_MEMBERS_COLLECTION_PATH) return false
+    return this.collectionShareAllowed(normalized)
   }
 
   private async loadCollectionRows(spec: CollectionSpec, query: CollectionListQuery) {
