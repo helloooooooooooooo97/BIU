@@ -1927,6 +1927,89 @@ export class DatabaseService extends Service implements Database {
     }
   }
 
+  /**
+   * 为聊天室预览卡片精准区分「有权限」「无权限」与「已删除/已移除」，不返回标题、正文或拥有者等任何私密信息。
+   * 仅作用于当前登录账号所在工作区内的 `/pages/<id>` 与 `/editor-blocks/<id>`。
+   */
+  async previewStatus(path: string): Promise<{
+    status: 'accessible' | 'forbidden' | 'deleted'
+    canRequest?: boolean
+    sourcePageStatus?: 'accessible' | 'forbidden' | 'deleted'
+  }> {
+    const parts = splitPath(path)
+    if (parts.length !== 2) return { status: 'deleted' }
+    const collection = `/${parts[0]}`
+    const recordId = parts[1]!
+    if (collection !== PAGES_COLLECTION_PATH && collection !== EDITOR_BLOCKS_COLLECTION_PATH) {
+      return { status: 'deleted' }
+    }
+    const authorization = this.authorization()
+    const actor = authorization?.currentActor()
+    if (authorization && !actor) {
+      throw new Error('permission denied: UNAUTHENTICATED')
+    }
+    const membership = this.access.workspaceMembership()
+
+    const checkRecord = async (
+      col: string,
+      id: string,
+    ): Promise<'accessible' | 'forbidden' | 'deleted'> => {
+      const spec = this.collection(col)
+      if (!spec) return 'deleted'
+      const rec = await spec.get(id)
+      if (!rec || this.tags.isDeleted(col, id)) return 'deleted'
+      if (membership && !isRecordInWorkspace(membership, col, id)) return 'deleted'
+      if (authorization && actor) {
+        const decision = authorization.authorize(actor, 'resource:read', {
+          type: 'record',
+          workspaceId: actor.workspaceId,
+          collection: col,
+          recordId: id,
+          record: rec as Record<string, unknown>,
+        })
+        if (!decision.allowed) return 'forbidden'
+      }
+      return 'accessible'
+    }
+
+    if (collection === PAGES_COLLECTION_PATH) {
+      const status = await checkRecord(PAGES_COLLECTION_PATH, recordId)
+      return { status, ...(status === 'forbidden' ? { canRequest: true } : {}) }
+    }
+
+    const parent = resolveScopeTarget(EDITOR_BLOCKS_COLLECTION_PATH, recordId)
+    if (parent.collection === EDITOR_BLOCKS_COLLECTION_PATH || !parent.id) {
+      return { status: 'deleted', sourcePageStatus: 'deleted' }
+    }
+    const parentStatus = await checkRecord(parent.collection, parent.id)
+    if (parentStatus === 'deleted') {
+      return { status: 'deleted', sourcePageStatus: 'deleted' }
+    }
+    if (parentStatus === 'forbidden') {
+      return {
+        status: 'forbidden',
+        canRequest: parent.collection === PAGES_COLLECTION_PATH,
+        sourcePageStatus: 'forbidden',
+      }
+    }
+
+    const blockSpec = this.collection(EDITOR_BLOCKS_COLLECTION_PATH)
+    const block = blockSpec ? await blockSpec.get(recordId) : null
+    const hasPayload = Boolean(
+      block &&
+        (String(block.blockKind ?? block.kind ?? '').trim() ||
+          String(block.plugin ?? '').trim() ||
+          (block.data != null &&
+            (typeof block.data === 'string'
+              ? block.data.trim().length > 0
+              : Object.keys(block.data as Record<string, unknown>).length > 0))),
+    )
+    return {
+      status: hasPayload ? 'accessible' : 'deleted',
+      sourcePageStatus: 'accessible',
+    }
+  }
+
   resolveViewFilter(collectionPath: string, viewId: string): {
     viewId: string
     viewName: string
