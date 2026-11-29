@@ -1021,7 +1021,10 @@ test('ChannelSidebarSections displays unread badges and online dot, and ChannelS
     </MemoryRouter>,
   )
   await waitFor(() => {
-    assert.ok(stage.getByTestId('channel-unread-divider'))
+    const unreadDivider = stage.getByTestId('channel-unread-divider')
+    assert.ok(unreadDivider)
+    assert.match(unreadDivider.innerHTML, /--biu-color-emphasis/)
+    assert.doesNotMatch(unreadDivider.innerHTML, /rose-500/)
     assert.ok(stage.getByTestId('channel-msg-attachments-m-2'))
     assert.ok(stage.getByTestId('channel-load-older'))
     assert.equal(readCalled, true)
