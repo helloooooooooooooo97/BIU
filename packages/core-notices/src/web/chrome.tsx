@@ -19,10 +19,10 @@ export type AccessRequestNoticePayload = {
   requesterName: string
   requesterEmail: string
   requesterMemberKind?: 'member' | 'external' | 'guest'
-  requestedRole: 'viewer' | 'commenter' | 'editor'
+  requestedRole: 'viewer' | 'commenter' | 'editor' | 'manager'
   note: string
   status: 'pending' | 'approved' | 'rejected' | 'cancelled'
-  grantedRole?: 'viewer' | 'commenter' | 'editor'
+  grantedRole?: 'viewer' | 'commenter' | 'editor' | 'manager'
   handledByName?: string
   decisionNote?: string
 }
@@ -31,6 +31,7 @@ const ROLE_LABELS: Record<string, string> = {
   viewer: '可查看',
   commenter: '可评论',
   editor: '可编辑',
+  manager: '可管理',
 }
 
 export function noticeFiles(value: unknown): NoticeFileCard[] {
@@ -56,11 +57,16 @@ export function parseAccessRequestNotice(value: unknown): AccessRequestNoticePay
   const recordId = String(row.recordId ?? '').trim()
   if (!requestId || !collection || !recordId) return null
   const requestedRole =
-    row.requestedRole === 'editor' || row.requestedRole === 'commenter' ? row.requestedRole : 'viewer'
+    row.requestedRole === 'manager' || row.requestedRole === 'editor' || row.requestedRole === 'commenter'
+      ? row.requestedRole
+      : 'viewer'
   const status =
     row.status === 'approved' || row.status === 'rejected' || row.status === 'cancelled' ? row.status : 'pending'
   const grantedRole =
-    row.grantedRole === 'viewer' || row.grantedRole === 'commenter' || row.grantedRole === 'editor'
+    row.grantedRole === 'viewer' ||
+    row.grantedRole === 'commenter' ||
+    row.grantedRole === 'editor' ||
+    row.grantedRole === 'manager'
       ? row.grantedRole
       : undefined
   return {
@@ -86,14 +92,14 @@ export function parseAccessRequestNotice(value: unknown): AccessRequestNoticePay
 }
 
 function AccessRequestNoticeCard({ payload }: { payload: AccessRequestNoticePayload }) {
-  const [role, setRole] = useState<'viewer' | 'commenter' | 'editor'>(payload.requestedRole)
+  const [role, setRole] = useState<'viewer' | 'commenter' | 'editor' | 'manager'>(payload.requestedRole)
   const [status, setStatus] = useState(payload.status)
   const [grantedRole, setGrantedRole] = useState(payload.grantedRole)
   const [handledByName, setHandledByName] = useState(payload.handledByName)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const roleChoices: Array<'viewer' | 'commenter' | 'editor'> =
-    payload.collection === '/agents' ? ['viewer', 'editor'] : ['viewer', 'commenter', 'editor']
+  const roleChoices: Array<'viewer' | 'commenter' | 'editor' | 'manager'> =
+    payload.collection === '/agents' ? ['viewer', 'editor', 'manager'] : ['viewer', 'commenter', 'editor', 'manager']
 
   async function decide(decision: 'approve' | 'reject') {
     if (busy) return
@@ -110,7 +116,11 @@ function AccessRequestNoticeCard({ payload }: { payload: AccessRequestNoticePayl
       })
       const data = (await res.json().catch(() => ({}))) as {
         error?: string
-        request?: { status?: 'approved' | 'rejected'; grantedRole?: 'viewer' | 'commenter' | 'editor'; handledByName?: string }
+        request?: {
+          status?: 'approved' | 'rejected'
+          grantedRole?: 'viewer' | 'commenter' | 'editor' | 'manager'
+          handledByName?: string
+        }
       }
       if (!res.ok) throw new Error(data.error || '审批失败')
       setStatus(data.request?.status ?? (decision === 'approve' ? 'approved' : 'rejected'))
@@ -162,7 +172,7 @@ function AccessRequestNoticeCard({ payload }: { payload: AccessRequestNoticePayl
             aria-label="授予权限角色"
             value={role}
             disabled={busy}
-            onChange={(e) => setRole(e.target.value as 'viewer' | 'commenter' | 'editor')}
+            onChange={(e) => setRole(e.target.value as 'viewer' | 'commenter' | 'editor' | 'manager')}
             style={{
               height: 30,
               padding: '0 8px',

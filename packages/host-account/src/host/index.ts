@@ -1450,7 +1450,13 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
   })
 
   const roleLabelZh = (role: string) =>
-    role === 'editor' ? '可编辑' : role === 'commenter' ? '可评论' : '可查看'
+    role === 'manager'
+      ? '可管理'
+      : role === 'editor'
+        ? '可编辑'
+        : role === 'commenter'
+          ? '可评论'
+          : '可查看'
 
   type NoticesBridge = {
     push?: (input: {
@@ -1593,7 +1599,10 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
       return
     }
     const grantedRole =
-      body.grantedRole === 'viewer' || body.grantedRole === 'commenter' || body.grantedRole === 'editor'
+      body.grantedRole === 'viewer' ||
+      body.grantedRole === 'commenter' ||
+      body.grantedRole === 'editor' ||
+      body.grantedRole === 'manager'
         ? body.grantedRole
         : undefined
     if (body.grantedRole !== undefined && !grantedRole) {

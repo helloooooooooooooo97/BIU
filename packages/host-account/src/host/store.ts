@@ -3868,8 +3868,8 @@ export class CollabStore {
   }
 
   private normalizeAccessRequestRole(raw: unknown): AccessRequestRole {
-    if (raw === 'viewer' || raw === 'commenter' || raw === 'editor') return raw
-    throw new CollabError('申请角色只能是 viewer、commenter 或 editor', 400)
+    if (raw === 'viewer' || raw === 'commenter' || raw === 'editor' || raw === 'manager') return raw
+    throw new CollabError('申请角色只能是 viewer、commenter、editor 或 manager', 400)
   }
 
   private hydrateAccessRequestRow(row: {
@@ -4003,9 +4003,12 @@ export class CollabStore {
     if ((memberKind === 'guest' || memberRow.role === 'viewer') && role !== 'viewer') {
       throw new CollabError('访客或只读成员最高仅可申请可查看权限', 403)
     }
+    if (memberKind !== 'member' && role === 'manager') {
+      throw new CollabError('外部协作者不支持授予可管理权限', 403)
+    }
     if (collection === '/agents') {
-      if (role === 'commenter') throw new CollabError('代理权限仅支持可查看或可编辑', 400)
-      if (role === 'editor' && !isPolicyAgentEditShareAllowed(wsPolicy)) {
+      if (role === 'commenter') throw new CollabError('代理权限不支持可评论角色', 400)
+      if ((role === 'editor' || role === 'manager') && !isPolicyAgentEditShareAllowed(wsPolicy)) {
         throw new CollabError('当前空间已关闭代理可编辑分享', 403)
       }
     }

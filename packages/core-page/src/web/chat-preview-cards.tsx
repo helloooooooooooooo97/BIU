@@ -42,10 +42,11 @@ export type ChatEmbedSlotProps = {
   compact?: boolean
 }
 
-type GrantRole = 'viewer' | 'commenter' | 'editor'
+type GrantRole = 'viewer' | 'commenter' | 'editor' | 'manager'
 
 const GRANT_ROLE_OPTIONS: Array<{ role: GrantRole; label: string; desc: string }> = [
   { role: 'editor', label: '可编辑', desc: '默认 · 可查看、评论并修改正文' },
+  { role: 'manager', label: '可管理', desc: '可查看、编辑并管理分享与权限' },
   { role: 'commenter', label: '可评论', desc: '可查看并发表评论' },
   { role: 'viewer', label: '可查看', desc: '仅可浏览页面内容' },
 ]

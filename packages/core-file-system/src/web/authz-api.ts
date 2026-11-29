@@ -255,7 +255,7 @@ export function applyBatchPermissions(payload: Record<string, unknown>): Promise
   })
 }
 
-export type AccessRequestRole = 'viewer' | 'commenter' | 'editor'
+export type AccessRequestRole = 'viewer' | 'commenter' | 'editor' | 'manager'
 export type AccessRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled'
 
 export type AccessRequestItem = {
