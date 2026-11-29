@@ -100,7 +100,7 @@ test('pluginsCollection lists installed plugins and sandboxes in one table', asy
   assert.equal(draft?.shellWidth, undefined)
   assert.deepEqual(
     spec.actions?.map((item) => item.id),
-    ['sandbox', 'start', 'stop', 'pack', 'uninstall'],
+    ['sandbox', 'sandbox_files', 'read_file', 'write_file', 'start', 'stop', 'pack', 'uninstall'],
   )
   await spec.actions!.find((item) => item.id === 'start')!.run!('demo', demo!)
   await spec.actions!.find((item) => item.id === 'pack')!.run!('draft-hello', draft!)
@@ -138,6 +138,12 @@ test('pluginsCollection lists installed plugins and sandboxes in one table', asy
   assert.deepEqual(spec.actions?.find((item) => item.id === 'uninstall')?.when, { installed: true, canManagePackage: true })
   assert.equal(spec.actions?.find((item) => item.id === 'uninstall')?.requiredAction, 'resource:delete')
   assert.equal(spec.actions?.find((item) => item.id === 'sandbox')?.for, 'agent')
+  assert.equal(spec.actions?.find((item) => item.id === 'sandbox_files')?.for, 'agent')
+  assert.equal(spec.actions?.find((item) => item.id === 'read_file')?.for, 'agent')
+  assert.equal(spec.actions?.find((item) => item.id === 'write_file')?.for, 'agent')
+  assert.equal(spec.actions?.find((item) => item.id === 'sandbox_files')?.requiredAction, 'resource:read')
+  assert.equal(spec.actions?.find((item) => item.id === 'read_file')?.requiredAction, 'resource:read')
+  assert.equal(spec.actions?.find((item) => item.id === 'write_file')?.requiredAction, 'resource:update')
   assert.deepEqual(
     (spec.actions?.find((item) => item.id === 'sandbox')?.parameters as { properties?: { scope?: { enum?: string[] } } } | undefined)
       ?.properties?.scope?.enum,

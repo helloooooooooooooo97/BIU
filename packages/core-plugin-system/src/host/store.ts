@@ -1,6 +1,6 @@
 import type { CollectionUpdateOptions } from '@biu/type-file-system'
 import { hostPluginDevDir, hostPluginDir } from '@biu/host-plugin-loader/env'
-import { existsSync, mkdirSync, readFileSync, renameSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
 import { readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { dirname, join, resolve, sep } from 'node:path'
@@ -41,6 +41,72 @@ const rbacEnforced = () => getRuntimePolicy().authzMode === 'rbac'
 const hostPluginCodeAllowed = () => getRuntimePolicy().allowHostPluginCode
 export const CLOUD_HOST_PLUGIN_ERROR =
   '云端空间禁止创建、打包或运行非内置的服务端 host.js 插件；请改为纯前端插件（webJs / web/index.tsx），后端能力请使用远程 MCP'
+
+const MAX_SANDBOX_FILE_BYTES = 512 * 1024
+const MAX_SANDBOX_BATCH_FILES = 32
+const FORBIDDEN_SANDBOX_DIRS = new Set(['node_modules', '.git'])
+
+function normalizeSandboxRelPath(raw: string): string {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\.\/+/, '')
+    .replace(/\/+/g, '/')
+  if (!cleaned || cleaned.includes('\0') || cleaned.startsWith('/') || cleaned.endsWith('/')) {
+    throw new Error(`invalid sandbox file path: ${raw}`)
+  }
+  if (/^[a-zA-Z]:/.test(cleaned)) {
+    throw new Error(`invalid sandbox file path: ${raw}`)
+  }
+  const parts = cleaned.split('/')
+  if (parts.some((p) => !p || p === '.' || p === '..' || FORBIDDEN_SANDBOX_DIRS.has(p))) {
+    throw new Error(`invalid sandbox file path: ${raw}`)
+  }
+  return parts.join('/')
+}
+
+function resolveSafeSandboxFile(
+  sandboxDir: string,
+  rawRel: string,
+  opts: { allowHostWrite: boolean; isWrite: boolean },
+): { rel: string; full: string } {
+  const rel = normalizeSandboxRelPath(rawRel)
+  if (opts.isWrite && !opts.allowHostWrite && (rel === 'host' || rel.startsWith('host/'))) {
+    throw new Error(CLOUD_HOST_PLUGIN_ERROR)
+  }
+  const rootAbs = resolve(sandboxDir)
+  const full = resolve(rootAbs, rel)
+  if (full !== rootAbs && !full.startsWith(`${rootAbs}${sep}`)) {
+    throw new Error(`invalid sandbox file path: ${rawRel}`)
+  }
+  if (existsSync(rootAbs)) {
+    const realRoot = realpathSync(rootAbs)
+    let probe = existsSync(full) ? full : dirname(full)
+    while (probe && probe !== dirname(probe) && !existsSync(probe)) {
+      probe = dirname(probe)
+    }
+    if (existsSync(probe)) {
+      const realProbe = realpathSync(probe)
+      if (realProbe !== realRoot && !realProbe.startsWith(`${realRoot}${sep}`)) {
+        throw new Error(`invalid sandbox file path: ${rawRel}`)
+      }
+    }
+  }
+  return { rel, full }
+}
+
+function validateJsonIfNeeded(rel: string, content: string) {
+  if (rel !== 'manifest.json' && rel !== 'package.json') return
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(content)
+  } catch (err) {
+    throw new Error(`${rel} 必须是合法 JSON：${err instanceof Error ? err.message : String(err)}`)
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${rel} 必须是 JSON 对象`)
+  }
+}
 
 export type StoreListing = {
   id: string
@@ -425,7 +491,26 @@ export class PluginStoreService extends Service {
       throw new Error(CLOUD_HOST_PLUGIN_ERROR)
     }
     const webSrc = input.webJs != null ? String(input.webJs).trim() : ''
-    const hasWeb = Boolean(webSrc) || Boolean(findEntry(dest, WEB_ENTRIES))
+    const extraFiles = input.files ? Object.entries(input.files) : []
+    if (extraFiles.length > MAX_SANDBOX_BATCH_FILES) {
+      throw new Error(`单次最多写入 ${MAX_SANDBOX_BATCH_FILES} 个沙箱文件`)
+    }
+    const resolvedExtras = extraFiles.map(([relPath, content]) => {
+      const text = String(content ?? '')
+      if (Buffer.byteLength(text, 'utf8') > MAX_SANDBOX_FILE_BYTES) {
+        throw new Error(`沙箱文件过大（上限 ${MAX_SANDBOX_FILE_BYTES} 字节）：${relPath}`)
+      }
+      const safe = resolveSafeSandboxFile(dest, relPath, {
+        allowHostWrite: hostPluginCodeAllowed() || isBuiltinTarget,
+        isWrite: true,
+      })
+      validateJsonIfNeeded(safe.rel, text)
+      return { ...safe, text }
+    })
+    const hasWeb =
+      Boolean(webSrc) ||
+      resolvedExtras.some((f) => WEB_ENTRIES.includes(f.rel)) ||
+      Boolean(findEntry(dest, WEB_ENTRIES))
     const existing = existsSync(join(dest, 'manifest.json')) ? await readManifest(dest).catch(() => undefined) : undefined
     requireDeclaredShell(input.shell, hasWeb, 'sandbox', Boolean(input.headless) || Boolean(existing?.headless))
     const manifest = buildStoreManifest(input, existing)
@@ -438,9 +523,104 @@ export class PluginStoreService extends Service {
       mkdirSync(join(dest, 'web'), { recursive: true })
       await writeFile(join(dest, 'web/index.tsx'), webSrc.endsWith('\n') ? webSrc : `${webSrc}\n`)
     }
+    for (const item of resolvedExtras) {
+      mkdirSync(dirname(item.full), { recursive: true })
+      await writeFile(item.full, item.text)
+    }
     await ensureSandboxPackageJson(dest, id)
     await this.ensureReadme(dest, manifest.name, manifest.blurb)
+    this.invalidateList()
     return { id, sandboxPath: dest }
+  }
+
+  /** 列出插件沙箱 .plugin-dev/<id>/ 内的所有源码文件（跳过 node_modules / .git）。 */
+  async listSandboxFiles(id: string): Promise<{ id: string; sandboxPath: string; files: Array<{ path: string; bytes: number }> }> {
+    const cleanId = String(id ?? '').trim()
+    if (!isSafeId(cleanId)) throw new Error(`invalid plugin id: ${cleanId}`)
+    if (rbacEnforced()) {
+      this.requireWorkspaceMember()
+      this.assertNotTakenByOtherWorkspace(cleanId)
+    }
+    const sandbox = this.sandboxPath(cleanId)
+    if (!existsSync(sandbox)) throw new Error(`sandbox not found: ${sandbox}`)
+    const files: Array<{ path: string; bytes: number }> = []
+    const walk = async (dir: string, prefix: string) => {
+      const entries = await readdir(dir, { withFileTypes: true })
+      for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+        if (FORBIDDEN_SANDBOX_DIRS.has(entry.name)) continue
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+        const full = join(dir, entry.name)
+        if (entry.isDirectory()) {
+          await walk(full, rel)
+        } else if (entry.isFile()) {
+          const info = await stat(full)
+          files.push({ path: rel, bytes: info.size })
+        }
+      }
+    }
+    await walk(sandbox, '')
+    return { id: cleanId, sandboxPath: sandbox, files }
+  }
+
+  /** 读取插件沙箱 .plugin-dev/<id>/ 内指定相对路径文件。 */
+  async readSandboxFile(id: string, file: string): Promise<{ id: string; file: string; content: string; bytes: number }> {
+    const cleanId = String(id ?? '').trim()
+    if (!isSafeId(cleanId)) throw new Error(`invalid plugin id: ${cleanId}`)
+    if (rbacEnforced()) {
+      this.requireWorkspaceMember()
+      this.assertNotTakenByOtherWorkspace(cleanId)
+    }
+    const sandbox = this.sandboxPath(cleanId)
+    if (!existsSync(sandbox)) throw new Error(`sandbox not found: ${sandbox}`)
+    const { rel, full } = resolveSafeSandboxFile(sandbox, file, { allowHostWrite: true, isWrite: false })
+    if (!existsSync(full)) throw new Error(`sandbox file not found: ${rel}`)
+    const info = await stat(full)
+    if (!info.isFile()) throw new Error(`not a file: ${rel}`)
+    if (info.size > MAX_SANDBOX_FILE_BYTES) {
+      throw new Error(`沙箱文件过大（上限 ${MAX_SANDBOX_FILE_BYTES} 字节）：${rel}`)
+    }
+    const content = await readFile(full, 'utf8')
+    return { id: cleanId, file: rel, content, bytes: info.size }
+  }
+
+  /** 在插件沙箱 .plugin-dev/<id>/ 内写入、覆盖或删除指定相对路径文件（云端禁止写入 host/）。 */
+  async writeSandboxFile(
+    id: string,
+    file: string,
+    opts: { content?: string; delete?: boolean },
+  ): Promise<{ id: string; file: string; bytes: number; deleted?: boolean }> {
+    const cleanId = String(id ?? '').trim()
+    if (!isSafeId(cleanId)) throw new Error(`invalid plugin id: ${cleanId}`)
+    if (rbacEnforced()) {
+      this.requireBuiltinManager(cleanId)
+      this.assertNotTakenByOtherWorkspace(cleanId)
+    }
+    const sandbox = this.sandboxPath(cleanId)
+    if (!existsSync(sandbox)) throw new Error(`sandbox not found: ${sandbox}`)
+    const existing = existsSync(join(sandbox, 'manifest.json')) ? await readManifest(sandbox).catch(() => undefined) : undefined
+    const isBuiltinTarget = existing?.builtin === true || this.isBuiltin(cleanId)
+    const { rel, full } = resolveSafeSandboxFile(sandbox, file, {
+      allowHostWrite: hostPluginCodeAllowed() || isBuiltinTarget,
+      isWrite: true,
+    })
+    if (opts.delete === true) {
+      if (rel === 'manifest.json') throw new Error('不能删除 manifest.json')
+      await rm(full, { force: true })
+      this.invalidateList()
+      return { id: cleanId, file: rel, bytes: 0, deleted: true }
+    }
+    if (typeof opts.content !== 'string') {
+      throw new Error('写入沙箱文件需要传字符串 content（或传 delete: true 删除）')
+    }
+    const bytes = Buffer.byteLength(opts.content, 'utf8')
+    if (bytes > MAX_SANDBOX_FILE_BYTES) {
+      throw new Error(`沙箱文件过大（上限 ${MAX_SANDBOX_FILE_BYTES} 字节）：${rel}`)
+    }
+    validateJsonIfNeeded(rel, opts.content)
+    mkdirSync(dirname(full), { recursive: true })
+    await writeFile(full, opts.content)
+    this.invalidateList()
+    return { id: cleanId, file: rel, bytes }
   }
 
   /** 线上：空间成员即可打包。改沙箱源码仍要写权限。 */
