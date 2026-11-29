@@ -427,4 +427,16 @@ describe('composer dock stacking above sticky user', () => {
       /\[data-testid="channel-stage"\] \[data-testid="agent-center"\]\[data-has-floating-rail="true"\] \.composer-pill\s*\{[^}]*min-width:\s*0/s,
     )
   })
+
+  it('switches composer-pill to 2-row rounded card inside narrow split panes so it never turns circular or overflows', () => {
+    const css = cssBundle()
+    const tiptap = readFileSync(resolve(root, 'packages/core-chat/src/web/composer-tiptap.ts'), 'utf8')
+    expect(css).toMatch(/\.composer-stack\s*\{[^}]*container-type:\s*inline-size;[^}]*container-name:\s*composer/s)
+    expect(css).toMatch(/@container composer \(max-width: 360px\)\s*\{[\s\S]*border-radius:\s*16px/)
+    expect(css).toMatch(/@container composer \(max-width: 360px\)[\s\S]*"editor editor editor"[\s\S]*"plus \. right"/)
+    expect(css).toMatch(/@container composer \(max-width: 360px\)[\s\S]*\.composer-pill-right\s*\{[^}]*min-width:\s*0/s)
+    expect(css).toMatch(/\.composer-tiptap p\.is-empty::before,[\s\S]*white-space:\s*nowrap/)
+    expect(tiptap).toMatch(/if \(form\.clientWidth <= 0\) return false/)
+    expect(tiptap).toMatch(/if \(compactW < COMPACT_ROW_MIN_EDITOR_PX\) return true/)
+  })
 })
