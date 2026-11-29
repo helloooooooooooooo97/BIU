@@ -5,7 +5,8 @@ import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import { actionTone } from '@biu/biu-ui/tag-chip'
 import type { CollectionActionInfo, CollectionSchema, DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
-import { PLUGINS_COLLECTION_PATH } from './database-path.ts'
+import { stampRowOpenTarget } from '../catalog-views.ts'
+import { DATA_COLLECTION_PATH, PLUGINS_COLLECTION_PATH, isShareableCollection } from './database-path.ts'
 import { actionIcon, placedActions, visibleActions } from './fsdb-cells.tsx'
 
 const LazySharePanel = lazy(() => import('./share-popover.tsx').then((m) => ({ default: m.SharePanel })))
@@ -123,17 +124,25 @@ export const RecordActions = memo(function RecordActions({
   const placed = placedActions(paintSchema, 'row').filter(
     (action) => !nested || (action.id !== 'open-split' && action.id !== 'open-page'),
   )
-  const canShareRow = Boolean(
-    share &&
-      row.id &&
-      !(share.collectionPath === PLUGINS_COLLECTION_PATH && row.builtin === true),
-  )
+  const shareTarget =
+    share && row.id
+      ? (() => {
+          if (share.collectionPath === DATA_COLLECTION_PATH) {
+            const stamp = stampRowOpenTarget(row)
+            if (!stamp || !isShareableCollection(stamp.collection)) return null
+            if (stamp.collection === PLUGINS_COLLECTION_PATH && row.builtin === true) return null
+            return { collection: stamp.collection, recordId: stamp.recordId }
+          }
+          if (share.collectionPath === PLUGINS_COLLECTION_PATH && row.builtin === true) return null
+          return { collection: share.collectionPath, recordId: String(row.id) }
+        })()
+      : null
   const shareButton =
-    canShareRow && share ? (
+    shareTarget && share ? (
       <RowShareAction
         key="row-share"
-        collection={share.collectionPath}
-        recordId={String(row.id)}
+        collection={shareTarget.collection}
+        recordId={shareTarget.recordId}
         title={labelOf(row)}
         localOnly={share.localOnly}
         disabled={busy}
@@ -158,7 +167,8 @@ export const RecordActions = memo(function RecordActions({
   }
   const allowedActionIds = Array.isArray(row.actionIds) ? new Set(row.actionIds.map(String)) : null
   const rowSource = String(row.tablePath ?? '')
-  const rowShown = visibleActions(paintSchema, row, 'row')
+  const candidateActions = allowedActionIds ? placed : visibleActions(paintSchema, row, 'row')
+  const rowShown = candidateActions
     .filter((action) => !allowedActionIds || allowedActionIds.has(action.id))
     .filter((action) => !action.collection || !rowSource || action.collection === rowSource)
     .filter((action) => !nested || (action.id !== 'open-split' && action.id !== 'open-page'))

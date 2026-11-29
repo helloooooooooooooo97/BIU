@@ -201,4 +201,70 @@ describe('RecordActions activation popover & unified share action', () => {
     )
     assert.ok(screen.getByTestId('fsdb-row-share-custom-p'))
   })
+
+  it('renders /data overview rows with unified fsdb-action-btn pills, real source share targets, and hides share on /channels', () => {
+    const dataSchema: CollectionSchema = {
+      fields: { ...baseFields },
+      actions: [
+        { id: 'add-child', label: '添加', collection: '/pages' },
+        { id: 'delete', label: '删除', tone: 'danger', collection: '/pages' },
+        { id: 'chat', label: '聊天', collection: '/agents' },
+        { id: 'fork', label: '分叉', collection: '/agents' },
+      ],
+      records: { share: true },
+    }
+    const { container, rerender } = render(
+      <RecordActions
+        row={{
+          id: 'pages::p-1',
+          sourceId: 'p-1',
+          tablePath: '/pages',
+          title: '未命名页面',
+          actionIds: ['add-child', 'delete'],
+        }}
+        paintSchema={dataSchema}
+        useChrome={false}
+        busy={false}
+        nested={false}
+        labelOf={(r) => String(r.title ?? r.id)}
+        share={{ collectionPath: '/data', localOnly: false }}
+        onRunAction={() => undefined}
+      />,
+    )
+
+    const buttons = screen.getAllByRole('button')
+    assert.deepEqual(
+      buttons.map((el) => el.textContent?.trim()),
+      ['添加', '分享', '删除'],
+    )
+    for (const btn of buttons) {
+      assert.ok(btn.classList.contains('fsdb-action-btn'))
+      assert.equal(btn.classList.contains('tasks-icon-btn'), false)
+    }
+    // 分享按钮绑定的是真实源记录 ID（p-1），而不是带表前缀的 pages::p-1
+    assert.ok(screen.getByTestId('fsdb-row-share-p-1'))
+    assert.equal(container.querySelector('.tasks-icon-btn'), null)
+
+    // /channels 在 /data 中不展示分享按钮
+    rerender(
+      <RecordActions
+        row={{
+          id: 'channels::ch-1',
+          sourceId: 'ch-1',
+          tablePath: '/channels',
+          title: 'lulu',
+          actionIds: [],
+        }}
+        paintSchema={dataSchema}
+        useChrome={false}
+        busy={false}
+        nested={false}
+        labelOf={(r) => String(r.title ?? r.id)}
+        share={{ collectionPath: '/data', localOnly: false }}
+        onRunAction={() => undefined}
+      />,
+    )
+    assert.equal(screen.queryByTestId('fsdb-row-share-ch-1'), null)
+    assert.equal(screen.queryAllByRole('button').length, 0)
+  })
 })

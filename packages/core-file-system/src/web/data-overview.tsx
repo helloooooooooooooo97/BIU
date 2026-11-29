@@ -1,50 +1,26 @@
-import type { CollectionActionInfo, CollectionInfo, DbRecord } from '@biu/type-file-system'
+import type { CollectionInfo } from '@biu/type-file-system'
+import type { FsActionProps } from '@biu/type-file-system/ui'
 import { stampRowOpenTarget } from '../catalog-views.ts'
 import { CollectionBrowser } from './browser.tsx'
 import type { CrumbTarget } from './sidebar-nav.ts'
 import { viewsForRegisteredCollection } from './collection-nav.ts'
 import { dataChrome, setViaDataCrumbs } from './data-chrome.ts'
-import { actionIcon } from './fsdb-cells.tsx'
+import { getDatabaseUi } from './database-ui.ts'
 import { DATA_COLLECTION_PATH, DATA_MODULE_ID } from './database-path.ts'
 import { SourceTableCell } from './source-table-cell.tsx'
 import type { SavedView } from './saved-view.ts'
 import { defaultViewId } from './view-storage.ts'
 
-function SourceActions({
-  actions,
-  record,
-  busy,
-  run,
-}: {
-  actions: CollectionActionInfo[]
-  record: DbRecord
-  busy: boolean
-  run: (action: CollectionActionInfo) => void
-}) {
-  const allowed = new Set((Array.isArray(record.actionIds) ? record.actionIds : []).map(String))
-  const source = String(record.tablePath ?? '')
-  const shown = actions.filter((action) => {
-    if (!allowed.has(action.id)) return false
-    return !action.collection || !source || action.collection === source
-  })
-  if (!shown.length) return null
-  return (
-    <>
-      {shown.map((action) => (
-        <button
-          key={action.id}
-          type="button"
-          className={`tasks-icon-btn${action.tone === 'danger' ? ' is-danger' : ''}`}
-          aria-label={action.label}
-          data-dock-tip={action.label}
-          disabled={busy}
-          onClick={() => run(action)}
-        >
-          {actionIcon(action.id)}
-        </button>
-      ))}
-    </>
-  )
+/** 全部数据行的单动作渲染：委托来源表的 chrome.Action（如启用范围浮窗），其余走统一胶囊按钮。 */
+function SourceAction(props: FsActionProps) {
+  const sourcePath = String(props.record?.tablePath ?? '').trim()
+  const SourceChromeAction = sourcePath ? getDatabaseUi()?.chrome(sourcePath)?.Action : undefined
+  if (SourceChromeAction) {
+    const sourceId = String(props.record?.sourceId ?? '').trim()
+    const sourceRecord = sourceId ? { ...props.record, id: sourceId } : props.record
+    return <SourceChromeAction {...props} record={sourceRecord} />
+  }
+  return props.renderDefault?.() ?? null
 }
 
 export function DataOverview({
@@ -86,9 +62,7 @@ export function DataOverview({
               <SourceTableCell record={record} tables={tables} onOpenTable={onOpenTable} />
             ),
           },
-          Actions: ({ actions, record, busy, run }) => (
-            <SourceActions actions={actions} record={record} busy={busy} run={run} />
-          ),
+          Action: SourceAction,
         }}
         embed={embed}
         inspectorPaneId={inspectorPaneId}
