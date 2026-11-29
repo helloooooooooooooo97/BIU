@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { currentAccountId, currentRequestWorkspaceId, superAdminEmail, superAdminPassword, wrapPreparedStmtCache } from '@biu/host-plugin-loader/data-dir'
+import { ResourceActivationStore } from '@biu/host-plugin-loader/activation'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import { AuthorizationService, ROLE_RANK, type ResourcePolicyInput, type ResourceRole, type WorkspaceRole } from './authorization.ts'
 import {
@@ -73,6 +74,7 @@ export {
 
 export class CollabStore {
   readonly authorization: AuthorizationService
+  readonly activations: ResourceActivationStore
   private lastActiveAccount: { accountId: string; at: number } | null = null
   private permissionPolicyCache = new Map<string, WorkspacePermissionPolicy>()
   private db: DatabaseSync
@@ -80,6 +82,7 @@ export class CollabStore {
   constructor(rawDb: DatabaseSync) {
     // 复用高频 SQLite prepared statement，避免 200+ 处鉴权/成员查询每次重复编译 SQL。
     this.db = wrapPreparedStmtCache(rawDb, 256)
+    this.activations = new ResourceActivationStore(this.db)
     this.authorization = new AuthorizationService(this.db, (accountId) => {
       const requested = currentRequestWorkspaceId()
       if (requested && this.isMember(accountId, requested)) return requested
@@ -2184,9 +2187,33 @@ export class CollabStore {
     }))
   }
 
+  canManageWorkspaceActivation(accountId: string, workspaceId: string): boolean {
+    if (!accountId || !workspaceId) return false
+    if (this.isSuperAdmin(accountId)) return true
+    const role = this.memberRole(accountId, workspaceId)
+    return role === 'owner' || role === 'admin'
+  }
+
   canAccessPlugin(accountId: string, workspaceId: string, pluginId: string) {
     if (!accountId || !workspaceId || !pluginId || !this.isMember(accountId, workspaceId)) return false
-    return this.hasPluginLoad(accountId, workspaceId, pluginId)
+    const bundle = this.activations.bundleFor({
+      workspaceId,
+      resourceKind: 'plugin',
+      resourceId: pluginId,
+      accountId,
+    })
+    if (bundle.personalOverride) return bundle.personalOverride.enabled
+    if (this.hasPluginLoad(accountId, workspaceId, pluginId)) return true
+    if (bundle.workspaceDefault?.enabled) {
+      if (isRegisteredBuiltinPlugin(pluginId)) return true
+      const decision = this.authorization.authorize(
+        { type: 'account', accountId, workspaceId },
+        'resource:read',
+        { type: 'record', workspaceId, collection: '/plugins', recordId: pluginId },
+      )
+      return decision.allowed
+    }
+    return false
   }
 
   hasPluginLoad(accountId: string, workspaceId: string, pluginId: string) {
@@ -2209,7 +2236,17 @@ export class CollabStore {
          ORDER BY plugin_id`,
       )
       .all(workspaceId, accountId) as Array<{ plugin_id: string }>
-    return rows.map((row) => row.plugin_id)
+    const out = new Set(rows.map((row) => row.plugin_id))
+    const bundles = this.activations.bundlesForKind({ workspaceId, resourceKind: 'plugin', accountId })
+    for (const [pluginId, bundle] of bundles.entries()) {
+      if (bundle.personalOverride) {
+        if (bundle.personalOverride.enabled) out.add(pluginId)
+        else out.delete(pluginId)
+      } else if (bundle.workspaceDefault?.enabled) {
+        if (this.canAccessPlugin(accountId, workspaceId, pluginId)) out.add(pluginId)
+      }
+    }
+    return [...out].sort()
   }
 
   /** 安装包删掉之后，所有账号在这个插件上的运行记录一起清掉。 */
@@ -2217,19 +2254,39 @@ export class CollabStore {
     const id = pluginId.trim()
     if (!id) return
     this.db.prepare('DELETE FROM plugin_loads WHERE plugin_id = ?').run(id)
+    this.activations.deleteResource('plugin', id)
   }
 
   loadedPluginIds() {
     const rows = this.db
       .prepare('SELECT DISTINCT plugin_id FROM plugin_loads ORDER BY plugin_id')
       .all() as Array<{ plugin_id: string }>
-    return rows.map((row) => row.plugin_id)
+    const out = new Set(rows.map((row) => row.plugin_id))
+    for (const id of this.activations.workspaceDefaultEnabledIds('plugin')) out.add(id)
+    try {
+      const personalRows = this.db
+        .prepare(
+          `SELECT DISTINCT resource_id FROM resource_activations
+           WHERE resource_kind = 'plugin' AND scope_kind = 'account' AND enabled = 1`,
+        )
+        .all() as Array<{ resource_id: string }>
+      for (const r of personalRows) out.add(r.resource_id)
+    } catch {
+      /* table not yet migrated in isolated test db */
+    }
+    return [...out].sort()
   }
 
   setPluginLoad(accountId: string, workspaceId: string, pluginId: string, loaded: boolean, now = Date.now()) {
     this.requireMember(accountId, workspaceId)
     const id = pluginId.trim()
     if (!/^[a-z][a-z0-9-]{1,40}$/.test(id)) throw new CollabError('插件 ID 不合法', 400)
+    const bundle = this.activations.bundleFor({
+      workspaceId,
+      resourceKind: 'plugin',
+      resourceId: id,
+      accountId,
+    })
     if (loaded) {
       this.db
         .prepare(
@@ -2239,11 +2296,53 @@ export class CollabStore {
            DO UPDATE SET loaded_at = excluded.loaded_at`,
         )
         .run(workspaceId, accountId, id, now)
+      if (bundle.workspaceDefault?.enabled) {
+        // 恢复继承空间默认
+        this.activations.clearRule({
+          workspaceId,
+          resourceKind: 'plugin',
+          resourceId: id,
+          scopeKind: 'account',
+          accountId,
+        })
+      } else if (bundle.personalOverride && !bundle.personalOverride.enabled) {
+        this.activations.setRule({
+          workspaceId,
+          resourceKind: 'plugin',
+          resourceId: id,
+          scopeKind: 'account',
+          accountId,
+          enabled: true,
+          updatedBy: accountId,
+          now,
+        })
+      }
       return
     }
     this.db
       .prepare('DELETE FROM plugin_loads WHERE workspace_id = ? AND account_id = ? AND plugin_id = ?')
       .run(workspaceId, accountId, id)
+    if (bundle.workspaceDefault?.enabled) {
+      // 空间默认开启时，个人关闭必须记一条 personalOverride(enabled=false)
+      this.activations.setRule({
+        workspaceId,
+        resourceKind: 'plugin',
+        resourceId: id,
+        scopeKind: 'account',
+        accountId,
+        enabled: false,
+        updatedBy: accountId,
+        now,
+      })
+    } else if (bundle.personalOverride) {
+      this.activations.clearRule({
+        workspaceId,
+        resourceKind: 'plugin',
+        resourceId: id,
+        scopeKind: 'account',
+        accountId,
+      })
+    }
   }
 
   ensurePluginOwnerAssignments(pluginId: string, now = Date.now()) {

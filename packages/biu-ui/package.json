@@ -32,7 +32,8 @@
     "./client-storage": "./src/client-storage.ts",
     "./db-ui": "./src/db-ui.ts",
     "./db-search": "./src/search-menu.tsx",
-    "./event-log": "./src/event-log.ts"
+    "./event-log": "./src/event-log.ts",
+    "./activation-scope-cell": "./src/activation-scope-cell.tsx"
   },
   "peerDependencies": {
     "react": "^19.1.1"

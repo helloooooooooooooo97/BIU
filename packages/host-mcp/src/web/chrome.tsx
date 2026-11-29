@@ -1,4 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { ActivationScopeCell } from '@biu/biu-ui/activation-scope-cell'
 import { CellMulti } from '@biu/biu-ui/db-ui'
 import type { DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome, FsCellProps, FsDetailPaneProps } from '@biu/type-file-system/ui'
@@ -124,8 +125,21 @@ function ToolsPane({ record }: FsDetailPaneProps) {
   )
 }
 
+function McpActivationCell({ value, record }: FsCellProps) {
+  const id = String(record?.id ?? '')
+  return (
+    <ActivationScopeCell
+      kind="mcp"
+      resourceId={id}
+      summary={String(value ?? '')}
+      builtin={record?.builtin === true || record?.builtin === 'true'}
+    />
+  )
+}
+
 export const mcpChrome: CollectionChrome = {
   cells: {
+    activationScope: McpActivationCell,
     allow: FilterCell,
     deny: FilterCell,
   },

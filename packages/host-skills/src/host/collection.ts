@@ -2,12 +2,13 @@ import { recordBuiltinValues, type CollectionSpec, type DbRecord } from '@biu/ty
 import type { SkillsService } from './index.ts'
 import type { SkillImportFile, SkillRecord } from './store.ts'
 
-function asRecord(skill: SkillRecord, withNotes = true, files: string[] = []): DbRecord {
+function asRecord(skill: SkillRecord & { activationScope?: string }, withNotes = true, files: string[] = []): DbRecord {
   return {
     id: skill.id,
     title: skill.name,
     description: skill.description,
     enabled: skill.enabled,
+    activationScope: skill.activationScope ?? (skill.enabled ? '仅自己 · 全部代理' : '停用'),
     source: skill.source,
     notes: withNotes ? skill.notes : '',
     fileList: files.join('\n'),
@@ -44,7 +45,7 @@ export function skillsCollection(skills: SkillsService): CollectionSpec {
     schema: {
       contentField: 'notes',
       contentBackend: 'editorContent',
-      columns: ['title', 'description', 'source', 'enabled'],
+      columns: ['title', 'description', 'source', 'activationScope', 'enabled'],
       fields: {
         title: { type: 'string', label: '名字', writable: true },
         description: {
@@ -52,6 +53,12 @@ export function skillsCollection(skills: SkillsService): CollectionSpec {
           label: '何时使用',
           writable: true,
           description: '写清 Agent 应在什么情况下使用这个技能。',
+        },
+        activationScope: {
+          type: 'string',
+          label: '启用范围',
+          writable: false,
+          description: '谁启用（停用/仅自己/空间默认）以及对哪些代理生效（全部/指定/仅手动）',
         },
         enabled: { type: 'boolean', label: '已启用', writable: true },
         source: {

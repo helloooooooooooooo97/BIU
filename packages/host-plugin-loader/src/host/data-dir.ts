@@ -192,6 +192,15 @@ export type DelegatedActorContext = {
 
 const mcpTenantScope = new AsyncLocalStorage<McpTenant>()
 const actorContextScope = new AsyncLocalStorage<DelegatedActorContext>()
+const sessionIdScope = new AsyncLocalStorage<string>()
+
+export function currentSessionId(): string | undefined {
+  return sessionIdScope.getStore()
+}
+
+export function runWithSession<T>(sessionId: string, fn: () => T): T {
+  return sessionIdScope.run(sessionId, fn)
+}
 
 export function currentMcpTenant() {
   return mcpTenantScope.getStore() ?? null
