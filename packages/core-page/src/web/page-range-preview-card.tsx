@@ -8,6 +8,7 @@ import {
   LockClosedIcon,
   QueueListIcon,
   TableCellsIcon,
+  TrashIcon,
   UserGroupIcon,
   UserPlusIcon,
   ViewColumnsIcon,
@@ -239,7 +240,8 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
 
   const accessibleIds: string[] = []
   const manageableIds: string[] = []
-  const unavailableIds: string[] = []
+  const forbiddenIds: string[] = []
+  const deletedIds: string[] = []
 
   if (rowsById) {
     for (const id of range.recordIds) {
@@ -247,8 +249,10 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
       if (item?.status === 'ok') {
         accessibleIds.push(id)
         if (canManageRecord(item.record)) manageableIds.push(id)
-      } else if (!item || item.status === 'unavailable') {
-        unavailableIds.push(id)
+      } else if (item?.status === 'deleted') {
+        deletedIds.push(id)
+      } else {
+        forbiddenIds.push(id)
       }
     }
   }
@@ -301,8 +305,8 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
       .catch(() => setRowReqState((prev) => ({ ...prev, [id]: 'error' })))
   }
 
-  const requestAllUnavailable = () => {
-    const pendingIds = unavailableIds.filter((id) => rowReqState[id] !== 'sent')
+  const requestAllForbidden = () => {
+    const pendingIds = forbiddenIds.filter((id) => rowReqState[id] !== 'sent')
     if (pendingIds.length === 0) return
     setBatchReqPhase('submitting')
     setBatchReqSummary('')
@@ -327,7 +331,7 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
   const visibleIds = expandedAll ? range.recordIds : range.recordIds.slice(0, DEFAULT_VISIBLE_ROWS)
   const hiddenCount = range.recordIds.length - visibleIds.length
   const showBatchGrant = Boolean(grantTarget && manageableIds.length > 0)
-  const showBatchRequest = Boolean(rowsById && unavailableIds.length > 1)
+  const showBatchRequest = Boolean(rowsById && forbiddenIds.length > 1)
   const firstSchemaFields = rowsById
     ? Object.values(rowsById).find((r): r is Extract<PageMetaFetchResult, { status: 'ok' }> => r.status === 'ok')
         ?.schemaFields
@@ -349,7 +353,7 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
             <span className="truncate text-[12.5px] font-semibold text-(--biu-color-text)">
               页面清单 · {isMultiColumn ? `${range.rowCount} 行 × ${range.colCount} 列` : `${range.rowCount} 项`}
             </span>
-            {rowsById && unavailableIds.length > 0 && accessibleIds.length > 0 ? (
+            {rowsById && (forbiddenIds.length > 0 || deletedIds.length > 0) && accessibleIds.length > 0 ? (
               <span className="shrink-0 rounded bg-(--biu-color-bg-muted) px-1.5 py-0.5 text-[10.5px] text-(--biu-color-text-subtle)">
                 可查看 {accessibleIds.length}/{range.rowCount}
               </span>
@@ -452,11 +456,11 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
                   disabled={batchReqPhase === 'submitting'}
                   data-testid="chat-page-range-batch-request"
                   className="cursor-pointer rounded-md border border-(--biu-color-border) bg-(--biu-color-bg-muted) px-2 py-0.5 text-[11px] font-medium text-(--biu-color-text) transition-colors hover:bg-(--biu-color-bg-hover) disabled:opacity-50"
-                  onClick={requestAllUnavailable}
+                  onClick={requestAllForbidden}
                 >
                   {batchReqPhase === 'submitting'
                     ? '申请中…'
-                    : `一键申请全部（${unavailableIds.length}）`}
+                    : `一键申请全部（${forbiddenIds.length}）`}
                 </button>
               )
             ) : null}
@@ -504,6 +508,21 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
                 {visibleIds.map((id) => {
                   const rowRes = rowsById[id]
                   if (!rowRes || rowRes.status !== 'ok') {
+                    if (rowRes?.status === 'deleted') {
+                      return (
+                        <tr key={id} data-testid={`chat-page-range-row-deleted-${id}`}>
+                          <td
+                            colSpan={range.columns.length + 1}
+                            className="px-3 py-2 text-(--biu-color-text-subtle)"
+                          >
+                            <span className="inline-flex min-w-0 items-center gap-1.5">
+                              <TrashIcon className="size-3.5 shrink-0 opacity-70" />
+                              <span className="truncate">页面已删除或移入回收站</span>
+                            </span>
+                          </td>
+                        </tr>
+                      )
+                    }
                     const reqStatus = rowReqState[id]
                     return (
                       <tr key={id} data-testid={`chat-page-range-row-locked-${id}`}>
@@ -514,7 +533,7 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
                           <div className="flex items-center justify-between gap-2">
                             <span className="inline-flex min-w-0 items-center gap-1.5">
                               <LockClosedIcon className="size-3.5 shrink-0 opacity-70" />
-                              <span className="truncate">暂无权限查看或页面已删除</span>
+                              <span className="truncate">无权查看此页面</span>
                             </span>
                             {reqStatus === 'sent' ? (
                               <span className="shrink-0 text-[11px] text-emerald-600 dark:text-emerald-400">
@@ -585,6 +604,18 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
             {visibleIds.map((id) => {
               const rowRes = rowsById[id]
               if (!rowRes || rowRes.status !== 'ok') {
+                if (rowRes?.status === 'deleted') {
+                  return (
+                    <li
+                      key={id}
+                      data-testid={`chat-page-range-row-deleted-${id}`}
+                      className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] text-(--biu-color-text-subtle)"
+                    >
+                      <TrashIcon className="size-3.5 shrink-0 opacity-70" />
+                      <span className="truncate">页面已删除或移入回收站</span>
+                    </li>
+                  )
+                }
                 const reqStatus = rowReqState[id]
                 return (
                   <li
@@ -594,7 +625,7 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
                   >
                     <span className="inline-flex min-w-0 items-center gap-1.5">
                       <LockClosedIcon className="size-3.5 shrink-0 opacity-70" />
-                      <span className="truncate">暂无权限查看或页面已删除</span>
+                      <span className="truncate">无权查看此页面</span>
                     </span>
                     {reqStatus === 'sent' ? (
                       <span className="shrink-0 text-[11px] text-emerald-600 dark:text-emerald-400">已申请</span>

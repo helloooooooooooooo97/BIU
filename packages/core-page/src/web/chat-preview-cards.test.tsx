@@ -308,7 +308,7 @@ describe('PageRecordPreviewCard', () => {
     expect(view.queryByTestId('chat-page-preview-grant-p-ro')).toBeNull()
   })
 
-  test('Plan A: treats 404 (no permission or deleted) as neutral locked card with access request and live revival on fsdb:change', async () => {
+  test('distinguishes forbidden (with access request) vs deleted (without access request) via /api/db/preview-status', async () => {
     let granted = false
     const posted: string[] = []
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -316,6 +316,12 @@ describe('PageRecordPreviewCard', () => {
       if (url.includes('/api/account/access-requests')) {
         posted.push(String(init?.body ?? ''))
         return new Response(JSON.stringify({ submitted: true }), { status: 200 })
+      }
+      if (url.includes('/api/db/preview-status') && url.includes('deleted1')) {
+        return new Response(JSON.stringify({ status: 'deleted' }), { status: 200 })
+      }
+      if (url.includes('/api/db/preview-status') && url.includes('secret1')) {
+        return new Response(JSON.stringify({ status: 'forbidden', canRequest: true }), { status: 200 })
       }
       if (!granted) {
         return new Response(JSON.stringify({ code: 'NOT_FOUND', error: 'not found' }), { status: 404 })
@@ -330,17 +336,26 @@ describe('PageRecordPreviewCard', () => {
     }) as typeof fetch
 
     const view = render(
-      <PageRecordPreviewCard
-        pick={{ kind: 'page', id: 'secret1', label: '机密标题', path: '/pages/secret1', route: '/database/pages/record/secret1' }}
-        channelId="ch-1"
-      />,
+      <>
+        <PageRecordPreviewCard
+          pick={{ kind: 'page', id: 'secret1', label: '机密标题', path: '/pages/secret1', route: '/database/pages/record/secret1' }}
+          channelId="ch-1"
+        />
+        <PageRecordPreviewCard
+          pick={{ kind: 'page', id: 'deleted1', label: '旧页', path: '/pages/deleted1', route: '/database/pages/record/deleted1' }}
+          channelId="ch-1"
+        />
+      </>,
     )
 
     await waitFor(() => {
       expect(view.getByTestId('chat-page-preview-locked-secret1')).toBeTruthy()
+      expect(view.getByTestId('chat-page-preview-deleted-deleted1')).toBeTruthy()
     })
-    expect(view.container.textContent).toContain('暂无权限查看或页面已删除')
-    expect(view.container.textContent).not.toContain('机密标题')
+    expect(view.getByTestId('chat-page-preview-locked-secret1').textContent).toContain('无权查看此页面')
+    expect(view.getByTestId('chat-page-preview-locked-secret1').textContent).not.toContain('机密标题')
+    expect(view.getByTestId('chat-page-preview-deleted-deleted1').textContent).toContain('页面已删除或移入回收站')
+    expect(view.queryByTestId('chat-page-preview-request-deleted1')).toBeNull()
 
     fireEvent.click(view.getByTestId('chat-page-preview-request-secret1'))
     await waitFor(() => {
@@ -547,8 +562,9 @@ describe('PageBlockPreviewCard', () => {
     window.removeEventListener('biu:inspector-reveal', onReveal)
   })
 
-  test('Plan A: renders neutral locked block with parent-page access request when both block and parent return 404', async () => {
+  test('renders exact forbidden block vs deleted block and self-heals on already-authorized error', async () => {
     const id = '/pages::p300::cc22dd33'
+    const deletedId = '/pages::p301::dd33ee44'
     const posted: string[] = []
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
@@ -556,25 +572,45 @@ describe('PageBlockPreviewCard', () => {
         posted.push(String(init?.body ?? ''))
         return new Response(JSON.stringify({ submitted: true }), { status: 200 })
       }
+      if (url.includes('/api/db/preview-status') && url.includes('p301')) {
+        return new Response(JSON.stringify({ status: 'deleted', sourcePageStatus: 'deleted' }), { status: 200 })
+      }
+      if (url.includes('/api/db/preview-status') && url.includes('p300')) {
+        return new Response(JSON.stringify({ status: 'forbidden', canRequest: true, sourcePageStatus: 'forbidden' }), { status: 200 })
+      }
       return new Response(JSON.stringify({ code: 'NOT_FOUND' }), { status: 404 })
     }) as typeof fetch
 
     const view = render(
-      <PageBlockPreviewCard
-        pick={{
-          kind: 'block',
-          id,
-          label: '私密组件',
-          path: `/editor-blocks/${id}`,
-          route: `/database/editor-blocks/record/${encodeURIComponent(id)}`,
-        }}
-      />,
+      <>
+        <PageBlockPreviewCard
+          pick={{
+            kind: 'block',
+            id,
+            label: '私密组件',
+            path: `/editor-blocks/${id}`,
+            route: `/database/editor-blocks/record/${encodeURIComponent(id)}`,
+          }}
+        />
+        <PageBlockPreviewCard
+          pick={{
+            kind: 'block',
+            id: deletedId,
+            label: '已删组件',
+            path: `/editor-blocks/${deletedId}`,
+            route: `/database/editor-blocks/record/${encodeURIComponent(deletedId)}`,
+          }}
+        />
+      </>,
     )
 
     await waitFor(() => {
       expect(view.getByTestId(`chat-block-preview-locked-${id}`)).toBeTruthy()
+      expect(view.getByTestId(`chat-block-preview-deleted-${deletedId}`)).toBeTruthy()
     })
-    expect(view.container.textContent).toContain('暂无权限查看或组件已移除')
+    expect(view.getByTestId(`chat-block-preview-locked-${id}`).textContent).toContain('无权查看此组件')
+    expect(view.getByTestId(`chat-block-preview-deleted-${deletedId}`).textContent).toContain('原页面或组件已删除')
+    expect(view.queryByTestId(`chat-block-preview-request-${deletedId}`)).toBeNull()
     fireEvent.click(view.getByTestId(`chat-block-preview-request-${id}`))
     await waitFor(() => {
       expect(view.container.textContent).toContain('已提交申请')

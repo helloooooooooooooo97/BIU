@@ -258,6 +258,9 @@ export function registerDatabaseHttpRoutes(
   ctx.http.route('GET', '/api/db/read', async (route) => {
     await send(route, () => db.read(route.query.get('path') || '/'))
   })
+  ctx.http.route('GET', '/api/db/preview-status', async (route) => {
+    await send(route, () => db.previewStatus(route.query.get('path') || '/'))
+  })
   ctx.http.route('GET', '/api/db/banner-gallery', (route) =>
     send(route, async () => {
       await db.requirePath(PAGES_COLLECTION_PATH, 'resource:read')

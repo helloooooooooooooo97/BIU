@@ -57,9 +57,38 @@ export function grantRoleLabel(role: GrantRole): string {
 
 type PreviewFetchResult<T> =
   | { status: 'ok'; record: DbRecord; content: T; pageTitle?: string; schemaFields?: Record<string, { label?: string }> }
-  | { status: 'unavailable' }
+  | { status: 'forbidden' }
+  | { status: 'deleted' }
   | { status: 'removed'; sourcePageAlive: true }
   | { status: 'error'; message: string }
+
+type PreviewStatusProbe = {
+  status: 'accessible' | 'forbidden' | 'deleted'
+  canRequest?: boolean
+  sourcePageStatus?: 'accessible' | 'forbidden' | 'deleted'
+}
+
+async function probePreviewStatus(path: string): Promise<PreviewStatusProbe | null> {
+  try {
+    const res = await apiFetch(`/api/db/preview-status?path=${encodeURIComponent(path)}`)
+    if (!res.ok) return null
+    const body = (await res.json().catch(() => null)) as Partial<PreviewStatusProbe> | null
+    if (body?.status === 'accessible' || body?.status === 'forbidden' || body?.status === 'deleted') {
+      return {
+        status: body.status,
+        ...(typeof body.canRequest === 'boolean' ? { canRequest: body.canRequest } : {}),
+        ...(body.sourcePageStatus ? { sourcePageStatus: body.sourcePageStatus } : {}),
+      }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+function isAlreadyAuthorizedError(message: string): boolean {
+  return message.includes('已经拥有') || message.includes('更高权限')
+}
 
 const CACHE_TTL_MS = 15_000
 const previewCache = new Map<string, { at: number; data: PreviewFetchResult<unknown> }>()
@@ -367,24 +396,33 @@ async function fetchRecordWithCache<T>(
 
 export type PageMetaFetchResult =
   | { status: 'ok'; record: DbRecord; schemaFields?: Record<string, { label?: string }> }
-  | { status: 'unavailable' }
+  | { status: 'forbidden' }
+  | { status: 'deleted' }
   | { status: 'error'; message: string }
 
 export async function loadPageRecordMeta(recordId: string): Promise<PageMetaFetchResult> {
   const result = await fetchRecordWithCache<string>(`page-meta:${recordId}`, async () => {
     const path = `/pages/${recordId}`
     const res = await apiFetch(`/api/db/read?path=${encodeURIComponent(path)}`)
-    if (res.status === 403 || res.status === 404) return { status: 'unavailable' }
+    if (res.status === 403) return { status: 'forbidden' }
+    if (res.status === 404) {
+      const probe = await probePreviewStatus(path)
+      return probe?.status === 'deleted' ? { status: 'deleted' } : { status: 'forbidden' }
+    }
     if (!res.ok) {
       const errBody = (await res.json().catch(() => ({}))) as { code?: string; error?: string }
-      if (errBody.code === 'FORBIDDEN' || errBody.code === 'NOT_FOUND') return { status: 'unavailable' }
+      if (errBody.code === 'FORBIDDEN') return { status: 'forbidden' }
+      if (errBody.code === 'NOT_FOUND') {
+        const probe = await probePreviewStatus(path)
+        return probe?.status === 'deleted' ? { status: 'deleted' } : { status: 'forbidden' }
+      }
       return { status: 'error', message: errBody.error || res.statusText }
     }
     const body = (await res.json()) as {
       value?: DbRecord
       schema?: { fields?: Record<string, { label?: string }> }
     }
-    if (!body.value) return { status: 'unavailable' }
+    if (!body.value) return { status: 'deleted' }
     return {
       status: 'ok' as const,
       record: body.value,
@@ -396,25 +434,33 @@ export async function loadPageRecordMeta(recordId: string): Promise<PageMetaFetc
     return { status: 'ok', record: result.record, schemaFields: result.schemaFields }
   }
   if (result.status === 'error') return { status: 'error', message: result.message }
-  return { status: 'unavailable' }
+  if (result.status === 'deleted') return { status: 'deleted' }
+  return { status: 'forbidden' }
 }
 
 async function loadPageRecordPreview(recordId: string): Promise<PreviewFetchResult<string>> {
   return fetchRecordWithCache<string>(`page:${recordId}`, async () => {
     const path = `/pages/${recordId}`
     const res = await apiFetch(`/api/db/read?path=${encodeURIComponent(path)}`)
-    // BIU 后端对无权限与不存在统一返回 404（防探测），方案 A 统一归一为 unavailable + 申请访问入口
-    if (res.status === 403 || res.status === 404) return { status: 'unavailable' }
+    if (res.status === 403) return { status: 'forbidden' }
+    if (res.status === 404) {
+      const probe = await probePreviewStatus(path)
+      return probe?.status === 'deleted' ? { status: 'deleted' } : { status: 'forbidden' }
+    }
     if (!res.ok) {
       const errBody = (await res.json().catch(() => ({}))) as { code?: string; error?: string }
-      if (errBody.code === 'FORBIDDEN' || errBody.code === 'NOT_FOUND') return { status: 'unavailable' }
+      if (errBody.code === 'FORBIDDEN') return { status: 'forbidden' }
+      if (errBody.code === 'NOT_FOUND') {
+        const probe = await probePreviewStatus(path)
+        return probe?.status === 'deleted' ? { status: 'deleted' } : { status: 'forbidden' }
+      }
       return { status: 'error', message: errBody.error || res.statusText }
     }
     const body = (await res.json()) as {
       value?: DbRecord
       schema?: { fields?: Record<string, { label?: string }> }
     }
-    if (!body.value) return { status: 'unavailable' }
+    if (!body.value) return { status: 'deleted' }
 
     let content: string = typeof body.value.notes === 'string' ? body.value.notes : ''
     if (!content) {
@@ -437,29 +483,37 @@ async function loadPageRecordPreview(recordId: string): Promise<PreviewFetchResu
   })
 }
 
+async function classifyMissingBlock(recordId: string): Promise<PreviewFetchResult<unknown>> {
+  const path = `/editor-blocks/${recordId}`
+  const probe = await probePreviewStatus(path)
+  if (probe) {
+    if (probe.status === 'forbidden') return { status: 'forbidden' }
+    if (probe.status === 'deleted') {
+      return probe.sourcePageStatus === 'accessible'
+        ? { status: 'removed', sourcePageAlive: true }
+        : { status: 'deleted' }
+    }
+  }
+  const parent = await probeSourcePage(recordId)
+  if (parent.alive) return { status: 'removed', sourcePageAlive: true }
+  const parsed = parsePageBlockRecordId(recordId)
+  return parsed?.collection === '/pages' ? { status: 'forbidden' } : { status: 'deleted' }
+}
+
 async function loadBlockRecordPreview(recordId: string): Promise<PreviewFetchResult<unknown>> {
   return fetchRecordWithCache<unknown>(`block:${recordId}`, async () => {
     const path = `/editor-blocks/${recordId}`
     const res = await apiFetch(`/api/db/read?path=${encodeURIComponent(path)}`)
-    if (res.status === 403) return { status: 'unavailable' }
-    if (res.status === 404) {
-      const parent = await probeSourcePage(recordId)
-      return parent.alive ? { status: 'removed', sourcePageAlive: true } : { status: 'unavailable' }
-    }
+    if (res.status === 403) return { status: 'forbidden' }
+    if (res.status === 404) return classifyMissingBlock(recordId)
     if (!res.ok) {
       const errBody = (await res.json().catch(() => ({}))) as { code?: string; error?: string }
-      if (errBody.code === 'FORBIDDEN') return { status: 'unavailable' }
-      if (errBody.code === 'NOT_FOUND') {
-        const parent = await probeSourcePage(recordId)
-        return parent.alive ? { status: 'removed', sourcePageAlive: true } : { status: 'unavailable' }
-      }
+      if (errBody.code === 'FORBIDDEN') return { status: 'forbidden' }
+      if (errBody.code === 'NOT_FOUND') return classifyMissingBlock(recordId)
       return { status: 'error', message: errBody.error || res.statusText }
     }
     const body = (await res.json()) as { value?: DbRecord }
-    if (!body.value) {
-      const parent = await probeSourcePage(recordId)
-      return parent.alive ? { status: 'removed', sourcePageAlive: true } : { status: 'unavailable' }
-    }
+    if (!body.value) return classifyMissingBlock(recordId)
 
     let content: unknown = body.value.data
     try {
@@ -473,8 +527,7 @@ async function loadBlockRecordPreview(recordId: string): Promise<PreviewFetchRes
     }
 
     if (isSyntheticMissingBlock(body.value, content)) {
-      const parent = await probeSourcePage(recordId)
-      return parent.alive ? { status: 'removed', sourcePageAlive: true } : { status: 'unavailable' }
+      return classifyMissingBlock(recordId)
     }
 
     let pageTitle = pageLabelOf(body.value)
@@ -751,7 +804,7 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
       )
     }
 
-    if (state.status === 'unavailable') {
+    if (state.status === 'forbidden') {
       return (
         <div
           data-testid={`chat-page-preview-locked-${recordId}`}
@@ -759,7 +812,7 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
         >
           <div className="flex min-w-0 items-center gap-2 text-(--biu-color-text-muted)">
             <LockClosedIcon className="size-4 shrink-0 text-(--biu-color-icon)" />
-            <span className="truncate">暂无权限查看或页面已删除</span>
+            <span className="truncate">无权查看此页面</span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {reqPhase === 'sent' ? (
@@ -779,8 +832,14 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
                   void submitAccessRequest('/pages', recordId)
                     .then(() => setReqPhase('sent'))
                     .catch((err) => {
+                      const msg = err instanceof Error ? err.message : '申请失败'
+                      if (isAlreadyAuthorizedError(msg)) {
+                        setReqPhase('idle')
+                        setState({ status: 'deleted' })
+                        return
+                      }
                       setReqPhase('error')
-                      setReqError(err instanceof Error ? err.message : '申请失败')
+                      setReqError(msg)
                     })
                 }}
               >
@@ -803,6 +862,21 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
               {reqError}
             </div>
           ) : null}
+        </div>
+      )
+    }
+
+    if (state.status === 'deleted') {
+      return (
+        <div
+          data-testid={`chat-page-preview-deleted-${recordId}`}
+          className="flex items-center gap-2 rounded-xl border border-dashed border-(--biu-color-border) bg-(--biu-color-bg-subtle)/70 px-3.5 py-2 text-[12px] text-(--biu-color-text-subtle)"
+        >
+          <TrashIcon className="size-3.5 shrink-0 opacity-70" />
+          <span className="truncate">
+            页面已删除或移入回收站
+            {fallbackLabel && fallbackLabel !== recordId ? `（原引用：${fallbackLabel}）` : ''}
+          </span>
         </div>
       )
     }
@@ -1029,7 +1103,7 @@ export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
       )
     }
 
-    if (state.status === 'unavailable') {
+    if (state.status === 'forbidden') {
       const canRequestParent = Boolean(parsedId?.collection === '/pages' && parsedId.pageId)
       return (
         <div
@@ -1038,7 +1112,7 @@ export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
         >
           <div className="flex min-w-0 items-center gap-2 text-(--biu-color-text-muted)">
             <LockClosedIcon className="size-4 shrink-0 text-(--biu-color-icon)" />
-            <span className="truncate">暂无权限查看或组件已移除</span>
+            <span className="truncate">无权查看此组件</span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {canRequestParent && parsedId ? (
@@ -1059,8 +1133,14 @@ export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
                     void submitAccessRequest(parsedId.collection, parsedId.pageId)
                       .then(() => setReqPhase('sent'))
                       .catch((err) => {
+                        const msg = err instanceof Error ? err.message : '申请失败'
+                        if (isAlreadyAuthorizedError(msg)) {
+                          setReqPhase('idle')
+                          setState({ status: 'removed', sourcePageAlive: true })
+                          return
+                        }
                         setReqPhase('error')
-                        setReqError(err instanceof Error ? err.message : '申请失败')
+                        setReqError(msg)
                       })
                   }}
                 >
@@ -1080,6 +1160,21 @@ export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
             </button>
           </div>
           {reqError ? <div className="w-full text-[11.5px] text-(--biu-color-danger)">{reqError}</div> : null}
+        </div>
+      )
+    }
+
+    if (state.status === 'deleted') {
+      return (
+        <div
+          data-testid={`chat-block-preview-deleted-${recordId}`}
+          className="flex items-center gap-2 rounded-xl border border-dashed border-(--biu-color-border) bg-(--biu-color-bg-subtle)/70 px-3.5 py-2 text-[12px] text-(--biu-color-text-subtle)"
+        >
+          <TrashIcon className="size-3.5 shrink-0 opacity-70" />
+          <span className="truncate">
+            原页面或组件已删除
+            {fallbackLabel && fallbackLabel !== recordId ? `（原引用：${fallbackLabel}）` : ''}
+          </span>
         </div>
       )
     }
