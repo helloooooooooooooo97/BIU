@@ -588,7 +588,7 @@ function Shell(props: SlotProps) {
     showChatSidebar ||
     appRoute.kind === 'collection-view' ||
     appRoute.kind === 'record' ||
-    (appRoute.kind === 'module' && appRoute.moduleId !== 'tasks')
+    appRoute.kind === 'module'
   const shellColumns = allocateShellColumns({
     viewportWidth,
     leftPane,

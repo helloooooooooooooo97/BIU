@@ -2,7 +2,7 @@ import { test, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
 import * as sessionView from './index.ts'
-import { SessionViewService, hasActiveDispatchedTasks, resetSessionsListGet } from './index.ts'
+import { SessionViewService, resetSessionsListGet } from './index.ts'
 
 afterEach(() => {
   resetSessionsListGet()
@@ -564,72 +564,6 @@ test('404 leaveMissingSession clears stale busy state for vanished session', asy
   assert.equal(view.get().busySessions['gone-1'], undefined)
   assert.equal(view.get().pending, false)
   assert.equal(view.get().agentStatus, 'idle')
-})
-
-test('hasActiveDispatchedTasks is true while a worker is still pending or running', () => {
-  assert.equal(hasActiveDispatchedTasks({}), false)
-  assert.equal(
-    hasActiveDispatchedTasks({
-      '1': [{ sessionId: 'w1', tool: 'task_deliver', status: 'complete' }],
-    }),
-    false,
-  )
-  assert.equal(
-    hasActiveDispatchedTasks({
-      '1': [{ sessionId: 'w1', tool: 'task_deliver', status: 'running' }],
-    }),
-    true,
-  )
-  assert.equal(
-    hasActiveDispatchedTasks({
-      '2': [{ sessionId: 'w2', tool: 'task_deliver', status: 'pending' }],
-    }),
-    true,
-  )
-})
-
-test('dispatch poll does not start on a live turn without workers', async () => {
-  mockFetch({
-    '/api/agents': () => ({ sessions: [{ id: 's1', title: 'a', busy: false, eventCount: 2, updatedAt: 1 }] }),
-    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
-  })
-  const ctx = new Context()
-  await ctx.plugin(sessionView)
-  const view = ctx.sessionView as SessionViewService
-  view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-  view.ingest('s1', { type: 'turn/start', turn: 1, seq: 1, ts: 2 })
-  const poll = (view as unknown as { dispatchedPoll: ReturnType<typeof setInterval> | null }).dispatchedPoll
-  assert.equal(poll, null)
-})
-
-test('dispatch poll keeps running after live turn/end while a worker is still active', async () => {
-  mockFetch({
-    '/api/agents': () => ({ sessions: [{ id: 's1', title: 'a', busy: false, eventCount: 2, updatedAt: 1 }] }),
-    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
-    '/api/agents/s1/dispatched-usage': () => ({
-      dispatchedTasksByTurn: {
-        '1': [{ sessionId: 'w1', tool: 'task_deliver', status: 'running' }],
-      },
-    }),
-  })
-  const ctx = new Context()
-  await ctx.plugin(sessionView)
-  const view = ctx.sessionView as SessionViewService
-  view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
-  ;(
-    view as unknown as {
-      replace: (patch: { dispatchedTasksByTurn: Record<string, Array<{ sessionId: string; tool: 'task_deliver'; status: 'running' }>> }) => void
-    }
-  ).replace({
-    dispatchedTasksByTurn: {
-      '1': [{ sessionId: 'w1', tool: 'task_deliver', status: 'running' }],
-    },
-  })
-  view.ingest('s1', { type: 'turn/start', turn: 1, seq: 1, ts: 2 })
-  view.ingest('s1', { type: 'turn/end', turn: 1, reason: 'complete', seq: 2, ts: 3 })
-  const poll = (view as unknown as { dispatchedPoll: ReturnType<typeof setInterval> | null }).dispatchedPoll
-  assert.ok(poll)
-  clearInterval(poll)
 })
 
 test('setAgentStatus with other sessionId only updates busySessions', async () => {

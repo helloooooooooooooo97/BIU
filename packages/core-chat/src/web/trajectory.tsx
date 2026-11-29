@@ -6,7 +6,6 @@ import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
 import {
   formatTokens,
   sumTrajectoryRowUsage,
-  sumUsageParts,
   type DerivedMessage,
   type SessionEvent,
   type TrajectoryRow,
@@ -98,12 +97,7 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
   const [collapsedSteps, setCollapsedSteps] = useState<Record<string, boolean>>({})
 
   const groups = useMemo(() => groupByTurn(rows), [rows])
-  const localUsage = useMemo(() => sumTrajectoryRowUsage(rows), [rows])
-  const dispatchedUsage = useSessionView((state) => state.dispatchedUsage)
-  const cumulative = useMemo(
-    () => sumUsageParts(localUsage, dispatchedUsage),
-    [localUsage, dispatchedUsage],
-  )
+  const cumulative = useMemo(() => sumTrajectoryRowUsage(rows), [rows])
 
   // 自动滚动到最新：当轨迹更新且用户靠近底部时，滚动到最新部分
   const listRef = useRef<HTMLDivElement>(null)

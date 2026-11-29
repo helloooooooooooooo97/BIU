@@ -8,7 +8,6 @@ import { mergeInspectorBind, mergeContentEditFiles, type SessionInspectorBind, t
 import { captureLiveUiContext } from './live-ui-context.ts'
 import {
   compactSessionEvents,
-  mergeDispatchedUsageIntoNodes,
   projectNodes,
   reuseStableNodes,
   type ChatNode,
@@ -39,7 +38,6 @@ export {
 } from './session-route.ts'
 export {
   compactSessionEvents,
-  mergeDispatchedUsageIntoNodes,
   projectNodes,
   reuseStableNodes,
   formatTokens,
@@ -120,22 +118,6 @@ export interface SessionListItem {
 export type ConversationView = 'chat' | 'debug'
 export type ApprovalMode = 'auto' | 'hold'
 
-/** Live 派工子任务（衍生查询，不入 session 日志） */
-export type DispatchedTaskRow = {
-  sessionId: string
-  title?: string
-  project?: { name: string; path?: string }
-  mascot?: { shape: string; color: string; eye?: number }
-  tool: 'task_deliver'
-  liveTurn?: number
-  wakeTs?: number
-  status: 'pending' | 'running' | 'complete' | 'ended'
-  reason?: string
-  workerTurn?: number
-  usage?: TrajectoryUsage
-  preview?: string
-}
-
 /** 当前 session agent inbox 中尚未 claim 的排队消息 */
 export type InboxQueueItem = {
   id: string
@@ -186,12 +168,6 @@ export interface SessionViewState {
   trajectoryHasMore: boolean
   trajectoryLoading: boolean
   totalTurns: number
-  /** Live：其它 session 被本席 wake 的 turn usage（按 Live turn 号） */
-  dispatchedUsageByTurn: Record<string, TrajectoryUsage>
-  /** Live：派工子任务（按 Live turn 号，衍生查询） */
-  dispatchedTasksByTurn: Record<string, DispatchedTaskRow[]>
-  /** Live：派工 turn usage 合计 */
-  dispatchedUsage?: TrajectoryUsage
   /** 切会话且无缓存：保留上一段画面直到新数据到齐，避免先闪 EmptyHero */
   switchingSession: boolean
   /** 当前 session 的检查器绑定，只来自 GET /api/agents/:id */
@@ -218,8 +194,6 @@ const empty: SessionViewState = {
   trajectoryHasMore: false,
   trajectoryLoading: false,
   totalTurns: 0,
-  dispatchedUsageByTurn: {},
-  dispatchedTasksByTurn: {},
   switchingSession: false,
   inspectorReady: false,
 }
@@ -234,9 +208,6 @@ type SessionPayload = {
   project?: { name: string; path?: string; boundAt: number }
   config?: { inspector?: SessionInspectorBind; goal?: SessionGoal }
   inspector?: SessionInspectorBind
-  dispatchedUsage?: TrajectoryUsage
-  dispatchedUsageByTurn?: Record<string, TrajectoryUsage>
-  dispatchedTasksByTurn?: Record<string, DispatchedTaskRow[]>
 }
 
 type TrajectoryPayload = {
@@ -252,9 +223,6 @@ type SessionCacheEntry = {
   project?: { name: string; path?: string; boundAt: number }
   hasMoreOlder: boolean
   totalTurns: number
-  dispatchedUsageByTurn: Record<string, TrajectoryUsage>
-  dispatchedTasksByTurn: Record<string, DispatchedTaskRow[]>
-  dispatchedUsage?: TrajectoryUsage
 }
 
 const SESSION_CACHE_MAX = 16
@@ -300,20 +268,6 @@ export function turnInProgress(events: { type: string }[]) {
   return false
 }
 
-/** 派工表里还有未结束的 worker 时，Live 回合结束后也要继续拉状态。 */
-export function hasActiveDispatchedTasks(
-  byTurn: Record<string, DispatchedTaskRow[] | undefined> | undefined,
-) {
-  if (!byTurn) return false
-  for (const rows of Object.values(byTurn)) {
-    if (!rows) continue
-    for (const row of rows) {
-      if (row.status === 'running' || row.status === 'pending') return true
-    }
-  }
-  return false
-}
-
 export class SessionViewService extends Service {
   private value: SessionViewState = empty
   private listeners = new Set<() => void>()
@@ -325,8 +279,6 @@ export class SessionViewService extends Service {
   private trajGen = 0
   private trajFetchSessionId: string | null = null
   private trajInflight: Promise<void> | null = null
-  private dispatchedPoll: ReturnType<typeof setInterval> | null = null
-  private dispatchedAbort: AbortController | null = null
   private busyHoldUntil = 0
   /** 本机已观察到该 session 结束；在再次看到 start/running 前，列表 busy:true 视为过期快照。 */
   private locallyIdle = new Set<string>()
@@ -355,7 +307,6 @@ export class SessionViewService extends Service {
       this.ctx.effect(() => off)
     }
     this.ctx.effect(() => () => {
-      this.stopDispatchedPoll()
       if (this.recordDetailTimer != null) clearTimeout(this.recordDetailTimer)
       if (this.busyReconcileTimer != null) clearTimeout(this.busyReconcileTimer)
     })
@@ -378,72 +329,8 @@ export class SessionViewService extends Service {
     }
   }
 
-  private buildNodes(events: SessionEvent[], byTurn = this.value.dispatchedUsageByTurn) {
-    return reuseStableNodes(this.value.nodes, mergeDispatchedUsageIntoNodes(projectNodes(events), byTurn))
-  }
-
-  private stopDispatchedPoll() {
-    if (this.dispatchedPoll) {
-      clearInterval(this.dispatchedPoll)
-      this.dispatchedPoll = null
-    }
-    this.dispatchedAbort?.abort()
-    this.dispatchedAbort = null
-  }
-
-  private syncDispatchedPoll() {
-    this.stopDispatchedPoll()
-    const id = this.value.sessionId
-    if (!id) return
-    if (!this.wantsTrajectory() && !hasActiveDispatchedTasks(this.value.dispatchedTasksByTurn)) {
-      return
-    }
-    this.dispatchedPoll = setInterval(() => {
-      void this.refreshDispatchedUsage()
-    }, 2000)
-  }
-
-  async refreshDispatchedUsage() {
-    const sessionId = this.value.sessionId
-    if (!sessionId) return
-    this.dispatchedAbort?.abort()
-    const ac = new AbortController()
-    this.dispatchedAbort = ac
-    try {
-      const res = await apiFetch(`/api/agents/${sessionId}/dispatched-usage`, { signal: ac.signal })
-      if (!res.ok || this.value.sessionId !== sessionId) return
-      const body = (await res.json()) as {
-        dispatchedUsage?: TrajectoryUsage | null
-        dispatchedUsageByTurn?: Record<string, TrajectoryUsage>
-        dispatchedTasksByTurn?: Record<string, DispatchedTaskRow[]>
-      }
-      const byTurn = body.dispatchedUsageByTurn ?? {}
-      const tasksByTurn = body.dispatchedTasksByTurn ?? {}
-      const dispatchedUsage = body.dispatchedUsage ?? undefined
-      if (
-        JSON.stringify(byTurn) === JSON.stringify(this.value.dispatchedUsageByTurn) &&
-        JSON.stringify(tasksByTurn) === JSON.stringify(this.value.dispatchedTasksByTurn) &&
-        JSON.stringify(dispatchedUsage) === JSON.stringify(this.value.dispatchedUsage)
-      ) {
-        return
-      }
-      this.replace({
-        dispatchedUsageByTurn: byTurn,
-        dispatchedTasksByTurn: tasksByTurn,
-        dispatchedUsage,
-        nodes: this.buildNodes(this.value.events, byTurn),
-      })
-      this.stashCurrent()
-      if (
-        !this.wantsTrajectory() &&
-        !turnInProgress(this.value.events) &&
-        !hasActiveDispatchedTasks(tasksByTurn)
-      ) {
-        this.stopDispatchedPoll()
-      }
-    } catch {
-      /* 静默 */
-    }
+  private buildNodes(events: SessionEvent[]) {
+    return reuseStableNodes(this.value.nodes, projectNodes(events))
   }
 
   subscribe = (listener: () => void) => {
@@ -631,16 +518,7 @@ export class SessionViewService extends Service {
       nodes: this.buildNodes(events),
       error: undefined,
     })
-    if (
-      (event.type === 'tool/call' || event.type === 'tool/result') &&
-      (event.name === 'task_deliver' || event.name === 'task_report')
-    ) {
-      this.syncDispatchedPoll()
-      void this.refreshDispatchedUsage()
-    }
     this.stashCurrent()
-    if (event.type === 'turn/end' || event.type === 'turn/start') this.syncDispatchedPoll()
-    if (event.type === 'turn/end') void this.refreshDispatchedUsage()
     if (event.type === 'user/message' || event.type === 'turn/end') this.scheduleRecordDetailBump(sessionId)
     // 检查器打开后 trajectoryLive=true：即使 URL 仍是 chat 也要刷新右侧轨迹
     if (this.wantsTrajectory()) void this.refreshTrajectoryIndex()
@@ -1282,10 +1160,7 @@ export class SessionViewService extends Service {
       const body = got.body
       if (gen !== this.loadGen || this.value.sessionId !== sessionId) return
       const events = compactSessionEvents(Array.isArray(body.events) ? body.events : [])
-      const byTurn = body.dispatchedUsageByTurn ?? {}
-      const tasksByTurn = body.dispatchedTasksByTurn ?? {}
-      const dispatchedUsage = body.dispatchedUsage
-      const nodes = this.buildNodes(events, byTurn)
+      const nodes = this.buildNodes(events)
       const hasMoreOlder = Boolean(body.hasMore)
       const totalTurns = typeof body.totalTurns === 'number' ? body.totalTurns : 0
       const sameLen = events.length === this.value.events.length
@@ -1299,9 +1174,6 @@ export class SessionViewService extends Service {
         project: body.project,
         hasMoreOlder,
         totalTurns,
-        dispatchedUsageByTurn: byTurn,
-        dispatchedTasksByTurn: tasksByTurn,
-        ...(dispatchedUsage ? { dispatchedUsage } : {}),
       })
       const busyPatch = this.reconcileBusyFromDetail(sessionId, body, events)
       // 切会话 hold 期间即使 tail「碰巧相同」也必须落地，否则会一直停在上一段画面
@@ -1313,14 +1185,10 @@ export class SessionViewService extends Service {
         this.value.totalTurns === totalTurns
       ) {
         this.replace({
-          dispatchedUsageByTurn: byTurn,
-          dispatchedTasksByTurn: tasksByTurn,
-          dispatchedUsage,
           nodes,
           ...busyPatch,
           ...this.rememberSessionInspector(sessionId, this.inspectorFromPayload(body), body.config?.goal),
         })
-        this.syncDispatchedPoll()
         return
       }
       this.replace({
@@ -1330,9 +1198,6 @@ export class SessionViewService extends Service {
         project: body.project,
         hasMoreOlder,
         totalTurns,
-        dispatchedUsageByTurn: byTurn,
-        dispatchedTasksByTurn: tasksByTurn,
-        dispatchedUsage,
         trajectory: this.wantsTrajectory(view) ? this.value.trajectory : [],
         switchingSession: false,
         error: undefined,
@@ -1340,7 +1205,6 @@ export class SessionViewService extends Service {
         ...this.rememberSessionInspector(sessionId, this.inspectorFromPayload(body), body.config?.goal),
       })
       this.holdPreviousThread = false
-      this.syncDispatchedPoll()
       if (this.wantsTrajectory(view)) void this.ensureTrajectory()
       void this.refreshInbox(sessionId)
     } catch {
@@ -1366,13 +1230,9 @@ export class SessionViewService extends Service {
       trajectoryHasMore: false,
       trajectoryLoading: false,
       totalTurns: cached.totalTurns,
-      dispatchedUsageByTurn: cached.dispatchedUsageByTurn,
-      dispatchedTasksByTurn: cached.dispatchedTasksByTurn,
-      dispatchedUsage: cached.dispatchedUsage,
       switchingSession: false,
       ...this.pendingInspector(),
     })
-    this.syncDispatchedPoll()
     void this.refreshInbox(sessionId)
   }
 
@@ -1386,9 +1246,6 @@ export class SessionViewService extends Service {
       project: this.value.project,
       hasMoreOlder: this.value.hasMoreOlder,
       totalTurns: this.value.totalTurns,
-      dispatchedUsageByTurn: this.value.dispatchedUsageByTurn,
-      dispatchedTasksByTurn: this.value.dispatchedTasksByTurn,
-      ...(this.value.dispatchedUsage ? { dispatchedUsage: this.value.dispatchedUsage } : {}),
     })
   }
 
