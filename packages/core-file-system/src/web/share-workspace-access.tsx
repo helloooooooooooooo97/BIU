@@ -641,7 +641,8 @@ export function WorkspaceAccess({
             const chosenRole = requestRoles[req.id] ?? req.requestedRole
             const busy = requestBusyId === req.id
             const roleOpts = effectiveRoleOptions.filter(
-              (opt): opt is { value: AccessRequestRole; label: string; hint?: string } => opt.value !== 'manager',
+              (opt): opt is { value: AccessRequestRole; label: string; hint?: string } =>
+                opt.value === 'viewer' || opt.value === 'commenter' || opt.value === 'editor' || opt.value === 'manager',
             )
             return (
               <div
@@ -665,7 +666,7 @@ export function WorkspaceAccess({
                       placement="bottom-end"
                       minMenuWidth={170}
                       onChange={(next) => {
-                        if (next === 'viewer' || next === 'commenter' || next === 'editor') {
+                        if (next === 'viewer' || next === 'commenter' || next === 'editor' || next === 'manager') {
                           setRequestRoles((prev) => ({ ...prev, [req.id]: next }))
                         }
                       }}

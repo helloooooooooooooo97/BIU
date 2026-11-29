@@ -10,7 +10,7 @@ import {
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { revealInspectorRecord } from './notice-open.ts'
 
-export type ApprovalRole = 'viewer' | 'commenter' | 'editor'
+export type ApprovalRole = 'viewer' | 'commenter' | 'editor' | 'manager'
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'cancelled'
 
 export type ApprovalNoticePayload = {
@@ -32,12 +32,14 @@ export type ApprovalNoticePayload = {
 }
 
 const ROLE_OPTIONS: Array<{ value: ApprovalRole; label: string; desc: string }> = [
-  { value: 'editor', label: '可编辑', desc: '可查看、评论并编辑内容' },
+  { value: 'editor', label: '可编辑', desc: '默认 · 查看、评论并修改正文' },
+  { value: 'manager', label: '可管理', desc: '查看、编辑并管理分享与权限' },
   { value: 'commenter', label: '可评论', desc: '可查看并发表评论' },
   { value: 'viewer', label: '可查看', desc: '仅可浏览内容' },
 ]
 
 const ROLE_LABEL: Record<ApprovalRole, string> = {
+  manager: '可管理',
   editor: '可编辑',
   commenter: '可评论',
   viewer: '可查看',
@@ -52,13 +54,19 @@ export function parseApprovalNoticePayload(value: unknown): ApprovalNoticePayloa
   const recordId = String(row.recordId ?? '').trim()
   if (!requestId || !collection || !recordId) return null
   const requestedRole: ApprovalRole =
-    row.requestedRole === 'viewer' || row.requestedRole === 'commenter' || row.requestedRole === 'editor'
+    row.requestedRole === 'viewer' ||
+    row.requestedRole === 'commenter' ||
+    row.requestedRole === 'editor' ||
+    row.requestedRole === 'manager'
       ? row.requestedRole
       : 'editor'
   const status: ApprovalStatus =
     row.status === 'approved' || row.status === 'rejected' || row.status === 'cancelled' ? row.status : 'pending'
   const grantedRole: ApprovalRole | undefined =
-    row.grantedRole === 'viewer' || row.grantedRole === 'commenter' || row.grantedRole === 'editor'
+    row.grantedRole === 'viewer' ||
+    row.grantedRole === 'commenter' ||
+    row.grantedRole === 'editor' ||
+    row.grantedRole === 'manager'
       ? row.grantedRole
       : undefined
   return {
@@ -300,7 +308,7 @@ export function NoticeApprovalModal({
                 <>
                   <div className="flex flex-col gap-1.5">
                     <div className="text-[12px] font-medium text-(--biu-color-text-muted)">授予权限级别</div>
-                    <div className="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="授予权限级别">
+                    <div className="grid grid-cols-2 gap-1.5" role="radiogroup" aria-label="授予权限级别">
                       {roleChoices.map((opt) => {
                         const active = role === opt.value
                         return (

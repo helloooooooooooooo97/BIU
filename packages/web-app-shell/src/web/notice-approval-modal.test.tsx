@@ -65,7 +65,10 @@ describe('NoticeApprovalModal', () => {
     })
     expect(document.body.textContent).toContain('lulu')
     expect(document.body.textContent).toContain('个人页面')
+    expect(view.getByTestId('notice-approval-role-manager')).toBeTruthy()
     expect(view.getByTestId('notice-approval-role-editor').getAttribute('aria-checked')).toBe('true')
+    expect(view.getByTestId('notice-approval-role-commenter')).toBeTruthy()
+    expect(view.getByTestId('notice-approval-role-viewer')).toBeTruthy()
 
     fireEvent.click(view.getByTestId('notice-approval-open-record'))
     expect(revealed).toEqual([{ collection: '/pages', recordId: 'p100', unique: true }])
