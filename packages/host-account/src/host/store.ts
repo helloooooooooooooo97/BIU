@@ -2873,6 +2873,66 @@ export class CollabStore {
     return this.accessRows(workspaceId, target.collection, target.recordId)
   }
 
+  /** 按账号 ID 直接授权给当前空间内成员（用于 1v1 私聊内一键授权给对方）。 */
+  shareWithAccount(
+    actorId: string,
+    collection: string,
+    recordId: string,
+    targetAccountId: string,
+    role: ResourceRole = 'viewer',
+    now = Date.now(),
+  ) {
+    const workspaceId = this.activeWorkspaceId()
+    if (!workspaceId) throw new CollabError('没有工作区', 400)
+    this.requireMember(actorId, workspaceId)
+    const normalizedId = targetAccountId.trim()
+    if (!normalizedId) throw new CollabError('目标账号不能为空', 400)
+    if (normalizedId === actorId) throw new CollabError('无需给自己重复授权', 400)
+    const target = this.resolveRecordTarget(collection, recordId)
+    if (target.collection === '/notices') {
+      throw new CollabError('该数据类型仅自己可见，不支持分享', 400)
+    }
+    if (target.collection === '/comments' || target.collection === '/editor-blocks') {
+      throw new CollabError('该衍生数据类型权限跟随源记录，不支持独立分享', 400)
+    }
+    const owned = this.db
+      .prepare('SELECT 1 AS ok FROM resource_policies WHERE workspace_id = ? AND collection = ? AND record_id = ?')
+      .get(workspaceId, target.collection, target.recordId) as { ok: number } | undefined
+    if (!owned) throw new CollabError('记录不在这个工作区', 404)
+    const account = this.db
+      .prepare('SELECT id, email, name FROM accounts WHERE id = ?')
+      .get(normalizedId) as { id: string; email?: string; name?: string } | undefined
+    if (!account) throw new CollabError('目标账号不存在', 404)
+    const membership = this.db
+      .prepare('SELECT member_kind FROM workspace_members WHERE workspace_id = ? AND account_id = ?')
+      .get(workspaceId, account.id) as { member_kind: string } | undefined
+    if (!membership || membership.member_kind === 'guest') {
+      throw new CollabError('对方不是当前空间的成员或外部协作者', 409)
+    }
+    const collabKind: 'internal' | 'external' = membership.member_kind === 'member' ? 'internal' : 'external'
+    const effectiveRole: ResourceRole =
+      target.collection === '/agents' ? this.validateAgentShareRole(workspaceId, role, collabKind) : role
+    const resource = { type: 'record' as const, workspaceId, collection: target.collection, recordId: target.recordId }
+    const decision = this.authorization.authorize(
+      { type: 'account', accountId: actorId, workspaceId },
+      'resource:share',
+      resource,
+    )
+    if (!decision.allowed) throw new CollabError('没有权限', 403)
+    this.authorization.grant(actorId, resource, 'account', account.id, effectiveRole, now)
+    this.recordActivity({
+      workspaceId,
+      actorId,
+      category: 'access',
+      action: 'access.grant',
+      collection: target.collection,
+      recordId: target.recordId,
+      detail: `授权给 ${account.name || account.email || account.id}（${effectiveRole}）`,
+      now,
+    })
+    return this.accessRows(workspaceId, target.collection, target.recordId)
+  }
+
   revokeRecordGrant(
     actorId: string,
     collection: string,

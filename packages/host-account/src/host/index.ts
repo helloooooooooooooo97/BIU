@@ -1325,6 +1325,7 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
       recordId?: string
       memberViewId?: string
       channelId?: string
+      accountId?: string
       email?: string
       role?: ResourceRole
       collaboratorKind?: 'internal' | 'external'
@@ -1350,7 +1351,9 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
       ? account.store.grantMemberView(me.id, collection, recordId, String(body.memberViewId), role)
       : body.channelId
         ? account.store.grantChannel(me.id, collection, recordId, String(body.channelId), role)
-        : account.store.shareWithEmail(me.id, collection, recordId, String(body.email ?? ''), role, kind)
+        : body.accountId
+          ? account.store.shareWithAccount(me.id, collection, recordId, String(body.accountId), role)
+          : account.store.shareWithEmail(me.id, collection, recordId, String(body.email ?? ''), role, kind)
     broadcastRecordAccessChange(activeWorkspace, collection, recordId)
     route.send(200, result)
   })
