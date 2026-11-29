@@ -807,6 +807,10 @@ export type CollectionRecordCaps = {
    * 标签 slug、代理 session、成员账号、MCP、技能、视图等有自己身份的表设 false。
    */
   allocateId?: boolean
+  /** 是否允许通过文件系统做分享/协作者权限设置（缺省按路径规则判定，如系统表/索引表/私人表为 false）。 */
+  share?: boolean
+  /** 是否允许工具栏与多选的批量权限设置（缺省跟随 share，成员表为 false）。 */
+  batchPermissions?: boolean
 }
 
 export type DbRecord = { id: string } & Record<string, unknown>
@@ -930,6 +934,10 @@ export type CollectionCaps = {
   delete?: boolean
   /** 是否允许在「全部数据」总览的「新建」菜单中直接新建（缺省跟随 create && view?.sidebar !== false）。 */
   overviewCreate?: boolean
+  /** 是否支持文件系统级分享（公开链接/协作者权限）。 */
+  share?: boolean
+  /** 是否支持批量权限设置。 */
+  batchPermissions?: boolean
 }
 
 export type CollectionInfo = {

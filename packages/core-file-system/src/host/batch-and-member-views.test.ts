@@ -720,3 +720,102 @@ test('dynamic chat group (channel) batch authorization grants live access to mem
   const caraAfterCleanup = await asUser(cara.id, () => db.list('/docs'))
   assert.equal(caraAfterCleanup.items.length, 0)
 })
+
+test('collection records.share and records.batchPermissions flags control schema, caps, /api/db/shares, and /api/db/batch-permissions/*', async () => {
+  const { db, http, ada, asUser } = await setupHttpEnv()
+
+  const noShareRows: DbRecord[] = [{ id: 'ns-1', title: '无分享表记录' }]
+  db.register({
+    id: 'no-share-col',
+    path: '/no-share',
+    label: '无分享',
+    schema: { columns: ['title'], fields: { title: { type: 'string', label: '标题', writable: true } } },
+    records: { create: false, update: false, delete: false, share: false, batchPermissions: false },
+    list: () => noShareRows,
+    get: (id) => noShareRows.find((r) => r.id === id) ?? null,
+  })
+
+  const noBatchRows: DbRecord[] = []
+  db.register({
+    id: 'no-batch-col',
+    path: '/no-batch',
+    label: '禁批量授权',
+    schema: { columns: ['title'], fields: { title: { type: 'string', label: '标题', writable: true } } },
+    records: { create: true, update: true, delete: false, share: true, batchPermissions: false },
+    list: () => noBatchRows,
+    get: (id) => noBatchRows.find((r) => r.id === id) ?? null,
+    create: (rows) => {
+      const created = rows.map((r, i) => ({ ...r, id: String(r.id || `nb-${Date.now()}-${i}`) } as DbRecord))
+      noBatchRows.push(...created)
+      return created
+    },
+    update: (id, patch) => {
+      const target = noBatchRows.find((r) => r.id === id)!
+      Object.assign(target, patch)
+      return target
+    },
+  })
+  await asUser(ada.id, () => db.create('/no-batch', [{ id: 'nb-1', title: '禁批量授权表记录' }], { scope: 'personal' }))
+  const nbId = 'nb-1'
+
+  const rootStat = await asUser(ada.id, () => db.stat('/'))
+  assert.equal(rootStat.kind, 'root')
+  if (rootStat.kind === 'root') {
+    const nsInfo = rootStat.collections.find((c) => c.path === '/no-share')
+    assert.equal(nsInfo?.caps?.share, false)
+    assert.equal(nsInfo?.caps?.batchPermissions, false)
+    const nbInfo = rootStat.collections.find((c) => c.path === '/no-batch')
+    assert.equal(nbInfo?.caps?.share, true)
+    assert.equal(nbInfo?.caps?.batchPermissions, false)
+  }
+
+  const nsStat = await asUser(ada.id, () => db.stat('/no-share'))
+  assert.equal(nsStat.kind, 'collection')
+  if (nsStat.kind === 'collection') {
+    assert.equal(nsStat.schema.fields.shareRole, undefined)
+    assert.equal(nsStat.schema.records?.share, false)
+    assert.equal(nsStat.schema.records?.batchPermissions, false)
+  }
+
+  // /no-share rejects record share, preview, and apply
+  const nsShare = await asUser(ada.id, () =>
+    http.call('POST', '/api/db/shares', { kind: 'record', collection: '/no-share', recordId: 'ns-1' }),
+  )
+  assert.equal(nsShare.status, 400)
+
+  const nsPreview = await asUser(ada.id, () =>
+    http.call('POST', '/api/db/batch-permissions/preview', { collection: '/no-share', recordIds: ['ns-1'] }),
+  )
+  assert.equal(nsPreview.status, 400)
+
+  const nsApply = await asUser(ada.id, () =>
+    http.call('POST', '/api/db/batch-permissions/apply', {
+      collection: '/no-share',
+      recordIds: ['ns-1'],
+      mode: 'access_mode',
+      accessMode: 'members',
+    }),
+  )
+  assert.equal(nsApply.status, 400)
+
+  // /no-batch allows share while rejecting batch preview/apply
+  const nbShare = await asUser(ada.id, () =>
+    http.call('POST', '/api/db/shares', { kind: 'record', collection: '/no-batch', recordId: nbId }),
+  )
+  assert.equal(nbShare.status, 200)
+
+  const nbPreview = await asUser(ada.id, () =>
+    http.call('POST', '/api/db/batch-permissions/preview', { collection: '/no-batch', recordIds: [nbId] }),
+  )
+  assert.equal(nbPreview.status, 400)
+
+  const nbApply = await asUser(ada.id, () =>
+    http.call('POST', '/api/db/batch-permissions/apply', {
+      collection: '/no-batch',
+      recordIds: [nbId],
+      mode: 'access_mode',
+      accessMode: 'members',
+    }),
+  )
+  assert.equal(nbApply.status, 400)
+})

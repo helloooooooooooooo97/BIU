@@ -104,6 +104,36 @@ const PUBLIC_COLLECTION_ORDER = [
   MCP_COLLECTION_PATH,
 ] as const
 
+type ShareCapTarget =
+  | {
+      records?: { share?: boolean; batchPermissions?: boolean } | null
+      caps?: { share?: boolean; batchPermissions?: boolean } | null
+    }
+  | null
+  | undefined
+
+/** 判断集合是否支持文件系统级分享（公开链接/协作者权限），优先遵循后端下发的 records/caps 能力声明。 */
+export function isShareableCollection(path: string, target?: ShareCapTarget): boolean {
+  if (typeof target?.records?.share === 'boolean') return target.records.share
+  if (typeof target?.caps?.share === 'boolean') return target.caps.share
+  const normalized = normalizeCollectionPath(path)
+  return (
+    normalized !== CHANNELS_COLLECTION_PATH &&
+    !isSystemCollection(normalized) &&
+    !isIndexCollection(normalized) &&
+    !isPersonalOnlyCollection(normalized)
+  )
+}
+
+/** 判断集合是否支持工具栏与多选的批量权限设置，优先遵循后端下发的 records/caps 能力声明。 */
+export function isBatchPermissionsCollection(path: string, target?: ShareCapTarget): boolean {
+  if (typeof target?.records?.batchPermissions === 'boolean') return target.records.batchPermissions
+  if (typeof target?.caps?.batchPermissions === 'boolean') return target.caps.batchPermissions
+  const normalized = normalizeCollectionPath(path)
+  if (normalized === WORKSPACE_MEMBERS_COLLECTION_PATH) return false
+  return isShareableCollection(normalized, target)
+}
+
 /** 全部数据「新建」菜单优先遵循后端下发的集合能力声明（caps.overviewCreate / caps.create / view.sidebar），缺失时回退路径规则。 */
 export function isOverviewCreatableCollection(
   target: string | { path: string; caps?: { create?: boolean; overviewCreate?: boolean }; view?: { sidebar?: boolean } | null },

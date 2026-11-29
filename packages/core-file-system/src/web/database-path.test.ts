@@ -1,7 +1,7 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { parseAppPath } from '@biu/web-session-view'
-import { DATA_MODULE, databaseAllViewPath, databaseRecordPath, databaseViewPath, isIndexCollection, isOverviewCreatableCollection, isRecordTreeCollection, isSystemCollection, sortDataCollections, viewsCatalogSource } from './database-path.ts'
+import { DATA_MODULE, databaseAllViewPath, databaseRecordPath, databaseViewPath, isBatchPermissionsCollection, isIndexCollection, isOverviewCreatableCollection, isRecordTreeCollection, isShareableCollection, isSystemCollection, sortDataCollections, viewsCatalogSource } from './database-path.ts'
 
 const plugins = [DATA_MODULE]
 
@@ -107,4 +107,23 @@ test('data overview create menu excludes plugins, comments, system and index col
   assert.equal(isOverviewCreatableCollection({ path: '/custom-readonly', caps: { create: false, overviewCreate: false } }), false)
   assert.equal(isOverviewCreatableCollection({ path: '/custom-hidden', caps: { create: true }, view: { sidebar: false } }), false)
   assert.equal(isOverviewCreatableCollection({ path: '/custom-creatable', caps: { create: true, overviewCreate: true } }), true)
+})
+
+test('isShareableCollection and isBatchPermissionsCollection honor records/caps flags and path defaults', () => {
+  assert.equal(isShareableCollection('/pages'), true)
+  assert.equal(isBatchPermissionsCollection('/pages'), true)
+  assert.equal(isShareableCollection('/channels'), false)
+  assert.equal(isBatchPermissionsCollection('/channels'), false)
+  assert.equal(isShareableCollection('/workspace-members'), false)
+  assert.equal(isBatchPermissionsCollection('/workspace-members'), false)
+
+  // Explicit records/caps flags override path defaults cleanly
+  assert.equal(isShareableCollection('/pages', { records: { share: false } }), false)
+  assert.equal(isBatchPermissionsCollection('/pages', { records: { share: false } }), false)
+  assert.equal(isShareableCollection('/pages', { records: { share: true, batchPermissions: false } }), true)
+  assert.equal(isBatchPermissionsCollection('/pages', { records: { share: true, batchPermissions: false } }), false)
+  assert.equal(isShareableCollection('/custom', { caps: { share: false, batchPermissions: false } }), false)
+  assert.equal(isBatchPermissionsCollection('/custom', { caps: { share: false, batchPermissions: false } }), false)
+  assert.equal(isShareableCollection('/custom', { caps: { share: true, batchPermissions: true } }), true)
+  assert.equal(isBatchPermissionsCollection('/custom', { caps: { share: true, batchPermissions: true } }), true)
 })

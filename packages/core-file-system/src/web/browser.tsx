@@ -144,7 +144,7 @@ import {
   VIEWS_COLLECTION_PATH,
   isIndexCollection,
   isOverviewCreatableCollection,
-  isPersonalOnlyCollection,
+  isShareableCollection,
   isSystemCollection,
 } from './database-path.ts'
 import {
@@ -2546,11 +2546,7 @@ export function CollectionBrowser({
   const pagePrefs = getPagePrefs()
   useLayoutEffect(() => {
     if (!inspectorPaneId || !embed || detailId) return
-    const canShare =
-      Boolean(activeViewId) &&
-      !isSystemCollection(collectionPath) &&
-      !isIndexCollection(collectionPath) &&
-      !isPersonalOnlyCollection(collectionPath)
+    const canShare = Boolean(activeViewId) && isShareableCollection(collectionPath, schema)
     reportInspectorPaneMenu(
       inspectorPaneId,
       <ViewPaneMenu

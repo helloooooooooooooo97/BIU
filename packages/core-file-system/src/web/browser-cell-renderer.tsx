@@ -5,7 +5,8 @@ import { normalizeSchemaValue, type CollectionActionInfo, type CollectionInfo, t
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import { CellPop } from './cell-pop.tsx'
 import { stampRowOpenTarget } from '../catalog-views.ts'
-import { DATA_COLLECTION_PATH, PLUGINS_COLLECTION_PATH, TAGS_COLLECTION_PATH } from './database-path.ts'
+import { DATA_COLLECTION_PATH, PLUGINS_COLLECTION_PATH, TAGS_COLLECTION_PATH, isShareableCollection } from './database-path.ts'
+import { normalizeCollectionPath } from '../paths.ts'
 import {
   formatField,
   isRecordLinkField,
@@ -97,6 +98,13 @@ export function renderBrowserCell(
     const target = collectionPath === DATA_COLLECTION_PATH ? stampRowOpenTarget(row) : null
     const targetCollection = target?.collection ?? collectionPath
     const targetRecordId = target?.recordId ?? row.id
+    const targetCapSource =
+      normalizeCollectionPath(targetCollection) === normalizeCollectionPath(collectionPath)
+        ? schema
+        : tables.find((t) => normalizeCollectionPath(t.path) === normalizeCollectionPath(targetCollection))
+    if (!isShareableCollection(targetCollection, targetCapSource)) {
+      return <ShareScopeLabel label={label} />
+    }
     return (
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
         <ShareScopeDetail
@@ -129,6 +137,13 @@ export function renderBrowserCell(
     const target = collectionPath === DATA_COLLECTION_PATH ? stampRowOpenTarget(row) : null
     const targetCollection = target?.collection ?? collectionPath
     const targetRecordId = target?.recordId ?? row.id
+    const targetCapSource =
+      normalizeCollectionPath(targetCollection) === normalizeCollectionPath(collectionPath)
+        ? schema
+        : tables.find((t) => normalizeCollectionPath(t.path) === normalizeCollectionPath(targetCollection))
+    if (!isShareableCollection(targetCollection, targetCapSource)) {
+      return <ShareRoleLabel label={String(row[key] ?? '')} />
+    }
     return (
       <ShareRoleDetail
         collection={targetCollection}
