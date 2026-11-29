@@ -29,6 +29,9 @@ function safeDecode(raw: string): string {
 }
 
 function canonicalEmbedKey(ref: PickRef): string {
+  if (Array.isArray(ref.cells) && ref.cells.length > 0) {
+    return `range:${ref.path || ref.kind}:${ref.id}`
+  }
   const path = String(ref.path ?? '').trim()
   if (path) {
     if (ref.kind === 'plugin' && ref.id) return `plugin:${path}:${ref.id}`

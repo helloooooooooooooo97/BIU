@@ -609,6 +609,6 @@ describe('PageBlockPreviewCard', () => {
     await ctx.plugin(pageUi)
 
     const entries = slots.list(CHAT_MESSAGE_EMBED_SLOT)
-    expect(entries.map((e) => e.id)).toEqual(['page-record-preview', 'page-block-preview'])
+    expect(entries.map((e) => e.id)).toEqual(['page-record-preview', 'page-range-preview', 'page-block-preview'])
   })
 })

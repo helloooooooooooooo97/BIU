@@ -42,16 +42,16 @@ export type ChatEmbedSlotProps = {
   compact?: boolean
 }
 
-type GrantRole = 'viewer' | 'commenter' | 'editor' | 'manager'
+export type GrantRole = 'viewer' | 'commenter' | 'editor' | 'manager'
 
-const GRANT_ROLE_OPTIONS: Array<{ role: GrantRole; label: string; desc: string }> = [
+export const GRANT_ROLE_OPTIONS: Array<{ role: GrantRole; label: string; desc: string }> = [
   { role: 'editor', label: '可编辑', desc: '默认 · 可查看、评论并修改正文' },
   { role: 'manager', label: '可管理', desc: '可查看、编辑并管理分享与权限' },
   { role: 'commenter', label: '可评论', desc: '可查看并发表评论' },
   { role: 'viewer', label: '可查看', desc: '仅可浏览页面内容' },
 ]
 
-function grantRoleLabel(role: GrantRole): string {
+export function grantRoleLabel(role: GrantRole): string {
   return GRANT_ROLE_OPTIONS.find((item) => item.role === role)?.label ?? '可编辑'
 }
 
@@ -83,7 +83,7 @@ function ensurePreviewCacheEvents() {
   onAppEvents(['biu:account-token', 'biu:workspace-profile'], bump)
 }
 
-function usePreviewRevision(): number {
+export function usePreviewRevision(): number {
   const [rev, setRev] = useState(cacheRevision)
   useEffect(() => {
     ensurePreviewCacheEvents()
@@ -115,9 +115,10 @@ function parseTwoSegmentPath(raw: string): { collection: string; recordId: strin
   return { collection, recordId }
 }
 
-/** 解析指向 `/pages/<id>` 的引用（排除文本选区、插件块等子级 Pick，避免重复渲染）。 */
+/** 解析指向 `/pages/<id>` 的单条记录引用（排除 Range Pick 多选、文本选区、插件块与集合级路径）。 */
 export function resolvePageRecordId(pick: PickRef | undefined): string | null {
   if (!pick) return null
+  if (Array.isArray(pick.cells) && pick.cells.length > 0) return null
   const kind = String(pick.kind ?? '').trim().toLowerCase()
   if (
     kind === 'block' ||
@@ -131,6 +132,7 @@ export function resolvePageRecordId(pick: PickRef | undefined): string | null {
   }
   const path = String(pick.path ?? '').trim()
   if (path) {
+    if (path === '/pages' || path === '/pages/') return null
     const parsed = parseTwoSegmentPath(path)
     if (parsed && parsed.collection === '/pages') return parsed.recordId
     if (parsed && parsed.collection !== '/pages') return null
@@ -230,7 +232,7 @@ type RecordTagSummary = {
   props: Array<{ key: string; label: string; value: string }>
 }
 
-function formatPropValue(val: unknown): string {
+export function formatPropValue(val: unknown): string {
   if (val == null) return ''
   if (typeof val === 'boolean') return val ? '是' : '否'
   if (typeof val === 'number') {
@@ -307,7 +309,7 @@ export function extractPageSummaryMeta(
 }
 
 /** 仅当记录权限角色明确为非管理角色时隐藏授权入口；管理/所有者或本地无 role 标记时允许尝试授权。 */
-function canManageRecord(record: DbRecord): boolean {
+export function canManageRecord(record: DbRecord): boolean {
   const raw = String(record.shareRole ?? '').trim().toLowerCase()
   if (!raw) return true
   return raw === '管理' || raw === 'manager' || raw === 'owner' || raw === '所有者' || raw === '管理员'
@@ -361,6 +363,40 @@ async function fetchRecordWithCache<T>(
     })
   inflightMap.set(cacheKey, req as Promise<PreviewFetchResult<unknown>>)
   return req
+}
+
+export type PageMetaFetchResult =
+  | { status: 'ok'; record: DbRecord; schemaFields?: Record<string, { label?: string }> }
+  | { status: 'unavailable' }
+  | { status: 'error'; message: string }
+
+export async function loadPageRecordMeta(recordId: string): Promise<PageMetaFetchResult> {
+  const result = await fetchRecordWithCache<string>(`page-meta:${recordId}`, async () => {
+    const path = `/pages/${recordId}`
+    const res = await apiFetch(`/api/db/read?path=${encodeURIComponent(path)}`)
+    if (res.status === 403 || res.status === 404) return { status: 'unavailable' }
+    if (!res.ok) {
+      const errBody = (await res.json().catch(() => ({}))) as { code?: string; error?: string }
+      if (errBody.code === 'FORBIDDEN' || errBody.code === 'NOT_FOUND') return { status: 'unavailable' }
+      return { status: 'error', message: errBody.error || res.statusText }
+    }
+    const body = (await res.json()) as {
+      value?: DbRecord
+      schema?: { fields?: Record<string, { label?: string }> }
+    }
+    if (!body.value) return { status: 'unavailable' }
+    return {
+      status: 'ok' as const,
+      record: body.value,
+      content: '',
+      schemaFields: body.schema?.fields,
+    }
+  })
+  if (result.status === 'ok') {
+    return { status: 'ok', record: result.record, schemaFields: result.schemaFields }
+  }
+  if (result.status === 'error') return { status: 'error', message: result.message }
+  return { status: 'unavailable' }
 }
 
 async function loadPageRecordPreview(recordId: string): Promise<PreviewFetchResult<string>> {
@@ -455,7 +491,7 @@ async function loadBlockRecordPreview(recordId: string): Promise<PreviewFetchRes
  * 视口可见性监听：必须挂在稳定不销毁的外层容器节点上，
  * 避免 loading -> loaded 切换 DOM 节点导致旧节点卸载触发 isIntersecting=false。
  */
-function useViewportVisibility(node: HTMLElement | null) {
+export function useViewportVisibility(node: HTMLElement | null) {
   const hasIO = typeof IntersectionObserver !== 'undefined'
   const [everVisible, setEverVisible] = useState(!hasIO)
   const [currentlyVisible, setCurrentlyVisible] = useState(!hasIO)
@@ -492,7 +528,7 @@ function useViewportVisibility(node: HTMLElement | null) {
   return { everVisible, currentlyVisible }
 }
 
-async function submitAccessRequest(collection: string, recordId: string, requestedRole: GrantRole = 'editor') {
+export async function submitAccessRequest(collection: string, recordId: string, requestedRole: GrantRole = 'editor') {
   const res = await apiFetch('/api/account/access-requests', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -547,7 +583,7 @@ async function resolveWorkspaceMemberContact(
   return null
 }
 
-async function grantRecordFromChat(payload: {
+export async function grantRecordFromChat(payload: {
   collection: string
   recordId: string
   role: GrantRole

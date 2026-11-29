@@ -8,6 +8,7 @@ import {
   PageBlockPreviewCard,
   PageRecordPreviewCard,
 } from './chat-preview-cards.tsx'
+import { PageRangePreviewCard } from './page-range-preview-card.tsx'
 
 export {
   PageBlockContent,
@@ -26,6 +27,7 @@ export {
   resolveBlockRecordId,
   resolvePageRecordId,
 } from './chat-preview-cards.tsx'
+export { PageRangePreviewCard, resolvePageRangePick } from './page-range-preview-card.tsx'
 
 export const name = 'page-ui'
 export const inject = ['databaseUi']
@@ -44,6 +46,14 @@ export function apply(ctx: Context) {
         order: 10,
       },
     )
+    const rangeEmbed = slots.place(
+      CHAT_MESSAGE_EMBED_SLOT,
+      PageRangePreviewCard as unknown as ComponentType<SlotProps>,
+      {
+        key: 'page-range-preview',
+        order: 15,
+      },
+    )
     const blockEmbed = slots.place(
       CHAT_MESSAGE_EMBED_SLOT,
       PageBlockPreviewCard as unknown as ComponentType<SlotProps>,
@@ -54,6 +64,7 @@ export function apply(ctx: Context) {
     )
     return () => {
       disposeSlot(pageEmbed)
+      disposeSlot(rangeEmbed)
       disposeSlot(blockEmbed)
     }
   })
