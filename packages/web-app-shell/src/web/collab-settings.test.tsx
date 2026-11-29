@@ -286,7 +286,7 @@ test('account settings are global and workspace switcher lives in the sidebar he
   const menuText = screen.getByTestId('shell-workspace-menu').textContent ?? ''
   assert.match(menuText, /所有者/)
   assert.match(menuText, /Notes/)
-  assert.match(menuText, /查看者/)
+  assert.match(menuText, /访客/)
   assert.doesNotMatch(menuText, /切换空间|本机空间|云端空间|仅保存在这台设备/)
   assert.equal(screen.getByRole('menuitemradio', { checked: true }).querySelectorAll('svg').length, 1)
   const css = readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8')
@@ -913,6 +913,9 @@ test('transferring workspace owner requires typing workspace name and warns irre
   const roleTrigger = await screen.findByTestId('settings-member-role-acc_bob')
   fireEvent.click(roleTrigger)
   const ownerOption = await screen.findByRole('option', { name: /所有者/ })
+  assert.ok(screen.getByRole('option', { name: /管理员/ }))
+  assert.ok(screen.getByRole('option', { name: /成员.*空间成员/ }))
+  assert.ok(screen.getByRole('option', { name: /访客/ }))
   fireEvent.click(ownerOption)
 
   // 选择「移交所有者」后不应直接发 PATCH，而是先弹出确认框并提示不可撤回

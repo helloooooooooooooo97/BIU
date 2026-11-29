@@ -1060,7 +1060,7 @@ export class CollabStore {
     now = Date.now(),
   ) {
     this.requireManager(actorId, workspaceId)
-    if (role !== 'member' && role !== 'viewer') throw new CollabError('邀请角色只能是编辑者或查看者', 400)
+    if (role !== 'member' && role !== 'viewer') throw new CollabError('邀请角色只能是成员或访客', 400)
     const raw = inviteToken()
     const invite = {
       id: id('inv'),

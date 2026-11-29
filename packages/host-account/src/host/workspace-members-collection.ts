@@ -108,7 +108,7 @@ export function workspaceMembersCollection(
           type: 'select',
           label: '角色',
           enum: ['owner', 'admin', 'member', 'viewer'],
-          enumLabels: { owner: '所有者', admin: '管理者', member: '编辑者', viewer: '查看者' },
+          enumLabels: { owner: '所有者', admin: '管理员', member: '成员', viewer: '访客' },
           writable: true,
         },
         status: {

@@ -1422,21 +1422,21 @@ function SettingsSelect<T extends string>({
 
 const MEMBER_ROLE_OPTIONS: ReadonlyArray<SettingsSelectOption<'owner' | 'admin' | 'member' | 'viewer'>> = [
   { value: 'owner', label: '所有者', description: '转让空间所有权' },
-  { value: 'admin', label: '管理者', description: '管理成员、设置与空间规则' },
-  { value: 'member', label: '编辑者', description: '创建与编辑空间数据' },
-  { value: 'viewer', label: '查看者', description: '仅只读查看获准内容' },
+  { value: 'admin', label: '管理员', description: '管理成员、设置与空间规则' },
+  { value: 'member', label: '成员', description: '空间成员' },
+  { value: 'viewer', label: '访客', description: '访客' },
 ]
 
 const INVITE_ROLE_OPTIONS: ReadonlyArray<SettingsSelectOption<'viewer' | 'member'>> = [
-  { value: 'viewer', label: '查看者', description: '加入后仅可查看' },
-  { value: 'member', label: '编辑者', description: '加入后可协作编辑' },
+  { value: 'member', label: '成员', description: '空间成员' },
+  { value: 'viewer', label: '访客', description: '访客' },
 ]
 
 function workspaceRoleLabel(role: string) {
   if (role === 'owner') return '所有者'
-  if (role === 'admin') return '管理者'
-  if (role === 'viewer') return '查看者'
-  return '编辑者'
+  if (role === 'admin') return '管理员'
+  if (role === 'viewer') return '访客'
+  return '成员'
 }
 
 function canManageWorkspaceRole(role: string | undefined) {
@@ -2073,7 +2073,7 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
         <div className="settings-account-copy">
           <span className="settings-account-label">空间头像</span>
           <p className="settings-muted settings-account-hint">
-            {canManage ? '设置当前空间的头像，将展示在侧边栏与空间数据入口。' : '只有空间所有者或管理者可以修改空间头像。'}
+            {canManage ? '设置当前空间的头像，将展示在侧边栏与空间数据入口。' : '只有空间所有者或管理员可以修改空间头像。'}
           </p>
         </div>
         <div className="settings-account-photo is-compact">
@@ -2185,7 +2185,7 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
         <div className="settings-account-copy">
           <label className="settings-account-label" htmlFor="settings-collab-workspace">空间名称</label>
           <p className="settings-muted settings-account-hint" data-testid="settings-current-workspace">
-            {canManage ? '修改当前选中空间的名称。' : '只有空间所有者或管理者可以修改名称。'}
+            {canManage ? '修改当前选中空间的名称。' : '只有空间所有者或管理员可以修改名称。'}
           </p>
         </div>
         <div className="settings-account-actions">
