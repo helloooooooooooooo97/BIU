@@ -2,7 +2,7 @@ import { apiFetch } from '@biu/biu-ui/api-client'
 import { ActivationScopeCell } from '@biu/biu-ui/activation-scope-cell'
 import { CellMulti } from '@biu/biu-ui/db-ui'
 import type { DbRecord } from '@biu/type-file-system'
-import type { CollectionChrome, FsCellProps, FsDetailPaneProps } from '@biu/type-file-system/ui'
+import type { CollectionChrome, FsActionProps, FsCellProps, FsDetailPaneProps } from '@biu/type-file-system/ui'
 
 export type McpCatalogItem = {
   name: string
@@ -137,7 +137,26 @@ function McpActivationCell({ value, record }: FsCellProps) {
   )
 }
 
+function McpActivationAction({ action, record, busy, renderDefault }: FsActionProps) {
+  if ((action.id === 'enable' || action.id === 'disable') && record?.builtin !== true) {
+    const trigger = renderDefault?.({ onClick: (event) => event.stopPropagation() })
+    return (
+      <ActivationScopeCell
+        kind="mcp"
+        resourceId={String(record?.id ?? '')}
+        summary={String(record?.activationScope ?? '')}
+        builtin={record?.builtin === true}
+        disabled={busy}
+        trigger={trigger}
+        align="end"
+      />
+    )
+  }
+  return renderDefault?.() ?? null
+}
+
 export const mcpChrome: CollectionChrome = {
+  Action: McpActivationAction,
   cells: {
     activationScope: McpActivationCell,
     allow: FilterCell,

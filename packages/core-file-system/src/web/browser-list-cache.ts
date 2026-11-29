@@ -19,7 +19,7 @@ import {
   type GroupBucket,
 } from './fields.ts'
 import { loadTags } from './tag-catalog.ts'
-import { placedActions } from './fsdb-cells.tsx'
+import { hasRowActionColumn } from './fsdb-cells.tsx'
 import { createdRowGroupKey, placeCreatedRow } from './group-insert.ts'
 import { moveInspectorRecordsToTrash } from './inspector-db-route.ts'
 import { recordPreviewMascot } from './record-mark.tsx'
@@ -510,7 +510,7 @@ export function emptyListHold(prev: TableHoldSnap | null, view: SavedView | null
 
 export function listHoldFromCache(cached: ListCacheSnap, view: SavedView | null, path: string): TableHoldSnap {
   const schema = cached.stat?.schema
-  const keys = pinActionColumn(schema, view?.columns ?? [], placedActions(schema, 'row').length > 0)
+  const keys = pinActionColumn(schema, view?.columns ?? [], hasRowActionColumn(path, schema))
   const pageSize = normalizePageSize(view?.pageSize)
   const groupBy = view?.groupBy ?? ''
   const buckets = (cached.groupBuckets ?? []).filter((item) => (item.total ?? item.rows.length) > 0)

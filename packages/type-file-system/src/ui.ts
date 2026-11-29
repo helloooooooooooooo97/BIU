@@ -1,4 +1,4 @@
-import type { ComponentType, ReactNode } from 'react'
+import type { ComponentType, MouseEventHandler, ReactElement, ReactNode } from 'react'
 import type { CollectionActionInfo, CollectionInfo, CollectionSchema, DbRecord, FieldSpec } from './index.ts'
 
 /** 单元格：不传则 File System 按 FieldSpec.type 默认画。 */
@@ -16,6 +16,8 @@ export type FsActionProps = {
   record: DbRecord
   busy: boolean
   run: () => void
+  /** 按 File System 默认样式渲染该动作按钮；可覆写 onClick（例如改作浮窗触发器）。 */
+  renderDefault?: (overrides?: { onClick?: MouseEventHandler<HTMLButtonElement> }) => ReactElement
 }
 
 /** 整组动作。有则宿主只挂这一次，长什么样由登记方自己决定。 */
