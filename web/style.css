@@ -9180,7 +9180,7 @@ html:not(.dark) .composer-plus {
 
 .composer-pill-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, auto);
   grid-template-areas: "plus editor right";
   align-items: center;
   gap: 8px;
@@ -9279,6 +9279,10 @@ html:not(.dark) .composer-plus {
   content: attr(data-placeholder);
   float: left;
   height: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--biu-color-text-placeholder);
   pointer-events: none;
 }
@@ -9348,6 +9352,7 @@ html:not(.dark) .composer-plus {
 }
 
 .composer-model-trigger svg {
+  flex-shrink: 0;
   color: var(--biu-color-icon);
 }
 
@@ -9617,9 +9622,50 @@ html.dark .chat-outline-tick.is-active::after {
 }
 
 .composer-stack {
+  container-type: inline-size;
+  container-name: composer;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* 窄分栏（如右侧检查器展开）下自动切换双行方角布局，避免胶囊被挤成圆球或右侧发送按钮溢出 */
+@container composer (max-width: 360px) {
+  .composer-pill {
+    border-radius: 16px;
+  }
+
+  .composer-pill-row {
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, auto);
+    grid-template-areas:
+      "editor editor editor"
+      "plus . right";
+    gap: 6px;
+    padding: 10px 12px;
+  }
+
+  .composer-tiptap {
+    min-height: 24px;
+    line-height: 1.45;
+    padding: 2px 0;
+  }
+
+  .composer-pill-right {
+    min-width: 0;
+    max-width: 100%;
+    flex-shrink: 1;
+    gap: 6px;
+  }
+
+  .composer-model {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .composer-model-trigger {
+    max-width: 100%;
+    min-width: 0;
+  }
 }
 
 .composer-inbox {
