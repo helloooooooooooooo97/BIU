@@ -9,6 +9,7 @@ import { Service, type Context, type Plugin } from 'cordis'
 import type { CatalogEntry } from '@biu/host-hub'
 import {
   buildStoreManifest,
+  bundleAndVerifyWebEntry,
   bundleStoreEntry,
   copyPluginRuntimeDependencies,
   findEntry,
@@ -20,6 +21,7 @@ import {
   type PluginCreateInput,
   type StoreManifestFields,
 } from './plugin-create.ts'
+import type { WebContractReport } from './web-verify.ts'
 import { parseStoreShell, requireDeclaredShell, type StoreShell } from '../shell.ts'
 import { getAccountService } from '@biu/host-account'
 import { registerBuiltinPluginLookup } from '@biu/host-account/store'
@@ -661,10 +663,15 @@ export class PluginStoreService extends Service {
     const staging = join(this.pluginDir, `.packing-${manifest.id}`)
     await rm(staging, { recursive: true, force: true })
     mkdirSync(staging, { recursive: true })
+    let webReport: WebContractReport | undefined
     try {
       await writeFile(join(staging, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
       if (hostEntry) await writeFile(join(staging, 'host.js'), await bundleStoreEntry(hostEntry, 'host'))
-      if (webEntry) await writeFile(join(staging, 'web.js'), await bundleStoreEntry(webEntry, 'web'))
+      if (webEntry) {
+        const bundled = await bundleAndVerifyWebEntry(webEntry, { id: manifest.id, headless: manifest.headless })
+        webReport = bundled.report
+        await writeFile(join(staging, 'web.js'), bundled.code)
+      }
       if (hostEntry) copyPluginRuntimeDependencies(sandbox, staging)
       let readme = await this.readDiskReadme(id)
       if (!readme.trim()) readme = `# ${manifest.name}\n\n${manifest.blurb.trim()}\n`
@@ -704,7 +711,13 @@ export class PluginStoreService extends Service {
         throw error
       }
     }
-    return { id: manifest.id, sandboxPath: sandbox, pluginPath: dest }
+    return {
+      id: manifest.id,
+      sandboxPath: sandbox,
+      pluginPath: dest,
+      codeVersion,
+      ...(webReport ? { verified: webReport } : {}),
+    }
   }
 
   /** 空间成员看得到 .plugin-dev；实例草稿权限仍单独放行。 */

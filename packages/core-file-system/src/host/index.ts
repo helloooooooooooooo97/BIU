@@ -2526,7 +2526,9 @@ export class DatabaseService extends Service implements Database {
     const record = loaded ?? (action.allowMissing ? { id: parts[1]! } : null)
     if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
     const personalLoad = spec.path === PLUGINS_COLLECTION_PATH && (actionId === 'start' || actionId === 'stop')
-    const pluginAuthor = spec.path === PLUGINS_COLLECTION_PATH && (actionId === 'sandbox' || actionId === 'pack')
+    const pluginAuthor =
+      spec.path === PLUGINS_COLLECTION_PATH &&
+      (actionId === 'sandbox' || actionId === 'pack' || actionId === 'repack' || actionId === 'write_file')
     const builtinPlugin = this.builtinPlugin(spec, parts[1]!, record)
     if (pluginAuthor) {
       await this.requirePath(spec.path, 'resource:read')
@@ -2567,7 +2569,11 @@ export class DatabaseService extends Service implements Database {
     if (spec.path === PLUGINS_COLLECTION_PATH && actionId === 'sandbox' && !builtinPlugin && !this.access.recordOwner(spec.path, parts[1]!)) {
       this.stampPluginCreateScope(parts[1]!, args)
     }
-    if (spec.path === PLUGINS_COLLECTION_PATH && !builtinPlugin && (actionId === 'sandbox' || actionId === 'pack')) {
+    if (
+      spec.path === PLUGINS_COLLECTION_PATH &&
+      !builtinPlugin &&
+      (actionId === 'sandbox' || actionId === 'pack' || actionId === 'repack' || actionId === 'write_file')
+    ) {
       await this.stampActor(spec.path, parts[1]!)
     }
     const next = (await spec.get(parts[1]!)) ?? record

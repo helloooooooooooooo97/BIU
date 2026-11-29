@@ -14,7 +14,7 @@ function stubStore(partial: Partial<PluginStoreService>): PluginStoreService {
     writeReadme: async () => {},
     openPlugin: async () => undefined,
     close: async () => {},
-    pack: async (id: string) => ({ id, sandboxPath: '', pluginPath: '' }),
+    pack: async (id: string) => ({ id, sandboxPath: '', pluginPath: '', codeVersion: 'abc123' }),
     uninstall: async () => {},
     pluginPath: (id: string) => `/workspace/.plugin/${id}`,
     sandboxPath: (id: string) => `/workspace/.plugin-dev/${id}`,
@@ -73,7 +73,7 @@ test('pluginsCollection lists installed plugins and sandboxes in one table', asy
     },
     async pack(id: string) {
       calls.push(`pack:${id}`)
-      return { id, sandboxPath: '', pluginPath: '' }
+      return { id, sandboxPath: '', pluginPath: '', codeVersion: 'abc123' }
     },
     async uninstall(id: string) {
       calls.push(`uninstall:${id}`)
@@ -100,7 +100,7 @@ test('pluginsCollection lists installed plugins and sandboxes in one table', asy
   assert.equal(draft?.shellWidth, undefined)
   assert.deepEqual(
     spec.actions?.map((item) => item.id),
-    ['sandbox', 'sandbox_files', 'read_file', 'write_file', 'start', 'stop', 'pack', 'uninstall'],
+    ['sandbox', 'sandbox_files', 'read_file', 'write_file', 'start', 'stop', 'pack', 'repack', 'uninstall'],
   )
   await spec.actions!.find((item) => item.id === 'start')!.run!('demo', demo!)
   await spec.actions!.find((item) => item.id === 'pack')!.run!('draft-hello', draft!)
@@ -134,6 +134,13 @@ test('pluginsCollection lists installed plugins and sandboxes in one table', asy
   assert.equal(spec.actions?.find((item) => item.id === 'start')?.requiredAction, 'resource:read')
   assert.equal(spec.actions?.find((item) => item.id === 'stop')?.requiredAction, 'resource:read')
   assert.equal(spec.actions?.find((item) => item.id === 'pack')?.requiredAction, 'resource:update')
+  assert.deepEqual(spec.actions?.find((item) => item.id === 'repack')?.when, {
+    sandbox: true,
+    installed: true,
+    canManagePackage: true,
+  })
+  assert.equal(spec.actions?.find((item) => item.id === 'repack')?.for, 'agent')
+  assert.equal(spec.actions?.find((item) => item.id === 'repack')?.requiredAction, 'resource:update')
   assert.equal(spec.actions?.find((item) => item.id === 'sandbox')?.requiredAction, 'resource:read')
   assert.deepEqual(spec.actions?.find((item) => item.id === 'uninstall')?.when, { installed: true, canManagePackage: true })
   assert.equal(spec.actions?.find((item) => item.id === 'uninstall')?.requiredAction, 'resource:delete')
@@ -178,7 +185,7 @@ test('headless plugins omit shell columns', async () => {
     listSandboxes: () => Promise.resolve([]),
     openPlugin: async () => undefined,
     close: async () => {},
-    pack: async (id: string) => ({ id, sandboxPath: '', pluginPath: '' }),
+    pack: async (id: string) => ({ id, sandboxPath: '', pluginPath: '', codeVersion: 'abc123' }),
     uninstall: async () => {},
   }))
   const listed = await spec.list()
@@ -226,7 +233,7 @@ test('same id with sandbox and install merges into one row', async () => {
       ]),
     openPlugin: async () => undefined,
     close: async () => {},
-    pack: async (id: string) => ({ id, sandboxPath: '', pluginPath: '' }),
+    pack: async (id: string) => ({ id, sandboxPath: '', pluginPath: '', codeVersion: 'abc123' }),
     uninstall: async () => {},
   }))
   const listed = await spec.list()

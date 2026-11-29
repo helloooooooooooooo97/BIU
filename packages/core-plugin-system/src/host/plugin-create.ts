@@ -6,6 +6,7 @@ import { promisify } from 'node:util'
 import { dirname, extname, join, resolve } from 'node:path'
 import type { Plugin as EsbuildPlugin } from 'esbuild'
 import { declaredStoreShell, parseStoreShell, requireDeclaredShell, type StoreShell } from '../shell.ts'
+import { verifyWebPluginContract, type WebContractReport, type WebContractSource } from './web-verify.ts'
 
 export type PluginCreateInput = {
   id: string
@@ -579,10 +580,27 @@ export function copyPluginRuntimeDependencies(sandbox: string, dest: string) {
 
 /** 沙箱入口打包：相对 import + 沙箱 npm（react / @biu/* 除外；web 的 @biu/biu-ui 与 @biu/reui 映射到宿主）。 */
 export async function bundleStoreEntry(entryFile: string, kind: 'host' | 'web') {
-  return withPluginPackLock(() => bundleStoreEntryUnlocked(entryFile, kind))
+  return withPluginPackLock(async () => (await bundleStoreEntryDetailed(entryFile, kind)).code)
 }
 
-async function bundleStoreEntryUnlocked(entryFile: string, kind: 'host' | 'web') {
+/** 打包 web 入口并执行静态契约校验（不执行租户代码，拦截缺 inject、registerBlock 误写 type/render、误写 View props）。 */
+export async function bundleAndVerifyWebEntry(
+  entryFile: string,
+  opts: { id: string; headless?: boolean },
+): Promise<{ code: string; report: WebContractReport }> {
+  return withPluginPackLock(async () => {
+    const built = await bundleStoreEntryDetailed(entryFile, 'web')
+    const report = verifyWebPluginContract({
+      id: opts.id,
+      headless: opts.headless,
+      exports: built.exports,
+      sources: built.sources,
+    })
+    return { code: built.code, report }
+  })
+}
+
+async function bundleStoreEntryDetailed(entryFile: string, kind: 'host' | 'web') {
   const sandbox = pluginRoot(dirname(entryFile))
   await ensureSandboxNpm(sandbox)
   const { build } = await import('esbuild')
@@ -591,6 +609,7 @@ async function bundleStoreEntryUnlocked(entryFile: string, kind: 'host' | 'web')
     entryPoints: [entryFile],
     bundle: true,
     minify: true,
+    metafile: true,
     legalComments: 'none',
     write: false,
     format: 'esm',
@@ -612,7 +631,24 @@ async function bundleStoreEntryUnlocked(entryFile: string, kind: 'host' | 'web')
   })
   const text = result.outputFiles?.[0]?.text
   if (!text?.trim()) throw new Error(`${kind} bundle is empty`)
-  return finishBundle(text, kind)
+  const outputs = Object.values(result.metafile?.outputs ?? {})
+  const exports = outputs[0]?.exports ?? []
+  const sources: WebContractSource[] = []
+  if (kind === 'web') {
+    const rootResolved = resolve(sandbox)
+    for (const inputPath of Object.keys(result.metafile?.inputs ?? {})) {
+      if (inputPath.includes(':') || inputPath.includes('node_modules')) continue
+      const abs = resolve(sandbox, inputPath)
+      if (!abs.startsWith(`${rootResolved}/`) && abs !== rootResolved) continue
+      if (!/\.(?:tsx?|jsx?|mjs|cjs)$/i.test(abs)) continue
+      if (!existsSync(abs)) continue
+      sources.push({ path: inputPath, code: readFileSync(abs, 'utf8') })
+    }
+    if (sources.length === 0 && existsSync(entryFile)) {
+      sources.push({ path: entryFile, code: readFileSync(entryFile, 'utf8') })
+    }
+  }
+  return { code: finishBundle(text, kind), exports, sources }
 }
 
 function finishBundle(code: string, kind: 'host' | 'web') {
@@ -624,9 +660,13 @@ function finishBundle(code: string, kind: 'host' | 'web') {
 }
 
 const CONTRACT = [
-  '契约：id 与 export const name 相同。每个沙箱都有自己的 package.json（没有第三方依赖也写一份，dependencies 可以为空）。可以 import npm；依赖写在这份 package.json，pack 会在沙箱 npm install 再打进 host.js/web.js，不要写进宿主 package.json。不要 import react / react-dom：Web 用宿主 globalThis.React、ReactDOM 与 ReactJSXRuntime。不要 import @biu/*（@biu/biu-ui 与 @biu/reui 除外）。页面块 UI 用 import { ReUI, Button } from \'@biu/reui\'，打包映射到 globalThis.ReUI，不要拷 web/reui.tsx。宿主服务用 inject。安装路径只有 sandbox + pack：db_action /plugins/<id> action=sandbox 建 .plugin-dev/<id>/，写完再用 action=pack。sandbox 时 args.scope 与 db_create 相同：personal 私人（默认）、workspace 空间、shared 公开链接、local 本机；不要 db_create。不要直写 .plugin。不要改 packages/ 或 cordis.plugins.json。',
-  '有窗口的 Web：ctx.slots.place("plugin-store-extras", Comp, { key, props: () => ({ Icon }) })。Icon 可选。运行窗口会给 extras 套操纵栏（关/缩；resizable 才有全屏），key 尽量用插件 id。',
-  '无头插件：manifest 写 headless: true。有 web 也不要 shell，不要 place plugin-store-extras，不要操纵栏。只在 apply 里登记服务（如 blockEditor、databaseUi）。blockEditor.registerBlock 必须带 plugin（与本插件 id / export const name 相同），并用 blockType 声明块类型：basic 进斜杠「基础模块」，其它值（如 excalidraw、algorithm）各自成组，不要混进基础。写入文档后编辑器按这个 id 引导启用，不要让编辑器猜插件。页面块插件的 README（介绍）必须含「示例写法」和完整 :::editorBlock 围栏（含 kind、plugin、体），让 agent 读 /plugins/<id> 介绍就知道语法。集合自定义整页模式用 databaseUi.registerView(path, { id, label, plugin, View })。只换每一行的样子用 databaseUi.registerRowView(path 或 "*", { id, label, plugin, Row })，plugin 填本插件 id，宿主会打 data-biu-plugin，选取内部元素也能改这个插件。外壳和可见列由 File System 绑；Row 收到 record、fields、onOpen。',
+  '契约：id 与 export const name 相同。每个沙箱都有自己的 package.json（没有第三方依赖也写一份，dependencies 可以为空）。可以 import npm；依赖写在这份 package.json，pack 会在沙箱 npm install 再打进 host.js/web.js，不要写进宿主 package.json。不要 import react / react-dom：Web 用宿主 globalThis.React、ReactDOM 与 ReactJSXRuntime。不要 import @biu/*（@biu/biu-ui 与 @biu/reui 除外）。页面块 UI 用 import { ReUI, Button } from \'@biu/reui\'，打包映射到 globalThis.ReUI，不要拷 web/reui.tsx。',
+  '服务依赖必须顶层导出 inject：凡在 apply(ctx) 中使用 ctx.blockEditor / ctx.databaseUi / ctx.slots，必须在模块顶层写 export const inject = [\'blockEditor\']（或对应服务名数组），否则 Cordis 不会等待服务就绪导致静默跳过！',
+  '安装与热更新路径：db_action /plugins/<id> action=sandbox 建 .plugin-dev/<id>/，首次安装用 action=pack，已安装插件改完源码后直接用 action=repack 热更新覆盖（无需先 uninstall）。sandbox 时 args.scope 与 db_create 相同：personal 私人（默认）、workspace 空间、shared 公开链接、local 本机；不要 db_create。不要直写 .plugin。不要改 packages/ 或 cordis.plugins.json。',
+  '有窗口的 Web：顶层写 export const inject = [\'slots\']，apply 里调 ctx.slots.place("plugin-store-extras", Comp, { key, props: () => ({ Icon }) })。Icon 可选。运行窗口会给 extras 套操纵栏（关/缩；resizable 才有全屏），key 尽量用插件 id。',
+  '无头插件：manifest 写 headless: true。有 web 也不要 shell，不要 place plugin-store-extras，不要操纵栏。只在 apply 里登记服务（如 blockEditor、databaseUi）。',
+  '页面块插件精确签名（严格按此写法，pack 会自动校验）：export const name = "<插件id>"; export const inject = ["blockEditor"]; export function apply(ctx) { ctx.blockEditor.registerBlock({ kind: "<块kind>", plugin: name, label: "<中文名>", blockType: "basic", hint: "<简介>", aliases: ["..."], defaults: { ... }, assets: [], View: MyCard }) }。注意：① 字段名是 kind（不是 type）、大写 View（不是 render），plugin 必须等于本插件 id；② blockType 写 "basic" 进斜杠「基础模块」，其它值各自成组；③ View 组件收到的 props 固定为 { data, update, writable, selected }——围栏 JSON 里的所有字段都在 props.data 里，写回块数据调用 props.update(patch)（不存在 props.block / props.config / props.updateData）；④ 无附件引用时写 assets: []。页面块插件的 README（介绍）必须含「示例写法」和完整 :::editorBlock 围栏（含 kind、plugin、体），让 agent 读 /plugins/<id> 介绍就知道语法。',
+  '集合自定义整页模式用 export const inject = ["databaseUi"] + databaseUi.registerView(path, { id, label, plugin, View })。只换每一行的样子用 databaseUi.registerRowView(path 或 "*", { id, label, plugin, Row })，plugin 填本插件 id，宿主会打 data-biu-plugin，选取内部元素也能改这个插件。外壳和可见列由 File System 绑；Row 收到 record、fields、onOpen。',
   '有窗口的 web 必须在 manifest / 本动作 shell 参数里写 width 与 height。无头插件不要写 shell。',
   '/plugins 列表没有 listing.shell 对象，只有扁平字段 shellWidth、shellHeight、shellMinWidth、shellMinHeight、shellResizable、headless。有窗口时用 storeShellFromRecord 读尺寸。',
 ].join(' ')
@@ -635,7 +675,7 @@ export const PLUGIN_SANDBOX_DESCRIPTION = [
   '这是安装插件的第一步，不是新建代理。用户说「再开一个 agent」请 db_create /agents。',
   '开沙箱：只建/更新 .plugin-dev/<id>/（manifest.json、package.json，可选起点 host/index.ts / web/index.tsx 及任意多文件 files），不进已安装目录。',
   '云端空间仅支持纯前端插件（webJs / web/index.tsx 及 web/ 下任意子模块），禁止非内置插件包含 host 服务端代码（后端能力请用远程 MCP）；本机桌面空间支持完整 host + web 全栈插件。',
-  '写沙箱源码：云端会话没有 bash/fs_write 时，严禁要求用户开 bash 或挂宿主机文件系统 MCP，也不要用 db_file（db_file 仅管正文引用附件）；直接传 args.webJs 或 args.files 写入，之后可用 db_action 的 sandbox_files / read_file / write_file 读写修改沙箱内文件（支持相对 import 与 package.json）。本机桌面空间也可以直接用文件工具编辑 sandboxPath。调完必须 db_action action=pack 才会打进 .plugin/<id>/。',
+  '写沙箱源码：云端会话没有 bash/fs_write 时，严禁要求用户开 bash 或挂宿主机文件系统 MCP，也不要用 db_file（db_file 仅管正文引用附件）；直接传 args.webJs 或 args.files 写入，之后可用 db_action 的 sandbox_files / read_file / write_file 读写修改沙箱内文件（支持相对 import 与 package.json）。本机桌面空间也可以直接用文件工具编辑 sandboxPath。首次安装调 action=pack，已安装后改代码调 action=repack 热更新。',
   '卸载删 .plugin/<id>/，沙箱还在。',
   CONTRACT,
 ].join(' ')
@@ -647,12 +687,17 @@ export const PLUGIN_READ_FILE_DESCRIPTION =
   '读取插件沙箱 .plugin-dev/<id>/ 内指定相对路径文件的内容（如 web/index.tsx、web/PollCard.tsx、manifest.json、package.json）。云端无 fs_read 时用此动作读源码。'
 
 export const PLUGIN_WRITE_FILE_DESCRIPTION =
-  '写入、更新或删除插件沙箱 .plugin-dev/<id>/ 内指定相对路径文件（如 web/index.tsx、web/PollCard.tsx、web/style.css、package.json、manifest.json）。云端无 bash/fs_write 时必须用此动作（或 sandbox 的 webJs/files）写代码，不要用 db_file。云端禁止写入 host/ 服务端目录；写完后调用 action=pack 打包安装。'
+  '写入、更新或删除插件沙箱 .plugin-dev/<id>/ 内指定相对路径文件（如 web/index.tsx、web/PollCard.tsx、web/style.css、package.json、manifest.json）。云端无 bash/fs_write 时必须用此动作（或 sandbox 的 webJs/files）写代码，不要用 db_file。云端禁止写入 host/ 服务端目录；写完后未安装调 action=pack，已安装调 action=repack 打包并热更新。'
 
 export const PLUGIN_PACK_DESCRIPTION = [
-  '把 .plugin-dev/<id>/ 沙箱打包进 .plugin/<id>/（manifest.json + bundle 后的 host.js / web.js）。',
+  '首次打包安装：把 .plugin-dev/<id>/ 沙箱打包进 .plugin/<id>/（manifest.json + bundle 后的 host.js / web.js），并自动执行 web 插件契约校验（检查 inject、registerBlock 的 kind/plugin/View、View props 写法）。若插件已安装（installed=true），请改用 action=repack 热更新。',
   '入口：本机空间支持 host/index.ts|tsx|js 与 web/index.tsx|ts|js（至少一个）；云端空间非内置插件仅允许纯前端 web/index.tsx|ts|js，禁止包含 host/ 服务端代码。宿主只在 Node 跑，页面只在浏览器跑，两边分开放。有窗口的 web 必须已写 shell.width/height；无头插件写 headless: true 即可。已打开的插件会重新挂上。',
   '每个沙箱都有 package.json。npm 依赖写在里面，pack 会在该目录 install，打进 bundle；没有第三方包时 dependencies 为空对象。不要把插件依赖加到宿主 package.json。',
+].join(' ')
+
+export const PLUGIN_REPACK_DESCRIPTION = [
+  '热更新已安装插件：把已修改的 .plugin-dev/<id>/ 沙箱重新打包并原子覆盖 .plugin/<id>/，刷新 codeVersion 并自动重挂运行中插件（无需先 uninstall）。',
+  '打包前自动执行 web 插件契约校验（检查 export const inject、registerBlock 的 kind/plugin/View 字段以及 View({ data, update, writable }) props 用法）；若存在错误会直接返回全部错误原因且不破坏现有已安装版本。',
 ].join(' ')
 
 function parseSandboxFiles(raw: unknown): Record<string, string> | undefined {

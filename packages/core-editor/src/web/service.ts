@@ -129,23 +129,34 @@ export class BlockEditorService extends Service {
 
   /** 往页面里插一块：只用这个。表的整页/行呈现走 databaseUi.registerView / registerRowView。 */
   registerBlock(spec: EditorBlockSpec) {
+    const raw = spec as unknown as Record<string, unknown>
     const plugin = String(spec.plugin ?? '').trim()
     if (!plugin) throw new Error('editor block needs plugin id')
-    if (spec.assets === undefined) {
-      console.warn(`[${plugin}] 块 "${spec.kind}" 未声明 assets，其 data 里的资产引用不会被登记，可能被 GC 回收`)
-    } else {
-      registerBlockAssets(spec.kind, plugin, spec.assets)
+    const kind = String(spec.kind ?? '').trim()
+    if (!kind) {
+      const hint = 'type' in raw ? '（检测到传入了 type，请改为 kind）' : ''
+      throw new Error(`editor block needs kind${hint}`)
     }
-    const blockType = String(spec.blockType ?? spec.kind).trim() || spec.kind
+    if (typeof spec.View !== 'function') {
+      const wrong = ['render', 'component', 'Component'].find((k) => k in raw)
+      const hint = wrong ? `（检测到传入了 ${wrong}，请改为大写 View）` : ''
+      throw new Error(`editor block "${kind}" needs View component function${hint}`)
+    }
+    if (spec.assets === undefined) {
+      console.warn(`[${plugin}] 块 "${kind}" 未声明 assets，其 data 里的资产引用不会被登记，可能被 GC 回收`)
+    } else {
+      registerBlockAssets(kind, plugin, spec.assets)
+    }
+    const blockType = String(spec.blockType ?? kind).trim() || kind
     const blockTypeLabel =
       String(spec.blockTypeLabel ?? '').trim() || (blockType === BASIC_BLOCK_TYPE ? '基础模块' : spec.label)
-    const next = { ...spec, plugin, blockType, blockTypeLabel }
-    clientLog('info', 'page-block', `登记块 ${spec.kind}（${plugin}）`)
+    const next = { ...spec, kind, plugin, blockType, blockTypeLabel }
+    clientLog('info', 'page-block', `登记块 ${kind}（${plugin}）`)
     return this.ctx.effect(() => {
-      this.customBlocks.set(spec.kind, next)
+      this.customBlocks.set(kind, next)
       if (spec.slash !== false) {
         rememberSlashBlock({
-          kind: spec.kind,
+          kind,
           plugin,
           label: spec.label,
           hint: spec.hint ?? '自定义块',
@@ -157,7 +168,7 @@ export class BlockEditorService extends Service {
       setPageBlockPluginPhase(plugin, 'ready')
       this.bump()
       return () => {
-        if (this.customBlocks.get(spec.kind) === next) this.customBlocks.delete(spec.kind)
+        if (this.customBlocks.get(kind) === next) this.customBlocks.delete(kind)
         this.bump()
       }
     })
