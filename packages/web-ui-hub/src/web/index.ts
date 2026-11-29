@@ -1,5 +1,11 @@
 import type { Context, Fiber, Plugin } from 'cordis'
+import { apiFetch } from '@biu/biu-ui/api-client'
 import { clientLog, clientLogErrorText } from '@biu/biu-ui/event-log'
+import {
+  getPendingWorkspaceEndpointSync,
+  getWorkspaceEndpoint,
+  subscribeWorkspaceEndpoint,
+} from '@biu/biu-ui/workspace-transport'
 import * as React from 'react'
 import * as ReactDOM from 'react-dom'
 import * as ReactJSXRuntime from 'react/jsx-runtime'
@@ -27,6 +33,52 @@ export function runtimeWebModuleHref(web: string, origin?: string) {
     if (/[?&]v=/.test(href)) return href
   }
   return href.includes('?') ? `${href}&v=${Date.now()}` : `${href}?v=${Date.now()}`
+}
+
+/**
+ * 加载商店插件编译好的 ESM 模块：
+ * - 桌面壳切到云端空间时（endpoint.mode === 'cloud'），插件包存放在远端云端宿主，
+ *   原生 import() 无法携带 Bearer token 与 X-Biu-Workspace-Id，必须走 apiFetch 拉源码再经 Blob URL 加载；
+ * - 同源本地或纯云端 Web 直接走原生 import(runtimeWebModuleHref(web))。
+ */
+export async function importRuntimeWebModule(
+  web: string,
+  importModule: (href: string) => Promise<Plugin> = (href) => import(/* @vite-ignore */ href),
+): Promise<Plugin> {
+  if (web.startsWith('/api/')) {
+    const pending = getPendingWorkspaceEndpointSync()
+    if (pending) {
+      try {
+        await pending
+      } catch {
+        /* fall back to active endpoint */
+      }
+    }
+    const endpoint = getWorkspaceEndpoint()
+    if (endpoint.mode === 'cloud' && endpoint.origin) {
+      const res = await apiFetch(web)
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} (${res.url || web})`)
+      }
+      const source = await res.text()
+      const blobUrl = URL.createObjectURL(new Blob([source], { type: 'text/javascript; charset=utf-8' }))
+      try {
+        return await importModule(blobUrl)
+      } finally {
+        URL.revokeObjectURL(blobUrl)
+      }
+    }
+  }
+  return await importModule(runtimeWebModuleHref(web))
+}
+
+function runtimeWebCacheKey(web?: string) {
+  if (!web) return ''
+  const ep = getWorkspaceEndpoint()
+  if (web.startsWith('/api/') && ep.mode === 'cloud' && ep.origin) {
+    return `${ep.mode}:${ep.origin}:${ep.workspaceId}:${web}`
+  }
+  return web
 }
 
 export function isStoreWebPlugin(plugin: { packageName?: string; web?: string }) {
@@ -117,7 +169,7 @@ export function apply(ctx: Context) {
     if (loader) return loader()
     if (isRuntimeWebModule(web)) {
       try {
-        return await import(/* @vite-ignore */ runtimeWebModuleHref(web))
+        return await importRuntimeWebModule(web)
       } catch (error) {
         clientLog('error', 'ui-hub', `${_id} web 加载失败: ${clientLogErrorText(error)}`, web)
         return undefined
@@ -135,7 +187,7 @@ export function apply(ctx: Context) {
     }
     const fiber = ctx.plugin(plugin)
     forks.set(row.id, fiber)
-    forkWebs.set(row.id, row.web ?? '')
+    forkWebs.set(row.id, runtimeWebCacheKey(row.web))
     try {
       await fiber
     } catch (error) {
@@ -171,7 +223,7 @@ export function apply(ctx: Context) {
       const orderedRows = orderUiPlugins(enabledRows)
       const enabledIds = new Set(enabledRows.map((plugin) => plugin.id))
 
-      const webOf = new Map(enabledRows.map((plugin) => [plugin.id, plugin.web]))
+      const webOf = new Map(enabledRows.map((plugin) => [plugin.id, runtimeWebCacheKey(plugin.web)]))
 
       for (const [id, fiber] of [...forks.entries()]) {
         const stillEnabled = enabledIds.has(id)
@@ -239,12 +291,22 @@ export function apply(ctx: Context) {
     void sync()
   })
   lastMountKey = mountKey()
+  const offEndpoint = subscribeWorkspaceEndpoint(() => {
+    void sync()
+  })
+  ctx.on('dispose', () => {
+    offEndpoint()
+  })
   if (typeof window !== 'undefined') {
-    window.addEventListener('biu:enable-page-block-plugin', (event) => {
+    const onEnable = (event: Event) => {
       const detail = (event as CustomEvent<{ plugin?: unknown; force?: unknown }>).detail
       const plugin = String(detail?.plugin ?? '').trim()
       if (plugin) storeWebRequested.add(plugin)
       void sync()
+    }
+    window.addEventListener('biu:enable-page-block-plugin', onEnable)
+    ctx.on('dispose', () => {
+      window.removeEventListener('biu:enable-page-block-plugin', onEnable)
     })
   }
   return sync()

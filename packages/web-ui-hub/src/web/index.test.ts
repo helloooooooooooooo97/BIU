@@ -9,7 +9,9 @@ import * as snapshot from '@biu/web-snapshot'
 import * as sessionView from '@biu/web-session-view'
 import * as projectView from '@biu/web-slots/project-view'
 import * as uiHub from './index.ts'
+import { resetWorkspaceEndpoint, setWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
 import {
+  importRuntimeWebModule,
   isRuntimeWebModule,
   isStoreWebPlugin,
   orderUiPlugins,
@@ -51,6 +53,65 @@ test('runtime web href keeps snapshot code version instead of Date.now', () => {
 test('runtime web href only busts when the url has no version', () => {
   const href = runtimeWebModuleHref('/api/plugin-store/files/x/web.js', 'http://127.0.0.1:5174')
   assert.match(href, /^http:\/\/127\.0\.0\.1:5174\/api\/plugin-store\/files\/x\/web\.js\?v=\d+$/)
+})
+
+test('importRuntimeWebModule fetches from cloud origin with Bearer auth and loads via Blob URL in desktop-cloud mode', async () => {
+  const prevFetch = globalThis.fetch
+  const prevCreate = URL.createObjectURL
+  const prevRevoke = URL.revokeObjectURL
+  const calls: Array<{ url: string; auth: string | null; ws: string | null; credentials?: RequestCredentials }> = []
+  const revoked: string[] = []
+  let importedHref = ''
+  try {
+    setWorkspaceEndpoint({
+      mode: 'cloud',
+      origin: 'http://127.0.0.1:3141',
+      workspaceId: 'ws_cloud_1',
+      token: 'cloud-secret-token',
+    })
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers)
+      calls.push({
+        url: String(input),
+        auth: headers.get('authorization'),
+        ws: headers.get('x-biu-workspace-id'),
+        credentials: init?.credentials,
+      })
+      return new Response('export const name = "page-reading-meter"\nexport function apply() {}\n', {
+        status: 200,
+        headers: { 'content-type': 'text/javascript; charset=utf-8' },
+      })
+    }) as typeof fetch
+    URL.createObjectURL = () => 'blob:mock-plugin-web-js'
+    URL.revokeObjectURL = (url: string) => {
+      revoked.push(url)
+    }
+
+    const fakePlugin = { name: 'page-reading-meter', apply() {} }
+    const mod = await importRuntimeWebModule(
+      '/api/plugin-store/files/page-reading-meter/web.js?v=21624764e136&workspaceId=ws_cloud_1',
+      async (href) => {
+        importedHref = href
+        return fakePlugin
+      },
+    )
+    assert.equal(mod, fakePlugin)
+    assert.equal(calls.length, 1)
+    assert.equal(
+      calls[0]?.url,
+      'http://127.0.0.1:3141/api/plugin-store/files/page-reading-meter/web.js?v=21624764e136&workspaceId=ws_cloud_1',
+    )
+    assert.equal(calls[0]?.auth, 'Bearer cloud-secret-token')
+    assert.equal(calls[0]?.ws, 'ws_cloud_1')
+    assert.equal(calls[0]?.credentials, 'omit')
+    assert.equal(importedHref, 'blob:mock-plugin-web-js')
+    assert.deepEqual(revoked, ['blob:mock-plugin-web-js'])
+  } finally {
+    resetWorkspaceEndpoint()
+    globalThis.fetch = prevFetch
+    URL.createObjectURL = prevCreate
+    URL.revokeObjectURL = prevRevoke
+  }
 })
 
 test('store web plugins are the packed store packages, not core ui', () => {
