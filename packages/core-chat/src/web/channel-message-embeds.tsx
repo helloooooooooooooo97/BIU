@@ -9,6 +9,10 @@ export type ChannelMessageEmbedProps = {
   pick: PickRef
   channelId: string
   messageId: string
+  isDm?: boolean
+  peerAccountId?: string
+  peerName?: string
+  channelName?: string
   compact?: boolean
 }
 
@@ -102,11 +106,19 @@ const ChannelMessageEmbedsInner = memo(function ChannelMessageEmbedsInner({
   picks,
   channelId,
   messageId,
+  isDm,
+  peerAccountId,
+  peerName,
+  channelName,
 }: {
   slots: SlotsService
   picks: PickRef[]
   channelId: string
   messageId: string
+  isDm?: boolean
+  peerAccountId?: string
+  peerName?: string
+  channelName?: string
 }) {
   const entries = useSlotEntries(slots, CHANNEL_MESSAGE_EMBED_SLOT)
   const [expandedAll, setExpandedAll] = useState(false)
@@ -142,6 +154,10 @@ const ChannelMessageEmbedsInner = memo(function ChannelMessageEmbedsInner({
                 pick={pick}
                 channelId={channelId}
                 messageId={messageId}
+                isDm={isDm}
+                peerAccountId={peerAccountId}
+                peerName={peerName}
+                channelName={channelName}
               />
             </RenderBoundary>
           )
@@ -166,11 +182,19 @@ export const ChannelMessageEmbeds = memo(function ChannelMessageEmbeds({
   text,
   channelId,
   messageId,
+  isDm,
+  peerAccountId,
+  peerName,
+  channelName,
 }: {
   slots?: SlotsService
   text: string
   channelId: string
   messageId: string
+  isDm?: boolean
+  peerAccountId?: string
+  peerName?: string
+  channelName?: string
 }) {
   const picks = useMemo(() => extractMessageEmbedPicks(text), [text])
   if (!slots || picks.length === 0) return null
@@ -180,6 +204,10 @@ export const ChannelMessageEmbeds = memo(function ChannelMessageEmbeds({
       picks={picks}
       channelId={channelId}
       messageId={messageId}
+      isDm={isDm}
+      peerAccountId={peerAccountId}
+      peerName={peerName}
+      channelName={channelName}
     />
   )
 })

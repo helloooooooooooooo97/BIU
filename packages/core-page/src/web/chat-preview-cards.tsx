@@ -1,19 +1,23 @@
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ArrowPathIcon,
   ArrowsPointingInIcon,
   ArrowsPointingOutIcon,
   CheckIcon,
+  ChevronDownIcon,
   CursorArrowRaysIcon,
   DocumentTextIcon,
   LockClosedIcon,
   RectangleGroupIcon,
   TrashIcon,
   UserGroupIcon,
+  UserPlusIcon,
   ViewColumnsIcon,
 } from '@heroicons/react/16/solid'
+import { HeadlessDismiss } from '@biu/biu-ui'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { onAppEvents } from '@biu/biu-ui/app-events'
-import { parseFsdbChange, type DbRecord } from '@biu/type-file-system'
+import type { DbRecord } from '@biu/type-file-system'
 import {
   PageBlockStage,
   getBlockEditor,
@@ -31,20 +35,34 @@ export type ChatEmbedSlotProps = {
   pick?: PickRef
   channelId?: string
   messageId?: string
+  isDm?: boolean
+  peerAccountId?: string
+  peerName?: string
+  channelName?: string
   compact?: boolean
+}
+
+type GrantRole = 'viewer' | 'commenter' | 'editor'
+
+const GRANT_ROLE_OPTIONS: Array<{ role: GrantRole; label: string; desc: string }> = [
+  { role: 'viewer', label: '可查看', desc: '仅可浏览页面内容' },
+  { role: 'commenter', label: '可评论', desc: '可查看并发表评论' },
+  { role: 'editor', label: '可编辑', desc: '可查看、评论并修改正文' },
+]
+
+function grantRoleLabel(role: GrantRole): string {
+  return GRANT_ROLE_OPTIONS.find((item) => item.role === role)?.label ?? '可查看'
 }
 
 type PreviewFetchResult<T> =
   | { status: 'ok'; record: DbRecord; content: T; pageTitle?: string; schemaFields?: Record<string, { label?: string }> }
-  | { status: 'forbidden' }
-  | { status: 'deleted'; sourcePageAlive?: boolean }
+  | { status: 'unavailable' }
+  | { status: 'removed'; sourcePageAlive: true }
   | { status: 'error'; message: string }
 
 const CACHE_TTL_MS = 15_000
 const previewCache = new Map<string, { at: number; data: PreviewFetchResult<unknown> }>()
 const inflightMap = new Map<string, Promise<PreviewFetchResult<unknown>>>()
-const sourcePageProbeCache = new Map<string, { at: number; data: { alive: boolean; title: string } }>()
-const sourcePageProbeInflight = new Map<string, Promise<{ alive: boolean; title: string }>>()
 let cacheRevision = 0
 const revisionListeners = new Set<() => void>()
 
@@ -52,8 +70,6 @@ export function invalidateChatPreviewCache() {
   cacheRevision += 1
   previewCache.clear()
   inflightMap.clear()
-  sourcePageProbeCache.clear()
-  sourcePageProbeInflight.clear()
   for (const fn of revisionListeners) fn()
 }
 
@@ -62,15 +78,7 @@ function ensurePreviewCacheEvents() {
   if (eventsBound || typeof window === 'undefined') return
   eventsBound = true
   const bump = () => invalidateChatPreviewCache()
-  const onFsdbChange = (event: Event) => {
-    const detail = parseFsdbChange(event)
-    if (detail.scope === 'tags' || detail.scope === 'views') return
-    if (detail.path && detail.path !== '/' && detail.path !== '/pages' && detail.path !== '/editor-blocks') {
-      return
-    }
-    invalidateChatPreviewCache()
-  }
-  window.addEventListener('fsdb:change', onFsdbChange)
+  window.addEventListener('fsdb:change', bump)
   onAppEvents(['biu:account-token', 'biu:workspace-profile'], bump)
 }
 
@@ -158,7 +166,6 @@ export function resolveBlockRecordId(pick: PickRef | undefined): string | null {
   if ((kind === 'block' || kind === 'blocks' || kind === 'editor-blocks') && id && parsePageBlockRecordId(id)) {
     return id
   }
-  // ⌘L Pick 点选页面内的插件块：kind='plugin', id='<blockId>', path='/<collection>/<pageId>'
   if (kind === 'plugin' && isPageBlockId(id) && path) {
     const host = parseTwoSegmentPath(path)
     if (host) {
@@ -207,6 +214,13 @@ const SKIP_PREVIEW_FIELDS = new Set([
   'collection',
   'workspaceId',
   'share',
+  'shareScope',
+  'shareRole',
+  'parentId',
+  'layouts',
+  'inheritPermissions',
+  'inheritanceMode',
+  'accessMode',
   'version',
 ])
 
@@ -291,6 +305,13 @@ export function extractPageSummaryMeta(
   return { tags: tags.slice(0, 4), props }
 }
 
+/** 仅当记录权限角色明确为非管理角色时隐藏授权入口；管理/所有者或本地无 role 标记时允许尝试授权。 */
+function canManageRecord(record: DbRecord): boolean {
+  const raw = String(record.shareRole ?? '').trim().toLowerCase()
+  if (!raw) return true
+  return raw === '管理' || raw === 'manager' || raw === 'owner' || raw === '所有者' || raw === '管理员'
+}
+
 function isSyntheticMissingBlock(record: DbRecord, content: unknown): boolean {
   const kind = String(record.blockKind ?? record.kind ?? '').trim()
   const plugin = String(record.plugin ?? '').trim()
@@ -305,46 +326,17 @@ async function probeSourcePage(recordId: string): Promise<{ alive: boolean; titl
   if (!parsed || parsed.collection !== '/pages' || !parsed.pageId) {
     return { alive: false, title: '' }
   }
-  const pageId = parsed.pageId
-  const now = Date.now()
-  const cachedPage = previewCache.get(`page:${pageId}`)
-  if (cachedPage && now - cachedPage.at < CACHE_TTL_MS) {
-    if (cachedPage.data.status === 'ok') {
-      return { alive: true, title: pageNameFromRecord(cachedPage.data.record, pageId) }
+  try {
+    const pRes = await apiFetch(`/api/db/read?path=${encodeURIComponent(`/pages/${parsed.pageId}`)}`)
+    if (!pRes.ok) return { alive: false, title: '' }
+    const pBody = (await pRes.json().catch(() => ({}))) as { value?: DbRecord }
+    return {
+      alive: true,
+      title: pageNameFromRecord(pBody.value, parsed.pageId),
     }
-    if (cachedPage.data.status === 'deleted' || cachedPage.data.status === 'forbidden') {
-      return { alive: false, title: '' }
-    }
+  } catch {
+    return { alive: false, title: '' }
   }
-  const cachedProbe = sourcePageProbeCache.get(pageId)
-  if (cachedProbe && now - cachedProbe.at < CACHE_TTL_MS) {
-    return cachedProbe.data
-  }
-  const inflight = sourcePageProbeInflight.get(pageId)
-  if (inflight) return inflight
-
-  const req = (async (): Promise<{ alive: boolean; title: string }> => {
-    try {
-      const pRes = await apiFetch(`/api/db/read?path=${encodeURIComponent(`/pages/${pageId}`)}`)
-      if (!pRes.ok) return { alive: false, title: '' }
-      const pBody = (await pRes.json().catch(() => ({}))) as { value?: DbRecord }
-      return {
-        alive: true,
-        title: pageNameFromRecord(pBody.value, pageId),
-      }
-    } catch {
-      return { alive: false, title: '' }
-    }
-  })()
-    .then((result) => {
-      sourcePageProbeCache.set(pageId, { at: Date.now(), data: result })
-      return result
-    })
-    .finally(() => {
-      if (sourcePageProbeInflight.get(pageId) === req) sourcePageProbeInflight.delete(pageId)
-    })
-  sourcePageProbeInflight.set(pageId, req)
-  return req
 }
 
 async function fetchRecordWithCache<T>(
@@ -374,19 +366,18 @@ async function loadPageRecordPreview(recordId: string): Promise<PreviewFetchResu
   return fetchRecordWithCache<string>(`page:${recordId}`, async () => {
     const path = `/pages/${recordId}`
     const res = await apiFetch(`/api/db/read?path=${encodeURIComponent(path)}`)
-    if (res.status === 403) return { status: 'forbidden' }
-    if (res.status === 404) return { status: 'deleted' }
+    // BIU 后端对无权限与不存在统一返回 404（防探测），方案 A 统一归一为 unavailable + 申请访问入口
+    if (res.status === 403 || res.status === 404) return { status: 'unavailable' }
     if (!res.ok) {
       const errBody = (await res.json().catch(() => ({}))) as { code?: string; error?: string }
-      if (errBody.code === 'FORBIDDEN') return { status: 'forbidden' }
-      if (errBody.code === 'NOT_FOUND') return { status: 'deleted' }
+      if (errBody.code === 'FORBIDDEN' || errBody.code === 'NOT_FOUND') return { status: 'unavailable' }
       return { status: 'error', message: errBody.error || res.statusText }
     }
     const body = (await res.json()) as {
       value?: DbRecord
       schema?: { fields?: Record<string, { label?: string }> }
     }
-    if (!body.value) return { status: 'deleted' }
+    if (!body.value) return { status: 'unavailable' }
 
     let content: string = typeof body.value.notes === 'string' ? body.value.notes : ''
     if (!content) {
@@ -413,29 +404,24 @@ async function loadBlockRecordPreview(recordId: string): Promise<PreviewFetchRes
   return fetchRecordWithCache<unknown>(`block:${recordId}`, async () => {
     const path = `/editor-blocks/${recordId}`
     const res = await apiFetch(`/api/db/read?path=${encodeURIComponent(path)}`)
-    if (res.status === 403) return { status: 'forbidden' }
+    if (res.status === 403) return { status: 'unavailable' }
     if (res.status === 404) {
       const parent = await probeSourcePage(recordId)
-      return { status: 'deleted', sourcePageAlive: parent.alive }
+      return parent.alive ? { status: 'removed', sourcePageAlive: true } : { status: 'unavailable' }
     }
     if (!res.ok) {
       const errBody = (await res.json().catch(() => ({}))) as { code?: string; error?: string }
-      if (errBody.code === 'FORBIDDEN') return { status: 'forbidden' }
+      if (errBody.code === 'FORBIDDEN') return { status: 'unavailable' }
       if (errBody.code === 'NOT_FOUND') {
         const parent = await probeSourcePage(recordId)
-        return { status: 'deleted', sourcePageAlive: parent.alive }
+        return parent.alive ? { status: 'removed', sourcePageAlive: true } : { status: 'unavailable' }
       }
       return { status: 'error', message: errBody.error || res.statusText }
     }
     const body = (await res.json()) as { value?: DbRecord }
     if (!body.value) {
       const parent = await probeSourcePage(recordId)
-      return { status: 'deleted', sourcePageAlive: parent.alive }
-    }
-
-    // 后端合成的已删除块若已附带 sourcePageAlive，直接返回，避免无意义的 /api/db/content 与 404 /pages/<id> 探活请求
-    if (isSyntheticMissingBlock(body.value, body.value.data) && typeof body.value.sourcePageAlive === 'boolean') {
-      return { status: 'deleted', sourcePageAlive: body.value.sourcePageAlive }
+      return parent.alive ? { status: 'removed', sourcePageAlive: true } : { status: 'unavailable' }
     }
 
     let content: unknown = body.value.data
@@ -449,13 +435,9 @@ async function loadBlockRecordPreview(recordId: string): Promise<PreviewFetchRes
       /* fallback to row.data */
     }
 
-    // page-blocks-collection 对索引中不存在的块会返回 syntheticBlockRecord（无 blockKind/plugin/data）
     if (isSyntheticMissingBlock(body.value, content)) {
-      if (typeof body.value.sourcePageAlive === 'boolean') {
-        return { status: 'deleted', sourcePageAlive: body.value.sourcePageAlive }
-      }
       const parent = await probeSourcePage(recordId)
-      return { status: 'deleted', sourcePageAlive: parent.alive }
+      return parent.alive ? { status: 'removed', sourcePageAlive: true } : { status: 'unavailable' }
     }
 
     let pageTitle = pageLabelOf(body.value)
@@ -485,7 +467,6 @@ function useViewportVisibility(node: HTMLElement | null) {
     }
     if (!node) return
 
-    // 同步首帧视口判断：刚发出的消息已在视口内时立刻可见，无闪烁
     if (typeof window !== 'undefined' && typeof node.getBoundingClientRect === 'function') {
       const rect = node.getBoundingClientRect()
       const vh = window.innerHeight || 0
@@ -527,27 +508,34 @@ async function submitAccessRequest(collection: string, recordId: string) {
   }
 }
 
-async function grantRecordToChannel(collection: string, recordId: string, channelId: string) {
+async function grantRecordFromChat(payload: {
+  collection: string
+  recordId: string
+  role: GrantRole
+  channelId?: string
+  accountId?: string
+}) {
   const res = await apiFetch('/api/account/access', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      collection,
-      recordId,
-      role: 'viewer',
-      channelId,
-    }),
+    body: JSON.stringify(payload),
   })
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string }
     throw new Error(body.error || '授权失败')
   }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('fsdb:change'))
+  }
 }
 
-/** 聊天流中的 Page Record 活体预览卡（按观看者实时鉴权，支持一键右侧打开、授权给本聊天组、申请访问及已删除降级）。 */
+/** 聊天流中的 Page Record 活体预览卡（方案 A 中性无权/已删卡片 + 区分私聊个人授权与群聊动态授权）。 */
 export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
   pick,
   channelId,
+  isDm,
+  peerAccountId,
+  peerName,
 }: ChatEmbedSlotProps) {
   const recordId = useMemo(() => resolvePageRecordId(pick), [pick])
   const rev = usePreviewRevision()
@@ -557,7 +545,11 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
   const [state, setState] = useState<PreviewFetchResult<string> | null>(null)
   const [reqPhase, setReqPhase] = useState<'idle' | 'submitting' | 'sent' | 'error'>('idle')
   const [reqError, setReqError] = useState('')
-  const [grantPhase, setGrantPhase] = useState<'idle' | 'granting' | 'granted' | 'denied'>('idle')
+  const [grantMenuOpen, setGrantMenuOpen] = useState(false)
+  const [grantPhase, setGrantPhase] = useState<'idle' | 'granting' | 'granted' | 'error'>('idle')
+  const [grantedRole, setGrantedRole] = useState<GrantRole | null>(null)
+  const [grantError, setGrantError] = useState('')
+  const grantMenuRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     if (!recordId || !everVisible) return
@@ -573,6 +565,32 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
   if (!recordId) return null
 
   const fallbackLabel = String(pick?.label ?? pick?.title ?? '').trim()
+  const grantTarget =
+    isDm && peerAccountId
+      ? { kind: 'account' as const, id: peerAccountId, label: peerName?.trim() || '对方' }
+      : !isDm && channelId
+        ? { kind: 'channel' as const, id: channelId, label: '本群' }
+        : null
+
+  const runGrant = (role: GrantRole) => {
+    if (!grantTarget) return
+    setGrantMenuOpen(false)
+    setGrantPhase('granting')
+    setGrantError('')
+    const payload =
+      grantTarget.kind === 'account'
+        ? { collection: '/pages', recordId, role, accountId: grantTarget.id }
+        : { collection: '/pages', recordId, role, channelId: grantTarget.id }
+    void grantRecordFromChat(payload)
+      .then(() => {
+        setGrantedRole(role)
+        setGrantPhase('granted')
+      })
+      .catch((err) => {
+        setGrantPhase('error')
+        setGrantError(err instanceof Error ? err.message : '授权失败')
+      })
+  }
 
   const renderInner = () => {
     if (!state) {
@@ -587,7 +605,7 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
       )
     }
 
-    if (state.status === 'forbidden') {
+    if (state.status === 'unavailable') {
       return (
         <div
           data-testid={`chat-page-preview-locked-${recordId}`}
@@ -595,9 +613,9 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
         >
           <div className="flex min-w-0 items-center gap-2 text-(--biu-color-text-muted)">
             <LockClosedIcon className="size-4 shrink-0 text-(--biu-color-icon)" />
-            <span className="truncate">无权查看此页面</span>
+            <span className="truncate">暂无权限查看或页面已删除</span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5">
             {reqPhase === 'sent' ? (
               <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-emerald-600 dark:text-emerald-400">
                 <CheckIcon className="size-3.5" />
@@ -623,23 +641,22 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
                 {reqPhase === 'submitting' ? '提交中…' : '申请访问'}
               </button>
             )}
-            {reqError ? <span className="text-[11px] text-(--biu-color-danger)">{reqError}</span> : null}
+            <button
+              type="button"
+              data-testid={`chat-page-preview-retry-${recordId}`}
+              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-(--biu-color-text-subtle) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
+              title="重新检查权限"
+              aria-label="重新检查权限"
+              onClick={() => invalidateChatPreviewCache()}
+            >
+              <ArrowPathIcon className="size-3.5" />
+            </button>
           </div>
-        </div>
-      )
-    }
-
-    if (state.status === 'deleted') {
-      return (
-        <div
-          data-testid={`chat-page-preview-deleted-${recordId}`}
-          className="flex items-center gap-2 rounded-xl border border-dashed border-(--biu-color-border) bg-(--biu-color-bg-subtle)/70 px-3.5 py-2 text-[12px] text-(--biu-color-text-subtle)"
-        >
-          <TrashIcon className="size-3.5 shrink-0 opacity-70" />
-          <span className="truncate">
-            页面已删除或移入回收站
-            {fallbackLabel && fallbackLabel !== recordId ? `（原引用：${fallbackLabel}）` : ''}
-          </span>
+          {reqError ? (
+            <div className="w-full text-[11.5px] text-(--biu-color-danger)" data-testid={`chat-page-preview-req-error-${recordId}`}>
+              {reqError}
+            </div>
+          ) : null}
         </div>
       )
     }
@@ -653,11 +670,15 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
       )
     }
 
+    if (state.status !== 'ok') return null
+
     const { record, content, schemaFields } = state
     const title = String(record.title ?? record.name ?? record.label ?? fallbackLabel ?? recordId).trim() || recordId
     const icon = typeof record.icon === 'string' && record.icon.trim() ? record.icon.trim() : ''
+    const scopeLabel = typeof record.shareScope === 'string' ? record.shareScope.trim() : ''
     const excerpt = extractMarkdownExcerpt(content)
     const meta = extractPageSummaryMeta(record, schemaFields)
+    const showGrant = Boolean(grantTarget && canManageRecord(record))
 
     return (
       <article
@@ -684,35 +705,80 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
             <span className="shrink-0 rounded bg-(--biu-color-bg-muted) px-1.5 py-0.5 text-[10.5px] font-medium text-(--biu-color-text-subtle)">
               页面
             </span>
+            {scopeLabel ? (
+              <span className="shrink-0 text-[11px] text-(--biu-color-text-subtle)">
+                · {scopeLabel}
+              </span>
+            ) : null}
           </button>
 
           <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
-            {channelId && grantPhase !== 'denied' ? (
-              <button
-                type="button"
-                disabled={grantPhase === 'granting' || grantPhase === 'granted'}
-                data-testid={`chat-page-preview-grant-${recordId}`}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-md border-0 bg-transparent px-1.5 py-1 text-[11px] font-medium text-(--biu-color-text-subtle) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text) disabled:cursor-default"
-                title="将此页面的查看权限动态授权给当前聊天组（退群自动收回）"
-                onClick={() => {
-                  setGrantPhase('granting')
-                  void grantRecordToChannel('/pages', recordId, channelId)
-                    .then(() => setGrantPhase('granted'))
-                    .catch(() => setGrantPhase('denied'))
-                }}
-              >
-                {grantPhase === 'granted' ? (
-                  <>
-                    <CheckIcon className="size-3.5 text-emerald-500" />
-                    <span className="text-emerald-600 dark:text-emerald-400">已授权本聊天</span>
-                  </>
-                ) : (
-                  <>
-                    <UserGroupIcon className="size-3.5" />
-                    <span>{grantPhase === 'granting' ? '授权中…' : '授权本聊天'}</span>
-                  </>
-                )}
-              </button>
+            {showGrant && grantTarget ? (
+              <div className="relative" ref={grantMenuRef}>
+                <button
+                  type="button"
+                  disabled={grantPhase === 'granting'}
+                  data-testid={`chat-page-preview-grant-${recordId}`}
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded-md border-0 px-1.5 py-1 text-[11px] font-medium transition-colors ${
+                    grantPhase === 'granted'
+                      ? 'bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/15 dark:text-emerald-400'
+                      : 'bg-transparent text-(--biu-color-text-subtle) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)'
+                  }`}
+                  title={
+                    grantTarget.kind === 'account'
+                      ? `将此页面直接授权给 ${grantTarget.label}`
+                      : '将此页面动态授权给当前群聊（退群自动收回）'
+                  }
+                  onClick={() => setGrantMenuOpen((open) => !open)}
+                >
+                  {grantPhase === 'granted' ? (
+                    <>
+                      <CheckIcon className="size-3.5" />
+                      <span>
+                        已授权给{grantTarget.label}（{grantRoleLabel(grantedRole ?? 'viewer')}）
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      {grantTarget.kind === 'account' ? (
+                        <UserPlusIcon className="size-3.5" />
+                      ) : (
+                        <UserGroupIcon className="size-3.5" />
+                      )}
+                      <span>{grantPhase === 'granting' ? '授权中…' : `授权给${grantTarget.label}`}</span>
+                      <ChevronDownIcon className="size-3 opacity-70" />
+                    </>
+                  )}
+                </button>
+                {grantMenuOpen ? (
+                  <HeadlessDismiss onDismiss={() => setGrantMenuOpen(false)} insideRef={grantMenuRef}>
+                    <div
+                      role="menu"
+                      data-testid={`chat-page-preview-grant-menu-${recordId}`}
+                      className="absolute top-[calc(100%+4px)] right-0 z-50 w-44 rounded-[var(--biu-radius-popover)] border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover) p-1 shadow-(--biu-shadow-popover)"
+                    >
+                      <div className="px-2 py-1 text-[10.5px] font-medium text-(--biu-color-text-subtle)">
+                        {grantTarget.kind === 'account'
+                          ? `个人授权 · ${grantTarget.label}`
+                          : '动态群授权 · 退群收回'}
+                      </div>
+                      {GRANT_ROLE_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.role}
+                          type="button"
+                          role="menuitem"
+                          data-testid={`chat-page-preview-grant-role-${opt.role}-${recordId}`}
+                          className="flex w-full cursor-pointer flex-col items-start rounded-md border-0 bg-transparent px-2 py-1.5 text-left transition-colors hover:bg-(--biu-color-bg-popover-hover)"
+                          onClick={() => runGrant(opt.role)}
+                        >
+                          <span className="text-[12px] font-medium text-(--biu-color-text)">{opt.label}</span>
+                          <span className="text-[10.5px] text-(--biu-color-text-subtle)">{opt.desc}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </HeadlessDismiss>
+                ) : null}
+              </div>
             ) : null}
             <button
               type="button"
@@ -726,6 +792,15 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
             </button>
           </div>
         </div>
+
+        {grantError ? (
+          <div
+            data-testid={`chat-page-preview-grant-error-${recordId}`}
+            className="text-[11.5px] text-(--biu-color-danger)"
+          >
+            授权失败：{grantError}
+          </div>
+        ) : null}
 
         {meta.props.length > 0 ? (
           <div className="flex flex-wrap items-center gap-1.5">
@@ -753,7 +828,7 @@ export const PageRecordPreviewCard = memo(function PageRecordPreviewCard({
   return <div ref={setCardNode}>{renderInner()}</div>
 })
 
-/** 聊天流中的 Page Block 活体预览卡（复用 PageBlockStage、稳定视口懒挂载防卡顿、继承父 Page RBAC 与删块溯源）。 */
+/** 聊天流中的 Page Block 活体预览卡（复用 PageBlockStage、稳定视口懒挂载防卡顿、方案 A 中性无权态与删块溯源）。 */
 export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
   pick,
 }: ChatEmbedSlotProps) {
@@ -798,7 +873,7 @@ export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
       )
     }
 
-    if (state.status === 'forbidden') {
+    if (state.status === 'unavailable') {
       const canRequestParent = Boolean(parsedId?.collection === '/pages' && parsedId.pageId)
       return (
         <div
@@ -807,11 +882,11 @@ export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
         >
           <div className="flex min-w-0 items-center gap-2 text-(--biu-color-text-muted)">
             <LockClosedIcon className="size-4 shrink-0 text-(--biu-color-icon)" />
-            <span className="truncate">无权查看此组件</span>
+            <span className="truncate">暂无权限查看或组件已移除</span>
           </div>
-          {canRequestParent && parsedId ? (
-            <div className="flex items-center gap-2">
-              {reqPhase === 'sent' ? (
+          <div className="flex shrink-0 items-center gap-1.5">
+            {canRequestParent && parsedId ? (
+              reqPhase === 'sent' ? (
                 <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-emerald-600 dark:text-emerald-400">
                   <CheckIcon className="size-3.5" />
                   已提交申请
@@ -835,16 +910,25 @@ export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
                 >
                   {reqPhase === 'submitting' ? '提交中…' : '申请访问源页面'}
                 </button>
-              )}
-              {reqError ? <span className="text-[11px] text-(--biu-color-danger)">{reqError}</span> : null}
-            </div>
-          ) : null}
+              )
+            ) : null}
+            <button
+              type="button"
+              data-testid={`chat-block-preview-retry-${recordId}`}
+              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-(--biu-color-text-subtle) transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
+              title="重新检查权限"
+              aria-label="重新检查权限"
+              onClick={() => invalidateChatPreviewCache()}
+            >
+              <ArrowPathIcon className="size-3.5" />
+            </button>
+          </div>
+          {reqError ? <div className="w-full text-[11.5px] text-(--biu-color-danger)">{reqError}</div> : null}
         </div>
       )
     }
 
-    if (state.status === 'deleted') {
-      const canOpenSourcePage = Boolean(state.sourcePageAlive && parsedId?.collection === '/pages' && parsedId.pageId)
+    if (state.status === 'removed') {
       return (
         <div
           data-testid={`chat-block-preview-deleted-${recordId}`}
@@ -853,11 +937,11 @@ export const PageBlockPreviewCard = memo(function PageBlockPreviewCard({
           <div className="flex min-w-0 items-center gap-2">
             <TrashIcon className="size-3.5 shrink-0 opacity-70" />
             <span className="truncate">
-              {canOpenSourcePage ? '该组件已从原页面移除' : '原页面或组件已删除'}
+              该组件已从原页面移除
               {fallbackLabel && fallbackLabel !== recordId ? `（原引用：${fallbackLabel}）` : ''}
             </span>
           </div>
-          {canOpenSourcePage && parsedId ? (
+          {parsedId?.collection === '/pages' && parsedId.pageId ? (
             <button
               type="button"
               data-testid={`chat-block-preview-source-page-${recordId}`}

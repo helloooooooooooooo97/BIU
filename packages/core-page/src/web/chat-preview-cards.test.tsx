@@ -10,6 +10,7 @@ import {
   PageBlockPreviewCard,
   PageRecordPreviewCard,
   extractMarkdownExcerpt,
+  extractPageSummaryMeta,
   invalidateChatPreviewCache,
   resolveBlockRecordId,
   resolvePageRecordId,
@@ -65,14 +66,24 @@ describe('resolvePageRecordId & resolveBlockRecordId', () => {
     expect(resolveBlockRecordId(textSelectionPick)).toBeNull()
   })
 
-  test('extractMarkdownExcerpt strips fences and markdown syntax cleanly', () => {
+  test('extractMarkdownExcerpt and extractPageSummaryMeta strip fences and internal system fields', () => {
     const md = '# 标题\n\n:::pageBlock {id="a1" kind="html"}\n<div>hi</div>\n:::\n\n这是一段 **加粗** 的说明。'
     expect(extractMarkdownExcerpt(md)).toBe('标题 [组件] 这是一段 加粗 的说明。')
+
+    const meta = extractPageSummaryMeta({
+      id: 'p1',
+      title: '个人页面',
+      parentId: 'gvpjwircvxx1',
+      shareScope: '私人',
+      shareRole: '管理',
+      tag: { tags: ['tag-1'], values: { 'tag-1': { 状态: '进行中' } } },
+    })
+    expect(meta.props.map((p) => p.key)).toEqual(['状态'])
   })
 })
 
 describe('PageRecordPreviewCard', () => {
-  test('renders page metadata + excerpt, opens in inspector, and grants to channel', async () => {
+  test('renders page metadata + excerpt, opens in inspector, and grants to group channel via role menu', async () => {
     const calls: Array<{ url: string; method?: string; body?: string }> = []
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
@@ -84,6 +95,9 @@ describe('PageRecordPreviewCard', () => {
               id: 'p100',
               title: 'Q4 架构设计',
               icon: '📐',
+              parentId: 'parent_xyz',
+              shareScope: '私人',
+              shareRole: '管理',
               tag: { tags: ['tag-1'], values: { 'tag-1': { 状态: '进行中', 优先级: 'P0' } } },
             },
           }),
@@ -113,6 +127,7 @@ describe('PageRecordPreviewCard', () => {
       <PageRecordPreviewCard
         pick={{ kind: 'page', id: 'p100', label: 'Q4 架构设计', path: '/pages/p100', route: '/database/pages/record/p100' }}
         channelId="ch-9"
+        isDm={false}
         messageId="m-1"
       />,
     )
@@ -122,14 +137,16 @@ describe('PageRecordPreviewCard', () => {
     })
     expect(view.container.textContent).toContain('Q4 架构设计')
     expect(view.container.textContent).toContain('进行中')
+    expect(view.container.textContent).not.toContain('parent_xyz')
     expect(view.container.textContent).toContain('支持多租户插件化预览卡片')
 
     fireEvent.click(view.getByTestId('chat-page-preview-open-p100'))
     expect(revealed).toEqual([{ collection: '/pages', recordId: 'p100', unique: true }])
 
     fireEvent.click(view.getByTestId('chat-page-preview-grant-p100'))
+    fireEvent.click(view.getByTestId('chat-page-preview-grant-role-viewer-p100'))
     await waitFor(() => {
-      expect(view.container.textContent).toContain('已授权本聊天')
+      expect(view.container.textContent).toContain('已授权给本群（可查看）')
     })
     const grantCall = calls.find((c) => c.url.includes('/api/account/access'))
     expect(JSON.parse(grantCall?.body || '{}')).toMatchObject({
@@ -142,16 +159,109 @@ describe('PageRecordPreviewCard', () => {
     window.removeEventListener('biu:inspector-reveal', onReveal)
   })
 
-  test('renders locked card on 403 without leaking content and submits access request', async () => {
+  test('in DM grants directly to peer accountId instead of channelId and surfaces grant errors', async () => {
+    const posted: string[] = []
+    let failOnce = true
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/api/db/read?path=%2Fpages%2Fp200')) {
+        return new Response(
+          JSON.stringify({ value: { id: 'p200', title: '个人页面', shareScope: '私人', shareRole: '管理' } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.includes('/api/db/content?path=%2Fpages%2Fp200')) {
+        return new Response(JSON.stringify({ value: '私密笔记' }), { status: 200 })
+      }
+      if (url.includes('/api/account/access')) {
+        posted.push(String(init?.body ?? ''))
+        if (failOnce) {
+          failOnce = false
+          return new Response(JSON.stringify({ error: '对方不是当前空间的成员' }), { status: 409 })
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      return new Response('{}', { status: 404 })
+    }) as typeof fetch
+
+    const view = render(
+      <PageRecordPreviewCard
+        pick={{ kind: 'page', id: 'p200', label: '个人页面', path: '/pages/p200', route: '/database/pages/record/p200' }}
+        channelId="dm-1"
+        isDm
+        peerAccountId="acc-lulu"
+        peerName="lulu"
+      />,
+    )
+
+    await waitFor(() => {
+      expect(view.getByTestId('chat-page-preview-grant-p200').textContent).toContain('授权给lulu')
+    })
+
+    // 首次失败必须明确展示错误，绝不静默吞错或藏按钮
+    fireEvent.click(view.getByTestId('chat-page-preview-grant-p200'))
+    fireEvent.click(view.getByTestId('chat-page-preview-grant-role-editor-p200'))
+    await waitFor(() => {
+      expect(view.getByTestId('chat-page-preview-grant-error-p200').textContent).toContain('对方不是当前空间的成员')
+    })
+
+    // 重试成功发送 accountId（而非 channelId）
+    fireEvent.click(view.getByTestId('chat-page-preview-grant-p200'))
+    fireEvent.click(view.getByTestId('chat-page-preview-grant-role-viewer-p200'))
+    await waitFor(() => {
+      expect(view.container.textContent).toContain('已授权给lulu（可查看）')
+    })
+    const payload = JSON.parse(posted[1] || '{}')
+    expect(payload).toEqual({
+      collection: '/pages',
+      recordId: 'p200',
+      role: 'viewer',
+      accountId: 'acc-lulu',
+    })
+  })
+
+  test('hides grant button when viewer only has non-manager shareRole', async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/db/read')) {
+        return new Response(
+          JSON.stringify({ value: { id: 'p-ro', title: '只读文档', shareScope: '空间', shareRole: '查看' } }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({ value: '' }), { status: 200 })
+    }) as typeof fetch
+
+    const view = render(
+      <PageRecordPreviewCard
+        pick={{ kind: 'page', id: 'p-ro', label: '只读文档', path: '/pages/p-ro', route: '/database/pages/record/p-ro' }}
+        channelId="ch-1"
+      />,
+    )
+
+    await waitFor(() => {
+      expect(view.getByTestId('chat-page-preview-p-ro')).toBeTruthy()
+    })
+    expect(view.queryByTestId('chat-page-preview-grant-p-ro')).toBeNull()
+  })
+
+  test('Plan A: treats 404 (no permission or deleted) as neutral locked card with access request and live revival on fsdb:change', async () => {
+    let granted = false
     const posted: string[] = []
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
-      if (url.includes('/api/db/read')) {
-        return new Response(JSON.stringify({ code: 'FORBIDDEN', error: 'permission denied' }), { status: 403 })
-      }
       if (url.includes('/api/account/access-requests')) {
         posted.push(String(init?.body ?? ''))
         return new Response(JSON.stringify({ submitted: true }), { status: 200 })
+      }
+      if (!granted) {
+        return new Response(JSON.stringify({ code: 'NOT_FOUND', error: 'not found' }), { status: 404 })
+      }
+      if (url.includes('/api/db/read')) {
+        return new Response(JSON.stringify({ value: { id: 'secret1', title: '机密页面' } }), { status: 200 })
+      }
+      if (url.includes('/api/db/content')) {
+        return new Response(JSON.stringify({ value: '授权后可见正文' }), { status: 200 })
       }
       return new Response('{}', { status: 404 })
     }) as typeof fetch
@@ -166,7 +276,7 @@ describe('PageRecordPreviewCard', () => {
     await waitFor(() => {
       expect(view.getByTestId('chat-page-preview-locked-secret1')).toBeTruthy()
     })
-    expect(view.container.textContent).toContain('无权查看此页面')
+    expect(view.container.textContent).toContain('暂无权限查看或页面已删除')
     expect(view.container.textContent).not.toContain('机密标题')
 
     fireEvent.click(view.getByTestId('chat-page-preview-request-secret1'))
@@ -178,42 +288,14 @@ describe('PageRecordPreviewCard', () => {
       recordId: 'secret1',
       requestedRole: 'viewer',
     })
-  })
 
-  test('renders deleted tombstone on 404 and revives live on fsdb:change', async () => {
-    let alive = false
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input)
-      if (!alive) {
-        return new Response(JSON.stringify({ code: 'NOT_FOUND' }), { status: 404 })
-      }
-      if (url.includes('/api/db/read')) {
-        return new Response(JSON.stringify({ value: { id: 'p-del', title: '已恢复页面' } }), { status: 200 })
-      }
-      if (url.includes('/api/db/content')) {
-        return new Response(JSON.stringify({ value: '恢复后的正文' }), { status: 200 })
-      }
-      return new Response('{}', { status: 404 })
-    }) as typeof fetch
-
-    const view = render(
-      <PageRecordPreviewCard
-        pick={{ kind: 'page', id: 'p-del', label: '旧标题', path: '/pages/p-del', route: '/database/pages/record/p-del' }}
-      />,
-    )
-
-    await waitFor(() => {
-      expect(view.getByTestId('chat-page-preview-deleted-p-del')).toBeTruthy()
-    })
-    expect(view.container.textContent).toContain('页面已删除或移入回收站')
-    expect(view.container.textContent).toContain('原引用：旧标题')
-
-    alive = true
+    // 授权后收到 fsdb:change 自动刷新并亮起
+    granted = true
     window.dispatchEvent(new Event('fsdb:change'))
     await waitFor(() => {
-      expect(view.getByTestId('chat-page-preview-p-del')).toBeTruthy()
+      expect(view.getByTestId('chat-page-preview-secret1')).toBeTruthy()
     })
-    expect(view.container.textContent).toContain('已恢复页面')
+    expect(view.container.textContent).toContain('机密页面')
   })
 })
 
@@ -347,7 +429,6 @@ describe('PageBlockPreviewCard', () => {
       await waitFor(() => {
         expect(view.getByTestId(`chat-block-preview-${id}`)).toBeTruthy()
       })
-      // 稳定外层容器不应因 loading -> ok 重新挂载或误判为滚出视口
       expect(observed.length).toBe(1)
       expect(view.container.textContent).not.toContain('组件滚出视口已暂停渲染')
       expect(view.container.querySelector('[data-testid="page-block-stage"]')).toBeTruthy()
@@ -356,142 +437,20 @@ describe('PageBlockPreviewCard', () => {
     }
   })
 
-  test('treats synthetic missing block records without blockKind/data as deleted', async () => {
-    const id = '/pages::p210::d4e38759'
+  test('renders removed block with source page link when viewer CAN read parent page', async () => {
+    const id = '/pages::p200::bb11cc22'
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
       if (url.includes('editor-blocks') && url.includes('/api/db/read')) {
         return new Response(
           JSON.stringify({
-            value: { id, title: 'd4e38759', collection: '/pages', pageId: 'p210', blockId: 'd4e38759' },
+            value: { id, title: 'bb11cc22', collection: '/pages', pageId: 'p200', blockId: 'bb11cc22' },
           }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
+          { status: 200 },
         )
       }
       if (url.includes('editor-blocks') && url.includes('/api/db/content')) {
         return new Response(JSON.stringify({ value: '' }), { status: 200 })
-      }
-      if (url.includes('%2Fpages%2Fp210')) {
-        return new Response(JSON.stringify({ value: { id: 'p210', title: '原画板页' } }), { status: 200 })
-      }
-      return new Response('{}', { status: 404 })
-    }) as typeof fetch
-
-    const view = render(
-      <PageBlockPreviewCard
-        pick={{
-          kind: 'block',
-          id,
-          label: '画板',
-          path: `/editor-blocks/${id}`,
-          route: `/database/editor-blocks/record/${encodeURIComponent(id)}`,
-        }}
-      />,
-    )
-
-    await waitFor(() => {
-      expect(view.getByTestId(`chat-block-preview-deleted-${id}`)).toBeTruthy()
-    })
-    expect(view.container.textContent).toContain('该组件已从原页面移除')
-    expect(view.container.textContent).toContain('原引用：画板')
-  })
-
-  test('skips /pages 404 probe when synthetic block carries sourcePageAlive and deduplicates fallback probes', async () => {
-    const pageReads: string[] = []
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input)
-      if (url.includes('%2Fpages%2F')) {
-        pageReads.push(url)
-        return new Response(JSON.stringify({ code: 'NOT_FOUND' }), { status: 404 })
-      }
-      if (url.includes('p-known-dead') && url.includes('/api/db/read')) {
-        return new Response(
-          JSON.stringify({
-            value: {
-              id: '/pages::p-known-dead::b1',
-              title: 'b1',
-              collection: '/pages',
-              pageId: 'p-known-dead',
-              blockId: 'b1',
-              sourcePageAlive: false,
-            },
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        )
-      }
-      if (url.includes('p-dedup-dead') && url.includes('/api/db/read')) {
-        const blockId = url.includes('b2') ? 'b2' : 'b1'
-        return new Response(
-          JSON.stringify({
-            value: {
-              id: `/pages::p-dedup-dead::${blockId}`,
-              title: blockId,
-              collection: '/pages',
-              pageId: 'p-dedup-dead',
-              blockId,
-            },
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        )
-      }
-      return new Response(JSON.stringify({ value: '' }), { status: 200 })
-    }) as typeof fetch
-
-    const view = render(
-      <>
-        <PageBlockPreviewCard
-          pick={{
-            kind: 'block',
-            id: '/pages::p-known-dead::b1',
-            label: '已删页块',
-            path: '/editor-blocks//pages::p-known-dead::b1',
-            route: '/database/editor-blocks/record/%2Fpages%3A%3Ap-known-dead%3A%3Ab1',
-          }}
-        />
-        <PageBlockPreviewCard
-          pick={{
-            kind: 'block',
-            id: '/pages::p-dedup-dead::b1',
-            label: '旧块1',
-            path: '/editor-blocks//pages::p-dedup-dead::b1',
-            route: '/database/editor-blocks/record/%2Fpages%3A%3Ap-dedup-dead%3A%3Ab1',
-          }}
-        />
-        <PageBlockPreviewCard
-          pick={{
-            kind: 'block',
-            id: '/pages::p-dedup-dead::b2',
-            label: '旧块2',
-            path: '/editor-blocks//pages::p-dedup-dead::b2',
-            route: '/database/editor-blocks/record/%2Fpages%3A%3Ap-dedup-dead%3A%3Ab2',
-          }}
-        />
-      </>,
-    )
-
-    await waitFor(() => {
-      expect(view.getByTestId('chat-block-preview-deleted-/pages::p-known-dead::b1')).toBeTruthy()
-      expect(view.getByTestId('chat-block-preview-deleted-/pages::p-dedup-dead::b1')).toBeTruthy()
-      expect(view.getByTestId('chat-block-preview-deleted-/pages::p-dedup-dead::b2')).toBeTruthy()
-    })
-
-    // 1. 服务端已携带 sourcePageAlive: false 时，绝不再请求 /pages/p-known-dead 触发 404
-    expect(pageReads.filter((u) => u.includes('p-known-dead')).length).toBe(0)
-    // 2. 多个块共用同一已删源页且无 sourcePageAlive 时，并发探活只发 1 次请求
-    expect(pageReads.filter((u) => u.includes('p-dedup-dead')).length).toBe(1)
-
-    // 3. 无关表（如 /tasks）的 fsdb:change 不应清空预览缓存重发 404
-    window.dispatchEvent(new CustomEvent('fsdb:change', { detail: { scope: 'records', path: '/tasks' } }))
-    await new Promise((r) => setTimeout(r, 30))
-    expect(pageReads.filter((u) => u.includes('p-dedup-dead')).length).toBe(1)
-  })
-
-  test('renders deleted block with source page link when parent page still exists', async () => {
-    const id = '/pages::p200::bb11cc22'
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input)
-      if (url.includes('editor-blocks')) {
-        return new Response(JSON.stringify({ code: 'NOT_FOUND' }), { status: 404 })
       }
       if (url.includes('%2Fpages%2Fp200')) {
         return new Response(JSON.stringify({ value: { id: 'p200', title: '源页面' } }), { status: 200 })
@@ -525,19 +484,16 @@ describe('PageBlockPreviewCard', () => {
     window.removeEventListener('biu:inspector-reveal', onReveal)
   })
 
-  test('renders locked block on 403 and requests access to parent page', async () => {
+  test('Plan A: renders neutral locked block with parent-page access request when both block and parent return 404', async () => {
     const id = '/pages::p300::cc22dd33'
     const posted: string[] = []
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
-      if (url.includes('/api/db/read')) {
-        return new Response(JSON.stringify({ code: 'FORBIDDEN' }), { status: 403 })
-      }
       if (url.includes('/api/account/access-requests')) {
         posted.push(String(init?.body ?? ''))
         return new Response(JSON.stringify({ submitted: true }), { status: 200 })
       }
-      return new Response('{}', { status: 404 })
+      return new Response(JSON.stringify({ code: 'NOT_FOUND' }), { status: 404 })
     }) as typeof fetch
 
     const view = render(
@@ -555,7 +511,7 @@ describe('PageBlockPreviewCard', () => {
     await waitFor(() => {
       expect(view.getByTestId(`chat-block-preview-locked-${id}`)).toBeTruthy()
     })
-    expect(view.container.textContent).toContain('无权查看此组件')
+    expect(view.container.textContent).toContain('暂无权限查看或组件已移除')
     fireEvent.click(view.getByTestId(`chat-block-preview-request-${id}`))
     await waitFor(() => {
       expect(view.container.textContent).toContain('已提交申请')

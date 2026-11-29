@@ -1541,6 +1541,10 @@ export const ChannelStage = memo(function ChannelStage({
                                   text={msg.text}
                                   channelId={channelId}
                                   messageId={msg.id}
+                                  isDm={isDm}
+                                  peerAccountId={isDm ? channel?.peerAccountId || undefined : undefined}
+                                  peerName={isDm ? channel?.name || undefined : undefined}
+                                  channelName={!isDm ? channel?.name || undefined : undefined}
                                 />
                               ) : null}
 
