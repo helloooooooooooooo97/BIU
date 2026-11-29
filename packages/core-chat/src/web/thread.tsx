@@ -33,7 +33,6 @@ import { parsePicks, pickDomAttrs, pickPreview } from '@biu/core-pick/web'
 import { MarkdownBody } from './markdown.tsx'
 import { UserBubbleEditor } from './user-bubble-editor.tsx'
 import { ToolCard } from './tool-card.tsx'
-import { LiveDispatchTable } from './live-dispatch-table.tsx'
 import { ContentEditsTable } from './content-edits-table.tsx'
 import { UsageInline } from './usage-inline.tsx'
 import { formatDuration, turnBarHasMeta, turnBarStats } from './live-hud.ts'
@@ -496,7 +495,6 @@ function NodeView({
   onFork,
   senderTitle,
   senderMascot,
-  dispatchTasks,
   sessionId,
 }: {
   node: ChatNode
@@ -508,7 +506,6 @@ function NodeView({
   onFork: (upToSeq?: number) => void | Promise<void>
   senderTitle?: string
   senderMascot?: SessionListItem['mascot']
-  dispatchTasks?: import('@biu/web-session-view').DispatchedTaskRow[]
   sessionId?: string
 }) {
   const [expanded, setExpanded] = useState(false)
@@ -580,9 +577,6 @@ function NodeView({
       >
         <div className="chat-reply-body">
           <ReplyParts node={node} onInspect={onInspect} expanded={expanded} />
-          {!streaming && dispatchTasks && dispatchTasks.length > 0 ? (
-            <LiveDispatchTable tasks={dispatchTasks} />
-          ) : null}
           {sessionId && node.turn != null && node.contentEdits?.length ? (
             <ContentEditsTable files={node.contentEdits} sessionId={sessionId} turn={node.turn} />
           ) : null}
@@ -610,7 +604,6 @@ export const ChatNodeList = memo(function ChatNodeList({
   onInspect,
   onFork,
   sessions = [],
-  dispatchedTasksByTurn = {},
   sessionId,
   newestFirst = false,
 }: {
@@ -618,10 +611,6 @@ export const ChatNodeList = memo(function ChatNodeList({
   onInspect: (callId: string) => void
   onFork: (upToSeq?: number) => void | Promise<void>
   sessions?: SessionListItem[]
-  dispatchedTasksByTurn?: Record<
-    string,
-    import('@biu/web-session-view').DispatchedTaskRow[]
-  >
   sessionId?: string
   newestFirst?: boolean
 }) {
@@ -666,9 +655,6 @@ export const ChatNodeList = memo(function ChatNodeList({
               const replyForUser = node.kind === 'user' ? replyForUserById.get(node.id) : undefined
               const replyIdForDetails = node.kind === 'reply' ? node.id : replyForUser?.id
               const detailsOpen = replyIdForDetails ? Boolean(detailsOpenByReply[replyIdForDetails]) : false
-              const replyNode = node.kind === 'reply' ? node : replyForUser
-              const dispatchTasks =
-                replyNode?.turn != null ? dispatchedTasksByTurn[String(replyNode.turn)] : undefined
               const senderSession =
                 node.kind === 'user' && node.sender?.type === 'session'
                   ? sessionById.get(node.sender.sessionId)
@@ -702,7 +688,6 @@ export const ChatNodeList = memo(function ChatNodeList({
                     onFork={onFork}
                     senderTitle={senderSession?.title}
                     senderMascot={senderSession?.mascot}
-                    dispatchTasks={dispatchTasks}
                     sessionId={sessionId}
                   />
                 </div>
@@ -751,7 +736,6 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
   const error = useSessionView((state) => state.error)
   const hasMoreOlder = useSessionView((state) => state.hasMoreOlder)
   const loadingOlder = useSessionView((state) => state.loadingOlder)
-  const dispatchedTasksByTurn = useSessionView((state) => state.dispatchedTasksByTurn)
   const rootRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLElement | null>(null)
   const stickToBottomRef = useRef(true)
@@ -1059,7 +1043,6 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
         onInspect={onInspect}
         onFork={onFork}
         sessions={sessions}
-        dispatchedTasksByTurn={dispatchedTasksByTurn}
         sessionId={sessionId ?? undefined}
       />
       {error ? (

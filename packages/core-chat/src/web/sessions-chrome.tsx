@@ -8,12 +8,10 @@ import type { CollectionChrome, FsCellProps, FsContentProps, FsDetailTools } fro
 import type { DbRecord } from '@biu/type-file-system'
 import { useActiveRecordLayout } from '@biu/core-file-system/record-layouts'
 import {
-  mergeDispatchedUsageIntoNodes,
   projectNodes,
   TRAJECTORY_TAIL_TURNS,
   type ChatNode,
   type SessionEvent,
-  type TrajectoryUsage,
   type SessionViewService,
 } from '@biu/web-session-view'
 const ChatNodeList = lazy(() => import('./thread.tsx').then((m) => ({ default: m.ChatNodeList })))
@@ -64,17 +62,10 @@ function eventsFromContent(value: unknown): SessionEvent[] | null {
   return null
 }
 
-function usageFromContent(value: unknown): Record<string, TrajectoryUsage> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
-  const raw = (value as { dispatchedUsageByTurn?: unknown }).dispatchedUsageByTurn
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
-  return raw as Record<string, TrajectoryUsage>
-}
-
 function nodesFromContent(value: unknown): ChatNode[] | null {
   const events = eventsFromContent(value)
   if (!events) return null
-  return mergeDispatchedUsageIntoNodes(projectNodes(events), usageFromContent(value))
+  return projectNodes(events)
 }
 
 function loadSessionNodes(sessionId: string, signal?: AbortSignal) {
@@ -110,14 +101,9 @@ export function SessionRecordChat({
     const seeded = nodesFromContent(value)
     if (seeded?.length) setNodes(seeded)
     const ac = new AbortController()
-    const apply = (body: { events?: unknown; dispatchedUsageByTurn?: Record<string, TrajectoryUsage> } | null) => {
+    const apply = (body: { events?: unknown } | null) => {
       if (!body || !Array.isArray(body.events)) return
-      setNodes(
-        mergeDispatchedUsageIntoNodes(
-          projectNodes(body.events as SessionEvent[]),
-          body.dispatchedUsageByTurn ?? {},
-        ),
-      )
+      setNodes(projectNodes(body.events as SessionEvent[]))
     }
     void loadSessionNodes(sessionId, ac.signal).then(apply).catch(() => undefined)
     const onRefresh = (event: Event) => {

@@ -28,8 +28,7 @@ import {
 } from '@biu/host-sessions/trajectory'
 import { estimateTokens, liftToolImages } from '@biu/host-sessions'
 import { persistDroppedFile, persistPastedImages, readArtifactFile, withPastedImagePicks } from '@biu/host-sessions/artifacts'
-import { collectLiveDispatchedTasks } from '@biu/host-live-sessions/usage'
-import { decorateDispatchedTasks, loadLiveDispatchTasks, registerChatInspectorRoutes } from './inspector.ts'
+import { registerChatInspectorRoutes } from './inspector.ts'
 import { registerChannelRoutes } from './channels.ts'
 
 const CLOUD_SESSION_SECRET_KEYS = new Set(['apikey', 'apikeys', 'authorization', 'xapikey'])
@@ -1185,16 +1184,6 @@ export async function openSessionHttpPayload(ctx: Context, id: string, limitTurn
     ...(record.mascot ? { mascot: record.mascot } : {}),
     ...(record.config ? { config: record.config } : {}),
   }
-  let liveTasks: Awaited<ReturnType<typeof loadLiveDispatchTasks>> = []
-  try {
-    liveTasks = await loadLiveDispatchTasks(ctx, record.id)
-  } catch {
-    liveTasks = []
-  }
-  Object.assign(
-    payload,
-    decorateDispatchedTasks(ctx, collectLiveDispatchedTasks(record.id, record.events, [], liveTasks)),
-  )
   return { status: 200 as const, body: payload }
 }
 
@@ -1572,7 +1561,7 @@ export function apply(ctx: Context) {
     route.send(200, { points, compactions })
   })
   // 按 turn 取跨 session 统计：给定某 turn，返回 step 数 / 起止 / 耗时 / token 与额度消耗。
-  // 供任务面板在展示 task_report 回传条时定位到 report.sessionId 所属 session 的该 turn 运行统计。
+  // 供轨迹/统计面板定位指定 session 的单个 turn 运行统计。
   ctx.http.route('GET', '/api/agents/:id/turn-stats', async (route) => {
     const record = await visibleSession(route.params.id)
     if (!record) return route.send(404, { error: 'unknown session' })

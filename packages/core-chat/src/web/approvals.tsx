@@ -10,8 +10,8 @@ import {
   Squares2X2Icon,
 } from '@heroicons/react/16/solid'
 import type { SlotProps } from '@biu/web-slots'
-import { bindSessionView, type DispatchedTaskRow, type SessionViewService } from '@biu/web-session-view'
-import { BrandCornerMascot, SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
+import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
+import { BrandCornerMascot } from '@biu/public-mascot'
 import { HeadlessDismiss } from '@biu/biu-ui'
 import { ChatSidebar } from '@biu/web-app-shell/chat-sidebar'
 import {
@@ -111,35 +111,6 @@ function DockIconMenu<T extends string>({
   )
 }
 
-function dockAgentLabel(title?: string, fallback = 'Agent') {
-  const line = (title ?? '')
-    .split('\n')
-    .map((part) => part.trim())
-    .find(Boolean)
-  const raw = line || fallback
-  return raw.length > 36 ? `${raw.slice(0, 35)}…` : raw
-}
-const DOCK_WORKER_CAP = 3
-
-function workerRecency(row: DispatchedTaskRow) {
-  return row.wakeTs ?? (row.liveTurn ?? 0) * 1_000_000_000
-}
-
-function activeWorkerAgents(
-  byTurn: Record<string, DispatchedTaskRow[]>,
-  sessionId: string | null,
-): DispatchedTaskRow[] {
-  const latest = new Map<string, DispatchedTaskRow>()
-  for (const rows of Object.values(byTurn)) {
-    for (const row of rows) {
-      if (row.status !== 'running' && row.status !== 'pending') continue
-      if (!row.sessionId || row.sessionId === sessionId) continue
-      const prev = latest.get(row.sessionId)
-      if (!prev || workerRecency(row) >= workerRecency(prev)) latest.set(row.sessionId, row)
-    }
-  }
-  return [...latest.values()].sort((a, b) => workerRecency(b) - workerRecency(a))
-}
 export function ApprovalsRail(props: SlotProps) {
   const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
   const sessionView = props.sessionView as SessionViewService
@@ -150,13 +121,6 @@ export function ApprovalsRail(props: SlotProps) {
     if (!id) return false
     return Boolean(state.busySessions[id])
   })
-  const dispatchedTasksByTurn = useSessionView((state) => state.dispatchedTasksByTurn)
-  const workerAgents = useMemo(
-    () => activeWorkerAgents(dispatchedTasksByTurn, sessionId),
-    [dispatchedTasksByTurn, sessionId],
-  )
-  const visibleWorkers = workerAgents.slice(0, DOCK_WORKER_CAP)
-  const hiddenWorkerCount = Math.max(0, workerAgents.length - visibleWorkers.length)
   const approvals = useSessionView((state) => state.approvals)
   const approvalMode = useSessionView((state) => state.approvalMode)
   const overlayOpen = useSyncExternalStore(subscribeChatOverlay, getChatOverlay, () => false)
@@ -264,42 +228,6 @@ export function ApprovalsRail(props: SlotProps) {
                 />
               )}
             />
-          ) : null}
-            {visibleWorkers.length ? (
-            <span className="dock-agent-stack" data-testid="dock-agent-stack">
-              {visibleWorkers.map((worker, index) => {
-                const identity = resolveSessionMascot(worker.sessionId, worker.mascot)
-                const listed = sessions.find((item) => item.id === worker.sessionId)
-                const name = dockAgentLabel(listed?.title ?? worker.title ?? worker.preview, identity.shape)
-                return (
-                  <span
-                    key={worker.sessionId}
-                    className="dock-worker-mascot"
-                    data-testid="dock-worker-mascot"
-                    data-dock-tip={name}
-                    style={{ zIndex: 6 - index }}
-                  >
-                    <SidebarMascot
-                      size={28}
-                      sessionId={worker.sessionId}
-                      identity={identity}
-                      busy={worker.status === 'running'}
-                      animate={false}
-                      title={name}
-                    />
-                  </span>
-                )
-              })}
-              {hiddenWorkerCount > 0 ? (
-                <span
-                  className="dock-worker-more"
-                  data-testid="dock-worker-more"
-                  title={`还有 ${hiddenWorkerCount} 个 Agent 在干活`}
-                >
-                  +{hiddenWorkerCount}
-                </span>
-              ) : null}
-            </span>
           ) : null}
         </div>
         <ChatLiveMetrics useSessionView={useSessionView} />
