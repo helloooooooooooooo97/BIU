@@ -33,9 +33,9 @@ test('workspace members collection lists and manages only the active workspace',
   assert.equal(typeof collection.update, 'function')
   assert.deepEqual(collection.schema.fields.role.enumLabels, {
     owner: '所有者',
-    admin: '管理者',
-    member: '编辑者',
-    viewer: '查看者',
+    admin: '管理员',
+    member: '成员',
+    viewer: '访客',
   })
   assert.equal(collection.schema.fields.email.writable, undefined)
 
