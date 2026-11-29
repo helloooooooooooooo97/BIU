@@ -417,6 +417,56 @@ function overlayListField(field: string) {
   return OVERLAY_LIST_FIELDS.has(String(field ?? '')) || String(field ?? '').startsWith('tag::')
 }
 
+export function selectTreeRootRows(rows: DbRecord[], parentKey: string): DbRecord[] {
+  if (!parentKey || !rows.length) return rows
+  const byId = new Map<string, DbRecord>()
+  for (const row of rows) {
+    const id = String(row.id ?? '')
+    if (id) byId.set(id, row)
+  }
+  const roots: DbRecord[] = []
+  // 0 = unvisited, 1 = on current path, 2 = resolved
+  const state = new Map<string, number>()
+  const cycleRoots = new Set<string>()
+  for (const row of rows) {
+    const id = String(row.id ?? '')
+    if (!id) {
+      roots.push(row)
+      continue
+    }
+    const parent = String(row[parentKey] ?? '').trim()
+    if (!parent || parent === id || !byId.has(parent)) {
+      roots.push(row)
+      state.set(id, 2)
+    }
+  }
+  for (const row of rows) {
+    const startId = String(row.id ?? '')
+    if (!startId || state.get(startId) === 2) continue
+    const trail: string[] = []
+    let cur: string | undefined = startId
+    while (cur && !state.has(cur)) {
+      state.set(cur, 1)
+      trail.push(cur)
+      const node = byId.get(cur)
+      const next = node ? String(node[parentKey] ?? '').trim() : ''
+      cur = next && byId.has(next) ? next : undefined
+    }
+    if (cur && state.get(cur) === 1) {
+      const cycleMembers = new Set(trail.slice(trail.indexOf(cur)))
+      const firstInRows = rows.find((item) => cycleMembers.has(String(item.id ?? '')))
+      if (firstInRows) cycleRoots.add(String(firstInRows.id))
+    }
+    for (const visited of trail) state.set(visited, 2)
+  }
+  if (!cycleRoots.size) return roots
+  const rootIdSet = new Set(roots.map((row) => String(row.id ?? '')))
+  return rows.filter((row) => {
+    const id = String(row.id ?? '')
+    return !id || rootIdSet.has(id) || cycleRoots.has(id)
+  })
+}
+
 export function listNeedsMatchOverlay(
   filter: Record<string, unknown> | undefined,
   q: string,
@@ -430,7 +480,7 @@ export function listNeedsMatchOverlay(
   if (!filter) return false
   if (filter.$tree && typeof filter.$tree === 'object') return true
   for (const [key, expected] of Object.entries(filter)) {
-    if (key === '$tree' || key === '$scope' || key === '$ids' || key === 'shareScope' || expected == null || expected === '') continue
+    if (key === '$tree' || key === '$treeRoot' || key === '$scope' || key === '$ids' || key === 'shareScope' || expected == null || expected === '') continue
     if (overlayListField(key)) return true
   }
   return false
@@ -1361,6 +1411,7 @@ export class DatabaseService extends Service implements Database {
       delete liveFilter.deleted
       delete liveFilter.trash
       delete liveFilter.$scope
+      delete liveFilter.$treeRoot
     }
     const tableFilter = normalizeCollectionPath(String(liveFilter?.tablePath ?? ''))
     const tableNameFilter = String(liveFilter?.table ?? '').trim()
@@ -1424,6 +1475,7 @@ export class DatabaseService extends Service implements Database {
     const trash = liveFilter.deleted === true || liveFilter.trash === true
     delete liveFilter.$scope
     delete liveFilter.$ids
+    delete liveFilter.$treeRoot
     delete liveFilter.deleted
     delete liveFilter.trash
     const query: CollectionListQuery = { q, filter: liveFilter, trash }
@@ -1484,12 +1536,14 @@ export class DatabaseService extends Service implements Database {
     const columnKeys = listedColumnKeys(page?.columns, schema.labelField ?? 'title', schema)
     const trash = filter?.deleted === true || filter?.trash === true
     const liveFilter = filter ? { ...filter } : undefined
+    const treeRootField = typeof liveFilter?.$treeRoot === 'string' ? liveFilter.$treeRoot.trim() : ''
     const idFilter = asIds(liveFilter?.$ids)
     if (liveFilter) {
       delete liveFilter.deleted
       delete liveFilter.trash
       delete liveFilter.$scope
       delete liveFilter.$ids
+      delete liveFilter.$treeRoot
     }
     const query: CollectionListQuery = { q, filter: liveFilter, trash }
     if (idFilter?.length) query.ids = idFilter
@@ -1513,7 +1567,7 @@ export class DatabaseService extends Service implements Database {
     }
     const auth = this.authorization()
     const actor = auth?.currentActor()
-    if (spec.listPage && !scopeFilter && spec.path !== TAGS_COLLECTION_PATH) {
+    if (spec.listPage && !scopeFilter && !treeRootField && spec.path !== TAGS_COLLECTION_PATH) {
       let pushdownIds: string[] | undefined = idFilter?.length ? idFilter : undefined
       let canPushdown = !auth || !actor
       if (!canPushdown) {
@@ -1588,7 +1642,8 @@ export class DatabaseService extends Service implements Database {
       const tagFilter = spec.path === TAGS_COLLECTION_PATH ? String(filter?.tagId ?? '').trim() : ''
       if (tagFilter) schema = schemaWithTagPack(schema, this.tags.get(tagFilter))
       const packs = this.tags.list()
-      const sorted = visible.filter((row) => matchListFilter(row, liveFilter, schema, packs) && matchQuery(row, q, packs))
+      const matched = visible.filter((row) => matchListFilter(row, liveFilter, schema, packs) && matchQuery(row, q, packs))
+      const sorted = treeRootField ? selectTreeRootRows(matched, treeRootField) : matched
       const total = sorted.length
       const slice = this.decorateSlice(spec, sorted.slice(offset, offset + limit), columnKeys)
       return {

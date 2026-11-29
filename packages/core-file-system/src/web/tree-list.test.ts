@@ -1,16 +1,14 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { TREE_HAS_KIDS, listTreeChildren, listTreeCollection, treeRootFilter } from './tree-list.ts'
+import { TREE_HAS_KIDS, TREE_IS_ROOT, listTreeChildren, listTreeCollection, treeRootFilter } from './tree-list.ts'
 import type { ListPage } from './db-client.ts'
 
-test('treeRootFilter asks for empty parent', () => {
+test('treeRootFilter requests semantic tree roots for parentKey', () => {
   const filter = treeRootFilter('parentId')
-  const tree = filter.$tree as { children: Array<{ field: string; op: string }> }
-  assert.equal(tree.children[0]?.field, 'parentId')
-  assert.equal(tree.children[0]?.op, 'is_empty')
+  assert.deepEqual(filter, { $treeRoot: 'parentId' })
 })
 
-test('tree list only queries roots then probes which have direct children', async () => {
+test('tree list queries tree roots, tags roots, and probes direct children within the same scope/query', async () => {
   const calls: Array<{ query?: string; filters?: Record<string, unknown>; limit: number; offset?: number; columns?: string[] }> = []
   const list = async (input: {
     path: string
@@ -21,12 +19,11 @@ test('tree list only queries roots then probes which have direct children', asyn
     columns?: string[]
   }): Promise<ListPage> => {
     calls.push({ query: input.query, filters: input.filters, limit: input.limit, offset: input.offset ?? 0, columns: input.columns })
-    const raw = JSON.stringify(input.filters ?? {})
-    if (raw.includes('tree-roots')) {
+    if (input.filters?.$treeRoot) {
       return {
         items: [
           { id: 'root-a', title: 'A', parentId: '' },
-          { id: 'root-b', title: 'B', parentId: '' },
+          { id: 'root-b', title: 'B', parentId: 'deleted-parent' },
         ],
         total: 40,
       }
@@ -38,42 +35,50 @@ test('tree list only queries roots then probes which have direct children', asyn
     limit: 20,
     offset: 20,
     query: 'geo',
+    filters: { $scope: 'personal' },
     parentKey: 'parentId',
     tree: true,
     list,
   })
   assert.equal(page.total, 40)
   assert.deepEqual(
-    page.items.map((row) => [row.id, row[TREE_HAS_KIDS]]),
+    page.items.map((row) => [row.id, row[TREE_HAS_KIDS], row[TREE_IS_ROOT]]),
     [
-      ['root-a', true],
-      ['root-b', false],
+      ['root-a', true, true],
+      ['root-b', false, true],
     ],
   )
   assert.equal(calls.length, 2)
   assert.equal(calls[0]?.offset, 20)
   assert.equal(calls[0]?.limit, 20)
   assert.equal(calls[0]?.query, 'geo')
-  assert.ok(JSON.stringify(calls[0]?.filters).includes('is_empty'))
+  assert.deepEqual(calls[0]?.filters, { $scope: 'personal', $treeRoot: 'parentId' })
   assert.deepEqual(calls[1]?.columns, ['parentId'])
-  assert.equal(calls[1]?.query, undefined)
+  assert.equal(calls[1]?.query, 'geo')
+  assert.equal(calls[1]?.filters?.$scope, 'personal')
+  assert.equal(calls[1]?.filters?.$treeRoot, undefined)
 })
 
-test('tree children load only the asked parent, then probe grandchildren flags', async () => {
-  const calls: Array<{ filters?: Record<string, unknown>; columns?: string[] }> = []
+test('tree children load only the asked parent within group filters, then probe grandchildren flags', async () => {
+  const calls: Array<{ query?: string; filters?: Record<string, unknown>; columns?: string[] }> = []
   const page = await listTreeChildren({
     path: '/pages',
     parentKey: 'parentId',
     parentId: 'root-a',
+    filters: { $scope: 'workspace', $treeRoot: 'parentId' },
+    query: 'risk',
     list: async (input) => {
-      calls.push({ filters: input.filters, columns: input.columns })
+      calls.push({ query: input.query, filters: input.filters, columns: input.columns })
       const raw = JSON.stringify(input.filters ?? {})
-      if (raw.includes('tree-has-kids')) return { items: [], total: 0 }
+      if (raw.includes('child-a')) return { items: [], total: 0 }
       return { items: [{ id: 'child-a', title: 'A1', parentId: 'root-a' }], total: 1 }
     },
   })
   assert.deepEqual(page.items.map((row) => [row.id, row[TREE_HAS_KIDS]]), [['child-a', false]])
-  assert.deepEqual(calls[0]?.filters, { parentId: 'root-a' })
+  assert.deepEqual(calls[0]?.filters, { $scope: 'workspace', parentId: 'root-a' })
+  assert.equal(calls[0]?.query, 'risk')
+  assert.deepEqual(calls[1]?.filters, { $scope: 'workspace', parentId: 'child-a' })
+  assert.equal(calls[1]?.query, 'risk')
 })
 
 test('tree off is a plain list', async () => {
@@ -94,8 +99,8 @@ test('100-row tree probes keep request URLs small and bound concurrent requests'
   const page = await listTreeCollection({
     path: '/pages', tree: true, parentKey: 'parentId', limit: 100,
     list: async input => {
-      const filter = input.filters as { $tree?: { id?: string; children: Array<{ value: string }> } }
-      if (filter?.$tree?.id === 'tree-roots') return { items: roots, total: 100 }
+      const filter = input.filters as { $treeRoot?: string; $tree?: { id?: string; children: Array<{ value: string }> } }
+      if (filter?.$treeRoot) return { items: roots, total: 100 }
       const ids = filter.$tree!.children.map(rule => rule.value)
       for (const id of ids) probed.add(id)
       const query = new URLSearchParams({ path: input.path, limit: String(input.limit), filter: JSON.stringify(filter), columns: input.columns!.join(',') })

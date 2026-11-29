@@ -770,6 +770,29 @@ test('flattenTree does not promote children to root when the parent is missing',
   )
 })
 
+test('flattenTree renders server-confirmed orphan/cross-scope roots marked with __treeRoot and nests their children', () => {
+  const rows = [
+    { id: 'orphan', title: '跨分组页面', parentId: 'parent-in-other-scope', __treeRoot: true },
+    { id: 'grand', title: '子页面', parentId: 'orphan' },
+    { id: 'root', title: '顶层', parentId: '', __treeRoot: true },
+  ]
+  assert.deepEqual(
+    flattenTree(rows, 'parentId', {}).map((item) => [item.row.id, item.depth, item.hasKids]),
+    [
+      ['orphan', 0, true],
+      ['root', 0, false],
+    ],
+  )
+  assert.deepEqual(
+    flattenTree(rows, 'parentId', { orphan: false }).map((item) => [item.row.id, item.depth]),
+    [
+      ['orphan', 0],
+      ['grand', 1],
+      ['root', 0],
+    ],
+  )
+})
+
 test('flattenTree does not blow the stack on a parent cycle', () => {
   const rows = [
     { id: 'a', title: 'A', parentId: 'b' },

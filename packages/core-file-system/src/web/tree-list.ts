@@ -23,22 +23,23 @@ const HAS_KIDS_BATCH = 20
 const HAS_KIDS_CONCURRENCY = 4
 
 export function treeRootFilter(parentKey: string): Record<string, unknown> {
-  return {
-    $tree: {
-      kind: 'group',
-      id: 'tree-roots',
-      combinator: 'and',
-      children: [{ kind: 'rule', id: 'tree-root', field: parentKey, op: 'is_empty', value: '' }],
-    },
-  }
+  return { $treeRoot: parentKey }
 }
 
 export function treeChildrenFilter(parentKey: string, parentId: string): Record<string, unknown> {
   return { [parentKey]: parentId }
 }
 
-function parentInFilter(parentKey: string, ids: string[]): Record<string, unknown> {
-  if (ids.length === 1) return { [parentKey]: ids[0] }
+function stripTreeRootFilter(filters?: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (!filters || typeof filters !== 'object') return undefined
+  if (!Object.prototype.hasOwnProperty.call(filters, '$treeRoot')) return Object.keys(filters).length ? filters : undefined
+  const rest: Record<string, unknown> = { ...filters }
+  delete rest.$treeRoot
+  return Object.keys(rest).length ? rest : undefined
+}
+
+function parentInFilter(parentKey: string, ids: string[], forceTree = false): Record<string, unknown> {
+  if (ids.length === 1 && !forceTree) return { [parentKey]: ids[0] }
   return {
     $tree: {
       kind: 'group',
@@ -56,10 +57,18 @@ function parentInFilter(parentKey: string, ids: string[]): Record<string, unknow
 }
 
 export const TREE_HAS_KIDS = '__treeHasKids'
+export const TREE_IS_ROOT = '__treeRoot'
 
 async function markDirectHasKids(
   list: ListFn,
-  opts: { path: string; parentKey: string; items: ListPage['items'] },
+  opts: {
+    path: string
+    parentKey: string
+    items: ListPage['items']
+    filters?: Record<string, unknown>
+    query?: string
+    markRoots?: boolean
+  },
 ): Promise<ListPage['items']> {
   const ids = [...new Set(opts.items.map((row) => String(row.id ?? '')).filter(Boolean))]
   if (!ids.length) return opts.items
@@ -68,6 +77,8 @@ async function markDirectHasKids(
   for (let offset = 0; offset < ids.length; offset += HAS_KIDS_BATCH) {
     batches.push(ids.slice(offset, offset + HAS_KIDS_BATCH))
   }
+  const baseFilters = stripTreeRootFilter(opts.filters)
+  const forceTree = Boolean(baseFilters && Object.prototype.hasOwnProperty.call(baseFilters, opts.parentKey))
   const hasKids = new Set<string>()
   const probeLimit = Math.min(HAS_KIDS_CAP, Math.max(ids.length * 8, 1))
   let nextBatch = 0
@@ -76,11 +87,15 @@ async function markDirectHasKids(
   await Promise.all(Array.from({ length: Math.min(HAS_KIDS_CONCURRENCY, batches.length) }, async () => {
     while (nextBatch < batches.length) {
       const parents = batches[nextBatch++]!
+      const probe = parentInFilter(opts.parentKey, parents, forceTree)
+      const filters = baseFilters ? mergeListFilters(baseFilters, probe) : probe
+      if (!filters) continue
       const listed = await list({
         path: opts.path,
         limit: probeLimit,
+        ...(opts.query ? { query: opts.query } : {}),
         columns: [opts.parentKey],
-        filters: parentInFilter(opts.parentKey, parents),
+        filters,
       })
       for (const row of listed.items) {
         const parent = String(row[opts.parentKey] ?? '')
@@ -90,12 +105,17 @@ async function markDirectHasKids(
   }))
   return opts.items.map((row) => {
     const next = hasKids.has(String(row.id ?? ''))
-    if (row[TREE_HAS_KIDS] === next) return row
-    return { ...row, [TREE_HAS_KIDS]: next }
+    const rootFlag = opts.markRoots ? true : row[TREE_IS_ROOT]
+    if (row[TREE_HAS_KIDS] === next && (!opts.markRoots || row[TREE_IS_ROOT] === true)) return row
+    return {
+      ...row,
+      [TREE_HAS_KIDS]: next,
+      ...(rootFlag ? { [TREE_IS_ROOT]: true } : {}),
+    }
   })
 }
 
-/** 树形列表：只拉这一页顶层（父级为空）。子节点要等手动展开再 listTreeChildren。total 是顶层条数。 */
+/** 树形列表：拉取当前可见集合（含分组/筛选）的顶层根节点（含父级已删/跨组/不可见的孤儿根）。子节点展开再按需 listTreeChildren。 */
 export async function listTreeCollection(opts: TreeListInput & {
   tree?: boolean
   parentKey?: string | null
@@ -129,7 +149,17 @@ export async function listTreeCollection(opts: TreeListInput & {
     filters: rootFilters,
     columns: opts.columns,
   })
-  return { ...roots, items: await markDirectHasKids(list, { path: opts.path, parentKey, items: roots.items }) }
+  return {
+    ...roots,
+    items: await markDirectHasKids(list, {
+      path: opts.path,
+      parentKey,
+      items: roots.items,
+      filters: opts.filters,
+      query: opts.query,
+      markRoots: true,
+    }),
+  }
 }
 
 /** 展开某一条时才拉它的直接子记录。 */
@@ -137,24 +167,41 @@ export async function listTreeChildren(opts: {
   path: string
   parentKey: string
   parentId: string
+  query?: string
   sortField?: string
   sortDir?: string
   sorts?: SortRule[]
+  filters?: Record<string, unknown>
   columns?: string[]
   list: ListFn
 }): Promise<ListPage> {
   const parentKey = String(opts.parentKey ?? '').trim()
   const parentId = String(opts.parentId ?? '').trim()
   if (!parentKey || !parentId) return { items: [], total: 0 }
+  const baseFilters = stripTreeRootFilter(opts.filters)
+  const childFilters = baseFilters
+    ? mergeListFilters(baseFilters, treeChildrenFilter(parentKey, parentId))
+    : treeChildrenFilter(parentKey, parentId)
+  if (!childFilters) return { items: [], total: 0 }
   const listed = await opts.list({
     path: opts.path,
     limit: CHILD_PAGE,
     offset: 0,
+    ...(opts.query ? { query: opts.query } : {}),
     sortField: opts.sortField,
     sortDir: opts.sortDir,
     sorts: opts.sorts,
     columns: opts.columns,
-    filters: treeChildrenFilter(parentKey, parentId),
+    filters: childFilters,
   })
-  return { ...listed, items: await markDirectHasKids(opts.list, { path: opts.path, parentKey, items: listed.items }) }
+  return {
+    ...listed,
+    items: await markDirectHasKids(opts.list, {
+      path: opts.path,
+      parentKey,
+      items: listed.items,
+      filters: baseFilters,
+      query: opts.query,
+    }),
+  }
 }
