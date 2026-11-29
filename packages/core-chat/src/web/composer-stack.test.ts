@@ -421,7 +421,7 @@ describe('composer dock stacking above sticky user', () => {
     const channelView = readFileSync(resolve(root, 'packages/core-chat/src/web/channel-view.tsx'), 'utf8')
     expect(channelView).toMatch(/data-has-floating-rail=/)
     expect(css).toMatch(
-      /\[data-testid="channel-stage"\] \[data-testid="agent-center"\]\[data-has-floating-rail="true"\] \.chat-stage,\s*\n\[data-testid="channel-stage"\] \[data-testid="agent-center"\]\[data-has-floating-rail="true"\] \.chat-composer-dock\s*\{[^}]*padding-left:\s*max\(var\(--biu-pad-page\),\s*62px\);[^}]*padding-right:\s*max\(var\(--biu-pad-page\),\s*62px\)/s,
+      /\[data-testid="channel-stage"\] \[data-testid="agent-center"\]\[data-has-floating-rail="true"\] \.chat-stage,\s*\n\[data-testid="channel-stage"\] \[data-testid="agent-center"\]\[data-has-floating-rail="true"\] \.chat-composer-dock\s*\{[^}]*padding-left:\s*62px;[^}]*padding-right:\s*62px/s,
     )
     expect(css).toMatch(
       /\[data-testid="channel-stage"\] \[data-testid="agent-center"\]\[data-has-floating-rail="true"\] \.composer-pill\s*\{[^}]*min-width:\s*0/s,

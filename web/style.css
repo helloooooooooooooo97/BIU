@@ -6444,11 +6444,11 @@ html.dark .composer-model-flyout {
 }
 
 /* 群聊/私聊右侧悬浮头像胶囊轨（right: 12px + 宽 38px = 50px）左右对称安全留白：
-   无论窗口宽度变化或右侧检查器展开，消息区与底部输入框都保持至少 72px 对称边距，避免悬浮头像遮挡消息 */
+   无论窗口宽度变化或右侧检查器展开，消息区与底部输入框都保持 62px 对称边距（胶囊左右各 12px），避免悬浮头像遮挡消息同时释放内部宽度 */
 [data-testid="channel-stage"] [data-testid="agent-center"][data-has-floating-rail="true"] .chat-stage,
 [data-testid="channel-stage"] [data-testid="agent-center"][data-has-floating-rail="true"] .chat-composer-dock {
-  padding-left: max(var(--biu-pad-page), 62px);
-  padding-right: max(var(--biu-pad-page), 62px);
+  padding-left: 62px;
+  padding-right: 62px;
 }
 
 [data-testid="channel-stage"] [data-testid="agent-center"][data-has-floating-rail="true"] .composer-pill {
