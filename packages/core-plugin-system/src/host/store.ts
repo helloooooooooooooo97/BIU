@@ -137,7 +137,7 @@ export type StoreManifest = StoreManifestFields
 type StoreHub = {
   adopt(entry: CatalogEntry): Promise<unknown>
   drop(id: string): Promise<unknown>
-  snapshot(): { plugins: Array<{ id: string; enabled?: boolean; state?: string }> }
+  snapshot(): { plugins: Array<{ id: string; enabled?: boolean; state?: string; web?: string }> }
 }
 
 const ALLOWED_FILES = new Set(['manifest.json', 'host.js', 'web.js'])
@@ -701,8 +701,12 @@ export class PluginStoreService extends Service {
       hasHost: Boolean(hostEntry),
       manifest,
     })
-    // 运行中才重新挂载；挂载失败不能留在运行中。
-    if (this.isEnabled(manifest.id)) {
+    // 运行中才重新挂载（兼顾本地 store.json 与云端 plugin_loads / hub 当前挂载态）；挂载失败不能留在运行中。
+    const active =
+      this.isEnabled(manifest.id) ||
+      Boolean(this.hub()?.snapshot?.()?.plugins?.some((row) => row.id === manifest.id)) ||
+      (rbacEnforced() && Boolean(this.accountStore()?.loadedPluginIds?.().includes(manifest.id)))
+    if (active) {
       try {
         await this.mountFromDisk(manifest, dest)
       } catch (error) {
@@ -854,8 +858,16 @@ export class PluginStoreService extends Service {
     const hit = await this.findPluginDir(id)
     if (!hit) throw new Error(`unknown store plugin: ${id}`)
     const manifest = await readManifest(hit)
-    const running = this.hub().snapshot().plugins.some((row) => row.id === manifest.id)
-    if (!running) await this.mountFromDisk(manifest, hit)
+    const hostFile = join(hit, 'host.js')
+    const hasHostCode = existsSync(hostFile) && Boolean((await readFile(hostFile, 'utf8')).trim())
+    const isBuiltinTarget = manifest.builtin === true || this.isBuiltin(manifest.id)
+    if (hasHostCode && !hostPluginCodeAllowed() && !isBuiltinTarget) {
+      throw new Error(CLOUD_HOST_PLUGIN_ERROR)
+    }
+    const existing = this.hub()?.snapshot?.()?.plugins?.find((row) => row.id === manifest.id)
+    const hasWeb = existsSync(join(hit, 'web.js'))
+    const expectedWeb = hasWeb ? storeWebUrl(manifest.id, await hashInstalledPluginCode(hit)) : undefined
+    if (!existing || existing.web !== expectedWeb) await this.mountFromDisk(manifest, hit)
     return manifest
   }
 
