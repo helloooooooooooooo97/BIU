@@ -70,6 +70,14 @@ export async function listCollection(opts: {
   columns?: string[]
   fresh?: boolean
 }): Promise<ListPage> {
+  let treeRoot = ''
+  let wireFilters: Record<string, unknown> = opts.filters ?? {}
+  if (opts.filters && typeof opts.filters.$treeRoot === 'string' && opts.filters.$treeRoot.trim()) {
+    treeRoot = opts.filters.$treeRoot.trim()
+    const rest: Record<string, unknown> = { ...opts.filters }
+    delete rest.$treeRoot
+    wireFilters = rest
+  }
   const params = new URLSearchParams({
     path: opts.path,
     limit: String(Math.max(1, opts.limit)),
@@ -77,8 +85,9 @@ export async function listCollection(opts: {
     q: opts.query ?? '',
     sort: opts.sortField || 'title',
     dir: opts.sortDir === 'desc' ? 'desc' : 'asc',
-    filter: JSON.stringify(opts.filters ?? {}),
+    filter: JSON.stringify(wireFilters),
   })
+  if (treeRoot) params.set('treeRoot', treeRoot)
   if (opts.sorts?.length) {
     params.set('sorts', JSON.stringify(opts.sorts.map((item) => ({ field: item.field, dir: item.dir }))))
   }

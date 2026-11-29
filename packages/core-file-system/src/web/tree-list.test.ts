@@ -1,7 +1,7 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { TREE_HAS_KIDS, TREE_IS_ROOT, listTreeChildren, listTreeCollection, treeRootFilter } from './tree-list.ts'
-import type { ListPage } from './db-client.ts'
+import { listCollection, type ListPage } from './db-client.ts'
 
 test('treeRootFilter requests semantic tree roots for parentKey', () => {
   const filter = treeRootFilter('parentId')
@@ -117,4 +117,30 @@ test('100-row tree probes keep request URLs small and bound concurrent requests'
   assert.ok(peak <= 4)
   assert.equal(page.total, 100)
   assert.deepEqual(page.items.map(row => row[TREE_HAS_KIDS]), roots.map((_, i) => i % 2 === 0))
+})
+
+test('listCollection moves $treeRoot to top-level treeRoot query param for backward-compatible servers', async () => {
+  const original = globalThis.fetch
+  let capturedUrl = ''
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    capturedUrl = String(input)
+    return new Response(JSON.stringify({ items: [{ id: 'p1', title: '插件1' }], total: 1 }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }) as typeof fetch
+  try {
+    const page = await listCollection({
+      path: '/plugins',
+      limit: 20,
+      filters: { $scope: 'shared', $treeRoot: 'parentId' },
+      fresh: true,
+    })
+    assert.equal(page.total, 1)
+    const url = new URL(capturedUrl, 'http://localhost')
+    assert.equal(url.searchParams.get('treeRoot'), 'parentId')
+    assert.deepEqual(JSON.parse(url.searchParams.get('filter') || '{}'), { $scope: 'shared' })
+  } finally {
+    globalThis.fetch = original
+  }
 })

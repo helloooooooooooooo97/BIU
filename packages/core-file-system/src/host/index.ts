@@ -539,7 +539,7 @@ export function listNeedsMatchOverlay(
   if (!filter) return false
   if (filter.$tree && typeof filter.$tree === 'object') return true
   for (const [key, expected] of Object.entries(filter)) {
-    if (key === '$tree' || key === '$treeRoot' || key === '$scope' || key === '$ids' || key === 'shareScope' || expected == null || expected === '') continue
+    if (key.startsWith('$') || key === 'shareScope' || expected == null || expected === '') continue
     if (overlayListField(key)) return true
   }
   return false
@@ -2570,6 +2570,29 @@ export class DatabaseService extends Service implements Database {
       return { kind: 'deleted' as const, path: spec.path, ids, trash: true }
     }
     await spec.remove({ ids })
+    // 彻底删除父记录后，系统级解绑所有因权限不足等原因幸存的子记录（清空 parentId 与 parent_record_id），杜绝死链接。
+    if (parentKey && ids.length) {
+      const authorization = this.authorization()
+      const workspaceId = authorization?.currentActor()?.workspaceId || resolveScopedWorkspaceId(this.ctx)
+      if (authorization && workspaceId) {
+        authorization.detachPurgedParents(workspaceId, spec.path, ids)
+      }
+      if (spec.update) {
+        const purgedSet = new Set(ids.map(String))
+        try {
+          const remaining = await spec.list({})
+          for (const row of remaining) {
+            const rowId = String(row.id ?? '')
+            if (!rowId || purgedSet.has(rowId)) continue
+            const rowParent = String(row[parentKey] ?? '').trim()
+            if (!rowParent || !purgedSet.has(rowParent)) continue
+            await spec.update(rowId, { [parentKey]: '' })
+          }
+        } catch {
+          /* 部分只读/特殊集合不支持 update 时跳过 */
+        }
+      }
+    }
     // 视图是硬删除：/views 只是 savedViews 现生成的一层行，删行必须连视图本体一起删，
     // 否则下一次列表/侧边栏拉取会把它原样吐回来（表现为「删掉的视图自己弹出来」）。
     if (spec.path === VIEWS_COLLECTION_PATH) {
