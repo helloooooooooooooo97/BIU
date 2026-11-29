@@ -1,5 +1,6 @@
 import type { Context } from 'cordis'
 import type { McpTenant } from './data-dir.ts'
+import type { ResourceActivationStore } from './activation.ts'
 
 export interface RemoteCloudTargetPort {
   origin: string
@@ -29,6 +30,9 @@ export interface AccountStorePort {
     pagePrefs?: Record<string, unknown>
   }
   collectionRecordOwners?(workspaceId: string, collection: string): Map<string, string>
+  memberRole?(accountId: string, workspaceId: string): string | null
+  canManageWorkspaceActivation?(accountId: string, workspaceId: string): boolean
+  activations?: ResourceActivationStore
 }
 
 export interface AccountServicePort {

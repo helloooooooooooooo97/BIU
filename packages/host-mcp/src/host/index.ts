@@ -1,7 +1,22 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { Service, type Context } from 'cordis'
-import { currentAccountId, currentRequestWorkspaceId, currentTenantScope, dataHome, dataPath } from '@biu/host-plugin-loader/data-dir'
+import {
+  emptyActivationBundle,
+  resolveAgentActivation,
+  resolveViewerActivation,
+  type EffectiveAgentActivation,
+  type EffectiveViewerActivation,
+} from '@biu/host-plugin-loader/activation'
+import {
+  currentAccountId,
+  currentRequestWorkspaceId,
+  currentSessionId,
+  currentTenantScope,
+  dataHome,
+  dataPath,
+} from '@biu/host-plugin-loader/data-dir'
+import { getAccountPort } from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import { TenantStateMap } from '@biu/host-plugin-loader/tenant-state'
 import { mcpCollection } from './collection.ts'
@@ -37,6 +52,7 @@ export type McpServerRow = {
   url: string
   cwd: string
   enabled: boolean
+  activationScope?: string
   builtin: boolean
   status: McpStatus
   error: string
@@ -222,7 +238,7 @@ export class McpService extends Service {
     return ownerId === accountId
   }
 
-  private resolveEnabled(id: string, config: McpServerConfig): boolean {
+  private legacyEnabledForViewer(id: string, config: McpServerConfig): boolean {
     const scope = this.userEnabledScope()
     if (!scope) return config.enabled
     const map = this.loadUserEnabledMap(scope.wsId, scope.accountId)
@@ -231,6 +247,80 @@ export class McpService extends Service {
       return config.enabled
     }
     return false
+  }
+
+  private activationContext() {
+    const account = getAccountPort(this.ctx)?.store
+    const activations = account?.activations
+    if (!activations) return null
+    const workspaceId =
+      currentRequestWorkspaceId().trim() || String(account?.activeWorkspaceId?.() ?? '').trim() || 'default'
+    const accountId = currentAccountId().trim() || 'local'
+    return { account, activations, workspaceId, accountId }
+  }
+
+  resolveServerViewerActivation(id: string, config: McpServerConfig): EffectiveViewerActivation {
+    const legacy = this.legacyEnabledForViewer(id, config)
+    const ctx = this.activationContext()
+    if (!ctx) {
+      return resolveViewerActivation('mcp', emptyActivationBundle(), legacy)
+    }
+    const bundle = ctx.activations.bundleFor({
+      workspaceId: ctx.workspaceId,
+      resourceKind: 'mcp',
+      resourceId: id,
+      accountId: ctx.accountId,
+    })
+    return resolveViewerActivation('mcp', bundle, legacy)
+  }
+
+  resolveServerAgentActivation(id: string, config: McpServerConfig, sessionId: string): EffectiveAgentActivation {
+    const legacy = this.legacyEnabledForViewer(id, config)
+    const ctx = this.activationContext()
+    if (!ctx) {
+      return resolveAgentActivation('mcp', emptyActivationBundle(), {
+        agentId: sessionId,
+        usePersonalOverride: true,
+        legacyEnabled: legacy,
+      })
+    }
+    const agentOwner = ctx.account?.tenantForRecord?.('/agents', sessionId)?.accountId?.trim() || ctx.accountId
+    const usePersonalOverride = ctx.accountId === 'local' || ctx.accountId === agentOwner
+    const bundle = ctx.activations.bundleFor({
+      workspaceId: ctx.workspaceId,
+      resourceKind: 'mcp',
+      resourceId: id,
+      accountId: ctx.accountId,
+      agentOwnerAccountId: agentOwner,
+    })
+    return resolveAgentActivation('mcp', bundle, {
+      agentId: sessionId,
+      usePersonalOverride,
+      legacyEnabled: legacy,
+    })
+  }
+
+  private resolveEnabled(id: string, config: McpServerConfig): boolean {
+    return this.resolveServerViewerActivation(id, config).enabled
+  }
+
+  async syncActivationConnection(id: string) {
+    const state = this.servers.get(id)
+    if (!state || state.builtin) return
+    const ctx = this.activationContext()
+    const shouldConnect =
+      this.resolveEnabled(id, state.config) ||
+      Boolean(ctx?.activations.hasAnyEnabledRule(ctx.workspaceId, 'mcp', id))
+    this.changed()
+    if (shouldConnect) {
+      if (!state.connection && !incompleteReason(state.config)) {
+        await this.connect(id).catch(() => undefined)
+      }
+      return
+    }
+    if (state.connection) {
+      await this.disconnect(id).catch(() => undefined)
+    }
   }
 
   private sharedConfigsFor(wsId: string): Map<string, McpServerConfig> {
@@ -467,14 +557,60 @@ export class McpService extends Service {
     const state = this.require(id)
     if (state.builtin) throw new Error('built-in echo server is always enabled')
     const scope = this.userEnabledScope()
+    const actCtx = this.activationContext()
     if (scope) {
       if (this.hasServerPolicy(id, scope.rawWorkspaceId) && !this.canReadServer(id)) {
         throw new Error(`permission denied: mcp server is private (${id})`)
       }
       this.writeUserEnabled(scope.wsId, scope.accountId, id, enabled)
+      if (actCtx) {
+        const current = actCtx.activations.bundleFor({
+          workspaceId: actCtx.workspaceId,
+          resourceKind: 'mcp',
+          resourceId: id,
+          accountId: actCtx.accountId,
+        })
+        actCtx.activations.setRule({
+          workspaceId: actCtx.workspaceId,
+          resourceKind: 'mcp',
+          resourceId: id,
+          scopeKind: 'account',
+          accountId: actCtx.accountId,
+          enabled,
+          targetMode: current.personalOverride?.targetMode ?? current.workspaceDefault?.targetMode ?? 'all',
+          agentIds: current.personalOverride?.agentIds ?? current.workspaceDefault?.agentIds ?? [],
+          updatedBy: actCtx.accountId,
+        })
+      }
       this.changed()
-      if (!enabled) return this.disconnect(id)
+      if (!enabled) {
+        if (actCtx?.activations.hasAnyEnabledRule(actCtx.workspaceId, 'mcp', id)) {
+          return this.row(this.require(id))
+        }
+        return this.disconnect(id)
+      }
       return this.connect(id)
+    }
+    if (actCtx) {
+      const current = actCtx.activations.bundleFor({
+        workspaceId: actCtx.workspaceId,
+        resourceKind: 'mcp',
+        resourceId: id,
+        accountId: actCtx.accountId,
+      })
+      if (current.personalOverride || current.workspaceDefault) {
+        actCtx.activations.setRule({
+          workspaceId: actCtx.workspaceId,
+          resourceKind: 'mcp',
+          resourceId: id,
+          scopeKind: 'account',
+          accountId: actCtx.accountId,
+          enabled,
+          targetMode: current.personalOverride?.targetMode ?? current.workspaceDefault?.targetMode ?? 'all',
+          agentIds: current.personalOverride?.agentIds ?? current.workspaceDefault?.agentIds ?? [],
+          updatedBy: actCtx.accountId,
+        })
+      }
     }
     state.config = { ...state.config, enabled }
     if (this.isTenantIsolated()) {
@@ -646,6 +782,7 @@ export class McpService extends Service {
       this.defaultServers.delete(id)
       this.persist()
     }
+    this.activationContext()?.activations.deleteResource('mcp', id, this.activationContext()?.workspaceId)
     this.changed()
     return { id, removed: true }
   }
@@ -739,11 +876,16 @@ export class McpService extends Service {
   }
 
   listTools(serverId?: string) {
-    const states = (serverId ? [this.require(serverId)] : [...this.servers.values()]).filter(
-      (state) =>
-        state.builtin ||
-        (this.canReadServer(state.config.id) && this.resolveEnabled(state.config.id, state.config)),
-    )
+    const sessionId = currentSessionId()
+    const states = (serverId ? [this.require(serverId)] : [...this.servers.values()]).filter((state) => {
+      if (state.builtin) return true
+      if (!this.canReadServer(state.config.id)) return false
+      if (sessionId) {
+        const act = this.resolveServerAgentActivation(state.config.id, state.config, sessionId)
+        return serverId ? act.active : act.autoInject
+      }
+      return this.resolveEnabled(state.config.id, state.config)
+    })
     return states.flatMap((state) =>
       this.visibleTools(state).map((tool) => ({ server: state.config.id, ...tool })),
     )
@@ -771,6 +913,7 @@ export class McpService extends Service {
     const info = state.connection?.serverInfo()
     // 草稿行没有真错误，但要在 error 列告诉用户还差什么。
     const missing = state.builtin ? '' : incompleteReason(state.config)
+    const view = state.builtin ? null : this.resolveServerViewerActivation(state.config.id, state.config)
     return {
       id: state.config.id,
       transport: state.config.transport,
@@ -778,7 +921,8 @@ export class McpService extends Service {
       args: [...state.config.args],
       url: state.config.url,
       cwd: state.config.cwd,
-      enabled: state.builtin ? true : this.resolveEnabled(state.config.id, state.config),
+      enabled: state.builtin ? true : Boolean(view?.enabled),
+      activationScope: state.builtin ? '内置' : (view?.summary ?? '停用'),
       builtin: state.builtin,
       status: state.status,
       error: state.error || missing,
@@ -799,7 +943,15 @@ export class McpService extends Service {
   }
 
   listVisibleServers(): McpServerRow[] {
-    return this.listServers().filter((row) => row.builtin || this.canReadServer(row.id))
+    const sessionId = currentSessionId()
+    return this.listServers().filter((row) => {
+      if (row.builtin) return true
+      if (!this.canReadServer(row.id)) return false
+      if (!sessionId) return true
+      const state = this.servers.get(row.id)
+      if (!state) return false
+      return this.resolveServerAgentActivation(row.id, state.config, sessionId).active
+    })
   }
 
   serverIds() {
@@ -819,7 +971,16 @@ export class McpService extends Service {
     if (!toolAllowed(state.config.tools, name)) {
       throw new Error(`mcp tool disabled by server config: ${serverId}/${name}`)
     }
-    if (!this.resolveEnabled(serverId, state.config)) {
+    const sessionId = currentSessionId()
+    if (sessionId) {
+      const act = this.resolveServerAgentActivation(serverId, state.config, sessionId)
+      if (!act.active) {
+        throw new Error(`mcp server disabled for current agent (${act.sourceLabel}): ${serverId}`)
+      }
+      if (!state.connection && !incompleteReason(state.config)) {
+        await this.connect(serverId).catch(() => undefined)
+      }
+    } else if (!this.resolveEnabled(serverId, state.config)) {
       throw new Error(`mcp server not connected (disabled for current account): ${serverId}`)
     }
     if (!state.connection) throw new Error(`mcp server not connected: ${serverId} (${state.error || state.status})`)

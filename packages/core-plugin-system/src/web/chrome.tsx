@@ -1,5 +1,6 @@
+import { ActivationScopeCell } from '@biu/biu-ui/activation-scope-cell'
 import type { DbRecord } from '@biu/type-file-system'
-import type { CollectionChrome } from '@biu/type-file-system/ui'
+import type { CollectionChrome, FsCellProps } from '@biu/type-file-system/ui'
 
 function PluginTitle({ record, label }: { record: DbRecord; label: string }) {
   const enabled =
@@ -14,6 +15,23 @@ function PluginTitle({ record, label }: { record: DbRecord; label: string }) {
   )
 }
 
+function PluginActivationCell({ value, record }: FsCellProps) {
+  const installed = record?.installed === true || record?.installed === 'true'
+  if (!installed) {
+    return <span style={{ color: 'var(--biu-color-text-subtle)', fontSize: 12 }}>未安装</span>
+  }
+  return (
+    <ActivationScopeCell
+      kind="plugin"
+      resourceId={String(record?.id ?? '')}
+      summary={String(value ?? '')}
+    />
+  )
+}
+
 export const pluginsChrome: CollectionChrome = {
   Title: PluginTitle,
+  cells: {
+    activationScope: PluginActivationCell,
+  },
 }

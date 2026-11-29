@@ -2,7 +2,15 @@ import type { CollectionUpdateOptions } from '@biu/type-file-system'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Service, type Context } from 'cordis'
-import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
+import {
+  emptyActivationBundle,
+  resolveAgentActivation,
+  resolveViewerActivation,
+  type EffectiveAgentActivation,
+  type EffectiveViewerActivation,
+} from '@biu/host-plugin-loader/activation'
+import { currentAccountId, currentRequestWorkspaceId, currentSessionId } from '@biu/host-plugin-loader/data-dir'
+import { getAccountPort } from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import { skillsCollection } from './collection.ts'
 import {
@@ -209,7 +217,7 @@ export class SkillsService extends Service {
     return ownerId === accountId
   }
 
-  private resolveEnabled(skill: SkillRecord): boolean {
+  private legacyEnabledForViewer(skill: SkillRecord): boolean {
     const scope = this.userEnabledScope()
     if (!scope) return skill.enabled
     const map = this.loadUserEnabledMap(scope.wsId, scope.accountId)
@@ -220,17 +228,89 @@ export class SkillsService extends Service {
     return false
   }
 
-  private withAccountEnabled(skill: SkillRecord): SkillRecord {
-    const enabled = this.resolveEnabled(skill)
-    return enabled === skill.enabled ? skill : { ...skill, enabled }
+  private activationContext() {
+    const account = getAccountPort(this.ctx)?.store
+    const activations = account?.activations
+    if (!activations) return null
+    const workspaceId =
+      currentRequestWorkspaceId().trim() || String(account?.activeWorkspaceId?.() ?? '').trim() || 'default'
+    const accountId = currentAccountId().trim() || 'local'
+    return { account, activations, workspaceId, accountId }
   }
 
-  list(): SkillRecord[] {
+  resolveSkillViewerActivation(skill: SkillRecord): EffectiveViewerActivation {
+    const legacy = this.legacyEnabledForViewer(skill)
+    const ctx = this.activationContext()
+    if (!ctx) {
+      return resolveViewerActivation('skill', emptyActivationBundle(), legacy)
+    }
+    const bundle = ctx.activations.bundleFor({
+      workspaceId: ctx.workspaceId,
+      resourceKind: 'skill',
+      resourceId: skill.id,
+      accountId: ctx.accountId,
+    })
+    return resolveViewerActivation('skill', bundle, legacy)
+  }
+
+  resolveSkillAgentActivation(skill: SkillRecord, sessionId: string): EffectiveAgentActivation {
+    const legacy = this.legacyEnabledForViewer(skill)
+    const ctx = this.activationContext()
+    if (!ctx) {
+      return resolveAgentActivation('skill', emptyActivationBundle(), {
+        agentId: sessionId,
+        usePersonalOverride: true,
+        legacyEnabled: legacy,
+      })
+    }
+    const agentOwner = ctx.account?.tenantForRecord?.('/agents', sessionId)?.accountId?.trim() || ctx.accountId
+    const usePersonalOverride = ctx.accountId === 'local' || ctx.accountId === agentOwner
+    const bundle = ctx.activations.bundleFor({
+      workspaceId: ctx.workspaceId,
+      resourceKind: 'skill',
+      resourceId: skill.id,
+      accountId: ctx.accountId,
+      agentOwnerAccountId: agentOwner,
+    })
+    return resolveAgentActivation('skill', bundle, {
+      agentId: sessionId,
+      usePersonalOverride,
+      legacyEnabled: legacy,
+    })
+  }
+
+  private resolveEnabled(skill: SkillRecord): boolean {
+    return this.resolveSkillViewerActivation(skill).enabled
+  }
+
+  private withAccountEnabled(skill: SkillRecord): SkillRecord & { activationScope?: string } {
+    const view = this.resolveSkillViewerActivation(skill)
+    return { ...skill, enabled: view.enabled, activationScope: view.summary }
+  }
+
+  list(): Array<SkillRecord & { activationScope?: string }> {
     return (this.activeStore()?.list() ?? []).map((skill) => this.withAccountEnabled(skill))
   }
 
   listEnabled() {
-    return this.list().filter((skill) => skill.enabled && skill.description.trim() && this.canReadSkill(skill.id))
+    const sessionId = currentSessionId()
+    const raw = this.activeStore()?.list() ?? []
+    return raw
+      .filter((skill) => {
+        if (!skill.description.trim() || !this.canReadSkill(skill.id)) return false
+        if (sessionId) return this.resolveSkillAgentActivation(skill, sessionId).autoInject
+        return this.resolveSkillViewerActivation(skill).enabled
+      })
+      .map((skill) => this.withAccountEnabled(skill))
+  }
+
+  private listManualForSession(sessionId: string) {
+    const raw = this.activeStore()?.list() ?? []
+    return raw.filter((skill) => {
+      if (!skill.description.trim() || !this.canReadSkill(skill.id)) return false
+      const act = this.resolveSkillAgentActivation(skill, sessionId)
+      return act.active && !act.autoInject
+    })
   }
 
   summaries(): SkillSummary[] {
@@ -270,7 +350,16 @@ export class SkillsService extends Service {
 
   read(id: string) {
     if (!this.canReadSkill(id)) throw new Error(`permission denied: skill ${id}`)
-    const skill = this.record(id)
+    const raw = this.requireStore().get(id)
+    if (!raw) throw new Error(`unknown skill: ${id}`)
+    const sessionId = currentSessionId()
+    if (sessionId) {
+      const act = this.resolveSkillAgentActivation(raw, sessionId)
+      if (act.reason === 'agent-off') {
+        throw new Error(`技能 ${id} 已在当前代理中停用`)
+      }
+    }
+    const skill = this.withAccountEnabled(raw)
     return {
       id: skill.id,
       name: skill.name,
@@ -341,13 +430,54 @@ export class SkillsService extends Service {
 
   setEnabled(id: string, enabled: boolean) {
     const scope = this.userEnabledScope()
+    const actCtx = this.activationContext()
     if (scope) {
       if (!this.canReadSkill(id)) throw new Error(`permission denied: skill ${id}`)
       const existing = this.requireStore().get(id)
       if (!existing) throw new Error(`unknown skill: ${id}`)
       this.writeUserEnabled(scope.wsId, scope.accountId, id, enabled)
+      if (actCtx) {
+        const current = actCtx.activations.bundleFor({
+          workspaceId: actCtx.workspaceId,
+          resourceKind: 'skill',
+          resourceId: id,
+          accountId: actCtx.accountId,
+        })
+        actCtx.activations.setRule({
+          workspaceId: actCtx.workspaceId,
+          resourceKind: 'skill',
+          resourceId: id,
+          scopeKind: 'account',
+          accountId: actCtx.accountId,
+          enabled,
+          targetMode: current.personalOverride?.targetMode ?? current.workspaceDefault?.targetMode ?? 'all',
+          agentIds: current.personalOverride?.agentIds ?? current.workspaceDefault?.agentIds ?? [],
+          updatedBy: actCtx.accountId,
+        })
+      }
       this.changed()
       return this.withAccountEnabled(existing)
+    }
+    if (actCtx) {
+      const current = actCtx.activations.bundleFor({
+        workspaceId: actCtx.workspaceId,
+        resourceKind: 'skill',
+        resourceId: id,
+        accountId: actCtx.accountId,
+      })
+      if (current.personalOverride || current.workspaceDefault) {
+        actCtx.activations.setRule({
+          workspaceId: actCtx.workspaceId,
+          resourceKind: 'skill',
+          resourceId: id,
+          scopeKind: 'account',
+          accountId: actCtx.accountId,
+          enabled,
+          targetMode: current.personalOverride?.targetMode ?? current.workspaceDefault?.targetMode ?? 'all',
+          agentIds: current.personalOverride?.agentIds ?? current.workspaceDefault?.agentIds ?? [],
+          updatedBy: actCtx.accountId,
+        })
+      }
     }
     return this.patch(id, { enabled })
   }
@@ -362,6 +492,8 @@ export class SkillsService extends Service {
           if (key.startsWith(`${safeWs}\0`)) map.delete(id)
         }
       }
+      const actCtx = this.activationContext()
+      actCtx?.activations.deleteResource('skill', id, actCtx.workspaceId)
       this.changed()
     }
     return removed
@@ -378,12 +510,18 @@ export class SkillsService extends Service {
       const src = skill.source ? ` 来源 ${skill.source}` : ''
       return `- ${skill.id}（${skill.name}）：${skill.description}${src}`
     })
+    const sessionId = currentSessionId()
+    const manual = sessionId ? this.listManualForSession(sessionId) : []
+    const manualLine = manual.length
+      ? [`仅手动触发技能（被用户明确点名时才用 skill_read 读取）：${manual.map((s) => `${s.id}（${s.name}）`).join('、')}`]
+      : []
     return [
       '<available_skills>',
       ...howto,
       ...(skills.length
         ? ['这些技能存在 /skills，这里只列摘要。相关时 skill_read 或 db_content /skills/<id>。', ...lines]
-        : ['/skills 目前没有已启用技能。']),
+        : ['/skills 目前没有对当前代理自动启用的技能。']),
+      ...manualLine,
       '</available_skills>',
     ].join('\n')
   }

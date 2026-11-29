@@ -8,6 +8,7 @@ import { emitTenantRevoked, emitWorkspaceDeleted } from '@biu/host-plugin-loader
 import { resolveScopedWorkspaceId } from '@biu/host-plugin-loader/runtime'
 import type { RouteContext } from '@biu/types/http'
 import { CollabError, CollabStore } from './store.ts'
+import { registerActivationRoutes } from './activations-routes.ts'
 import { authRateLimitMax, clientIp, SlidingWindowLimiter } from './rate-limit.ts'
 import type { AuthorizationService, ResourceRole } from './authorization.ts'
 import { workspaceMembersCollection } from './workspace-members-collection.ts'
@@ -1686,4 +1687,6 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
     )
     route.send(200, { presence: account.store.presence(me.id, workspaceId) })
   })
+
+  registerActivationRoutes(ctx, account)
 }

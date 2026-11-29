@@ -1,6 +1,6 @@
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
-export const LATEST_BIU_SCHEMA = 66
+export const LATEST_BIU_SCHEMA = 67
 
 export const CREATE_CORE_SQL = `
 CREATE TABLE IF NOT EXISTS pages (
@@ -664,7 +664,28 @@ CREATE INDEX IF NOT EXISTS page_revisions_record_updated
   ON page_revisions(record_id, updated_at DESC);
 `
 
-const CREATE_LATEST_SQL = `${CREATE_CORE_SQL}\n${CREATE_EDITOR_SQL}\n${CREATE_CHANNELS_SQL}\n${CREATE_ACCESS_REQUESTS_SQL}\n${CREATE_PAGE_REVISIONS_SQL}`
+export const CREATE_RESOURCE_ACTIVATIONS_SQL = `
+CREATE TABLE IF NOT EXISTS resource_activations (
+  workspace_id TEXT NOT NULL,
+  resource_kind TEXT NOT NULL,
+  resource_id TEXT NOT NULL,
+  scope_kind TEXT NOT NULL,
+  account_id TEXT NOT NULL DEFAULT '',
+  agent_id TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 0,
+  target_mode TEXT NOT NULL DEFAULT 'all',
+  agent_ids_json TEXT NOT NULL DEFAULT '[]',
+  updated_by TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (workspace_id, resource_kind, resource_id, scope_kind, account_id, agent_id)
+);
+CREATE INDEX IF NOT EXISTS resource_activations_lookup
+  ON resource_activations(workspace_id, resource_kind, resource_id);
+CREATE INDEX IF NOT EXISTS resource_activations_agent
+  ON resource_activations(workspace_id, agent_id, resource_kind);
+`
+
+const CREATE_LATEST_SQL = `${CREATE_CORE_SQL}\n${CREATE_EDITOR_SQL}\n${CREATE_CHANNELS_SQL}\n${CREATE_ACCESS_REQUESTS_SQL}\n${CREATE_PAGE_REVISIONS_SQL}\n${CREATE_RESOURCE_ACTIVATIONS_SQL}`
 
 function hasTable(db: DatabaseSync, name: string) {
   return tableNames(db).includes(name)

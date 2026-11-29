@@ -25,6 +25,7 @@ import type { WebContractReport } from './web-verify.ts'
 import { parseStoreShell, requireDeclaredShell, type StoreShell } from '../shell.ts'
 import { getAccountService } from '@biu/host-account'
 import { registerBuiltinPluginLookup } from '@biu/host-account/store'
+import { emptyActivationBundle, resolveViewerActivation } from '@biu/host-plugin-loader/activation'
 import {
   assetsRootPath,
   biuSqlitePath,
@@ -118,6 +119,7 @@ export type StoreListing = {
   author: string
   authorUrl: string
   enabled: boolean
+  activationScope?: string
   running: boolean
   bytes: number
   createdAt: number
@@ -823,11 +825,55 @@ export class PluginStoreService extends Service {
 
   /** 每个账号、空间一份加载记录。进程里的 host 仍只挂一份，没人加载时才卸下。 */
   private withViewerLoads(items: StoreListing[]) {
+    const account = this.accountStore()
     const accountId = currentAccountId()
-    const workspaceId = currentRequestWorkspaceId()
-    if (!accountId || !workspaceId) return items
-    const loaded = new Set(this.accountStore()?.pluginLoadsFor?.(accountId, workspaceId) ?? [])
-    return items.map((item) => ({ ...item, enabled: loaded.has(item.id), running: loaded.has(item.id) }))
+    const workspaceId = currentRequestWorkspaceId() || String(account?.activeWorkspaceId?.() ?? '').trim()
+    if (!accountId || !workspaceId) {
+      const activations = account?.activations
+      if (!activations) return items
+      const bundles = activations.bundlesForKind({
+        workspaceId: workspaceId || 'default',
+        resourceKind: 'plugin',
+        accountId: accountId || 'local',
+      })
+      return items.map((item) => {
+        const bundle = bundles.get(item.id) ?? emptyActivationBundle()
+        const view = resolveViewerActivation('plugin', bundle, item.enabled)
+        return { ...item, enabled: view.enabled, running: view.enabled, activationScope: view.summary }
+      })
+    }
+    const loaded = new Set(account?.pluginLoadsFor?.(accountId, workspaceId) ?? [])
+    const bundles = account?.activations?.bundlesForKind({
+      workspaceId,
+      resourceKind: 'plugin',
+      accountId,
+    })
+    return items.map((item) => {
+      const isLoaded = loaded.has(item.id)
+      const bundle = bundles?.get(item.id) ?? emptyActivationBundle()
+      const view = resolveViewerActivation('plugin', bundle, isLoaded)
+      return {
+        ...item,
+        enabled: isLoaded,
+        running: isLoaded,
+        activationScope: view.summary,
+      }
+    })
+  }
+
+  /** 根据最新启用范围规则（空间默认 / 个人覆盖）同步 hub 挂载状态。 */
+  async syncActivationMount(id: string) {
+    if (!isSafeId(id)) return
+    const account = this.accountStore()
+    const shouldMount =
+      this.isEnabled(id) || Boolean(account?.loadedPluginIds?.().includes(id))
+    if (shouldMount) {
+      const hit = await this.ensurePacked(id)
+      if (hit) await this.mountInstalled(id).catch(() => undefined)
+    } else {
+      await this.hub().drop(id).catch(() => undefined)
+    }
+    this.invalidateList()
   }
 
   private hasBundle(dir: string | null) {

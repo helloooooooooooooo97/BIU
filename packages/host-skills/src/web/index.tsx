@@ -1,4 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { ActivationScopeCell } from '@biu/biu-ui/activation-scope-cell'
 import { useRef, useState, type ChangeEvent } from 'react'
 import type { Context } from 'cordis'
 import type { DatabaseUi, FsCellProps, FsViewProps } from '@biu/type-file-system/ui'
@@ -33,8 +34,19 @@ export function SkillFilesCell({ value, record }: FsCellProps) {
   )
 }
 
+export function SkillActivationCell({ value, record }: FsCellProps) {
+  return (
+    <ActivationScopeCell
+      kind="skill"
+      resourceId={String(record?.id ?? '')}
+      summary={String(value ?? '')}
+    />
+  )
+}
+
 export const skillsChrome = {
   cells: {
+    activationScope: SkillActivationCell,
     fileList: SkillFilesCell,
   },
 }

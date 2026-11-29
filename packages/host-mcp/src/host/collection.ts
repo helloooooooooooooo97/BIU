@@ -13,6 +13,7 @@ function asRecord(
     transport: row.transport,
     status: row.status,
     enabled: row.enabled,
+    activationScope: row.activationScope ?? (row.builtin ? '内置' : row.enabled ? '仅自己 · 全部代理' : '停用'),
     builtin: row.builtin,
     command: row.command,
     args: row.args,
@@ -125,7 +126,7 @@ export function mcpCollection(mcp: McpService): CollectionSpec {
     },
     records: { update: true, create: true, delete: true, allocateId: false },
     schema: {
-      columns: ['title', 'transport', 'status', 'enabled', 'command', 'args', 'url', 'toolCount', 'totalToolCount', 'allow', 'deny', 'error'],
+      columns: ['title', 'transport', 'status', 'activationScope', 'enabled', 'command', 'args', 'url', 'toolCount', 'totalToolCount', 'allow', 'deny', 'error'],
       fields: {
         title: {
           type: 'string',
@@ -141,6 +142,12 @@ export function mcpCollection(mcp: McpService): CollectionSpec {
           description: 'stdio 走子进程（填 command），http / sse 走远端（填 url）',
         },
         status: { type: 'select', label: '状态', enum: ['idle', 'connecting', 'ready', 'error'] },
+        activationScope: {
+          type: 'string',
+          label: '启用范围',
+          writable: false,
+          description: '谁启用（停用/仅自己/空间默认）以及对哪些代理生效（全部/指定/仅手动）',
+        },
         enabled: { type: 'boolean', label: '已启用', writable: true, description: '打开即连接，关掉即断开' },
         builtin: { type: 'boolean', label: '内置' },
         command: { type: 'string', label: '命令', writable: true, description: 'stdio：可执行文件，例如 npx。PATH 不确定时写绝对路径。' },
