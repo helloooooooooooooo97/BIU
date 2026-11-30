@@ -14,8 +14,8 @@ export const SHELL_LAYOUTS: ReadonlyArray<{
   hint: string
   columns: readonly ['sidebar' | 'chat' | 'inspector', 'sidebar' | 'chat' | 'inspector', 'sidebar' | 'chat' | 'inspector']
 }> = [
-  { id: 'default', label: '标准（左中右）', hint: '侧栏 · 会话 · 工作台', columns: ['sidebar', 'chat', 'inspector'] },
-  { id: 'inspector-left', label: '工作台居左', hint: '侧栏 · 工作台 · 会话', columns: ['sidebar', 'inspector', 'chat'] },
+  { id: 'inspector-left', label: '工作台居中（默认）', hint: '侧栏 · 工作台 · 会话', columns: ['sidebar', 'inspector', 'chat'] },
+  { id: 'default', label: '会话居中', hint: '侧栏 · 会话 · 工作台', columns: ['sidebar', 'chat', 'inspector'] },
 ]
 
 const LAYOUT_SET = new Set<ShellLayoutMode>(SHELL_LAYOUTS.map((item) => item.id))
@@ -146,11 +146,11 @@ export function readLayout(): ShellLayoutMode {
     const attr = normalizeLayout(document.documentElement.getAttribute('data-shell-layout'))
     if (attr) return attr
   }
-  return 'default'
+  return 'inspector-left'
 }
 
 export function applyLayout(layout: ShellLayoutMode) {
-  const next = normalizeLayout(layout) ?? 'default'
+  const next = normalizeLayout(layout) ?? 'inspector-left'
   currentLayout = next
   themeVersion += 1
   if (typeof document !== 'undefined') {

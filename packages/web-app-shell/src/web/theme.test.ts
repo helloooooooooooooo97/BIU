@@ -30,6 +30,9 @@ test('appearance settings persist only to global localStorage without backend ne
   }) as typeof fetch
 
   try {
+    // Default layout without stored preference is workbench-centered (inspector-left)
+    assert.equal(readLayout(), 'inspector-left')
+
     await persistTheme('dark')
     assert.equal(readTheme(), 'dark')
     assert.equal(document.documentElement.classList.contains('dark'), true)
