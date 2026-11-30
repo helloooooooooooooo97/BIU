@@ -541,3 +541,66 @@ test('pasting copied table range inserts merged chip while Cmd+Shift+V falls bac
   }
 })
 
+test('ChannelComposer scrolls active @mention option into view on ArrowDown/ArrowUp without hijacking hover', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(JSON.stringify({ items: [] }), { status: 200 })),
+  )
+
+  const scrollSpy = vi.fn()
+  const originalScrollIntoView = Element.prototype.scrollIntoView
+  Element.prototype.scrollIntoView = scrollSpy
+
+  try {
+    const view = render(
+      <MemoryRouter initialEntries={['/channels/ch-1']}>
+        <ChannelComposer
+          channelId="ch-1"
+          isDm={false}
+          members={MEMBERS}
+          resolveAvatar={() => undefined}
+          replyTo={null}
+          onClearReplyTo={() => {}}
+          onError={() => {}}
+        />
+      </MemoryRouter>,
+    )
+
+    const input = await waitFor(() => view.getByTestId('channel-composer-input'))
+    fireEvent.click(view.getByTestId('channel-mention-btn'))
+    const menu = await waitFor(() => view.getByTestId('channel-mention-menu'))
+    const options = [...menu.querySelectorAll<HTMLElement>('[role="option"]')]
+    assert.ok(options.length >= 3)
+
+    // 键盘向下移动：高亮项切换并自动 scrollIntoView({ block: 'nearest' })
+    scrollSpy.mockClear()
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    await waitFor(() => {
+      assert.equal(options[1]?.getAttribute('aria-selected'), 'true')
+      assert.equal(scrollSpy.mock.calls.length, 1)
+    })
+    assert.deepEqual(scrollSpy.mock.calls[0], [{ block: 'nearest' }])
+
+    // 鼠标悬停切换：不触发 scrollIntoView
+    scrollSpy.mockClear()
+    fireEvent.mouseEnter(options[2]!)
+    await waitFor(() => {
+      assert.equal(options[2]?.getAttribute('aria-selected'), 'true')
+    })
+    assert.equal(scrollSpy.mock.calls.length, 0)
+
+    // 键盘向上回到首项（索引 0）：scrollTop 归零以露出顶部分组标题
+    menu.scrollTop = 120
+    fireEvent.keyDown(input, { key: 'ArrowUp' })
+    await waitFor(() => assert.equal(options[1]?.getAttribute('aria-selected'), 'true'))
+    fireEvent.keyDown(input, { key: 'ArrowUp' })
+    await waitFor(() => {
+      assert.equal(options[0]?.getAttribute('aria-selected'), 'true')
+      assert.equal(menu.scrollTop, 0)
+    })
+  } finally {
+    Element.prototype.scrollIntoView = originalScrollIntoView
+  }
+})
+
+

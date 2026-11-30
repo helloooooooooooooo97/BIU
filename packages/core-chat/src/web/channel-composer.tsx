@@ -207,6 +207,8 @@ export const ChannelComposer = memo(
     const [mentionTrigger, setMentionTrigger] = useState<ChannelMentionTrigger | null>(null)
     const [mentionIdx, setMentionIdx] = useState(0)
     const [pageMentions, setPageMentions] = useState<PageMentionItem[]>([])
+    const mentionMenuRef = useRef<HTMLDivElement>(null)
+    const mentionKeyboardNavRef = useRef(false)
 
     const { refs: pickRefs } = usePickState(pick)
 
@@ -338,6 +340,22 @@ export const ChannelComposer = memo(
     useEffect(() => {
       setMentionIdx(0)
     }, [mentionTrigger?.query, mentionTrigger === null, allMentionOptions.length])
+
+    // 键盘上下切换 @ 候选项时自动滚动弹层，保证当前高亮项始终可见
+    useEffect(() => {
+      if (!mentionKeyboardNavRef.current) return
+      mentionKeyboardNavRef.current = false
+      const menu = mentionMenuRef.current
+      if (!menu) return
+      if (mentionIdx === 0) {
+        menu.scrollTop = 0
+        return
+      }
+      const active = menu.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')
+      if (typeof active?.scrollIntoView === 'function') {
+        active.scrollIntoView({ block: 'nearest' })
+      }
+    }, [mentionIdx, mentionTrigger === null, allMentionOptions.length])
 
     const scheduleCanSubmit = useCallback(
       (hasTextOrChips: boolean, attachmentCount: number, immediate = false) => {
@@ -488,11 +506,13 @@ export const ChannelComposer = memo(
           if (trigger !== null && options.length > 0) {
             if (event.key === 'ArrowDown') {
               event.preventDefault()
+              mentionKeyboardNavRef.current = true
               setMentionIdx((i) => (i + 1) % options.length)
               return true
             }
             if (event.key === 'ArrowUp') {
               event.preventDefault()
+              mentionKeyboardNavRef.current = true
               setMentionIdx((i) => (i - 1 + options.length) % options.length)
               return true
             }
@@ -872,6 +892,7 @@ export const ChannelComposer = memo(
         {/* 统一 @ 弹层：分区展示「成员与 Agent」及「页面与记录」 */}
         {mentionTrigger !== null && allMentionOptions.length > 0 ? (
           <div
+            ref={mentionMenuRef}
             className="composer-slash"
             role="listbox"
             aria-label="提及成员、Agent 或页面"
@@ -887,7 +908,10 @@ export const ChannelComposer = memo(
                     role="option"
                     aria-selected={idx === mentionIdx}
                     className={`composer-slash-item !flex items-center gap-2${idx === mentionIdx ? ' is-active' : ''}`}
-                    onMouseEnter={() => setMentionIdx(idx)}
+                    onMouseEnter={() => {
+                      mentionKeyboardNavRef.current = false
+                      setMentionIdx(idx)
+                    }}
                     onMouseDown={(e) => {
                       e.preventDefault()
                       pickOption(opt)
@@ -925,7 +949,10 @@ export const ChannelComposer = memo(
                       role="option"
                       aria-selected={idx === mentionIdx}
                       className={`composer-slash-item !flex items-center gap-2${idx === mentionIdx ? ' is-active' : ''}`}
-                      onMouseEnter={() => setMentionIdx(idx)}
+                      onMouseEnter={() => {
+                      mentionKeyboardNavRef.current = false
+                      setMentionIdx(idx)
+                    }}
                       onMouseDown={(e) => {
                         e.preventDefault()
                         pickOption(opt)
@@ -952,7 +979,10 @@ export const ChannelComposer = memo(
                       role="option"
                       aria-selected={idx === mentionIdx}
                       className={`composer-slash-item !flex items-center gap-2${idx === mentionIdx ? ' is-active' : ''}`}
-                      onMouseEnter={() => setMentionIdx(idx)}
+                      onMouseEnter={() => {
+                      mentionKeyboardNavRef.current = false
+                      setMentionIdx(idx)
+                    }}
                       onMouseDown={(e) => {
                         e.preventDefault()
                         pickOption(opt)
