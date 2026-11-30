@@ -5187,8 +5187,8 @@ html.dark .shell-workspace-menu-action svg {
 
 .brand-corner-cluster {
   position: fixed;
-  right: 8px;
-  bottom: 8px;
+  right: 16px;
+  bottom: 16px;
   z-index: var(--biu-z-corner);
   display: flex;
   overflow: visible;
@@ -5199,8 +5199,8 @@ html.dark .shell-workspace-menu-action svg {
 
 .session-inspector > .brand-corner-cluster {
   position: absolute;
-  right: 8px;
-  bottom: 8px;
+  right: 16px;
+  bottom: 16px;
 }
 
 .brand-corner-leading {
