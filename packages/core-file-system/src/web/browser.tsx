@@ -2592,30 +2592,19 @@ export function CollectionBrowser({
   const pagePrefs = getPagePrefs()
   useLayoutEffect(() => {
     if (!inspectorPaneId || !embed || detailId) return
-    const canShare = Boolean(activeViewId) && isShareableCollection(collectionPath, schema)
+    if (!activeViewId) {
+      reportInspectorPaneMenu(inspectorPaneId, null)
+      return
+    }
     reportInspectorPaneMenu(
       inspectorPaneId,
       <ViewPaneMenu
         collectionPath={collectionPath}
         viewId={activeViewId}
-        share={
-          canShare && activeViewId && !activeView?.ephemeral ? (
-            <SharePanel
-              embedded
-              localOnly={localData}
-              target={{
-                kind: 'record',
-                collection: VIEWS_COLLECTION_PATH,
-                recordId: `${collectionPath.replace(/^\/+/, '')}::${activeViewId}`,
-                title: activeView?.name ?? title,
-              }}
-            />
-          ) : null
-        }
       />,
     )
     return () => reportInspectorPaneMenu(inspectorPaneId, null)
-  }, [activeView?.name, activeViewId, collectionPath, detailId, embed, inspectorPaneId, localData, title])
+  }, [activeViewId, collectionPath, detailId, embed, inspectorPaneId])
 
   useEffect(() => {
     hydratedDetail.current = ''
