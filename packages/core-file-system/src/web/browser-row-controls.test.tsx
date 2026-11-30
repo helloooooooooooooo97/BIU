@@ -129,14 +129,14 @@ describe('RecordActions activation popover & unified share action', () => {
     })
     assert.ok(fetchMock.mock.calls.some(([arg]) => String(arg).includes('/api/activations/resource')))
 
-    // 浮窗内点击「仅自己」立刻展示交付反馈，且切到 disable 时浮窗保持打开以便继续配代理范围
+    // 浮窗内点击「已启用」立刻展示交付反馈，且切到 disable 时浮窗保持打开以便继续配代理范围
     await waitFor(() => {
-      const btn = screen.getByRole('button', { name: '仅自己' }) as HTMLButtonElement
+      const btn = screen.getByRole('button', { name: '已启用' }) as HTMLButtonElement
       assert.equal(btn.disabled, false)
     })
-    fireEvent.click(screen.getByRole('button', { name: '仅自己' }))
+    fireEvent.click(screen.getByRole('button', { name: '已启用' }))
     await waitFor(() => {
-      assert.match(screen.getByTestId('activation-scope-feedback').textContent ?? '', /已设为仅自己/)
+      assert.match(screen.getByTestId('activation-scope-feedback').textContent ?? '', /已启用/)
     })
 
     const rowOn: DbRecord = { id: 'demo-skill', title: '演示技能', enabled: true, activationScope: '仅自己 · 全部代理' }
@@ -221,13 +221,13 @@ describe('RecordActions activation popover & unified share action', () => {
 
     fireEvent.click(screen.getByTestId('activation-scope-caret-plugin-demo-plugin'))
     await waitFor(() => {
-      const btn = screen.getByRole('button', { name: '空间默认' }) as HTMLButtonElement
+      const btn = screen.getByRole('button', { name: '停用' }) as HTMLButtonElement
       assert.equal(btn.disabled, false)
     })
 
-    fireEvent.click(screen.getByRole('button', { name: '空间默认' }))
+    fireEvent.click(screen.getByRole('button', { name: '停用' }))
     await waitFor(() => {
-      assert.match(screen.getByTestId('activation-scope-feedback').textContent ?? '', /已设为空间默认/)
+      assert.match(screen.getByTestId('activation-scope-feedback').textContent ?? '', /已停用/)
     })
     await waitFor(
       () => {

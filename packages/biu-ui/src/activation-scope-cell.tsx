@@ -1,4 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import {
+  ChatBubbleLeftRightIcon,
+  ChevronDownIcon,
+  ShieldCheckIcon,
+  Squares2X2Icon,
+  UsersIcon,
+} from '@heroicons/react/16/solid'
 import { apiFetch } from './api-client.ts'
 import { HeadlessPopover } from './headless-popover.tsx'
 
@@ -20,10 +27,9 @@ interface ResourceActivationDetail {
     enabled: boolean
     targetMode: ActivationTargetMode
     agentIds: string[]
-    source: 'workspace' | 'personal' | 'legacy' | 'agent-only' | 'off'
+    source: 'personal' | 'legacy' | 'agent-only' | 'off'
     summary: string
-    workspaceDefault: ActivationRuleDto | null
-    personalOverride: ActivationRuleDto | null
+    personalRule: ActivationRuleDto | null
     agentOnIds: string[]
     agentOffIds: string[]
   }
@@ -111,44 +117,19 @@ function ActionSpinner() {
 }
 
 function ShieldIcon() {
-  return (
-    <svg aria-hidden viewBox="0 0 16 16" width="12" height="12" fill="currentColor">
-      <path
-        fillRule="evenodd"
-        d="M7.605 2.112a.75.75 0 0 1 .79 0l5.25 3.25A.75.75 0 0 1 14 6v2.192c0 2.752-1.766 5.197-4.379 6.068l-1.384.462a.75.75 0 0 1-.474 0l-1.384-.462A6.39 6.39 0 0 1 2 8.192V6a.75.75 0 0 1 .355-.638l5.25-3.25Zm2.97 4.463a.75.75 0 1 0-1.15-.96l-2.16 2.592-.72-.72a.75.75 0 0 0-1.06 1.06l1.3 1.3a.75.75 0 0 0 1.106-.05l2.684-3.222Z"
-        clipRule="evenodd"
-      />
-    </svg>
-  )
+  return <ShieldCheckIcon aria-hidden width={12} height={12} />
 }
 
 function ChannelGlyph() {
-  return (
-    <svg aria-hidden viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
-      <path d="M1 8.849c0 1 .738 1.851 1.734 1.947L3 10.82v2.429a.75.75 0 0 0 1.28.53l1.82-1.82A3.484 3.484 0 0 1 5.5 10V9A3.5 3.5 0 0 1 9 5.5h4V4.151c0-1-.739-1.851-1.734-1.947a44.539 44.539 0 0 0-8.532 0C1.738 2.3 1 3.151 1 4.151V8.85Z" />
-      <path d="M7 9a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v1a2 2 0 0 1-2 2h-.25v1.25a.75.75 0 0 1-1.28.53L9.69 12H9a2 2 0 0 1-2-2V9Z" />
-    </svg>
-  )
+  return <ChatBubbleLeftRightIcon aria-hidden width={13} height={13} />
 }
 
 function ViewGlyph() {
-  return (
-    <svg aria-hidden viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
-      <path
-        fillRule="evenodd"
-        d="M2 4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4Zm1.5 2.5v5.5a.5.5 0 0 0 .5.5h3.25v-6H3.5Zm5.25 0v6H12a.5.5 0 0 0 .5-.5V6.5H8.75Z"
-        clipRule="evenodd"
-      />
-    </svg>
-  )
+  return <Squares2X2Icon aria-hidden width={13} height={13} />
 }
 
 function UsersGlyph() {
-  return (
-    <svg aria-hidden viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
-      <path d="M8.5 4.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM10.9 12.006c.11.542-.348.994-.9.994H2c-.553 0-1.01-.452-.902-.994a5.002 5.002 0 0 1 9.803 0ZM14.002 12h-1.59a2.556 2.556 0 0 0-.04-.29 6.476 6.476 0 0 0-1.167-2.603 3.002 3.002 0 0 1 3.633 1.911c.18.522-.283.982-.836.982ZM12 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z" />
-    </svg>
-  )
+  return <UsersIcon aria-hidden width={13} height={13} />
 }
 
 function BatchGrantPopover({
@@ -729,16 +710,13 @@ function ActivationScopeCellInner({
   }
 
   const eff = detail?.effective
-  const summaryIsWorkspace = displaySummary.includes('空间默认') && !displaySummary.includes('已个人关闭')
-  const summaryIsOff = !displaySummary || displaySummary === '停用' || displaySummary.includes('已个人关闭')
-  const isWorkspaceActive = eff ? eff.source === 'workspace' && eff.enabled : summaryIsWorkspace
-  const isPersonalActive = eff ? (eff.source === 'personal' || eff.source === 'legacy') && eff.enabled : !summaryIsOff && !summaryIsWorkspace
-  const isOff = eff ? !eff.enabled : summaryIsOff
-  const currentScopeKind: 'workspace' | 'account' = isWorkspaceActive && detail?.canManageWorkspace ? 'workspace' : 'account'
+  const summaryIsOff = !displaySummary || displaySummary === '停用'
+  const isPersonalActive = eff ? eff.enabled : !summaryIsOff
+  const isOff = !isPersonalActive
   const currentTargetMode: ActivationTargetMode = eff?.targetMode ?? 'all'
   const selectedIds = eff?.agentIds ?? []
 
-  const isOnVisual = displaySummary !== '停用' && !displaySummary.includes('已个人关闭')
+  const isOnVisual = displaySummary !== '停用'
 
   const triggerEl =
     trigger ??
@@ -755,13 +733,7 @@ function ActivationScopeCellInner({
         disabled={disabled}
         onClick={(e) => e.stopPropagation()}
       >
-        <svg aria-hidden viewBox="0 0 16 16" width="12" height="12" fill="currentColor">
-          <path
-            fillRule="evenodd"
-            d="M4.22 6.22a.75.75 0 0 1 1.06 0L8 8.94l2.72-2.72a.75.75 0 1 1 1.06 1.06l-3.25 3.25a.75.75 0 0 1-1.06 0L4.22 7.28a.75.75 0 0 1 0-1.06Z"
-            clipRule="evenodd"
-          />
-        </svg>
+        <ChevronDownIcon aria-hidden width={12} height={12} />
       </button>
     ) : (
       <button
@@ -793,7 +765,7 @@ function ActivationScopeCellInner({
       >
         <div className="biu-act-section">
           <div className="biu-act-label">
-            <span>启用层级</span>
+            <span>个人状态</span>
             {saving ? (
               <span className="biu-act-status is-saving" role="status">
                 保存中…
@@ -802,24 +774,9 @@ function ActivationScopeCellInner({
               <span className="biu-act-status" role="status" data-testid="activation-scope-feedback">
                 ✓ {feedback}
               </span>
-            ) : eff?.personalOverride && eff.workspaceDefault ? (
-              <button
-                type="button"
-                className="biu-act-link"
-                disabled={saving}
-                onClick={() =>
-                  void mutate(
-                    'reset',
-                    { scopeKind: 'account', reset: true },
-                    { feedbackLabel: '已恢复空间默认', autoClose: kind === 'plugin' },
-                  )
-                }
-              >
-                恢复继承空间默认
-              </button>
             ) : null}
           </div>
-          <div className="biu-act-seg">
+          <div className="biu-act-seg" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
             <button
               type="button"
               className={`biu-act-btn${isOff ? ' is-active' : ''}${savingKey === 'off' ? ' is-saving' : ''}`}
@@ -855,62 +812,16 @@ function ActivationScopeCellInner({
                     targetMode: currentTargetMode,
                     agentIds: selectedIds,
                   },
-                  { feedbackLabel: '已设为仅自己', autoClose: kind === 'plugin' },
+                  { feedbackLabel: '已启用', autoClose: kind === 'plugin' },
                 )
               }
             >
               {savingKey === 'personal' ? <ActionSpinner /> : null}
-              <span>仅自己</span>
-            </button>
-            <button
-              type="button"
-              className={`biu-act-btn${isWorkspaceActive ? ' is-active' : ''}${savingKey === 'workspace' ? ' is-saving' : ''}`}
-              aria-busy={savingKey === 'workspace' || undefined}
-              disabled={saving || loading || !detail?.canManageWorkspace}
-              title={
-                detail?.isPrivate
-                  ? '请先将分享范围改为「空间」'
-                  : !detail?.canManageWorkspace
-                    ? '仅空间管理员可设为空间默认'
-                    : '空间内所有成员默认启用'
-              }
-              onClick={() =>
-                void mutate(
-                  'workspace',
-                  {
-                    scopeKind: 'workspace',
-                    enabled: true,
-                    targetMode: currentTargetMode,
-                    agentIds: selectedIds,
-                  },
-                  { feedbackLabel: '已设为空间默认', autoClose: kind === 'plugin' },
-                )
-              }
-            >
-              {savingKey === 'workspace' ? <ActionSpinner /> : null}
-              <span>空间默认</span>
+              <span>已启用</span>
             </button>
           </div>
-          {detail?.isPrivate ? (
-            <p className="biu-act-hint">当前记录为私人可见；分享给空间后，管理员可设为「空间默认」。</p>
-          ) : eff?.workspaceDefault?.enabled && detail?.canManageWorkspace && !isWorkspaceActive ? (
-            <button
-              type="button"
-              className="biu-act-link"
-              style={{ alignSelf: 'flex-start' }}
-              disabled={saving}
-              onClick={() =>
-                void mutate(
-                  'workspace-off',
-                  { scopeKind: 'workspace', enabled: false },
-                  { feedbackLabel: '已关闭空间默认', autoClose: kind === 'plugin' },
-                )
-              }
-            >
-              关闭全空间默认
-            </button>
-          ) : kind !== 'plugin' && isOff ? (
-            <p className="biu-act-hint">选择「仅自己」或「空间默认」启用后，可继续指定生效的代理范围。</p>
+          {kind !== 'plugin' && isOff ? (
+            <p className="biu-act-hint">启用后可指定自动生效的代理范围。</p>
           ) : null}
         </div>
 
@@ -929,7 +840,7 @@ function ActivationScopeCellInner({
                   void mutate(
                     'mode:all',
                     {
-                      scopeKind: currentScopeKind,
+                      scopeKind: 'account',
                       enabled: true,
                       targetMode: 'all',
                     },
@@ -949,7 +860,7 @@ function ActivationScopeCellInner({
                   void mutate(
                     'mode:selected',
                     {
-                      scopeKind: currentScopeKind,
+                      scopeKind: 'account',
                       enabled: true,
                       targetMode: 'selected',
                       agentIds: selectedIds,
@@ -970,7 +881,7 @@ function ActivationScopeCellInner({
                   void mutate(
                     'mode:manual',
                     {
-                      scopeKind: currentScopeKind,
+                      scopeKind: 'account',
                       enabled: true,
                       targetMode: 'manual',
                     },
@@ -983,7 +894,7 @@ function ActivationScopeCellInner({
               </button>
             </div>
             {currentTargetMode === 'manual' ? (
-              <p className="biu-act-hint">不自动注入代理上下文，仅在对话中点名或在单个代理浮窗里单独开启时生效。</p>
+              <p className="biu-act-hint">不自动注入代理上下文，仅在对话中点名或在代理能力面板单独开启时生效。</p>
             ) : null}
             {currentTargetMode === 'selected' ? (
               <>
@@ -1013,7 +924,7 @@ function ActivationScopeCellInner({
                               void mutate(
                                 `agent:${agent.id}`,
                                 {
-                                  scopeKind: currentScopeKind,
+                                  scopeKind: 'account',
                                   enabled: true,
                                   targetMode: 'selected',
                                   agentIds: next,
@@ -1033,15 +944,6 @@ function ActivationScopeCellInner({
               </>
             ) : null}
           </div>
-        ) : null}
-
-        {kind !== 'plugin' && eff && (eff.agentOnIds.length > 0 || eff.agentOffIds.length > 0) ? (
-          <p className="biu-act-hint">
-            代理单独覆盖：
-            {eff.agentOnIds.length > 0 ? `开启 ${eff.agentOnIds.length} 个` : ''}
-            {eff.agentOnIds.length > 0 && eff.agentOffIds.length > 0 ? ' · ' : ''}
-            {eff.agentOffIds.length > 0 ? `屏蔽 ${eff.agentOffIds.length} 个` : ''}
-          </p>
         ) : null}
 
         {loading && !detail ? <p className="biu-act-hint">读取配置中…</p> : null}

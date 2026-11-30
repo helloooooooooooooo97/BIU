@@ -8,7 +8,6 @@ import {
   type ActivationResourceKind,
   type ActivationScopeKind,
   type ActivationTargetMode,
-  type AgentOverrideState,
 } from '@biu/host-plugin-loader/activation'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
@@ -230,12 +229,10 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
               toolCount: row.toolCount,
               totalToolCount: row.totalToolCount,
               error: row.error ?? '',
-              agentOverride: 'inherit' as AgentOverrideState,
               active: true,
               autoInject: true,
               reason: 'all',
               sourceLabel: '内置',
-              inheritedSourceLabel: '内置',
             }
           }
           const bundle = mcpBundles.get(row.id) ?? emptyActivationBundle()
@@ -252,12 +249,10 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
             toolCount: row.toolCount,
             totalToolCount: row.totalToolCount,
             error: row.error ?? '',
-            agentOverride: resolved.agentOverride,
             active: resolved.active,
             autoInject: resolved.autoInject,
             reason: resolved.reason,
             sourceLabel: resolved.sourceLabel,
-            inheritedSourceLabel: resolved.inheritedSourceLabel,
           }
         })
 
@@ -282,12 +277,10 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
             name: row.name,
             description: row.description,
             source: row.source,
-            agentOverride: resolved.agentOverride,
             active: resolved.active,
             autoInject: resolved.autoInject,
             reason: resolved.reason,
             sourceLabel: resolved.sourceLabel,
-            inheritedSourceLabel: resolved.inheritedSourceLabel,
           }
         })
 
@@ -322,8 +315,8 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       const kind = parseKind(body.resourceKind)
       const resourceId = String(body.resourceId ?? '').trim()
       const scopeKind = String(body.scopeKind ?? '').trim() as ActivationScopeKind
-      if (!kind || !resourceId || (scopeKind !== 'workspace' && scopeKind !== 'account' && scopeKind !== 'agent')) {
-        route.send(400, { error: '参数无效：需要 resourceKind、resourceId 与 scopeKind' })
+      if (!kind || !resourceId || (scopeKind !== 'account' && scopeKind !== 'agent')) {
+        route.send(400, { error: '参数无效：需要 resourceKind、resourceId 与 scopeKind (account | agent)' })
         return
       }
       if (!canRead(actor.accountId, actor.workspaceId, actor.rbac, kind, resourceId)) {
@@ -331,52 +324,18 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
         return
       }
 
-      if (scopeKind === 'workspace') {
-        if (!actor.canManageWorkspace) {
-          route.send(403, { error: '只有空间管理员可以修改空间默认启用范围' })
-          return
-        }
+      if (scopeKind === 'account') {
         const wantsEnabled = body.enabled !== false
-        if (wantsEnabled && isRecordPrivate(actor.workspaceId, actor.rbac, kind, resourceId)) {
-          route.send(400, { error: '私人记录不能设为空间默认启用，请先将分享范围改为「空间」' })
-          return
-        }
-        if (body.reset === true) {
-          account.store.activations.clearRule({
-            workspaceId: actor.workspaceId,
-            resourceKind: kind,
-            resourceId,
-            scopeKind: 'workspace',
-          })
+        if (kind === 'plugin') {
+          account.store.setPluginLoad(actor.accountId, actor.workspaceId, resourceId, wantsEnabled)
         } else {
           account.store.activations.setRule({
             workspaceId: actor.workspaceId,
             resourceKind: kind,
             resourceId,
-            scopeKind: 'workspace',
+            scopeKind: 'account',
+            accountId: actor.accountId,
             enabled: wantsEnabled,
-            targetMode: normalizeTargetMode(body.targetMode, kind) as ActivationTargetMode,
-            agentIds: normalizeAgentIds(body.agentIds),
-            updatedBy: actor.accountId,
-          })
-        }
-      } else if (scopeKind === 'account') {
-        if (body.reset === true) {
-          account.store.activations.clearRule({
-            workspaceId: actor.workspaceId,
-            resourceKind: kind,
-            resourceId,
-            scopeKind: 'account',
-            accountId: actor.accountId,
-          })
-        } else {
-          account.store.activations.setRule({
-            workspaceId: actor.workspaceId,
-            resourceKind: kind,
-            resourceId,
-            scopeKind: 'account',
-            accountId: actor.accountId,
-            enabled: body.enabled !== false,
             targetMode: normalizeTargetMode(body.targetMode, kind) as ActivationTargetMode,
             agentIds: normalizeAgentIds(body.agentIds),
             updatedBy: actor.accountId,
@@ -385,7 +344,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       } else {
         // scopeKind === 'agent'
         if (kind === 'plugin') {
-          route.send(400, { error: '纯界面插件不支持按单个代理覆盖' })
+          route.send(400, { error: '纯界面插件不支持按单个代理开关' })
           return
         }
         const agentId = String(body.agentId ?? '').trim()
@@ -408,31 +367,24 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
             return
           }
         }
-        const override = String(body.override ?? '').trim() as AgentOverrideState
         const targetOwner = agentOwner || actor.accountId
-        if (body.reset === true || override === 'inherit') {
-          account.store.activations.clearRule({
-            workspaceId: actor.workspaceId,
-            resourceKind: kind,
-            resourceId,
-            scopeKind: 'agent',
-            accountId: targetOwner,
-            agentId,
-          })
-        } else {
-          const on = override ? override === 'on' : body.enabled !== false
-          account.store.activations.setRule({
-            workspaceId: actor.workspaceId,
-            resourceKind: kind,
-            resourceId,
-            scopeKind: 'agent',
-            accountId: targetOwner,
-            agentId,
-            enabled: on,
-            targetMode: 'all',
-            updatedBy: actor.accountId,
-          })
-        }
+        const on =
+          body.override === 'on'
+            ? true
+            : body.override === 'off'
+              ? false
+              : body.enabled !== false
+        account.store.activations.setRule({
+          workspaceId: actor.workspaceId,
+          resourceKind: kind,
+          resourceId,
+          scopeKind: 'agent',
+          accountId: targetOwner,
+          agentId,
+          enabled: on,
+          targetMode: 'all',
+          updatedBy: actor.accountId,
+        })
       }
 
       // 触发运行时挂载 / 连接同步 + 广播表格刷新

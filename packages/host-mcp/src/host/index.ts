@@ -590,8 +590,8 @@ export class McpService extends Service {
           scopeKind: 'account',
           accountId: actCtx.accountId,
           enabled,
-          targetMode: current.personalOverride?.targetMode ?? current.workspaceDefault?.targetMode ?? 'all',
-          agentIds: current.personalOverride?.agentIds ?? current.workspaceDefault?.agentIds ?? [],
+          targetMode: current.personalRule?.targetMode ?? 'all',
+          agentIds: current.personalRule?.agentIds ?? [],
           updatedBy: actCtx.accountId,
         })
       }
@@ -611,7 +611,7 @@ export class McpService extends Service {
         resourceId: id,
         accountId: actCtx.accountId,
       })
-      if (current.personalOverride || current.workspaceDefault) {
+      if (current.personalRule) {
         actCtx.activations.setRule({
           workspaceId: actCtx.workspaceId,
           resourceKind: 'mcp',
@@ -619,8 +619,8 @@ export class McpService extends Service {
           scopeKind: 'account',
           accountId: actCtx.accountId,
           enabled,
-          targetMode: current.personalOverride?.targetMode ?? current.workspaceDefault?.targetMode ?? 'all',
-          agentIds: current.personalOverride?.agentIds ?? current.workspaceDefault?.agentIds ?? [],
+          targetMode: current.personalRule?.targetMode ?? 'all',
+          agentIds: current.personalRule?.agentIds ?? [],
           updatedBy: actCtx.accountId,
         })
       }

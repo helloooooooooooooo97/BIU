@@ -2862,20 +2862,10 @@ export class CollabStore {
       resourceId: pluginId,
       accountId,
     })
-    if (bundle.personalOverride) return bundle.personalOverride.enabled
+    if (bundle.personalRule) return bundle.personalRule.enabled
     const install = this.getUserPluginInstall(accountId, workspaceId, pluginId)
     if (install) return install.enabled
-    if (this.hasPluginLoad(accountId, workspaceId, pluginId)) return true
-    if (bundle.workspaceDefault?.enabled) {
-      if (isRegisteredBuiltinPlugin(pluginId)) return true
-      const decision = this.authorization.authorize(
-        { type: 'account', accountId, workspaceId },
-        'resource:read',
-        { type: 'record', workspaceId, collection: '/plugins', recordId: pluginId },
-      )
-      return decision.allowed
-    }
-    return false
+    return this.hasPluginLoad(accountId, workspaceId, pluginId)
   }
 
   hasPluginLoad(accountId: string, workspaceId: string, pluginId: string) {
@@ -2910,11 +2900,9 @@ export class CollabStore {
         out.delete(pluginId)
         continue
       }
-      if (bundle.personalOverride) {
-        if (bundle.personalOverride.enabled) out.add(pluginId)
+      if (bundle.personalRule) {
+        if (bundle.personalRule.enabled) out.add(pluginId)
         else out.delete(pluginId)
-      } else if (bundle.workspaceDefault?.enabled) {
-        if (this.canAccessPlugin(accountId, workspaceId, pluginId)) out.add(pluginId)
       }
     }
     return [...out].sort()
@@ -2960,7 +2948,6 @@ export class CollabStore {
     } catch {
       /* table not yet migrated in isolated test db */
     }
-    for (const id of this.activations.workspaceDefaultEnabledIds('plugin')) out.add(id)
     try {
       const personalRows = this.db
         .prepare(
@@ -2982,12 +2969,6 @@ export class CollabStore {
     if (loaded && this.isPluginTakenDown(id)) {
       throw new CollabError('该插件已被超级管理员合规下架', 403)
     }
-    const bundle = this.activations.bundleFor({
-      workspaceId,
-      resourceKind: 'plugin',
-      resourceId: id,
-      accountId,
-    })
     this.setUserPluginInstallEnabled(accountId, workspaceId, id, loaded, now)
     if (loaded) {
       this.db
@@ -2998,53 +2979,21 @@ export class CollabStore {
            DO UPDATE SET loaded_at = excluded.loaded_at`,
         )
         .run(workspaceId, accountId, id, now)
-      if (bundle.workspaceDefault?.enabled) {
-        // 恢复继承空间默认
-        this.activations.clearRule({
-          workspaceId,
-          resourceKind: 'plugin',
-          resourceId: id,
-          scopeKind: 'account',
-          accountId,
-        })
-      } else if (bundle.personalOverride && !bundle.personalOverride.enabled) {
-        this.activations.setRule({
-          workspaceId,
-          resourceKind: 'plugin',
-          resourceId: id,
-          scopeKind: 'account',
-          accountId,
-          enabled: true,
-          updatedBy: accountId,
-          now,
-        })
-      }
-      return
+    } else {
+      this.db
+        .prepare('DELETE FROM plugin_loads WHERE workspace_id = ? AND account_id = ? AND plugin_id = ?')
+        .run(workspaceId, accountId, id)
     }
-    this.db
-      .prepare('DELETE FROM plugin_loads WHERE workspace_id = ? AND account_id = ? AND plugin_id = ?')
-      .run(workspaceId, accountId, id)
-    if (bundle.workspaceDefault?.enabled) {
-      // 空间默认开启时，个人关闭必须记一条 personalOverride(enabled=false)
-      this.activations.setRule({
-        workspaceId,
-        resourceKind: 'plugin',
-        resourceId: id,
-        scopeKind: 'account',
-        accountId,
-        enabled: false,
-        updatedBy: accountId,
-        now,
-      })
-    } else if (bundle.personalOverride) {
-      this.activations.clearRule({
-        workspaceId,
-        resourceKind: 'plugin',
-        resourceId: id,
-        scopeKind: 'account',
-        accountId,
-      })
-    }
+    this.activations.setRule({
+      workspaceId,
+      resourceKind: 'plugin',
+      resourceId: id,
+      scopeKind: 'account',
+      accountId,
+      enabled: loaded,
+      updatedBy: accountId,
+      now,
+    })
   }
 
   ensurePluginOwnerAssignments(pluginId: string, now = Date.now()) {
