@@ -992,6 +992,7 @@ export const DataSidebar = memo(function DataSidebar({
   }
 
   function revealTable(_tableStateKey: string, path: string, viewId?: string) {
+    if (viewId) setPendingPick({ path, viewId })
     onOpenTable?.(path, viewId)
   }
 
@@ -1006,9 +1007,15 @@ export const DataSidebar = memo(function DataSidebar({
       const tableStateKey = `${group}:${table.path}`
       const open = openTables[tableStateKey] ?? false
       const listed = viewsFor(table.path)
+      const hasActiveChildView = open && listed.some((view) => view.id === litViewId)
+      const tableActive = table.path === litPath && !hasActiveChildView
       return (
         <div key={`${group}:${table.path}`} className="flex min-w-0 flex-col gap-px" data-collection-kind={group}>
-          <div className="sidebar-group-head" onClick={onSidebarRowClick}>
+          <div
+            className={`sidebar-group-head${tableActive ? ' is-active' : ''}`}
+            aria-current={tableActive ? 'page' : undefined}
+            onClick={onSidebarRowClick}
+          >
             <div
               className="flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md text-left text-[14px] font-medium tracking-normal text-inherit"
               title={name}

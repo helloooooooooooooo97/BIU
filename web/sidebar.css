@@ -697,7 +697,11 @@ html.dark .fsdb-views {
 .fsdb-views .chat-session-row:hover .chat-session-row-main>span>svg,
 .app-side-bar .chat-session-row.is-active .chat-session-row-main>span>svg,
 .chat-sidebar-popover .chat-session-row.is-active .chat-session-row-main>span>svg,
-.fsdb-views .chat-session-row.is-active .chat-session-row-main>span>svg {
+.fsdb-views .chat-session-row.is-active .chat-session-row-main>span>svg,
+.app-side-bar .sidebar-group-head.is-active .sidebar-rail-icon,
+.fsdb-views .sidebar-group-head.is-active .sidebar-rail-icon,
+.app-side-bar .sidebar-group-head.is-active .sidebar-rail-icon svg,
+.fsdb-views .sidebar-group-head.is-active .sidebar-rail-icon svg {
   color: var(--biu-color-icon-active);
 }.sidebar-group-fold {
   position: relative;
@@ -794,8 +798,16 @@ html.dark .fsdb-views {
   border-radius: 6px;
 }.app-side-bar .sidebar-group-head:hover,
 .chat-sidebar-popover .sidebar-group-head:hover,
-.fsdb-views .sidebar-group-head:hover {
+.fsdb-views .sidebar-group-head:hover,
+.app-side-bar .sidebar-group-head.is-active,
+.chat-sidebar-popover .sidebar-group-head.is-active,
+.fsdb-views .sidebar-group-head.is-active {
   background: var(--biu-color-bg-hover);
+}
+.app-side-bar .sidebar-group-head.is-active,
+.chat-sidebar-popover .sidebar-group-head.is-active,
+.fsdb-views .sidebar-group-head.is-active {
+  color: var(--biu-color-text);
 }.app-side-bar .sidebar-group-head>[role='button'],
 .chat-sidebar-popover .sidebar-group-head>[role='button'],
 .fsdb-views .sidebar-group-head>[role='button'] {
