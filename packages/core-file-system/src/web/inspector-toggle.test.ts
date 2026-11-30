@@ -205,7 +205,7 @@ test('table and view rows only expand from the fold column', () => {
   assert.match(sidebar, /className="flex min-w-0 flex-col gap-px" data-testid="sidebar-user-collections"/)
   assert.match(sidebar, /className="flex min-w-0 flex-col gap-px" data-testid="sidebar-system-collections"/)
   assert.match(sidebar, /className="flex min-w-0 flex-col gap-px" data-collection-kind/)
-  assert.match(sidebar, /className="sidebar-group-head"/)
+  assert.match(sidebar, /className=\{`sidebar-group-head\$\{tableActive \? ' is-active' : ''\}`\}/)
   assert.match(sidebar, /DataIconRail/)
   assert.match(sidebar, /data-dock-tip=\{name\}/)
   assert.doesNotMatch(sidebar, /sidebar-group-head mb-0\.5/)

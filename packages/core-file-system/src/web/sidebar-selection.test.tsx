@@ -275,3 +275,50 @@ test('collapsed data icon rail follows the expanded sidebar order (core -> publi
     .map((button) => button.getAttribute('aria-label'))
   assert.deepEqual(standaloneLabels, expected)
 })
+
+test('active collection header shows is-active highlight when collapsed and hands off to active child view when expanded', () => {
+  const path = '/selection-active-head'
+  const other = '/selection-inactive-head'
+  const view = normalizeSavedView({ id: 'v-active', name: '全部测试表', rank: 0 } as unknown as Parameters<typeof normalizeSavedView>[0])
+  upsertSavedView(path, view)
+  const result = render(
+    <DataSidebar
+      collectionPath={path}
+      title="测试表"
+      tables={[
+        { id: 't1', path, kind: 'collection', label: '测试表', view: null },
+        { id: 't2', path: other, kind: 'collection', label: '其他表', view: null },
+      ]}
+      views={[view]}
+      activeViewId={view.id}
+      onOpenTable={vi.fn()}
+      onApplyView={vi.fn()}
+      onDeleteView={vi.fn()}
+      onAddView={vi.fn()}
+    />,
+  )
+
+  const activeHead = result
+    .getAllByRole('button', { name: '测试表' })
+    .find((btn) => btn.closest('.sidebar-group-head'))!
+    .closest('.sidebar-group-head')!
+  const otherHead = result
+    .getAllByRole('button', { name: '其他表' })
+    .find((btn) => btn.closest('.sidebar-group-head'))!
+    .closest('.sidebar-group-head')!
+
+  // 收起态：当前选中表项自带 is-active 背景高亮，非当前表项不亮
+  assert.equal(activeHead.classList.contains('is-active'), true)
+  assert.equal(activeHead.getAttribute('aria-current'), 'page')
+  assert.equal(otherHead.classList.contains('is-active'), false)
+
+  // 展开态：当前活跃子视图亮起，表头让出高亮避免两行同时实底
+  fireEvent.click(result.getByTestId(`sidebar-toggle-table-${path}`))
+  assert.equal(activeHead.classList.contains('is-active'), false)
+  const childRow = result.getByRole('button', { name: view.name }).closest('.chat-session-row')!
+  assert.equal(childRow.classList.contains('is-active'), true)
+
+  // 再次收起：高亮回到表头
+  fireEvent.click(result.getByTestId(`sidebar-toggle-table-${path}`))
+  assert.equal(activeHead.classList.contains('is-active'), true)
+})
