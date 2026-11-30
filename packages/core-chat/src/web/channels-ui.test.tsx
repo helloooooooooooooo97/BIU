@@ -122,7 +122,8 @@ test('sidebar shows 聊天 section without 成员 section or empty dashed prompt
   assert.ok(imgs.map((el) => el.getAttribute('src')).includes(bobAvatar))
   const bobImg = imgs.find((el) => el.getAttribute('src') === bobAvatar)
   assert.equal(Boolean(bobImg?.className.includes('max-w-none')), true)
-  assert.equal(Boolean(bobImg?.parentElement?.className.includes('!size-[18px]')), true)
+  assert.equal(Boolean(bobImg?.className.includes('size-4')), true)
+  assert.equal(Boolean(bobImg?.parentElement?.className.includes('!size-[18px]')), false)
 
   // 空列表时也不应出现下方虚线「新建群聊」提示，只保留右上角 + 按钮
   view.unmount()
