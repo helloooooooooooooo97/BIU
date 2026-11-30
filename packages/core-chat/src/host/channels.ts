@@ -1946,13 +1946,47 @@ export class ChannelService {
   private ensureWorkspaceDefaultChannel(workspaceId: string, accountId: string) {
     const defaultId = workspaceDefaultChannelId(workspaceId)
     const db = this.db()
-    const existing = db.prepare(`SELECT id FROM channels WHERE id = ? LIMIT 1`).get(defaultId)
-    if (existing) return
     const now = Date.now()
-    db.prepare(
-      `INSERT OR IGNORE INTO channels (id, workspace_id, kind, dm_key, name, topic, access_mode, config_json, created_by, created_at, updated_at)
-       VALUES (?, ?, 'channel', '', '空间群', '', 'workspace', ?, ?, ?, 0)`,
-    ).run(defaultId, workspaceId, JSON.stringify({ workspaceDefault: true }), accountId || 'system', now)
+    const existing = db.prepare(`SELECT id FROM channels WHERE id = ? LIMIT 1`).get(defaultId)
+    if (!existing) {
+      db.prepare(
+        `INSERT OR IGNORE INTO channels (id, workspace_id, kind, dm_key, name, topic, access_mode, config_json, created_by, created_at, updated_at)
+         VALUES (?, ?, 'channel', '', '空间群', '', 'workspace', ?, ?, ?, 0)`,
+      ).run(defaultId, workspaceId, JSON.stringify({ workspaceDefault: true }), accountId || 'system', now)
+    }
+    const insertMember = db.prepare(
+      `INSERT OR IGNORE INTO channel_members (channel_id, member_type, member_id, role, added_by, added_at)
+       VALUES (?, 'account', ?, ?, 'system', ?)`,
+    )
+    if (workspaceId) {
+      let wsMembers: Array<{ id: string; role?: string }> = []
+      const store = this.accountStore()
+      if (store?.members) {
+        try {
+          wsMembers = store.members(accountId, workspaceId).map((m) => ({ id: m.id, role: m.role }))
+        } catch {
+          /* ignore */
+        }
+      }
+      if (wsMembers.length === 0) {
+        try {
+          const rows = db
+            .prepare(`SELECT account_id, role FROM workspace_members WHERE workspace_id = ?`)
+            .all(workspaceId) as Array<{ account_id: string; role?: string }>
+          wsMembers = rows.map((r) => ({ id: r.account_id, role: r.role }))
+        } catch {
+          /* ignore when workspace_members table absent in isolated tests */
+        }
+      }
+      for (const m of wsMembers) {
+        if (!m.id) continue
+        if (!this.isInternalWorkspaceMember(m.id, workspaceId)) continue
+        const role = m.role === 'owner' ? 'owner' : m.role === 'admin' ? 'admin' : 'member'
+        insertMember.run(defaultId, m.id, role, now)
+      }
+    } else if (accountId) {
+      insertMember.run(defaultId, accountId, 'owner', now)
+    }
   }
 
   listChannels(): ChannelSummary[] {
@@ -2633,6 +2667,9 @@ export class ChannelService {
     const row = this.requireChannelRow(channelId, accountId)
     const cleanId = String(memberId ?? '').trim()
     if (memberType === 'account') {
+      if (this.isWorkspaceDefaultRow(row) && this.isInternalWorkspaceMember(cleanId, row.workspace_id)) {
+        throw new Error('空间群默认包含全部空间成员，不可移除空间成员')
+      }
       const selfLeave = cleanId === accountId
       if (!selfLeave && !this.canManageChannel(row, accountId)) {
         throw new Error('permission denied: 仅群主或管理员可移除成员')
