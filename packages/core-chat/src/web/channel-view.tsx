@@ -307,6 +307,7 @@ export const ChannelStage = memo(function ChannelStage({
   expandSidebar,
   inspectorOpen,
   toggleInspector,
+  rightToggleTitle,
   useSessionView,
   sessionView,
   slots,
@@ -317,6 +318,7 @@ export const ChannelStage = memo(function ChannelStage({
   expandSidebar?: () => void
   inspectorOpen?: boolean
   toggleInspector?: () => void
+  rightToggleTitle?: string
   useSessionView?: ReturnType<typeof bindSessionView>
   sessionView?: SessionViewService
   slots?: SlotsService
@@ -1333,9 +1335,9 @@ export const ChannelStage = memo(function ChannelStage({
           {toggleInspector ? (
             <button
               type="button"
-              className={`chat-view-header-expand${inspectorOpen ? ' is-active' : ''}`}
-              title={inspectorOpen ? '收起检查器' : '打开检查器'}
-              aria-label={inspectorOpen ? '收起检查器' : '打开检查器'}
+              className={`chat-view-header-expand${inspectorOpen && !rightToggleTitle ? ' is-active' : ''}`}
+              title={rightToggleTitle ?? (inspectorOpen ? '收起检查器' : '打开检查器')}
+              aria-label={rightToggleTitle ?? (inspectorOpen ? '收起检查器' : '打开检查器')}
               onClick={toggleInspector}
             >
               {inspectorOpen ? (

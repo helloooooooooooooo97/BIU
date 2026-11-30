@@ -17,6 +17,14 @@ describe('panel collapse chevrons follow panel state and shell layout', () => {
     )
   })
 
+  it('allows collapsing and expanding the right chat pane when layout is inspector-left', () => {
+    expect(shell).toMatch(/const canCollapseChat = inspectorOnLeft && inspectorVisible && !inspectorOverlay/)
+    expect(shell).toMatch(/data-testid="chat-pane-collapse"/)
+    expect(shell).toMatch(/is-chat-collapsed/)
+    expect(inspector).toMatch(/data-testid="chat-pane-expand"/)
+    expect(inspector).toMatch(/data-testid="inspector-sidebar-expand"/)
+  })
+
   it('opens the inspector rail even when no tab is selected yet', () => {
     expect(shell).toMatch(/const inspectorVisible = inspectorOpen/)
     expect(shell).not.toMatch(/inspectorVisible = inspectorOpen && inspectorTabCount/)

@@ -144,10 +144,14 @@ export function isAgentSwitchHotkey(event: {
   return event.key === 'l' || event.key === 'L'
 }
 
+const CHAT_COLLAPSED_PERSIST_KEY = 'biu.shell.chat.collapsed'
+
 function DockSessionMascot({
   useSessionView,
+  onExpandChat,
 }: {
   useSessionView: ReturnType<typeof bindSessionView>
+  onExpandChat?: () => void
 }) {
   const location = useLocation()
   const navigate = useNavigate()
@@ -174,6 +178,7 @@ function DockSessionMascot({
         if (getChatOverlay()) {
           closeChatOverlay()
         }
+        onExpandChat?.()
         if (!isAgentPagePath(location.pathname)) {
           navigate(agentTargetHref)
         }
@@ -186,11 +191,13 @@ function DockSessionMascot({
 function ShellDockPins({
   useSessionView,
   inline = false,
+  onExpandChat,
 }: {
   useSessionView: ReturnType<typeof bindSessionView>
   inline?: boolean
+  onExpandChat?: () => void
 }) {
-  const mascot = <DockSessionMascot useSessionView={useSessionView} />
+  const mascot = <DockSessionMascot useSessionView={useSessionView} onExpandChat={onExpandChat} />
   if (inline || typeof document === 'undefined') return mascot
   return createPortal(mascot, document.body)
 }
@@ -534,6 +541,14 @@ function Shell(props: SlotProps) {
     return () => window.removeEventListener('keydown', onKey, true)
   }, [openSearch])
   const [inspectorOpen, setInspectorOpen] = useState(() => getSidebarPersist(SIDEBAR_PERSIST.inspectorOpen) === '1')
+  const [chatCollapsed, setChatCollapsed] = useState(() => getSidebarPersist(CHAT_COLLAPSED_PERSIST_KEY) === '1')
+  const applyChatCollapsed = useCallback((next: boolean) => {
+    setChatCollapsed(next)
+    setSidebarPersist(CHAT_COLLAPSED_PERSIST_KEY, next ? '1' : '0')
+  }, [])
+  const expandChatPane = useCallback(() => {
+    applyChatCollapsed(false)
+  }, [applyChatCollapsed])
   const [inspectorWidth, setInspectorWidth] = useState(() => {
     const n = Number(getSidebarPersist(SIDEBAR_PERSIST.inspectorWidth))
     if (Number.isFinite(n) && n >= INSPECTOR_MIN && n <= INSPECTOR_MAX) return n
@@ -665,6 +680,8 @@ function Shell(props: SlotProps) {
   const leftHidden = shellColumns.leftMode === 'hidden' || shellColumns.leftMode === 'none'
   const inspectorOverlay = inspectorVisible && shellColumns.inspectorMode === 'overlay'
   const inspectorFullOverlay = inspectorOverlay && viewportWidth < INSPECTOR_OVERLAY_FULL_BELOW
+  const canCollapseChat = inspectorOnLeft && inspectorVisible && !inspectorOverlay
+  const chatHidden = canCollapseChat && chatCollapsed
   leftCanDockRef.current = shellColumns.leftCanDock
   inspectorOverlayRef.current = inspectorOverlay
   layoutSnap.current.leftPane = leftPane
@@ -859,10 +876,11 @@ function Shell(props: SlotProps) {
     ? sessionAppPath(sessionId)
     : (danceSessions[0]?.id ? sessionAppPath(danceSessions[0].id) : '/')
 
-  // 按 ⌘L 或从右侧/消息附带引用（biu:pick-attached）时，将左侧主区切到代理会话并聚焦输入框
+  // 按 ⌘L 或从右侧/消息附带引用（biu:pick-attached）时，将主区切到代理会话并展开聊天框
   useEffect(() => {
     const switchToAgent = () => {
       if (getChatOverlay()) closeChatOverlay()
+      applyChatCollapsed(false)
       if (!isAgentPagePath(location.pathname)) {
         navigate(targetAgentHref)
       }
@@ -874,19 +892,34 @@ function Shell(props: SlotProps) {
       switchToAgent()
     }
     const onPickAttached = () => {
+      applyChatCollapsed(false)
       if (!isAgentPagePath(location.pathname)) {
         if (getChatOverlay()) closeChatOverlay()
         navigate(targetAgentHref)
         requestComposerFocus()
       }
     }
+    const onComposerFocus = () => {
+      applyChatCollapsed(false)
+    }
     window.addEventListener('keydown', onKey)
     window.addEventListener('biu:pick-attached', onPickAttached)
+    window.addEventListener('biu:composer-focus', onComposerFocus)
     return () => {
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('biu:pick-attached', onPickAttached)
+      window.removeEventListener('biu:composer-focus', onComposerFocus)
     }
-  }, [location.pathname, navigate, targetAgentHref])
+  }, [applyChatCollapsed, location.pathname, navigate, targetAgentHref])
+
+  const prevChatPathRef = useRef(location.pathname)
+  useEffect(() => {
+    if (prevChatPathRef.current === location.pathname) return
+    prevChatPathRef.current = location.pathname
+    if (isChatPagePath(location.pathname)) {
+      applyChatCollapsed(false)
+    }
+  }, [applyChatCollapsed, location.pathname])
 
   // 独立数据页 (/database) 已下线：访问旧链接时自动回到会话页并在右侧检查器打开对应数据
   useEffect(() => {
@@ -1058,21 +1091,34 @@ function Shell(props: SlotProps) {
         >
           <AdjustmentsHorizontalIcon {...chromeIcon} />
         </button>
-        <button
-          type="button"
-          className={`chat-view-header-expand${inspectorOpen ? ' is-active' : ''}`}
-          title={inspectorOpen ? '收起工作台' : '打开工作台'}
-          aria-label={inspectorOpen ? '收起工作台' : '打开工作台'}
-          aria-pressed={inspectorOpen}
-          data-testid="inspector-toggle"
-          onClick={toggleInspector}
-        >
-          {(inspectorOnLeft ? !inspectorOpen : inspectorOpen) ? (
+        {canCollapseChat ? (
+          <button
+            type="button"
+            className="chat-view-header-expand"
+            title="收起聊天"
+            aria-label="收起聊天"
+            data-testid="chat-pane-collapse"
+            onClick={() => applyChatCollapsed(true)}
+          >
             <ChevronDoubleRightIcon {...chromeIcon} />
-          ) : (
-            <ChevronDoubleLeftIcon {...chromeIcon} />
-          )}
-        </button>
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={`chat-view-header-expand${inspectorOpen ? ' is-active' : ''}`}
+            title={inspectorOpen ? '收起工作台' : '打开工作台'}
+            aria-label={inspectorOpen ? '收起工作台' : '打开工作台'}
+            aria-pressed={inspectorOpen}
+            data-testid="inspector-toggle"
+            onClick={toggleInspector}
+          >
+            {(inspectorOnLeft ? !inspectorOpen : inspectorOpen) ? (
+              <ChevronDoubleRightIcon {...chromeIcon} />
+            ) : (
+              <ChevronDoubleLeftIcon {...chromeIcon} />
+            )}
+          </button>
+        )}
       </div>
     </header>
   )
@@ -1140,7 +1186,7 @@ function Shell(props: SlotProps) {
     <div
       ref={shellRef}
       className={`app-shell${leftPane
-        ? ` app-shell-agent${leftHidden ? ' is-sidebar-collapsed' : ''}${sidebarNarrow && !leftHidden ? ' is-sidebar-narrow' : ''}${inspectorVisible ? ' is-inspector-open' : ''}${inspectorOverlay ? ' is-inspector-overlay' : ''
+        ? ` app-shell-agent${leftHidden ? ' is-sidebar-collapsed' : ''}${sidebarNarrow && !leftHidden ? ' is-sidebar-narrow' : ''}${inspectorVisible ? ' is-inspector-open' : ''}${inspectorOverlay ? ' is-inspector-overlay' : ''}${chatHidden ? ' is-chat-collapsed' : ''
         }${columnResizing ? ' is-resizing' : ''}${windowResizing ? ' is-window-resizing' : ''}`
         : ` app-shell-module${inspectorVisible ? ' is-inspector-open' : ''}${inspectorOverlay ? ' is-inspector-overlay' : ''}${columnResizing ? ' is-resizing' : ''}${windowResizing ? ' is-window-resizing' : ''}`
         }${leftHidden ? ' is-left-hidden' : ''}`}
@@ -1218,9 +1264,9 @@ function Shell(props: SlotProps) {
       ) : null}
 
       <DanceStage sessions={danceSessions} on={dancing} shape={danceShape} />
-      {!inspectorVisible ? <ShellDockPins useSessionView={useSessionView} /> : null}
+      {!inspectorVisible ? <ShellDockPins useSessionView={useSessionView} onExpandChat={expandChatPane} /> : null}
 
-      <main className="app-stage">
+      <main className="app-stage" aria-hidden={chatHidden || undefined} inert={chatHidden || undefined}>
         <div
           className={`app-stage-pane${activeModule === 'agent' ? ' is-active' : ''}`}
           data-stage="agent"
@@ -1238,8 +1284,9 @@ function Shell(props: SlotProps) {
                     channelId={routeChannelId}
                     leftHidden={leftHidden}
                     expandSidebar={expandSidebar}
-                    inspectorOpen={inspectorOpen}
-                    toggleInspector={toggleInspector}
+                    inspectorOpen={canCollapseChat ? true : inspectorOpen}
+                    toggleInspector={canCollapseChat ? () => applyChatCollapsed(true) : toggleInspector}
+                    rightToggleTitle={canCollapseChat ? '收起聊天' : undefined}
                     renderSlot={props.renderSlot}
                   />
                 )
@@ -1277,7 +1324,11 @@ function Shell(props: SlotProps) {
         slots={slots}
         renderSlot={props.renderSlot}
         collections={collections}
-        cornerDock={inspectorVisible ? <ShellDockPins useSessionView={useSessionView} inline /> : null}
+        leftHidden={leftHidden}
+        onExpandSidebar={expandSidebar}
+        chatCollapsed={chatHidden}
+        onExpandChat={expandChatPane}
+        cornerDock={inspectorVisible ? <ShellDockPins useSessionView={useSessionView} inline onExpandChat={expandChatPane} /> : null}
       />
 
       <SessionConfigDialog
