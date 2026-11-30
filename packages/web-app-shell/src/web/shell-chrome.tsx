@@ -2924,7 +2924,7 @@ export function ShellSettingsAppearance() {
       <div className="settings-account-row is-stacked">
         <div className="settings-account-copy">
           <p className="settings-account-label">界面布局</p>
-          <p className="settings-muted settings-account-hint">切换会话与检查器的左右排布。</p>
+          <p className="settings-muted settings-account-hint">切换会话与工作台的左右排布。</p>
         </div>
         <div className="settings-layout-grid" role="group" aria-label="界面布局" data-testid="settings-layout-grid">
           {SHELL_LAYOUTS.map((item) => (

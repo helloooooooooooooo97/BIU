@@ -14,8 +14,8 @@ export const SHELL_LAYOUTS: ReadonlyArray<{
   hint: string
   columns: readonly ['sidebar' | 'chat' | 'inspector', 'sidebar' | 'chat' | 'inspector', 'sidebar' | 'chat' | 'inspector']
 }> = [
-  { id: 'default', label: '标准（左中右）', hint: '侧栏 · 会话 · 检查器', columns: ['sidebar', 'chat', 'inspector'] },
-  { id: 'inspector-left', label: '检查器居左', hint: '侧栏 · 检查器 · 会话', columns: ['sidebar', 'inspector', 'chat'] },
+  { id: 'default', label: '标准（左中右）', hint: '侧栏 · 会话 · 工作台', columns: ['sidebar', 'chat', 'inspector'] },
+  { id: 'inspector-left', label: '工作台居左', hint: '侧栏 · 工作台 · 会话', columns: ['sidebar', 'inspector', 'chat'] },
 ]
 
 const LAYOUT_SET = new Set<ShellLayoutMode>(SHELL_LAYOUTS.map((item) => item.id))

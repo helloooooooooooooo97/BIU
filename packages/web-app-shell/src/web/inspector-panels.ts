@@ -175,7 +175,7 @@ function cleanFallbackDescription(raw: string | undefined, label: string, path: 
     return compact.endsWith('。') || compact.endsWith('…') ? compact : `${compact}。`
   }
   const name = (label || path.replace(/^\//, '') || '数据').trim()
-  return `管理「${name}」数据集合，用于在右侧检查器中浏览、筛选与编辑该类记录。`
+  return `管理「${name}」数据集合，用于在工作台中浏览、筛选与编辑该类记录。`
 }
 
 /** 返回右侧检查器文件列表表格中每个数据项的分类与中文作用说明。 */

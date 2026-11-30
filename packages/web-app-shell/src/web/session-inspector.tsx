@@ -6,6 +6,7 @@ import {
   CheckCircleIcon,
   CircleStackIcon,
   LinkIcon,
+  LinkSlashIcon,
   ListBulletIcon,
   EllipsisHorizontalIcon,
   PlusIcon,
@@ -53,10 +54,31 @@ import {
 import { mergeInspectorBind, normalizeInspectorBind, type SessionInspectorBind } from '@biu/type-session'
 
 const LOCAL_INSPECTOR_BIND_KEY = 'biu.inspector.bind'
+export const INDEPENDENT_INSPECTOR_BIND_KEY = 'biu.inspector.independent.bind'
+export const INSPECTOR_MODE_STORAGE_KEY = 'biu.inspector.mode'
 
-function readLocalInspectorBind(): SessionInspectorBind | undefined {
+export type InspectorFollowMode = 'follow' | 'independent'
+
+export function readInspectorMode(): InspectorFollowMode {
   try {
-    const raw = readStorageString(LOCAL_INSPECTOR_BIND_KEY)
+    const raw = readStorageString(INSPECTOR_MODE_STORAGE_KEY, { area: 'local', scope: 'global' })
+    return raw === 'independent' ? 'independent' : 'follow'
+  } catch {
+    return 'follow'
+  }
+}
+
+export function writeInspectorMode(mode: InspectorFollowMode) {
+  try {
+    writeStorageString(INSPECTOR_MODE_STORAGE_KEY, mode, { area: 'local', scope: 'global' })
+  } catch {
+    /* ignore */
+  }
+}
+
+function readLocalInspectorBind(key = LOCAL_INSPECTOR_BIND_KEY): SessionInspectorBind | undefined {
+  try {
+    const raw = readStorageString(key)
     if (!raw) return undefined
     return normalizeInspectorBind(JSON.parse(raw))
   } catch {
@@ -64,9 +86,9 @@ function readLocalInspectorBind(): SessionInspectorBind | undefined {
   }
 }
 
-function writeLocalInspectorBind(bind: SessionInspectorBind) {
+function writeLocalInspectorBind(bind: SessionInspectorBind, key = LOCAL_INSPECTOR_BIND_KEY) {
   try {
-    writeStorageString(LOCAL_INSPECTOR_BIND_KEY, JSON.stringify(bind))
+    writeStorageString(key, JSON.stringify(bind))
   } catch {
     /* ignore */
   }
@@ -153,6 +175,7 @@ export type SessionInspectorProps = {
   slots: SlotsService
   renderSlot: (name: string) => ReactNode
   collections?: Array<{ path: string }>
+  cornerDock?: ReactNode
 }
 
 export const SessionInspector = memo(function SessionInspector({
@@ -168,6 +191,7 @@ export const SessionInspector = memo(function SessionInspector({
   slots,
   renderSlot,
   collections,
+  cornerDock,
 }: SessionInspectorProps) {
   const sessionId = useSessionView((state) => state.sessionId)
   const sessions = useSessionView((state) => state.sessions)
@@ -205,6 +229,11 @@ export const SessionInspector = memo(function SessionInspector({
   const displayTabs = extraTabs.filter((item) => !item.action)
   const toolTabs = extraTabs.filter((item) => item.action)
 
+  const [inspectorMode, setInspectorMode] = useState<InspectorFollowMode>(() => readInspectorMode())
+  const inspectorModeRef = useRef<InspectorFollowMode>(inspectorMode)
+  inspectorModeRef.current = inspectorMode
+  const prevModeRef = useRef<InspectorFollowMode>(inspectorMode)
+  const independentHydratedRef = useRef(false)
   const [tab, setTabState] = useState('')
   const [opened, setOpened] = useState<string[]>([])
   const inspectorReady = useSessionView((state) => state.inspectorReady)
@@ -219,7 +248,8 @@ export const SessionInspector = memo(function SessionInspector({
   const [plusPos, setPlusPos] = useState<{ right: number; top: number } | null>(null)
   const tabsRef = useRef<HTMLDivElement>(null)
   const hydratingRef = useRef(false)
-  const persistForRef = useRef<string | null>(sessionId)
+  const hydrateSeqRef = useRef(0)
+  const persistForRef = useRef<string | null>(inspectorMode === 'follow' ? sessionId : null)
   const persistReadyRef = useRef(false)
   const pendingPushRef = useRef<{ sessionId: string | null; ready: boolean } | null>(null)
   const tabRef = useRef(tab)
@@ -238,6 +268,10 @@ export const SessionInspector = memo(function SessionInspector({
     pendingPushRef.current = null
     if (!req || hydratingRef.current) return
     const next = captureBind()
+    if (inspectorModeRef.current === 'independent') {
+      writeLocalInspectorBind(next, INDEPENDENT_INSPECTOR_BIND_KEY)
+      return
+    }
     writeLocalInspectorBind(next)
     if (!req.sessionId || !req.ready) return
     void sessionView.patchInspector(req.sessionId, next)
@@ -248,6 +282,10 @@ export const SessionInspector = memo(function SessionInspector({
       if (partial?.tab !== undefined) tabRef.current = partial.tab
       if (partial?.opened !== undefined) openedRef.current = partial.opened
       const next = mergeInspectorBind(captureBind(), partial ?? {}) ?? captureBind()
+      if (inspectorModeRef.current === 'independent') {
+        writeLocalInspectorBind(next, INDEPENDENT_INSPECTOR_BIND_KEY)
+        return
+      }
       writeLocalInspectorBind(next)
       if (!sessionId || !inspectorReady) return
       const alreadyQueued = pendingPushRef.current !== null
@@ -256,6 +294,26 @@ export const SessionInspector = memo(function SessionInspector({
     },
     [captureBind, flushPush, inspectorReady, sessionId],
   )
+  const toggleInspectorMode = useCallback(() => {
+    const current = inspectorModeRef.current
+    if (current === 'follow') {
+      // 切到独立桌面之前，先把当前主代理的桌面状态保存回主代理
+      pendingPushRef.current = null
+      if (persistForRef.current && persistReadyRef.current) {
+        hydratingRef.current = false
+        void sessionView.patchInspector(persistForRef.current, captureBind())
+      }
+      writeInspectorMode('independent')
+      inspectorModeRef.current = 'independent'
+      setInspectorMode('independent')
+    } else {
+      // 切回跟随模式之前，先把独立桌面当前状态存入独立桌面存储
+      writeLocalInspectorBind(captureBind(), INDEPENDENT_INSPECTOR_BIND_KEY)
+      writeInspectorMode('follow')
+      inspectorModeRef.current = 'follow'
+      setInspectorMode('follow')
+    }
+  }, [captureBind, sessionView])
   const setTab = useCallback(
     (next: string) => {
       tabRef.current = next
@@ -268,7 +326,8 @@ export const SessionInspector = memo(function SessionInspector({
     (next: string[]) => {
       openedRef.current = next
       setOpened(next)
-      window.dispatchEvent(new CustomEvent('biu:inspector-opened', { detail: { sessionId, opened: next } }))
+      const scopedSessionId = inspectorModeRef.current === 'follow' ? sessionId : null
+      window.dispatchEvent(new CustomEvent('biu:inspector-opened', { detail: { sessionId: scopedSessionId, opened: next } }))
       pushInspector({ opened: next })
     },
     [pushInspector, sessionId],
@@ -282,8 +341,49 @@ export const SessionInspector = memo(function SessionInspector({
   const dragRef = useRef<{ startX: number; startWidth: number; last: number } | null>(null)
 
   useLayoutEffect(() => {
+    const modeChanged = prevModeRef.current !== inspectorMode
+    prevModeRef.current = inspectorMode
+    const retired = new Set(['traj', 'usage', 'channel-run'])
+
+    if (inspectorMode === 'independent') {
+      // 独立模式下切换主代理：完全保持当前独立桌面内容，不切换、不写回任何代理
+      if (!modeChanged && independentHydratedRef.current) return
+      const seq = ++hydrateSeqRef.current
+      independentHydratedRef.current = true
+      persistForRef.current = null
+      persistReadyRef.current = false
+      pendingPushRef.current = null
+      hydratingRef.current = true
+      const bind = readLocalInspectorBind(INDEPENDENT_INSPECTOR_BIND_KEY)
+      restoreInspectorDbPaths(bind?.dbPaths ?? {})
+      const openedNext = (bind?.opened ?? []).filter(
+        (id) => !retired.has(slotTabId(id)) && !isInspectorPaneAbandoned(id),
+      )
+      const rawTab =
+        bind?.tab && !retired.has(slotTabId(bind.tab)) && !isInspectorPaneAbandoned(bind.tab)
+          ? bind.tab
+          : ''
+      const tabNext = rawTab && openedNext.includes(rawTab) ? rawTab : rawTab || openedNext[0] || ''
+      openedRef.current = openedNext
+      tabRef.current = tabNext
+      setOpened(openedNext)
+      setTabState(tabNext)
+      if (tabNext) {
+        queueMicrotask(() => {
+          if (hydrateSeqRef.current !== seq) return
+          window.dispatchEvent(new CustomEvent('biu:inspector-tab', { detail: tabNext }))
+          hydratingRef.current = false
+        })
+      } else {
+        hydratingRef.current = false
+      }
+      return
+    }
+
+    // 跟随模式：每个主代理拥有独立桌面；切换主代理时保存旧代理并恢复新代理的桌面
+    const seq = ++hydrateSeqRef.current
     const prev = persistForRef.current
-    if (prev && prev !== sessionId && persistReadyRef.current) {
+    if (!modeChanged && prev && prev !== sessionId && persistReadyRef.current) {
       hydratingRef.current = false
       void sessionView.patchInspector(prev, captureBind())
     }
@@ -291,7 +391,6 @@ export const SessionInspector = memo(function SessionInspector({
     persistReadyRef.current = Boolean(sessionId && inspectorReady)
     hydratingRef.current = true
     const bind = sessionId && inspectorReady ? sessionInspector : readLocalInspectorBind()
-    const retired = new Set(['traj', 'usage', 'channel-run'])
     restoreInspectorDbPaths(bind?.dbPaths ?? {})
     const openedNext = (bind?.opened ?? []).filter(
       (id) => !retired.has(slotTabId(id)) && !isInspectorPaneAbandoned(id),
@@ -307,13 +406,14 @@ export const SessionInspector = memo(function SessionInspector({
     setTabState(tabNext)
     if (tabNext) {
       queueMicrotask(() => {
+        if (hydrateSeqRef.current !== seq) return
         window.dispatchEvent(new CustomEvent('biu:inspector-tab', { detail: tabNext }))
         hydratingRef.current = false
       })
     } else {
       hydratingRef.current = false
     }
-  }, [captureBind, inspectorReady, sessionId, sessionView])
+  }, [captureBind, inspectorMode, inspectorReady, sessionId, sessionView])
 
   useEffect(() => {
     return subscribeInspectorDbPath(() => pushInspector({ dbPaths: snapshotInspectorDbPaths() }))
@@ -321,6 +421,7 @@ export const SessionInspector = memo(function SessionInspector({
 
   const focusTabId = extraTabs.find((item) => item.focusOnCall)?.id
   useEffect(() => {
+    if (inspectorMode === 'independent') return
     if (!focusCallId || !focusTabId) return
     setOpened((prev) => {
       if (prev.includes(focusTabId)) return prev
@@ -330,7 +431,7 @@ export const SessionInspector = memo(function SessionInspector({
       return next
     })
     setTab(focusTabId)
-  }, [focusCallId, focusTabId, pushInspector, sessionId, setTab])
+  }, [focusCallId, focusTabId, inspectorMode, pushInspector, sessionId, setTab])
 
   useEffect(() => {
     if (focusCallId && focusTabId) return
@@ -356,7 +457,8 @@ export const SessionInspector = memo(function SessionInspector({
       tabRef.current = next
       setOpened(nextOpened)
       setTabState(next)
-      window.dispatchEvent(new CustomEvent('biu:inspector-opened', { detail: { sessionId, opened: nextOpened } }))
+      const scopedSessionId = inspectorModeRef.current === 'follow' ? sessionId : null
+      window.dispatchEvent(new CustomEvent('biu:inspector-opened', { detail: { sessionId: scopedSessionId, opened: nextOpened } }))
       pushInspector({ opened: nextOpened, tab: next })
     }
     window.addEventListener('biu:inspector-tab', onTab)
@@ -373,7 +475,8 @@ export const SessionInspector = memo(function SessionInspector({
       tabRef.current = nextTab
       setOpened(nextOpened)
       setTabState(nextTab)
-      window.dispatchEvent(new CustomEvent('biu:inspector-opened', { detail: { sessionId, opened: nextOpened } }))
+      const scopedSessionId = inspectorModeRef.current === 'follow' ? sessionId : null
+      window.dispatchEvent(new CustomEvent('biu:inspector-opened', { detail: { sessionId: scopedSessionId, opened: nextOpened } }))
       pushInspector({ opened: nextOpened, tab: nextTab })
     }
     window.addEventListener('biu:inspector-pane-closed', onClosed)
@@ -576,7 +679,7 @@ export const SessionInspector = memo(function SessionInspector({
     <aside
       className={`session-inspector relative flex min-h-0 min-w-0 flex-col bg-(--biu-color-bg) text-(--biu-color-text)${open ? '' : ' is-closed'}${open && overlay ? ' is-overlay' : ''}${open && overlay && fullOverlay ? ' is-overlay-full' : ''}`}
       data-testid="session-inspector"
-      aria-label="代理检查器"
+      aria-label="代理工作台"
       aria-hidden={!open}
       inert={!open || undefined}
     >
@@ -597,7 +700,27 @@ export const SessionInspector = memo(function SessionInspector({
       )}
 
       <div className="app-side-bar-head" data-biu-ignore>
-        <div className="inspector-tabs" ref={tabsRef} role="tablist" aria-label="检查器分区">
+        <button
+          type="button"
+          className={`chat-view-header-expand shrink-0${inspectorMode === 'independent' ? ' is-active' : ''}`}
+          title={
+            inspectorMode === 'follow'
+              ? `跟随模式（${sessionLabel || '当前代理'} 的工作台）· 切换主代理时同步切换 · 点击切为独立模式`
+              : '独立模式（独立工作台）· 切换主代理时不切换，内容不关联主代理 · 点击切为跟随模式'
+          }
+          aria-label={inspectorMode === 'follow' ? '跟随模式，点击切换为独立模式' : '独立模式，点击切换为跟随模式'}
+          aria-pressed={inspectorMode === 'independent'}
+          data-testid="inspector-mode-toggle"
+          data-mode={inspectorMode}
+          onClick={toggleInspectorMode}
+        >
+          {inspectorMode === 'follow' ? (
+            <LinkIcon {...chromeIcon} />
+          ) : (
+            <LinkSlashIcon {...chromeIcon} />
+          )}
+        </button>
+        <div className="inspector-tabs" ref={tabsRef} role="tablist" aria-label="工作台分区">
           {headerTabs.map((item) => {
             const active = tab === item.id
             const Tab = item.Tab
@@ -796,8 +919,8 @@ export const SessionInspector = memo(function SessionInspector({
           <button
             type="button"
             className="chat-view-header-expand"
-            title="收起检查器"
-            aria-label="收起检查器"
+            title="收起工作台"
+            aria-label="收起工作台"
             data-testid="inspector-overlay-close"
             onClick={onCloseOverlay}
           >
@@ -869,6 +992,7 @@ export const SessionInspector = memo(function SessionInspector({
           ) : null}
         </div>
       </div>
+      {cornerDock}
     </aside>
     </>
   )
