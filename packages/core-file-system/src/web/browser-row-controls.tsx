@@ -104,6 +104,7 @@ export const RecordActions = memo(function RecordActions({
   chrome,
   useChrome,
   busy,
+  busyActionId = null,
   nested,
   labelOf,
   share,
@@ -114,6 +115,7 @@ export const RecordActions = memo(function RecordActions({
   chrome?: CollectionChrome
   useChrome: boolean
   busy: boolean
+  busyActionId?: string | null
   nested: boolean
   labelOf: (row: DbRecord) => string
   share?: { collectionPath: string; localOnly: boolean } | null
@@ -196,17 +198,20 @@ export const RecordActions = memo(function RecordActions({
     }
     const run = () => finish(action)
     const glyph = actionIcon(action.id)
+    const isLoading = busyActionId === action.id
+    const displayLabel = isLoading ? `${action.label}中…` : action.label
     const renderDefault = (overrides?: { onClick?: MouseEventHandler<HTMLButtonElement> }) => (
       <button
         type="button"
-        className={`fsdb-action-btn${action.tone === 'danger' ? ' is-danger' : ''}`}
+        className={`fsdb-action-btn${action.tone === 'danger' ? ' is-danger' : ''}${isLoading ? ' is-loading' : ''}`}
         style={{ ['--biu-tag' as string]: actionTone(action.id, action.tone) }}
-        aria-label={`${action.label} ${labelOf(row)}`}
+        aria-label={`${displayLabel} ${labelOf(row)}`}
+        aria-busy={isLoading || undefined}
         disabled={busy}
         onClick={overrides?.onClick ?? run}
       >
-        {glyph}
-        <span>{action.label}</span>
+        {isLoading ? <span className="fsdb-action-spinner" aria-hidden /> : glyph}
+        <span>{displayLabel}</span>
       </button>
     )
     const key = keyOf(action)

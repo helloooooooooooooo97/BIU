@@ -267,4 +267,45 @@ describe('RecordActions activation popover & unified share action', () => {
     assert.equal(screen.queryByTestId('fsdb-row-share-ch-1'), null)
     assert.equal(screen.queryAllByRole('button').length, 0)
   })
+
+  it('shows spinner, is-loading class, aria-busy, and active loading label on the running action button only', () => {
+    const pluginSchema: CollectionSchema = {
+      path: '/plugins',
+      label: '插件',
+      labelField: 'title',
+      fields: { title: { type: 'string', label: '标题' } },
+      actions: [
+        { id: 'stop', label: '停止', placement: ['row'], tone: 'default' },
+        { id: 'uninstall', label: '卸载', placement: ['row'], tone: 'danger' },
+      ],
+    }
+
+    render(
+      <RecordActions
+        row={{ id: 'demo-plugin', title: '视频编排' }}
+        paintSchema={pluginSchema}
+        useChrome={false}
+        busy={true}
+        busyActionId="stop"
+        nested={false}
+        labelOf={(r) => String(r.title ?? r.id)}
+        onRunAction={() => undefined}
+      />,
+    )
+
+    const stopBtn = screen.getByRole('button', { name: '停止中… 视频编排' }) as HTMLButtonElement
+    const uninstallBtn = screen.getByRole('button', { name: '卸载 视频编排' }) as HTMLButtonElement
+
+    assert.equal(stopBtn.disabled, true)
+    assert.equal(stopBtn.classList.contains('is-loading'), true)
+    assert.equal(stopBtn.getAttribute('aria-busy'), 'true')
+    assert.ok(stopBtn.querySelector('.fsdb-action-spinner'))
+    assert.equal(stopBtn.textContent?.trim(), '停止中…')
+
+    assert.equal(uninstallBtn.disabled, true)
+    assert.equal(uninstallBtn.classList.contains('is-loading'), false)
+    assert.equal(uninstallBtn.getAttribute('aria-busy'), null)
+    assert.equal(uninstallBtn.querySelector('.fsdb-action-spinner'), null)
+    assert.equal(uninstallBtn.textContent?.trim(), '卸载')
+  })
 })
