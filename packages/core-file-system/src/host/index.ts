@@ -2852,17 +2852,21 @@ export class DatabaseService extends Service implements Database {
         })
       }
     }
-    if (spec.path === PLUGINS_COLLECTION_PATH && actionId === 'sandbox' && !builtinPlugin && !this.access.recordOwner(spec.path, parts[1]!)) {
+    const afterRun =
+      spec.path === PLUGINS_COLLECTION_PATH ? ((await spec.get(parts[1]!)) ?? record) : null
+    const isNowBuiltin =
+      builtinPlugin || (afterRun != null && this.builtinPlugin(spec, parts[1]!, afterRun))
+    if (spec.path === PLUGINS_COLLECTION_PATH && actionId === 'sandbox' && !isNowBuiltin && !this.access.recordOwner(spec.path, parts[1]!)) {
       this.stampPluginCreateScope(parts[1]!, args)
     }
     if (
       spec.path === PLUGINS_COLLECTION_PATH &&
-      !builtinPlugin &&
+      !isNowBuiltin &&
       (actionId === 'sandbox' || actionId === 'pack' || actionId === 'repack' || actionId === 'write_file')
     ) {
       await this.stampActor(spec.path, parts[1]!)
     }
-    const next = (await spec.get(parts[1]!)) ?? record
+    const next = afterRun ?? (await spec.get(parts[1]!)) ?? record
     this.indexTagRecord(spec, next)
     this.bump()
     return {
