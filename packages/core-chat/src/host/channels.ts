@@ -1,6 +1,6 @@
 import type { Context } from 'cordis'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { CollectionSpec } from '@biu/type-file-system'
@@ -494,6 +494,14 @@ export class ChannelService {
     }
     this.queues.clear()
     this.runLookup.clear()
+    for (const cached of this.cachedDbByPath.values()) {
+      try {
+        cached.conn.close()
+      } catch {
+        /* ignore */
+      }
+    }
+    this.cachedDbByPath.clear()
   }
 
   private wireApprovals() {
@@ -645,10 +653,45 @@ export class ChannelService {
   }
 
   private schemaReady = new WeakSet<DatabaseSync>()
+  private cachedDbByPath = new Map<string, { conn: DatabaseSync; ino: number }>()
   private memUploads = new Map<string, { name: string; mime: string; data: Uint8Array }>()
 
   private db(): DatabaseSync {
-    const conn = this.dbOverride ?? openAndMigrateBiu(join(dataDir(), 'biu.sqlite'))
+    let conn: DatabaseSync
+    if (this.dbOverride) {
+      conn = this.dbOverride
+    } else {
+      const sqlitePath = join(dataDir(), 'biu.sqlite')
+      let ino = 0
+      try {
+        ino = statSync(sqlitePath).ino
+      } catch {
+        ino = 0
+      }
+      const cached = this.cachedDbByPath.get(sqlitePath)
+      if (cached && ino !== 0 && cached.ino === ino) {
+        conn = cached.conn
+      } else {
+        if (cached) {
+          this.cachedDbByPath.delete(sqlitePath)
+          try {
+            cached.conn.close()
+          } catch {
+            /* ignore */
+          }
+        }
+        conn = openAndMigrateBiu(sqlitePath)
+        let finalIno = ino
+        if (!finalIno) {
+          try {
+            finalIno = statSync(sqlitePath).ino
+          } catch {
+            finalIno = 0
+          }
+        }
+        if (finalIno !== 0) this.cachedDbByPath.set(sqlitePath, { conn, ino: finalIno })
+      }
+    }
     if (!this.schemaReady.has(conn)) {
       ensureChannelsSchema(conn)
       const cols = (conn.prepare(`PRAGMA table_info(channels)`).all() as Array<{ name: string }>).map((c) => c.name)

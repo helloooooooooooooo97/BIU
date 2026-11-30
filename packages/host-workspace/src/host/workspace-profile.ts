@@ -69,16 +69,20 @@ export function workspaceProfilePath() {
   return profilePath()
 }
 
+function parseWorkspaceProfileRaw(raw: Record<string, unknown>): WorkspaceProfile {
+  return {
+    name: String(raw.name ?? '').trim().slice(0, 40),
+    avatar: String(raw.avatar ?? '').trim(),
+    theme: parseTheme(raw.theme),
+    accent: parseAccent(raw.accent),
+    pagePrefs: parsePagePrefs(raw.pagePrefs),
+  }
+}
+
 export function readWorkspaceProfile(): WorkspaceProfile {
   try {
-    const raw = JSON.parse(readFileSync(workspaceProfilePath(), 'utf8')) as Partial<WorkspaceProfile>
-    return {
-      name: String(raw.name ?? '').trim().slice(0, 40),
-      avatar: String(raw.avatar ?? '').trim(),
-      theme: parseTheme(raw.theme),
-      accent: parseAccent(raw.accent),
-      pagePrefs: parsePagePrefs(raw.pagePrefs),
-    }
+    const raw = JSON.parse(readFileSync(workspaceProfilePath(), 'utf8')) as Record<string, unknown>
+    return parseWorkspaceProfileRaw(raw)
   } catch {
     return { ...EMPTY }
   }
@@ -106,14 +110,22 @@ export function profileExists() {
 }
 
 export function asPublicProfile(profile?: WorkspaceProfile) {
-  const current = profile ?? readWorkspaceProfile()
-  let pagePrefs: unknown = current.pagePrefs
-  if (!profile) {
+  let current: WorkspaceProfile
+  let pagePrefs: unknown
+  if (profile) {
+    current = profile
+    pagePrefs = profile.pagePrefs
+  } else {
     try {
-      const raw = JSON.parse(readFileSync(workspaceProfilePath(), 'utf8')) as { pagePrefs?: unknown }
-      if (raw.pagePrefs && typeof raw.pagePrefs === 'object' && !Array.isArray(raw.pagePrefs)) pagePrefs = raw.pagePrefs
+      const raw = JSON.parse(readFileSync(workspaceProfilePath(), 'utf8')) as Record<string, unknown>
+      current = parseWorkspaceProfileRaw(raw)
+      pagePrefs =
+        raw.pagePrefs && typeof raw.pagePrefs === 'object' && !Array.isArray(raw.pagePrefs)
+          ? raw.pagePrefs
+          : current.pagePrefs
     } catch {
-      /* 没有落盘记录时用解析后的默认值 */
+      current = { ...EMPTY }
+      pagePrefs = current.pagePrefs
     }
   }
   return {

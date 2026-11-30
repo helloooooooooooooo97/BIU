@@ -202,16 +202,19 @@ async function listAllViewRows(
   db: Pick<Database, 'list'>,
   targetCollection: string,
   view: StoredView,
+  columns?: string[],
 ): Promise<{ items: DbRecord[]; total: number }> {
   const filter = viewFilterObject(view)
   const filterArg = Object.keys(filter).length ? filter : undefined
   const queryOpt = view.query ? { q: view.query } : {}
+  const columnsOpt = columns?.length ? { columns } : {}
   const items: DbRecord[] = []
   let offset = 0
   let total = 0
   while (items.length < SHARE_VIEW_MAX_RECORDS) {
     const listed = (await db.list(targetCollection, filterArg, {
       ...queryOpt,
+      ...columnsOpt,
       limit: 200,
       offset,
     })) as { items?: DbRecord[]; total?: number }
@@ -249,15 +252,47 @@ export async function computeViewPublicStats(
   const { targetCollection, viewId } = parsed
   const view = savedViews.viewsFor(targetCollection, accountId, workspaceId).find((v) => String(v.id) === viewId)
   if (!view) return null
-  const listed = await listAllViewRows(db, targetCollection, view)
-  const matchedCount = listed.total
+  const filter = viewFilterObject(view)
+  const filterArg = Object.keys(filter).length ? filter : undefined
+  const queryOpt = view.query ? { q: view.query } : {}
+  const head = (await db.list(targetCollection, filterArg, {
+    ...queryOpt,
+    columns: ['id'],
+    limit: 1,
+    offset: 0,
+  })) as { items?: DbRecord[]; total?: number }
+  const matchedCount = typeof head.total === 'number' ? head.total : (head.items ?? []).length
   if (includeAllViewRecords) {
     return { matchedCount, publicCount: matchedCount }
   }
   const publicIds = collectEffectivePublicRecordIds(shares, targetCollection, workspaceId, collabStore)
+  if (matchedCount === 0 || publicIds.size === 0) {
+    return { matchedCount, publicCount: 0 }
+  }
   let publicCount = 0
-  for (const row of listed.items) {
-    if (publicIds.has(String(row.id ?? ''))) publicCount += 1
+  let offset = 0
+  let scanned = 0
+  while (scanned < SHARE_VIEW_MAX_RECORDS) {
+    const listed = (await db.list(targetCollection, filterArg, {
+      ...queryOpt,
+      columns: ['id'],
+      limit: 200,
+      offset,
+    })) as { items?: DbRecord[]; total?: number }
+    const page = listed.items ?? []
+    if (!page.length) break
+    for (const row of page) {
+      if (scanned >= SHARE_VIEW_MAX_RECORDS) break
+      scanned += 1
+      if (publicIds.has(String(row.id ?? ''))) {
+        publicCount += 1
+        if (publicCount >= publicIds.size) break
+      }
+    }
+    if (publicCount >= publicIds.size) break
+    offset += page.length
+    if (matchedCount > 0 && scanned >= matchedCount) break
+    if (page.length < 200) break
   }
   return {
     matchedCount,
