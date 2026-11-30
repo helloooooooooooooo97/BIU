@@ -1,10 +1,79 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 
+const CHUNK_RELOAD_STORAGE_KEY = 'biu.chunkReloadAt'
+const CHUNK_RELOAD_COOLDOWN_MS = 15_000
+
+const CHUNK_LOAD_ERROR_PATTERNS = [
+  /Failed to fetch dynamically imported module/i,
+  /Importing a module script failed/i,
+  /error loading dynamically imported module/i,
+  /Loading (?:CSS )?chunk [\w-]+ failed/i,
+  /Unable to preload CSS/i,
+]
+
+/** 判断错误是否来自前端发版/重建后的旧哈希分包（dynamic import / CSS preload）失效。 */
+export function isChunkLoadError(error: unknown): boolean {
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : typeof (error as { message?: unknown } | null)?.message === 'string'
+          ? String((error as { message: string }).message)
+          : ''
+  if (!message) return false
+  return CHUNK_LOAD_ERROR_PATTERNS.some((pattern) => pattern.test(message))
+}
+
+/**
+ * 检测到旧哈希分包 404 时自动整页刷新一次以拉取最新 index.html 与新分包；
+ * 通过 sessionStorage 冷却窗口避免离线/网络故障时无限循环刷新。
+ */
+export function reloadForChunkError(opts?: {
+  storage?: Pick<Storage, 'getItem' | 'setItem'> | null
+  reload?: () => void
+  now?: number
+  cooldownMs?: number
+}): boolean {
+  if (typeof window === 'undefined' && !opts?.reload) return false
+  const now = opts?.now ?? Date.now()
+  const cooldownMs = opts?.cooldownMs ?? CHUNK_RELOAD_COOLDOWN_MS
+  const storage =
+    opts?.storage !== undefined
+      ? opts.storage
+      : (() => {
+          try {
+            return window.sessionStorage
+          } catch {
+            return null
+          }
+        })()
+  try {
+    const raw = storage?.getItem(CHUNK_RELOAD_STORAGE_KEY)
+    const last = raw ? Number(raw) : 0
+    if (Number.isFinite(last) && last > 0 && now - last < cooldownMs) {
+      return false
+    }
+    storage?.setItem(CHUNK_RELOAD_STORAGE_KEY, String(now))
+  } catch {
+    /* ignore storage failures */
+  }
+  const doReload = opts?.reload ?? (() => window.location.reload())
+  try {
+    doReload()
+    return true
+  } catch {
+    return false
+  }
+}
+
 type RenderBoundaryProps = {
   /** 出错时显示的来源，通常是插件 id 或缝名，方便一眼看出是谁崩的。 */
   label?: string
   /** 自定义降级内容。不传就用内置的一行提示加重试按钮。 */
   fallback?: (error: Error, retry: () => void) => ReactNode
+  /** 仅用于测试覆盖整页刷新行为。 */
+  onChunkReload?: () => void
   children: ReactNode
 }
 
@@ -29,9 +98,21 @@ export class RenderBoundary extends Component<RenderBoundaryProps, RenderBoundar
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error(`[render-boundary] ${this.props.label ?? '未知来源'} 渲染失败`, error, info.componentStack)
+    if (isChunkLoadError(error)) {
+      reloadForChunkError({ reload: this.props.onChunkReload })
+    }
   }
 
   private retry = () => {
+    if (this.state.error && isChunkLoadError(this.state.error)) {
+      const doReload = this.props.onChunkReload ?? (() => window.location.reload())
+      try {
+        doReload()
+      } catch {
+        this.setState({ error: null })
+      }
+      return
+    }
     this.setState({ error: null })
   }
 
@@ -39,6 +120,7 @@ export class RenderBoundary extends Component<RenderBoundaryProps, RenderBoundar
     const { error } = this.state
     if (!error) return this.props.children
     if (this.props.fallback) return this.props.fallback(error, this.retry)
+    const chunkError = isChunkLoadError(error)
     return (
       <div
         role="alert"
@@ -62,7 +144,7 @@ export class RenderBoundary extends Component<RenderBoundaryProps, RenderBoundar
       >
         <span style={{ fontWeight: 'var(--biu-font-weight-semibold)' }}>{this.props.label || '这块内容'}</span>
         <span style={{ color: 'var(--biu-color-text-muted)', minWidth: 0, overflowWrap: 'anywhere' }}>
-          渲染失败：{error.message || String(error)}
+          {chunkError ? '页面资源已更新或加载失败，请刷新页面' : `渲染失败：${error.message || String(error)}`}
         </span>
         <button
           type="button"
@@ -81,7 +163,7 @@ export class RenderBoundary extends Component<RenderBoundaryProps, RenderBoundar
             cursor: 'pointer',
           }}
         >
-          重试
+          {chunkError ? '刷新页面' : '重试'}
         </button>
       </div>
     )

@@ -942,3 +942,16 @@ test('transferring workspace owner requires typing workspace name and warns irre
   localStorage.clear()
   sessionStorage.clear()
 })
+
+test('ShellWorkspaceSwitcher switches workspace with timeout/cache reset and navigates away from stale URLs', () => {
+  const source = readFileSync(resolve(import.meta.dirname, './shell-chrome.tsx'), 'utf8')
+  const switcherSection = source.slice(
+    source.indexOf('export function ShellWorkspaceSwitcher'),
+    source.indexOf('export function ShellSettingsCollab'),
+  )
+  assert.match(switcherSection, /resetWorkspaceClientCaches\(\)/)
+  assert.match(switcherSection, /withSwitchTimeout\(/)
+  assert.match(switcherSection, /window\.location\.assign\(defaultSessionPath\(sessions\)\)/)
+  assert.match(switcherSection, /\/api\/account\/cloud\/active[\s\S]*?clearWorkspaceId\(\)[\s\S]*?window\.location\.assign\('\/'\)/)
+  assert.match(switcherSection, /\/api\/account\/cloud'[\s\S]*?DELETE[\s\S]*?window\.location\.assign\('\/'\)/)
+})

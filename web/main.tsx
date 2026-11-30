@@ -2,6 +2,7 @@ import { Context } from 'cordis'
 import './types.ts'
 import './style.css'
 import { installGlobalWorkspaceTransport, syncWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
+import { isChunkLoadError, reloadForChunkError } from '@biu/biu-ui/render-boundary'
 import { applyStoredTheme } from '@biu/web-app-shell/theme'
 import { applyPagePrefs } from '../packages/core-file-system/src/web/page-width.ts'
 import { seedHomeSessionFetches } from '../packages/web-session-view/src/web/sessions-list.ts'
@@ -10,6 +11,12 @@ import { isShareHref, mountShareApp } from './share-mount.tsx'
 
 applyStoredTheme()
 applyPagePrefs()
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault()
+    reloadForChunkError()
+  })
+}
 if (!isShareHref()) {
   installGlobalWorkspaceTransport()
   void syncWorkspaceEndpoint()
@@ -28,8 +35,13 @@ export const webBoot = (async () => {
   }
   const ctx = new Context()
   for (const item of webRuntimeLoaders) {
-    const mod = await item.load()
-    const extra = item.id === 'react-host' ? { el } : item.config ?? undefined
-    await ctx.plugin(mod, extra)
+    try {
+      const mod = await item.load()
+      const extra = item.id === 'react-host' ? { el } : item.config ?? undefined
+      await ctx.plugin(mod, extra)
+    } catch (error) {
+      if (isChunkLoadError(error) && reloadForChunkError()) return
+      throw error
+    }
   }
 })()

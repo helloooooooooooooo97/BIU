@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { RenderBoundary } from './render-boundary.tsx'
+import { RenderBoundary, isChunkLoadError, reloadForChunkError } from './render-boundary.tsx'
 
 // React 接住错误后自己会往 console 打一遍，测试里不需要这些噪音。
 beforeEach(() => {
@@ -105,5 +105,54 @@ describe('RenderBoundary', () => {
     const ours = calls.find((args) => String(args[0]).includes('[render-boundary]'))
     expect(ours).toBeTruthy()
     expect(String(ours?.[0])).toContain('noisy')
+  })
+
+  it('识别动态导入分包失效错误并做防死循环冷却保护', () => {
+    expect(
+      isChunkLoadError(
+        new TypeError('Failed to fetch dynamically imported module: http://172.16.88.180:3141/assets/index-Ck3cJqr3.js'),
+      ),
+    ).toBe(true)
+    expect(isChunkLoadError(new Error('Importing a module script failed.'))).toBe(true)
+    expect(isChunkLoadError(new Error('Loading chunk 42 failed'))).toBe(true)
+    expect(isChunkLoadError(new Error('ordinary runtime bug'))).toBe(false)
+
+    const mem = new Map<string, string>()
+    const storage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        mem.set(k, v)
+      },
+    }
+    let reloads = 0
+    expect(reloadForChunkError({ storage, reload: () => { reloads += 1 }, now: 1000, cooldownMs: 15_000 })).toBe(true)
+    expect(reloads).toBe(1)
+    // 冷却期内不再重复触发刷新，防止离线死循环
+    expect(reloadForChunkError({ storage, reload: () => { reloads += 1 }, now: 5000, cooldownMs: 15_000 })).toBe(false)
+    expect(reloads).toBe(1)
+    // 超过冷却期后允许再次自动刷新
+    expect(reloadForChunkError({ storage, reload: () => { reloads += 1 }, now: 20_000, cooldownMs: 15_000 })).toBe(true)
+    expect(reloads).toBe(2)
+  })
+
+  it('捕获分包失效错误时自动触发刷新，点击刷新按钮执行整页刷新', () => {
+    window.sessionStorage.removeItem('biu.chunkReloadAt')
+    let reloads = 0
+    render(
+      <RenderBoundary
+        label="root/root"
+        onChunkReload={() => {
+          reloads += 1
+        }}
+      >
+        <Boom msg="Failed to fetch dynamically imported module: http://172.16.88.180:3141/assets/index-Ck3cJqr3.js" />
+      </RenderBoundary>,
+    )
+    expect(reloads).toBe(1)
+    const fallback = screen.getByTestId('render-boundary-fallback')
+    expect(fallback.textContent).toContain('页面资源已更新或加载失败')
+    fireEvent.click(screen.getByRole('button', { name: '刷新页面' }))
+    expect(reloads).toBe(2)
+    window.sessionStorage.removeItem('biu.chunkReloadAt')
   })
 })
