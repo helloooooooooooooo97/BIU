@@ -3042,7 +3042,7 @@ body {
 
 .settings-layout-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 
@@ -3084,10 +3084,6 @@ body {
 
 .settings-layout-card[data-testid="settings-layout-inspector-left"] .settings-layout-preview {
   grid-template-columns: 20% 38% 42%;
-}
-
-.settings-layout-card[data-testid="settings-layout-mirrored"] .settings-layout-preview {
-  grid-template-columns: 38% 42% 20%;
 }
 
 .settings-layout-pane {
@@ -5999,44 +5995,20 @@ html.dark .shell-workspace-menu-action svg {
   border-left: 0;
   border-right: var(--biu-stroke-width) solid var(--biu-color-border);
 }
+[data-shell-layout="inspector-left"] .app-shell-agent>.session-inspector.is-closed {
+  border-right: 0;
+}
 [data-shell-layout="inspector-left"] .app-shell-agent>main {
   grid-column: 3;
   grid-row: 1;
 }
-[data-shell-layout="inspector-left"] .inspector-resize,
-[data-shell-layout="mirrored"] .inspector-resize {
+[data-shell-layout="inspector-left"] .inspector-resize {
   left: auto;
   right: -1px;
 }
-[data-shell-layout="inspector-left"] .inspector-resize::after,
-[data-shell-layout="mirrored"] .inspector-resize::after {
+[data-shell-layout="inspector-left"] .inspector-resize::after {
   left: auto;
   right: -3px;
-}
-
-/* 界面布局：镜像（右中左）[检查器 | 会话 | 侧栏] */
-[data-shell-layout="mirrored"] .app-shell-agent {
-  grid-template-columns: var(--inspector-width, 0px) minmax(0, 1fr) var(--sidebar-col, 0px);
-}
-[data-shell-layout="mirrored"] .app-shell-agent.is-inspector-open {
-  grid-template-columns: minmax(var(--biu-inspector-min), 1fr) minmax(var(--biu-center-min), var(--center-col, 1fr)) var(--sidebar-col, 0px);
-}
-[data-shell-layout="mirrored"] .app-shell-agent.is-inspector-open.is-inspector-overlay {
-  grid-template-columns: 0px minmax(0, 1fr) var(--sidebar-col, 0px);
-}
-[data-shell-layout="mirrored"] .app-shell-agent>.session-inspector {
-  grid-column: 1;
-  grid-row: 1;
-  border-left: 0;
-  border-right: var(--biu-stroke-width) solid var(--biu-color-border);
-}
-[data-shell-layout="mirrored"] .app-shell-agent>main {
-  grid-column: 2;
-  grid-row: 1;
-}
-[data-shell-layout="inspector-left"] .app-shell-agent>.session-inspector.is-closed,
-[data-shell-layout="mirrored"] .app-shell-agent>.session-inspector.is-closed {
-  border-right: 0;
 }
 
 .app-shell-agent.is-resizing,

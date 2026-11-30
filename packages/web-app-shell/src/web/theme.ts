@@ -2,7 +2,7 @@ import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storag
 
 export type ThemeMode = 'light' | 'dark'
 export type ThemeAccent = 'blue' | 'purple' | 'green' | 'orange' | 'pink' | 'red'
-export type ShellLayoutMode = 'default' | 'inspector-left' | 'mirrored'
+export type ShellLayoutMode = 'default' | 'inspector-left'
 
 export const THEME_STORAGE_KEY = 'biu.theme.mode'
 export const ACCENT_STORAGE_KEY = 'biu.theme.accent'
@@ -16,7 +16,6 @@ export const SHELL_LAYOUTS: ReadonlyArray<{
 }> = [
   { id: 'default', label: '标准（左中右）', hint: '侧栏 · 会话 · 检查器', columns: ['sidebar', 'chat', 'inspector'] },
   { id: 'inspector-left', label: '检查器居左', hint: '侧栏 · 检查器 · 会话', columns: ['sidebar', 'inspector', 'chat'] },
-  { id: 'mirrored', label: '镜像（右中左）', hint: '检查器 · 会话 · 侧栏', columns: ['inspector', 'chat', 'sidebar'] },
 ]
 
 const LAYOUT_SET = new Set<ShellLayoutMode>(SHELL_LAYOUTS.map((item) => item.id))

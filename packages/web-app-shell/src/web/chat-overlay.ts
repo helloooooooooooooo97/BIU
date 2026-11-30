@@ -16,7 +16,8 @@ export const SIDEBAR_LABEL_AT = SIDEBAR_MIN
 export const CENTER_MIN = 360
 export const INSPECTOR_MIN = 360
 export const INSPECTOR_DEFAULT = 480
-export const INSPECTOR_MAX = 1000
+/** 检查器最大宽度不再写死 1000px；实际由视口余量与 CENTER_MIN 动态约束，保证手动拖拽可把会话区收窄到与被动压缩相同的最小宽度。 */
+export const INSPECTOR_MAX = 4096
 /** 低于此视口宽度时左侧栏自动离开文档流，退化为顶栏展开按钮 + 浮层抽屉（px）。 */
 export const SIDEBAR_AUTO_HIDE_BELOW = 768
 /** 右侧检查器在极窄视口下直接铺满全宽，否则保留左侧遮罩点击区（px）。 */
@@ -71,9 +72,9 @@ export function allocateShellColumns(opts: {
   const available = Math.max(0, Math.round(opts.viewportWidth - rail))
   const desiredLeft = opts.leftPane ? clampSidebarWidth(opts.leftWidth ?? SIDEBAR_DEFAULT) : 0
   const rawInspector = Number(opts.inspectorWidth)
-  const desiredInspector = Math.min(
-    INSPECTOR_MAX,
-    Math.max(INSPECTOR_MIN, Math.round(Number.isFinite(rawInspector) && rawInspector > 0 ? rawInspector : INSPECTOR_DEFAULT)),
+  const desiredInspector = Math.max(
+    INSPECTOR_MIN,
+    Math.round(Number.isFinite(rawInspector) && rawInspector > 0 ? rawInspector : INSPECTOR_DEFAULT),
   )
 
   if (!opts.inspectorOpen) {

@@ -58,6 +58,19 @@ test('collapsed sidebar hides completely instead of keeping an icon rail', () =>
   )
 })
 
+test('manual inspector resize can shrink chat pane down to CENTER_MIN on wide monitors', () => {
+  const cols = allocateShellColumns({
+    viewportWidth: 1920,
+    leftPane: true,
+    leftWidth: 240,
+    inspectorOpen: true,
+    inspectorWidth: 1500,
+  })
+  assert.equal(cols.left, 240)
+  assert.equal(cols.center, CENTER_MIN)
+  assert.equal(cols.inspector, 1920 - 240 - CENTER_MIN)
+})
+
 test('sidebar below min width hides completely without icon rail', () => {
   const hidden = allocateShellColumns({
     viewportWidth: 1600,

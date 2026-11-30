@@ -40,16 +40,16 @@ test('appearance settings persist only to global localStorage without backend ne
     assert.equal(document.documentElement.getAttribute('data-accent'), 'purple')
     assert.equal(localStorage.getItem(ACCENT_STORAGE_KEY), 'purple')
 
-    applyLayout('mirrored')
-    assert.equal(readLayout(), 'mirrored')
-    assert.equal(document.documentElement.getAttribute('data-shell-layout'), 'mirrored')
-    assert.equal(localStorage.getItem(LAYOUT_STORAGE_KEY), 'mirrored')
+    applyLayout('inspector-left')
+    assert.equal(readLayout(), 'inspector-left')
+    assert.equal(document.documentElement.getAttribute('data-shell-layout'), 'inspector-left')
+    assert.equal(localStorage.getItem(LAYOUT_STORAGE_KEY), 'inspector-left')
 
     // Even when workspaceId is set, hydrateTheme keeps localStorage values and never hits backend
     localStorage.setItem('biu.workspaceId', 'ws-other')
     assert.equal(await hydrateTheme(), 'dark')
     assert.equal(readAccent(), 'purple')
-    assert.equal(readLayout(), 'mirrored')
+    assert.equal(readLayout(), 'inspector-left')
     assert.deepEqual(calls, [])
 
     applyTheme('light')
