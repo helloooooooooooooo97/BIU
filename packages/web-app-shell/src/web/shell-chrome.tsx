@@ -34,8 +34,6 @@ import {
   applyLayout,
   applyTheme,
   getThemeVersion,
-  persistAccent,
-  persistTheme,
   readAccent,
   readLayout,
   readTheme,
@@ -2856,12 +2854,10 @@ export function ShellSettingsAppearance() {
 
   const pickTheme = (next: ThemeMode) => {
     applyTheme(next)
-    void persistTheme(next).catch(() => {})
   }
 
   const pickAccent = (next: ThemeAccent) => {
     applyAccent(next)
-    void persistAccent(next).catch(() => {})
   }
 
   const pickLayout = (next: ShellLayoutMode) => {

@@ -8,12 +8,18 @@
       ;(() => {
         document.documentElement.classList.add('has-js')
         try {
-          if (document.documentElement.dataset.themeSource !== 'static') return
-          const theme = sessionStorage.getItem('biu.theme.bootstrap')
-          if (theme !== 'dark' && theme !== 'light') return
-          document.documentElement.classList.remove('dark', 'light')
-          document.documentElement.classList.add(theme)
-          document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', theme)
+          const theme = localStorage.getItem('biu.theme.mode')
+          if (theme === 'dark' || theme === 'light') {
+            document.documentElement.classList.remove('dark', 'light')
+            document.documentElement.classList.add(theme)
+            document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', theme)
+          }
+          const accent = localStorage.getItem('biu.theme.accent')
+          if (accent) document.documentElement.setAttribute('data-accent', accent)
+          const layout = localStorage.getItem('biu.theme.layout')
+          if (layout === 'inspector-left' || layout === 'mirrored') {
+            document.documentElement.setAttribute('data-shell-layout', layout)
+          }
         } catch {}
       })()
     </script>
