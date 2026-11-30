@@ -25,6 +25,9 @@ test('ShellSidePlaces does not render Store button in sidebar', () => {
   assert.ok(nav)
   assert.equal(nav.querySelector('button[data-testid="chrome-store"]'), null)
   assert.ok(nav.querySelector('button[data-testid="chrome-settings"]'))
+  const chatBtn = nav.querySelector('button[data-testid="chrome-chat-panel"]')
+  assert.ok(chatBtn)
+  assert.equal(chatBtn.textContent?.trim(), '会话')
 })
 
 test('ShellStoreDialog renders MCP/Skills/Plugins/Templates categories and switches scope tabs', async () => {
