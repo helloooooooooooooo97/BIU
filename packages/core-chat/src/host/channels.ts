@@ -43,6 +43,7 @@ import {
   type ChannelMemberView,
   type ChannelMention,
   type ChannelMessageMeta,
+  type ChannelParticipantPreview,
   type ChannelMessageView,
   type ChannelReactionSummary,
   type ChannelRunDetail,
@@ -997,6 +998,7 @@ export class ChannelService {
         displayName = peerName
       }
     }
+    const participants = kind === 'dm' ? [] : this.listParticipantPreviews(row.id, row.workspace_id, viewerAccountId)
     const sidebarThreads = this.listSidebarThreads(row.id, viewerAccountId)
     const accessMode: ChannelAccessMode = row.access_mode === 'workspace' ? 'workspace' : 'private'
     const humanCount = Number(counts?.humans ?? 0)
@@ -1022,6 +1024,7 @@ export class ChannelService {
       updatedAt: row.updated_at,
       memberCount: humanCount,
       agentCount: Number(counts?.agents ?? 0),
+      ...(participants.length > 0 ? { participants } : {}),
       lastMessageAt: Number(last?.created_at ?? row.updated_at),
       lastMessageText: lastPreview,
       unreadCount,
@@ -1095,6 +1098,49 @@ export class ChannelService {
       const summary = this.toSummary(ch, accId)
       this.broadcastToAccounts([accId], ch.workspace_id, 'channel/updated', { channel: summary })
     }
+  }
+
+  private listParticipantPreviews(
+    channelId: string,
+    workspaceId: string,
+    viewerAccountId: string,
+    max = 3,
+  ): ChannelParticipantPreview[] {
+    const rows = this.db()
+      .prepare(`SELECT member_type, member_id FROM channel_members WHERE channel_id = ? ORDER BY added_at ASC, rowid ASC`)
+      .all(channelId) as Array<{ member_type: string; member_id: string }>
+    if (rows.length === 0) return []
+    const otherHumans = rows.filter((r) => r.member_type === 'account' && r.member_id !== viewerAccountId)
+    const selfRows = rows.filter((r) => r.member_type === 'account' && r.member_id === viewerAccountId)
+    const agents = rows.filter((r) => r.member_type === 'agent')
+    const picked: Array<{ member_type: string; member_id: string }> = []
+    const humanQuota = agents.length > 0 ? Math.max(1, max - 1) : max
+    picked.push(...otherHumans.slice(0, humanQuota))
+    picked.push(...agents.slice(0, Math.max(0, max - picked.length)))
+    if (picked.length < max) {
+      picked.push(...otherHumans.slice(humanQuota, humanQuota + (max - picked.length)))
+    }
+    if (picked.length < max) {
+      picked.push(...selfRows.slice(0, max - picked.length))
+    }
+    return picked.map((row) => {
+      if (row.member_type === 'agent') {
+        const meta = this.agentMeta(row.member_id)
+        return {
+          memberType: 'agent' as const,
+          memberId: row.member_id,
+          name: meta.name,
+          ...(meta.mascot ? { mascot: meta.mascot } : {}),
+        }
+      }
+      const avatar = this.accountAvatar(row.member_id, workspaceId)
+      return {
+        memberType: 'account' as const,
+        memberId: row.member_id,
+        name: this.accountLabel(row.member_id, workspaceId),
+        ...(avatar ? { avatar } : {}),
+      }
+    })
   }
 
   private listSidebarThreads(channelId: string, viewerAccountId: string): ChannelSidebarThreadItem[] {

@@ -350,6 +350,7 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
     kind: 'all',
     status: 'all',
     showTime: true,
+    showAvatars: true,
   })
 
   const visibleChannels = useMemo(() => {
@@ -410,6 +411,11 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
                 const mentions = !isChannelActive ? (ch.mentionCount ?? 0) : 0
                 const hasUnreadEmphasis = unread > 0 && !ch.muted
                 const timeLabel = formatSidebarTime(ch.lastMessageAt || ch.updatedAt)
+                const participants = !isDm ? (ch.participants ?? []).slice(0, 3) : []
+                const participantNames = participants.map((p) => p.name).filter(Boolean).join('、')
+                const linkTitle = [ch.name, ch.topic, participantNames ? `成员：${participantNames}` : '']
+                  .filter(Boolean)
+                  .join(' · ')
                 const subThreads = ch.threads ?? []
                 const hasThreads = subThreads.length > 0
                 const threadExpanded =
@@ -546,7 +552,7 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
                           <Link
                             to={channelAppPath(ch.id)}
                             className="flex h-full min-w-0 flex-1 items-center gap-1.5 text-inherit no-underline"
-                            title={ch.topic ? `${ch.name} · ${ch.topic}` : ch.name}
+                            title={linkTitle}
                             onClick={() => popoverClose?.()}
                           >
                             <span
@@ -554,6 +560,42 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
                             >
                               {ch.name}
                             </span>
+                            {channelPrefs.showAvatars && participants.length > 0 ? (
+                              <span
+                                className="sidebar-channel-avatars"
+                                data-testid={`sidebar-channel-avatars-${ch.id}`}
+                                aria-hidden
+                              >
+                                {participants.map((p) => {
+                                  const humanAvatar =
+                                    p.memberType === 'account'
+                                      ? p.avatar || memberAvatarById.get(p.memberId)
+                                      : undefined
+                                  return (
+                                    <span
+                                      key={`${p.memberType}:${p.memberId}`}
+                                      className={`sidebar-channel-avatar-item${p.memberType === 'agent' ? ' is-agent' : ''}`}
+                                      data-participant-type={p.memberType}
+                                      title={p.name}
+                                    >
+                                      {p.memberType === 'agent' ? (
+                                        <SidebarMascot
+                                          size={13}
+                                          sessionId={p.memberId}
+                                          identity={resolveSessionMascot(p.memberId, p.mascot)}
+                                          animate={false}
+                                          title={p.name}
+                                        />
+                                      ) : humanAvatar ? (
+                                        <img src={humanAvatar} alt="" />
+                                      ) : (
+                                        <AiAvatar seed={p.memberId} size={16} />
+                                      )}
+                                    </span>
+                                  )
+                                })}
+                              </span>
+                            ) : null}
                             {ch.muted ? (
                               <BellSlashIcon
                                 className="size-3 shrink-0 text-(--biu-color-text-subtle)"
@@ -698,6 +740,12 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
                 label: '显示时间',
                 checked: channelPrefs.showTime,
                 onChange: (checked) => patchChannelPrefs({ showTime: checked }),
+              },
+              {
+                id: 'showAvatars',
+                label: '显示头像',
+                checked: channelPrefs.showAvatars,
+                onChange: (checked) => patchChannelPrefs({ showAvatars: checked }),
               },
             ]}
             filters={[

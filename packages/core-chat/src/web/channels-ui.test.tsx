@@ -2588,3 +2588,98 @@ test('ChannelStage opens run details in-place from a thread with 3-level breadcr
     window.removeEventListener('biu:inspector-tab', onTab)
   }
 })
+
+test('ChannelSidebarSections renders stacked participant avatars on group rows, omits on DM, and respects showAvatars toggle', async () => {
+  window.localStorage.removeItem('biu.sidebar.channels.view')
+  const now = Date.now()
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://test.local')
+    if (url.pathname === '/api/channels') {
+      return new Response(
+        JSON.stringify({
+          channels: [
+            {
+              id: 'c-grp-avatars',
+              workspaceId: 'ws-1',
+              kind: 'channel',
+              dmKey: '',
+              name: '简单问候',
+              topic: '',
+              accessMode: 'private',
+              createdBy: 'acc-alice',
+              createdAt: now,
+              updatedAt: now,
+              memberCount: 2,
+              agentCount: 1,
+              participants: [
+                { memberType: 'account', memberId: 'acc-bob', name: 'Bob', avatar: 'https://example.com/bob.png' },
+                { memberType: 'agent', memberId: 'agent-1', name: '玫拱盼' },
+                { memberType: 'account', memberId: 'acc-alice', name: 'Alice' },
+                { memberType: 'account', memberId: 'acc-extra', name: 'Extra' },
+              ],
+              lastMessageAt: now,
+              lastMessageText: '',
+            },
+            {
+              id: 'c-dm-avatars',
+              workspaceId: 'ws-1',
+              kind: 'dm',
+              dmKey: 'acc-alice\0acc-bob',
+              peerAccountId: 'acc-bob',
+              name: 'Bob',
+              topic: '',
+              accessMode: 'private',
+              createdBy: 'acc-alice',
+              createdAt: now,
+              updatedAt: now,
+              memberCount: 2,
+              agentCount: 0,
+              participants: [{ memberType: 'account', memberId: 'acc-bob', name: 'Bob' }],
+              lastMessageAt: now,
+              lastMessageText: '',
+            },
+          ],
+        }),
+        { status: 200 },
+      )
+    }
+    if (url.pathname === '/api/account/workspace-profile') {
+      return new Response(JSON.stringify({ accountId: 'acc-alice' }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ items: [] }), { status: 200 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const view = render(
+    <MemoryRouter initialEntries={['/']}>
+      <ChannelSidebarSections routeChannelId={null} />
+    </MemoryRouter>,
+  )
+
+  await waitFor(() => {
+    assert.ok(view.queryByTestId('sidebar-channel-avatars-c-grp-avatars'))
+  })
+
+  // 群聊最多叠 3 个（含人 + Agent），私聊不显示叠层头像
+  const stack = view.getByTestId('sidebar-channel-avatars-c-grp-avatars')
+  const items = stack.querySelectorAll('.sidebar-channel-avatar-item')
+  assert.equal(items.length, 3)
+  assert.equal(items[0]?.getAttribute('data-participant-type'), 'account')
+  assert.equal(items[1]?.getAttribute('data-participant-type'), 'agent')
+  assert.equal(view.queryByTestId('sidebar-channel-avatars-c-dm-avatars'), null)
+
+  // 通过筛选菜单关闭「显示头像」后立即隐藏
+  fireEvent.click(view.getByTestId('sidebar-channels-filter-trigger'))
+  await waitFor(() => {
+    assert.ok(view.queryByTestId('sidebar-channels-filter-row-shows'))
+  })
+  fireEvent.click(view.getByTestId('sidebar-channels-filter-row-shows'))
+  await waitFor(() => {
+    assert.ok(view.queryByTestId('sidebar-channels-filter-show-showAvatars'))
+  })
+  fireEvent.click(view.getByTestId('sidebar-channels-filter-show-showAvatars'))
+  await waitFor(() => {
+    assert.equal(view.queryByTestId('sidebar-channel-avatars-c-grp-avatars'), null)
+  })
+  window.localStorage.removeItem('biu.sidebar.channels.view')
+})

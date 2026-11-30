@@ -143,6 +143,14 @@ export interface ChannelSidebarThreadItem {
   lastReplyAt: number
 }
 
+export interface ChannelParticipantPreview {
+  memberType: ChannelMemberType
+  memberId: string
+  name: string
+  avatar?: string
+  mascot?: SessionMascot
+}
+
 export interface ChannelSummary {
   id: string
   workspaceId: string
@@ -162,6 +170,8 @@ export interface ChannelSummary {
   updatedAt: number
   memberCount: number
   agentCount: number
+  /** 群聊/公告/论坛侧栏展示用的参与者头像预览（最多返回前 3 位，优先其他人类与群内 Agent） */
+  participants?: ChannelParticipantPreview[]
   lastMessageAt: number
   lastMessageText: string
   unreadCount?: number

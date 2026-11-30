@@ -1152,6 +1152,56 @@ html.dark .fsdb-views {
   display: none;
 }
 
+.sidebar-channel-avatars {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  margin-right: 2px;
+}
+
+.sidebar-channel-avatar-item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: var(--biu-color-bg-subtle);
+  box-shadow: 0 0 0 1.5px var(--biu-color-bg-subtle);
+}
+
+.sidebar-channel-avatar-item + .sidebar-channel-avatar-item {
+  margin-left: -5px;
+}
+
+.sidebar-channel-avatar-item img,
+.sidebar-channel-avatar-item > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.sidebar-channel-avatar-item.is-agent {
+  background: var(--biu-color-bg-elevated, var(--biu-color-bg-subtle));
+}
+
+.chat-session-row.is-active .sidebar-channel-avatar-item,
+.chat-session-row:focus-within .sidebar-channel-avatar-item {
+  box-shadow: 0 0 0 1.5px var(--biu-color-bg-hover);
+}
+
+.app-side-bar .chat-session-row:hover .sidebar-channel-avatars,
+.app-side-bar .chat-session-row.is-menu-open .sidebar-channel-avatars,
+.chat-sidebar-popover .chat-session-row:hover .sidebar-channel-avatars,
+.chat-sidebar-popover .chat-session-row.is-menu-open .sidebar-channel-avatars,
+.app-side-bar.is-narrow .sidebar-channel-avatars {
+  display: none;
+}
+
 .app-shell-agent>.sidebar-flyout-host,
 .app-shell-agent>.app-side-bar,
 .app-shell-agent>.session-inspector {

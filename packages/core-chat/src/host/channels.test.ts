@@ -1916,4 +1916,68 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('includes up to 3 stacked participant previews (other humans + agents) on group summaries and omits them on DM', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'biu-channels-participants-'))
+    const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+    const store = new CollabStore(db)
+    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice-p@example.com')
+    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob-p@example.com')
+    const carol = store.register('Carol', Date.now(), 'pass123456', 'carol-p@example.com')
+    const dave = store.register('Dave', Date.now(), 'pass123456', 'dave-p@example.com')
+    const ws = store.createWorkspace(alice.id, 'Participants WS')
+    store.addMemberByEmail(alice.id, ws.id, 'bob-p@example.com')
+    store.addMemberByEmail(alice.id, ws.id, 'carol-p@example.com')
+    store.addMemberByEmail(alice.id, ws.id, 'dave-p@example.com')
+
+    const fakeCtx = {
+      get: (key: string) => (key === 'account' ? { store } : undefined),
+      account: { store },
+      sessions: {
+        peekSummary: (id: string) =>
+          id === 'agent-alpha'
+            ? { id, title: '研发助手', mascot: { palette: 2, variant: 1 } }
+            : null,
+      },
+      tools: { schemas: () => [], invoke: async () => ({ ok: true }) },
+      http: { broadcast: () => undefined, broadcastAccount: () => undefined },
+      effect: () => undefined,
+    } as unknown as Context
+
+    const svc = new ChannelService(
+      fakeCtx,
+      () => ({ chat: async () => ({ content: 'ok', toolCalls: [] }) }),
+      { db },
+    )
+    const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
+
+    try {
+      // 4 humans + 1 agent -> Alice sees [Bob, Carol, agent-alpha] (2 other humans + 1 agent, capped at 3)
+      const grp = asUser(alice.id, () =>
+        svc.createChannel({
+          name: '项目大群',
+          memberAccountIds: [bob.id, carol.id, dave.id],
+          agentIds: ['agent-alpha'],
+        }),
+      )
+      const listed = asUser(alice.id, () => svc.listChannels())
+      const grpSummary = listed.find((c) => c.id === grp.channel.id)
+      assert.ok(grpSummary?.participants)
+      assert.equal(grpSummary.participants.length, 3)
+      assert.deepEqual(
+        grpSummary.participants.map((p) => `${p.memberType}:${p.memberId}`),
+        [`account:${bob.id}`, `account:${carol.id}`, 'agent:agent-alpha'],
+      )
+      assert.equal(grpSummary.participants[2]?.name, '研发助手')
+
+      // DM omits participants preview (left icon is already peer avatar)
+      const dm = asUser(alice.id, () => svc.openOrCreateDm(bob.id))
+      const dmSummary = asUser(alice.id, () => svc.listChannels()).find((c) => c.id === dm.channel.id)
+      assert.equal(dmSummary?.participants, undefined)
+    } finally {
+      svc.dispose()
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
