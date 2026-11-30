@@ -446,6 +446,7 @@ export function CollectionBrowser({
     setActing,
   } = useBrowserDetailState<OriginViewNav>(routeRecordId)
   const actingRef = useRef(false)
+  const [actingKey, setActingKey] = useState<{ rowId: string; actionId: string } | null>(null)
   const initialView = (() => {
     const stored = viewForPath(collectionPath, routeViewId)
     const listed = paintListedViews(collectionPath)
@@ -3225,6 +3226,8 @@ export function CollectionBrowser({
     setPickedIds,
     actingRef,
     setActing,
+    setActingKey,
+    flashNotice: (message) => flashNotice(message),
     creatingGroupsRef,
     setCreatingGroup,
     confirmedCreates,
@@ -3467,6 +3470,7 @@ export function CollectionBrowser({
         chrome={chrome}
         useChrome={paintSchema === schema}
         busy={acting}
+        busyActionId={actingKey && actingKey.rowId === String(row.id) ? actingKey.actionId : null}
         nested={nested}
         labelOf={labelOf}
         share={isShareableCollection(collectionPath, paintSchema) ? { collectionPath, localOnly: localData } : null}

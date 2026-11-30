@@ -82,6 +82,8 @@ export type BrowserMutationsOptions = {
   setPickedIds: Dispatch<SetStateAction<string[]>>
   actingRef: MutableRefObject<boolean>
   setActing: Dispatch<SetStateAction<boolean>>
+  setActingKey?: Dispatch<SetStateAction<{ rowId: string; actionId: string } | null>>
+  flashNotice?: (message: string) => void
   creatingGroupsRef: MutableRefObject<Set<string>>
   setCreatingGroup: Dispatch<SetStateAction<string | null>>
   confirmedCreates: MutableRefObject<Set<string>>
@@ -153,6 +155,8 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
     setPickedIds,
     actingRef,
     setActing,
+    setActingKey,
+    flashNotice,
     creatingGroupsRef,
     setCreatingGroup,
     confirmedCreates,
@@ -181,6 +185,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
     if (actingRef.current) return
     actingRef.current = true
     setActing(true)
+    setActingKey?.({ rowId: String(row.id), actionId: action.id })
     const sourceId = String(row.sourceId ?? '').trim()
     const actionPath = sourceRecordPath(row, row.id)
     try {
@@ -203,6 +208,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
       announceListChange()
       quietUntil.current = 0
       await reload({ force: true })
+      flashNotice?.(`${action.label}成功`)
       if (action.id === 'fork') {
         const forkedSessionId = String(actionRes?.result?.sessionId ?? actionRes?.sessionId ?? '').trim()
         if (forkedSessionId) {
@@ -216,6 +222,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
     } finally {
       actingRef.current = false
       setActing(false)
+      setActingKey?.(null)
     }
   }
 
