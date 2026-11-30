@@ -4,11 +4,11 @@ import { fireEvent, render, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { AgentCapabilitiesPopover } from './agent-capabilities-popover.tsx'
 
-test('AgentCapabilitiesPopover shows MCP & skill overview and allows overriding global off per agent', async () => {
+test('AgentCapabilitiesPopover shows tabbed MCP & skill lists with direct switches and no inheritance UI', async () => {
   const prevFetch = globalThis.fetch
   const mutations: Array<Record<string, unknown>> = []
-  let skillOverride: 'inherit' | 'on' | 'off' = 'inherit'
-  let mcpOverride: 'inherit' | 'on' | 'off' = 'inherit'
+  let mcpActive = false
+  let skillActive = true
 
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
@@ -28,12 +28,10 @@ test('AgentCapabilitiesPopover shows MCP & skill overview and allows overriding 
               toolCount: 4,
               totalToolCount: 4,
               error: '',
-              agentOverride: mcpOverride,
-              active: mcpOverride === 'on',
-              autoInject: mcpOverride === 'on',
-              reason: mcpOverride === 'on' ? 'agent-on' : 'off',
-              sourceLabel: mcpOverride === 'on' ? '本代理单独开启' : '默认关闭',
-              inheritedSourceLabel: '默认关闭',
+              active: mcpActive,
+              autoInject: mcpActive,
+              reason: mcpActive ? 'agent-on' : 'off',
+              sourceLabel: mcpActive ? '已开启' : '已关闭',
             },
           ],
           skills: [
@@ -42,12 +40,10 @@ test('AgentCapabilitiesPopover shows MCP & skill overview and allows overriding 
               name: '发布检查',
               description: '发布前核对清单',
               source: '',
-              agentOverride: skillOverride,
-              active: skillOverride !== 'off',
-              autoInject: skillOverride !== 'off',
-              reason: skillOverride === 'off' ? 'agent-off' : 'all',
-              sourceLabel: skillOverride === 'off' ? '本代理已屏蔽' : '空间默认',
-              inheritedSourceLabel: '空间默认',
+              active: skillActive,
+              autoInject: skillActive,
+              reason: skillActive ? 'agent-on' : 'agent-off',
+              sourceLabel: skillActive ? '已开启' : '已关闭',
             },
           ],
         }),
@@ -57,8 +53,8 @@ test('AgentCapabilitiesPopover shows MCP & skill overview and allows overriding 
     if (url.includes('/api/activations/set')) {
       const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
       mutations.push(body)
-      if (body.resourceKind === 'mcp') mcpOverride = body.override as 'inherit' | 'on' | 'off'
-      if (body.resourceKind === 'skill') skillOverride = body.override as 'inherit' | 'on' | 'off'
+      if (body.resourceKind === 'mcp') mcpActive = Boolean(body.enabled)
+      if (body.resourceKind === 'skill') skillActive = Boolean(body.enabled)
       return new Response(JSON.stringify({ ok: true }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
@@ -77,34 +73,33 @@ test('AgentCapabilitiesPopover shows MCP & skill overview and allows overriding 
     fireEvent.click(view.getByTestId('agent-capabilities-toggle'))
     await waitFor(() => {
       assert.ok(view.getByTestId('agent-capabilities-popover'))
-      assert.ok(view.getByTestId('agent-cap-mcp-prod-db').textContent?.includes('默认关闭'))
-      assert.ok(view.getByTestId('agent-cap-skill-release-check').textContent?.includes('空间默认'))
+      assert.ok(view.getByTestId('agent-cap-mcp-prod-db'))
     })
 
-    // 1. 不继承全局关闭：将默认关闭的 MCP 在当前代理单独开启
+    // 不再显示「恢复继承」或「本代理已屏蔽」等继承文案
+    assert.equal(view.getByTestId('agent-capabilities-popover').textContent?.includes('恢复继承'), false)
+
+    // 1. 直接打开 MCP 开关
     fireEvent.click(view.getByTestId('agent-cap-mcp-toggle-prod-db'))
     await waitFor(() => {
-      assert.ok(view.getByTestId('agent-cap-mcp-prod-db').textContent?.includes('本代理单独开启'))
-      assert.ok(view.getByTestId('agent-cap-mcp-reset-prod-db'))
+      assert.equal(view.getByTestId('agent-cap-mcp-toggle-prod-db').getAttribute('aria-checked'), 'true')
     })
     assert.equal(mutations[0]?.resourceKind, 'mcp')
     assert.equal(mutations[0]?.scopeKind, 'agent')
-    assert.equal(mutations[0]?.override, 'on')
+    assert.equal(mutations[0]?.enabled, true)
 
-    // 2. 将空间默认的技能在当前代理单独屏蔽
+    // 2. 切到技能 Tab 并直接关闭技能开关
+    fireEvent.click(view.getByTestId('agent-cap-tab-skill'))
+    await waitFor(() => {
+      assert.ok(view.getByTestId('agent-cap-skill-release-check'))
+    })
     fireEvent.click(view.getByTestId('agent-cap-skill-toggle-release-check'))
     await waitFor(() => {
-      assert.ok(view.getByTestId('agent-cap-skill-release-check').textContent?.includes('本代理已屏蔽'))
-      assert.ok(view.getByTestId('agent-cap-skill-reset-release-check'))
+      assert.equal(view.getByTestId('agent-cap-skill-toggle-release-check').getAttribute('aria-checked'), 'false')
     })
-    assert.equal(mutations[1]?.override, 'off')
+    assert.equal(mutations[1]?.resourceKind, 'skill')
+    assert.equal(mutations[1]?.enabled, false)
 
-    // 3. 点击恢复继承
-    fireEvent.click(view.getByTestId('agent-cap-mcp-reset-prod-db'))
-    await waitFor(() => {
-      assert.ok(view.getByTestId('agent-cap-mcp-prod-db').textContent?.includes('默认关闭'))
-    })
-    assert.equal(mutations[2]?.override, 'inherit')
     view.unmount()
   } finally {
     globalThis.fetch = prevFetch
