@@ -42,10 +42,20 @@ import {
   ClockIcon,
   FolderMinusIcon,
   MapIcon,
+  PencilSquareIcon,
   PlusIcon,
+  Squares2X2Icon,
   StarIcon,
 } from '@heroicons/react/16/solid'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
+import {
+  createCustomWorkbench,
+  deleteCustomWorkbench,
+  renameCustomWorkbench,
+  selectAgentWorkbench,
+  selectCustomWorkbench,
+  useWorkbenchState,
+} from './workbench-store.ts'
 /** 与 web/sidebar.css 中 --biu-sidebar-row-height (32px) + margin-bottom (1px) 对齐 */
 const SESSION_ROW_PX = 33
 const SESSION_RAIL_ROW_PX = 36
@@ -713,6 +723,44 @@ export const ChatSidebar = memo(function ChatSidebar({
     [activeAgentView, highlightId],
   )
 
+  const workbenchState = useWorkbenchState()
+  const [editingWorkbenchId, setEditingWorkbenchId] = useState<string | null>(null)
+  const [editingWorkbenchDraft, setEditingWorkbenchDraft] = useState('')
+  const browseCollapsed = Boolean(collapsedProjects['chat.section.browse'])
+  const toggleBrowseSection = useCallback(() => {
+    toggleProjectGroup('chat.section.browse')
+  }, [toggleProjectGroup])
+  const commitWorkbenchRename = useCallback(
+    (id: string) => {
+      const next = editingWorkbenchDraft.trim()
+      if (next) renameCustomWorkbench(id, next)
+      setEditingWorkbenchId(null)
+    },
+    [editingWorkbenchDraft],
+  )
+  const handleCreateWorkbench = useCallback(() => {
+    if (browseCollapsed) toggleProjectGroup('chat.section.browse')
+    createCustomWorkbench()
+  }, [browseCollapsed, toggleProjectGroup])
+  const handleSelectCustomWorkbench = useCallback(
+    (id: string) => {
+      selectCustomWorkbench(id)
+      popoverClose?.()
+    },
+    [popoverClose],
+  )
+  const handleSelectAgentWorkbench = useCallback(
+    (agentId: string) => {
+      selectAgentWorkbench()
+      if (popover) {
+        openSession(agentId)
+      } else {
+        navigate(sessionAppPath(agentId))
+      }
+    },
+    [navigate, openSession, popover],
+  )
+
   const list = (section: SidebarSection, rowKey: string, rows: SessionListItem[]) => (
     <WindowedSessionList
       sessions={rows}
@@ -931,6 +979,170 @@ export const ChatSidebar = memo(function ChatSidebar({
               </section>
             )
           })}
+
+          {/* 浏览：集中展示自定义工作台 + 每个 Agent 自动生成的工作台，支持展开/收缩、切换与新建 */}
+          <section className="min-w-0" data-testid="sidebar-browse-section">
+            <div className="sidebar-section-head min-w-0">
+              <button
+                type="button"
+                className="flex h-full min-h-8 min-w-0 flex-1 items-center gap-1.5 text-left text-[12px] font-bold tracking-wider"
+                aria-expanded={!browseCollapsed}
+                data-testid="sidebar-browse-toggle"
+                onClick={toggleBrowseSection}
+              >
+                <ChevronRightIcon
+                  className={chromeIconClass(`size-3.5 opacity-80 sidebar-chevron${browseCollapsed ? '' : ' is-open'}`)}
+                  aria-hidden
+                />
+                <span className="min-w-0 flex-1 truncate tracking-normal">浏览</span>
+              </button>
+              <ChatCount count={workbenchState.workbenches.length + sessions.length} />
+              <button
+                type="button"
+                className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent p-0 text-(--biu-color-text-muted) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
+                title="新建工作台"
+                aria-label="新建工作台"
+                data-testid="sidebar-create-workbench"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  handleCreateWorkbench()
+                }}
+              >
+                <PlusIcon className="size-4 shrink-0" />
+              </button>
+            </div>
+
+            <SidebarFold open={!browseCollapsed}>
+              <div className="sidebar-section-rows flex min-w-0 flex-col pt-0.5" data-testid="sidebar-browse-list">
+                {workbenchState.workbenches.map((wb) => {
+                  const isActive =
+                    workbenchState.mode === 'independent' && workbenchState.activeWorkbenchId === wb.id
+                  const isEditing = editingWorkbenchId === wb.id
+                  return (
+                    <SidebarRow
+                      key={`wb-custom-${wb.id}`}
+                      active={isActive}
+                      attrs={{
+                        'data-biu-kind': 'workbench',
+                        'data-biu-id': wb.id,
+                        'data-biu-label': wb.name,
+                      }}
+                      main={
+                        isEditing ? (
+                          <div className={SIDEBAR_ROW_MAIN_CLASS}>
+                            <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
+                              <span className="sidebar-rail-icon">
+                                <Squares2X2Icon className="size-4 shrink-0" />
+                              </span>
+                            </span>
+                            <input
+                              type="text"
+                              autoFocus
+                              value={editingWorkbenchDraft}
+                              data-testid={`sidebar-workbench-rename-input-${wb.id}`}
+                              className="h-6 min-w-0 flex-1 rounded border border-(--biu-color-border-strong) bg-(--biu-color-bg) px-1.5 text-[13px] text-(--biu-color-text) outline-none"
+                              onChange={(event) => setEditingWorkbenchDraft(event.target.value)}
+                              onBlur={() => commitWorkbenchRename(wb.id)}
+                              onKeyDown={(event) => {
+                                if (event.key === 'Enter') {
+                                  event.preventDefault()
+                                  commitWorkbenchRename(wb.id)
+                                } else if (event.key === 'Escape') {
+                                  event.preventDefault()
+                                  setEditingWorkbenchId(null)
+                                }
+                              }}
+                              onClick={(event) => event.stopPropagation()}
+                            />
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            data-testid={`sidebar-workbench-custom-${wb.id}`}
+                            className={`${SIDEBAR_ROW_MAIN_CLASS} cursor-pointer border-0 bg-transparent text-left`}
+                            title={`${wb.name}（独立工作台，不随主代理切换）`}
+                            onClick={() => handleSelectCustomWorkbench(wb.id)}
+                          >
+                            <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
+                              <span className="sidebar-rail-icon">
+                                <Squares2X2Icon className="size-4 shrink-0" />
+                              </span>
+                            </span>
+                            <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{wb.name}</span>
+                          </button>
+                        )
+                      }
+                      menuItems={
+                        isEditing
+                          ? undefined
+                          : [
+                              {
+                                id: 'rename',
+                                label: '重命名',
+                                icon: <PencilSquareIcon className="size-3.5 shrink-0" />,
+                                onSelect: () => {
+                                  setEditingWorkbenchId(wb.id)
+                                  setEditingWorkbenchDraft(wb.name)
+                                },
+                              },
+                              {
+                                id: 'delete',
+                                label: '删除',
+                                icon: <TrashGlyph className="size-3.5 shrink-0" />,
+                                danger: true,
+                                onSelect: () => {
+                                  deleteCustomWorkbench(wb.id)
+                                },
+                              },
+                            ]
+                      }
+                      moreLabel={`${wb.name} 更多操作`}
+                    />
+                  )
+                })}
+
+                {sessions.map((item) => {
+                  const isActive = workbenchState.mode === 'follow' && highlightId === item.id
+                  const label = (item.title || '').trim() || item.id.slice(0, 8)
+                  return (
+                    <SidebarRow
+                      key={`wb-agent-${item.id}`}
+                      active={isActive}
+                      attrs={{
+                        'data-biu-kind': 'agent-workbench',
+                        'data-biu-id': item.id,
+                        'data-biu-label': `${label} 的工作台`,
+                      }}
+                      main={
+                        <button
+                          type="button"
+                          data-testid={`sidebar-workbench-agent-${item.id}`}
+                          className={`${SIDEBAR_ROW_MAIN_CLASS} cursor-pointer border-0 bg-transparent text-left`}
+                          title={`${label} 的工作台（自动生成）`}
+                          onClick={() => handleSelectAgentWorkbench(item.id)}
+                        >
+                          <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
+                            <span className="sidebar-rail-icon">
+                              <SidebarMascot
+                                size={16}
+                                sessionId={item.id}
+                                identity={resolveSessionMascot(item.id, item.mascot)}
+                                busy={Boolean(busySessions[item.id])}
+                                animate={false}
+                                title=""
+                              />
+                            </span>
+                          </span>
+                          <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{label}</span>
+                          <span className="sidebar-label shrink-0 text-[10.5px] text-(--biu-color-text-subtle)">自动</span>
+                        </button>
+                      }
+                    />
+                  )
+                })}
+              </div>
+            </SidebarFold>
+          </section>
         </div>
         )}
       </div>
