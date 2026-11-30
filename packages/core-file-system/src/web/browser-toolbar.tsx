@@ -15,6 +15,7 @@ import {
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { HEADLESS_DISMISS_IGNORE, HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
+import { RecordIconView, isRecordImageIcon } from '@biu/biu-ui/record-icon'
 import { emitFsdbChange, type CollectionInfo, type CollectionSchema, type DbRecord, type FieldSpec } from '@biu/type-file-system'
 import type { CollectionRowViewType, CollectionViewType } from '@biu/type-file-system/ui'
 import { collectionNoun } from '../catalog-views.ts'
@@ -41,6 +42,9 @@ import { canEditSavedView, canManageSavedView, viewStateKey, type GroupConfig, t
 import type { TableSandboxItem } from '../shared/table-sandbox-model.ts'
 import { SandboxKindIcon } from './sandbox-kind-icon.tsx'
 import { FSDB_OPEN_VIEW_SHARE_EVENT } from './fsdb-events.ts'
+import { normalizeRecordEmoji } from './sidebar-preview.ts'
+
+const RecordEmojiBoard = lazy(() => import('@biu/biu-ui/emoji-board').then((m) => ({ default: m.RecordEmojiBoard })))
 
 const QueryFlyout = lazy(() => import('./query-menus.tsx').then((m) => ({ default: m.QueryFlyout })))
 const ViewSettingsMenu = lazy(() => import('./view-settings-menu.tsx').then((m) => ({ default: m.ViewSettingsMenu })))
@@ -62,6 +66,8 @@ export type BrowserListChromeProps = {
   views: SavedView[]
   viewBanner: unknown
   setViewBanner: (next: unknown) => void
+  viewEmoji?: string
+  setViewEmoji?: (next: string) => void
   commitViewName: (viewId: string, raw: string) => void
   bindToolbar: (node: HTMLDivElement | null) => void
   viewRef: RefObject<HTMLDivElement | null>
@@ -188,6 +194,8 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
     views,
     viewBanner,
     setViewBanner,
+    viewEmoji = '',
+    setViewEmoji,
     commitViewName,
     bindToolbar,
     viewRef,
@@ -355,6 +363,35 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
     setConfigOpen(true)
   }
 
+  const [iconOpen, setIconOpen] = useState(false)
+  const [iconAnchor, setIconAnchor] = useState<HTMLElement | null>(null)
+  const effectiveViewEmoji = normalizeRecordEmoji(viewEmoji || activeView?.emoji)
+  const viewRecordPath = activeViewId ? savedViewRecordPath(collectionPath, activeViewId) : ''
+  const canEditViewIcon = Boolean(activeViewId && viewRecordPath) && (!activeView || canEditSavedView(activeView))
+
+  const commitViewEmoji = (raw: string) => {
+    if (!activeViewId || !viewRecordPath) return
+    const next = normalizeRecordEmoji(raw)
+    const prev = effectiveViewEmoji
+    setViewEmoji?.(next)
+    if (activeView && canEditSavedView(activeView)) {
+      patchActiveView({ emoji: next })
+    }
+    void readJson<{ value?: { emoji?: unknown } }>('/api/db/update', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: viewRecordPath, content: { emoji: next } }),
+    })
+      .then((data) => {
+        setViewEmoji?.(normalizeRecordEmoji(data.value?.emoji ?? next))
+        emitFsdbChange({ scope: 'content', path: viewRecordPath })
+        emitFsdbChange({ scope: 'views' })
+      })
+      .catch(() => {
+        setViewEmoji?.(prev)
+      })
+  }
+
   return (
     <>
       {sheet ? null : (
@@ -384,9 +421,65 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
             }}
           />
           <div className="fsdb-detail-icon-slot">
-            <span className="fsdb-detail-title-icon" aria-hidden>
-              <ViewModeGlyph mode={activeView?.mode} className="" />
-            </span>
+            {canEditViewIcon ? (
+              <span className="fsdb-detail-title-icon-wrap">
+                <button
+                  type="button"
+                  className={`fsdb-detail-title-icon${isRecordImageIcon(effectiveViewEmoji) ? ' is-avatar' : ''}`}
+                  data-testid="fsdb-view-title-icon"
+                  title={effectiveViewEmoji ? '更换视图图标' : '设置视图图标'}
+                  aria-label={effectiveViewEmoji ? `更换 ${activeView?.name ?? title} 的图标` : `设置 ${activeView?.name ?? title} 的图标`}
+                  onClick={(event) => {
+                    const btn = event.currentTarget
+                    setIconOpen((prev) => {
+                      if (prev) {
+                        setIconAnchor(null)
+                        return false
+                      }
+                      setIconAnchor(btn)
+                      return true
+                    })
+                  }}
+                >
+                  {effectiveViewEmoji ? (
+                    <RecordIconView value={effectiveViewEmoji} className="fsdb-record-emoji" alt={activeView?.name ?? title} />
+                  ) : (
+                    <ViewModeGlyph mode={activeView?.mode} className="" />
+                  )}
+                </button>
+                {iconOpen && iconAnchor ? (
+                  <Suspense fallback={null}>
+                    <RecordEmojiBoard
+                      anchor={iconAnchor}
+                      value={effectiveViewEmoji}
+                      resourcePath={viewRecordPath}
+                      onPick={(next) => {
+                        commitViewEmoji(next)
+                        setIconOpen(false)
+                        setIconAnchor(null)
+                      }}
+                      onClear={() => {
+                        commitViewEmoji('')
+                        setIconOpen(false)
+                        setIconAnchor(null)
+                      }}
+                      onClose={() => {
+                        setIconOpen(false)
+                        setIconAnchor(null)
+                      }}
+                    />
+                  </Suspense>
+                ) : null}
+              </span>
+            ) : (
+              <span className={`fsdb-detail-title-icon${isRecordImageIcon(effectiveViewEmoji) ? ' is-avatar' : ''}`} aria-hidden>
+                {effectiveViewEmoji ? (
+                  <RecordIconView value={effectiveViewEmoji} className="fsdb-record-emoji" alt={activeView?.name ?? title} />
+                ) : (
+                  <ViewModeGlyph mode={activeView?.mode} className="" />
+                )}
+              </span>
+            )}
           </div>
           <div className="fsdb-detail-title-row">
             <div className="fsdb-detail-title-block">
@@ -446,7 +539,13 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                   aria-expanded={viewMenuOpen}
                   onClick={() => toggleMenu('view')}
                 >
-                  {activeView ? <ViewModeGlyph mode={activeView.mode} /> : <UiGlyph icon="squares" />}
+                  {effectiveViewEmoji ? (
+                    <RecordIconView value={effectiveViewEmoji} className="fsdb-record-emoji" />
+                  ) : activeView ? (
+                    <ViewModeGlyph mode={activeView.mode} />
+                  ) : (
+                    <UiGlyph icon="squares" />
+                  )}
                   <span className="tasks-viewdd-name">{activeView?.name ?? '未保存'}</span>
                   {activeView ? (
                     <ViewStatusBadge view={activeView} isCloud={isCloud} isMembersCollection={isMembersCollection} />

@@ -28,6 +28,7 @@ import { moveList } from '../query-logic.ts'
 import { DndGrip } from './dnd-grip.tsx'
 import { FlyoutEmpty, SearchableFlyout, flyoutQueryMatch } from './flyout-search.tsx'
 import { ViewModeGlyph } from './nav-glyphs.tsx'
+import { RecordIconView } from '@biu/biu-ui/record-icon'
 import {
   canDeleteSavedView,
   canManageSavedView,
@@ -150,7 +151,11 @@ function ViewRowShell({
           className="tasks-viewdd-item-main fsdb-tool-row"
           onClick={() => onSelect(view)}
         >
-          <ViewModeGlyph mode={view.mode} className="tasks-viewdd-item-ico" />
+          {view.emoji ? (
+            <RecordIconView value={view.emoji} className="tasks-viewdd-item-ico fsdb-record-emoji" />
+          ) : (
+            <ViewModeGlyph mode={view.mode} className="tasks-viewdd-item-ico" />
+          )}
           <span className="tasks-viewdd-item-name font-medium">{view.name}</span>
         </button>
         <span className="tasks-viewdd-item-actions">

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { createRef, useState } from 'react'
 import { afterEach, test } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { BrowserListChrome, type BrowserListChromeProps } from './browser-toolbar.tsx'
 import { normalizeSavedView, type SavedView } from './saved-view.ts'
 
@@ -184,3 +184,63 @@ for (const domain of ['workspace', 'personal', 'all'] as const) {
     assert.equal(created, 1)
   })
 }
+
+test('view title icon opens RecordEmojiBoard and persists chosen emoji to view', async () => {
+  const patches: Array<Partial<SavedView>> = []
+  const updatedEmojis: string[] = []
+  const requests: Array<{ url: string; body?: string }> = []
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    requests.push({ url: String(input), body: typeof init?.body === 'string' ? init.body : undefined })
+    return new Response(JSON.stringify({ value: { emoji: '🚀' } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    const view = normalizeSavedView({
+      id: 'all',
+      name: '全部页面',
+      mode: 'table',
+      sortField: 'updatedAt',
+      sortDir: 'desc',
+      filters: {},
+      columns: [],
+    })
+
+    function Harness() {
+      const [emoji, setEmoji] = useState('')
+      return (
+        <BrowserListChrome
+          {...makeProps(view, {
+            sheet: false,
+            viewEmoji: emoji,
+            setViewEmoji: (next) => {
+              updatedEmojis.push(next)
+              setEmoji(next)
+            },
+            patchActiveView: (patch) => {
+              patches.push(patch)
+            },
+          })}
+        />
+      )
+    }
+
+    render(<Harness />)
+    const iconBtn = screen.getByTestId('fsdb-view-title-icon')
+    fireEvent.click(iconBtn)
+
+    const rocketBtn = await waitFor(() => screen.getByRole('button', { name: '🚀' }))
+    fireEvent.click(rocketBtn)
+
+    await waitFor(() => {
+      assert.ok(updatedEmojis.includes('🚀'))
+    })
+    assert.equal(patches.some((p) => p.emoji === '🚀'), true)
+    assert.ok(requests.some((r) => r.url === '/api/db/update' && r.body?.includes('/views/pages::all') && r.body?.includes('🚀')))
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
