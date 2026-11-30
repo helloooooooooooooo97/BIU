@@ -95,7 +95,6 @@ import {
   LockClosedIcon,
   MapIcon,
   ShieldCheckIcon,
-  SignalIcon,
   SwatchIcon,
   UserCircleIcon,
   UserGroupIcon,
@@ -194,7 +193,7 @@ function ShellDockPins({
   return createPortal(mascot, document.body)
 }
 
-type AgentMainView = 'chat' | 'trajectory' | 'usage'
+type AgentMainView = 'chat' | 'trajectory'
 
 /** 主区承载 Agent 对话、轨迹与用量（原地切换）；悬浮形态可挂到任意页面最顶层。 */
 const AgentMainPanels = memo(function AgentMainPanels({
@@ -271,10 +270,6 @@ const AgentMainPanels = memo(function AgentMainPanels({
         {agentView === 'trajectory' ? (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="agent-stage-trajectory">
             {renderSlot('trajectory')}
-          </div>
-        ) : agentView === 'usage' ? (
-          <div className="min-h-0 flex-1 overflow-y-auto px-[var(--biu-pad-page)] py-4" data-testid="agent-stage-usage">
-            <div className="mx-auto w-full max-w-[920px]">{renderSlot('usage')}</div>
           </div>
         ) : (
           <div className="absolute inset-0 z-1 flex min-h-0 overflow-hidden">
@@ -834,7 +829,7 @@ function Shell(props: SlotProps) {
 
   const activeAgentView: AgentMainView = useMemo(() => {
     const raw = new URLSearchParams(location.search).get('view')
-    if (raw === 'trajectory' || raw === 'usage') return raw
+    if (raw === 'trajectory') return raw
     return 'chat'
   }, [location.search])
 
@@ -1031,12 +1026,8 @@ function Shell(props: SlotProps) {
               className="inline-flex min-w-0 items-center gap-1.5 px-1 text-[13.5px] font-semibold text-(--biu-color-text)"
               data-testid="agent-view-crumb"
             >
-              {activeAgentView === 'trajectory' ? (
-                <MapIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" aria-hidden />
-              ) : (
-                <SignalIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" aria-hidden />
-              )}
-              <span className="truncate">{activeAgentView === 'trajectory' ? '轨迹' : '用量'}</span>
+              <MapIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" aria-hidden />
+              <span className="truncate">轨迹</span>
             </span>
           </nav>
         ) : project ? (
