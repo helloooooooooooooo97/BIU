@@ -207,6 +207,8 @@ export interface ChannelMemberView {
   contextMode?: ChannelAgentContextMode
   projectName?: string
   isOwn?: boolean
+  /** 人类成员在该频道内已读到的最大消息序号（seq），用于计算消息已读回执 */
+  lastReadSeq?: number
 }
 
 export interface ChannelMessageMeta {

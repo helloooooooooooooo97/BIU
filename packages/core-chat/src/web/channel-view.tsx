@@ -58,6 +58,7 @@ import type {
 import { ChannelComposer, type ChannelComposerHandle } from './channel-composer.tsx'
 import { ChannelFloatingSidebar, type ChannelFloatingTab } from './channel-floating-sidebar.tsx'
 import { ChannelRunInspector } from './channel-run-inspector.tsx'
+import { MessageReadReceipt } from './message-read-receipt.tsx'
 import {
   ChannelForumBoard,
   ForumStatusBadge,
@@ -1817,6 +1818,16 @@ export const ChannelStage = memo(function ChannelStage({
                           </div>
 
                           <div className="inline-flex shrink-0 items-center gap-1.5">
+                            {isSelf && !isRecalled && !msg.threadRootId && detail ? (
+                              <MessageReadReceipt
+                                messageId={msg.id}
+                                messageSeq={msg.seq}
+                                senderId={msg.senderId}
+                                channelKind={detail.channel.kind}
+                                members={detail.members}
+                                resolveAvatar={resolveAvatar}
+                              />
+                            ) : null}
                             {msg.editedAt && !isRecalled ? (
                               <span
                                 className="text-[11px] text-(--biu-color-text-subtle)"
