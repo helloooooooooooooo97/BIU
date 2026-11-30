@@ -1059,8 +1059,8 @@ function Shell(props: SlotProps) {
         <button
           type="button"
           className={`chat-view-header-expand${inspectorOpen ? ' is-active' : ''}`}
-          title={inspectorOpen ? '收起检查器' : '打开检查器'}
-          aria-label={inspectorOpen ? '收起检查器' : '打开检查器'}
+          title={inspectorOpen ? '收起工作台' : '打开工作台'}
+          aria-label={inspectorOpen ? '收起工作台' : '打开工作台'}
           aria-pressed={inspectorOpen}
           data-testid="inspector-toggle"
           onClick={toggleInspector}
@@ -1216,7 +1216,7 @@ function Shell(props: SlotProps) {
       ) : null}
 
       <DanceStage sessions={danceSessions} on={dancing} shape={danceShape} />
-      <ShellDockPins useSessionView={useSessionView} />
+      {!(inspectorOnLeft && inspectorVisible) ? <ShellDockPins useSessionView={useSessionView} /> : null}
 
       <main className="app-stage">
         <div
@@ -1275,6 +1275,7 @@ function Shell(props: SlotProps) {
         slots={slots}
         renderSlot={props.renderSlot}
         collections={collections}
+        cornerDock={inspectorOnLeft && inspectorVisible ? <ShellDockPins useSessionView={useSessionView} /> : null}
       />
 
       <SessionConfigDialog

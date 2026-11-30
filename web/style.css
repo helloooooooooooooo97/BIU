@@ -5197,6 +5197,12 @@ html.dark .shell-workspace-menu-action svg {
   pointer-events: auto;
 }
 
+.session-inspector > .brand-corner-cluster {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+}
+
 .brand-corner-leading {
   display: flex;
   align-items: center;

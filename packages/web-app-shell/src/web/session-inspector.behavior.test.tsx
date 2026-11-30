@@ -1,3 +1,4 @@
+import { act } from 'react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
@@ -371,4 +372,119 @@ test('prunes abandoned panes on restore and when opening from the catalog', () =
       restoreInspectorDbPaths: () => undefined,
     })
   }
+})
+
+test('inspector mode toggle switches between follow (per-agent desktop) and independent (detached desktop)', async () => {
+  localStorage.clear()
+  const listeners = new Set<() => void>()
+  const patched: Array<{ id: string; bind: { tab?: string; opened?: string[] } }> = []
+  const bySession: Record<string, { tab: string; opened: string[] }> = {
+    's-1': { tab: 'database:/pages', opened: ['database:/pages'] },
+    's-2': { tab: 'database:/agents', opened: ['database:/agents'] },
+  }
+  let state = {
+    sessionId: 's-1',
+    sessions: [
+      { id: 's-1', title: 'Agent One' },
+      { id: 's-2', title: 'Agent Two' },
+    ],
+    busySessions: {},
+    focusCallId: null,
+    inspectorReady: true,
+    sessionInspector: bySession['s-1'],
+  }
+  const setSession = (id: string) => {
+    state = { ...state, sessionId: id, sessionInspector: bySession[id] }
+    for (const fn of listeners) fn()
+  }
+  const source = {
+    subscribe: (fn: () => void) => {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
+    get: () => state,
+    async patchInspector(id: string, bind: { tab?: string; opened?: string[] }) {
+      patched.push({ id, bind })
+      bySession[id] = { tab: bind.tab ?? '', opened: bind.opened ?? [] }
+    },
+    clearInspectCall() {},
+    ensureTrajectory() {},
+    releaseTrajectory() {},
+  }
+  const slots = {
+    subscribe: () => () => {},
+    getVersion: () => 1,
+    list: () => [
+      entry('database:/pages', '页面'),
+      entry('database:/agents', '代理'),
+      entry('database:/skills', '技能'),
+    ],
+  }
+  const view = render(
+    <SessionInspector
+      open
+      width={480}
+      onWidthChange={() => {}}
+      useSessionView={bindSessionView(source as unknown as SessionViewService)}
+      sessionView={source as unknown as SessionViewService}
+      slots={slots as unknown as SlotsService}
+      renderSlot={() => null}
+    />,
+  )
+
+  const modeBtn = view.getByTestId('inspector-mode-toggle')
+  expect(modeBtn.getAttribute('data-mode')).toBe('follow')
+  expect(view.getByTestId('inspector-tab-database:/pages')).toBeTruthy()
+
+  // 跟随模式：切换主 agent 时同步切换检查器桌面
+  await act(async () => {
+    setSession('s-2')
+  })
+  expect(view.getByTestId('inspector-tab-database:/agents')).toBeTruthy()
+  expect(view.queryByTestId('inspector-tab-database:/pages')).toBeNull()
+
+  // 切到独立模式：加载独立桌面（初始为空），不关联主 agent
+  patched.length = 0
+  await act(async () => {
+    fireEvent.click(modeBtn)
+  })
+  expect(modeBtn.getAttribute('data-mode')).toBe('independent')
+  expect(view.queryByTestId('inspector-tab-database:/agents')).toBeNull()
+
+  // 在独立模式下打开新标签：绝不写回当前主 agent（s-2）
+  patched.length = 0
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('biu:inspector-tab', { detail: 'database:/skills' }))
+    await Promise.resolve()
+  })
+  expect(view.getByTestId('inspector-tab-database:/skills')).toBeTruthy()
+  expect(patched.length).toBe(0)
+
+  // 独立模式下切换主 agent（s-2 -> s-1）：检查器保持不动，仍显示独立桌面的技能页
+  await act(async () => {
+    setSession('s-1')
+    await Promise.resolve()
+  })
+  expect(view.getByTestId('inspector-tab-database:/skills')).toBeTruthy()
+  expect(view.queryByTestId('inspector-tab-database:/pages')).toBeNull()
+  expect(patched.length).toBe(0)
+
+  // 切回跟随模式：立刻恢复当前主 agent（s-1）自己的桌面，且不把独立桌面污染给 s-1
+  await act(async () => {
+    fireEvent.click(modeBtn)
+    await Promise.resolve()
+  })
+  expect(modeBtn.getAttribute('data-mode')).toBe('follow')
+  expect(view.getByTestId('inspector-tab-database:/pages')).toBeTruthy()
+  expect(view.queryByTestId('inspector-tab-database:/skills')).toBeNull()
+  expect(patched.length).toBe(0)
+
+  // 再次切回独立模式：独立桌面保留之前打开的技能页
+  await act(async () => {
+    fireEvent.click(modeBtn)
+    await Promise.resolve()
+  })
+  expect(modeBtn.getAttribute('data-mode')).toBe('independent')
+  expect(view.getByTestId('inspector-tab-database:/skills')).toBeTruthy()
+  localStorage.clear()
 })
