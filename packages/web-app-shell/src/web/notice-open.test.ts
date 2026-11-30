@@ -33,16 +33,21 @@ test('noticeOpenHref always has a page to open', () => {
   assert.equal(noticeOpenHref({ id: 'n3', href: '/database/tasks/record/t1' }), '/database/tasks/record/t1')
 })
 
-test('applyNoticeClick does not open notices in the inspector', () => {
+test('applyNoticeClick opens record and notice details in the inspector without navigating to /database', () => {
   const seen: unknown[] = []
   const onReveal = (event: Event) => seen.push((event as CustomEvent).detail)
   window.addEventListener('biu:inspector-reveal', onReveal)
   const href = applyNoticeClick({ id: 'n9', href: '/database/tasks/record/t1' })
   const noticeOnly = applyNoticeClick({ id: 'n1', href: '' })
+  const sessionHref = applyNoticeClick({ id: 'n2', href: '/agents/abc' })
   window.removeEventListener('biu:inspector-reveal', onReveal)
-  assert.equal(href, '/database/tasks/record/t1')
-  assert.equal(noticeOnly, '/database/notices/record/n1')
-  assert.deepEqual(seen, [{ collection: '/tasks', recordId: 't1', unique: true }])
+  assert.equal(href, '')
+  assert.equal(noticeOnly, '')
+  assert.equal(sessionHref, '/agents/abc')
+  assert.deepEqual(seen, [
+    { collection: '/tasks', recordId: 't1', unique: true },
+    { collection: '/notices', recordId: 'n1', unique: true },
+  ])
 })
 
 test('markAllNoticesRead uses /api/db/notices/read-all when available', async () => {

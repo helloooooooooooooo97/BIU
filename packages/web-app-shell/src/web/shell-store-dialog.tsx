@@ -229,7 +229,11 @@ export function ShellStoreDialog({
                   data-testid="store-open-collection"
                   onClick={() => {
                     onClose()
-                    navigate(`/database${activeCategory.collectionPath}`)
+                    window.dispatchEvent(
+                      new CustomEvent('biu:inspector-reveal', {
+                        detail: { collection: activeCategory.collectionPath, unique: true },
+                      }),
+                    )
                   }}
                 >
                   <span>管理列表</span>
@@ -323,7 +327,11 @@ export function ShellStoreDialog({
                         onClick={() => {
                           if (!activeCategory.collectionPath) return
                           onClose()
-                          navigate(`/database${activeCategory.collectionPath}/${encodeURIComponent(item.id)}`)
+                          window.dispatchEvent(
+                            new CustomEvent('biu:inspector-reveal', {
+                              detail: { collection: activeCategory.collectionPath, recordId: item.id, unique: true },
+                            }),
+                          )
                         }}
                       >
                         <div className="flex w-full items-center justify-between gap-2">

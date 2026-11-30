@@ -3670,7 +3670,11 @@ function NoticeBell({
                 data-testid="chrome-notify-all"
                 onClick={() => {
                   onOpenChange(false)
-                  navigate('/database/notices')
+                  window.dispatchEvent(
+                    new CustomEvent('biu:inspector-reveal', {
+                      detail: { collection: '/notices', unique: true },
+                    }),
+                  )
                 }}
               >
                 查看全部

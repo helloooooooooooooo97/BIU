@@ -1260,7 +1260,11 @@ export const ChannelStage = memo(function ChannelStage({
               onClick={() => {
                 const targetId = savedPageNotice.id
                 setSavedPageNotice(null)
-                navigate(`/database/pages/record/${encodeURIComponent(targetId)}`)
+                window.dispatchEvent(
+                  new CustomEvent('biu:inspector-reveal', {
+                    detail: { collection: '/pages', recordId: targetId, unique: true },
+                  }),
+                )
               }}
             >
               打开页面
