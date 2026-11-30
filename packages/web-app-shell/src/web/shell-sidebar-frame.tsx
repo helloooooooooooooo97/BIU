@@ -219,7 +219,7 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
         </div>
       )}
       {onSettings ? (
-        <div className="shrink-0 px-2 pt-1" data-biu-ignore>
+        <div className="shrink-0 px-2" data-biu-ignore>
           <ShellSidePlaces
             onSettings={() => onSettings()}
             onSearch={onSearch}
