@@ -1007,8 +1007,7 @@ export const DataSidebar = memo(function DataSidebar({
       const tableStateKey = `${group}:${table.path}`
       const open = openTables[tableStateKey] ?? false
       const listed = viewsFor(table.path)
-      const hasActiveChildView = open && listed.some((view) => view.id === litViewId)
-      const tableActive = table.path === litPath && !hasActiveChildView
+      const tableActive = table.path === litPath
       return (
         <div key={`${group}:${table.path}`} className="flex min-w-0 flex-col gap-px" data-collection-kind={group}>
           <div
