@@ -4,6 +4,7 @@ import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
 import type { SlotsService } from '@biu/web-slots'
 import type { SlotEntry, SlotProps } from '@biu/types/slots'
 import { SessionInspector } from './session-inspector.tsx'
+import { registerShellDataBridge } from './data-bridge.ts'
 
 const hits = new Map<string, number>()
 
@@ -299,4 +300,75 @@ test('default empty inspector renders the 6 curated collections as a table with 
   fireEvent.click(view.getByTestId('inspector-empty-database:/mcp'))
   expect(catalog.getAttribute('aria-hidden')).toBe('true')
   expect(view.container.querySelector('[data-pane^="database:/mcp"]')).toBeTruthy()
+})
+
+test('prunes abandoned panes on restore and when opening from the catalog', () => {
+  const abandoned = 'database:/pages::dup-old'
+  const live = 'database:/pages::live'
+  const abandonedSet = new Set<string>()
+  registerShellDataBridge({
+    isInspectorPaneAbandoned: (id) => abandonedSet.has(id),
+    restoreInspectorDbPaths: (paths) => {
+      abandonedSet.clear()
+      const seen = new Set<string>()
+      for (const [id, p] of Object.entries(paths ?? {})) {
+        if (seen.has(p)) {
+          abandonedSet.add(id)
+          window.dispatchEvent(new CustomEvent('biu:inspector-pane-closed', { detail: id }))
+        } else {
+          seen.add(p)
+        }
+      }
+    },
+  })
+  try {
+    const state = {
+      sessionId: 's-abandoned',
+      sessions: [{ id: 's-abandoned', title: '会话', mascot: null }],
+      busySessions: {},
+      focusCallId: null,
+      inspectorReady: true,
+      sessionInspector: {
+        tab: live,
+        opened: [live, abandoned],
+        dbPaths: {
+          [live]: '/database/pages/view/all',
+          [abandoned]: '/database/pages/view/all',
+        },
+      },
+    }
+    const source = {
+      subscribe: () => () => {},
+      get: () => state,
+      patchInspector: async () => {},
+      clearInspectCall() {},
+      ensureTrajectory() {},
+      releaseTrajectory() {},
+    }
+    const slots = {
+      subscribe: () => () => {},
+      getVersion: () => 1,
+      list: () => [entry('database:/pages', '页面', true)],
+    }
+    const view = render(
+      <SessionInspector
+        open
+        width={480}
+        onWidthChange={() => {}}
+        useSessionView={bindSessionView(source as unknown as SessionViewService)}
+        sessionView={source as unknown as SessionViewService}
+        slots={slots as unknown as SlotsService}
+        renderSlot={() => null}
+      />,
+    )
+    const tabs = [...view.container.querySelectorAll('[role="tab"]')]
+    expect(tabs.length).toBe(1)
+    expect(view.queryByTestId(`inspector-tab-${abandoned}`)).toBeNull()
+    expect(view.getByTestId(`inspector-tab-${live}`)).toBeTruthy()
+  } finally {
+    registerShellDataBridge({
+      isInspectorPaneAbandoned: () => false,
+      restoreInspectorDbPaths: () => undefined,
+    })
+  }
 })

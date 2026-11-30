@@ -49,11 +49,15 @@ test('inspector database path is set explicitly', () => {
   assert.equal(getInspectorDbPath(), '/database/tasks')
 })
 
-test('chat routes are not inspector database paths', () => {
+test('chat routes and bare /database root are not inspector database paths', () => {
   setInspectorDbPath('')
   assert.equal(isInspectorDatabasePath('/s/abc'), false)
+  assert.equal(isInspectorDatabasePath('/database'), false)
+  assert.equal(isInspectorDatabasePath('/database/'), false)
   assert.equal(isInspectorDatabasePath('/database/pages'), true)
   setInspectorDbPath('/s/abc')
+  assert.equal(getInspectorDbPath(), '')
+  setInspectorDbPath('/database')
   assert.equal(getInspectorDbPath(), '')
   setInspectorDbPath('/database/pages')
   assert.equal(getInspectorDbPath(), '/database/pages')

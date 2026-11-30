@@ -290,14 +290,19 @@ export const SessionInspector = memo(function SessionInspector({
     hydratingRef.current = true
     const bind = sessionId && inspectorReady ? sessionInspector : readLocalInspectorBind()
     const retired = new Set(['traj', 'usage', 'channel-run'])
-    const openedNext = (bind?.opened ?? []).filter((id) => !retired.has(slotTabId(id)))
-    const rawTab = bind?.tab && !retired.has(slotTabId(bind.tab)) ? bind.tab : ''
+    restoreInspectorDbPaths(bind?.dbPaths ?? {})
+    const openedNext = (bind?.opened ?? []).filter(
+      (id) => !retired.has(slotTabId(id)) && !isInspectorPaneAbandoned(id),
+    )
+    const rawTab =
+      bind?.tab && !retired.has(slotTabId(bind.tab)) && !isInspectorPaneAbandoned(bind.tab)
+        ? bind.tab
+        : ''
     const tabNext = rawTab && openedNext.includes(rawTab) ? rawTab : rawTab || openedNext[0] || ''
     openedRef.current = openedNext
     tabRef.current = tabNext
     setOpened(openedNext)
     setTabState(tabNext)
-    restoreInspectorDbPaths(bind?.dbPaths ?? {})
     if (tabNext) {
       queueMicrotask(() => {
         window.dispatchEvent(new CustomEvent('biu:inspector-tab', { detail: tabNext }))
@@ -356,7 +361,7 @@ export const SessionInspector = memo(function SessionInspector({
     return () => window.removeEventListener('biu:inspector-tab', onTab)
   }, [allowedTabs.join('|'), pushInspector, sessionId])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onClosed = (event: Event) => {
       const id = (event as CustomEvent).detail
       if (typeof id !== 'string' || !openedRef.current.includes(id)) return
@@ -448,6 +453,7 @@ export const SessionInspector = memo(function SessionInspector({
   const headerTabs = useMemo(
     () =>
       opened.flatMap((openedId) => {
+        if (isInspectorPaneAbandoned(openedId)) return []
         const item = displayTabs.find((tabItem) => tabItem.id === slotTabId(openedId))
         if (!item) return []
         return [{ ...item, id: openedId }]
@@ -521,27 +527,28 @@ export const SessionInspector = memo(function SessionInspector({
       requestInspectorAction(item.action)
       return
     }
+    const liveOpened = openedRef.current.filter((id) => !isInspectorPaneAbandoned(id))
     if (item.repeatable) {
-      const existing = reuseInspectorOfferPane(item.id, opened)
+      const existing = reuseInspectorOfferPane(item.id, liveOpened)
       if (existing) {
-        persistOpened(opened.includes(existing) ? opened : [...opened, existing])
+        persistOpened(liveOpened.includes(existing) ? liveOpened : [...liveOpened, existing])
         setTab(existing)
         return
       }
       const instanceId = nextRepeatableTabId(item.id)
-      persistOpened([...opened, instanceId])
+      persistOpened([...liveOpened, instanceId])
       setTab(instanceId)
       return
     }
-    persistOpened(opened.includes(item.id) ? opened : [...opened, item.id])
+    persistOpened(liveOpened.includes(item.id) ? liveOpened : [...liveOpened, item.id])
     setTab(item.id)
   }
 
   function closeOpenedTab(id: string) {
     if (slotTabId(id) === focusTabId) sessionView.clearInspectCall()
-    const next = opened.filter((item) => item !== id)
+    const next = openedRef.current.filter((item) => item !== id && !isInspectorPaneAbandoned(item))
     persistOpened(next)
-    if (tab === id) setTab(next.at(-1) ?? '')
+    if (tabRef.current === id) setTab(next.at(-1) ?? '')
     tabHandlersRef.current.delete(id)
     queueMicrotask(() => {
       window.dispatchEvent(new CustomEvent('biu:inspector-pane-closed', { detail: id }))

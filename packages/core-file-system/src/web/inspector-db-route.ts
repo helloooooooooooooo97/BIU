@@ -148,7 +148,7 @@ function bump() {
 
 export function isInspectorDatabasePath(pathname: string) {
   const path = String(pathname || '').split('?')[0]
-  return path === DATA_MODULE_PATH || path.startsWith(`${DATA_MODULE_PATH}/`)
+  return path.startsWith(`${DATA_MODULE_PATH}/`) && path.slice(DATA_MODULE_PATH.length + 1).replace(/\/+$/, '').length > 0
 }
 
 function panePath(paneId = DEFAULT_PANE) {
@@ -251,7 +251,7 @@ export function restoreInspectorDbPaths(next?: Record<string, string>) {
   abandonedPanes.clear()
   for (const [paneId, path] of Object.entries(incoming)) paths.set(paneId, path)
   bump()
-  mergeDuplicateInspectorPanes()
+  return mergeDuplicateInspectorPanes()
 }
 
 /** 关掉检查器里这一栏时清掉路径，避免左侧再点同一页又把右侧弹回来。 */
