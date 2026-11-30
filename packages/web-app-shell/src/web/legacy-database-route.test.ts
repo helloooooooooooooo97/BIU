@@ -2,7 +2,24 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { test } from 'vitest'
-import { parseLegacyDatabaseReveal } from './index.tsx'
+import { isAgentSwitchHotkey, parseLegacyDatabaseReveal } from './index.tsx'
+import { isAgentPagePath } from './chat-overlay.ts'
+
+test('isAgentPagePath distinguishes agent pages from channels and other routes', () => {
+  assert.equal(isAgentPagePath('/'), true)
+  assert.equal(isAgentPagePath('/agents'), true)
+  assert.equal(isAgentPagePath('/agents/abc'), true)
+  assert.equal(isAgentPagePath('/channels/ch-1'), false)
+  assert.equal(isAgentPagePath('/database'), false)
+})
+
+test('isAgentSwitchHotkey matches Cmd+L / Ctrl+L without extra modifiers', () => {
+  assert.equal(isAgentSwitchHotkey({ key: 'l', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }), true)
+  assert.equal(isAgentSwitchHotkey({ key: 'L', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false }), true)
+  assert.equal(isAgentSwitchHotkey({ key: 'l', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true }), false)
+  assert.equal(isAgentSwitchHotkey({ key: 'l', metaKey: true, ctrlKey: false, altKey: true, shiftKey: false }), false)
+  assert.equal(isAgentSwitchHotkey({ key: 'k', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }), false)
+})
 
 test('parseLegacyDatabaseReveal maps /database routes to inspector reveal payloads', () => {
   assert.equal(parseLegacyDatabaseReveal('/'), null)
