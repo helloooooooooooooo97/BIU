@@ -738,9 +738,17 @@ export class DatabaseService extends Service implements Database {
     const listed = !query.ids?.length ? rows : rows.filter((row) => query.ids!.includes(row.id))
     const hidden = this.tags.deletedIds(spec.path)
     const builtinPlugin = (row: Record<string, unknown>) => isBuiltinPluginRow(spec.path, row)
+    const keepUserInstalledPlugin = (row: Record<string, unknown>) =>
+      spec.path === PLUGINS_COLLECTION_PATH &&
+      Boolean(
+        row.detached === true ||
+          (currentAccountId() &&
+            currentRequestWorkspaceId() &&
+            this.collabStore()?.hasUserPluginInstall?.(currentAccountId(), currentRequestWorkspaceId(), String(row.id ?? ''))),
+      )
     return query.trash
       ? listed.filter((row) => hidden.has(row.id) && !builtinPlugin(row))
-      : listed.filter((row) => !hidden.has(row.id) || builtinPlugin(row))
+      : listed.filter((row) => !hidden.has(row.id) || builtinPlugin(row) || keepUserInstalledPlugin(row))
   }
 
   private decorateSlice(spec: CollectionSpec, rows: DbRecord[], wanted?: string[] | null) {
@@ -2811,12 +2819,28 @@ export class DatabaseService extends Service implements Database {
     const loaded = await spec.get(parts[1]!)
     const record = loaded ?? (action.allowMissing ? { id: parts[1]! } : null)
     if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
-    const personalLoad = spec.path === PLUGINS_COLLECTION_PATH && (actionId === 'start' || actionId === 'stop')
+    const personalLoad =
+      spec.path === PLUGINS_COLLECTION_PATH &&
+      (actionId === 'start' ||
+        actionId === 'stop' ||
+        actionId === 'install_version' ||
+        actionId === 'uninstall_mine' ||
+        actionId === 'versions')
+    const pluginTakedown =
+      spec.path === PLUGINS_COLLECTION_PATH && (actionId === 'takedown' || actionId === 'lift_takedown')
     const pluginAuthor =
       spec.path === PLUGINS_COLLECTION_PATH &&
-      (actionId === 'sandbox' || actionId === 'pack' || actionId === 'repack' || actionId === 'write_file')
+      (actionId === 'sandbox' ||
+        actionId === 'pack' ||
+        actionId === 'repack' ||
+        actionId === 'write_file' ||
+        actionId === 'rollback_source')
     const builtinPlugin = this.builtinPlugin(spec, parts[1]!, record)
-    if (pluginAuthor) {
+    if (pluginTakedown) {
+      if (!this.deviceWorkspace() && !this.collabStore()?.isSuperAdmin?.(currentAccountId())) {
+        throw new Error('只有超级管理员可以执行合规下架操作')
+      }
+    } else if (pluginAuthor) {
       await this.requirePath(spec.path, 'resource:read')
       if (!builtinPlugin && this.access.isRecordTakenByOtherWorkspace(spec.path, record.id)) {
         throw new Error(`unknown record: ${spec.path}/${record.id}`)

@@ -70,6 +70,8 @@ export type WorkspaceFiles = {
   isMember?(accountId: string, workspaceId: string): boolean
   members?(accountId: string, workspaceId: string): Array<{ id: string; member_kind?: string }>
   isSuperAdmin?(accountId?: string | null): boolean
+  hasUserPluginInstall?(accountId: string, workspaceId: string, pluginId: string): boolean
+  isPluginTakenDown?(pluginId: string): boolean
 }
 
 import { accessLabel, SHARE_SCOPE_LABEL } from '../shared/authz-labels.ts'
@@ -319,11 +321,24 @@ export class DatabaseAccessPolicy {
     const authorization = this.host.authorization()
     const actor = authorization?.currentActor()
     if (authorization && actor) {
+      const collabStore = this.host.collabStore()
+      const isSuperAdmin = Boolean(collabStore?.isSuperAdmin?.(actor.accountId))
       return rows.filter((row) => {
+        const rowId = String(row.id ?? '')
+        if (collection === PLUGINS_COLLECTION_PATH && rowId) {
+          if (collabStore?.isPluginTakenDown?.(rowId)) {
+            return isSuperAdmin
+          }
+          if (
+            (action === 'resource:read' || action === 'resource:list') &&
+            collabStore?.hasUserPluginInstall?.(actor.accountId, actor.workspaceId, rowId)
+          ) {
+            return true
+          }
+        }
         if (isBuiltinPluginRow(collection, row as { builtin?: unknown })) {
           return action === 'resource:read' || action === 'resource:list'
         }
-        const rowId = String(row.id ?? '')
         const target = resolveScopeTarget(collection, rowId, row)
         const resource = {
           type: 'record' as const,
@@ -483,14 +498,28 @@ export class DatabaseAccessPolicy {
     action: PermissionAction = 'resource:read',
     record?: { id?: unknown },
   ) {
+    const collabStore = this.host.collabStore()
+    const authorization = this.host.authorization()
+    const actor = authorization?.currentActor()
+    if (spec.path === PLUGINS_COLLECTION_PATH) {
+      if (collabStore?.isPluginTakenDown?.(id)) {
+        if (this.host.deviceWorkspace() || collabStore?.isSuperAdmin?.(currentAccountId())) return
+        throw new Error('该插件已被超级管理员合规下架')
+      }
+      if (
+        (action === 'resource:read' || action === 'resource:list') &&
+        actor &&
+        collabStore?.hasUserPluginInstall?.(actor.accountId, actor.workspaceId, id)
+      ) {
+        return
+      }
+    }
     if (isBuiltinPluginRecord(spec, id, record)) {
       if (action === 'resource:read' || action === 'resource:list') return
-      if (this.host.deviceWorkspace() || this.host.collabStore()?.isSuperAdmin?.(currentAccountId())) return
+      if (this.host.deviceWorkspace() || collabStore?.isSuperAdmin?.(currentAccountId())) return
       throw new Error('permission denied: INSUFFICIENT_PERMISSION')
     }
     if (this.host.tags.isDeleted(spec.path, id)) throw new Error(`unknown record: ${spec.path}/${id}`)
-    const authorization = this.host.authorization()
-    const actor = authorization?.currentActor()
     if (authorization && actor) {
       const target = resolveScopeTarget(spec.path, id, record)
       const resource = {

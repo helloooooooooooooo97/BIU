@@ -327,7 +327,23 @@ test('sandbox/pack live on the plugins collection, not as tools', () => {
     initSandbox: async () => ({ id: 'x', sandboxPath: '/tmp/x' }),
   } as unknown as Store)
   const ids = spec.actions?.map((item) => item.id) ?? []
-  assert.deepEqual(ids, ['sandbox', 'sandbox_files', 'read_file', 'write_file', 'start', 'stop', 'pack', 'repack', 'uninstall'])
+  assert.deepEqual(ids, [
+    'sandbox',
+    'sandbox_files',
+    'read_file',
+    'write_file',
+    'start',
+    'stop',
+    'pack',
+    'repack',
+    'uninstall',
+    'versions',
+    'install_version',
+    'uninstall_mine',
+    'rollback_source',
+    'takedown',
+    'lift_takedown',
+  ])
   const sandbox = spec.actions?.find((item) => item.id === 'sandbox')
   const pack = spec.actions?.find((item) => item.id === 'pack')
   assert.equal(spec.actions?.find((item) => item.id === 'create'), undefined)

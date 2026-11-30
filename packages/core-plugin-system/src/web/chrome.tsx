@@ -1,6 +1,7 @@
 import { ActivationScopeCell } from '@biu/biu-ui/activation-scope-cell'
 import type { DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome, FsActionProps, FsCellProps } from '@biu/type-file-system/ui'
+import { PluginVersionCell } from './plugin-version-cell.tsx'
 
 function PluginTitle({ record, label }: { record: DbRecord; label: string }) {
   const enabled =
@@ -8,9 +9,39 @@ function PluginTitle({ record, label }: { record: DbRecord; label: string }) {
     record.running === 'true' ||
     record.enabled === true ||
     record.enabled === 'true'
+  const detached = record.detached === true || record.detached === 'true'
+  const takedown = record.takedown === true || record.takedown === 'true'
   return (
-    <span className="inline-flex min-w-0 items-center" data-plugin-enabled={enabled ? '' : undefined}>
+    <span className="inline-flex min-w-0 items-center gap-1.5" data-plugin-enabled={enabled ? '' : undefined}>
       <span className="truncate font-medium">{label}</span>
+      {detached ? (
+        <span
+          style={{
+            fontSize: 10.5,
+            padding: '0 5px',
+            borderRadius: 999,
+            border: 'var(--biu-stroke-width) dashed var(--biu-color-border)',
+            color: 'var(--biu-color-text-subtle)',
+            flexShrink: 0,
+          }}
+        >
+          独立快照
+        </span>
+      ) : null}
+      {takedown ? (
+        <span
+          style={{
+            fontSize: 10.5,
+            padding: '0 5px',
+            borderRadius: 999,
+            border: 'var(--biu-stroke-width) solid var(--biu-color-danger)',
+            color: 'var(--biu-color-danger)',
+            flexShrink: 0,
+          }}
+        >
+          已下架
+        </span>
+      ) : null}
     </span>
   )
 }
@@ -52,5 +83,6 @@ export const pluginsChrome: CollectionChrome = {
   Action: PluginActivationAction,
   cells: {
     activationScope: PluginActivationCell,
+    codeVersion: PluginVersionCell,
   },
 }

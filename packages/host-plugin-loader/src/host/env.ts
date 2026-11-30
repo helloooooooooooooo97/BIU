@@ -110,3 +110,7 @@ export function hostPluginDir(cwd = process.cwd()): string {
 export function hostPluginDevDir(cwd = process.cwd()): string {
   return hostEnvString('BIU_PLUGIN_DEV_DIR', join(cwd, '.plugin-dev'))
 }
+
+export function hostPluginVersionsDir(cwd = process.cwd()): string {
+  return hostEnvString('BIU_PLUGIN_VERSIONS_DIR', join(cwd, '.plugin-versions'))
+}

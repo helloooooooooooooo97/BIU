@@ -13,6 +13,9 @@ export interface AccountStorePort {
   isMember?(accountId: string, workspaceId: string): boolean
   isSuperAdmin?(accountId: string): boolean
   canAccessPlugin?(accountId: string, workspaceId: string, pluginId: string): boolean
+  hasUserPluginInstall?(accountId: string, workspaceId: string, pluginId: string): boolean
+  pinnedPluginVersion?(accountId: string, workspaceId: string, pluginId: string): string | null
+  isPluginTakenDown?(pluginId: string): boolean
   canReadRecord?(collection: string, recordId: string): boolean
   activeWorkspaceId?(): string | null
   accountActiveWorkspace?(accountId: string): string | null

@@ -1,6 +1,6 @@
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
-export const LATEST_BIU_SCHEMA = 67
+export const LATEST_BIU_SCHEMA = 68
 
 export const CREATE_CORE_SQL = `
 CREATE TABLE IF NOT EXISTS pages (
@@ -685,7 +685,32 @@ CREATE INDEX IF NOT EXISTS resource_activations_agent
   ON resource_activations(workspace_id, agent_id, resource_kind);
 `
 
-const CREATE_LATEST_SQL = `${CREATE_CORE_SQL}\n${CREATE_EDITOR_SQL}\n${CREATE_CHANNELS_SQL}\n${CREATE_ACCESS_REQUESTS_SQL}\n${CREATE_PAGE_REVISIONS_SQL}\n${CREATE_RESOURCE_ACTIVATIONS_SQL}`
+export const CREATE_PLUGIN_VERSION_STATE_SQL = `
+CREATE TABLE IF NOT EXISTS plugin_user_installs (
+  workspace_id TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  plugin_id TEXT NOT NULL,
+  version_hash TEXT NOT NULL,
+  version_label TEXT NOT NULL DEFAULT '',
+  manifest_json TEXT NOT NULL DEFAULT '{}',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  installed_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (workspace_id, account_id, plugin_id)
+);
+CREATE INDEX IF NOT EXISTS plugin_user_installs_plugin
+  ON plugin_user_installs(plugin_id, version_hash);
+CREATE INDEX IF NOT EXISTS plugin_user_installs_account
+  ON plugin_user_installs(account_id, workspace_id);
+CREATE TABLE IF NOT EXISTS plugin_takedowns (
+  plugin_id TEXT PRIMARY KEY,
+  reason TEXT NOT NULL DEFAULT '',
+  by_account_id TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+`
+
+const CREATE_LATEST_SQL = `${CREATE_CORE_SQL}\n${CREATE_EDITOR_SQL}\n${CREATE_CHANNELS_SQL}\n${CREATE_ACCESS_REQUESTS_SQL}\n${CREATE_PAGE_REVISIONS_SQL}\n${CREATE_RESOURCE_ACTIVATIONS_SQL}\n${CREATE_PLUGIN_VERSION_STATE_SQL}`
 
 function hasTable(db: DatabaseSync, name: string) {
   return tableNames(db).includes(name)
