@@ -162,6 +162,48 @@ describe('channelsCollection (/channels)', () => {
       )) as { messages: Array<{ viaAgentId?: string; senderName: string }> }
       assert.equal(pageRes.messages.length, 1)
       assert.equal(pageRes.messages[0]?.viaAgentId, 'ag-alice')
+
+      // action=attachment 支持读取群内图片与文本附件，并严格校验群成员权限
+      const attachmentAction = collection.actions?.find((a) => a.id === 'attachment')
+      assert.ok(attachmentAction && 'run' in attachmentAction && attachmentAction.run)
+      const tinyPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d])
+      const imgAtt = asUser(bob.id, () =>
+        service.saveUpload(created.channel.id, { name: 'screenshot.png', mime: 'image/png', data: tinyPng }),
+      )
+      const txtAtt = asUser(bob.id, () =>
+        service.saveUpload(created.channel.id, {
+          name: 'error.log',
+          mime: 'text/plain',
+          data: Buffer.from('TypeError: record not found\n', 'utf8'),
+        }),
+      )
+      asUser(bob.id, () =>
+        service.sendMessage(created.channel.id, { text: '附上报错图和日志', attachments: [imgAtt, txtAtt] }),
+      )
+
+      const updatedDoc = await asUser(alice.id, () => collection.get(created.channel.id))
+      assert.ok(String(updatedDoc?.content ?? '').includes(`screenshot.png (id=${imgAtt.id})`))
+
+      const imgRes = (await asUser(alice.id, () =>
+        attachmentAction.run!(created.channel.id, chRecord, { fileId: imgAtt.id }),
+      )) as { ok: boolean; kind: string; mime: string; channelAttachment?: { channelId: string; fileId: string } }
+      assert.equal(imgRes.ok, true)
+      assert.equal(imgRes.kind, 'image')
+      assert.equal(imgRes.mime, 'image/png')
+      assert.deepEqual(imgRes.channelAttachment, { channelId: created.channel.id, fileId: imgAtt.id, mime: 'image/png' })
+
+      const txtRes = (await asUser(alice.id, () =>
+        attachmentAction.run!(created.channel.id, chRecord, { fileId: txtAtt.id }),
+      )) as { ok: boolean; kind: string; text: string; truncated: boolean }
+      assert.equal(txtRes.ok, true)
+      assert.equal(txtRes.kind, 'text')
+      assert.ok(txtRes.text.includes('TypeError: record not found'))
+      assert.equal(txtRes.truncated, false)
+
+      await assert.rejects(
+        async () => await asUser(carol.id, () => attachmentAction.run!(created.channel.id, chRecord, { fileId: imgAtt.id })),
+        /无权|permission|unknown channel/i,
+      )
     } finally {
       fx.cleanup()
     }

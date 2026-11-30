@@ -1,6 +1,6 @@
 import { readFile, stat } from 'node:fs/promises'
 import { basename, isAbsolute, resolve } from 'node:path'
-import { assetsRootPath, dataHome, hashedAssetRel, isHashedAssetName } from '@biu/host-plugin-loader/data-dir'
+import { assetsRootPath, dataHome, dataPath, hashedAssetRel, isHashedAssetName } from '@biu/host-plugin-loader/data-dir'
 import { messageEventSeqs, stampMessageSeqs, type LlmContentPart, type LlmMessage } from '@biu/host-llm'
 import { artifactMime, isVisionImagePath, readArtifactFile } from './artifacts.ts'
 
@@ -14,6 +14,7 @@ type ImageRef =
   | { key: string; kind: 'artifact'; name: string }
   | { key: string; kind: 'path'; path: string }
   | { key: string; kind: 'db'; name: string }
+  | { key: string; kind: 'channel'; channelId: string; fileId: string }
 
 function isVisionMime(mime: string) {
   const base = mime.split(';')[0]?.trim().toLowerCase() ?? ''
@@ -48,10 +49,55 @@ function isImagePayload(mime: string, nameOrPath: string) {
   return !mime && isVisionImagePath(nameOrPath)
 }
 
+function collectRefsFromObject(rec: Record<string, unknown>, out: ImageRef[], seen: Set<string>) {
+  if (Array.isArray(rec.artifacts)) {
+    for (const item of rec.artifacts) {
+      if (!item || typeof item !== 'object') continue
+      const art = item as Record<string, unknown>
+      const name = typeof art.name === 'string' ? art.name : ''
+      const mime = String(art.mime ?? art.type ?? '')
+      if (name && isImagePayload(mime, name)) {
+        addRef(out, seen, { key: `art:${name}`, kind: 'artifact', name })
+      }
+    }
+  }
+
+  let addedChannelAttachment = false
+  if (rec.channelAttachment && typeof rec.channelAttachment === 'object' && !Array.isArray(rec.channelAttachment)) {
+    const att = rec.channelAttachment as Record<string, unknown>
+    const channelId = typeof att.channelId === 'string' ? att.channelId.trim() : ''
+    const fileId = typeof att.fileId === 'string' ? att.fileId.trim() : ''
+    const mime = String(att.mime ?? '')
+    if (channelId && fileId && isImagePayload(mime, fileId)) {
+      addRef(out, seen, { key: `ch:${channelId}:${fileId}`, kind: 'channel', channelId, fileId })
+      addedChannelAttachment = true
+    }
+  }
+
+  if (!addedChannelAttachment && rec.file && typeof rec.file === 'object') {
+    const file = rec.file as Record<string, unknown>
+    const path = typeof file.path === 'string' ? file.path : ''
+    const mime = String(file.mime ?? file.type ?? '')
+    if (path && isImagePayload(mime, path)) {
+      addRef(out, seen, { key: `path:${path}`, kind: 'path', path })
+    }
+  }
+
+  const mime = String(rec.mime ?? rec.type ?? '')
+  if (!rec.artifacts && !rec.file && !rec.channelAttachment && mime.startsWith('image/') && isVisionMime(mime)) {
+    if (typeof rec.name === 'string' && rec.name) {
+      addRef(out, seen, { key: `db:${basename(rec.name)}`, kind: 'db', name: basename(rec.name) })
+    } else if (typeof rec.path === 'string' && rec.path) {
+      addRef(out, seen, { key: `path:${rec.path}`, kind: 'path', path: rec.path })
+    }
+  }
+}
+
 /**
  * Codex / Pi：只提升工具**声明**的图像产出，不扫 stdout / HTML 里出现的所有路径。
  * - bash `artifacts[]`（本步收录的截图）
  * - web_fetch `file`（本次下载的图像正文）
+ * - db_action `/channels/<id> action=attachment` 返回的 `result.channelAttachment` / `result.file`
  * - 顶层 `{ name|path, mime|type: image/* }`（读图工具）
  */
 function collectImageRefs(detail: string): ImageRef[] {
@@ -65,38 +111,25 @@ function collectImageRefs(detail: string): ImageRef[] {
   const rec = parsed as Record<string, unknown>
   const out: ImageRef[] = []
   const seen = new Set<string>()
-
-  if (Array.isArray(rec.artifacts)) {
-    for (const item of rec.artifacts) {
-      if (!item || typeof item !== 'object') continue
-      const art = item as Record<string, unknown>
-      const name = typeof art.name === 'string' ? art.name : ''
-      const mime = String(art.mime ?? art.type ?? '')
-      if (name && isImagePayload(mime, name)) {
-        addRef(out, seen, { key: `art:${name}`, kind: 'artifact', name })
-      }
-    }
+  collectRefsFromObject(rec, out, seen)
+  if (rec.result && typeof rec.result === 'object' && !Array.isArray(rec.result)) {
+    collectRefsFromObject(rec.result as Record<string, unknown>, out, seen)
   }
-
-  if (rec.file && typeof rec.file === 'object') {
-    const file = rec.file as Record<string, unknown>
-    const path = typeof file.path === 'string' ? file.path : ''
-    const mime = String(file.mime ?? file.type ?? '')
-    if (path && isImagePayload(mime, path)) {
-      addRef(out, seen, { key: `path:${path}`, kind: 'path', path })
-    }
-  }
-
-  const mime = String(rec.mime ?? rec.type ?? '')
-  if (!rec.artifacts && !rec.file && mime.startsWith('image/') && isVisionMime(mime)) {
-    if (typeof rec.name === 'string' && rec.name) {
-      addRef(out, seen, { key: `db:${basename(rec.name)}`, kind: 'db', name: basename(rec.name) })
-    } else if (typeof rec.path === 'string' && rec.path) {
-      addRef(out, seen, { key: `path:${rec.path}`, kind: 'path', path: rec.path })
-    }
-  }
-
   return out
+}
+
+async function readChannelUploadImage(channelId: string, fileId: string, baseDir?: string): Promise<Buffer | null> {
+  const safeChannel = channelId.replace(/[^a-zA-Z0-9_-]/g, '_')
+  const safeFile = basename(fileId)
+  if (!safeChannel || !safeFile || safeFile.includes('..') || safeFile.endsWith('.meta.json')) return null
+  const full = dataPath(baseDir ?? dataHome(), 'channel-uploads', safeChannel, safeFile)
+  try {
+    const info = await stat(full)
+    if (!info.isFile() || info.size > MAX_TOOL_IMAGE_BYTES) return null
+    return await readFile(full)
+  } catch {
+    return null
+  }
 }
 
 async function readDbAsset(name: string, baseDir?: string): Promise<Buffer | null> {
@@ -144,6 +177,10 @@ async function resolveRef(ref: ImageRef, sessionId: string, baseDir?: string): P
   if (ref.kind === 'db') {
     const data = await readDbAsset(ref.name, baseDir)
     return data ? dataUrl(artifactMime(ref.name), data) : null
+  }
+  if (ref.kind === 'channel') {
+    const data = await readChannelUploadImage(ref.channelId, ref.fileId, baseDir)
+    return data ? dataUrl(artifactMime(ref.fileId), data) : null
   }
   const local = await readPathImage(ref.path)
   return local ? dataUrl(local.mime, local.data) : null
