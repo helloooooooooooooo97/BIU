@@ -11,11 +11,19 @@ const CollectionBrowser = lazy(() => import('./browser.tsx').then((m) => ({ defa
 
 const FALLBACK_ICON_BY_PATH: Record<string, string> = {
   '/data': 'circle-stack',
+  '/channels': 'chat-bubble-left-right',
+  '/agents': 'sparkles',
   '/pages': 'document',
+  '/editor-blocks': 'squares-2x2',
   '/tags': 'tag',
   '/plugins': 'puzzle-piece',
   '/skills': 'academic-cap',
   '/mcp': 'link',
+  '/workspace-members': 'users',
+  '/views': 'eye',
+  '/notices': 'bell',
+  '/comments': 'chat-bubble-bottom-center-text',
+  '/trash': 'trash',
 }
 
 const CATALOG_SCHEMA: CollectionSchema = {

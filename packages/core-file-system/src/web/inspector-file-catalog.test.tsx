@@ -124,6 +124,9 @@ test('InspectorFileCatalog persists views via /api/db/saved-views without list/s
       expect(view.container.querySelector('.fsdb-detail-icon-slot')).toBeTruthy()
       expect(view.container.querySelector('.fsdb-detail-title')).toBeTruthy()
       expect(view.getByTestId('fsdb-share-toggle')).toBeTruthy()
+      // Default view groups by 分类 (group) with TagChip headers and wrap=false
+      const groupTags = view.container.querySelectorAll('.tasks-queue-ghead .biu-tag')
+      expect(groupTags.length).toBeGreaterThanOrEqual(3)
     },
     { timeout: 5000 },
   )

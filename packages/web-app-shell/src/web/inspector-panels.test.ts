@@ -12,31 +12,45 @@ import {
   resolveInspectorTab,
 } from './inspector-panels.ts'
 
-test('inspector home lists data, pages, tags, plugins, skills, and mcp with descriptions', () => {
+test('inspector home lists all visible data collections in sidebar order with descriptions', () => {
   assert.equal(isInspectorHomeOffer('database:/data'), true)
+  assert.equal(isInspectorHomeOffer('database:/channels'), true)
+  assert.equal(isInspectorHomeOffer('database:/agents'), true)
   assert.equal(isInspectorHomeOffer('database:/pages'), true)
   assert.equal(isInspectorHomeOffer('database:/tags'), true)
   assert.equal(isInspectorHomeOffer('database:/plugins'), true)
   assert.equal(isInspectorHomeOffer('database:/skills'), true)
   assert.equal(isInspectorHomeOffer('database:/mcp'), true)
-  assert.equal(isInspectorHomeOffer('database:/agents'), false)
-  assert.equal(isInspectorHomeOffer('database:/tasks'), false)
-  assert.equal(isInspectorHomeOffer('database:/editor-blocks'), false)
+  assert.equal(isInspectorHomeOffer('database:/workspace-members'), true)
+  assert.equal(isInspectorHomeOffer('database:/views'), true)
+  assert.equal(isInspectorHomeOffer('database:/notices'), true)
+  assert.equal(isInspectorHomeOffer('database:/comments'), true)
+  assert.equal(isInspectorHomeOffer('database:/trash'), true)
+  assert.equal(isInspectorHomeOffer('database:/tasks'), true)
+  assert.equal(isInspectorHomeOffer('database:/editor-blocks'), true)
   assert.equal(isInspectorHomeOffer('traj'), false)
   assert.equal(isInspectorHomeOffer('usage'), false)
-  assert.ok(inspectorHomeRank('database:/data') < inspectorHomeRank('database:/pages'))
+  assert.ok(inspectorHomeRank('database:/data') < inspectorHomeRank('database:/channels'))
+  assert.ok(inspectorHomeRank('database:/channels') < inspectorHomeRank('database:/agents'))
+  assert.ok(inspectorHomeRank('database:/agents') < inspectorHomeRank('database:/pages'))
   assert.ok(inspectorHomeRank('database:/pages') < inspectorHomeRank('database:/tags'))
   assert.ok(inspectorHomeRank('database:/tags') < inspectorHomeRank('database:/plugins'))
   assert.ok(inspectorHomeRank('database:/plugins') < inspectorHomeRank('database:/skills'))
   assert.ok(inspectorHomeRank('database:/skills') < inspectorHomeRank('database:/mcp'))
+  assert.ok(inspectorHomeRank('database:/mcp') < inspectorHomeRank('database:/workspace-members'))
+  assert.ok(inspectorHomeRank('database:/workspace-members') < inspectorHomeRank('database:/trash'))
 
   for (const id of [
     'database:/data',
+    'database:/channels',
+    'database:/agents',
     'database:/pages',
     'database:/tags',
     'database:/plugins',
     'database:/skills',
     'database:/mcp',
+    'database:/workspace-members',
+    'database:/trash',
   ]) {
     const meta = inspectorCollectionMeta(id)
     assert.ok(meta.path.startsWith('/'))
