@@ -237,6 +237,106 @@ describe('RecordActions activation popover & unified share action', () => {
     )
   })
 
+  it('opens shield batch-grant popover to batch-enable by channel and agent view without dynamic inheritance', async () => {
+    const batchBodies: Array<Record<string, unknown>> = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.includes('/api/db/member-views')) {
+        return new Response(
+          JSON.stringify({
+            channels: [{ id: 'ch-prod', name: '产品研发群', memberCount: 3, accessMode: 'private' }],
+            views: [{ id: 'mv-core', name: '核心成员', memberCount: 2 }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.includes('/api/db/saved-views?path=%2Fagents')) {
+        return new Response(
+          JSON.stringify({
+            views: [{ id: 'av-code', name: '研发代理视图' }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.includes('/api/activations/resource')) {
+        return new Response(
+          JSON.stringify({
+            kind: 'skill',
+            id: 'release-check',
+            canManageWorkspace: true,
+            isPrivate: false,
+            effective: {
+              enabled: true,
+              targetMode: 'all',
+              agentIds: [],
+              source: 'personal',
+              summary: '仅自己 · 全部代理',
+              workspaceDefault: null,
+              personalOverride: null,
+              agentOnIds: [],
+              agentOffIds: [],
+            },
+            agents: [{ id: 'ag-1', title: '评审助手' }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.includes('/api/db/list?path=%2Fagents&view_id=av-code')) {
+        return new Response(
+          JSON.stringify({ items: [{ id: 'ag-1' }, { id: 'ag-2' }] }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.includes('/api/activations/batch')) {
+        batchBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+        return new Response(
+          JSON.stringify({ ok: true, enabled: true, updatedAccounts: 3, updatedAgents: 2, skipped: 0 }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+
+    render(
+      <ActivationScopeCell
+        kind="skill"
+        resourceId="release-check"
+        summary="仅自己"
+        variant="shield"
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('activation-batch-shield-skill-release-check'))
+    await waitFor(() => {
+      assert.ok(screen.getByText('产品研发群'))
+      assert.ok(screen.getByText('研发代理视图'))
+    })
+
+    fireEvent.click(screen.getByText('产品研发群'))
+    fireEvent.click(screen.getByText('研发代理视图'))
+    fireEvent.click(screen.getByRole('button', { name: '批量开启 (2)' }))
+
+    await waitFor(() => {
+      assert.match(screen.getByTestId('activation-batch-feedback').textContent ?? '', /已为 3 位成员、2 个代理开启/)
+    })
+    assert.equal(batchBodies.length, 1)
+    assert.deepEqual(batchBodies[0], {
+      resourceKind: 'skill',
+      resourceId: 'release-check',
+      enabled: true,
+      channelIds: ['ch-prod'],
+      accountIds: [],
+      agentIds: ['ag-1', 'ag-2'],
+    })
+
+    await waitFor(
+      () => {
+        assert.equal(Boolean(screen.queryByTestId('activation-batch-popover-skill-release-check')), false)
+      },
+      { timeout: 1500 },
+    )
+  })
+
   it('renders unified share action for shareable collections with no schema actions and opens SharePanel on click', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
       return new Response(
