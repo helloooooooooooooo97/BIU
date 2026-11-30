@@ -1256,14 +1256,17 @@ function upsertChannelMessage(message: ChannelMessageView, isUpdateOrSelf = fals
       )
 
     const preview = messagePreviewText(message)
+    const latestSeq = detail?.messages.reduce((max, item) => Math.max(max, item.seq), 0) ?? 0
+    const isLatestMessage = !detail || latestSeq === 0 || message.seq >= latestSeq
     const nextChannels = sortChannels(
       prev.channels.map((c) => {
         if (c.id !== message.channelId || message.ephemeralTo) return c
+        const shouldUpdatePreview = Boolean(preview) && (!isUpdateOrSelf || isLatestMessage || message.createdAt >= c.lastMessageAt)
         return {
           ...c,
           updatedAt: Math.max(c.updatedAt, message.createdAt),
           lastMessageAt: Math.max(c.lastMessageAt, message.createdAt),
-          ...(preview ? { lastMessageText: preview } : {}),
+          ...(shouldUpdatePreview ? { lastMessageText: preview } : {}),
           ...(shouldBumpUnread
             ? {
                 unreadCount: (c.unreadCount ?? 0) + 1,
