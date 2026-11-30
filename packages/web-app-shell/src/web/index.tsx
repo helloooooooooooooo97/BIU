@@ -185,11 +185,13 @@ function DockSessionMascot({
 
 function ShellDockPins({
   useSessionView,
+  inline = false,
 }: {
   useSessionView: ReturnType<typeof bindSessionView>
+  inline?: boolean
 }) {
   const mascot = <DockSessionMascot useSessionView={useSessionView} />
-  if (typeof document === 'undefined') return mascot
+  if (inline || typeof document === 'undefined') return mascot
   return createPortal(mascot, document.body)
 }
 
@@ -1216,7 +1218,7 @@ function Shell(props: SlotProps) {
       ) : null}
 
       <DanceStage sessions={danceSessions} on={dancing} shape={danceShape} />
-      {!(inspectorOnLeft && inspectorVisible) ? <ShellDockPins useSessionView={useSessionView} /> : null}
+      {!inspectorVisible ? <ShellDockPins useSessionView={useSessionView} /> : null}
 
       <main className="app-stage">
         <div
@@ -1275,7 +1277,7 @@ function Shell(props: SlotProps) {
         slots={slots}
         renderSlot={props.renderSlot}
         collections={collections}
-        cornerDock={inspectorOnLeft && inspectorVisible ? <ShellDockPins useSessionView={useSessionView} /> : null}
+        cornerDock={inspectorVisible ? <ShellDockPins useSessionView={useSessionView} inline /> : null}
       />
 
       <SessionConfigDialog
