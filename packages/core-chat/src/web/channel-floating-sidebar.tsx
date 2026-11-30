@@ -736,6 +736,7 @@ export const ChannelFloatingSidebar = memo(function ChannelFloatingSidebar({
   if (!open && members.length === 0) return null
 
   const isSubView = currentTab === 'manage' || currentTab === 'agent-card'
+  const isSingleRailItem = railItems.visible.length === 1 && railItems.overflow === 0
   const channelPath = channelId ? `/channels/${channelId}` : undefined
 
   return (
@@ -2262,14 +2263,19 @@ export const ChannelFloatingSidebar = memo(function ChannelFloatingSidebar({
           ) : null}
         </div>
       ) : (
-        /* 收起态：贴右边缘的磨砂胶囊头像轨（Agent 与人类严格光学等大对齐） */
+        /* 收起态：贴右边缘的磨砂胶囊头像轨（仅单个头像时隐藏背景胶囊；Agent 与人类严格光学等大对齐） */
         <button
           type="button"
           data-testid="channel-floating-rail"
+          data-single={isSingleRailItem ? 'true' : 'false'}
           title="悬停或点击展开成员与快捷面板"
           aria-label="展开成员与快捷面板"
           onClick={() => setHovered(true)}
-          className="pointer-events-auto flex cursor-pointer flex-col items-center gap-2 rounded-full border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover)/90 px-1.5 py-2 shadow-(--biu-shadow-popover) backdrop-blur-xl transition-all hover:bg-(--biu-color-bg-popover)"
+          className={
+            isSingleRailItem
+              ? 'pointer-events-auto flex cursor-pointer flex-col items-center rounded-full border-0 bg-transparent p-1 transition-all'
+              : 'pointer-events-auto flex cursor-pointer flex-col items-center gap-2 rounded-full border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover)/90 px-1.5 py-2 shadow-(--biu-shadow-popover) backdrop-blur-xl transition-all hover:bg-(--biu-color-bg-popover)'
+          }
         >
           {railItems.visible.map((m) =>
             m.memberType === 'agent' ? (
@@ -2304,7 +2310,11 @@ export const ChannelFloatingSidebar = memo(function ChannelFloatingSidebar({
                   size={RAIL_HUMAN_PX}
                 />
                 {isOnline(m.memberId) ? (
-                  <span className="absolute right-0 bottom-0 size-2 rounded-full bg-emerald-500 ring-[1.5px] ring-(--biu-color-bg-popover)" />
+                  <span
+                    className={`absolute right-0 bottom-0 size-2 rounded-full bg-emerald-500 ring-[1.5px] ${
+                      isSingleRailItem ? 'ring-(--biu-color-bg)' : 'ring-(--biu-color-bg-popover)'
+                    }`}
+                  />
                 ) : null}
               </span>
             ),
