@@ -1456,34 +1456,6 @@ export const ChannelStage = memo(function ChannelStage({
                   </div>
                 ) : null}
 
-                {messages.length === 0 && !loading ? (
-                  <div className="flex flex-col items-center justify-center py-16 text-center">
-                    <div className="mb-2 flex items-center gap-2 text-[16px] font-semibold text-(--biu-color-text)">
-                      {isDm ? (
-                        <MemberAvatar avatar={peerAvatar} seed={channel?.peerAccountId || channelId} size={24} />
-                      ) : isAnnouncement ? (
-                        <MegaphoneIcon className="size-5 text-(--biu-color-icon-active)" aria-hidden />
-                      ) : null}
-                      <span>
-                        {isDm
-                          ? `与 ${channel?.name ?? '成员'} 的私聊`
-                          : isAnnouncement
-                            ? `${channel?.name ?? '公告频道'}`
-                            : `# ${channel?.name ?? ''}`}
-                      </span>
-                    </div>
-                    <p className="max-w-md text-[13px] text-(--biu-color-text-subtle)">
-                      {isAnnouncement
-                        ? canPostAnnouncement
-                          ? '在下方发布第一条公告，或配置 Webhook 自动推送重要动态与汇报。'
-                          : '暂无公告，管理员发布新公告后可在此查看并在下方讨论串交流。'
-                        : members.some((m) => m.memberType === 'agent')
-                          ? '平常对话时群内 Agent 保持静默，输入 @Agent名称 或 @所有人 即可召唤对应 Agent 协作。'
-                          : '直接发送消息开始对话，或在右侧悬浮面板拉入空间成员与你的 Agent。'}
-                    </p>
-                  </div>
-                ) : null}
-
                 {(() => {
                   let prevDayKey = ''
                   let shownUnreadDivider = false
