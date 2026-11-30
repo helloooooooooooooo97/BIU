@@ -84,9 +84,42 @@ const MEMBER_SEED_VIEWS = [
  * - /workspace-members：3 条默认锁定成员视图（空间成员 / 外部成员 / 临时访客，开箱即用作为动态成员组）
  * - /data：1 条「全部数据」（空间可编辑，未锁定）
  */
+export const INSPECTOR_CATALOG_COLLECTION_PATH = '/_inspector-catalog'
+
 export function defaultSeedViewsForCollection(table: TableRef): SeedViewSpec[] {
   const path = normalizeCollectionPath(table.path)
   if (!path || path === '/' || path === VIEWS_COLLECTION_PATH) return []
+  if (path === INSPECTOR_CATALOG_COLLECTION_PATH) {
+    return [
+      {
+        view: normalizeSavedView({
+          id: 'all',
+          name: '数据目录',
+          mode: 'table',
+          locked: false,
+          revision: 1,
+          sortField: 'order',
+          sortDir: 'asc',
+          sorts: [{ id: 'catalog-order', field: 'order', dir: 'asc' }],
+          filters: {},
+          columns: ['title', 'group', 'summary'],
+          columnWidths: {
+            title: 112,
+            group: 88,
+            summary: 300,
+          },
+          groupBy: '',
+          tree: false,
+          wrap: true,
+          truncate: true,
+          query: '',
+          rank: 0,
+        }),
+        accessMode: 'members',
+        memberDefaultRole: 'editor',
+      },
+    ]
+  }
   if (path === WORKSPACE_MEMBERS_COLLECTION_PATH) {
     return MEMBER_SEED_VIEWS.map((item, rank) => ({
       view: normalizeSavedView({

@@ -2,14 +2,12 @@ import { lazy, Suspense, useEffect, useMemo } from 'react'
 import { REQUIRED_RECORD_FIELDS, type CollectionSchema, type DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import type { ShellInspectorCatalogProps } from '@biu/web-app-shell/data-bridge'
+import { INSPECTOR_CATALOG_COLLECTION_PATH } from '../catalog-views.ts'
 import { ensureFsdbStyle } from './fsdb-style.ts'
 import { TableGlyph } from './nav-glyphs.tsx'
-import { normalizeSavedView, type SavedView } from './saved-view.ts'
 import type { StaticCollectionSource } from './static-collection.ts'
 
 const CollectionBrowser = lazy(() => import('./browser.tsx').then((m) => ({ default: m.CollectionBrowser })))
-
-const INSPECTOR_CATALOG_PATH = '/_inspector-catalog'
 
 const FALLBACK_ICON_BY_PATH: Record<string, string> = {
   '/data': 'circle-stack',
@@ -37,28 +35,6 @@ const CATALOG_SCHEMA: CollectionSchema = {
     summary: { type: 'string', label: '作用与说明' },
     order: { type: 'number', label: '顺序', sortable: true },
   },
-}
-
-const CATALOG_VIEW: SavedView = normalizeSavedView({
-  id: 'all',
-  name: '数据目录',
-  mode: 'table',
-  filters: {},
-  columns: ['title', 'group', 'summary'],
-  wrap: true,
-  sortField: 'order',
-  sortDir: 'asc',
-  sorts: [{ id: 'catalog-order', field: 'order', dir: 'asc' }],
-  columnWidths: {
-    title: 112,
-    group: 88,
-    summary: 300,
-  },
-})
-
-const CATALOG_EXTERNAL_VIEWS = {
-  views: [CATALOG_VIEW],
-  activeViewId: CATALOG_VIEW.id,
 }
 
 export function InspectorFileCatalog({ items, onPick }: ShellInspectorCatalogProps) {
@@ -98,14 +74,13 @@ export function InspectorFileCatalog({ items, onPick }: ShellInspectorCatalogPro
       <Suspense fallback={null}>
         <CollectionBrowser
           embed
-          sheet
+          hideTitle
           openOnRowClick
-          collectionPath={INSPECTOR_CATALOG_PATH}
+          collectionPath={INSPECTOR_CATALOG_COLLECTION_PATH}
           title="数据目录"
           blurb=""
           chrome={chrome}
           staticSource={staticSource}
-          externalViews={CATALOG_EXTERNAL_VIEWS}
           onOpenTable={(path) => {
             const hit = items.find((item) => item.path === path)
             onPick(hit?.id ?? `database:${path}`)

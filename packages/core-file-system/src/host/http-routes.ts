@@ -14,6 +14,7 @@ import { DATABASE_CHANNEL, databaseChannelPayload, normalizeSchemaPack } from '@
 import { buildAccessExplanation, type BuildAccessExplanationInput } from '../access-explanation.ts'
 import { normalizeAuthzRole } from '../shared/authz-labels.ts'
 import {
+  DATA_COLLECTION_PATH,
   PAGES_COLLECTION_PATH,
   TAGS_COLLECTION_PATH,
   VIEWS_COLLECTION_PATH,
@@ -34,6 +35,7 @@ import {
   parseIfMatch,
   type FileSystemAssets,
 } from './assets-store.ts'
+import { INSPECTOR_CATALOG_COLLECTION_PATH } from '../catalog-views.ts'
 import { type SavedViewsStore, type StoredView } from './saved-views.ts'
 import { buildShareSnapshot, computeViewPublicStats, parseViewShareRecordId } from './share-payload.ts'
 import { publicShareUrl } from './share-origin.ts'
@@ -438,13 +440,25 @@ export function registerDatabaseHttpRoutes(
     )
   }
 
+  const requireSavedViewsPath = async (normalized: string) => {
+    if (normalized === INSPECTOR_CATALOG_COLLECTION_PATH) {
+      const probe =
+        db.collection(DATA_COLLECTION_PATH)?.path ??
+        db.collection(PAGES_COLLECTION_PATH)?.path ??
+        db.collectionsList()[0]?.path
+      if (probe) await db.requirePath(probe, 'resource:read')
+      return
+    }
+    await db.requirePath(normalized, 'resource:read')
+  }
+
   ctx.http.route('GET', '/api/db/saved-views', async (route) => {
     try {
       const accountId = currentAccountId()
       const singlePath = String(route.query.get('path') ?? '').trim()
       if (singlePath) {
         const normalized = normalizeCollectionPath(singlePath)
-        await db.requirePath(normalized, 'resource:read')
+        await requireSavedViewsPath(normalized)
         ensureSeedsForPath(normalized)
         route.send(200, { views: savedViews.clientViewsFor(normalized, accountId) })
         return
@@ -456,7 +470,7 @@ export function registerDatabaseHttpRoutes(
       const viewsByPath: Record<string, StoredView[]> = {}
       for (const path of new Set(requestedPaths)) {
         try {
-          await db.requirePath(path, 'resource:read')
+          await requireSavedViewsPath(path)
         } catch {
           continue
         }
@@ -485,7 +499,7 @@ export function registerDatabaseHttpRoutes(
       }
       const path = normalizeCollectionPath(String(body?.path ?? ''))
       const accountId = currentAccountId()
-      await db.requirePath(path, 'resource:read')
+      await requireSavedViewsPath(path)
       ensureSeedsForPath(path)
       const removals = (body.remove ?? []).map(String).filter(Boolean)
       let views: StoredView[] = []
