@@ -29,7 +29,6 @@ import {
   VIEWS_COLLECTION_PATH,
   WORKSPACE_MEMBERS_COLLECTION_PATH,
   isBatchPermissionsCollection,
-  isShareableCollection,
 } from './database-path.ts'
 import { readJson } from './db-client.ts'
 import type { GroupBucket, ViewMode } from './fields.ts'
@@ -748,12 +747,7 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                   />
                 </Suspense>
               ) : null}
-              {!sheet &&
-              !hasExternalViews &&
-              activeView &&
-              !activeView.ephemeral &&
-              (normalizeCollectionPath(collectionPath) === WORKSPACE_MEMBERS_COLLECTION_PATH ||
-                isShareableCollection(collectionPath, schema)) ? (
+              {!sheet && !hasExternalViews && activeView && !activeView.ephemeral ? (
                 <Suspense fallback={null}>
                   <LazyShareButton
                     localOnly={localData}

@@ -5,6 +5,7 @@ import type { SavedViewsStore, StoredView } from './saved-views.ts'
 import { freezeSchema, type ShareSnapshot } from '../share-snapshot.ts'
 import { collectShareResources } from '../share-resources.ts'
 import type { ShareRecord, SharesStore } from './shares-store.ts'
+import { INSPECTOR_CATALOG_COLLECTION_PATH } from '../catalog-views.ts'
 import { VIEWS_COLLECTION_PATH, normalizeCollectionPath } from '../paths.ts'
 import { matchListFilterRecord, sortRecordsBy } from '../query-logic.ts'
 import { asPublicProfile } from '@biu/host-workspace'
@@ -255,12 +256,17 @@ export async function computeViewPublicStats(
   const filter = viewFilterObject(view)
   const filterArg = Object.keys(filter).length ? filter : undefined
   const queryOpt = view.query ? { q: view.query } : {}
-  const head = (await db.list(targetCollection, filterArg, {
-    ...queryOpt,
-    columns: ['id'],
-    limit: 1,
-    offset: 0,
-  })) as { items?: DbRecord[]; total?: number }
+  let head: { items?: DbRecord[]; total?: number }
+  try {
+    head = (await db.list(targetCollection, filterArg, {
+      ...queryOpt,
+      columns: ['id'],
+      limit: 1,
+      offset: 0,
+    })) as { items?: DbRecord[]; total?: number }
+  } catch {
+    return null
+  }
   const matchedCount = typeof head.total === 'number' ? head.total : (head.items ?? []).length
   if (includeAllViewRecords) {
     return { matchedCount, publicCount: matchedCount }
@@ -316,15 +322,36 @@ export async function buildShareSnapshot(
     const views = savedViews.viewsFor(targetCollection, share.createdBy ?? '', share.workspaceId)
     const view = views.find((item) => String(item.id) === viewId)
     if (!view) throw new Error('unknown record')
-    const targetStat = asStat(await db.stat(targetCollection))
+    let targetStat: StatResult
+    let isVirtualCatalog = false
+    try {
+      targetStat = asStat(await db.stat(targetCollection))
+    } catch (error) {
+      if (normalizeCollectionPath(targetCollection) !== INSPECTOR_CATALOG_COLLECTION_PATH) throw error
+      isVirtualCatalog = true
+      targetStat = {
+        kind: 'collection',
+        label: '数据目录',
+        view: { title: '数据目录' },
+        schema: {
+          labelField: 'title',
+          columns: ['title', 'group', 'summary'],
+          fields: {
+            title: { type: 'string', label: '数据项' },
+            group: { type: 'select', label: '分类' },
+            summary: { type: 'string', label: '作用与说明' },
+          },
+        },
+      }
+    }
     if (targetStat.kind !== 'collection' || !targetStat.schema) throw new Error('unknown collection')
     const schema = freezeSchema(targetStat.schema)
     const collectionLabel = String(targetStat.view?.title ?? targetStat.label ?? targetCollection.replace(/^\//, ''))
     const matchedRows: DbRecord[] = []
-    if (opts?.includeAllViewRecords) {
+    if (!isVirtualCatalog && opts?.includeAllViewRecords) {
       const listed = await listAllViewRows(db, targetCollection, view)
       matchedRows.push(...listed.items)
-    } else {
+    } else if (!isVirtualCatalog) {
       const publicRecordIds = collectEffectivePublicRecordIds(
         opts?.shares,
         targetCollection,

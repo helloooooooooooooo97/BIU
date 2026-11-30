@@ -798,6 +798,14 @@ test('collection records.share and records.batchPermissions flags control schema
   )
   assert.equal(nsApply.status, 400)
 
+  // Even when records in /no-share are not shareable, sharing a /no-share VIEW is allowed
+  const nsViews = await asUser(ada.id, () => http.call('GET', '/api/db/saved-views?path=%2Fno-share'))
+  assert.equal(nsViews.status, 200)
+  const nsViewShare = await asUser(ada.id, () =>
+    http.call('POST', '/api/db/shares', { kind: 'record', collection: '/views', recordId: 'no-share::all' }),
+  )
+  assert.equal(nsViewShare.status, 200)
+
   // /no-batch allows share while rejecting batch preview/apply
   const nbShare = await asUser(ada.id, () =>
     http.call('POST', '/api/db/shares', { kind: 'record', collection: '/no-batch', recordId: nbId }),
@@ -854,4 +862,22 @@ test('saved-views API seeds and persists /_inspector-catalog views in SQLite acr
   assert.equal(allView?.sortField, 'title')
   assert.equal(allView?.sortDir, 'desc')
   assert.ok(bobViews.some((v) => v.id === 'v_custom_cat' && v.name === '公共目录'))
+
+  // 4. Sharing the /_inspector-catalog view itself succeeds (GET/POST /api/db/shares and public snapshot)
+  const sharePost = await asUser(ada.id, () =>
+    http.call('POST', '/api/db/shares', { kind: 'record', collection: '/views', recordId: '_inspector-catalog::all' }),
+  )
+  assert.equal(sharePost.status, 200)
+  const shareToken = String((sharePost.body.share as { token?: string } | null)?.token ?? '')
+  assert.ok(shareToken)
+
+  const shareGet = await asUser(ada.id, () =>
+    http.call('GET', '/api/db/shares?kind=record&collection=%2Fviews&recordId=_inspector-catalog%3A%3Aall'),
+  )
+  assert.equal(shareGet.status, 200)
+  assert.ok(shareGet.body.share)
+
+  const snapGet = await http.call('GET', `/api/share/${encodeURIComponent(shareToken)}`)
+  assert.equal(snapGet.status, 200)
+  assert.equal(snapGet.body.kind, 'view')
 })
