@@ -26,7 +26,6 @@ const ChatMessageOutline = lazySlot(async () => ({
   default: (await import('./message-outline.tsx')).ChatMessageOutline,
 }))
 const TrajectoryView = lazySlot(async () => ({ default: (await import('./trajectory.tsx')).TrajectoryView }))
-const UsagePanel = lazySlot(async () => ({ default: (await import('./usage-panel.tsx')).UsagePanel }))
 const ChatComposer = lazySlot(async () => ({ default: (await import('./composer.tsx')).ChatComposer }))
 const ChatConfigBanner = lazySlot(async () => ({ default: (await import('./config-banner.tsx')).ChatConfigBanner }))
 const ApprovalsRail = lazySlot(async () => ({ default: (await import('./approvals.tsx')).ApprovalsRail }))
@@ -42,13 +41,6 @@ function StageChatMessageOutline(props: SlotProps) {
   return createElement(ChatMessageOutline, {
     useSessionView: props.useSessionView as ReturnType<typeof bindSessionView>,
     sessionView: props.sessionView as SessionViewService | undefined,
-  })
-}
-
-function StageUsage(props: SlotProps) {
-  return createElement(UsagePanel, {
-    useSessionView: props.useSessionView as ReturnType<typeof bindSessionView>,
-    sessionView: props.sessionView as SessionViewService,
   })
 }
 
@@ -78,7 +70,6 @@ export function apply(ctx: Context) {
   ctx.slots.place('stage', ChatThread, { key: 'chat-thread', order: 1, props })
   ctx.slots.place('stage-aside', StageChatMessageOutline, { key: 'chat-outline', order: 1, props })
   ctx.slots.place('trajectory', TrajectoryView, { key: 'trajectory', order: 1, props })
-  ctx.slots.place('usage', StageUsage, { key: 'usage', order: 1, props })
   ctx.slots.place('composer', ChatComposer, {
     key: 'chat',
     order: 10,

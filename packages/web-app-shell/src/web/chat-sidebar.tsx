@@ -43,7 +43,6 @@ import {
   FolderMinusIcon,
   MapIcon,
   PlusIcon,
-  SignalIcon,
   StarIcon,
 } from '@heroicons/react/16/solid'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
@@ -159,7 +158,7 @@ function formatSessionTime(ts?: number, now = Date.now()): string {
   return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`
 }
 
-type AgentSubView = '' | 'trajectory' | 'usage'
+type AgentSubView = '' | 'trajectory'
 
 const SESSION_SUB_ROWS_PX = SESSION_ROW_PX * 2 + 2
 
@@ -315,29 +314,6 @@ const SessionRow = memo(function SessionRow({
                     </span>
                   </span>
                   <span className="sidebar-label min-w-0 flex-1 truncate font-medium">轨迹</span>
-                </Link>
-              }
-            />
-            <SidebarRow
-              active={active && activeView === 'usage'}
-              attrs={{
-                'data-biu-kind': 'usage',
-                'data-biu-id': item.id,
-                'data-biu-label': `${item.title} · 用量`,
-              }}
-              main={
-                <Link
-                  to={`${sessionAppPath(item.id)}?view=usage`}
-                  data-testid={`sidebar-session-usage-${item.id}`}
-                  className={SIDEBAR_ROW_MAIN_CLASS}
-                  title={`查看 ${item.title} 的 Token 用量`}
-                >
-                  <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
-                    <span className="sidebar-rail-icon">
-                      <SignalIcon className="size-4 shrink-0" />
-                    </span>
-                  </span>
-                  <span className="sidebar-label min-w-0 flex-1 truncate font-medium">用量</span>
                 </Link>
               }
             />
@@ -724,7 +700,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   const location = useLocation()
   const activeAgentView: AgentSubView = useMemo(() => {
     const raw = new URLSearchParams(location.search).get('view')
-    return raw === 'trajectory' || raw === 'usage' ? raw : ''
+    return raw === 'trajectory' ? raw : ''
   }, [location.search])
   const [expandedSessions, setExpandedSessions] = useState<Record<string, boolean>>({})
   const toggleSessionExpand = useCallback(

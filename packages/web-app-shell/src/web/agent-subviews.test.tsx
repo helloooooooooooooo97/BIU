@@ -78,16 +78,14 @@ describe('agent sidebar fold for trajectory & usage with in-place breadcrumb', (
     assert.equal(foldBtn.getAttribute('aria-expanded'), 'true')
 
     const trajLink = view.getByTestId('sidebar-session-trajectory-s-1')
-    const usageLink = view.getByTestId('sidebar-session-usage-s-1')
     assert.equal(trajLink.getAttribute('href'), '/agents/s-1?view=trajectory')
-    assert.equal(usageLink.getAttribute('href'), '/agents/s-1?view=usage')
 
     // Clicking again collapses it cleanly
     fireEvent.click(foldBtn)
     assert.equal(view.queryByTestId('sidebar-session-subviews-s-1'), null)
   })
 
-  it('auto-expands the active agent when ?view=usage is active and highlights only the sub-item', () => {
+  it('auto-expands the active agent when ?view=trajectory is active and highlights only the sub-item', () => {
     const sessions = [makeSession('s-1', '研发助手')]
     const state = { sessions, sessionId: 's-1', busySessions: {} as Record<string, true> }
     const useSessionView = ((select: (s: typeof state) => unknown) => select(state)) as never
@@ -100,26 +98,23 @@ describe('agent sidebar fold for trajectory & usage with in-place breadcrumb', (
     } as unknown as SessionViewService
 
     const view = render(
-      <MemoryRouter initialEntries={['/agents/s-1?view=usage']}>
+      <MemoryRouter initialEntries={['/agents/s-1?view=trajectory']}>
         <ChatSidebar routeSessionId="s-1" useSessionView={useSessionView} sessionView={sessionView} />
       </MemoryRouter>,
     )
 
-    const usageLink = view.getByTestId('sidebar-session-usage-s-1')
-    assert.ok(usageLink.closest('.chat-session-row')?.classList.contains('is-active'))
+    const trajLink = view.getByTestId('sidebar-session-trajectory-s-1')
+    assert.ok(trajLink.closest('.chat-session-row')?.classList.contains('is-active'))
     const parentRow = view.container.querySelector('[data-biu-kind="session"][data-biu-id="s-1"]')
     assert.equal(parentRow?.classList.contains('is-active'), false)
   })
 
-  it('wires in-place trajectory/usage stage, breadcrumb header, and retires right-inspector tabs', () => {
+  it('wires in-place trajectory stage and breadcrumb header without usage stage', () => {
     const shell = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-    const inspector = readFileSync(resolve(import.meta.dirname, './session-inspector.tsx'), 'utf8')
-    assert.match(shell, /usage:\s*\{\s*kind:\s*'list'\s*\}/)
     assert.match(shell, /data-testid="agent-view-breadcrumb"/)
     assert.match(shell, /data-testid="agent-breadcrumb-parent"/)
     assert.match(shell, /data-testid="agent-view-crumb"/)
     assert.match(shell, /data-testid="agent-stage-trajectory"/)
-    assert.match(shell, /data-testid="agent-stage-usage"/)
-    assert.match(inspector, /new Set\(\['traj', 'usage'\]\)/)
+    assert.doesNotMatch(shell, /data-testid="agent-stage-usage"/)
   })
 })
