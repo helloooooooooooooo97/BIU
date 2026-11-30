@@ -59,6 +59,7 @@ export {
   UNGROUPED_PROJECT_KEY,
   mostRecentSessionId,
   buildSidebarSections,
+  compareSessionRows,
   sessionActivityAt,
   folderNameFromPath,
   type SessionSidebarGroup,

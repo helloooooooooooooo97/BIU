@@ -142,7 +142,8 @@ test('resolveSidebarGroupProjectPath maps legacy host paths into /workspace in c
   )
 })
 
-test('projects header renders a plus button to create an agent and hides empty ungrouped group', async () => {
+test('agents sidebar defaults to ungrouped, renders plus button, and hides empty ungrouped when grouped by project', async () => {
+  window.localStorage.removeItem('biu.sidebar.agents.view')
   const created: Array<Record<string, unknown>> = []
   const sessions: SessionListItem[] = [
     {
@@ -172,14 +173,33 @@ test('projects header renders a plus button to create an agent and hides empty u
     </MemoryRouter>,
   )
 
-  // 未分组里没有 agent 时不展示「未分组」
+  // 默认不分组：直接展示代理，不展示项目分组头或「未分组」
+  assert.ok(view.queryByText('项目助手'))
+  assert.equal(view.queryByText('hello'), null)
   assert.equal(view.queryByText('未分组'), null)
-  assert.ok(view.queryByText('hello'))
 
-  // 项目标题右侧展示 + 号按钮并触发新建 Agent
+  // 代理标题右侧展示 + 号按钮并触发新建 Agent
   const plusBtn = view.getByTestId('sidebar-create-agent')
   await act(async () => {
     fireEvent.click(plusBtn)
   })
   assert.deepEqual(created, [{}])
+
+  // 手动切换为按项目分组时，展示项目组并隐藏空「未分组」
+  view.unmount()
+  window.localStorage.setItem(
+    'biu.sidebar.agents.view',
+    JSON.stringify({ groupBy: 'project', orderBy: 'updated', status: 'all', starred: 'all', showTime: true }),
+  )
+  try {
+    const groupedView = render(
+      <MemoryRouter>
+        <ChatSidebar routeSessionId="sess-proj" useSessionView={useSessionView} sessionView={sessionView} />
+      </MemoryRouter>,
+    )
+    assert.equal(groupedView.queryByText('未分组'), null)
+    assert.ok(groupedView.queryByText('hello'))
+  } finally {
+    window.localStorage.removeItem('biu.sidebar.agents.view')
+  }
 })
