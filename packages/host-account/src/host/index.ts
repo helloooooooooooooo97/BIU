@@ -81,6 +81,14 @@ export class AccountService extends Service implements AccountServicePort {
           this.store,
           (workspaceId) => this.workspaceLocation(workspaceId) === 'cloud',
           true,
+          ({ accountId, workspaceId, removedChannelIds }) => {
+            ctx.http?.disconnectTenant?.(accountId, workspaceId)
+            emitTenantRevoked(ctx, {
+              accountId,
+              workspaceId,
+              ...(removedChannelIds.length > 0 ? { affectedChannelIds: removedChannelIds } : {}),
+            })
+          },
         ),
       ),
     )
@@ -1048,7 +1056,11 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
       ...(transferToAccountId ? { transferToAccountId } : {}),
     })
     ctx.http.disconnectTenant(route.params.accountId!, route.params.id!)
-    emitTenantRevoked(ctx, { accountId: route.params.accountId!, workspaceId: route.params.id! })
+    emitTenantRevoked(ctx, {
+      accountId: route.params.accountId!,
+      workspaceId: route.params.id!,
+      ...(removed.removedChannelIds.length > 0 ? { affectedChannelIds: removed.removedChannelIds } : {}),
+    })
     route.send(200, {
       members: account.store.members(me.id, route.params.id!),
       transfer: removed,

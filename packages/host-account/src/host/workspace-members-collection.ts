@@ -57,6 +57,7 @@ export function workspaceMembersCollection(
   store: CollabStore,
   collaborativeWorkspace: (workspaceId: string) => boolean = () => true,
   exposeView = true,
+  onMemberRemoved?: (info: { accountId: string; workspaceId: string; removedChannelIds: string[] }) => void,
 ): CollectionSpec {
   const rows = () => {
     const workspaceId = store.activeWorkspaceId()
@@ -201,7 +202,14 @@ export function workspaceMembersCollection(
     remove: async (query) => {
       const { actorId, workspaceId } = identity()
       const ids = query.ids ?? []
-      for (const id of ids) store.removeMember(actorId, workspaceId, id)
+      for (const id of ids) {
+        const removed = store.removeMember(actorId, workspaceId, id)
+        onMemberRemoved?.({
+          accountId: id,
+          workspaceId,
+          removedChannelIds: removed.removedChannelIds,
+        })
+      }
       return ids
     },
   }

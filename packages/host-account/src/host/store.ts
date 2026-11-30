@@ -1385,6 +1385,7 @@ export class CollabStore {
       )
       .all(workspaceId, accountId) as Array<{ collection: string; record_id: string; access_mode?: string }>
     const now = Date.now()
+    let removedChannelIds: string[] = []
     this.db.exec('BEGIN IMMEDIATE')
     try {
       // 1. 批量转交离职成员名下记录的所有权给接收人
@@ -1424,6 +1425,8 @@ export class CollabStore {
         .prepare('DELETE FROM session_execution_leases WHERE account_id = ?')
         .run(accountId)
       this.authorization.revokeActorScopesByIssuer(workspaceId, accountId, now)
+      // 4. 将离职成员从该空间的所有群聊成员表中移出（保留历史消息与 1v1 私聊上下文）
+      removedChannelIds = this.cleanupMemberChannels(workspaceId, accountId, transferTo)
       this.db
         .prepare('DELETE FROM workspace_members WHERE workspace_id = ? AND account_id = ?')
         .run(workspaceId, accountId)
@@ -1438,7 +1441,12 @@ export class CollabStore {
       throw error
     }
     this.authorization.invalidateAll()
-    return { id: accountId, transferredTo: transferTo, transferredRecords: ownedPolicies.length }
+    return {
+      id: accountId,
+      transferredTo: transferTo,
+      transferredRecords: ownedPolicies.length,
+      removedChannelIds,
+    }
   }
 
   updateMemberRole(actorId: string, workspaceId: string, accountId: string, role: WorkspaceRole) {
@@ -1546,6 +1554,8 @@ export class CollabStore {
         .prepare(
           `SELECT c.id, c.name, c.access_mode,
                   (SELECT COUNT(*) FROM channel_members cm
+                   JOIN workspace_members wm
+                     ON wm.workspace_id = c.workspace_id AND wm.account_id = cm.member_id
                    WHERE cm.channel_id = c.id AND cm.member_type = 'account') AS member_count,
                   (SELECT COUNT(*) FROM record_grants g
                    WHERE g.workspace_id = c.workspace_id AND g.subject_type = 'channel' AND g.subject_id = c.id) AS grant_count
@@ -1602,7 +1612,7 @@ export class CollabStore {
         const id = String(row.member_id ?? '').trim()
         if (!id) continue
         if (row.member_type === 'agent') agentIds.add(id)
-        else if (row.member_type === 'account') accountIds.add(id)
+        else if (row.member_type === 'account' && this.isMember(id, workspaceId)) accountIds.add(id)
       }
       if (channel.access_mode === 'workspace') {
         const internal = this.db
@@ -4399,6 +4409,79 @@ export class CollabStore {
     }
   }
 
+  /**
+   * 成员移出空间时，将其从该空间的所有群聊（非 1v1 私聊）成员表中移除并保留历史消息；
+   * 若该成员是某群聊创建者，优先将群主转交给群内剩余成员（admin/最早成员）或资产接收人。
+   */
+  private cleanupMemberChannels(workspaceId: string, accountId: string, transferTo?: string): string[] {
+    if (!workspaceId || !accountId) return []
+    const tableCount = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM sqlite_master
+         WHERE type = 'table' AND name IN ('channels', 'channel_members')`,
+      )
+      .get() as { cnt?: number } | undefined
+    if (Number(tableCount?.cnt ?? 0) < 2) return []
+
+    const hasFollows = Boolean(
+      this.db
+        .prepare(`SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'channel_thread_follows' LIMIT 1`)
+        .get(),
+    )
+
+    const affected = this.db
+      .prepare(
+        `SELECT DISTINCT c.id, c.created_by
+         FROM channels c
+         LEFT JOIN channel_members cm
+           ON cm.channel_id = c.id AND cm.member_type = 'account' AND cm.member_id = ?
+         WHERE c.workspace_id = ?
+           AND COALESCE(c.kind, 'channel') != 'dm'
+           AND (cm.member_id IS NOT NULL OR c.created_by = ?)`,
+      )
+      .all(accountId, workspaceId, accountId) as Array<{ id: string; created_by?: string }>
+    if (!affected.length) return []
+
+    const delMember = this.db.prepare(
+      `DELETE FROM channel_members WHERE channel_id = ? AND member_type = 'account' AND member_id = ?`,
+    )
+    const delFollow = hasFollows
+      ? this.db.prepare(`DELETE FROM channel_thread_follows WHERE channel_id = ? AND account_id = ?`)
+      : null
+    const nextOwnerStmt = this.db.prepare(
+      `SELECT member_id FROM channel_members
+       WHERE channel_id = ? AND member_type = 'account' AND member_id != ?
+       ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END ASC, added_at ASC, rowid ASC
+       LIMIT 1`,
+    )
+    const updateCreator = this.db.prepare(`UPDATE channels SET created_by = ? WHERE id = ?`)
+    const promoteOwner = this.db.prepare(
+      `UPDATE channel_members SET role = 'owner' WHERE channel_id = ? AND member_type = 'account' AND member_id = ?`,
+    )
+
+    const removedChannelIds: string[] = []
+    for (const ch of affected) {
+      const delRes = delMember.run(ch.id, accountId)
+      delFollow?.run(ch.id, accountId)
+      let ownerChanged = false
+      if (ch.created_by === accountId) {
+        const nextMember = nextOwnerStmt.get(ch.id, accountId) as { member_id?: string } | undefined
+        if (nextMember?.member_id) {
+          updateCreator.run(nextMember.member_id, ch.id)
+          promoteOwner.run(ch.id, nextMember.member_id)
+          ownerChanged = true
+        } else if (transferTo && transferTo !== accountId) {
+          updateCreator.run(transferTo, ch.id)
+          ownerChanged = true
+        }
+      }
+      if (Number(delRes.changes ?? 0) > 0 || ownerChanged) {
+        removedChannelIds.push(ch.id)
+      }
+    }
+    return removedChannelIds
+  }
+
   private cleanupExternalMembership(workspaceId: string, accountId: string) {
     const membership = this.db
       .prepare(
@@ -4422,6 +4505,7 @@ export class CollabStore {
       )
       .get(workspaceId, accountId)
     if (recordGrant || pluginGrant) return
+    this.cleanupMemberChannels(workspaceId, accountId)
     this.db
       .prepare(`DELETE FROM workspace_members WHERE workspace_id = ? AND account_id = ? AND member_kind = 'external'`)
       .run(workspaceId, accountId)

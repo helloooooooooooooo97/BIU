@@ -30,6 +30,7 @@ import {
   type ActorRoomContext,
 } from '@biu/host-plugin-loader/data-dir'
 import { getAccountPort } from '@biu/host-plugin-loader/ports'
+import type { TenantRevokedEvent } from '@biu/host-plugin-loader/tenant-state'
 import { liftToolImages } from '@biu/host-sessions'
 import { runWithSession } from '@biu/host-sessions/scope'
 import { runWithToolPolicy, type AgentToolMode } from '@biu/host-tools'
@@ -516,6 +517,7 @@ export class ChannelService {
     this.dbOverride = opts?.db ?? null
     this.wireApprovals()
     this.wireDatabaseChanges()
+    this.wireTenantRevoked()
   }
 
   dispose() {
@@ -625,6 +627,42 @@ export class ChannelService {
     if (typeof off === 'function') this.disposeCallbacks.push(off)
   }
 
+  private wireTenantRevoked() {
+    const on = (this.ctx as unknown as { on?: (event: string, fn: (payload: TenantRevokedEvent) => void) => () => void }).on
+    if (typeof on !== 'function') return
+    const off = on.call(this.ctx, 'tenant/revoked', (payload: TenantRevokedEvent) => {
+      if (!payload?.accountId) return
+      try {
+        this.handleTenantRevoked(payload)
+      } catch {
+        /* ignore */
+      }
+    })
+    if (typeof off === 'function') this.disposeCallbacks.push(off)
+  }
+
+  private handleTenantRevoked(payload: TenantRevokedEvent) {
+    const accountId = String(payload.accountId ?? '').trim()
+    if (!accountId) return
+    const workspaceId = payload.workspaceId?.trim() || undefined
+    const { affectedChannelIds } = this.pruneRemovedWorkspaceMembersInternal({
+      accountId,
+      ...(workspaceId ? { workspaceId } : {}),
+    })
+    const alreadyBroadcast = new Set(affectedChannelIds)
+    const extraChannelIds = (payload.affectedChannelIds ?? []).filter((id) => id && !alreadyBroadcast.has(id))
+    if (!extraChannelIds.length) return
+    const store = this.accountStore()
+    for (const chId of extraChannelIds) {
+      const chRow = this.db().prepare(`SELECT * FROM channels WHERE id = ?`).get(chId) as ChannelRow | undefined
+      if (!chRow || chRow.kind === 'dm') continue
+      if (chRow.workspace_id && store?.isMember && store.isMember(accountId, chRow.workspace_id)) continue
+      this.broadcastChannelMembersPerViewer(chRow)
+      this.broadcastChannelSummaryPerViewer(chRow)
+      this.broadcastToAccounts([accountId], chRow.workspace_id, 'channel/deleted', { id: chId })
+    }
+  }
+
   private deletedAgentIdSet(): Set<string> | null {
     try {
       const rows = this.db()
@@ -710,6 +748,125 @@ export class ChannelService {
       this.broadcastToChannel(chId, workspaceId, 'channel/members', { channelId: chId, members })
     }
     return prunedIds
+  }
+
+  /**
+   * 清理已移出工作区的离职/被移除人类群成员（兼容存量脏数据兜底 + 实时吊销同步）：
+   * - 仅作用于非 1v1 私聊群组（保留 1v1 私聊的对方上下文）；
+   * - 保留其在 channel_messages 中的历史消息；
+   * - 若该成员为群创建者，自动将群主转交给群内剩余成员（优先 admin / 最早成员）；
+   * - 向群内剩余成员广播最新成员列表与群摘要。
+   */
+  pruneRemovedWorkspaceMembers(opts?: { channelId?: string; workspaceId?: string; accountId?: string }): string[] {
+    return this.pruneRemovedWorkspaceMembersInternal(opts).prunedAccountIds
+  }
+
+  private pruneRemovedWorkspaceMembersInternal(opts?: {
+    channelId?: string
+    workspaceId?: string
+    accountId?: string
+  }): { prunedAccountIds: string[]; affectedChannelIds: string[] } {
+    const store = this.accountStore()
+    if (!store?.isMember) return { prunedAccountIds: [], affectedChannelIds: [] }
+
+    const clauses = [
+      `cm.member_type = 'account'`,
+      `cm.member_id != 'local'`,
+      `c.workspace_id != ''`,
+      `COALESCE(c.kind, 'channel') != 'dm'`,
+    ]
+    const params: string[] = []
+    if (opts?.channelId) {
+      clauses.push(`c.id = ?`)
+      params.push(opts.channelId)
+    }
+    if (opts?.workspaceId) {
+      clauses.push(`c.workspace_id = ?`)
+      params.push(opts.workspaceId)
+    }
+    if (opts?.accountId) {
+      clauses.push(`cm.member_id = ?`)
+      params.push(opts.accountId)
+    }
+
+    const db = this.db()
+    const rows = db
+      .prepare(
+        `SELECT cm.channel_id, cm.member_id, c.workspace_id, c.created_by
+         FROM channel_members cm
+         JOIN channels c ON c.id = cm.channel_id
+         WHERE ${clauses.join(' AND ')}`,
+      )
+      .all(...params) as Array<{
+      channel_id: string
+      member_id: string
+      workspace_id: string
+      created_by: string
+    }>
+    if (!rows.length) return { prunedAccountIds: [], affectedChannelIds: [] }
+
+    const removedByChannel = new Map<string, { workspaceId: string; createdBy: string; accountIds: string[] }>()
+    for (const row of rows) {
+      if (store.isMember(row.member_id, row.workspace_id)) continue
+      const entry = removedByChannel.get(row.channel_id) ?? {
+        workspaceId: row.workspace_id,
+        createdBy: row.created_by,
+        accountIds: [],
+      }
+      entry.accountIds.push(row.member_id)
+      removedByChannel.set(row.channel_id, entry)
+    }
+    if (!removedByChannel.size) return { prunedAccountIds: [], affectedChannelIds: [] }
+
+    const delMember = db.prepare(
+      `DELETE FROM channel_members WHERE channel_id = ? AND member_type = 'account' AND member_id = ?`,
+    )
+    const delFollow = db.prepare(
+      `DELETE FROM channel_thread_follows WHERE channel_id = ? AND account_id = ?`,
+    )
+    const nextOwnerStmt = db.prepare(
+      `SELECT member_id FROM channel_members
+       WHERE channel_id = ? AND member_type = 'account'
+       ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END ASC, added_at ASC, rowid ASC
+       LIMIT 1`,
+    )
+    const updateCreator = db.prepare(`UPDATE channels SET created_by = ? WHERE id = ?`)
+    const promoteOwner = db.prepare(
+      `UPDATE channel_members SET role = 'owner' WHERE channel_id = ? AND member_type = 'account' AND member_id = ?`,
+    )
+
+    const prunedAccountIds: string[] = []
+    const affectedChannelIds: string[] = []
+    for (const [chId, info] of removedByChannel.entries()) {
+      for (const accId of info.accountIds) {
+        delMember.run(chId, accId)
+        try {
+          delFollow.run(chId, accId)
+        } catch {
+          /* ignore if channel_thread_follows absent */
+        }
+        prunedAccountIds.push(accId)
+      }
+      if (info.createdBy && info.accountIds.includes(info.createdBy)) {
+        const nextMember = nextOwnerStmt.get(chId) as { member_id?: string } | undefined
+        if (nextMember?.member_id) {
+          updateCreator.run(nextMember.member_id, chId)
+          promoteOwner.run(chId, nextMember.member_id)
+        }
+      }
+      affectedChannelIds.push(chId)
+    }
+
+    store.authorization?.invalidateAll?.()
+
+    for (const [chId, info] of removedByChannel.entries()) {
+      const chRow = db.prepare(`SELECT * FROM channels WHERE id = ?`).get(chId) as ChannelRow | undefined
+      if (!chRow) continue
+      this.broadcastChannelMembersPerViewer(chRow)
+      this.broadcastChannelSummaryPerViewer(chRow)
+      this.broadcastToAccounts(info.accountIds, chRow.workspace_id, 'channel/deleted', { id: chId })
+    }
+    return { prunedAccountIds, affectedChannelIds }
   }
 
   private schemaReady = new WeakSet<DatabaseSync>()
@@ -1074,6 +1231,8 @@ export class ChannelService {
 
   private canReadChannel(channel: ChannelRow, accountId: string): boolean {
     if (accountId === 'local' || !channel.workspace_id) return true
+    const store = this.accountStore()
+    if (store?.isMember && !store.isMember(accountId, channel.workspace_id)) return false
     if (channel.access_mode === 'workspace') {
       // 空间内部成员自动可见；外部协作者 / 访客仅在显式受邀（channel_members）时可见
       if (this.isInternalWorkspaceMember(accountId, channel.workspace_id)) return true
@@ -1291,6 +1450,25 @@ export class ChannelService {
     }
   }
 
+  private broadcastChannelMembersPerViewer(ch: ChannelRow, accountIds?: string[]) {
+    const http = this.ctx.http
+    if (!http) return
+    const targets =
+      accountIds ??
+      this.channelHumanAccountIds(ch.id, ch.workspace_id, ch.access_mode === 'workspace')
+    const hasRealAccounts = targets.some((id) => id && id !== 'local')
+    if (!hasRealAccounts) {
+      const members = this.listMembers(ch.id, 'local', ch.workspace_id, true)
+      http.broadcast('channel/members', { channelId: ch.id, members }, ch.workspace_id, '')
+      return
+    }
+    for (const accId of new Set(targets)) {
+      if (!accId || accId === 'local') continue
+      const members = this.listMembers(ch.id, accId, ch.workspace_id, true)
+      http.broadcastAccount(accId, 'channel/members', { channelId: ch.id, members })
+    }
+  }
+
   private listParticipantPreviews(
     channelId: string,
     workspaceId: string,
@@ -1408,6 +1586,7 @@ export class ChannelService {
 
   listChannels(): ChannelSummary[] {
     const { accountId, workspaceId } = this.currentActorIds()
+    if (workspaceId) this.pruneRemovedWorkspaceMembers({ workspaceId })
     const rows = this.db()
       .prepare(
         `SELECT * FROM channels
@@ -2088,7 +2267,10 @@ export class ChannelService {
     workspaceId?: string,
     skipPrune = false,
   ): ChannelMemberView[] {
-    if (!skipPrune) this.pruneDeletedAgents(channelId)
+    if (!skipPrune) {
+      this.pruneDeletedAgents(channelId)
+      this.pruneRemovedWorkspaceMembers({ channelId })
+    }
     const channelWorkspaceId =
       workspaceId ??
       ((this.db().prepare(`SELECT workspace_id FROM channels WHERE id = ?`).get(channelId) as { workspace_id?: string } | undefined)
@@ -4233,11 +4415,14 @@ export class ChannelService {
   }
 
   private channelHumanAccountIds(channelId: string, workspaceId: string, isWorkspaceChannel: boolean): string[] {
+    const store = workspaceId ? this.accountStore() : undefined
     const explicit = (
       this.db()
         .prepare(`SELECT member_id FROM channel_members WHERE channel_id = ? AND member_type = 'account'`)
         .all(channelId) as Array<{ member_id: string }>
-    ).map((r) => r.member_id)
+    )
+      .map((r) => r.member_id)
+      .filter((id) => id === 'local' || !store?.isMember || store.isMember(id, workspaceId))
     if (!isWorkspaceChannel || !workspaceId) return [...new Set(explicit)]
     const all = new Set(explicit)
     try {

@@ -2119,4 +2119,123 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('removes departed workspace members from group channels immediately and heals legacy orphaned rows while preserving history and DM peers', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'biu-channels-removed-member-'))
+    const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+    const store = new CollabStore(db)
+    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
+    const carol = store.register('Carol', Date.now(), 'pass123456', 'carol@example.com')
+    const ws = store.createWorkspace(alice.id, 'Member Cleanup WS')
+    store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
+    store.addMemberByEmail(alice.id, ws.id, 'carol@example.com')
+
+    const revokedListeners = new Set<(payload: { accountId: string; workspaceId?: string; affectedChannelIds?: string[] }) => void>()
+    const broadcasts: Array<{ accountId: string; type: string; payload: any }> = []
+    const fakeCtx = {
+      get: (key: string) => (key === 'account' ? { store } : undefined),
+      on: (event: string, fn: (payload: any) => void) => {
+        if (event === 'tenant/revoked') {
+          revokedListeners.add(fn)
+          return () => revokedListeners.delete(fn)
+        }
+        return () => undefined
+      },
+      http: {
+        broadcast: (type: string, payload: unknown, _ws?: string, acc?: string) => {
+          broadcasts.push({ accountId: acc ?? '', type, payload })
+        },
+        broadcastAccount: (accountId: string, type: string, payload: unknown) => {
+          broadcasts.push({ accountId, type, payload })
+        },
+      },
+      effect: () => undefined,
+    } as unknown as Context
+    ;(fakeCtx as any).account = { store }
+
+    const svc = new ChannelService(
+      fakeCtx,
+      () => ({ chat: async () => ({ content: 'ok', toolCalls: [] }) }),
+      { db },
+    )
+    const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
+
+    try {
+      // 创建一个群聊（Bob、Carol 都在）+ 一个由 Carol 创建的群聊 + 一个 Alice-Bob 私聊
+      const group = asUser(alice.id, () =>
+        svc.createChannel({ name: '研发群', memberAccountIds: [bob.id, carol.id] }),
+      )
+      const carolOwnedGroup = asUser(carol.id, () =>
+        svc.createChannel({ name: 'Carol 建的群', memberAccountIds: [alice.id] }),
+      )
+      const dm = asUser(alice.id, () => svc.openOrCreateDm(bob.id))
+
+      asUser(bob.id, () => svc.sendMessage(group.channel.id, { text: 'Bob 的历史消息' }))
+      asUser(carol.id, () => svc.sendMessage(carolOwnedGroup.channel.id, { text: 'Carol 的历史消息' }))
+
+      // 1. 仅账号注销（无 workspaceId 且仍是空间成员）不应将用户踢出群聊
+      broadcasts.length = 0
+      for (const fn of revokedListeners) fn({ accountId: bob.id })
+      assert.ok(
+        asUser(alice.id, () => svc.listMembers(group.channel.id)).some((m) => m.memberId === bob.id),
+        'logout revocation should keep active workspace member in group',
+      )
+
+      // 2. 通过 CollabStore.removeMember 移除 Bob，立即清理群聊成员并触发实时广播
+      broadcasts.length = 0
+      const removed = store.removeMember(alice.id, ws.id, bob.id)
+      assert.deepEqual(removed.removedChannelIds, [group.channel.id])
+      for (const fn of revokedListeners) {
+        fn({ accountId: bob.id, workspaceId: ws.id, affectedChannelIds: removed.removedChannelIds })
+      }
+
+      const afterBobRemoved = asUser(alice.id, () => svc.getChannelDetail(group.channel.id))
+      assert.deepEqual(
+        afterBobRemoved.members.filter((m) => m.memberType === 'account').map((m) => m.memberId).sort(),
+        [alice.id, carol.id].sort(),
+      )
+      assert.equal(afterBobRemoved.channel.memberCount, 2)
+      assert.ok(afterBobRemoved.messages.some((m) => m.senderId === bob.id && m.text === 'Bob 的历史消息'))
+      assert.equal(store.authorization.matchesChannel(ws.id, group.channel.id, bob.id), false)
+      assert.ok(
+        broadcasts.some((b) => b.accountId === alice.id && b.type === 'channel/members' && b.payload?.channelId === group.channel.id),
+      )
+      assert.ok(
+        broadcasts.some((b) => b.accountId === bob.id && b.type === 'channel/deleted' && b.payload?.id === group.channel.id),
+      )
+
+      // 被移除的 Bob 不可再读群聊或私聊，但 Alice 侧私聊仍保留 Bob 作为 peer
+      assert.throws(() => asUser(bob.id, () => svc.getChannelDetail(group.channel.id)), /unknown channel/)
+      assert.throws(() => asUser(bob.id, () => svc.getChannelDetail(dm.channel.id)), /unknown channel/)
+      const aliceDm = asUser(alice.id, () => svc.getChannelDetail(dm.channel.id))
+      assert.equal(aliceDm.channel.peerAccountId, bob.id)
+
+      // 3. 模拟存量脏数据：Carol 已被移出 workspace_members，但历史遗留仍留在 channel_members 中（且为群主）
+      db.prepare(`DELETE FROM workspace_members WHERE workspace_id = ? AND account_id = ?`).run(ws.id, carol.id)
+      broadcasts.length = 0
+
+      // 仅调用 listChannels() 就应自动兜底清理整个空间的存量残留，并完成群主移交
+      const summaries = asUser(alice.id, () => svc.listChannels())
+      const groupSummary = summaries.find((c) => c.id === group.channel.id)
+      const carolGroupSummary = summaries.find((c) => c.id === carolOwnedGroup.channel.id)
+      assert.equal(groupSummary?.memberCount, 1)
+      assert.equal(carolGroupSummary?.memberCount, 1)
+      assert.equal(carolGroupSummary?.createdBy, alice.id)
+
+      const healedDetail = asUser(alice.id, () => svc.getChannelDetail(carolOwnedGroup.channel.id))
+      assert.deepEqual(
+        healedDetail.members.filter((m) => m.memberType === 'account').map((m) => ({ id: m.memberId, role: m.role })),
+        [{ id: alice.id, role: 'owner' }],
+      )
+      assert.ok(healedDetail.messages.some((m) => m.senderId === carol.id && m.text === 'Carol 的历史消息'))
+      assert.ok(
+        broadcasts.some((b) => b.accountId === alice.id && b.type === 'channel/members' && b.payload?.channelId === carolOwnedGroup.channel.id),
+      )
+    } finally {
+      svc.dispose()
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
