@@ -1,0 +1,429 @@
+import { createHash } from 'node:crypto'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cp, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { dirname, join, resolve, sep } from 'node:path'
+import type { StoreManifestFields } from './plugin-create.ts'
+import { buildZipArchive, type ZipEntry } from './zip.ts'
+
+const SKIP_DIRS = new Set(['node_modules', '.git', '.DS_Store'])
+const SKIP_RELEASE_NAMES = new Set(['.git', '.DS_Store'])
+
+export type SourceSnapshotEntry = {
+  seq: number
+  label: string
+  sourceHash: string
+  createdAt: number
+  actorId?: string
+  fileCount: number
+  bytes: number
+  files: string[]
+  note?: string
+}
+
+export type ReleaseSnapshotEntry = {
+  seq: number
+  label: string
+  codeHash: string
+  sourceHash?: string
+  createdAt: number
+  actorId?: string
+  hasWeb: boolean
+  hasHost: boolean
+  bytes: number
+  manifest: StoreManifestFields
+  note?: string
+}
+
+export type TakedownRecord = {
+  active: boolean
+  reason: string
+  by: string
+  at: number
+}
+
+export type PluginVersionIndex = {
+  pluginId: string
+  nextSourceSeq: number
+  nextReleaseSeq: number
+  sources: SourceSnapshotEntry[]
+  releases: ReleaseSnapshotEntry[]
+  takedown?: TakedownRecord
+}
+
+function emptyIndex(pluginId: string): PluginVersionIndex {
+  return {
+    pluginId,
+    nextSourceSeq: 1,
+    nextReleaseSeq: 1,
+    sources: [],
+    releases: [],
+  }
+}
+
+function isSafePluginId(id: string) {
+  return /^[a-z][a-z0-9-]{1,40}$/.test(id)
+}
+
+function isSafeHash(hash: string) {
+  return /^[0-9a-f]{6,64}$/.test(hash)
+}
+
+async function collectFiles(
+  rootDir: string,
+  skipNames: Set<string>,
+): Promise<Array<{ rel: string; full: string; bytes: number }>> {
+  if (!existsSync(rootDir)) return []
+  const out: Array<{ rel: string; full: string; bytes: number }> = []
+  const walk = async (dir: string, prefix: string) => {
+    const entries = await readdir(dir, { withFileTypes: true })
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (skipNames.has(entry.name)) continue
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        await walk(full, rel)
+      } else if (entry.isFile()) {
+        const info = await stat(full)
+        out.push({ rel, full, bytes: info.size })
+      }
+    }
+  }
+  await walk(rootDir, '')
+  return out
+}
+
+export async function computeSourceTreeHash(sandboxDir: string): Promise<{
+  sourceHash: string
+  files: Array<{ rel: string; full: string; bytes: number }>
+  totalBytes: number
+}> {
+  const files = await collectFiles(sandboxDir, SKIP_DIRS)
+  const hash = createHash('sha256')
+  let totalBytes = 0
+  for (const item of files) {
+    hash.update(item.rel)
+    hash.update('\0')
+    hash.update(await readFile(item.full))
+    hash.update('\0')
+    totalBytes += item.bytes
+  }
+  return {
+    sourceHash: hash.digest('hex').slice(0, 16),
+    files,
+    totalBytes,
+  }
+}
+
+/**
+ * 不可变内容寻址插件版本仓（.plugin-versions/<pluginId>/）：
+ * - sources/<sourceHash>/ : 每次源码内容哈希变化自动去重归档（s1, s2, ...），支持源码回溯
+ * - releases/<codeHash>/  : 每次打包产物哈希变化自动去重归档（v1, v2, ...），供用户按版本安装、锁定运行与下载
+ * - index.json            : 该插件的源码快照索引、发布版本索引、合规强制下架状态
+ */
+export class PluginVersionStore {
+  constructor(readonly versionsDir: string) {}
+
+  pluginRoot(pluginId: string) {
+    if (!isSafePluginId(pluginId)) throw new Error(`invalid plugin id: ${pluginId}`)
+    return join(this.versionsDir, pluginId)
+  }
+
+  indexPath(pluginId: string) {
+    return join(this.pluginRoot(pluginId), 'index.json')
+  }
+
+  sourceDir(pluginId: string, sourceHash: string) {
+    if (!isSafeHash(sourceHash)) throw new Error(`invalid source hash: ${sourceHash}`)
+    return join(this.pluginRoot(pluginId), 'sources', sourceHash)
+  }
+
+  releaseDir(pluginId: string, codeHash: string) {
+    if (!isSafeHash(codeHash)) throw new Error(`invalid release hash: ${codeHash}`)
+    return join(this.pluginRoot(pluginId), 'releases', codeHash)
+  }
+
+  readIndex(pluginId: string): PluginVersionIndex {
+    if (!isSafePluginId(pluginId)) return emptyIndex(pluginId)
+    const file = this.indexPath(pluginId)
+    if (!existsSync(file)) return emptyIndex(pluginId)
+    try {
+      const raw = JSON.parse(readFileSync(file, 'utf8')) as Partial<PluginVersionIndex>
+      const sources = Array.isArray(raw.sources) ? raw.sources : []
+      const releases = Array.isArray(raw.releases) ? raw.releases : []
+      const maxSourceSeq = sources.reduce((m, s) => Math.max(m, Number(s.seq) || 0), 0)
+      const maxReleaseSeq = releases.reduce((m, r) => Math.max(m, Number(r.seq) || 0), 0)
+      return {
+        pluginId,
+        nextSourceSeq: Math.max(Number(raw.nextSourceSeq) || 1, maxSourceSeq + 1),
+        nextReleaseSeq: Math.max(Number(raw.nextReleaseSeq) || 1, maxReleaseSeq + 1),
+        sources,
+        releases,
+        ...(raw.takedown && typeof raw.takedown === 'object' ? { takedown: raw.takedown } : {}),
+      }
+    } catch {
+      return emptyIndex(pluginId)
+    }
+  }
+
+  private writeIndex(index: PluginVersionIndex) {
+    const file = this.indexPath(index.pluginId)
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, `${JSON.stringify(index, null, 2)}\n`)
+  }
+
+  /** 按源码内容哈希检测变更：哈希未变则直接复用已有快照，不产生重复记录。 */
+  async captureSourceSnapshot(
+    pluginId: string,
+    sandboxDir: string,
+    opts?: { actorId?: string; note?: string; now?: number },
+  ): Promise<{ created: boolean; entry: SourceSnapshotEntry } | null> {
+    if (!isSafePluginId(pluginId) || !existsSync(sandboxDir)) return null
+    const { sourceHash, files, totalBytes } = await computeSourceTreeHash(sandboxDir)
+    if (files.length === 0) return null
+    const index = this.readIndex(pluginId)
+    const dest = this.sourceDir(pluginId, sourceHash)
+    const existing = index.sources.find((item) => item.sourceHash === sourceHash)
+    if (existing && existsSync(dest)) {
+      return { created: false, entry: existing }
+    }
+    if (!existsSync(dest)) {
+      const staging = `${dest}.tmp-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+      await mkdir(staging, { recursive: true })
+      try {
+        for (const item of files) {
+          const target = join(staging, item.rel)
+          await mkdir(dirname(target), { recursive: true })
+          await cp(item.full, target)
+        }
+        await mkdir(dirname(dest), { recursive: true })
+        await rm(dest, { recursive: true, force: true })
+        await cp(staging, dest, { recursive: true })
+      } finally {
+        await rm(staging, { recursive: true, force: true })
+      }
+    }
+    if (existing) {
+      return { created: false, entry: existing }
+    }
+    const seq = index.nextSourceSeq
+    const entry: SourceSnapshotEntry = {
+      seq,
+      label: `s${seq}`,
+      sourceHash,
+      createdAt: opts?.now ?? Date.now(),
+      ...(opts?.actorId ? { actorId: opts.actorId } : {}),
+      fileCount: files.length,
+      bytes: totalBytes,
+      files: files.map((f) => f.rel),
+      ...(opts?.note ? { note: opts.note } : {}),
+    }
+    index.nextSourceSeq = seq + 1
+    index.sources.push(entry)
+    this.writeIndex(index)
+    return { created: true, entry }
+  }
+
+  /** 按打包产物哈希归档不可变发布版本：相同 codeHash 幂等复用，不刷重复版本号。 */
+  async captureReleaseSnapshot(
+    pluginId: string,
+    packedDir: string,
+    codeHash: string,
+    opts: {
+      manifest: StoreManifestFields
+      sourceHash?: string
+      actorId?: string
+      note?: string
+      now?: number
+    },
+  ): Promise<{ created: boolean; entry: ReleaseSnapshotEntry }> {
+    if (!isSafePluginId(pluginId)) throw new Error(`invalid plugin id: ${pluginId}`)
+    if (!isSafeHash(codeHash)) throw new Error(`invalid release hash: ${codeHash}`)
+    if (!existsSync(packedDir)) throw new Error(`packed dir not found: ${packedDir}`)
+
+    const index = this.readIndex(pluginId)
+    const dest = this.releaseDir(pluginId, codeHash)
+    const existing = index.releases.find((item) => item.codeHash === codeHash)
+    if (!existsSync(dest)) {
+      const staging = `${dest}.tmp-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+      await mkdir(staging, { recursive: true })
+      try {
+        for (const name of readdirSync(packedDir)) {
+          if (SKIP_RELEASE_NAMES.has(name)) continue
+          cpSync(join(packedDir, name), join(staging, name), { recursive: true })
+        }
+        await mkdir(dirname(dest), { recursive: true })
+        await rm(dest, { recursive: true, force: true })
+        await cp(staging, dest, { recursive: true })
+      } finally {
+        await rm(staging, { recursive: true, force: true })
+      }
+    }
+    if (existing) {
+      return { created: false, entry: existing }
+    }
+    const files = await collectFiles(dest, SKIP_DIRS)
+    const bytes = files.reduce((sum, f) => sum + f.bytes, 0)
+    const seq = index.nextReleaseSeq
+    const entry: ReleaseSnapshotEntry = {
+      seq,
+      label: `v${seq}`,
+      codeHash,
+      ...(opts.sourceHash ? { sourceHash: opts.sourceHash } : {}),
+      createdAt: opts.now ?? Date.now(),
+      ...(opts.actorId ? { actorId: opts.actorId } : {}),
+      hasWeb: existsSync(join(dest, 'web.js')),
+      hasHost: existsSync(join(dest, 'host.js')),
+      bytes,
+      manifest: opts.manifest,
+      ...(opts.note ? { note: opts.note } : {}),
+    }
+    index.nextReleaseSeq = seq + 1
+    index.releases.push(entry)
+    this.writeIndex(index)
+    return { created: true, entry }
+  }
+
+  /** 按版本号（如 "v1"）或内容哈希（如 "a1b2c3d4e5f6"）或 "latest" 解析不可变发布版本。 */
+  resolveRelease(pluginId: string, versionOrHash?: string): { entry: ReleaseSnapshotEntry; dir: string } | null {
+    const index = this.readIndex(pluginId)
+    if (index.releases.length === 0) return null
+    const raw = String(versionOrHash ?? '').trim()
+    let hit: ReleaseSnapshotEntry | undefined
+    if (!raw || raw === 'latest') {
+      hit = index.releases[index.releases.length - 1]
+    } else {
+      const lower = raw.toLowerCase()
+      hit =
+        index.releases.find((r) => r.codeHash === lower) ??
+        index.releases.find((r) => r.label.toLowerCase() === lower) ??
+        index.releases.find((r) => r.codeHash.startsWith(lower))
+    }
+    if (!hit) return null
+    const dir = this.releaseDir(pluginId, hit.codeHash)
+    if (!existsSync(dir)) return null
+    return { entry: hit, dir }
+  }
+
+  /** 按源码快照标签（"s1"）、源码哈希或发布版本号（"v1"）解析不可变源码快照。 */
+  resolveSource(pluginId: string, ref: string): { entry: SourceSnapshotEntry; dir: string } | null {
+    const index = this.readIndex(pluginId)
+    const raw = String(ref ?? '').trim()
+    if (!raw) return null
+    const lower = raw.toLowerCase()
+    let hit =
+      index.sources.find((s) => s.sourceHash === lower) ??
+      index.sources.find((s) => s.label.toLowerCase() === lower) ??
+      index.sources.find((s) => s.sourceHash.startsWith(lower))
+    if (!hit) {
+      const rel = this.resolveRelease(pluginId, raw)
+      if (rel?.entry.sourceHash) {
+        hit = index.sources.find((s) => s.sourceHash === rel.entry.sourceHash)
+      }
+    }
+    if (!hit) return null
+    const dir = this.sourceDir(pluginId, hit.sourceHash)
+    if (!existsSync(dir)) return null
+    return { entry: hit, dir }
+  }
+
+  /** 将沙箱源码还原到指定不可变源码快照（保留沙箱内 node_modules，防止误删依赖）。 */
+  async restoreSourceToSandbox(pluginId: string, ref: string, sandboxDir: string): Promise<SourceSnapshotEntry> {
+    const resolved = this.resolveSource(pluginId, ref)
+    if (!resolved) throw new Error(`未找到源码快照：${ref}`)
+    await mkdir(sandboxDir, { recursive: true })
+    // 清理沙箱内旧源码（保留 node_modules 与 .git）
+    for (const entry of await readdir(sandboxDir, { withFileTypes: true })) {
+      if (SKIP_DIRS.has(entry.name)) continue
+      await rm(join(sandboxDir, entry.name), { recursive: true, force: true })
+    }
+    const files = await collectFiles(resolved.dir, SKIP_DIRS)
+    for (const item of files) {
+      const target = join(sandboxDir, item.rel)
+      await mkdir(dirname(target), { recursive: true })
+      await cp(item.full, target)
+    }
+    return resolved.entry
+  }
+
+  /** 把指定不可变发布版本打包成标准可下载 .zip。 */
+  async buildReleaseZip(
+    pluginId: string,
+    versionOrHash?: string,
+    opts?: { includeSource?: boolean; includeHost?: boolean },
+  ): Promise<{
+    filename: string
+    entry: ReleaseSnapshotEntry
+    buffer: Buffer
+  }> {
+    const resolved = this.resolveRelease(pluginId, versionOrHash)
+    if (!resolved) throw new Error(`未找到可下载的插件版本：${versionOrHash || 'latest'}`)
+    const files = await collectFiles(resolved.dir, SKIP_DIRS)
+    const rootName = `${pluginId}-${resolved.entry.label}-${resolved.entry.codeHash}`
+    const zipEntries: ZipEntry[] = []
+    for (const item of files) {
+      if (opts?.includeHost === false && item.rel === 'host.js') continue
+      zipEntries.push({
+        path: `${rootName}/${item.rel}`,
+        data: await readFile(item.full),
+      })
+    }
+    // 作者/超管下载且关联了不可变源码快照时，一并附带 source/ 目录便于离线查看与二次开发
+    if (opts?.includeSource && resolved.entry.sourceHash) {
+      const srcDir = this.sourceDir(pluginId, resolved.entry.sourceHash)
+      if (existsSync(srcDir)) {
+        const srcFiles = await collectFiles(srcDir, SKIP_DIRS)
+        for (const item of srcFiles) {
+          zipEntries.push({
+            path: `${rootName}/source/${item.rel}`,
+            data: await readFile(item.full),
+          })
+        }
+      }
+    }
+    return {
+      filename: `${rootName}.zip`,
+      entry: resolved.entry,
+      buffer: buildZipArchive(zipEntries),
+    }
+  }
+
+  /** 读取指定发布版本内的单个允许文件（manifest.json / web.js / host.js）。 */
+  async readReleaseFile(pluginId: string, codeHash: string, file: string): Promise<string | null> {
+    if (!isSafePluginId(pluginId) || !isSafeHash(codeHash)) return null
+    const dir = this.releaseDir(pluginId, codeHash)
+    const rootAbs = resolve(dir)
+    const full = resolve(rootAbs, file)
+    if (full !== rootAbs && !full.startsWith(`${rootAbs}${sep}`)) return null
+    if (!existsSync(full) || !statSync(full).isFile()) return null
+    return readFile(full, 'utf8')
+  }
+
+  getTakedown(pluginId: string): TakedownRecord | null {
+    const td = this.readIndex(pluginId).takedown
+    return td?.active ? td : null
+  }
+
+  setTakedown(pluginId: string, active: boolean, opts?: { reason?: string; by?: string; now?: number }): TakedownRecord {
+    const index = this.readIndex(pluginId)
+    const record: TakedownRecord = {
+      active,
+      reason: String(opts?.reason ?? '').trim(),
+      by: String(opts?.by ?? '').trim(),
+      at: opts?.now ?? Date.now(),
+    }
+    index.takedown = record
+    this.writeIndex(index)
+    return record
+  }
+
+  listPluginIdsWithReleases(): string[] {
+    if (!existsSync(this.versionsDir)) return []
+    const out: string[] = []
+    for (const name of readdirSync(this.versionsDir).sort()) {
+      if (!isSafePluginId(name)) continue
+      const idx = this.readIndex(name)
+      if (idx.releases.length > 0 || idx.takedown?.active) out.push(name)
+    }
+    return out
+  }
+}

@@ -2194,8 +2194,295 @@ export class CollabStore {
     return role === 'owner' || role === 'admin'
   }
 
+  isPluginTakenDown(pluginId: string): boolean {
+    const id = pluginId.trim()
+    if (!id) return false
+    try {
+      const row = this.db
+        .prepare('SELECT 1 AS ok FROM plugin_takedowns WHERE plugin_id = ?')
+        .get(id) as { ok?: number } | undefined
+      return Boolean(row)
+    } catch {
+      return false
+    }
+  }
+
+  getPluginTakedown(pluginId: string): { pluginId: string; reason: string; byAccountId: string; createdAt: number } | null {
+    const id = pluginId.trim()
+    if (!id) return null
+    try {
+      const row = this.db
+        .prepare('SELECT plugin_id, reason, by_account_id, created_at FROM plugin_takedowns WHERE plugin_id = ?')
+        .get(id) as { plugin_id: string; reason: string; by_account_id: string; created_at: number } | undefined
+      if (!row) return null
+      return {
+        pluginId: row.plugin_id,
+        reason: row.reason,
+        byAccountId: row.by_account_id,
+        createdAt: Number(row.created_at) || 0,
+      }
+    } catch {
+      return null
+    }
+  }
+
+  setPluginTakedown(
+    pluginId: string,
+    active: boolean,
+    opts?: { reason?: string; byAccountId?: string; now?: number },
+  ) {
+    const id = pluginId.trim()
+    if (!/^[a-z][a-z0-9-]{1,40}$/.test(id)) throw new CollabError('插件 ID 不合法', 400)
+    const now = opts?.now ?? Date.now()
+    const by = String(opts?.byAccountId ?? '').trim()
+    const reason = String(opts?.reason ?? '').trim()
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      if (active) {
+        this.db
+          .prepare(
+            `INSERT INTO plugin_takedowns (plugin_id, reason, by_account_id, created_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(plugin_id) DO UPDATE SET
+               reason = excluded.reason,
+               by_account_id = excluded.by_account_id,
+               created_at = excluded.created_at`,
+          )
+          .run(id, reason, by, now)
+        this.db.prepare('DELETE FROM plugin_loads WHERE plugin_id = ?').run(id)
+        try {
+          this.db.prepare('UPDATE plugin_user_installs SET enabled = 0, updated_at = ? WHERE plugin_id = ?').run(now, id)
+        } catch {
+          /* table may not exist in older isolated test db */
+        }
+        this.activations.deleteResource('plugin', id)
+        this.auditPlugin(by, '', id, 'package.takedown', { reason }, now)
+      } else {
+        this.db.prepare('DELETE FROM plugin_takedowns WHERE plugin_id = ?').run(id)
+        this.auditPlugin(by, '', id, 'package.takedown.lift', {}, now)
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  getUserPluginInstall(
+    accountId: string,
+    workspaceId: string,
+    pluginId: string,
+  ): {
+    pluginId: string
+    versionHash: string
+    versionLabel: string
+    manifest: Record<string, unknown>
+    enabled: boolean
+    installedAt: number
+    updatedAt: number
+  } | null {
+    if (!accountId || !workspaceId || !pluginId) return null
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT plugin_id, version_hash, version_label, manifest_json, enabled, installed_at, updated_at
+           FROM plugin_user_installs
+           WHERE workspace_id = ? AND account_id = ? AND plugin_id = ?`,
+        )
+        .get(workspaceId, accountId, pluginId) as
+        | {
+            plugin_id: string
+            version_hash: string
+            version_label: string
+            manifest_json: string
+            enabled: number
+            installed_at: number
+            updated_at: number
+          }
+        | undefined
+      if (!row) return null
+      let manifest: Record<string, unknown> = {}
+      try {
+        const parsed = JSON.parse(row.manifest_json)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) manifest = parsed as Record<string, unknown>
+      } catch {
+        /* ignore malformed snapshot */
+      }
+      return {
+        pluginId: row.plugin_id,
+        versionHash: row.version_hash,
+        versionLabel: row.version_label,
+        manifest,
+        enabled: Number(row.enabled) !== 0,
+        installedAt: Number(row.installed_at) || 0,
+        updatedAt: Number(row.updated_at) || 0,
+      }
+    } catch {
+      return null
+    }
+  }
+
+  listUserPluginInstalls(accountId: string, workspaceId: string) {
+    if (!accountId || !workspaceId) return []
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT plugin_id, version_hash, version_label, manifest_json, enabled, installed_at, updated_at
+           FROM plugin_user_installs
+           WHERE workspace_id = ? AND account_id = ?
+           ORDER BY plugin_id`,
+        )
+        .all(workspaceId, accountId) as Array<{
+        plugin_id: string
+        version_hash: string
+        version_label: string
+        manifest_json: string
+        enabled: number
+        installed_at: number
+        updated_at: number
+      }>
+      return rows
+        .filter((row) => !this.isPluginTakenDown(row.plugin_id))
+        .map((row) => {
+          let manifest: Record<string, unknown> = {}
+          try {
+            const parsed = JSON.parse(row.manifest_json)
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) manifest = parsed as Record<string, unknown>
+          } catch {
+            /* ignore */
+          }
+          return {
+            pluginId: row.plugin_id,
+            versionHash: row.version_hash,
+            versionLabel: row.version_label,
+            manifest,
+            enabled: Number(row.enabled) !== 0,
+            installedAt: Number(row.installed_at) || 0,
+            updatedAt: Number(row.updated_at) || 0,
+          }
+        })
+    } catch {
+      return []
+    }
+  }
+
+  hasUserPluginInstall(accountId: string, workspaceId: string, pluginId: string): boolean {
+    if (!accountId || !workspaceId || !pluginId) return false
+    if (this.isPluginTakenDown(pluginId)) return false
+    return Boolean(this.getUserPluginInstall(accountId, workspaceId, pluginId))
+  }
+
+  pinnedPluginVersion(accountId: string, workspaceId: string, pluginId: string): string | null {
+    if (!accountId || !workspaceId || !pluginId) return null
+    if (this.isPluginTakenDown(pluginId)) return null
+    const install = this.getUserPluginInstall(accountId, workspaceId, pluginId)
+    if (!install || !install.versionHash) return null
+    return install.versionHash
+  }
+
+  setUserPluginInstall(
+    accountId: string,
+    workspaceId: string,
+    pluginId: string,
+    input: {
+      versionHash: string
+      versionLabel?: string
+      manifest?: unknown
+      enabled?: boolean
+    },
+    now = Date.now(),
+  ) {
+    this.requireMember(accountId, workspaceId)
+    const id = pluginId.trim()
+    if (!/^[a-z][a-z0-9-]{1,40}$/.test(id)) throw new CollabError('插件 ID 不合法', 400)
+    const hash = String(input.versionHash ?? '').trim()
+    if (!hash) throw new CollabError('插件版本哈希不能为空', 400)
+    const label = String(input.versionLabel ?? '').trim()
+    const enabled = input.enabled !== false ? 1 : 0
+    this.db
+      .prepare(
+        `INSERT INTO plugin_user_installs
+          (workspace_id, account_id, plugin_id, version_hash, version_label, manifest_json, enabled, installed_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(workspace_id, account_id, plugin_id) DO UPDATE SET
+           version_hash = excluded.version_hash,
+           version_label = excluded.version_label,
+           manifest_json = excluded.manifest_json,
+           enabled = excluded.enabled,
+           updated_at = excluded.updated_at`,
+      )
+      .run(workspaceId, accountId, id, hash, label, JSON.stringify(input.manifest ?? {}), enabled, now, now)
+  }
+
+  setUserPluginInstallEnabled(
+    accountId: string,
+    workspaceId: string,
+    pluginId: string,
+    enabled: boolean,
+    now = Date.now(),
+  ) {
+    if (!accountId || !workspaceId || !pluginId) return
+    try {
+      this.db
+        .prepare(
+          `UPDATE plugin_user_installs
+           SET enabled = ?, updated_at = ?
+           WHERE workspace_id = ? AND account_id = ? AND plugin_id = ?`,
+        )
+        .run(enabled ? 1 : 0, now, workspaceId, accountId, pluginId)
+    } catch {
+      /* ignore if table absent */
+    }
+  }
+
+  removeUserPluginInstall(accountId: string, workspaceId: string, pluginId: string) {
+    this.requireMember(accountId, workspaceId)
+    const id = pluginId.trim()
+    if (!/^[a-z][a-z0-9-]{1,40}$/.test(id)) throw new CollabError('插件 ID 不合法', 400)
+    try {
+      this.db
+        .prepare('DELETE FROM plugin_user_installs WHERE workspace_id = ? AND account_id = ? AND plugin_id = ?')
+        .run(workspaceId, accountId, id)
+    } catch {
+      /* ignore */
+    }
+    this.setPluginLoad(accountId, workspaceId, id, false)
+  }
+
+  hasAnyUserPluginInstall(pluginId: string, onlyEnabled = false): boolean {
+    const id = pluginId.trim()
+    if (!id || this.isPluginTakenDown(id)) return false
+    try {
+      const sql = onlyEnabled
+        ? 'SELECT 1 AS ok FROM plugin_user_installs WHERE plugin_id = ? AND enabled = 1 LIMIT 1'
+        : 'SELECT 1 AS ok FROM plugin_user_installs WHERE plugin_id = ? LIMIT 1'
+      const row = this.db.prepare(sql).get(id) as { ok?: number } | undefined
+      return Boolean(row)
+    } catch {
+      return false
+    }
+  }
+
+  anyActiveUserPluginVersion(pluginId: string): string | null {
+    const id = pluginId.trim()
+    if (!id || this.isPluginTakenDown(id)) return null
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT version_hash FROM plugin_user_installs
+           WHERE plugin_id = ? AND enabled = 1
+           ORDER BY updated_at DESC LIMIT 1`,
+        )
+        .get(id) as { version_hash?: string } | undefined
+      return row?.version_hash || null
+    } catch {
+      return null
+    }
+  }
+
   canAccessPlugin(accountId: string, workspaceId: string, pluginId: string) {
     if (!accountId || !workspaceId || !pluginId || !this.isMember(accountId, workspaceId)) return false
+    if (this.isPluginTakenDown(pluginId)) return false
     const bundle = this.activations.bundleFor({
       workspaceId,
       resourceKind: 'plugin',
@@ -2203,6 +2490,8 @@ export class CollabStore {
       accountId,
     })
     if (bundle.personalOverride) return bundle.personalOverride.enabled
+    const install = this.getUserPluginInstall(accountId, workspaceId, pluginId)
+    if (install) return install.enabled
     if (this.hasPluginLoad(accountId, workspaceId, pluginId)) return true
     if (bundle.workspaceDefault?.enabled) {
       if (isRegisteredBuiltinPlugin(pluginId)) return true
@@ -2218,6 +2507,7 @@ export class CollabStore {
 
   hasPluginLoad(accountId: string, workspaceId: string, pluginId: string) {
     if (!accountId || !workspaceId || !pluginId) return false
+    if (this.isPluginTakenDown(pluginId)) return false
     const row = this.db
       .prepare(
         `SELECT 1 AS ok FROM plugin_loads
@@ -2236,9 +2526,17 @@ export class CollabStore {
          ORDER BY plugin_id`,
       )
       .all(workspaceId, accountId) as Array<{ plugin_id: string }>
-    const out = new Set(rows.map((row) => row.plugin_id))
+    const out = new Set(rows.map((row) => row.plugin_id).filter((id) => !this.isPluginTakenDown(id)))
+    for (const install of this.listUserPluginInstalls(accountId, workspaceId)) {
+      if (install.enabled) out.add(install.pluginId)
+      else out.delete(install.pluginId)
+    }
     const bundles = this.activations.bundlesForKind({ workspaceId, resourceKind: 'plugin', accountId })
     for (const [pluginId, bundle] of bundles.entries()) {
+      if (this.isPluginTakenDown(pluginId)) {
+        out.delete(pluginId)
+        continue
+      }
       if (bundle.personalOverride) {
         if (bundle.personalOverride.enabled) out.add(pluginId)
         else out.delete(pluginId)
@@ -2249,11 +2547,30 @@ export class CollabStore {
     return [...out].sort()
   }
 
-  /** 安装包删掉之后，所有账号在这个插件上的运行记录一起清掉。 */
+  /**
+   * 开发者卸载发布槽位时，保留已锁定独立版本的用户安装记录，
+   * 仅清理未锁定版本的运行态与空间默认激活（合规强制下架才清空全部运行态）。
+   */
   forgetPluginLoads(pluginId: string) {
     const id = pluginId.trim()
     if (!id) return
-    this.db.prepare('DELETE FROM plugin_loads WHERE plugin_id = ?').run(id)
+    try {
+      this.db
+        .prepare(
+          `DELETE FROM plugin_loads
+           WHERE plugin_id = ?
+             AND NOT EXISTS (
+               SELECT 1 FROM plugin_user_installs u
+               WHERE u.workspace_id = plugin_loads.workspace_id
+                 AND u.account_id = plugin_loads.account_id
+                 AND u.plugin_id = plugin_loads.plugin_id
+                 AND u.enabled = 1
+             )`,
+        )
+        .run(id)
+    } catch {
+      this.db.prepare('DELETE FROM plugin_loads WHERE plugin_id = ?').run(id)
+    }
     this.activations.deleteResource('plugin', id)
   }
 
@@ -2262,6 +2579,14 @@ export class CollabStore {
       .prepare('SELECT DISTINCT plugin_id FROM plugin_loads ORDER BY plugin_id')
       .all() as Array<{ plugin_id: string }>
     const out = new Set(rows.map((row) => row.plugin_id))
+    try {
+      const installRows = this.db
+        .prepare('SELECT DISTINCT plugin_id FROM plugin_user_installs WHERE enabled = 1')
+        .all() as Array<{ plugin_id: string }>
+      for (const r of installRows) out.add(r.plugin_id)
+    } catch {
+      /* table not yet migrated in isolated test db */
+    }
     for (const id of this.activations.workspaceDefaultEnabledIds('plugin')) out.add(id)
     try {
       const personalRows = this.db
@@ -2274,19 +2599,23 @@ export class CollabStore {
     } catch {
       /* table not yet migrated in isolated test db */
     }
-    return [...out].sort()
+    return [...out].filter((id) => !this.isPluginTakenDown(id)).sort()
   }
 
   setPluginLoad(accountId: string, workspaceId: string, pluginId: string, loaded: boolean, now = Date.now()) {
     this.requireMember(accountId, workspaceId)
     const id = pluginId.trim()
     if (!/^[a-z][a-z0-9-]{1,40}$/.test(id)) throw new CollabError('插件 ID 不合法', 400)
+    if (loaded && this.isPluginTakenDown(id)) {
+      throw new CollabError('该插件已被超级管理员合规下架', 403)
+    }
     const bundle = this.activations.bundleFor({
       workspaceId,
       resourceKind: 'plugin',
       resourceId: id,
       accountId,
     })
+    this.setUserPluginInstallEnabled(accountId, workspaceId, id, loaded, now)
     if (loaded) {
       this.db
         .prepare(

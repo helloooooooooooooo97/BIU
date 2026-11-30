@@ -14,7 +14,7 @@ function stubStore(partial: Partial<PluginStoreService>): PluginStoreService {
     writeReadme: async () => {},
     openPlugin: async () => undefined,
     close: async () => {},
-    pack: async (id: string) => ({ id, sandboxPath: '', pluginPath: '', codeVersion: 'abc123' }),
+    pack: async (id: string) => ({ id, sandboxPath: '', pluginPath: '', codeVersion: 'abc123', versionLabel: 'v1', versionCreated: true }),
     uninstall: async () => {},
     pluginPath: (id: string) => `/workspace/.plugin/${id}`,
     sandboxPath: (id: string) => `/workspace/.plugin-dev/${id}`,
@@ -73,7 +73,7 @@ test('pluginsCollection lists installed plugins and sandboxes in one table', asy
     },
     async pack(id: string) {
       calls.push(`pack:${id}`)
-      return { id, sandboxPath: '', pluginPath: '', codeVersion: 'abc123' }
+      return { id, sandboxPath: '', pluginPath: '', codeVersion: 'abc123', versionLabel: 'v1', versionCreated: true }
     },
     async uninstall(id: string) {
       calls.push(`uninstall:${id}`)
@@ -100,7 +100,23 @@ test('pluginsCollection lists installed plugins and sandboxes in one table', asy
   assert.equal(draft?.shellWidth, undefined)
   assert.deepEqual(
     spec.actions?.map((item) => item.id),
-    ['sandbox', 'sandbox_files', 'read_file', 'write_file', 'start', 'stop', 'pack', 'repack', 'uninstall'],
+    [
+      'sandbox',
+      'sandbox_files',
+      'read_file',
+      'write_file',
+      'start',
+      'stop',
+      'pack',
+      'repack',
+      'uninstall',
+      'versions',
+      'install_version',
+      'uninstall_mine',
+      'rollback_source',
+      'takedown',
+      'lift_takedown',
+    ],
   )
   await spec.actions!.find((item) => item.id === 'start')!.run!('demo', demo!)
   await spec.actions!.find((item) => item.id === 'pack')!.run!('draft-hello', draft!)
@@ -185,7 +201,7 @@ test('headless plugins omit shell columns', async () => {
     listSandboxes: () => Promise.resolve([]),
     openPlugin: async () => undefined,
     close: async () => {},
-    pack: async (id: string) => ({ id, sandboxPath: '', pluginPath: '', codeVersion: 'abc123' }),
+    pack: async (id: string) => ({ id, sandboxPath: '', pluginPath: '', codeVersion: 'abc123', versionLabel: 'v1', versionCreated: true }),
     uninstall: async () => {},
   }))
   const listed = await spec.list()
@@ -233,7 +249,7 @@ test('same id with sandbox and install merges into one row', async () => {
       ]),
     openPlugin: async () => undefined,
     close: async () => {},
-    pack: async (id: string) => ({ id, sandboxPath: '', pluginPath: '', codeVersion: 'abc123' }),
+    pack: async (id: string) => ({ id, sandboxPath: '', pluginPath: '', codeVersion: 'abc123', versionLabel: 'v1', versionCreated: true }),
     uninstall: async () => {},
   }))
   const listed = await spec.list()

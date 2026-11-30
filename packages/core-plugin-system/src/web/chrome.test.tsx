@@ -19,4 +19,61 @@ test('plugin title marks enabled or running rows so the row icon turns emphasis 
   assert.equal(on.container.querySelector('[data-testid="plugin-enabled-dot"]'), null)
   const running = render(<Title record={{ id: 'html', running: true }} label="HTML" />)
   assert.ok(running.container.querySelector('[data-plugin-enabled]'))
+  const detached = render(<Title record={{ id: 'old', detached: true }} label="旧插件" />)
+  assert.match(detached.container.textContent ?? '', /独立快照/)
+  const taken = render(<Title record={{ id: 'bad', takedown: true }} label="违规插件" />)
+  assert.match(taken.container.textContent ?? '', /已下架/)
+})
+
+test('plugin version cell renders version label, update badge, detached badge, and takedown badge', () => {
+  const VersionCell = pluginsChrome.cells?.codeVersion
+  assert.ok(VersionCell)
+
+  const up = render(
+    <VersionCell
+      field="codeVersion"
+      spec={{ type: 'string', label: '代码版本' }}
+      value="111111111111"
+      fallback=""
+      record={{
+        id: 'demo',
+        codeVersion: '111111111111',
+        versionLabel: 'v1',
+        latestVersion: '222222222222',
+        latestVersionLabel: 'v2',
+      }}
+    />,
+  )
+  assert.match(up.container.textContent ?? '', /v1 · 新版 v2/)
+
+  const det = render(
+    <VersionCell
+      field="codeVersion"
+      spec={{ type: 'string', label: '代码版本' }}
+      value="111111111111"
+      fallback=""
+      record={{
+        id: 'demo',
+        codeVersion: '111111111111',
+        versionLabel: 'v1',
+        detached: true,
+      }}
+    />,
+  )
+  assert.match(det.container.textContent ?? '', /v1 · 独立快照/)
+
+  const td = render(
+    <VersionCell
+      field="codeVersion"
+      spec={{ type: 'string', label: '代码版本' }}
+      value="111111111111"
+      fallback=""
+      record={{
+        id: 'demo',
+        codeVersion: '111111111111',
+        takedown: true,
+      }}
+    />,
+  )
+  assert.match(td.container.textContent ?? '', /已合规下架/)
 })

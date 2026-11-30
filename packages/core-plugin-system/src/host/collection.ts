@@ -58,6 +58,15 @@ function asInstalledRecord(row: StoreListing, store: PluginStoreService): DbReco
     hasHost: row.hasHost,
     hasWeb: row.hasWeb,
     codeVersion: row.codeVersion,
+    versionLabel: row.versionLabel,
+    latestVersion: row.latestVersion,
+    latestVersionLabel: row.latestVersionLabel,
+    pinnedVersion: row.pinnedVersion,
+    versionCount: row.versionCount,
+    sourceSnapshotCount: row.sourceSnapshotCount,
+    detached: row.detached === true,
+    takedown: row.takedown === true,
+    takedownReason: row.takedownReason,
     headless: row.headless === true,
     ...(row.headless || !shell
       ? {}
@@ -94,7 +103,7 @@ function mergeLifecycle(
   const official = builtin
     ? { builtin: true, author: BIU_OFFICIAL_NAME, authorUrl: BIU_GITHUB, createdBy: BIU_OFFICIAL, updatedBy: [BIU_OFFICIAL] }
     : {}
-  const canManagePackage = !builtin || store.viewerIsSuperAdmin?.() !== false
+  const canManagePackage = !installed?.detached && (!builtin || store.viewerIsSuperAdmin?.() !== false)
   if (installed && sandbox) {
     return omitEmpty({
       ...asInstalledRecord(installed, store),
@@ -183,6 +192,15 @@ export function pluginsCollection(store: PluginStoreService): CollectionSpec {
         hasHost: { type: 'boolean', label: 'Host' },
         hasWeb: { type: 'boolean', label: 'Web' },
         codeVersion: { type: 'string', label: '代码版本' },
+        versionLabel: { type: 'string', label: '当前版本' },
+        latestVersion: { type: 'string', label: '最新哈希' },
+        latestVersionLabel: { type: 'string', label: '最新版本' },
+        pinnedVersion: { type: 'string', label: '锁定版本' },
+        versionCount: { type: 'number', label: '版本数' },
+        sourceSnapshotCount: { type: 'number', label: '源码快照数' },
+        detached: { type: 'boolean', label: '独立快照' },
+        takedown: { type: 'boolean', label: '已合规下架' },
+        takedownReason: { type: 'string', label: '下架原因' },
         headless: { type: 'boolean', label: '无头' },
         shellWidth: { type: 'number', label: '窗口宽' },
         shellHeight: { type: 'number', label: '窗口高' },
@@ -333,13 +351,93 @@ export function pluginsCollection(store: PluginStoreService): CollectionSpec {
         id: 'uninstall',
         label: '卸载',
         tone: 'danger',
-        confirm: '确定卸载？会停止所有成员的运行，并删掉已安装的代码。沙箱源码还在的话可以再安装。',
+        confirm: '确定卸载发布版本？会删掉 .plugin/<id>/（已安装并锁定快照的其他用户仍可继续运行其独立版本）；沙箱源码还在的话可以再安装。',
         when: { installed: true, canManagePackage: true },
-        description: '停止运行并删除 .plugin/<id>/。已安装才显示，和安装互斥。沙箱 .plugin-dev/<id>/ 还在的话行不会消失，installed 变 false，动作列改显示安装。内置插件只有超级管理员能卸，非内置插件需要管理/删除权限，会停止所有成员的运行。',
+        description: '删除已发布的 .plugin/<id>/。已安装并锁定不可变版本的其他用户仍可继续运行其独立快照；沙箱 .plugin-dev/<id>/ 还在的话行不会消失。内置插件只有超级管理员能卸。',
         requiredAction: 'resource:delete',
         run: async (id) => {
           await store.uninstall(id)
         },
+      },
+      {
+        id: 'versions',
+        label: '查看版本与源码快照',
+        for: 'agent',
+        placement: [],
+        description: '列出插件按内容哈希归档的不可变发布版本（v1/v2...）与源码快照（s1/s2...，仅作者/超管可见），以及当前用户的锁定版本状态。',
+        requiredAction: 'resource:read',
+        parameters: { type: 'object', properties: {} },
+        run: async (id) => store.listVersions(id),
+      },
+      {
+        id: 'install_version',
+        label: '按版本安装/切换',
+        for: 'agent',
+        placement: [],
+        description: '为当前账号安装并锁定指定版本（支持版本号如 v1、内容哈希或 latest）。锁定后即使开发者后续改版、删除或收回权限，当前用户仍可继续正常运行该版本。',
+        requiredAction: 'resource:read',
+        parameters: {
+          type: 'object',
+          properties: {
+            version: { type: 'string', description: '目标版本号（如 v1、v2）或 12 位代码哈希，留空则安装最新版本' },
+          },
+        },
+        run: async (id, _record, args = {}) =>
+          store.installVersion(id, args.version != null ? String(args.version) : undefined),
+      },
+      {
+        id: 'uninstall_mine',
+        label: '移除我的锁定副本',
+        for: 'agent',
+        placement: [],
+        description: '移除当前账号自己锁定的插件副本并停止运行，不影响开发者发布或其他成员。',
+        requiredAction: 'resource:read',
+        parameters: { type: 'object', properties: {} },
+        run: async (id) => store.uninstallMyInstall(id),
+      },
+      {
+        id: 'rollback_source',
+        label: '回溯源码快照',
+        for: 'agent',
+        placement: [],
+        when: { sandbox: true, canManagePackage: true },
+        description: '将沙箱源码回溯到指定源码快照（s1 / sourceHash）或发布版本（v1 / codeHash）；回溯前自动归档当前未保存修改。',
+        requiredAction: 'resource:update',
+        parameters: {
+          type: 'object',
+          properties: {
+            ref: { type: 'string', description: '要回溯的快照标识，如 s1、v1 或哈希' },
+            repack: { type: 'boolean', description: '可选，true 时回溯后自动重新打包' },
+          },
+          required: ['ref'],
+        },
+        run: async (id, _record, args = {}) =>
+          store.rollbackSource(id, String(args.ref ?? ''), { repack: args.repack === true }),
+      },
+      {
+        id: 'takedown',
+        label: '合规强制下架',
+        for: 'agent',
+        placement: [],
+        description: '仅超级管理员可用：立即合规强制下架该插件，停用并阻断所有用户（含已锁定独立快照）的运行与下载。',
+        requiredAction: 'resource:delete',
+        parameters: {
+          type: 'object',
+          properties: {
+            reason: { type: 'string', description: '可选，合规下架原因' },
+          },
+        },
+        run: async (id, _record, args = {}) => store.takedownPlugin(id, String(args.reason ?? '')),
+      },
+      {
+        id: 'lift_takedown',
+        label: '解除合规下架',
+        for: 'agent',
+        placement: [],
+        description: '仅超级管理员可用：解除该插件的合规强制下架状态。',
+        requiredAction: 'resource:delete',
+        parameters: { type: 'object', properties: {} },
+        run: async (id) => store.liftTakedown(id),
       },
     ],
   }

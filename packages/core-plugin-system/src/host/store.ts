@@ -1,5 +1,5 @@
 import type { CollectionUpdateOptions } from '@biu/type-file-system'
-import { hostPluginDevDir, hostPluginDir } from '@biu/host-plugin-loader/env'
+import { hostPluginDevDir, hostPluginDir, hostPluginVersionsDir } from '@biu/host-plugin-loader/env'
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
 import { readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
@@ -21,6 +21,7 @@ import {
   type PluginCreateInput,
   type StoreManifestFields,
 } from './plugin-create.ts'
+import { PluginVersionStore, type ReleaseSnapshotEntry, type SourceSnapshotEntry, type TakedownRecord } from './version-store.ts'
 import type { WebContractReport } from './web-verify.ts'
 import { parseStoreShell, requireDeclaredShell, type StoreShell } from '../shell.ts'
 import { getAccountService } from '@biu/host-account'
@@ -149,6 +150,23 @@ export type StoreListing = {
   builtin?: boolean
   /** 已安装 host.js + web.js 的内容短哈希，与加载 URL 的 v 参数一致。 */
   codeVersion?: string
+  /** 当前运行/锁定版本的展示版本号（如 v1、v2）。 */
+  versionLabel?: string
+  /** 当前已发布的最新版本哈希（若用户锁定在旧版本，可与 codeVersion 不同）。 */
+  latestVersion?: string
+  /** 当前已发布的最新版本展示号（如 v3）。 */
+  latestVersionLabel?: string
+  /** 当前账号锁定的版本哈希。 */
+  pinnedVersion?: string
+  /** 已归档不可变发布版本总数。 */
+  versionCount?: number
+  /** 已归档不可变源码快照总数。 */
+  sourceSnapshotCount?: number
+  /** 原开发源已删除或权限已收回，当前运行在用户自己的独立锁定快照上。 */
+  detached?: boolean
+  /** 超级管理员合规强制下架标记。 */
+  takedown?: boolean
+  takedownReason?: string
   headless?: boolean
   shell?: StoreShell
 }
@@ -223,6 +241,10 @@ export function defaultPluginDir() {
 
 export function defaultSandboxDir() {
   return hostPluginDevDir()
+}
+
+export function defaultVersionsDir() {
+  return hostPluginVersionsDir()
 }
 
 export function defaultStatePath() {
@@ -312,16 +334,21 @@ async function readManifest(dir: string): Promise<StoreManifest> {
   }
 }
 
-type StoreState = { enabled: string[]; lastRunAt: Record<string, number> }
+type StoreState = {
+  enabled: string[]
+  lastRunAt: Record<string, number>
+  pinnedVersions: Record<string, string>
+}
 
 function emptyState(): StoreState {
-  return { enabled: [], lastRunAt: {} }
+  return { enabled: [], lastRunAt: {}, pinnedVersions: {} }
 }
 
 function parseState(raw: unknown): StoreState {
   if (!raw || typeof raw !== 'object') return emptyState()
   const enabled = (raw as { enabled?: unknown }).enabled
   const lastRaw = (raw as { lastRunAt?: unknown }).lastRunAt
+  const pinnedRaw = (raw as { pinnedVersions?: unknown }).pinnedVersions
   const lastRunAt: Record<string, number> = {}
   if (lastRaw && typeof lastRaw === 'object') {
     for (const [id, ts] of Object.entries(lastRaw as Record<string, unknown>)) {
@@ -329,10 +356,18 @@ function parseState(raw: unknown): StoreState {
       if (/^[a-z][a-z0-9-]{1,40}$/.test(id) && Number.isFinite(n) && n > 0) lastRunAt[id] = Math.floor(n)
     }
   }
-  if (!Array.isArray(enabled)) return { enabled: [], lastRunAt }
+  const pinnedVersions: Record<string, string> = {}
+  if (pinnedRaw && typeof pinnedRaw === 'object') {
+    for (const [id, hash] of Object.entries(pinnedRaw as Record<string, unknown>)) {
+      const clean = String(hash ?? '').trim().toLowerCase()
+      if (/^[a-z][a-z0-9-]{1,40}$/.test(id) && /^[0-9a-f]{6,64}$/.test(clean)) pinnedVersions[id] = clean
+    }
+  }
+  if (!Array.isArray(enabled)) return { enabled: [], lastRunAt, pinnedVersions }
   return {
     enabled: [...new Set(enabled.map((id) => String(id)).filter((id) => /^[a-z][a-z0-9-]{1,40}$/.test(id)))].sort(),
     lastRunAt,
+    pinnedVersions,
   }
 }
 
@@ -341,14 +376,23 @@ export class PluginStoreService extends Service {
   private listCache: StoreListing[] | null = null
   private sandboxWatch: FSWatcher | null = null
   private sandboxNotifyTimer: ReturnType<typeof setTimeout> | null = null
+  readonly versionsDir: string
+  readonly versionStore: PluginVersionStore
 
   constructor(
     ctx: Context,
     readonly pluginDir: string,
     private readonly statePath: string,
     readonly sandboxDir: string = defaultSandboxDir(),
+    versionsDir?: string,
   ) {
     super(ctx, 'pluginStore')
+    this.versionsDir =
+      versionsDir ??
+      (resolve(pluginDir) !== resolve(defaultPluginDir())
+        ? join(dirname(resolve(pluginDir)), '.plugin-versions')
+        : defaultVersionsDir())
+    this.versionStore = new PluginVersionStore(this.versionsDir)
     this.ctx.on('dispose', registerBuiltinPluginLookup((id) => this.isBuiltin(id)))
   }
 
@@ -449,8 +493,131 @@ export class PluginStoreService extends Service {
     const next = new Set(this.state.enabled)
     if (enabled) next.add(id)
     else next.delete(id)
-    this.state = { enabled: [...next].sort(), lastRunAt: this.state.lastRunAt }
+    this.state = {
+      enabled: [...next].sort(),
+      lastRunAt: this.state.lastRunAt,
+      pinnedVersions: this.state.pinnedVersions,
+    }
     this.writeState()
+  }
+
+  private setLocalPinnedVersion(id: string, codeHash: string | null) {
+    const next = { ...this.state.pinnedVersions }
+    if (codeHash) next[id] = codeHash
+    else delete next[id]
+    this.state = { ...this.state, pinnedVersions: next }
+    this.writeState()
+  }
+
+  private broadcastPluginUpdate() {
+    try {
+      const http = this.ctx.get('http') as { broadcast?: (type: string, payload: unknown) => void } | undefined
+      http?.broadcast?.('database', { ts: Date.now(), collection: '/plugins' })
+      http?.broadcast?.('plugins/changed', { ts: Date.now() })
+    } catch {
+      /* http service may not exist in unit tests */
+    }
+  }
+
+  isTakenDown(id: string): boolean {
+    if (!isSafeId(id)) return false
+    return Boolean(this.accountStore()?.isPluginTakenDown?.(id) || this.versionStore.getTakedown(id)?.active)
+  }
+
+  takedownInfo(id: string): TakedownRecord | null {
+    if (!isSafeId(id)) return null
+    const fromDb = this.accountStore()?.getPluginTakedown?.(id)
+    if (fromDb) {
+      return {
+        active: true,
+        reason: fromDb.reason,
+        by: fromDb.byAccountId,
+        at: fromDb.createdAt,
+      }
+    }
+    return this.versionStore.getTakedown(id)
+  }
+
+  private assertNotTakenDown(id: string) {
+    const info = this.takedownInfo(id)
+    if (info?.active) {
+      throw new Error(`该插件已被超级管理员合规下架${info.reason ? `：${info.reason}` : ''}`)
+    }
+  }
+
+  private viewerHasOwnInstall(id: string): boolean {
+    const accountId = currentAccountId()
+    const workspaceId = currentRequestWorkspaceId()
+    const account = this.accountStore()
+    if (accountId && workspaceId && account?.hasUserPluginInstall?.(accountId, workspaceId, id)) {
+      return true
+    }
+    return !rbacEnforced() && Boolean(this.state.pinnedVersions[id])
+  }
+
+  private viewerCanReadSourceRecord(id: string): boolean {
+    if (!rbacEnforced() || this.viewerIsSuperAdmin() || this.isBuiltin(id)) return true
+    const accountId = currentAccountId()
+    const workspaceId = currentRequestWorkspaceId()
+    const account = this.accountStore()
+    if (!accountId || !workspaceId || !account?.isMember?.(accountId, workspaceId)) return false
+    if (account.isRecordTakenByOtherWorkspace?.(workspaceId, '/plugins', id)) return false
+    if (typeof account.authorization?.authorize === 'function') {
+      return Boolean(
+        account.authorization.authorize(
+          { type: 'account', accountId, workspaceId },
+          'resource:read',
+          { type: 'record', workspaceId, collection: '/plugins', recordId: id },
+        ).allowed,
+      )
+    }
+    if (typeof account.canReadRecord === 'function') {
+      return Boolean(account.canReadRecord('/plugins', id))
+    }
+    // 单元测试 stub 账户未挂载授权表时，默认工作区成员可读本空间插件
+    return true
+  }
+
+  private viewerCanManageSource(id: string): boolean {
+    if (!rbacEnforced()) return true
+    if (this.isBuiltin(id)) return this.viewerIsSuperAdmin()
+    const accountId = currentAccountId()
+    const workspaceId = currentRequestWorkspaceId()
+    const account = this.accountStore()
+    if (!accountId || !workspaceId || !account?.isMember?.(accountId, workspaceId)) return false
+    if (account.isRecordTakenByOtherWorkspace?.(workspaceId, '/plugins', id)) return false
+    if (this.viewerIsSuperAdmin()) return true
+    if (typeof account.authorization?.authorize === 'function') {
+      return Boolean(
+        account.authorization.authorize(
+          { type: 'account', accountId, workspaceId },
+          'resource:update',
+          { type: 'record', workspaceId, collection: '/plugins', recordId: id },
+        ).allowed,
+      )
+    }
+    return true
+  }
+
+  /** 将旧版仅存于 .plugin/<id>/ 尚未入不可变版本仓的产物惰性补录为 v1。 */
+  private async ensureLegacyReleaseCaptured(id: string): Promise<ReleaseSnapshotEntry | null> {
+    const hit = await this.findPluginDir(id)
+    if (!hit || !this.hasBundle(hit)) return null
+    const codeVersion = await hashInstalledPluginCode(hit)
+    if (!codeVersion) return null
+    const existing = this.versionStore.resolveRelease(id, codeVersion)
+    if (existing) return existing.entry
+    const manifest = await readManifest(hit)
+    const sandbox = this.sandboxPath(id)
+    const sourceSnap = existsSync(join(sandbox, 'manifest.json'))
+      ? await this.versionStore.captureSourceSnapshot(id, sandbox, { note: 'legacy-seed' }).catch(() => null)
+      : null
+    const captured = await this.versionStore.captureReleaseSnapshot(id, hit, codeVersion, {
+      manifest,
+      sourceHash: sourceSnap?.entry.sourceHash,
+      note: 'legacy-seed',
+    })
+    return captured.entry
   }
 
   private touchLastRun(id: string) {
@@ -555,8 +722,15 @@ export class PluginStoreService extends Service {
     }
     await ensureSandboxPackageJson(dest, id)
     await this.ensureReadme(dest, manifest.name, manifest.blurb)
+    const sourceSnap = await this.versionStore
+      .captureSourceSnapshot(id, dest, { actorId: currentAccountId() || undefined, note: 'sandbox' })
+      .catch(() => null)
     this.invalidateList()
-    return { id, sandboxPath: dest }
+    return {
+      id,
+      sandboxPath: dest,
+      ...(sourceSnap ? { sourceHash: sourceSnap.entry.sourceHash, sourceLabel: sourceSnap.entry.label } : {}),
+    }
   }
 
   /** 列出插件沙箱 .plugin-dev/<id>/ 内的所有源码文件（跳过 node_modules / .git）。 */
@@ -614,7 +788,7 @@ export class PluginStoreService extends Service {
     id: string,
     file: string,
     opts: { content?: string; delete?: boolean },
-  ): Promise<{ id: string; file: string; bytes: number; deleted?: boolean }> {
+  ): Promise<{ id: string; file: string; bytes: number; deleted?: boolean; sourceHash?: string; sourceLabel?: string }> {
     const cleanId = String(id ?? '').trim()
     if (!isSafeId(cleanId)) throw new Error(`invalid plugin id: ${cleanId}`)
     if (rbacEnforced()) {
@@ -632,6 +806,9 @@ export class PluginStoreService extends Service {
     if (opts.delete === true) {
       if (rel.toLowerCase() === 'manifest.json') throw new Error('不能删除 manifest.json')
       await rm(full, { force: true })
+      await this.versionStore
+        .captureSourceSnapshot(cleanId, sandbox, { actorId: currentAccountId() || undefined, note: `delete:${rel}` })
+        .catch(() => null)
       this.invalidateList()
       return { id: cleanId, file: rel, bytes: 0, deleted: true }
     }
@@ -648,8 +825,16 @@ export class PluginStoreService extends Service {
     })
     mkdirSync(dirname(full), { recursive: true })
     await writeFile(full, opts.content)
+    const sourceSnap = await this.versionStore
+      .captureSourceSnapshot(cleanId, sandbox, { actorId: currentAccountId() || undefined, note: `edit:${rel}` })
+      .catch(() => null)
     this.invalidateList()
-    return { id: cleanId, file: rel, bytes }
+    return {
+      id: cleanId,
+      file: rel,
+      bytes,
+      ...(sourceSnap ? { sourceHash: sourceSnap.entry.sourceHash, sourceLabel: sourceSnap.entry.label } : {}),
+    }
   }
 
   /** 线上：空间成员即可打包。改沙箱源码仍要写权限。 */
@@ -667,8 +852,12 @@ export class PluginStoreService extends Service {
       this.assertNotTakenByOtherWorkspace(id)
     }
     if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
+    this.assertNotTakenDown(id)
     const sandbox = this.sandboxPath(id)
     if (!existsSync(join(sandbox, 'manifest.json'))) throw new Error(`sandbox not found: ${sandbox}`)
+    const sourceSnap = await this.versionStore
+      .captureSourceSnapshot(id, sandbox, { actorId: currentAccountId() || undefined, note: 'pack' })
+      .catch(() => null)
     const manifest = await persistStoreManifestCreatedAt(sandbox)
     const raw = JSON.parse(await readFile(join(sandbox, 'manifest.json'), 'utf8')) as unknown
     const hostEntry = findEntry(sandbox, HOST_ENTRIES)
@@ -716,11 +905,35 @@ export class PluginStoreService extends Service {
       throw error
     }
     const codeVersion = (await hashInstalledPluginCode(dest)) ?? 'empty'
+    const releaseSnap = await this.versionStore.captureReleaseSnapshot(manifest.id, dest, codeVersion, {
+      manifest,
+      sourceHash: sourceSnap?.entry.sourceHash,
+      actorId: currentAccountId() || undefined,
+    })
+    // 若当前打包人自己已安装该插件，热更新其个人锁定版本到新产物；其他用户仍保持各自锁定版本不变。
+    const actorAccountId = currentAccountId()
+    const actorWorkspaceId = currentRequestWorkspaceId()
+    const account = this.accountStore()
+    if (
+      actorAccountId &&
+      actorWorkspaceId &&
+      account?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, manifest.id)
+    ) {
+      const prev = account.getUserPluginInstall?.(actorAccountId, actorWorkspaceId, manifest.id)
+      account.setUserPluginInstall?.(actorAccountId, actorWorkspaceId, manifest.id, {
+        versionHash: codeVersion,
+        versionLabel: releaseSnap.entry.label,
+        manifest,
+        enabled: prev?.enabled !== false,
+      })
+    } else if (!rbacEnforced() && this.state.pinnedVersions[manifest.id]) {
+      this.setLocalPinnedVersion(manifest.id, codeVersion)
+    }
     this.accountStore()?.recordPluginPackage?.(currentAccountId(), {
       id: manifest.id,
       version: codeVersion,
       packageHash: codeVersion,
-      packagePath: dest,
+      packagePath: this.versionStore.releaseDir(manifest.id, codeVersion),
       sourceKind: 'sandbox',
       trustState: 'approved',
       tenantMode: 'assigned',
@@ -747,6 +960,9 @@ export class PluginStoreService extends Service {
       sandboxPath: sandbox,
       pluginPath: dest,
       codeVersion,
+      versionLabel: releaseSnap.entry.label,
+      versionCreated: releaseSnap.created,
+      ...(sourceSnap ? { sourceHash: sourceSnap.entry.sourceHash, sourceLabel: sourceSnap.entry.label } : {}),
       ...(webReport ? { verified: webReport } : {}),
     }
   }
@@ -825,11 +1041,15 @@ export class PluginStoreService extends Service {
         const enabled = this.isEnabled(manifest.id)
         const stats = await pluginDirStats(dir)
         const codeVersion = await hashInstalledPluginCode(dir)
+        const vIndex = this.versionStore.readIndex(manifest.id)
+        const latestRel = vIndex.releases[vIndex.releases.length - 1]
+        const matchedRel = codeVersion ? vIndex.releases.find((r) => r.codeHash === codeVersion) : undefined
+        const td = this.takedownInfo(manifest.id)
         items.push({
           ...manifest,
           ...(manifest.builtin || this.isBuiltin(manifest.id) ? { builtin: true } : {}),
-          enabled,
-          running: running.has(manifest.id),
+          enabled: td?.active ? false : enabled,
+          running: td?.active ? false : running.has(manifest.id),
           bytes: stats.bytes,
           createdAt: listingCreatedAt(manifest.createdAt),
           updatedAt: stats.updatedAt,
@@ -837,6 +1057,11 @@ export class PluginStoreService extends Service {
           hasHost: stats.hasHost,
           hasWeb: stats.hasWeb,
           ...(codeVersion ? { codeVersion } : {}),
+          ...(matchedRel ? { versionLabel: matchedRel.label } : latestRel ? { versionLabel: latestRel.label } : {}),
+          ...(latestRel ? { latestVersion: latestRel.codeHash, latestVersionLabel: latestRel.label } : codeVersion ? { latestVersion: codeVersion } : {}),
+          ...(vIndex.releases.length > 0 ? { versionCount: vIndex.releases.length } : {}),
+          ...(vIndex.sources.length > 0 ? { sourceSnapshotCount: vIndex.sources.length } : {}),
+          ...(td?.active ? { takedown: true, takedownReason: td.reason } : {}),
           ...(manifest.headless ? { headless: true } : { shell: parseStoreShell(manifest.shell) }),
         })
       } catch (error) {
@@ -848,53 +1073,175 @@ export class PluginStoreService extends Service {
     return this.withViewerLoads(items)
   }
 
-  /** 每个账号、空间一份加载记录。进程里的 host 仍只挂一份，没人加载时才卸下。 */
+  private buildDetachedListing(
+    pluginId: string,
+    versionHash: string,
+    versionLabel: string,
+    fallbackManifest: Record<string, unknown>,
+    enabled: boolean,
+    updatedAt: number,
+  ): StoreListing | null {
+    const resolved = this.versionStore.resolveRelease(pluginId, versionHash)
+    const td = this.takedownInfo(pluginId)
+    if (td?.active && !this.viewerIsSuperAdmin()) return null
+    const manifestObj = resolved?.entry.manifest ?? (fallbackManifest as Partial<StoreManifest>)
+    const name = String(manifestObj?.name ?? pluginId).trim() || pluginId
+    const blurb = String(manifestObj?.blurb ?? '').trim() || name
+    const headless = Boolean(manifestObj?.headless)
+    const shell = !headless && manifestObj?.shell ? parseStoreShell(manifestObj.shell) : undefined
+    return {
+      id: pluginId,
+      name,
+      blurb,
+      tags: Array.isArray(manifestObj?.tags) ? manifestObj.tags.map(String) : [],
+      author: String(manifestObj?.author ?? ''),
+      authorUrl: String(manifestObj?.authorUrl ?? ''),
+      enabled: td?.active ? false : enabled,
+      running: td?.active ? false : enabled,
+      bytes: resolved?.entry.bytes ?? 0,
+      createdAt: listingCreatedAt(manifestObj?.createdAt) || updatedAt,
+      updatedAt,
+      lastRunAt: this.state.lastRunAt[pluginId] ?? null,
+      hasHost: Boolean(resolved?.entry.hasHost),
+      hasWeb: resolved ? resolved.entry.hasWeb : true,
+      codeVersion: versionHash,
+      versionLabel: resolved?.entry.label || versionLabel || 'v1',
+      latestVersion: versionHash,
+      latestVersionLabel: resolved?.entry.label || versionLabel || 'v1',
+      pinnedVersion: versionHash,
+      versionCount: 1,
+      detached: true,
+      ...(td?.active ? { takedown: true, takedownReason: td.reason } : {}),
+      ...(headless ? { headless: true } : shell ? { shell } : {}),
+    }
+  }
+
+  /** 每个账号、空间一份加载与锁定版本记录。进程里的 host 仍只挂一份，没人加载时才卸下。 */
   private withViewerLoads(items: StoreListing[]) {
     const account = this.accountStore()
     const accountId = currentAccountId()
     const workspaceId = currentRequestWorkspaceId() || String(account?.activeWorkspaceId?.() ?? '').trim()
+    const isSuperAdmin = this.viewerIsSuperAdmin()
+
     if (!accountId || !workspaceId) {
       const activations = account?.activations
-      if (!activations) return items
-      const bundles = activations.bundlesForKind({
+      const bundles = activations?.bundlesForKind({
         workspaceId: workspaceId || 'default',
         resourceKind: 'plugin',
         accountId: accountId || 'local',
       })
-      return items.map((item) => {
-        const bundle = bundles.get(item.id) ?? emptyActivationBundle()
-        const view = resolveViewerActivation('plugin', bundle, item.enabled)
-        return { ...item, enabled: view.enabled, running: view.enabled, activationScope: view.summary }
-      })
+      const existingIds = new Set<string>()
+      const mapped = items
+        .filter((item) => !item.takedown || isSuperAdmin)
+        .map((item) => {
+          existingIds.add(item.id)
+          const pinned = this.state.pinnedVersions[item.id]
+          const vIndex = this.versionStore.readIndex(item.id)
+          const pinnedRel = pinned ? vIndex.releases.find((r) => r.codeHash === pinned) : undefined
+          const base = pinned
+            ? {
+                ...item,
+                codeVersion: pinned,
+                pinnedVersion: pinned,
+                ...(pinnedRel ? { versionLabel: pinnedRel.label } : {}),
+              }
+            : item
+          if (!bundles) return base
+          const bundle = bundles.get(item.id) ?? emptyActivationBundle()
+          const view = resolveViewerActivation('plugin', bundle, base.enabled)
+          return { ...base, enabled: view.enabled, running: view.enabled, activationScope: view.summary }
+        })
+      for (const [id, pinnedHash] of Object.entries(this.state.pinnedVersions)) {
+        if (existingIds.has(id)) continue
+        const detached = this.buildDetachedListing(id, pinnedHash, '', {}, this.isEnabled(id), Date.now())
+        if (detached) mapped.push(detached)
+      }
+      return mapped
     }
+
     const loaded = new Set(account?.pluginLoadsFor?.(accountId, workspaceId) ?? [])
+    const userInstalls = new Map(
+      (account?.listUserPluginInstalls?.(accountId, workspaceId) ?? []).map((row) => [row.pluginId, row]),
+    )
     const bundles = account?.activations?.bundlesForKind({
       workspaceId,
       resourceKind: 'plugin',
       accountId,
     })
-    return items.map((item) => {
-      const isLoaded = loaded.has(item.id)
+    const seen = new Set<string>()
+    const result: StoreListing[] = []
+    for (const item of items) {
+      if (item.takedown && !isSuperAdmin) continue
+      seen.add(item.id)
+      const install = userInstalls.get(item.id)
+      const isLoaded = !item.takedown && loaded.has(item.id)
       const bundle = bundles?.get(item.id) ?? emptyActivationBundle()
       const view = resolveViewerActivation('plugin', bundle, isLoaded)
-      return {
+      const vIndex = this.versionStore.readIndex(item.id)
+      const pinnedRel = install ? vIndex.releases.find((r) => r.codeHash === install.versionHash) : undefined
+      const detached = Boolean(install && rbacEnforced() && !this.viewerCanReadSourceRecord(item.id))
+      result.push({
         ...item,
         enabled: isLoaded,
         running: isLoaded,
         activationScope: view.summary,
-      }
-    })
+        ...(install
+          ? {
+              codeVersion: install.versionHash,
+              pinnedVersion: install.versionHash,
+              versionLabel: pinnedRel?.label || install.versionLabel || item.versionLabel,
+            }
+          : {}),
+        ...(detached
+          ? {
+              detached: true,
+              latestVersion: install!.versionHash,
+              latestVersionLabel: pinnedRel?.label || install!.versionLabel || item.versionLabel,
+              versionCount: 1,
+            }
+          : {}),
+      })
+    }
+    // 开发者已卸载/删除发布槽位，但用户仍保留自己的锁定安装版本：继续展示为独立快照
+    for (const install of userInstalls.values()) {
+      if (seen.has(install.pluginId)) continue
+      const isLoaded = loaded.has(install.pluginId) || install.enabled
+      const detached = this.buildDetachedListing(
+        install.pluginId,
+        install.versionHash,
+        install.versionLabel,
+        install.manifest,
+        isLoaded,
+        install.updatedAt || install.installedAt,
+      )
+      if (!detached) continue
+      const bundle = bundles?.get(install.pluginId) ?? emptyActivationBundle()
+      const view = resolveViewerActivation('plugin', bundle, isLoaded)
+      result.push({ ...detached, activationScope: view.summary })
+    }
+    return result
   }
 
   /** 根据最新启用范围规则（空间默认 / 个人覆盖）同步 hub 挂载状态。 */
   async syncActivationMount(id: string) {
     if (!isSafeId(id)) return
+    if (this.isTakenDown(id)) {
+      await this.hub().drop(id).catch(() => undefined)
+      this.invalidateList()
+      return
+    }
     const account = this.accountStore()
     const shouldMount =
       this.isEnabled(id) || Boolean(account?.loadedPluginIds?.().includes(id))
     if (shouldMount) {
       const hit = await this.ensurePacked(id)
-      if (hit) await this.mountInstalled(id).catch(() => undefined)
+      if (hit) {
+        await this.mountInstalled(id).catch(() => undefined)
+      } else {
+        const activeVer = account?.anyActiveUserPluginVersion?.(id)
+        const resolved = activeVer ? this.versionStore.resolveRelease(id, activeVer) : null
+        if (resolved) await this.mountFromDisk(resolved.entry.manifest, resolved.dir).catch(() => undefined)
+      }
     } else {
       await this.hub().drop(id).catch(() => undefined)
     }
@@ -925,8 +1272,8 @@ export class PluginStoreService extends Service {
     return this.findPluginDir(id)
   }
 
-  private async mountInstalled(id: string) {
-    const hit = await this.findPluginDir(id)
+  private async mountInstalled(id: string, releaseDir?: string) {
+    const hit = releaseDir && existsSync(join(releaseDir, 'manifest.json')) ? releaseDir : await this.findPluginDir(id)
     if (!hit) throw new Error(`unknown store plugin: ${id}`)
     const manifest = await readManifest(hit)
     const hostFile = join(hit, 'host.js')
@@ -942,28 +1289,159 @@ export class PluginStoreService extends Service {
     return manifest
   }
 
-  async openPlugin(id: string) {
+  /** 安装并锁定到指定版本（支持版本号如 "v1"、内容哈希或 "latest"），不影响其他用户。 */
+  async installVersion(id: string, versionOrHash?: string) {
     if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
-    this.assertNotTakenByOtherWorkspace(id)
+    this.assertNotTakenDown(id)
     const accountId = currentAccountId()
     const workspaceId = currentRequestWorkspaceId()
     const account = this.accountStore()
-    if (accountId && workspaceId && account?.isMember?.(accountId, workspaceId)) {
+    const hasAccountMember = Boolean(accountId && workspaceId && account?.isMember?.(accountId, workspaceId))
+    const existingInstall = hasAccountMember
+      ? account?.getUserPluginInstall?.(accountId, workspaceId, id) ?? null
+      : null
+
+    await this.ensureLegacyReleaseCaptured(id)
+    let resolved = this.versionStore.resolveRelease(id, versionOrHash)
+    if (!resolved) {
+      const hit = await this.ensurePacked(id)
+      if (hit) {
+        await this.ensureLegacyReleaseCaptured(id)
+        resolved = this.versionStore.resolveRelease(id, versionOrHash)
+      }
+    }
+    if (!resolved) throw new Error(`未找到插件版本：${id}@${versionOrHash || 'latest'}`)
+
+    if (rbacEnforced()) {
+      this.requireWorkspaceMember()
+      const reinstallingOwnPin = Boolean(existingInstall && existingInstall.versionHash === resolved.entry.codeHash)
+      if (!reinstallingOwnPin) {
+        this.assertNotTakenByOtherWorkspace(id)
+        if (!this.viewerCanReadSourceRecord(id)) {
+          throw new Error('无权安装该插件的新版本，仅可继续运行已安装的锁定版本')
+        }
+      }
+    }
+
+    const isBuiltinTarget = resolved.entry.manifest.builtin === true || this.isBuiltin(id)
+    if (resolved.entry.hasHost && !hostPluginCodeAllowed() && !isBuiltinTarget) {
+      throw new Error(CLOUD_HOST_PLUGIN_ERROR)
+    }
+
+    if (hasAccountMember) {
+      // 若宿主 hub 尚未挂载，则从 .plugin/<id>/ 或当前不可变快照挂载；已挂载且为纯前端插件则保持 hub 在线，各浏览器按各自 ?v=pinnedVersion 拉取
+      const currentHub = this.hub()?.snapshot?.()?.plugins?.find((row) => row.id === id)
+      const mountDir = (await this.findPluginDir(id)) ?? resolved.dir
+      try {
+        if (!currentHub || resolved.entry.hasHost) {
+          await this.mountFromDisk(resolved.entry.manifest, resolved.entry.hasHost ? resolved.dir : mountDir)
+        }
+      } catch (error) {
+        account?.setPluginLoad?.(accountId, workspaceId, id, false)
+        this.invalidateList()
+        throw error
+      }
+      account?.setUserPluginInstall?.(accountId, workspaceId, id, {
+        versionHash: resolved.entry.codeHash,
+        versionLabel: resolved.entry.label,
+        manifest: resolved.entry.manifest,
+        enabled: true,
+      })
+      account?.setPluginLoad?.(accountId, workspaceId, id, true)
+      this.invalidateList()
+      this.broadcastPluginUpdate()
+      return {
+        id,
+        codeVersion: resolved.entry.codeHash,
+        versionLabel: resolved.entry.label,
+        listing: (await this.list()).find((item) => item.id === id),
+      }
+    }
+
+    try {
+      await this.mountFromDisk(resolved.entry.manifest, resolved.dir)
+    } catch (error) {
+      this.setEnabled(id, false)
+      await this.hub().drop(id).catch(() => undefined)
+      this.invalidateList()
+      throw error
+    }
+    this.setLocalPinnedVersion(id, resolved.entry.codeHash)
+    this.setEnabled(id, true)
+    this.touchLastRun(id)
+    this.invalidateList()
+    this.broadcastPluginUpdate()
+    return {
+      id,
+      codeVersion: resolved.entry.codeHash,
+      versionLabel: resolved.entry.label,
+      listing: (await this.list()).find((item) => item.id === id),
+    }
+  }
+
+  async openPlugin(id: string, opts?: { version?: string }) {
+    if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
+    this.assertNotTakenDown(id)
+    if (opts?.version && opts.version.trim()) {
+      const installed = await this.installVersion(id, opts.version)
+      return installed.listing
+    }
+    const accountId = currentAccountId()
+    const workspaceId = currentRequestWorkspaceId()
+    const account = this.accountStore()
+    const hasAccountMember = Boolean(accountId && workspaceId && account?.isMember?.(accountId, workspaceId))
+    const existingInstall = hasAccountMember
+      ? account?.getUserPluginInstall?.(accountId, workspaceId, id) ?? null
+      : null
+
+    if (!existingInstall) {
+      this.assertNotTakenByOtherWorkspace(id)
+    }
+
+    if (hasAccountMember) {
+      // 用户已锁定版本且不可变快照仍在：直接启动其锁定版本（开发者改版/卸载/收回权限均不受影响）
+      if (existingInstall) {
+        const pinnedRel = this.versionStore.resolveRelease(id, existingInstall.versionHash)
+        if (pinnedRel) {
+          const installed = await this.installVersion(id, existingInstall.versionHash)
+          return installed.listing
+        }
+      }
       await this.ensurePacked(id)
+      const captured = await this.ensureLegacyReleaseCaptured(id)
       try {
         await this.mountInstalled(id)
       } catch (error) {
-        account.setPluginLoad?.(accountId, workspaceId, id, false)
+        account?.setPluginLoad?.(accountId, workspaceId, id, false)
         await this.hub().drop(id).catch(() => undefined)
         this.invalidateList()
         throw error
       }
-      account.setPluginLoad?.(accountId, workspaceId, id, true)
+      if (captured) {
+        account?.setUserPluginInstall?.(accountId, workspaceId, id, {
+          versionHash: captured.codeHash,
+          versionLabel: captured.label,
+          manifest: captured.manifest,
+          enabled: true,
+        })
+      }
+      account?.setPluginLoad?.(accountId, workspaceId, id, true)
       this.invalidateList()
       return (await this.list()).find((item) => item.id === id)
     }
+
+    const localPin = this.state.pinnedVersions[id]
+    if (localPin) {
+      const pinnedRel = this.versionStore.resolveRelease(id, localPin)
+      if (pinnedRel) {
+        const installed = await this.installVersion(id, localPin)
+        return installed.listing
+      }
+    }
+
     const hit = await this.ensurePacked(id)
     if (!hit) throw new Error(`unknown store plugin: ${id}`)
+    const captured = await this.ensureLegacyReleaseCaptured(id)
     const manifest = await readManifest(hit)
     try {
       await this.mountFromDisk(manifest, hit)
@@ -973,16 +1451,230 @@ export class PluginStoreService extends Service {
       this.invalidateList()
       throw error
     }
+    if (captured) this.setLocalPinnedVersion(manifest.id, captured.codeHash)
     this.setEnabled(manifest.id, true)
     this.touchLastRun(manifest.id)
     this.invalidateList()
     return (await this.list()).find((item) => item.id === manifest.id)
   }
 
-  /** 关闭：停运行，.plugin 代码留着。线上只停当前这个人。 */
+  /** 移除当前用户自己锁定的插件副本，不影响开发者发布或同空间其他成员。 */
+  async uninstallMyInstall(id: string) {
+    if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
+    const accountId = currentAccountId()
+    const workspaceId = currentRequestWorkspaceId()
+    const account = this.accountStore()
+    if (accountId && workspaceId && account?.isMember?.(accountId, workspaceId)) {
+      account.removeUserPluginInstall?.(accountId, workspaceId, id)
+      const still = account.loadedPluginIds?.().includes(id)
+      if (!still) {
+        await this.hub().drop(id)
+        this.setEnabled(id, false)
+      }
+      this.invalidateList()
+      this.broadcastPluginUpdate()
+      return { id, removed: true }
+    }
+    this.setLocalPinnedVersion(id, null)
+    await this.hub().drop(id)
+    this.setEnabled(id, false)
+    this.invalidateList()
+    this.broadcastPluginUpdate()
+    return { id, removed: true }
+  }
+
+  /** 列出插件的可安装版本（releases）与源码快照（sources，仅作者/超管可见）。 */
+  async listVersions(id: string): Promise<{
+    pluginId: string
+    latestVersion: string | null
+    latestLabel: string | null
+    installedVersion: string | null
+    installedLabel: string | null
+    detached: boolean
+    canManageSource: boolean
+    isSuperAdmin: boolean
+    takedown: TakedownRecord | null
+    releases: Array<{
+      seq: number
+      label: string
+      codeHash: string
+      sourceHash?: string
+      createdAt: number
+      actorId?: string
+      hasWeb: boolean
+      hasHost: boolean
+      bytes: number
+      name: string
+      blurb: string
+    }>
+    sources: SourceSnapshotEntry[]
+  }> {
+    if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
+    const isSuperAdmin = this.viewerIsSuperAdmin()
+    const td = this.takedownInfo(id)
+    if (td?.active && !isSuperAdmin) {
+      throw new Error(`该插件已被超级管理员合规下架${td.reason ? `：${td.reason}` : ''}`)
+    }
+    const sandbox = this.sandboxPath(id)
+    if (existsSync(join(sandbox, 'manifest.json'))) {
+      await this.versionStore.captureSourceSnapshot(id, sandbox, { note: 'sync' }).catch(() => null)
+    }
+    await this.ensureLegacyReleaseCaptured(id)
+
+    const accountId = currentAccountId()
+    const workspaceId = currentRequestWorkspaceId()
+    const account = this.accountStore()
+    const hasAccountMember = Boolean(accountId && workspaceId && account?.isMember?.(accountId, workspaceId))
+    const userInstall = hasAccountMember
+      ? account?.getUserPluginInstall?.(accountId, workspaceId, id) ?? null
+      : null
+    const localPin = !hasAccountMember ? this.state.pinnedVersions[id] ?? null : null
+    const installedHash = userInstall?.versionHash || localPin || null
+
+    const hasPublishedDir = Boolean(await this.findPluginDir(id))
+    const canReadSource = this.viewerCanReadSourceRecord(id)
+    if (rbacEnforced() && !canReadSource && !userInstall) {
+      throw new Error(`unknown plugin: ${id}`)
+    }
+    const detached = Boolean(installedHash && (!hasPublishedDir || (rbacEnforced() && !canReadSource)))
+    const canManageSource = !detached && this.viewerCanManageSource(id)
+
+    const idx = this.versionStore.readIndex(id)
+    const mapRelease = (r: ReleaseSnapshotEntry) => ({
+      seq: r.seq,
+      label: r.label,
+      codeHash: r.codeHash,
+      ...(r.sourceHash ? { sourceHash: r.sourceHash } : {}),
+      createdAt: r.createdAt,
+      ...(r.actorId ? { actorId: r.actorId } : {}),
+      hasWeb: r.hasWeb,
+      hasHost: r.hasHost,
+      bytes: r.bytes,
+      name: r.manifest.name,
+      blurb: r.manifest.blurb,
+    })
+
+    const visibleReleases = detached
+      ? idx.releases.filter((r) => r.codeHash === installedHash).map(mapRelease)
+      : [...idx.releases].reverse().map(mapRelease)
+    const latest = detached
+      ? visibleReleases[0] ?? null
+      : idx.releases[idx.releases.length - 1] ?? null
+    const installedEntry = installedHash ? idx.releases.find((r) => r.codeHash === installedHash) : undefined
+
+    return {
+      pluginId: id,
+      latestVersion: latest?.codeHash ?? null,
+      latestLabel: latest?.label ?? null,
+      installedVersion: installedHash,
+      installedLabel: installedEntry?.label || userInstall?.versionLabel || null,
+      detached,
+      canManageSource,
+      isSuperAdmin,
+      takedown: td,
+      releases: visibleReleases,
+      sources: canManageSource ? [...idx.sources].reverse() : [],
+    }
+  }
+
+  /** 将沙箱源码回溯到指定源码快照（s1 / sourceHash）或发布版本（v1 / codeHash），可选顺便 repack。 */
+  async rollbackSource(id: string, ref: string, opts?: { repack?: boolean }) {
+    if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
+    if (rbacEnforced()) {
+      this.requireBuiltinManager(id)
+      this.assertNotTakenByOtherWorkspace(id)
+    }
+    this.assertNotTakenDown(id)
+    const sandbox = this.sandboxPath(id)
+    if (existsSync(join(sandbox, 'manifest.json'))) {
+      await this.versionStore
+        .captureSourceSnapshot(id, sandbox, { actorId: currentAccountId() || undefined, note: 'before-rollback' })
+        .catch(() => null)
+    }
+    const restored = await this.versionStore.restoreSourceToSandbox(id, ref, sandbox)
+    this.invalidateList()
+    if (opts?.repack) {
+      const packed = await this.pack(id)
+      return { id, restored, packed }
+    }
+    return { id, restored }
+  }
+
+  /** 下载指定不可变发布版本为标准 .zip 包；已安装用户即使在开发者删除/收回权限后仍可下载自己的锁定版本。 */
+  async downloadReleaseZip(id: string, versionOrHash?: string) {
+    if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
+    const isSuperAdmin = this.viewerIsSuperAdmin()
+    const td = this.takedownInfo(id)
+    if (td?.active && !isSuperAdmin) {
+      throw new Error(`该插件已被超级管理员合规下架${td.reason ? `：${td.reason}` : ''}`)
+    }
+    await this.ensureLegacyReleaseCaptured(id)
+
+    const accountId = currentAccountId()
+    const workspaceId = currentRequestWorkspaceId()
+    const account = this.accountStore()
+    const userInstall =
+      accountId && workspaceId && account?.isMember?.(accountId, workspaceId)
+        ? account.getUserPluginInstall?.(accountId, workspaceId, id) ?? null
+        : null
+    const canReadSource = this.viewerCanReadSourceRecord(id)
+
+    let targetVersion = String(versionOrHash ?? '').trim()
+    if (rbacEnforced() && !canReadSource) {
+      if (!userInstall) throw new Error(`unknown plugin: ${id}`)
+      if (!targetVersion || targetVersion === 'latest') {
+        targetVersion = userInstall.versionHash
+      } else {
+        const resolved = this.versionStore.resolveRelease(id, targetVersion)
+        if (!resolved || resolved.entry.codeHash !== userInstall.versionHash) {
+          throw new Error('无权下载该插件的其他版本，仅可下载你已安装的锁定版本')
+        }
+      }
+    }
+
+    const canIncludeSource = this.viewerCanManageSource(id)
+    const includeHost = hostPluginCodeAllowed() || this.isBuiltin(id)
+    return this.versionStore.buildReleaseZip(id, targetVersion || undefined, {
+      includeSource: canIncludeSource,
+      includeHost,
+    })
+  }
+
+  /** 超级管理员合规强制下架：立即停用并拦截所有用户（含已锁定副本）的运行与下载。 */
+  async takedownPlugin(id: string, reason = '') {
+    if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
+    if (rbacEnforced() && !this.viewerIsSuperAdmin()) {
+      throw new Error('只有超级管理员可以执行合规下架')
+    }
+    const by = currentAccountId() || 'superadmin'
+    const record = this.versionStore.setTakedown(id, true, { reason, by })
+    this.accountStore()?.setPluginTakedown?.(id, true, { reason, byAccountId: by })
+    await this.hub().drop(id).catch(() => undefined)
+    this.setEnabled(id, false)
+    this.setLocalPinnedVersion(id, null)
+    this.invalidateList()
+    this.broadcastPluginUpdate()
+    return { id, takedown: record }
+  }
+
+  /** 超级管理员解除合规下架。 */
+  async liftTakedown(id: string) {
+    if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
+    if (rbacEnforced() && !this.viewerIsSuperAdmin()) {
+      throw new Error('只有超级管理员可以解除合规下架')
+    }
+    const by = currentAccountId() || 'superadmin'
+    const record = this.versionStore.setTakedown(id, false, { reason: '', by })
+    this.accountStore()?.setPluginTakedown?.(id, false, { reason: '', byAccountId: by })
+    this.invalidateList()
+    this.broadcastPluginUpdate()
+    return { id, takedown: record }
+  }
+
+  /** 关闭：停运行，保留用户的锁定版本记录（不断开独立快照）。线上只停当前这个人。 */
   async close(id: string) {
     if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
-    this.assertNotTakenByOtherWorkspace(id)
+    if (!this.viewerHasOwnInstall(id)) this.assertNotTakenByOtherWorkspace(id)
     const accountId = currentAccountId()
     const workspaceId = currentRequestWorkspaceId()
     const account = this.accountStore()
@@ -1001,29 +1693,53 @@ export class PluginStoreService extends Service {
     this.invalidateList()
   }
 
-  /** 卸载：停运行，只删 .plugin/<id>/，不动 .plugin-dev。有人在用也可以卸。 */
+  /**
+   * 卸载发布槽位：删掉 .plugin/<id>/，不动 .plugin-dev。
+   * 已在 plugin_user_installs 锁定独立版本的其他用户不受影响，其不可变快照与运行态继续保留。
+   */
   async uninstall(id: string) {
     if (rbacEnforced()) {
       this.requireBuiltinManager(id)
       this.assertNotTakenByOtherWorkspace(id)
     }
     if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
-    await this.hub().drop(id)
-    this.setEnabled(id, false)
-    this.accountStore()?.forgetPluginLoads?.(id)
+    const account = this.accountStore()
+    const actorAccountId = currentAccountId()
+    const actorWorkspaceId = currentRequestWorkspaceId()
+    // 开发者卸载自己维护的发布槽位时，若未影响其他已锁定用户，仅清理未锁定加载态与自身发布槽位
+    await this.ensureLegacyReleaseCaptured(id)
+    account?.forgetPluginLoads?.(id)
     const dest = this.pluginPath(id)
     if (isPathInside(this.pluginDir, dest) && !isPathInside(this.sandboxDir, dest) && existsSync(dest)) {
       await rm(dest, { recursive: true, force: true })
+    }
+    // 若当前没有其他活跃的锁定用户，则卸载 hub；否则保持从不可变版本仓挂载，不中断已安装用户
+    const activeUserVer = account?.anyActiveUserPluginVersion?.(id)
+    const stillActive = Boolean(activeUserVer && this.versionStore.resolveRelease(id, activeUserVer))
+    if (stillActive) {
+      const resolved = this.versionStore.resolveRelease(id, activeUserVer!)!
+      const currentHub = this.hub()?.snapshot?.()?.plugins?.find((row) => row.id === id)
+      if (!currentHub) {
+        await this.mountFromDisk(resolved.entry.manifest, resolved.dir).catch(() => undefined)
+      }
+    } else {
+      await this.hub().drop(id)
+      this.setEnabled(id, false)
+    }
+    if (!actorAccountId || !actorWorkspaceId) {
+      this.setLocalPinnedVersion(id, null)
     }
     this.invalidateList()
     const lastRunAt = { ...this.state.lastRunAt }
     delete lastRunAt[id]
     this.state = { ...this.state, lastRunAt }
     this.writeState()
-    this.accountStore()?.removePluginPackage?.(currentAccountId(), id)
+    if (!account?.hasAnyUserPluginInstall?.(id, false)) {
+      account?.removePluginPackage?.(currentAccountId(), id)
+    }
   }
 
-  /** 彻底删除：安装产物和沙箱一起删。回收站清空走这条。 */
+  /** 彻底删除：删掉发布产物与沙箱源码；若有用户已锁定独立版本，不可变发布快照仍保留在 .plugin-versions/。 */
   async destroy(id: string) {
     if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
     if (this.isBuiltin(id)) throw new Error(`cannot delete built-in plugin: ${id}`)
@@ -1040,6 +1756,15 @@ export class PluginStoreService extends Service {
     if (existsSync(join(sandbox, 'manifest.json'))) return sandbox
     const installed = this.pluginPath(id)
     if (existsSync(join(installed, 'manifest.json'))) return installed
+    const accountId = currentAccountId()
+    const workspaceId = currentRequestWorkspaceId()
+    const pinned =
+      (accountId && workspaceId && this.accountStore()?.pinnedPluginVersion?.(accountId, workspaceId, id)) ||
+      this.state.pinnedVersions[id]
+    if (pinned) {
+      const rel = this.versionStore.resolveRelease(id, pinned)
+      if (rel) return rel.dir
+    }
     return null
   }
 
@@ -1109,18 +1834,36 @@ export class PluginStoreService extends Service {
         this.warnReadme(error)
       }
     }
+    const sandbox = this.sandboxPath(id)
+    if (existsSync(join(sandbox, 'manifest.json'))) {
+      await this.versionStore
+        .captureSourceSnapshot(id, sandbox, { actorId: currentAccountId() || undefined, note: 'readme' })
+        .catch(() => null)
+    }
     this.invalidateList()
   }
 
   async restore() {
     const ids = [...new Set([...(this.accountStore()?.loadedPluginIds?.() ?? []), ...this.state.enabled])]
     for (const id of ids) {
-      const hit = await this.findPluginDir(id)
+      if (this.isTakenDown(id)) continue
+      let hit = await this.findPluginDir(id)
+      if (!hit) {
+        const activeVer =
+          this.accountStore()?.anyActiveUserPluginVersion?.(id) || this.state.pinnedVersions[id] || null
+        const resolved = activeVer ? this.versionStore.resolveRelease(id, activeVer) : null
+        if (resolved) hit = resolved.dir
+      }
       if (!hit) continue
       try {
         const manifest = await readManifest(hit)
         const stats = await pluginDirStats(hit)
         const codeVersion = (await hashInstalledPluginCode(hit)) ?? 'empty'
+        if (codeVersion !== 'empty') {
+          await this.versionStore
+            .captureReleaseSnapshot(manifest.id, hit, codeVersion, { manifest, note: 'restore' })
+            .catch(() => null)
+        }
         if (rbacEnforced()) {
           this.accountStore()?.syncInstalledPluginPackage?.({
             id: manifest.id,
@@ -1143,26 +1886,46 @@ export class PluginStoreService extends Service {
   }
 
   /**
-   * 线上只给当前账号在当前空间加载过的插件。
+   * 线上只给当前账号在当前空间加载过或锁定安装过的插件。
    * 本机打开插件写的是 plugin_loads，不一定写 store.json；
    * 页面用动态 import 拉 web.js，不走带 Authorization 的 fetch。
    */
   private canReadInstalled(id: string) {
+    if (this.isTakenDown(id)) return false
     const account = this.accountStore()
     const accountId = currentAccountId()
     const workspaceId = currentRequestWorkspaceId()
     if (rbacEnforced()) {
       return Boolean(accountId && workspaceId && account?.canAccessPlugin?.(accountId, workspaceId, id))
     }
-    if (this.isEnabled(id)) return true
+    if (this.isEnabled(id) || Boolean(this.state.pinnedVersions[id])) return true
     if (accountId && workspaceId && account?.canAccessPlugin?.(accountId, workspaceId, id)) return true
     return Boolean(account?.loadedPluginIds?.().includes(id))
   }
 
-  async readInstalledFile(id: string, file: string) {
+  async readInstalledFile(id: string, file: string, requestedVersion?: string | null) {
     if (!isSafeId(id) || !ALLOWED_FILES.has(file)) throw new Error('not found')
+    if (this.isTakenDown(id)) throw new Error('not found')
     if (file === 'host.js' && !hostPluginCodeAllowed() && !this.isBuiltin(id)) throw new Error('not found')
     if (!this.canReadInstalled(id)) throw new Error('not found')
+
+    const accountId = currentAccountId()
+    const workspaceId = currentRequestWorkspaceId()
+    const pinnedVersion =
+      (accountId && workspaceId && this.accountStore()?.pinnedPluginVersion?.(accountId, workspaceId, id)) ||
+      (!rbacEnforced() ? this.state.pinnedVersions[id] : null) ||
+      null
+
+    const cleanRequested = String(requestedVersion ?? '').trim().toLowerCase()
+    const targetHash = /^[0-9a-f]{6,64}$/.test(cleanRequested) ? cleanRequested : pinnedVersion
+    if (targetHash) {
+      const fromRelease = await this.versionStore.readReleaseFile(id, targetHash, file)
+      if (fromRelease != null) return fromRelease
+    }
+    if (pinnedVersion && pinnedVersion !== targetHash) {
+      const fromPin = await this.versionStore.readReleaseFile(id, pinnedVersion, file)
+      if (fromPin != null) return fromPin
+    }
     const hit = await this.findPluginDir(id)
     if (!hit) throw new Error('not found')
     const path = join(hit, file)
@@ -1234,8 +1997,9 @@ export async function openStore(ctx: Context) {
         route.send(400, { error: '需要空间' })
         return
       }
+      const requestedVersion = route.query.get('v')
       const body = await runWithRequestWorkspace(requestedWorkspace, () =>
-        store.readInstalledFile(route.params.id, route.params.file),
+        store.readInstalledFile(route.params.id, route.params.file, requestedVersion),
       )
       const mime = route.params.file.endsWith('.js')
         ? 'text/javascript; charset=utf-8'
@@ -1243,13 +2007,85 @@ export async function openStore(ctx: Context) {
       route.res.writeHead(200, {
         'content-type': mime,
         'Access-Control-Allow-Origin': '*',
-        'Cache-Control': storeFileCacheControl(route.query.get('v')),
+        'Cache-Control': storeFileCacheControl(requestedVersion),
       })
       route.res.end(body)
     } catch {
       route.send(404, { error: 'not found' })
     }
   })
+
+  ctx.http.route('GET', '/api/plugin-store/:id/versions', async (route) => {
+    try {
+      route.send(200, await store.listVersions(route.params.id))
+    } catch (error) {
+      route.send(400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/plugin-store/:id/install-version', async (route) => {
+    try {
+      const body = (await route.json().catch(() => ({}))) as { version?: string }
+      route.send(200, await store.installVersion(route.params.id, body.version))
+    } catch (error) {
+      route.send(400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/plugin-store/:id/uninstall-mine', async (route) => {
+    try {
+      route.send(200, await store.uninstallMyInstall(route.params.id))
+    } catch (error) {
+      route.send(400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/plugin-store/:id/rollback-source', async (route) => {
+    try {
+      const body = (await route.json().catch(() => ({}))) as { ref?: string; sourceHash?: string; version?: string; repack?: boolean }
+      const ref = String(body.ref ?? body.sourceHash ?? body.version ?? '').trim()
+      if (!ref) {
+        route.send(400, { error: '缺少要回溯的快照 ref（如 s1 / v1 / 哈希）' })
+        return
+      }
+      route.send(200, await store.rollbackSource(route.params.id, ref, { repack: body.repack === true }))
+    } catch (error) {
+      route.send(400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/plugin-store/:id/takedown', async (route) => {
+    try {
+      const body = (await route.json().catch(() => ({}))) as { active?: boolean; reason?: string }
+      if (body.active === false) {
+        route.send(200, await store.liftTakedown(route.params.id))
+      } else {
+        route.send(200, await store.takedownPlugin(route.params.id, String(body.reason ?? '')))
+      }
+    } catch (error) {
+      route.send(403, { error: error instanceof Error ? error.message : String(error) })
+    }
+  })
+
+  ctx.http.route('GET', '/api/plugin-store/:id/download', async (route) => {
+    try {
+      const requestedWorkspace = String(route.query.get('workspaceId') ?? currentRequestWorkspaceId()).trim()
+      const requestedVersion = route.query.get('v') ?? undefined
+      const pack = await (requestedWorkspace
+        ? runWithRequestWorkspace(requestedWorkspace, () => store.downloadReleaseZip(route.params.id, requestedVersion))
+        : store.downloadReleaseZip(route.params.id, requestedVersion))
+      route.res.writeHead(200, {
+        'content-type': 'application/zip',
+        'content-disposition': `attachment; filename="${pack.filename}"`,
+        'content-length': String(pack.buffer.length),
+        'cache-control': 'no-store',
+      })
+      route.res.end(pack.buffer)
+    } catch (error) {
+      route.send(400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  })
+
   ctx.http.route('GET', '/api/plugins/catalog', async (route) => {
     const accountId = currentAccountId()
     const workspaceId = currentRequestWorkspaceId()
@@ -1263,6 +2099,10 @@ export async function openStore(ctx: Context) {
       name: item.name,
       blurb: item.blurb,
       version: item.codeVersion ?? '',
+      versionLabel: item.versionLabel ?? '',
+      latestVersion: item.latestVersion ?? item.codeVersion ?? '',
+      latestVersionLabel: item.latestVersionLabel ?? item.versionLabel ?? '',
+      detached: Boolean(item.detached),
       hasWeb: item.hasWeb,
       hasHost: item.hasHost,
       available: item.enabled,

@@ -134,10 +134,14 @@ export class HubService extends Service {
       .filter((plugin) => allowed.has(plugin.id))
       .map((plugin) => {
         if (!isStorePackage(plugin.packageName) || !plugin.web) return plugin
-        const separator = plugin.web.includes('?') ? '&' : '?'
+        const pinned = store?.pinnedPluginVersion?.(accountId, workspaceId, plugin.id)
+        const baseWeb = pinned
+          ? `/api/plugin-store/files/${encodeURIComponent(plugin.id)}/web.js?v=${encodeURIComponent(pinned)}`
+          : plugin.web
+        const separator = baseWeb.includes('?') ? '&' : '?'
         return {
           ...plugin,
-          web: `${plugin.web}${separator}workspaceId=${encodeURIComponent(workspaceId)}`,
+          web: `${baseWeb}${separator}workspaceId=${encodeURIComponent(workspaceId)}`,
         }
       })
     const allowDebugEvents =
