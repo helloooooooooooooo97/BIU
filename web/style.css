@@ -6572,7 +6572,7 @@ html.dark .composer-model-flyout {
 }
 
 .shell-side-places {
-  margin-bottom: 0;
+  margin: -5px 0 0;
 }
 
 .shell-side-places .app-side-actions-item {
