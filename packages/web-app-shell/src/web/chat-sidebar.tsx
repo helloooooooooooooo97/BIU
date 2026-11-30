@@ -160,7 +160,7 @@ function formatSessionTime(ts?: number, now = Date.now()): string {
 
 type AgentSubView = '' | 'trajectory'
 
-const SESSION_SUB_ROWS_PX = SESSION_ROW_PX * 2 + 2
+const SESSION_SUB_ROWS_PX = SESSION_ROW_PX + 2
 
 const SessionRow = memo(function SessionRow({
   item,
@@ -218,8 +218,8 @@ const SessionRow = memo(function SessionRow({
       <button
         type="button"
         className="group/fold relative grid size-6 shrink-0 cursor-pointer place-items-center border-0 bg-transparent p-0 text-inherit"
-        title={expanded ? `收起 ${item.title} 的轨迹与用量` : `展开 ${item.title} 的轨迹与用量`}
-        aria-label={expanded ? `收起 ${item.title} 的轨迹与用量` : `展开 ${item.title} 的轨迹与用量`}
+        title={expanded ? `收起 ${item.title} 的轨迹` : `展开 ${item.title} 的轨迹`}
+        aria-label={expanded ? `收起 ${item.title} 的轨迹` : `展开 ${item.title} 的轨迹`}
         aria-expanded={expanded}
         data-testid={`sidebar-session-fold-${item.id}`}
         onClick={(event) => {

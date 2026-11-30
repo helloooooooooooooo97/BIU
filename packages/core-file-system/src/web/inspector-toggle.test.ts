@@ -1592,12 +1592,10 @@ test('Escape does not pop record detail back to the list crumb', () => {
   assert.match(browser, /parentCrumbTarget\(crumbs\)/)
 })
 
-test('inspector view menu offers share, star, and width, and detail keeps width too', () => {
+test('inspector view action renders direct star button without share or layout config, and detail keeps layout config', () => {
   const menu = readFileSync(resolve(import.meta.dirname, './pane-more-menu.tsx'), 'utf8')
   assert.match(browser, /<ViewPaneMenu/)
   assert.match(browser, /if \(!inspectorPaneId \|\| !embed \|\| detailId\) return/)
-  assert.match(browser, /kind: 'view'/)
-  assert.match(menu, /data-testid="fsdb-view-share"/)
   assert.match(menu, /data-testid="fsdb-view-star"/)
   assert.match(menu, /data-testid="fsdb-pane-config"/)
   assert.match(menu, /布局配置/)
@@ -1607,8 +1605,9 @@ test('inspector view menu offers share, star, and width, and detail keeps width 
   assert.doesNotMatch(menu, /data-testid="fsdb-pane-width-narrow"/)
   assert.doesNotMatch(menu, />\s*配置\s*</)
   const viewMenu = menu.slice(menu.indexOf('function ViewPaneMenu'), menu.length)
-  assert.ok(viewMenu.indexOf('data-testid="fsdb-view-share"') < viewMenu.indexOf('data-testid="fsdb-view-star"'))
-  assert.ok(viewMenu.indexOf('data-testid="fsdb-view-star"') < viewMenu.indexOf('<PaneConfigMenuItem'))
+  assert.doesNotMatch(viewMenu, /data-testid="fsdb-view-share"/)
+  assert.doesNotMatch(viewMenu, /<PaneConfigMenuItem/)
+  assert.match(viewMenu, /data-testid="fsdb-view-star"/)
   assert.match(detail, /<PaneConfigMenuItem \/>/)
 })
 

@@ -117,4 +117,9 @@ describe('agent sidebar fold for trajectory & usage with in-place breadcrumb', (
     assert.match(shell, /data-testid="agent-stage-trajectory"/)
     assert.doesNotMatch(shell, /data-testid="agent-stage-usage"/)
   })
+
+  it('allocates single-row height for expanded trajectory subview without trailing blank gap', () => {
+    const sidebar = readFileSync(resolve(import.meta.dirname, './chat-sidebar.tsx'), 'utf8')
+    assert.match(sidebar, /const SESSION_SUB_ROWS_PX = SESSION_ROW_PX \+ 2/)
+  })
 })

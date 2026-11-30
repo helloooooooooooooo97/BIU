@@ -1,28 +1,12 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
 import {
-  AcademicCapIcon,
-  ChatBubbleLeftRightIcon,
-  CheckCircleIcon,
-  CircleStackIcon,
   LinkIcon,
   LinkSlashIcon,
-  ListBulletIcon,
-  EllipsisHorizontalIcon,
   PlusIcon,
   Squares2X2Icon,
   XMarkIcon,
-  TableCellsIcon,
-  ViewColumnsIcon,
-  CursorArrowRaysIcon,
-  DocumentIcon,
-  PuzzlePieceIcon,
-  RectangleGroupIcon,
-  TagIcon,
-  BoltIcon,
   ChevronDoubleLeftIcon,
   ChevronDoubleRightIcon,
-  EyeIcon,
 } from '@heroicons/react/16/solid'
 import { chromeIcon } from './chrome-icon.ts'
 import {
@@ -33,15 +17,11 @@ import { useSlotEntries } from '@biu/web-slots'
 import type { SlotsService } from '@biu/web-slots'
 import { inspectorTabFromEvent, requestInspectorAction, shellColumnStartWidth } from './chat-overlay.ts'
 import { getThemeVersion, readLayout, subscribeTheme } from './theme.ts'
-import { getInspectorCaption, getInspectorCaptionVersion, subscribeInspectorCaptions } from './inspector-captions.ts'
-import { inspectorCollectionMeta, inspectorHomeRank, inspectorPanelMatches, inspectorPlusPinRank, inspectorViewProps, isInspectorHomeOffer, nextRepeatableTabId, pruneOpenedForCollections, resolveInspectorTab, slotTabId, touchInspectorMountedPanes } from './inspector-panels.ts'
+import { inspectorCollectionMeta, inspectorHomeRank, inspectorPanelMatches, inspectorViewProps, isInspectorHomeOffer, nextRepeatableTabId, pruneOpenedForCollections, resolveInspectorTab, slotTabId, touchInspectorMountedPanes } from './inspector-panels.ts'
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
-import { RecordIconView } from '@biu/biu-ui/record-icon'
-import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
-import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
+import { resolveSessionMascot } from '@biu/public-mascot'
 import {
   InspectorHomeCatalog,
-  bindInspectorPaneMenuDismiss,
   getInspectorPaneMenu,
   getInspectorPaneMenuVersion,
   isInspectorPaneAbandoned,
@@ -56,6 +36,7 @@ import { mergeInspectorBind, normalizeInspectorBind, type SessionInspectorBind }
 const LOCAL_INSPECTOR_BIND_KEY = 'biu.inspector.bind'
 export const INDEPENDENT_INSPECTOR_BIND_KEY = 'biu.inspector.independent.bind'
 export const INSPECTOR_MODE_STORAGE_KEY = 'biu.inspector.mode'
+export const INSPECTOR_CATALOG_TAB_ID = 'catalog'
 
 export type InspectorFollowMode = 'follow' | 'independent'
 
@@ -92,53 +73,6 @@ function writeLocalInspectorBind(bind: SessionInspectorBind, key = LOCAL_INSPECT
   } catch {
     /* ignore */
   }
-}
-
-function captionTableIcon(icon?: string) {
-  const name = (icon ?? '').trim().toLowerCase()
-  if (name === 'puzzle-piece' || name === 'puzzle') return PuzzlePieceIcon
-  if (name === 'tag' || name === 'rectangle-stack' || name === 'collection') return TagIcon
-  if (name === 'rectangle-group' || name === 'squares-2x2' || name === 'widgets') return RectangleGroupIcon
-  if (name === 'check-circle' || name === 'check' || name === 'clipboard-document-list' || name === 'clipboard') return CheckCircleIcon
-  if (name === 'chat-bubble' || name === 'chat-bubble-left-right') return ChatBubbleLeftRightIcon
-  if (name === 'cursor' || name === 'cursor-arrow-rays') return CursorArrowRaysIcon
-  if (name === 'document' || name === 'document-text' || name === 'page') return DocumentIcon
-  if (name === 'academic-cap' || name === 'skill' || name === 'skills') return AcademicCapIcon
-  if (name === 'link' || name === 'mcp') return LinkIcon
-  if (name === 'bolt') return BoltIcon
-  if (name === 'eye') return EyeIcon
-  if (name === 'circle-stack' || name === 'data' || name === 'database') return CircleStackIcon
-  return TableCellsIcon
-}
-
-function PaneLeafIcon({
-  kind,
-  mode,
-  icon,
-  emoji,
-  Fallback,
-}: {
-  kind?: string
-  mode?: string
-  icon?: string
-  emoji?: string
-  Fallback?: ComponentType<{ className?: string }>
-}) {
-  if (kind === 'record' && emoji) {
-    return <RecordIconView value={emoji} className="fsdb-record-emoji" />
-  }
-  if (kind === 'record' || kind === 'collection') {
-    const Glyph = captionTableIcon(icon)
-    return <Glyph {...chromeIcon} />
-  }
-  if (kind === 'view') {
-    if (mode === 'queue') return <ListBulletIcon {...chromeIcon} />
-    if (mode === 'board') return <ViewColumnsIcon {...chromeIcon} />
-    if (mode === 'cards') return <Squares2X2Icon {...chromeIcon} />
-    return <TableCellsIcon {...chromeIcon} />
-  }
-  if (Fallback) return <Fallback {...chromeIcon} />
-  return <Squares2X2Icon {...chromeIcon} />
 }
 
 export const InspectorStagePane = memo(function InspectorStagePane({
@@ -209,7 +143,6 @@ export const SessionInspector = memo(function SessionInspector({
   const sessionLabel = (currentSession?.title || '').trim() || (sessionIdentity ? `${sessionIdentity.shape}` : '')
   const focusCallId = useSessionView((state) => state.focusCallId)
   const extras = useSlotEntries(slots, 'inspector-panels')
-  const captionRev = useSyncExternalStore(subscribeInspectorCaptions, getInspectorCaptionVersion, () => 0)
   const paneMenuRev = useSyncExternalStore(subscribeInspectorPaneMenu, getInspectorPaneMenuVersion, () => 0)
   const extraTabs = useMemo(() => {
     return [...extras]
@@ -233,9 +166,8 @@ export const SessionInspector = memo(function SessionInspector({
         }]
       })
   }, [extras, sessionId])
-  const allowedTabs = useMemo(() => extraTabs.map((item) => item.id), [extraTabs])
+  const allowedTabs = useMemo(() => [...extraTabs.map((item) => item.id), INSPECTOR_CATALOG_TAB_ID], [extraTabs])
   const displayTabs = extraTabs.filter((item) => !item.action)
-  const toolTabs = extraTabs.filter((item) => item.action)
 
   const [inspectorMode, setInspectorMode] = useState<InspectorFollowMode>(() => readInspectorMode())
   const inspectorModeRef = useRef<InspectorFollowMode>(inspectorMode)
@@ -246,14 +178,6 @@ export const SessionInspector = memo(function SessionInspector({
   const [opened, setOpened] = useState<string[]>([])
   const inspectorReady = useSessionView((state) => state.inspectorReady)
   const sessionInspector = useSessionView((state) => state.sessionInspector)
-  const [plusOpen, setPlusOpen] = useState(false)
-  const [moreOpen, setMoreOpen] = useState(false)
-  const plusRef = useRef<HTMLDivElement>(null)
-  const moreRef = useRef<HTMLDivElement>(null)
-  const moreMenuRef = useRef<HTMLDivElement>(null)
-  const [morePos, setMorePos] = useState<{ right: number; top: number } | null>(null)
-  const plusMenuRef = useRef<HTMLDivElement>(null)
-  const [plusPos, setPlusPos] = useState<{ right: number; top: number } | null>(null)
   const tabsRef = useRef<HTMLDivElement>(null)
   const hydratingRef = useRef(false)
   const hydrateSeqRef = useRef(0)
@@ -501,39 +425,8 @@ export const SessionInspector = memo(function SessionInspector({
     else sessionView.releaseTrajectory()
   }, [open, tab, sessionId, sessionView, extraTabs])
 
-  useLayoutEffect(() => {
-    if (!plusOpen) {
-      setPlusPos(null)
-      return
-    }
-    const box = plusRef.current?.getBoundingClientRect()
-    if (!box) return
-    setPlusPos({
-      right: Math.max(8, window.innerWidth - box.right),
-      top: box.bottom + 4,
-    })
-  }, [plusOpen])
-
   useSyncExternalStore(subscribeTheme, getThemeVersion, () => 0)
   const inspectorOnLeft = readLayout() === 'inspector-left'
-
-  useLayoutEffect(() => {
-    if (!moreOpen) {
-      setMorePos(null)
-      return
-    }
-    const box = moreRef.current?.getBoundingClientRect()
-    if (!box) return
-    setMorePos({
-      right: Math.max(8, window.innerWidth - box.right),
-      top: box.bottom + 4,
-    })
-  }, [moreOpen])
-
-  useEffect(() => {
-    if (!moreOpen) return
-    return bindInspectorPaneMenuDismiss(() => setMoreOpen(false))
-  }, [moreOpen])
 
   useEffect(() => {
     const onMove = (event: PointerEvent) => {
@@ -571,6 +464,22 @@ export const SessionInspector = memo(function SessionInspector({
     () =>
       opened.flatMap((openedId) => {
         if (isInspectorPaneAbandoned(openedId)) return []
+        if (slotTabId(openedId) === INSPECTOR_CATALOG_TAB_ID) {
+          return [{
+            entry: null,
+            id: openedId,
+            label: '数据目录',
+            Icon: Squares2X2Icon as ComponentType<{ className?: string }> | undefined,
+            iconName: '',
+            description: '',
+            Tab: undefined as ComponentType<Record<string, unknown>> | undefined,
+            ensureTrajectory: false,
+            focusOnCall: false,
+            common: false,
+            repeatable: true,
+            action: '',
+          }]
+        }
         const item = displayTabs.find((tabItem) => tabItem.id === slotTabId(openedId))
         if (!item) return []
         return [{ ...item, id: openedId }]
@@ -584,7 +493,7 @@ export const SessionInspector = memo(function SessionInspector({
     return next
   }, [open, tab, opened])
   const mountedSet = useMemo(() => new Set(mountedPanes), [mountedPanes])
-  const extraActive = headerTabs.find((item) => item.id === tab)
+  const extraActive = headerTabs.find((item) => item.id === tab && slotTabId(item.id) !== INSPECTOR_CATALOG_TAB_ID)
   const homeOffers = useMemo(
     () =>
       displayTabs
@@ -628,15 +537,22 @@ export const SessionInspector = memo(function SessionInspector({
   const paintPaneRef = useRef<(paneId: string) => ReactNode>(() => null)
   paintPaneRef.current = (paneId) => {
     const item = headerTabs.find((tabItem) => tabItem.id === paneId)
-    const Pane = item?.entry.Component
+    const Pane = item?.entry?.Component
     if (!item || !Pane) return null
     return (
       <Pane
-        {...inspectorViewProps((item.entry.props?.() ?? {}) as Record<string, unknown>)}
+        {...inspectorViewProps((item.entry?.props?.() ?? {}) as Record<string, unknown>)}
         paneId={item.id}
         renderSlot={renderSlot}
       />
     )
+  }
+
+  function addCatalogTab() {
+    const liveOpened = openedRef.current.filter((id) => !isInspectorPaneAbandoned(id))
+    const instanceId = nextRepeatableTabId(INSPECTOR_CATALOG_TAB_ID)
+    persistOpened([...liveOpened, instanceId])
+    setTab(instanceId)
   }
 
   function pickOffer(item: (typeof extraTabs)[number]) {
@@ -645,20 +561,31 @@ export const SessionInspector = memo(function SessionInspector({
       return
     }
     const liveOpened = openedRef.current.filter((id) => !isInspectorPaneAbandoned(id))
+    const activeCatalogId = slotTabId(tabRef.current) === INSPECTOR_CATALOG_TAB_ID ? tabRef.current : ''
+    const replaceOrAppend = (targetId: string) => {
+      if (liveOpened.includes(targetId)) {
+        const next = activeCatalogId ? liveOpened.filter((id) => id !== activeCatalogId) : liveOpened
+        persistOpened(next)
+        setTab(targetId)
+        return
+      }
+      if (activeCatalogId && liveOpened.includes(activeCatalogId)) {
+        persistOpened(liveOpened.map((id) => (id === activeCatalogId ? targetId : id)))
+      } else {
+        persistOpened([...liveOpened, targetId])
+      }
+      setTab(targetId)
+    }
     if (item.repeatable) {
       const existing = reuseInspectorOfferPane(item.id, liveOpened)
       if (existing) {
-        persistOpened(liveOpened.includes(existing) ? liveOpened : [...liveOpened, existing])
-        setTab(existing)
+        replaceOrAppend(existing)
         return
       }
-      const instanceId = nextRepeatableTabId(item.id)
-      persistOpened([...liveOpened, instanceId])
-      setTab(instanceId)
+      replaceOrAppend(nextRepeatableTabId(item.id))
       return
     }
-    persistOpened(liveOpened.includes(item.id) ? liveOpened : [...liveOpened, item.id])
-    setTab(item.id)
+    replaceOrAppend(item.id)
   }
 
   function closeOpenedTab(id: string) {
@@ -745,7 +672,7 @@ export const SessionInspector = memo(function SessionInspector({
             const active = tab === item.id
             const Tab = item.Tab
             if (Tab) {
-              const raw = (item.entry.props?.() ?? {}) as Record<string, unknown>
+              const raw = (item.entry?.props?.() ?? {}) as Record<string, unknown>
               const handlers = getTabHandlers(item.id)
               return (
                 <Tab
@@ -795,146 +722,18 @@ export const SessionInspector = memo(function SessionInspector({
             )
           })}
         </div>
-        <div className="inspector-head-tools">
-        {tab && getInspectorPaneMenu(tab) ? (
-        <div className="inspector-more" ref={moreRef}>
-          <button
-            type="button"
-            className={`chat-view-header-expand${moreOpen ? ' is-active' : ''}`}
-            title="更多"
-            aria-label="更多"
-            aria-expanded={moreOpen}
-            aria-haspopup="menu"
-            data-testid="inspector-more"
-            onClick={() => {
-              setPlusOpen(false)
-              setMoreOpen((prev) => !prev)
-            }}
-          >
-            <EllipsisHorizontalIcon {...chromeIcon} />
-          </button>
-          {moreOpen && morePos
-            ? createPortal(
-              <HeadlessDismiss
-                onDismiss={() => setMoreOpen(false)}
-                insideRef={moreRef}
-                inside={(node) => node instanceof Element && Boolean(node.closest('.fsdb-detail-more-menu, .inspector-more-menu'))}
-              >
-                <div
-                  ref={moreMenuRef}
-                  className="inspector-more-menu is-fixed"
-                  role="menu"
-                  data-biu-ignore
-                  data-testid="inspector-more-menu"
-                  data-caption-rev={captionRev}
-                  data-pane-menu-rev={paneMenuRev}
-                  style={{ right: morePos.right, top: morePos.top }}
-                >
-                  {getInspectorPaneMenu(tab)}
-                </div>
-              </HeadlessDismiss>,
-              document.body,
-            )
-            : null}
-        </div>
-        ) : null}
-        <div className="inspector-add" ref={plusRef}>
-          <button
-            type="button"
-            className={`chat-view-header-expand${plusOpen ? ' is-active' : ''}`}
-            title="添加"
-            aria-label="添加可展示的内容"
-            aria-expanded={plusOpen}
-            data-testid="inspector-add"
-            onClick={() => {
-              setMoreOpen(false)
-              setPlusOpen((prev) => !prev)
-            }}
-          >
-            <PlusIcon {...chromeIcon} />
-          </button>
-          {plusOpen && plusPos
-            ? createPortal(
-            <HeadlessDismiss onDismiss={() => setPlusOpen(false)} insideRef={plusRef}>
-            <div
-              ref={plusMenuRef}
-              className="inspector-add-menu is-fixed"
-              role="menu"
-              data-biu-ignore
-              data-testid="inspector-add-menu"
-              data-caption-rev={captionRev}
-              style={{ right: plusPos.right, top: plusPos.top }}
-            >
-              {sessionId && sessionIdentity ? (
-                <div className={`inspector-add-owner${headerTabs.length ? ' has-open' : ''}`} data-testid="inspector-add-owner">
-                  <SidebarMascot
-                    size={22}
-                    sessionId={sessionId}
-                    identity={sessionIdentity}
-                    busy={sessionBusy}
-                    animate={false}
-                    title={sessionLabel}
-                  />
-                  <span className="min-w-0 flex-1 truncate">{sessionLabel}</span>
-                </div>
-              ) : null}
-              {headerTabs.map((item) => {
-                const caption = getInspectorCaption(item.id)
-                return (
-                  <div key={item.id} className={`inspector-add-row${tab === item.id ? ' is-active' : ''}`}>
-                    <button
-                      type="button"
-                      className="inspector-add-row-main"
-                      role="menuitem"
-                      onClick={() => setTab(item.id)}
-                      data-testid={`inspector-offer-${item.id}`}
-                    >
-                      <PaneLeafIcon kind={caption?.kind} mode={caption?.mode} icon={caption?.icon} emoji={caption?.emoji} Fallback={item.Icon} />
-                      <span className="min-w-0 flex-1 truncate">{caption?.label || item.label}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="inspector-add-close"
-                      title="关闭"
-                      aria-label="关闭此栏"
-                      data-testid={`inspector-tab-remove-${item.id}`}
-                      onClick={(event) => {
-                        event.preventDefault()
-                        event.stopPropagation()
-                        closeOpenedTab(item.id)
-                      }}
-                    >
-                      <XMarkIcon {...chromeIcon} />
-                    </button>
-                  </div>
-                )
-              })}
-              <div className="inspector-add-foot">
-                {[
-                  ...toolTabs,
-                  ...displayTabs.filter((item) => item.repeatable || !opened.some((id) => slotTabId(id) === item.id)),
-                ]
-                  .sort((a, b) => inspectorPlusPinRank(a.id) - inspectorPlusPinRank(b.id))
-                  .map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className="inspector-catalog-item"
-                      role="menuitem"
-                      onClick={() => pickOffer(item)}
-                      data-testid={item.action ? `inspector-offer-${item.id}` : `inspector-offer-add-${item.id}`}
-                    >
-                      {item.Icon ? <item.Icon {...chromeIcon} /> : <Squares2X2Icon {...chromeIcon} />}
-                      <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                    </button>
-                  ))}
-              </div>
-            </div>
-            </HeadlessDismiss>,
-            document.body,
-          )
-          : null}
-        </div>
+        <div className="inspector-head-tools" data-pane-menu-rev={paneMenuRev}>
+        {tab ? getInspectorPaneMenu(tab) : null}
+        <button
+          type="button"
+          className="chat-view-header-expand"
+          title="新建数据目录"
+          aria-label="新建数据目录"
+          data-testid="inspector-add"
+          onClick={addCatalogTab}
+        >
+          <PlusIcon {...chromeIcon} />
+        </button>
         {chatCollapsed && onExpandChat ? (
           <button
             type="button"
@@ -968,7 +767,7 @@ export const SessionInspector = memo(function SessionInspector({
 
       <div className="inspector-stage">
         {headerTabs.map((item) => (
-          item.entry.Component && mountedSet.has(item.id)
+          item.entry?.Component && mountedSet.has(item.id)
             ? <InspectorStagePane key={item.id} paneId={item.id} active={item.id === tab} paintRef={paintPaneRef} />
             : null
         ))}

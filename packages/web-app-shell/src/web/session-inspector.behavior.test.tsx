@@ -129,11 +129,20 @@ test('switching, closing, and resizing the inspector', () => {
   expect(widths.at(-1)).toBe(300)
 })
 
-test('the add menu reuses a page that is already open', () => {
+test('clicking plus directly adds a data catalog tab without a popover and picking an open page reuses it', () => {
+  registerShellDataBridge({
+    reuseInspectorOfferPane: (tabId, opened) => opened.find((id) => id === tabId || id.startsWith(`${tabId}::`)) ?? null,
+  })
   const { view, pages } = harness()
   fireEvent.click(view.getByTestId('inspector-add'))
-  expect(view.getByTestId('inspector-add-menu')).toBeTruthy()
-  fireEvent.click(view.getByTestId('inspector-offer-add-database:/pages'))
+  expect(view.queryByTestId('inspector-add-menu')).toBeNull()
+  const tabsAfterAdd = [...view.container.querySelectorAll('[role="tab"]')]
+  expect(tabsAfterAdd.length).toBe(3)
+  expect(tabsAfterAdd.at(-1)?.textContent).toContain('数据目录')
+  expect(view.getByTestId('inspector-catalog').className).toContain('is-active')
+
+  // 从新建的数据目录中点选已打开的页面，复用该页面并替换掉临时数据目录标签
+  fireEvent.click(view.getByTestId('inspector-empty-database:/pages'))
   expect(view.container.querySelectorAll('[role="tab"]').length).toBe(2)
   expect(view.container.querySelectorAll('[data-pane]').length).toBe(1)
   expect(view.getByTestId(`inspector-${pages}`).className).toContain('is-active')
