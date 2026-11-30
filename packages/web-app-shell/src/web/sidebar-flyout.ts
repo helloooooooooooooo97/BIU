@@ -22,10 +22,12 @@ export function shouldKeepSidebarFlyout(
   panelWidth: number,
   viewportWidth = Number.POSITIVE_INFINITY,
   viewportHeight = 0,
+  side: 'left' | 'right' = 'left',
 ) {
   if (clientX < 0 || clientX > viewportWidth) return false
-  if (clientX <= SIDEBAR_FLYOUT_EDGE && isSidebarFlyoutWakeY(clientY, viewportHeight)) return true
-  if (peeking && clientX <= panelWidth + 8) return true
+  const edgeDist = side === 'right' && Number.isFinite(viewportWidth) ? viewportWidth - clientX : clientX
+  if (edgeDist <= SIDEBAR_FLYOUT_EDGE && isSidebarFlyoutWakeY(clientY, viewportHeight)) return true
+  if (peeking && edgeDist <= panelWidth + 8) return true
   return false
 }
 

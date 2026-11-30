@@ -4,6 +4,21 @@ import { getWorkspaceProfile } from './data-bridge.ts'
 
 export type ThemeMode = 'light' | 'dark'
 export type ThemeAccent = 'blue' | 'purple' | 'green' | 'orange' | 'pink' | 'red'
+export type ShellLayoutMode = 'default' | 'inspector-left' | 'mirrored'
+
+export const SHELL_LAYOUTS: ReadonlyArray<{
+  id: ShellLayoutMode
+  label: string
+  hint: string
+  columns: readonly ['sidebar' | 'chat' | 'inspector', 'sidebar' | 'chat' | 'inspector', 'sidebar' | 'chat' | 'inspector']
+}> = [
+  { id: 'default', label: '标准（左中右）', hint: '侧栏 · 会话 · 检查器', columns: ['sidebar', 'chat', 'inspector'] },
+  { id: 'inspector-left', label: '检查器居左', hint: '侧栏 · 检查器 · 会话', columns: ['sidebar', 'inspector', 'chat'] },
+  { id: 'mirrored', label: '镜像（右中左）', hint: '检查器 · 会话 · 侧栏', columns: ['inspector', 'chat', 'sidebar'] },
+]
+
+const LAYOUT_SET = new Set<ShellLayoutMode>(SHELL_LAYOUTS.map((item) => item.id))
+const LAYOUT_STORAGE_KEY = 'biu.theme.layout'
 
 export const THEME_ACCENTS: ReadonlyArray<{ id: ThemeAccent; label: string; colorVar: string }> = [
   { id: 'blue', label: '海蓝', colorVar: 'var(--biu-color-ink-blue)' },
@@ -18,11 +33,16 @@ const ACCENT_SET = new Set<ThemeAccent>(THEME_ACCENTS.map((item) => item.id))
 
 let current: ThemeMode | null = null
 let currentAccent: ThemeAccent | null = null
+let currentLayout: ShellLayoutMode | null = null
 let themeVersion = 0
 const themeListeners = new Set<() => void>()
 
 function normalizeAccent(value: unknown): ThemeAccent | null {
   return typeof value === 'string' && ACCENT_SET.has(value as ThemeAccent) ? (value as ThemeAccent) : null
+}
+
+function normalizeLayout(value: unknown): ShellLayoutMode | null {
+  return typeof value === 'string' && LAYOUT_SET.has(value as ShellLayoutMode) ? (value as ShellLayoutMode) : null
 }
 
 export function subscribeTheme(listener: () => void) {
@@ -114,9 +134,41 @@ export async function persistAccent(accent: ThemeAccent) {
   applyAccent(next)
 }
 
+export function readLayout(): ShellLayoutMode {
+  if (currentLayout) return currentLayout
+  if (typeof document !== 'undefined') {
+    const attr = normalizeLayout(document.documentElement.getAttribute('data-shell-layout'))
+    if (attr) return attr
+  }
+  try {
+    const saved = normalizeLayout(readStorageString(LAYOUT_STORAGE_KEY, 'local'))
+    if (saved) return saved
+  } catch {
+    /* ignore */
+  }
+  return 'default'
+}
+
+export function applyLayout(layout: ShellLayoutMode) {
+  const next = normalizeLayout(layout) ?? 'default'
+  currentLayout = next
+  themeVersion += 1
+  if (typeof document !== 'undefined') {
+    try {
+      writeStorageString(LAYOUT_STORAGE_KEY, next, { area: 'local' })
+    } catch {
+      /* ignore */
+    }
+    if (next === 'default') document.documentElement.removeAttribute('data-shell-layout')
+    else document.documentElement.setAttribute('data-shell-layout', next)
+  }
+  for (const listener of themeListeners) listener()
+}
+
 export function applyStoredTheme() {
   applyTheme(readTheme())
   applyAccent(readAccent())
+  applyLayout(readLayout())
 }
 
 /** 从 workspace profile 读主题，不经过 localStorage。 */

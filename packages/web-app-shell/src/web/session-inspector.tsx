@@ -30,6 +30,7 @@ import {
 import { useSlotEntries } from '@biu/web-slots'
 import type { SlotsService } from '@biu/web-slots'
 import { inspectorTabFromEvent, requestInspectorAction, shellColumnStartWidth } from './chat-overlay.ts'
+import { readLayout } from './theme.ts'
 import { getInspectorCaption, getInspectorCaptionVersion, subscribeInspectorCaptions } from './inspector-captions.ts'
 import { inspectorCollectionMeta, inspectorHomeRank, inspectorPanelMatches, inspectorPlusPinRank, inspectorViewProps, isInspectorHomeOffer, nextRepeatableTabId, pruneOpenedForCollections, resolveInspectorTab, slotTabId, touchInspectorMountedPanes } from './inspector-panels.ts'
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
@@ -423,7 +424,8 @@ export const SessionInspector = memo(function SessionInspector({
     const onMove = (event: PointerEvent) => {
       const drag = dragRef.current
       if (!drag) return
-      const next = drag.startWidth + (drag.startX - event.clientX)
+      const delta = readLayout() === 'default' ? drag.startX - event.clientX : event.clientX - drag.startX
+      const next = drag.startWidth + delta
       drag.last = next
       if (onWidthLive) onWidthLive(next)
       else onWidthChange(next)

@@ -1,7 +1,7 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { resetWorkspaceProfileGet } from './data-bridge.ts'
-import { applyTheme, hydrateTheme, persistTheme, readTheme } from './theme.ts'
+import { applyLayout, applyTheme, hydrateTheme, persistTheme, readLayout, readTheme } from './theme.ts'
 
 test('readTheme follows the document class and persistTheme posts the profile', async () => {
   document.documentElement.classList.remove('dark', 'light')
@@ -54,4 +54,21 @@ test('hydrateTheme applies the host profile without localStorage', async () => {
     globalThis.fetch = originalFetch
     resetWorkspaceProfileGet()
   }
+})
+
+test('applyLayout toggles data-shell-layout attribute and persists to localStorage', () => {
+  applyLayout('default')
+  assert.equal(readLayout(), 'default')
+  assert.equal(document.documentElement.getAttribute('data-shell-layout'), null)
+
+  applyLayout('inspector-left')
+  assert.equal(readLayout(), 'inspector-left')
+  assert.equal(document.documentElement.getAttribute('data-shell-layout'), 'inspector-left')
+
+  applyLayout('mirrored')
+  assert.equal(readLayout(), 'mirrored')
+  assert.equal(document.documentElement.getAttribute('data-shell-layout'), 'mirrored')
+
+  applyLayout('default')
+  assert.equal(document.documentElement.getAttribute('data-shell-layout'), null)
 })
