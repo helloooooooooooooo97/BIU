@@ -70,7 +70,6 @@ const INSPECTOR_HOME_PATHS = [
   '/channels',
   '/agents',
   '/pages',
-  '/editor-blocks',
   '/tags',
   '/plugins',
   '/skills',
@@ -79,6 +78,7 @@ const INSPECTOR_HOME_PATHS = [
   '/views',
   '/notices',
   '/comments',
+  '/editor-blocks',
   '/trash',
 ] as const
 
@@ -114,8 +114,8 @@ const INSPECTOR_COLLECTION_META: Record<string, Omit<InspectorCollectionMeta, 'p
     description: '存放文档、笔记与知识库页面，支持树形层级组织、富文本编辑、标签归类与分享协作。',
   },
   '/editor-blocks': {
-    group: '核心数据',
-    groupTone: 'core',
+    group: '系统数据',
+    groupTone: 'system',
     description: '索引页面正文中嵌入的画板、HTML、数据库等交互块，便于集中查看与更新组件数据。',
   },
   '/tags': {

@@ -38,7 +38,13 @@ test('inspector home lists all visible data collections in sidebar order with de
   assert.ok(inspectorHomeRank('database:/plugins') < inspectorHomeRank('database:/skills'))
   assert.ok(inspectorHomeRank('database:/skills') < inspectorHomeRank('database:/mcp'))
   assert.ok(inspectorHomeRank('database:/mcp') < inspectorHomeRank('database:/workspace-members'))
-  assert.ok(inspectorHomeRank('database:/workspace-members') < inspectorHomeRank('database:/trash'))
+  assert.ok(inspectorHomeRank('database:/workspace-members') < inspectorHomeRank('database:/comments'))
+  assert.ok(inspectorHomeRank('database:/comments') < inspectorHomeRank('database:/editor-blocks'))
+  assert.ok(inspectorHomeRank('database:/editor-blocks') < inspectorHomeRank('database:/trash'))
+  assert.equal(inspectorCollectionMeta('database:/editor-blocks').group, '系统数据')
+  assert.equal(inspectorCollectionMeta('database:/editor-blocks').groupTone, 'system')
+  assert.equal(inspectorCollectionMeta('database:/comments').group, '系统数据')
+  assert.equal(inspectorCollectionMeta('database:/comments').groupTone, 'system')
 
   for (const id of [
     'database:/data',

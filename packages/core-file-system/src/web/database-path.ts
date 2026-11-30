@@ -80,19 +80,20 @@ export function isRecordTreeCollection(path: string) {
   return normalized === PAGES_COLLECTION_PATH
 }
 
-/** 侧栏「核心数据」：聊天、代理、页面、组件。 */
+/** 侧栏「核心数据」：聊天、代理、页面。 */
 const CORE_COLLECTION_ORDER = [
   CHANNELS_COLLECTION_PATH,
   AGENTS_COLLECTION_PATH,
   PAGES_COLLECTION_PATH,
-  PAGE_BLOCKS_COLLECTION_PATH,
 ] as const
 
-/** 侧栏「系统数据」：成员、视图、通知、回收站。 */
+/** 侧栏「系统数据」：成员、视图、通知、批注、组件、回收站。 */
 const SYSTEM_SIDEBAR_ORDER = [
   WORKSPACE_MEMBERS_COLLECTION_PATH,
   VIEWS_COLLECTION_PATH,
   NOTICES_COLLECTION_PATH,
+  COMMENTS_COLLECTION_PATH,
+  PAGE_BLOCKS_COLLECTION_PATH,
   TRASH_COLLECTION_PATH,
 ] as const
 
@@ -156,7 +157,7 @@ export function dataSidebarKind(path: string): 'user' | 'system' | 'public' {
   if ((PUBLIC_COLLECTION_ORDER as readonly string[]).includes(normalized)) return 'public'
   if ((CORE_COLLECTION_ORDER as readonly string[]).includes(normalized)) return 'user'
   if ((SYSTEM_SIDEBAR_ORDER as readonly string[]).includes(normalized)) return 'system'
-  if (isSystemCollection(normalized)) return 'system'
+  if (isSystemCollection(normalized) || isIndexCollection(normalized)) return 'system'
   return 'user'
 }
 
