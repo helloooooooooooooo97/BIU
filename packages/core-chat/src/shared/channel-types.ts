@@ -151,6 +151,11 @@ export interface ChannelParticipantPreview {
   mascot?: SessionMascot
 }
 
+export function workspaceDefaultChannelId(workspaceId?: string): string {
+  const safe = String(workspaceId ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '_') || 'local'
+  return `ws_default_${safe}`
+}
+
 export interface ChannelSummary {
   id: string
   workspaceId: string
@@ -181,6 +186,8 @@ export interface ChannelSummary {
   pinned?: boolean
   hidden?: boolean
   canManage?: boolean
+  /** 空间默认群聊（空间群）：每个空间自动保留一个，不可删除/解散、不可退出、不可改为私有 */
+  isWorkspaceDefault?: boolean
   /** 是否允许当前用户将通用访问切换为「空间全员」（仅内部成员可切换，对齐 AuthorizationService） */
   canChangeAccessMode?: boolean
   /** 公告频道仅管理员可发顶层公告；空间只读成员/访客为 false */

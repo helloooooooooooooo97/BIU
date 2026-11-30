@@ -94,11 +94,12 @@ describe('channelsCollection (/channels)', () => {
       asUser(bob.id, () => service.addMember(created.channel.id, 'agent', 'ag-bob'))
       const dm = asUser(alice.id, () => service.openOrCreateDm(bob.id))
 
-      // Alice & Bob 可见群聊与私聊；非成员 Carol 看不到
+      // Alice & Bob 可见群聊、私聊及默认空间群；非群成员 Carol 仅可见默认空间群，看不到私有群聊与私聊
       const aliceList = await asUser(alice.id, () => collection.list())
-      assert.equal(aliceList.length, 2)
+      assert.equal(aliceList.length, 3)
       const carolList = await asUser(carol.id, () => collection.list())
-      assert.equal(carolList.length, 0)
+      assert.equal(carolList.length, 1)
+      assert.equal(carolList[0]?.title, '空间群')
       const carolRead = await asUser(carol.id, () => collection.get(created.channel.id))
       assert.equal(carolRead, null)
 
@@ -204,6 +205,17 @@ describe('channelsCollection (/channels)', () => {
         async () => await asUser(carol.id, () => attachmentAction.run!(created.channel.id, chRecord, { fileId: imgAtt.id })),
         /无权|permission|unknown channel/i,
       )
+
+      // 空间默认群聊（空间群）不可删除、不可退出、不可隐藏、不可改为仅受邀成员
+      const wsDefault = asUser(alice.id, () => service.listChannels().find((c) => c.isWorkspaceDefault))
+      assert.ok(wsDefault)
+      assert.equal(wsDefault.name, '空间群')
+      assert.equal(wsDefault.accessMode, 'workspace')
+      assert.equal(wsDefault.canChangeAccessMode, false)
+      assert.throws(() => asUser(alice.id, () => service.deleteChannel(wsDefault.id)), /空间群.*不可解散或删除/)
+      assert.throws(() => asUser(bob.id, () => service.leaveChannel(wsDefault.id)), /空间群.*不可退出/)
+      assert.throws(() => asUser(alice.id, () => service.updatePreferences(wsDefault.id, { hidden: true })), /空间群.*不可隐藏/)
+      assert.throws(() => asUser(alice.id, () => service.updateChannel(wsDefault.id, { accessMode: 'private' })), /空间群.*访问权限不可改为仅受邀成员/)
     } finally {
       fx.cleanup()
     }

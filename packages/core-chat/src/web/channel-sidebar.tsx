@@ -455,13 +455,17 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
                     ),
                     onSelect: () => void updateChannelPreferences(ch.id, { muted: !ch.muted }),
                   },
-                  {
-                    id: 'hide',
-                    label: isDm ? '隐藏对话' : '隐藏聊天',
-                    icon: <EyeSlashIcon className="size-4 shrink-0" />,
-                    onSelect: () => void handleHideChannel(ch.id),
-                  },
-                  ...(!isDm
+                  ...(!ch.isWorkspaceDefault
+                    ? [
+                        {
+                          id: 'hide',
+                          label: isDm ? '隐藏对话' : '隐藏聊天',
+                          icon: <EyeSlashIcon className="size-4 shrink-0" />,
+                          onSelect: () => void handleHideChannel(ch.id),
+                        },
+                      ]
+                    : []),
+                  ...(!isDm && !ch.isWorkspaceDefault
                     ? isOwnerOrManager
                       ? [
                           {

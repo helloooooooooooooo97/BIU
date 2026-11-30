@@ -634,8 +634,9 @@ export const ChannelFloatingSidebar = memo(function ChannelFloatingSidebar({
     return myAddableAgents.filter((a) => a.title.toLowerCase().includes(q))
   }, [agentSearch, myAddableAgents])
 
-  const canLeaveGroup = !isDm && Boolean(channel) && channel!.createdBy !== myAccountId && myAccountId !== 'local'
-  const canDisbandGroup = !isDm && canManageMembers
+  const isWorkspaceDefault = Boolean(channel?.isWorkspaceDefault)
+  const canLeaveGroup = !isDm && !isWorkspaceDefault && Boolean(channel) && channel!.createdBy !== myAccountId && myAccountId !== 'local'
+  const canDisbandGroup = !isDm && !isWorkspaceDefault && canManageMembers
 
   const handleAdd = async (type: 'account' | 'agent', id: string) => {
     if (!channelId) return
