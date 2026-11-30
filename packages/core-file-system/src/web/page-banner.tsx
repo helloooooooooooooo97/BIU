@@ -32,7 +32,7 @@ type StockSearchItem = {
   thumbUrl: string
   credit?: string
   fallbackBg?: string
-  source?: 'unsplash' | 'wikimedia' | 'curated'
+  source?: 'unsplash' | 'wikimedia' | 'openverse' | 'curated'
 }
 
 const STOCK_QUICK_TAGS = ['精选', '极简', '雪山', '建筑', '海洋', '森林', '星空', '日落', '抽象', '城市'] as const
@@ -517,7 +517,7 @@ function BannerGallery({
       source: 'curated',
     })),
   )
-  const [stockSource, setStockSource] = useState<'unsplash' | 'wikimedia' | 'curated'>('curated')
+  const [stockSource, setStockSource] = useState<'unsplash' | 'wikimedia' | 'openverse' | 'curated'>('curated')
   const [stockLoading, setStockLoading] = useState(false)
 
   const [linkUrl, setLinkUrl] = useState(current?.kind === 'image' ? current.url : '')
@@ -567,7 +567,7 @@ function BannerGallery({
     let cancelled = false
     const timer = window.setTimeout(() => {
       setStockLoading(true)
-      void readJson<{ items?: StockSearchItem[]; source?: 'unsplash' | 'wikimedia' | 'curated' }>(
+      void readJson<{ items?: StockSearchItem[]; source?: 'unsplash' | 'wikimedia' | 'openverse' | 'curated' }>(
         `/api/db/banner-search?q=${encodeURIComponent(q)}`,
       )
         .then((data) => {
@@ -857,7 +857,14 @@ function BannerGallery({
                 ))}
               </div>
               <div className="fsdb-banner-stock-foot">
-                图源：{stockSource === 'unsplash' ? 'Unsplash 公开图库' : stockSource === 'wikimedia' ? 'Wikimedia Commons & 精选 Unsplash' : '精选 Unsplash 公开摄影'}
+                图源：
+                {stockSource === 'unsplash'
+                  ? 'Unsplash 公开图库'
+                  : stockSource === 'wikimedia'
+                    ? 'Wikimedia Commons & 精选 Unsplash'
+                    : stockSource === 'openverse'
+                      ? 'Openverse & 精选 Unsplash'
+                      : '精选 Unsplash 公开摄影'}
               </div>
             </>
           )}
