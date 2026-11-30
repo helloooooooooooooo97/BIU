@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { Context, Service } from 'cordis'
 import { openAndMigrateBiu, runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
 import { CollabStore } from '@biu/host-account/store'
+import { buildZipArchive } from './zip.ts'
 import { PluginStoreService } from './store.ts'
 
 function stubHub(ctx: Context) {
@@ -305,6 +306,205 @@ test('user pinned version survives developer repack, permission revocation, unin
         assert.equal(reopened?.running, true)
         await store.uninstallMyInstall('team-widget')
         assert.equal(account.hasUserPluginInstall(alice.id, ws.id, 'team-widget'), false)
+      }),
+    )
+  } finally {
+    closeDb?.()
+    if (prevOnline === undefined) delete process.env.BIU_ONLINE
+    else process.env.BIU_ONLINE = prevOnline
+    if (prevAdmin === undefined) delete process.env.BIU_SUPER_ADMIN_EMAIL
+    else process.env.BIU_SUPER_ADMIN_EMAIL = prevAdmin
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('zip upload, public plugin submission, super-admin review (public vs builtin), and version-bound cross-workspace visibility', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'plugin-public-review-'))
+  const prevOnline = process.env.BIU_ONLINE
+  const prevAdmin = process.env.BIU_SUPER_ADMIN_EMAIL
+  let closeDb: (() => void) | null = null
+  try {
+    process.env.BIU_ONLINE = '1'
+    process.env.BIU_SUPER_ADMIN_EMAIL = 'admin@biu.test'
+
+    const ctx = new Context()
+    stubHub(ctx)
+    const attached = attachRealAccountService(ctx, join(dir, 'biu.sqlite'))
+    const account = attached.store
+    closeDb = attached.close
+    const store = new PluginStoreService(
+      ctx,
+      join(dir, '.plugin'),
+      join(dir, 'store.json'),
+      join(dir, '.plugin-dev'),
+    ).open()
+
+    const admin = account.login('admin@biu.test', '123456')
+    const dev = account.register('DevA', Date.now(), '123456', 'deva@biu.test')
+    const outsiderB = account.register('BobB', Date.now(), '123456', 'bobb@biu.test')
+    const outsiderC = account.register('CarolC', Date.now(), '123456', 'carolc@biu.test')
+    const wsA = account.createWorkspace(dev.id, 'SpaceA', Date.now())
+    const wsB = account.createWorkspace(outsiderB.id, 'SpaceB', Date.now())
+    const wsC = account.createWorkspace(outsiderC.id, 'SpaceC', Date.now())
+
+    // 1. 开发者在 SpaceA 打包 v1 并提交为公共插件审核
+    let v1Hash = ''
+    let v2Hash = ''
+    let subId = ''
+    await runWithAccount(dev.id, () =>
+      runWithRequestWorkspace(wsA.id, async () => {
+        await store.initSandbox({
+          id: 'community-calc',
+          name: '社区计算器',
+          author: 'DevA',
+          headless: true,
+          webJs: `export const name = 'community-calc'\nexport function apply() { return 'CALC_V1' }\n`,
+        })
+        account.attach(wsA.id, '/plugins', 'community-calc', Date.now(), { accessMode: 'private' })
+        const p1 = await store.pack('community-calc')
+        v1Hash = p1.codeVersion
+        const sub = await store.submitPublicPlugin('community-calc', 'v1', '首发稳定版')
+        subId = sub.id
+        assert.equal(sub.status, 'pending')
+        assert.equal(sub.versionHash, v1Hash)
+      }),
+    )
+
+    // 2. 审核前：跨空间用户 BobB 无法安装或查看；非超管也无法查看管理面板或审批
+    await runWithAccount(outsiderB.id, () =>
+      runWithRequestWorkspace(wsB.id, async () => {
+        await assert.rejects(() => store.installVersion('community-calc', 'v1'), /其他空间占用|无权安装/)
+        await assert.rejects(() => store.listPublicPluginAdminData(), /超级管理员/)
+        await assert.rejects(
+          () => store.reviewPublicPluginSubmission(subId, { approve: true }),
+          /超级管理员/,
+        )
+      }),
+    )
+
+    // 3. 超级管理员在设置面板看到待审核投稿，并批准为「公共插件（不升为 builtin，保留原作者）」
+    await runWithAccount(admin.id, () =>
+      runWithRequestWorkspace(wsA.id, async () => {
+        const panel = await store.listPublicPluginAdminData()
+        assert.equal(panel.submissions.length, 1)
+        assert.equal(panel.submissions[0]?.status, 'pending')
+        assert.equal(panel.submissions[0]?.note, '首发稳定版')
+
+        const approved = await store.reviewPublicPluginSubmission(subId, {
+          approve: true,
+          promoteBuiltin: false,
+          reviewNote: '代码清晰，同意上架',
+        })
+        assert.equal(approved.status, 'approved')
+        assert.equal(approved.promoteBuiltin, false)
+        assert.equal(store.isBuiltin('community-calc'), false)
+        assert.equal(store.isPublicPlugin('community-calc'), true)
+      }),
+    )
+
+    // 4. 开发者继续在 SpaceA 迭代未审核的 v2
+    await runWithAccount(dev.id, () =>
+      runWithRequestWorkspace(wsA.id, async () => {
+        await store.writeSandboxFile('community-calc', 'web/index.tsx', {
+          content: `export const name = 'community-calc'\nexport function apply() { return 'CALC_V2_UNREVIEWED' }\n`,
+        })
+        const p2 = await store.pack('community-calc')
+        v2Hash = p2.codeVersion
+        assert.notEqual(v2Hash, v1Hash)
+      }),
+    )
+
+    // 5. 跨空间用户 BobB 只能看到并安装已过审的 v1，绝不能看到或安装未审核的 v2！
+    await runWithAccount(outsiderB.id, () =>
+      runWithRequestWorkspace(wsB.id, async () => {
+        const row = (await store.list()).find((item) => item.id === 'community-calc')
+        assert.equal(row?.publicPlugin, true)
+        assert.equal(row?.author, 'DevA')
+        assert.equal(row?.latestVersion, v1Hash)
+
+        const vers = await store.listVersions('community-calc')
+        assert.deepEqual(
+          vers.releases.map((r) => r.codeHash),
+          [v1Hash],
+        )
+        assert.equal(vers.sources.length, 0)
+
+        await assert.rejects(() => store.installVersion('community-calc', v2Hash), /尚未通过公共插件审核/)
+        const inst = await store.installVersion('community-calc')
+        assert.equal(inst.codeVersion, v1Hash)
+        const js = await store.readInstalledFile('community-calc', 'web.js', v1Hash)
+        assert.match(js, /CALC_V1/)
+      }),
+    )
+
+    // 6. 超管撤销公共上架：新用户 CarolC 不能再安装，但已安装的 BobB 仍可继续正常运行 v1！
+    await runWithAccount(admin.id, () =>
+      runWithRequestWorkspace(wsA.id, async () => {
+        await store.revokePublicPlugin('community-calc')
+        assert.equal(store.isPublicPlugin('community-calc'), false)
+      }),
+    )
+    await runWithAccount(outsiderC.id, () =>
+      runWithRequestWorkspace(wsC.id, async () => {
+        await assert.rejects(() => store.installVersion('community-calc', v1Hash), /其他空间占用|无权安装/)
+      }),
+    )
+    await runWithAccount(outsiderB.id, () =>
+      runWithRequestWorkspace(wsB.id, async () => {
+        const js = await store.readInstalledFile('community-calc', 'web.js', v1Hash)
+        assert.match(js, /CALC_V1/)
+      }),
+    )
+
+    // 7. 离线 .zip 上传：安全拦截云端 host.js / 伪装 builtin；合法纯前端 .zip 可直接导入并投稿，且超管可批准并升为官方内置！
+    const badHostZip = buildZipArchive([
+      {
+        path: 'bad-host/manifest.json',
+        data: Buffer.from(JSON.stringify({ id: 'bad-host', name: 'BadHost', headless: true })),
+      },
+      { path: 'bad-host/host.js', data: Buffer.from('export function apply() {}') },
+    ])
+    const badBuiltinZip = buildZipArchive([
+      {
+        path: 'bad-builtin/manifest.json',
+        data: Buffer.from(JSON.stringify({ id: 'bad-builtin', name: 'BadBuiltin', headless: true, builtin: true })),
+      },
+      { path: 'bad-builtin/web.js', data: Buffer.from('export const name="bad-builtin";export function apply(){}') },
+    ])
+    const goodZip = buildZipArchive([
+      {
+        path: 'uploaded-pack/manifest.json',
+        data: Buffer.from(JSON.stringify({ id: 'uploaded-pack', name: '离线上传插件', author: 'DevA', headless: true })),
+      },
+      {
+        path: 'uploaded-pack/web.js',
+        data: Buffer.from('export const name="uploaded-pack";export function apply(){return "ZIP_OK"}\n'),
+      },
+    ])
+
+    let uploadSubId = ''
+    await runWithAccount(dev.id, () =>
+      runWithRequestWorkspace(wsA.id, async () => {
+        await assert.rejects(() => store.importPluginZip(badHostZip), /禁止创建、打包或运行非内置的服务端/)
+        await assert.rejects(() => store.importPluginZip(badBuiltinZip), /只有超级管理员/)
+
+        const imported = await store.importPluginZip(goodZip, { submitPublic: true, note: 'ZIP 离线投稿' })
+        assert.equal(imported.id, 'uploaded-pack')
+        assert.equal(imported.versionLabel, 'v1')
+        assert.ok(imported.submission?.id)
+        uploadSubId = imported.submission!.id
+      }),
+    )
+
+    await runWithAccount(admin.id, () =>
+      runWithRequestWorkspace(wsA.id, async () => {
+        const promoted = await store.reviewPublicPluginSubmission(uploadSubId, {
+          approve: true,
+          promoteBuiltin: true,
+        })
+        assert.equal(promoted.status, 'approved')
+        assert.equal(promoted.promoteBuiltin, true)
+        assert.equal(store.isBuiltin('uploaded-pack'), true)
       }),
     )
   } finally {

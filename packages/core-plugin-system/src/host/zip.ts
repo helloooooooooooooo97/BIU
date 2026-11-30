@@ -1,4 +1,4 @@
-import { deflateRawSync } from 'node:zlib'
+import { deflateRawSync, inflateRawSync } from 'node:zlib'
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256)
@@ -96,4 +96,98 @@ export function buildZipArchive(entries: ZipEntry[]): Buffer {
   eocd.writeUInt16LE(0, 20)
 
   return Buffer.concat([...locals, centralBuf, eocd])
+}
+
+const MAX_ZIP_ENTRIES = 256
+const MAX_ZIP_TOTAL_BYTES = 16 * 1024 * 1024
+
+/** 解析标准 ZIP 归档（支持 Store=0 与 Deflate=8，带路径遍历与解压炸弹防护）。 */
+export function parseZipArchive(buf: Buffer): ZipEntry[] {
+  if (!Buffer.isBuffer(buf) || buf.length < 22) {
+    throw new Error('无效的 ZIP 文件')
+  }
+  // 从末尾向前查找 End of Central Directory (0x06054b50)
+  const minPos = Math.max(0, buf.length - 65557)
+  let eocdOffset = -1
+  for (let i = buf.length - 22; i >= minPos; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i
+      break
+    }
+  }
+  if (eocdOffset < 0) throw new Error('无效的 ZIP 文件（缺少目录尾）')
+
+  const totalEntries = buf.readUInt16LE(eocdOffset + 10)
+  const centralSize = buf.readUInt32LE(eocdOffset + 12)
+  const centralOffset = buf.readUInt32LE(eocdOffset + 16)
+  if (totalEntries > MAX_ZIP_ENTRIES) {
+    throw new Error(`ZIP 文件过多（上限 ${MAX_ZIP_ENTRIES} 个）`)
+  }
+  if (centralOffset + centralSize > eocdOffset) {
+    throw new Error('无效的 ZIP 中央目录')
+  }
+
+  const out: ZipEntry[] = []
+  let pos = centralOffset
+  let totalUncompressed = 0
+
+  for (let idx = 0; idx < totalEntries; idx++) {
+    if (pos + 46 > centralOffset + centralSize) throw new Error('ZIP 中央目录损坏')
+    if (buf.readUInt32LE(pos) !== 0x02014b50) throw new Error('ZIP 中央目录头无效')
+
+    const method = buf.readUInt16LE(pos + 10)
+    const expectedCrc = buf.readUInt32LE(pos + 16)
+    const compSize = buf.readUInt32LE(pos + 20)
+    const uncompSize = buf.readUInt32LE(pos + 24)
+    const nameLen = buf.readUInt16LE(pos + 28)
+    const extraLen = buf.readUInt16LE(pos + 30)
+    const commentLen = buf.readUInt16LE(pos + 32)
+    const localOffset = buf.readUInt32LE(pos + 42)
+
+    const rawName = buf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8')
+    pos += 46 + nameLen + extraLen + commentLen
+
+    const normalized = rawName.replace(/\\/g, '/').replace(/^\.\/+/, '').replace(/\/+/g, '/')
+    if (!normalized || normalized.endsWith('/')) continue // 跳过目录项
+    if (normalized.startsWith('/') || normalized.includes('\0') || /^[a-zA-Z]:/.test(normalized)) {
+      throw new Error(`ZIP 包含非法路径：${rawName}`)
+    }
+    const segs = normalized.split('/')
+    if (segs.some((s) => !s || s === '.' || s === '..')) {
+      throw new Error(`ZIP 包含非法路径：${rawName}`)
+    }
+    if (segs.includes('__MACOSX') || segs[segs.length - 1] === '.DS_Store') continue
+
+    if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== 0x04034b50) {
+      throw new Error(`ZIP 文件头损坏：${normalized}`)
+    }
+    const localNameLen = buf.readUInt16LE(localOffset + 26)
+    const localExtraLen = buf.readUInt16LE(localOffset + 28)
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen
+    const dataEnd = dataStart + compSize
+    if (dataEnd > buf.length) throw new Error(`ZIP 数据越界：${normalized}`)
+
+    totalUncompressed += uncompSize
+    if (totalUncompressed > MAX_ZIP_TOTAL_BYTES) {
+      throw new Error(`ZIP 解压后体积超限（上限 ${MAX_ZIP_TOTAL_BYTES / (1024 * 1024)} MB）`)
+    }
+
+    const compressed = buf.subarray(dataStart, dataEnd)
+    let data: Buffer
+    if (method === 0) {
+      data = Buffer.from(compressed)
+    } else if (method === 8) {
+      data = inflateRawSync(compressed, { maxOutputLength: MAX_ZIP_TOTAL_BYTES })
+    } else {
+      throw new Error(`不支持的 ZIP 压缩方式 (${method})：${normalized}`)
+    }
+    if (data.length !== uncompSize) {
+      throw new Error(`ZIP 解压长度校验失败：${normalized}`)
+    }
+    if (crc32(data) !== expectedCrc) {
+      throw new Error(`ZIP CRC 校验失败：${normalized}`)
+    }
+    out.push({ path: normalized, data })
+  }
+  return out
 }

@@ -116,6 +116,7 @@ test('pluginsCollection lists installed plugins and sandboxes in one table', asy
       'rollback_source',
       'takedown',
       'lift_takedown',
+      'submit_public',
     ],
   )
   await spec.actions!.find((item) => item.id === 'start')!.run!('demo', demo!)

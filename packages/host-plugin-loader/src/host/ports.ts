@@ -16,6 +16,8 @@ export interface AccountStorePort {
   hasUserPluginInstall?(accountId: string, workspaceId: string, pluginId: string): boolean
   pinnedPluginVersion?(accountId: string, workspaceId: string, pluginId: string): string | null
   isPluginTakenDown?(pluginId: string): boolean
+  isPublicPlugin?(pluginId: string): boolean
+  isPublicPluginRelease?(pluginId: string, versionHash: string): boolean
   canReadRecord?(collection: string, recordId: string): boolean
   activeWorkspaceId?(): string | null
   accountActiveWorkspace?(accountId: string): string | null

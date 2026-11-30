@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import type { FsCellProps } from '@biu/type-file-system/ui'
@@ -15,6 +15,9 @@ interface ReleaseDto {
   bytes: number
   name: string
   blurb: string
+  isPublic?: boolean
+  submissionStatus?: 'pending' | 'approved' | 'rejected' | 'revoked'
+  reviewNote?: string
 }
 
 interface SourceDto {
@@ -43,6 +46,7 @@ interface PluginVersionsResponse {
   installedVersion: string | null
   installedLabel: string | null
   detached: boolean
+  publicPlugin?: boolean
   canManageSource: boolean
   isSuperAdmin: boolean
   takedown: TakedownDto | null
@@ -122,6 +126,7 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
   const latestVersion = String(record?.latestVersion ?? '').trim()
   const latestLabel = String(record?.latestVersionLabel ?? '').trim()
   const isDetached = record?.detached === true || record?.detached === 'true'
+  const isBuiltin = record?.builtin === true || record?.builtin === 'true'
   const isTakedown = record?.takedown === true || record?.takedown === 'true'
   const isSandbox = record?.sandbox === true || record?.sandbox === 'true'
   const hasUpdate = Boolean(!isDetached && latestVersion && codeVersion && latestVersion !== codeVersion)
@@ -131,9 +136,13 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
   const [loading, setLoading] = useState(false)
   const [busyKey, setBusyKey] = useState('')
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [data, setData] = useState<PluginVersionsResponse | null>(null)
   const [takedownOpen, setTakedownOpen] = useState(false)
   const [takedownReason, setTakedownReason] = useState('')
+  const [submittingHash, setSubmittingHash] = useState('')
+  const [submitNote, setSubmitNote] = useState('')
+  const uploadInputRef = useRef<HTMLInputElement>(null)
 
   const loadVersions = async () => {
     if (!pluginId) return
@@ -178,9 +187,10 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
     .filter(Boolean)
     .join(' ')
 
-  const postAction = async (key: string, url: string, payload?: Record<string, unknown>) => {
+  const postAction = async (key: string, url: string, payload?: Record<string, unknown>, okMsg?: string) => {
     setBusyKey(key)
     setError('')
+    setNotice('')
     try {
       const res = await apiFetch(url, {
         method: 'POST',
@@ -189,11 +199,45 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
       })
       const body = (await res.json().catch(() => ({}))) as { error?: string }
       if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
+      if (okMsg) setNotice(okMsg)
       await loadVersions()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setBusyKey('')
+    }
+  }
+
+  const uploadZip = async (file: File | undefined) => {
+    if (!file) return
+    setBusyKey('upload-zip')
+    setError('')
+    setNotice('')
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => {
+          const str = String(reader.result ?? '')
+          const comma = str.indexOf(',')
+          resolve(comma >= 0 ? str.slice(comma + 1) : str)
+        }
+        reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'))
+        reader.readAsDataURL(file)
+      })
+      const res = await apiFetch('/api/plugin-store/upload-zip', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ base64, pluginId }),
+      })
+      const body = (await res.json().catch(() => ({}))) as { versionLabel?: string; error?: string }
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
+      setNotice(`已上传导入 ${body.versionLabel || ''}`)
+      await loadVersions()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyKey('')
+      if (uploadInputRef.current) uploadInputRef.current.value = ''
     }
   }
 
@@ -271,6 +315,7 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
 
         {loading && !data ? <p className="biu-pver-hint">正在读取版本快照…</p> : null}
         {error ? <p className="biu-pver-error">{error}</p> : null}
+        {notice ? <p className="biu-pver-hint" style={{ color: 'var(--biu-color-emphasis)' }}>{notice}</p> : null}
 
         {data?.takedown?.active ? (
           <div className="biu-pver-banner is-danger">
@@ -337,6 +382,15 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
                         <span className="biu-pver-code">{rel.codeHash}</span>
                         {isPinned ? <span className="biu-pver-tag is-accent">当前锁定</span> : null}
                         {isLatest && !data.detached ? <span className="biu-pver-tag">最新</span> : null}
+                        {rel.isPublic ? <span className="biu-pver-tag is-accent">公共</span> : null}
+                        {!rel.isPublic && rel.submissionStatus === 'pending' ? (
+                          <span className="biu-pver-tag">审核中</span>
+                        ) : null}
+                        {!rel.isPublic && rel.submissionStatus === 'rejected' ? (
+                          <span className="biu-pver-tag" style={{ color: 'var(--biu-color-danger)' }}>
+                            已驳回
+                          </span>
+                        ) : null}
                       </div>
                       <div className="biu-pver-actions">
                         <button
@@ -361,8 +415,63 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
                         >
                           {busyKey === `dl:${rel.codeHash}` ? '打包…' : '下载'}
                         </button>
+                        {data.canManageSource && !isBuiltin && !rel.isPublic && !data.takedown?.active ? (
+                          <button
+                            type="button"
+                            className="biu-pver-btn"
+                            disabled={Boolean(busyKey)}
+                            onClick={() => {
+                              setSubmittingHash(submittingHash === rel.codeHash ? '' : rel.codeHash)
+                              setSubmitNote('')
+                            }}
+                          >
+                            {rel.submissionStatus === 'pending' ? '更新投稿' : '投稿公共'}
+                          </button>
+                        ) : null}
                       </div>
                     </div>
+                    {rel.reviewNote && rel.submissionStatus === 'rejected' ? (
+                      <p className="biu-pver-error">驳回原因：{rel.reviewNote}</p>
+                    ) : null}
+                    {submittingHash === rel.codeHash ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                        <input
+                          className="biu-pver-input"
+                          placeholder="给超级管理员看的更新说明（可选）"
+                          value={submitNote}
+                          onChange={(event) => setSubmitNote(event.target.value)}
+                        />
+                        <div className="biu-pver-row">
+                          <button
+                            type="button"
+                            className="biu-pver-btn"
+                            onClick={() => {
+                              setSubmittingHash('')
+                              setSubmitNote('')
+                            }}
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            className="biu-pver-btn is-primary"
+                            disabled={Boolean(busyKey)}
+                            onClick={async () => {
+                              await postAction(
+                                `submit:${rel.codeHash}`,
+                                `/api/plugin-store/${encodeURIComponent(pluginId)}/submit-public`,
+                                { version: rel.codeHash, note: submitNote.trim() },
+                                `已将 ${rel.label} 提交给超级管理员审核`,
+                              )
+                              setSubmittingHash('')
+                              setSubmitNote('')
+                            }}
+                          >
+                            提交审核
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
                     <div className="biu-pver-meta">
                       <span>{formatBytes(rel.bytes)}</span>
                       {rel.createdAt ? <span>{formatTime(rel.createdAt)}</span> : null}
@@ -442,6 +551,29 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
                 }
               >
                 移除我的副本
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {data?.canManageSource && !data.takedown?.active ? (
+          <div className="biu-pver-foot">
+            <div className="biu-pver-row">
+              <span className="biu-pver-hint">导入离线 .zip 插件包为新版本</span>
+              <input
+                ref={uploadInputRef}
+                type="file"
+                accept=".zip,application/zip"
+                style={{ display: 'none' }}
+                onChange={(event) => void uploadZip(event.target.files?.[0])}
+              />
+              <button
+                type="button"
+                className="biu-pver-btn"
+                disabled={Boolean(busyKey)}
+                onClick={() => uploadInputRef.current?.click()}
+              >
+                {busyKey === 'upload-zip' ? '导入中…' : '上传 .zip'}
               </button>
             </div>
           </div>

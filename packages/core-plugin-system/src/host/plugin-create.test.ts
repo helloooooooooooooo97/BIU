@@ -343,6 +343,7 @@ test('sandbox/pack live on the plugins collection, not as tools', () => {
     'rollback_source',
     'takedown',
     'lift_takedown',
+    'submit_public',
   ])
   const sandbox = spec.actions?.find((item) => item.id === 'sandbox')
   const pack = spec.actions?.find((item) => item.id === 'pack')

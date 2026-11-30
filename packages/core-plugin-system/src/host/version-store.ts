@@ -47,6 +47,7 @@ export type PluginVersionIndex = {
   nextReleaseSeq: number
   sources: SourceSnapshotEntry[]
   releases: ReleaseSnapshotEntry[]
+  publicReleases?: string[]
   takedown?: TakedownRecord
 }
 
@@ -158,6 +159,9 @@ export class PluginVersionStore {
         nextReleaseSeq: Math.max(Number(raw.nextReleaseSeq) || 1, maxReleaseSeq + 1),
         sources,
         releases,
+        ...(Array.isArray(raw.publicReleases)
+          ? { publicReleases: raw.publicReleases.map(String).filter((h) => isSafeHash(h)) }
+          : {}),
         ...(raw.takedown && typeof raw.takedown === 'object' ? { takedown: raw.takedown } : {}),
       }
     } catch {
@@ -414,6 +418,45 @@ export class PluginVersionStore {
     index.takedown = record
     this.writeIndex(index)
     return record
+  }
+
+  setPublicRelease(pluginId: string, codeHash: string, approved: boolean) {
+    const index = this.readIndex(pluginId)
+    const set = new Set(index.publicReleases ?? [])
+    const clean = codeHash.trim().toLowerCase()
+    if (approved) {
+      if (isSafeHash(clean)) set.add(clean)
+    } else if (clean) {
+      set.delete(clean)
+    } else {
+      set.clear()
+    }
+    index.publicReleases = [...set]
+    this.writeIndex(index)
+  }
+
+  getPublicReleaseHashes(pluginId: string): string[] {
+    return this.readIndex(pluginId).publicReleases ?? []
+  }
+
+  /** 将指定发布版本（可选）标记为 builtin（供超管审批时显式升级为官方内置插件）。 */
+  markReleaseBuiltin(pluginId: string, codeHash: string) {
+    const index = this.readIndex(pluginId)
+    const hit = index.releases.find((r) => r.codeHash === codeHash)
+    if (hit) {
+      hit.manifest = { ...hit.manifest, builtin: true }
+      this.writeIndex(index)
+    }
+    const manifestFile = join(this.releaseDir(pluginId, codeHash), 'manifest.json')
+    if (existsSync(manifestFile)) {
+      try {
+        const raw = JSON.parse(readFileSync(manifestFile, 'utf8')) as Record<string, unknown>
+        raw.builtin = true
+        writeFileSync(manifestFile, `${JSON.stringify(raw, null, 2)}\n`)
+      } catch {
+        /* ignore */
+      }
+    }
   }
 
   listPluginIdsWithReleases(): string[] {

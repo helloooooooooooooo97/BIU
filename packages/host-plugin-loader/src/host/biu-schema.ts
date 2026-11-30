@@ -1,6 +1,6 @@
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
-export const LATEST_BIU_SCHEMA = 68
+export const LATEST_BIU_SCHEMA = 69
 
 export const CREATE_CORE_SQL = `
 CREATE TABLE IF NOT EXISTS pages (
@@ -710,7 +710,44 @@ CREATE TABLE IF NOT EXISTS plugin_takedowns (
 );
 `
 
-const CREATE_LATEST_SQL = `${CREATE_CORE_SQL}\n${CREATE_EDITOR_SQL}\n${CREATE_CHANNELS_SQL}\n${CREATE_ACCESS_REQUESTS_SQL}\n${CREATE_PAGE_REVISIONS_SQL}\n${CREATE_RESOURCE_ACTIVATIONS_SQL}\n${CREATE_PLUGIN_VERSION_STATE_SQL}`
+export const CREATE_PLUGIN_PUBLIC_SQL = `
+CREATE TABLE IF NOT EXISTS plugin_public_submissions (
+  id TEXT PRIMARY KEY,
+  plugin_id TEXT NOT NULL,
+  version_hash TEXT NOT NULL,
+  version_label TEXT NOT NULL DEFAULT '',
+  workspace_id TEXT NOT NULL DEFAULT '',
+  submitted_by TEXT NOT NULL,
+  submitter_name TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  promote_builtin INTEGER NOT NULL DEFAULT 0,
+  reviewed_by TEXT NOT NULL DEFAULT '',
+  review_note TEXT NOT NULL DEFAULT '',
+  manifest_json TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL,
+  reviewed_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS plugin_public_submissions_status
+  ON plugin_public_submissions(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS plugin_public_submissions_plugin
+  ON plugin_public_submissions(plugin_id, version_hash);
+CREATE TABLE IF NOT EXISTS plugin_public_releases (
+  plugin_id TEXT NOT NULL,
+  version_hash TEXT NOT NULL,
+  version_label TEXT NOT NULL DEFAULT '',
+  author_account_id TEXT NOT NULL DEFAULT '',
+  author_name TEXT NOT NULL DEFAULT '',
+  manifest_json TEXT NOT NULL DEFAULT '{}',
+  approved_by TEXT NOT NULL DEFAULT '',
+  approved_at INTEGER NOT NULL,
+  PRIMARY KEY (plugin_id, version_hash)
+);
+CREATE INDEX IF NOT EXISTS plugin_public_releases_plugin
+  ON plugin_public_releases(plugin_id, approved_at DESC);
+`
+
+const CREATE_LATEST_SQL = `${CREATE_CORE_SQL}\n${CREATE_EDITOR_SQL}\n${CREATE_CHANNELS_SQL}\n${CREATE_ACCESS_REQUESTS_SQL}\n${CREATE_PAGE_REVISIONS_SQL}\n${CREATE_RESOURCE_ACTIVATIONS_SQL}\n${CREATE_PLUGIN_VERSION_STATE_SQL}\n${CREATE_PLUGIN_PUBLIC_SQL}`
 
 function hasTable(db: DatabaseSync, name: string) {
   return tableNames(db).includes(name)
