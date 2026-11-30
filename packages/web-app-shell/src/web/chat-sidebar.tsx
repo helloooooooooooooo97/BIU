@@ -206,7 +206,7 @@ const SessionRow = memo(function SessionRow({
       {timeLabel}
     </span>
   ) : null
-  const mascotSize = iconRail ? 20 : 16
+  const mascotSize = iconRail ? 22 : 21
   const main = onOpen ? (
     <button type="button" {...sessionRowMainProps} data-dock-tip={item.title} onClick={() => onOpen(item)}>
       <SessionRowMascot item={item} size={mascotSize} busy={busy} dancing={dancing} />
@@ -326,7 +326,7 @@ const SessionRow = memo(function SessionRow({
 
 const SessionRowMascot = memo(function SessionRowMascot({
   item,
-  size = 16,
+  size = 21,
   busy,
   dancing,
 }: {
