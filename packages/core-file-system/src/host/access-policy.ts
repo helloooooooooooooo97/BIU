@@ -248,9 +248,11 @@ export class DatabaseAccessPolicy {
     if (!candidateMap) return null
     authorization.preloadCollection(actor.workspaceId, collection, actor.accountId)
     try {
+      const deleted =
+        typeof this.host.tags.deletedIds === 'function' ? this.host.tags.deletedIds(collection) : null
       const allowed: string[] = []
       for (const id of candidateMap.keys()) {
-        if (this.host.tags.isDeleted(collection, id)) continue
+        if (deleted ? deleted.has(id) : this.host.tags.isDeleted(collection, id)) continue
         const decision = authorization.authorize(actor, 'resource:read', {
           type: 'record',
           workspaceId: actor.workspaceId,

@@ -457,7 +457,13 @@ function Shell(props: SlotProps) {
   }, [])
   useEffect(() => {
     void hydrateWorkspaceProfile()
-    const onLibrary = () => {
+    const onLibrary = (event: Event) => {
+      const detail = (event as CustomEvent<{ scope?: string; path?: string } | undefined>).detail
+      if (detail && typeof detail === 'object') {
+        if (detail.scope && detail.scope !== 'records') return
+        const path = typeof detail.path === 'string' ? detail.path.trim() : ''
+        if (path && path !== '/workspace-members' && !path.startsWith('/workspace-members/')) return
+      }
       void hydrateWorkspaceProfile()
     }
     window.addEventListener('fsdb:change', onLibrary)

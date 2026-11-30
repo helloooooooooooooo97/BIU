@@ -223,6 +223,8 @@ export class CollabStore {
       );
       CREATE INDEX IF NOT EXISTS idx_activity_actor
         ON workspace_activity_log(workspace_id, actor_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_activity_actor_record
+        ON workspace_activity_log(workspace_id, actor_id, collection, record_id, updated_at DESC);
     `)
   }
 
@@ -830,10 +832,11 @@ export class CollabStore {
   }
 
   accountByToken(token: string, now = Date.now()): Account | null {
+    const LAST_SEEN_TOUCH_MS = 60_000
     const session = this.db
       .prepare(
         `SELECT a.id, a.name, a.email, a.avatar, a.created_at, a.must_change_password,
-                s.id AS session_id, s.expires_at, s.revoked_at
+                s.id AS session_id, s.expires_at, s.revoked_at, s.last_seen_at
          FROM auth_sessions s
          JOIN accounts a ON a.id = s.account_id
          WHERE s.token_hash = ?`,
@@ -849,11 +852,14 @@ export class CollabStore {
           session_id: string
           expires_at: number | null
           revoked_at: number | null
+          last_seen_at: number | null
         }
       | undefined
     if (session) {
       if (session.revoked_at || (session.expires_at && session.expires_at <= now)) return null
-      this.db.prepare('UPDATE auth_sessions SET last_seen_at = ? WHERE id = ?').run(now, session.session_id)
+      if (!session.last_seen_at || now - Number(session.last_seen_at) >= LAST_SEEN_TOUCH_MS) {
+        this.db.prepare('UPDATE auth_sessions SET last_seen_at = ? WHERE id = ?').run(now, session.session_id)
+      }
       return {
         id: session.id,
         name: session.name,
@@ -866,7 +872,7 @@ export class CollabStore {
     const row = this.db
       .prepare(
         `SELECT a.id, a.name, a.email, a.avatar, a.created_at,
-                gs.id AS guest_session_id, gs.expires_at, gs.revoked_at
+                gs.id AS guest_session_id, gs.expires_at, gs.revoked_at, gs.last_seen_at
          FROM accounts a
          LEFT JOIN guest_sessions gs ON gs.account_id = a.id
          WHERE a.token = ?`,
@@ -881,13 +887,16 @@ export class CollabStore {
           guest_session_id?: string
           expires_at?: number
           revoked_at?: number | null
+          last_seen_at?: number | null
         }
       | undefined
     if (!row) return null
     if (getRuntimePolicy().authzMode === 'rbac' && !row.guest_session_id) return null
     if (row.guest_session_id) {
       if (row.revoked_at || Number(row.expires_at) <= now) return null
-      this.db.prepare('UPDATE guest_sessions SET last_seen_at = ? WHERE id = ?').run(now, row.guest_session_id)
+      if (!row.last_seen_at || now - Number(row.last_seen_at) >= LAST_SEEN_TOUCH_MS) {
+        this.db.prepare('UPDATE guest_sessions SET last_seen_at = ? WHERE id = ?').run(now, row.guest_session_id)
+      }
     }
     return { id: row.id, name: row.name, email: row.email ?? '', avatar: row.avatar ?? '', createdAt: row.created_at }
   }

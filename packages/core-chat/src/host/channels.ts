@@ -1,6 +1,7 @@
 import type { Context } from 'cordis'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { CollectionSpec } from '@biu/type-file-system'
@@ -573,9 +574,10 @@ export class ChannelService {
   }
 
   private wireDatabaseChanges() {
-    const on = (this.ctx as unknown as { on?: (event: string, fn: () => void) => () => void }).on
+    const on = (this.ctx as unknown as { on?: (event: string, fn: (changedPath?: string) => void) => () => void }).on
     if (typeof on !== 'function') return
-    const off = on.call(this.ctx, 'database/change', () => {
+    const off = on.call(this.ctx, 'database/change', (changedPath?: string) => {
+      if (changedPath && changedPath !== '/agents' && !changedPath.startsWith('/agents/')) return
       try {
         this.pruneDeletedAgents()
       } catch {
@@ -585,16 +587,35 @@ export class ChannelService {
     if (typeof off === 'function') this.disposeCallbacks.push(off)
   }
 
-  private isAgentDeleted(agentId: string): boolean {
+  private deletedAgentIdSet(): Set<string> | null {
+    try {
+      const rows = this.db()
+        .prepare(`SELECT record_id FROM record_meta WHERE collection = '/agents' AND deleted_at IS NOT NULL`)
+        .all() as Array<{ record_id?: string }>
+      const out = new Set<string>()
+      for (const r of rows) {
+        if (r.record_id) out.add(r.record_id)
+      }
+      return out
+    } catch {
+      return null
+    }
+  }
+
+  private isAgentDeleted(agentId: string, deletedSet?: Set<string> | null): boolean {
     const cleanId = String(agentId ?? '').trim()
     if (!cleanId) return true
-    try {
-      const row = this.db()
-        .prepare(`SELECT deleted_at FROM record_meta WHERE collection = '/agents' AND record_id = ? LIMIT 1`)
-        .get(cleanId) as { deleted_at?: number | null } | undefined
-      if (row && row.deleted_at != null) return true
-    } catch {
-      /* record_meta may not exist in minimal test db */
+    if (deletedSet !== undefined) {
+      if (deletedSet?.has(cleanId)) return true
+    } else {
+      try {
+        const row = this.db()
+          .prepare(`SELECT deleted_at FROM record_meta WHERE collection = '/agents' AND record_id = ? LIMIT 1`)
+          .get(cleanId) as { deleted_at?: number | null } | undefined
+        if (row && row.deleted_at != null) return true
+      } catch {
+        /* record_meta may not exist in minimal test db */
+      }
     }
     if (typeof this.ctx.sessions?.peekSummary === 'function') {
       if (!this.ctx.sessions.peekSummary(cleanId)) return true
@@ -618,9 +639,10 @@ export class ChannelService {
           .all()) as Array<{ channel_id: string; member_id: string }>
     if (!rows.length) return []
 
+    const deletedSet = this.deletedAgentIdSet()
     const removedByChannel = new Map<string, string[]>()
     for (const row of rows) {
-      if (!this.isAgentDeleted(row.member_id)) continue
+      if (!this.isAgentDeleted(row.member_id, deletedSet)) continue
       const list = removedByChannel.get(row.channel_id) ?? []
       list.push(row.member_id)
       removedByChannel.set(row.channel_id, list)
@@ -705,6 +727,67 @@ export class ChannelService {
 
   private uploadDirForChannel(channelId: string): string {
     return dataPath(dataHome(), 'channel-uploads', channelId.replace(/[^a-zA-Z0-9_-]/g, '_'))
+  }
+
+  async saveUploadAsync(channelId: string, input: { name: string; mime?: string; data: Uint8Array }): Promise<ChannelAttachment> {
+    const { accountId } = this.currentActorIds()
+    this.requireChannelRow(channelId, accountId)
+    if (!input.data || input.data.byteLength === 0) throw new Error('文件内容不能为空')
+    if (input.data.byteLength > MAX_CHANNEL_UPLOAD_BYTES) throw new Error('file too large')
+    const rawName = basename(String(input.name || 'attachment.bin')).replace(/[\r\n\0/\\]+/g, '_').trim() || 'attachment.bin'
+    const cleanName = rawName.slice(0, 140)
+    const mime = guessMime(cleanName, input.mime)
+    const ext = extname(cleanName).replace(/[^a-zA-Z0-9.]/g, '').slice(0, 12)
+    const fileId = `${allocateRecordId()}${ext}`
+    const kind: 'image' | 'file' = mime.startsWith('image/') ? 'image' : 'file'
+
+    if (this.dbOverride || process.env.VITEST) {
+      this.memUploads.set(`${channelId}\0${fileId}`, { name: cleanName, mime, data: input.data })
+    } else {
+      const dir = this.uploadDirForChannel(channelId)
+      await mkdir(dir, { recursive: true })
+      await Promise.all([
+        writeFile(join(dir, fileId), input.data),
+        writeFile(join(dir, `${fileId}.meta.json`), JSON.stringify({ name: cleanName, mime }), 'utf8'),
+      ])
+    }
+    return {
+      id: fileId,
+      name: cleanName,
+      mime,
+      size: input.data.byteLength,
+      url: `/api/channels/${encodeURIComponent(channelId)}/uploads/${encodeURIComponent(fileId)}`,
+      kind,
+    }
+  }
+
+  async readUploadAsync(channelId: string, fileId: string): Promise<{ name: string; mime: string; data: Uint8Array } | null> {
+    const { accountId } = this.currentActorIds()
+    this.requireChannelRow(channelId, accountId)
+    const safeId = basename(String(fileId ?? '').trim())
+    if (!safeId || safeId.includes('..') || safeId.endsWith('.meta.json')) return null
+    const mem = this.memUploads.get(`${channelId}\0${safeId}`)
+    if (mem) return mem
+    const dir = this.uploadDirForChannel(channelId)
+    const filePath = join(dir, safeId)
+    let data: Uint8Array
+    try {
+      data = await readFile(filePath)
+    } catch {
+      return null
+    }
+    const metaPath = join(dir, `${safeId}.meta.json`)
+    let name = safeId
+    let mime = guessMime(safeId)
+    try {
+      const rawMeta = await readFile(metaPath, 'utf8')
+      const meta = safeJsonParse<{ name?: string; mime?: string }>(rawMeta, {})
+      if (meta.name) name = meta.name
+      if (meta.mime) mime = meta.mime
+    } catch {
+      /* optional metadata sidecar */
+    }
+    return { name, mime, data }
   }
 
   saveUpload(channelId: string, input: { name: string; mime?: string; data: Uint8Array }): ChannelAttachment {
@@ -979,24 +1062,36 @@ export class ChannelService {
       .get(row.id) as { text?: string; attachments_json?: string; meta_json?: string; deleted_at?: number; created_at?: number } | undefined
     const viewerMember = db
       .prepare(
-        `SELECT last_read_seq, muted, pinned, hidden_at FROM channel_members
+        `SELECT role, last_read_seq, muted, pinned, hidden_at FROM channel_members
          WHERE channel_id = ? AND member_type = 'account' AND member_id = ? LIMIT 1`,
       )
-      .get(row.id, viewerAccountId) as { last_read_seq?: number; muted?: number; pinned?: number; hidden_at?: number } | undefined
+      .get(row.id, viewerAccountId) as
+      | { role?: string; last_read_seq?: number; muted?: number; pinned?: number; hidden_at?: number }
+      | undefined
     const lastReadSeq = Number(viewerMember?.last_read_seq ?? 0)
-    const unreadRows = db
+    const unreadCountRow = db
       .prepare(
-        `SELECT mentions_json FROM channel_messages
+        `SELECT COUNT(*) AS cnt FROM channel_messages
          WHERE channel_id = ? AND ephemeral_to = '' AND deleted_at = 0 AND thread_root_id = ''
            AND seq > ? AND NOT (sender_type = 'account' AND sender_id = ?)`,
       )
-      .all(row.id, lastReadSeq, viewerAccountId) as Array<{ mentions_json?: string }>
-    const unreadCount = unreadRows.length
+      .get(row.id, lastReadSeq, viewerAccountId) as { cnt?: number } | undefined
+    const unreadCount = Number(unreadCountRow?.cnt ?? 0)
     let mentionCount = 0
-    for (const u of unreadRows) {
-      const ms = safeJsonParse<ChannelMention[]>(u.mentions_json, [])
-      if (ms.some((m) => m.kind === 'everyone' || (m.kind === 'account' && m.id === viewerAccountId))) {
-        mentionCount += 1
+    if (unreadCount > 0) {
+      const mentionRows = db
+        .prepare(
+          `SELECT mentions_json FROM channel_messages
+           WHERE channel_id = ? AND ephemeral_to = '' AND deleted_at = 0 AND thread_root_id = ''
+             AND seq > ? AND NOT (sender_type = 'account' AND sender_id = ?)
+             AND mentions_json != '' AND mentions_json != '[]'`,
+        )
+        .all(row.id, lastReadSeq, viewerAccountId) as Array<{ mentions_json?: string }>
+      for (const u of mentionRows) {
+        const ms = safeJsonParse<ChannelMention[]>(u.mentions_json, [])
+        if (ms.some((m) => m.kind === 'everyone' || (m.kind === 'account' && m.id === viewerAccountId))) {
+          mentionCount += 1
+        }
       }
     }
 
@@ -1084,7 +1179,7 @@ export class ChannelService {
     }
   }
 
-  private isFollowingThread(rootMsgId: string, viewerAccountId: string): boolean {
+  private isFollowingThread(channelId: string, rootMsgId: string, viewerAccountId: string): boolean {
     if (!rootMsgId || !viewerAccountId) return false
     const db = this.db()
     const row = db
@@ -1095,12 +1190,13 @@ export class ChannelService {
     const participated = db
       .prepare(
         `SELECT 1 FROM channel_messages
-         WHERE (id = ? OR thread_root_id = ?)
+         WHERE channel_id = ?
+           AND (id = ? OR thread_root_id = ?)
            AND sender_type = 'account' AND sender_id = ?
            AND ephemeral_to = '' AND deleted_at = 0
          LIMIT 1`,
       )
-      .get(rootMsgId, rootMsgId, viewerAccountId)
+      .get(channelId, rootMsgId, rootMsgId, viewerAccountId)
     return Boolean(participated)
   }
 
@@ -1211,7 +1307,8 @@ export class ChannelService {
                  (root.sender_type = 'account' AND root.sender_id = ?)
                  OR EXISTS (
                    SELECT 1 FROM channel_messages mine
-                   WHERE mine.thread_root_id = r.thread_root_id
+                   WHERE mine.channel_id = r.channel_id
+                     AND mine.thread_root_id = r.thread_root_id
                      AND mine.sender_type = 'account'
                      AND mine.sender_id = ?
                      AND mine.ephemeral_to = ''
@@ -2199,7 +2296,7 @@ export class ChannelService {
     const threadRootId = String(row.thread_root_id ?? '').trim()
     const threadSummary =
       !threadRootId && !row.ephemeral_to
-        ? this.threadSummaryForMessage(row.id, channelWorkspaceId, viewerAccountId)
+        ? this.threadSummaryForMessage(row.channel_id, row.id, channelWorkspaceId, viewerAccountId)
         : undefined
     const reactions = deletedAt === 0 && !row.ephemeral_to ? this.reactionsForMessage(row.id, viewerAccountId, channelWorkspaceId) : []
     const savedRow =
@@ -2238,6 +2335,7 @@ export class ChannelService {
   }
 
   private threadSummaryForMessage(
+    channelId: string,
     rootMsgId: string,
     workspaceId?: string,
     viewerAccountId?: string,
@@ -2245,10 +2343,10 @@ export class ChannelService {
     const rows = this.db()
       .prepare(
         `SELECT sender_type, sender_id, created_at FROM channel_messages
-         WHERE thread_root_id = ? AND ephemeral_to = '' AND deleted_at = 0
+         WHERE channel_id = ? AND thread_root_id = ? AND ephemeral_to = '' AND deleted_at = 0
          ORDER BY seq ASC`,
       )
-      .all(rootMsgId) as Array<{ sender_type: string; sender_id: string; created_at: number }>
+      .all(channelId, rootMsgId) as Array<{ sender_type: string; sender_id: string; created_at: number }>
     if (rows.length === 0) return undefined
     const seen = new Set<string>()
     const participantNames: string[] = []
@@ -2272,7 +2370,7 @@ export class ChannelService {
       replyCount: rows.length,
       lastReplyAt,
       participantNames: participantNames.slice(0, 6),
-      ...(viewerAccountId ? { following: this.isFollowingThread(rootMsgId, viewerAccountId) } : {}),
+      ...(viewerAccountId ? { following: this.isFollowingThread(channelId, rootMsgId, viewerAccountId) } : {}),
     }
   }
 
@@ -2303,7 +2401,7 @@ export class ChannelService {
       channelId,
       root: this.hydrateMessage(rootRow, lookup, ch.workspace_id, accountId),
       replies: replyRows.map((r) => this.hydrateMessage(r, lookup, ch.workspace_id, accountId)),
-      following: this.isFollowingThread(rootRow.id, accountId),
+      following: this.isFollowingThread(channelId, rootRow.id, accountId),
     }
   }
 
@@ -3691,16 +3789,46 @@ export class ChannelService {
       this.broadcastActivities(job.channelId, job.workspaceId)
 
       const toolSchemas = executeScoped(() => this.ctx.tools?.schemas?.() ?? [])
-      const reply = await llm.chat(llmMessages, toolSchemas, job.abort.signal, {
-        onDelta: (delta) => {
-          if (!delta) return
-          this.pushRunEvent(job, state, { ts: Date.now(), kind: 'delta', step, text: delta })
-        },
-        onReasoningDelta: (delta) => {
-          if (!delta) return
-          this.pushRunEvent(job, state, { ts: Date.now(), kind: 'thinking', step, text: delta })
-        },
-      })
+      let pendingDelta = ''
+      let pendingThinking = ''
+      let streamFlushTimer: ReturnType<typeof setTimeout> | null = null
+      const flushStreamDeltas = () => {
+        if (streamFlushTimer) {
+          clearTimeout(streamFlushTimer)
+          streamFlushTimer = null
+        }
+        if (pendingThinking) {
+          const text = pendingThinking
+          pendingThinking = ''
+          this.pushRunEvent(job, state, { ts: Date.now(), kind: 'thinking', step, text })
+        }
+        if (pendingDelta) {
+          const text = pendingDelta
+          pendingDelta = ''
+          this.pushRunEvent(job, state, { ts: Date.now(), kind: 'delta', step, text })
+        }
+      }
+      const scheduleStreamFlush = () => {
+        if (streamFlushTimer) return
+        streamFlushTimer = setTimeout(flushStreamDeltas, 48)
+      }
+      let reply: Awaited<ReturnType<LlmClient['chat']>>
+      try {
+        reply = await llm.chat(llmMessages, toolSchemas, job.abort.signal, {
+          onDelta: (delta) => {
+            if (!delta) return
+            pendingDelta += delta
+            scheduleStreamFlush()
+          },
+          onReasoningDelta: (delta) => {
+            if (!delta) return
+            pendingThinking += delta
+            scheduleStreamFlush()
+          },
+        })
+      } finally {
+        flushStreamDeltas()
+      }
 
       if (job.abort.signal.aborted) throw new Error('cancelled')
       const content = String(reply.content ?? '').trim()
@@ -4299,7 +4427,7 @@ export function registerChannelRoutes(ctx: Context, resolveLlm: (sessionId?: str
       const name = String(route.query?.get('name') ?? '').trim() || 'attachment.bin'
       const mime = String(route.req?.headers?.['content-type'] ?? '')
       const data = await route.bytes()
-      const attachment = service.saveUpload(route.params.id, { name, mime, data })
+      const attachment = await service.saveUploadAsync(route.params.id, { name, mime, data })
       route.send(200, { attachment })
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
@@ -4308,9 +4436,9 @@ export function registerChannelRoutes(ctx: Context, resolveLlm: (sessionId?: str
     }
   })
 
-  ctx.http.route('GET', '/api/channels/:id/uploads/:fileId', (route) => {
+  ctx.http.route('GET', '/api/channels/:id/uploads/:fileId', async (route) => {
     try {
-      const file = service.readUpload(route.params.id, decodeURIComponent(route.params.fileId))
+      const file = await service.readUploadAsync(route.params.id, decodeURIComponent(route.params.fileId))
       if (!file) return route.send(404, { error: 'unknown attachment' })
       if (route.res.headersSent) return
       const disposition = file.mime.startsWith('image/')

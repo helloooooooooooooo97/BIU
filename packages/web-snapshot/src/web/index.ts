@@ -88,6 +88,7 @@ export class SnapshotService extends Service {
   private bootGotSnapshot = false
   private lastEndpointKey = ''
   private endpointGen = 0
+  private reconnectAttempt = 0
 
   constructor(ctx: Context) {
     super(ctx, 'snapshot')
@@ -257,6 +258,7 @@ export class SnapshotService extends Service {
       const ws = new WebSocket(targetUrl)
       this.socket = ws
       ws.onopen = () => {
+        this.reconnectAttempt = 0
         if (this.bootGotSnapshot) {
           this.bootGotSnapshot = false
           return
@@ -350,7 +352,10 @@ export class SnapshotService extends Service {
           this.authStopped = true
           return
         }
-        setTimeout(() => this.connect(), 1200)
+        const baseDelay = Math.min(15_000, 1200 * 2 ** Math.min(this.reconnectAttempt, 4))
+        this.reconnectAttempt += 1
+        const jitter = Math.round(baseDelay * (0.7 + Math.random() * 0.6))
+        setTimeout(() => this.connect(), jitter)
       }
     } catch {
       /* jsdom 无 WebSocket 实现时跳过 */

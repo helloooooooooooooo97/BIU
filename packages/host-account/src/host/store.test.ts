@@ -886,3 +886,32 @@ test('setRecordAccessMode and batchUpdateRecordPermissions protect the last live
   const liveWorkspaceCount = ['pages::v_ws_1', 'pages::v_ws_2'].filter((id) => remainingScopes.get(id) === 'workspace').length
   assert.equal(liveWorkspaceCount, 1)
 })
+
+test('accountByToken throttles last_seen_at writes within 60s window', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-auth-throttle-'))
+  dirs.push(dir)
+  const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+  const collab = new CollabStore(db)
+  const ada = collab.register('Ada', Date.now(), 'secret123', 'ada@example.com')
+  const logged = collab.login('ada@example.com', 'secret123', 'test-device')
+
+  const readLastSeen = () =>
+    Number(
+      (
+        db.prepare('SELECT last_seen_at FROM auth_sessions WHERE account_id = ? ORDER BY created_at DESC LIMIT 1').get(ada.id) as
+          | { last_seen_at?: number }
+          | undefined
+      )?.last_seen_at ?? 0,
+    )
+
+  const t0 = readLastSeen()
+  assert.ok(t0 > 0)
+  assert.equal(collab.accountByToken(logged.token, t0 + 1_000)?.id, ada.id)
+  assert.equal(readLastSeen(), t0)
+
+  assert.equal(collab.accountByToken(logged.token, t0 + 30_000)?.id, ada.id)
+  assert.equal(readLastSeen(), t0)
+
+  assert.equal(collab.accountByToken(logged.token, t0 + 60_000)?.id, ada.id)
+  assert.equal(readLastSeen(), t0 + 60_000)
+})

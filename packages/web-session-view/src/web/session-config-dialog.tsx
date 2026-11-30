@@ -178,9 +178,13 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
   const titleFocusedRef = useRef(false)
   const promptFocusedRef = useRef(false)
   const compactFocusedRef = useRef(false)
+  const refreshInFlightRef = useRef(false)
 
   const refresh = useCallback(async () => {
     if (!sessionId || !open) return
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    if (refreshInFlightRef.current) return
+    refreshInFlightRef.current = true
     try {
       const res = await apiFetch(`/api/agents/${sessionId}/inspector`)
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
@@ -202,17 +206,26 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
       setError('')
     } catch (err) {
       setError(String(err))
+    } finally {
+      refreshInFlightRef.current = false
     }
   }, [sessionId, open])
 
-  // 打开时刷新一次，并在打开期间轮询保持同步
+  // 打开时刷新一次，并在打开期间轮询保持同步（隐藏页签暂停，避免多用户并发轮询放大）
   useEffect(() => {
     if (!open) return
     void refresh()
     const timer = window.setInterval(() => {
       void refresh()
-    }, 2000)
-    return () => window.clearInterval(timer)
+    }, 5000)
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void refresh()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
   }, [open, sessionId, refresh])
 
   async function patchSessionConfig(patch: Record<string, unknown>) {

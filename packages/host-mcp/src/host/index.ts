@@ -450,9 +450,22 @@ export class McpService extends Service {
     writeMcpConfig(servers, this.currentConfigPath())
   }
 
+  private inFlightConnects = new Map<string, Promise<ReturnType<McpService['row']>>>()
+
   async connect(id: string) {
     const state = this.require(id)
     if (state.builtin) return this.row(state)
+    const inflightKey = `${currentTenantScope().key}\0${id}`
+    const existing = this.inFlightConnects.get(inflightKey)
+    if (existing) return existing
+    const task = this.connectNow(id, state).finally(() => {
+      if (this.inFlightConnects.get(inflightKey) === task) this.inFlightConnects.delete(inflightKey)
+    })
+    this.inFlightConnects.set(inflightKey, task)
+    return task
+  }
+
+  private async connectNow(id: string, state: ReturnType<McpService['require']>) {
     if (!getRuntimePolicy().allowHostProcess && state.config.transport === 'stdio') {
       state.status = 'error'
       state.error = CLOUD_STDIO_ERROR

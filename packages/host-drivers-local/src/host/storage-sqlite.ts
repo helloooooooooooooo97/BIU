@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { Service, type Context } from 'cordis'
 import {
@@ -15,7 +16,8 @@ function asSqliteParams(params: unknown[] = []): SQLInputValue[] {
 
 export class SqliteExecutor implements SqlExecutor {
   readonly dialect: StorageDialect = 'sqlite'
-  private txDepth = 0
+  private readonly txDepthScope = new AsyncLocalStorage<number>()
+  private txTail: Promise<void> = Promise.resolve()
 
   constructor(
     private readonly db: DatabaseSync,
@@ -44,23 +46,47 @@ export class SqliteExecutor implements SqlExecutor {
   }
 
   async transaction<T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T> {
-    const depth = this.txDepth++
-    const savepoint = `biu_sp_${depth}`
-    this.db.exec(depth === 0 ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${savepoint}`)
-    try {
-      const result = await fn(this)
-      this.db.exec(depth === 0 ? 'COMMIT' : `RELEASE SAVEPOINT ${savepoint}`)
-      return result
-    } catch (error) {
+    const depth = this.txDepthScope.getStore() ?? 0
+    if (depth > 0) {
+      const savepoint = `biu_sp_${depth}`
+      this.db.exec(`SAVEPOINT ${savepoint}`)
       try {
-        this.db.exec(depth === 0 ? 'ROLLBACK' : `ROLLBACK TO SAVEPOINT ${savepoint}`)
-        if (depth > 0) this.db.exec(`RELEASE SAVEPOINT ${savepoint}`)
-      } catch {
-        /* ignore rollback errors */
+        const result = await this.txDepthScope.run(depth + 1, () => fn(this))
+        this.db.exec(`RELEASE SAVEPOINT ${savepoint}`)
+        return result
+      } catch (error) {
+        try {
+          this.db.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`)
+          this.db.exec(`RELEASE SAVEPOINT ${savepoint}`)
+        } catch {
+          /* ignore rollback errors */
+        }
+        throw error
       }
-      throw error
+    }
+    // Serialize concurrent top-level async transactions on the same DatabaseSync handle.
+    const prev = this.txTail
+    let release!: () => void
+    this.txTail = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await prev
+    try {
+      this.db.exec('BEGIN IMMEDIATE')
+      try {
+        const result = await this.txDepthScope.run(1, () => fn(this))
+        this.db.exec('COMMIT')
+        return result
+      } catch (error) {
+        try {
+          this.db.exec('ROLLBACK')
+        } catch {
+          /* ignore rollback errors */
+        }
+        throw error
+      }
     } finally {
-      this.txDepth--
+      release()
     }
   }
 

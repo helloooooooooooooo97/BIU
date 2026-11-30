@@ -160,24 +160,35 @@ export async function createTag(title: string): Promise<CollectionSchemaPack> {
   return pack
 }
 
+const pullTagsInFlight = new Map<string, Promise<ReturnType<typeof loadTags>>>()
+
 export async function pullTags(_collectionPath?: string, opts?: { filled?: boolean }) {
   const startGen = workspaceGen
-  try {
-    const res = await apiFetch(opts?.filled ? '/api/db/tags?filled=1' : '/api/db/tags')
-    const body = (await res.json()) as { tags?: unknown[] }
-    if (workspaceGen !== startGen) return loadTags()
-    const listed = body.tags
-    if (!res.ok || !Array.isArray(listed)) return loadTags()
-    const tags = parseTags(listed)
-    const prev = JSON.stringify(memory ?? [])
-    const next = JSON.stringify(tags)
-    if (prev !== next) adoptTags(tags)
-    else memory = tags
-    return tags
-  } catch {
-    /* ignore */
-  }
-  return loadTags()
+  const key = `${startGen}:${opts?.filled ? 'filled' : 'base'}`
+  const existing = pullTagsInFlight.get(key)
+  if (existing) return existing
+  const task = (async () => {
+    try {
+      const res = await apiFetch(opts?.filled ? '/api/db/tags?filled=1' : '/api/db/tags')
+      const body = (await res.json()) as { tags?: unknown[] }
+      if (workspaceGen !== startGen) return loadTags()
+      const listed = body.tags
+      if (!res.ok || !Array.isArray(listed)) return loadTags()
+      const tags = parseTags(listed)
+      const prev = JSON.stringify(memory ?? [])
+      const next = JSON.stringify(tags)
+      if (prev !== next) adoptTags(tags)
+      else memory = tags
+      return tags
+    } catch {
+      /* ignore */
+    }
+    return loadTags()
+  })().finally(() => {
+    if (pullTagsInFlight.get(key) === task) pullTagsInFlight.delete(key)
+  })
+  pullTagsInFlight.set(key, task)
+  return task
 }
 
 export function slugTagId(label: string, used: Set<string>) {

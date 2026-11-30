@@ -366,12 +366,41 @@ export function hasDefaultSessionTitle(
   return false
 }
 
+const MAX_SESSION_CACHE = 64
+const STREAM_PERSIST_MS = process.env.VITEST ? 80 : 400
+
+function findLastBeforeEnd<T>(items: T[], predicate: (item: T) => boolean): T | undefined {
+  for (let i = items.length - 2; i >= 0; i -= 1) {
+    const item = items[i]
+    if (item !== undefined && predicate(item)) return item
+  }
+  return undefined
+}
+
 export class SessionsService extends Service {
   private cache = new Map<string, SessionRecord>()
   private defaultSessionPromise: Promise<string> | null = null
   private autoRenaming = new Set<string>()
   /** 视图授权能不能看见这条会话。由数据库在启动时接上。 */
   viewAccess: (id: string, record?: { id?: unknown }) => boolean = () => false
+
+  private setCache(id: string, record: SessionRecord) {
+    if (this.cache.has(id)) {
+      this.cache.delete(id)
+    } else if (this.cache.size >= MAX_SESSION_CACHE) {
+      for (const candidate of this.cache.keys()) {
+        if (this.persistTimers.has(candidate)) continue
+        try {
+          if (this.ctx.agents?.isBusy?.(candidate)) continue
+        } catch {
+          /* agents service optional */
+        }
+        this.cache.delete(candidate)
+        if (this.cache.size < MAX_SESSION_CACHE) break
+      }
+    }
+    this.cache.set(id, record)
+  }
 
   constructor(ctx: Context) {
     super(ctx, 'sessions')
@@ -459,11 +488,14 @@ export class SessionsService extends Service {
 
   async get(id: string) {
     const hit = this.cache.get(id)
-    if (hit) return hit
+    if (hit) {
+      this.setCache(id, hit)
+      return hit
+    }
     const loaded = await this.ctx.sessionStore.load(id)
     if (!loaded) return loaded
     const healed = await this.healOpenTurnsOnLoad(loaded)
-    this.cache.set(id, healed)
+    this.setCache(id, healed)
     this.attachSession(id)
     return healed
   }
@@ -489,10 +521,22 @@ export class SessionsService extends Service {
     for (const id of ids) {
       // 让出事件循环，登录和第一次打开会话不用等全部日志修完。
       await new Promise((resolve) => setImmediate(resolve))
+      const wasCached = this.cache.has(id)
       try {
         await this.get(id)
       } catch {
         /* 单条坏日志不挡启动 */
+      } finally {
+        // 启动修复不应把全库历史会话常驻堆内存，未处于活跃态的会话立即释放
+        if (!wasCached && !this.persistTimers.has(id)) {
+          let busy = false
+          try {
+            busy = Boolean(this.ctx.agents?.isBusy?.(id))
+          } catch {
+            busy = false
+          }
+          if (!busy) this.cache.delete(id)
+        }
       }
     }
   }
@@ -663,12 +707,12 @@ export class SessionsService extends Service {
     const record = await this.require(id)
     const event: SessionEvent = { ...body, seq: record.events.length, ts: Date.now() }
     record.events.push(event)
-    this.cache.set(id, record)
+    this.setCache(id, record)
     // chunk / 进行中的 tool/call：先内存追加并广播，落盘合并到下一帧，避免把事件循环卡死
     if (body.type === 'assistant/chunk') {
       this.schedulePersist(id)
     } else if (body.type === 'content/edits') {
-      const existing = record.events.slice(0, -1).findLast((item) => item.type === 'content/edits' && item.turn === body.turn)
+      const existing = findLastBeforeEnd(record.events, (item) => item.type === 'content/edits' && item.turn === body.turn)
       if (existing && existing.type === 'content/edits') {
         existing.files = mergeContentEditFiles(existing.files, body.files)
         existing.ts = event.ts
@@ -679,7 +723,7 @@ export class SessionsService extends Service {
       }
       this.schedulePersist(id)
     } else if (body.type === 'tool/call') {
-      const existing = record.events.slice(0, -1).findLast((item) => item.type === 'tool/call' && item.id === body.id)
+      const existing = findLastBeforeEnd(record.events, (item) => item.type === 'tool/call' && item.id === body.id)
       if (existing && existing.type === 'tool/call') {
         existing.name = body.name || existing.name
         existing.arguments = body.arguments
@@ -691,7 +735,7 @@ export class SessionsService extends Service {
       }
       this.schedulePersist(id)
     } else if (body.type === 'tool/result') {
-      const existing = record.events.slice(0, -1).findLast((item) => item.type === 'tool/result' && item.id === body.id)
+      const existing = findLastBeforeEnd(record.events, (item) => item.type === 'tool/result' && item.id === body.id)
       if (existing && existing.type === 'tool/result') {
         existing.name = body.name || existing.name
         existing.ok = body.ok
@@ -987,7 +1031,7 @@ export class SessionsService extends Service {
         this.persistTimers.delete(id)
         const record = this.cache.get(id)
         if (record) void this.persist(record)
-      }, 80),
+      }, STREAM_PERSIST_MS),
     )
   }
 
@@ -999,7 +1043,7 @@ export class SessionsService extends Service {
   }
 
   private async persist(record: SessionRecord) {
-    this.cache.set(record.id, record)
+    this.setCache(record.id, record)
     await this.ctx.sessionStore.save(record)
   }
 }

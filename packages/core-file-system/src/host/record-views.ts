@@ -44,6 +44,23 @@ export class RecordViewsStore {
     }
   }
 
+  readAllForCollection(collectionPath: string): Map<string, RecordViewCatalog> {
+    const collection = normalizeCollectionPath(collectionPath)
+    const out = new Map<string, RecordViewCatalog>()
+    if (!collection) return out
+    const rows = this.ensure()
+      .prepare('SELECT record_id, views_json, prop_views_json, layouts_json FROM record_views WHERE collection = ?')
+      .all(collection) as Array<{ record_id: string; views_json: string; prop_views_json: string; layouts_json: string }>
+    for (const row of rows) {
+      out.set(row.record_id, {
+        views: parseRecordSandboxes(row.views_json),
+        propViews: parseRecordSandboxes(row.prop_views_json),
+        layouts: parseRecordLayouts(row.layouts_json),
+      })
+    }
+    return out
+  }
+
   write(collectionPath: string, recordId: string, patch: Partial<RecordViewCatalog>) {
     const collection = normalizeCollectionPath(collectionPath)
     const id = String(recordId ?? '').trim()
@@ -116,7 +133,17 @@ export function wrapCollectionRecordViews(spec: CollectionSpec, store: RecordVie
     get: async (id) => attachRecordViews(store, path, await get(id)),
     list: async (query) => {
       const rows = await list(query)
-      return rows.map((row) => attachRecordViews(store, path, row) as DbRecord)
+      if (!rows.length) return rows
+      const byId = store.readAllForCollection(path)
+      return rows.map((row) => {
+        const extra = byId.get(row.id)
+        return {
+          ...row,
+          views: extra?.views ?? [],
+          propViews: extra?.propViews ?? [],
+          layouts: listedRecordLayouts(extra?.layouts ?? []),
+        } as DbRecord
+      })
     },
     update: update
       ? async (id, patch, options) => {

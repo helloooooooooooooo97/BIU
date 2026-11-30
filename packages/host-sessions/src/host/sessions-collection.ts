@@ -266,7 +266,8 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
         const path = String(patch.projectPath ?? '').trim()
         await sessions.setProject(id, path ? { path } : null)
       }
-      const next = (await list()).find((row) => row.id === id)
+      const peeked = sessions.peekSummary?.(id)
+      const next = peeked ? asRecord(peeked) : (await list()).find((row) => row.id === id)
       if (!next) throw new Error(`unknown session: ${id}`)
       return next
     },
@@ -278,7 +279,8 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
               ...(typeof fields.id === 'string' && fields.id.trim() ? { id: fields.id.trim() } : {}),
               ...(typeof fields.title === 'string' ? { title: fields.title } : {}),
             })
-            const next = (await list()).find((row) => row.id === rec.id)
+            const peeked = sessions.peekSummary?.(rec.id)
+            const next = peeked ? asRecord(peeked) : (await list()).find((row) => row.id === rec.id)
             if (!next) throw new Error(`unknown session: ${rec.id}`)
             out.push(next)
           }

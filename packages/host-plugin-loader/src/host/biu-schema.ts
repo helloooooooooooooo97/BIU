@@ -1,6 +1,6 @@
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
-export const LATEST_BIU_SCHEMA = 69
+export const LATEST_BIU_SCHEMA = 70
 
 export const CREATE_CORE_SQL = `
 CREATE TABLE IF NOT EXISTS pages (
@@ -915,11 +915,43 @@ export function ensureChannelsSchema(db: DatabaseSync) {
   `)
 }
 
+/** 幂等补齐多用户并发场景高频查询所需二级索引。 */
+export function ensureConcurrencyPerfIndexes(db: DatabaseSync) {
+  if (hasTable(db, 'resource_policies')) {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS resource_policies_lookup ON resource_policies(collection, record_id);
+      CREATE INDEX IF NOT EXISTS resource_policies_parent_record ON resource_policies(workspace_id, parent_record_id);
+    `)
+  }
+  if (hasTable(db, 'content_refs')) {
+    db.exec(`CREATE INDEX IF NOT EXISTS content_refs_name ON content_refs(name);`)
+  }
+  if (hasTable(db, 'block_refs')) {
+    db.exec(`CREATE INDEX IF NOT EXISTS block_refs_name ON block_refs(name);`)
+  }
+  if (hasTable(db, 'tag_attr_index')) {
+    db.exec(`CREATE INDEX IF NOT EXISTS tag_attr_index_record ON tag_attr_index(collection, record_id);`)
+  }
+  if (hasTable(db, 'record_meta')) {
+    db.exec(`CREATE INDEX IF NOT EXISTS record_meta_deleted_at ON record_meta(deleted_at DESC) WHERE deleted_at > 0;`)
+  }
+  if (hasTable(db, 'shares')) {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS shares_record_lookup ON shares(kind, collection, record_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS shares_workspace_creator ON shares(workspace_id, created_by);
+    `)
+  }
+  if (hasTable(db, 'record_grants')) {
+    db.exec(`CREATE INDEX IF NOT EXISTS record_grants_ws_col_subj ON record_grants(workspace_id, collection, subject_type);`)
+  }
+}
+
 function applyLatestSchemaPatches(db: DatabaseSync) {
   rebuildPageBlockCollectionKeys(db)
   dropLegacyEditorColumns(db)
   ensurePagesPerfIndexes(db)
   ensureChannelsSchema(db)
+  ensureConcurrencyPerfIndexes(db)
 }
 
 export function createLatestSchema(db: DatabaseSync) {

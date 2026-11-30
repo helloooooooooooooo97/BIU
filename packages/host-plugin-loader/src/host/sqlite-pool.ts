@@ -13,7 +13,7 @@ interface SharedPoolEntry {
   stmtCache: Map<string, ReturnType<DatabaseSync['prepare']>>
 }
 
-const MAX_SHARED_STMTS = 256
+const MAX_SHARED_STMTS = 1024
 const sharedPool = new Map<string, SharedPoolEntry>()
 const migratedInodes = new Map<string, number>()
 
@@ -32,9 +32,19 @@ function createStmtPreparer(
 ) {
   return (sql: string) => {
     let cached = stmtCache.get(sql)
-    if (!cached) {
-      cached = target.prepare(sql)
-      if (stmtCache.size < maxStmts) stmtCache.set(sql, cached)
+    if (cached) {
+      // LRU touch so dynamic IN (...) queries never permanently starve hot statements.
+      stmtCache.delete(sql)
+      stmtCache.set(sql, cached)
+      return cached
+    }
+    cached = target.prepare(sql)
+    if (maxStmts > 0) {
+      if (stmtCache.size >= maxStmts) {
+        const oldest = stmtCache.keys().next().value
+        if (oldest !== undefined) stmtCache.delete(oldest)
+      }
+      stmtCache.set(sql, cached)
     }
     return cached
   }

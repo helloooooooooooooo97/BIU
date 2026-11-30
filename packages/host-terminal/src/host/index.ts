@@ -101,6 +101,7 @@ export class TerminalService extends Service {
       return () => {
         offRevoked()
         offDeleted()
+        disposeMatching(() => true)
       }
     }, 'terminals.tenant-lifecycle')
   }
@@ -123,6 +124,10 @@ export class TerminalService extends Service {
       const existing = this.byName.get(this.nameKey(tenantKey, wanted))
       const term = existing ? this.terms.get(existing) : undefined
       if (term && term.tenantKey === tenantKey) return { id: term.id, name: term.name, reused: true }
+    }
+    const tenantTerms = [...this.terms.values()].filter((t) => t.tenantKey === tenantKey)
+    if (tenantTerms.length >= 16) {
+      throw new Error('too many open terminals for current workspace (max 16)')
     }
     const id = crypto.randomUUID().slice(0, 8)
     const sh = posixShellBin()
@@ -163,6 +168,13 @@ export class TerminalService extends Service {
     }
     child.stdout.on('data', append)
     child.stderr.on('data', append)
+    child.on('error', (error) => {
+      const living = this.terms.get(id)
+      if (!living) return
+      living.buffer += `\n[terminal spawn error: ${error.message}]\n`
+      this.terms.delete(id)
+      if (living.name) this.byName.delete(this.nameKey(living.tenantKey, living.name))
+    })
     child.on('close', (code) => {
       const living = this.terms.get(id)
       if (!living) return

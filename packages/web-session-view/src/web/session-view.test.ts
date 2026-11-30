@@ -1764,3 +1764,31 @@ test('newSession rolls back newly created session if legacy PUT project bind fai
   )
   assert.equal(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/api/agents/s-orphan')), true)
 })
+
+test('ingest ignores assistant/chunk events from other sessions without refetching /api/agents', async () => {
+  mockFetch({
+    '/api/agents': () => ({ sessions: [{ id: 's-active', title: 'Active' }] }),
+    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
+  })
+  const ctx = new Context()
+  const fiber = await ctx.plugin(sessionView)
+  const view = ctx.sessionView as SessionViewService
+  view.ingest('s-active', { type: 'session/open', version: 1, seq: 0, ts: 1 })
+  assert.equal(view.get().sessionId, 's-active')
+  // Wait for any timers queued by prior tests/boot (80ms detail bump + 200ms refresh debounce) to drain
+  await new Promise((resolve) => setTimeout(resolve, 350))
+
+  let refreshCalls = 0
+  const origRefresh = view.refreshSessions.bind(view)
+  view.refreshSessions = (async (opts) => {
+    refreshCalls += 1
+    return origRefresh(opts)
+  }) as typeof view.refreshSessions
+
+  for (let i = 0; i < 20; i += 1) {
+    view.ingest('s-other', { type: 'assistant/chunk', seq: i, ts: Date.now(), text: 'tok' })
+  }
+  await new Promise((resolve) => setTimeout(resolve, 250))
+  assert.equal(refreshCalls, 0)
+  await fiber.dispose()
+})

@@ -82,7 +82,10 @@ export function useChannelStore<T>(selector: (s: ChannelStoreState) => T): T {
   )
 }
 
+const lastSentReadSeqByChannel = new Map<string, number>()
+
 export function resetChannelStore() {
+  lastSentReadSeqByChannel.clear()
   state = {
     channels: [],
     loaded: false,
@@ -801,6 +804,11 @@ function bumpMemberLastRead(
 
 export async function markChannelRead(channelId: string, seq?: number): Promise<void> {
   if (!channelId) return
+  if (typeof seq === 'number') {
+    const prevSent = lastSentReadSeqByChannel.get(channelId) ?? 0
+    if (seq <= prevSent) return
+    lastSentReadSeqByChannel.set(channelId, seq)
+  }
   setState((prev) => {
     const nextChannels = prev.channels.map((c) =>
       c.id === channelId
@@ -1305,7 +1313,7 @@ export function bindChannelRealtime(snapshot?: { onMessage?: (type: string, hand
           if (msg.senderType === 'account') {
             setState((prev) => {
               const list = prev.typingByChannel[msg.channelId]
-              if (!list?.length) return prev
+              if (!list?.length || !list.some((t) => t.accountId === msg.senderId)) return prev
               const next = list.filter((t) => t.accountId !== msg.senderId)
               return { ...prev, typingByChannel: { ...prev.typingByChannel, [msg.channelId]: next } }
             })
@@ -1490,37 +1498,66 @@ export function bindChannelRealtime(snapshot?: { onMessage?: (type: string, hand
         })
       }),
     )
+    const queuedRunEvents = new Map<string, ChannelRunEvent[]>()
+    let runEventFrame: number | ReturnType<typeof setTimeout> | null = null
+    const flushQueuedRunEvents = () => {
+      if (runEventFrame !== null) {
+        if (typeof cancelAnimationFrame === 'function' && typeof runEventFrame === 'number') {
+          cancelAnimationFrame(runEventFrame)
+        } else {
+          clearTimeout(runEventFrame)
+        }
+        runEventFrame = null
+      }
+      if (queuedRunEvents.size === 0) return
+      const batch = new Map(queuedRunEvents)
+      queuedRunEvents.clear()
+      setState((prev) => {
+        let changed = false
+        const nextRuns = { ...prev.runs }
+        for (const [runId, events] of batch) {
+          const run = nextRuns[runId]
+          if (!run || !events.length) continue
+          changed = true
+          let nextStatus = run.status
+          for (const ev of events) {
+            if (ev.kind === 'done') nextStatus = 'done'
+            else if (ev.kind === 'error') nextStatus = 'failed'
+            else if (ev.kind === 'cancelled') nextStatus = 'cancelled'
+            else if (ev.kind === 'approval') nextStatus = 'waiting_approval'
+          }
+          nextRuns[runId] = {
+            ...run,
+            status: nextStatus,
+            events: [...run.events, ...events],
+          }
+        }
+        return changed ? { ...prev, runs: nextRuns } : prev
+      })
+    }
     offs.push(
       snapshot.onMessage('channel/run-event', (payload) => {
         const data = payload as { channelId?: string; runId?: string; event?: ChannelRunEvent } | null
         if (!data?.runId || !data.event) return
-        setState((prev) => {
-          const run = prev.runs[data.runId!]
-          if (!run) return prev
-          const nextStatus =
-            data.event!.kind === 'done'
-              ? 'done'
-              : data.event!.kind === 'error'
-                ? 'failed'
-                : data.event!.kind === 'cancelled'
-                  ? 'cancelled'
-                  : data.event!.kind === 'approval'
-                    ? 'waiting_approval'
-                    : run.status
-          return {
-            ...prev,
-            runs: {
-              ...prev.runs,
-              [data.runId!]: {
-                ...run,
-                status: nextStatus,
-                events: [...run.events, data.event!],
-              },
-            },
-          }
-        })
+        const list = queuedRunEvents.get(data.runId) ?? []
+        list.push(data.event)
+        queuedRunEvents.set(data.runId, list)
+        const isStreamDelta = data.event.kind === 'delta' || data.event.kind === 'thinking'
+        if (!isStreamDelta) {
+          flushQueuedRunEvents()
+          return
+        }
+        if (runEventFrame === null) {
+          runEventFrame =
+            typeof requestAnimationFrame === 'function'
+              ? requestAnimationFrame(flushQueuedRunEvents)
+              : setTimeout(flushQueuedRunEvents, 32)
+        }
       }),
     )
+    offs.push(() => {
+      flushQueuedRunEvents()
+    })
   }
   return () => {
     for (const off of offs) off()
