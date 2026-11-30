@@ -44,7 +44,7 @@ test('empty database fast path matches upgraded v1 fixture', () => {
 test('BIU_MIGRATIONS versions are unique and increasing', () => {
   assertBiuMigrationLog()
   assert.equal(BIU_MIGRATIONS.at(-1)?.version, LATEST_BIU_SCHEMA)
-  assert.equal(BIU_MIGRATIONS.at(-1)?.name, 'plugin.public-submissions-and-releases')
+  assert.equal(BIU_MIGRATIONS.at(-1)?.name, 'concurrency_perf_indexes')
   assert.throws(() => assertBiuMigrationLog([{ version: 2 }, { version: 2 }]), /重复/)
   assert.throws(() => assertBiuMigrationLog([{ version: 3 }, { version: 1 }]), /单调递增/)
 })
@@ -469,4 +469,35 @@ test('v63 backfills record_owners into resource_policies, normalizes inherit_par
   assert.equal(childPolicy?.access_mode, 'inherit')
 
   db.close()
+})
+
+test('v70 concurrency_perf_indexes creates hot secondary indexes on fresh and migrated DBs', () => {
+  const fresh = openSqlite(':memory:')
+  migrateBiu(fresh)
+  const staged = openSqlite(':memory:')
+  migrateBiu(staged, {}, 69)
+  migrateBiu(staged)
+
+  const expected = [
+    'resource_policies_lookup',
+    'resource_policies_parent_record',
+    'content_refs_name',
+    'block_refs_name',
+    'tag_attr_index_record',
+    'record_meta_deleted_at',
+    'shares_record_lookup',
+    'shares_workspace_creator',
+    'record_grants_ws_col_subj',
+  ]
+  for (const db of [fresh, staged]) {
+    const indexes = new Set(
+      (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'index'`).all() as Array<{ name: string }>).map(
+        (row) => row.name,
+      ),
+    )
+    for (const idx of expected) {
+      assert.equal(indexes.has(idx), true, `missing index: ${idx}`)
+    }
+    db.close()
+  }
 })

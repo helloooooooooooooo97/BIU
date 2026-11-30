@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { Service, type Context } from 'cordis'
+import { currentTenantScope } from '@biu/host-plugin-loader/data-dir'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 export { posixShellArgv, posixShellBin, hostShellKind, describeHostRuntime } from './posix-shell.ts'
 
@@ -26,11 +27,27 @@ export interface SpawnResult {
 
 const KILL_GRACE_MS = 800
 const DEFAULT_CLOUD_MAX_CONCURRENCY = 20
+const DEFAULT_TENANT_MAX_CONCURRENCY = 6
+const MAX_OUTPUT_CHARS = 4 * 1024 * 1024
 
 function sandboxMaxConcurrency(): number {
   const raw = Number(process.env.BIU_SANDBOX_MAX_CONCURRENCY)
   if (Number.isInteger(raw) && raw > 0) return raw
   return getRuntimePolicy().enforceTenantQuotas ? DEFAULT_CLOUD_MAX_CONCURRENCY : 0
+}
+
+function tenantMaxConcurrency(): number {
+  const raw = Number(process.env.BIU_SANDBOX_TENANT_CONCURRENCY)
+  if (Number.isInteger(raw) && raw > 0) return raw
+  return getRuntimePolicy().enforceTenantQuotas ? DEFAULT_TENANT_MAX_CONCURRENCY : 0
+}
+
+function appendCapped(current: string, chunk: string, truncated: { value: boolean }): string {
+  if (truncated.value) return current
+  if (current.length + chunk.length <= MAX_OUTPUT_CHARS) return current + chunk
+  truncated.value = true
+  const remaining = Math.max(0, MAX_OUTPUT_CHARS - current.length)
+  return `${current}${chunk.slice(0, remaining)}\n...[output truncated at ${MAX_OUTPUT_CHARS} chars]`
 }
 
 export class ConcurrencyLimiter {
@@ -83,14 +100,44 @@ export class ConcurrencyLimiter {
 
 export class SubprocessService extends Service {
   private limiter = new ConcurrencyLimiter()
+  private tenantLimiters = new Map<string, ConcurrencyLimiter>()
 
   constructor(ctx: Context) {
     super(ctx, 'subprocess')
   }
 
+  private getTenantLimiter(tenantKey: string): ConcurrencyLimiter {
+    let limiter = this.tenantLimiters.get(tenantKey)
+    if (!limiter) {
+      if (this.tenantLimiters.size >= 256) {
+        const oldest = this.tenantLimiters.keys().next().value
+        if (oldest !== undefined) this.tenantLimiters.delete(oldest)
+      }
+      limiter = new ConcurrencyLimiter()
+      this.tenantLimiters.set(tenantKey, limiter)
+    }
+    return limiter
+  }
+
   async run(req: SpawnRequest, signal?: AbortSignal): Promise<SpawnResult> {
     const wrapped = this.ctx.sandbox.wrap(req)
-    const release = await this.limiter.acquire(sandboxMaxConcurrency(), signal)
+    const tenantLimit = tenantMaxConcurrency()
+    const tenantKey = currentTenantScope().key
+    const releaseTenant =
+      tenantLimit > 0 && tenantKey !== '\0'
+        ? await this.getTenantLimiter(tenantKey).acquire(tenantLimit, signal)
+        : () => {}
+    let releaseGlobal: () => void
+    try {
+      releaseGlobal = await this.limiter.acquire(sandboxMaxConcurrency(), signal)
+    } catch (error) {
+      releaseTenant()
+      throw error
+    }
+    const release = () => {
+      releaseGlobal()
+      releaseTenant()
+    }
     return new Promise((resolve, reject) => {
       // Unix：独立进程组，超时才能杀管道子进程。否则只 SIGTERM shell，
       // grep|cat 仍占着 stdout，child.close 永远不来，agent 整回合卡死。
@@ -103,18 +150,22 @@ export class SubprocessService extends Service {
       })
       let stdout = ''
       let stderr = ''
+      const stdoutTrunc = { value: false }
+      const stderrTrunc = { value: false }
       let settled = false
       let killTimer: ReturnType<typeof setTimeout> | undefined
       let forceTimer: ReturnType<typeof setTimeout> | undefined
       child.stdout?.on('data', (chunk) => {
         const text = String(chunk)
-        stdout += text
-        wrapped.onStdout?.(text, { stdout, stderr })
+        const wasTrunc = stdoutTrunc.value
+        stdout = appendCapped(stdout, text, stdoutTrunc)
+        if (!wasTrunc) wrapped.onStdout?.(text, { stdout, stderr })
       })
       child.stderr?.on('data', (chunk) => {
         const text = String(chunk)
-        stderr += text
-        wrapped.onStderr?.(text, { stdout, stderr })
+        const wasTrunc = stderrTrunc.value
+        stderr = appendCapped(stderr, text, stderrTrunc)
+        if (!wasTrunc) wrapped.onStderr?.(text, { stdout, stderr })
       })
 
       const cleanup = () => {

@@ -117,6 +117,11 @@ type ScanGrant = {
   role: ResourceRole
 }
 
+type EffectiveRoleResult =
+  | Omit<Extract<Decision, { allowed: true }>, 'allowed'>
+  | Extract<Decision, { allowed: false }>
+  | null
+
 type CollectionScan = {
   refs: number
   workspaceId: string
@@ -128,6 +133,7 @@ type CollectionScan = {
   matchedChannels: Set<string>
   membership: WorkspaceRole | null
   membershipKind: 'member' | 'external' | 'guest'
+  effectiveRoleCache: Map<string, EffectiveRoleResult>
 }
 
 const POLICY_SELECT = `workspace_id, collection, record_id, owner_account_id, access_mode,
@@ -441,8 +447,7 @@ export class AuthorizationService {
         matchedChannels.add(channelId)
       }
     }
-    const membership = this.readMembership(accountId, workspaceId)
-    const membershipKind = this.readMembershipKind(accountId, workspaceId)
+    const memberRow = this.readMemberRow(accountId, workspaceId)
     this.scans.set(key, {
       refs: 1,
       workspaceId,
@@ -452,8 +457,9 @@ export class AuthorizationService {
       grants,
       matchedMemberViews,
       matchedChannels,
-      membership,
-      membershipKind,
+      membership: memberRow.role,
+      membershipKind: memberRow.kind,
+      effectiveRoleCache: new Map(),
     })
   }
 
@@ -543,9 +549,10 @@ export class AuthorizationService {
       return { allowed: true, effectiveRole, source: delegated.source }
     }
 
-    const membership = this.membership(actor.accountId, resource.workspaceId)
+    const memberRow = this.membershipPair(actor.accountId, resource.workspaceId)
+    const membership = memberRow.role
     if (!membership) return { allowed: false, reason: 'NOT_A_MEMBER' }
-    const memberKind = this.membershipKind(actor.accountId, resource.workspaceId)
+    const memberKind = memberRow.kind
 
     if (resource.type === 'workspace') {
       const allowed =
@@ -1134,15 +1141,21 @@ export class AuthorizationService {
     resource: Extract<ResourceRef, { type: 'record' }>,
     visited: Set<string>,
     depth: number,
-  ): Omit<Extract<Decision, { allowed: true }>, 'allowed'> | Extract<Decision, { allowed: false }> | null {
+  ): EffectiveRoleResult {
     const key = `${resource.workspaceId}\t${resource.collection}\t${resource.recordId}`
     if (visited.has(key) || depth > 64) return { allowed: false, reason: 'RELATION_CYCLE' }
+    const scan = this.scans.get(collectionScanKey(resource.workspaceId, resource.collection, accountId))
+    if (scan?.effectiveRoleCache.has(resource.recordId)) {
+      return scan.effectiveRoleCache.get(resource.recordId) ?? null
+    }
     visited.add(key)
 
     const policy = this.policy(resource)
     const local = this.resolveLocalPolicyRole(accountId, resource, policy)
     if (local && (local.source === 'ownership' || !policy)) {
-      return { effectiveRole: local.role, source: local.source }
+      const result: EffectiveRoleResult = { effectiveRole: local.role, source: local.source }
+      scan?.effectiveRoleCache.set(resource.recordId, result)
+      return result
     }
     const candidates: Array<Omit<Extract<Decision, { allowed: true }>, 'allowed'>> = []
     if (local) candidates.push({ effectiveRole: local.role, source: local.source })
@@ -1162,9 +1175,11 @@ export class AuthorizationService {
       if (inherited && 'reason' in inherited) return inherited
       if (inherited) candidates.push({ effectiveRole: inherited.effectiveRole, source: 'inherited' })
     }
-    if (!candidates.length) return null
-    candidates.sort((a, b) => ROLE_RANK[b.effectiveRole] - ROLE_RANK[a.effectiveRole])
-    return candidates[0]!
+    const result: EffectiveRoleResult = candidates.length
+      ? (candidates.sort((a, b) => ROLE_RANK[b.effectiveRole] - ROLE_RANK[a.effectiveRole])[0] ?? null)
+      : null
+    scan?.effectiveRoleCache.set(resource.recordId, result)
+    return result
   }
 
   /** 动态校验账号当前是否仍在指定群聊中（退群/被移出/群解散后立即返回 false）。 */
@@ -1287,33 +1302,39 @@ export class AuthorizationService {
       .get(resource.workspaceId, resource.collection, resource.recordId) as PolicyRow | undefined
   }
 
-  private membership(accountId: string, workspaceId: string): WorkspaceRole | null {
+  private membershipPair(
+    accountId: string,
+    workspaceId: string,
+  ): { role: WorkspaceRole | null; kind: 'member' | 'external' | 'guest' } {
     for (const scan of this.scans.values()) {
-      if (scan.accountId === accountId && scan.workspaceId === workspaceId) return scan.membership
+      if (scan.accountId === accountId && scan.workspaceId === workspaceId) {
+        return { role: scan.membership, kind: scan.membershipKind }
+      }
     }
-    return this.readMembership(accountId, workspaceId)
+    return this.readMemberRow(accountId, workspaceId)
+  }
+
+  private membership(accountId: string, workspaceId: string): WorkspaceRole | null {
+    return this.membershipPair(accountId, workspaceId).role
   }
 
   membershipKind(accountId: string, workspaceId: string): 'member' | 'external' | 'guest' {
-    for (const scan of this.scans.values()) {
-      if (scan.accountId === accountId && scan.workspaceId === workspaceId) return scan.membershipKind
-    }
-    return this.readMembershipKind(accountId, workspaceId)
+    return this.membershipPair(accountId, workspaceId).kind
   }
 
-  private readMembership(accountId: string, workspaceId: string): WorkspaceRole | null {
+  private readMemberRow(
+    accountId: string,
+    workspaceId: string,
+  ): { role: WorkspaceRole | null; kind: 'member' | 'external' | 'guest' } {
     const row = this.db
-      .prepare('SELECT role FROM workspace_members WHERE workspace_id = ? AND account_id = ?')
-      .get(workspaceId, accountId) as { role: string } | undefined
-    return row?.role === 'owner' || row?.role === 'admin' || row?.role === 'member' || row?.role === 'viewer'
-      ? row.role
-      : null
-  }
-
-  private readMembershipKind(accountId: string, workspaceId: string): 'member' | 'external' | 'guest' {
-    const row = this.db
-      .prepare('SELECT member_kind FROM workspace_members WHERE workspace_id = ? AND account_id = ?')
-      .get(workspaceId, accountId) as { member_kind?: string } | undefined
-    return row?.member_kind === 'external' || row?.member_kind === 'guest' ? row.member_kind : 'member'
+      .prepare('SELECT role, member_kind FROM workspace_members WHERE workspace_id = ? AND account_id = ?')
+      .get(workspaceId, accountId) as { role?: string; member_kind?: string } | undefined
+    const role: WorkspaceRole | null =
+      row?.role === 'owner' || row?.role === 'admin' || row?.role === 'member' || row?.role === 'viewer'
+        ? row.role
+        : null
+    const kind: 'member' | 'external' | 'guest' =
+      row?.member_kind === 'external' || row?.member_kind === 'guest' ? row.member_kind : 'member'
+    return { role, kind }
   }
 }

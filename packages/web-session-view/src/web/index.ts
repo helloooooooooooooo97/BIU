@@ -324,7 +324,15 @@ export class SessionViewService extends Service {
     })
     this.ctx.effect(() => unregisterCache)
     if (typeof window !== 'undefined') {
-      const onLibrary = () => this.scheduleRefreshSessions({ refresh: true })
+      const onLibrary = (event: Event) => {
+        const detail = (event as CustomEvent<{ scope?: string; path?: string } | undefined>).detail
+        if (detail && typeof detail === 'object') {
+          if (detail.scope && detail.scope !== 'records') return
+          const path = typeof detail.path === 'string' ? detail.path.trim() : ''
+          if (path && path !== '/agents' && !path.startsWith('/agents/')) return
+        }
+        this.scheduleRefreshSessions({ refresh: true })
+      }
       window.addEventListener('fsdb:change', onLibrary)
       this.ctx.effect(() => () => window.removeEventListener('fsdb:change', onLibrary))
     }
@@ -490,7 +498,9 @@ export class SessionViewService extends Service {
       this.applyTurnBusy(sessionId, event.type)
     }
     if (this.value.sessionId && this.value.sessionId !== sessionId) {
-      void this.refreshSessions()
+      // 其他会话的流式 token 不触发全量 GET /api/agents，避免多用户流式输出形成惊群
+      if (event.type === 'assistant/chunk') return
+      this.scheduleRefreshSessions()
       return
     }
     // 切会话过渡期仍挂着上一段 nodes，勿把新 session 的流式事件混进去。
@@ -872,7 +882,7 @@ export class SessionViewService extends Service {
     this.recordDetailTimer = setTimeout(() => {
       this.recordDetailTimer = null
       window.dispatchEvent(new CustomEvent('fsdb:detail-refresh', { detail: { path: '/agents', id: sessionId } }))
-      window.dispatchEvent(new Event('fsdb:change'))
+      window.dispatchEvent(new CustomEvent('fsdb:change', { detail: { scope: 'records', path: '/agents' } }))
     }, 80)
   }
 

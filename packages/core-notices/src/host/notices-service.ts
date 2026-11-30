@@ -68,8 +68,7 @@ export class NoticesService extends Service {
   }
 
   private bump(targetWorkspaceId?: string, targetAccountId?: string) {
-    const db = this.ctx.get('database') as { purgeWorkspaceCaches?: () => void } | undefined
-    db?.purgeWorkspaceCaches?.()
+    // /notices 已显式绕过 DatabaseService.visibleCache，禁止因个人通知清空全空间列表缓存
     const scope = currentTenantScope()
     const workspaceId = (targetWorkspaceId ?? scope.workspaceId).trim()
     const accountId = (targetAccountId ?? scope.accountId).trim()

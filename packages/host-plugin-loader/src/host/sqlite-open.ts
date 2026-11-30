@@ -18,6 +18,7 @@ export function configureSqlite(db: DatabaseSync, opts?: { foreignKeys?: boolean
   if (opts?.schema) return
   db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`)
   db.exec(`PRAGMA wal_autocheckpoint = ${SQLITE_WAL_AUTOCHECKPOINT}`)
+  db.exec('PRAGMA temp_store = MEMORY')
   if (opts?.foreignKeys !== false) db.exec('PRAGMA foreign_keys = ON')
 }
 

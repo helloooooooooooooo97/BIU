@@ -226,6 +226,43 @@ function upgradePath(req: IncomingMessage) {
   }
 }
 
+const WS_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024
+const WS_BACKPRESSURE_DROP_BYTES = 4 * 1024 * 1024
+const WS_BACKPRESSURE_KILL_BYTES = 16 * 1024 * 1024
+const SESSION_TENANT_CACHE_TTL_MS = 30_000
+const SESSION_READ_CACHE_TTL_MS = 10_000
+const SESSION_CACHE_MAX_ENTRIES = 1024
+
+function isDroppableStreamEvent(type: string, payload: unknown): boolean {
+  if (type === 'channel/run-event') return true
+  if (type === 'session' && payload && typeof payload === 'object') {
+    const ev = (payload as { event?: { type?: string } }).event
+    if (ev?.type === 'assistant/chunk') return true
+  }
+  return false
+}
+
+function isAccountScopedDatabaseEvent(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object') return false
+  const rec = payload as { scope?: unknown; private?: unknown }
+  return rec.private === true || rec.scope === 'notices'
+}
+
+function safeSocketSend(socket: WebSocket, data: string, droppable = false) {
+  if (socket.readyState !== socket.OPEN) return
+  const buffered = socket.bufferedAmount
+  if (buffered > WS_BACKPRESSURE_KILL_BYTES) {
+    try {
+      socket.terminate()
+    } catch {
+      /* ignore */
+    }
+    return
+  }
+  if (droppable && buffered > WS_BACKPRESSURE_DROP_BYTES) return
+  socket.send(data)
+}
+
 export class HttpService extends Service {
   private routes: Route[] = []
   private sockets = new Set<WebSocket>()
@@ -235,6 +272,7 @@ export class HttpService extends Service {
   private socketMeta = new WeakMap<WebSocket, { accountId: string; workspaceId: string; token: string }>()
   private socketAlive = new WeakMap<WebSocket, boolean>()
   private sessionReadCache = new Map<string, { allowed: boolean; expiresAt: number }>()
+  private sessionTenantCache = new Map<string, { workspaceId: string; accountId: string; expiresAt: number }>()
   private server: Server | null = null
   /** 同一 HTTP server 上只能有一条 upgrade 路由；多挂几个 `ws.Server({ server })` 会互相 abort 握手。 */
   private wsServers = new Map<string, WebSocketServer>()
@@ -337,7 +375,7 @@ export class HttpService extends Service {
         void this.dispatch(req, res, false)
       })
       this.server = server
-      const hub = new WebSocketServer({ noServer: true })
+      const hub = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD_BYTES })
       this.wsServers.set('/ws', hub)
       const realtime = getRealtimePort(this.ctx)
       const unsubBroadcast = realtime?.subscribe<{
@@ -476,7 +514,7 @@ export class HttpService extends Service {
   ws(path: string, handler: (socket: WebSocket, request: IncomingMessage) => void) {
     const pluginId = currentPluginId()
     return this.ctx.effect(() => {
-      const wss = new WebSocketServer({ noServer: true })
+      const wss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD_BYTES })
       wss.on('connection', async (socket, request) => {
         const auth = await this.authenticateSocket(request)
         if (getRuntimePolicy().authzMode === 'rbac') {
@@ -612,6 +650,29 @@ export class HttpService extends Service {
     return closed
   }
 
+  private resolveSessionTenant(sessionId: string): { workspaceId: string; accountId: string } | null {
+    const now = Date.now()
+    const cached = this.sessionTenantCache.get(sessionId)
+    if (cached && cached.expiresAt > now) {
+      this.sessionTenantCache.delete(sessionId)
+      this.sessionTenantCache.set(sessionId, cached)
+      return cached
+    }
+    const tenant = getAccountPort(this.ctx)?.store?.tenantForRecord?.('/agents', sessionId)
+    if (!tenant?.workspaceId && !tenant?.accountId) return null
+    const entry = {
+      workspaceId: tenant?.workspaceId ?? '',
+      accountId: tenant?.accountId ?? '',
+      expiresAt: now + SESSION_TENANT_CACHE_TTL_MS,
+    }
+    if (this.sessionTenantCache.size >= SESSION_CACHE_MAX_ENTRIES) {
+      const oldest = this.sessionTenantCache.keys().next().value
+      if (oldest !== undefined) this.sessionTenantCache.delete(oldest)
+    }
+    this.sessionTenantCache.set(sessionId, entry)
+    return entry
+  }
+
   private canAccountReadSession(workspaceId: string, sessionId: string, targetAccountId: string): boolean {
     if (!targetAccountId || !workspaceId || !sessionId) return false
     const store = getAccountPort(this.ctx)?.store
@@ -619,7 +680,11 @@ export class HttpService extends Service {
     const key = `${workspaceId}:${sessionId}:${targetAccountId}`
     const now = Date.now()
     const cached = this.sessionReadCache.get(key)
-    if (cached && cached.expiresAt > now) return cached.allowed
+    if (cached && cached.expiresAt > now) {
+      this.sessionReadCache.delete(key)
+      this.sessionReadCache.set(key, cached)
+      return cached.allowed
+    }
     let allowed = false
     try {
       allowed = runWithAccount(targetAccountId, () =>
@@ -628,8 +693,11 @@ export class HttpService extends Service {
     } catch {
       allowed = false
     }
-    if (this.sessionReadCache.size >= 500) this.sessionReadCache.clear()
-    this.sessionReadCache.set(key, { allowed, expiresAt: now + 2000 })
+    if (this.sessionReadCache.size >= SESSION_CACHE_MAX_ENTRIES) {
+      const oldest = this.sessionReadCache.keys().next().value
+      if (oldest !== undefined) this.sessionReadCache.delete(oldest)
+    }
+    this.sessionReadCache.set(key, { allowed, expiresAt: now + SESSION_READ_CACHE_TTL_MS })
     return allowed
   }
 
@@ -641,7 +709,7 @@ export class HttpService extends Service {
       accountId ||= typeof scoped.accountId === 'string' ? scoped.accountId : ''
       sessionId = typeof scoped.sessionId === 'string' ? scoped.sessionId : ''
       if ((!workspaceId || !accountId) && sessionId) {
-        const tenant = getAccountPort(this.ctx)?.store?.tenantForRecord?.('/agents', sessionId)
+        const tenant = this.resolveSessionTenant(sessionId)
         workspaceId ||= tenant?.workspaceId ?? ''
         accountId ||= tenant?.accountId ?? ''
       }
@@ -664,11 +732,14 @@ export class HttpService extends Service {
     sessionId: string,
   ) {
     const data = JSON.stringify({ type, payload, ts: Date.now() })
+    const droppable = isDroppableStreamEvent(type, payload)
+    const accountScopedDb = type === 'database' && Boolean(accountId) && isAccountScopedDatabaseEvent(payload)
     const sendIfEligible = (socket: WebSocket) => {
       if (socket.readyState !== socket.OPEN) return
       const meta = this.socketMeta.get(socket)
       if (!deliverTenantEvent(meta ?? {}, type, { workspaceId, accountId })) return
-      socket.send(data)
+      if (accountScopedDb && meta?.accountId && meta.accountId !== accountId) return
+      safeSocketSend(socket, data, droppable)
     }
     if (!GLOBAL_BROADCAST_EVENTS.has(type)) {
       if (workspaceId) {
@@ -684,11 +755,11 @@ export class HttpService extends Service {
                 (!accountId && !meta.accountId) ||
                 (meta.accountId && this.canAccountReadSession(workspaceId, sessionId, meta.accountId))
               ) {
-                socket.send(data)
+                safeSocketSend(socket, data, droppable)
               }
             }
           }
-        } else if (type !== 'database' && accountId) {
+        } else if ((type !== 'database' || accountScopedDb) && accountId) {
           const acctSockets = this.socketsByAccount.get(accountId)
           if (acctSockets) for (const socket of acctSockets) sendIfEligible(socket)
         } else {
@@ -715,8 +786,9 @@ export class HttpService extends Service {
     const bucket = this.socketsByAccount.get(accountId)
     if (!bucket || bucket.size === 0) return
     const data = JSON.stringify({ type, payload, ts: Date.now() })
+    const droppable = isDroppableStreamEvent(type, payload)
     for (const socket of bucket) {
-      if (socket.readyState === socket.OPEN) socket.send(data)
+      safeSocketSend(socket, data, droppable)
     }
   }
 
@@ -1031,7 +1103,11 @@ export class HttpService extends Service {
       if (type.includes('text/html')) data = asHtml(data)
       res.writeHead(200, {
         'content-type': type,
-        ...(type.includes('text/html') ? { 'cache-control': 'no-store' } : {}),
+        ...(type.includes('text/html')
+          ? { 'cache-control': 'no-store' }
+          : isHashedAssetPath(pathname)
+            ? { 'cache-control': 'public, max-age=31536000, immutable' }
+            : {}),
       })
       res.end(data)
     } catch {

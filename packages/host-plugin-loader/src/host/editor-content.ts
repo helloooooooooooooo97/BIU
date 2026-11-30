@@ -9,8 +9,21 @@ const LEGACY_BODY: Record<string, { table: string; id: string; column: string }>
   '/tags': { table: 'tags', id: 'id', column: 'notes' },
 }
 
+const editorContentReady = new WeakSet<DatabaseSync>()
+const recordBannersReady = new WeakSet<DatabaseSync>()
+
 export function hasEditorContent(db: DatabaseSync) {
-  return tableNames(db).includes('editor_content')
+  if (editorContentReady.has(db)) return true
+  if (!tableNames(db).includes('editor_content')) return false
+  editorContentReady.add(db)
+  return true
+}
+
+function hasRecordBanners(db: DatabaseSync) {
+  if (recordBannersReady.has(db)) return true
+  if (!tableNames(db).includes('record_banners')) return false
+  recordBannersReady.add(db)
+  return true
 }
 
 export type EditorContentRecord = {
@@ -55,7 +68,7 @@ export function readEditorContent(db: DatabaseSync, collection: string, recordId
 }
 
 function bannerHtml(db: DatabaseSync, collection: string, recordId: string) {
-  if (!tableNames(db).includes('record_banners')) return ''
+  if (!hasRecordBanners(db)) return ''
   const row = db
     .prepare('SELECT html FROM record_banners WHERE collection = ? AND record_id = ?')
     .get(collection, recordId) as { html?: string } | undefined

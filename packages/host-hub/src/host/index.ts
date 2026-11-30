@@ -222,7 +222,7 @@ function clone(value: unknown): unknown[] {
 /** 心跳和路由登记会把 EventLog / WS 打满；FS 登记多条 /api/db 路由后更明显。 */
 export function skipHubEvent(name: string, args?: unknown[]) {
   if (name.startsWith('internal/')) return true
-  if (name === 'llm/stream' || name === 'clock/tick' || name === 'hub/change') return true
+  if (name === 'llm/stream' || name === 'clock/tick' || name === 'hub/change' || name === 'account/request') return true
   if (name === 'session/event') {
     const payload = args?.[0] as { event?: { type?: string } } | undefined
     if (payload?.event?.type === 'assistant/chunk') return true

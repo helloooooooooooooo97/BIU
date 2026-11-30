@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { diffLineStats } from './line-diff.ts'
 
@@ -47,6 +48,9 @@ function asBucket(raw: unknown): TurnBucket {
 export class ContentTurnStore {
   private file = ''
   private data: StoreShape = { sessions: {} }
+  private flushTimer: ReturnType<typeof setTimeout> | null = null
+  private flushInFlight: Promise<void> | null = null
+  private flushDirty = false
 
   open(path: string) {
     this.file = path
@@ -147,7 +151,34 @@ export class ContentTurnStore {
 
   private flush() {
     if (!this.file || this.file === ':memory:') return
-    mkdirSync(dirname(this.file), { recursive: true })
-    writeFileSync(this.file, JSON.stringify(this.data))
+    this.flushDirty = true
+    if (this.flushTimer) return
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null
+      void this.drainFlush()
+    }, 200)
+    this.flushTimer.unref?.()
+  }
+
+  private async drainFlush() {
+    if (this.flushInFlight) return
+    const targetFile = this.file
+    if (!targetFile || targetFile === ':memory:') return
+    this.flushInFlight = (async () => {
+      while (this.flushDirty) {
+        this.flushDirty = false
+        try {
+          const payload = JSON.stringify(this.data)
+          await mkdir(dirname(targetFile), { recursive: true })
+          await writeFile(targetFile, payload)
+        } catch {
+          /* non-fatal persistence error */
+        }
+      }
+    })().finally(() => {
+      this.flushInFlight = null
+      if (this.flushDirty) void this.drainFlush()
+    })
+    await this.flushInFlight
   }
 }

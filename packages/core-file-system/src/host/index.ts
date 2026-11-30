@@ -636,8 +636,9 @@ export class DatabaseService extends Service implements Database {
   private inflightMatches = new Map<string, Promise<DbRecord[]>>()
   private inflightScans = new Map<string, Promise<DbRecord[]>>()
   private inflightVisible = new Map<string, Promise<VisibleSortedPack>>()
-  private visibleCache = new BoundedMap<string, VisibleSortedPack>(128)
+  private visibleCache = new BoundedMap<string, VisibleSortedPack>(512)
   private visibleGen = 0
+  private batchBumpDepth = 0
   private boundAuth?: AuthorizationService
   private unbindAuth?: () => void
   recycleAssets?: () => void
@@ -735,7 +736,8 @@ export class DatabaseService extends Service implements Database {
 
   private async loadCollectionRows(spec: CollectionSpec, query: CollectionListQuery) {
     const rows = await spec.list(query)
-    const listed = !query.ids?.length ? rows : rows.filter((row) => query.ids!.includes(row.id))
+    const idSet = query.ids?.length ? new Set(query.ids) : null
+    const listed = idSet ? rows.filter((row) => idSet.has(row.id)) : rows
     const hidden = this.tags.deletedIds(spec.path)
     const builtinPlugin = (row: Record<string, unknown>) => isBuiltinPluginRow(spec.path, row)
     const keepUserInstalledPlugin = (row: Record<string, unknown>) =>
@@ -754,13 +756,11 @@ export class DatabaseService extends Service implements Database {
   }
 
   private decorateSlice(spec: CollectionSpec, rows: DbRecord[], wanted?: string[] | null) {
+    if (!rows.length) return []
     this.access.clearCaches()
-    try {
-      const need = listDecorateNeed(wanted)
-      return rows.map((row) => this.decorateRecord(spec, row, need))
-    } finally {
-      this.access.clearCaches()
-    }
+    const need = listDecorateNeed(wanted)
+    const packs = !need || need.tag || need.shareScope ? this.tags.list() : undefined
+    return rows.map((row) => this.decorateRecord(spec, row, need, packs))
   }
 
   private collabStore() {
@@ -1195,7 +1195,8 @@ export class DatabaseService extends Service implements Database {
   private async scanCollectionRowsNow(spec: CollectionSpec, query: CollectionListQuery, overlay: boolean) {
     const rows = await this.loadCollectionRows(spec, query)
     if (!overlay) return rows
-    return rows.map((row) => this.applyMetaOverlay(spec, this.applyTagOverlay(spec, row)))
+    const packs = schemaFor(spec).fields.tag ? this.tags.list() : undefined
+    return rows.map((row) => this.applyMetaOverlay(spec, this.applyTagOverlay(spec, row, packs)))
   }
 
   private async matchCollectionRowsNow(
@@ -1256,17 +1257,43 @@ export class DatabaseService extends Service implements Database {
     this.clearVisibleCaches()
   }
 
-  private clearVisibleCaches() {
+  private clearVisibleCaches(targetPath?: string) {
     this.visibleGen += 1
     this.access.clearCaches()
-    this.inflightMatches.clear()
-    this.inflightScans.clear()
-    this.inflightVisible.clear()
-    this.visibleCache.clear()
+    const clean = String(targetPath ?? '').trim()
+    if (!clean) {
+      this.inflightMatches.clear()
+      this.inflightScans.clear()
+      this.inflightVisible.clear()
+      this.visibleCache.clear()
+      return
+    }
+    const collection = normalizeCollectionPath(clean)
+    if (!collection || collection === TAGS_COLLECTION_PATH) {
+      this.inflightMatches.clear()
+      this.inflightScans.clear()
+      this.inflightVisible.clear()
+      this.visibleCache.clear()
+      return
+    }
+    const matchKey = (key: string) =>
+      key.startsWith(`${collection}\t`) || key.startsWith(`${DATA_COLLECTION_PATH}\t`)
+    for (const key of [...this.inflightMatches.keys()]) {
+      if (matchKey(key)) this.inflightMatches.delete(key)
+    }
+    for (const key of [...this.inflightScans.keys()]) {
+      if (matchKey(key)) this.inflightScans.delete(key)
+    }
+    for (const key of [...this.inflightVisible.keys()]) {
+      if (matchKey(key)) this.inflightVisible.delete(key)
+    }
+    for (const key of [...this.visibleCache.keys()]) {
+      if (matchKey(key)) this.visibleCache.delete(key)
+    }
   }
 
   notifyViewCatalog(path?: string) {
-    this.clearVisibleCaches()
+    this.clearVisibleCaches(VIEWS_COLLECTION_PATH)
     this.ctx.emit('database/change')
     const http = this.ctx.get('http') as
       | { broadcast?: (type: string, payload: unknown, workspaceId?: string) => void }
@@ -1281,14 +1308,15 @@ export class DatabaseService extends Service implements Database {
   }
 
   notifyContent(path: string) {
-    this.clearVisibleCaches()
+    // visibleCache 不保存 Markdown 正文，自动保存正文无需清空全空间列表缓存
     const http = this.ctx.get('http') as { broadcast?: (type: string, payload: unknown) => void } | undefined
     http?.broadcast?.(DATABASE_CHANNEL, databaseChannelPayload('content', { path }))
   }
 
   bump(path?: string) {
-    this.clearVisibleCaches()
-    this.ctx.emit('database/change')
+    if (this.batchBumpDepth > 0) return
+    this.clearVisibleCaches(path)
+    ;(this.ctx.emit as (event: string, ...args: unknown[]) => void)('database/change', path)
     const workspaceId = resolveScopedWorkspaceId(this.ctx)
     const accountId = currentAccountId()
     const key = `${workspaceId}\0${accountId}`
@@ -1834,8 +1862,13 @@ export class DatabaseService extends Service implements Database {
     }
   }
 
-  private decorateRecord(spec: CollectionSpec, row: DbRecord, need: ListDecorateNeed | null = null): DbRecord {
-    const withTag = !need || need.tag || need.shareScope ? this.applyTagOverlay(spec, row) : row
+  private decorateRecord(
+    spec: CollectionSpec,
+    row: DbRecord,
+    need: ListDecorateNeed | null = null,
+    packs?: ReturnType<TagStore['list']>,
+  ): DbRecord {
+    const withTag = !need || need.tag || need.shareScope ? this.applyTagOverlay(spec, row, packs) : row
     const withPeople = !need || need.people ? this.applyPersonOverlay(spec, withTag) : withTag
     const withMeta = !need || need.meta ? this.applyMetaOverlay(spec, withPeople) : withPeople
     if (isSystemCollection(spec.path) || isIndexCollection(spec.path) || isPersonalOnlyCollection(spec.path)) return withMeta
@@ -1934,7 +1967,7 @@ export class DatabaseService extends Service implements Database {
     return resolveNamedPerson(this.actorHost(), person)
   }
 
-  applyTagOverlay(spec: CollectionSpec, row: DbRecord): DbRecord {
+  applyTagOverlay(spec: CollectionSpec, row: DbRecord, packs?: ReturnType<TagStore['list']>): DbRecord {
     if (!schemaFor(spec).fields.tag) return row
     // Collected rows are projections, not records owned by /tags. Never write
     // them back to /tags: that would collect the projection again on each read.
@@ -1945,7 +1978,7 @@ export class DatabaseService extends Service implements Database {
       if (!isEmptySchemaValue(value)) overlay = stamp ? value : this.persistRecordTag(spec, row.id, value, row)
     }
     if (!overlay) return row
-    return { ...row, tag: retainArchivedSchemaValue(overlay, this.tags.list()) }
+    return { ...row, tag: retainArchivedSchemaValue(overlay, packs ?? this.tags.list()) }
   }
 
   private applyMetaOverlay(spec: CollectionSpec, row: DbRecord): DbRecord {
@@ -2207,14 +2240,20 @@ export class DatabaseService extends Service implements Database {
 
     const updatedIds: string[] = []
     const failed: Array<{ id: string; error: string }> = []
-    for (const target of targets) {
-      try {
-        await this.update(`${colPath}/${target.id}`, structuredClone(target.fields))
-        updatedIds.push(target.id)
-      } catch (error) {
-        failed.push({ id: target.id, error: error instanceof Error ? error.message : String(error) })
+    this.batchBumpDepth += 1
+    try {
+      for (const target of targets) {
+        try {
+          await this.update(`${colPath}/${target.id}`, structuredClone(target.fields))
+          updatedIds.push(target.id)
+        } catch (error) {
+          failed.push({ id: target.id, error: error instanceof Error ? error.message : String(error) })
+        }
       }
+    } finally {
+      this.batchBumpDepth = Math.max(0, this.batchBumpDepth - 1)
     }
+    if (updatedIds.length > 0) this.bump(colPath)
 
     return {
       ok: failed.length === 0,
