@@ -89,10 +89,10 @@ export function CellSelect({
         {chips && current?.value ? (
           <TagChip id={current.value} label={current.label} />
         ) : (
-          <>
+          <span className="db-cell-select-main">
             {current?.icon}
             <span className={`db-cell-select-label fsdb-cellselect-label${current ? '' : ' is-empty'}`}>{current?.label ?? placeholder}</span>
-          </>
+          </span>
         )}
         {variant === 'field' ? <CaretMark /> : null}
       </button>
