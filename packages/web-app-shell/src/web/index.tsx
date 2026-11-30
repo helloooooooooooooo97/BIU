@@ -71,7 +71,7 @@ import {
 } from './shell-chrome.tsx'
 import { ShellSettingsPublicPlugins } from './shell-settings-public-plugins.tsx'
 import { hydrateWorkspaceProfile } from '@biu/biu-ui/workspace-profile'
-import { hydrateTheme } from './theme.ts'
+import { getThemeVersion, hydrateTheme, readLayout, subscribeTheme } from './theme.ts'
 import { getWorkspaceProfile, hydratePagePrefs, overlayDataRoute } from './data-bridge.ts'
 import { isGlobalSearchHotkey } from './search-hotkey.ts'
 import { useSlotEntries } from '@biu/web-slots'
@@ -415,6 +415,8 @@ function Shell(props: SlotProps) {
       stop()
     }
   }, [settingsOpen])
+  useSyncExternalStore(subscribeTheme, getThemeVersion, () => 0)
+  const inspectorOnLeft = readLayout() === 'inspector-left'
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => getSidebarPersist(SIDEBAR_PERSIST.collapsed) === '1')
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     const n = Number(getSidebarPersist(SIDEBAR_PERSIST.width))
@@ -1063,7 +1065,7 @@ function Shell(props: SlotProps) {
           data-testid="inspector-toggle"
           onClick={toggleInspector}
         >
-          {inspectorOpen ? (
+          {(inspectorOnLeft ? !inspectorOpen : inspectorOpen) ? (
             <ChevronDoubleRightIcon {...chromeIcon} />
           ) : (
             <ChevronDoubleLeftIcon {...chromeIcon} />

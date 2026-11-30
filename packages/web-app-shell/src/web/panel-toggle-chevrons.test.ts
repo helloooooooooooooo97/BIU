@@ -3,11 +3,17 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 const shell = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
+const inspector = readFileSync(resolve(import.meta.dirname, './session-inspector.tsx'), 'utf8')
 
-describe('panel collapse chevrons follow panel state', () => {
-  it('points left to open the inspector and right to collapse it', () => {
+describe('panel collapse chevrons follow panel state and shell layout', () => {
+  it('flips inspector toggle and overlay close chevrons when layout is inspector-left', () => {
+    expect(shell).toMatch(/const inspectorOnLeft = readLayout\(\) === 'inspector-left'/)
     expect(shell).toMatch(
-      /inspectorOpen \?\s*\(\s*<ChevronDoubleRightIcon[\s\S]*:\s*\(\s*<ChevronDoubleLeftIcon/,
+      /\(inspectorOnLeft \? !inspectorOpen : inspectorOpen\) \?\s*\(\s*<ChevronDoubleRightIcon[\s\S]*:\s*\(\s*<ChevronDoubleLeftIcon/,
+    )
+    expect(inspector).toMatch(/const inspectorOnLeft = readLayout\(\) === 'inspector-left'/)
+    expect(inspector).toMatch(
+      /inspectorOnLeft \?\s*\(\s*<ChevronDoubleLeftIcon[\s\S]*:\s*\(\s*<ChevronDoubleRightIcon/,
     )
   })
 

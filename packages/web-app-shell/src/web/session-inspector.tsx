@@ -19,6 +19,7 @@ import {
   RectangleGroupIcon,
   TagIcon,
   BoltIcon,
+  ChevronDoubleLeftIcon,
   ChevronDoubleRightIcon,
   EyeIcon,
 } from '@heroicons/react/16/solid'
@@ -30,7 +31,7 @@ import {
 import { useSlotEntries } from '@biu/web-slots'
 import type { SlotsService } from '@biu/web-slots'
 import { inspectorTabFromEvent, requestInspectorAction, shellColumnStartWidth } from './chat-overlay.ts'
-import { readLayout } from './theme.ts'
+import { getThemeVersion, readLayout, subscribeTheme } from './theme.ts'
 import { getInspectorCaption, getInspectorCaptionVersion, subscribeInspectorCaptions } from './inspector-captions.ts'
 import { inspectorCollectionMeta, inspectorHomeRank, inspectorPanelMatches, inspectorPlusPinRank, inspectorViewProps, isInspectorHomeOffer, nextRepeatableTabId, pruneOpenedForCollections, resolveInspectorTab, slotTabId, touchInspectorMountedPanes } from './inspector-panels.ts'
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
@@ -401,6 +402,9 @@ export const SessionInspector = memo(function SessionInspector({
       top: box.bottom + 4,
     })
   }, [plusOpen])
+
+  useSyncExternalStore(subscribeTheme, getThemeVersion, () => 0)
+  const inspectorOnLeft = readLayout() === 'inspector-left'
 
   useLayoutEffect(() => {
     if (!moreOpen) {
@@ -797,7 +801,11 @@ export const SessionInspector = memo(function SessionInspector({
             data-testid="inspector-overlay-close"
             onClick={onCloseOverlay}
           >
-            <ChevronDoubleRightIcon {...chromeIcon} />
+            {inspectorOnLeft ? (
+              <ChevronDoubleLeftIcon {...chromeIcon} />
+            ) : (
+              <ChevronDoubleRightIcon {...chromeIcon} />
+            )}
           </button>
         ) : null}
         </div>
