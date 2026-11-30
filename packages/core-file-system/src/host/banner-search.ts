@@ -1,4 +1,9 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { dataHome } from '@biu/host-plugin-loader/data-dir'
 import { searchCuratedPhotoPresets, type BannerPreset } from '../banner-presets.ts'
+
+export type BannerSearchSource = 'unsplash' | 'wikimedia' | 'openverse' | 'curated'
 
 export type BannerSearchResult = {
   id: string
@@ -7,12 +12,12 @@ export type BannerSearchResult = {
   thumbUrl: string
   credit?: string
   fallbackBg?: string
-  source: 'unsplash' | 'wikimedia' | 'curated'
+  source: BannerSearchSource
 }
 
 export type BannerSearchResponse = {
   items: BannerSearchResult[]
-  source: 'unsplash' | 'wikimedia' | 'curated'
+  source: BannerSearchSource
 }
 
 const ZH_QUERY_MAP: Array<[string, string]> = [
@@ -42,9 +47,62 @@ const ZH_QUERY_MAP: Array<[string, string]> = [
   ['樱花', 'cherry blossom'],
 ]
 
-const CACHE_TTL_MS = 5 * 60 * 1000
-const MAX_CACHE_ENTRIES = 60
-const searchCache = new Map<string, { expiresAt: number; value: BannerSearchResponse }>()
+const CACHE_TTL_MS = 24 * 60 * 60 * 1000
+const MAX_CACHE_ENTRIES = 120
+const REMOTE_TIMEOUT_MS = 8000
+
+type CacheEntry = { expiresAt: number; value: BannerSearchResponse }
+
+/**
+ * 跨账号/跨工作区共享的公开图库搜索缓存（L1 内存 + L2 全局文件缓存）：
+ * 公开摄影搜索结果与具体账号无关，命中一次即可供所有账号复用，并避免重复请求外网。
+ */
+const searchCache = new Map<string, CacheEntry>()
+let diskCacheLoadedPath = ''
+
+function defaultCacheFilePath(): string | null {
+  if (process.env.VITEST) return null
+  try {
+    return join(dataHome(), 'banner-search-cache.json')
+  } catch {
+    return null
+  }
+}
+
+function hydrateDiskCache(filePath: string | null, now: number) {
+  if (!filePath || diskCacheLoadedPath === filePath) return
+  diskCacheLoadedPath = filePath
+  try {
+    if (!existsSync(filePath)) return
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Record<string, CacheEntry>
+    if (!parsed || typeof parsed !== 'object') return
+    for (const [key, entry] of Object.entries(parsed)) {
+      if (!entry || typeof entry.expiresAt !== 'number' || entry.expiresAt <= now) continue
+      if (!entry.value || !Array.isArray(entry.value.items) || entry.value.source === 'curated') continue
+      searchCache.set(key, entry)
+    }
+  } catch {
+    /* ignore malformed cache file */
+  }
+}
+
+function persistDiskCache(filePath: string | null, now: number) {
+  if (!filePath) return
+  try {
+    const out: Record<string, CacheEntry> = {}
+    for (const [key, entry] of searchCache.entries()) {
+      if (entry.expiresAt > now && entry.value.source !== 'curated') {
+        out[key] = entry
+      }
+    }
+    mkdirSync(dirname(filePath), { recursive: true })
+    const tmp = `${filePath}.${process.pid}.tmp`
+    writeFileSync(tmp, JSON.stringify(out), 'utf8')
+    renameSync(tmp, filePath)
+  } catch {
+    /* ignore disk cache persistence failure */
+  }
+}
 
 function translateQueryForPublicStock(raw: string): string {
   const q = raw.trim()
@@ -74,6 +132,84 @@ function curatedToResult(preset: BannerPreset): BannerSearchResult {
   }
 }
 
+function matchesNoProxy(hostname: string, noProxyRaw: string): boolean {
+  const host = hostname.toLowerCase()
+  const entries = noProxyRaw
+    .split(',')
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean)
+  for (const entry of entries) {
+    if (entry === '*') return true
+    const clean = entry.replace(/:\d+$/, '')
+    if (!clean) continue
+    if (host === clean) return true
+    const suffix = clean.startsWith('.') ? clean : `.${clean}`
+    if (host.endsWith(suffix)) return true
+  }
+  return false
+}
+
+export function resolveProxyUrlForTarget(
+  targetUrl: string,
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  let parsed: URL
+  try {
+    parsed = new URL(targetUrl)
+  } catch {
+    return null
+  }
+  const noProxy = env.NO_PROXY || env.no_proxy || ''
+  if (noProxy && matchesNoProxy(parsed.hostname, noProxy)) return null
+
+  const candidate =
+    parsed.protocol === 'https:'
+      ? env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy || env.ALL_PROXY || env.all_proxy || ''
+      : env.HTTP_PROXY || env.http_proxy || env.ALL_PROXY || env.all_proxy || ''
+  const raw = candidate.trim()
+  if (!raw) return null
+  try {
+    const proxyUrl = new URL(raw)
+    if (proxyUrl.protocol !== 'http:' && proxyUrl.protocol !== 'https:') return null
+    return proxyUrl.toString()
+  } catch {
+    return null
+  }
+}
+
+type UndiciLike = {
+  ProxyAgent: new (uri: string) => unknown
+  fetch: (input: RequestInfo | URL, init?: RequestInit & { dispatcher?: unknown }) => Promise<Response>
+}
+
+const proxyAgents = new Map<string, unknown>()
+let undiciPromise: Promise<UndiciLike | null> | null = null
+
+function loadUndici(): Promise<UndiciLike | null> {
+  if (!undiciPromise) {
+    undiciPromise = import('undici')
+      .then((mod) => (typeof mod.ProxyAgent === 'function' && typeof mod.fetch === 'function' ? (mod as unknown as UndiciLike) : null))
+      .catch(() => null)
+  }
+  return undiciPromise
+}
+
+const fetchWithEnvProxy: typeof fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const targetUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+  const proxyUrl = resolveProxyUrlForTarget(targetUrl)
+  if (!proxyUrl) return globalThis.fetch(input, init)
+
+  const undici = await loadUndici()
+  if (!undici) return globalThis.fetch(input, init)
+
+  let dispatcher = proxyAgents.get(proxyUrl)
+  if (!dispatcher) {
+    dispatcher = new undici.ProxyAgent(proxyUrl)
+    proxyAgents.set(proxyUrl, dispatcher)
+  }
+  return undici.fetch(input, { ...init, dispatcher })
+}) as typeof fetch
+
 async function queryUnsplash(query: string, accessKey: string, fetchImpl: typeof fetch): Promise<BannerSearchResult[]> {
   const url = new URL('https://api.unsplash.com/search/photos')
   url.searchParams.set('query', query)
@@ -85,7 +221,7 @@ async function queryUnsplash(query: string, accessKey: string, fetchImpl: typeof
       Authorization: `Client-ID ${accessKey}`,
       'Accept-Version': 'v1',
     },
-    signal: AbortSignal.timeout(4500),
+    signal: AbortSignal.timeout(REMOTE_TIMEOUT_MS),
   })
   if (!res.ok) return []
   const body = (await res.json()) as {
@@ -136,7 +272,7 @@ async function queryWikimediaCommons(query: string, fetchImpl: typeof fetch): Pr
       'User-Agent': 'BIU-Workspace/1.0 (https://biu.dev; cover-gallery)',
       Accept: 'application/json',
     },
-    signal: AbortSignal.timeout(4500),
+    signal: AbortSignal.timeout(REMOTE_TIMEOUT_MS),
   })
   if (!res.ok) return []
   const body = (await res.json()) as {
@@ -195,9 +331,63 @@ async function queryWikimediaCommons(query: string, fetchImpl: typeof fetch): Pr
   return items
 }
 
+async function queryOpenverse(query: string, fetchImpl: typeof fetch): Promise<BannerSearchResult[]> {
+  const url = new URL('https://api.openverse.org/v1/images/')
+  url.searchParams.set('q', query)
+  url.searchParams.set('aspect_ratio', 'wide')
+  url.searchParams.set('page_size', '20')
+  const res = await fetchImpl(url.toString(), {
+    headers: {
+      'User-Agent': 'BIU-Workspace/1.0 (https://biu.dev; cover-gallery)',
+      Accept: 'application/json',
+    },
+    signal: AbortSignal.timeout(REMOTE_TIMEOUT_MS),
+  })
+  if (!res.ok) return []
+  const body = (await res.json()) as {
+    results?: Array<{
+      id?: string
+      title?: string
+      url?: string
+      thumbnail?: string
+      creator?: string
+      source?: string
+      width?: number
+      height?: number
+    }>
+  }
+  const results = Array.isArray(body.results) ? body.results : []
+  const items: BannerSearchResult[] = []
+  for (const item of results) {
+    const rawUrl = String(item.url ?? '').trim()
+    if (!rawUrl.startsWith('https://')) continue
+    const width = Number(item.width ?? 0)
+    const height = Number(item.height ?? 0)
+    if (width > 0 && height > 0 && (width < 640 || height < 240 || width <= height * 1.1)) continue
+    const thumbUrl = String(item.thumbnail ?? '').trim() || rawUrl
+    const creator = String(item.creator ?? '').trim().slice(0, 32)
+    items.push({
+      id: `openverse-${item.id ?? items.length}`,
+      title: String(item.title ?? creator ?? 'Openverse').trim().slice(0, 48) || 'Openverse',
+      url: rawUrl,
+      thumbUrl,
+      credit: creator ? `${creator} · Openverse` : 'Openverse',
+      fallbackBg: 'linear-gradient(135deg, #334155 0%, #0f172a 100%)',
+      source: 'openverse',
+    })
+    if (items.length >= 16) break
+  }
+  return items
+}
+
 export async function searchPublicBannerPhotos(
   rawQuery: string,
-  options: { fetchImpl?: typeof fetch; unsplashAccessKey?: string; skipCache?: boolean } = {},
+  options: {
+    fetchImpl?: typeof fetch
+    unsplashAccessKey?: string
+    skipCache?: boolean
+    cacheFilePath?: string | null
+  } = {},
 ): Promise<BannerSearchResponse> {
   const query = rawQuery.trim()
   const curated = searchCuratedPhotoPresets(query).map(curatedToResult)
@@ -205,31 +395,45 @@ export async function searchPublicBannerPhotos(
     return { items: curated, source: 'curated' }
   }
 
+  const cacheFile = options.cacheFilePath !== undefined ? options.cacheFilePath : defaultCacheFilePath()
   const cacheKey = query.toLowerCase()
   const now = Date.now()
   if (!options.skipCache) {
+    hydrateDiskCache(cacheFile, now)
     const hit = searchCache.get(cacheKey)
     if (hit && hit.expiresAt > now) return hit.value
   }
 
-  const fetchImpl = options.fetchImpl ?? globalThis.fetch
+  const fetchImpl = options.fetchImpl ?? fetchWithEnvProxy
   const unsplashKey = (options.unsplashAccessKey ?? process.env.UNSPLASH_ACCESS_KEY ?? '').trim()
   const stockQuery = translateQueryForPublicStock(query)
 
   let remote: BannerSearchResult[] = []
-  let source: BannerSearchResponse['source'] = 'curated'
+  let source: BannerSearchSource = 'curated'
 
-  try {
-    if (unsplashKey) {
+  if (unsplashKey) {
+    try {
       remote = await queryUnsplash(stockQuery, unsplashKey, fetchImpl)
       if (remote.length > 0) source = 'unsplash'
+    } catch {
+      remote = []
     }
-    if (remote.length === 0) {
+  }
+  if (remote.length === 0) {
+    try {
       remote = await queryWikimediaCommons(stockQuery, fetchImpl)
       if (remote.length > 0) source = 'wikimedia'
+    } catch {
+      remote = []
     }
-  } catch {
-    remote = []
+  }
+  if (remote.length === 0) {
+    try {
+      remote = await queryOpenverse(stockQuery, fetchImpl)
+      if (remote.length > 0) source = 'openverse'
+    } catch {
+      remote = []
+    }
   }
 
   const seen = new Set<string>()
@@ -245,16 +449,19 @@ export async function searchPublicBannerPhotos(
     source: remote.length > 0 ? source : 'curated',
   }
 
-  if (!options.skipCache) {
+  // 仅缓存真正命中远端图库的成功结果；网络超时或失败降级为 curated 时不写入缓存，避免锁死重试
+  if (!options.skipCache && remote.length > 0) {
     if (searchCache.size >= MAX_CACHE_ENTRIES) {
       const oldest = searchCache.keys().next().value
       if (oldest !== undefined) searchCache.delete(oldest)
     }
     searchCache.set(cacheKey, { expiresAt: now + CACHE_TTL_MS, value: response })
+    persistDiskCache(cacheFile, now)
   }
   return response
 }
 
 export function clearBannerSearchCache() {
   searchCache.clear()
+  diskCacheLoadedPath = ''
 }
