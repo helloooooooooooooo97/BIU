@@ -18,6 +18,7 @@ import {
   commitShellLayoutSnap,
   publishShellLayout,
   clampSidebarWidth,
+  isAgentPagePath,
   isChatPagePath,
   openOverlayComposer,
   SIDEBAR_DEFAULT,
@@ -131,16 +132,32 @@ export function parseLegacyDatabaseReveal(pathname: string): {
   return { collection, recordId: decodeURIComponent(parts[1]!), unique: true }
 }
 
+export function isAgentSwitchHotkey(event: {
+  key: string
+  metaKey: boolean
+  ctrlKey: boolean
+  altKey: boolean
+  shiftKey: boolean
+  isComposing?: boolean
+}) {
+  if (event.isComposing) return false
+  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return false
+  return event.key === 'l' || event.key === 'L'
+}
+
 function DockSessionMascot({
   useSessionView,
 }: {
   useSessionView: ReturnType<typeof bindSessionView>
 }) {
   const location = useLocation()
+  const navigate = useNavigate()
   const agents = useSessionView((state) => state.sessions)
   const activeId = useSessionView((state) => state.sessionId)
   const overlayOpen = useSyncExternalStore(subscribeChatOverlay, getChatOverlay, () => false)
   const onChatPage = isChatPagePath(location.pathname)
+  const targetAgentId = activeId || agents[0]?.id || ''
+  const agentTargetHref = targetAgentId ? sessionAppPath(targetAgentId) : '/'
   const busy = useSessionView((state) => {
     const id = state.sessionId
     if (!id) return false
@@ -157,14 +174,11 @@ function DockSessionMascot({
       onToggle={() => {
         if (getChatOverlay()) {
           closeChatOverlay()
-          return
         }
-        if (isChatPagePath(location.pathname)) {
-          window.dispatchEvent(new CustomEvent('biu:inspector-toggle'))
-          return
+        if (!isAgentPagePath(location.pathname)) {
+          navigate(agentTargetHref)
         }
-        openOverlayComposer()
-        requestOverlayFocus()
+        requestComposerFocus()
       }}
     />
   )
@@ -841,6 +855,39 @@ function Shell(props: SlotProps) {
       navigate(targetUrl)
     }
   }, [focusCallId, location.pathname, location.search, navigate, routeSessionId, sessionId, sessionView])
+
+  const targetAgentHref = sessionId
+    ? sessionAppPath(sessionId)
+    : (danceSessions[0]?.id ? sessionAppPath(danceSessions[0].id) : '/')
+
+  // 按 ⌘L 或从右侧/消息附带引用（biu:pick-attached）时，将左侧主区切到代理会话并聚焦输入框
+  useEffect(() => {
+    const switchToAgent = () => {
+      if (getChatOverlay()) closeChatOverlay()
+      if (!isAgentPagePath(location.pathname)) {
+        navigate(targetAgentHref)
+      }
+      requestComposerFocus()
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (!isAgentSwitchHotkey(event)) return
+      event.preventDefault()
+      switchToAgent()
+    }
+    const onPickAttached = () => {
+      if (!isAgentPagePath(location.pathname)) {
+        if (getChatOverlay()) closeChatOverlay()
+        navigate(targetAgentHref)
+        requestComposerFocus()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('biu:pick-attached', onPickAttached)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('biu:pick-attached', onPickAttached)
+    }
+  }, [location.pathname, navigate, targetAgentHref])
 
   // 独立数据页 (/database) 已下线：访问旧链接时自动回到会话页并在右侧检查器打开对应数据
   useEffect(() => {
