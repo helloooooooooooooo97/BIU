@@ -551,7 +551,8 @@ export const SessionInspector = memo(function SessionInspector({
   function addCatalogTab() {
     const liveOpened = openedRef.current.filter((id) => !isInspectorPaneAbandoned(id))
     const instanceId = nextRepeatableTabId(INSPECTOR_CATALOG_TAB_ID)
-    persistOpened([...liveOpened, instanceId])
+    const nextOpened = liveOpened.length === 0 ? [INSPECTOR_CATALOG_TAB_ID, instanceId] : [...liveOpened, instanceId]
+    persistOpened(nextOpened)
     setTab(instanceId)
   }
 
@@ -668,6 +669,24 @@ export const SessionInspector = memo(function SessionInspector({
           )}
         </button>
         <div className="inspector-tabs" ref={tabsRef} role="tablist" aria-label="工作台分区">
+          {headerTabs.length === 0 ? (
+            <div
+              role="tab"
+              aria-selected="true"
+              className="inspector-tab is-active"
+              data-testid={`inspector-tab-${INSPECTOR_CATALOG_TAB_ID}`}
+            >
+              <button
+                type="button"
+                className="inspector-tab-main"
+                onClick={() => setTab('')}
+              >
+                <span className="inspector-tab-indicator" aria-hidden />
+                <Squares2X2Icon {...chromeIcon} />
+                数据目录
+              </button>
+            </div>
+          ) : null}
           {headerTabs.map((item) => {
             const active = tab === item.id
             const Tab = item.Tab

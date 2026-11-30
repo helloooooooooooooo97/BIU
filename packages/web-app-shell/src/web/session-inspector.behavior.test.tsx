@@ -148,6 +148,49 @@ test('clicking plus directly adds a data catalog tab without a popover and picki
   expect(view.getByTestId(`inspector-${pages}`).className).toContain('is-active')
 })
 
+test('empty workbench shows default 数据目录 tab in header and plus adds another catalog tab', () => {
+  const state = {
+    sessionId: 's1',
+    sessions: [{ id: 's1', title: '会话', mascot: null, inspector: { tab: '', opened: [] as string[], dbPaths: {} } }],
+    busySessions: {},
+    focusCallId: null,
+    inspectorReady: true,
+    sessionInspector: { tab: '', opened: [] as string[], dbPaths: {} },
+  }
+  const source = {
+    subscribe: () => () => {},
+    get: () => state,
+    patchInspector: async () => {},
+    clearInspectCall() {},
+    ensureTrajectory() {},
+    releaseTrajectory() {},
+  }
+  const slots = {
+    subscribe: () => () => {},
+    getVersion: () => 1,
+    list: () => [entry('database:/pages', '页面', true)],
+  }
+  const view = render(
+    <SessionInspector
+      open
+      width={360}
+      onWidthChange={() => {}}
+      useSessionView={bindSessionView(source as unknown as SessionViewService)}
+      sessionView={source as unknown as SessionViewService}
+      slots={slots as unknown as SlotsService}
+      renderSlot={() => null}
+    />,
+  )
+
+  const defaultTab = view.getByTestId('inspector-tab-catalog')
+  expect(defaultTab.getAttribute('aria-selected')).toBe('true')
+  expect(defaultTab.textContent).toContain('数据目录')
+  expect(view.getByTestId('inspector-catalog').className).toContain('is-active')
+
+  fireEvent.click(view.getByTestId('inspector-add'))
+  expect(view.container.querySelectorAll('[role="tab"]').length).toBe(2)
+})
+
 test('a closed inspector is hidden', () => {
   const state = {
     sessionId: 's1',

@@ -18,21 +18,27 @@ test('banner presets cover five curated Notion-grade families without legacy tex
     assert.ok(item.title.trim())
     assert.ok(item.note.trim().length >= 4)
     if (item.kind === 'image') {
-      assert.ok(item.url?.startsWith('https://images.unsplash.com/'), item.id)
+      assert.ok(
+        item.url?.startsWith('https://images.unsplash.com/') ||
+          item.url?.startsWith('https://upload.wikimedia.org/'),
+        item.id,
+      )
       assert.ok(item.fallbackBg?.includes('gradient'), item.id)
     } else {
       assert.ok((item.html?.length ?? 0) > 60, item.id)
     }
   }
 
-  assert.deepEqual([...BANNER_STYLE_IDS], ['photo', 'gradient', 'solid', 'minimal', 'ambient'])
+  assert.deepEqual([...BANNER_STYLE_IDS], ['epic', 'history', 'photo', 'gradient', 'solid', 'minimal', 'ambient'])
+  assert.ok(presetsByStyle('epic').length >= 8)
+  assert.ok(presetsByStyle('history').length >= 8)
   assert.ok(presetsByStyle('photo').length >= 10)
   assert.ok(presetsByStyle('gradient').length >= 8)
   assert.ok(presetsByStyle('solid').length >= 8)
   assert.ok(presetsByStyle('minimal').length >= 6)
   assert.ok(presetsByStyle('ambient').length >= 6)
 
-  assert.ok(presetsOf('image').length >= 10)
+  assert.ok(presetsOf('image').length >= 25)
   assert.ok(presetsOf('html').length >= 20)
   assert.ok(presetsOf('htmlframe').length >= 6)
 
@@ -54,7 +60,7 @@ test('banner presets cover five curated Notion-grade families without legacy tex
 
 test('searchCuratedPhotoPresets matches Chinese and English photography keywords', () => {
   const all = searchCuratedPhotoPresets('')
-  assert.equal(all.length, presetsByStyle('photo').length)
+  assert.equal(all.length, presetsOf('image').length)
 
   const mountain = searchCuratedPhotoPresets('雪山')
   assert.ok(mountain.length >= 1)
@@ -63,4 +69,10 @@ test('searchCuratedPhotoPresets matches Chinese and English photography keywords
   const night = searchCuratedPhotoPresets('stars')
   assert.ok(night.length >= 1)
   assert.ok(night.some((item) => item.id === 'photo-aurora-night'))
+
+  const spacex = searchCuratedPhotoPresets('spacex')
+  assert.ok(spacex.some((item) => item.id === 'epic-falcon-liftoff'))
+
+  const history = searchCuratedPhotoPresets('历史')
+  assert.ok(history.some((item) => item.id === 'history-harmonia-1660'))
 })
