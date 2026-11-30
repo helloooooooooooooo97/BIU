@@ -32,30 +32,28 @@ import {
   subscribeInspectorPaneMenu,
 } from './data-bridge.ts'
 import { mergeInspectorBind, normalizeInspectorBind, type SessionInspectorBind } from '@biu/type-session'
+import {
+  getCustomWorkbenchBind,
+  INDEPENDENT_INSPECTOR_BIND_KEY,
+  INSPECTOR_MODE_STORAGE_KEY,
+  readInspectorMode,
+  saveCustomWorkbenchBind,
+  setWorkbenchMode,
+  useWorkbenchState,
+  writeInspectorMode,
+  type InspectorFollowMode,
+} from './workbench-store.ts'
+
+export {
+  INDEPENDENT_INSPECTOR_BIND_KEY,
+  INSPECTOR_MODE_STORAGE_KEY,
+  readInspectorMode,
+  writeInspectorMode,
+  type InspectorFollowMode,
+}
 
 const LOCAL_INSPECTOR_BIND_KEY = 'biu.inspector.bind'
-export const INDEPENDENT_INSPECTOR_BIND_KEY = 'biu.inspector.independent.bind'
-export const INSPECTOR_MODE_STORAGE_KEY = 'biu.inspector.mode'
 export const INSPECTOR_CATALOG_TAB_ID = 'catalog'
-
-export type InspectorFollowMode = 'follow' | 'independent'
-
-export function readInspectorMode(): InspectorFollowMode {
-  try {
-    const raw = readStorageString(INSPECTOR_MODE_STORAGE_KEY, { area: 'local', scope: 'global' })
-    return raw === 'independent' ? 'independent' : 'follow'
-  } catch {
-    return 'follow'
-  }
-}
-
-export function writeInspectorMode(mode: InspectorFollowMode) {
-  try {
-    writeStorageString(INSPECTOR_MODE_STORAGE_KEY, mode, { area: 'local', scope: 'global' })
-  } catch {
-    /* ignore */
-  }
-}
 
 function readLocalInspectorBind(key = LOCAL_INSPECTOR_BIND_KEY): SessionInspectorBind | undefined {
   try {
@@ -169,10 +167,16 @@ export const SessionInspector = memo(function SessionInspector({
   const allowedTabs = useMemo(() => [...extraTabs.map((item) => item.id), INSPECTOR_CATALOG_TAB_ID], [extraTabs])
   const displayTabs = extraTabs.filter((item) => !item.action)
 
-  const [inspectorMode, setInspectorMode] = useState<InspectorFollowMode>(() => readInspectorMode())
+  const workbenchState = useWorkbenchState()
+  const inspectorMode = workbenchState.mode
+  const activeWorkbenchId = workbenchState.activeWorkbenchId
+  const activeCustomWorkbench = workbenchState.workbenches.find((item) => item.id === activeWorkbenchId)
   const inspectorModeRef = useRef<InspectorFollowMode>(inspectorMode)
   inspectorModeRef.current = inspectorMode
+  const activeWorkbenchIdRef = useRef<string>(activeWorkbenchId)
+  activeWorkbenchIdRef.current = activeWorkbenchId
   const prevModeRef = useRef<InspectorFollowMode>(inspectorMode)
+  const prevWorkbenchIdRef = useRef<string>(activeWorkbenchId)
   const independentHydratedRef = useRef(false)
   const [tab, setTabState] = useState('')
   const [opened, setOpened] = useState<string[]>([])
@@ -201,7 +205,7 @@ export const SessionInspector = memo(function SessionInspector({
     if (!req || hydratingRef.current) return
     const next = captureBind()
     if (inspectorModeRef.current === 'independent') {
-      writeLocalInspectorBind(next, INDEPENDENT_INSPECTOR_BIND_KEY)
+      if (activeWorkbenchIdRef.current) saveCustomWorkbenchBind(activeWorkbenchIdRef.current, next)
       return
     }
     writeLocalInspectorBind(next)
@@ -215,7 +219,7 @@ export const SessionInspector = memo(function SessionInspector({
       if (partial?.opened !== undefined) openedRef.current = partial.opened
       const next = mergeInspectorBind(captureBind(), partial ?? {}) ?? captureBind()
       if (inspectorModeRef.current === 'independent') {
-        writeLocalInspectorBind(next, INDEPENDENT_INSPECTOR_BIND_KEY)
+        if (activeWorkbenchIdRef.current) saveCustomWorkbenchBind(activeWorkbenchIdRef.current, next)
         return
       }
       writeLocalInspectorBind(next)
@@ -229,21 +233,19 @@ export const SessionInspector = memo(function SessionInspector({
   const toggleInspectorMode = useCallback(() => {
     const current = inspectorModeRef.current
     if (current === 'follow') {
-      // 切到独立桌面之前，先把当前主代理的桌面状态保存回主代理
+      // 切到独立工作台之前，先把当前主代理的工作台状态保存回主代理
       pendingPushRef.current = null
       if (persistForRef.current && persistReadyRef.current) {
         hydratingRef.current = false
         void sessionView.patchInspector(persistForRef.current, captureBind())
       }
-      writeInspectorMode('independent')
-      inspectorModeRef.current = 'independent'
-      setInspectorMode('independent')
+      setWorkbenchMode('independent')
     } else {
-      // 切回跟随模式之前，先把独立桌面当前状态存入独立桌面存储
-      writeLocalInspectorBind(captureBind(), INDEPENDENT_INSPECTOR_BIND_KEY)
-      writeInspectorMode('follow')
-      inspectorModeRef.current = 'follow'
-      setInspectorMode('follow')
+      // 切回跟随模式之前，先把独立工作台当前状态存入对应工作台
+      if (activeWorkbenchIdRef.current) {
+        saveCustomWorkbenchBind(activeWorkbenchIdRef.current, captureBind())
+      }
+      setWorkbenchMode('follow')
     }
   }, [captureBind, sessionView])
   const setTab = useCallback(
@@ -274,19 +276,28 @@ export const SessionInspector = memo(function SessionInspector({
 
   useLayoutEffect(() => {
     const modeChanged = prevModeRef.current !== inspectorMode
+    const prevWbId = prevWorkbenchIdRef.current
+    const wbChanged = prevWbId !== activeWorkbenchId
     prevModeRef.current = inspectorMode
+    prevWorkbenchIdRef.current = activeWorkbenchId
     const retired = new Set(['traj', 'usage', 'channel-run'])
 
     if (inspectorMode === 'independent') {
-      // 独立模式下切换主代理：完全保持当前独立桌面内容，不切换、不写回任何代理
-      if (!modeChanged && independentHydratedRef.current) return
+      // 独立模式下切换主代理：完全保持当前独立工作台内容，不切换、不写回任何代理
+      if (!modeChanged && !wbChanged && independentHydratedRef.current) return
+      if (modeChanged && persistForRef.current && persistReadyRef.current) {
+        hydratingRef.current = false
+        void sessionView.patchInspector(persistForRef.current, captureBind())
+      } else if (!modeChanged && wbChanged && prevWbId && independentHydratedRef.current) {
+        saveCustomWorkbenchBind(prevWbId, captureBind())
+      }
       const seq = ++hydrateSeqRef.current
       independentHydratedRef.current = true
       persistForRef.current = null
       persistReadyRef.current = false
       pendingPushRef.current = null
       hydratingRef.current = true
-      const bind = readLocalInspectorBind(INDEPENDENT_INSPECTOR_BIND_KEY)
+      const bind = getCustomWorkbenchBind(activeWorkbenchId)
       restoreInspectorDbPaths(bind?.dbPaths ?? {})
       const openedNext = (bind?.opened ?? []).filter(
         (id) => !retired.has(slotTabId(id)) && !isInspectorPaneAbandoned(id),
@@ -312,7 +323,10 @@ export const SessionInspector = memo(function SessionInspector({
       return
     }
 
-    // 跟随模式：每个主代理拥有独立桌面；切换主代理时保存旧代理并恢复新代理的桌面
+    // 跟随模式：每个主代理拥有独立工作台；切回跟随前先保存原独立工作台，切换主代理时保存旧代理并恢复新代理的工作台
+    if (modeChanged && prevWbId && independentHydratedRef.current) {
+      saveCustomWorkbenchBind(prevWbId, captureBind())
+    }
     const seq = ++hydrateSeqRef.current
     const prev = persistForRef.current
     if (!modeChanged && prev && prev !== sessionId && persistReadyRef.current) {
@@ -345,7 +359,7 @@ export const SessionInspector = memo(function SessionInspector({
     } else {
       hydratingRef.current = false
     }
-  }, [captureBind, inspectorMode, inspectorReady, sessionId, sessionView])
+  }, [activeWorkbenchId, captureBind, inspectorMode, inspectorReady, sessionId, sessionView])
 
   useEffect(() => {
     return subscribeInspectorDbPath(() => pushInspector({ dbPaths: snapshotInspectorDbPaths() }))
@@ -457,7 +471,7 @@ export const SessionInspector = memo(function SessionInspector({
 
   useEffect(() => {
     const activeTab = tabsRef.current?.querySelector<HTMLElement>('.inspector-tab.is-active, .inspector-crumb-tab.is-active')
-    activeTab?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+    activeTab?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })
   }, [tab])
 
   const headerTabs = useMemo(
@@ -653,7 +667,7 @@ export const SessionInspector = memo(function SessionInspector({
           title={
             inspectorMode === 'follow'
               ? `跟随模式（${sessionLabel || '当前代理'} 的工作台）· 切换主代理时同步切换 · 点击切为独立模式`
-              : '独立模式（独立工作台）· 切换主代理时不切换，内容不关联主代理 · 点击切为跟随模式'
+              : `独立模式（${activeCustomWorkbench?.name || '独立工作台'}）· 切换主代理时不切换，内容不关联主代理 · 点击切为跟随模式`
           }
           aria-label={inspectorMode === 'follow' ? '跟随模式，点击切换为独立模式' : '独立模式，点击切换为跟随模式'}
           aria-pressed={inspectorMode === 'independent'}
