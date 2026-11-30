@@ -1,13 +1,20 @@
-import { memo, useLayoutEffect, useRef } from 'react'
-import 'highlight.js/styles/github-dark.css'
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { bindCodeCopyClicks, enhanceCodeCopy } from './code-copy.ts'
-import { getCachedMarkdownHtml, parseMarkdownLive, parseMarkdownSync } from './markdown-render.ts'
+import {
+  ensureMarkdownHighlight,
+  getCachedMarkdownHtml,
+  isMarkdownHighlightReady,
+  onMarkdownHighlightReady,
+  parseMarkdownLive,
+  parseMarkdownSync,
+} from './markdown-render.ts'
 
 /**
  * 对话气泡内的 Markdown（GFM）。
  *
  * 定稿后：渲染期同步取 LRU 缓存；未命中则同步 parse 一次并写入缓存。
  * 虚表滚走再滚回 = 同 text 必命中缓存 → 首帧就是 HTML，不再闪「加载一下」。
+ * 代码高亮：仅当渲染结果含 <pre> 时按需异步加载 highlight.js，首帧零阻塞。
  * 流式：已闭合的 ``` 代码块立刻定稿高亮；未闭合围栏仍轻量 parse。chunk 已按帧合并。
  */
 export const MarkdownBody = memo(function MarkdownBody({
@@ -21,6 +28,7 @@ export const MarkdownBody = memo(function MarkdownBody({
   streaming?: boolean
 }) {
   const rootRef = useRef<HTMLDivElement>(null)
+  const [hlVersion, setHlVersion] = useState(() => (isMarkdownHighlightReady() ? 1 : 0))
   const html = text
     ? streaming
       ? parseMarkdownLive(text)
@@ -28,6 +36,13 @@ export const MarkdownBody = memo(function MarkdownBody({
     : ''
 
   const hasPre = html.includes('<pre')
+
+  useEffect(() => {
+    if (!hasPre || isMarkdownHighlightReady()) return
+    const off = onMarkdownHighlightReady(() => setHlVersion((v) => v + 1))
+    void ensureMarkdownHighlight()
+    return off
+  }, [hasPre, hlVersion])
 
   useLayoutEffect(() => {
     if (!hasPre) return

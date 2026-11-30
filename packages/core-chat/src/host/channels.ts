@@ -1,5 +1,5 @@
 import type { Context } from 'cordis'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
@@ -1092,6 +1092,24 @@ export class ChannelService {
       | undefined
   }
 
+  /** 将较大的 Base64 头像转为可长期缓存的 /api/account/avatar/:id?ws=...&v=...，消除频道 JSON 重复内联膨胀。 */
+  private toAvatarUrl(rawAvatar: string | undefined, accountId: string, workspaceId?: string): string | undefined {
+    const trimmed = String(rawAvatar ?? '').trim()
+    if (!trimmed) return undefined
+    const id = String(accountId ?? '').trim()
+    if (
+      !id ||
+      trimmed.length <= 256 ||
+      !/^data:image\/(?:png|jpeg|jpg|webp|gif|avif|svg\+xml);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)
+    ) {
+      return trimmed
+    }
+    const hash = createHash('sha256').update(trimmed).digest('hex').slice(0, 12)
+    const ws = String(workspaceId ?? '').trim()
+    const qs = ws ? `ws=${encodeURIComponent(ws)}&v=${hash}` : `v=${hash}`
+    return `/api/account/avatar/${encodeURIComponent(id)}?${qs}`
+  }
+
   private resolveAccountProfiles(
     accountIds: Iterable<string>,
     workspaceId?: string,
@@ -1123,7 +1141,8 @@ export class ChannelService {
         if (!avatar && person?.avatar?.trim()) avatar = person.avatar.trim()
       }
       if (name && avatar) {
-        out.set(id, { name, avatar })
+        const resolvedAvatar = this.toAvatarUrl(avatar, id, ws)
+        out.set(id, { name, ...(resolvedAvatar ? { avatar: resolvedAvatar } : {}) })
       } else {
         partial.set(id, { ...(name ? { name } : {}), ...(avatar ? { avatar } : {}) })
         needDbIds.push(id)
@@ -1145,7 +1164,7 @@ export class ChannelService {
         const cur = partial.get(id)
         const dbRow = dbById.get(id)
         const name = cur?.name || dbRow?.name?.trim() || dbRow?.email?.trim() || id.slice(0, 8)
-        const avatar = cur?.avatar || dbRow?.avatar?.trim() || undefined
+        const avatar = this.toAvatarUrl(cur?.avatar || dbRow?.avatar?.trim() || undefined, id, ws)
         out.set(id, { name, ...(avatar ? { avatar } : {}) })
       }
     }
@@ -1180,15 +1199,15 @@ export class ChannelService {
     const ws = workspaceId || this.currentActorIds().workspaceId
     if (ws && store?.publicMemberProfile) {
       const pub = store.publicMemberProfile(ws, accountId)
-      if (pub?.avatar?.trim()) return pub.avatar.trim()
+      if (pub?.avatar?.trim()) return this.toAvatarUrl(pub.avatar.trim(), accountId, ws)
     }
     const person = store?.workspacePerson?.(accountId)
-    if (person?.avatar?.trim()) return person.avatar.trim()
+    if (person?.avatar?.trim()) return this.toAvatarUrl(person.avatar.trim(), accountId, ws)
     try {
       const row = this.db()
         .prepare('SELECT avatar FROM accounts WHERE id = ?')
         .get(accountId) as { avatar?: string } | undefined
-      return row?.avatar?.trim() || undefined
+      return this.toAvatarUrl(row?.avatar?.trim() || undefined, accountId, ws)
     } catch {
       return undefined
     }

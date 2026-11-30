@@ -1,3 +1,4 @@
+import 'highlight.js/styles/github-dark.css'
 import hljs from 'highlight.js/lib/core'
 import bash from 'highlight.js/lib/languages/bash'
 import c from 'highlight.js/lib/languages/c'

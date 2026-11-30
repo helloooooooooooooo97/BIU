@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  ensureMarkdownHighlight,
   getCachedMarkdownHtml,
   parseMarkdownLive,
   parseMarkdownSync,
@@ -63,7 +64,8 @@ describe('markdown-render', () => {
     })
   })
 
-  it('highlights a code block as soon as its fence closes', () => {
+  it('highlights a code block as soon as its fence closes', async () => {
+    await ensureMarkdownHighlight()
     const closed = '```js\nconst n = 1\n```\nstill **streaming**'
     const html = parseMarkdownLive(closed)
     expect(html).toContain('hljs')

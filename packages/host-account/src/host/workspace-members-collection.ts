@@ -6,6 +6,7 @@ import {
   type DbRecord,
 } from '@biu/type-file-system'
 import type { CollabStore } from './store.ts'
+import { toAccountAvatarUrl } from './avatar-url.ts'
 
 export const WORKSPACE_MEMBERS_COLLECTION_PATH = '/workspace-members'
 
@@ -35,13 +36,13 @@ export function canRemoveMember(actorId: string, actorRole: string, target: { id
   return (MEMBER_ROLE_RANK[actorRole] ?? 0) > (MEMBER_ROLE_RANK[target.role] ?? 0)
 }
 
-function asRecord(row: MemberRow, canRemove = false): DbRecord {
+function asRecord(row: MemberRow, canRemove = false, workspaceId = ''): DbRecord {
   const lastActiveAt = row.last_active_at ?? row.created_at
   const nickname = row.display_name.trim() || row.name.trim() || row.email
   return {
     id: row.id,
     title: nickname,
-    avatar: row.avatar ?? '',
+    avatar: toAccountAvatarUrl(row.avatar ?? '', row.id, workspaceId),
     email: row.email,
     role: row.role,
     status: row.status ?? 'active',
@@ -64,7 +65,7 @@ export function workspaceMembersCollection(
     if (!workspaceId) return []
     const actorId = currentAccountId()
     const actorRole = actorId ? (store.memberRole(actorId, workspaceId) ?? '') : ''
-    return store.currentMembers().map((row) => asRecord(row, canRemoveMember(actorId, actorRole, row)))
+    return store.currentMembers().map((row) => asRecord(row, canRemoveMember(actorId, actorRole, row), workspaceId))
   }
   const list = async (query?: CollectionListQuery) => {
     let items = rows()
