@@ -625,9 +625,9 @@ export function ShellSearchPanel({
         .catch(() => undefined)
       return
     }
-    if (side === 'left') {
+    if (side === 'left' && hit.kind === 'session') {
       const href = searchHref(hit)
-      if (hit.kind === 'session') setChatOverlay(false)
+      setChatOverlay(false)
       navigate(href)
     } else {
       openSearchHit(hit)

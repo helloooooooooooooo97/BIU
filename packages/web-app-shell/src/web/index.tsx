@@ -104,13 +104,39 @@ import {
 export const name = 'shell'
 export const inject = ['slots', 'snapshot', 'sessionView', 'projectView', 'appModules']
 
+/** 独立数据页 (/database) 已下线：解析旧链接，用于重定向回会话页并在右侧检查器打开对应数据。 */
+export function parseLegacyDatabaseReveal(pathname: string): {
+  collection: string
+  viewId?: string
+  recordId?: string
+  unique: true
+} | null {
+  const clean = pathname.replace(/\/+$/, '') || '/'
+  if (clean === '/database') return { collection: '/data', unique: true }
+  if (!clean.startsWith('/database/')) return null
+  const parts = clean.slice('/database/'.length).split('/').filter(Boolean)
+  if (!parts.length) return { collection: '/data', unique: true }
+  const collection = `/${decodeURIComponent(parts[0]!)}`
+  if (parts.length === 1) return { collection, unique: true }
+  if (parts[1] === 'record' && parts[2]) {
+    return { collection, recordId: decodeURIComponent(parts[2]), unique: true }
+  }
+  if (parts[1] === 'view' && parts[2]) {
+    const viewId = decodeURIComponent(parts[2])
+    if (parts[3] === 'record' && parts[4]) {
+      return { collection, viewId, recordId: decodeURIComponent(parts[4]), unique: true }
+    }
+    return { collection, viewId, unique: true }
+  }
+  return { collection, recordId: decodeURIComponent(parts[1]!), unique: true }
+}
+
 function DockSessionMascot({
   useSessionView,
 }: {
   useSessionView: ReturnType<typeof bindSessionView>
 }) {
   const location = useLocation()
-  const navigate = useNavigate()
   const agents = useSessionView((state) => state.sessions)
   const activeId = useSessionView((state) => state.sessionId)
   const overlayOpen = useSyncExternalStore(subscribeChatOverlay, getChatOverlay, () => false)
@@ -134,11 +160,7 @@ function DockSessionMascot({
           return
         }
         if (isChatPagePath(location.pathname)) {
-          setChatOverlay(true)
-          setOverlayAutohide(false)
-          requestComposerFocus()
-          requestOverlayFocus()
-          navigate(overlayDataRoute())
+          window.dispatchEvent(new CustomEvent('biu:inspector-toggle'))
           return
         }
         openOverlayComposer()
@@ -819,6 +841,14 @@ function Shell(props: SlotProps) {
       navigate(targetUrl)
     }
   }, [focusCallId, location.pathname, location.search, navigate, routeSessionId, sessionId, sessionView])
+
+  // 独立数据页 (/database) 已下线：访问旧链接时自动回到会话页并在右侧检查器打开对应数据
+  useEffect(() => {
+    const reveal = parseLegacyDatabaseReveal(location.pathname)
+    if (!reveal) return
+    navigate(agentHref, { replace: true })
+    window.dispatchEvent(new CustomEvent('biu:inspector-reveal', { detail: reveal }))
+  }, [agentHref, location.pathname, navigate])
 
   // 单向：URL → sessionView。插件还没挂上时不要把 /database 当成首页。
   useEffect(() => {

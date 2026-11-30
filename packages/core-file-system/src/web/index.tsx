@@ -452,9 +452,7 @@ export function apply(ctx: Context) {
     }
   })
   const slots = ctx.get('slots') as SlotsService
-  slots.place('module-sidebar', DataSidebarSlot, { key: 'fsdb-data-sidebar' })
   const appModules = ctx.get('appModules') as AppModulesService
-  const mounted = new Map<string, () => void>()
   const inspectorOffers = new Map<string, () => void>()
   let liveTables: CollectionInfo[] = []
   let snapshotCollections: CollectionInfo[] = []
@@ -516,58 +514,7 @@ export function apply(ctx: Context) {
       .sort((a, b) => (a.view?.order ?? 50) - (b.view?.order ?? 50) || a.path.localeCompare(b.path))
     liveTables = views
     syncInspectorOffers(views)
-    const live = views.length ? new Set([DATA_MODULE_ID]) : new Set<string>()
-    for (const [id, dispose] of mounted) {
-      if (live.has(id)) continue
-      dispose()
-      mounted.delete(id)
-    }
-    const errors: string[] = []
-    if (!views.length) {
-      setNavErrors(errors)
-      return
-    }
-    const occupied = appModules.list()
-    const pathHit = occupied.find((item) => item.id !== DATA_MODULE_ID && normalizeCollectionPath(item.path) === DATA_MODULE_PATH)
-    if (pathHit) {
-      errors.push(`路由重复：${DATA_MODULE_PATH} 已被「${pathHit.label}」占用`)
-      setNavErrors(errors)
-      return
-    }
-    const nameHit = occupied.find((item) => item.id !== DATA_MODULE_ID && item.label === DATA_MODULE.label)
-    if (nameHit) {
-      errors.push(`名称重复：导航已有「${DATA_MODULE.label}」`)
-      setNavErrors(errors)
-      return
-    }
-    if (!mounted.has(DATA_MODULE_ID)) {
-      try {
-        const order = Math.min(...views.map((row) => row.view?.order ?? 50))
-        const mod = appModules.register({
-          id: DATA_MODULE.id,
-          label: DATA_MODULE.label,
-          path: DATA_MODULE.path,
-          description: '任务、页面和插件',
-          order,
-          Icon: CircleStackIcon,
-        })
-        const slot = slots.place('app-modules', CollectionPage, {
-          key: 'fsdb-database',
-          order,
-          props: () => ({
-            moduleId: DATA_MODULE_ID,
-            tables: liveTables,
-          }),
-        })
-        mounted.set(DATA_MODULE_ID, () => {
-          void mod.dispose?.()
-          void slot.dispose?.()
-        })
-      } catch (err) {
-        errors.push(`无法挂到导航：${String(err)}`)
-      }
-    }
-    setNavErrors(errors)
+    setNavErrors([])
   }
 
   const sync = async (rows?: CollectionInfo[]) => {
@@ -593,8 +540,6 @@ export function apply(ctx: Context) {
   ctx.effect(() => () => {
     stopped = true
     window.clearTimeout(readyTimer)
-    for (const dispose of mounted.values()) dispose()
-    mounted.clear()
     for (const dispose of inspectorOffers.values()) dispose()
     inspectorOffers.clear()
     setNavErrors([])

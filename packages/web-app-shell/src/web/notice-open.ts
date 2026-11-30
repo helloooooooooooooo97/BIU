@@ -72,11 +72,19 @@ export function revealInspectorRecord(collection: string, recordId: string) {
   )
 }
 
-/** 主界面跳到能看见的详情页；任务等可进检查器，通知本身不进右侧选项。 */
+/** 会话/频道通知跳转到主区；记录与通知详情统一在右侧检查器打开（独立数据页已下线）。 */
 export function applyNoticeClick(row: NoticeClickRow) {
   const plan = noticeClickPlan(row)
-  if (plan.record) revealInspectorRecord(plan.record.collection, plan.record.recordId)
-  return noticeOpenHref(row)
+  if (plan.sessionHref) return plan.sessionHref
+  if (plan.record) {
+    revealInspectorRecord(plan.record.collection, plan.record.recordId)
+    return ''
+  }
+  if (plan.noticeId) {
+    revealInspectorRecord('/notices', plan.noticeId)
+    return ''
+  }
+  return ''
 }
 
 /** 全部标为已读：优先调用批量端点，若旧版后端尚未提供该路由（如 404），自动降级逐条 `/api/db/update`。 */
