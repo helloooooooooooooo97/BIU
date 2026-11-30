@@ -121,6 +121,8 @@ test('InspectorFileCatalog persists views via /api/db/saved-views without list/s
     () => {
       expect(view.getByTestId('inspector-database')).toBeTruthy()
       expect(view.container.querySelectorAll('tbody tr[data-record-id]').length).toBe(6)
+      expect(view.container.querySelector('.fsdb-detail-icon-slot')).toBeTruthy()
+      expect(view.container.querySelector('.fsdb-detail-title')).toBeTruthy()
       expect(view.getByTestId('fsdb-share-toggle')).toBeTruthy()
     },
     { timeout: 5000 },
