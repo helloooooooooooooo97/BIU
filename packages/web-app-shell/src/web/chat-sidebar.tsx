@@ -22,6 +22,7 @@ import { useActiveWorkspaceLocation } from './shell-chrome.tsx'
 import {
   bindSessionView,
   buildSidebarSections,
+  compareSessionRows,
   folderNameFromPath,
   sessionActivityAt,
   sessionAppPath,
@@ -533,7 +534,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   const toggleProjectGroup = useSidebarCollapseStore((state) => state.toggle)
   const expandProjectGroup = useSidebarCollapseStore((state) => state.expand)
   const [agentPrefs, patchAgentPrefs, resetAgentPrefs] = useSidebarViewPrefs('biu.sidebar.agents.view', {
-    groupBy: 'project',
+    groupBy: 'none',
     orderBy: 'updated',
     status: 'all',
     starred: 'all',
@@ -558,7 +559,7 @@ export const ChatSidebar = memo(function ChatSidebar({
     const sortRows = (rows: SessionListItem[]) =>
       agentPrefs.orderBy === 'name'
         ? [...rows].sort((a, b) => a.title.localeCompare(b.title, 'zh-CN') || a.id.localeCompare(b.id))
-        : rows
+        : [...rows].sort(compareSessionRows)
     if (agentPrefs.groupBy === 'project') {
       if (agentPrefs.orderBy === 'name') {
         return base.map((sec) => ({
@@ -814,11 +815,11 @@ export const ChatSidebar = memo(function ChatSidebar({
                           id: 'groupBy',
                           label: '分组',
                           value: agentPrefs.groupBy,
-                          defaultValue: 'project',
+                          defaultValue: 'none',
                           options: [
+                            { value: 'none', label: '不分组' },
                             { value: 'project', label: '项目' },
                             { value: 'updated', label: '更新时间' },
-                            { value: 'none', label: '不分组' },
                           ],
                           onChange: (value) => patchAgentPrefs({ groupBy: value }),
                         }}
