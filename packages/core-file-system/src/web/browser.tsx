@@ -352,7 +352,6 @@ export function CollectionBrowser({
   embed = false,
   inspectorPaneId,
   sheet = false,
-  hideTitle = false,
   externalViews,
   staticSource,
   openOnRowClick = false,
@@ -381,8 +380,6 @@ export function CollectionBrowser({
   inspectorPaneId?: string
   /** 嵌在详情里的收集表：用同一套表组件，但不写视图、不出现视图切换。 */
   sheet?: boolean
-  /** 隐藏表头上方的横幅与大标题，仅保留工具栏与数据区（仍走标准后端视图持久化）。 */
-  hideTitle?: boolean
   /** 嵌入页内块时的外部持久化多视图（由宿主页面存储，不写 /views）。 */
   externalViews?: {
     views: SavedView[]
@@ -3899,7 +3896,6 @@ export function CollectionBrowser({
     () => (
       <BrowserListChrome
         sheet={sheet}
-        hideTitle={hideTitle}
         collectionPath={collectionPath}
         title={title}
         activeViewId={activeViewId}

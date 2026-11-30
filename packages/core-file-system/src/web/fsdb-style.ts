@@ -1079,7 +1079,6 @@ button.fsdb-detail-title-icon:hover{background:color-mix(in srgb,var(--biu-color
 .fsdb-empty,.fsdb-muted,.fsdb-meta,.fsdb-inspector-empty{color:var(--biu-color-text-muted)}
 .fsdb-inspector-file-catalog{display:flex;flex:1;flex-direction:column;min-height:0;min-width:0;width:100%;height:100%}
 .fsdb-inspector-file-catalog > .fsdb-page{flex:1;min-height:0;width:100%}
-.fsdb-inspector-file-catalog .fsdb-main:not(:has(> .fsdb-page-banner)){padding-top:16px}
 .fsdb-action-btn{--biu-tag:var(--biu-color-ink-gray);display:inline-flex;flex:none;align-items:center;justify-content:center;gap:3px;height:var(--biu-space-5);margin:0;border:0;border-radius:var(--biu-radius-full);padding:0 9px 0 7px;background:color-mix(in srgb,var(--biu-tag) 22%,transparent);color:var(--biu-tag);font:inherit;font-size:var(--biu-font-size-2);font-weight:var(--biu-font-weight-medium);line-height:1;white-space:nowrap;cursor:pointer;transition:background 120ms ease}
 .fsdb-action-btn:not(:has(svg)){padding:0 9px}
 .fsdb-action-btn svg{width:12px;height:12px;flex:none;display:block;color:currentColor}

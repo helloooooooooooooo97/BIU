@@ -55,7 +55,6 @@ const QUERY_NEST_IGNORE = `${HEADLESS_DISMISS_IGNORE}, .db-search-menu, .fsdb-ce
 
 export type BrowserListChromeProps = {
   sheet: boolean
-  hideTitle?: boolean
   collectionPath: string
   title: string
   activeViewId: string | null
@@ -182,7 +181,6 @@ export type BrowserListChromeProps = {
 export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserListChromeProps) {
   const {
     sheet,
-    hideTitle = false,
     collectionPath,
     title,
     activeViewId,
@@ -359,7 +357,7 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
 
   return (
     <>
-      {sheet || hideTitle ? null : (
+      {sheet ? null : (
         <>
           <PageBanner
             value={viewBanner}
