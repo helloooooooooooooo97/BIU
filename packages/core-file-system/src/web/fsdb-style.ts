@@ -343,7 +343,7 @@ const CSS = `
 .fsdb-page .fsdb-checkrow.is-on .fsdb-col-tag-ico,
 .fsdb-page .fsdb-checkrow.is-on .fsdb-col-tag-ico svg{color:inherit}
 .fsdb-page .fsdb-col-tag-ico svg,
-.fsdb-page .fsdb-col-tag-ico .fsdb-record-emoji{width:14px;height:14px;flex:none;font-size:14px}
+.fsdb-page .fsdb-col-tag-ico .fsdb-record-emoji,.tasks-viewtab .fsdb-record-emoji,.tasks-viewdd-item-ico.fsdb-record-emoji{width:14px;height:14px;flex:none;font-size:14px;line-height:14px}
 .fsdb-col-tag-flyout{position:relative;z-index:280;min-width:200px;max-height:min(60vh,360px);overflow:auto;padding:var(--biu-pad-flyout);background:var(--biu-color-bg-popover);border:var(--biu-stroke-width) solid var(--biu-color-border-popover);border-radius:var(--biu-radius-popover);box-shadow:var(--biu-shadow-popover);display:flex;flex-direction:column;gap:var(--biu-gap-flyout);color:var(--biu-color-text-muted);font-weight:var(--biu-font-weight-medium)}
 /* 工具浮窗外壳 */
 .fsdb-tool-flyout,.fsdb-page .tasks-viewdd-menu,.fsdb-page .tasks-sort-menu,.fsdb-page .tasks-filter-menu,.fsdb-page .fsdb-col-menu,.fsdb-bulk-menu,.fsdb-col-tag-flyout,.fsdb-layout-menu{

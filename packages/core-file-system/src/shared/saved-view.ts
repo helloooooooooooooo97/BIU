@@ -60,6 +60,8 @@ export type SavedView = {
   id: string
   name: string
   mode: ViewMode
+  /** 视图自定义图标（emoji / icon: / 图片 URL），空则按 mode 渲染默认图标。 */
+  emoji?: string
   /** 正交防误改配置锁：true 时冻结配置（含筛选/排序/分组/列），需管理者解锁后修改；在 /workspace-members 下兼作管理员动态成员组标记。 */
   locked?: boolean
   /** 服务端单调递增版本号（替代客户端 Date.now() 时间戳）。 */
@@ -278,10 +280,12 @@ export function normalizeSavedView(view: SavedView): SavedView {
   const revision = Number.isFinite(Number(view.revision)) && Number(view.revision) > 0
     ? Math.round(Number(view.revision))
     : undefined
+  const emoji = typeof view.emoji === 'string' && view.emoji.trim() ? view.emoji.trim() : undefined
   const out: SavedView = {
     id: String(view.id ?? '').trim(),
     name: String(view.name ?? view.id ?? '').trim(),
     mode: isViewModeId(view.mode) ? view.mode : 'table',
+    ...(emoji ? { emoji } : {}),
     locked: Boolean(view.locked),
     ...(revision ? { revision } : {}),
     ...(shareScope ? { shareScope } : {}),

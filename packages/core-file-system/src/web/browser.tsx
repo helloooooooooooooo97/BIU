@@ -60,7 +60,7 @@ import { listAttributeGroups, listGroupedCollection } from './group-list.ts'
 import { TREE_HAS_KIDS, listTreeChildren, listTreeCollection } from './tree-list.ts'
 import { buildCrumbs, crumbHotkeyPane, crumbParentHotkey, parentCrumbTarget, type CrumbTarget } from './sidebar-nav.ts'
 import { fieldPickAttrs, pickDomAttrs, recordPickKind, recordSourcePath } from './pick-dom.ts'
-import { recordPreviewEmoji, crumbRecordLabel } from './sidebar-preview.ts'
+import { normalizeRecordEmoji, recordPreviewEmoji, crumbRecordLabel } from './sidebar-preview.ts'
 import { recordPreviewMascot } from './record-mark.tsx'
 import {
   COL_WIDTH_MAX,
@@ -2542,25 +2542,35 @@ export function CollectionBrowser({
     [filterTree, schema?.labelField, sorts],
   )
   const [viewBanner, setViewBanner] = useState<unknown>(null)
+  const [viewEmoji, setViewEmoji] = useState<string>('')
   useEffect(() => {
     if (sheet || !activeViewId) {
       setViewBanner(null)
+      setViewEmoji('')
       return
     }
     const path = savedViewRecordPath(collectionPath, activeViewId)
     if (!path) {
       setViewBanner(null)
+      setViewEmoji('')
       return
     }
     let cancelled = false
     const load = (clear = false) => {
-      if (clear) setViewBanner(null)
-      void readJson<{ value?: { banner?: unknown } }>(`/api/db/read?path=${encodeURIComponent(path)}`, undefined, { fresh: true })
+      if (clear) {
+        setViewBanner(null)
+        setViewEmoji('')
+      }
+      void readJson<{ value?: { banner?: unknown; emoji?: unknown } }>(`/api/db/read?path=${encodeURIComponent(path)}`, undefined, { fresh: true })
         .then((data) => {
-          if (!cancelled) setViewBanner(data.value?.banner ?? null)
+          if (cancelled) return
+          setViewBanner(data.value?.banner ?? null)
+          setViewEmoji(normalizeRecordEmoji(data.value?.emoji))
         })
         .catch(() => {
-          if (!cancelled && clear) setViewBanner(null)
+          if (cancelled || !clear) return
+          setViewBanner(null)
+          setViewEmoji('')
         })
     }
     load(true)
@@ -3890,6 +3900,7 @@ export function CollectionBrowser({
     schemaFingerprint(schema),
     tagCatalog.map((pack) => pack.id).join(','),
     viewBanner == null ? '' : JSON.stringify(viewBanner),
+    viewEmoji || activeView?.emoji || '',
     activeView?.name ?? title,
     activeView?.mode ?? '',
     pickedIds.join('\n'),
@@ -3907,6 +3918,8 @@ export function CollectionBrowser({
         views={domainViews}
         viewBanner={viewBanner}
         setViewBanner={setViewBanner}
+        viewEmoji={viewEmoji || activeView?.emoji || ''}
+        setViewEmoji={setViewEmoji}
         commitViewName={commitViewName}
         bindToolbar={bindToolbar}
         viewRef={viewRef}

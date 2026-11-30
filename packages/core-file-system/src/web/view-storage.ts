@@ -490,6 +490,7 @@ export function savedViewFromRecord(row: Record<string, unknown>): SavedView | n
     id,
     name: String(row.title ?? row.name ?? id),
     mode: String(row.mode ?? 'table') as SavedView['mode'],
+    emoji: typeof row.emoji === 'string' && row.emoji.trim() ? row.emoji.trim() : undefined,
     locked: Boolean(row.locked),
     revision: Number.isFinite(Number(row.revision)) && Number(row.revision) > 0 ? Math.round(Number(row.revision)) : undefined,
     shareScope: normalizeViewShareScope(row.shareScope),

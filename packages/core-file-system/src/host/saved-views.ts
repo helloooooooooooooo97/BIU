@@ -890,6 +890,12 @@ function applyViewPatch(cur: StoredView, patch: Record<string, unknown>): Stored
 
 /** 规范化可清空的可选字段；clearEmpty=true 时传 null/空值会彻底删除旧键。 */
 function normalizeOptionalViewFields(view: StoredView, raw: Record<string, unknown>, clearEmpty: boolean) {
+  if ('emoji' in raw) {
+    const em = typeof raw.emoji === 'string' && raw.emoji.trim() ? raw.emoji.trim() : undefined
+    if (em) view.emoji = em
+    else if (clearEmpty) delete view.emoji
+    else view.emoji = undefined
+  }
   if ('groupConfig' in raw) {
     const gc = normalizeGroupConfig(raw.groupConfig)
     if (gc) view.groupConfig = gc
@@ -1110,6 +1116,7 @@ export function clientViewFromDbRow(row: Record<string, unknown> | undefined) {
     tablePath: normalizeCollectionPath(String(row.tablePath ?? '')),
     name: String(row.title ?? row.name ?? id),
     mode: row.mode,
+    ...(typeof row.emoji === 'string' && row.emoji.trim() ? { emoji: row.emoji.trim() } : {}),
     locked: Boolean(row.locked),
     revision: Math.max(1, Number(row.revision) || 1),
     ...(row.shareScope === 'personal' || row.shareScope === 'shared' || row.shareScope === 'workspace'
