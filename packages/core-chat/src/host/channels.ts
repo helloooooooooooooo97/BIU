@@ -43,6 +43,7 @@ import {
   normalizeForumPostStatus,
   normalizeForumTags,
   normalizeGroupChannelKind,
+  workspaceDefaultChannelId,
   type ChannelAccessMode,
   type ChannelAgentActivity,
   type ChannelAgentContextMode,
@@ -132,6 +133,7 @@ function guessMime(name: string, rawMime?: string): string {
 
 type ChannelConfigJson = {
   forumTags?: string[]
+  workspaceDefault?: boolean
 }
 
 function deriveForumPostTitle(rawTitle: unknown, text: string, attachments: ChannelAttachment[]): string {
@@ -1687,9 +1689,10 @@ export class ChannelService {
                 viewerMember?.role === 'owner' ||
                 viewerMember?.role === 'admin' ||
                 (accessMode === 'workspace' && getAdmin(row.workspace_id))
+      const isWorkspaceDefault = this.isWorkspaceDefaultRow(row)
       const canPost = isReadOnly ? false : kind === 'announcement' ? canManage : true
-      const canChangeAccessMode = canManage && getInternal(row.workspace_id)
-      const hiddenAt = Number((viewerMember as { hidden_at?: number } | undefined)?.hidden_at ?? 0)
+      const canChangeAccessMode = !isWorkspaceDefault && canManage && getInternal(row.workspace_id)
+      const hiddenAt = isWorkspaceDefault ? 0 : Number((viewerMember as { hidden_at?: number } | undefined)?.hidden_at ?? 0)
       return {
         id: row.id,
         workspaceId: row.workspace_id,
@@ -1717,6 +1720,7 @@ export class ChannelService {
         pinned: Boolean(viewerMember?.pinned),
         ...(hiddenAt > 0 ? { hidden: true } : {}),
         canManage,
+        ...(isWorkspaceDefault ? { isWorkspaceDefault: true } : {}),
         canChangeAccessMode,
         canPost,
         ...(forumTags ? { forumTags } : {}),
@@ -1933,9 +1937,28 @@ export class ChannelService {
     })
   }
 
+  private isWorkspaceDefaultRow(row: ChannelRow): boolean {
+    if (row.id === workspaceDefaultChannelId(row.workspace_id)) return true
+    const cfg = safeJsonParse<ChannelConfigJson>(row.config_json, {})
+    return Boolean(cfg.workspaceDefault)
+  }
+
+  private ensureWorkspaceDefaultChannel(workspaceId: string, accountId: string) {
+    const defaultId = workspaceDefaultChannelId(workspaceId)
+    const db = this.db()
+    const existing = db.prepare(`SELECT id FROM channels WHERE id = ? LIMIT 1`).get(defaultId)
+    if (existing) return
+    const now = Date.now()
+    db.prepare(
+      `INSERT OR IGNORE INTO channels (id, workspace_id, kind, dm_key, name, topic, access_mode, config_json, created_by, created_at, updated_at)
+       VALUES (?, ?, 'channel', '', '空间群', '', 'workspace', ?, ?, ?, 0)`,
+    ).run(defaultId, workspaceId, JSON.stringify({ workspaceDefault: true }), accountId || 'system', now)
+  }
+
   listChannels(): ChannelSummary[] {
     const { accountId, workspaceId } = this.currentActorIds()
     if (workspaceId) this.pruneRemovedWorkspaceMembers({ workspaceId })
+    this.ensureWorkspaceDefaultChannel(workspaceId, accountId)
     const db = this.db()
     const rows = db
       .prepare(
@@ -2305,6 +2328,9 @@ export class ChannelService {
     if (row.kind === 'dm' && patch.accessMode === 'workspace') {
       throw new Error('私聊不支持设为空间全员可见')
     }
+    if (this.isWorkspaceDefaultRow(row) && patch.accessMode !== undefined && nextMode !== 'workspace') {
+      throw new Error('空间群为空间默认群聊，访问权限不可改为仅受邀成员')
+    }
     if (nextMode === 'workspace' && !this.isInternalWorkspaceMember(accountId, row.workspace_id)) {
       throw new Error('permission denied: 仅空间内部成员可将聊天设为空间全员可见')
     }
@@ -2340,6 +2366,9 @@ export class ChannelService {
   deleteChannel(channelId: string): { ok: true; id: string } {
     const { accountId } = this.currentActorIds()
     const row = this.requireChannelRow(channelId, accountId)
+    if (this.isWorkspaceDefaultRow(row)) {
+      throw new Error('permission denied: 空间群为默认群聊，不可解散或删除')
+    }
     if (!this.canManageChannel(row, accountId)) throw new Error('permission denied: 仅群主或管理员可解散群聊')
     const humanIds = this.channelHumanAccountIds(channelId, row.workspace_id, row.access_mode === 'workspace')
     // 取消该群所有在跑的 agent run
@@ -3826,6 +3855,9 @@ export class ChannelService {
   updatePreferences(channelId: string, patch: { muted?: boolean; pinned?: boolean; hidden?: boolean }): ChannelSummary {
     const { accountId } = this.currentActorIds()
     const row = this.requireChannelRow(channelId, accountId)
+    if (patch.hidden === true && this.isWorkspaceDefaultRow(row)) {
+      throw new Error('空间群为默认群聊，不可隐藏')
+    }
     const db = this.db()
     if (!this.isChannelMember(channelId, accountId)) {
       db.prepare(
@@ -3856,6 +3888,7 @@ export class ChannelService {
   leaveChannel(channelId: string): { ok: true; channelId: string } {
     const { accountId } = this.currentActorIds()
     const row = this.requireChannelRow(channelId, accountId)
+    if (this.isWorkspaceDefaultRow(row)) throw new Error('空间群为默认群聊，不可退出')
     if (row.kind === 'dm') throw new Error('私聊不支持退出，请隐藏对话')
     if (row.created_by === accountId && accountId !== 'local') {
       throw new Error('群主不能直接退群，请先解散聊天')
