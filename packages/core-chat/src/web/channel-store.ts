@@ -762,6 +762,43 @@ export async function recallChannelMessage(channelId: string, messageId: string)
   return body.message
 }
 
+function bumpMemberLastRead(
+  members: ChannelMemberView[],
+  channelId: string,
+  accountId: string,
+  lastReadSeq: number,
+  fallback?: { name?: string; avatar?: string; myAccountId?: string },
+): ChannelMemberView[] {
+  if (!accountId || !Number.isFinite(lastReadSeq) || lastReadSeq <= 0) return members
+  let found = false
+  let changed = false
+  const next = members.map((m) => {
+    if (m.memberType !== 'account' || m.memberId !== accountId) return m
+    found = true
+    const nextSeq = Math.max(m.lastReadSeq ?? 0, lastReadSeq)
+    if (nextSeq === (m.lastReadSeq ?? 0)) return m
+    changed = true
+    return { ...m, lastReadSeq: nextSeq }
+  })
+  if (found) return changed ? next : members
+  if (!fallback?.name) return members
+  return [
+    ...members,
+    {
+      channelId,
+      memberType: 'account',
+      memberId: accountId,
+      role: 'member',
+      addedBy: accountId,
+      addedAt: Date.now(),
+      name: fallback.name,
+      ...(fallback.avatar ? { avatar: fallback.avatar } : {}),
+      isOwn: Boolean(fallback.myAccountId && fallback.myAccountId === accountId),
+      lastReadSeq,
+    },
+  ]
+}
+
 export async function markChannelRead(channelId: string, seq?: number): Promise<void> {
   if (!channelId) return
   setState((prev) => {
@@ -776,6 +813,10 @@ export async function markChannelRead(channelId: string, seq?: number): Promise<
         : c,
     )
     const detail = prev.details[channelId]
+    const nextMembers =
+      detail && typeof seq === 'number' && detail.myAccountId
+        ? bumpMemberLastRead(detail.members, channelId, detail.myAccountId, seq)
+        : detail?.members
     return {
       ...prev,
       channels: nextChannels,
@@ -785,6 +826,7 @@ export async function markChannelRead(channelId: string, seq?: number): Promise<
               ...prev.details,
               [channelId]: {
                 ...detail,
+                ...(nextMembers ? { members: nextMembers } : {}),
                 channel: {
                   ...detail.channel,
                   unreadCount: 0,
@@ -1230,13 +1272,17 @@ function upsertChannelMessage(message: ChannelMessageView, isUpdateOrSelf = fals
     const nextMessages = existed
       ? detail.messages.map((m) => (m.id === message.id ? message : m))
       : [...detail.messages, message].sort((a, b) => a.seq - b.seq)
+    const nextMembers =
+      message.senderType === 'account' && message.senderId && !message.ephemeralTo
+        ? bumpMemberLastRead(detail.members, message.channelId, message.senderId, message.seq)
+        : detail.members
     return {
       ...prev,
       channels: nextChannels,
       threads: nextThreads,
       details: {
         ...prev.details,
-        [message.channelId]: { ...detail, messages: nextMessages },
+        [message.channelId]: { ...detail, messages: nextMessages, members: nextMembers },
       },
     }
   })
@@ -1333,6 +1379,41 @@ export function bindChannelRealtime(snapshot?: { onMessage?: (type: string, hand
                   },
                 }
               : {}),
+          }
+        })
+      }),
+    )
+    offs.push(
+      snapshot.onMessage('channel/member-read', (payload) => {
+        const data = payload as {
+          channelId?: string
+          accountId?: string
+          lastReadSeq?: number
+          name?: string
+          avatar?: string
+        } | null
+        const channelId = data?.channelId
+        const accountId = data?.accountId
+        const seq = Number(data?.lastReadSeq ?? 0)
+        if (!channelId || !accountId || !Number.isFinite(seq) || seq <= 0) return
+        setState((prev) => {
+          const detail = prev.details[channelId]
+          if (!detail) return prev
+          const nextMembers = bumpMemberLastRead(detail.members, channelId, accountId, seq, {
+            name: data?.name,
+            avatar: data?.avatar,
+            myAccountId: detail.myAccountId,
+          })
+          if (nextMembers === detail.members) return prev
+          return {
+            ...prev,
+            details: {
+              ...prev.details,
+              [channelId]: {
+                ...detail,
+                members: nextMembers,
+              },
+            },
           }
         })
       }),

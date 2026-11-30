@@ -962,13 +962,21 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       assert.equal(bobListBefore[0]!.unreadCount, 2)
       assert.equal(bobListBefore[0]!.mentionCount, 1)
 
-      // Bob 标记已读 → 未读清零并同步清除通知
+      const detailBeforeRead = asUser(alice.id, () => svc.getChannelDetail(chId))
+      assert.equal(detailBeforeRead.members.find((m) => m.memberId === alice.id)?.lastReadSeq, m2.seq)
+      assert.equal(detailBeforeRead.members.find((m) => m.memberId === bob.id)?.lastReadSeq, 0)
+      assert.equal(detailBeforeRead.members.find((m) => m.memberId === carol.id)?.lastReadSeq, 0)
+
+      // Bob 标记已读 → 未读清零并同步清除通知，同时更新群成员已读游标
       const marked = asUser(bob.id, () => svc.markRead(chId))
       assert.equal(marked.lastReadSeq, m2.seq)
       assert.ok(readNoticeSources.includes(`channel-mention:${chId}`))
       const bobListAfter = asUser(bob.id, () => svc.listChannels())
       assert.equal(bobListAfter[0]!.unreadCount, 0)
       assert.equal(bobListAfter[0]!.mentionCount, 0)
+      const detailAfterRead = asUser(alice.id, () => svc.getChannelDetail(chId))
+      assert.equal(detailAfterRead.members.find((m) => m.memberId === bob.id)?.lastReadSeq, m2.seq)
+      assert.equal(detailAfterRead.members.find((m) => m.memberId === carol.id)?.lastReadSeq, 0)
 
       // 2. 上传图片附件并发送纯附件消息
       const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])

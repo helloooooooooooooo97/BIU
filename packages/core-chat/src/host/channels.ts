@@ -1318,6 +1318,16 @@ export class ChannelService {
       channelId,
       lastReadSeq: finalSeq,
     })
+    if (finalSeq > 0) {
+      const readerAvatar = this.accountAvatar(accountId, row.workspace_id)
+      this.broadcastToChannel(channelId, row.workspace_id, 'channel/member-read', {
+        channelId,
+        accountId,
+        lastReadSeq: finalSeq,
+        name: this.accountLabel(accountId, row.workspace_id),
+        ...(readerAvatar ? { avatar: readerAvatar } : {}),
+      })
+    }
     return { ok: true, channelId, lastReadSeq: finalSeq }
   }
 
@@ -1969,6 +1979,7 @@ export class ChannelService {
         name: this.accountLabel(row.member_id, channelWorkspaceId),
         ...(memberAvatar ? { avatar: memberAvatar } : {}),
         isOwn: row.member_id === viewerAccountId,
+        lastReadSeq: Number(row.last_read_seq ?? 0),
       }
     })
   }
