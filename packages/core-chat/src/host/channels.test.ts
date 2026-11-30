@@ -1988,4 +1988,135 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('passes channel image attachments as multimodal image_url blocks, lifts tool channelAttachment images, and falls back for text-only models', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'biu-ch-vision-'))
+    const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+    const store = new CollabStore(db)
+    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const bob = store.register('Bob', Date.now(), 'pass123456', 'bob@example.com')
+    const ws = store.createWorkspace(alice.id, 'Vision WS')
+    store.addMemberByEmail(alice.id, ws.id, 'bob@example.com')
+    runWithAccount(alice.id, () =>
+      runWithRequestWorkspace(ws.id, () => store.attach(ws.id, '/agents', 'ag-vision', Date.now(), { accessMode: 'private' })),
+    )
+
+    const tinyPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52])
+    const expectedDataUrl = `data:image/png;base64,${tinyPng.toString('base64')}`
+
+    const capturedCalls: Array<Array<{ role: string; content?: unknown }>> = []
+    let mode: 'vision' | 'reject-vision' | 'tool-image' = 'vision'
+    let toolFileId = ''
+    let targetChannelId = ''
+
+    const fakeCtx = {
+      get: (key: string) => (key === 'account' ? { store } : undefined),
+      sessions: {
+        peekSummary: (id: string) => (id === 'ag-vision' ? { id, title: '视觉助手' } : null),
+      },
+      tools: {
+        schemas: () => [{ type: 'function', function: { name: 'db_action', parameters: { type: 'object', properties: {} } } }],
+        invoke: async () => ({
+          ok: true,
+          path: `/channels/${targetChannelId}`,
+          result: {
+            ok: true,
+            channelId: targetChannelId,
+            fileId: toolFileId,
+            name: 'tool-shot.png',
+            mime: 'image/png',
+            kind: 'image',
+            channelAttachment: { channelId: targetChannelId, fileId: toolFileId, mime: 'image/png' },
+          },
+        }),
+      },
+      http: {
+        broadcast: () => undefined,
+        broadcastAccount: () => undefined,
+      },
+      effect: () => undefined,
+    } as unknown as Context
+    ;(fakeCtx as unknown as { account: { store: CollabStore } }).account = { store }
+
+    const svc = new ChannelService(
+      fakeCtx,
+      () => ({
+        chat: async (messages) => {
+          capturedCalls.push(messages.map((m) => ({ role: m.role, content: m.content })))
+          if (mode === 'reject-vision' && capturedCalls.length === 1) {
+            throw new Error('400 unsupported image_url: this model does not support vision')
+          }
+          if (mode === 'tool-image' && capturedCalls.length === 1) {
+            return {
+              content: '',
+              toolCalls: [{ id: 'tc-1', name: 'db_action', arguments: '{}' }],
+            }
+          }
+          return { content: '看到了截图里的报错', toolCalls: [] }
+        },
+      }),
+      { db },
+    )
+    const asUser = <T>(acc: string, fn: () => T) => runWithAccount(acc, () => runWithRequestWorkspace(ws.id, fn))
+
+    try {
+      const ch = asUser(alice.id, () =>
+        svc.createChannel({
+          name: '排查群',
+          memberAccountIds: [bob.id],
+          agentIds: ['ag-vision'],
+        }),
+      )
+      targetChannelId = ch.channel.id
+
+      // 1. Bob 上传截图并在群里 @视觉助手 -> 模型直接收到多模态 image_url
+      const att = asUser(bob.id, () => svc.saveUpload(ch.channel.id, { name: 'error.png', mime: 'image/png', data: tinyPng }))
+      toolFileId = att.id
+      const sent1 = asUser(bob.id, () =>
+        svc.sendMessage(ch.channel.id, {
+          text: '@视觉助手 帮我看下这张报错截图',
+          attachments: [att],
+        }),
+      )
+      await waitFor(() => asUser(alice.id, () => svc.getRunDetail(ch.channel.id, sent1.triggeredRunIds[0]!))?.status === 'done')
+
+      assert.equal(capturedCalls.length, 1)
+      const userWithImg = capturedCalls[0]!.find((m) => m.role === 'user' && Array.isArray(m.content))
+      assert.ok(userWithImg, 'expected multimodal user message containing image_url')
+      const parts = userWithImg.content as Array<{ type: string; text?: string; image_url?: { url: string } }>
+      assert.equal(parts[0]?.type, 'text')
+      assert.ok(parts[0]?.text?.includes(`id=${att.id}`))
+      assert.equal(parts[1]?.type, 'image_url')
+      assert.equal(parts[1]?.image_url?.url, expectedDataUrl)
+
+      // 2. 纯文本模型拒收 image_url 时自动剥离图片降级重试并成功回复
+      capturedCalls.length = 0
+      mode = 'reject-vision'
+      const sent2 = asUser(alice.id, () =>
+        svc.sendMessage(ch.channel.id, { text: '@视觉助手 再确认下' }),
+      )
+      await waitFor(() => asUser(alice.id, () => svc.getRunDetail(ch.channel.id, sent2.triggeredRunIds[0]!))?.status === 'done')
+      assert.equal(capturedCalls.length, 2)
+      assert.equal(capturedCalls[0]!.some((m) => Array.isArray(m.content)), true)
+      assert.equal(capturedCalls[1]!.some((m) => Array.isArray(m.content)), false)
+
+      // 3. 工具返回 channelAttachment 时，tool 消息在群聊循环里同样自动提升为 image_url
+      capturedCalls.length = 0
+      mode = 'tool-image'
+      const sent3 = asUser(alice.id, () =>
+        svc.sendMessage(ch.channel.id, { text: '@视觉助手 调用工具读附件' }),
+      )
+      await waitFor(() => asUser(alice.id, () => svc.getRunDetail(ch.channel.id, sent3.triggeredRunIds[0]!))?.status === 'done')
+      assert.equal(capturedCalls.length, 2)
+      const toolMsg = capturedCalls[1]!.find((m) => m.role === 'tool')
+      assert.ok(toolMsg && Array.isArray(toolMsg.content), 'expected tool message to lift channelAttachment image')
+      const toolParts = toolMsg.content as Array<{ type: string; image_url?: { url: string } }>
+      assert.equal(toolParts[1]?.type, 'image_url')
+      assert.equal(toolParts[1]?.image_url?.url, expectedDataUrl)
+    } finally {
+      svc.dispose()
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

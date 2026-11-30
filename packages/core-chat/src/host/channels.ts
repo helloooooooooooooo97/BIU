@@ -7,7 +7,15 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { CollectionSpec } from '@biu/type-file-system'
 import { channelsCollection } from './channels-collection.ts'
 import { allocateRecordId } from '@biu/type-file-system'
-import type { LlmClient, LlmConfig, LlmMessage } from '@biu/host-llm'
+import {
+  classifyLlmError,
+  messagesHaveImages,
+  omitImageContent,
+  type LlmClient,
+  type LlmConfig,
+  type LlmContentPart,
+  type LlmMessage,
+} from '@biu/host-llm'
 import {
   currentAccountId,
   currentRequestWorkspaceId,
@@ -22,6 +30,7 @@ import {
   type ActorRoomContext,
 } from '@biu/host-plugin-loader/data-dir'
 import { getAccountPort } from '@biu/host-plugin-loader/ports'
+import { liftToolImages } from '@biu/host-sessions'
 import { runWithSession } from '@biu/host-sessions/scope'
 import { runWithToolPolicy, type AgentToolMode } from '@biu/host-tools'
 import type { SessionMascot } from '@biu/type-session'
@@ -68,6 +77,35 @@ const MAX_CHANNEL_TOOL_STEPS = 8
 const MAX_CHANNEL_HISTORY_MESSAGES = 30
 const MAX_CHANNEL_QUEUE_PER_AGENT = 12
 const MAX_TOOL_DETAIL_CHARS = 8_000
+const MAX_CHANNEL_LLM_IMAGES = 8
+const MAX_CHANNEL_LLM_IMAGE_BYTES = 8 * 1024 * 1024
+
+/** 按魔数识别视觉模型支持的图像格式，防止伪扩展名或 SVG 触发视觉模型拒收。 */
+export function sniffChannelVisionMime(data: Uint8Array): string | null {
+  if (!data || data.byteLength < 12 || data.byteLength > MAX_CHANNEL_LLM_IMAGE_BYTES) return null
+  if (data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47) return 'image/png'
+  if (data[0] === 0xff && data[1] === 0xd8) return 'image/jpeg'
+  if (data[0] === 0x47 && data[1] === 0x49 && data[2] === 0x46) return 'image/gif'
+  if (
+    data[0] === 0x52 &&
+    data[1] === 0x49 &&
+    data[2] === 0x46 &&
+    data[3] === 0x46 &&
+    data[8] === 0x57 &&
+    data[9] === 0x45 &&
+    data[10] === 0x42 &&
+    data[11] === 0x50
+  ) {
+    return 'image/webp'
+  }
+  return null
+}
+
+function channelImageDataUrl(data: Uint8Array): string | null {
+  const mime = sniffChannelVisionMime(data)
+  if (!mime) return null
+  return `data:${mime};base64,${Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('base64')}`
+}
 
 const MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -761,9 +799,17 @@ export class ChannelService {
     }
   }
 
-  async readUploadAsync(channelId: string, fileId: string): Promise<{ name: string; mime: string; data: Uint8Array } | null> {
-    const { accountId } = this.currentActorIds()
-    this.requireChannelRow(channelId, accountId)
+  uploadFilePath(channelId: string, fileId: string): string | null {
+    const safeId = basename(String(fileId ?? '').trim())
+    if (!safeId || safeId.includes('..') || safeId.endsWith('.meta.json')) return null
+    const filePath = join(this.uploadDirForChannel(channelId), safeId)
+    return existsSync(filePath) ? filePath : null
+  }
+
+  private async readUploadRaw(
+    channelId: string,
+    fileId: string,
+  ): Promise<{ name: string; mime: string; data: Uint8Array } | null> {
     const safeId = basename(String(fileId ?? '').trim())
     if (!safeId || safeId.includes('..') || safeId.endsWith('.meta.json')) return null
     const mem = this.memUploads.get(`${channelId}\0${safeId}`)
@@ -788,6 +834,12 @@ export class ChannelService {
       /* optional metadata sidecar */
     }
     return { name, mime, data }
+  }
+
+  async readUploadAsync(channelId: string, fileId: string): Promise<{ name: string; mime: string; data: Uint8Array } | null> {
+    const { accountId } = this.currentActorIds()
+    this.requireChannelRow(channelId, accountId)
+    return this.readUploadRaw(channelId, fileId)
   }
 
   saveUpload(channelId: string, input: { name: string; mime?: string; data: Uint8Array }): ChannelAttachment {
@@ -3713,10 +3765,38 @@ export class ChannelService {
       .filter(Boolean)
       .join('\n')
 
+    // 优先为最近消息中的图片附件编码 image_url（倒序选最新最多 MAX_CHANNEL_LLM_IMAGES 张），使视觉模型直接看到群聊截图
+    const imagePartsByRowId = new Map<string, LlmContentPart[]>()
+    let remainingImages = MAX_CHANNEL_LLM_IMAGES
+    for (let i = historyRows.length - 1; i >= 0 && remainingImages > 0; i -= 1) {
+      const row = historyRows[i]!
+      if (row.sender_type === 'agent' && row.sender_id === job.agentId) continue
+      const atts = safeJsonParse<ChannelAttachment[]>(row.attachments_json, [])
+      if (!atts.length) continue
+      const parts: LlmContentPart[] = []
+      for (const att of atts) {
+        if (remainingImages <= 0) break
+        if (att.kind !== 'image' && !String(att.mime ?? '').startsWith('image/')) continue
+        const uploaded = await this.readUploadRaw(job.channelId, att.id)
+        if (!uploaded) continue
+        const url = channelImageDataUrl(uploaded.data)
+        if (!url) continue
+        parts.push({ type: 'image_url', image_url: { url } })
+        remainingImages -= 1
+      }
+      if (parts.length > 0) imagePartsByRowId.set(row.id, parts)
+    }
+
     const llmMessages: LlmMessage[] = [{ role: 'system', content: channelSystemPrompt }]
+    const buildUserContent = (text: string, rowId: string): LlmMessage['content'] => {
+      const imgs = imagePartsByRowId.get(rowId)
+      if (!imgs?.length) return text
+      return [{ type: 'text', text }, ...imgs]
+    }
     for (const row of historyRows) {
       const atts = safeJsonParse<ChannelAttachment[]>(row.attachments_json, [])
-      const attNote = atts.length > 0 ? ` ${atts.map((a) => `[附件: ${a.name}]`).join(' ')}` : ''
+      const attNote =
+        atts.length > 0 ? ` ${atts.map((a) => `[附件: ${a.name} (id=${a.id})]`).join(' ')}` : ''
       const rowMeta = safeJsonParse<ChannelMessageMeta>(row.meta_json, {})
       const titlePrefix = rowMeta.postTitle ? `【帖子：${rowMeta.postTitle}】\n` : ''
       const content = `${titlePrefix}${row.text}${attNote}`.trim()
@@ -3727,14 +3807,14 @@ export class ChannelService {
         const speaker = this.accountLabel(row.sender_id, channel.workspace_id)
         const roleTag =
           job.agentOwnerId !== 'local' && row.sender_id === job.agentOwnerId ? '归属人' : '群成员'
-        llmMessages.push({ role: 'user', content: `[${speaker} · ${roleTag}]: ${content}` })
+        llmMessages.push({ role: 'user', content: buildUserContent(`[${speaker} · ${roleTag}]: ${content}`, row.id) })
       } else if (row.sender_type === 'webhook') {
         const wMeta = safeJsonParse<ChannelMessageMeta>(row.meta_json, {})
         const speaker = this.webhookLabel(row.sender_id, wMeta.webhookName)
-        llmMessages.push({ role: 'user', content: `[Webhook · ${speaker}]: ${content}` })
+        llmMessages.push({ role: 'user', content: buildUserContent(`[Webhook · ${speaker}]: ${content}`, row.id) })
       } else {
         const speaker = row.sender_type === 'agent' ? this.agentMeta(row.sender_id).name : '系统'
-        llmMessages.push({ role: 'user', content: `[${speaker}]: ${content}` })
+        llmMessages.push({ role: 'user', content: buildUserContent(`[${speaker}]: ${content}`, row.id) })
       }
     }
     if (job.messages.length > 1) {
@@ -3783,6 +3863,7 @@ export class ChannelService {
     }
 
     let finalText = ''
+    let imagesDisabled = false
     for (let step = 0; step < MAX_CHANNEL_TOOL_STEPS; step += 1) {
       if (job.abort.signal.aborted) throw new Error('cancelled')
       state.stepLabel = step === 0 ? '正在思考…' : `正在执行第 ${step + 1} 步…`
@@ -3812,20 +3893,35 @@ export class ChannelService {
         if (streamFlushTimer) return
         streamFlushTimer = setTimeout(flushStreamDeltas, 48)
       }
+      const chatOpts = {
+        onDelta: (delta: string) => {
+          if (!delta) return
+          pendingDelta += delta
+          scheduleStreamFlush()
+        },
+        onReasoningDelta: (delta: string) => {
+          if (!delta) return
+          pendingThinking += delta
+          scheduleStreamFlush()
+        },
+      }
       let reply: Awaited<ReturnType<LlmClient['chat']>>
       try {
-        reply = await llm.chat(llmMessages, toolSchemas, job.abort.signal, {
-          onDelta: (delta) => {
-            if (!delta) return
-            pendingDelta += delta
-            scheduleStreamFlush()
-          },
-          onReasoningDelta: (delta) => {
-            if (!delta) return
-            pendingThinking += delta
-            scheduleStreamFlush()
-          },
-        })
+        try {
+          reply = await llm.chat(llmMessages, toolSchemas, job.abort.signal, chatOpts)
+        } catch (err) {
+          // 若当前模型不支持视觉输入，自动移除图片块降级为纯文本重试，避免群聊带图直接报错
+          if (classifyLlmError(err) === 'images' && messagesHaveImages(llmMessages)) {
+            imagesDisabled = true
+            const stripped = omitImageContent(llmMessages)
+            llmMessages.splice(0, llmMessages.length, ...stripped)
+            pendingDelta = ''
+            pendingThinking = ''
+            reply = await llm.chat(llmMessages, toolSchemas, job.abort.signal, chatOpts)
+          } else {
+            throw err
+          }
+        }
       } finally {
         flushStreamDeltas()
       }
@@ -3865,9 +3961,10 @@ export class ChannelService {
 
         let ok = true
         let detail = ''
+        let toolOutput: unknown = null
         try {
-          const out = await executeScoped(() => this.ctx.tools.invoke(tc.name, parsedArgs, job.abort.signal))
-          detail = truncateText(stringifyVal(out))
+          toolOutput = await executeScoped(() => this.ctx.tools.invoke(tc.name, parsedArgs, job.abort.signal))
+          detail = truncateText(stringifyVal(toolOutput))
         } catch (err) {
           ok = false
           detail = truncateText(String(err))
@@ -3881,11 +3978,25 @@ export class ChannelService {
           ok,
           detail,
         })
-        llmMessages.push({
+        let toolMsg: LlmMessage = {
           role: 'tool',
           tool_call_id: tc.id,
           content: detail,
-        })
+        }
+        if (ok && !imagesDisabled) {
+          const directParts = await this.extractToolChannelImageParts(toolOutput)
+          if (directParts.length > 0) {
+            toolMsg = {
+              role: 'tool',
+              tool_call_id: tc.id,
+              content: [{ type: 'text', text: detail }, ...directParts],
+            }
+          } else {
+            const lifted = await liftToolImages([toolMsg], job.agentId)
+            if (lifted[0]) toolMsg = lifted[0]
+          }
+        }
+        llmMessages.push(toolMsg)
       }
       finalText = content || finalText
     }
@@ -3933,6 +4044,26 @@ export class ChannelService {
         })
       }
     }
+  }
+
+  private async extractToolChannelImageParts(toolOutput: unknown): Promise<LlmContentPart[]> {
+    if (!toolOutput || typeof toolOutput !== 'object' || Array.isArray(toolOutput)) return []
+    const outer = toolOutput as Record<string, unknown>
+    const inner =
+      outer.result && typeof outer.result === 'object' && !Array.isArray(outer.result)
+        ? (outer.result as Record<string, unknown>)
+        : outer
+    const att = inner.channelAttachment
+    if (!att || typeof att !== 'object' || Array.isArray(att)) return []
+    const rec = att as { channelId?: unknown; fileId?: unknown }
+    const channelId = String(rec.channelId ?? '').trim()
+    const fileId = String(rec.fileId ?? '').trim()
+    if (!channelId || !fileId) return []
+    const uploaded = await this.readUploadRaw(channelId, fileId)
+    if (!uploaded) return []
+    const url = channelImageDataUrl(uploaded.data)
+    if (!url) return []
+    return [{ type: 'image_url', image_url: { url } }]
   }
 
   private pushRunEvent(job: QueuedJob, state: AgentQueueState, event: ChannelRunEvent) {

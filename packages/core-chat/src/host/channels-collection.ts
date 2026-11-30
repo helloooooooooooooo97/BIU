@@ -1,3 +1,4 @@
+import { extname } from 'node:path'
 import { currentActorContext } from '@biu/host-plugin-loader/data-dir'
 import { currentSessionId } from '@biu/host-sessions/scope'
 import { recordBuiltinValues, type CollectionSpec, type DbRecord } from '@biu/type-file-system'
@@ -11,7 +12,67 @@ import {
   type ChannelMessageView,
   type ChannelSummary,
 } from '../shared/channel-types.ts'
-import type { ChannelService } from './channels.ts'
+import { sniffChannelVisionMime, type ChannelService } from './channels.ts'
+
+const MAX_TEXT_ATTACHMENT_CHARS = 64 * 1024
+const TEXT_EXTS = new Set([
+  '.txt',
+  '.md',
+  '.markdown',
+  '.json',
+  '.csv',
+  '.tsv',
+  '.log',
+  '.xml',
+  '.yaml',
+  '.yml',
+  '.toml',
+  '.ini',
+  '.env',
+  '.sql',
+  '.sh',
+  '.bash',
+  '.zsh',
+  '.html',
+  '.htm',
+  '.css',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.jsx',
+  '.ts',
+  '.mts',
+  '.cts',
+  '.tsx',
+  '.py',
+  '.go',
+  '.rs',
+  '.java',
+  '.kt',
+  '.swift',
+  '.rb',
+  '.php',
+  '.c',
+  '.h',
+  '.cpp',
+  '.hpp',
+  '.svg',
+])
+
+function isTextAttachment(name: string, mime: string): boolean {
+  const cleanMime = String(mime ?? '').split(';')[0]?.trim().toLowerCase() ?? ''
+  if (cleanMime.startsWith('text/')) return true
+  if (
+    cleanMime === 'application/json' ||
+    cleanMime === 'application/xml' ||
+    cleanMime === 'application/javascript' ||
+    cleanMime === 'application/x-yaml' ||
+    cleanMime === 'image/svg+xml'
+  ) {
+    return true
+  }
+  return TEXT_EXTS.has(extname(name).toLowerCase())
+}
 
 function resolveCurrentAgentId(): string | undefined {
   const fromSession = currentSessionId()?.trim()
@@ -63,7 +124,7 @@ function formatChannelContent(detail: ChannelDetailPayload): string {
     const threadTag = msg.threadSummary?.replyCount ? ` [话题 ${msg.threadSummary.replyCount} 条回复]` : ''
     const attachTag =
       msg.attachments && msg.attachments.length > 0
-        ? ` [附件: ${msg.attachments.map((a) => a.name).join(', ')}]`
+        ? ` [附件: ${msg.attachments.map((a) => `${a.name} (id=${a.id})`).join(', ')}]`
         : ''
     const body = msg.text.replace(/\r?\n/g, ' ↵ ').trim() || (attachTag ? '' : '（空）')
     const postTitleTag = msg.meta?.postTitle ? `【${msg.meta.postTitle}】` : ''
@@ -132,7 +193,17 @@ function compactMessage(msg: ChannelMessageView) {
     text: msg.deletedAt ? '（已撤回）' : msg.text,
     ...(msg.replyToId ? { replyToId: msg.replyToId } : {}),
     ...(msg.threadRootId ? { threadRootId: msg.threadRootId } : {}),
-    ...(msg.attachments?.length ? { attachments: msg.attachments.map((a) => ({ id: a.id, name: a.name, kind: a.kind })) } : {}),
+    ...(msg.attachments?.length
+      ? {
+          attachments: msg.attachments.map((a) => ({
+            id: a.id,
+            name: a.name,
+            kind: a.kind,
+            mime: a.mime,
+            size: a.size,
+          })),
+        }
+      : {}),
     createdAt: msg.createdAt,
   }
 }
@@ -151,7 +222,7 @@ export function channelsCollection(service: ChannelService): CollectionSpec {
       sidebar: true,
       icon: 'chat-bubble-left-right',
       blurb:
-        '群聊与私聊频道。列表 db_list /channels；读频道成员与近期聊天记录 db_read /channels/<id> include_content=true；替当前用户在群聊或私聊发消息用 db_action /channels/<id> action=send args={text, replyToId?, threadRootId?}（消息同时署名用户与当前 Agent；auto 模式下可直接发送，hold 模式下需用户审批）；翻更多历史消息用 action=messages；搜索历史消息用 action=search；标记已读用 action=mark-read。',
+        '群聊与私聊频道。列表 db_list /channels；读频道成员与近期聊天记录 db_read /channels/<id> include_content=true；替当前用户在群聊或私聊发消息用 db_action /channels/<id> action=send args={text, replyToId?, threadRootId?}（消息同时署名用户与当前 Agent；auto 模式下可直接发送，hold 模式下需用户审批）；翻更多历史消息用 action=messages；读取聊天里的图片或文本附件用 action=attachment args={fileId}；搜索历史消息用 action=search；标记已读用 action=mark-read。',
       order: 19,
     },
     records: { create: false, update: false, delete: false, share: false, batchPermissions: false },
@@ -266,6 +337,74 @@ export function channelsCollection(service: ChannelService): CollectionSpec {
             channelId: id,
             hasMore: page.hasMore,
             messages: page.messages.map(compactMessage),
+          }
+        },
+      },
+      {
+        id: 'attachment',
+        label: '读取附件',
+        for: 'agent',
+        placement: [],
+        requiredAction: 'resource:read',
+        description:
+          '读取该群聊/私聊中指定的附件（图片将作为视觉图像传给模型识别，文本/代码/日志/JSON 文件直接返回正文）。fileId 可从消息的 attachments[].id 获取。',
+        parameters: {
+          type: 'object',
+          properties: {
+            fileId: { type: 'string', description: '必填，附件 id（来自消息列表中的 attachments[].id）' },
+          },
+          required: ['fileId'],
+        },
+        run: async (id, _record, args) => {
+          const fileId = String(args?.fileId ?? '').trim()
+          if (!fileId) throw new Error('附件 fileId 不能为空')
+          const uploaded = await service.readUploadAsync(id, fileId)
+          if (!uploaded) throw new Error('未找到该聊天附件或无权访问')
+          const visionMime = sniffChannelVisionMime(uploaded.data)
+          if (visionMime) {
+            const diskPath = service.uploadFilePath(id, fileId)
+            return {
+              ok: true,
+              channelId: id,
+              fileId,
+              name: uploaded.name,
+              mime: visionMime,
+              kind: 'image' as const,
+              size: uploaded.data.byteLength,
+              channelAttachment: { channelId: id, fileId, mime: visionMime },
+              ...(diskPath ? { file: { path: diskPath, mime: visionMime } } : {}),
+            }
+          }
+          if (isTextAttachment(uploaded.name, uploaded.mime)) {
+            const fullText = Buffer.from(
+              uploaded.data.buffer,
+              uploaded.data.byteOffset,
+              uploaded.data.byteLength,
+            ).toString('utf8')
+            const truncated = fullText.length > MAX_TEXT_ATTACHMENT_CHARS
+            return {
+              ok: true,
+              channelId: id,
+              fileId,
+              name: uploaded.name,
+              mime: uploaded.mime,
+              kind: 'text' as const,
+              size: uploaded.data.byteLength,
+              text: truncated ? fullText.slice(0, MAX_TEXT_ATTACHMENT_CHARS) : fullText,
+              truncated,
+            }
+          }
+          return {
+            ok: true,
+            channelId: id,
+            fileId,
+            name: uploaded.name,
+            mime: uploaded.mime,
+            kind: 'binary' as const,
+            size: uploaded.data.byteLength,
+            note: uploaded.mime.startsWith('image/')
+              ? '该图片附件超过 8MB 或格式不受视觉模型支持（仅支持 png/jpeg/gif/webp）'
+              : '该附件为非图片二进制文件，无法直接预览正文',
           }
         },
       },

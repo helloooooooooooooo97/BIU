@@ -153,3 +153,36 @@ test('liftToolImages ignores image paths that are only mentioned in text', async
   const lifted = await liftToolImages(messages, 'sess-skip')
   assert.equal(lifted[0]?.content, messages[0]?.content)
 })
+
+test('liftToolImages unwraps db_action result.channelAttachment without duplicating file', async () => {
+  const baseDir = await mkdtemp(join(tmpdir(), 'biu-lift-ch-'))
+  const uploadDir = join(baseDir, '.biu', 'channel-uploads', 'ch_1')
+  await mkdir(uploadDir, { recursive: true })
+  const filePath = join(uploadDir, 'shot_1.png')
+  await writeFile(filePath, TINY_PNG)
+  const messages: LlmMessage[] = [
+    {
+      role: 'tool',
+      tool_call_id: '5',
+      content: JSON.stringify({
+        ok: true,
+        path: '/channels/ch_1',
+        result: {
+          ok: true,
+          channelId: 'ch_1',
+          fileId: 'shot_1.png',
+          name: 'image.png',
+          mime: 'image/png',
+          kind: 'image',
+          channelAttachment: { channelId: 'ch_1', fileId: 'shot_1.png', mime: 'image/png' },
+          file: { path: filePath, mime: 'image/png' },
+        },
+      }),
+    },
+  ]
+  const lifted = await liftToolImages(messages, 'sess-ch', { baseDir })
+  const parts = lifted[0]?.content as Array<{ type: string; image_url?: { url: string } }>
+  assert.equal(parts[0]?.type, 'text')
+  assert.equal(parts.filter((part) => part.type === 'image_url').length, 1)
+  assert.equal(parts[1]?.image_url?.url, DATA_URL)
+})
