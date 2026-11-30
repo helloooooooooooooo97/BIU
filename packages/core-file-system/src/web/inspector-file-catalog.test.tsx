@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
+import { INSPECTOR_CATALOG_COLLECTION_PATH, defaultSeedViewsForCollection } from '../catalog-views.ts'
 import { InspectorFileCatalog } from './inspector-file-catalog.tsx'
 import { listStaticAttributeGroups, queryStaticCollection, type StaticCollectionSource } from './static-collection.ts'
+import { rememberViews } from './view-storage.ts'
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class {
@@ -21,6 +23,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  window.localStorage.clear()
+  window.sessionStorage.clear()
+  rememberViews(INSPECTOR_CATALOG_COLLECTION_PATH, [])
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -73,11 +78,40 @@ test('queryStaticCollection and listStaticAttributeGroups support search, filter
   ])
 })
 
-test('InspectorFileCatalog reuses CollectionBrowser without database API requests and opens row on click', async () => {
-  const dbFetches: string[] = []
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+test('InspectorFileCatalog persists views via /api/db/saved-views without list/stat requests and opens row on click', async () => {
+  const dataFetches: string[] = []
+  const savedViewsPosts: Array<Record<string, unknown>> = []
+  let serverViews = defaultSeedViewsForCollection({ path: INSPECTOR_CATALOG_COLLECTION_PATH, label: '数据目录' }).map((s) => s.view)
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = String(input)
-    if (url.includes('/api/db/')) dbFetches.push(url)
+    if (url.includes('/api/db/saved-views')) {
+      if ((init?.method ?? 'GET').toUpperCase() === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          path?: string
+          upsert?: Array<Record<string, unknown>>
+          remove?: string[]
+        }
+        savedViewsPosts.push(body as Record<string, unknown>)
+        for (const patch of body.upsert ?? []) {
+          const id = String(patch.id ?? '')
+          const idx = serverViews.findIndex((v) => v.id === id)
+          if (idx >= 0) serverViews[idx] = { ...serverViews[idx]!, ...patch } as typeof serverViews[number]
+          else serverViews.push(patch as unknown as typeof serverViews[number])
+        }
+        if (body.remove?.length) {
+          serverViews = serverViews.filter((v) => !body.remove!.includes(v.id))
+        }
+        return new Response(JSON.stringify({ ok: true, views: serverViews }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ views: serverViews }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (url.includes('/api/db/list') || url.includes('/api/db/stat')) dataFetches.push(url)
     return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } })
   })
   const picked: string[] = []
@@ -103,5 +137,21 @@ test('InspectorFileCatalog reuses CollectionBrowser without database API request
   expect(descCell).toBeTruthy()
   fireEvent.click(descCell!)
   expect(picked).toEqual(['database:/mcp'])
-  expect(dbFetches).toEqual([])
+  expect(dataFetches).toEqual([])
+
+  // Create a new view -> persists via POST /api/db/saved-views with path '/_inspector-catalog'
+  const viewTrigger = view.container.querySelector<HTMLButtonElement>('.tasks-viewdd-btn')
+  expect(viewTrigger).toBeTruthy()
+  fireEvent.click(viewTrigger!)
+  const addBtn = await waitFor(() => {
+    const btn = document.body.querySelector<HTMLButtonElement>('.tasks-viewdd-saveas')
+    expect(btn).toBeTruthy()
+    return btn!
+  })
+  fireEvent.click(addBtn)
+
+  await waitFor(() => {
+    expect(savedViewsPosts.some((body) => body.path === INSPECTOR_CATALOG_COLLECTION_PATH)).toBe(true)
+    expect(serverViews.length).toBe(2)
+  })
 })

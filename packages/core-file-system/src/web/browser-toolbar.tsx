@@ -26,8 +26,10 @@ import { LocalText } from './controls.tsx'
 import {
   PAGES_COLLECTION_PATH,
   PLUGINS_COLLECTION_PATH,
+  VIEWS_COLLECTION_PATH,
   WORKSPACE_MEMBERS_COLLECTION_PATH,
   isBatchPermissionsCollection,
+  isShareableCollection,
 } from './database-path.ts'
 import { readJson } from './db-client.ts'
 import type { GroupBucket, ViewMode } from './fields.ts'
@@ -47,12 +49,14 @@ const BatchShareDialog = lazy(() => import('./batch-share-dialog.tsx').then((m) 
 const TableCollaboratorsButton = lazy(() =>
   import('./table-collaborators-button.tsx').then((m) => ({ default: m.TableCollaboratorsButton })),
 )
+const LazyShareButton = lazy(() => import('./share-popover.tsx').then((m) => ({ default: m.ShareButton })))
 import type { ViewSettingsTab } from './view-settings-menu.tsx'
 
 const QUERY_NEST_IGNORE = `${HEADLESS_DISMISS_IGNORE}, .db-search-menu, .fsdb-cellselect-menu, .fsdb-query-drag-overlay, [data-fsdb-sort-overlay]`
 
 export type BrowserListChromeProps = {
   sheet: boolean
+  hideTitle?: boolean
   collectionPath: string
   title: string
   activeViewId: string | null
@@ -179,6 +183,7 @@ export type BrowserListChromeProps = {
 export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserListChromeProps) {
   const {
     sheet,
+    hideTitle = false,
     collectionPath,
     title,
     activeViewId,
@@ -355,7 +360,7 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
 
   return (
     <>
-      {sheet ? null : (
+      {sheet || hideTitle ? null : (
         <>
           <PageBanner
             value={viewBanner}
@@ -740,6 +745,25 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                     collectionPath={collectionPath}
                     activeView={activeView}
                     localOnly={localData}
+                  />
+                </Suspense>
+              ) : null}
+              {!sheet &&
+              !hasExternalViews &&
+              activeView &&
+              !activeView.ephemeral &&
+              (normalizeCollectionPath(collectionPath) === WORKSPACE_MEMBERS_COLLECTION_PATH ||
+                isShareableCollection(collectionPath, schema)) ? (
+                <Suspense fallback={null}>
+                  <LazyShareButton
+                    localOnly={localData}
+                    buttonClassName="tasks-refresh tasks-rbar-btn"
+                    target={{
+                      kind: 'record' as const,
+                      collection: VIEWS_COLLECTION_PATH,
+                      recordId: `${normalizeCollectionPath(collectionPath).replace(/^\/+/, '')}::${activeView.id}`,
+                      title: activeView.name || title,
+                    }}
                   />
                 </Suspense>
               ) : null}

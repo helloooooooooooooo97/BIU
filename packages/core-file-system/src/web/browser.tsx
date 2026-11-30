@@ -352,6 +352,7 @@ export function CollectionBrowser({
   embed = false,
   inspectorPaneId,
   sheet = false,
+  hideTitle = false,
   externalViews,
   staticSource,
   openOnRowClick = false,
@@ -380,6 +381,8 @@ export function CollectionBrowser({
   inspectorPaneId?: string
   /** 嵌在详情里的收集表：用同一套表组件，但不写视图、不出现视图切换。 */
   sheet?: boolean
+  /** 隐藏表头上方的横幅与大标题，仅保留工具栏与数据区（仍走标准后端视图持久化）。 */
+  hideTitle?: boolean
   /** 嵌入页内块时的外部持久化多视图（由宿主页面存储，不写 /views）。 */
   externalViews?: {
     views: SavedView[]
@@ -462,7 +465,22 @@ export function CollectionBrowser({
     () => dbUi?.rowViews(collectionPath) ?? EMPTY_ROW_VIEWS,
     () => dbUi?.rowViews(collectionPath) ?? EMPTY_ROW_VIEWS,
   )
-  const [query, setQuery] = useState(initialView?.query ?? '')
+  const hasExternalViews = Boolean(sheet && externalViews?.views?.length)
+  const initialExternalViews = useMemo(
+    () => (hasExternalViews ? externalViews!.views.map((view) => normalizeSavedView(view)) : undefined),
+    // Seeded once on mount; CollectionBrowser owns live edits and writes back via externalViews.onChange.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
+  const initialSheetView = useMemo(() => {
+    if (!initialExternalViews?.length) return undefined
+    const wantId = String(externalViews?.activeViewId ?? '').trim()
+    return initialExternalViews.find((view) => view.id === wantId) ?? initialExternalViews[0]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  const externalViewsOnChangeRef = useRef(externalViews?.onChange)
+  externalViewsOnChangeRef.current = externalViews?.onChange
+  const [query, setQuery] = useState(initialSheetView?.query ?? initialView?.query ?? '')
   const [page, setPage] = useState(0)
   const [localData, setLocalData] = useState(() => cachedLocalData === true)
   const [localKnown, setLocalKnown] = useState(() => cachedLocalData != null)
@@ -493,21 +511,6 @@ export function CollectionBrowser({
     }
   }, [])
   const [total, setTotal] = useState(() => staticSource?.items.length ?? peekBrowserCache(dataPath, routeViewId)?.total ?? 0)
-  const hasExternalViews = Boolean(sheet && externalViews?.views?.length)
-  const initialExternalViews = useMemo(
-    () => (hasExternalViews ? externalViews!.views.map((view) => normalizeSavedView(view)) : undefined),
-    // Seeded once on mount; CollectionBrowser owns live edits and writes back via externalViews.onChange.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
-  )
-  const initialSheetView = useMemo(() => {
-    if (!initialExternalViews?.length) return undefined
-    const wantId = String(externalViews?.activeViewId ?? '').trim()
-    return initialExternalViews.find((view) => view.id === wantId) ?? initialExternalViews[0]
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-  const externalViewsOnChangeRef = useRef(externalViews?.onChange)
-  externalViewsOnChangeRef.current = externalViews?.onChange
   const {
     pageSize,
     setPageSize,
@@ -3808,6 +3811,11 @@ export function CollectionBrowser({
       return
     }
     const hydrateKey = `${collectionPath}\0${dataPath}`
+    if (hasExternalViews) {
+      hydratePath.current = hydrateKey
+      setHydrated(true)
+      return
+    }
     if (hydratePath.current === hydrateKey) {
       const routed = pickViewForRoute(paintListedViews(collectionPath), collectionPath, routeViewId)
       if (routed && routed.id !== activeViewIdRef.current) {
@@ -3818,10 +3826,6 @@ export function CollectionBrowser({
     }
     if (tableHoldRef.current || pendingPathQueryRef.current) return
     hydratePath.current = hydrateKey
-    if (hasExternalViews) {
-      setHydrated(true)
-      return
-    }
     const listedViewsNow = paintListedViews(collectionPath)
     if (!sameSavedViews(viewsRef.current, listedViewsNow)) {
       viewsRef.current = listedViewsNow
@@ -3895,6 +3899,7 @@ export function CollectionBrowser({
     () => (
       <BrowserListChrome
         sheet={sheet}
+        hideTitle={hideTitle}
         collectionPath={collectionPath}
         title={title}
         activeViewId={activeViewId}

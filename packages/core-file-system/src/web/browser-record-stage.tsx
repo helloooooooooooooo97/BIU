@@ -381,7 +381,9 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
         }
         actionProperty={rowActionColumn ? renderRecordActions(selected) : null}
         share={
-          nested && detailId && isShareableCollection(collectionPath, schema) ? (
+          detailId &&
+          isShareableCollection(collectionPath, schema) &&
+          !(collectionPath === PLUGINS_COLLECTION_PATH && detailRow?.builtin === true) ? (
             <SharePanel
               embedded
               localOnly={localData}

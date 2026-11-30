@@ -819,3 +819,39 @@ test('collection records.share and records.batchPermissions flags control schema
   )
   assert.equal(nbApply.status, 400)
 })
+
+test('saved-views API seeds and persists /_inspector-catalog views in SQLite across workspace members', async () => {
+  const { http, ada, bob, asUser } = await setupHttpEnv()
+
+  // 1. GET /api/db/saved-views?path=/_inspector-catalog lazily seeds the default 数据目录 view
+  const firstGet = await asUser(ada.id, () => http.call('GET', '/api/db/saved-views?path=%2F_inspector-catalog'))
+  assert.equal(firstGet.status, 200)
+  const seeded = firstGet.body.views as Array<{ id: string; name: string; sortField?: string; groupBy?: string }>
+  assert.equal(seeded.length, 1)
+  assert.equal(seeded[0]?.id, 'all')
+  assert.equal(seeded[0]?.name, '数据目录')
+  assert.equal(seeded[0]?.sortField, 'order')
+
+  // 2. POST /api/db/saved-views persists edits (groupBy / sort / new view) to the database
+  const patched = await asUser(ada.id, () =>
+    http.call('POST', '/api/db/saved-views', {
+      path: '/_inspector-catalog',
+      upsert: [
+        { id: 'all', groupBy: 'group', sortField: 'title', sortDir: 'desc' },
+        { id: 'v_custom_cat', name: '公共目录', mode: 'table', columns: ['title', 'group'], accessMode: 'members', memberDefaultRole: 'editor' },
+      ],
+    }),
+  )
+  assert.equal(patched.status, 200)
+
+  // 3. Another workspace member (or another device) reads the exact persisted views from SQLite
+  const bobGet = await asUser(bob.id, () => http.call('GET', '/api/db/saved-views?path=%2F_inspector-catalog'))
+  assert.equal(bobGet.status, 200)
+  const bobViews = bobGet.body.views as Array<{ id: string; name: string; groupBy?: string; sortField?: string; sortDir?: string }>
+  assert.equal(bobViews.length, 2)
+  const allView = bobViews.find((v) => v.id === 'all')
+  assert.equal(allView?.groupBy, 'group')
+  assert.equal(allView?.sortField, 'title')
+  assert.equal(allView?.sortDir, 'desc')
+  assert.ok(bobViews.some((v) => v.id === 'v_custom_cat' && v.name === '公共目录'))
+})
