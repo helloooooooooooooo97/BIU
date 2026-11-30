@@ -2752,8 +2752,8 @@ export class ChannelService {
         const rootView = this.hydrateMessage(rootRow, undefined, ch.workspace_id)
         this.broadcastToChannel(channelId, ch.workspace_id, 'channel/message-updated', { message: rootView })
       }
-      this.broadcastChannelSummaryPerViewer(ch)
     }
+    this.broadcastChannelSummaryPerViewer(ch)
     return view
   }
 

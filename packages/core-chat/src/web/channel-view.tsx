@@ -32,7 +32,6 @@ import {
   SparklesIcon,
   Square2StackIcon,
   StarIcon,
-  TrashIcon,
   UserGroupIcon,
 } from '@heroicons/react/16/solid'
 import { Button } from '@biu/biu-ui'
@@ -368,6 +367,7 @@ export const ChannelStage = memo(function ChannelStage({
   const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null)
   const [replyTo, setReplyTo] = useState<ChannelMessageView | null>(null)
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null)
+  const [recalledDrafts, setRecalledDrafts] = useState<Record<string, string>>({})
   const [editingDraft, setEditingDraft] = useState('')
   const [savingEdit, setSavingEdit] = useState(false)
   const [error, setError] = useState('')
@@ -807,16 +807,25 @@ export const ChannelStage = memo(function ChannelStage({
   )
 
   const handleRecallMessage = useCallback(
-    async (msgId: string) => {
+    async (target: ChannelMessageView) => {
       setError('')
+      const originalText = target.text?.trim() ? target.text : ''
+      const isOwnText =
+        Boolean(originalText) &&
+        target.senderType === 'account' &&
+        Boolean(myAccountId) &&
+        target.senderId === myAccountId
       try {
-        await recallChannelMessage(channelId, msgId)
-        if (editingMsgId === msgId) setEditingMsgId(null)
+        await recallChannelMessage(channelId, target.id)
+        if (isOwnText) {
+          setRecalledDrafts((prev) => ({ ...prev, [target.id]: originalText }))
+        }
+        if (editingMsgId === target.id) setEditingMsgId(null)
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err))
       }
     },
-    [channelId, editingMsgId],
+    [channelId, editingMsgId, myAccountId],
   )
 
   const memberById = useMemo(() => {
@@ -1477,10 +1486,30 @@ export const ChannelStage = memo(function ChannelStage({
 
                           {isRecalled ? (
                             <div
-                              className="text-[13px] italic text-(--biu-color-text-subtle)"
+                              className="flex flex-wrap items-center gap-2 text-[13px] italic text-(--biu-color-text-subtle)"
                               data-testid={`channel-msg-recalled-${msg.id}`}
                             >
-                              此消息已撤回
+                              <span>
+                                {isSelf
+                                  ? '你撤回了一条消息'
+                                  : msg.senderName
+                                    ? `${msg.senderName} 撤回了一条消息`
+                                    : '此消息已撤回'}
+                              </span>
+                              {isSelf && recalledDrafts[msg.id] ? (
+                                <button
+                                  type="button"
+                                  data-testid={`channel-msg-reedit-${msg.id}`}
+                                  className="cursor-pointer border-0 bg-transparent p-0 text-[12px] not-italic font-medium text-(--biu-color-emphasis) hover:underline"
+                                  onClick={() => {
+                                    const draft = recalledDrafts[msg.id]
+                                    if (!draft) return
+                                    composerRef.current?.setText(draft)
+                                  }}
+                                >
+                                  重新编辑
+                                </button>
+                              ) : null}
                             </div>
                           ) : isEditing ? (
                             <div className="space-y-2" data-testid={`channel-msg-editor-${msg.id}`}>
@@ -1795,6 +1824,20 @@ export const ChannelStage = memo(function ChannelStage({
                                     onClick={() => openThread(msg.id)}
                                   >
                                     <ChatBubbleLeftRightIcon className="size-3.5" />
+                                  </button>
+                                ) : null}
+                                {canRecall ? (
+                                  <button
+                                    type="button"
+                                    className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-(--biu-color-text-subtle) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-danger)"
+                                    title="撤回消息"
+                                    aria-label="撤回消息"
+                                    data-testid={`channel-msg-quick-recall-${msg.id}`}
+                                    onClick={() => {
+                                      void handleRecallMessage(msg)
+                                    }}
+                                  >
+                                    <ArrowUturnLeftIcon className="size-3.5" />
                                   </button>
                                 ) : null}
                                 <button
@@ -2264,11 +2307,11 @@ export const ChannelStage = memo(function ChannelStage({
                     className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-danger) hover:bg-(--biu-color-bg-popover-hover)"
                     onClick={() => {
                       setMsgMenu(null)
-                      void handleRecallMessage(targetMsg.id)
+                      void handleRecallMessage(targetMsg)
                     }}
                   >
-                    <TrashIcon className="size-3.5 shrink-0" />
-                    <span>撤回</span>
+                    <ArrowUturnLeftIcon className="size-3.5 shrink-0" />
+                    <span>撤回消息</span>
                   </button>
                 ) : null}
               </div>,

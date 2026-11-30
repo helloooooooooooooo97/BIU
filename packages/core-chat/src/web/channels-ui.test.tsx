@@ -1045,11 +1045,19 @@ test('ChannelSidebarSections displays unread badges and online dot, and ChannelS
     assert.ok(stage.getByTestId('channel-msg-edited-m-2'))
   })
 
+  assert.ok(stage.getByTestId('channel-msg-quick-recall-m-2'))
   fireEvent.click(stage.getByTestId('channel-msg-more-m-2'))
   fireEvent.click(await waitFor(() => stage.getByTestId('channel-msg-recall-m-2')))
   await waitFor(() => {
     assert.equal(recalledId, 'm-2')
-    assert.ok(stage.getByTestId('channel-msg-recalled-m-2'))
+    const recalledEl = stage.getByTestId('channel-msg-recalled-m-2')
+    assert.ok(recalledEl.textContent?.includes('你撤回了一条消息'))
+    assert.ok(stage.getByTestId('channel-msg-reedit-m-2'))
+  })
+  fireEvent.click(stage.getByTestId('channel-msg-reedit-m-2'))
+  await waitFor(() => {
+    const composer = stage.container.querySelector('.ProseMirror')
+    assert.ok(composer?.textContent?.includes('编辑后的内容'))
   })
 })
 

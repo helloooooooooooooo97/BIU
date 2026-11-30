@@ -106,6 +106,7 @@ type UnifiedMentionOption = MemberMentionOption | PageMentionOption | BlockMenti
 
 export type ChannelComposerHandle = {
   focus: () => void
+  setText: (text: string) => void
   uploadFiles: (files: FileList | File[]) => Promise<void>
   insertMention: (mention: ChannelMention) => void
 }
@@ -655,16 +656,32 @@ export const ChannelComposer = memo(
         .run()
     }, [])
 
+    const setText = useCallback((rawText: string) => {
+      const ed = editorRef.current
+      if (!ed) return
+      const lines = String(rawText ?? '').split(/\r?\n/)
+      const doc = {
+        type: 'doc',
+        content: lines.map((line) => ({
+          type: 'paragraph',
+          ...(line ? { content: [{ type: 'text', text: line }] } : {}),
+        })),
+      }
+      runComposerCommands(ed, (inner) => inner.commands.setContent(doc))
+      focusComposerEditor(ed as unknown as Parameters<typeof focusComposerEditor>[0])
+    }, [])
+
     useImperativeHandle(
       ref,
       () => ({
         focus: () => {
           focusComposerEditor(editorRef.current as unknown as Parameters<typeof focusComposerEditor>[0])
         },
+        setText,
         uploadFiles,
         insertMention,
       }),
-      [insertMention, uploadFiles],
+      [insertMention, setText, uploadFiles],
     )
 
     // 响应全局聚焦事件
