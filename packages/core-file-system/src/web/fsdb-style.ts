@@ -1140,6 +1140,9 @@ button.fsdb-detail-title-icon.is-avatar:hover{filter:brightness(1.03)}
 .fsdb-action-btn.is-loading,.fsdb-action-btn.is-loading:disabled{opacity:.88;cursor:progress;background:color-mix(in srgb,var(--biu-tag) 30%,transparent)}
 .fsdb-action-spinner{width:11px;height:11px;flex:none;border-radius:999px;border:1.5px solid color-mix(in srgb,currentColor 28%,transparent);border-top-color:currentColor;box-sizing:border-box;animation:fsdb-action-spin .65s linear infinite}
 @keyframes fsdb-action-spin{to{transform:rotate(360deg)}}
+.fsdb-action-split{display:inline-flex;align-items:center;flex:none;border-radius:var(--biu-radius-full)}
+.fsdb-action-split>.fsdb-action-btn:first-child{border-top-right-radius:0;border-bottom-right-radius:0;padding-right:6px}
+.fsdb-action-split>.fsdb-action-split-caret{border-top-left-radius:0;border-bottom-left-radius:0;padding:0 6px 0 4px;margin-left:1px}
 .fsdb-page .tasks-table td.is-cell-on{box-shadow:inset 0 0 0 2px var(--biu-color-emphasis)}
 .fsdb-page .tasks-table td.is-cell-on:not(.is-pin-col){position:relative;z-index:6}
 .fsdb-page .tasks-table td.is-cell-on.is-cell-ro{box-shadow:inset 0 0 0 2px var(--biu-color-text-subtle)}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactElement } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { apiFetch } from './api-client.ts'
 import { HeadlessPopover } from './headless-popover.tsx'
 
@@ -32,23 +32,25 @@ interface ResourceActivationDetail {
 
 const STYLE_ID = 'biu-activation-scope-style'
 
-function ensureStyle() {
-  if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return
-  const style = document.createElement('style')
-  style.id = STYLE_ID
-  style.textContent = `
+const STYLE_CSS = `
 .biu-act-pill{display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:2px 8px;border-radius:999px;border:var(--biu-stroke-width) solid var(--biu-color-border);background:transparent;color:var(--biu-color-text-muted);font:inherit;font-size:11.5px;line-height:1.4;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .12s ease,border-color .12s ease,color .12s ease}
 .biu-act-pill:hover{background:var(--biu-color-bg-hover);color:var(--biu-color-text)}
 .biu-act-pill.is-on{border-color:var(--biu-color-emphasis-border);background:var(--biu-color-emphasis-muted);color:var(--biu-color-emphasis)}
 .biu-act-pill.is-readonly{cursor:default;opacity:.85}
-.biu-act-pop{width:280px;max-height:min(72vh,440px);overflow:auto;padding:10px;border:var(--biu-stroke-width) solid var(--biu-color-border-popover,var(--biu-color-border));border-radius:var(--biu-radius-popover,12px);background:var(--biu-color-bg-popover,var(--biu-color-surface));box-shadow:var(--biu-shadow-popover);color:var(--biu-color-text);font-size:12px;display:flex;flex-direction:column;gap:10px}
+.biu-act-pop{width:244px;max-height:min(72vh,400px);overflow:auto;padding:8px 10px;border:var(--biu-stroke-width) solid var(--biu-color-border-popover,var(--biu-color-border));border-radius:var(--biu-radius-popover,10px);background:var(--biu-color-bg-popover,var(--biu-color-surface));box-shadow:var(--biu-shadow-popover);color:var(--biu-color-text);font-size:12px;display:flex;flex-direction:column;gap:8px}
 .biu-act-section{display:flex;flex-direction:column;gap:6px}
-.biu-act-label{font-size:11px;font-weight:600;color:var(--biu-color-text-subtle);display:flex;align-items:center;justify-content:space-between;gap:8px}
-.biu-act-seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
-.biu-act-btn{padding:5px 6px;border-radius:7px;border:var(--biu-stroke-width) solid var(--biu-color-border);background:transparent;color:var(--biu-color-text-muted);font:inherit;font-size:11.5px;cursor:pointer;text-align:center;white-space:nowrap}
-.biu-act-btn:hover:not(:disabled){background:var(--biu-color-bg-hover);color:var(--biu-color-text)}
-.biu-act-btn.is-active{border-color:var(--biu-color-emphasis-border);background:var(--biu-color-emphasis-muted);color:var(--biu-color-emphasis);font-weight:600}
-.biu-act-btn:disabled{opacity:.45;cursor:not-allowed}
+.biu-act-label{font-size:11px;font-weight:600;color:var(--biu-color-text-subtle);display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:16px}
+.biu-act-status{display:inline-flex;align-items:center;gap:3px;font-size:11px;font-weight:500;color:var(--biu-color-emphasis);white-space:nowrap}
+.biu-act-status.is-saving{color:var(--biu-color-text-subtle)}
+.biu-act-seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px;padding:2px;border-radius:8px;background:var(--biu-color-bg-hover)}
+.biu-act-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:26px;padding:0 6px;border-radius:6px;border:0;background:transparent;color:var(--biu-color-text-muted);font:inherit;font-size:12px;font-weight:500;cursor:pointer;text-align:center;white-space:nowrap;transition:background .12s ease,color .12s ease,box-shadow .12s ease,transform .09s ease,opacity .12s ease}
+.biu-act-btn:hover:not(:disabled){background:color-mix(in srgb,var(--biu-color-text) 6%,transparent);color:var(--biu-color-text)}
+.biu-act-btn:active:not(:disabled){transform:scale(.96)}
+.biu-act-btn.is-active{background:var(--biu-color-emphasis-muted);color:var(--biu-color-emphasis);font-weight:600;box-shadow:inset 0 0 0 var(--biu-stroke-width) var(--biu-color-emphasis-border)}
+.biu-act-btn:disabled{opacity:.42;cursor:not-allowed}
+.biu-act-btn.is-saving,.biu-act-btn.is-saving:disabled{opacity:.92;cursor:progress}
+.biu-act-spinner{width:11px;height:11px;flex:none;border-radius:999px;border:1.5px solid color-mix(in srgb,currentColor 28%,transparent);border-top-color:currentColor;box-sizing:border-box;animation:biu-act-spin .65s linear infinite}
+@keyframes biu-act-spin{to{transform:rotate(360deg)}}
 .biu-act-hint{margin:0;font-size:11px;line-height:1.45;color:var(--biu-color-text-subtle)}
 .biu-act-link{border:0;background:transparent;padding:0;color:var(--biu-color-emphasis);font:inherit;font-size:11px;cursor:pointer}
 .biu-act-link:hover{text-decoration:underline}
@@ -58,7 +60,20 @@ function ensureStyle() {
 .biu-act-agent-row:hover{background:var(--biu-color-bg-hover)}
 .biu-act-error{margin:0;font-size:11px;color:var(--biu-color-danger)}
 `
-  document.head.appendChild(style)
+
+function ensureStyle() {
+  if (typeof document === 'undefined') return
+  let style = document.getElementById(STYLE_ID) as HTMLStyleElement | null
+  if (!style) {
+    style = document.createElement('style')
+    style.id = STYLE_ID
+    document.head.appendChild(style)
+  }
+  if (style.textContent !== STYLE_CSS) style.textContent = STYLE_CSS
+}
+
+function ActionSpinner() {
+  return <span className="biu-act-spinner" aria-hidden />
 }
 
 export function ActivationScopeCell({
@@ -68,6 +83,8 @@ export function ActivationScopeCell({
   builtin,
   disabled,
   trigger,
+  variant = 'pill',
+  tone,
   align = 'start',
 }: {
   kind: ActivationResourceKind
@@ -75,26 +92,55 @@ export function ActivationScopeCell({
   summary: string
   builtin?: boolean
   disabled?: boolean
-  /** 自定义触发器（例如表格「启用 / 停用」动作按钮）；不传则渲染默认胶囊按钮。 */
+  /** 自定义触发器；不传时按 variant 渲染胶囊或分体小箭头按钮。 */
   trigger?: ReactElement
+  variant?: 'pill' | 'caret'
+  /** 分体小箭头按钮的强调色（与主按钮 --biu-tag 保持一致）。 */
+  tone?: string
   align?: 'start' | 'center' | 'end'
 }) {
   ensureStyle()
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
-  const [saving, setSaving] = useState(false)
+  const [savingKey, setSavingKey] = useState<string | null>(null)
+  const [feedback, setFeedback] = useState('')
   const [error, setError] = useState('')
   const [detail, setDetail] = useState<ResourceActivationDetail | null>(null)
   const [query, setQuery] = useState('')
   const [displaySummary, setDisplaySummary] = useState(summary)
+  const closeTimerRef = useRef<number | null>(null)
+  const feedbackTimerRef = useRef<number | null>(null)
+
+  const saving = savingKey !== null
+
+  const clearTimers = () => {
+    if (closeTimerRef.current != null) {
+      window.clearTimeout(closeTimerRef.current)
+      closeTimerRef.current = null
+    }
+    if (feedbackTimerRef.current != null) {
+      window.clearTimeout(feedbackTimerRef.current)
+      feedbackTimerRef.current = null
+    }
+  }
+
+  useEffect(() => clearTimers, [])
 
   useEffect(() => {
     setDisplaySummary(summary)
   }, [summary])
 
-  const loadDetail = async () => {
+  useEffect(() => {
+    if (!open) {
+      clearTimers()
+      setFeedback('')
+      setError('')
+    }
+  }, [open])
+
+  const loadDetail = async (silent = false) => {
     if (!resourceId) return
-    setLoading(true)
+    if (!silent) setLoading(true)
     setError('')
     try {
       const res = await apiFetch(
@@ -107,7 +153,7 @@ export function ActivationScopeCell({
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
@@ -115,8 +161,14 @@ export function ActivationScopeCell({
     if (open) void loadDetail()
   }, [open, kind, resourceId])
 
-  const mutate = async (payload: Record<string, unknown>) => {
-    setSaving(true)
+  const mutate = async (
+    key: string,
+    payload: Record<string, unknown>,
+    opts?: { feedbackLabel?: string; autoClose?: boolean },
+  ) => {
+    clearTimers()
+    setSavingKey(key)
+    setFeedback('')
     setError('')
     try {
       const res = await apiFetch('/api/activations/set', {
@@ -128,13 +180,30 @@ export function ActivationScopeCell({
       if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
       if (body.effective) {
         setDisplaySummary(body.effective.summary)
+        setDetail((prev) => (prev ? { ...prev, effective: body.effective! } : prev))
       }
-      await loadDetail()
+      const nextFeedback = opts?.feedbackLabel || '已更新'
+      setFeedback(nextFeedback)
+      if (kind === 'plugin' && body.effective?.enabled) {
+        window.dispatchEvent(new CustomEvent('biu:enable-page-block-plugin', { detail: { plugin: resourceId } }))
+      }
       window.dispatchEvent(new CustomEvent('fsdb:change'))
+      if (opts?.autoClose) {
+        closeTimerRef.current = window.setTimeout(() => {
+          closeTimerRef.current = null
+          setOpen(false)
+        }, 360)
+      } else {
+        void loadDetail(true)
+        feedbackTimerRef.current = window.setTimeout(() => {
+          feedbackTimerRef.current = null
+          setFeedback('')
+        }, 1800)
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setSaving(false)
+      setSavingKey(null)
     }
   }
 
@@ -145,8 +214,9 @@ export function ActivationScopeCell({
     return list.filter((a) => a.title.toLowerCase().includes(q) || a.id.toLowerCase().includes(q))
   }, [detail?.agents, query])
 
-  if ((kind === 'mcp' && builtin) || disabled) {
+  if (kind === 'mcp' && builtin) {
     if (trigger) return trigger
+    if (variant === 'caret') return null
     return (
       <span className={`biu-act-pill is-readonly${displaySummary !== '停用' ? ' is-on' : ''}`}>
         {displaySummary || '内置'}
@@ -155,33 +225,62 @@ export function ActivationScopeCell({
   }
 
   const eff = detail?.effective
-  const isWorkspaceActive = eff?.source === 'workspace' && eff.enabled
-  const isPersonalActive = (eff?.source === 'personal' || eff?.source === 'legacy') && eff.enabled
-  const isOff = !eff?.enabled
+  const summaryIsWorkspace = displaySummary.includes('空间默认') && !displaySummary.includes('已个人关闭')
+  const summaryIsOff = !displaySummary || displaySummary === '停用' || displaySummary.includes('已个人关闭')
+  const isWorkspaceActive = eff ? eff.source === 'workspace' && eff.enabled : summaryIsWorkspace
+  const isPersonalActive = eff ? (eff.source === 'personal' || eff.source === 'legacy') && eff.enabled : !summaryIsOff && !summaryIsWorkspace
+  const isOff = eff ? !eff.enabled : summaryIsOff
   const currentScopeKind: 'workspace' | 'account' = isWorkspaceActive && detail?.canManageWorkspace ? 'workspace' : 'account'
   const currentTargetMode: ActivationTargetMode = eff?.targetMode ?? 'all'
   const selectedIds = eff?.agentIds ?? []
 
   const isOnVisual = displaySummary !== '停用' && !displaySummary.includes('已个人关闭')
 
+  const triggerEl =
+    trigger ??
+    (variant === 'caret' ? (
+      <button
+        type="button"
+        className="fsdb-action-btn fsdb-action-split-caret"
+        style={tone ? { ['--biu-tag' as string]: tone } : undefined}
+        aria-label="配置启用范围"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        title={displaySummary ? `启用范围：${displaySummary}` : '配置启用范围'}
+        data-testid={`activation-scope-caret-${kind}-${resourceId}`}
+        disabled={disabled}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <svg aria-hidden viewBox="0 0 16 16" width="12" height="12" fill="currentColor">
+          <path
+            fillRule="evenodd"
+            d="M4.22 6.22a.75.75 0 0 1 1.06 0L8 8.94l2.72-2.72a.75.75 0 1 1 1.06 1.06l-3.25 3.25a.75.75 0 0 1-1.06 0L4.22 7.28a.75.75 0 0 1 0-1.06Z"
+            clipRule="evenodd"
+          />
+        </svg>
+      </button>
+    ) : (
+      <button
+        type="button"
+        className={`biu-act-pill${isOnVisual ? ' is-on' : ''}`}
+        data-testid={`activation-scope-${kind}-${resourceId}`}
+        disabled={disabled}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {displaySummary || '停用'}
+      </button>
+    ))
+
   return (
     <HeadlessPopover
-      open={open}
-      onOpenChange={setOpen}
+      open={open && !disabled}
+      onOpenChange={(next) => {
+        if (disabled) return
+        setOpen(next)
+      }}
       side="bottom"
       align={align}
-      trigger={
-        trigger ?? (
-          <button
-            type="button"
-            className={`biu-act-pill${isOnVisual ? ' is-on' : ''}`}
-            data-testid={`activation-scope-${kind}-${resourceId}`}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {displaySummary || '停用'}
-          </button>
-        )
-      }
+      trigger={triggerEl}
     >
       <div
         className="biu-act-pop"
@@ -191,12 +290,26 @@ export function ActivationScopeCell({
         <div className="biu-act-section">
           <div className="biu-act-label">
             <span>启用层级</span>
-            {eff?.personalOverride && eff.workspaceDefault ? (
+            {saving ? (
+              <span className="biu-act-status is-saving" role="status">
+                保存中…
+              </span>
+            ) : feedback ? (
+              <span className="biu-act-status" role="status" data-testid="activation-scope-feedback">
+                ✓ {feedback}
+              </span>
+            ) : eff?.personalOverride && eff.workspaceDefault ? (
               <button
                 type="button"
                 className="biu-act-link"
                 disabled={saving}
-                onClick={() => void mutate({ scopeKind: 'account', reset: true })}
+                onClick={() =>
+                  void mutate(
+                    'reset',
+                    { scopeKind: 'account', reset: true },
+                    { feedbackLabel: '已恢复空间默认', autoClose: kind === 'plugin' },
+                  )
+                }
               >
                 恢复继承空间默认
               </button>
@@ -205,37 +318,50 @@ export function ActivationScopeCell({
           <div className="biu-act-seg">
             <button
               type="button"
-              className={`biu-act-btn${isOff ? ' is-active' : ''}`}
+              className={`biu-act-btn${isOff ? ' is-active' : ''}${savingKey === 'off' ? ' is-saving' : ''}`}
+              aria-busy={savingKey === 'off' || undefined}
               disabled={saving || loading}
               onClick={() =>
-                void mutate({
-                  scopeKind: 'account',
-                  enabled: false,
-                  targetMode: currentTargetMode,
-                  agentIds: selectedIds,
-                })
+                void mutate(
+                  'off',
+                  {
+                    scopeKind: 'account',
+                    enabled: false,
+                    targetMode: currentTargetMode,
+                    agentIds: selectedIds,
+                  },
+                  { feedbackLabel: '已停用', autoClose: true },
+                )
               }
             >
-              停用
+              {savingKey === 'off' ? <ActionSpinner /> : null}
+              <span>停用</span>
             </button>
             <button
               type="button"
-              className={`biu-act-btn${isPersonalActive ? ' is-active' : ''}`}
+              className={`biu-act-btn${isPersonalActive ? ' is-active' : ''}${savingKey === 'personal' ? ' is-saving' : ''}`}
+              aria-busy={savingKey === 'personal' || undefined}
               disabled={saving || loading}
               onClick={() =>
-                void mutate({
-                  scopeKind: 'account',
-                  enabled: true,
-                  targetMode: currentTargetMode,
-                  agentIds: selectedIds,
-                })
+                void mutate(
+                  'personal',
+                  {
+                    scopeKind: 'account',
+                    enabled: true,
+                    targetMode: currentTargetMode,
+                    agentIds: selectedIds,
+                  },
+                  { feedbackLabel: '已设为仅自己', autoClose: kind === 'plugin' },
+                )
               }
             >
-              仅自己
+              {savingKey === 'personal' ? <ActionSpinner /> : null}
+              <span>仅自己</span>
             </button>
             <button
               type="button"
-              className={`biu-act-btn${isWorkspaceActive ? ' is-active' : ''}`}
+              className={`biu-act-btn${isWorkspaceActive ? ' is-active' : ''}${savingKey === 'workspace' ? ' is-saving' : ''}`}
+              aria-busy={savingKey === 'workspace' || undefined}
               disabled={saving || loading || !detail?.canManageWorkspace}
               title={
                 detail?.isPrivate
@@ -245,15 +371,20 @@ export function ActivationScopeCell({
                     : '空间内所有成员默认启用'
               }
               onClick={() =>
-                void mutate({
-                  scopeKind: 'workspace',
-                  enabled: true,
-                  targetMode: currentTargetMode,
-                  agentIds: selectedIds,
-                })
+                void mutate(
+                  'workspace',
+                  {
+                    scopeKind: 'workspace',
+                    enabled: true,
+                    targetMode: currentTargetMode,
+                    agentIds: selectedIds,
+                  },
+                  { feedbackLabel: '已设为空间默认', autoClose: kind === 'plugin' },
+                )
               }
             >
-              空间默认
+              {savingKey === 'workspace' ? <ActionSpinner /> : null}
+              <span>空间默认</span>
             </button>
           </div>
           {detail?.isPrivate ? (
@@ -264,7 +395,13 @@ export function ActivationScopeCell({
               className="biu-act-link"
               style={{ alignSelf: 'flex-start' }}
               disabled={saving}
-              onClick={() => void mutate({ scopeKind: 'workspace', enabled: false })}
+              onClick={() =>
+                void mutate(
+                  'workspace-off',
+                  { scopeKind: 'workspace', enabled: false },
+                  { feedbackLabel: '已关闭空间默认', autoClose: kind === 'plugin' },
+                )
+              }
             >
               关闭全空间默认
             </button>
@@ -281,46 +418,64 @@ export function ActivationScopeCell({
             <div className="biu-act-seg">
               <button
                 type="button"
-                className={`biu-act-btn${currentTargetMode === 'all' ? ' is-active' : ''}`}
+                className={`biu-act-btn${currentTargetMode === 'all' ? ' is-active' : ''}${savingKey === 'mode:all' ? ' is-saving' : ''}`}
+                aria-busy={savingKey === 'mode:all' || undefined}
                 disabled={saving || loading}
                 onClick={() =>
-                  void mutate({
-                    scopeKind: currentScopeKind,
-                    enabled: true,
-                    targetMode: 'all',
-                  })
+                  void mutate(
+                    'mode:all',
+                    {
+                      scopeKind: currentScopeKind,
+                      enabled: true,
+                      targetMode: 'all',
+                    },
+                    { feedbackLabel: '已设为全部代理' },
+                  )
                 }
               >
-                全部代理
+                {savingKey === 'mode:all' ? <ActionSpinner /> : null}
+                <span>全部代理</span>
               </button>
               <button
                 type="button"
-                className={`biu-act-btn${currentTargetMode === 'selected' ? ' is-active' : ''}`}
+                className={`biu-act-btn${currentTargetMode === 'selected' ? ' is-active' : ''}${savingKey === 'mode:selected' ? ' is-saving' : ''}`}
+                aria-busy={savingKey === 'mode:selected' || undefined}
                 disabled={saving || loading}
                 onClick={() =>
-                  void mutate({
-                    scopeKind: currentScopeKind,
-                    enabled: true,
-                    targetMode: 'selected',
-                    agentIds: selectedIds,
-                  })
+                  void mutate(
+                    'mode:selected',
+                    {
+                      scopeKind: currentScopeKind,
+                      enabled: true,
+                      targetMode: 'selected',
+                      agentIds: selectedIds,
+                    },
+                    { feedbackLabel: '已设为指定代理' },
+                  )
                 }
               >
-                指定代理
+                {savingKey === 'mode:selected' ? <ActionSpinner /> : null}
+                <span>指定代理</span>
               </button>
               <button
                 type="button"
-                className={`biu-act-btn${currentTargetMode === 'manual' ? ' is-active' : ''}`}
+                className={`biu-act-btn${currentTargetMode === 'manual' ? ' is-active' : ''}${savingKey === 'mode:manual' ? ' is-saving' : ''}`}
+                aria-busy={savingKey === 'mode:manual' || undefined}
                 disabled={saving || loading}
                 onClick={() =>
-                  void mutate({
-                    scopeKind: currentScopeKind,
-                    enabled: true,
-                    targetMode: 'manual',
-                  })
+                  void mutate(
+                    'mode:manual',
+                    {
+                      scopeKind: currentScopeKind,
+                      enabled: true,
+                      targetMode: 'manual',
+                    },
+                    { feedbackLabel: '已设为仅手动' },
+                  )
                 }
               >
-                仅手动
+                {savingKey === 'mode:manual' ? <ActionSpinner /> : null}
+                <span>仅手动</span>
               </button>
             </div>
             {currentTargetMode === 'manual' ? (
@@ -351,12 +506,16 @@ export function ActivationScopeCell({
                               const next = checked
                                 ? selectedIds.filter((id) => id !== agent.id)
                                 : [...selectedIds, agent.id]
-                              void mutate({
-                                scopeKind: currentScopeKind,
-                                enabled: true,
-                                targetMode: 'selected',
-                                agentIds: next,
-                              })
+                              void mutate(
+                                `agent:${agent.id}`,
+                                {
+                                  scopeKind: currentScopeKind,
+                                  enabled: true,
+                                  targetMode: 'selected',
+                                  agentIds: next,
+                                },
+                                { feedbackLabel: '已更新代理范围' },
+                              )
                             }}
                           />
                           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>

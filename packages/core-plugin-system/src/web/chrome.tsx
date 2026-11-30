@@ -1,4 +1,5 @@
 import { ActivationScopeCell } from '@biu/biu-ui/activation-scope-cell'
+import { actionTone } from '@biu/biu-ui/tag-chip'
 import type { DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome, FsActionProps, FsCellProps } from '@biu/type-file-system/ui'
 import { PluginVersionCell } from './plugin-version-cell.tsx'
@@ -79,16 +80,19 @@ function PluginActivationCell({ value, record }: FsCellProps) {
 function PluginActivationAction({ action, record, busy, renderDefault }: FsActionProps) {
   const installed = record?.installed === true || record?.installed === 'true'
   if ((action.id === 'start' || action.id === 'stop') && installed) {
-    const trigger = renderDefault?.({ onClick: (event) => event.stopPropagation() })
     return (
-      <ActivationScopeCell
-        kind="plugin"
-        resourceId={String(record?.id ?? '')}
-        summary={String(record?.activationScope ?? '')}
-        disabled={busy}
-        trigger={trigger}
-        align="end"
-      />
+      <span className="fsdb-action-split">
+        {renderDefault?.()}
+        <ActivationScopeCell
+          kind="plugin"
+          resourceId={String(record?.id ?? '')}
+          summary={String(record?.activationScope ?? '')}
+          disabled={busy}
+          variant="caret"
+          tone={actionTone(action.id, action.tone)}
+          align="start"
+        />
+      </span>
     )
   }
   return renderDefault?.() ?? null
