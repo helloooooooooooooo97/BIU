@@ -17,8 +17,8 @@
           const accent = localStorage.getItem('biu.theme.accent')
           if (accent) document.documentElement.setAttribute('data-accent', accent)
           const layout = localStorage.getItem('biu.theme.layout')
-          if (layout === 'inspector-left') {
-            document.documentElement.setAttribute('data-shell-layout', layout)
+          if (layout !== 'default') {
+            document.documentElement.setAttribute('data-shell-layout', 'inspector-left')
           }
         } catch {}
       })()
