@@ -58,7 +58,7 @@ function tagFor(
 ) {
   if (option.id === current.id) return modelModeSuffix(mode, currentCaps)
   const caps = inferModelCapabilities(option.model, option.provider as 'deepseek' | 'openai' | 'anthropic')
-  return modelModeSuffix({ thinking: 'enabled', speed: 'slow', effort: 'high', context: '200k' }, caps)
+  return modelModeSuffix({ thinking: 'disabled', speed: 'slow', effort: 'max', context: '200k' }, caps)
 }
 
 function toggleOn(knob: Extract<ModelKnob, { kind: 'toggle' }>, mode: ModelModeValues) {

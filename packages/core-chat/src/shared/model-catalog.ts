@@ -800,11 +800,11 @@ export function hasKnob(caps: ModelCapabilities, id: ModelKnobId) {
   return (caps.knobs ?? []).some((knob) => knob.id === id)
 }
 
-export function defaultModeValues(caps: ModelCapabilities): ModelModeValues {
+export function defaultModeValues(_caps: ModelCapabilities): ModelModeValues {
   return {
-    thinking: hasKnob(caps, 'thinking') || hasKnob(caps, 'speed') || hasKnob(caps, 'effort') ? 'enabled' : 'disabled',
+    thinking: 'disabled',
     speed: 'slow',
-    effort: 'high',
+    effort: 'max',
     context: '200k',
   }
 }

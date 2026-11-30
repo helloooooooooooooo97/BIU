@@ -407,9 +407,9 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
                   <>
                     {isDm ? (
                       peerAvatar ? (
-                        <img src={peerAvatar} alt="" className="size-[18px] max-w-none shrink-0 rounded-full object-cover" />
+                        <img src={peerAvatar} alt="" className="size-4 max-w-none shrink-0 rounded-full object-cover" />
                       ) : (
-                        <AiAvatar seed={ch.peerAccountId || ch.id} size={18} className="shrink-0 rounded-full" />
+                        <AiAvatar seed={ch.peerAccountId || ch.id} size={16} className="shrink-0 rounded-full" />
                       )
                     ) : ch.kind === 'announcement' ? (
                       <MegaphoneIcon className="size-4 shrink-0" data-testid={`sidebar-channel-icon-announcement-${ch.id}`} />
@@ -515,9 +515,9 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
                                 setExpandedChannels((prev) => ({ ...prev, [ch.id]: !threadExpanded }))
                               }}
                             >
-                              <span className={`sidebar-rail-icon sidebar-group-fold${isDm ? ' !size-[18px]' : ''}`}>
+                              <span className="sidebar-rail-icon sidebar-group-fold">
                                 <span
-                                  className={`sidebar-group-fold-face relative group-hover:hidden! group-hover/fold:hidden!${isDm ? ' !size-[18px]' : ''}`}
+                                  className="sidebar-group-fold-face relative group-hover:hidden! group-hover/fold:hidden!"
                                 >
                                   {channelFace}
                                 </span>
@@ -530,7 +530,7 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
                             </button>
                           ) : (
                             <span className="relative grid size-6 shrink-0 place-items-center" aria-hidden>
-                              <span className={`sidebar-rail-icon relative${isDm ? ' !size-[18px]' : ' opacity-85'}`}>
+                              <span className={`sidebar-rail-icon relative${isDm ? '' : ' opacity-85'}`}>
                                 {channelFace}
                               </span>
                             </span>

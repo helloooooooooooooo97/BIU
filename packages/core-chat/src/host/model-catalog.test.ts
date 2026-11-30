@@ -97,7 +97,8 @@ test('normalizeBaseUrl strips trailing slash', () => {
 test('DeepSeek V4 can toggle thinking and High/Max', () => {
   const caps = inferModelCapabilities('deepseek-v4-flash', 'deepseek')
   assert.deepEqual((caps.knobs ?? []).map((k) => k.id), ['thinking', 'effort'])
-  assert.equal(defaultModeValues(caps).thinking, 'enabled')
+  assert.equal(defaultModeValues(caps).thinking, 'disabled')
+  assert.equal(defaultModeValues(caps).effort, 'max')
 })
 
 test('Grok exposes a speed switch, not thinking', () => {
