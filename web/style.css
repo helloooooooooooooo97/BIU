@@ -5995,6 +5995,17 @@ html.dark .shell-workspace-menu-action svg {
 [data-shell-layout="inspector-left"] .app-shell-agent.is-inspector-open.is-inspector-overlay {
   grid-template-columns: var(--sidebar-col, 0px) 0px minmax(0, 1fr);
 }
+[data-shell-layout="inspector-left"] .app-shell-agent.is-inspector-open.is-chat-collapsed {
+  grid-template-columns: var(--sidebar-col, 0px) minmax(0, 1fr) 0px;
+}
+[data-shell-layout="inspector-left"] .app-shell-agent.is-inspector-open.is-chat-collapsed>.session-inspector {
+  border-right: 0;
+}
+[data-shell-layout="inspector-left"] .app-shell-agent.is-inspector-open.is-chat-collapsed>main {
+  overflow: hidden;
+  pointer-events: none;
+  visibility: hidden;
+}
 [data-shell-layout="inspector-left"] .app-shell-agent>.session-inspector {
   grid-column: 2;
   grid-row: 1;

@@ -175,6 +175,10 @@ export type SessionInspectorProps = {
   slots: SlotsService
   renderSlot: (name: string) => ReactNode
   collections?: Array<{ path: string }>
+  leftHidden?: boolean
+  onExpandSidebar?: () => void
+  chatCollapsed?: boolean
+  onExpandChat?: () => void
   cornerDock?: ReactNode
 }
 
@@ -191,6 +195,10 @@ export const SessionInspector = memo(function SessionInspector({
   slots,
   renderSlot,
   collections,
+  leftHidden = false,
+  onExpandSidebar,
+  chatCollapsed = false,
+  onExpandChat,
   cornerDock,
 }: SessionInspectorProps) {
   const sessionId = useSessionView((state) => state.sessionId)
@@ -683,7 +691,7 @@ export const SessionInspector = memo(function SessionInspector({
       aria-hidden={!open}
       inert={!open || undefined}
     >
-      {open && overlay && fullOverlay ? null : (
+      {(open && overlay && fullOverlay) || chatCollapsed ? null : (
         <div
           className="inspector-resize"
           data-biu-ignore
@@ -700,6 +708,18 @@ export const SessionInspector = memo(function SessionInspector({
       )}
 
       <div className="app-side-bar-head" data-biu-ignore>
+        {leftHidden && chatCollapsed && onExpandSidebar ? (
+          <button
+            type="button"
+            className="chat-view-header-expand shrink-0"
+            title="展开左侧边栏"
+            aria-label="展开左侧边栏"
+            data-testid="inspector-sidebar-expand"
+            onClick={onExpandSidebar}
+          >
+            <ChevronDoubleRightIcon {...chromeIcon} />
+          </button>
+        ) : null}
         <button
           type="button"
           className={`chat-view-header-expand shrink-0${inspectorMode === 'independent' ? ' is-active' : ''}`}
@@ -915,6 +935,18 @@ export const SessionInspector = memo(function SessionInspector({
           )
           : null}
         </div>
+        {chatCollapsed && onExpandChat ? (
+          <button
+            type="button"
+            className="chat-view-header-expand"
+            title="展开聊天"
+            aria-label="展开聊天"
+            data-testid="chat-pane-expand"
+            onClick={onExpandChat}
+          >
+            <ChevronDoubleLeftIcon {...chromeIcon} />
+          </button>
+        ) : null}
         {open && overlay && onCloseOverlay ? (
           <button
             type="button"
