@@ -28,6 +28,8 @@ import { Button } from '@biu/biu-ui'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { onAppEvents } from '@biu/biu-ui/app-events'
+import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
+import { useSharedWorkspaceMembers } from './workspace-members-cache.ts'
 import { ChatCount } from '@biu/biu-ui/chat-count'
 import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
 import {
@@ -101,43 +103,23 @@ export function formatSidebarTime(ts?: number, now = Date.now()): string {
 }
 
 function useWorkspaceMembers() {
-  const [myAccountId, setMyAccountId] = useState('')
-  const [members, setMembers] = useState<WorkspaceMemberRow[]>([])
+  const workspaceProfile = useWorkspaceProfile()
+  const { members } = useSharedWorkspaceMembers()
+  const [fallbackAccountId, setFallbackAccountId] = useState('')
 
   useEffect(() => {
+    if (workspaceProfile.accountId) return
     let cancelled = false
     const load = () => {
-      const params = new URLSearchParams({
-        path: '/workspace-members',
-        limit: '200',
-        columns: 'title,email,avatar,status',
-      })
       void Promise.all([
         apiFetch('/api/account/workspace-profile').then((r) => (r.ok ? r.json() : null)).catch(() => null),
         apiFetch('/api/account/me').then((r) => (r.ok ? r.json() : null)).catch(() => null),
-        apiFetch(`/api/db/list?${params.toString()}`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-      ]).then(([wp, me, listed]) => {
+      ]).then(([wp, me]) => {
         if (cancelled) return
         const myId = String(
           (wp as { accountId?: string } | null)?.accountId ?? (me as { id?: string } | null)?.id ?? '',
         ).trim()
-        setMyAccountId(myId)
-        const rows = Array.isArray((listed as { items?: unknown[] } | null)?.items)
-          ? ((listed as { items: Array<Record<string, unknown>> }).items)
-          : []
-        const out: WorkspaceMemberRow[] = []
-        for (const row of rows) {
-          const id = String(row?.id ?? '').trim()
-          if (!id) continue
-          out.push({
-            id,
-            name: String(row.title ?? row.name ?? row.email ?? id.slice(0, 8)).trim(),
-            email: typeof row.email === 'string' ? row.email.trim() : undefined,
-            avatar: typeof row.avatar === 'string' ? row.avatar.trim() : undefined,
-            status: typeof row.status === 'string' ? row.status : undefined,
-          })
-        }
-        setMembers(out)
+        setFallbackAccountId(myId)
       })
     }
     load()
@@ -146,9 +128,9 @@ function useWorkspaceMembers() {
       cancelled = true
       off()
     }
-  }, [])
+  }, [workspaceProfile.accountId])
 
-  return { myAccountId, members }
+  return { myAccountId: workspaceProfile.accountId || fallbackAccountId, members }
 }
 
 export const ChannelSidebarSections = memo(function ChannelSidebarSections({

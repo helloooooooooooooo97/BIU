@@ -200,12 +200,6 @@ export function apply(ctx: Context) {
     if (row.web && isRuntimeWebModule(row.web)) clientLog('info', 'ui-hub', `${row.id} 的 web.js 已挂上`)
   }
 
-  async function mountRow(row: { id: string; web?: string }) {
-    if (forks.has(row.id)) return
-    if (row.web && isRuntimeWebModule(row.web)) clientLog('info', 'ui-hub', `加载 ${row.id} 的 web.js`, row.web)
-    await mountLoaded(row, await resolvePlugin(row.id, row.web))
-  }
-
   async function sync() {
     if (running) {
       pending = true
@@ -238,15 +232,19 @@ export function apply(ctx: Context) {
       const coreRows = orderedRows.filter((row) => !isStoreWebPlugin(row))
       const storeRows = orderedRows.filter((row) => isStoreWebPlugin(row))
 
-      let yieldForComposer = false
-      for (const row of coreRows) {
-        if (yieldForComposer && !SESSION_UI_FIRST.includes(row.id as (typeof SESSION_UI_FIRST)[number])) {
-          yieldForComposer = false
-          await new Promise((resolve) => setTimeout(resolve, 0))
-        }
-        await mountRow(row)
-        if (SESSION_UI_FIRST.includes(row.id as (typeof SESSION_UI_FIRST)[number])) yieldForComposer = true
+      // 首屏聊天组（core-pick / core-chat）并行拉取并优先挂载，随后让出主线程一帧，
+      // 再并行拉取其余核心 UI 插件（文件库、编辑器等），避免串行加载瀑布。
+      const firstCoreRows = coreRows.filter((row) =>
+        SESSION_UI_FIRST.includes(row.id as (typeof SESSION_UI_FIRST)[number]),
+      )
+      const restCoreRows = coreRows.filter(
+        (row) => !SESSION_UI_FIRST.includes(row.id as (typeof SESSION_UI_FIRST)[number]),
+      )
+      await mountCoreGroup(firstCoreRows)
+      if (firstCoreRows.length > 0 && restCoreRows.length > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 0))
       }
+      await mountCoreGroup(restCoreRows)
 
       if (shouldLoadStoreWeb()) {
         const pendingStore = storeRows.filter((row) => !forks.has(row.id) && storeWebPluginRequested(row, storeWebRequested))
@@ -273,6 +271,25 @@ export function apply(ctx: Context) {
         pending = false
         await sync()
       }
+    }
+  }
+
+  async function mountRow(row: { id: string; web?: string }, prefetched?: Promise<Plugin | undefined>) {
+    if (forks.has(row.id)) return
+    if (row.web && isRuntimeWebModule(row.web)) clientLog('info', 'ui-hub', `加载 ${row.id} 的 web.js`, row.web)
+    await mountLoaded(row, await (prefetched ?? resolvePlugin(row.id, row.web)))
+  }
+
+  async function mountCoreGroup(group: Array<{ id: string; web?: string }>) {
+    const pendingLoads = group.map((row) => {
+      if (forks.has(row.id)) return { row, loaded: undefined }
+      const loaded = resolvePlugin(row.id, row.web)
+      loaded.catch(() => undefined)
+      return { row, loaded }
+    })
+    for (const { row, loaded } of pendingLoads) {
+      if (!loaded) continue
+      await mountRow(row, loaded)
     }
   }
 

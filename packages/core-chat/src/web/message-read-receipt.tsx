@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { memo, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { HeadlessDismiss } from '@biu/biu-ui'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
@@ -129,7 +129,7 @@ function MemberRowAvatar({
   return <AiAvatar seed={member.memberId || 'biu-ai'} size={22} className="shrink-0 rounded-full" />
 }
 
-export function MessageReadReceipt({
+export const MessageReadReceipt = memo(function MessageReadReceipt({
   messageId,
   messageSeq,
   senderId,
@@ -307,4 +307,4 @@ export function MessageReadReceipt({
         : null}
     </>
   )
-}
+})

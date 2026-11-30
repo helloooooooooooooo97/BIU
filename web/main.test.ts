@@ -4,10 +4,13 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { act } from 'react'
 
-test('web entry seeds session fetches before plugins load', () => {
+test('web entry seeds session and channel fetches before plugins load', () => {
   const src = readFileSync(resolve(import.meta.dirname, './main.tsx'), 'utf8')
   assert.match(src, /seedHomeSessionFetches/)
-  assert.match(src, /if \(!isShareHref\(\)\) seedHomeSessionFetches\(\)/)
+  assert.match(src, /seedChannelFetches/)
+  assert.match(src, /if \(!isShareHref\(\)\) \{[\s\S]*seedHomeSessionFetches\(\)[\s\S]*seedChannelFetches\(\)/)
+  assert.doesNotMatch(src, /^import \{[^}]*mountShareApp[^}]*\} from '\.\/share-mount\.tsx'/m)
+  assert.match(src, /await import\('\.\/share-mount\.tsx'\)/)
 })
 
 test('web entry boots without top-level await', () => {

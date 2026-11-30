@@ -870,7 +870,7 @@ export class ChannelService {
   }
 
   private schemaReady = new WeakSet<DatabaseSync>()
-  private cachedDbByPath = new Map<string, { conn: DatabaseSync; ino: number }>()
+  private cachedDbByPath = new Map<string, { conn: DatabaseSync; ino: number; checkedAt: number }>()
   private memUploads = new Map<string, { name: string; mime: string; data: Uint8Array }>()
 
   private db(): DatabaseSync {
@@ -879,34 +879,41 @@ export class ChannelService {
       conn = this.dbOverride
     } else {
       const sqlitePath = join(dataDir(), 'biu.sqlite')
-      let ino = 0
-      try {
-        ino = statSync(sqlitePath).ino
-      } catch {
-        ino = 0
-      }
       const cached = this.cachedDbByPath.get(sqlitePath)
-      if (cached && ino !== 0 && cached.ino === ino) {
+      const now = Date.now()
+      const recheckMs = process.env.VITEST ? 0 : 2000
+      if (cached && recheckMs > 0 && now - cached.checkedAt < recheckMs) {
         conn = cached.conn
       } else {
-        if (cached) {
-          this.cachedDbByPath.delete(sqlitePath)
-          try {
-            cached.conn.close()
-          } catch {
-            /* ignore */
-          }
+        let ino = 0
+        try {
+          ino = statSync(sqlitePath).ino
+        } catch {
+          ino = 0
         }
-        conn = openAndMigrateBiu(sqlitePath)
-        let finalIno = ino
-        if (!finalIno) {
-          try {
-            finalIno = statSync(sqlitePath).ino
-          } catch {
-            finalIno = 0
+        if (cached && ino !== 0 && cached.ino === ino) {
+          cached.checkedAt = now
+          conn = cached.conn
+        } else {
+          if (cached) {
+            this.cachedDbByPath.delete(sqlitePath)
+            try {
+              cached.conn.close()
+            } catch {
+              /* ignore */
+            }
           }
+          conn = openAndMigrateBiu(sqlitePath)
+          let finalIno = ino
+          if (!finalIno) {
+            try {
+              finalIno = statSync(sqlitePath).ino
+            } catch {
+              finalIno = 0
+            }
+          }
+          if (finalIno !== 0) this.cachedDbByPath.set(sqlitePath, { conn, ino: finalIno, checkedAt: now })
         }
-        if (finalIno !== 0) this.cachedDbByPath.set(sqlitePath, { conn, ino: finalIno })
       }
     }
     if (!this.schemaReady.has(conn)) {
@@ -1083,6 +1090,66 @@ export class ChannelService {
       | undefined
   }
 
+  private resolveAccountProfiles(
+    accountIds: Iterable<string>,
+    workspaceId?: string,
+    existing?: Map<string, { name: string; avatar?: string }>,
+  ): Map<string, { name: string; avatar?: string }> {
+    const out = existing ?? new Map<string, { name: string; avatar?: string }>()
+    const store = this.accountStore()
+    const ws = workspaceId || this.currentActorIds().workspaceId
+    const needDbIds: string[] = []
+    const partial = new Map<string, { name?: string; avatar?: string }>()
+
+    for (const rawId of accountIds) {
+      const id = String(rawId ?? '').trim()
+      if (!id || out.has(id) || partial.has(id)) continue
+      if (id === 'local') {
+        out.set(id, { name: '本地用户' })
+        continue
+      }
+      let name = ''
+      let avatar = ''
+      if (ws && store?.publicMemberProfile) {
+        const pub = store.publicMemberProfile(ws, id)
+        if (pub?.name?.trim()) name = pub.name.trim()
+        if (pub?.avatar?.trim()) avatar = pub.avatar.trim()
+      }
+      if (!name || !avatar) {
+        const person = store?.workspacePerson?.(id)
+        if (!name && person?.name) name = person.name
+        if (!avatar && person?.avatar?.trim()) avatar = person.avatar.trim()
+      }
+      if (name && avatar) {
+        out.set(id, { name, avatar })
+      } else {
+        partial.set(id, { ...(name ? { name } : {}), ...(avatar ? { avatar } : {}) })
+        needDbIds.push(id)
+      }
+    }
+
+    if (needDbIds.length > 0) {
+      const dbById = new Map<string, { name?: string; email?: string; avatar?: string }>()
+      try {
+        const ph = needDbIds.map(() => '?').join(', ')
+        const rows = this.db()
+          .prepare(`SELECT id, name, email, avatar FROM accounts WHERE id IN (${ph})`)
+          .all(...needDbIds) as Array<{ id: string; name?: string; email?: string; avatar?: string }>
+        for (const r of rows) dbById.set(r.id, r)
+      } catch {
+        /* accounts table absent in minimal test db */
+      }
+      for (const id of needDbIds) {
+        const cur = partial.get(id)
+        const dbRow = dbById.get(id)
+        const name = cur?.name || dbRow?.name?.trim() || dbRow?.email?.trim() || id.slice(0, 8)
+        const avatar = cur?.avatar || dbRow?.avatar?.trim() || undefined
+        out.set(id, { name, ...(avatar ? { avatar } : {}) })
+      }
+    }
+    return out
+  }
+
   private accountLabel(accountId: string, workspaceId?: string): string {
     if (!accountId || accountId === 'local') return '本地用户'
     const store = this.accountStore()
@@ -1254,140 +1321,422 @@ export class ChannelService {
     return false
   }
 
-  private toSummary(row: ChannelRow, viewerAccountId = this.currentActorIds().accountId): ChannelSummary {
+  private buildSummariesBatch(
+    rows: ChannelRow[],
+    viewerAccountId: string,
+    preloadedMembersByChannel?: Map<string, MemberRow[]>,
+    sharedProfiles?: Map<string, { name: string; avatar?: string }>,
+  ): ChannelSummary[] {
+    if (rows.length === 0) return []
     const db = this.db()
-    const counts = db
+    const channelIds = rows.map((r) => r.id)
+    const placeholders = channelIds.map(() => '?').join(', ')
+
+    // 1. 批量拉取所有频道成员（用于人数统计、DM 对方、参与者预览、未读游标与权限判断）
+    const membersByChannel = new Map<string, MemberRow[]>()
+    const missingMemberChIds: string[] = []
+    for (const id of channelIds) {
+      const pre = preloadedMembersByChannel?.get(id)
+      if (pre) membersByChannel.set(id, pre)
+      else missingMemberChIds.push(id)
+    }
+    if (missingMemberChIds.length > 0) {
+      const mPlaceholders = missingMemberChIds.map(() => '?').join(', ')
+      const allMembers = db
+        .prepare(
+          `SELECT * FROM channel_members
+           WHERE channel_id IN (${mPlaceholders})
+           ORDER BY added_at ASC, rowid ASC`,
+        )
+        .all(...missingMemberChIds) as MemberRow[]
+      for (const m of allMembers) {
+        let list = membersByChannel.get(m.channel_id)
+        if (!list) {
+          list = []
+          membersByChannel.set(m.channel_id, list)
+        }
+        list.push(m)
+      }
+    }
+
+    // 2. 批量拉取各频道最后一条非临时主消息（用相关标量子查询 ORDER BY seq DESC LIMIT 1，每频道仅 O(1) 逆序索引定位，避免 GROUP BY 全扫描消息表）
+    const lastByChannel = new Map<
+      string,
+      { text?: string; attachments_json?: string; meta_json?: string; deleted_at?: number; created_at?: number }
+    >()
+    const lastRows = db
       .prepare(
-        `SELECT
-          SUM(CASE WHEN member_type = 'account' THEN 1 ELSE 0 END) AS humans,
-          SUM(CASE WHEN member_type = 'agent' THEN 1 ELSE 0 END) AS agents
-         FROM channel_members WHERE channel_id = ?`,
+        `SELECT m.channel_id, m.text, m.attachments_json, m.meta_json, m.deleted_at, m.created_at
+         FROM channels c
+         JOIN channel_messages m
+           ON m.channel_id = c.id
+          AND m.seq = (
+            SELECT lm.seq
+            FROM channel_messages lm
+            WHERE lm.channel_id = c.id AND lm.thread_root_id = '' AND lm.ephemeral_to = ''
+            ORDER BY lm.seq DESC
+            LIMIT 1
+          )
+         WHERE c.id IN (${placeholders})`,
       )
-      .get(row.id) as { humans?: number | null; agents?: number | null } | undefined
-    const last = db
+      .all(...channelIds) as Array<{
+      channel_id: string
+      text?: string
+      attachments_json?: string
+      meta_json?: string
+      deleted_at?: number
+      created_at?: number
+    }>
+    for (const lr of lastRows) lastByChannel.set(lr.channel_id, lr)
+
+    // 3. 批量聚合各频道未读数与可能包含 @提及 的候选消息数（以 cursors CTE 驱动，命中 (channel_id, thread_root_id, seq) 范围索引）
+    const unreadByChannel = new Map<string, number>()
+    const mentionCandidateChannelIds: string[] = []
+    const cursorValuesSql = rows.map(() => '(?, ?)').join(', ')
+    const cursorParams: Array<string | number> = []
+    for (const row of rows) {
+      const memRows = membersByChannel.get(row.id) ?? []
+      const vm = memRows.find((m) => m.member_type === 'account' && m.member_id === viewerAccountId)
+      cursorParams.push(row.id, Number(vm?.last_read_seq ?? 0))
+    }
+    const unreadAggRows = db
       .prepare(
-        `SELECT text, attachments_json, meta_json, deleted_at, created_at FROM channel_messages
-         WHERE channel_id = ? AND ephemeral_to = '' AND thread_root_id = ''
-         ORDER BY seq DESC LIMIT 1`,
+        `WITH cursors(channel_id, last_read_seq) AS (VALUES ${cursorValuesSql})
+         SELECT
+           c.channel_id,
+           COUNT(*) AS unread_cnt,
+           SUM(CASE WHEN m.mentions_json != '' AND m.mentions_json != '[]' THEN 1 ELSE 0 END) AS mention_cnt
+         FROM cursors c
+         JOIN channel_messages m
+           ON m.channel_id = c.channel_id
+          AND m.thread_root_id = ''
+          AND m.seq > c.last_read_seq
+         WHERE m.ephemeral_to = '' AND m.deleted_at = 0
+           AND NOT (m.sender_type = 'account' AND m.sender_id = ?)
+         GROUP BY c.channel_id`,
       )
-      .get(row.id) as { text?: string; attachments_json?: string; meta_json?: string; deleted_at?: number; created_at?: number } | undefined
-    const viewerMember = db
-      .prepare(
-        `SELECT role, last_read_seq, muted, pinned, hidden_at FROM channel_members
-         WHERE channel_id = ? AND member_type = 'account' AND member_id = ? LIMIT 1`,
-      )
-      .get(row.id, viewerAccountId) as
-      | { role?: string; last_read_seq?: number; muted?: number; pinned?: number; hidden_at?: number }
-      | undefined
-    const lastReadSeq = Number(viewerMember?.last_read_seq ?? 0)
-    const unreadCountRow = db
-      .prepare(
-        `SELECT COUNT(*) AS cnt FROM channel_messages
-         WHERE channel_id = ? AND ephemeral_to = '' AND deleted_at = 0 AND thread_root_id = ''
-           AND seq > ? AND NOT (sender_type = 'account' AND sender_id = ?)`,
-      )
-      .get(row.id, lastReadSeq, viewerAccountId) as { cnt?: number } | undefined
-    const unreadCount = Number(unreadCountRow?.cnt ?? 0)
-    let mentionCount = 0
-    if (unreadCount > 0) {
+      .all(...cursorParams, viewerAccountId) as Array<{
+      channel_id: string
+      unread_cnt: number
+      mention_cnt: number
+    }>
+    for (const ur of unreadAggRows) {
+      const cnt = Number(ur.unread_cnt ?? 0)
+      if (cnt > 0) unreadByChannel.set(ur.channel_id, cnt)
+      if (Number(ur.mention_cnt ?? 0) > 0) mentionCandidateChannelIds.push(ur.channel_id)
+    }
+
+    const mentionCountByChannel = new Map<string, number>()
+    if (mentionCandidateChannelIds.length > 0) {
+      const mcValuesSql = mentionCandidateChannelIds.map(() => '(?, ?)').join(', ')
+      const mcParams: Array<string | number> = []
+      for (const cid of mentionCandidateChannelIds) {
+        const memRows = membersByChannel.get(cid) ?? []
+        const vm = memRows.find((m) => m.member_type === 'account' && m.member_id === viewerAccountId)
+        mcParams.push(cid, Number(vm?.last_read_seq ?? 0))
+      }
       const mentionRows = db
         .prepare(
-          `SELECT mentions_json FROM channel_messages
-           WHERE channel_id = ? AND ephemeral_to = '' AND deleted_at = 0 AND thread_root_id = ''
-             AND seq > ? AND NOT (sender_type = 'account' AND sender_id = ?)
-             AND mentions_json != '' AND mentions_json != '[]'`,
+          `WITH cursors(channel_id, last_read_seq) AS (VALUES ${mcValuesSql})
+           SELECT c.channel_id, m.mentions_json
+           FROM cursors c
+           JOIN channel_messages m
+             ON m.channel_id = c.channel_id
+            AND m.thread_root_id = ''
+            AND m.seq > c.last_read_seq
+           WHERE m.ephemeral_to = '' AND m.deleted_at = 0
+             AND NOT (m.sender_type = 'account' AND m.sender_id = ?)
+             AND m.mentions_json != '' AND m.mentions_json != '[]'`,
         )
-        .all(row.id, lastReadSeq, viewerAccountId) as Array<{ mentions_json?: string }>
-      for (const u of mentionRows) {
-        const ms = safeJsonParse<ChannelMention[]>(u.mentions_json, [])
+        .all(...mcParams, viewerAccountId) as Array<{
+        channel_id: string
+        mentions_json?: string
+      }>
+      for (const mr of mentionRows) {
+        const ms = safeJsonParse<ChannelMention[]>(mr.mentions_json, [])
         if (ms.some((m) => m.kind === 'everyone' || (m.kind === 'account' && m.id === viewerAccountId))) {
-          mentionCount += 1
+          mentionCountByChannel.set(mr.channel_id, (mentionCountByChannel.get(mr.channel_id) ?? 0) + 1)
         }
       }
     }
 
-    const kind: ChannelKind = normalizeChannelKind(row.kind)
-    const config = safeJsonParse<ChannelConfigJson>(row.config_json, {})
-    const configuredForumTags = normalizeForumTags(config.forumTags, 12)
-    const forumTags = kind === 'forum' ? (configuredForumTags.length > 0 ? configuredForumTags : [...DEFAULT_FORUM_TAGS]) : undefined
+    // 4. 批量拉取侧栏关注的讨论串（用 thread_root_id > '' 走索引范围检索，并用 HAVING 聚合替代关联 EXISTS 子查询）
+    const threadsByChannel = new Map<string, ChannelSidebarThreadItem[]>()
+    const threadRows = db
+      .prepare(
+        `SELECT
+           r.channel_id AS channel_id,
+           r.thread_root_id AS root_id,
+           COUNT(*) AS reply_count,
+           MAX(r.created_at) AS last_reply_at,
+           root.text AS root_text,
+           root.attachments_json AS root_attachments,
+           root.meta_json AS root_meta
+         FROM channel_messages r
+         JOIN channel_messages root ON root.id = r.thread_root_id
+         LEFT JOIN channel_thread_follows f
+           ON f.root_message_id = r.thread_root_id AND f.account_id = ?
+         WHERE r.channel_id IN (${placeholders})
+           AND r.thread_root_id > ''
+           AND r.ephemeral_to = ''
+           AND r.deleted_at = 0
+         GROUP BY r.channel_id, r.thread_root_id
+         HAVING f.state = 'follow'
+            OR (
+              f.state IS NULL AND (
+                (root.sender_type = 'account' AND root.sender_id = ?)
+                OR MAX(CASE WHEN r.sender_type = 'account' AND r.sender_id = ? THEN 1 ELSE 0 END) = 1
+              )
+            )
+         ORDER BY last_reply_at DESC`,
+      )
+      .all(viewerAccountId, ...channelIds, viewerAccountId, viewerAccountId) as Array<{
+      channel_id: string
+      root_id: string
+      reply_count: number
+      last_reply_at: number
+      root_text?: string
+      root_attachments?: string
+      root_meta?: string
+    }>
+    for (const r of threadRows) {
+      let list = threadsByChannel.get(r.channel_id)
+      if (!list) {
+        list = []
+        threadsByChannel.set(r.channel_id, list)
+      }
+      if (list.length >= 12) continue
+      const rootMeta = safeJsonParse<ChannelMessageMeta>(r.root_meta, {})
+      const postTitle = String(rootMeta.postTitle ?? '').trim()
+      const cleanLine =
+        postTitle ||
+        String(r.root_text ?? '')
+          .replace(/[#>*`[\]()]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+      let title = cleanLine.slice(0, 28)
+      if (!title) {
+        const atts = safeJsonParse<ChannelAttachment[]>(r.root_attachments, [])
+        title = atts[0]?.name ? `[附件] ${atts[0].name.slice(0, 20)}` : '讨论串'
+      } else if (cleanLine.length > 28) {
+        title = `${title}…`
+      }
+      list.push({
+        rootId: r.root_id,
+        title,
+        replyCount: Number(r.reply_count ?? 0),
+        lastReplyAt: Number(r.last_reply_at ?? 0),
+      })
+    }
 
-    let lastPreview = ''
-    if (last) {
-      if (Number(last.deleted_at ?? 0) > 0) {
-        lastPreview = '此消息已撤回'
-      } else {
-        const lastMeta = safeJsonParse<ChannelMessageMeta>(last.meta_json, {})
-        if (kind === 'forum' && lastMeta.postTitle) {
-          lastPreview = String(lastMeta.postTitle).slice(0, 120)
-        } else if (String(last.text ?? '').trim()) {
-          lastPreview = String(last.text ?? '').slice(0, 120)
+    // 5. 批量内缓存成员昵称/头像、Agent 元数据与空间权限判断
+    const profilesByWs = new Map<string, Map<string, { name: string; avatar?: string }>>()
+    const neededAccountsByWs = new Map<string, Set<string>>()
+    for (const row of rows) {
+      const memRows = membersByChannel.get(row.id) ?? []
+      let set = neededAccountsByWs.get(row.workspace_id)
+      if (!set) {
+        set = new Set<string>()
+        neededAccountsByWs.set(row.workspace_id, set)
+      }
+      for (const m of memRows) {
+        if (m.member_type === 'account') set.add(m.member_id)
+      }
+    }
+    for (const [wsId, accIds] of neededAccountsByWs) {
+      const base = sharedProfiles && rows.every((r) => r.workspace_id === wsId) ? sharedProfiles : undefined
+      profilesByWs.set(wsId, this.resolveAccountProfiles(accIds, wsId, base))
+    }
+    const agentCache = new Map<string, ReturnType<ChannelService['agentMeta']>>()
+    const wsInternalCache = new Map<string, boolean>()
+    const wsReadOnlyCache = new Map<string, boolean>()
+    const wsAdminCache = new Map<string, boolean>()
+
+    const getLabel = (accId: string, wsId: string) => {
+      const hit = profilesByWs.get(wsId)?.get(accId)
+      if (hit) return hit.name
+      return this.accountLabel(accId, wsId)
+    }
+    const getAvatar = (accId: string, wsId: string) => {
+      const map = profilesByWs.get(wsId)
+      if (map?.has(accId)) return map.get(accId)!.avatar
+      return this.accountAvatar(accId, wsId)
+    }
+    const getAgent = (agentId: string) => {
+      let cached = agentCache.get(agentId)
+      if (!cached) {
+        cached = this.agentMeta(agentId)
+        agentCache.set(agentId, cached)
+      }
+      return cached
+    }
+    const getInternal = (wsId: string) => {
+      if (!wsInternalCache.has(wsId)) wsInternalCache.set(wsId, this.isInternalWorkspaceMember(viewerAccountId, wsId))
+      return wsInternalCache.get(wsId)!
+    }
+    const getReadOnly = (wsId: string) => {
+      if (!wsReadOnlyCache.has(wsId)) wsReadOnlyCache.set(wsId, this.isReadOnlyWorkspaceAccount(viewerAccountId, wsId))
+      return wsReadOnlyCache.get(wsId)!
+    }
+    const getAdmin = (wsId: string) => {
+      if (!wsAdminCache.has(wsId)) wsAdminCache.set(wsId, this.isWorkspaceAdmin(viewerAccountId, wsId))
+      return wsAdminCache.get(wsId)!
+    }
+
+    return rows.map((row) => {
+      const memRows = membersByChannel.get(row.id) ?? []
+      let humanCount = 0
+      let agentCount = 0
+      let viewerMember: MemberRow | undefined
+      for (const m of memRows) {
+        if (m.member_type === 'account') {
+          humanCount += 1
+          if (m.member_id === viewerAccountId) viewerMember = m
+        } else if (m.member_type === 'agent') {
+          agentCount += 1
+        }
+      }
+      const last = lastByChannel.get(row.id)
+      const lastReadSeq = Number(viewerMember?.last_read_seq ?? 0)
+      const unreadCount = unreadByChannel.get(row.id) ?? 0
+      const mentionCount = mentionCountByChannel.get(row.id) ?? 0
+      const kind: ChannelKind = normalizeChannelKind(row.kind)
+      const config = safeJsonParse<ChannelConfigJson>(row.config_json, {})
+      const configuredForumTags = normalizeForumTags(config.forumTags, 12)
+      const forumTags = kind === 'forum' ? (configuredForumTags.length > 0 ? configuredForumTags : [...DEFAULT_FORUM_TAGS]) : undefined
+
+      let lastPreview = ''
+      if (last) {
+        if (Number(last.deleted_at ?? 0) > 0) {
+          lastPreview = '此消息已撤回'
         } else {
-          const atts = safeJsonParse<ChannelAttachment[]>(last.attachments_json, [])
-          if (atts.length > 0) {
-            lastPreview = atts[0]!.kind === 'image' ? `[图片] ${atts[0]!.name}` : `[文件] ${atts[0]!.name}`
+          const lastMeta = safeJsonParse<ChannelMessageMeta>(last.meta_json, {})
+          if (kind === 'forum' && lastMeta.postTitle) {
+            lastPreview = String(lastMeta.postTitle).slice(0, 120)
+          } else if (String(last.text ?? '').trim()) {
+            lastPreview = String(last.text ?? '').slice(0, 120)
+          } else {
+            const atts = safeJsonParse<ChannelAttachment[]>(last.attachments_json, [])
+            if (atts.length > 0) {
+              lastPreview = atts[0]!.kind === 'image' ? `[图片] ${atts[0]!.name}` : `[文件] ${atts[0]!.name}`
+            }
           }
         }
       }
-    }
 
-    let peerAccountId: string | undefined
-    let peerName: string | undefined
-    let peerAvatar: string | undefined
-    let displayName = row.name
-    if (kind === 'dm') {
-      const dmHumans = (
-        db
-          .prepare(`SELECT member_id FROM channel_members WHERE channel_id = ? AND member_type = 'account'`)
-          .all(row.id) as Array<{ member_id: string }>
-      ).map((item) => item.member_id)
-      peerAccountId = dmHumans.find((id) => id !== viewerAccountId) ?? dmHumans[0]
-      if (peerAccountId) {
-        peerName = this.accountLabel(peerAccountId, row.workspace_id)
-        peerAvatar = this.accountAvatar(peerAccountId, row.workspace_id)
-        displayName = peerName
+      let peerAccountId: string | undefined
+      let peerName: string | undefined
+      let peerAvatar: string | undefined
+      let displayName = row.name
+      if (kind === 'dm') {
+        const dmHumans = memRows.filter((m) => m.member_type === 'account').map((m) => m.member_id)
+        peerAccountId = dmHumans.find((id) => id !== viewerAccountId) ?? dmHumans[0]
+        if (peerAccountId) {
+          peerName = getLabel(peerAccountId, row.workspace_id)
+          peerAvatar = getAvatar(peerAccountId, row.workspace_id)
+          displayName = peerName
+        }
       }
-    }
-    const participants = kind === 'dm' ? [] : this.listParticipantPreviews(row.id, row.workspace_id, viewerAccountId)
-    const sidebarThreads = this.listSidebarThreads(row.id, viewerAccountId)
-    const accessMode: ChannelAccessMode = row.access_mode === 'workspace' ? 'workspace' : 'private'
-    const humanCount = Number(counts?.humans ?? 0)
-    const shareScope = computeChannelShareScope(accessMode, humanCount, kind)
-    const canManage = this.canManageChannel(row, viewerAccountId)
-    const isReadOnly = this.isReadOnlyWorkspaceAccount(viewerAccountId, row.workspace_id)
-    const canPost = isReadOnly ? false : kind === 'announcement' ? canManage : true
-    const canChangeAccessMode = canManage && this.isInternalWorkspaceMember(viewerAccountId, row.workspace_id)
-    return {
-      id: row.id,
-      workspaceId: row.workspace_id,
-      kind,
-      dmKey: row.dm_key ?? '',
-      ...(peerAccountId ? { peerAccountId } : {}),
-      ...(peerName ? { peerName } : {}),
-      ...(peerAvatar ? { peerAvatar } : {}),
-      name: displayName,
-      topic: row.topic,
-      accessMode,
-      shareScope,
-      createdBy: row.created_by,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      memberCount: humanCount,
-      agentCount: Number(counts?.agents ?? 0),
-      ...(participants.length > 0 ? { participants } : {}),
-      lastMessageAt: Number(last?.created_at ?? row.updated_at),
-      lastMessageText: lastPreview,
-      unreadCount,
-      mentionCount,
-      lastReadSeq,
-      muted: Boolean(viewerMember?.muted),
-      pinned: Boolean(viewerMember?.pinned),
-      ...(Number(viewerMember?.hidden_at ?? 0) > 0 ? { hidden: true } : {}),
-      canManage,
-      canChangeAccessMode,
-      canPost,
-      ...(forumTags ? { forumTags } : {}),
-      ...(sidebarThreads.length > 0 ? { threads: sidebarThreads } : {}),
-    }
+
+      let participants: ChannelParticipantPreview[] = []
+      if (kind !== 'dm' && memRows.length > 0) {
+        const max = 3
+        const otherHumans = memRows.filter((r) => r.member_type === 'account' && r.member_id !== viewerAccountId)
+        const selfRows = memRows.filter((r) => r.member_type === 'account' && r.member_id === viewerAccountId)
+        const agents = memRows.filter((r) => r.member_type === 'agent')
+        const picked: MemberRow[] = []
+        const humanQuota = agents.length > 0 ? Math.max(1, max - 1) : max
+        picked.push(...otherHumans.slice(0, humanQuota))
+        picked.push(...agents.slice(0, Math.max(0, max - picked.length)))
+        if (picked.length < max) {
+          picked.push(...otherHumans.slice(humanQuota, humanQuota + (max - picked.length)))
+        }
+        if (picked.length < max) {
+          picked.push(...selfRows.slice(0, max - picked.length))
+        }
+        participants = picked.map((p) => {
+          if (p.member_type === 'agent') {
+            const meta = getAgent(p.member_id)
+            return {
+              memberType: 'agent' as const,
+              memberId: p.member_id,
+              name: meta.name,
+              ...(meta.mascot ? { mascot: meta.mascot } : {}),
+            }
+          }
+          const avatar = getAvatar(p.member_id, row.workspace_id)
+          return {
+            memberType: 'account' as const,
+            memberId: p.member_id,
+            name: getLabel(p.member_id, row.workspace_id),
+            ...(avatar ? { avatar } : {}),
+          }
+        })
+      }
+
+      const sidebarThreads = threadsByChannel.get(row.id) ?? []
+      const accessMode: ChannelAccessMode = row.access_mode === 'workspace' ? 'workspace' : 'private'
+      const shareScope = computeChannelShareScope(accessMode, humanCount, kind)
+      const isReadOnly = getReadOnly(row.workspace_id)
+      const canManage =
+        viewerAccountId === 'local' || !row.workspace_id
+          ? true
+          : isReadOnly
+            ? false
+            : row.created_by === viewerAccountId ||
+                viewerMember?.role === 'owner' ||
+                viewerMember?.role === 'admin' ||
+                (accessMode === 'workspace' && getAdmin(row.workspace_id))
+      const canPost = isReadOnly ? false : kind === 'announcement' ? canManage : true
+      const canChangeAccessMode = canManage && getInternal(row.workspace_id)
+      const hiddenAt = Number((viewerMember as { hidden_at?: number } | undefined)?.hidden_at ?? 0)
+      return {
+        id: row.id,
+        workspaceId: row.workspace_id,
+        kind,
+        dmKey: row.dm_key ?? '',
+        ...(peerAccountId ? { peerAccountId } : {}),
+        ...(peerName ? { peerName } : {}),
+        ...(peerAvatar ? { peerAvatar } : {}),
+        name: displayName,
+        topic: row.topic,
+        accessMode,
+        shareScope,
+        createdBy: row.created_by,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        memberCount: humanCount,
+        agentCount,
+        ...(participants.length > 0 ? { participants } : {}),
+        lastMessageAt: Number(last?.created_at ?? row.updated_at),
+        lastMessageText: lastPreview,
+        unreadCount,
+        mentionCount,
+        lastReadSeq,
+        muted: Boolean(viewerMember?.muted),
+        pinned: Boolean(viewerMember?.pinned),
+        ...(hiddenAt > 0 ? { hidden: true } : {}),
+        canManage,
+        canChangeAccessMode,
+        canPost,
+        ...(forumTags ? { forumTags } : {}),
+        ...(sidebarThreads.length > 0 ? { threads: sidebarThreads } : {}),
+      }
+    })
+  }
+
+  private toSummary(
+    row: ChannelRow,
+    viewerAccountId = this.currentActorIds().accountId,
+    preloadedMembers?: MemberRow[],
+    sharedProfiles?: Map<string, { name: string; avatar?: string }>,
+  ): ChannelSummary {
+    return this.buildSummariesBatch(
+      [row],
+      viewerAccountId,
+      preloadedMembers ? new Map([[row.id, preloadedMembers]]) : undefined,
+      sharedProfiles,
+    )[0]!
   }
 
   private isFollowingThread(channelId: string, rootMsgId: string, viewerAccountId: string): boolean {
@@ -1587,16 +1936,54 @@ export class ChannelService {
   listChannels(): ChannelSummary[] {
     const { accountId, workspaceId } = this.currentActorIds()
     if (workspaceId) this.pruneRemovedWorkspaceMembers({ workspaceId })
-    const rows = this.db()
+    const db = this.db()
+    const rows = db
       .prepare(
         `SELECT * FROM channels
          WHERE workspace_id = ?
          ORDER BY updated_at DESC, created_at DESC`,
       )
       .all(workspaceId) as ChannelRow[]
-    return rows
-      .filter((row) => this.canReadChannel(row, accountId))
-      .map((row) => this.toSummary(row, accountId))
+    if (rows.length === 0) return []
+
+    const channelIds = rows.map((r) => r.id)
+    const placeholders = channelIds.map(() => '?').join(', ')
+    const allMembers = db
+      .prepare(
+        `SELECT * FROM channel_members
+         WHERE channel_id IN (${placeholders})
+         ORDER BY added_at ASC, rowid ASC`,
+      )
+      .all(...channelIds) as MemberRow[]
+    const membersByChannel = new Map<string, MemberRow[]>()
+    const memberChannelSet = new Set<string>()
+    const hiddenChannelSet = new Set<string>()
+    for (const m of allMembers) {
+      let list = membersByChannel.get(m.channel_id)
+      if (!list) {
+        list = []
+        membersByChannel.set(m.channel_id, list)
+      }
+      list.push(m)
+      if (m.member_type === 'account' && m.member_id === accountId) {
+        memberChannelSet.add(m.channel_id)
+        if (Number((m as { hidden_at?: number }).hidden_at ?? 0) > 0) {
+          hiddenChannelSet.add(m.channel_id)
+        }
+      }
+    }
+
+    const isInternal =
+      accountId === 'local' || !workspaceId ? true : this.isInternalWorkspaceMember(accountId, workspaceId)
+    const readable = rows.filter((row) => {
+      if (hiddenChannelSet.has(row.id)) return false
+      if (accountId === 'local' || !row.workspace_id) return true
+      if (row.access_mode === 'workspace' && isInternal) return true
+      return memberChannelSet.has(row.id)
+    })
+    if (readable.length === 0) return []
+
+    return this.buildSummariesBatch(readable, accountId, membersByChannel)
       .filter((summary) => !summary.hidden)
       .sort(
         (a, b) =>
@@ -2261,26 +2648,27 @@ export class ChannelService {
     return members
   }
 
-  listMembers(
-    channelId: string,
-    viewerAccountId = this.currentActorIds().accountId,
-    workspaceId?: string,
-    skipPrune = false,
+  private mapMemberRows(
+    rows: MemberRow[],
+    viewerAccountId: string,
+    channelWorkspaceId?: string,
+    sharedProfiles?: Map<string, { name: string; avatar?: string }>,
   ): ChannelMemberView[] {
-    if (!skipPrune) {
-      this.pruneDeletedAgents(channelId)
-      this.pruneRemovedWorkspaceMembers({ channelId })
-    }
-    const channelWorkspaceId =
-      workspaceId ??
-      ((this.db().prepare(`SELECT workspace_id FROM channels WHERE id = ?`).get(channelId) as { workspace_id?: string } | undefined)
-        ?.workspace_id || undefined)
-    const rows = this.db()
-      .prepare(`SELECT * FROM channel_members WHERE channel_id = ? ORDER BY added_at ASC`)
-      .all(channelId) as MemberRow[]
-    return rows.map((row) => {
+    const accountIds = new Set<string>()
+    const agentMetaById = new Map<string, ReturnType<ChannelService['agentMeta']>>()
+    for (const row of rows) {
       if (row.member_type === 'agent') {
         const meta = this.agentMeta(row.member_id)
+        agentMetaById.set(row.member_id, meta)
+        if (meta.ownerAccountId) accountIds.add(meta.ownerAccountId)
+      } else {
+        accountIds.add(row.member_id)
+      }
+    }
+    const profiles = this.resolveAccountProfiles(accountIds, channelWorkspaceId, sharedProfiles)
+    return rows.map((row) => {
+      if (row.member_type === 'agent') {
+        const meta = agentMetaById.get(row.member_id) ?? this.agentMeta(row.member_id)
         return {
           channelId: row.channel_id,
           memberType: 'agent',
@@ -2291,7 +2679,7 @@ export class ChannelService {
           name: meta.name,
           ...(meta.mascot ? { mascot: meta.mascot } : {}),
           ownerAccountId: meta.ownerAccountId,
-          ownerName: this.accountLabel(meta.ownerAccountId, channelWorkspaceId),
+          ownerName: profiles.get(meta.ownerAccountId)?.name ?? this.accountLabel(meta.ownerAccountId, channelWorkspaceId),
           systemPrompt: meta.systemPrompt.slice(0, 300),
           model: meta.model,
           contextMode: normalizeAgentContextMode(row.context_mode),
@@ -2299,7 +2687,8 @@ export class ChannelService {
           isOwn: viewerAccountId === 'local' || meta.ownerAccountId === viewerAccountId || meta.ownerAccountId === 'local',
         }
       }
-      const memberAvatar = this.accountAvatar(row.member_id, channelWorkspaceId)
+      const prof = profiles.get(row.member_id)
+      const memberAvatar = prof ? prof.avatar : this.accountAvatar(row.member_id, channelWorkspaceId)
       return {
         channelId: row.channel_id,
         memberType: 'account',
@@ -2307,12 +2696,44 @@ export class ChannelService {
         role: (row.role as ChannelMemberRole) || 'member',
         addedBy: row.added_by,
         addedAt: row.added_at,
-        name: this.accountLabel(row.member_id, channelWorkspaceId),
+        name: prof?.name ?? this.accountLabel(row.member_id, channelWorkspaceId),
         ...(memberAvatar ? { avatar: memberAvatar } : {}),
         isOwn: row.member_id === viewerAccountId,
         lastReadSeq: Number(row.last_read_seq ?? 0),
       }
     })
+  }
+
+  private loadMemberRows(channelId: string, skipPrune = false): MemberRow[] {
+    if (!skipPrune) {
+      this.pruneRemovedWorkspaceMembers({ channelId })
+    }
+    const db = this.db()
+    let rows = db
+      .prepare(`SELECT * FROM channel_members WHERE channel_id = ? ORDER BY added_at ASC, rowid ASC`)
+      .all(channelId) as MemberRow[]
+    if (!skipPrune && rows.some((r) => r.member_type === 'agent')) {
+      const pruned = this.pruneDeletedAgents(channelId)
+      if (pruned.length > 0) {
+        const prunedSet = new Set(pruned)
+        rows = rows.filter((r) => !(r.member_type === 'agent' && prunedSet.has(r.member_id)))
+      }
+    }
+    return rows
+  }
+
+  listMembers(
+    channelId: string,
+    viewerAccountId = this.currentActorIds().accountId,
+    workspaceId?: string,
+    skipPrune = false,
+  ): ChannelMemberView[] {
+    const rows = this.loadMemberRows(channelId, skipPrune)
+    const channelWorkspaceId =
+      workspaceId ??
+      ((this.db().prepare(`SELECT workspace_id FROM channels WHERE id = ?`).get(channelId) as { workspace_id?: string } | undefined)
+        ?.workspace_id || undefined)
+    return this.mapMemberRows(rows, viewerAccountId, channelWorkspaceId)
   }
 
   private requireChannelRow(channelId: string, accountId: string): ChannelRow {
@@ -2326,27 +2747,30 @@ export class ChannelService {
   getChannelDetail(channelId: string, limit = 100): ChannelDetailPayload {
     const { accountId } = this.currentActorIds()
     const row = this.requireChannelRow(channelId, accountId)
-    const members = this.listMembers(channelId, accountId, row.workspace_id)
-    const page = this.listMessagesPage(channelId, accountId, limit)
+    const sharedProfiles = new Map<string, { name: string; avatar?: string }>()
+    const memberRows = this.loadMemberRows(channelId)
+    const members = this.mapMemberRows(memberRows, accountId, row.workspace_id, sharedProfiles)
+    const page = this.listMessagesPageForRow(row, accountId, limit, undefined, sharedProfiles)
     const activities = this.listActivities(channelId, accountId)
+    const summary = this.toSummary(row, accountId, memberRows, sharedProfiles)
     return {
-      channel: this.toSummary(row, accountId),
+      channel: summary,
       members,
       messages: page.messages,
       hasMoreMessages: page.hasMore,
       activities,
       myAccountId: accountId,
-      canManageMembers: this.canManageChannel(row, accountId),
+      canManageMembers: Boolean(summary.canManage),
     }
   }
 
-  listMessagesPage(
-    channelId: string,
-    viewerAccountId = this.currentActorIds().accountId,
+  private listMessagesPageForRow(
+    ch: ChannelRow,
+    viewerAccountId: string,
     limit = 100,
     beforeSeq?: number,
+    sharedProfiles?: Map<string, { name: string; avatar?: string }>,
   ): { messages: ChannelMessageView[]; hasMore: boolean } {
-    const ch = this.requireChannelRow(channelId, viewerAccountId)
     const safeLimit = Math.min(200, Math.max(1, limit))
     const hasCursor = typeof beforeSeq === 'number' && Number.isFinite(beforeSeq) && beforeSeq > 0
     const rawRows = (hasCursor
@@ -2357,7 +2781,7 @@ export class ChannelService {
              ORDER BY seq DESC
              LIMIT ?`,
           )
-          .all(channelId, viewerAccountId, Math.floor(beforeSeq!), safeLimit + 1)
+          .all(ch.id, viewerAccountId, Math.floor(beforeSeq!), safeLimit + 1)
       : this.db()
           .prepare(
             `SELECT * FROM channel_messages
@@ -2365,15 +2789,25 @@ export class ChannelService {
              ORDER BY seq DESC
              LIMIT ?`,
           )
-          .all(channelId, viewerAccountId, safeLimit + 1)) as MessageRow[]
+          .all(ch.id, viewerAccountId, safeLimit + 1)) as MessageRow[]
     const hasMore = rawRows.length > safeLimit
     const sliced = (hasMore ? rawRows.slice(0, safeLimit) : rawRows).reverse()
     const byId = new Map<string, MessageRow>()
     for (const r of sliced) byId.set(r.id, r)
     return {
-      messages: sliced.map((row) => this.hydrateMessage(row, byId, ch.workspace_id, viewerAccountId)),
+      messages: this.hydrateMessagesBatch(sliced, byId, ch.workspace_id, viewerAccountId, sharedProfiles),
       hasMore,
     }
+  }
+
+  listMessagesPage(
+    channelId: string,
+    viewerAccountId = this.currentActorIds().accountId,
+    limit = 100,
+    beforeSeq?: number,
+  ): { messages: ChannelMessageView[]; hasMore: boolean } {
+    const ch = this.requireChannelRow(channelId, viewerAccountId)
+    return this.listMessagesPageForRow(ch, viewerAccountId, limit, beforeSeq)
   }
 
   listMessagesAround(
@@ -2388,7 +2822,7 @@ export class ChannelService {
       .prepare(`SELECT seq FROM channel_messages WHERE id = ? AND channel_id = ?`)
       .get(targetMessageId, channelId) as { seq?: number } | undefined
     if (!target || typeof target.seq !== 'number') {
-      return this.listMessagesPage(channelId, viewerAccountId, limit)
+      return this.listMessagesPageForRow(ch, viewerAccountId, limit)
     }
     const half = Math.max(10, Math.floor(limit / 2))
     const before = (
@@ -2415,7 +2849,7 @@ export class ChannelService {
     const byId = new Map<string, MessageRow>()
     for (const r of combined) byId.set(r.id, r)
     return {
-      messages: combined.map((row) => this.hydrateMessage(row, byId, ch.workspace_id, viewerAccountId)),
+      messages: this.hydrateMessagesBatch(combined, byId, ch.workspace_id, viewerAccountId),
       hasMore,
     }
   }
@@ -2454,118 +2888,337 @@ export class ChannelService {
     }))
   }
 
+  private hydrateMessagesBatch(
+    rows: MessageRow[],
+    lookup: Map<string, MessageRow> | undefined,
+    workspaceId: string | undefined,
+    viewerAccountId = this.currentActorIds().accountId,
+    sharedProfiles?: Map<string, { name: string; avatar?: string }>,
+  ): ChannelMessageView[] {
+    if (rows.length === 0) return []
+    const db = this.db()
+    const channelId = rows[0]!.channel_id
+    const sameChannel = rows.every((r) => r.channel_id === channelId)
+    const channelWorkspaceId =
+      workspaceId ??
+      ((db.prepare(`SELECT workspace_id FROM channels WHERE id = ?`).get(channelId) as { workspace_id?: string } | undefined)
+        ?.workspace_id || undefined)
+
+    // 1. 批量补全不在当前页 lookup 中的 reply_to_id 目标消息
+    const effectiveLookup = new Map<string, MessageRow>()
+    if (lookup) {
+      for (const [k, v] of lookup) effectiveLookup.set(k, v)
+    }
+    for (const r of rows) effectiveLookup.set(r.id, r)
+    const missingReplyIds = [...new Set(rows.map((r) => r.reply_to_id).filter((id) => Boolean(id) && !effectiveLookup.has(id)))]
+    if (missingReplyIds.length > 0) {
+      const ph = missingReplyIds.map(() => '?').join(', ')
+      const replyRows = db
+        .prepare(`SELECT * FROM channel_messages WHERE id IN (${ph})`)
+        .all(...missingReplyIds) as MessageRow[]
+      for (const rr of replyRows) effectiveLookup.set(rr.id, rr)
+    }
+
+    // 2. 批量拉取主消息对应的讨论串回复（一次查询替代 N 次）
+    const rootCandidates = rows.filter((r) => !String(r.thread_root_id ?? '').trim() && !r.ephemeral_to)
+    const threadRepliesByRoot = new Map<string, Array<{ sender_type: string; sender_id: string; created_at: number }>>()
+    if (rootCandidates.length > 0) {
+      const rootIds = rootCandidates.map((r) => r.id)
+      const ph = rootIds.map(() => '?').join(', ')
+      const replyRows = (sameChannel
+        ? db
+            .prepare(
+              `SELECT thread_root_id, sender_type, sender_id, created_at FROM channel_messages
+               WHERE channel_id = ? AND thread_root_id IN (${ph}) AND ephemeral_to = '' AND deleted_at = 0
+               ORDER BY seq ASC`,
+            )
+            .all(channelId, ...rootIds)
+        : db
+            .prepare(
+              `SELECT thread_root_id, sender_type, sender_id, created_at FROM channel_messages
+               WHERE thread_root_id IN (${ph}) AND ephemeral_to = '' AND deleted_at = 0
+               ORDER BY seq ASC`,
+            )
+            .all(...rootIds)) as Array<{ thread_root_id: string; sender_type: string; sender_id: string; created_at: number }>
+      for (const rr of replyRows) {
+        let list = threadRepliesByRoot.get(rr.thread_root_id)
+        if (!list) {
+          list = []
+          threadRepliesByRoot.set(rr.thread_root_id, list)
+        }
+        list.push(rr)
+      }
+    }
+
+    // 3. 批量拉取仅存在回复的根消息的关注状态
+    const followStateByRoot = new Map<string, string>()
+    if (viewerAccountId && threadRepliesByRoot.size > 0) {
+      const activeRootIds = [...threadRepliesByRoot.keys()]
+      const ph = activeRootIds.map(() => '?').join(', ')
+      const followRows = db
+        .prepare(
+          `SELECT root_message_id, state FROM channel_thread_follows
+           WHERE account_id = ? AND root_message_id IN (${ph})`,
+        )
+        .all(viewerAccountId, ...activeRootIds) as Array<{ root_message_id: string; state: string }>
+      for (const fr of followRows) followStateByRoot.set(fr.root_message_id, fr.state)
+    }
+
+    // 4. 批量拉取表情回应与收藏状态（各一次查询替代 N 次）
+    const activeMsgIds = rows.filter((r) => Number(r.deleted_at ?? 0) === 0 && !r.ephemeral_to).map((r) => r.id)
+    const reactionsByMsg = new Map<string, Array<{ emoji: string; account_id: string }>>()
+    const savedMsgIds = new Set<string>()
+    if (activeMsgIds.length > 0) {
+      const ph = activeMsgIds.map(() => '?').join(', ')
+      const reactRows = (sameChannel
+        ? db
+            .prepare(
+              `SELECT message_id, emoji, account_id FROM channel_message_reactions
+               WHERE channel_id = ? AND message_id IN (${ph})
+               ORDER BY created_at ASC`,
+            )
+            .all(channelId, ...activeMsgIds)
+        : db
+            .prepare(
+              `SELECT message_id, emoji, account_id FROM channel_message_reactions
+               WHERE message_id IN (${ph})
+               ORDER BY created_at ASC`,
+            )
+            .all(...activeMsgIds)) as Array<{ message_id: string; emoji: string; account_id: string }>
+      for (const rr of reactRows) {
+        let list = reactionsByMsg.get(rr.message_id)
+        if (!list) {
+          list = []
+          reactionsByMsg.set(rr.message_id, list)
+        }
+        list.push({ emoji: rr.emoji, account_id: rr.account_id })
+      }
+
+      const savedRows = db
+        .prepare(
+          `SELECT message_id FROM channel_saved_messages
+           WHERE account_id = ? AND message_id IN (${ph})`,
+        )
+        .all(viewerAccountId, ...activeMsgIds) as Array<{ message_id: string }>
+      for (const sr of savedRows) savedMsgIds.add(sr.message_id)
+    }
+
+    // 5. 批量内缓存成员昵称/头像、Agent 元数据与 Webhook 名称
+    const neededAccountIds = new Set<string>()
+    for (const r of rows) {
+      if (r.sender_type === 'account' && r.sender_id) neededAccountIds.add(r.sender_id)
+      if (r.pinned_by) neededAccountIds.add(r.pinned_by)
+      if (r.reply_to_id) {
+        const target = effectiveLookup.get(r.reply_to_id)
+        if (target?.sender_type === 'account' && target.sender_id) neededAccountIds.add(target.sender_id)
+      }
+    }
+    for (const tRows of threadRepliesByRoot.values()) {
+      for (const tr of tRows) {
+        if (tr.sender_type === 'account' && tr.sender_id) neededAccountIds.add(tr.sender_id)
+      }
+    }
+    for (const rRows of reactionsByMsg.values()) {
+      for (const rr of rRows) {
+        if (rr.account_id) neededAccountIds.add(rr.account_id)
+      }
+    }
+    const profiles = this.resolveAccountProfiles(neededAccountIds, channelWorkspaceId, sharedProfiles)
+    const agentCache = new Map<string, ReturnType<ChannelService['agentMeta']>>()
+    const webhookCache = new Map<string, string>()
+
+    const getLabel = (accId: string) => {
+      const hit = profiles.get(accId)
+      if (hit) return hit.name
+      return this.accountLabel(accId, channelWorkspaceId)
+    }
+    const getAvatar = (accId: string) => {
+      if (profiles.has(accId)) return profiles.get(accId)!.avatar
+      return this.accountAvatar(accId, channelWorkspaceId)
+    }
+    const getAgent = (agentId: string) => {
+      let cached = agentCache.get(agentId)
+      if (!cached) {
+        cached = this.agentMeta(agentId)
+        agentCache.set(agentId, cached)
+      }
+      return cached
+    }
+    const getWebhook = (webhookId: string, fallback?: string) => {
+      const k = `${webhookId}\0${fallback ?? ''}`
+      if (webhookCache.has(k)) return webhookCache.get(k)!
+      const val = this.webhookLabel(webhookId, fallback)
+      webhookCache.set(k, val)
+      return val
+    }
+
+    return rows.map((row) => {
+      const meta = safeJsonParse<ChannelMessageMeta>(row.meta_json, {})
+      let senderName = ''
+      let senderAvatar: string | undefined
+      let senderMascot: SessionMascot | undefined
+      if (row.sender_type === 'agent') {
+        const ameta = getAgent(row.sender_id)
+        senderName = ameta.name
+        senderMascot = ameta.mascot
+      } else if (row.sender_type === 'account') {
+        senderName = getLabel(row.sender_id)
+        senderAvatar = getAvatar(row.sender_id)
+      } else if (row.sender_type === 'webhook') {
+        senderName = getWebhook(row.sender_id, meta.webhookName)
+      } else if (row.sender_id) {
+        const ameta = getAgent(row.sender_id)
+        senderName = ameta.name
+        senderMascot = ameta.mascot
+      } else {
+        senderName = '系统'
+      }
+
+      let replyPreview: ChannelMessageView['replyPreview'] = null
+      if (row.reply_to_id) {
+        const target = effectiveLookup.get(row.reply_to_id)
+        if (target && !target.ephemeral_to) {
+          const targetMeta = safeJsonParse<ChannelMessageMeta>(target.meta_json, {})
+          const targetName =
+            target.sender_type === 'agent'
+              ? getAgent(target.sender_id).name
+              : target.sender_type === 'account'
+                ? getLabel(target.sender_id)
+                : target.sender_type === 'webhook'
+                  ? getWebhook(target.sender_id, targetMeta.webhookName)
+                  : '系统'
+          const targetDeleted = Number(target.deleted_at ?? 0) > 0
+          replyPreview = {
+            id: target.id,
+            senderType: target.sender_type as ChannelMessageView['senderType'],
+            senderId: target.sender_id,
+            senderName: targetName,
+            text: targetDeleted ? '此消息已撤回' : target.text.slice(0, 120),
+          }
+        }
+      }
+
+      let viaAgentId: string | undefined
+      let viaAgentName: string | undefined
+      let viaAgentMascot: SessionMascot | undefined
+      if (meta.viaAgentId) {
+        viaAgentId = String(meta.viaAgentId).trim() || undefined
+        if (viaAgentId) {
+          const viaMeta = getAgent(viaAgentId)
+          viaAgentName = (viaMeta.name && viaMeta.name !== viaAgentId ? viaMeta.name : '') || meta.viaAgentName || viaMeta.name
+          viaAgentMascot = viaMeta.mascot
+        }
+      }
+
+      const attachments = safeJsonParse<ChannelAttachment[]>(row.attachments_json, [])
+      const editedAt = Number(row.edited_at ?? 0)
+      const deletedAt = Number(row.deleted_at ?? 0)
+      const pinnedAt = Number(row.pinned_at ?? 0)
+      const pinnedBy = String(row.pinned_by ?? '').trim()
+      const threadRootId = String(row.thread_root_id ?? '').trim()
+
+      let threadSummary: ChannelThreadSummary | undefined
+      if (!threadRootId && !row.ephemeral_to) {
+        const tRows = threadRepliesByRoot.get(row.id)
+        if (tRows && tRows.length > 0) {
+          const seen = new Set<string>()
+          const participantNames: string[] = []
+          let lastReplyAt = 0
+          let participated = row.sender_type === 'account' && row.sender_id === viewerAccountId && deletedAt === 0
+          for (const tr of tRows) {
+            if (tr.created_at > lastReplyAt) lastReplyAt = tr.created_at
+            if (!participated && tr.sender_type === 'account' && tr.sender_id === viewerAccountId) {
+              participated = true
+            }
+            const key = `${tr.sender_type}:${tr.sender_id}`
+            if (seen.has(key)) continue
+            seen.add(key)
+            if (participantNames.length < 6) {
+              const name =
+                tr.sender_type === 'agent'
+                  ? getAgent(tr.sender_id).name
+                  : tr.sender_type === 'account'
+                    ? getLabel(tr.sender_id)
+                    : tr.sender_type === 'webhook'
+                      ? getWebhook(tr.sender_id)
+                      : '系统'
+              participantNames.push(name)
+            }
+          }
+          const explicitState = followStateByRoot.get(row.id)
+          const following = explicitState ? explicitState === 'follow' : participated
+          threadSummary = {
+            replyCount: tRows.length,
+            lastReplyAt,
+            participantNames,
+            ...(viewerAccountId ? { following } : {}),
+          }
+        }
+      }
+
+      let reactions: ChannelReactionSummary[] = []
+      if (deletedAt === 0 && !row.ephemeral_to) {
+        const rRows = reactionsByMsg.get(row.id)
+        if (rRows && rRows.length > 0) {
+          const grouped = new Map<string, { accountIds: string[]; accountNames: string[] }>()
+          for (const rr of rRows) {
+            let bucket = grouped.get(rr.emoji)
+            if (!bucket) {
+              bucket = { accountIds: [], accountNames: [] }
+              grouped.set(rr.emoji, bucket)
+            }
+            if (!bucket.accountIds.includes(rr.account_id)) {
+              bucket.accountIds.push(rr.account_id)
+              bucket.accountNames.push(getLabel(rr.account_id))
+            }
+          }
+          reactions = [...grouped.entries()].map(([emoji, bucket]) => ({
+            emoji,
+            count: bucket.accountIds.length,
+            reactedByMe: bucket.accountIds.includes(viewerAccountId),
+            accountIds: bucket.accountIds,
+            accountNames: bucket.accountNames,
+          }))
+        }
+      }
+
+      return {
+        id: row.id,
+        channelId: row.channel_id,
+        seq: row.seq,
+        senderType: row.sender_type as ChannelMessageView['senderType'],
+        senderId: row.sender_id,
+        senderName,
+        ...(senderAvatar ? { senderAvatar } : {}),
+        ...(senderMascot ? { senderMascot } : {}),
+        ...(viaAgentId ? { viaAgentId, ...(viaAgentName ? { viaAgentName } : {}), ...(viaAgentMascot ? { viaAgentMascot } : {}) } : {}),
+        replyToId: row.reply_to_id,
+        replyPreview,
+        ...(threadRootId ? { threadRootId } : {}),
+        ...(threadSummary ? { threadSummary } : {}),
+        text: deletedAt > 0 ? '' : row.text,
+        mentions: safeJsonParse<ChannelMention[]>(row.mentions_json, []),
+        ...(deletedAt === 0 && attachments.length ? { attachments } : {}),
+        ...(reactions.length ? { reactions } : {}),
+        ...(pinnedAt > 0 ? { pinnedAt, ...(pinnedBy ? { pinnedBy, pinnedByName: getLabel(pinnedBy) } : {}) } : {}),
+        ...(savedMsgIds.has(row.id) ? { savedByMe: true } : {}),
+        traceId: row.trace_id,
+        ephemeralTo: row.ephemeral_to,
+        ...(Object.keys(meta).length ? { meta } : {}),
+        ...(editedAt > 0 ? { editedAt } : {}),
+        ...(deletedAt > 0 ? { deletedAt } : {}),
+        createdAt: row.created_at,
+      }
+    })
+  }
+
   private hydrateMessage(
     row: MessageRow,
     lookup?: Map<string, MessageRow>,
     workspaceId?: string,
     viewerAccountId = this.currentActorIds().accountId,
   ): ChannelMessageView {
-    const channelWorkspaceId =
-      workspaceId ??
-      ((this.db().prepare(`SELECT workspace_id FROM channels WHERE id = ?`).get(row.channel_id) as { workspace_id?: string } | undefined)
-        ?.workspace_id || undefined)
-    const meta = safeJsonParse<ChannelMessageMeta>(row.meta_json, {})
-    let senderName = ''
-    let senderAvatar: string | undefined
-    let senderMascot: SessionMascot | undefined
-    if (row.sender_type === 'agent') {
-      const ameta = this.agentMeta(row.sender_id)
-      senderName = ameta.name
-      senderMascot = ameta.mascot
-    } else if (row.sender_type === 'account') {
-      senderName = this.accountLabel(row.sender_id, channelWorkspaceId)
-      senderAvatar = this.accountAvatar(row.sender_id, channelWorkspaceId)
-    } else if (row.sender_type === 'webhook') {
-      senderName = this.webhookLabel(row.sender_id, meta.webhookName)
-    } else if (row.sender_id) {
-      const ameta = this.agentMeta(row.sender_id)
-      senderName = ameta.name
-      senderMascot = ameta.mascot
-    } else {
-      senderName = '系统'
-    }
-
-    let replyPreview: ChannelMessageView['replyPreview'] = null
-    if (row.reply_to_id) {
-      const target =
-        lookup?.get(row.reply_to_id) ??
-        (this.db().prepare(`SELECT * FROM channel_messages WHERE id = ?`).get(row.reply_to_id) as MessageRow | undefined)
-      if (target && !target.ephemeral_to) {
-        const targetMeta = safeJsonParse<ChannelMessageMeta>(target.meta_json, {})
-        const targetName =
-          target.sender_type === 'agent'
-            ? this.agentMeta(target.sender_id).name
-            : target.sender_type === 'account'
-              ? this.accountLabel(target.sender_id, channelWorkspaceId)
-              : target.sender_type === 'webhook'
-                ? this.webhookLabel(target.sender_id, targetMeta.webhookName)
-                : '系统'
-        const targetDeleted = Number(target.deleted_at ?? 0) > 0
-        replyPreview = {
-          id: target.id,
-          senderType: target.sender_type as ChannelMessageView['senderType'],
-          senderId: target.sender_id,
-          senderName: targetName,
-          text: targetDeleted ? '此消息已撤回' : target.text.slice(0, 120),
-        }
-      }
-    }
-
-    let viaAgentId: string | undefined
-    let viaAgentName: string | undefined
-    let viaAgentMascot: SessionMascot | undefined
-    if (meta.viaAgentId) {
-      viaAgentId = String(meta.viaAgentId).trim() || undefined
-      if (viaAgentId) {
-        const viaMeta = this.agentMeta(viaAgentId)
-        viaAgentName = (viaMeta.name && viaMeta.name !== viaAgentId ? viaMeta.name : '') || meta.viaAgentName || viaMeta.name
-        viaAgentMascot = viaMeta.mascot
-      }
-    }
-    const attachments = safeJsonParse<ChannelAttachment[]>(row.attachments_json, [])
-    const editedAt = Number(row.edited_at ?? 0)
-    const deletedAt = Number(row.deleted_at ?? 0)
-    const pinnedAt = Number(row.pinned_at ?? 0)
-    const pinnedBy = String(row.pinned_by ?? '').trim()
-    const threadRootId = String(row.thread_root_id ?? '').trim()
-    const threadSummary =
-      !threadRootId && !row.ephemeral_to
-        ? this.threadSummaryForMessage(row.channel_id, row.id, channelWorkspaceId, viewerAccountId)
-        : undefined
-    const reactions = deletedAt === 0 && !row.ephemeral_to ? this.reactionsForMessage(row.id, viewerAccountId, channelWorkspaceId) : []
-    const savedRow =
-      deletedAt === 0 && !row.ephemeral_to
-        ? (this.db()
-            .prepare(`SELECT 1 FROM channel_saved_messages WHERE account_id = ? AND message_id = ? LIMIT 1`)
-            .get(viewerAccountId, row.id) as { 1?: number } | undefined)
-        : undefined
-    return {
-      id: row.id,
-      channelId: row.channel_id,
-      seq: row.seq,
-      senderType: row.sender_type as ChannelMessageView['senderType'],
-      senderId: row.sender_id,
-      senderName,
-      ...(senderAvatar ? { senderAvatar } : {}),
-      ...(senderMascot ? { senderMascot } : {}),
-      ...(viaAgentId ? { viaAgentId, ...(viaAgentName ? { viaAgentName } : {}), ...(viaAgentMascot ? { viaAgentMascot } : {}) } : {}),
-      replyToId: row.reply_to_id,
-      replyPreview,
-      ...(threadRootId ? { threadRootId } : {}),
-      ...(threadSummary ? { threadSummary } : {}),
-      text: deletedAt > 0 ? '' : row.text,
-      mentions: safeJsonParse<ChannelMention[]>(row.mentions_json, []),
-      ...(deletedAt === 0 && attachments.length ? { attachments } : {}),
-      ...(reactions.length ? { reactions } : {}),
-      ...(pinnedAt > 0 ? { pinnedAt, ...(pinnedBy ? { pinnedBy, pinnedByName: this.accountLabel(pinnedBy, channelWorkspaceId) } : {}) } : {}),
-      ...(savedRow ? { savedByMe: true } : {}),
-      traceId: row.trace_id,
-      ephemeralTo: row.ephemeral_to,
-      ...(Object.keys(meta).length ? { meta } : {}),
-      ...(editedAt > 0 ? { editedAt } : {}),
-      ...(deletedAt > 0 ? { deletedAt } : {}),
-      createdAt: row.created_at,
-    }
+    return this.hydrateMessagesBatch([row], lookup, workspaceId, viewerAccountId)[0]!
   }
 
   private threadSummaryForMessage(
@@ -2631,10 +3284,11 @@ export class ChannelService {
       .all(channelId, rootRow.id, accountId) as MessageRow[]
     const lookup = new Map<string, MessageRow>([[rootRow.id, rootRow]])
     for (const r of replyRows) lookup.set(r.id, r)
+    const hydratedAll = this.hydrateMessagesBatch([rootRow, ...replyRows], lookup, ch.workspace_id, accountId)
     return {
       channelId,
-      root: this.hydrateMessage(rootRow, lookup, ch.workspace_id, accountId),
-      replies: replyRows.map((r) => this.hydrateMessage(r, lookup, ch.workspace_id, accountId)),
+      root: hydratedAll[0]!,
+      replies: hydratedAll.slice(1),
       following: this.isFollowingThread(channelId, rootRow.id, accountId),
     }
   }
@@ -3059,7 +3713,7 @@ export class ChannelService {
          ORDER BY pinned_at DESC LIMIT 50`,
       )
       .all(channelId) as MessageRow[]
-    return rows.map((r) => this.hydrateMessage(r, undefined, ch.workspace_id, accountId))
+    return this.hydrateMessagesBatch(rows, undefined, ch.workspace_id, accountId)
   }
 
   toggleSaveMessage(channelId: string, messageId: string): { ok: true; saved: boolean; messageId: string } {
@@ -3127,7 +3781,7 @@ export class ChannelService {
           )
     )
     if (readableChannels.length === 0) return []
-    const chMap = new Map(readableChannels.map((c) => [c.id, this.toSummary(c, accountId)]))
+    const chMap = new Map(this.buildSummariesBatch(readableChannels, accountId).map((s) => [s.id, s]))
     const placeholders = readableChannels.map(() => '?').join(',')
     const pattern = `%${q.replace(/[%_\\]/g, '\\$&')}%`
     const params: Array<string | number> = [...readableChannels.map((c) => c.id), pattern, pattern]
