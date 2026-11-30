@@ -28,15 +28,19 @@ import { chromeIcon } from './chrome-icon.ts'
 import { applyNoticeClick, isActionableApprovalNotice, markAllNoticesRead, noticeIdOf } from './notice-open.ts'
 import { NoticeApprovalModal } from './notice-approval-modal.tsx'
 import {
+  SHELL_LAYOUTS,
   THEME_ACCENTS,
   applyAccent,
+  applyLayout,
   applyTheme,
   getThemeVersion,
   persistAccent,
   persistTheme,
   readAccent,
+  readLayout,
   readTheme,
   subscribeTheme,
+  type ShellLayoutMode,
   type ThemeAccent,
   type ThemeMode,
 } from './theme.ts'
@@ -2848,6 +2852,7 @@ export function ShellSettingsAppearance() {
   useSyncExternalStore(subscribeTheme, getThemeVersion, () => 0)
   const theme = readTheme()
   const accent = readAccent()
+  const layout = readLayout()
 
   const pickTheme = (next: ThemeMode) => {
     applyTheme(next)
@@ -2859,11 +2864,15 @@ export function ShellSettingsAppearance() {
     void persistAccent(next).catch(() => {})
   }
 
+  const pickLayout = (next: ShellLayoutMode) => {
+    applyLayout(next)
+  }
+
   return (
     <section className="settings-account" data-testid="settings-appearance">
       <header className="settings-account-head">
         <h3 className="settings-account-title">样式</h3>
-        <p className="settings-muted settings-account-lead">调整日间/夜间模式和界面主题色。</p>
+        <p className="settings-muted settings-account-lead">调整日间/夜间模式、主题色和工作台布局。</p>
       </header>
       <div className="settings-account-row is-stacked">
         <div className="settings-account-copy">
@@ -2912,6 +2921,32 @@ export function ShellSettingsAppearance() {
             >
               <span className="settings-accent-dot" style={{ background: item.colorVar }} aria-hidden />
               <span>{item.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="settings-account-row is-stacked">
+        <div className="settings-account-copy">
+          <p className="settings-account-label">界面布局</p>
+          <p className="settings-muted settings-account-hint">切换侧边栏、会话与检查器的左右排布，支持检查器居左或完全右中左镜像。</p>
+        </div>
+        <div className="settings-layout-grid" role="group" aria-label="界面布局" data-testid="settings-layout-grid">
+          {SHELL_LAYOUTS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`settings-layout-card${layout === item.id ? ' is-on' : ''}`}
+              aria-pressed={layout === item.id}
+              data-testid={`settings-layout-${item.id}`}
+              onClick={() => pickLayout(item.id)}
+            >
+              <span className="settings-layout-preview" aria-hidden>
+                {item.columns.map((col) => (
+                  <span key={col} className={`settings-layout-pane is-${col}`} />
+                ))}
+              </span>
+              <span className="settings-layout-name">{item.label}</span>
+              <span className="settings-layout-hint">{item.hint}</span>
             </button>
           ))}
         </div>

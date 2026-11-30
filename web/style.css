@@ -3039,6 +3039,85 @@ body {
   box-shadow: 0 0 0 2px var(--biu-color-emphasis);
 }
 
+.settings-layout-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.settings-layout-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  border: 0;
+  border-radius: var(--biu-radius-lg);
+  padding: 8px;
+  background: var(--biu-color-bg);
+  color: var(--biu-color-text);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--biu-color-text) 12%, transparent);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: box-shadow 0.14s ease, background-color 0.14s ease;
+}
+
+.settings-layout-card:hover {
+  background: var(--biu-color-bg-subtle);
+}
+
+.settings-layout-card.is-on {
+  box-shadow: 0 0 0 2px var(--biu-color-emphasis);
+}
+
+.settings-layout-preview {
+  display: grid;
+  grid-template-columns: 20% 42% 38%;
+  gap: 3px;
+  height: 54px;
+  padding: 5px;
+  border-radius: 6px;
+  border: 1px solid var(--biu-color-border);
+  background: var(--biu-color-bg-subtle);
+}
+
+.settings-layout-card[data-testid="settings-layout-inspector-left"] .settings-layout-preview {
+  grid-template-columns: 20% 38% 42%;
+}
+
+.settings-layout-card[data-testid="settings-layout-mirrored"] .settings-layout-preview {
+  grid-template-columns: 38% 42% 20%;
+}
+
+.settings-layout-pane {
+  display: block;
+  border-radius: 3px;
+  background: var(--biu-color-bg);
+  border: 1px solid color-mix(in srgb, var(--biu-color-text) 10%, transparent);
+}
+
+.settings-layout-pane.is-sidebar {
+  background: color-mix(in srgb, var(--biu-color-text) 8%, transparent);
+}
+
+.settings-layout-pane.is-inspector {
+  background: color-mix(in srgb, var(--biu-color-emphasis) 14%, var(--biu-color-bg));
+  border-color: color-mix(in srgb, var(--biu-color-emphasis) 32%, transparent);
+}
+
+.settings-layout-name {
+  font-size: var(--biu-font-size-3);
+  font-weight: var(--biu-font-weight-medium);
+  color: var(--biu-color-text);
+  line-height: 1.25;
+}
+
+.settings-layout-hint {
+  font-size: 11px;
+  color: var(--biu-color-text-subtle);
+  line-height: 1.2;
+}
+
 /* 预览卡自己的浅色/深色，不跟当前 html.dark 走 */
 .settings-theme-card[data-theme-card="light"] {
   color-scheme: light;
@@ -5901,6 +5980,54 @@ html.dark .shell-workspace-menu-action svg {
 }
 .app-shell-agent.is-inspector-open.is-inspector-overlay {
   grid-template-columns: var(--sidebar-col, 0px) minmax(0, 1fr) 0px;
+}
+
+/* 界面布局：检查器居左 [侧栏 | 检查器 | 会话] */
+[data-shell-layout="inspector-left"] .app-shell-agent {
+  grid-template-columns: var(--sidebar-col, 0px) var(--inspector-width, 0px) minmax(0, 1fr);
+}
+[data-shell-layout="inspector-left"] .app-shell-agent.is-inspector-open {
+  grid-template-columns: var(--sidebar-col, 0px) minmax(var(--biu-inspector-min), 1fr) minmax(var(--biu-center-min), var(--center-col, 1fr));
+}
+[data-shell-layout="inspector-left"] .app-shell-agent.is-inspector-open.is-inspector-overlay {
+  grid-template-columns: var(--sidebar-col, 0px) 0px minmax(0, 1fr);
+}
+[data-shell-layout="inspector-left"] .app-shell-agent>.session-inspector {
+  grid-column: 2;
+  border-left: 0;
+  border-right: var(--biu-stroke-width) solid var(--biu-color-border);
+}
+[data-shell-layout="inspector-left"] .app-shell-agent>main {
+  grid-column: 3;
+}
+[data-shell-layout="inspector-left"] .inspector-resize,
+[data-shell-layout="mirrored"] .inspector-resize {
+  left: auto;
+  right: -1px;
+}
+[data-shell-layout="inspector-left"] .inspector-resize::after,
+[data-shell-layout="mirrored"] .inspector-resize::after {
+  left: auto;
+  right: -3px;
+}
+
+/* 界面布局：镜像（右中左）[检查器 | 会话 | 侧栏] */
+[data-shell-layout="mirrored"] .app-shell-agent {
+  grid-template-columns: var(--inspector-width, 0px) minmax(0, 1fr) var(--sidebar-col, 0px);
+}
+[data-shell-layout="mirrored"] .app-shell-agent.is-inspector-open {
+  grid-template-columns: minmax(var(--biu-inspector-min), 1fr) minmax(var(--biu-center-min), var(--center-col, 1fr)) var(--sidebar-col, 0px);
+}
+[data-shell-layout="mirrored"] .app-shell-agent.is-inspector-open.is-inspector-overlay {
+  grid-template-columns: 0px minmax(0, 1fr) var(--sidebar-col, 0px);
+}
+[data-shell-layout="mirrored"] .app-shell-agent>.session-inspector {
+  grid-column: 1;
+  border-left: 0;
+  border-right: var(--biu-stroke-width) solid var(--biu-color-border);
+}
+[data-shell-layout="mirrored"] .app-shell-agent>main {
+  grid-column: 2;
 }
 
 .app-shell-agent.is-resizing,

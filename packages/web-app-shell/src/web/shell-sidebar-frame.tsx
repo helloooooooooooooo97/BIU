@@ -12,6 +12,7 @@ import {
   shouldKeepSidebarFlyout,
 } from './sidebar-flyout.ts'
 import { shellColumnStartWidth } from './chat-overlay.ts'
+import { readLayout } from './theme.ts'
 
 export type ShellSidebarFrameProps = {
   visible: boolean
@@ -70,7 +71,8 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
     const onMove = (event: PointerEvent) => {
       const drag = dragRef.current
       if (!drag) return
-      const next = drag.startWidth + (event.clientX - drag.startX)
+      const delta = readLayout() === 'mirrored' ? drag.startX - event.clientX : event.clientX - drag.startX
+      const next = drag.startWidth + delta
       drag.last = next
       if (onWidthLive) onWidthLive(next)
       else onWidthChange?.(next)
@@ -130,7 +132,15 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
       }
       if (
         isSidebarFlyoutKeepTarget(event.target, host) ||
-        shouldKeepSidebarFlyout(event.clientX, event.clientY, peekRef.current, width, window.innerWidth, window.innerHeight)
+        shouldKeepSidebarFlyout(
+          event.clientX,
+          event.clientY,
+          peekRef.current,
+          width,
+          window.innerWidth,
+          window.innerHeight,
+          readLayout() === 'mirrored' ? 'right' : 'left',
+        )
       ) {
         openPeek()
         return
