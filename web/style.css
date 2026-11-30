@@ -5535,12 +5535,12 @@ html.dark .shell-workspace-menu-action svg {
 .inspector-empty {
   display: flex;
   min-height: 0;
+  min-width: 0;
   flex: 1;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 28px 20px 40px;
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 0;
 }
 
 .inspector-stage,
@@ -5602,43 +5602,79 @@ html.dark .shell-workspace-menu-action svg {
   flex-direction: column;
 }
 
-.inspector-empty-list {
-  display: flex;
-  width: min(100%, 240px);
-  flex-direction: column;
-  gap: 8px;
+.inspector-empty-table-wrap {
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+  overflow: auto;
 }
 
-.inspector-empty-item {
-  display: flex;
+.inspector-empty-table {
   width: 100%;
-  min-width: 0;
-  min-height: 40px;
-  align-items: center;
-  gap: 10px;
-  border: 0;
-  border-radius: 10px;
-  background: var(--biu-color-bg-subtle);
-  padding: 8px 12px;
-  color: var(--biu-color-text-muted);
-  font: inherit;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: var(--biu-font-size-4);
-  font-weight: var(--biu-font-weight-semibold);
+  color: var(--biu-color-text);
+  border-top: var(--biu-stroke-width) solid var(--biu-color-border);
+  border-bottom: var(--biu-stroke-width) solid var(--biu-color-border);
+}
+
+.inspector-empty-table th,
+.inspector-empty-table td {
+  padding: 8px 10px;
+  border-bottom: var(--biu-stroke-width) solid color-mix(in srgb, var(--biu-color-border) 80%, transparent);
+  border-right: var(--biu-stroke-width) solid color-mix(in srgb, var(--biu-color-border) 80%, transparent);
   text-align: left;
+  vertical-align: top;
+}
+
+.inspector-empty-table th:last-child,
+.inspector-empty-table td:last-child {
+  border-right: 0;
+}
+
+.inspector-empty-table th {
+  font-size: var(--biu-font-size-2);
+  font-weight: var(--biu-font-weight-medium);
+  color: var(--biu-color-text-muted);
+  white-space: nowrap;
+}
+
+.inspector-empty-row {
   cursor: pointer;
 }
 
-.inspector-empty-item svg {
+.inspector-empty-row:hover td {
+  background: var(--biu-color-bg-hover-weak);
+}
+
+.inspector-empty-name {
+  white-space: nowrap;
+}
+
+.inspector-empty-name-in {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: var(--biu-font-weight-medium);
+}
+
+.inspector-empty-name-in svg {
   color: var(--biu-color-icon);
 }
 
-.inspector-empty-item:hover {
-  background: var(--biu-color-bg-hover);
-  color: var(--biu-color-text);
+.inspector-empty-row:hover .inspector-empty-name-in svg {
+  color: var(--biu-color-icon-active);
 }
 
-.inspector-empty-item:hover svg {
-  color: var(--biu-color-icon-active);
+.inspector-empty-group {
+  white-space: nowrap;
+  color: var(--biu-color-text-muted);
+}
+
+.inspector-empty-desc {
+  color: var(--biu-color-text-muted);
+  line-height: 1.5;
 }
 
 .inspector-head-tools {

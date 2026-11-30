@@ -413,6 +413,8 @@ const CSS = `
 .fsdb-page .tasks-table col.fsdb-col-fill{width:auto}
 .fsdb-page .tasks-table th.fsdb-col-fill,.fsdb-page .tasks-table td.fsdb-col-fill{padding:0;border:0;border-bottom:var(--biu-stroke-width) solid color-mix(in srgb,var(--biu-color-border) 80%,transparent);min-width:0}
 .fsdb-page .tasks-table:not(.is-grid) tbody tr:last-child:not(.fsdb-table-pad) td,.fsdb-page .tasks-table:not(.is-grid) tbody tr:last-child:not(.fsdb-table-pad) th{border-bottom:0}
+.fsdb-page.is-row-openable .tasks-table tbody tr[data-record-id]{cursor:pointer}
+.fsdb-page.is-row-openable .tasks-table tbody tr[data-record-id]:hover td{background:var(--biu-color-bg-hover-weak)}
 .fsdb-page .tasks-table:not(.is-wrap) td{white-space:nowrap}
 .fsdb-page .tasks-table.is-wrap{width:100%;max-width:100%;white-space:normal}
 .fsdb-page .tasks-table.is-wrap td{white-space:normal;vertical-align:top;max-width:none}
@@ -1075,6 +1077,8 @@ button.fsdb-detail-title-icon:hover{background:color-mix(in srgb,var(--biu-color
 .fsdb-dlg-ok.is-danger{border-color:var(--biu-color-danger);background:var(--biu-color-danger);color:var(--biu-color-bg)}
 .fsdb-dlg-ok:disabled,.fsdb-dlg-cancel:disabled{opacity:.6;cursor:default}
 .fsdb-empty,.fsdb-muted,.fsdb-meta,.fsdb-inspector-empty{color:var(--biu-color-text-muted)}
+.fsdb-inspector-file-catalog{display:flex;flex:1;flex-direction:column;min-height:0;min-width:0;width:100%;height:100%}
+.fsdb-inspector-file-catalog > .fsdb-page{flex:1;min-height:0;width:100%}
 .fsdb-action-btn{--biu-tag:var(--biu-color-ink-gray);display:inline-flex;flex:none;align-items:center;justify-content:center;gap:3px;height:var(--biu-space-5);margin:0;border:0;border-radius:var(--biu-radius-full);padding:0 9px 0 7px;background:color-mix(in srgb,var(--biu-tag) 22%,transparent);color:var(--biu-tag);font:inherit;font-size:var(--biu-font-size-2);font-weight:var(--biu-font-weight-medium);line-height:1;white-space:nowrap;cursor:pointer;transition:background 120ms ease}
 .fsdb-action-btn:not(:has(svg)){padding:0 9px}
 .fsdb-action-btn svg{width:12px;height:12px;flex:none;display:block;color:currentColor}

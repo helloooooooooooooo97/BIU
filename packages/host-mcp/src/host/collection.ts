@@ -111,6 +111,7 @@ export function mcpCollection(mcp: McpService): CollectionSpec {
       moduleId: 'mcp',
       route: '/mcp',
       title: 'MCP',
+      inspector: true,
       blurb:
         '这是 MCP 服务器表（外部工具来源），不是插件（插件在 /plugins）也不是代理（代理在 /agents）。真源是 .biu/mcp.json，格式与 Cursor / Claude Desktop 的 mcpServers 一致。' +
         'BIU 自己也作为 MCP 服务端对外：设置 → MCP 或本机 GET /api/mcp/info 拿局域网 url + Bearer token。' +

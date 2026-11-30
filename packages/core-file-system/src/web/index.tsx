@@ -39,6 +39,7 @@ import { isLegacyDatabasePath, parseAppPath } from '@biu/web-session-view'
 import { pathForCenter, pathForCrumbTarget, type CrumbTarget } from './sidebar-nav.ts'
 import { parseSharePath } from '../share-snapshot.ts'
 import { DatabaseInspectorBrowse, DatabaseInspectorTab, bindInspectorSnapshot, collectionTabIcon } from './inspector-database.tsx'
+import { InspectorFileCatalog } from './inspector-file-catalog.tsx'
 import { applyDatabaseChannelPayload } from './inspector-db-route.ts'
 import { InspectorFollowToggle } from './inspector-follow.tsx'
 import { DatabaseUiService, getDatabaseUi } from './database-ui.ts'
@@ -57,6 +58,7 @@ registerShellDataBridge({
   loadTags,
   LayoutPrefsMenu: LayoutPrefsMenu as unknown as ComponentType<Record<string, unknown>>,
   ShareButton: ShareButton as unknown as ComponentType<ShellShareButtonProps>,
+  InspectorHomeCatalog: InspectorFileCatalog,
   getInspectorDbPath,
   isInspectorPaneAbandoned,
   restoreInspectorDbPaths,
@@ -475,6 +477,8 @@ export function apply(ctx: Context) {
             tabId: `database:${path}`,
             tabLabel: current?.view?.title ?? current?.label ?? path.replace(/^\//, ''),
             tabIcon: collectionTabIcon(current?.view?.icon),
+            tabIconName: current?.view?.icon ?? '',
+            tabDescription: current?.view?.blurb ?? '',
             Tab: DatabaseInspectorTab,
             seedCollection: path,
             requiresSession: true,
