@@ -1,10 +1,12 @@
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
-import { apiFetch } from '@biu/biu-ui/api-client'
-import { getWorkspaceProfile } from './data-bridge.ts'
 
 export type ThemeMode = 'light' | 'dark'
 export type ThemeAccent = 'blue' | 'purple' | 'green' | 'orange' | 'pink' | 'red'
 export type ShellLayoutMode = 'default' | 'inspector-left' | 'mirrored'
+
+export const THEME_STORAGE_KEY = 'biu.theme.mode'
+export const ACCENT_STORAGE_KEY = 'biu.theme.accent'
+export const LAYOUT_STORAGE_KEY = 'biu.theme.layout'
 
 export const SHELL_LAYOUTS: ReadonlyArray<{
   id: ShellLayoutMode
@@ -18,7 +20,6 @@ export const SHELL_LAYOUTS: ReadonlyArray<{
 ]
 
 const LAYOUT_SET = new Set<ShellLayoutMode>(SHELL_LAYOUTS.map((item) => item.id))
-const LAYOUT_STORAGE_KEY = 'biu.theme.layout'
 
 export const THEME_ACCENTS: ReadonlyArray<{ id: ThemeAccent; label: string; colorVar: string }> = [
   { id: 'blue', label: '海蓝', colorVar: 'var(--biu-color-ink-blue)' },
@@ -36,6 +37,10 @@ let currentAccent: ThemeAccent | null = null
 let currentLayout: ShellLayoutMode | null = null
 let themeVersion = 0
 const themeListeners = new Set<() => void>()
+
+function normalizeTheme(value: unknown): ThemeMode | null {
+  return value === 'dark' || value === 'light' ? value : null
+}
 
 function normalizeAccent(value: unknown): ThemeAccent | null {
   return typeof value === 'string' && ACCENT_SET.has(value as ThemeAccent) ? (value as ThemeAccent) : null
@@ -58,6 +63,12 @@ export function getThemeVersion() {
 
 export function readTheme(): ThemeMode {
   if (current === 'dark' || current === 'light') return current
+  try {
+    const saved = normalizeTheme(readStorageString(THEME_STORAGE_KEY, { area: 'local', scope: 'global' }))
+    if (saved) return saved
+  } catch {
+    /* ignore */
+  }
   if (typeof document !== 'undefined') {
     if (document.documentElement.classList.contains('dark')) return 'dark'
     if (document.documentElement.classList.contains('light')) return 'light'
@@ -67,33 +78,34 @@ export function readTheme(): ThemeMode {
 
 export function readAccent(): ThemeAccent {
   if (currentAccent) return currentAccent
-  if (typeof document !== 'undefined') {
-    const attr = normalizeAccent(document.documentElement.getAttribute('data-accent'))
-    if (attr) return attr
-  }
   try {
-    const saved = normalizeAccent(readStorageString('biu.theme.accent', 'session'))
+    const saved = normalizeAccent(readStorageString(ACCENT_STORAGE_KEY, { area: 'local', scope: 'global' }))
     if (saved) return saved
   } catch {
     /* ignore */
+  }
+  if (typeof document !== 'undefined') {
+    const attr = normalizeAccent(document.documentElement.getAttribute('data-accent'))
+    if (attr) return attr
   }
   return 'blue'
 }
 
 export function applyTheme(mode: ThemeMode) {
-  current = mode
+  const next = normalizeTheme(mode) ?? 'light'
+  current = next
   themeVersion += 1
   if (typeof document !== 'undefined') {
     try {
-      writeStorageString('biu.theme.bootstrap', mode, { area: 'session' })
+      writeStorageString(THEME_STORAGE_KEY, next, { area: 'local', scope: 'global' })
     } catch {
-      /* sessionStorage may be unavailable in embedded/webview contexts */
+      /* localStorage may be unavailable in embedded/webview contexts */
     }
     const root = document.documentElement
-    root.classList.toggle('dark', mode === 'dark')
-    root.classList.toggle('light', mode === 'light')
+    root.classList.toggle('dark', next === 'dark')
+    root.classList.toggle('light', next === 'light')
     const meta = document.querySelector('meta[name="color-scheme"]')
-    if (meta) meta.setAttribute('content', mode)
+    if (meta) meta.setAttribute('content', next)
   }
   for (const listener of themeListeners) listener()
 }
@@ -104,7 +116,7 @@ export function applyAccent(accent: ThemeAccent) {
   themeVersion += 1
   if (typeof document !== 'undefined') {
     try {
-      writeStorageString('biu.theme.accent', next, { area: 'session' })
+      writeStorageString(ACCENT_STORAGE_KEY, next, { area: 'local', scope: 'global' })
     } catch {
       /* ignore */
     }
@@ -113,38 +125,27 @@ export function applyAccent(accent: ThemeAccent) {
   for (const listener of themeListeners) listener()
 }
 
+/** 样式配置仅存全局 localStorage（不区分工作区、不同步后端）。 */
 export async function persistTheme(mode: ThemeMode) {
-  const res = await apiFetch('/api/profile', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ theme: mode }),
-  })
-  if (!res.ok) throw new Error(`theme persist failed: ${res.status}`)
   applyTheme(mode)
 }
 
+/** 样式配置仅存全局 localStorage（不区分工作区、不同步后端）。 */
 export async function persistAccent(accent: ThemeAccent) {
-  const next = normalizeAccent(accent) ?? 'blue'
-  const res = await apiFetch('/api/profile', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ accent: next }),
-  })
-  if (!res.ok) throw new Error(`accent persist failed: ${res.status}`)
-  applyAccent(next)
+  applyAccent(accent)
 }
 
 export function readLayout(): ShellLayoutMode {
   if (currentLayout) return currentLayout
-  if (typeof document !== 'undefined') {
-    const attr = normalizeLayout(document.documentElement.getAttribute('data-shell-layout'))
-    if (attr) return attr
-  }
   try {
-    const saved = normalizeLayout(readStorageString(LAYOUT_STORAGE_KEY, 'local'))
+    const saved = normalizeLayout(readStorageString(LAYOUT_STORAGE_KEY, { area: 'local', scope: 'global' }))
     if (saved) return saved
   } catch {
     /* ignore */
+  }
+  if (typeof document !== 'undefined') {
+    const attr = normalizeLayout(document.documentElement.getAttribute('data-shell-layout'))
+    if (attr) return attr
   }
   return 'default'
 }
@@ -155,7 +156,7 @@ export function applyLayout(layout: ShellLayoutMode) {
   themeVersion += 1
   if (typeof document !== 'undefined') {
     try {
-      writeStorageString(LAYOUT_STORAGE_KEY, next, { area: 'local' })
+      writeStorageString(LAYOUT_STORAGE_KEY, next, { area: 'local', scope: 'global' })
     } catch {
       /* ignore */
     }
@@ -171,25 +172,8 @@ export function applyStoredTheme() {
   applyLayout(readLayout())
 }
 
-/** 从 workspace profile 读主题，不经过 localStorage。 */
+/** 从全局 localStorage 恢复全部样式配置（日夜模式、主题色、布局），不再请求后端 profile。 */
 export async function hydrateTheme() {
-  try {
-    const data = await getWorkspaceProfile()
-    if (!data) {
-      applyStoredTheme()
-      return readTheme()
-    }
-    const accent = normalizeAccent(data.accent)
-    if (accent) applyAccent(accent)
-    else applyAccent(readAccent())
-    if (data.theme !== 'dark' && data.theme !== 'light') {
-      applyTheme(readTheme())
-      return readTheme()
-    }
-    applyTheme(data.theme)
-    return data.theme
-  } catch {
-    applyStoredTheme()
-    return readTheme()
-  }
+  applyStoredTheme()
+  return readTheme()
 }
