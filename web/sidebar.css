@@ -1222,8 +1222,10 @@ html.dark .fsdb-views {
 }
 
 .app-shell-agent>.sidebar-flyout-host,
+.app-shell-agent>.sidebar-flyout-host>.app-side-bar,
 .app-shell-agent>.app-side-bar {
   grid-column: 1;
+  grid-row: 1;
 }
 
 .app-shell-agent.is-inspector-open>.session-inspector,
@@ -1259,8 +1261,10 @@ html.dark .fsdb-views {
 }
 
 [data-shell-layout="mirrored"] .app-shell-agent>.sidebar-flyout-host,
+[data-shell-layout="mirrored"] .app-shell-agent>.sidebar-flyout-host>.app-side-bar,
 [data-shell-layout="mirrored"] .app-shell-agent>.app-side-bar {
   grid-column: 3;
+  grid-row: 1;
 }
 
 [data-shell-layout="mirrored"] .app-side-bar {
