@@ -137,13 +137,26 @@ export function NoticeApprovalModal({
         if (!res.ok) throw new Error('无法读取审批详情')
         const body = (await res.json()) as { value?: unknown }
         const parsed = parseApprovalNoticePayload(body.value)
-        if (!parsed) throw new Error('该通知暂不支持弹窗审批')
+        if (!parsed) {
+          // 非审批申请负载（例如历史审批结果通知）点击后自动标为已读，避免一直卡在未读收件箱
+          void markNoticeRead(noticeId).then(() => {
+            window.dispatchEvent(new Event('biu:notices-change'))
+            onResolved?.()
+          })
+          throw new Error('该通知暂不支持弹窗审批')
+        }
         if (!alive) return
         setPayload(parsed)
         setRole(parsed.requestedRole)
         setStatus(parsed.status)
         setGrantedRole(parsed.grantedRole)
         setHandledByName(parsed.handledByName)
+        if (parsed.status !== 'pending') {
+          void markNoticeRead(noticeId).then(() => {
+            window.dispatchEvent(new Event('biu:notices-change'))
+            onResolved?.()
+          })
+        }
       })
       .catch((err) => {
         if (!alive) return

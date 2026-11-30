@@ -659,8 +659,26 @@ export function recordGroupLabels(rows: DbRecord[]): Record<string, string> {
     const label = String(title ?? '').trim()
     if (key && label) out[key] = label
   }
+  const isPersonObject = (raw: unknown): boolean => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+    const k = (raw as { kind?: unknown }).kind
+    return k === 'user' || k === 'agent' || k === 'system'
+  }
+  const putPeople = (raw: unknown) => {
+    const items = Array.isArray(raw) ? raw.filter(isPersonObject) : isPersonObject(raw) ? [raw] : []
+    for (const item of items) {
+      for (const person of asPersonList(item)) {
+        const key = personKey(person)
+        if (key && person.name?.trim()) put(key, person.name)
+      }
+    }
+  }
   for (const row of rows) {
     put(row.id, row.title)
+    for (const [fieldKey, value] of Object.entries(row)) {
+      if (fieldKey === 'parentChain' || value == null || typeof value !== 'object') continue
+      putPeople(value)
+    }
     const chain = row.parentChain
     if (!Array.isArray(chain)) continue
     for (const node of chain) {

@@ -1546,7 +1546,7 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
             sourceKey: `access-request:${req.id}`,
             title: `${req.requesterName} 申请「${recordTitle}」的${roleText}权限`,
             body: req.note || `${req.requesterName} 申请访问 ${req.collection}/${req.recordId}`,
-            href: `${req.collection}/${req.recordId}`,
+            href: `/database${req.collection}/record/${encodeURIComponent(req.recordId)}`,
             accountId: approverId,
             workspaceId: activeWorkspace,
             content: payload,
@@ -1641,7 +1641,7 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
           sourceKey: `access-request-result:${req.id}`,
           title: `已获得「${recordTitle}」的${grantedText}权限`,
           body: req.decisionNote || `${req.handledByName || '审批人'}已同意你的权限申请，点击可直达。`,
-          href: `${req.collection}/${req.recordId}`,
+          href: `/database${req.collection}/record/${encodeURIComponent(req.recordId)}`,
           accountId: req.requesterId,
           workspaceId: activeWorkspace,
         })

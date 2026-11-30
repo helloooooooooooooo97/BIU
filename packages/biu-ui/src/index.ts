@@ -1,4 +1,5 @@
 export { RenderBoundary, isChunkLoadError, reloadForChunkError } from './render-boundary.tsx'
+export { copyTextToClipboard } from './clipboard.ts'
 export { SidebarFold } from './sidebar-fold.tsx'
 export {
   SidebarFilterMenu,

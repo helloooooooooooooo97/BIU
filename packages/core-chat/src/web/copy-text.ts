@@ -1,12 +1,9 @@
+import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
+
 export async function copyText(text: string) {
   const next = text.replace(/\u00a0/g, ' ').replace(/\s+$/g, '')
   if (!next) return false
-  try {
-    await navigator.clipboard.writeText(next)
-    return true
-  } catch {
-    return false
-  }
+  return copyTextToClipboard(next)
 }
 
 export function markCopyDone(button: HTMLButtonElement, restore: () => void) {

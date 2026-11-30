@@ -495,6 +495,14 @@ const multiRefStrategy: GroupStrategy = {
   },
 }
 
+function personGroupLabel(key: string, ctx: GroupStrategyContext): string {
+  const named = ctx.recordLabels?.[key]?.trim()
+  if (named) return named
+  if (key === 'user') return '用户'
+  if (key === 'system') return '系统'
+  return key
+}
+
 export const GROUP_STRATEGIES: Record<string, GroupStrategy> = {
   select: singleValueStrategy('select', (key, field) => enumLabel(field, key)),
   'multi-select': multiValueStrategy('multi-select', asStringList, (key, field) => enumLabel(field, key)),
@@ -509,12 +517,20 @@ export const GROUP_STRATEGIES: Record<string, GroupStrategy> = {
   },
   boolean: booleanStrategy,
   datetime: datetimeStrategy,
-  person: multiValueStrategy(
-    'person',
-    (raw) => asPersonList(raw).map((item) => personKey(item)).filter(Boolean),
-    (key) => (key === 'user' ? '用户' : key === 'system' ? '系统' : key),
-    '未指派',
-  ),
+  person: {
+    ...multiValueStrategy(
+      'person',
+      (raw) => asPersonList(raw).map((item) => personKey(item)).filter(Boolean),
+      (key) => (key === 'user' ? '用户' : key === 'system' ? '系统' : key),
+      '未指派',
+    ),
+    keys(ctx) {
+      return enumOrExtraKeys(ctx, (key) => personGroupLabel(key, ctx))
+    },
+    label(key, ctx) {
+      return personGroupLabel(key, ctx)
+    },
+  },
   ref: refStrategy,
   'multi-ref': multiRefStrategy,
   number: numberStrategy,

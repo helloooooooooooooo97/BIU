@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { ChatBubbleLeftRightIcon, LinkIcon, LockClosedIcon, UserGroupIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import {
   applyBatchPermissions,
@@ -439,10 +440,12 @@ export function WorkspaceAccess({
       })
       const url = data.url ? String(data.url) : new URL(data.path, window.location.origin).toString()
       setGuestUrl(url)
-      await navigator.clipboard.writeText(url)
-      setGuestCopied(true)
+      const ok = await copyTextToClipboard(url)
+      if (ok) {
+        setGuestCopied(true)
+        window.setTimeout(() => setGuestCopied(false), 1600)
+      }
       emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
-      window.setTimeout(() => setGuestCopied(false), 1600)
     } catch (err) {
       setError(err instanceof Error ? err.message : '无法生成临时访客链接')
     }

@@ -1,7 +1,28 @@
 export type NoticeClickRow = {
   id: string
+  kind?: string
+  sourceKey?: string
   href?: string
   path?: string
+}
+
+const NON_COLLECTION_SHORT_PREFIXES = new Set([
+  '/database',
+  '/agents',
+  '/channels',
+  '/settings',
+  '/auth',
+  '/api',
+  '/invite',
+  '/share',
+])
+
+/** 仅待审批的申请通知需要弹出审批窗口；审批结果通知（access-request-result:*）点击直接标为已读并跳转。 */
+export function isActionableApprovalNotice(row: { kind?: string; sourceKey?: string }) {
+  if (String(row.kind ?? '').trim() !== 'approval') return false
+  const sourceKey = String(row.sourceKey ?? '').trim()
+  if (sourceKey.startsWith('access-request-result:')) return false
+  return true
 }
 
 export type NoticeClickPlan = {
@@ -19,10 +40,14 @@ export function noticeIdOf(row: { id?: string; path?: string }) {
 
 export function noticeClickPlan(row: NoticeClickRow): NoticeClickPlan {
   const href = String(row.href ?? '').trim()
-  const record = href.match(/^\/database(\/[^/]+)\/record\/([^/?#]+)/)
+  const sessionHref = href.startsWith('/agents/') || href.startsWith('/channels/') ? href : ''
+  const dbRecord = href.match(/^\/database(\/[^/]+)\/record\/([^/?#]+)/)
+  const shortRecord = !sessionHref && !dbRecord ? href.match(/^(\/[^/]+)\/([^/?#]+)$/) : null
+  const record =
+    dbRecord ?? (shortRecord && !NON_COLLECTION_SHORT_PREFIXES.has(shortRecord[1]!) ? shortRecord : null)
   return {
     noticeId: noticeIdOf(row),
-    sessionHref: href.startsWith('/agents/') || href.startsWith('/channels/') ? href : '',
+    sessionHref,
     record: record
       ? { collection: record[1]!, recordId: decodeURIComponent(record[2]!) }
       : null,

@@ -1,4 +1,5 @@
 import { readStorageString, removeStorageKey, writeStorageString } from '@biu/biu-ui/client-storage'
+import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/biu-ui/app-events'
 import { apiFetch, registerApiRequestInterceptor } from '@biu/biu-ui/api-client'
 import { KeyedSingleflight, registerWorkspaceCache, resetWorkspaceClientCaches } from '@biu/biu-ui/cache'
@@ -24,7 +25,7 @@ import {
 import { TagChip } from '@biu/biu-ui/tag-chip'
 import { ConfirmDialog } from '@biu/biu-ui/confirm-dialog'
 import { chromeIcon } from './chrome-icon.ts'
-import { applyNoticeClick, markAllNoticesRead, noticeIdOf } from './notice-open.ts'
+import { applyNoticeClick, isActionableApprovalNotice, markAllNoticesRead, noticeIdOf } from './notice-open.ts'
 import { NoticeApprovalModal } from './notice-approval-modal.tsx'
 import {
   THEME_ACCENTS,
@@ -2443,9 +2444,11 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
                             ? body.url.trim()
                             : new URL(String(body.path ?? '/'), window.location.origin).toString()
                         setWorkspaceInviteUrl(url)
-                        setInviteCopied(true)
-                        window.setTimeout(() => setInviteCopied(false), 1800)
-                        await navigator.clipboard.writeText(url).catch(() => undefined)
+                        const copiedOk = await copyTextToClipboard(url)
+                        if (copiedOk) {
+                          setInviteCopied(true)
+                          window.setTimeout(() => setInviteCopied(false), 1800)
+                        }
                         setError('')
                       })
                       .catch((err) => setError(err instanceof Error ? err.message : '生成邀请链接失败'))
@@ -2467,10 +2470,11 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
                     type="button"
                     className="settings-account-action"
                     onClick={() => {
-                      void navigator.clipboard.writeText(workspaceInviteUrl).then(() => {
+                      void copyTextToClipboard(workspaceInviteUrl).then((ok) => {
+                        if (!ok) return
                         setInviteCopied(true)
                         window.setTimeout(() => setInviteCopied(false), 1800)
-                      }).catch(() => undefined)
+                      })
                     }}
                   >
                     {inviteCopied ? <CheckIcon aria-hidden className="size-3.5" /> : <ClipboardDocumentIcon aria-hidden className="size-3.5" />}
@@ -3140,11 +3144,12 @@ export function ShellSettingsMcp(_props?: { onLeave?: () => void }) {
   }, [load])
 
   async function copy(key: string, text: string) {
-    try {
-      await navigator.clipboard.writeText(text)
+    setError('')
+    const ok = await copyTextToClipboard(text)
+    if (ok) {
       setCopied(key)
       window.setTimeout(() => setCopied((prev) => (prev === key ? '' : prev)), 1600)
-    } catch {
+    } else {
       setError('无法复制，请重试')
     }
   }
@@ -3416,6 +3421,7 @@ type NoticeRow = {
   kind?: string
   read?: boolean
   href?: string
+  sourceKey?: string
   createdAt?: number
   updatedAt?: number
 }
@@ -3522,7 +3528,7 @@ function NoticeBell({
   const [rows, setRows] = useState<NoticeRow[]>([])
 
   const load = useCallback(() => {
-    void apiFetch('/api/db/list?path=/notices&sort=updatedAt&dir=desc&limit=40&columns=id,title,body,kind,read,href,createdAt,updatedAt')
+    void apiFetch('/api/db/list?path=/notices&sort=updatedAt&dir=desc&limit=40&columns=id,title,body,kind,read,href,sourceKey,createdAt,updatedAt')
       .then((res) => res.json() as Promise<{ items?: Array<Record<string, unknown>> }>)
       .then((data) => {
         const items = Array.isArray(data.items) ? data.items : []
@@ -3539,6 +3545,7 @@ function NoticeBell({
               kind: String(item.kind ?? ''),
               read: item.read === true,
               href: String(item.href ?? ''),
+              sourceKey: String(item.sourceKey ?? ''),
               ...(createdAt > 0 ? { createdAt } : {}),
               ...(updatedAt > 0 ? { updatedAt } : {}),
             }]
@@ -3594,7 +3601,7 @@ function NoticeBell({
 
   const openRow = (row: NoticeRow) => {
     if (!row.id) return
-    if (String(row.kind ?? '').trim() === 'approval') {
+    if (isActionableApprovalNotice(row)) {
       onOpenChange(false)
       setApprovalNotice(row)
       return

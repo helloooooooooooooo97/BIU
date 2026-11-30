@@ -4132,3 +4132,54 @@ test('list on /notices bypasses visibleCache so direct store mutations like read
   if (second.kind !== 'collection') return
   assert.equal(second.items[0]?.read, true)
 })
+
+test('list filters by createdBy person overlay instead of treating all records as empty', async () => {
+  const ctx = new Context()
+  const db = new DatabaseService(ctx)
+  const rows: DbRecord[] = [
+    { id: 'p1', title: 'Page 1', createdAt: 100, updatedAt: 100 },
+    { id: 'p2', title: 'Page 2', createdAt: 200, updatedAt: 200 },
+    { id: 'p3', title: 'Page 3', createdAt: 300, updatedAt: 300 },
+  ]
+  db.register({
+    id: 'pages',
+    path: '/pages',
+    label: '页面',
+    schema: {
+      labelField: 'title',
+      columns: ['title', 'createdBy'],
+      fields: {
+        title: { type: 'string', label: '标题' },
+        createdBy: { type: 'person', label: '创建人' },
+        createdAt: { type: 'datetime' },
+        updatedAt: { type: 'datetime' },
+      },
+    },
+    list: async () => rows.map((r) => ({ ...r })),
+    get: async (id) => rows.find((r) => r.id === id) ?? null,
+  })
+  db.tags.writeRecordMeta('/pages', 'p1', { createdBy: { kind: 'user', name: '97', accountId: 'acc_super' } })
+  db.tags.writeRecordMeta('/pages', 'p2', { createdBy: { kind: 'user', name: 'zwx', accountId: 'acc_zwx' } })
+
+  const bySuper = await db.list('/pages', { createdBy: 'user:acc_super' })
+  assert.equal(bySuper.kind, 'collection')
+  if (bySuper.kind !== 'collection') return
+  assert.deepEqual(bySuper.items.map((row) => row.id), ['p1'])
+
+  const byZwx = await db.list('/pages', { createdBy: 'user:acc_zwx' })
+  assert.equal(byZwx.kind, 'collection')
+  if (byZwx.kind !== 'collection') return
+  assert.deepEqual(byZwx.items.map((row) => row.id), ['p2'])
+
+  const empty = await db.list('/pages', {
+    $tree: {
+      kind: 'group',
+      id: 'g1',
+      combinator: 'and',
+      children: [{ kind: 'rule', id: 'r1', field: 'createdBy', op: 'is_empty' }],
+    },
+  })
+  assert.equal(empty.kind, 'collection')
+  if (empty.kind !== 'collection') return
+  assert.deepEqual(empty.items.map((row) => row.id), ['p3'])
+})
