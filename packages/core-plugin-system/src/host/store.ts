@@ -74,7 +74,8 @@ function resolveSafeSandboxFile(
   opts: { allowHostWrite: boolean; isWrite: boolean },
 ): { rel: string; full: string } {
   const rel = normalizeSandboxRelPath(rawRel)
-  if (opts.isWrite && !opts.allowHostWrite && (rel === 'host' || rel.startsWith('host/'))) {
+  const lower = rel.toLowerCase()
+  if (opts.isWrite && !opts.allowHostWrite && (lower === 'host' || lower.startsWith('host/'))) {
     throw new Error(CLOUD_HOST_PLUGIN_ERROR)
   }
   const rootAbs = resolve(sandboxDir)
@@ -98,8 +99,13 @@ function resolveSafeSandboxFile(
   return { rel, full }
 }
 
-function validateJsonIfNeeded(rel: string, content: string) {
-  if (rel !== 'manifest.json' && rel !== 'package.json') return
+function validateJsonIfNeeded(
+  rel: string,
+  content: string,
+  manifestGuard?: { pluginId: string; allowBuiltinMutation: boolean },
+) {
+  const lower = rel.toLowerCase()
+  if (lower !== 'manifest.json' && lower !== 'package.json') return
   let parsed: unknown
   try {
     parsed = JSON.parse(content)
@@ -108,6 +114,19 @@ function validateJsonIfNeeded(rel: string, content: string) {
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(`${rel} 必须是 JSON 对象`)
+  }
+  if (lower === 'manifest.json' && manifestGuard) {
+    const obj = parsed as Record<string, unknown>
+    const declaredId = String(obj.id ?? '').trim()
+    if (declaredId !== manifestGuard.pluginId) {
+      throw new Error(`manifest.json 中的 id 必须与插件 ID 一致：${manifestGuard.pluginId}`)
+    }
+    if (obj.builtin !== undefined && typeof obj.builtin !== 'boolean') {
+      throw new Error('manifest.json 中的 builtin 必须是布尔值')
+    }
+    if (obj.builtin === true && !manifestGuard.allowBuiltinMutation) {
+      throw new Error('只有超级管理员可以更改内置插件')
+    }
   }
 }
 
@@ -488,7 +507,6 @@ export class PluginStoreService extends Service {
     if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
     if (!name) throw new Error('plugin name required')
     const dest = this.sandboxPath(id)
-    mkdirSync(dest, { recursive: true })
     const hostJs = String(input.hostJs ?? '').trim()
     const isBuiltinTarget = input.builtin === true || this.isBuiltin(id)
     if (hostJs && !hostPluginCodeAllowed() && !isBuiltinTarget) {
@@ -508,9 +526,13 @@ export class PluginStoreService extends Service {
         allowHostWrite: hostPluginCodeAllowed() || isBuiltinTarget,
         isWrite: true,
       })
+      if (safe.rel.toLowerCase() === 'manifest.json') {
+        throw new Error('请通过 sandbox 参数配置插件元数据，禁止在 files 中直接覆盖 manifest.json')
+      }
       validateJsonIfNeeded(safe.rel, text)
       return { ...safe, text }
     })
+    mkdirSync(dest, { recursive: true })
     const hasWeb =
       Boolean(webSrc) ||
       resolvedExtras.some((f) => WEB_ENTRIES.includes(f.rel)) ||
@@ -608,7 +630,7 @@ export class PluginStoreService extends Service {
       isWrite: true,
     })
     if (opts.delete === true) {
-      if (rel === 'manifest.json') throw new Error('不能删除 manifest.json')
+      if (rel.toLowerCase() === 'manifest.json') throw new Error('不能删除 manifest.json')
       await rm(full, { force: true })
       this.invalidateList()
       return { id: cleanId, file: rel, bytes: 0, deleted: true }
@@ -620,7 +642,10 @@ export class PluginStoreService extends Service {
     if (bytes > MAX_SANDBOX_FILE_BYTES) {
       throw new Error(`沙箱文件过大（上限 ${MAX_SANDBOX_FILE_BYTES} 字节）：${rel}`)
     }
-    validateJsonIfNeeded(rel, opts.content)
+    validateJsonIfNeeded(rel, opts.content, {
+      pluginId: cleanId,
+      allowBuiltinMutation: !rbacEnforced() || this.viewerIsSuperAdmin(),
+    })
     mkdirSync(dirname(full), { recursive: true })
     await writeFile(full, opts.content)
     this.invalidateList()

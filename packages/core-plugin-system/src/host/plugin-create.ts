@@ -719,6 +719,7 @@ export function createArgs(args: Record<string, unknown>): PluginCreateInput {
     tags: parseTags(args.tags),
     author: args.author != null ? String(args.author) : undefined,
     authorUrl: args.authorUrl != null ? String(args.authorUrl) : undefined,
+    ...(args.builtin === true ? { builtin: true } : {}),
     headless: args.headless === true,
     shell: args.shell && typeof args.shell === 'object' ? (args.shell as Record<string, unknown>) : undefined,
     hostJs: args.hostJs != null ? String(args.hostJs) : undefined,
@@ -765,6 +766,11 @@ const ID_NAME_BLURB = {
 
 export const PLUGIN_SANDBOX_PROPERTIES = {
   ...ID_NAME_BLURB,
+  builtin: {
+    type: 'boolean',
+    description:
+      '可选，仅超级管理员可用（本机模式默认放行）：设为 true 将插件标记为全局内置插件；普通成员传入会被拒绝。',
+  },
   scope: {
     type: 'string',
     enum: ['personal', 'workspace', 'shared', 'local'],
