@@ -5,6 +5,7 @@ import { apiFetch } from '@biu/biu-ui/api-client'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
 import { ChatCount } from '@biu/biu-ui/chat-count'
+import { RecordIconView } from '@biu/biu-ui/record-icon'
 import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
 import {
   ChevronDoubleLeftIcon,
@@ -443,7 +444,7 @@ function ViewRecordPreview({
 
   function recordFace(row: DbRecord) {
     const emoji = recordPreviewEmoji(row)
-    return emoji ? <span className="fsdb-record-emoji">{emoji}</span> : <RecordMark record={row} tableIcon={tableIcon} Icon={chromeIcon} />
+    return emoji ? <RecordIconView value={emoji} className="fsdb-record-emoji" /> : <RecordMark record={row} tableIcon={tableIcon} Icon={chromeIcon} />
   }
 
   function emojiBoard(row: DbRecord) {
@@ -452,6 +453,8 @@ function ViewRecordPreview({
       <Suspense fallback={null}>
         <RecordEmojiBoard
           anchor={pickerAnchor}
+          value={recordPreviewEmoji(row)}
+          resourcePath={`${path}/${row.id}`}
           onPick={(next) => void saveEmoji(row, next)}
           onClear={() => void saveEmoji(row, '')}
           onClose={() => {

@@ -33,6 +33,7 @@ import { inspectorTabFromEvent, requestInspectorAction, shellColumnStartWidth } 
 import { getInspectorCaption, getInspectorCaptionVersion, subscribeInspectorCaptions } from './inspector-captions.ts'
 import { inspectorCollectionMeta, inspectorHomeRank, inspectorPanelMatches, inspectorPlusPinRank, inspectorViewProps, isInspectorHomeOffer, nextRepeatableTabId, pruneOpenedForCollections, resolveInspectorTab, slotTabId, touchInspectorMountedPanes } from './inspector-panels.ts'
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
+import { RecordIconView } from '@biu/biu-ui/record-icon'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import {
@@ -100,7 +101,7 @@ function PaneLeafIcon({
   Fallback?: ComponentType<{ className?: string }>
 }) {
   if (kind === 'record' && emoji) {
-    return <span className="fsdb-record-emoji">{emoji}</span>
+    return <RecordIconView value={emoji} className="fsdb-record-emoji" />
   }
   if (kind === 'record' || kind === 'collection') {
     const Glyph = captionTableIcon(icon)

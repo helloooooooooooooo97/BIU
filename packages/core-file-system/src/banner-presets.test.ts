@@ -1,102 +1,66 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { BANNER_PRESETS, BANNER_STYLE_IDS, isBannerPreset, presetsOf } from './banner-presets.ts'
+import {
+  BANNER_PRESETS,
+  BANNER_STYLE_IDS,
+  findBannerPreset,
+  isBannerPreset,
+  presetsByStyle,
+  presetsOf,
+  searchCuratedPhotoPresets,
+} from './banner-presets.ts'
 
-test('banner presets cover four styles in static and live kinds', () => {
+test('banner presets cover five curated Notion-grade families without legacy text-heavy posters', () => {
   const ids = new Set<string>()
   for (const item of BANNER_PRESETS) {
     assert.equal(ids.has(item.id), false, item.id)
     ids.add(item.id)
     assert.ok(item.title.trim())
     assert.ok(item.note.trim().length >= 4)
-    assert.ok(item.html.includes(item.title) || item.html.length > 80)
-  }
-  for (const style of BANNER_STYLE_IDS) {
-    const still = presetsOf('html').filter((item) => item.style === style)
-    const moving = presetsOf('htmlframe').filter((item) => item.style === style)
-    assert.ok(still.length >= 8, style)
-    assert.ok(moving.length >= 4, style)
-  }
-  assert.ok(BANNER_PRESETS.some((item) => item.id === 'us-cranbrook'))
-  assert.ok(BANNER_PRESETS.some((item) => item.id === 'eu-weingart'))
-  assert.ok(BANNER_PRESETS.some((item) => item.id === 'jp-tokyo-chrome'))
-  assert.ok(BANNER_PRESETS.some((item) => item.id === 'cn-shanghai-mode'))
-  const sample = BANNER_PRESETS[0]!
-  assert.equal(isBannerPreset({ kind: sample.kind, html: sample.html }), true)
-  assert.equal(isBannerPreset({ kind: 'html', html: '<div>custom</div>' }), false)
-  assert.match(sample.html, /max-height:100%/)
-})
-
-test('static movements use distinct composition systems instead of one shared copy block', () => {
-  const preset = (id: string) => {
-    const item = BANNER_PRESETS.find((entry) => entry.id === id)
-    assert.ok(item, id)
-    return item.html
+    if (item.kind === 'image') {
+      assert.ok(item.url?.startsWith('https://images.unsplash.com/'), item.id)
+      assert.ok(item.fallbackBg?.includes('gradient'), item.id)
+    } else {
+      assert.ok((item.html?.length ?? 0) > 60, item.id)
+    }
   }
 
-  assert.match(preset('jp-hattori'), /東 京/)
-  assert.match(preset('jp-taku-satoh'), /STRUCTURE 01/)
-  assert.match(preset('jp-mieno'), /拉伸、切割、越界/)
-  assert.match(preset('jp-tokyo-chrome'), /LIQUID \/ UTILITY/)
-  assert.match(preset('jp-hybrid-tailoring'), /mix-blend-mode:difference/)
-  assert.match(preset('us-lubalin'), /letter-spacing:-\.105em/)
-  assert.match(preset('us-vignelli'), /grid-template-columns:repeat\(8,1fr\)/)
-  assert.match(preset('us-carson'), /skewX\(-18deg\)/)
-  assert.match(preset('eu-swiss'), /grid-template-columns:repeat\(12,1fr\)/)
-  assert.match(preset('eu-deco'), /clip-path:polygon/)
-  assert.match(preset('eu-futurism'), /skewX\(-23deg\)/)
-  assert.match(preset('cn-gba-tech'), /SYSTEM READY/)
-  assert.match(preset('cn-variable-hanzi'), /scaleX\(1\.35\)/)
-  assert.match(preset('cn-hanzi-lexicon'), /点 01/)
-  assert.match(preset('cn-bilingual-editorial'), /BILINGUAL EDITORIAL SYSTEM/)
-  assert.match(preset('cn-poster-field'), /POSTER/)
-  assert.match(preset('cn-beyond-page'), /perspective\(260px\)/)
-})
+  assert.deepEqual([...BANNER_STYLE_IDS], ['photo', 'gradient', 'solid', 'minimal', 'ambient'])
+  assert.ok(presetsByStyle('photo').length >= 10)
+  assert.ok(presetsByStyle('gradient').length >= 8)
+  assert.ok(presetsByStyle('solid').length >= 8)
+  assert.ok(presetsByStyle('minimal').length >= 6)
+  assert.ok(presetsByStyle('ambient').length >= 6)
 
-test('gallery spans light, cool, vivid, pastel, neutral, and intentionally dark palettes', () => {
-  const preset = (id: string) => BANNER_PRESETS.find((entry) => entry.id === id)?.html ?? ''
+  assert.ok(presetsOf('image').length >= 10)
+  assert.ok(presetsOf('html').length >= 20)
+  assert.ok(presetsOf('htmlframe').length >= 6)
 
-  assert.match(preset('jp-tokyo-chrome'), /#7dff36/)
-  assert.match(preset('jp-sato'), /#1457ff/)
-  assert.match(preset('jp-hattori'), /#f1ff55/)
-  assert.match(preset('jp-harajuku-soft'), /#ffc9e8/)
-  assert.match(preset('us-greiman'), /#8ff5ff/)
-  assert.match(preset('us-warhol'), /#ff5ebc/)
-  assert.match(preset('eu-weingart'), /#2357ff/)
-  assert.match(preset('eu-memphis'), /#b9f3dc/)
-  assert.match(preset('cn-shanghai-mode'), /#d8ff36/)
-  assert.match(preset('cn-variable-hanzi'), /#ff477e/)
-  assert.match(preset('cn-hanzi-lexicon'), /#1357ff/)
-  assert.match(preset('cn-bilingual-editorial'), /#d9ff43/)
-  assert.match(preset('cn-abstract-east'), /#ff4e20/)
-
-  // A few dark fields remain because darkness is integral to these movements,
-  // not because every regional family shares one museum-like palette.
-  assert.match(preset('eu-deco'), /#1a1420/)
-  assert.match(preset('us-carson'), /#151515/)
-})
-
-test('Japanese and Chinese defaults are fashion-forward rather than historical exhibits', () => {
-  const ids = new Set(BANNER_PRESETS.map((item) => item.id))
-  for (const retired of [
-    'jp-rimpa', 'jp-ukiyo', 'jp-seigaiha', 'jp-mingei', 'jp-tate',
-    'jp-kamekura', 'jp-ikko', 'jp-sugiura', 'jp-yokoo', 'jp-hara', 'jp-groovisions',
-    'cn-song', 'cn-bai', 'cn-yue', 'cn-liangyou', 'cn-xuan',
-    'cn-seal', 'cn-steiner', 'cn-kan', 'cn-chan', 'cn-window',
-  ]) {
+  // Retired loud text-heavy presets are gone.
+  for (const retired of ['jp-tokyo-chrome', 'us-cranbrook', 'eu-weingart', 'cn-shanghai-mode']) {
     assert.equal(ids.has(retired), false, retired)
   }
-  for (const current of [
-    'jp-tokyo-chrome', 'jp-harajuku-soft', 'jp-data-stage', 'jp-numero', 'jp-hybrid-tailoring',
-    'cn-shanghai-mode', 'cn-gba-tech', 'cn-variable-hanzi', 'cn-hanzi-lexicon',
-    'cn-bilingual-editorial', 'cn-abstract-east', 'cn-street-type', 'cn-art-book',
-    'cn-poster-field', 'cn-beyond-page',
-  ]) {
-    assert.equal(ids.has(current), true, current)
-  }
-  for (const removed of [
-    'cn-digital-jade', 'cn-cpop-stage', 'cn-new-luxury', 'cn-night-shanghai', 'cn-soft-future',
-  ]) {
-    assert.equal(ids.has(removed), false, removed)
-  }
+
+  // Preset matching works for both image and HTML banners.
+  const photoSample = presetsByStyle('photo')[0]!
+  assert.equal(isBannerPreset({ kind: 'image', url: photoSample.url! }), true)
+  assert.equal(findBannerPreset({ kind: 'image', url: photoSample.url!, positionY: 35 })?.id, photoSample.id)
+
+  const htmlSample = presetsByStyle('gradient')[0]!
+  assert.equal(isBannerPreset({ kind: 'html', html: htmlSample.html! }), true)
+  assert.equal(isBannerPreset({ kind: 'html', html: '<div>custom</div>' }), false)
+  assert.equal(isBannerPreset({ kind: 'image', url: 'https://example.com/custom.jpg' }), false)
+})
+
+test('searchCuratedPhotoPresets matches Chinese and English photography keywords', () => {
+  const all = searchCuratedPhotoPresets('')
+  assert.equal(all.length, presetsByStyle('photo').length)
+
+  const mountain = searchCuratedPhotoPresets('雪山')
+  assert.ok(mountain.length >= 1)
+  assert.ok(mountain.some((item) => item.id === 'photo-misty-peaks'))
+
+  const night = searchCuratedPhotoPresets('stars')
+  assert.ok(night.length >= 1)
+  assert.ok(night.some((item) => item.id === 'photo-aurora-night'))
 })

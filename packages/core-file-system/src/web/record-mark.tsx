@@ -1,5 +1,5 @@
 import { TagIcon } from '@heroicons/react/16/solid'
-import { tagTone } from '@biu/biu-ui'
+import { RecordIconView, tagTone } from '@biu/biu-ui'
 import type { DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import { resolveSessionMascot, SidebarMascot } from '@biu/public-mascot'
@@ -61,7 +61,7 @@ export function RecordMark({
     )
   }
   const mark = (emoji ?? (record ? recordPreviewEmoji(record) : '')).trim()
-  if (mark) return <span className="fsdb-record-emoji">{mark}</span>
+  if (mark) return <RecordIconView value={mark} className="fsdb-record-emoji" />
   const tagId = String(record?.sourceId || record?.id || '')
   if (record?.tablePath === TAGS_COLLECTION_PATH && tagId) {
     const px = size === 'lg' ? 32 : 16

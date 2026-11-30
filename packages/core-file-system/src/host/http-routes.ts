@@ -27,6 +27,7 @@ import {
 import { matchListFilterRecord } from '../query-logic.ts'
 import { isSharePluginId } from '../share-resources.ts'
 import { resolveScopeTarget } from './access-policy.ts'
+import { searchPublicBannerPhotos } from './banner-search.ts'
 import {
   AssetConflictError,
   assetContentDisposition,
@@ -267,6 +268,12 @@ export function registerDatabaseHttpRoutes(
     send(route, async () => {
       await db.requirePath(PAGES_COLLECTION_PATH, 'resource:read')
       return { items: db.tags.listBannerGallery() }
+    }),
+  )
+  ctx.http.route('GET', '/api/db/banner-search', (route) =>
+    send(route, async () => {
+      await db.requirePath(PAGES_COLLECTION_PATH, 'resource:read')
+      return searchPublicBannerPhotos(route.query.get('q') || '')
     }),
   )
   ctx.http.route('POST', '/api/db/banner-gallery', async (route) => {

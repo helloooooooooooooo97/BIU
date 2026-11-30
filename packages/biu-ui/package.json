@@ -13,6 +13,7 @@
     "./chat-count": "./src/chat-count.tsx",
     "./chat-pane": "./src/chat-pane.tsx",
     "./emoji-board": "./src/emoji-board.tsx",
+    "./record-icon": "./src/record-icon.tsx",
     "./headless-dismiss": "./src/headless-dismiss.tsx",
     "./headless-popover": "./src/headless-popover.tsx",
     "./overlay-portal": "./src/overlay-portal.ts",

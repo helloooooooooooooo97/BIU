@@ -216,7 +216,7 @@ export async function executeEditAsset(
   const command = String(args.command ?? (args.value != null || from ? 'write' : 'view'))
   host.assertLiveRecord(spec, record.id, command === 'view' ? 'resource:read' : 'resource:update', record)
   const names = new Set([
-    ...collectAssetNames(record, host.tags.recordBanner(spec.path, record.id)?.html),
+    ...collectAssetNames(record, host.tags.recordBanner(spec.path, record.id)),
     ...host.tags.listedAttachmentNames(spec.path, record.id),
   ])
   const file = String(args.name ?? '')
@@ -308,7 +308,7 @@ export async function executeEditDoc(
   const command = resolveContentCommand(args)
   host.assertLiveRecord(spec, record.id, command === 'view' ? 'resource:read' : 'resource:update', record)
   const names = new Set([
-    ...collectAssetNames(record, host.tags.recordBanner(spec.path, record.id)?.html),
+    ...collectAssetNames(record, host.tags.recordBanner(spec.path, record.id)),
     ...host.tags.listedAttachmentNames(spec.path, record.id),
   ])
   const file = String(args.name ?? '')

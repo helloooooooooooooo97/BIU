@@ -9,7 +9,14 @@ import {
   type PersonValue,
 } from '@biu/type-file-system'
 import { bannerGalleryId, isBannerPreset } from '../banner-presets.ts'
-import { parsePageBanner, type PageBanner, type PageBannerKind } from '../page-banner.ts'
+import {
+  bannerToGalleryItem,
+  parsePageBanner,
+  parseStoredBanner,
+  serializeBannerStorage,
+  type BannerGalleryItem,
+  type PageBanner,
+} from '../page-banner.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
@@ -72,7 +79,8 @@ export class RecordMetaStore {
         parsed = parsePageBanner(row.banner_json)
       }
       if (!parsed) continue
-      put.run(row.collection, row.record_id, parsed.kind, parsed.html)
+      const serialized = serializeBannerStorage(parsed)
+      put.run(row.collection, row.record_id, serialized.kind, serialized.raw)
     }
   }
 
@@ -161,7 +169,7 @@ export class RecordMetaStore {
       .prepare('SELECT kind, html FROM record_banners WHERE collection = ? AND record_id = ?')
       .get(collection, recordId) as { kind?: string; html?: string } | undefined
     if (!row || typeof row.html !== 'string' || !row.html.trim()) return null
-    return parsePageBanner({ kind: row.kind, html: row.html })
+    return parseStoredBanner(row.kind, row.html)
   }
 
   writeRecordBanner(collection: string, recordId: string, banner: PageBanner | null) {
@@ -170,37 +178,42 @@ export class RecordMetaStore {
       db.prepare('DELETE FROM record_banners WHERE collection = ? AND record_id = ?').run(collection, recordId)
       return null
     }
+    const serialized = serializeBannerStorage(banner)
     db.prepare(
       `INSERT INTO record_banners (collection, record_id, kind, html)
        VALUES (?, ?, ?, ?)
        ON CONFLICT(collection, record_id) DO UPDATE SET kind = excluded.kind, html = excluded.html`,
-    ).run(collection, recordId, banner.kind, banner.html)
+    ).run(collection, recordId, serialized.kind, serialized.raw)
     if (!isBannerPreset(banner)) this.rememberBannerGallery(banner)
     return this.recordBanner(collection, recordId)
   }
 
   rememberBannerGallery(banner: PageBanner, title = '自定义') {
     if (isBannerPreset(banner)) return
-    const html = banner.html.trim()
-    if (!html) return
-    const id = bannerGalleryId(banner.kind, html)
+    const serialized = serializeBannerStorage(banner)
+    const raw = serialized.raw.trim()
+    if (!raw) return
+    const keySource = banner.kind === 'image' ? banner.url.trim() : raw
+    const id = bannerGalleryId(serialized.kind, keySource)
+    const resolvedTitle =
+      title === '自定义' && banner.kind === 'image' && banner.credit?.trim() ? banner.credit.trim() : title
     this.ensureDb()
       .prepare(
         `INSERT INTO banner_gallery (id, kind, style, title, html, created_at)
          VALUES (?, ?, 'mine', ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, html = excluded.html`,
+         ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, html = excluded.html, title = excluded.title`,
       )
-      .run(id, banner.kind, title, html, Date.now())
+      .run(id, serialized.kind, resolvedTitle, raw, Date.now())
   }
 
-  listBannerGallery(): Array<{ id: string; kind: PageBannerKind; style: string; title: string; html: string }> {
+  listBannerGallery(): BannerGalleryItem[] {
     const rows = this.ensureDb()
       .prepare('SELECT id, kind, style, title, html FROM banner_gallery ORDER BY created_at DESC')
       .all() as Array<{ id: string; kind: string; style: string; title: string; html: string }>
     return rows.flatMap((row) => {
-      const parsed = parsePageBanner({ kind: row.kind, html: row.html })
+      const parsed = parseStoredBanner(row.kind, row.html)
       if (!parsed || isBannerPreset(parsed)) return []
-      return [{ id: row.id, kind: parsed.kind, style: row.style || 'mine', title: row.title || '自定义', html: parsed.html }]
+      return [bannerToGalleryItem(row.id, row.style || 'mine', row.title || '自定义', parsed)]
     })
   }
 
