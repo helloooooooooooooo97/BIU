@@ -1,3 +1,4 @@
+import { apiFetch } from '@biu/biu-ui/api-client'
 import { onAppEvents } from '@biu/biu-ui/app-events'
 import { installGlobalWorkspaceTransport, syncWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
@@ -67,6 +68,7 @@ import {
   ShellSettingsShortcuts,
   ShellSettingsWorkspace,
 } from './shell-chrome.tsx'
+import { ShellSettingsPublicPlugins } from './shell-settings-public-plugins.tsx'
 import { hydrateWorkspaceProfile } from '@biu/biu-ui/workspace-profile'
 import { hydrateTheme } from './theme.ts'
 import { getWorkspaceProfile, hydratePagePrefs, overlayDataRoute } from './data-bridge.ts'
@@ -87,6 +89,7 @@ import {
   CloudIcon,
   CommandLineIcon,
   CircleStackIcon,
+  GlobeAltIcon,
   LinkIcon,
   LockClosedIcon,
   MapIcon,
@@ -331,6 +334,7 @@ function Shell(props: SlotProps) {
   const [searchOpen, setSearchOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<string>('account')
   const [workspaceLocation, setWorkspaceLocation] = useState<'device' | 'cloud'>('device')
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false)
   const [configOpen, setConfigOpen] = useState(false)
   useEffect(() => {
     installGlobalWorkspaceTransport()
@@ -354,7 +358,27 @@ function Shell(props: SlotProps) {
         })
     }
     syncLocation()
-    const stop = onAppEvents(['biu:account-token', 'biu:workspace-profile'], syncLocation)
+    const syncAdmin = () => {
+      void apiFetch('/api/account/me')
+        .then(async (res) => {
+          if (!res.ok) return null
+          return (await res.json().catch(() => null)) as { isSuperAdmin?: boolean; online?: boolean } | null
+        })
+        .then((me) => {
+          if (!live || !me) return
+          const nextAdmin = Boolean(me.isSuperAdmin || me.online === false)
+          setIsSuperAdmin(nextAdmin)
+          if (!nextAdmin) {
+            setSettingsTab((current) => (current === 'public-plugins' ? 'account' : current))
+          }
+        })
+        .catch(() => undefined)
+    }
+    if (settingsOpen) syncAdmin()
+    const stop = onAppEvents(['biu:account-token', 'biu:workspace-profile'], () => {
+      syncLocation()
+      if (settingsOpen) syncAdmin()
+    })
     return () => {
       live = false
       stop()
@@ -1227,6 +1251,14 @@ function Shell(props: SlotProps) {
                       { key: 'shortcuts', label: '快捷键', Icon: CommandLineIcon },
                     ],
                   },
+                  ...(isSuperAdmin
+                    ? [
+                        {
+                          group: '平台管理',
+                          items: [{ key: 'public-plugins', label: '公共插件', Icon: GlobeAltIcon }],
+                        },
+                      ]
+                    : []),
                 ].map((section) => (
                   <div key={section.group} className="settings-rail-group">
                     <div className="settings-rail-heading">{section.group}</div>
@@ -1267,6 +1299,7 @@ function Shell(props: SlotProps) {
                   {settingsTab === 'mcp' ? <ShellSettingsMcp onLeave={() => setSettingsOpen(false)} /> : null}
                   {settingsTab === 'permissions' ? <ShellSettingsPermissions /> : null}
                   {settingsTab === 'shortcuts' ? <ShellSettingsShortcuts /> : null}
+                  {settingsTab === 'public-plugins' && isSuperAdmin ? <ShellSettingsPublicPlugins /> : null}
                 </div>
               </div>
             </div>

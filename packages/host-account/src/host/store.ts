@@ -2480,6 +2480,330 @@ export class CollabStore {
     }
   }
 
+  submitPublicPlugin(
+    input: {
+      pluginId: string
+      versionHash: string
+      versionLabel?: string
+      workspaceId?: string
+      submittedBy: string
+      note?: string
+      manifest?: unknown
+    },
+    now = Date.now(),
+  ) {
+    const pluginId = input.pluginId.trim()
+    const versionHash = input.versionHash.trim().toLowerCase()
+    if (!/^[a-z][a-z0-9-]{1,40}$/.test(pluginId)) throw new CollabError('插件 ID 不合法', 400)
+    if (!/^[0-9a-f]{6,64}$/.test(versionHash)) throw new CollabError('插件版本哈希不合法', 400)
+    if (this.isPluginTakenDown(pluginId)) throw new CollabError('该插件已被合规下架，无法提交公开审核', 403)
+    if (this.isPublicPluginRelease(pluginId, versionHash)) {
+      throw new CollabError('该版本已审核通过并公开，无需重复提交', 409)
+    }
+    const acc = this.db
+      .prepare('SELECT name, email FROM accounts WHERE id = ?')
+      .get(input.submittedBy) as { name?: string; email?: string } | undefined
+    const submitterName = String(acc?.name || acc?.email || input.submittedBy).trim()
+    const note = String(input.note ?? '').trim()
+    const existingPending = this.db
+      .prepare(
+        `SELECT id FROM plugin_public_submissions
+         WHERE plugin_id = ? AND version_hash = ? AND status = 'pending'
+         LIMIT 1`,
+      )
+      .get(pluginId, versionHash) as { id?: string } | undefined
+    if (existingPending?.id) {
+      this.db
+        .prepare(
+          `UPDATE plugin_public_submissions
+           SET note = ?, version_label = ?, manifest_json = ?, created_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          note,
+          String(input.versionLabel ?? '').trim(),
+          JSON.stringify(input.manifest ?? {}),
+          now,
+          existingPending.id,
+        )
+      return this.getPublicPluginSubmission(existingPending.id)!
+    }
+    const subId = id('psub')
+    this.db
+      .prepare(
+        `INSERT INTO plugin_public_submissions
+          (id, plugin_id, version_hash, version_label, workspace_id, submitted_by, submitter_name,
+           note, status, promote_builtin, reviewed_by, review_note, manifest_json, created_at, reviewed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, '', '', ?, ?, 0)`,
+      )
+      .run(
+        subId,
+        pluginId,
+        versionHash,
+        String(input.versionLabel ?? '').trim(),
+        String(input.workspaceId ?? '').trim(),
+        input.submittedBy,
+        submitterName,
+        note,
+        JSON.stringify(input.manifest ?? {}),
+        now,
+      )
+    this.auditPlugin(input.submittedBy, String(input.workspaceId ?? ''), pluginId, 'public.submit', {
+      submissionId: subId,
+      versionHash,
+      versionLabel: input.versionLabel ?? '',
+    }, now)
+    return this.getPublicPluginSubmission(subId)!
+  }
+
+  private mapPublicSubmission(row: {
+    id: string
+    plugin_id: string
+    version_hash: string
+    version_label: string
+    workspace_id: string
+    submitted_by: string
+    submitter_name: string
+    note: string
+    status: string
+    promote_builtin: number
+    reviewed_by: string
+    review_note: string
+    manifest_json: string
+    created_at: number
+    reviewed_at: number
+  }) {
+    let manifest: Record<string, unknown> = {}
+    try {
+      const parsed = JSON.parse(row.manifest_json)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) manifest = parsed as Record<string, unknown>
+    } catch {
+      /* ignore */
+    }
+    return {
+      id: row.id,
+      pluginId: row.plugin_id,
+      versionHash: row.version_hash,
+      versionLabel: row.version_label,
+      workspaceId: row.workspace_id,
+      submittedBy: row.submitted_by,
+      submitterName: row.submitter_name,
+      note: row.note,
+      status: row.status as 'pending' | 'approved' | 'rejected' | 'revoked',
+      promoteBuiltin: Number(row.promote_builtin) !== 0,
+      reviewedBy: row.reviewed_by,
+      reviewNote: row.review_note,
+      manifest,
+      createdAt: Number(row.created_at) || 0,
+      reviewedAt: Number(row.reviewed_at) || 0,
+    }
+  }
+
+  getPublicPluginSubmission(submissionId: string) {
+    if (!submissionId) return null
+    try {
+      const row = this.db
+        .prepare('SELECT * FROM plugin_public_submissions WHERE id = ?')
+        .get(submissionId) as Parameters<CollabStore['mapPublicSubmission']>[0] | undefined
+      return row ? this.mapPublicSubmission(row) : null
+    } catch {
+      return null
+    }
+  }
+
+  listPublicPluginSubmissions(opts?: { status?: string; pluginId?: string; submittedBy?: string }) {
+    try {
+      const conds: string[] = []
+      const params: unknown[] = []
+      if (opts?.status) {
+        conds.push('status = ?')
+        params.push(opts.status)
+      }
+      if (opts?.pluginId) {
+        conds.push('plugin_id = ?')
+        params.push(opts.pluginId)
+      }
+      if (opts?.submittedBy) {
+        conds.push('submitted_by = ?')
+        params.push(opts.submittedBy)
+      }
+      const where = conds.length ? `WHERE ${conds.join(' AND ')}` : ''
+      const rows = this.db
+        .prepare(`SELECT * FROM plugin_public_submissions ${where} ORDER BY created_at DESC LIMIT 200`)
+        .all(...(params as string[])) as Array<Parameters<CollabStore['mapPublicSubmission']>[0]>
+      return rows.map((row) => this.mapPublicSubmission(row))
+    } catch {
+      return []
+    }
+  }
+
+  reviewPublicPluginSubmission(
+    submissionId: string,
+    decision: {
+      approve: boolean
+      promoteBuiltin?: boolean
+      reviewNote?: string
+      reviewerId: string
+    },
+    now = Date.now(),
+  ) {
+    const sub = this.getPublicPluginSubmission(submissionId)
+    if (!sub) throw new CollabError('未找到对应的插件投稿单', 404)
+    const reviewerId = String(decision.reviewerId ?? '').trim()
+    const reviewNote = String(decision.reviewNote ?? '').trim()
+    const promoteBuiltin = Boolean(decision.approve && decision.promoteBuiltin)
+    const nextStatus = decision.approve ? 'approved' : 'rejected'
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.db
+        .prepare(
+          `UPDATE plugin_public_submissions
+           SET status = ?, promote_builtin = ?, reviewed_by = ?, review_note = ?, reviewed_at = ?
+           WHERE id = ?`,
+        )
+        .run(nextStatus, promoteBuiltin ? 1 : 0, reviewerId, reviewNote, now, sub.id)
+      if (decision.approve) {
+        this.db
+          .prepare(
+            `INSERT INTO plugin_public_releases
+              (plugin_id, version_hash, version_label, author_account_id, author_name, manifest_json, approved_by, approved_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(plugin_id, version_hash) DO UPDATE SET
+               version_label = excluded.version_label,
+               author_account_id = excluded.author_account_id,
+               author_name = excluded.author_name,
+               manifest_json = excluded.manifest_json,
+               approved_by = excluded.approved_by,
+               approved_at = excluded.approved_at`,
+          )
+          .run(
+            sub.pluginId,
+            sub.versionHash,
+            sub.versionLabel,
+            sub.submittedBy,
+            sub.submitterName,
+            JSON.stringify(sub.manifest ?? {}),
+            reviewerId,
+            now,
+          )
+      }
+      this.auditPlugin(reviewerId, sub.workspaceId, sub.pluginId, decision.approve ? 'public.approve' : 'public.reject', {
+        submissionId: sub.id,
+        versionHash: sub.versionHash,
+        promoteBuiltin,
+        reviewNote,
+      }, now)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+    return this.getPublicPluginSubmission(sub.id)!
+  }
+
+  listPublicPluginReleases(pluginId?: string) {
+    try {
+      const sql = pluginId
+        ? `SELECT plugin_id, version_hash, version_label, author_account_id, author_name, manifest_json, approved_by, approved_at
+           FROM plugin_public_releases WHERE plugin_id = ? ORDER BY approved_at DESC`
+        : `SELECT plugin_id, version_hash, version_label, author_account_id, author_name, manifest_json, approved_by, approved_at
+           FROM plugin_public_releases ORDER BY approved_at DESC`
+      const rows = (pluginId ? this.db.prepare(sql).all(pluginId) : this.db.prepare(sql).all()) as Array<{
+        plugin_id: string
+        version_hash: string
+        version_label: string
+        author_account_id: string
+        author_name: string
+        manifest_json: string
+        approved_by: string
+        approved_at: number
+      }>
+      return rows
+        .filter((row) => !this.isPluginTakenDown(row.plugin_id))
+        .map((row) => {
+          let manifest: Record<string, unknown> = {}
+          try {
+            const parsed = JSON.parse(row.manifest_json)
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) manifest = parsed as Record<string, unknown>
+          } catch {
+            /* ignore */
+          }
+          return {
+            pluginId: row.plugin_id,
+            versionHash: row.version_hash,
+            versionLabel: row.version_label,
+            authorAccountId: row.author_account_id,
+            authorName: row.author_name,
+            manifest,
+            approvedBy: row.approved_by,
+            approvedAt: Number(row.approved_at) || 0,
+          }
+        })
+    } catch {
+      return []
+    }
+  }
+
+  isPublicPlugin(pluginId: string): boolean {
+    const id = pluginId.trim()
+    if (!id || this.isPluginTakenDown(id)) return false
+    try {
+      const row = this.db
+        .prepare('SELECT 1 AS ok FROM plugin_public_releases WHERE plugin_id = ? LIMIT 1')
+        .get(id) as { ok?: number } | undefined
+      return Boolean(row)
+    } catch {
+      return false
+    }
+  }
+
+  isPublicPluginRelease(pluginId: string, versionHash: string): boolean {
+    const id = pluginId.trim()
+    const hash = versionHash.trim().toLowerCase()
+    if (!id || !hash || this.isPluginTakenDown(id)) return false
+    try {
+      const row = this.db
+        .prepare('SELECT 1 AS ok FROM plugin_public_releases WHERE plugin_id = ? AND version_hash = ? LIMIT 1')
+        .get(id, hash) as { ok?: number } | undefined
+      return Boolean(row)
+    } catch {
+      return false
+    }
+  }
+
+  revokePublicPlugin(pluginId: string, versionHash?: string, actorId = '', now = Date.now()) {
+    const id = pluginId.trim()
+    const hash = String(versionHash ?? '').trim().toLowerCase()
+    if (!id) return
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      if (hash) {
+        this.db.prepare('DELETE FROM plugin_public_releases WHERE plugin_id = ? AND version_hash = ?').run(id, hash)
+        this.db
+          .prepare(
+            `UPDATE plugin_public_submissions
+             SET status = 'revoked', reviewed_by = ?, reviewed_at = ?
+             WHERE plugin_id = ? AND version_hash = ? AND status = 'approved'`,
+          )
+          .run(actorId, now, id, hash)
+      } else {
+        this.db.prepare('DELETE FROM plugin_public_releases WHERE plugin_id = ?').run(id)
+        this.db
+          .prepare(
+            `UPDATE plugin_public_submissions
+             SET status = 'revoked', reviewed_by = ?, reviewed_at = ?
+             WHERE plugin_id = ? AND status = 'approved'`,
+          )
+          .run(actorId, now, id)
+      }
+      this.auditPlugin(actorId, '', id, 'public.revoke', { versionHash: hash || '*' }, now)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
   canAccessPlugin(accountId: string, workspaceId: string, pluginId: string) {
     if (!accountId || !workspaceId || !pluginId || !this.isMember(accountId, workspaceId)) return false
     if (this.isPluginTakenDown(pluginId)) return false

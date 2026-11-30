@@ -10,10 +10,26 @@ function PluginTitle({ record, label }: { record: DbRecord; label: string }) {
     record.enabled === true ||
     record.enabled === 'true'
   const detached = record.detached === true || record.detached === 'true'
+  const publicPlugin = (record.publicPlugin === true || record.publicPlugin === 'true') && record.builtin !== true
   const takedown = record.takedown === true || record.takedown === 'true'
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5" data-plugin-enabled={enabled ? '' : undefined}>
       <span className="truncate font-medium">{label}</span>
+      {publicPlugin ? (
+        <span
+          style={{
+            fontSize: 10.5,
+            padding: '0 5px',
+            borderRadius: 999,
+            border: 'var(--biu-stroke-width) solid var(--biu-color-emphasis-border)',
+            background: 'var(--biu-color-emphasis-muted)',
+            color: 'var(--biu-color-emphasis)',
+            flexShrink: 0,
+          }}
+        >
+          公共
+        </span>
+      ) : null}
       {detached ? (
         <span
           style={{

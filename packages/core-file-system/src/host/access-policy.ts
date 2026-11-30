@@ -72,6 +72,7 @@ export type WorkspaceFiles = {
   isSuperAdmin?(accountId?: string | null): boolean
   hasUserPluginInstall?(accountId: string, workspaceId: string, pluginId: string): boolean
   isPluginTakenDown?(pluginId: string): boolean
+  isPublicPlugin?(pluginId: string): boolean
 }
 
 import { accessLabel, SHARE_SCOPE_LABEL } from '../shared/authz-labels.ts'
@@ -331,7 +332,8 @@ export class DatabaseAccessPolicy {
           }
           if (
             (action === 'resource:read' || action === 'resource:list') &&
-            collabStore?.hasUserPluginInstall?.(actor.accountId, actor.workspaceId, rowId)
+            (collabStore?.hasUserPluginInstall?.(actor.accountId, actor.workspaceId, rowId) ||
+              collabStore?.isPublicPlugin?.(rowId))
           ) {
             return true
           }
@@ -509,7 +511,8 @@ export class DatabaseAccessPolicy {
       if (
         (action === 'resource:read' || action === 'resource:list') &&
         actor &&
-        collabStore?.hasUserPluginInstall?.(actor.accountId, actor.workspaceId, id)
+        (collabStore?.hasUserPluginInstall?.(actor.accountId, actor.workspaceId, id) ||
+          collabStore?.isPublicPlugin?.(id))
       ) {
         return
       }

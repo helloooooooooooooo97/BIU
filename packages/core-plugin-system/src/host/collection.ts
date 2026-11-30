@@ -65,6 +65,8 @@ function asInstalledRecord(row: StoreListing, store: PluginStoreService): DbReco
     versionCount: row.versionCount,
     sourceSnapshotCount: row.sourceSnapshotCount,
     detached: row.detached === true,
+    publicPlugin: row.publicPlugin === true,
+    publicVersionCount: row.publicVersionCount,
     takedown: row.takedown === true,
     takedownReason: row.takedownReason,
     headless: row.headless === true,
@@ -103,7 +105,9 @@ function mergeLifecycle(
   const official = builtin
     ? { builtin: true, author: BIU_OFFICIAL_NAME, authorUrl: BIU_GITHUB, createdBy: BIU_OFFICIAL, updatedBy: [BIU_OFFICIAL] }
     : {}
-  const canManagePackage = !installed?.detached && (!builtin || store.viewerIsSuperAdmin?.() !== false)
+  const canManagePackage =
+    !installed?.detached &&
+    (!builtin ? (installed?.publicPlugin ? store.viewerCanManageSource?.(installed.id) !== false : true) : store.viewerIsSuperAdmin?.() !== false)
   if (installed && sandbox) {
     return omitEmpty({
       ...asInstalledRecord(installed, store),
@@ -199,6 +203,8 @@ export function pluginsCollection(store: PluginStoreService): CollectionSpec {
         versionCount: { type: 'number', label: '版本数' },
         sourceSnapshotCount: { type: 'number', label: '源码快照数' },
         detached: { type: 'boolean', label: '独立快照' },
+        publicPlugin: { type: 'boolean', label: '公共插件' },
+        publicVersionCount: { type: 'number', label: '公开版本数' },
         takedown: { type: 'boolean', label: '已合规下架' },
         takedownReason: { type: 'string', label: '下架原因' },
         headless: { type: 'boolean', label: '无头' },
@@ -438,6 +444,28 @@ export function pluginsCollection(store: PluginStoreService): CollectionSpec {
         requiredAction: 'resource:delete',
         parameters: { type: 'object', properties: {} },
         run: async (id) => store.liftTakedown(id),
+      },
+      {
+        id: 'submit_public',
+        label: '投稿申请为公共插件',
+        for: 'agent',
+        placement: [],
+        when: { installed: true, canManagePackage: true },
+        description: '将指定不可变版本提交给超级管理员审核，审核通过后该版本对全站所有空间公开可安装（保留原作者署名，新版本需重新提交审核）。',
+        requiredAction: 'resource:update',
+        parameters: {
+          type: 'object',
+          properties: {
+            version: { type: 'string', description: '可选，要投稿的版本号（如 v1）或 12 位哈希，默认最新版本' },
+            note: { type: 'string', description: '可选，给超级管理员看的更新说明' },
+          },
+        },
+        run: async (id, _record, args = {}) =>
+          store.submitPublicPlugin(
+            id,
+            args.version != null ? String(args.version) : undefined,
+            String(args.note ?? ''),
+          ),
       },
     ],
   }

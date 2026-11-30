@@ -742,6 +742,8 @@ export class DatabaseService extends Service implements Database {
       spec.path === PLUGINS_COLLECTION_PATH &&
       Boolean(
         row.detached === true ||
+          row.publicPlugin === true ||
+          this.collabStore()?.isPublicPlugin?.(String(row.id ?? '')) ||
           (currentAccountId() &&
             currentRequestWorkspaceId() &&
             this.collabStore()?.hasUserPluginInstall?.(currentAccountId(), currentRequestWorkspaceId(), String(row.id ?? ''))),
@@ -2834,7 +2836,8 @@ export class DatabaseService extends Service implements Database {
         actionId === 'pack' ||
         actionId === 'repack' ||
         actionId === 'write_file' ||
-        actionId === 'rollback_source')
+        actionId === 'rollback_source' ||
+        actionId === 'submit_public')
     const builtinPlugin = this.builtinPlugin(spec, parts[1]!, record)
     if (pluginTakedown) {
       if (!this.deviceWorkspace() && !this.collabStore()?.isSuperAdmin?.(currentAccountId())) {

@@ -1,0 +1,497 @@
+import { useEffect, useRef, useState } from 'react'
+import { apiFetch } from '@biu/biu-ui/api-client'
+
+export interface PublicSubmissionDto {
+  id: string
+  pluginId: string
+  versionHash: string
+  versionLabel: string
+  workspaceId: string
+  submittedBy: string
+  submitterName: string
+  note: string
+  status: 'pending' | 'approved' | 'rejected' | 'revoked'
+  promoteBuiltin: boolean
+  reviewedBy: string
+  reviewNote: string
+  manifest: Record<string, unknown>
+  createdAt: number
+  reviewedAt: number
+}
+
+export interface PublicPluginAdminItem {
+  pluginId: string
+  name: string
+  blurb: string
+  authorName: string
+  builtin: boolean
+  takedown: { active: boolean; reason: string; by: string; at: number } | null
+  versions: Array<{
+    versionHash: string
+    versionLabel: string
+    approvedBy: string
+    approvedAt: number
+  }>
+}
+
+interface AdminPublicPluginsResponse {
+  submissions: PublicSubmissionDto[]
+  publicPlugins: PublicPluginAdminItem[]
+}
+
+const STYLE_ID = 'biu-settings-public-plugins-style'
+
+function ensureStyle() {
+  if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return
+  const style = document.createElement('style')
+  style.id = STYLE_ID
+  style.textContent = `
+.biu-pub-root{display:flex;flex-direction:column;gap:14px;color:var(--biu-color-text);font-size:12.5px}
+.biu-pub-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.biu-pub-tabs{display:inline-flex;gap:6px;flex-wrap:wrap}
+.biu-pub-tab{padding:5px 11px;border-radius:8px;border:var(--biu-stroke-width) solid var(--biu-color-border);background:transparent;color:var(--biu-color-text-muted);font:inherit;font-size:12px;cursor:pointer}
+.biu-pub-tab.is-active{border-color:var(--biu-color-emphasis-border);background:var(--biu-color-emphasis-muted);color:var(--biu-color-emphasis);font-weight:600}
+.biu-pub-list{display:flex;flex-direction:column;gap:10px}
+.biu-pub-card{display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:10px;border:var(--biu-stroke-width) solid var(--biu-color-border);background:var(--biu-color-surface,transparent)}
+.biu-pub-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.biu-pub-badges{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.biu-pub-tag{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:11px;border:var(--biu-stroke-width) solid var(--biu-color-border);color:var(--biu-color-text-muted)}
+.biu-pub-tag.is-accent{border-color:var(--biu-color-emphasis-border);background:var(--biu-color-emphasis-muted);color:var(--biu-color-emphasis);font-weight:600}
+.biu-pub-tag.is-danger{border-color:var(--biu-color-danger);color:var(--biu-color-danger)}
+.biu-pub-code{font-family:var(--biu-font-mono,ui-monospace,SFMono-Regular,monospace);font-size:11px;color:var(--biu-color-text-subtle)}
+.biu-pub-meta{font-size:11.5px;color:var(--biu-color-text-subtle);display:flex;gap:10px;flex-wrap:wrap}
+.biu-pub-note{margin:0;padding:6px 8px;border-radius:7px;background:var(--biu-color-bg-hover);font-size:12px;line-height:1.45}
+.biu-pub-actions{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.biu-pub-btn{padding:5px 10px;border-radius:7px;border:var(--biu-stroke-width) solid var(--biu-color-border);background:transparent;color:var(--biu-color-text);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
+.biu-pub-btn:hover:not(:disabled){background:var(--biu-color-bg-hover)}
+.biu-pub-btn.is-primary{border-color:var(--biu-color-emphasis-border);background:var(--biu-color-emphasis-muted);color:var(--biu-color-emphasis);font-weight:600}
+.biu-pub-btn.is-danger{border-color:var(--biu-color-danger);color:var(--biu-color-danger)}
+.biu-pub-btn:disabled{opacity:.45;cursor:not-allowed}
+.biu-pub-input{width:100%;box-sizing:border-box;padding:6px 9px;border-radius:7px;border:var(--biu-stroke-width) solid var(--biu-color-border);background:var(--biu-color-bg-input,transparent);color:var(--biu-color-text);font:inherit;font-size:12px;outline:none}
+.biu-pub-empty{padding:24px 12px;text-align:center;color:var(--biu-color-text-subtle);border:var(--biu-stroke-width) dashed var(--biu-color-border);border-radius:10px}
+.biu-pub-error{margin:0;color:var(--biu-color-danger);font-size:12px}
+.biu-pub-msg{margin:0;color:var(--biu-color-emphasis);font-size:12px}
+`
+  document.head.appendChild(style)
+}
+
+function formatTime(ts: number) {
+  if (!Number.isFinite(ts) || ts <= 0) return ''
+  try {
+    return new Date(ts).toLocaleString('zh-CN', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+  } catch {
+    return ''
+  }
+}
+
+const STATUS_LABEL: Record<PublicSubmissionDto['status'], string> = {
+  pending: '待审核',
+  approved: '已通过',
+  rejected: '已驳回',
+  revoked: '已撤销',
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const str = String(reader.result ?? '')
+      const comma = str.indexOf(',')
+      resolve(comma >= 0 ? str.slice(comma + 1) : str)
+    }
+    reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'))
+    reader.readAsDataURL(file)
+  })
+}
+
+export function ShellSettingsPublicPlugins() {
+  ensureStyle()
+  const [tab, setTab] = useState<'pending' | 'public' | 'all'>('pending')
+  const [loading, setLoading] = useState(true)
+  const [busyKey, setBusyKey] = useState('')
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+  const [data, setData] = useState<AdminPublicPluginsResponse>({ submissions: [], publicPlugins: [] })
+  const [rejectingId, setRejectingId] = useState('')
+  const [rejectNote, setRejectNote] = useState('')
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  const reload = async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const res = await apiFetch('/api/plugin-store/admin/public-plugins')
+      const body = (await res.json().catch(() => ({}))) as AdminPublicPluginsResponse & { error?: string }
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
+      setData({
+        submissions: Array.isArray(body.submissions) ? body.submissions : [],
+        publicPlugins: Array.isArray(body.publicPlugins) ? body.publicPlugins : [],
+      })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    void reload()
+  }, [])
+
+  const review = async (sub: PublicSubmissionDto, opts: { approve: boolean; promoteBuiltin?: boolean; reviewNote?: string }) => {
+    const key = `review:${sub.id}`
+    setBusyKey(key)
+    setError('')
+    setMessage('')
+    try {
+      const res = await apiFetch(`/api/plugin-store/admin/public-submissions/${encodeURIComponent(sub.id)}/review`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(opts),
+      })
+      const body = (await res.json().catch(() => ({}))) as { error?: string }
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
+      setRejectingId('')
+      setRejectNote('')
+      setMessage(
+        opts.approve
+          ? opts.promoteBuiltin
+            ? `已批准 ${sub.pluginId}@${sub.versionLabel || sub.versionHash} 并升级为官方内置插件`
+            : `已批准 ${sub.pluginId}@${sub.versionLabel || sub.versionHash} 上架为全站公共插件`
+          : `已驳回 ${sub.pluginId}@${sub.versionLabel || sub.versionHash}`,
+      )
+      await reload()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyKey('')
+    }
+  }
+
+  const revoke = async (pluginId: string, versionHash?: string) => {
+    const key = `revoke:${pluginId}:${versionHash ?? '*'}`
+    setBusyKey(key)
+    setError('')
+    setMessage('')
+    try {
+      const res = await apiFetch(`/api/plugin-store/admin/public-plugins/${encodeURIComponent(pluginId)}/revoke`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(versionHash ? { version: versionHash } : {}),
+      })
+      const body = (await res.json().catch(() => ({}))) as { error?: string }
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
+      setMessage(`已撤销 ${pluginId}${versionHash ? `@${versionHash}` : ''} 的公共上架状态（不影响已安装用户的独立快照）`)
+      await reload()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyKey('')
+    }
+  }
+
+  const downloadZip = async (pluginId: string, versionHash: string, versionLabel: string) => {
+    const key = `dl:${pluginId}:${versionHash}`
+    setBusyKey(key)
+    setError('')
+    try {
+      const res = await apiFetch(
+        `/api/plugin-store/${encodeURIComponent(pluginId)}/download?v=${encodeURIComponent(versionHash)}`,
+      )
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string }
+        throw new Error(body.error || `HTTP ${res.status}`)
+      }
+      const blob = await res.blob()
+      const objectUrl = URL.createObjectURL(blob)
+      try {
+        const a = document.createElement('a')
+        a.href = objectUrl
+        a.download = `${pluginId}-${versionLabel || 'pkg'}-${versionHash}.zip`
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+      } finally {
+        URL.revokeObjectURL(objectUrl)
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyKey('')
+    }
+  }
+
+  const onUploadZip = async (file: File | undefined) => {
+    if (!file) return
+    setBusyKey('upload')
+    setError('')
+    setMessage('')
+    try {
+      const base64 = await fileToBase64(file)
+      const res = await apiFetch('/api/plugin-store/upload-zip', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ base64, submitPublic: true, note: `离线上传：${file.name}` }),
+      })
+      const body = (await res.json().catch(() => ({}))) as { id?: string; versionLabel?: string; error?: string }
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
+      setMessage(`已导入 ${body.id}@${body.versionLabel || ''} 并加入公共插件待审核列表`)
+      setTab('pending')
+      await reload()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyKey('')
+      if (fileInputRef.current) fileInputRef.current.value = ''
+    }
+  }
+
+  const pendingList = data.submissions.filter((s) => s.status === 'pending')
+  const shownSubmissions = tab === 'pending' ? pendingList : data.submissions
+
+  return (
+    <div className="biu-pub-root" data-settings-public-plugins="">
+      <div className="biu-pub-head">
+        <div>
+          <h3 className="settings-account-title">公共插件审核与管理</h3>
+          <p className="settings-account-lead">
+            审核各空间投稿的不可变插件版本。仅批准通过的精确版本哈希对全站公开；新版本需重新审核。
+          </p>
+        </div>
+        <div className="biu-pub-actions">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".zip,application/zip"
+            style={{ display: 'none' }}
+            onChange={(event) => void onUploadZip(event.target.files?.[0])}
+          />
+          <button
+            type="button"
+            className="biu-pub-btn is-primary"
+            disabled={Boolean(busyKey)}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            {busyKey === 'upload' ? '上传中…' : '上传 .zip 插件包'}
+          </button>
+          <button type="button" className="biu-pub-btn" disabled={loading} onClick={() => void reload()}>
+            刷新
+          </button>
+        </div>
+      </div>
+
+      <div className="biu-pub-tabs">
+        <button
+          type="button"
+          className={`biu-pub-tab${tab === 'pending' ? ' is-active' : ''}`}
+          onClick={() => setTab('pending')}
+        >
+          待审核 ({pendingList.length})
+        </button>
+        <button
+          type="button"
+          className={`biu-pub-tab${tab === 'public' ? ' is-active' : ''}`}
+          onClick={() => setTab('public')}
+        >
+          已上架公共插件 ({data.publicPlugins.length})
+        </button>
+        <button
+          type="button"
+          className={`biu-pub-tab${tab === 'all' ? ' is-active' : ''}`}
+          onClick={() => setTab('all')}
+        >
+          全部投稿 ({data.submissions.length})
+        </button>
+      </div>
+
+      {error ? <p className="biu-pub-error">{error}</p> : null}
+      {message ? <p className="biu-pub-msg">{message}</p> : null}
+
+      {loading && data.submissions.length === 0 && data.publicPlugins.length === 0 ? (
+        <div className="biu-pub-empty">正在加载公共插件数据…</div>
+      ) : null}
+
+      {tab === 'public' ? (
+        data.publicPlugins.length === 0 ? (
+          <div className="biu-pub-empty">暂无已上架的全站公共插件</div>
+        ) : (
+          <div className="biu-pub-list">
+            {data.publicPlugins.map((item) => (
+              <div key={item.pluginId} className="biu-pub-card" data-public-plugin-card={item.pluginId}>
+                <div className="biu-pub-row">
+                  <div className="biu-pub-badges">
+                    <strong>{item.name}</strong>
+                    <span className="biu-pub-code">{item.pluginId}</span>
+                    {item.builtin ? (
+                      <span className="biu-pub-tag is-accent">官方内置</span>
+                    ) : (
+                      <span className="biu-pub-tag is-accent">公共插件</span>
+                    )}
+                    {item.takedown?.active ? <span className="biu-pub-tag is-danger">已合规下架</span> : null}
+                  </div>
+                  <div className="biu-pub-actions">
+                    <button
+                      type="button"
+                      className="biu-pub-btn is-danger"
+                      disabled={Boolean(busyKey)}
+                      onClick={() => void revoke(item.pluginId)}
+                    >
+                      撤销全部公开
+                    </button>
+                  </div>
+                </div>
+                {item.blurb ? <p className="biu-pub-note">{item.blurb}</p> : null}
+                <div className="biu-pub-meta">
+                  {item.authorName ? <span>作者：{item.authorName}</span> : null}
+                  <span>已公开版本：{item.versions.length} 个</span>
+                </div>
+                <div className="biu-pub-list">
+                  {item.versions.map((ver) => (
+                    <div key={ver.versionHash} className="biu-pub-row">
+                      <div className="biu-pub-badges">
+                        <span className="biu-pub-tag is-accent">{ver.versionLabel || 'v1'}</span>
+                        <span className="biu-pub-code">{ver.versionHash}</span>
+                        <span className="biu-pub-meta">{formatTime(ver.approvedAt)}</span>
+                      </div>
+                      <div className="biu-pub-actions">
+                        <button
+                          type="button"
+                          className="biu-pub-btn"
+                          disabled={Boolean(busyKey)}
+                          onClick={() => void downloadZip(item.pluginId, ver.versionHash, ver.versionLabel)}
+                        >
+                          下载
+                        </button>
+                        <button
+                          type="button"
+                          className="biu-pub-btn"
+                          disabled={Boolean(busyKey)}
+                          onClick={() => void revoke(item.pluginId, ver.versionHash)}
+                        >
+                          撤销此版
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )
+      ) : shownSubmissions.length === 0 ? (
+        <div className="biu-pub-empty">{tab === 'pending' ? '当前没有待审核的公共插件投稿' : '暂无投稿记录'}</div>
+      ) : (
+        <div className="biu-pub-list">
+          {shownSubmissions.map((sub) => {
+            const title = String(sub.manifest?.name || sub.pluginId)
+            const blurb = String(sub.manifest?.blurb || '')
+            const isPending = sub.status === 'pending'
+            return (
+              <div key={sub.id} className="biu-pub-card" data-public-submission-card={sub.id}>
+                <div className="biu-pub-row">
+                  <div className="biu-pub-badges">
+                    <strong>{title}</strong>
+                    <span className="biu-pub-code">{sub.pluginId}</span>
+                    <span className="biu-pub-tag is-accent">{sub.versionLabel || 'v1'}</span>
+                    <span className="biu-pub-code">{sub.versionHash}</span>
+                    <span
+                      className={`biu-pub-tag${sub.status === 'approved' ? ' is-accent' : sub.status === 'rejected' ? ' is-danger' : ''}`}
+                    >
+                      {STATUS_LABEL[sub.status]}
+                      {sub.promoteBuiltin ? ' · 已升为内置' : ''}
+                    </span>
+                  </div>
+                  <div className="biu-pub-actions">
+                    <button
+                      type="button"
+                      className="biu-pub-btn"
+                      disabled={Boolean(busyKey)}
+                      onClick={() => void downloadZip(sub.pluginId, sub.versionHash, sub.versionLabel)}
+                    >
+                      下载审核包
+                    </button>
+                  </div>
+                </div>
+                {blurb ? <div className="biu-pub-meta">{blurb}</div> : null}
+                <div className="biu-pub-meta">
+                  <span>投稿人：{sub.submitterName || sub.submittedBy}</span>
+                  {sub.createdAt ? <span>提交时间：{formatTime(sub.createdAt)}</span> : null}
+                </div>
+                {sub.note ? <p className="biu-pub-note">投稿说明：{sub.note}</p> : null}
+                {sub.reviewNote ? <p className="biu-pub-note">审核意见：{sub.reviewNote}</p> : null}
+                {isPending ? (
+                  rejectingId === sub.id ? (
+                    <div className="biu-pub-list">
+                      <input
+                        className="biu-pub-input"
+                        placeholder="输入驳回原因（将展示给插件作者）"
+                        value={rejectNote}
+                        onChange={(event) => setRejectNote(event.target.value)}
+                      />
+                      <div className="biu-pub-actions">
+                        <button
+                          type="button"
+                          className="biu-pub-btn"
+                          onClick={() => {
+                            setRejectingId('')
+                            setRejectNote('')
+                          }}
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          className="biu-pub-btn is-danger"
+                          disabled={Boolean(busyKey)}
+                          onClick={() => void review(sub, { approve: false, reviewNote: rejectNote.trim() })}
+                        >
+                          确认驳回
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="biu-pub-actions">
+                      <button
+                        type="button"
+                        className="biu-pub-btn is-primary"
+                        disabled={Boolean(busyKey)}
+                        onClick={() => void review(sub, { approve: true, promoteBuiltin: false })}
+                      >
+                        批准为公共插件
+                      </button>
+                      <button
+                        type="button"
+                        className="biu-pub-btn"
+                        disabled={Boolean(busyKey)}
+                        onClick={() => void review(sub, { approve: true, promoteBuiltin: true })}
+                      >
+                        批准并升为官方内置
+                      </button>
+                      <button
+                        type="button"
+                        className="biu-pub-btn is-danger"
+                        disabled={Boolean(busyKey)}
+                        onClick={() => {
+                          setRejectingId(sub.id)
+                          setRejectNote('')
+                        }}
+                      >
+                        驳回
+                      </button>
+                    </div>
+                  )
+                ) : null}
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}

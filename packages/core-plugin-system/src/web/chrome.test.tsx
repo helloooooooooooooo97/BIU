@@ -23,6 +23,8 @@ test('plugin title marks enabled or running rows so the row icon turns emphasis 
   assert.match(detached.container.textContent ?? '', /独立快照/)
   const taken = render(<Title record={{ id: 'bad', takedown: true }} label="违规插件" />)
   assert.match(taken.container.textContent ?? '', /已下架/)
+  const pub = render(<Title record={{ id: 'pub', publicPlugin: true }} label="社区插件" />)
+  assert.match(pub.container.textContent ?? '', /公共/)
 })
 
 test('plugin version cell renders version label, update badge, detached badge, and takedown badge', () => {
