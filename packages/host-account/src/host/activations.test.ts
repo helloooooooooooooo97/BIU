@@ -72,3 +72,34 @@ test('CollabStore plugin workspace default enables for all members and honors pe
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('CollabStore.channelBatchParticipants resolves both account members and channel agents for non-dynamic batch activation', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-act-batch-'))
+  const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+  try {
+    const store = new CollabStore(db)
+    const alice = store.register('Alice', Date.now(), 'secret123', 'alice@example.com')
+    const ws = store.createWorkspace(alice.id, 'Main')
+    const bob = store.register('Bob', Date.now(), 'secret123', 'bob@example.com')
+    store.addMember(alice.id, ws.id, bob.id)
+
+    const now = Date.now()
+    db.prepare(
+      `INSERT INTO channels (id, workspace_id, name, kind, access_mode, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, 'channel', 'private', ?, ?, ?)`,
+    ).run('ch-dev', ws.id, '研发群', alice.id, now, now)
+    db.prepare(
+      `INSERT INTO channel_members (channel_id, member_type, member_id, role, added_by, added_at)
+       VALUES (?, 'account', ?, 'owner', ?, ?),
+              (?, 'account', ?, 'member', ?, ?),
+              (?, 'agent', ?, 'member', ?, ?)`,
+    ).run('ch-dev', alice.id, alice.id, now, 'ch-dev', bob.id, alice.id, now, 'ch-dev', 'ag-reviewer', alice.id, now)
+
+    const resolved = store.channelBatchParticipants(ws.id, 'ch-dev')
+    assert.deepEqual(resolved.accountIds.sort(), [alice.id, bob.id].sort())
+    assert.deepEqual(resolved.agentIds, ['ag-reviewer'])
+  } finally {
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -88,7 +88,7 @@ function PluginActivationAction({ action, record, busy, renderDefault }: FsActio
           resourceId={String(record?.id ?? '')}
           summary={String(record?.activationScope ?? '')}
           disabled={busy}
-          variant="caret"
+          variant="shield"
           tone={actionTone(action.id, action.tone)}
           align="start"
         />

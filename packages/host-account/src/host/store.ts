@@ -1582,6 +1582,46 @@ export class CollabStore {
     }
   }
 
+  /** 解析指定群聊当前命中的成员账号与 Agent 列表（用于一次性批量启停，非动态继承）。 */
+  channelBatchParticipants(
+    workspaceId: string,
+    channelId: string,
+  ): { accountIds: string[]; agentIds: string[] } {
+    if (!workspaceId || !channelId) return { accountIds: [], agentIds: [] }
+    try {
+      const channel = this.db
+        .prepare(`SELECT id, access_mode FROM channels WHERE id = ? AND workspace_id = ? LIMIT 1`)
+        .get(channelId, workspaceId) as { id: string; access_mode?: string } | undefined
+      if (!channel) return { accountIds: [], agentIds: [] }
+      const rows = this.db
+        .prepare(`SELECT member_type, member_id FROM channel_members WHERE channel_id = ?`)
+        .all(channelId) as Array<{ member_type: string; member_id: string }>
+      const accountIds = new Set<string>()
+      const agentIds = new Set<string>()
+      for (const row of rows) {
+        const id = String(row.member_id ?? '').trim()
+        if (!id) continue
+        if (row.member_type === 'agent') agentIds.add(id)
+        else if (row.member_type === 'account') accountIds.add(id)
+      }
+      if (channel.access_mode === 'workspace') {
+        const internal = this.db
+          .prepare(
+            `SELECT account_id FROM workspace_members
+             WHERE workspace_id = ? AND COALESCE(member_kind, 'member') = 'member'`,
+          )
+          .all(workspaceId) as Array<{ account_id: string }>
+        for (const row of internal) {
+          const id = String(row.account_id ?? '').trim()
+          if (id) accountIds.add(id)
+        }
+      }
+      return { accountIds: [...accountIds], agentIds: [...agentIds] }
+    } catch {
+      return { accountIds: [], agentIds: [] }
+    }
+  }
+
   /** 群聊解散时清理所有绑定该聊天组的动态授权记录，并立即失效权限缓存。 */
   cleanupChannelGrants(workspaceId: string, channelId: string): number {
     if (!channelId) return 0

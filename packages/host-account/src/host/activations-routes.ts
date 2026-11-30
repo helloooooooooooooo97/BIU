@@ -461,4 +461,150 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       fail(route, error)
     }
   })
+
+  // 4. 非动态一次性批量启停：按群聊、成员视图或 Agent 视图直接批量写入每个成员 / Agent 的独立开关
+  ctx.http.route('POST', '/api/activations/batch', async (route) => {
+    try {
+      const actor = resolveActor(route)
+      const body = (await route.json().catch(() => ({}))) as {
+        resourceKind?: unknown
+        resourceId?: unknown
+        enabled?: unknown
+        channelIds?: unknown
+        accountIds?: unknown
+        agentIds?: unknown
+      }
+      const kind = parseKind(body.resourceKind)
+      const resourceId = String(body.resourceId ?? '').trim()
+      if (!kind || !resourceId) {
+        route.send(400, { error: '参数无效：需要 resourceKind 与 resourceId' })
+        return
+      }
+      if (!canRead(actor.accountId, actor.workspaceId, actor.rbac, kind, resourceId)) {
+        route.send(404, { error: 'not found' })
+        return
+      }
+      const enabled = body.enabled !== false
+      const toIdList = (raw: unknown): string[] =>
+        Array.isArray(raw)
+          ? [...new Set(raw.map((v) => String(v ?? '').trim()).filter(Boolean))]
+          : []
+      const channelIds = toIdList(body.channelIds)
+      const targetAccounts = new Set<string>(toIdList(body.accountIds))
+      const targetAgents = new Set<string>(kind === 'plugin' ? [] : toIdList(body.agentIds))
+
+      for (const channelId of channelIds) {
+        const participants = account.store.channelBatchParticipants(actor.workspaceId, channelId)
+        for (const accId of participants.accountIds) {
+          if (actor.canManageWorkspace || accId === actor.accountId) {
+            targetAccounts.add(accId)
+          }
+        }
+        if (kind !== 'plugin') {
+          for (const agId of participants.agentIds) {
+            targetAgents.add(agId)
+          }
+        }
+      }
+
+      if (targetAccounts.size === 0 && targetAgents.size === 0) {
+        route.send(400, { error: '请至少选择一个群聊、成员视图或代理视图' })
+        return
+      }
+
+      let updatedAccounts = 0
+      let updatedAgents = 0
+      let skipped = 0
+
+      for (const targetAccountId of targetAccounts) {
+        const canTouchAccount = actor.canManageWorkspace || targetAccountId === actor.accountId
+        if (!canTouchAccount || !canRead(targetAccountId, actor.workspaceId, actor.rbac, kind, resourceId)) {
+          skipped += 1
+          continue
+        }
+        if (kind === 'plugin') {
+          account.store.setPluginLoad(targetAccountId, actor.workspaceId, resourceId, enabled)
+          account.store.activations.setRule({
+            workspaceId: actor.workspaceId,
+            resourceKind: 'plugin',
+            resourceId,
+            scopeKind: 'account',
+            accountId: targetAccountId,
+            enabled,
+            targetMode: 'all',
+            updatedBy: actor.accountId,
+          })
+        } else {
+          account.store.activations.setRule({
+            workspaceId: actor.workspaceId,
+            resourceKind: kind,
+            resourceId,
+            scopeKind: 'account',
+            accountId: targetAccountId,
+            enabled,
+            targetMode: 'all',
+            updatedBy: actor.accountId,
+          })
+        }
+        updatedAccounts += 1
+      }
+
+      if (kind !== 'plugin') {
+        for (const targetAgentId of targetAgents) {
+          const agentOwner =
+            account.store.tenantForRecord('/agents', targetAgentId)?.accountId?.trim() || actor.accountId
+          if (actor.rbac) {
+            const editable =
+              actor.canManageWorkspace ||
+              actor.accountId === agentOwner ||
+              account.store.authorization.authorize(
+                { type: 'account', accountId: actor.accountId, workspaceId: actor.workspaceId },
+                'resource:update',
+                { type: 'record', workspaceId: actor.workspaceId, collection: '/agents', recordId: targetAgentId },
+              ).allowed
+            if (!editable) {
+              skipped += 1
+              continue
+            }
+          }
+          account.store.activations.setRule({
+            workspaceId: actor.workspaceId,
+            resourceKind: kind,
+            resourceId,
+            scopeKind: 'agent',
+            accountId: agentOwner || actor.accountId,
+            agentId: targetAgentId,
+            enabled,
+            targetMode: 'all',
+            updatedBy: actor.accountId,
+          })
+          updatedAgents += 1
+        }
+      }
+
+      if (updatedAccounts === 0 && updatedAgents === 0) {
+        route.send(403, { error: '没有可批量修改的成员或代理（请确认权限及记录可见范围）' })
+        return
+      }
+
+      if (kind === 'plugin') {
+        const pluginStore = ctx.get('pluginStore' as never) as PluginStorePort | undefined
+        await pluginStore?.syncActivationMount?.(resourceId)
+      } else if (kind === 'mcp') {
+        const mcpSvc = ctx.get('mcp' as never) as McpPort | undefined
+        await mcpSvc?.syncActivationConnection?.(resourceId)
+      }
+      broadcastCollection(collectionForKind(kind))
+
+      route.send(200, {
+        ok: true,
+        enabled,
+        updatedAccounts,
+        updatedAgents,
+        skipped,
+      })
+    } catch (error) {
+      fail(route, error)
+    }
+  })
 }
