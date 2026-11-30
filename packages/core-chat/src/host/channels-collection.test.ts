@@ -206,12 +206,19 @@ describe('channelsCollection (/channels)', () => {
         /无权|permission|unknown channel/i,
       )
 
-      // 空间默认群聊（空间群）不可删除、不可退出、不可隐藏、不可改为仅受邀成员
+      // 空间默认群聊（空间群）默认包含全部空间成员，且不可删除、不可退出、不可隐藏、不可改为仅受邀成员、不可移除空间成员
       const wsDefault = asUser(alice.id, () => service.listChannels().find((c) => c.isWorkspaceDefault))
       assert.ok(wsDefault)
       assert.equal(wsDefault.name, '空间群')
       assert.equal(wsDefault.accessMode, 'workspace')
       assert.equal(wsDefault.canChangeAccessMode, false)
+      assert.equal(wsDefault.memberCount, 3)
+      const wsDefaultMembers = asUser(alice.id, () => service.listMembers(wsDefault.id))
+      const wsMemberIds = wsDefaultMembers.filter((m) => m.memberType === 'account').map((m) => m.memberId)
+      assert.equal(wsMemberIds.includes(alice.id), true)
+      assert.equal(wsMemberIds.includes(bob.id), true)
+      assert.equal(wsMemberIds.includes(carol.id), true)
+      assert.throws(() => asUser(alice.id, () => service.removeMember(wsDefault.id, 'account', bob.id)), /空间群.*不可移除空间成员/)
       assert.throws(() => asUser(alice.id, () => service.deleteChannel(wsDefault.id)), /空间群.*不可解散或删除/)
       assert.throws(() => asUser(bob.id, () => service.leaveChannel(wsDefault.id)), /空间群.*不可退出/)
       assert.throws(() => asUser(alice.id, () => service.updatePreferences(wsDefault.id, { hidden: true })), /空间群.*不可隐藏/)
