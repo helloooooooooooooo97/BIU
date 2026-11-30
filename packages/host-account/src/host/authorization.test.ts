@@ -340,6 +340,7 @@ test('removeMember transfers owned records to recipient and clears direct grants
 
   const res = store.removeMember(ada.id, workspace.id, bob.id, { transferToAccountId: cara.id })
   assert.equal(res.transferredTo, cara.id)
+  assert.deepEqual(res.removedChannelIds, [])
   assert.equal(auth.authorize(actor(cara.id), 'resource:delete', page('bob-private')).allowed, true)
   assert.equal(auth.authorize(actor(bob.id), 'resource:read', page('bob-private')).allowed, false)
   assert.ok(auth.getActorScope(workspace.id, 'mcp', 'mcp_1')?.revokedAt)

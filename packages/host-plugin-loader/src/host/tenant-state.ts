@@ -4,6 +4,7 @@ import { currentTenantScope, type TenantScope } from './data-dir.ts'
 export interface TenantRevokedEvent {
   accountId: string
   workspaceId?: string
+  affectedChannelIds?: string[]
 }
 
 export interface WorkspaceDeletedEvent {

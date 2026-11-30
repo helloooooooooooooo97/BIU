@@ -1182,7 +1182,7 @@ export class AuthorizationService {
     return result
   }
 
-  /** 动态校验账号当前是否仍在指定群聊中（退群/被移出/群解散后立即返回 false）。 */
+  /** 动态校验账号当前是否仍在指定群聊中（退群/被移出/群解散或移出空间后立即返回 false）。 */
   matchesChannel(workspaceId: string, channelId: string, accountId: string): boolean {
     if (!workspaceId || !channelId || !accountId) return false
     try {
@@ -1191,6 +1191,8 @@ export class AuthorizationService {
           `SELECT 1 AS ok
            FROM channels c
            JOIN channel_members cm ON cm.channel_id = c.id
+           JOIN workspace_members wm
+             ON wm.workspace_id = c.workspace_id AND wm.account_id = cm.member_id
            WHERE c.id = ?
              AND c.workspace_id = ?
              AND COALESCE(c.kind, 'channel') != 'dm'
