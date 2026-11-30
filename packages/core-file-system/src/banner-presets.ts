@@ -1,9 +1,11 @@
 import type { PageBanner, PageBannerKind } from './page-banner.ts'
 
-export const BANNER_STYLE_IDS = ['photo', 'gradient', 'solid', 'minimal', 'ambient'] as const
+export const BANNER_STYLE_IDS = ['epic', 'history', 'photo', 'gradient', 'solid', 'minimal', 'ambient'] as const
 export type BannerStyleId = (typeof BANNER_STYLE_IDS)[number]
 
 export const BANNER_STYLE_LABEL: Record<BannerStyleId, string> = {
+  epic: '星辰与探索',
+  history: '跨越历史',
   photo: '精选摄影',
   gradient: '柔和渐变',
   solid: '极简纯色',
@@ -38,7 +40,7 @@ const box = (css: string, inner = '') =>
 
 function htmlPreset(
   id: string,
-  style: Exclude<BannerStyleId, 'photo' | 'ambient'>,
+  style: Exclude<BannerStyleId, 'epic' | 'history' | 'photo' | 'ambient'>,
   title: string,
   note: string,
   css: string,
@@ -56,12 +58,18 @@ function photoPreset(
   title: string,
   note: string,
   photoId: string,
-  opts: { positionY?: number; credit: string; fallbackBg: string; keywords: string[] },
+  opts: {
+    style?: 'epic' | 'history' | 'photo'
+    positionY?: number
+    credit: string
+    fallbackBg: string
+    keywords: string[]
+  },
 ): BannerPreset {
   return {
     id,
     kind: 'image',
-    style: 'photo',
+    style: opts.style ?? 'photo',
     title,
     note,
     url: `https://images.unsplash.com/${photoId}?auto=format&fit=crop&w=1800&q=82`,
@@ -73,11 +81,270 @@ function photoPreset(
   }
 }
 
+function museumPreset(
+  id: string,
+  style: 'epic' | 'history',
+  title: string,
+  note: string,
+  urls: { url: string; thumbUrl?: string },
+  opts: { positionY?: number; credit: string; fallbackBg: string; keywords: string[] },
+): BannerPreset {
+  return {
+    id,
+    kind: 'image',
+    style,
+    title,
+    note,
+    url: urls.url,
+    thumbUrl: urls.thumbUrl ?? urls.url,
+    positionY: opts.positionY ?? 50,
+    credit: opts.credit,
+    fallbackBg: opts.fallbackBg,
+    keywords: opts.keywords,
+  }
+}
+
 /** 微弱细腻颗粒叠层，提升纯色与渐变的纸质/胶片高级感 */
 const SOFT_GRAIN = `<div style="position:absolute;inset:0;opacity:.08;background-image:radial-gradient(rgba(0,0,0,.55) .6px,transparent .6px);background-size:10px 10px;pointer-events:none"></div>`
 
 export const BANNER_PRESETS: BannerPreset[] = [
-  // ── 1. 精选公开摄影（Unsplash 公开高清图库，Notion 同源 CDN，附柔和降级背景） ──
+  // ── 0. 星辰与探索（SpaceX / NASA 宏大叙事：航天发射、地出时刻、深空星云与火星边疆） ──
+  photoPreset(
+    'epic-falcon-liftoff',
+    '猎鹰升空',
+    '烈焰与尾烟托举运载火箭刺破天幕，致敬人类驶向多行星文明的宏大探索。',
+    'photo-1517976487492-5750f3195933',
+    {
+      style: 'epic',
+      positionY: 42,
+      credit: 'SpaceX · Unsplash',
+      fallbackBg: 'linear-gradient(135deg,#090d16,#1e293b 52%,#7c2d12)',
+      keywords: ['spacex', 'rocket', 'falcon', 'launch', 'space', 'epic', '火箭', '发射', '太空', '航天', '探索'],
+    },
+  ),
+  photoPreset(
+    'epic-dawn-launch',
+    '破晓轨迹',
+    '黎明海平线上升腾的火箭尾迹，工业浪漫与航天工程的壮阔瞬间。',
+    'photo-1541185933-ef5d8ed016c2',
+    {
+      style: 'epic',
+      positionY: 48,
+      credit: 'SpaceX · Unsplash',
+      fallbackBg: 'linear-gradient(135deg,#0f172a,#334155 50%,#c2410c)',
+      keywords: ['spacex', 'launch', 'dawn', 'rocket', 'horizon', '破晓', '火箭', '航天', '发射', '地平线'],
+    },
+  ),
+  museumPreset(
+    'epic-earthrise-1968',
+    'epic',
+    '地出 · 1968',
+    '1968 年阿波罗 8 号绕月轨道拍摄的「地出」，人类历史上首次回望悬于深空的蓝色家园。',
+    {
+      url: 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/a8/NASA-Apollo8-Dec24-Earthrise.jpg/1280px-NASA-Apollo8-Dec24-Earthrise.jpg',
+      thumbUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/a8/NASA-Apollo8-Dec24-Earthrise.jpg/640px-NASA-Apollo8-Dec24-Earthrise.jpg',
+    },
+    {
+      positionY: 46,
+      credit: 'NASA · Apollo 8 (1968)',
+      fallbackBg: 'linear-gradient(135deg,#020617,#0f172a 55%,#1d4ed8)',
+      keywords: ['nasa', 'apollo', 'earthrise', 'moon', 'earth', 'history', '1968', '阿波罗', '地出', '月球', '地球', '历史'],
+    },
+  ),
+  photoPreset(
+    'epic-orbital-horizon',
+    '近地弧光',
+    '从近地轨道俯瞰蔚蓝大气层边缘，宏大视角下的地球曲线。',
+    'photo-1446776811953-b23d57bd21aa',
+    {
+      style: 'epic',
+      positionY: 44,
+      credit: 'NASA · Unsplash',
+      fallbackBg: 'linear-gradient(135deg,#020617,#0c4a6e 55%,#38bdf8)',
+      keywords: ['nasa', 'orbit', 'earth', 'iss', 'space', 'horizon', '地球', '轨道', '太空', '大气层'],
+    },
+  ),
+  photoPreset(
+    'epic-earth-night-lights',
+    '文明脉络',
+    '深空俯瞰夜晚大洲上的金色灯火网络，跨越疆界的人类文明图谱。',
+    'photo-1451187580459-43490279c0fa',
+    {
+      style: 'epic',
+      positionY: 50,
+      credit: 'NASA · Unsplash',
+      fallbackBg: 'linear-gradient(135deg,#030712,#172554 55%,#b45309)',
+      keywords: ['nasa', 'earth', 'night', 'civilization', 'network', 'global', '文明', '地球', '夜色', '全球', '网络'],
+    },
+  ),
+  photoPreset(
+    'epic-mars-horizon',
+    '红色边疆',
+    '寂静炽烈的红色星球与远方星际边疆，面向下一代探索者的封面。',
+    'photo-1614728894747-a83421e2b9c9',
+    {
+      style: 'epic',
+      positionY: 50,
+      credit: 'NASA · Unsplash',
+      fallbackBg: 'linear-gradient(135deg,#1c0a00,#7c2d12 52%,#ea580c)',
+      keywords: ['mars', 'planet', 'spacex', 'nasa', 'frontier', 'red', '火星', '星球', '探索', '边疆'],
+    },
+  ),
+  museumPreset(
+    'epic-pillars-of-creation',
+    'epic',
+    '创世之柱',
+    '詹姆斯·韦伯太空望远镜近红外相机定格的鹰状星云恒星诞生地。',
+    {
+      url: 'https://upload.wikimedia.org/wikipedia/commons/thumb/b/b4/Pillars_of_Creation_%28NIRCam_Image%29.png/1280px-Pillars_of_Creation_%28NIRCam_Image%29.png',
+      thumbUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/b/b4/Pillars_of_Creation_%28NIRCam_Image%29.png/640px-Pillars_of_Creation_%28NIRCam_Image%29.png',
+    },
+    {
+      positionY: 38,
+      credit: 'NASA · ESA · JWST',
+      fallbackBg: 'linear-gradient(135deg,#090d1a,#1e3a5f 52%,#9a3412)',
+      keywords: ['jwst', 'webb', 'nebula', 'pillars', 'cosmos', 'nasa', '韦伯', '创世之柱', '星云', '宇宙', '深空'],
+    },
+  ),
+  photoPreset(
+    'photo-deep-space',
+    '深空星云',
+    '静谧深空与星尘光晕，适合技术架构与前沿探索文档。',
+    'photo-1462331940025-496dfbfc7564',
+    {
+      style: 'epic',
+      positionY: 50,
+      credit: 'NASA · Unsplash',
+      fallbackBg: 'linear-gradient(135deg,#0b1026,#312e81 55%,#1e1b4b)',
+      keywords: ['space', 'galaxy', 'nebula', 'nasa', 'cosmos', '宇宙', '星空', '星云', '太空'],
+    },
+  ),
+
+  // ── 1. 跨越历史（人类文明、古典典籍、博物馆馆藏与跨越世纪的思想图景） ──
+  museumPreset(
+    'history-harmonia-1660',
+    'history',
+    '和谐大宇宙 · 1660',
+    '1660 年黄金时代古典星图《Harmonia Macrocosmica》，以温暖手绘铜版画诠释宇宙秩序。',
+    {
+      url: 'https://upload.wikimedia.org/wikipedia/commons/thumb/9/9c/Cellarius_ptolemaic_system.jpg/1280px-Cellarius_ptolemaic_system.jpg',
+      thumbUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/9/9c/Cellarius_ptolemaic_system.jpg/640px-Cellarius_ptolemaic_system.jpg',
+    },
+    {
+      positionY: 50,
+      credit: 'Andreas Cellarius (1660) · Public Domain',
+      fallbackBg: 'linear-gradient(135deg,#f5ead6,#c8a97e 55%,#5c4033)',
+      keywords: ['history', 'astronomy', 'atlas', 'celestial', 'vintage', 'map', '1660', '星图', '历史', '古典', '天文', '羊皮纸'],
+    },
+  ),
+  museumPreset(
+    'history-great-wave-1831',
+    'history',
+    '神奈川冲浪里 · 1831',
+    '葛饰北斋浮世绘传世名作，滔天巨浪与远方静谧富士山的永恒张力。',
+    {
+      url: 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/a5/Tsunami_by_hokusai_19th_century.jpg/1280px-Tsunami_by_hokusai_19th_century.jpg',
+      thumbUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/a5/Tsunami_by_hokusai_19th_century.jpg/640px-Tsunami_by_hokusai_19th_century.jpg',
+    },
+    {
+      positionY: 46,
+      credit: '葛饰北斋 (1831) · Public Domain',
+      fallbackBg: 'linear-gradient(135deg,#f3e9d2,#2b5984 55%,#162d47)',
+      keywords: ['hokusai', 'wave', 'ukiyo-e', 'art', 'japan', 'history', 'museum', '神奈川', '浮世绘', '名画', '历史', '海浪'],
+    },
+  ),
+  museumPreset(
+    'history-temeraire-1839',
+    'history',
+    '战舰无畏号 · 1839',
+    '透纳油画杰作：蒸汽拖船牵引古老风帆战舰驶向落日，象征人类文明跨入工业时代。',
+    {
+      url: 'https://upload.wikimedia.org/wikipedia/commons/thumb/3/30/The_Fighting_Temeraire%2C_JMW_Turner%2C_National_Gallery.jpg/1280px-The_Fighting_Temeraire%2C_JMW_Turner%2C_National_Gallery.jpg',
+      thumbUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/3/30/The_Fighting_Temeraire%2C_JMW_Turner%2C_National_Gallery.jpg/640px-The_Fighting_Temeraire%2C_JMW_Turner%2C_National_Gallery.jpg',
+    },
+    {
+      positionY: 54,
+      credit: 'J.M.W. Turner (1839) · National Gallery',
+      fallbackBg: 'linear-gradient(135deg,#fde68a,#d97706 48%,#334155)',
+      keywords: ['turner', 'painting', 'sunset', 'history', 'epoch', 'ship', 'museum', '透纳', '名画', '时代', '日落', '历史'],
+    },
+  ),
+  museumPreset(
+    'history-starry-night-1889',
+    'history',
+    '星月夜 · 1889',
+    '文森特·梵高传世名作，旋转涌动的深蓝星河与炽热想象力。',
+    {
+      url: 'https://upload.wikimedia.org/wikipedia/commons/thumb/e/ea/Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg/1280px-Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg',
+      thumbUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/e/ea/Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg/640px-Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg',
+    },
+    {
+      positionY: 42,
+      credit: 'Vincent van Gogh (1889) · MoMA',
+      fallbackBg: 'linear-gradient(135deg,#1e3a8a,#1d4ed8 52%,#facc15)',
+      keywords: ['vangogh', 'starry', 'night', 'painting', 'art', 'history', 'museum', '梵高', '星月夜', '星空', '名画', '艺术'],
+    },
+  ),
+  museumPreset(
+    'history-trinity-library-1732',
+    'history',
+    '圣三一长厅 · 1732',
+    '跨越三百年的橡木穹顶图书馆与二十万册古籍，致敬人类知识的代际传承。',
+    {
+      url: 'https://upload.wikimedia.org/wikipedia/commons/thumb/4/4b/Long_Room_Interior%2C_Trinity_College_Dublin%2C_Ireland_-_Diliff.jpg/1280px-Long_Room_Interior%2C_Trinity_College_Dublin%2C_Ireland_-_Diliff.jpg',
+      thumbUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/4/4b/Long_Room_Interior%2C_Trinity_College_Dublin%2C_Ireland_-_Diliff.jpg/640px-Long_Room_Interior%2C_Trinity_College_Dublin%2C_Ireland_-_Diliff.jpg',
+    },
+    {
+      positionY: 50,
+      credit: 'Trinity College Library (1732) · Wikimedia',
+      fallbackBg: 'linear-gradient(135deg,#78350f,#451a03 55%,#1c1917)',
+      keywords: ['library', 'books', 'knowledge', 'archive', 'history', 'trinity', '图书馆', '书房', '知识', '历史', '典籍'],
+    },
+  ),
+  photoPreset(
+    'history-giza-pyramids',
+    '吉萨金字塔',
+    '屹立四千五百年的沙漠巨石纪念碑，凝视时间尺度的雄浑建筑史诗。',
+    'photo-1539650116574-8efeb43e2750',
+    {
+      style: 'history',
+      positionY: 52,
+      credit: 'Unsplash · Simon Berger',
+      fallbackBg: 'linear-gradient(135deg,#fef3c7,#d97706 55%,#78350f)',
+      keywords: ['pyramids', 'egypt', 'ancient', 'history', 'desert', 'civilization', '金字塔', '埃及', '古文明', '历史', '沙漠'],
+    },
+  ),
+  photoPreset(
+    'history-great-wall',
+    '金山岭长城',
+    '蜿蜒于群山脊梁之上的千年雄关，晨光中的东方文明壮阔画卷。',
+    'photo-1508804185872-d7badad00f7d',
+    {
+      style: 'history',
+      positionY: 48,
+      credit: 'Unsplash · Hanson Lu',
+      fallbackBg: 'linear-gradient(135deg,#e2e8f0,#64748b 52%,#1e293b)',
+      keywords: ['great wall', 'china', 'history', 'mountain', 'civilization', 'dawn', '长城', '历史', '山脉', '文明', '中国'],
+    },
+  ),
+  museumPreset(
+    'history-acropolis-athens',
+    'history',
+    '雅典卫城',
+    '公元前五世纪帕特农神庙遗址，古典理性、哲学与科学精神的源头。',
+    {
+      url: 'https://upload.wikimedia.org/wikipedia/commons/3/37/Acropolis_of_Athens_01361.JPG',
+      thumbUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/3/37/Acropolis_of_Athens_01361.JPG/640px-Acropolis_of_Athens_01361.JPG',
+    },
+    {
+      positionY: 46,
+      credit: 'Acropolis of Athens · Wikimedia Commons',
+      fallbackBg: 'linear-gradient(135deg,#e0f2fe,#94a3b8 55%,#78716c)',
+      keywords: ['athens', 'parthenon', 'greece', 'ancient', 'philosophy', 'history', '雅典', '帕特农', '古希腊', '历史', '文明'],
+    },
+  ),
+
+  // ── 2. 精选公开摄影（Unsplash 公开高清图库，Notion 同源 CDN，附柔和降级背景） ──
   photoPreset(
     'photo-misty-peaks',
     '雪山晨雾',
@@ -160,18 +427,6 @@ export const BANNER_PRESETS: BannerPreset[] = [
       credit: 'Unsplash · Noel Bauza',
       fallbackBg: 'linear-gradient(135deg,#0f172a,#134e4a 55%,#1e293b)',
       keywords: ['aurora', 'night', 'stars', 'sky', 'dark', '极光', '星空', '夜空', '暗色'],
-    },
-  ),
-  photoPreset(
-    'photo-deep-space',
-    '深空星云',
-    '静谧深空与星尘光晕，适合技术架构与探索笔记。',
-    'photo-1462331940025-496dfbfc7564',
-    {
-      positionY: 50,
-      credit: 'Unsplash · NASA',
-      fallbackBg: 'linear-gradient(135deg,#0b1026,#312e81 55%,#1e1b4b)',
-      keywords: ['space', 'galaxy', 'nebula', 'nasa', 'cosmos', '宇宙', '星空', '星云', '太空'],
     },
   ),
   photoPreset(
