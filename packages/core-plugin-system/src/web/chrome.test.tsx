@@ -79,3 +79,17 @@ test('plugin version cell renders version label, update badge, detached badge, a
   )
   assert.match(td.container.textContent ?? '', /已合规下架/)
 })
+
+test('plugin EmptyActions shows uninstalled hint for uninstalled builtin and custom plugins', () => {
+  const EmptyActions = pluginsChrome.EmptyActions
+  assert.ok(EmptyActions)
+
+  const builtinRow = render(<EmptyActions record={{ id: 'page-browser', builtin: true, installed: false }} place="row" />)
+  assert.equal(builtinRow.container.querySelector('[data-testid="plugin-uninstalled-hint"]')?.textContent, '未安装（需超管安装）')
+
+  const customRow = render(<EmptyActions record={{ id: 'custom-draft', builtin: false, installed: false }} place="row" />)
+  assert.equal(customRow.container.querySelector('[data-testid="plugin-uninstalled-hint"]')?.textContent, '未安装')
+
+  const installedRow = render(<EmptyActions record={{ id: 'page-toc', builtin: true, installed: true }} place="row" />)
+  assert.equal(installedRow.container.textContent, '')
+})

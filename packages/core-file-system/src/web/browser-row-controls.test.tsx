@@ -515,4 +515,37 @@ describe('RecordActions activation popover & unified share action', () => {
     assert.equal(uninstallBtn.querySelector('.fsdb-action-spinner'), null)
     assert.equal(uninstallBtn.textContent?.trim(), '卸载')
   })
+
+  it('renders chrome.EmptyActions fallback when no row action or share button is visible', () => {
+    const pluginSchema: CollectionSchema = {
+      labelField: 'title',
+      fields: baseFields,
+      actions: [
+        { id: 'start', label: '运行', when: { installed: true, running: false }, placement: ['row'] },
+        { id: 'pack', label: '安装', when: { sandbox: true, installed: false, canManagePackage: true }, placement: ['row'] },
+      ],
+    }
+
+    render(
+      <RecordActions
+        row={{ id: 'page-browser', title: '浏览器', builtin: true, sandbox: true, installed: false }}
+        paintSchema={pluginSchema}
+        chrome={{
+          EmptyActions: ({ record }) => (
+            <span data-testid="empty-action-hint">
+              {record.builtin ? '未安装（需超管安装）' : '未安装'}
+            </span>
+          ),
+        }}
+        useChrome
+        busy={false}
+        nested={false}
+        labelOf={(r) => String(r.title ?? r.id)}
+        share={{ collectionPath: '/plugins', localOnly: false }}
+        onRunAction={() => undefined}
+      />,
+    )
+
+    assert.equal(screen.getByTestId('empty-action-hint').textContent, '未安装（需超管安装）')
+  })
 })

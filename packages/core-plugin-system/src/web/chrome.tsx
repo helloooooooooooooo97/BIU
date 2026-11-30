@@ -98,9 +98,28 @@ function PluginActivationAction({ action, record, busy, renderDefault }: FsActio
   return renderDefault?.() ?? null
 }
 
+function PluginEmptyActions({ record }: { record: DbRecord; place: 'row' | 'detail' }) {
+  const installed = record.installed === true || record.installed === 'true'
+  if (installed) return null
+  const isBuiltin = record.builtin === true || record.builtin === 'true'
+  return (
+    <span
+      data-testid="plugin-uninstalled-hint"
+      style={{
+        fontSize: 12,
+        color: 'var(--biu-color-text-subtle)',
+        whiteSpace: 'nowrap',
+      }}
+    >
+      {isBuiltin ? '未安装（需超管安装）' : '未安装'}
+    </span>
+  )
+}
+
 export const pluginsChrome: CollectionChrome = {
   Title: PluginTitle,
   Action: PluginActivationAction,
+  EmptyActions: PluginEmptyActions,
   cells: {
     activationScope: PluginActivationCell,
     codeVersion: PluginVersionCell,

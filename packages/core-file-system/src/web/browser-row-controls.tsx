@@ -123,6 +123,7 @@ export const RecordActions = memo(function RecordActions({
 }) {
   const Actions = useChrome ? chrome?.Actions : undefined
   const Action = useChrome ? chrome?.Action : undefined
+  const EmptyActions = useChrome ? chrome?.EmptyActions : undefined
   const placed = placedActions(paintSchema, 'row').filter(
     (action) => !nested || (action.id !== 'open-split' && action.id !== 'open-page'),
   )
@@ -175,7 +176,10 @@ export const RecordActions = memo(function RecordActions({
     .filter((action) => !action.collection || !rowSource || action.collection === rowSource)
     .filter((action) => !nested || (action.id !== 'open-split' && action.id !== 'open-page'))
     .filter((action) => Action || actionIcon(action.id) || action.id === 'open-split' || action.id === 'open-page')
-  if (!rowShown.length && !shareButton) return null
+  if (!rowShown.length && !shareButton) {
+    if (!EmptyActions) return null
+    return wrap(<EmptyActions record={row} place="row" />)
+  }
   const hasEnableDisablePair =
     rowShown.some((item) => item.id === 'enable') && rowShown.some((item) => item.id === 'disable')
   const hasStartStopPair =
