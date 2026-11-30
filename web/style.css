@@ -9856,7 +9856,9 @@ html.dark .chat-outline-tick.is-active::after {
   left: 10px;
   z-index: 8;
   max-height: 260px;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
   border: var(--biu-stroke-width) solid var(--biu-color-border);
   border-radius: 12px;
   background: color-mix(in srgb, var(--biu-color-bg-subtle) 94%, #000);

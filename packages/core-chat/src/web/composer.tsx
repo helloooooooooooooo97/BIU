@@ -169,6 +169,8 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
   const [picked, setPicked] = useState<string[]>([])
   const [slash, setSlash] = useState<SlashState | null>(null)
   const [activeIndex, setActiveIndex] = useState(0)
+  const slashMenuRef = useRef<HTMLDivElement>(null)
+  const slashKeyboardNavRef = useRef(false)
   const [modelOpen, setModelOpen] = useState(false)
   const [modelOption, setModelOption] = useState<ModelOption>({
     id: 'deepseek-flash',
@@ -454,6 +456,21 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
   const activeIndexRef = useRef(0)
   activeIndexRef.current = activeIndex
 
+  useEffect(() => {
+    if (!slashKeyboardNavRef.current) return
+    slashKeyboardNavRef.current = false
+    const menu = slashMenuRef.current
+    if (!menu) return
+    if (activeIndex === 0) {
+      menu.scrollTop = 0
+      return
+    }
+    const active = menu.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')
+    if (typeof active?.scrollIntoView === 'function') {
+      active.scrollIntoView({ block: 'nearest' })
+    }
+  }, [activeIndex, slash?.open, filtered.length])
+
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [
@@ -523,11 +540,13 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
         if (menu?.open && list.length) {
           if (event.key === 'ArrowDown') {
             event.preventDefault()
+            slashKeyboardNavRef.current = true
             setActiveIndex((i) => (i + 1) % list.length)
             return true
           }
           if (event.key === 'ArrowUp') {
             event.preventDefault()
+            slashKeyboardNavRef.current = true
             setActiveIndex((i) => (i - 1 + list.length) % list.length)
             return true
           }
@@ -1032,7 +1051,7 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
         onDrop={onDrop}
       >
       {slash?.open ? (
-        <div className="composer-slash" role="listbox" aria-label="工具列表">
+        <div ref={slashMenuRef} className="composer-slash" role="listbox" aria-label="工具列表">
           <div className="composer-slash-head">命令与工具 · 输入过滤 · Enter 选用</div>
           {filtered.length === 0 ? (
             <div className="composer-slash-empty">没有匹配的工具</div>
@@ -1044,7 +1063,10 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
                 role="option"
                 aria-selected={index === activeIndex}
                 className={`composer-slash-item${index === activeIndex ? ' is-active' : ''}`}
-                onMouseEnter={() => setActiveIndex(index)}
+                onMouseEnter={() => {
+                  slashKeyboardNavRef.current = false
+                  setActiveIndex(index)
+                }}
                 onClick={() => pickTool(item.name)}
               >
                 <span className="composer-slash-name">/{item.name}</span>
