@@ -183,6 +183,43 @@ describe('WorkspaceTransport direct cloud routing', () => {
     assert.equal(img.getAttribute('src'), `https://cloud.biu.example/api/db/file/a.png?uid=acc_1&ws=ws_1&exp=${exp2}&sig=sig2`)
   })
 
+  it('does not mutate DOM in local mode or inside ProseMirror editors', () => {
+    let writes = 0
+    const makeEl = (tagName: string, attrs: Record<string, string>, inEditor = false) => {
+      const map = new Map(Object.entries(attrs))
+      return {
+        tagName,
+        closest: (selector: string) => (inEditor && selector.includes('.ProseMirror') ? ({} as Element) : null),
+        getAttribute: (k: string) => map.get(k) ?? null,
+        setAttribute: (k: string, v: string) => {
+          writes += 1
+          map.set(k, v)
+        },
+        hasAttribute: (k: string) => map.has(k),
+      } as unknown as Element
+    }
+
+    // In local/same-origin mode, no attributes should be written at all
+    resetWorkspaceEndpoint()
+    const localLink = makeEl('A', { href: '/api/db/file/part-001.base64?download=a.base64' })
+    rewriteElementAssetUrls({ querySelectorAll: () => [localLink] })
+    assert.equal(writes, 0)
+    assert.equal(localLink.hasAttribute('data-biu-asset-href'), false)
+
+    // Even in cloud mode, ProseMirror-managed elements must never be mutated externally
+    setWorkspaceEndpoint({
+      mode: 'cloud',
+      origin: 'https://cloud.biu.example',
+      workspaceId: 'ws_1',
+      token: 'tok',
+      assetTicket: { uid: 'acc_1', ws: 'ws_1', exp: Date.now() + 60_000, sig: 'sig1' },
+    })
+    const pmLink = makeEl('A', { href: '/api/db/file/part-001.base64?download=a.base64' }, true)
+    rewriteElementAssetUrls({ querySelectorAll: () => [pmLink] })
+    assert.equal(writes, 0)
+    assert.equal(pmLink.getAttribute('href'), '/api/db/file/part-001.base64?download=a.base64')
+  })
+
   it('overwrites local Authorization and X-Biu-Workspace-Id from interceptors with cloud credentials', async () => {
     setWorkspaceEndpoint({
       mode: 'cloud',

@@ -240,28 +240,35 @@ export function resolveAssetUrl(rawUrl: string): string {
 const ASSET_SRC_ATTR = 'data-biu-asset-src'
 const ASSET_HREF_ATTR = 'data-biu-asset-href'
 
+function isEditorManagedElement(el: Element): boolean {
+  return typeof el.closest === 'function' && Boolean(el.closest('.ProseMirror, [contenteditable="true"]'))
+}
+
 /**
  * Rewrite relative asset `src` / `href` attributes on DOM elements (`<img>`, `<video>`, `<audio>`,
  * `<source>`, `<a>`) to direct signed cloud URLs, tracking the original logical path so ticket
  * rotations can re-sign live elements transparently.
  */
 export function rewriteElementAssetUrls(root: { querySelectorAll?: (selector: string) => Iterable<Element> } | Element): void {
+  const applyAttr = (el: Element, attr: 'src' | 'href', logicalAttr: string) => {
+    const current = el.getAttribute(attr) || ''
+    const logical = el.getAttribute(logicalAttr) || current
+    if (!isSignedAssetPath(logical)) return
+    const next = resolveAssetUrl(logical)
+    if (next === current) return
+    if (!el.hasAttribute(logicalAttr)) el.setAttribute(logicalAttr, logical)
+    el.setAttribute(attr, next)
+  }
   const apply = (el: Element) => {
+    // Never mutate attributes on elements owned by ProseMirror / contenteditable editors:
+    // ProseMirror's DOMObserver reverts external attribute writes back to its model value,
+    // causing a synchronous MutationObserver <-> ProseMirror infinite loop that freezes the tab.
+    if (isEditorManagedElement(el)) return
     const tag = el.tagName?.toUpperCase()
     if (tag === 'IMG' || tag === 'VIDEO' || tag === 'AUDIO' || tag === 'SOURCE') {
-      const logical = el.getAttribute(ASSET_SRC_ATTR) || el.getAttribute('src') || ''
-      if (isSignedAssetPath(logical)) {
-        if (!el.hasAttribute(ASSET_SRC_ATTR)) el.setAttribute(ASSET_SRC_ATTR, logical)
-        const next = resolveAssetUrl(logical)
-        if (el.getAttribute('src') !== next) el.setAttribute('src', next)
-      }
+      applyAttr(el, 'src', ASSET_SRC_ATTR)
     } else if (tag === 'A') {
-      const logical = el.getAttribute(ASSET_HREF_ATTR) || el.getAttribute('href') || ''
-      if (isSignedAssetPath(logical)) {
-        if (!el.hasAttribute(ASSET_HREF_ATTR)) el.setAttribute(ASSET_HREF_ATTR, logical)
-        const next = resolveAssetUrl(logical)
-        if (el.getAttribute('href') !== next) el.setAttribute('href', next)
-      }
+      applyAttr(el, 'href', ASSET_HREF_ATTR)
     }
   }
   if ('tagName' in root && typeof root.tagName === 'string') {
