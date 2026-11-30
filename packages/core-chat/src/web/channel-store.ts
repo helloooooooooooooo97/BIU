@@ -1,6 +1,8 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { onAppEvents } from '@biu/biu-ui/app-events'
+import { KeyedSingleflight, registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { useSyncExternalStore } from 'react'
+import { resetWorkspaceMembersCache } from './workspace-members-cache.ts'
 import type {
   ChannelAccessMode,
   ChannelAgentActivity,
@@ -83,9 +85,29 @@ export function useChannelStore<T>(selector: (s: ChannelStoreState) => T): T {
 }
 
 const lastSentReadSeqByChannel = new Map<string, number>()
+const channelsListSingleflight = new KeyedSingleflight<string, ChannelSummary[]>()
+const channelDetailSingleflight = new KeyedSingleflight<string, ChannelDetailPayload | null>()
+const MAX_CACHED_CHANNEL_DETAILS = 24
+const MAX_CACHED_THREADS = 32
+const MAX_CACHED_RUNS = 32
+
+function pruneRecord<T>(rec: Record<string, T>, max: number, keepKey?: string | null): Record<string, T> {
+  const keys = Object.keys(rec)
+  if (keys.length <= max) return rec
+  const next: Record<string, T> = {}
+  const kept = keys.slice(-max)
+  for (const k of kept) next[k] = rec[k]!
+  if (keepKey && rec[keepKey] !== undefined && next[keepKey] === undefined) {
+    next[keepKey] = rec[keepKey]!
+  }
+  return next
+}
 
 export function resetChannelStore() {
   lastSentReadSeqByChannel.clear()
+  channelsListSingleflight.clear()
+  channelDetailSingleflight.clear()
+  resetWorkspaceMembersCache()
   state = {
     channels: [],
     loaded: false,
@@ -98,6 +120,8 @@ export function resetChannelStore() {
   }
   emit()
 }
+
+registerWorkspaceCache('core-chat-channel-store', resetChannelStore)
 
 export function setActiveChannelId(channelId: string | null) {
   setState((prev) => (prev.activeChannelId === channelId ? prev : { ...prev, activeChannelId: channelId }))
@@ -144,26 +168,33 @@ function deriveSidebarThreadsFromMessages(messages: ChannelMessageView[]): Chann
   return items.sort((a, b) => b.lastReplyAt - a.lastReplyAt).slice(0, 12)
 }
 
-export async function loadChannels(): Promise<ChannelSummary[]> {
-  try {
-    const res = await apiFetch('/api/channels')
-    if (!res.ok) return state.channels
-    const body = (await res.json()) as { channels?: ChannelSummary[] }
-    const rawChannels = Array.isArray(body.channels) ? body.channels : []
-    setState((prev) => {
-      const channels = rawChannels.map((ch) => {
-        if (ch.threads?.length) return ch
-        const detailMsgs = prev.details[ch.id]?.messages
-        if (!detailMsgs?.length) return ch
-        const derived = deriveSidebarThreadsFromMessages(detailMsgs)
-        return derived.length ? { ...ch, threads: derived } : ch
-      })
-      return { ...prev, channels, loaded: true }
-    })
-    return state.channels
-  } catch {
-    return state.channels
-  }
+export async function loadChannels(opts?: { refresh?: boolean }): Promise<ChannelSummary[]> {
+  if (opts?.refresh) channelsListSingleflight.delete('list')
+  return channelsListSingleflight.run(
+    'list',
+    async () => {
+      try {
+        const res = await apiFetch('/api/channels')
+        if (!res.ok) return state.channels
+        const body = (await res.json()) as { channels?: ChannelSummary[] }
+        const rawChannels = Array.isArray(body.channels) ? body.channels : []
+        setState((prev) => {
+          const channels = rawChannels.map((ch) => {
+            if (ch.threads?.length) return ch
+            const detailMsgs = prev.details[ch.id]?.messages
+            if (!detailMsgs?.length) return ch
+            const derived = deriveSidebarThreadsFromMessages(detailMsgs)
+            return derived.length ? { ...ch, threads: derived } : ch
+          })
+          return { ...prev, channels, loaded: true }
+        })
+        return state.channels
+      } catch {
+        return state.channels
+      }
+    },
+    { holdMs: 300 },
+  )
 }
 
 export async function loadChannelWebhooks(channelId: string): Promise<ChannelWebhookView[]> {
@@ -241,36 +272,67 @@ export async function deleteChannelWebhook(channelId: string, webhookId: string)
   if (!res.ok) throw new Error(body.error || '删除 Webhook 失败')
 }
 
-export async function loadChannelDetail(channelId: string): Promise<ChannelDetailPayload | null> {
+export async function loadChannelDetail(
+  channelId: string,
+  opts?: { refresh?: boolean },
+): Promise<ChannelDetailPayload | null> {
   if (!channelId) return null
-  try {
-    const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}`)
-    if (!res.ok) return null
-    const detail = (await res.json()) as ChannelDetailPayload
-    const derivedThreads =
-      detail.channel.threads !== undefined
-        ? detail.channel.threads
-        : deriveSidebarThreadsFromMessages(detail.messages ?? [])
-    const hydratedChannel: ChannelSummary = derivedThreads.length
-      ? { ...detail.channel, threads: derivedThreads }
-      : detail.channel
-    const hydratedDetail: ChannelDetailPayload = { ...detail, channel: hydratedChannel }
-    setState((prev) => {
-      const exists = prev.channels.some((c) => c.id === hydratedChannel.id)
-      const channels = hydratedChannel.hidden
-        ? prev.channels.filter((c) => c.id !== hydratedChannel.id)
-        : exists
-          ? prev.channels.map((c) => (c.id === hydratedChannel.id ? hydratedChannel : c))
-          : [hydratedChannel, ...prev.channels]
-      return {
-        ...prev,
-        channels,
-        details: { ...prev.details, [channelId]: hydratedDetail },
+  if (opts?.refresh) channelDetailSingleflight.delete(channelId)
+  return channelDetailSingleflight.run(
+    channelId,
+    async () => {
+      try {
+        const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}`)
+        if (!res.ok) return null
+        const detail = (await res.json()) as ChannelDetailPayload
+        const derivedThreads =
+          detail.channel.threads !== undefined
+            ? detail.channel.threads
+            : deriveSidebarThreadsFromMessages(detail.messages ?? [])
+        const hydratedChannel: ChannelSummary = derivedThreads.length
+          ? { ...detail.channel, threads: derivedThreads }
+          : detail.channel
+        const hydratedDetail: ChannelDetailPayload = { ...detail, channel: hydratedChannel }
+        setState((prev) => {
+          const exists = prev.channels.some((c) => c.id === hydratedChannel.id)
+          const channels = hydratedChannel.hidden
+            ? prev.channels.filter((c) => c.id !== hydratedChannel.id)
+            : exists
+              ? prev.channels.map((c) => (c.id === hydratedChannel.id ? hydratedChannel : c))
+              : [hydratedChannel, ...prev.channels]
+          const nextDetails = pruneRecord(
+            { ...prev.details, [channelId]: hydratedDetail },
+            MAX_CACHED_CHANNEL_DETAILS,
+            prev.activeChannelId,
+          )
+          return {
+            ...prev,
+            channels,
+            details: nextDetails,
+          }
+        })
+        return hydratedDetail
+      } catch {
+        return null
       }
-    })
-    return hydratedDetail
-  } catch {
-    return null
+    },
+    { holdMs: 300, shouldHold: (val) => val !== null },
+  )
+}
+
+/** 入口在插件图加载前提前发起频道列表与目标频道详情请求，消除冷启动串行瀑布。 */
+export function seedChannelFetches(pathname?: string) {
+  if (typeof window === 'undefined') return
+  void loadChannels()
+  const path = pathname ?? window.location?.pathname ?? ''
+  const match = /^\/channels\/([^/?#]+)/.exec(path)
+  if (match?.[1]) {
+    try {
+      const id = decodeURIComponent(match[1]).trim()
+      if (id) void loadChannelDetail(id)
+    } catch {
+      /* ignore malformed uri */
+    }
   }
 }
 

@@ -4,10 +4,15 @@ import './style.css'
 import { installGlobalWorkspaceTransport, syncWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
 import { isChunkLoadError, reloadForChunkError } from '@biu/biu-ui/render-boundary'
 import { applyStoredTheme } from '@biu/web-app-shell/theme'
+import { parseSharePath } from '../packages/core-file-system/src/share-snapshot.ts'
 import { applyPagePrefs } from '../packages/core-file-system/src/web/page-width.ts'
 import { seedHomeSessionFetches } from '../packages/web-session-view/src/web/sessions-list.ts'
+import { seedChannelFetches } from '../packages/core-chat/src/web/channel-store.ts'
 import { webRuntimeLoaders } from 'virtual:cordis-web-runtime'
-import { isShareHref, mountShareApp } from './share-mount.tsx'
+
+function isShareHref(pathname = window.location.pathname) {
+  return Boolean(parseSharePath(pathname))
+}
 
 applyStoredTheme()
 applyPagePrefs()
@@ -21,6 +26,7 @@ if (!isShareHref()) {
   installGlobalWorkspaceTransport()
   void syncWorkspaceEndpoint()
   seedHomeSessionFetches()
+  seedChannelFetches()
 }
 
 const el = document.querySelector<HTMLElement>('#app')
@@ -30,13 +36,20 @@ if (!el) throw new Error('#app missing')
  *  异步分包会再 import 入口；TLA 未结束时 Chrome/Edge 会死锁，Safari 较宽松。 */
 export const webBoot = (async () => {
   if (isShareHref()) {
+    const { mountShareApp } = await import('./share-mount.tsx')
     mountShareApp(el)
     return
   }
   const ctx = new Context()
-  for (const item of webRuntimeLoaders) {
+  // 并行拉取所有运行时分包，仍按声明顺序注册到 cordis Context，消除冷启动串行瀑布。
+  const pendingLoaders = webRuntimeLoaders.map((item) => {
+    const loaded = item.load()
+    loaded.catch(() => undefined)
+    return { item, loaded }
+  })
+  for (const { item, loaded } of pendingLoaders) {
     try {
-      const mod = await item.load()
+      const mod = await loaded
       const extra = item.id === 'react-host' ? { el } : item.config ?? undefined
       await ctx.plugin(mod, extra)
     } catch (error) {
