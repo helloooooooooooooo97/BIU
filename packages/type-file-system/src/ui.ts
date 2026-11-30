@@ -48,6 +48,8 @@ export type CollectionChrome = {
   Action?: ComponentType<FsActionProps>
   /** 整组动作。有则宿主不再按条 map，前端完全由登记方 decorate。 */
   Actions?: ComponentType<FsActionsProps>
+  /** 当该记录没有任何可见动作按钮时，在动作列展示的占位提示（如未安装且无安装权限的内置插件）。 */
+  EmptyActions?: ComponentType<{ record: DbRecord; place: 'row' | 'detail' }>
   /** 详情侧栏「⋯」菜单里的额外操作。 */
   DetailTools?: ComponentType<{ record: DbRecord; onDone?: () => void }>
   /** 标题/属性下方、正文上方的页面操作栏。 */
