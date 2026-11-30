@@ -240,3 +240,63 @@ test('persists and restores inspector tabs locally when session inspector is not
   expect(second.getByTestId('inspector-database:/pages::rec1').className).toContain('is-active')
   window.localStorage.removeItem('biu.inspector.bind')
 })
+
+test('default empty inspector renders the 6 curated collections as a table with descriptions and opens on click', () => {
+  const state = {
+    sessionId: 's1',
+    sessions: [{ id: 's1', title: '会话', mascot: null }],
+    busySessions: {},
+    focusCallId: null,
+    inspectorReady: true,
+    sessionInspector: { tab: '', opened: [] as string[], dbPaths: {} },
+  }
+  const source = {
+    subscribe: () => () => {},
+    get: () => state,
+    patchInspector: async () => {},
+    clearInspectCall() {},
+    ensureTrajectory() {},
+    releaseTrajectory() {},
+  }
+  const slots = {
+    subscribe: () => () => {},
+    getVersion: () => 1,
+    list: () => [
+      entry('database:/mcp', 'MCP', true),
+      entry('database:/skills', '技能', true),
+      entry('database:/plugins', '插件', true),
+      entry('database:/tags', '标签', true),
+      entry('database:/pages', '页面', true),
+      entry('database:/data', '数据', true),
+      entry('database:/agents', '代理', true),
+    ],
+  }
+  const view = render(
+    <SessionInspector
+      open
+      width={480}
+      onWidthChange={() => {}}
+      useSessionView={bindSessionView(source as unknown as SessionViewService)}
+      sessionView={source as unknown as SessionViewService}
+      slots={slots as unknown as SlotsService}
+      renderSlot={() => null}
+    />,
+  )
+  const catalog = view.getByTestId('inspector-catalog')
+  expect(catalog.className).toContain('is-active')
+  const rows = [...catalog.querySelectorAll('tbody tr')]
+  expect(rows.map((tr) => tr.getAttribute('data-testid'))).toEqual([
+    'inspector-empty-database:/data',
+    'inspector-empty-database:/pages',
+    'inspector-empty-database:/tags',
+    'inspector-empty-database:/plugins',
+    'inspector-empty-database:/skills',
+    'inspector-empty-database:/mcp',
+  ])
+  expect(catalog.textContent).toContain('汇总工作区全部业务数据记录')
+  expect(catalog.textContent).toContain('外部 MCP 服务器')
+
+  fireEvent.click(view.getByTestId('inspector-empty-database:/mcp'))
+  expect(catalog.getAttribute('aria-hidden')).toBe('true')
+  expect(view.container.querySelector('[data-pane^="database:/mcp"]')).toBeTruthy()
+})

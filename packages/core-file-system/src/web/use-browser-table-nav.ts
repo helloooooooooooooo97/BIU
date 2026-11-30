@@ -114,6 +114,7 @@ export type BrowserTableNavOptions = {
   labelOf: (row: DbRecord) => string
   openRow: (row: DbRecord) => void
   openRowSplit: (row: DbRecord) => void
+  openOnRowClick?: boolean
   createRecord: () => Promise<void> | void
   captureTableFoldSnapshot: () => void
   loadTreeKids: (parentId: string) => Promise<void> | void
@@ -175,6 +176,7 @@ export function createBrowserTableNav(opts: BrowserTableNavOptions) {
     labelOf,
     openRow,
     openRowSplit,
+    openOnRowClick = false,
     createRecord,
     captureTableFoldSnapshot,
     loadTreeKids,
@@ -283,6 +285,11 @@ export function createBrowserTableNav(opts: BrowserTableNavOptions) {
         jumpTag(tagId)
         return
       }
+    }
+    if (openOnRowClick) {
+      const row = findPaintedRow(cell.id)
+      if (row) openRow(row)
+      return
     }
     if (!cellRepickRef.current) {
       setCellPop(null)

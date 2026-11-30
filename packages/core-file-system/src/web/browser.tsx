@@ -124,6 +124,7 @@ import { createBrowserMutations } from './use-browser-mutations.ts'
 import { buildTableIconLookup, createBrowserTablePaint } from './browser-table-paint.tsx'
 import { BrowserRecordStage } from './browser-record-stage.tsx'
 import { isAccessRequestableCollection } from './access-request-gate.tsx'
+import { listStaticAttributeGroups, queryStaticCollection, type StaticCollectionSource } from './static-collection.ts'
 import { normalizeColumnSummaries } from './column-summary.ts'
 import { activeColumnSandboxItem, normalizeColumnViews, resolveColumnSandboxItems } from './column-sandbox-model.ts'
 import { ColumnHeaderMenu, type ColumnHeaderMenuTarget } from './column-header-menu.tsx'
@@ -352,6 +353,8 @@ export function CollectionBrowser({
   inspectorPaneId,
   sheet = false,
   externalViews,
+  staticSource,
+  openOnRowClick = false,
   onOpenRow,
   resolveViews,
 }: {
@@ -383,6 +386,10 @@ export function CollectionBrowser({
     activeViewId?: string
     onChange?: (views: SavedView[], activeViewId: string) => void
   }
+  /** 内存静态数据源：复用完整数据库表格 UI，不发 /api/db/stat 或 /api/db/list 请求。 */
+  staticSource?: StaticCollectionSource
+  /** 单击数据行即触发打开行回调（适用于只读目录/导航表）。 */
+  openOnRowClick?: boolean
   /** 返回 true 则自己处理这一行，不打开本表详情。 */
   onOpenRow?: (row: DbRecord) => boolean
   resolveViews?: (path: string, user: SavedView[]) => SavedView[]
@@ -413,10 +420,12 @@ export function CollectionBrowser({
   const tableEditHistory = useMemo(() => new TableEditHistory(), [cachePath])
   const tableEditHistoryRef = useRef(tableEditHistory)
   tableEditHistoryRef.current = tableEditHistory
+  const staticSourceRef = useRef(staticSource)
+  staticSourceRef.current = staticSource
   const peekBrowserCache: typeof peekListCache = (path, viewId, minLimit) =>
     peekListCache(collectionListCachePath(path, sheet, lockedFilters), viewId, minLimit)
-  const [stat, setStat] = useState<StatResult | null>(() => peekBrowserCache(dataPath, routeViewId)?.stat ?? null)
-  const [items, setItems] = useState<Array<DbRecord & { path?: string }>>(() => peekBrowserCache(dataPath, routeViewId)?.items ?? [])
+  const [stat, setStat] = useState<StatResult | null>(() => staticSource?.stat ?? peekBrowserCache(dataPath, routeViewId)?.stat ?? null)
+  const [items, setItems] = useState<Array<DbRecord & { path?: string }>>(() => staticSource?.items ?? peekBrowserCache(dataPath, routeViewId)?.items ?? [])
   const [error, setError] = useState('')
   const {
     openDetailId,
@@ -464,6 +473,7 @@ export function CollectionBrowser({
   const [creatingGroup, setCreatingGroup] = useState<string | null>(null)
   const [createTypePath, setCreateTypePath] = useState(PAGES_COLLECTION_PATH)
   useEffect(() => {
+    if (staticSourceRef.current) return
     let live = true
     void getWorkspaceProfile()
       .then((body) => {
@@ -482,7 +492,7 @@ export function CollectionBrowser({
       live = false
     }
   }, [])
-  const [total, setTotal] = useState(() => peekBrowserCache(dataPath, routeViewId)?.total ?? 0)
+  const [total, setTotal] = useState(() => staticSource?.items.length ?? peekBrowserCache(dataPath, routeViewId)?.total ?? 0)
   const hasExternalViews = Boolean(sheet && externalViews?.views?.length)
   const initialExternalViews = useMemo(
     () => (hasExternalViews ? externalViews!.views.map((view) => normalizeSavedView(view)) : undefined),
@@ -1150,10 +1160,13 @@ export function CollectionBrowser({
       fresh: Boolean(opts?.force),
     }
     try {
+      const localStatic = staticSourceRef.current
       const heldStat = switching ? null : statHoldRef.current
-      const nextStatPromise = heldStat?.schema
-        ? Promise.resolve(heldStat)
-        : readJson<StatResult>(`/api/db/stat?path=${encodeURIComponent(dataPath)}`, undefined, { fresh: Boolean(opts?.force) })
+      const nextStatPromise = localStatic
+        ? Promise.resolve(localStatic.stat)
+        : heldStat?.schema
+          ? Promise.resolve(heldStat)
+          : readJson<StatResult>(`/api/db/stat?path=${encodeURIComponent(dataPath)}`, undefined, { fresh: Boolean(opts?.force) })
       let reqParentKey = parentFieldKey(schemaRef.current)
       if (reqTree && !reqParentKey) {
         reqParentKey = parentFieldKey((await nextStatPromise).schema)
@@ -1169,12 +1182,14 @@ export function CollectionBrowser({
         filters?: Record<string, unknown>
         columns?: string[]
       }) =>
-        listTreeCollection({
-          ...input,
-          tree: reqTree && Boolean(reqParentKey),
-          parentKey: reqParentKey,
-          list: (next) => listCollection({ ...next, fresh: Boolean(opts?.force) }),
-        })
+        localStatic
+          ? Promise.resolve(queryStaticCollection(localStatic, input))
+          : listTreeCollection({
+              ...input,
+              tree: reqTree && Boolean(reqParentKey),
+              parentKey: reqParentKey,
+              list: (next) => listCollection({ ...next, fresh: Boolean(opts?.force) }),
+            })
       const extraGroupValues = (schema?: CollectionSchema) => {
         const group = groupField(schema, reqGroupBy, tagCatalog)
         if (!group || group.field.enum?.length) return []
@@ -1202,11 +1217,20 @@ export function CollectionBrowser({
         listGroupedCollection({
           ...listOpts,
           groupBy: reqGroupBy,
-          groupValues: () => listAttributeGroups({
-            ...listOpts,
-            groupBy: reqGroupBy,
-            filters: reqFilters,
-          }),
+          groupValues: () =>
+            localStatic
+              ? Promise.resolve(
+                  listStaticAttributeGroups(localStatic, {
+                    groupBy: reqGroupBy,
+                    query: reqQuery,
+                    filters: reqFilters,
+                  }),
+                )
+              : listAttributeGroups({
+                  ...listOpts,
+                  groupBy: reqGroupBy,
+                  filters: reqFilters,
+                }),
           schema,
           packs: tagCatalog,
           extraValues: extraGroupValues(schema),
@@ -1221,12 +1245,14 @@ export function CollectionBrowser({
               : undefined,
           previousPages: switching || opts?.force ? {} : loadedPagesRef.current,
           list: (input) =>
-            listTreeCollection({
-              ...input,
-              tree: reqTree && Boolean(reqParentKey),
-              parentKey: reqParentKey,
-              list: (next) => listCollection({ ...next, fresh: Boolean(opts?.force) }),
-            }),
+            localStatic
+              ? Promise.resolve(queryStaticCollection(localStatic, input))
+              : listTreeCollection({
+                  ...input,
+                  tree: reqTree && Boolean(reqParentKey),
+                  parentKey: reqParentKey,
+                  list: (next) => listCollection({ ...next, fresh: Boolean(opts?.force) }),
+                }),
         })
       let nextStat: StatResult
       let listed: { items: Array<DbRecord & { path?: string }>; total: number; schema?: CollectionSchema }
@@ -1326,19 +1352,21 @@ export function CollectionBrowser({
         const hit = listed.items.find((item) => item.id === openId)
         if (hit) setDetailRow((prev) => (prev?.id === openId ? applyPendingDetailPatches(overlayListed(prev, hit, listColumns)) : prev))
       }
-      rememberListCache(
-        cachePath,
-        {
-          items: listed.items,
-          total: listed.total,
-          stat: { ...nextStat, schema: nextSchema },
-          groupBuckets: buckets,
-          groupBy: reqGroupBy,
-          listLimit: reqPageSize,
-        },
-        reqViewId,
-      )
-      if (reqViewId) rememberPreviewTotalForView(collectionPath, reqViewId, listed.total)
+      if (!localStatic) {
+        rememberListCache(
+          cachePath,
+          {
+            items: listed.items,
+            total: listed.total,
+            stat: { ...nextStat, schema: nextSchema },
+            groupBuckets: buckets,
+            groupBy: reqGroupBy,
+            listLimit: reqPageSize,
+          },
+          reqViewId,
+        )
+        if (reqViewId) rememberPreviewTotalForView(collectionPath, reqViewId, listed.total)
+      }
       setError('')
       loadedIdentityRef.current = pendingView
         ? `${dataPath}\0${reqPageSize}\0${pendingView.fetchQuery}\0${pendingView.sortField}\0${pendingView.sortDir}\0${sortsStateKey(pendingView.sorts)}\0${JSON.stringify(pendingView.queryFilters)}\0${pendingView.activeViewId}\0${customView ? 'full' : 'proj'}\0${pendingView.groupBy}\0tree:${pendingView.tree && reqParentKey && dataPath !== DATA_COLLECTION_PATH ? reqParentKey : ''}`
@@ -1596,7 +1624,9 @@ export function CollectionBrowser({
     window.dispatchEvent(new Event(FSDB_LIST_READY_EVENT))
   })
 
+  const hasStaticSource = Boolean(staticSource)
   useEffect(() => {
+    if (hasStaticSource) return
     let debounce = 0
     let pendingViews = false
     let pendingTags = false
@@ -1660,12 +1690,12 @@ export function CollectionBrowser({
       window.removeEventListener(FSDB_CHANGE_EVENT, onChange)
       window.removeEventListener(FSDB_SHARES_CHANGE_EVENT, onChange)
     }
-  }, [collectionPath, dataPath, nested, pullDetailBody, pullDetailRecord, refreshOpenDetail])
+  }, [collectionPath, dataPath, hasStaticSource, nested, pullDetailBody, pullDetailRecord, refreshOpenDetail])
 
   useEffect(() => {
-    if (routeRecordId) return
+    if (routeRecordId || staticSource) return
     void pullTags()
-  }, [collectionPath, routeRecordId])
+  }, [collectionPath, routeRecordId, staticSource])
 
   useEffect(() => {
     if (nested) return
@@ -1689,7 +1719,7 @@ export function CollectionBrowser({
   }, [])
 
   useEffect(() => {
-    if (!routeRecordId || statHoldRef.current?.schema) return
+    if (!routeRecordId || staticSource || statHoldRef.current?.schema) return
     let cancelled = false
     void readJson<StatResult>(`/api/db/stat?path=${encodeURIComponent(dataPath)}`).then((nextStat) => {
       if (cancelled || !nextStat?.schema) return
@@ -1700,7 +1730,12 @@ export function CollectionBrowser({
     return () => {
       cancelled = true
     }
-  }, [dataPath, routeRecordId])
+  }, [dataPath, routeRecordId, staticSource])
+
+  useEffect(() => {
+    if (!staticSource) return
+    void reloadRef.current({ force: true })
+  }, [staticSource])
 
   useEffect(() => {
     if (routeRecordId) void import('./record-detail.tsx')
@@ -3518,6 +3553,7 @@ export function CollectionBrowser({
     labelOf,
     openRow,
     openRowSplit,
+    openOnRowClick,
     createRecord,
     captureTableFoldSnapshot,
     loadTreeKids,
@@ -4114,7 +4150,7 @@ export function CollectionBrowser({
   return (
     <div
       ref={pageRef}
-      className={`fsdb-page tasks-root${nested ? ' inspector-database-page' : ''}${sheet ? ' is-sheet' : ''}${!sheet && pageWidth === 'full' ? ' is-full-width' : ''}${collectionPath === PLUGINS_COLLECTION_PATH ? ' is-plugins' : ''}`}
+      className={`fsdb-page tasks-root${nested ? ' inspector-database-page' : ''}${sheet ? ' is-sheet' : ''}${openOnRowClick ? ' is-row-openable' : ''}${!sheet && pageWidth === 'full' ? ' is-full-width' : ''}${collectionPath === PLUGINS_COLLECTION_PATH ? ' is-plugins' : ''}`}
       data-testid={embed ? 'inspector-database' : sheet ? 'fsdb-collect-sheet' : undefined}
     >
       {!nested ? (

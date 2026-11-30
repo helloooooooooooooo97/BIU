@@ -48,6 +48,20 @@ export interface ShellShareButtonProps {
   localOnly?: boolean
 }
 
+export interface ShellInspectorCatalogItem {
+  id: string
+  label: string
+  path: string
+  group: string
+  description: string
+  icon?: string
+}
+
+export interface ShellInspectorCatalogProps {
+  items: ShellInspectorCatalogItem[]
+  onPick: (id: string) => void
+}
+
 export interface ShellDataBridge {
   hydratePagePrefs: () => Promise<unknown>
   getPagePrefs: () => ShellPagePrefs
@@ -59,6 +73,7 @@ export interface ShellDataBridge {
   loadTags: (collectionPath?: string) => CollectionSchemaPack[]
   LayoutPrefsMenu: ComponentType<Record<string, unknown>>
   ShareButton: ComponentType<ShellShareButtonProps>
+  InspectorHomeCatalog: ComponentType<ShellInspectorCatalogProps> | null
   getInspectorDbPath: (paneId?: string) => string | undefined
   isInspectorPaneAbandoned: (paneId: string) => boolean
   restoreInspectorDbPaths: (paths?: Record<string, string>) => void
@@ -109,6 +124,7 @@ const bridge: ShellDataBridge = {
   loadTags: () => EMPTY_TAGS,
   LayoutPrefsMenu: EmptyComponent,
   ShareButton: () => null,
+  InspectorHomeCatalog: null,
   getInspectorDbPath: () => undefined,
   isInspectorPaneAbandoned: () => false,
   restoreInspectorDbPaths: () => undefined,
@@ -201,6 +217,11 @@ export function LayoutPrefsMenu(props: Record<string, unknown>) {
 export function ShareButton(props: ShellShareButtonProps) {
   useSyncExternalStore(subscribeBridge, getBridgeVersion, getBridgeVersion)
   return createElement(bridge.ShareButton, props)
+}
+export function InspectorHomeCatalog(props: ShellInspectorCatalogProps & { fallback?: ReactNode }) {
+  useSyncExternalStore(subscribeBridge, getBridgeVersion, getBridgeVersion)
+  if (!bridge.InspectorHomeCatalog) return props.fallback ?? null
+  return createElement(bridge.InspectorHomeCatalog, { items: props.items, onPick: props.onPick })
 }
 export const getInspectorDbPath: ShellDataBridge['getInspectorDbPath'] = (paneId) =>
   !inspectorDbPathsBound && pendingInspectorDbPaths ? pendingInspectorDbPaths[paneId] : bridge.getInspectorDbPath(paneId)

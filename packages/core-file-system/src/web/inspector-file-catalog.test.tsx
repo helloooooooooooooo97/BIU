@@ -1,0 +1,107 @@
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
+import { InspectorFileCatalog } from './inspector-file-catalog.tsx'
+import { listStaticAttributeGroups, queryStaticCollection, type StaticCollectionSource } from './static-collection.ts'
+
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  })
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains('fsdb-right-body') ? 600 : 37
+  })
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600)
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains('fsdb-right-body') ? 600 : 37
+  })
+})
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+const SAMPLE_ITEMS = [
+  { id: 'database:/data', label: '数据', path: '/data', group: '总览', description: '汇总工作区全部业务数据记录，方便跨表统一浏览、检索、筛选与快速跳转。', icon: 'circle-stack' },
+  { id: 'database:/pages', label: '页面', path: '/pages', group: '核心数据', description: '存放文档、笔记与知识库页面，支持树形层级组织、富文本编辑、标签归类与分享协作。', icon: 'document' },
+  { id: 'database:/tags', label: '标签', path: '/tags', group: '公共数据', description: '定义全局标签与自定义属性字段，可贴到任意记录上实现多维分类与结构化扩展。', icon: 'tag' },
+  { id: 'database:/plugins', label: '插件', path: '/plugins', group: '公共数据', description: '管理已安装与开发中的扩展插件，为工作区提供自定义界面、页面块与扩展工具能力。', icon: 'puzzle-piece' },
+  { id: 'database:/skills', label: '技能', path: '/skills', group: '公共数据', description: '沉淀可复用的代理技能与工作流规范，配置适用场景与启用范围，引导代理按规执行。', icon: 'academic-cap' },
+  { id: 'database:/mcp', label: 'MCP', path: '/mcp', group: '公共数据', description: '配置外部 MCP 服务器连接（stdio / HTTP / SSE），为代理接入第三方工具与外部数据源。', icon: 'link' },
+]
+
+test('queryStaticCollection and listStaticAttributeGroups support search, filter, sort, and group counts', () => {
+  const source: StaticCollectionSource = {
+    stat: {
+      schema: {
+        labelField: 'title',
+        columns: ['title', 'group', 'description'],
+        fields: {
+          ...REQUIRED_RECORD_FIELDS,
+          title: { type: 'string', label: '数据项' },
+          group: { type: 'select', label: '分类', enum: ['总览', '核心数据', '公共数据'] },
+          description: { type: 'string', label: '作用与说明' },
+          order: { type: 'number', label: '顺序' },
+        },
+      },
+    },
+    items: SAMPLE_ITEMS.map((item, idx) => ({
+      id: item.id,
+      title: item.label,
+      group: item.group,
+      description: item.description,
+      order: idx + 1,
+    })),
+  }
+
+  const searched = queryStaticCollection(source, { query: 'stdio', sortField: 'order', sortDir: 'asc' })
+  expect(searched.total).toBe(1)
+  expect(searched.items[0]?.title).toBe('MCP')
+
+  const filtered = queryStaticCollection(source, { filters: { group: '公共数据' }, sortField: 'order', sortDir: 'asc' })
+  expect(filtered.items.map((row) => row.title)).toEqual(['标签', '插件', '技能', 'MCP'])
+
+  const groups = listStaticAttributeGroups(source, { groupBy: 'group' })
+  expect(groups).toEqual([
+    { key: '总览', total: 1 },
+    { key: '核心数据', total: 1 },
+    { key: '公共数据', total: 4 },
+  ])
+})
+
+test('InspectorFileCatalog reuses CollectionBrowser without database API requests and opens row on click', async () => {
+  const dbFetches: string[] = []
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input)
+    if (url.includes('/api/db/')) dbFetches.push(url)
+    return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } })
+  })
+  const picked: string[] = []
+  const view = render(<InspectorFileCatalog items={SAMPLE_ITEMS} onPick={(id) => picked.push(id)} />)
+
+  await waitFor(
+    () => {
+      expect(view.getByTestId('inspector-database')).toBeTruthy()
+      expect(view.container.querySelectorAll('tbody tr[data-record-id]').length).toBe(6)
+    },
+    { timeout: 5000 },
+  )
+
+  const tableText = view.getByTestId('inspector-file-catalog').textContent ?? ''
+  for (const item of SAMPLE_ITEMS) {
+    expect(tableText).toContain(item.label)
+    expect(tableText).toContain(item.description)
+  }
+
+  const mcpRow = view.container.querySelector<HTMLTableRowElement>('tbody tr[data-record-id="database:/mcp"]')
+  expect(mcpRow).toBeTruthy()
+  const descCell = mcpRow!.querySelector('td[data-col-key="summary"]')
+  expect(descCell).toBeTruthy()
+  fireEvent.click(descCell!)
+  expect(picked).toEqual(['database:/mcp'])
+  expect(dbFetches).toEqual([])
+})

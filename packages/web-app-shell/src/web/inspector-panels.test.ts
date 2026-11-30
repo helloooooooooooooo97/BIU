@@ -1,21 +1,49 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { inspectorPanelMatches, inspectorViewProps, inspectorTabCollectionPath, inspectorPlusPinRank, inspectorHomeRank, isInspectorHomeOffer, pruneOpenedForCollections, resolveInspectorTab } from './inspector-panels.ts'
+import {
+  inspectorCollectionMeta,
+  inspectorPanelMatches,
+  inspectorViewProps,
+  inspectorTabCollectionPath,
+  inspectorPlusPinRank,
+  inspectorHomeRank,
+  isInspectorHomeOffer,
+  pruneOpenedForCollections,
+  resolveInspectorTab,
+} from './inspector-panels.ts'
 
-test('inspector home only lists the four core collections', () => {
+test('inspector home lists data, pages, tags, plugins, skills, and mcp with descriptions', () => {
   assert.equal(isInspectorHomeOffer('database:/data'), true)
-  assert.equal(isInspectorHomeOffer('database:/agents'), true)
   assert.equal(isInspectorHomeOffer('database:/pages'), true)
   assert.equal(isInspectorHomeOffer('database:/tags'), true)
   assert.equal(isInspectorHomeOffer('database:/plugins'), true)
+  assert.equal(isInspectorHomeOffer('database:/skills'), true)
+  assert.equal(isInspectorHomeOffer('database:/mcp'), true)
+  assert.equal(isInspectorHomeOffer('database:/agents'), false)
   assert.equal(isInspectorHomeOffer('database:/tasks'), false)
-  assert.equal(isInspectorHomeOffer('database:/mcp'), false)
-  assert.equal(isInspectorHomeOffer('database:/skills'), false)
   assert.equal(isInspectorHomeOffer('database:/editor-blocks'), false)
   assert.equal(isInspectorHomeOffer('traj'), false)
   assert.equal(isInspectorHomeOffer('usage'), false)
-  assert.ok(inspectorHomeRank('database:/data') < inspectorHomeRank('database:/agents'))
+  assert.ok(inspectorHomeRank('database:/data') < inspectorHomeRank('database:/pages'))
+  assert.ok(inspectorHomeRank('database:/pages') < inspectorHomeRank('database:/tags'))
   assert.ok(inspectorHomeRank('database:/tags') < inspectorHomeRank('database:/plugins'))
+  assert.ok(inspectorHomeRank('database:/plugins') < inspectorHomeRank('database:/skills'))
+  assert.ok(inspectorHomeRank('database:/skills') < inspectorHomeRank('database:/mcp'))
+
+  for (const id of [
+    'database:/data',
+    'database:/pages',
+    'database:/tags',
+    'database:/plugins',
+    'database:/skills',
+    'database:/mcp',
+  ]) {
+    const meta = inspectorCollectionMeta(id)
+    assert.ok(meta.path.startsWith('/'))
+    assert.ok(meta.group.length > 0)
+    assert.ok(meta.description.length > 10)
+    assert.doesNotMatch(meta.description, /db_list|db_update|db_action/)
+  }
 })
 
 test('inspector plus menu no longer pins retired trajectory or usage tabs', () => {

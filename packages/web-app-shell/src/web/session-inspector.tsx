@@ -1,9 +1,11 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
+  AcademicCapIcon,
   ChatBubbleLeftRightIcon,
   CheckCircleIcon,
   CircleStackIcon,
+  LinkIcon,
   ListBulletIcon,
   EllipsisHorizontalIcon,
   PlusIcon,
@@ -29,11 +31,12 @@ import { useSlotEntries } from '@biu/web-slots'
 import type { SlotsService } from '@biu/web-slots'
 import { inspectorTabFromEvent, requestInspectorAction, shellColumnStartWidth } from './chat-overlay.ts'
 import { getInspectorCaption, getInspectorCaptionVersion, subscribeInspectorCaptions } from './inspector-captions.ts'
-import { inspectorHomeRank, inspectorPanelMatches, inspectorPlusPinRank, inspectorViewProps, isInspectorHomeOffer, nextRepeatableTabId, pruneOpenedForCollections, resolveInspectorTab, slotTabId, touchInspectorMountedPanes } from './inspector-panels.ts'
+import { inspectorCollectionMeta, inspectorHomeRank, inspectorPanelMatches, inspectorPlusPinRank, inspectorViewProps, isInspectorHomeOffer, nextRepeatableTabId, pruneOpenedForCollections, resolveInspectorTab, slotTabId, touchInspectorMountedPanes } from './inspector-panels.ts'
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import {
+  InspectorHomeCatalog,
   bindInspectorPaneMenuDismiss,
   getInspectorPaneMenu,
   getInspectorPaneMenuVersion,
@@ -75,6 +78,8 @@ function captionTableIcon(icon?: string) {
   if (name === 'chat-bubble' || name === 'chat-bubble-left-right') return ChatBubbleLeftRightIcon
   if (name === 'cursor' || name === 'cursor-arrow-rays') return CursorArrowRaysIcon
   if (name === 'document' || name === 'document-text' || name === 'page') return DocumentIcon
+  if (name === 'academic-cap' || name === 'skill' || name === 'skills') return AcademicCapIcon
+  if (name === 'link' || name === 'mcp') return LinkIcon
   if (name === 'bolt') return BoltIcon
   if (name === 'eye') return EyeIcon
   if (name === 'circle-stack' || name === 'data' || name === 'database') return CircleStackIcon
@@ -182,6 +187,8 @@ export const SessionInspector = memo(function SessionInspector({
           id: String(extra.tabId ?? entry.id),
           label: String(extra.tabLabel ?? '插件'),
           Icon: extra.tabIcon as ComponentType<{ className?: string }> | undefined,
+          iconName: typeof extra.tabIconName === 'string' ? extra.tabIconName : '',
+          description: typeof extra.tabDescription === 'string' ? extra.tabDescription : '',
           Tab: extra.Tab as ComponentType<Record<string, unknown>> | undefined,
           ensureTrajectory: Boolean(extra.ensureTrajectory),
           focusOnCall: Boolean(extra.focusOnCall),
@@ -454,6 +461,30 @@ export const SessionInspector = memo(function SessionInspector({
   }, [open, tab, opened])
   const mountedSet = useMemo(() => new Set(mountedPanes), [mountedPanes])
   const extraActive = headerTabs.find((item) => item.id === tab)
+  const homeOffers = useMemo(
+    () =>
+      displayTabs
+        .filter((item) => isInspectorHomeOffer(item.id))
+        .filter((item) => item.repeatable || !opened.some((id) => slotTabId(id) === item.id))
+        .slice()
+        .sort((a, b) => inspectorHomeRank(a.id) - inspectorHomeRank(b.id)),
+    [displayTabs, opened],
+  )
+  const homeCatalogItems = useMemo(
+    () =>
+      homeOffers.map((item) => {
+        const meta = inspectorCollectionMeta(item.id, item.label, item.description)
+        return {
+          id: item.id,
+          label: item.label,
+          path: meta.path,
+          group: meta.group,
+          description: meta.description,
+          icon: item.iconName || undefined,
+        }
+      }),
+    [homeOffers],
+  )
   const tabActionsRef = useRef<{ setTab: (id: string) => void; close: (id: string) => void }>({
     setTab: () => undefined,
     close: () => undefined,
@@ -774,26 +805,49 @@ export const SessionInspector = memo(function SessionInspector({
           aria-hidden={Boolean(extraActive)}
           inert={extraActive ? true : undefined}
         >
-          {displayTabs.some((item) => isInspectorHomeOffer(item.id)) ? (
-            <div className="inspector-empty-list">
-              {displayTabs
-                .filter((item) => isInspectorHomeOffer(item.id))
-                .filter((item) => item.repeatable || !opened.some((id) => slotTabId(id) === item.id))
-                .slice()
-                .sort((a, b) => inspectorHomeRank(a.id) - inspectorHomeRank(b.id))
-                .map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className="inspector-empty-item"
-                    onClick={() => pickOffer(item)}
-                    data-testid={`inspector-empty-${item.id}`}
-                  >
-                    {item.Icon ? <item.Icon {...chromeIcon} /> : <Squares2X2Icon {...chromeIcon} />}
-                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                  </button>
-                ))}
-            </div>
+          {homeOffers.length ? (
+            <InspectorHomeCatalog
+              items={homeCatalogItems}
+              onPick={(id) => {
+                const hit = homeOffers.find((item) => item.id === id)
+                if (hit) pickOffer(hit)
+              }}
+              fallback={
+                <div className="inspector-empty-table-wrap">
+                  <table className="inspector-empty-table" aria-label="数据目录">
+                    <thead>
+                      <tr>
+                        <th scope="col">数据项</th>
+                        <th scope="col">分类</th>
+                        <th scope="col">作用与说明</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {homeOffers.map((item) => {
+                        const meta = inspectorCollectionMeta(item.id, item.label, item.description)
+                        return (
+                          <tr
+                            key={item.id}
+                            className="inspector-empty-row"
+                            onClick={() => pickOffer(item)}
+                            data-testid={`inspector-empty-${item.id}`}
+                          >
+                            <td className="inspector-empty-name">
+                              <span className="inspector-empty-name-in">
+                                {item.Icon ? <item.Icon {...chromeIcon} /> : <Squares2X2Icon {...chromeIcon} />}
+                                <span>{item.label}</span>
+                              </span>
+                            </td>
+                            <td className="inspector-empty-group">{meta.group}</td>
+                            <td className="inspector-empty-desc">{meta.description}</td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              }
+            />
           ) : null}
         </div>
       </div>
