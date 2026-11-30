@@ -33,6 +33,8 @@ test('database-ui ships one search menu for select and multi-select', () => {
   assert.match(menu, /\.db-cell-select-trigger\{[^}]*max-width:none/)
   assert.match(menu, /\.db-cell-select-trigger\{[^}]*background:transparent/)
   assert.match(menu, /\.db-cell-select-trigger\.is-empty\{[^}]*background:transparent/)
+  assert.match(menu, /\.db-cell-select-main\{[^}]*display:inline-flex[^}]*align-items:center[^}]*min-width:0/)
+  assert.match(select, /className="db-cell-select-main"/)
   assert.match(menu, /\.db-cell-multi-box:hover,\.db-cell-multi-box\[aria-expanded="true"\]\{[^}]*background:transparent/)
   assert.doesNotMatch(menu, /\.db-cell-multi-box\{[^}]*min-height:28px/)
   assert.doesNotMatch(menu, /\.db-cell-multi-input/)
