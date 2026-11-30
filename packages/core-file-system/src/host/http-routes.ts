@@ -858,10 +858,7 @@ export function registerDatabaseHttpRoutes(
       const policyCollection = isViewShare
         ? (parseViewShareRecordId(recordId)?.targetCollection || collection)
         : collection
-      if (
-        !(isViewShare && normalizeCollectionPath(policyCollection) === WORKSPACE_MEMBERS_COLLECTION_PATH) &&
-        !db.collectionShareAllowed(policyCollection)
-      ) {
+      if (!isViewShare && !db.collectionShareAllowed(policyCollection)) {
         route.send(400, { error: '该数据类型不支持分享' })
         return
       }
