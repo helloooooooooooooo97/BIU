@@ -21,7 +21,7 @@ import {
   TrashIcon,
   XMarkIcon,
 } from '@heroicons/react/16/solid'
-import { TagChip, TagChips, tagTone, HeadlessPopover } from '@biu/biu-ui'
+import { RecordIconView, TagChip, TagChips, tagTone, HeadlessPopover } from '@biu/biu-ui'
 import { TAGS_COLLECTION_PATH } from './database-path.ts'
 import { DefaultCell, FieldGlyph } from './fsdb-cells.tsx'
 import { FieldValuePop } from './field-value-pop.tsx'
@@ -60,7 +60,7 @@ export const schemaTagTone = tagTone
 
 export function tagChipIcon(id: string) {
   const emoji = peekRecord(TAGS_COLLECTION_PATH, id)?.emoji?.trim()
-  if (emoji) return <span className="fsdb-record-emoji">{emoji}</span>
+  if (emoji) return <RecordIconView value={emoji} className="fsdb-record-emoji" />
   return <TagIcon aria-hidden className="size-3.5" />
 }
 

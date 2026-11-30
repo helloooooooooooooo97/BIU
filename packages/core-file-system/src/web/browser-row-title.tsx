@@ -6,6 +6,7 @@ import {
   ViewColumnsIcon,
 } from '@heroicons/react/16/solid'
 import { computeFloatingPosition } from '@biu/biu-ui/floating-position'
+import { RecordIconView } from '@biu/biu-ui/record-icon'
 import { TOOLTIP_OVERLAY_Z, overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import type { DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
@@ -156,6 +157,8 @@ export function TableRecordIcon({
         <Suspense fallback={null}>
           <RecordEmojiBoard
             anchor={anchor}
+            value={emoji}
+            resourcePath={typeof row.tablePath === 'string' && row.tablePath ? `${row.tablePath}/${row.id}` : undefined}
             onPick={(next) => {
               onWriteEmoji(normalizeRecordEmoji(next))
               setOpen(false)
@@ -340,7 +343,7 @@ export function RecordTitle({
     return (
       <span className="fsdb-title-host" data-record-active={active ? '' : undefined} onMouseEnter={armTools}>
         {!mascotRow && emoji ? (
-          <span className="fsdb-record-emoji">{emoji}</span>
+          <RecordIconView value={emoji} className="fsdb-record-emoji" />
         ) : (typeIcon && typeIcon !== tableIcon) || mascotRow ? (
           <RecordMark record={row} tableIcon={typeIcon} />
         ) : (

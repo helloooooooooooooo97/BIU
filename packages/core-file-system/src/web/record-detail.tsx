@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import type { CollectionChrome, FsDetailPane } from '@biu/type-file-system/ui'
 import type { CollectionSchema, DbRecord, FieldSpec } from '@biu/type-file-system'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronUpIcon, ClockIcon, HashtagIcon, ShareIcon } from '@heroicons/react/16/solid'
-import { AnchorMenu, RecordEmojiBoard } from '@biu/biu-ui'
+import { AnchorMenu, RecordEmojiBoard, RecordIconView, isRecordImageIcon } from '@biu/biu-ui'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import { contentFieldKey, fieldHasValue, formatField, resolveFieldType } from './fields.ts'
 import { LocalText, type LocalTextHandle } from './controls.tsx'
@@ -59,6 +59,7 @@ function DetailTitleIcon({
   tableIcon,
   label,
   record,
+  resourcePath,
   Icon,
   onChange,
   locked,
@@ -67,6 +68,7 @@ function DetailTitleIcon({
   tableIcon?: string
   label: string
   record: DbRecord
+  resourcePath?: string
   Icon?: CollectionChrome['Icon']
   onChange: (next: string) => void
   locked?: boolean
@@ -74,12 +76,13 @@ function DetailTitleIcon({
   const [open, setOpen] = useState(false)
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const active = isRecordActive(record)
+  const isAvatar = isRecordImageIcon(emoji)
   if (locked) {
     return (
       <span className="fsdb-detail-title-icon-wrap">
-        <span className="fsdb-detail-title-icon" data-record-active={active ? '' : undefined}>
+        <span className={`fsdb-detail-title-icon ${isAvatar ? 'is-avatar' : ''}`} data-record-active={active ? '' : undefined}>
           {emoji ? (
-            <span className="fsdb-record-emoji">{emoji}</span>
+            <RecordIconView value={emoji} className="fsdb-record-emoji" alt={label} />
           ) : Icon ? (
             <span className="fsdb-record-mark is-lg">
               <Icon record={record} size={78} />
@@ -95,9 +98,9 @@ function DetailTitleIcon({
     <span className="fsdb-detail-title-icon-wrap">
       <button
         type="button"
-        className="fsdb-detail-title-icon"
+        className={`fsdb-detail-title-icon ${isAvatar ? 'is-avatar' : ''}`}
         data-record-active={active ? '' : undefined}
-        title={emoji ? '更换图标' : '设置图标'}
+        title={emoji ? '更换图标或头像' : '设置图标或头像'}
         aria-label={emoji ? `更换 ${label} 的图标` : `设置 ${label} 的图标`}
         onClick={(event) => {
           const btn = event.currentTarget
@@ -112,7 +115,7 @@ function DetailTitleIcon({
         }}
       >
         {emoji ? (
-          <span className="fsdb-record-emoji">{emoji}</span>
+          <RecordIconView value={emoji} className="fsdb-record-emoji" alt={label} />
         ) : Icon ? (
           <span className="fsdb-record-mark is-lg">
             <Icon record={record} size={78} />
@@ -124,6 +127,8 @@ function DetailTitleIcon({
       {open && anchor ? (
         <RecordEmojiBoard
           anchor={anchor}
+          value={emoji}
+          resourcePath={resourcePath}
           onPick={(next) => {
             onChange(normalizeRecordEmoji(next))
             setOpen(false)
@@ -497,6 +502,7 @@ export function RecordDetail({
                   tableIcon={tableIcon}
                   label={labelOf(selected)}
                   record={selected}
+                  resourcePath={collectionPath ? `${collectionPath}/${selected.id}` : undefined}
                   Icon={chrome?.Icon}
                   onChange={(next) => {
                     void writePatch(selected, { emoji: next })

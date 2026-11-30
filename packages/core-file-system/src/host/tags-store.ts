@@ -18,7 +18,7 @@ import { retainArchivedSchemaValue } from '../shared/tag-value-compat.ts'
 import { parseTagFlatColumnKey } from '../query-logic.ts'
 import { TAGS_COLLECTION_PATH } from '../paths.ts'
 import { strategyForField } from '../shared/group-strategies.ts'
-import type { PageBanner, PageBannerKind } from '../page-banner.ts'
+import type { BannerGalleryItem, PageBanner } from '../page-banner.ts'
 import { RecordMetaStore } from './record-meta-store.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
@@ -762,7 +762,7 @@ export class TagStore {
     this.metaStore.rememberBannerGallery(banner, title)
   }
 
-  listBannerGallery(): Array<{ id: string; kind: PageBannerKind; style: string; title: string; html: string }> {
+  listBannerGallery(): BannerGalleryItem[] {
     return this.metaStore.listBannerGallery()
   }
 

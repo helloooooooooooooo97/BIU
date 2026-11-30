@@ -661,7 +661,11 @@ function SharePage({
       {shown ? (
         <>
         <RecordDetail
-          selected={{ ...shown, banner: rewriteBanner(shown.banner, token, password, shown.id) ?? shown.banner }}
+          selected={{
+            ...shown,
+            emoji: typeof shown.emoji === 'string' ? (rewriteAssetUrls(shown.emoji, token, password, shown.id) as string) : shown.emoji,
+            banner: rewriteBanner(shown.banner, token, password, shown.id) ?? shown.banner,
+          }}
           schema={schema}
           chrome={detailChrome}
           collectionPath={snapshot.collection}

@@ -183,11 +183,11 @@ test('sqlite stores html banner in its own table without wrapping json', () => {
   assert.equal(store.recordBanner('/pages', 'home'), null)
   assert.equal(store.recordMeta('/pages', 'home')?.emoji, '🏠')
   store.writeRecordBanner('/pages', 'home', { kind: 'html', html: '<div>custom-cover</div>' })
-  assert.equal(store.listBannerGallery().some((item) => item.html.includes('custom-cover')), true)
-  const mine = store.listBannerGallery().find((item) => item.html.includes('custom-cover'))
+  assert.equal(store.listBannerGallery().some((item) => item.html?.includes('custom-cover')), true)
+  const mine = store.listBannerGallery().find((item) => item.html?.includes('custom-cover'))
   assert.ok(mine)
   assert.equal(store.forgetBannerGallery(mine.id), true)
-  assert.equal(store.listBannerGallery().some((item) => item.html.includes('custom-cover')), false)
+  assert.equal(store.listBannerGallery().some((item) => item.html?.includes('custom-cover')), false)
   assert.deepEqual(store.recordBanner('/pages', 'home'), { kind: 'html', html: '<div>custom-cover</div>' })
 })
 
@@ -249,14 +249,36 @@ test('removing a pack field keeps stamped records and prunes leftovers on read',
   assert.deepEqual(store.filledFieldCounts(), { dp: { year: 2 } })
 })
 
-test('preset banners are not copied into the custom gallery', async () => {
-  const { BANNER_PRESETS } = await import('../banner-presets.ts')
+test('preset banners are not copied into the custom gallery and image banners persist positionY', async () => {
+  const { presetsByStyle } = await import('../banner-presets.ts')
   const store = new TagStore()
-  const sample = BANNER_PRESETS[0]!
-  store.writeRecordBanner('/pages', 'home', { kind: sample.kind, html: sample.html })
+  const photoSample = presetsByStyle('photo')[0]!
+  const htmlSample = presetsByStyle('gradient')[0]!
+  store.writeRecordBanner('/pages', 'home', { kind: 'image', url: photoSample.url!, positionY: 42 })
   assert.equal(store.listBannerGallery().length, 0)
-  store.rememberBannerGallery({ kind: sample.kind, html: sample.html })
+  assert.equal(store.recordBanner('/pages', 'home')?.kind, 'image')
+  assert.equal((store.recordBanner('/pages', 'home') as { positionY?: number } | null)?.positionY, 42)
+
+  store.writeRecordBanner('/pages', 'home', { kind: 'html', html: htmlSample.html! })
   assert.equal(store.listBannerGallery().length, 0)
+  store.rememberBannerGallery({ kind: 'html', html: htmlSample.html! })
+  assert.equal(store.listBannerGallery().length, 0)
+
+  // Custom uploaded/linked image banner IS saved into the personal gallery.
+  store.writeRecordBanner('/pages', 'custom-img', {
+    kind: 'image',
+    url: '/api/db/file/cover-custom.webp',
+    positionY: 64,
+    credit: '本地上传',
+  })
+  const stored = store.recordBanner('/pages', 'custom-img')
+  assert.deepEqual(stored, {
+    kind: 'image',
+    url: '/api/db/file/cover-custom.webp',
+    positionY: 64,
+    credit: '本地上传',
+  })
+  assert.equal(store.listBannerGallery().some((item) => item.kind === 'image' && item.url === '/api/db/file/cover-custom.webp'), true)
 })
 
 

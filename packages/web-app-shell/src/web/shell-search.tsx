@@ -19,7 +19,7 @@ import {
   TableCellsIcon,
   UsersIcon,
 } from '@heroicons/react/16/solid'
-import { ConfirmDialog, TagChip, TagChips } from '@biu/biu-ui'
+import { ConfirmDialog, RecordIconView, TagChip, TagChips, normalizeRecordIconValue } from '@biu/biu-ui'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { actionTone } from '@biu/biu-ui/tag-chip'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
@@ -136,11 +136,9 @@ export function pluginRecordEnabled(row?: Record<string, unknown>) {
   )
 }
 
-/** 与列表 RecordMark 相同：emoji 最多两枚。 */
+/** 与列表 RecordMark 相同：支持 Emoji（最多两枚）、矢量图标（icon:...）与头像图片（img:... / img-circle:...）。 */
 export function recordEmoji(row: Record<string, unknown>) {
-  const text = String(row.emoji ?? '').trim()
-  if (!text) return ''
-  return [...text].slice(0, 2).join('')
+  return normalizeRecordIconValue(row.emoji)
 }
 
 export function recordMascot(row: Record<string, unknown>): SearchMascot | undefined {
@@ -421,7 +419,7 @@ function KindGlyph({ kind, compact }: { kind: SearchKind | 'all'; compact?: bool
 
 function HitMark({ hit }: { hit: SearchHit }) {
   const emoji = (hit.emoji || recordEmoji(hit.record ?? {})).trim()
-  if (emoji) return <span className="fsdb-record-emoji">{emoji}</span>
+  if (emoji) return <RecordIconView value={emoji} className="fsdb-record-emoji" />
   if (hit.kind === 'session') {
     const identity = resolveSessionMascot(hit.id, hit.mascot ?? recordMascot(hit.record ?? {}))
     return <SidebarMascot size={20} sessionId={hit.id} identity={identity} animate={false} title="" />

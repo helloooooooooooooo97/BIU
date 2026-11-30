@@ -1,5 +1,6 @@
 import type { CollectionSchema, DbRecord } from '@biu/type-file-system'
 import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { normalizeRecordIconValue } from '@biu/biu-ui/record-icon'
 import type { SavedView } from './saved-view.ts'
 import { DATA_COLLECTION_PATH, TRASH_COLLECTION_PATH } from './database-path.ts'
 import { listCollection, readJson } from './db-client.ts'
@@ -67,9 +68,7 @@ export function previewCacheKey(path: string, view: Pick<SavedView, 'id' | 'sort
 }
 
 export function normalizeRecordEmoji(value: unknown) {
-  const text = String(value ?? '').trim()
-  if (!text) return ''
-  return [...text].slice(0, 2).join('')
+  return normalizeRecordIconValue(value)
 }
 
 export function recordPreviewEmoji(row: DbRecord) {

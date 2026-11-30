@@ -57,6 +57,23 @@ export {
 } from './floating-position.ts'
 export { RecordEmojiBoard } from './emoji-board.tsx'
 export {
+  RecordIconView,
+  RecordSvgGlyph,
+  RECORD_ICON_COLORS,
+  RECORD_ICON_DEFS,
+  ensureRecordIconStyle,
+  formatRecordImageIcon,
+  formatRecordSvgIcon,
+  isRecordImageIcon,
+  isSafeRecordIconUrl,
+  normalizeRecordIconValue,
+  parseRecordIcon,
+  type ParsedRecordIcon,
+  type RecordIconColor,
+  type RecordIconColorId,
+  type RecordIconDef,
+} from './record-icon.tsx'
+export {
   TagChip,
   TagChips,
   TagChipCloseMark,
