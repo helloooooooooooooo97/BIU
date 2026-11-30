@@ -23,8 +23,6 @@ export type ShellSidebarFrameProps = {
   onWidthChange?: (width: number) => void
   onWidthLive?: (width: number) => void
   testId?: string
-  activeId?: string
-  agentHref?: string
   onSettings?: (tab?: string) => void
   onSearch?: () => void
   searchOpen?: boolean
@@ -42,8 +40,6 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
   onWidthChange,
   onWidthLive,
   testId = 'shell-sidebar',
-  activeId,
-  agentHref,
   onSettings,
   onSearch,
   searchOpen = false,
@@ -222,11 +218,9 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
           )}
         </div>
       )}
-      {onSettings && agentHref && activeId != null ? (
+      {onSettings ? (
         <div className="shrink-0 px-2 pt-1" data-biu-ignore>
           <ShellSidePlaces
-            activeId={activeId}
-            agentHref={agentHref}
             onSettings={() => onSettings()}
             onSearch={onSearch}
             searchOpen={searchOpen}

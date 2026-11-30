@@ -7,7 +7,7 @@ import { syncWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { ArrowPathIcon, ArrowRightStartOnRectangleIcon, BellIcon, ChatBubbleLeftRightIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, CircleStackIcon, ClipboardDocumentIcon, CloudIcon, ComputerDesktopIcon, Cog6ToothIcon, CameraIcon, EyeIcon, EyeSlashIcon, MagnifyingGlassIcon, PlusIcon, XMarkIcon } from '@heroicons/react/16/solid'
+import { ArrowPathIcon, ArrowRightStartOnRectangleIcon, BellIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClipboardDocumentIcon, CloudIcon, ComputerDesktopIcon, Cog6ToothIcon, CameraIcon, EyeIcon, EyeSlashIcon, MagnifyingGlassIcon, PlusIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { AnchorMenu } from '@biu/biu-ui/anchor-menu'
 import {
   AI_AVATAR_THEMES,
@@ -3728,20 +3728,15 @@ function NoticeBell({
 
 /** 公共入口：聊天与数据侧栏共用。 */
 export function ShellSidePlaces({
-  activeId,
-  agentHref,
   onSettings,
   onSearch,
   searchOpen = false,
 }: {
-  activeId: string
-  agentHref: string
   onSettings: () => void
   onSearch?: () => void
   searchOpen?: boolean
 }) {
   const [notifyOpen, setNotifyOpen] = useState(false)
-  const navigate = useNavigate()
 
   return (
     <div className="app-side-actions shell-side-places" role="navigation" aria-label="面板" data-testid="shell-side-places">
@@ -3764,20 +3759,6 @@ export function ShellSidePlaces({
         testId="chrome-settings"
         icon={<Cog6ToothIcon {...chromeIcon} />}
         onClick={onSettings}
-      />
-      <SideAction
-        title="会话"
-        active={activeId === 'agent'}
-        testId="chrome-chat-panel"
-        icon={<ChatBubbleLeftRightIcon {...chromeIcon} />}
-        onClick={() => navigate(agentHref)}
-      />
-      <SideAction
-        title="数据"
-        active={activeId === 'database'}
-        testId="chrome-data-panel"
-        icon={<CircleStackIcon {...chromeIcon} />}
-        onClick={() => navigate('/database')}
       />
     </div>
   )

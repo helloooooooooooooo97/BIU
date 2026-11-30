@@ -11,23 +11,21 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-test('ShellSidePlaces does not render Store button in sidebar', () => {
+test('ShellSidePlaces renders only search, notifications, and settings without Store/Chat/Data entries', () => {
   const { container } = render(
     <MemoryRouter>
       <ShellSidePlaces
-        activeId="agent"
-        agentHref="/"
         onSettings={() => undefined}
       />
     </MemoryRouter>,
   )
   const nav = container.querySelector('[data-testid="shell-side-places"]')
   assert.ok(nav)
-  assert.equal(nav.querySelector('button[data-testid="chrome-store"]'), null)
+  assert.ok(nav.querySelector('button[data-testid="chrome-search"]'))
   assert.ok(nav.querySelector('button[data-testid="chrome-settings"]'))
-  const chatBtn = nav.querySelector('button[data-testid="chrome-chat-panel"]')
-  assert.ok(chatBtn)
-  assert.equal(chatBtn.textContent?.trim(), '会话')
+  assert.equal(nav.querySelector('button[data-testid="chrome-store"]'), null)
+  assert.equal(nav.querySelector('button[data-testid="chrome-chat-panel"]'), null)
+  assert.equal(nav.querySelector('button[data-testid="chrome-data-panel"]'), null)
 })
 
 test('ShellStoreDialog renders MCP/Skills/Plugins/Templates categories and switches scope tabs', async () => {

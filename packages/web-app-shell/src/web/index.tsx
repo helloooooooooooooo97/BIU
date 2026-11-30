@@ -1094,8 +1094,6 @@ function Shell(props: SlotProps) {
           onWidthChange={onSidebarWidthChange}
           onWidthLive={onSidebarWidthLive}
           testId={showChatSidebar ? 'chat-sidebar' : 'module-sidebar'}
-          activeId={activeModule}
-          agentHref={agentHref}
           onSettings={openSettings}
           onSearch={openSearch}
           searchOpen={searchOpen}
