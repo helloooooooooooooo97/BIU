@@ -460,7 +460,7 @@ export function apply(ctx: Context) {
   let snapshotCollections: CollectionInfo[] = []
 
   function syncInspectorOffers(tables: CollectionInfo[]) {
-    const wanted = tables.filter((row) => row.view?.inspector)
+    const wanted = tables
     const live = new Set(wanted.map((row) => row.path))
     for (const [path, dispose] of inspectorOffers) {
       if (live.has(path)) continue

@@ -67,11 +67,19 @@ export function inspectorTabCollectionPath(tabId: string) {
 
 const INSPECTOR_HOME_PATHS = [
   '/data',
+  '/channels',
+  '/agents',
   '/pages',
+  '/editor-blocks',
   '/tags',
   '/plugins',
   '/skills',
   '/mcp',
+  '/workspace-members',
+  '/views',
+  '/notices',
+  '/comments',
+  '/trash',
 ] as const
 
 export type InspectorCollectionGroup = '总览' | '核心数据' | '公共数据' | '系统数据' | '扩展数据'
@@ -197,17 +205,16 @@ export function inspectorPlusPinRank(tabId: string) {
   return i === -1 ? INSPECTOR_PLUS_PIN.length : i
 }
 
-/** 检查器默认页顺序：数据、页面、标签、插件、技能、MCP。 */
+/** 检查器默认页顺序：总览 → 核心数据 → 公共数据 → 系统数据 → 扩展数据。 */
 export function inspectorHomeRank(tabId: string) {
   const path = inspectorTabCollectionPath(tabId)
   const i = path ? INSPECTOR_HOME_PATHS.indexOf(path as (typeof INSPECTOR_HOME_PATHS)[number]) : -1
   return i === -1 ? INSPECTOR_HOME_PATHS.length : i
 }
 
-/** 检查器默认页展示核心工作区数据与能力：数据、页面、标签、插件、技能、MCP。 */
+/** 检查器默认页展示所有数据集合（仅排除非数据面板）。 */
 export function isInspectorHomeOffer(tabId: string) {
-  const path = inspectorTabCollectionPath(tabId)
-  return Boolean(path && (INSPECTOR_HOME_PATHS as readonly string[]).includes(path))
+  return Boolean(inspectorTabCollectionPath(tabId))
 }
 
 export function pruneOpenedForCollections(opened: string[], collections: Array<{ path: string }> | undefined) {

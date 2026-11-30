@@ -26,6 +26,7 @@ import type { NativeCellDescribe, NativeCellSpec } from './table-native-pool.ts'
 import { EMPTY_HOLD_NODES, type TableHoldSnap } from './browser-list-cache.ts'
 import { RecordTitle } from './browser-row-title.tsx'
 import { FieldGlyph } from './fsdb-cells.tsx'
+import { TagChip } from '@biu/biu-ui/tag-chip'
 import { TableGlyph, UiGlyph } from './nav-glyphs.tsx'
 import { TAGS_COLLECTION_PATH } from './database-path.ts'
 import { persistCollapsedGroups } from './view-storage.ts'
@@ -230,6 +231,13 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
       groupBy === 'tablePath'
         ? tableIcons?.byPath?.get(groupKey)
         : (tableIcons?.byLabel?.get(groupKey) ?? tableIcons?.byPath?.get(groupKey))
+    const groupFieldSpec = groupBy ? schema?.fields?.[groupBy] : undefined
+    const isTagGroup =
+      Boolean(groupKey) &&
+      groupBy !== 'shareScope' &&
+      groupBy !== 'table' &&
+      groupBy !== 'tablePath' &&
+      (groupFieldSpec?.type === 'select' || groupFieldSpec?.type === 'multi-select')
     return (
       <header className="tasks-queue-ghead">
         <button
@@ -263,7 +271,11 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
             </span>
           </span>
         </button>
-        <span className="tasks-queue-glabel">{label}</span>
+        {isTagGroup ? (
+          <TagChip id={groupKey} label={label} />
+        ) : (
+          <span className="tasks-queue-glabel">{label}</span>
+        )}
         {canCreate ? (
           <button
             type="button"
