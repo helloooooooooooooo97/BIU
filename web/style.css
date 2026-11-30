@@ -6572,15 +6572,40 @@ html.dark .composer-model-flyout {
   width: min(var(--biu-chat-width), calc(100vw - var(--inspector-width, 320px) - 40px));
 }
 
+.app-shell-agent [data-testid="agent-center"] {
+  container-type: inline-size;
+  container-name: agent-center;
+}
+
 .app-shell-agent>.session-inspector {
   min-width: 0;
   max-width: none;
+  container-type: inline-size;
+  container-name: inspector-pane;
 }
 
 .app-shell-agent.is-inspector-open [data-testid="agent-center"] .chat-stage,
 .app-shell-agent.is-inspector-open [data-testid="agent-center"] .chat-composer-dock {
   padding-left: var(--biu-pad-page);
   padding-right: var(--biu-pad-page);
+}
+
+/* 聊天区收窄（无论是手动拖拽还是缩窗）时优先压缩左右页边距，避免挤压消息与输入框内容 */
+@container agent-center (max-width: 820px) {
+  .chat-stage,
+  .chat-composer-dock,
+  [data-testid="agent-stage-usage"] {
+    --biu-pad-page: clamp(12px, calc((100cqi - 640px) / 2), 80px);
+  }
+}
+
+/* 检查器收窄时同样优先压缩页面左右边距 */
+@container inspector-pane (max-width: 820px) {
+  .fsdb-page,
+  .fsdb-main,
+  .fsdb-detail-main {
+    --biu-pad-page: clamp(16px, calc((100cqi - 640px) / 2), 80px);
+  }
 }
 
 .app-shell-agent.is-inspector-open [data-testid="agent-center"] .composer-pill {
@@ -6593,6 +6618,14 @@ html.dark .composer-model-flyout {
 [data-testid="channel-stage"] [data-testid="agent-center"][data-has-floating-rail="true"] .chat-composer-dock {
   padding-left: 62px;
   padding-right: 62px;
+}
+
+@container agent-center (max-width: 680px) {
+  [data-testid="channel-stage"] [data-testid="agent-center"][data-has-floating-rail="true"] .chat-stage,
+  [data-testid="channel-stage"] [data-testid="agent-center"][data-has-floating-rail="true"] .chat-composer-dock {
+    padding-left: clamp(12px, calc((100cqi - 560px) / 2), 62px);
+    padding-right: 54px;
+  }
 }
 
 [data-testid="channel-stage"] [data-testid="agent-center"][data-has-floating-rail="true"] .composer-pill {
