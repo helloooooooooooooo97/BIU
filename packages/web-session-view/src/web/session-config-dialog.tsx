@@ -1,5 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { WrenchScrewdriverIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { CellMulti } from '@biu/biu-ui/db-ui'
 import { normalizeSchemaValue, type CollectionSchemaPack, type SchemaFieldValue } from '@biu/type-file-system'
@@ -160,6 +160,7 @@ export type SessionConfigDialogProps = {
   onClose: () => void
   useSessionView: ReturnType<typeof bindSessionView>
   sessionView: SessionViewService
+  capabilitiesSection?: ReactNode
 }
 
 export const SessionConfigDialog = memo(function SessionConfigDialog({
@@ -167,6 +168,7 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
   onClose,
   useSessionView,
   sessionView,
+  capabilitiesSection,
 }: SessionConfigDialogProps) {
   const sessionId = useSessionView((state) => state.sessionId)
   const [data, setData] = useState<InspectorPayload | null>(null)
@@ -395,6 +397,12 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
                   />
                 </label>
               </div>
+
+              {capabilitiesSection ? (
+                <div className="scfg-section" data-testid="config-capabilities-section">
+                  {capabilitiesSection}
+                </div>
+              ) : null}
 
               {tools.length > 0 ? (
                 <div className="scfg-section">

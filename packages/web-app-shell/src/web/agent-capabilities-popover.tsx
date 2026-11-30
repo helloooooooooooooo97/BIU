@@ -7,7 +7,6 @@ import {
   Squares2X2Icon,
 } from '@heroicons/react/16/solid'
 import { useCallback, useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
 
 interface AgentMcpCapability {
   id: string
@@ -47,6 +46,7 @@ const STYLE_ID = 'biu-agent-cap-popover-style'
 
 const STYLE_CSS = `
 .agent-cap-pop{width:320px;max-width:calc(100vw - 24px);padding:10px 10px 8px;border:var(--biu-stroke-width) solid var(--biu-color-border-popover,var(--biu-color-border));border-radius:var(--biu-radius-popover,12px);background:var(--biu-color-bg-popover,var(--biu-color-surface));box-shadow:var(--biu-shadow-popover);color:var(--biu-color-text);display:flex;flex-direction:column;gap:8px;font-size:13px}
+.agent-cap-inline{width:100%;color:var(--biu-color-text);display:flex;flex-direction:column;gap:8px;font-size:13px}
 .agent-cap-top{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:8px;border-bottom:var(--biu-stroke-width) solid var(--biu-color-border-subtle,var(--biu-color-border))}
 .agent-cap-tabs{display:inline-flex;align-items:center;gap:2px}
 .agent-cap-tab{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 9px;border:0;border-radius:7px;background:transparent;color:var(--biu-color-text-muted);font:inherit;font-size:13px;font-weight:var(--biu-font-weight-medium,500);cursor:pointer;transition:background 120ms ease,color 120ms ease}
@@ -92,15 +92,18 @@ function ensureStyle() {
   if (style.textContent !== STYLE_CSS) style.textContent = STYLE_CSS
 }
 
-export function AgentCapabilitiesPopover({
-  useSessionView,
+export function AgentCapabilitiesPanel({
+  sessionId,
+  active = true,
+  variant = 'inline',
+  onNavigateAway,
 }: {
-  useSessionView: <S>(sel: (state: { sessionId: string | null }) => S) => S
+  sessionId: string | null
+  active?: boolean
+  variant?: 'inline' | 'popover'
+  onNavigateAway?: () => void
 }) {
   ensureStyle()
-  const sessionId = useSessionView((state) => state.sessionId)
-  const navigate = useNavigate()
-  const [open, setOpen] = useState(false)
   const [tab, setTab] = useState<'mcp' | 'skill'>('mcp')
   const [loading, setLoading] = useState(false)
   const [busyKey, setBusyKey] = useState('')
@@ -124,15 +127,15 @@ export function AgentCapabilitiesPopover({
   }, [sessionId])
 
   useEffect(() => {
-    if (open && sessionId) void load()
-  }, [open, sessionId, load])
+    if (active && sessionId) void load()
+  }, [active, sessionId, load])
 
   useEffect(() => {
-    if (!open) return
+    if (!active) return
     const onDbChange = () => void load()
     window.addEventListener('fsdb:change', onDbChange)
     return () => window.removeEventListener('fsdb:change', onDbChange)
-  }, [open, load])
+  }, [active, load])
 
   if (!sessionId) return null
 
@@ -173,6 +176,173 @@ export function AgentCapabilitiesPopover({
   const totalSkillCount = (data?.skills ?? []).length
 
   return (
+    <div
+      className={variant === 'popover' ? 'agent-cap-pop' : 'agent-cap-inline'}
+      data-testid={variant === 'popover' ? 'agent-capabilities-popover' : 'agent-capabilities-section'}
+    >
+      <div className="agent-cap-top">
+        <div className="agent-cap-tabs" role="tablist" aria-label="代理能力分类">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'mcp'}
+            className={`agent-cap-tab${tab === 'mcp' ? ' is-active' : ''}`}
+            data-testid="agent-cap-tab-mcp"
+            onClick={() => setTab('mcp')}
+          >
+            <LinkIcon aria-hidden />
+            <span>MCP</span>
+            {data ? (
+              <span className="agent-cap-count">
+                {activeMcpCount}/{totalMcpCount}
+              </span>
+            ) : null}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'skill'}
+            className={`agent-cap-tab${tab === 'skill' ? ' is-active' : ''}`}
+            data-testid="agent-cap-tab-skill"
+            onClick={() => setTab('skill')}
+          >
+            <AcademicCapIcon aria-hidden />
+            <span>技能</span>
+            {data ? (
+              <span className="agent-cap-count">
+                {activeSkillCount}/{totalSkillCount}
+              </span>
+            ) : null}
+          </button>
+        </div>
+        <button
+          type="button"
+          className="agent-cap-jump"
+          title={tab === 'mcp' ? '前往管理 MCP' : '前往管理技能'}
+          onClick={() => {
+            onNavigateAway?.()
+            window.dispatchEvent(
+              new CustomEvent('biu:inspector-reveal', {
+                detail: { collection: tab === 'mcp' ? '/mcp' : '/skills', unique: true },
+              }),
+            )
+          }}
+        >
+          <span>管理</span>
+          <ArrowTopRightOnSquareIcon aria-hidden />
+        </button>
+      </div>
+
+      {loading && !data ? <p className="agent-cap-empty">加载中…</p> : null}
+      {error ? <p className="agent-cap-error">{error}</p> : null}
+
+      {data && tab === 'mcp' ? (
+        data.mcps.length === 0 ? (
+          <p className="agent-cap-empty">暂无可见 MCP 服务器</p>
+        ) : (
+          <div className="agent-cap-list">
+            {data.mcps.map((item) => {
+              const busy = busyKey === `mcp:${item.id}`
+              return (
+                <div
+                  key={item.id}
+                  className={`agent-cap-row${item.active ? '' : ' is-dim'}`}
+                  data-testid={`agent-cap-mcp-${item.id}`}
+                >
+                  <div className="agent-cap-main">
+                    <div className="agent-cap-name-line">
+                      <LinkIcon
+                        aria-hidden
+                        className={`agent-cap-ico${item.status === 'ready' ? ' is-ready' : item.status === 'error' ? ' is-error' : ''}`}
+                      />
+                      <span className="agent-cap-name">{item.name}</span>
+                      <span className="agent-cap-meta">{item.toolCount} 工具</span>
+                    </div>
+                    {item.error ? (
+                      <span className="agent-cap-sub is-error" title={item.error}>
+                        {item.error}
+                      </span>
+                    ) : null}
+                  </div>
+                  {item.builtin ? (
+                    <span className="agent-cap-builtin">内置</span>
+                  ) : (
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={item.active}
+                      aria-label={`${item.name} 开关`}
+                      className={`agent-cap-switch${item.active ? ' is-on' : ''}`}
+                      disabled={!data.canEdit || busy}
+                      data-testid={`agent-cap-mcp-toggle-${item.id}`}
+                      title={item.active ? '为当前代理关闭' : '为当前代理开启'}
+                      onClick={() => void toggleCapability('mcp', item.id, !item.active)}
+                    />
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )
+      ) : null}
+
+      {data && tab === 'skill' ? (
+        data.skills.length === 0 ? (
+          <p className="agent-cap-empty">暂无可见技能</p>
+        ) : (
+          <div className="agent-cap-list">
+            {data.skills.map((item) => {
+              const busy = busyKey === `skill:${item.id}`
+              return (
+                <div
+                  key={item.id}
+                  className={`agent-cap-row${item.active ? '' : ' is-dim'}`}
+                  data-testid={`agent-cap-skill-${item.id}`}
+                >
+                  <div className="agent-cap-main">
+                    <div className="agent-cap-name-line">
+                      <AcademicCapIcon aria-hidden className="agent-cap-ico" />
+                      <span className="agent-cap-name">{item.name}</span>
+                    </div>
+                    {item.description ? (
+                      <span className="agent-cap-sub" title={item.description}>
+                        {item.description}
+                      </span>
+                    ) : null}
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={item.active}
+                    aria-label={`${item.name} 开关`}
+                    className={`agent-cap-switch${item.active ? ' is-on' : ''}`}
+                    disabled={!data.canEdit || busy}
+                    data-testid={`agent-cap-skill-toggle-${item.id}`}
+                    title={item.active ? '为当前代理关闭' : '为当前代理开启'}
+                    onClick={() => void toggleCapability('skill', item.id, !item.active)}
+                  />
+                </div>
+              )
+            })}
+          </div>
+        )
+      ) : null}
+    </div>
+  )
+}
+
+export function AgentCapabilitiesPopover({
+  useSessionView,
+}: {
+  useSessionView: <S>(sel: (state: { sessionId: string | null }) => S) => S
+}) {
+  ensureStyle()
+  const sessionId = useSessionView((state) => state.sessionId)
+  const [open, setOpen] = useState(false)
+
+  if (!sessionId) return null
+
+  return (
     <HeadlessPopover
       open={open}
       onOpenChange={setOpen}
@@ -192,151 +362,12 @@ export function AgentCapabilitiesPopover({
         </button>
       }
     >
-      <div className="agent-cap-pop" data-testid="agent-capabilities-popover">
-        <div className="agent-cap-top">
-          <div className="agent-cap-tabs" role="tablist" aria-label="代理能力分类">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'mcp'}
-              className={`agent-cap-tab${tab === 'mcp' ? ' is-active' : ''}`}
-              data-testid="agent-cap-tab-mcp"
-              onClick={() => setTab('mcp')}
-            >
-              <LinkIcon aria-hidden />
-              <span>MCP</span>
-              {data ? (
-                <span className="agent-cap-count">
-                  {activeMcpCount}/{totalMcpCount}
-                </span>
-              ) : null}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'skill'}
-              className={`agent-cap-tab${tab === 'skill' ? ' is-active' : ''}`}
-              data-testid="agent-cap-tab-skill"
-              onClick={() => setTab('skill')}
-            >
-              <AcademicCapIcon aria-hidden />
-              <span>技能</span>
-              {data ? (
-                <span className="agent-cap-count">
-                  {activeSkillCount}/{totalSkillCount}
-                </span>
-              ) : null}
-            </button>
-          </div>
-          <button
-            type="button"
-            className="agent-cap-jump"
-            title={tab === 'mcp' ? '前往管理 MCP' : '前往管理技能'}
-            onClick={() => {
-              setOpen(false)
-              navigate(tab === 'mcp' ? '/mcp' : '/skills')
-            }}
-          >
-            <span>管理</span>
-            <ArrowTopRightOnSquareIcon aria-hidden />
-          </button>
-        </div>
-
-        {loading && !data ? <p className="agent-cap-empty">加载中…</p> : null}
-        {error ? <p className="agent-cap-error">{error}</p> : null}
-
-        {data && tab === 'mcp' ? (
-          data.mcps.length === 0 ? (
-            <p className="agent-cap-empty">暂无可见 MCP 服务器</p>
-          ) : (
-            <div className="agent-cap-list">
-              {data.mcps.map((item) => {
-                const busy = busyKey === `mcp:${item.id}`
-                return (
-                  <div
-                    key={item.id}
-                    className={`agent-cap-row${item.active ? '' : ' is-dim'}`}
-                    data-testid={`agent-cap-mcp-${item.id}`}
-                  >
-                    <div className="agent-cap-main">
-                      <div className="agent-cap-name-line">
-                        <LinkIcon
-                          aria-hidden
-                          className={`agent-cap-ico${item.status === 'ready' ? ' is-ready' : item.status === 'error' ? ' is-error' : ''}`}
-                        />
-                        <span className="agent-cap-name">{item.name}</span>
-                        <span className="agent-cap-meta">{item.toolCount} 工具</span>
-                      </div>
-                      {item.error ? (
-                        <span className="agent-cap-sub is-error" title={item.error}>
-                          {item.error}
-                        </span>
-                      ) : null}
-                    </div>
-                    {item.builtin ? (
-                      <span className="agent-cap-builtin">内置</span>
-                    ) : (
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={item.active}
-                        aria-label={`${item.name} 开关`}
-                        className={`agent-cap-switch${item.active ? ' is-on' : ''}`}
-                        disabled={!data.canEdit || busy}
-                        data-testid={`agent-cap-mcp-toggle-${item.id}`}
-                        title={item.active ? '为当前代理关闭' : '为当前代理开启'}
-                        onClick={() => void toggleCapability('mcp', item.id, !item.active)}
-                      />
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          )
-        ) : null}
-
-        {data && tab === 'skill' ? (
-          data.skills.length === 0 ? (
-            <p className="agent-cap-empty">暂无可见技能</p>
-          ) : (
-            <div className="agent-cap-list">
-              {data.skills.map((item) => {
-                const busy = busyKey === `skill:${item.id}`
-                return (
-                  <div
-                    key={item.id}
-                    className={`agent-cap-row${item.active ? '' : ' is-dim'}`}
-                    data-testid={`agent-cap-skill-${item.id}`}
-                  >
-                    <div className="agent-cap-main">
-                      <div className="agent-cap-name-line">
-                        <AcademicCapIcon aria-hidden className="agent-cap-ico" />
-                        <span className="agent-cap-name">{item.name}</span>
-                      </div>
-                      {item.description ? (
-                        <span className="agent-cap-sub" title={item.description}>
-                          {item.description}
-                        </span>
-                      ) : null}
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={item.active}
-                      aria-label={`${item.name} 开关`}
-                      className={`agent-cap-switch${item.active ? ' is-on' : ''}`}
-                      disabled={!data.canEdit || busy}
-                      data-testid={`agent-cap-skill-toggle-${item.id}`}
-                      title={item.active ? '为当前代理关闭' : '为当前代理开启'}
-                      onClick={() => void toggleCapability('skill', item.id, !item.active)}
-                    />
-                  </div>
-                )
-              })}
-            </div>
-          )
-        ) : null}
-      </div>
+      <AgentCapabilitiesPanel
+        sessionId={sessionId}
+        active={open}
+        variant="popover"
+        onNavigateAway={() => setOpen(false)}
+      />
     </HeadlessPopover>
   )
 }

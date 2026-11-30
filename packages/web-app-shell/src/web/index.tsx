@@ -52,7 +52,7 @@ import {
 const ChatSidebar = lazy(() => import('./chat-sidebar.tsx').then((m) => ({ default: m.ChatSidebar })))
 import { ShellSidebarFrame } from './shell-sidebar-frame.tsx'
 import { ChatSessionShare, ChatSessionTitle } from './chat-session-title.tsx'
-import { AgentCapabilitiesPopover } from './agent-capabilities-popover.tsx'
+import { AgentCapabilitiesPanel } from './agent-capabilities-popover.tsx'
 import { BrandCornerMascot, DanceStage, SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { SessionInspector } from './session-inspector.tsx'
 import { SessionConfigDialog } from '@biu/web-session-view/dialog'
@@ -1052,7 +1052,6 @@ function Shell(props: SlotProps) {
         <div />
       )}
       <div className="chat-view-header-right">
-        {activeAgentView === 'chat' ? <AgentCapabilitiesPopover useSessionView={useSessionView} /> : null}
         <ChatSessionShare useSessionView={useSessionView} localOnly={workspaceLocation === 'device'} />
         <button
           type="button"
@@ -1290,6 +1289,16 @@ function Shell(props: SlotProps) {
         onClose={() => setConfigOpen(false)}
         useSessionView={useSessionView}
         sessionView={sessionView}
+        capabilitiesSection={
+          sessionId ? (
+            <AgentCapabilitiesPanel
+              sessionId={sessionId}
+              active={configOpen}
+              variant="inline"
+              onNavigateAway={() => setConfigOpen(false)}
+            />
+          ) : null
+        }
       />
 
       {settingsOpen
