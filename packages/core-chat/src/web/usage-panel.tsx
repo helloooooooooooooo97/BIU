@@ -1,7 +1,13 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { useEffect, useMemo, useState } from 'react'
-import ReactECharts from 'echarts-for-react'
+import ReactEChartsCore from 'echarts-for-react/lib/core'
+import * as echarts from 'echarts/core'
+import { BarChart, LineChart } from 'echarts/charts'
+import { GridComponent, LegendComponent, MarkLineComponent, TooltipComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
 import { CircleStackIcon } from '@heroicons/react/16/solid'
+
+echarts.use([LineChart, BarChart, GridComponent, TooltipComponent, LegendComponent, MarkLineComponent, CanvasRenderer])
 import { EventDetailBody } from './trajectory.tsx'
 import { type SessionViewService } from '@biu/web-session-view'
 import type { DerivedMessage, SessionEvent } from '@biu/web-session-view'
@@ -227,7 +233,8 @@ function EChartsDualLine({
   }, [inputData, outputData, cacheData, compactAt])
 
   return (
-    <ReactECharts
+    <ReactEChartsCore
+      echarts={echarts}
       option={option}
       style={{ height, width: '100%' }}
       notMerge
@@ -266,7 +273,7 @@ function TurnStepChart({ data, height }: { data: Array<{ x: number; value: numbe
       ],
     }
   }, [data])
-  return <ReactECharts option={option} style={{ height, width: '100%' }} notMerge lazyUpdate />
+  return <ReactEChartsCore echarts={echarts} option={option} style={{ height, width: '100%' }} notMerge lazyUpdate />
 }
 
 // ECharts option 的宽松类型，避免引入 echarts 完整类型依赖
