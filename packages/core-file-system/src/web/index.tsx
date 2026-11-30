@@ -74,7 +74,7 @@ import {
   bootLoadCollections,
   collectionNavKey,
 } from './nav-boot.ts'
-import { defaultViewId } from './view-storage.ts'
+import { defaultViewId, hasPulledSavedViews, viewForPath } from './view-storage.ts'
 import { DATA_COLLECTION_PATH, DATA_MODULE, DATA_MODULE_ID, DATA_MODULE_PATH, TAGS_COLLECTION_PATH, PAGE_BLOCKS_COLLECTION_PATH, VIEWS_COLLECTION_PATH, WORKSPACE_MEMBERS_COLLECTION_PATH, sortDataCollections } from './database-path.ts'
 import { dataChrome, setViaDataCrumbs, subscribeViaDataCrumbs, viaDataCrumbsOn, viaDataViewId } from './data-chrome.ts'
 import { writeMainDataRoute } from './main-data-route.ts'
@@ -226,7 +226,9 @@ function CollectionPage(props: SlotProps) {
     const next = defaultViewId(parsed.collection, parsed.viewId)
     if (!next) return
     if (parsed.viewId === next) return
-    if (!parsed.viewId) {
+    const staleLegacy = Boolean(parsed.viewId?.startsWith('builtin-all:'))
+    const stalePulled = Boolean(parsed.viewId) && hasPulledSavedViews(parsed.collection) && !viewForPath(parsed.collection, parsed.viewId)
+    if (!parsed.viewId || staleLegacy || stalePulled) {
       go({ collection: parsed.collection, viewId: next }, { replace: true })
     }
   }, [dataHome, parsed, recordFromRoute])

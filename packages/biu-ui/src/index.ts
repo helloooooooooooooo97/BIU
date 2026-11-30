@@ -1,4 +1,4 @@
-export { RenderBoundary } from './render-boundary.tsx'
+export { RenderBoundary, isChunkLoadError, reloadForChunkError } from './render-boundary.tsx'
 export { SidebarFold } from './sidebar-fold.tsx'
 export {
   SidebarFilterMenu,
