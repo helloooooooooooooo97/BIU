@@ -34,14 +34,17 @@ const skillChrome: CollectionChrome = {
   Action({ action, record, busy, renderDefault }) {
     if (action.id === 'enable' || action.id === 'disable') {
       return (
-        <ActivationScopeCell
-          kind="skill"
-          resourceId={String(record.id)}
-          summary={String(record.activationScope ?? '')}
-          disabled={busy}
-          trigger={renderDefault?.({ onClick: (e) => e.stopPropagation() })}
-          align="end"
-        />
+        <span className="fsdb-action-split">
+          {renderDefault?.()}
+          <ActivationScopeCell
+            kind="skill"
+            resourceId={String(record.id)}
+            summary={String(record.activationScope ?? '')}
+            disabled={busy}
+            variant="caret"
+            align="start"
+          />
+        </span>
       )
     }
     return renderDefault?.() ?? null
@@ -49,7 +52,7 @@ const skillChrome: CollectionChrome = {
 }
 
 describe('RecordActions activation popover & unified share action', () => {
-  it('opens ActivationScopeCell popover from enable/disable action without silent toggle and keeps it open across enable->disable', async () => {
+  it('runs enable/disable directly on main button click and opens compact ActivationScopeCell popover from split caret with instant feedback', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
       if (url.includes('/api/activations/resource')) {
@@ -75,6 +78,25 @@ describe('RecordActions activation popover & unified share action', () => {
           { status: 200, headers: { 'content-type': 'application/json' } },
         )
       }
+      if (url.includes('/api/activations/set')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            effective: {
+              enabled: true,
+              targetMode: 'all',
+              agentIds: [],
+              source: 'personal',
+              summary: '仅自己 · 全部代理',
+              workspaceDefault: null,
+              personalOverride: { enabled: true, targetMode: 'all', agentIds: [] },
+              agentOnIds: [],
+              agentOffIds: [],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
       return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
     })
 
@@ -94,19 +116,29 @@ describe('RecordActions activation popover & unified share action', () => {
       />,
     )
 
-    // 顺序：启用 -> 分享 -> 删除（危险动作靠右）
-    const buttons = screen.getAllByRole('button').map((el) => el.textContent?.trim())
-    assert.deepEqual(buttons, ['启用', '分享', '删除'])
-
-    // 点击「启用」弹出启用范围浮窗，不直接触发静默 onRunAction
+    // 主按钮直接触发一键启用，不拦截到浮窗
     fireEvent.click(screen.getByRole('button', { name: '启用 演示技能' }))
+    assert.equal(onRunAction.mock.calls.length, 1)
+    assert.equal(onRunAction.mock.calls[0]?.[1]?.id, 'enable')
+    assert.equal(screen.queryByTestId('activation-scope-popover-skill-demo-skill'), null)
+
+    // 点击分体小箭头打开「启用范围」配置浮窗
+    fireEvent.click(screen.getByTestId('activation-scope-caret-skill-demo-skill'))
     await waitFor(() => {
       assert.ok(screen.getByTestId('activation-scope-popover-skill-demo-skill'))
     })
-    assert.equal(onRunAction.mock.calls.length, 0)
     assert.ok(fetchMock.mock.calls.some(([arg]) => String(arg).includes('/api/activations/resource')))
 
-    // 当行状态从 enabled=false 切换为 enabled=true（action.id 从 enable 切到 disable）时，浮窗保持打开不卸载
+    // 浮窗内点击「仅自己」立刻展示交付反馈，且切到 disable 时浮窗保持打开以便继续配代理范围
+    await waitFor(() => {
+      const btn = screen.getByRole('button', { name: '仅自己' }) as HTMLButtonElement
+      assert.equal(btn.disabled, false)
+    })
+    fireEvent.click(screen.getByRole('button', { name: '仅自己' }))
+    await waitFor(() => {
+      assert.match(screen.getByTestId('activation-scope-feedback').textContent ?? '', /已设为仅自己/)
+    })
+
     const rowOn: DbRecord = { id: 'demo-skill', title: '演示技能', enabled: true, activationScope: '仅自己 · 全部代理' }
     rerender(
       <RecordActions
@@ -126,8 +158,83 @@ describe('RecordActions activation popover & unified share action', () => {
 
     // 点击「删除」仍直接走 onRunAction
     fireEvent.click(screen.getByRole('button', { name: '删除 演示技能' }))
-    assert.equal(onRunAction.mock.calls.length, 1)
-    assert.equal(onRunAction.mock.calls[0]?.[1]?.id, 'delete')
+    assert.equal(onRunAction.mock.calls.length, 2)
+    assert.equal(onRunAction.mock.calls[1]?.[1]?.id, 'delete')
+  })
+
+  it('auto-closes plugin ActivationScopeCell popover after showing delivery confirmation', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.includes('/api/activations/resource')) {
+        return new Response(
+          JSON.stringify({
+            kind: 'plugin',
+            id: 'demo-plugin',
+            canManageWorkspace: true,
+            isPrivate: false,
+            effective: {
+              enabled: true,
+              targetMode: 'all',
+              agentIds: [],
+              source: 'personal',
+              summary: '仅自己',
+              workspaceDefault: null,
+              personalOverride: { enabled: true, targetMode: 'all', agentIds: [] },
+              agentOnIds: [],
+              agentOffIds: [],
+            },
+            agents: [],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.includes('/api/activations/set')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            effective: {
+              enabled: true,
+              targetMode: 'all',
+              agentIds: [],
+              source: 'workspace',
+              summary: '空间默认',
+              workspaceDefault: { enabled: true, targetMode: 'all', agentIds: [] },
+              personalOverride: null,
+              agentOnIds: [],
+              agentOffIds: [],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+
+    render(
+      <ActivationScopeCell
+        kind="plugin"
+        resourceId="demo-plugin"
+        summary="仅自己"
+        variant="caret"
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('activation-scope-caret-plugin-demo-plugin'))
+    await waitFor(() => {
+      const btn = screen.getByRole('button', { name: '空间默认' }) as HTMLButtonElement
+      assert.equal(btn.disabled, false)
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '空间默认' }))
+    await waitFor(() => {
+      assert.match(screen.getByTestId('activation-scope-feedback').textContent ?? '', /已设为空间默认/)
+    })
+    await waitFor(
+      () => {
+        assert.equal(Boolean(screen.queryByTestId('activation-scope-popover-plugin-demo-plugin')), false)
+      },
+      { timeout: 1500 },
+    )
   })
 
   it('renders unified share action for shareable collections with no schema actions and opens SharePanel on click', async () => {
