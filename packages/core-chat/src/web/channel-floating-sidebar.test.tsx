@@ -323,3 +323,55 @@ test('ChannelFloatingSidebar manage tab batch-imports members and agents statica
     { memberType: 'agent', memberIds: ['ag-1', 'ag-2', 'ag-other'] },
   ])
 })
+
+test('ChannelFloatingSidebar hides pill background when collapsed rail has only a single avatar', () => {
+  const singleView = render(
+    <ChannelFloatingSidebar
+      channel={CHANNEL}
+      isDm={false}
+      members={[MEMBERS[0]!]}
+      activities={[]}
+      myAccountId="acc-97"
+      canManageMembers
+      pinnedMessageCount={0}
+      resolveAvatar={() => undefined}
+      isOnline={(id) => id === 'acc-97'}
+      onMention={() => {}}
+      onAgentClick={() => {}}
+      onOpenDm={() => {}}
+      onToggleChannelPinned={() => {}}
+      onToggleChannelMuted={() => {}}
+    />,
+  )
+
+  const singleRail = singleView.getByTestId('channel-floating-rail')
+  assert.equal(singleRail.getAttribute('data-single'), 'true')
+  assert.equal(singleRail.classList.contains('bg-transparent'), true)
+  assert.equal(singleRail.classList.contains('border-0'), true)
+  assert.equal(singleRail.className.includes('bg-(--biu-color-bg-popover)'), false)
+  assert.equal(singleRail.className.includes('shadow-(--biu-shadow-popover)'), false)
+
+  singleView.rerender(
+    <ChannelFloatingSidebar
+      channel={CHANNEL}
+      isDm={false}
+      members={MEMBERS.slice(0, 2)}
+      activities={[]}
+      myAccountId="acc-97"
+      canManageMembers
+      pinnedMessageCount={0}
+      resolveAvatar={() => undefined}
+      isOnline={(id) => id === 'acc-97'}
+      onMention={() => {}}
+      onAgentClick={() => {}}
+      onOpenDm={() => {}}
+      onToggleChannelPinned={() => {}}
+      onToggleChannelMuted={() => {}}
+    />,
+  )
+
+  const multiRail = singleView.getByTestId('channel-floating-rail')
+  assert.equal(multiRail.getAttribute('data-single'), 'false')
+  assert.equal(multiRail.className.includes('bg-(--biu-color-bg-popover)'), true)
+  assert.equal(multiRail.className.includes('shadow-(--biu-shadow-popover)'), true)
+})
