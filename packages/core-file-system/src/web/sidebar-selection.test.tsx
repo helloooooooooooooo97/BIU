@@ -276,7 +276,7 @@ test('collapsed data icon rail follows the expanded sidebar order (core -> publi
   assert.deepEqual(standaloneLabels, expected)
 })
 
-test('active collection header shows is-active highlight when collapsed and hands off to active child view when expanded', () => {
+test('active collection header keeps is-active highlight in both collapsed and expanded states', () => {
   const path = '/selection-active-head'
   const other = '/selection-inactive-head'
   const view = normalizeSavedView({ id: 'v-active', name: '全部测试表', rank: 0 } as unknown as Parameters<typeof normalizeSavedView>[0])
@@ -312,13 +312,15 @@ test('active collection header shows is-active highlight when collapsed and hand
   assert.equal(activeHead.getAttribute('aria-current'), 'page')
   assert.equal(otherHead.classList.contains('is-active'), false)
 
-  // 展开态：当前活跃子视图亮起，表头让出高亮避免两行同时实底
+  // 展开态：当前表头保持 is-active 背景高亮，活跃子视图同时亮起
   fireEvent.click(result.getByTestId(`sidebar-toggle-table-${path}`))
-  assert.equal(activeHead.classList.contains('is-active'), false)
+  assert.equal(activeHead.classList.contains('is-active'), true)
+  assert.equal(activeHead.getAttribute('aria-current'), 'page')
+  assert.equal(otherHead.classList.contains('is-active'), false)
   const childRow = result.getByRole('button', { name: view.name }).closest('.chat-session-row')!
   assert.equal(childRow.classList.contains('is-active'), true)
 
-  // 再次收起：高亮回到表头
+  // 再次收起：表头继续保持高亮
   fireEvent.click(result.getByTestId(`sidebar-toggle-table-${path}`))
   assert.equal(activeHead.classList.contains('is-active'), true)
 })
