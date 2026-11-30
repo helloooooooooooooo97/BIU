@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { useNavigate } from 'react-router-dom'
 import {
   CheckCircleIcon,
@@ -280,12 +281,10 @@ function ReplyActions({
 
   async function copy() {
     if (!text.trim()) return
-    try {
-      await navigator.clipboard.writeText(text)
+    const ok = await copyTextToClipboard(text)
+    if (ok) {
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1400)
-    } catch {
-      /* clipboard may be denied */
     }
   }
 

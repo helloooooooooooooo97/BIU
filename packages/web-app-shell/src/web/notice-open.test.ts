@@ -1,6 +1,12 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { applyNoticeClick, markAllNoticesRead, noticeClickPlan, noticeOpenHref } from './notice-open.ts'
+import {
+  applyNoticeClick,
+  isActionableApprovalNotice,
+  markAllNoticesRead,
+  noticeClickPlan,
+  noticeOpenHref,
+} from './notice-open.ts'
 
 test('notice click always opens the notice record, plus task or session', () => {
   assert.deepEqual(noticeClickPlan({ id: 'n1', href: '' }), {
@@ -62,4 +68,25 @@ test('markAllNoticesRead falls back to /api/db/update when /api/db/notices/read-
     { url: '/api/db/update', body: JSON.stringify({ path: '/notices/n1', content: { read: true } }) },
     { url: '/api/db/update', body: JSON.stringify({ path: '/notices/n2', content: { read: true } }) },
   ])
+})
+
+test('isActionableApprovalNotice distinguishes pending request notices from result notices', () => {
+  assert.equal(isActionableApprovalNotice({ kind: 'approval', sourceKey: 'access-request:areq_1' }), true)
+  assert.equal(isActionableApprovalNotice({ kind: 'approval', sourceKey: '' }), true)
+  assert.equal(isActionableApprovalNotice({ kind: 'approval', sourceKey: 'access-request-result:areq_1' }), false)
+  assert.equal(isActionableApprovalNotice({ kind: 'channel', sourceKey: 'channel-mention:c1' }), false)
+})
+
+test('noticeClickPlan parses legacy short collection href like /pages/<id> without hijacking agents/channels/database', () => {
+  assert.deepEqual(noticeClickPlan({ id: 'n5', href: '/pages/as8zfplfvbmk' }), {
+    noticeId: 'n5',
+    sessionHref: '',
+    record: { collection: '/pages', recordId: 'as8zfplfvbmk' },
+  })
+  assert.equal(noticeOpenHref({ id: 'n5', href: '/pages/as8zfplfvbmk' }), '/database/pages/record/as8zfplfvbmk')
+  assert.deepEqual(noticeClickPlan({ id: 'n6', href: '/database/notices' }), {
+    noticeId: 'n6',
+    sessionHref: '',
+    record: null,
+  })
 })

@@ -1,4 +1,5 @@
 import { readStorageString, removeStorageKey, writeStorageString } from '@biu/biu-ui/client-storage'
+import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowPathIcon, CheckIcon, LinkIcon, ShareIcon } from '@heroicons/react/16/solid'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
@@ -284,11 +285,11 @@ export function SharePanel({
   async function copyInheritedShare() {
     if (!inheritedShare?.url) return
     setError('')
-    try {
-      await navigator.clipboard.writeText(inheritedShare.url)
+    const ok = await copyTextToClipboard(inheritedShare.url)
+    if (ok) {
       setInheritedCopied(true)
       window.setTimeout(() => setInheritedCopied(false), 1600)
-    } catch {
+    } else {
       setError('无法复制，请重试')
     }
   }
@@ -363,11 +364,11 @@ export function SharePanel({
       setError('密码已设置。换一组后即可连同链接一起复制。')
       return
     }
-    try {
-      await navigator.clipboard.writeText(shareClipboardText(live.url, locked ? livePin : ''))
+    const ok = await copyTextToClipboard(shareClipboardText(live.url, locked ? livePin : ''))
+    if (ok) {
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1600)
-    } catch {
+    } else {
       setError('无法复制，请重试')
     }
   }

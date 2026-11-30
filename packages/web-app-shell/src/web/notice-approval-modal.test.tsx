@@ -138,4 +138,34 @@ describe('NoticeApprovalModal', () => {
     const decideCall = calls.find((c) => c.url.includes('/decide'))
     expect(JSON.parse(decideCall?.body || '{}')).toEqual({ decision: 'reject' })
   })
+
+  test('marks notice read automatically when approval payload is missing or already resolved', async () => {
+    const calls: Array<{ url: string; body?: string }> = []
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      calls.push({ url, body: typeof init?.body === 'string' ? init.body : undefined })
+      if (url.includes('/api/db/content')) {
+        return new Response(JSON.stringify({ value: '' }), { status: 200 })
+      }
+      if (url.includes('/api/db/update')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      return new Response('{}', { status: 404 })
+    }) as typeof fetch
+
+    const resolved = vi.fn()
+    const view = render(<NoticeApprovalModal noticeId="n-res" onClose={() => undefined} onResolved={resolved} />)
+    await waitFor(() => {
+      expect(calls.some((c) => c.url.includes('/api/db/update'))).toBe(true)
+    })
+    expect(view.container).toBeTruthy()
+    const readCall = calls.find((c) => c.url.includes('/api/db/update'))
+    expect(JSON.parse(readCall?.body || '{}')).toEqual({
+      path: '/notices/n-res',
+      content: { read: true },
+    })
+    await waitFor(() => {
+      expect(resolved).toHaveBeenCalledTimes(1)
+    })
+  })
 })

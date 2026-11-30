@@ -1,9 +1,9 @@
-import { isRefFieldType, type CollectionSchema, type CollectionSchemaPack, type DbRecord } from '@biu/type-file-system'
+import { asPersonList, isRefFieldType, personKey, type CollectionSchema, type CollectionSchemaPack, type DbRecord } from '@biu/type-file-system'
 import type { SortRule } from '../query-logic.ts'
 import { readJson, type ListPage } from './db-client.ts'
 import { parseTagFlatColumnKey } from '../query-logic.ts'
 import { groupListFilter, groupListKeys, mergeListFilters, recordGroupLabels, uniqueValues, type GroupBucket } from './fields.ts'
-import { resolveGroupField, strategyForField } from './group-strategies.ts'
+import { cellGroupValue, resolveGroupField, strategyForField } from './group-strategies.ts'
 
 export type GroupedCollectionPage = {
   buckets: GroupBucket[]
@@ -50,6 +50,11 @@ export async function listGroupedCollection(opts: {
   const group = resolveGroupField(opts.schema, opts.groupBy, packs)
   const refGroup = group && isRefFieldType(group.field.type)
   const seedLabels = recordGroupLabels((opts.previous ?? []).flatMap((bucket) => bucket.rows))
+  for (const bucket of opts.previous ?? []) {
+    if (bucket.key && bucket.label && bucket.label !== bucket.key && !seedLabels[bucket.key]) {
+      seedLabels[bucket.key] = bucket.label
+    }
+  }
   // Values of open-ended fields must come from the collection, not the rows
   // left in memory before a refresh. Otherwise a cold load queries only “unset”.
   const extraValues = new Set(opts.extraValues ?? [])
@@ -66,6 +71,15 @@ export async function listGroupedCollection(opts: {
         filters: opts.filters, columns: [group.key],
         sortField: 'id', sortDir: 'asc',
       })
+      Object.assign(seedLabels, recordGroupLabels(page.items))
+      if (kind === 'person') {
+        for (const item of page.items) {
+          for (const person of asPersonList(cellGroupValue(item, group.key))) {
+            const pk = personKey(person)
+            if (pk && person.name?.trim()) seedLabels[pk] = person.name.trim()
+          }
+        }
+      }
       for (const value of uniqueValues(page.items, group.key, group.field)) extraValues.add(value)
       if (!page.items.length || offset + page.items.length >= page.total || extraValues.size >= 80) break
     }

@@ -1196,7 +1196,23 @@ export class DatabaseService extends Service implements Database {
     const rows = await this.loadCollectionRows(spec, query)
     if (!overlay) return rows
     const packs = schemaFor(spec).fields.tag ? this.tags.list() : undefined
-    return rows.map((row) => this.applyMetaOverlay(spec, this.applyTagOverlay(spec, row, packs)))
+    const baseHost = this.actorHost()
+    const personCache = new Map<string, ReturnType<ActorOverlayHost['workspacePerson']>>()
+    const cachedActorHost: ActorOverlayHost = {
+      ...baseHost,
+      workspacePerson: (accountId) => {
+        if (personCache.has(accountId)) return personCache.get(accountId)
+        const resolved = baseHost.workspacePerson(accountId)
+        personCache.set(accountId, resolved)
+        return resolved
+      },
+    }
+    return rows.map((row) =>
+      this.applyMetaOverlay(
+        spec,
+        applyRecordPersonOverlay(cachedActorHost, spec, this.applyTagOverlay(spec, row, packs)),
+      ),
+    )
   }
 
   private async matchCollectionRowsNow(

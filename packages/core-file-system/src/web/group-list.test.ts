@@ -348,3 +348,45 @@ test('data refresh reloads known enum groups even when their page did not change
   })
   assert.deepEqual(page!.items.map(row => row.id), ['new'])
 })
+
+test('grouping by person field resolves human-readable creator names instead of raw account keys', async () => {
+  const personSchema: CollectionSchema = {
+    labelField: 'title',
+    fields: {
+      ...REQUIRED_RECORD_FIELDS,
+      title: { type: 'string' },
+      createdBy: { type: 'person', label: '创建人' },
+    },
+  }
+  const rows = [
+    { id: 'p1', title: 'A', createdBy: { kind: 'user', accountId: 'acc_super', name: '97' } },
+    { id: 'p2', title: 'B', createdBy: { kind: 'user', accountId: 'acc_zwx', name: 'wenxin' } },
+    { id: 'p3', title: 'C' },
+  ]
+  const page = await listGroupedCollection({
+    path: '/pages',
+    groupBy: 'createdBy',
+    schema: personSchema,
+    pageSize: 20,
+    list: async (input) => {
+      if (input.columns?.length === 1 && input.columns[0] === 'createdBy') {
+        return { items: rows, total: rows.length }
+      }
+      const wanted = input.filters?.createdBy
+      if (typeof wanted === 'string') {
+        const items = rows.filter((r) => r.createdBy && `user:${r.createdBy.accountId}` === wanted)
+        return { items, total: items.length }
+      }
+      const items = rows.filter((r) => !r.createdBy)
+      return { items, total: items.length }
+    },
+  })
+  assert.deepEqual(
+    page!.buckets.map((bucket) => [bucket.key, bucket.label, bucket.rows.map((row) => row.id)]),
+    [
+      ['user:acc_super', '97', ['p1']],
+      ['user:acc_zwx', 'wenxin', ['p2']],
+      ['', '未指派', ['p3']],
+    ],
+  )
+})
