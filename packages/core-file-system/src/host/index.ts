@@ -1494,8 +1494,26 @@ export class DatabaseService extends Service implements Database {
       delete liveFilter.table
     }
     const overlay = listNeedsMatchOverlay(liveFilter, q, sortField, page?.sorts)
+    const needsPreDecorate = (() => {
+      if (q.trim()) return true
+      const decorateFields = new Set(['createdBy', 'updatedBy', 'shareScope', 'shareRole', 'hasExternal', 'actionIds'])
+      if (decorateFields.has(sortField)) return true
+      for (const rule of page?.sorts ?? []) {
+        if (decorateFields.has(rule.field)) return true
+      }
+      if (!liveFilter) return false
+      if (liveFilter.$tree && typeof liveFilter.$tree === 'object') return true
+      for (const [key, expected] of Object.entries(liveFilter)) {
+        if (key.startsWith('$') || expected == null || expected === '') continue
+        if (decorateFields.has(key)) return true
+      }
+      return false
+    })()
     const query: CollectionListQuery = { q: '', trash: false }
+    const auth = this.authorization()
+    const actor = auth?.currentActor()
     const gathered: DbRecord[] = []
+    const rawByOverviewId = new Map<string, { source: CollectionSpec; row: DbRecord }>()
     for (const source of this.collectionsList()) {
       if (!isDataOverviewSource(source.path)) continue
       if (tableFilter && tableFilter !== '/' && source.path !== tableFilter) continue
@@ -1503,10 +1521,23 @@ export class DatabaseService extends Service implements Database {
         const title = String(source.view?.title ?? source.label ?? source.id).trim() || source.path
         if (title !== tableNameFilter) continue
       }
-      const pack = await this.visibleSortedCollectionRows(source, query, sortField, sortDir, page?.sorts, overlay)
-      const visible = scopeFilter ? pack[scopeFilter] : pack.rows
-      const decorated = this.decorateSlice(source, visible, null)
-      for (const row of decorated) gathered.push(overviewRecord(source, row))
+      if (auth && actor) auth.preloadCollection(actor.workspaceId, source.path, actor.accountId)
+      try {
+        const pack = await this.visibleSortedCollectionRows(source, query, sortField, sortDir, page?.sorts, overlay)
+        const visible = scopeFilter ? pack[scopeFilter] : pack.rows
+        if (needsPreDecorate) {
+          const decorated = this.decorateSlice(source, visible, null)
+          for (const row of decorated) gathered.push(overviewRecord(source, row))
+        } else {
+          for (const row of visible) {
+            const candidate = overviewRecord(source, row)
+            rawByOverviewId.set(String(candidate.id), { source, row })
+            gathered.push(candidate)
+          }
+        }
+      } finally {
+        if (auth && actor) auth.releaseCollection(actor.workspaceId, source.path, actor.accountId)
+      }
     }
     const packs = this.tags.list()
     const sorted = sortRecords(
@@ -1516,7 +1547,38 @@ export class DatabaseService extends Service implements Database {
       page?.sorts,
     )
     const total = sorted.length
-    const slice = sorted.slice(offset, offset + limit)
+    const sliced = sorted.slice(offset, offset + limit)
+    let slice = sliced
+    if (!needsPreDecorate && sliced.length > 0) {
+      const grouped = new Map<string, { source: CollectionSpec; entries: Array<{ idx: number; row: DbRecord }> }>()
+      for (let idx = 0; idx < sliced.length; idx += 1) {
+        const ref = rawByOverviewId.get(String(sliced[idx]!.id))
+        if (!ref) continue
+        let bucket = grouped.get(ref.source.path)
+        if (!bucket) {
+          bucket = { source: ref.source, entries: [] }
+          grouped.set(ref.source.path, bucket)
+        }
+        bucket.entries.push({ idx, row: ref.row })
+      }
+      const decoratedSlice = [...sliced]
+      for (const { source, entries } of grouped.values()) {
+        if (auth && actor) auth.preloadCollection(actor.workspaceId, source.path, actor.accountId)
+        try {
+          const decoratedRows = this.decorateSlice(
+            source,
+            entries.map((entry) => entry.row),
+            columnKeys,
+          )
+          for (let i = 0; i < entries.length; i += 1) {
+            decoratedSlice[entries[i]!.idx] = overviewRecord(source, decoratedRows[i]!)
+          }
+        } finally {
+          if (auth && actor) auth.releaseCollection(actor.workspaceId, source.path, actor.accountId)
+        }
+      }
+      slice = decoratedSlice
+    }
     return {
       kind: 'collection' as const,
       path: spec.path,

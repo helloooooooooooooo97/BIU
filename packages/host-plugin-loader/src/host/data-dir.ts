@@ -116,8 +116,41 @@ export function migrateLegacyPageDir(fromRoot: string, toRoot = fromRoot) {
   rmSync(src, { recursive: true, force: true })
 }
 
+// Resolving a runtime path must not rescan assets or rewrite the SQLite ledger.
+const initializedDataDirs = new Map<string, string>()
+const LEGACY_SQLITE_NAMES = ['pages.sqlite', 'tasks.sqlite', 'sessions.sqlite', 'file-system.sqlite']
+
+function dataDirIdentity(dir: string): string | undefined {
+  try {
+    const folder = statSync(dir)
+    const sqlite = statSync(join(dir, 'biu.sqlite'))
+    if (!folder.isDirectory() || !sqlite.isFile()) return undefined
+    return [folder.dev, folder.ino, folder.birthtimeMs, sqlite.dev, sqlite.ino, sqlite.birthtimeMs].join(':')
+  } catch {
+    return undefined
+  }
+}
+
+function rememberInitializedDataDir(parent: string, dir: string) {
+  const identity = dataDirIdentity(dir)
+  if (identity === undefined) return
+  const key = resolve(parent)
+  initializedDataDirs.delete(key)
+  if (initializedDataDirs.size >= 256) initializedDataDirs.delete(initializedDataDirs.keys().next().value!)
+  initializedDataDirs.set(key, identity)
+}
+
+function hasLegacyData(parent: string, dir: string) {
+  return (
+    existsSync(join(parent, LEGACY_DATA_DIR_NAME)) ||
+    existsSync(join(parent, LEGACY_PAGE_ROOT)) ||
+    LEGACY_SQLITE_NAMES.some((name) => existsSync(join(dir, name)))
+  )
+}
+
 /** Rename leftover `.cordis` to `.biu`. If both exist, move unique files then drop the old dir. */
 export function migrateDataDir(parent: string): string {
+  initializedDataDirs.delete(resolve(parent))
   const dest = join(parent, DATA_DIR_NAME)
   const src = join(parent, LEGACY_DATA_DIR_NAME)
   if (existsSync(src)) {
@@ -133,14 +166,17 @@ export function migrateDataDir(parent: string): string {
   adoptCasAssets(dest)
   mkdirSync(dest, { recursive: true })
   let db: ReturnType<typeof openAndMigrateBiu> | undefined
+  let initialized = false
   try {
     db = openAndMigrateBiu(join(dest, 'biu.sqlite'), { dataDir: dest, workspace: parent })
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    initialized = true
   } catch {
     /* dummy sqlite from tests */
   } finally {
     db?.close()
   }
+  if (initialized) rememberInitializedDataDir(parent, dest)
   return dest
 }
 
@@ -268,6 +304,9 @@ export function dataHome(): string {
 }
 
 export function dataDir(parent = dataHome()): string {
+  const dest = join(parent, DATA_DIR_NAME)
+  const initialized = initializedDataDirs.get(resolve(parent))
+  if (initialized !== undefined && initialized === dataDirIdentity(dest) && !hasLegacyData(parent, dest)) return dest
   return migrateDataDir(parent)
 }
 

@@ -1,7 +1,7 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { mkdirSync, writeFileSync, readFileSync, existsSync, mkdtempSync } from 'node:fs'
+import { mkdirSync, writeFileSync, readFileSync, existsSync, mkdtempSync, renameSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DATA_DIR_NAME, LEGACY_DATA_DIR_NAME, LEGACY_PAGE_ROOT, PAGE_DB, PAGE_ROOT, adoptPackedUserData, biuSqlitePath, dataDir, dataHome, dataPath, isOnlineRuntime, migrateDataDir, migrateLegacyPageDir, profilePath, runWithWorkspace } from './data-dir.ts'
@@ -257,5 +257,64 @@ test('adoptCasAssets ledgers doc files and block_refs from page_block_index', ()
   const ref = again.prepare('SELECT source FROM block_refs WHERE name = ?').get('画板-edd9.json') as { source: string }
   assert.equal(ref.source, 'block:edd9aaaa:core')
   again.close()
+})
+
+test('data directory path reads do not rebuild existing attachment metadata', () => {
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
+  const root = mkdtempSync(join(tmpdir(), 'biu-dir-hot-'))
+  const dir = dataDir(root)
+  const bytes = Buffer.from('asset')
+  const name = hashedAssetName(bytes, 'asset.txt')
+  const file = join(dir, 'assets', 'hash', hashedAssetRel(name))
+  mkdirSync(join(file, '..'), { recursive: true })
+  writeFileSync(file, bytes)
+  const db = new DatabaseSync(join(dir, 'biu.sqlite'))
+  try {
+    db.prepare(
+      'INSERT INTO attachments (name, etag, mime, bytes, kind, storage, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run(name, name, 'application/x-custom-text', bytes.length, 'asset', 'hash', 1)
+    for (let i = 0; i < 3; i++) {
+      assert.equal(dataPath(root, 'profile.json'), join(dir, 'profile.json'))
+      assert.equal(dataDir(join(root, '.')), dir)
+    }
+    const row = db.prepare('SELECT mime FROM attachments WHERE name = ?').get(name) as { mime: string }
+    assert.equal(row.mime, 'application/x-custom-text')
+  } finally {
+    db.close()
+  }
+})
+
+test('data directory initialization runs again after the SQLite file is replaced', () => {
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite')
+  const root = mkdtempSync(join(tmpdir(), 'biu-dir-db-replace-'))
+  const dir = dataDir(root)
+  const file = join(dir, 'biu.sqlite')
+  renameSync(file, join(root, 'before.sqlite'))
+  new DatabaseSync(file).close()
+  assert.equal(dataDir(root), dir)
+  const db = new DatabaseSync(file)
+  try {
+    assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'editor_content'").get())
+  } finally {
+    db.close()
+  }
+})
+
+test('data directory initialization runs again after the directory is replaced', () => {
+  const root = mkdtempSync(join(tmpdir(), 'biu-dir-replace-'))
+  const dir = dataDir(root)
+  renameSync(dir, join(root, 'before-biu'))
+  assert.equal(dataDir(root), dir)
+  assert.ok(existsSync(join(dir, 'biu.sqlite')))
+})
+
+test('data directory initialization adopts legacy files introduced after warmup', () => {
+  const root = mkdtempSync(join(tmpdir(), 'biu-dir-late-legacy-'))
+  const dir = dataDir(root)
+  mkdirSync(join(root, LEGACY_DATA_DIR_NAME))
+  writeFileSync(join(root, LEGACY_DATA_DIR_NAME, 'late.txt'), 'late')
+  assert.equal(dataDir(root), dir)
+  assert.equal(readFileSync(join(dir, 'late.txt'), 'utf8'), 'late')
+  assert.equal(existsSync(join(root, LEGACY_DATA_DIR_NAME)), false)
 })
 

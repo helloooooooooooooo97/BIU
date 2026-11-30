@@ -139,23 +139,24 @@ function mimeGuess(name: string) {
   return 'application/octet-stream'
 }
 
-export function upsertAttachmentRow(
-  db: import('node:sqlite').DatabaseSync,
-  row: { name: string; etag: string; mime: string; bytes: number; kind?: string; storage?: string },
-) {
-  ensureRefTables(db)
-  const kind = row.kind === 'core' ? 'core' : 'asset'
-  const storage = row.storage === 'name' || row.storage === 'doc' ? 'name' : 'hash'
-  db.prepare(
-    `INSERT INTO attachments (name, etag, mime, bytes, kind, storage, created_at)
+const UPSERT_ATTACHMENT_SQL = `INSERT INTO attachments (name, etag, mime, bytes, kind, storage, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(name) DO UPDATE SET
        etag = excluded.etag,
        mime = excluded.mime,
        bytes = excluded.bytes,
        storage = excluded.storage,
-       kind = CASE WHEN attachments.kind = 'core' OR excluded.kind = 'core' THEN 'core' ELSE excluded.kind END`,
-  ).run(row.name, row.etag, row.mime, row.bytes, kind, storage, Date.now())
+       kind = CASE WHEN attachments.kind = 'core' OR excluded.kind = 'core' THEN 'core' ELSE excluded.kind END`
+
+export function upsertAttachmentRow(
+  db: import('node:sqlite').DatabaseSync,
+  row: { name: string; etag: string; mime: string; bytes: number; kind?: string; storage?: string },
+  opts?: { skipEnsureSchema?: boolean },
+) {
+  if (!opts?.skipEnsureSchema) ensureRefTables(db)
+  const kind = row.kind === 'core' ? 'core' : 'asset'
+  const storage = row.storage === 'name' || row.storage === 'doc' ? 'name' : 'hash'
+  db.prepare(UPSERT_ATTACHMENT_SQL).run(row.name, row.etag, row.mime, row.bytes, kind, storage, Date.now())
 }
 
 function parseIndexAssets(raw: string): string[] {
@@ -168,8 +169,8 @@ function parseIndexAssets(raw: string): string[] {
   }
 }
 
-function rebuildBlockRefsFromIndex(db: import('node:sqlite').DatabaseSync) {
-  ensureRefTables(db)
+function rebuildBlockRefsFromIndex(db: import('node:sqlite').DatabaseSync, opts?: { skipEnsureSchema?: boolean }) {
+  if (!opts?.skipEnsureSchema) ensureRefTables(db)
   if (!hasTable(db, 'page_block_index')) return
   db.prepare('DELETE FROM block_refs').run()
   const insert = db.prepare(
@@ -191,7 +192,8 @@ function rebuildBlockRefsFromIndex(db: import('node:sqlite').DatabaseSync) {
       core.add(name)
     }
   }
-  for (const name of core) db.prepare(`UPDATE attachments SET kind = 'core' WHERE name = ?`).run(name)
+  const markCore = db.prepare(`UPDATE attachments SET kind = 'core' WHERE name = ?`)
+  for (const name of core) markCore.run(name)
 }
 
 export function replacePageBlockRefs(
@@ -232,28 +234,41 @@ function ledgerFromDisk(biuDir: string) {
     } catch {
       return
     }
-    for (const file of listCasAssetFiles(join(biuDir, 'assets', 'hash'))) {
-      upsertAttachmentRow(db, {
-        name: file.name,
-        etag: file.name,
-        mime: mimeGuess(file.name),
-        bytes: statSync(file.path).size,
-        kind: 'asset',
-        storage: 'hash',
-      })
-    }
-    for (const file of listDocAssetFiles(join(biuDir, 'assets', 'name'))) {
+    const hashFiles = listCasAssetFiles(join(biuDir, 'assets', 'hash')).map((file) => ({
+      name: file.name,
+      etag: file.name,
+      mime: mimeGuess(file.name),
+      bytes: statSync(file.path).size,
+    }))
+    const nameFiles = listDocAssetFiles(join(biuDir, 'assets', 'name')).map((file) => {
       const buf = readFileSync(file.path)
-      upsertAttachmentRow(db, {
+      return {
         name: file.name,
         etag: contentAddressHash(buf),
         mime: mimeGuess(file.name),
         bytes: buf.length,
-        kind: 'asset',
-        storage: 'name',
-      })
+      }
+    })
+    const upsert = db.prepare(UPSERT_ATTACHMENT_SQL)
+    const now = Date.now()
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const file of hashFiles) {
+        upsert.run(file.name, file.etag, file.mime, file.bytes, 'asset', 'hash', now)
+      }
+      for (const file of nameFiles) {
+        upsert.run(file.name, file.etag, file.mime, file.bytes, 'asset', 'name', now)
+      }
+      rebuildBlockRefsFromIndex(db, { skipEnsureSchema: true })
+      db.exec('COMMIT')
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK')
+      } catch {
+        /* ignore */
+      }
+      throw error
     }
-    rebuildBlockRefsFromIndex(db)
   } finally {
     db.close()
   }

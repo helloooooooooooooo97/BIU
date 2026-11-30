@@ -226,3 +226,43 @@ test('local LAN view share includes all matching view rows across pages without 
   })
   assert.deepEqual(cloudSnap.records.map((r) => r.id), ['p-1'])
 })
+
+test('computeViewPublicStats avoids full pagination when local or when no public records exist', async () => {
+  const store = new SharesStore()
+  store.open(':memory:')
+  const calls: Array<{ limit?: number; offset?: number; columns?: string[] }> = []
+  const allRows = Array.from({ length: 1200 }, (_, i) => ({ id: `p-${i + 1}`, title: `Page ${i + 1}` }))
+  const db = {
+    stat: async () => ({ kind: 'collection', schema: { fields: { title: { type: 'string' } } } }),
+    list: async (_path: string, _filter?: Record<string, unknown>, page?: { limit?: number; offset?: number; columns?: string[] }) => {
+      calls.push({ limit: page?.limit, offset: page?.offset, columns: page?.columns })
+      const limit = Math.min(200, page?.limit ?? 20)
+      const offset = page?.offset ?? 0
+      return { items: allRows.slice(offset, offset + limit), total: allRows.length }
+    },
+  }
+  const savedViews = {
+    viewsFor: () => [{ id: 'all', name: '全部', mode: 'table', sortField: 'title', sortDir: 'asc', filters: {}, columns: ['title'] }],
+  }
+
+  const cloudZero = await computeViewPublicStats(db as never, savedViews as never, store, 'pages::all', 'u1', 'ws1', undefined, false)
+  assert.deepEqual(cloudZero, { matchedCount: 1200, publicCount: 0 })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]!.limit, 1)
+  assert.deepEqual(calls[0]!.columns, ['id'])
+
+  calls.length = 0
+  const localAll = await computeViewPublicStats(db as never, savedViews as never, store, 'pages::all', 'u1', 'ws1', undefined, true)
+  assert.deepEqual(localAll, { matchedCount: 1200, publicCount: 1200 })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]!.limit, 1)
+  assert.deepEqual(calls[0]!.columns, ['id'])
+
+  // When 1 public share exists in first page, stops scanning immediately after finding it
+  store.upsert({ kind: 'record', collection: '/pages', recordId: 'p-5', workspaceId: 'ws1', createdBy: 'u1' })
+  calls.length = 0
+  const cloudOne = await computeViewPublicStats(db as never, savedViews as never, store, 'pages::all', 'u1', 'ws1', undefined, false)
+  assert.deepEqual(cloudOne, { matchedCount: 1200, publicCount: 1 })
+  assert.equal(calls.length, 2) // 1 head call + 1 page call (early exit, not 6 pages)
+  assert.deepEqual(calls[1]!.columns, ['id'])
+})
