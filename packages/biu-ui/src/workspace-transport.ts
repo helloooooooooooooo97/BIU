@@ -64,6 +64,7 @@ function isSignedAssetPath(pathname: string): boolean {
     clean.startsWith('/api/db/file/') ||
     clean.startsWith('/api/page/file/') ||
     clean.startsWith('/api/doc/file/') ||
+    clean.startsWith('/api/account/avatar/') ||
     AGENT_ARTIFACT_PATH_RE.test(clean) ||
     CHANNEL_UPLOAD_PATH_RE.test(clean)
   )
@@ -227,6 +228,9 @@ export function resolveAssetUrl(rawUrl: string): string {
   const ep = activeEndpoint
   if (ep.mode !== 'cloud' || !ep.origin) return rawUrl
   const url = new URL(rawUrl, ep.origin)
+  if ((rawUrl.split('?')[0] || '').startsWith('/api/account/avatar/')) {
+    return url.toString()
+  }
   const ticket = ep.assetTicket
   if (ticket && ticket.exp > Date.now()) {
     url.searchParams.set('uid', ticket.uid)

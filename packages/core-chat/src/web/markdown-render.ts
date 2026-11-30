@@ -1,14 +1,52 @@
 import DOMPurify from 'dompurify'
 import { Marked, marked } from 'marked'
 import { BoundedMap } from '@biu/biu-ui/cache'
-import { markdownHighlight } from './markdown-highlight.ts'
 
 marked.setOptions({
   gfm: true,
   breaks: false,
   async: false,
 })
-marked.use(markdownHighlight)
+
+let highlightReady = false
+let highlightLoadPromise: Promise<void> | null = null
+const highlightListeners = new Set<() => void>()
+
+export function isMarkdownHighlightReady(): boolean {
+  return highlightReady
+}
+
+/** 仅当消息真正出现代码块时才按需加载 highlight.js（~292 kB），纯文本聊天零下载开销。 */
+export function ensureMarkdownHighlight(): Promise<void> {
+  if (highlightReady) return Promise.resolve()
+  if (!highlightLoadPromise) {
+    highlightLoadPromise = import('./markdown-highlight.ts')
+      .then((mod) => {
+        marked.use(mod.markdownHighlight)
+        highlightReady = true
+        htmlCache.clear()
+        streamFrozenCache = { prefix: '', html: '' }
+        for (const fn of highlightListeners) {
+          try {
+            fn()
+          } catch {
+            /* isolate subscriber errors */
+          }
+        }
+      })
+      .catch(() => {
+        highlightLoadPromise = null
+      })
+  }
+  return highlightLoadPromise
+}
+
+export function onMarkdownHighlightReady(listener: () => void): () => void {
+  highlightListeners.add(listener)
+  return () => {
+    highlightListeners.delete(listener)
+  }
+}
 
 /** 流式预览：不走 highlight.js，避免每帧高亮整段代码块。 */
 const liveMarked = new Marked({

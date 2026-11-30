@@ -21,6 +21,7 @@ import { getAccountPort, getBlobPort, getRealtimePort } from '@biu/host-plugin-l
 import { isShareApiPath, isSharePublicPath } from './share-gate.ts'
 import { isAssetTicketEligiblePath, signAssetTicket, verifyAssetTicket } from './asset-ticket.ts'
 import { consumeWsTicket, issueWsTicket, resolveCorsOrigin } from './ws-ticket.ts'
+import { encodeHttpPayload, mergeVaryHeader } from './compress.ts'
 
 interface Route {
   method: Method
@@ -928,12 +929,26 @@ export class HttpService extends Service {
         json: async <T = unknown>() => parseJson(await body()) as T,
         bytes: () => body(),
         send: (status, body) => {
-          res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...corsHeaders })
+          let jsonText: string
           try {
-            res.end(JSON.stringify(body))
+            jsonText = JSON.stringify(body) ?? 'null'
           } catch (error) {
-            res.end(JSON.stringify({ error: String(error) }))
+            jsonText = JSON.stringify({ error: String(error) })
           }
+          const rawBuf = Buffer.from(jsonText, 'utf8')
+          const contentType = 'application/json; charset=utf-8'
+          const { body: outBuf, encoding } = encodeHttpPayload(rawBuf, contentType, req.headers['accept-encoding'])
+          const headers: Record<string, string> = {
+            'content-type': contentType,
+            ...corsHeaders,
+            'content-length': String(outBuf.length),
+          }
+          if (encoding) {
+            headers['content-encoding'] = encoding
+            headers.Vary = mergeVaryHeader(headers.Vary, 'Accept-Encoding')
+          }
+          res.writeHead(status, headers)
+          res.end(outBuf)
         },
       }
       const started = Date.now()
@@ -1062,7 +1077,7 @@ export class HttpService extends Service {
       }
       const proxied = await this.proxyShareUi(url.pathname, res)
       if (proxied) return
-      await this.serveStatic(url.pathname, res, shareOnly)
+      await this.serveStatic(req, url.pathname, res, shareOnly)
       return
     }
     res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', ...corsHeaders })
@@ -1095,21 +1110,34 @@ export class HttpService extends Service {
     }
   }
 
-  private async serveStatic(pathname: string, res: ServerResponse, shareOnly = false) {
+  private async serveStatic(req: IncomingMessage, pathname: string, res: ServerResponse, shareOnly = false) {
     const relative = (pathname === '/' ? '/index.html' : pathname).replace(/\.\./g, '')
+    const acceptEncoding = req.headers['accept-encoding']
     try {
       let data = await readFile(join(this.config.publicDir, relative))
       const type = MIME[extname(relative)] ?? 'application/octet-stream'
-      if (type.includes('text/html')) data = asHtml(data)
-      res.writeHead(200, {
+      const isHtml = type.includes('text/html')
+      const hashed = !isHtml && isHashedAssetPath(pathname)
+      if (isHtml) data = asHtml(data)
+      const { body: outBuf, encoding } = encodeHttpPayload(data, type, acceptEncoding, {
+        cacheKey: hashed ? `${this.config.publicDir}:${pathname}` : undefined,
+        staticQuality: hashed ? 6 : 4,
+      })
+      const headers: Record<string, string> = {
         'content-type': type,
-        ...(type.includes('text/html')
+        'content-length': String(outBuf.length),
+        ...(isHtml
           ? { 'cache-control': 'no-store' }
-          : isHashedAssetPath(pathname)
+          : hashed
             ? { 'cache-control': 'public, max-age=31536000, immutable' }
             : {}),
-      })
-      res.end(data)
+      }
+      if (encoding) {
+        headers['content-encoding'] = encoding
+        headers.vary = 'Accept-Encoding'
+      }
+      res.writeHead(200, headers)
+      res.end(outBuf)
     } catch {
       if (isHashedAssetPath(pathname)) {
         res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
@@ -1123,8 +1151,19 @@ export class HttpService extends Service {
       // SPA fallback：前端 History 路由（/login、/register、/agents/:id… 或 /share/:token）回落到 index.html
       try {
         const data = asHtml(await readFile(join(this.config.publicDir, 'index.html')))
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-        res.end(data)
+        const type = 'text/html; charset=utf-8'
+        const { body: outBuf, encoding } = encodeHttpPayload(data, type, acceptEncoding)
+        const headers: Record<string, string> = {
+          'content-type': type,
+          'cache-control': 'no-store',
+          'content-length': String(outBuf.length),
+        }
+        if (encoding) {
+          headers['content-encoding'] = encoding
+          headers.vary = 'Accept-Encoding'
+        }
+        res.writeHead(200, headers)
+        res.end(outBuf)
       } catch {
         res.writeHead(404).end('not found')
       }

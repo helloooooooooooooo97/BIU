@@ -12,6 +12,7 @@ import { registerActivationRoutes } from './activations-routes.ts'
 import { authRateLimitMax, clientIp, SlidingWindowLimiter } from './rate-limit.ts'
 import type { AuthorizationService, ResourceRole } from './authorization.ts'
 import { workspaceMembersCollection } from './workspace-members-collection.ts'
+import { decodeBase64AvatarDataUrl } from './avatar-url.ts'
 import { bearer, cacheWorkspaceList, fail } from './route-helpers.ts'
 
 export type { Actor, Action, ResourceRef, ResourceRole, WorkspaceRole, Decision } from './authorization.ts'
@@ -675,6 +676,50 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
       events: account.store.listMcpAudit(me.id, workspaceId, limit),
     })
   })
+
+  // 公开只读头像图片端点：把数据库内联 Base64 头像转为可长期缓存的二进制图片，消除聊天/成员列表 JSON 的重复 Base64 膨胀
+  ctx.http.route(
+    'GET',
+    '/api/account/avatar/:accountId',
+    (route) => {
+      const accountId = String(route.params.accountId ?? '').trim()
+      const workspaceId = String(route.query.get('ws') ?? '').trim()
+      const version = String(route.query.get('v') ?? '').trim()
+      if (!accountId) {
+        route.send(404, { error: 'avatar not found' })
+        return
+      }
+      let rawAvatar = ''
+      if (workspaceId) {
+        rawAvatar = account.store.publicMemberProfile(workspaceId, accountId)?.avatar?.trim() ?? ''
+      }
+      if (!rawAvatar) {
+        rawAvatar = account.store.publicMemberProfile('', accountId)?.avatar?.trim() ?? ''
+      }
+      const decoded = decodeBase64AvatarDataUrl(rawAvatar)
+      if (!decoded) {
+        route.send(404, { error: 'avatar not found' })
+        return
+      }
+      const etag = `"${decoded.hash}"`
+      const cacheControl =
+        version && version === decoded.hash ? 'public, max-age=31536000, immutable' : 'public, max-age=300'
+      if (String(route.req.headers['if-none-match'] ?? '').trim() === etag) {
+        route.res.writeHead(304, { etag, 'cache-control': cacheControl })
+        route.res.end()
+        return
+      }
+      route.res.writeHead(200, {
+        'content-type': decoded.contentType,
+        'content-length': String(decoded.body.length),
+        etag,
+        'cache-control': cacheControl,
+        'x-content-type-options': 'nosniff',
+      })
+      route.res.end(decoded.body)
+    },
+    { scope: 'public' },
+  )
 
   authedRoute('GET', '/api/account/me', async (route, me) => {
     let wp: { name: string; fallbackName?: string; avatar: string } | null = null
