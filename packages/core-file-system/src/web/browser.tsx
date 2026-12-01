@@ -4522,7 +4522,6 @@ export function CollectionBrowser({
           tableResetKey={tableResetKey}
           cellViewStamp={columnViewsStamp}
           pickedCount={pickedIds.length}
-          canDragRows={canDragRows}
           checkLayoutExtra={checkLayoutExtra}
           tablePaintRef={tablePaintRef}
           tableChromeRef={tableChromeRef}
