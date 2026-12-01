@@ -1102,43 +1102,43 @@ export const ChatSidebar = memo(function ChatSidebar({
                       }
                       moreLabel={`${wb.name} 更多操作`}
                     />
-                    {wbExpanded ? (
-                      <SidebarFold open animate={false} className="sidebar-session-list min-w-0">
-                        <div className="flex min-w-0 flex-col pl-[11px]" data-testid={`sidebar-workbench-tabs-${wb.id}`}>
-                          {openedTabs.map((paneId) => {
-                            const tabLabel = workbenchTabLabel(paneId)
-                            const isTabActive = isActive && activeTabId === paneId
-                            return (
-                              <SidebarRow
-                                key={`wb-tab-${wb.id}-${paneId}`}
-                                active={isTabActive}
-                                attrs={{
-                                  'data-biu-kind': 'workbench-tab',
-                                  'data-biu-id': `${wb.id}:${paneId}`,
-                                  'data-biu-label': tabLabel,
-                                }}
-                                main={
+                    <SidebarFold open={wbExpanded} className="sidebar-session-list min-w-0">
+                      <div className="flex min-w-0 flex-col pl-[11px]" data-testid={`sidebar-workbench-tabs-${wb.id}`}>
+                        {openedTabs.map((paneId) => {
+                          const tabLabel = workbenchTabLabel(paneId)
+                          const isTabActive = isActive && activeTabId === paneId
+                          return (
+                            <SidebarRow
+                              key={`wb-tab-${wb.id}-${paneId}`}
+                              active={isTabActive}
+                              attrs={{
+                                'data-biu-kind': 'workbench-tab',
+                                'data-biu-id': `${wb.id}:${paneId}`,
+                                'data-biu-label': tabLabel,
+                              }}
+                              main={
+                                <SidebarRowMain>
                                   <button
                                     type="button"
                                     data-testid={`sidebar-workbench-tab-${wb.id}-${paneId}`}
-                                    className={`${SIDEBAR_ROW_MAIN_CLASS} cursor-pointer border-0 bg-transparent text-left`}
+                                    className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-inherit"
                                     title={tabLabel}
                                     onClick={() => handleSelectCustomWorkbench(wb.id, paneId)}
                                   >
                                     <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
                                       <span className="sidebar-rail-icon">
-                                        <DocumentTextIcon className="size-3.5 shrink-0 opacity-75" />
+                                        <DocumentTextIcon className="size-4 shrink-0" />
                                       </span>
                                     </span>
-                                    <span className="sidebar-label min-w-0 flex-1 truncate">{tabLabel}</span>
+                                    <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{tabLabel}</span>
                                   </button>
-                                }
-                              />
-                            )
-                          })}
-                        </div>
-                      </SidebarFold>
-                    ) : null}
+                                </SidebarRowMain>
+                              }
+                            />
+                          )
+                        })}
+                      </div>
+                    </SidebarFold>
                   </div>
                 )
               })}

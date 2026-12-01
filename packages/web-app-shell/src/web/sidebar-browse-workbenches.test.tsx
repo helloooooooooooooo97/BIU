@@ -249,7 +249,8 @@ describe('sidebar 浏览 section, level-2 workbench tabs, and tab drag-and-drop'
       await Promise.resolve()
     })
     assert.equal(foldBtn.getAttribute('aria-expanded'), 'false')
-    assert.equal(view.queryByTestId('sidebar-workbench-tabs-default'), null)
+    const foldWrap = view.getByTestId('sidebar-workbench-tabs-default').closest('.sidebar-fold')
+    assert.ok(foldWrap && !foldWrap.classList.contains('is-open'))
     assert.ok(wb2Id)
   })
 
