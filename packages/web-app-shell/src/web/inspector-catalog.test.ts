@@ -46,7 +46,7 @@ test('inspector header renders pane action directly left of plus and plus direct
 test('inspector supports repeatable tabs and closing tabs cleanly', () => {
   assert.match(inspector, /repeatable/)
   assert.match(inspector, /nextRepeatableTabId/)
-  assert.match(inspector, /reuseInspectorOfferPane/)
+  assert.doesNotMatch(inspector, /reuseInspectorOfferPane/)
   assert.match(inspector, /slotTabId/)
   assert.match(inspector, /paneId=\{item.id\}/)
   assert.match(inspector, /inspector-stage-pane/)

@@ -15,8 +15,6 @@ import {
   applyDatabaseChannelPayload,
   isInspectorAgentWorking,
   setInspectorAgentWorking,
-  isInspectorAgentFollow,
-  setInspectorAgentFollow,
   clearInspectorDbPath,
   isInspectorPaneAbandoned,
   snapshotInspectorDbPaths,
@@ -38,7 +36,6 @@ function clearInspectorPanes() {
 
 beforeEach(() => {
   clearInspectorPanes()
-  setInspectorAgentFollow(false)
 })
 
 test('inspector database path is set explicitly', () => {
@@ -99,12 +96,13 @@ test('window reveal event opens the inspector record path', async () => {
   window.removeEventListener('biu:inspector-tab', onTab)
 })
 
-test('showRecordInInspector focuses an already-open pane for the same page', () => {
+test('showRecordInInspector opens a new pane without deduplicating already-open panes', () => {
   const pane = 'database:/pages::abc123'
   setInspectorDbPath(pane, '/database/pages/record/p1?view=all')
   showRecordInInspector('/pages', 'p1')
-  assert.equal(getInspectorDbPath(pane), '/database/pages/record/p1')
-  assert.equal(getInspectorDbPath('database:/pages'), '')
+  assert.equal(getInspectorDbPath(pane), '/database/pages/record/p1?view=all')
+  const panes = Object.keys(snapshotInspectorDbPaths()).filter((id) => id.startsWith('database:/pages'))
+  assert.equal(panes.length, 2)
 })
 
 test('showRecordInInspector newTab keeps the list pane and opens another tab', () => {
@@ -117,19 +115,20 @@ test('showRecordInInspector newTab keeps the list pane and opens another tab', (
   assert.equal(getInspectorDbPath(extra[0]!), databaseRecordPath('/pages', 'p-new', 'all'))
 })
 
-test('showRecordInInspector reuses the collection pane instead of opening a second copy of the page', () => {
+test('showRecordInInspector keeps the collection list pane and opens a separate record pane', () => {
   setInspectorDbPath('database:/pages', databaseAllViewPath('/pages'))
   showRecordInInspector('/pages', 'p-new')
-  assert.equal(getInspectorDbPath('database:/pages'), databaseRecordPath('/pages', 'p-new', 'all'))
+  assert.equal(getInspectorDbPath('database:/pages'), databaseAllViewPath('/pages'))
   const extra = Object.keys(snapshotInspectorDbPaths()).filter((id) => id.startsWith('database:/pages::'))
-  assert.equal(extra.length, 0)
+  assert.equal(extra.length, 1)
+  assert.equal(getInspectorDbPath(extra[0]!), databaseRecordPath('/pages', 'p-new', 'all'))
 })
 
-test('opening a page from the all-pages list then navigating that pane still keeps one tab', () => {
+test('opening a page from the all-pages list then navigating the list pane keeps both tabs without deduplication', () => {
   setInspectorDbPath('database:/pages', databaseAllViewPath('/pages'))
   showRecordInInspector('/pages', 'same-page')
   setInspectorDbPath('database:/pages', databaseRecordPath('/pages', 'same-page', 'all'))
-  assert.equal(Object.keys(snapshotInspectorDbPaths()).filter((id) => id.startsWith('database:/pages')).length, 1)
+  assert.equal(Object.keys(snapshotInspectorDbPaths()).filter((id) => id.startsWith('database:/pages')).length, 2)
 })
 
 test('showRecordInInspector opens the inspector on this record', async () => {
@@ -149,7 +148,7 @@ test('showRecordInInspector opens the inspector on this record', async () => {
   window.removeEventListener('biu:inspector-tab', onTab)
 })
 
-test('duplicate inspector panes for the same data page collapse to one', () => {
+test('duplicate inspector panes for the same data page stay open independently without collapsing', () => {
   const closed: string[] = []
   const onClosed = (event: Event) => {
     const id = (event as CustomEvent).detail
@@ -159,18 +158,18 @@ test('duplicate inspector panes for the same data page collapse to one', () => {
   setInspectorDbPath('database:/pages', '/database/pages/record/p1')
   setInspectorDbPath('database:/pages::dup', '/database/pages/record/p1?view=all')
   assert.equal(getInspectorDbPath('database:/pages::dup'), '/database/pages/record/p1?view=all')
-  assert.equal(getInspectorDbPath('database:/pages'), '')
-  assert.deepEqual(closed, ['database:/pages'])
-  assert.equal(isInspectorPaneAbandoned('database:/pages'), true)
+  assert.equal(getInspectorDbPath('database:/pages'), '/database/pages/record/p1')
+  assert.deepEqual(closed, [])
+  assert.equal(isInspectorPaneAbandoned('database:/pages'), false)
   window.removeEventListener('biu:inspector-pane-closed', onClosed)
 })
 
-test('a leftover canonical list path does not swallow a newly opened list pane', () => {
+test('a canonical list path and a newly opened list pane coexist independently', () => {
   setInspectorDbPath('database:/pages', databaseAllViewPath('/pages'))
   const live = 'database:/pages::live'
   setInspectorDbPath(live, databaseAllViewPath('/pages'))
   assert.equal(getInspectorDbPath(live), databaseAllViewPath('/pages'))
-  assert.equal(getInspectorDbPath('database:/pages'), '')
+  assert.equal(getInspectorDbPath('database:/pages'), databaseAllViewPath('/pages'))
 })
 
 test('opening a collection list keeps an already-open record pane', () => {
@@ -183,10 +182,10 @@ test('opening a collection list keeps an already-open record pane', () => {
   assert.notEqual(lists[0]![0], 'database:/pages::doc')
 })
 
-test('plus offer reuses the default collection pane instead of opening another', () => {
+test('plus offer does not reuse an existing collection pane (no deduplication)', () => {
   setInspectorDbPath('database:/pages', databaseAllViewPath('/pages'))
-  assert.equal(reuseInspectorOfferPane('database:/pages', ['database:/pages', 'traj']), 'database:/pages')
-  assert.equal(reuseInspectorOfferPane('database:/pages', ['database:/pages::x']), 'database:/pages::x')
+  assert.equal(reuseInspectorOfferPane('database:/pages', ['database:/pages', 'traj']), undefined)
+  assert.equal(reuseInspectorOfferPane('database:/pages', ['database:/pages::x']), undefined)
   setInspectorDbPath('database:/pages', '/database/pages/record/p1')
   assert.equal(reuseInspectorOfferPane('database:/pages', ['database:/pages']), undefined)
   clearInspectorDbPath('database:/pages::empty')
@@ -212,7 +211,7 @@ test('inspectorPageKey treats the same record leaf as one page even with a view 
   )
 })
 
-test('opening the same record leaf with a view path focuses the existing pane', () => {
+test('opening the same record leaf with a view path opens a new pane when unique is true', () => {
   const tabs: string[] = []
   const onTab = (event: Event) => {
     const detail = (event as CustomEvent).detail
@@ -221,13 +220,13 @@ test('opening the same record leaf with a view path focuses the existing pane', 
   window.addEventListener('biu:inspector-tab', onTab)
   setInspectorDbPath('database:/pages', '/database/pages/record/p1')
   showInInspector('/pages', '/database/pages/view/all/record/p1', { unique: true })
-  assert.equal(Object.keys(snapshotInspectorDbPaths()).length, 1)
-  assert.equal(getInspectorDbPath('database:/pages'), '/database/pages/view/all/record/p1')
-  assert.deepEqual(tabs, ['database:/pages'])
+  assert.equal(Object.keys(snapshotInspectorDbPaths()).length, 2)
+  assert.equal(getInspectorDbPath('database:/pages'), '/database/pages/record/p1')
+  assert.equal(getInspectorDbPath(tabs[0]!), '/database/pages/view/all/record/p1')
   window.removeEventListener('biu:inspector-tab', onTab)
 })
 
-test('duplicate panes for the same record leaf collapse and keep the canonical tab', () => {
+test('opening the same record leaf with unique opens an additional pane instead of collapsing', () => {
   const tabs: string[] = []
   const onTab = (event: Event) => {
     const detail = (event as CustomEvent).detail
@@ -237,20 +236,20 @@ test('duplicate panes for the same record leaf collapse and keep the canonical t
   setInspectorDbPath('database:/pages', '/database/pages/record/p1')
   showInInspector('/pages', '/database/pages/record/p1', { unique: true })
   assert.equal(getInspectorDbPath('database:/pages'), '/database/pages/record/p1')
-  assert.equal(Object.keys(snapshotInspectorDbPaths()).filter((id) => id.startsWith('database:/pages')).length, 1)
-  assert.equal(tabs.at(-1), 'database:/pages')
+  assert.equal(Object.keys(snapshotInspectorDbPaths()).filter((id) => id.startsWith('database:/pages')).length, 2)
+  assert.notEqual(tabs.at(-1), 'database:/pages')
   window.removeEventListener('biu:inspector-tab', onTab)
 })
 
-test('unique inspector reveal focuses the same page and opens a new pane for a different page', () => {
+test('unique inspector reveal always opens a new pane without overwriting existing panes', () => {
   setInspectorDbPath('database:/notes', '/database/notes/record/n1')
   showInInspector('/notes', '/database/notes/record/n1?view=all', { unique: true })
-  assert.equal(getInspectorDbPath('database:/notes'), '/database/notes/record/n1?view=all')
+  assert.equal(getInspectorDbPath('database:/notes'), '/database/notes/record/n1')
   showInInspector('/notes', '/database/notes/record/n2', { unique: true })
-  assert.equal(getInspectorDbPath('database:/notes'), '/database/notes/record/n1?view=all')
+  assert.equal(getInspectorDbPath('database:/notes'), '/database/notes/record/n1')
   const extra = Object.keys(snapshotInspectorDbPaths()).filter((id) => id.startsWith('database:/notes::'))
-  assert.equal(extra.length, 1)
-  assert.equal(getInspectorDbPath(extra[0]!), '/database/notes/record/n2')
+  assert.equal(extra.length, 2)
+  assert.ok(extra.some((id) => getInspectorDbPath(id) === '/database/notes/record/n2'))
 })
 
 test('focusInspectorIfOpen only focuses when that page is already in the inspector', () => {
@@ -364,7 +363,7 @@ test('content-jump still fires when the live session does not match', () => {
   assert.deepEqual(seen, [{ path: '/pages/home', start_line: 2, end_line: 2 }])
 })
 
-test('agent channel does not open inspector views unless follow is on', () => {
+test('agent channel never auto-opens or jumps inspector views', () => {
   setInspectorDbPath('database:/pages', '/database/pages')
   applyDatabaseChannelPayload(
     { phase: 'working', sessionId: 'main', reveal: { collection: '/tasks', recordId: 't1' } },
@@ -372,13 +371,11 @@ test('agent channel does not open inspector views unless follow is on', () => {
   )
   assert.equal(getInspectorDbPath('database:/tasks'), '')
   assert.equal(getInspectorDbPath('database:/pages'), '/database/pages')
-  setInspectorAgentFollow(true)
-  assert.equal(isInspectorAgentFollow(), true)
   applyDatabaseChannelPayload(
     { phase: 'done', sessionId: 'main', reveal: { collection: '/tasks', recordId: 't1' } },
     'main',
   )
-  assert.equal(getInspectorDbPath('database:/tasks'), '/database/tasks/record/t1')
+  assert.equal(getInspectorDbPath('database:/tasks'), '')
   assert.equal(getInspectorDbPath('database:/pages'), '/database/pages')
 })
 
@@ -409,10 +406,13 @@ test('showRecordInInspector keeps the working view on the record path', () => {
   assert.equal(getInspectorDbPath('database:/pages'), databaseRecordPath('/pages', 'p-new', 'bug'))
 })
 
-test('creating in a saved view does not fall back to 全部页面 when that list is already open', () => {
+test('creating in a saved view opens a record pane with that view without overwriting the open list', () => {
   setInspectorDbPath('database:/pages', databaseAllViewPath('/pages'))
   showRecordInInspector('/pages', 'p-new', 'bug')
-  assert.equal(getInspectorDbPath('database:/pages'), databaseRecordPath('/pages', 'p-new', 'bug'))
+  assert.equal(getInspectorDbPath('database:/pages'), databaseAllViewPath('/pages'))
+  const extra = Object.keys(snapshotInspectorDbPaths()).filter((id) => id.startsWith('database:/pages::'))
+  assert.equal(extra.length, 1)
+  assert.equal(getInspectorDbPath(extra[0]!), databaseRecordPath('/pages', 'p-new', 'bug'))
 })
 
 test('applyDatabaseReveal keeps the working view when the tool reveal has no viewId', () => {
@@ -435,7 +435,7 @@ test('a revealed view becomes the working view for later table operations', () =
   assert.equal(getInspectorDbPath('database:/pages'), databaseViewPath('/pages', 'bug'))
 })
 
-test('applyDatabaseChannelPayload upserts a created view then opens it', () => {
+test('applyDatabaseChannelPayload upserts a created view without auto-opening inspector', () => {
   rememberViews('/tasks', [])
   const mem: Record<string, string> = {}
   Object.defineProperty(globalThis, 'localStorage', {
@@ -464,17 +464,6 @@ test('applyDatabaseChannelPayload upserts a created view then opens it', () => {
     'main',
   )
   assert.equal(getInspectorDbPath('database:/tasks'), '')
-  setInspectorAgentFollow(true)
-  applyDatabaseChannelPayload(
-    {
-      phase: 'done',
-      sessionId: 'main',
-      reveal: { collection: '/tasks', viewId: 'board-1' },
-      savedView: { id: 'board-1', name: '看板', mode: 'board', filters: { status: 'doing' } },
-    },
-    'main',
-  )
-  assert.equal(getInspectorDbPath('database:/tasks'), '/database/tasks/view/board-1')
   assert.equal(isInspectorAgentWorking('/tasks'), false)
   const stored = loadViews('/tasks')
   assert.equal(stored[0]?.id, 'board-1')

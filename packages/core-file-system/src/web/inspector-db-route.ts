@@ -40,57 +40,6 @@ registerWorkspaceCache('inspector-db-route', () => {
   for (const fn of listeners) fn()
   for (const fn of workingListeners) fn()
 })
-const FOLLOW_KEY = 'inspector.agentFollow'
-const followListeners = new Set<() => void>()
-let followLoaded = false
-let follow = false
-
-function bumpFollow() {
-  for (const fn of followListeners) fn()
-}
-
-function readFollow() {
-  if (followLoaded) return follow
-  followLoaded = true
-  try {
-    follow = readStorageString(FOLLOW_KEY) === '1'
-  } catch {
-    follow = false
-  }
-  return follow
-}
-
-export function subscribeInspectorAgentFollow(fn: () => void) {
-  followListeners.add(fn)
-  return () => {
-    followListeners.delete(fn)
-  }
-}
-
-/** 开：Agent 改库时右侧检查器跟着打开/跳转。关：自己看，不被打断。默认关。 */
-export function isInspectorAgentFollow() {
-  return readFollow()
-}
-
-export function setInspectorAgentFollow(next: boolean) {
-  followLoaded = true
-  const value = Boolean(next)
-  if (follow === value) {
-    try {
-      writeStorageString(FOLLOW_KEY, follow ? '1' : '0')
-    } catch {
-      /* ignore */
-    }
-    return
-  }
-  follow = value
-  try {
-    writeStorageString(FOLLOW_KEY, follow ? '1' : '0')
-  } catch {
-    /* ignore */
-  }
-  bumpFollow()
-}
 
 function slotTabId(openedId: string) {
   const split = openedId.indexOf('::')
@@ -213,13 +162,11 @@ export function setInspectorDbPath(paneId: string, next?: string) {
   const stored = isInspectorDatabasePath(path) ? path : ''
   if (stored) abandonedPanes.delete(id)
   if ((paths.get(id) ?? '') === stored) {
-    if (stored) mergeDuplicateInspectorPanes(id)
     return
   }
   if (!stored) paths.delete(id)
   else paths.set(id, stored)
   bump()
-  if (stored) mergeDuplicateInspectorPanes(id)
 }
 
 function listStoredPaneIds() {
@@ -251,7 +198,7 @@ export function restoreInspectorDbPaths(next?: Record<string, string>) {
   abandonedPanes.clear()
   for (const [paneId, path] of Object.entries(incoming)) paths.set(paneId, path)
   bump()
-  return mergeDuplicateInspectorPanes()
+  return [] as string[]
 }
 
 /** 关掉检查器里这一栏时清掉路径，避免左侧再点同一页又把右侧弹回来。 */
@@ -307,59 +254,24 @@ function emitInspectorPanesClosed(ids: string[]) {
   }
 }
 
-/** 同一数据页只留一栏；关掉重复实例。 */
-export function mergeDuplicateInspectorPanes(prefer?: string) {
-  const groups = new Map<string, string[]>()
-  for (const paneId of listStoredPaneIds()) {
-    const key = inspectorPageKey(panePath(paneId))
-    if (!key) continue
-    const list = groups.get(key) ?? []
-    list.push(paneId)
-    groups.set(key, list)
-  }
-  const closed: string[] = []
-  for (const ids of groups.values()) {
-    if (ids.length < 2) continue
-    const keep = pickCanonicalPane(ids, prefer)
-    for (const id of ids) {
-      if (id === keep) continue
-      paths.delete(id)
-      abandonedPanes.add(id)
-      closed.push(id)
-    }
-  }
-  if (closed.length) {
-    bump()
-    emitInspectorPanesClosed(closed)
-  }
-  return closed
+/** 工作台不去重，保留兼容导出。 */
+export function mergeDuplicateInspectorPanes(_prefer?: string): string[] {
+  return []
 }
 
 function inspectorPathIsRecord(href: string) {
   return inspectorPageKey(href).includes('/record/')
 }
 
-/** 加号再开同一张表的默认视图时，复用已有列表栏。详情栏和已关掉的栏不复用。 */
-export function reuseInspectorOfferPane(tabId: string, opened: string[]) {
-  const collection = tabId.startsWith('database:') ? tabId.slice('database:'.length) : ''
-  const defaultKey = collection ? inspectorPageKey(databaseAllViewPath(collection)) : ''
-  for (const id of opened) {
-    if (slotTabId(id) !== tabId) continue
-    if (isInspectorPaneAbandoned(id)) continue
-    const path = getInspectorDbPath(id)
-    if (!path) return id
-    if (inspectorPathIsRecord(path)) continue
-    const key = inspectorPageKey(path)
-    if (defaultKey && key === defaultKey) return id
-  }
+/** 工作台不去重：不再复用已有列表栏，每次都允许独立打开新标签页。 */
+export function reuseInspectorOfferPane(_tabId: string, _opened: string[]): string | undefined {
   return undefined
 }
 
 function revealInspectorPane(paneId: string, href: string) {
   setInspectorDbPath(paneId, href)
-  const live = paneWithPageKey(href) ?? paneId
   window.dispatchEvent(new Event(INSPECTOR_OPEN_EVENT))
-  window.dispatchEvent(new CustomEvent(INSPECTOR_TAB_EVENT, { detail: live }))
+  window.dispatchEvent(new CustomEvent(INSPECTOR_TAB_EVENT, { detail: paneId }))
 }
 
 function nextInspectorPaneId(tabId: string) {
@@ -374,15 +286,10 @@ export function focusInspectorIfOpen(collection: string, href: string) {
   return true
 }
 
-/** 右侧检查器打开这条路径，中间主界面不动。同一数据页只聚焦；unique 时不同页才新开。 */
+/** 右侧工作台打开这条路径，中间主界面不动。不去重，允许同一数据页在多个标签页中独立打开。 */
 export function showInInspector(collection: string, href: string, opts?: { unique?: boolean; newTab?: boolean }) {
   const tabId = inspectorCollectionTabId(collection)
   const unique = opts?.unique === true
-  const same = paneWithHref(tabId, href) ?? paneWithPageKey(href)
-  if (same) {
-    revealInspectorPane(same, href)
-    return
-  }
   if (opts?.newTab) {
     revealInspectorPane(nextInspectorPaneId(tabId), href)
     return
@@ -390,14 +297,6 @@ export function showInInspector(collection: string, href: string, opts?: { uniqu
   const paneIds = paneIdsForTab(tabId)
   if (unique) {
     const live = paneIds.filter((id) => getInspectorDbPath(id))
-    // 从「全部页面」这类列表栏打开同一条记录时，把这一栏切过去，不要再开一栏同页。
-    if (inspectorPathIsRecord(href)) {
-      const listPane = live.find((id) => !inspectorPathIsRecord(getInspectorDbPath(id)))
-      if (listPane) {
-        revealInspectorPane(listPane, href)
-        return
-      }
-    }
     const target = live.length ? nextInspectorPaneId(tabId) : tabId
     revealInspectorPane(target, href)
     return
@@ -474,7 +373,6 @@ export function applyDatabaseChannelPayload(payload: unknown, currentSessionId?:
   const sessionOk = Boolean(sessionId && currentSessionId && sessionId === String(currentSessionId))
   const phase = String((payload as { phase?: unknown }).phase ?? '')
   if (sessionOk && collection && collection !== '/') {
-    if (isInspectorAgentFollow()) applyDatabaseReveal(reveal)
     setInspectorAgentWorking(collection, phase !== 'done')
   }
   if (phase === 'done') {
