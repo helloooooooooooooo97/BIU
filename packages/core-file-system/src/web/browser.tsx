@@ -355,6 +355,7 @@ export function CollectionBrowser({
   openOnRowClick = false,
   onOpenRow,
   resolveViews,
+  onViewCaptionChange,
 }: {
   moduleId?: string
   collectionPath: string
@@ -362,7 +363,7 @@ export function CollectionBrowser({
   blurb: string
   chrome?: CollectionChrome
   tables?: CollectionInfo[]
-  onOpenTable?: (path: string, viewId?: string) => void
+  onOpenTable?: (path: string, viewId?: string, opts?: { newTab?: boolean }) => void
   lockedFilters?: Record<string, string>
   routeRecordId?: string | null
   routeViewId?: string
@@ -391,6 +392,7 @@ export function CollectionBrowser({
   /** 返回 true 则自己处理这一行，不打开本表详情。 */
   onOpenRow?: (row: DbRecord) => boolean
   resolveViews?: (path: string, user: SavedView[]) => SavedView[]
+  onViewCaptionChange?: (caption: { label: string; emoji?: string }) => void
 }) {
   ensureFsdbStyle()
   const nested = embed || sheet
@@ -716,7 +718,7 @@ export function CollectionBrowser({
       return
     }
     if (jump && jump.kind === 'table') {
-      onOpenTable?.(jump.path, jump.viewId)
+      onOpenTable?.(jump.path, jump.viewId, { newTab: true })
       return
     }
     showRecordInInspector(collectionPath, row.id, fromData ? undefined : activeViewId, nested ? { newTab: true } : undefined)
@@ -2588,6 +2590,12 @@ export function CollectionBrowser({
   const viewStarred = Boolean(activeViewId && isViewStarred(getStarredViews(), collectionPath, activeViewId))
   const pageWidth = getPageWidth()
   const pagePrefs = getPagePrefs()
+
+  const liveViewLabel = activeView?.name?.trim() || title
+  const liveViewEmoji = viewEmoji || activeView?.emoji || ''
+  useEffect(() => {
+    onViewCaptionChange?.({ label: liveViewLabel, emoji: liveViewEmoji || undefined })
+  }, [liveViewEmoji, liveViewLabel, onViewCaptionChange])
 
   useEffect(() => {
     hydratedDetail.current = ''

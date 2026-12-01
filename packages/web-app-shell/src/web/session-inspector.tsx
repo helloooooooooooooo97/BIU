@@ -19,7 +19,9 @@ import { inspectorTabFromEvent, requestInspectorAction, shellColumnStartWidth } 
 import { getThemeVersion, readLayout, subscribeTheme } from './theme.ts'
 import { inspectorCollectionMeta, inspectorHomeRank, inspectorPanelMatches, inspectorViewProps, isInspectorHomeOffer, nextRepeatableTabId, pruneOpenedForCollections, resolveInspectorTab, slotTabId, touchInspectorMountedPanes } from './inspector-panels.ts'
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
+import { RecordIconView } from '@biu/biu-ui/record-icon'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
+import { getInspectorCaption, getInspectorCaptionVersion, subscribeInspectorCaptions } from './inspector-captions.ts'
 import {
   InspectorHomeCatalog,
   getInspectorPaneMenu,
@@ -142,6 +144,7 @@ export const SessionInspector = memo(function SessionInspector({
   const focusCallId = useSessionView((state) => state.focusCallId)
   const extras = useSlotEntries(slots, 'inspector-panels')
   const paneMenuRev = useSyncExternalStore(subscribeInspectorPaneMenu, getInspectorPaneMenuVersion, () => 0)
+  useSyncExternalStore(subscribeInspectorCaptions, getInspectorCaptionVersion, () => 0)
   const extraTabs = useMemo(() => {
     return [...extras]
       .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
@@ -584,7 +587,7 @@ export const SessionInspector = memo(function SessionInspector({
     setTab(instanceId)
   }
 
-  function pickOffer(item: (typeof extraTabs)[number]) {
+  function pickOffer(item: (typeof extraTabs)[number], opts?: { newTab?: boolean }) {
     if (item.action) {
       requestInspectorAction(item.action)
       return
@@ -592,6 +595,16 @@ export const SessionInspector = memo(function SessionInspector({
     const liveOpened = openedRef.current.filter((id) => !isInspectorPaneAbandoned(id))
     const activeCatalogId = slotTabId(tabRef.current) === INSPECTOR_CATALOG_TAB_ID ? tabRef.current : ''
     const replaceOrAppend = (targetId: string) => {
+      if (opts?.newTab) {
+        if (liveOpened.includes(targetId)) {
+          setTab(targetId)
+          return
+        }
+        const baseOpened = liveOpened.length === 0 ? [INSPECTOR_CATALOG_TAB_ID] : liveOpened
+        persistOpened([...baseOpened, targetId])
+        setTab(targetId)
+        return
+      }
       if (liveOpened.includes(targetId)) {
         const next = activeCatalogId ? liveOpened.filter((id) => id !== activeCatalogId) : liveOpened
         persistOpened(next)
@@ -738,27 +751,35 @@ export const SessionInspector = memo(function SessionInspector({
           role="tablist"
           aria-label="工作台分区"
         >
-          {headerTabs.length === 0 ? (
-            <div
-              role="tab"
-              aria-selected="true"
-              className="inspector-tab is-active"
-              data-testid={`inspector-tab-${INSPECTOR_CATALOG_TAB_ID}`}
-            >
-              <button
-                type="button"
-                className="inspector-tab-main"
-                onClick={() => setTab('')}
+          {headerTabs.length === 0 ? (() => {
+            const catalogCaption = getInspectorCaption(INSPECTOR_CATALOG_TAB_ID)
+            return (
+              <div
+                role="tab"
+                aria-selected="true"
+                className="inspector-tab is-active"
+                data-testid={`inspector-tab-${INSPECTOR_CATALOG_TAB_ID}`}
               >
-                <span className="inspector-tab-indicator" aria-hidden />
-                <Squares2X2Icon {...chromeIcon} />
-                数据目录
-              </button>
-            </div>
-          ) : null}
+                <button
+                  type="button"
+                  className="inspector-tab-main"
+                  onClick={() => setTab('')}
+                >
+                  <span className="inspector-tab-indicator" aria-hidden />
+                  {catalogCaption?.emoji ? (
+                    <RecordIconView value={catalogCaption.emoji} className="fsdb-record-emoji" />
+                  ) : (
+                    <Squares2X2Icon {...chromeIcon} />
+                  )}
+                  {catalogCaption?.label || '数据目录'}
+                </button>
+              </div>
+            )
+          })() : null}
           {headerTabs.map((item) => {
             const active = tab === item.id
             const Tab = item.Tab
+            const itemCaption = getInspectorCaption(item.id) ?? getInspectorCaption(slotTabId(item.id))
             const isDragging = draggingTabId === item.id
             const dropPos = dropIndicator?.id === item.id ? dropIndicator.position : null
             const slotClass = `inspector-tab-drag-slot${isDragging ? ' is-dragging' : ''}${
@@ -791,8 +812,14 @@ export const SessionInspector = memo(function SessionInspector({
                   onClick={() => setTab(item.id)}
                 >
                   <span className="inspector-tab-indicator" aria-hidden />
-                  {item.Icon ? <item.Icon {...chromeIcon} /> : <Squares2X2Icon {...chromeIcon} />}
-                  {item.label}
+                  {itemCaption?.emoji ? (
+                    <RecordIconView value={itemCaption.emoji} className="fsdb-record-emoji" />
+                  ) : item.Icon ? (
+                    <item.Icon {...chromeIcon} />
+                  ) : (
+                    <Squares2X2Icon {...chromeIcon} />
+                  )}
+                  {itemCaption?.label || item.label}
                 </button>
                 <span className="inspector-crumb-actions">
                   <button
@@ -927,9 +954,9 @@ export const SessionInspector = memo(function SessionInspector({
           {homeOffers.length ? (
             <InspectorHomeCatalog
               items={homeCatalogItems}
-              onPick={(id) => {
+              onPick={(id, opts) => {
                 const hit = homeOffers.find((item) => item.id === id)
-                if (hit) pickOffer(hit)
+                if (hit) pickOffer(hit, opts)
               }}
               fallback={
                 <div className="inspector-empty-table-wrap">
