@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import { act, cleanup, render } from '@testing-library/react'
+import { Context, Service } from 'cordis'
+import { CordisProvider } from '@biu/web-slots'
 import type { CollectionInfo } from '@biu/type-file-system'
 import { DatabaseInspectorTab, bindInspectorSnapshot } from './inspector-database.tsx'
+import { listShareOwnerExtras, registerShareOwnerExtra } from './share-owner-corner.tsx'
 
 afterEach(() => {
   cleanup()
+  bindInspectorSnapshot(undefined)
 })
 
 test('DatabaseInspectorTab stays stable when snapshot resets collections to undefined on workspace switch', () => {
@@ -32,4 +36,52 @@ test('DatabaseInspectorTab stays stable when snapshot resets collections to unde
     for (const fn of listeners) fn()
   })
   assert.ok(container.firstElementChild)
+})
+
+test('DatabaseInspectorTab reads snapshot service from CordisProvider without module bridge', async () => {
+  const listeners = new Set<() => void>()
+  let state: { collections?: CollectionInfo[] } = {
+    collections: [{ id: 'pages', path: '/pages', label: '页面' } as CollectionInfo],
+  }
+  class FakeSnapshot extends Service {
+    constructor(ctx: Context) {
+      super(ctx, 'snapshot')
+    }
+    subscribe(fn: () => void) {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    }
+    get() {
+      return state
+    }
+  }
+  const ctx = new Context()
+  const fiber = ctx.plugin((c) => {
+    new FakeSnapshot(c)
+  })
+  await fiber
+
+  const { container } = render(
+    <CordisProvider ctx={ctx}>
+      <DatabaseInspectorTab active paneId="database:/pages" seedCollection="/pages" />
+    </CordisProvider>,
+  )
+  assert.ok(container.firstElementChild)
+  act(() => {
+    state = { collections: [{ id: 'tasks', path: '/tasks', label: '任务' } as CollectionInfo] }
+    for (const fn of listeners) fn()
+  })
+  assert.ok(container.firstElementChild)
+  fiber.dispose()
+})
+
+test('registerShareOwnerExtra binds automatic cleanup to Cordis Fiber when ctx is provided', async () => {
+  const ctx = new Context()
+  const fiber = ctx.plugin((inner) => {
+    registerShareOwnerExtra('test-extra-slot', () => null, inner)
+  })
+  await fiber
+  assert.equal(listShareOwnerExtras().some(([id]) => id === 'test-extra-slot'), true)
+  await fiber.dispose()
+  assert.equal(listShareOwnerExtras().some(([id]) => id === 'test-extra-slot'), false)
 })

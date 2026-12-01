@@ -622,3 +622,49 @@ test('page plugin activates and registers /pages without host-fs (cloud-api prof
   assert.ok(registered.some((item) => item.path === '/pages'), '/pages should register without host-fs')
   assert.ok(registered.some((item) => item.path === '/editor-blocks'), '/editor-blocks should register without host-fs')
 })
+
+test('page plugin reactively binds host-fs when fs mounts after core-page and falls back on dispose', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'page-reactive-fs-'))
+  const registered: CollectionSpec[] = []
+  const ctx = new Context()
+  class FakeDatabase extends Service {
+    constructor(inner: Context) {
+      super(inner, 'database')
+    }
+    register(spec: CollectionSpec) {
+      registered.push(spec)
+    }
+  }
+  await ctx.plugin(FakeDatabase)
+  // Mount page BEFORE host-fs
+  await ctx.plugin(page)
+
+  let customReads = 0
+  class CustomFs extends Service {
+    workspace = { resolve: (p: string) => join(root, p) }
+    constructor(inner: Context) {
+      super(inner, 'fs')
+    }
+    resolveIn(_r: string, p: string) {
+      return join(root, p)
+    }
+    async readIn() {
+      customReads += 1
+      return 'custom-fs-content'
+    }
+    async writeIn() {}
+    async listIn() {
+      return []
+    }
+  }
+
+  const fsFiber = ctx.plugin(CustomFs)
+  // Wait microtask for ctx.inject(['fs'])
+  await Promise.resolve()
+  const pagesSpec = registered.find((item) => item.path === '/pages')
+  assert.ok(pagesSpec, 'pages collection registered')
+  // Disposing CustomFs should cleanly fall back without throwing
+  fsFiber.dispose()
+  await Promise.resolve()
+  assert.equal(customReads, 0)
+})

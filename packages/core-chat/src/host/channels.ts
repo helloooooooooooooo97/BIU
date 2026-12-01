@@ -29,7 +29,7 @@ import {
   runWithRequestWorkspace,
   type ActorRoomContext,
 } from '@biu/host-plugin-loader/data-dir'
-import { getAccountPort } from '@biu/host-plugin-loader/ports'
+import { getAccountPort, getLlmPort, getNoticesPort } from '@biu/host-plugin-loader/ports'
 import type { TenantRevokedEvent } from '@biu/host-plugin-loader/tenant-state'
 import { liftToolImages } from '@biu/host-sessions'
 import { runWithSession } from '@biu/host-sessions/scope'
@@ -616,9 +616,8 @@ export class ChannelService {
   }
 
   private wireDatabaseChanges() {
-    const on = (this.ctx as unknown as { on?: (event: string, fn: (changedPath?: string) => void) => () => void }).on
-    if (typeof on !== 'function') return
-    const off = on.call(this.ctx, 'database/change', (changedPath?: string) => {
+    if (typeof this.ctx.on !== 'function') return
+    const off = this.ctx.on('database/change', (changedPath?: string) => {
       if (changedPath && changedPath !== '/agents' && !changedPath.startsWith('/agents/')) return
       try {
         this.pruneDeletedAgents()
@@ -630,9 +629,8 @@ export class ChannelService {
   }
 
   private wireTenantRevoked() {
-    const on = (this.ctx as unknown as { on?: (event: string, fn: (payload: TenantRevokedEvent) => void) => () => void }).on
-    if (typeof on !== 'function') return
-    const off = on.call(this.ctx, 'tenant/revoked', (payload: TenantRevokedEvent) => {
+    if (typeof this.ctx.on !== 'function') return
+    const off = this.ctx.on('tenant/revoked', (payload: TenantRevokedEvent) => {
       if (!payload?.accountId) return
       try {
         this.handleTenantRevoked(payload)
@@ -2512,7 +2510,7 @@ export class ChannelService {
       )
       .get(channelId, accountId) as { last_read_seq?: number } | undefined
     const finalSeq = Number(updatedRow?.last_read_seq ?? targetSeq)
-    const notices = this.ctx.get('notices') as { markSourceRead?: (sourceKey: string) => unknown } | undefined
+    const notices = getNoticesPort(this.ctx)
     try {
       notices?.markSourceRead?.(`channel-mention:${channelId}`)
     } catch {
@@ -4818,19 +4816,7 @@ export class ChannelService {
     mentions: ChannelMention[],
     channelHumans: Array<{ id: string; name: string }>,
   ) {
-    const notices = this.ctx.get('notices') as
-      | {
-          push?: (input: {
-            title: string
-            body?: string
-            kind: 'approval' | 'task' | 'session' | 'channel' | 'system'
-            href?: string
-            sourceKey: string
-            accountId?: string
-            workspaceId?: string
-          }) => unknown
-        }
-      | undefined
+    const notices = getNoticesPort(this.ctx)
     if (!notices?.push) return
     const targetIds = new Set<string>()
     const hasEveryone = mentions.some((m) => m.kind === 'everyone')
@@ -5732,9 +5718,9 @@ export function registerChannelRoutes(ctx: Context, resolveLlm: (sessionId?: str
       const invCfg = readCfg(invokerAccountId)
       if (invCfg.apiKey) cfg = invCfg
     }
-    const llmService = ctx.get('llm') as { forConfig?: (config: LlmConfig) => LlmClient } | undefined
+    const llmService = getLlmPort(ctx)
     if (cfg.apiKey && llmService?.forConfig) {
-      return llmService.forConfig(cfg)
+      return llmService.forConfig<LlmConfig, LlmClient>(cfg)
     }
     return {
       chat: async (messages: LlmMessage[], _tools?: unknown[], _signal?: AbortSignal, options?: { onDelta?: (t: string) => unknown }) => {

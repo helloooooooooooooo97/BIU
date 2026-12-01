@@ -2,7 +2,6 @@ import type { Context } from 'cordis'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import type { RouteContext } from '@biu/types/http'
 import { CollabError } from './store.ts'
-import type { AccountService } from './index.ts'
 import { bearer, cacheWorkspaceList, fail } from './route-helpers.ts'
 
 export const name = 'desktop-cloud-link'
@@ -14,7 +13,7 @@ export const inject = ['http', 'account'] as const
  */
 export function apply(ctx: Context) {
   if (!getRuntimePolicy().allowCloudLinking) return
-  const account = ctx.get('account' as never) as AccountService | undefined
+  const account = ctx.account
   if (!account) return
 
   function actor(route: RouteContext) {

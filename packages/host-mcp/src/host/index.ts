@@ -224,14 +224,7 @@ export class McpService extends Service {
   }
 
   private isServerOwner(id: string, workspaceId: string, accountId: string): boolean {
-    const account = this.ctx.get('account' as never) as
-      | {
-          store?: {
-            collectionRecordOwners?: (ws: string, collection: string) => Map<string, string>
-          }
-        }
-      | undefined
-    const owners = account?.store?.collectionRecordOwners?.(workspaceId, '/mcp')
+    const owners = getAccountPort(this.ctx)?.store?.collectionRecordOwners?.(workspaceId, '/mcp')
     if (!owners) return true
     const ownerId = owners.get(id)
     if (!ownerId) return false
@@ -555,14 +548,7 @@ export class McpService extends Service {
   }
 
   private hasServerPolicy(id: string, workspaceId: string): boolean {
-    const account = this.ctx.get('account' as never) as
-      | {
-          store?: {
-            collectionRecordOwners?: (ws: string, collection: string) => Map<string, string>
-          }
-        }
-      | undefined
-    const owners = account?.store?.collectionRecordOwners?.(workspaceId, '/mcp')
+    const owners = getAccountPort(this.ctx)?.store?.collectionRecordOwners?.(workspaceId, '/mcp')
     return Boolean(owners?.has(id))
   }
 
@@ -649,14 +635,7 @@ export class McpService extends Service {
     if (!this.isTenantIsolated()) return false
     const wsId = currentRequestWorkspaceId().trim()
     if (!wsId) return false
-    const account = this.ctx.get('account' as never) as
-      | {
-          store?: {
-            isRecordTakenByOtherWorkspace?: (ws: string, collection: string, recordId: string) => boolean
-          }
-        }
-      | undefined
-    return Boolean(account?.store?.isRecordTakenByOtherWorkspace?.(wsId, '/mcp', id))
+    return Boolean(getAccountPort(this.ctx)?.store?.isRecordTakenByOtherWorkspace?.(wsId, '/mcp', id))
   }
 
   /** 改 id：迁移配置并按需重连。表格里改「服务器」列走这条。 */
@@ -860,19 +839,7 @@ export class McpService extends Service {
 
   private canReadServer(id: string): boolean {
     if (getRuntimePolicy().authzMode !== 'rbac') return true
-    const account = this.ctx.get('account' as never) as
-      | {
-          authorization?: {
-            currentActor?: () => { accountId: string; workspaceId: string } | null
-            authorize?: (
-              actor: { accountId: string; workspaceId: string },
-              action: string,
-              resource: { type: 'record'; workspaceId: string; collection: string; recordId: string },
-            ) => { allowed: boolean }
-          }
-        }
-      | undefined
-    const authz = account?.authorization
+    const authz = getAccountPort(this.ctx)?.authorization
     const actor = authz?.currentActor?.()
     if (!authz?.authorize || !actor) return true
     return authz.authorize(actor, 'resource:read', {

@@ -2,6 +2,8 @@
 import { afterEach, test, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { Context, Service } from 'cordis'
+import { CordisProvider } from '@biu/web-slots'
 import { InlineEditPopover, bindInlineEditSessionView, isInlineEditHotkey } from './inline-edit-popover.tsx'
 
 afterEach(() => {
@@ -78,4 +80,61 @@ test('InlineEditPopover uses global agent avatar, forwards sessionId, submits on
 
   fireEvent.keyDown(input, { key: 'Escape' })
   assert.equal(closed, 1)
+})
+
+test('InlineEditPopover prefers CordisProvider sessionView service over module global', async () => {
+  class FakeSessionView extends Service {
+    private readonly title: string
+    constructor(ctx: Context, title: string) {
+      super(ctx, 'sessionView')
+      this.title = title
+    }
+    get() {
+      return {
+        sessionId: `sess-${this.title}`,
+        sessions: [{ id: `sess-${this.title}`, title: this.title, mascot: { shape: 'leaf', color: 'yellow', eye: 15 } }],
+      }
+    }
+    subscribe() {
+      return () => undefined
+    }
+  }
+
+  const ctxA = new Context()
+  const ctxB = new Context()
+  const fiberA = ctxA.plugin((c) => {
+    new FakeSessionView(c, '上下文A代理')
+  })
+  const fiberB = ctxB.plugin((c) => {
+    new FakeSessionView(c, '上下文B代理')
+  })
+  await fiberA
+  await fiberB
+
+  const target = {
+    from: 0,
+    to: 4,
+    selection: '测试',
+    before: '',
+    after: '',
+    top: 40,
+    left: 40,
+  }
+
+  render(
+    <>
+      <CordisProvider ctx={ctxA}>
+        <InlineEditPopover target={target} title="A" onApply={() => {}} onClose={() => {}} />
+      </CordisProvider>
+      <CordisProvider ctx={ctxB}>
+        <InlineEditPopover target={target} title="B" onApply={() => {}} onClose={() => {}} />
+      </CordisProvider>
+    </>,
+  )
+
+  assert.ok(screen.getByTitle('上下文A代理'))
+  assert.ok(screen.getByTitle('上下文B代理'))
+
+  fiberA.dispose()
+  fiberB.dispose()
 })

@@ -32,7 +32,10 @@ export const name = 'core-editor-ui'
 export const inject = ['databaseUi']
 
 export function apply(ctx: Context) {
-  bindInlineEditSessionView(ctx)
+  ctx.effect(() => {
+    bindInlineEditSessionView(ctx)
+    return () => bindInlineEditSessionView(null)
+  }, 'core-editor.inline-edit-session')
   new BlockEditorService(ctx)
   registerSandboxBlock(ctx.blockEditor)
   const ui = ctx.databaseUi

@@ -1,6 +1,6 @@
 import type { Context } from 'cordis'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
-import { getAccountPort } from '@biu/host-plugin-loader/ports'
+import { getAccountPort, getChatPort, getLlmPort, getSessionsPort } from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 
 export const INLINE_EDIT_SYSTEM_PROMPT = [
@@ -69,33 +69,8 @@ export async function runInlineEdit(ctx: Context, input: InlineEditInput) {
   const instruction = String(input.instruction ?? '').trim()
   if (!instruction) throw new Error('请输入修改指令')
 
-  const chat = ctx.get('chat') as
-    | {
-        resolveLlm?: (sessionId?: string | null) => {
-          apiKey?: string
-          model?: string
-          provider?: string
-          baseUrl?: string
-          thinking?: string
-        }
-      }
-    | undefined
-  const llm = ctx.get('llm') as
-    | {
-        forConfig: (config: {
-          provider: string
-          apiKey: string
-          model: string
-          baseUrl?: string
-          thinking?: 'enabled' | 'disabled'
-        }) => {
-          chat: (
-            messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
-            tools?: unknown[],
-          ) => Promise<{ content?: string | null; usage?: Record<string, unknown> }>
-        }
-      }
-    | undefined
+  const chat = getChatPort(ctx)
+  const llm = getLlmPort(ctx)
 
   if (!chat?.resolveLlm || !llm?.forConfig) throw new Error('模型未就绪')
   const sessionId = String(input.sessionId ?? '').trim() || undefined
@@ -113,32 +88,49 @@ export async function runInlineEdit(ctx: Context, input: InlineEditInput) {
       }
     }
   }
-  const config = chat.resolveLlm(sessionId ?? null)
+  const config = chat.resolveLlm<{
+    apiKey?: string
+    model?: string
+    provider?: string
+    baseUrl?: string
+    thinking?: string
+  }>(sessionId ?? null)
   if (!String(config.apiKey ?? '').trim()) throw new Error('未配置模型 API Key')
 
-  const reply = await llm
-    .forConfig({
-      provider: String(config.provider ?? 'openai'),
-      apiKey: String(config.apiKey ?? ''),
-      model: String(config.model ?? ''),
-      ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
-      thinking: 'disabled',
-    })
-    .chat(
-      [
-        { role: 'system', content: INLINE_EDIT_SYSTEM_PROMPT },
-        { role: 'user', content: buildInlineEditUserMessage(input) },
-      ],
-      [],
-    )
+  const client = llm.forConfig<
+    {
+      provider: string
+      apiKey: string
+      model: string
+      baseUrl?: string
+      thinking?: 'enabled' | 'disabled'
+    },
+    {
+      chat: (
+        messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+        tools?: unknown[],
+      ) => Promise<{ content?: string | null; usage?: Record<string, unknown> }>
+    }
+  >({
+    provider: String(config.provider ?? 'openai'),
+    apiKey: String(config.apiKey ?? ''),
+    model: String(config.model ?? ''),
+    ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
+    thinking: 'disabled',
+  })
+  const reply = await client.chat(
+    [
+      { role: 'system', content: INLINE_EDIT_SYSTEM_PROMPT },
+      { role: 'user', content: buildInlineEditUserMessage(input) },
+    ],
+    [],
+  )
 
   const text = sanitizeInlineEditOutput(String(reply.content ?? ''), input.selection, instruction)
   if (!text) throw new Error('模型没有返回修改结果')
 
   if (sessionId) {
-    const sessions = ctx.get('sessions') as
-      | { append?: (id: string, body: Record<string, unknown>) => Promise<unknown> }
-      | undefined
+    const sessions = getSessionsPort(ctx)
     if (sessions?.append) {
       try {
         await sessions.append(sessionId, {

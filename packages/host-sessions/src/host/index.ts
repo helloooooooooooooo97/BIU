@@ -1,6 +1,7 @@
 import { Service, type Context } from 'cordis'
 import { getAccountService } from '@biu/host-account'
 import { cloudUserWorkRoot, resolveCloudFolderPhysical } from '@biu/host-plugin-loader/cloud-folders'
+import { getChatPort, getDatabasePort, getLlmPort } from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import { basename, isAbsolute, resolve } from 'node:path'
 import { realpath, stat } from 'node:fs/promises'
@@ -459,8 +460,7 @@ export class SessionsService extends Service {
     }
     await this.persist(record)
     this.attachSession(record.id)
-    const database = this.ctx.get('database') as { touchActor?: (collection: string, recordId: string) => Promise<void> } | undefined
-    await database?.touchActor?.('/agents', record.id)
+    await getDatabasePort(this.ctx)?.touchActor?.('/agents', record.id)
     return record
   }
 
@@ -505,8 +505,7 @@ export class SessionsService extends Service {
     this.clearPersistTimer(record.id)
     await this.persist(record)
     this.attachSession(record.id)
-    const database = this.ctx.get('database') as { touchActor?: (collection: string, recordId: string) => Promise<void> } | undefined
-    await database?.touchActor?.('/agents', record.id)
+    await getDatabasePort(this.ctx)?.touchActor?.('/agents', record.id)
     return record
   }
 
@@ -636,15 +635,7 @@ export class SessionsService extends Service {
 
     this.autoRenaming.add(id)
     try {
-      const database = this.ctx.get('database') as
-        | {
-            action?: (
-              path: string,
-              actionId: string,
-              args?: Record<string, unknown>,
-            ) => Promise<{ result?: { title?: string; skipped?: boolean } }>
-          }
-        | undefined
+      const database = getDatabasePort(this.ctx)
       if (database?.action) {
         const res = await database.action(`/agents/${id}`, 'rename', { onlyIfUnchanged: true })
         const title = String(res?.result?.title ?? '').trim()
@@ -665,33 +656,35 @@ export class SessionsService extends Service {
   }
 
   async suggestTitleFromUserMessages(id: string, messages: Array<{ text: string; ts: number }>) {
-    const chat = this.ctx.get('chat') as
-      | { resolveLlm?: (sessionId?: string | null) => { apiKey?: string; model?: string; provider?: string; baseUrl?: string; thinking?: string } }
-      | undefined
-    const llm = this.ctx.get('llm') as
-      | {
-          forConfig: (config: {
-            provider: string
-            apiKey: string
-            model: string
-            baseUrl?: string
-            thinking?: 'enabled' | 'disabled'
-          }) => { chat: (messages: LlmMessage[], tools?: unknown[]) => Promise<{ content?: string | null }> }
-        }
-      | undefined
+    const chat = getChatPort(this.ctx)
+    const llm = getLlmPort(this.ctx)
     if (!chat?.resolveLlm || !llm?.forConfig) throw new Error('模型未就绪')
-    const config = chat.resolveLlm(id)
+    const config = chat.resolveLlm<{
+      apiKey?: string
+      model?: string
+      provider?: string
+      baseUrl?: string
+      thinking?: string
+    }>(id)
     if (!String(config.apiKey ?? '').trim()) throw new Error('未配置模型 API Key')
     const numbered = formatUserMessagesForTitle(messages)
-    const reply = await llm
-      .forConfig({
-        ...config,
-        provider: config.provider ?? '',
-        apiKey: config.apiKey ?? '',
-        model: config.model ?? '',
-        thinking: 'disabled',
-      })
-      .chat(
+    const client = llm.forConfig<
+      {
+        provider: string
+        apiKey: string
+        model: string
+        baseUrl?: string
+        thinking?: 'enabled' | 'disabled'
+      },
+      { chat: (messages: LlmMessage[], tools?: unknown[]) => Promise<{ content?: string | null }> }
+    >({
+      ...config,
+      provider: config.provider ?? '',
+      apiKey: config.apiKey ?? '',
+      model: config.model ?? '',
+      thinking: 'disabled',
+    })
+    const reply = await client.chat(
       [
         { role: 'system', content: TITLE_FROM_USER_PROMPT },
         { role: 'user', content: numbered },
@@ -888,8 +881,7 @@ export class SessionsService extends Service {
     }
     await this.persist(record)
     this.attachSession(record.id)
-    const database = this.ctx.get('database') as { touchActor?: (collection: string, recordId: string) => Promise<void> } | undefined
-    await database?.touchActor?.('/agents', record.id)
+    await getDatabasePort(this.ctx)?.touchActor?.('/agents', record.id)
     return record
   }
 

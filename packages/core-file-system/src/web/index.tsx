@@ -587,6 +587,7 @@ export function apply(ctx: Context) {
       debounce = window.setTimeout(() => void sync(), 40)
     })
     return () => {
+      bindInspectorSnapshot(undefined)
       window.clearTimeout(debounce)
       offSnap?.()
       offNotices()

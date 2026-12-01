@@ -1,7 +1,8 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ArrowPathIcon, ArrowUpIcon, SparklesIcon } from '@heroicons/react/16/solid'
 import { resolveSessionMascot, SidebarMascot } from '@biu/public-mascot'
+import { useCordisService } from '@biu/web-slots'
 
 type SessionListEntry = {
   id: string
@@ -21,11 +22,9 @@ type GlobalAgentSnapshot = {
 }
 
 let boundCtx: { get?: (key: string) => unknown } | null = null
-let cachedSnapshot: GlobalAgentSnapshot | null = null
 
 export function bindInlineEditSessionView(ctx: { get?: (key: string) => unknown } | null) {
   boundCtx = ctx
-  cachedSnapshot = null
 }
 
 function getSessionView(): SessionViewLike | undefined {
@@ -36,35 +35,46 @@ function getSessionView(): SessionViewLike | undefined {
   }
 }
 
-function subscribeGlobalAgent(fn: () => void) {
-  const view = getSessionView()
-  if (!view?.subscribe) return () => undefined
-  return view.subscribe(fn)
-}
-
-function readGlobalAgent(): GlobalAgentSnapshot | null {
-  const view = getSessionView()
+function readAgentFromView(
+  view: SessionViewLike | undefined,
+  prev: GlobalAgentSnapshot | null,
+): GlobalAgentSnapshot | null {
   const state = view?.get?.()
   const sessionId = String(state?.sessionId ?? '').trim()
-  if (!sessionId) {
-    cachedSnapshot = null
-    return null
-  }
+  if (!sessionId) return null
   const hit = state?.sessions?.find((item) => item.id === sessionId)
   const title = String(hit?.title ?? '').trim()
   const mascot = hit?.mascot
   if (
-    cachedSnapshot &&
-    cachedSnapshot.sessionId === sessionId &&
-    cachedSnapshot.title === title &&
-    cachedSnapshot.mascot?.shape === mascot?.shape &&
-    cachedSnapshot.mascot?.color === mascot?.color &&
-    cachedSnapshot.mascot?.eye === mascot?.eye
+    prev &&
+    prev.sessionId === sessionId &&
+    prev.title === title &&
+    prev.mascot?.shape === mascot?.shape &&
+    prev.mascot?.color === mascot?.color &&
+    prev.mascot?.eye === mascot?.eye
   ) {
-    return cachedSnapshot
+    return prev
   }
-  cachedSnapshot = { sessionId, title, ...(mascot ? { mascot } : {}) }
-  return cachedSnapshot
+  return { sessionId, title, ...(mascot ? { mascot } : {}) }
+}
+
+function useInlineEditAgent(): GlobalAgentSnapshot | null {
+  const scopedView = useCordisService<SessionViewLike>('sessionView')
+  const view = scopedView ?? getSessionView()
+  const cacheRef = useRef<GlobalAgentSnapshot | null>(null)
+  const subscribe = useCallback(
+    (fn: () => void) => {
+      if (!view?.subscribe) return () => undefined
+      return view.subscribe(fn)
+    },
+    [view],
+  )
+  const getSnapshot = useCallback(() => {
+    const next = readAgentFromView(view, cacheRef.current)
+    cacheRef.current = next
+    return next
+  }, [view])
+  return useSyncExternalStore(subscribe, getSnapshot, () => null)
 }
 
 export function isInlineEditHotkey(event: {
@@ -122,7 +132,7 @@ export function InlineEditPopover({
   onApply: (text: string, target: InlineEditTarget) => void
   onClose: () => void
 }) {
-  const agent = useSyncExternalStore(subscribeGlobalAgent, readGlobalAgent, () => null)
+  const agent = useInlineEditAgent()
   const [instruction, setInstruction] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
