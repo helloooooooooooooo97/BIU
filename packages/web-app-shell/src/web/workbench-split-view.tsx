@@ -1,0 +1,327 @@
+import { useEffect, useRef, type ReactNode } from 'react'
+import {
+  clampSplitRatio,
+  DEFAULT_SPLIT_RATIO,
+  type PaneDropZone,
+  type SplitBranchNode,
+  type SplitDirection,
+  type SplitLeafNode,
+  type SplitNode,
+} from './workbench-split-tree.ts'
+
+export function SplitRightIcon({ className = 'size-4' }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 16 16" fill="none" aria-hidden>
+      <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.35" />
+      <path d="M8.5 2.5v11" stroke="currentColor" strokeWidth="1.35" />
+      <rect x="10" y="4.5" width="2.2" height="7" rx="0.8" fill="currentColor" opacity="0.35" />
+    </svg>
+  )
+}
+
+export function SplitDownIcon({ className = 'size-4' }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 16 16" fill="none" aria-hidden>
+      <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.35" />
+      <path d="M2 8.5h12" stroke="currentColor" strokeWidth="1.35" />
+      <rect x="4" y="10" width="8" height="2" rx="0.8" fill="currentColor" opacity="0.35" />
+    </svg>
+  )
+}
+
+export function MergePanesIcon({ className = 'size-4' }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 16 16" fill="none" aria-hidden>
+      <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.35" />
+      <rect x="4" y="4.5" width="8" height="7" rx="1" fill="currentColor" opacity="0.18" />
+    </svg>
+  )
+}
+
+const DROP_ZONE_LABEL: Record<PaneDropZone, string> = {
+  left: '向左拆分',
+  right: '向右拆分',
+  top: '向上拆分',
+  bottom: '向下拆分',
+  center: '移入此分栏',
+}
+
+export function WorkbenchDropOverlay({ zone }: { zone: PaneDropZone | null }) {
+  if (!zone) return null
+  return (
+    <div
+      className={`inspector-split-drop-overlay is-${zone}`}
+      data-testid={`inspector-split-drop-${zone}`}
+      aria-hidden
+    >
+      <span className="inspector-split-drop-pill">{DROP_ZONE_LABEL[zone]}</span>
+    </div>
+  )
+}
+
+export type TabContextMenuState = {
+  x: number
+  y: number
+  leafId: string
+  tabId: string
+  canMoveSplit: boolean
+  isSplit: boolean
+}
+
+export function WorkbenchTabContextMenu({
+  menu,
+  onClose,
+  onSplitDuplicate,
+  onSplitMove,
+  onCloseTab,
+  onCloseLeaf,
+  onCollapseAll,
+}: {
+  menu: TabContextMenuState | null
+  onClose: () => void
+  onSplitDuplicate: (leafId: string, tabId: string, direction: SplitDirection) => void
+  onSplitMove: (leafId: string, tabId: string, direction: SplitDirection) => void
+  onCloseTab: (tabId: string) => void
+  onCloseLeaf: (leafId: string) => void
+  onCollapseAll: () => void
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!menu) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (ref.current?.contains(event.target as Node | null)) return
+      onClose()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose()
+    }
+    window.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [menu, onClose])
+
+  if (!menu) return null
+
+  const left = typeof window !== 'undefined' ? Math.min(menu.x, window.innerWidth - 208) : menu.x
+  const top = typeof window !== 'undefined' ? Math.min(menu.y, window.innerHeight - 240) : menu.y
+
+  return (
+    <div
+      ref={ref}
+      role="menu"
+      aria-label="标签页分栏操作"
+      className="inspector-tab-context-menu"
+      data-testid="inspector-tab-context-menu"
+      style={{ left: Math.max(8, left), top: Math.max(8, top) }}
+      onContextMenu={(event) => event.preventDefault()}
+    >
+      <button
+        type="button"
+        role="menuitem"
+        className="inspector-tab-context-item"
+        data-testid="inspector-ctx-split-right"
+        onClick={() => {
+          onSplitDuplicate(menu.leafId, menu.tabId, 'row')
+          onClose()
+        }}
+      >
+        <SplitRightIcon className="size-3.5" />
+        <span>向右拆分（复制对照）</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        className="inspector-tab-context-item"
+        data-testid="inspector-ctx-split-down"
+        onClick={() => {
+          onSplitDuplicate(menu.leafId, menu.tabId, 'column')
+          onClose()
+        }}
+      >
+        <SplitDownIcon className="size-3.5" />
+        <span>向下拆分（复制对照）</span>
+      </button>
+      {menu.canMoveSplit ? (
+        <>
+          <div className="inspector-tab-context-sep" />
+          <button
+            type="button"
+            role="menuitem"
+            className="inspector-tab-context-item"
+            data-testid="inspector-ctx-move-right"
+            onClick={() => {
+              onSplitMove(menu.leafId, menu.tabId, 'row')
+              onClose()
+            }}
+          >
+            <SplitRightIcon className="size-3.5" />
+            <span>向右移动分栏</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="inspector-tab-context-item"
+            data-testid="inspector-ctx-move-down"
+            onClick={() => {
+              onSplitMove(menu.leafId, menu.tabId, 'column')
+              onClose()
+            }}
+          >
+            <SplitDownIcon className="size-3.5" />
+            <span>向下移动分栏</span>
+          </button>
+        </>
+      ) : null}
+      <div className="inspector-tab-context-sep" />
+      <button
+        type="button"
+        role="menuitem"
+        className="inspector-tab-context-item"
+        data-testid="inspector-ctx-close-tab"
+        onClick={() => {
+          onCloseTab(menu.tabId)
+          onClose()
+        }}
+      >
+        <span>关闭标签页</span>
+      </button>
+      {menu.isSplit ? (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            className="inspector-tab-context-item"
+            data-testid="inspector-ctx-close-pane"
+            onClick={() => {
+              onCloseLeaf(menu.leafId)
+              onClose()
+            }}
+          >
+            <span>关闭此分栏</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="inspector-tab-context-item"
+            data-testid="inspector-ctx-collapse-all"
+            onClick={() => {
+              onCollapseAll()
+              onClose()
+            }}
+          >
+            <MergePanesIcon className="size-3.5" />
+            <span>合并为单栏</span>
+          </button>
+        </>
+      ) : null}
+    </div>
+  )
+}
+
+export function WorkbenchSplitTreeRenderer({
+  node,
+  onRatioChange,
+  renderLeaf,
+}: {
+  node: SplitNode
+  onRatioChange: (branchId: string, ratio: number) => void
+  renderLeaf: (leaf: SplitLeafNode) => ReactNode
+}) {
+  if (node.kind === 'leaf') {
+    return <>{renderLeaf(node)}</>
+  }
+  return (
+    <SplitBranchContainer
+      branch={node}
+      onRatioChange={onRatioChange}
+      renderLeaf={renderLeaf}
+    />
+  )
+}
+
+function SplitBranchContainer({
+  branch,
+  onRatioChange,
+  renderLeaf,
+}: {
+  branch: SplitBranchNode
+  onRatioChange: (branchId: string, ratio: number) => void
+  renderLeaf: (leaf: SplitLeafNode) => ReactNode
+}) {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const isRow = branch.direction === 'row'
+  const firstPct = `${(branch.ratio * 100).toFixed(3)}%`
+  const secondPct = `${((1 - branch.ratio) * 100).toFixed(3)}%`
+
+  const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    event.stopPropagation()
+    const el = containerRef.current
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    const total = isRow ? rect.width : rect.height
+    if (total <= 0) return
+
+    document.body.style.cursor = isRow ? 'col-resize' : 'row-resize'
+    document.body.style.userSelect = 'none'
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const pos = isRow ? moveEvent.clientX - rect.left : moveEvent.clientY - rect.top
+      onRatioChange(branch.id, clampSplitRatio(pos / total))
+    }
+    const onUp = () => {
+      document.body.style.removeProperty('cursor')
+      document.body.style.removeProperty('user-select')
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      className={`inspector-split-branch is-${branch.direction}`}
+      data-testid={`inspector-split-branch-${branch.direction}`}
+      data-split-id={branch.id}
+    >
+      <div
+        className="inspector-split-child"
+        style={isRow ? { width: firstPct } : { height: firstPct }}
+      >
+        <WorkbenchSplitTreeRenderer
+          node={branch.first}
+          onRatioChange={onRatioChange}
+          renderLeaf={renderLeaf}
+        />
+      </div>
+      <div
+        role="separator"
+        aria-orientation={isRow ? 'vertical' : 'horizontal'}
+        aria-label={isRow ? '拖动调整左右分栏宽度' : '拖动调整上下分栏高度'}
+        title="拖动调整比例 · 双击均分 50/50"
+        className={`inspector-split-sash is-${branch.direction}`}
+        data-testid={`inspector-split-sash-${branch.id}`}
+        onPointerDown={startResize}
+        onDoubleClick={() => onRatioChange(branch.id, DEFAULT_SPLIT_RATIO)}
+      />
+      <div
+        className="inspector-split-child"
+        style={isRow ? { width: secondPct } : { height: secondPct }}
+      >
+        <WorkbenchSplitTreeRenderer
+          node={branch.second}
+          onRatioChange={onRatioChange}
+          renderLeaf={renderLeaf}
+        />
+      </div>
+    </div>
+  )
+}
