@@ -1025,6 +1025,34 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
     return <div className="w-full" data-testid="chat-empty" />
   }
 
+  if (nodes.length === 0 && switchingSession && !error) {
+    return (
+      <div
+        className="biu-loading-delayed flex w-full flex-col gap-5 py-4"
+        data-testid="chat-loading-skeleton"
+        aria-busy="true"
+        aria-live="polite"
+      >
+        <div className="flex justify-end">
+          <div className="biu-skeleton-bar h-9 w-[52%] max-w-[320px] rounded-2xl" />
+        </div>
+        <div className="flex flex-col gap-2.5">
+          <div className="biu-skeleton-bar h-3.5 w-[86%] rounded-md" />
+          <div className="biu-skeleton-bar h-3.5 w-[74%] rounded-md" />
+          <div className="biu-skeleton-bar h-3.5 w-[48%] rounded-md" />
+        </div>
+        <div className="flex justify-end">
+          <div className="biu-skeleton-bar h-9 w-[38%] max-w-[240px] rounded-2xl" />
+        </div>
+        <div className="flex flex-col gap-2.5">
+          <div className="biu-skeleton-bar h-3.5 w-[90%] rounded-md" />
+          <div className="biu-skeleton-bar h-3.5 w-[64%] rounded-md" />
+        </div>
+        <span className="sr-only">正在加载对话</span>
+      </div>
+    )
+  }
+
   return (
     <div
       ref={rootRef}
@@ -1035,7 +1063,12 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
       style={switchingSession ? { opacity: 'var(--biu-opacity-70)', transition: 'opacity var(--biu-duration-normal) var(--biu-ease-standard)' } : undefined}
     >
       {loadingOlder ? (
-        <div className="mb-3 text-center text-(length:--biu-chat-ui-font-size) text-(--biu-color-text-subtle)">加载更早消息…</div>
+        <div className="mb-3 flex justify-center">
+          <span className="inline-flex items-center gap-2 rounded-full bg-(--biu-color-bg-muted) px-3 py-1 text-[11.5px] text-(--biu-color-text-muted)">
+            <span className="size-1.5 animate-pulse rounded-full bg-(--biu-color-text-subtle)" aria-hidden />
+            加载更早消息
+          </span>
+        </div>
       ) : null}
       <ChatNodeList
         nodes={mountedNodes}

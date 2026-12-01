@@ -274,6 +274,20 @@ export const SessionInspector = memo(function SessionInspector({
     persistOpened(next)
   }, [collections, opened, persistOpened])
   const dragRef = useRef<{ startX: number; startWidth: number; last: number } | null>(null)
+  const workbenchContextKey =
+    inspectorMode === 'independent'
+      ? `independent:${activeWorkbenchId || 'default'}`
+      : `follow:${sessionId ?? ''}`
+  const prevContextKeyRef = useRef(workbenchContextKey)
+  const [workbenchSwitchTick, setWorkbenchSwitchTick] = useState(0)
+
+  useEffect(() => {
+    if (prevContextKeyRef.current === workbenchContextKey) return
+    prevContextKeyRef.current = workbenchContextKey
+    setWorkbenchSwitchTick((n) => n + 1)
+    const timer = window.setTimeout(() => setWorkbenchSwitchTick(0), 230)
+    return () => window.clearTimeout(timer)
+  }, [workbenchContextKey])
 
   useLayoutEffect(() => {
     const modeChanged = prevModeRef.current !== inspectorMode
@@ -713,7 +727,12 @@ export const SessionInspector = memo(function SessionInspector({
             <LinkSlashIcon {...chromeIcon} />
           )}
         </button>
-        <div className="inspector-tabs" ref={tabsRef} role="tablist" aria-label="工作台分区">
+        <div
+          className={`inspector-tabs${workbenchSwitchTick > 0 ? ' is-workbench-switching' : ''}`}
+          ref={tabsRef}
+          role="tablist"
+          aria-label="工作台分区"
+        >
           {headerTabs.length === 0 ? (
             <div
               role="tab"
@@ -888,7 +907,7 @@ export const SessionInspector = memo(function SessionInspector({
         </div>
       </div>
 
-      <div className="inspector-stage">
+      <div className={`inspector-stage${workbenchSwitchTick > 0 ? ' is-workbench-switching' : ''}`}>
         {headerTabs.map((item) => (
           item.entry?.Component && mountedSet.has(item.id)
             ? <InspectorStagePane key={item.id} paneId={item.id} active={item.id === tab} paintRef={paintPaneRef} />
