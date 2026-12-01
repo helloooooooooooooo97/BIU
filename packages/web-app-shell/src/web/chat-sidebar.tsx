@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import {
@@ -48,22 +49,34 @@ import {
   PlusIcon,
   Squares2X2Icon,
   StarIcon,
+  XMarkIcon,
 } from '@heroicons/react/16/solid'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import { getInspectorCaptionVersion, subscribeInspectorCaptions } from './inspector-captions.ts'
 import {
   addCatalogTabToWorkbench,
   closeCustomWorkbenchTab,
+  closeCustomWorkbenchTabsAfter,
+  closeOtherCustomWorkbenchTabs,
   createCustomWorkbench,
   deleteCustomWorkbench,
+  duplicateCustomWorkbenchTab,
   orderOpenedTabsWithPinned,
   renameCustomWorkbench,
+  reorderCustomWorkbenchTabs,
   selectCustomWorkbench,
+  splitCustomWorkbenchTab,
   toggleCustomWorkbenchTabPin,
   useWorkbenchState,
   workbenchTabCaption,
   workbenchTabLabel,
 } from './workbench-store.ts'
+import {
+  DuplicateTabIcon,
+  PinTabIcon,
+  SplitDownIcon,
+  SplitRightIcon,
+} from './workbench-split-view.tsx'
 /** 与 web/sidebar.css 中 --biu-sidebar-row-height (32px) + margin-bottom (1px) 对齐 */
 const SESSION_ROW_PX = 33
 const SESSION_RAIL_ROW_PX = 36
@@ -735,6 +748,36 @@ export const ChatSidebar = memo(function ChatSidebar({
   useSyncExternalStore(subscribeInspectorCaptions, getInspectorCaptionVersion, () => 0)
   const [editingWorkbenchId, setEditingWorkbenchId] = useState<string | null>(null)
   const [editingWorkbenchDraft, setEditingWorkbenchDraft] = useState('')
+  const [sidebarTabDrag, setSidebarTabDrag] = useState<{ wbId: string; sourceId: string } | null>(null)
+  const [sidebarTabDrop, setSidebarTabDrop] = useState<{ wbId: string; targetId: string; position: 'before' | 'after' } | null>(null)
+  const [sidebarTabCtx, setSidebarTabCtx] = useState<{
+    x: number
+    y: number
+    wbId: string
+    paneId: string
+    isPinned: boolean
+    canClose: boolean
+    canCloseOthers: boolean
+    canCloseAfter: boolean
+  } | null>(null)
+  const sidebarTabCtxRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!sidebarTabCtx) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (sidebarTabCtxRef.current?.contains(event.target as Node | null)) return
+      setSidebarTabCtx(null)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSidebarTabCtx(null)
+    }
+    window.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [sidebarTabCtx])
   const [expandedWorkbenches, setExpandedWorkbenches] = useState<Record<string, boolean>>({})
   const toggleWorkbenchExpand = useCallback((id: string) => {
     setExpandedWorkbenches((prev) => ({ ...prev, [id]: !prev[id] }))
@@ -1139,76 +1182,208 @@ export const ChatSidebar = memo(function ChatSidebar({
                     />
                     <SidebarFold open={wbExpanded} className="sidebar-session-list min-w-0">
                       <div className="flex min-w-0 flex-col pl-[11px]" data-testid={`sidebar-workbench-tabs-${wb.id}`}>
-                        {openedTabs.map((paneId) => {
+                        {openedTabs.map((paneId, tabIdx) => {
                           const tabLabel = workbenchTabLabel(paneId)
                           const tabCaption = workbenchTabCaption(paneId)
                           const isTabPinned = pinnedTabSet.has(paneId)
                           const isTabActive = isActive && activeTabId === paneId
+                          const hasPinnedAndRegular =
+                            orderedWbTabs.pinned.length > 0 && orderedWbTabs.pinned.length < openedTabs.length
+                          const showPinSepAfter =
+                            hasPinnedAndRegular && isTabPinned && tabIdx === orderedWbTabs.pinned.length - 1
+                          const canCloseThis = !isTabPinned && Boolean(wb.bind?.opened?.includes(paneId))
+                          const canCloseOthers = (wb.bind?.opened ?? []).some((id) => id !== paneId && !pinnedTabSet.has(id))
+                          const canCloseAfter = openedTabs.slice(tabIdx + 1).some((id) => !pinnedTabSet.has(id) && Boolean(wb.bind?.opened?.includes(id)))
+                          const dropPos =
+                            sidebarTabDrop?.wbId === wb.id && sidebarTabDrop?.targetId === paneId
+                              ? sidebarTabDrop.position
+                              : null
                           return (
-                            <SidebarRow
+                            <div
                               key={`wb-tab-${wb.id}-${paneId}`}
-                              active={isTabActive}
-                              attrs={{
-                                'data-biu-kind': 'workbench-tab',
-                                'data-biu-id': `${wb.id}:${paneId}`,
-                                'data-biu-label': tabLabel,
+                              className={`sidebar-workbench-tab-slot relative min-w-0${
+                                dropPos === 'before' ? ' is-drop-before' : dropPos === 'after' ? ' is-drop-after' : ''
+                              }`}
+                              draggable={openedTabs.length >= 2}
+                              onContextMenu={(event) => {
+                                event.preventDefault()
+                                event.stopPropagation()
+                                setSidebarTabCtx({
+                                  x: event.clientX,
+                                  y: event.clientY,
+                                  wbId: wb.id,
+                                  paneId,
+                                  isPinned: isTabPinned,
+                                  canClose: canCloseThis,
+                                  canCloseOthers,
+                                  canCloseAfter,
+                                })
                               }}
-                              main={
-                                <SidebarRowMain>
-                                  <button
-                                    type="button"
-                                    data-testid={`sidebar-workbench-tab-${wb.id}-${paneId}`}
-                                    className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-inherit"
-                                    title={isTabPinned ? `${tabLabel}（已固定）` : tabLabel}
-                                    onClick={() => handleSelectCustomWorkbench(wb.id, paneId)}
-                                  >
-                                    <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
-                                      <span className="sidebar-rail-icon">
-                                        {tabCaption?.emoji ? (
-                                          <RecordIconView value={tabCaption.emoji} className="fsdb-record-emoji" />
-                                        ) : paneId === 'catalog' || paneId.startsWith('catalog#') ? (
-                                          <Squares2X2Icon className="size-4 shrink-0" />
-                                        ) : (
-                                          <DocumentTextIcon className="size-4 shrink-0" />
-                                        )}
+                              onMouseDown={(event) => {
+                                if (event.button === 1) event.preventDefault()
+                              }}
+                              onAuxClick={(event) => {
+                                if (event.button === 1 && canCloseThis) {
+                                  event.preventDefault()
+                                  event.stopPropagation()
+                                  closeCustomWorkbenchTab(wb.id, paneId)
+                                }
+                              }}
+                              onDragStart={(event) => {
+                                setSidebarTabDrag({ wbId: wb.id, sourceId: paneId })
+                                try {
+                                  event.dataTransfer?.setData('text/plain', paneId)
+                                  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+                                } catch {
+                                  /* ignore */
+                                }
+                              }}
+                              onDragOver={(event) => {
+                                if (!sidebarTabDrag || sidebarTabDrag.wbId !== wb.id || sidebarTabDrag.sourceId === paneId) return
+                                if (pinnedTabSet.has(sidebarTabDrag.sourceId) !== isTabPinned) return
+                                event.preventDefault()
+                                if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+                                const rect = event.currentTarget.getBoundingClientRect()
+                                const pos: 'before' | 'after' = rect.height > 0 && event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+                                setSidebarTabDrop((prev) =>
+                                  prev?.wbId === wb.id && prev?.targetId === paneId && prev.position === pos
+                                    ? prev
+                                    : { wbId: wb.id, targetId: paneId, position: pos },
+                                )
+                              }}
+                              onDragLeave={(event) => {
+                                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                                  setSidebarTabDrop((prev) =>
+                                    prev?.wbId === wb.id && prev?.targetId === paneId ? null : prev,
+                                  )
+                                }
+                              }}
+                              onDrop={(event) => {
+                                event.preventDefault()
+                                event.stopPropagation()
+                                const src = sidebarTabDrag?.wbId === wb.id ? sidebarTabDrag.sourceId : ''
+                                const pos =
+                                  sidebarTabDrop?.wbId === wb.id && sidebarTabDrop?.targetId === paneId
+                                    ? sidebarTabDrop.position
+                                    : 'after'
+                                setSidebarTabDrag(null)
+                                setSidebarTabDrop(null)
+                                if (src && src !== paneId) {
+                                  reorderCustomWorkbenchTabs(wb.id, src, paneId, pos)
+                                }
+                              }}
+                              onDragEnd={() => {
+                                setSidebarTabDrag(null)
+                                setSidebarTabDrop(null)
+                              }}
+                            >
+                              <SidebarRow
+                                active={isTabActive}
+                                attrs={{
+                                  'data-biu-kind': 'workbench-tab',
+                                  'data-biu-id': `${wb.id}:${paneId}`,
+                                  'data-biu-label': tabLabel,
+                                }}
+                                main={
+                                  <SidebarRowMain>
+                                    <button
+                                      type="button"
+                                      data-testid={`sidebar-workbench-tab-${wb.id}-${paneId}`}
+                                      className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-inherit"
+                                      title={isTabPinned ? `${tabLabel}（已固定）` : tabLabel}
+                                      onClick={() => handleSelectCustomWorkbench(wb.id, paneId)}
+                                    >
+                                      <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
+                                        <span className="sidebar-rail-icon">
+                                          {tabCaption?.emoji ? (
+                                            <RecordIconView value={tabCaption.emoji} className="fsdb-record-emoji" />
+                                          ) : paneId === 'catalog' || paneId.startsWith('catalog#') ? (
+                                            <Squares2X2Icon className="size-4 shrink-0" />
+                                          ) : (
+                                            <DocumentTextIcon className="size-4 shrink-0" />
+                                          )}
+                                        </span>
                                       </span>
+                                      <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{tabLabel}</span>
+                                    </button>
+                                  </SidebarRowMain>
+                                }
+                                trail={
+                                  isTabPinned ? (
+                                    <span
+                                      className="grid size-5 shrink-0 place-items-center text-(--biu-color-text-subtle)"
+                                      title="已固定"
+                                      aria-label="已固定"
+                                    >
+                                      <PinTabIcon className="size-3" />
                                     </span>
-                                    <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{tabLabel}</span>
-                                  </button>
-                                </SidebarRowMain>
-                              }
-                              trail={
-                                isTabPinned ? (
-                                  <span
-                                    className="grid size-5 shrink-0 place-items-center text-(--biu-color-text-subtle)"
-                                    title="已固定"
-                                    aria-label="已固定"
-                                  >
-                                    <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden className="size-3">
-                                      <path d="M9.828 2.172a1 1 0 0 1 1.414 0l2.586 2.586a1 1 0 0 1-.278 1.61l-2.36 1.049-.626 2.502a.75.75 0 0 1-1.258.348L7.26 8.22 3.78 11.7a.75.75 0 0 1-1.06-1.06L6.2 7.16 4.153 5.114a.75.75 0 0 1 .348-1.258l2.502-.626 1.05-2.36a1 1 0 0 1 1.775-.698Z" />
-                                    </svg>
-                                  </span>
-                                ) : undefined
-                              }
-                              menuItems={[
-                                {
-                                  id: 'pin',
-                                  label: isTabPinned ? '取消固定标签页' : '固定标签页',
-                                  onSelect: () => toggleCustomWorkbenchTabPin(wb.id, paneId),
-                                },
-                                ...(!isTabPinned && wb.bind?.opened?.includes(paneId)
-                                  ? [
-                                      {
-                                        id: 'close',
-                                        label: '关闭标签页',
-                                        danger: true,
-                                        onSelect: () => closeCustomWorkbenchTab(wb.id, paneId),
-                                      },
-                                    ]
-                                  : []),
-                              ]}
-                              moreLabel={`${tabLabel} 更多操作`}
-                            />
+                                  ) : undefined
+                                }
+                                menuItems={[
+                                  {
+                                    id: 'pin',
+                                    label: isTabPinned ? '取消固定标签页' : '固定标签页',
+                                    icon: <PinTabIcon className="size-3.5 shrink-0" />,
+                                    onSelect: () => toggleCustomWorkbenchTabPin(wb.id, paneId),
+                                  },
+                                  {
+                                    id: 'duplicate',
+                                    label: '复制标签页',
+                                    icon: <DuplicateTabIcon className="size-3.5 shrink-0" />,
+                                    onSelect: () => duplicateCustomWorkbenchTab(wb.id, paneId),
+                                  },
+                                  {
+                                    id: 'split-right',
+                                    label: '向右拆分',
+                                    icon: <SplitRightIcon className="size-3.5 shrink-0" />,
+                                    onSelect: () => splitCustomWorkbenchTab(wb.id, paneId, 'row'),
+                                  },
+                                  {
+                                    id: 'split-down',
+                                    label: '向下拆分',
+                                    icon: <SplitDownIcon className="size-3.5 shrink-0" />,
+                                    onSelect: () => splitCustomWorkbenchTab(wb.id, paneId, 'column'),
+                                  },
+                                  ...(canCloseThis
+                                    ? [
+                                        {
+                                          id: 'close',
+                                          label: '关闭标签页',
+                                          icon: <XMarkIcon className="size-3.5 shrink-0" />,
+                                          danger: true,
+                                          onSelect: () => closeCustomWorkbenchTab(wb.id, paneId),
+                                        },
+                                      ]
+                                    : []),
+                                  ...(canCloseOthers
+                                    ? [
+                                        {
+                                          id: 'close-others',
+                                          label: '关闭其他标签页',
+                                          onSelect: () => closeOtherCustomWorkbenchTabs(wb.id, paneId),
+                                        },
+                                      ]
+                                    : []),
+                                  ...(canCloseAfter
+                                    ? [
+                                        {
+                                          id: 'close-after',
+                                          label: '关闭下方标签页',
+                                          onSelect: () => closeCustomWorkbenchTabsAfter(wb.id, paneId),
+                                        },
+                                      ]
+                                    : []),
+                                ]}
+                                moreLabel={`${tabLabel} 更多操作`}
+                              />
+                              {showPinSepAfter ? (
+                                <div
+                                  className="my-1 mx-2 h-px bg-(--biu-color-border)"
+                                  data-testid={`sidebar-workbench-pin-sep-${wb.id}`}
+                                  aria-hidden
+                                />
+                              ) : null}
+                            </div>
                           )
                         })}
                       </div>
@@ -1221,6 +1396,116 @@ export const ChatSidebar = memo(function ChatSidebar({
         </div>
         )}
       </div>
+      {sidebarTabCtx && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              ref={sidebarTabCtxRef}
+              role="menu"
+              aria-label="标签页操作"
+              className="inspector-tab-context-menu"
+              data-testid="sidebar-workbench-tab-context-menu"
+              style={{
+                left: Math.max(8, typeof window !== 'undefined' ? Math.min(sidebarTabCtx.x, window.innerWidth - 208) : sidebarTabCtx.x),
+                top: Math.max(8, typeof window !== 'undefined' ? Math.min(sidebarTabCtx.y, window.innerHeight - 280) : sidebarTabCtx.y),
+              }}
+              onContextMenu={(event) => event.preventDefault()}
+            >
+          <button
+            type="button"
+            role="menuitem"
+            className="inspector-tab-context-item"
+            onClick={() => {
+              toggleCustomWorkbenchTabPin(sidebarTabCtx.wbId, sidebarTabCtx.paneId)
+              setSidebarTabCtx(null)
+            }}
+          >
+            <PinTabIcon className="size-3.5" />
+            <span>{sidebarTabCtx.isPinned ? '取消固定标签页' : '固定标签页'}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="inspector-tab-context-item"
+            onClick={() => {
+              duplicateCustomWorkbenchTab(sidebarTabCtx.wbId, sidebarTabCtx.paneId)
+              setSidebarTabCtx(null)
+            }}
+          >
+            <DuplicateTabIcon className="size-3.5" />
+            <span>复制标签页</span>
+          </button>
+          <div className="inspector-tab-context-sep" />
+          <button
+            type="button"
+            role="menuitem"
+            className="inspector-tab-context-item"
+            onClick={() => {
+              splitCustomWorkbenchTab(sidebarTabCtx.wbId, sidebarTabCtx.paneId, 'row')
+              setSidebarTabCtx(null)
+            }}
+          >
+            <SplitRightIcon className="size-3.5" />
+            <span>向右拆分</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="inspector-tab-context-item"
+            onClick={() => {
+              splitCustomWorkbenchTab(sidebarTabCtx.wbId, sidebarTabCtx.paneId, 'column')
+              setSidebarTabCtx(null)
+            }}
+          >
+            <SplitDownIcon className="size-3.5" />
+            <span>向下拆分</span>
+          </button>
+          {sidebarTabCtx.canClose || sidebarTabCtx.canCloseOthers || sidebarTabCtx.canCloseAfter ? (
+            <div className="inspector-tab-context-sep" />
+          ) : null}
+          {sidebarTabCtx.canClose ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="inspector-tab-context-item"
+              onClick={() => {
+                closeCustomWorkbenchTab(sidebarTabCtx.wbId, sidebarTabCtx.paneId)
+                setSidebarTabCtx(null)
+              }}
+            >
+              <XMarkIcon className="size-3.5" />
+              <span>关闭标签页</span>
+            </button>
+          ) : null}
+          {sidebarTabCtx.canCloseOthers ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="inspector-tab-context-item"
+              onClick={() => {
+                closeOtherCustomWorkbenchTabs(sidebarTabCtx.wbId, sidebarTabCtx.paneId)
+                setSidebarTabCtx(null)
+              }}
+            >
+              <span>关闭其他标签页</span>
+            </button>
+          ) : null}
+          {sidebarTabCtx.canCloseAfter ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="inspector-tab-context-item"
+              onClick={() => {
+                closeCustomWorkbenchTabsAfter(sidebarTabCtx.wbId, sidebarTabCtx.paneId)
+                setSidebarTabCtx(null)
+              }}
+            >
+              <span>关闭下方标签页</span>
+            </button>
+          ) : null}
+        </div>,
+            document.body,
+          )
+        : null}
     </div>
   )
 

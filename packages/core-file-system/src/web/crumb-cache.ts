@@ -4,6 +4,11 @@ export type CrumbRecord = { id: string; label: string; emoji?: string; mascot?: 
 
 const memoryRecords = new BoundedMap<string, CrumbRecord[]>(128)
 const memoryRecordMeta = new BoundedMap<string, CrumbRecord>(1000)
+const memoryViewEmoji = new BoundedMap<string, string>(512)
+
+function viewEmojiKey(collectionPath: string, viewId: string) {
+  return `${collectionPath}\0view:${viewId}`
+}
 
 function recordsKey(collectionPath: string, viewId?: string) {
   return `${collectionPath}\0${viewId ?? ''}`
@@ -117,7 +122,25 @@ export function peekRecord(collectionPath: string, recordId: string): CrumbRecor
   return memoryRecordMeta.get(recordMetaKey(collectionPath, recordId))
 }
 
+export function rememberViewEmoji(collectionPath: string, viewId: string, emoji: string) {
+  if (!collectionPath || !viewId) return
+  const key = viewEmojiKey(collectionPath, viewId)
+  const next = String(emoji ?? '').trim()
+  const prev = memoryViewEmoji.get(key) ?? ''
+  if (prev === next) return
+  if (next) memoryViewEmoji.set(key, next)
+  else memoryViewEmoji.delete(key)
+  emitCrumbs()
+}
+
+export function peekViewEmoji(collectionPath: string, viewId?: string): string | undefined {
+  if (!collectionPath || !viewId) return undefined
+  const hit = memoryViewEmoji.get(viewEmojiKey(collectionPath, viewId))
+  return hit || undefined
+}
+
 export function clearCrumbCache() {
   memoryRecords.clear()
   memoryRecordMeta.clear()
+  memoryViewEmoji.clear()
 }

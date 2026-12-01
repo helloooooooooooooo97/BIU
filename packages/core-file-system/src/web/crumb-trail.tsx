@@ -279,6 +279,10 @@ export function CrumbTrail({
         const canPick = allowMenu && !rootLocked && canOpenCrumbMenu(crumb)
         const open = openId === crumb.id
         const current = crumb.choices.find((item) => item.id === crumb.id)
+        const leafCrumb = crumbs[crumbs.length - 1]
+        const leafCurrent = leafCrumb?.choices.find((item) => item.id === leafCrumb.id)
+        const leafEmoji = leafCurrent?.emoji ?? leafCrumb?.emoji
+        const resolvedEmoji = rootLocked && !parentsOpen && leafEmoji ? leafEmoji : current?.emoji ?? crumb.emoji
         const glyph = (
           <>
             {!allowMenu && !lockRootCrumb && crumb.kind === 'view' ? <TableGlyph icon={tableIcon} /> : null}
@@ -288,7 +292,7 @@ export function CrumbTrail({
               avatar={crumb.avatar ?? current?.avatar}
               avatarSeed={crumb.avatarSeed ?? current?.avatarSeed}
               mode={current?.mode}
-              emoji={current?.emoji ?? crumb.emoji}
+              emoji={resolvedEmoji}
               mascot={current?.mascot ?? crumb.mascot}
               collection={crumb.kind === 'record' && crumb.target.kind === 'record' ? crumb.target.collection : undefined}
               recordId={crumb.kind === 'record' && crumb.target.kind === 'record' ? crumb.target.recordId : undefined}

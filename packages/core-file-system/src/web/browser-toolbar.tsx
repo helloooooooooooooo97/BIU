@@ -44,6 +44,7 @@ import type { TableSandboxItem } from '../shared/table-sandbox-model.ts'
 import { SandboxKindIcon } from './sandbox-kind-icon.tsx'
 import { FSDB_OPEN_VIEW_SHARE_EVENT } from './fsdb-events.ts'
 import { normalizeRecordEmoji } from './sidebar-preview.ts'
+import { rememberViewEmoji } from './view-storage.ts'
 
 const RecordEmojiBoard = lazy(() => import('@biu/biu-ui/emoji-board').then((m) => ({ default: m.RecordEmojiBoard })))
 
@@ -375,6 +376,7 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
     const next = normalizeRecordEmoji(raw)
     const prev = effectiveViewEmoji
     setViewEmoji?.(next)
+    rememberViewEmoji(collectionPath, activeViewId, next)
     if (activeView && canEditSavedView(activeView)) {
       patchActiveView({ emoji: next })
     }
@@ -384,12 +386,15 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
       body: JSON.stringify({ path: viewRecordPath, content: { emoji: next } }),
     })
       .then((data) => {
-        setViewEmoji?.(normalizeRecordEmoji(data.value?.emoji ?? next))
+        const saved = normalizeRecordEmoji(data.value?.emoji ?? next)
+        setViewEmoji?.(saved)
+        rememberViewEmoji(collectionPath, activeViewId, saved)
         emitFsdbChange({ scope: 'content', path: viewRecordPath })
         emitFsdbChange({ scope: 'views' })
       })
       .catch(() => {
         setViewEmoji?.(prev)
+        rememberViewEmoji(collectionPath, activeViewId, prev)
       })
   }
 

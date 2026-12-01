@@ -34,6 +34,8 @@ export {
   applyListedCrumbMutation,
   loadRecords,
   peekRecord,
+  rememberViewEmoji,
+  peekViewEmoji,
 } from './crumb-cache.ts'
 
 export {

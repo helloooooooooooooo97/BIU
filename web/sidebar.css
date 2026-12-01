@@ -1302,6 +1302,27 @@ html.dark .fsdb-views {
   right: auto;
 }
 
+.sidebar-workbench-tab-slot.is-drop-before::before,
+.sidebar-workbench-tab-slot.is-drop-after::after {
+  content: '';
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  z-index: 4;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--biu-color-emphasis);
+  pointer-events: none;
+}
+
+.sidebar-workbench-tab-slot.is-drop-before::before {
+  top: -1px;
+}
+
+.sidebar-workbench-tab-slot.is-drop-after::after {
+  bottom: -1px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .chat-session-row::before,
   .chat-session-row.is-active,

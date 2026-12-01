@@ -145,7 +145,7 @@ export function buildCrumbs(input: {
     avatarSeed?: string
     viewId: string
   }>
-  views?: Array<{ id: string; name: string; mode?: ViewMode }>
+  views?: Array<{ id: string; name: string; mode?: ViewMode; emoji?: string }>
   recordId?: string
   recordLabel?: string
   records?: Array<{ id: string; label: string; emoji?: string; mascot?: unknown }>
@@ -171,17 +171,20 @@ export function buildCrumbs(input: {
       })),
   })
   if (input.viewId) {
-    const storedName = input.viewName || input.views?.find((view) => view.id === input.viewId)?.name
+    const activeView = input.views?.find((view) => view.id === input.viewId)
+    const storedName = input.viewName || activeView?.name
     const viewName = storedName || displayNameForView(input.viewId, { path: input.collection, label: input.collectionLabel })
     crumbs.push({
       kind: 'view',
       id: input.viewId,
       label: viewName,
+      emoji: activeView?.emoji,
       target: { kind: 'view', collection: input.collection, viewId: input.viewId },
       choices: (input.views ?? [{ id: input.viewId, name: viewName }]).map((view) => ({
         id: view.id,
         label: view.name,
         mode: view.mode,
+        emoji: view.emoji,
         target: { kind: 'view', collection: input.collection, viewId: view.id },
       })),
     })

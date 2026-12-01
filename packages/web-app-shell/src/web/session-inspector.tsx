@@ -958,21 +958,56 @@ export const SessionInspector = memo(function SessionInspector({
   )
 
   useEffect(() => {
-    const onPinSync = (event: Event) => {
-      const detail = (event as CustomEvent<{ workbenchId?: string; paneId?: string }>).detail
-      if (!detail?.paneId) return
+    const onWorkbenchSync = (event: Event) => {
+      const detail = (event as CustomEvent<{ workbenchId?: string; focusTab?: string }>).detail
       if (inspectorModeRef.current !== 'independent') return
-      if (detail.workbenchId && detail.workbenchId !== activeWorkbenchIdRef.current) return
+      if (detail?.workbenchId && detail.workbenchId !== activeWorkbenchIdRef.current) return
       const bind = getCustomWorkbenchBind(activeWorkbenchIdRef.current)
-      commitTree(splitTreeRef.current, focusedLeafIdRef.current, {
+      if (!bind) return
+      if (bind.dbPaths) {
+        restoreInspectorDbPaths({ ...snapshotInspectorDbPaths(), ...bind.dbPaths })
+      }
+      const ordered = orderOpenedTabsWithPinned(bind.opened ?? [], bind.pinned ?? [])
+      const targetTab = detail?.focusTab || bind.tab || ordered.opened[0] || ''
+      const leaves = listLeaves(splitTreeRef.current)
+      let nextTree: SplitNode
+      let nextFocus = focusedLeafIdRef.current
+      if (leaves.length === 1) {
+        const only = leaves[0]!
+        nextTree = updateLeaf(splitTreeRef.current, only.id, (cur) => ({
+          ...cur,
+          opened: ordered.opened,
+          activeTab: ordered.opened.includes(targetTab) ? targetTab : ordered.opened[0] || '',
+        }))
+        nextFocus = only.id
+      } else {
+        const synced = reconcileSplitTree(splitTreeRef.current, ordered.opened, targetTab)
+        const owner = targetTab ? findLeafByTab(synced, targetTab) : null
+        nextTree = owner ? setLeafActiveTab(synced, owner.id, targetTab) : synced
+        nextFocus = owner?.id ?? listLeaves(synced)[0]!.id
+      }
+      commitTree(nextTree, nextFocus, {
         emitOpened: false,
         persist: false,
-        pinned: bind?.pinned ?? [],
+        pinned: ordered.pinned,
       })
     }
-    window.addEventListener('biu:inspector-pin-toggle', onPinSync)
-    return () => window.removeEventListener('biu:inspector-pin-toggle', onPinSync)
-  }, [commitTree])
+    const onSplitTab = (event: Event) => {
+      const detail = (event as CustomEvent<{ workbenchId?: string; paneId?: string; direction?: SplitDirection }>).detail
+      if (!detail?.paneId || !detail.direction) return
+      if (detail.workbenchId && inspectorModeRef.current === 'independent' && detail.workbenchId !== activeWorkbenchIdRef.current) return
+      const owner = findLeafByTab(splitTreeRef.current, detail.paneId) ?? listLeaves(splitTreeRef.current)[0]!
+      splitLeafDuplicate(owner.id, detail.direction, detail.paneId)
+    }
+    window.addEventListener('biu:inspector-pin-toggle', onWorkbenchSync)
+    window.addEventListener('biu:inspector-workbench-sync', onWorkbenchSync)
+    window.addEventListener('biu:inspector-split-tab', onSplitTab)
+    return () => {
+      window.removeEventListener('biu:inspector-pin-toggle', onWorkbenchSync)
+      window.removeEventListener('biu:inspector-workbench-sync', onWorkbenchSync)
+      window.removeEventListener('biu:inspector-split-tab', onSplitTab)
+    }
+  }, [commitTree, splitLeafDuplicate])
 
   const closeSplitLeaf = useCallback(
     (leafId: string) => {

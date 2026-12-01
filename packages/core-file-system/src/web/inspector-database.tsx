@@ -8,7 +8,7 @@ import type { CollectionChrome } from '@biu/type-file-system/ui'
 import { parseAppPath } from '@biu/web-session-view'
 import { buildCrumbs, crumbHotkeyPane, crumbParentHotkey, parentCrumbTarget, pathForCrumbTarget, type Crumb, type CrumbTarget } from './sidebar-nav.ts'
 import { CrumbTrail } from './crumb-trail.tsx'
-import { defaultViewId, loadRecords, loadViews, peekRecord, rememberRecords, subscribeCrumbs, viewForPath } from './view-storage.ts'
+import { defaultViewId, loadRecords, loadViews, peekRecord, peekViewEmoji, rememberRecords, subscribeCrumbs, viewForPath } from './view-storage.ts'
 import { readJson } from './db-client.ts'
 import { displayNameForView, stampRecordId, stampRowOpenTarget } from '../catalog-views.ts'
 import { DATA_COLLECTION_PATH, DATA_MODULE, DATA_MODULE_ID, databaseAllViewPath, databaseRecordPath, databaseViewPath } from './database-path.ts'
@@ -233,7 +233,16 @@ function crumbsForRoute(
               viewForPath(DATA_COLLECTION_PATH, viaDataViewId())?.name,
             )
           : resolvedView?.name,
-      views: resolvedView ? [{ id: resolvedView.id, name: resolvedView.name, mode: resolvedView.mode }] : [],
+      views: resolvedView
+        ? [
+            {
+              id: resolvedView.id,
+              name: resolvedView.name,
+              mode: resolvedView.mode,
+              emoji: resolvedView.emoji || peekViewEmoji(collection, resolvedView.id),
+            },
+          ]
+        : [],
       recordId:
         viaData && collection && collection !== DATA_COLLECTION_PATH && recordId
           ? stampRecordId(collection, recordId)
@@ -265,6 +274,7 @@ function crumbsForRoute(
           id: item.id,
           name: item.name,
           mode: item.mode,
+          emoji: item.emoji || peekViewEmoji(DATA_COLLECTION_PATH, item.id),
         })),
         recordId: stampRecordId(collection, recordId),
         recordLabel: recordHit?.label,
@@ -276,7 +286,12 @@ function crumbsForRoute(
         tables: tables.map((item) => ({ path: item.path, label: tableLabel(item), icon: item.view?.icon })),
         viewId: collection ? activeViewId : undefined,
         viewName: resolvedView?.name,
-        views: views.map((item) => ({ id: item.id, name: item.name, mode: item.mode })),
+        views: views.map((item) => ({
+          id: item.id,
+          name: item.name,
+          mode: item.mode,
+          emoji: item.emoji || peekViewEmoji(collection, item.id),
+        })),
         recordId,
         recordLabel: recordHit?.label,
         records,
@@ -382,17 +397,18 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
           label: leaf?.label ?? '数据',
           kind: leaf?.kind,
           mode: leafChoice?.mode,
-          icon: leafChoice?.icon,
-          emoji: leafChoice?.emoji,
+          icon: leafChoice?.icon ?? leaf?.icon,
+          emoji: leafChoice?.emoji ?? leaf?.emoji,
         },
       }),
     )
-  }, [id, leaf?.id, leaf?.kind, leaf?.label, leafChoice?.emoji, leafChoice?.icon, leafChoice?.mode])
+  }, [id, leaf?.emoji, leaf?.icon, leaf?.id, leaf?.kind, leaf?.label, leafChoice?.emoji, leafChoice?.icon, leafChoice?.mode])
 
   if (pinned) {
     const pinnedTitle = leaf?.label || '数据'
-    const pinnedIcon = leafChoice?.emoji ? (
-      <RecordIconView value={leafChoice.emoji} className="fsdb-record-emoji" />
+    const pinnedEmoji = leafChoice?.emoji ?? leaf?.emoji
+    const pinnedIcon = pinnedEmoji ? (
+      <RecordIconView value={pinnedEmoji} className="fsdb-record-emoji" />
     ) : leafChoice?.icon ? (
       <TableGlyph icon={leafChoice.icon} className="size-4" />
     ) : rootChoice?.icon ? (
