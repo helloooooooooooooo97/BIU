@@ -32,7 +32,7 @@ export type SessionEvent = {
       }
     }
   | { type: 'assistant/chunk'; text: string; channel?: 'reasoning' }
-  | { type: 'tool/call'; id: string; name: string; arguments: string }
+  | { type: 'tool/call'; id: string; name: string; arguments: string; partial?: boolean }
   | { type: 'tool/result'; id: string; name: string; ok: boolean; detail: string; partial?: boolean }
   | {
       type: 'content/edits'
@@ -67,6 +67,8 @@ export type ChatToolPart = {
   callId: string
   name: string
   arguments: string
+  /** true 表示模型仍在流式生成该工具调用参数，尚未正式执行 */
+  streaming?: boolean
   result?: { ok: boolean; detail: string; streaming?: boolean }
   step?: number
 }
@@ -164,6 +166,7 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
     lastSeq: number
     parts: ChatReplyPart[]
     streamingId: string | null
+    pendingAssistantId: string | null
     streamingThinkId: string | null
     tools: Map<string, ChatToolPart>
     usage: { input: number; output: number; total: number; cache: number; hit: boolean }
@@ -185,6 +188,7 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
         lastSeq: seq,
         parts: [],
         streamingId: null,
+        pendingAssistantId: null,
         streamingThinkId: null,
         tools: new Map(),
         usage: { input: 0, output: 0, total: 0, cache: 0, hit: false },
@@ -205,6 +209,10 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
 
   function touchReplySeq(seq: number) {
     if (reply && seq > reply.lastSeq) reply.lastSeq = seq
+  }
+
+  function clearPendingAssistant() {
+    if (reply) reply.pendingAssistantId = null
   }
 
   function ensureStepStat(step: number): ChatStepStat {
@@ -338,6 +346,7 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
       ensureStepStat(event.step)
     } else if (event.type === 'step/end') {
       touchReplySeq(event.seq)
+      clearPendingAssistant()
       if (currentStep === event.step) {
         recordStepDuration(event.step, event.ts)
         currentStep = undefined
@@ -414,11 +423,12 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
       if (currentStep != null) {
         ensureStepStat(currentStep).messageChars += event.text?.length ?? 0
       }
-      if (r.streamingId) {
-        const idx = r.parts.findIndex((part) => part.id === r.streamingId)
+      const targetAssistantId = r.streamingId ?? r.pendingAssistantId
+      if (targetAssistantId) {
+        const idx = r.parts.findIndex((part) => part.id === targetAssistantId)
         if (idx >= 0 && r.parts[idx]?.kind === 'assistant') {
           r.parts[idx] = {
-            id: r.streamingId,
+            id: targetAssistantId,
             kind: 'assistant',
             text: event.text,
             streaming: false,
@@ -426,6 +436,7 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
           }
         }
         r.streamingId = null
+        r.pendingAssistantId = null
         // 不在这里清 reply.streaming：整轮 turn/end 前 Details 保持展开
       } else if (event.text || !event.tool_calls?.length) {
         r.parts.push({
@@ -444,7 +455,13 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
       if (currentTurn != null) r.streaming = true
     } else if (event.type === 'tool/call') {
       const r = ensureReply(event.seq)
-      r.streamingId = null
+      if (r.streamingId) {
+        const idx = r.parts.findIndex((part) => part.id === r.streamingId)
+        const current = idx >= 0 ? r.parts[idx] : undefined
+        if (current?.kind === 'assistant') r.parts[idx] = { ...current, streaming: false }
+        r.pendingAssistantId = r.streamingId
+        r.streamingId = null
+      }
       if (r.streamingThinkId) {
         const idx = r.parts.findIndex((part) => part.id === r.streamingThinkId)
         const current = idx >= 0 ? r.parts[idx] : undefined
@@ -458,6 +475,7 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
           ...existing,
           name: event.name || existing.name,
           arguments: event.arguments || existing.arguments,
+          ...(event.partial ? { streaming: true } : { streaming: false }),
           ...(currentStep != null ? { step: existing.step ?? currentStep } : {}),
         }
         r.tools.set(event.id, next)
@@ -472,6 +490,7 @@ export function projectNodes(events: SessionEvent[]): ChatNode[] {
           callId: event.id,
           name: event.name,
           arguments: event.arguments,
+          ...(event.partial ? { streaming: true } : {}),
           ...(currentStep != null ? { step: currentStep } : {}),
         }
         r.tools.set(event.id, part)
@@ -633,7 +652,14 @@ function sameReplyPart(a: ChatReplyPart, b: ChatReplyPart): boolean {
   if (a === b) return true
   if (a.id !== b.id || a.kind !== b.kind || a.step !== b.step) return false
   if (a.kind === 'tool' && b.kind === 'tool') {
-    if (a.callId !== b.callId || a.name !== b.name || a.arguments !== b.arguments) return false
+    if (
+      a.callId !== b.callId ||
+      a.name !== b.name ||
+      a.arguments !== b.arguments ||
+      Boolean(a.streaming) !== Boolean(b.streaming)
+    ) {
+      return false
+    }
     const ar = a.result
     const br = b.result
     if (ar === br) return true

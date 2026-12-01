@@ -498,8 +498,8 @@ export class SessionViewService extends Service {
       this.applyTurnBusy(sessionId, event.type)
     }
     if (this.value.sessionId && this.value.sessionId !== sessionId) {
-      // 其他会话的流式 token 不触发全量 GET /api/agents，避免多用户流式输出形成惊群
-      if (event.type === 'assistant/chunk') return
+      // 其他会话的流式 token / tool 预览不触发全量 GET /api/agents，避免多用户流式输出形成惊群
+      if (event.type === 'assistant/chunk' || (event.type === 'tool/call' && event.partial)) return
       this.scheduleRefreshSessions()
       return
     }
@@ -514,14 +514,25 @@ export class SessionViewService extends Service {
       this.ingestChunk(sessionId, event)
       return
     }
+    if (event.type === 'tool/call' && event.partial) {
+      this.ingestToolPreview(sessionId, event)
+      return
+    }
     this.flushChunkFrame()
     const base = this.value.sessionId === sessionId ? this.value.events : []
+    const dropPartialTools =
+      event.type === 'step/end' ||
+      event.type === 'turn/end' ||
+      (event.type === 'assistant/message' && !event.tool_calls?.length)
+    const cleaned = dropPartialTools
+      ? base.filter((item) => !(item.type === 'tool/call' && item.partial))
+      : base
     const withoutOptimistic =
       event.type === 'user/message'
-        ? base.filter(
+        ? cleaned.filter(
             (item) => !(item.type === 'user/message' && item.seq < 0 && item.text === event.text),
           )
-        : base
+        : cleaned
     const events = upsertEvent(withoutOptimistic, event)
     this.replace({
       sessionId,
@@ -534,6 +545,19 @@ export class SessionViewService extends Service {
     // 检查器打开后 trajectoryLive=true：即使 URL 仍是 chat 也要刷新右侧轨迹
     if (this.wantsTrajectory()) void this.refreshTrajectoryIndex()
     this.scheduleRefreshSessions()
+  }
+
+  private ingestToolPreview(sessionId: string, event: Extract<SessionEvent, { type: 'tool/call' }>) {
+    const events = upsertEvent(this.value.sessionId === sessionId ? this.value.events : [], event)
+    const nodes = patchStreamingToolCall(this.value.nodes, event) ?? this.buildNodes(events)
+    this.value = {
+      ...this.value,
+      sessionId,
+      events,
+      nodes,
+      error: undefined,
+    }
+    this.scheduleChunkNotify()
   }
 
   private ingestChunk(sessionId: string, event: Extract<SessionEvent, { type: 'assistant/chunk' }>) {
@@ -2027,9 +2051,17 @@ function upsertEvent(events: SessionEvent[], event: SessionEvent) {
     if (idx >= 0) {
       const prev = events[idx]
       if (prev?.type === 'tool/call') {
+        const promoted = (prev.seq < 0 || Boolean(prev.partial)) && event.seq >= 0 && !event.partial
         const next = [...events]
-        next[idx] = { ...prev, name: event.name || prev.name, arguments: event.arguments, ts: event.ts, seq: prev.seq }
-        return next
+        next[idx] = {
+          ...prev,
+          name: event.name || prev.name,
+          arguments: event.arguments,
+          ts: event.ts,
+          seq: promoted ? event.seq : prev.seq,
+          ...(event.partial && !promoted ? { partial: true } : { partial: undefined }),
+        }
+        return promoted ? next.sort(compareSessionEvents) : next
       }
     }
   }
@@ -2149,6 +2181,50 @@ function patchStreamingNodes(
       finished: false,
     },
   ]
+}
+
+function patchStreamingToolCall(
+  nodes: ChatNode[],
+  call: Extract<SessionEvent, { type: 'tool/call' }>,
+): ChatNode[] | null {
+  const last = nodes.at(-1)
+  if (last?.kind !== 'reply' || last.finished) return null
+  const parts = [...last.parts]
+  const existingIdx = parts.findIndex((part) => part.kind === 'tool' && part.callId === call.id)
+  if (existingIdx >= 0) {
+    const prev = parts[existingIdx]!
+    if (prev.kind !== 'tool') return null
+    const nextName = call.name || prev.name
+    const nextArgs = call.arguments || prev.arguments
+    if (prev.name === nextName && prev.arguments === nextArgs && Boolean(prev.streaming) === Boolean(call.partial)) {
+      return nodes
+    }
+    parts[existingIdx] = {
+      ...prev,
+      name: nextName,
+      arguments: nextArgs,
+      ...(call.partial ? { streaming: true } : { streaming: false }),
+    }
+    return [...nodes.slice(0, -1), { ...last, parts, streaming: true, finished: false }]
+  }
+  // 首次在当前 reply 挂载该工具预览：顺手关闭前一个流式气泡光标
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const p = parts[i]!
+    if ((p.kind === 'assistant' || p.kind === 'think') && p.streaming) {
+      parts[i] = { ...p, streaming: false }
+    }
+  }
+  const activeStep = last.steps?.at(-1)?.step
+  parts.push({
+    id: `t-${call.id}`,
+    kind: 'tool',
+    callId: call.id,
+    name: call.name,
+    arguments: call.arguments,
+    ...(call.partial ? { streaming: true } : {}),
+    ...(activeStep != null ? { step: activeStep } : {}),
+  })
+  return [...nodes.slice(0, -1), { ...last, parts, streaming: true, finished: false }]
 }
 
 export function bindSessionView(source: SessionViewService) {

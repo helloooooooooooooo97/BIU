@@ -212,6 +212,71 @@ export class AgentLoop implements AgentRunner {
     let chunkChannel: 'text' | 'reasoning' = 'text'
     let chunkFlush: Promise<void> = Promise.resolve()
     let chunkTimer: ReturnType<typeof setTimeout> | null = null
+    let toolPreviewSeq = 0
+    const toolPreviewSeqById = new Map<string, number>()
+    const toolPreviewSent = new Set<string>()
+    let toolPreviewBuf = new Map<string, { id: string; name: string; arguments: string }>()
+    let toolPreviewTimer: ReturnType<typeof setTimeout> | null = null
+
+    const emitToolPreview = (call: { id: string; name: string; arguments: string }) => {
+      if (this.signal.aborted) return
+      let seq = toolPreviewSeqById.get(call.id)
+      if (seq == null) {
+        toolPreviewSeq -= 1
+        seq = toolPreviewSeq
+        toolPreviewSeqById.set(call.id, seq)
+      }
+      this.ctx.emit('session/event', {
+        sessionId: this.sessionId,
+        event: {
+          type: 'tool/call',
+          id: call.id,
+          name: call.name,
+          arguments: call.arguments,
+          partial: true,
+          seq,
+          ts: Date.now(),
+        },
+      })
+    }
+
+    const flushToolPreviews = () => {
+      if (toolPreviewTimer != null) {
+        clearTimeout(toolPreviewTimer)
+        toolPreviewTimer = null
+      }
+      if (!toolPreviewBuf.size) return
+      const pending = [...toolPreviewBuf.values()]
+      toolPreviewBuf = new Map()
+      for (const call of pending) emitToolPreview(call)
+    }
+
+    const clearToolPreviews = () => {
+      if (toolPreviewTimer != null) {
+        clearTimeout(toolPreviewTimer)
+        toolPreviewTimer = null
+      }
+      toolPreviewBuf.clear()
+      toolPreviewSent.clear()
+      toolPreviewSeqById.clear()
+    }
+
+    const queueToolPreview = (call: { id: string; name: string; arguments: string }) => {
+      if (this.signal.aborted || !call.id || !call.name) return
+      if (chunkBuf) void flushChunks()
+      if (!toolPreviewSent.has(call.id)) {
+        toolPreviewSent.add(call.id)
+        emitToolPreview(call)
+        return
+      }
+      toolPreviewBuf.set(call.id, call)
+      if (toolPreviewTimer != null) return
+      toolPreviewTimer = setTimeout(() => {
+        toolPreviewTimer = null
+        flushToolPreviews()
+      }, 64)
+    }
+
     const flushChunks = () => {
       if (chunkTimer != null) {
         clearTimeout(chunkTimer)
@@ -289,13 +354,19 @@ export class AgentLoop implements AgentRunner {
         onReasoningDelta: (text) => {
           queueChunk(text, 'reasoning')
         },
+        onToolDelta: (call) => {
+          queueToolPreview(call)
+        },
       }
       try {
         reply = await this.llm.chat(messages, this.ctx.tools.schemas(), this.signal, chatOptions)
+        clearToolPreviews()
         await flushChunks()
       } catch (error) {
+        clearToolPreviews()
         await flushChunks()
         const recovered = await this.recoverLlmChat(session, messages, error, chatOptions)
+        clearToolPreviews()
         if (recovered.kind === 'cancel') {
           await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
           this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle' })
