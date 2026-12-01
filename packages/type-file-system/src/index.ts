@@ -1209,6 +1209,6 @@ declare module 'cordis' {
     database: Database
   }
   interface Events {
-    'database/change'(): void
+    'database/change'(path?: string): void
   }
 }

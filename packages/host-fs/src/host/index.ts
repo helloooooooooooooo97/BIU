@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:pa
 import { Service, type Context } from 'cordis'
 import { currentSessionId } from '@biu/host-sessions/scope'
 import { cloudUserWorkRoot, resolveCloudProjectSync } from '@biu/host-plugin-loader/cloud-folders'
+import { getSessionsPort } from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import {
   STR_REPLACE_EDITOR_DESCRIPTION,
@@ -68,8 +69,7 @@ export class FsService extends Service {
   private sessionProjectRawPath() {
     const sessionId = currentSessionId()
     if (!sessionId) return null
-    const sessions = this.ctx.get('sessions') as { peek?: (id: string) => { project?: { path?: string } } | undefined } | undefined
-    const path = sessions?.peek?.(sessionId)?.project?.path
+    const path = getSessionsPort(this.ctx)?.peek?.(sessionId)?.project?.path
     return path ? String(path).trim() || null : null
   }
 

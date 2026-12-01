@@ -1,6 +1,7 @@
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve as pathResolve, sep } from 'node:path'
 import { assetsRootPath, dataHome, migrateLegacyPageDir } from '@biu/host-plugin-loader/data-dir'
+import { getFsPort, type FsPort } from '@biu/host-plugin-loader/ports'
 import type { Context } from 'cordis'
 import type { CollectionSpec } from '@biu/type-file-system'
 import { PagesStore, type WorkspaceFs } from './store.ts'
@@ -123,31 +124,27 @@ function localWorkspaceFs(root: string): WorkspaceFs {
 
 export function apply(ctx: Context) {
   // 页面落到工作区 `.biu`（与 file-system / sessions 同一数据目录的父目录）。
-  // 用 defaultRoot，不随 Session 绑定项目路径漂移；云端 profile 不加载 host-fs 时直接以 dataHome() 读写。
-  const hostFs = (() => {
-    try {
-      return ctx.get('fs') as {
-        workspace: { resolve: (p: string) => string }
-        resolveIn: (r: string, p: string) => string
-        readIn: (r: string, p: string) => Promise<string>
-        writeIn: (r: string, p: string, c: string) => Promise<unknown>
-        listIn: (r: string, p: string) => Promise<string[]>
-      } | undefined
-    } catch {
-      return undefined
+  // 用 defaultRoot，不随 Session 绑定项目路径漂移；通过 ctx.inject(['fs']) 响应式绑定 host-fs，
+  // 避免启动顺序变化时静默绕过 host-fs；云端 profile 不加载 host-fs 时以 localWorkspaceFs 读写。
+  let activeHostFs: FsPort | undefined = getFsPort(ctx)
+  ctx.inject(['fs'], (inner) => {
+    const bound = getFsPort(inner)
+    if (!bound) return
+    activeHostFs = bound
+    return () => {
+      if (activeHostFs === bound) activeHostFs = undefined
     }
-  })()
-  const workspaceRoot = hostFs ? hostFs.workspace.resolve('.') : dataHome()
+  })
+  const workspaceRoot = activeHostFs ? activeHostFs.workspace.resolve('.') : dataHome()
   const root = process.env.VITEST ? workspaceRoot : dataHome()
   if (root !== workspaceRoot) migrateLegacyPageDir(workspaceRoot, root)
-  const fs: WorkspaceFs = hostFs
-    ? {
-        resolve: (rel) => hostFs.resolveIn(root, rel),
-        read: (rel) => hostFs.readIn(root, rel),
-        write: (rel, content) => hostFs.writeIn(root, rel, content),
-        list: (rel) => hostFs.listIn(root, rel ?? '.'),
-      }
-    : localWorkspaceFs(root)
+  const fallbackFs = localWorkspaceFs(root)
+  const fs: WorkspaceFs = {
+    resolve: (rel) => (activeHostFs ? activeHostFs.resolveIn(root, rel) : fallbackFs.resolve(rel)),
+    read: (rel) => (activeHostFs ? activeHostFs.readIn(root, rel) : fallbackFs.read(rel)),
+    write: (rel, content) => (activeHostFs ? activeHostFs.writeIn(root, rel, content) : fallbackFs.write(rel, content)),
+    list: (rel) => (activeHostFs ? activeHostFs.listIn(root, rel ?? '.') : fallbackFs.list(rel)),
+  }
   const store = new PagesStore(fs, assetsRootPath(root))
   const index = new PageBlocksIndex(store)
   ctx.database.register(pagesCollection(store, index))

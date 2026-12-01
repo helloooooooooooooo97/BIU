@@ -35,13 +35,28 @@ export interface AccountStorePort {
     pagePrefs?: Record<string, unknown>
   }
   collectionRecordOwners?(workspaceId: string, collection: string): Map<string, string>
+  isRecordTakenByOtherWorkspace?(workspaceId: string, collection: string, recordId: string): boolean
   memberRole?(accountId: string, workspaceId: string): string | null
   canManageWorkspaceActivation?(accountId: string, workspaceId: string): boolean
   activations?: ResourceActivationStore
 }
 
+export type AccountActorPort =
+  | { type: 'account'; accountId: string; workspaceId: string }
+  | { type: 'agent' | 'mcp'; accountId: string; delegatedBy: string; workspaceId: string }
+
+export interface AccountAuthorizationPort {
+  currentActor?(): AccountActorPort | null
+  authorize?(
+    actor: AccountActorPort,
+    action: 'resource:read' | 'resource:list' | 'resource:update' | 'resource:delete' | 'resource:create',
+    target: { type: 'record'; workspaceId: string; collection: string; recordId: string },
+  ): { allowed: boolean; reason?: string }
+}
+
 export interface AccountServicePort {
   store?: AccountStorePort
+  authorization?: AccountAuthorizationPort
   workspaceLocation?(workspaceId: string): 'device' | 'cloud'
   cloudConnection?(localAccountId: string): { origin: string; token: string } | null
   linkedCloud?(localAccountId?: string): { origin: string; token: string } | null
@@ -62,7 +77,54 @@ export interface ChatServicePort {
 }
 
 export interface NoticesServicePort {
-  markSourceRead?(key: string): void
+  markSourceRead?(key: string): unknown
+  push?(input: {
+    title: string
+    body?: string
+    kind: 'approval' | 'task' | 'session' | 'channel' | 'system' | 'access_request' | string
+    href?: string
+    sourceKey?: string
+    accountId?: string
+    workspaceId?: string
+    content?: unknown
+  }): unknown
+  updateBySource?(
+    sourceKey: string,
+    workspaceId: string,
+    updater: (prev: { title: string; body: string; content?: unknown; read: boolean }) => {
+      title?: string
+      body?: string
+      content?: unknown
+      read?: boolean
+    },
+  ): number
+}
+
+export interface PluginStorePort {
+  list?(): Promise<Array<{ id: string; name: string; enabled: boolean; builtin?: boolean }>>
+  syncActivationMount?(id: string): Promise<void>
+  openPlugin?(id: string): Promise<unknown>
+  close?(id: string): Promise<void>
+  isBuiltin?(id: string): boolean
+  isTakenDown?(pluginId: string): boolean
+}
+
+export interface McpPort {
+  listServers?(): Array<{
+    id: string
+    status: string
+    enabled: boolean
+    builtin: boolean
+    toolCount: number
+    totalToolCount: number
+    error?: string
+  }>
+  configOf?(id: string): { enabled: boolean }
+  syncActivationConnection?(id: string): Promise<void>
+}
+
+export interface SkillsPort {
+  list?(): Array<{ id: string; name: string; description: string; source: string; enabled: boolean }>
 }
 
 export interface HttpBroadcastPort {
@@ -71,9 +133,56 @@ export interface HttpBroadcastPort {
 }
 
 export interface SessionsPort {
-  peek?(id: string): { events?: Array<{ type?: string; turn?: number; [key: string]: unknown }>; [key: string]: unknown } | undefined
-  get?(id: string): Promise<{ events?: Array<{ type?: string; turn?: number; [key: string]: unknown }>; [key: string]: unknown } | undefined>
+  peek?(id: string): {
+    events?: Array<{ type?: string; turn?: number; [key: string]: unknown }>
+    project?: { path?: string; [key: string]: unknown }
+    [key: string]: unknown
+  } | undefined
+  get?(id: string): Promise<{
+    events?: Array<{ type?: string; turn?: number; [key: string]: unknown }>
+    project?: { path?: string; [key: string]: unknown }
+    [key: string]: unknown
+  } | undefined>
   append?(id: string, body: unknown): Promise<unknown>
+}
+
+export interface DatabasePort {
+  touchActor?(collection: string, recordId: string): Promise<void>
+  notifyShareChange?(): void
+  bump?(path?: string): void
+  collectionsList?(): Array<{ id: string; path: string; label?: string; view?: unknown }>
+  purgeWorkspaceCaches?(path?: string): void
+  list?(
+    path: string,
+    filter?: Record<string, unknown>,
+    page?: { columns?: string[]; limit?: number; offset?: number },
+  ): Promise<{ items?: Array<Record<string, unknown>> }>
+  read?(path: string): Promise<{ value?: Record<string, unknown> }>
+  action?(
+    path: string,
+    actionId: string,
+    args?: Record<string, unknown>,
+  ): Promise<{ result?: Record<string, unknown> }>
+  collection?(path: string):
+    | {
+        label?: string
+        schema?: { labelField?: string }
+        get?: (id: string) => Promise<Record<string, unknown> | null> | Record<string, unknown> | null
+      }
+    | undefined
+  viewCatalog?: { viewsFor(path: string): Array<{ id?: unknown; name?: unknown }> }
+}
+
+export interface FsPort {
+  workspace: { resolve: (p: string) => string }
+  resolveIn: (r: string, p: string) => string
+  readIn: (r: string, p: string) => Promise<string>
+  writeIn: (r: string, p: string, c: string) => Promise<unknown>
+  listIn: (r: string, p: string) => Promise<string[]>
+}
+
+export interface LlmPort {
+  forConfig?<TConfig = unknown, TClient = unknown>(config: TConfig): TClient
 }
 
 export interface ToolsInvokePort {
@@ -197,10 +306,34 @@ export function getAgentsPort(ctx: Context): AgentsPort | undefined {
   return safeGet<AgentsPort>(ctx, 'agents')
 }
 
+export function getDatabasePort(ctx: Context): DatabasePort | undefined {
+  return safeGet<DatabasePort>(ctx, 'database')
+}
+
+export function getFsPort(ctx: Context): FsPort | undefined {
+  return safeGet<FsPort>(ctx, 'fs')
+}
+
+export function getLlmPort(ctx: Context): LlmPort | undefined {
+  return safeGet<LlmPort>(ctx, 'llm')
+}
+
 export function getRealtimePort(ctx: Context): RealtimeBusPort | undefined {
   return safeGet<RealtimeBusPort>(ctx, 'realtime')
 }
 
 export function getBlobPort(ctx: Context): BlobStorePort | undefined {
   return safeGet<BlobStorePort>(ctx, 'blob')
+}
+
+export function getPluginStorePort(ctx: Context): PluginStorePort | undefined {
+  return safeGet<PluginStorePort>(ctx, 'pluginStore')
+}
+
+export function getMcpPort(ctx: Context): McpPort | undefined {
+  return safeGet<McpPort>(ctx, 'mcp')
+}
+
+export function getSkillsPort(ctx: Context): SkillsPort | undefined {
+  return safeGet<SkillsPort>(ctx, 'skills')
 }

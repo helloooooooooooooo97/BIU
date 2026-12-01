@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useEffect, useMemo, useRef, useSyncExternalStore, type ComponentType } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type ComponentType } from 'react'
 import { CircleStackIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { RecordIconView } from '@biu/biu-ui/record-icon'
 import type { SlotProps } from '@biu/types/slots'
@@ -21,6 +21,7 @@ import {
   subscribeInspectorAgentWorking,
   subscribeInspectorDbPath,
 } from './inspector-db-route.ts'
+import { useCordisService } from '@biu/web-slots'
 import { useDatabaseUi } from './database-ui.ts'
 import { TableGlyph } from './nav-glyphs.tsx'
 import { paintCollectionViews, viewsForRegisteredCollection } from './collection-nav.ts'
@@ -56,21 +57,22 @@ type InspectorSnapshot = {
 
 let snapshotRef: InspectorSnapshot | undefined
 
-export function bindInspectorSnapshot(source: InspectorSnapshot) {
+export function bindInspectorSnapshot(source: InspectorSnapshot | undefined) {
   snapshotRef = source
 }
 
-function subscribeInspectorSnapshot(fn: () => void) {
-  if (!snapshotRef) return () => undefined
-  return snapshotRef.subscribe(fn)
-}
-
-function readInspectorCollections() {
-  return (snapshotRef?.get().collections ?? EMPTY_COLLECTIONS) as CollectionInfo[]
-}
-
 function useInspectorCollections() {
-  return useSyncExternalStore(subscribeInspectorSnapshot, readInspectorCollections, () => EMPTY_COLLECTIONS)
+  const scoped = useCordisService<InspectorSnapshot>('snapshot')
+  const source = scoped ?? snapshotRef
+  const subscribe = useCallback(
+    (fn: () => void) => (source ? source.subscribe(fn) : () => undefined),
+    [source],
+  )
+  const getSnapshot = useCallback(
+    () => ((source?.get().collections ?? EMPTY_COLLECTIONS) as CollectionInfo[]),
+    [source],
+  )
+  return useSyncExternalStore(subscribe, getSnapshot, () => EMPTY_COLLECTIONS)
 }
 
 let viewTick = 0

@@ -49,6 +49,7 @@ import {
   runWithRequestWorkspace,
   writeEditorContent,
 } from '@biu/host-plugin-loader/data-dir'
+import { getHttpPort } from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 
 const rbacEnforced = () => getRuntimePolicy().authzMode === 'rbac'
@@ -409,7 +410,10 @@ export class PluginStoreService extends Service {
         ? defaultVersionsDir()
         : join(dirname(resolve(pluginDir)), '.plugin-versions'))
     this.versionStore = new PluginVersionStore(this.versionsDir)
-    this.ctx.on('dispose', registerBuiltinPluginLookup((id) => this.isBuiltin(id)))
+    this.ctx.effect(
+      () => registerBuiltinPluginLookup((id) => this.isBuiltin(id)),
+      'pluginStore.builtinLookup',
+    )
   }
 
   private withPluginOpLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
@@ -454,12 +458,15 @@ export class PluginStoreService extends Service {
     mkdirSync(this.sandboxDir, { recursive: true })
     try {
       this.sandboxWatch = watch(this.sandboxDir, { recursive: true }, () => this.notifySandboxChanged())
-      this.ctx.on('dispose', () => {
-        this.sandboxWatch?.close()
-        this.sandboxWatch = null
-        if (this.sandboxNotifyTimer) clearTimeout(this.sandboxNotifyTimer)
-        this.sandboxNotifyTimer = null
-      })
+      this.ctx.effect(
+        () => () => {
+          this.sandboxWatch?.close()
+          this.sandboxWatch = null
+          if (this.sandboxNotifyTimer) clearTimeout(this.sandboxNotifyTimer)
+          this.sandboxNotifyTimer = null
+        },
+        'pluginStore.sandboxWatch',
+      )
     } catch {
       /* 监听失败时，打开表格仍会拉取磁盘 */
     }
@@ -470,12 +477,7 @@ export class PluginStoreService extends Service {
     this.sandboxNotifyTimer = setTimeout(() => {
       this.sandboxNotifyTimer = null
       this.invalidateList()
-      let http: { broadcast?: (type: string, payload: unknown) => void } | undefined
-      try {
-        http = this.ctx.get('http') as { broadcast?: (type: string, payload: unknown) => void } | undefined
-      } catch {
-        return
-      }
+      const http = getHttpPort(this.ctx)
       http?.broadcast?.('database', { ts: Date.now(), collection: '/plugins' })
     }, 80)
   }
@@ -543,13 +545,9 @@ export class PluginStoreService extends Service {
   }
 
   private broadcastPluginUpdate() {
-    try {
-      const http = this.ctx.get('http') as { broadcast?: (type: string, payload: unknown) => void } | undefined
-      http?.broadcast?.('database', { ts: Date.now(), collection: '/plugins' })
-      http?.broadcast?.('plugins/changed', { ts: Date.now() })
-    } catch {
-      /* http service may not exist in unit tests */
-    }
+    const http = getHttpPort(this.ctx)
+    http?.broadcast?.('database', { ts: Date.now(), collection: '/plugins' })
+    http?.broadcast?.('plugins/changed', { ts: Date.now() })
   }
 
   isTakenDown(id: string): boolean {

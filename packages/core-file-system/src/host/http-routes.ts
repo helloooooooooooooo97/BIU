@@ -10,7 +10,7 @@ import {
 } from '@biu/host-plugin-loader/data-dir'
 import { getAccountService, type AccountService } from '@biu/host-account'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
-import { getToolsPort } from '@biu/host-plugin-loader/ports'
+import { getPluginStorePort, getToolsPort } from '@biu/host-plugin-loader/ports'
 import { hostPluginDevDir, hostPluginDir, hostPluginVersionsDir } from '@biu/host-plugin-loader/env'
 import { asPublicProfile, writeWorkspaceProfile } from './workspace-profile.ts'
 import { DATABASE_CHANNEL, databaseChannelPayload, normalizeSchemaPack } from '@biu/type-file-system'
@@ -1386,7 +1386,7 @@ export function registerDatabaseHttpRoutes(
     if (!share.sharePlugins || !isSharePluginId(id)) return false
     const collabStore = resolveShareCollabStore()
     if (collabStore?.isPluginTakenDown?.(id)) return false
-    const pluginStore = ctx.get('pluginStore' as never) as { isTakenDown?: (pluginId: string) => boolean } | undefined
+    const pluginStore = getPluginStorePort(ctx)
     if (pluginStore?.isTakenDown?.(id)) return false
     const workspaceId = share.workspaceId || currentRequestWorkspaceId() || collabStore?.activeWorkspaceId?.() || ''
     const includeAllViewRecords = isLocalDeviceShare(workspaceId)

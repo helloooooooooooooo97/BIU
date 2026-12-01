@@ -3,7 +3,12 @@ import { Service, type Context } from 'cordis'
 import { hostRemoteOrigin } from '@biu/host-plugin-loader/env'
 import { biuSqlitePath, currentAccountId, eventsSqlitePath, openAndMigrateBiu, openAndMigrateEvents } from '@biu/host-plugin-loader/data-dir'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
-import { getRealtimePort, type AccountServicePort } from '@biu/host-plugin-loader/ports'
+import {
+  getDatabasePort,
+  getNoticesPort,
+  getRealtimePort,
+  type AccountServicePort,
+} from '@biu/host-plugin-loader/ports'
 import { emitTenantRevoked, emitWorkspaceDeleted } from '@biu/host-plugin-loader/tenant-state'
 import { resolveScopedWorkspaceId } from '@biu/host-plugin-loader/runtime'
 import type { RouteContext } from '@biu/types/http'
@@ -93,7 +98,7 @@ export class AccountService extends Service implements AccountServicePort {
         ),
       ),
     )
-    ctx.on('dispose', () => db.close())
+    ctx.effect(() => () => db.close(), 'host-account.db')
   }
 
   configuredCloudOrigin(): string {
@@ -1199,21 +1204,7 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
       days: Number.isFinite(days) ? days : 182,
       limit: Number.isFinite(limit) ? limit : 80,
     })
-    type DatabaseLookup = {
-      collection?: (path: string) => { label?: string; schema?: { labelField?: string } } | undefined
-      list?: (
-        path: string,
-        filter?: Record<string, unknown>,
-        page?: { columns?: string[]; limit?: number; offset?: number },
-      ) => Promise<{ items?: Array<Record<string, unknown>> }>
-      viewCatalog?: { viewsFor(path: string): Array<{ id?: unknown; name?: unknown }> }
-    }
-    let db: DatabaseLookup | undefined
-    try {
-      db = ctx.get('database') as DatabaseLookup | undefined
-    } catch {
-      db = undefined
-    }
+    const db = getDatabasePort(ctx)
     const titleMap = new Map<string, string>()
     for (const item of data.recent) {
       const key = `${item.collection}\t${item.recordId}`
@@ -1319,12 +1310,7 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
     const collection = String(route.query.get('collection') ?? '')
     const result = account.store.recordAccess(me.id, collection, String(route.query.get('recordId') ?? ''))
     if (result.inheritance?.ancestors?.length || result.inheritance?.parent) {
-      let db: { read?: (path: string) => Promise<{ value?: Record<string, unknown> }> } | undefined
-      try {
-        db = ctx.get('database') as typeof db
-      } catch {
-        db = undefined
-      }
+      const db = getDatabasePort(ctx)
       if (db?.read) {
         const titleCache = new Map<string, string>()
         const resolveTitle = async (col: string, recId: string) => {
@@ -1364,12 +1350,7 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
 
   const broadcastAccessChange = (workspaceId: string, scope: 'views' | 'records', path?: string) => {
     const cleanPath = String(path ?? '').trim()
-    try {
-      const db = ctx.get('database') as { purgeWorkspaceCaches?: (p?: string) => void } | undefined
-      db?.purgeWorkspaceCaches?.(cleanPath || undefined)
-    } catch {
-      /* database 服务未注册时忽略 */
-    }
+    getDatabasePort(ctx)?.purgeWorkspaceCaches?.(cleanPath || undefined)
     const payload =
       scope === 'views'
         ? { ts: Date.now(), scope: 'views' as const, views: true, ...(cleanPath ? { path: cleanPath } : {}) }
@@ -1528,42 +1509,11 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
           ? '可评论'
           : '可查看'
 
-  type NoticesBridge = {
-    push?: (input: {
-      title: string
-      body?: string
-      kind: 'approval' | 'task' | 'session'
-      href?: string
-      sourceKey: string
-      accountId?: string
-      workspaceId?: string
-      content?: unknown
-    }) => unknown
-    updateBySource?: (
-      sourceKey: string,
-      workspaceId: string,
-      updater: (prev: { title: string; body: string; content?: unknown; read: boolean }) => {
-        title?: string
-        body?: string
-        content?: unknown
-        read?: boolean
-      },
-    ) => number
-  }
-
-  const noticesBridge = (): NoticesBridge | undefined => {
-    try {
-      return ctx.get('notices' as never) as NoticesBridge | undefined
-    } catch {
-      return undefined
-    }
-  }
+  const noticesBridge = () => getNoticesPort(ctx)
 
   const resolveRecordTitleForNotice = async (collection: string, recordId: string): Promise<string> => {
     try {
-      const db = ctx.get('database') as {
-        collection?: (path: string) => { get?: (id: string) => Promise<Record<string, unknown> | null> | Record<string, unknown> | null } | undefined
-      } | undefined
+      const db = getDatabasePort(ctx)
       const row = await db?.collection?.(collection)?.get?.(recordId)
       const title = String(row?.title ?? row?.name ?? '').trim()
       if (title) return title

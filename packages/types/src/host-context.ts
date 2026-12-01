@@ -23,6 +23,7 @@ import type { LspService } from '@biu/host-lsp'
 import type { WebService } from '@biu/host-web'
 import type { SubagentsService } from '@biu/host-agents/subagents'
 import type { RealtimeBusPort, BlobStorePort } from '@biu/host-plugin-loader/ports'
+import type { TenantRevokedEvent, WorkspaceDeletedEvent } from '@biu/host-plugin-loader/tenant-state'
 import type { SnapshotService } from '@biu/web-snapshot'
 import type { SessionViewService } from '@biu/web-session-view'
 import type { ProjectViewService } from '@biu/web-slots/project-view'
@@ -84,5 +85,8 @@ declare module 'cordis' {
     'fs/write'(path: string): void
     'fs/list'(path: string): void
     'sandbox/wrap'(payload: { argv: string[]; cwd: string }): void
+    'database/change'(path?: string): void
+    'tenant/revoked'(payload: TenantRevokedEvent): void
+    'workspace/deleted'(payload: WorkspaceDeletedEvent): void
   }
 }

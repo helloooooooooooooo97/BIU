@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore, type ReactNode } from 'react'
+import type { Context } from 'cordis'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { BrandMascot } from '@biu/public-mascot'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
@@ -20,18 +21,26 @@ function subscribeShareOwnerExtras(onStore: () => void) {
   }
 }
 
-function listShareOwnerExtras() {
+export function listShareOwnerExtras() {
   return extraList
 }
 
-/** 分享页右下角名片扩展点：联系方式、slogan 等由插件挂上来。 */
-export function registerShareOwnerExtra(id: string, render: () => ReactNode) {
-  extras.set(id, render)
-  emitShareOwnerExtras()
-  return () => {
-    extras.delete(id)
+/** 分享页右下角名片扩展点：联系方式、slogan 等由插件挂上来。传入 ctx 时随插件 Fiber 自动回收。 */
+export function registerShareOwnerExtra(id: string, render: () => ReactNode, ctx?: Context) {
+  const mount = () => {
+    extras.set(id, render)
     emitShareOwnerExtras()
+    return () => {
+      if (extras.get(id) === render) {
+        extras.delete(id)
+        emitShareOwnerExtras()
+      }
+    }
   }
+  if (ctx) {
+    return ctx.effect(mount, `share-owner-extra:${id}`)
+  }
+  return mount()
 }
 
 export function ShareOwnerCorner({

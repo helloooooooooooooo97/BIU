@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
+import { CordisProvider } from '@biu/web-slots'
 import { parseSharePath } from '../packages/core-file-system/src/share-snapshot.ts'
 import { ShareRoot } from '../packages/core-file-system/src/web/share-page.tsx'
 import { applyStoredTheme } from '@biu/web-app-shell/theme'
@@ -16,10 +17,12 @@ export function mountShareApp(el: HTMLElement) {
   document.documentElement.classList.add('share')
   applyStoredTheme()
   applyPagePrefs()
-  bootShareRuntime()
+  const shareCtx = bootShareRuntime()
   createRoot(el).render(
-    <BrowserRouter>
-      <ShareRoot chromeFor={shareChromeFor} loadPlugins={loadSharePagePlugins} />
-    </BrowserRouter>,
+    <CordisProvider ctx={shareCtx}>
+      <BrowserRouter>
+        <ShareRoot chromeFor={shareChromeFor} loadPlugins={loadSharePagePlugins} />
+      </BrowserRouter>
+    </CordisProvider>,
   )
 }

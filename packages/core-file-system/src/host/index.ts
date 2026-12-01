@@ -1285,7 +1285,7 @@ export class DatabaseService extends Service implements Database {
 
   notifyTagCatalog() {
     this.clearVisibleCaches()
-    ;(this.ctx.emit as (event: string, ...args: unknown[]) => void)('database/change', TAGS_COLLECTION_PATH)
+    this.ctx.emit('database/change', TAGS_COLLECTION_PATH)
     const http = getHttpPort(this.ctx)
     const workspaceId = resolveScopedWorkspaceId(this.ctx)
     const accountId = currentAccountId()
@@ -1333,7 +1333,7 @@ export class DatabaseService extends Service implements Database {
 
   notifyViewCatalog(path?: string) {
     this.clearVisibleCaches(VIEWS_COLLECTION_PATH)
-    ;(this.ctx.emit as (event: string, ...args: unknown[]) => void)('database/change', VIEWS_COLLECTION_PATH)
+    this.ctx.emit('database/change', VIEWS_COLLECTION_PATH)
     const http = getHttpPort(this.ctx)
     const recPath = String(path ?? '').trim()
     const workspaceId = resolveScopedWorkspaceId(this.ctx)
@@ -1379,7 +1379,7 @@ export class DatabaseService extends Service implements Database {
   bump(path?: string) {
     if (this.batchBumpDepth > 0) return
     this.clearVisibleCaches(path)
-    ;(this.ctx.emit as (event: string, ...args: unknown[]) => void)('database/change', path)
+    this.ctx.emit('database/change', path)
     const workspaceId = resolveScopedWorkspaceId(this.ctx)
     const accountId = currentAccountId()
     const key = `${workspaceId}\0${accountId}`
@@ -3580,8 +3580,7 @@ export class DatabaseService extends Service implements Database {
         await this.ctx.get('contentTurns')?.recordEdit(path, before, after, title)
       },
       broadcast: (type, payload) => {
-        const http = this.ctx.get('http') as { broadcast?: (type: string, payload: unknown) => void } | undefined
-        http?.broadcast?.(type, payload)
+        getHttpPort(this.ctx)?.broadcast?.(type, payload)
       },
     }
   }
@@ -3609,7 +3608,7 @@ export function apply(ctx: Context) {
   const savedViews = new SavedViewsStore()
   savedViews.open(process.env.VITEST ? ':memory:' : biuSqlitePath())
   db.savedViews = savedViews
-  ctx.on('workspace/deleted' as never, ({ workspaceId }: { workspaceId?: string }) => {
+  ctx.on('workspace/deleted', ({ workspaceId }) => {
     if (workspaceId) savedViews.clearWorkspace(workspaceId)
     db.purgeWorkspaceCaches()
   })

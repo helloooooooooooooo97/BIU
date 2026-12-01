@@ -10,41 +10,18 @@ import {
   type ActivationTargetMode,
 } from '@biu/host-plugin-loader/activation'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
+import {
+  getDatabasePort,
+  getHttpPort,
+  getMcpPort,
+  getPluginStorePort,
+  getSkillsPort,
+} from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import type { RouteContext } from '@biu/types/http'
 import type { AccountService } from './index.ts'
 import { CollabError } from './store.ts'
 import { bearer, fail } from './route-helpers.ts'
-
-type DbPort = {
-  list?: (path: string, opts?: Record<string, unknown>) => Promise<{ items?: Array<Record<string, unknown>> }>
-}
-
-type PluginStorePort = {
-  list?: () => Promise<Array<{ id: string; name: string; enabled: boolean; builtin?: boolean }>>
-  syncActivationMount?: (id: string) => Promise<void>
-  openPlugin?: (id: string) => Promise<unknown>
-  close?: (id: string) => Promise<void>
-  isBuiltin?: (id: string) => boolean
-}
-
-type McpPort = {
-  listServers?: () => Array<{
-    id: string
-    status: string
-    enabled: boolean
-    builtin: boolean
-    toolCount: number
-    totalToolCount: number
-    error?: string
-  }>
-  configOf?: (id: string) => { enabled: boolean }
-  syncActivationConnection?: (id: string) => Promise<void>
-}
-
-type SkillsPort = {
-  list?: () => Array<{ id: string; name: string; description: string; source: string; enabled: boolean }>
-}
 
 function parseKind(raw: unknown): ActivationResourceKind | null {
   const s = String(raw ?? '').trim().toLowerCase()
@@ -85,7 +62,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
   const canRead = (accountId: string, workspaceId: string, rbac: boolean, kind: ActivationResourceKind, id: string) => {
     if (!rbac) return true
     if (kind === 'plugin') {
-      const pluginStore = ctx.get('pluginStore' as never) as PluginStorePort | undefined
+      const pluginStore = getPluginStorePort(ctx)
       if (pluginStore?.isBuiltin?.(id)) return true
     }
     if (kind === 'mcp' && id === 'echo') return true
@@ -99,7 +76,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
   const isRecordPrivate = (workspaceId: string, rbac: boolean, kind: ActivationResourceKind, id: string): boolean => {
     if (!rbac) return false
     if (kind === 'plugin') {
-      const pluginStore = ctx.get('pluginStore' as never) as PluginStorePort | undefined
+      const pluginStore = getPluginStorePort(ctx)
       if (pluginStore?.isBuiltin?.(id)) return false
     }
     if (kind === 'mcp' && id === 'echo') return false
@@ -114,7 +91,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
   }
 
   const listAgents = async (): Promise<Array<{ id: string; title: string }>> => {
-    const db = ctx.get('database' as never) as DbPort | undefined
+    const db = getDatabasePort(ctx)
     if (!db?.list) return []
     try {
       const res = await db.list('/agents', { limit: 200 })
@@ -128,7 +105,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
   }
 
   const broadcastCollection = (collection: string) => {
-    const http = ctx.get('http' as never) as { broadcast?: (type: string, payload: unknown) => void } | undefined
+    const http = getHttpPort(ctx)
     http?.broadcast?.('database', { ts: Date.now(), collection })
   }
 
@@ -156,10 +133,10 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       if (kind === 'plugin') {
         legacyEnabled = account.store.hasPluginLoad(actor.accountId, actor.workspaceId, id)
       } else if (kind === 'mcp') {
-        const mcp = ctx.get('mcp' as never) as McpPort | undefined
+        const mcp = getMcpPort(ctx)
         legacyEnabled = Boolean(mcp?.listServers?.().find((s) => s.id === id)?.enabled)
       } else {
-        const skills = ctx.get('skills' as never) as SkillsPort | undefined
+        const skills = getSkillsPort(ctx)
         legacyEnabled = Boolean(skills?.list?.().find((s) => s.id === id)?.enabled)
       }
       const effective = resolveViewerActivation(kind, bundle, legacyEnabled)
@@ -210,7 +187,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
           { type: 'record', workspaceId: actor.workspaceId, collection: '/agents', recordId: agentId },
         ).allowed
 
-      const mcpSvc = ctx.get('mcp' as never) as McpPort | undefined
+      const mcpSvc = getMcpPort(ctx)
       const mcpBundles = account.store.activations.bundlesForKind({
         workspaceId: actor.workspaceId,
         resourceKind: 'mcp',
@@ -256,7 +233,7 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
           }
         })
 
-      const skillSvc = ctx.get('skills' as never) as SkillsPort | undefined
+      const skillSvc = getSkillsPort(ctx)
       const skillBundles = account.store.activations.bundlesForKind({
         workspaceId: actor.workspaceId,
         resourceKind: 'skill',
@@ -389,10 +366,10 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
 
       // 触发运行时挂载 / 连接同步 + 广播表格刷新
       if (kind === 'plugin') {
-        const pluginStore = ctx.get('pluginStore' as never) as PluginStorePort | undefined
+        const pluginStore = getPluginStorePort(ctx)
         await pluginStore?.syncActivationMount?.(resourceId)
       } else if (kind === 'mcp') {
-        const mcpSvc = ctx.get('mcp' as never) as McpPort | undefined
+        const mcpSvc = getMcpPort(ctx)
         await mcpSvc?.syncActivationConnection?.(resourceId)
       }
       broadcastCollection(collectionForKind(kind))
@@ -540,10 +517,10 @@ export function registerActivationRoutes(ctx: Context, account: AccountService) 
       }
 
       if (kind === 'plugin') {
-        const pluginStore = ctx.get('pluginStore' as never) as PluginStorePort | undefined
+        const pluginStore = getPluginStorePort(ctx)
         await pluginStore?.syncActivationMount?.(resourceId)
       } else if (kind === 'mcp') {
-        const mcpSvc = ctx.get('mcp' as never) as McpPort | undefined
+        const mcpSvc = getMcpPort(ctx)
         await mcpSvc?.syncActivationConnection?.(resourceId)
       }
       broadcastCollection(collectionForKind(kind))
