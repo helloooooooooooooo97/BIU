@@ -51,6 +51,7 @@ import {
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import { getInspectorCaptionVersion, subscribeInspectorCaptions } from './inspector-captions.ts'
 import {
+  addCatalogTabToWorkbench,
   createCustomWorkbench,
   deleteCustomWorkbench,
   renameCustomWorkbench,
@@ -751,6 +752,14 @@ export const ChatSidebar = memo(function ChatSidebar({
     },
     [popoverClose],
   )
+  const handleAddWorkbenchCatalogTab = useCallback(
+    (id: string) => {
+      setExpandedWorkbenches((prev) => (prev[id] ? prev : { ...prev, [id]: true }))
+      addCatalogTabToWorkbench(id)
+      popoverClose?.()
+    },
+    [popoverClose],
+  )
 
   const list = (section: SidebarSection, rowKey: string, rows: SessionListItem[]) => (
     <WindowedSessionList
@@ -1074,6 +1083,24 @@ export const ChatSidebar = memo(function ChatSidebar({
                               <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{wb.name}</span>
                             </button>
                           </SidebarRowMain>
+                        )
+                      }
+                      trail={
+                        isEditing ? undefined : (
+                          <button
+                            type="button"
+                            className="sidebar-add"
+                            title="新建数据目录"
+                            aria-label={`在 ${wb.name} 新建数据目录`}
+                            data-testid={`sidebar-workbench-add-tab-${wb.id}`}
+                            onClick={(event) => {
+                              event.preventDefault()
+                              event.stopPropagation()
+                              handleAddWorkbenchCatalogTab(wb.id)
+                            }}
+                          >
+                            <PlusIcon {...chromeIcon} />
+                          </button>
                         )
                       }
                       menuItems={

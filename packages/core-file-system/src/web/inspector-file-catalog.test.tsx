@@ -141,7 +141,17 @@ test('InspectorFileCatalog persists views via /api/db/saved-views without list/s
   expect(mcpRow).toBeTruthy()
   const descCell = mcpRow!.querySelector('td[data-col-key="summary"]')
   expect(descCell).toBeTruthy()
+  // Clicking the row/cell itself does not open; matches other table views
   fireEvent.click(descCell!)
+  expect(picked).toEqual([])
+  // Hovering the row reveals the open icon button, and clicking it opens the collection
+  fireEvent.mouseEnter(mcpRow!)
+  const openBtn = await waitFor(() => {
+    const btn = mcpRow!.querySelector<HTMLButtonElement>('[data-testid="record-title-open"]')
+    expect(btn).toBeTruthy()
+    return btn!
+  })
+  fireEvent.click(openBtn)
   expect(picked).toEqual(['database:/mcp'])
   expect(dataFetches).toEqual([])
 
