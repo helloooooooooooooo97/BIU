@@ -9,8 +9,21 @@ import { HUB_CHANGE } from '@biu/types/http'
 import { runWithToolOrigin } from '@biu/host-tools'
 import { currentAccountId, currentRequestWorkspaceId, runWithPlugin } from '@biu/host-plugin-loader/data-dir'
 import { getAccountPort } from '@biu/host-plugin-loader/ports'
+import { wrapStorePlugin } from './store-context.ts'
 
 export { HUB_CHANGE }
+export {
+  STORE_ALLOWED_SERVICES,
+  STORE_BLOCKED_SERVICES,
+  STORE_RESERVED_ROUTE_PREFIXES,
+  STORE_RESERVED_WS_EXACT,
+  StoreCapabilityError,
+  assertStoreRouteAllowed,
+  assertStoreServicesAllowed,
+  assertStoreWsAllowed,
+  createRestrictedStoreContext,
+  wrapStorePlugin,
+} from './store-context.ts'
 
 const STATE = ['pending', 'loading', 'active', 'failed', 'disposed', 'unloading']
 
@@ -177,12 +190,16 @@ export class HubService extends Service {
   private async mount(id: string) {
     const record = this.forks.get(id)
     if (!record || (record.fiber && record.fiber.uid !== null)) return
-    const mount = () => {
+    if (isStorePackage(record.entry.packageName)) {
+      const wrapped = wrapStorePlugin(record.entry.plugin as Plugin, id)
+      runWithPlugin(id, () =>
+        runWithToolOrigin('store', () => {
+          record.fiber = this.ctx.plugin(wrapped, record.entry.config)
+        }),
+      )
+    } else {
       record.fiber = this.ctx.plugin(record.entry.plugin as Plugin, record.entry.config)
     }
-    if (isStorePackage(record.entry.packageName)) {
-      runWithPlugin(id, () => runWithToolOrigin('store', mount))
-    } else mount()
     await record.fiber
   }
 

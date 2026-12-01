@@ -1,0 +1,362 @@
+import type { Context, Plugin } from 'cordis'
+
+/**
+ * 商店插件（`store:*`）允许注入/访问的宿主服务白名单。
+ * 保持与现有 `.plugin-dev/` 合法插件（http/tools/sandbox/database/notices/chat/contentTurns）100% 兼容，
+ * 同时将所有敏感内核服务拒之门外。
+ */
+export const STORE_ALLOWED_SERVICES = new Set<string>([
+  'http',
+  'tools',
+  'database',
+  'sandbox',
+  'notices',
+  'chat',
+  'contentTurns',
+])
+
+/** 明确禁止商店插件接触或覆写的敏感内核服务集合。 */
+export const STORE_BLOCKED_SERVICES = new Set<string>([
+  'account',
+  'subprocess',
+  'shell',
+  'jobs',
+  'fs',
+  'sessions',
+  'sessionStore',
+  'agents',
+  'agentLoop',
+  'llm',
+  'terminals',
+  'lsp',
+  'mcp',
+  'skills',
+  'web',
+  'subagents',
+  'approvals',
+  'systemPrompt',
+  'hub',
+  'pluginStore',
+  'realtime',
+  'blob',
+  'taskDispatch',
+  'storage',
+])
+
+/** 禁止商店插件抢占或劫持的核心 HTTP 路由前缀。 */
+export const STORE_RESERVED_ROUTE_PREFIXES = [
+  '/api/account',
+  '/api/plugins',
+  '/api/plugin-store',
+  '/api/activations',
+  '/api/agents',
+  '/api/db',
+  '/api/snapshot',
+  '/api/runtime',
+  '/api/approvals',
+  '/api/mcp',
+  '/api/skills',
+  '/api/profile',
+  '/api/sessions',
+  '/api/chat',
+  '/api/channels',
+  '/api/notices',
+  '/api/share',
+  '/healthz',
+  '/readyz',
+] as const
+
+/** 禁止商店插件劫持的核心 WebSocket 路径。 */
+export const STORE_RESERVED_WS_EXACT = new Set<string>(['/ws', '/ws/share', '/ws/account'])
+
+/** 禁止商店插件调用的 HttpService 内核管理方法。 */
+const BLOCKED_HTTP_METHODS = new Set<string>([
+  'beginDrain',
+  'disconnectTenant',
+  'disconnectTenantSockets',
+  'disconnectRevokedSessions',
+  'broadcastAccount',
+  'broadcastAccounts',
+  'enqueueSessionEvent',
+  'flushSessionChunk',
+])
+
+/** 禁止商店插件伪造发送的特权内核事件。 */
+const BLOCKED_EMIT_EVENTS = new Set<string>([
+  'tenant/revoked',
+  'workspace/deleted',
+  'http/ready',
+  'http/share-ready',
+  'account/request',
+])
+
+export class StoreCapabilityError extends Error {
+  readonly pluginId: string
+  readonly capability: string
+
+  constructor(pluginId: string, capability: string, detail: string) {
+    super(`store plugin "${pluginId}" denied capability "${capability}": ${detail}`)
+    this.name = 'StoreCapabilityError'
+    this.pluginId = pluginId
+    this.capability = capability
+  }
+}
+
+function normalizePath(raw: string): string {
+  const trimmed = String(raw ?? '').trim()
+  if (!trimmed) return '/'
+  const withLeading = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+  const collapsed = withLeading.replace(/\/{2,}/g, '/')
+  return collapsed.length > 1 ? collapsed.replace(/\/+$/, '') : collapsed
+}
+
+export function assertStoreRouteAllowed(pluginId: string, pattern: string): void {
+  const normalized = normalizePath(pattern)
+  if (normalized === '/' || normalized === '/*') {
+    throw new StoreCapabilityError(pluginId, `http.route:${pattern}`, 'cannot hijack root route')
+  }
+  for (const prefix of STORE_RESERVED_ROUTE_PREFIXES) {
+    if (normalized === prefix || normalized.startsWith(`${prefix}/`)) {
+      throw new StoreCapabilityError(
+        pluginId,
+        `http.route:${pattern}`,
+        `route prefix "${prefix}" is reserved for kernel services`,
+      )
+    }
+  }
+}
+
+export function assertStoreWsAllowed(pluginId: string, path: string): void {
+  const normalized = normalizePath(path)
+  if (STORE_RESERVED_WS_EXACT.has(normalized)) {
+    throw new StoreCapabilityError(
+      pluginId,
+      `http.ws:${path}`,
+      `websocket path "${normalized}" is reserved for kernel services`,
+    )
+  }
+}
+
+export function extractInjectNames(injectSpec: unknown): string[] {
+  if (!injectSpec) return []
+  if (Array.isArray(injectSpec)) {
+    return injectSpec.map((item) => String(item).trim()).filter(Boolean)
+  }
+  if (typeof injectSpec === 'object') {
+    const obj = injectSpec as Record<string, unknown>
+    const names = new Set<string>()
+    if (Array.isArray(obj.required)) {
+      for (const item of obj.required) names.add(String(item).trim())
+    }
+    if (Array.isArray(obj.optional)) {
+      for (const item of obj.optional) names.add(String(item).trim())
+    }
+    if (!('required' in obj) && !('optional' in obj)) {
+      for (const key of Object.keys(obj)) names.add(key.trim())
+    }
+    return [...names].filter(Boolean)
+  }
+  return []
+}
+
+export function assertStoreServicesAllowed(pluginId: string, serviceNames: Iterable<string>): void {
+  for (const service of serviceNames) {
+    if (STORE_BLOCKED_SERVICES.has(service) || !STORE_ALLOWED_SERVICES.has(service)) {
+      throw new StoreCapabilityError(
+        pluginId,
+        `service:${service}`,
+        `service "${service}" is not permitted for store plugins`,
+      )
+    }
+  }
+}
+
+function createRestrictedHttp(rawHttp: Record<string, unknown>, pluginId: string): Record<string, unknown> {
+  return new Proxy(rawHttp, {
+    get(target, prop, receiver) {
+      if (typeof prop === 'string') {
+        if (BLOCKED_HTTP_METHODS.has(prop)) {
+          return () => {
+            throw new StoreCapabilityError(
+              pluginId,
+              `http.${prop}`,
+              `privileged http method "${prop}" is not permitted for store plugins`,
+            )
+          }
+        }
+        if (prop === 'route') {
+          return (method: string, pattern: string, ...rest: unknown[]) => {
+            assertStoreRouteAllowed(pluginId, pattern)
+            return (target.route as (...args: unknown[]) => unknown).call(target, method, pattern, ...rest)
+          }
+        }
+        if (prop === 'ws') {
+          return (path: string, ...rest: unknown[]) => {
+            assertStoreWsAllowed(pluginId, path)
+            return (target.ws as (...args: unknown[]) => unknown).call(target, path, ...rest)
+          }
+        }
+      }
+      const value = Reflect.get(target, prop, receiver)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+}
+
+const restrictedCache = new WeakMap<Context, Map<string, Context>>()
+
+/**
+ * 为商店插件构建受限 Cordis Context 能力代理：
+ * - 拦截敏感内核服务访问（`ctx.<svc>`、`ctx.get('<svc>')`、`ctx.inject([...])`）
+ * - 封堵 `ctx.root` / `ctx.parent` 逃逸通道
+ * - 禁止通过 `ctx.provide` / `ctx.set` 覆写内核服务或伪造内核生命周期事件
+ * - 包装 `ctx.http`，阻止劫持内核路由、WS 路径或调用内核管理方法
+ * - 保留 `ctx.effect` / `ctx.on` / `ctx.logger` 与 Fiber 生命周期，确保卸载时自动回收
+ */
+export function createRestrictedStoreContext(realCtx: Context, pluginId: string): Context {
+  let byPlugin = restrictedCache.get(realCtx)
+  if (!byPlugin) {
+    byPlugin = new Map()
+    restrictedCache.set(realCtx, byPlugin)
+  }
+  const existing = byPlugin.get(pluginId)
+  if (existing) return existing
+
+  let cachedHttpSource: unknown = null
+  let cachedHttpProxy: Record<string, unknown> | null = null
+
+  const getRestrictedHttp = () => {
+    const raw = realCtx.get('http') as Record<string, unknown> | undefined
+    if (!raw) return undefined
+    if (raw !== cachedHttpSource || !cachedHttpProxy) {
+      cachedHttpSource = raw
+      cachedHttpProxy = createRestrictedHttp(raw, pluginId)
+    }
+    return cachedHttpProxy
+  }
+
+  const proxy: Context = new Proxy(realCtx, {
+    get(target, prop, receiver) {
+      if (prop === 'root' || prop === 'parent') {
+        return proxy
+      }
+      if (typeof prop === 'string') {
+        if (prop === 'http') {
+          return getRestrictedHttp()
+        }
+        if (STORE_BLOCKED_SERVICES.has(prop)) {
+          throw new StoreCapabilityError(
+            pluginId,
+            `service:${prop}`,
+            `service "${prop}" is not permitted for store plugins`,
+          )
+        }
+        if (prop === 'get') {
+          return (serviceName: string) => {
+            const key = String(serviceName)
+            assertStoreServicesAllowed(pluginId, [key])
+            if (key === 'http') return getRestrictedHttp()
+            return target.get(key as never)
+          }
+        }
+        if (prop === 'inject') {
+          return (deps: unknown, callback: unknown) => {
+            assertStoreServicesAllowed(pluginId, extractInjectNames(deps))
+            if (typeof callback === 'function') {
+              return (target.inject as (d: unknown, cb: (inner: Context) => unknown) => unknown)(
+                deps,
+                (inner: Context) => callback(createRestrictedStoreContext(inner, pluginId)),
+              )
+            }
+            if (callback && typeof callback === 'object') {
+              return (target.inject as (d: unknown, p: Plugin) => unknown)(
+                deps,
+                wrapStorePlugin(callback as Plugin, pluginId),
+              )
+            }
+            return (target.inject as (d: unknown, cb: unknown) => unknown)(deps, callback)
+          }
+        }
+        if (prop === 'plugin') {
+          return (child: Plugin, config?: unknown) => {
+            return target.plugin(wrapStorePlugin(child, pluginId), config)
+          }
+        }
+        if (prop === 'provide' || prop === 'set') {
+          return (serviceName: string, ...rest: unknown[]) => {
+            const key = String(serviceName)
+            if (STORE_BLOCKED_SERVICES.has(key) || STORE_ALLOWED_SERVICES.has(key)) {
+              throw new StoreCapabilityError(
+                pluginId,
+                `provide:${key}`,
+                `store plugins cannot override built-in service "${key}"`,
+              )
+            }
+            return (target[prop] as (...args: unknown[]) => unknown).call(target, serviceName, ...rest)
+          }
+        }
+        if (prop === 'emit') {
+          return (eventName: string, ...args: unknown[]) => {
+            const key = String(eventName)
+            if (BLOCKED_EMIT_EVENTS.has(key)) {
+              throw new StoreCapabilityError(
+                pluginId,
+                `emit:${key}`,
+                `privileged event "${key}" cannot be emitted by store plugins`,
+              )
+            }
+            return (target.emit as (...a: unknown[]) => unknown).call(target, eventName, ...args)
+          }
+        }
+      }
+
+      const value = Reflect.get(target, prop, receiver)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+
+  byPlugin.set(pluginId, proxy)
+  return proxy
+}
+
+function isClassConstructor(fn: unknown): fn is new (ctx: Context, config: unknown) => unknown {
+  if (typeof fn !== 'function') return false
+  return /^\s*class\b/.test(Function.prototype.toString.call(fn))
+}
+
+/**
+ * 包装商店 `host.js` 插件：
+ * 1. 挂载前先校验顶层 `inject` 声明，若请求了敏感内核服务则立即拒绝；
+ * 2. 将传入 `apply(ctx, config)` 的 `Context` 替换为 `createRestrictedStoreContext(ctx, pluginId)`，
+ *    同时保持 Cordis 原生 Fiber、依赖等待与卸载清理语义不变。
+ */
+export function wrapStorePlugin(plugin: Plugin, pluginId: string): Plugin {
+  const raw = plugin as Plugin & {
+    name?: string
+    inject?: unknown
+    reusable?: boolean
+    apply?: (ctx: Context, config: unknown) => unknown
+  }
+  const declaredInject = extractInjectNames(raw?.inject)
+  assertStoreServicesAllowed(pluginId, declaredInject)
+
+  const wrapped: Plugin & { name?: string; inject?: unknown; reusable?: boolean } = {
+    name: raw?.name || `store:${pluginId}`,
+    ...(raw?.inject !== undefined ? { inject: raw.inject } : {}),
+    ...(raw?.reusable !== undefined ? { reusable: raw.reusable } : {}),
+    apply(realCtx: Context, config: unknown) {
+      const restricted = createRestrictedStoreContext(realCtx, pluginId)
+      if (typeof raw === 'function') {
+        if (isClassConstructor(raw)) {
+          return new raw(restricted, config)
+        }
+        return (raw as (ctx: Context, cfg: unknown) => unknown)(restricted, config)
+      }
+      if (typeof raw?.apply === 'function') {
+        return raw.apply(restricted, config)
+      }
+      return undefined
+    },
+  }
+  return wrapped
+}
