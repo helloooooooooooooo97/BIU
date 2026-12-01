@@ -285,6 +285,7 @@ export const BUILTIN_FIELDS = {
       '贴标签并填属性。统一按标签 id 分组写 values：{tags:["tag-2"],values:{"tag-2":{导演:"查泽雷"}}}（多标签同理，单标签兼容扁平 values，未知属性会直接报错）。省略 tags 只合并属性，不撕掉其它标签。读属性列：db_list columns=["tag::<标签id>::<字段key>"]，例如 tag::need::category。',
   },
   parentId: { type: 'ref', label: '父级', writable: true },
+  sortOrder: { type: 'string', label: '手动顺序', writable: true },
   dependsOn: { type: 'multi-ref', label: '依赖', writable: true },
   createdBy: { type: 'person', label: '创建人', writable: false },
   updatedBy: { type: 'person', label: '编辑人', writable: false, multiple: true },
@@ -315,6 +316,7 @@ export const REQUIRED_RECORD_FIELD_KEYS = [
   'emoji',
   'tag',
   'parentId',
+  'sortOrder',
   'dependsOn',
   'createdBy',
   'updatedBy',
@@ -335,6 +337,7 @@ export const REQUIRED_RECORD_FIELDS: RequiredRecordFields = {
   emoji: BUILTIN_FIELDS.emoji,
   tag: BUILTIN_FIELDS.tag,
   parentId: BUILTIN_FIELDS.parentId,
+  sortOrder: BUILTIN_FIELDS.sortOrder,
   dependsOn: BUILTIN_FIELDS.dependsOn,
   createdBy: BUILTIN_FIELDS.createdBy,
   updatedBy: BUILTIN_FIELDS.updatedBy,
@@ -344,7 +347,7 @@ export const REQUIRED_RECORD_FIELDS: RequiredRecordFields = {
 }
 
 /** 表格默认不展开这些内置列（标题除外）。分面作为默认业务列留下。 */
-export const BUILTIN_FIELD_KEYS = ['id', 'createdAt', 'updatedAt', 'content', 'emoji', 'parentId', 'dependsOn', 'createdBy', 'updatedBy', 'views', 'propViews', 'layouts'] as const
+export const BUILTIN_FIELD_KEYS = ['id', 'createdAt', 'updatedAt', 'content', 'emoji', 'parentId', 'sortOrder', 'dependsOn', 'createdBy', 'updatedBy', 'views', 'propViews', 'layouts'] as const
 
 /** 已去掉的 tags 记录列，禁止再登记同名列。 */
 const DROPPED_SCHEMA_FIELDS: Record<string, string> = { tags: '标签' }
@@ -671,12 +674,14 @@ export function recordBuiltinValues(row: Record<string, unknown> = {}) {
     ? [...new Set(row.dependsOn.map((item) => String(item).trim()).filter(Boolean))]
     : []
   const parentId = row.parentId == null || row.parentId === '' ? '' : String(row.parentId)
+  const sortOrder = row.sortOrder == null || row.sortOrder === '' ? '' : String(row.sortOrder)
   return {
     createdAt: created,
     updatedAt: updated,
     emoji: String(row.emoji ?? ''),
     tag: normalizeSchemaValue(row.tag),
     parentId,
+    sortOrder,
     dependsOn,
     createdBy: asPerson(row.createdBy),
     updatedBy: commitPersons(asPersonList(row.updatedBy)),
@@ -721,6 +726,8 @@ export function withBuiltinFields(
   else next.tag = { ...BUILTIN_FIELDS.tag, ...next.tag, type: 'tag' }
   if (!next.parentId) next.parentId = BUILTIN_FIELDS.parentId
   else if (!next.parentId.computed) next.parentId = { ...BUILTIN_FIELDS.parentId, ...next.parentId, type: 'ref', writable: true }
+  if (!next.sortOrder) next.sortOrder = BUILTIN_FIELDS.sortOrder
+  else if (!next.sortOrder.computed) next.sortOrder = { ...BUILTIN_FIELDS.sortOrder, ...next.sortOrder, type: 'string', writable: true }
   if (!next.dependsOn) next.dependsOn = BUILTIN_FIELDS.dependsOn
   else if (!next.dependsOn.computed) next.dependsOn = { ...BUILTIN_FIELDS.dependsOn, ...next.dependsOn, type: 'multi-ref', writable: true }
   if (!next.createdBy) next.createdBy = BUILTIN_FIELDS.createdBy
@@ -1189,6 +1196,13 @@ export function sanitizeTagValuesPatch(pack: CollectionSchemaPack, values: unkno
   }
   return next
 }
+
+export {
+  compareOrderKeys,
+  generateOrderKeyBetween,
+  generateOrderKeysBetween,
+  normalizeOrderKey,
+} from './fractional-order.ts'
 
 declare module 'cordis' {
   interface Context {

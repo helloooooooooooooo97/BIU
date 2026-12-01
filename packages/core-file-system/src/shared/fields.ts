@@ -265,6 +265,7 @@ export function listProjectionKeys(opts: {
   add('id')
   add(opts.schema?.labelField ?? 'title')
   add('emoji')
+  add('sortOrder')
   add('mascot')
   if (opts.schema?.fields.avatar) add('avatar')
   if (opts.schema?.fields.avatar && opts.schema?.fields.status) add('status')

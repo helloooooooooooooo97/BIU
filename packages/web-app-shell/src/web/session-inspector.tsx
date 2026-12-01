@@ -19,7 +19,9 @@ import { inspectorTabFromEvent, requestInspectorAction, shellColumnStartWidth } 
 import { getThemeVersion, readLayout, subscribeTheme } from './theme.ts'
 import { inspectorCollectionMeta, inspectorHomeRank, inspectorPanelMatches, inspectorViewProps, isInspectorHomeOffer, nextRepeatableTabId, pruneOpenedForCollections, resolveInspectorTab, slotTabId, touchInspectorMountedPanes } from './inspector-panels.ts'
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
+import { RecordIconView } from '@biu/biu-ui/record-icon'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
+import { getInspectorCaption, getInspectorCaptionVersion, subscribeInspectorCaptions } from './inspector-captions.ts'
 import {
   InspectorHomeCatalog,
   getInspectorPaneMenu,
@@ -197,6 +199,7 @@ export const SessionInspector = memo(function SessionInspector({
   const focusCallId = useSessionView((state) => state.focusCallId)
   const extras = useSlotEntries(slots, 'inspector-panels')
   const paneMenuRev = useSyncExternalStore(subscribeInspectorPaneMenu, getInspectorPaneMenuVersion, () => 0)
+  useSyncExternalStore(subscribeInspectorCaptions, getInspectorCaptionVersion, () => 0)
   const extraTabs = useMemo(() => {
     return [...extras]
       .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
@@ -711,7 +714,11 @@ export const SessionInspector = memo(function SessionInspector({
     commitTree(nextTree, targetLeaf.id)
   }
 
-  function pickOffer(item: (typeof extraTabs)[number], targetLeafId = focusedLeafIdRef.current) {
+  function pickOffer(
+    item: (typeof extraTabs)[number],
+    opts?: { newTab?: boolean },
+    targetLeafId = focusedLeafIdRef.current,
+  ) {
     if (item.action) {
       requestInspectorAction(item.action)
       return
@@ -719,6 +726,26 @@ export const SessionInspector = memo(function SessionInspector({
     const targetLeaf = findLeaf(splitTreeRef.current, targetLeafId) ?? listLeaves(splitTreeRef.current)[0]!
     const activeCatalogId = slotTabId(targetLeaf.activeTab) === INSPECTOR_CATALOG_TAB_ID ? targetLeaf.activeTab : ''
     const nextId = item.repeatable ? nextRepeatableTabId(item.id) : item.id
+
+    if (opts?.newTab) {
+      const existingOwner = findLeafByTab(splitTreeRef.current, nextId)
+      if (existingOwner) {
+        commitTree(setLeafActiveTab(splitTreeRef.current, existingOwner.id, nextId), existingOwner.id)
+        return
+      }
+      const liveLeafOpened = targetLeaf.opened.filter((id) => !isInspectorPaneAbandoned(id))
+      const baseOpened =
+        liveLeafOpened.length === 0 && !isSplitTree(splitTreeRef.current)
+          ? [INSPECTOR_CATALOG_TAB_ID]
+          : liveLeafOpened
+      const nextTree = updateLeaf(splitTreeRef.current, targetLeaf.id, (leaf) => ({
+        ...leaf,
+        opened: baseOpened.includes(nextId) ? baseOpened : [...baseOpened, nextId],
+        activeTab: nextId,
+      }))
+      commitTree(nextTree, targetLeaf.id)
+      return
+    }
 
     const existingOwner = findLeafByTab(splitTreeRef.current, nextId)
     if (existingOwner) {
@@ -926,27 +953,35 @@ export const SessionInspector = memo(function SessionInspector({
           commitTree(moved.tree, moved.focusedLeafId)
         }}
       >
-        {leafTabs.length === 0 ? (
-          <div
-            role="tab"
-            aria-selected="true"
-            className="inspector-tab is-active"
-            data-testid={`inspector-tab-${INSPECTOR_CATALOG_TAB_ID}`}
-          >
-            <button
-              type="button"
-              className="inspector-tab-main"
-              onClick={() => setTabInLeaf(leaf.id, '')}
+        {leafTabs.length === 0 ? (() => {
+          const catalogCaption = getInspectorCaption(INSPECTOR_CATALOG_TAB_ID)
+          return (
+            <div
+              role="tab"
+              aria-selected="true"
+              className="inspector-tab is-active"
+              data-testid={`inspector-tab-${INSPECTOR_CATALOG_TAB_ID}`}
             >
-              <span className="inspector-tab-indicator" aria-hidden />
-              <Squares2X2Icon {...chromeIcon} />
-              数据目录
-            </button>
-          </div>
-        ) : null}
+              <button
+                type="button"
+                className="inspector-tab-main"
+                onClick={() => setTabInLeaf(leaf.id, '')}
+              >
+                <span className="inspector-tab-indicator" aria-hidden />
+                {catalogCaption?.emoji ? (
+                  <RecordIconView value={catalogCaption.emoji} className="fsdb-record-emoji" />
+                ) : (
+                  <Squares2X2Icon {...chromeIcon} />
+                )}
+                {catalogCaption?.label || '数据目录'}
+              </button>
+            </div>
+          )
+        })() : null}
         {leafTabs.map((item) => {
           const active = leaf.activeTab === item.id
           const Tab = item.Tab
+          const itemCaption = getInspectorCaption(item.id) ?? getInspectorCaption(slotTabId(item.id))
           const isDragging = draggingTabId === item.id
           const dropPos =
             dropIndicator?.leafId === leaf.id && dropIndicator?.id === item.id ? dropIndicator.position : null
@@ -992,8 +1027,14 @@ export const SessionInspector = memo(function SessionInspector({
                 onClick={() => setTabInLeaf(leaf.id, item.id)}
               >
                 <span className="inspector-tab-indicator" aria-hidden />
-                {item.Icon ? <item.Icon {...chromeIcon} /> : <Squares2X2Icon {...chromeIcon} />}
-                {item.label}
+                {itemCaption?.emoji ? (
+                  <RecordIconView value={itemCaption.emoji} className="fsdb-record-emoji" />
+                ) : item.Icon ? (
+                  <item.Icon {...chromeIcon} />
+                ) : (
+                  <Squares2X2Icon {...chromeIcon} />
+                )}
+                {itemCaption?.label || item.label}
               </button>
               <span className="inspector-crumb-actions">
                 <button
@@ -1141,9 +1182,9 @@ export const SessionInspector = memo(function SessionInspector({
           {homeOffers.length ? (
             <InspectorHomeCatalog
               items={homeCatalogItems}
-              onPick={(id) => {
+              onPick={(id, opts) => {
                 const hit = homeOffers.find((item) => item.id === id)
-                if (hit) pickOffer(hit, leaf.id)
+                if (hit) pickOffer(hit, opts, leaf.id)
               }}
               fallback={
                 <div className="inspector-empty-table-wrap">
@@ -1162,7 +1203,7 @@ export const SessionInspector = memo(function SessionInspector({
                           <tr
                             key={item.id}
                             className="inspector-empty-row"
-                            onClick={() => pickOffer(item, leaf.id)}
+                            onClick={() => pickOffer(item, undefined, leaf.id)}
                             data-testid={`inspector-empty-${item.id}`}
                           >
                             <td className="inspector-empty-name">

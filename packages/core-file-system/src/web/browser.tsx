@@ -78,6 +78,13 @@ import {
 } from './saved-view.ts'
 import { LiveTableCellSelection, tableCursorFromCell, type TableSelectionModel } from './table-cell-selection.ts'
 import { startTableColumnResize } from './table-col-resize.ts'
+import { DndGrip } from './dnd-grip.tsx'
+import {
+  computeRowReorderPlan,
+  startTableRowDrag,
+  type FlatRowEntry,
+  type RowDropTarget,
+} from './table-row-reorder.ts'
 import {
   WindowedTable,
   type TableCheckStore,
@@ -245,6 +252,7 @@ import {
   matchListFilterRecord,
   normalizeSorts,
   resolveViewFilterTree,
+  sortRecordsBy,
   sortsStateKey,
   type FilterGroup,
   type SortRule,
@@ -355,6 +363,7 @@ export function CollectionBrowser({
   openOnRowClick = false,
   onOpenRow,
   resolveViews,
+  onViewCaptionChange,
 }: {
   moduleId?: string
   collectionPath: string
@@ -362,7 +371,7 @@ export function CollectionBrowser({
   blurb: string
   chrome?: CollectionChrome
   tables?: CollectionInfo[]
-  onOpenTable?: (path: string, viewId?: string) => void
+  onOpenTable?: (path: string, viewId?: string, opts?: { newTab?: boolean }) => void
   lockedFilters?: Record<string, string>
   routeRecordId?: string | null
   routeViewId?: string
@@ -391,6 +400,7 @@ export function CollectionBrowser({
   /** 返回 true 则自己处理这一行，不打开本表详情。 */
   onOpenRow?: (row: DbRecord) => boolean
   resolveViews?: (path: string, user: SavedView[]) => SavedView[]
+  onViewCaptionChange?: (caption: { label: string; emoji?: string }) => void
 }) {
   ensureFsdbStyle()
   const nested = embed || sheet
@@ -716,7 +726,7 @@ export function CollectionBrowser({
       return
     }
     if (jump && jump.kind === 'table') {
-      onOpenTable?.(jump.path, jump.viewId)
+      onOpenTable?.(jump.path, jump.viewId, { newTab: true })
       return
     }
     showRecordInInspector(collectionPath, row.id, fromData ? undefined : activeViewId, nested ? { newTab: true } : undefined)
@@ -2345,13 +2355,236 @@ export function CollectionBrowser({
     })
   }, [])
 
+  const isManualSort = sorts.length === 1 && sorts[0]?.field === 'sortOrder' && sorts[0]?.dir === 'asc'
+  const hasExplicitSort = isCustomSorts(sorts, schema?.labelField ?? 'title') && !isManualSort
+  const canDragRows =
+    mode === 'table' &&
+    !grouping &&
+    !fetchQuery &&
+    dataPath !== DATA_COLLECTION_PATH &&
+    !hasExplicitSort &&
+    schema?.fields.sortOrder?.writable !== false
+  const canReparentRows = Boolean(
+    treeOn &&
+      parentKey &&
+      schema?.fields[parentKey]?.writable !== false &&
+      schema?.records?.update,
+  )
+
+  const flatRowEntries = useMemo<FlatRowEntry[]>(() => {
+    const out: FlatRowEntry[] = []
+    for (const node of tablePaintNodes) {
+      if (node.kind !== 'row') continue
+      const row = node.row
+      const pid = parentKey ? String(row[parentKey] ?? '').trim() : ''
+      out.push({
+        id: String(row.id),
+        row,
+        parentId: pid && pid !== String(row.id) ? pid : '',
+        depth: node.depth,
+        hasKids: node.hasKids,
+        expanded: !node.fold,
+      })
+    }
+    return out
+  }, [parentKey, tablePaintNodes])
+  const flatRowEntriesRef = useRef(flatRowEntries)
+  flatRowEntriesRef.current = flatRowEntries
+
+  const applyRowReorder = useCallback(
+    async (draggedId: string, drop: RowDropTarget) => {
+      const pKey = parentKey ?? ''
+      if (
+        drop.position === 'inside' &&
+        treeOn &&
+        pKey &&
+        !Object.prototype.hasOwnProperty.call(treeKidsByParentRef.current, drop.targetId)
+      ) {
+        await loadTreeKidsRef.current(drop.targetId)
+      }
+      const entries = flatRowEntriesRef.current
+      const draggedEntry = entries.find((item) => item.id === draggedId)
+      if (!draggedEntry) return
+      const oldParentId = draggedEntry.parentId
+      const plan = computeRowReorderPlan({
+        entries,
+        draggedId,
+        drop,
+        parentKey: canReparentRows ? pKey : null,
+        siblingsForParent: (pid) => {
+          if (!pid) return visible
+          return treeKidsByParentRef.current[pid] ?? []
+        },
+      })
+      if (!plan || !plan.patches.length) return
+
+      const manualRule: SortRule[] = [{ id: 's:sortOrder', field: 'sortOrder', dir: 'asc' }]
+      const patchById = new Map(plan.patches.map((item) => [item.id, item.patch]))
+      const applyLocalPatches = (patchMap: Map<string, Record<string, unknown>>, nextParent: string, prevParent: string, movedParent: boolean) => {
+        const mergeRow = (row: DbRecord) => {
+          const p = patchMap.get(String(row.id))
+          return p ? { ...row, ...p } : row
+        }
+        const draggedUpdated = mergeRow(draggedEntry.row)
+
+        if (!movedParent) {
+          if (!nextParent) {
+            setItems((prev) => sortRecordsBy(prev.map(mergeRow), manualRule))
+          } else {
+            setTreeKidsByParent((prev) => {
+              const bucket = prev[nextParent]
+              if (!bucket) return prev
+              return { ...prev, [nextParent]: sortRecordsBy(bucket.map(mergeRow), manualRule) }
+            })
+          }
+          return
+        }
+
+        // 跨父级移动：同时更新旧父级与新父级桶及 TREE_HAS_KIDS 标记
+        const oldRemainingKids = prevParent
+          ? (treeKidsByParentRef.current[prevParent] ?? []).filter((row) => String(row.id) !== draggedId).map(mergeRow)
+          : []
+        setItems((prev) => {
+          let nextList = prev
+            .filter((row) => !(prevParent === '' && String(row.id) === draggedId))
+            .map((row) => {
+              let updated = mergeRow(row)
+              if (nextParent && String(updated.id) === nextParent) updated = { ...updated, [TREE_HAS_KIDS]: true }
+              if (prevParent && String(updated.id) === prevParent) {
+                updated = { ...updated, [TREE_HAS_KIDS]: oldRemainingKids.length > 0 }
+              }
+              return updated
+            })
+          if (!nextParent && !nextList.some((row) => String(row.id) === draggedId)) {
+            nextList = [...nextList, draggedUpdated]
+          }
+          return sortRecordsBy(nextList, manualRule)
+        })
+        setTreeKidsByParent((prev) => {
+          const nextMap: Record<string, DbRecord[]> = {}
+          for (const [k, list] of Object.entries(prev)) {
+            let mapped = list
+              .filter((row) => !(k === prevParent && String(row.id) === draggedId))
+              .map((row) => {
+                let updated = mergeRow(row)
+                if (nextParent && String(updated.id) === nextParent) updated = { ...updated, [TREE_HAS_KIDS]: true }
+                if (prevParent && String(updated.id) === prevParent) {
+                  updated = { ...updated, [TREE_HAS_KIDS]: oldRemainingKids.length > 0 }
+                }
+                return updated
+              })
+            if (k === nextParent) {
+              if (!mapped.some((row) => String(row.id) === draggedId)) mapped = [...mapped, draggedUpdated]
+              mapped = sortRecordsBy(mapped, manualRule)
+            }
+            nextMap[k] = mapped
+          }
+          if (nextParent && !Object.prototype.hasOwnProperty.call(nextMap, nextParent)) {
+            nextMap[nextParent] = [draggedUpdated]
+          }
+          return nextMap
+        })
+        if (nextParent) {
+          setCollapsed((prev) => (prev[nextParent] === false ? prev : { ...prev, [nextParent]: false }))
+        }
+      }
+
+      applyLocalPatches(patchById, plan.nextParentId, oldParentId, plan.parentChanged)
+      if (!isManualSort) {
+        applySorts(manualRule)
+      }
+
+      try {
+        quietUntil.current = Date.now() + 800
+        await tableEditHistoryRef.current.editBatch(
+          plan.patches.map((item) => ({
+            key: `${dataPath}/${item.id}`,
+            patch: item.patch,
+            read: async () => item.prev,
+            write: async (patch) => {
+              const data = await readJson<{ value?: DbRecord }>('/api/db/update', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ path: `${dataPath}/${item.id}`, content: patch }),
+              })
+              return (data.value ?? patch) as Record<string, unknown>
+            },
+          })),
+        )
+        invalidateListReads()
+        emitFsdbChange({ scope: 'records', path: dataPath })
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '调整顺序失败'
+        setNotice(msg)
+        void reload()
+      }
+    },
+    [canReparentRows, dataPath, isManualSort, parentKey, treeOn, visible],
+  )
+  const applyRowReorderRef = useRef(applyRowReorder)
+  applyRowReorderRef.current = applyRowReorder
+
+  const startRowDrag = useCallback(
+    (event: ReactPointerEvent<HTMLElement>, rowId: string) => {
+      if (!canDragRows) return
+      const entry = flatRowEntriesRef.current.find((item) => item.id === rowId)
+      const labelKey = schema?.labelField ?? 'title'
+      const label = String(entry?.row[labelKey] ?? entry?.row.title ?? rowId).trim() || rowId
+      startTableRowDrag(event, {
+        rowId,
+        label,
+        treeOn,
+        allowReparent: canReparentRows,
+        getTable: () => tableWrapRef.current?.querySelector('table') ?? null,
+        getShell: () => (tableWrapRef.current?.closest('.tasks-table-shell') as HTMLElement | null) ?? null,
+        getEntries: () => flatRowEntriesRef.current,
+        onAutoExpand: (targetId) => {
+          setCollapsed((prev) => (prev[targetId] === false ? prev : { ...prev, [targetId]: false }))
+          void loadTreeKidsRef.current(targetId)
+        },
+        onCommit: (drop) => {
+          void applyRowReorderRef.current(rowId, drop)
+        },
+      })
+    },
+    [canDragRows, canReparentRows, schema?.labelField, treeOn],
+  )
+
+  const renderRowGutter = useCallback(
+    (id: string) => (
+      <>
+        {canDragRows ? (
+          <button
+            type="button"
+            className="fsdb-row-drag"
+            aria-label={canReparentRows ? '拖拽调整顺序或层级' : '拖拽调整顺序'}
+            title={canReparentRows ? '拖拽调整顺序或层级' : '拖拽调整顺序'}
+            onPointerDown={(event) => startRowDrag(event, id)}
+          >
+            <DndGrip />
+          </button>
+        ) : hasExplicitSort && mode === 'table' && !grouping && !fetchQuery && dataPath !== DATA_COLLECTION_PATH ? (
+          <span
+            className="fsdb-row-drag is-disabled"
+            aria-hidden="true"
+            title="当前已按列排序，清除排序后可拖拽调整顺序"
+          >
+            <DndGrip />
+          </span>
+        ) : null}
+        <RowCheck id={id} pickedIdSet={pickedIdSet} onTogglePicked={togglePicked} />
+      </>
+    ),
+    [canDragRows, canReparentRows, dataPath, fetchQuery, grouping, hasExplicitSort, mode, pickedIdSet, startRowDrag, togglePicked],
+  )
+
   const checkDrawRef = useRef({
     renderHead: () => <RowCheck ids={pickableIds} pickedIdSet={pickedIdSet} onTogglePicked={togglePicked} />,
-    renderRow: (id: string) => <RowCheck id={id} pickedIdSet={pickedIdSet} onTogglePicked={togglePicked} />,
+    renderRow: (id: string) => renderRowGutter(id),
     hasPicked: () => pickedIds.length > 0,
   })
   checkDrawRef.current.renderHead = () => <RowCheck ids={pickableIds} pickedIdSet={pickedIdSet} onTogglePicked={togglePicked} />
-  checkDrawRef.current.renderRow = (id: string) => <RowCheck id={id} pickedIdSet={pickedIdSet} onTogglePicked={togglePicked} />
+  checkDrawRef.current.renderRow = (id: string) => renderRowGutter(id)
   checkDrawRef.current.hasPicked = () => pickedIds.length > 0
 
   const checkListenersRef = useRef(new Set<() => void>())
@@ -2370,7 +2603,7 @@ export function CollectionBrowser({
   useLayoutEffect(() => {
     checkVersionRef.current += 1
     for (const listener of checkListenersRef.current) listener()
-  }, [pickableIds, pickedIds])
+  }, [canDragRows, canReparentRows, hasExplicitSort, pickableIds, pickedIds])
 
   const renderCheckHead = useCallback(() => checkDrawRef.current.renderHead(), [])
   const renderCheckRow = useCallback((id: string) => checkDrawRef.current.renderRow(id), [])
@@ -2588,6 +2821,12 @@ export function CollectionBrowser({
   const viewStarred = Boolean(activeViewId && isViewStarred(getStarredViews(), collectionPath, activeViewId))
   const pageWidth = getPageWidth()
   const pagePrefs = getPagePrefs()
+
+  const liveViewLabel = activeView?.name?.trim() || title
+  const liveViewEmoji = viewEmoji || activeView?.emoji || ''
+  useEffect(() => {
+    onViewCaptionChange?.({ label: liveViewLabel, emoji: liveViewEmoji || undefined })
+  }, [liveViewEmoji, liveViewLabel, onViewCaptionChange])
 
   useEffect(() => {
     hydratedDetail.current = ''

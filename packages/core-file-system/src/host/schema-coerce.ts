@@ -480,6 +480,22 @@ export async function assertSameTableLinks(spec: CollectionSpec, patch: Record<s
     const hit = await spec.get(id)
     if (!hit) throw new Error(`unknown record in this table: ${id}`)
   }
+  const parentKey = spec.schema.parentField || (spec.schema.fields.parentId ? 'parentId' : '')
+  if (selfId && parentKey && parentKey in patch) {
+    let cursor = String(patch[parentKey] ?? '').trim()
+    const seen = new Set<string>([selfId])
+    let hops = 0
+    while (cursor && hops < 128) {
+      if (seen.has(cursor)) {
+        throw new Error('cannot move a record under its own descendant')
+      }
+      seen.add(cursor)
+      const ancestor = await spec.get(cursor)
+      if (!ancestor) break
+      cursor = String(ancestor[parentKey] ?? '').trim()
+      hops += 1
+    }
+  }
 }
 
 export function parseContent(content: unknown): Record<string, unknown> {

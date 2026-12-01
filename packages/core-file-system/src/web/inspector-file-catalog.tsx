@@ -1,9 +1,10 @@
-import { lazy, Suspense, useEffect, useMemo } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo } from 'react'
 import { REQUIRED_RECORD_FIELDS, type CollectionSchema, type DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import type { ShellInspectorCatalogProps } from '@biu/web-app-shell/data-bridge'
 import { INSPECTOR_CATALOG_COLLECTION_PATH } from '../catalog-views.ts'
 import { ensureFsdbStyle } from './fsdb-style.ts'
+import { INSPECTOR_CAPTION_EVENT } from './fsdb-events.ts'
 import { TableGlyph } from './nav-glyphs.tsx'
 import type { StaticCollectionSource } from './static-collection.ts'
 
@@ -77,6 +78,18 @@ export function InspectorFileCatalog({ items, onPick }: ShellInspectorCatalogPro
     [],
   )
 
+  const handleViewCaptionChange = useCallback((caption: { label: string; emoji?: string }) => {
+    window.dispatchEvent(
+      new CustomEvent(INSPECTOR_CAPTION_EVENT, {
+        detail: {
+          id: 'catalog',
+          label: caption.label || '数据目录',
+          emoji: caption.emoji || undefined,
+        },
+      }),
+    )
+  }, [])
+
   return (
     <div className="fsdb-inspector-file-catalog" data-testid="inspector-file-catalog">
       <Suspense fallback={null}>
@@ -87,9 +100,10 @@ export function InspectorFileCatalog({ items, onPick }: ShellInspectorCatalogPro
           blurb=""
           chrome={chrome}
           staticSource={staticSource}
-          onOpenTable={(path) => {
+          onViewCaptionChange={handleViewCaptionChange}
+          onOpenTable={(path, _viewId, opts) => {
             const hit = items.find((item) => item.path === path)
-            onPick(hit?.id ?? `database:${path}`)
+            onPick(hit?.id ?? `database:${path}`, opts)
           }}
           onOpenRow={(row) => {
             const id = String(row.id ?? '').trim()
