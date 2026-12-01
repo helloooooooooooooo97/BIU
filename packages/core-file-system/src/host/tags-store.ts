@@ -775,6 +775,7 @@ export class TagStore {
     recordId: string,
     patch: {
       emoji?: string
+      sortOrder?: string
       tags?: string[]
       createdBy?: PersonValue | null
       updatedBy?: PersonValue[] | PersonValue | null

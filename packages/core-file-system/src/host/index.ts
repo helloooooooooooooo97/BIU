@@ -428,7 +428,7 @@ function matchListFilter(record: DbRecord, filter: Record<string, unknown> | und
   return matchListFilterRecord(record, filter, schema, packs)
 }
 
-const OVERLAY_LIST_FIELDS = new Set(['emoji', 'tag', 'createdBy', 'updatedBy', 'shareScope', 'shareRole'])
+const OVERLAY_LIST_FIELDS = new Set(['emoji', 'sortOrder', 'tag', 'createdBy', 'updatedBy', 'shareScope', 'shareRole'])
 
 function overlayListField(field: string) {
   return OVERLAY_LIST_FIELDS.has(String(field ?? '')) || String(field ?? '').startsWith('tag::')
@@ -2004,6 +2004,7 @@ export class DatabaseService extends Service implements Database {
     return {
       ...row,
       ...(meta.emoji !== null ? { emoji: meta.emoji } : {}),
+      ...(meta.sortOrder !== null ? { sortOrder: meta.sortOrder } : {}),
     }
   }
 
@@ -2324,7 +2325,7 @@ export class DatabaseService extends Service implements Database {
     }
     if (!this.collectionCanUpdate(spec)) {
       const keys = Object.keys(raw)
-      const overlayKeys = new Set(['tag', 'emoji'])
+      const overlayKeys = new Set(['tag', 'emoji', 'sortOrder'])
       if ((keys.length && keys.some((key) => !overlayKeys.has(key))) || (!keys.length && !bannerPatch.present)) {
         throw new Error(`collection cannot update: ${spec.path}`)
       }
@@ -2343,6 +2344,18 @@ export class DatabaseService extends Service implements Database {
         next = {
           ...next,
           ...(meta.emoji !== null ? { emoji: meta.emoji } : {}),
+        }
+      }
+      if ('sortOrder' in raw) {
+        if (!schema.fields.sortOrder?.writable || schema.fields.sortOrder.computed) {
+          throw new Error(`field not writable: sortOrder`)
+        }
+        const meta = this.tags.writeRecordMeta(spec.path, current.id, {
+          sortOrder: String(coerce(schema.fields.sortOrder!, raw.sortOrder) ?? ''),
+        })
+        next = {
+          ...next,
+          ...(meta.sortOrder !== null ? { sortOrder: meta.sortOrder } : {}),
         }
       }
       if (bannerPatch.present) {
@@ -2398,6 +2411,15 @@ export class DatabaseService extends Service implements Database {
       record = {
         ...record,
         ...(meta.emoji !== null ? { emoji: meta.emoji } : {}),
+      }
+    }
+    if ('sortOrder' in patch) {
+      const meta = this.tags.writeRecordMeta(spec.path, record.id, {
+        sortOrder: String(patch.sortOrder ?? ''),
+      })
+      record = {
+        ...record,
+        ...(meta.sortOrder !== null ? { sortOrder: meta.sortOrder } : {}),
       }
     }
     if (schema.fields.tag && 'tag' in patch) {
@@ -2577,9 +2599,10 @@ export class DatabaseService extends Service implements Database {
       const banner = banners[sourceIndex]
       if (banner !== undefined) this.tags.writeRecordBanner(spec.path, record.id, banner)
       const input = payloads[index] ?? records[sourceIndex] ?? record
-      if ('emoji' in input) {
+      if ('emoji' in input || 'sortOrder' in input) {
         this.tags.writeRecordMeta(spec.path, record.id, {
-          emoji: String(input.emoji ?? ''),
+          ...('emoji' in input ? { emoji: String(input.emoji ?? '') } : {}),
+          ...('sortOrder' in input ? { sortOrder: String(input.sortOrder ?? '') } : {}),
         })
       }
       if (schema.fields.tag) {

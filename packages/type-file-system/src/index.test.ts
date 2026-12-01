@@ -217,6 +217,7 @@ test('recordBuiltinValues fills required record columns', () => {
     emoji: '',
     tag: { tags: [], values: {} },
     parentId: '',
+    sortOrder: '',
     dependsOn: [],
     createdBy: null,
     updatedBy: null,
@@ -224,6 +225,7 @@ test('recordBuiltinValues fills required record columns', () => {
   assert.equal(recordBuiltinValues({ createdAt: 10, emoji: '📄' }).emoji, '📄')
   assert.equal('tags' in recordBuiltinValues({ tags: ['a'] }), false)
   assert.equal(recordBuiltinValues({ parentId: 'p1' }).parentId, 'p1')
+  assert.equal(recordBuiltinValues({ sortOrder: 'a0' }).sortOrder, 'a0')
   assert.deepEqual(recordBuiltinValues({ dependsOn: ['a', 'a', ''] }).dependsOn, ['a'])
 })
 
@@ -236,6 +238,7 @@ test('required record fields are icon, timestamps, tag, parent, and dependency',
     'layouts',
     'parentId',
     'propViews',
+    'sortOrder',
     'tag',
     'updatedAt',
     'updatedBy',

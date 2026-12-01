@@ -22,6 +22,7 @@ type DatabaseSync = import('node:sqlite').DatabaseSync
 
 export type RecordMetaSnapshot = {
   emoji: string | null
+  sortOrder: string | null
   tags: string[] | null
   createdBy: PersonValue | null
   updatedBy: PersonValue[]
@@ -48,6 +49,7 @@ export class RecordMetaStore {
     if (!names.has('created_by_json')) db.exec(`ALTER TABLE record_meta ADD COLUMN created_by_json TEXT`)
     if (!names.has('updated_by_json')) db.exec(`ALTER TABLE record_meta ADD COLUMN updated_by_json TEXT`)
     if (!names.has('deleted_at')) db.exec(`ALTER TABLE record_meta ADD COLUMN deleted_at INTEGER`)
+    if (!names.has('sort_order')) db.exec(`ALTER TABLE record_meta ADD COLUMN sort_order TEXT`)
   }
 
   private ensureDeletedAtColumn() {
@@ -86,9 +88,10 @@ export class RecordMetaStore {
 
   recordMeta(collection: string, recordId: string): RecordMetaSnapshot | null {
     const row = this.ensureDb()
-      .prepare('SELECT emoji, tags_json, created_by_json, updated_by_json, deleted_at FROM record_meta WHERE collection = ? AND record_id = ?')
+      .prepare('SELECT emoji, sort_order, tags_json, created_by_json, updated_by_json, deleted_at FROM record_meta WHERE collection = ? AND record_id = ?')
       .get(collection, recordId) as {
         emoji: string | null
+        sort_order?: string | null
         tags_json: string | null
         created_by_json?: string | null
         updated_by_json?: string | null
@@ -124,6 +127,7 @@ export class RecordMetaStore {
     }
     return {
       emoji: row.emoji != null ? String(row.emoji) : null,
+      sortOrder: row.sort_order != null ? String(row.sort_order) : null,
       tags,
       createdBy: parsePerson(row.created_by_json),
       updatedBy: parsePeople(row.updated_by_json),
@@ -136,17 +140,19 @@ export class RecordMetaStore {
     recordId: string,
     patch: {
       emoji?: string
+      sortOrder?: string
       tags?: string[]
       createdBy?: PersonValue | null
       updatedBy?: PersonValue[] | PersonValue | null
     },
-  ): { emoji: string | null; tags: string[] | null; createdBy: PersonValue | null; updatedBy: PersonValue[] } {
+  ): { emoji: string | null; sortOrder: string | null; tags: string[] | null; createdBy: PersonValue | null; updatedBy: PersonValue[] } {
     this.ensureDb()
       .prepare(
-        `INSERT INTO record_meta (collection, record_id, emoji, tags_json, created_by_json, updated_by_json)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO record_meta (collection, record_id, emoji, sort_order, tags_json, created_by_json, updated_by_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(collection, record_id) DO UPDATE SET
            emoji = COALESCE(excluded.emoji, record_meta.emoji),
+           sort_order = COALESCE(excluded.sort_order, record_meta.sort_order),
            tags_json = COALESCE(excluded.tags_json, record_meta.tags_json),
            created_by_json = COALESCE(excluded.created_by_json, record_meta.created_by_json),
            updated_by_json = COALESCE(excluded.updated_by_json, record_meta.updated_by_json)`,
@@ -155,13 +161,14 @@ export class RecordMetaStore {
         collection,
         recordId,
         patch.emoji !== undefined ? String(patch.emoji ?? '') : null,
+        patch.sortOrder !== undefined ? String(patch.sortOrder ?? '') : null,
         patch.tags !== undefined
           ? JSON.stringify([...new Set(patch.tags.map((item) => String(item).trim()).filter(Boolean))])
           : null,
         patch.createdBy !== undefined ? JSON.stringify(patch.createdBy) : null,
         patch.updatedBy !== undefined ? JSON.stringify(asPersonList(patch.updatedBy)) : null,
       )
-    return this.recordMeta(collection, recordId) ?? { emoji: null, tags: null, createdBy: null, updatedBy: [], deletedAt: null }
+    return this.recordMeta(collection, recordId) ?? { emoji: null, sortOrder: null, tags: null, createdBy: null, updatedBy: [], deletedAt: null }
   }
 
   recordBanner(collection: string, recordId: string): PageBanner | null {
