@@ -40,6 +40,7 @@ import { isChatPagePath, openOverlayComposer } from './chat-overlay.ts'
 import {
   ChevronRightIcon,
   ClockIcon,
+  DocumentTextIcon,
   FolderMinusIcon,
   MapIcon,
   PencilSquareIcon,
@@ -48,13 +49,14 @@ import {
   StarIcon,
 } from '@heroicons/react/16/solid'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
+import { getInspectorCaptionVersion, subscribeInspectorCaptions } from './inspector-captions.ts'
 import {
   createCustomWorkbench,
   deleteCustomWorkbench,
   renameCustomWorkbench,
-  selectAgentWorkbench,
   selectCustomWorkbench,
   useWorkbenchState,
+  workbenchTabLabel,
 } from './workbench-store.ts'
 /** 与 web/sidebar.css 中 --biu-sidebar-row-height (32px) + margin-bottom (1px) 对齐 */
 const SESSION_ROW_PX = 33
@@ -724,12 +726,13 @@ export const ChatSidebar = memo(function ChatSidebar({
   )
 
   const workbenchState = useWorkbenchState()
+  useSyncExternalStore(subscribeInspectorCaptions, getInspectorCaptionVersion, () => 0)
   const [editingWorkbenchId, setEditingWorkbenchId] = useState<string | null>(null)
   const [editingWorkbenchDraft, setEditingWorkbenchDraft] = useState('')
-  const browseCollapsed = Boolean(collapsedProjects['chat.section.browse'])
-  const toggleBrowseSection = useCallback(() => {
-    toggleProjectGroup('chat.section.browse')
-  }, [toggleProjectGroup])
+  const [expandedWorkbenches, setExpandedWorkbenches] = useState<Record<string, boolean>>({})
+  const toggleWorkbenchExpand = useCallback((id: string) => {
+    setExpandedWorkbenches((prev) => ({ ...prev, [id]: !prev[id] }))
+  }, [])
   const commitWorkbenchRename = useCallback(
     (id: string) => {
       const next = editingWorkbenchDraft.trim()
@@ -739,26 +742,14 @@ export const ChatSidebar = memo(function ChatSidebar({
     [editingWorkbenchDraft],
   )
   const handleCreateWorkbench = useCallback(() => {
-    if (browseCollapsed) toggleProjectGroup('chat.section.browse')
     createCustomWorkbench()
-  }, [browseCollapsed, toggleProjectGroup])
+  }, [])
   const handleSelectCustomWorkbench = useCallback(
-    (id: string) => {
-      selectCustomWorkbench(id)
+    (id: string, targetTabId?: string) => {
+      selectCustomWorkbench(id, targetTabId)
       popoverClose?.()
     },
     [popoverClose],
-  )
-  const handleSelectAgentWorkbench = useCallback(
-    (agentId: string) => {
-      selectAgentWorkbench()
-      if (popover) {
-        openSession(agentId)
-      } else {
-        navigate(sessionAppPath(agentId))
-      }
-    },
-    [navigate, openSession, popover],
   )
 
   const list = (section: SidebarSection, rowKey: string, rows: SessionListItem[]) => (
@@ -980,23 +971,13 @@ export const ChatSidebar = memo(function ChatSidebar({
             )
           })}
 
-          {/* 浏览：集中展示自定义工作台 + 每个 Agent 自动生成的工作台，支持展开/收缩、切换与新建 */}
+          {/* 浏览：集中展示自定义工作台，支持新建、切换以及展开二级查看/切换已打开标签页 */}
           <section className="min-w-0" data-testid="sidebar-browse-section">
             <div className="sidebar-section-head min-w-0">
-              <button
-                type="button"
-                className="flex h-full min-h-8 min-w-0 flex-1 items-center gap-1.5 text-left text-[12px] font-bold tracking-wider"
-                aria-expanded={!browseCollapsed}
-                data-testid="sidebar-browse-toggle"
-                onClick={toggleBrowseSection}
-              >
-                <ChevronRightIcon
-                  className={chromeIconClass(`size-3.5 opacity-80 sidebar-chevron${browseCollapsed ? '' : ' is-open'}`)}
-                  aria-hidden
-                />
+              <span className="flex h-full min-h-8 min-w-0 flex-1 items-center text-left text-[12px] font-bold tracking-wider">
                 <span className="min-w-0 flex-1 truncate tracking-normal">浏览</span>
-              </button>
-              <ChatCount count={workbenchState.workbenches.length + sessions.length} />
+              </span>
+              <ChatCount count={workbenchState.workbenches.length} />
               <button
                 type="button"
                 className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent p-0 text-(--biu-color-text-muted) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
@@ -1012,15 +993,17 @@ export const ChatSidebar = memo(function ChatSidebar({
               </button>
             </div>
 
-            <SidebarFold open={!browseCollapsed}>
-              <div className="sidebar-section-rows flex min-w-0 flex-col pt-0.5" data-testid="sidebar-browse-list">
-                {workbenchState.workbenches.map((wb) => {
-                  const isActive =
-                    workbenchState.mode === 'independent' && workbenchState.activeWorkbenchId === wb.id
-                  const isEditing = editingWorkbenchId === wb.id
-                  return (
+            <div className="sidebar-section-rows flex min-w-0 flex-col pt-0.5" data-testid="sidebar-browse-list">
+              {workbenchState.workbenches.map((wb) => {
+                const isActive =
+                  workbenchState.mode === 'independent' && workbenchState.activeWorkbenchId === wb.id
+                const isEditing = editingWorkbenchId === wb.id
+                const wbExpanded = Boolean(expandedWorkbenches[wb.id])
+                const openedTabs = wb.bind?.opened?.length ? wb.bind.opened : ['catalog']
+                const activeTabId = wb.bind?.tab || openedTabs[0] || 'catalog'
+                return (
+                  <div key={`wb-custom-${wb.id}`} className="min-w-0">
                     <SidebarRow
-                      key={`wb-custom-${wb.id}`}
                       active={isActive}
                       attrs={{
                         'data-biu-kind': 'workbench',
@@ -1056,20 +1039,41 @@ export const ChatSidebar = memo(function ChatSidebar({
                             />
                           </div>
                         ) : (
-                          <button
-                            type="button"
-                            data-testid={`sidebar-workbench-custom-${wb.id}`}
-                            className={`${SIDEBAR_ROW_MAIN_CLASS} cursor-pointer border-0 bg-transparent text-left`}
-                            title={`${wb.name}（独立工作台，不随主代理切换）`}
-                            onClick={() => handleSelectCustomWorkbench(wb.id)}
-                          >
-                            <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
-                              <span className="sidebar-rail-icon">
-                                <Squares2X2Icon className="size-4 shrink-0" />
+                          <SidebarRowMain>
+                            <button
+                              type="button"
+                              className="group/fold relative grid size-6 shrink-0 cursor-pointer place-items-center border-0 bg-transparent p-0 text-inherit"
+                              title={wbExpanded ? `收起 ${wb.name} 的标签页` : `展开 ${wb.name} 的标签页`}
+                              aria-label={wbExpanded ? `收起 ${wb.name} 的标签页` : `展开 ${wb.name} 的标签页`}
+                              aria-expanded={wbExpanded}
+                              data-testid={`sidebar-workbench-fold-${wb.id}`}
+                              onClick={(event) => {
+                                event.preventDefault()
+                                event.stopPropagation()
+                                toggleWorkbenchExpand(wb.id)
+                              }}
+                            >
+                              <span className="sidebar-rail-icon sidebar-group-fold">
+                                <span className="sidebar-group-fold-face relative group-hover:hidden! group-hover/fold:hidden!">
+                                  <Squares2X2Icon className="size-4 shrink-0" />
+                                </span>
+                                <span className="sidebar-group-fold-chevron group-hover:grid! group-hover/fold:grid!">
+                                  <ChevronRightIcon
+                                    className={`size-4 shrink-0 opacity-80 sidebar-chevron${wbExpanded ? ' is-open' : ''}`}
+                                  />
+                                </span>
                               </span>
-                            </span>
-                            <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{wb.name}</span>
-                          </button>
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`sidebar-workbench-custom-${wb.id}`}
+                              className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-inherit"
+                              title={`${wb.name}（独立工作台，不随主代理切换）`}
+                              onClick={() => handleSelectCustomWorkbench(wb.id)}
+                            >
+                              <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{wb.name}</span>
+                            </button>
+                          </SidebarRowMain>
                         )
                       }
                       menuItems={
@@ -1098,50 +1102,47 @@ export const ChatSidebar = memo(function ChatSidebar({
                       }
                       moreLabel={`${wb.name} 更多操作`}
                     />
-                  )
-                })}
-
-                {sessions.map((item) => {
-                  const isActive = workbenchState.mode === 'follow' && highlightId === item.id
-                  const label = (item.title || '').trim() || item.id.slice(0, 8)
-                  return (
-                    <SidebarRow
-                      key={`wb-agent-${item.id}`}
-                      active={isActive}
-                      attrs={{
-                        'data-biu-kind': 'agent-workbench',
-                        'data-biu-id': item.id,
-                        'data-biu-label': `${label} 的工作台`,
-                      }}
-                      main={
-                        <button
-                          type="button"
-                          data-testid={`sidebar-workbench-agent-${item.id}`}
-                          className={`${SIDEBAR_ROW_MAIN_CLASS} cursor-pointer border-0 bg-transparent text-left`}
-                          title={`${label} 的工作台（自动生成）`}
-                          onClick={() => handleSelectAgentWorkbench(item.id)}
-                        >
-                          <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
-                            <span className="sidebar-rail-icon">
-                              <SidebarMascot
-                                size={16}
-                                sessionId={item.id}
-                                identity={resolveSessionMascot(item.id, item.mascot)}
-                                busy={Boolean(busySessions[item.id])}
-                                animate={false}
-                                title=""
+                    {wbExpanded ? (
+                      <SidebarFold open animate={false} className="sidebar-session-list min-w-0">
+                        <div className="flex min-w-0 flex-col pl-[11px]" data-testid={`sidebar-workbench-tabs-${wb.id}`}>
+                          {openedTabs.map((paneId) => {
+                            const tabLabel = workbenchTabLabel(paneId)
+                            const isTabActive = isActive && activeTabId === paneId
+                            return (
+                              <SidebarRow
+                                key={`wb-tab-${wb.id}-${paneId}`}
+                                active={isTabActive}
+                                attrs={{
+                                  'data-biu-kind': 'workbench-tab',
+                                  'data-biu-id': `${wb.id}:${paneId}`,
+                                  'data-biu-label': tabLabel,
+                                }}
+                                main={
+                                  <button
+                                    type="button"
+                                    data-testid={`sidebar-workbench-tab-${wb.id}-${paneId}`}
+                                    className={`${SIDEBAR_ROW_MAIN_CLASS} cursor-pointer border-0 bg-transparent text-left`}
+                                    title={tabLabel}
+                                    onClick={() => handleSelectCustomWorkbench(wb.id, paneId)}
+                                  >
+                                    <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
+                                      <span className="sidebar-rail-icon">
+                                        <DocumentTextIcon className="size-3.5 shrink-0 opacity-75" />
+                                      </span>
+                                    </span>
+                                    <span className="sidebar-label min-w-0 flex-1 truncate">{tabLabel}</span>
+                                  </button>
+                                }
                               />
-                            </span>
-                          </span>
-                          <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{label}</span>
-                          <span className="sidebar-label shrink-0 text-[10.5px] text-(--biu-color-text-subtle)">自动</span>
-                        </button>
-                      }
-                    />
-                  )
-                })}
-              </div>
-            </SidebarFold>
+                            )
+                          })}
+                        </div>
+                      </SidebarFold>
+                    ) : null}
+                  </div>
+                )
+              })}
+            </div>
           </section>
         </div>
         )}

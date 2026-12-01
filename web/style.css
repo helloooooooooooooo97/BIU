@@ -5316,6 +5316,39 @@ html.dark .shell-workspace-menu-action svg {
   content: none;
 }
 
+.inspector-tab-drag-slot {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 100%;
+}
+
+.inspector-tab-drag-slot.is-dragging {
+  opacity: 0.45;
+}
+
+.inspector-tab-drag-slot.is-drop-before::before,
+.inspector-tab-drag-slot.is-drop-after::after {
+  content: '';
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  z-index: 4;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--biu-color-emphasis);
+  pointer-events: none;
+}
+
+.inspector-tab-drag-slot.is-drop-before::before {
+  left: -1px;
+}
+
+.inspector-tab-drag-slot.is-drop-after::after {
+  right: -1px;
+}
+
 .inspector-tab {
   position: relative;
   display: inline-flex;
