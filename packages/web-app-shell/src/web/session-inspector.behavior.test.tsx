@@ -5,6 +5,7 @@ import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
 import type { SlotsService } from '@biu/web-slots'
 import type { SlotEntry, SlotProps } from '@biu/types/slots'
 import { SessionInspector } from './session-inspector.tsx'
+import { setWorkbenchMode } from './workbench-store.ts'
 import { registerShellDataBridge } from './data-bridge.ts'
 
 const hits = new Map<string, number>()
@@ -534,5 +535,42 @@ test('inspector mode toggle switches between follow (per-agent desktop) and inde
   })
   expect(modeBtn.getAttribute('data-mode')).toBe('independent')
   expect(view.getByTestId('inspector-tab-database:/skills')).toBeTruthy()
+  localStorage.clear()
+})
+
+test('supports nested Split Right and Split Down, tab context menu move-split, Cmd+\\ shortcut, and auto-collapse', () => {
+  localStorage.clear()
+  setWorkbenchMode('follow')
+  const { view, pages, tags } = harness()
+  const aside = view.getByTestId('session-inspector')
+  expect(aside.getAttribute('data-split-count')).toBe('1')
+
+  // 1. Click Split Right: duplicates repeatable pages pane side-by-side
+  fireEvent.click(view.getByTestId('inspector-split-right'))
+  expect(aside.getAttribute('data-split-count')).toBe('2')
+  expect(view.getByTestId('inspector-split-branch-row')).toBeTruthy()
+  // Both leaves are mounted simultaneously
+  expect(view.container.querySelectorAll('[data-pane]').length).toBe(2)
+
+  // 2. Press Cmd+Shift+\ to Split Down inside the focused right leaf -> 3 nested leaves!
+  fireEvent.keyDown(window, { key: '\\', metaKey: true, shiftKey: true })
+  expect(aside.getAttribute('data-split-count')).toBe('3')
+  expect(view.getByTestId('inspector-split-branch-column')).toBeTruthy()
+
+  // 3. Click "合并单栏" collapses all 3 panes back to single leaf preserving all opened tabs
+  fireEvent.click(view.getByTestId('inspector-split-collapse'))
+  expect(aside.getAttribute('data-split-count')).toBe('1')
+  expect(view.queryByTestId('inspector-split-branch-row')).toBeNull()
+  expect(view.getByTestId(`inspector-tab-${pages}`)).toBeTruthy()
+  expect(view.getByTestId(`inspector-tab-${tags}`)).toBeTruthy()
+
+  // 4. Right-click tab to move into a right split pane, then close it -> auto-collapses back to 1 pane!
+  fireEvent.contextMenu(view.getByTestId(`inspector-tab-slot-${tags}`), { clientX: 200, clientY: 120 })
+  expect(view.getByTestId('inspector-tab-context-menu')).toBeTruthy()
+  fireEvent.click(view.getByTestId('inspector-ctx-move-right'))
+  expect(aside.getAttribute('data-split-count')).toBe('2')
+
+  fireEvent.click(view.getByTestId(`inspector-tab-close-${tags}`))
+  expect(aside.getAttribute('data-split-count')).toBe('1')
   localStorage.clear()
 })
