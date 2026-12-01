@@ -1596,10 +1596,18 @@ export function apply(ctx: Context) {
     route.res.end(file.data)
   })
   ctx.http.route('GET', '/api/agents/:id/events/:seq', async (route) => {
-    const record = await visibleSession(route.params.id)
-    if (!record) return route.send(404, { error: 'unknown session' })
     const seq = Number(route.params.seq)
     if (!Number.isFinite(seq)) return route.send(400, { error: 'invalid seq' })
+    const summary = ctx.sessions.peekSummary?.(route.params.id)
+    if (summary !== undefined) {
+      if (!ctx.sessions.inWorkspace(route.params.id)) return route.send(404, { error: 'unknown session' })
+      const event = await ctx.sessions.getEvent(route.params.id, seq)
+      if (!event) return route.send(404, { error: 'unknown event' })
+      route.send(200, { id: route.params.id, event })
+      return
+    }
+    const record = await visibleSession(route.params.id)
+    if (!record) return route.send(404, { error: 'unknown session' })
     const event = findEvent(record.events, seq)
     if (!event) return route.send(404, { error: 'unknown event' })
     route.send(200, { id: record.id, event })

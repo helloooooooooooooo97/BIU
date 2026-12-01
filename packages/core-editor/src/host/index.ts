@@ -57,9 +57,15 @@ export function apply(ctx: Context) {
     }
     inner.database.register(commentsCollection(store))
   })
+  const MAX_SANDBOX_SOURCE_BYTES = 512 * 1024
+
   ctx.http.route('POST', '/api/page-sandbox/compile', async (route) => {
     const body = await route.json<{ source?: string }>()
     const source = typeof body.source === 'string' ? body.source : ''
+    if (Buffer.byteLength(source, 'utf8') > MAX_SANDBOX_SOURCE_BYTES) {
+      route.send(413, { ok: false, error: `sandbox source too large (max ${MAX_SANDBOX_SOURCE_BYTES} bytes)` })
+      return
+    }
     const result = compileSandboxSource(source)
     if (!result.ok) {
       route.send(400, { ok: false, error: result.error, mode: result.mode, report: formatCompileReport(result) })
@@ -104,6 +110,9 @@ export function apply(ctx: Context) {
     },
     execute: (args) => {
       const source = String(args.source ?? '')
+      if (Buffer.byteLength(source, 'utf8') > MAX_SANDBOX_SOURCE_BYTES) {
+        return { ok: false, error: `sandbox source too large (max ${MAX_SANDBOX_SOURCE_BYTES} bytes)` }
+      }
       const result = compileSandboxSource(source)
       if (!result.ok) return { ok: false, error: result.error, mode: result.mode, report: formatCompileReport(result) }
       return { ok: true, mode: result.mode, report: formatCompileReport(result) }

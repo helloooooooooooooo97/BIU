@@ -1,4 +1,5 @@
 import type { IncomingMessage } from 'node:http'
+import type { RouteContext } from '@biu/types/http'
 import type { Context } from 'cordis'
 import {
   EditorContentConflictError,
@@ -43,7 +44,7 @@ import { INSPECTOR_CATALOG_COLLECTION_PATH } from '../catalog-views.ts'
 import { type SavedViewsStore, type StoredView } from './saved-views.ts'
 import { buildShareSnapshot, computeViewPublicStats, parseViewShareRecordId } from './share-payload.ts'
 import { publicShareUrl } from './share-origin.ts'
-import { readSharePluginWebJs, zipSharePluginSource } from './share-plugin-pack.ts'
+import { readSharePluginWebJsAsync, zipSharePluginSourceAsync } from './share-plugin-pack.ts'
 import { type SharesStore } from './shares-store.ts'
 import { type TagStore } from './tags-store.ts'
 import { asDeleteQuery, parseListColumnsParam, parseSortsParam } from './schema-coerce.ts'
@@ -1174,7 +1175,7 @@ export function registerDatabaseHttpRoutes(
         route.send(403, { error: '当前空间已关闭该数据类型的外部分享，请联系管理员在设置 → 工作区 → 权限中开启' })
         return
       }
-      const share = shares.upsert({
+      const share = await shares.upsertAsync({
         kind: 'record',
         collection,
         recordId: body.recordId,
@@ -1195,6 +1196,51 @@ export function registerDatabaseHttpRoutes(
     const withWs = () => (share.workspaceId ? runWithRequestWorkspace(share.workspaceId, fn) : fn())
     return share.createdBy ? runWithAccount(share.createdBy, withWs) : withWs()
   }
+  const sharePwFailBuckets = new Map<string, number[]>()
+  const SHARE_PW_WINDOW_MS = 60_000
+  const SHARE_PW_MAX_FAILURES = 20
+  const shareClientIp = (req: RouteContext['req']) => {
+    const forwarded = String(req.headers['x-forwarded-for'] ?? '').split(',')[0]?.trim()
+    return forwarded || req.socket?.remoteAddress || 'unknown'
+  }
+  const verifySharePassword = async (
+    route: RouteContext,
+    token: string,
+    share: { hasPassword: boolean },
+    body?: { password?: string },
+  ): Promise<boolean> => {
+    if (!share.hasPassword) return true
+    const candidate = sharePasswordOf(route, body)
+    if (!candidate) {
+      route.send(401, { needsPassword: true })
+      return false
+    }
+    const now = Date.now()
+    const cutoff = now - SHARE_PW_WINDOW_MS
+    const bucketKey = `${token}\0${shareClientIp(route.req)}`
+    const prev = sharePwFailBuckets.get(bucketKey)
+    const active = prev ? prev.filter((ts) => ts > cutoff) : []
+    if (active.length >= SHARE_PW_MAX_FAILURES) {
+      sharePwFailBuckets.set(bucketKey, active)
+      const retryAfterSec = Math.max(1, Math.ceil(((active[0] ?? now) + SHARE_PW_WINDOW_MS - now) / 1000))
+      route.res.setHeader('retry-after', String(retryAfterSec))
+      route.send(429, { error: '密码尝试过于频繁，请稍后再试', retryAfterSec })
+      return false
+    }
+    const ok = await shares.verifyPasswordAsync(token, candidate)
+    if (ok) {
+      if (prev) sharePwFailBuckets.delete(bucketKey)
+      return true
+    }
+    active.push(now)
+    if (sharePwFailBuckets.size >= 2048) {
+      const oldest = sharePwFailBuckets.keys().next().value
+      if (oldest !== undefined) sharePwFailBuckets.delete(oldest)
+    }
+    sharePwFailBuckets.set(bucketKey, active)
+    route.send(401, { needsPassword: true })
+    return false
+  }
   ctx.http.route('GET', '/api/share/:token', async (route) => {
     const token = route.params.token ?? ''
     const share = shares.get(token)
@@ -1202,10 +1248,7 @@ export function registerDatabaseHttpRoutes(
       route.send(404, { error: 'not found' })
       return
     }
-    if (share.hasPassword && !shares.verifyPassword(token, sharePasswordOf(route))) {
-      route.send(401, { needsPassword: true })
-      return
-    }
+    if (!(await verifySharePassword(route, token, share))) return
     rememberShareLan(route)
     try {
       const snapshot = await runInShareContext(share, () =>
@@ -1230,10 +1273,7 @@ export function registerDatabaseHttpRoutes(
       return
     }
     const body = (await route.json()) as { password?: string }
-    if (share.hasPassword && !shares.verifyPassword(token, sharePasswordOf(route, body))) {
-      route.send(401, { needsPassword: true })
-      return
-    }
+    if (!(await verifySharePassword(route, token, share, body))) return
     rememberShareLan(route)
     try {
       const snapshot = await runInShareContext(share, () =>
@@ -1257,10 +1297,7 @@ export function registerDatabaseHttpRoutes(
       route.send(404, { error: 'not found' })
       return
     }
-    if (share.hasPassword && !shares.verifyPassword(token, sharePasswordOf(route))) {
-      route.send(401, { needsPassword: true })
-      return
-    }
+    if (!(await verifySharePassword(route, token, share))) return
     const recordId = route.params.recordId ?? ''
     try {
       const collabStore = resolveShareCollabStore()
@@ -1300,10 +1337,7 @@ export function registerDatabaseHttpRoutes(
       route.send(404, { error: 'not found' })
       return
     }
-    if (share.hasPassword && !shares.verifyPassword(token, sharePasswordOf(route))) {
-      route.send(401, { needsPassword: true })
-      return
-    }
+    if (!(await verifySharePassword(route, token, share))) return
     try {
       const record = route.query.get('record') || ''
       const collabStore = resolveShareCollabStore()
@@ -1393,17 +1427,14 @@ export function registerDatabaseHttpRoutes(
       route.send(404, { error: 'not found' })
       return
     }
-    if (share.hasPassword && !shares.verifyPassword(token, sharePasswordOf(route))) {
-      route.send(401, { needsPassword: true })
-      return
-    }
+    if (!(await verifySharePassword(route, token, share))) return
     const id = String(route.params.id ?? '')
     try {
       if (!(await shareAllowsPlugin(share, id, route.query.get('record') || ''))) {
         route.send(404, { error: 'not found' })
         return
       }
-      const body = readSharePluginWebJs(process.cwd(), id, sharePluginPackOpts())
+      const body = await readSharePluginWebJsAsync(process.cwd(), id, sharePluginPackOpts())
       if (!body) {
         route.send(404, { error: 'not found' })
         return
@@ -1425,10 +1456,7 @@ export function registerDatabaseHttpRoutes(
       route.send(404, { error: 'not found' })
       return
     }
-    if (share.hasPassword && !shares.verifyPassword(token, sharePasswordOf(route))) {
-      route.send(401, { needsPassword: true })
-      return
-    }
+    if (!(await verifySharePassword(route, token, share))) return
     if (!share.sharePlugins) {
       route.send(403, { error: 'plugins are not shared' })
       return
@@ -1439,7 +1467,7 @@ export function registerDatabaseHttpRoutes(
         route.send(404, { error: 'not found' })
         return
       }
-      const zip = zipSharePluginSource(process.cwd(), id, sharePluginPackOpts())
+      const zip = await zipSharePluginSourceAsync(process.cwd(), id, sharePluginPackOpts())
       if (!zip) {
         route.send(404, { error: 'not found' })
         return

@@ -36,6 +36,10 @@ export class MemorySessionStore implements SessionStore {
     return this.records.get(id)
   }
 
+  async loadEvent(id: string, seq: number) {
+    return this.records.get(id)?.events.find((e) => e.seq === seq)
+  }
+
   async save(record: SessionRecord) {
     this.records.set(record.id, { ...record, events: [...record.events] })
     this.touched.set(record.id, Date.now())
@@ -88,6 +92,12 @@ export class SessionStoreService extends Service implements SessionStore {
 
   peekSummary(id: string) {
     return this.inner.peekSummary?.(id)
+  }
+
+  async loadEvent(id: string, seq: number) {
+    if (this.inner.loadEvent) return this.inner.loadEvent(id, seq)
+    const record = await this.inner.load(id)
+    return record?.events.find((e) => e.seq === seq)
   }
 
   delete(id: string) {

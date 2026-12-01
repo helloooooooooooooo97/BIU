@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, r
 import { cp, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import type { StoreManifestFields } from './plugin-create.ts'
-import { buildZipArchive, type ZipEntry } from './zip.ts'
+import { buildZipArchiveAsync, type ZipEntry } from './zip.ts'
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '.DS_Store'])
 const SKIP_RELEASE_NAMES = new Set(['.git', '.DS_Store'])
@@ -408,7 +408,7 @@ export class PluginVersionStore {
         }
       }
     }
-    const buffer = buildZipArchive(zipEntries)
+    const buffer = await buildZipArchiveAsync(zipEntries)
     const sha256 = createHash('sha256').update(buffer).digest('hex')
     return {
       filename: `${rootName}.zip`,

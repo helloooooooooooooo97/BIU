@@ -342,6 +342,11 @@ export class SkillsService extends Service {
     return this.requireStore().readFile(id, path).text
   }
 
+  async fileTextAsync(id: string, path: string): Promise<string> {
+    if (!this.canReadSkill(id)) throw new Error(`permission denied: skill ${id}`)
+    return (await this.requireStore().readFileAsync(id, path)).text
+  }
+
   record(id: string) {
     const skill = this.requireStore().get(id)
     if (!skill) throw new Error(`unknown skill: ${id}`)
@@ -380,6 +385,14 @@ export class SkillsService extends Service {
 
   import(input: SkillImportInput) {
     const created = this.requireStore().import(input)
+    const scope = this.userEnabledScope()
+    if (scope) this.writeUserEnabled(scope.wsId, scope.accountId, created.id, created.enabled)
+    this.changed()
+    return this.withAccountEnabled(created)
+  }
+
+  async importAsync(input: SkillImportInput) {
+    const created = await this.requireStore().importAsync(input)
     const scope = this.userEnabledScope()
     if (scope) this.writeUserEnabled(scope.wsId, scope.accountId, created.id, created.enabled)
     this.changed()
@@ -574,7 +587,7 @@ export function apply(ctx: Context) {
         route.send(400, { error: 'files are required' })
         return
       }
-      const created = skills.import({
+      const created = await skills.importAsync({
         id: body.id,
         name: body.name,
         description: body.description,
@@ -604,7 +617,7 @@ export function apply(ctx: Context) {
         route.send(400, { error: 'id and path are required' })
         return
       }
-      const file = skills.fileText(id, path)
+      const file = await skills.fileTextAsync(id, path)
       const name = path.split('/').pop() ?? path
       route.res.writeHead(200, {
         'content-type': skillFileMime(name),

@@ -130,3 +130,15 @@ test('strReplaceText includes nearest line hint when old_str is not found', () =
   const doc = 'alpha\nbeta target line\ngamma'
   assert.throws(() => strReplaceText(doc, 'beta target line\nwrong next', 'x'), /nearest line\(s\): 2/)
 })
+
+test('findReplaceText rejects catastrophic ReDoS patterns while allowing safe regexes', () => {
+  const evil = 'a'.repeat(40) + '!'
+  assert.throws(() => findReplaceText(evil, '(a+)+$', 'x', { regex: true }), /unsafe regex/)
+  assert.throws(() => findReplaceText(evil, '(a|aa)+$', 'x', { regex: true }), /unsafe regex/)
+  assert.throws(() => findReplaceText(evil, 'a{1,5000}', 'x', { regex: true }), /unsafe regex/)
+  assert.throws(() => findReplaceText(evil, 'a'.repeat(600), 'x', { regex: true }), /too long/)
+
+  const safe = findReplaceText('v1=10 v2=20', 'v(\\d+)=(\\d+)', 'k$1:$2', { regex: true, all: true })
+  assert.equal(safe.text, 'k1:10 k2:20')
+  assert.equal(safe.replaced, 2)
+})

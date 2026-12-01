@@ -1,9 +1,14 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { promisify } from 'node:util'
 import { openAndMigrateBiu } from '@biu/host-plugin-loader/data-dir'
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto'
 import { normalizeCollectionPath } from '../paths.ts'
 import type { ShareKind, ShareRecord } from '../share-snapshot.ts'
+
+const scryptAsync = promisify(scrypt) as (password: string, salt: Buffer, keylen: number) => Promise<Buffer>
+const VERIFIED_PASSWORD_CACHE_TTL_MS = 5 * 60_000
+const VERIFIED_PASSWORD_CACHE_MAX = 2048
 
 export type { ShareKind, ShareRecord } from '../share-snapshot.ts'
 
@@ -36,6 +41,15 @@ function hashPassword(password: string, salt = randomBytes(16)) {
   return { salt: salt.toString('hex'), hash: scryptSync(password, salt, 32).toString('hex') }
 }
 
+async function hashPasswordAsync(password: string, salt = randomBytes(16)) {
+  const derived = await scryptAsync(password, salt, 32)
+  return { salt: salt.toString('hex'), hash: derived.toString('hex') }
+}
+
+function passwordCacheKey(token: string, saltHex: string, hashHex: string, password: string) {
+  return createHash('sha256').update(`${token}\0${saltHex}\0${hashHex}\0${password}`).digest('hex')
+}
+
 function asKind(value: unknown): ShareKind | '' {
   return value === 'record' ? 'record' : ''
 }
@@ -59,6 +73,7 @@ function publicShare(row: ShareRow): ShareRecord {
 
 export class SharesStore {
   private db: DatabaseSync | null = null
+  private verifiedPasswordCache = new Map<string, number>()
 
   open(path = ':memory:') {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
@@ -110,16 +125,57 @@ export class SharesStore {
     return row ? publicShare(row) : null
   }
 
+  private rememberVerifiedPassword(key: string, now: number) {
+    if (this.verifiedPasswordCache.size >= VERIFIED_PASSWORD_CACHE_MAX) {
+      const oldest = this.verifiedPasswordCache.keys().next().value
+      if (oldest !== undefined) this.verifiedPasswordCache.delete(oldest)
+    }
+    this.verifiedPasswordCache.set(key, now + VERIFIED_PASSWORD_CACHE_TTL_MS)
+  }
+
   verifyPassword(token: string, password: string) {
     const row = this.conn().prepare('SELECT password_salt, password_hash FROM shares WHERE token = ?').get(token) as
       | { password_salt: string; password_hash: string }
       | undefined
     if (!row) return false
     if (!row.password_hash) return true
+    const rawPassword = String(password ?? '')
+    const cacheKey = passwordCacheKey(token, row.password_salt, row.password_hash, rawPassword)
+    const now = Date.now()
+    const cachedUntil = this.verifiedPasswordCache.get(cacheKey)
+    if (cachedUntil && cachedUntil > now) return true
     const salt = Buffer.from(row.password_salt, 'hex')
     const expected = Buffer.from(row.password_hash, 'hex')
-    const actual = scryptSync(String(password ?? ''), salt, expected.length)
-    return expected.length === actual.length && timingSafeEqual(expected, actual)
+    const actual = scryptSync(rawPassword, salt, expected.length)
+    const ok = expected.length === actual.length && timingSafeEqual(expected, actual)
+    if (ok) this.rememberVerifiedPassword(cacheKey, now)
+    return ok
+  }
+
+  /** 非阻塞密码校验：走 libuv 线程池异步 scrypt，并缓存已通过的口令摘要，避免多资源并发加载阻塞主线程。 */
+  async verifyPasswordAsync(token: string, password: string): Promise<boolean> {
+    const row = this.conn().prepare('SELECT password_salt, password_hash FROM shares WHERE token = ?').get(token) as
+      | { password_salt: string; password_hash: string }
+      | undefined
+    if (!row) return false
+    if (!row.password_hash) return true
+    const rawPassword = String(password ?? '')
+    if (!rawPassword) return false
+    const cacheKey = passwordCacheKey(token, row.password_salt, row.password_hash, rawPassword)
+    const now = Date.now()
+    const cachedUntil = this.verifiedPasswordCache.get(cacheKey)
+    if (cachedUntil && cachedUntil > now) return true
+    const salt = Buffer.from(row.password_salt, 'hex')
+    const expected = Buffer.from(row.password_hash, 'hex')
+    const actual = await scryptAsync(rawPassword, salt, expected.length)
+    const ok = expected.length === actual.length && timingSafeEqual(expected, actual)
+    if (ok) this.rememberVerifiedPassword(cacheKey, now)
+    return ok
+  }
+
+  async upsertAsync(input: Parameters<SharesStore['upsert']>[0]): Promise<ShareRecord> {
+    const prehashed = input.password ? await hashPasswordAsync(input.password) : undefined
+    return this.upsertWithPrehashed(input, prehashed)
   }
 
   upsert(input: {
@@ -133,6 +189,23 @@ export class SharesStore {
     workspaceId?: string
     createdBy?: string
   }): ShareRecord {
+    return this.upsertWithPrehashed(input)
+  }
+
+  private upsertWithPrehashed(
+    input: {
+      kind: ShareKind
+      collection: string
+      viewId?: string
+      recordId?: string
+      password?: string | null
+      sharePlugins?: boolean
+      allowCopy?: boolean
+      workspaceId?: string
+      createdBy?: string
+    },
+    prehashed?: { salt: string; hash: string },
+  ): ShareRecord {
     const kind = asKind(input.kind)
     if (!kind) throw new Error('invalid share kind')
     const collection = normalizeCollectionPath(input.collection)
@@ -152,7 +225,7 @@ export class SharesStore {
         hash = row.password_hash
       }
     } else if (input.password) {
-      const next = hashPassword(input.password)
+      const next = prehashed ?? hashPassword(input.password)
       salt = next.salt
       hash = next.hash
     }
@@ -192,6 +265,7 @@ export class SharesStore {
 
   revokeByCreator(workspaceId: string, createdBy: string) {
     if (!createdBy) return
+    this.verifiedPasswordCache.clear()
     if (workspaceId) {
       this.conn().prepare('DELETE FROM shares WHERE workspace_id = ? AND created_by = ?').run(workspaceId, createdBy)
     } else {
@@ -200,10 +274,12 @@ export class SharesStore {
   }
 
   revoke(token: string) {
+    this.verifiedPasswordCache.clear()
     this.conn().prepare('DELETE FROM shares WHERE token = ?').run(token)
   }
 
   revokeTarget(kind: ShareKind, collection: string, viewId = '', recordId = '') {
+    this.verifiedPasswordCache.clear()
     this.conn().prepare(
       'DELETE FROM shares WHERE kind = ? AND collection = ? AND view_id = ? AND record_id = ?',
     ).run(kind, normalizeCollectionPath(collection), viewId, recordId)
@@ -212,6 +288,7 @@ export class SharesStore {
   revokeRecord(collection: string, recordId: string) {
     const id = String(recordId ?? '').trim()
     if (!id) return
+    this.verifiedPasswordCache.clear()
     this.conn().prepare('DELETE FROM shares WHERE kind = ? AND collection = ? AND record_id = ?').run(
       'record',
       normalizeCollectionPath(collection),

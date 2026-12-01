@@ -266,3 +266,24 @@ test('computeViewPublicStats avoids full pagination when local or when no public
   assert.equal(calls.length, 2) // 1 head call + 1 page call (early exit, not 6 pages)
   assert.deepEqual(calls[1]!.columns, ['id'])
 })
+
+test('SharesStore.verifyPasswordAsync runs async scrypt, caches verified digests, and clears on revoke', async () => {
+  const store = new SharesStore().open(':memory:')
+  const created = await store.upsertAsync({
+    kind: 'record',
+    collection: '/pages',
+    recordId: 'p-async',
+    password: 'secret-pass',
+  })
+  assert.equal(created.hasPassword, true)
+  assert.equal(await store.verifyPasswordAsync(created.token, 'wrong'), false)
+  assert.equal(await store.verifyPasswordAsync(created.token, 'secret-pass'), true)
+  // Second verification hits the verified digest cache immediately (<2ms even under repeated calls)
+  const t0 = performance.now()
+  for (let i = 0; i < 50; i += 1) {
+    assert.equal(await store.verifyPasswordAsync(created.token, 'secret-pass'), true)
+  }
+  assert.ok(performance.now() - t0 < 50, 'cached password verifications must avoid repeated scrypt')
+  store.revoke(created.token)
+  assert.equal(await store.verifyPasswordAsync(created.token, 'secret-pass'), false)
+})

@@ -23,7 +23,7 @@ import {
   type StoreManifestFields,
 } from './plugin-create.ts'
 import { PluginVersionStore, type ReleaseSnapshotEntry, type SourceSnapshotEntry, type TakedownRecord } from './version-store.ts'
-import { parseZipArchive } from './zip.ts'
+import { parseZipArchiveAsync } from './zip.ts'
 import type { WebContractReport } from './web-verify.ts'
 import {
   fetchGitHubPluginRegistry,
@@ -1905,7 +1905,7 @@ export class PluginStoreService extends Service {
     opts?: { pluginId?: string; submitPublic?: boolean; note?: string; stripUntrustedBuiltin?: boolean },
   ) {
     if (rbacEnforced()) this.requireWorkspaceMember()
-    const rawEntries = parseZipArchive(zipBuffer)
+    const rawEntries = await parseZipArchiveAsync(zipBuffer)
     if (rawEntries.length === 0) throw new Error('ZIP 压缩包为空')
 
     // 若所有文件都在同一个顶层目录下（例如 download 导出的 <id>-v1-<hash>/），自动剥离这一层

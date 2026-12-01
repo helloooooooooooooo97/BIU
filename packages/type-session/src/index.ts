@@ -441,5 +441,7 @@ export interface SessionStore {
   listSummaries(): Promise<SessionSummary[]>
   /** 可选：按 id 只读摘要，不碰事件日志。取创建人名/形象时优先走它。 */
   peekSummary?(id: string): SessionSummary | undefined
+  /** 可选：按 (sessionId, seq) 精确读取单条事件，避免加载整条会话全部历史。 */
+  loadEvent?(id: string, seq: number): Promise<SessionEvent | undefined>
   delete(id: string): Promise<boolean>
 }
