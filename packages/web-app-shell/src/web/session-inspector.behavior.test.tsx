@@ -545,12 +545,24 @@ test('supports nested Split Right and Split Down, tab context menu move-split, C
   const aside = view.getByTestId('session-inspector')
   expect(aside.getAttribute('data-split-count')).toBe('1')
 
-  // 1. Click Split Right: duplicates repeatable pages pane side-by-side
+  // 1. Open the single More (⋯) menu and click Split Right: duplicates repeatable pages pane side-by-side
+  expect(view.queryByTestId('inspector-split-right')).toBeNull()
+  fireEvent.click(view.getByTestId('inspector-pane-more'))
   fireEvent.click(view.getByTestId('inspector-split-right'))
   expect(aside.getAttribute('data-split-count')).toBe('2')
   expect(view.getByTestId('inspector-split-branch-row')).toBeTruthy()
   // Both leaves are mounted simultaneously
   expect(view.container.querySelectorAll('[data-pane]').length).toBe(2)
+
+  // Multi-pane leaf header also collapses split/close actions under a single More (⋯) menu
+  const leafMoreButtons = view.container.querySelectorAll('[data-testid^="inspector-pane-more-"]')
+  expect(leafMoreButtons.length).toBe(2)
+  fireEvent.click(leafMoreButtons[1]!)
+  const closeLeafBtn = view.container.querySelector('[data-testid^="inspector-pane-close-"]')
+  expect(closeLeafBtn).toBeTruthy()
+  // Press Escape to dismiss popover cleanly
+  fireEvent.keyDown(window, { key: 'Escape' })
+  expect(view.container.querySelector('[data-testid^="inspector-pane-close-"]')).toBeNull()
 
   // 2. Press Cmd+Shift+\ to Split Down inside the focused right leaf -> 3 nested leaves!
   fireEvent.keyDown(window, { key: '\\', metaKey: true, shiftKey: true })
