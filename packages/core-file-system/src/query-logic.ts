@@ -1,5 +1,5 @@
 import type { CollectionSchema, CollectionSchemaPack, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
-import { asPersonList, isTagFieldType, normalizeSchemaValue, personKey } from '@biu/type-file-system'
+import { asPersonList, compareOrderKeys, isTagFieldType, normalizeSchemaValue, personKey } from '@biu/type-file-system'
 
 export const TAG_FLAT_PREFIX = 'tag::'
 
@@ -415,6 +415,18 @@ export function matchListFilterRecord(
 }
 
 export function compareRecords(a: DbRecord, b: DbRecord, field: string, dir: 'asc' | 'desc') {
+  if (field === 'sortOrder') {
+    const sa = String(a.sortOrder ?? '').trim()
+    const sb = String(b.sortOrder ?? '').trim()
+    if (sa && sb) {
+      const c = compareOrderKeys(sa, sb)
+      if (c !== 0) return dir === 'desc' ? -c : c
+      return String(a.title ?? a.id).localeCompare(String(b.title ?? b.id), 'zh')
+    }
+    if (sa && !sb) return -1
+    if (!sa && sb) return 1
+    return String(a.title ?? a.id).localeCompare(String(b.title ?? b.id), 'zh')
+  }
   const av = readTagFieldValue(a, field)
   const bv = readTagFieldValue(b, field)
   const an = Number(av)
