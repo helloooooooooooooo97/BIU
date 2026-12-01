@@ -1214,7 +1214,13 @@ export const ChannelStage = memo(function ChannelStage({
                       setEditingTitle(true)
                     }}
                   >
-                    {channel?.name ?? (loading ? '加载中…' : '聊天')}
+                    {channel?.name ? (
+                      channel.name
+                    ) : loading ? (
+                      <span className="biu-skeleton-bar inline-block h-4 w-24 align-middle rounded-md" aria-label="加载中" />
+                    ) : (
+                      '聊天'
+                    )}
                   </span>
                 )}
                 {!isDm && channel ? (
@@ -1455,6 +1461,35 @@ export const ChannelStage = memo(function ChannelStage({
                     >
                       {loadingOlder ? '加载更早消息中…' : '加载更早消息'}
                     </button>
+                  </div>
+                ) : null}
+
+                {loading && visibleMessages.length === 0 ? (
+                  <div
+                    className="biu-loading-delayed flex flex-col gap-5 py-3"
+                    data-testid="channel-loading-skeleton"
+                    aria-busy="true"
+                    aria-live="polite"
+                  >
+                    {[
+                      { name: 'w-20', line1: 'w-[76%]', line2: 'w-[48%]' },
+                      { name: 'w-24', line1: 'w-[84%]', line2: 'w-[62%]' },
+                      { name: 'w-16', line1: 'w-[68%]', line2: '' },
+                      { name: 'w-24', line1: 'w-[80%]', line2: 'w-[54%]' },
+                    ].map((row, idx) => (
+                      <div key={idx} className="flex items-start gap-3">
+                        <div className="biu-skeleton-bar size-8 shrink-0 rounded-full" />
+                        <div className="flex min-w-0 flex-1 flex-col gap-2 pt-0.5">
+                          <div className="flex items-center gap-2">
+                            <div className={`biu-skeleton-bar h-3 ${row.name} rounded-md`} />
+                            <div className="biu-skeleton-bar h-2.5 w-10 rounded-md opacity-70" />
+                          </div>
+                          <div className={`biu-skeleton-bar h-3.5 ${row.line1} rounded-md`} />
+                          {row.line2 ? <div className={`biu-skeleton-bar h-3.5 ${row.line2} rounded-md`} /> : null}
+                        </div>
+                      </div>
+                    ))}
+                    <span className="sr-only">正在加载聊天记录</span>
                   </div>
                 ) : null}
 

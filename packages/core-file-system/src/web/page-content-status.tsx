@@ -1,9 +1,25 @@
-import { ArrowPathIcon } from '@heroicons/react/16/solid'
-
 export function PageContentLoading() {
   return (
-    <div className="fsdb-content-loading" data-testid="page-content-loading" aria-busy="true" aria-live="polite">
-      <ArrowPathIcon className="fsdb-content-loading-icon" width={22} height={22} aria-hidden />
+    <div
+      className="fsdb-content-loading"
+      data-testid="page-content-loading"
+      aria-busy="true"
+      aria-live="polite"
+    >
+      <div className="fsdb-doc-skeleton" aria-hidden>
+        <div className="fsdb-doc-skel-bar fsdb-doc-skel-title" />
+        <div className="fsdb-doc-skel-group">
+          <div className="fsdb-doc-skel-bar" style={{ width: '96%' }} />
+          <div className="fsdb-doc-skel-bar" style={{ width: '88%' }} />
+          <div className="fsdb-doc-skel-bar" style={{ width: '72%' }} />
+        </div>
+        <div className="fsdb-doc-skel-bar fsdb-doc-skel-block" />
+        <div className="fsdb-doc-skel-group">
+          <div className="fsdb-doc-skel-bar" style={{ width: '92%' }} />
+          <div className="fsdb-doc-skel-bar" style={{ width: '80%' }} />
+          <div className="fsdb-doc-skel-bar" style={{ width: '48%' }} />
+        </div>
+      </div>
       <span className="sr-only">正在加载正文</span>
     </div>
   )

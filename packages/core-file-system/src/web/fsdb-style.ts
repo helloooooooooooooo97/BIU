@@ -457,9 +457,15 @@ const CSS = `
 .fsdb-files{display:inline-flex;flex-direction:row;flex-wrap:wrap;align-items:center;align-content:center;gap:var(--biu-space-1);min-width:0;width:auto;max-width:100%}
 .fsdb-fileview{min-width:0;flex:none;height:auto;min-height:0;max-height:none;overflow:visible}
 .fsdb-fileview:empty{display:none}
-.fsdb-content-loading{display:flex;align-items:center;justify-content:center;flex:1;min-height:120px;min-width:0;user-select:none;pointer-events:none;color:var(--biu-color-icon)}
-.fsdb-content-loading-icon,.fsdb-content-loading svg{display:block;flex:none;box-sizing:border-box;width:22px;height:22px;max-width:22px;max-height:22px;overflow:hidden;opacity:0;animation:fsdb-spin .7s linear infinite,fsdb-content-load-in 0s 150ms forwards}
+.fsdb-content-loading{display:flex;align-items:flex-start;justify-content:flex-start;flex:1;min-height:180px;min-width:0;width:100%;padding:10px 0 24px;user-select:none;pointer-events:none;opacity:0;animation:fsdb-content-load-in 180ms ease 120ms forwards}
 @keyframes fsdb-content-load-in{to{opacity:1}}
+.fsdb-doc-skeleton{display:flex;flex-direction:column;gap:18px;width:100%;max-width:680px}
+.fsdb-doc-skel-group{display:flex;flex-direction:column;gap:10px}
+.fsdb-doc-skel-bar{position:relative;overflow:hidden;height:13px;border-radius:6px;background:var(--biu-color-bg-muted)}
+.fsdb-doc-skel-bar::after{content:"";position:absolute;inset:0;background:linear-gradient(110deg,transparent 20%,color-mix(in srgb,var(--biu-color-text) 7%,transparent) 50%,transparent 80%);background-size:220% 100%;animation:fsdb-doc-shimmer 1.5s ease-in-out infinite}
+@keyframes fsdb-doc-shimmer{0%{background-position:120% 0}100%{background-position:-100% 0}}
+.fsdb-doc-skel-title{width:42%;height:22px;border-radius:7px}
+.fsdb-doc-skel-block{width:100%;height:72px;border-radius:10px;opacity:.75}
 .fsdb-content-failed{display:flex;flex-direction:column;align-items:flex-start;gap:10px;min-height:120px;padding:16px 0;color:var(--biu-color-text-muted);font-size:var(--biu-font-size-3);user-select:none}
 .fsdb-content-failed p{margin:0}
 .fsdb-content-retry{margin:0;border:var(--biu-stroke-width) solid var(--biu-color-border);border-radius:8px;padding:6px 10px;background:transparent;color:var(--biu-color-text);font:inherit;font-size:var(--biu-font-size-3);font-weight:var(--biu-font-weight-semibold);cursor:pointer}
