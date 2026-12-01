@@ -547,10 +547,14 @@ test('supports nested Split Right and Split Down, tab context menu move-split, C
 
   // 1. Open the single More (⋯) menu and click Split Right: duplicates repeatable pages pane side-by-side
   expect(view.queryByTestId('inspector-split-right')).toBeNull()
+  expect(view.container.querySelector('.app-side-bar-head')).toBeTruthy()
   fireEvent.click(view.getByTestId('inspector-pane-more'))
   fireEvent.click(view.getByTestId('inspector-split-right'))
   expect(aside.getAttribute('data-split-count')).toBe('2')
   expect(view.getByTestId('inspector-split-branch-row')).toBeTruthy()
+  // Split mode omits the redundant top summary row; global mode toggle moves into the top-left pane header
+  expect(view.container.querySelector('.app-side-bar-head')).toBeNull()
+  expect(view.getByTestId('inspector-mode-toggle')).toBeTruthy()
   // Both leaves are mounted simultaneously
   expect(view.container.querySelectorAll('[data-pane]').length).toBe(2)
 
@@ -569,9 +573,13 @@ test('supports nested Split Right and Split Down, tab context menu move-split, C
   expect(aside.getAttribute('data-split-count')).toBe('3')
   expect(view.getByTestId('inspector-split-branch-column')).toBeTruthy()
 
-  // 3. Click "合并单栏" collapses all 3 panes back to single leaf preserving all opened tabs
-  fireEvent.click(view.getByTestId('inspector-split-collapse'))
+  // 3. Open a pane's More (⋯) menu and click "合并为单栏" to collapse all 3 panes back to single leaf
+  const moreInThree = view.container.querySelector('[data-testid^="inspector-pane-more-"]')!
+  fireEvent.click(moreInThree)
+  const collapseBtn = view.container.querySelector('[data-testid^="inspector-pane-collapse-"]')!
+  fireEvent.click(collapseBtn)
   expect(aside.getAttribute('data-split-count')).toBe('1')
+  expect(view.container.querySelector('.app-side-bar-head')).toBeTruthy()
   expect(view.queryByTestId('inspector-split-branch-row')).toBeNull()
   expect(view.getByTestId(`inspector-tab-${pages}`)).toBeTruthy()
   expect(view.getByTestId(`inspector-tab-${tags}`)).toBeTruthy()
