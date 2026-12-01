@@ -1,0 +1,257 @@
+import assert from 'node:assert/strict'
+import { test } from 'vitest'
+import { Context, Service } from 'cordis'
+import * as tools from '@biu/host-tools'
+import { HubService, StoreCapabilityError, wrapStorePlugin } from './index.ts'
+
+class FakeHttp extends Service {
+  routes: Array<{ method: string; pattern: string }> = []
+  wsPaths: string[] = []
+  broadcasts: Array<{ type: string; payload: unknown }> = []
+  drained = false
+
+  constructor(ctx: Context) {
+    super(ctx, 'http')
+  }
+
+  route(method: string, pattern: string, _handler: unknown) {
+    const entry = { method, pattern }
+    this.routes.push(entry)
+    return this.ctx.effect(() => () => {
+      const idx = this.routes.indexOf(entry)
+      if (idx >= 0) this.routes.splice(idx, 1)
+    })
+  }
+
+  ws(path: string, _handler: unknown) {
+    this.wsPaths.push(path)
+    return this.ctx.effect(() => () => {
+      const idx = this.wsPaths.indexOf(path)
+      if (idx >= 0) this.wsPaths.splice(idx, 1)
+    })
+  }
+
+  broadcast(type: string, payload: unknown) {
+    this.broadcasts.push({ type, payload })
+  }
+
+  beginDrain() {
+    this.drained = true
+  }
+
+  disconnectTenant() {}
+}
+
+class FakeAccount extends Service {
+  secret = 'top-secret-account-store'
+  constructor(ctx: Context) {
+    super(ctx, 'account')
+  }
+}
+
+class FakeSandbox extends Service {
+  constructor(ctx: Context) {
+    super(ctx, 'sandbox')
+  }
+  wrap(req: { argv: string[] }) {
+    return { ...req, driver: 'env-only' }
+  }
+}
+
+async function createHost() {
+  const ctx = new Context()
+  const http = new FakeHttp(ctx)
+  const account = new FakeAccount(ctx)
+  const sandbox = new FakeSandbox(ctx)
+  await ctx.plugin(tools)
+  const hub = new HubService(ctx, [])
+  await Promise.resolve()
+  return { ctx, http, account, sandbox, hub }
+}
+
+test('store plugin can use allowed services (http, tools, sandbox) and cleans up on drop', async () => {
+  const { ctx, http, hub } = await createHost()
+  let effectCleaned = false
+  let wrappedDriver = ''
+
+  await hub.adopt({
+    id: 'page-terminal',
+    name: 'Terminal',
+    layer: 'capability',
+    blurb: 'test',
+    togglable: true,
+    enabled: true,
+    packageName: 'store:page-terminal',
+    plugin: {
+      name: 'page-terminal',
+      inject: ['http', 'tools', 'sandbox'],
+      apply(inner: Context) {
+        inner.http.route('GET', '/api/page-terminal/settings', () => {})
+        inner.http.ws('/ws/page-terminal', () => {})
+        inner.tools.register({
+          name: 'terminal_ping',
+          description: 'ping',
+          parameters: { type: 'object', properties: {} },
+          execute: () => 'pong',
+        })
+        const wrapped = inner.sandbox.wrap({ argv: ['sh'] })
+        wrappedDriver = wrapped.driver
+        inner.effect(() => () => {
+          effectCleaned = true
+        })
+      },
+    },
+  })
+
+  assert.equal(wrappedDriver, 'env-only')
+  assert.deepEqual(http.routes, [{ method: 'GET', pattern: '/api/page-terminal/settings' }])
+  assert.deepEqual(http.wsPaths, ['/ws/page-terminal'])
+  assert.equal(ctx.tools.originOf('terminal_ping'), 'store')
+  assert.equal(effectCleaned, false)
+
+  await hub.drop('page-terminal')
+  assert.equal(effectCleaned, true)
+  assert.deepEqual(http.routes, [])
+  assert.deepEqual(http.wsPaths, [])
+  assert.equal(
+    ctx.tools.schemas().some((item) => item.function.name === 'terminal_ping'),
+    false,
+  )
+})
+
+test('store plugin declaring forbidden kernel services in inject is rejected before mounting', async () => {
+  const { hub } = await createHost()
+
+  for (const injectSpec of [
+    ['account'],
+    ['http', 'fs'],
+    { required: ['shell'] },
+    { optional: ['subprocess'] },
+    { llm: true },
+  ]) {
+    let executed = false
+    await assert.rejects(
+      () =>
+        hub.adopt({
+          id: 'bad-inject',
+          name: 'Bad',
+          layer: 'capability',
+          blurb: 'bad',
+          togglable: true,
+          enabled: true,
+          packageName: 'store:bad-inject',
+          plugin: {
+            name: 'bad-inject',
+            inject: injectSpec,
+            apply() {
+              executed = true
+            },
+          },
+        }),
+      (err) => err instanceof StoreCapabilityError,
+    )
+    assert.equal(executed, false)
+  }
+})
+
+test('restricted store context blocks runtime service access, root/parent escape, provide override, and privileged emits', async () => {
+  const { ctx } = await createHost()
+  const errors: Array<{ label: string; error: unknown }> = []
+
+  const wrapped = wrapStorePlugin(
+    {
+      name: 'probe-escapes',
+      inject: ['http'],
+      apply(inner: Context) {
+        const attempts: Array<[string, () => unknown]> = [
+          ['direct property', () => (inner as unknown as Record<string, unknown>).account],
+          ['ctx.get(account)', () => inner.get('account')],
+          ['ctx.get(fs)', () => inner.get('fs')],
+          ['ctx.root.account', () => (inner.root as unknown as Record<string, unknown>).account],
+          ['ctx.root.get(account)', () => inner.root.get('account')],
+          ['ctx.parent.get(account)', () => (inner as unknown as { parent: Context }).parent.get('account')],
+          ['ctx.inject(account)', () => inner.inject(['account' as never], () => {})],
+          ['nested ctx.plugin(account)', () => (inner.plugin as (p: unknown) => unknown)({ inject: ['account'], apply() {} })],
+          ['ctx.provide(account)', () => (inner as unknown as { provide: (k: string, v: unknown) => void }).provide('account', {})],
+          ['ctx.provide(http)', () => (inner as unknown as { provide: (k: string, v: unknown) => void }).provide('http', {})],
+          ['ctx.emit(tenant/revoked)', () => inner.emit('tenant/revoked', { accountId: 'a1' })],
+          ['ctx.emit(workspace/deleted)', () => inner.emit('workspace/deleted', { workspaceId: 'w1' })],
+        ]
+        for (const [label, fn] of attempts) {
+          try {
+            fn()
+            errors.push({ label, error: null })
+          } catch (error) {
+            errors.push({ label, error })
+          }
+        }
+      },
+    },
+    'probe-escapes',
+  )
+
+  const fiber = ctx.plugin(wrapped)
+  await fiber
+
+  assert.equal(errors.length, 12)
+  for (const { label, error } of errors) {
+    assert.ok(
+      error instanceof StoreCapabilityError,
+      `expected StoreCapabilityError for "${label}", got: ${String(error)}`,
+    )
+  }
+  await fiber.dispose()
+})
+
+test('restricted http proxy blocks kernel route prefixes, kernel ws paths, and admin methods', async () => {
+  const { ctx, http } = await createHost()
+  const results: Array<{ label: string; error: unknown }> = []
+
+  const wrapped = wrapStorePlugin(
+    {
+      name: 'probe-http',
+      inject: ['http'],
+      apply(inner: Context) {
+        const blockedCalls: Array<[string, () => unknown]> = [
+          ['POST /api/account/login', () => inner.http.route('POST', '/api/account/login', () => {})],
+          ['GET /api/db/list', () => inner.http.route('GET', '/api/db/list', () => {})],
+          ['GET /api/plugins/catalog', () => inner.http.route('GET', '/api/plugins/catalog', () => {})],
+          ['GET /api/plugin-store/marketplace', () => inner.http.route('GET', '/api/plugin-store/marketplace', () => {})],
+          ['GET /api/agents/1', () => inner.http.route('GET', '/api/agents/1', () => {})],
+          ['GET /api/snapshot', () => inner.http.route('GET', '/api/snapshot', () => {})],
+          ['GET /healthz', () => inner.http.route('GET', '/healthz', () => {})],
+          ['GET /', () => inner.http.route('GET', '/', () => {})],
+          ['WS /ws', () => inner.http.ws('/ws', () => {})],
+          ['WS /ws/share', () => inner.http.ws('/ws/share', () => {})],
+          ['http.beginDrain', () => (inner.http as unknown as { beginDrain: () => void }).beginDrain()],
+          ['http.disconnectTenant', () => (inner.http as unknown as { disconnectTenant: () => void }).disconnectTenant()],
+        ]
+        for (const [label, fn] of blockedCalls) {
+          try {
+            fn()
+            results.push({ label, error: null })
+          } catch (error) {
+            results.push({ label, error })
+          }
+        }
+        // Legitimate plugin route still succeeds
+        inner.http.route('POST', '/api/probe-http/run', () => {})
+      },
+    },
+    'probe-http',
+  )
+
+  const fiber = ctx.plugin(wrapped)
+  await fiber
+
+  for (const { label, error } of results) {
+    assert.ok(
+      error instanceof StoreCapabilityError,
+      `expected StoreCapabilityError for "${label}", got: ${String(error)}`,
+    )
+  }
+  assert.equal(http.drained, false)
+  assert.deepEqual(http.routes, [{ method: 'POST', pattern: '/api/probe-http/run' }])
+  await fiber.dispose()
+  assert.deepEqual(http.routes, [])
+})
