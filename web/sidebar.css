@@ -441,14 +441,20 @@ html.dark .fsdb-views {
 .app-side-bar .chat-session-row.is-active,
 .app-side-bar .chat-session-row:focus-within {
   transition: none;
-}.chat-sidebar-popover .chat-session-row.is-active,
+}
+
+.app-side-bar .chat-session-row.is-active,
+.chat-sidebar-popover .chat-session-row.is-active,
 .fsdb-views .chat-session-row.is-active,
 .app-side-bar .chat-session-row:focus-within,
 .chat-sidebar-popover .chat-session-row:focus-within,
 .fsdb-views .chat-session-row:focus-within {
   color: var(--biu-color-text);
   transition: color 180ms cubic-bezier(0.22, 1, 0.36, 1);
-}.chat-sidebar-popover .chat-session-row.is-active::before,
+}
+
+.app-side-bar .chat-session-row.is-active::before,
+.chat-sidebar-popover .chat-session-row.is-active::before,
 .fsdb-views .chat-session-row.is-active::before,
 .app-side-bar .chat-session-row:focus-within::before,
 .chat-sidebar-popover .chat-session-row:focus-within::before,
@@ -682,7 +688,9 @@ html.dark .fsdb-views {
 .chat-sidebar-popover .chat-session-row-star.is-on svg,
 .chat-sidebar-popover .chat-session-row-star.is-on:hover svg {
   color: var(--biu-color-warning-on-surface);
-}.chat-sidebar-popover .chat-session-row.is-active .sidebar-rail-icon,
+}
+.app-side-bar .chat-session-row.is-active .sidebar-rail-icon,
+.chat-sidebar-popover .chat-session-row.is-active .sidebar-rail-icon,
 .fsdb-views .chat-session-row.is-active .sidebar-rail-icon,
 .app-side-actions-item:hover .sidebar-rail-icon,
 .app-side-bar .app-side-actions-item:hover .sidebar-rail-icon,

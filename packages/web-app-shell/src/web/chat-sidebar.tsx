@@ -281,7 +281,7 @@ const SessionRow = memo(function SessionRow({
       {creator.avatar ? <img src={creator.avatar} alt="" /> : <AiAvatar seed={creator.id} size={16} />}
     </span>
   ) : null
-  const rowActive = active && !activeView
+  const rowActive = active
   return (
     <div className="min-w-0">
       <SidebarRow
