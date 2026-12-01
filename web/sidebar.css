@@ -1198,7 +1198,14 @@ html.dark .fsdb-views {
 }
 
 .sidebar-channel-avatar-item.is-agent {
-  background: var(--biu-color-bg-elevated, var(--biu-color-bg-subtle));
+  overflow: visible;
+  background: transparent;
+  box-shadow: none;
+}
+
+.chat-session-row.is-active .sidebar-channel-avatar-item.is-agent,
+.chat-session-row:focus-within .sidebar-channel-avatar-item.is-agent {
+  box-shadow: none;
 }
 
 .chat-session-row.is-active .sidebar-channel-avatar-item,

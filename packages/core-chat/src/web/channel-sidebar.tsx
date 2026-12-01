@@ -566,7 +566,7 @@ export const ChannelSidebarSections = memo(function ChannelSidebarSections({
                                     >
                                       {p.memberType === 'agent' ? (
                                         <SidebarMascot
-                                          size={13}
+                                          size={20}
                                           sessionId={p.memberId}
                                           identity={resolveSessionMascot(p.memberId, p.mascot)}
                                           animate={false}
