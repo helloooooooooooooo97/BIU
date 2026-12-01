@@ -84,16 +84,21 @@ export function WorkbenchPaneMoreMenu({
 
   const toggle = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation()
-    setOpen((prev) => {
-      if (prev) return false
-      const rect = event.currentTarget.getBoundingClientRect()
+    if (open) {
+      setOpen(false)
+      return
+    }
+    const el = btnRef.current ?? event.currentTarget
+    if (el) {
+      const rect = el.getBoundingClientRect()
       const vw = typeof window !== 'undefined' ? window.innerWidth : 1024
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 800
       setAnchor({
         right: Math.max(8, vw - rect.right),
-        top: Math.max(8, rect.bottom + 6),
+        top: Math.max(8, Math.min(rect.bottom + 6, vh - 190)),
       })
-      return true
-    })
+    }
+    setOpen(true)
   }
 
   return (

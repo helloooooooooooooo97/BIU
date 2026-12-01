@@ -52,9 +52,12 @@ import {
   closeLeafInTree,
   closeTabInTree,
   collapseToSingleLeaf,
+  collectTopEdgeLeafIds,
   createSingleLeaf,
   findLeaf,
   findLeafByTab,
+  findTopLeftLeafId,
+  findTopRightLeafId,
   isSplitTree,
   listLeaves,
   moveTabToLeaf,
@@ -72,7 +75,6 @@ import {
   type SplitNode,
 } from './workbench-split-tree.ts'
 import {
-  MergePanesIcon,
   WorkbenchDropOverlay,
   WorkbenchPaneMoreMenu,
   WorkbenchSplitTreeRenderer,
@@ -1428,6 +1430,91 @@ export const SessionInspector = memo(function SessionInspector({
     )
   }
 
+  const topLeftLeafId = splitActive ? findTopLeftLeafId(splitTree) : focusedLeaf.id
+  const topRightLeafId = splitActive ? findTopRightLeafId(splitTree) : focusedLeaf.id
+  const topEdgeLeafIds = splitActive ? collectTopEdgeLeafIds(splitTree) : null
+
+  const topLeftControls = (
+    <>
+      {leftHidden && chatCollapsed && onExpandSidebar ? (
+        <button
+          type="button"
+          className="chat-view-header-expand shrink-0"
+          title="展开左侧边栏"
+          aria-label="展开左侧边栏"
+          data-testid="inspector-sidebar-expand"
+          onClick={onExpandSidebar}
+        >
+          <ChevronDoubleRightIcon {...chromeIcon} />
+        </button>
+      ) : null}
+      <button
+        type="button"
+        className={`chat-view-header-expand shrink-0${inspectorMode === 'independent' ? ' is-active' : ''}`}
+        title={
+          inspectorMode === 'follow'
+            ? `跟随模式（${sessionLabel || '当前代理'} 的工作台）· 切换主代理时同步切换 · 点击切为独立模式`
+            : `独立模式（${activeCustomWorkbench?.name || '独立工作台'}）· 切换主代理时不切换，内容不关联主代理 · 点击切为跟随模式`
+        }
+        aria-label={inspectorMode === 'follow' ? '跟随模式，点击切换为独立模式' : '独立模式，点击切换为跟随模式'}
+        aria-pressed={inspectorMode === 'independent'}
+        data-testid="inspector-mode-toggle"
+        data-mode={inspectorMode}
+        onClick={toggleInspectorMode}
+      >
+        {inspectorMode === 'follow' ? (
+          sessionId && sessionIdentity ? (
+            <SidebarMascot
+              size={22}
+              sessionId={sessionId}
+              identity={sessionIdentity}
+              busy={sessionBusy}
+              animate={false}
+              title=""
+            />
+          ) : (
+            <LinkIcon {...chromeIcon} />
+          )
+        ) : (
+          <LinkSlashIcon {...chromeIcon} />
+        )}
+      </button>
+    </>
+  )
+
+  const topRightControls = (
+    <>
+      {chatCollapsed && onExpandChat ? (
+        <button
+          type="button"
+          className="chat-view-header-expand"
+          title="展开聊天"
+          aria-label="展开聊天"
+          data-testid="chat-pane-expand"
+          onClick={onExpandChat}
+        >
+          <ChevronDoubleLeftIcon {...chromeIcon} />
+        </button>
+      ) : null}
+      {open && overlay && onCloseOverlay ? (
+        <button
+          type="button"
+          className="chat-view-header-expand"
+          title="收起工作台"
+          aria-label="收起工作台"
+          data-testid="inspector-overlay-close"
+          onClick={onCloseOverlay}
+        >
+          {inspectorOnLeft ? (
+            <ChevronDoubleLeftIcon {...chromeIcon} />
+          ) : (
+            <ChevronDoubleRightIcon {...chromeIcon} />
+          )}
+        </button>
+      ) : null}
+    </>
+  )
+
   return (
     <>
       {open && overlay ? (
@@ -1462,112 +1549,22 @@ export const SessionInspector = memo(function SessionInspector({
           />
         )}
 
-        <div className="app-side-bar-head" data-biu-ignore>
-          {leftHidden && chatCollapsed && onExpandSidebar ? (
-            <button
-              type="button"
-              className="chat-view-header-expand shrink-0"
-              title="展开左侧边栏"
-              aria-label="展开左侧边栏"
-              data-testid="inspector-sidebar-expand"
-              onClick={onExpandSidebar}
-            >
-              <ChevronDoubleRightIcon {...chromeIcon} />
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className={`chat-view-header-expand shrink-0${inspectorMode === 'independent' ? ' is-active' : ''}`}
-            title={
-              inspectorMode === 'follow'
-                ? `跟随模式（${sessionLabel || '当前代理'} 的工作台）· 切换主代理时同步切换 · 点击切为独立模式`
-                : `独立模式（${activeCustomWorkbench?.name || '独立工作台'}）· 切换主代理时不切换，内容不关联主代理 · 点击切为跟随模式`
-            }
-            aria-label={inspectorMode === 'follow' ? '跟随模式，点击切换为独立模式' : '独立模式，点击切换为跟随模式'}
-            aria-pressed={inspectorMode === 'independent'}
-            data-testid="inspector-mode-toggle"
-            data-mode={inspectorMode}
-            onClick={toggleInspectorMode}
-          >
-            {inspectorMode === 'follow' ? (
-              sessionId && sessionIdentity ? (
-                <SidebarMascot
-                  size={22}
-                  sessionId={sessionId}
-                  identity={sessionIdentity}
-                  busy={sessionBusy}
-                  animate={false}
-                  title=""
-                />
-              ) : (
-                <LinkIcon {...chromeIcon} />
-              )
-            ) : (
-              <LinkSlashIcon {...chromeIcon} />
-            )}
-          </button>
-
-          {!splitActive ? (
-            renderLeafTabs(focusedLeaf, true)
-          ) : (
-            <div className="inspector-split-summary">
-              <span className="inspector-split-pill">工作台 · {leafCount} 分栏</span>
-              <button
-                type="button"
-                className="inspector-split-merge-btn"
-                title="合并所有分栏回到单栏"
-                aria-label="合并为单栏"
-                data-testid="inspector-split-collapse"
-                onClick={collapseSplits}
-              >
-                <MergePanesIcon className="size-3.5" />
-                <span>合并单栏</span>
-              </button>
+        {!splitActive ? (
+          <div className="app-side-bar-head" data-biu-ignore>
+            {topLeftControls}
+            {renderLeafTabs(focusedLeaf, true)}
+            <div className="inspector-head-tools" data-pane-menu-rev={paneMenuRev}>
+              {tab ? getInspectorPaneMenu(tab) : null}
+              <WorkbenchPaneMoreMenu
+                leafId={focusedLeaf.id}
+                isSplit={false}
+                onSplitRight={() => splitLeafDuplicate(focusedLeaf.id, 'row')}
+                onSplitDown={() => splitLeafDuplicate(focusedLeaf.id, 'column')}
+              />
+              {topRightControls}
             </div>
-          )}
-
-          <div className="inspector-head-tools" data-pane-menu-rev={paneMenuRev}>
-            {!splitActive ? (
-              <>
-                {tab ? getInspectorPaneMenu(tab) : null}
-                <WorkbenchPaneMoreMenu
-                  leafId={focusedLeaf.id}
-                  isSplit={false}
-                  onSplitRight={() => splitLeafDuplicate(focusedLeaf.id, 'row')}
-                  onSplitDown={() => splitLeafDuplicate(focusedLeaf.id, 'column')}
-                />
-              </>
-            ) : null}
-            {chatCollapsed && onExpandChat ? (
-              <button
-                type="button"
-                className="chat-view-header-expand"
-                title="展开聊天"
-                aria-label="展开聊天"
-                data-testid="chat-pane-expand"
-                onClick={onExpandChat}
-              >
-                <ChevronDoubleLeftIcon {...chromeIcon} />
-              </button>
-            ) : null}
-            {open && overlay && onCloseOverlay ? (
-              <button
-                type="button"
-                className="chat-view-header-expand"
-                title="收起工作台"
-                aria-label="收起工作台"
-                data-testid="inspector-overlay-close"
-                onClick={onCloseOverlay}
-              >
-                {inspectorOnLeft ? (
-                  <ChevronDoubleLeftIcon {...chromeIcon} />
-                ) : (
-                  <ChevronDoubleRightIcon {...chromeIcon} />
-                )}
-              </button>
-            ) : null}
           </div>
-        </div>
+        ) : null}
 
         <div className={`inspector-stage${workbenchSwitchTick > 0 ? ' is-workbench-switching' : ''}${splitActive ? ' is-split-grid' : ''}`}>
           {!splitActive ? (
@@ -1578,6 +1575,7 @@ export const SessionInspector = memo(function SessionInspector({
               onRatioChange={handleSplitRatioChange}
               renderLeaf={(leaf) => {
                 const isFocused = leaf.id === focusedLeaf.id
+                const isTopEdge = Boolean(topEdgeLeafIds?.has(leaf.id))
                 return (
                   <section
                     key={leaf.id}
@@ -1586,19 +1584,21 @@ export const SessionInspector = memo(function SessionInspector({
                     data-focused={isFocused ? 'true' : 'false'}
                     onPointerDown={() => focusLeaf(leaf.id)}
                   >
-                    <div className="inspector-pane-head" data-biu-ignore>
+                    <div className={`inspector-pane-head${isTopEdge ? ' is-top-edge' : ''}`} data-biu-ignore>
+                      {leaf.id === topLeftLeafId ? topLeftControls : null}
                       {renderLeafTabs(leaf, isFocused)}
                       <div className="inspector-pane-tools" data-pane-menu-rev={paneMenuRev}>
                         {leaf.activeTab ? getInspectorPaneMenu(leaf.activeTab) : null}
                         <WorkbenchPaneMoreMenu
                           leafId={leaf.id}
                           isSplit
-                          compact
+                          compact={!isTopEdge}
                           onSplitRight={() => splitLeafDuplicate(leaf.id, 'row')}
                           onSplitDown={() => splitLeafDuplicate(leaf.id, 'column')}
                           onCloseLeaf={() => closeSplitLeaf(leaf.id)}
                           onCollapseAll={collapseSplits}
                         />
+                        {leaf.id === topRightLeafId ? topRightControls : null}
                       </div>
                     </div>
                     {renderLeafStage(leaf, false)}

@@ -454,3 +454,38 @@ export function normalizeSplitTree(
   }
   return tree
 }
+
+/** 找到分栏树最左上角的叶子分栏 ID（用于承载模式切换、侧栏展开等左上角全局控件）。 */
+export function findTopLeftLeafId(node: SplitNode): string {
+  let cur = node
+  while (cur.kind === 'split') {
+    cur = cur.first
+  }
+  return cur.id
+}
+
+/** 找到分栏树最右上角的叶子分栏 ID（用于承载聊天展开、浮层收起等右上角全局控件）。 */
+export function findTopRightLeafId(node: SplitNode): string {
+  let cur = node
+  while (cur.kind === 'split') {
+    cur = cur.direction === 'row' ? cur.second : cur.first
+  }
+  return cur.id
+}
+
+/** 收集所有紧贴工作台顶边的叶子分栏 ID（用于顶栏 44px 对齐）。 */
+export function collectTopEdgeLeafIds(node: SplitNode): Set<string> {
+  const result = new Set<string>()
+  const walk = (cur: SplitNode) => {
+    if (cur.kind === 'leaf') {
+      result.add(cur.id)
+      return
+    }
+    walk(cur.first)
+    if (cur.direction === 'row') {
+      walk(cur.second)
+    }
+  }
+  walk(node)
+  return result
+}

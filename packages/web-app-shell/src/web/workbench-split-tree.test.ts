@@ -5,8 +5,11 @@ import {
   closeLeafInTree,
   closeTabInTree,
   collapseToSingleLeaf,
+  collectTopEdgeLeafIds,
   createSingleLeaf,
   findLeaf,
+  findTopLeftLeafId,
+  findTopRightLeafId,
   isSplitTree,
   listLeaves,
   moveTabToLeaf,
@@ -108,5 +111,22 @@ describe('workbench-split-tree', () => {
     const kept = normalizeSplitTree(serialized, ['a', 'b', 'c'], 'a')
     assert.equal(isSplitTree(kept), true)
     assert.equal(listLeaves(kept).length, 2)
+  })
+
+  test('finds top-left, top-right, and top-edge leaves accurately across nested splits', () => {
+    const root = createSingleLeaf(['a'], 'a', 'leaf-a')
+    const { tree: twoCol, newLeafId: leafB } = splitLeaf(root, 'leaf-a', 'row', 'b')
+    // Split the whole top row downward by splitting leaf-a downward and checking column(row(A,B), C)
+    const three = {
+      kind: 'split' as const,
+      id: 'split-outer',
+      direction: 'column' as const,
+      ratio: 0.5,
+      first: twoCol,
+      second: createSingleLeaf(['c'], 'c', 'leaf-c'),
+    }
+    assert.equal(findTopLeftLeafId(three), 'leaf-a')
+    assert.equal(findTopRightLeafId(three), leafB)
+    assert.deepEqual([...collectTopEdgeLeafIds(three)].sort(), ['leaf-a', leafB].sort())
   })
 })
