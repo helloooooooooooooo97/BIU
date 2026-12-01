@@ -23,7 +23,7 @@
 - **`host-*`**：host 内核插件（无浏览器入口）。源码在 `src/host/`。
 - **`web-*`**：web 内核插件（壳上的 slots / dock / app-modules / shell 等）。源码在 `src/web/`。
 - **`core-*`**：基础能力（Chat / Pick / File System / Plugin System / Task System / Page），同一目录，**`exports` 必须把 `./host` 与 `./web` 分开**。json 写 `"package": "@biu/core-file-system/host", "web": "@biu/core-file-system/web"`。
-- **`cap-*`**：能力插件，同一目录，**`exports` 必须把 `./host` 与 `./web` 分开**（禁止一个入口同时带 Node + React）。json 写 `"package": "@biu/cap-logger/host"`。
+- **`cap-*`**：能力插件，同一目录，**`exports` 必须把 `./host` 与 `./web` 分开**（禁止一个入口同时带 Node + React）。json 写 `"package": "@biu/cap-mascot-easter-egg/host"`。
 
 json 里的 `id` 仍用短名 `chat` / `http`。命令行缝是 `host-shell`，应用壳是 `web-app-shell`。
 

@@ -4,7 +4,7 @@ import type { HubService } from '@biu/host-hub'
 import type { ToolsService, ToolRequest } from '@biu/host-tools'
 import type { LlmService } from '@biu/host-llm'
 import type { AgentLoopService } from '@biu/host-agent-loop'
-import type { PreStepReq, PostStepReq } from '@biu/types/agent-loop'
+import type { PreStepReq, PostStepReq } from './agent-loop.ts'
 import type { AgentsService } from '@biu/host-agents'
 import type { ApprovalsService } from '@biu/host-approvals'
 import type { SessionsService } from '@biu/host-sessions'
@@ -22,26 +22,19 @@ import type { TerminalService } from '@biu/host-terminal'
 import type { LspService } from '@biu/host-lsp'
 import type { WebService } from '@biu/host-web'
 import type { SubagentsService } from '@biu/host-agents/subagents'
-import type {
-  RealtimeBusPort,
-  BlobStorePort,
-  StoragePort,
-  TaskDispatchPort,
-} from '@biu/host-plugin-loader/ports'
+import type { RealtimeBusPort, BlobStorePort } from '@biu/host-plugin-loader/ports'
 import type { SnapshotService } from '@biu/web-snapshot'
 import type { SessionViewService } from '@biu/web-session-view'
 import type { ProjectViewService } from '@biu/web-slots/project-view'
 import type { AppModulesService } from '@biu/web-slots/app-modules'
 import type { SlotsService } from '@biu/web-slots'
 
-export type { Method, PageSpec, RouteContext, RouteHandler } from '@biu/types/http'
+export type { Method, RouteContext, RouteHandler } from './http.ts'
 
 declare module 'cordis' {
   interface Context {
     realtime: RealtimeBusPort
     blob: BlobStorePort
-    storage: StoragePort
-    taskDispatch: TaskDispatchPort
     account: AccountService
     http: HttpService
     hub: HubService

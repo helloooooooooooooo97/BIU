@@ -196,7 +196,6 @@ test('cloud repack remounts hub with new ?v=codeVersion even when store.json ena
           else loads.delete(id)
         },
         canAccessPlugin: (_a: string, _w: string, id: string) => loads.has(id),
-        recordPluginPackage: () => {},
       }
       constructor(c: Context) {
         super(c, 'account')

@@ -3,7 +3,7 @@ import { test } from 'vitest'
 import { findRepoRoot, readCordisConfig, resolveHostProfile } from './index.ts'
 
 const DESKTOP_ONLY_IDS = ['update', 'fs', 'terminal', 'lsp', 'desktop-cloud-link']
-const REQUIRED_DRIVER_IDS = ['driver-realtime', 'driver-blob', 'driver-storage', 'driver-task-dispatch']
+const REQUIRED_DRIVER_IDS = ['driver-realtime', 'driver-blob']
 
 test('resolveHostProfile respects BIU_PROFILE and falls back to BIU_ONLINE', () => {
   assert.equal(resolveHostProfile({ BIU_PROFILE: 'cloud-worker', BIU_ONLINE: '0' }), 'cloud-worker')

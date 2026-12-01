@@ -4,11 +4,12 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "共享基础契约（slots / http / agent-loop）",
+  "description": "共享基础契约（slots / http / agent-loop / host-context）",
   "exports": {
     "./slots": "./src/slots.ts",
     "./http": "./src/http.ts",
-    "./agent-loop": "./src/agent-loop.ts"
+    "./agent-loop": "./src/agent-loop.ts",
+    "./host-context": "./src/host-context.ts"
   },
   "dependencies": {
     "@biu/type-session": "0.1.0"

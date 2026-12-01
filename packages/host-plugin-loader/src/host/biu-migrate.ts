@@ -2145,6 +2145,24 @@ export const BIU_MIGRATIONS: Migration[] = [
   { version: 71, module: 'core-editor', name: 'editor_blocks_ast_and_comments_sqlite', up: (db) => {
     ensureEditorBlockStorageSchema(db)
   } },
+  { version: 72, module: 'core', name: 'cleanup_dead_tables_and_plugin_loads', up: (db) => {
+    if (hasTable(db, 'plugin_loads') && hasTable(db, 'resource_activations')) {
+      db.exec(`
+        INSERT OR IGNORE INTO resource_activations
+          (workspace_id, resource_kind, resource_id, scope_kind, account_id, agent_id, enabled, target_mode, agent_ids_json, updated_by, updated_at)
+        SELECT
+          workspace_id, 'plugin', plugin_id, 'account', account_id, '', 1, 'all', '[]', account_id, loaded_at
+        FROM plugin_loads;
+      `)
+    }
+    db.exec(`
+      DROP TABLE IF EXISTS saved_view_tombstones;
+      DROP TABLE IF EXISTS sync_ops;
+      DROP TABLE IF EXISTS plugin_packages;
+      DROP TABLE IF EXISTS plugin_audit_log;
+      DROP TABLE IF EXISTS plugin_loads;
+    `)
+  } },
 ]
 
 export function assertBiuMigrationLog(rows: Array<{ version: number }> = BIU_MIGRATIONS) {

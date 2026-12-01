@@ -177,7 +177,6 @@ test('readInstalledFile blocks arbitrary unapproved version hash in RBAC mode an
           pins.set(keyOf(a, w, id), val)
         },
         listUserPluginInstalls: () => [],
-        recordPluginPackage: () => {},
       }
       constructor(c: Context) {
         super(c, 'account')

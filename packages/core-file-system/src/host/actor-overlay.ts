@@ -1,7 +1,7 @@
 import { currentAccountId } from '@biu/host-plugin-loader/data-dir'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import { currentSessionId } from '@biu/host-sessions/scope'
-import { readWorkspaceProfile } from '@biu/host-workspace'
+import { readWorkspaceProfile } from './workspace-profile.ts'
 import {
   appendPerson,
   asPerson,

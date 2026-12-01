@@ -23,14 +23,6 @@ export interface PluginRow {
 export interface Snapshot {
   seq?: number
   plugins: PluginRow[]
-  pages: Array<{ id: string; title: string; plugin: string }>
-  routes: Array<{ method: string; pattern: string }>
-  events: Array<{ ts: number; mode: string; name: string; args: unknown[] }>
-  tools?: string[]
-  services: string[]
-  clockIso?: string
-  lastSessionId?: string
-  lastSessionEvent?: string
   /** File System 已登记表，启动时随 snapshot 一起到，导航不必再等一轮 /api/db/stat。 */
   collections?: Array<{
     id: string
@@ -41,7 +33,7 @@ export interface Snapshot {
   }>
 }
 
-const empty: Snapshot = { seq: 0, plugins: [], pages: [], routes: [], events: [], services: [], collections: [] }
+const empty: Snapshot = { seq: 0, plugins: [], collections: [] }
 
 function hasAccountToken() {
   if (typeof localStorage === 'undefined') return true
@@ -177,15 +169,6 @@ export class SnapshotService extends Service {
     }
   }
 
-  async setEnabled(id: string, enabled: boolean) {
-    const res = await apiFetch(`/api/plugins/${id}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ enabled }),
-    })
-    this.replace(await res.json())
-  }
-
   private replace(next: Partial<Snapshot>) {
     if (typeof next.seq === 'number' && typeof this.value.seq === 'number' && next.seq < this.value.seq) return
     this.value = { ...this.value, ...next }
@@ -304,12 +287,6 @@ export class SnapshotService extends Service {
         const parsed = JSON.parse(message.data) as { type: string; payload: unknown }
         if (parsed.type === 'snapshot') this.replace(parsed.payload as Snapshot)
         if (parsed.type === 'plugins/changed') this.schedulePluginsPull()
-        if (parsed.type === 'event') {
-          this.replace({
-            events: [parsed.payload as Snapshot['events'][number], ...this.value.events].slice(0, 80),
-          })
-        }
-        if (parsed.type === 'clock') this.replace({ clockIso: (parsed.payload as { iso: string }).iso })
         if (parsed.type === 'mascot') {
           const payload = parsed.payload as
             | { action?: string; durationMs?: number; shape?: import('@biu/public-mascot').MascotDanceShape }
@@ -321,13 +298,6 @@ export class SnapshotService extends Service {
         if (parsed.type === 'session') {
           const detail = parsed.payload as { sessionId?: string; event?: SessionEventLike }
           if (detail.sessionId && detail.event && typeof detail.event.seq === 'number') {
-            // chunk 与流式 tool/call 预览不写 snapshot 元数据，避免 Settings 里订阅整表 snapshot 的组件跟着抖
-            const isStreamPreview =
-              detail.event.type === 'assistant/chunk' ||
-              (detail.event.type === 'tool/call' && Boolean(detail.event.partial))
-            if (!isStreamPreview) {
-              this.replace({ lastSessionId: detail.sessionId, lastSessionEvent: detail.event.type })
-            }
             const view = this.ctx.get('sessionView') as
               | { ingest: (sessionId: string, event: SessionEventLike) => void }
               | undefined

@@ -1,1 +1,1 @@
-import '@biu/type-host-context'
+import '@biu/types/host-context'

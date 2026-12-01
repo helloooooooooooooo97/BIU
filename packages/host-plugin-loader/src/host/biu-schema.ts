@@ -1,6 +1,6 @@
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
-export const LATEST_BIU_SCHEMA = 71
+export const LATEST_BIU_SCHEMA = 72
 
 export const CREATE_CORE_SQL = `
 CREATE TABLE IF NOT EXISTS pages (
@@ -170,14 +170,6 @@ CREATE TABLE IF NOT EXISTS record_views (
   layouts_json TEXT NOT NULL DEFAULT '[]',
   PRIMARY KEY (collection, record_id)
 );
--- 已删视图的墓碑：别的窗口拿着旧快照推 upsert 时不能把删掉的视图复活
-CREATE TABLE IF NOT EXISTS saved_view_tombstones (
-  workspace_id TEXT NOT NULL DEFAULT '',
-  collection TEXT NOT NULL,
-  view_id TEXT NOT NULL,
-  deleted_at INTEGER NOT NULL,
-  PRIMARY KEY (workspace_id, collection, view_id)
-);
 CREATE TABLE IF NOT EXISTS agents (
   id TEXT PRIMARY KEY,
   version INTEGER NOT NULL,
@@ -307,18 +299,6 @@ CREATE TABLE IF NOT EXISTS mcp_audit_log (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS mcp_audit_workspace ON mcp_audit_log(workspace_id, created_at);
-CREATE TABLE IF NOT EXISTS sync_ops (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  workspace_id TEXT NOT NULL,
-  collection TEXT NOT NULL,
-  record_id TEXT NOT NULL,
-  field TEXT NOT NULL,
-  value_json TEXT NOT NULL,
-  version INTEGER NOT NULL,
-  author_id TEXT NOT NULL,
-  created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS sync_ops_ws ON sync_ops(workspace_id, id);
 CREATE TABLE IF NOT EXISTS resource_policies (
   workspace_id TEXT NOT NULL,
   collection TEXT NOT NULL,
@@ -409,24 +389,6 @@ CREATE TABLE IF NOT EXISTS session_execution_leases (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS session_execution_leases_expiry ON session_execution_leases(expires_at);
-CREATE TABLE IF NOT EXISTS plugin_packages (
-  id TEXT NOT NULL,
-  version TEXT NOT NULL,
-  package_hash TEXT NOT NULL,
-  package_path TEXT NOT NULL,
-  source_kind TEXT NOT NULL,
-  trust_state TEXT NOT NULL,
-  tenant_mode TEXT NOT NULL,
-  has_web INTEGER NOT NULL DEFAULT 0,
-  has_host INTEGER NOT NULL DEFAULT 0,
-  manifest_json TEXT NOT NULL DEFAULT '{}',
-  installed_by TEXT NOT NULL,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL,
-  PRIMARY KEY (id, version)
-);
-CREATE INDEX IF NOT EXISTS plugin_packages_trust
-  ON plugin_packages(trust_state, id);
 CREATE TABLE IF NOT EXISTS plugin_assignments (
   workspace_id TEXT NOT NULL,
   plugin_id TEXT NOT NULL,
@@ -459,28 +421,6 @@ CREATE TABLE IF NOT EXISTS plugin_account_config (
 );
 CREATE INDEX IF NOT EXISTS plugin_account_config_account
   ON plugin_account_config(account_id, workspace_id);
-CREATE TABLE IF NOT EXISTS plugin_loads (
-  workspace_id TEXT NOT NULL,
-  account_id TEXT NOT NULL,
-  plugin_id TEXT NOT NULL,
-  loaded_at INTEGER NOT NULL,
-  PRIMARY KEY (workspace_id, account_id, plugin_id)
-);
-CREATE INDEX IF NOT EXISTS plugin_loads_plugin
-  ON plugin_loads(plugin_id);
-CREATE TABLE IF NOT EXISTS plugin_audit_log (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  account_id TEXT NOT NULL,
-  workspace_id TEXT NOT NULL DEFAULT '',
-  plugin_id TEXT NOT NULL DEFAULT '',
-  action TEXT NOT NULL,
-  detail_json TEXT NOT NULL DEFAULT '{}',
-  created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS plugin_audit_created
-  ON plugin_audit_log(created_at DESC);
-CREATE INDEX IF NOT EXISTS plugin_audit_workspace
-  ON plugin_audit_log(workspace_id, created_at DESC);
 `
 
 const CREATE_EDITOR_SQL = `

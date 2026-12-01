@@ -5,14 +5,12 @@ import { findRepoRoot, readCordisConfig } from '@biu/host-plugin-loader'
 import type { CatalogEntry } from './catalog.ts'
 import { kernelCatalogRows } from './kernel-rows.ts'
 import { resolveCatalog } from './resolve-catalog.ts'
-import type { PageSpec } from '@biu/types/http'
-import { HUB_CHANGE, HUB_CHANNEL_EVENT, HUB_CHANNEL_SNAPSHOT } from '@biu/types/http'
+import { HUB_CHANGE } from '@biu/types/http'
 import { runWithToolOrigin } from '@biu/host-tools'
 import { currentAccountId, currentRequestWorkspaceId, runWithPlugin } from '@biu/host-plugin-loader/data-dir'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import { getAccountPort } from '@biu/host-plugin-loader/ports'
 
-export { HUB_CHANGE, HUB_CHANNEL_EVENT, HUB_CHANNEL_SNAPSHOT }
+export { HUB_CHANGE }
 
 const STATE = ['pending', 'loading', 'active', 'failed', 'disposed', 'unloading']
 
@@ -23,10 +21,7 @@ interface ForkRecord {
 
 export class HubService extends Service {
   private forks = new Map<string, ForkRecord>()
-  private pages: PageSpec[] = []
-  private events: Array<{ id: string; ts: number; mode: string; name: string; args: unknown[] }> = []
   private seq = 0
-  private eventSeq = 0
   private cachedKernelRows: {
     root: string
     mtimeMs: number
@@ -36,27 +31,6 @@ export class HubService extends Service {
 
   constructor(ctx: Context, catalog: CatalogEntry[]) {
     super(ctx, 'hub')
-    ctx.on('internal/dispatch', (mode, name, args) => {
-      if (skipHubEvent(name, args)) return
-      this.eventSeq += 1
-      const entry = {
-        id: `evt-${this.eventSeq}`,
-        ts: Date.now(),
-        mode,
-        name,
-        args: cloneEventArgs(args),
-      }
-      this.events.unshift(entry)
-      if (this.events.length > 80) this.events.length = 80
-      if (!shouldBroadcastHubEvent(name)) return
-      const wsId = currentRequestWorkspaceId().trim()
-      const acctId = currentAccountId().trim()
-      if (getRuntimePolicy().authzMode === 'rbac') {
-        if (!wsId || !acctId) return
-        if (!getAccountPort(ctx)?.store?.isSuperAdmin?.(acctId)) return
-      }
-      ctx.http.broadcast(HUB_CHANNEL_EVENT, entry, wsId || undefined, acctId || undefined)
-    })
     let snapTimer: ReturnType<typeof setTimeout> | null = null
     const pushSnapshot = () => {
       if (snapTimer) return
@@ -79,22 +53,6 @@ export class HubService extends Service {
     for (const record of this.forks.values()) {
       if (record.entry.enabled) await this.mount(record.entry.id)
     }
-  }
-
-  // 在hub注册对应的插件
-  register(page: PageSpec) {
-    return this.ctx.effect(() => {
-      this.pages.push(page)
-      this.ctx.emit(HUB_CHANGE)
-      return () => {
-        this.pages = this.pages.filter((item) => item !== page)
-        this.ctx.emit(HUB_CHANGE)
-      }
-    }, `hub.registerPage ${page.id}`)
-  }
-
-  listEvents() {
-    return [...this.events]
   }
 
   private kernelRows() {
@@ -140,16 +98,7 @@ export class HubService extends Service {
     return {
       seq: ++this.seq,
       plugins,
-      pages: [...this.pages],
-      routes: this.ctx.http.listRoutes(),
-      events: this.events,
-      tools: this.ctx.tools.names(),
       collections: listSnapshotCollections(this.ctx),
-      services: [
-        'http', 'hub', 'tools', 'llm', 'agentLoop', 'agents', 'approvals',
-        'sessionStore', 'sessions', 'systemPrompt', 'fs', 'subprocess', 'sandbox',
-        'shell', 'jobs', 'mcp', 'terminals', 'lsp', 'subagents', 'chat', 'database',
-      ].filter((name) => Boolean(this.ctx.get(name))),
     }
   }
 
@@ -179,24 +128,10 @@ export class HubService extends Service {
           web: `${baseWeb}${separator}workspaceId=${encodeURIComponent(workspaceId)}`,
         }
       })
-    const allowDebugEvents =
-      getRuntimePolicy().authzMode !== 'rbac' || Boolean(accountId && store?.isSuperAdmin?.(accountId))
     return {
       ...snapshot,
-      events: allowDebugEvents ? snapshot.events : [],
       plugins,
-      pages: snapshot.pages.filter((page) => allowed.has(page.plugin)),
     }
-  }
-
-  async setEnabled(id: string, enabled: boolean) {
-    const record = this.forks.get(id)
-    if (!record) throw new Error(`unknown plugin: ${id}`)
-    if (!record.entry.togglable) throw new Error(`${id} 是核心层，不能卸载`)
-    if (enabled) await this.mount(id)
-    else await this.unmount(id)
-    this.ctx.emit(HUB_CHANGE)
-    return this.snapshot()
   }
 
   /** 运行时挂上商店已安装包（预编译 ESM），不改 cordis.plugins.json。 */
@@ -233,8 +168,7 @@ export class HubService extends Service {
     }
     if (isStorePackage(record.entry.packageName)) {
       runWithPlugin(id, () => runWithToolOrigin('store', mount))
-    }
-    else mount()
+    } else mount()
     await record.fiber
   }
 
@@ -244,97 +178,6 @@ export class HubService extends Service {
     await record.fiber.dispose()
     record.fiber = undefined
   }
-}
-
-const MAX_EVENT_STRING_LEN = 240
-const MAX_EVENT_ARRAY_ITEMS = 12
-const MAX_EVENT_OBJECT_KEYS = 16
-const MAX_EVENT_DEPTH = 3
-
-function summarizeValue(value: unknown, depth: number, seen: WeakSet<object>): unknown {
-  if (value === null || value === undefined) return value
-  const t = typeof value
-  if (t === 'string') {
-    const s = value as string
-    return s.length > MAX_EVENT_STRING_LEN ? `${s.slice(0, MAX_EVENT_STRING_LEN)}…` : s
-  }
-  if (t === 'number' || t === 'boolean') return value
-  if (t === 'function') return '[fn]'
-  if (t === 'bigint') return String(value)
-  if (t !== 'object') return String(value)
-  const obj = value as object
-  if (seen.has(obj)) return '[circular]'
-  if (depth >= MAX_EVENT_DEPTH) return Array.isArray(obj) ? `[array(${obj.length})]` : '[object]'
-  seen.add(obj)
-  try {
-    if (Array.isArray(obj)) {
-      const len = Math.min(obj.length, MAX_EVENT_ARRAY_ITEMS)
-      const out: unknown[] = new Array(len)
-      for (let i = 0; i < len; i += 1) out[i] = summarizeValue(obj[i], depth + 1, seen)
-      if (obj.length > MAX_EVENT_ARRAY_ITEMS) out.push(`…+${obj.length - MAX_EVENT_ARRAY_ITEMS}`)
-      return out
-    }
-    if (obj instanceof Error) {
-      return { name: obj.name, message: summarizeValue(obj.message, depth + 1, seen) }
-    }
-    if (obj instanceof Uint8Array || Buffer.isBuffer(obj)) {
-      return `[bytes(${obj.byteLength})]`
-    }
-    const rec = obj as Record<string, unknown>
-    const out: Record<string, unknown> = {}
-    let count = 0
-    for (const key of Object.keys(rec)) {
-      if (count >= MAX_EVENT_OBJECT_KEYS) {
-        out['…'] = `+${Object.keys(rec).length - count} keys`
-        break
-      }
-      out[key] = summarizeValue(rec[key], depth + 1, seen)
-      count += 1
-    }
-    return out
-  } finally {
-    seen.delete(obj)
-  }
-}
-
-function cloneEventArgs(value: unknown): unknown[] {
-  if (!Array.isArray(value)) return [summarizeValue(value, 0, new WeakSet())]
-  const seen = new WeakSet<object>()
-  const len = Math.min(value.length, MAX_EVENT_ARRAY_ITEMS)
-  const out: unknown[] = new Array(len)
-  for (let i = 0; i < len; i += 1) {
-    out[i] = summarizeValue(value[i], 0, seen)
-  }
-  return out
-}
-
-const REDUNDANT_HUB_WS_EVENTS = new Set([
-  'session/event',
-  'session/finished',
-  'agent/status',
-  'agent/inbox',
-  'database/change',
-  'tools/post-execute',
-  'fs/read',
-  'fs/write',
-  'fs/list',
-])
-
-/** 已有专用 WS 频道或高噪声内部事件仅保留在本地 ring buffer 供排查，不重复经 HUB_CHANNEL_EVENT 二次推送。 */
-export function shouldBroadcastHubEvent(name: string) {
-  return !REDUNDANT_HUB_WS_EVENTS.has(name)
-}
-
-/** 心跳和路由登记会把 EventLog / WS 打满；FS 登记多条 /api/db 路由后更明显。 */
-export function skipHubEvent(name: string, args?: unknown[]) {
-  if (name.startsWith('internal/')) return true
-  if (name === 'llm/stream' || name === 'clock/tick' || name === 'hub/change' || name === 'account/request') return true
-  if (name === 'session/event') {
-    const payload = args?.[0] as { event?: { type?: string; partial?: boolean } } | undefined
-    if (payload?.event?.type === 'assistant/chunk') return true
-    if (payload?.event?.type === 'tool/call' && payload?.event?.partial) return true
-  }
-  return false
 }
 
 function listSnapshotCollections(ctx: Context) {
@@ -358,7 +201,7 @@ function isStorePackage(packageName?: string) {
 export type { CatalogEntry } from './catalog.ts'
 
 export const name = 'hub'
-export const inject = ['http', 'tools']
+export const inject = ['http']
 
 export async function apply(ctx: Context) {
   const catalog = await resolveCatalog()
@@ -370,20 +213,4 @@ export async function apply(ctx: Context) {
     route.send(200, ctx.hub.snapshotFor(currentAccountId(), currentRequestWorkspaceId()))
   })
   ctx.http.broadcast('plugins/changed', { ts: Date.now() })
-  ctx.http.route('POST', '/api/plugins/:id', async (route) => {
-    if (getRuntimePolicy().authzMode === 'rbac') {
-      const accountId = currentAccountId()
-      const isSuperAdmin = Boolean(accountId && getAccountPort(ctx)?.store?.isSuperAdmin?.(accountId))
-      if (!isSuperAdmin) {
-        route.send(403, { error: '仅超级管理员可开关云端宿主插件' })
-        return
-      }
-    }
-    const payload = (await route.json()) as { enabled?: boolean }
-    try {
-      route.send(200, await ctx.hub.setEnabled(route.params.id, Boolean(payload.enabled)))
-    } catch (error) {
-      route.send(400, { error: String(error) })
-    }
-  })
 }

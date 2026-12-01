@@ -104,7 +104,7 @@ test('non-empty table wins over different disk files', async () => {
   }
 })
 
-test('writeReadme updates db, sandbox, and packed copies', async () => {
+test('writeReadme updates db and sandbox without mutating immutable packed copy', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'plugin-readme-write-both-'))
   try {
     await writeManifest(join(dir, '.plugin-dev', 'demo'), 'demo', '# old sandbox\n')
@@ -112,21 +112,23 @@ test('writeReadme updates db, sandbox, and packed copies', async () => {
     const store = storeFor(dir)
     await store.writeReadme('demo', '# next\n')
     assert.equal(bodyInDb(dir, 'demo'), '# next\n')
+    assert.equal(await store.readReadme('demo'), '# next\n')
     assert.equal(await readFile(join(dir, '.plugin-dev', 'demo', 'README.md'), 'utf8'), '# next\n')
-    assert.equal(await readFile(join(dir, '.plugin', 'demo', 'README.md'), 'utf8'), '# next\n')
+    assert.equal(await readFile(join(dir, '.plugin', 'demo', 'README.md'), 'utf8'), '# old packed\n')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
 })
 
-test('writeReadme without sandbox updates db and packed copy', async () => {
+test('writeReadme without sandbox updates db without mutating immutable packed copy', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'plugin-readme-write-packed-'))
   try {
     await writeManifest(join(dir, '.plugin', 'demo'), 'demo', '# packed\n')
     const store = storeFor(dir)
     await store.writeReadme('demo', '# next packed\n')
     assert.equal(bodyInDb(dir, 'demo'), '# next packed\n')
-    assert.equal(await readFile(join(dir, '.plugin', 'demo', 'README.md'), 'utf8'), '# next packed\n')
+    assert.equal(await store.readReadme('demo'), '# next packed\n')
+    assert.equal(await readFile(join(dir, '.plugin', 'demo', 'README.md'), 'utf8'), '# packed\n')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

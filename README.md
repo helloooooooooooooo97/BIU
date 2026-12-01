@@ -759,7 +759,6 @@ biu
     ├── host-agent-loop/
     ├── host-agents/
     ├── host-subagents/
-    ├── host-live-sessions/    # Live dispatch (not a task plugin)
     ├── host-hub/              # mounts the plugins table, snapshots
     ├── host-skills/           # /skills table: skill packs + file directories
     │
@@ -785,7 +784,6 @@ biu
     ├── core-page/             # page table + page-block reverse index
     ├── core-pick/             # picked-data handles
     │
-    ├── cap-logger/
     └── cap-mascot-easter-egg/
 ```
 

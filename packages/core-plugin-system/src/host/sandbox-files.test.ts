@@ -28,7 +28,6 @@ function stubCloudAccount(ctx: Context, opts: { accountId: string; workspaceId: 
       isMember: (acc: string, ws: string) => acc === opts.accountId && ws === opts.workspaceId,
       isSuperAdmin: (acc: string) => Boolean(opts.superAdmin && acc === opts.accountId),
       pluginOwnerWorkspace: () => null,
-      recordPluginPackage: () => {},
     }
     constructor(c: Context) {
       super(c, 'account')
@@ -185,7 +184,6 @@ test('cloud builtin creation is restricted to super admin and manifest.json priv
         isMember: (acc: string, ws: string) => (acc === 'member-1' || acc === 'admin-1') && ws === 'ws-1',
         isSuperAdmin: (acc: string) => acc === 'admin-1',
         pluginOwnerWorkspace: () => null,
-        recordPluginPackage: () => {},
       }
       constructor(c: Context) {
         super(c, 'account')

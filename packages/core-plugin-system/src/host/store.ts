@@ -1,9 +1,9 @@
 import type { CollectionUpdateOptions } from '@biu/type-file-system'
 import { hostPluginDevDir, hostPluginDir, hostPluginVersionsDir } from '@biu/host-plugin-loader/env'
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
 import { readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
-import { dirname, join, resolve, sep } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Service, type Context, type Plugin } from 'cordis'
 import type { CatalogEntry } from '@biu/host-hub'
@@ -554,14 +554,20 @@ export class PluginStoreService extends Service {
 
   isTakenDown(id: string): boolean {
     if (!isSafeId(id)) return false
-    return Boolean(this.accountStore()?.isPluginTakenDown?.(id) || this.versionStore.getTakedown(id)?.active)
+    const account = this.accountStore()
+    if (account?.isPluginTakenDown) return Boolean(account.isPluginTakenDown(id))
+    return Boolean(this.versionStore.getTakedown(id)?.active)
   }
 
   approvedPublicHashesFor(id: string): Set<string> {
     const out = new Set<string>()
     if (!isSafeId(id) || this.isTakenDown(id)) return out
-    for (const row of this.accountStore()?.listPublicPluginReleases?.(id) ?? []) {
-      if (row.versionHash) out.add(row.versionHash.toLowerCase())
+    const account = this.accountStore()
+    if (account?.listPublicPluginReleases) {
+      for (const row of account.listPublicPluginReleases(id)) {
+        if (row.versionHash) out.add(row.versionHash.toLowerCase())
+      }
+      return out
     }
     for (const hash of this.versionStore.getPublicReleaseHashes(id)) {
       if (hash) out.add(hash.toLowerCase())
@@ -575,8 +581,10 @@ export class PluginStoreService extends Service {
 
   takedownInfo(id: string): TakedownRecord | null {
     if (!isSafeId(id)) return null
-    const fromDb = this.accountStore()?.getPluginTakedown?.(id)
-    if (fromDb) {
+    const account = this.accountStore()
+    if (account?.getPluginTakedown) {
+      const fromDb = account.getPluginTakedown(id)
+      if (!fromDb) return null
       return {
         active: true,
         reason: fromDb.reason,
@@ -676,6 +684,24 @@ export class PluginStoreService extends Service {
 
   pluginPath(id: string) {
     return join(this.pluginDir, id)
+  }
+
+  /** 将 .plugin/<id> 指向不可变版本仓 releases/<hash>（软链零副本，不支持软链时回退拷贝）。 */
+  private linkActiveRelease(id: string, releaseDir: string) {
+    const dest = this.pluginPath(id)
+    mkdirSync(this.pluginDir, { recursive: true })
+    const relTarget = relative(this.pluginDir, releaseDir)
+    const tmpLink = join(this.pluginDir, `.link-${id}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`)
+    try {
+      symlinkSync(relTarget, tmpLink, 'dir')
+      rmSync(dest, { recursive: true, force: true })
+      renameSync(tmpLink, dest)
+    } catch {
+      rmSync(tmpLink, { recursive: true, force: true })
+      rmSync(dest, { recursive: true, force: true })
+      cpSync(releaseDir, dest, { recursive: true })
+    }
+    return dest
   }
 
   sandboxPath(id: string) {
@@ -955,7 +981,7 @@ export class PluginStoreService extends Service {
       }
       await writeFile(join(staging, 'manifest.json'), `${JSON.stringify(packedManifest, null, 2)}\n`)
       if (hostEntry) copyPluginRuntimeDependencies(sandbox, staging)
-      let readme = await this.readDiskReadme(id)
+      let readme = await this.readReadme(id)
       if (!readme.trim()) readme = `# ${packedManifest.name}\n\n${packedManifest.blurb.trim()}\n`
       const packed = copyReferencedEditorAssets({
         body: readme,
@@ -964,18 +990,24 @@ export class PluginStoreService extends Service {
       })
       await writeFile(join(staging, README_FILE), packed)
       await copyPackedMedia(sandbox, staging)
-      await rm(dest, { recursive: true, force: true })
-      renameSync(staging, dest)
     } catch (error) {
       await rm(staging, { recursive: true, force: true })
       throw error
     }
-    const codeVersion = (await hashInstalledPluginCode(dest)) ?? 'empty'
-    const releaseSnap = await this.versionStore.captureReleaseSnapshot(packedManifest.id, dest, codeVersion, {
-      manifest: packedManifest,
-      sourceHash: sourceSnap?.entry.sourceHash,
-      actorId: currentAccountId() || undefined,
-    })
+    const codeVersion = (await hashInstalledPluginCode(staging)) ?? 'empty'
+    let releaseSnap: { created: boolean; entry: ReleaseSnapshotEntry; dir: string }
+    try {
+      releaseSnap = await this.versionStore.captureReleaseSnapshot(packedManifest.id, staging, codeVersion, {
+        manifest: packedManifest,
+        sourceHash: sourceSnap?.entry.sourceHash,
+        actorId: currentAccountId() || undefined,
+        moveSource: true,
+      })
+    } catch (error) {
+      await rm(staging, { recursive: true, force: true })
+      throw error
+    }
+    this.linkActiveRelease(packedManifest.id, releaseSnap.dir)
     // 若当前打包人自己已安装该插件，热更新其个人锁定版本到新产物；其他用户仍保持各自锁定版本不变。
     const actorAccountId = currentAccountId()
     const actorWorkspaceId = currentRequestWorkspaceId()
@@ -995,26 +1027,14 @@ export class PluginStoreService extends Service {
     } else if (!rbacEnforced() && this.state.pinnedVersions[manifest.id]) {
       this.setLocalPinnedVersion(manifest.id, codeVersion)
     }
-    this.accountStore()?.recordPluginPackage?.(currentAccountId(), {
-      id: manifest.id,
-      version: codeVersion,
-      packageHash: codeVersion,
-      packagePath: this.versionStore.releaseDir(manifest.id, codeVersion),
-      sourceKind: 'sandbox',
-      trustState: 'approved',
-      tenantMode: 'assigned',
-      hasWeb: Boolean(webEntry),
-      hasHost: Boolean(hostEntry),
-      manifest: packedManifest,
-    })
-    // 运行中才重新挂载（兼顾本地 store.json 与云端 plugin_loads / hub 当前挂载态）；挂载失败不能留在运行中。
+    // 运行中才重新挂载（兼顾本地 store.json 与 SQLite 激活态 / hub 当前挂载态）；挂载失败不能留在运行中。
     const active =
       this.isEnabled(manifest.id) ||
       Boolean(this.hub()?.snapshot?.()?.plugins?.some((row) => row.id === manifest.id)) ||
       (rbacEnforced() && Boolean(this.accountStore()?.loadedPluginIds?.().includes(manifest.id)))
     if (active) {
       try {
-        await this.mountFromDisk(packedManifest, dest)
+        await this.mountFromDisk(packedManifest, releaseSnap.dir)
       } catch (error) {
         await this.hub().drop(manifest.id).catch(() => undefined)
         this.invalidateList()
@@ -1836,11 +1856,18 @@ export class PluginStoreService extends Service {
       throw new Error('只有超级管理员可以执行合规下架')
     }
     const by = currentAccountId() || 'superadmin'
-    const record = this.versionStore.setTakedown(id, true, { reason, by })
-    this.accountStore()?.setPluginTakedown?.(id, true, { reason, byAccountId: by })
+    const now = Date.now()
+    const account = this.accountStore()
+    let record: TakedownRecord
+    if (account?.setPluginTakedown) {
+      account.setPluginTakedown(id, true, { reason, byAccountId: by, now })
+      record = { active: true, reason: reason.trim(), by, at: now }
+    } else {
+      record = this.versionStore.setTakedown(id, true, { reason, by, now })
+    }
     await this.hub().drop(id).catch(() => undefined)
-    this.setEnabled(id, false)
-    this.setLocalPinnedVersion(id, null)
+    if (this.isEnabled(id)) this.setEnabled(id, false)
+    if (this.state.pinnedVersions[id]) this.setLocalPinnedVersion(id, null)
     this.invalidateList()
     this.broadcastPluginUpdate()
     return { id, takedown: record }
@@ -1853,8 +1880,15 @@ export class PluginStoreService extends Service {
       throw new Error('只有超级管理员可以解除合规下架')
     }
     const by = currentAccountId() || 'superadmin'
-    const record = this.versionStore.setTakedown(id, false, { reason: '', by })
-    this.accountStore()?.setPluginTakedown?.(id, false, { reason: '', byAccountId: by })
+    const now = Date.now()
+    const account = this.accountStore()
+    let record: TakedownRecord
+    if (account?.setPluginTakedown) {
+      account.setPluginTakedown(id, false, { reason: '', byAccountId: by, now })
+      record = { active: false, reason: '', by, at: now }
+    } else {
+      record = this.versionStore.setTakedown(id, false, { reason: '', by, now })
+    }
     this.invalidateList()
     this.broadcastPluginUpdate()
     return { id, takedown: record }
@@ -1942,8 +1976,7 @@ export class PluginStoreService extends Service {
         'upload-zip',
         Boolean(manifest.headless),
       )
-      // 预打包产物包：直接落盘到 .plugin/<id>/ 并入不可变版本仓
-      const dest = this.pluginPath(id)
+      // 预打包产物包：直接移入不可变版本仓并通过软链挂载 .plugin/<id>
       const staging = join(this.pluginDir, `.importing-${id}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`)
       await rm(staging, { recursive: true, force: true })
       mkdirSync(staging, { recursive: true })
@@ -1972,8 +2005,8 @@ export class PluginStoreService extends Service {
             await writeFile(target, item.data)
           }
         }
-        await rm(dest, { recursive: true, force: true })
-        renameSync(staging, dest)
+        codeVersion = (await hashInstalledPluginCode(staging)) ?? ''
+        if (!codeVersion) throw new Error('ZIP 中缺少可执行的 web.js 或 host.js')
       } catch (error) {
         await rm(staging, { recursive: true, force: true })
         throw error
@@ -2000,14 +2033,20 @@ export class PluginStoreService extends Service {
         sourceHash = snap?.entry.sourceHash
       }
 
-      codeVersion = (await hashInstalledPluginCode(dest)) ?? ''
-      if (!codeVersion) throw new Error('ZIP 中缺少可执行的 web.js 或 host.js')
-      const rel = await this.versionStore.captureReleaseSnapshot(id, dest, codeVersion, {
-        manifest,
-        sourceHash,
-        actorId: accountId || undefined,
-        note: 'zip-import',
-      })
+      let rel: { created: boolean; entry: ReleaseSnapshotEntry; dir: string }
+      try {
+        rel = await this.versionStore.captureReleaseSnapshot(id, staging, codeVersion, {
+          manifest,
+          sourceHash,
+          actorId: accountId || undefined,
+          note: 'zip-import',
+          moveSource: true,
+        })
+      } catch (error) {
+        await rm(staging, { recursive: true, force: true })
+        throw error
+      }
+      this.linkActiveRelease(id, rel.dir)
       versionLabel = rel.entry.label
       versionCreated = rel.created
       if (accountId && workspaceId && account?.hasUserPluginInstall?.(accountId, workspaceId, id)) {
@@ -2021,24 +2060,12 @@ export class PluginStoreService extends Service {
       } else if (!rbacEnforced() && this.state.pinnedVersions[id]) {
         this.setLocalPinnedVersion(id, codeVersion)
       }
-      account?.recordPluginPackage?.(accountId, {
-        id,
-        version: codeVersion,
-        packageHash: codeVersion,
-        packagePath: this.versionStore.releaseDir(id, codeVersion),
-        sourceKind: 'zip-upload',
-        trustState: 'approved',
-        tenantMode: 'assigned',
-        hasWeb: hasPrebuiltWeb,
-        hasHost: hasPrebuiltHost,
-        manifest,
-      })
       const active =
         this.isEnabled(id) ||
         Boolean(this.hub()?.snapshot?.()?.plugins?.some((row) => row.id === id)) ||
         (rbacEnforced() && Boolean(account?.loadedPluginIds?.().includes(id)))
       if (active) {
-        await this.mountFromDisk(manifest, dest)
+        await this.mountFromDisk(manifest, rel.dir)
       }
     } else {
       // 源码包：写入沙箱并调用 pack 校验 + 打包
@@ -2481,20 +2508,16 @@ export class PluginStoreService extends Service {
       reviewNote: opts.reviewNote,
       reviewerId,
     })
-    if (opts.approve) {
-      this.versionStore.setPublicRelease(reviewed.pluginId, reviewed.versionHash, true)
-      if (opts.promoteBuiltin) {
-        this.versionStore.markReleaseBuiltin(reviewed.pluginId, reviewed.versionHash)
-        for (const dir of [this.pluginPath(reviewed.pluginId), this.sandboxPath(reviewed.pluginId)]) {
-          const mf = join(dir, 'manifest.json')
-          if (!existsSync(mf)) continue
-          try {
-            const raw = JSON.parse(readFileSync(mf, 'utf8')) as Record<string, unknown>
-            raw.builtin = true
-            writeFileSync(mf, `${JSON.stringify(raw, null, 2)}\n`)
-          } catch {
-            /* ignore */
-          }
+    if (opts.approve && opts.promoteBuiltin) {
+      this.versionStore.markReleaseBuiltin(reviewed.pluginId, reviewed.versionHash)
+      const sandboxManifest = join(this.sandboxPath(reviewed.pluginId), 'manifest.json')
+      if (existsSync(sandboxManifest)) {
+        try {
+          const raw = JSON.parse(readFileSync(sandboxManifest, 'utf8')) as Record<string, unknown>
+          raw.builtin = true
+          writeFileSync(sandboxManifest, `${JSON.stringify(raw, null, 2)}\n`)
+        } catch {
+          /* ignore */
         }
       }
     }
@@ -2511,8 +2534,12 @@ export class PluginStoreService extends Service {
     }
     const clean = String(versionOrHash ?? '').trim()
     const targetHash = clean ? this.versionStore.resolveRelease(id, clean)?.entry.codeHash || clean : ''
-    this.accountStore()?.revokePublicPlugin?.(id, targetHash || undefined, currentAccountId() || 'superadmin')
-    this.versionStore.setPublicRelease(id, targetHash, false)
+    const account = this.accountStore()
+    if (account?.revokePublicPlugin) {
+      account.revokePublicPlugin(id, targetHash || undefined, currentAccountId() || 'superadmin')
+    } else {
+      this.versionStore.setPublicRelease(id, targetHash, false)
+    }
     this.invalidateList()
     this.broadcastPluginUpdate()
     return { id, revokedVersion: targetHash || '*' }
@@ -2559,8 +2586,15 @@ export class PluginStoreService extends Service {
     await this.ensureLegacyReleaseCaptured(id)
     account?.forgetPluginLoads?.(id)
     const dest = this.pluginPath(id)
-    if (isPathInside(this.pluginDir, dest) && !isPathInside(this.sandboxDir, dest) && existsSync(dest)) {
-      await rm(dest, { recursive: true, force: true })
+    if (isPathInside(this.pluginDir, dest) && !isPathInside(this.sandboxDir, dest)) {
+      let hasDest = false
+      try {
+        lstatSync(dest)
+        hasDest = true
+      } catch {
+        hasDest = false
+      }
+      if (hasDest) await rm(dest, { recursive: true, force: true })
     }
     // 若当前没有其他活跃的锁定用户，则卸载 hub；否则保持从不可变版本仓挂载，不中断已安装用户
     const activeUserVer = account?.anyActiveUserPluginVersion?.(id)
@@ -2675,16 +2709,13 @@ export class PluginStoreService extends Service {
         db.close()
       }
     }
-    for (const dir of [this.sandboxPath(id), this.pluginPath(id)]) {
-      if (!existsSync(join(dir, 'manifest.json'))) continue
+    const sandbox = this.sandboxPath(id)
+    if (existsSync(join(sandbox, 'manifest.json'))) {
       try {
-        await writeFile(join(dir, README_FILE), text)
+        await writeFile(join(sandbox, README_FILE), text)
       } catch (error) {
         this.warnReadme(error)
       }
-    }
-    const sandbox = this.sandboxPath(id)
-    if (existsSync(join(sandbox, 'manifest.json'))) {
       await this.versionStore
         .captureSourceSnapshot(id, sandbox, { actorId: currentAccountId() || undefined, note: 'readme' })
         .catch(() => null)
@@ -2706,26 +2737,11 @@ export class PluginStoreService extends Service {
       if (!hit) continue
       try {
         const manifest = await readManifest(hit)
-        const stats = await pluginDirStats(hit)
         const codeVersion = (await hashInstalledPluginCode(hit)) ?? 'empty'
         if (codeVersion !== 'empty') {
           await this.versionStore
             .captureReleaseSnapshot(manifest.id, hit, codeVersion, { manifest, note: 'restore' })
             .catch(() => null)
-        }
-        if (rbacEnforced()) {
-          this.accountStore()?.syncInstalledPluginPackage?.({
-            id: manifest.id,
-            version: codeVersion,
-            packageHash: codeVersion,
-            packagePath: hit,
-            sourceKind: 'legacy-installed',
-            trustState: 'approved',
-            tenantMode: 'assigned',
-            hasWeb: stats.hasWeb,
-            hasHost: stats.hasHost,
-            manifest,
-          })
         }
         await this.mountFromDisk(manifest, hit)
       } catch (error) {

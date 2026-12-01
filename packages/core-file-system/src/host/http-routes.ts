@@ -10,7 +10,7 @@ import {
 import { getAccountService, type AccountService } from '@biu/host-account'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import { hostPluginDevDir, hostPluginDir, hostPluginVersionsDir } from '@biu/host-plugin-loader/env'
-import { asPublicProfile, writeWorkspaceProfile } from '@biu/host-workspace'
+import { asPublicProfile, writeWorkspaceProfile } from './workspace-profile.ts'
 import { DATABASE_CHANNEL, databaseChannelPayload, normalizeSchemaPack } from '@biu/type-file-system'
 import { buildAccessExplanation, type BuildAccessExplanationInput } from '../access-explanation.ts'
 import { normalizeAuthzRole } from '../shared/authz-labels.ts'
