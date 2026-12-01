@@ -18,11 +18,7 @@ test('banner presets cover five curated Notion-grade families without legacy tex
     assert.ok(item.title.trim())
     assert.ok(item.note.trim().length >= 4)
     if (item.kind === 'image') {
-      assert.ok(
-        item.url?.startsWith('https://images.unsplash.com/') ||
-          item.url?.startsWith('https://upload.wikimedia.org/'),
-        item.id,
-      )
+      assert.ok(item.url?.startsWith('https://images.unsplash.com/'), item.id)
       assert.ok(item.fallbackBg?.includes('gradient'), item.id)
     } else {
       assert.ok((item.html?.length ?? 0) > 60, item.id)
@@ -74,5 +70,5 @@ test('searchCuratedPhotoPresets matches Chinese and English photography keywords
   assert.ok(spacex.some((item) => item.id === 'epic-falcon-liftoff'))
 
   const history = searchCuratedPhotoPresets('历史')
-  assert.ok(history.some((item) => item.id === 'history-harmonia-1660'))
+  assert.ok(history.some((item) => item.id === 'history-classical-library'))
 })
