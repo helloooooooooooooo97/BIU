@@ -74,7 +74,7 @@ export function adoptPackedUserData(fromRoot: string, dataRoot: string, workspac
       /* read-only bundle */
     }
   }
-  for (const name of ['.plugin', '.plugin-dev', '.workspace']) {
+  for (const name of ['.plugin', '.plugin-dev', '.plugin-versions', '.workspace']) {
     copyMerge(join(from, name), join(workspace, name))
   }
   return dest

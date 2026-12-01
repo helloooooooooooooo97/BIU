@@ -194,6 +194,8 @@ function tokenizeJs(code: string): Token[] {
 
 type ParsedObjProp = {
   stringValue?: string
+  identValue?: string
+  valueStart?: number
 }
 
 type ParsedObjectLiteral = {
@@ -252,19 +254,24 @@ function parseObjectLiteral(tokens: Token[], openIndex: number): ParsedObjectLit
     if (isPunct(tokens[i], ':')) {
       const valTok = tokens[i + 1]
       const afterVal = tokens[i + 2]
-      const isSimpleString =
-        valTok?.kind === 'string' && (!afterVal || isPunct(afterVal, ',') || isPunct(afterVal, '}'))
+      const isSimpleEnd = !afterVal || isPunct(afterVal, ',') || isPunct(afterVal, '}')
+      const isSimpleString = valTok?.kind === 'string' && isSimpleEnd
+      const isSimpleIdent = valTok?.kind === 'ident' && isSimpleEnd
       if (keyName) {
-        props.set(keyName, isSimpleString ? { stringValue: valTok.value } : {})
+        props.set(keyName, {
+          ...(isSimpleString ? { stringValue: valTok.value } : {}),
+          ...(isSimpleIdent ? { identValue: valTok.value } : {}),
+          valueStart: i + 1,
+        })
       }
       i = skipToNextProp(tokens, i + 1)
     } else if (isPunct(tokens[i], '(')) {
       // 方法简写 View(props) { ... }
-      if (keyName) props.set(keyName, {})
+      if (keyName) props.set(keyName, { valueStart: i })
       i = skipToNextProp(tokens, i)
     } else if (isPunct(tokens[i], ',') || isPunct(tokens[i], '}')) {
       // 属性简写 { kind, plugin, View }
-      if (keyName) props.set(keyName, {})
+      if (keyName) props.set(keyName, { identValue: keyName })
     } else {
       i = skipToNextProp(tokens, i)
     }
@@ -350,8 +357,19 @@ function extractInjectServices(tokens: Token[], exportedNames: Set<string>): str
     } else if (isPunct(rhs, '{')) {
       const obj = parseObjectLiteral(tokens, eq + 1)
       if (obj) {
-        for (const key of obj.props.keys()) {
-          if (key === 'required' || key === 'optional') continue
+        for (const [key, prop] of obj.props.entries()) {
+          if (key === 'required' || key === 'optional') {
+            const arrStart = prop.valueStart
+            if (arrStart !== undefined && isPunct(tokens[arrStart], '[')) {
+              const end = findMatchingEnd(tokens, arrStart, '[', ']')
+              for (let j = arrStart + 1; j < end; j += 1) {
+                if (tokens[j]?.kind === 'string' && tokens[j]!.value.trim()) {
+                  services.add(tokens[j]!.value.trim())
+                }
+              }
+            }
+            continue
+          }
           services.add(key)
         }
       }
@@ -368,6 +386,64 @@ function hasDotChain(tokens: Token[], idx: number, left: string, right: string) 
   )
 }
 
+function hasBadPropsInRange(tokens: Token[], start: number, end: number) {
+  for (let i = start; i <= end && i < tokens.length; i += 1) {
+    if (
+      hasDotChain(tokens, i, 'props', 'config') ||
+      hasDotChain(tokens, i, 'props', 'block') ||
+      hasDotChain(tokens, i, 'props', 'updateData') ||
+      hasDotChain(tokens, i, 'props', 'onDataChange')
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function findNamedFunctionRanges(tokens: Token[], names: Set<string>): Array<[number, number]> {
+  const ranges: Array<[number, number]> = []
+  if (names.size === 0) return ranges
+  for (let i = 0; i < tokens.length; i += 1) {
+    // function MyView(...) { ... }
+    if (isIdent(tokens[i], 'function') && tokens[i + 1]?.kind === 'ident' && names.has(tokens[i + 1]!.value)) {
+      let j = i + 2
+      while (j < tokens.length && !isPunct(tokens[j], '{')) {
+        if (isPunct(tokens[j], '(')) j = findMatchingEnd(tokens, j, '(', ')')
+        j += 1
+      }
+      if (isPunct(tokens[j], '{')) {
+        const end = findMatchingEnd(tokens, j, '{', '}')
+        ranges.push([i, end])
+      }
+      continue
+    }
+    // const MyView = (...) => { ... } / const MyView = function(...) { ... }
+    if (
+      (isIdent(tokens[i], 'const') || isIdent(tokens[i], 'let') || isIdent(tokens[i], 'var')) &&
+      tokens[i + 1]?.kind === 'ident' &&
+      names.has(tokens[i + 1]!.value)
+    ) {
+      let eq = i + 2
+      while (eq < tokens.length && !isPunct(tokens[eq], '=') && !isPunct(tokens[eq], ';')) {
+        if (isPunct(tokens[eq], '{')) eq = findMatchingEnd(tokens, eq, '{', '}')
+        else if (isPunct(tokens[eq], '(')) eq = findMatchingEnd(tokens, eq, '(', ')')
+        eq += 1
+      }
+      if (!isPunct(tokens[eq], '=')) continue
+      let j = eq + 1
+      while (j < tokens.length && !isPunct(tokens[j], '{') && !isPunct(tokens[j], ';')) {
+        if (isPunct(tokens[j], '(')) j = findMatchingEnd(tokens, j, '(', ')')
+        j += 1
+      }
+      if (isPunct(tokens[j], '{')) {
+        const end = findMatchingEnd(tokens, j, '{', '}')
+        ranges.push([i, end])
+      }
+    }
+  }
+  return ranges
+}
+
 export function verifyWebPluginContract(input: {
   id: string
   headless?: boolean
@@ -380,10 +456,14 @@ export function verifyWebPluginContract(input: {
   const blocks: string[] = []
   const errors: string[] = []
   const warnings: string[] = []
+  const blockViewNames = new Set<string>()
+  let hasAnonymousBlockView = false
   let hasBadBlockProps = false
+  const tokenizedSources: Array<{ tokens: Token[] }> = []
 
   for (const src of input.sources) {
     const tokens = tokenizeJs(src.code)
+    tokenizedSources.push({ tokens })
     for (const svc of extractInjectServices(tokens, exportedSet)) injectSet.add(svc)
 
     for (let i = 0; i < tokens.length; i += 1) {
@@ -396,6 +476,16 @@ export function verifyWebPluginContract(input: {
           if (obj) {
             const kindProp = obj.props.get('kind')
             if (kindProp?.stringValue) blocks.push(kindProp.stringValue)
+            const viewProp = obj.props.get('View') ?? obj.props.get('render') ?? obj.props.get('component') ?? obj.props.get('Component')
+            if (viewProp?.identValue) {
+              blockViewNames.add(viewProp.identValue)
+            } else if (viewProp?.valueStart !== undefined) {
+              const propEnd = skipToNextProp(tokens, viewProp.valueStart)
+              if (hasBadPropsInRange(tokens, viewProp.valueStart, propEnd)) hasBadBlockProps = true
+              else hasAnonymousBlockView = true
+            } else {
+              hasAnonymousBlockView = true
+            }
             if (!obj.hasSpread) {
               if (!obj.props.has('kind')) {
                 if (obj.props.has('type')) {
@@ -483,15 +573,30 @@ export function verifyWebPluginContract(input: {
         usedServices.add('slots')
         continue
       }
+    }
+  }
 
-      // 4. 常见页面块 View props 误写：props.block / props.config / props.updateData / props.onDataChange
-      if (
-        hasDotChain(tokens, i, 'props', 'config') ||
-        hasDotChain(tokens, i, 'props', 'block') ||
-        hasDotChain(tokens, i, 'props', 'updateData') ||
-        hasDotChain(tokens, i, 'props', 'onDataChange')
-      ) {
-        hasBadBlockProps = true
+  // 4. 仅针对页面块 View 组件检查 props.block / props.config / props.updateData / props.onDataChange 误写，
+  // 避免误伤内部子组件合法的 props.config。
+  if (usedServices.has('blockEditor') && !hasBadBlockProps) {
+    let matchedNamed = false
+    for (const { tokens } of tokenizedSources) {
+      const ranges = findNamedFunctionRanges(tokens, blockViewNames)
+      for (const [start, end] of ranges) {
+        matchedNamed = true
+        if (hasBadPropsInRange(tokens, start, end)) {
+          hasBadBlockProps = true
+          break
+        }
+      }
+      if (hasBadBlockProps) break
+    }
+    if (!hasBadBlockProps && !matchedNamed && hasAnonymousBlockView) {
+      for (const { tokens } of tokenizedSources) {
+        if (hasBadPropsInRange(tokens, 0, tokens.length - 1)) {
+          hasBadBlockProps = true
+          break
+        }
       }
     }
   }

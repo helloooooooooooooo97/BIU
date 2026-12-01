@@ -160,9 +160,9 @@ function pluginTags(row: Record<string, unknown>) {
   return Array.isArray(row.tags) ? row.tags.map(String) : []
 }
 
-/** 有窗口的商店插件：运行中才拉 web.js。带 page 标签的仍走页面块按需加载。 */
+/** 非 page 按需块的运行中 Web 插件（含有窗口插件与无头 databaseUi 视图插件）：运行中自动请求 ui-hub 加载 web.js。 */
 export function runningWindowPluginNeedsWeb(row: Record<string, unknown>) {
-  if (!flag(row.running) || !flag(row.hasWeb) || flag(row.headless)) return false
+  if (!flag(row.running) || !flag(row.hasWeb)) return false
   return !pluginTags(row).includes('page')
 }
 

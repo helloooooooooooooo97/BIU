@@ -524,16 +524,30 @@ async function ensureBrowserPanel() {
   const host = hostUrl
   for (let i = 0; i < 25; i += 1) {
     try {
-      const pack = await fetch(`${host}/api/db/action`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ path: '/plugins/page-browser', action: 'pack' }),
-      })
-      if (!pack.ok) throw new Error(`page-browser pack failed: ${pack.status}`)
-      const packed = (await pack.json()) as { value?: { running?: boolean } }
-      if (packed.value?.running) {
+      const readRes = await fetch(`${host}/api/db/read?path=${encodeURIComponent('/plugins/page-browser')}`)
+      if (readRes.status === 404) return
+      if (!readRes.ok) throw new Error(`page-browser read failed: ${readRes.status}`)
+      const readBody = (await readRes.json().catch(() => ({}))) as {
+        value?: { installed?: boolean; running?: boolean; sandbox?: boolean }
+      }
+      const row = readBody.value
+      if (row?.running) {
         browserPanelReady = true
         return
+      }
+      if (!row?.installed) {
+        if (!row?.sandbox) return
+        const pack = await fetch(`${host}/api/db/action`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ path: '/plugins/page-browser', action: 'pack' }),
+        })
+        if (!pack.ok) throw new Error(`page-browser pack failed: ${pack.status}`)
+        const packed = (await pack.json().catch(() => ({}))) as { value?: { running?: boolean } }
+        if (packed.value?.running) {
+          browserPanelReady = true
+          return
+        }
       }
       const start = await fetch(`${host}/api/db/action`, {
         method: 'POST',
@@ -620,6 +634,7 @@ async function startHost() {
   const workspace = process.env.CORDIS_WORKSPACE || join(home, 'workspace')
   const pluginDir = process.env.BIU_PLUGIN_DIR || join(workspace, '.plugin')
   const pluginDevDir = process.env.BIU_PLUGIN_DEV_DIR || join(workspace, '.plugin-dev')
+  const pluginVersionsDir = process.env.BIU_PLUGIN_VERSIONS_DIR || join(workspace, '.plugin-versions')
   adoptPackedUserData(repoRoot, home, workspace)
   seedPluginSandboxes(join(repoRoot, '.plugin-dev'), pluginDevDir)
   const child = spawn(process.execPath, [entry], {
@@ -638,6 +653,7 @@ async function startHost() {
       CORDIS_WORKSPACE: workspace,
       BIU_PLUGIN_DIR: pluginDir,
       BIU_PLUGIN_DEV_DIR: pluginDevDir,
+      BIU_PLUGIN_VERSIONS_DIR: pluginVersionsDir,
       BIU_PLUGIN_STATE: process.env.BIU_PLUGIN_STATE || join(pluginDir, 'store.json'),
     },
   })

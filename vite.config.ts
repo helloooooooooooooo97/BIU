@@ -79,8 +79,8 @@ export default defineConfig({
     strictPort: true,
     host: true,
     watch: {
-      // 商店插件写在仓库根 .plugin，不能触发 Vite 整页刷新
-      ignored: ['**/.plugin/**', '**/.plugin-dev/**'],
+      // 商店插件产物、沙箱源码与不可变版本快照写在仓库根，不能触发 Vite 整页刷新
+      ignored: ['**/.plugin/**', '**/.plugin-dev/**', '**/.plugin-versions/**'],
     },
     proxy: {
       '/api': `http://127.0.0.1:${process.env.BIU_API_PORT || '3141'}`,

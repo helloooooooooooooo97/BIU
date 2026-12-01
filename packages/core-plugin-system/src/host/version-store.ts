@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { cp, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import type { StoreManifestFields } from './plugin-create.ts'
@@ -172,7 +172,9 @@ export class PluginVersionStore {
   private writeIndex(index: PluginVersionIndex) {
     const file = this.indexPath(index.pluginId)
     mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(file, `${JSON.stringify(index, null, 2)}\n`)
+    const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+    writeFileSync(tmp, `${JSON.stringify(index, null, 2)}\n`)
+    renameSync(tmp, file)
   }
 
   /** 按源码内容哈希检测变更：哈希未变则直接复用已有快照，不产生重复记录。 */

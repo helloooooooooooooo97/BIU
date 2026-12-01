@@ -211,6 +211,13 @@ test('running window plugins ask ui-hub for web.js, page blocks do not', () => {
     hasWeb: true,
     tags: ['game'],
   }), false)
+  assert.equal(runningWindowPluginNeedsWeb({
+    id: 'kanban-view',
+    running: true,
+    hasWeb: true,
+    headless: true,
+    tags: ['view'],
+  }), true)
   const src = readFileSync(resolve(import.meta.dirname, './page-block-plugin.ts'), 'utf8')
   const web = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
   const mutations = readFileSync(resolve(process.cwd(), 'packages/core-file-system/src/web/use-browser-mutations.ts'), 'utf8')
