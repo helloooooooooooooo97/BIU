@@ -34,6 +34,17 @@ export async function listGroupedCollection(opts: {
   reuseUnchanged?: boolean
   previous?: GroupBucket[]
   previousPages?: Record<string, number>
+  listBatch?: (
+    groups: Array<{
+      key: string
+      filters: Record<string, unknown>
+      limit: number
+      offset: number
+    }>,
+  ) => Promise<{
+    schema?: CollectionSchema
+    buckets: Array<{ key: string; items: Array<DbRecord & { path?: string }>; total: number }>
+  }>
   list: (input: {
     path: string
     limit: number
@@ -134,18 +145,50 @@ export async function listGroupedCollection(opts: {
       filters,
       columns: opts.columns,
     })
+  const pendingMeta = keys.map((item) => {
+    const filters = mergeListFilters(opts.filters ?? {}, groupListFilter(opts.groupBy, item.key, opts.schema, opts.packs))
+    const groupKey = item.key || 'unset'
+    const pageIndex = Math.max(0, opts.groupPages?.[groupKey] ?? 0)
+    const prev = prevByKey.get(groupKey)
+    const samePage = pageIndex === (prevPages[groupKey] ?? 0)
+    const reused = Boolean(filters && opts.reuseUnchanged && previous?.length && samePage && (prev || !indexed))
+    return { item, filters, groupKey, pageIndex, prev, reused }
+  })
+
+  const toFetch = pendingMeta.filter((m) => m.filters && !m.reused)
+  let batchResultByKey: Map<string, { items: Array<DbRecord & { path?: string }>; total: number }> | null = null
+  let batchSchema: CollectionSchema | undefined
+
+  if (opts.listBatch && toFetch.length > 1) {
+    try {
+      const batch = await opts.listBatch(
+        toFetch.map((m) => ({
+          key: m.groupKey,
+          filters: m.filters!,
+          limit: pageSize,
+          offset: m.pageIndex * pageSize,
+        })),
+      )
+      batchSchema = batch.schema
+      batchResultByKey = new Map(batch.buckets.map((b) => [b.key, { items: b.items, total: b.total }]))
+    } catch {
+      batchResultByKey = null
+    }
+  }
+
   const pages = await Promise.all(
-    keys.map(async (item) => {
-      const filters = mergeListFilters(opts.filters ?? {}, groupListFilter(opts.groupBy, item.key, opts.schema, opts.packs))
-      const groupKey = item.key || 'unset'
-      const pageIndex = Math.max(0, opts.groupPages?.[groupKey] ?? 0)
+    pendingMeta.map(async ({ item, filters, groupKey, pageIndex, prev, reused }) => {
       if (!filters) {
         return { ...item, rows: [] as DbRecord[], total: 0, schema: undefined as CollectionSchema | undefined, filters, pageIndex }
       }
-      const prev = prevByKey.get(groupKey)
-      const samePage = pageIndex === (prevPages[groupKey] ?? 0)
-      if (opts.reuseUnchanged && previous?.length && samePage && (prev || !indexed)) {
+      if (reused) {
         return { ...item, rows: prev?.rows ?? [], total: prev?.total ?? prev?.rows.length ?? 0, schema: undefined as CollectionSchema | undefined, filters, pageIndex }
+      }
+      if (batchResultByKey) {
+        const hit = batchResultByKey.get(groupKey)
+        if (hit) {
+          return { ...item, rows: hit.items, total: hit.total, schema: batchSchema, filters, pageIndex }
+        }
       }
       const listed = await fetchGroup(filters, pageIndex)
       return { ...item, rows: listed.items, total: listed.total, schema: listed.schema, filters, pageIndex }

@@ -493,7 +493,29 @@ export class SessionViewService extends Service {
     void this.revalidate(this.value.sessionId, this.value.view)
   }
 
-  ingest(sessionId: string, event: SessionEvent) {
+  private hydrateDeltaEvent(sessionId: string, event: SessionEvent): SessionEvent {
+    const existingList = this.value.sessionId === sessionId ? this.value.events : []
+    if (event.type === 'tool/call' && typeof event.argumentsDelta === 'string') {
+      const prev =
+        existingList.find((item) => item.seq === event.seq && item.type === 'tool/call') ??
+        [...existingList].reverse().find((item) => item.type === 'tool/call' && item.id === event.id)
+      const prevArgs = prev && prev.type === 'tool/call' ? prev.arguments : ''
+      const { argumentsDelta, ...rest } = event
+      return { ...rest, arguments: prevArgs + argumentsDelta }
+    }
+    if (event.type === 'tool/result' && typeof event.detailDelta === 'string') {
+      const prev =
+        existingList.find((item) => item.seq === event.seq && item.type === 'tool/result') ??
+        [...existingList].reverse().find((item) => item.type === 'tool/result' && item.id === event.id)
+      const prevDetail = prev && prev.type === 'tool/result' ? prev.detail : ''
+      const { detailDelta, ...rest } = event
+      return { ...rest, detail: prevDetail + detailDelta }
+    }
+    return event
+  }
+
+  ingest(sessionId: string, rawEvent: SessionEvent) {
+    const event = this.hydrateDeltaEvent(sessionId, rawEvent)
     if (event.type === 'turn/end' || event.type === 'turn/start') {
       this.applyTurnBusy(sessionId, event.type)
     }

@@ -16,6 +16,7 @@ import {
 import {
   isEditorContentPayload,
   isEditorDoc,
+  isEditorDocPatch,
   parseMarkdownBlocks,
   type EditorBlockRow,
   type EditorDoc,
@@ -650,6 +651,10 @@ export class DatabaseService extends Service implements Database {
   private inflightVisible = new Map<string, Promise<VisibleSortedPack>>()
   private visibleCache = new BoundedMap<string, VisibleSortedPack>(512)
   private visibleGen = 0
+
+  cacheGeneration() {
+    return this.visibleGen
+  }
   private batchBumpDepth = 0
   private boundAuth?: AuthorizationService
   private unbindAuth?: () => void
@@ -3137,7 +3142,7 @@ export class DatabaseService extends Service implements Database {
     path: string,
     value: unknown,
     expectedVersion?: number,
-    opts?: { skipRevision?: boolean; doc?: unknown; baseDoc?: unknown; force?: boolean },
+    opts?: { skipRevision?: boolean; doc?: unknown; baseDoc?: unknown; patch?: unknown; force?: boolean; compact?: boolean },
   ) {
     const normalized = normalizeCollectionPath(path)
     return this.serializeContentWrite(normalized, () => this.writeContentNow(path, value, expectedVersion, opts))
@@ -3147,12 +3152,12 @@ export class DatabaseService extends Service implements Database {
     path: string,
     value: unknown,
     expectedVersion?: number,
-    opts?: { skipRevision?: boolean; doc?: unknown; baseDoc?: unknown; force?: boolean },
+    opts?: { skipRevision?: boolean; doc?: unknown; baseDoc?: unknown; patch?: unknown; force?: boolean; compact?: boolean },
   ): Promise<{
     kind: 'content'
     path: string
     field: string
-    value: unknown
+    value?: unknown
     updatedAt: number
     version?: number
     doc?: EditorDoc | null
@@ -3179,16 +3184,25 @@ export class DatabaseService extends Service implements Database {
     const force = Boolean(payload?.force || opts?.force)
     const doc = isEditorDoc(rawDoc) ? rawDoc : null
     const baseDoc = isEditorDoc(rawBaseDoc) ? rawBaseDoc : null
+    const docPatch = isEditorDocPatch(opts?.patch) ? opts.patch : null
     const persisted = typeof rawValue === 'string' ? stripMentionLabels(rawValue) : rawValue
     let merged = false
+    let editorContent: { body: string; version: number; doc?: EditorDoc | null; format: 'doc-v1' | 'markdown' } | null = null
     if (isEditorContentSpec(spec)) {
       const written = writeEditorContent(this.tags.ensure(), spec.path, parts[1]!, String(persisted ?? ''), {
         expectedVersion: force ? undefined : expectedVersion,
         doc,
         baseDoc,
+        patch: docPatch,
         skipMerge: force,
       })
       merged = Boolean(written.merged)
+      editorContent = {
+        body: written.body,
+        version: written.version,
+        ...(written.doc ? { doc: written.doc } : {}),
+        format: written.format ?? 'markdown',
+      }
     }
     const patch = this.collectionCanUpdate(spec)
       ? pickWritablePatch(schema, { [field]: persisted })
@@ -3197,9 +3211,6 @@ export class DatabaseService extends Service implements Database {
     await this.stampActor(spec.path, record.id)
     this.refreshContentRefs(spec, this.withBanner(spec, record))
     this.notifyContent(`${spec.path}/${record.id}`)
-    const editorContent = isEditorContentSpec(spec)
-      ? readEditorDocRecord(this.tags.ensure(), spec.path, record.id)
-      : null
     if (spec.path === PAGES_COLLECTION_PATH && !opts?.skipRevision) {
       const fields = this.snapshotPageFields(spec, record)
       const nextBody = editorContent ? editorContent.body : String(record[field] ?? '')
@@ -3212,17 +3223,18 @@ export class DatabaseService extends Service implements Database {
         fields,
       })
     }
+    const compactEcho = opts?.compact === true && !merged && Boolean(editorContent)
     return {
       kind: 'content' as const,
       path: `${spec.path}/${record.id}`,
       field,
-      value: editorContent ? editorContent.body : (record[field] ?? null),
+      ...(compactEcho ? {} : { value: editorContent ? editorContent.body : (record[field] ?? null) }),
       updatedAt: Math.max(Number(record.updatedAt) || 0, Date.now()),
       ...(editorContent
         ? {
             version: editorContent.version,
             format: editorContent.format,
-            ...(editorContent.doc ? { doc: editorContent.doc } : {}),
+            ...(!compactEcho && editorContent.doc ? { doc: editorContent.doc } : {}),
           }
         : {}),
       ...(merged ? { merged: true } : {}),

@@ -725,18 +725,26 @@ export class SessionsService extends Service {
     } else if (body.type === 'tool/call') {
       const existing = findLastBeforeEnd(record.events, (item) => item.type === 'tool/call' && item.id === body.id)
       if (existing && existing.type === 'tool/call') {
+        const prevArgs = existing.arguments
         existing.name = body.name || existing.name
         existing.arguments = body.arguments
         existing.ts = event.ts
+        if (body.partial) existing.partial = true
+        else delete existing.partial
         record.events.pop()
         this.schedulePersist(id)
-        this.ctx.emit('session/event', { sessionId: id, event: existing })
+        const wireEvent: SessionEvent =
+          body.partial && prevArgs.length > 0 && body.arguments.startsWith(prevArgs)
+            ? { ...existing, arguments: '', argumentsDelta: body.arguments.slice(prevArgs.length) }
+            : existing
+        this.ctx.emit('session/event', { sessionId: id, event: wireEvent })
         return existing
       }
       this.schedulePersist(id)
     } else if (body.type === 'tool/result') {
       const existing = findLastBeforeEnd(record.events, (item) => item.type === 'tool/result' && item.id === body.id)
       if (existing && existing.type === 'tool/result') {
+        const prevDetail = existing.detail
         existing.name = body.name || existing.name
         existing.ok = body.ok
         existing.detail = body.detail
@@ -749,7 +757,11 @@ export class SessionsService extends Service {
           this.clearPersistTimer(id)
           await this.persist(record)
         }
-        this.ctx.emit('session/event', { sessionId: id, event: existing })
+        const wireEvent: SessionEvent =
+          body.partial && prevDetail.length > 0 && body.detail.startsWith(prevDetail)
+            ? { ...existing, detail: '', detailDelta: body.detail.slice(prevDetail.length) }
+            : existing
+        this.ctx.emit('session/event', { sessionId: id, event: wireEvent })
         return existing
       }
       if (body.partial) this.schedulePersist(id)

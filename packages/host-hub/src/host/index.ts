@@ -22,6 +22,7 @@ interface ForkRecord {
 export class HubService extends Service {
   private forks = new Map<string, ForkRecord>()
   private seq = 0
+  private stateGen = 1
   private cachedKernelRows: {
     root: string
     mtimeMs: number
@@ -33,6 +34,7 @@ export class HubService extends Service {
     super(ctx, 'hub')
     let snapTimer: ReturnType<typeof setTimeout> | null = null
     const pushSnapshot = () => {
+      this.stateGen += 1
       if (snapTimer) return
       snapTimer = setTimeout(() => {
         snapTimer = null
@@ -106,6 +108,12 @@ export class HubService extends Service {
       plugins,
       collections: listSnapshotCollections(this.ctx),
     }
+  }
+
+  snapshotEtag(accountId: string, workspaceId: string): string {
+    const db = this.ctx.get('database') as { collectionsList?: () => Array<{ id: string; path: string }> } | undefined
+    const colCount = db?.collectionsList ? db.collectionsList().length : 0
+    return `W/"snap-${this.stateGen}-${colCount}-${accountId}:${workspaceId}"`
   }
 
   snapshotFor(accountId: string, workspaceId: string) {
@@ -227,9 +235,23 @@ export async function apply(ctx: Context) {
   const hub = new HubService(ctx, catalog)
   await hub.mountEnabled()
   ctx.http.route('GET', '/api/snapshot', (route) => {
-    route.res.setHeader('cache-control', 'private, no-store')
+    const accountId = currentAccountId()
+    const workspaceId = currentRequestWorkspaceId()
+    const etag = ctx.hub.snapshotEtag(accountId, workspaceId)
+    route.res.setHeader('cache-control', 'private, no-cache')
+    route.res.setHeader('etag', etag)
     route.res.setHeader('vary', 'Authorization, Cookie, X-Biu-Workspace-Id')
-    route.send(200, ctx.hub.snapshotFor(currentAccountId(), currentRequestWorkspaceId()))
+    const inm = String(route.req.headers['if-none-match'] ?? '').trim()
+    if (inm && (inm === '*' || inm.split(',').some((t) => t.trim().replace(/^W\//i, '') === etag.replace(/^W\//i, '')))) {
+      route.res.writeHead(304, {
+        'cache-control': 'private, no-cache',
+        etag,
+        vary: 'Authorization, Cookie, X-Biu-Workspace-Id',
+      })
+      route.res.end()
+      return
+    }
+    route.send(200, ctx.hub.snapshotFor(accountId, workspaceId))
   })
   ctx.http.broadcast('plugins/changed', { ts: Date.now() })
 }

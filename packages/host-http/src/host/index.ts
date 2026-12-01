@@ -21,7 +21,13 @@ import { getAccountPort, getBlobPort, getRealtimePort } from '@biu/host-plugin-l
 import { isShareApiPath, isSharePublicPath } from './share-gate.ts'
 import { isAssetTicketEligiblePath, signAssetTicket, verifyAssetTicket } from './asset-ticket.ts'
 import { consumeWsTicket, issueWsTicket, resolveCorsOrigin } from './ws-ticket.ts'
-import { encodeHttpPayload, mergeVaryHeader } from './compress.ts'
+import {
+  COMPRESS_MIN_BYTES,
+  decompressHttpBody,
+  encodeHttpPayloadAsync,
+  matchesIfNoneMatch,
+  mergeVaryHeader,
+} from './compress.ts'
 
 interface Route {
   method: Method
@@ -128,7 +134,20 @@ export function readBody(req: IncomingMessage, maxBytes = DEFAULT_MAX_BODY_BYTES
       chunks.push(buf)
     })
     req.on('end', () => {
-      if (!exceeded) resolve(Buffer.concat(chunks))
+      if (exceeded) return
+      const raw = Buffer.concat(chunks)
+      const ce = req.headers?.['content-encoding']
+      if (!ce) {
+        resolve(raw)
+        return
+      }
+      decompressHttpBody(raw, ce, maxBytes).then(resolve, (err: NodeJS.ErrnoException) => {
+        if (err?.code === 'ERR_BUFFER_TOO_LARGE') {
+          reject(new PayloadTooLargeError(maxBytes))
+          return
+        }
+        reject(err)
+      })
     })
     req.on('error', (err) => {
       if (!exceeded) reject(err)
@@ -279,6 +298,79 @@ export class HttpService extends Service {
   private wsServers = new Map<string, WebSocketServer>()
   private draining = false
   private ready = false
+
+  private sessionChunkBuffers = new Map<
+    string,
+    {
+      payload: Record<string, unknown>
+      event: { type: 'assistant/chunk'; text: string; channel?: string; seq?: number; ts?: number }
+      workspaceId: string
+      accountId: string
+      timer: ReturnType<typeof setTimeout>
+    }
+  >()
+
+  /** Flush any buffered assistant/chunk for `sessionId` immediately before non-chunk events. */
+  flushSessionChunk(sessionId: string) {
+    const entry = this.sessionChunkBuffers.get(sessionId)
+    if (!entry) return
+    clearTimeout(entry.timer)
+    this.sessionChunkBuffers.delete(sessionId)
+    this.broadcast('session', { ...entry.payload, event: entry.event }, entry.workspaceId || undefined, entry.accountId || undefined)
+  }
+
+  /** Coalesce rapid `assistant/chunk` tokens into 25ms WS frames while strictly preserving event order. */
+  enqueueSessionEvent(payload: unknown, coalesceMs = 25) {
+    if (!payload || typeof payload !== 'object') {
+      this.broadcast('session', payload)
+      return
+    }
+    const rec = payload as Record<string, unknown>
+    const sessionId = typeof rec.sessionId === 'string' ? rec.sessionId : ''
+    const ev = rec.event && typeof rec.event === 'object' ? (rec.event as Record<string, unknown>) : null
+    if (!sessionId || !ev || ev.type !== 'assistant/chunk' || typeof ev.text !== 'string' || coalesceMs <= 0) {
+      if (sessionId) this.flushSessionChunk(sessionId)
+      this.broadcast('session', payload)
+      return
+    }
+    const wsId = (typeof rec.workspaceId === 'string' ? rec.workspaceId : '') || currentRequestWorkspaceId()
+    const acctId = (typeof rec.accountId === 'string' ? rec.accountId : '') || currentAccountId()
+    const channel = typeof ev.channel === 'string' ? ev.channel : undefined
+    const existing = this.sessionChunkBuffers.get(sessionId)
+    if (existing) {
+      if (existing.event.channel === channel && existing.workspaceId === wsId && existing.accountId === acctId) {
+        existing.event.text += ev.text
+        if (typeof ev.seq === 'number') existing.event.seq = ev.seq
+        if (typeof ev.ts === 'number') existing.event.ts = ev.ts
+        return
+      }
+      this.flushSessionChunk(sessionId)
+    }
+    const timer = setTimeout(() => {
+      this.flushSessionChunk(sessionId)
+    }, coalesceMs)
+    timer.unref?.()
+    this.sessionChunkBuffers.set(sessionId, {
+      payload: rec,
+      event: {
+        type: 'assistant/chunk',
+        text: ev.text,
+        ...(channel ? { channel } : {}),
+        ...(typeof ev.seq === 'number' ? { seq: ev.seq } : {}),
+        ...(typeof ev.ts === 'number' ? { ts: ev.ts } : {}),
+      },
+      workspaceId: wsId,
+      accountId: acctId,
+      timer,
+    })
+  }
+
+  private clearSessionChunkBuffers() {
+    for (const entry of this.sessionChunkBuffers.values()) {
+      clearTimeout(entry.timer)
+    }
+    this.sessionChunkBuffers.clear()
+  }
 
   /** 进入优雅下线排空阶段：/readyz 立即返回 503，通知负载均衡摘除本节点流量。 */
   beginDrain() {
@@ -432,7 +524,7 @@ export class HttpService extends Service {
         })
       }
       server.on('upgrade', onUpgrade)
-      ctx.on('session/event', (payload) => this.broadcast('session', payload))
+      ctx.on('session/event', (payload) => this.enqueueSessionEvent(payload))
       ctx.on('agent/status', (payload) => this.broadcast('agent', payload))
       ctx.on('agent/inbox', (payload) => this.broadcast('inbox', payload))
       ctx.on('tenant/revoked', (payload) => {
@@ -480,6 +572,7 @@ export class HttpService extends Service {
           unsubBroadcast?.()
           unsubAccount?.()
           unsubAccounts?.()
+          this.clearSessionChunkBuffers()
           clearInterval(heartbeatTimer)
           for (const socket of [...this.sockets]) {
             this.unregisterSocket(socket)
@@ -991,8 +1084,9 @@ export class HttpService extends Service {
       ...(cors.varyOrigin ? { Vary: 'Origin' } : {}),
       'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
       'Access-Control-Allow-Headers':
-        'Content-Type, Authorization, X-Biu-Workspace-Id, X-Biu-Resource-Path, X-Share-Password, If-Match, If-None-Match, mcp-session-id, mcp-protocol-version, Last-Event-ID',
-      'Access-Control-Expose-Headers': 'ETag, Content-Disposition, Last-Modified, mcp-session-id, mcp-protocol-version',
+        'Content-Type, Content-Encoding, Authorization, X-Biu-Workspace-Id, X-Biu-Resource-Path, X-Share-Password, If-Match, If-None-Match, Range, mcp-session-id, mcp-protocol-version, Last-Event-ID',
+      'Access-Control-Expose-Headers':
+        'ETag, Content-Disposition, Last-Modified, Accept-Ranges, Content-Range, mcp-session-id, mcp-protocol-version',
       'Access-Control-Max-Age': '86400',
     }
     // CORS 预检：跨内网机器的浏览器请求，先给 OPTIONS 放行
@@ -1028,6 +1122,7 @@ export class HttpService extends Service {
         if (!rawBody) rawBody = readBody(req, maxBytes)
         return rawBody
       }
+      let pendingSend: Promise<void> | null = null
       const context: RouteContext = {
         req,
         res,
@@ -1036,6 +1131,17 @@ export class HttpService extends Service {
         json: async <T = unknown>() => parseJson(await body()) as T,
         bytes: () => body(),
         send: (status, body) => {
+          const existingEtag = res.getHeader('etag')
+          if (
+            method === 'GET' &&
+            status === 200 &&
+            existingEtag &&
+            matchesIfNoneMatch(req.headers['if-none-match'], String(existingEtag))
+          ) {
+            res.writeHead(304, { ...corsHeaders })
+            res.end()
+            return
+          }
           let jsonText: string
           try {
             jsonText = JSON.stringify(body) ?? 'null'
@@ -1044,18 +1150,27 @@ export class HttpService extends Service {
           }
           const rawBuf = Buffer.from(jsonText, 'utf8')
           const contentType = 'application/json; charset=utf-8'
-          const { body: outBuf, encoding } = encodeHttpPayload(rawBuf, contentType, req.headers['accept-encoding'])
-          const headers: Record<string, string> = {
-            'content-type': contentType,
-            ...corsHeaders,
-            'content-length': String(outBuf.length),
+          const writeNow = (outBuf: Buffer, encoding: string | null) => {
+            if (res.writableEnded || res.destroyed) return
+            const headers: Record<string, string> = {
+              'content-type': contentType,
+              ...corsHeaders,
+              'content-length': String(outBuf.length),
+            }
+            if (encoding) {
+              headers['content-encoding'] = encoding
+              headers.Vary = mergeVaryHeader(headers.Vary, 'Accept-Encoding')
+            }
+            res.writeHead(status, headers)
+            res.end(outBuf)
           }
-          if (encoding) {
-            headers['content-encoding'] = encoding
-            headers.Vary = mergeVaryHeader(headers.Vary, 'Accept-Encoding')
+          if (rawBuf.length < COMPRESS_MIN_BYTES || !req.headers['accept-encoding']) {
+            writeNow(rawBuf, null)
+            return
           }
-          res.writeHead(status, headers)
-          res.end(outBuf)
+          pendingSend = encodeHttpPayloadAsync(rawBuf, contentType, req.headers['accept-encoding'])
+            .then(({ body: outBuf, encoding }) => writeNow(outBuf, encoding))
+            .catch(() => writeNow(rawBuf, null))
         },
       }
       const started = Date.now()
@@ -1156,6 +1271,7 @@ export class HttpService extends Service {
           }
         }
         await runWithAccount(accountId, () => runWithRequestWorkspace(effectiveWorkspace, () => match.handler(context)))
+        if (pendingSend) await pendingSend
       } catch (error) {
         if (error instanceof PayloadTooLargeError) {
           if (!res.headersSent) context.send(413, { error: error.message, maxBytes: error.maxBytes })
@@ -1163,6 +1279,7 @@ export class HttpService extends Service {
           this.ctx.logger('http').error(error)
           if (!res.headersSent) context.send(500, { error: String(error) })
         }
+        if (pendingSend) await pendingSend
       }
       const ms = Date.now() - started
       if (ms >= 8 || url.pathname.startsWith('/api/db')) {
@@ -1226,9 +1343,9 @@ export class HttpService extends Service {
       const isHtml = type.includes('text/html')
       const hashed = !isHtml && isHashedAssetPath(pathname)
       if (isHtml) data = asHtml(data)
-      const { body: outBuf, encoding } = encodeHttpPayload(data, type, acceptEncoding, {
+      const { body: outBuf, encoding } = await encodeHttpPayloadAsync(data, type, acceptEncoding, {
         cacheKey: hashed ? `${this.config.publicDir}:${pathname}` : undefined,
-        staticQuality: hashed ? 6 : 4,
+        staticQuality: hashed ? 6 : 3,
       })
       const headers: Record<string, string> = {
         'content-type': type,
@@ -1259,7 +1376,7 @@ export class HttpService extends Service {
       try {
         const data = asHtml(await readFile(join(this.config.publicDir, 'index.html')))
         const type = 'text/html; charset=utf-8'
-        const { body: outBuf, encoding } = encodeHttpPayload(data, type, acceptEncoding)
+        const { body: outBuf, encoding } = await encodeHttpPayloadAsync(data, type, acceptEncoding)
         const headers: Record<string, string> = {
           'content-type': type,
           'cache-control': 'no-store',

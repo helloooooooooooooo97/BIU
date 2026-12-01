@@ -68,6 +68,7 @@ export async function listCollection(opts: {
   sorts?: Array<{ field: string; dir: 'asc' | 'desc' }>
   filters?: Record<string, unknown>
   columns?: string[]
+  includeSchema?: boolean
   fresh?: boolean
 }): Promise<ListPage> {
   let treeRoot = ''
@@ -92,6 +93,7 @@ export async function listCollection(opts: {
     params.set('sorts', JSON.stringify(opts.sorts.map((item) => ({ field: item.field, dir: item.dir }))))
   }
   if (opts.columns?.length) params.set('columns', opts.columns.join(','))
+  if (opts.includeSchema === false) params.set('includeSchema', '0')
   const body = await apiJson<ListPage & { items?: DbRecord[]; total?: number; schema?: CollectionSchema }>(
     `/api/db/list?${params}`,
     undefined,
@@ -107,4 +109,54 @@ export async function listCollection(opts: {
     total: typeof body.total === 'number' ? body.total : items.length,
     schema: body.schema,
   } satisfies ListPage
+}
+
+export async function listGroupedCollectionBatch(opts: {
+  path: string
+  query?: string
+  sortField?: string
+  sortDir?: string
+  sorts?: Array<{ field: string; dir: 'asc' | 'desc' }>
+  columns?: string[]
+  includeSchema?: boolean
+  groups: Array<{
+    key: string
+    filters: Record<string, unknown>
+    limit: number
+    offset: number
+  }>
+}): Promise<{
+  schema?: CollectionSchema
+  buckets: Array<{ key: string; items: Array<DbRecord & { path?: string }>; total: number }>
+}> {
+  const body = await readJson<{
+    schema?: CollectionSchema
+    buckets?: Array<{ key: string; items?: Array<DbRecord & { path?: string }>; total?: number }>
+  }>('/api/db/grouped-list', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      path: opts.path,
+      q: opts.query ?? '',
+      sort: opts.sortField || 'title',
+      dir: opts.sortDir === 'desc' ? 'desc' : 'asc',
+      ...(opts.sorts?.length ? { sorts: opts.sorts.map((item) => ({ field: item.field, dir: item.dir })) } : {}),
+      ...(opts.columns?.length ? { columns: opts.columns } : {}),
+      includeSchema: opts.includeSchema !== false,
+      groups: opts.groups.map((g) => ({
+        key: g.key,
+        filter: g.filters,
+        limit: Math.max(1, g.limit),
+        offset: Math.max(0, g.offset),
+      })),
+    }),
+  })
+  return {
+    schema: body.schema,
+    buckets: (Array.isArray(body.buckets) ? body.buckets : []).map((b) => ({
+      key: String(b.key ?? ''),
+      items: Array.isArray(b.items) ? b.items : [],
+      total: typeof b.total === 'number' ? b.total : Array.isArray(b.items) ? b.items.length : 0,
+    })),
+  }
 }

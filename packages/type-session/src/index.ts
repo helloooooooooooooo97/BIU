@@ -43,8 +43,8 @@ export type SessionEventBody =
       }
     }
   | { type: 'assistant/chunk'; text: string; channel?: 'reasoning' }
-  | { type: 'tool/call'; id: string; name: string; arguments: string; partial?: boolean }
-  | { type: 'tool/result'; id: string; name: string; ok: boolean; detail: string; partial?: boolean }
+  | { type: 'tool/call'; id: string; name: string; arguments: string; argumentsDelta?: string; partial?: boolean }
+  | { type: 'tool/result'; id: string; name: string; ok: boolean; detail: string; detailDelta?: string; partial?: boolean }
   | {
       type: 'content/edits'
       turn: number
