@@ -850,7 +850,7 @@ function BannerGallery({
                       className="fsdb-banner-thumb"
                       style={{ background: item.fallbackBg || 'linear-gradient(135deg, #cbd5e1 0%, #94a3b8 100%)' }}
                     >
-                      <img src={item.thumbUrl || item.url} alt={item.title} loading="lazy" referrerPolicy="no-referrer" />
+                      <BannerThumbImage src={item.thumbUrl || item.url} />
                     </span>
                     <span className="fsdb-banner-caption">{item.title}</span>
                   </button>
@@ -970,6 +970,42 @@ function BannerGallery({
   )
 }
 
+function BannerThumbImage({ src }: { src: string }) {
+  const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading')
+  const imgRef = useRef<HTMLImageElement>(null)
+
+  useEffect(() => {
+    const el = imgRef.current
+    if (el && el.complete && el.naturalWidth > 0) {
+      setStatus('loaded')
+    } else {
+      setStatus('loading')
+    }
+  }, [src])
+
+  return (
+    <>
+      {status === 'loading' ? <span className="fsdb-banner-thumb-shimmer" aria-hidden /> : null}
+      {status === 'error' ? (
+        <span className="fsdb-banner-thumb-fallback" aria-hidden>
+          <PhotoIcon className="size-4" />
+        </span>
+      ) : (
+        <img
+          ref={imgRef}
+          src={src}
+          alt=""
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          className={status === 'loaded' ? 'is-loaded' : 'is-loading'}
+          onLoad={() => setStatus('loaded')}
+          onError={() => setStatus('error')}
+        />
+      )}
+    </>
+  )
+}
+
 function BannerThumb({
   kind,
   html,
@@ -1036,7 +1072,7 @@ function BannerThumb({
         style={fallbackBg ? { background: fallbackBg } : undefined}
       >
         {kind === 'image' && url ? (
-          <img src={url} alt={label} loading="lazy" referrerPolicy="no-referrer" />
+          <BannerThumbImage src={url} />
         ) : src ? (
           <iframe title={label} srcDoc={src} sandbox={kind === 'htmlframe' ? 'allow-scripts' : ''} tabIndex={-1} />
         ) : null}

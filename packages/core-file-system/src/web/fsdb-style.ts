@@ -781,7 +781,12 @@ const CSS = `
 .fsdb-banner-pop-grid.is-compact .fsdb-banner-thumb{height:44px}
 .fsdb-banner-card:hover .fsdb-banner-thumb{transform:translateY(-1px);box-shadow:0 4px 12px rgba(15,23,42,.12),inset 0 0 0 1px rgba(15,23,42,.14)}
 .fsdb-banner-card.is-on .fsdb-banner-thumb{box-shadow:0 0 0 2px var(--biu-color-emphasis,#2563eb)}
-.fsdb-banner-thumb img{display:block;width:100%;height:100%;object-fit:cover}
+.fsdb-banner-thumb img{display:block;width:100%;height:100%;object-fit:cover;transition:opacity .22s ease}
+.fsdb-banner-thumb img.is-loading{opacity:0}
+.fsdb-banner-thumb img.is-loaded{opacity:1}
+.fsdb-banner-thumb-shimmer{position:absolute;inset:0;pointer-events:none;background:linear-gradient(110deg,transparent 25%,rgba(255,255,255,.22) 50%,transparent 75%);background-size:220% 100%;animation:fsdb-banner-shimmer 1.45s ease-in-out infinite}
+@keyframes fsdb-banner-shimmer{0%{background-position:120% 0}100%{background-position:-100% 0}}
+.fsdb-banner-thumb-fallback{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:rgba(255,255,255,.55);background:linear-gradient(180deg,rgba(15,23,42,.08),rgba(15,23,42,.26));pointer-events:none}
 .fsdb-banner-thumb iframe{display:block;width:200%;height:200%;border:0;pointer-events:none;transform:scale(.5);transform-origin:top left}
 .fsdb-banner-caption{font-size:11px;font-weight:500;line-height:1.25;color:var(--biu-color-text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fsdb-banner-card:hover .fsdb-banner-caption,.fsdb-banner-card.is-on .fsdb-banner-caption{color:var(--biu-color-text)}

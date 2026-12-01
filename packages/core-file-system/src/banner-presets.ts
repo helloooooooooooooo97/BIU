@@ -81,29 +81,6 @@ function photoPreset(
   }
 }
 
-function museumPreset(
-  id: string,
-  style: 'epic' | 'history',
-  title: string,
-  note: string,
-  urls: { url: string; thumbUrl?: string },
-  opts: { positionY?: number; credit: string; fallbackBg: string; keywords: string[] },
-): BannerPreset {
-  return {
-    id,
-    kind: 'image',
-    style,
-    title,
-    note,
-    url: urls.url,
-    thumbUrl: urls.thumbUrl ?? urls.url,
-    positionY: opts.positionY ?? 50,
-    credit: opts.credit,
-    fallbackBg: opts.fallbackBg,
-    keywords: opts.keywords,
-  }
-}
-
 /** 微弱细腻颗粒叠层，提升纯色与渐变的纸质/胶片高级感 */
 const SOFT_GRAIN = `<div style="position:absolute;inset:0;opacity:.08;background-image:radial-gradient(rgba(0,0,0,.55) .6px,transparent .6px);background-size:10px 10px;pointer-events:none"></div>`
 
@@ -135,20 +112,17 @@ export const BANNER_PRESETS: BannerPreset[] = [
       keywords: ['spacex', 'launch', 'dawn', 'rocket', 'horizon', '破晓', '火箭', '航天', '发射', '地平线'],
     },
   ),
-  museumPreset(
-    'epic-earthrise-1968',
-    'epic',
-    '地出 · 1968',
-    '1968 年阿波罗 8 号绕月轨道拍摄的「地出」，人类历史上首次回望悬于深空的蓝色家园。',
+  photoPreset(
+    'epic-lunar-surface',
+    '月海静谧',
+    '冷峻辽阔的月球环形山与深空暗影，致敬人类迈向地外天体的第一步。',
+    'photo-1522030299830-16b8d3d049fe',
     {
-      url: 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/a8/NASA-Apollo8-Dec24-Earthrise.jpg/1280px-NASA-Apollo8-Dec24-Earthrise.jpg',
-      thumbUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/a8/NASA-Apollo8-Dec24-Earthrise.jpg/640px-NASA-Apollo8-Dec24-Earthrise.jpg',
-    },
-    {
+      style: 'epic',
       positionY: 46,
-      credit: 'NASA · Apollo 8 (1968)',
-      fallbackBg: 'linear-gradient(135deg,#020617,#0f172a 55%,#1d4ed8)',
-      keywords: ['nasa', 'apollo', 'earthrise', 'moon', 'earth', 'history', '1968', '阿波罗', '地出', '月球', '地球', '历史'],
+      credit: 'NASA · Unsplash',
+      fallbackBg: 'linear-gradient(135deg,#020617,#1e293b 55%,#475569)',
+      keywords: ['nasa', 'apollo', 'moon', 'lunar', 'space', 'history', '月球', '月海', '阿波罗', '太空', '探索'],
     },
   ),
   photoPreset(
@@ -190,20 +164,17 @@ export const BANNER_PRESETS: BannerPreset[] = [
       keywords: ['mars', 'planet', 'spacex', 'nasa', 'frontier', 'red', '火星', '星球', '探索', '边疆'],
     },
   ),
-  museumPreset(
-    'epic-pillars-of-creation',
-    'epic',
-    '创世之柱',
-    '詹姆斯·韦伯太空望远镜近红外相机定格的鹰状星云恒星诞生地。',
+  photoPreset(
+    'epic-cosmic-nebula',
+    '创世星云',
+    '深空望远镜捕捉的星际尘埃与恒星诞生地，宏大时间尺度下的宇宙叙事。',
+    'photo-1462332420958-a05d1e002413',
     {
-      url: 'https://upload.wikimedia.org/wikipedia/commons/thumb/b/b4/Pillars_of_Creation_%28NIRCam_Image%29.png/1280px-Pillars_of_Creation_%28NIRCam_Image%29.png',
-      thumbUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/b/b4/Pillars_of_Creation_%28NIRCam_Image%29.png/640px-Pillars_of_Creation_%28NIRCam_Image%29.png',
-    },
-    {
-      positionY: 38,
-      credit: 'NASA · ESA · JWST',
+      style: 'epic',
+      positionY: 44,
+      credit: 'NASA · Unsplash',
       fallbackBg: 'linear-gradient(135deg,#090d1a,#1e3a5f 52%,#9a3412)',
-      keywords: ['jwst', 'webb', 'nebula', 'pillars', 'cosmos', 'nasa', '韦伯', '创世之柱', '星云', '宇宙', '深空'],
+      keywords: ['jwst', 'webb', 'nebula', 'pillars', 'cosmos', 'nasa', '韦伯', '创世', '星云', '宇宙', '深空'],
     },
   ),
   photoPreset(
@@ -220,85 +191,83 @@ export const BANNER_PRESETS: BannerPreset[] = [
     },
   ),
 
-  // ── 1. 跨越历史（人类文明、古典典籍、博物馆馆藏与跨越世纪的思想图景） ──
-  museumPreset(
-    'history-harmonia-1660',
-    'history',
-    '和谐大宇宙 · 1660',
-    '1660 年黄金时代古典星图《Harmonia Macrocosmica》，以温暖手绘铜版画诠释宇宙秩序。',
+  // ── 1. 跨越历史（人类文明、古典藏书馆、建筑史诗与跨越世纪的思想图景） ──
+  photoPreset(
+    'history-classical-library',
+    '古典藏书馆',
+    '跨越世纪的木质拱顶书廊与浩瀚典籍，致敬人类知识的代际传承。',
+    'photo-1507842217343-583bb7270b66',
     {
-      url: 'https://upload.wikimedia.org/wikipedia/commons/thumb/9/9c/Cellarius_ptolemaic_system.jpg/1280px-Cellarius_ptolemaic_system.jpg',
-      thumbUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/9/9c/Cellarius_ptolemaic_system.jpg/640px-Cellarius_ptolemaic_system.jpg',
-    },
-    {
+      style: 'history',
       positionY: 50,
-      credit: 'Andreas Cellarius (1660) · Public Domain',
-      fallbackBg: 'linear-gradient(135deg,#f5ead6,#c8a97e 55%,#5c4033)',
-      keywords: ['history', 'astronomy', 'atlas', 'celestial', 'vintage', 'map', '1660', '星图', '历史', '古典', '天文', '羊皮纸'],
-    },
-  ),
-  museumPreset(
-    'history-great-wave-1831',
-    'history',
-    '神奈川冲浪里 · 1831',
-    '葛饰北斋浮世绘传世名作，滔天巨浪与远方静谧富士山的永恒张力。',
-    {
-      url: 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/a5/Tsunami_by_hokusai_19th_century.jpg/1280px-Tsunami_by_hokusai_19th_century.jpg',
-      thumbUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/a/a5/Tsunami_by_hokusai_19th_century.jpg/640px-Tsunami_by_hokusai_19th_century.jpg',
-    },
-    {
-      positionY: 46,
-      credit: '葛饰北斋 (1831) · Public Domain',
-      fallbackBg: 'linear-gradient(135deg,#f3e9d2,#2b5984 55%,#162d47)',
-      keywords: ['hokusai', 'wave', 'ukiyo-e', 'art', 'japan', 'history', 'museum', '神奈川', '浮世绘', '名画', '历史', '海浪'],
-    },
-  ),
-  museumPreset(
-    'history-temeraire-1839',
-    'history',
-    '战舰无畏号 · 1839',
-    '透纳油画杰作：蒸汽拖船牵引古老风帆战舰驶向落日，象征人类文明跨入工业时代。',
-    {
-      url: 'https://upload.wikimedia.org/wikipedia/commons/thumb/3/30/The_Fighting_Temeraire%2C_JMW_Turner%2C_National_Gallery.jpg/1280px-The_Fighting_Temeraire%2C_JMW_Turner%2C_National_Gallery.jpg',
-      thumbUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/3/30/The_Fighting_Temeraire%2C_JMW_Turner%2C_National_Gallery.jpg/640px-The_Fighting_Temeraire%2C_JMW_Turner%2C_National_Gallery.jpg',
-    },
-    {
-      positionY: 54,
-      credit: 'J.M.W. Turner (1839) · National Gallery',
-      fallbackBg: 'linear-gradient(135deg,#fde68a,#d97706 48%,#334155)',
-      keywords: ['turner', 'painting', 'sunset', 'history', 'epoch', 'ship', 'museum', '透纳', '名画', '时代', '日落', '历史'],
-    },
-  ),
-  museumPreset(
-    'history-starry-night-1889',
-    'history',
-    '星月夜 · 1889',
-    '文森特·梵高传世名作，旋转涌动的深蓝星河与炽热想象力。',
-    {
-      url: 'https://upload.wikimedia.org/wikipedia/commons/thumb/e/ea/Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg/1280px-Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg',
-      thumbUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/e/ea/Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg/640px-Van_Gogh_-_Starry_Night_-_Google_Art_Project.jpg',
-    },
-    {
-      positionY: 42,
-      credit: 'Vincent van Gogh (1889) · MoMA',
-      fallbackBg: 'linear-gradient(135deg,#1e3a8a,#1d4ed8 52%,#facc15)',
-      keywords: ['vangogh', 'starry', 'night', 'painting', 'art', 'history', 'museum', '梵高', '星月夜', '星空', '名画', '艺术'],
-    },
-  ),
-  museumPreset(
-    'history-trinity-library-1732',
-    'history',
-    '圣三一长厅 · 1732',
-    '跨越三百年的橡木穹顶图书馆与二十万册古籍，致敬人类知识的代际传承。',
-    {
-      url: 'https://upload.wikimedia.org/wikipedia/commons/thumb/4/4b/Long_Room_Interior%2C_Trinity_College_Dublin%2C_Ireland_-_Diliff.jpg/1280px-Long_Room_Interior%2C_Trinity_College_Dublin%2C_Ireland_-_Diliff.jpg',
-      thumbUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/4/4b/Long_Room_Interior%2C_Trinity_College_Dublin%2C_Ireland_-_Diliff.jpg/640px-Long_Room_Interior%2C_Trinity_College_Dublin%2C_Ireland_-_Diliff.jpg',
-    },
-    {
-      positionY: 50,
-      credit: 'Trinity College Library (1732) · Wikimedia',
+      credit: 'Unsplash · Alfons Morales',
       fallbackBg: 'linear-gradient(135deg,#78350f,#451a03 55%,#1c1917)',
-      keywords: ['library', 'books', 'knowledge', 'archive', 'history', 'trinity', '图书馆', '书房', '知识', '历史', '典籍'],
+      keywords: ['library', 'books', 'knowledge', 'archive', 'history', '图书馆', '书房', '知识', '历史', '典籍'],
+    },
+  ),
+  photoPreset(
+    'history-colosseum-rome',
+    '古罗马斗兽场',
+    '历经两千年风霜的古典拱券石构，帝国史诗与建筑工程的永恒见证。',
+    'photo-1552832230-c0197dd311b5',
+    {
+      style: 'history',
+      positionY: 48,
+      credit: 'Unsplash · David Köhler',
+      fallbackBg: 'linear-gradient(135deg,#e7e5e4,#a8a29e 52%,#57534e)',
+      keywords: ['rome', 'colosseum', 'ancient', 'empire', 'architecture', 'history', '罗马', '斗兽场', '古文明', '历史', '建筑'],
+    },
+  ),
+  photoPreset(
+    'history-acropolis-athens',
+    '雅典卫城',
+    '公元前五世纪帕特农神庙遗址，古典理性、哲学与科学精神的源头。',
+    'photo-1555993539-1732b0258235',
+    {
+      style: 'history',
+      positionY: 46,
+      credit: 'Unsplash · Constantinos Kollias',
+      fallbackBg: 'linear-gradient(135deg,#e0f2fe,#94a3b8 55%,#78716c)',
+      keywords: ['athens', 'parthenon', 'greece', 'ancient', 'philosophy', 'history', '雅典', '帕特农', '古希腊', '历史', '文明'],
+    },
+  ),
+  photoPreset(
+    'history-museum-gallery',
+    '古典画廊',
+    '恢宏美术馆长廊与古典油画天光，沉静厚重的人文策展气息。',
+    'photo-1577720643272-265f09367456',
+    {
+      style: 'history',
+      positionY: 50,
+      credit: 'Unsplash · Claudio Schwarz',
+      fallbackBg: 'linear-gradient(135deg,#f5ead6,#b48a64 55%,#3f2e21)',
+      keywords: ['museum', 'gallery', 'art', 'painting', 'renaissance', 'history', '美术馆', '画廊', '艺术', '历史', '名画'],
+    },
+  ),
+  photoPreset(
+    'history-taj-mahal',
+    '泰姬陵晨曦',
+    '晨雾中如玉雕般静立的大理石穹顶，跨越数百年的对称建筑奇迹。',
+    'photo-1548013146-72479768bada',
+    {
+      style: 'history',
+      positionY: 46,
+      credit: 'Unsplash · Jovyn Chamb',
+      fallbackBg: 'linear-gradient(135deg,#fef3c7,#d6d3d1 55%,#57534e)',
+      keywords: ['taj mahal', 'monument', 'architecture', 'dawn', 'history', 'civilization', '泰姬陵', '穹顶', '建筑', '历史', '文明'],
+    },
+  ),
+  photoPreset(
+    'history-great-waves',
+    '怒海远航',
+    '深邃翻涌的大洋巨浪，致敬大航海时代与驶向未知的勇气。',
+    'photo-1505118380757-91f5f5632de0',
+    {
+      style: 'history',
+      positionY: 52,
+      credit: 'Unsplash · Matt Hardy',
+      fallbackBg: 'linear-gradient(135deg,#0f172a,#1e3a5f 55%,#334155)',
+      keywords: ['ocean', 'waves', 'voyage', 'discovery', 'sea', 'history', '海浪', '远航', '大航海', '海洋', '历史'],
     },
   ),
   photoPreset(
@@ -325,22 +294,6 @@ export const BANNER_PRESETS: BannerPreset[] = [
       credit: 'Unsplash · Hanson Lu',
       fallbackBg: 'linear-gradient(135deg,#e2e8f0,#64748b 52%,#1e293b)',
       keywords: ['great wall', 'china', 'history', 'mountain', 'civilization', 'dawn', '长城', '历史', '山脉', '文明', '中国'],
-    },
-  ),
-  museumPreset(
-    'history-acropolis-athens',
-    'history',
-    '雅典卫城',
-    '公元前五世纪帕特农神庙遗址，古典理性、哲学与科学精神的源头。',
-    {
-      url: 'https://upload.wikimedia.org/wikipedia/commons/3/37/Acropolis_of_Athens_01361.JPG',
-      thumbUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/3/37/Acropolis_of_Athens_01361.JPG/640px-Acropolis_of_Athens_01361.JPG',
-    },
-    {
-      positionY: 46,
-      credit: 'Acropolis of Athens · Wikimedia Commons',
-      fallbackBg: 'linear-gradient(135deg,#e0f2fe,#94a3b8 55%,#78716c)',
-      keywords: ['athens', 'parthenon', 'greece', 'ancient', 'philosophy', 'history', '雅典', '帕特农', '古希腊', '历史', '文明'],
     },
   ),
 
