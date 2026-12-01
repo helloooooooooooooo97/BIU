@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { readFile } from 'node:fs/promises'
 import type { Duplex } from 'node:stream'
@@ -190,11 +190,29 @@ function defaultPublicDir() {
   return join(process.cwd(), 'public')
 }
 
+let cachedDocTheme: { file: string; mtimeMs: number; checkedAt: number; theme: 'light' | 'dark' } | null = null
+
 function documentTheme(): 'light' | 'dark' {
   try {
     const file = profilePath()
-    const raw = JSON.parse(readFileSync(file, 'utf8')) as { theme?: unknown }
-    if (raw.theme === 'dark' || raw.theme === 'light') return raw.theme
+    const now = Date.now()
+    if (cachedDocTheme && cachedDocTheme.file === file && now - cachedDocTheme.checkedAt < 1000) {
+      return cachedDocTheme.theme
+    }
+    let mtimeMs = -1
+    try {
+      mtimeMs = statSync(file).mtimeMs
+    } catch {
+      mtimeMs = -1
+    }
+    if (cachedDocTheme && cachedDocTheme.file === file && cachedDocTheme.mtimeMs === mtimeMs) {
+      cachedDocTheme.checkedAt = now
+      return cachedDocTheme.theme
+    }
+    const raw = mtimeMs >= 0 ? (JSON.parse(readFileSync(file, 'utf8')) as { theme?: unknown }) : {}
+    const theme: 'light' | 'dark' = raw.theme === 'dark' ? 'dark' : 'light'
+    cachedDocTheme = { file, mtimeMs, checkedAt: now, theme }
+    return theme
   } catch {
     /* default light */
   }
@@ -1274,10 +1292,10 @@ export class HttpService extends Service {
         if (pendingSend) await pendingSend
       } catch (error) {
         if (error instanceof PayloadTooLargeError) {
-          if (!res.headersSent) context.send(413, { error: error.message, maxBytes: error.maxBytes })
+          if (!pendingSend && !res.headersSent) context.send(413, { error: error.message, maxBytes: error.maxBytes })
         } else {
           this.ctx.logger('http').error(error)
-          if (!res.headersSent) context.send(500, { error: String(error) })
+          if (!pendingSend && !res.headersSent) context.send(500, { error: String(error) })
         }
         if (pendingSend) await pendingSend
       }

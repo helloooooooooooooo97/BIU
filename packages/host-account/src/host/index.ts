@@ -547,7 +547,7 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
   })
 
   const authLimiter = new SlidingWindowLimiter()
-  const enforceAuthRateLimit = async (route: RouteContext, action: 'login' | 'register') => {
+  const enforceAuthRateLimit = async (route: RouteContext, action: 'login' | 'register' | 'password') => {
     const limit = authRateLimitMax()
     if (limit <= 0) return true
     const key = `auth:${action}:${clientIp(route.req)}`
@@ -570,7 +570,7 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
       const name = String(body.name ?? '')
       if (!password.trim()) throw new CollabError('密码不能为空', 400)
       if (!email.trim()) throw new CollabError('邮箱不能为空', 400)
-      const created = account.store.register(name, Date.now(), password, email)
+      const created = await account.store.registerAsync(name, Date.now(), password, email)
       const workspaceId = account.store.enter(created.id)
       const session = account.store.openSession(created.id, String(route.req.headers['user-agent'] ?? '浏览器').slice(0, 120))
       rememberLogin(route, session.token)
@@ -585,7 +585,7 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
     if (!(await enforceAuthRateLimit(route, 'login'))) return
     try {
       const body = (await route.json()) as { email?: string; password?: string }
-      const found = account.store.login(
+      const found = await account.store.loginAsync(
         String(body.email ?? ''),
         String(body.password ?? ''),
         String(route.req.headers['user-agent'] ?? '浏览器'),
@@ -623,8 +623,9 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
   })
 
   authedRoute('POST', '/api/account/password', async (route, me) => {
+    if (!(await enforceAuthRateLimit(route, 'password'))) return
     const body = (await route.json()) as { currentPassword?: string; nextPassword?: string }
-    const changed = account.store.changePassword(me.id, String(body.currentPassword ?? ''), String(body.nextPassword ?? ''), bearer(route))
+    const changed = await account.store.changePasswordAsync(me.id, String(body.currentPassword ?? ''), String(body.nextPassword ?? ''), bearer(route))
     ctx.http.disconnectRevokedSessions(me.id)
     emitTenantRevoked(ctx, { accountId: me.id })
     route.send(200, changed)

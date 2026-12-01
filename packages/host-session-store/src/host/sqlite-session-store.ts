@@ -178,6 +178,18 @@ class SqliteSessionStore implements SessionStore {
     }
   }
 
+  async loadEvent(id: string, seq: number): Promise<SessionEvent | undefined> {
+    const row = this.sessions
+      .prepare(`SELECT event_json FROM ${this.eventsTable()} WHERE session_id = ? AND seq = ? LIMIT 1`)
+      .get(id, seq) as { event_json?: string } | undefined
+    if (!row?.event_json) return undefined
+    try {
+      return JSON.parse(row.event_json) as SessionEvent
+    } catch {
+      return undefined
+    }
+  }
+
   async load(id: string): Promise<SessionRecord | undefined> {
     const row = this.sessions
       .prepare('SELECT id, version, project_json, mascot_json, config_json FROM agents WHERE id = ?')

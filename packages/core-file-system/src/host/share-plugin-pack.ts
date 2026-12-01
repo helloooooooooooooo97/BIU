@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { readdir, readFile, stat } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import { isSharePluginId } from '../share-resources.ts'
 import { zipByteFiles } from '../shared/zip.ts'
@@ -6,6 +7,10 @@ import { zipByteFiles } from '../shared/zip.ts'
 export { zipByteFiles }
 
 const SKIP = new Set(['node_modules', '.git', '.DS_Store'])
+const SHARE_PLUGIN_CACHE_TTL_MS = 15_000
+const SHARE_PLUGIN_CACHE_MAX = 32
+const sharePluginZipCache = new Map<string, { data: Uint8Array; expiresAt: number }>()
+const sharePluginWebJsCache = new Map<string, { body: string; expiresAt: number }>()
 
 export type SharePluginPackOptions = {
   pluginDir?: string
@@ -119,4 +124,91 @@ export function zipSharePluginSource(cwd: string, id: string, opts?: SharePlugin
   walkFiles(root, root, files, includeHost)
   if (!files.length) return null
   return zipByteFiles(files.map((file) => ({ name: `${id}/${file.name}`, data: file.data })))
+}
+
+async function walkFilesAsync(
+  root: string,
+  dir: string,
+  out: Array<{ name: string; data: Uint8Array }>,
+  includeHost: boolean,
+) {
+  const entries = await readdir(dir)
+  for (const name of entries) {
+    if (SKIP.has(name)) continue
+    const full = join(dir, name)
+    const rel = relative(root, full).split(sep).join('/')
+    if (!rel || rel.startsWith('..')) continue
+    const lower = rel.toLowerCase()
+    if (!includeHost && (lower === 'host' || lower.startsWith('host/') || lower === 'host.js')) {
+      continue
+    }
+    const st = await stat(full)
+    if (st.isDirectory()) {
+      await walkFilesAsync(root, full, out, includeHost)
+      continue
+    }
+    out.push({ name: rel, data: new Uint8Array(await readFile(full)) })
+  }
+}
+
+export async function readSharePluginWebJsAsync(
+  cwd: string,
+  id: string,
+  opts?: SharePluginPackOptions,
+): Promise<string | null> {
+  if (!isSharePluginId(id)) return null
+  const { pluginDir, sandboxDir, versionsDir } = resolveRoots(cwd, opts)
+  if (isVersionTakenDown(versionsDir, id)) return null
+  const cacheKey = `${pluginDir}\0${sandboxDir}\0${versionsDir}\0${id}`
+  const now = Date.now()
+  const cached = sharePluginWebJsCache.get(cacheKey)
+  if (cached && cached.expiresAt > now) return cached.body
+  const candidates: Array<{ root: string; file: string }> = [
+    { root: pluginDir, file: resolve(join(pluginDir, id, 'web.js')) },
+    { root: sandboxDir, file: resolve(join(sandboxDir, id, 'web.js')) },
+  ]
+  const relDir = latestReleaseDir(versionsDir, id)
+  if (relDir) {
+    candidates.push({ root: versionsDir, file: resolve(join(relDir, 'web.js')) })
+  }
+  for (const { root, file } of candidates) {
+    if (!file.startsWith(root + sep) && file !== root) continue
+    try {
+      const body = await readFile(file, 'utf8')
+      if (sharePluginWebJsCache.size >= SHARE_PLUGIN_CACHE_MAX) {
+        const oldest = sharePluginWebJsCache.keys().next().value
+        if (oldest !== undefined) sharePluginWebJsCache.delete(oldest)
+      }
+      sharePluginWebJsCache.set(cacheKey, { body, expiresAt: now + SHARE_PLUGIN_CACHE_TTL_MS })
+      return body
+    } catch {
+      continue
+    }
+  }
+  return null
+}
+
+export async function zipSharePluginSourceAsync(
+  cwd: string,
+  id: string,
+  opts?: SharePluginPackOptions,
+): Promise<Uint8Array | null> {
+  if (!isSharePluginId(id)) return null
+  const root = pluginRoot(cwd, id, opts)
+  if (!root) return null
+  const includeHost = opts?.includeHost !== false
+  const cacheKey = `${root}\0${includeHost ? '1' : '0'}`
+  const now = Date.now()
+  const cached = sharePluginZipCache.get(cacheKey)
+  if (cached && cached.expiresAt > now) return cached.data
+  const files: Array<{ name: string; data: Uint8Array }> = []
+  await walkFilesAsync(root, root, files, includeHost)
+  if (!files.length) return null
+  const data = zipByteFiles(files.map((file) => ({ name: `${id}/${file.name}`, data: file.data })))
+  if (sharePluginZipCache.size >= SHARE_PLUGIN_CACHE_MAX) {
+    const oldest = sharePluginZipCache.keys().next().value
+    if (oldest !== undefined) sharePluginZipCache.delete(oldest)
+  }
+  sharePluginZipCache.set(cacheKey, { data, expiresAt: now + SHARE_PLUGIN_CACHE_TTL_MS })
+  return data
 }

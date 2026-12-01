@@ -500,6 +500,19 @@ export class SessionsService extends Service {
     return healed
   }
 
+  /** 精确读取单条历史事件：命中缓存走内存，未命中直接按索引查单行 SQLite，避免全量解析整条会话。 */
+  async getEvent(id: string, seq: number): Promise<SessionEvent | undefined> {
+    const hit = this.cache.get(id)
+    if (hit) {
+      return hit.events.find((event) => event.seq === seq)
+    }
+    if (typeof this.ctx.sessionStore.loadEvent === 'function') {
+      return this.ctx.sessionStore.loadEvent(id, seq)
+    }
+    const loaded = await this.get(id)
+    return loaded?.events.find((event) => event.seq === seq)
+  }
+
   /** 用来自受信任同步端的完整记录替换本地缓存与持久化副本。 */
   async replace(record: SessionRecord) {
     this.clearPersistTimer(record.id)

@@ -1,4 +1,7 @@
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto'
+import { promisify } from 'node:util'
+
+const scryptAsync = promisify(scrypt) as (password: string, salt: Buffer, keylen: number) => Promise<Buffer>
 import type { ResourceRole, WorkspaceRole } from './authorization.ts'
 
 export const PRESENCE_STALE_MS = 30_000
@@ -170,6 +173,21 @@ export function verifyPassword(password: string, stored: string) {
   const [kind, saltHex, hashHex] = stored.split(':')
   if (kind !== 'scrypt' || !saltHex || !hashHex) return false
   const actual = scryptSync(password, Buffer.from(saltHex, 'hex'), 32)
+  const expected = Buffer.from(hashHex, 'hex')
+  if (actual.length !== expected.length) return false
+  return timingSafeEqual(actual, expected)
+}
+
+export async function hashPasswordAsync(password: string) {
+  const salt = randomBytes(16)
+  const hash = await scryptAsync(password, salt, 32)
+  return `scrypt:${salt.toString('hex')}:${hash.toString('hex')}`
+}
+
+export async function verifyPasswordAsync(password: string, stored: string) {
+  const [kind, saltHex, hashHex] = stored.split(':')
+  if (kind !== 'scrypt' || !saltHex || !hashHex) return false
+  const actual = await scryptAsync(password, Buffer.from(saltHex, 'hex'), 32)
   const expected = Buffer.from(hashHex, 'hex')
   if (actual.length !== expected.length) return false
   return timingSafeEqual(actual, expected)

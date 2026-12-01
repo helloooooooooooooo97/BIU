@@ -2579,6 +2579,9 @@ export class DatabaseService extends Service implements Database {
     const schema = schemaFor(spec)
     const bodyKey = spec.schema.contentField
     const rows = parseRecords(content)
+    if (rows.length > 500) {
+      throw new Error(`cannot create more than 500 records in one request (got ${rows.length})`)
+    }
     const records: Record<string, unknown>[] = []
     const banners: Array<PageBanner | null | undefined> = []
     const requestedIds: string[] = []

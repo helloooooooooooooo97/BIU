@@ -233,6 +233,104 @@ export function strReplaceText(text: string, oldStr: unknown, newStr: unknown) {
  * - all=true: replaces every occurrence, optionally capped by `count`.
  * - regex=true: old_str is compiled as a global RegExp.
  */
+const MAX_REGEX_PATTERN_LENGTH = 512
+const MAX_REGEX_TEXT_LENGTH = 2 * 1024 * 1024
+const MAX_REGEX_MATCHES = 10_000
+const MAX_REGEX_REPEAT = 1000
+
+/**
+ * 静态拦截高危 ReDoS 正则（嵌套量词、重复分支、超大重复次数、量词内反向引用），
+ * 防止单个 db_content / db_file 请求将 Node.js 事件循环永久卡死。
+ */
+export function assertSafeRegexPattern(source: string) {
+  if (source.length > MAX_REGEX_PATTERN_LENGTH) {
+    throw new Error(`regex pattern too long (max ${MAX_REGEX_PATTERN_LENGTH} chars)`)
+  }
+  type GroupFrame = { hasQuantifier: boolean; hasAlternation: boolean; hasBackref: boolean }
+  const stack: GroupFrame[] = []
+  let inCharClass = false
+
+  const readQuantifier = (idx: number): { next: number; repeating: boolean } | null => {
+    const ch = source[idx]
+    if (!ch) return null
+    if (ch === '*' || ch === '+') {
+      const next = source[idx + 1] === '?' ? idx + 2 : idx + 1
+      return { next, repeating: true }
+    }
+    if (ch === '?') {
+      const next = source[idx + 1] === '?' ? idx + 2 : idx + 1
+      return { next, repeating: false }
+    }
+    if (ch === '{') {
+      const m = /^\{(\d+)(?:,(\d*))?\}\??/.exec(source.slice(idx))
+      if (!m) return null
+      const min = Number(m[1])
+      const max = m[2] === undefined ? min : m[2] === '' ? Number.POSITIVE_INFINITY : Number(m[2])
+      if (min > MAX_REGEX_REPEAT || (Number.isFinite(max) && max > MAX_REGEX_REPEAT)) {
+        throw new Error(`unsafe regex: repetition bound exceeds ${MAX_REGEX_REPEAT}`)
+      }
+      return { next: idx + m[0].length, repeating: max > 1 }
+    }
+    return null
+  }
+
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i]!
+    if (ch === '\\') {
+      const next = source[i + 1]
+      if (!inCharClass && next && next >= '1' && next <= '9') {
+        for (const frame of stack) frame.hasBackref = true
+      }
+      i += 1
+      continue
+    }
+    if (inCharClass) {
+      if (ch === ']') inCharClass = false
+      continue
+    }
+    if (ch === '[') {
+      inCharClass = true
+      continue
+    }
+    if (ch === '(') {
+      stack.push({ hasQuantifier: false, hasAlternation: false, hasBackref: false })
+      continue
+    }
+    if (ch === '|') {
+      const top = stack[stack.length - 1]
+      if (top) top.hasAlternation = true
+      continue
+    }
+    if (ch === ')') {
+      const closed = stack.pop()
+      const q = readQuantifier(i + 1)
+      if (q) {
+        if (q.repeating && closed && (closed.hasQuantifier || closed.hasAlternation || closed.hasBackref)) {
+          throw new Error('unsafe regex: nested quantifier or quantified alternation/backreference is not allowed')
+        }
+        if (q.repeating) {
+          for (const frame of stack) frame.hasQuantifier = true
+        }
+        i = q.next - 1
+      } else if (closed) {
+        const parent = stack[stack.length - 1]
+        if (parent) {
+          if (closed.hasQuantifier) parent.hasQuantifier = true
+          if (closed.hasBackref) parent.hasBackref = true
+        }
+      }
+      continue
+    }
+    const q = readQuantifier(i)
+    if (q) {
+      if (q.repeating) {
+        for (const frame of stack) frame.hasQuantifier = true
+      }
+      i = q.next - 1
+    }
+  }
+}
+
 export function findReplaceText(
   text: string,
   oldStr: unknown,
@@ -268,13 +366,27 @@ export function findReplaceText(
     return { text: result, replaced }
   }
 
+  if (text.length > MAX_REGEX_TEXT_LENGTH) {
+    throw new Error(`document too large for regex replace (max ${MAX_REGEX_TEXT_LENGTH} chars)`)
+  }
+  assertSafeRegexPattern(oldStr)
   let pattern: RegExp
+  let singlePattern: RegExp
   try {
     pattern = new RegExp(oldStr, 'g')
+    singlePattern = new RegExp(oldStr)
   } catch (error) {
     throw new Error(`invalid regex: ${(error as Error).message}`)
   }
-  const matches = [...text.matchAll(pattern)]
+  const matches: RegExpExecArray[] = []
+  let m: RegExpExecArray | null
+  while ((m = pattern.exec(text)) !== null) {
+    matches.push(m)
+    if (matches.length > MAX_REGEX_MATCHES) {
+      throw new Error(`regex matched too many occurrences (max ${MAX_REGEX_MATCHES})`)
+    }
+    if (m[0].length === 0) pattern.lastIndex += 1
+  }
   if (matches.length === 0) throw new Error('old_str not found')
   if (!all && matches.length > 1) {
     throw new Error(`old_str is not unique (${matches.length} matches); pass all=true to replace every match`)
@@ -286,7 +398,7 @@ export function findReplaceText(
   for (let i = 0; i < limit; i += 1) {
     const match = matches[i]!
     const idx = match.index ?? 0
-    result += text.slice(from, idx) + (match[0].replace(new RegExp(oldStr), nextNew))
+    result += text.slice(from, idx) + match[0].replace(singlePattern, nextNew)
     from = idx + match[0].length
     replaced += 1
   }

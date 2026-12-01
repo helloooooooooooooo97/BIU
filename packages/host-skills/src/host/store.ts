@@ -1,6 +1,7 @@
 import type { CollectionUpdateOptions } from '@biu/type-file-system'
 import { randomBytes } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, posix, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { biuSqlitePath, dataHome, dataPath, openAndMigrateBiu, readEditorContent, writeEditorContent } from '@biu/host-plugin-loader/data-dir'
@@ -315,6 +316,41 @@ export class SkillsStore {
     return { path: safe, text: readFileSync(full, 'utf8') }
   }
 
+  async readFileAsync(id: string, rel: string) {
+    this.require(id)
+    const safe = assertSkillRelPath(rel)
+    const full = join(this.filesDir(id), ...safe.split('/'))
+    try {
+      const st = await stat(full)
+      if (!st.isFile()) throw new Error(`unknown skill file: ${id}/${safe}`)
+      return { path: safe, text: await readFile(full, 'utf8') }
+    } catch {
+      throw new Error(`unknown skill file: ${id}/${safe}`)
+    }
+  }
+
+  async writeFileAsync(id: string, rel: string, input: string | { content?: string; from?: string }) {
+    this.require(id)
+    const safe = assertSkillRelPath(rel)
+    const dest = join(this.filesDir(id), ...safe.split('/'))
+    await mkdir(join(dest, '..'), { recursive: true })
+    const from = typeof input === 'object' ? String(input.from ?? '').trim() : ''
+    if (from) {
+      await copyFile(assertSkillSourcePath(from), dest)
+      return { path: safe, from }
+    }
+    const content = typeof input === 'string' ? input : String(input.content ?? '')
+    await writeFile(dest, content)
+    return { path: safe }
+  }
+
+  async replaceFilesAsync(id: string, files: SkillImportFile[]) {
+    const dir = this.filesDir(id)
+    await rm(dir, { recursive: true, force: true })
+    for (const file of files) await this.writeFileAsync(id, file.path, file)
+    return this.listFiles(id)
+  }
+
   writeFile(id: string, rel: string, input: string | { content?: string; from?: string }) {
     this.require(id)
     const safe = assertSkillRelPath(rel)
@@ -508,6 +544,24 @@ export class SkillsStore {
       // frontmatter 里带了 description 就不算草稿，即使调用方没在记录字段里给。
       draft: input.draft ?? !description,
     })
+  }
+
+  async importAsync(input: SkillImportInput) {
+    const packed = packSkillImport(input.files ?? [])
+    const description = String(input.description || packed.parsed.meta.description || '').trim()
+    const created = this.create({
+      id: trySkillId(String(input.id ?? '')) || trySkillId(packed.parsed.meta.name || '') || undefined,
+      name: input.name || packed.parsed.meta.name,
+      description,
+      source: input.source || packed.parsed.meta.source,
+      tags: input.tags,
+      emoji: input.emoji,
+      enabled: input.enabled,
+      notes: packed.notes,
+      draft: input.draft ?? !description,
+    })
+    if (packed.files.length) await this.replaceFilesAsync(created.id, packed.files)
+    return created
   }
 
   patch(id: string, patch: { name?: unknown; description?: unknown; source?: unknown; enabled?: unknown; notes?: unknown; tags?: unknown; emoji?: unknown }, options?: CollectionUpdateOptions) {

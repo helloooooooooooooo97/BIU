@@ -21,12 +21,14 @@ import {
   DEFAULT_SESSION_MS,
   PRESENCE_STALE_MS,
   hashPassword,
+  hashPasswordAsync,
   id,
   inviteToken,
   isRegisteredBuiltinPlugin,
   registerBuiltinPluginLookup,
   tokenHash,
   verifyPassword,
+  verifyPasswordAsync,
   type AccessRequestRecord,
   type AccessRequestRole,
   type AccessRequestStatus,
@@ -233,6 +235,71 @@ export class CollabStore {
     return String(row?.email ?? '').trim().toLowerCase() === superAdminEmail()
   }
 
+  async registerAsync(name: string, now = Date.now(), password = '', email = ''): Promise<Account & { token: string }> {
+    const secret = password.trim()
+    const normalized = email.trim().toLowerCase()
+    if (secret && secret.length < 6) throw new CollabError('密码至少 6 位', 400)
+    if (secret && !normalized) throw new CollabError('邮箱不能为空', 400)
+    if (normalized && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) throw new CollabError('邮箱格式不对', 400)
+    if (normalized) {
+      const taken = this.db.prepare('SELECT id FROM accounts WHERE email = ?').get(normalized) as { id: string } | undefined
+      if (taken) throw new CollabError('这个邮箱已经注册过', 409)
+    }
+    const trimmed = name.trim() || normalized
+    if (!trimmed) throw new CollabError('名字不能为空', 400)
+    const passwordHash = secret ? await hashPasswordAsync(secret) : ''
+    if (normalized) {
+      const taken = this.db.prepare('SELECT id FROM accounts WHERE email = ?').get(normalized) as { id: string } | undefined
+      if (taken) throw new CollabError('这个邮箱已经注册过', 409)
+    }
+    const account = {
+      id: id('acc'),
+      name: trimmed,
+      email: normalized,
+      avatar: '',
+      token: randomBytes(24).toString('hex'),
+      createdAt: now,
+    }
+    this.db
+      .prepare('INSERT INTO accounts (id, name, token, password_hash, created_at, email, password_recall, avatar) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(account.id, account.name, account.token, passwordHash, account.createdAt, normalized || null, secret, '')
+    return account
+  }
+
+  async loginAsync(email: string, password: string, deviceName = '浏览器'): Promise<Account & { token: string }> {
+    const normalized = email.trim().toLowerCase()
+    const row = this.db
+      .prepare('SELECT id, name, email, avatar, token, password_hash, created_at, must_change_password FROM accounts WHERE email = ?')
+      .get(normalized) as
+      | {
+          id: string
+          name: string
+          email: string
+          avatar: string | null
+          token: string
+          password_hash: string
+          created_at: number
+          must_change_password: number
+        }
+      | undefined
+    if (!row) throw new CollabError('账号不存在', 401)
+    if (!row.password_hash || !(await verifyPasswordAsync(password, row.password_hash))) {
+      throw new CollabError('密码不正确', 401)
+    }
+    const session = this.openSession(row.id, deviceName.slice(0, 120))
+    this.noteActiveAccount(row.id)
+    this.rememberPassword(row.id, password)
+    return {
+      id: row.id,
+      name: row.name,
+      email: row.email,
+      avatar: row.avatar ?? '',
+      token: session.token,
+      createdAt: row.created_at,
+      mustChangePassword: Boolean(row.must_change_password),
+    }
+  }
+
   register(name: string, now = Date.now(), password = '', email = ''): Account & { token: string } {
     const secret = password.trim()
     const normalized = email.trim().toLowerCase()
@@ -346,6 +413,24 @@ export class CollabStore {
     if (!row?.password_hash || !verifyPassword(password, row.password_hash)) {
       throw new CollabError('当前密码不对', 401)
     }
+  }
+
+  async changePasswordAsync(accountId: string, currentPassword: string, nextPassword: string, keepToken = '', now = Date.now()) {
+    const next = nextPassword.trim()
+    if (next.length < 6) throw new CollabError('密码至少 6 位', 400)
+    const row = this.db.prepare('SELECT password_hash FROM accounts WHERE id = ?').get(accountId) as { password_hash: string } | undefined
+    if (!row?.password_hash || !(await verifyPasswordAsync(currentPassword, row.password_hash))) {
+      throw new CollabError('当前密码不对', 401)
+    }
+    const nextHash = await hashPasswordAsync(next)
+    this.db
+      .prepare('UPDATE accounts SET password_hash = ?, must_change_password = 0, password_recall = ? WHERE id = ?')
+      .run(nextHash, next, accountId)
+    const keepHash = keepToken ? this.digestToken(keepToken) : ''
+    this.db
+      .prepare('UPDATE auth_sessions SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL AND token_hash != ?')
+      .run(now, accountId, keepHash)
+    return { ok: true }
   }
 
   changePassword(accountId: string, currentPassword: string, nextPassword: string, keepToken = '', now = Date.now()) {

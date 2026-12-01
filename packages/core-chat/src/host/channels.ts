@@ -924,6 +924,9 @@ export class ChannelService {
       if (!cols.includes('config_json')) {
         conn.exec(`ALTER TABLE channels ADD COLUMN config_json TEXT NOT NULL DEFAULT '{}'`)
       }
+      conn.exec(
+        `CREATE INDEX IF NOT EXISTS idx_channel_messages_ch_created ON channel_messages(channel_id, created_at DESC, seq DESC)`,
+      )
       this.schemaReady.add(conn)
     }
     return conn
@@ -4267,7 +4270,7 @@ export class ChannelService {
 
   searchMessages(opts: { q: string; channelId?: string; senderId?: string; limit?: number }): ChannelSearchHit[] {
     const { accountId, workspaceId } = this.currentActorIds()
-    const q = String(opts.q ?? '').trim()
+    const q = String(opts.q ?? '').trim().slice(0, 200)
     if (!q) return []
     const safeLimit = Math.min(50, Math.max(1, Number(opts.limit ?? 20)))
     const db = this.db()
@@ -4279,7 +4282,7 @@ export class ChannelService {
           )
     )
     if (readableChannels.length === 0) return []
-    const chMap = new Map(this.buildSummariesBatch(readableChannels, accountId).map((s) => [s.id, s]))
+    const rowById = new Map<string, ChannelRow>(readableChannels.map((c) => [c.id, c]))
     const placeholders = readableChannels.map(() => '?').join(',')
     const pattern = `%${q.replace(/[%_\\]/g, '\\$&')}%`
     const params: Array<string | number> = [...readableChannels.map((c) => c.id), pattern, pattern]
@@ -4295,20 +4298,41 @@ export class ChannelService {
          WHERE channel_id IN (${placeholders})
            AND ephemeral_to = ''
            AND deleted_at = 0
-           AND (text LIKE ? ESCAPE '\\' OR attachments_json LIKE ? ESCAPE '\\')
+           AND (
+             text LIKE ? ESCAPE '\\'
+             OR (attachments_json != '' AND attachments_json != '[]' AND attachments_json LIKE ? ESCAPE '\\')
+           )
            ${senderClause}
          ORDER BY created_at DESC, seq DESC
          LIMIT ?`,
       )
       .all(...params) as MessageRow[]
+    if (rows.length === 0) return []
+    const dmNameCache = new Map<string, string>()
+    const channelDisplayName = (ch: ChannelRow | undefined) => {
+      if (!ch) return ''
+      const kind = normalizeChannelKind(ch.kind)
+      if (kind !== 'dm') return ch.name
+      const cached = dmNameCache.get(ch.id)
+      if (cached !== undefined) return cached
+      const dmHumans = (
+        db
+          .prepare(`SELECT member_id FROM channel_members WHERE channel_id = ? AND member_type = 'account'`)
+          .all(ch.id) as Array<{ member_id: string }>
+      ).map((m) => m.member_id)
+      const peerId = dmHumans.find((id) => id !== accountId) ?? dmHumans[0]
+      const name = peerId ? this.accountLabel(peerId, ch.workspace_id) : ch.name
+      dmNameCache.set(ch.id, name)
+      return name
+    }
     return rows.map((r) => {
-      const ch = chMap.get(r.channel_id)
-      const view = this.hydrateMessage(r, undefined, ch?.workspaceId, accountId)
+      const ch = rowById.get(r.channel_id)
+      const view = this.hydrateMessage(r, undefined, ch?.workspace_id, accountId)
       return {
         id: view.id,
         channelId: view.channelId,
-        channelName: ch?.name ?? '',
-        channelKind: ch?.kind ?? 'channel',
+        channelName: channelDisplayName(ch),
+        channelKind: ch ? normalizeChannelKind(ch.kind) : 'channel',
         seq: view.seq,
         senderType: view.senderType,
         senderId: view.senderId,
