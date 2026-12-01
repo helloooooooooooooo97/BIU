@@ -1,6 +1,5 @@
 import { Service, type Context } from 'cordis'
 import { currentTenantScope, dataHome, dataPath } from '@biu/host-plugin-loader/data-dir'
-import { DATABASE_CHANNEL, databaseChannelPayload } from '@biu/type-file-system'
 import { noticesCollection } from './notices-collection.ts'
 import { NoticesStore, type NoticeInput } from './notices-store.ts'
 
@@ -84,7 +83,6 @@ export class NoticesService extends Service {
     } else {
       http?.broadcast?.('notices/change', noticeEvent, workspaceId || undefined, accountId || undefined)
     }
-    http?.broadcast?.(DATABASE_CHANNEL, databaseChannelPayload('notices'), workspaceId || undefined, accountId || undefined)
   }
 }
 

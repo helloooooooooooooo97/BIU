@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import type { DatabaseSync } from 'node:sqlite'
+import { test } from 'vitest'
+import { Context } from 'cordis'
+import { ChannelService } from './channels.ts'
+
+const require = createRequire(import.meta.url)
+const { DatabaseSync: SqliteDatabase } = require('node:sqlite') as { DatabaseSync: typeof DatabaseSync }
+
+test('core-chat batched per-viewer broadcasts preserve viewer semantics and skip offline members', () => {
+  const db = new SqliteDatabase(':memory:')
+  db.exec(`CREATE TABLE workspace_members (workspace_id TEXT, account_id TEXT, role TEXT, member_kind TEXT)`)
+  for (const [id, role] of [
+    ['acc-owner', 'owner'],
+    ['acc-online', 'member'],
+    ['acc-offline', 'member'],
+  ] as const) {
+    db.prepare(`INSERT INTO workspace_members VALUES ('ws-1', ?, ?, 'member')`).run(id, role)
+  }
+
+  const onlineSet = new Set(['acc-owner', 'acc-online'])
+  const sentAccount: Array<{ accountId: string; type: string; payload: Record<string, unknown> }> = []
+  const sentBatched: Array<{ accountIds: string[]; type: string; payload: Record<string, unknown> }> = []
+
+  const ctx = new Context()
+  ctx.provide('account')
+  ctx.set('account', {
+    store: {
+      isMember: () => true,
+      members: () => [
+        { id: 'acc-owner', name: 'Owner', role: 'owner', avatar: '' },
+        { id: 'acc-online', name: 'Online', role: 'member', avatar: '' },
+        { id: 'acc-offline', name: 'Offline', role: 'member', avatar: '' },
+      ],
+      authorization: {
+        membership: (accId: string) => (accId === 'acc-owner' ? 'owner' : 'member'),
+        membershipKind: () => 'member',
+      },
+    },
+  } as never)
+  ctx.provide('http')
+  ctx.set('http', {
+    filterReachableAccounts: (ids: Iterable<string>) => [...new Set([...ids].filter((id) => onlineSet.has(id)))],
+    broadcast: () => {},
+    broadcastAccount: (accountId: string, type: string, payload: Record<string, unknown>) => {
+      sentAccount.push({ accountId, type, payload })
+    },
+    broadcastAccounts: (accountIds: Iterable<string>, type: string, payload: Record<string, unknown>) => {
+      sentBatched.push({ accountIds: [...accountIds], type, payload })
+    },
+  } as never)
+
+  const svc = new ChannelService(
+    ctx,
+    () => ({ chat: async () => ({ content: '', toolCalls: [] }) }),
+    { db },
+  )
+  ;(svc as unknown as { db: () => DatabaseSync }).db()
+
+  const now = Date.now()
+  db.prepare(
+    `INSERT INTO channels (id, workspace_id, kind, dm_key, name, topic, access_mode, config_json, created_by, created_at, updated_at)
+     VALUES ('ch-1', 'ws-1', 'channel', '', '全员群', '', 'workspace', '{}', 'acc-owner', ?, ?)`,
+  ).run(now, now)
+  db.prepare(
+    `INSERT INTO channel_members (channel_id, member_type, member_id, role, added_by, added_at, last_read_seq)
+     VALUES ('ch-1', 'account', 'acc-owner', 'owner', 'acc-owner', ?, 1),
+            ('ch-1', 'account', 'acc-online', 'member', 'acc-owner', ?, 0),
+            ('ch-1', 'account', 'acc-offline', 'member', 'acc-owner', ?, 0)`,
+  ).run(now, now, now)
+  db.prepare(
+    `INSERT INTO channel_messages (id, channel_id, seq, sender_type, sender_id, text, mentions_json, attachments_json, meta_json, reply_to_id, thread_root_id, trace_id, ephemeral_to, created_at, edited_at, deleted_at)
+     VALUES ('m1', 'ch-1', 1, 'account', 'acc-owner', 'root', '[]', '[]', '{}', '', '', '', '', ?, 0, 0),
+            ('m2', 'ch-1', 2, 'account', 'acc-owner', 'ping @Online', '[{"kind":"account","id":"acc-online","label":"Online"}]', '[]', '{}', '', '', '', '', ?, 0, 0),
+            ('r1', 'ch-1', 3, 'account', 'acc-online', 'thread reply', '[]', '[]', '{}', 'm1', 'm1', '', '', ?, 0, 0)`,
+  ).run(now, now + 1, now + 2)
+
+  const chRow = db.prepare(`SELECT * FROM channels WHERE id = 'ch-1'`).get()
+
+  // 1. broadcastChannelSummaryPerViewer
+  ;(svc as unknown as { broadcastChannelSummaryPerViewer: (ch: unknown) => void }).broadcastChannelSummaryPerViewer(chRow)
+  assert.equal(sentAccount.length, 2, 'only online accounts receive summary updates')
+  const ownerSummary = sentAccount.find((e) => e.accountId === 'acc-owner')?.payload.channel as Record<string, unknown>
+  const onlineSummary = sentAccount.find((e) => e.accountId === 'acc-online')?.payload.channel as Record<string, unknown>
+  assert.equal(ownerSummary.canManage, true)
+  assert.equal(ownerSummary.unreadCount, 0)
+  assert.equal(onlineSummary.canManage, false)
+  assert.equal(onlineSummary.unreadCount, 2)
+  assert.equal(onlineSummary.mentionCount, 1)
+  assert.equal((onlineSummary.threads as Array<{ rootId: string }>).length, 1)
+  assert.equal((ownerSummary.threads as Array<{ rootId: string }>).length, 1)
+
+  // 2. broadcastChannelMembersPerViewer
+  sentAccount.length = 0
+  ;(svc as unknown as { broadcastChannelMembersPerViewer: (ch: unknown) => void }).broadcastChannelMembersPerViewer(chRow)
+  assert.equal(sentAccount.length, 2)
+  const ownerMembers = sentAccount.find((e) => e.accountId === 'acc-owner')?.payload.members as Array<{
+    memberId: string
+    isOwn: boolean
+  }>
+  const onlineMembers = sentAccount.find((e) => e.accountId === 'acc-online')?.payload.members as Array<{
+    memberId: string
+    isOwn: boolean
+  }>
+  assert.equal(ownerMembers.find((m) => m.memberId === 'acc-owner')?.isOwn, true)
+  assert.equal(ownerMembers.find((m) => m.memberId === 'acc-online')?.isOwn, false)
+  assert.equal(onlineMembers.find((m) => m.memberId === 'acc-online')?.isOwn, true)
+  assert.equal(onlineMembers.find((m) => m.memberId === 'acc-owner')?.isOwn, false)
+
+  // 3. broadcastActivities groups by canCancel signature and batches broadcasts
+  ;(svc as unknown as { queues: Map<string, unknown> }).queues.set('ch-1\0agent-1', {
+    active: {
+      runId: 'run-1',
+      channelId: 'ch-1',
+      workspaceId: 'ws-1',
+      agentId: 'agent-1',
+      agentOwnerId: 'acc-owner',
+      invokerId: 'acc-owner',
+      originMessageId: 'm1',
+    },
+    queue: [],
+    status: 'running',
+    stepLabel: '正在思考…',
+    events: [],
+  })
+  sentBatched.length = 0
+  ;(svc as unknown as { broadcastActivities: (chId: string, wsId: string) => void }).broadcastActivities('ch-1', 'ws-1')
+  assert.equal(sentBatched.length, 2, 'two distinct canCancel groups: owner(true) and member(false)')
+  const ownerAct = sentBatched.find((b) => b.accountIds.includes('acc-owner'))?.payload.activities as Array<{
+    canCancel: boolean
+  }>
+  const memberAct = sentBatched.find((b) => b.accountIds.includes('acc-online'))?.payload.activities as Array<{
+    canCancel: boolean
+  }>
+  assert.equal(ownerAct[0]?.canCancel, true)
+  assert.equal(memberAct[0]?.canCancel, false)
+  assert.equal(
+    sentBatched.some((b) => b.accountIds.includes('acc-offline')),
+    false,
+    'offline accounts are excluded',
+  )
+
+  db.close()
+})

@@ -574,7 +574,7 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
       const workspaceId = account.store.enter(created.id)
       const session = account.store.openSession(created.id, String(route.req.headers['user-agent'] ?? '浏览器').slice(0, 120))
       rememberLogin(route, session.token)
-      ctx.http.broadcast('database', { ts: Date.now() })
+      ctx.http.broadcast('database', { ts: Date.now(), scope: 'records', path: '/workspace-members' }, workspaceId, created.id)
       route.send(201, { id: created.id, name: created.name, avatar: created.avatar ?? '', createdAt: created.createdAt, token: session.token, workspaceId })
     } catch (error) {
       fail(route, error)
@@ -592,7 +592,7 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
       )
       const workspaceId = account.store.enter(found.id)
       rememberLogin(route, found.token)
-      ctx.http.broadcast('database', { ts: Date.now() })
+      ctx.http.broadcast('database', { ts: Date.now(), scope: 'records', path: '/workspace-members' }, workspaceId, found.id)
       route.send(200, {
         id: found.id,
         name: found.name,
@@ -1079,7 +1079,12 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
     }
     if (!getRuntimePolicy().allowWorkspaceInvites) throw new CollabError('本机空间不提供成员邀请', 403)
     const result = account.store.acceptWorkspaceInvite(me.id, route.params.token!)
-    ctx.http.broadcast('database', { ts: Date.now() })
+    const joinedWorkspaceId = (result as { workspace?: { id?: string } })?.workspace?.id
+    ctx.http.broadcast(
+      'database',
+      { ts: Date.now(), scope: 'records', path: '/workspace-members' },
+      joinedWorkspaceId || undefined,
+    )
     route.send(200, result)
   })
 
@@ -1088,7 +1093,13 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
     const body = (await route.json()) as { name?: string }
     const result = account.store.acceptGuestInvite(route.params.token!, String(body.name ?? ''))
     rememberLogin(route, result.token)
-    ctx.http.broadcast('database', { ts: Date.now() })
+    const joinedWorkspaceId = (result as { workspaceId?: string; workspace?: { id?: string } })?.workspaceId ??
+      (result as { workspace?: { id?: string } })?.workspace?.id
+    ctx.http.broadcast(
+      'database',
+      { ts: Date.now(), scope: 'records', path: '/workspace-members' },
+      joinedWorkspaceId || undefined,
+    )
     route.send(200, result)
   })
 
@@ -1351,13 +1362,13 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
   })
 
   const broadcastAccessChange = (workspaceId: string, scope: 'views' | 'records', path?: string) => {
+    const cleanPath = String(path ?? '').trim()
     try {
-      const db = ctx.get('database') as { notifyShareChange?: () => void } | undefined
-      db?.notifyShareChange?.()
+      const db = ctx.get('database') as { purgeWorkspaceCaches?: (p?: string) => void } | undefined
+      db?.purgeWorkspaceCaches?.(cleanPath || undefined)
     } catch {
       /* database 服务未注册时忽略 */
     }
-    const cleanPath = String(path ?? '').trim()
     const payload =
       scope === 'views'
         ? { ts: Date.now(), scope: 'views' as const, views: true, ...(cleanPath ? { path: cleanPath } : {}) }

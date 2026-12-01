@@ -1,3 +1,5 @@
+import { statSync } from 'node:fs'
+import { join } from 'node:path'
 import { Service, type Context, type Fiber, type Plugin } from 'cordis'
 import { findRepoRoot, readCordisConfig } from '@biu/host-plugin-loader'
 import type { CatalogEntry } from './catalog.ts'
@@ -25,24 +27,35 @@ export class HubService extends Service {
   private events: Array<{ id: string; ts: number; mode: string; name: string; args: unknown[] }> = []
   private seq = 0
   private eventSeq = 0
+  private cachedKernelRows: {
+    root: string
+    mtimeMs: number
+    checkedAt: number
+    rows: ReturnType<typeof kernelCatalogRows>
+  } | null = null
 
   constructor(ctx: Context, catalog: CatalogEntry[]) {
     super(ctx, 'hub')
     ctx.on('internal/dispatch', (mode, name, args) => {
       if (skipHubEvent(name, args)) return
       this.eventSeq += 1
-      this.events.unshift({
+      const entry = {
         id: `evt-${this.eventSeq}`,
         ts: Date.now(),
         mode,
         name,
-        args: clone(args),
-      })
-      this.events.splice(80)
+        args: cloneEventArgs(args),
+      }
+      this.events.unshift(entry)
+      if (this.events.length > 80) this.events.length = 80
+      if (!shouldBroadcastHubEvent(name)) return
       const wsId = currentRequestWorkspaceId().trim()
       const acctId = currentAccountId().trim()
-      if (getRuntimePolicy().authzMode === 'rbac' && (!wsId || !acctId)) return
-      ctx.http.broadcast(HUB_CHANNEL_EVENT, this.events[0], wsId || undefined, acctId || undefined)
+      if (getRuntimePolicy().authzMode === 'rbac') {
+        if (!wsId || !acctId) return
+        if (!getAccountPort(ctx)?.store?.isSuperAdmin?.(acctId)) return
+      }
+      ctx.http.broadcast(HUB_CHANNEL_EVENT, entry, wsId || undefined, acctId || undefined)
     })
     let snapTimer: ReturnType<typeof setTimeout> | null = null
     const pushSnapshot = () => {
@@ -84,11 +97,33 @@ export class HubService extends Service {
     return [...this.events]
   }
 
-  snapshot() {
-    const config = readCordisConfig(findRepoRoot())
-    const plugins = [
+  private kernelRows() {
+    const now = Date.now()
+    const cached = this.cachedKernelRows
+    if (cached && now - cached.checkedAt < 1000) return cached.rows
+    const root = findRepoRoot()
+    let mtimeMs = -1
+    try {
+      mtimeMs = statSync(join(root, 'cordis.plugins.json')).mtimeMs
+    } catch {
+      mtimeMs = -1
+    }
+    if (cached && cached.root === root && cached.mtimeMs === mtimeMs) {
+      cached.checkedAt = now
+      return cached.rows
+    }
+    const config = readCordisConfig(root)
+    const rows = [
       ...kernelCatalogRows(config.host ?? [], 'host'),
       ...kernelCatalogRows(config.web ?? [], 'web'),
+    ]
+    this.cachedKernelRows = { root, mtimeMs, checkedAt: now, rows }
+    return rows
+  }
+
+  snapshot() {
+    const plugins = [
+      ...this.kernelRows(),
       ...[...this.forks.values()].map(({ entry, fiber }) => ({
         id: entry.id,
         name: entry.name,
@@ -211,12 +246,83 @@ export class HubService extends Service {
   }
 }
 
-function clone(value: unknown): unknown[] {
-  try {
-    return JSON.parse(JSON.stringify(value, (_key, item) => (typeof item === 'function' ? '[fn]' : item)))
-  } catch {
-    return ['[unserializable]']
+const MAX_EVENT_STRING_LEN = 240
+const MAX_EVENT_ARRAY_ITEMS = 12
+const MAX_EVENT_OBJECT_KEYS = 16
+const MAX_EVENT_DEPTH = 3
+
+function summarizeValue(value: unknown, depth: number, seen: WeakSet<object>): unknown {
+  if (value === null || value === undefined) return value
+  const t = typeof value
+  if (t === 'string') {
+    const s = value as string
+    return s.length > MAX_EVENT_STRING_LEN ? `${s.slice(0, MAX_EVENT_STRING_LEN)}…` : s
   }
+  if (t === 'number' || t === 'boolean') return value
+  if (t === 'function') return '[fn]'
+  if (t === 'bigint') return String(value)
+  if (t !== 'object') return String(value)
+  const obj = value as object
+  if (seen.has(obj)) return '[circular]'
+  if (depth >= MAX_EVENT_DEPTH) return Array.isArray(obj) ? `[array(${obj.length})]` : '[object]'
+  seen.add(obj)
+  try {
+    if (Array.isArray(obj)) {
+      const len = Math.min(obj.length, MAX_EVENT_ARRAY_ITEMS)
+      const out: unknown[] = new Array(len)
+      for (let i = 0; i < len; i += 1) out[i] = summarizeValue(obj[i], depth + 1, seen)
+      if (obj.length > MAX_EVENT_ARRAY_ITEMS) out.push(`…+${obj.length - MAX_EVENT_ARRAY_ITEMS}`)
+      return out
+    }
+    if (obj instanceof Error) {
+      return { name: obj.name, message: summarizeValue(obj.message, depth + 1, seen) }
+    }
+    if (obj instanceof Uint8Array || Buffer.isBuffer(obj)) {
+      return `[bytes(${obj.byteLength})]`
+    }
+    const rec = obj as Record<string, unknown>
+    const out: Record<string, unknown> = {}
+    let count = 0
+    for (const key of Object.keys(rec)) {
+      if (count >= MAX_EVENT_OBJECT_KEYS) {
+        out['…'] = `+${Object.keys(rec).length - count} keys`
+        break
+      }
+      out[key] = summarizeValue(rec[key], depth + 1, seen)
+      count += 1
+    }
+    return out
+  } finally {
+    seen.delete(obj)
+  }
+}
+
+function cloneEventArgs(value: unknown): unknown[] {
+  if (!Array.isArray(value)) return [summarizeValue(value, 0, new WeakSet())]
+  const seen = new WeakSet<object>()
+  const len = Math.min(value.length, MAX_EVENT_ARRAY_ITEMS)
+  const out: unknown[] = new Array(len)
+  for (let i = 0; i < len; i += 1) {
+    out[i] = summarizeValue(value[i], 0, seen)
+  }
+  return out
+}
+
+const REDUNDANT_HUB_WS_EVENTS = new Set([
+  'session/event',
+  'session/finished',
+  'agent/status',
+  'agent/inbox',
+  'database/change',
+  'tools/post-execute',
+  'fs/read',
+  'fs/write',
+  'fs/list',
+])
+
+/** 已有专用 WS 频道或高噪声内部事件仅保留在本地 ring buffer 供排查，不重复经 HUB_CHANNEL_EVENT 二次推送。 */
+export function shouldBroadcastHubEvent(name: string) {
+  return !REDUNDANT_HUB_WS_EVENTS.has(name)
 }
 
 /** 心跳和路由登记会把 EventLog / WS 打满；FS 登记多条 /api/db 路由后更明显。 */

@@ -1264,13 +1264,17 @@ export class DatabaseService extends Service implements Database {
 
   notifyTagCatalog() {
     this.clearVisibleCaches()
-    this.ctx.emit('database/change')
-    const http = this.ctx.get('http') as { broadcast?: (type: string, payload: unknown) => void } | undefined
-    http?.broadcast?.(DATABASE_CHANNEL, databaseChannelPayload('tags'))
+    ;(this.ctx.emit as (event: string, ...args: unknown[]) => void)('database/change', TAGS_COLLECTION_PATH)
+    const http = this.ctx.get('http') as
+      | { broadcast?: (type: string, payload: unknown, workspaceId?: string, accountId?: string) => void }
+      | undefined
+    const workspaceId = resolveScopedWorkspaceId(this.ctx)
+    const accountId = currentAccountId()
+    http?.broadcast?.(DATABASE_CHANNEL, databaseChannelPayload('tags'), workspaceId || undefined, accountId || undefined)
   }
 
-  purgeWorkspaceCaches() {
-    this.clearVisibleCaches()
+  purgeWorkspaceCaches(path?: string) {
+    this.clearVisibleCaches(path)
   }
 
   private clearVisibleCaches(targetPath?: string) {
@@ -1310,7 +1314,7 @@ export class DatabaseService extends Service implements Database {
 
   notifyViewCatalog(path?: string) {
     this.clearVisibleCaches(VIEWS_COLLECTION_PATH)
-    this.ctx.emit('database/change')
+    ;(this.ctx.emit as (event: string, ...args: unknown[]) => void)('database/change', VIEWS_COLLECTION_PATH)
     const http = this.ctx.get('http') as
       | { broadcast?: (type: string, payload: unknown, workspaceId?: string) => void }
       | undefined
@@ -1325,8 +1329,36 @@ export class DatabaseService extends Service implements Database {
 
   notifyContent(path: string) {
     // visibleCache 不保存 Markdown 正文，自动保存正文无需清空全空间列表缓存
-    const http = this.ctx.get('http') as { broadcast?: (type: string, payload: unknown) => void } | undefined
-    http?.broadcast?.(DATABASE_CHANNEL, databaseChannelPayload('content', { path }))
+    const http = this.ctx.get('http') as
+      | { broadcast?: (type: string, payload: unknown, workspaceId?: string) => void }
+      | undefined
+    const workspaceId = resolveScopedWorkspaceId(this.ctx)
+    http?.broadcast?.(DATABASE_CHANNEL, databaseChannelPayload('content', { path }), workspaceId || undefined)
+  }
+
+  private collapseBumpPaths(paths: Set<string>): string[] {
+    if (paths.size <= 1) return [...paths]
+    const byCollection = new Map<string, { hasCollection: boolean; records: string[] }>()
+    for (const p of paths) {
+      const col = normalizeCollectionPath(p)
+      if (!col) continue
+      let bucket = byCollection.get(col)
+      if (!bucket) {
+        bucket = { hasCollection: false, records: [] }
+        byCollection.set(col, bucket)
+      }
+      if (p === col) bucket.hasCollection = true
+      else bucket.records.push(p)
+    }
+    const out: string[] = []
+    for (const [col, bucket] of byCollection) {
+      if (bucket.hasCollection || bucket.records.length > 4) {
+        out.push(col)
+      } else {
+        out.push(...bucket.records)
+      }
+    }
+    return out
   }
 
   bump(path?: string) {
@@ -1362,14 +1394,21 @@ export class DatabaseService extends Service implements Database {
             tenant.accountId || undefined,
           )
         } else {
-          for (const targetPath of tenant.paths) {
+          const collapsed = this.collapseBumpPaths(tenant.paths)
+          let sentTags = false
+          let sentNotices = false
+          for (const targetPath of collapsed) {
             http?.broadcast?.(
               DATABASE_CHANNEL,
               databaseChannelPayload('records', { path: targetPath }),
               tenant.workspaceId || undefined,
               tenant.accountId || undefined,
             )
-            if (targetPath === TAGS_COLLECTION_PATH || targetPath.startsWith(`${TAGS_COLLECTION_PATH}/`)) {
+            if (
+              !sentTags &&
+              (targetPath === TAGS_COLLECTION_PATH || targetPath.startsWith(`${TAGS_COLLECTION_PATH}/`))
+            ) {
+              sentTags = true
               http?.broadcast?.(
                 DATABASE_CHANNEL,
                 databaseChannelPayload('tags'),
@@ -1377,7 +1416,11 @@ export class DatabaseService extends Service implements Database {
                 tenant.accountId || undefined,
               )
             }
-            if (targetPath === NOTICES_COLLECTION_PATH || targetPath.startsWith(`${NOTICES_COLLECTION_PATH}/`)) {
+            if (
+              !sentNotices &&
+              (targetPath === NOTICES_COLLECTION_PATH || targetPath.startsWith(`${NOTICES_COLLECTION_PATH}/`))
+            ) {
+              sentNotices = true
               http?.broadcast?.(
                 'notices/change',
                 { ts: Date.now(), ...(tenant.workspaceId ? { workspaceId: tenant.workspaceId } : {}) },
