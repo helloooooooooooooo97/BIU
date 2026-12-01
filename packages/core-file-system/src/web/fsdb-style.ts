@@ -555,9 +555,9 @@ const CSS = `
 .fsdb-page .tasks-table.is-col-resize{cursor:col-resize;user-select:none}
 .fsdb-row-check{position:relative;top:auto;left:auto;z-index:12;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;margin:0;transform:none;opacity:0;pointer-events:auto;transition:none}
 .fsdb-check-slot.is-hover .fsdb-row-check,.fsdb-check-slot:hover .fsdb-row-check,.fsdb-row-check.is-on,.fsdb-row-check:hover,.fsdb-row-check:focus-visible{opacity:1}
-.fsdb-row-drag{position:relative;z-index:12;display:inline-flex;align-items:center;justify-content:center;width:15px;height:22px;padding:0;border:0;border-radius:3px;background:transparent;color:var(--biu-color-icon);opacity:0;cursor:grab;pointer-events:auto;touch-action:none}
-.fsdb-row-drag:hover{background:var(--biu-color-bg-hover);color:var(--biu-color-text)}
-.fsdb-row-drag.is-disabled{cursor:not-allowed}
+.fsdb-row-drag{position:relative;z-index:12;display:inline-flex;align-items:center;justify-content:center;width:15px;height:22px;padding:0;border:0;border-radius:3px;background:transparent;color:var(--biu-color-icon);opacity:.42;cursor:grab;pointer-events:auto;touch-action:none;transition:opacity 120ms ease,background 120ms ease}
+.fsdb-row-drag:hover{background:var(--biu-color-bg-hover);color:var(--biu-color-text);opacity:1}
+.fsdb-row-drag.is-disabled{cursor:not-allowed;opacity:0}
 .fsdb-check-slot.is-hover .fsdb-row-drag,.fsdb-check-slot:hover .fsdb-row-drag,.fsdb-row-drag:focus-visible{opacity:1}
 .fsdb-check-slot.is-hover .fsdb-row-drag.is-disabled,.fsdb-check-slot:hover .fsdb-row-drag.is-disabled{opacity:.35}
 body.fsdb-row-dragging,body.fsdb-row-dragging *{cursor:grabbing!important;user-select:none!important}

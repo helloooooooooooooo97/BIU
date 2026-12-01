@@ -421,11 +421,11 @@ export function compareRecords(a: DbRecord, b: DbRecord, field: string, dir: 'as
     if (sa && sb) {
       const c = compareOrderKeys(sa, sb)
       if (c !== 0) return dir === 'desc' ? -c : c
-      return String(a.title ?? a.id).localeCompare(String(b.title ?? b.id), 'zh')
+      return 0
     }
     if (sa && !sb) return -1
     if (!sa && sb) return 1
-    return String(a.title ?? a.id).localeCompare(String(b.title ?? b.id), 'zh')
+    return 0
   }
   const av = readTagFieldValue(a, field)
   const bv = readTagFieldValue(b, field)
