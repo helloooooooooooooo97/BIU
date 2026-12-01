@@ -1,4 +1,5 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { EllipsisHorizontalIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import {
   clampSplitRatio,
   DEFAULT_SPLIT_RATIO,
@@ -35,6 +36,157 @@ export function MergePanesIcon({ className = 'size-4' }: { className?: string })
       <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.35" />
       <rect x="4" y="4.5" width="8" height="7" rx="1" fill="currentColor" opacity="0.18" />
     </svg>
+  )
+}
+
+export function WorkbenchPaneMoreMenu({
+  leafId,
+  isSplit,
+  compact = false,
+  onSplitRight,
+  onSplitDown,
+  onCloseLeaf,
+  onCollapseAll,
+}: {
+  leafId: string
+  isSplit: boolean
+  compact?: boolean
+  onSplitRight: () => void
+  onSplitDown: () => void
+  onCloseLeaf?: () => void
+  onCollapseAll?: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [anchor, setAnchor] = useState<{ right: number; top: number } | null>(null)
+  const btnRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (btnRef.current?.contains(target) || menuRef.current?.contains(target)) return
+      setOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    const onResize = () => setOpen(false)
+    window.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('resize', onResize)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('resize', onResize)
+    }
+  }, [open])
+
+  const toggle = (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation()
+    setOpen((prev) => {
+      if (prev) return false
+      const rect = event.currentTarget.getBoundingClientRect()
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 1024
+      setAnchor({
+        right: Math.max(8, vw - rect.right),
+        top: Math.max(8, rect.bottom + 6),
+      })
+      return true
+    })
+  }
+
+  return (
+    <div className="inspector-pane-more-wrap">
+      <button
+        ref={btnRef}
+        type="button"
+        className={`chat-view-header-expand inspector-split-btn${open ? ' is-active' : ''}`}
+        title="更多操作（分栏）"
+        aria-label="更多操作"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        data-testid={isSplit ? `inspector-pane-more-${leafId}` : 'inspector-pane-more'}
+        onClick={toggle}
+      >
+        <EllipsisHorizontalIcon aria-hidden className={compact ? 'size-3.5' : 'size-4'} />
+      </button>
+      {open ? (
+        <div
+          ref={menuRef}
+          role="menu"
+          aria-label="分栏与更多操作"
+          className="inspector-tab-context-menu inspector-pane-more-menu"
+          data-testid={isSplit ? `inspector-pane-more-menu-${leafId}` : 'inspector-pane-more-menu'}
+          style={anchor ? { right: anchor.right, top: anchor.top } : { right: 8, top: 44 }}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="inspector-tab-context-item"
+            data-testid={isSplit ? `inspector-pane-split-right-${leafId}` : 'inspector-split-right'}
+            onClick={() => {
+              setOpen(false)
+              onSplitRight()
+            }}
+          >
+            <SplitRightIcon className="size-3.5" />
+            <span>{isSplit ? '向右拆分此分栏' : '向右拆分'}</span>
+            <kbd className="inspector-tab-context-kbd">⌘\</kbd>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="inspector-tab-context-item"
+            data-testid={isSplit ? `inspector-pane-split-down-${leafId}` : 'inspector-split-down'}
+            onClick={() => {
+              setOpen(false)
+              onSplitDown()
+            }}
+          >
+            <SplitDownIcon className="size-3.5" />
+            <span>{isSplit ? '向下拆分此分栏' : '向下拆分'}</span>
+            <kbd className="inspector-tab-context-kbd">⌘⇧\</kbd>
+          </button>
+          {isSplit && (onCloseLeaf || onCollapseAll) ? (
+            <>
+              <div className="inspector-tab-context-sep" />
+              {onCloseLeaf ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="inspector-tab-context-item"
+                  data-testid={`inspector-pane-close-${leafId}`}
+                  onClick={() => {
+                    setOpen(false)
+                    onCloseLeaf()
+                  }}
+                >
+                  <XMarkIcon className="size-3.5" />
+                  <span>关闭此分栏</span>
+                </button>
+              ) : null}
+              {onCollapseAll ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="inspector-tab-context-item"
+                  data-testid={`inspector-pane-collapse-${leafId}`}
+                  onClick={() => {
+                    setOpen(false)
+                    onCollapseAll()
+                  }}
+                >
+                  <MergePanesIcon className="size-3.5" />
+                  <span>合并为单栏</span>
+                </button>
+              ) : null}
+            </>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
   )
 }
 

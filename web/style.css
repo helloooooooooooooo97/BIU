@@ -6736,6 +6736,27 @@ html.dark .shell-workspace-menu-action svg {
   background: var(--biu-color-border);
 }
 
+.inspector-pane-more-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.inspector-pane-more-menu {
+  min-width: 196px;
+}
+
+.inspector-tab-context-kbd {
+  margin-left: auto;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--biu-font-sans);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--biu-color-text-muted);
+  background: color-mix(in srgb, var(--biu-color-text) 6%, transparent);
+}
+
 .biu-skeleton-bar {
   position: relative;
   overflow: hidden;

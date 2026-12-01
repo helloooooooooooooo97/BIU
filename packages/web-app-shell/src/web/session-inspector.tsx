@@ -73,9 +73,8 @@ import {
 } from './workbench-split-tree.ts'
 import {
   MergePanesIcon,
-  SplitDownIcon,
-  SplitRightIcon,
   WorkbenchDropOverlay,
+  WorkbenchPaneMoreMenu,
   WorkbenchSplitTreeRenderer,
   WorkbenchTabContextMenu,
   type TabContextMenuState,
@@ -1530,27 +1529,13 @@ export const SessionInspector = memo(function SessionInspector({
           <div className="inspector-head-tools" data-pane-menu-rev={paneMenuRev}>
             {!splitActive ? (
               <>
-                <button
-                  type="button"
-                  className="chat-view-header-expand inspector-split-btn"
-                  title="向右拆分工作台 (⌘\)"
-                  aria-label="向右拆分"
-                  data-testid="inspector-split-right"
-                  onClick={() => splitLeafDuplicate(focusedLeaf.id, 'row')}
-                >
-                  <SplitRightIcon {...chromeIcon} />
-                </button>
-                <button
-                  type="button"
-                  className="chat-view-header-expand inspector-split-btn"
-                  title="向下拆分工作台 (⌘⇧\)"
-                  aria-label="向下拆分"
-                  data-testid="inspector-split-down"
-                  onClick={() => splitLeafDuplicate(focusedLeaf.id, 'column')}
-                >
-                  <SplitDownIcon {...chromeIcon} />
-                </button>
                 {tab ? getInspectorPaneMenu(tab) : null}
+                <WorkbenchPaneMoreMenu
+                  leafId={focusedLeaf.id}
+                  isSplit={false}
+                  onSplitRight={() => splitLeafDuplicate(focusedLeaf.id, 'row')}
+                  onSplitDown={() => splitLeafDuplicate(focusedLeaf.id, 'column')}
+                />
               </>
             ) : null}
             {chatCollapsed && onExpandChat ? (
@@ -1604,46 +1589,16 @@ export const SessionInspector = memo(function SessionInspector({
                     <div className="inspector-pane-head" data-biu-ignore>
                       {renderLeafTabs(leaf, isFocused)}
                       <div className="inspector-pane-tools" data-pane-menu-rev={paneMenuRev}>
-                        <button
-                          type="button"
-                          className="chat-view-header-expand inspector-split-btn"
-                          title="向右拆分此分栏"
-                          aria-label="向右拆分此分栏"
-                          data-testid={`inspector-pane-split-right-${leaf.id}`}
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            splitLeafDuplicate(leaf.id, 'row')
-                          }}
-                        >
-                          <SplitRightIcon className="size-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          className="chat-view-header-expand inspector-split-btn"
-                          title="向下拆分此分栏"
-                          aria-label="向下拆分此分栏"
-                          data-testid={`inspector-pane-split-down-${leaf.id}`}
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            splitLeafDuplicate(leaf.id, 'column')
-                          }}
-                        >
-                          <SplitDownIcon className="size-3.5" />
-                        </button>
                         {leaf.activeTab ? getInspectorPaneMenu(leaf.activeTab) : null}
-                        <button
-                          type="button"
-                          className="chat-view-header-expand inspector-split-btn"
-                          title="关闭此分栏"
-                          aria-label="关闭此分栏"
-                          data-testid={`inspector-pane-close-${leaf.id}`}
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            closeSplitLeaf(leaf.id)
-                          }}
-                        >
-                          <XMarkIcon className="size-3.5" />
-                        </button>
+                        <WorkbenchPaneMoreMenu
+                          leafId={leaf.id}
+                          isSplit
+                          compact
+                          onSplitRight={() => splitLeafDuplicate(leaf.id, 'row')}
+                          onSplitDown={() => splitLeafDuplicate(leaf.id, 'column')}
+                          onCloseLeaf={() => closeSplitLeaf(leaf.id)}
+                          onCollapseAll={collapseSplits}
+                        />
                       </div>
                     </div>
                     {renderLeafStage(leaf, false)}
