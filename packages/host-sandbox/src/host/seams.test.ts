@@ -95,3 +95,19 @@ test('subagent writes its own session', async () => {
   assert.match(result.text, /本地回声：child/)
   assert.equal((await ctx.sessions.require(result.sessionId)).events.some((item) => item.type === 'user/message'), true)
 })
+
+test('sandbox plugin config injects driver and allowNetwork without mutating process.env', async () => {
+  const ctx = new Context()
+  const root = await mkdtemp(join(tmpdir(), 'cordis-sandbox-cfg-'))
+  await ctx.plugin(tools)
+  await ctx.plugin(fs, { root })
+  await ctx.plugin(sandbox, { driver: 'env-only', allowNetwork: true })
+
+  assert.equal(ctx.sandbox.config.driver, 'env-only')
+  assert.equal(ctx.sandbox.config.allowNetwork, true)
+
+  const wrapped = ctx.sandbox.wrap({ argv: ['echo', 'hi'], env: { CUSTOM_KEY: '1' } })
+  assert.equal(wrapped.driver, 'env-only')
+  assert.equal(wrapped.env.CUSTOM_KEY, '1')
+  assert.equal(wrapped.env.CORDIS_SANDBOX, root)
+})

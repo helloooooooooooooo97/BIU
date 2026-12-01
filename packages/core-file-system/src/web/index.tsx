@@ -45,30 +45,6 @@ import { DatabaseUiService, getDatabaseUi } from './database-ui.ts'
 import { invalidateListCacheForFsdbChange } from './browser-list-cache.ts'
 import { invalidateListReads } from './db-client.ts'
 import { invalidatePreviewTotalsForFsdbChange } from './sidebar-preview.ts'
-
-registerShellDataBridge({
-  hydratePagePrefs,
-  getPagePrefs,
-  subscribePageWidth,
-  getWorkspaceProfile,
-  resetWorkspaceProfileGet,
-  overlayDataRoute,
-  getDatabaseUi: () => (getDatabaseUi() as unknown as ShellDatabaseUi) ?? null,
-  loadTags,
-  LayoutPrefsMenu: LayoutPrefsMenu as unknown as ComponentType<Record<string, unknown>>,
-  ShareButton: ShareButton as unknown as ComponentType<ShellShareButtonProps>,
-  InspectorHomeCatalog: InspectorFileCatalog,
-  getInspectorDbPath,
-  isInspectorPaneAbandoned,
-  restoreInspectorDbPaths,
-  reuseInspectorOfferPane: (tabId, opened) => reuseInspectorOfferPane(tabId, opened) ?? null,
-  snapshotInspectorDbPaths,
-  subscribeInspectorDbPath,
-  bindInspectorPaneMenuDismiss,
-  getInspectorPaneMenu,
-  getInspectorPaneMenuVersion,
-  subscribeInspectorPaneMenu,
-})
 import {
   bootLoadCollections,
   collectionNavKey,
@@ -387,7 +363,33 @@ export const inject = ['slots', 'appModules']
 
 export function apply(ctx: Context) {
   ensureFsdbStyle()
-  new DatabaseUiService(ctx)
+  const dbUi = new DatabaseUiService(ctx)
+  registerShellDataBridge(
+    {
+      hydratePagePrefs,
+      getPagePrefs,
+      subscribePageWidth,
+      getWorkspaceProfile,
+      resetWorkspaceProfileGet,
+      overlayDataRoute,
+      getDatabaseUi: () => (dbUi as unknown as ShellDatabaseUi) ?? null,
+      loadTags,
+      LayoutPrefsMenu: LayoutPrefsMenu as unknown as ComponentType<Record<string, unknown>>,
+      ShareButton: ShareButton as unknown as ComponentType<ShellShareButtonProps>,
+      InspectorHomeCatalog: InspectorFileCatalog,
+      getInspectorDbPath,
+      isInspectorPaneAbandoned,
+      restoreInspectorDbPaths,
+      reuseInspectorOfferPane: (tabId, opened) => reuseInspectorOfferPane(tabId, opened) ?? null,
+      snapshotInspectorDbPaths,
+      subscribeInspectorDbPath,
+      bindInspectorPaneMenuDismiss,
+      getInspectorPaneMenu,
+      getInspectorPaneMenuVersion,
+      subscribeInspectorPaneMenu,
+    },
+    ctx,
+  )
   ctx.effect(() => {
     const ui = getDatabaseUi()
     if (!ui) return () => undefined

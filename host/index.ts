@@ -1,8 +1,9 @@
 import { Context } from 'cordis'
 import { join } from 'node:path'
-import { importConfiguredPackage, readCordisConfig, resolveHostProfile, findRepoRoot, closeAllSharedBiuConnections } from '@biu/host-plugin-loader'
+import { readCordisConfig, resolveHostProfile, findRepoRoot, closeAllSharedBiuConnections } from '@biu/host-plugin-loader'
 import { adoptPackedUserData, loadBiuEnv } from '@biu/host-plugin-loader/data-dir'
 import { lanIPv4, printReadyBanner } from './banner.ts'
+import { loadAndRegisterHostPlugins } from './boot-plugins.ts'
 import './types.ts'
 
 loadBiuEnv()
@@ -76,11 +77,7 @@ ctx.on('http/ready', ({ port: ready }) => {
 async function boot() {
   const config = readCordisConfig(rootDir, { profile })
   const hasHttp = (config.host ?? []).some((item) => item.id === 'http' && item.enabled !== false)
-  for (const item of config.host ?? []) {
-    if (!item.package || item.enabled === false) continue
-    const mod = await importConfiguredPackage(rootDir, item.package)
-    await ctx.plugin(mod, item.config)
-  }
+  await loadAndRegisterHostPlugins(ctx, rootDir, config.host ?? [])
   if (!hasHttp) {
     ctx.logger('boot').info(`worker profile=${profile} ready (no HTTP listener)`)
     process.send?.({ type: 'biu:host-ready', port: 0 })
