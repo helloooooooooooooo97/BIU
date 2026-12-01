@@ -1,12 +1,17 @@
-import { createElement, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
+import { createElement, useCallback, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
+import { Service, type Context } from 'cordis'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { registerWorkspaceCache } from '@biu/biu-ui/cache'
 import type { CollectionActionInfo, CollectionSchemaPack, DbRecord } from '@biu/type-file-system'
+import { useCordisService } from '@biu/web-slots'
 
 /**
- * Dependency-inversion bridge so L2 `web-app-shell` never statically imports
+ * Dependency-inversion service so L2 `web-app-shell` never statically imports
  * L3 business plugins like `@biu/core-file-system`.
- * `core-file-system` registers its concrete implementations at startup via `registerShellDataBridge`.
+ *
+ * `web-app-shell` provides `ShellDataService` on Cordis `ctx.shellData`, and
+ * `core-file-system` registers its implementations via `ctx.inject(['shellData'], ...)`
+ * so registrations are scoped to the Context and automatically cleaned up on Fiber dispose.
  */
 export interface ShellWorkspaceProfile {
   theme?: string
@@ -109,156 +114,365 @@ function defaultResetWorkspaceProfileGet() {
 registerWorkspaceCache('shell-data-bridge-profile', defaultResetWorkspaceProfileGet)
 
 const EmptyComponent: ComponentType<Record<string, unknown>> = () => null
+const EmptyShareButton: ComponentType<ShellShareButtonProps> = () => null
 const DEFAULT_PAGE_PREFS: ShellPagePrefs = {}
 const EMPTY_TAGS: CollectionSchemaPack[] = []
 const EMPTY_PATHS: Record<string, string> = {}
 
-const bridge: ShellDataBridge = {
-  hydratePagePrefs: async () => undefined,
-  getPagePrefs: () => DEFAULT_PAGE_PREFS,
-  subscribePageWidth: () => () => {},
-  getWorkspaceProfile: defaultGetWorkspaceProfile,
-  resetWorkspaceProfileGet: defaultResetWorkspaceProfileGet,
-  overlayDataRoute: () => '/database',
-  getDatabaseUi: () => null,
-  loadTags: () => EMPTY_TAGS,
-  LayoutPrefsMenu: EmptyComponent,
-  ShareButton: () => null,
-  InspectorHomeCatalog: null,
-  getInspectorDbPath: () => undefined,
-  isInspectorPaneAbandoned: () => false,
-  restoreInspectorDbPaths: () => undefined,
-  reuseInspectorOfferPane: () => null,
-  snapshotInspectorDbPaths: () => EMPTY_PATHS,
-  subscribeInspectorDbPath: () => () => {},
-  bindInspectorPaneMenuDismiss: () => () => {},
-  getInspectorPaneMenu: () => null,
-  getInspectorPaneMenuVersion: () => 0,
-  subscribeInspectorPaneMenu: () => () => {},
-}
-
-let inspectorDbPathsBound = false
-let pendingInspectorDbPaths: Record<string, string> | null = null
-const dbPathSubs = new Map<() => void, (() => void) | null>()
-const paneMenuSubs = new Map<() => void, (() => void) | null>()
-const pageWidthSubs = new Map<() => void, (() => void) | null>()
-let dbPathSubBound = false
-let paneMenuSubBound = false
-let pageWidthSubBound = false
-let bridgeVersion = 0
-const bridgeSubs = new Set<() => void>()
-
-function subscribeBridge(fn: () => void) {
-  bridgeSubs.add(fn)
-  return () => {
-    bridgeSubs.delete(fn)
+function createDefaultBridge(): ShellDataBridge {
+  return {
+    hydratePagePrefs: async () => undefined,
+    getPagePrefs: () => DEFAULT_PAGE_PREFS,
+    subscribePageWidth: () => () => {},
+    getWorkspaceProfile: defaultGetWorkspaceProfile,
+    resetWorkspaceProfileGet: defaultResetWorkspaceProfileGet,
+    overlayDataRoute: () => '/database',
+    getDatabaseUi: () => null,
+    loadTags: () => EMPTY_TAGS,
+    LayoutPrefsMenu: EmptyComponent,
+    ShareButton: EmptyShareButton,
+    InspectorHomeCatalog: null,
+    getInspectorDbPath: () => undefined,
+    isInspectorPaneAbandoned: () => false,
+    restoreInspectorDbPaths: () => undefined,
+    reuseInspectorOfferPane: () => null,
+    snapshotInspectorDbPaths: () => EMPTY_PATHS,
+    subscribeInspectorDbPath: () => () => {},
+    bindInspectorPaneMenuDismiss: () => () => {},
+    getInspectorPaneMenu: () => null,
+    getInspectorPaneMenuVersion: () => 0,
+    subscribeInspectorPaneMenu: () => () => {},
   }
 }
 
-function getBridgeVersion() {
-  return bridgeVersion
-}
+/**
+ * Per-Context state container backing `ShellDataService` (and the default module fallback).
+ * Supports reversible `register(partial)` so plugin hot-reload or Fiber disposal restores prior handlers.
+ */
+export class ShellDataStore {
+  private readonly defaults: ShellDataBridge = createDefaultBridge()
+  readonly current: ShellDataBridge = { ...this.defaults }
 
-export function registerShellDataBridge(partial: Partial<ShellDataBridge>) {
-  Object.assign(bridge, partial)
-  bridgeVersion += 1
-  for (const fn of bridgeSubs) fn()
-  if (partial.restoreInspectorDbPaths) {
-    inspectorDbPathsBound = true
-    if (pendingInspectorDbPaths !== null) {
-      const queued = pendingInspectorDbPaths
-      pendingInspectorDbPaths = null
-      bridge.restoreInspectorDbPaths(queued)
+  private inspectorDbPathsBound = false
+  private pendingInspectorDbPaths: Record<string, string> | null = null
+  private readonly dbPathSubs = new Map<() => void, (() => void) | null>()
+  private readonly paneMenuSubs = new Map<() => void, (() => void) | null>()
+  private readonly pageWidthSubs = new Map<() => void, (() => void) | null>()
+  private dbPathSubBound = false
+  private paneMenuSubBound = false
+  private pageWidthSubBound = false
+  private version = 0
+  private readonly bridgeSubs = new Set<() => void>()
+
+  readonly subscribeBridge = (fn: () => void) => {
+    this.bridgeSubs.add(fn)
+    return () => {
+      this.bridgeSubs.delete(fn)
     }
   }
-  if (partial.subscribeInspectorDbPath) {
-    dbPathSubBound = true
-    for (const [fn, stop] of dbPathSubs) {
+
+  readonly getBridgeVersion = () => this.version
+
+  private emitBridgeChange() {
+    this.version += 1
+    for (const fn of this.bridgeSubs) fn()
+  }
+
+  private rebindSubscribers(
+    subs: Map<() => void, (() => void) | null>,
+    subscribeImpl: (fn: () => void) => () => void,
+    bound: boolean,
+  ) {
+    for (const [fn, stop] of subs) {
       stop?.()
-      dbPathSubs.set(fn, bridge.subscribeInspectorDbPath(fn))
+      subs.set(fn, bound ? subscribeImpl(fn) : null)
     }
   }
-  if (partial.subscribeInspectorPaneMenu) {
-    paneMenuSubBound = true
-    for (const [fn, stop] of paneMenuSubs) {
-      stop?.()
-      paneMenuSubs.set(fn, bridge.subscribeInspectorPaneMenu(fn))
+
+  register(partial: Partial<ShellDataBridge>): () => void {
+    const keys = Object.keys(partial) as Array<keyof ShellDataBridge>
+    const previous = new Map<keyof ShellDataBridge, ShellDataBridge[keyof ShellDataBridge]>()
+    for (const key of keys) {
+      if (partial[key] === undefined) continue
+      previous.set(key, this.current[key])
+      ;(this.current as unknown as Record<string, unknown>)[key] = partial[key]
+    }
+    this.emitBridgeChange()
+
+    if (partial.restoreInspectorDbPaths) {
+      this.inspectorDbPathsBound = true
+      if (this.pendingInspectorDbPaths !== null) {
+        const queued = this.pendingInspectorDbPaths
+        this.pendingInspectorDbPaths = null
+        this.current.restoreInspectorDbPaths(queued)
+      }
+    }
+    if (partial.subscribeInspectorDbPath) {
+      this.dbPathSubBound = true
+      this.rebindSubscribers(this.dbPathSubs, this.current.subscribeInspectorDbPath, true)
+    }
+    if (partial.subscribeInspectorPaneMenu) {
+      this.paneMenuSubBound = true
+      this.rebindSubscribers(this.paneMenuSubs, this.current.subscribeInspectorPaneMenu, true)
+    }
+    if (partial.subscribePageWidth) {
+      this.pageWidthSubBound = true
+      this.rebindSubscribers(this.pageWidthSubs, this.current.subscribePageWidth, true)
+    }
+
+    let disposed = false
+    return () => {
+      if (disposed) return
+      disposed = true
+      let changed = false
+      for (const [key, prev] of previous) {
+        if (this.current[key] === partial[key]) {
+          ;(this.current as unknown as Record<string, unknown>)[key] = prev
+          changed = true
+        }
+      }
+      if (partial.restoreInspectorDbPaths && this.current.restoreInspectorDbPaths === this.defaults.restoreInspectorDbPaths) {
+        this.inspectorDbPathsBound = false
+      }
+      if (partial.subscribeInspectorDbPath) {
+        const bound = this.current.subscribeInspectorDbPath !== this.defaults.subscribeInspectorDbPath
+        this.dbPathSubBound = bound
+        this.rebindSubscribers(this.dbPathSubs, this.current.subscribeInspectorDbPath, bound)
+      }
+      if (partial.subscribeInspectorPaneMenu) {
+        const bound = this.current.subscribeInspectorPaneMenu !== this.defaults.subscribeInspectorPaneMenu
+        this.paneMenuSubBound = bound
+        this.rebindSubscribers(this.paneMenuSubs, this.current.subscribeInspectorPaneMenu, bound)
+      }
+      if (partial.subscribePageWidth) {
+        const bound = this.current.subscribePageWidth !== this.defaults.subscribePageWidth
+        this.pageWidthSubBound = bound
+        this.rebindSubscribers(this.pageWidthSubs, this.current.subscribePageWidth, bound)
+      }
+      if (changed) this.emitBridgeChange()
     }
   }
-  if (partial.subscribePageWidth) {
-    pageWidthSubBound = true
-    for (const [fn, stop] of pageWidthSubs) {
-      stop?.()
-      pageWidthSubs.set(fn, bridge.subscribePageWidth(fn))
+
+  hydratePagePrefs() {
+    return this.current.hydratePagePrefs()
+  }
+
+  getPagePrefs() {
+    return this.current.getPagePrefs()
+  }
+
+  subscribePageWidth(fn: () => void) {
+    const stop = this.pageWidthSubBound ? this.current.subscribePageWidth(fn) : null
+    this.pageWidthSubs.set(fn, stop)
+    return () => {
+      const cur = this.pageWidthSubs.get(fn)
+      this.pageWidthSubs.delete(fn)
+      cur?.()
+    }
+  }
+
+  getWorkspaceProfile() {
+    return this.current.getWorkspaceProfile()
+  }
+
+  resetWorkspaceProfileGet() {
+    this.current.resetWorkspaceProfileGet()
+  }
+
+  overlayDataRoute() {
+    return this.current.overlayDataRoute()
+  }
+
+  getDatabaseUi() {
+    return this.current.getDatabaseUi()
+  }
+
+  loadTags(collectionPath?: string) {
+    return this.current.loadTags(collectionPath)
+  }
+
+  getInspectorDbPath(paneId?: string) {
+    return !this.inspectorDbPathsBound && this.pendingInspectorDbPaths
+      ? this.pendingInspectorDbPaths[paneId ?? '']
+      : this.current.getInspectorDbPath(paneId)
+  }
+
+  isInspectorPaneAbandoned(paneId: string) {
+    return this.current.isInspectorPaneAbandoned(paneId)
+  }
+
+  restoreInspectorDbPaths(paths?: Record<string, string>) {
+    if (!this.inspectorDbPathsBound) {
+      this.pendingInspectorDbPaths = paths ? { ...paths } : {}
+      return
+    }
+    this.current.restoreInspectorDbPaths(paths)
+  }
+
+  reuseInspectorOfferPane(tabId: string, opened: string[]) {
+    return this.current.reuseInspectorOfferPane(tabId, opened)
+  }
+
+  snapshotInspectorDbPaths() {
+    return !this.inspectorDbPathsBound && this.pendingInspectorDbPaths
+      ? { ...this.pendingInspectorDbPaths }
+      : this.current.snapshotInspectorDbPaths()
+  }
+
+  subscribeInspectorDbPath(fn: () => void) {
+    const stop = this.dbPathSubBound ? this.current.subscribeInspectorDbPath(fn) : null
+    this.dbPathSubs.set(fn, stop)
+    return () => {
+      const cur = this.dbPathSubs.get(fn)
+      this.dbPathSubs.delete(fn)
+      cur?.()
+    }
+  }
+
+  bindInspectorPaneMenuDismiss(fn: () => void) {
+    return this.current.bindInspectorPaneMenuDismiss(fn)
+  }
+
+  getInspectorPaneMenu(id: string) {
+    return this.current.getInspectorPaneMenu(id)
+  }
+
+  getInspectorPaneMenuVersion() {
+    return this.current.getInspectorPaneMenuVersion()
+  }
+
+  subscribeInspectorPaneMenu(fn: () => void) {
+    const stop = this.paneMenuSubBound ? this.current.subscribeInspectorPaneMenu(fn) : null
+    this.paneMenuSubs.set(fn, stop)
+    return () => {
+      const cur = this.paneMenuSubs.get(fn)
+      this.paneMenuSubs.delete(fn)
+      cur?.()
     }
   }
 }
 
-export const hydratePagePrefs: ShellDataBridge['hydratePagePrefs'] = () => bridge.hydratePagePrefs()
-export const getPagePrefs: ShellDataBridge['getPagePrefs'] = () => bridge.getPagePrefs()
-export const subscribePageWidth: ShellDataBridge['subscribePageWidth'] = (fn) => {
-  const stop = pageWidthSubBound ? bridge.subscribePageWidth(fn) : null
-  pageWidthSubs.set(fn, stop)
-  return () => {
-    const cur = pageWidthSubs.get(fn)
-    pageWidthSubs.delete(fn)
-    cur?.()
+const fallbackStore = new ShellDataStore()
+let activeShellData: ShellDataService | null = null
+
+/** Cordis service encapsulating `ShellDataBridge` per Context with automatic Fiber cleanup. */
+export class ShellDataService extends Service {
+  readonly store = new ShellDataStore()
+
+  constructor(ctx: Context) {
+    super(ctx, 'shellData')
+    ctx.effect(() => {
+      activeShellData = this
+      return () => {
+        if (activeShellData === this) activeShellData = null
+      }
+    }, 'shellData.active')
+  }
+
+  get current(): ShellDataBridge {
+    return this.store.current
+  }
+
+  register(partial: Partial<ShellDataBridge>, ownerCtx?: Context): () => void {
+    const targetCtx = ownerCtx ?? this.ctx
+    return targetCtx.effect(() => this.store.register(partial), 'shellData.register')
   }
 }
-export const getWorkspaceProfile: ShellDataBridge['getWorkspaceProfile'] = () => bridge.getWorkspaceProfile()
-export const resetWorkspaceProfileGet: ShellDataBridge['resetWorkspaceProfileGet'] = () => bridge.resetWorkspaceProfileGet()
-export const overlayDataRoute: ShellDataBridge['overlayDataRoute'] = () => bridge.overlayDataRoute()
-export const getDatabaseUi: ShellDataBridge['getDatabaseUi'] = () => bridge.getDatabaseUi()
-export const loadTags: ShellDataBridge['loadTags'] = (collectionPath) => bridge.loadTags(collectionPath)
+
+declare module 'cordis' {
+  interface Context {
+    shellData: ShellDataService
+  }
+}
+
+function activeStore(): ShellDataStore {
+  return activeShellData?.store ?? fallbackStore
+}
+
+export function getShellDataService(): ShellDataService | null {
+  return activeShellData
+}
+
+/**
+ * 优先从当前 `<CordisProvider>` 读取所属 Context 的 `ShellDataService`，
+ * 仅在独立渲染/单测等无 Provider 场景下回退至默认 store。
+ */
+export function useShellDataStore(): ShellDataStore {
+  const service = useCordisService<ShellDataService>('shellData')
+  return service?.store ?? activeStore()
+}
+
+function useSubscribedBridge(): ShellDataBridge {
+  const store = useShellDataStore()
+  const subscribe = useCallback((fn: () => void) => store.subscribeBridge(fn), [store])
+  const getSnapshot = useCallback(() => store.getBridgeVersion(), [store])
+  useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  return store.current
+}
+
+/**
+ * 注册壳层数据桥接实现。
+ * 传入 Cordis `ctx` 时会通过 `ctx.inject(['shellData'])` 响应式挂载，并在插件 Fiber 销毁时自动回滚；
+ * 未传 `ctx` 时兼容旧调用方写入当前活动 store，并返回手动反注册函数。
+ */
+export function registerShellDataBridge(partial: Partial<ShellDataBridge>, ctx?: Context): () => void {
+  if (ctx) {
+    let cleanup: (() => void) | undefined
+    const fiber = ctx.inject(['shellData'], (inner) => {
+      cleanup = inner.shellData.register(partial, inner)
+      return () => {
+        cleanup?.()
+        cleanup = undefined
+      }
+    })
+    return () => {
+      cleanup?.()
+      cleanup = undefined
+      void fiber.dispose()
+    }
+  }
+  return activeStore().register(partial)
+}
+
+export const hydratePagePrefs: ShellDataBridge['hydratePagePrefs'] = () => activeStore().hydratePagePrefs()
+export const getPagePrefs: ShellDataBridge['getPagePrefs'] = () => activeStore().getPagePrefs()
+export const subscribePageWidth: ShellDataBridge['subscribePageWidth'] = (fn) => activeStore().subscribePageWidth(fn)
+export const getWorkspaceProfile: ShellDataBridge['getWorkspaceProfile'] = () => activeStore().getWorkspaceProfile()
+export const resetWorkspaceProfileGet: ShellDataBridge['resetWorkspaceProfileGet'] = () =>
+  activeStore().resetWorkspaceProfileGet()
+export const overlayDataRoute: ShellDataBridge['overlayDataRoute'] = () => activeStore().overlayDataRoute()
+export const getDatabaseUi: ShellDataBridge['getDatabaseUi'] = () => activeStore().getDatabaseUi()
+export const loadTags: ShellDataBridge['loadTags'] = (collectionPath) => activeStore().loadTags(collectionPath)
 export function LayoutPrefsMenu(props: Record<string, unknown>) {
-  useSyncExternalStore(subscribeBridge, getBridgeVersion, getBridgeVersion)
-  return createElement(bridge.LayoutPrefsMenu, props)
+  const current = useSubscribedBridge()
+  return createElement(current.LayoutPrefsMenu, props)
 }
 export function ShareButton(props: ShellShareButtonProps) {
-  useSyncExternalStore(subscribeBridge, getBridgeVersion, getBridgeVersion)
-  return createElement(bridge.ShareButton, props)
+  const current = useSubscribedBridge()
+  return createElement(current.ShareButton, props)
 }
 export function InspectorHomeCatalog(props: ShellInspectorCatalogProps & { fallback?: ReactNode }) {
-  useSyncExternalStore(subscribeBridge, getBridgeVersion, getBridgeVersion)
-  if (!bridge.InspectorHomeCatalog) return props.fallback ?? null
-  return createElement(bridge.InspectorHomeCatalog, { items: props.items, onPick: props.onPick })
+  const current = useSubscribedBridge()
+  if (!current.InspectorHomeCatalog) return props.fallback ?? null
+  return createElement(current.InspectorHomeCatalog, { items: props.items, onPick: props.onPick })
 }
 export const getInspectorDbPath: ShellDataBridge['getInspectorDbPath'] = (paneId) =>
-  !inspectorDbPathsBound && pendingInspectorDbPaths ? pendingInspectorDbPaths[paneId] : bridge.getInspectorDbPath(paneId)
+  activeStore().getInspectorDbPath(paneId)
 export const isInspectorPaneAbandoned: ShellDataBridge['isInspectorPaneAbandoned'] = (paneId) =>
-  bridge.isInspectorPaneAbandoned(paneId)
-export const restoreInspectorDbPaths: ShellDataBridge['restoreInspectorDbPaths'] = (paths) => {
-  if (!inspectorDbPathsBound) {
-    pendingInspectorDbPaths = paths ? { ...paths } : {}
-    return
-  }
-  bridge.restoreInspectorDbPaths(paths)
-}
+  activeStore().isInspectorPaneAbandoned(paneId)
+export const restoreInspectorDbPaths: ShellDataBridge['restoreInspectorDbPaths'] = (paths) =>
+  activeStore().restoreInspectorDbPaths(paths)
 export const reuseInspectorOfferPane: ShellDataBridge['reuseInspectorOfferPane'] = (tabId, opened) =>
-  bridge.reuseInspectorOfferPane(tabId, opened)
+  activeStore().reuseInspectorOfferPane(tabId, opened)
 export const snapshotInspectorDbPaths: ShellDataBridge['snapshotInspectorDbPaths'] = () =>
-  !inspectorDbPathsBound && pendingInspectorDbPaths ? { ...pendingInspectorDbPaths } : bridge.snapshotInspectorDbPaths()
-export const subscribeInspectorDbPath: ShellDataBridge['subscribeInspectorDbPath'] = (fn) => {
-  const stop = dbPathSubBound ? bridge.subscribeInspectorDbPath(fn) : null
-  dbPathSubs.set(fn, stop)
-  return () => {
-    const cur = dbPathSubs.get(fn)
-    dbPathSubs.delete(fn)
-    cur?.()
-  }
-}
+  activeStore().snapshotInspectorDbPaths()
+export const subscribeInspectorDbPath: ShellDataBridge['subscribeInspectorDbPath'] = (fn) =>
+  activeStore().subscribeInspectorDbPath(fn)
 export const bindInspectorPaneMenuDismiss: ShellDataBridge['bindInspectorPaneMenuDismiss'] = (fn) =>
-  bridge.bindInspectorPaneMenuDismiss(fn)
+  activeStore().bindInspectorPaneMenuDismiss(fn)
 export const getInspectorPaneMenu: ShellDataBridge['getInspectorPaneMenu'] = (id) =>
-  bridge.getInspectorPaneMenu(id)
+  activeStore().getInspectorPaneMenu(id)
 export const getInspectorPaneMenuVersion: ShellDataBridge['getInspectorPaneMenuVersion'] = () =>
-  bridge.getInspectorPaneMenuVersion()
-export const subscribeInspectorPaneMenu: ShellDataBridge['subscribeInspectorPaneMenu'] = (fn) => {
-  const stop = paneMenuSubBound ? bridge.subscribeInspectorPaneMenu(fn) : null
-  paneMenuSubs.set(fn, stop)
-  return () => {
-    const cur = paneMenuSubs.get(fn)
-    paneMenuSubs.delete(fn)
-    cur?.()
-  }
-}
+  activeStore().getInspectorPaneMenuVersion()
+export const subscribeInspectorPaneMenu: ShellDataBridge['subscribeInspectorPaneMenu'] = (fn) =>
+  activeStore().subscribeInspectorPaneMenu(fn)

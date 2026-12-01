@@ -69,12 +69,25 @@ function seatbeltBinary(): string | null {
   return cachedSeatbeltBin
 }
 
-function sandboxAllowNetwork(): boolean {
+export interface SandboxPluginConfig {
+  /** 显式指定沙箱驱动（优先于 `BIU_SANDBOX_DRIVER` 环境变量）。 */
+  driver?: SandboxDriver
+  /** 是否允许沙箱内访问网络（优先于 `BIU_SANDBOX_NET=1` 环境变量）。 */
+  allowNetwork?: boolean
+  /** 覆盖数据根目录（默认 `dataHome()`）。 */
+  dataRoot?: string
+}
+
+function sandboxAllowNetwork(configured?: boolean): boolean {
+  if (typeof configured === 'boolean') return configured
   return process.env.BIU_SANDBOX_NET === '1'
 }
 
-function resolveSandboxDriver(sandboxRequired = getRuntimePolicy().sandboxPolicy === 'required'): SandboxDriver {
-  const configured = (process.env.BIU_SANDBOX_DRIVER || '').trim().toLowerCase()
+function resolveSandboxDriver(
+  sandboxRequired = getRuntimePolicy().sandboxPolicy === 'required',
+  configuredOverride?: SandboxDriver,
+): SandboxDriver {
+  const configured = (configuredOverride ?? process.env.BIU_SANDBOX_DRIVER ?? '').trim().toLowerCase()
   if (configured === 'none' || configured === 'env-only' || configured === 'bwrap' || configured === 'sandbox-exec') {
     if (configured === 'bwrap' && !bwrapBinary()) return 'env-only'
     if (configured === 'sandbox-exec' && !seatbeltBinary()) return 'env-only'
@@ -214,8 +227,11 @@ export function buildSeatbeltProfile(opts: SandboxBuildOptions): string {
 }
 
 export class SandboxService extends Service {
-  constructor(ctx: Context) {
+  readonly config: SandboxPluginConfig
+
+  constructor(ctx: Context, config: SandboxPluginConfig = {}) {
     super(ctx, 'sandbox')
+    this.config = config
   }
 
   private root() {
@@ -237,9 +253,9 @@ export class SandboxService extends Service {
   wrap(req: SpawnRequest): WrappedSpawn {
     const root = this.root()
     const cwd = this.resolveCwd(root, req.cwd)
-    const driver = resolveSandboxDriver()
+    const driver = resolveSandboxDriver(undefined, this.config.driver)
     assertSandboxDriverAllowed(driver)
-    const allowNetwork = sandboxAllowNetwork()
+    const allowNetwork = sandboxAllowNetwork(this.config.allowNetwork)
 
     if (driver === 'bwrap') {
       const bin = bwrapBinary()!
@@ -263,7 +279,7 @@ export class SandboxService extends Service {
         argv: req.argv,
         env: req.env,
         allowNetwork,
-        dataRoot: dataHome(),
+        dataRoot: this.config.dataRoot ?? dataHome(),
       })
       const env = sanitizeSandboxEnv(root, req.env)
       this.ctx.emit('sandbox/wrap', { argv: req.argv, cwd })
@@ -285,6 +301,6 @@ export class SandboxService extends Service {
 export const name = 'sandbox'
 export const inject = ['fs']
 
-export function apply(ctx: Context) {
-  new SandboxService(ctx)
+export function apply(ctx: Context, config: SandboxPluginConfig = {}) {
+  new SandboxService(ctx, config)
 }

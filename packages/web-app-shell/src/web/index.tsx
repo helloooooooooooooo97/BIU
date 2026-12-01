@@ -72,7 +72,7 @@ import {
 import { ShellSettingsPublicPlugins } from './shell-settings-public-plugins.tsx'
 import { hydrateWorkspaceProfile } from '@biu/biu-ui/workspace-profile'
 import { getThemeVersion, hydrateTheme, readLayout, subscribeTheme } from './theme.ts'
-import { getWorkspaceProfile, hydratePagePrefs, overlayDataRoute } from './data-bridge.ts'
+import { getWorkspaceProfile, hydratePagePrefs, overlayDataRoute, ShellDataService } from './data-bridge.ts'
 import { isGlobalSearchHotkey } from './search-hotkey.ts'
 import { useSlotEntries } from '@biu/web-slots'
 import type { SlotsService } from '@biu/web-slots'
@@ -1468,6 +1468,7 @@ function Shell(props: SlotProps) {
 }
 
 export function apply(ctx: Context) {
+  new ShellDataService(ctx)
   const shellProps = {
     useSnapshot: bindSnapshot(ctx.snapshot as SnapshotService),
     useSessionView: bindSessionView(ctx.sessionView as SessionViewService),

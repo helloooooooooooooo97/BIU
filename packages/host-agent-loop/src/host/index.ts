@@ -16,8 +16,16 @@ const DEFAULT_TOOL_CONCURRENCY = 4
 type ReplyToolCall = AssistantReply['toolCalls'][number]
 type ToolOutcome = { name: string; ok: boolean; detail: string; cancelled: boolean }
 
-function toolConcurrency() {
-  const configured = Number(process.env.BIU_TOOL_CONCURRENCY ?? DEFAULT_TOOL_CONCURRENCY)
+export interface AgentLoopPluginConfig {
+  /** 单步内可并行执行的只读工具上限（默认读 `BIU_TOOL_CONCURRENCY` 或 4，范围 1..32）。 */
+  toolConcurrency?: number
+  /** 上下文 token/字符裁剪预算（默认读 `BIU_CTX_BUDGET`）。 */
+  ctxBudget?: number
+}
+
+function toolConcurrency(override?: number) {
+  const raw = override ?? Number(process.env.BIU_TOOL_CONCURRENCY ?? DEFAULT_TOOL_CONCURRENCY)
+  const configured = Number(raw)
   return Number.isInteger(configured) && configured > 0 ? Math.min(configured, 32) : DEFAULT_TOOL_CONCURRENCY
 }
 
@@ -46,7 +54,15 @@ export class AgentLoop implements AgentRunner {
     private llm: LlmClient,
     private sessionId: string,
     private signal: AbortSignal,
+    private readonly options: AgentLoopPluginConfig = {},
   ) {}
+
+  private resolveCtxBudget() {
+    if (typeof this.options.ctxBudget === 'number' && Number.isFinite(this.options.ctxBudget)) {
+      return this.options.ctxBudget
+    }
+    return hostCtxBudget()
+  }
 
   async run(claimed: ClaimedInput[]): Promise<AgentTurn> {
     let extras = [
@@ -91,7 +107,7 @@ export class AgentLoop implements AgentRunner {
       const healed = await session.healOpenLog(this.sessionId)
       if (!healed) return { kind: 'fail', detail: String(error) }
       const lifted = await liftToolImages(session.deriveMessages(this.sessionId), this.sessionId)
-      const budget = hostCtxBudget()
+      const budget = this.resolveCtxBudget()
       next = budget > 0 ? applyContextBudget(lifted, budget) : lifted
     } else {
       return { kind: 'fail', detail: String(error) }
@@ -344,7 +360,7 @@ export class AgentLoop implements AgentRunner {
           : undefined
       // 预算默认 100 万 token（约 1M），仅在显式超界时才考虑截断；不主动压缩/不偷跑窗口丢弃。
       // 压缩只应发生：你显式调用 compact_submit 写入压缩点。设 CTX_BUDGET=0 可完全禁用预算保护（原样发送）。
-      const budget = hostCtxBudget()
+      const budget = this.resolveCtxBudget()
       const messages = budget > 0 ? applyContextBudget(rawMessages, budget) : rawMessages
       let reply: AssistantReply
       const chatOptions: ChatOptions = {
@@ -498,7 +514,11 @@ export class AgentLoop implements AgentRunner {
         const batch = parallel
         parallel = []
         await recordOutcomes(
-          await mapConcurrent(batch, toolConcurrency(), ({ call, args }) => executeCall(call, args)),
+          await mapConcurrent(
+            batch,
+            toolConcurrency(this.options.toolConcurrency),
+            ({ call, args }) => executeCall(call, args),
+          ),
         )
       }
 
@@ -520,10 +540,12 @@ export class AgentLoop implements AgentRunner {
 
 export class AgentLoopService extends Service {
   private factory: AgentLoopFactory
+  readonly config: AgentLoopPluginConfig
 
-  constructor(ctx: Context) {
+  constructor(ctx: Context, config: AgentLoopPluginConfig = {}) {
     super(ctx, 'agentLoop')
-    this.factory = (config, sessionId, signal) => this.defaultCreate(config, sessionId, signal)
+    this.config = config
+    this.factory = (llmConfig, sessionId, signal) => this.defaultCreate(llmConfig, sessionId, signal)
   }
 
   /** 换策略（回声 / 真模型 / 评测）而不改 agents 句柄与 inbox。 */
@@ -547,7 +569,7 @@ export class AgentLoopService extends Service {
             return { content: text, toolCalls: [] }
           },
         }
-    return new AgentLoop(this.ctx, llm, sessionId, signal)
+    return new AgentLoop(this.ctx, llm, sessionId, signal, this.config)
   }
 }
 
@@ -577,8 +599,8 @@ export function truncateToolResult(detail: string): string {
 export const name = 'agent-loop'
 export const inject = ['llm', 'tools', 'sessions', 'systemPrompt']
 
-export function apply(ctx: Context) {
-  new AgentLoopService(ctx)
+export function apply(ctx: Context, config: AgentLoopPluginConfig = {}) {
+  new AgentLoopService(ctx, config)
 }
 
 declare module 'cordis' {

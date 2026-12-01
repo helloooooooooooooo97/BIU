@@ -67,3 +67,73 @@ test('system prompt is appended once per turn, not every step', async () => {
   const prompts = (await ctx.sessions.require(session.id)).events.filter((item) => item.type === 'system/prompt')
   assert.equal(prompts.length, 1)
 })
+
+test('agent-loop plugin config injects toolConcurrency and ctxBudget without mutating process.env', async () => {
+  const ctx = new Context()
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  await ctx.plugin(sessions)
+  await ctx.plugin(tools)
+  await ctx.plugin(systemPrompt)
+  await ctx.plugin(llm)
+  await ctx.plugin(agentLoop, { toolConcurrency: 1, ctxBudget: 12_000 })
+
+  assert.equal(ctx.agentLoop.config.toolConcurrency, 1)
+  assert.equal(ctx.agentLoop.config.ctxBudget, 12_000)
+
+  let inFlight = 0
+  let maxInFlight = 0
+  ctx.tools.register({
+    name: 'slow_read',
+    description: 'slow read',
+    execution: 'parallel',
+    parameters: { type: 'object', properties: {} },
+    execute: async () => {
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise((r) => setTimeout(r, 20))
+      inFlight -= 1
+      return 'ok'
+    },
+  })
+
+  const session = await ctx.sessions.create()
+  const loop = new AgentLoop(
+    ctx,
+    new ScriptedLlm([
+      {
+        content: null,
+        toolCalls: [
+          { id: 'c1', name: 'slow_read', arguments: '{}' },
+          { id: 'c2', name: 'slow_read', arguments: '{}' },
+        ],
+      },
+      { content: 'all done', toolCalls: [] },
+    ]),
+    session.id,
+    new AbortController().signal,
+    ctx.agentLoop.config,
+  )
+  await loop.run([{ kind: 'wake', text: 'go' }])
+  assert.equal(maxInFlight, 1, 'toolConcurrency: 1 must serialize parallel tools without env var')
+
+  // Contrast: toolConcurrency: 2 allows both parallel tools to overlap
+  maxInFlight = 0
+  const loop2 = new AgentLoop(
+    ctx,
+    new ScriptedLlm([
+      {
+        content: null,
+        toolCalls: [
+          { id: 'c3', name: 'slow_read', arguments: '{}' },
+          { id: 'c4', name: 'slow_read', arguments: '{}' },
+        ],
+      },
+      { content: 'all done 2', toolCalls: [] },
+    ]),
+    session.id,
+    new AbortController().signal,
+    { toolConcurrency: 2 },
+  )
+  await loop2.run([{ kind: 'wake', text: 'go2' }])
+  assert.equal(maxInFlight, 2, 'toolConcurrency: 2 must run parallel tools concurrently')
+})
