@@ -738,8 +738,6 @@ const CSS = `
 .fsdb-page-banner.is-repositioning .fsdb-banner-media{cursor:ns-resize}
 .fsdb-banner-img{display:block;width:100%;height:100%;object-fit:cover;pointer-events:none;transition:opacity .2s ease}
 .fsdb-banner-scrim{position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,rgba(15,23,42,.08) 0%,transparent 35%,transparent 72%,rgba(15,23,42,.18) 100%)}
-.fsdb-banner-credit{position:absolute;left:18px;bottom:14px;z-index:3;padding:3px 9px;border-radius:999px;background:rgba(15,23,42,.42);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);color:rgba(255,255,255,.92);font-size:11px;font-weight:500;letter-spacing:.01em;opacity:0;pointer-events:none;transition:opacity .16s ease}
-.fsdb-page-banner:hover .fsdb-banner-credit{opacity:1}
 .fsdb-banner-reposition-hint{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:4;padding:6px 14px;border-radius:999px;background:rgba(15,23,42,.68);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);color:#fff;font-size:12.5px;font-weight:500;pointer-events:none;box-shadow:0 6px 20px rgba(0,0,0,.22)}
 .fsdb-banner-right{position:absolute;left:auto;right:80px;top:16px;z-index:4;display:flex;flex-direction:column;align-items:flex-end;gap:8px;max-width:min(36rem,calc(100% - 160px));pointer-events:none}
 .fsdb-banner-right.is-visible{pointer-events:auto}

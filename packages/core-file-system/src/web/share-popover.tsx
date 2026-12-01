@@ -1,9 +1,17 @@
 import { readStorageString, removeStorageKey, writeStorageString } from '@biu/biu-ui/client-storage'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { ArrowPathIcon, CheckIcon, LinkIcon, ShareIcon } from '@heroicons/react/16/solid'
+import { useFloatingPosition } from '@biu/biu-ui/floating-position'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
-import { claimOverlayOpen, releaseOverlayOpen } from '@biu/biu-ui/overlay-portal'
+import {
+  OVERLAY_Z,
+  claimOverlayOpen,
+  overlayPortalRoot,
+  overlayZ,
+  releaseOverlayOpen,
+} from '@biu/biu-ui/overlay-portal'
 import { VIEWS_COLLECTION_PATH } from './database-path.ts'
 import {
   fetchRecordAccess,
@@ -89,9 +97,20 @@ export function ShareButton({
   localOnly?: boolean
 }) {
   const wrapRef = useRef<HTMLDivElement>(null)
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
   const overlayIdRef = useRef(Symbol('fsdb-share-button'))
   const [open, setOpen] = useState(false)
   const [hasActiveShare, setHasActiveShare] = useState(false)
+  const anchorEl = open ? buttonRef.current : null
+  const panelPos = useFloatingPosition(anchorEl, panelRef, {
+    placement: 'bottom-end',
+    offset: 8,
+    padding: 8,
+    fallbackWidth: 380,
+    fallbackHeight: 360,
+    enabled: open,
+  })
 
   useEffect(() => {
     if (!open) return
@@ -101,9 +120,9 @@ export function ShareButton({
         id: overlayId,
         group: SHARE_POPOVER_OVERLAY_GROUP,
         close: () => setOpen(false),
-        contentEl: () => wrapRef.current,
+        contentEl: () => panelRef.current ?? wrapRef.current,
       },
-      wrapRef.current,
+      buttonRef.current ?? wrapRef.current,
     )
     return () => releaseOverlayOpen(overlayId)
   }, [open])
@@ -177,6 +196,7 @@ export function ShareButton({
   return (
     <div className="fsdb-share-wrap" ref={wrapRef}>
       <button
+        ref={buttonRef}
         type="button"
         className={`${buttonClassName}${open || hasActiveShare ? ' is-active' : ''}`}
         style={hasActiveShare ? { color: 'var(--biu-color-emphasis)' } : undefined}
@@ -189,11 +209,29 @@ export function ShareButton({
       >
         <ShareIcon aria-hidden className="size-4" />
       </button>
-      {open ? (
-        <HeadlessDismiss onDismiss={() => setOpen(false)} insideRef={wrapRef}>
-          <SharePanel target={target} localOnly={localOnly} />
-        </HeadlessDismiss>
-      ) : null}
+      {open
+        ? createPortal(
+            <HeadlessDismiss
+              onDismiss={() => setOpen(false)}
+              inside={(node) => Boolean(wrapRef.current?.contains(node) || panelRef.current?.contains(node))}
+            >
+              <div
+                ref={panelRef}
+                className="fsdb-share-floating"
+                style={{
+                  position: 'fixed',
+                  top: panelPos.top,
+                  left: panelPos.left,
+                  maxHeight: panelPos.maxHeight,
+                  zIndex: overlayZ(OVERLAY_Z.popover, anchorEl),
+                }}
+              >
+                <SharePanel target={target} localOnly={localOnly} embedded />
+              </div>
+            </HeadlessDismiss>,
+            overlayPortalRoot(anchorEl) ?? document.body,
+          )
+        : null}
     </div>
   )
 }

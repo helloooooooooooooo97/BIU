@@ -306,8 +306,6 @@ export function PageBanner({
     setRepositioning(false)
   }
 
-  const creditText = banner?.kind === 'image' ? banner.credit || story?.credit : undefined
-
   return (
     <div
       className={`fsdb-page-banner${banner ? '' : ' is-empty'}${repositioning ? ' is-repositioning' : ''}`}
@@ -339,11 +337,6 @@ export function PageBanner({
             {repositioning && (
               <div className="fsdb-banner-reposition-hint" data-testid="fsdb-banner-reposition-hint">
                 上下拖动以调整封面位置
-              </div>
-            )}
-            {creditText && !repositioning && (
-              <div className="fsdb-banner-credit" aria-hidden="true">
-                {creditText}
               </div>
             )}
           </div>
