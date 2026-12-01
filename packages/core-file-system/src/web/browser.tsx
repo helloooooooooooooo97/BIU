@@ -213,6 +213,8 @@ import { markPaintedListReady, rememberPreviewTotalForView, resetPaintedListRead
 import { publishDataSidebar, releaseDataSidebar, type DataSidebarLive } from './data-sidebar-host.ts'
 import { useMemberDirectory } from './person-cell.tsx'
 import {
+  DEFAULT_VIEW_SORT_DIR,
+  DEFAULT_VIEW_SORT_FIELD,
   catalogLockFilters,
   displayNameForView,
   ephemeralFallbackView,
@@ -257,6 +259,25 @@ import {
   type FilterGroup,
   type SortRule,
 } from '../query-logic.ts'
+
+function isDefaultViewSortRules(rules: SortRule[], labelField = 'title') {
+  if (!isCustomSorts(rules, labelField)) return true
+  return (
+    rules.length === 1 &&
+    rules[0]?.field === DEFAULT_VIEW_SORT_FIELD &&
+    rules[0]?.dir === DEFAULT_VIEW_SORT_DIR
+  )
+}
+
+function isManualOrderSortRules(rules: SortRule[]) {
+  return rules.length === 1 && rules[0]?.field === 'sortOrder' && rules[0]?.dir === 'asc'
+}
+
+function withManualOrderSorts(rules: SortRule[], labelField = 'title'): SortRule[] {
+  if (isManualOrderSortRules(rules)) return rules
+  if (!isDefaultViewSortRules(rules, labelField)) return rules
+  return [{ id: 's:sortOrder', field: 'sortOrder', dir: 'asc' }, ...rules]
+}
 
 const SchemaFieldEditor = lazy(() => import('./schema-field.tsx').then((m) => ({ default: m.SchemaFieldEditor })))
 const VisibleColumnsFlyout = lazy(() => import('./column-order-menu.tsx').then((m) => ({ default: m.VisibleColumnsFlyout })))
@@ -1149,7 +1170,9 @@ export function CollectionBrowser({
     const reqQuery = pending?.fetchQuery ?? fetchQuery
     const reqSortField = pending?.sortField ?? sortField
     const reqSortDir = pending?.sortDir ?? sortDir
-    const reqSorts = pending?.sorts ?? sorts
+    const reqSorts = withManualOrderSorts(pending?.sorts ?? sorts, schemaRef.current?.labelField ?? 'title')
+    const reqEffectiveSortField = reqSorts[0]?.field ?? reqSortField
+    const reqEffectiveSortDir = reqSorts[0]?.dir ?? reqSortDir
     const reqFilters = pending?.queryFilters ?? queryFilters
     const reqGroupBy = pending?.groupBy ?? groupBy
     const reqPageSize = pageSize
@@ -1161,8 +1184,8 @@ export function CollectionBrowser({
     const listOpts = {
       path: dataPath,
       query: reqQuery,
-      sortField: reqSortField,
-      sortDir: reqSortDir,
+      sortField: reqEffectiveSortField,
+      sortDir: reqEffectiveSortDir,
       sorts: reqSorts,
       filters: reqFilters,
       columns: reqColumns,
@@ -2096,14 +2119,15 @@ export function CollectionBrowser({
             childBaseFilters = merged ?? undefined
           }
         }
+        const kidSorts = withManualOrderSorts(sorts, schemaRef.current?.labelField ?? 'title')
         const listed = await listTreeChildren({
           path: dataPath,
           parentKey: field,
           parentId: key,
           query: fetchQuery,
-          sortField,
-          sortDir,
-          sorts,
+          sortField: kidSorts[0]?.field ?? sortField,
+          sortDir: kidSorts[0]?.dir ?? sortDir,
+          sorts: kidSorts,
           filters: childBaseFilters,
           columns: listColumns,
           list: (input) => listCollection({ ...input, fresh: true }),
@@ -2355,11 +2379,12 @@ export function CollectionBrowser({
     })
   }, [])
 
-  const isManualSort = sorts.length === 1 && sorts[0]?.field === 'sortOrder' && sorts[0]?.dir === 'asc'
-  const hasExplicitSort = isCustomSorts(sorts, schema?.labelField ?? 'title') && !isManualSort
+  const labelFieldKey = schema?.labelField ?? 'title'
+  const isManualSort = isManualOrderSortRules(sorts)
+  const isDefaultViewSort = isDefaultViewSortRules(sorts, labelFieldKey)
+  const hasExplicitSort = !isDefaultViewSort && !isManualSort
   const canDragRows =
     mode === 'table' &&
-    !grouping &&
     !fetchQuery &&
     dataPath !== DATA_COLLECTION_PATH &&
     !hasExplicitSort &&
@@ -2373,7 +2398,12 @@ export function CollectionBrowser({
 
   const flatRowEntries = useMemo<FlatRowEntry[]>(() => {
     const out: FlatRowEntry[] = []
+    let activeGroupKey: string | undefined
     for (const node of tablePaintNodes) {
+      if (node.kind === 'group-head') {
+        activeGroupKey = node.groupKey
+        continue
+      }
       if (node.kind !== 'row') continue
       const row = node.row
       const pid = parentKey ? String(row[parentKey] ?? '').trim() : ''
@@ -2384,10 +2414,11 @@ export function CollectionBrowser({
         depth: node.depth,
         hasKids: node.hasKids,
         expanded: !node.fold,
+        ...(grouping ? { groupKey: activeGroupKey } : {}),
       })
     }
     return out
-  }, [parentKey, tablePaintNodes])
+  }, [grouping, parentKey, tablePaintNodes])
   const flatRowEntriesRef = useRef(flatRowEntries)
   flatRowEntriesRef.current = flatRowEntries
 
@@ -2406,19 +2437,26 @@ export function CollectionBrowser({
       const draggedEntry = entries.find((item) => item.id === draggedId)
       if (!draggedEntry) return
       const oldParentId = draggedEntry.parentId
+      const draggedGroupKey = draggedEntry.groupKey
       const plan = computeRowReorderPlan({
         entries,
         draggedId,
         drop,
         parentKey: canReparentRows ? pKey : null,
         siblingsForParent: (pid) => {
-          if (!pid) return visible
+          if (!pid) {
+            if (grouping && draggedGroupKey != null) {
+              const bucket = grouped.find((item) => (item.key || 'unset') === draggedGroupKey)
+              return bucket?.rows ?? []
+            }
+            return visible
+          }
           return treeKidsByParentRef.current[pid] ?? []
         },
       })
       if (!plan || !plan.patches.length) return
 
-      const manualRule: SortRule[] = [{ id: 's:sortOrder', field: 'sortOrder', dir: 'asc' }]
+      const manualRule = withManualOrderSorts(sorts, labelFieldKey)
       const patchById = new Map(plan.patches.map((item) => [item.id, item.patch]))
       const applyLocalPatches = (patchMap: Map<string, Record<string, unknown>>, nextParent: string, prevParent: string, movedParent: boolean) => {
         const mergeRow = (row: DbRecord) => {
@@ -2427,9 +2465,39 @@ export function CollectionBrowser({
         }
         const draggedUpdated = mergeRow(draggedEntry.row)
 
+        const updateBuckets = (oldRemainingCount: number) => {
+          if (!grouping) return
+          setGroupBuckets((prev) =>
+            prev.map((bucket) => {
+              const bKey = bucket.key || 'unset'
+              if (draggedGroupKey != null && bKey !== draggedGroupKey) return bucket
+              let nextRows = bucket.rows
+                .filter((row) => !(movedParent && prevParent === '' && String(row.id) === draggedId))
+                .map((row) => {
+                  let updated = mergeRow(row)
+                  if (movedParent && nextParent && String(updated.id) === nextParent) {
+                    updated = { ...updated, [TREE_HAS_KIDS]: true }
+                  }
+                  if (movedParent && prevParent && String(updated.id) === prevParent) {
+                    updated = { ...updated, [TREE_HAS_KIDS]: oldRemainingCount > 0 }
+                  }
+                  return updated
+                })
+              if (movedParent && !nextParent && !nextRows.some((row) => String(row.id) === draggedId)) {
+                nextRows = [...nextRows, draggedUpdated]
+              }
+              if (!nextParent || !movedParent) {
+                nextRows = sortRecordsBy(nextRows, manualRule)
+              }
+              return { ...bucket, rows: nextRows }
+            }),
+          )
+        }
+
         if (!movedParent) {
           if (!nextParent) {
             setItems((prev) => sortRecordsBy(prev.map(mergeRow), manualRule))
+            updateBuckets(0)
           } else {
             setTreeKidsByParent((prev) => {
               const bucket = prev[nextParent]
@@ -2460,6 +2528,7 @@ export function CollectionBrowser({
           }
           return sortRecordsBy(nextList, manualRule)
         })
+        updateBuckets(oldRemainingKids.length)
         setTreeKidsByParent((prev) => {
           const nextMap: Record<string, DbRecord[]> = {}
           for (const [k, list] of Object.entries(prev)) {
@@ -2490,9 +2559,6 @@ export function CollectionBrowser({
       }
 
       applyLocalPatches(patchById, plan.nextParentId, oldParentId, plan.parentChanged)
-      if (!isManualSort) {
-        applySorts(manualRule)
-      }
 
       try {
         quietUntil.current = Date.now() + 800
@@ -2519,7 +2585,7 @@ export function CollectionBrowser({
         void reload()
       }
     },
-    [canReparentRows, dataPath, isManualSort, parentKey, treeOn, visible],
+    [canReparentRows, dataPath, grouped, grouping, labelFieldKey, parentKey, reload, sorts, treeOn, visible],
   )
   const applyRowReorderRef = useRef(applyRowReorder)
   applyRowReorderRef.current = applyRowReorder
@@ -2528,8 +2594,7 @@ export function CollectionBrowser({
     (event: ReactPointerEvent<HTMLElement>, rowId: string) => {
       if (!canDragRows) return
       const entry = flatRowEntriesRef.current.find((item) => item.id === rowId)
-      const labelKey = schema?.labelField ?? 'title'
-      const label = String(entry?.row[labelKey] ?? entry?.row.title ?? rowId).trim() || rowId
+      const label = String(entry?.row[labelFieldKey] ?? entry?.row.title ?? rowId).trim() || rowId
       startTableRowDrag(event, {
         rowId,
         label,
@@ -2547,7 +2612,7 @@ export function CollectionBrowser({
         },
       })
     },
-    [canDragRows, canReparentRows, schema?.labelField, treeOn],
+    [canDragRows, canReparentRows, labelFieldKey, treeOn],
   )
 
   const renderRowGutter = useCallback(
@@ -2563,7 +2628,7 @@ export function CollectionBrowser({
           >
             <DndGrip />
           </button>
-        ) : hasExplicitSort && mode === 'table' && !grouping && !fetchQuery && dataPath !== DATA_COLLECTION_PATH ? (
+        ) : hasExplicitSort && mode === 'table' && !fetchQuery && dataPath !== DATA_COLLECTION_PATH ? (
           <span
             className="fsdb-row-drag is-disabled"
             aria-hidden="true"
@@ -2575,7 +2640,7 @@ export function CollectionBrowser({
         <RowCheck id={id} pickedIdSet={pickedIdSet} onTogglePicked={togglePicked} />
       </>
     ),
-    [canDragRows, canReparentRows, dataPath, fetchQuery, grouping, hasExplicitSort, mode, pickedIdSet, startRowDrag, togglePicked],
+    [canDragRows, canReparentRows, dataPath, fetchQuery, hasExplicitSort, mode, pickedIdSet, startRowDrag, togglePicked],
   )
 
   const checkDrawRef = useRef({
@@ -4457,6 +4522,7 @@ export function CollectionBrowser({
           tableResetKey={tableResetKey}
           cellViewStamp={columnViewsStamp}
           pickedCount={pickedIds.length}
+          canDragRows={canDragRows}
           checkLayoutExtra={checkLayoutExtra}
           tablePaintRef={tablePaintRef}
           tableChromeRef={tableChromeRef}

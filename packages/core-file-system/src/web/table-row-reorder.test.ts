@@ -198,3 +198,36 @@ test('tree cycle guard blocks dropping a parent onto itself or any descendant', 
   assert.equal(resolveRowDropTarget(entries, 'a', 1, 0.5, 0, { treeOn: true, allowReparent: true }), null)
   assert.equal(resolveRowDropTarget(entries, 'a', 2, 0.5, 0, { treeOn: true, allowReparent: true }), null)
 })
+
+test('grouped tree view allows intra-group reordering and blocks cross-group drops', () => {
+  const s1 = rec('s1', 'Shared Page', { updatedAt: 100 })
+  const w1 = rec('w1', 'Workspace 1', { updatedAt: 300 })
+  const w2 = rec('w2', 'Workspace 2', { updatedAt: 200 })
+  const entries: FlatRowEntry[] = [
+    { id: 's1', row: s1, parentId: '', depth: 0, hasKids: false, expanded: false, groupKey: 'shared' },
+    { id: 'w1', row: w1, parentId: '', depth: 0, hasKids: false, expanded: false, groupKey: 'workspace' },
+    { id: 'w2', row: w2, parentId: '', depth: 0, hasKids: false, expanded: false, groupKey: 'workspace' },
+  ]
+
+  // Cross-group drop (workspace -> shared) is rejected
+  assert.equal(resolveRowDropTarget(entries, 'w2', 0, 0.2, 0, { treeOn: true, allowReparent: true }), null)
+
+  // Intra-group drop (w2 before w1 inside workspace) succeeds
+  const drop = resolveRowDropTarget(entries, 'w2', 1, 0.1, 0, { treeOn: true, allowReparent: true })
+  assert.ok(drop)
+  assert.equal(drop.position, 'before')
+  const plan = computeRowReorderPlan({
+    entries,
+    draggedId: 'w2',
+    drop,
+    parentKey: 'parentId',
+    siblingsForParent: () => [w1, w2],
+  })
+  assert.ok(plan)
+  assert.equal(plan.patches.length, 1)
+  const ordered = sortRecordsBy(applyPatches([w1, w2], plan.patches), [
+    { id: 's:sortOrder', field: 'sortOrder', dir: 'asc' },
+    { id: 's:updatedAt', field: 'updatedAt', dir: 'desc' },
+  ])
+  assert.deepEqual(ordered.map((r) => r.id), ['w2', 'w1'])
+})
