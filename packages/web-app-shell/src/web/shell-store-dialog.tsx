@@ -26,6 +26,39 @@ type StoreRecordItem = {
   builtin?: boolean
 }
 
+type MarketplacePluginItem = {
+  id: string
+  name: string
+  blurb: string
+  version: string
+  minAppVersion?: string
+  author: string
+  authorUrl: string
+  repository?: string
+  license?: string
+  tags: string[]
+  hasWeb: boolean
+  hasHost: boolean
+  headless?: boolean
+  source: 'instance' | 'github'
+  downloadKind: 'instance-release' | 'github-release-zip' | 'github-repo'
+  sha256?: string
+  installed: boolean
+  running: boolean
+  builtin: boolean
+  installedVersion?: string
+  compatible: boolean
+  incompatibleReason?: string
+}
+
+type MarketplaceResponse = {
+  registryUrl?: string
+  registrySource?: 'remote' | 'local-fallback' | 'unavailable'
+  registryError?: string
+  items?: MarketplacePluginItem[]
+  error?: string
+}
+
 const STORE_CATEGORIES: Array<{
   key: StoreCategory
   label: string
@@ -94,11 +127,93 @@ export function ShellStoreDialog({
   const [items, setItems] = useState<StoreRecordItem[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [marketItems, setMarketItems] = useState<MarketplacePluginItem[]>([])
+  const [marketLoading, setMarketLoading] = useState(false)
+  const [marketError, setMarketError] = useState('')
+  const [marketNotice, setMarketNotice] = useState('')
+  const [marketSource, setMarketSource] = useState<'remote' | 'local-fallback' | 'unavailable'>('unavailable')
+  const [busyPluginId, setBusyPluginId] = useState('')
+  const [githubUrl, setGithubUrl] = useState('')
+  const [githubImporting, setGithubImporting] = useState(false)
 
   const activeCategory = useMemo(
     () => STORE_CATEGORIES.find((item) => item.key === tab) ?? STORE_CATEGORIES[0],
     [tab],
   )
+
+  const loadMarketplace = async (refresh = false) => {
+    setMarketLoading(true)
+    setMarketError('')
+    try {
+      const res = await apiFetch(`/api/plugin-store/marketplace${refresh ? '?refresh=1' : ''}`)
+      const body = (await res.json().catch(() => ({}))) as MarketplaceResponse
+      if (!res.ok) throw new Error(body.error || '无法读取公共插件商店')
+      setMarketItems(Array.isArray(body.items) ? body.items : [])
+      setMarketSource(body.registrySource ?? 'unavailable')
+      if (body.registryError && (!body.items || body.items.length === 0)) {
+        setMarketError(body.registryError)
+      }
+    } catch (err) {
+      setMarketItems([])
+      setMarketError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setMarketLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!open || scopeTab !== 'marketplace' || tab !== 'plugins') return
+    void loadMarketplace(false)
+  }, [open, scopeTab, tab])
+
+  const installMarketplacePlugin = async (item: MarketplacePluginItem) => {
+    setBusyPluginId(item.id)
+    setMarketError('')
+    setMarketNotice('')
+    try {
+      const res = await apiFetch('/api/plugin-store/install-registry', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: item.id, autoStart: true }),
+      })
+      const body = (await res.json().catch(() => ({}))) as { error?: string; versionLabel?: string }
+      if (!res.ok) throw new Error(body.error || `安装失败 (HTTP ${res.status})`)
+      setMarketNotice(`已安装并启用 ${item.name}${body.versionLabel ? ` (${body.versionLabel})` : ''}`)
+      await loadMarketplace(false)
+    } catch (err) {
+      setMarketError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyPluginId('')
+    }
+  }
+
+  const importFromGitHub = async () => {
+    const raw = githubUrl.trim()
+    if (!raw) return
+    setGithubImporting(true)
+    setMarketError('')
+    setMarketNotice('')
+    try {
+      const res = await apiFetch('/api/plugin-store/import-github', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ url: raw, autoStart: true }),
+      })
+      const body = (await res.json().catch(() => ({}))) as {
+        id?: string
+        versionLabel?: string
+        error?: string
+      }
+      if (!res.ok) throw new Error(body.error || `导入失败 (HTTP ${res.status})`)
+      setGithubUrl('')
+      setMarketNotice(`已从 GitHub 导入并启用 ${body.id ?? ''}${body.versionLabel ? ` (${body.versionLabel})` : ''}`)
+      await loadMarketplace(false)
+    } catch (err) {
+      setMarketError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setGithubImporting(false)
+    }
+  }
 
   useEffect(() => {
     if (!open) return
@@ -160,6 +275,19 @@ export function ShellStoreDialog({
         item.id.toLowerCase().includes(q),
     )
   }, [items, query])
+
+  const filteredMarketItems = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return marketItems
+    return marketItems.filter(
+      (item) =>
+        item.name.toLowerCase().includes(q) ||
+        item.blurb.toLowerCase().includes(q) ||
+        item.id.toLowerCase().includes(q) ||
+        item.author.toLowerCase().includes(q) ||
+        item.tags.some((t) => t.toLowerCase().includes(q)),
+    )
+  }, [marketItems, query])
 
   if (!open) return null
 
@@ -353,6 +481,148 @@ export function ShellStoreDialog({
                         </p>
                       </button>
                     ))}
+                  </div>
+                )}
+              </div>
+            ) : tab === 'plugins' ? (
+              <div className="mt-4 space-y-3" data-testid="store-marketplace-pane">
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-(--biu-color-border) p-2.5">
+                  <input
+                    type="text"
+                    value={githubUrl}
+                    onChange={(event) => setGithubUrl(event.target.value)}
+                    placeholder="粘贴 GitHub 插件链接（owner/repo、/tree/main/subdir 或 Release .zip）"
+                    aria-label="GitHub 插件链接"
+                    data-testid="store-github-url-input"
+                    className="min-w-[200px] flex-1 rounded-md border border-(--biu-color-border) bg-transparent px-2.5 py-1 text-[12px] text-(--biu-color-text) outline-none focus:border-(--biu-color-emphasis)"
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault()
+                        void importFromGitHub()
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    data-testid="store-github-import-btn"
+                    disabled={githubImporting || !githubUrl.trim()}
+                    className="inline-flex shrink-0 items-center rounded-md border border-(--biu-color-emphasis-border) bg-(--biu-color-emphasis-muted) px-2.5 py-1 text-[12px] font-medium text-(--biu-color-emphasis) disabled:opacity-45"
+                    onClick={() => void importFromGitHub()}
+                  >
+                    {githubImporting ? '拉取中…' : '从 GitHub 导入'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={marketLoading}
+                    className="inline-flex shrink-0 items-center rounded-md border border-(--biu-color-border) bg-transparent px-2.5 py-1 text-[12px] text-(--biu-color-text-muted) hover:bg-(--biu-color-surface-subtle) disabled:opacity-45"
+                    onClick={() => void loadMarketplace(true)}
+                  >
+                    刷新目录
+                  </button>
+                </div>
+
+                {marketError ? (
+                  <div className="rounded-lg border border-(--biu-color-danger) px-3 py-2 text-[12px] text-(--biu-color-danger)">
+                    {marketError}
+                  </div>
+                ) : null}
+                {marketNotice ? (
+                  <div className="rounded-lg border border-(--biu-color-emphasis-border) bg-(--biu-color-emphasis-muted) px-3 py-2 text-[12px] text-(--biu-color-emphasis)">
+                    {marketNotice}
+                  </div>
+                ) : null}
+
+                {marketLoading && marketItems.length === 0 ? (
+                  <div className="py-8 text-center text-[13px] text-(--biu-color-text-muted)">
+                    正在从 GitHub 与公共商店加载插件目录…
+                  </div>
+                ) : filteredMarketItems.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-(--biu-color-border) p-6 text-center">
+                    <p className="text-[13px] font-medium text-(--biu-color-text)">
+                      {query.trim() ? '没有匹配的公共插件' : '暂无可安装的公共插件'}
+                    </p>
+                    <p className="mt-1.5 text-[12px] leading-5 text-(--biu-color-text-muted)">
+                      你可以直接在上方粘贴 GitHub 仓库、子目录或 Release .zip 链接一键导入。
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-[11px] text-(--biu-color-text-muted)">
+                      <span>
+                        共 {filteredMarketItems.length} 个公共插件
+                        {marketSource === 'local-fallback' ? '（离线使用内置索引）' : ''}
+                      </span>
+                      <span>支持 GitHub Release 预打包 .zip（SHA-256 校验）与源码子目录</span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {filteredMarketItems.map((item) => {
+                        const busy = busyPluginId === item.id
+                        return (
+                          <div
+                            key={item.id}
+                            data-testid={`store-market-item-${item.id}`}
+                            className="flex flex-col justify-between gap-2 rounded-lg border border-(--biu-color-border) p-3"
+                          >
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="truncate text-[13px] font-medium text-(--biu-color-text)">
+                                  {item.name}
+                                </span>
+                                <span className="shrink-0 rounded-full border border-(--biu-color-border) px-2 py-0.5 text-[10.5px] text-(--biu-color-text-muted)">
+                                  {item.source === 'instance' ? '全站公共' : 'GitHub'} · v{item.version.replace(/^v/i, '')}
+                                </span>
+                              </div>
+                              <p className="line-clamp-2 text-[12px] leading-4 text-(--biu-color-text-muted)">
+                                {item.blurb || '无描述'}
+                              </p>
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-(--biu-color-text-muted)">
+                                {item.author ? <span>{item.author}</span> : null}
+                                {item.hasHost ? (
+                                  <span className="rounded border border-(--biu-color-border) px-1 text-[10px]">
+                                    含 Host
+                                  </span>
+                                ) : (
+                                  <span className="rounded border border-(--biu-color-border) px-1 text-[10px]">
+                                    纯前端
+                                  </span>
+                                )}
+                                {item.sha256 ? (
+                                  <span className="rounded border border-(--biu-color-border) px-1 text-[10px]">
+                                    SHA-256
+                                  </span>
+                                ) : null}
+                              </div>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 pt-1">
+                              {item.incompatibleReason ? (
+                                <span className="text-[11px] text-(--biu-color-text-muted)">
+                                  {item.incompatibleReason}
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-(--biu-color-text-muted)">
+                                  {item.installed ? (item.running ? '已安装 · 运行中' : '已安装') : '可安装'}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                data-testid={`store-market-install-${item.id}`}
+                                disabled={busy || !item.compatible || (item.installed && item.running)}
+                                className="shrink-0 rounded-md border border-(--biu-color-emphasis-border) bg-(--biu-color-emphasis-muted) px-2.5 py-1 text-[11.5px] font-medium text-(--biu-color-emphasis) disabled:opacity-45"
+                                onClick={() => void installMarketplacePlugin(item)}
+                              >
+                                {busy
+                                  ? '安装中…'
+                                  : item.installed && item.running
+                                    ? '已启用'
+                                    : item.installed
+                                      ? '启用'
+                                      : '安装'}
+                              </button>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
                   </div>
                 )}
               </div>

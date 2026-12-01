@@ -9,10 +9,21 @@ import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import { declaredStoreShell, parseStoreShell, requireDeclaredShell, type StoreShell } from '../shell.ts'
 import { verifyWebPluginContract, type WebContractReport, type WebContractSource } from './web-verify.ts'
 
+export type StoreManifestContributes = {
+  blocks?: string[]
+  views?: string[]
+  window?: boolean
+}
+
 export type PluginCreateInput = {
   id: string
   name: string
   blurb?: string
+  version?: string
+  minAppVersion?: string
+  repository?: string
+  license?: string
+  contributes?: StoreManifestContributes
   tags?: string[]
   author?: string
   authorUrl?: string
@@ -28,6 +39,11 @@ export type StoreManifestFields = {
   id: string
   name: string
   blurb: string
+  version?: string
+  minAppVersion?: string
+  repository?: string
+  license?: string
+  contributes?: StoreManifestContributes
   tags: string[]
   author: string
   authorUrl: string
@@ -51,17 +67,44 @@ export function parseTags(value: unknown): string[] {
   return [...new Set(list.map((item) => String(item).trim()).filter(Boolean))]
 }
 
+function parseContributes(raw: unknown): StoreManifestContributes | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const rec = raw as Record<string, unknown>
+  const blocks = Array.isArray(rec.blocks) ? [...new Set(rec.blocks.map((x) => String(x ?? '').trim()).filter(Boolean))] : undefined
+  const views = Array.isArray(rec.views) ? [...new Set(rec.views.map((x) => String(x ?? '').trim()).filter(Boolean))] : undefined
+  const window = typeof rec.window === 'boolean' ? rec.window : undefined
+  if (!blocks?.length && !views?.length && window === undefined) return undefined
+  return {
+    ...(blocks?.length ? { blocks } : {}),
+    ...(views?.length ? { views } : {}),
+    ...(window !== undefined ? { window } : {}),
+  }
+}
+
 export function buildStoreManifest(
-  input: Pick<PluginCreateInput, 'id' | 'name' | 'blurb' | 'tags' | 'author' | 'authorUrl' | 'shell' | 'headless' | 'builtin'>,
+  input: Pick<
+    PluginCreateInput,
+    'id' | 'name' | 'blurb' | 'version' | 'minAppVersion' | 'repository' | 'license' | 'contributes' | 'tags' | 'author' | 'authorUrl' | 'shell' | 'headless' | 'builtin'
+  >,
   existing?: Partial<StoreManifestFields>,
   now = Date.now(),
 ): StoreManifestFields {
   const createdAt = Number(existing?.createdAt)
   const headless = Boolean(input.headless ?? existing?.headless)
+  const version = String(input.version ?? existing?.version ?? '').trim()
+  const minAppVersion = String(input.minAppVersion ?? existing?.minAppVersion ?? '').trim()
+  const repository = String(input.repository ?? existing?.repository ?? '').trim()
+  const license = String(input.license ?? existing?.license ?? '').trim()
+  const contributes = parseContributes(input.contributes ?? existing?.contributes)
   return {
     id: String(input.id).trim(),
     name: String(input.name).trim(),
     blurb: String(input.blurb ?? existing?.blurb ?? '').trim() || String(input.name).trim(),
+    ...(version ? { version } : {}),
+    ...(minAppVersion ? { minAppVersion } : {}),
+    ...(repository ? { repository } : {}),
+    ...(license ? { license } : {}),
+    ...(contributes ? { contributes } : {}),
     tags: input.tags?.length ? parseTags(input.tags) : parseTags(existing?.tags),
     author: String(input.author ?? existing?.author ?? '').trim(),
     authorUrl: String(input.authorUrl ?? existing?.authorUrl ?? '').trim(),
@@ -85,6 +128,16 @@ export function parseStoreManifest(raw: unknown): StoreManifestFields {
       id,
       name,
       blurb: data.blurb != null ? String(data.blurb) : undefined,
+      version: data.version != null ? String(data.version) : undefined,
+      minAppVersion:
+        data.minAppVersion != null
+          ? String(data.minAppVersion)
+          : data.min_app_version != null
+            ? String(data.min_app_version)
+            : undefined,
+      repository: data.repository != null ? String(data.repository) : undefined,
+      license: data.license != null ? String(data.license) : undefined,
+      contributes: parseContributes(data.contributes),
       tags: parseTags(data.tags),
       author: data.author != null ? String(data.author) : undefined,
       authorUrl: data.authorUrl != null ? String(data.authorUrl) : data.author_url != null ? String(data.author_url) : undefined,

@@ -96,6 +96,35 @@ test('ShellSettingsPublicPlugins renders pending submissions, approves public pl
     await waitFor(() => {
       assert.ok(view.container.querySelector('[data-public-plugin-card="community-calc"]'))
     })
+
+    // 点击「从 GitHub 导入」，提交 URL 与可选 SHA-256，POST /api/plugin-store/import-github（submitPublic: true）
+    const ghToggleBtn = Array.from(view.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('从 GitHub 导入'),
+    )
+    assert.ok(ghToggleBtn)
+    fireEvent.click(ghToggleBtn)
+
+    const urlInput = view.container.querySelector('[data-testid="public-plugins-github-url"]') as HTMLInputElement | null
+    const shaInput = view.container.querySelector('[data-testid="public-plugins-github-sha256"]') as HTMLInputElement | null
+    const submitBtn = view.container.querySelector('[data-testid="public-plugins-github-submit"]') as HTMLButtonElement | null
+    assert.ok(urlInput && shaInput && submitBtn)
+
+    fireEvent.change(urlInput, {
+      target: { value: 'https://github.com/alice/biu-demo/releases/download/v1.0.0/biu-demo.zip' },
+    })
+    fireEvent.change(shaInput, { target: { value: 'a'.repeat(64) } })
+    fireEvent.click(submitBtn)
+
+    await waitFor(() => {
+      assert.ok(calls.some((c) => c.url.includes('/api/plugin-store/import-github') && c.method === 'POST'))
+    })
+    const ghCall = calls.find((c) => c.url.includes('/api/plugin-store/import-github'))
+    assert.deepEqual(JSON.parse(ghCall?.body ?? '{}'), {
+      url: 'https://github.com/alice/biu-demo/releases/download/v1.0.0/biu-demo.zip',
+      sha256: 'a'.repeat(64),
+      submitPublic: true,
+      note: 'GitHub 导入：https://github.com/alice/biu-demo/releases/download/v1.0.0/biu-demo.zip',
+    })
   } finally {
     globalThis.fetch = origFetch
   }
