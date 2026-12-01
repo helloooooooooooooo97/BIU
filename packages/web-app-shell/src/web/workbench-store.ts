@@ -2,11 +2,14 @@ import { useSyncExternalStore } from 'react'
 import { registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
 import { normalizeInspectorBind, type SessionInspectorBind } from '@biu/type-session'
+import { getInspectorCaption } from './inspector-captions.ts'
+import { slotTabId } from './inspector-panels.ts'
 
 export const INDEPENDENT_INSPECTOR_BIND_KEY = 'biu.inspector.independent.bind'
 export const INSPECTOR_MODE_STORAGE_KEY = 'biu.inspector.mode'
 export const CUSTOM_WORKBENCHES_STORAGE_KEY = 'biu.inspector.workbenches'
 export const ACTIVE_WORKBENCH_ID_STORAGE_KEY = 'biu.inspector.activeWorkbenchId'
+export const AGENT_WORKBENCH_SNAPSHOTS_KEY = 'biu.inspector.agentSnapshots'
 export const DEFAULT_CUSTOM_WORKBENCH_ID = 'default'
 
 export type InspectorFollowMode = 'follow' | 'independent'
@@ -19,10 +22,67 @@ export interface CustomWorkbench {
   bind?: SessionInspectorBind
 }
 
+export interface AgentWorkbenchSnapshot {
+  tab: string
+  opened: string[]
+}
+
 export interface WorkbenchStoreState {
   mode: InspectorFollowMode
   activeWorkbenchId: string
   workbenches: CustomWorkbench[]
+  agentSnapshots: Record<string, AgentWorkbenchSnapshot>
+}
+
+/** 拖拽重排已打开标签页列表（纯函数，不修改原数组）。 */
+export function reorderOpenedTabs(
+  opened: readonly string[],
+  sourceId: string,
+  targetId: string,
+  position: 'before' | 'after',
+): string[] {
+  if (!sourceId || !targetId || sourceId === targetId) return [...opened]
+  const from = opened.indexOf(sourceId)
+  const to = opened.indexOf(targetId)
+  if (from < 0 || to < 0) return [...opened]
+  const next = opened.filter((id) => id !== sourceId)
+  const targetIdx = next.indexOf(targetId)
+  if (targetIdx < 0) return [...opened]
+  const insertAt = position === 'after' ? targetIdx + 1 : targetIdx
+  next.splice(insertAt, 0, sourceId)
+  if (next.length === opened.length && next.every((id, idx) => id === opened[idx])) {
+    return [...opened]
+  }
+  return next
+}
+
+const KNOWN_COLLECTION_LABELS: Record<string, string> = {
+  '/data': '数据',
+  '/pages': '页面',
+  '/agents': '代理',
+  '/channels': '聊天',
+  '/tags': '标签',
+  '/plugins': '插件',
+  '/skills': '技能',
+  '/mcp': 'MCP',
+  '/workspace-members': '成员',
+  '/views': '视图',
+  '/page-blocks': '页面块',
+}
+
+/** 为侧栏二级标签页生成可读名称：优先读取已挂载标签页的实时 caption，否则回退到集合中文名或路径末段。 */
+export function workbenchTabLabel(paneId: string): string {
+  const caption = getInspectorCaption(paneId)
+  if (caption?.label?.trim()) return caption.label.trim()
+  const base = slotTabId(paneId)
+  if (!base || base === 'catalog') return '数据目录'
+  if (base.startsWith('database:')) {
+    const path = base.slice('database:'.length)
+    if (KNOWN_COLLECTION_LABELS[path]) return KNOWN_COLLECTION_LABELS[path]
+    const seg = path.split('/').filter(Boolean).pop()
+    return seg || '数据'
+  }
+  return base
 }
 
 export function readInspectorMode(): InspectorFollowMode {
@@ -135,7 +195,48 @@ function writeStoredActiveWorkbenchId(id: string) {
   }
 }
 
+function readStoredAgentSnapshots(): Record<string, AgentWorkbenchSnapshot> {
+  try {
+    const raw = readStorageString(AGENT_WORKBENCH_SNAPSHOTS_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return {}
+    const out: Record<string, AgentWorkbenchSnapshot> = {}
+    for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!key || !val || typeof val !== 'object') continue
+      const rec = val as Record<string, unknown>
+      const opened = Array.isArray(rec.opened)
+        ? rec.opened.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+        : []
+      const tab = typeof rec.tab === 'string' ? rec.tab : ''
+      out[key] = { tab, opened }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function writeStoredAgentSnapshots(snapshots: Record<string, AgentWorkbenchSnapshot>) {
+  try {
+    writeStorageString(AGENT_WORKBENCH_SNAPSHOTS_KEY, JSON.stringify(snapshots))
+  } catch {
+    /* ignore */
+  }
+}
+
+function sameStringArray(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  const la = a ?? []
+  const lb = b ?? []
+  if (la.length !== lb.length) return false
+  for (let i = 0; i < la.length; i++) {
+    if (la[i] !== lb[i]) return false
+  }
+  return true
+}
+
 let state: WorkbenchStoreState | null = null
+let pendingAgentTabTarget: { sessionId: string; tabId: string } | null = null
 const listeners = new Set<() => void>()
 
 function ensureState(): WorkbenchStoreState {
@@ -146,6 +247,7 @@ function ensureState(): WorkbenchStoreState {
     mode: readInspectorMode(),
     activeWorkbenchId,
     workbenches,
+    agentSnapshots: readStoredAgentSnapshots(),
   }
   return state
 }
@@ -160,16 +262,21 @@ function emit() {
   }
 }
 
-function commit(next: WorkbenchStoreState, opts: { persistMode?: boolean; persistList?: boolean; persistActive?: boolean } = {}) {
+function commit(
+  next: WorkbenchStoreState,
+  opts: { persistMode?: boolean; persistList?: boolean; persistActive?: boolean; persistAgents?: boolean } = {},
+) {
   state = next
   if (opts.persistMode) writeInspectorMode(next.mode)
   if (opts.persistList) writeStoredWorkbenches(next.workbenches)
   if (opts.persistActive) writeStoredActiveWorkbenchId(next.activeWorkbenchId)
+  if (opts.persistAgents) writeStoredAgentSnapshots(next.agentSnapshots)
   emit()
 }
 
 registerWorkspaceCache('workbench-store', () => {
   state = null
+  pendingAgentTabTarget = null
   emit()
 })
 
@@ -208,7 +315,7 @@ export function setWorkbenchMode(mode: InspectorFollowMode) {
   }
   if (cur.mode === mode && cur.activeWorkbenchId === activeWorkbenchId && !listChanged) return
   commit(
-    { mode, activeWorkbenchId, workbenches },
+    { ...cur, mode, activeWorkbenchId, workbenches },
     { persistMode: true, persistList: listChanged, persistActive: cur.activeWorkbenchId !== activeWorkbenchId },
   )
 }
@@ -234,6 +341,7 @@ export function createCustomWorkbench(customName?: string): CustomWorkbench {
   const workbenches = [...cur.workbenches, created]
   commit(
     {
+      ...cur,
       mode: 'independent',
       activeWorkbenchId: id,
       workbenches,
@@ -274,6 +382,7 @@ export function deleteCustomWorkbench(id: string): boolean {
   }
   commit(
     {
+      ...cur,
       mode: nextMode,
       activeWorkbenchId: nextActive,
       workbenches,
@@ -283,28 +392,74 @@ export function deleteCustomWorkbench(id: string): boolean {
   return true
 }
 
-export function selectCustomWorkbench(id: string) {
+export function selectCustomWorkbench(id: string, targetTabId?: string) {
   const cur = ensureState()
   const target = cur.workbenches.find((item) => item.id === id)
   if (!target) return
+  const alreadyHere = cur.mode === 'independent' && cur.activeWorkbenchId === target.id
+  let workbenches = cur.workbenches
+  let nextBind = target.bind
+  let listChanged = false
+  if (targetTabId && !alreadyHere) {
+    const prevOpened = target.bind?.opened ?? []
+    nextBind = {
+      ...(target.bind ?? {}),
+      tab: targetTabId,
+      opened: prevOpened.includes(targetTabId) ? prevOpened : [...prevOpened, targetTabId],
+    }
+    workbenches = cur.workbenches.map((item) =>
+      item.id === target.id ? { ...item, bind: nextBind, updatedAt: Date.now() } : item,
+    )
+    listChanged = true
+  }
   commit(
     {
       ...cur,
       mode: 'independent',
       activeWorkbenchId: target.id,
+      workbenches,
     },
-    { persistMode: cur.mode !== 'independent', persistActive: cur.activeWorkbenchId !== target.id },
+    { persistMode: cur.mode !== 'independent', persistList: listChanged, persistActive: cur.activeWorkbenchId !== target.id },
   )
-  writeLegacyIndependentBind(target.bind)
+  writeLegacyIndependentBind(nextBind)
   requestOpenInspectorPane()
+  if (targetTabId && alreadyHere && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('biu:inspector-tab', { detail: targetTabId }))
+  }
 }
 
-export function selectAgentWorkbench() {
+export function selectAgentWorkbench(sessionId?: string, targetTabId?: string) {
   const cur = ensureState()
+  if (sessionId && targetTabId) {
+    pendingAgentTabTarget = { sessionId, tabId: targetTabId }
+  }
   if (cur.mode !== 'follow') {
     commit({ ...cur, mode: 'follow' }, { persistMode: true })
   }
   requestOpenInspectorPane()
+  if (targetTabId && cur.mode === 'follow' && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('biu:inspector-tab', { detail: targetTabId }))
+  }
+}
+
+export function consumePendingAgentTab(sessionId: string): string | null {
+  if (!pendingAgentTabTarget || pendingAgentTabTarget.sessionId !== sessionId) return null
+  const tabId = pendingAgentTabTarget.tabId
+  pendingAgentTabTarget = null
+  return tabId
+}
+
+export function syncAgentWorkbenchSnapshot(sessionId: string, snapshot: AgentWorkbenchSnapshot) {
+  const id = String(sessionId ?? '').trim()
+  if (!id) return
+  const cur = ensureState()
+  const prev = cur.agentSnapshots[id]
+  if (prev && prev.tab === snapshot.tab && sameStringArray(prev.opened, snapshot.opened)) return
+  const agentSnapshots = {
+    ...cur.agentSnapshots,
+    [id]: { tab: snapshot.tab, opened: [...snapshot.opened] },
+  }
+  commit({ ...cur, agentSnapshots }, { persistAgents: true })
 }
 
 export function getCustomWorkbenchBind(id?: string): SessionInspectorBind | undefined {
@@ -319,6 +474,11 @@ export function saveCustomWorkbenchBind(id: string, bind: SessionInspectorBind) 
   const normalized = normalizeInspectorBind(bind) ?? {}
   let workbenches = cur.workbenches
   const idx = workbenches.findIndex((item) => item.id === id)
+  const prevBind = idx >= 0 ? workbenches[idx]!.bind : undefined
+  const tabsChanged =
+    !prevBind ||
+    (prevBind.tab ?? '') !== (normalized.tab ?? '') ||
+    !sameStringArray(prevBind.opened, normalized.opened)
   if (idx >= 0) {
     workbenches = workbenches.map((item) =>
       item.id === id ? { ...item, bind: normalized, updatedAt: Date.now() } : item,
@@ -328,15 +488,17 @@ export function saveCustomWorkbenchBind(id: string, bind: SessionInspectorBind) 
   } else {
     return
   }
-  // 同步更新内存和存储，不触发不必要的重渲染循环（仅更新本地存储与内存对象引用）
   state = { ...cur, workbenches }
   writeStoredWorkbenches(workbenches)
   if (cur.activeWorkbenchId === id) {
     writeLegacyIndependentBind(normalized)
   }
+  // 当打开的标签页列表或激活标签变更时通知订阅者，让侧栏「浏览」二级标签列表实时同步
+  if (tabsChanged) emit()
 }
 
 export function resetWorkbenchStoreForTests() {
   state = null
+  pendingAgentTabTarget = null
   emit()
 }

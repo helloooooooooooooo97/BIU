@@ -37,6 +37,7 @@ import {
   INDEPENDENT_INSPECTOR_BIND_KEY,
   INSPECTOR_MODE_STORAGE_KEY,
   readInspectorMode,
+  reorderOpenedTabs,
   saveCustomWorkbenchBind,
   setWorkbenchMode,
   useWorkbenchState,
@@ -616,6 +617,36 @@ export const SessionInspector = memo(function SessionInspector({
   tabActionsRef.current.setTab = setTab
   tabActionsRef.current.close = closeOpenedTab
 
+  const draggingTabIdRef = useRef<string | null>(null)
+  const dropIndicatorRef = useRef<{ id: string; position: 'before' | 'after' } | null>(null)
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null)
+  const [dropIndicator, setDropIndicator] = useState<{ id: string; position: 'before' | 'after' } | null>(null)
+
+  const clearTabDrag = () => {
+    draggingTabIdRef.current = null
+    dropIndicatorRef.current = null
+    setDraggingTabId(null)
+    setDropIndicator(null)
+  }
+
+  const resolveTabDropPosition = (
+    event: { clientX: number; currentTarget: HTMLElement },
+  ): 'before' | 'after' => {
+    const rect = event.currentTarget.getBoundingClientRect()
+    if (rect.width > 0 && event.clientX < rect.left + rect.width / 2) return 'before'
+    return 'after'
+  }
+
+  const handleTabDrop = (sourceId: string, targetId: string, position: 'before' | 'after') => {
+    clearTabDrag()
+    if (!sourceId || !targetId || sourceId === targetId) return
+    const current = openedRef.current
+    const next = reorderOpenedTabs(current, sourceId, targetId, position)
+    if (next.length !== current.length || next.some((id, idx) => id !== current[idx])) {
+      persistOpened(next)
+    }
+  }
+
   return (
     <>
       {open && overlay ? (
@@ -704,23 +735,27 @@ export const SessionInspector = memo(function SessionInspector({
           {headerTabs.map((item) => {
             const active = tab === item.id
             const Tab = item.Tab
-            if (Tab) {
-              const raw = (item.entry?.props?.() ?? {}) as Record<string, unknown>
-              const handlers = getTabHandlers(item.id)
-              return (
-                <Tab
-                  key={item.id}
-                  {...inspectorViewProps(raw)}
-                  active={active}
-                  onActivate={handlers.onActivate}
-                  onClose={handlers.onClose}
-                  paneId={item.id}
-                />
-              )
-            }
-            return (
+            const isDragging = draggingTabId === item.id
+            const dropPos = dropIndicator?.id === item.id ? dropIndicator.position : null
+            const slotClass = `inspector-tab-drag-slot${isDragging ? ' is-dragging' : ''}${
+              dropPos === 'before' ? ' is-drop-before' : dropPos === 'after' ? ' is-drop-after' : ''
+            }`
+            const content = Tab ? (
+              (() => {
+                const raw = (item.entry?.props?.() ?? {}) as Record<string, unknown>
+                const handlers = getTabHandlers(item.id)
+                return (
+                  <Tab
+                    {...inspectorViewProps(raw)}
+                    active={active}
+                    onActivate={handlers.onActivate}
+                    onClose={handlers.onClose}
+                    paneId={item.id}
+                  />
+                )
+              })()
+            ) : (
               <div
-                key={item.id}
                 role="tab"
                 aria-selected={active}
                 className={`inspector-tab${active ? ' is-active' : ''}`}
@@ -751,6 +786,61 @@ export const SessionInspector = memo(function SessionInspector({
                     <XMarkIcon {...chromeIcon} />
                   </button>
                 </span>
+              </div>
+            )
+            return (
+              <div
+                key={item.id}
+                className={slotClass}
+                draggable
+                data-testid={`inspector-tab-slot-${item.id}`}
+                onDragStart={(event) => {
+                  draggingTabIdRef.current = item.id
+                  setDraggingTabId(item.id)
+                  try {
+                    event.dataTransfer?.setData('text/plain', item.id)
+                    if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+                  } catch {
+                    // ignore in synthetic test environments
+                  }
+                }}
+                onDragOver={(event) => {
+                  const sourceId = draggingTabIdRef.current
+                  if (!sourceId || sourceId === item.id) return
+                  event.preventDefault()
+                  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+                  const position = resolveTabDropPosition(event)
+                  const nextIndicator = { id: item.id, position }
+                  dropIndicatorRef.current = nextIndicator
+                  setDropIndicator((prev) =>
+                    prev?.id === item.id && prev.position === position ? prev : nextIndicator,
+                  )
+                }}
+                onDragLeave={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                    if (dropIndicatorRef.current?.id === item.id) dropIndicatorRef.current = null
+                    setDropIndicator((prev) => (prev?.id === item.id ? null : prev))
+                  }
+                }}
+                onDrop={(event) => {
+                  event.preventDefault()
+                  const sourceId =
+                    draggingTabIdRef.current ||
+                    (() => {
+                      try {
+                        return event.dataTransfer?.getData('text/plain') || ''
+                      } catch {
+                        return ''
+                      }
+                    })()
+                  const indicator = dropIndicatorRef.current
+                  const position =
+                    indicator?.id === item.id ? indicator.position : resolveTabDropPosition(event)
+                  handleTabDrop(sourceId, item.id, position)
+                }}
+                onDragEnd={clearTabDrag}
+              >
+                {content}
               </div>
             )
           })}
