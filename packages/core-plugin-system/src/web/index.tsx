@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import type { Context } from 'cordis'
+import { RenderBoundary } from '@biu/biu-ui'
+import { apiFetch } from '@biu/biu-ui/api-client'
 import { useSlotEntries, type SlotsService } from '@biu/web-slots'
 import type { SlotProps } from '@biu/types/slots'
 
@@ -23,7 +25,7 @@ export const inject = ['slots', 'databaseUi']
 type StoreListing = { id: string; name: string; shell?: StoreShell; headless?: boolean }
 
 async function readJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, init)
+  const res = await apiFetch(path, init)
   const body = (await res.json()) as T & { error?: string }
   if (!res.ok) throw new Error(body.error || res.statusText)
   return body
@@ -327,15 +329,16 @@ function PluginExtrasLayer(props: SlotProps) {
     }
   }, [extras.map((item) => item.id).join('|')])
 
-  async function closePlugin(id: string) {
+  async function closePlugin(id: string): Promise<boolean> {
     try {
       await readJson('/api/db/action', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ path: `/plugins/${id}`, action: 'stop' }),
       })
+      return true
     } catch {
-      /* extras 卸载后窗口会消失 */
+      return false
     }
   }
 
@@ -347,7 +350,15 @@ function PluginExtrasLayer(props: SlotProps) {
       return next
     })
     if (fullscreenId === entryId) setFullscreenId(null)
-    void closePlugin(pluginId)
+    void closePlugin(pluginId).then((ok) => {
+      if (ok) return
+      setDismissed((cur) => {
+        if (!cur[entryId]) return cur
+        const next = { ...cur }
+        delete next[entryId]
+        return next
+      })
+    })
   }
 
   const sorted = [...extras].sort((a, b) => a.order - b.order)
@@ -410,7 +421,9 @@ function PluginExtrasLayer(props: SlotProps) {
               setFullscreenId((cur) => (cur === entry.id ? null : entry.id))
             }}
           >
-            <Component renderSlot={() => null} />
+            <RenderBoundary label={title || pluginId}>
+              <Component renderSlot={() => null} />
+            </RenderBoundary>
           </PluginAppWindow>
         )
       })}

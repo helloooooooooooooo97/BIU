@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { dirname, extname, join, resolve } from 'node:path'
 import type { Plugin as EsbuildPlugin } from 'esbuild'
+import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import { declaredStoreShell, parseStoreShell, requireDeclaredShell, type StoreShell } from '../shell.ts'
 import { verifyWebPluginContract, type WebContractReport, type WebContractSource } from './web-verify.ts'
 
@@ -142,8 +143,11 @@ function mimeForAsset(file: string) {
 }
 
 function inlineCssUrls(css: string, cssFile: string) {
-  return css.replace(/url\((['"]?)(\.[^'")]+)\1\)/g, (_all, _q: string, rel: string) => {
-    const file = resolve(dirname(cssFile), rel)
+  return css.replace(/url\((['"]?)(\.[^'")]+)\1\)/g, (all, _q: string, rel: string) => {
+    const cleanRel = rel.split(/[?#]/, 1)[0] ?? ''
+    if (!cleanRel) return all
+    const file = resolve(dirname(cssFile), cleanRel)
+    if (!existsSync(file)) return all
     const buf = readFileSync(file)
     return `url(data:${mimeForAsset(file)};base64,${buf.toString('base64')})`
   })
@@ -225,7 +229,7 @@ export const jsxDEV = J && (J.jsxDEV || J.jsx) ? (J.jsxDEV || J.jsx) : jsx
 
 const BIU_UI_SPEC = /^@biu\/biu-ui(\/.*)?$/
 const REUI_SPEC = /^@biu\/reui(\/.*)?$/
-const REUI_EXPORTS = [
+export const REUI_EXPORTS = [
   'ActivityRings',
   'Badge',
   'Button',
@@ -262,21 +266,15 @@ const REUI_EXPORTS = [
   'TreeItemLabel',
   'installReUIStyles',
 ]
-const BIU_UI_EXPORTS = [
+export const BIU_UI_EXPORTS = [
   'AnchorMenu',
   'AttachmentList',
   'AttachmentMark',
-  'Badge',
   'BoolBox',
   'Button',
   'Calendar',
-  'calendarDayVariants',
-  'Card',
-  'CardContent',
-  'CardHeader',
-  'CardTitle',
-  'Checkbox',
   'CHAT_DOCK_STACK',
+  'CHAT_OVERLAY_Z',
   'CHAT_STAGE_CENTER',
   'CHAT_STAGE_PANE',
   'ChatCount',
@@ -284,61 +282,79 @@ const BIU_UI_EXPORTS = [
   'ChatPane',
   'ChatStage',
   'ConfirmDialog',
-  'badgeVariants',
-  'buttonVariants',
-  'cn',
   'DownloadMark',
+  'EXPAND_OVERLAY_Z',
   'HEADLESS_DISMISS_IGNORE',
   'HeadlessDismiss',
   'HeadlessPopover',
   'Image',
   'ImagePreviewGroup',
   'Input',
-  'Label',
+  'OVERLAY_Z',
   'OutlineNav',
   'PaperClipMark',
-  'Progress',
+  'RECORD_ICON_COLORS',
+  'RECORD_ICON_DEFS',
   'RecordEmojiBoard',
+  'RecordIconView',
+  'RecordSvgGlyph',
   'RenderBoundary',
   'SHARE_OVERLAY_Z',
-  'Select',
-  'Separator',
+  'SidebarFilterMenu',
   'SidebarFold',
   'TAG_INK_BASE',
   'TAG_TONES',
   'TAG_TONE_BLUE',
+  'TAG_TONE_GRAY',
   'TAG_TONE_GREEN',
   'TAG_TONE_ORANGE',
+  'TAG_TONE_PURPLE',
   'TAG_TONE_RED',
   'TAG_TONE_ROSE',
-  'Table',
-  'TableBody',
-  'TableCell',
-  'TableHead',
-  'TableHeader',
-  'TableRow',
-  'Tabs',
-  'TabsTrigger',
+  'TIME_BUCKET_ORDER',
+  'TOOLTIP_OVERLAY_Z',
   'TagChip',
   'TagChipCloseMark',
   'TagChips',
-  'Textarea',
+  'actionTone',
+  'buttonVariants',
+  'calendarDayVariants',
+  'claimOverlayOpen',
+  'clampChatOverlayZ',
+  'closeAllOverlays',
+  'cn',
+  'computeFloatingPosition',
+  'copyTextToClipboard',
   'ensureAttachmentListStyle',
   'ensureButtonStyle',
   'ensureInputStyle',
+  'ensureRecordIconStyle',
   'ensureTagChipStyle',
+  'formatRecordImageIcon',
+  'formatRecordSvgIcon',
   'hydrateWorkspaceProfile',
-  'listenOutsideDismiss',
+  'isChunkLoadError',
+  'isRecordImageIcon',
+  'isSafeRecordIconUrl',
+  'normalizeRecordIconValue',
   'overlayPortalRoot',
   'overlayZ',
+  'parseRecordIcon',
   'persistWorkspaceProfile',
   'profileDisplayName',
   'readWorkspaceProfile',
+  'releaseOverlayOpen',
+  'reloadForChunkError',
+  'sameDay',
   'scrollOutlineTarget',
+  'startOfDay',
   'subscribeWorkspaceProfile',
   'tagTextColor',
   'tagTone',
   'tagWashColor',
+  'timeBucketForTimestamp',
+  'useFloatingPosition',
+  'useSidebarViewPrefs',
   'useWorkspaceProfile',
   'writeWorkspaceProfile',
 ]
@@ -404,11 +420,14 @@ function storeBundlePlugins(kind: 'host' | 'web'): EsbuildPlugin[] {
         // page-excalidraw 与 page-terminal 等会撞同一个 style id，后加载的 CSS 被跳过。
         const id = `store-css-${createHash('sha256').update(args.path).digest('base64url').slice(0, 16)}`
         return {
-          contents: `if (typeof document !== "undefined" && !document.getElementById(${JSON.stringify(id)})) {
-  const el = document.createElement("style")
-  el.id = ${JSON.stringify(id)}
+          contents: `if (typeof document !== "undefined") {
+  let el = document.getElementById(${JSON.stringify(id)})
+  if (!el) {
+    el = document.createElement("style")
+    el.id = ${JSON.stringify(id)}
+    document.head.appendChild(el)
+  }
   el.textContent = ${JSON.stringify(css)}
-  document.head.appendChild(el)
 }
 `,
           loader: 'js',
@@ -448,8 +467,21 @@ export function withPluginPackLock<T>(fn: () => Promise<T>): Promise<T> {
   return run
 }
 
+const UNSAFE_CLOUD_DEP_SPEC = /^(?:file:|link:|workspace:|git\+|git:|ssh:|https?:|github:|gitlab:|bitbucket:|portal:|patch:)/i
+const DEPS_HASH_FILE = '.biu-deps-hash'
+
+function computeDependenciesHash(deps: Record<string, string>) {
+  const pairs = Object.keys(deps)
+    .sort()
+    .map((name) => `${name}@${String(deps[name] ?? '').trim()}`)
+  return createHash('sha256').update(pairs.join('\n')).digest('hex')
+}
+
 /** 沙箱自己的 npm 依赖：pack 时装进 .plugin-dev/<id>/node_modules，再打进 bundle。不走宿主 package.json。 */
-export async function ensureSandboxNpm(sandbox: string) {
+export async function ensureSandboxNpm(
+  sandbox: string,
+  opts?: { kind?: 'host' | 'web'; allowHostCode?: boolean },
+) {
   const pkgFile = join(sandbox, 'package.json')
   if (!existsSync(pkgFile)) return
   let pkg: { dependencies?: Record<string, string> }
@@ -461,10 +493,26 @@ export async function ensureSandboxNpm(sandbox: string) {
   const deps = pkg.dependencies ?? {}
   const names = Object.keys(deps)
   if (!names.length) return
+  const allowHostCode = opts?.allowHostCode ?? getRuntimePolicy().allowHostPluginCode
+  const hasHostEntry = Boolean(findEntry(sandbox, HOST_ENTRIES))
+  const allowNativeInManifest = allowHostCode && (opts?.kind === 'host' || hasHostEntry)
+  const shouldRebuildNative = allowHostCode && opts?.kind !== 'web'
+  for (const [name, spec] of Object.entries(deps)) {
+    if (NATIVE_PLUGIN_DEPENDENCIES.has(name) && !allowNativeInManifest) {
+      throw new Error(`纯前端或云端插件禁止安装原生依赖：${name}`)
+    }
+    const cleanSpec = String(spec ?? '').trim()
+    if (!allowHostCode && UNSAFE_CLOUD_DEP_SPEC.test(cleanSpec)) {
+      throw new Error(`云端插件禁止使用非 registry 依赖协议：${name} (${cleanSpec})`)
+    }
+  }
+  const depsHash = computeDependenciesHash(deps)
+  const stampFile = join(sandbox, 'node_modules', DEPS_HASH_FILE)
+  const stamped = existsSync(stampFile) ? readFileSync(stampFile, 'utf8').trim() : ''
   const dependencyReady = (name: string) =>
     existsSync(join(sandbox, 'node_modules', name, 'package.json')) &&
-    (!NATIVE_PLUGIN_DEPENDENCIES.has(name) || nativeModuleReady(sandbox, name))
-  if (names.every(dependencyReady)) return
+    (!shouldRebuildNative || !NATIVE_PLUGIN_DEPENDENCIES.has(name) || nativeModuleReady(sandbox, name))
+  if (stamped === depsHash && names.every(dependencyReady)) return
   const options = {
     cwd: sandbox,
     encoding: 'utf8' as const,
@@ -479,14 +527,18 @@ export async function ensureSandboxNpm(sandbox: string) {
       ['install', '--omit=dev', '--no-audit', '--no-fund', '--ignore-scripts', '--no-package-lock'],
       120_000,
     )
-    for (const name of pluginExternalDependencies(sandbox)) {
-      if (!nativeModuleReady(sandbox, name)) {
-        await runNpm(['rebuild', name, '--no-audit', '--no-fund'], 180_000)
-      }
-      if (!nativeModuleReady(sandbox, name)) {
-        throw new Error(`native plugin dependency is not runnable: ${name}`)
+    if (shouldRebuildNative) {
+      for (const name of pluginExternalDependencies(sandbox)) {
+        if (!nativeModuleReady(sandbox, name)) {
+          await runNpm(['rebuild', name, '--no-audit', '--no-fund'], 180_000)
+        }
+        if (!nativeModuleReady(sandbox, name)) {
+          throw new Error(`native plugin dependency is not runnable: ${name}`)
+        }
       }
     }
+    mkdirSync(join(sandbox, 'node_modules'), { recursive: true })
+    await writeFile(stampFile, `${depsHash}\n`)
   } catch (error) {
     const detail = error instanceof Error && 'stderr' in error ? String((error as { stderr?: string }).stderr || error.message) : String(error)
     throw new Error(`plugin npm install failed in ${sandbox}: ${detail.trim()}`)
@@ -602,7 +654,7 @@ export async function bundleAndVerifyWebEntry(
 
 async function bundleStoreEntryDetailed(entryFile: string, kind: 'host' | 'web') {
   const sandbox = pluginRoot(dirname(entryFile))
-  await ensureSandboxNpm(sandbox)
+  await ensureSandboxNpm(sandbox, { kind })
   const { build } = await import('esbuild')
   const result = await build({
     absWorkingDir: sandbox,
@@ -665,7 +717,7 @@ const CONTRACT = [
   '安装与热更新路径：db_action /plugins/<id> action=sandbox 建 .plugin-dev/<id>/，首次安装用 action=pack，已安装插件改完源码后直接用 action=repack 热更新覆盖（无需先 uninstall）。sandbox 时 args.scope 与 db_create 相同：personal 私人（默认）、workspace 空间、shared 公开链接、local 本机；不要 db_create。不要直写 .plugin。不要改 packages/ 或 cordis.plugins.json。',
   '有窗口的 Web：顶层写 export const inject = [\'slots\']，apply 里调 ctx.slots.place("plugin-store-extras", Comp, { key, props: () => ({ Icon }) })。Icon 可选。运行窗口会给 extras 套操纵栏（关/缩；resizable 才有全屏），key 尽量用插件 id。',
   '无头插件：manifest 写 headless: true。有 web 也不要 shell，不要 place plugin-store-extras，不要操纵栏。只在 apply 里登记服务（如 blockEditor、databaseUi）。',
-  '页面块插件精确签名（严格按此写法，pack 会自动校验）：export const name = "<插件id>"; export const inject = ["blockEditor"]; export function apply(ctx) { ctx.blockEditor.registerBlock({ kind: "<块kind>", plugin: name, label: "<中文名>", blockType: "basic", hint: "<简介>", aliases: ["..."], defaults: { ... }, assets: [], View: MyCard }) }。注意：① 字段名是 kind（不是 type）、大写 View（不是 render），plugin 必须等于本插件 id；② blockType 写 "basic" 进斜杠「基础模块」，其它值各自成组；③ View 组件收到的 props 固定为 { data, update, writable, selected }——围栏 JSON 里的所有字段都在 props.data 里，写回块数据调用 props.update(patch)（不存在 props.block / props.config / props.updateData）；④ 无附件引用时写 assets: []。页面块插件的 README（介绍）必须含「示例写法」和完整 :::editorBlock 围栏（含 kind、plugin、体），让 agent 读 /plugins/<id> 介绍就知道语法。',
+  '页面块插件精确签名（严格按此写法，pack 会自动校验）：export const name = "<插件id>"; export const inject = ["blockEditor"]; export function apply(ctx) { ctx.blockEditor.registerBlock({ kind: "<块kind>", plugin: name, label: "<中文名>", blockType: "basic", hint: "<简介>", aliases: ["..."], defaults: { ... }, assets: [], View: MyCard }) }。注意：① manifest.tags 请包含 "page"（确保斜杠菜单直接发现）；② 字段名是 kind（不是 type）、大写 View（不是 render），plugin 必须等于本插件 id；③ blockType 写 "basic" 进斜杠「基础模块」，其它值各自成组；④ View 组件收到的 props 固定为 { data, update, writable, selected }——围栏 JSON 里的所有字段都在 props.data 里，写回块数据调用 props.update(patch)（不存在 props.block / props.config / props.updateData）；⑤ 无附件引用时写 assets: []。页面块插件的 README（介绍）必须含「示例写法」和完整 :::editorBlock 围栏（含 kind、plugin、体），让 agent 读 /plugins/<id> 介绍就知道语法。',
   '集合自定义整页模式用 export const inject = ["databaseUi"] + databaseUi.registerView(path, { id, label, plugin, View })。只换每一行的样子用 databaseUi.registerRowView(path 或 "*", { id, label, plugin, Row })，plugin 填本插件 id，宿主会打 data-biu-plugin，选取内部元素也能改这个插件。外壳和可见列由 File System 绑；Row 收到 record、fields、onOpen。',
   '有窗口的 web 必须在 manifest / 本动作 shell 参数里写 width 与 height。无头插件不要写 shell。',
   '/plugins 列表没有 listing.shell 对象，只有扁平字段 shellWidth、shellHeight、shellMinWidth、shellMinHeight、shellResizable、headless。有窗口时用 storeShellFromRecord 读尺寸。',

@@ -397,7 +397,7 @@ export function adoptPackedUserData(fromRoot: string, dataRoot = dataHome(), wor
   }
   copyMerge(join(from, DATA_DIR_NAME), join(dest, DATA_DIR_NAME))
   migrateLegacyPageDir(from, dest)
-  for (const name of ['.plugin', '.plugin-dev', '.workspace']) {
+  for (const name of ['.plugin', '.plugin-dev', '.plugin-versions', '.workspace']) {
     copyMerge(join(from, name), join(workspace, name))
   }
   // 开发仓库根目录如果还有旧的 .biu，本机 BIU_HOME 只能复制，不能删掉。

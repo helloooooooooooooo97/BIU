@@ -195,7 +195,8 @@ export function installedPageBlocksFromRows(rows: unknown[]): InstalledPageBlock
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
     const row = raw as Record<string, unknown>
     if (!flag(row.installed) || !flag(row.hasWeb) || !flag(row.headless)) continue
-    if (!rowTags(row).includes('page')) continue
+    const tags = rowTags(row)
+    if (!tags.includes('page') && !tags.includes('block')) continue
     const id = String(row.id ?? '').trim()
     if (!id || id === 'page-tag' || id === 'tag') continue
     const label = String(row.title ?? row.name ?? '').trim() || id

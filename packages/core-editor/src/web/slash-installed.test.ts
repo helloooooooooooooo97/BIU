@@ -27,15 +27,19 @@ test('empty install catalog keeps built-in slash items only', () => {
   assert.equal(filterSlashItems('').length, SLASH_ITEMS.length)
 })
 
-test('installedPageBlocksFromRows keeps tagged page plugins and drops the rest', () => {
+test('installedPageBlocksFromRows keeps tagged page/block plugins and drops the rest', () => {
   const rows = installedPageBlocksFromRows([
     { id: 'page-toc', title: '目录', installed: true, hasWeb: true, headless: true, tags: ['page', 'editor'], enabled: false, running: false },
+    { id: 'acct-voucher', title: '凭证块', installed: true, hasWeb: true, headless: true, tags: ['accounting', 'block'] },
     { id: 'headless-tool', title: '体检壳', installed: true, hasWeb: true, headless: true, tags: ['dev'] },
     { id: 'arena-rogue', title: 'Arena', installed: true, hasWeb: true, tags: ['game'] },
     { id: 'sandbox-only', name: '沙箱', sandbox: true, hasWeb: true, headless: true, tags: ['page'] },
     { id: 'no-web', title: '无页面', installed: true, headless: true, tags: ['page'] },
   ])
-  assert.deepEqual(rows, [{ id: 'page-toc', label: '目录', hint: '' }])
+  assert.deepEqual(rows, [
+    { id: 'page-toc', label: '目录', hint: '' },
+    { id: 'acct-voucher', label: '凭证块', hint: '' },
+  ])
 })
 
 test('installed page block appears in slash before it runs', () => {

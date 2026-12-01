@@ -131,9 +131,22 @@ export class DatabaseUiService extends Service implements DatabaseUi {
   }
 
   private registerLayer<T>(layers: RegistrationLayers<T>, key: string, value: T) {
-    const remove = layers.add(key, value)
-    this.emit()
-    return { dispose: () => { if (remove()) this.emit() } }
+    let disposed = false
+    const disposeEffect = this.ctx.effect(() => {
+      const remove = layers.add(key, value)
+      this.emit()
+      return () => {
+        disposed = true
+        if (remove()) this.emit()
+      }
+    })
+    return {
+      dispose: () => {
+        if (disposed) return
+        disposed = true
+        disposeEffect()
+      },
+    }
   }
 
   decorate(path: string, chrome: CollectionChrome) {

@@ -236,9 +236,10 @@ export function storeWebUrl(id: string, version?: string | number) {
   return version === undefined ? base : `${base}?v=${encodeURIComponent(String(version))}`
 }
 
-/** URL 已带 codeVersion 时可以长缓存；没版本号的请求仍 no-store。 */
+/** URL 带合法内容哈希时允许私有短缓存并强制再验证（避免共享代理缓存租户代码，且保障合规下架及时生效）；非哈希或无版本号仍 no-store。 */
 export function storeFileCacheControl(version?: string | null) {
-  return String(version ?? '').trim() ? 'public, max-age=31536000, immutable' : 'no-store'
+  const clean = String(version ?? '').trim()
+  return /^[0-9a-f]{6,64}$/i.test(clean) ? 'private, max-age=60, must-revalidate' : 'no-store'
 }
 
 export function defaultPluginDir() {
@@ -254,7 +255,7 @@ export function defaultVersionsDir() {
 }
 
 export function defaultStatePath() {
-  return process.env.BIU_PLUGIN_STATE || join(process.cwd(), '.plugin', 'store.json')
+  return process.env.BIU_PLUGIN_STATE || join(defaultPluginDir(), 'store.json')
 }
 
 function isSafeId(id: string) {
@@ -382,6 +383,7 @@ export class PluginStoreService extends Service {
   private listCache: StoreListing[] | null = null
   private sandboxWatch: FSWatcher | null = null
   private sandboxNotifyTimer: ReturnType<typeof setTimeout> | null = null
+  private pluginOpLocks = new Map<string, Promise<void>>()
   readonly versionsDir: string
   readonly versionStore: PluginVersionStore
 
@@ -395,11 +397,25 @@ export class PluginStoreService extends Service {
     super(ctx, 'pluginStore')
     this.versionsDir =
       versionsDir ??
-      (resolve(pluginDir) !== resolve(defaultPluginDir())
-        ? join(dirname(resolve(pluginDir)), '.plugin-versions')
-        : defaultVersionsDir())
+      (process.env.BIU_PLUGIN_VERSIONS_DIR && resolve(pluginDir) === resolve(defaultPluginDir())
+        ? defaultVersionsDir()
+        : join(dirname(resolve(pluginDir)), '.plugin-versions'))
     this.versionStore = new PluginVersionStore(this.versionsDir)
     this.ctx.on('dispose', registerBuiltinPluginLookup((id) => this.isBuiltin(id)))
+  }
+
+  private withPluginOpLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.pluginOpLocks.get(id) ?? Promise.resolve()
+    const next = prev.then(fn, fn)
+    const tail = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.pluginOpLocks.set(id, tail)
+    void tail.finally(() => {
+      if (this.pluginOpLocks.get(id) === tail) this.pluginOpLocks.delete(id)
+    })
+    return next
   }
 
   /** 随仓库发布的 .plugin-dev 插件。用户后来开的沙箱没有这个标记。 */
@@ -445,6 +461,7 @@ export class PluginStoreService extends Service {
     if (this.sandboxNotifyTimer) return
     this.sandboxNotifyTimer = setTimeout(() => {
       this.sandboxNotifyTimer = null
+      this.invalidateList()
       let http: { broadcast?: (type: string, payload: unknown) => void } | undefined
       try {
         http = this.ctx.get('http') as { broadcast?: (type: string, payload: unknown) => void } | undefined
@@ -475,7 +492,9 @@ export class PluginStoreService extends Service {
   private writeState() {
     this.invalidateList()
     mkdirSync(dirname(this.statePath), { recursive: true })
-    writeFileSync(this.statePath, `${JSON.stringify(this.state, null, 2)}\n`)
+    const tmp = `${this.statePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+    writeFileSync(tmp, `${JSON.stringify(this.state, null, 2)}\n`)
+    renameSync(tmp, this.statePath)
   }
 
   private invalidateList() {
@@ -869,11 +888,15 @@ export class PluginStoreService extends Service {
 
   /** 把沙箱 bundle 进 .plugin/<id>/。 */
   async pack(id: string) {
+    if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
+    return this.withPluginOpLock(id, () => this.packLocked(id))
+  }
+
+  private async packLocked(id: string) {
     if (rbacEnforced()) {
       this.requireBuiltinManager(id)
       this.assertNotTakenByOtherWorkspace(id)
     }
-    if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
     this.assertNotTakenDown(id)
     const sandbox = this.sandboxPath(id)
     if (!existsSync(join(sandbox, 'manifest.json'))) throw new Error(`sandbox not found: ${sandbox}`)
@@ -898,21 +921,25 @@ export class PluginStoreService extends Service {
     )
     this.invalidateList()
     const dest = this.pluginPath(manifest.id)
-    const staging = join(this.pluginDir, `.packing-${manifest.id}`)
+    const staging = join(this.pluginDir, `.packing-${manifest.id}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`)
     await rm(staging, { recursive: true, force: true })
     mkdirSync(staging, { recursive: true })
     let webReport: WebContractReport | undefined
+    let packedManifest = manifest
     try {
-      await writeFile(join(staging, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
       if (hostEntry) await writeFile(join(staging, 'host.js'), await bundleStoreEntry(hostEntry, 'host'))
       if (webEntry) {
         const bundled = await bundleAndVerifyWebEntry(webEntry, { id: manifest.id, headless: manifest.headless })
         webReport = bundled.report
+        if (webReport.blocks.length > 0 && !packedManifest.tags.some((t) => t.toLowerCase() === 'page')) {
+          packedManifest = { ...packedManifest, tags: [...packedManifest.tags, 'page'] }
+        }
         await writeFile(join(staging, 'web.js'), bundled.code)
       }
+      await writeFile(join(staging, 'manifest.json'), `${JSON.stringify(packedManifest, null, 2)}\n`)
       if (hostEntry) copyPluginRuntimeDependencies(sandbox, staging)
       let readme = await this.readDiskReadme(id)
-      if (!readme.trim()) readme = `# ${manifest.name}\n\n${manifest.blurb.trim()}\n`
+      if (!readme.trim()) readme = `# ${packedManifest.name}\n\n${packedManifest.blurb.trim()}\n`
       const packed = copyReferencedEditorAssets({
         body: readme,
         assetsDir: assetsRootPath(),
@@ -927,8 +954,8 @@ export class PluginStoreService extends Service {
       throw error
     }
     const codeVersion = (await hashInstalledPluginCode(dest)) ?? 'empty'
-    const releaseSnap = await this.versionStore.captureReleaseSnapshot(manifest.id, dest, codeVersion, {
-      manifest,
+    const releaseSnap = await this.versionStore.captureReleaseSnapshot(packedManifest.id, dest, codeVersion, {
+      manifest: packedManifest,
       sourceHash: sourceSnap?.entry.sourceHash,
       actorId: currentAccountId() || undefined,
     })
@@ -945,7 +972,7 @@ export class PluginStoreService extends Service {
       account.setUserPluginInstall?.(actorAccountId, actorWorkspaceId, manifest.id, {
         versionHash: codeVersion,
         versionLabel: releaseSnap.entry.label,
-        manifest,
+        manifest: packedManifest,
         enabled: prev?.enabled !== false,
       })
     } else if (!rbacEnforced() && this.state.pinnedVersions[manifest.id]) {
@@ -961,7 +988,7 @@ export class PluginStoreService extends Service {
       tenantMode: 'assigned',
       hasWeb: Boolean(webEntry),
       hasHost: Boolean(hostEntry),
-      manifest,
+      manifest: packedManifest,
     })
     // 运行中才重新挂载（兼顾本地 store.json 与云端 plugin_loads / hub 当前挂载态）；挂载失败不能留在运行中。
     const active =
@@ -970,7 +997,7 @@ export class PluginStoreService extends Service {
       (rbacEnforced() && Boolean(this.accountStore()?.loadedPluginIds?.().includes(manifest.id)))
     if (active) {
       try {
-        await this.mountFromDisk(manifest, dest)
+        await this.mountFromDisk(packedManifest, dest)
       } catch (error) {
         await this.hub().drop(manifest.id).catch(() => undefined)
         this.invalidateList()
@@ -1251,7 +1278,7 @@ export class PluginStoreService extends Service {
     for (const install of userInstalls.values()) {
       if (seen.has(install.pluginId)) continue
       seen.add(install.pluginId)
-      const isLoaded = loaded.has(install.pluginId) || install.enabled
+      const isLoaded = loaded.has(install.pluginId)
       const detached = this.buildDetachedListing(
         install.pluginId,
         install.versionHash,
@@ -1527,6 +1554,7 @@ export class PluginStoreService extends Service {
       }
       account?.setPluginLoad?.(accountId, workspaceId, id, true)
       this.invalidateList()
+      this.broadcastPluginUpdate()
       return (await this.list()).find((item) => item.id === id)
     }
 
@@ -1884,9 +1912,15 @@ export class PluginStoreService extends Service {
     let versionCreated = false
 
     if (hasPrebuiltWeb || hasPrebuiltHost) {
+      requireDeclaredShell(
+        rawManifest.shell,
+        hasPrebuiltWeb,
+        'upload-zip',
+        Boolean(manifest.headless),
+      )
       // 预打包产物包：直接落盘到 .plugin/<id>/ 并入不可变版本仓
       const dest = this.pluginPath(id)
-      const staging = join(this.pluginDir, `.importing-${id}-${Date.now()}`)
+      const staging = join(this.pluginDir, `.importing-${id}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`)
       await rm(staging, { recursive: true, force: true })
       mkdirSync(staging, { recursive: true })
       const sourceFiles: Array<{ rel: string; data: Buffer }> = []
@@ -1902,12 +1936,13 @@ export class PluginStoreService extends Service {
             }
             continue
           }
-          if (
-            lower === 'web.js' ||
-            lower === 'host.js' ||
-            lower === 'readme.md' ||
-            lower.startsWith('assets/')
-          ) {
+          if (lower === 'web.js') {
+            await writeFile(join(staging, 'web.js'), item.data)
+          } else if (lower === 'host.js') {
+            await writeFile(join(staging, 'host.js'), item.data)
+          } else if (lower === 'readme.md') {
+            await writeFile(join(staging, README_FILE), item.data)
+          } else if (lower.startsWith('assets/')) {
             const target = join(staging, item.path)
             mkdirSync(dirname(target), { recursive: true })
             await writeFile(target, item.data)
@@ -1951,6 +1986,17 @@ export class PluginStoreService extends Service {
       })
       versionLabel = rel.entry.label
       versionCreated = rel.created
+      if (accountId && workspaceId && account?.hasUserPluginInstall?.(accountId, workspaceId, id)) {
+        const prev = account.getUserPluginInstall?.(accountId, workspaceId, id)
+        account.setUserPluginInstall?.(accountId, workspaceId, id, {
+          versionHash: codeVersion,
+          versionLabel: rel.entry.label,
+          manifest,
+          enabled: prev?.enabled !== false,
+        })
+      } else if (!rbacEnforced() && this.state.pinnedVersions[id]) {
+        this.setLocalPinnedVersion(id, codeVersion)
+      }
       account?.recordPluginPackage?.(accountId, {
         id,
         version: codeVersion,
@@ -1963,6 +2009,13 @@ export class PluginStoreService extends Service {
         hasHost: hasPrebuiltHost,
         manifest,
       })
+      const active =
+        this.isEnabled(id) ||
+        Boolean(this.hub()?.snapshot?.()?.plugins?.some((row) => row.id === id)) ||
+        (rbacEnforced() && Boolean(account?.loadedPluginIds?.().includes(id)))
+      if (active) {
+        await this.mountFromDisk(manifest, dest)
+      }
     } else {
       // 源码包：写入沙箱并调用 pack 校验 + 打包
       const files: Record<string, string> = {}
@@ -2184,11 +2237,13 @@ export class PluginStoreService extends Service {
         this.setEnabled(id, false)
       }
       this.invalidateList()
+      this.broadcastPluginUpdate()
       return
     }
     await this.hub().drop(id)
     this.setEnabled(id, false)
     this.invalidateList()
+    this.broadcastPluginUpdate()
   }
 
   /**
@@ -2415,7 +2470,16 @@ export class PluginStoreService extends Service {
       null
 
     const cleanRequested = String(requestedVersion ?? '').trim().toLowerCase()
-    const targetHash = /^[0-9a-f]{6,64}$/.test(cleanRequested) ? cleanRequested : pinnedVersion
+    const requestedHash = /^[0-9a-f]{6,64}$/.test(cleanRequested) ? cleanRequested : null
+    const canReadSource = !rbacEnforced() || this.viewerCanReadSourceRecord(id)
+    const publicHashes = canReadSource ? null : this.approvedPublicHashesFor(id)
+    if (requestedHash && !canReadSource) {
+      const allowedRequested =
+        (pinnedVersion && requestedHash === pinnedVersion.toLowerCase()) ||
+        Boolean(publicHashes?.has(requestedHash))
+      if (!allowedRequested) throw new Error('not found')
+    }
+    const targetHash = requestedHash || pinnedVersion
     if (targetHash) {
       const fromRelease = await this.versionStore.readReleaseFile(id, targetHash, file)
       if (fromRelease != null) return fromRelease
@@ -2424,6 +2488,7 @@ export class PluginStoreService extends Service {
       const fromPin = await this.versionStore.readReleaseFile(id, pinnedVersion, file)
       if (fromPin != null) return fromPin
     }
+    if (!canReadSource) throw new Error('not found')
     const hit = await this.findPluginDir(id)
     if (!hit) throw new Error('not found')
     const path = join(hit, file)

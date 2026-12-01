@@ -9,6 +9,7 @@ import {
 } from '@biu/host-plugin-loader/data-dir'
 import { getAccountService, type AccountService } from '@biu/host-account'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { hostPluginDevDir, hostPluginDir, hostPluginVersionsDir } from '@biu/host-plugin-loader/env'
 import { asPublicProfile, writeWorkspaceProfile } from '@biu/host-workspace'
 import { DATABASE_CHANNEL, databaseChannelPayload, normalizeSchemaPack } from '@biu/type-file-system'
 import { buildAccessExplanation, type BuildAccessExplanationInput } from '../access-explanation.ts'
@@ -1048,6 +1049,44 @@ export function registerDatabaseHttpRoutes(
       route.send(404, { error: 'not found' })
     }
   })
+  const shareAllowsPlugin = async (share: NonNullable<ReturnType<SharesStore['get']>>, id: string, recordHint = '') => {
+    if (!share.sharePlugins || !isSharePluginId(id)) return false
+    const collabStore = resolveShareCollabStore()
+    if (collabStore?.isPluginTakenDown?.(id)) return false
+    const pluginStore = ctx.get('pluginStore' as never) as { isTakenDown?: (pluginId: string) => boolean } | undefined
+    if (pluginStore?.isTakenDown?.(id)) return false
+    const workspaceId = share.workspaceId || currentRequestWorkspaceId() || collabStore?.activeWorkspaceId?.() || ''
+    const includeAllViewRecords = isLocalDeviceShare(workspaceId)
+    const snapshot = await runInShareContext(share, () =>
+      buildShareSnapshot(db, savedViews, share, {
+        contentIds: recordHint ? [recordHint] : 'all',
+        shares,
+        collabStore,
+        workspaceId,
+        includeAllViewRecords,
+      }),
+    )
+    if (snapshot.pluginIds.includes(id)) return true
+    if (recordHint) {
+      const fullSnapshot = await runInShareContext(share, () =>
+        buildShareSnapshot(db, savedViews, share, {
+          contentIds: 'all',
+          shares,
+          collabStore,
+          workspaceId,
+          includeAllViewRecords,
+        }),
+      )
+      return fullSnapshot.pluginIds.includes(id)
+    }
+    return false
+  }
+  const sharePluginPackOpts = () => ({
+    pluginDir: hostPluginDir(),
+    sandboxDir: hostPluginDevDir(),
+    versionsDir: hostPluginVersionsDir(),
+    includeHost: getRuntimePolicy().allowHostPluginCode,
+  })
   ctx.http.route('GET', '/api/share/:token/plugin/:id/web.js', async (route) => {
     const token = route.params.token ?? ''
     const share = shares.get(token)
@@ -1061,11 +1100,11 @@ export function registerDatabaseHttpRoutes(
     }
     const id = String(route.params.id ?? '')
     try {
-      if (!share.sharePlugins || !isSharePluginId(id)) {
+      if (!(await shareAllowsPlugin(share, id, route.query.get('record') || ''))) {
         route.send(404, { error: 'not found' })
         return
       }
-      const body = readSharePluginWebJs(process.cwd(), id)
+      const body = readSharePluginWebJs(process.cwd(), id, sharePluginPackOpts())
       if (!body) {
         route.send(404, { error: 'not found' })
         return
@@ -1097,11 +1136,11 @@ export function registerDatabaseHttpRoutes(
     }
     const id = String(route.params.id ?? '').replace(/\.zip$/i, '')
     try {
-      if (!isSharePluginId(id)) {
+      if (!(await shareAllowsPlugin(share, id, route.query.get('record') || ''))) {
         route.send(404, { error: 'not found' })
         return
       }
-      const zip = zipSharePluginSource(process.cwd(), id)
+      const zip = zipSharePluginSource(process.cwd(), id, sharePluginPackOpts())
       if (!zip) {
         route.send(404, { error: 'not found' })
         return

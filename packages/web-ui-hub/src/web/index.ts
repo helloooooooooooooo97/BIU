@@ -163,6 +163,11 @@ export function apply(ctx: Context) {
     return storeWebRequested.size > 0
   }
 
+  function reportRuntimePluginFailed(id: string) {
+    if (typeof window === 'undefined') return
+    window.dispatchEvent(new CustomEvent('biu:page-block-plugin-phase', { detail: { plugin: id, phase: 'failed' } }))
+  }
+
   async function resolvePlugin(_id: string, web?: string): Promise<Plugin | undefined> {
     if (!web) return undefined
     const loader = uiPackageLoaders[web]
@@ -172,6 +177,7 @@ export function apply(ctx: Context) {
         return await importRuntimeWebModule(web)
       } catch (error) {
         clientLog('error', 'ui-hub', `${_id} web 加载失败: ${clientLogErrorText(error)}`, web)
+        reportRuntimePluginFailed(_id)
         return undefined
       }
     }
@@ -183,6 +189,7 @@ export function apply(ctx: Context) {
     const plugin = runtimeWebPlugin(loaded)
     if (!plugin) {
       clientLog('error', 'ui-hub', `${row.id} 的 web.js 没有 apply`)
+      if (row.web && isRuntimeWebModule(row.web)) reportRuntimePluginFailed(row.id)
       return
     }
     const fiber = ctx.plugin(plugin)
@@ -195,6 +202,7 @@ export function apply(ctx: Context) {
       forks.delete(row.id)
       forkWebs.delete(row.id)
       await fiber.dispose().catch(() => undefined)
+      if (row.web && isRuntimeWebModule(row.web)) reportRuntimePluginFailed(row.id)
       return
     }
     if (row.web && isRuntimeWebModule(row.web)) clientLog('info', 'ui-hub', `${row.id} 的 web.js 已挂上`)
@@ -308,11 +316,27 @@ export function apply(ctx: Context) {
     void sync()
   })
   lastMountKey = mountKey()
+  const epKeyOf = () => {
+    const ep = getWorkspaceEndpoint()
+    return `${ep.mode}|${ep.origin}|${ep.workspaceId}`
+  }
+  let lastEndpointKey = epKeyOf()
   const offEndpoint = subscribeWorkspaceEndpoint(() => {
+    const nextKey = epKeyOf()
+    if (nextKey !== lastEndpointKey) {
+      lastEndpointKey = nextKey
+      storeWebRequested.clear()
+    }
     void sync()
   })
   ctx.on('dispose', () => {
     offEndpoint()
+    storeWebRequested.clear()
+    for (const fiber of forks.values()) {
+      void fiber.dispose().catch(() => undefined)
+    }
+    forks.clear()
+    forkWebs.clear()
   })
   if (typeof window !== 'undefined') {
     const onEnable = (event: Event) => {

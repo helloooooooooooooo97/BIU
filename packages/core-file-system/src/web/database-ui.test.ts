@@ -198,6 +198,27 @@ test('content views inherit /* unless the collection registered its own', () => 
   assert.deepEqual(ui.contentViews('/mcp').map((item) => item.id), ['doc'])
 })
 
+test('databaseUi registrations dispose automatically when plugin fiber unmounts', async () => {
+  const ctx = new Context()
+  const ui = new DatabaseUiService(ctx)
+  const CustomView = () => null
+  const CustomRow = () => null
+  const fiber = ctx.plugin({
+    name: 'temp-view-plugin',
+    inject: ['databaseUi'],
+    apply(inner) {
+      inner.databaseUi.registerView('/pages', { id: 'kanban', label: '看板', plugin: 'temp-view-plugin', View: CustomView })
+      inner.databaseUi.registerRowView('/pages', { id: 'card-row', label: '卡片行', plugin: 'temp-view-plugin', Row: CustomRow })
+    },
+  })
+  await fiber
+  assert.equal(ui.views('/pages').some((v) => v.id === 'kanban'), true)
+  assert.equal(ui.rowViews('/pages').some((v) => v.id === 'card-row'), true)
+  await fiber.dispose()
+  assert.equal(ui.views('/pages').some((v) => v.id === 'kanban'), false)
+  assert.equal(ui.rowViews('/pages').some((v) => v.id === 'card-row'), false)
+})
+
 test('refresh notifies chrome subscribers', () => {
   const ctx = new Context()
   const ui = new DatabaseUiService(ctx)

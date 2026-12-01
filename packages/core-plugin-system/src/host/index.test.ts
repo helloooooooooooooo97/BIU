@@ -675,8 +675,9 @@ test('destroy deletes both the installed plugin and its sandbox', async () => {
   }
 })
 
-test('versioned store web.js is cacheable', () => {
-  assert.equal(storeFileCacheControl('abc123def456'), 'public, max-age=31536000, immutable')
+test('versioned store web.js uses private short cache for content hashes only', () => {
+  assert.equal(storeFileCacheControl('abc123def456'), 'private, max-age=60, must-revalidate')
+  assert.equal(storeFileCacheControl('latest'), 'no-store')
   assert.equal(storeFileCacheControl(''), 'no-store')
   assert.equal(storeFileCacheControl(null), 'no-store')
 })
