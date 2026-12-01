@@ -114,3 +114,10 @@ export function hostPluginDevDir(cwd = process.cwd()): string {
 export function hostPluginVersionsDir(cwd = process.cwd()): string {
   return hostEnvString('BIU_PLUGIN_VERSIONS_DIR', join(cwd, '.plugin-versions'))
 }
+
+export const DEFAULT_PLUGIN_REGISTRY_URL =
+  'https://raw.githubusercontent.com/helloooooooooooooo97/BIU/main/plugins-registry.json'
+
+export function hostPluginRegistryUrl(): string {
+  return hostEnvString('BIU_PLUGIN_REGISTRY_URL', DEFAULT_PLUGIN_REGISTRY_URL)
+}

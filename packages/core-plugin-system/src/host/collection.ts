@@ -446,6 +446,52 @@ export function pluginsCollection(store: PluginStoreService): CollectionSpec {
         run: async (id) => store.liftTakedown(id),
       },
       {
+        id: 'import_github',
+        label: '从 GitHub 导入插件',
+        for: 'agent',
+        placement: [],
+        allowMissing: true,
+        requiredAction: 'resource:read',
+        description:
+          '从 GitHub 仓库、子目录（如 https://github.com/owner/repo/tree/main/.plugin-dev/xxx）或 Release .zip 直链拉取标准插件包并导入当前空间；支持可选 sha256 校验与自动启用。',
+        parameters: {
+          type: 'object',
+          properties: {
+            url: {
+              type: 'string',
+              description:
+                'GitHub 插件地址：支持 owner/repo、https://github.com/owner/repo/tree/<ref>/<subdir> 或 GitHub Release .zip 直链',
+            },
+            sha256: {
+              type: 'string',
+              description: '可选，64 位十六进制 SHA-256 校验和',
+            },
+            submitPublic: {
+              type: 'boolean',
+              description: '可选，true 时导入后同时提交公共插件审核',
+            },
+            note: {
+              type: 'string',
+              description: '可选，导入或投稿说明',
+            },
+            autoStart: {
+              type: 'boolean',
+              description: '可选，默认 true，导入后自动为当前账号锁定并启动',
+            },
+          },
+          required: ['url'],
+        },
+        run: async (id, _record, args = {}) =>
+          store.importFromGitHub({
+            url: String(args.url ?? ''),
+            pluginId: id && id !== 'new' && id !== 'import' ? id : undefined,
+            sha256: args.sha256 != null ? String(args.sha256) : undefined,
+            submitPublic: args.submitPublic === true,
+            note: args.note != null ? String(args.note) : undefined,
+            autoStart: args.autoStart !== false,
+          }),
+      },
+      {
         id: 'submit_public',
         label: '投稿申请为公共插件',
         for: 'agent',

@@ -26,3 +26,12 @@
 - **`cap-*`**：能力插件，同一目录，**`exports` 必须把 `./host` 与 `./web` 分开**（禁止一个入口同时带 Node + React）。json 写 `"package": "@biu/cap-logger/host"`。
 
 json 里的 `id` 仍用短名 `chat` / `http`。命令行缝是 `host-shell`，应用壳是 `web-app-shell`。
+
+## GitHub 公共插件商店标准（参考 VS Code `.vsix` / Obsidian Release）
+
+商店公共插件采用**中心索引 + 预打包成品 `.zip`**（同时兼容 GitHub 仓库/子目录源码包）：
+
+- **中心索引**：仓库根 [plugins-registry.json](../plugins-registry.json)（可通过 `BIU_PLUGIN_REGISTRY_URL` 覆盖），列出插件元数据、`version`、`minAppVersion`、`contributes`、以及 `downloadUrl` + 必填 `sha256`（或 monorepo `repo` + `ref` + `subdir`）。
+- **成品包结构（标准 `.zip`）**：包含 `manifest.json`（支持 `version`、`minAppVersion`、`repository`、`license`、`contributes`）、`web.js`、可选 `host.js`（云端禁止非内置）、`README.md`、`assets/`。
+- **打包发布命令**：`npx tsx scripts/pack-plugin-release.mjs <plugin-id> --version 1.0.0`，生成成品 `.zip`、SHA-256 校验和及可直接提 PR 合入 `plugins-registry.json` 的 JSON 条目。
+- **安装接口**：`GET /api/plugin-store/marketplace`、`POST /api/plugin-store/install-registry`、`POST /api/plugin-store/import-github`，以及 Agent 动作 `db_action /plugins/<id> action=import_github`。

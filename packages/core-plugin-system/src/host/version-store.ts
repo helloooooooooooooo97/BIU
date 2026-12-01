@@ -360,6 +360,7 @@ export class PluginVersionStore {
     filename: string
     entry: ReleaseSnapshotEntry
     buffer: Buffer
+    sha256: string
   }> {
     const resolved = this.resolveRelease(pluginId, versionOrHash)
     if (!resolved) throw new Error(`未找到可下载的插件版本：${versionOrHash || 'latest'}`)
@@ -386,10 +387,13 @@ export class PluginVersionStore {
         }
       }
     }
+    const buffer = buildZipArchive(zipEntries)
+    const sha256 = createHash('sha256').update(buffer).digest('hex')
     return {
       filename: `${rootName}.zip`,
       entry: resolved.entry,
-      buffer: buildZipArchive(zipEntries),
+      buffer,
+      sha256,
     }
   }
 

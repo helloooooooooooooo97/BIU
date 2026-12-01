@@ -116,6 +116,7 @@ test('pluginsCollection lists installed plugins and sandboxes in one table', asy
       'rollback_source',
       'takedown',
       'lift_takedown',
+      'import_github',
       'submit_public',
     ],
   )

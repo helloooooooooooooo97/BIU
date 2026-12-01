@@ -120,6 +120,9 @@ export function ShellSettingsPublicPlugins() {
   const [data, setData] = useState<AdminPublicPluginsResponse>({ submissions: [], publicPlugins: [] })
   const [rejectingId, setRejectingId] = useState('')
   const [rejectNote, setRejectNote] = useState('')
+  const [githubOpen, setGithubOpen] = useState(false)
+  const [githubUrl, setGithubUrl] = useState('')
+  const [githubSha256, setGithubSha256] = useState('')
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const reload = async () => {
@@ -252,6 +255,38 @@ export function ShellSettingsPublicPlugins() {
     }
   }
 
+  const onImportGitHub = async () => {
+    const raw = githubUrl.trim()
+    if (!raw) return
+    setBusyKey('github')
+    setError('')
+    setMessage('')
+    try {
+      const res = await apiFetch('/api/plugin-store/import-github', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          url: raw,
+          ...(githubSha256.trim() ? { sha256: githubSha256.trim() } : {}),
+          submitPublic: true,
+          note: `GitHub 导入：${raw}`,
+        }),
+      })
+      const body = (await res.json().catch(() => ({}))) as { id?: string; versionLabel?: string; error?: string }
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
+      setGithubUrl('')
+      setGithubSha256('')
+      setGithubOpen(false)
+      setMessage(`已从 GitHub 导入 ${body.id}@${body.versionLabel || ''} 并加入公共插件待审核列表`)
+      setTab('pending')
+      await reload()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyKey('')
+    }
+  }
+
   const pendingList = data.submissions.filter((s) => s.status === 'pending')
   const shownSubmissions = tab === 'pending' ? pendingList : data.submissions
 
@@ -280,11 +315,61 @@ export function ShellSettingsPublicPlugins() {
           >
             {busyKey === 'upload' ? '上传中…' : '上传 .zip 插件包'}
           </button>
+          <button
+            type="button"
+            className="biu-pub-btn"
+            disabled={Boolean(busyKey)}
+            onClick={() => setGithubOpen((v) => !v)}
+          >
+            从 GitHub 导入
+          </button>
           <button type="button" className="biu-pub-btn" disabled={loading} onClick={() => void reload()}>
             刷新
           </button>
         </div>
       </div>
+
+      {githubOpen ? (
+        <div className="biu-pub-card" data-public-github-import="">
+          <div className="biu-pub-meta">支持 GitHub 仓库、/tree/&lt;分支&gt;/&lt;子目录&gt; 或 Release .zip 直链</div>
+          <input
+            className="biu-pub-input"
+            data-testid="public-plugins-github-url"
+            placeholder="例如：https://github.com/owner/repo/releases/download/v1.0.0/my-plugin.zip"
+            value={githubUrl}
+            onChange={(event) => setGithubUrl(event.target.value)}
+          />
+          <input
+            className="biu-pub-input"
+            data-testid="public-plugins-github-sha256"
+            placeholder="可选：64 位 SHA-256 校验和（推荐用于 Release .zip）"
+            value={githubSha256}
+            onChange={(event) => setGithubSha256(event.target.value)}
+          />
+          <div className="biu-pub-actions">
+            <button
+              type="button"
+              className="biu-pub-btn"
+              onClick={() => {
+                setGithubOpen(false)
+                setGithubUrl('')
+                setGithubSha256('')
+              }}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              data-testid="public-plugins-github-submit"
+              className="biu-pub-btn is-primary"
+              disabled={Boolean(busyKey) || !githubUrl.trim()}
+              onClick={() => void onImportGitHub()}
+            >
+              {busyKey === 'github' ? '拉取中…' : '拉取并加入审核'}
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       <div className="biu-pub-tabs">
         <button

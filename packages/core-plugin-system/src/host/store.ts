@@ -25,6 +25,14 @@ import {
 import { PluginVersionStore, type ReleaseSnapshotEntry, type SourceSnapshotEntry, type TakedownRecord } from './version-store.ts'
 import { parseZipArchive } from './zip.ts'
 import type { WebContractReport } from './web-verify.ts'
+import {
+  fetchGitHubPluginRegistry,
+  fetchGitHubPluginZip,
+  isAppVersionCompatible,
+  readHostAppVersion,
+  type FetchLike,
+  type RegistryPluginEntry,
+} from './github-registry.ts'
 import { parseStoreShell, requireDeclaredShell, type StoreShell } from '../shell.ts'
 import { getAccountService } from '@biu/host-account'
 import { registerBuiltinPluginLookup } from '@biu/host-account/store'
@@ -933,6 +941,15 @@ export class PluginStoreService extends Service {
         webReport = bundled.report
         if (webReport.blocks.length > 0 && !packedManifest.tags.some((t) => t.toLowerCase() === 'page')) {
           packedManifest = { ...packedManifest, tags: [...packedManifest.tags, 'page'] }
+        }
+        if (!packedManifest.contributes && (webReport.blocks.length > 0 || !packedManifest.headless)) {
+          packedManifest = {
+            ...packedManifest,
+            contributes: {
+              ...(webReport.blocks.length > 0 ? { blocks: webReport.blocks } : {}),
+              ...(!packedManifest.headless ? { window: true } : {}),
+            },
+          }
         }
         await writeFile(join(staging, 'web.js'), bundled.code)
       }
@@ -1851,7 +1868,7 @@ export class PluginStoreService extends Service {
    */
   async importPluginZip(
     zipBuffer: Buffer,
-    opts?: { pluginId?: string; submitPublic?: boolean; note?: string },
+    opts?: { pluginId?: string; submitPublic?: boolean; note?: string; stripUntrustedBuiltin?: boolean },
   ) {
     if (rbacEnforced()) this.requireWorkspaceMember()
     const rawEntries = parseZipArchive(zipBuffer)
@@ -1883,8 +1900,15 @@ export class PluginStoreService extends Service {
     const id = String(opts?.pluginId ?? rawManifest.id ?? '').trim()
     if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
     rawManifest.id = id
-    const manifest = parseStoreManifest(rawManifest)
     const isSuperAdmin = this.viewerIsSuperAdmin()
+    if (opts?.stripUntrustedBuiltin && rawManifest.builtin === true && (!isSuperAdmin || !this.isBuiltin(id))) {
+      delete rawManifest.builtin
+    }
+    const manifest = parseStoreManifest(rawManifest)
+    const hostVersion = readHostAppVersion()
+    if (manifest.minAppVersion && !isAppVersionCompatible(hostVersion, manifest.minAppVersion)) {
+      throw new Error(`该插件需要 BIU >= ${manifest.minAppVersion}（当前版本 ${hostVersion}）`)
+    }
     if (rbacEnforced() && (manifest.builtin === true || this.isBuiltin(id)) && !isSuperAdmin) {
       throw new Error('只有超级管理员可以更改内置插件')
     }
@@ -2028,6 +2052,11 @@ export class PluginStoreService extends Service {
         id,
         name: manifest.name,
         blurb: manifest.blurb,
+        version: manifest.version,
+        minAppVersion: manifest.minAppVersion,
+        repository: manifest.repository,
+        license: manifest.license,
+        contributes: manifest.contributes,
         tags: manifest.tags,
         author: manifest.author,
         authorUrl: manifest.authorUrl,
@@ -2065,6 +2094,273 @@ export class PluginStoreService extends Service {
       versionLabel,
       versionCreated,
       ...(submission ? { submission } : {}),
+    }
+  }
+
+  /**
+   * 汇总公共插件商店目录：
+   * 1) 本 BIU 实例已审核通过的全站公共插件；
+   * 2) GitHub 公共插件索引（plugins-registry.json，支持 BIU_PLUGIN_REGISTRY_URL 覆盖）。
+   */
+  async listPublicMarketplace(opts?: {
+    refresh?: boolean
+    registryUrl?: string
+    fetcher?: FetchLike
+  }): Promise<{
+    registryUrl: string
+    registrySource: 'remote' | 'local-fallback' | 'unavailable'
+    registryError?: string
+    hostVersion: string
+    allowHostPluginCode: boolean
+    items: Array<{
+      id: string
+      name: string
+      blurb: string
+      version: string
+      minAppVersion?: string
+      author: string
+      authorUrl: string
+      repository?: string
+      license?: string
+      tags: string[]
+      hasWeb: boolean
+      hasHost: boolean
+      headless?: boolean
+      source: 'instance' | 'github'
+      downloadKind: 'instance-release' | 'github-release-zip' | 'github-repo'
+      sha256?: string
+      installed: boolean
+      running: boolean
+      builtin: boolean
+      installedVersion?: string
+      compatible: boolean
+      incompatibleReason?: string
+    }>
+  }> {
+    const hostVersion = readHostAppVersion()
+    const allowHost = hostPluginCodeAllowed()
+    const localRows = await this.list()
+    const localById = new Map(localRows.map((row) => [row.id, row]))
+    const account = this.accountStore()
+
+    const byId = new Map<
+      string,
+      {
+        id: string
+        name: string
+        blurb: string
+        version: string
+        minAppVersion?: string
+        author: string
+        authorUrl: string
+        repository?: string
+        license?: string
+        tags: string[]
+        hasWeb: boolean
+        hasHost: boolean
+        headless?: boolean
+        source: 'instance' | 'github'
+        downloadKind: 'instance-release' | 'github-release-zip' | 'github-repo'
+        sha256?: string
+        installed: boolean
+        running: boolean
+        builtin: boolean
+        installedVersion?: string
+        compatible: boolean
+        incompatibleReason?: string
+      }
+    >()
+
+    // 1. 本实例已审核全站公共插件优先（已在当前服务器 versionStore 落盘）
+    for (const rel of account?.listPublicPluginReleases?.() ?? []) {
+      if (byId.has(rel.pluginId) || this.isTakenDown(rel.pluginId)) continue
+      const resolved = this.versionStore.resolveRelease(rel.pluginId, rel.versionHash)
+      if (!resolved) continue
+      const manifest = resolved.entry.manifest
+      const local = localById.get(rel.pluginId)
+      const isBuiltin = Boolean(local?.builtin || this.isBuiltin(rel.pluginId))
+      const versionOk = isAppVersionCompatible(hostVersion, manifest.minAppVersion)
+      const hostOk = !resolved.entry.hasHost || allowHost || isBuiltin
+      const compatible = versionOk && hostOk
+      const incompatibleReason = !hostOk
+        ? '仅支持桌面端（包含服务端 host.js）'
+        : !versionOk
+          ? `需要 BIU >= ${manifest.minAppVersion}（当前 ${hostVersion}）`
+          : undefined
+      byId.set(rel.pluginId, {
+        id: rel.pluginId,
+        name: manifest.name || rel.pluginId,
+        blurb: manifest.blurb || '',
+        version: manifest.version || resolved.entry.label,
+        ...(manifest.minAppVersion ? { minAppVersion: manifest.minAppVersion } : {}),
+        author: manifest.author || rel.authorName || '',
+        authorUrl: manifest.authorUrl || '',
+        ...(manifest.repository ? { repository: manifest.repository } : {}),
+        ...(manifest.license ? { license: manifest.license } : {}),
+        tags: manifest.tags ?? [],
+        hasWeb: resolved.entry.hasWeb,
+        hasHost: resolved.entry.hasHost,
+        ...(manifest.headless ? { headless: true } : {}),
+        source: 'instance',
+        downloadKind: 'instance-release',
+        installed: Boolean(local),
+        running: Boolean(local?.running),
+        builtin: isBuiltin,
+        ...(local?.codeVersion ? { installedVersion: local.codeVersion } : {}),
+        compatible,
+        ...(incompatibleReason ? { incompatibleReason } : {}),
+      })
+    }
+
+    // 2. GitHub 公共插件索引
+    let registryUrl = opts?.registryUrl ?? ''
+    let registrySource: 'remote' | 'local-fallback' | 'unavailable' = 'unavailable'
+    let registryError: string | undefined
+    try {
+      const doc = await fetchGitHubPluginRegistry({
+        url: opts?.registryUrl,
+        refresh: opts?.refresh,
+        fetcher: opts?.fetcher,
+      })
+      registryUrl = doc.registryUrl
+      registrySource = doc.source
+      for (const entry of doc.plugins) {
+        if (byId.has(entry.id) || this.isTakenDown(entry.id)) continue
+        const local = localById.get(entry.id)
+        const isBuiltin = Boolean(local?.builtin || this.isBuiltin(entry.id))
+        const versionOk = isAppVersionCompatible(hostVersion, entry.minAppVersion)
+        const hostOk = !entry.hasHost || allowHost || isBuiltin
+        const compatible = versionOk && hostOk
+        const incompatibleReason = !hostOk
+          ? '仅支持桌面端（包含服务端 host.js）'
+          : !versionOk
+            ? `需要 BIU >= ${entry.minAppVersion}（当前 ${hostVersion}）`
+            : undefined
+        byId.set(entry.id, {
+          id: entry.id,
+          name: entry.name,
+          blurb: entry.blurb,
+          version: entry.version,
+          ...(entry.minAppVersion ? { minAppVersion: entry.minAppVersion } : {}),
+          author: entry.author,
+          authorUrl: entry.authorUrl,
+          ...(entry.repository ? { repository: entry.repository } : {}),
+          ...(entry.license ? { license: entry.license } : {}),
+          tags: entry.tags,
+          hasWeb: entry.hasWeb,
+          hasHost: entry.hasHost,
+          ...(entry.headless ? { headless: true } : {}),
+          source: 'github',
+          downloadKind: entry.downloadUrl ? 'github-release-zip' : 'github-repo',
+          ...(entry.sha256 ? { sha256: entry.sha256 } : {}),
+          installed: Boolean(local),
+          running: Boolean(local?.running),
+          builtin: isBuiltin,
+          ...(local?.codeVersion ? { installedVersion: local.codeVersion } : {}),
+          compatible,
+          ...(incompatibleReason ? { incompatibleReason } : {}),
+        })
+      }
+    } catch (err) {
+      registryError = err instanceof Error ? err.message : String(err)
+    }
+
+    return {
+      registryUrl,
+      registrySource,
+      ...(registryError ? { registryError } : {}),
+      hostVersion,
+      allowHostPluginCode: allowHost,
+      items: [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN')),
+    }
+  }
+
+  /** 从公共插件商店一键安装（支持实例已审核公共插件与 GitHub 索引插件，成品包强制 SHA-256 校验）。 */
+  async installFromRegistry(
+    pluginId: string,
+    opts?: { autoStart?: boolean; registryUrl?: string; fetcher?: FetchLike },
+  ) {
+    const id = String(pluginId ?? '').trim()
+    if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
+    this.assertNotTakenDown(id)
+
+    // 若本实例已有已审核公共版本，直接按版本锁定安装
+    if (this.isPublicPlugin(id)) {
+      const installed = await this.installVersion(id)
+      return { ...installed, source: 'instance' as const }
+    }
+
+    // 若已是本地内置插件且已在磁盘就绪，直接安装/启动当前版本
+    if (this.isBuiltin(id) && (await this.findPluginDir(id))) {
+      const installed = await this.installVersion(id)
+      return { ...installed, source: 'instance' as const }
+    }
+
+    const doc = await fetchGitHubPluginRegistry({
+      url: opts?.registryUrl,
+      fetcher: opts?.fetcher,
+    })
+    const entry: RegistryPluginEntry | undefined = doc.plugins.find((item) => item.id === id)
+    if (!entry) throw new Error(`公共商店中未找到插件：${id}`)
+
+    const hostVersion = readHostAppVersion()
+    if (entry.minAppVersion && !isAppVersionCompatible(hostVersion, entry.minAppVersion)) {
+      throw new Error(`该插件需要 BIU >= ${entry.minAppVersion}（当前版本 ${hostVersion}）`)
+    }
+    if (entry.hasHost && !hostPluginCodeAllowed() && !this.isBuiltin(id)) {
+      throw new Error(CLOUD_HOST_PLUGIN_ERROR)
+    }
+
+    const downloaded = await fetchGitHubPluginZip(entry, {
+      expectedSha256: entry.sha256,
+      requireSha256: Boolean(entry.downloadUrl),
+      fetcher: opts?.fetcher,
+    })
+    const imported = await this.importPluginZip(downloaded.zipBuffer, {
+      pluginId: entry.id,
+      stripUntrustedBuiltin: true,
+    })
+    if (opts?.autoStart !== false) {
+      await this.installVersion(imported.id, imported.codeVersion)
+    }
+    return {
+      ...imported,
+      sha256: downloaded.sha256,
+      resolvedUrl: downloaded.resolvedUrl,
+      source: 'github' as const,
+    }
+  }
+
+  /** 从任意 GitHub 仓库、子目录（/tree/<ref>/<subdir>）或 Release .zip 拉取并导入插件。 */
+  async importFromGitHub(input: {
+    url: string
+    pluginId?: string
+    sha256?: string
+    submitPublic?: boolean
+    note?: string
+    autoStart?: boolean
+    fetcher?: FetchLike
+  }) {
+    if (rbacEnforced()) this.requireWorkspaceMember()
+    const downloaded = await fetchGitHubPluginZip(input.url, {
+      expectedSha256: input.sha256,
+      requireSha256: false,
+      fetcher: input.fetcher,
+    })
+    const imported = await this.importPluginZip(downloaded.zipBuffer, {
+      pluginId: input.pluginId,
+      submitPublic: input.submitPublic,
+      note: input.note || `从 GitHub 导入：${input.url}`,
+      stripUntrustedBuiltin: true,
+    })
+    if (input.autoStart !== false && !input.submitPublic) {
+      await this.installVersion(imported.id, imported.codeVersion)
+    }
+    return {
+      ...imported,
+      sha256: downloaded.sha256,
+      resolvedUrl: downloaded.resolvedUrl,
+      fromPrebuiltRelease: downloaded.fromPrebuiltRelease,
     }
   }
 
@@ -2669,6 +2965,60 @@ export async function openStore(ctx: Context) {
           pluginId: body.pluginId ? String(body.pluginId) : undefined,
           submitPublic: body.submitPublic === true,
           note: body.note ? String(body.note) : undefined,
+        }),
+      )
+    } catch (error) {
+      route.send(400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  })
+
+  ctx.http.route('GET', '/api/plugin-store/marketplace', async (route) => {
+    try {
+      const refresh = route.query.get('refresh') === '1' || route.query.get('refresh') === 'true'
+      route.send(200, await store.listPublicMarketplace({ refresh }))
+    } catch (error) {
+      route.send(400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/plugin-store/install-registry', async (route) => {
+    try {
+      const body = (await route.json().catch(() => ({}))) as { id?: string; autoStart?: boolean }
+      const id = String(body.id ?? '').trim()
+      if (!id) {
+        route.send(400, { error: '缺少插件 id' })
+        return
+      }
+      route.send(200, await store.installFromRegistry(id, { autoStart: body.autoStart !== false }))
+    } catch (error) {
+      route.send(400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/plugin-store/import-github', async (route) => {
+    try {
+      const body = (await route.json().catch(() => ({}))) as {
+        url?: string
+        pluginId?: string
+        sha256?: string
+        submitPublic?: boolean
+        note?: string
+        autoStart?: boolean
+      }
+      const url = String(body.url ?? '').trim()
+      if (!url) {
+        route.send(400, { error: '缺少 GitHub 插件链接（url）' })
+        return
+      }
+      route.send(
+        200,
+        await store.importFromGitHub({
+          url,
+          pluginId: body.pluginId ? String(body.pluginId) : undefined,
+          sha256: body.sha256 ? String(body.sha256) : undefined,
+          submitPublic: body.submitPublic === true,
+          note: body.note ? String(body.note) : undefined,
+          autoStart: body.autoStart !== false,
         }),
       )
     } catch (error) {
