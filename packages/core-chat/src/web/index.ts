@@ -79,12 +79,14 @@ export function apply(ctx: Context) {
   ctx.slots.place('dock', ApprovalsRail, { key: 'approvals', order: 5, props })
   ctx.slots.place('dock', ChatLiveHud, { key: 'chat-live-hud', order: 0, props })
   ctx.inject(['databaseUi'], (inner) => {
-    const ui = inner.get('databaseUi') as DatabaseUi
+    const ui = inner.databaseUi as DatabaseUi
+    let disposed = false
     let sessions: { dispose: () => void } | undefined
     let members: { dispose: () => void } | undefined
     let chatView: { dispose: () => void } | undefined
     let chatTools: { dispose: () => void } | undefined
     void import('./sessions-chrome.tsx').then((mod) => {
+      if (disposed) return
       sessions = ui.decorate('/agents', mod.sessionsChrome())
       chatView = ui.registerContentView('/agents', {
         id: 'chat',
@@ -96,9 +98,11 @@ export function apply(ctx: Context) {
       chatTools = ui.registerDetailTools('/agents', mod.AGENTS_DETAIL_TOOLS)
     })
     void import('./members-chrome.tsx').then((mod) => {
+      if (disposed) return
       members = ui.decorate('/workspace-members', mod.membersChrome())
     })
     return () => {
+      disposed = true
       chatTools?.dispose()
       chatView?.dispose()
       members?.dispose()

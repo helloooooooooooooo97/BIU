@@ -9,6 +9,7 @@ import {
 } from '@biu/host-plugin-loader/data-dir'
 import { getAccountService, type AccountService } from '@biu/host-account'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { getToolsPort } from '@biu/host-plugin-loader/ports'
 import { hostPluginDevDir, hostPluginDir, hostPluginVersionsDir } from '@biu/host-plugin-loader/env'
 import { asPublicProfile, writeWorkspaceProfile } from './workspace-profile.ts'
 import { DATABASE_CHANNEL, databaseChannelPayload, normalizeSchemaPack } from '@biu/type-file-system'
@@ -1411,7 +1412,7 @@ export function registerDatabaseHttpRoutes(
         route.send(400, { error: `unsupported db tool: ${name}` })
         return
       }
-      const tools = ctx.get('tools') as { invoke?: (toolName: string, args: Record<string, unknown>) => Promise<unknown> } | undefined
+      const tools = getToolsPort(ctx)
       if (!tools?.invoke) {
         route.send(503, { error: 'tools service unavailable' })
         return

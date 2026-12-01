@@ -20,7 +20,7 @@ import {
   type EditorBlockRow,
   type EditorDoc,
 } from '@biu/type-file-system/editor-doc'
-import { getAccountPort, getBlobPort } from '@biu/host-plugin-loader/ports'
+import { getAccountPort, getAgentsPort, getBlobPort, getHttpPort, getSessionsPort } from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-plugin-loader/runtime'
 import { getAccountService } from '@biu/host-account'
 import { type Action as PermissionAction, type AuthorizationService } from '@biu/host-account/authorization'
@@ -663,8 +663,16 @@ export class DatabaseService extends Service implements Database {
 
   constructor(ctx: Context) {
     super(ctx, 'database')
-    const blob = getBlobPort(ctx)
-    if (blob) this.assets.setBlobStore(blob)
+    const initialBlob = getBlobPort(ctx)
+    if (initialBlob) this.assets.setBlobStore(initialBlob)
+    ctx.inject(['blob'], (inner) => {
+      const next = getBlobPort(inner)
+      if (!next) return
+      this.assets.setBlobStore(next)
+      return () => {
+        if (this.assets.blobStore() === next) this.assets.setBlobStore(undefined)
+      }
+    })
     this.access = new DatabaseAccessPolicy({
       tags: this.tags,
       shares: this.shares,
@@ -1261,12 +1269,8 @@ export class DatabaseService extends Service implements Database {
   }
 
   private disposeSessionAgents(ids: string[]) {
-    try {
-      const agents = this.ctx.get('agents') as { get?: (id: string) => { dispose?: () => void } | undefined } | undefined
-      for (const id of ids) agents?.get?.(id)?.dispose?.()
-    } catch {
-      /* agents 未注入时忽略 */
-    }
+    const agents = getAgentsPort(this.ctx)
+    for (const id of ids) agents?.get?.(id)?.dispose?.()
   }
 
   notifyShareChange() {
@@ -1277,9 +1281,7 @@ export class DatabaseService extends Service implements Database {
   notifyTagCatalog() {
     this.clearVisibleCaches()
     ;(this.ctx.emit as (event: string, ...args: unknown[]) => void)('database/change', TAGS_COLLECTION_PATH)
-    const http = this.ctx.get('http') as
-      | { broadcast?: (type: string, payload: unknown, workspaceId?: string, accountId?: string) => void }
-      | undefined
+    const http = getHttpPort(this.ctx)
     const workspaceId = resolveScopedWorkspaceId(this.ctx)
     const accountId = currentAccountId()
     http?.broadcast?.(DATABASE_CHANNEL, databaseChannelPayload('tags'), workspaceId || undefined, accountId || undefined)
@@ -1327,9 +1329,7 @@ export class DatabaseService extends Service implements Database {
   notifyViewCatalog(path?: string) {
     this.clearVisibleCaches(VIEWS_COLLECTION_PATH)
     ;(this.ctx.emit as (event: string, ...args: unknown[]) => void)('database/change', VIEWS_COLLECTION_PATH)
-    const http = this.ctx.get('http') as
-      | { broadcast?: (type: string, payload: unknown, workspaceId?: string) => void }
-      | undefined
+    const http = getHttpPort(this.ctx)
     const recPath = String(path ?? '').trim()
     const workspaceId = resolveScopedWorkspaceId(this.ctx)
     http?.broadcast?.(
@@ -1341,9 +1341,7 @@ export class DatabaseService extends Service implements Database {
 
   notifyContent(path: string) {
     // visibleCache 不保存 Markdown 正文，自动保存正文无需清空全空间列表缓存
-    const http = this.ctx.get('http') as
-      | { broadcast?: (type: string, payload: unknown, workspaceId?: string) => void }
-      | undefined
+    const http = getHttpPort(this.ctx)
     const workspaceId = resolveScopedWorkspaceId(this.ctx)
     http?.broadcast?.(DATABASE_CHANNEL, databaseChannelPayload('content', { path }), workspaceId || undefined)
   }
@@ -1394,9 +1392,7 @@ export class DatabaseService extends Service implements Database {
       this.bumpQueued = false
       const tenants = [...this.pendingBumpTenants.values()]
       this.pendingBumpTenants.clear()
-      const http = this.ctx.get('http') as
-        | { broadcast?: (type: string, payload: unknown, workspaceId?: string, accountId?: string) => void }
-        | undefined
+      const http = getHttpPort(this.ctx)
       for (const tenant of tenants) {
         if (tenant.all || tenant.paths.size === 0) {
           http?.broadcast?.(
@@ -1997,13 +1993,7 @@ export class DatabaseService extends Service implements Database {
       tags: this.tags,
       collection: (pathOrId) => this.collection(pathOrId),
       workspacePerson: (accountId) => this.collabStore()?.workspacePerson?.(accountId),
-      sessionsService: () => {
-        try {
-          return this.ctx.get('sessions') as { peek?: (id: string) => unknown; get?: (id: string) => Promise<unknown> }
-        } catch {
-          return undefined
-        }
-      },
+      sessionsService: () => getSessionsPort(this.ctx),
       accountService: () => getAccountService(this.ctx),
     }
   }

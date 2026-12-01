@@ -33,7 +33,7 @@ export const name = 'page-ui'
 export const inject = ['databaseUi']
 
 export function apply(ctx: Context) {
-  const ui = ctx.get('databaseUi') as DatabaseUi
+  const ui = ctx.databaseUi
   ctx.effect(() => ui.decorate('/editor-blocks', { Content: PageBlockContent }).dispose)
   ctx.effect(() => ui.registerView('/editor-blocks', pageBlocksCollectionView).dispose)
   ctx.inject(['slots'], (inner) => {

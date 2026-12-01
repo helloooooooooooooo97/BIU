@@ -1,4 +1,5 @@
 import { Service, type Context } from 'cordis'
+import { useCordisService } from '@biu/web-slots'
 import type {
   CollectionChrome,
   CollectionRowViewType,
@@ -107,6 +108,11 @@ export function getDatabaseUi() {
   return boundDatabaseUi
 }
 
+/** 优先从当前 React 树所属 Cordis Context 读取 databaseUi，避免多 Context 串台；无 Provider 时回退兼容单例。 */
+export function useDatabaseUi(): DatabaseUiService | undefined {
+  return useCordisService<DatabaseUiService>('databaseUi') ?? boundDatabaseUi
+}
+
 export function recordContentFallback(collectionPath: string) {
   const id = getDatabaseUi()?.contentViews(collectionPath)[0]?.id
   return String(id ?? '').trim() || 'doc'
@@ -128,6 +134,10 @@ export class DatabaseUiService extends Service implements DatabaseUi {
   constructor(ctx: Context) {
     super(ctx, 'databaseUi')
     boundDatabaseUi = this
+    ctx.effect(() => () => {
+      if (boundDatabaseUi === this) boundDatabaseUi = undefined
+      this.listeners.clear()
+    }, 'databaseUi.bind')
   }
 
   private registerLayer<T>(layers: RegistrationLayers<T>, key: string, value: T) {

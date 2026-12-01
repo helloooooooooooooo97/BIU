@@ -21,7 +21,7 @@ import {
   subscribeInspectorAgentWorking,
   subscribeInspectorDbPath,
 } from './inspector-db-route.ts'
-import { getDatabaseUi } from './database-ui.ts'
+import { useDatabaseUi } from './database-ui.ts'
 import { TableGlyph } from './nav-glyphs.tsx'
 import { paintCollectionViews, viewsForRegisteredCollection } from './collection-nav.ts'
 import { ensureFsdbStyle } from './fsdb-style.ts'
@@ -489,7 +489,7 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
 export function DatabaseInspectorBrowse(props: SlotProps) {
   const extra = props as SlotProps & { paneId?: unknown; seedCollection?: unknown }
   const id = paneOf(extra)
-  const ui = getDatabaseUi()
+  const ui = useDatabaseUi()
   const collections = useInspectorCollections()
   const tables = useMemo(
     () => collections.filter((row) => row.path && row.path !== '/'),
