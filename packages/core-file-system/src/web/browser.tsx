@@ -190,8 +190,6 @@ import {
   getWorkspaceProfile,
   subscribePageWidth,
 } from './page-width.ts'
-import { reportInspectorPaneMenu } from './inspector-pane-menu.tsx'
-import { ViewPaneMenu } from './pane-more-menu.tsx'
 import { HttpError, invalidateListReads, listCollection, readJson } from './db-client.ts'
 import { savedViewRecordPath } from '../paths.ts'
 import { findViewNeighbor, indexOnPage, locateViewRecord, pageOfIndex, type ViewNeighborQuery } from './view-adjacent.ts'
@@ -2590,21 +2588,6 @@ export function CollectionBrowser({
   const viewStarred = Boolean(activeViewId && isViewStarred(getStarredViews(), collectionPath, activeViewId))
   const pageWidth = getPageWidth()
   const pagePrefs = getPagePrefs()
-  useLayoutEffect(() => {
-    if (!inspectorPaneId || !embed || detailId) return
-    if (!activeViewId) {
-      reportInspectorPaneMenu(inspectorPaneId, null)
-      return
-    }
-    reportInspectorPaneMenu(
-      inspectorPaneId,
-      <ViewPaneMenu
-        collectionPath={collectionPath}
-        viewId={activeViewId}
-      />,
-    )
-    return () => reportInspectorPaneMenu(inspectorPaneId, null)
-  }, [activeViewId, collectionPath, detailId, embed, inspectorPaneId])
 
   useEffect(() => {
     hydratedDetail.current = ''

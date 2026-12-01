@@ -9,11 +9,6 @@ import type { SavedView } from './saved-view.ts'
 import { EXPAND_SHELL_SIDEBAR_EVENT, INSPECTOR_TOGGLE_EVENT } from './fsdb-events.ts'
 import { UiGlyph } from './nav-glyphs.tsx'
 import type { PagePrefs } from './page-width.ts'
-import {
-  getStarredViews,
-  persistStarredViews,
-  toggleStarredView,
-} from './view-storage.ts'
 
 const LayoutPrefsMenu = lazy(() => import('./layout-prefs-menu.tsx').then((m) => ({ default: m.LayoutPrefsMenu })))
 
@@ -115,18 +110,6 @@ export const BrowserHeader = memo(function BrowserHeader({
         />
       </div>
       <div className="chat-view-header-right">
-        {activeViewId && !activeView?.ephemeral && !selected ? (
-          <button
-            type="button"
-            className={`chat-view-header-expand${viewStarred ? ' is-starred' : ''}`}
-            title={viewStarred ? '取消收藏视图' : '收藏视图'}
-            aria-label={viewStarred ? '取消收藏视图' : '收藏视图'}
-            aria-pressed={viewStarred}
-            onClick={() => persistStarredViews(toggleStarredView(getStarredViews(), collectionPath, activeViewId, activeView?.name))}
-          >
-            <UiGlyph icon="star" />
-          </button>
-        ) : null}
         <div className="fsdb-layout-wrap" ref={layoutRef}>
           <button
             type="button"

@@ -5393,8 +5393,15 @@ html.dark .shell-workspace-menu-action svg {
 .session-inspector .inspector-crumb-close,
 .session-inspector .inspector-crumb-close svg,
 .session-inspector .inspector-head-tools .chat-view-header-expand,
-.session-inspector .inspector-head-tools .chat-view-header-expand svg {
+.session-inspector .inspector-head-tools .chat-view-header-expand svg,
+.session-inspector .inspector-tab-add,
+.session-inspector .inspector-tab-add svg {
   color: var(--biu-color-icon);
+}
+
+.session-inspector .inspector-tab-add {
+  flex: none;
+  margin-left: 2px;
 }
 
 .session-inspector .inspector-tab.is-active svg,
@@ -5701,36 +5708,32 @@ html.dark .shell-workspace-menu-action svg {
 }
 
 .inspector-stage-pane.is-active {
-  animation: biu-pane-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: biu-pane-enter 140ms ease-out both;
 }
 
 .inspector-stage.is-workbench-switching {
-  animation: biu-workbench-switch 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: biu-workbench-switch 160ms ease-out both;
 }
 
 .inspector-tabs.is-workbench-switching {
-  animation: biu-pane-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: biu-pane-enter 140ms ease-out both;
 }
 
 @keyframes biu-pane-enter {
   from {
     opacity: 0;
-    transform: translateY(3px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 
 @keyframes biu-workbench-switch {
   from {
-    opacity: 0.28;
-    transform: translateY(6px) scale(0.996);
+    opacity: 0.4;
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
   }
 }
 
@@ -5884,6 +5887,10 @@ html.dark .shell-workspace-menu-action svg {
   flex: none;
   align-items: center;
   gap: 2px;
+}
+
+.inspector-head-tools:empty {
+  display: none;
 }
 
 .inspector-more,
