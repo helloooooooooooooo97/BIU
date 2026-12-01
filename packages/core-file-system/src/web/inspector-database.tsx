@@ -1,5 +1,6 @@
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useSyncExternalStore, type ComponentType } from 'react'
 import { CircleStackIcon, XMarkIcon } from '@heroicons/react/16/solid'
+import { RecordIconView } from '@biu/biu-ui/record-icon'
 import type { SlotProps } from '@biu/types/slots'
 import { FSDB_CHANGE_EVENT, fsdbChangeHitsPane, parseFsdbChange, type CollectionInfo, type DbRecord } from '@biu/type-file-system'
 import { FSDB_CRUMB_LABELS_EVENT, INSPECTOR_CAPTION_EVENT, onFsdbEvent } from './fsdb-events.ts'
@@ -289,12 +290,14 @@ function goInspector(paneId: string, target: CrumbTarget) {
 
 export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
   active,
+  pinned = false,
   onActivate,
   onClose,
   paneId,
   seedCollection,
 }: {
   active?: boolean
+  pinned?: boolean
   onActivate?: () => void
   onClose?: () => void
   paneId?: string
@@ -353,6 +356,7 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
   }, [active, inspectorPath, tables, tick, viaData])
   const leaf = crumbs.at(-1)
   const leafChoice = leaf?.choices.find((item) => item.id === leaf.id)
+  const rootChoice = crumbs[0]?.choices.find((item) => item.id === crumbs[0].id)
   const crumbsRef = useRef(crumbs)
   crumbsRef.current = crumbs
   useEffect(() => {
@@ -384,6 +388,35 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
       }),
     )
   }, [id, leaf?.id, leaf?.kind, leaf?.label, leafChoice?.emoji, leafChoice?.icon, leafChoice?.mode])
+
+  if (pinned) {
+    const pinnedTitle = leaf?.label || '数据'
+    const pinnedIcon = leafChoice?.emoji ? (
+      <RecordIconView value={leafChoice.emoji} className="fsdb-record-emoji" />
+    ) : leafChoice?.icon ? (
+      <TableGlyph icon={leafChoice.icon} className="size-4" />
+    ) : rootChoice?.icon ? (
+      <TableGlyph icon={rootChoice.icon} className="size-4" />
+    ) : (
+      <CircleStackIcon aria-hidden className="size-4" />
+    )
+    return (
+      <div
+        ref={tabRef}
+        className={`inspector-tab inspector-crumb-tab is-pinned${active ? ' is-active' : ''}${agentWorking ? ' is-agent-working' : ''}`}
+        role="tab"
+        aria-selected={Boolean(active)}
+        aria-label={pinnedTitle}
+        title={pinnedTitle}
+        data-testid="inspector-tab-database"
+        data-pane={id}
+        data-pinned="true"
+        onClick={() => onActivate?.()}
+      >
+        <span className="inspector-tab-main">{pinnedIcon}</span>
+      </div>
+    )
+  }
 
   return (
     <div

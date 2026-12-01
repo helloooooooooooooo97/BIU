@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
+import { mergeInspectorBind, normalizeInspectorBind } from '../../../type-session/src/index.ts'
+import { orderOpenedTabsWithPinned, reorderOpenedTabsRespectingPins } from './workbench-store.ts'
 
 const inspector = readFileSync(resolve(import.meta.dirname, './session-inspector.tsx'), 'utf8')
 const css = [
@@ -51,7 +53,7 @@ test('inspector supports repeatable tabs and closing tabs cleanly', () => {
   assert.match(inspector, /slotTabId/)
   assert.match(inspector, /paneId=\{item.id\}/)
   assert.match(inspector, /inspector-stage-pane/)
-  assert.match(inspector, /(?:headerTabs|leafTabs)\.map\(\(item\) => \{/)
+  assert.match(inspector, /(?:headerTabs|leafTabs)\.map\(\(item/)
   assert.doesNotMatch(inspector, /displayTabs.find\(\(item\) => item.id === tab\)/)
   assert.match(inspector, /XMarkIcon/)
   assert.match(inspector, /onClose=\{handlers\.onClose\}/)
@@ -132,4 +134,34 @@ test('sidebar create-agent button is hidden when expanded and only shown when co
   const sidebarCss = readFileSync(resolve(import.meta.dirname, '../../../../web/sidebar.css'), 'utf8')
   assert.match(sidebarCss, /\.sidebar-create-agent-head\s*\{[^}]*display:\s*none/s)
   assert.match(sidebarCss, /\.app-side-bar\.is-narrow \.sidebar-create-agent-head\s*\{[^}]*display:\s*block/s)
+})
+
+test('workbench tabs support browser-style pinning, icon-only pinned pills, unified context menu, and pin-aware ordering', () => {
+  const splitView = readFileSync(resolve(import.meta.dirname, './workbench-split-view.tsx'), 'utf8')
+  assert.match(splitView, /inspector-tab-context-menu/)
+  assert.match(splitView, /固定标签页/)
+  assert.match(splitView, /取消固定标签页/)
+  assert.match(splitView, /复制标签页/)
+  assert.match(splitView, /关闭其他标签页/)
+  assert.match(splitView, /关闭右侧标签页/)
+  assert.match(inspector, /inspector-tabs-pin-sep/)
+  assert.match(inspector, /onAuxClick/)
+  assert.match(css, /\.inspector-tab\.is-pinned/)
+
+  const ordered = orderOpenedTabsWithPinned(['a', 'b', 'c', 'd'], ['c', 'a'])
+  assert.deepEqual(ordered.opened, ['a', 'c', 'b', 'd'])
+  assert.deepEqual(ordered.pinned, ['a', 'c'])
+
+  const blockedCross = reorderOpenedTabsRespectingPins(['a', 'c', 'b', 'd'], ['a', 'c'], 'a', 'd', 'after')
+  assert.deepEqual(blockedCross.opened, ['a', 'c', 'b', 'd'])
+  const validPinnedDrag = reorderOpenedTabsRespectingPins(['a', 'c', 'b', 'd'], ['a', 'c'], 'c', 'a', 'before')
+  assert.deepEqual(validPinnedDrag.opened, ['c', 'a', 'b', 'd'])
+  assert.deepEqual(validPinnedDrag.pinned, ['c', 'a'])
+  const validRegularDrag = reorderOpenedTabsRespectingPins(['a', 'c', 'b', 'd'], ['a', 'c'], 'd', 'b', 'before')
+  assert.deepEqual(validRegularDrag.opened, ['a', 'c', 'd', 'b'])
+
+  const normalized = normalizeInspectorBind({ opened: ['catalog', 'database:/pages'], pinned: ['catalog', 'ghost'] })
+  assert.deepEqual(normalized?.pinned, ['catalog'])
+  const merged = mergeInspectorBind(normalized, { opened: ['database:/pages'] })
+  assert.deepEqual(merged?.pinned, [])
 })

@@ -56,6 +56,41 @@ export function reorderOpenedTabs(
   return next
 }
 
+/** 将固定标签页稳定排在左侧，非固定标签页排在右侧，各自保持原有相对顺序。 */
+export function orderOpenedTabsWithPinned(
+  opened: readonly string[],
+  pinned: readonly string[],
+): { opened: string[]; pinned: string[] } {
+  const pinnedSet = new Set(pinned)
+  const pinnedTabs: string[] = []
+  const regularTabs: string[] = []
+  for (const id of opened) {
+    if (pinnedSet.has(id)) pinnedTabs.push(id)
+    else regularTabs.push(id)
+  }
+  return {
+    opened: [...pinnedTabs, ...regularTabs],
+    pinned: pinnedTabs,
+  }
+}
+
+/** 拖拽排序时严格维护固定区与普通区的边界（固定仅在固定区内排序，普通仅在普通区内排序）。 */
+export function reorderOpenedTabsRespectingPins(
+  opened: readonly string[],
+  pinned: readonly string[],
+  sourceId: string,
+  targetId: string,
+  position: 'before' | 'after',
+): { opened: string[]; pinned: string[] } {
+  const normalized = orderOpenedTabsWithPinned(opened, pinned)
+  const pinnedSet = new Set(normalized.pinned)
+  const srcPinned = pinnedSet.has(sourceId)
+  const tgtPinned = pinnedSet.has(targetId)
+  if (srcPinned !== tgtPinned) return normalized
+  const nextOpened = reorderOpenedTabs(normalized.opened, sourceId, targetId, position)
+  return orderOpenedTabsWithPinned(nextOpened, normalized.pinned)
+}
+
 const KNOWN_COLLECTION_LABELS: Record<string, string> = {
   '/data': '数据',
   '/pages': '页面',
@@ -520,7 +555,8 @@ export function saveCustomWorkbenchBind(id: string, bind: SessionInspectorBind) 
   const tabsChanged =
     !prevBind ||
     (prevBind.tab ?? '') !== (normalized.tab ?? '') ||
-    !sameStringArray(prevBind.opened, normalized.opened)
+    !sameStringArray(prevBind.opened, normalized.opened) ||
+    !sameStringArray(prevBind.pinned, normalized.pinned)
   if (idx >= 0) {
     workbenches = workbenches.map((item) =>
       item.id === id ? { ...item, bind: normalized, updatedAt: Date.now() } : item,
@@ -537,6 +573,61 @@ export function saveCustomWorkbenchBind(id: string, bind: SessionInspectorBind) 
   }
   // 当打开的标签页列表或激活标签变更时通知订阅者，让侧栏「浏览」二级标签列表实时同步
   if (tabsChanged) emit()
+}
+
+/** 切换自定义工作台内某标签页的固定状态（侧栏与顶栏双向同步）。 */
+export function toggleCustomWorkbenchTabPin(workbenchId: string, paneId: string) {
+  const cur = ensureState()
+  const target = cur.workbenches.find((item) => item.id === workbenchId)
+  if (!target) return
+  const alreadyHere = cur.mode === 'independent' && cur.activeWorkbenchId === target.id
+  const prevOpened = target.bind?.opened?.length ? [...target.bind.opened] : [paneId]
+  if (!prevOpened.includes(paneId)) prevOpened.push(paneId)
+  const prevPinned = target.bind?.pinned ?? []
+  const nextPinnedRaw = prevPinned.includes(paneId)
+    ? prevPinned.filter((id) => id !== paneId)
+    : [...prevPinned, paneId]
+  const ordered = orderOpenedTabsWithPinned(prevOpened, nextPinnedRaw)
+  const nextBind: SessionInspectorBind = {
+    ...(target.bind ?? {}),
+    opened: ordered.opened,
+    pinned: ordered.pinned,
+  }
+  const workbenches = cur.workbenches.map((item) =>
+    item.id === target.id ? { ...item, bind: nextBind, updatedAt: Date.now() } : item,
+  )
+  commit({ ...cur, workbenches }, { persistList: true })
+  if (cur.activeWorkbenchId === target.id) writeLegacyIndependentBind(nextBind)
+  if (alreadyHere && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('biu:inspector-pin-toggle', { detail: { workbenchId: target.id, paneId } }))
+  }
+}
+
+/** 关闭自定义工作台内某个非固定标签页（侧栏与顶栏双向同步）。 */
+export function closeCustomWorkbenchTab(workbenchId: string, paneId: string) {
+  const cur = ensureState()
+  const target = cur.workbenches.find((item) => item.id === workbenchId)
+  if (!target) return
+  const prevPinned = target.bind?.pinned ?? []
+  if (prevPinned.includes(paneId)) return
+  const alreadyHere = cur.mode === 'independent' && cur.activeWorkbenchId === target.id
+  const prevOpened = target.bind?.opened ?? []
+  const nextOpened = prevOpened.filter((id) => id !== paneId)
+  const nextTab = target.bind?.tab === paneId ? (nextOpened.at(-1) ?? '') : (target.bind?.tab ?? '')
+  const nextBind: SessionInspectorBind = {
+    ...(target.bind ?? {}),
+    tab: nextTab,
+    opened: nextOpened,
+    pinned: prevPinned.filter((id) => nextOpened.includes(id)),
+  }
+  const workbenches = cur.workbenches.map((item) =>
+    item.id === target.id ? { ...item, bind: nextBind, updatedAt: Date.now() } : item,
+  )
+  commit({ ...cur, workbenches }, { persistList: true })
+  if (cur.activeWorkbenchId === target.id) writeLegacyIndependentBind(nextBind)
+  if (alreadyHere && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('biu:inspector-pane-closed', { detail: paneId }))
+  }
 }
 
 export function resetWorkbenchStoreForTests() {

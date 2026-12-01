@@ -6122,6 +6122,37 @@ html.dark .shell-workspace-menu-action svg {
   white-space: nowrap;
 }
 
+.inspector-tab-label {
+  min-width: 0;
+  max-width: 148px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspector-tab.is-pinned,
+.inspector-crumb-tab.is-pinned {
+  width: 30px;
+  min-width: 30px;
+  max-width: 30px;
+  padding: 0;
+  justify-content: center;
+}
+
+.inspector-tab.is-pinned .inspector-tab-main {
+  justify-content: center;
+  gap: 0;
+}
+
+.inspector-tabs-pin-sep {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  border-radius: 1px;
+  background: var(--biu-color-border);
+}
+
 .inspector-tab-indicator {
   display: none;
 }

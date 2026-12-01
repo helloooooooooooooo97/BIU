@@ -53,10 +53,13 @@ import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import { getInspectorCaptionVersion, subscribeInspectorCaptions } from './inspector-captions.ts'
 import {
   addCatalogTabToWorkbench,
+  closeCustomWorkbenchTab,
   createCustomWorkbench,
   deleteCustomWorkbench,
+  orderOpenedTabsWithPinned,
   renameCustomWorkbench,
   selectCustomWorkbench,
+  toggleCustomWorkbenchTabPin,
   useWorkbenchState,
   workbenchTabCaption,
   workbenchTabLabel,
@@ -1010,7 +1013,10 @@ export const ChatSidebar = memo(function ChatSidebar({
                   workbenchState.mode === 'independent' && workbenchState.activeWorkbenchId === wb.id
                 const isEditing = editingWorkbenchId === wb.id
                 const wbExpanded = Boolean(expandedWorkbenches[wb.id])
-                const openedTabs = wb.bind?.opened?.length ? wb.bind.opened : ['catalog']
+                const rawOpenedTabs = wb.bind?.opened?.length ? wb.bind.opened : ['catalog']
+                const orderedWbTabs = orderOpenedTabsWithPinned(rawOpenedTabs, wb.bind?.pinned ?? [])
+                const openedTabs = orderedWbTabs.opened
+                const pinnedTabSet = new Set(orderedWbTabs.pinned)
                 const activeTabId = wb.bind?.tab || openedTabs[0] || 'catalog'
                 return (
                   <div key={`wb-custom-${wb.id}`} className="min-w-0">
@@ -1136,6 +1142,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                         {openedTabs.map((paneId) => {
                           const tabLabel = workbenchTabLabel(paneId)
                           const tabCaption = workbenchTabCaption(paneId)
+                          const isTabPinned = pinnedTabSet.has(paneId)
                           const isTabActive = isActive && activeTabId === paneId
                           return (
                             <SidebarRow
@@ -1152,7 +1159,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                                     type="button"
                                     data-testid={`sidebar-workbench-tab-${wb.id}-${paneId}`}
                                     className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-inherit"
-                                    title={tabLabel}
+                                    title={isTabPinned ? `${tabLabel}（已固定）` : tabLabel}
                                     onClick={() => handleSelectCustomWorkbench(wb.id, paneId)}
                                   >
                                     <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
@@ -1170,6 +1177,37 @@ export const ChatSidebar = memo(function ChatSidebar({
                                   </button>
                                 </SidebarRowMain>
                               }
+                              trail={
+                                isTabPinned ? (
+                                  <span
+                                    className="grid size-5 shrink-0 place-items-center text-(--biu-color-text-subtle)"
+                                    title="已固定"
+                                    aria-label="已固定"
+                                  >
+                                    <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden className="size-3">
+                                      <path d="M9.828 2.172a1 1 0 0 1 1.414 0l2.586 2.586a1 1 0 0 1-.278 1.61l-2.36 1.049-.626 2.502a.75.75 0 0 1-1.258.348L7.26 8.22 3.78 11.7a.75.75 0 0 1-1.06-1.06L6.2 7.16 4.153 5.114a.75.75 0 0 1 .348-1.258l2.502-.626 1.05-2.36a1 1 0 0 1 1.775-.698Z" />
+                                    </svg>
+                                  </span>
+                                ) : undefined
+                              }
+                              menuItems={[
+                                {
+                                  id: 'pin',
+                                  label: isTabPinned ? '取消固定标签页' : '固定标签页',
+                                  onSelect: () => toggleCustomWorkbenchTabPin(wb.id, paneId),
+                                },
+                                ...(!isTabPinned && wb.bind?.opened?.includes(paneId)
+                                  ? [
+                                      {
+                                        id: 'close',
+                                        label: '关闭标签页',
+                                        danger: true,
+                                        onSelect: () => closeCustomWorkbenchTab(wb.id, paneId),
+                                      },
+                                    ]
+                                  : []),
+                              ]}
+                              moreLabel={`${tabLabel} 更多操作`}
                             />
                           )
                         })}
