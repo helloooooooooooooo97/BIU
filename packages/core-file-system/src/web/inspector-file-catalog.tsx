@@ -82,7 +82,6 @@ export function InspectorFileCatalog({ items, onPick }: ShellInspectorCatalogPro
       <Suspense fallback={null}>
         <CollectionBrowser
           embed
-          openOnRowClick
           collectionPath={INSPECTOR_CATALOG_COLLECTION_PATH}
           title="数据目录"
           blurb=""

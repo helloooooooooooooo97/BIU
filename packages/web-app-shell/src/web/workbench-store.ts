@@ -3,7 +3,7 @@ import { registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
 import { normalizeInspectorBind, type SessionInspectorBind } from '@biu/type-session'
 import { getInspectorCaption } from './inspector-captions.ts'
-import { slotTabId } from './inspector-panels.ts'
+import { nextRepeatableTabId, slotTabId } from './inspector-panels.ts'
 
 export const INDEPENDENT_INSPECTOR_BIND_KEY = 'biu.inspector.independent.bind'
 export const INSPECTOR_MODE_STORAGE_KEY = 'biu.inspector.mode'
@@ -426,6 +426,43 @@ export function selectCustomWorkbench(id: string, targetTabId?: string) {
   if (targetTabId && alreadyHere && typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('biu:inspector-tab', { detail: targetTabId }))
   }
+}
+
+/** 向指定自定义工作台新增一个「数据目录」标签页并激活该工作台。 */
+export function addCatalogTabToWorkbench(id: string): string | null {
+  const cur = ensureState()
+  const target = cur.workbenches.find((item) => item.id === id)
+  if (!target) return null
+  const alreadyHere = cur.mode === 'independent' && cur.activeWorkbenchId === target.id
+  const instanceId = nextRepeatableTabId('catalog')
+  const prevOpened = target.bind?.opened ?? []
+  const nextOpened = prevOpened.length === 0 ? ['catalog', instanceId] : [...prevOpened, instanceId]
+  const nextBind: SessionInspectorBind = {
+    ...(target.bind ?? {}),
+    tab: instanceId,
+    opened: nextOpened,
+  }
+  const workbenches = cur.workbenches.map((item) =>
+    item.id === target.id ? { ...item, bind: nextBind, updatedAt: Date.now() } : item,
+  )
+  commit(
+    {
+      ...cur,
+      mode: 'independent',
+      activeWorkbenchId: target.id,
+      workbenches,
+    },
+    { persistMode: cur.mode !== 'independent', persistList: true, persistActive: cur.activeWorkbenchId !== target.id },
+  )
+  writeLegacyIndependentBind(nextBind)
+  requestOpenInspectorPane()
+  if (alreadyHere && typeof window !== 'undefined') {
+    if (prevOpened.length === 0) {
+      window.dispatchEvent(new CustomEvent('biu:inspector-tab', { detail: 'catalog' }))
+    }
+    window.dispatchEvent(new CustomEvent('biu:inspector-tab', { detail: instanceId }))
+  }
+  return instanceId
 }
 
 export function selectAgentWorkbench(sessionId?: string, targetTabId?: string) {

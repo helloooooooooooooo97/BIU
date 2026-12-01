@@ -324,4 +324,54 @@ describe('sidebar 浏览 section, level-2 workbench tabs, and tab drag-and-drop'
     ).map((el) => el.getAttribute('data-testid')!.replace('sidebar-workbench-tab-default-', ''))
     assert.deepEqual(sidebarTabOrder, ['database:/plugins', 'database:/pages', 'database:/skills'])
   })
+
+  it('adds a default 数据目录 tab when clicking the hover + button on a workbench row', async () => {
+    const { source, slots, useSessionView } = makeInspectorFixture()
+    const view = render(
+      <MemoryRouter initialEntries={['/agents/s-1']}>
+        <ChatSidebar
+          routeSessionId="s-1"
+          useSessionView={useSessionView}
+          sessionView={source as unknown as SessionViewService}
+        />
+        <SessionInspector
+          open
+          width={480}
+          onWidthChange={() => {}}
+          useSessionView={useSessionView}
+          sessionView={source as unknown as SessionViewService}
+          slots={slots as unknown as SlotsService}
+          renderSlot={() => null}
+        />
+      </MemoryRouter>,
+    )
+
+    const addTabBtn = view.getByTestId('sidebar-workbench-add-tab-default')
+    assert.ok(addTabBtn.classList.contains('sidebar-add'))
+
+    await act(async () => {
+      fireEvent.click(addTabBtn)
+      await Promise.resolve()
+    })
+
+    // Switches to independent mode, expands level-2 tabs, and adds a new catalog tab
+    assert.equal(view.getByTestId('inspector-mode-toggle').getAttribute('data-mode'), 'independent')
+    assert.equal(view.getByTestId('sidebar-workbench-fold-default').getAttribute('aria-expanded'), 'true')
+    const subTabs = Array.from(
+      view.getByTestId('sidebar-workbench-tabs-default').querySelectorAll('[data-testid^="sidebar-workbench-tab-default-"]'),
+    )
+    assert.equal(subTabs.length, 2)
+    assert.equal(subTabs[0]!.textContent, '数据目录')
+    assert.equal(subTabs[1]!.textContent, '数据目录')
+
+    // Clicking + again while already on default workbench appends another catalog tab
+    await act(async () => {
+      fireEvent.click(addTabBtn)
+      await Promise.resolve()
+    })
+    const subTabsAfter = Array.from(
+      view.getByTestId('sidebar-workbench-tabs-default').querySelectorAll('[data-testid^="sidebar-workbench-tab-default-"]'),
+    )
+    assert.equal(subTabsAfter.length, 3)
+  })
 })
