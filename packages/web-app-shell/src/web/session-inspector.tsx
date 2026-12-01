@@ -26,7 +26,6 @@ import {
   getInspectorPaneMenuVersion,
   isInspectorPaneAbandoned,
   restoreInspectorDbPaths,
-  reuseInspectorOfferPane,
   snapshotInspectorDbPaths,
   subscribeInspectorDbPath,
   subscribeInspectorPaneMenu,
@@ -607,11 +606,6 @@ export const SessionInspector = memo(function SessionInspector({
       setTab(targetId)
     }
     if (item.repeatable) {
-      const existing = reuseInspectorOfferPane(item.id, liveOpened)
-      if (existing) {
-        replaceOrAppend(existing)
-        return
-      }
       replaceOrAppend(nextRepeatableTabId(item.id))
       return
     }

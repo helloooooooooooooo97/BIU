@@ -41,7 +41,6 @@ import { parseSharePath } from '../share-snapshot.ts'
 import { DatabaseInspectorBrowse, DatabaseInspectorTab, bindInspectorSnapshot, collectionTabIcon } from './inspector-database.tsx'
 import { InspectorFileCatalog } from './inspector-file-catalog.tsx'
 import { applyDatabaseChannelPayload } from './inspector-db-route.ts'
-import { InspectorFollowToggle } from './inspector-follow.tsx'
 import { DatabaseUiService, getDatabaseUi } from './database-ui.ts'
 import { invalidateListCacheForFsdbChange } from './browser-list-cache.ts'
 import { invalidateListReads } from './db-client.ts'
@@ -500,10 +499,6 @@ export function apply(ctx: Context) {
     props: () => ({
       chromeFor: (collection: string) => getDatabaseUi()?.chrome(collection),
     }),
-  })
-  slots.place('header-tools', InspectorFollowToggle, {
-    key: 'inspector-follow',
-    order: 11,
   })
   let stopped = false
   let readyTimer = 0
