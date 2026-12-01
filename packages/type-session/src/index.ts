@@ -157,6 +157,7 @@ export interface SessionConfig {
 export type SessionInspectorBind = {
   tab?: string
   opened?: string[]
+  pinned?: string[]
   dbPaths?: Record<string, string>
 }
 
@@ -174,6 +175,10 @@ export function normalizeInspectorBind(value: unknown): SessionInspectorBind | u
   if (typeof raw.tab === 'string') next.tab = raw.tab.trim().slice(0, 160)
   if (Array.isArray(raw.opened)) {
     next.opened = [...new Set(raw.opened.map((item) => String(item).trim()).filter(Boolean))].slice(0, INSPECTOR_OPENED_MAX)
+  }
+  if (Array.isArray(raw.pinned)) {
+    const cleaned = [...new Set(raw.pinned.map((item) => String(item).trim()).filter(Boolean))].slice(0, INSPECTOR_OPENED_MAX)
+    next.pinned = next.opened ? cleaned.filter((id) => next.opened!.includes(id)) : cleaned
   }
   if (raw.dbPaths && typeof raw.dbPaths === 'object' && !Array.isArray(raw.dbPaths)) {
     const dbPaths: Record<string, string> = {}
@@ -235,10 +240,17 @@ export function mergeInspectorBind(
   const next: SessionInspectorBind = {}
   if (typeof base?.tab === 'string') next.tab = base.tab
   if (Array.isArray(base?.opened)) next.opened = [...base.opened]
+  if (Array.isArray(base?.pinned)) next.pinned = [...base.pinned]
   if (base?.dbPaths) next.dbPaths = { ...base.dbPaths }
   if (typeof patch.tab === 'string') next.tab = patch.tab.trim().slice(0, 160)
   if (Array.isArray(patch.opened)) {
     next.opened = [...new Set(patch.opened.map((item) => String(item).trim()).filter(Boolean))].slice(0, INSPECTOR_OPENED_MAX)
+  }
+  if (Array.isArray(patch.pinned)) {
+    next.pinned = [...new Set(patch.pinned.map((item) => String(item).trim()).filter(Boolean))].slice(0, INSPECTOR_OPENED_MAX)
+  }
+  if (next.opened && next.pinned) {
+    next.pinned = next.pinned.filter((id) => next.opened!.includes(id))
   }
   if (patch.dbPaths) {
     const dbPaths = normalizeInspectorBind({ dbPaths: patch.dbPaths })?.dbPaths

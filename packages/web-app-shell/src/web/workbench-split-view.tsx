@@ -59,6 +59,23 @@ export function WorkbenchDropOverlay({ zone }: { zone: PaneDropZone | null }) {
   )
 }
 
+export function PinTabIcon({ className = 'size-3.5' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden className={className}>
+      <path d="M9.828 2.172a1 1 0 0 1 1.414 0l2.586 2.586a1 1 0 0 1-.278 1.61l-2.36 1.049-.626 2.502a.75.75 0 0 1-1.258.348L7.26 8.22 3.78 11.7a.75.75 0 0 1-1.06-1.06L6.2 7.16 4.153 5.114a.75.75 0 0 1 .348-1.258l2.502-.626 1.05-2.36a1 1 0 0 1 1.775-.698Z" />
+    </svg>
+  )
+}
+
+export function DuplicateTabIcon({ className = 'size-3.5' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden className={className}>
+      <rect x="5" y="5" width="8.5" height="8.5" rx="1.6" />
+      <path d="M3.5 11H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6.5A1.5 1.5 0 0 1 11 3v.5" />
+    </svg>
+  )
+}
+
 export type TabContextMenuState = {
   x: number
   y: number
@@ -66,22 +83,35 @@ export type TabContextMenuState = {
   tabId: string
   canMoveSplit: boolean
   isSplit: boolean
+  isPinned: boolean
+  canDuplicate: boolean
+  canCloseTab: boolean
+  canCloseOthers: boolean
+  canCloseRight: boolean
 }
 
 export function WorkbenchTabContextMenu({
   menu,
   onClose,
+  onTogglePin,
+  onDuplicateTab,
   onSplitDuplicate,
   onSplitMove,
   onCloseTab,
+  onCloseOtherTabs,
+  onCloseTabsToRight,
   onCloseLeaf,
   onCollapseAll,
 }: {
   menu: TabContextMenuState | null
   onClose: () => void
+  onTogglePin: (leafId: string, tabId: string) => void
+  onDuplicateTab: (leafId: string, tabId: string) => void
   onSplitDuplicate: (leafId: string, tabId: string, direction: SplitDirection) => void
   onSplitMove: (leafId: string, tabId: string, direction: SplitDirection) => void
   onCloseTab: (tabId: string) => void
+  onCloseOtherTabs: (leafId: string, tabId: string) => void
+  onCloseTabsToRight: (leafId: string, tabId: string) => void
   onCloseLeaf: (leafId: string) => void
   onCollapseAll: () => void
 }) {
@@ -106,19 +136,48 @@ export function WorkbenchTabContextMenu({
 
   if (!menu) return null
 
-  const left = typeof window !== 'undefined' ? Math.min(menu.x, window.innerWidth - 208) : menu.x
-  const top = typeof window !== 'undefined' ? Math.min(menu.y, window.innerHeight - 240) : menu.y
+  const left = typeof window !== 'undefined' ? Math.min(menu.x, window.innerWidth - 216) : menu.x
+  const top = typeof window !== 'undefined' ? Math.min(menu.y, window.innerHeight - 360) : menu.y
 
   return (
     <div
       ref={ref}
       role="menu"
-      aria-label="标签页分栏操作"
+      aria-label="标签页操作"
       className="inspector-tab-context-menu"
       data-testid="inspector-tab-context-menu"
       style={{ left: Math.max(8, left), top: Math.max(8, top) }}
       onContextMenu={(event) => event.preventDefault()}
     >
+      <button
+        type="button"
+        role="menuitem"
+        className="inspector-tab-context-item"
+        data-testid="inspector-ctx-pin"
+        onClick={() => {
+          onTogglePin(menu.leafId, menu.tabId)
+          onClose()
+        }}
+      >
+        <PinTabIcon className="size-3.5" />
+        <span>{menu.isPinned ? '取消固定标签页' : '固定标签页'}</span>
+      </button>
+      {menu.canDuplicate ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="inspector-tab-context-item"
+          data-testid="inspector-ctx-duplicate"
+          onClick={() => {
+            onDuplicateTab(menu.leafId, menu.tabId)
+            onClose()
+          }}
+        >
+          <DuplicateTabIcon className="size-3.5" />
+          <span>复制标签页</span>
+        </button>
+      ) : null}
+      <div className="inspector-tab-context-sep" />
       <button
         type="button"
         role="menuitem"
@@ -176,19 +235,51 @@ export function WorkbenchTabContextMenu({
           </button>
         </>
       ) : null}
-      <div className="inspector-tab-context-sep" />
-      <button
-        type="button"
-        role="menuitem"
-        className="inspector-tab-context-item"
-        data-testid="inspector-ctx-close-tab"
-        onClick={() => {
-          onCloseTab(menu.tabId)
-          onClose()
-        }}
-      >
-        <span>关闭标签页</span>
-      </button>
+      {menu.canCloseTab || menu.canCloseOthers || menu.canCloseRight || menu.isSplit ? (
+        <div className="inspector-tab-context-sep" />
+      ) : null}
+      {menu.canCloseTab ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="inspector-tab-context-item"
+          data-testid="inspector-ctx-close-tab"
+          onClick={() => {
+            onCloseTab(menu.tabId)
+            onClose()
+          }}
+        >
+          <span>关闭标签页</span>
+        </button>
+      ) : null}
+      {menu.canCloseOthers ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="inspector-tab-context-item"
+          data-testid="inspector-ctx-close-others"
+          onClick={() => {
+            onCloseOtherTabs(menu.leafId, menu.tabId)
+            onClose()
+          }}
+        >
+          <span>关闭其他标签页</span>
+        </button>
+      ) : null}
+      {menu.canCloseRight ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="inspector-tab-context-item"
+          data-testid="inspector-ctx-close-right"
+          onClick={() => {
+            onCloseTabsToRight(menu.leafId, menu.tabId)
+            onClose()
+          }}
+        >
+          <span>关闭右侧标签页</span>
+        </button>
+      ) : null}
       {menu.isSplit ? (
         <>
           <button

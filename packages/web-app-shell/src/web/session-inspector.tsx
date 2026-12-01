@@ -37,6 +37,7 @@ import {
   getCustomWorkbenchBind,
   INDEPENDENT_INSPECTOR_BIND_KEY,
   INSPECTOR_MODE_STORAGE_KEY,
+  orderOpenedTabsWithPinned,
   readInspectorMode,
   saveCustomWorkbenchBind,
   setWorkbenchMode,
@@ -257,6 +258,7 @@ export const SessionInspector = memo(function SessionInspector({
   )
   const opened = useMemo(() => allOpenedTabs(splitTree), [splitTree])
   const tab = focusedLeaf.activeTab
+  const [pinned, setPinned] = useState<string[]>([])
 
   const inspectorReady = useSessionView((state) => state.inspectorReady)
   const sessionInspector = useSessionView((state) => state.sessionInspector)
@@ -268,13 +270,30 @@ export const SessionInspector = memo(function SessionInspector({
   const pendingPushRef = useRef<{ sessionId: string | null; ready: boolean } | null>(null)
   const tabRef = useRef(tab)
   const openedRef = useRef(opened)
+  const pinnedRef = useRef(pinned)
   tabRef.current = tab
   openedRef.current = opened
+  pinnedRef.current = pinned
+
+  const normalizeTreePins = useCallback((tree: SplitNode, rawPinned: readonly string[]) => {
+    const pinnedSet = new Set(rawPinned)
+    let nextTree = tree
+    for (const leaf of listLeaves(tree)) {
+      const ordered = orderOpenedTabsWithPinned(leaf.opened, rawPinned).opened
+      if (ordered.length !== leaf.opened.length || ordered.some((id, idx) => id !== leaf.opened[idx])) {
+        nextTree = updateLeaf(nextTree, leaf.id, (cur) => ({ ...cur, opened: ordered }))
+      }
+    }
+    const nextOpened = allOpenedTabs(nextTree)
+    const nextPinned = nextOpened.filter((id) => pinnedSet.has(id))
+    return { tree: nextTree, opened: nextOpened, pinned: nextPinned }
+  }, [])
 
   const captureBind = useCallback((): SessionInspectorBind => {
     return {
       tab: tabRef.current,
       opened: openedRef.current,
+      pinned: pinnedRef.current,
       dbPaths: snapshotInspectorDbPaths(),
     }
   }, [])
@@ -297,6 +316,7 @@ export const SessionInspector = memo(function SessionInspector({
       if (hydratingRef.current) return
       if (partial?.tab !== undefined) tabRef.current = partial.tab
       if (partial?.opened !== undefined) openedRef.current = partial.opened
+      if (partial?.pinned !== undefined) pinnedRef.current = partial.pinned
       const next = mergeInspectorBind(captureBind(), partial ?? {}) ?? captureBind()
       if (inspectorModeRef.current === 'independent') {
         if (activeWorkbenchIdRef.current) saveCustomWorkbenchBind(activeWorkbenchIdRef.current, next)
@@ -313,25 +333,30 @@ export const SessionInspector = memo(function SessionInspector({
 
   const commitTree = useCallback(
     (
-      nextTree: SplitNode,
+      rawTree: SplitNode,
       nextFocusedLeafId?: string,
-      opts?: { emitOpened?: boolean; persist?: boolean },
+      opts?: { emitOpened?: boolean; persist?: boolean; pinned?: string[] },
     ) => {
+      const normalized = normalizeTreePins(rawTree, opts?.pinned ?? pinnedRef.current)
+      const nextTree = normalized.tree
       const targetFocus =
         (nextFocusedLeafId && findLeaf(nextTree, nextFocusedLeafId)?.id) ||
         findLeaf(nextTree, focusedLeafIdRef.current)?.id ||
         listLeaves(nextTree)[0]!.id
       const focusNode = findLeaf(nextTree, targetFocus) ?? listLeaves(nextTree)[0]!
-      const nextOpened = allOpenedTabs(nextTree)
+      const nextOpened = normalized.opened
+      const nextPinned = normalized.pinned
       const nextTab = focusNode.activeTab
 
       splitTreeRef.current = nextTree
       focusedLeafIdRef.current = targetFocus
       openedRef.current = nextOpened
+      pinnedRef.current = nextPinned
       tabRef.current = nextTab
 
       setSplitTreeState(nextTree)
       setFocusedLeafIdState(targetFocus)
+      setPinned(nextPinned)
 
       if (opts?.persist !== false && !hydratingRef.current) {
         writeStoredSplitTree(contextKeyRef.current, nextTree)
@@ -339,10 +364,10 @@ export const SessionInspector = memo(function SessionInspector({
           const scopedSessionId = inspectorModeRef.current === 'follow' ? sessionId : null
           window.dispatchEvent(new CustomEvent('biu:inspector-opened', { detail: { sessionId: scopedSessionId, opened: nextOpened } }))
         }
-        pushInspector({ opened: nextOpened, tab: nextTab })
+        pushInspector({ opened: nextOpened, pinned: nextPinned, tab: nextTab })
       }
     },
-    [pushInspector, sessionId],
+    [normalizeTreePins, pushInspector, sessionId],
   )
 
   const focusLeaf = useCallback(
@@ -421,9 +446,12 @@ export const SessionInspector = memo(function SessionInspector({
 
     const applyHydrated = (bind: SessionInspectorBind | undefined, ctxKey: string) => {
       restoreInspectorDbPaths(bind?.dbPaths ?? {})
-      const openedNext = (bind?.opened ?? []).filter(
+      const rawOpened = (bind?.opened ?? []).filter(
         (id) => !retired.has(slotTabId(id)) && !isInspectorPaneAbandoned(id),
       )
+      const ordered = orderOpenedTabsWithPinned(rawOpened, bind?.pinned ?? [])
+      const openedNext = ordered.opened
+      const pinnedNext = ordered.pinned
       const rawTab =
         bind?.tab && !retired.has(slotTabId(bind.tab)) && !isInspectorPaneAbandoned(bind.tab)
           ? bind.tab
@@ -433,7 +461,7 @@ export const SessionInspector = memo(function SessionInspector({
       const owner = tabNext ? findLeafByTab(restoredTree, tabNext) : null
       const focusId = owner?.id ?? listLeaves(restoredTree)[0]!.id
       const finalTree = tabNext && owner ? setLeafActiveTab(restoredTree, owner.id, tabNext) : restoredTree
-      commitTree(finalTree, focusId, { emitOpened: false, persist: false })
+      commitTree(finalTree, focusId, { emitOpened: false, persist: false, pinned: pinnedNext })
       return tabNext
     }
 
@@ -725,9 +753,10 @@ export const SessionInspector = memo(function SessionInspector({
     }
     const targetLeaf = findLeaf(splitTreeRef.current, targetLeafId) ?? listLeaves(splitTreeRef.current)[0]!
     const activeCatalogId = slotTabId(targetLeaf.activeTab) === INSPECTOR_CATALOG_TAB_ID ? targetLeaf.activeTab : ''
+    const activeCatalogPinned = Boolean(activeCatalogId && pinnedRef.current.includes(activeCatalogId))
     const nextId = item.repeatable ? nextRepeatableTabId(item.id) : item.id
 
-    if (opts?.newTab) {
+    if (opts?.newTab || activeCatalogPinned) {
       const existingOwner = findLeafByTab(splitTreeRef.current, nextId)
       if (existingOwner) {
         commitTree(setLeafActiveTab(splitTreeRef.current, existingOwner.id, nextId), existingOwner.id)
@@ -816,6 +845,7 @@ export const SessionInspector = memo(function SessionInspector({
   )
 
   function closeOpenedTab(id: string) {
+    if (pinnedRef.current.includes(id)) return
     if (slotTabId(id) === focusTabId) sessionView.clearInspectCall()
     const closed = closeTabInTree(splitTreeRef.current, id, focusedLeafIdRef.current)
     commitTree(closed.tree, closed.focusedLeafId)
@@ -824,6 +854,125 @@ export const SessionInspector = memo(function SessionInspector({
       window.dispatchEvent(new CustomEvent('biu:inspector-pane-closed', { detail: id }))
     })
   }
+
+  const togglePinTab = useCallback(
+    (leafId: string, tabId: string) => {
+      let baseTree = splitTreeRef.current
+      const leaf = findLeaf(baseTree, leafId) ?? listLeaves(baseTree)[0]!
+      if (leaf.opened.length === 0) {
+        baseTree = updateLeaf(baseTree, leaf.id, (cur) => ({
+          ...cur,
+          opened: [tabId],
+          activeTab: tabId,
+        }))
+      } else if (!findLeafByTab(baseTree, tabId)) {
+        baseTree = updateLeaf(baseTree, leaf.id, (cur) => ({
+          ...cur,
+          opened: [...cur.opened, tabId],
+        }))
+      }
+      const nextPinned = pinnedRef.current.includes(tabId)
+        ? pinnedRef.current.filter((id) => id !== tabId)
+        : [...pinnedRef.current, tabId]
+      commitTree(baseTree, leaf.id, { pinned: nextPinned })
+    },
+    [commitTree],
+  )
+
+  const duplicateTabInLeaf = useCallback(
+    (leafId: string, tabId: string) => {
+      let baseTree = splitTreeRef.current
+      const leaf = findLeaf(baseTree, leafId) ?? listLeaves(baseTree)[0]!
+      if (leaf.opened.length === 0) {
+        baseTree = updateLeaf(baseTree, leaf.id, (cur) => ({
+          ...cur,
+          opened: [tabId],
+          activeTab: tabId,
+        }))
+      }
+      const cloneId = cloneTabForSplit(tabId)
+      const nextTree = updateLeaf(baseTree, leaf.id, (cur) => {
+        const idx = cur.opened.indexOf(tabId)
+        const nextOpened = [...cur.opened]
+        nextOpened.splice(idx >= 0 ? idx + 1 : nextOpened.length, 0, cloneId)
+        return { ...cur, opened: nextOpened, activeTab: cloneId }
+      })
+      commitTree(nextTree, leaf.id)
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [commitTree, displayTabs],
+  )
+
+  const closeOtherTabsInLeaf = useCallback(
+    (leafId: string, keepTabId: string) => {
+      const leaf = findLeaf(splitTreeRef.current, leafId)
+      if (!leaf) return
+      const pinnedSetCur = new Set(pinnedRef.current)
+      const removed = leaf.opened.filter((id) => id !== keepTabId && !pinnedSetCur.has(id))
+      if (!removed.length) return
+      let nextTree = splitTreeRef.current
+      let nextFocus = focusedLeafIdRef.current
+      for (const id of removed) {
+        const res = closeTabInTree(nextTree, id, nextFocus)
+        nextTree = res.tree
+        nextFocus = res.focusedLeafId
+      }
+      commitTree(nextTree, leaf.id)
+      for (const id of removed) {
+        if (slotTabId(id) === focusTabId) sessionView.clearInspectCall()
+        tabHandlersRef.current.delete(id)
+        queueMicrotask(() => {
+          window.dispatchEvent(new CustomEvent('biu:inspector-pane-closed', { detail: id }))
+        })
+      }
+    },
+    [commitTree, focusTabId, sessionView],
+  )
+
+  const closeTabsToRightInLeaf = useCallback(
+    (leafId: string, pivotTabId: string) => {
+      const leaf = findLeaf(splitTreeRef.current, leafId)
+      if (!leaf) return
+      const idx = leaf.opened.indexOf(pivotTabId)
+      if (idx < 0) return
+      const pinnedSetCur = new Set(pinnedRef.current)
+      const removed = leaf.opened.slice(idx + 1).filter((id) => !pinnedSetCur.has(id))
+      if (!removed.length) return
+      let nextTree = splitTreeRef.current
+      let nextFocus = focusedLeafIdRef.current
+      for (const id of removed) {
+        const res = closeTabInTree(nextTree, id, nextFocus)
+        nextTree = res.tree
+        nextFocus = res.focusedLeafId
+      }
+      commitTree(nextTree, leaf.id)
+      for (const id of removed) {
+        if (slotTabId(id) === focusTabId) sessionView.clearInspectCall()
+        tabHandlersRef.current.delete(id)
+        queueMicrotask(() => {
+          window.dispatchEvent(new CustomEvent('biu:inspector-pane-closed', { detail: id }))
+        })
+      }
+    },
+    [commitTree, focusTabId, sessionView],
+  )
+
+  useEffect(() => {
+    const onPinSync = (event: Event) => {
+      const detail = (event as CustomEvent<{ workbenchId?: string; paneId?: string }>).detail
+      if (!detail?.paneId) return
+      if (inspectorModeRef.current !== 'independent') return
+      if (detail.workbenchId && detail.workbenchId !== activeWorkbenchIdRef.current) return
+      const bind = getCustomWorkbenchBind(activeWorkbenchIdRef.current)
+      commitTree(splitTreeRef.current, focusedLeafIdRef.current, {
+        emitOpened: false,
+        persist: false,
+        pinned: bind?.pinned ?? [],
+      })
+    }
+    window.addEventListener('biu:inspector-pin-toggle', onPinSync)
+    return () => window.removeEventListener('biu:inspector-pin-toggle', onPinSync)
+  }, [commitTree])
 
   const closeSplitLeaf = useCallback(
     (leafId: string) => {
@@ -907,6 +1056,10 @@ export const SessionInspector = memo(function SessionInspector({
   const handleTabDrop = (sourceId: string, targetLeafId: string, targetId: string, position: 'before' | 'after') => {
     clearTabDrag()
     if (!sourceId || !targetId || sourceId === targetId) return
+    const sourceOwner = findLeafByTab(splitTreeRef.current, sourceId)
+    const srcPinned = pinnedRef.current.includes(sourceId)
+    const tgtPinned = pinnedRef.current.includes(targetId)
+    if (sourceOwner?.id === targetLeafId && srcPinned !== tgtPinned) return
     const moved = moveTabToLeaf(splitTreeRef.current, sourceId, targetLeafId, targetId, position)
     commitTree(moved.tree, moved.focusedLeafId)
   }
@@ -926,11 +1079,43 @@ export const SessionInspector = memo(function SessionInspector({
   const splitActive = isSplitTree(splitTree)
   const leafCount = useMemo(() => listLeaves(splitTree).length, [splitTree])
 
+  const pinnedSet = useMemo(() => new Set(pinned), [pinned])
+
   const renderLeafTabs = (leaf: SplitLeafNode, attachRef: boolean) => {
-    const leafTabs = leaf.opened.flatMap((id) => {
+    const orderedLeafIds = orderOpenedTabsWithPinned(leaf.opened, pinned).opened
+    const leafTabs = orderedLeafIds.flatMap((id) => {
       const item = headerTabById.get(id)
       return item ? [item] : []
     })
+    let lastPinnedIndex = -1
+    leafTabs.forEach((item, idx) => {
+      if (pinnedSet.has(item.id)) lastPinnedIndex = idx
+    })
+    const openMenuForTab = (event: React.MouseEvent, targetTabId: string, repeatable: boolean) => {
+      event.preventDefault()
+      event.stopPropagation()
+      const targetPinned = pinnedSet.has(targetTabId)
+      const targetIdx = orderedLeafIds.indexOf(targetTabId)
+      const canCloseOthers = orderedLeafIds.some((id) => id !== targetTabId && !pinnedSet.has(id))
+      const canCloseRight =
+        targetIdx >= 0 && orderedLeafIds.slice(targetIdx + 1).some((id) => !pinnedSet.has(id))
+      setTabContextMenu({
+        x: event.clientX,
+        y: event.clientY,
+        leafId: leaf.id,
+        tabId: targetTabId,
+        canMoveSplit: leaf.opened.length >= 2,
+        isSplit: splitActive,
+        isPinned: targetPinned,
+        canDuplicate:
+          repeatable ||
+          slotTabId(targetTabId) === INSPECTOR_CATALOG_TAB_ID ||
+          slotTabId(targetTabId).startsWith('database:'),
+        canCloseTab: !targetPinned && orderedLeafIds.includes(targetTabId),
+        canCloseOthers,
+        canCloseRight,
+      })
+    }
     return (
       <div
         className={`inspector-tabs${workbenchSwitchTick > 0 ? ' is-workbench-switching' : ''}`}
@@ -955,12 +1140,15 @@ export const SessionInspector = memo(function SessionInspector({
       >
         {leafTabs.length === 0 ? (() => {
           const catalogCaption = getInspectorCaption(INSPECTOR_CATALOG_TAB_ID)
+          const catalogLabel = catalogCaption?.label || '数据目录'
           return (
             <div
               role="tab"
               aria-selected="true"
               className="inspector-tab is-active"
+              title={catalogLabel}
               data-testid={`inspector-tab-${INSPECTOR_CATALOG_TAB_ID}`}
+              onContextMenu={(event) => openMenuForTab(event, INSPECTOR_CATALOG_TAB_ID, true)}
             >
               <button
                 type="button"
@@ -973,33 +1161,25 @@ export const SessionInspector = memo(function SessionInspector({
                 ) : (
                   <Squares2X2Icon {...chromeIcon} />
                 )}
-                {catalogCaption?.label || '数据目录'}
+                <span className="inspector-tab-label">{catalogLabel}</span>
               </button>
             </div>
           )
         })() : null}
-        {leafTabs.map((item) => {
+        {leafTabs.map((item, idx) => {
           const active = leaf.activeTab === item.id
+          const isPinned = pinnedSet.has(item.id)
+          const showPinDivider = isPinned && idx === lastPinnedIndex && lastPinnedIndex < leafTabs.length - 1
           const Tab = item.Tab
           const itemCaption = getInspectorCaption(item.id) ?? getInspectorCaption(slotTabId(item.id))
+          const itemLabel = itemCaption?.label || item.label
           const isDragging = draggingTabId === item.id
           const dropPos =
             dropIndicator?.leafId === leaf.id && dropIndicator?.id === item.id ? dropIndicator.position : null
-          const slotClass = `inspector-tab-drag-slot${isDragging ? ' is-dragging' : ''}${
+          const slotClass = `inspector-tab-drag-slot${isPinned ? ' is-pinned' : ''}${isDragging ? ' is-dragging' : ''}${
             dropPos === 'before' ? ' is-drop-before' : dropPos === 'after' ? ' is-drop-after' : ''
           }`
-          const openContextMenu = (event: React.MouseEvent) => {
-            event.preventDefault()
-            event.stopPropagation()
-            setTabContextMenu({
-              x: event.clientX,
-              y: event.clientY,
-              leafId: leaf.id,
-              tabId: item.id,
-              canMoveSplit: leaf.opened.length >= 2,
-              isSplit: splitActive,
-            })
-          }
+          const openContextMenu = (event: React.MouseEvent) => openMenuForTab(event, item.id, Boolean(item.repeatable))
           const content = Tab ? (
             (() => {
               const raw = (item.entry?.props?.() ?? {}) as Record<string, unknown>
@@ -1008,6 +1188,7 @@ export const SessionInspector = memo(function SessionInspector({
                 <Tab
                   {...inspectorViewProps(raw)}
                   active={active}
+                  pinned={isPinned}
                   onActivate={handlers.onActivate}
                   onClose={handlers.onClose}
                   paneId={item.id}
@@ -1018,8 +1199,11 @@ export const SessionInspector = memo(function SessionInspector({
             <div
               role="tab"
               aria-selected={active}
-              className={`inspector-tab${active ? ' is-active' : ''}`}
+              aria-label={isPinned ? itemLabel : undefined}
+              title={itemLabel}
+              className={`inspector-tab${active ? ' is-active' : ''}${isPinned ? ' is-pinned' : ''}`}
               data-testid={`inspector-tab-${item.id}`}
+              data-pinned={isPinned ? 'true' : undefined}
             >
               <button
                 type="button"
@@ -1034,77 +1218,93 @@ export const SessionInspector = memo(function SessionInspector({
                 ) : (
                   <Squares2X2Icon {...chromeIcon} />
                 )}
-                {itemCaption?.label || item.label}
+                {isPinned ? null : <span className="inspector-tab-label">{itemLabel}</span>}
               </button>
-              <span className="inspector-crumb-actions">
-                <button
-                  type="button"
-                  className="inspector-crumb-close"
-                  title="关闭"
-                  aria-label="关闭此栏"
-                  data-testid={`inspector-tab-close-${item.id}`}
-                  onClick={(event) => {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    closeOpenedTab(item.id)
-                  }}
-                >
-                  <XMarkIcon {...chromeIcon} />
-                </button>
-              </span>
+              {isPinned ? null : (
+                <span className="inspector-crumb-actions">
+                  <button
+                    type="button"
+                    className="inspector-crumb-close"
+                    title="关闭"
+                    aria-label="关闭此栏"
+                    data-testid={`inspector-tab-close-${item.id}`}
+                    onClick={(event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      closeOpenedTab(item.id)
+                    }}
+                  >
+                    <XMarkIcon {...chromeIcon} />
+                  </button>
+                </span>
+              )}
             </div>
           )
           return (
-            <div
-              key={item.id}
-              className={slotClass}
-              draggable
-              data-testid={`inspector-tab-slot-${item.id}`}
-              onContextMenu={openContextMenu}
-              onDragStart={(event) => {
-                draggingTabIdRef.current = item.id
-                setDraggingTabId(item.id)
-                try {
-                  event.dataTransfer?.setData('text/plain', item.id)
-                  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
-                } catch {
-                  // ignore in synthetic test environments
-                }
-              }}
-              onDragOver={(event) => {
-                const sourceId = draggingTabIdRef.current
-                if (!sourceId || sourceId === item.id) return
-                event.preventDefault()
-                if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-                const position = resolveTabDropPosition(event)
-                const nextIndicator = { leafId: leaf.id, id: item.id, position }
-                dropIndicatorRef.current = nextIndicator
-                setDropIndicator((prev) =>
-                  prev?.leafId === leaf.id && prev?.id === item.id && prev.position === position ? prev : nextIndicator,
-                )
-              }}
-              onDragLeave={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                  if (dropIndicatorRef.current?.id === item.id && dropIndicatorRef.current?.leafId === leaf.id) {
-                    dropIndicatorRef.current = null
+            <div key={item.id} className="contents">
+              <div
+                className={slotClass}
+                draggable
+                data-testid={`inspector-tab-slot-${item.id}`}
+                onContextMenu={openContextMenu}
+                onMouseDown={(event) => {
+                  if (event.button === 1) event.preventDefault()
+                }}
+                onAuxClick={(event) => {
+                  if (event.button === 1 && !isPinned) {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    closeOpenedTab(item.id)
                   }
-                  setDropIndicator((prev) => (prev?.id === item.id && prev?.leafId === leaf.id ? null : prev))
-                }
-              }}
-              onDrop={(event) => {
-                event.preventDefault()
-                event.stopPropagation()
-                const sourceId = extractDragTabId(event)
-                const indicator = dropIndicatorRef.current
-                const position =
-                  indicator?.leafId === leaf.id && indicator?.id === item.id
-                    ? indicator.position
-                    : resolveTabDropPosition(event)
-                handleTabDrop(sourceId, leaf.id, item.id, position)
-              }}
-              onDragEnd={clearTabDrag}
-            >
-              {content}
+                }}
+                onDragStart={(event) => {
+                  draggingTabIdRef.current = item.id
+                  setDraggingTabId(item.id)
+                  try {
+                    event.dataTransfer?.setData('text/plain', item.id)
+                    if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+                  } catch {
+                    // ignore in synthetic test environments
+                  }
+                }}
+                onDragOver={(event) => {
+                  const sourceId = draggingTabIdRef.current
+                  if (!sourceId || sourceId === item.id) return
+                  const sourceOwner = findLeafByTab(splitTreeRef.current, sourceId)
+                  if (sourceOwner?.id === leaf.id && pinnedSet.has(sourceId) !== isPinned) return
+                  event.preventDefault()
+                  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+                  const position = resolveTabDropPosition(event)
+                  const nextIndicator = { leafId: leaf.id, id: item.id, position }
+                  dropIndicatorRef.current = nextIndicator
+                  setDropIndicator((prev) =>
+                    prev?.leafId === leaf.id && prev?.id === item.id && prev.position === position ? prev : nextIndicator,
+                  )
+                }}
+                onDragLeave={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                    if (dropIndicatorRef.current?.id === item.id && dropIndicatorRef.current?.leafId === leaf.id) {
+                      dropIndicatorRef.current = null
+                    }
+                    setDropIndicator((prev) => (prev?.id === item.id && prev?.leafId === leaf.id ? null : prev))
+                  }
+                }}
+                onDrop={(event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  const sourceId = extractDragTabId(event)
+                  const indicator = dropIndicatorRef.current
+                  const position =
+                    indicator?.leafId === leaf.id && indicator?.id === item.id
+                      ? indicator.position
+                      : resolveTabDropPosition(event)
+                  handleTabDrop(sourceId, leaf.id, item.id, position)
+                }}
+                onDragEnd={clearTabDrag}
+              >
+                {content}
+              </div>
+              {showPinDivider ? <span className="inspector-tabs-pin-sep" aria-hidden /> : null}
             </div>
           )
         })}
@@ -1456,9 +1656,13 @@ export const SessionInspector = memo(function SessionInspector({
         <WorkbenchTabContextMenu
           menu={tabContextMenu}
           onClose={() => setTabContextMenu(null)}
+          onTogglePin={togglePinTab}
+          onDuplicateTab={duplicateTabInLeaf}
           onSplitDuplicate={(leafId, tabId, direction) => splitLeafDuplicate(leafId, direction, tabId)}
           onSplitMove={(leafId, tabId, direction) => splitLeafMove(leafId, tabId, direction)}
           onCloseTab={closeOpenedTab}
+          onCloseOtherTabs={closeOtherTabsInLeaf}
+          onCloseTabsToRight={closeTabsToRightInLeaf}
           onCloseLeaf={closeSplitLeaf}
           onCollapseAll={collapseSplits}
         />
