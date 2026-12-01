@@ -70,6 +70,7 @@ export type BrowserMutationsOptions = {
   setCollapsedGroups: Dispatch<SetStateAction<Record<string, boolean>>>
   setCollapsed: Dispatch<SetStateAction<Record<string, boolean>>>
   setTreeKidsByParent: Dispatch<SetStateAction<Record<string, DbRecord[]>>>
+  treeKidsByParentRef?: MutableRefObject<Record<string, DbRecord[]>>
   catalogLocks: Record<string, string>
   filterTree: FilterGroup
   queryFiltersRef: MutableRefObject<Record<string, unknown>>
@@ -143,6 +144,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
     setCollapsedGroups,
     setCollapsed,
     setTreeKidsByParent,
+    treeKidsByParentRef,
     catalogLocks,
     filterTree,
     queryFiltersRef,
@@ -228,6 +230,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
 
   async function writePatch(row: DbRecord, content: Record<string, unknown>) {
     const keys = Object.keys(content)
+    let beforeRow: DbRecord | null = null
     try {
       quietUntil.current = Date.now() + 800
       if (bodyKey && keys.length === 1 && keys[0] === bodyKey && schema?.fields[bodyKey]?.type === 'file') {
@@ -279,13 +282,26 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
         }
         return
       }
+      const findCurrentRow = (id: string) => {
+        const top = itemsRef.current.find((item) => item.id === id)
+        if (top) return top
+        if (treeKidsByParentRef?.current) {
+          for (const kids of Object.values(treeKidsByParentRef.current)) {
+            const child = kids.find((item) => item.id === id)
+            if (child) return child
+          }
+        }
+        return undefined
+      }
       const path = `${dataPath}/${row.id}`
-      const beforeRow =
-        itemsRef.current.find((item) => item.id === row.id) ??
+      const initialRow =
+        findCurrentRow(row.id) ??
         (detailRowRef.current?.id === row.id ? detailRowRef.current : null) ??
         row
+      beforeRow = initialRow
       const releasePending = pendingFieldTrackerRef.current!.track(row.id, content)
       if (dataPathRef.current === dataPath) {
+        mapListedRecords((item) => (item.id === row.id ? overlayListedRow(item, { ...item, ...content }) : item))
         setDetailRow((prev) => (prev?.id === row.id ? overlayListedRow(prev, { ...prev, ...content }) : prev))
       }
       try {
@@ -293,12 +309,10 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
           await tableEditHistory.edit(
             path,
             content,
-            async () => {
-              const listed = itemsRef.current.find((item) => item.id === row.id)
-              return listed ?? beforeRow
-            },
+            async () => initialRow,
             async (patch) => {
               if (dataPathRef.current === dataPath) {
+                mapListedRecords((item) => (item.id === row.id ? overlayListedRow(item, { ...item, ...patch }) : item))
                 setDetailRow((prev) => (prev?.id === row.id ? overlayListedRow(prev, { ...prev, ...patch }) : prev))
               }
               const data = await readJson<{ value?: DbRecord }>('/api/db/update', {
@@ -311,7 +325,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
               if (dataPathRef.current === dataPath) {
                 const displayed = next.id === row.id ? next : overlayListedRow(row, { ...next, id: row.id })
                 const merge = (item: DbRecord) => (item.id === row.id ? overlayListedRow(item, displayed) : item)
-                const merged = overlayListedRow(itemsRef.current.find((item) => item.id === row.id) ?? row, displayed)
+                const merged = overlayListedRow(findCurrentRow(row.id) ?? row, displayed)
                 const stillMatches = matchListFilterRecord(merged, queryFiltersRef.current, schemaRef.current, tagCatalogRef.current)
                 if (stillMatches) {
                   mapListedRecords(merge)
@@ -337,6 +351,11 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
       }
     } catch (err) {
       if (dataPathRef.current !== dataPath) return
+      if (beforeRow) {
+        const revert = beforeRow
+        mapListedRecords((item) => (item.id === row.id ? revert : item))
+        setDetailRow((prev) => (prev?.id === row.id ? revert : prev))
+      }
       quietUntil.current = 0
       const denied =
         (err instanceof HttpError && err.status === 403) ||

@@ -1,7 +1,7 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { CELL_POP_IGNORE, CELL_RANGE_IGNORE } from './use-browser-table-nav.ts'
-import { rowsWithTreeKids } from './browser-list-cache.ts'
+import { dropTreeKidsRecords, remapTreeKidsRecords, rowsWithTreeKids } from './browser-list-cache.ts'
 import { flattenTree } from './fields.ts'
 
 test('tree toggle button is ignored by table cell pointer-capture and pop handlers', () => {
@@ -55,4 +55,24 @@ test('rowsWithTreeKids attaches multi-level descendants regardless of kidsByPare
     flattenTree(merged, 'parentId', { 'root-1': true, 'child-1': false }).map((r) => [r.row.id, r.depth]),
     [['root-1', 0]],
   )
+})
+
+test('remapTreeKidsRecords updates nested child titles immediately and dropTreeKidsRecords prunes deleted children', () => {
+  const kids = {
+    'p1': [{ id: 'c1', title: '旧标题', parentId: 'p1' }],
+    'c1': [
+      { id: 'g1', title: '1123', parentId: 'c1' },
+      { id: 'g2', title: '1231', parentId: 'c1' },
+    ],
+  }
+  const renamed = remapTreeKidsRecords(kids, (row) => (row.id === 'g1' ? { ...row, title: '新孙节点名' } : row))
+  assert.notEqual(renamed, kids)
+  assert.equal(renamed['c1']?.[0]?.title, '新孙节点名')
+  assert.equal(renamed['p1'], kids['p1'])
+
+  const noop = remapTreeKidsRecords(renamed, (row) => row)
+  assert.equal(noop, renamed)
+
+  const afterDrop = dropTreeKidsRecords(renamed, new Set(['g1']))
+  assert.deepEqual(afterDrop['c1']?.map((r) => r.id), ['g2'])
 })
