@@ -1,4 +1,18 @@
-import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib'
+import { promisify } from 'node:util'
+import {
+  brotliCompress,
+  brotliCompressSync,
+  brotliDecompress,
+  constants as zlibConstants,
+  gunzip,
+  gzip,
+  gzipSync,
+} from 'node:zlib'
+
+const brotliCompressAsync = promisify(brotliCompress)
+const gzipAsync = promisify(gzip)
+const brotliDecompressAsync = promisify(brotliDecompress)
+const gunzipAsync = promisify(gunzip)
 
 export type HttpEncoding = 'br' | 'gzip'
 
@@ -109,4 +123,101 @@ export function encodeHttpPayload(
     return { body: data, encoding: null }
   }
   return { body: compressed, encoding }
+}
+
+/**
+ * Non-blocking compression on Node's libuv worker pool so large dynamic API JSON
+ * responses never stall the single-threaded event loop or WebSocket delivery.
+ */
+export async function compressPayloadAsync(
+  data: Buffer,
+  encoding: HttpEncoding,
+  opts: { cacheKey?: string; quality?: number } = {},
+): Promise<Buffer> {
+  if (opts.cacheKey) {
+    const cached = staticCompressCache.get(opts.cacheKey)
+    if (cached) {
+      staticCompressCache.delete(opts.cacheKey)
+      staticCompressCache.set(opts.cacheKey, cached)
+      return cached
+    }
+  }
+  const compressed =
+    encoding === 'br'
+      ? await brotliCompressAsync(data, {
+          params: {
+            [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+            [zlibConstants.BROTLI_PARAM_QUALITY]: opts.quality ?? 3,
+          },
+        })
+      : await gzipAsync(data, { level: 5 })
+  if (opts.cacheKey) {
+    if (staticCompressCache.size >= MAX_STATIC_COMPRESS_CACHE) {
+      const oldest = staticCompressCache.keys().next().value
+      if (oldest !== undefined) staticCompressCache.delete(oldest)
+    }
+    staticCompressCache.set(opts.cacheKey, compressed)
+  }
+  return compressed
+}
+
+export async function encodeHttpPayloadAsync(
+  data: Buffer,
+  contentType: string,
+  acceptEncoding: string | string[] | undefined,
+  opts: { cacheKey?: string; staticQuality?: number } = {},
+): Promise<{ body: Buffer; encoding: HttpEncoding | null }> {
+  if (data.length < COMPRESS_MIN_BYTES || !isCompressibleContentType(contentType)) {
+    return { body: data, encoding: null }
+  }
+  const encoding = negotiateEncoding(acceptEncoding)
+  if (!encoding) return { body: data, encoding: null }
+  const compressed = await compressPayloadAsync(data, encoding, {
+    cacheKey: opts.cacheKey ? `${opts.cacheKey}\0${encoding}` : undefined,
+    quality: opts.staticQuality ?? 3,
+  })
+  if (compressed.length >= data.length) {
+    return { body: data, encoding: null }
+  }
+  return { body: compressed, encoding }
+}
+
+/**
+ * Safely decompress incoming `Content-Encoding: gzip` or `br` request bodies
+ * with strict `maxOutputLength` cap to prevent zip bombs.
+ */
+export async function decompressHttpBody(
+  data: Buffer,
+  contentEncoding: string | string[] | undefined,
+  maxBytes: number,
+): Promise<Buffer> {
+  if (!data.length) return data
+  const raw = (Array.isArray(contentEncoding) ? contentEncoding.join(',') : String(contentEncoding ?? ''))
+    .trim()
+    .toLowerCase()
+  if (!raw || raw === 'identity') return data
+  const opts = maxBytes > 0 ? { maxOutputLength: maxBytes } : {}
+  if (raw === 'gzip' || raw === 'x-gzip') {
+    return await gunzipAsync(data, opts)
+  }
+  if (raw === 'br') {
+    return await brotliDecompressAsync(data, opts)
+  }
+  return data
+}
+
+/**
+ * RFC 7232 weak ETag comparison against an `If-None-Match` header.
+ */
+export function matchesIfNoneMatch(header: string | string[] | undefined, etag: string): boolean {
+  const raw = (Array.isArray(header) ? header.join(',') : String(header ?? '')).trim()
+  if (!raw || !etag) return false
+  if (raw === '*') return true
+  const stripWeak = (token: string) => token.trim().replace(/^W\//i, '').replace(/^"(.*)"$/, '$1')
+  const target = stripWeak(etag)
+  if (!target) return false
+  return raw.split(',').some((part) => {
+    const t = part.trim()
+    return t === '*' || stripWeak(t) === target
+  })
 }

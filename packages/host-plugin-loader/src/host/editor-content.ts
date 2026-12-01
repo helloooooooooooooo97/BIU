@@ -2,6 +2,7 @@ type DatabaseSync = import('node:sqlite').DatabaseSync
 
 import { assetNamesFromHtml, assetNamesFromMarkdown, collectAssetNames } from '@biu/type-file-system/asset-ref'
 import {
+  applyEditorDocPatch,
   blockRowsToDoc,
   createEditorBlockId,
   docToBlockRows,
@@ -9,6 +10,7 @@ import {
   extractDocAssets,
   formatEditorBlockFence,
   isEditorDoc,
+  isEditorDocPatch,
   mergeEditorDocs,
   normalizeEditorDoc,
   parseEditorBlockData,
@@ -22,6 +24,7 @@ import {
   type EditorBlockRow,
   type EditorDoc,
   type EditorDocConflict,
+  type EditorDocPatch,
   type EditorNode,
 } from '@biu/type-file-system/editor-doc'
 import { replacePageBlockRefs } from './adopt-cas-assets.ts'
@@ -315,27 +318,43 @@ function syncEditorBlocksRows(
 ) {
   if (!hasEditorBlocksTable(db)) return
   const existingRows = db
-    .prepare('SELECT block_id, attrs_json, content_json, version FROM editor_blocks WHERE collection = ? AND record_id = ?')
+    .prepare(
+      'SELECT block_id, parent_id, rank, attrs_json, content_json, markdown, version FROM editor_blocks WHERE collection = ? AND record_id = ?',
+    )
     .all(collection, recordId) as Array<{
     block_id: string
+    parent_id: string
+    rank: number
     attrs_json: string
     content_json: string
+    markdown: string
     version: number
   }>
   const prevById = new Map(
     existingRows.map((row) => [
       row.block_id,
-      { sig: `${row.attrs_json}\0${row.content_json}`, version: Number(row.version) || 1 },
+      {
+        sig: `${row.attrs_json}\0${row.content_json}`,
+        fullSig: `${row.parent_id}\0${row.rank}\0${row.attrs_json}\0${row.content_json}\0${row.markdown}`,
+        version: Number(row.version) || 1,
+      },
     ]),
   )
   const nextRows = docToBlockRows(doc, (node) => {
     const id = editorNodeBlockId(node)
     return rawByBlockId?.get(id) ?? serializeNodeFallbackMarkdown(node)
   })
+  const nextIds = new Set(nextRows.map((row) => row.blockId))
 
-  db.prepare('DELETE FROM editor_blocks WHERE collection = ? AND record_id = ?').run(collection, recordId)
-  const insert = db.prepare(
-    `INSERT INTO editor_blocks (
+  const delStmt = db.prepare('DELETE FROM editor_blocks WHERE collection = ? AND record_id = ? AND block_id = ?')
+  for (const row of existingRows) {
+    if (!nextIds.has(row.block_id)) {
+      delStmt.run(collection, recordId, row.block_id)
+    }
+  }
+
+  const upsert = db.prepare(
+    `INSERT OR REPLACE INTO editor_blocks (
        collection, record_id, block_id, parent_id, rank, type, kind, plugin,
        attrs_json, content_json, text_plain, markdown, version, updated_at
      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -344,9 +363,11 @@ function syncEditorBlocksRows(
     const attrsJson = JSON.stringify(row.attrs)
     const contentJson = JSON.stringify(row.content)
     const prev = prevById.get(row.blockId)
+    const fullSig = `${row.parentId}\0${row.rank}\0${attrsJson}\0${contentJson}\0${row.markdown}`
+    if (prev && prev.fullSig === fullSig) continue
     const sig = `${attrsJson}\0${contentJson}`
     const version = prev ? (prev.sig === sig ? prev.version : prev.version + 1) : 1
-    insert.run(
+    upsert.run(
       collection,
       recordId,
       row.blockId,
@@ -375,6 +396,7 @@ export function writeEditorContent(
     expectedVersion?: number
     doc?: EditorDoc | null
     baseDoc?: EditorDoc | null
+    patch?: EditorDocPatch | null
     skipMerge?: boolean
   },
 ): WriteEditorContentResult {
@@ -383,12 +405,54 @@ export function writeEditorContent(
     if (!hasEditorContent(db)) throw new Error('editor_content missing')
     const current = readEditorDocRecord(db, collection, recordId)
     const explicitDoc = opts?.doc && isEditorDoc(opts.doc) ? normalizeEditorDoc(opts.doc).doc : null
+    const patch = opts?.patch && isEditorDocPatch(opts.patch) ? opts.patch : null
 
     let finalText = initialText
     let finalDoc: EditorDoc | null = explicitDoc
     let merged = false
+    let preservedMdByBlockId: Map<string, string> | undefined
 
-    if (opts?.expectedVersion != null && current.version !== opts.expectedVersion) {
+    if (patch) {
+      const remoteDoc = current.doc ?? (current.body ? parseMarkdownBlocks(current.body).doc : { type: 'doc' as const, content: [] })
+      const versionMismatch = opts?.expectedVersion != null && current.version !== opts.expectedVersion
+      if (versionMismatch && opts?.skipMerge) {
+        throw new EditorContentConflictError(opts.expectedVersion!, current.version, {
+          serverBody: current.body,
+          serverDoc: current.doc,
+        })
+      }
+      const patched = applyEditorDocPatch(remoteDoc, patch, { strictMerge: versionMismatch })
+      if (!patched.ok) {
+        throw new EditorContentConflictError(opts?.expectedVersion ?? current.version, current.version, {
+          serverBody: current.body,
+          serverDoc: current.doc,
+          conflicts: patched.conflicts,
+          mergedPreview: patched.mergedPreview,
+        })
+      }
+      finalDoc = patched.doc
+      merged = versionMismatch
+      const touched = new Set<string>([
+        ...Object.keys(patch.update ?? {}),
+        ...(patch.insert ?? []).map((item) => editorNodeBlockId(item.node)),
+      ])
+      const existingMd = new Map<string, string>()
+      if (hasEditorBlocksTable(db)) {
+        const rows = db
+          .prepare('SELECT block_id, markdown FROM editor_blocks WHERE collection = ? AND record_id = ?')
+          .all(collection, recordId) as Array<{ block_id: string; markdown: string }>
+        for (const r of rows) {
+          if (!touched.has(r.block_id) && r.markdown) existingMd.set(r.block_id, r.markdown)
+        }
+      }
+      preservedMdByBlockId = existingMd
+      finalText = finalDoc.content
+        .map((node) => {
+          const id = editorNodeBlockId(node)
+          return existingMd.get(id) ?? serializeNodeFallbackMarkdown(node)
+        })
+        .join('\n\n')
+    } else if (opts?.expectedVersion != null && current.version !== opts.expectedVersion) {
       const base = opts.baseDoc && isEditorDoc(opts.baseDoc) ? normalizeEditorDoc(opts.baseDoc).doc : null
       const remoteDoc = current.doc ?? (current.body ? parseMarkdownBlocks(current.body).doc : null)
       const localDoc = explicitDoc ?? (initialText ? parseMarkdownBlocks(initialText).doc : { type: 'doc' as const, content: [] })
@@ -420,13 +484,12 @@ export function writeEditorContent(
     const nextFormat: 'doc-v1' | 'markdown' = finalDoc ? 'doc-v1' : 'markdown'
     const nextDocJson = finalDoc ? JSON.stringify(finalDoc) : ''
 
-    const currentDocSig = current.doc ? stableNodeJson(current.doc) : ''
-    const nextDocSig = finalDoc ? stableNodeJson(finalDoc) : ''
-    const unchanged =
-      current.version > 0 &&
-      current.body === finalText &&
-      currentDocSig === nextDocSig &&
-      current.format === nextFormat
+    let unchanged = false
+    if (current.version > 0 && current.format === nextFormat && current.body === finalText) {
+      const currentDocSig = current.doc ? stableNodeJson(current.doc) : ''
+      const nextDocSig = finalDoc ? stableNodeJson(finalDoc) : ''
+      unchanged = currentDocSig === nextDocSig
+    }
 
     const now = Date.now()
     if (hasEditorDocColumns(db)) {
@@ -463,7 +526,7 @@ export function writeEditorContent(
       ).run(finalText, now, collection, recordId)
     }
 
-    syncEditorBlocksRows(db, collection, recordId, blocksDoc, now, parsedFromMd?.rawBlocks)
+    syncEditorBlocksRows(db, collection, recordId, blocksDoc, now, preservedMdByBlockId ?? parsedFromMd?.rawBlocks)
 
     // Transactional extraction of content_refs AND block_refs directly from AST + Markdown
     const mdAssetNames = assetNamesFromMarkdown(finalText)
@@ -480,12 +543,21 @@ export function writeEditorContent(
       replacePageBlockRefs(db, collection, recordId, blockAssets)
     }
 
-    const latest = readEditorDocRecord(db, collection, recordId)
+    const nextVersion =
+      current.version === 0
+        ? 1
+        : hasEditorDocColumns(db)
+          ? unchanged
+            ? current.version
+            : current.version + 1
+          : current.body === finalText
+            ? current.version
+            : current.version + 1
     return {
-      body: latest.body,
-      version: latest.version,
-      ...(latest.doc ? { doc: latest.doc } : {}),
-      format: latest.format,
+      body: finalText,
+      version: nextVersion,
+      ...(finalDoc ? { doc: finalDoc } : {}),
+      format: hasEditorDocColumns(db) ? nextFormat : 'markdown',
       ...(merged ? { merged: true } : {}),
     }
   }

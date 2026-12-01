@@ -9,6 +9,7 @@ import {
   type FieldSpec,
 } from '@biu/type-file-system'
 import {
+  computeEditorDocPatch,
   isEditorContentPayload,
   isEditorDoc,
   makeEditorContentPayload,
@@ -260,6 +261,11 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
         const queue = contentWriteQueueRef.current!
         await queue.enqueue(path, async (gen) => {
           try {
+            const currentVersion = force ? undefined : contentVersions.current.get(path)
+            const deltaPatch =
+              !force && doc && baseDoc && typeof currentVersion === 'number' && currentVersion > 0
+                ? computeEditorDocPatch(baseDoc, doc)
+                : null
             const data = await readJson<{
               value?: unknown
               doc?: unknown
@@ -269,14 +275,24 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
             }>('/api/db/content', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({
-                path,
-                value,
-                ...(doc ? { doc } : {}),
-                ...(baseDoc ? { baseDoc } : {}),
-                ...(force ? { force: true } : {}),
-                version: force ? undefined : contentVersions.current.get(path),
-              }),
+              body: JSON.stringify(
+                deltaPatch
+                  ? {
+                      path,
+                      patch: deltaPatch,
+                      version: currentVersion,
+                      compact: true,
+                    }
+                  : {
+                      path,
+                      value,
+                      ...(doc ? { doc } : {}),
+                      ...(baseDoc && !force ? { baseDoc } : {}),
+                      ...(force ? { force: true } : {}),
+                      version: currentVersion,
+                      compact: true,
+                    },
+              ),
             })
             if (Number.isInteger(data.version)) contentVersions.current.set(path, data.version!)
             setDetailConflict?.(null)

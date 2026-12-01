@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 
 const HASH_RE = /^[a-f0-9]{64}(?:\.[a-z0-9]{1,12})?$/i
@@ -40,7 +40,7 @@ export async function writeContentAddressed(root: string, hint: string, content:
   const dest = join(root, rel)
   await mkdir(dirname(dest), { recursive: true })
   try {
-    await readFile(dest)
+    await stat(dest)
   } catch {
     await writeFile(dest, bytes)
   }

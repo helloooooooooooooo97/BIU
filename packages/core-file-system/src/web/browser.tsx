@@ -201,7 +201,7 @@ import {
   getWorkspaceProfile,
   subscribePageWidth,
 } from './page-width.ts'
-import { HttpError, invalidateListReads, listCollection, readJson } from './db-client.ts'
+import { HttpError, invalidateListReads, listCollection, listGroupedCollectionBatch, readJson } from './db-client.ts'
 import { savedViewRecordPath } from '../paths.ts'
 import { findViewNeighbor, indexOnPage, locateViewRecord, pageOfIndex, type ViewNeighborQuery } from './view-adjacent.ts'
 import { setViaDataCrumbs, viaDataViewId } from './data-chrome.ts'
@@ -1211,6 +1211,7 @@ export function CollectionBrowser({
       if (reqTree && !reqParentKey) {
         reqParentKey = parentFieldKey((await nextStatPromise).schema)
       }
+      const hasKnownSchema = Boolean(heldStat?.schema || (!switching && schemaRef.current))
       const listPage = (input: {
         path: string
         limit: number
@@ -1228,7 +1229,7 @@ export function CollectionBrowser({
               ...input,
               tree: reqTree && Boolean(reqParentKey),
               parentKey: reqParentKey,
-              list: (next) => listCollection({ ...next, fresh: Boolean(opts?.force) }),
+              list: (next) => listCollection({ ...next, includeSchema: !hasKnownSchema, fresh: Boolean(opts?.force) }),
             })
       const extraGroupValues = (schema?: CollectionSchema) => {
         const group = groupField(schema, reqGroupBy, tagCatalog)
@@ -1284,6 +1285,20 @@ export function CollectionBrowser({
               ? groupBucketsRef.current
               : undefined,
           previousPages: switching || opts?.force ? {} : loadedPagesRef.current,
+          listBatch:
+            !localStatic && !(reqTree && Boolean(reqParentKey))
+              ? (groups) =>
+                  listGroupedCollectionBatch({
+                    path: listOpts.path,
+                    query: listOpts.query,
+                    sortField: listOpts.sortField,
+                    sortDir: listOpts.sortDir,
+                    sorts: listOpts.sorts,
+                    columns: listOpts.columns,
+                    includeSchema: !hasKnownSchema,
+                    groups,
+                  })
+              : undefined,
           list: (input) =>
             localStatic
               ? Promise.resolve(queryStaticCollection(localStatic, input))
@@ -1291,7 +1306,7 @@ export function CollectionBrowser({
                   ...input,
                   tree: reqTree && Boolean(reqParentKey),
                   parentKey: reqParentKey,
-                  list: (next) => listCollection({ ...next, fresh: Boolean(opts?.force) }),
+                  list: (next) => listCollection({ ...next, includeSchema: !hasKnownSchema, fresh: Boolean(opts?.force) }),
                 }),
         })
       let nextStat: StatResult

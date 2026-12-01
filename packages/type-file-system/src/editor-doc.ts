@@ -1397,8 +1397,276 @@ export function mergeEditorDocs(baseRaw: EditorDoc, localRaw: EditorDoc, remoteR
 }
 
 /**
+ * Compact deterministic 64-bit FNV-1a hex hash of a canonical EditorNode.
+ * Used by `EditorDocPatch` to verify base block identity during server-side 3-way merge
+ * without transmitting the entire `baseDoc` over the wire.
+ */
+export function blockContentHash(node: unknown): string {
+  const s = stableNodeJson(node)
+  let h1 = 0x811c9dc5
+  let h2 = 0x9e3779b1
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    h1 ^= c
+    h1 = Math.imul(h1, 0x01000193)
+    h2 ^= c + ((i & 0xff) << 1)
+    h2 = Math.imul(h2, 0x01000193)
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`
+}
+
+export type EditorDocPatch = {
+  kind: 'editor-doc-patch-v1'
+  /** Modified existing top-level blocks, keyed by blockId */
+  update?: Record<string, EditorNode>
+  /** Newly inserted top-level blocks in document order, anchored after preceding blockId (or '' for start) */
+  insert?: Array<{ after: string; node: EditorNode }>
+  /** Deleted top-level blockIds */
+  remove?: string[]
+  /** Full ordered blockIds ONLY when surviving blocks were reordered relative to each other */
+  order?: string[]
+  /** Base content hashes for updated/removed blocks so server can 3-way merge without receiving baseDoc */
+  baseHashes?: Record<string, string>
+}
+
+export function isEditorDocPatch(value: unknown): value is EditorDocPatch {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const rec = value as Record<string, unknown>
+  return rec.kind === 'editor-doc-patch-v1'
+}
+
+/**
+ * Compute a minimal block-level delta patch between `baseRaw` and `nextRaw`.
+ * For single-block edits in a large document, this shrinks the wire payload by >99%
+ * compared to sending `{ value, doc, baseDoc }`.
+ */
+export function computeEditorDocPatch(baseRaw: EditorDoc, nextRaw: EditorDoc): EditorDocPatch {
+  const baseNeedsNorm = baseRaw.content.some((node) => !editorNodeBlockId(node))
+  const nextNeedsNorm = nextRaw.content.some((node) => !editorNodeBlockId(node))
+  const base = baseNeedsNorm ? normalizeEditorDoc(baseRaw).doc : baseRaw
+  const next = nextNeedsNorm ? normalizeEditorDoc(nextRaw).doc : nextRaw
+
+  const baseById = new Map<string, { node: EditorNode; hash?: string }>()
+  const baseOrder: string[] = []
+  for (const node of base.content) {
+    const id = editorNodeBlockId(node)
+    if (!id) continue
+    baseOrder.push(id)
+    baseById.set(id, { node })
+  }
+
+  const nextIds = new Set<string>()
+  const nextOrder: string[] = []
+  const update: Record<string, EditorNode> = {}
+  const insert: Array<{ after: string; node: EditorNode }> = []
+  const baseHashes: Record<string, string> = {}
+
+  let prevId = ''
+  for (const node of next.content) {
+    const id = editorNodeBlockId(node)
+    if (!id) continue
+    nextIds.add(id)
+    nextOrder.push(id)
+    const prev = baseById.get(id)
+    if (!prev) {
+      insert.push({ after: prevId, node: cloneEditorNode(node) })
+    } else if (prev.node !== node) {
+      const prevHash = (prev.hash ??= blockContentHash(prev.node))
+      const nextHash = blockContentHash(node)
+      if (nextHash !== prevHash) {
+        update[id] = cloneEditorNode(node)
+        baseHashes[id] = prevHash
+      }
+    }
+    prevId = id
+  }
+
+  const remove: string[] = []
+  for (const id of baseOrder) {
+    if (!nextIds.has(id)) {
+      remove.push(id)
+      const prev = baseById.get(id)
+      if (prev) baseHashes[id] = (prev.hash ??= blockContentHash(prev.node))
+    }
+  }
+
+  const survivingBase = baseOrder.filter((id) => nextIds.has(id))
+  const survivingNext = nextOrder.filter((id) => baseById.has(id))
+  const reordered =
+    survivingBase.length !== survivingNext.length ||
+    survivingBase.some((id, index) => survivingNext[index] !== id)
+
+  const patch: EditorDocPatch = { kind: 'editor-doc-patch-v1' }
+  if (Object.keys(update).length > 0) patch.update = update
+  if (insert.length > 0) patch.insert = insert
+  if (remove.length > 0) patch.remove = remove
+  if (reordered) patch.order = nextOrder
+  if (Object.keys(baseHashes).length > 0) patch.baseHashes = baseHashes
+  return patch
+}
+
+/**
+ * Apply an `EditorDocPatch` onto `remoteRaw`.
+ * - When `strictMerge` is `false` (version matches), applies deterministically in O(blocks).
+ * - When `strictMerge` is `true` (concurrent edit bumped version), performs block-level 3-way merge
+ *   using `patch.baseHashes` without needing the client to upload `baseDoc`.
+ */
+export function applyEditorDocPatch(
+  remoteRaw: EditorDoc,
+  patch: EditorDocPatch,
+  opts?: { strictMerge?: boolean },
+): EditorDocMergeResult {
+  const strict = opts?.strictMerge === true
+  const remote = strict ? normalizeEditorDoc(remoteRaw).doc : remoteRaw
+  const updateMap = patch.update ?? {}
+  const removeSet = new Set(patch.remove ?? [])
+  const inserts = patch.insert ?? []
+  const baseHashes = patch.baseHashes ?? {}
+
+  const conflicts: EditorDocConflict[] = []
+  const changedBlockIds: string[] = []
+
+  const nextNodes: EditorNode[] = []
+  const handledUpdates = new Set<string>()
+
+  for (const remoteNode of remote.content) {
+    const id = editorNodeBlockId(remoteNode)
+
+    if (removeSet.has(id)) {
+      if (!strict || !baseHashes[id] || blockContentHash(remoteNode) === baseHashes[id]) {
+        changedBlockIds.push(id)
+        continue
+      }
+      conflicts.push({ blockId: id, reason: 'modified-deleted', base: null, local: null, remote: remoteNode })
+      nextNodes.push(remoteNode)
+      continue
+    }
+
+    if (Object.prototype.hasOwnProperty.call(updateMap, id)) {
+      handledUpdates.add(id)
+      const localNode = updateMap[id]!
+      if (!strict) {
+        nextNodes.push(localNode)
+        changedBlockIds.push(id)
+      } else {
+        const remoteHash = blockContentHash(remoteNode)
+        const localHash = blockContentHash(localNode)
+        if (localHash === remoteHash || !baseHashes[id] || remoteHash === baseHashes[id]) {
+          nextNodes.push(localNode)
+          if (localHash !== remoteHash) changedBlockIds.push(id)
+        } else {
+          conflicts.push({ blockId: id, reason: 'both-modified', base: null, local: localNode, remote: remoteNode })
+          nextNodes.push(localNode)
+        }
+      }
+      continue
+    }
+
+    nextNodes.push(remoteNode)
+  }
+
+  // Updates targeting blocks that remote deleted concurrently
+  for (const [id, localNode] of Object.entries(updateMap)) {
+    if (handledUpdates.has(id)) continue
+    if (strict) {
+      conflicts.push({ blockId: id, reason: 'modified-deleted', base: null, local: localNode, remote: null })
+    }
+    nextNodes.push(localNode)
+    changedBlockIds.push(id)
+  }
+
+  // Apply insertions anchored after their preceding blockId (preserving multi-insert chains)
+  if (inserts.length > 0) {
+    const existingIds = new Set(nextNodes.map(editorNodeBlockId))
+    for (const item of inserts) {
+      const node = item.node
+      const id = editorNodeBlockId(node)
+      if (id && existingIds.has(id)) continue
+      if (id) {
+        existingIds.add(id)
+        changedBlockIds.push(id)
+      }
+      if (!item.after) {
+        nextNodes.unshift(node)
+      } else {
+        const idx = nextNodes.findIndex((candidate) => editorNodeBlockId(candidate) === item.after)
+        if (idx >= 0) nextNodes.splice(idx + 1, 0, node)
+        else nextNodes.push(node)
+      }
+    }
+  }
+
+  // Apply explicit reorder if surviving blocks were reordered
+  let orderedNodes = nextNodes
+  if (Array.isArray(patch.order) && patch.order.length > 0) {
+    const byId = new Map<string, EditorNode>()
+    for (const node of nextNodes) {
+      const id = editorNodeBlockId(node)
+      if (id) byId.set(id, node)
+    }
+    const reorderedList: EditorNode[] = []
+    const emitted = new Set<string>()
+    for (const id of patch.order) {
+      const node = byId.get(id)
+      if (node && !emitted.has(id)) {
+        emitted.add(id)
+        reorderedList.push(node)
+      }
+    }
+    for (const node of nextNodes) {
+      const id = editorNodeBlockId(node)
+      if (!id || !emitted.has(id)) reorderedList.push(node)
+    }
+    orderedNodes = reorderedList
+  }
+
+  const mergedDoc: EditorDoc = { type: 'doc', content: orderedNodes }
+  if (conflicts.length > 0) {
+    return { ok: false, conflicts, mergedPreview: mergedDoc }
+  }
+  const merged = changedBlockIds.length > 0 || Boolean(patch.order?.length)
+  return { ok: true, doc: mergedDoc, merged, changedBlockIds }
+}
+
+function serializeInlineNodeMarkdown(node: EditorNode): string {
+  if (node.type === 'hardBreak') return '  \n'
+  if (node.type === 'image') {
+    const src = String(node.attrs?.src ?? '')
+    const alt = String(node.attrs?.alt ?? '')
+    return `![${alt}](${src})`
+  }
+  if (node.type === 'mention') {
+    const id = String(node.attrs?.id ?? '')
+    const label = String(node.attrs?.label ?? id)
+    return `[${label}](${id})`
+  }
+  if (node.type === 'inlineMath') {
+    return `$${String(node.attrs?.latex ?? '')}$`
+  }
+  if (node.type === 'text') {
+    let text = String(node.text ?? '')
+    const marks = Array.isArray(node.marks) ? node.marks : []
+    for (const mark of marks) {
+      if (mark.type === 'code') text = `\`${text}\``
+      else if (mark.type === 'bold') text = `**${text}**`
+      else if (mark.type === 'italic') text = `*${text}*`
+      else if (mark.type === 'strike') text = `~~${text}~~`
+      else if (mark.type === 'link') {
+        const href = String(mark.attrs?.href ?? '')
+        text = `[${text}](${href})`
+      }
+    }
+    return text
+  }
+  if (Array.isArray(node.content)) {
+    return node.content.map(serializeInlineNodeMarkdown).join('')
+  }
+  return ''
+}
+
+/**
  * Fallback deterministic Markdown projection for host-side operations when a doc is mutated
- * structurally on the host (e.g., `patchEditorBlock` / block-level `db_content` commands).
+ * structurally on the host (e.g., `patchEditorBlock` / block-level `db_content` / `EditorDocPatch`).
  */
 export function serializeNodeFallbackMarkdown(node: EditorNode): string {
   const id = editorNodeBlockId(node)
@@ -1426,7 +1694,7 @@ export function serializeNodeFallbackMarkdown(node: EditorNode): string {
   }
   if (node.type === 'heading') {
     const level = Math.max(1, Math.min(6, Number(node.attrs?.level) || 1))
-    const text = extractNodePlainText(node)
+    const text = serializeInlineNodeMarkdown(node)
     return `${'#'.repeat(level)} ${text}${id ? ` <!-- biu:${id} -->` : ''}`
   }
   if (node.type === 'horizontalRule') {
@@ -1447,7 +1715,31 @@ export function serializeNodeFallbackMarkdown(node: EditorNode): string {
         : `![${alt}](${src})`
     return `${base}${id ? ` <!-- biu:${id} -->` : ''}`
   }
-  const text = extractNodePlainText(node)
+  if (node.type === 'blockquote' && Array.isArray(node.content)) {
+    const lines = node.content
+      .map((child) => serializeNodeFallbackMarkdown(child))
+      .join('\n\n')
+      .split('\n')
+      .map((line) => `> ${line}`)
+      .join('\n')
+    return `${lines}${id ? ` <!-- biu:${id} -->` : ''}`
+  }
+  if (node.type === 'bulletList' && Array.isArray(node.content)) {
+    const lines = node.content.map((item) => `- ${serializeInlineNodeMarkdown(item)}`).join('\n')
+    return `${lines}${id ? ` <!-- biu:${id} -->` : ''}`
+  }
+  if (node.type === 'orderedList' && Array.isArray(node.content)) {
+    const start = Math.max(1, Number(node.attrs?.start) || 1)
+    const lines = node.content.map((item, idx) => `${start + idx}. ${serializeInlineNodeMarkdown(item)}`).join('\n')
+    return `${lines}${id ? ` <!-- biu:${id} -->` : ''}`
+  }
+  if (node.type === 'taskList' && Array.isArray(node.content)) {
+    const lines = node.content
+      .map((item) => `- [${item.attrs?.checked ? 'x' : ' '}] ${serializeInlineNodeMarkdown(item)}`)
+      .join('\n')
+    return `${lines}${id ? ` <!-- biu:${id} -->` : ''}`
+  }
+  const text = serializeInlineNodeMarkdown(node) || extractNodePlainText(node)
   if (!text) return ''
   return `${text}${id ? ` <!-- biu:${id} -->` : ''}`
 }

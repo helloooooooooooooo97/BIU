@@ -37,6 +37,7 @@ import {
   mimeOfAsset,
   parseIfMatch,
   type FileSystemAssets,
+  type OpenedAsset,
 } from './assets-store.ts'
 import { INSPECTOR_CATALOG_COLLECTION_PATH } from '../catalog-views.ts'
 import { type SavedViewsStore, type StoredView } from './saved-views.ts'
@@ -67,6 +68,118 @@ export function databaseHttpFailure(error: unknown) {
 
 function splitPath(path: string): string[] {
   return String(path ?? '').split('/').filter(Boolean)
+}
+
+function matchesHttpEtag(header: string | string[] | undefined, etag: string): boolean {
+  const raw = (Array.isArray(header) ? header.join(',') : String(header ?? '')).trim()
+  if (!raw || !etag) return false
+  if (raw === '*') return true
+  const stripWeak = (token: string) => token.trim().replace(/^W\//i, '').replace(/^"(.*)"$/, '$1')
+  const target = stripWeak(etag)
+  if (!target) return false
+  return raw.split(',').some((part) => {
+    const t = part.trim()
+    return t === '*' || stripWeak(t) === target
+  })
+}
+
+function parseByteRange(
+  rangeHeader: string | string[] | undefined,
+  totalSize: number,
+): { start: number; end: number } | 'unsatisfiable' | null {
+  const raw = (Array.isArray(rangeHeader) ? rangeHeader[0] : String(rangeHeader ?? '')).trim()
+  if (!raw || !raw.startsWith('bytes=')) return null
+  const spec = raw.slice('bytes='.length).split(',')[0]?.trim() ?? ''
+  if (!spec || !spec.includes('-')) return null
+  const [rawStart, rawEnd] = spec.split('-', 2)
+  if (totalSize <= 0) return 'unsatisfiable'
+  let start: number
+  let end: number
+  if (!rawStart && rawEnd) {
+    const suffix = Number(rawEnd)
+    if (!Number.isInteger(suffix) || suffix <= 0) return 'unsatisfiable'
+    start = Math.max(0, totalSize - suffix)
+    end = totalSize - 1
+  } else {
+    start = Number(rawStart)
+    end = rawEnd ? Number(rawEnd) : totalSize - 1
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= totalSize || end < start) {
+      return 'unsatisfiable'
+    }
+    end = Math.min(end, totalSize - 1)
+  }
+  return { start, end }
+}
+
+async function sendOpenedAsset(
+  route: { req: IncomingMessage; res: import('node:http').ServerResponse },
+  asset: OpenedAsset,
+  baseHeaders: Record<string, string>,
+): Promise<void> {
+  const quotedEtag = `"${asset.etag}"`
+  if (matchesHttpEtag(route.req.headers['if-none-match'], quotedEtag)) {
+    route.res.writeHead(304, {
+      ...baseHeaders,
+      etag: quotedEtag,
+    })
+    route.res.end()
+    return
+  }
+  const range = parseByteRange(route.req.headers.range, asset.size)
+  if (range === 'unsatisfiable') {
+    route.res.writeHead(416, {
+      ...baseHeaders,
+      'content-range': `bytes */${asset.size}`,
+      'accept-ranges': 'bytes',
+      etag: quotedEtag,
+    })
+    route.res.end()
+    return
+  }
+  const isPartial = range !== null
+  const start = range ? range.start : 0
+  const end = range ? range.end : Math.max(0, asset.size - 1)
+  const contentLength = asset.size === 0 ? 0 : end - start + 1
+  const headers: Record<string, string> = {
+    ...baseHeaders,
+    'content-type': asset.type,
+    'content-length': String(contentLength),
+    'accept-ranges': 'bytes',
+    etag: quotedEtag,
+    ...(isPartial ? { 'content-range': `bytes ${start}-${end}/${asset.size}` } : {}),
+  }
+  route.res.writeHead(isPartial ? 206 : 200, headers)
+  if (contentLength === 0) {
+    route.res.end()
+    return
+  }
+  if (asset.kind === 'buffer') {
+    const slice = isPartial ? asset.bytes.subarray(start, end + 1) : asset.bytes
+    route.res.end(slice)
+    return
+  }
+  const canPipe = typeof route.res.on === 'function' && typeof route.res.write === 'function'
+  if (!canPipe) {
+    const chunks: Buffer[] = []
+    await new Promise<void>((resolve, reject) => {
+      const stream = asset.createStream(isPartial ? { start, end } : undefined)
+      stream.on('data', (chunk: Buffer | string) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
+      stream.on('error', reject)
+      stream.on('end', () => resolve())
+    })
+    route.res.end(Buffer.concat(chunks))
+    return
+  }
+  await new Promise<void>((resolve, reject) => {
+    const stream = asset.createStream(isPartial ? { start, end } : undefined)
+    stream.on('error', (err) => {
+      if (!route.res.writableEnded) route.res.destroy(err)
+      reject(err)
+    })
+    route.res.on('close', () => resolve())
+    route.res.on('finish', () => resolve())
+    stream.pipe(route.res)
+  })
 }
 
 function linkUploadedAsset(
@@ -242,15 +355,80 @@ export function registerDatabaseHttpRoutes(
       const rawQ = route.query.get('q')
       const rawSort = route.query.get('sort')
       const rawDir = route.query.get('dir')
-      return db.list(path, mergedFilter && Object.keys(mergedFilter).length ? mergedFilter : undefined, {
-        q: rawQ !== null ? rawQ : (viewResolved?.q ?? ''),
-        sortField: rawSort || viewResolved?.sortField || '',
-        sortDir: rawDir ? (rawDir === 'desc' ? 'desc' : 'asc') : (viewResolved?.sortDir ?? 'asc'),
-        sorts: parseSortsParam(route.query.get('sorts')),
-        limit: route.query.get('limit') ? Number(route.query.get('limit')) : undefined,
-        offset: route.query.get('offset') ? Number(route.query.get('offset')) : undefined,
-        columns: parseListColumnsParam(route.query.get('columns')),
-      })
+      const omitSchema = route.query.get('includeSchema') === '0' || route.query.get('includeSchema') === 'false'
+      return db
+        .list(path, mergedFilter && Object.keys(mergedFilter).length ? mergedFilter : undefined, {
+          q: rawQ !== null ? rawQ : (viewResolved?.q ?? ''),
+          sortField: rawSort || viewResolved?.sortField || '',
+          sortDir: rawDir ? (rawDir === 'desc' ? 'desc' : 'asc') : (viewResolved?.sortDir ?? 'asc'),
+          sorts: parseSortsParam(route.query.get('sorts')),
+          limit: route.query.get('limit') ? Number(route.query.get('limit')) : undefined,
+          offset: route.query.get('offset') ? Number(route.query.get('offset')) : undefined,
+          columns: parseListColumnsParam(route.query.get('columns')),
+        })
+        .then((res) => {
+          if (omitSchema && res && typeof res === 'object' && 'schema' in res) {
+            const copy = { ...(res as Record<string, unknown>) }
+            delete copy.schema
+            return copy
+          }
+          return res
+        })
+    })
+  })
+  ctx.http.route('POST', '/api/db/grouped-list', async (route) => {
+    await send(route, async () => {
+      const body = (await route.json()) as {
+        path?: string
+        q?: string
+        sort?: string
+        dir?: string
+        sorts?: Array<{ field: string; dir: 'asc' | 'desc' }>
+        columns?: string[]
+        includeSchema?: boolean
+        groups?: Array<{
+          key: string
+          filter?: Record<string, unknown>
+          limit?: number
+          offset?: number
+        }>
+      }
+      const path = String(body?.path ?? '/')
+      const groups = Array.isArray(body?.groups) ? body.groups.slice(0, 120) : []
+      const q = typeof body?.q === 'string' ? body.q : ''
+      const sortField = typeof body?.sort === 'string' ? body.sort : ''
+      const sortDir: 'asc' | 'desc' = body?.dir === 'desc' ? 'desc' : 'asc'
+      const sorts = Array.isArray(body?.sorts) ? body.sorts : undefined
+      const columns = Array.isArray(body?.columns) ? body.columns.filter((c): c is string => typeof c === 'string') : undefined
+      const includeSchema = body?.includeSchema !== false
+
+      let sharedSchema: unknown
+      const buckets: Array<{ key: string; items: unknown[]; total: number }> = []
+      for (const group of groups) {
+        const res = (await db.list(path, group.filter && Object.keys(group.filter).length ? group.filter : undefined, {
+          q,
+          sortField,
+          sortDir,
+          sorts,
+          limit: typeof group.limit === 'number' ? group.limit : undefined,
+          offset: typeof group.offset === 'number' ? group.offset : undefined,
+          columns,
+        })) as { items?: unknown[]; total?: number; schema?: unknown }
+        if (includeSchema && sharedSchema === undefined && res.schema !== undefined) {
+          sharedSchema = res.schema
+        }
+        buckets.push({
+          key: String(group.key ?? ''),
+          items: Array.isArray(res.items) ? res.items : [],
+          total: typeof res.total === 'number' ? res.total : Array.isArray(res.items) ? res.items.length : 0,
+        })
+      }
+      return {
+        kind: 'grouped' as const,
+        path,
+        ...(includeSchema && sharedSchema !== undefined ? { schema: sharedSchema } : {}),
+        buckets,
+      }
     })
   })
   ctx.http.route('GET', '/api/db/groups', async (route) => {
@@ -296,7 +474,31 @@ export function registerDatabaseHttpRoutes(
     await send(route, () => db.stat(route.query.get('path') || '/'))
   })
   ctx.http.route('GET', '/api/db/content', async (route) => {
-    await send(route, () => db.content(route.query.get('path') || '/'))
+    try {
+      const targetPath = route.query.get('path') || '/'
+      const result = await db.content(targetPath)
+      const version = typeof result.version === 'number' && result.version > 0 ? result.version : 0
+      if (version > 0) {
+        const etag = `W/"v${version}"`
+        route.res.setHeader('etag', etag)
+        route.res.setHeader('cache-control', 'private, no-cache')
+        if (matchesHttpEtag(route.req.headers['if-none-match'], etag)) {
+          route.res.writeHead(304, { etag, 'cache-control': 'private, no-cache' })
+          route.res.end()
+          return
+        }
+      }
+      const omitBody = (route.query.get('includeBody') === '0' || route.query.get('includeBody') === 'false') && Boolean(result.doc)
+      if (omitBody) {
+        const { value: _ignored, ...rest } = result
+        route.send(200, rest)
+        return
+      }
+      route.send(200, result)
+    } catch (error) {
+      const failure = databaseHttpFailure(error)
+      route.send(failure.status, failure.body)
+    }
   })
   ctx.http.route('POST', '/api/db/content', async (route) => {
     try {
@@ -305,8 +507,10 @@ export function registerDatabaseHttpRoutes(
         value?: unknown
         doc?: unknown
         baseDoc?: unknown
+        patch?: unknown
         version?: unknown
         force?: unknown
+        compact?: unknown
       }
       const path = String(body?.path ?? '')
       const version = typeof body?.version === 'number' && Number.isInteger(body.version) ? body.version : undefined
@@ -315,7 +519,9 @@ export function registerDatabaseHttpRoutes(
         await db.writeContent(path, body?.value, version, {
           doc: body?.doc,
           baseDoc: body?.baseDoc,
+          patch: body?.patch,
           force: body?.force === true,
+          compact: body?.compact === true,
         }),
       )
     } catch (error) {
@@ -1083,6 +1289,10 @@ export function registerDatabaseHttpRoutes(
       route.send(404, { error: 'not found' })
     }
   })
+  const shareAssetManifestCache = new Map<string, { assets: Set<string>; gen: number; expiresAt: number }>()
+  const MAX_SHARE_MANIFEST_CACHE = 128
+  const SHARE_MANIFEST_TTL_MS = 15_000
+
   ctx.http.route('GET', '/api/share/:token/file/:name', async (route) => {
     const token = route.params.token ?? ''
     const share = shares.get(token)
@@ -1099,28 +1309,41 @@ export function registerDatabaseHttpRoutes(
       const collabStore = resolveShareCollabStore()
       const workspaceId = share.workspaceId || currentRequestWorkspaceId() || collabStore?.activeWorkspaceId?.() || ''
       const includeAllViewRecords = isLocalDeviceShare(workspaceId)
-      const snapshot = await runInShareContext(share, () =>
-        buildShareSnapshot(
-          db,
-          savedViews,
-          share,
-          record
-            ? { contentIds: [record], shares, collabStore, workspaceId, includeAllViewRecords }
-            : { contentIds: [], shares, collabStore, workspaceId, includeAllViewRecords },
-        ),
-      )
+      const cacheKey = `${token}\0${record}\0${workspaceId}\0${share.updatedAt ?? 0}`
+      const gen = db.cacheGeneration()
+      const now = Date.now()
+      let cached = shareAssetManifestCache.get(cacheKey)
+      if (!cached || cached.gen !== gen || cached.expiresAt <= now) {
+        const snapshot = await runInShareContext(share, () =>
+          buildShareSnapshot(
+            db,
+            savedViews,
+            share,
+            record
+              ? { contentIds: [record], shares, collabStore, workspaceId, includeAllViewRecords }
+              : { contentIds: [], shares, collabStore, workspaceId, includeAllViewRecords },
+          ),
+        )
+        cached = {
+          assets: new Set(snapshot.assets),
+          gen,
+          expiresAt: now + SHARE_MANIFEST_TTL_MS,
+        }
+        if (shareAssetManifestCache.size >= MAX_SHARE_MANIFEST_CACHE) {
+          const oldest = shareAssetManifestCache.keys().next().value
+          if (oldest !== undefined) shareAssetManifestCache.delete(oldest)
+        }
+        shareAssetManifestCache.set(cacheKey, cached)
+      }
       const name = route.params.name ?? ''
-      if (!snapshot.assets.includes(name)) {
+      if (!cached.assets.has(name)) {
         route.send(404, { error: 'not found' })
         return
       }
-      const { bytes, type, etag } = await assets.read(name)
-      route.res.writeHead(200, {
-        'content-type': type,
-        'cache-control': 'no-store',
-        etag: `"${etag}"`,
+      const opened = await assets.openAny(name)
+      await sendOpenedAsset(route, opened, {
+        'cache-control': isHashedAssetName(name) ? 'public, max-age=31536000, immutable' : 'private, no-cache',
       })
-      route.res.end(bytes)
     } catch {
       route.send(404, { error: 'not found' })
     }
@@ -1303,18 +1526,15 @@ export function registerDatabaseHttpRoutes(
       const path = route.query.get('path') || String(route.req.headers['x-biu-resource-path'] ?? '')
       if (path) await db.requireAssetForPath(name, path, 'resource:read')
       else db.requireAsset(name, 'resource:read')
-      const { bytes, type, etag } = await assets.readAny(name)
+      const opened = await assets.openAny(name)
       const suggested = route.query.get('download')
-      const inline = !suggested && (type.startsWith('image/') || type.startsWith('audio/') || type.startsWith('video/'))
-      route.res.writeHead(200, {
-        'content-type': type,
+      const inline = !suggested && (opened.type.startsWith('image/') || opened.type.startsWith('audio/') || opened.type.startsWith('video/'))
+      await sendOpenedAsset(route, opened, {
         'content-disposition': assetContentDisposition(name, suggested, inline),
-        'cache-control': isHashedAssetName(name) ? 'public, max-age=31536000, immutable' : 'no-store',
-        etag: `"${etag}"`,
+        'cache-control': isHashedAssetName(name) ? 'public, max-age=31536000, immutable' : 'private, no-cache',
         'Access-Control-Allow-Origin': '*',
         'Cross-Origin-Resource-Policy': 'cross-origin',
       })
-      route.res.end(bytes)
     } catch {
       route.send(404, { error: 'not found' })
     }

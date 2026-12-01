@@ -1,8 +1,11 @@
+import { createReadStream } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import {
   assetsRootPath,
   contentAddressHash,
   dataHome,
+  hashedAssetRel,
   isHashedAssetName,
   readContentAddressed,
   readDocument,
@@ -55,7 +58,30 @@ export function mimeOfAsset(name: string) {
   return 'application/octet-stream'
 }
 
+export type OpenedAsset =
+  | {
+      kind: 'file'
+      filePath: string
+      size: number
+      type: string
+      etag: string
+      storage: 'hash' | 'name'
+      createStream: (range?: { start: number; end: number }) => NodeJS.ReadableStream
+    }
+  | {
+      kind: 'buffer'
+      bytes: Buffer
+      size: number
+      type: string
+      etag: string
+      storage: 'hash' | 'name'
+    }
+
+const MAX_DOC_ETAG_CACHE = 256
+
 export class FileSystemAssets {
+  private docEtagCache = new Map<string, { size: number; mtimeMs: number; etag: string }>()
+
   constructor(
     private dir = assetsRootPath(dataHome()),
     private blob?: BlobStorePort,
@@ -110,6 +136,7 @@ export class FileSystemAssets {
       return { name: file, href: assetHref(file), etag: meta.etag ?? contentAddressHash(buf), bytes: meta.size, storage: 'name' as const }
     }
     const written = await writeDocument(this.docRoot(), file, content, opts)
+    this.docEtagCache.delete(join(this.docRoot(), file))
     return { name: written.name, href: assetHref(written.name), etag: written.etag, bytes: written.bytes.length, storage: 'name' as const }
   }
 
@@ -150,6 +177,81 @@ export class FileSystemAssets {
       return await this.readDoc(file)
     } catch {
       return this.read(file)
+    }
+  }
+
+  private async openLocalHashed(file: string): Promise<OpenedAsset> {
+    const filePath = join(this.casRoot(), hashedAssetRel(file))
+    const info = await stat(filePath)
+    return {
+      kind: 'file',
+      filePath,
+      size: info.size,
+      type: mimeOfAsset(file),
+      etag: file,
+      storage: 'hash',
+      createStream: (range) =>
+        range ? createReadStream(filePath, { start: range.start, end: range.end }) : createReadStream(filePath),
+    }
+  }
+
+  private async openLocalDoc(file: string): Promise<OpenedAsset> {
+    const filePath = join(this.docRoot(), file)
+    const info = await stat(filePath)
+    const cached = this.docEtagCache.get(filePath)
+    let etag: string
+    if (cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs) {
+      etag = cached.etag
+    } else {
+      const { etag: computed } = await readDocument(this.docRoot(), file)
+      etag = computed
+      if (this.docEtagCache.size >= MAX_DOC_ETAG_CACHE) {
+        const oldest = this.docEtagCache.keys().next().value
+        if (oldest !== undefined) this.docEtagCache.delete(oldest)
+      }
+      this.docEtagCache.set(filePath, { size: info.size, mtimeMs: info.mtimeMs, etag })
+    }
+    return {
+      kind: 'file',
+      filePath,
+      size: info.size,
+      type: mimeOfAsset(file),
+      etag,
+      storage: 'name',
+      createStream: (range) =>
+        range ? createReadStream(filePath, { start: range.start, end: range.end }) : createReadStream(filePath),
+    }
+  }
+
+  /**
+   * Stream-oriented asset opener supporting zero-copy local-fs streaming, Range (206),
+   * and zero-read 304 ETag validation without loading entire files into RAM.
+   */
+  async openAny(name: string): Promise<OpenedAsset> {
+    const file = basename(name)
+    if (!file || file !== name.replace(/\\/g, '/')) throw new Error('invalid asset')
+    if (this.blob && this.blob.driver !== 'local-fs') {
+      const loaded = await this.readAny(file)
+      return {
+        kind: 'buffer',
+        bytes: loaded.bytes,
+        size: loaded.bytes.length,
+        type: loaded.type,
+        etag: loaded.etag,
+        storage: loaded.storage,
+      }
+    }
+    if (isHashedAssetName(file)) {
+      try {
+        return await this.openLocalHashed(file)
+      } catch {
+        /* fall through to doc */
+      }
+    }
+    try {
+      return await this.openLocalDoc(file)
+    } catch {
+      return await this.openLocalHashed(file)
     }
   }
 }
