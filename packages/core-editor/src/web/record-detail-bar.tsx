@@ -31,7 +31,7 @@ import {
   HIDDEN_CONTENT_VIEW_ID,
   SOURCE_RECORD_PROP_VIEW_ID,
 } from '@biu/type-file-system/record-views'
-import { getDatabaseUi, recordContentFallback } from '@biu/core-file-system/database-ui'
+import { recordContentFallback, useDatabaseUi } from '@biu/core-file-system/database-ui'
 import { EDITOR_CONTENT_VIEWS, EDITOR_DETAIL_TOOLS } from './editor-content-views.ts'
 import {
   loadRecordLayouts,
@@ -108,7 +108,7 @@ export function RecordDetailBar({
   const catalog = useRecordViewCatalog(path, record.id)
   const listedPropViews = catalog.propViews
   const listedContentViews = catalog.views
-  const ui = getDatabaseUi()
+  const ui = useDatabaseUi()
   useSyncExternalStore(
     (fn) => (ui ? ui.subscribe(fn) : () => undefined),
     () =>

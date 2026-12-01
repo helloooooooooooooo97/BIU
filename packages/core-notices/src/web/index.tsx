@@ -6,7 +6,7 @@ export const name = 'core-notices-ui'
 export const inject = ['databaseUi']
 
 export function apply(ctx: Context) {
-  const ui = ctx.get('databaseUi') as DatabaseUi
+  const ui = ctx.databaseUi
   ctx.effect(() => ui.decorate('/notices', noticesChrome).dispose)
 }
 

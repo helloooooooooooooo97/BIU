@@ -1,5 +1,6 @@
 import { useSyncExternalStore, type ComponentType } from 'react'
 import { Service, type Context } from 'cordis'
+import { useCordisService } from '@biu/web-slots'
 import { registerBlockAssets } from '@biu/type-file-system'
 import { clientLog } from '@biu/biu-ui/event-log'
 import { setPageBlockPluginPhase } from './page-block-meta.ts'
@@ -83,6 +84,11 @@ function noteEditorBinding() {
 
 export function getBlockEditor() {
   return bound
+}
+
+/** 优先从当前 React 树所属 Cordis Context 读取 blockEditor，避免多 Context 串台；无 Provider 时回退兼容单例。 */
+export function useBlockEditor(): BlockEditorService | undefined {
+  return useCordisService<BlockEditorService>('blockEditor') ?? bound
 }
 
 export class BlockEditorService extends Service {
@@ -204,34 +210,38 @@ export class BlockEditorService extends Service {
 }
 
 export function useBlockEditorVersion(editor?: BlockEditorService) {
+  const scoped = useBlockEditor()
+  const active = editor ?? scoped
   return useSyncExternalStore(
     (fn) => {
-      const svc = editor ?? getBlockEditor()
+      const svc = active ?? getBlockEditor()
       const off = svc ? svc.subscribe(fn) : () => undefined
-      if (!editor) waiters.add(fn)
+      if (!active) waiters.add(fn)
       return () => {
         off()
         waiters.delete(fn)
       }
     },
-    () => generation + ((editor ?? getBlockEditor())?.version() ?? 0),
+    () => generation + ((active ?? getBlockEditor())?.version() ?? 0),
     () => 0,
   )
 }
 
 /** 按 kind 细粒度订阅块 spec：仅在该 kind 注册/卸载时触发对应节点重渲染。 */
 export function useBlockEditorSpec(kind: string, editor?: BlockEditorService): EditorBlockSpec | undefined {
+  const scoped = useBlockEditor()
+  const active = editor ?? scoped
   return useSyncExternalStore(
     (fn) => {
-      const svc = editor ?? getBlockEditor()
+      const svc = active ?? getBlockEditor()
       const off = svc ? svc.subscribe(fn) : () => undefined
-      if (!editor) waiters.add(fn)
+      if (!active) waiters.add(fn)
       return () => {
         off()
         waiters.delete(fn)
       }
     },
-    () => (editor ?? getBlockEditor())?.block(kind),
+    () => (active ?? getBlockEditor())?.block(kind),
     () => undefined,
   )
 }

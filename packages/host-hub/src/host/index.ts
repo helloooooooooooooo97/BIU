@@ -41,6 +41,12 @@ export class HubService extends Service {
         ctx.http.broadcast('plugins/changed', { ts: Date.now() })
       }, 40)
     }
+    ctx.effect(() => () => {
+      if (snapTimer) {
+        clearTimeout(snapTimer)
+        snapTimer = null
+      }
+    }, 'hub.snap-timer')
     ctx.on('internal/status', pushSnapshot)
     ctx.on(HUB_CHANGE, pushSnapshot)
     for (const entry of catalog) {
@@ -178,6 +184,19 @@ export class HubService extends Service {
     await record.fiber.dispose()
     record.fiber = undefined
   }
+}
+
+/** 从 Cordis root reflect 动态发现所有已激活 Service，替代手写硬编码服务清单。 */
+export function listActiveServices(ctx: Context): string[] {
+  const props = (
+    ctx.root as unknown as {
+      reflect?: { props?: Record<string, { type?: string } | undefined> }
+    }
+  ).reflect?.props
+  if (!props) return []
+  return Object.keys(props)
+    .filter((name) => props[name]?.type === 'service' && Boolean(ctx.get(name)))
+    .sort()
 }
 
 function listSnapshotCollections(ctx: Context) {

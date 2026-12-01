@@ -1,6 +1,7 @@
 import { useSyncExternalStore, type ReactNode } from 'react'
 import { BrowserRouter } from 'react-router-dom'
-import { SlotOutlet, type SlotsService } from './index.ts'
+import type { Context } from 'cordis'
+import { CordisProvider, SlotOutlet, type SlotsService } from './index.ts'
 import type { AppModulesService } from './app-modules.ts'
 
 function AppShell({ slots }: { slots: SlotsService }) {
@@ -20,10 +21,12 @@ function Root({ slots, modules }: { slots: SlotsService; modules?: AppModulesSer
   return <AppShell slots={slots} />
 }
 
-export function renderRoot(slots: SlotsService, modules?: AppModulesService): ReactNode {
+export function renderRoot(slots: SlotsService, modules?: AppModulesService, ctx?: Context): ReactNode {
   return (
-    <BrowserRouter>
-      <Root slots={slots} modules={modules} />
-    </BrowserRouter>
+    <CordisProvider ctx={ctx}>
+      <BrowserRouter>
+        <Root slots={slots} modules={modules} />
+      </BrowserRouter>
+    </CordisProvider>
   )
 }
