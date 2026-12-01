@@ -8,6 +8,7 @@ import {
   subscribeMascotDance,
 } from '@biu/public-mascot'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
+import { RecordIconView } from '@biu/biu-ui/record-icon'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { onAppEvents } from '@biu/biu-ui/app-events'
 import { ChatCount } from '@biu/biu-ui/chat-count'
@@ -57,6 +58,7 @@ import {
   renameCustomWorkbench,
   selectCustomWorkbench,
   useWorkbenchState,
+  workbenchTabCaption,
   workbenchTabLabel,
 } from './workbench-store.ts'
 /** 与 web/sidebar.css 中 --biu-sidebar-row-height (32px) + margin-bottom (1px) 对齐 */
@@ -1133,6 +1135,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                       <div className="flex min-w-0 flex-col pl-[11px]" data-testid={`sidebar-workbench-tabs-${wb.id}`}>
                         {openedTabs.map((paneId) => {
                           const tabLabel = workbenchTabLabel(paneId)
+                          const tabCaption = workbenchTabCaption(paneId)
                           const isTabActive = isActive && activeTabId === paneId
                           return (
                             <SidebarRow
@@ -1154,7 +1157,13 @@ export const ChatSidebar = memo(function ChatSidebar({
                                   >
                                     <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
                                       <span className="sidebar-rail-icon">
-                                        <DocumentTextIcon className="size-4 shrink-0" />
+                                        {tabCaption?.emoji ? (
+                                          <RecordIconView value={tabCaption.emoji} className="fsdb-record-emoji" />
+                                        ) : paneId === 'catalog' || paneId.startsWith('catalog#') ? (
+                                          <Squares2X2Icon className="size-4 shrink-0" />
+                                        ) : (
+                                          <DocumentTextIcon className="size-4 shrink-0" />
+                                        )}
                                       </span>
                                     </span>
                                     <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{tabLabel}</span>

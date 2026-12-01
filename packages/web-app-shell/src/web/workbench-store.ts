@@ -70,9 +70,14 @@ const KNOWN_COLLECTION_LABELS: Record<string, string> = {
   '/page-blocks': '页面块',
 }
 
+/** 读取标签页对应的实时 caption（先匹配具体实例 ID，再回退到槽位基 ID 如 catalog）。 */
+export function workbenchTabCaption(paneId: string) {
+  return getInspectorCaption(paneId) ?? getInspectorCaption(slotTabId(paneId))
+}
+
 /** 为侧栏二级标签页生成可读名称：优先读取已挂载标签页的实时 caption，否则回退到集合中文名或路径末段。 */
 export function workbenchTabLabel(paneId: string): string {
-  const caption = getInspectorCaption(paneId)
+  const caption = workbenchTabCaption(paneId)
   if (caption?.label?.trim()) return caption.label.trim()
   const base = slotTabId(paneId)
   if (!base || base === 'catalog') return '数据目录'
