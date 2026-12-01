@@ -109,6 +109,8 @@ import {
   peekListCache,
   recordsFingerprint,
   remapGroupedRecords,
+  remapTreeKidsRecords,
+  dropTreeKidsRecords,
   rememberListCache,
   retainSavedColumn,
   rowsWithTreeKids,
@@ -3360,6 +3362,16 @@ export function CollectionBrowser({
     await executeAction(row, action)
   }
 
+  function findListedRecord(id: string): DbRecord | undefined {
+    const hit = itemsRef.current.find((item) => String(item.id) === id)
+    if (hit) return hit
+    for (const kids of Object.values(treeKidsByParentRef.current)) {
+      const child = kids.find((item) => String(item.id) === id)
+      if (child) return child
+    }
+    return undefined
+  }
+
   function mapListedRecords(map: (row: DbRecord) => DbRecord) {
     setItems((prev) => {
       const next = prev.map((item) => map(item) as typeof item)
@@ -3370,6 +3382,11 @@ export function CollectionBrowser({
     setGroupBuckets((prev) => {
       const next = remapGroupedRecords(prev, map, groupByRef.current, schemaRef.current, tagCatalogRef.current)
       groupBucketsRef.current = next
+      return next
+    })
+    setTreeKidsByParent((prev) => {
+      const next = remapTreeKidsRecords(prev, map)
+      if (next !== prev) treeKidsByParentRef.current = next
       return next
     })
   }
@@ -3404,6 +3421,11 @@ export function CollectionBrowser({
         })
         .filter((group) => group.rows.length > 0 || (group.total ?? 0) > 0 || group.key === ''),
     )
+    setTreeKidsByParent((prevKids) => {
+      const nextKids = dropTreeKidsRecords(prevKids, gone)
+      if (nextKids !== prevKids) treeKidsByParentRef.current = nextKids
+      return nextKids
+    })
   }
 
   function announceListChange(keepCache = false, noticePath = dataPathRef.current) {
@@ -3419,7 +3441,7 @@ export function CollectionBrowser({
       const detail = (event as CustomEvent<ListedMutation>).detail
       if (!detail || detail.path !== collectionPathRef.current) return
       if (detail.op === 'patch') {
-        const existing = itemsRef.current.find((item) => item.id === detail.row.id)
+        const existing = findListedRecord(String(detail.row.id))
         const merged = existing ? overlayListedRow(existing, detail.row) : detail.row
         if (existing && !matchListFilterRecord(merged, queryFiltersRef.current, schemaRef.current, tagCatalogRef.current)) {
           dropListedRecords([detail.row.id], { keepHistory: true })
@@ -3434,7 +3456,7 @@ export function CollectionBrowser({
         return
       }
       const row = detail.row
-      if (itemsRef.current.some((item) => item.id === row.id)) {
+      if (findListedRecord(String(row.id))) {
         mapListedRecords((item) => (item.id === row.id ? overlayListedRow(item, row) : item))
         return
       }
@@ -3500,6 +3522,7 @@ export function CollectionBrowser({
     setCollapsedGroups,
     setCollapsed,
     setTreeKidsByParent,
+    treeKidsByParentRef,
     catalogLocks,
     filterTree,
     queryFiltersRef,

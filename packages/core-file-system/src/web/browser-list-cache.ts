@@ -306,6 +306,46 @@ export function rowsWithTreeKids(rows: DbRecord[], kidsByParent: Record<string, 
   return next
 }
 
+export function remapTreeKidsRecords(
+  prev: Record<string, DbRecord[]>,
+  map: (row: DbRecord) => DbRecord,
+): Record<string, DbRecord[]> {
+  const entries = Object.entries(prev)
+  if (!entries.length) return prev
+  let changed = false
+  const next: Record<string, DbRecord[]> = {}
+  for (const [parentId, kids] of entries) {
+    const mapped = kids.map((item) => map(item))
+    if (recordsFingerprint(kids) !== recordsFingerprint(mapped)) {
+      changed = true
+      next[parentId] = mapped
+    } else {
+      next[parentId] = kids
+    }
+  }
+  return changed ? next : prev
+}
+
+export function dropTreeKidsRecords(
+  prev: Record<string, DbRecord[]>,
+  gone: ReadonlySet<string>,
+): Record<string, DbRecord[]> {
+  const entries = Object.entries(prev)
+  if (!entries.length || !gone.size) return prev
+  let changed = false
+  const next: Record<string, DbRecord[]> = {}
+  for (const [parentId, kids] of entries) {
+    if (gone.has(parentId)) {
+      changed = true
+      continue
+    }
+    const filtered = kids.filter((row) => !gone.has(String(row.id)))
+    if (filtered.length !== kids.length) changed = true
+    next[parentId] = filtered
+  }
+  return changed ? next : prev
+}
+
 export function patchListCacheRecords(path: string, map: (row: DbRecord) => DbRecord, groupBy?: string) {
   for (const key of [...listCache.keys()]) {
     if (key !== path && !key.startsWith(`${path}\0`)) continue
