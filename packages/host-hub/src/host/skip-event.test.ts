@@ -10,5 +10,6 @@ test('hub event bus drops heartbeat and route-register noise', () => {
   assert.equal(skipHubEvent('internal/status'), true)
   assert.equal(skipHubEvent('database/change'), false)
   assert.equal(skipHubEvent('session/event', [{ event: { type: 'assistant/chunk' } }]), true)
+  assert.equal(skipHubEvent('session/event', [{ event: { type: 'tool/call', partial: true } }]), true)
   assert.equal(skipHubEvent('session/event', [{ event: { type: 'tool/call' } }]), false)
 })

@@ -1792,3 +1792,96 @@ test('ingest ignores assistant/chunk events from other sessions without refetchi
   assert.equal(refreshCalls, 0)
   await fiber.dispose()
 })
+
+test('ingest streams partial tool/call previews and seamlessly promotes authoritative tool/call without duplicating assistant text', async () => {
+  mockFetch({
+    '/api/agents': () => ({ sessions: [{ id: 's-tool', title: 'Tool' }] }),
+    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
+  })
+  const ctx = new Context()
+  const fiber = await ctx.plugin(sessionView)
+  const view = ctx.sessionView as SessionViewService
+  view.ingest('s-tool', { type: 'session/open', version: 1, seq: 0, ts: 1 })
+  view.ingest('s-tool', { type: 'turn/start', turn: 1, seq: 1, ts: 2 })
+  view.ingest('s-tool', { type: 'user/message', text: 'write doc', kind: 'wake', seq: 2, ts: 3 })
+  view.ingest('s-tool', { type: 'step/start', turn: 1, step: 0, seq: 3, ts: 4 })
+  view.ingest('s-tool', { type: 'assistant/chunk', text: '好的，我来写入', seq: 4, ts: 5 })
+  view.ingest('s-tool', {
+    type: 'tool/call',
+    id: 'c-1',
+    name: 'db_content',
+    arguments: '{"path":"/pages/1","value":"# 标题',
+    partial: true,
+    seq: -1,
+    ts: 6,
+  })
+  await new Promise((resolve) => setTimeout(resolve, 30))
+
+  let reply = view.get().nodes.find((n) => n.kind === 'reply')
+  assert.ok(reply && reply.kind === 'reply')
+  let toolParts = reply.parts.filter((p) => p.kind === 'tool')
+  assert.equal(toolParts.length, 1)
+  assert.equal(toolParts[0]!.streaming, true)
+  assert.equal(toolParts[0]!.arguments, '{"path":"/pages/1","value":"# 标题')
+
+  // 后续参数增量原地更新
+  view.ingest('s-tool', {
+    type: 'tool/call',
+    id: 'c-1',
+    name: 'db_content',
+    arguments: '{"path":"/pages/1","value":"# 标题\\n正文"}',
+    partial: true,
+    seq: -1,
+    ts: 7,
+  })
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  reply = view.get().nodes.find((n) => n.kind === 'reply')
+  assert.ok(reply && reply.kind === 'reply')
+  toolParts = reply.parts.filter((p) => p.kind === 'tool')
+  assert.equal(toolParts.length, 1)
+  assert.equal(toolParts[0]!.arguments, '{"path":"/pages/1","value":"# 标题\\n正文"}')
+
+  // 权威 assistant/message 与 tool/call 到达：无重复文字气泡、工具卡片晋升为非 streaming
+  view.ingest('s-tool', {
+    type: 'assistant/message',
+    text: '好的，我来写入',
+    tool_calls: [{ id: 'c-1', name: 'db_content', arguments: '{"path":"/pages/1","value":"# 标题\\n正文"}' }],
+    seq: 5,
+    ts: 8,
+  })
+  view.ingest('s-tool', {
+    type: 'tool/call',
+    id: 'c-1',
+    name: 'db_content',
+    arguments: '{"path":"/pages/1","value":"# 标题\\n正文"}',
+    seq: 6,
+    ts: 9,
+  })
+
+  reply = view.get().nodes.find((n) => n.kind === 'reply')
+  assert.ok(reply && reply.kind === 'reply')
+  const assistantParts = reply.parts.filter((p) => p.kind === 'assistant')
+  assert.equal(assistantParts.length, 1)
+  assert.equal(assistantParts[0]!.text, '好的，我来写入')
+  assert.equal(assistantParts[0]!.streaming, false)
+  toolParts = reply.parts.filter((p) => p.kind === 'tool')
+  assert.equal(toolParts.length, 1)
+  assert.equal(Boolean(toolParts[0]!.streaming), false)
+  const storedCall = view.get().events.find((e) => e.type === 'tool/call' && e.id === 'c-1')
+  assert.equal(storedCall?.seq, 6)
+  assert.equal(storedCall?.type === 'tool/call' ? storedCall.partial : undefined, undefined)
+
+  // 中途取消/结束时清理残留的 partial 预览工具调用
+  view.ingest('s-tool', {
+    type: 'tool/call',
+    id: 'c-orphan',
+    name: 'bash',
+    arguments: '{"command":"ls',
+    partial: true,
+    seq: -2,
+    ts: 10,
+  })
+  view.ingest('s-tool', { type: 'turn/end', turn: 1, reason: 'cancelled', seq: 7, ts: 11 })
+  assert.equal(view.get().events.some((e) => e.type === 'tool/call' && e.id === 'c-orphan'), false)
+  await fiber.dispose()
+})

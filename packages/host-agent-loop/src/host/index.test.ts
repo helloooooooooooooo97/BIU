@@ -87,6 +87,75 @@ test('streamed tool deltas stay behind the assistant message', async () => {
   assert.ok(message >= 0 && call > message && result > call)
 })
 
+test('streamed tool deltas emit live partial previews before llm.chat finishes without polluting persisted order', async () => {
+  const { ctx, sessionId } = await spine()
+  ctx.tools.register({
+    name: 'echo',
+    description: 'echo',
+    parameters: { type: 'object', properties: { text: { type: 'string' } } },
+    execute: (args) => String(args.text ?? ''),
+  })
+  const liveEvents: Array<{ type: string; id?: string; arguments?: string; partial?: boolean; seq: number }> = []
+  ctx.on('session/event', (payload) => {
+    const ev = (payload as { event: { type: string; id?: string; arguments?: string; partial?: boolean; seq: number } }).event
+    if (ev.type === 'tool/call' || ev.type === 'assistant/message') liveEvents.push({ ...ev })
+  })
+  let sawPreviewDuringChat = false
+  let chats = 0
+  const llm: LlmClient = {
+    async chat(_messages, _tools, _signal, options) {
+      chats += 1
+      if (chats > 1) return { content: 'done', toolCalls: [] }
+      options?.onToolDelta?.({ id: 'call-live', name: 'echo', arguments: '{"text":"hel' })
+      // 首包应立即广播，无需等整个 llm.chat 结束
+      sawPreviewDuringChat = liveEvents.some(
+        (e) => e.type === 'tool/call' && e.id === 'call-live' && e.partial === true && e.seq < 0,
+      )
+      options?.onToolDelta?.({ id: 'call-live', name: 'echo', arguments: '{"text":"hello world"}' })
+      await new Promise((resolve) => setTimeout(resolve, 90))
+      return {
+        content: 'calling',
+        toolCalls: [{ id: 'call-live', name: 'echo', arguments: '{"text":"hello world"}' }],
+      }
+    },
+  }
+  const loop = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+  await loop.run([{ kind: 'wake', text: 'echo' }])
+
+  assert.equal(sawPreviewDuringChat, true)
+  const previews = liveEvents.filter((e) => e.type === 'tool/call' && e.partial === true)
+  assert.ok(previews.length >= 2)
+  assert.equal(previews[0]?.arguments, '{"text":"hel')
+  assert.equal(previews.at(-1)?.arguments, '{"text":"hello world"}')
+
+  // 持久化日志仍严格保持 assistant/message -> tool/call -> tool/result，且不残存 partial
+  const persisted = (await ctx.sessions.require(sessionId)).events
+  assert.equal(persisted.some((e) => e.type === 'tool/call' && e.partial), false)
+  const types = persisted.map((e) => e.type)
+  const msgIdx = types.indexOf('assistant/message')
+  const callIdx = types.indexOf('tool/call')
+  const resIdx = types.indexOf('tool/result')
+  assert.ok(msgIdx >= 0 && callIdx > msgIdx && resIdx > callIdx)
+})
+
+test('cancelled llm.chat leaves no persisted tool/call after streaming partial previews', async () => {
+  const { ctx, sessionId } = await spine()
+  const ac = new AbortController()
+  const llm: LlmClient = {
+    async chat(_messages, _tools, signal, options) {
+      options?.onToolDelta?.({ id: 'call-abort', name: 'echo', arguments: '{"text":"half' })
+      ac.abort()
+      if (signal?.aborted) throw new Error('cancelled')
+      return { content: null, toolCalls: [] }
+    },
+  }
+  const loop = new AgentLoop(ctx, llm, sessionId, ac.signal)
+  await assert.rejects(() => loop.run([{ kind: 'wake', text: 'abort me' }]), /cancelled/)
+  const persisted = (await ctx.sessions.require(sessionId)).events
+  assert.equal(persisted.some((e) => e.type === 'tool/call'), false)
+  assert.equal(persisted.at(-1)?.type, 'turn/end')
+})
+
 test('loop invokes multiple tools concurrently', async () => {
   const { ctx, sessionId } = await spine()
   let inflight = 0

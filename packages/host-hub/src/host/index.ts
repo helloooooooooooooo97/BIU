@@ -224,8 +224,9 @@ export function skipHubEvent(name: string, args?: unknown[]) {
   if (name.startsWith('internal/')) return true
   if (name === 'llm/stream' || name === 'clock/tick' || name === 'hub/change' || name === 'account/request') return true
   if (name === 'session/event') {
-    const payload = args?.[0] as { event?: { type?: string } } | undefined
+    const payload = args?.[0] as { event?: { type?: string; partial?: boolean } } | undefined
     if (payload?.event?.type === 'assistant/chunk') return true
+    if (payload?.event?.type === 'tool/call' && payload?.event?.partial) return true
   }
   return false
 }

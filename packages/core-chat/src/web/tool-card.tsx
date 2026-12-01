@@ -431,10 +431,11 @@ export const ToolCard = memo(function ToolCard({
     !open && formatted?.kind === 'bash' && formatted.artifacts?.length ? formatted.artifacts : null
   const collapsedChart = !open && formatted?.kind === 'chart' ? formatted : null
 
+  const generating = Boolean(node.streaming) && !node.result
   const running = !node.result || Boolean(node.result.streaming)
   const status = running
     ? live
-      ? { label: '运行中', className: 'is-running' }
+      ? { label: generating ? '生成中' : '运行中', className: 'is-running' }
       : { label: '成功', className: 'is-ok' }
     : node.result?.ok
       ? { label: '成功', className: 'is-ok' }
@@ -463,15 +464,18 @@ export const ToolCard = memo(function ToolCard({
         parsed.kind === 'create' ||
         parsed.kind === 'insert' ||
         parsed.kind === 'str_replace' ||
+        generating ||
         node.result?.streaming ? (
-          <span className="tool-call-chars" title="输出字数" data-testid="tool-call-chars">
+          <span className="tool-call-chars" title={generating ? '已生成参数字数' : '输出字数'} data-testid="tool-call-chars">
             {parsed.kind === 'create'
               ? parsed.fileText.length
               : parsed.kind === 'insert'
                 ? parsed.newStr.length
                 : parsed.kind === 'str_replace'
                   ? parsed.newStr.length
-                  : toolOutputChars(node.result?.detail, parsed.kind)}
+                  : generating
+                    ? node.arguments.length
+                    : toolOutputChars(node.result?.detail, parsed.kind)}
           </span>
         ) : null}
         <div className="tool-call-tools">

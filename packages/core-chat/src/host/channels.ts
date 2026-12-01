@@ -4818,6 +4818,7 @@ export class ChannelService {
         if (streamFlushTimer) return
         streamFlushTimer = setTimeout(flushStreamDeltas, 48)
       }
+      const announcedTools = new Set<string>()
       const chatOpts = {
         onDelta: (delta: string) => {
           if (!delta) return
@@ -4828,6 +4829,12 @@ export class ChannelService {
           if (!delta) return
           pendingThinking += delta
           scheduleStreamFlush()
+        },
+        onToolDelta: (call: { id: string; name: string; arguments: string }) => {
+          if (!call.id || !call.name || announcedTools.has(call.id)) return
+          announcedTools.add(call.id)
+          state.stepLabel = `正在准备调用 ${call.name}…`
+          this.broadcastActivities(job.channelId, job.workspaceId)
         },
       }
       let reply: Awaited<ReturnType<LlmClient['chat']>>
@@ -4842,6 +4849,7 @@ export class ChannelService {
             llmMessages.splice(0, llmMessages.length, ...stripped)
             pendingDelta = ''
             pendingThinking = ''
+            announcedTools.clear()
             reply = await llm.chat(llmMessages, toolSchemas, job.abort.signal, chatOpts)
           } else {
             throw err

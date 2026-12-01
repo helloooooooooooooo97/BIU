@@ -289,8 +289,11 @@ export class SnapshotService extends Service {
         if (parsed.type === 'session') {
           const detail = parsed.payload as { sessionId?: string; event?: SessionEventLike }
           if (detail.sessionId && detail.event && typeof detail.event.seq === 'number') {
-            // chunk 不写 snapshot 元数据，避免 Settings 里订阅整表 snapshot 的组件跟着抖
-            if (detail.event.type !== 'assistant/chunk') {
+            // chunk 与流式 tool/call 预览不写 snapshot 元数据，避免 Settings 里订阅整表 snapshot 的组件跟着抖
+            const isStreamPreview =
+              detail.event.type === 'assistant/chunk' ||
+              (detail.event.type === 'tool/call' && Boolean(detail.event.partial))
+            if (!isStreamPreview) {
               this.replace({ lastSessionId: detail.sessionId, lastSessionEvent: detail.event.type })
             }
             const view = this.ctx.get('sessionView') as

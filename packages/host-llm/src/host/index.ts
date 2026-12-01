@@ -589,6 +589,7 @@ export async function consumeChatCompletionSse(
           const acc = tools.get(index) ?? { id: '', name: '', arguments: '' }
           if (call.id) acc.id = call.id
           if (call.function?.name) acc.name = call.function.name
+          if (!acc.id && acc.name) acc.id = `call_${index}_${Math.random().toString(36).slice(2, 10)}`
           if (typeof call.function?.arguments === 'string') acc.arguments += call.function.arguments
           tools.set(index, acc)
           if (acc.id && acc.name) await options.onToolDelta?.({ id: acc.id, name: acc.name, arguments: acc.arguments })
@@ -820,9 +821,10 @@ async function consumeMessagesSse(
           case 'content_block_start': {
             const block = evt.content_block as { type?: string; id?: string; name?: string } | undefined
             if (block?.type === 'tool_use') {
-              toolBlocks.push({ id: block.id, name: block.name, input: '' })
-              if (block.id && block.name) {
-                await options.onToolDelta?.({ id: block.id, name: block.name, arguments: '' })
+              const id = block.id || (block.name ? `call_${toolBlocks.length}_${Math.random().toString(36).slice(2, 10)}` : undefined)
+              toolBlocks.push({ id, name: block.name, input: '' })
+              if (id && block.name) {
+                await options.onToolDelta?.({ id, name: block.name, arguments: '' })
               }
             }
             break

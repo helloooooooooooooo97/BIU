@@ -85,3 +85,10 @@ test('any tool result can be zoomed: shared float chrome, no height caps inside'
   assert.match(source, /biu-float-overlay tool-zoom-overlay/)
   assert.match(css, /\.tool-call-chars\s*\{[^}]*tabular-nums/s)
 })
+
+test('tool card surfaces streaming parameter generation status and live char counter', () => {
+  const source = readFileSync(resolve(import.meta.dirname, './tool-card.tsx'), 'utf8')
+  assert.match(source, /const generating = Boolean\(node\.streaming\) && !node\.result/)
+  assert.match(source, /generating \? '生成中' : '运行中'/)
+  assert.match(source, /generating \? '已生成参数字数' : '输出字数'/)
+})

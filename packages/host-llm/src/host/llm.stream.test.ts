@@ -66,6 +66,24 @@ test('consumeChatCompletionSse streams tool_calls before the stream ends', async
   assert.equal(tools.at(-1)?.arguments, '{}')
 })
 
+test('consumeChatCompletionSse synthesizes a stable id when tool_calls delta omits id', async () => {
+  const tools: Array<{ id: string; name: string; arguments: string }> = []
+  const reply = await consumeChatCompletionSse(
+    sseBody([
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"db_content","arguments":"{\\"path\\":\\"/pages/1\\""}}]}}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":",\\"value\\":\\"hello\\"}"}}]}}]}\n\n',
+      'data: [DONE]\n\n',
+    ]),
+    { onToolDelta: (call) => { tools.push({ ...call }) } },
+  )
+  assert.equal(tools.length, 2)
+  assert.ok(tools[0]!.id)
+  assert.equal(tools[0]!.id, tools[1]!.id)
+  assert.equal(reply.toolCalls[0]?.id, tools[0]!.id)
+  assert.equal(reply.toolCalls[0]?.name, 'db_content')
+  assert.equal(reply.toolCalls[0]?.arguments, '{"path":"/pages/1","value":"hello"}')
+})
+
 test('consumeChatCompletionSse aborts with signal', async () => {
   const abort = new AbortController()
   const stream = new ReadableStream<Uint8Array>({
