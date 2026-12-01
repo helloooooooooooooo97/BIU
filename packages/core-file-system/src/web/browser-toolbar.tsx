@@ -36,6 +36,7 @@ import type { GroupBucket, ViewMode } from './fields.ts'
 import { ModeGlyph, VIEW_MODES } from './fsdb-cells.tsx'
 import { TableGlyph, UiGlyph, ViewModeGlyph } from './nav-glyphs.tsx'
 import { PageBanner } from './page-banner.tsx'
+import { ViewPaneMenu } from './pane-more-menu.tsx'
 import type { QueryField } from './query-menus.tsx'
 import { ViewOrderMenu, ViewStatusBadge } from './view-order-menu.tsx'
 import { canEditSavedView, canManageSavedView, viewStateKey, type GroupConfig, type SavedView } from './saved-view.ts'
@@ -845,18 +846,25 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
                 </Suspense>
               ) : null}
               {!sheet && !hasExternalViews && activeView && !activeView.ephemeral ? (
-                <Suspense fallback={null}>
-                  <LazyShareButton
-                    localOnly={localData}
+                <>
+                  <ViewPaneMenu
+                    collectionPath={collectionPath}
+                    viewId={activeView.id}
                     buttonClassName="tasks-refresh tasks-rbar-btn"
-                    target={{
-                      kind: 'record' as const,
-                      collection: VIEWS_COLLECTION_PATH,
-                      recordId: `${normalizeCollectionPath(collectionPath).replace(/^\/+/, '')}::${activeView.id}`,
-                      title: activeView.name || title,
-                    }}
                   />
-                </Suspense>
+                  <Suspense fallback={null}>
+                    <LazyShareButton
+                      localOnly={localData}
+                      buttonClassName="tasks-refresh tasks-rbar-btn"
+                      target={{
+                        kind: 'record' as const,
+                        collection: VIEWS_COLLECTION_PATH,
+                        recordId: `${normalizeCollectionPath(collectionPath).replace(/^\/+/, '')}::${activeView.id}`,
+                        title: activeView.name || title,
+                      }}
+                    />
+                  </Suspense>
+                </>
               ) : null}
               <div className="tasks-filter-btn-wrap" ref={configRef}>
                 <button

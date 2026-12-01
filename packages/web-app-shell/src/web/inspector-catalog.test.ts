@@ -9,11 +9,12 @@ const css = [
   readFileSync(resolve(import.meta.dirname, '../../../../web/sidebar.css'), 'utf8'),
 ].join('\n')
 
-test('inspector header renders pane action directly left of plus and plus directly adds a catalog tab without popovers', () => {
+test('inspector header places plus right after tabs, renders mascot when linked, and plus adds a catalog tab without popovers', () => {
   assert.doesNotMatch(inspector, /data-testid="inspector-more"/)
   assert.doesNotMatch(inspector, /data-testid="inspector-more-menu"/)
   assert.doesNotMatch(inspector, /data-testid="inspector-add-menu"/)
-  assert.match(inspector, /getInspectorPaneMenu\(tab\)[\s\S]*data-testid="inspector-add"/)
+  assert.match(inspector, /inspector-tabs[\s\S]*data-testid="inspector-add"[\s\S]*inspector-head-tools/)
+  assert.match(inspector, /inspectorMode === 'follow'[\s\S]*<SidebarMascot/)
   assert.match(inspector, /onClick=\{addCatalogTab\}/)
   assert.match(inspector, /INSPECTOR_CATALOG_TAB_ID/)
   assert.match(inspector, /label: '数据目录'/)

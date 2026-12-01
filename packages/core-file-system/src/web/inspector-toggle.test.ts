@@ -1592,10 +1592,11 @@ test('Escape does not pop record detail back to the list crumb', () => {
   assert.match(browser, /parentCrumbTarget\(crumbs\)/)
 })
 
-test('inspector view action renders direct star button without share or layout config, and detail keeps layout config', () => {
+test('view star action lives on the toolbar action bar instead of the top nav bar, and detail keeps layout config', () => {
   const menu = readFileSync(resolve(import.meta.dirname, './pane-more-menu.tsx'), 'utf8')
-  assert.match(browser, /<ViewPaneMenu/)
-  assert.match(browser, /if \(!inspectorPaneId \|\| !embed \|\| detailId\) return/)
+  const toolbar = readFileSync(resolve(import.meta.dirname, './browser-toolbar.tsx'), 'utf8')
+  assert.match(toolbar, /<ViewPaneMenu/)
+  assert.doesNotMatch(browser, /reportInspectorPaneMenu/)
   assert.match(menu, /data-testid="fsdb-view-star"/)
   assert.match(menu, /data-testid="fsdb-pane-config"/)
   assert.match(menu, /布局配置/)

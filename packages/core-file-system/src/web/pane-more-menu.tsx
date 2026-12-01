@@ -47,9 +47,11 @@ export function PaneConfigMenuItem() {
 export function ViewPaneMenu({
   collectionPath,
   viewId,
+  buttonClassName = 'chat-view-header-expand',
 }: {
   collectionPath: string
   viewId?: string | null
+  buttonClassName?: string
 }) {
   useSyncExternalStore(subscribeStarredViews, getStarredViewsVersion, () => 0)
   if (!viewId) return null
@@ -57,7 +59,7 @@ export function ViewPaneMenu({
   return (
     <button
       type="button"
-      className={`chat-view-header-expand${starred ? ' is-active' : ''}`}
+      className={`${buttonClassName}${starred ? ' is-active is-starred' : ''}`}
       title={starred ? '取消收藏' : '收藏'}
       aria-label={starred ? '取消收藏' : '收藏'}
       aria-pressed={starred}

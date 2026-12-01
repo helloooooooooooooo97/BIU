@@ -19,7 +19,7 @@ import { inspectorTabFromEvent, requestInspectorAction, shellColumnStartWidth } 
 import { getThemeVersion, readLayout, subscribeTheme } from './theme.ts'
 import { inspectorCollectionMeta, inspectorHomeRank, inspectorPanelMatches, inspectorViewProps, isInspectorHomeOffer, nextRepeatableTabId, pruneOpenedForCollections, resolveInspectorTab, slotTabId, touchInspectorMountedPanes } from './inspector-panels.ts'
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
-import { resolveSessionMascot } from '@biu/public-mascot'
+import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import {
   InspectorHomeCatalog,
   getInspectorPaneMenu,
@@ -722,7 +722,18 @@ export const SessionInspector = memo(function SessionInspector({
           onClick={toggleInspectorMode}
         >
           {inspectorMode === 'follow' ? (
-            <LinkIcon {...chromeIcon} />
+            sessionId && sessionIdentity ? (
+              <SidebarMascot
+                size={22}
+                sessionId={sessionId}
+                identity={sessionIdentity}
+                busy={sessionBusy}
+                animate={false}
+                title=""
+              />
+            ) : (
+              <LinkIcon {...chromeIcon} />
+            )
           ) : (
             <LinkSlashIcon {...chromeIcon} />
           )}
@@ -863,19 +874,19 @@ export const SessionInspector = memo(function SessionInspector({
               </div>
             )
           })}
+          <button
+            type="button"
+            className="chat-view-header-expand inspector-tab-add shrink-0"
+            title="新建数据目录"
+            aria-label="新建数据目录"
+            data-testid="inspector-add"
+            onClick={addCatalogTab}
+          >
+            <PlusIcon {...chromeIcon} />
+          </button>
         </div>
         <div className="inspector-head-tools" data-pane-menu-rev={paneMenuRev}>
         {tab ? getInspectorPaneMenu(tab) : null}
-        <button
-          type="button"
-          className="chat-view-header-expand"
-          title="新建数据目录"
-          aria-label="新建数据目录"
-          data-testid="inspector-add"
-          onClick={addCatalogTab}
-        >
-          <PlusIcon {...chromeIcon} />
-        </button>
         {chatCollapsed && onExpandChat ? (
           <button
             type="button"
