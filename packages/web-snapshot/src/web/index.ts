@@ -89,6 +89,8 @@ export class SnapshotService extends Service {
   private lastEndpointKey = ''
   private endpointGen = 0
   private reconnectAttempt = 0
+  private pluginsPullTimer: ReturnType<typeof setTimeout> | null = null
+  private inflightPull: Promise<void> | null = null
 
   constructor(ctx: Context) {
     super(ctx, 'snapshot')
@@ -99,6 +101,11 @@ export class SnapshotService extends Service {
       if (key === this.lastEndpointKey) return
       this.lastEndpointKey = key
       this.endpointGen += 1
+      this.inflightPull = null
+      if (this.pluginsPullTimer !== null) {
+        clearTimeout(this.pluginsPullTimer)
+        this.pluginsPullTimer = null
+      }
       this.value = empty
       for (const fn of this.listeners) fn()
       if (!this.booted) return
@@ -185,28 +192,53 @@ export class SnapshotService extends Service {
     for (const fn of this.listeners) fn()
   }
 
+  private schedulePluginsPull() {
+    if (import.meta.env.MODE === 'test') {
+      void this.pull()
+      return
+    }
+    if (this.pluginsPullTimer !== null) return
+    const jitterMs = 80 + Math.round(Math.random() * 320)
+    this.pluginsPullTimer = setTimeout(() => {
+      this.pluginsPullTimer = null
+      void this.pull()
+    }, jitterMs)
+  }
+
   private async pull() {
     if (this.authStopped) return
+    if (this.inflightPull) return this.inflightPull
     const gen = this.endpointGen
-    try {
-      const res = await apiFetch('/api/snapshot', { headers: snapshotRequestHeaders() })
-      if (gen !== this.endpointGen) return
-      if (res.status === 401 || res.status === 403) {
-        this.stopForAuth()
-        return
-      }
-      if (res.ok) {
-        const body = (await res.json()) as Partial<Snapshot>
+    let task: Promise<void> | null = null
+    task = (async () => {
+      try {
+        const res = await apiFetch('/api/snapshot', { headers: snapshotRequestHeaders() })
         if (gen !== this.endpointGen) return
-        this.replace(body)
+        if (res.status === 401 || res.status === 403) {
+          this.stopForAuth()
+          return
+        }
+        if (res.ok) {
+          const body = (await res.json()) as Partial<Snapshot>
+          if (gen !== this.endpointGen) return
+          this.replace(body)
+        }
+      } catch {
+        /* 无 host 时控制台为空 */
+      } finally {
+        if (this.inflightPull === task) this.inflightPull = null
       }
-    } catch {
-      /* 无 host 时控制台为空 */
-    }
+    })()
+    this.inflightPull = task
+    return task
   }
 
   private stopForAuth() {
     this.authStopped = true
+    if (this.pluginsPullTimer !== null) {
+      clearTimeout(this.pluginsPullTimer)
+      this.pluginsPullTimer = null
+    }
     this.socket?.close()
     this.socket = null
   }
@@ -271,7 +303,7 @@ export class SnapshotService extends Service {
         if (this.socket !== ws) return
         const parsed = JSON.parse(message.data) as { type: string; payload: unknown }
         if (parsed.type === 'snapshot') this.replace(parsed.payload as Snapshot)
-        if (parsed.type === 'plugins/changed') void this.pull()
+        if (parsed.type === 'plugins/changed') this.schedulePluginsPull()
         if (parsed.type === 'event') {
           this.replace({
             events: [parsed.payload as Snapshot['events'][number], ...this.value.events].slice(0, 80),

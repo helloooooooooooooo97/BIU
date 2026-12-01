@@ -1812,13 +1812,417 @@ export class ChannelService {
       .run(channelId, rootMsgId, accountId, state, now)
   }
 
+  private filterReachableRealAccounts(accounts: Iterable<string>): string[] {
+    const http = this.ctx.http as
+      | (typeof this.ctx.http & { filterReachableAccounts?: (ids: Iterable<string>) => string[] })
+      | undefined
+    if (typeof http?.filterReachableAccounts === 'function') {
+      return http.filterReachableAccounts(accounts)
+    }
+    const out: string[] = []
+    const seen = new Set<string>()
+    for (const accId of accounts) {
+      if (!accId || accId === 'local' || seen.has(accId)) continue
+      seen.add(accId)
+      out.push(accId)
+    }
+    return out
+  }
+
+  private buildChannelSummariesForViewers(ch: ChannelRow, viewerAccountIds: string[]): Map<string, ChannelSummary> {
+    const out = new Map<string, ChannelSummary>()
+    if (viewerAccountIds.length === 0) return out
+    const db = this.db()
+
+    // 1. 一次查询成员列表与成员索引
+    const memRows = this.loadMemberRows(ch.id, true)
+    let humanCount = 0
+    let agentCount = 0
+    const memberByAccount = new Map<string, MemberRow>()
+    const neededAccounts = new Set<string>()
+    for (const m of memRows) {
+      if (m.member_type === 'account') {
+        humanCount += 1
+        memberByAccount.set(m.member_id, m)
+        neededAccounts.add(m.member_id)
+      } else if (m.member_type === 'agent') {
+        agentCount += 1
+      }
+    }
+
+    // 2. 一次查询最新一条非临时主消息
+    const last = db
+      .prepare(
+        `SELECT text, attachments_json, meta_json, deleted_at, created_at
+         FROM channel_messages
+         WHERE channel_id = ? AND thread_root_id = '' AND ephemeral_to = ''
+         ORDER BY seq DESC
+         LIMIT 1`,
+      )
+      .get(ch.id) as
+      | { text?: string; attachments_json?: string; meta_json?: string; deleted_at?: number; created_at?: number }
+      | undefined
+
+    // 3. 一次 CTE 批量聚合所有在线观看者的未读数与 @提及候选数
+    const unreadByViewer = new Map<string, number>()
+    const mentionViewers: string[] = []
+    const cursorByViewer = new Map<string, number>()
+    let minCursor = Number.POSITIVE_INFINITY
+    const cursorValuesSql = viewerAccountIds.map(() => '(?, ?)').join(', ')
+    const cursorParams: Array<string | number> = []
+    for (const accId of viewerAccountIds) {
+      const seq = Number(memberByAccount.get(accId)?.last_read_seq ?? 0)
+      cursorByViewer.set(accId, seq)
+      cursorParams.push(accId, seq)
+    }
+    const unreadAggRows = db
+      .prepare(
+        `WITH cursors(account_id, last_read_seq) AS (VALUES ${cursorValuesSql})
+         SELECT
+           c.account_id,
+           COUNT(*) AS unread_cnt,
+           SUM(CASE WHEN m.mentions_json != '' AND m.mentions_json != '[]' THEN 1 ELSE 0 END) AS mention_cnt
+         FROM cursors c
+         JOIN channel_messages m
+           ON m.channel_id = ?
+          AND m.thread_root_id = ''
+          AND m.seq > c.last_read_seq
+         WHERE m.ephemeral_to = '' AND m.deleted_at = 0
+           AND NOT (m.sender_type = 'account' AND m.sender_id = c.account_id)
+         GROUP BY c.account_id`,
+      )
+      .all(...cursorParams, ch.id) as Array<{ account_id: string; unread_cnt: number; mention_cnt: number }>
+    for (const ur of unreadAggRows) {
+      const cnt = Number(ur.unread_cnt ?? 0)
+      if (cnt > 0) unreadByViewer.set(ur.account_id, cnt)
+      if (Number(ur.mention_cnt ?? 0) > 0) {
+        mentionViewers.push(ur.account_id)
+        const c = cursorByViewer.get(ur.account_id) ?? 0
+        if (c < minCursor) minCursor = c
+      }
+    }
+
+    const mentionCountByViewer = new Map<string, number>()
+    if (mentionViewers.length > 0 && Number.isFinite(minCursor)) {
+      const mentionRows = db
+        .prepare(
+          `SELECT seq, sender_type, sender_id, mentions_json
+           FROM channel_messages
+           WHERE channel_id = ?
+             AND thread_root_id = ''
+             AND seq > ?
+             AND ephemeral_to = ''
+             AND deleted_at = 0
+             AND mentions_json != ''
+             AND mentions_json != '[]'`,
+        )
+        .all(ch.id, minCursor) as Array<{
+        seq: number
+        sender_type: string
+        sender_id: string
+        mentions_json?: string
+      }>
+      for (const mr of mentionRows) {
+        const ms = safeJsonParse<ChannelMention[]>(mr.mentions_json, [])
+        if (ms.length === 0) continue
+        const hasEveryone = ms.some((m) => m.kind === 'everyone')
+        let mentionedAccounts: Set<string> | null = null
+        if (!hasEveryone) {
+          mentionedAccounts = new Set<string>()
+          for (const m of ms) {
+            if (m.kind === 'account' && m.id) mentionedAccounts.add(m.id)
+          }
+          if (mentionedAccounts.size === 0) continue
+        }
+        for (const accId of mentionViewers) {
+          if (mr.seq <= (cursorByViewer.get(accId) ?? 0)) continue
+          if (mr.sender_type === 'account' && mr.sender_id === accId) continue
+          if (hasEveryone || mentionedAccounts?.has(accId)) {
+            mentionCountByViewer.set(accId, (mentionCountByViewer.get(accId) ?? 0) + 1)
+          }
+        }
+      }
+    }
+
+    // 4. 一次聚合频道内所有活跃讨论串，再按在线观看者过滤关注状态
+    const rawThreads = db
+      .prepare(
+        `SELECT
+           r.thread_root_id AS root_id,
+           COUNT(*) AS reply_count,
+           MAX(r.created_at) AS last_reply_at,
+           root.sender_type AS root_sender_type,
+           root.sender_id AS root_sender_id,
+           root.text AS root_text,
+           root.attachments_json AS root_attachments,
+           root.meta_json AS root_meta
+         FROM channel_messages r
+         JOIN channel_messages root ON root.id = r.thread_root_id
+         WHERE r.channel_id = ?
+           AND r.thread_root_id > ''
+           AND r.ephemeral_to = ''
+           AND r.deleted_at = 0
+         GROUP BY r.thread_root_id
+         ORDER BY last_reply_at DESC`,
+      )
+      .all(ch.id) as Array<{
+      root_id: string
+      reply_count: number
+      last_reply_at: number
+      root_sender_type?: string
+      root_sender_id?: string
+      root_text?: string
+      root_attachments?: string
+      root_meta?: string
+    }>
+
+    const followStateByKey = new Map<string, string>()
+    const repliedByKey = new Set<string>()
+    const parsedThreads = rawThreads.map((r) => {
+      const rootMeta = safeJsonParse<ChannelMessageMeta>(r.root_meta, {})
+      const postTitle = String(rootMeta.postTitle ?? '').trim()
+      const cleanLine =
+        postTitle ||
+        String(r.root_text ?? '')
+          .replace(/[#>*`[\]()]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+      let title = cleanLine.slice(0, 28)
+      if (!title) {
+        const atts = safeJsonParse<ChannelAttachment[]>(r.root_attachments, [])
+        title = atts[0]?.name ? `[附件] ${atts[0].name.slice(0, 20)}` : '讨论串'
+      } else if (cleanLine.length > 28) {
+        title = `${title}…`
+      }
+      return {
+        rootSenderType: r.root_sender_type ?? '',
+        rootSenderId: r.root_sender_id ?? '',
+        item: {
+          rootId: r.root_id,
+          title,
+          replyCount: Number(r.reply_count ?? 0),
+          lastReplyAt: Number(r.last_reply_at ?? 0),
+        } as ChannelSidebarThreadItem,
+      }
+    })
+    if (parsedThreads.length > 0) {
+      const vPlaceholders = viewerAccountIds.map(() => '?').join(', ')
+      const followRows = db
+        .prepare(
+          `SELECT root_message_id, account_id, state
+           FROM channel_thread_follows
+           WHERE channel_id = ? AND account_id IN (${vPlaceholders})`,
+        )
+        .all(ch.id, ...viewerAccountIds) as Array<{ root_message_id: string; account_id: string; state: string }>
+      for (const fr of followRows) {
+        followStateByKey.set(`${fr.root_message_id}\0${fr.account_id}`, fr.state)
+      }
+      const replyRows = db
+        .prepare(
+          `SELECT DISTINCT thread_root_id, sender_id
+           FROM channel_messages
+           WHERE channel_id = ?
+             AND thread_root_id > ''
+             AND ephemeral_to = ''
+             AND deleted_at = 0
+             AND sender_type = 'account'
+             AND sender_id IN (${vPlaceholders})`,
+        )
+        .all(ch.id, ...viewerAccountIds) as Array<{ thread_root_id: string; sender_id: string }>
+      for (const rr of replyRows) {
+        repliedByKey.add(`${rr.thread_root_id}\0${rr.sender_id}`)
+      }
+    }
+
+    // 5. 预计算跨观看者共享的频道元数据、头像/昵称与 Agent 元数据
+    const profiles = this.resolveAccountProfiles(neededAccounts, ch.workspace_id)
+    const agentCache = new Map<string, ReturnType<ChannelService['agentMeta']>>()
+    const getAgent = (agentId: string) => {
+      let cached = agentCache.get(agentId)
+      if (!cached) {
+        cached = this.agentMeta(agentId)
+        agentCache.set(agentId, cached)
+      }
+      return cached
+    }
+    const getLabel = (accId: string) => profiles.get(accId)?.name ?? this.accountLabel(accId, ch.workspace_id)
+    const getAvatar = (accId: string) =>
+      profiles.has(accId) ? profiles.get(accId)!.avatar : this.accountAvatar(accId, ch.workspace_id)
+
+    const kind: ChannelKind = normalizeChannelKind(ch.kind)
+    const config = safeJsonParse<ChannelConfigJson>(ch.config_json, {})
+    const configuredForumTags = normalizeForumTags(config.forumTags, 12)
+    const forumTags = kind === 'forum' ? (configuredForumTags.length > 0 ? configuredForumTags : [...DEFAULT_FORUM_TAGS]) : undefined
+
+    let lastPreview = ''
+    if (last) {
+      if (Number(last.deleted_at ?? 0) > 0) {
+        lastPreview = '此消息已撤回'
+      } else {
+        const lastMeta = safeJsonParse<ChannelMessageMeta>(last.meta_json, {})
+        if (kind === 'forum' && lastMeta.postTitle) {
+          lastPreview = String(lastMeta.postTitle).slice(0, 120)
+        } else if (String(last.text ?? '').trim()) {
+          lastPreview = String(last.text ?? '').slice(0, 120)
+        } else {
+          const atts = safeJsonParse<ChannelAttachment[]>(last.attachments_json, [])
+          if (atts.length > 0) {
+            lastPreview = atts[0]!.kind === 'image' ? `[图片] ${atts[0]!.name}` : `[文件] ${atts[0]!.name}`
+          }
+        }
+      }
+    }
+
+    const accessMode: ChannelAccessMode = ch.access_mode === 'workspace' ? 'workspace' : 'private'
+    const shareScope = computeChannelShareScope(accessMode, humanCount, kind)
+    const isWorkspaceDefault = this.isWorkspaceDefaultRow(ch)
+    const dmHumans = kind === 'dm' ? memRows.filter((m) => m.member_type === 'account').map((m) => m.member_id) : []
+    const nonDmHumanRows = kind !== 'dm' ? memRows.filter((r) => r.member_type === 'account') : []
+    const nonDmAgentRows = kind !== 'dm' ? memRows.filter((r) => r.member_type === 'agent') : []
+
+    for (const viewerAccountId of viewerAccountIds) {
+      const viewerMember = memberByAccount.get(viewerAccountId)
+      const lastReadSeq = Number(viewerMember?.last_read_seq ?? 0)
+      const unreadCount = unreadByViewer.get(viewerAccountId) ?? 0
+      const mentionCount = mentionCountByViewer.get(viewerAccountId) ?? 0
+
+      let peerAccountId: string | undefined
+      let peerName: string | undefined
+      let peerAvatar: string | undefined
+      let displayName = ch.name
+      if (kind === 'dm') {
+        peerAccountId = dmHumans.find((id) => id !== viewerAccountId) ?? dmHumans[0]
+        if (peerAccountId) {
+          peerName = getLabel(peerAccountId)
+          peerAvatar = getAvatar(peerAccountId)
+          displayName = peerName
+        }
+      }
+
+      let participants: ChannelParticipantPreview[] = []
+      if (kind !== 'dm' && memRows.length > 0) {
+        const max = 3
+        const otherHumans = nonDmHumanRows.filter((r) => r.member_id !== viewerAccountId)
+        const selfRows = viewerMember ? [viewerMember] : []
+        const picked: MemberRow[] = []
+        const humanQuota = nonDmAgentRows.length > 0 ? Math.max(1, max - 1) : max
+        picked.push(...otherHumans.slice(0, humanQuota))
+        picked.push(...nonDmAgentRows.slice(0, Math.max(0, max - picked.length)))
+        if (picked.length < max) {
+          picked.push(...otherHumans.slice(humanQuota, humanQuota + (max - picked.length)))
+        }
+        if (picked.length < max) {
+          picked.push(...selfRows.slice(0, max - picked.length))
+        }
+        participants = picked.map((p) => {
+          if (p.member_type === 'agent') {
+            const meta = getAgent(p.member_id)
+            return {
+              memberType: 'agent' as const,
+              memberId: p.member_id,
+              name: meta.name,
+              ...(meta.mascot ? { mascot: meta.mascot } : {}),
+            }
+          }
+          const avatar = getAvatar(p.member_id)
+          return {
+            memberType: 'account' as const,
+            memberId: p.member_id,
+            name: getLabel(p.member_id),
+            ...(avatar ? { avatar } : {}),
+          }
+        })
+      }
+
+      const sidebarThreads: ChannelSidebarThreadItem[] = []
+      if (parsedThreads.length > 0) {
+        for (const t of parsedThreads) {
+          if (sidebarThreads.length >= 12) break
+          const key = `${t.item.rootId}\0${viewerAccountId}`
+          const state = followStateByKey.get(key)
+          if (state === 'follow') {
+            sidebarThreads.push(t.item)
+          } else if (state === undefined) {
+            if (
+              (t.rootSenderType === 'account' && t.rootSenderId === viewerAccountId) ||
+              repliedByKey.has(key)
+            ) {
+              sidebarThreads.push(t.item)
+            }
+          }
+        }
+      }
+
+      const isReadOnly = this.isReadOnlyWorkspaceAccount(viewerAccountId, ch.workspace_id)
+      const canManage =
+        viewerAccountId === 'local' || !ch.workspace_id
+          ? true
+          : isReadOnly
+            ? false
+            : ch.created_by === viewerAccountId ||
+                viewerMember?.role === 'owner' ||
+                viewerMember?.role === 'admin' ||
+                (accessMode === 'workspace' && this.isWorkspaceAdmin(viewerAccountId, ch.workspace_id))
+      const canPost = isReadOnly ? false : kind === 'announcement' ? canManage : true
+      const canChangeAccessMode =
+        !isWorkspaceDefault && canManage && this.isInternalWorkspaceMember(viewerAccountId, ch.workspace_id)
+      const hiddenAt = isWorkspaceDefault ? 0 : Number((viewerMember as { hidden_at?: number } | undefined)?.hidden_at ?? 0)
+      out.set(viewerAccountId, {
+        id: ch.id,
+        workspaceId: ch.workspace_id,
+        kind,
+        dmKey: ch.dm_key ?? '',
+        ...(peerAccountId ? { peerAccountId } : {}),
+        ...(peerName ? { peerName } : {}),
+        ...(peerAvatar ? { peerAvatar } : {}),
+        name: displayName,
+        topic: ch.topic,
+        accessMode,
+        shareScope,
+        createdBy: ch.created_by,
+        createdAt: ch.created_at,
+        updatedAt: ch.updated_at,
+        memberCount: humanCount,
+        agentCount,
+        ...(participants.length > 0 ? { participants } : {}),
+        lastMessageAt: Number(last?.created_at ?? ch.updated_at),
+        lastMessageText: lastPreview,
+        unreadCount,
+        mentionCount,
+        lastReadSeq,
+        muted: Boolean(viewerMember?.muted),
+        pinned: Boolean(viewerMember?.pinned),
+        ...(hiddenAt > 0 ? { hidden: true } : {}),
+        canManage,
+        ...(isWorkspaceDefault ? { isWorkspaceDefault: true } : {}),
+        canChangeAccessMode,
+        canPost,
+        ...(forumTags ? { forumTags } : {}),
+        ...(sidebarThreads.length > 0 ? { threads: sidebarThreads } : {}),
+      })
+    }
+    return out
+  }
+
   private broadcastChannelSummaryPerViewer(ch: ChannelRow, accountIds?: string[]) {
+    const http = this.ctx.http
+    if (!http) return
     const targets =
       accountIds ??
       this.channelHumanAccountIds(ch.id, ch.workspace_id, ch.access_mode === 'workspace')
-    for (const accId of targets) {
-      const summary = this.toSummary(ch, accId)
-      this.broadcastToAccounts([accId], ch.workspace_id, 'channel/updated', { channel: summary })
+    const hasRealAccounts = targets.some((id) => id && id !== 'local')
+    if (!hasRealAccounts) {
+      const summary = this.toSummary(ch, 'local')
+      http.broadcast('channel/updated', { channel: summary }, ch.workspace_id, '')
+      return
+    }
+    const reachable = this.filterReachableRealAccounts(targets)
+    if (reachable.length === 0) return
+    const summaries = this.buildChannelSummariesForViewers(ch, reachable)
+    for (const accId of reachable) {
+      const summary = summaries.get(accId)
+      if (!summary) continue
+      http.broadcastAccount(accId, 'channel/updated', { channel: summary })
     }
   }
 
@@ -1834,9 +2238,18 @@ export class ChannelService {
       http.broadcast('channel/members', { channelId: ch.id, members }, ch.workspace_id, '')
       return
     }
-    for (const accId of new Set(targets)) {
-      if (!accId || accId === 'local') continue
-      const members = this.listMembers(ch.id, accId, ch.workspace_id, true)
+    const reachable = this.filterReachableRealAccounts(targets)
+    if (reachable.length === 0) return
+    const rows = this.loadMemberRows(ch.id, true)
+    const baseMembers = this.mapMemberRows(rows, '', ch.workspace_id)
+    for (const accId of reachable) {
+      const members = baseMembers.map((m) => ({
+        ...m,
+        isOwn:
+          m.memberType === 'agent'
+            ? m.ownerAccountId === accId || m.ownerAccountId === 'local'
+            : m.memberId === accId,
+      }))
       http.broadcastAccount(accId, 'channel/members', { channelId: ch.id, members })
     }
   }
@@ -5200,11 +5613,17 @@ export class ChannelService {
   }
 
   private broadcastToAccounts(accounts: string[], workspaceId: string, type: string, payload: Record<string, unknown>) {
-    const http = this.ctx.http
+    const http = this.ctx.http as
+      | (typeof this.ctx.http & { broadcastAccounts?: (ids: Iterable<string>, type: string, payload: unknown) => void })
+      | undefined
     if (!http) return
     const hasRealAccounts = accounts.some((id) => id && id !== 'local')
     if (!hasRealAccounts) {
       http.broadcast(type, payload, workspaceId, '')
+      return
+    }
+    if (typeof http.broadcastAccounts === 'function') {
+      http.broadcastAccounts(accounts, type, payload)
       return
     }
     for (const accId of new Set(accounts)) {
@@ -5214,23 +5633,92 @@ export class ChannelService {
   }
 
   private broadcastActivities(channelId: string, workspaceId: string) {
-    const ch = this.db().prepare(`SELECT access_mode FROM channels WHERE id = ?`).get(channelId) as { access_mode?: string } | undefined
-    const accounts = this.channelHumanAccountIds(channelId, workspaceId, ch?.access_mode === 'workspace')
     const http = this.ctx.http
     if (!http) return
+    const ch = this.db().prepare(`SELECT * FROM channels WHERE id = ?`).get(channelId) as ChannelRow | undefined
+    const accounts = this.channelHumanAccountIds(channelId, workspaceId, ch?.access_mode === 'workspace')
     const hasRealAccounts = accounts.some((id) => id && id !== 'local')
     if (!hasRealAccounts) {
       http.broadcast('channel/agent-status', { channelId, activities: this.listActivities(channelId, 'local') }, workspaceId, '')
       return
     }
-    for (const accId of new Set(accounts)) {
-      if (!accId || accId === 'local') continue
-      try {
-        const activities = this.listActivities(channelId, accId)
-        http.broadcastAccount(accId, 'channel/agent-status', { channelId, activities })
-      } catch {
-        /* ignore */
+    const reachable = this.filterReachableRealAccounts(accounts)
+    if (reachable.length === 0) return
+
+    // 仅遍历一次队列与一次元数据解析，再按 canCancel 签名分组批量广播（避免 N 次 SQL + N 次序列化）
+    const baseActivities: Array<Omit<ChannelAgentActivity, 'canCancel'>> = []
+    for (const [key, state] of this.queues) {
+      if (!key.startsWith(`${channelId}\0`)) continue
+      const job = state.active ?? state.queue[0]
+      if (!job) continue
+      const meta = this.agentMeta(job.agentId)
+      baseActivities.push({
+        runId: job.runId,
+        channelId,
+        agentId: job.agentId,
+        agentName: meta.name,
+        ...(meta.mascot ? { agentMascot: meta.mascot } : {}),
+        agentOwnerId: job.agentOwnerId,
+        agentOwnerName: this.accountLabel(job.agentOwnerId, workspaceId),
+        invokerId: job.invokerId,
+        invokerName: this.accountLabel(job.invokerId, workspaceId),
+        originMessageId: job.originMessageId,
+        status: state.active ? state.status : 'queued',
+        queueCount: state.queue.length,
+        stepLabel: state.active ? state.stepLabel : `排队中（${state.queue.length}）`,
+      })
+    }
+
+    if (baseActivities.length === 0) {
+      this.broadcastToAccounts(reachable, workspaceId, 'channel/agent-status', { channelId, activities: [] })
+      return
+    }
+
+    const channelAdminIds = new Set(
+      (
+        this.db()
+          .prepare(
+            `SELECT member_id FROM channel_members WHERE channel_id = ? AND member_type = 'account' AND role IN ('owner', 'admin')`,
+          )
+          .all(channelId) as Array<{ member_id: string }>
+      ).map((r) => r.member_id),
+    )
+
+    const grouped = new Map<string, { accounts: string[]; activities: ChannelAgentActivity[] }>()
+    for (const accId of reachable) {
+      const isReadOnly = ch?.workspace_id ? this.isReadOnlyWorkspaceAccount(accId, ch.workspace_id) : false
+      const isAdmin =
+        !ch?.workspace_id
+          ? true
+          : isReadOnly
+            ? false
+            : ch.created_by === accId ||
+                channelAdminIds.has(accId) ||
+                (ch.access_mode === 'workspace' && this.isWorkspaceAdmin(accId, ch.workspace_id))
+      let sig = ''
+      const flags: boolean[] = new Array(baseActivities.length)
+      for (let i = 0; i < baseActivities.length; i += 1) {
+        const a = baseActivities[i]!
+        const canCancel = accId === a.invokerId || accId === a.agentOwnerId || isAdmin
+        flags[i] = canCancel
+        sig += canCancel ? '1' : '0'
       }
+      let bucket = grouped.get(sig)
+      if (!bucket) {
+        bucket = {
+          accounts: [],
+          activities: baseActivities.map((a, idx) => ({ ...a, canCancel: flags[idx]! })),
+        }
+        grouped.set(sig, bucket)
+      }
+      bucket.accounts.push(accId)
+    }
+
+    for (const bucket of grouped.values()) {
+      this.broadcastToAccounts(bucket.accounts, workspaceId, 'channel/agent-status', {
+        channelId,
+        activities: bucket.activities,
+      })
     }
   }
 }

@@ -8,6 +8,7 @@ test('notices plugin registers /notices when database is present', async () => {
   const paths: string[] = []
   const routes: string[] = []
   const accountEvents: Array<{ accountId: string; type: string }> = []
+  const workspaceBroadcasts: Array<{ type: string }> = []
   class DatabaseStub extends Service {
     constructor(c: Context) {
       super(c, 'database')
@@ -26,7 +27,9 @@ test('notices plugin registers /notices when database is present', async () => {
     broadcastAccount(accountId: string, type: string) {
       accountEvents.push({ accountId, type })
     }
-    broadcast() {}
+    broadcast(type: string) {
+      workspaceBroadcasts.push({ type })
+    }
   }
   new DatabaseStub(ctx)
   new HttpStub(ctx)
@@ -38,4 +41,5 @@ test('notices plugin registers /notices when database is present', async () => {
   assert.ok(svc)
   svc.push({ kind: 'channel', title: '@了你', sourceKey: 'channel-mention:c1', accountId: 'acct-bob', workspaceId: 'ws-1' })
   assert.deepEqual(accountEvents, [{ accountId: 'acct-bob', type: 'notices/change' }])
+  assert.deepEqual(workspaceBroadcasts, [], 'account-scoped notice push must not double-broadcast database channel')
 })

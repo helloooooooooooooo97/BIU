@@ -46,6 +46,17 @@ export class MemoryRealtimeDriver extends Service implements RealtimeBusPort {
       originNodeId: this.nodeId,
       ts: Date.now(),
     }
+    if (handlers.size === 1) {
+      const only = handlers.values().next().value
+      if (only) {
+        try {
+          only(message as RealtimeMessage<unknown>)
+        } catch (error) {
+          this.ctx.logger('driver-realtime-memory').error(error)
+        }
+      }
+      return
+    }
     for (const handler of [...handlers]) {
       try {
         handler(message as RealtimeMessage<unknown>)
