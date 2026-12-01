@@ -2,17 +2,33 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   ACCENT_STORAGE_KEY,
+  AMBIENT_TINT_STORAGE_KEY,
+  DENSITY_STORAGE_KEY,
+  FONT_STORAGE_KEY,
   LAYOUT_STORAGE_KEY,
+  SURFACE_STORAGE_KEY,
   THEME_STORAGE_KEY,
+  activeAppearancePresetId,
   applyAccent,
+  applyAmbientTint,
+  applyAppearancePreset,
+  applyDensity,
+  applyFont,
   applyLayout,
+  applySurface,
   applyTheme,
   hydrateTheme,
+  isDefaultAppearance,
   persistAccent,
   persistTheme,
   readAccent,
+  readAmbientTint,
+  readDensity,
+  readFont,
   readLayout,
+  readSurface,
   readTheme,
+  resetAppearance,
 } from './theme.ts'
 
 test('appearance settings persist only to global localStorage without backend network calls', async () => {
@@ -62,4 +78,49 @@ test('appearance settings persist only to global localStorage without backend ne
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+test('surface, ambient tint, density, font, presets, and reset persist cleanly in global localStorage', async () => {
+  localStorage.clear()
+  resetAppearance()
+  assert.equal(isDefaultAppearance(), true)
+  assert.equal(activeAppearancePresetId(), 'studio-light')
+
+  applyAppearancePreset('warm-paper')
+  assert.equal(readTheme(), 'light')
+  assert.equal(readSurface(), 'paper')
+  assert.equal(readAccent(), 'orange')
+  assert.equal(readAmbientTint(), 'soft')
+  assert.equal(readFont(), 'serif')
+  assert.equal(readDensity(), 'spacious')
+  assert.equal(activeAppearancePresetId(), 'warm-paper')
+  assert.equal(isDefaultAppearance(), false)
+  assert.equal(document.documentElement.getAttribute('data-surface'), 'paper')
+  assert.equal(document.documentElement.getAttribute('data-ambient-tint'), 'soft')
+  assert.equal(document.documentElement.getAttribute('data-font'), 'serif')
+  assert.equal(document.documentElement.getAttribute('data-density'), 'spacious')
+  assert.equal(localStorage.getItem(SURFACE_STORAGE_KEY), 'paper')
+  assert.equal(localStorage.getItem(AMBIENT_TINT_STORAGE_KEY), 'soft')
+  assert.equal(localStorage.getItem(FONT_STORAGE_KEY), 'serif')
+  assert.equal(localStorage.getItem(DENSITY_STORAGE_KEY), 'spacious')
+
+  // Custom tweak drops preset match cleanly
+  applyAmbientTint('vivid')
+  assert.equal(readAmbientTint(), 'vivid')
+  assert.equal(activeAppearancePresetId(), null)
+
+  applySurface('oled')
+  applyFont('mono')
+  applyDensity('compact')
+  assert.equal(await hydrateTheme(), 'light')
+  assert.equal(readSurface(), 'oled')
+  assert.equal(readFont(), 'mono')
+  assert.equal(readDensity(), 'compact')
+
+  resetAppearance()
+  assert.equal(isDefaultAppearance(), true)
+  assert.equal(document.documentElement.getAttribute('data-surface'), null)
+  assert.equal(document.documentElement.getAttribute('data-ambient-tint'), null)
+  assert.equal(document.documentElement.getAttribute('data-font'), null)
+  assert.equal(document.documentElement.getAttribute('data-density'), null)
 })

@@ -27,21 +27,7 @@ import { ConfirmDialog } from '@biu/biu-ui/confirm-dialog'
 import { chromeIcon } from './chrome-icon.ts'
 import { applyNoticeClick, isActionableApprovalNotice, markAllNoticesRead, noticeIdOf } from './notice-open.ts'
 import { NoticeApprovalModal } from './notice-approval-modal.tsx'
-import {
-  SHELL_LAYOUTS,
-  THEME_ACCENTS,
-  applyAccent,
-  applyLayout,
-  applyTheme,
-  getThemeVersion,
-  readAccent,
-  readLayout,
-  readTheme,
-  subscribeTheme,
-  type ShellLayoutMode,
-  type ThemeAccent,
-  type ThemeMode,
-} from './theme.ts'
+import { AppearanceStudioSection } from './appearance-studio.tsx'
 import {
   hydrateWorkspaceProfile,
   resetWorkspaceProfileHydrate,
@@ -2847,108 +2833,7 @@ export function ShellSettingsPermissions() {
 }
 
 export function ShellSettingsAppearance() {
-  useSyncExternalStore(subscribeTheme, getThemeVersion, () => 0)
-  const theme = readTheme()
-  const accent = readAccent()
-  const layout = readLayout()
-
-  const pickTheme = (next: ThemeMode) => {
-    applyTheme(next)
-  }
-
-  const pickAccent = (next: ThemeAccent) => {
-    applyAccent(next)
-  }
-
-  const pickLayout = (next: ShellLayoutMode) => {
-    applyLayout(next)
-  }
-
-  return (
-    <section className="settings-account" data-testid="settings-appearance">
-      <header className="settings-account-head">
-        <h3 className="settings-account-title">样式</h3>
-        <p className="settings-muted settings-account-lead">调整日间/夜间模式、主题色和工作台布局。</p>
-      </header>
-      <div className="settings-account-row is-stacked">
-        <div className="settings-account-copy">
-          <p className="settings-account-label">日间与夜间模式</p>
-          <p className="settings-muted settings-account-hint">日间为浅色界面，夜间为深色界面。</p>
-        </div>
-        <div className="settings-theme-grid">
-          <button
-            type="button"
-            className={`settings-theme-card${theme === 'light' ? ' is-on' : ''}`}
-            data-theme-card="light"
-            aria-pressed={theme === 'light'}
-            data-testid="settings-theme-light"
-            onClick={() => pickTheme('light')}
-          >
-            <span className="settings-theme-preview is-light" aria-hidden />
-            日间模式
-          </button>
-          <button
-            type="button"
-            className={`settings-theme-card${theme === 'dark' ? ' is-on' : ''}`}
-            data-theme-card="dark"
-            aria-pressed={theme === 'dark'}
-            data-testid="settings-theme-dark"
-            onClick={() => pickTheme('dark')}
-          >
-            <span className="settings-theme-preview is-dark" aria-hidden />
-            夜间模式
-          </button>
-        </div>
-      </div>
-      <div className="settings-account-row is-stacked">
-        <div className="settings-account-copy">
-          <p className="settings-account-label">主题</p>
-          <p className="settings-muted settings-account-hint">选择全局强调色，应用于按钮、开关、选中框与高亮。</p>
-        </div>
-        <div className="settings-accent-grid" role="group" aria-label="主题色" data-testid="settings-accent-grid">
-          {THEME_ACCENTS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`settings-accent-chip${accent === item.id ? ' is-on' : ''}`}
-              aria-pressed={accent === item.id}
-              data-testid={`settings-accent-${item.id}`}
-              onClick={() => pickAccent(item.id)}
-            >
-              <span className="settings-accent-dot" style={{ background: item.colorVar }} aria-hidden />
-              <span>{item.label}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-      <div className="settings-account-row is-stacked">
-        <div className="settings-account-copy">
-          <p className="settings-account-label">界面布局</p>
-          <p className="settings-muted settings-account-hint">切换会话与工作台的左右排布。</p>
-        </div>
-        <div className="settings-layout-grid" role="group" aria-label="界面布局" data-testid="settings-layout-grid">
-          {SHELL_LAYOUTS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`settings-layout-card${layout === item.id ? ' is-on' : ''}`}
-              aria-pressed={layout === item.id}
-              data-testid={`settings-layout-${item.id}`}
-              onClick={() => pickLayout(item.id)}
-            >
-              <span className="settings-layout-preview" aria-hidden>
-                {item.columns.map((col) => (
-                  <span key={col} className={`settings-layout-pane is-${col}`} />
-                ))}
-              </span>
-              <span className="settings-layout-name">{item.label}</span>
-              <span className="settings-layout-hint">{item.hint}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-    </section>
-  )
+  return <AppearanceStudioSection />
 }
 
 const KBD_LABEL: Record<string, string> = {

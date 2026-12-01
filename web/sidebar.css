@@ -7,6 +7,34 @@
   --color-biu-sidebar: var(--biu-color-bg-subtle);
 }
 
+html[data-ambient-tint="soft"] {
+  --color-biu-sidebar: color-mix(in srgb, var(--biu-color-emphasis) 5.5%, var(--biu-color-bg-subtle));
+  --biu-color-bg-sidebar-hover: color-mix(in srgb, var(--biu-color-emphasis) 10%, var(--biu-color-bg-hover));
+}
+
+html[data-ambient-tint="vivid"] {
+  --color-biu-sidebar: color-mix(in srgb, var(--biu-color-emphasis) 11%, var(--biu-color-bg-subtle));
+  --biu-color-bg-sidebar-hover: color-mix(in srgb, var(--biu-color-emphasis) 16%, var(--biu-color-bg-hover));
+}
+
+html.dark[data-ambient-tint="soft"] {
+  --color-biu-sidebar: color-mix(in srgb, var(--biu-color-emphasis) 8%, var(--biu-color-bg-subtle));
+  --biu-color-bg-sidebar-hover: color-mix(in srgb, var(--biu-color-emphasis) 13%, #2d2d2d);
+}
+
+html.dark[data-ambient-tint="vivid"] {
+  --color-biu-sidebar: color-mix(in srgb, var(--biu-color-emphasis) 15%, var(--biu-color-bg-subtle));
+  --biu-color-bg-sidebar-hover: color-mix(in srgb, var(--biu-color-emphasis) 20%, #2d2d2d);
+}
+
+html[data-ambient-tint="vivid"] .app-side-bar {
+  background-image: radial-gradient(
+    ellipse 140% 42% at 20% 0%,
+    color-mix(in srgb, var(--biu-color-emphasis) 14%, transparent),
+    transparent 72%
+  );
+}
+
 html.dark .app-side-bar,
 html.dark .chat-sidebar-popover,
 html.dark .fsdb-views {

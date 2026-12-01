@@ -16,6 +16,14 @@
           }
           const accent = localStorage.getItem('biu.theme.accent')
           if (accent) document.documentElement.setAttribute('data-accent', accent)
+          const surface = localStorage.getItem('biu.theme.surface')
+          if (surface && surface !== 'clean') document.documentElement.setAttribute('data-surface', surface)
+          const tint = localStorage.getItem('biu.theme.ambientTint')
+          if (tint && tint !== 'off') document.documentElement.setAttribute('data-ambient-tint', tint)
+          const density = localStorage.getItem('biu.theme.density')
+          if (density && density !== 'comfortable') document.documentElement.setAttribute('data-density', density)
+          const font = localStorage.getItem('biu.theme.font')
+          if (font && font !== 'sans') document.documentElement.setAttribute('data-font', font)
           const layout = localStorage.getItem('biu.theme.layout')
           if (layout !== 'default') {
             document.documentElement.setAttribute('data-shell-layout', 'inspector-left')
