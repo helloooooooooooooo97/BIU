@@ -7,6 +7,8 @@ import { withCodeFenceId } from './code-md.ts'
 
 const assignKey = new PluginKey('page-block-ids-all')
 const STAMP = / <!-- biu:([a-z0-9]{6,32}) -->/gi
+const STAMP_TEST = / <!-- biu:([a-z0-9]{6,32}) -->/i
+const INLINE_FENCE_ID_TYPES = new Set(['editorBlock', 'codeBlock'])
 const BLOCK_TYPES = new Set([
   'paragraph',
   'heading',
@@ -93,14 +95,14 @@ export function applyStoredBlockIds(editor: Editor, ids: string[]) {
   let dirty = false
   editor.state.doc.forEach((node, pos) => {
     if (node.type.name === 'paragraph' && !node.textContent.trim() && node.childCount === 0) return
+    if (INLINE_FENCE_ID_TYPES.has(node.type.name)) return
     const want = ids[i++]
     if (!want || nodeBlockId(node) === want) return
     const attrs: Record<string, unknown> = { ...node.attrs, blockId: want }
-    if (node.type.name === 'editorBlock' && !isPageBlockId(node.attrs.id)) attrs.id = want
     tr = tr.setNodeMarkup(pos, undefined, attrs)
     dirty = true
   })
-  if (dirty) editor.view.dispatch(tr.setMeta(assignKey, true))
+  if (dirty) editor.view.dispatch(tr.setMeta(assignKey, true).setMeta('addToHistory', false))
 }
 
 const BLANK_P_SENTINEL = '\u200BBIU_BLANK_PARAGRAPH\u200B'
@@ -253,7 +255,7 @@ function stampChunk(chunk: string, id: string) {
   const rest = nl < 0 ? '' : chunk.slice(nl)
   const codeHead = withCodeFenceId(first, id)
   if (codeHead) return `${codeHead}${rest}`
-  if (STAMP.test(first)) return chunk
+  if (STAMP_TEST.test(first)) return chunk
   return `${first} <!-- biu:${id} -->${rest}`
 }
 

@@ -5,8 +5,9 @@ dist/
 .local-data/
 .desktop-data/
 .cordis/
-# 已安装插件是本地产物，整目录不入库
+# 已安装插件与版本快照是本地产物，整目录不入库
 .plugin/
+.plugin-versions/
 .workspace/
 *.log
 .DS_Store

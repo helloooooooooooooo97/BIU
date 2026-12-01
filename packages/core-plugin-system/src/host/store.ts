@@ -382,6 +382,7 @@ export class PluginStoreService extends Service {
   private listCache: StoreListing[] | null = null
   private sandboxWatch: FSWatcher | null = null
   private sandboxNotifyTimer: ReturnType<typeof setTimeout> | null = null
+  private suppressSandboxWatchUntil = 0
   readonly versionsDir: string
   readonly versionStore: PluginVersionStore
 
@@ -442,6 +443,7 @@ export class PluginStoreService extends Service {
   }
 
   private notifySandboxChanged() {
+    if (Date.now() < this.suppressSandboxWatchUntil) return
     if (this.sandboxNotifyTimer) return
     this.sandboxNotifyTimer = setTimeout(() => {
       this.sandboxNotifyTimer = null
@@ -2324,21 +2326,27 @@ export class PluginStoreService extends Service {
         db.close()
       }
     }
+    let diskChanged = false
     for (const dir of [this.sandboxPath(id), this.pluginPath(id)]) {
       if (!existsSync(join(dir, 'manifest.json'))) continue
+      const readmePath = join(dir, README_FILE)
       try {
-        await writeFile(join(dir, README_FILE), text)
+        const prev = existsSync(readmePath) ? await readFile(readmePath, 'utf8') : null
+        if (prev === text) continue
+        if (dir === this.sandboxPath(id)) this.suppressSandboxWatchUntil = Date.now() + 300
+        await writeFile(readmePath, text)
+        diskChanged = true
       } catch (error) {
         this.warnReadme(error)
       }
     }
     const sandbox = this.sandboxPath(id)
-    if (existsSync(join(sandbox, 'manifest.json'))) {
+    if (diskChanged && existsSync(join(sandbox, 'manifest.json'))) {
       await this.versionStore
         .captureSourceSnapshot(id, sandbox, { actorId: currentAccountId() || undefined, note: 'readme' })
         .catch(() => null)
     }
-    this.invalidateList()
+    if (diskChanged) this.invalidateList()
   }
 
   async restore() {

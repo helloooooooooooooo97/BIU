@@ -2,7 +2,7 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Editor } from '@tiptap/core'
 import { recordEditorExtensions } from './kit.ts'
-import { applyStoredBlockIds, listDocBlocks, markdownWithBlockIds, stripBlockIdStamps } from './block-id.ts'
+import { applyStoredBlockIds, encodeBlankParagraphsForParse, listDocBlocks, markdownWithBlockIds, restoreBlankParagraphs, stripBlockIdStamps } from './block-id.ts'
 import { comparePageBlocks } from './filter-plugin.ts'
 
 function editorOf(markdown: string) {
@@ -70,4 +70,86 @@ test('page sort ranks blocks by title or kind without rewriting ids', () => {
   assert.equal(comparePageBlocks(a, b, 'title-asc') < 0, false)
   assert.equal(comparePageBlocks(a, b, 'title-desc') < 0, true)
   assert.equal(comparePageBlocks(b, a, 'kind') < 0, true)
+})
+
+test('applyStoredBlockIds skips inline-id editorBlock and codeBlock so trailing block ids stay stable across reloads', () => {
+  const initial = [
+    '# 凭证录入块',
+    '',
+    '页面里的记账凭证。',
+    '',
+    ':::editorBlock {kind=voucher plugin=acct-voucher id=674a000c}',
+    '{"voucherNo":"记-0001"}',
+    ':::',
+    '',
+    '## 代码示例',
+    '',
+    ':::code {lang=ts id=11223344}',
+    'const x = 1',
+    ':::',
+    '',
+    '写入页面说明。',
+    '',
+    '## 字段说明',
+    '',
+    '| 字段 | 说明 |',
+    '| --- | --- |',
+    '| voucherNo | 凭证字号 |',
+  ].join('\n')
+
+  const roundTrip = (raw: string) => {
+    const editor = editorOf('')
+    const { text, ids } = stripBlockIdStamps(raw)
+    editor.commands.setContent(encodeBlankParagraphsForParse(text), { contentType: 'markdown', emitUpdate: false })
+    restoreBlankParagraphs(editor)
+    applyStoredBlockIds(editor, ids)
+    const out = markdownWithBlockIds(editor)
+    editor.destroy()
+    return out
+  }
+
+  const first = roundTrip(initial)
+  const second = roundTrip(first)
+  const third = roundTrip(second)
+  assert.equal(second, first)
+  assert.equal(third, first)
+  assert.match(first, /:::editorBlock \{kind=voucher plugin=acct-voucher id=674a000c\}/)
+  assert.match(first, /:::code \{lang=ts id=11223344\}/)
+})
+
+test('acct-voucher style README with editorBlock followed by paragraph, heading, and table is idempotent across reloads', () => {
+  const initial = [
+    '# 凭证录入块',
+    '',
+    '页面里的记账凭证。',
+    '',
+    ':::editorBlock {kind=voucher plugin=acct-voucher id=674a000c}',
+    '{"voucherNo":"记-0001"}',
+    ':::',
+    '',
+    '写入页面用 `db_content` 对应 page 的 markdown。',
+    '',
+    '## 字段说明',
+    '',
+    '| 字段 | 说明 |',
+    '| --- | --- |',
+    '| voucherNo | 凭证字号 |',
+  ].join('\n')
+
+  const roundTrip = (raw: string) => {
+    const editor = editorOf('')
+    const { text, ids } = stripBlockIdStamps(raw)
+    editor.commands.setContent(encodeBlankParagraphsForParse(text), { contentType: 'markdown', emitUpdate: false })
+    restoreBlankParagraphs(editor)
+    applyStoredBlockIds(editor, ids)
+    const out = markdownWithBlockIds(editor)
+    editor.destroy()
+    return out
+  }
+
+  const first = roundTrip(initial)
+  const second = roundTrip(first)
+  const third = roundTrip(second)
+  assert.equal(second, first)
+  assert.equal(third, first)
 })
