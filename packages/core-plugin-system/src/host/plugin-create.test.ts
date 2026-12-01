@@ -107,8 +107,9 @@ test('sandbox then pack compiles host source into .plugin/<id>/', async () => {
     assert.match(readme, /^# Echo\n/)
     await store.writeReadme('store-echo', '# Echo\n\n自定义介绍\n')
     assert.equal(await store.readReadme('store-echo'), '# Echo\n\n自定义介绍\n')
-    assert.equal(await readFile(join(pluginDir, 'store-echo', 'README.md'), 'utf8'), '# Echo\n\n自定义介绍\n')
     assert.equal(await readFile(join(dir, '.plugin-dev', 'store-echo', 'README.md'), 'utf8'), '# Echo\n\n自定义介绍\n')
+    await store.pack('store-echo')
+    assert.equal(await readFile(join(pluginDir, 'store-echo', 'README.md'), 'utf8'), '# Echo\n\n自定义介绍\n')
     await store.initSandbox({ id: 'store-empty', name: 'Empty' })
     await assert.rejects(() => store.pack('store-empty'), /host\/index\.ts/)
   } finally {
@@ -343,6 +344,7 @@ test('sandbox/pack live on the plugins collection, not as tools', () => {
     'rollback_source',
     'takedown',
     'lift_takedown',
+    'import_github',
     'submit_public',
   ])
   const sandbox = spec.actions?.find((item) => item.id === 'sandbox')

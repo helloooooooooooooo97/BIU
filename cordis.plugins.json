@@ -2,8 +2,6 @@
   "host": [
     { "id": "driver-realtime", "package": "@biu/host-drivers-local/realtime", "togglable": false, "enabled": true },
     { "id": "driver-blob", "package": "@biu/host-drivers-local/blob", "togglable": false, "enabled": true },
-    { "id": "driver-storage", "package": "@biu/host-drivers-local/storage", "togglable": false, "enabled": true },
-    { "id": "driver-task-dispatch", "package": "@biu/host-drivers-local/task-dispatch", "togglable": false, "enabled": true },
     { "id": "http", "package": "@biu/host-http", "togglable": false, "enabled": true, "profiles": ["desktop", "cloud-api"] },
     { "id": "update", "package": "@biu/host-update", "togglable": false, "enabled": true, "profiles": ["desktop"] },
     { "id": "session-store", "package": "@biu/host-session-store", "togglable": false, "enabled": true },
@@ -24,7 +22,6 @@
     { "id": "agent-loop", "package": "@biu/host-agent-loop", "togglable": false, "enabled": true },
     { "id": "agents", "package": "@biu/host-agents", "togglable": false, "enabled": true },
     { "id": "subagents", "package": "@biu/host-agents/subagents", "togglable": false, "enabled": true },
-    { "id": "live-sessions", "package": "@biu/host-live-sessions", "togglable": false, "enabled": true },
     { "id": "account", "package": "@biu/host-account", "togglable": false, "enabled": true },
     { "id": "desktop-cloud-link", "package": "@biu/host-account/desktop-cloud-link", "togglable": false, "enabled": true, "profiles": ["desktop"] },
     { "id": "hub", "package": "@biu/host-hub", "togglable": false, "enabled": true }
@@ -58,15 +55,6 @@
       "package": "@biu/core-chat/host",
       "web": "@biu/core-chat/web",
       "togglable": false,
-      "enabled": true
-    },
-    {
-      "id": "logger",
-      "name": "事件日志",
-      "layer": "capability",
-      "blurb": "旁观 internal/dispatch。看实时事件用这个，不要往只读的 /events 表里写。",
-      "package": "@biu/cap-logger/host",
-      "togglable": true,
       "enabled": true
     },
     {

@@ -144,19 +144,6 @@ test('plugin packages record without instance roles', () => {
     const bob = collab.register('Bob')
     const workspace = collab.createWorkspace(ada.id, 'Notes')
     collab.addMember(ada.id, workspace.id, bob.id)
-    const input = {
-      id: 'brand',
-      version: '1',
-      packageHash: 'abc',
-      packagePath: '/tmp/brand',
-      sourceKind: 'sandbox',
-      trustState: 'approved',
-      tenantMode: 'assigned',
-      hasWeb: true,
-      hasHost: false,
-      manifest: { id: 'brand' },
-    }
-    collab.recordPluginPackage(bob.id, input)
     runWithAccount(bob.id, () => runWithRequestWorkspace(workspace.id, () => collab.removePluginPackage(bob.id, 'brand')))
   } finally {
     if (previous === undefined) delete process.env.BIU_ONLINE

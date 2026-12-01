@@ -142,58 +142,6 @@ export interface BlobStorePort {
   resolveDownloadUrl(name: string, ticket?: BlobSignedTicket): string
 }
 
-export type StorageDialect = 'sqlite' | 'postgres'
-
-export interface SqlRunResult {
-  changes: number
-  lastInsertRowid?: number | bigint
-}
-
-export interface SqlExecutor {
-  readonly dialect: StorageDialect
-  query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>
-  get<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T | null>
-  exec(sql: string, params?: unknown[]): Promise<SqlRunResult>
-  transaction<T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T>
-  close(): Promise<void>
-}
-
-export interface StoragePort {
-  readonly driver: string
-  readonly dialect: StorageDialect
-  openMain(workspaceRoot?: string): Promise<SqlExecutor>
-  openEvents(workspaceRoot?: string): Promise<SqlExecutor>
-  closeAll(): Promise<void>
-}
-
-export interface DispatchedTask {
-  id: string
-  kind: string
-  workspaceId: string
-  accountId: string
-  sessionId?: string
-  payload: Record<string, unknown>
-  createdAt: number
-}
-
-export interface TaskLease {
-  sessionId: string
-  ownerId: string
-  expiresAt: number
-}
-
-export type TaskWorkerHandler = (task: DispatchedTask) => Promise<unknown> | unknown
-
-export interface TaskDispatchPort {
-  readonly driver: string
-  dispatch(input: Omit<DispatchedTask, 'id' | 'createdAt'> & { id?: string }): Promise<{ taskId: string; accepted: boolean }>
-  cancel(taskId: string): Promise<boolean>
-  registerWorker(kind: string, handler: TaskWorkerHandler): () => void
-  acquireLease(sessionId: string, ownerId: string, ttlMs: number): Promise<TaskLease | null>
-  renewLease(sessionId: string, ownerId: string, ttlMs: number): Promise<boolean>
-  releaseLease(sessionId: string, ownerId: string): Promise<boolean>
-}
-
 function safeGet<T>(ctx: Context, name: string): T | undefined {
   try {
     return ctx.get(name as never) as T | undefined
@@ -220,12 +168,4 @@ export function getRealtimePort(ctx: Context): RealtimeBusPort | undefined {
 
 export function getBlobPort(ctx: Context): BlobStorePort | undefined {
   return safeGet<BlobStorePort>(ctx, 'blob')
-}
-
-export function getStoragePort(ctx: Context): StoragePort | undefined {
-  return safeGet<StoragePort>(ctx, 'storage')
-}
-
-export function getTaskDispatchPort(ctx: Context): TaskDispatchPort | undefined {
-  return safeGet<TaskDispatchPort>(ctx, 'taskDispatch')
 }

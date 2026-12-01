@@ -1190,14 +1190,6 @@ export async function openSessionHttpPayload(ctx: Context, id: string, limitTurn
 export function apply(ctx: Context) {
   const chat = new ChatService(ctx)
 
-  ctx.hub.register({
-    id: 'chat',
-    title: '会话',
-    subtitle: 'session + ctx.agents',
-    plugin: 'chat',
-    kind: 'chat',
-  })
-
   ctx.http.route('GET', '/api/chat/config', (route) => {
     chat.activateAccount()
     route.send(200, chat.publicView())

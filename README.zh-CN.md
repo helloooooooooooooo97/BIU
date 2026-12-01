@@ -757,7 +757,6 @@ biu
     ├── host-agent-loop/
     ├── host-agents/
     ├── host-subagents/
-    ├── host-live-sessions/    # Live 派工（不是任务插件）
     ├── host-hub/              # 挂 plugins 表、snapshot
     ├── host-skills/           # /skills 表：技能包 + 文件目录
     │
@@ -783,7 +782,6 @@ biu
     ├── core-page/             # 页面表 + 页面块反向索引
     ├── core-pick/             # 点选数据句柄
     │
-    ├── cap-logger/
     └── cap-mascot-easter-egg/
 ```
 

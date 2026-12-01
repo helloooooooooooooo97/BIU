@@ -240,8 +240,10 @@ export class PluginVersionStore {
       actorId?: string
       note?: string
       now?: number
+      /** true 时直接将 staging 目录原子移入版本仓（零冗余拷贝），复用已有快照时自动清理 staging。 */
+      moveSource?: boolean
     },
-  ): Promise<{ created: boolean; entry: ReleaseSnapshotEntry }> {
+  ): Promise<{ created: boolean; entry: ReleaseSnapshotEntry; dir: string }> {
     if (!isSafePluginId(pluginId)) throw new Error(`invalid plugin id: ${pluginId}`)
     if (!isSafeHash(codeHash)) throw new Error(`invalid release hash: ${codeHash}`)
     if (!existsSync(packedDir)) throw new Error(`packed dir not found: ${packedDir}`)
@@ -249,23 +251,42 @@ export class PluginVersionStore {
     const index = this.readIndex(pluginId)
     const dest = this.releaseDir(pluginId, codeHash)
     const existing = index.releases.find((item) => item.codeHash === codeHash)
-    if (!existsSync(dest)) {
-      const staging = `${dest}.tmp-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
-      await mkdir(staging, { recursive: true })
-      try {
-        for (const name of readdirSync(packedDir)) {
-          if (SKIP_RELEASE_NAMES.has(name)) continue
-          cpSync(join(packedDir, name), join(staging, name), { recursive: true })
+    const destHealthy =
+      !opts.moveSource &&
+      existsSync(dest) &&
+      existsSync(join(dest, 'manifest.json')) &&
+      (existsSync(join(dest, 'web.js')) || existsSync(join(dest, 'host.js')))
+
+    if (!destHealthy) {
+      await mkdir(dirname(dest), { recursive: true })
+      await rm(dest, { recursive: true, force: true })
+      if (opts.moveSource) {
+        try {
+          renameSync(packedDir, dest)
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code !== 'EXDEV') throw err
+          cpSync(packedDir, dest, { recursive: true })
+          await rm(packedDir, { recursive: true, force: true })
         }
-        await mkdir(dirname(dest), { recursive: true })
-        await rm(dest, { recursive: true, force: true })
-        await cp(staging, dest, { recursive: true })
-      } finally {
-        await rm(staging, { recursive: true, force: true })
+      } else {
+        const staging = `${dest}.tmp-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+        await mkdir(staging, { recursive: true })
+        try {
+          for (const name of readdirSync(packedDir)) {
+            if (SKIP_RELEASE_NAMES.has(name)) continue
+            cpSync(join(packedDir, name), join(staging, name), { recursive: true })
+          }
+          renameSync(staging, dest)
+        } catch (error) {
+          await rm(staging, { recursive: true, force: true })
+          throw error
+        }
       }
+    } else if (opts.moveSource && resolve(packedDir) !== resolve(dest)) {
+      await rm(packedDir, { recursive: true, force: true })
     }
     if (existing) {
-      return { created: false, entry: existing }
+      return { created: false, entry: existing, dir: dest }
     }
     const files = await collectFiles(dest, SKIP_DIRS)
     const bytes = files.reduce((sum, f) => sum + f.bytes, 0)
@@ -286,7 +307,7 @@ export class PluginVersionStore {
     index.nextReleaseSeq = seq + 1
     index.releases.push(entry)
     this.writeIndex(index)
-    return { created: true, entry }
+    return { created: true, entry, dir: dest }
   }
 
   /** 按版本号（如 "v1"）或内容哈希（如 "a1b2c3d4e5f6"）或 "latest" 解析不可变发布版本。 */

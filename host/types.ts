@@ -1,2 +1,2 @@
-import '@biu/type-host-context'
-export type { Method, PageSpec, RouteContext, RouteHandler } from '@biu/types/http'
+import '@biu/types/host-context'
+export type { Method, RouteContext, RouteHandler } from '@biu/types/http'

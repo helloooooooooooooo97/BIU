@@ -12,7 +12,7 @@ test('未登录不请求 snapshot，登录后再拉', async () => {
     return {
       ok: true,
       status: 200,
-      json: async () => ({ plugins: [], pages: [], routes: [], events: [], services: [] }),
+      json: async () => ({ plugins: [], collections: [] }),
     } as Response
   }) as typeof fetch
   const ctx = new Context()
@@ -53,8 +53,8 @@ test('switching workspace endpoint resets snapshot seq so lower-seq target host 
   globalThis.fetch = (async () => {
     const body =
       mode === 'cloud'
-        ? { seq: 500, plugins: [{ id: 'cloud-plugin' }], pages: [], routes: [], events: [], services: [] }
-        : { seq: 5, plugins: [{ id: 'local-plugin' }], pages: [], routes: [], events: [], services: [] }
+        ? { seq: 500, plugins: [{ id: 'cloud-plugin' }], collections: [] }
+        : { seq: 5, plugins: [{ id: 'local-plugin' }], collections: [] }
     return {
       ok: true,
       status: 200,

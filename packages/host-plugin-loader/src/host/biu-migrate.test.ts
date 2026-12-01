@@ -44,7 +44,7 @@ test('empty database fast path matches upgraded v1 fixture', () => {
 test('BIU_MIGRATIONS versions are unique and increasing', () => {
   assertBiuMigrationLog()
   assert.equal(BIU_MIGRATIONS.at(-1)?.version, LATEST_BIU_SCHEMA)
-  assert.equal(BIU_MIGRATIONS.at(-1)?.name, 'editor_blocks_ast_and_comments_sqlite')
+  assert.equal(BIU_MIGRATIONS.at(-1)?.name, 'cleanup_dead_tables_and_plugin_loads')
   assert.throws(() => assertBiuMigrationLog([{ version: 2 }, { version: 2 }]), /重复/)
   assert.throws(() => assertBiuMigrationLog([{ version: 3 }, { version: 1 }]), /单调递增/)
 })
@@ -500,4 +500,29 @@ test('v70 concurrency_perf_indexes creates hot secondary indexes on fresh and mi
     }
     db.close()
   }
+})
+
+test('v72 migrates plugin_loads into resource_activations and drops dead tables', () => {
+  const db = openSqlite(':memory:')
+  db.exec(CREATE_CORE_SQL)
+  setSchemaVersion(db, 1)
+  migrateBiu(db, {}, 71)
+  db.prepare(
+    `INSERT INTO plugin_loads (workspace_id, account_id, plugin_id, loaded_at) VALUES (?, ?, ?, ?)`,
+  ).run('ws-1', 'acc-1', 'page-toc', 1700000000000)
+
+  migrateBiu(db)
+
+  const tables = new Set(tableNames(db))
+  for (const dropped of ['saved_view_tombstones', 'sync_ops', 'plugin_packages', 'plugin_audit_log', 'plugin_loads']) {
+    assert.equal(tables.has(dropped), false, `dead table should be dropped: ${dropped}`)
+  }
+  const migrated = db
+    .prepare(
+      `SELECT enabled, updated_by, updated_at FROM resource_activations
+       WHERE workspace_id = ? AND resource_kind = 'plugin' AND resource_id = ? AND scope_kind = 'account' AND account_id = ?`,
+    )
+    .get('ws-1', 'page-toc', 'acc-1') as { enabled: number; updated_by: string; updated_at: number } | undefined
+  assert.deepEqual({ ...migrated }, { enabled: 1, updated_by: 'acc-1', updated_at: 1700000000000 })
+  db.close()
 })

@@ -4,13 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, test } from 'vitest'
 import { Context } from 'cordis'
-import { openSqlite } from '@biu/host-plugin-loader'
-import { getBlobPort, getRealtimePort, getStoragePort, getTaskDispatchPort } from '@biu/host-plugin-loader/ports'
+import { getBlobPort, getRealtimePort } from '@biu/host-plugin-loader/ports'
 import * as realtimePlugin from './realtime-memory.ts'
 import * as blobPlugin from './blob-fs.ts'
-import * as storagePlugin from './storage-sqlite.ts'
-import * as taskDispatchPlugin from './task-dispatch-local.ts'
-import { wrapSqliteDatabase } from './storage-sqlite.ts'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -99,76 +95,4 @@ test('LocalFsBlobDriver supports CRUD, CAS dedup, path traversal guard, and sign
 
   assert.equal(await blob.delete('docs/hello.txt'), true)
   assert.equal(await blob.head('docs/hello.txt'), null)
-})
-
-test('SqliteStorageDriver wraps node:sqlite as async SqlExecutor with transaction and savepoint rollback', async () => {
-  const ctx = new Context()
-  await ctx.plugin(storagePlugin)
-  const storage = getStoragePort(ctx)
-  assert.ok(storage)
-  assert.equal(storage.driver, 'sqlite')
-  assert.equal(storage.dialect, 'sqlite')
-
-  const rawDb = openSqlite(':memory:')
-  const exec = wrapSqliteDatabase(rawDb, true)
-  await exec.exec('CREATE TABLE items (id TEXT PRIMARY KEY, val TEXT)')
-  await exec.exec('INSERT INTO items (id, val) VALUES (?, ?)', ['a', '1'])
-  assert.deepEqual(await exec.get('SELECT * FROM items WHERE id = ?', ['a']), { id: 'a', val: '1' })
-
-  await exec.transaction(async (tx) => {
-    await tx.exec('INSERT INTO items (id, val) VALUES (?, ?)', ['b', '2'])
-    await assert.rejects(
-      tx.transaction(async (nested) => {
-        await nested.exec('INSERT INTO items (id, val) VALUES (?, ?)', ['c', '3'])
-        throw new Error('rollback nested')
-      }),
-      /rollback nested/,
-    )
-  })
-  const rows = await exec.query<{ id: string }>('SELECT id FROM items ORDER BY id')
-  assert.deepEqual(rows.map((r) => r.id), ['a', 'b'])
-  await exec.close()
-})
-
-test('LocalTaskDispatchDriver dispatches tasks to registered workers and enforces exclusive leases', async () => {
-  const ctx = new Context()
-  await ctx.plugin(taskDispatchPlugin)
-  const dispatcher = getTaskDispatchPort(ctx)
-  assert.ok(dispatcher)
-  assert.equal(dispatcher.driver, 'local-in-process')
-
-  const handled: string[] = []
-  const done = new Promise<void>((resolve) => {
-    dispatcher.registerWorker('agent.turn', (task) => {
-      handled.push(`${task.workspaceId}:${task.sessionId}`)
-      resolve()
-    })
-  })
-
-  const res = await dispatcher.dispatch({
-    kind: 'agent.turn',
-    workspaceId: 'ws-1',
-    accountId: 'u-1',
-    sessionId: 'sess-1',
-    payload: { prompt: 'hi' },
-  })
-  assert.equal(res.accepted, true)
-  await done
-  assert.deepEqual(handled, ['ws-1:sess-1'])
-
-  const unrouted = await dispatcher.dispatch({
-    kind: 'unknown.kind',
-    workspaceId: 'ws-1',
-    accountId: 'u-1',
-    payload: {},
-  })
-  assert.equal(unrouted.accepted, false)
-
-  const lease = await dispatcher.acquireLease('sess-1', 'worker-a', 5_000)
-  assert.ok(lease)
-  assert.equal(await dispatcher.acquireLease('sess-1', 'worker-b', 5_000), null)
-  assert.equal(await dispatcher.renewLease('sess-1', 'worker-a', 10_000), true)
-  assert.equal(await dispatcher.releaseLease('sess-1', 'worker-b'), false)
-  assert.equal(await dispatcher.releaseLease('sess-1', 'worker-a'), true)
-  assert.ok(await dispatcher.acquireLease('sess-1', 'worker-b', 5_000))
 })

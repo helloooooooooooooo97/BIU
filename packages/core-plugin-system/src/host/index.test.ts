@@ -174,7 +174,6 @@ test('online workspaces cannot overwrite, pack, open, close, or uninstall a plug
               pluginLoadsFor: () => [],
               loadedPluginIds: () => [],
               forgetPluginLoads: () => {},
-              recordPluginPackage: () => {},
               removePluginPackage: () => {},
             },
           }
@@ -287,8 +286,6 @@ test('cloud mode blocks non-builtin host.js in initSandbox, pack, openPlugin, an
               canAccessPlugin: () => true,
               setPluginLoad: () => {},
               loadedPluginIds: () => ['legacy-host-plug', 'web-only-plug'],
-              recordPluginPackage: () => {},
-              syncInstalledPluginPackage: () => {},
             },
           }
         : undefined
@@ -358,7 +355,6 @@ test('cloud mode blocks non-builtin host.js in initSandbox, pack, openPlugin, an
         ? {
             store: {
               loadedPluginIds: () => ['legacy-host-plug', 'web-only-plug'],
-              syncInstalledPluginPackage: () => {},
             },
           }
         : undefined

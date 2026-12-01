@@ -25,19 +25,6 @@ export function isRegisteredBuiltinPlugin(pluginId: string) {
 
 export type PluginAssignmentSubject = { type: 'account'; id: string }
 
-export type PluginPackageInput = {
-  id: string
-  version: string
-  packageHash: string
-  packagePath: string
-  sourceKind: string
-  trustState: string
-  tenantMode: string
-  hasWeb: boolean
-  hasHost: boolean
-  manifest: unknown
-}
-
 export class CollabError extends Error {
   constructor(
     message: string,

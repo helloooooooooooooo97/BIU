@@ -37,7 +37,6 @@ import {
   type BatchPermissionSubject,
   type EditLock,
   type PluginAssignmentSubject,
-  type PluginPackageInput,
   type PresenceRow,
   type RecordHead,
   type SyncOp,
@@ -62,7 +61,6 @@ export {
   type BatchPermissionSubject,
   type EditLock,
   type PluginAssignmentSubject,
-  type PluginPackageInput,
   type PresenceRow,
   type RecordHead,
   type SyncOp,
@@ -2308,17 +2306,14 @@ export class CollabStore {
                created_at = excluded.created_at`,
           )
           .run(id, reason, by, now)
-        this.db.prepare('DELETE FROM plugin_loads WHERE plugin_id = ?').run(id)
         try {
           this.db.prepare('UPDATE plugin_user_installs SET enabled = 0, updated_at = ? WHERE plugin_id = ?').run(now, id)
         } catch {
           /* table may not exist in older isolated test db */
         }
         this.activations.deleteResource('plugin', id)
-        this.auditPlugin(by, '', id, 'package.takedown', { reason }, now)
       } else {
         this.db.prepare('DELETE FROM plugin_takedowns WHERE plugin_id = ?').run(id)
-        this.auditPlugin(by, '', id, 'package.takedown.lift', {}, now)
       }
       this.db.exec('COMMIT')
     } catch (error) {
@@ -2607,11 +2602,6 @@ export class CollabStore {
         JSON.stringify(input.manifest ?? {}),
         now,
       )
-    this.auditPlugin(input.submittedBy, String(input.workspaceId ?? ''), pluginId, 'public.submit', {
-      submissionId: subId,
-      versionHash,
-      versionLabel: input.versionLabel ?? '',
-    }, now)
     return this.getPublicPluginSubmission(subId)!
   }
 
@@ -2746,12 +2736,6 @@ export class CollabStore {
             now,
           )
       }
-      this.auditPlugin(reviewerId, sub.workspaceId, sub.pluginId, decision.approve ? 'public.approve' : 'public.reject', {
-        submissionId: sub.id,
-        versionHash: sub.versionHash,
-        promoteBuiltin,
-        reviewNote,
-      }, now)
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -2855,7 +2839,6 @@ export class CollabStore {
           )
           .run(actorId, now, id)
       }
-      this.auditPlugin(actorId, '', id, 'public.revoke', { versionHash: hash || '*' }, now)
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -2874,32 +2857,16 @@ export class CollabStore {
     })
     if (bundle.personalRule) return bundle.personalRule.enabled
     const install = this.getUserPluginInstall(accountId, workspaceId, pluginId)
-    if (install) return install.enabled
-    return this.hasPluginLoad(accountId, workspaceId, pluginId)
+    return Boolean(install?.enabled)
   }
 
   hasPluginLoad(accountId: string, workspaceId: string, pluginId: string) {
-    if (!accountId || !workspaceId || !pluginId) return false
-    if (this.isPluginTakenDown(pluginId)) return false
-    const row = this.db
-      .prepare(
-        `SELECT 1 AS ok FROM plugin_loads
-         WHERE workspace_id = ? AND account_id = ? AND plugin_id = ?`,
-      )
-      .get(workspaceId, accountId, pluginId) as { ok?: number } | undefined
-    return Boolean(row)
+    return this.canAccessPlugin(accountId, workspaceId, pluginId)
   }
 
   pluginLoadsFor(accountId: string, workspaceId: string) {
     if (!accountId || !workspaceId) return []
-    const rows = this.db
-      .prepare(
-        `SELECT plugin_id FROM plugin_loads
-         WHERE workspace_id = ? AND account_id = ?
-         ORDER BY plugin_id`,
-      )
-      .all(workspaceId, accountId) as Array<{ plugin_id: string }>
-    const out = new Set(rows.map((row) => row.plugin_id).filter((id) => !this.isPluginTakenDown(id)))
+    const out = new Set<string>()
     for (const install of this.listUserPluginInstalls(accountId, workspaceId)) {
       if (install.enabled) out.add(install.pluginId)
       else out.delete(install.pluginId)
@@ -2925,31 +2892,11 @@ export class CollabStore {
   forgetPluginLoads(pluginId: string) {
     const id = pluginId.trim()
     if (!id) return
-    try {
-      this.db
-        .prepare(
-          `DELETE FROM plugin_loads
-           WHERE plugin_id = ?
-             AND NOT EXISTS (
-               SELECT 1 FROM plugin_user_installs u
-               WHERE u.workspace_id = plugin_loads.workspace_id
-                 AND u.account_id = plugin_loads.account_id
-                 AND u.plugin_id = plugin_loads.plugin_id
-                 AND u.enabled = 1
-             )`,
-        )
-        .run(id)
-    } catch {
-      this.db.prepare('DELETE FROM plugin_loads WHERE plugin_id = ?').run(id)
-    }
     this.activations.deleteResource('plugin', id)
   }
 
   loadedPluginIds() {
-    const rows = this.db
-      .prepare('SELECT DISTINCT plugin_id FROM plugin_loads ORDER BY plugin_id')
-      .all() as Array<{ plugin_id: string }>
-    const out = new Set(rows.map((row) => row.plugin_id))
+    const out = new Set<string>()
     try {
       const installRows = this.db
         .prepare('SELECT DISTINCT plugin_id FROM plugin_user_installs WHERE enabled = 1')
@@ -2980,20 +2927,6 @@ export class CollabStore {
       throw new CollabError('该插件已被超级管理员合规下架', 403)
     }
     this.setUserPluginInstallEnabled(accountId, workspaceId, id, loaded, now)
-    if (loaded) {
-      this.db
-        .prepare(
-          `INSERT INTO plugin_loads (workspace_id, account_id, plugin_id, loaded_at)
-           VALUES (?, ?, ?, ?)
-           ON CONFLICT(workspace_id, account_id, plugin_id)
-           DO UPDATE SET loaded_at = excluded.loaded_at`,
-        )
-        .run(workspaceId, accountId, id, now)
-    } else {
-      this.db
-        .prepare('DELETE FROM plugin_loads WHERE workspace_id = ? AND account_id = ? AND plugin_id = ?')
-        .run(workspaceId, accountId, id)
-    }
     this.activations.setRule({
       workspaceId,
       resourceKind: 'plugin',
@@ -3022,69 +2955,12 @@ export class CollabStore {
     return Number(inserted.changes)
   }
 
-  recordPluginPackage(
-    actorId: string,
-    input: PluginPackageInput,
-    now = Date.now(),
-  ) {
-    this.db
-      .prepare(
-        `INSERT INTO plugin_packages
-          (id, version, package_hash, package_path, source_kind, trust_state, tenant_mode,
-           has_web, has_host, manifest_json, installed_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id, version) DO UPDATE SET
-           package_hash = excluded.package_hash,
-           package_path = excluded.package_path,
-           trust_state = excluded.trust_state,
-           tenant_mode = excluded.tenant_mode,
-           has_web = excluded.has_web,
-           has_host = excluded.has_host,
-           manifest_json = excluded.manifest_json,
-           installed_by = excluded.installed_by,
-           updated_at = excluded.updated_at`,
-      )
-      .run(
-        input.id,
-        input.version,
-        input.packageHash,
-        input.packagePath,
-        input.sourceKind,
-        input.trustState,
-        input.tenantMode,
-        input.hasWeb ? 1 : 0,
-        input.hasHost ? 1 : 0,
-        JSON.stringify(input.manifest ?? {}),
-        actorId,
-        now,
-        now,
-      )
-    this.auditPlugin(actorId, '', input.id, 'package.install', { version: input.version }, now)
-  }
-
-  syncInstalledPluginPackage(
-    input: PluginPackageInput,
-    now = Date.now(),
-  ) {
-    const actorId =
-      currentAccountId() ||
-      (
-        this.db.prepare('SELECT id FROM accounts ORDER BY created_at, id LIMIT 1').get() as { id?: string } | undefined
-      )?.id ||
-      ''
-    if (!actorId) return false
-    this.recordPluginPackage(actorId, input, now)
-    return true
-  }
-
-  removePluginPackage(actorId: string, pluginId: string, now = Date.now()) {
+  removePluginPackage(_actorId: string, pluginId: string) {
     this.db.exec('BEGIN IMMEDIATE')
     try {
       this.db.prepare('DELETE FROM plugin_assignments WHERE plugin_id = ?').run(pluginId)
       this.db.prepare('DELETE FROM plugin_workspace_config WHERE plugin_id = ?').run(pluginId)
       this.db.prepare('DELETE FROM plugin_account_config WHERE plugin_id = ?').run(pluginId)
-      this.db.prepare('DELETE FROM plugin_packages WHERE id = ?').run(pluginId)
-      this.auditPlugin(actorId, '', pluginId, 'package.uninstall', {}, now)
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -4634,23 +4510,6 @@ export class CollabStore {
     const role = this.requireMember(accountId, workspaceId)
     if (role === 'owner' || role === 'admin' || role === 'member' || role === 'viewer') return role
     throw new CollabError('空间角色不合法', 403)
-  }
-
-  private auditPlugin(
-    accountId: string,
-    workspaceId: string,
-    pluginId: string,
-    action: string,
-    detail: unknown,
-    now = Date.now(),
-  ) {
-    this.db
-      .prepare(
-        `INSERT INTO plugin_audit_log
-          (account_id, workspace_id, plugin_id, action, detail_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run(accountId, workspaceId, pluginId, action, JSON.stringify(detail ?? {}), now)
   }
 
   private requireAccount(accountId: string) {
