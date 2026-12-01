@@ -16,6 +16,7 @@ export {
   BlockEditorService,
   BASIC_BLOCK_TYPE,
   getBlockEditor,
+  useBlockEditor,
   useBlockEditorVersion,
 } from './service.ts'
 export type { HeadingReplacement, EditorBlockSpec, PageBlockViewProps, SlashCommandSpec, SlashInsert } from './service.ts'
@@ -34,7 +35,7 @@ export function apply(ctx: Context) {
   bindInlineEditSessionView(ctx)
   new BlockEditorService(ctx)
   registerSandboxBlock(ctx.blockEditor)
-  const ui = ctx.get('databaseUi') as DatabaseUi
+  const ui = ctx.databaseUi
   // 凡是有 file 正文的表都走 Markdown；没有 contentField 的表不会用到这份 chrome。
   ctx.effect(() => ui.decorate(DEFAULT_CHROME_PATH, { Content: RecordEditor, DetailBar: RecordDetailBar }).dispose)
   ctx.effect(() => {

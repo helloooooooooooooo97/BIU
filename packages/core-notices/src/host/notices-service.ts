@@ -1,5 +1,6 @@
 import { Service, type Context } from 'cordis'
 import { currentTenantScope, dataHome, dataPath } from '@biu/host-plugin-loader/data-dir'
+import { getHttpPort } from '@biu/host-plugin-loader/ports'
 import { noticesCollection } from './notices-collection.ts'
 import { NoticesStore, type NoticeInput } from './notices-store.ts'
 
@@ -71,12 +72,7 @@ export class NoticesService extends Service {
     const scope = currentTenantScope()
     const workspaceId = (targetWorkspaceId ?? scope.workspaceId).trim()
     const accountId = (targetAccountId ?? scope.accountId).trim()
-    const http = this.ctx.get('http') as
-      | {
-          broadcast?: (type: string, payload: unknown, workspaceId?: string, accountId?: string) => void
-          broadcastAccount?: (accountId: string, type: string, payload: unknown) => void
-        }
-      | undefined
+    const http = getHttpPort(this.ctx)
     const noticeEvent = { ts: Date.now(), ...(workspaceId ? { workspaceId } : {}) }
     if (accountId && http?.broadcastAccount) {
       http.broadcastAccount(accountId, 'notices/change', noticeEvent)

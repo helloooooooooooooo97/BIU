@@ -172,7 +172,7 @@ import {
   SHELL_SIDEBAR_WIDTH_EVENT,
   TOGGLE_SHELL_SIDEBAR_EVENT,
 } from './fsdb-events.ts'
-import { getDatabaseUi } from './database-ui.ts'
+import { useDatabaseUi } from './database-ui.ts'
 import {
   activeViewStorageKey,
   applyUserViewOrder,
@@ -489,7 +489,7 @@ export function CollectionBrowser({
     const listed = paintListedViews(collectionPath)
     return pickViewForRoute(listed, collectionPath, routeViewId) || stored || listed[0] || null
   })()
-  const dbUi = getDatabaseUi()
+  const dbUi = useDatabaseUi()
   const extraViews = useSyncExternalStore(
     (fn) => (dbUi ? dbUi.subscribe(fn) : () => undefined),
     () => dbUi?.views(collectionPath) ?? EMPTY_VIEWS,

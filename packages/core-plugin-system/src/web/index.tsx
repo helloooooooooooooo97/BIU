@@ -449,7 +449,7 @@ function PluginExtrasLayer(props: SlotProps) {
 export function apply(ctx: Context) {
   const slots = ctx.get('slots') as SlotsService | undefined
   if (!slots) throw new Error('slots service required')
-  const ui = ctx.get('databaseUi') as DatabaseUi
+  const ui = ctx.databaseUi
   ctx.effect(() => ui.decorate('/plugins', pluginsChrome).dispose)
   ctx.effect(() => listenEnablePageBlockPlugin())
   ctx.effect(() => watchInstalledPageBlocks())

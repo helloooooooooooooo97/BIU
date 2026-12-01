@@ -1,4 +1,5 @@
 import { Service, type Context } from 'cordis'
+import { getSessionsPort } from '@biu/host-plugin-loader/ports'
 import { currentSessionId } from '@biu/host-sessions/scope'
 import type { ContentEditSummary } from './content-turn-store.ts'
 import { ContentTurnStore } from './content-turn-store.ts'
@@ -66,8 +67,7 @@ export class ContentTurnService extends Service {
   }
 
   private openTurn(sessionId: string) {
-    const peek = this.ctx.get('sessions') as { peek?: (id: string) => { events?: Array<{ type?: string; turn?: number }> } | undefined } | undefined
-    const events = peek?.peek?.(sessionId)?.events ?? []
+    const events = getSessionsPort(this.ctx)?.peek?.(sessionId)?.events ?? []
     let turn: number | null = null
     for (const event of events) {
       if (event.type === 'turn/start' && typeof event.turn === 'number') turn = event.turn
@@ -86,7 +86,7 @@ export class ContentTurnService extends Service {
 
   private async publish(sessionId: string, turn: number) {
     const files = this.store.summaries(sessionId, turn)
-    const sessions = this.ctx.get('sessions') as { append?: (id: string, body: unknown) => Promise<unknown> } | undefined
+    const sessions = getSessionsPort(this.ctx)
     if (!sessions?.append || !files.length) return
     try {
       await sessions.append(sessionId, { type: 'content/edits', turn, files })

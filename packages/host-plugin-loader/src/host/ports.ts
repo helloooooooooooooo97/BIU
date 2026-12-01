@@ -65,6 +65,25 @@ export interface NoticesServicePort {
   markSourceRead?(key: string): void
 }
 
+export interface HttpBroadcastPort {
+  broadcast?(type: string, payload: unknown, workspaceId?: string, accountId?: string): void
+  broadcastAccount?(accountId: string, type: string, payload: unknown): void
+}
+
+export interface SessionsPort {
+  peek?(id: string): { events?: Array<{ type?: string; turn?: number; [key: string]: unknown }>; [key: string]: unknown } | undefined
+  get?(id: string): Promise<{ events?: Array<{ type?: string; turn?: number; [key: string]: unknown }>; [key: string]: unknown } | undefined>
+  append?(id: string, body: unknown): Promise<unknown>
+}
+
+export interface ToolsInvokePort {
+  invoke?(toolName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>
+}
+
+export interface AgentsPort {
+  get?(id: string): { dispose?: () => void } | undefined
+}
+
 // ============================================================================
 // Backend Infrastructure Ports (Single-node Local vs Multi-node Distributed)
 // ============================================================================
@@ -212,6 +231,22 @@ export function getChatPort(ctx: Context): ChatServicePort | undefined {
 
 export function getNoticesPort(ctx: Context): NoticesServicePort | undefined {
   return safeGet<NoticesServicePort>(ctx, 'notices')
+}
+
+export function getHttpPort(ctx: Context): HttpBroadcastPort | undefined {
+  return safeGet<HttpBroadcastPort>(ctx, 'http')
+}
+
+export function getSessionsPort(ctx: Context): SessionsPort | undefined {
+  return safeGet<SessionsPort>(ctx, 'sessions')
+}
+
+export function getToolsPort(ctx: Context): ToolsInvokePort | undefined {
+  return safeGet<ToolsInvokePort>(ctx, 'tools')
+}
+
+export function getAgentsPort(ctx: Context): AgentsPort | undefined {
+  return safeGet<AgentsPort>(ctx, 'agents')
 }
 
 export function getRealtimePort(ctx: Context): RealtimeBusPort | undefined {

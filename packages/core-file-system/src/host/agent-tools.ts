@@ -7,6 +7,7 @@ import {
 } from '@biu/type-file-system'
 import { databaseRevealForTool } from '../paths.ts'
 import { currentSessionId } from '@biu/host-sessions/scope'
+import { getHttpPort } from '@biu/host-plugin-loader/ports'
 import { AgentDbCompact } from './agent-payload.ts'
 import { resolveContentCommand } from './content-edit.ts'
 import { clientViewFromDbRow } from './saved-views.ts'
@@ -112,7 +113,7 @@ function broadcastInspectorReveal(
 ) {
   const reveal = databaseRevealForTool({ path, result, dropRecord })
   if (!reveal) return
-  const http = ctx.get('http') as { broadcast?: (type: string, payload: unknown) => void } | undefined
+  const http = getHttpPort(ctx)
   const contentJump = phase === 'done' ? parseContentJump(result) : null
   const savedView = savedViewFromToolResult(result)
   http?.broadcast?.(
@@ -138,7 +139,7 @@ async function withInspectorReveal<T>(
     const result = await op()
     const savedView = savedViewFromToolResult(result)
     if (savedView) {
-      const http = ctx.get('http') as { broadcast?: (type: string, payload: unknown) => void } | undefined
+      const http = getHttpPort(ctx)
       http?.broadcast?.(DATABASE_CHANNEL, databaseChannelPayload('views', { savedView }))
     }
     return result

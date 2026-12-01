@@ -10,6 +10,12 @@ export { SlotEvent } from '@biu/types/slots'
 export { SlotsService, disposeSlot } from './service.ts'
 export { useSlotEntries } from './use-slots.ts'
 export { SlotOutlet } from './slot-outlet.tsx'
+export {
+  CordisProvider,
+  useOptionalCordisContext,
+  useCordisContext,
+  useCordisService,
+} from './cordis-react.tsx'
 
 import type { Context } from 'cordis'
 import { SlotsService } from './service.ts'
