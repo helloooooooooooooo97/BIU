@@ -183,6 +183,7 @@ import {
   loadViews,
   pullSavedViews,
   rememberRecords,
+  rememberViewEmoji,
   loadCollapsedGroups,
   pickViewForRoute,
   routeViewNeedsFetch,
@@ -2862,8 +2863,10 @@ export function CollectionBrowser({
       void readJson<{ value?: { banner?: unknown; emoji?: unknown } }>(`/api/db/read?path=${encodeURIComponent(path)}`, undefined, { fresh: true })
         .then((data) => {
           if (cancelled) return
+          const loadedEmoji = normalizeRecordEmoji(data.value?.emoji)
           setViewBanner(data.value?.banner ?? null)
-          setViewEmoji(normalizeRecordEmoji(data.value?.emoji))
+          setViewEmoji(loadedEmoji)
+          rememberViewEmoji(collectionPath, activeViewId, loadedEmoji)
         })
         .catch(() => {
           if (cancelled || !clear) return

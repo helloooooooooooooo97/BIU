@@ -600,6 +600,159 @@ export function toggleCustomWorkbenchTabPin(workbenchId: string, paneId: string)
   if (cur.activeWorkbenchId === target.id) writeLegacyIndependentBind(nextBind)
   if (alreadyHere && typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('biu:inspector-pin-toggle', { detail: { workbenchId: target.id, paneId } }))
+    window.dispatchEvent(new CustomEvent('biu:inspector-workbench-sync', { detail: { workbenchId: target.id } }))
+  }
+}
+
+/** 复制自定义工作台内的标签页（保留数据库路径，插在原标签页之后并激活）。 */
+export function duplicateCustomWorkbenchTab(workbenchId: string, paneId: string): string | null {
+  const cur = ensureState()
+  const target = cur.workbenches.find((item) => item.id === workbenchId)
+  if (!target) return null
+  const alreadyHere = cur.mode === 'independent' && cur.activeWorkbenchId === target.id
+  const prevOpened = target.bind?.opened?.length ? [...target.bind.opened] : [paneId]
+  if (!prevOpened.includes(paneId)) prevOpened.push(paneId)
+  const base = slotTabId(paneId) || 'catalog'
+  const cloneId = nextRepeatableTabId(base)
+  const idx = prevOpened.indexOf(paneId)
+  const nextOpenedRaw = [...prevOpened]
+  nextOpenedRaw.splice(idx >= 0 ? idx + 1 : nextOpenedRaw.length, 0, cloneId)
+  const ordered = orderOpenedTabsWithPinned(nextOpenedRaw, target.bind?.pinned ?? [])
+  const nextDbPaths = target.bind?.dbPaths ? { ...target.bind.dbPaths } : undefined
+  if (nextDbPaths && nextDbPaths[paneId]) {
+    nextDbPaths[cloneId] = nextDbPaths[paneId]
+  }
+  const nextBind: SessionInspectorBind = {
+    ...(target.bind ?? {}),
+    tab: cloneId,
+    opened: ordered.opened,
+    pinned: ordered.pinned,
+    ...(nextDbPaths ? { dbPaths: nextDbPaths } : {}),
+  }
+  const workbenches = cur.workbenches.map((item) =>
+    item.id === target.id ? { ...item, bind: nextBind, updatedAt: Date.now() } : item,
+  )
+  commit(
+    {
+      ...cur,
+      mode: 'independent',
+      activeWorkbenchId: target.id,
+      workbenches,
+    },
+    { persistMode: cur.mode !== 'independent', persistList: true, persistActive: cur.activeWorkbenchId !== target.id },
+  )
+  writeLegacyIndependentBind(nextBind)
+  requestOpenInspectorPane()
+  if (alreadyHere && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('biu:inspector-workbench-sync', { detail: { workbenchId: target.id, focusTab: cloneId } }))
+  }
+  return cloneId
+}
+
+/** 拖拽调整自定义工作台内标签页顺序（严格保持固定区在上方、非固定区在下方）。 */
+export function reorderCustomWorkbenchTabs(
+  workbenchId: string,
+  sourceId: string,
+  targetId: string,
+  position: 'before' | 'after',
+) {
+  const cur = ensureState()
+  const target = cur.workbenches.find((item) => item.id === workbenchId)
+  if (!target) return
+  const prevOpened = target.bind?.opened?.length ? [...target.bind.opened] : []
+  if (prevOpened.length < 2) return
+  const ordered = reorderOpenedTabsRespectingPins(prevOpened, target.bind?.pinned ?? [], sourceId, targetId, position)
+  if (sameStringArray(prevOpened, ordered.opened)) return
+  const alreadyHere = cur.mode === 'independent' && cur.activeWorkbenchId === target.id
+  const nextBind: SessionInspectorBind = {
+    ...(target.bind ?? {}),
+    opened: ordered.opened,
+    pinned: ordered.pinned,
+  }
+  const workbenches = cur.workbenches.map((item) =>
+    item.id === target.id ? { ...item, bind: nextBind, updatedAt: Date.now() } : item,
+  )
+  commit({ ...cur, workbenches }, { persistList: true })
+  if (cur.activeWorkbenchId === target.id) writeLegacyIndependentBind(nextBind)
+  if (alreadyHere && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('biu:inspector-workbench-sync', { detail: { workbenchId: target.id } }))
+  }
+}
+
+/** 关闭自定义工作台内除指定标签页和固定标签页之外的其他所有标签页。 */
+export function closeOtherCustomWorkbenchTabs(workbenchId: string, keepPaneId: string) {
+  const cur = ensureState()
+  const target = cur.workbenches.find((item) => item.id === workbenchId)
+  if (!target) return
+  const prevOpened = target.bind?.opened ?? []
+  const pinnedSet = new Set(target.bind?.pinned ?? [])
+  const removed = prevOpened.filter((id) => id !== keepPaneId && !pinnedSet.has(id))
+  if (!removed.length) return
+  const alreadyHere = cur.mode === 'independent' && cur.activeWorkbenchId === target.id
+  const nextOpened = prevOpened.filter((id) => id === keepPaneId || pinnedSet.has(id))
+  const nextTab = nextOpened.includes(target.bind?.tab ?? '') ? (target.bind?.tab ?? '') : keepPaneId
+  const nextBind: SessionInspectorBind = {
+    ...(target.bind ?? {}),
+    tab: nextTab,
+    opened: nextOpened,
+    pinned: (target.bind?.pinned ?? []).filter((id) => nextOpened.includes(id)),
+  }
+  const workbenches = cur.workbenches.map((item) =>
+    item.id === target.id ? { ...item, bind: nextBind, updatedAt: Date.now() } : item,
+  )
+  commit({ ...cur, workbenches }, { persistList: true })
+  if (cur.activeWorkbenchId === target.id) writeLegacyIndependentBind(nextBind)
+  if (alreadyHere && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('biu:inspector-workbench-sync', { detail: { workbenchId: target.id } }))
+    for (const id of removed) {
+      window.dispatchEvent(new CustomEvent('biu:inspector-pane-closed', { detail: id }))
+    }
+  }
+}
+
+/** 关闭自定义工作台内位于指定标签页之后（侧栏下方 / 顶栏右侧）的所有非固定标签页。 */
+export function closeCustomWorkbenchTabsAfter(workbenchId: string, pivotPaneId: string) {
+  const cur = ensureState()
+  const target = cur.workbenches.find((item) => item.id === workbenchId)
+  if (!target) return
+  const ordered = orderOpenedTabsWithPinned(target.bind?.opened ?? [], target.bind?.pinned ?? [])
+  const idx = ordered.opened.indexOf(pivotPaneId)
+  if (idx < 0) return
+  const pinnedSet = new Set(ordered.pinned)
+  const removed = ordered.opened.slice(idx + 1).filter((id) => !pinnedSet.has(id))
+  if (!removed.length) return
+  const removedSet = new Set(removed)
+  const alreadyHere = cur.mode === 'independent' && cur.activeWorkbenchId === target.id
+  const nextOpened = ordered.opened.filter((id) => !removedSet.has(id))
+  const nextTab = nextOpened.includes(target.bind?.tab ?? '') ? (target.bind?.tab ?? '') : pivotPaneId
+  const nextBind: SessionInspectorBind = {
+    ...(target.bind ?? {}),
+    tab: nextTab,
+    opened: nextOpened,
+    pinned: ordered.pinned.filter((id) => nextOpened.includes(id)),
+  }
+  const workbenches = cur.workbenches.map((item) =>
+    item.id === target.id ? { ...item, bind: nextBind, updatedAt: Date.now() } : item,
+  )
+  commit({ ...cur, workbenches }, { persistList: true })
+  if (cur.activeWorkbenchId === target.id) writeLegacyIndependentBind(nextBind)
+  if (alreadyHere && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('biu:inspector-workbench-sync', { detail: { workbenchId: target.id } }))
+    for (const id of removed) {
+      window.dispatchEvent(new CustomEvent('biu:inspector-pane-closed', { detail: id }))
+    }
+  }
+}
+
+/** 从侧栏对指定工作台的标签页触发向右/向下分栏（先激活对应工作台再拆分）。 */
+export function splitCustomWorkbenchTab(workbenchId: string, paneId: string, direction: 'row' | 'column') {
+  selectCustomWorkbench(workbenchId, paneId)
+  if (typeof window !== 'undefined') {
+    window.setTimeout(() => {
+      window.dispatchEvent(
+        new CustomEvent('biu:inspector-split-tab', { detail: { workbenchId, paneId, direction } }),
+      )
+    }, 0)
   }
 }
 
