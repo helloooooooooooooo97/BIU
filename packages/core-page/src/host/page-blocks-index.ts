@@ -2,7 +2,8 @@ import type { DbRecord } from '@biu/type-file-system'
 import { recordBuiltinValues } from '@biu/type-file-system'
 import { listPageBlockFences, pageBlockData, pageBlockRecordId, parsePageBlockRecordId, uniquifyPageBlockMarkdown, defaultPageBlockTitle } from '@biu/core-editor/host'
 import { assetNamesFromBlock, assetNamesFromHtml } from '@biu/type-file-system'
-import { readEditorContent, replacePageBlockRefs, writeEditorContent } from '@biu/host-plugin-loader/data-dir'
+import { collectBlockDataAssetNames, extractDocEditorBlocks } from '@biu/type-file-system/editor-doc'
+import { EditorContentConflictError, readEditorContent, readEditorDocRecord, replacePageBlockRefs, writeEditorContent } from '@biu/host-plugin-loader/data-dir'
 import type { PagesStore, PageRow } from './store.ts'
 
 export const PAGE_BLOCK_HOT_WINDOW_MS = 5 * 60 * 1000
@@ -159,11 +160,26 @@ export class PageBlocksIndex {
     meta?: { body?: string; title?: string; createdAt?: number; updatedAt?: number },
   ) {
     const db = await this.db()
-    let body = meta?.body ?? readEditorContent(db, collection, recordId)
-    const unique = uniquifyPageBlockMarkdown(body)
-    if (unique.changed) {
-      body = unique.markdown
-      writeEditorContent(db, collection, recordId, body, { transaction: false })
+    const stored = readEditorDocRecord(db, collection, recordId)
+    let body = meta?.body ?? stored.body
+    const useStructuredDoc = meta?.body === undefined && stored.doc != null
+    if (!useStructuredDoc) {
+      const unique = uniquifyPageBlockMarkdown(body)
+      if (unique.changed) {
+        body = unique.markdown
+        try {
+          writeEditorContent(db, collection, recordId, body, {
+            expectedVersion: stored.version > 0 ? stored.version : undefined,
+            skipMerge: true,
+          })
+        } catch (error) {
+          if (error instanceof EditorContentConflictError) {
+            // Concurrent writer won — let the next tick reindex the fresh version cleanly
+            return
+          }
+          throw error
+        }
+      }
     }
     const stamp = db
       .prepare('SELECT updated_at FROM editor_content WHERE collection = ? AND record_id = ?')
@@ -172,7 +188,25 @@ export class PageBlocksIndex {
     const pageTitle = String(meta?.title ?? names.title ?? '').trim()
     const createdAt = meta?.createdAt ?? names.createdAt
     const updatedAt = Number(stamp?.updated_at) || meta?.updatedAt || Date.now()
-    const fences = listPageBlockFences(body).filter((item) => item.id)
+    const entries: Array<{ id: string; kind: string; plugin: string; data: Record<string, unknown>; assets: Iterable<string> }> =
+      useStructuredDoc && stored.doc
+        ? extractDocEditorBlocks(stored.doc).map((item) => ({
+            id: item.blockId,
+            kind: item.kind,
+            plugin: item.plugin,
+            data: item.data,
+            assets: item.assets,
+          }))
+        : listPageBlockFences(body)
+            .filter((item) => item.id)
+            .map((fence) => {
+              const data = pageBlockData(fence)
+              const combined = new Set<string>([
+                ...assetNamesFromFence(fence.kind, fence.plugin, data, fence.body),
+                ...collectBlockDataAssetNames(fence.kind, fence.plugin, data),
+              ])
+              return { id: fence.id, kind: fence.kind, plugin: fence.plugin, data, assets: combined }
+            })
     db.exec('BEGIN')
     try {
       db.prepare('DELETE FROM page_block_index WHERE collection = ? AND page_id = ?').run(collection, recordId)
@@ -183,25 +217,24 @@ export class PageBlocksIndex {
       `)
       const seen = new Set<string>()
       const blockRefs: Array<{ blockId: string; names: Iterable<string> }> = []
-      for (const fence of fences) {
-        if (seen.has(fence.id)) continue
-        seen.add(fence.id)
-        const data = pageBlockData(fence)
+      for (const entry of entries) {
+        if (seen.has(entry.id)) continue
+        seen.add(entry.id)
         insert.run(
           collection,
           recordId,
-          fence.id,
-          fence.kind,
-          fence.plugin,
-          blockTitle(pageTitle, fence.kind, data),
+          entry.id,
+          entry.kind,
+          entry.plugin,
+          blockTitle(pageTitle, entry.kind, entry.data),
           pageTitle,
-          JSON.stringify(slimBlockIndexData(fence.kind, fence.plugin, data, fence.id)),
+          JSON.stringify(slimBlockIndexData(entry.kind, entry.plugin, entry.data, entry.id)),
           createdAt,
           updatedAt,
         )
         blockRefs.push({
-          blockId: fence.id,
-          names: assetNamesFromFence(fence.kind, fence.plugin, data, fence.body),
+          blockId: entry.id,
+          names: entry.assets,
         })
       }
       db.prepare(
@@ -298,7 +331,14 @@ export class PageBlocksIndex {
     }
     const dataById = new Map<string, string>()
     for (const page of pages.values()) {
-      const body = readEditorContent(db, page.collection, page.pageId)
+      const stored = readEditorDocRecord(db, page.collection, page.pageId)
+      if (stored.doc) {
+        for (const item of extractDocEditorBlocks(stored.doc)) {
+          dataById.set(pageBlockRecordId(page.collection, page.pageId, item.blockId), JSON.stringify(item.data))
+        }
+        continue
+      }
+      const body = stored.body || readEditorContent(db, page.collection, page.pageId)
       for (const fence of listPageBlockFences(body)) {
         if (!fence.id) continue
         dataById.set(pageBlockRecordId(page.collection, page.pageId, fence.id), JSON.stringify(pageBlockData(fence)))

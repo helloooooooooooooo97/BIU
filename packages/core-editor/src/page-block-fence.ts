@@ -1,6 +1,10 @@
-import { formatPageBlockFence, parsePageBlockData, parsePageBlockMeta } from './web/page-block-meta.ts'
-
-const FENCE = /^:::(?:editorBlock|pageBlock)(?:\s+\{([^}]*)\})?\s*\n([\s\S]*?)\n:::/gm
+import {
+  createEditorBlockId,
+  formatEditorBlockFence,
+  isEditorBlockId,
+  parseEditorBlockData,
+  scanEditorBlockFences,
+} from '@biu/type-file-system/editor-doc'
 
 export type PageBlockFence = {
   id: string
@@ -21,19 +25,11 @@ export type PageBlockAttrsPatch = {
 }
 
 export function createPageBlockId() {
-  const webCrypto = globalThis.crypto as Crypto | undefined
-  if (webCrypto && typeof webCrypto.randomUUID === 'function') {
-    return webCrypto.randomUUID().replace(/-/g, '').slice(0, 8)
-  }
-  if (webCrypto && typeof webCrypto.getRandomValues === 'function') {
-    const bytes = webCrypto.getRandomValues(new Uint8Array(4))
-    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
-  }
-  return Math.random().toString(16).slice(2, 10).padEnd(8, '0')
+  return createEditorBlockId()
 }
 
 export function isPageBlockId(raw: unknown) {
-  return typeof raw === 'string' && /^[a-z0-9]{6,32}$/i.test(raw.trim())
+  return isEditorBlockId(raw)
 }
 
 export function pageBlockRecordId(collection: string, pageId: string, blockId: string) {
@@ -69,28 +65,25 @@ export function parsePageBlockRecordId(id: string) {
   return null
 }
 
+/**
+ * Unified block-aware fence scanner (delegates to `@biu/type-file-system/editor-doc`).
+ * Properly skips code blocks, handles variable-length fences (`::::`), and quote-escaped attrs.
+ */
 export function listPageBlockFences(markdown: string): PageBlockFence[] {
-  const re = new RegExp(FENCE.source, FENCE.flags)
-  const out: PageBlockFence[] = []
-  let match: RegExpExecArray | null
-  while ((match = re.exec(markdown))) {
-    const meta = parsePageBlockMeta(match[1] ?? '')
-    out.push({
-      id: meta.id,
-      kind: meta.kind,
-      plugin: meta.plugin,
-      extras: meta.extras,
-      body: match[2] ?? '',
-      start: match.index,
-      end: match.index + match[0].length,
-      raw: match[0],
-    })
-  }
-  return out
+  return scanEditorBlockFences(markdown).map((item) => ({
+    id: item.id,
+    kind: item.kind,
+    plugin: item.plugin,
+    extras: item.extras,
+    body: item.body,
+    start: item.start,
+    end: item.end,
+    raw: item.raw,
+  }))
 }
 
 export function pageBlockData(fence: PageBlockFence) {
-  return parsePageBlockData(fence.kind, fence.body, fence.extras)
+  return parseEditorBlockData(fence.kind, fence.body, fence.extras)
 }
 
 /** 同一页里缺 id / 坏 id / 重复 id 的围栏各换一个；重启索引也走这里。 */
@@ -110,7 +103,7 @@ export function uniquifyPageBlockMarkdown(markdown: string) {
     replacements.push({
       start: fence.start,
       end: fence.end,
-      next: formatPageBlockFence(fence.kind, fence.plugin, pageBlockData(fence), next),
+      next: formatEditorBlockFence(fence.kind, fence.plugin, pageBlockData(fence), next),
     })
   }
   if (!replacements.length) return { markdown, changed: false }
@@ -133,6 +126,6 @@ export function patchPageBlockMarkdown(markdown: string, id: string, patch: Page
     ? { ...(patch.data ?? {}) }
     : { ...current, ...(patch.data ?? {}) }
   const plugin = patch.plugin !== undefined ? String(patch.plugin) : fence.plugin
-  const next = formatPageBlockFence(fence.kind, plugin, data, fence.id)
+  const next = formatEditorBlockFence(fence.kind, plugin, data, fence.id)
   return markdown.slice(0, fence.start) + next + markdown.slice(fence.end)
 }

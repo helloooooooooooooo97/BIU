@@ -1,5 +1,6 @@
 import type { ComponentType, MouseEventHandler, ReactElement, ReactNode } from 'react'
 import type { CollectionActionInfo, CollectionInfo, CollectionSchema, DbRecord, FieldSpec } from './index.ts'
+import type { EditorContentConflictState, EditorDoc } from './editor-doc.ts'
 
 /** 单元格：不传则 File System 按 FieldSpec.type 默认画。 */
 export type FsCellProps = {
@@ -112,6 +113,14 @@ export type FsContentProps = {
   field: string
   spec: FieldSpec
   value: unknown
+  /** Canonical structured AST (Route A) when available; lossless Source of Truth. */
+  doc?: EditorDoc | null
+  /** Current server version of the content record. */
+  contentVersion?: number
+  /** Active non-destructive conflict state when 3-way merge hits a same-block collision. */
+  conflict?: EditorContentConflictState | null
+  /** Resolve an active content conflict without losing local work. */
+  onResolveConflict?: (strategy: 'keep-local' | 'take-remote' | 'apply-merged') => void
   writable?: boolean
   onChange?: (next: unknown) => void
   /** 记录路径，如 /pages/p002，给选区 pick 注入 db_content 句柄。 */

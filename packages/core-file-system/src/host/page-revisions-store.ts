@@ -39,6 +39,7 @@ export type PageRevisionSummary = {
 
 export type PageRevisionDetail = PageRevisionSummary & {
   body: string
+  docJson?: string
   prevBody: string
   fields: Record<string, unknown>
   prevFields: Record<string, unknown>
@@ -56,6 +57,7 @@ type RawRevisionRow = {
   session_id: string
   title: string
   body: string
+  doc_json?: string
   fields_json: string
   changes_json: string
   added_lines: number
@@ -71,6 +73,7 @@ export type RecordPageRevisionInput = {
   actor: PageRevisionActor
   title: string
   body: string
+  docJson?: string
   fields: Record<string, unknown>
   changes?: PageRevisionFieldChange[]
   restoreFromVersion?: number
@@ -232,6 +235,7 @@ function ensureTable(db: DatabaseSync) {
       session_id TEXT NOT NULL DEFAULT '',
       title TEXT NOT NULL DEFAULT '',
       body TEXT NOT NULL DEFAULT '',
+      doc_json TEXT NOT NULL DEFAULT '',
       fields_json TEXT NOT NULL DEFAULT '{}',
       changes_json TEXT NOT NULL DEFAULT '[]',
       added_lines INTEGER NOT NULL DEFAULT 0,
@@ -253,6 +257,10 @@ export class PageRevisionStore {
   private prepareDb(db: DatabaseSync) {
     if (!this.ensuredDbs.has(db)) {
       ensureTable(db)
+      const cols = (db.prepare('PRAGMA table_info(page_revisions)').all() as Array<{ name: string }>).map((r) => r.name)
+      if (!cols.includes('doc_json')) {
+        db.exec(`ALTER TABLE page_revisions ADD COLUMN doc_json TEXT NOT NULL DEFAULT ''`)
+      }
       this.ensuredDbs.add(db)
     }
     return db
@@ -278,6 +286,7 @@ export class PageRevisionStore {
     if (!recordId) return null
     const now = input.now ?? Date.now()
     const body = normalizeText(input.body ?? '')
+    const docJson = String(input.docJson ?? '')
     const title = String(input.title ?? '').trim()
     const actorKind: PageRevisionActorKind = input.actor.kind === 'agent' ? 'agent' : 'user'
     const actorId = String(input.actor.id ?? '').trim()
@@ -335,7 +344,7 @@ export class PageRevisionStore {
       })
       db.prepare(
         `UPDATE page_revisions
-         SET op = ?, actor_name = ?, title = ?, body = ?, fields_json = ?, changes_json = ?,
+         SET op = ?, actor_name = ?, title = ?, body = ?, doc_json = ?, fields_json = ?, changes_json = ?,
              added_lines = ?, removed_lines = ?, summary = ?, updated_at = ?
          WHERE id = ?`,
       ).run(
@@ -343,6 +352,7 @@ export class PageRevisionStore {
         actorName,
         title,
         body,
+        docJson,
         JSON.stringify(input.fields ?? {}),
         JSON.stringify(mergedChanges),
         bodyStats.added,
@@ -393,9 +403,9 @@ export class PageRevisionStore {
       .prepare(
         `INSERT INTO page_revisions
           (record_id, version, op, actor_kind, actor_id, actor_name, session_id,
-           title, body, fields_json, changes_json, added_lines, removed_lines, summary,
+           title, body, doc_json, fields_json, changes_json, added_lines, removed_lines, summary,
            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         recordId,
@@ -407,6 +417,7 @@ export class PageRevisionStore {
         sessionId,
         title,
         body,
+        docJson,
         JSON.stringify(input.fields ?? {}),
         JSON.stringify(incomingChanges),
         bodyStats.added,
@@ -466,7 +477,7 @@ export class PageRevisionStore {
     const row = db
       .prepare(
         `SELECT id, record_id, version, op, actor_kind, actor_id, actor_name, session_id,
-                title, body, fields_json, changes_json, added_lines, removed_lines, summary,
+                title, body, doc_json, fields_json, changes_json, added_lines, removed_lines, summary,
                 created_at, updated_at
          FROM page_revisions
          WHERE record_id = ? AND id = ?`,
@@ -485,6 +496,7 @@ export class PageRevisionStore {
     return {
       ...rowToSummary(row),
       body: row.body,
+      ...(row.doc_json ? { docJson: row.doc_json } : {}),
       prevBody: prev?.body ?? '',
       fields: parseJsonObject(row.fields_json),
       prevFields: prev?.fields_json ? parseJsonObject(prev.fields_json) : {},

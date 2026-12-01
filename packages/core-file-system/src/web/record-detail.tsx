@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Disp
 import { createPortal } from 'react-dom'
 import type { CollectionChrome, FsDetailPane } from '@biu/type-file-system/ui'
 import type { CollectionSchema, DbRecord, FieldSpec } from '@biu/type-file-system'
+import type { EditorContentConflictState, EditorDoc } from '@biu/type-file-system/editor-doc'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronUpIcon, ClockIcon, HashtagIcon, ShareIcon } from '@heroicons/react/16/solid'
 import { AnchorMenu, RecordEmojiBoard, RecordIconView, isRecordImageIcon } from '@biu/biu-ui'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
@@ -302,6 +303,9 @@ export function RecordDetail({
   chrome,
   draft,
   detailBody,
+  detailDoc,
+  detailConflict,
+  onResolveConflict,
   detailBodyStatus = 'ready',
   detailBodyError,
   onRetryBody,
@@ -335,6 +339,9 @@ export function RecordDetail({
   chrome?: CollectionChrome
   draft: Record<string, string>
   detailBody: unknown
+  detailDoc?: EditorDoc | null
+  detailConflict?: EditorContentConflictState | null
+  onResolveConflict?: (strategy: 'keep-local' | 'take-remote' | 'apply-merged') => void
   detailBodyStatus?: 'loading' | 'ready' | 'failed'
   detailBodyError?: string
   onRetryBody?: () => void
@@ -714,6 +721,9 @@ export function RecordDetail({
                           spec={spec}
                           schema={schema}
                           value={detailBody}
+                          doc={detailDoc}
+                          conflict={detailConflict}
+                          onResolveConflict={onResolveConflict}
                           writable={Boolean(spec.writable) && !readOnly && detailBodyStatus === 'ready'}
                           path={
                             collectionPath === DATA_COLLECTION_PATH && selected.tablePath && selected.sourceId

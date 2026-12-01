@@ -25,11 +25,11 @@ export type MentionRef = {
   end: number
 }
 
-const ATTR = /(\w+)=(?:"([^"]*)"|'([^']*)')/g
-const TOKEN = /\[@((?:\s+\w+=(?:"[^"]*"|'[^']*'))*)\s*\]/g
+const ATTR = /(\w+)=(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')/g
+const TOKEN = /\[@((?:\s+\w+=(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'))*)\s*\]/g
 
 function unescapeAttr(value: string) {
-  return value.replace(/\\"/g, '"').replace(/\\'/g, "'")
+  return value.replace(/\\(["'\\])/g, '$1')
 }
 
 function escapeAttr(value: string) {
@@ -67,7 +67,7 @@ export function formatMentionMarkup(id: string, label?: string) {
 }
 
 export function takeMentionMarkup(src: string) {
-  const match = src.match(/^\[@((?:\s+\w+=(?:"[^"]*"|'[^']*'))*)\s*\]/)
+  const match = src.match(/^\[@((?:\s+\w+=(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'))*)\s*\]/)
   if (!match) return null
   const attrs = parseMentionAttrs(match[1] ?? '')
   const parsed = parseMentionId(attrs.id ?? '')
@@ -103,12 +103,45 @@ export function listMentionRefs(markdown: string): MentionRef[] {
 }
 
 export function stripMentionLabels(markdown: string) {
-  return markdown.replace(TOKEN, (raw, inner: string) => {
-    const attrs = parseMentionAttrs(inner)
-    const parsed = parseMentionId(attrs.id ?? '')
-    if (!parsed) return raw
-    return formatMentionMarkup(`${parsed.kind}/${parsed.recordId}`)
-  })
+  const lines = String(markdown ?? '').split('\n')
+  let fence: { char: '`' | '~' | ':'; len: number } | null = null
+  const out: string[] = []
+  for (const line of lines) {
+    const trimmed = line.trimStart()
+    if (fence) {
+      if (fence.char === ':') {
+        const cm = /^(:{3,})\s*(?:<!--.*?-->\s*)?$/.exec(line)
+        if (cm && cm[1]!.length >= fence.len) fence = null
+      } else {
+        const re = fence.char === '`' ? /^(`{3,})\s*$/ : /^(~{3,})\s*$/
+        const cm = re.exec(trimmed)
+        if (cm && cm[1]!.length >= fence.len) fence = null
+      }
+      out.push(line)
+      continue
+    }
+    const tick = /^(`{3,}|~{3,})/.exec(trimmed)
+    if (tick) {
+      fence = { char: tick[1]![0] as '`' | '~', len: tick[1]!.length }
+      out.push(line)
+      continue
+    }
+    const codeFence = /^(:{3,})code\b/.exec(line)
+    if (codeFence) {
+      fence = { char: ':', len: codeFence[1]!.length }
+      out.push(line)
+      continue
+    }
+    out.push(
+      line.replace(TOKEN, (raw, inner: string) => {
+        const attrs = parseMentionAttrs(inner)
+        const parsed = parseMentionId(attrs.id ?? '')
+        if (!parsed) return raw
+        return formatMentionMarkup(`${parsed.kind}/${parsed.recordId}`)
+      }),
+    )
+  }
+  return out.join('\n')
 }
 
 export function projectMentionLabels(markdown: string, titles: Record<string, string>) {

@@ -1,6 +1,6 @@
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
-export const LATEST_BIU_SCHEMA = 70
+export const LATEST_BIU_SCHEMA = 71
 
 export const CREATE_CORE_SQL = `
 CREATE TABLE IF NOT EXISTS pages (
@@ -490,9 +490,49 @@ CREATE TABLE IF NOT EXISTS editor_content (
   body TEXT NOT NULL DEFAULT '',
   updated_at INTEGER NOT NULL,
   version INTEGER NOT NULL DEFAULT 1,
+  format TEXT NOT NULL DEFAULT 'markdown',
+  doc_json TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (collection, record_id)
 );
 CREATE INDEX IF NOT EXISTS editor_content_record ON editor_content(collection, record_id);
+`
+
+export const CREATE_EDITOR_V2_SQL = `
+CREATE TABLE IF NOT EXISTS editor_blocks (
+  collection TEXT NOT NULL,
+  record_id TEXT NOT NULL,
+  block_id TEXT NOT NULL,
+  parent_id TEXT NOT NULL DEFAULT '',
+  rank INTEGER NOT NULL,
+  type TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT '',
+  plugin TEXT NOT NULL DEFAULT '',
+  attrs_json TEXT NOT NULL DEFAULT '{}',
+  content_json TEXT NOT NULL DEFAULT '[]',
+  text_plain TEXT NOT NULL DEFAULT '',
+  markdown TEXT NOT NULL DEFAULT '',
+  version INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (collection, record_id, block_id)
+);
+CREATE INDEX IF NOT EXISTS editor_blocks_order ON editor_blocks(collection, record_id, rank);
+CREATE INDEX IF NOT EXISTS editor_blocks_kind ON editor_blocks(collection, kind, plugin);
+
+CREATE TABLE IF NOT EXISTS editor_comments (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  target_path TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  parent_id TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open',
+  anchor_json TEXT NOT NULL DEFAULT '',
+  author TEXT NOT NULL DEFAULT '用户',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS editor_comments_target ON editor_comments(target_path, created_at);
+CREATE INDEX IF NOT EXISTS editor_comments_thread ON editor_comments(thread_id, created_at);
 `
 
 export const CREATE_CHANNELS_SQL = `
@@ -650,6 +690,7 @@ CREATE TABLE IF NOT EXISTS page_revisions (
   session_id TEXT NOT NULL DEFAULT '',
   title TEXT NOT NULL DEFAULT '',
   body TEXT NOT NULL DEFAULT '',
+  doc_json TEXT NOT NULL DEFAULT '',
   fields_json TEXT NOT NULL DEFAULT '{}',
   changes_json TEXT NOT NULL DEFAULT '[]',
   added_lines INTEGER NOT NULL DEFAULT 0,
@@ -747,7 +788,7 @@ CREATE INDEX IF NOT EXISTS plugin_public_releases_plugin
   ON plugin_public_releases(plugin_id, approved_at DESC);
 `
 
-const CREATE_LATEST_SQL = `${CREATE_CORE_SQL}\n${CREATE_EDITOR_SQL}\n${CREATE_CHANNELS_SQL}\n${CREATE_ACCESS_REQUESTS_SQL}\n${CREATE_PAGE_REVISIONS_SQL}\n${CREATE_RESOURCE_ACTIVATIONS_SQL}\n${CREATE_PLUGIN_VERSION_STATE_SQL}\n${CREATE_PLUGIN_PUBLIC_SQL}`
+const CREATE_LATEST_SQL = `${CREATE_CORE_SQL}\n${CREATE_EDITOR_SQL}\n${CREATE_EDITOR_V2_SQL}\n${CREATE_CHANNELS_SQL}\n${CREATE_ACCESS_REQUESTS_SQL}\n${CREATE_PAGE_REVISIONS_SQL}\n${CREATE_RESOURCE_ACTIVATIONS_SQL}\n${CREATE_PLUGIN_VERSION_STATE_SQL}\n${CREATE_PLUGIN_PUBLIC_SQL}`
 
 function hasTable(db: DatabaseSync, name: string) {
   return tableNames(db).includes(name)
@@ -946,12 +987,26 @@ export function ensureConcurrencyPerfIndexes(db: DatabaseSync) {
   }
 }
 
+/** 幂等补齐 Route A 编辑器块表、结构化 AST 列与 SQLite 批注表。 */
+export function ensureEditorBlockStorageSchema(db: DatabaseSync) {
+  db.exec(CREATE_EDITOR_V2_SQL)
+  const addColumnIfMissing = (table: string, col: string, ddl: string) => {
+    if (!hasTable(db, table)) return
+    if (tableColumnNames(db, table).includes(col)) return
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`)
+  }
+  addColumnIfMissing('editor_content', 'format', `TEXT NOT NULL DEFAULT 'markdown'`)
+  addColumnIfMissing('editor_content', 'doc_json', `TEXT NOT NULL DEFAULT ''`)
+  addColumnIfMissing('page_revisions', 'doc_json', `TEXT NOT NULL DEFAULT ''`)
+}
+
 function applyLatestSchemaPatches(db: DatabaseSync) {
   rebuildPageBlockCollectionKeys(db)
   dropLegacyEditorColumns(db)
   ensurePagesPerfIndexes(db)
   ensureChannelsSchema(db)
   ensureConcurrencyPerfIndexes(db)
+  ensureEditorBlockStorageSchema(db)
 }
 
 export function createLatestSchema(db: DatabaseSync) {

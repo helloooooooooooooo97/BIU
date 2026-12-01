@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import type { Context } from 'cordis'
+import { biuSqlitePath, openAndMigrateBiu } from '@biu/host-plugin-loader/data-dir'
 import { compileSandboxSource, formatCompileReport } from '../shared/sandbox-compile.ts'
 import { CommentsStore } from './comments-store.ts'
 import { commentsCollection } from './comments-collection.ts'
@@ -44,9 +45,16 @@ export function apply(ctx: Context) {
   ctx.tools.annotate('db_file', SANDBOX_DOC_HINT)
   ctx.inject(['database'], (inner) => {
     const fsSvc = inner.get('fs') as { workspace?: { resolve?: (rel: string) => string } } | undefined
-    const file =
+    const legacyFile =
       fsSvc?.workspace?.resolve?.('.biu/editor-comments.json') ?? resolve(process.cwd(), '.biu/editor-comments.json')
-    const store = new CommentsStore().open(file)
+    const sqlitePath = fsSvc?.workspace?.resolve?.('.biu/biu.sqlite') ?? biuSqlitePath()
+    const store = new CommentsStore()
+    try {
+      const db = openAndMigrateBiu(sqlitePath)
+      store.openSqlite(db, legacyFile)
+    } catch {
+      store.open(legacyFile)
+    }
     inner.database.register(commentsCollection(store))
   })
   ctx.http.route('POST', '/api/page-sandbox/compile', async (route) => {

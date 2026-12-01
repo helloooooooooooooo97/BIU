@@ -13,6 +13,13 @@ import { BubbleMenu } from '@tiptap/react/menus'
 import type { Editor } from '@tiptap/core'
 import { NodeSelection, Selection } from '@tiptap/pm/state'
 import type { FsContentProps } from '@biu/type-file-system/ui'
+import {
+  isEditorDoc,
+  makeEditorContentPayload,
+  normalizeEditorDoc,
+  stableNodeJson,
+  type EditorDoc,
+} from '@biu/type-file-system/editor-doc'
 import { recordEditorExtensions } from './kit.ts'
 import { PageBlockHandle } from './page-block-handle.tsx'
 import { PageTableBar } from './editor-table-bar.tsx'
@@ -85,11 +92,28 @@ function persistEditorMarkdown(editor: Editor) {
   return markdownWithBlockIds(editor)
 }
 
+function serializeEditorDoc(editor: Editor): EditorDoc {
+  return normalizeEditorDoc(editor.getJSON()).doc
+}
+
 function hydrateEditorMarkdown(editor: Editor, raw: string) {
   const { text, ids } = stripBlockIdStamps(raw)
   editor.commands.setContent(encodeBlankParagraphsForParse(text), { contentType: 'markdown', emitUpdate: false })
   restoreBlankParagraphs(editor)
   applyStoredBlockIds(editor, ids)
+}
+
+function hydrateEditorContent(editor: Editor, rawMarkdown: string, structuredDoc?: EditorDoc | null) {
+  if (structuredDoc && isEditorDoc(structuredDoc)) {
+    const normalized = normalizeEditorDoc(structuredDoc).doc
+    try {
+      editor.commands.setContent(normalized, { emitUpdate: false })
+      return
+    } catch {
+      /* fall back to Markdown hydration if a schema node is incompatible */
+    }
+  }
+  hydrateEditorMarkdown(editor, rawMarkdown)
 }
 
 function asMarkdown(value: unknown) {
@@ -457,9 +481,23 @@ export function RecordEditor(props: FsContentProps) {
   return <PageDocEditor {...props} present={present} />
 }
 
-function PageDocEditor({ record, value, writable, onChange, path, status = 'ready', onRetry, present }: FsContentProps & { present: string }) {
+function PageDocEditor({
+  record,
+  value,
+  doc,
+  conflict,
+  onResolveConflict,
+  writable,
+  onChange,
+  path,
+  status = 'ready',
+  onRetry,
+  present,
+}: FsContentProps & { present: string }) {
   const source = present === 'source'
   const saved = useRef(asMarkdown(value))
+  const savedDocSig = useRef(doc && isEditorDoc(doc) ? stableNodeJson(doc) : '')
+  const baseDocRef = useRef<EditorDoc | null>(doc && isEditorDoc(doc) ? normalizeEditorDoc(doc).doc : null)
   const sourceMode = useRef(source)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const locusTimer = useRef<number | undefined>(undefined)
@@ -468,6 +506,10 @@ function PageDocEditor({ record, value, writable, onChange, path, status = 'read
   const typedAt = useRef(0)
   const valueRef = useRef(value)
   valueRef.current = value
+  const docRef = useRef(doc)
+  docRef.current = doc
+  const onChangeRef = useRef(onChange)
+  onChangeRef.current = onChange
   const hydratedId = useRef<string | null>(null)
   const sourceFind = useRef<SourceEditorHandle>(null)
   const hostRef = useRef<HTMLDivElement>(null)
@@ -486,14 +528,33 @@ function PageDocEditor({ record, value, writable, onChange, path, status = 'read
   const updateAnchorRef = useRef(comments.updateThreadAnchor)
   updateAnchorRef.current = comments.updateThreadAnchor
 
+  const commitEditorChange = (current: Editor, syncCommentAnchors = false) => {
+    if (current.isDestroyed || writableRef.current === false) return
+    const next = persistEditorMarkdown(current)
+    const nextDoc = serializeEditorDoc(current)
+    const nextSig = stableNodeJson(nextDoc)
+    if (next === saved.current && nextSig === savedDocSig.current) return
+    saved.current = next
+    savedDocSig.current = nextSig
+    onChangeRef.current?.(makeEditorContentPayload(next, nextDoc, { baseDoc: baseDocRef.current }))
+    if (syncCommentAnchors) {
+      const drifted = collectDriftedCommentAnchors(
+        current,
+        commentThreadsRef.current.map((t) => ({ id: t.root.id, status: t.root.status, anchor: t.root.anchor })),
+      )
+      for (const item of drifted) {
+        void updateAnchorRef.current(item.id, item.anchor)
+      }
+    }
+  }
+
   const editor = useEditor(
     {
       immediatelyRender: false,
       shouldRerenderOnTransaction: false,
       editable: writable !== false && status !== 'loading' && status !== 'failed',
       extensions: recordEditorExtensions(),
-      content: asMarkdown(value),
-      contentType: 'markdown',
+      content: doc && isEditorDoc(doc) ? normalizeEditorDoc(doc).doc : '',
       editorProps: {
         attributes: {
           class: 'tiptap',
@@ -552,32 +613,23 @@ function PageDocEditor({ record, value, writable, onChange, path, status = 'read
         typedAt.current = Date.now()
         if (timer.current) clearTimeout(timer.current)
         timer.current = setTimeout(() => {
+          timer.current = null
           queueMicrotask(() => {
             if (current.isDestroyed || writableRef.current === false) return
-            const next = persistEditorMarkdown(current)
-            if (next === saved.current) return
-            saved.current = next
-            onChange?.(next)
-            const drifted = collectDriftedCommentAnchors(
-              current,
-              commentThreadsRef.current.map((t) => ({ id: t.root.id, status: t.root.status, anchor: t.root.anchor })),
-            )
-            for (const item of drifted) {
-              void updateAnchorRef.current(item.id, item.anchor)
-            }
+            commitEditorChange(current, true)
           })
         }, 400)
       },
       onBlur: ({ editor: current }) => {
         if (hydratedId.current !== record.id) return
         if (writableRef.current === false) return
-        if (timer.current) clearTimeout(timer.current)
+        if (timer.current) {
+          clearTimeout(timer.current)
+          timer.current = null
+        }
         queueMicrotask(() => {
           if (current.isDestroyed || writableRef.current === false) return
-          const next = persistEditorMarkdown(current)
-          if (next === saved.current) return
-          saved.current = next
-          onChange?.(next)
+          commitEditorChange(current, false)
         })
       },
     },
@@ -612,23 +664,34 @@ function PageDocEditor({ record, value, writable, onChange, path, status = 'read
   useEffect(() => {
     if (!editor || editor.isDestroyed) return
     const md = asMarkdown(value)
+    const incomingDoc = doc && isEditorDoc(doc) ? normalizeEditorDoc(doc).doc : null
+    const incomingSig = incomingDoc ? stableNodeJson(incomingDoc) : ''
     if (hydratedId.current !== record.id) {
       if (status === 'loading' || status === 'failed') return
       hydratedId.current = record.id
-      hydrateEditorMarkdown(editor, md)
+      hydrateEditorContent(editor, md, incomingDoc)
       const stamped = persistEditorMarkdown(editor)
+      const currentDoc = serializeEditorDoc(editor)
       saved.current = stamped
-      if (stamped !== md) onChange?.(stamped)
+      savedDocSig.current = stableNodeJson(currentDoc)
+      baseDocRef.current = incomingDoc ?? currentDoc
+      // Never silently write back to the database on pure read/open!
       jumpToPending(editor, stripBlockIdStamps(stamped).text, record.id, true)
       return
     }
-    if (md === saved.current) {
+    const docMatches = incomingDoc ? incomingSig === savedDocSig.current : true
+    if (md === saved.current && docMatches) {
+      if (incomingDoc) baseDocRef.current = incomingDoc
       jumpToPending(editor, stripBlockIdStamps(md).text, record.id)
       return
     }
-    const paint = (next: string) => {
-      hydrateEditorMarkdown(editor, next)
-      saved.current = persistEditorMarkdown(editor)
+    const paint = (nextMd: string, nextDoc?: EditorDoc | null) => {
+      hydrateEditorContent(editor, nextMd, nextDoc)
+      const stamped = persistEditorMarkdown(editor)
+      const currentDoc = serializeEditorDoc(editor)
+      saved.current = stamped
+      savedDocSig.current = stableNodeJson(currentDoc)
+      baseDocRef.current = nextDoc ?? currentDoc
       jumpToPending(editor, stripBlockIdStamps(saved.current).text, record.id, true)
     }
     const canPaint = () =>
@@ -642,19 +705,21 @@ function PageDocEditor({ record, value, writable, onChange, path, status = 'read
       if (remoteTimer.current) clearTimeout(remoteTimer.current)
       const wait = () => {
         if (editor.isDestroyed) return
-        const next = asMarkdown(valueRef.current)
-        if (next === saved.current) return
+        const nextMd = asMarkdown(valueRef.current)
+        const nextDoc = docRef.current && isEditorDoc(docRef.current) ? normalizeEditorDoc(docRef.current).doc : null
+        const nextSig = nextDoc ? stableNodeJson(nextDoc) : ''
+        if (nextMd === saved.current && (!nextDoc || nextSig === savedDocSig.current)) return
         if (!canPaint()) {
           remoteTimer.current = setTimeout(wait, LOCAL_EDIT_MS)
           return
         }
-        paint(next)
+        paint(nextMd, nextDoc)
       }
       remoteTimer.current = setTimeout(wait, LOCAL_EDIT_MS)
       return
     }
-    paint(md)
-  }, [editor, record.id, value, status])
+    paint(md, incomingDoc)
+  }, [editor, record.id, value, doc, status])
 
   useEffect(() => () => {
     if (remoteTimer.current) clearTimeout(remoteTimer.current)
@@ -677,10 +742,7 @@ function PageDocEditor({ record, value, writable, onChange, path, status = 'read
     if (!timer.current) return
     clearTimeout(timer.current)
     timer.current = null
-    const next = persistEditorMarkdown(editor)
-    if (next === saved.current) return
-    saved.current = next
-    onChange?.(next)
+    commitEditorChange(editor, false)
   }, [source, editor])
 
   useEffect(() => {
@@ -688,10 +750,15 @@ function PageDocEditor({ record, value, writable, onChange, path, status = 'read
     const leavingSource = sourceMode.current && !source
     sourceMode.current = source
     if (source || !leavingSource) return
+    sourceFind.current?.flush()
     const md = asMarkdown(value)
-    hydrateEditorMarkdown(editor, md)
+    const incomingDoc = doc && isEditorDoc(doc) ? normalizeEditorDoc(doc).doc : null
+    hydrateEditorContent(editor, md, incomingDoc)
+    const currentDoc = serializeEditorDoc(editor)
     saved.current = persistEditorMarkdown(editor)
-  }, [source, editor, value])
+    savedDocSig.current = stableNodeJson(currentDoc)
+    baseDocRef.current = incomingDoc ?? currentDoc
+  }, [source, editor, value, doc])
 
   useLayoutEffect(() => {
     restorePageScroll()
@@ -709,9 +776,16 @@ function PageDocEditor({ record, value, writable, onChange, path, status = 'read
 
   useEffect(
     () => () => {
-      if (timer.current) clearTimeout(timer.current)
+      if (timer.current) {
+        clearTimeout(timer.current)
+        timer.current = null
+        const current = editorRef.current
+        if (current && !current.isDestroyed && writableRef.current !== false) {
+          commitEditorChange(current, false)
+        }
+      }
     },
-    [],
+    [record.id],
   )
 
   useEffect(() => {
@@ -1118,6 +1192,58 @@ function PageDocEditor({ record, value, writable, onChange, path, status = 'read
       onKeyDownCapture={onEditorHotkey}
     >
       <div className="page-editor-main">
+        {conflict ? (
+          <div
+            className="page-editor-conflict"
+            data-testid="page-editor-conflict"
+            role="alert"
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+              padding: '8px 12px',
+              marginBottom: '10px',
+              borderRadius: '8px',
+              border: '1px solid var(--biu-color-warning, #d97706)',
+              background: 'color-mix(in srgb, var(--biu-color-warning, #d97706) 10%, transparent)',
+              fontSize: '13px',
+            }}
+          >
+            <span>
+              正文存在并发修改冲突（{conflict.conflicts.length || 1} 处，本地 v{conflict.expectedVersion} / 远端 v{conflict.actualVersion}），已保留你的本地编辑
+            </span>
+            <div style={{ display: 'flex', gap: '6px' }}>
+              {conflict.mergedPreview ? (
+                <button
+                  type="button"
+                  className="page-editor-retry"
+                  data-testid="page-editor-conflict-merge"
+                  onClick={() => onResolveConflict?.('apply-merged')}
+                >
+                  应用合并结果
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="page-editor-retry"
+                data-testid="page-editor-conflict-keep-local"
+                onClick={() => onResolveConflict?.('keep-local')}
+              >
+                保留本地并覆盖
+              </button>
+              <button
+                type="button"
+                className="page-editor-retry"
+                data-testid="page-editor-conflict-take-remote"
+                onClick={() => onResolveConflict?.('take-remote')}
+              >
+                采用远端最新
+              </button>
+            </div>
+          </div>
+        ) : null}
         <div hidden={!source}>
           {source ? (
             <Suspense fallback={null}>

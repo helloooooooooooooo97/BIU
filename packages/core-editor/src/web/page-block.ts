@@ -124,12 +124,19 @@ export const pageBlock = Node.create({
   },
 
   parseMarkdown: (token, helpers) => {
-    const kind = String(token.attributes?.kind ?? 'card')
-    const plugin = String(token.attributes?.plugin ?? '')
-    const id = isPageBlockId(token.attributes?.id) ? String(token.attributes.id) : createPageBlockId()
+    const attrs = (token.attributes ?? {}) as Record<string, unknown>
+    const kind = String(attrs.kind ?? 'card')
+    const plugin = String(attrs.plugin ?? '')
+    const id = isPageBlockId(attrs.id) ? String(attrs.id) : createPageBlockId()
     const extras: Record<string, unknown> = {}
-    if (typeof token.attributes?.deck === 'boolean') extras.deck = token.attributes.deck
-    if (typeof token.attributes?.height === 'number') extras.height = token.attributes.height
+    if (typeof attrs.title === 'string' && attrs.title.trim()) extras.title = attrs.title.trim()
+    if (typeof attrs.deck === 'boolean') extras.deck = attrs.deck
+    if (typeof attrs.width === 'number' || (typeof attrs.width === 'string' && attrs.width.trim())) {
+      extras.width = attrs.width
+    }
+    if (typeof attrs.height === 'number' || (typeof attrs.height === 'string' && attrs.height.trim())) {
+      extras.height = attrs.height
+    }
     const data = parsePageBlockData(kind, String(token.content ?? ''), extras)
     return helpers.createNode('editorBlock', { kind, plugin, id, data })
   },
@@ -147,7 +154,7 @@ export const pageBlock = Node.create({
     name: 'editorBlock',
     level: 'block',
     start(src) {
-      return src.match(/^:::(?:editorBlock|pageBlock)/m)?.index ?? -1
+      return src.match(/^:{3,}(?:editorBlock|pageBlock)/m)?.index ?? -1
     },
     tokenize(src) {
       const taken = takePageBlockFence(src)

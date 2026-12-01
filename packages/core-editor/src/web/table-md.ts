@@ -1,7 +1,8 @@
 import { takePageBlockFence } from './page-block-meta.ts'
+import { takeCodeFence } from './code-md.ts'
 
-const OPEN = /^:::([a-zA-Z][\w-]*)(?:\s+\{([^}]*)\})?\s*(?:<!--.*?-->\s*)?$/
-const CLOSE = /^:::\s*(?:<!--.*?-->\s*)?$/
+const OPEN = /^:{3,}([a-zA-Z][\w-]*)(?:\s+\{([^}]*)\})?\s*(?:<!--.*?-->\s*)?$/
+const CLOSE = /^:{3,}\s*(?:<!--.*?-->\s*)?$/
 const GLUED = /^(:+)((?:row|th|td|cell)(?:\s+\{[^}]*\})?)\s*(?:<!--.*?-->\s*)?$/
 
 export type TableFenceCellAttrs = {
@@ -140,6 +141,14 @@ export function takeTableFence(src: string) {
     if (open) {
       if ((open[1] === 'editorBlock' || open[1] === 'pageBlock') && cell) {
         const taken = takePageBlockFence(lines.slice(i).join('\n'))
+        if (taken) {
+          for (const part of taken.raw.split('\n')) pushCellLine(part)
+          i += taken.raw.split('\n').length - 1
+          continue
+        }
+      }
+      if (open[1] === 'code' && cell) {
+        const taken = takeCodeFence(lines.slice(i).join('\n'))
         if (taken) {
           for (const part of taken.raw.split('\n')) pushCellLine(part)
           i += taken.raw.split('\n').length - 1

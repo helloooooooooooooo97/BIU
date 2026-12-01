@@ -298,3 +298,70 @@ test('page editor shows retry when content failed to load', () => {
   assert.equal(retries, 1)
 })
 
+test('Route A: opening a page does not silently call onChange on read, and hydrates directly from structured doc AST', async () => {
+  let changeCalls = 0
+  const doc = {
+    type: 'doc' as const,
+    content: [
+      { type: 'heading', attrs: { level: 1, blockId: 'head1111' }, content: [{ type: 'text', text: 'AST 直出标题' }] },
+      { type: 'paragraph', attrs: { blockId: 'para2222' } },
+      { type: 'paragraph', attrs: { blockId: 'para3333' }, content: [{ type: 'text', text: '    四空格缩进保留' }] },
+    ],
+  }
+  const { container } = render(
+    <RecordEditor
+      path="/pages/ast1"
+      record={{ id: 'ast1' }}
+      field="notes"
+      spec={{ type: 'file', label: '正文', writable: true }}
+      value={'# AST 直出标题'}
+      doc={doc}
+      writable
+      onChange={() => {
+        changeCalls += 1
+      }}
+    />,
+  )
+  await waitFor(() => {
+    assert.equal(container.querySelector('h1')?.textContent?.trim(), 'AST 直出标题')
+  })
+  assert.match(container.textContent ?? '', /四空格缩进保留/)
+  assert.equal(changeCalls, 0)
+})
+
+test('Route A: conflict banner preserves local work and dispatches explicit resolution strategies', async () => {
+  const chosen: string[] = []
+  const { container } = render(
+    <RecordEditor
+      path="/pages/conf1"
+      record={{ id: 'conf1' }}
+      field="notes"
+      spec={{ type: 'file', label: '正文', writable: true }}
+      value={'本地内容'}
+      conflict={{
+        path: '/pages/conf1',
+        expectedVersion: 1,
+        actualVersion: 2,
+        localBody: '本地内容',
+        localDoc: null,
+        remoteBody: '远端内容',
+        remoteDoc: null,
+        conflicts: [{ blockId: 'b1111111', reason: 'both-modified' }],
+        mergedPreview: {
+          type: 'doc',
+          content: [{ type: 'paragraph', attrs: { blockId: 'b1111111' }, content: [{ type: 'text', text: '合并内容' }] }],
+        },
+      }}
+      onResolveConflict={(strategy) => chosen.push(strategy)}
+      writable
+    />,
+  )
+  await waitFor(() => {
+    assert.ok(container.querySelector('[data-testid="page-editor-conflict"]'))
+  })
+  fireEvent.click(container.querySelector('[data-testid="page-editor-conflict-merge"]')!)
+  fireEvent.click(container.querySelector('[data-testid="page-editor-conflict-keep-local"]')!)
+  fireEvent.click(container.querySelector('[data-testid="page-editor-conflict-take-remote"]')!)
+  assert.deepEqual(chosen, ['apply-merged', 'keep-local', 'take-remote'])
+})
+

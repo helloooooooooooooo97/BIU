@@ -2,7 +2,7 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Editor } from '@tiptap/core'
 import { recordEditorExtensions } from './kit.ts'
-import { applyStoredBlockIds, listDocBlocks, markdownWithBlockIds, stripBlockIdStamps } from './block-id.ts'
+import { applyStoredBlockIds, encodeBlankParagraphsForParse, listDocBlocks, markdownWithBlockIds, restoreBlankParagraphs, stripBlockIdStamps } from './block-id.ts'
 import { comparePageBlocks } from './filter-plugin.ts'
 
 function editorOf(markdown: string) {
@@ -70,4 +70,109 @@ test('page sort ranks blocks by title or kind without rewriting ids', () => {
   assert.equal(comparePageBlocks(a, b, 'title-asc') < 0, false)
   assert.equal(comparePageBlocks(a, b, 'title-desc') < 0, true)
   assert.equal(comparePageBlocks(b, a, 'kind') < 0, true)
+})
+
+test('Route A fix: mixed paragraph + codeBlock + editorBlock + paragraph never shifts blockIds on reload', () => {
+  const md = [
+    '首段 <!-- biu:para1111 -->',
+    '',
+    ':::code {lang=ts id=code2222}',
+    'const x = "<!-- biu:fake9999 -->"',
+    ':::',
+    '',
+    ':::editorBlock {kind=sandbox plugin=page-sandbox id=sand3333 title="面板" width=80% height=420px}',
+    '{"file":"assets/demo.jsx"}',
+    ':::',
+    '',
+    '尾段 <!-- biu:para4444 -->',
+  ].join('\n')
+
+  const { text, ids } = stripBlockIdStamps(md)
+  assert.deepEqual(ids, ['para1111', 'para4444'])
+  assert.match(text, /<!-- biu:fake9999 -->/)
+
+  const editor = editorOf('')
+  editor.commands.setContent(encodeBlankParagraphsForParse(text), { contentType: 'markdown', emitUpdate: false })
+  restoreBlankParagraphs(editor)
+  applyStoredBlockIds(editor, ids)
+
+  const blocks = listDocBlocks(editor.state.doc)
+  assert.deepEqual(
+    blocks.map((b) => ({ kind: b.kind, id: b.id })),
+    [
+      { kind: 'paragraph', id: 'para1111' },
+      { kind: 'codeBlock', id: 'code2222' },
+      { kind: 'editorBlock', id: 'sand3333' },
+      { kind: 'paragraph', id: 'para4444' },
+    ],
+  )
+  // Also verify title/width/height survive parseMarkdown without loss!
+  const sandboxNode = editor.getJSON().content?.find((n) => n.type === 'editorBlock')
+  const sandboxData = sandboxNode?.attrs?.data as Record<string, unknown>
+  assert.equal(sandboxData.title, '面板')
+  assert.equal(sandboxData.width, '80%')
+  assert.equal(sandboxData.height, '420px')
+  editor.destroy()
+})
+
+test('Route A fix: blank lines and indented lines inside :::table do not leak zero-width sentinels', () => {
+  const md = [
+    ':::table',
+    '',
+    ':::row',
+    '',
+    ':::td',
+    '单元格第一行',
+    '',
+    '',
+    '  缩进行',
+    ':::',
+    '',
+    ':::td',
+    '右格',
+    ':::',
+    '',
+    ':::',
+    '',
+    ':::',
+  ].join('\n')
+  const editor = editorOf('')
+  editor.commands.setContent(encodeBlankParagraphsForParse(md), { contentType: 'markdown', emitUpdate: false })
+  restoreBlankParagraphs(editor)
+  const out = editor.getMarkdown()
+  assert.equal(out.includes('\u200BBIU_'), false)
+  editor.destroy()
+})
+
+test('Route A fix: two :::code fences separated by a normal paragraph do not swallow the paragraph', () => {
+  const md = [
+    ':::code {lang=ts id=codeaaaa}',
+    'const a = 1',
+    ':::',
+    '',
+    '中间普通正文段落',
+    '',
+    ':::code {lang=ts id=codebbbb}',
+    'const b = 2',
+    ':::',
+  ].join('\n')
+  const editor = editorOf(md)
+  const types = (editor.getJSON().content ?? []).map((n) => n.type)
+  assert.deepEqual(types, ['codeBlock', 'paragraph', 'codeBlock'])
+  assert.match(editor.getHTML(), /<p>中间普通正文段落<\/p>/)
+  editor.destroy()
+})
+
+test('Route A fix: valid LaTeX backslash escapes survive markdown roundtrip intact', () => {
+  const md = '行内 $a\\_b + \\[c\\]$ 与块级\n\n$$\nx \\\\ [10pt] y\\_z\n$$'
+  const editor = editorOf(md)
+  const latexes: string[] = []
+  editor.state.doc.descendants((node) => {
+    if (node.type.name === 'inlineMath' || node.type.name === 'blockMath') {
+      latexes.push(String(node.attrs.latex ?? ''))
+    }
+  })
+  assert.ok(latexes.some((l) => l.includes('\\_')))
+  assert.ok(latexes.some((l) => l.includes('\\[')))
+  editor.destroy()
 })

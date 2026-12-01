@@ -1,7 +1,7 @@
 import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
 import { recordBuiltinValues } from '@biu/type-file-system'
-import { parsePageBlockRecordId, patchPageBlockMarkdown } from '@biu/core-editor/host'
-import { readEditorContent, writeEditorContent } from '@biu/host-plugin-loader/data-dir'
+import { parsePageBlockRecordId } from '@biu/core-editor/host'
+import { patchEditorBlock } from '@biu/host-plugin-loader/data-dir'
 import type { PagesStore } from './store.ts'
 import { PageBlocksIndex } from './page-blocks-index.ts'
 
@@ -116,9 +116,6 @@ export function pageBlocksCollection(store: PagesStore, index: PageBlocksIndex):
         return hydrated
       }
       const db = await store.sqlite()
-      const current = parsed.collection === '/pages'
-        ? (await store.get(parsed.pageId))?.notes ?? ''
-        : readEditorContent(db, parsed.collection, parsed.pageId)
       if (parsed.collection === '/pages' && !(await store.get(parsed.pageId))) {
         throw new Error(`unknown page: ${parsed.pageId}`)
       }
@@ -129,17 +126,16 @@ export function pageBlocksCollection(store: PagesStore, index: PageBlocksIndex):
       if ('deck' in patch) extras.deck = patch.deck
       if ('width' in patch) extras.width = patch.width
       if ('height' in patch) extras.height = patch.height
-      const notes = patchPageBlockMarkdown(current, parsed.blockId, {
+      patchEditorBlock(db, parsed.collection, parsed.pageId, parsed.blockId, {
         plugin: typeof patch.plugin === 'string' ? patch.plugin : undefined,
         data: Object.keys(extras).length ? extras : undefined,
         replace: patch.replace === true,
       })
       if (parsed.collection === '/pages') {
-        const next = await store.update(parsed.pageId, { notes })
+        const next = await store.update(parsed.pageId, { updatedAt: Date.now() }, { persistContent: false })
         await index.reindexPage(next)
       } else {
-        writeEditorContent(db, parsed.collection, parsed.pageId, notes)
-        await index.reindexRecord(parsed.collection, parsed.pageId, { body: notes })
+        await index.reindexRecord(parsed.collection, parsed.pageId)
       }
       const row = await index.get(id)
       if (!row) throw new Error(`unknown pageBlock: ${id}`)

@@ -9,7 +9,8 @@
     ".": "./src/index.ts",
     "./ui": "./src/ui.ts",
     "./record-views": "./src/record-views.ts",
-    "./asset-ref": "./src/asset-ref.ts"
+    "./asset-ref": "./src/asset-ref.ts",
+    "./editor-doc": "./src/editor-doc.ts"
   },
   "peerDependencies": {
     "cordis": "4.0.0-rc.8",

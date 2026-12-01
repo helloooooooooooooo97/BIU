@@ -2,9 +2,10 @@ import { unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { assetNamesFromHtml, assetNamesFromMarkdown, collectAssetNames } from '@biu/type-file-system/asset-ref'
+import { collectBlockDataAssetNames, extractDocAssets, isEditorDoc } from '@biu/type-file-system/editor-doc'
 import { listCasAssetFiles, listDocAssetFiles } from './adopt-cas-assets.ts'
 import { hasEditorContent } from './editor-content.ts'
-import { tableNames } from './biu-schema.ts'
+import { tableColumnNames, tableNames } from './biu-schema.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
@@ -58,8 +59,66 @@ function scanBodies(db: DatabaseSync, live: Set<string>) {
     }
   }
   if (hasEditorContent(db)) {
-    for (const row of db.prepare('SELECT body FROM editor_content').all() as Array<{ body?: string }>) {
+    const cols = tableColumnNames(db, 'editor_content')
+    if (cols.includes('doc_json')) {
+      for (const row of db.prepare('SELECT body, doc_json FROM editor_content').all() as Array<{
+        body?: string
+        doc_json?: string
+      }>) {
+        addPrecise(live, row.body ?? '')
+        if (row.doc_json) {
+          try {
+            const parsed = JSON.parse(row.doc_json) as unknown
+            if (isEditorDoc(parsed)) {
+              for (const name of extractDocAssets(parsed).contentAssets) live.add(name)
+            }
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    } else {
+      for (const row of db.prepare('SELECT body FROM editor_content').all() as Array<{ body?: string }>) {
+        addPrecise(live, row.body ?? '')
+      }
+    }
+  }
+  if (tables.has('editor_blocks')) {
+    for (const row of db
+      .prepare('SELECT kind, plugin, attrs_json, content_json FROM editor_blocks')
+      .all() as Array<{ kind?: string; plugin?: string; attrs_json?: string; content_json?: string }>) {
+      if (row.attrs_json) {
+        try {
+          const attrs = JSON.parse(row.attrs_json) as Record<string, unknown>
+          for (const name of collectBlockDataAssetNames(row.kind ?? '', row.plugin ?? '', attrs.data ?? attrs)) {
+            live.add(name)
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+      if (row.content_json) {
+        for (const name of collectAssetNames(row.content_json)) live.add(name)
+      }
+    }
+  }
+  if (tables.has('page_revisions')) {
+    const revCols = tableColumnNames(db, 'page_revisions')
+    const sql = revCols.includes('doc_json')
+      ? 'SELECT body, doc_json FROM page_revisions'
+      : 'SELECT body FROM page_revisions'
+    for (const row of db.prepare(sql).all() as Array<{ body?: string; doc_json?: string }>) {
       addPrecise(live, row.body ?? '')
+      if (row.doc_json) {
+        try {
+          const parsed = JSON.parse(row.doc_json) as unknown
+          if (isEditorDoc(parsed)) {
+            for (const name of extractDocAssets(parsed).contentAssets) live.add(name)
+          }
+        } catch {
+          /* ignore */
+        }
+      }
     }
   }
   if (tables.has('record_banners')) {

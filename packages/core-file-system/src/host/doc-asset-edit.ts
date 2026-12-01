@@ -46,8 +46,37 @@ export type DocAssetEditHost = {
     field: string
     value: unknown
     version?: number
+    doc?: unknown
+    format?: string
   }>
-  writeContent(path: string, value: unknown, expectedVersion?: number): Promise<unknown>
+  writeContent(
+    path: string,
+    value: unknown,
+    expectedVersion?: number,
+    opts?: { skipRevision?: boolean; doc?: unknown; baseDoc?: unknown; force?: boolean },
+  ): Promise<unknown>
+  listContentBlocks?(path: string): Promise<Array<{
+    blockId: string
+    rank: number
+    type: string
+    kind: string
+    plugin: string
+    textPlain: string
+    markdown: string
+  }>>
+  mutateContentBlock?(
+    path: string,
+    input: {
+      op: 'replace_block' | 'insert_block' | 'delete_block' | 'patch_block'
+      blockId?: string
+      afterBlockId?: string
+      markdown?: string
+      plugin?: string
+      data?: Record<string, unknown>
+      replace?: boolean
+    },
+    expectedVersion?: number,
+  ): Promise<{ blockId?: string; rank?: number; version?: number }>
   contentTitle(path: string): Promise<string>
   assertLiveRecord(
     spec: CollectionSpec,
@@ -144,6 +173,83 @@ export async function executeEditContent(
       total: out.total,
       headings: out.headings,
       text: out.text,
+    }
+  }
+  if (command === 'blocks') {
+    const blocks = host.listContentBlocks ? await host.listContentBlocks(current.path) : []
+    return {
+      kind: 'content' as const,
+      path: current.path,
+      field: current.field,
+      command,
+      version: current.version,
+      blocks: blocks.map((b) => ({
+        blockId: b.blockId,
+        rank: b.rank,
+        type: b.type,
+        ...(b.kind ? { kind: b.kind } : {}),
+        ...(b.plugin ? { plugin: b.plugin } : {}),
+        summary: b.textPlain.replace(/\s+/g, ' ').trim().slice(0, 120),
+      })),
+    }
+  }
+  if (
+    command === 'replace_block' ||
+    command === 'insert_block' ||
+    command === 'delete_block' ||
+    command === 'patch_block'
+  ) {
+    if (!host.mutateContentBlock) throw new Error(`${command} is not supported on this host`)
+    const blockId = String(args.block_id ?? args.blockId ?? '').trim()
+    const afterBlockId = String(args.after_block_id ?? args.afterBlockId ?? '').trim()
+    let incomingMd: string | undefined
+    if (command === 'replace_block' || command === 'insert_block') {
+      incomingMd = stripMentionLabels(await resolveIncomingText(command, args))
+    }
+    let patchData: Record<string, unknown> | undefined
+    if (command === 'patch_block' && args.data !== undefined) {
+      if (typeof args.data === 'string' && args.data.trim()) {
+        const parsed = JSON.parse(args.data) as unknown
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('patch_block data must be a JSON object')
+        }
+        patchData = parsed as Record<string, unknown>
+      } else if (args.data && typeof args.data === 'object' && !Array.isArray(args.data)) {
+        patchData = args.data as Record<string, unknown>
+      } else {
+        throw new Error('patch_block data must be a JSON object')
+      }
+    }
+    const mutated = await host.mutateContentBlock(
+      current.path,
+      {
+        op: command,
+        blockId: blockId || undefined,
+        afterBlockId: afterBlockId || undefined,
+        markdown: incomingMd,
+        plugin: typeof args.plugin === 'string' ? args.plugin : undefined,
+        data: patchData,
+        replace: args.replace === true,
+      },
+      current.version,
+    )
+    const written = await host.content(current.path)
+    const after = asContentText(written.value)
+    const title = await host.contentTitle(current.path)
+    await host.recordContentEdit?.(current.path, text, after, title)
+    return {
+      kind: 'content' as const,
+      path: current.path,
+      field: current.field,
+      command,
+      ok: true as const,
+      ...(mutated.blockId ? { block_id: mutated.blockId } : {}),
+      ...(mutated.rank != null ? { rank: mutated.rank } : {}),
+      ...(mutated.version != null ? { version: mutated.version } : {}),
+      replaced: undefined as number | undefined,
+      start_line: undefined as number | undefined,
+      end_line: undefined as number | undefined,
+      text: undefined as string | undefined,
     }
   }
   if (command === 'view') {

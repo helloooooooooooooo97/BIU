@@ -3,11 +3,23 @@ import {
   dataHome,
   dataPath,
   currentAccountId,
+  deleteEditorContent,
+  listEditorBlocks,
+  mutateEditorBlock,
+  patchEditorBlock,
   readEditorContent,
   readEditorContentRecord,
+  readEditorDocRecord,
   writeEditorContent,
   ASSET_GC_INTERVAL_MS,
 } from '@biu/host-plugin-loader/data-dir'
+import {
+  isEditorContentPayload,
+  isEditorDoc,
+  parseMarkdownBlocks,
+  type EditorBlockRow,
+  type EditorDoc,
+} from '@biu/type-file-system/editor-doc'
 import { getAccountPort, getBlobPort } from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-plugin-loader/runtime'
 import { getAccountService } from '@biu/host-account'
@@ -2803,6 +2815,10 @@ export class DatabaseService extends Service implements Database {
       return { kind: 'deleted' as const, path: spec.path, ids, trash: true }
     }
     await spec.remove({ ids })
+    if (isEditorContentSpec(spec)) {
+      const db = this.tags.ensure()
+      for (const id of ids) deleteEditorContent(db, spec.path, String(id))
+    }
     // 彻底删除父记录后，系统级解绑所有因权限不足等原因幸存的子记录（清空 parentId 与 parent_record_id），杜绝死链接。
     if (parentKey && ids.length) {
       const authorization = this.authorization()
@@ -3044,7 +3060,15 @@ export class DatabaseService extends Service implements Database {
     }
   }
 
-  async content(path: string): Promise<{ kind: 'content'; path: string; field: string; value: unknown; version?: number }> {
+  async content(path: string): Promise<{
+    kind: 'content'
+    path: string
+    field: string
+    value: unknown
+    version?: number
+    doc?: EditorDoc | null
+    format?: 'doc-v1' | 'markdown'
+  }> {
     const rewritten = this.rewriteOverviewRecordPath(path)
     if (rewritten) return this.content(rewritten)
     const parts = splitPath(path)
@@ -3058,7 +3082,7 @@ export class DatabaseService extends Service implements Database {
     this.assertLiveRecord(spec, record.id, 'resource:read', record)
     if (!schema.fields[field]) throw new Error(`no content field: ${field}`)
     const editorContent = isEditorContentSpec(spec)
-      ? readEditorContentRecord(this.tags.ensure(), spec.path, record.id)
+      ? readEditorDocRecord(this.tags.ensure(), spec.path, record.id)
       : null
     const value = editorContent ? editorContent.body : (record[field] ?? null)
     return {
@@ -3066,11 +3090,22 @@ export class DatabaseService extends Service implements Database {
       path: `${spec.path}/${record.id}`,
       field,
       value,
-      ...(editorContent ? { version: editorContent.version } : {}),
+      ...(editorContent
+        ? {
+            version: editorContent.version,
+            format: editorContent.format,
+            ...(editorContent.doc ? { doc: editorContent.doc } : {}),
+          }
+        : {}),
     }
   }
 
-  async writeContent(path: string, value: unknown, expectedVersion?: number, opts?: { skipRevision?: boolean }) {
+  async writeContent(
+    path: string,
+    value: unknown,
+    expectedVersion?: number,
+    opts?: { skipRevision?: boolean; doc?: unknown; baseDoc?: unknown; force?: boolean },
+  ) {
     const normalized = normalizeCollectionPath(path)
     return this.serializeContentWrite(normalized, () => this.writeContentNow(path, value, expectedVersion, opts))
   }
@@ -3079,8 +3114,18 @@ export class DatabaseService extends Service implements Database {
     path: string,
     value: unknown,
     expectedVersion?: number,
-    opts?: { skipRevision?: boolean },
-  ): Promise<{ kind: 'content'; path: string; field: string; value: unknown; updatedAt: number; version?: number }> {
+    opts?: { skipRevision?: boolean; doc?: unknown; baseDoc?: unknown; force?: boolean },
+  ): Promise<{
+    kind: 'content'
+    path: string
+    field: string
+    value: unknown
+    updatedAt: number
+    version?: number
+    doc?: EditorDoc | null
+    format?: 'doc-v1' | 'markdown'
+    merged?: boolean
+  }> {
     const rewritten = this.rewriteOverviewRecordPath(path)
     if (rewritten) return this.writeContentNow(rewritten, value, expectedVersion, opts)
     const parts = splitPath(path)
@@ -3094,9 +3139,23 @@ export class DatabaseService extends Service implements Database {
     if (!existing) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
     this.assertLiveRecord(spec, existing.id, 'resource:update', existing)
     if (!schema.fields[field]) throw new Error(`no content field: ${field}`)
-    const persisted = typeof value === 'string' ? stripMentionLabels(value) : value
+    const payload = isEditorContentPayload(value) ? value : null
+    const rawValue = payload ? payload.body : value
+    const rawDoc = payload ? payload.doc : opts?.doc
+    const rawBaseDoc = payload ? payload.baseDoc : opts?.baseDoc
+    const force = Boolean(payload?.force || opts?.force)
+    const doc = isEditorDoc(rawDoc) ? rawDoc : null
+    const baseDoc = isEditorDoc(rawBaseDoc) ? rawBaseDoc : null
+    const persisted = typeof rawValue === 'string' ? stripMentionLabels(rawValue) : rawValue
+    let merged = false
     if (isEditorContentSpec(spec)) {
-      writeEditorContent(this.tags.ensure(), spec.path, parts[1]!, String(persisted ?? ''), { expectedVersion })
+      const written = writeEditorContent(this.tags.ensure(), spec.path, parts[1]!, String(persisted ?? ''), {
+        expectedVersion: force ? undefined : expectedVersion,
+        doc,
+        baseDoc,
+        skipMerge: force,
+      })
+      merged = Boolean(written.merged)
     }
     const patch = this.collectionCanUpdate(spec)
       ? pickWritablePatch(schema, { [field]: persisted })
@@ -3106,7 +3165,7 @@ export class DatabaseService extends Service implements Database {
     this.refreshContentRefs(spec, this.withBanner(spec, record))
     this.notifyContent(`${spec.path}/${record.id}`)
     const editorContent = isEditorContentSpec(spec)
-      ? readEditorContentRecord(this.tags.ensure(), spec.path, record.id)
+      ? readEditorDocRecord(this.tags.ensure(), spec.path, record.id)
       : null
     if (spec.path === PAGES_COLLECTION_PATH && !opts?.skipRevision) {
       const fields = this.snapshotPageFields(spec, record)
@@ -3116,6 +3175,7 @@ export class DatabaseService extends Service implements Database {
         op: 'content',
         title: String(fields.title ?? record.title ?? ''),
         body: nextBody,
+        docJson: editorContent?.doc ? JSON.stringify(editorContent.doc) : '',
         fields,
       })
     }
@@ -3125,8 +3185,123 @@ export class DatabaseService extends Service implements Database {
       field,
       value: editorContent ? editorContent.body : (record[field] ?? null),
       updatedAt: Math.max(Number(record.updatedAt) || 0, Date.now()),
-      ...(editorContent ? { version: editorContent.version } : {}),
+      ...(editorContent
+        ? {
+            version: editorContent.version,
+            format: editorContent.format,
+            ...(editorContent.doc ? { doc: editorContent.doc } : {}),
+          }
+        : {}),
+      ...(merged ? { merged: true } : {}),
     }
+  }
+
+  async listContentBlocks(path: string): Promise<EditorBlockRow[]> {
+    const rewritten = this.rewriteOverviewRecordPath(path)
+    if (rewritten) return this.listContentBlocks(rewritten)
+    const parts = splitPath(path)
+    if (parts.length !== 2) throw new Error(`cannot list blocks: ${normalizeCollectionPath(path)}`)
+    const spec = this.collection(`/${parts[0]}`)
+    if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
+    const record = await spec.get(parts[1]!)
+    if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
+    this.assertLiveRecord(spec, record.id, 'resource:read', record)
+    const db = this.tags.ensure()
+    const rows = listEditorBlocks(db, spec.path, record.id)
+    if (rows.length > 0) return rows
+    const stored = readEditorDocRecord(db, spec.path, record.id)
+    if (!stored.body) return []
+    const parsed = parseMarkdownBlocks(stored.body)
+    return parsed.doc.content.map((node, rank) => ({
+      blockId: String(node.attrs?.blockId ?? node.attrs?.id ?? ''),
+      parentId: '',
+      rank,
+      type: node.type,
+      kind: node.type === 'editorBlock' ? String(node.attrs?.kind ?? 'card') : '',
+      plugin: node.type === 'editorBlock' ? String(node.attrs?.plugin ?? '') : '',
+      attrs: node.attrs ?? {},
+      content: node.content ?? [],
+      textPlain: (node.content ?? []).map((c) => c.text ?? '').join(''),
+      markdown: parsed.rawBlocks.get(String(node.attrs?.blockId ?? '')) ?? '',
+    }))
+  }
+
+  async mutateContentBlock(
+    path: string,
+    input: {
+      op: 'replace_block' | 'insert_block' | 'delete_block' | 'patch_block'
+      blockId?: string
+      afterBlockId?: string
+      markdown?: string
+      plugin?: string
+      data?: Record<string, unknown>
+      replace?: boolean
+    },
+    expectedVersion?: number,
+  ) {
+    const normalized = normalizeCollectionPath(path)
+    return this.serializeContentWrite(normalized, async () => {
+      const rewritten = this.rewriteOverviewRecordPath(path)
+      const target = rewritten || path
+      const parts = splitPath(target)
+      if (parts.length !== 2) throw new Error(`cannot mutate block: ${normalizeCollectionPath(target)}`)
+      const spec = this.collection(`/${parts[0]}`)
+      if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
+      if (!spec.update) throw new Error(`collection cannot update: ${spec.path}`)
+      const existing = await spec.get(parts[1]!)
+      if (!existing) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
+      this.assertLiveRecord(spec, existing.id, 'resource:update', existing)
+      const db = this.tags.ensure()
+      let blockId = input.blockId ?? ''
+      let rank: number | undefined
+      let version: number | undefined
+      if (input.op === 'patch_block') {
+        if (!input.blockId) throw new Error('block_id is required for patch_block')
+        const res = patchEditorBlock(
+          db,
+          spec.path,
+          existing.id,
+          input.blockId,
+          { plugin: input.plugin, data: input.data, replace: input.replace },
+          { expectedVersion },
+        )
+        version = res.version
+      } else {
+        const res = mutateEditorBlock(
+          db,
+          spec.path,
+          existing.id,
+          input.op === 'delete_block'
+            ? { op: 'delete_block', blockId: String(input.blockId ?? '') }
+            : input.op === 'replace_block'
+              ? { op: 'replace_block', blockId: String(input.blockId ?? ''), markdown: input.markdown }
+              : { op: 'insert_block', afterBlockId: input.afterBlockId, markdown: input.markdown },
+          { expectedVersion },
+        )
+        blockId = res.blockId
+        rank = res.rank
+        version = res.version
+      }
+      const latest = readEditorDocRecord(db, spec.path, existing.id)
+      const schema = schemaFor(spec)
+      const field = schema.contentField ?? 'content'
+      const record = await spec.update(existing.id, { [field]: latest.body }, { persistContent: false })
+      await this.stampActor(spec.path, record.id)
+      this.refreshContentRefs(spec, this.withBanner(spec, record))
+      this.notifyContent(`${spec.path}/${record.id}`)
+      if (spec.path === PAGES_COLLECTION_PATH) {
+        const fields = this.snapshotPageFields(spec, record)
+        await this.recordPageRevisionSafe({
+          recordId: record.id,
+          op: 'content',
+          title: String(fields.title ?? record.title ?? ''),
+          body: latest.body,
+          docJson: latest.doc ? JSON.stringify(latest.doc) : '',
+          fields,
+        })
+      }
+      return { blockId, rank, version, value: latest.body, ...(latest.doc ? { doc: latest.doc } : {}) }
+    })
   }
 
   private snapshotPageFields(spec: CollectionSpec, row: DbRecord): Record<string, unknown> {
@@ -3213,6 +3388,7 @@ export class DatabaseService extends Service implements Database {
     op: PageRevisionOp
     title: string
     body: string
+    docJson?: string
     fields: Record<string, unknown>
     changes?: PageRevisionFieldChange[]
     restoreFromVersion?: number
@@ -3287,7 +3463,20 @@ export class DatabaseService extends Service implements Database {
       record = { ...record, tag: this.persistRecordTag(spec, record.id, pruned, record) }
     }
 
-    await this.writeContent(`${PAGES_COLLECTION_PATH}/${current.id}`, rev.body, undefined, { skipRevision: true })
+    let restoredDoc: EditorDoc | null = null
+    if (rev.docJson) {
+      try {
+        const parsed = JSON.parse(rev.docJson) as unknown
+        if (isEditorDoc(parsed)) restoredDoc = parsed
+      } catch {
+        /* ignore */
+      }
+    }
+    await this.writeContent(`${PAGES_COLLECTION_PATH}/${current.id}`, rev.body, undefined, {
+      skipRevision: true,
+      doc: restoredDoc,
+      force: true,
+    })
     await this.stampActor(spec.path, record.id)
     this.indexTagRecord(spec, this.decorateRecord(spec, record))
     this.refreshContentRefs(spec, this.withBanner(spec, record))
@@ -3332,7 +3521,9 @@ export class DatabaseService extends Service implements Database {
     return {
       collection: (pathOrId) => this.collection(pathOrId),
       content: (path) => this.content(path),
-      writeContent: (path, value, expectedVersion) => this.writeContent(path, value, expectedVersion),
+      writeContent: (path, value, expectedVersion, opts) => this.writeContent(path, value, expectedVersion, opts),
+      listContentBlocks: (path) => this.listContentBlocks(path),
+      mutateContentBlock: (path, input, expectedVersion) => this.mutateContentBlock(path, input, expectedVersion),
       contentTitle: (path) => this.contentTitle(path),
       assertLiveRecord: (spec, id, action, record) => this.assertLiveRecord(spec, id, action, record),
       tags: this.tags,

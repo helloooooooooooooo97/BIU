@@ -26,6 +26,7 @@ import {
   upsertAttachmentRow,
   writeEditorContent,
   readEditorContent,
+  deleteEditorContent,
   gcCasAssets,
   ASSET_GC_GRACE_MS as SHARED_ASSET_GC_GRACE_MS,
   workspaceFromSqlite,
@@ -301,6 +302,7 @@ export class PagesStore {
     const db = await this.openDb()
     const info = db.prepare('DELETE FROM pages WHERE id = ?').run(id)
     if (!info.changes) throw new Error(`unknown page: ${id}`)
+    deleteEditorContent(db, '/pages', id)
     try {
       await unlink(this.fs.resolve(pageRel(id)))
     } catch {
