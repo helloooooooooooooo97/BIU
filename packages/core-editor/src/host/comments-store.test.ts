@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { isAllocatedRecordId } from '@biu/type-file-system'
+import { openAndMigrateBiu } from '@biu/host-plugin-loader/data-dir'
 import { CommentsStore } from './comments-store.ts'
 import { commentsCollection } from './comments-collection.ts'
 
@@ -67,4 +68,49 @@ test('commentsCollection hides from sidebar by default and filters by targetPath
   const listA = await col.list!({ filter: { targetPath: '/pages/a' } })
   assert.equal(listA.length, 1)
   assert.equal(listA[0]!.body, '批注 A')
+})
+
+test('CommentsStore SQLite mode migrates legacy JSON atomically and supports CRUD + target cleanup', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-comments-sql-'))
+  try {
+    const legacy = join(dir, 'editor-comments.json')
+    const legacyStore = new CommentsStore().open(legacy)
+    const migratedRoot = legacyStore.create({
+      body: '旧批注',
+      targetPath: '/pages/legacy',
+      author: 'LegacyUser',
+    })
+
+    const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+    const sqlStore = new CommentsStore().openSqlite(db, legacy)
+    assert.equal(sqlStore.list('/pages/legacy').length, 1)
+    assert.equal(sqlStore.get(migratedRoot.id)?.body, '旧批注')
+
+    const created = sqlStore.create({
+      body: 'SQLite 批注',
+      targetPath: '/pages/p2',
+      anchor: { blockId: 'b1234567', quote: 'hello', prefix: '', suffix: '', offset: 0 },
+      author: 'Alice',
+    })
+    const reply = sqlStore.create({
+      body: '回复',
+      targetPath: '/pages/p2',
+      threadId: created.id,
+      parentId: created.id,
+    })
+    assert.equal(sqlStore.list('/pages/p2').length, 2)
+    sqlStore.update(created.id, { status: 'resolved' })
+    assert.equal(sqlStore.get(created.id)?.status, 'resolved')
+
+    // Re-open on same db confirms durable persistence
+    const reopened = new CommentsStore().openSqlite(db)
+    assert.equal(reopened.list('/pages/p2').length, 2)
+    assert.equal(reopened.get(reply.id)?.parentId, created.id)
+
+    assert.equal(reopened.removeByTarget('/pages/p2'), 2)
+    assert.equal(reopened.list('/pages/p2').length, 0)
+    db.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

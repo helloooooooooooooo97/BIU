@@ -1,7 +1,10 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { allocateRecordId, isAssignableRecordId, recordBuiltinValues, type DbRecord } from '@biu/type-file-system'
+import { CREATE_EDITOR_V2_SQL } from '@biu/host-plugin-loader/data-dir'
+
+type DatabaseSync = import('node:sqlite').DatabaseSync
 
 export type CommentStatus = 'open' | 'resolved'
 
@@ -47,6 +50,20 @@ export type CommentInput = {
   status?: CommentStatus
   anchor?: CommentAnchor | string | null
   author?: string
+}
+
+type SqlCommentRow = {
+  id: string
+  title: string
+  body: string
+  target_path: string
+  thread_id: string
+  parent_id: string
+  status: string
+  anchor_json: string
+  author: string
+  created_at: number
+  updated_at: number
 }
 
 function normalizeEndpoint(raw: unknown): CommentAnchorEndpoint | undefined {
@@ -115,6 +132,22 @@ function nextCommentId(existing: Set<string>, requested?: string) {
   return id
 }
 
+function rowFromSql(row: SqlCommentRow): CommentRow {
+  return {
+    id: row.id,
+    title: row.title || summarizeBody(row.body),
+    body: row.body,
+    targetPath: row.target_path,
+    threadId: row.thread_id || row.parent_id || row.id,
+    parentId: row.parent_id,
+    status: normalizeCommentStatus(row.status),
+    anchor: normalizeCommentAnchor(row.anchor_json),
+    author: row.author || '用户',
+    createdAt: Number(row.created_at) || 0,
+    updatedAt: Number(row.updated_at) || 0,
+  }
+}
+
 export function commentToRecord(row: CommentRow): DbRecord {
   return {
     id: row.id,
@@ -130,10 +163,67 @@ export function commentToRecord(row: CommentRow): DbRecord {
 }
 
 export class CommentsStore {
+  private db: DatabaseSync | null = null
   private file = ''
   private rows: CommentRow[] = []
 
+  /** Primary Route A storage: SQLite WAL transactional `editor_comments` table (auto-migrates legacy JSON). */
+  openSqlite(db: DatabaseSync, legacyJsonPath?: string) {
+    this.db = db
+    this.file = ''
+    this.rows = []
+    db.exec(CREATE_EDITOR_V2_SQL)
+    if (legacyJsonPath && existsSync(legacyJsonPath)) {
+      this.migrateLegacyJson(db, legacyJsonPath)
+    }
+    return this
+  }
+
+  private migrateLegacyJson(db: DatabaseSync, path: string) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(readFileSync(path, 'utf8'))
+    } catch {
+      return
+    }
+    if (!Array.isArray(parsed) || !parsed.length) return
+    const insert = db.prepare(
+      `INSERT OR IGNORE INTO editor_comments (
+         id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const item of parsed) {
+        const row = this.fromRaw(item)
+        if (!row) continue
+        insert.run(
+          row.id,
+          row.title,
+          row.body,
+          row.targetPath,
+          row.threadId,
+          row.parentId,
+          row.status,
+          row.anchor ? JSON.stringify(row.anchor) : '',
+          row.author,
+          row.createdAt,
+          row.updatedAt,
+        )
+      }
+      db.exec('COMMIT')
+    } catch {
+      try {
+        db.exec('ROLLBACK')
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  /** Legacy file-backed mode (kept for standalone unit tests; uses atomic tmp+rename writes). */
   open(path: string) {
+    this.db = null
     this.file = path
     this.rows = []
     try {
@@ -152,24 +242,94 @@ export class CommentsStore {
   }
 
   list(targetPath?: string): CommentRow[] {
+    if (this.db) {
+      if (!targetPath) {
+        const rows = this.db
+          .prepare(
+            `SELECT id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, created_at, updated_at
+             FROM editor_comments ORDER BY created_at ASC, id ASC`,
+          )
+          .all() as SqlCommentRow[]
+        return rows.map(rowFromSql)
+      }
+      const norm = targetPath.trim()
+      const rows = this.db
+        .prepare(
+          `SELECT id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, created_at, updated_at
+           FROM editor_comments WHERE target_path = ? ORDER BY created_at ASC, id ASC`,
+        )
+        .all(norm) as SqlCommentRow[]
+      return rows.map(rowFromSql)
+    }
     if (!targetPath) return [...this.rows]
     const norm = targetPath.trim()
     return this.rows.filter((row) => row.targetPath === norm)
   }
 
   get(id: string): CommentRow | null {
+    if (this.db) {
+      const row = this.db
+        .prepare(
+          `SELECT id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, created_at, updated_at
+           FROM editor_comments WHERE id = ?`,
+        )
+        .get(id) as SqlCommentRow | undefined
+      return row ? rowFromSql(row) : null
+    }
     return this.rows.find((row) => row.id === id) ?? null
   }
 
   create(input: CommentInput): CommentRow {
     const now = Date.now()
-    const existing = new Set(this.rows.map((row) => row.id))
-    const id = nextCommentId(existing, input.id)
     const body = String(input.body ?? '').trim()
     const targetPath = String(input.targetPath ?? '').trim()
     const parentId = String(input.parentId ?? '').trim()
-    const threadId = String(input.threadId ?? '').trim() || parentId || id
     const anchor = normalizeCommentAnchor(input.anchor)
+
+    if (this.db) {
+      const hasStmt = this.db.prepare('SELECT 1 FROM editor_comments WHERE id = ? LIMIT 1')
+      const requested = typeof input.id === 'string' ? input.id.trim() : ''
+      let id = requested && isAssignableRecordId(requested) && !hasStmt.get(requested) ? requested : allocateRecordId()
+      while (hasStmt.get(id)) id = allocateRecordId()
+      const threadId = String(input.threadId ?? '').trim() || parentId || id
+      const row: CommentRow = {
+        id,
+        title: summarizeBody(body),
+        body,
+        targetPath,
+        threadId,
+        parentId,
+        status: normalizeCommentStatus(input.status),
+        anchor,
+        author: String(input.author ?? '').trim() || '用户',
+        createdAt: now,
+        updatedAt: now,
+      }
+      this.db
+        .prepare(
+          `INSERT INTO editor_comments (
+             id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          row.id,
+          row.title,
+          row.body,
+          row.targetPath,
+          row.threadId,
+          row.parentId,
+          row.status,
+          row.anchor ? JSON.stringify(row.anchor) : '',
+          row.author,
+          row.createdAt,
+          row.updatedAt,
+        )
+      return row
+    }
+
+    const existing = new Set(this.rows.map((row) => row.id))
+    const id = nextCommentId(existing, input.id)
+    const threadId = String(input.threadId ?? '').trim() || parentId || id
     const row: CommentRow = {
       id,
       title: summarizeBody(body),
@@ -196,6 +356,30 @@ export class CommentsStore {
       anchor?: CommentAnchor | string | null
     },
   ): CommentRow {
+    if (this.db) {
+      const cur = this.get(id)
+      if (!cur) throw new Error(`unknown comment: ${id}`)
+      const body = patch.body !== undefined ? String(patch.body).trim() : cur.body
+      const status = patch.status !== undefined ? normalizeCommentStatus(patch.status) : cur.status
+      const anchor = patch.anchor !== undefined ? normalizeCommentAnchor(patch.anchor) : cur.anchor
+      const next: CommentRow = {
+        ...cur,
+        title: summarizeBody(body),
+        body,
+        status,
+        anchor,
+        updatedAt: Date.now(),
+      }
+      this.db
+        .prepare(
+          `UPDATE editor_comments
+           SET title = ?, body = ?, status = ?, anchor_json = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(next.title, next.body, next.status, next.anchor ? JSON.stringify(next.anchor) : '', next.updatedAt, id)
+      return next
+    }
+
     const idx = this.rows.findIndex((row) => row.id === id)
     if (idx < 0) throw new Error(`unknown comment: ${id}`)
     const cur = this.rows[idx]!
@@ -216,6 +400,18 @@ export class CommentsStore {
   }
 
   remove(id: string): boolean {
+    if (this.db) {
+      const target = this.get(id)
+      if (!target) return false
+      const isRoot = !target.parentId && target.threadId === target.id
+      if (isRoot) {
+        this.db.prepare('DELETE FROM editor_comments WHERE id = ? OR thread_id = ?').run(id, id)
+      } else {
+        this.db.prepare('DELETE FROM editor_comments WHERE id = ?').run(id)
+      }
+      return true
+    }
+
     const target = this.rows.find((row) => row.id === id)
     if (!target) return false
     const isRoot = !target.parentId && target.threadId === target.id
@@ -226,6 +422,21 @@ export class CommentsStore {
     })
     this.persist()
     return true
+  }
+
+  /** Remove all comments anchored to a deleted targetPath (e.g., `/pages/p1`). */
+  removeByTarget(targetPath: string): number {
+    const norm = targetPath.trim()
+    if (!norm) return 0
+    if (this.db) {
+      const info = this.db.prepare('DELETE FROM editor_comments WHERE target_path = ?').run(norm)
+      return Number(info.changes) || 0
+    }
+    const before = this.rows.length
+    this.rows = this.rows.filter((row) => row.targetPath !== norm)
+    const removed = before - this.rows.length
+    if (removed > 0) this.persist()
+    return removed
   }
 
   private fromRaw(item: unknown): CommentRow | null {
@@ -255,14 +466,16 @@ export class CommentsStore {
   private dirEnsured = false
 
   private persist() {
-    if (!this.file) return
+    if (!this.file || this.db) return
     const payload = JSON.stringify(this.rows)
     if (process.env.VITEST) {
       if (!this.dirEnsured) {
         mkdirSync(dirname(this.file), { recursive: true })
         this.dirEnsured = true
       }
-      writeFileSync(this.file, payload, 'utf8')
+      const tmp = `${this.file}.${process.pid}.tmp`
+      writeFileSync(tmp, payload, 'utf8')
+      renameSync(tmp, this.file)
       return
     }
     if (this.flushTimer) return
@@ -270,13 +483,15 @@ export class CommentsStore {
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null
       const latest = JSON.stringify(this.rows)
+      const tmp = `${target}.${process.pid}.${Date.now()}.tmp`
       const ensure = this.dirEnsured
         ? Promise.resolve()
         : mkdir(dirname(target), { recursive: true }).then(() => {
             this.dirEnsured = true
           })
       void ensure
-        .then(() => writeFile(target, latest, 'utf8'))
+        .then(() => writeFile(tmp, latest, 'utf8'))
+        .then(() => rename(tmp, target))
         .catch((error) => console.warn('[comments-store] async persist failed', error))
     }, 50)
     this.flushTimer.unref?.()

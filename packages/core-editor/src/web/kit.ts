@@ -27,7 +27,8 @@ import { formatCodeFence, takeCodeFence } from './code-md.ts'
 import { isPageBlockId } from '../page-block-fence.ts'
 
 function latexFromMarkdown(raw: unknown) {
-  return String(raw ?? '').trim().replace(/\\([`*_[\]~])/g, '$1')
+  // Preserve valid LaTeX backslash commands (\_, \[, \], \*, \\, \{, \}); only trim outer whitespace.
+  return String(raw ?? '').trim()
 }
 
 function isBlankParagraph(node: { content?: unknown } | null | undefined) {
@@ -153,7 +154,7 @@ const pageCodeBlock = CodeBlockLowlight.extend({
   },
   parseMarkdown: (token, helpers) => {
     const raw = String(token.raw ?? '')
-    const fence = raw.startsWith(':::code')
+    const fence = /^:{3,}code\b/.test(raw)
     const ticks = raw.startsWith('```') || raw.startsWith('~~~') || token.codeBlockStyle === 'indented'
     if (!fence && !ticks) return []
     const language = String(token.language ?? token.lang ?? '').trim()
@@ -175,7 +176,7 @@ const pageCodeBlock = CodeBlockLowlight.extend({
     name: 'pageCode',
     level: 'block',
     start(src) {
-      return src.startsWith(':::code') ? 0 : -1
+      return /^:{3,}code\b/.test(src) ? 0 : -1
     },
     tokenize(src) {
       const taken = takeCodeFence(src)

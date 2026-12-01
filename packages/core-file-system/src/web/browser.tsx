@@ -21,6 +21,7 @@ import {
 } from 'react'
 import type { CollectionActionInfo, CollectionInfo, CollectionSchema, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
 import { emitFsdbChange, fsdbRecordChangeReloadsList, parseFsdbChange } from '@biu/type-file-system'
+import { isEditorDoc, type EditorContentConflictState, type EditorDoc } from '@biu/type-file-system/editor-doc'
 import { inspectorPaneAcceptsKeys } from './inspector-pane-cost.ts'
 import { subscribeHistoryNavigation } from './history-nav.ts'
 import type { CollectionChrome, CollectionRowViewType, CollectionViewType } from '@biu/type-file-system/ui'
@@ -477,6 +478,10 @@ export function CollectionBrowser({
     acting,
     setActing,
   } = useBrowserDetailState<OriginViewNav>(routeRecordId)
+  const [detailDoc, setDetailDoc] = useState<EditorDoc | null>(null)
+  const [detailConflict, setDetailConflict] = useState<EditorContentConflictState | null>(null)
+  const detailConflictRef = useRef<EditorContentConflictState | null>(null)
+  detailConflictRef.current = detailConflict
   const actingRef = useRef(false)
   const [actingKey, setActingKey] = useState<{ rowId: string; actionId: string } | null>(null)
   const initialView = (() => {
@@ -1471,24 +1476,29 @@ export function CollectionBrowser({
     const id = detailIdRef.current
     if (!id) {
       setDetailBody(null)
+      setDetailDoc(null)
+      setDetailConflict(null)
       setDetailBodyStatus('ready')
       setDetailBodyError('')
       return
     }
     const path = sourceRecordPath(detailRowRef.current, id)
     const gen = ++contentGen.current
-    void readJson<{ value?: unknown; version?: number }>(`/api/db/content?path=${encodeURIComponent(path)}`, undefined, { fresh: true })
+    void readJson<{ value?: unknown; doc?: unknown; version?: number }>(`/api/db/content?path=${encodeURIComponent(path)}`, undefined, { fresh: true })
       .then((data) => {
         if (gen !== contentGen.current || contentWriteQueueRef.current!.hasPending(path)) return
         if (Number.isInteger(data.version)) contentVersions.current.set(path, data.version!)
         else contentVersions.current.delete(path)
         setDetailBody(data.value ?? null)
+        setDetailDoc(isEditorDoc(data.doc) ? data.doc : null)
+        setDetailConflict(null)
         setDetailBodyStatus('ready')
         setDetailBodyError('')
       })
       .catch((error) => {
         if (gen !== contentGen.current) return
         setDetailBody(null)
+        setDetailDoc(null)
         setDetailBodyStatus('failed')
         setDetailBodyError(error instanceof Error ? error.message : '正文加载失败')
       })
@@ -2939,11 +2949,15 @@ export function CollectionBrowser({
     if (!detailId) {
       contentGen.current += 1
       setDetailBody(null)
+      setDetailDoc(null)
+      setDetailConflict(null)
       setDetailBodyStatus('ready')
       setDetailBodyError('')
       return
     }
     setDetailBody(null)
+    setDetailDoc(null)
+    setDetailConflict(null)
     setDetailBodyStatus('loading')
     setDetailBodyError('')
     pullDetailBody()
@@ -3479,6 +3493,7 @@ export function CollectionBrowser({
   const {
     executeAction,
     writePatch,
+    resolveContentConflict,
     createChildRecord,
     groupCreateSeed,
     createInGroup,
@@ -3512,6 +3527,9 @@ export function CollectionBrowser({
     detailRowRef,
     setDetailRow,
     setDetailBody,
+    setDetailDoc,
+    setDetailConflict,
+    detailConflictRef,
     setDetailBodyStatus,
     setDetailBodyError,
     activeViewId,
@@ -4575,6 +4593,9 @@ export function CollectionBrowser({
           chrome={chrome}
           draft={draft}
           detailBody={detailBody}
+          detailDoc={detailDoc}
+          detailConflict={detailConflict}
+          onResolveConflict={resolveContentConflict}
           detailBodyStatus={detailBodyStatus}
           detailBodyError={detailBodyError}
           refreshOpenDetail={refreshOpenDetail}

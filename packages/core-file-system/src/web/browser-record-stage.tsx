@@ -1,6 +1,7 @@
 import { lazy, memo, Suspense, type ComponentProps, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from 'react'
 import { HashtagIcon } from '@heroicons/react/16/solid'
 import type { CollectionInfo, CollectionSchema, DbRecord, FieldSpec } from '@biu/type-file-system'
+import type { EditorContentConflictState, EditorDoc } from '@biu/type-file-system/editor-doc'
 import type { CollectionChrome, CollectionRowViewType, CollectionViewType } from '@biu/type-file-system/ui'
 import { WindowedTable, type TableCheckStore, type TableChromeBag, type TablePaintBag, type TablePaintNode } from './windowed-table.tsx'
 import type { TableHoldSnap } from './browser-list-cache.ts'
@@ -85,6 +86,9 @@ export type BrowserRecordStageProps = {
   chrome?: CollectionChrome
   draft: Record<string, string>
   detailBody: unknown
+  detailDoc?: EditorDoc | null
+  detailConflict?: EditorContentConflictState | null
+  onResolveConflict?: (strategy: 'keep-local' | 'take-remote' | 'apply-merged') => void
   detailBodyStatus: 'loading' | 'failed' | 'ready'
   detailBodyError: string
   refreshOpenDetail: () => void
@@ -174,6 +178,9 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
     chrome,
     draft,
     detailBody,
+    detailDoc,
+    detailConflict,
+    onResolveConflict,
     detailBodyStatus,
     detailBodyError,
     refreshOpenDetail,
@@ -364,6 +371,9 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
         }
         draft={draft}
         detailBody={detailBody}
+        detailDoc={detailDoc}
+        detailConflict={detailConflict}
+        onResolveConflict={onResolveConflict}
         detailBodyStatus={detailBodyStatus}
         detailBodyError={detailBodyError}
         onRetryBody={refreshOpenDetail}

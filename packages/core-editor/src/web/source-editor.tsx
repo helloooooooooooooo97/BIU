@@ -76,6 +76,7 @@ export type SourceEditorHandle = {
   getLocus: () => SourceLocus | null
   locusFromElement: (node: Element) => SourceLocus | null
   isAtStart: () => boolean
+  flush: () => void
 }
 
 function locusFromView(view: EditorView | null): SourceLocus | null {
@@ -214,6 +215,7 @@ export const SourceEditor = forwardRef<SourceEditorHandle, {
             if (!update.docChanged) return
             if (timer.current) clearTimeout(timer.current)
             timer.current = setTimeout(() => {
+              timer.current = null
               onChangeRef.current?.(update.state.doc.toString())
             }, 400)
           }),
@@ -229,7 +231,11 @@ export const SourceEditor = forwardRef<SourceEditorHandle, {
       requestAnimationFrame(restorePageScroll)
     })
     return () => {
-      if (timer.current) clearTimeout(timer.current)
+      if (timer.current) {
+        clearTimeout(timer.current)
+        timer.current = null
+        if (writable) onChangeRef.current?.(view.state.doc.toString())
+      }
       view.destroy()
       viewRef.current = null
     }
@@ -265,6 +271,13 @@ export const SourceEditor = forwardRef<SourceEditorHandle, {
       if (!view) return false
       const sel = view.state.selection.main
       return sel.empty && sel.from === 0
+    },
+    flush() {
+      const view = viewRef.current
+      if (!view || !timer.current) return
+      clearTimeout(timer.current)
+      timer.current = null
+      if (writable) onChangeRef.current?.(view.state.doc.toString())
     },
   }))
 

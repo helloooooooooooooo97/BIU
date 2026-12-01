@@ -1,6 +1,18 @@
 export const DEFAULT_VIEW_WINDOW = 80
 
-export type ContentCommand = 'view' | 'outline' | 'str_replace' | 'replace_lines' | 'insert' | 'write' | 'find_replace'
+export type ContentCommand =
+  | 'view'
+  | 'outline'
+  | 'blocks'
+  | 'str_replace'
+  | 'replace_lines'
+  | 'insert'
+  | 'write'
+  | 'find_replace'
+  | 'replace_block'
+  | 'insert_block'
+  | 'delete_block'
+  | 'patch_block'
 
 export function asContentText(value: unknown) {
   if (value == null) return ''
@@ -14,11 +26,16 @@ export function resolveContentCommand(args: Record<string, unknown>): ContentCom
     if (
       raw === 'view' ||
       raw === 'outline' ||
+      raw === 'blocks' ||
       raw === 'str_replace' ||
       raw === 'replace_lines' ||
       raw === 'insert' ||
       raw === 'write' ||
-      raw === 'find_replace'
+      raw === 'find_replace' ||
+      raw === 'replace_block' ||
+      raw === 'insert_block' ||
+      raw === 'delete_block' ||
+      raw === 'patch_block'
     ) {
       return raw
     }

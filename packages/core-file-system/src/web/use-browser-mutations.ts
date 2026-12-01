@@ -8,6 +8,15 @@ import {
   type DbRecord,
   type FieldSpec,
 } from '@biu/type-file-system'
+import {
+  isEditorContentPayload,
+  isEditorDoc,
+  makeEditorContentPayload,
+  serializeDocFallbackMarkdown,
+  type EditorContentConflictState,
+  type EditorDoc,
+  type EditorDocConflict,
+} from '@biu/type-file-system/editor-doc'
 import { matchListFilterRecord, seedRecordFromViewFilters, type FilterGroup } from '../query-logic.ts'
 import type { BrowserDialogState } from './browser-dialogs.tsx'
 import {
@@ -57,6 +66,9 @@ export type BrowserMutationsOptions = {
   detailRowRef: MutableRefObject<DbRecord | null>
   setDetailRow: Dispatch<SetStateAction<DbRecord | null>>
   setDetailBody: Dispatch<SetStateAction<unknown>>
+  setDetailDoc?: Dispatch<SetStateAction<EditorDoc | null>>
+  setDetailConflict?: Dispatch<SetStateAction<EditorContentConflictState | null>>
+  detailConflictRef?: MutableRefObject<EditorContentConflictState | null>
   setDetailBodyStatus: Dispatch<SetStateAction<'loading' | 'failed' | 'ready'>>
   setDetailBodyError: Dispatch<SetStateAction<string>>
   activeViewId: string | null
@@ -131,6 +143,9 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
     detailRowRef,
     setDetailRow,
     setDetailBody,
+    setDetailDoc,
+    setDetailConflict,
+    detailConflictRef,
     setDetailBodyStatus,
     setDetailBodyError,
     activeViewId,
@@ -235,25 +250,46 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
       quietUntil.current = Date.now() + 800
       if (bodyKey && keys.length === 1 && keys[0] === bodyKey && schema?.fields[bodyKey]?.type === 'file') {
         const path = sourceRecordPath(row, row.id)
-        const value = content[bodyKey]
+        const rawIncoming = content[bodyKey]
+        const payload = isEditorContentPayload(rawIncoming) ? rawIncoming : null
+        const value = payload ? payload.body : rawIncoming
+        const doc = payload ? payload.doc : null
+        const baseDoc = payload?.baseDoc ?? null
+        const force = payload?.force === true
         contentGen.current += 1
         const queue = contentWriteQueueRef.current!
         await queue.enqueue(path, async (gen) => {
           try {
-            const data = await readJson<{ value?: unknown; version?: number; updatedAt?: number }>('/api/db/content', {
+            const data = await readJson<{
+              value?: unknown
+              doc?: unknown
+              version?: number
+              updatedAt?: number
+              merged?: boolean
+            }>('/api/db/content', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({
                 path,
                 value,
-                version: contentVersions.current.get(path),
+                ...(doc ? { doc } : {}),
+                ...(baseDoc ? { baseDoc } : {}),
+                ...(force ? { force: true } : {}),
+                version: force ? undefined : contentVersions.current.get(path),
               }),
             })
             if (Number.isInteger(data.version)) contentVersions.current.set(path, data.version!)
+            setDetailConflict?.(null)
             if (detailIdRef.current === row.id && queue.isLatest(path, gen)) {
               setDetailBody(data.value ?? value)
+              if (setDetailDoc) {
+                setDetailDoc(isEditorDoc(data.doc) ? data.doc : doc)
+              }
               setDetailBodyStatus('ready')
               setDetailBodyError('')
+            }
+            if (data.merged) {
+              flashNotice?.('已自动合并并发修改')
             }
             const touched = Number(data.updatedAt)
             const stamp = Number.isFinite(touched) && touched > 0 ? touched : Date.now()
@@ -264,10 +300,46 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
             announceListChange(true, path)
           } catch (error) {
             if (!(error instanceof HttpError) || error.status !== 409) throw error
-            const latest = await readJson<{ value?: unknown; version?: number }>(`/api/db/content?path=${encodeURIComponent(path)}`)
-            if (Number.isInteger(latest.version)) contentVersions.current.set(path, latest.version!)
-            if (detailIdRef.current === row.id) {
-              setDetailBody(latest.value ?? null)
+            const conflictBody = (error.body ?? {}) as {
+              expectedVersion?: number
+              actualVersion?: number
+              serverValue?: unknown
+              serverDoc?: unknown
+              conflicts?: EditorDocConflict[]
+              mergedPreview?: unknown
+            }
+            let remoteBody = typeof conflictBody.serverValue === 'string' ? conflictBody.serverValue : ''
+            let remoteDoc = isEditorDoc(conflictBody.serverDoc) ? conflictBody.serverDoc : null
+            let actualVersion = Number.isInteger(conflictBody.actualVersion)
+              ? conflictBody.actualVersion!
+              : contentVersions.current.get(path) ?? 1
+            if (conflictBody.serverValue === undefined) {
+              const latest = await readJson<{ value?: unknown; doc?: unknown; version?: number }>(
+                `/api/db/content?path=${encodeURIComponent(path)}`,
+                undefined,
+                { fresh: true },
+              )
+              if (Number.isInteger(latest.version)) actualVersion = latest.version!
+              remoteBody = typeof latest.value === 'string' ? latest.value : String(latest.value ?? '')
+              remoteDoc = isEditorDoc(latest.doc) ? latest.doc : null
+            }
+            contentVersions.current.set(path, actualVersion)
+            const localBody = typeof value === 'string' ? value : String(value ?? '')
+            // Never silently overwrite user's unsaved local edits on 409! Surface non-destructive conflict state.
+            if (setDetailConflict && detailIdRef.current === row.id) {
+              setDetailConflict({
+                path,
+                expectedVersion: Number.isInteger(conflictBody.expectedVersion)
+                  ? conflictBody.expectedVersion!
+                  : Math.max(0, actualVersion - 1),
+                actualVersion,
+                localBody,
+                localDoc: doc,
+                remoteBody,
+                remoteDoc,
+                conflicts: Array.isArray(conflictBody.conflicts) ? conflictBody.conflicts : [],
+                mergedPreview: isEditorDoc(conflictBody.mergedPreview) ? conflictBody.mergedPreview : null,
+              })
               setDetailBodyStatus('ready')
               setDetailBodyError('')
             }
@@ -859,9 +931,46 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
     }
   }
 
+  async function resolveContentConflict(strategy: 'keep-local' | 'take-remote' | 'apply-merged') {
+    const active = detailConflictRef?.current
+    const row = detailRowRef.current
+    if (!active || !row || !bodyKey) {
+      setDetailConflict?.(null)
+      return
+    }
+    if (strategy === 'take-remote') {
+      contentVersions.current.set(active.path, active.actualVersion)
+      setDetailConflict?.(null)
+      setDetailBody(active.remoteBody)
+      setDetailDoc?.(active.remoteDoc)
+      setDetailBodyStatus('ready')
+      setDetailBodyError('')
+      flashNotice?.('已采用远端最新版本')
+      return
+    }
+    if (strategy === 'apply-merged' && active.mergedPreview) {
+      const mergedMd = serializeDocFallbackMarkdown(active.mergedPreview)
+      setDetailConflict?.(null)
+      await writePatch(row, {
+        [bodyKey]: makeEditorContentPayload(mergedMd, active.mergedPreview, { force: true }),
+      })
+      flashNotice?.('已应用合并结果并保存')
+      return
+    }
+    // keep-local
+    setDetailConflict?.(null)
+    await writePatch(row, {
+      [bodyKey]: active.localDoc
+        ? makeEditorContentPayload(active.localBody, active.localDoc, { force: true })
+        : active.localBody,
+    })
+    flashNotice?.('已保留本地修改并保存')
+  }
+
   return {
     executeAction,
     writePatch,
+    resolveContentConflict,
     insertCreatedRecord,
     createChildRecord,
     groupCreateSeed,

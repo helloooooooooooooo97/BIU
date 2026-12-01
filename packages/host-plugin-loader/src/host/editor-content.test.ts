@@ -6,12 +6,19 @@ import { join } from 'node:path'
 import { openAndMigrateBiu } from './biu-migrate.ts'
 import {
   EditorContentConflictError,
+  deleteEditorContent,
+  listEditorBlocks,
+  mutateEditorBlock,
+  patchEditorBlock,
   readEditorContent,
   readEditorContentRecord,
+  readEditorDocRecord,
   rebuildContentRefs,
   replaceContentRefs,
   writeEditorContent,
 } from './editor-content.ts'
+import { liveAssetNames } from './gc-assets.ts'
+import type { EditorDoc } from '@biu/type-file-system/editor-doc'
 import { assetNamesFromHtml, assetNamesFromMarkdown } from '../../../type-file-system/src/asset-ref.ts'
 
 test('writeEditorContent rewrites content refs without dropping banner refs', () => {
@@ -107,5 +114,163 @@ test('rebuildContentRefs keeps markdown links and drops loose ghosts', () => {
     rows.map((row) => `${row.collection} ${row.record_id} ${row.name}`).sort(),
     [`/pages p000 ${hashed}`, '/pages p000 keep.png', '/pages p000 画板-edd9.json'],
   )
+  db.close()
+})
+
+test('Route A: structured doc_json + editor_blocks persist losslessly, sync block_refs transactionally, and delete cleanly', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'editor-ast-v2-'))
+  const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+  const doc: EditorDoc = {
+    type: 'doc',
+    content: [
+      { type: 'heading', attrs: { level: 1, blockId: 'h1111111' }, content: [{ type: 'text', text: 'Roadmap' }] },
+      {
+        type: 'editorBlock',
+        attrs: {
+          id: 'blk22222',
+          blockId: 'blk22222',
+          kind: 'custom-chart',
+          plugin: 'community-chart',
+          data: { file: 'assets/chart-data.json', title: 'Q4', width: '90%', height: '380px' },
+        },
+      },
+      { type: 'paragraph', attrs: { blockId: 'p3333333' }, content: [{ type: 'text', text: 'Done' }] },
+    ],
+  }
+  const written = writeEditorContent(db, '/pages', 'p1', '# Roadmap\n\nDone', { doc })
+  assert.equal(written.version, 1)
+  assert.equal(written.format, 'doc-v1')
+
+  const loaded = readEditorDocRecord(db, '/pages', 'p1')
+  assert.equal(loaded.format, 'doc-v1')
+  assert.deepEqual(loaded.doc, doc)
+
+  const blocks = listEditorBlocks(db, '/pages', 'p1')
+  assert.equal(blocks.length, 3)
+  assert.equal(blocks[1]?.kind, 'custom-chart')
+  assert.equal(blocks[1]?.plugin, 'community-chart')
+
+  // 3rd-party plugin block asset is IMMEDIATELY in block_refs & liveAssetNames (zero async GC race!)
+  const live = liveAssetNames(db)
+  assert.equal(live.has('chart-data.json'), true)
+
+  // Atomic block patch preserves all surrounding attributes
+  patchEditorBlock(db, '/pages', 'p1', 'blk22222', { data: { title: 'Q4 Updated' } })
+  const afterPatch = readEditorDocRecord(db, '/pages', 'p1')
+  const patchedData = afterPatch.doc?.content[1]?.attrs?.data as Record<string, unknown>
+  assert.equal(patchedData.title, 'Q4 Updated')
+  assert.equal(patchedData.width, '90%')
+  assert.equal(patchedData.height, '380px')
+  assert.equal(patchedData.file, 'assets/chart-data.json')
+
+  // Atomic block insert/replace/delete
+  const ins = mutateEditorBlock(db, '/pages', 'p1', {
+    op: 'insert_block',
+    afterBlockId: 'h1111111',
+    markdown: 'Inserted intro',
+  })
+  assert.equal(listEditorBlocks(db, '/pages', 'p1').length, 4)
+  mutateEditorBlock(db, '/pages', 'p1', { op: 'delete_block', blockId: ins.blockId })
+  assert.equal(listEditorBlocks(db, '/pages', 'p1').length, 3)
+
+  // Deleting record cascades across editor_content, editor_blocks, content_refs, block_refs
+  deleteEditorContent(db, '/pages', 'p1')
+  assert.equal(readEditorContentRecord(db, '/pages', 'p1').version, 0)
+  assert.equal(listEditorBlocks(db, '/pages', 'p1').length, 0)
+  assert.equal(liveAssetNames(db).has('chart-data.json'), false)
+  db.close()
+})
+
+test('Route A: writeEditorContent auto-merges non-overlapping concurrent edits and exposes rich 409 conflicts on same-block collision', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'editor-merge-'))
+  const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+  const base: EditorDoc = {
+    type: 'doc',
+    content: [
+      { type: 'paragraph', attrs: { blockId: 'a1111111' }, content: [{ type: 'text', text: 'Block A' }] },
+      { type: 'paragraph', attrs: { blockId: 'b2222222' }, content: [{ type: 'text', text: 'Block B' }] },
+    ],
+  }
+  const v1 = writeEditorContent(db, '/pages', 'p1', 'Block A\n\nBlock B', { doc: base })
+  // Agent updates Block B -> v2
+  const agentDoc: EditorDoc = {
+    type: 'doc',
+    content: [
+      base.content[0]!,
+      { type: 'paragraph', attrs: { blockId: 'b2222222' }, content: [{ type: 'text', text: 'Block B (Agent)' }] },
+    ],
+  }
+  const v2 = writeEditorContent(db, '/pages', 'p1', 'Block A\n\nBlock B (Agent)', { doc: agentDoc, expectedVersion: v1.version })
+  assert.equal(v2.version, 2)
+
+  // User concurrently edited Block A based on v1 -> auto-merges cleanly to v3!
+  const userDoc: EditorDoc = {
+    type: 'doc',
+    content: [
+      { type: 'paragraph', attrs: { blockId: 'a1111111' }, content: [{ type: 'text', text: 'Block A (User)' }] },
+      base.content[1]!,
+    ],
+  }
+  const v3 = writeEditorContent(db, '/pages', 'p1', 'Block A (User)\n\nBlock B', {
+    doc: userDoc,
+    baseDoc: base,
+    expectedVersion: v1.version,
+  })
+  assert.equal(v3.version, 3)
+  assert.equal(v3.merged, true)
+  assert.equal(v3.doc?.content[0]?.content?.[0]?.text, 'Block A (User)')
+  assert.equal(v3.doc?.content[1]?.content?.[0]?.text, 'Block B (Agent)')
+
+  // Same-block conflict -> throws EditorContentConflictError with conflict details & mergedPreview
+  const conflictingLocal: EditorDoc = {
+    type: 'doc',
+    content: [
+      base.content[0]!,
+      { type: 'paragraph', attrs: { blockId: 'b2222222' }, content: [{ type: 'text', text: 'Block B (User Conflict)' }] },
+    ],
+  }
+  let caught: EditorContentConflictError | null = null
+  try {
+    writeEditorContent(db, '/pages', 'p1', 'Block A\n\nBlock B (User Conflict)', {
+      doc: conflictingLocal,
+      baseDoc: base,
+      expectedVersion: v1.version,
+    })
+  } catch (err) {
+    caught = err as EditorContentConflictError
+  }
+  assert.ok(caught instanceof EditorContentConflictError)
+  assert.equal(caught?.detail?.conflicts?.length, 1)
+  assert.equal(caught?.detail?.conflicts?.[0]?.blockId, 'b2222222')
+  assert.equal(caught?.detail?.serverDoc?.content[1]?.content?.[0]?.text, 'Block B (Agent)')
+  db.close()
+})
+
+test('Route A: liveAssetNames protects assets referenced in page_revisions history', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'editor-rev-gc-'))
+  const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+  db.prepare(
+    `INSERT INTO page_revisions (record_id, version, op, body, doc_json, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    'p1',
+    1,
+    'content',
+    '![old](/api/db/file/rev-only-img.png)',
+    JSON.stringify({
+      type: 'doc',
+      content: [
+        {
+          type: 'editorBlock',
+          attrs: { id: 'old11111', blockId: 'old11111', kind: 'excalidraw', plugin: 'page-excalidraw', data: { file: 'assets/rev-board.json' } },
+        },
+      ],
+    }),
+    Date.now(),
+    Date.now(),
+  )
+  const live = liveAssetNames(db)
+  assert.equal(live.has('rev-only-img.png'), true)
+  assert.equal(live.has('rev-board.json'), true)
   db.close()
 })

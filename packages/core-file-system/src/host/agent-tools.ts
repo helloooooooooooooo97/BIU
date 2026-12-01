@@ -562,9 +562,22 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
         path: { type: 'string' },
         command: {
           type: 'string',
-          enum: ['view', 'outline', 'str_replace', 'find_replace', 'replace_lines', 'insert', 'write'],
+          enum: [
+            'view',
+            'outline',
+            'blocks',
+            'str_replace',
+            'find_replace',
+            'replace_lines',
+            'insert',
+            'write',
+            'replace_block',
+            'insert_block',
+            'delete_block',
+            'patch_block',
+          ],
           description:
-            'view | outline | str_replace | find_replace | replace_lines | insert | write。省略时：有 value 或 from 则 write，否则 view。',
+            'view | outline | blocks | str_replace | find_replace | replace_lines | insert | write | replace_block | insert_block | delete_block | patch_block。省略时：有 value 或 from 则 write，否则 view。',
         },
         value: { type: 'string', description: 'command=write 的全文内容（必填 value 或 from，示例：{"path":"/pages/<id>","command":"write","value":"# 标题\\n正文"}）。' },
         from: {
@@ -592,16 +605,36 @@ export function registerDatabaseTools(ctx: Context, db: DatabaseToolsTarget) {
           type: 'string',
           description: 'view 时按子串（不区分大小写）过滤匹配行并返回行号，长文档精准定位用',
         },
+        block_id: {
+          type: 'string',
+          description: 'replace_block / delete_block / patch_block 目标块 id（先用 command=blocks 获取）',
+        },
+        after_block_id: {
+          type: 'string',
+          description: 'insert_block 插入在该块之后（空字符串表示插到文档开头，$end 表示追加到末尾）',
+        },
+        data: {
+          type: 'object',
+          description: 'patch_block 修改 editorBlock 的属性对象（默认合并，replace=true 时整份替换）',
+        },
+        plugin: {
+          type: 'string',
+          description: 'patch_block 可选覆盖 editorBlock 的 plugin id',
+        },
+        replace: {
+          type: 'boolean',
+          description: 'patch_block 是否整份替换 data（默认 false 合并）',
+        },
       },
       required: ['path'],
     },
     execution: (args) => {
       const cmd = resolveContentCommand(args)
-      return cmd === 'view' || cmd === 'outline' ? 'parallel' : 'exclusive'
+      return cmd === 'view' || cmd === 'outline' || cmd === 'blocks' ? 'parallel' : 'exclusive'
     },
     annotations: (args) => {
       const cmd = resolveContentCommand(args)
-      const ro = cmd === 'view' || cmd === 'outline'
+      const ro = cmd === 'view' || cmd === 'outline' || cmd === 'blocks'
       return { readOnly: ro, ...(ro ? { idempotent: true } : cmd === 'write' ? { destructive: true } : {}) }
     },
     execute: (args) =>

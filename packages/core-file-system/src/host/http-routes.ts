@@ -299,10 +299,24 @@ export function registerDatabaseHttpRoutes(
   })
   ctx.http.route('POST', '/api/db/content', async (route) => {
     try {
-      const body = (await route.json()) as { path?: string; value?: unknown; version?: unknown }
+      const body = (await route.json()) as {
+        path?: string
+        value?: unknown
+        doc?: unknown
+        baseDoc?: unknown
+        version?: unknown
+        force?: unknown
+      }
       const path = String(body?.path ?? '')
       const version = typeof body?.version === 'number' && Number.isInteger(body.version) ? body.version : undefined
-      route.send(200, await db.writeContent(path, body?.value, version))
+      route.send(
+        200,
+        await db.writeContent(path, body?.value, version, {
+          doc: body?.doc,
+          baseDoc: body?.baseDoc,
+          force: body?.force === true,
+        }),
+      )
     } catch (error) {
       if (error instanceof EditorContentConflictError) {
         route.send(409, {
@@ -310,6 +324,67 @@ export function registerDatabaseHttpRoutes(
           code: error.code,
           expectedVersion: error.expectedVersion,
           actualVersion: error.actualVersion,
+          ...(error.detail?.serverBody !== undefined ? { serverValue: error.detail.serverBody } : {}),
+          ...(error.detail?.serverDoc !== undefined ? { serverDoc: error.detail.serverDoc } : {}),
+          ...(error.detail?.conflicts ? { conflicts: error.detail.conflicts } : {}),
+          ...(error.detail?.mergedPreview ? { mergedPreview: error.detail.mergedPreview } : {}),
+        })
+        return
+      }
+      route.send(400, { error: String(error) })
+    }
+  })
+  ctx.http.route('GET', '/api/db/content/blocks', async (route) => {
+    await send(route, async () => {
+      const path = route.query.get('path') || '/'
+      const blocks = await db.listContentBlocks(path)
+      return { kind: 'blocks' as const, path, blocks }
+    })
+  })
+  ctx.http.route('POST', '/api/db/content/blocks', async (route) => {
+    try {
+      const body = (await route.json()) as {
+        path?: string
+        op?: 'replace_block' | 'insert_block' | 'delete_block' | 'patch_block'
+        blockId?: string
+        afterBlockId?: string
+        markdown?: string
+        plugin?: string
+        data?: Record<string, unknown>
+        replace?: boolean
+        version?: unknown
+      }
+      const path = String(body?.path ?? '')
+      const version = typeof body?.version === 'number' && Number.isInteger(body.version) ? body.version : undefined
+      if (!body?.op) {
+        route.send(400, { error: 'op is required' })
+        return
+      }
+      route.send(
+        200,
+        await db.mutateContentBlock(
+          path,
+          {
+            op: body.op,
+            blockId: body.blockId,
+            afterBlockId: body.afterBlockId,
+            markdown: body.markdown,
+            plugin: body.plugin,
+            data: body.data,
+            replace: body.replace,
+          },
+          version,
+        ),
+      )
+    } catch (error) {
+      if (error instanceof EditorContentConflictError) {
+        route.send(409, {
+          error: error.message,
+          code: error.code,
+          expectedVersion: error.expectedVersion,
+          actualVersion: error.actualVersion,
+          ...(error.detail?.serverBody !== undefined ? { serverValue: error.detail.serverBody } : {}),
+          ...(error.detail?.serverDoc !== undefined ? { serverDoc: error.detail.serverDoc } : {}),
         })
         return
       }

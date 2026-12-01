@@ -11,6 +11,19 @@ export type MarkdownLocus = {
 }
 
 const docMarkdownCache = new WeakMap<PmNode, string>()
+const blockMarkdownCache = new WeakMap<PmNode, string>()
+
+function serializeSingleBlock(editor: Editor, node: PmNode): string {
+  const cached = blockMarkdownCache.get(node)
+  if (cached !== undefined) return cached
+  const manager = editor.storage.markdown?.manager as { serialize?: (json: unknown) => string } | undefined
+  const out =
+    typeof manager?.serialize === 'function'
+      ? String(manager.serialize({ type: 'doc', content: [node.toJSON()] }) ?? '').trimEnd()
+      : ''
+  blockMarkdownCache.set(node, out)
+  return out
+}
 
 function serialize(editor: Editor, doc: PmNode) {
   const cached = docMarkdownCache.get(doc)
@@ -19,6 +32,34 @@ function serialize(editor: Editor, doc: PmNode) {
   const out = typeof manager?.serialize === 'function' ? manager.serialize(doc.toJSON()) : editor.getMarkdown()
   docMarkdownCache.set(doc, out)
   return out
+}
+
+/**
+ * Serialize prefix `doc.cut(0, pos)` using cached top-level blocks so moving the caret
+ * in a 1000-block doc only re-serializes the ONE block containing `pos` instead of all
+ * preceding blocks!
+ */
+function serializePrefix(editor: Editor, doc: PmNode, pos: number): string {
+  if (pos <= 0) return ''
+  if (pos >= doc.content.size) return serialize(editor, doc)
+  const parts: string[] = []
+  let offset = 0
+  for (let i = 0; i < doc.childCount; i += 1) {
+    const child = doc.child(i)
+    const end = offset + child.nodeSize
+    if (end <= pos) {
+      parts.push(serializeSingleBlock(editor, child))
+      offset = end
+      continue
+    }
+    if (offset < pos) {
+      const partialDoc = doc.cut(offset, pos)
+      const tail = serialize(editor, partialDoc)
+      parts.push(tail)
+    }
+    break
+  }
+  return parts.join('\n\n')
 }
 
 function lineAtEnd(md: string) {
@@ -57,7 +98,7 @@ export function markdownLocusFromRange(editor: Editor, from: number, to: number)
   const b = Math.max(a, Math.max(from, to))
   const full = serialize(editor, doc)
   if (a === b) {
-    const prefix = serialize(editor, doc.cut(0, a))
+    const prefix = serializePrefix(editor, doc, a)
     const start_line = lineFromPrefix(prefix, full)
     const end_line = start_line
     const text = linesOf(full, start_line, end_line)
@@ -73,8 +114,8 @@ export function markdownLocusFromRange(editor: Editor, from: number, to: number)
     }
   }
   if (!selection) return null
-  const prefix = serialize(editor, doc.cut(0, a))
-  const through = serialize(editor, doc.cut(0, b))
+  const prefix = serializePrefix(editor, doc, a)
+  const through = serializePrefix(editor, doc, b)
   const start_line = lineFromPrefix(prefix, full)
   const end_line = clampLine(lineAtEnd(through.replace(/\n$/, '')), full)
   const text = linesOf(full, start_line, Math.max(start_line, end_line))
