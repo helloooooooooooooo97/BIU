@@ -5,7 +5,6 @@ import {
   PlusIcon,
   Squares2X2Icon,
   XMarkIcon,
-  ChevronDoubleLeftIcon,
   ChevronDoubleRightIcon,
 } from '@heroicons/react/16/solid'
 import { chromeIcon } from './chrome-icon.ts'
@@ -67,7 +66,6 @@ import {
   findLeaf,
   findLeafByTab,
   findTopLeftLeafId,
-  findTopRightLeafId,
   isSplitTree,
   listLeaves,
   moveTabToLeaf,
@@ -1819,7 +1817,6 @@ export const SessionInspector = memo(function SessionInspector({
   }
 
   const topLeftLeafId = splitActive ? findTopLeftLeafId(splitTree) : focusedLeaf.id
-  const topRightLeafId = splitActive ? findTopRightLeafId(splitTree) : focusedLeaf.id
   const topEdgeLeafIds = splitActive ? collectTopEdgeLeafIds(splitTree) : null
 
   const topLeftControls = (
@@ -1871,18 +1868,6 @@ export const SessionInspector = memo(function SessionInspector({
   )
 
   const closeWorkbenchAction = onCloseWorkbench ?? onCloseOverlay
-  const expandChatControl = chatCollapsed && onExpandChat ? (
-    <button
-      type="button"
-      className="chat-view-header-expand"
-      title="展开聊天"
-      aria-label="展开聊天"
-      data-testid="chat-pane-expand"
-      onClick={onExpandChat}
-    >
-      <ChevronDoubleLeftIcon {...chromeIcon} />
-    </button>
-  ) : null
 
   return (
     <>
@@ -1952,7 +1937,6 @@ export const SessionInspector = memo(function SessionInspector({
                         onSplitRight={() => splitLeafDuplicate(leaf.id, 'row')}
                         onSplitDown={() => splitLeafDuplicate(leaf.id, 'column')}
                       />
-                      {expandChatControl}
                       {closeWorkbenchAction ? (
                         <button
                           type="button"
@@ -1982,7 +1966,6 @@ export const SessionInspector = memo(function SessionInspector({
                         onCloseLeaf={() => closeSplitLeaf(leaf.id)}
                         onCollapseAll={collapseSplits}
                       />
-                      {leaf.id === topRightLeafId ? expandChatControl : null}
                       <button
                         type="button"
                         className="chat-view-header-expand inspector-split-btn"
