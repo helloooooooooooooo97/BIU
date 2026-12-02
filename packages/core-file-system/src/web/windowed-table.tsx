@@ -337,6 +337,7 @@ type TableBodyProps = {
   pickMode: boolean
   activeRowId: string | null
   cellViewStamp?: string
+  actionStamp?: string
   scrollDirection?: ViewportScrollDirection
 }
 
@@ -396,13 +397,13 @@ export function padColumnRules(widths: number[]) {
   return layers.join(',')
 }
 
-const TableBody = memo(function TableBody({ nodes, items, margin, totalSize, measureRow, colSpan, colKeys, pickMode, activeRowId, cellViewStamp = '', scrollDirection = 'idle' }: TableBodyProps) {
+const TableBody = memo(function TableBody({ nodes, items, margin, totalSize, measureRow, colSpan, colKeys, pickMode, activeRowId, cellViewStamp = '', actionStamp = '', scrollDirection = 'idle' }: TableBodyProps) {
   const paintRef = useContext(TablePaintCtx)
   const bag = paintRef.current
   const tagRev = useSyncExternalStore(subscribeTagCatalog, tagCatalogRevision, tagCatalogRevision)
   // 同一行数据保持同一份元素。列表刷新会换成新对象，但内容没变就不再画。
   // 单元格按字段值粒度缓存：改一个单元格只重画该格，横滚只创建新进入窗口的列。
-  const rowCache = useRef(new Map<string, { node: TablePaintNode; stamp: string; colKeys: string; pickMode: boolean; activeRowId: string | null; tagRev: number; cellViewStamp: string; element: ReactNode }>())
+  const rowCache = useRef(new Map<string, { node: TablePaintNode; stamp: string; colKeys: string; pickMode: boolean; activeRowId: string | null; tagRev: number; cellViewStamp: string; actionStamp: string; element: ReactNode }>())
   const cellCache = useRef(new Map<string, CellStampEntry<ReactNode>>())
   const stampCache = useRef(new Map<string, RowStampEntry>())
   const mountedRowKeys = useRef(new Set<string>())
@@ -460,7 +461,7 @@ const TableBody = memo(function TableBody({ nodes, items, margin, totalSize, mea
     const stamp = rowPaintStamp(node, stampCache.current)
     const hit = rowCache.current.get(node.key)
     let element: ReactNode
-    if (hit && hit.stamp === stamp && hit.colKeys === colKeys && hit.pickMode === pickMode && hit.activeRowId === activeRowId && hit.tagRev === tagRev && hit.cellViewStamp === cellViewStamp) {
+    if (hit && hit.stamp === stamp && hit.colKeys === colKeys && hit.pickMode === pickMode && hit.activeRowId === activeRowId && hit.tagRev === tagRev && hit.cellViewStamp === cellViewStamp && hit.actionStamp === actionStamp) {
       element = hit.element
     } else if (node.kind === 'row' && bag.renderCell && bag.renderRow && layoutNow) {
       const cells: ReactNode[] = []
@@ -471,7 +472,8 @@ const TableBody = memo(function TableBody({ nodes, items, margin, totalSize, mea
         const isTagCol = key === 'tag' || key === 'tags' || key.startsWith('tag:')
         const composite = key === 'actions' || isTagCol || Boolean(compositeCells?.has(key)) || !(key in rowObj)
         const viewStamp = bag.columnViewStamp?.(key) ?? ''
-        const cellMeta = `${meta}${isTagCol ? `\0tag:${tagRev}` : ''}${viewStamp ? `\0view:${viewStamp}` : ''}`
+        const actPart = key === 'actions' && actionStamp ? `\0act:${actionStamp}` : ''
+        const cellMeta = `${meta}${isTagCol ? `\0tag:${tagRev}` : ''}${viewStamp ? `\0view:${viewStamp}` : ''}${actPart}`
         const cached = cellCache.current.get(id)
         if (isCellStampSame(cached, rowObj, key, cellMeta, stamp, composite)) return cached!.element
         const next = bag.renderCell!(node, key)
@@ -487,7 +489,7 @@ const TableBody = memo(function TableBody({ nodes, items, margin, totalSize, mea
     } else {
       element = bag.renderNode(node)
     }
-    rowCache.current.set(node.key, { node, stamp, colKeys, pickMode, activeRowId, tagRev, cellViewStamp, element })
+    rowCache.current.set(node.key, { node, stamp, colKeys, pickMode, activeRowId, tagRev, cellViewStamp, actionStamp, element })
     const delayMs = enterDelay.get(node.key) ?? 0
     children.push(isValidElement(element) ? cloneElement(element as ReactElement<ComponentProps<'tr'>>, {
       key: node.key,
@@ -544,6 +546,7 @@ const NativeTableBody = memo(function NativeTableBody({
   pickMode,
   activeRowId,
   cellViewStamp = '',
+  actionStamp = '',
   scrollDirection = 'idle',
 }: TableBodyProps) {
   const paintRef = useContext(TablePaintCtx)
@@ -723,7 +726,8 @@ const NativeTableBody = memo(function NativeTableBody({
               if (!node) return null
               const rowStamp = rowPaintStamp(node, stampCache.current)
               const viewStamp = bag.columnViewStamp?.(mount.colKey) ?? ''
-              const portalStamp = `${rowStamp}\0${rowMetaStamp(node, pickMode)}\0${activeRowId === String(node.row.id) ? 1 : 0}\0${tagRev}\0${cellViewStamp}\0${viewStamp}`
+              const actPart = mount.colKey === 'actions' ? actionStamp : ''
+              const portalStamp = `${rowStamp}\0${rowMetaStamp(node, pickMode)}\0${activeRowId === String(node.row.id) ? 1 : 0}\0${tagRev}\0${cellViewStamp}\0${viewStamp}\0${actPart}`
               const hit = portalCache.current.get(mount.id)
               let content: ReactNode
               if (hit && hit.stamp === portalStamp) {
@@ -768,6 +772,7 @@ export type WindowedTableProps = {
   onVisibleRange?: (start: number, end: number) => void
   activeRowId: string | null
   cellViewStamp?: string
+  actionStamp?: string
   frozen?: boolean
   retainedRowId?: string | null
   retainedRowKey?: string | null
@@ -802,6 +807,7 @@ export const WindowedTable = memo(function WindowedTable({
   onVisibleRange,
   activeRowId,
   cellViewStamp,
+  actionStamp,
   frozen: _frozen = false,
   retainedRowId,
   retainedRowKey,
@@ -981,6 +987,7 @@ export const WindowedTable = memo(function WindowedTable({
               pickMode={pickMode}
               activeRowId={activeRowId}
               cellViewStamp={cellViewStamp}
+              actionStamp={actionStamp}
               scrollDirection={scrollDirection}
             />
           ) : (
@@ -996,6 +1003,7 @@ export const WindowedTable = memo(function WindowedTable({
               pickMode={pickMode}
               activeRowId={activeRowId}
               cellViewStamp={cellViewStamp}
+              actionStamp={actionStamp}
               scrollDirection={scrollDirection}
             />
           )}

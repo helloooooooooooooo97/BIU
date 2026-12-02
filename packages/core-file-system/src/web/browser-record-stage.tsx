@@ -58,6 +58,7 @@ export type BrowserRecordStageProps = {
   pickMode: boolean
   tableResetKey: string
   cellViewStamp?: string
+  actionStamp?: string
   pickedCount: number
   checkLayoutExtra: string
   tablePaintRef: RefObject<TablePaintBag>
@@ -150,6 +151,7 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
     pickMode,
     tableResetKey,
     cellViewStamp,
+    actionStamp,
     pickedCount,
     checkLayoutExtra,
     tablePaintRef,
@@ -290,6 +292,7 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
                     frozen={Boolean(held)}
                     activeRowId={detailId}
                     cellViewStamp={cellViewStamp}
+                    actionStamp={actionStamp}
                     retainedRowId={retainedCell?.id}
                     retainedRowKey={retainedCell?.rowKey}
                     retainedColumnKey={retainedCell?.key}

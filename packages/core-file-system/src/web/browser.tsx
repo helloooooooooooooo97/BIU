@@ -3808,6 +3808,7 @@ export function CollectionBrowser({
           pickMode={pickMode}
           tableResetKey={tableResetKey}
           cellViewStamp={columnViewsStamp}
+          actionStamp={acting ? `1:${actingKey?.rowId ?? ''}:${actingKey?.actionId ?? ''}` : ''}
           pickedCount={pickedIds.length}
           checkLayoutExtra={checkLayoutExtra}
           tablePaintRef={tablePaintRef}

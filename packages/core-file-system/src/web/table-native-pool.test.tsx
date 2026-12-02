@@ -591,4 +591,94 @@ describe('Before vs After benchmark: React TableBody vs NativeRowPool + Portal H
     // React cell renders drop by >=75% (only 2 portal cols vs 12 React cols = ~83% drop)
     expect(after.reactCellCommits).toBeLessThan(before.reactCellCommits * 0.25)
   })
+
+  it('invalidates only actions portal cells when actionStamp transitions busy -> idle so buttons never stick disabled', () => {
+    const nodes = makeNodes(3)
+    const tableRef = { current: null as HTMLTableElement | null }
+    const wrapRef = { current: null as HTMLDivElement | null }
+    const stageRef = { current: null as HTMLDivElement | null }
+    const checkStackRef = { current: null as HTMLDivElement | null }
+    const checkHoverRef = { current: null as string | 'head' | null }
+    const colWindowRef = { current: { pin: 1, start: 1, end: COLUMNS.length, padLeft: 0, padRight: 0 } }
+    let titleRenders = 0
+    let actionBusy = true
+
+    const paintBag: TablePaintBag = {
+      colSpan: COLUMNS.length + 1,
+      error: '',
+      renderNode: () => null,
+      describeNativeCell: makeDescribe,
+      renderPortalCellContent: (node, colKey) => {
+        if (colKey === 'title') {
+          titleRenders += 1
+          return <span className="portal-title">{String(node.row.title)}</span>
+        }
+        return (
+          <button type="button" className="portal-act" disabled={actionBusy}>
+            {actionBusy ? '运行中' : '运行'}
+          </button>
+        )
+      },
+    }
+    const paintRef = { current: paintBag }
+    const chromeRef = {
+      current: {
+        paintHeadTh: (col) => <th key={col.key}>{col.key}</th>,
+        onPointerDown: undefined,
+        onPointerMove: undefined,
+        onClick: () => {},
+        onMouseOver: undefined,
+      } as TableChromeBag,
+    }
+
+    const renderTable = (actionStamp: string) => (
+      <div className="fsdb-right-body" style={{ height: 400, width: 1200, overflow: 'auto' }}>
+        <div ref={wrapRef} className="tasks-table-wrap" style={{ width: 1200, overflowX: 'auto' }}>
+          <WindowedTable
+            columns={COLUMNS}
+            columnWidths={COLUMN_WIDTHS}
+            columnPinCount={1}
+            wrapCells={false}
+            truncateCells={false}
+            resizingCol={null}
+            nodes={nodes}
+            error=""
+            pickMode={false}
+            resetKey="action-stamp-test"
+            forceLiveChecks={false}
+            checkLayoutExtra=""
+            paintRef={paintRef}
+            chromeRef={chromeRef}
+            colWindowRef={colWindowRef}
+            tableRef={tableRef}
+            wrapRef={wrapRef}
+            stageRef={stageRef}
+            checkStackRef={checkStackRef}
+            checkHoverRef={checkHoverRef}
+            paintCheckHover={() => {}}
+            renderCheckHead={() => null}
+            renderCheckRow={() => null}
+            activeRowId={null}
+            actionStamp={actionStamp}
+          />
+        </div>
+      </div>
+    )
+
+    const view = render(renderTable('1:rec-0:pack'))
+    const buttonsWhileBusy = [...view.container.querySelectorAll<HTMLButtonElement>('button.portal-act')]
+    expect(buttonsWhileBusy.length).toBeGreaterThan(0)
+    expect(buttonsWhileBusy.every((btn) => btn.disabled)).toBe(true)
+
+    const titleRendersBeforeIdle = titleRenders
+    actionBusy = false
+    view.rerender(renderTable(''))
+
+    const buttonsAfterIdle = [...view.container.querySelectorAll<HTMLButtonElement>('button.portal-act')]
+    expect(buttonsAfterIdle.length).toBe(buttonsWhileBusy.length)
+    expect(buttonsAfterIdle.every((btn) => !btn.disabled)).toBe(true)
+    expect(buttonsAfterIdle.every((btn) => btn.textContent === '运行')).toBe(true)
+    // Title portals must remain cached and NOT re-render when only actionStamp changes
+    expect(titleRenders).toBe(titleRendersBeforeIdle)
+  })
 })
