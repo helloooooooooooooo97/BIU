@@ -133,6 +133,7 @@ import { createBrowserTableNav } from './use-browser-table-nav.ts'
 import { createBrowserViewCrud } from './use-browser-view-crud.ts'
 import { useViewDisplayApplier } from './use-browser-view-display.ts'
 import { createBrowserMutations } from './use-browser-mutations.ts'
+import { canApplyDeltaInPlace, patchRecordsWithDelta } from './delta-sync.ts'
 import { buildTableIconLookup, createBrowserTablePaint } from './browser-table-paint.tsx'
 import { BrowserRecordStage } from './browser-record-stage.tsx'
 import { isAccessRequestableCollection } from './access-request-gate.tsx'
@@ -1722,6 +1723,25 @@ export function CollectionBrowser({
     window.dispatchEvent(new Event(FSDB_LIST_READY_EVENT))
   })
 
+  const deltaViewRef = useRef({
+    q: fetchQuery,
+    filter: queryFilters as Record<string, unknown> | undefined,
+    sortField,
+    sorts,
+    groupBy,
+    parentField: treeParentKey ?? undefined,
+    treeOn: showTree,
+  })
+  deltaViewRef.current = {
+    q: fetchQuery,
+    filter: queryFilters as Record<string, unknown> | undefined,
+    sortField,
+    sorts,
+    groupBy,
+    parentField: treeParentKey ?? undefined,
+    treeOn: showTree,
+  }
+
   const hasStaticSource = Boolean(staticSource)
   useEffect(() => {
     if (hasStaticSource) return
@@ -1787,6 +1807,53 @@ export function CollectionBrowser({
           return
         }
         if (change.scope === 'records' && !fsdbRecordChangeReloadsList(change, dataPathRef.current)) return
+        if (change.scope === 'records' && change.delta && change.delta.collection === dataPathRef.current) {
+          const delta = change.delta
+          if (delta.op === 'update' && detailIdRef.current && detailIdRef.current === delta.recordId) {
+            setDetailRow((prev) =>
+              prev && String(prev.id) === delta.recordId
+                ? applyPendingDetailPatches({ ...prev, ...delta.patch })
+                : prev,
+            )
+          }
+          const inPlace = canApplyDeltaInPlace(delta, {
+            dataPath: dataPathRef.current,
+            ...deltaViewRef.current,
+            records: itemsRef.current,
+            total: totalRef.current,
+            detailId: detailIdRef.current ?? undefined,
+          })
+          if (inPlace) {
+            const hadRow = itemsRef.current.some((row) => String(row.id) === delta.recordId)
+            setItems((prev) => {
+              const patched = patchRecordsWithDelta(prev, delta)
+              return patched.changed ? patched.next : prev
+            })
+            if (delta.op === 'delete' && hadRow) {
+              setTotal((prev) => Math.max(0, prev - 1))
+            }
+            if (groupByRef.current) {
+              setGroupBuckets((prev) => {
+                if (!prev?.length) return prev
+                let bucketsChanged = false
+                const next = prev.map((bucket) => {
+                  const patched = patchRecordsWithDelta(bucket.rows, delta)
+                  if (!patched.changed) return bucket
+                  bucketsChanged = true
+                  return {
+                    ...bucket,
+                    rows: patched.next,
+                    ...(patched.removed && bucket.total != null
+                      ? { total: Math.max(0, bucket.total - 1) }
+                      : {}),
+                  }
+                })
+                return bucketsChanged ? next : prev
+              })
+            }
+            return
+          }
+        }
         if (change.scope === 'views') pendingViews = true
         else if (change.scope === 'tags') pendingTags = true
         else pendingData = true

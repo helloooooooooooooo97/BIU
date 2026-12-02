@@ -1,4 +1,4 @@
-import type { DbRecord, FsdbChangeDetail } from '@biu/type-file-system'
+import type { DbRecord, FsdbChangeDetail, FsdbRecordDelta } from '@biu/type-file-system'
 import { isEditorDoc, type EditorDoc } from '@biu/type-file-system/editor-doc'
 import { BoundedMap } from './bounded-map.ts'
 import { readJson } from './db-client.ts'
@@ -260,6 +260,28 @@ export function cancelRecordPrefetch(path: string) {
     clearTimeout(timer)
     hoverTimers.delete(key)
   }
+}
+
+/** 收到服务端 SSE 增量补丁时，直接原地更新预取缓存、EntityStore 与 IndexedDB。 */
+export function applyDeltaToPrefetched(delta: FsdbRecordDelta): boolean {
+  const key = normalizeRecordPath(`${delta.collection}/${delta.recordId}`)
+  if (!key) return false
+  if (delta.op === 'delete') {
+    const had = recordCache.has(key) || contentCache.has(key)
+    recordCache.delete(key)
+    contentCache.delete(key)
+    removeEntity(key)
+    idbDelete('record', key)
+    idbDelete('content', key)
+    return had
+  }
+  patchEntity(key, delta.patch)
+  const hit = recordCache.get(key)
+  if (!hit) return false
+  const nextRow = { ...hit.row, ...delta.patch } as DbRecord
+  recordCache.set(key, { row: nextRow, fetchedAt: Date.now() })
+  idbPut('record', key, nextRow)
+  return true
 }
 
 export function clearRecordPrefetchCache() {

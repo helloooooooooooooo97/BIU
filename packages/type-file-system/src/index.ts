@@ -1146,6 +1146,7 @@ export {
   DATABASE_CHANNEL,
   FSDB_CHANGE_EVENT,
   BIU_ASSET_CHANGED_EVENT,
+  compactRecordDelta,
   databaseChannelPayload,
   parseDatabaseChannel,
   fsdbChangeDetail,
@@ -1160,6 +1161,7 @@ export {
 export type {
   DatabaseChannelScope,
   DatabaseChannelAsset,
+  FsdbRecordDelta,
   DatabaseChannelPayload,
   ParsedDatabaseChannel,
   FsdbChangeDetail,
