@@ -7119,6 +7119,17 @@ html.dark .shell-workspace-menu-action svg {
 [data-shell-layout="inspector-left"] .app-shell-agent.is-inspector-open.is-inspector-overlay {
   grid-template-columns: var(--sidebar-col, 0px) 0px minmax(0, 1fr);
 }
+.app-shell-agent.is-inspector-open.is-chat-collapsed {
+  grid-template-columns: var(--sidebar-col, 0px) 0px minmax(0, 1fr);
+}
+.app-shell-agent.is-inspector-open.is-chat-collapsed>.session-inspector {
+  border-left: 0;
+}
+.app-shell-agent.is-inspector-open.is-chat-collapsed>main {
+  overflow: hidden;
+  pointer-events: none;
+  visibility: hidden;
+}
 [data-shell-layout="inspector-left"] .app-shell-agent.is-inspector-open.is-chat-collapsed {
   grid-template-columns: var(--sidebar-col, 0px) minmax(0, 1fr) 0px;
 }

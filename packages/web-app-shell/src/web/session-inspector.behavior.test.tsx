@@ -594,3 +594,103 @@ test('supports nested Split Right and Split Down, tab context menu move-split, C
   expect(aside.getAttribute('data-split-count')).toBe('1')
   localStorage.clear()
 })
+
+test('URL routing follows workbench navigation and hydrates from workbench deep links without loops', async () => {
+  localStorage.clear()
+  setWorkbenchMode('follow')
+  const navigated: Array<{ to: string; replace?: boolean }> = []
+  const dbPaths: Record<string, string> = {}
+  const dbListeners = new Set<() => void>()
+  registerShellDataBridge({
+    getInspectorDbPath: (paneId) => (paneId ? dbPaths[paneId] : undefined),
+    snapshotInspectorDbPaths: () => ({ ...dbPaths }),
+    restoreInspectorDbPaths: (paths) => {
+      for (const k of Object.keys(dbPaths)) delete dbPaths[k]
+      Object.assign(dbPaths, paths ?? {})
+      for (const fn of dbListeners) fn()
+    },
+    subscribeInspectorDbPath: (fn) => {
+      dbListeners.add(fn)
+      return () => dbListeners.delete(fn)
+    },
+  })
+  try {
+    const mockState = {
+      sessionId: 's-url',
+      sessions: [{ id: 's-url', title: 'URL Agent' }],
+      busySessions: {},
+      focusCallId: null,
+      inspectorReady: true,
+      sessionInspector: { tab: 'database:/pages', opened: ['database:/pages'] },
+    }
+    const source = {
+      subscribe: () => () => {},
+      get: () => mockState,
+      async patchInspector() {},
+      clearInspectCall() {},
+      ensureTrajectory() {},
+      releaseTrajectory() {},
+    }
+    const slots = {
+      subscribe: () => () => {},
+      getVersion: () => 1,
+      list: () => [entry('database:/pages', '页面'), entry('database:/tags', '标签')],
+    }
+
+    const view = render(
+      <SessionInspector
+        open
+        width={480}
+        onWidthChange={() => {}}
+        useSessionView={bindSessionView(source as unknown as SessionViewService)}
+        sessionView={source as unknown as SessionViewService}
+        slots={slots as unknown as SlotsService}
+        renderSlot={() => null}
+        collections={[{ path: '/pages' }, { path: '/tags' }]}
+        locationPathname="/w/unknown-wb/pages/record/r-99"
+        onNavigate={(to, opts) => {
+          navigated.push({ to, replace: opts?.replace })
+        }}
+      />,
+    )
+
+    // Unknown wbId falls back to default workbench and opens /pages/record/r-99
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(Object.values(dbPaths)).toContain('/database/pages/record/r-99')
+    // Fallback normalizes URL via replace: true to /w/default/pages/record/r-99
+    expect(navigated.some((n) => n.to === '/w/default/pages/record/r-99' && n.replace === true)).toBe(true)
+
+    // Re-rendering with the normalized URL must not trigger an infinite navigate loop
+    const countBefore = navigated.length
+    view.rerender(
+      <SessionInspector
+        open
+        width={480}
+        onWidthChange={() => {}}
+        useSessionView={bindSessionView(source as unknown as SessionViewService)}
+        sessionView={source as unknown as SessionViewService}
+        slots={slots as unknown as SlotsService}
+        renderSlot={() => null}
+        collections={[{ path: '/pages' }, { path: '/tags' }]}
+        locationPathname="/w/default/pages/record/r-99"
+        onNavigate={(to, opts) => {
+          navigated.push({ to, replace: opts?.replace })
+        }}
+      />,
+    )
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(navigated.length).toBe(countBefore)
+  } finally {
+    registerShellDataBridge({
+      getInspectorDbPath: () => undefined,
+      snapshotInspectorDbPaths: () => ({}),
+      restoreInspectorDbPaths: () => undefined,
+      subscribeInspectorDbPath: () => () => {},
+    })
+    localStorage.clear()
+  }
+})

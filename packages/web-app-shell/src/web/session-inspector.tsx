@@ -11,7 +11,13 @@ import {
 import { chromeIcon } from './chrome-icon.ts'
 import {
   bindSessionView,
+  buildDbPathFromWorkbenchContent,
+  parseAppPath,
+  parseDbPathToWorkbenchContent,
+  sessionWorkbenchPath,
+  workbenchAppPath,
   type SessionViewService,
+  type WorkbenchContentRoute,
 } from '@biu/web-session-view'
 import { useSlotEntries } from '@biu/web-slots'
 import type { SlotsService } from '@biu/web-slots'
@@ -24,6 +30,7 @@ import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { getInspectorCaption, getInspectorCaptionVersion, subscribeInspectorCaptions } from './inspector-captions.ts'
 import {
   InspectorHomeCatalog,
+  getInspectorDbPath,
   getInspectorPaneMenu,
   getInspectorPaneMenuVersion,
   isInspectorPaneAbandoned,
@@ -34,12 +41,14 @@ import {
 } from './data-bridge.ts'
 import { mergeInspectorBind, normalizeInspectorBind, type SessionInspectorBind } from '@biu/type-session'
 import {
+  DEFAULT_CUSTOM_WORKBENCH_ID,
   getCustomWorkbenchBind,
   INDEPENDENT_INSPECTOR_BIND_KEY,
   INSPECTOR_MODE_STORAGE_KEY,
   orderOpenedTabsWithPinned,
   readInspectorMode,
   saveCustomWorkbenchBind,
+  selectCustomWorkbench,
   setWorkbenchMode,
   useWorkbenchState,
   writeInspectorMode,
@@ -170,6 +179,9 @@ export type SessionInspectorProps = {
   onExpandSidebar?: () => void
   chatCollapsed?: boolean
   onExpandChat?: () => void
+  locationPathname?: string
+  locationSearch?: string
+  onNavigate?: (to: string, opts?: { replace?: boolean }) => void
   cornerDock?: ReactNode
 }
 
@@ -190,6 +202,9 @@ export const SessionInspector = memo(function SessionInspector({
   onExpandSidebar,
   chatCollapsed = false,
   onExpandChat,
+  locationPathname,
+  locationSearch,
+  onNavigate,
   cornerDock,
 }: SessionInspectorProps) {
   const sessionId = useSessionView((state) => state.sessionId)
@@ -266,6 +281,8 @@ export const SessionInspector = memo(function SessionInspector({
   const tabsRef = useRef<HTMLDivElement>(null)
   const hydratingRef = useRef(false)
   const hydrateSeqRef = useRef(0)
+  const pendingUrlContentRef = useRef<WorkbenchContentRoute | null>(null)
+  const openContentInFocusedLeafRef = useRef<(content: WorkbenchContentRoute) => void>(() => {})
   const persistForRef = useRef<string | null>(inspectorMode === 'follow' ? sessionId : null)
   const persistReadyRef = useRef(false)
   const pendingPushRef = useRef<{ sessionId: string | null; ready: boolean } | null>(null)
@@ -482,6 +499,13 @@ export const SessionInspector = memo(function SessionInspector({
       hydratingRef.current = true
       const bind = getCustomWorkbenchBind(activeWorkbenchId)
       const tabNext = applyHydrated(bind, `independent:${activeWorkbenchId || 'default'}`)
+      const pendingContent = pendingUrlContentRef.current
+      if (pendingContent) {
+        pendingUrlContentRef.current = null
+        openContentInFocusedLeafRef.current(pendingContent)
+        hydratingRef.current = false
+        return
+      }
       if (tabNext) {
         queueMicrotask(() => {
           if (hydrateSeqRef.current !== seq) return
@@ -508,6 +532,13 @@ export const SessionInspector = memo(function SessionInspector({
     hydratingRef.current = true
     const bind = sessionId && inspectorReady ? sessionInspector : readLocalInspectorBind()
     const tabNext = applyHydrated(bind, `follow:${sessionId ?? ''}`)
+    const pendingFollowContent = pendingUrlContentRef.current
+    if (pendingFollowContent) {
+      pendingUrlContentRef.current = null
+      openContentInFocusedLeafRef.current(pendingFollowContent)
+      hydratingRef.current = false
+      return
+    }
     if (tabNext) {
       queueMicrotask(() => {
         if (hydrateSeqRef.current !== seq) return
@@ -519,9 +550,188 @@ export const SessionInspector = memo(function SessionInspector({
     }
   }, [activeWorkbenchId, captureBind, commitTree, inspectorMode, inspectorReady, sessionId, sessionView])
 
+  const [dbPathRev, setDbPathRev] = useState(0)
   useEffect(() => {
-    return subscribeInspectorDbPath(() => pushInspector({ dbPaths: snapshotInspectorDbPaths() }))
+    return subscribeInspectorDbPath(() => {
+      setDbPathRev((n) => n + 1)
+      pushInspector({ dbPaths: snapshotInspectorDbPaths() })
+    })
   }, [pushInspector])
+
+  // ── URL ↔ 工作台双向防环同步（路由跟着工作台走）──
+  const lastSyncedUrlRef = useRef<string | null>(null)
+  const urlHydratingRef = useRef(false)
+  const didInitUrlRef = useRef(false)
+  const workbenchesRef = useRef(workbenchState.workbenches)
+  workbenchesRef.current = workbenchState.workbenches
+  const lastWorkbenchKeyRef = useRef('')
+
+  const resolveTabWorkbenchContent = useCallback((tabId: string): WorkbenchContentRoute | undefined => {
+    if (!tabId || slotTabId(tabId) === INSPECTOR_CATALOG_TAB_ID) return undefined
+    const dbPath = getInspectorDbPath(tabId)
+    if (dbPath) {
+      const parsed = parseDbPathToWorkbenchContent(dbPath)
+      if (parsed) return parsed
+    }
+    const base = slotTabId(tabId)
+    if (base.startsWith('database:')) {
+      const col = base.slice('database:'.length)
+      if (col && col !== '/') return { collection: col }
+    }
+    return undefined
+  }, [])
+
+  const openContentInFocusedLeaf = useCallback(
+    (content: WorkbenchContentRoute) => {
+      const dbPath = buildDbPathFromWorkbenchContent(content)
+      const baseTabId = `database:${content.collection}`
+      const curTree = splitTreeRef.current
+      const curFocusId = focusedLeafIdRef.current
+      const focusLeafNode = findLeaf(curTree, curFocusId) ?? listLeaves(curTree)[0]!
+      // 优先复用当前焦点分栏里匹配同一路径或同一集合的标签页，其次跨分栏查找，否则新开一个
+      const matchExact = (ids: string[]) => ids.find((id) => getInspectorDbPath(id) === dbPath)
+      const matchCollection = (ids: string[]) => ids.find((id) => slotTabId(id) === baseTabId)
+      const allIds = allOpenedTabs(curTree)
+      let targetPaneId =
+        matchExact(focusLeafNode.opened) ??
+        matchCollection(focusLeafNode.opened) ??
+        matchExact(allIds) ??
+        matchCollection(allIds) ??
+        nextRepeatableTabId(baseTabId, allIds)
+
+      restoreInspectorDbPaths({ ...snapshotInspectorDbPaths(), [targetPaneId]: dbPath })
+      const owner = findLeafByTab(curTree, targetPaneId)
+      if (owner) {
+        const nextTree = setLeafActiveTab(curTree, owner.id, targetPaneId)
+        commitTree(nextTree, owner.id, { persist: true })
+      } else {
+        const { tree, leafId } = addOrActivateTabInLeaf(curTree, focusLeafNode.id, targetPaneId)
+        commitTree(tree, leafId, { persist: true })
+      }
+    },
+    [commitTree],
+  )
+  openContentInFocusedLeafRef.current = openContentInFocusedLeaf
+
+  // 1) URL → 工作台（深链进入 & 浏览器前进/后退）
+  useEffect(() => {
+    if (!locationPathname) return
+    const normalized = locationPathname.replace(/\/+$/, '') || '/'
+    if (normalized === lastSyncedUrlRef.current) {
+      didInitUrlRef.current = true
+      return
+    }
+    const route = parseAppPath(normalized)
+    if (route.kind === 'workbench') {
+      lastSyncedUrlRef.current = normalized
+      const exists = workbenchesRef.current.some((w) => w.id === route.workbenchId)
+      const targetWbId = exists ? route.workbenchId : DEFAULT_CUSTOM_WORKBENCH_ID
+      const switchingWorkbench =
+        inspectorModeRef.current !== 'independent' || activeWorkbenchIdRef.current !== targetWbId
+      urlHydratingRef.current = exists && !switchingWorkbench
+      if (switchingWorkbench) {
+        if (route.content) pendingUrlContentRef.current = route.content
+        selectCustomWorkbench(targetWbId)
+      } else if (route.content) {
+        openContentInFocusedLeaf(route.content)
+      } else if (didInitUrlRef.current && slotTabId(tabRef.current).startsWith('database:')) {
+        const curTree = splitTreeRef.current
+        const focusLeafNode = findLeaf(curTree, focusedLeafIdRef.current) ?? listLeaves(curTree)[0]!
+        const existingCatalog = focusLeafNode.opened.find((id) => slotTabId(id) === INSPECTOR_CATALOG_TAB_ID)
+        if (existingCatalog) {
+          commitTree(setLeafActiveTab(curTree, focusLeafNode.id, existingCatalog), focusLeafNode.id, { persist: false })
+        } else {
+          const { tree, leafId } = addOrActivateTabInLeaf(curTree, focusLeafNode.id, INSPECTOR_CATALOG_TAB_ID)
+          commitTree(tree, leafId, { persist: false })
+        }
+      }
+      queueMicrotask(() => {
+        urlHydratingRef.current = false
+      })
+    } else if (route.kind === 'session') {
+      lastSyncedUrlRef.current = normalized
+      if (route.workbenchContent) {
+        const switchingMode = inspectorModeRef.current !== 'follow'
+        urlHydratingRef.current = !switchingMode
+        if (switchingMode) {
+          pendingUrlContentRef.current = route.workbenchContent
+          setWorkbenchMode('follow')
+        } else {
+          openContentInFocusedLeaf(route.workbenchContent)
+        }
+        queueMicrotask(() => {
+          urlHydratingRef.current = false
+        })
+      } else if (didInitUrlRef.current && inspectorModeRef.current === 'follow' && slotTabId(tabRef.current).startsWith('database:')) {
+        urlHydratingRef.current = true
+        const curTree = splitTreeRef.current
+        const focusLeafNode = findLeaf(curTree, focusedLeafIdRef.current) ?? listLeaves(curTree)[0]!
+        const existingCatalog = focusLeafNode.opened.find((id) => slotTabId(id) === INSPECTOR_CATALOG_TAB_ID)
+        if (existingCatalog) {
+          commitTree(setLeafActiveTab(curTree, focusLeafNode.id, existingCatalog), focusLeafNode.id, { persist: false })
+        } else {
+          const { tree, leafId } = addOrActivateTabInLeaf(curTree, focusLeafNode.id, INSPECTOR_CATALOG_TAB_ID)
+          commitTree(tree, leafId, { persist: false })
+        }
+        queueMicrotask(() => {
+          urlHydratingRef.current = false
+        })
+      }
+    }
+    didInitUrlRef.current = true
+  }, [commitTree, locationPathname, openContentInFocusedLeaf])
+
+  // 2) 工作台 → URL（切换工作台、切换标签页、焦点分栏变更、表/视图/记录导航）
+  useEffect(() => {
+    if (!onNavigate || !locationPathname) return
+    if (hydratingRef.current || urlHydratingRef.current) return
+    const curPath = locationPathname.replace(/\/+$/, '') || '/'
+    const curRoute = parseAppPath(curPath)
+    if (curRoute.kind === 'auth' || curRoute.kind === 'share') return
+
+    const content = resolveTabWorkbenchContent(tab)
+    const contentKey = content ? `${content.collection}|${content.viewId ?? ''}|${content.recordId ?? ''}` : ''
+    const wbKey = `${inspectorMode}|${activeWorkbenchId}|${sessionId ?? ''}|${tab}|${contentKey}`
+    const wbActuallyChanged = lastWorkbenchKeyRef.current !== '' && lastWorkbenchKeyRef.current !== wbKey
+    lastWorkbenchKeyRef.current = wbKey
+
+    // 停留在 /channels/:id 时，仅在用户主动操作工作台后才把 URL 切为工作台路由，避免直开频道链接被被动顶走
+    if (curRoute.kind === 'channel' && !wbActuallyChanged) return
+
+    let nextPath = ''
+    if (inspectorMode === 'independent') {
+      nextPath = workbenchAppPath(activeWorkbenchId || DEFAULT_CUSTOM_WORKBENCH_ID, content)
+    } else if (sessionId) {
+      nextPath = sessionWorkbenchPath(sessionId, content)
+    } else {
+      return
+    }
+    if (!nextPath || nextPath === curPath) {
+      lastSyncedUrlRef.current = nextPath || curPath
+      return
+    }
+
+    const keepTrajectory =
+      curRoute.kind === 'session' && !content && Boolean(locationSearch && locationSearch.includes('view=trajectory'))
+    const nextUrl = keepTrajectory ? `${nextPath}${locationSearch}` : nextPath
+    const shouldReplace =
+      curRoute.kind === 'home' ||
+      !wbActuallyChanged ||
+      (curRoute.kind === 'workbench' && curRoute.workbenchId !== (activeWorkbenchId || DEFAULT_CUSTOM_WORKBENCH_ID))
+
+    lastSyncedUrlRef.current = nextPath
+    onNavigate(nextUrl, { replace: shouldReplace })
+  }, [
+    activeWorkbenchId,
+    dbPathRev,
+    inspectorMode,
+    locationPathname,
+    locationSearch,
+    onNavigate,
+    resolveTabWorkbenchContent,
+    sessionId,
+    tab,
+  ])
 
   const focusTabId = extraTabs.find((item) => item.focusOnCall)?.id
   useEffect(() => {
@@ -1536,22 +1746,6 @@ export const SessionInspector = memo(function SessionInspector({
           onClick={onExpandChat}
         >
           <ChevronDoubleLeftIcon {...chromeIcon} />
-        </button>
-      ) : null}
-      {open && overlay && onCloseOverlay ? (
-        <button
-          type="button"
-          className="chat-view-header-expand"
-          title="收起工作台"
-          aria-label="收起工作台"
-          data-testid="inspector-overlay-close"
-          onClick={onCloseOverlay}
-        >
-          {inspectorOnLeft ? (
-            <ChevronDoubleLeftIcon {...chromeIcon} />
-          ) : (
-            <ChevronDoubleRightIcon {...chromeIcon} />
-          )}
         </button>
       ) : null}
     </>

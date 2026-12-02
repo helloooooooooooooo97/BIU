@@ -435,16 +435,30 @@ export function focusComposerEditor(editor: ComposerFocusTarget) {
   return true
 }
 
-/** 当前主区是否已在代理会话页（/ 或 /agents/...），频道页 (/channels/...) 不算。 */
+/** 当前主区是否已在工作台/代理主壳层（/、/w/...、/agents/...），频道页 (/channels/...) 不算。 */
 export function isAgentPagePath(pathname: string) {
   const path = (pathname.split('?')[0] || '/').replace(/\/+$/, '') || '/'
-  return path === '/' || path === '/agents' || path.startsWith('/agents/')
+  return (
+    path === '/' ||
+    path === '/w' ||
+    path.startsWith('/w/') ||
+    path === '/agents' ||
+    path.startsWith('/agents/')
+  )
 }
 
-/** 聊天页中间已有输入框，选取不要再弹悬浮窗。 */
+/** 工作台主壳层自带聊天面板，选取不要再弹悬浮窗。 */
 export function isChatPagePath(pathname: string) {
   const path = (pathname.split('?')[0] || '/').replace(/\/+$/, '') || '/'
-  return path === '/' || path === '/agents' || path.startsWith('/agents/') || path === '/channels' || path.startsWith('/channels/')
+  return (
+    path === '/' ||
+    path === '/w' ||
+    path.startsWith('/w/') ||
+    path === '/agents' ||
+    path.startsWith('/agents/') ||
+    path === '/channels' ||
+    path.startsWith('/channels/')
+  )
 }
 
 /** 选取或点小人弹出输入条。回复区沿用上次展开/收缩，首次默认收缩；revealThread 才强制展开。聊天页本身已有输入框，不要再弹窗。 */

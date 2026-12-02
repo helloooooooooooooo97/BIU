@@ -482,8 +482,7 @@ export function apply(ctx: Context) {
             tabDescription: current?.view?.blurb ?? '',
             Tab: DatabaseInspectorTab,
             seedCollection: path,
-            requiresSession: true,
-            centerKinds: ['session'],
+            requiresSession: false,
             repeatable: true,
           }
         },

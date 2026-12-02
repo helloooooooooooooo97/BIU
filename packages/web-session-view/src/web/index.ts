@@ -21,10 +21,15 @@ import { mostRecentSessionId } from './session-groups.ts'
 import { markSidebarMascotFresh } from './session-mascot-fresh.ts'
 import { getSessionTurns, getSessionsList, hasAccountToken } from './sessions-list.ts'
 
-export type { AppRoute, RouteView, InspectorCenterKind } from './session-route.ts'
+export type { AppRoute, RouteView, InspectorCenterKind, WorkbenchContentRoute } from './session-route.ts'
 export {
   parseAppPath,
   isKnownAppPath,
+  isWorkbenchAppPath,
+  workbenchAppPath,
+  sessionWorkbenchPath,
+  parseDbPathToWorkbenchContent,
+  buildDbPathFromWorkbenchContent,
   isSessionAppPath,
   sessionAppPath,
   isChannelAppPath,
@@ -407,7 +412,7 @@ export class SessionViewService extends Service {
       if (this.wantsTrajectory(route.view)) void this.ensureTrajectory()
       return
     }
-    if (route.kind === 'home') {
+    if (route.kind === 'home' || route.kind === 'workbench') {
       if (!this.value.sessionId) await this.loadMostRecentSession()
       else await this.ensureSessionThread()
       return

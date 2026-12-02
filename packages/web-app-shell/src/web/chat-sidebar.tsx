@@ -61,6 +61,7 @@ import {
   createCustomWorkbench,
   deleteCustomWorkbench,
   duplicateCustomWorkbenchTab,
+  getWorkbenchState,
   orderOpenedTabsWithPinned,
   renameCustomWorkbench,
   reorderCustomWorkbenchTabs,
@@ -275,6 +276,12 @@ const SessionRow = memo(function SessionRow({
         to={sessionAppPath(item.id)}
         draggable={false}
         onDragStart={(event: DragEvent<HTMLElement>) => event.preventDefault()}
+        onClick={(event) => {
+          if (getWorkbenchState().mode === 'independent' && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+            event.preventDefault()
+            window.dispatchEvent(new CustomEvent('biu:open-session', { detail: { sessionId: item.id, keepUrl: true } }))
+          }
+        }}
         className="flex h-full min-w-0 flex-1 items-center gap-1.5 text-inherit no-underline"
         data-dock-tip={item.title}
         data-dock-tip-at="e"
@@ -284,7 +291,17 @@ const SessionRow = memo(function SessionRow({
       </Link>
     </SidebarRowMain>
   ) : (
-    <Link to={sessionAppPath(item.id)} {...sessionRowMainProps} data-dock-tip={item.title}>
+    <Link
+      to={sessionAppPath(item.id)}
+      {...sessionRowMainProps}
+      onClick={(event) => {
+        if (getWorkbenchState().mode === 'independent' && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+          event.preventDefault()
+          window.dispatchEvent(new CustomEvent('biu:open-session', { detail: { sessionId: item.id, keepUrl: true } }))
+        }
+      }}
+      data-dock-tip={item.title}
+    >
       <SessionRowMascot item={item} size={mascotSize} busy={busy} dancing={dancing} />
       {label}
       {timeNode}
@@ -663,11 +680,18 @@ export const ChatSidebar = memo(function ChatSidebar({
 
   const popover = Boolean(popoverClose)
   const highlightId = routeChannelId ? null : popover ? sessionId : routeSessionId
-  // 已经在会话页里就直接换 session，否则把输入框拉起来（悬浮聊天），别把人踢出当前页面。
+  // 已经在主壳层里就直接换 session；独立工作台模式下保持工作台 URL 不变。
   const openSessionPath = useCallback(
     (id: string) => {
-      if (isChatPagePath(window.location.pathname)) navigate(sessionAppPath(id))
-      else openOverlayComposer()
+      if (isChatPagePath(window.location.pathname)) {
+        if (getWorkbenchState().mode === 'independent') {
+          window.dispatchEvent(new CustomEvent('biu:open-session', { detail: { sessionId: id, keepUrl: true } }))
+        } else {
+          navigate(sessionAppPath(id))
+        }
+      } else {
+        openOverlayComposer()
+      }
     },
     [navigate],
   )
