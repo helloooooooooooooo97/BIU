@@ -1,4 +1,3 @@
-import { ReUI } from '@biu/reui'
 import { useEffect, useRef } from 'react'
 import { ArenaGame } from './game.ts'
 import { WEAPONS } from './weapons.ts'
@@ -148,37 +147,37 @@ function ArenaApp({ active = true }: { active?: boolean }) {
   }, [])
 
   return (
-    <ReUI>
-      <div
-        data-testid="arena-rogue-root"
-        className="rui-card"
+    <div
+      data-testid="arena-rogue-root"
+      style={{
+        position: 'relative',
+        flex: 1,
+        width: '100%',
+        height: '100%',
+        minWidth: 0,
+        minHeight: 0,
+        background: '#07080c',
+        overflow: 'hidden',
+        padding: 0,
+        border: 'none',
+        borderRadius: 0,
+      }}
+    >
+      <canvas
+        ref={canvasRef}
+        tabIndex={0}
+        data-testid="arena-rogue-canvas"
         style={{
           position: 'absolute',
           inset: 0,
+          display: 'block',
           width: '100%',
           height: '100%',
-          minHeight: 0,
-          background: '#07080c',
-          overflow: 'hidden',
-          padding: 0,
+          outline: 'none',
+          cursor: 'crosshair',
         }}
-      >
-        <canvas
-          ref={canvasRef}
-          tabIndex={0}
-          data-testid="arena-rogue-canvas"
-          style={{
-            position: 'absolute',
-            inset: 0,
-            display: 'block',
-            width: '100%',
-            height: '100%',
-            outline: 'none',
-            cursor: 'crosshair',
-          }}
-        />
-      </div>
-    </ReUI>
+      />
+    </div>
   )
 }
 

@@ -256,7 +256,9 @@ if (typeof document !== 'undefined') {
   const style = document.getElementById(id) ?? document.createElement('style')
   style.id = id
   style.textContent = `
-.plugin-workbench-tab-body > * { box-sizing:border-box; width:100%; height:100%; min-width:0; min-height:0; }
+.plugin-workbench-tab-body > * { box-sizing:border-box; position:relative; width:100%; height:100%; min-width:0; min-height:0; }
+.plugin-workbench-tab-body > .rui-card,
+.plugin-workbench-tab-body > .rui-root > .rui-card { border:none !important; border-radius:0 !important; }
 `
   document.documentElement.appendChild(style)
 }
