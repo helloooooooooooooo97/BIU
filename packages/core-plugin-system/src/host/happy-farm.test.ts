@@ -9,6 +9,7 @@ import { DatabaseService } from '../../../core-file-system/src/host/index.ts'
 import { tagsCollection } from '../../../core-file-system/src/host/tags-collection.ts'
 import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
 import { bundleStoreEntry } from './plugin-create.ts'
+import * as happyFarmHost from '../../../../.plugin-dev/happy-farm/host/index.ts'
 import { apply as applyHappyFarm } from '../../../../.plugin-dev/happy-farm/host/index.ts'
 import { HappyFarmOrchestrator } from '../../../../.plugin-dev/happy-farm/host/orchestrator.ts'
 import type { FarmHostContext, HttpRouteLike } from '../../../../.plugin-dev/happy-farm/host/db-types.ts'
@@ -254,4 +255,44 @@ test('happy-farm bootstraps 3 workspace-shared tags, preserves existing tags on 
   } finally {
     await rm(tempRoot, { recursive: true, force: true })
   }
+})
+
+test('happy-farm mounts cleanly inside a strict Cordis Context and handles GET /api/happy-farm/state via route.query', async () => {
+  const ctx = new Context()
+  const db = new DatabaseService(ctx)
+  const pages = createPagesCollection()
+  db.register(pages.spec as never)
+  db.register(tagsCollection(db.tags, () => [{ id: 'pages', path: '/pages', label: '页面' }]))
+
+  const routes = new Map<string, (route: HttpRouteLike) => Promise<void> | void>()
+  const registeredTools: string[] = []
+  ;(ctx as unknown as { provide: (name: string, val: unknown) => void }).provide('http', {
+    route: (method: string, path: string, handler: (route: HttpRouteLike) => Promise<void> | void) => {
+      routes.set(`${method} ${path}`, handler)
+    },
+  })
+  ;(ctx as unknown as { provide: (name: string, val: unknown) => void }).provide('tools', {
+    register: (tool: { name: string }) => {
+      registeredTools.push(tool.name)
+    },
+  })
+
+  await ctx.plugin(happyFarmHost as never)
+  assert.ok(registeredTools.includes('farm_run_perf'))
+  const handler = routes.get('GET /api/happy-farm/state')
+  assert.ok(handler)
+
+  let status = 0
+  let body: unknown = null
+  await handler!({
+    query: new URLSearchParams('bootstrap=1'),
+    params: {},
+    json: async () => ({}),
+    send: (s, b) => {
+      status = s
+      body = b
+    },
+  })
+  assert.equal(status, 200)
+  assert.equal((body as { tagsReady?: boolean })?.tagsReady, true)
 })
