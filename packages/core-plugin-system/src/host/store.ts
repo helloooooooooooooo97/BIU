@@ -33,7 +33,6 @@ import {
   type FetchLike,
   type RegistryPluginEntry,
 } from './github-registry.ts'
-import { parseStoreShell, requireDeclaredShell, type StoreShell } from '../shell.ts'
 import { getAccountService } from '@biu/host-account'
 import { registerBuiltinPluginLookup } from '@biu/host-account/store'
 import { emptyActivationBundle, resolveViewerActivation } from '@biu/host-plugin-loader/activation'
@@ -183,7 +182,6 @@ export type StoreListing = {
   takedown?: boolean
   takedownReason?: string
   headless?: boolean
-  shell?: StoreShell
 }
 
 export type StoreManifest = StoreManifestFields
@@ -773,12 +771,7 @@ export class PluginStoreService extends Service {
       return { ...safe, text }
     })
     mkdirSync(dest, { recursive: true })
-    const hasWeb =
-      Boolean(webSrc) ||
-      resolvedExtras.some((f) => WEB_ENTRIES.includes(f.rel)) ||
-      Boolean(findEntry(dest, WEB_ENTRIES))
     const existing = existsSync(join(dest, 'manifest.json')) ? await readManifest(dest).catch(() => undefined) : undefined
-    requireDeclaredShell(input.shell, hasWeb, 'sandbox', Boolean(input.headless) || Boolean(existing?.headless))
     const manifest = buildStoreManifest(input, existing)
     await writeFile(join(dest, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
     if (hostJs) {
@@ -936,7 +929,6 @@ export class PluginStoreService extends Service {
       .captureSourceSnapshot(id, sandbox, { actorId: currentAccountId() || undefined, note: 'pack' })
       .catch(() => null)
     const manifest = await persistStoreManifestCreatedAt(sandbox)
-    const raw = JSON.parse(await readFile(join(sandbox, 'manifest.json'), 'utf8')) as unknown
     const hostEntry = findEntry(sandbox, HOST_ENTRIES)
     const webEntry = findEntry(sandbox, WEB_ENTRIES)
     const isBuiltinTarget = manifest.builtin === true || this.isBuiltin(id)
@@ -945,12 +937,6 @@ export class PluginStoreService extends Service {
       if (!webEntry) throw new Error('云端空间插件必须提供纯前端 web/index.tsx 入口')
     }
     if (!hostEntry && !webEntry) throw new Error('sandbox needs host/index.ts or web/index.tsx')
-    requireDeclaredShell(
-      raw && typeof raw === 'object' ? (raw as { shell?: unknown }).shell : undefined,
-      Boolean(webEntry),
-      'pack',
-      Boolean(manifest.headless),
-    )
     this.invalidateList()
     const dest = this.pluginPath(manifest.id)
     const staging = join(this.pluginDir, `.packing-${manifest.id}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`)
@@ -971,7 +957,7 @@ export class PluginStoreService extends Service {
             ...packedManifest,
             contributes: {
               ...(webReport.blocks.length > 0 ? { blocks: webReport.blocks } : {}),
-              ...(!packedManifest.headless ? { window: true } : {}),
+              ...(!packedManifest.headless ? { tab: true } : {}),
             },
           }
         }
@@ -1149,7 +1135,7 @@ export class PluginStoreService extends Service {
           ...(vIndex.releases.length > 0 ? { versionCount: vIndex.releases.length } : {}),
           ...(vIndex.sources.length > 0 ? { sourceSnapshotCount: vIndex.sources.length } : {}),
           ...(td?.active ? { takedown: true, takedownReason: td.reason } : {}),
-          ...(manifest.headless ? { headless: true } : { shell: parseStoreShell(manifest.shell) }),
+          ...(manifest.headless ? { headless: true } : {}),
         })
       } catch (error) {
         if (isNotFound(error)) continue
@@ -1175,7 +1161,6 @@ export class PluginStoreService extends Service {
     const name = String(manifestObj?.name ?? pluginId).trim() || pluginId
     const blurb = String(manifestObj?.blurb ?? '').trim() || name
     const headless = Boolean(manifestObj?.headless)
-    const shell = !headless && manifestObj?.shell ? parseStoreShell(manifestObj.shell) : undefined
     return {
       id: pluginId,
       name,
@@ -1199,7 +1184,7 @@ export class PluginStoreService extends Service {
       versionCount: 1,
       detached: true,
       ...(td?.active ? { takedown: true, takedownReason: td.reason } : {}),
-      ...(headless ? { headless: true } : shell ? { shell } : {}),
+      ...(headless ? { headless: true } : {}),
     }
   }
 
@@ -1357,7 +1342,7 @@ export class PluginStoreService extends Service {
         latestVersion: resolved.entry.codeHash,
         latestVersionLabel: resolved.entry.label,
         versionCount: publicHashes.size,
-        ...(manifest.headless ? { headless: true } : manifest.shell ? { shell: parseStoreShell(manifest.shell) } : {}),
+        ...(manifest.headless ? { headless: true } : {}),
       })
     }
     return result
@@ -1968,12 +1953,6 @@ export class PluginStoreService extends Service {
     let versionCreated = false
 
     if (hasPrebuiltWeb || hasPrebuiltHost) {
-      requireDeclaredShell(
-        rawManifest.shell,
-        hasPrebuiltWeb,
-        'upload-zip',
-        Boolean(manifest.headless),
-      )
       // 预打包产物包：直接移入不可变版本仓并通过软链挂载 .plugin/<id>
       const staging = join(this.pluginDir, `.importing-${id}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`)
       await rm(staging, { recursive: true, force: true })
@@ -2087,7 +2066,6 @@ export class PluginStoreService extends Service {
         authorUrl: manifest.authorUrl,
         builtin: manifest.builtin,
         headless: manifest.headless,
-        shell: manifest.shell,
         files,
       })
       const packed = await this.pack(id)

@@ -4,7 +4,6 @@ import assert from 'node:assert/strict'
 import type { DbRecord } from '@biu/type-file-system'
 import { BIU_GITHUB, BIU_OFFICIAL_NAME, pluginsCollection } from './collection.ts'
 import type { PluginStoreService } from './store.ts'
-import { defaultStoreShell } from '../shell.ts'
 
 function stubStore(partial: Partial<PluginStoreService>): PluginStoreService {
   return {
@@ -44,7 +43,6 @@ test('pluginsCollection lists installed plugins and sandboxes in one table', asy
           hasHost: true,
           hasWeb: true,
           codeVersion: 'abc123def456',
-          shell: defaultStoreShell(),
         },
       ]),
     listSandboxes: () =>
@@ -87,7 +85,7 @@ test('pluginsCollection lists installed plugins and sandboxes in one table', asy
   assert.equal(demo?.installed, true)
   assert.equal(demo?.pluginPath, '/workspace/.plugin/demo')
   assert.equal(demo?.sandbox, undefined)
-  assert.equal(demo?.shellWidth, defaultStoreShell().width)
+  assert.equal(demo?.shellWidth, undefined)
   assert.equal(demo?.hasWeb, true)
   assert.equal(demo?.codeVersion, 'abc123def456')
   assert.equal(demo?.headless, undefined)
@@ -231,7 +229,6 @@ test('same id with sandbox and install merges into one row', async () => {
           lastRunAt: 3,
           hasHost: true,
           hasWeb: false,
-          shell: defaultStoreShell(),
         },
       ]),
     listSandboxes: () =>

@@ -145,11 +145,13 @@ function writeStoredSplitTree(contextKey: string, tree: SplitNode) {
 export const InspectorStagePane = memo(function InspectorStagePane({
   paneId,
   active,
+  component: _component,
   paintRef,
 }: {
   paneId: string
   active: boolean
-  paintRef: { current: (paneId: string) => ReactNode }
+  component?: ComponentType<any>
+  paintRef: { current: (paneId: string, active?: boolean) => ReactNode }
 }) {
   return (
     <div
@@ -158,10 +160,14 @@ export const InspectorStagePane = memo(function InspectorStagePane({
       aria-hidden={!active}
       inert={!active || undefined}
     >
-      {paintRef.current(paneId)}
+      {paintRef.current(paneId, active)}
     </div>
   )
-}, (prev, next) => prev.paneId === next.paneId && prev.active === next.active && prev.paintRef === next.paintRef)
+}, (prev, next) =>
+  prev.paneId === next.paneId &&
+  prev.active === next.active &&
+  prev.component === next.component &&
+  prev.paintRef === next.paintRef)
 
 export type SessionInspectorProps = {
   open: boolean
@@ -215,18 +221,39 @@ export const SessionInspector = memo(function SessionInspector({
   const sessionIdentity = sessionId ? resolveSessionMascot(sessionId, currentSession?.mascot) : null
   const sessionLabel = (currentSession?.title || '').trim() || (sessionIdentity ? `${sessionIdentity.shape}` : '')
   const focusCallId = useSessionView((state) => state.focusCallId)
-  const extras = useSlotEntries(slots, 'inspector-panels')
+  const workbenchEntries = useSlotEntries(slots, 'workbench-tabs')
+  const legacyExtras = useSlotEntries(slots, 'inspector-panels')
   const paneMenuRev = useSyncExternalStore(subscribeInspectorPaneMenu, getInspectorPaneMenuVersion, () => 0)
   useSyncExternalStore(subscribeInspectorCaptions, getInspectorCaptionVersion, () => 0)
   const extraTabs = useMemo(() => {
-    return [...extras]
-      .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
-      .flatMap((entry) => {
+    const byId = new Map<string, {
+      entry: (typeof legacyExtras)[number]
+      id: string
+      label: string
+      Icon: ComponentType<{ className?: string }> | undefined
+      iconName: string
+      description: string
+      Tab: ComponentType<Record<string, unknown>> | undefined
+      ensureTrajectory: boolean
+      focusOnCall: boolean
+      common: boolean
+      repeatable: boolean
+      action: string
+      priority: number
+      order: number
+    }>()
+    const collect = (entries: typeof legacyExtras, priority: number) => {
+      for (const entry of [...entries].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))) {
         const extra = entry.props?.() ?? {}
-        if (!inspectorPanelMatches(extra, sessionId)) return []
-        return [{
+        if (!inspectorPanelMatches(extra, sessionId)) continue
+        const id = String(extra.tabId ?? entry.id)
+        const isPlaceholder = Boolean(extra.placeholder)
+        const rank = priority * 2 + (isPlaceholder ? 0 : 1)
+        const prev = byId.get(id)
+        if (prev && prev.priority >= rank) continue
+        byId.set(id, {
           entry,
-          id: String(extra.tabId ?? entry.id),
+          id,
           label: String(extra.tabLabel ?? '插件'),
           Icon: extra.tabIcon as ComponentType<{ className?: string }> | undefined,
           iconName: typeof extra.tabIconName === 'string' ? extra.tabIconName : '',
@@ -237,9 +264,17 @@ export const SessionInspector = memo(function SessionInspector({
           common: Boolean(extra.common),
           repeatable: Boolean(extra.repeatable),
           action: typeof extra.action === 'string' ? extra.action : '',
-        }]
-      })
-  }, [extras, sessionId])
+          priority: rank,
+          order: entry.order,
+        })
+      }
+    }
+    collect(legacyExtras, 0)
+    collect(workbenchEntries, 1)
+    return [...byId.values()]
+      .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
+      .map(({ priority: _priority, order: _order, ...tabItem }) => tabItem)
+  }, [legacyExtras, workbenchEntries, sessionId])
   const allowedTabs = useMemo(() => [...extraTabs.map((item) => item.id), INSPECTOR_CATALOG_TAB_ID], [extraTabs])
   const displayTabs = extraTabs.filter((item) => !item.action)
 
@@ -780,18 +815,34 @@ export const SessionInspector = memo(function SessionInspector({
       commitTree(tree, leafId)
     }
     window.addEventListener('biu:inspector-tab', onTab)
-    return () => window.removeEventListener('biu:inspector-tab', onTab)
+    window.addEventListener('biu:workbench-tab', onTab)
+    return () => {
+      window.removeEventListener('biu:inspector-tab', onTab)
+      window.removeEventListener('biu:workbench-tab', onTab)
+    }
   }, [allowedTabs.join('|'), commitTree])
 
   useLayoutEffect(() => {
     const onClosed = (event: Event) => {
       const id = (event as CustomEvent).detail
-      if (typeof id !== 'string' || !openedRef.current.includes(id)) return
-      const closed = closeTabInTree(splitTreeRef.current, id, focusedLeafIdRef.current)
-      commitTree(closed.tree, closed.focusedLeafId)
+      if (typeof id !== 'string') return
+      const targets = openedRef.current.filter((openedId) => openedId === id || slotTabId(openedId) === id)
+      if (!targets.length) return
+      let nextTree = splitTreeRef.current
+      let nextFocus = focusedLeafIdRef.current
+      for (const target of targets) {
+        const closed = closeTabInTree(nextTree, target, nextFocus)
+        nextTree = closed.tree
+        nextFocus = closed.focusedLeafId
+      }
+      commitTree(nextTree, nextFocus)
     }
     window.addEventListener('biu:inspector-pane-closed', onClosed)
-    return () => window.removeEventListener('biu:inspector-pane-closed', onClosed)
+    window.addEventListener('biu:workbench-pane-closed', onClosed)
+    return () => {
+      window.removeEventListener('biu:inspector-pane-closed', onClosed)
+      window.removeEventListener('biu:workbench-pane-closed', onClosed)
+    }
   }, [commitTree])
 
   useEffect(() => {
@@ -934,8 +985,8 @@ export const SessionInspector = memo(function SessionInspector({
     return hit
   }
 
-  const paintPaneRef = useRef<(paneId: string) => ReactNode>(() => null)
-  paintPaneRef.current = (paneId) => {
+  const paintPaneRef = useRef<(paneId: string, active?: boolean) => ReactNode>(() => null)
+  paintPaneRef.current = (paneId, active = true) => {
     const item = headerTabById.get(paneId)
     const Pane = item?.entry?.Component
     if (!item || !Pane) return null
@@ -943,6 +994,7 @@ export const SessionInspector = memo(function SessionInspector({
       <Pane
         {...inspectorViewProps((item.entry?.props?.() ?? {}) as Record<string, unknown>)}
         paneId={item.id}
+        active={active}
         renderSlot={renderSlot}
       />
     )
@@ -1085,6 +1137,7 @@ export const SessionInspector = memo(function SessionInspector({
     tabHandlersRef.current.delete(id)
     queueMicrotask(() => {
       window.dispatchEvent(new CustomEvent('biu:inspector-pane-closed', { detail: id }))
+      window.dispatchEvent(new CustomEvent('biu:workbench-pane-closed', { detail: id }))
     })
   }
 
@@ -1295,6 +1348,27 @@ export const SessionInspector = memo(function SessionInspector({
   const [dropIndicator, setDropIndicator] = useState<{ leafId: string; id: string; position: 'before' | 'after' } | null>(null)
   const [stageDropTarget, setStageDropTarget] = useState<{ leafId: string; zone: PaneDropZone } | null>(null)
   const [tabContextMenu, setTabContextMenu] = useState<TabContextMenuState | null>(null)
+  const [fullscreen, setFullscreen] = useState(false)
+
+  useEffect(() => {
+    if (!open && fullscreen) setFullscreen(false)
+  }, [open, fullscreen])
+
+  useEffect(() => {
+    if (!fullscreen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      const target = event.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
+      setFullscreen(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [fullscreen])
+
+  const toggleFullscreen = useCallback(() => {
+    setFullscreen((prev) => !prev)
+  }, [])
 
   const clearTabDrag = () => {
     draggingTabIdRef.current = null
@@ -1642,7 +1716,15 @@ export const SessionInspector = memo(function SessionInspector({
       >
         {leafTabs.map((item) => (
           item.entry?.Component && mountedSet.has(item.id)
-            ? <InspectorStagePane key={item.id} paneId={item.id} active={item.id === leaf.activeTab} paintRef={paintPaneRef} />
+            ? (
+              <InspectorStagePane
+                key={item.id}
+                paneId={item.id}
+                active={open && item.id === leaf.activeTab}
+                component={item.entry.Component}
+                paintRef={paintPaneRef}
+              />
+            )
             : null
         ))}
         <div
@@ -1781,14 +1863,15 @@ export const SessionInspector = memo(function SessionInspector({
         />
       ) : null}
       <aside
-        className={`session-inspector relative flex min-h-0 min-w-0 flex-col bg-(--biu-color-bg) text-(--biu-color-text)${open ? '' : ' is-closed'}${open && overlay ? ' is-overlay' : ''}${open && overlay && fullOverlay ? ' is-overlay-full' : ''}${splitActive ? ' is-split' : ''}`}
+        className={`session-inspector relative flex min-h-0 min-w-0 flex-col bg-(--biu-color-bg) text-(--biu-color-text)${open ? '' : ' is-closed'}${open && overlay ? ' is-overlay' : ''}${open && overlay && fullOverlay ? ' is-overlay-full' : ''}${splitActive ? ' is-split' : ''}${fullscreen ? ' is-fullscreen' : ''}`}
         data-testid="session-inspector"
         data-split-count={leafCount}
+        data-fullscreen={fullscreen ? 'true' : undefined}
         aria-label="代理工作台"
         aria-hidden={!open}
         inert={!open || undefined}
       >
-        {(open && overlay && fullOverlay) || chatCollapsed ? null : (
+        {(open && overlay && fullOverlay) || chatCollapsed || fullscreen ? null : (
           <div
             className="inspector-resize"
             data-biu-ignore
@@ -1813,6 +1896,8 @@ export const SessionInspector = memo(function SessionInspector({
               <WorkbenchPaneMoreMenu
                 leafId={focusedLeaf.id}
                 isSplit={false}
+                fullscreen={fullscreen}
+                onToggleFullscreen={toggleFullscreen}
                 onSplitRight={() => splitLeafDuplicate(focusedLeaf.id, 'row')}
                 onSplitDown={() => splitLeafDuplicate(focusedLeaf.id, 'column')}
               />
@@ -1848,6 +1933,8 @@ export const SessionInspector = memo(function SessionInspector({
                           leafId={leaf.id}
                           isSplit
                           compact={!isTopEdge}
+                          fullscreen={fullscreen}
+                          onToggleFullscreen={toggleFullscreen}
                           onSplitRight={() => splitLeafDuplicate(leaf.id, 'row')}
                           onSplitDown={() => splitLeafDuplicate(leaf.id, 'column')}
                           onCloseLeaf={() => closeSplitLeaf(leaf.id)}
@@ -1881,3 +1968,5 @@ export const SessionInspector = memo(function SessionInspector({
     </>
   )
 })
+
+export const Workbench = SessionInspector

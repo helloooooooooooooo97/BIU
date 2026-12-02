@@ -1,6 +1,6 @@
 # 枪火
 
-可全屏的窗口插件（`plugin-store-extras`，`shell.resizable: true`）。
+工作台标签页插件（`workbench-tabs`），支持工作台分屏与全屏显示。
 
 ## 操作
 

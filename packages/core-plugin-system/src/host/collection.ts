@@ -42,7 +42,6 @@ function omitEmpty(row: DbRecord): DbRecord {
 }
 
 function asInstalledRecord(row: StoreListing, store: PluginStoreService): DbRecord {
-  const shell = row.shell
   return omitEmpty({
     ...withOfficial(row),
     title: row.name,
@@ -70,15 +69,6 @@ function asInstalledRecord(row: StoreListing, store: PluginStoreService): DbReco
     takedown: row.takedown === true,
     takedownReason: row.takedownReason,
     headless: row.headless === true,
-    ...(row.headless || !shell
-      ? {}
-      : {
-          shellWidth: shell.width,
-          shellHeight: shell.height,
-          shellMinWidth: shell.minWidth,
-          shellMinHeight: shell.minHeight,
-          shellResizable: shell.resizable,
-        }),
   })
 }
 
@@ -150,7 +140,7 @@ export function pluginsCollection(store: PluginStoreService): CollectionSpec {
       route: '/plugins',
       title: '插件',
       inspector: true,
-      blurb: '这是插件（可安装的小程序），不是代理。用户说「再开一个 agent」请去 /agents db_create，不要在这张表 create。云端空间仅支持纯前端插件（web/index.tsx，禁止非内置 host 服务端代码，后端能力请用远程 MCP）；本机桌面空间支持完整 host + web 全栈插件。已安装（.plugin）和沙箱（.plugin-dev）同一张表。列表 db_list /plugins；sandboxPath 是源码绝对路径，pluginPath 是安装产物绝对路径，Session 绑定其他项目时也按这两个字段找代码。README 用 db_content /plugins/<id>。页面块插件先读介绍里的「示例写法」再写 :::editorBlock。name 等只读（标签仍可写）。不能 db_create。窗口尺寸看 shellWidth/shellHeight。codeVersion 是已安装 host.js+web.js 的内容短哈希，和加载 URL 的 v 参数相同。安装与热更新：先 db_action path=/plugins/<插件id> action=sandbox 建 .plugin-dev/<id>/（记录可以还不存在，支持直接传 args.webJs 或 args.files 写代码），后续读写修改沙箱文件请用 db_action 的 sandbox_files / read_file / write_file（不要用 db_file，云端无 bash/fs_write 时也不要要求挂宿主机 MCP）；首次安装调 action=pack，已安装插件修改代码后直接调 action=repack 打包并热更新（无需先 uninstall）。pack/repack 会自动执行 web 插件契约校验（检查 export const inject、registerBlock 的 kind/plugin/View 字段及 View({ data, update, writable }) props）。sandbox 时 args.scope 与 db_create 相同：personal 私人（默认）、workspace 空间、shared 公开链接、local 本机。不要直写 .plugin。start=打开已安装插件窗口（when：installed 且未 running）；stop=关掉运行中的插件（when：installed 且 running）；uninstall=停止运行并删除已安装的 .plugin/<id>/（when：installed，和安装互斥）。沙箱还在则这行还在并改显示安装。',
+      blurb: '这是插件（可安装的小程序），不是代理。用户说「再开一个 agent」请去 /agents db_create，不要在这张表 create。云端空间仅支持纯前端插件（web/index.tsx，禁止非内置 host 服务端代码，后端能力请用远程 MCP）；本机桌面空间支持完整 host + web 全栈插件。已安装（.plugin）和沙箱（.plugin-dev）同一张表。列表 db_list /plugins；sandboxPath 是源码绝对路径，pluginPath 是安装产物绝对路径，Session 绑定其他项目时也按这两个字段找代码。README 用 db_content /plugins/<id>。页面块插件先读介绍里的「示例写法」再写 :::editorBlock。name 等只读（标签仍可写）。不能 db_create。codeVersion 是已安装 host.js+web.js 的内容短哈希，和加载 URL 的 v 参数相同。安装与热更新：先 db_action path=/plugins/<插件id> action=sandbox 建 .plugin-dev/<id>/（记录可以还不存在，支持直接传 args.webJs 或 args.files 写代码），后续读写修改沙箱文件请用 db_action 的 sandbox_files / read_file / write_file（不要用 db_file，云端无 bash/fs_write 时也不要要求挂宿主机 MCP）；首次安装调 action=pack，已安装插件修改代码后直接调 action=repack 打包并热更新（无需先 uninstall）。pack/repack 会自动执行 web 插件契约校验（检查 export const inject、registerBlock 的 kind/plugin/View 字段及 View({ data, update, writable }) props）。sandbox 时 args.scope 与 db_create 相同：personal 私人（默认）、workspace 空间、shared 公开链接、local 本机。不要直写 .plugin。start=运行已安装插件并在工作台打开标签页（when：installed 且未 running）；stop=停用运行中的插件并关闭其标签页（when：installed 且 running）；uninstall=停止运行并删除已安装的 .plugin/<id>/（when：installed，和安装互斥）。沙箱还在则这行还在并改显示安装。',
       order: 30,
       icon: 'puzzle-piece',
     },
@@ -171,8 +161,6 @@ export function pluginsCollection(store: PluginStoreService): CollectionSpec {
         'createdBy',
         'updatedBy',
         'bytes',
-        'shellWidth',
-        'shellHeight',
         'hasHost',
         'hasWeb',
         'codeVersion',
@@ -208,11 +196,6 @@ export function pluginsCollection(store: PluginStoreService): CollectionSpec {
         takedown: { type: 'boolean', label: '已合规下架' },
         takedownReason: { type: 'string', label: '下架原因' },
         headless: { type: 'boolean', label: '无头' },
-        shellWidth: { type: 'number', label: '窗口宽' },
-        shellHeight: { type: 'number', label: '窗口高' },
-        shellMinWidth: { type: 'number', label: '最小宽' },
-        shellMinHeight: { type: 'number', label: '最小高' },
-        shellResizable: { type: 'boolean', label: '可缩放' },
         readme: { type: 'file', label: '介绍', writable: true },
       },
     },

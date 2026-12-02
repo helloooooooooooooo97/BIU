@@ -68,7 +68,7 @@
     {
       "id": "arena-rogue",
       "name": "枪火",
-      "blurb": "2D 枪战：十多种武器、冲刺、清屏爆炸。窗口可全屏。WASD 移动，鼠标瞄准开火。",
+      "blurb": "2D 枪战：十多种武器、冲刺、清屏爆炸。工作台标签页运行，支持分屏与全屏。WASD 移动，鼠标瞄准开火。",
       "version": "1.0.0",
       "minAppVersion": "0.1.0",
       "author": "BIU官方",
@@ -83,7 +83,7 @@
       "hasHost": false,
       "headless": false,
       "contributes": {
-        "window": true
+        "tab": true
       }
     },
     {

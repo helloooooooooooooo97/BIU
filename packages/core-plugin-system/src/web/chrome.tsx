@@ -2,6 +2,7 @@ import { ActivationScopeCell } from '@biu/biu-ui/activation-scope-cell'
 import { actionTone } from '@biu/biu-ui/tag-chip'
 import type { DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome, FsActionProps, FsCellProps } from '@biu/type-file-system/ui'
+import { isTabPluginRow, requestOpenPluginTab } from './page-block-plugin.ts'
 import { PluginVersionCell } from './plugin-version-cell.tsx'
 
 function PluginTitle({ record, label }: { record: DbRecord; label: string }) {
@@ -80,8 +81,26 @@ function PluginActivationCell({ value, record }: FsCellProps) {
 function PluginActivationAction({ action, record, busy, renderDefault }: FsActionProps) {
   const installed = record?.installed === true || record?.installed === 'true'
   if ((action.id === 'start' || action.id === 'stop') && installed) {
+    const canOpenTab =
+      action.id === 'stop' &&
+      record != null &&
+      isTabPluginRow(record as Record<string, unknown>)
     return (
       <span className="fsdb-action-split">
+        {canOpenTab ? (
+          <button
+            type="button"
+            className="biu-tag biu-tag-button biu-tag-tone-accent"
+            disabled={busy}
+            data-testid={`plugin-open-tab-${String(record.id ?? '')}`}
+            onClick={(event) => {
+              event.stopPropagation()
+              requestOpenPluginTab(String(record.id ?? ''))
+            }}
+          >
+            打开
+          </button>
+        ) : null}
         {renderDefault?.()}
         <ActivationScopeCell
           kind="plugin"

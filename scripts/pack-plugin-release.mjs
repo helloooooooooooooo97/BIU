@@ -17,7 +17,6 @@ import {
   bundleStoreEntry,
   findEntry,
   parseStoreManifest,
-  requireDeclaredShell,
 } from '../packages/core-plugin-system/src/host/plugin-create.ts'
 import { buildZipArchive } from '../packages/core-plugin-system/src/host/zip.ts'
 
@@ -61,7 +60,6 @@ async function main() {
   const webEntry = findEntry(sandbox, WEB_ENTRIES)
   const hostEntry = findEntry(sandbox, HOST_ENTRIES)
   if (!webEntry && !hostEntry) throw new Error('sandbox needs web/index.tsx or host/index.ts')
-  requireDeclaredShell(raw.shell, Boolean(webEntry), 'pack-plugin-release', Boolean(manifest.headless))
 
   const entries = []
   let blocks = []
@@ -81,7 +79,7 @@ async function main() {
     ...(blocks.length > 0 && !manifest.tags.includes('page') ? { tags: [...manifest.tags, 'page'] } : {}),
     contributes: manifest.contributes || {
       ...(blocks.length > 0 ? { blocks } : {}),
-      ...(!manifest.headless && webEntry ? { window: true } : {}),
+      ...(!manifest.headless && webEntry ? { tab: true } : {}),
     },
   }
   delete finalManifest.builtin

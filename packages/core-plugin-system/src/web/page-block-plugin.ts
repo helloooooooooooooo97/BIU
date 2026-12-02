@@ -160,7 +160,26 @@ function pluginTags(row: Record<string, unknown>) {
   return Array.isArray(row.tags) ? row.tags.map(String) : []
 }
 
-/** 非 page 按需块的运行中 Web 插件（含有窗口插件与无头 databaseUi 视图插件）：运行中自动请求 ui-hub 加载 web.js。 */
+export const PLUGIN_TAB_OPEN_EVENT = 'biu:plugin-tab-open'
+
+export function pluginWorkbenchTabId(pluginId: string) {
+  const clean = String(pluginId ?? '').trim()
+  if (!clean) return ''
+  return clean.startsWith('plugin:') ? clean : `plugin:${clean}`
+}
+
+export function requestOpenPluginTab(pluginId: string) {
+  const id = String(pluginId ?? '').trim()
+  if (!id || typeof window === 'undefined') return
+  window.dispatchEvent(new CustomEvent(PLUGIN_TAB_OPEN_EVENT, { detail: { plugin: id } }))
+}
+
+export function isTabPluginRow(row: Record<string, unknown>) {
+  if (!flag(row.hasWeb) || flag(row.headless)) return false
+  return !pluginTags(row).includes('page')
+}
+
+/** 非 page 按需块的运行中 Web 插件（含工作台标签页插件与无头 databaseUi 视图插件）：运行中自动请求 ui-hub 加载 web.js。 */
 export function runningWindowPluginNeedsWeb(row: Record<string, unknown>) {
   if (!flag(row.running) || !flag(row.hasWeb)) return false
   return !pluginTags(row).includes('page')
@@ -168,9 +187,11 @@ export function runningWindowPluginNeedsWeb(row: Record<string, unknown>) {
 
 const WINDOW_PLUGIN_LIST_COLUMNS = 'id,running,hasWeb,headless,tags'
 
-/** 运行中的窗口插件要让 ui-hub 加载 web.js，否则「运行」后没有 extras 窗口。启动时拉一次，之后跟 fsdb:change（插件 start 会 broadcast）。 */
+/** 运行中的非页面块插件由 ui-hub 加载 web.js；新启动的标签页插件自动在当前工作台打开，停止时关闭对应标签页。 */
 export function watchRunningWindowPlugins() {
   const requested = new Set<string>()
+  const runningTabPlugins = new Set<string>()
+  let initialized = false
   let cancelled = false
   const tick = async () => {
     try {
@@ -183,20 +204,39 @@ export function watchRunningWindowPlugins() {
       const body = (await res.json().catch(() => ({}))) as { items?: Record<string, unknown>[] }
       if (cancelled) return
       const live = new Set<string>()
+      const nextRunningTabs = new Set<string>()
       for (const item of Array.isArray(body.items) ? body.items : []) {
         if (!runningWindowPluginNeedsWeb(item)) continue
         const id = String(item.id ?? '').trim()
         if (!id) continue
         live.add(id)
+        if (isTabPluginRow(item)) nextRunningTabs.add(id)
         if (requested.has(id)) continue
         requested.add(id)
         window.dispatchEvent(new CustomEvent(ENABLE_PAGE_BLOCK_PLUGIN, { detail: { plugin: id } }))
       }
+      if (initialized) {
+        for (const id of nextRunningTabs) {
+          if (!runningTabPlugins.has(id)) {
+            requestOpenPluginTab(id)
+          }
+        }
+        for (const id of runningTabPlugins) {
+          if (!nextRunningTabs.has(id)) {
+            const tabId = pluginWorkbenchTabId(id)
+            window.dispatchEvent(new CustomEvent('biu:workbench-pane-closed', { detail: tabId }))
+            window.dispatchEvent(new CustomEvent('biu:inspector-pane-closed', { detail: tabId }))
+          }
+        }
+      }
+      runningTabPlugins.clear()
+      for (const id of nextRunningTabs) runningTabPlugins.add(id)
+      initialized = true
       for (const id of [...requested]) {
         if (!live.has(id)) requested.delete(id)
       }
     } catch (error) {
-      clientLog('error', 'page-block', `窗口插件加载态刷新失败: ${clientLogErrorText(error)}`)
+      clientLog('error', 'page-block', `标签页插件加载态刷新失败: ${clientLogErrorText(error)}`)
     }
   }
   void tick()
@@ -209,6 +249,8 @@ export function watchRunningWindowPlugins() {
     window.removeEventListener('fsdb:change', onChange)
   }
 }
+
+export const watchRunningTabPlugins = watchRunningWindowPlugins
 
 export function watchInstalledPageBlocks() {
   void refreshInstalledPageBlocks()

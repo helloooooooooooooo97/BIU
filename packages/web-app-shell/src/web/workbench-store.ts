@@ -124,6 +124,9 @@ export function workbenchTabLabel(paneId: string): string {
     const seg = path.split('/').filter(Boolean).pop()
     return seg || '数据'
   }
+  if (base.startsWith('plugin:')) {
+    return base.slice('plugin:'.length) || '插件'
+  }
   return base
 }
 

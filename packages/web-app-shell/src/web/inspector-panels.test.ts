@@ -71,10 +71,14 @@ test('inspector plus menu no longer pins retired trajectory or usage tabs', () =
   assert.equal(inspectorPlusPinRank('traj'), inspectorPlusPinRank('database:/pages'))
 })
 
-test('inspector only offers session panels when a session is selected', () => {
+test('inspector only offers session panels when a session is selected, while session-independent workbench tabs always match', () => {
   const extra = { centerKinds: ['session'], requiresSession: true }
   assert.equal(inspectorPanelMatches(extra, 's1'), true)
   assert.equal(inspectorPanelMatches(extra, null), false)
+
+  const standaloneTab = { requiresSession: false }
+  assert.equal(inspectorPanelMatches(standaloneTab, null), true)
+  assert.equal(inspectorPanelMatches(standaloneTab, 's1'), true)
 })
 
 test('session inspector can add a database pane', () => {
