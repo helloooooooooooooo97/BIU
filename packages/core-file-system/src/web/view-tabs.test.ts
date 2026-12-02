@@ -34,7 +34,7 @@ test('catalog table lock does not add a duplicate source chip next to the view t
 
 test('toolbar shows only the current view, not a switcher strip', () => {
   const src = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.doesNotMatch(src, /function ViewTabFit/)
   assert.doesNotMatch(src, /splitVisibleViews/)
   assert.doesNotMatch(src, /tasks-viewtabs-measure/)

@@ -22,7 +22,7 @@ test('data overview reuses CollectionBrowser and opens source records', () => {
   const page = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
   assert.match(overview, /data-testid="fsdb-data-overview"/)
   assert.match(overview, /className="fsdb-data-overview"/)
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(css, /\.fsdb-data-overview\{display:flex;min-width:0;min-height:0;flex:1/)
   assert.match(overview, /<CollectionBrowser/)
   assert.match(overview, /DATA_COLLECTION_PATH/)

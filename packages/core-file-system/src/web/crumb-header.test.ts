@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 const trail = readFileSync(resolve(import.meta.dirname, './crumb-trail.tsx'), 'utf8')
 const browser = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
 const nav = readFileSync(resolve(import.meta.dirname, './sidebar-nav.ts'), 'utf8')
-const style = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+const style = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
 
 describe('顶栏三级标题', () => {
   it('中间顶栏点标题出菜单', () => {

@@ -25,7 +25,7 @@ test('share page loads a record body only after that row is opened', () => {
 })
 
 test('share page uses matching side padding on small screens', () => {
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   const src = readFileSync(resolve(import.meta.dirname, './share-page.tsx'), 'utf8')
   assert.match(src, /fsdb-share-list/)
   assert.match(src, /collapseToLeaf/)
@@ -50,7 +50,7 @@ test('share page uses matching side padding on small screens', () => {
 })
 
 test('share layout prefs follow host outline expand and nav pin', () => {
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   const src = readFileSync(resolve(import.meta.dirname, './share-page.tsx'), 'utf8')
   const prefs = readFileSync(resolve(import.meta.dirname, './page-width.ts'), 'utf8')
   assert.match(src, /LayoutPrefsMenu/)
@@ -94,7 +94,7 @@ test('share header has a theme toggle for this session', () => {
 
 test('share header merges resources into one download picker', () => {
   const src = readFileSync(resolve(import.meta.dirname, './share-page.tsx'), 'utf8')
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(src, /data-testid="fsdb-share-download"/)
   assert.match(src, /data-testid="fsdb-share-download-pop"/)
   assert.match(src, /页面 Markdown/)
@@ -116,7 +116,7 @@ test('share page record links open another shared record', () => {
 
 test('share corner uses the owner photo when set, else the brand icon', () => {
   const src = readFileSync(resolve(import.meta.dirname, './share-owner-corner.tsx'), 'utf8')
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(src, /owner\?\.avatar/)
   assert.match(src, /fsdb-share-owner-face/)
   assert.match(src, /BrandMascot/)

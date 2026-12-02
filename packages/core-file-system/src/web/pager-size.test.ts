@@ -24,7 +24,7 @@ test('page-size menu is a local control, not CollectionBrowser state', () => {
 })
 
 test('pager next is disabled on the last page', () => {
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(browser, /aria-label="下一页"/)
   assert.match(
     browser,

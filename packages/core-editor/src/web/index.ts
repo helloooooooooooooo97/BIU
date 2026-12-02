@@ -2,7 +2,7 @@ import type { Context } from 'cordis'
 import { DEFAULT_CHROME_PATH, type DatabaseUi } from '@biu/type-file-system/ui'
 import { RecordEditor } from './record-editor.tsx'
 import { BlockEditorService } from './service.ts'
-import { PAGE_EDITOR_STYLE } from './style.ts'
+import './editor.css'
 import { RecordDetailBar } from './record-detail-bar.tsx'
 import { registerSandboxBlockLazy } from './sandbox/register.tsx'
 import { EDITOR_CONTENT_VIEWS, EDITOR_DETAIL_TOOLS } from './editor-content-views.ts'
@@ -48,14 +48,4 @@ export function apply(ctx: Context) {
       tools.dispose()
     }
   })
-}
-
-if (typeof document !== 'undefined') {
-  const id = 'biu-core-editor-style'
-  if (!document.getElementById(id)) {
-    const style = document.createElement('style')
-    style.id = id
-    style.textContent = PAGE_EDITOR_STYLE
-    document.head.appendChild(style)
-  }
 }

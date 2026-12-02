@@ -267,7 +267,7 @@ test('sandbox page block is a core-editor builtin', async () => {
   const { resolve } = await import('node:path')
   const html = await readFile(resolve(import.meta.dirname, '../../../core-editor/src/web/sandbox/block.tsx'), 'utf8')
   const sample = await readFile(resolve(import.meta.dirname, '../../../core-editor/src/web/sandbox/sample.ts'), 'utf8')
-  const css = await readFile(resolve(import.meta.dirname, '../../../core-editor/src/web/style.ts'), 'utf8')
+  const css = await readFile(resolve(import.meta.dirname, '../../../core-editor/src/web/editor.css'), 'utf8')
   assert.match(html, /function registerSandboxBlock/)
   assert.match(html, /plugin: name/)
   assert.match(html, /kind: 'sandbox'/)

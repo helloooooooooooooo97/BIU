@@ -133,7 +133,7 @@ test('RecordTitle renders share scope icon in armed mode with external hint and 
   assert.equal(scopeBadge.getAttribute('data-scope'), 'workspace')
   assert.equal(scopeBadge.getAttribute('aria-label'), '分享范围：空间（已对外公开或邀请外部访客）')
 
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(css, /\.fsdb-title-scope\.is-personal\{--biu-tag:var\(--biu-color-ink-gray\)\}/)
   assert.match(css, /\.fsdb-title-scope\.is-workspace\{--biu-tag:var\(--biu-color-ink-green\)\}/)
   assert.match(css, /\.fsdb-title-scope\.is-shared\{--biu-tag:var\(--biu-color-ink-blue\)\}/)
@@ -212,7 +212,7 @@ test('RecordTitle marks active MCP, Skill, and Plugin rows in both fast-paint an
   )
   assert.equal(container.querySelector('.fsdb-title-host[data-record-active]'), null)
 
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(css, /\.fsdb-title-host:is\(\[data-record-active\],:has\(\[data-plugin-enabled\]\)\)[^{]*\{color:var\(--biu-color-emphasis\)\}/)
   assert.match(css, /\.fsdb-detail-title-icon\[data-record-active\][^{]*\{color:var\(--biu-color-emphasis\)\}/)
 })

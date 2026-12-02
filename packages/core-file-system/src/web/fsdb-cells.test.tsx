@@ -202,7 +202,7 @@ test('ActionCell renders borderless rounded pill button matching tag chip color 
   assert.equal(btn.querySelector('span')?.textContent, '添加')
   btn.click()
   assert.equal(ran, true)
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(css, /\.fsdb-action-btn\{[^}]*border:0/)
   assert.match(css, /\.fsdb-action-btn\{[^}]*border-radius:var\(--biu-radius-full\)/)
   assert.match(css, /\.fsdb-action-btn\{[^}]*background:color-mix\(in srgb,var\(--biu-tag\) 22%,transparent\)/)

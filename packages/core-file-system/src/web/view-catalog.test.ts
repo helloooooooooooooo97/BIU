@@ -137,7 +137,7 @@ test('only custom content and property views can be copied', () => {
   const pick = readFileSync(resolve(import.meta.dirname, './view-catalog-pick.tsx'), 'utf8')
   assert.match(pick, /const canCopy = canCopyViewCatalogItem\(fieldKey, item\)/)
   assert.match(pick, /flexDirection: 'row'/)
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(css, /\.fsdb-viewcat-pick-row\{[^}]*flex-direction:row/)
   assert.match(css, /\.fsdb-viewcat-pick \.db-search-field[\s\S]*?border:0/)
   assert.match(css, /\.fsdb-viewcat-pick input\{[^}]*border:0/)

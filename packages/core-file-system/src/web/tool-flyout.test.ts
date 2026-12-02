@@ -4,7 +4,7 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 
 test('toolbar flyouts share one fsdb-tool-flyout shell', () => {
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   const start = css.indexOf('/* 工具浮窗外壳 */')
   assert.ok(start >= 0)
   const block = css.slice(start)
@@ -72,7 +72,7 @@ test('toolbar flyouts share one fsdb-tool-flyout shell', () => {
 })
 
 test('view menu add-view divider stays 1px and is visible on popover in both themes', () => {
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(
     css,
     /\.fsdb-page \.tasks-viewdd-foot,\.fsdb-tool-flyout \.tasks-viewdd-foot\{[^}]*border-top:var\(--biu-stroke-width\) solid color-mix\(in srgb,var\(--biu-color-text\) 12%,transparent\)/,

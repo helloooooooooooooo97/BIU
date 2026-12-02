@@ -56,7 +56,7 @@ test('share setting patches stay quiet and do not emit a database reload', () =>
 
 test('share panel uses a compact settings section and custom toggles', () => {
   const src = readShareUiSource()
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(src, /公开链接设置/)
   assert.match(src, /fsdb-share-toggle/)
   assert.match(css, /\.fsdb-share-panel\{[^}]*width:min\(380px/)
@@ -69,7 +69,7 @@ test('share panel uses a compact settings section and custom toggles', () => {
 })
 
 test('open share panel sits above the table toolbar', () => {
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(css, /\.fsdb-page \.tasks-toolbar\{[^}]*z-index:50/)
   assert.match(css, /\.fsdb-right \.chat-view-header:has\(\.fsdb-share-panel\)[\s\S]{0,80}\{[^}]*z-index:var\(--biu-z-dropdown\)/)
 })
@@ -185,7 +185,7 @@ test('device workspace keeps LAN links but hides collaboration and cloud publish
 test('list permission column uses the same capsule and opens unified SharePanel on click', () => {
   const detailSrc = readFileSync(resolve(import.meta.dirname, './share-chain-detail.tsx'), 'utf8')
   const labelSrc = readFileSync(resolve(import.meta.dirname, './share-scope-label.tsx'), 'utf8')
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   const browser =
     readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
     '\n' +
@@ -229,7 +229,7 @@ test('builtin plugins render non-interactive scope/role capsules without share p
 test('list share column uses the same capsule and opens unified SharePanel on click', () => {
   const detailSrc = readFileSync(resolve(import.meta.dirname, './share-chain-detail.tsx'), 'utf8')
   const labelSrc = readFileSync(resolve(import.meta.dirname, './share-scope-label.tsx'), 'utf8')
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   const browser =
     readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
     '\n' +
@@ -327,7 +327,7 @@ test('commenter role maps consistently, ShareButton checks inheritedShare & memb
   const popover = readShareUiSource()
   const labels = readFileSync(resolve(import.meta.dirname, '../shared/authz-labels.ts'), 'utf8')
   const { roleActionLabel, accessLabel } = await import('../shared/authz-labels.ts')
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   const accountHost = readFileSync(resolve(import.meta.dirname, '../../../host-account/src/host/index.ts'), 'utf8')
 
   assert.equal(roleActionLabel('commenter'), '可评论')

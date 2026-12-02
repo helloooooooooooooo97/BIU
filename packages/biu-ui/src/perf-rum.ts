@@ -1,0 +1,230 @@
+/**
+ * 轻量零侵入前端性能 RUM 探针：
+ * - 采集 Long Tasks (>50ms)、INP 交互延迟（event timing）、FCP（paint）
+ * - 提供自定义关键路径打点（如 cold-boot / record-switch / view-switch），保留滚动环形窗口计算 p50 / p95 / max
+ * - 挂载 `window.__BIU_PERF__` 供开发/诊断面板实时读取，不支持 PerformanceObserver 时安全降级为空操作
+ */
+
+export interface PerfMetricSummary {
+  count: number
+  lastMs: number
+  p50Ms: number
+  p95Ms: number
+  maxMs: number
+}
+
+export interface PerfSnapshot {
+  startedAt: number
+  fcpMs: number | null
+  longTasks: {
+    count: number
+    maxMs: number
+    totalBlockingMs: number
+  }
+  interactions: {
+    count: number
+    worstMs: number
+    p95Ms: number
+  }
+  marks: Record<string, PerfMetricSummary>
+}
+
+const MAX_SAMPLES = 50
+const LONG_TASK_THRESHOLD_MS = 50
+
+let started = false
+let startedAt = 0
+let fcpMs: number | null = null
+let longTaskCount = 0
+let longTaskMaxMs = 0
+let longTaskBlockingMs = 0
+let interactionSamples: number[] = []
+let interactionCount = 0
+let interactionWorstMs = 0
+const pendingMarks = new Map<string, number>()
+const markSamples = new Map<string, number[]>()
+const observers: PerformanceObserver[] = []
+
+function nowMs(): number {
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+    return performance.now()
+  }
+  return Date.now()
+}
+
+function round1(value: number): number {
+  return Math.round(value * 10) / 10
+}
+
+function pushSample(bucket: number[], value: number) {
+  bucket.push(value)
+  if (bucket.length > MAX_SAMPLES) bucket.shift()
+}
+
+export function percentile(samples: readonly number[], p: number): number {
+  if (samples.length === 0) return 0
+  const sorted = [...samples].sort((a, b) => a - b)
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))
+  return round1(sorted[idx] ?? 0)
+}
+
+export function recordPerfSample(name: string, durationMs: number): number {
+  const safe = Number.isFinite(durationMs) && durationMs >= 0 ? round1(durationMs) : 0
+  let bucket = markSamples.get(name)
+  if (!bucket) {
+    bucket = []
+    markSamples.set(name, bucket)
+  }
+  pushSample(bucket, safe)
+  return safe
+}
+
+export function markPerfStart(name: string): void {
+  pendingMarks.set(name, nowMs())
+}
+
+export function markPerfEnd(name: string): number | null {
+  const start = pendingMarks.get(name)
+  if (start === undefined) return null
+  pendingMarks.delete(name)
+  return recordPerfSample(name, nowMs() - start)
+}
+
+export function getPerfSnapshot(): PerfSnapshot {
+  const marks: Record<string, PerfMetricSummary> = {}
+  for (const [name, samples] of markSamples) {
+    if (samples.length === 0) continue
+    let maxVal = 0
+    for (const v of samples) {
+      if (v > maxVal) maxVal = v
+    }
+    marks[name] = {
+      count: samples.length,
+      lastMs: round1(samples[samples.length - 1] ?? 0),
+      p50Ms: percentile(samples, 50),
+      p95Ms: percentile(samples, 95),
+      maxMs: round1(maxVal),
+    }
+  }
+  return {
+    startedAt,
+    fcpMs,
+    longTasks: {
+      count: longTaskCount,
+      maxMs: round1(longTaskMaxMs),
+      totalBlockingMs: round1(longTaskBlockingMs),
+    },
+    interactions: {
+      count: interactionCount,
+      worstMs: round1(interactionWorstMs),
+      p95Ms: percentile(interactionSamples, 95),
+    },
+    marks,
+  }
+}
+
+export function resetPerfRum(): void {
+  fcpMs = null
+  longTaskCount = 0
+  longTaskMaxMs = 0
+  longTaskBlockingMs = 0
+  interactionSamples = []
+  interactionCount = 0
+  interactionWorstMs = 0
+  pendingMarks.clear()
+  markSamples.clear()
+}
+
+export function stopPerfRum(): void {
+  for (const obs of observers) {
+    try {
+      obs.disconnect()
+    } catch {
+      // ignore disconnect failures
+    }
+  }
+  observers.length = 0
+  started = false
+}
+
+export function startPerfRum(): () => void {
+  if (started) return stopPerfRum
+  started = true
+  startedAt = Date.now()
+
+  if (typeof window !== 'undefined') {
+    ;(window as Window & { __BIU_PERF__?: unknown }).__BIU_PERF__ = {
+      snapshot: getPerfSnapshot,
+      reset: resetPerfRum,
+      markStart: markPerfStart,
+      markEnd: markPerfEnd,
+    }
+  }
+
+  if (typeof PerformanceObserver !== 'function') return stopPerfRum
+  const supported = Array.isArray(PerformanceObserver.supportedEntryTypes)
+    ? PerformanceObserver.supportedEntryTypes
+    : []
+
+  if (supported.includes('paint')) {
+    try {
+      const paintObs = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          if (entry.name === 'first-contentful-paint' && fcpMs === null) {
+            fcpMs = round1(entry.startTime)
+          }
+        }
+      })
+      paintObs.observe({ type: 'paint', buffered: true })
+      observers.push(paintObs)
+    } catch {
+      // ignore unsupported browser flags
+    }
+  }
+
+  if (supported.includes('longtask')) {
+    try {
+      const longTaskObs = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          const duration = entry.duration
+          if (!Number.isFinite(duration) || duration <= 0) continue
+          longTaskCount += 1
+          if (duration > longTaskMaxMs) longTaskMaxMs = duration
+          if (duration > LONG_TASK_THRESHOLD_MS) {
+            longTaskBlockingMs += duration - LONG_TASK_THRESHOLD_MS
+          }
+        }
+      })
+      longTaskObs.observe({ type: 'longtask', buffered: true })
+      observers.push(longTaskObs)
+    } catch {
+      // ignore
+    }
+  }
+
+  if (supported.includes('event')) {
+    try {
+      const eventObs = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          const ev = entry as PerformanceEntry & { interactionId?: number }
+          if (!ev.interactionId || ev.interactionId <= 0) continue
+          const duration = entry.duration
+          if (!Number.isFinite(duration) || duration <= 0) continue
+          interactionCount += 1
+          if (duration > interactionWorstMs) interactionWorstMs = duration
+          pushSample(interactionSamples, duration)
+        }
+      })
+      eventObs.observe({
+        type: 'event',
+        buffered: true,
+        durationThreshold: 40,
+      } as PerformanceObserverInit)
+      observers.push(eventObs)
+    } catch {
+      // ignore
+    }
+  }
+
+  return stopPerfRum
+}

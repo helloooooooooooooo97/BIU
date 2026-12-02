@@ -19,7 +19,7 @@ test('core-file-system registers a database page block that persists views in an
   const browserSrc = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
   assert.match(browserSrc, /hasExternalViews/)
 
-  const cssSrc = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const cssSrc = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(cssSrc, /\.fsdb-page-db-block \.fsdb-page \.fsdb-main > \.tasks-toolbar\{[^}]*padding-left:0/)
 
   const assets = assetNamesFromBlock('database', 'core-file-system-ui', {
