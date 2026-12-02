@@ -15,7 +15,9 @@ export {
   findWorkspacePackageDir,
   packageEntryFile,
   importConfiguredPackage,
+  isPathOwnedByRoot,
   linkConfiguredPackages,
+  resolveWorkspacePackageSpecifier,
   cordisPluginsVite,
 } from './plugin-loader.ts'
 

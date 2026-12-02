@@ -1,14 +1,32 @@
 import { configDefaults, defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { createHash } from 'node:crypto'
+import { realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { cordisPluginsVite, linkConfiguredPackages } from './packages/host-plugin-loader/src/host/plugin-loader.ts'
+import {
+  cordisPluginsVite,
+  isPathOwnedByRoot,
+  linkConfiguredPackages,
+} from './packages/host-plugin-loader/src/host/plugin-loader.ts'
 
 const root = dirname(fileURLToPath(import.meta.url))
 linkConfiguredPackages(root)
 const isVitest = Boolean(process.env.VITEST)
 const webPort = Number(process.env.BIU_WEB_PORT || 5173)
+const ownNodeModules = isPathOwnedByRoot(root, join(root, 'node_modules'))
+const viteCacheDir = ownNodeModules
+  ? isVitest
+    ? 'node_modules/.vite'
+    : `node_modules/.vite-${webPort}`
+  : join(
+      tmpdir(),
+      'biu-vite-cache',
+      createHash('sha1').update(realpathSync(root)).digest('hex').slice(0, 12),
+      isVitest ? 'vitest' : String(webPort),
+    )
 
 // Vite 自己的 SIGTERM 会等浏览器把连接关完。页面开着时 make restart 就会卡在这里。
 // 先拆掉现有连接，后面的关闭才能马上结束。
@@ -28,7 +46,8 @@ function releaseDevServerOnStop() {
 export default defineConfig({
   // 5173（云端）与 5174（本机）两个 Vite dev server 并行运行，按端口隔离预构建缓存，
   // 防止两边互相覆写 node_modules/.vite/deps 导致 504 (Outdated Optimize Dep)。
-  cacheDir: isVitest ? 'node_modules/.vite' : `node_modules/.vite-${webPort}`,
+  // 当临时 worktree 借用主仓 node_modules 软链时，缓存隔离到系统 tmpdir，避免污染主仓缓存。
+  cacheDir: viteCacheDir,
   plugins: [react(), tailwindcss(), releaseDevServerOnStop(), cordisPluginsVite(root)],
   appType: 'spa',
   build: {

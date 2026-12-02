@@ -3,11 +3,46 @@
  * 按 cordis.plugins.json 把 packages/* 链到 node_modules。
  * 根 package.json 不写死任何插件包名。
  */
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
+import { dirname, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+
+function pathEntryExists(path) {
+  try {
+    lstatSync(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function isPathOwnedByRoot(repoRoot, targetPath) {
+  let realRoot
+  try {
+    realRoot = realpathSync(repoRoot)
+  } catch {
+    return false
+  }
+  let cur = targetPath
+  while (!pathEntryExists(cur)) {
+    const parent = dirname(cur)
+    if (parent === cur) return false
+    cur = parent
+  }
+  try {
+    const realCur = realpathSync(cur)
+    return realCur === realRoot || realCur.startsWith(realRoot + sep)
+  } catch {
+    return false
+  }
+}
+
+if (!isPathOwnedByRoot(root, join(root, 'node_modules'))) {
+  console.log('[link-cordis-plugins] skip: node_modules is linked outside current repo root')
+  process.exit(0)
+}
 
 function splitPackageRef(specifier) {
   if (specifier.startsWith('@')) {
@@ -58,10 +93,16 @@ for (const name of allConfiguredNames()) {
     continue
   }
   const linkPath = join(root, 'node_modules', ...String(name).split('/'))
+  if (!isPathOwnedByRoot(root, dirname(linkPath))) continue
   mkdirSync(dirname(linkPath), { recursive: true })
   try {
     const stat = lstatSync(linkPath)
     if (stat.isSymbolicLink() || stat.isDirectory()) {
+      try {
+        if (realpathSync(linkPath) === realpathSync(dir)) continue
+      } catch {
+        /* 坏链或目标不在，下面拆掉再建 */
+      }
       rmSync(linkPath, { recursive: true, force: true })
     }
   } catch {
