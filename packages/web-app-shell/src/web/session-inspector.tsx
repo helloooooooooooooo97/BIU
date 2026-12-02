@@ -1822,34 +1822,18 @@ export const SessionInspector = memo(function SessionInspector({
   )
 
   const closeWorkbenchAction = onCloseWorkbench ?? onCloseOverlay
-  const topRightControls = (
-    <>
-      {chatCollapsed && onExpandChat ? (
-        <button
-          type="button"
-          className="chat-view-header-expand"
-          title="展开聊天"
-          aria-label="展开聊天"
-          data-testid="chat-pane-expand"
-          onClick={onExpandChat}
-        >
-          <ChevronDoubleLeftIcon {...chromeIcon} />
-        </button>
-      ) : null}
-      {closeWorkbenchAction ? (
-        <button
-          type="button"
-          className="chat-view-header-expand"
-          title="关闭工作台"
-          aria-label="关闭工作台"
-          data-testid="workbench-close"
-          onClick={closeWorkbenchAction}
-        >
-          <XMarkIcon {...chromeIcon} />
-        </button>
-      ) : null}
-    </>
-  )
+  const expandChatControl = chatCollapsed && onExpandChat ? (
+    <button
+      type="button"
+      className="chat-view-header-expand"
+      title="展开聊天"
+      aria-label="展开聊天"
+      data-testid="chat-pane-expand"
+      onClick={onExpandChat}
+    >
+      <ChevronDoubleLeftIcon {...chromeIcon} />
+    </button>
+  ) : null
 
   return (
     <>
@@ -1918,7 +1902,19 @@ export const SessionInspector = memo(function SessionInspector({
                         onSplitRight={() => splitLeafDuplicate(leaf.id, 'row')}
                         onSplitDown={() => splitLeafDuplicate(leaf.id, 'column')}
                       />
-                      {topRightControls}
+                      {expandChatControl}
+                      {closeWorkbenchAction ? (
+                        <button
+                          type="button"
+                          className="chat-view-header-expand"
+                          title="关闭工作台"
+                          aria-label="关闭工作台"
+                          data-testid="workbench-close"
+                          onClick={closeWorkbenchAction}
+                        >
+                          <XMarkIcon {...chromeIcon} />
+                        </button>
+                      ) : null}
                     </div>
                   </div>
                 ) : (
@@ -1936,7 +1932,20 @@ export const SessionInspector = memo(function SessionInspector({
                         onCloseLeaf={() => closeSplitLeaf(leaf.id)}
                         onCollapseAll={collapseSplits}
                       />
-                      {leaf.id === topRightLeafId ? topRightControls : null}
+                      {leaf.id === topRightLeafId ? expandChatControl : null}
+                      <button
+                        type="button"
+                        className="chat-view-header-expand inspector-split-btn"
+                        title="关闭此分栏"
+                        aria-label="关闭此分栏"
+                        data-testid={`workbench-pane-close-${leaf.id}`}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          closeSplitLeaf(leaf.id)
+                        }}
+                      >
+                        <XMarkIcon aria-hidden className={isTopEdge ? 'size-4' : 'size-3.5'} />
+                      </button>
                     </div>
                   </div>
                 )}

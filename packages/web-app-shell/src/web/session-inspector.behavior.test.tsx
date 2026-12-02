@@ -739,3 +739,68 @@ test('biu:inspector-tab with split:right opens a right split pane and reuses it 
   expect(leftLeaf?.querySelector(`[data-testid="inspector-tab-${pages}::rec-3"]`)).toBeTruthy()
   localStorage.clear()
 })
+
+test('every split pane shows a direct close × button that closes the pane, and the last pane × closes the workbench', () => {
+  localStorage.clear()
+  setWorkbenchMode('follow')
+  let workbenchClosed = 0
+  const mockState = {
+    sessionId: 's-close-x',
+    sessions: [{ id: 's-close-x', title: 'Close X Agent' }],
+    busySessions: {},
+    focusCallId: null,
+    inspectorReady: true,
+    sessionInspector: { tab: 'database:/pages', opened: ['database:/pages'] },
+  }
+  const source = {
+    subscribe: () => () => {},
+    get: () => mockState,
+    async patchInspector() {},
+    clearInspectCall() {},
+    ensureTrajectory() {},
+    releaseTrajectory() {},
+  }
+  const slots = {
+    subscribe: () => () => {},
+    getVersion: () => 1,
+    list: () => [entry('database:/pages', '页面'), entry('database:/tags', '标签')],
+  }
+
+  const view = render(
+    <SessionInspector
+      open
+      width={640}
+      onWidthChange={() => {}}
+      onCloseWorkbench={() => {
+        workbenchClosed += 1
+      }}
+      useSessionView={bindSessionView(source as unknown as SessionViewService)}
+      sessionView={source as unknown as SessionViewService}
+      slots={slots as unknown as SlotsService}
+      renderSlot={() => null}
+      collections={[{ path: '/pages' }, { path: '/tags' }]}
+    />,
+  )
+
+  const aside = view.getByTestId('session-inspector')
+  expect(aside.getAttribute('data-split-count')).toBe('1')
+  expect(view.getByTestId('workbench-close')).toBeTruthy()
+
+  // Split right -> 2 panes, both panes get a direct × close button (no workbench-close while split)
+  fireEvent.click(view.getByTestId('inspector-pane-more'))
+  fireEvent.click(view.getByTestId('inspector-split-right'))
+  expect(aside.getAttribute('data-split-count')).toBe('2')
+  const paneCloseButtons = view.container.querySelectorAll('[data-testid^="workbench-pane-close-"]')
+  expect(paneCloseButtons.length).toBe(2)
+  expect(view.queryByTestId('workbench-close')).toBeNull()
+
+  // Clicking × on a split pane closes that pane (2 -> 1), NOT the whole workbench
+  fireEvent.click(paneCloseButtons[1]!)
+  expect(aside.getAttribute('data-split-count')).toBe('1')
+  expect(workbenchClosed).toBe(0)
+
+  // Now only 1 pane remains -> its × button closes the workbench
+  fireEvent.click(view.getByTestId('workbench-close'))
+  expect(workbenchClosed).toBe(1)
+  localStorage.clear()
+})
