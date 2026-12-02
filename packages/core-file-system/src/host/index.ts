@@ -1347,7 +1347,9 @@ export class DatabaseService extends Service implements Database {
       return
     }
     const matchKey = (key: string) =>
-      key.startsWith(`${collection}\t`) || key.startsWith(`${DATA_COLLECTION_PATH}\t`)
+      key.startsWith(`${collection}\t`) ||
+      key.startsWith(`${DATA_COLLECTION_PATH}\t`) ||
+      key.startsWith(`${TAGS_COLLECTION_PATH}\t`)
     for (const key of [...this.inflightMatches.keys()]) {
       if (matchKey(key)) this.inflightMatches.delete(key)
     }
