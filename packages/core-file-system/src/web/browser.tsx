@@ -177,10 +177,7 @@ import {
   activeViewStorageKey,
   applyUserViewOrder,
   fetchSavedView,
-  getStarredViews,
-  getStarredViewsVersion,
   hasPulledSavedViews,
-  isViewStarred,
   loadViews,
   pullSavedViews,
   rememberRecords,
@@ -188,7 +185,6 @@ import {
   loadCollapsedGroups,
   pickViewForRoute,
   routeViewNeedsFetch,
-  subscribeStarredViews,
   subscribeViewOrder,
   subscribeViews,
   upsertSavedView,
@@ -396,7 +392,7 @@ export function CollectionBrowser({
   blurb: string
   chrome?: CollectionChrome
   tables?: CollectionInfo[]
-  onOpenTable?: (path: string, viewId?: string, opts?: { newTab?: boolean }) => void
+  onOpenTable?: (path: string, viewId?: string, opts?: { newTab?: boolean; split?: 'right' }) => void
   lockedFilters?: Record<string, string>
   routeRecordId?: string | null
   routeViewId?: string
@@ -733,6 +729,29 @@ export function CollectionBrowser({
   const openRow = (row: DbRecord) => {
     setCellPop(null)
     const jump = chrome?.openRow?.(row)
+    const fromData = isDataOverview || crumbFromData
+    if (inspectorPaneId) {
+      if (fromData) setViaDataCrumbs(true, isDataOverview ? (activeViewId ?? undefined) : viaDataViewId())
+      if (jump && jump.kind === 'table') {
+        onOpenTable?.(jump.path, jump.viewId, { newTab: true })
+        return
+      }
+      if (jump && jump.kind === 'record') {
+        showRecordInInspector(
+          jump.collection ?? collectionPath,
+          jump.recordId,
+          fromData ? undefined : activeViewId,
+          { newTab: true, sourcePaneId: inspectorPaneId },
+        )
+        return
+      }
+      if (onOpenRow?.(row)) return
+      showRecordInInspector(collectionPath, row.id, fromData ? undefined : activeViewId, {
+        newTab: true,
+        sourcePaneId: inspectorPaneId,
+      })
+      return
+    }
     if (jump && jump.kind === 'table') {
       onOpenTable?.(jump.path, jump.viewId)
       return
@@ -750,15 +769,18 @@ export function CollectionBrowser({
     const jump = chrome?.openRow?.(row)
     const fromData = isDataOverview || crumbFromData
     if (fromData) setViaDataCrumbs(true, isDataOverview ? (activeViewId ?? undefined) : viaDataViewId())
+    const splitOpts = nested
+      ? { newTab: true, split: 'right' as const, ...(inspectorPaneId ? { sourcePaneId: inspectorPaneId } : {}) }
+      : undefined
     if (jump && jump.kind === 'record') {
-      showRecordInInspector(jump.collection ?? collectionPath, jump.recordId, fromData ? undefined : activeViewId, nested ? { newTab: true } : undefined)
+      showRecordInInspector(jump.collection ?? collectionPath, jump.recordId, fromData ? undefined : activeViewId, splitOpts)
       return
     }
     if (jump && jump.kind === 'table') {
-      onOpenTable?.(jump.path, jump.viewId, { newTab: true })
+      onOpenTable?.(jump.path, jump.viewId, nested ? { newTab: true, split: 'right' } : { newTab: true })
       return
     }
-    showRecordInInspector(collectionPath, row.id, fromData ? undefined : activeViewId, nested ? { newTab: true } : undefined)
+    showRecordInInspector(collectionPath, row.id, fromData ? undefined : activeViewId, splitOpts)
   }
   const [hydrated, setHydrated] = useState(false)
   const [viewsOpen, setViewsOpen] = useState(() => getSidebarPersist(SIDEBAR_PERSIST.viewsOpen(moduleId || collectionPath)) !== '0')
@@ -2413,9 +2435,11 @@ export function CollectionBrowser({
   const hasExplicitSort = !isDefaultViewSort && !isManualSort
   const canDragRows =
     mode === 'table' &&
+    !staticSource &&
     !fetchQuery &&
     dataPath !== DATA_COLLECTION_PATH &&
     !hasExplicitSort &&
+    schema?.records?.update !== false &&
     schema?.fields.sortOrder?.writable !== false
   const canReparentRows = Boolean(
     treeOn &&
@@ -2656,19 +2680,11 @@ export function CollectionBrowser({
           >
             <DndGrip />
           </button>
-        ) : hasExplicitSort && mode === 'table' && !fetchQuery && dataPath !== DATA_COLLECTION_PATH ? (
-          <span
-            className="fsdb-row-drag is-disabled"
-            aria-hidden="true"
-            title="当前已按列排序，清除排序后可拖拽调整顺序"
-          >
-            <DndGrip />
-          </span>
         ) : null}
         <RowCheck id={id} pickedIdSet={pickedIdSet} onTogglePicked={togglePicked} />
       </>
     ),
-    [canDragRows, canReparentRows, dataPath, fetchQuery, hasExplicitSort, mode, pickedIdSet, startRowDrag, togglePicked],
+    [canDragRows, canReparentRows, pickedIdSet, startRowDrag, togglePicked],
   )
 
   const checkDrawRef = useRef({
@@ -2911,9 +2927,7 @@ export function CollectionBrowser({
       window.removeEventListener(FSDB_CHANGE_EVENT, onChange)
     }
   }, [sheet, collectionPath, activeViewId])
-  useSyncExternalStore(subscribeStarredViews, getStarredViewsVersion, () => 0)
   useSyncExternalStore(subscribePageWidth, getPageWidthVersion, () => 0)
-  const viewStarred = Boolean(activeViewId && isViewStarred(getStarredViews(), collectionPath, activeViewId))
   const pageWidth = getPageWidth()
   const pagePrefs = getPagePrefs()
 
@@ -4386,7 +4400,6 @@ export function CollectionBrowser({
     Number(sidebarGone),
     Number(canCreate),
     Number(canAskNewPlugin),
-    Number(viewStarred),
     Number(hideAccessRules),
     activeViewId ?? '',
     selected?.id ?? '',
@@ -4426,7 +4439,6 @@ export function CollectionBrowser({
           schema={schema}
           filterFields={filterFields}
           filterValueOptions={filterValueOptions}
-          viewStarred={viewStarred}
           layoutOpen={layoutOpen}
           layoutRef={layoutRef}
           inspectorOpen={inspectorOpen}

@@ -207,6 +207,53 @@ export function addOrActivateTabInLeaf(root: SplitNode, leafId: string, tabId: s
   }
 }
 
+/** 找到指定分栏右侧最近的兄弟分栏（沿 `row` 分栏祖先查找）。 */
+export function findRightSiblingLeaf(root: SplitNode, sourceLeafId: string): SplitLeafNode | null {
+  if (root.kind === 'leaf') return null
+  const inFirst = Boolean(findLeaf(root.first, sourceLeafId))
+  if (inFirst) {
+    const inner = findRightSiblingLeaf(root.first, sourceLeafId)
+    if (inner) return inner
+    if (root.direction === 'row') {
+      return listLeaves(root.second)[0] ?? null
+    }
+    return null
+  }
+  return findRightSiblingLeaf(root.second, sourceLeafId)
+}
+
+/** 在指定分栏的右侧分栏打开标签页：已有右侧分栏则直接在该分栏新开标签，否则向右拆出新分栏。 */
+export function openTabInRightSplit(
+  root: SplitNode,
+  sourceLeafId: string,
+  tabId: string,
+  emptyFallbackTabId?: string,
+): { tree: SplitNode; leafId: string } {
+  const existing = findLeafByTab(root, tabId)
+  if (existing) {
+    return { tree: setLeafActiveTab(root, existing.id, tabId), leafId: existing.id }
+  }
+  const sourceLeaf = findLeaf(root, sourceLeafId) ?? listLeaves(root)[0]
+  if (!sourceLeaf) {
+    const fresh = createSingleLeaf([tabId], tabId)
+    return { tree: fresh, leafId: fresh.id }
+  }
+  let baseTree = root
+  if (sourceLeaf.opened.length === 0 && emptyFallbackTabId) {
+    baseTree = updateLeaf(baseTree, sourceLeaf.id, (cur) => ({
+      ...cur,
+      opened: [emptyFallbackTabId],
+      activeTab: emptyFallbackTabId,
+    }))
+  }
+  const rightSibling = findRightSiblingLeaf(baseTree, sourceLeaf.id)
+  if (rightSibling) {
+    return addOrActivateTabInLeaf(baseTree, rightSibling.id, tabId)
+  }
+  const { tree, newLeafId } = splitLeaf(baseTree, sourceLeaf.id, 'row', tabId, 'after')
+  return { tree, leafId: newLeafId }
+}
+
 export function replaceTabInLeaf(
   root: SplitNode,
   leafId: string,

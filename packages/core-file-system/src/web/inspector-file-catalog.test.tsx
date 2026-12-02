@@ -145,6 +145,7 @@ test('InspectorFileCatalog persists views via /api/db/saved-views without list/s
   fireEvent.click(descCell!)
   expect(picked).toEqual([])
   // Hovering the row reveals the open icon button, and clicking it opens the collection
+  expect(view.container.querySelector('.fsdb-row-drag')).toBeNull()
   fireEvent.mouseEnter(mcpRow!)
   const openBtn = await waitFor(() => {
     const btn = mcpRow!.querySelector<HTMLButtonElement>('[data-testid="record-title-open"]')

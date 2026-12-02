@@ -39,7 +39,7 @@ export function DataOverview({
   tables: CollectionInfo[]
   routeViewId?: string
   routeRecordId?: string | null
-  onOpenTable: (path: string, viewId?: string) => void
+  onOpenTable: (path: string, viewId?: string, opts?: { newTab?: boolean; split?: 'right' }) => void
   onOpenView?: (viewId: string) => void
   onOpenRecord?: (path: string, view: SavedView, recordId: string) => void
   onCrumbTarget?: (target: CrumbTarget) => void

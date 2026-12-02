@@ -556,3 +556,35 @@ test('inspector db paths restore replaces the global pane map', () => {
   assert.equal(getInspectorDbPath('database:/agents'), '')
   assert.deepEqual(snapshotInspectorDbPaths(), {})
 })
+
+test('showRecordInInspector forwards split:right and sourcePaneId in biu:inspector-tab event', () => {
+  const details: unknown[] = []
+  const onTab = (event: Event) => details.push((event as CustomEvent).detail)
+  window.addEventListener('biu:inspector-tab', onTab)
+  try {
+    setInspectorDbPath('database:/pages', '/database/pages/view/all')
+    showRecordInInspector('/pages', 'rec-right', 'all', {
+      newTab: true,
+      split: 'right',
+      sourcePaneId: 'database:/pages',
+    })
+    showRecordInInspector('/pages', 'rec-tab', 'all', {
+      newTab: true,
+      sourcePaneId: 'database:/pages',
+    })
+  } finally {
+    window.removeEventListener('biu:inspector-tab', onTab)
+  }
+  assert.equal(details.length, 2)
+  const rightDetail = details[0] as { tabId: string; split?: string; sourcePaneId?: string }
+  assert.equal(rightDetail.split, 'right')
+  assert.equal(rightDetail.sourcePaneId, 'database:/pages')
+  assert.ok(rightDetail.tabId.startsWith('database:/pages::'))
+  assert.equal(getInspectorDbPath(rightDetail.tabId), '/database/pages/view/all/record/rec-right')
+
+  const tabDetail = details[1] as { tabId: string; split?: string; sourcePaneId?: string }
+  assert.equal(tabDetail.split, undefined)
+  assert.equal(tabDetail.sourcePaneId, 'database:/pages')
+  assert.ok(tabDetail.tabId.startsWith('database:/pages::'))
+  assert.equal(getInspectorDbPath(tabDetail.tabId), '/database/pages/view/all/record/rec-tab')
+})

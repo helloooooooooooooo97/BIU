@@ -492,14 +492,32 @@ export function requestInspectorAction(action: string) {
   if (!action) return
   window.dispatchEvent(new CustomEvent('biu:inspector-action', { detail: action }))
 }
-export function inspectorTabFromEvent(event: Event): string | undefined {
+export type InspectorTabEventDetail = {
+  tabId: string
+  split?: 'right'
+  sourcePaneId?: string
+}
+
+export function inspectorTabDetailFromEvent(event: Event): InspectorTabEventDetail | undefined {
   const detail = (event as CustomEvent).detail
-  if (typeof detail === 'string' && detail) return detail
+  if (typeof detail === 'string' && detail) return { tabId: detail }
   if (detail && typeof detail === 'object' && typeof (detail as { tabId?: unknown }).tabId === 'string') {
     const tabId = (detail as { tabId: string }).tabId
-    return tabId || undefined
+    if (!tabId) return undefined
+    const split = (detail as { split?: unknown }).split === 'right' ? 'right' : undefined
+    const rawSource = (detail as { sourcePaneId?: unknown }).sourcePaneId
+    const sourcePaneId = typeof rawSource === 'string' && rawSource ? rawSource : undefined
+    return {
+      tabId,
+      ...(split ? { split } : {}),
+      ...(sourcePaneId ? { sourcePaneId } : {}),
+    }
   }
   return undefined
+}
+
+export function inspectorTabFromEvent(event: Event): string | undefined {
+  return inspectorTabDetailFromEvent(event)?.tabId
 }
 
 export const OVERLAY_CHAT_HEIGHT_MIN = 96

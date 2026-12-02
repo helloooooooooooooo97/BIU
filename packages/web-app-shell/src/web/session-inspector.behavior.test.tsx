@@ -694,3 +694,48 @@ test('URL routing follows workbench navigation and hydrates from workbench deep 
     localStorage.clear()
   }
 })
+
+test('biu:inspector-tab with split:right opens a right split pane and reuses it on subsequent opens from the left pane', () => {
+  localStorage.clear()
+  setWorkbenchMode('follow')
+  const { view, pages } = harness()
+  const aside = view.getByTestId('session-inspector')
+  expect(aside.getAttribute('data-split-count')).toBe('1')
+
+  // Open a record in the right split from the table pane
+  act(() => {
+    window.dispatchEvent(
+      new CustomEvent('biu:inspector-tab', {
+        detail: { tabId: `${pages}::rec-1`, split: 'right', sourcePaneId: pages },
+      }),
+    )
+  })
+  expect(aside.getAttribute('data-split-count')).toBe('2')
+  expect(view.getByTestId('inspector-split-branch-row')).toBeTruthy()
+  expect(view.getByTestId(`inspector-tab-${pages}`)).toBeTruthy()
+  expect(view.getByTestId(`inspector-tab-${pages}::rec-1`)).toBeTruthy()
+
+  // Open another record in the right split from the left table pane -> reuses right split pane (still 2 panes)
+  act(() => {
+    window.dispatchEvent(
+      new CustomEvent('biu:inspector-tab', {
+        detail: { tabId: `${pages}::rec-2`, split: 'right', sourcePaneId: pages },
+      }),
+    )
+  })
+  expect(aside.getAttribute('data-split-count')).toBe('2')
+  expect(view.getByTestId(`inspector-tab-${pages}::rec-2`)).toBeTruthy()
+
+  // Open a record as a new tab in the left table pane (without split) -> stays in the left pane
+  act(() => {
+    window.dispatchEvent(
+      new CustomEvent('biu:inspector-tab', {
+        detail: { tabId: `${pages}::rec-3`, sourcePaneId: pages },
+      }),
+    )
+  })
+  expect(aside.getAttribute('data-split-count')).toBe('2')
+  const leftLeaf = view.getByTestId(`inspector-tab-${pages}`).closest('[data-testid^="inspector-split-leaf-"]')
+  expect(leftLeaf?.querySelector(`[data-testid="inspector-tab-${pages}::rec-3"]`)).toBeTruthy()
+  localStorage.clear()
+})

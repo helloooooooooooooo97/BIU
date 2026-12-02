@@ -21,7 +21,7 @@ import {
 } from '@biu/web-session-view'
 import { useSlotEntries } from '@biu/web-slots'
 import type { SlotsService } from '@biu/web-slots'
-import { inspectorTabFromEvent, requestInspectorAction, shellColumnStartWidth } from './chat-overlay.ts'
+import { inspectorTabDetailFromEvent, requestInspectorAction, shellColumnStartWidth } from './chat-overlay.ts'
 import { getThemeVersion, readLayout, subscribeTheme } from './theme.ts'
 import { inspectorCollectionMeta, inspectorHomeRank, inspectorPanelMatches, inspectorViewProps, isInspectorHomeOffer, nextRepeatableTabId, pruneOpenedForCollections, resolveInspectorTab, slotTabId, touchInspectorMountedPanes } from './inspector-panels.ts'
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
@@ -72,6 +72,7 @@ import {
   moveTabToLeaf,
   moveTabToSplitEdge,
   normalizeSplitTree,
+  openTabInRightSplit,
   replaceTabInLeaf,
   resolvePaneDropZone,
   setLeafActiveTab,
@@ -763,12 +764,19 @@ export const SessionInspector = memo(function SessionInspector({
 
   useEffect(() => {
     const onTab = (event: Event) => {
-      const next = inspectorTabFromEvent(event)
-      if (!next) return
+      const detail = inspectorTabDetailFromEvent(event)
+      if (!detail) return
+      const { tabId: next, split, sourcePaneId } = detail
       const allowed = allowedTabs.includes(next) || allowedTabs.includes(slotTabId(next))
       if (!allowed) return
       if (isInspectorPaneAbandoned(next)) return
-      const { tree, leafId } = addOrActivateTabInLeaf(splitTreeRef.current, focusedLeafIdRef.current, next)
+      const sourceLeafId =
+        (sourcePaneId ? findLeafByTab(splitTreeRef.current, sourcePaneId)?.id : undefined) ??
+        focusedLeafIdRef.current
+      const { tree, leafId } =
+        split === 'right'
+          ? openTabInRightSplit(splitTreeRef.current, sourceLeafId, next, INSPECTOR_CATALOG_TAB_ID)
+          : addOrActivateTabInLeaf(splitTreeRef.current, sourceLeafId, next)
       commitTree(tree, leafId)
     }
     window.addEventListener('biu:inspector-tab', onTab)
@@ -958,7 +966,7 @@ export const SessionInspector = memo(function SessionInspector({
 
   function pickOffer(
     item: (typeof extraTabs)[number],
-    opts?: { newTab?: boolean },
+    opts?: { newTab?: boolean; split?: 'right' },
     targetLeafId = focusedLeafIdRef.current,
   ) {
     if (item.action) {
@@ -969,6 +977,17 @@ export const SessionInspector = memo(function SessionInspector({
     const activeCatalogId = slotTabId(targetLeaf.activeTab) === INSPECTOR_CATALOG_TAB_ID ? targetLeaf.activeTab : ''
     const activeCatalogPinned = Boolean(activeCatalogId && pinnedRef.current.includes(activeCatalogId))
     const nextId = item.repeatable ? nextRepeatableTabId(item.id) : item.id
+
+    if (opts?.split === 'right') {
+      const { tree, leafId } = openTabInRightSplit(
+        splitTreeRef.current,
+        targetLeaf.id,
+        nextId,
+        INSPECTOR_CATALOG_TAB_ID,
+      )
+      commitTree(tree, leafId)
+      return
+    }
 
     if (opts?.newTab || activeCatalogPinned) {
       const existingOwner = findLeafByTab(splitTreeRef.current, nextId)
