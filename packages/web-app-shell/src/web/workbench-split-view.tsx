@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import {
   ArrowsPointingInIcon,
   BookmarkIcon,
@@ -14,6 +14,7 @@ import {
   type PaneDropZone,
   type SplitBranchNode,
   type SplitDirection,
+  type SplitDividerLayout,
   type SplitLeafNode,
   type SplitNode,
 } from './workbench-split-tree.ts'
@@ -559,5 +560,84 @@ function SplitBranchContainer({
         />
       </div>
     </div>
+  )
+}
+
+export function WorkbenchSplitDividers({
+  dividers,
+  stageRef,
+  onRatioChange,
+}: {
+  dividers: SplitDividerLayout[]
+  stageRef: RefObject<HTMLDivElement | null>
+  onRatioChange: (branchId: string, ratio: number) => void
+}) {
+  const startResize = (divider: SplitDividerLayout) => (event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    event.stopPropagation()
+    const el = stageRef.current
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    const isRow = divider.direction === 'row'
+    const branchStart = isRow
+      ? rect.left + divider.branchRect.left * rect.width
+      : rect.top + divider.branchRect.top * rect.height
+    const branchTotal = isRow
+      ? divider.branchRect.width * rect.width
+      : divider.branchRect.height * rect.height
+    if (branchTotal <= 0) return
+
+    document.body.style.cursor = isRow ? 'col-resize' : 'row-resize'
+    document.body.style.userSelect = 'none'
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const pos = (isRow ? moveEvent.clientX : moveEvent.clientY) - branchStart
+      onRatioChange(divider.branchId, clampSplitRatio(pos / branchTotal))
+    }
+    const onUp = () => {
+      document.body.style.removeProperty('cursor')
+      document.body.style.removeProperty('user-select')
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+  }
+
+  return (
+    <>
+      {dividers.map((divider) => {
+        const isRow = divider.direction === 'row'
+        const style = isRow
+          ? {
+              left: `${(divider.position * 100).toFixed(4)}%`,
+              top: `${(divider.branchRect.top * 100).toFixed(4)}%`,
+              height: `${(divider.branchRect.height * 100).toFixed(4)}%`,
+            }
+          : {
+              top: `${(divider.position * 100).toFixed(4)}%`,
+              left: `${(divider.branchRect.left * 100).toFixed(4)}%`,
+              width: `${(divider.branchRect.width * 100).toFixed(4)}%`,
+            }
+        return (
+          <div
+            key={divider.branchId}
+            role="separator"
+            aria-orientation={isRow ? 'vertical' : 'horizontal'}
+            aria-label={isRow ? '拖动调整左右分栏宽度' : '拖动调整上下分栏高度'}
+            title="拖动调整比例 · 双击均分 50/50"
+            className={`inspector-split-sash is-flat is-${divider.direction}`}
+            style={style}
+            data-testid={`inspector-split-branch-${divider.direction}`}
+            data-split-id={divider.branchId}
+            data-sash-id={`inspector-split-sash-${divider.branchId}`}
+            onPointerDown={startResize(divider)}
+            onDoubleClick={() => onRatioChange(divider.branchId, DEFAULT_SPLIT_RATIO)}
+          />
+        )
+      })}
+    </>
   )
 }

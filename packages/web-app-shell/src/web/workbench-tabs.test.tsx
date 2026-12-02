@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 import { afterEach, expect, test } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { useEffect } from 'react'
 import { Context } from 'cordis'
 import * as slots from '@biu/web-slots'
 import type { SlotsService } from '@biu/web-slots'
@@ -102,4 +103,77 @@ test('Workbench opens session-independent workbench-tabs plugins and toggles act
   // Fullscreen menu item is removed from pane more menu
   fireEvent.click(view.getByTestId('inspector-pane-more'))
   expect(view.queryByTestId('workbench-fullscreen')).toBeNull()
+})
+
+test('Workbench preserves existing pane mounts across 1->2->3 splits and collapse without remounting', async () => {
+  const ctx = new Context()
+  await ctx.plugin(slots)
+  ctx.slots.fill('root', () => null, {
+    children: {
+      'workbench-tabs': { kind: 'list' },
+      'inspector-panels': { kind: 'list' },
+    },
+  })
+  const slotSvc = ctx.get('slots') as SlotsService
+  let mounts = 0
+  let unmounts = 0
+
+  function TrackedPane(props: Record<string, unknown>) {
+    useEffect(() => {
+      mounts += 1
+      return () => {
+        unmounts += 1
+      }
+    }, [])
+    return <div data-testid="tracked-pane" data-active={String(Boolean(props.active))}>Tracked</div>
+  }
+
+  slotSvc.place('workbench-tabs', TrackedPane, {
+    key: 'plugin:tracked',
+    props: () => ({ tabId: 'plugin:tracked', tabLabel: '追踪页', requiresSession: false }),
+  })
+
+  setWorkbenchMode('independent')
+  const { useSessionView, sessionView } = makeFakeSessionView(null)
+
+  const view = render(
+    <Workbench
+      open
+      width={800}
+      onWidthChange={() => undefined}
+      useSessionView={useSessionView as never}
+      sessionView={sessionView as never}
+      slots={slotSvc}
+      renderSlot={() => null}
+    />,
+  )
+
+  act(() => {
+    window.dispatchEvent(new CustomEvent('biu:workbench-tab', { detail: 'plugin:tracked' }))
+  })
+  await waitFor(() => expect(view.getByTestId('tracked-pane')).toBeTruthy())
+  expect(mounts).toBe(1)
+  expect(unmounts).toBe(0)
+
+  // 1 -> 2 split (row) must NOT unmount or remount the existing pane
+  fireEvent.click(view.getByTestId('inspector-pane-more'))
+  fireEvent.click(view.getByTestId('inspector-split-right'))
+  await waitFor(() => expect(view.getByTestId('inspector-split-branch-row')).toBeTruthy())
+  expect(mounts).toBe(1)
+  expect(unmounts).toBe(0)
+
+  // 2 -> 3 split (column on the newly focused right leaf) must still NOT unmount the first pane
+  fireEvent.keyDown(window, { key: '\\', metaKey: true, shiftKey: true })
+  await waitFor(() => expect(view.getByTestId('inspector-split-branch-column')).toBeTruthy())
+  expect(mounts).toBe(1)
+  expect(unmounts).toBe(0)
+
+  // Collapse back to single pane must preserve the surviving pane without remount
+  const firstLeafId = view.container.querySelector('[data-testid^="inspector-split-leaf-"]')?.getAttribute('data-testid')?.replace('inspector-split-leaf-', '')
+  expect(firstLeafId).toBeTruthy()
+  fireEvent.click(view.getByTestId(`inspector-pane-more-${firstLeafId}`))
+  fireEvent.click(view.getByTestId(`inspector-pane-collapse-${firstLeafId}`))
+  await waitFor(() => expect(view.queryByTestId('inspector-split-branch-row')).toBeNull())
+  expect(mounts).toBe(1)
+  expect(unmounts).toBe(0)
 })
