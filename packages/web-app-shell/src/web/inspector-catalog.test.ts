@@ -157,6 +157,9 @@ test('workbench tabs support browser-style pinning, icon-only pinned pills, unif
   assert.match(inspector, /onAuxClick/)
   assert.match(css, /\.inspector-tab\.is-pinned/)
   assert.match(css, /\.inspector-tab\.is-pinned \.inspector-crumb-actions/)
+  // 分栏聚焦态不使用顶部蓝色横条，而是用未聚焦分栏文字降灰（#A2A2A2 / text-muted）与当前聚焦高亮标签（#D4D4D4 / text）区分
+  assert.doesNotMatch(css, /\.inspector-split-leaf\.is-focused::before/)
+  assert.match(css, /\.inspector-split-leaf:not\(\.is-focused\) \.inspector-tab\.is-active[\s\S]*?color:\s*var\(--biu-color-text-muted\)/)
 
   const ordered = orderOpenedTabsWithPinned(['a', 'b', 'c', 'd'], ['c', 'a'])
   assert.deepEqual(ordered.opened, ['a', 'c', 'b', 'd'])

@@ -6525,21 +6525,33 @@ html.dark .shell-workspace-menu-action svg {
   container-name: inspector-pane;
 }
 
-.inspector-split-leaf::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background: transparent;
-  z-index: 4;
-  pointer-events: none;
-  transition: background-color 0.14s ease;
+.inspector-split-leaf:not(.is-focused) .inspector-tab,
+.inspector-split-leaf:not(.is-focused) .inspector-tab.is-active,
+.inspector-split-leaf:not(.is-focused) .inspector-crumb-tab .fsdb-crumb-btn,
+.inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-active .fsdb-crumb-btn,
+html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-tab,
+html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-tab.is-active,
+html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab .fsdb-crumb-btn,
+html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-active .fsdb-crumb-btn {
+  color: var(--biu-color-text-muted);
 }
 
-.inspector-split-leaf.is-focused::before {
-  background: var(--biu-color-emphasis);
+.inspector-split-leaf:not(.is-focused) .inspector-tab:hover,
+.inspector-split-leaf:not(.is-focused) .inspector-tab.is-active:hover,
+.inspector-split-leaf:not(.is-focused) .inspector-crumb-tab:hover .fsdb-crumb-btn,
+.inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-active:hover .fsdb-crumb-btn,
+html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-tab:hover,
+html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-tab.is-active:hover,
+html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab:hover .fsdb-crumb-btn,
+html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-active:hover .fsdb-crumb-btn {
+  color: var(--biu-color-text);
+}
+
+.inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-active .fsdb-crumb svg,
+.inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-active .fsdb-crumb-btn svg,
+.inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-active .chat-view-project-icon,
+.inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-active .fsdb-record-mark {
+  color: var(--biu-color-text-muted);
 }
 
 .inspector-pane-head {
