@@ -27,7 +27,9 @@ import { ConfirmDialog } from '@biu/biu-ui/confirm-dialog'
 import { chromeIcon } from './chrome-icon.ts'
 import { applyNoticeClick, isActionableApprovalNotice, markAllNoticesRead, noticeIdOf } from './notice-open.ts'
 import { NoticeApprovalModal } from './notice-approval-modal.tsx'
-import { AppearanceStudioSection } from './appearance-studio.tsx'
+const LazyAppearanceStudioSection = lazy(() =>
+  import('./appearance-studio.tsx').then((m) => ({ default: m.AppearanceStudioSection })),
+)
 import {
   hydrateWorkspaceProfile,
   resetWorkspaceProfileHydrate,
@@ -2833,7 +2835,11 @@ export function ShellSettingsPermissions() {
 }
 
 export function ShellSettingsAppearance() {
-  return <AppearanceStudioSection />
+  return (
+    <Suspense fallback={null}>
+      <LazyAppearanceStudioSection />
+    </Suspense>
+  )
 }
 
 const KBD_LABEL: Record<string, string> = {

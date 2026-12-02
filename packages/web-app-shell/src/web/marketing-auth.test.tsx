@@ -26,7 +26,7 @@ function renderSite(path: string, onSubmit: (c: Creds) => Promise<void>) {
 }
 
 test('login submit label sits on the vertical center of the pill', () => {
-  const css = readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './marketing-site/marketing-site.css'), 'utf8')
   const go = css.slice(css.indexOf('.site-auth .auth-go {'), css.indexOf('.site-auth .auth-go:disabled'))
   assert.match(go, /display: inline-flex/)
   assert.match(go, /align-items: center/)

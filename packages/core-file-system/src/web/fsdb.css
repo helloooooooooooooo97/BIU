@@ -1790,3 +1790,7 @@ body.is-col-reordering,body.is-col-reordering *{cursor:grabbing!important;user-s
 .fsdb-member-grant-main .fsdb-member-record-link,.fsdb-member-grant-main>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fsdb-member-grant-col{flex:none;padding:0 5px;border-radius:4px;background:var(--biu-color-bg-hover);color:var(--biu-color-text-subtle);font-size:11px;line-height:18px}
 .fsdb-member-grants li em{flex:none;color:var(--biu-color-text-subtle);font-size:var(--biu-font-size-2);font-style:normal}
+
+/* Render containment for offscreen heavy detail/card/feed items */
+.fsdb-member-day,.tasks-minicard{content-visibility:auto;contain-intrinsic-size:auto 76px}
+.fsdb-member-feed li,.fsdb-member-grants li,.fsdb-proprow{contain:style}

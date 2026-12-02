@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Route, Routes, useLocation } from 'react-router-dom'
+import './marketing-site.css'
 import type { SiteAction } from './site-chrome.tsx'
 import { SiteChrome, SiteFinalCta, SiteLoginContext } from './site-chrome.tsx'
 import { MarketingHome } from './home.tsx'

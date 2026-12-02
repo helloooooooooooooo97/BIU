@@ -25,7 +25,8 @@ import { FieldValuePop } from './field-value-pop.tsx'
 import { loadTags } from './tag-catalog.ts'
 import { recordResourcePath } from './cell-media.tsx'
 import { bindSandboxPickPane, recordPropHostPickKey } from './sandbox-pick-pane.ts'
-import { loadSandboxComponent, SandboxPreview, useCompiledHostSource } from './sandbox-compile.ts'
+import { loadSandboxComponent, SandboxPreview } from './sandbox-compile.ts'
+import { useCompiledHostSource } from './sandbox-compile-worker-client.ts'
 import { createBiuProxy, createRecordSandboxBiu } from './sandbox-biu.ts'
 import {
   SandboxHostBar,

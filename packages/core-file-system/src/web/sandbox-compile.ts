@@ -217,10 +217,3 @@ export function SandboxPreview({
     return createElement('div', { className: 'page-host-error', 'data-testid': errorTestId }, message || '无法渲染')
   }
 }
-
-export {
-  compileHostSourceAsync,
-  peekCompiledHostSource,
-  setSandboxWorkerFactoryForTest,
-  useCompiledHostSource,
-} from './sandbox-compile-worker-client.ts'

@@ -1,4 +1,5 @@
 import { useState, useSyncExternalStore, type MouseEvent } from 'react'
+import './appearance-studio.css'
 import { ArrowPathIcon, CheckIcon, SparklesIcon } from '@heroicons/react/16/solid'
 import {
   AMBIENT_TINTS,
