@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { afterEach, test } from 'vitest'
+import { DockHoverTip } from './browser-row-title.tsx'
 import { historyNavigationSubscribers, subscribeHistoryNavigation } from './history-nav.ts'
-import { inspectorPaneAcceptsKeys, listReloadInterval } from './inspector-pane-cost.ts'
+import {
+  inspectorPaneAcceptsKeys,
+  isElementInInactivePane,
+  listReloadInterval,
+  observePaneActive,
+} from './inspector-pane-cost.ts'
 
 afterEach(() => {
   while (historyNavigationSubscribers()) {
@@ -67,4 +75,81 @@ test('eight open pages: history, keys, and list poll before vs after', () => {
   const legacyPolls = pages
   const currentPolls = Array.from({ length: pages }, () => listReloadInterval(true)).filter((ms) => ms > 0).length
   assert.deepEqual({ legacyPolls, currentPolls }, { legacyPolls: 8, currentPolls: 0 })
+})
+
+test('isElementInInactivePane and observePaneActive wake only when a hidden pane becomes active', async () => {
+  const pane = document.createElement('div')
+  pane.className = 'inspector-stage-pane'
+  const child = document.createElement('div')
+  pane.append(child)
+  document.body.append(pane)
+
+  assert.equal(isElementInInactivePane(child), true)
+  let wakes = 0
+  const stop = observePaneActive(child, () => {
+    wakes += 1
+  })
+
+  pane.classList.add('is-active')
+  await Promise.resolve()
+  assert.equal(isElementInInactivePane(child), false)
+  assert.equal(wakes, 1)
+
+  // Deactivating should not trigger wake callback.
+  pane.classList.remove('is-active')
+  await Promise.resolve()
+  assert.equal(isElementInInactivePane(child), true)
+  assert.equal(wakes, 1)
+
+  stop()
+  pane.remove()
+})
+
+test('DockHoverTip mounts a single active listener across multiple keep-alive browsers and hands off on unmount', () => {
+  const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  try {
+    const page = document.createElement('div')
+    page.className = 'fsdb-page'
+    const trigger = document.createElement('button')
+    trigger.setAttribute('data-dock-tip', '刷新列表')
+    page.append(trigger)
+    document.body.append(page)
+
+    const hosts = Array.from({ length: 3 }, () => {
+      const el = document.createElement('div')
+      document.body.append(el)
+      return el
+    })
+    const roots = hosts.map((el) => createRoot(el))
+
+    act(() => {
+      for (const root of roots) root.render(createElement(DockHoverTip))
+    })
+
+    act(() => {
+      trigger.dispatchEvent(new Event('pointerover', { bubbles: true }))
+    })
+    assert.equal(document.querySelectorAll('.fsdb-dock-tip').length, 1)
+    assert.equal(document.querySelector('.fsdb-dock-tip')?.textContent, '刷新列表')
+
+    // Unmount the initial owner; ownership hands off to a remaining mounted DockHoverTip.
+    act(() => {
+      roots[0]!.unmount()
+    })
+    act(() => {
+      trigger.dispatchEvent(new Event('pointerover', { bubbles: true }))
+    })
+    assert.equal(document.querySelectorAll('.fsdb-dock-tip').length, 1)
+    assert.equal(document.querySelector('.fsdb-dock-tip')?.textContent, '刷新列表')
+
+    act(() => {
+      roots[1]!.unmount()
+      roots[2]!.unmount()
+    })
+    for (const el of hosts) el.remove()
+    page.remove()
+  } finally {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv
+  }
 })

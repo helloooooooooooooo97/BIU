@@ -47,6 +47,7 @@ import {
   type PortalCellMount,
 } from './table-native-pool.ts'
 import { subscribeTags, tagCatalogRevision } from './tag-catalog.ts'
+import { isElementInInactivePane, observePaneActive } from './inspector-pane-cost.ts'
 
 const subscribeTagCatalog = (fn: () => void) => subscribeTags(undefined, fn)
 
@@ -218,6 +219,7 @@ export const TableCheckRail = memo(function TableCheckRail({
       setDomSlots((prev) => (prev ? null : prev))
       return
     }
+    if (isElementInInactivePane(table)) return
     const head = table.tHead?.offsetHeight ?? 0
     if (head > 0) setHeadHeight((prev) => (prev === head ? prev : head))
     const measured = measureTableCheckSlots(table)
@@ -240,6 +242,7 @@ export const TableCheckRail = memo(function TableCheckRail({
     if (!table) return
     let raf = 0
     const schedule = () => {
+      if (isElementInInactivePane(table)) return
       if (raf) return
       raf = requestAnimationFrame(() => {
         raf = 0
@@ -248,9 +251,11 @@ export const TableCheckRail = memo(function TableCheckRail({
     }
     const ro = new ResizeObserver(schedule)
     ro.observe(table)
+    const stopPaneActive = observePaneActive(table, schedule)
     return () => {
       cancelAnimationFrame(raf)
       ro.disconnect()
+      stopPaneActive()
     }
   }, [active, syncDomSlots, tableRef])
 

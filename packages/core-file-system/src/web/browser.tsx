@@ -22,7 +22,7 @@ import {
 import type { CollectionActionInfo, CollectionInfo, CollectionSchema, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
 import { emitFsdbChange, fsdbRecordChangeReloadsList, parseFsdbChange } from '@biu/type-file-system'
 import { isEditorDoc, type EditorContentConflictState, type EditorDoc } from '@biu/type-file-system/editor-doc'
-import { inspectorPaneAcceptsKeys } from './inspector-pane-cost.ts'
+import { inspectorPaneAcceptsKeys, isElementInInactivePane, observePaneActive } from './inspector-pane-cost.ts'
 import { subscribeHistoryNavigation } from './history-nav.ts'
 import type { CollectionChrome, CollectionRowViewType, CollectionViewType } from '@biu/type-file-system/ui'
 import { getSidebarPersist, setSidebarPersist, SIDEBAR_PERSIST } from '@biu/web-session-view'
@@ -1714,6 +1714,42 @@ export function CollectionBrowser({
     let pendingTags = false
     let pendingData = false
     let pendingShares = false
+    let pendingContent = false
+    const flush = () => {
+      const viewsTouched = pendingViews
+      const tagsTouched = pendingTags
+      const dataTouched = pendingData
+      const sharesTouched = pendingShares
+      const contentTouched = pendingContent
+      pendingViews = false
+      pendingTags = false
+      pendingData = false
+      pendingShares = false
+      pendingContent = false
+      if (contentTouched && detailIdRef.current) {
+        pullDetailBody()
+      }
+      if (dataTouched) {
+        if (tagsTouched || dataPathRef.current === '/tags') void pullTags()
+        // 页面记录打开时不要把整张表（私人/空间/共享三包）再拉一遍。
+        // 装全部页面插件会连续 bump /plugins，每个 change 都 force list 会把 Chrome 打到 ERR_INSUFFICIENT_RESOURCES。
+        if (detailIdRef.current) {
+          refreshOpenDetail()
+          if (sharesTouched) {
+            for (const parentId of Object.keys(treeKidsByParentRef.current)) {
+              void loadTreeKidsRef.current(parentId, true)
+            }
+          }
+        } else if (!sharesTouched && Date.now() < quietUntil.current) {
+          // 刚创建的子行还在本地树里；立刻 force 顶层列表会把子节点从分组里冲掉。
+        } else {
+          void reloadRef.current({ force: true })
+        }
+      } else if (tagsTouched) {
+        void pullTags()
+      }
+      if (viewsTouched) void syncViewsRef.current()
+    }
     const onChange = (event: Event) => {
       if (event.type === FSDB_SHARES_CHANGE_EVENT) {
         listCache.clear()
@@ -1725,7 +1761,13 @@ export function CollectionBrowser({
         if (change.scope === 'content') {
           const path = String(change.path ?? '')
           const id = detailIdRef.current
-          if (id && path.endsWith(`/${id}`)) pullDetailBody()
+          if (id && path.endsWith(`/${id}`)) {
+            if (isElementInInactivePane(pageRef.current)) {
+              pendingContent = true
+            } else {
+              pullDetailBody()
+            }
+          }
           return
         }
         if (change.scope === 'records' && !fsdbRecordChangeReloadsList(change, dataPathRef.current)) return
@@ -1733,42 +1775,26 @@ export function CollectionBrowser({
         else if (change.scope === 'tags') pendingTags = true
         else pendingData = true
       }
+      // 后台保活标签页冻结刷新：仅累计脏标记，切回激活态时一次性合并刷新。
+      if (isElementInInactivePane(pageRef.current)) {
+        window.clearTimeout(debounce)
+        debounce = 0
+        return
+      }
       window.clearTimeout(debounce)
-      debounce = window.setTimeout(() => {
-        const viewsTouched = pendingViews
-        const tagsTouched = pendingTags
-        const dataTouched = pendingData
-        const sharesTouched = pendingShares
-        pendingViews = false
-        pendingTags = false
-        pendingData = false
-        pendingShares = false
-        if (dataTouched) {
-          if (tagsTouched || dataPathRef.current === '/tags') void pullTags()
-          // 页面记录打开时不要把整张表（私人/空间/共享三包）再拉一遍。
-          // 装全部页面插件会连续 bump /plugins，每个 change 都 force list 会把 Chrome 打到 ERR_INSUFFICIENT_RESOURCES。
-          if (detailIdRef.current) {
-            refreshOpenDetail()
-            if (sharesTouched) {
-              for (const parentId of Object.keys(treeKidsByParentRef.current)) {
-                void loadTreeKidsRef.current(parentId, true)
-              }
-            }
-          } else if (!sharesTouched && Date.now() < quietUntil.current) {
-            // 刚创建的子行还在本地树里；立刻 force 顶层列表会把子节点从分组里冲掉。
-          } else {
-            void reloadRef.current({ force: true })
-          }
-        } else if (tagsTouched) {
-          void pullTags()
-        }
-        if (viewsTouched) void syncViewsRef.current()
-      }, 120)
+      debounce = window.setTimeout(flush, 120)
     }
+    const stopPaneActive = observePaneActive(pageRef.current, () => {
+      if (!pendingViews && !pendingTags && !pendingData && !pendingShares && !pendingContent) return
+      window.clearTimeout(debounce)
+      debounce = 0
+      flush()
+    })
     window.addEventListener(FSDB_CHANGE_EVENT, onChange)
     window.addEventListener(FSDB_SHARES_CHANGE_EVENT, onChange)
     return () => {
       window.clearTimeout(debounce)
+      stopPaneActive()
       window.removeEventListener(FSDB_CHANGE_EVENT, onChange)
       window.removeEventListener(FSDB_SHARES_CHANGE_EVENT, onChange)
     }
@@ -2916,14 +2942,25 @@ export function CollectionBrowser({
         })
     }
     load(true)
+    let dirtyWhileHidden = false
     const onChange = (event: Event) => {
       const change = parseFsdbChange(event)
       if (change.scope !== 'content' || (change.path && change.path !== path)) return
+      if (isElementInInactivePane(pageRef.current)) {
+        dirtyWhileHidden = true
+        return
+      }
       load(false)
     }
+    const stopPaneActive = observePaneActive(pageRef.current, () => {
+      if (!dirtyWhileHidden) return
+      dirtyWhileHidden = false
+      load(false)
+    })
     window.addEventListener(FSDB_CHANGE_EVENT, onChange)
     return () => {
       cancelled = true
+      stopPaneActive()
       window.removeEventListener(FSDB_CHANGE_EVENT, onChange)
     }
   }, [sheet, collectionPath, activeViewId])

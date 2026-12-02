@@ -216,9 +216,10 @@ export const SessionInspector = memo(function SessionInspector({
   cornerDock,
 }: SessionInspectorProps) {
   const sessionId = useSessionView((state) => state.sessionId)
-  const sessions = useSessionView((state) => state.sessions)
+  const currentSession = useSessionView((state) =>
+    state.sessionId ? state.sessions.find((item) => item.id === state.sessionId) : undefined,
+  )
   const sessionBusy = useSessionView((state) => Boolean(state.sessionId && state.busySessions[state.sessionId]))
-  const currentSession = sessions.find((item) => item.id === sessionId)
   const sessionIdentity = sessionId ? resolveSessionMascot(sessionId, currentSession?.mascot) : null
   const sessionLabel = (currentSession?.title || '').trim() || (sessionIdentity ? `${sessionIdentity.shape}` : '')
   const focusCallId = useSessionView((state) => state.focusCallId)

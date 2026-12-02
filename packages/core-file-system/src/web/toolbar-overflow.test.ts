@@ -42,3 +42,47 @@ test.each(['fsdb-refresh-wrap', 'tasks-refresh'])('tools disappear from the righ
   fitToolbarTools(toolbar)
   expect(hidden()).toEqual([])
 })
+
+test('fitToolbarTools skips inactive keep-alive panes and batches reads before writes', () => {
+  const pane = document.createElement('div')
+  pane.className = 'inspector-stage-pane'
+  const toolbar = document.createElement('div')
+  toolbar.style.columnGap = '12px'
+  toolbar.innerHTML = `
+    <div class="tasks-toolbar-left"></div>
+    <div class="tasks-toolbar-right" style="column-gap:2px">
+      <div class="tasks-search-wrap"></div>
+      <div class="tasks-sort-wrap"></div>
+      <div class="tasks-filter-btn-wrap"></div>
+      <div class="fsdb-refresh-wrap"></div>
+      <div class="fsdb-create-group"></div>
+    </div>`
+  pane.append(toolbar)
+  document.body.append(pane)
+
+  Object.defineProperty(toolbar, 'clientWidth', { get: () => 260 })
+  const events: string[] = []
+  const origSetAttr = Element.prototype.setAttribute
+  vi.spyOn(Element.prototype, 'setAttribute').mockImplementation(function (this: Element, name: string, value: string) {
+    if (name === 'data-toolbar-hidden') events.push('hide')
+    return origSetAttr.call(this, name, value)
+  })
+  const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    events.push('read')
+    const width = this === toolbar ? 260
+      : this.classList.contains('tasks-toolbar-left') ? 120
+      : this.classList.contains('fsdb-create-group') ? 70 : 30
+    return { left: 0, right: width, width, top: 0, bottom: 32, height: 32, x: 0, y: 0, toJSON() {} }
+  })
+
+  // Hidden keep-alive pane should perform zero layout reads.
+  fitToolbarTools(toolbar)
+  expect(rectSpy).not.toHaveBeenCalled()
+
+  // Once active, all getBoundingClientRect reads must finish before any data-toolbar-hidden write.
+  pane.classList.add('is-active')
+  fitToolbarTools(toolbar)
+  const firstHide = events.indexOf('hide')
+  expect(firstHide).toBeGreaterThan(0)
+  expect(events.slice(firstHide).every((ev) => ev === 'hide')).toBe(true)
+})
