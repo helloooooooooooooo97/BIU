@@ -162,6 +162,20 @@ export async function createTag(title: string): Promise<CollectionSchemaPack> {
 
 const pullTagsInFlight = new Map<string, Promise<ReturnType<typeof loadTags>>>()
 
+export function hasHydratedTags(): boolean {
+  return memory !== null
+}
+
+/** Hydrate tag catalog memory cache directly from a BFF `/api/db/view-bootstrap` payload. */
+export function hydrateTagsFromBootstrap(listed: unknown[]) {
+  if (!Array.isArray(listed)) return
+  const tags = parseTags(listed)
+  const prev = JSON.stringify(memory ?? [])
+  const next = JSON.stringify(tags)
+  if (prev !== next) adoptTags(tags)
+  else memory = tags
+}
+
 export async function pullTags(_collectionPath?: string, opts?: { filled?: boolean }) {
   const startGen = workspaceGen
   const key = `${startGen}:${opts?.filled ? 'filled' : 'base'}`

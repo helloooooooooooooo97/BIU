@@ -34,8 +34,18 @@ import { listStaticAttributeGroups, type StaticCollectionSource } from './static
 import { queryStaticCollectionAsync } from './table-compute-worker-client.ts'
 import { hasRowActionColumn } from './fsdb-cells.tsx'
 import { DATA_COLLECTION_PATH } from './database-path.ts'
-import { loadCollapsedGroups } from './view-storage.ts'
-import { listCollection, listGroupedCollectionBatch, readJson } from './db-client.ts'
+import {
+  hasPulledSavedViews,
+  hydrateSavedViewsFromBootstrap,
+  loadCollapsedGroups,
+} from './view-storage.ts'
+import { hasHydratedTags, hydrateTagsFromBootstrap } from './tag-catalog.ts'
+import {
+  bootstrapCollectionView,
+  listCollection,
+  listGroupedCollectionBatch,
+  statCollection,
+} from './db-client.ts'
 import { upsertEntities } from './entity-store.ts'
 import { rememberPreviewTotalForView } from './sidebar-preview.ts'
 import { DEFAULT_VIEW_SORT_DIR, DEFAULT_VIEW_SORT_FIELD } from '../catalog-views.ts'
@@ -285,18 +295,40 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
         try {
           const localStatic = staticSourceRef.current
           const heldStat = switching ? null : statHoldRef.current
-          const nextStatPromise = localStatic
-            ? Promise.resolve(localStatic.stat)
-            : heldStat?.schema
-              ? Promise.resolve(heldStat)
-              : readJson<StatResult>(`/api/db/stat?path=${encodeURIComponent(dataPath)}`, undefined, {
-                  fresh: Boolean(reloadOpts?.force),
-                })
+          const hasKnownSchema = Boolean(heldStat?.schema || (!switching && schemaRef.current))
+          const canBootstrap =
+            !localStatic &&
+            !heldStat?.schema &&
+            !reloadOpts?.force &&
+            (!hasKnownSchema || (!sheet && !hasPulledSavedViews(collectionPath)) || !hasHydratedTags())
+          const hydrateBootMeta = (boot: Awaited<ReturnType<typeof bootstrapCollectionView>>) => {
+            if (!boot) return
+            if (Array.isArray(boot.savedViews)) hydrateSavedViewsFromBootstrap(collectionPath, boot.savedViews)
+            if (Array.isArray(boot.tags)) hydrateTagsFromBootstrap(boot.tags)
+          }
+          const fetchStat = (): Promise<StatResult> => {
+            if (localStatic) return Promise.resolve(localStatic.stat)
+            if (heldStat?.schema) return Promise.resolve(heldStat)
+            if (canBootstrap && reqGroupBy) {
+              return bootstrapCollectionView({
+                path: dataPath,
+                includeSavedViews: !sheet && !hasPulledSavedViews(collectionPath),
+                includeTags: !hasHydratedTags(),
+              }).then((boot) => {
+                if (boot?.stat) {
+                  hydrateBootMeta(boot)
+                  return boot.stat as StatResult
+                }
+                return statCollection<StatResult>(dataPath, { fresh: Boolean(reloadOpts?.force) })
+              })
+            }
+            return statCollection<StatResult>(dataPath, { fresh: Boolean(reloadOpts?.force) })
+          }
+          const nextStatPromise = canBootstrap && !reqGroupBy && !reqTree ? null : fetchStat()
           let reqParentKey = parentFieldKey(schemaRef.current)
           if (reqTree && !reqParentKey) {
-            reqParentKey = parentFieldKey((await nextStatPromise).schema)
+            reqParentKey = parentFieldKey((await (nextStatPromise ?? fetchStat())).schema)
           }
-          const hasKnownSchema = Boolean(heldStat?.schema || (!switching && schemaRef.current))
           const listPage = (input: {
             path: string
             limit: number
@@ -387,6 +419,7 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
                         sorts: listOpts.sorts,
                         columns: listOpts.columns,
                         includeSchema: !hasKnownSchema,
+                        fresh: Boolean(reloadOpts?.force),
                         groups,
                       })
                   : undefined,
@@ -410,7 +443,7 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
             const cachedSchema = switching ? undefined : schemaRef.current
             const cachedKeys = groupListKeys(cachedSchema, reqGroupBy, extraGroupValues(cachedSchema), tagCatalog)
             if (cachedKeys.length) {
-              const [statResult, grouped] = await Promise.all([nextStatPromise, loadGroups(cachedSchema)])
+              const [statResult, grouped] = await Promise.all([nextStatPromise ?? fetchStat(), loadGroups(cachedSchema)])
               nextStat = statResult
               if (staleFetch()) return true
               if (grouped) {
@@ -420,7 +453,7 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
                 listed = await loadUngrouped()
               }
             } else {
-              nextStat = await nextStatPromise
+              nextStat = await (nextStatPromise ?? fetchStat())
               if (staleFetch()) return true
               const grouped = await loadGroups(nextStat.schema)
               if (staleFetch()) return true
@@ -430,6 +463,32 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
               } else {
                 listed = await loadUngrouped()
               }
+            }
+          } else if (nextStatPromise === null) {
+            const boot = await bootstrapCollectionView({
+              path: dataPath,
+              includeSavedViews: !sheet && !hasPulledSavedViews(collectionPath),
+              includeTags: !hasHydratedTags(),
+              list: {
+                query: listOpts.query,
+                sortField: listOpts.sortField,
+                sortDir: listOpts.sortDir,
+                sorts: listOpts.sorts,
+                filters: listOpts.filters,
+                columns: listOpts.columns,
+                limit: reqPageSize,
+                offset: switching ? 0 : page * reqPageSize,
+                includeSchema: !hasKnownSchema,
+              },
+            })
+            if (boot?.stat && boot.list) {
+              hydrateBootMeta(boot)
+              nextStat = boot.stat as StatResult
+              listed = boot.list
+            } else {
+              const [statResult, ungrouped] = await Promise.all([fetchStat(), loadUngrouped()])
+              nextStat = statResult
+              listed = ungrouped
             }
           } else {
             const [statResult, ungrouped] = await Promise.all([nextStatPromise, loadUngrouped()])

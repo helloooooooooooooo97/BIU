@@ -6,15 +6,50 @@ import { registerWorkspaceCache } from '@biu/biu-ui/cache'
 export { ApiHttpError as HttpError }
 
 const GET_INFLIGHT_HOLD_MS = 400
+const STAT_CACHE_TTL_MS = 15_000
+const GROUPED_LIST_HOLD_MS = 400
 
 let cachedRootCollections: CollectionInfo[] | null = null
 let rootCollectionsInflight: Promise<CollectionInfo[]> | null = null
 let rootCollectionsGen = 0
 
+type StatCacheEntry = { value: unknown; expiresAt: number }
+const statCache = new Map<string, StatCacheEntry>()
+const statInflight = new Map<string, Promise<unknown>>()
+let statCacheGen = 0
+
+export type GroupedBatchResult = {
+  schema?: CollectionSchema
+  buckets: Array<{ key: string; items: Array<DbRecord & { path?: string }>; total: number }>
+}
+
+type GroupedCacheEntry = { value: GroupedBatchResult; expiresAt: number }
+const groupedBatchInflight = new Map<string, Promise<GroupedBatchResult>>()
+const groupedBatchCache = new Map<string, GroupedCacheEntry>()
+let groupedBatchGen = 0
+
+export type ViewBootstrapPayload = {
+  path: string
+  stat?: unknown
+  savedViews?: unknown[]
+  tags?: unknown[]
+  list?: ListPage
+  grouped?: GroupedBatchResult
+}
+
+const bootstrapInflight = new Map<string, Promise<ViewBootstrapPayload | null>>()
+
 registerWorkspaceCache('db-client-root-collections', () => {
   rootCollectionsGen += 1
   cachedRootCollections = null
   rootCollectionsInflight = null
+  statCacheGen += 1
+  statCache.clear()
+  statInflight.clear()
+  groupedBatchGen += 1
+  groupedBatchCache.clear()
+  groupedBatchInflight.clear()
+  bootstrapInflight.clear()
 })
 
 export function peekRootCollections(): CollectionInfo[] | null {
@@ -40,6 +75,55 @@ export function loadRootCollections(): Promise<CollectionInfo[]> {
   return req
 }
 
+export function seedStatCache(path: string, value: unknown) {
+  if (!path || value == null) return
+  statCache.set(path, { value, expiresAt: Date.now() + STAT_CACHE_TTL_MS })
+}
+
+export function peekStatCache<T>(path: string): T | null {
+  const hit = statCache.get(path)
+  if (!hit) return null
+  if (Date.now() > hit.expiresAt) {
+    statCache.delete(path)
+    return null
+  }
+  return hit.value as T
+}
+
+export function invalidateStatCache(path?: string) {
+  statCacheGen += 1
+  if (path) {
+    statCache.delete(path)
+    statInflight.delete(path)
+  } else {
+    statCache.clear()
+    statInflight.clear()
+  }
+}
+
+/** Singleflight + short-TTL cached `/api/db/stat?path=...` to avoid duplicate stat round-trips. */
+export function statCollection<T>(path: string, opts?: { fresh?: boolean }): Promise<T> {
+  if (!opts?.fresh) {
+    const cached = peekStatCache<T>(path)
+    if (cached) return Promise.resolve(cached)
+    const inflight = statInflight.get(path)
+    if (inflight) return inflight as Promise<T>
+  }
+  const startGen = statCacheGen
+  const req = readJson<T>(`/api/db/stat?path=${encodeURIComponent(path)}`, undefined, { fresh: opts?.fresh })
+    .then((res) => {
+      if (statCacheGen === startGen && res != null) {
+        seedStatCache(path, res)
+      }
+      return res
+    })
+    .finally(() => {
+      if (statInflight.get(path) === req) statInflight.delete(path)
+    })
+  statInflight.set(path, req)
+  return req
+}
+
 export async function readJson<T>(path: string, init?: RequestInit, opts?: { fresh?: boolean }): Promise<T> {
   return apiJson<T>(path, init, {
     fresh: opts?.fresh,
@@ -53,8 +137,12 @@ export type ListPage = {
   schema?: CollectionSchema
 }
 
-/** Drop briefly-held GETs so a write/view switch cannot reuse a stale list page. */
+/** Drop briefly-held GETs & grouped-list batch caches so a write/view switch cannot reuse stale pages. */
 export function invalidateListReads() {
+  groupedBatchGen += 1
+  groupedBatchCache.clear()
+  groupedBatchInflight.clear()
+  bootstrapInflight.clear()
   invalidateApiInflight()
 }
 
@@ -119,44 +207,223 @@ export async function listGroupedCollectionBatch(opts: {
   sorts?: Array<{ field: string; dir: 'asc' | 'desc' }>
   columns?: string[]
   includeSchema?: boolean
+  fresh?: boolean
   groups: Array<{
     key: string
     filters: Record<string, unknown>
     limit: number
     offset: number
   }>
-}): Promise<{
-  schema?: CollectionSchema
-  buckets: Array<{ key: string; items: Array<DbRecord & { path?: string }>; total: number }>
-}> {
-  const body = await readJson<{
+}): Promise<GroupedBatchResult> {
+  const payloadStr = JSON.stringify({
+    path: opts.path,
+    q: opts.query ?? '',
+    sort: opts.sortField || 'title',
+    dir: opts.sortDir === 'desc' ? 'desc' : 'asc',
+    ...(opts.sorts?.length ? { sorts: opts.sorts.map((item) => ({ field: item.field, dir: item.dir })) } : {}),
+    ...(opts.columns?.length ? { columns: opts.columns } : {}),
+    includeSchema: opts.includeSchema !== false,
+    groups: opts.groups.map((g) => ({
+      key: g.key,
+      filter: g.filters,
+      limit: Math.max(1, g.limit),
+      offset: Math.max(0, g.offset),
+    })),
+  })
+
+  if (!opts.fresh) {
+    const cached = groupedBatchCache.get(payloadStr)
+    if (cached) {
+      if (Date.now() <= cached.expiresAt) return cached.value
+      groupedBatchCache.delete(payloadStr)
+    }
+  }
+  const inflight = groupedBatchInflight.get(payloadStr)
+  if (inflight) return inflight
+
+  const startGen = groupedBatchGen
+  const req = readJson<{
     schema?: CollectionSchema
     buckets?: Array<{ key: string; items?: Array<DbRecord & { path?: string }>; total?: number }>
   }>('/api/db/grouped-list', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      path: opts.path,
-      q: opts.query ?? '',
-      sort: opts.sortField || 'title',
-      dir: opts.sortDir === 'desc' ? 'desc' : 'asc',
-      ...(opts.sorts?.length ? { sorts: opts.sorts.map((item) => ({ field: item.field, dir: item.dir })) } : {}),
-      ...(opts.columns?.length ? { columns: opts.columns } : {}),
-      includeSchema: opts.includeSchema !== false,
-      groups: opts.groups.map((g) => ({
+    body: payloadStr,
+  })
+    .then((body): GroupedBatchResult => {
+      const normalized: GroupedBatchResult = {
+        schema: body.schema,
+        buckets: (Array.isArray(body.buckets) ? body.buckets : []).map((b) => ({
+          key: String(b.key ?? ''),
+          items: Array.isArray(b.items) ? b.items : [],
+          total: typeof b.total === 'number' ? b.total : Array.isArray(b.items) ? b.items.length : 0,
+        })),
+      }
+      if (groupedBatchGen === startGen) {
+        groupedBatchCache.set(payloadStr, { value: normalized, expiresAt: Date.now() + GROUPED_LIST_HOLD_MS })
+      }
+      return normalized
+    })
+    .finally(() => {
+      if (groupedBatchInflight.get(payloadStr) === req) groupedBatchInflight.delete(payloadStr)
+    })
+
+  groupedBatchInflight.set(payloadStr, req)
+  return req
+}
+
+/**
+ * Single round-trip BFF bootstrap (`POST /api/db/view-bootstrap`) combining
+ * `stat`, `savedViews`, `tags`, and optional initial `list` / `grouped` rows.
+ * Gracefully returns `null` if the server does not support the BFF endpoint (404/405).
+ */
+export async function bootstrapCollectionView(opts: {
+  path: string
+  includeSavedViews?: boolean
+  includeTags?: boolean
+  list?: {
+    query?: string
+    sortField?: string
+    sortDir?: string
+    sorts?: Array<{ field: string; dir: 'asc' | 'desc' }>
+    filters?: Record<string, unknown>
+    treeRoot?: string
+    limit?: number
+    offset?: number
+    columns?: string[]
+    includeSchema?: boolean
+  }
+  grouped?: {
+    query?: string
+    sortField?: string
+    sortDir?: string
+    sorts?: Array<{ field: string; dir: 'asc' | 'desc' }>
+    columns?: string[]
+    includeSchema?: boolean
+    groups: Array<{
+      key: string
+      filters: Record<string, unknown>
+      limit: number
+      offset: number
+    }>
+  }
+}): Promise<ViewBootstrapPayload | null> {
+  let listWire: Record<string, unknown> | undefined
+  if (opts.list) {
+    let treeRoot = opts.list.treeRoot ?? ''
+    let wireFilters: Record<string, unknown> = opts.list.filters ?? {}
+    if (opts.list.filters && typeof opts.list.filters.$treeRoot === 'string' && opts.list.filters.$treeRoot.trim()) {
+      treeRoot = opts.list.filters.$treeRoot.trim()
+      const rest: Record<string, unknown> = { ...opts.list.filters }
+      delete rest.$treeRoot
+      wireFilters = rest
+    }
+    listWire = {
+      q: opts.list.query ?? '',
+      sort: opts.list.sortField || 'title',
+      dir: opts.list.sortDir === 'desc' ? 'desc' : 'asc',
+      ...(opts.list.sorts?.length ? { sorts: opts.list.sorts.map((item) => ({ field: item.field, dir: item.dir })) } : {}),
+      ...(Object.keys(wireFilters).length ? { filter: wireFilters } : {}),
+      ...(treeRoot ? { treeRoot } : {}),
+      ...(typeof opts.list.limit === 'number' ? { limit: Math.max(1, opts.list.limit) } : {}),
+      ...(typeof opts.list.offset === 'number' ? { offset: Math.max(0, opts.list.offset) } : {}),
+      ...(opts.list.columns?.length ? { columns: opts.list.columns } : {}),
+      includeSchema: opts.list.includeSchema !== false,
+    }
+  }
+
+  let groupedWire: Record<string, unknown> | undefined
+  if (opts.grouped) {
+    groupedWire = {
+      q: opts.grouped.query ?? '',
+      sort: opts.grouped.sortField || 'title',
+      dir: opts.grouped.sortDir === 'desc' ? 'desc' : 'asc',
+      ...(opts.grouped.sorts?.length ? { sorts: opts.grouped.sorts.map((item) => ({ field: item.field, dir: item.dir })) } : {}),
+      ...(opts.grouped.columns?.length ? { columns: opts.grouped.columns } : {}),
+      includeSchema: opts.grouped.includeSchema !== false,
+      groups: opts.grouped.groups.map((g) => ({
         key: g.key,
         filter: g.filters,
         limit: Math.max(1, g.limit),
         offset: Math.max(0, g.offset),
       })),
-    }),
-  })
-  return {
-    schema: body.schema,
-    buckets: (Array.isArray(body.buckets) ? body.buckets : []).map((b) => ({
-      key: String(b.key ?? ''),
-      items: Array.isArray(b.items) ? b.items : [],
-      total: typeof b.total === 'number' ? b.total : Array.isArray(b.items) ? b.items.length : 0,
-    })),
+    }
   }
+
+  const payloadStr = JSON.stringify({
+    path: opts.path,
+    includeSavedViews: Boolean(opts.includeSavedViews),
+    includeTags: Boolean(opts.includeTags),
+    ...(listWire ? { list: listWire } : {}),
+    ...(groupedWire ? { grouped: groupedWire } : {}),
+  })
+
+  const inflight = bootstrapInflight.get(payloadStr)
+  if (inflight) return inflight
+
+  const startGen = statCacheGen
+  const req = readJson<{
+    path?: string
+    stat?: unknown
+    savedViews?: unknown[]
+    tags?: unknown[]
+    list?: { items?: Array<DbRecord & { path?: string }>; total?: number; schema?: CollectionSchema }
+    grouped?: {
+      schema?: CollectionSchema
+      buckets?: Array<{ key: string; items?: Array<DbRecord & { path?: string }>; total?: number }>
+    }
+  }>('/api/db/view-bootstrap', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: payloadStr,
+  })
+    .then((body): ViewBootstrapPayload => {
+      if (statCacheGen === startGen && body.stat != null) {
+        seedStatCache(opts.path, body.stat)
+      }
+      return {
+        path: String(body.path ?? opts.path),
+        stat: body.stat,
+        ...(Array.isArray(body.savedViews) ? { savedViews: body.savedViews } : {}),
+        ...(Array.isArray(body.tags) ? { tags: body.tags } : {}),
+        ...(body.list
+          ? {
+              list: {
+                items: Array.isArray(body.list.items) ? body.list.items : [],
+                total:
+                  typeof body.list.total === 'number'
+                    ? body.list.total
+                    : Array.isArray(body.list.items)
+                      ? body.list.items.length
+                      : 0,
+                schema: body.list.schema,
+              },
+            }
+          : {}),
+        ...(body.grouped
+          ? {
+              grouped: {
+                schema: body.grouped.schema,
+                buckets: (Array.isArray(body.grouped.buckets) ? body.grouped.buckets : []).map((b) => ({
+                  key: String(b.key ?? ''),
+                  items: Array.isArray(b.items) ? b.items : [],
+                  total: typeof b.total === 'number' ? b.total : Array.isArray(b.items) ? b.items.length : 0,
+                })),
+              },
+            }
+          : {}),
+      }
+    })
+    .catch((err) => {
+      if (err instanceof ApiHttpError && (err.status === 404 || err.status === 405)) {
+        return null
+      }
+      throw err
+    })
+    .finally(() => {
+      if (bootstrapInflight.get(payloadStr) === req) bootstrapInflight.delete(payloadStr)
+    })
+
+  bootstrapInflight.set(payloadStr, req)
+  return req
 }

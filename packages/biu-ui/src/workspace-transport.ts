@@ -148,10 +148,21 @@ export function resolveApiRequest(
   if (ep.mode !== 'cloud' || !ep.origin) return { url: path, init }
   if (isHostControlPath(path)) return { url: path, init }
 
+  const sameOrigin =
+    typeof window !== 'undefined' &&
+    Boolean(window.location?.origin) &&
+    ep.origin.toLowerCase() === window.location.origin.toLowerCase()
+
   const extra: Record<string, string> = {}
   if (ep.token) extra.Authorization = `Bearer ${ep.token}`
   if (ep.workspaceId) extra['X-Biu-Workspace-Id'] = ep.workspaceId
   const headers = applyCloudHeaders(init.headers, extra)
+  if (sameOrigin) {
+    return {
+      url: path,
+      init: { ...init, headers },
+    }
+  }
   return {
     url: `${ep.origin}${path}`,
     // Direct cross-origin cloud calls authenticate via Bearer token, never cookies.

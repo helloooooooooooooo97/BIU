@@ -268,7 +268,7 @@ export function reuseInspectorOfferPane(_tabId: string, _opened: string[]): stri
   return undefined
 }
 
-export type InspectorSplitSide = 'right'
+export type InspectorSplitSide = 'right' | 'left' | 'down' | 'up'
 
 export type ShowInInspectorOptions = {
   unique?: boolean

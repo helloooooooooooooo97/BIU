@@ -224,7 +224,7 @@ import {
   usePagePrefs,
   usePageWidth,
 } from './page-width.ts'
-import { HttpError, invalidateListReads, listCollection, listGroupedCollectionBatch, readJson } from './db-client.ts'
+import { HttpError, invalidateListReads, listCollection, listGroupedCollectionBatch, readJson, statCollection } from './db-client.ts'
 import {
   hydrateContentFromIdb,
   hydrateRecordFromIdb,
@@ -1478,7 +1478,7 @@ export function CollectionBrowser({
   useEffect(() => {
     if (!routeRecordId || staticSource || statHoldRef.current?.schema) return
     let cancelled = false
-    void readJson<StatResult>(`/api/db/stat?path=${encodeURIComponent(dataPath)}`).then((nextStat) => {
+    void statCollection<StatResult>(dataPath).then((nextStat) => {
       if (cancelled || !nextStat?.schema) return
       setStat((prev) => (prev?.schema ? prev : nextStat))
     }).catch((error) => {
