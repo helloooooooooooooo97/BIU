@@ -2094,7 +2094,7 @@ export class DatabaseService extends Service implements Database {
         spec.path,
         record.id,
         assetNamesFromMarkdown(body),
-        assetNamesFromHtml(String(banner?.html ?? '')),
+        assetNamesFromHtml(banner && 'html' in banner ? String(banner.html ?? '') : ''),
       )
     }
     this.tags.replaceAssetRefs(spec.path, record.id, collectAssetNames(properties, tag))
@@ -2852,7 +2852,13 @@ export class DatabaseService extends Service implements Database {
   async duplicate(
     path: string,
     options: { scope?: 'personal' | 'workspace' | 'local'; title?: string } = {},
-  ) {
+  ): Promise<{
+    kind: 'duplicated'
+    sourcePath: string
+    path: string
+    scope: 'personal' | 'workspace' | 'local'
+    value: DbRecord
+  }> {
     const rewritten = this.rewriteOverviewRecordPath(path)
     if (rewritten) return this.duplicate(rewritten, options)
     const parts = splitPath(path)

@@ -17,7 +17,7 @@ import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
 function setupDb() {
   const dir = mkdtempSync(join(tmpdir(), 'biu-route-a-'))
   const ctx = new Context()
-  const db = new DatabaseService(ctx, { sqlitePath: join(dir, 'biu.sqlite'), assetsDir: join(dir, 'assets') })
+  const db = new DatabaseService(ctx)
   const rows = new Map<string, DbRecord>()
   const pagesSpec: CollectionSpec = {
     id: 'pages',

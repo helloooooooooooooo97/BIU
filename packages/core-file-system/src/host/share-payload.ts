@@ -322,7 +322,7 @@ export async function buildShareSnapshot(
     const views = savedViews.viewsFor(targetCollection, share.createdBy ?? '', share.workspaceId)
     const view = views.find((item) => String(item.id) === viewId)
     if (!view) throw new Error('unknown record')
-    let targetStat: StatResult
+    let targetStat: ReturnType<typeof asStat>
     let isVirtualCatalog = false
     try {
       targetStat = asStat(await db.stat(targetCollection))
@@ -337,6 +337,8 @@ export async function buildShareSnapshot(
           labelField: 'title',
           columns: ['title', 'group', 'summary'],
           fields: {
+            createdAt: { type: 'datetime', label: '创建时间' },
+            updatedAt: { type: 'datetime', label: '更新时间' },
             title: { type: 'string', label: '数据项' },
             group: { type: 'select', label: '分类' },
             summary: { type: 'string', label: '作用与说明' },

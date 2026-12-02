@@ -62,6 +62,7 @@ export type PersonValue = {
   accountId?: string
   sessionId?: string
   url?: string
+  avatar?: string
   mascot?: { shape: string; color: string; eye?: number }
 }
 

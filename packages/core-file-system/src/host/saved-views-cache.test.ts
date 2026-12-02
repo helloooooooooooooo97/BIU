@@ -23,6 +23,10 @@ test('notifyViewCatalog clears visibleCache so renamed views immediately appear 
     id: 'pages',
     path: '/pages',
     label: '页面',
+    schema: {
+      labelField: 'title',
+      fields: { title: { type: 'string', label: '标题' } },
+    },
     list: async () => [],
     get: async () => null,
   })

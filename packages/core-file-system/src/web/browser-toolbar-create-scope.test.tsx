@@ -141,6 +141,8 @@ for (const domain of ['workspace', 'personal', 'all'] as const) {
       name: '全部页面',
       mode: 'table',
       filters: domain === 'all' ? {} : { $scope: domain },
+      sortField: '',
+      sortDir: 'asc',
       columns: [],
     })
 

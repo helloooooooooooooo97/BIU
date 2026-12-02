@@ -27,7 +27,7 @@ test('buffers restoreInspectorDbPaths and subscribeInspectorDbPath until core-fi
     restoreInspectorDbPaths: (paths) => {
       restored = paths ? { ...paths } : {}
     },
-    getInspectorDbPath: (paneId) => restored?.[paneId],
+    getInspectorDbPath: (paneId) => (paneId ? restored?.[paneId] : undefined),
     snapshotInspectorDbPaths: () => (restored ? { ...restored } : {}),
     subscribeInspectorDbPath: (fn) => {
       listeners.add(fn)

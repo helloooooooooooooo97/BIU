@@ -2900,7 +2900,8 @@ test('index rows follow the user records each person can read and omit share', a
   const directWorkspaceTagId = String(directWorkspaceTag.items[0]!.value.id)
   const bobTagsAfterDirect = await runWithAccount(bob.id, () => db.list('/tags'))
   assert.deepEqual(bobTagsAfterDirect.items.map((row) => row.id).sort(), [shownId, directWorkspaceTagId].sort())
-  assert.equal(bobTagsAfterDirect.items.find((row) => row.id === directWorkspaceTagId)?.shareScope, '空间')
+  const directTagRow = bobTagsAfterDirect.items.find((row) => row.id === directWorkspaceTagId) as Record<string, unknown> | undefined
+  assert.equal(directTagRow?.shareScope, '空间')
   // Unshared tag stamped on a visible page stays read-only for Bob (cannot update)
   await assert.rejects(
     () => runWithAccount(bob.id, () => db.update(`/tags/${shownId}`, { title: '试图篡改' })),

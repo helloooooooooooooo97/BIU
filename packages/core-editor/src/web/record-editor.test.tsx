@@ -377,6 +377,7 @@ test('switching record.id reuses the TipTap editor instance while isolating undo
     <RecordEditor
       record={{ id: 'p-reuse-1', title: '页面一' }}
       field="notes"
+      spec={{ type: 'file', label: '正文' }}
       value="第一篇正文"
       path="/pages/p-reuse-1"
       writable
@@ -394,6 +395,7 @@ test('switching record.id reuses the TipTap editor instance while isolating undo
     <RecordEditor
       record={{ id: 'p-reuse-2', title: '页面二' }}
       field="notes"
+      spec={{ type: 'file', label: '正文' }}
       value="第二篇正文"
       path="/pages/p-reuse-2"
       writable

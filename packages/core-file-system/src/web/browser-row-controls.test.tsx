@@ -477,12 +477,14 @@ describe('RecordActions activation popover & unified share action', () => {
 
   it('shows spinner, is-loading class, aria-busy, and active loading label on the running action button only', () => {
     const pluginSchema: CollectionSchema = {
-      path: '/plugins',
-      label: '插件',
       labelField: 'title',
-      fields: { title: { type: 'string', label: '标题' } },
+      fields: {
+        createdAt: { type: 'datetime', label: '创建时间' },
+        updatedAt: { type: 'datetime', label: '更新时间' },
+        title: { type: 'string', label: '标题' },
+      },
       actions: [
-        { id: 'stop', label: '停止', placement: ['row'], tone: 'default' },
+        { id: 'stop', label: '停止', placement: ['row'] },
         { id: 'uninstall', label: '卸载', placement: ['row'], tone: 'danger' },
       ],
     }

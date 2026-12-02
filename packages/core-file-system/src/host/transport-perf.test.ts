@@ -46,6 +46,8 @@ async function startTestServer() {
     contentBackend: 'editorContent',
     records: { create: true, update: true, delete: true },
     fields: {
+      createdAt: { type: 'datetime', label: '创建时间' },
+      updatedAt: { type: 'datetime', label: '更新时间' },
       title: { type: 'string', label: '标题', writable: true },
       notes: { type: 'file', label: '正文', writable: true },
       status: { type: 'select', label: '状态', writable: true, enum: ['todo', 'doing', 'done', 'blocked', 'review', 'backlog', 'qa', 'staging', 'shipped', 'archived'] },
@@ -59,6 +61,8 @@ async function startTestServer() {
     labelField: 'title',
     records: { create: true, update: true, delete: true },
     fields: {
+      createdAt: { type: 'datetime', label: '创建时间' },
+      updatedAt: { type: 'datetime', label: '更新时间' },
       title: { type: 'string', label: '标题', writable: true },
       status: {
         type: 'select',
@@ -188,7 +192,7 @@ test('Benchmark 1: Editor delta patch vs legacy 3x full payload + concurrent pat
         ),
       }
       const nextMd = serializeDocFallbackMarkdown(nextDoc)
-      const reqStr = JSON.stringify({
+      const reqStr: string = JSON.stringify({
         path: '/pages/p1',
         value: nextMd,
         doc: nextDoc,
@@ -196,7 +200,7 @@ test('Benchmark 1: Editor delta patch vs legacy 3x full payload + concurrent pat
         version,
       })
       legacyReqBytes += Buffer.byteLength(reqStr, 'utf8')
-      const res = await fetch(`${srv.baseUrl}/api/db/content`, {
+      const res: Response = await fetch(`${srv.baseUrl}/api/db/content`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'accept-encoding': 'identity' },
         body: reqStr,

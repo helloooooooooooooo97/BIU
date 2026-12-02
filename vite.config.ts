@@ -51,7 +51,14 @@ export default defineConfig({
   plugins: [
     react(
       isVitest
-        ? undefined
+        ? {
+            // Vitest 默认对所有 JSX/TSX 启用 React 19 Compiler，避免“测试过、生产炸”；
+            // 纯 .ts 后端单测跳过 Babel 以保持测试启动速度（设 BIU_VITEST_REACT_COMPILER=all 可全量覆盖 .ts）
+            include: process.env.BIU_VITEST_REACT_COMPILER === 'all' ? /\.[jt]sx?$/ : /\.[jt]sx$/,
+            babel: {
+              plugins: [['babel-plugin-react-compiler', { target: '19' }]],
+            },
+          }
         : {
             babel: {
               plugins: [['babel-plugin-react-compiler', { target: '19' }]],
