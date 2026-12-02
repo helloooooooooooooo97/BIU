@@ -8,6 +8,8 @@ import { parseAppPath } from '@biu/web-session-view'
 import { stampRecordId } from '../catalog-views.ts'
 import { DATA_COLLECTION_PATH, DATA_MODULE } from './database-path.ts'
 import { BoundedMap } from './bounded-map.ts'
+import { upsertEntities } from './entity-store.ts'
+import { idbDeletePrefix, idbGet, idbPut } from './idb-cache.ts'
 import { registerWorkspaceCache } from './workspace-client-store.ts'
 import {
   flattenTagColumns,
@@ -245,14 +247,51 @@ export function bucketsReadyToCache(buckets?: GroupBucket[]) {
   return buckets.every((bucket) => (bucket.total ?? 0) <= 0 || bucket.rows.length > 0)
 }
 
+const IDB_LIST_MIRROR_MAX_ROWS = 100
+
+function compactSnapForIdb(snap: ListCacheSnap): ListCacheSnap {
+  const items = snap.items.length > IDB_LIST_MIRROR_MAX_ROWS ? snap.items.slice(0, IDB_LIST_MIRROR_MAX_ROWS) : snap.items
+  const groupBuckets = snap.groupBuckets?.map((bucket) => ({
+    ...bucket,
+    rows: bucket.rows.length > 40 ? bucket.rows.slice(0, 40) : bucket.rows,
+  }))
+  return {
+    items,
+    total: snap.total,
+    stat: snap.stat,
+    ...(groupBuckets ? { groupBuckets } : {}),
+    ...(snap.groupBy ? { groupBy: snap.groupBy } : {}),
+    ...(snap.listLimit != null ? { listLimit: Math.min(snap.listLimit, items.length) } : {}),
+  }
+}
+
 export function rememberListCache(path: string, snap: ListCacheSnap, viewId?: string | null) {
   if (!bucketsReadyToCache(snap.groupBuckets)) return
   const key = listCacheKey(path, viewId)
   listCache.set(key, snap)
+  idbPut('list', key, compactSnapForIdb(snap))
+}
+
+/** 冷启动/刷新页面首帧加速：内存未命中时从 IndexedDB 异步恢复最近列表快照。 */
+export async function hydrateListCacheFromIdb(
+  path: string,
+  viewId?: string | null,
+): Promise<ListCacheSnap | null> {
+  const mem = peekListCache(path, viewId)
+  if (mem) return mem
+  const key = listCacheKey(path, viewId)
+  const snap = await idbGet<ListCacheSnap>('list', key)
+  if (!snap || !Array.isArray(snap.items)) return null
+  if (!listCache.has(key)) {
+    listCache.set(key, snap)
+    if (snap.items.length) upsertEntities(path.split('\0')[0] ?? path, snap.items)
+  }
+  return listCache.get(key) ?? snap
 }
 
 export function forgetListCache(path: string) {
   forgetExactPathCache(path)
+  idbDeletePrefix('list', `${path}\0`)
   forgetDerivedOverviewCache(path)
 }
 
