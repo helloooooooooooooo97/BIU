@@ -8,6 +8,6 @@ export function useSlotEntries(slots: SlotsService, name: string): SlotEntry[] {
     [slots, name],
   )
   const getSnapshot = useCallback(() => slots.getVersion(name), [slots, name])
-  useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-  return slots.list(name)
+  const version = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  return version >= 0 ? slots.list(name) : []
 }

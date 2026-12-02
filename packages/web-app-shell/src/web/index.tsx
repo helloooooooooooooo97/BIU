@@ -476,8 +476,8 @@ function Shell(props: SlotProps) {
       stop()
     }
   }, [settingsOpen])
-  useSyncExternalStore(subscribeTheme, getThemeVersion, () => 0)
-  const inspectorOnLeft = readLayout() === 'inspector-left'
+  const themeVersion = useSyncExternalStore(subscribeTheme, getThemeVersion, () => 0)
+  const inspectorOnLeft = themeVersion >= 0 && readLayout() === 'inspector-left'
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => getSidebarPersist(SIDEBAR_PERSIST.collapsed) === '1')
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     const n = Number(getSidebarPersist(SIDEBAR_PERSIST.width))

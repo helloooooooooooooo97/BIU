@@ -804,3 +804,95 @@ test('every split pane shows a direct close × button that closes the pane, and 
   expect(workbenchClosed).toBe(1)
   localStorage.clear()
 })
+
+test('follow mode does not bounce URL back to stale sessionId while switching agents via sidebar link', async () => {
+  localStorage.clear()
+  setWorkbenchMode('follow')
+  const navigated: Array<{ to: string; replace?: boolean }> = []
+  let mockState = {
+    sessionId: 's-1',
+    sessions: [
+      { id: 's-1', title: '代理 A', createdAt: 1, updatedAt: 1 },
+      { id: 's-2', title: '代理 B', createdAt: 2, updatedAt: 2 },
+    ],
+    busySessions: {},
+    focusCallId: null,
+    inspectorReady: true,
+    sessionInspector: { tab: '', opened: [] as string[] },
+  }
+  const listeners = new Set<() => void>()
+  const source = {
+    subscribe: (fn: () => void) => {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
+    get: () => mockState,
+    async patchInspector() {},
+    clearInspectCall() {},
+    ensureTrajectory() {},
+    releaseTrajectory() {},
+  }
+  const slots = {
+    subscribe: () => () => {},
+    getVersion: () => 1,
+    list: () => [entry('database:/pages', '页面')],
+  }
+
+  const view = render(
+    <SessionInspector
+      open
+      width={480}
+      onWidthChange={() => {}}
+      useSessionView={bindSessionView(source as unknown as SessionViewService)}
+      sessionView={source as unknown as SessionViewService}
+      slots={slots as unknown as SlotsService}
+      renderSlot={() => null}
+      collections={[{ path: '/pages' }]}
+      locationPathname="/agents/s-1"
+      onNavigate={(to, opts) => {
+        navigated.push({ to, replace: opts?.replace })
+      }}
+    />,
+  )
+
+  await act(async () => {
+    await Promise.resolve()
+  })
+  navigated.length = 0
+
+  // Simulate clicking another agent in the left sidebar: URL updates to /agents/s-2
+  // before parent AppShell's sessionView.applyRoute updates sessionId from s-1 to s-2.
+  view.rerender(
+    <SessionInspector
+      open
+      width={480}
+      onWidthChange={() => {}}
+      useSessionView={bindSessionView(source as unknown as SessionViewService)}
+      sessionView={source as unknown as SessionViewService}
+      slots={slots as unknown as SlotsService}
+      renderSlot={() => null}
+      collections={[{ path: '/pages' }]}
+      locationPathname="/agents/s-2"
+      onNavigate={(to, opts) => {
+        navigated.push({ to, replace: opts?.replace })
+      }}
+    />,
+  )
+
+  await act(async () => {
+    await Promise.resolve()
+  })
+  // Must NOT revert URL back to /agents/s-1
+  expect(navigated).toEqual([])
+
+  // Once sessionView catches up to s-2, staying on /agents/s-2 still causes zero bounces
+  act(() => {
+    mockState = { ...mockState, sessionId: 's-2' }
+    for (const fn of listeners) fn()
+  })
+  await act(async () => {
+    await Promise.resolve()
+  })
+  expect(navigated).toEqual([])
+  localStorage.clear()
+})

@@ -5,7 +5,8 @@ import { LayoutPrefsMenu } from './layout-prefs-menu.tsx'
 import { getPagePrefs, getPageWidthVersion, subscribePageWidth } from './page-width.ts'
 
 export function PaneConfigMenuItem() {
-  useSyncExternalStore(subscribePageWidth, getPageWidthVersion, () => 0)
+  const pageWidthVersion = useSyncExternalStore(subscribePageWidth, getPageWidthVersion, () => 0)
+  const pagePrefs = pageWidthVersion >= 0 ? getPagePrefs() : ({} as ReturnType<typeof getPagePrefs>)
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   return (
     <>
@@ -36,7 +37,7 @@ export function PaneConfigMenuItem() {
           zIndex={210}
           inside={(node) => anchor.contains(node)}
         >
-          <LayoutPrefsMenu prefs={getPagePrefs()} className="is-anchored" />
+          <LayoutPrefsMenu prefs={pagePrefs} className="is-anchored" />
         </AnchorMenu>
       ) : null}
     </>

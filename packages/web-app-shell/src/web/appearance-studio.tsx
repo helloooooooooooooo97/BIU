@@ -81,16 +81,16 @@ const SURFACE_PREVIEW_PALETTE: Record<
 }
 
 export function AppearanceStudioSection() {
-  useSyncExternalStore(subscribeTheme, getThemeVersion, () => 0)
-  const theme = readTheme()
-  const accent = readAccent()
-  const layout = readLayout()
-  const surface = readSurface()
-  const ambientTint = readAmbientTint()
-  const density = readDensity()
-  const font = readFont()
-  const activePresetId = activeAppearancePresetId()
-  const isDefault = isDefaultAppearance()
+  const themeVersion = useSyncExternalStore(subscribeTheme, getThemeVersion, () => 0)
+  const theme = themeVersion >= 0 ? readTheme() : 'light'
+  const accent = themeVersion >= 0 ? readAccent() : 'graphite'
+  const layout = themeVersion >= 0 ? readLayout() : 'inspector-left'
+  const surface = themeVersion >= 0 ? readSurface() : 'clean'
+  const ambientTint = themeVersion >= 0 ? readAmbientTint() : 'off'
+  const density = themeVersion >= 0 ? readDensity() : 'comfortable'
+  const font = themeVersion >= 0 ? readFont() : 'sans'
+  const activePresetId = themeVersion >= 0 ? activeAppearancePresetId() : null
+  const isDefault = themeVersion >= 0 ? isDefaultAppearance() : true
   const [hoveredPreset, setHoveredPreset] = useState<AppearancePreset | null>(null)
 
   const previewMode: ThemeMode = hoveredPreset?.mode ?? theme

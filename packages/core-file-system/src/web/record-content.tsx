@@ -36,7 +36,7 @@ export function useRecordContentBody(
   const catalog = useRecordViewCatalog(path, id)
   const layout = useActiveRecordLayout(path, id, fallback)
   const contentViewId = catalog.contentViewId || layout.contentViewId
-  useSyncExternalStore(
+  const uiKey = useSyncExternalStore(
     (fn) => ui?.subscribe(fn) ?? (() => undefined),
     () =>
       (ui?.contentViews(path) ?? [])
@@ -50,6 +50,6 @@ export function useRecordContentBody(
   const hidden = contentViewId === HIDDEN_CONTENT_VIEW_ID
   return {
     hidden,
-    Body: hidden ? undefined : contentBodyOf(path, contentViewId, chrome, ui),
+    Body: hidden || uiKey === null ? undefined : contentBodyOf(path, contentViewId, chrome, ui),
   }
 }

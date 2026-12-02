@@ -120,13 +120,15 @@ export function setActiveRecordLayoutId(collectionPath: string, recordId: string
 }
 
 export function useRecordLayouts(collectionPath: string, recordId: string, fallbackContent = 'doc') {
-  useSyncExternalStore(subscribeRecordLayouts, () => seq)
-  return listedRecordLayouts(collectionPath, recordId, fallbackContent)
+  const version = useSyncExternalStore(subscribeRecordLayouts, () => seq)
+  return version >= 0 ? listedRecordLayouts(collectionPath, recordId, fallbackContent) : []
 }
 
 export function useActiveRecordLayout(collectionPath: string, recordId: string, fallbackContent = 'doc') {
-  useRecordLayouts(collectionPath, recordId, fallbackContent)
-  return getActiveRecordLayout(collectionPath, recordId, fallbackContent)
+  const version = useSyncExternalStore(subscribeRecordLayouts, () => seq)
+  return version >= 0
+    ? getActiveRecordLayout(collectionPath, recordId, fallbackContent)
+    : ({ id: DEFAULT_RECORD_LAYOUT_ID, name: '', contentViewId: fallbackContent } as ReturnType<typeof getActiveRecordLayout>)
 }
 
 export async function loadRecordLayouts(collectionPath: string, recordId: string, seed?: unknown, fallbackContent = 'doc') {

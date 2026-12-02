@@ -229,8 +229,8 @@ export function createRecordSandboxBiu<TExtra extends Record<string, unknown> = 
   }
 
   const useField = <T = unknown>(name: string): [T, (value: T) => Promise<void>] => {
-    useSyncExternalStore(opts.subscribeRecord, opts.getLiveRecord)
-    const value = get(name) as T
+    const live = useSyncExternalStore(opts.subscribeRecord, opts.getLiveRecord)
+    const value = (live ? get(name) : undefined) as T
     const setValue = useCallback((next: T) => set(name, next), [name])
     return [value, setValue]
   }

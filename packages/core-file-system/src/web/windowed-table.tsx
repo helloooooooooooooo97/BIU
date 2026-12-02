@@ -203,12 +203,12 @@ export const TableCheckRail = memo(function TableCheckRail({
   const [headHeight, setHeadHeight] = useState(37)
   const [domSlots, setDomSlots] = useState<CheckSlot[] | null>(null)
   // Subscribe to pick store locally so checkbox toggles never force WindowedTable to re-render.
-  useSyncExternalStore(
+  const checkVersion = useSyncExternalStore(
     checkStore ? checkStore.subscribe : NOOP_SUBSCRIBE,
     checkStore ? checkStore.getVersion : ZERO_VERSION,
     ZERO_VERSION,
   )
-  const active = live || forceLive || Boolean(checkStore?.hasPicked())
+  const active = live || forceLive || (checkVersion >= 0 && Boolean(checkStore?.hasPicked()))
 
   useEffect(() => {
     const stage = stageRef.current

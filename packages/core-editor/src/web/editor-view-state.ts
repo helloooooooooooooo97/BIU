@@ -47,14 +47,14 @@ export function patchPageFind(recordId: string, patch: Partial<PageFindState>) {
 }
 
 export function usePageFind(recordId: string) {
-  useSyncExternalStore(
+  const version = useSyncExternalStore(
     (fn) => {
       findListeners.add(fn)
       return () => findListeners.delete(fn)
     },
     () => findSeq,
   )
-  return getPageFind(recordId)
+  return version >= 0 ? getPageFind(recordId) : emptyFind
 }
 
 export type CommentFilter = 'open' | 'resolved' | 'all'
@@ -123,12 +123,12 @@ export function patchEditorCommentsUi(recordId: string, patch: Partial<EditorCom
 }
 
 export function useEditorCommentsUi(recordId: string) {
-  useSyncExternalStore(
+  const version = useSyncExternalStore(
     (fn) => {
       commentsUiListeners.add(fn)
       return () => commentsUiListeners.delete(fn)
     },
     () => commentsUiSeq,
   )
-  return getEditorCommentsUi(recordId)
+  return version >= 0 ? getEditorCommentsUi(recordId) : emptyCommentsUi
 }

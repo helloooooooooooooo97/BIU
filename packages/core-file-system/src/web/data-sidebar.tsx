@@ -326,8 +326,8 @@ function ViewRecordPreview({
   const totalsVersion = useSyncExternalStore(subscribePreviewTotals, getPreviewTotalsVersion, () => 0)
   const crumbsVersion = useSyncExternalStore(subscribeCrumbs, getCrumbsVersion, () => 0)
   const crumbTick = skipFetch ? crumbsVersion : 0
-  useSyncExternalStore(subscribeStarredRecords, getStarredRecordsVersion, () => 0)
-  const starredRecords = getStarredRecords()
+  const starredRecordsVersion = useSyncExternalStore(subscribeStarredRecords, getStarredRecordsVersion, () => 0)
+  const starredRecords = starredRecordsVersion >= 0 ? getStarredRecords() : []
 
   useEffect(() => {
     if (!open) return
@@ -714,11 +714,11 @@ export const DataSidebar = memo(function DataSidebar({
   }, [activeViewId, collectionPath, pendingPick])
   const litPath = pendingPick?.path ?? collectionPath
   const litViewId = pendingPick?.viewId ?? activeViewId
-  useSyncExternalStore(subscribeStarredViews, getStarredViewsVersion, () => 0)
-  useSyncExternalStore(subscribeStarredRecords, getStarredRecordsVersion, () => 0)
+  const starredViewsVersion = useSyncExternalStore(subscribeStarredViews, getStarredViewsVersion, () => 0)
+  const starredRecordsVersion = useSyncExternalStore(subscribeStarredRecords, getStarredRecordsVersion, () => 0)
   const viewOrderVersion = useSyncExternalStore(subscribeViewOrder, getViewOrderVersion, () => 0)
-  const starredViews = getStarredViews()
-  const starredRecords = getStarredRecords()
+  const starredViews = starredViewsVersion >= 0 ? getStarredViews() : []
+  const starredRecords = starredRecordsVersion >= 0 ? getStarredRecords() : []
   const collapsedSections = useSidebarCollapseStore((state) => state.collapsed)
   const toggleSection = useSidebarCollapseStore((state) => state.toggle)
   const favOpen = collapsedSections[DATA_SECTION_FAV] !== true

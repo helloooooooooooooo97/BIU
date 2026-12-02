@@ -25,7 +25,7 @@ export function ViewCatalogPickPanel({
   collectionPath: string
   onPicked?: () => void
 }) {
-  useSyncExternalStore(
+  const catalogKey = useSyncExternalStore(
     (fn) => subscribeViewCatalog(collectionPath, fn),
     () =>
       `${selectedViewCatalogId(collectionPath, record, fieldKey)}\0${listViewCatalogOptions(collectionPath, record, fieldKey)
@@ -33,8 +33,8 @@ export function ViewCatalogPickPanel({
         .join('|')}`,
   )
   const [query, setQuery] = useState('')
-  const options = listViewCatalogOptions(collectionPath, record, fieldKey)
-  const selected = selectedViewCatalogId(collectionPath, record, fieldKey)
+  const options = catalogKey !== null ? listViewCatalogOptions(collectionPath, record, fieldKey) : []
+  const selected = catalogKey !== null ? selectedViewCatalogId(collectionPath, record, fieldKey) : ''
   const q = query.trim().toLowerCase()
   const available = options.filter(
     (item) => !q || item.name.toLowerCase().includes(q) || item.id.toLowerCase().includes(q),

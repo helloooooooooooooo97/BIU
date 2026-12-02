@@ -254,7 +254,7 @@ export const SessionInspector = memo(function SessionInspector({
   const workbenchEntries = useSlotEntries(slots, 'workbench-tabs')
   const legacyExtras = useSlotEntries(slots, 'inspector-panels')
   const paneMenuRev = useSyncExternalStore(subscribeInspectorPaneMenu, getInspectorPaneMenuVersion, () => 0)
-  useSyncExternalStore(subscribeInspectorCaptions, getInspectorCaptionVersion, () => 0)
+  const captionRev = useSyncExternalStore(subscribeInspectorCaptions, getInspectorCaptionVersion, () => 0)
   const extraTabs = useMemo(() => {
     const byId = new Map<string, {
       entry: (typeof legacyExtras)[number]
@@ -755,6 +755,13 @@ export const SessionInspector = memo(function SessionInspector({
     const curRoute = parseAppPath(curPath)
     if (curRoute.kind === 'auth' || curRoute.kind === 'share') return
 
+    // 跟随模式下 URL 正在切往另一个代理（例如点击左侧边栏代理或浏览器前进/后退）：
+    // 在父级 AppShell 的 sessionView.applyRoute 把 sessionId 追平之前，绝不能用旧 sessionId
+    // 把 URL 顶回去，否则会与 AppShell 互相改写形成死循环跳闪。
+    if (inspectorMode === 'follow' && curRoute.kind === 'session' && curRoute.sessionId !== sessionId) {
+      return
+    }
+
     const content = resolveTabWorkbenchContent(tab)
     const contentKey = content ? `${content.collection}|${content.viewId ?? ''}|${content.recordId ?? ''}` : ''
     const wbKey = `${inspectorMode}|${activeWorkbenchId}|${sessionId ?? ''}|${tab}|${contentKey}`
@@ -887,8 +894,8 @@ export const SessionInspector = memo(function SessionInspector({
     else sessionView.releaseTrajectory()
   }, [open, splitTree, sessionId, sessionView, extraTabs])
 
-  useSyncExternalStore(subscribeTheme, getThemeVersion, () => 0)
-  const inspectorOnLeft = readLayout() === 'inspector-left'
+  const themeVersion = useSyncExternalStore(subscribeTheme, getThemeVersion, () => 0)
+  const inspectorOnLeft = themeVersion >= 0 && readLayout() === 'inspector-left'
 
   useEffect(() => {
     const onMove = (event: PointerEvent) => {
@@ -1517,7 +1524,7 @@ export const SessionInspector = memo(function SessionInspector({
         }}
       >
         {leafTabs.length === 0 ? (() => {
-          const catalogCaption = getInspectorCaption(INSPECTOR_CATALOG_TAB_ID)
+          const catalogCaption = captionRev >= 0 ? getInspectorCaption(INSPECTOR_CATALOG_TAB_ID) : undefined
           const catalogLabel = catalogCaption?.label || '数据目录'
           const isCatalogPinned = pinnedSet.has(INSPECTOR_CATALOG_TAB_ID)
           return (
@@ -1552,7 +1559,8 @@ export const SessionInspector = memo(function SessionInspector({
           const isPinned = pinnedSet.has(item.id)
           const showPinDivider = isPinned && idx === lastPinnedIndex && lastPinnedIndex < leafTabs.length - 1
           const Tab = item.Tab
-          const itemCaption = getInspectorCaption(item.id) ?? getInspectorCaption(slotTabId(item.id))
+          const itemCaption =
+            captionRev >= 0 ? (getInspectorCaption(item.id) ?? getInspectorCaption(slotTabId(item.id))) : undefined
           const itemLabel = itemCaption?.label || item.label
           const isDragging = draggingTabId === item.id
           const dropPos =
@@ -1945,7 +1953,7 @@ export const SessionInspector = memo(function SessionInspector({
                     {topLeftControls}
                     {renderLeafTabs(leaf, true)}
                     <div className="inspector-head-tools" data-pane-menu-rev={paneMenuRev}>
-                      {tab ? getInspectorPaneMenu(tab) : null}
+                      {tab && paneMenuRev >= 0 ? getInspectorPaneMenu(tab) : null}
                       <WorkbenchPaneMoreMenu
                         leafId={leaf.id}
                         isSplit={false}
@@ -1972,7 +1980,7 @@ export const SessionInspector = memo(function SessionInspector({
                     {leaf.id === topLeftLeafId ? topLeftControls : null}
                     {renderLeafTabs(leaf, isFocused)}
                     <div className="inspector-pane-tools" data-pane-menu-rev={paneMenuRev}>
-                      {leaf.activeTab ? getInspectorPaneMenu(leaf.activeTab) : null}
+                      {leaf.activeTab && paneMenuRev >= 0 ? getInspectorPaneMenu(leaf.activeTab) : null}
                       <WorkbenchPaneMoreMenu
                         leafId={leaf.id}
                         isSplit
