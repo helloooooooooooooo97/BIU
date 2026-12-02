@@ -195,6 +195,8 @@ export function BrandCornerMascot({
           : '打开会话'
         : name
 
+  if (!face && !(identity && current)) return null
+
   return (
     <div className="brand-corner-cluster" data-testid="brand-corner-mascot" data-session-id={current?.id ?? activeId ?? ''}>
       <div className="brand-corner-leading">
@@ -230,7 +232,9 @@ export function BrandCornerMascot({
             setAgentsOpen((prev) => !prev)
           }}
         >
-          {face ? face : identity && current ? (
+          {face ? (
+            face
+          ) : identity && current ? (
             <SidebarMascot
               size={size}
               sessionId={current.id}
@@ -241,9 +245,7 @@ export function BrandCornerMascot({
               playNonce={playNonce}
               title=""
             />
-          ) : (
-            <BrandMascot className="size-9" />
-          )}
+          ) : null}
         </button>
         {isValidElement(panel) ? (
           <HeadlessDismiss
