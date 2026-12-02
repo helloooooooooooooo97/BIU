@@ -57,7 +57,7 @@ import type {
 } from '../shared/channel-types.ts'
 import { ChannelComposer, type ChannelComposerHandle } from './channel-composer.tsx'
 import { ChannelFloatingSidebar, type ChannelFloatingTab } from './channel-floating-sidebar.tsx'
-import { ChannelMessageItem } from './channel-message-item.tsx'
+import { ChannelMessageList, type ChannelMessageListHandle } from './channel-message-list.tsx'
 import { ChannelRunInspector } from './channel-run-inspector.tsx'
 import {
   ChannelForumBoard,
@@ -385,6 +385,7 @@ export const ChannelStage = memo(function ChannelStage({
   const [revealLimit, setRevealLimit] = useState(() => (embed ? EMBED_INITIAL_MESSAGES : CHANNEL_FIRST_PAINT_MESSAGES))
 
   const scrollRef = useRef<HTMLDivElement>(null)
+  const messageListRef = useRef<ChannelMessageListHandle>(null)
   const composerRef = useRef<ChannelComposerHandle>(null)
   const summaryReqIdRef = useRef(0)
   const titleInputRef = useRef<HTMLInputElement>(null)
@@ -537,6 +538,7 @@ export const ChannelStage = memo(function ChannelStage({
       }
       setHighlightedMsgId(targetMsgId)
       requestAnimationFrame(() => {
+        if (messageListRef.current?.scrollToMessage(targetMsgId)) return
         const node = scrollRef.current?.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape ? CSS.escape(targetMsgId) : targetMsgId}"]`)
         if (typeof node?.scrollIntoView === 'function') {
           node.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -1600,82 +1602,52 @@ export const ChannelStage = memo(function ChannelStage({
                   </div>
                 ) : null}
 
-                {(() => {
-                  let prevDayKey = ''
-                  let shownUnreadDivider = false
-                  const visibleCount = visibleMessages.length
-                  const liveTailStart = Math.max(0, visibleCount - 8)
-                  return visibleMessages.map((msg, idx) => {
-                    const dayKey = calendarDayKey(msg.createdAt)
-                    const showDayDivider = Boolean(dayKey) && dayKey !== prevDayKey
-                    if (dayKey) prevDayKey = dayKey
-
-                    const showUnreadDivider =
-                      !shownUnreadDivider &&
-                      unreadDividerSeq !== null &&
-                      !msg.ephemeralTo &&
-                      !msg.deletedAt &&
-                      msg.seq > unreadDividerSeq &&
-                      msg.senderId !== myAccountId
-                    if (showUnreadDivider) shownUnreadDivider = true
-
-                    const isEditing = editingMsgId === msg.id
-                    const approvalId = msg.meta?.kind === 'approval' ? msg.meta.approvalId : undefined
-                    const isThreadRootCard = Boolean(activeThreadRootId) && msg.id === activeThreadRootId
-                    return (
-                      <ChannelMessageItem
-                        key={msg.id}
-                        msg={msg}
-                        channelId={channelId}
-                        channelKind={channel?.kind}
-                        channelName={channel?.name}
-                        channelPeerAccountId={channel?.peerAccountId}
-                        isDm={isDm}
-                        isAnnouncement={isAnnouncement}
-                        isForum={isForum}
-                        activeThreadRootId={activeThreadRootId}
-                        threadRepliesCount={isThreadRootCard ? threadReplies.length : 0}
-                        myAccountId={myAccountId}
-                        canManageMembers={Boolean(detail?.canManageMembers)}
-                        members={members}
-                        slots={slots}
-                        showDayDivider={showDayDivider}
-                        dayDividerLabel={showDayDivider ? formatDayDivider(msg.createdAt) : ''}
-                        showUnreadDivider={showUnreadDivider}
-                        sentLabel={formatSentAt(msg.createdAt)}
-                        threadLastReplyLabel={
-                          !activeThreadRootId && msg.threadSummary && msg.threadSummary.replyCount > 0
-                            ? formatSentAt(msg.threadSummary.lastReplyAt)
-                            : ''
-                        }
-                        isHighlighted={highlightedMsgId === msg.id}
-                        isEditing={isEditing}
-                        editingDraft={isEditing ? editingDraft : ''}
-                        savingEdit={isEditing ? savingEdit : false}
-                        recalledDraft={msg.deletedAt ? recalledDrafts[msg.id] : undefined}
-                        reactPickerOpen={reactPickerMsgId === msg.id}
-                        decidingApproval={Boolean(approvalId && decidingApproval === approvalId)}
-                        skipPaint={idx < liveTailStart && !isEditing && highlightedMsgId !== msg.id && reactPickerMsgId !== msg.id}
-                        resolveAvatar={resolveAvatar}
-                        renderAvatar={renderMemberAvatar}
-                        renderMessageBody={renderChannelMessageBody}
-                        onOpenThread={openThread}
-                        onOpenTrace={openTrace}
-                        onAgentClick={handleAgentClick}
-                        onApproval={handleApproval}
-                        onEditingDraftChange={setEditingDraft}
-                        onCancelEdit={handleCancelEdit}
-                        onCommitEdit={commitEditMessage}
-                        onToggleReactPicker={handleToggleReactPicker}
-                        onCloseReactPicker={handleCloseReactPicker}
-                        onRecallMessage={handleRecallMessage}
-                        onOpenMsgMenu={handleOpenMsgMenu}
-                        onReeditRecalled={handleReeditRecalled}
-                        onOpenLightbox={setLightboxImage}
-                      />
-                    )
-                  })
-                })()}
+                <ChannelMessageList
+                  ref={messageListRef}
+                  messages={visibleMessages}
+                  scrollRef={scrollRef}
+                  embed={embed}
+                  channelId={channelId}
+                  channelKind={channel?.kind}
+                  channelName={channel?.name}
+                  channelPeerAccountId={channel?.peerAccountId}
+                  isDm={isDm}
+                  isAnnouncement={isAnnouncement}
+                  isForum={isForum}
+                  activeThreadRootId={activeThreadRootId}
+                  threadRepliesCount={threadReplies.length}
+                  myAccountId={myAccountId}
+                  canManageMembers={Boolean(detail?.canManageMembers)}
+                  members={members}
+                  slots={slots}
+                  unreadDividerSeq={unreadDividerSeq}
+                  highlightedMsgId={highlightedMsgId}
+                  editingMsgId={editingMsgId}
+                  editingDraft={editingDraft}
+                  savingEdit={savingEdit}
+                  recalledDrafts={recalledDrafts}
+                  reactPickerMsgId={reactPickerMsgId}
+                  decidingApproval={decidingApproval}
+                  calendarDayKey={calendarDayKey}
+                  formatDayDivider={formatDayDivider}
+                  formatSentAt={formatSentAt}
+                  resolveAvatar={resolveAvatar}
+                  renderAvatar={renderMemberAvatar}
+                  renderMessageBody={renderChannelMessageBody}
+                  onOpenThread={openThread}
+                  onOpenTrace={openTrace}
+                  onAgentClick={handleAgentClick}
+                  onApproval={handleApproval}
+                  onEditingDraftChange={setEditingDraft}
+                  onCancelEdit={handleCancelEdit}
+                  onCommitEdit={commitEditMessage}
+                  onToggleReactPicker={handleToggleReactPicker}
+                  onCloseReactPicker={handleCloseReactPicker}
+                  onRecallMessage={handleRecallMessage}
+                  onOpenMsgMenu={handleOpenMsgMenu}
+                  onReeditRecalled={handleReeditRecalled}
+                  onOpenLightbox={setLightboxImage}
+                />
               </div>
               )}
             </BiuChatStage>
