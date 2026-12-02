@@ -4439,7 +4439,6 @@ html.dark .shell-workspace-menu-action svg {
 
 .session-inspector .inspector-tab-add {
   flex: none;
-  margin-left: 2px;
 }
 
 .session-inspector .inspector-tab.is-active svg,
@@ -4922,7 +4921,7 @@ html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-a
 .inspector-pane-head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   height: 36px;
   padding: 0 8px;
   flex-shrink: 0;
@@ -4932,7 +4931,7 @@ html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-a
 
 .inspector-pane-head.is-top-edge {
   height: 44px;
-  gap: 8px;
+  gap: 2px;
   padding: 0 12px;
   background: var(--biu-color-bg);
 }

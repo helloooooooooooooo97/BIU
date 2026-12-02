@@ -236,3 +236,49 @@ test('Workbench sinks drag, context-menu, caption, and pane-menu updates without
 
   expect(paneRenders).toBe(paneRendersBefore)
 })
+
+test('Workbench places expand-chat button to the right of close button in both single and split headers', async () => {
+  const ctx = new Context()
+  await ctx.plugin(slots)
+  ctx.slots.fill('root', () => null, {
+    children: {
+      'workbench-tabs': { kind: 'list' },
+      'inspector-panels': { kind: 'list' },
+    },
+  })
+  const slotSvc = (ctx as unknown as { slots: SlotsService }).slots
+  const { useSessionView, sessionView } = makeFakeSessionView(null)
+  setWorkbenchMode('independent')
+
+  const view = render(
+    <Workbench
+      open
+      width={800}
+      chatCollapsed
+      onExpandChat={() => undefined}
+      onCloseWorkbench={() => undefined}
+      onWidthChange={() => undefined}
+      useSessionView={useSessionView as never}
+      sessionView={sessionView as never}
+      slots={slotSvc}
+      renderSlot={() => null}
+    />,
+  )
+
+  const singleClose = view.getByTestId('workbench-close')
+  const singleExpand = view.getByTestId('chat-pane-expand')
+  expect(Boolean(singleClose.compareDocumentPosition(singleExpand) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+
+  // Split right -> top-right pane must also place chat-pane-expand after its close button
+  fireEvent.click(view.getByTestId('inspector-pane-more'))
+  fireEvent.click(view.getByTestId('inspector-split-right'))
+
+  await waitFor(() => {
+    const splitExpand = view.getByTestId('chat-pane-expand')
+    const paneTools = splitExpand.closest('.inspector-pane-tools')
+    expect(paneTools).toBeTruthy()
+    const paneClose = paneTools!.querySelector('[data-testid^="workbench-pane-close-"]')
+    expect(paneClose).toBeTruthy()
+    expect(Boolean(paneClose!.compareDocumentPosition(splitExpand) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+  })
+})

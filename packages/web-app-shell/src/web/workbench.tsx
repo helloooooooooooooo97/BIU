@@ -1284,7 +1284,6 @@ export const Workbench = memo(function Workbench({
                         onSplitRight={() => splitLeafDuplicate(leaf.id, 'row')}
                         onSplitDown={() => splitLeafDuplicate(leaf.id, 'column')}
                       />
-                      {expandChatControl}
                       {closeWorkbenchAction ? (
                         <button
                           type="button"
@@ -1297,6 +1296,7 @@ export const Workbench = memo(function Workbench({
                           <XMarkIcon {...chromeIcon} />
                         </button>
                       ) : null}
+                      {expandChatControl}
                     </WorkbenchPaneMenuSlot>
                   </div>
                 ) : (
@@ -1313,7 +1313,6 @@ export const Workbench = memo(function Workbench({
                         onCloseLeaf={() => closeSplitLeaf(leaf.id)}
                         onCollapseAll={() => layoutStore.getState().collapseSplits()}
                       />
-                      {leaf.id === topRightLeafId ? expandChatControl : null}
                       <button
                         type="button"
                         className="chat-view-header-expand inspector-split-btn"
@@ -1327,6 +1326,7 @@ export const Workbench = memo(function Workbench({
                       >
                         <XMarkIcon aria-hidden className={isTopEdge ? 'size-4' : 'size-3.5'} />
                       </button>
+                      {leaf.id === topRightLeafId ? expandChatControl : null}
                     </WorkbenchPaneMenuSlot>
                   </div>
                 )}
