@@ -54,10 +54,10 @@ export function apply(ctx: Context) {
     projectView: project,
   }
   const props = () => slotProps
-  ctx.effect(() => {
-    const snap = ctx.get('snapshot') as { onMessage?: (type: string, handler: (payload: unknown) => void) => () => void } | undefined
+  ctx.inject(['snapshot'], (inner) => {
+    const snap = inner.snapshot as { onMessage?: (type: string, handler: (payload: unknown) => void) => () => void }
     return bindChannelRealtime(snap)
-  }, 'chat-ui.channels-realtime')
+  })
 
   ctx.slots.place('chat-sidebar-channels', ChannelSidebarSections, { key: 'chat-channels-sidebar', order: 1, props })
   ctx.slots.place('channel-stage', ChannelStage, {

@@ -1,4 +1,4 @@
-import { useSyncExternalStore, type ComponentType } from 'react'
+import { useCallback, useSyncExternalStore, type ComponentType } from 'react'
 import { Service, type Context } from 'cordis'
 import { useCordisService } from '@biu/web-slots'
 import { registerBlockAssets } from '@biu/type-file-system'
@@ -212,8 +212,8 @@ export class BlockEditorService extends Service {
 export function useBlockEditorVersion(editor?: BlockEditorService) {
   const scoped = useBlockEditor()
   const active = editor ?? scoped
-  return useSyncExternalStore(
-    (fn) => {
+  const subscribe = useCallback(
+    (fn: () => void) => {
       const svc = active ?? getBlockEditor()
       const off = svc ? svc.subscribe(fn) : () => undefined
       if (!active) waiters.add(fn)
@@ -222,17 +222,21 @@ export function useBlockEditorVersion(editor?: BlockEditorService) {
         waiters.delete(fn)
       }
     },
-    () => generation + ((active ?? getBlockEditor())?.version() ?? 0),
-    () => 0,
+    [active],
   )
+  const getSnapshot = useCallback(
+    () => generation + ((active ?? getBlockEditor())?.version() ?? 0),
+    [active],
+  )
+  return useSyncExternalStore(subscribe, getSnapshot, () => 0)
 }
 
 /** 按 kind 细粒度订阅块 spec：仅在该 kind 注册/卸载时触发对应节点重渲染。 */
 export function useBlockEditorSpec(kind: string, editor?: BlockEditorService): EditorBlockSpec | undefined {
   const scoped = useBlockEditor()
   const active = editor ?? scoped
-  return useSyncExternalStore(
-    (fn) => {
+  const subscribe = useCallback(
+    (fn: () => void) => {
       const svc = active ?? getBlockEditor()
       const off = svc ? svc.subscribe(fn) : () => undefined
       if (!active) waiters.add(fn)
@@ -241,9 +245,13 @@ export function useBlockEditorSpec(kind: string, editor?: BlockEditorService): E
         waiters.delete(fn)
       }
     },
-    () => (active ?? getBlockEditor())?.block(kind),
-    () => undefined,
+    [active],
   )
+  const getSnapshot = useCallback(
+    () => (active ?? getBlockEditor())?.block(kind),
+    [active, kind],
+  )
+  return useSyncExternalStore(subscribe, getSnapshot, () => undefined)
 }
 
 declare module 'cordis' {

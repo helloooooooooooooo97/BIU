@@ -434,7 +434,6 @@ export function apply(ctx: Context) {
       },
       View: DatabaseBlockSlot,
     })
-    const stopOpen = listenOpenTag()
     let sig = ''
     const stop = editor.subscribe(() => {
       const next = editor
@@ -444,16 +443,16 @@ export function apply(ctx: Context) {
         .join('\0')
       if (next === sig) return
       sig = next
-      getDatabaseUi()?.refresh()
+      dbUi.refresh()
     })
     return () => {
       void dbBlock?.()
       stop()
-      stopOpen()
     }
   })
-  const slots = ctx.get('slots') as SlotsService
-  const appModules = ctx.get('appModules') as AppModulesService
+  ctx.effect(() => listenOpenTag(), 'fsdb.open-tag')
+  const slots = ctx.slots as SlotsService
+  const appModules = ctx.appModules as AppModulesService
   const inspectorOffers = new Map<string, () => void>()
   let liveTables: CollectionInfo[] = []
   let snapshotCollections: CollectionInfo[] = []

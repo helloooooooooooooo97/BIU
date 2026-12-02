@@ -121,9 +121,12 @@ function tableLabel(table: CollectionInfo) {
   return table.view?.title ?? table.label ?? table.path.replace(/^\//, '')
 }
 
+const readViewTick = () => viewTick
+const zeroViewTick = () => 0
+
 function useViewTick(collectionPath = '', recordId = '') {
-  return useSyncExternalStore(
-    (fn) => {
+  const subscribe = useCallback(
+    (fn: () => void) => {
       const sub: ViewTickSub = { collectionPath, recordId, notify: fn }
       viewTickSubs.add(sub)
       ensureViewTickHub()
@@ -132,9 +135,9 @@ function useViewTick(collectionPath = '', recordId = '') {
         if (!viewTickSubs.size) uninstallViewTickHub?.()
       }
     },
-    () => viewTick,
-    () => 0,
+    [collectionPath, recordId],
   )
+  return useSyncExternalStore(subscribe, readViewTick, zeroViewTick)
 }
 
 function useInspectorDbPath(paneId: string) {
