@@ -14,14 +14,7 @@ import {
   type FarmerRole,
 } from '../shared/types.ts'
 import { loadFarmConfig, normalizeFarmConfig, saveFarmConfig } from './config.ts'
-import {
-  getOptionalService,
-  type AccountLike,
-  type AgentsLike,
-  type DatabaseLike,
-  type DbRecordLike,
-  type FarmHostContext,
-} from './db-types.ts'
+import type { DatabaseLike, DbRecordLike, FarmHostContext } from './db-types.ts'
 import { runPerfCommand, type PerfRunResult } from './perf-runner.ts'
 import { ensureBuiltinFarmTags, listWorkspaceTags, mergeRecordTag, normalizeRecordTag } from './tags-bootstrap.ts'
 
@@ -132,10 +125,9 @@ export class HappyFarmOrchestrator {
   private readonly mutatingKeys = new Set<string>()
   private logSeq = 0
 
-  private workspaceIdOf(ctx: FarmHostContext): string {
-    const account = getOptionalService<AccountLike>(ctx, 'account')
-    const ws = account?.currentActor?.()?.workspaceId?.trim()
-    return ws || 'local'
+  private workspaceIdOf(wsId?: string): string {
+    const clean = typeof wsId === 'string' ? wsId.trim() : ''
+    return clean || 'local'
   }
 
   private runtimeOf(wsId: string): WorkspaceRuntime {
@@ -288,7 +280,6 @@ export class HappyFarmOrchestrator {
 
   private async listAgents(ctx: FarmHostContext): Promise<FarmAgentSummary[]> {
     try {
-      const agentsService = getOptionalService<AgentsLike>(ctx, 'agents')
       const res = await ctx.database.list('/agents', undefined, { limit: 100, offset: 0 })
       const rows = Array.isArray(res.items) ? res.items : []
       return rows
@@ -298,13 +289,23 @@ export class HappyFarmOrchestrator {
             id,
             title: asString(row.title) || asString(row.name) || id,
             emoji: typeof row.emoji === 'string' ? row.emoji : undefined,
-            busy: Boolean(id && agentsService?.isBusy?.(id)),
+            busy: Boolean(row.busy || row.running || row.status === 'running'),
           }
         })
         .filter((item) => item.id)
     } catch {
       return []
     }
+  }
+
+  private async sendToAgent(ctx: FarmHostContext, agentId: string, prompt: string): Promise<void> {
+    if (!ctx.database.action) {
+      throw new Error('当前数据库服务不支持向代理发消息（action=send）')
+    }
+    await ctx.database.action(`/agents/${agentId}`, 'send', {
+      text: prompt,
+      wait: false,
+    })
   }
 
   private async listPlugins(ctx: FarmHostContext): Promise<FarmPluginSummary[]> {
@@ -347,12 +348,12 @@ export class HappyFarmOrchestrator {
     return options
   }
 
-  async bootstrap(ctx: FarmHostContext): Promise<{
+  async bootstrap(ctx: FarmHostContext, wsIdArg?: string): Promise<{
     config: FarmConfig
     created: string[]
     updated: string[]
   }> {
-    const wsId = this.workspaceIdOf(ctx)
+    const wsId = this.workspaceIdOf(wsIdArg)
     const { config: current } = await loadFarmConfig(ctx.database)
     const result = await ensureBuiltinFarmTags(ctx.database, current)
     const nextConfig = normalizeFarmConfig({
@@ -375,8 +376,8 @@ export class HappyFarmOrchestrator {
     return { config: nextConfig, created: result.created, updated: result.updated }
   }
 
-  async readState(ctx: FarmHostContext, options?: { autoBootstrap?: boolean }): Promise<FarmStatePayload> {
-    const wsId = this.workspaceIdOf(ctx)
+  async readState(ctx: FarmHostContext, options?: { autoBootstrap?: boolean; wsId?: string }): Promise<FarmStatePayload> {
+    const wsId = this.workspaceIdOf(options?.wsId)
     const rt = this.runtimeOf(wsId)
     let { config } = await loadFarmConfig(ctx.database)
     let available = await listWorkspaceTags(ctx.database)
@@ -388,7 +389,7 @@ export class HappyFarmOrchestrator {
 
     if (!hasAll && options?.autoBootstrap !== false) {
       try {
-        const boot = await this.bootstrap(ctx)
+        const boot = await this.bootstrap(ctx, wsId)
         config = boot.config
         available = await listWorkspaceTags(ctx.database)
       } catch {
@@ -432,8 +433,8 @@ export class HappyFarmOrchestrator {
     }
   }
 
-  async updateConfig(ctx: FarmHostContext, patch: Partial<FarmConfig>): Promise<FarmConfig> {
-    const wsId = this.workspaceIdOf(ctx)
+  async updateConfig(ctx: FarmHostContext, patch: Partial<FarmConfig>, wsIdArg?: string): Promise<FarmConfig> {
+    const wsId = this.workspaceIdOf(wsIdArg)
     const { config: current } = await loadFarmConfig(ctx.database)
     const merged = normalizeFarmConfig({
       ...current,
@@ -472,9 +473,10 @@ export class HappyFarmOrchestrator {
       content?: string
       values?: Record<string, unknown>
     },
+    wsIdArg?: string,
   ): Promise<{ path: string; tagId: string }> {
-    const wsId = this.workspaceIdOf(ctx)
-    const state = await this.readState(ctx)
+    const wsId = this.workspaceIdOf(wsIdArg)
+    const state = await this.readState(ctx, { wsId })
     const tagId =
       input.kind === 'bug'
         ? state.config.tags.bugTagId
@@ -547,8 +549,9 @@ export class HappyFarmOrchestrator {
   async updateItem(
     ctx: FarmHostContext,
     input: { path: string; tagId: string; values: Record<string, unknown> },
+    wsIdArg?: string,
   ) {
-    const wsId = this.workspaceIdOf(ctx)
+    const wsId = this.workspaceIdOf(wsIdArg)
     const cleanPath = input.path.startsWith('/') ? input.path : `/${input.path}`
     this.mutatingKeys.add(cleanPath)
     try {
@@ -569,11 +572,11 @@ export class HappyFarmOrchestrator {
   async runPerfItem(
     ctx: FarmHostContext,
     targetPath: string,
-    options?: { spawnBugOnFail?: boolean },
+    options?: { spawnBugOnFail?: boolean; wsId?: string },
   ): Promise<{ run: PerfRunResult; passed: boolean; spawnedBugPath?: string }> {
-    const wsId = this.workspaceIdOf(ctx)
+    const wsId = this.workspaceIdOf(options?.wsId)
     const rt = this.runtimeOf(wsId)
-    const state = await this.readState(ctx)
+    const state = await this.readState(ctx, { wsId })
     const item = state.perfs.find((p) => p.path === targetPath)
     if (!item) throw new Error(`未找到性能测试记录：${targetPath}`)
 
@@ -649,16 +652,16 @@ export class HappyFarmOrchestrator {
   async dispatch(
     ctx: FarmHostContext,
     req: FarmDispatchRequest,
-    options?: { automatic?: boolean },
+    options?: { automatic?: boolean; wsId?: string },
   ): Promise<{ ok: boolean; message: string; sessionId?: string; spawnedBugPath?: string; detail?: unknown }> {
-    const wsId = this.workspaceIdOf(ctx)
+    const wsId = this.workspaceIdOf(options?.wsId)
     const rt = this.runtimeOf(wsId)
-    const state = await this.readState(ctx)
+    const state = await this.readState(ctx, { wsId })
     const { config } = state
 
     if (req.action === 'run-perf') {
       if (!req.targetPath) throw new Error('缺少 targetPath')
-      const res = await this.runPerfItem(ctx, req.targetPath, { spawnBugOnFail: req.spawnBugOnFail })
+      const res = await this.runPerfItem(ctx, req.targetPath, { spawnBugOnFail: req.spawnBugOnFail, wsId })
       return {
         ok: res.passed,
         message: res.passed
@@ -673,11 +676,15 @@ export class HappyFarmOrchestrator {
       if (!req.targetPath) throw new Error('缺少 targetPath')
       const target = state.bugs.find((b) => b.path === req.targetPath)
       if (!target) throw new Error(`未找到 Bug 记录：${req.targetPath}`)
-      await this.updateItem(ctx, {
-        path: target.path,
-        tagId: target.tagId,
-        values: { 状态: config.tags.bugStates.todo, 重试次数: 0 },
-      })
+      await this.updateItem(
+        ctx,
+        {
+          path: target.path,
+          tagId: target.tagId,
+          values: { 状态: config.tags.bugStates.todo, 重试次数: 0 },
+        },
+        wsId,
+      )
       rt.cooldowns.delete(target.path)
       this.pushLog(wsId, {
         action: 'reset-fuse',
@@ -690,11 +697,11 @@ export class HappyFarmOrchestrator {
     }
 
     if (req.action === 'scout') {
-      const agentsService = getOptionalService<AgentsLike>(ctx, 'agents')
       const agentId = this.resolveAgentId(config, 'scout', req.agentId)
-      // 若配置了巡检 Agent 则拉起真实 Agent Loop；否则退化为执行全部水井性能检查
-      if (agentId && agentsService) {
-        if (agentsService.isBusy?.(agentId)) {
+      const agentRow = state.agents.find((a) => a.id === agentId)
+      // 若配置了巡检 Agent 则通过原生 db.action('/agents/<id>', 'send') 拉起真实 Agent Loop
+      if (agentId && ctx.database.action) {
+        if (agentRow?.busy) {
           return { ok: false, message: '巡检农夫正忙，请稍后再试', sessionId: agentId }
         }
         const summary = [
@@ -712,8 +719,7 @@ export class HappyFarmOrchestrator {
             issueSeed: config.tags.issueStates.seed,
             summary,
           }) + `\n\n${summary}`
-        const handle = await agentsService.create(agentId)
-        await handle.send(prompt, { wait: false, sender: { name: '开心农场' } })
+        await this.sendToAgent(ctx, agentId, prompt)
         rt.nextScoutAt = Date.now() + config.safety.scoutIntervalMin * 60_000
         this.pushLog(wsId, {
           role: 'scout',
@@ -729,7 +735,7 @@ export class HappyFarmOrchestrator {
         let failed = 0
         for (const perf of state.perfs) {
           if (!perf.perf?.command) continue
-          const res = await this.runPerfItem(ctx, perf.path, { spawnBugOnFail: true })
+          const res = await this.runPerfItem(ctx, perf.path, { spawnBugOnFail: true, wsId })
           if (res.passed) passed += 1
           else failed += 1
         }
@@ -765,9 +771,8 @@ export class HappyFarmOrchestrator {
       return { ok: false, message: '记录处于冷却期内，跳过自动触发' }
     }
 
-    const agentsService = getOptionalService<AgentsLike>(ctx, 'agents')
     const agentId = this.resolveAgentId(config, role, req.agentId)
-    if (!agentId || !agentsService) {
+    if (!agentId || !ctx.database.action) {
       // 收获动作若未配收获 Agent，支持直接写入一份简洁的收获摘要页
       if (role === 'harvester') {
         const report = await ctx.database.create('/pages', [
@@ -802,11 +807,11 @@ export class HappyFarmOrchestrator {
       return { ok: false, message: `请先在配置中为「${FARMER_ROLE_META[role].label}」绑定一个 Agent` }
     }
 
-    if (agentsService.isBusy?.(agentId)) {
+    const agentRow = state.agents.find((a) => a.id === agentId)
+    if (agentRow?.busy) {
       return { ok: false, message: `${FARMER_ROLE_META[role].label}农夫正忙`, sessionId: agentId }
     }
 
-    const agentRow = state.agents.find((a) => a.id === agentId)
     const farmerName = agentRow?.title || agentId
 
     const nextStatus =
@@ -853,8 +858,7 @@ export class HappyFarmOrchestrator {
         rt.harvested.add(target.path)
       }
 
-      const handle = await agentsService.create(agentId)
-      await handle.send(prompt, { wait: false, sender: { name: '开心农场' } })
+      await this.sendToAgent(ctx, agentId, prompt)
 
       this.pushLog(wsId, {
         role,
@@ -867,7 +871,6 @@ export class HappyFarmOrchestrator {
       })
       return { ok: true, message: `已指派 ${farmerName} 执行${FARMER_ROLE_META[role].label}`, sessionId: agentId }
     } finally {
-      // 异步回合由 ctx.agents.isBusy 持续反映忙碌态，短暂锁防止并发重复派发
       setTimeout(() => {
         const cur = rt.activeLocks.get(target.path)
         if (cur?.agentId === agentId) rt.activeLocks.delete(target.path)
@@ -876,52 +879,61 @@ export class HappyFarmOrchestrator {
   }
 
   /** 一键导入「研发质检」体验预设：在 /pages 创建 1 条可立即执行的 #性能测试 水井与 1 条 #Issue 种子。 */
-  async applyStarterPreset(ctx: FarmHostContext): Promise<{ created: string[] }> {
-    const state = await this.readState(ctx)
+  async applyStarterPreset(ctx: FarmHostContext, wsIdArg?: string): Promise<{ created: string[] }> {
+    const wsId = this.workspaceIdOf(wsIdArg)
+    const state = await this.readState(ctx, { wsId })
     const created: string[] = []
     const perfTitle = '脚本耗时探针（性能水井示例）'
     if (!state.perfs.some((p) => p.title === perfTitle)) {
-      const planted = await this.plant(ctx, {
-        kind: 'perf',
-        collection: '/pages',
-        title: perfTitle,
-        content: [
-          `# ${perfTitle}`,
-          '',
-          '这是开心农场内置的性能水井示例。点击农场里的「💧 浇水」即可真实运行下方命令，并将采集到的 `FARM_METRIC` 数值写回 `#性能测试` 标签属性。',
-          '',
-          '你可以把命令替换成任意项目压测脚本、单测命令（如 `npx vitest run ...`）或构建命令（如 `npm run build`），一旦超阈值或退出码非 0，农场会自动生成一条真实的 `#BUG` 虫子等待农夫修复。',
-        ].join('\n'),
-        values: {
-          指标名: '计算耗时(ms)',
-          命令或目标: `node -e "const t=Date.now();let s=0;for(let i=0;i<2e6;i++)s+=i;console.log('FARM_METRIC='+(Date.now()-t))"`,
-          基线值: 30,
-          阈值: 500,
-          是否达标: true,
+      const planted = await this.plant(
+        ctx,
+        {
+          kind: 'perf',
+          collection: '/pages',
+          title: perfTitle,
+          content: [
+            `# ${perfTitle}`,
+            '',
+            '这是开心农场内置的性能水井示例。点击农场里的「💧 浇水」即可真实运行下方命令，并将采集到的 `FARM_METRIC` 数值写回 `#性能测试` 标签属性。',
+            '',
+            '你可以把命令替换成任意项目压测脚本、单测命令（如 `npx vitest run ...`）或构建命令（如 `npm run build`），一旦超阈值或退出码非 0，农场会自动生成一条真实的 `#BUG` 虫子等待农夫修复。',
+          ].join('\n'),
+          values: {
+            指标名: '计算耗时(ms)',
+            命令或目标: `node -e "const t=Date.now();let s=0;for(let i=0;i<2e6;i++)s+=i;console.log('FARM_METRIC='+(Date.now()-t))"`,
+            基线值: 30,
+            阈值: 500,
+            是否达标: true,
+          },
         },
-      })
+        wsId,
+      )
       created.push(planted.path)
     }
 
     const issueTitle = '体验开心农场 Agent Loop 自循环'
     if (!state.issues.some((i) => i.title === issueTitle)) {
-      const planted = await this.plant(ctx, {
-        kind: 'issue',
-        collection: '/pages',
-        title: issueTitle,
-        content: [
-          `# ${issueTitle}`,
-          '',
-          '- [ ] 在农场配置抽屉里为「巡检造虫 / 除虫修复 / 浇水验收」绑定工作区 Agent',
-          '- [ ] 点击水井的「💧 浇水」执行一次真实性能检查',
-          '- [ ] 给任意页面贴上 `#BUG` 或 `#Issue` 标签，观察农场自动收集并支持分屏直达',
-        ].join('\n'),
-        values: {
-          状态: state.config.tags.issueStates.seed,
-          优先级: '高',
-          进度: 20,
+      const planted = await this.plant(
+        ctx,
+        {
+          kind: 'issue',
+          collection: '/pages',
+          title: issueTitle,
+          content: [
+            `# ${issueTitle}`,
+            '',
+            '- [ ] 在农场配置抽屉里为「巡检造虫 / 除虫修复 / 浇水验收」绑定工作区 Agent',
+            '- [ ] 点击水井的「💧 浇水」执行一次真实性能检查',
+            '- [ ] 给任意页面贴上 `#BUG` 或 `#Issue` 标签，观察农场自动收集并支持分屏直达',
+          ].join('\n'),
+          values: {
+            状态: state.config.tags.issueStates.seed,
+            优先级: '高',
+            进度: 20,
+          },
         },
-      })
+        wsId,
+      )
       created.push(planted.path)
     }
 
@@ -929,9 +941,9 @@ export class HappyFarmOrchestrator {
   }
 
   /** 响应 database/change 事件：在 auto 模式下自动驱动「待排查→除虫」「待验收→验收」「成熟→收获」。 */
-  async onDatabaseChange(ctx: FarmHostContext, changedPath?: string): Promise<void> {
+  async onDatabaseChange(ctx: FarmHostContext, changedPath?: string, wsIdArg?: string): Promise<void> {
     if (changedPath && this.mutatingKeys.has(changedPath)) return
-    const wsId = this.workspaceIdOf(ctx)
+    const wsId = this.workspaceIdOf(wsIdArg)
     const rt = this.runtimeOf(wsId)
     const now = Date.now()
     if (now - rt.lastAutoScanAt < 800) return
@@ -939,7 +951,7 @@ export class HappyFarmOrchestrator {
 
     let state: FarmStatePayload
     try {
-      state = await this.readState(ctx, { autoBootstrap: false })
+      state = await this.readState(ctx, { autoBootstrap: false, wsId })
     } catch {
       return
     }
@@ -950,7 +962,7 @@ export class HappyFarmOrchestrator {
     if (config.farmers.fixer.enabled && config.farmers.fixer.agentId) {
       for (const bug of state.bugs) {
         if (bug.stage === 'todo' && !bug.fused && !bug.busy) {
-          await this.dispatch(ctx, { action: 'fix', targetPath: bug.path }, { automatic: true }).catch(() => undefined)
+          await this.dispatch(ctx, { action: 'fix', targetPath: bug.path }, { automatic: true, wsId }).catch(() => undefined)
         }
       }
     }
@@ -959,7 +971,7 @@ export class HappyFarmOrchestrator {
     if (config.farmers.verifier.enabled && config.farmers.verifier.agentId) {
       for (const item of [...state.bugs, ...state.issues]) {
         if (item.stage === 'verifying' && !item.busy) {
-          await this.dispatch(ctx, { action: 'verify', targetPath: item.path }, { automatic: true }).catch(() => undefined)
+          await this.dispatch(ctx, { action: 'verify', targetPath: item.path }, { automatic: true, wsId }).catch(() => undefined)
         }
       }
     }
@@ -968,7 +980,7 @@ export class HappyFarmOrchestrator {
     if (config.farmers.harvester.enabled && config.farmers.harvester.agentId) {
       for (const item of [...state.bugs, ...state.issues]) {
         if (item.stage === 'done' && !item.busy && !rt.harvested.has(item.path)) {
-          await this.dispatch(ctx, { action: 'harvest', targetPath: item.path }, { automatic: true }).catch(() => undefined)
+          await this.dispatch(ctx, { action: 'harvest', targetPath: item.path }, { automatic: true, wsId }).catch(() => undefined)
         }
       }
     }

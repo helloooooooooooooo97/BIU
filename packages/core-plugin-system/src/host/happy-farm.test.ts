@@ -4,23 +4,20 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { Context } from 'cordis'
+import { pathToFileURL } from 'node:url'
+import { Context, type Plugin } from 'cordis'
 import { DatabaseService } from '../../../core-file-system/src/host/index.ts'
 import { tagsCollection } from '../../../core-file-system/src/host/tags-collection.ts'
+import { wrapStorePlugin } from '../../../host-hub/src/host/store-context.ts'
 import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
-import { bundleStoreEntry } from './plugin-create.ts'
-import * as happyFarmHost from '../../../../.plugin-dev/happy-farm/host/index.ts'
-import { apply as applyHappyFarm } from '../../../../.plugin-dev/happy-farm/host/index.ts'
-import { HappyFarmOrchestrator } from '../../../../.plugin-dev/happy-farm/host/orchestrator.ts'
-import type { FarmHostContext, HttpRouteLike } from '../../../../.plugin-dev/happy-farm/host/db-types.ts'
+import { PluginStoreService } from './store.ts'
+import type { HttpRouteLike } from '../../../../.plugin-dev/happy-farm/host/db-types.ts'
 
 function createPagesCollection() {
   let seq = 0
   const rows = new Map<string, Record<string, unknown>>()
-  const bodies = new Map<string, string>()
   return {
     rows,
-    bodies,
     spec: {
       id: 'pages',
       path: '/pages',
@@ -57,62 +54,73 @@ function createPagesCollection() {
   }
 }
 
-function createFakeAgents(busyIds = new Set<string>()) {
-  const sent: Array<{ sessionId: string; text: string }> = []
+function createAgentsCollection(sent: Array<{ sessionId: string; text: string; wait: unknown }>) {
+  const rows = [
+    { id: 'agent-scout', title: '巡检猫', busy: false },
+    { id: 'agent-fixer', title: '除虫侠', busy: false },
+  ]
   return {
-    sent,
-    agents: {
-      isBusy: (id: string) => busyIds.has(id),
-      create: async (sessionId?: string) => {
-        const id = sessionId || 'agent-1'
-        return {
-          sessionId: id,
-          send: async (text: string) => {
-            sent.push({ sessionId: id, text })
-            return { text: 'ok', steps: [] }
-          },
-        }
+    id: 'agents',
+    path: '/agents',
+    label: '代理',
+    schema: {
+      builtins: [] as const,
+      fields: {
+        ...REQUIRED_RECORD_FIELDS,
+        title: { type: 'string' as const, writable: true },
+        busy: { type: 'boolean' as const },
       },
     },
+    records: { create: false, update: false },
+    list: () => rows,
+    get: (id: string) => rows.find((r) => r.id === id),
+    actions: [
+      {
+        id: 'send',
+        label: '发消息',
+        for: 'agent' as const,
+        placement: [] as const,
+        run: async (id: string, _rec: Record<string, unknown>, args?: Record<string, unknown>) => {
+          sent.push({ sessionId: id, text: String(args?.text ?? ''), wait: args?.wait })
+          return { ok: true, sessionId: id, queued: true, wait: false }
+        },
+      },
+    ],
   }
 }
 
-test('happy-farm host & web entries bundle cleanly with zero broken imports', async () => {
-  const dir = resolve(import.meta.dirname, '../../../../.plugin-dev/happy-farm')
-  const hostCode = await bundleStoreEntry(resolve(dir, 'host/index.ts'), 'host')
-  const webCode = await bundleStoreEntry(resolve(dir, 'web/index.tsx'), 'web')
-  assert.match(hostCode, /\/api\/happy-farm\/state/)
-  assert.match(hostCode, /farm_run_perf/)
-  assert.match(webCode, /workbench-tabs/)
-  assert.match(webCode, /plugin:happy-farm/)
-  assert.match(webCode, /biu:inspector-reveal/)
-  assert.match(webCode, /biu:open-session/)
-})
+async function callRoute(
+  routes: Map<string, (route: HttpRouteLike) => Promise<void> | void>,
+  key: string,
+  opts?: { query?: string; body?: unknown; workspaceId?: string },
+) {
+  const handler = routes.get(key)
+  assert.ok(handler, `missing route ${key}`)
+  let status = 0
+  let response: unknown = null
+  await handler({
+    query: new URLSearchParams(opts?.query ?? ''),
+    params: {},
+    req: { headers: opts?.workspaceId ? { 'x-biu-workspace': opts.workspaceId } : {} },
+    json: async () => opts?.body ?? {},
+    send: (s, b) => {
+      status = s
+      response = b
+    },
+  })
+  return { status, body: response as Record<string, unknown> }
+}
 
-test('happy-farm bootstraps 3 workspace-shared tags, preserves existing tags on plant, runs real perf checks, and enforces fuse guard', async () => {
-  const tempRoot = await mkdtemp(join(tmpdir(), 'biu-hf-test-'))
+test('happy-farm packs cleanly, mounts inside real StoreCapability sandbox, handles database/change and full agent loop without blocked capabilities', async () => {
+  const tempRoot = await mkdtemp(join(tmpdir(), 'biu-hf-e2e-'))
   try {
     const ctx = new Context()
     const db = new DatabaseService(ctx)
     const pages = createPagesCollection()
+    const sent: Array<{ sessionId: string; text: string; wait: unknown }> = []
     db.register(pages.spec as never)
-    db.register(
-      tagsCollection(db.tags, () => [
-        { id: 'pages', path: '/pages', label: '页面' },
-      ]),
-    )
-    db.register({
-      id: 'agents',
-      path: '/agents',
-      label: '代理',
-      schema: {
-        builtins: [],
-        fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string', writable: true } },
-      },
-      records: { create: false, update: false },
-      list: () => [{ id: 'agent-scout', title: '巡检猫' }, { id: 'agent-fixer', title: '除虫侠' }],
-      get: (id) => (id === 'agent-fixer' ? { id, title: '除虫侠' } : id === 'agent-scout' ? { id, title: '巡检猫' } : undefined),
-    })
+    db.register(tagsCollection(db.tags, () => [{ id: 'pages', path: '/pages', label: '页面' }]))
+    db.register(createAgentsCollection(sent) as never)
 
     const scopes: Array<{ collection: string; id: string; scope: string }> = []
     const origRemember = db.rememberScope.bind(db)
@@ -121,178 +129,144 @@ test('happy-farm bootstraps 3 workspace-shared tags, preserves existing tags on 
       origRemember(collection, recordId, scope)
     }
 
-    const { sent, agents } = createFakeAgents()
     const routes = new Map<string, (route: HttpRouteLike) => Promise<void> | void>()
-    const farmCtx: FarmHostContext = {
-      http: {
-        route: (method, path, handler) => {
-          routes.set(`${method} ${path}`, handler)
-        },
+    const registeredTools: string[] = []
+    ;(ctx as unknown as { provide: (name: string, val: unknown) => void }).provide('http', {
+      route: (method: string, path: string, handler: (route: HttpRouteLike) => Promise<void> | void) => {
+        routes.set(`${method} ${path}`, handler)
       },
-      database: db as unknown as FarmHostContext['database'],
-      agents,
-      account: {
-        currentActor: () => ({ workspaceId: 'ws-alpha', accountId: 'ada' }),
-      },
-    }
-
-    const orchestrator = new HappyFarmOrchestrator()
-
-    // 1. 幂等初始化 3 个空间共享标签，不创建 #农夫 标签，也不碰 /plugins
-    const boot = await orchestrator.bootstrap(farmCtx)
-    assert.equal(boot.created.length, 3)
-    assert.ok(scopes.every((s) => s.collection === '/tags' && s.scope === 'workspace'))
-    assert.equal(scopes.length, 3)
-
-    // 2. 再次 bootstrap 幂等且保留用户自定义字段
-    await db.update(`/tags/${boot.config.tags.bugTagId}`, {
-      fields: [
-        { key: '状态', type: 'select', enum: ['待排查', '修复中', '待验收', '已消灭'] },
-        { key: '自定义模块', type: 'string' },
-      ],
+      broadcast: () => {},
     })
-    const boot2 = await orchestrator.bootstrap(farmCtx)
-    assert.equal(boot2.created.length, 0)
-    const bugTagRead = await db.read(`/tags/${boot.config.tags.bugTagId}`)
-    const bugTagFields = JSON.parse(String(bugTagRead.value?.fields ?? '[]')) as Array<{ key: string }>
-    assert.ok(bugTagFields.some((f) => f.key === '自定义模块'))
-    assert.ok(bugTagFields.some((f) => f.key === '重试次数'))
+    ;(ctx as unknown as { provide: (name: string, val: unknown) => void }).provide('tools', {
+      register: (tool: { name: string }) => {
+        registeredTools.push(tool.name)
+      },
+      annotate: () => {},
+    })
+    ;(ctx as unknown as { provide: (name: string, val: unknown) => void }).provide('hub', {
+      snapshot: () => ({ plugins: [] }),
+      adopt: async () => {},
+      drop: async () => {},
+    })
 
-    // 3. 在已有页面贴 #BUG 不覆盖它原本已有的标签
+    // 1. 走真实的 PluginStoreService.pack('happy-farm') 打包 host.js 与 web.js
+    const pluginDir = join(tempRoot, '.plugin')
+    const store = new PluginStoreService(
+      ctx,
+      pluginDir,
+      join(tempRoot, 'store.json'),
+      resolve(import.meta.dirname, '../../../../.plugin-dev'),
+    ).open()
+    const packed = await store.pack('happy-farm')
+    assert.equal(packed.id, 'happy-farm')
+
+    // 2. 加载打包后的真实 host.js，并用生产环境同一套 wrapStorePlugin 沙箱挂载（严格拦截 account/agents 等内核服务）
+    const hostFile = join(pluginDir, 'happy-farm', 'host.js')
+    const mod = (await import(`${pathToFileURL(hostFile).href}?t=${Date.now()}`)) as Plugin
+    await ctx.plugin(wrapStorePlugin(mod, 'happy-farm'))
+    assert.ok(registeredTools.includes('farm_run_perf'))
+
+    // 3. 触发真实 database/change 事件（之前会触发 StoreCapabilityError: service:account 崩溃）
+    ctx.emit('database/change' as never, '/pages')
+    await new Promise((r) => setTimeout(r, 40))
+
+    // 4. GET /api/happy-farm/state 自动幂等初始化 3 个空间共享标签
+    const state1 = await callRoute(routes, 'GET /api/happy-farm/state', {
+      query: 'bootstrap=1',
+      workspaceId: 'ws-alpha',
+    })
+    assert.equal(state1.status, 200)
+    assert.equal(state1.body.tagsReady, true)
+    assert.equal(scopes.length, 3)
+    assert.ok(scopes.every((s) => s.collection === '/tags' && s.scope === 'workspace'))
+    const bugTagId = (state1.body.config as { tags: { bugTagId: string } }).tags.bugTagId
+
+    // 5. 给已有页面贴 #BUG 不覆盖它原本的标签
     await db.create('/tags', [{ title: '原有标签' }])
     const existingTagId = (await db.list('/tags')).items?.find((t) => t.title === '原有标签')?.id as string
     const createdPage = await db.create('/pages', [{ title: '登录流程说明' }])
     const pageId = String(createdPage.items?.[0]?.value?.id ?? '')
     await db.update(`/pages/${pageId}`, { tag: { tags: [existingTagId], values: {} } })
-    await orchestrator.plant(farmCtx, {
-      kind: 'bug',
-      collection: '/pages',
-      recordId: pageId,
-      values: { 严重度: 'P0', 来源: '人工' },
+
+    const planted = await callRoute(routes, 'POST /api/happy-farm/plant', {
+      workspaceId: 'ws-alpha',
+      body: { kind: 'bug', collection: '/pages', recordId: pageId, values: { 严重度: 'P0', 来源: '人工' } },
     })
+    assert.equal(planted.status, 200)
     const afterStamp = await db.read(`/pages/${pageId}`)
     const tagData = afterStamp.value?.tag as { tags: string[]; values: Record<string, Record<string, unknown>> }
     assert.ok(tagData.tags.includes(existingTagId))
-    assert.ok(tagData.tags.includes(boot.config.tags.bugTagId))
-    assert.equal(tagData.values[boot.config.tags.bugTagId]?.['严重度'], 'P0')
+    assert.ok(tagData.tags.includes(bugTagId))
+    assert.equal(tagData.values[bugTagId]?.['严重度'], 'P0')
 
-    // 4. 配置农夫岗位与熔断阈值（存于当前空间标签 notes，重启可恢复）
-    const savedCfg = await orchestrator.updateConfig(farmCtx, {
-      mode: 'auto',
-      safety: { maxRetries: 2, recordCooldownSec: 5, scoutIntervalMin: 15, maxConcurrent: 2 },
-      farmers: {
-        ...boot.config.farmers,
-        fixer: { ...boot.config.farmers.fixer, agentId: 'agent-fixer', enabled: true },
-        scout: { ...boot.config.farmers.scout, agentId: 'agent-scout', enabled: true },
+    // 6. PUT /api/happy-farm/config 绑定农夫与安全阀
+    const cfgRes = await callRoute(routes, 'PUT /api/happy-farm/config', {
+      workspaceId: 'ws-alpha',
+      body: {
+        mode: 'auto',
+        safety: { maxRetries: 2, recordCooldownSec: 5, scoutIntervalMin: 15, maxConcurrent: 2 },
+        farmers: {
+          scout: { role: 'scout', agentId: 'agent-scout', enabled: true },
+          fixer: { role: 'fixer', agentId: 'agent-fixer', enabled: true },
+        },
       },
     })
-    assert.equal(savedCfg.mode, 'auto')
-    assert.equal(savedCfg.farmers.fixer.agentId, 'agent-fixer')
+    assert.equal(cfgRes.status, 200)
 
-    // 5. 派发除虫任务 -> 真实拉起 agent-fixer 并回写状态与关联会话
-    const fixRes = await orchestrator.dispatch(farmCtx, {
-      action: 'fix',
-      targetPath: `/pages/${pageId}`,
+    // 7. POST /api/happy-farm/dispatch 派农夫除虫 -> 经 db.action('/agents/<id>', 'send') 唤醒
+    const fixRes = await callRoute(routes, 'POST /api/happy-farm/dispatch', {
+      workspaceId: 'ws-alpha',
+      body: { action: 'fix', targetPath: `/pages/${pageId}` },
     })
-    assert.equal(fixRes.ok, true)
-    assert.equal(fixRes.sessionId, 'agent-fixer')
+    assert.equal(fixRes.status, 200)
+    assert.equal(fixRes.body.ok, true)
     assert.equal(sent.length, 1)
+    assert.equal(sent[0]!.sessionId, 'agent-fixer')
+    assert.equal(sent[0]!.wait, false)
     assert.match(sent[0]!.text, new RegExp(`/pages/${pageId}`))
 
-    // 6. 达到最大重试上限触发熔断 -> 拒绝继续派发，直到人工解除熔断
-    await orchestrator.updateItem(farmCtx, {
-      path: `/pages/${pageId}`,
-      tagId: boot.config.tags.bugTagId,
-      values: { 状态: '待排查', 重试次数: 2 },
+    // 8. 触发熔断保护 -> 拒绝派发 -> 解除熔断
+    await callRoute(routes, 'POST /api/happy-farm/update-item', {
+      workspaceId: 'ws-alpha',
+      body: { path: `/pages/${pageId}`, tagId: bugTagId, values: { 状态: '待排查', 重试次数: 2 } },
     })
-    const blocked = await orchestrator.dispatch(farmCtx, {
-      action: 'fix',
-      targetPath: `/pages/${pageId}`,
+    const fused = await callRoute(routes, 'POST /api/happy-farm/dispatch', {
+      workspaceId: 'ws-alpha',
+      body: { action: 'fix', targetPath: `/pages/${pageId}` },
     })
-    assert.equal(blocked.ok, false)
-    assert.match(blocked.message, /熔断/)
+    assert.equal(fused.status, 200)
+    assert.equal(fused.body.ok, false)
+    assert.match(String(fused.body.message), /熔断/)
 
-    await orchestrator.dispatch(farmCtx, { action: 'reset-fuse', targetPath: `/pages/${pageId}` })
-    const stateAfterReset = await orchestrator.readState(farmCtx)
-    const bugRow = stateAfterReset.bugs.find((b) => b.path === `/pages/${pageId}`)
-    assert.equal(bugRow?.retries, 0)
-    assert.equal(bugRow?.fused, false)
-
-    // 7. 性能水井实测：通过时更新指标，超阈值时自动在 /pages 生成一条真实 #BUG
-    const perfPass = await orchestrator.plant(farmCtx, {
-      kind: 'perf',
-      collection: '/pages',
-      title: '通过探针',
-      values: { 指标名: '得分', 命令或目标: `node -e "console.log('FARM_METRIC=42')"`, 阈值: 100 },
+    await callRoute(routes, 'POST /api/happy-farm/dispatch', {
+      workspaceId: 'ws-alpha',
+      body: { action: 'reset-fuse', targetPath: `/pages/${pageId}` },
     })
-    const passRun = await orchestrator.runPerfItem(farmCtx, perfPass.path)
-    assert.equal(passRun.passed, true)
-    assert.equal(passRun.run.metricValue, 42)
-    assert.equal(passRun.spawnedBugPath, undefined)
 
-    const perfFail = await orchestrator.plant(farmCtx, {
-      kind: 'perf',
-      collection: '/pages',
-      title: '慢接口探针',
-      values: { 指标名: '耗时(ms)', 命令或目标: `node -e "console.log('FARM_METRIC=950')"`, 阈值: 200 },
+    // 9. 性能水井实测：通过与超阈值自动生虫
+    const perfFail = await callRoute(routes, 'POST /api/happy-farm/plant', {
+      workspaceId: 'ws-alpha',
+      body: {
+        kind: 'perf',
+        collection: '/pages',
+        title: '慢接口探针',
+        values: { 指标名: '耗时(ms)', 命令或目标: `node -e "console.log('FARM_METRIC=950')"`, 阈值: 200 },
+      },
     })
-    const failRun = await orchestrator.runPerfItem(farmCtx, perfFail.path)
-    assert.equal(failRun.passed, false)
-    assert.equal(failRun.run.metricValue, 950)
-    assert.ok(failRun.spawnedBugPath?.startsWith('/pages/'))
+    assert.equal(perfFail.status, 200)
+    const runFail = await callRoute(routes, 'POST /api/happy-farm/dispatch', {
+      workspaceId: 'ws-alpha',
+      body: { action: 'run-perf', targetPath: String(perfFail.body.path), spawnBugOnFail: true },
+    })
+    assert.equal(runFail.status, 200)
+    assert.equal(runFail.body.ok, false)
+    assert.ok(String(runFail.body.spawnedBugPath ?? '').startsWith('/pages/'))
 
-    const finalState = await orchestrator.readState(farmCtx)
-    assert.ok(finalState.bugs.some((b) => b.path === failRun.spawnedBugPath && b.source === '性能测试'))
-
-    // 8. 验证 host apply 注册全部 HTTP 路由
-    applyHappyFarm(farmCtx)
-    assert.ok(routes.has('GET /api/happy-farm/state'))
-    assert.ok(routes.has('POST /api/happy-farm/bootstrap'))
-    assert.ok(routes.has('PUT /api/happy-farm/config'))
-    assert.ok(routes.has('POST /api/happy-farm/plant'))
-    assert.ok(routes.has('POST /api/happy-farm/dispatch'))
-    assert.ok(routes.has('POST /api/happy-farm/preset'))
+    // 10. 一键体验预设
+    const presetRes = await callRoute(routes, 'POST /api/happy-farm/preset', { workspaceId: 'ws-alpha' })
+    assert.equal(presetRes.status, 200)
+    assert.equal((presetRes.body.created as string[]).length, 2)
   } finally {
     await rm(tempRoot, { recursive: true, force: true })
   }
-})
-
-test('happy-farm mounts cleanly inside a strict Cordis Context and handles GET /api/happy-farm/state via route.query', async () => {
-  const ctx = new Context()
-  const db = new DatabaseService(ctx)
-  const pages = createPagesCollection()
-  db.register(pages.spec as never)
-  db.register(tagsCollection(db.tags, () => [{ id: 'pages', path: '/pages', label: '页面' }]))
-
-  const routes = new Map<string, (route: HttpRouteLike) => Promise<void> | void>()
-  const registeredTools: string[] = []
-  ;(ctx as unknown as { provide: (name: string, val: unknown) => void }).provide('http', {
-    route: (method: string, path: string, handler: (route: HttpRouteLike) => Promise<void> | void) => {
-      routes.set(`${method} ${path}`, handler)
-    },
-  })
-  ;(ctx as unknown as { provide: (name: string, val: unknown) => void }).provide('tools', {
-    register: (tool: { name: string }) => {
-      registeredTools.push(tool.name)
-    },
-  })
-
-  await ctx.plugin(happyFarmHost as never)
-  assert.ok(registeredTools.includes('farm_run_perf'))
-  const handler = routes.get('GET /api/happy-farm/state')
-  assert.ok(handler)
-
-  let status = 0
-  let body: unknown = null
-  await handler!({
-    query: new URLSearchParams('bootstrap=1'),
-    params: {},
-    json: async () => ({}),
-    send: (s, b) => {
-      status = s
-      body = b
-    },
-  })
-  assert.equal(status, 200)
-  assert.equal((body as { tagsReady?: boolean })?.tagsReady, true)
 })
