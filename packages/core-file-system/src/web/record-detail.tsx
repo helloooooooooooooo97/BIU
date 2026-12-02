@@ -514,7 +514,7 @@ export function RecordDetail({
                   onChange={(next) => {
                     void writePatch(selected, { emoji: next })
                   }}
-                  locked={readOnly}
+                  locked={readOnly || !schema.fields.emoji?.writable}
                 />
                 </div>
                 <div className="fsdb-detail-title-row">

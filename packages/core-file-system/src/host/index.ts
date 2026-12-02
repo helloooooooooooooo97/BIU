@@ -205,15 +205,20 @@ function collectionBatchPermissionsCap(spec: CollectionSpec): boolean {
 }
 
 function schemaFor(spec: CollectionSpec): CollectionSchema {
-  const contentField = spec.schema.contentField ?? 'content'
-  const raw = withBuiltinFields(spec.schema.fields, contentField, 'title')
+  const raw = withBuiltinFields(
+    spec.schema?.fields ?? {},
+    spec.schema?.contentField,
+    spec.schema?.labelField ?? 'title',
+    spec.schema?.builtins,
+  )
+  const contentField = spec.schema?.contentField ?? (raw.content ? 'content' : undefined)
   const fields: CollectionFields = { ...raw }
   for (const [key, field] of Object.entries(raw)) {
     fields[key] = field.computed ? { ...field, writable: false } : field
   }
   const share = collectionShareCap(spec)
   const batchPermissions = collectionBatchPermissionsCap(spec)
-  let columns = ensureColumn(spec.schema.columns, 'tag')
+  let columns = fields.tag ? ensureColumn(spec.schema.columns, 'tag') : spec.schema.columns
   if (share) {
     fields.shareScope = {
       type: 'select',
@@ -238,7 +243,7 @@ function schemaFor(spec: CollectionSpec): CollectionSchema {
   return {
     ...spec.schema,
     labelField: 'title',
-    contentField,
+    ...(contentField ? { contentField } : {}),
     fields,
     columns,
     actions: (spec.actions ?? []).map(publicAction),
@@ -265,6 +270,9 @@ function assertRecordCaps(spec: CollectionSpec) {
 }
 
 function collectionCaps(spec: CollectionSpec) {
+  const schema = schemaFor(spec)
+  const bodyKey = schema.contentField
+  const hasContent = Boolean(bodyKey && schema.fields[bodyKey])
   return [
     'list',
     'read',
@@ -272,7 +280,7 @@ function collectionCaps(spec: CollectionSpec) {
     spec.records?.create && spec.create ? 'create' : null,
     spec.records?.delete && spec.remove ? 'delete' : null,
     spec.actions?.length ? 'action' : null,
-    'content',
+    hasContent ? 'content' : null,
   ].filter(Boolean)
 }
 
@@ -2068,13 +2076,17 @@ export class DatabaseService extends Service implements Database {
   }
 
   private applyMetaOverlay(spec: CollectionSpec, row: DbRecord): DbRecord {
+    const schema = schemaFor(spec)
+    const wantEmoji = Boolean(schema.fields.emoji)
+    const wantSortOrder = Boolean(schema.fields.sortOrder)
+    if (!wantEmoji && !wantSortOrder) return row
     const stamp = spec.path === TAGS_COLLECTION_PATH ? parseStampRecordId(row.id) : null
     const meta = this.tags.recordMeta(stamp?.collection ?? spec.path, stamp?.recordId ?? row.id)
     if (!meta) return row
     return {
       ...row,
-      ...(meta.emoji !== null ? { emoji: meta.emoji } : {}),
-      ...(meta.sortOrder !== null ? { sortOrder: meta.sortOrder } : {}),
+      ...(wantEmoji && meta.emoji !== null ? { emoji: meta.emoji } : {}),
+      ...(wantSortOrder && meta.sortOrder !== null ? { sortOrder: meta.sortOrder } : {}),
     }
   }
 
@@ -2401,6 +2413,9 @@ export class DatabaseService extends Service implements Database {
       }
       let next: DbRecord = { ...this.decorateRecord(spec, current) }
       if ('tag' in raw) {
+        if (!schema.fields.tag?.writable || schema.fields.tag.computed) {
+          throw new Error(`field not writable: tag`)
+        }
         const nextSchema = coerce(schema.fields.tag, raw.tag)
         next = { ...next, tag: this.persistRecordTag(spec, current.id, nextSchema, next) }
       }
@@ -2672,10 +2687,12 @@ export class DatabaseService extends Service implements Database {
       const banner = banners[sourceIndex]
       if (banner !== undefined) this.tags.writeRecordBanner(spec.path, record.id, banner)
       const input = payloads[index] ?? records[sourceIndex] ?? record
-      if ('emoji' in input || 'sortOrder' in input) {
+      const writeEmoji = Boolean(schema.fields.emoji && 'emoji' in input)
+      const writeSortOrder = Boolean(schema.fields.sortOrder && 'sortOrder' in input)
+      if (writeEmoji || writeSortOrder) {
         this.tags.writeRecordMeta(spec.path, record.id, {
-          ...('emoji' in input ? { emoji: String(input.emoji ?? '') } : {}),
-          ...('sortOrder' in input ? { sortOrder: String(input.sortOrder ?? '') } : {}),
+          ...(writeEmoji ? { emoji: String(input.emoji ?? '') } : {}),
+          ...(writeSortOrder ? { sortOrder: String(input.sortOrder ?? '') } : {}),
         })
       }
       if (schema.fields.tag) {

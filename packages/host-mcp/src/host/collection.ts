@@ -127,6 +127,7 @@ export function mcpCollection(mcp: McpService): CollectionSpec {
     },
     records: { update: true, create: true, delete: true, allocateId: false },
     schema: {
+      builtins: ['appearance', 'tag', 'audit'],
       columns: ['title', 'transport', 'status', 'activationScope', 'enabled', 'command', 'args', 'url', 'toolCount', 'totalToolCount', 'allow', 'deny', 'error'],
       fields: {
         title: {

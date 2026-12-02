@@ -6,12 +6,16 @@ import { AgentDbCompact } from './agent-payload.ts'
 const pack = new AgentDbCompact()
 
 function notesSchema(): CollectionSchema {
-  const fields = withBuiltinFields({
-    ...REQUIRED_RECORD_FIELDS,
-    title: { type: 'string', writable: true },
-    status: { type: 'string', writable: true, enum: ['open', 'done'], description: 'open 或 done' },
-    pinned: { type: 'boolean' },
-  })
+  const fields = withBuiltinFields(
+    {
+      title: { type: 'string', writable: true },
+      status: { type: 'string', writable: true, enum: ['open', 'done'], description: 'open 或 done' },
+      pinned: { type: 'boolean' },
+    },
+    'content',
+    'title',
+    ['all'],
+  )
   for (const [key, field] of Object.entries(fields)) {
     fields[key] = field.computed ? { ...field, writable: false } : field
   }
@@ -46,9 +50,34 @@ test('compact schema drops identical builtins and user-only actions', () => {
   assert.deepEqual((compact.fields as Record<string, unknown>).pinned, { type: 'boolean' })
   assert.equal(compact.labelField, undefined)
   assert.equal(compact.contentField, undefined)
+  assert.deepEqual(compact.builtins, [
+    'emoji',
+    'parentId',
+    'sortOrder',
+    'dependsOn',
+    'createdBy',
+    'updatedBy',
+    'views',
+    'propViews',
+    'layouts',
+    'content',
+  ])
   const actions = compact.actions as Array<{ id: string }>
   assert.equal(actions.some((item) => item.id === 'pin'), true)
   assert.equal(actions.some((item) => item.id === 'uiOnly'), false)
+})
+
+test('compact schema omits builtins list for minimal collections', () => {
+  const fields = withBuiltinFields({
+    title: { type: 'string', writable: true },
+    code: { type: 'string', writable: true },
+  })
+  const compact = pack.schema({
+    labelField: 'title',
+    fields,
+  })
+  assert.equal('builtins' in compact, false)
+  assert.deepEqual(Object.keys((compact.fields as Record<string, unknown>) ?? {}), ['code'])
 })
 
 test('compact schema keeps overrides of builtin labels', () => {

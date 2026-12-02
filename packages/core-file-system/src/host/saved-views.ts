@@ -1176,6 +1176,7 @@ export function viewsCollection(
     },
     records: { update: true, create: true, delete: true, allocateId: false },
     schema: {
+      builtins: ['appearance', 'audit'],
       columns: ['title', 'table', 'mode', 'locked', 'sortField', 'sortDir', 'query', 'groupBy', 'pageSize'],
       fields: {
         title: { type: 'string', label: '视图', writable: true },

@@ -1,4 +1,6 @@
 import {
+  BUILTIN_FIELDS,
+  OPTIONAL_BUILTIN_FIELD_KEYS,
   withBuiltinFields,
   type CollectionActionInfo,
   type CollectionSchema,
@@ -7,18 +9,27 @@ import {
 import { TAGS_COLLECTION_PATH } from '../paths.ts'
 
 const LIST_META_KEYS = new Set(['createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+const OPTIONAL_BUILTIN_SET = new Set<string>(OPTIONAL_BUILTIN_FIELD_KEYS)
 
 /** 把 File System 工具回包压成 Agent 用的短 JSON；网页 API 不走这里。 */
 export class AgentDbCompact {
   readonly statBlurb =
-    '查看路径元数据。根目录列出表。表路径返回相对默认的 schema：每张表都有 id、title（标题）、createdAt、updatedAt、emoji、tags、tag、parentId（父级）、dependsOn、createdBy（唯一创建人，系统自记不可写）、updatedBy（编辑人列表，系统自记不可写，多人先后编辑会追加）；正文默认字段 content（file，用 db_content）。fields 只含本表多出来的列，或覆盖了这些默认的列；可写列可能带 example，按 example 的形状写（数组不要先 stringify，除非 example 本身是 JSON 字符串）。标签属性列 key 为 tag::<标签id>::<字段key>。caps 表示能否 list/read/update/create/delete/action/content。'
+    '查看路径元数据。根目录列出表。表路径返回相对最小内核的 schema：每张表必有 id、title（标题）、createdAt、updatedAt；可选通用字段（content、emoji、tag、parentId、sortOrder、dependsOn、createdBy、updatedBy、views、propViews、layouts）按表启用，未改写默认定义的列在 builtins 数组中，其余业务列或覆盖了默认定义的列在 fields 中；可写列可能带 example，按 example 的形状写（数组不要先 stringify，除非 example 本身是 JSON 字符串）。标签属性列 key 为 tag::<标签id>::<字段key>。caps 表示能否 list/read/update/create/delete/action/content。'
 
   schema(schema: CollectionSchema) {
     const defaults = this.defaultFields(schema)
     const fields: Record<string, unknown> = {}
+    const builtins: string[] = []
     for (const [key, field] of Object.entries(schema.fields)) {
-      const builtin = defaults[key]
-      if (key !== 'tag' && builtin && this.specsMatch(field, builtin)) continue
+      const coreDefault = defaults[key]
+      if (coreDefault && this.specsMatch(field, coreDefault)) continue
+      const optionalDefault = OPTIONAL_BUILTIN_SET.has(key)
+        ? BUILTIN_FIELDS[key as keyof typeof BUILTIN_FIELDS]
+        : undefined
+      if (key !== 'tag' && optionalDefault && this.specsMatch(field, optionalDefault)) {
+        builtins.push(key)
+        continue
+      }
       fields[key] = this.field(key, field)
     }
     const actions = (schema.actions ?? []).map((item) => this.action(item)).filter(Boolean)
@@ -26,6 +37,7 @@ export class AgentDbCompact {
     if (schema.labelField && schema.labelField !== 'title') out.labelField = schema.labelField
     if (schema.contentField && schema.contentField !== 'content') out.contentField = schema.contentField
     if (schema.parentField) out.parentField = schema.parentField
+    if (builtins.length) out.builtins = builtins
     if (Object.keys(fields).length) out.fields = fields
     if (actions.length) out.actions = actions
     return out
@@ -320,8 +332,7 @@ export class AgentDbCompact {
 
   private defaultFields(schema: CollectionSchema) {
     const labelField = schema.labelField ?? 'title'
-    const contentField = schema.contentField ?? 'content'
-    const raw = withBuiltinFields({}, contentField, labelField)
+    const raw = withBuiltinFields({}, undefined, labelField)
     const fields = { ...raw }
     for (const [key, field] of Object.entries(raw)) {
       fields[key] = field.computed ? { ...field, writable: false } : field

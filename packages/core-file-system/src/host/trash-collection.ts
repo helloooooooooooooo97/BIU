@@ -92,6 +92,7 @@ export function trashCollection(store: TrashStore, hooks?: () => AssetGcHooks): 
     },
     records: { update: false, create: false, delete: false },
     schema: {
+      builtins: ['appearance'],
       columns: ['title', 'table', 'deletedAt'],
       fields: {
         title: { type: 'string', label: '标题' },

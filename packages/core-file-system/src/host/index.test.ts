@@ -56,6 +56,7 @@ function notesCollection(): CollectionSpec {
     view: { moduleId: 'notes-2', route: '/notes-2', title: '笔记2号', order: 40 },
     schema: {
       labelField: 'title',
+      builtins: ['all'],
       fields: {
         ...REQUIRED_RECORD_FIELDS,
         title: { type: 'string', writable: true },
@@ -1820,7 +1821,7 @@ test('tag catalog is workspace-wide and collect uses sqlite stamps', async () =>
   db.register({
     id: 'pages',
     path: '/pages',
-    schema: { fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string', writable: true } } },
+    schema: { builtins: ['tag'], fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string', writable: true } } },
     records: { update: true },
     list: () => [...pages.values()] as { id: string }[],
     get: (id) => pages.get(id) as { id: string } | undefined,
@@ -1868,7 +1869,7 @@ test('tag list filter asks the collection only for stamped ids', async () => {
   db.register({
     id: 'notes',
     path: '/notes',
-    schema: { fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string', writable: true } } },
+    schema: { builtins: ['tag'], fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string', writable: true } } },
     records: { update: true },
     list: (query) => {
       listed = query?.ids
@@ -1904,7 +1905,7 @@ test('tag schema can be written on tables that cannot update other fields', asyn
     id: 'plugins',
     path: '/plugins',
     label: '插件',
-    schema: { fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string' } } },
+    schema: { builtins: ['tag', 'appearance'], fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string' } } },
     records: { update: false, delete: true },
     list: () => [...rows.values()] as { id: string }[],
     get: (id) => (rows.get(id) as { id: string } | undefined) ?? null,
@@ -2043,7 +2044,7 @@ test('db_update page tag stores flat property values on the stamp', async () => 
   db.register({
     id: 'pages',
     path: '/pages',
-    schema: { fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string', writable: true } } },
+    schema: { builtins: ['tag'], fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string', writable: true } } },
     records: { update: true },
     list: () => [...pages.values()] as { id: string }[],
     get: (id) => pages.get(id) as { id: string } | undefined,
@@ -2115,7 +2116,7 @@ test('sandbox patch writes only the current record and this tag', async () => {
   db.register({
     id: 'pages',
     path: '/pages',
-    schema: { fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string', writable: true } } },
+    schema: { builtins: ['tag'], fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string', writable: true } } },
     records: { update: true },
     list: () => [...pages.values()] as { id: string }[],
     get: (id) => pages.get(id) as { id: string } | undefined,
@@ -2814,7 +2815,7 @@ test('index rows follow the user records each person can read and omit share', a
   db.register({
     id: 'pages',
     path: '/pages',
-    schema: { fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string', writable: true } } },
+    schema: { builtins: ['tag'], fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string', writable: true } } },
     records: { create: true, update: true },
     list: () => [...pages.values()],
     get: (id) => pages.get(id) ?? null,
@@ -3102,6 +3103,7 @@ test('builtin plugins stay visible in the workspace plugin list', async () => {
     path: '/plugins',
     schema: {
       labelField: 'title',
+      builtins: ['audit'],
       fields: {
         ...REQUIRED_RECORD_FIELDS,
         title: { type: 'string' },
@@ -3235,6 +3237,7 @@ test('a member sandbox is private until the owner shares it, and start/pack/unin
     path: '/plugins',
     schema: {
       labelField: 'title',
+      builtins: ['audit'],
       fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string' }, sandbox: { type: 'boolean' }, installed: { type: 'boolean' }, running: { type: 'boolean' } },
     },
     list: () => [...rows.values()],
@@ -3769,7 +3772,7 @@ test('db_doc view/write uses record sandbox files as assets', async () => {
   db.register({
     id: 'pages',
     path: '/pages',
-    schema: { labelField: 'title', fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string', writable: true } } },
+    schema: { labelField: 'title', builtins: ['recordViews'], fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string', writable: true } } },
     records: { update: true },
     list: () => [...rows.values()],
     get: (id) => rows.get(id) ?? null,
@@ -4182,4 +4185,157 @@ test('list filters by createdBy person overlay instead of treating all records a
   assert.equal(empty.kind, 'collection')
   if (empty.kind !== 'collection') return
   assert.deepEqual(empty.items.map((row) => row.id), ['p3'])
+})
+
+test('minimal collection omits optional builtin fields by default and rejects writes to disabled builtins', async () => {
+  const ctx = new Context()
+  const db = new DatabaseService(ctx)
+  const rows = new Map<string, Record<string, unknown>>([
+    ['k1', { id: 'k1', title: 'Minimal row', code: 'A1', createdAt: 100, updatedAt: 100 }],
+  ])
+  db.register({
+    id: 'keys',
+    path: '/keys',
+    label: '密钥',
+    schema: {
+      labelField: 'title',
+      fields: {
+        ...REQUIRED_RECORD_FIELDS,
+        title: { type: 'string', writable: true },
+        code: { type: 'string', writable: true },
+      },
+    },
+    records: { update: true },
+    list: () => [...rows.values()] as DbRecord[],
+    get: (id) => (rows.get(id) as DbRecord | undefined) ?? null,
+    update: (id, patch) => {
+      const next = { ...rows.get(id), ...patch, id }
+      rows.set(id, next)
+      return next as DbRecord
+    },
+  })
+  db.register({
+    id: 'readonly-keys',
+    path: '/readonly-keys',
+    label: '只读密钥',
+    schema: {
+      labelField: 'title',
+      fields: {
+        ...REQUIRED_RECORD_FIELDS,
+        title: { type: 'string' },
+      },
+    },
+    records: { update: false },
+    list: () => [{ id: 'r1', title: 'Readonly' }],
+    get: (id) => (id === 'r1' ? { id: 'r1', title: 'Readonly' } : null),
+  })
+
+  const stat = await db.stat('/keys')
+  assert.equal(stat.kind, 'collection')
+  if (stat.kind !== 'collection') return
+  assert.deepEqual(
+    Object.keys(stat.schema.fields).sort(),
+    ['code', 'createdAt', 'id', 'shareRole', 'shareScope', 'title', 'updatedAt'],
+  )
+  assert.equal(stat.schema.contentField, undefined)
+  assert.equal(stat.caps.includes('content'), false)
+
+  const read = await db.read('/keys/k1')
+  assert.equal(read.kind, 'record')
+  if (read.kind !== 'record') return
+  assert.equal('tag' in read.value, false)
+  assert.equal('emoji' in read.value, false)
+  assert.equal('parentId' in read.value, false)
+  assert.equal('sortOrder' in read.value, false)
+  assert.equal('dependsOn' in read.value, false)
+  assert.equal('createdBy' in read.value, false)
+  assert.equal('updatedBy' in read.value, false)
+  assert.equal('views' in read.value, false)
+  assert.equal('propViews' in read.value, false)
+  assert.equal('layouts' in read.value, false)
+
+  await assert.rejects(() => db.update('/keys/k1', { emoji: '🔑' }), /unknown field|not writable/)
+  await assert.rejects(() => db.update('/keys/k1', { tag: { tags: ['t1'], values: {} } }), /unknown field|not writable/)
+  await assert.rejects(() => db.update('/keys/k1', { sortOrder: 1 }), /unknown field|not writable/)
+  await assert.rejects(() => db.update('/readonly-keys/r1', { emoji: '🔑' }), /not writable|cannot update/)
+  await assert.rejects(() => db.update('/readonly-keys/r1', { tag: { tags: ['t1'], values: {} } }), /not writable|cannot update/)
+})
+
+test('collections can opt into optional builtin fields by individual key, feature group, or boolean override object', async () => {
+  const ctx = new Context()
+  const db = new DatabaseService(ctx)
+  const items = new Map<string, Record<string, unknown>>([
+    ['i1', { id: 'i1', title: 'Item 1', createdAt: 100, updatedAt: 100 }],
+  ])
+  db.register({
+    id: 'single-opt',
+    path: '/single-opt',
+    schema: {
+      labelField: 'title',
+      builtins: ['emoji', 'tag'],
+      fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string', writable: true } },
+    },
+    records: { update: true },
+    list: () => [...items.values()] as DbRecord[],
+    get: (id) => (items.get(id) as DbRecord | undefined) ?? null,
+    update: (id, patch) => {
+      const next = { ...items.get(id), ...patch, id }
+      items.set(id, next)
+      return next as DbRecord
+    },
+  })
+  db.register({
+    id: 'group-opt',
+    path: '/group-opt',
+    schema: {
+      labelField: 'title',
+      builtins: ['tree', 'deps', 'audit'],
+      fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string', writable: true } },
+    },
+    list: () => [{ id: 'g1', title: 'Group 1' }],
+    get: (id) => (id === 'g1' ? { id: 'g1', title: 'Group 1' } : null),
+  })
+  db.register({
+    id: 'override-opt',
+    path: '/override-opt',
+    schema: {
+      labelField: 'title',
+      builtins: { document: true, parentId: false, content: true },
+      fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string', writable: true } },
+    },
+    list: () => [{ id: 'o1', title: 'Override 1' }],
+    get: (id) => (id === 'o1' ? { id: 'o1', title: 'Override 1' } : null),
+  })
+
+  const singleStat = await db.stat('/single-opt')
+  assert.equal(singleStat.kind, 'collection')
+  if (singleStat.kind !== 'collection') return
+  assert.deepEqual(
+    Object.keys(singleStat.schema.fields).sort(),
+    ['createdAt', 'emoji', 'id', 'shareRole', 'shareScope', 'tag', 'title', 'updatedAt'],
+  )
+  await db.update('/single-opt/i1', { emoji: '✨' })
+  const singleRead = await db.read('/single-opt/i1')
+  assert.equal(singleRead.kind, 'record')
+  if (singleRead.kind !== 'record') return
+  assert.equal(singleRead.value.emoji, '✨')
+
+  const groupStat = await db.stat('/group-opt')
+  assert.equal(groupStat.kind, 'collection')
+  if (groupStat.kind !== 'collection') return
+  assert.deepEqual(
+    Object.keys(groupStat.schema.fields).sort(),
+    ['createdAt', 'createdBy', 'dependsOn', 'id', 'parentId', 'shareRole', 'shareScope', 'title', 'updatedAt', 'updatedBy'],
+  )
+
+  const overrideStat = await db.stat('/override-opt')
+  assert.equal(overrideStat.kind, 'collection')
+  if (overrideStat.kind !== 'collection') return
+  assert.equal('parentId' in overrideStat.schema.fields, false)
+  assert.equal('content' in overrideStat.schema.fields, true)
+  assert.equal('emoji' in overrideStat.schema.fields, true)
+  assert.equal('tag' in overrideStat.schema.fields, true)
+  assert.equal('views' in overrideStat.schema.fields, true)
+  assert.equal(overrideStat.schema.contentField, 'content')
+  assert.equal(overrideStat.caps.includes('content'), true)
 })

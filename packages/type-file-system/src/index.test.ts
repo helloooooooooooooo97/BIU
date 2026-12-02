@@ -1,6 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { allocateRecordId, asImageSrc, asImageSrcList, asAttachment, asAttachmentList, asPerson, asPersonList, appendPerson, personKey, actionVisibleToUser, BUILTIN_FIELDS, emptySchemaValue, isAllocatedRecordId, isAssignableRecordId, isEmptySchemaValue, hasCollectionDeleteQuery, isReservedSchemaFieldKey, isReservedSchemaFieldLabel, isSchemaFieldKey, matchSchemaField, normalizeSchemaPack, normalizeSchemaValue, parseAtomicFields, pruneSchemaValue, recordBuiltinValues, REQUIRED_RECORD_FIELD_KEYS, REQUIRED_RECORD_FIELDS, resolveSchemaFieldKey, retagSchemaValue, sanitizeRecordPatch, sanitizeTagValuesPatch, schemaSearchHaystack, TAG_PROPERTY_TYPES, withBuiltinFields, type CollectionSchema, type CollectionSchemaPack } from './index.ts'
+import { allocateRecordId, ALL_BUILTIN_RECORD_FIELDS, asImageSrc, asImageSrcList, asAttachment, asAttachmentList, asPerson, asPersonList, appendPerson, personKey, actionVisibleToUser, BUILTIN_FIELD_GROUPS, BUILTIN_FIELDS, CORE_RECORD_FIELD_KEYS, emptySchemaValue, isAllocatedRecordId, isAssignableRecordId, isEmptySchemaValue, hasCollectionDeleteQuery, isReservedSchemaFieldKey, isReservedSchemaFieldLabel, isSchemaFieldKey, matchSchemaField, normalizeSchemaPack, normalizeSchemaValue, OPTIONAL_BUILTIN_FIELD_KEYS, parseAtomicFields, pruneSchemaValue, recordBuiltinValues, REQUIRED_RECORD_FIELD_KEYS, REQUIRED_RECORD_FIELDS, resolveBuiltinFieldKeys, resolveSchemaFieldKey, retagSchemaValue, sanitizeRecordPatch, sanitizeTagValuesPatch, schemaSearchHaystack, TAG_PROPERTY_TYPES, withBuiltinFields, type CollectionSchema, type CollectionSchemaPack } from './index.ts'
 
 test('asImageSrc keeps http, data:image, and same-origin image paths', () => {
   assert.equal(asImageSrc('https://example.com/a.png'), 'https://example.com/a.png')
@@ -174,32 +174,75 @@ test('normalizeSchemaPack drops reserved or duplicate field names', () => {
   assert.deepEqual(pack?.fields.map((field) => field.key), ['complexity'])
 })
 
-test('withBuiltinFields always includes writable tag and strips tags', () => {
-  const fields = withBuiltinFields({
+test('withBuiltinFields defaults to minimal core and supports per-field and group opt-in', () => {
+  const minimal = withBuiltinFields({
     title: { type: 'string', writable: true },
-    parentId: { type: 'string', label: '父级', writable: true },
     tags: { type: 'multi-select', label: '标签', writable: true },
   })
-  assert.equal(fields.tag?.type, 'tag')
-  assert.equal(fields.tag?.writable, true)
-  assert.equal(fields.tag?.label, '标签')
-  assert.equal(fields.tags, undefined)
-  assert.equal(fields.emoji?.writable, true)
-  assert.equal(fields.parentId?.writable, true)
-  assert.equal(fields.parentId?.label, '父级')
-  assert.equal(fields.parentId?.type, 'ref')
-  assert.equal(fields.dependsOn?.type, 'multi-ref')
-  assert.equal(fields.dependsOn?.writable, true)
-  assert.equal(fields.dependsOn?.label, '依赖')
-  assert.equal(fields.createdBy?.type, 'person')
-  assert.equal(fields.createdBy?.writable, false)
-  assert.equal(fields.updatedBy?.type, 'person')
-  assert.equal(fields.updatedBy?.writable, false)
-  assert.equal(fields.updatedBy?.multiple, true)
-  assert.equal(fields.views?.writable, true)
-  assert.equal(fields.propViews?.writable, true)
-  assert.equal(fields.layouts?.writable, true)
-  assert.equal(fields.layouts?.label, '全局视图')
+  assert.deepEqual(Object.keys(minimal).sort(), ['createdAt', 'id', 'title', 'updatedAt'])
+  assert.equal(minimal.tags, undefined)
+  assert.equal(minimal.tag, undefined)
+  assert.equal(minimal.emoji, undefined)
+  assert.equal(minimal.parentId, undefined)
+  assert.equal(minimal.dependsOn, undefined)
+  assert.equal(minimal.views, undefined)
+  assert.equal(minimal.content, undefined)
+
+  // 显式声明在 fields 中的可选内置字段自动归一化启用
+  const explicit = withBuiltinFields({
+    title: { type: 'string', writable: true },
+    parentId: { type: 'string', label: '父批注', writable: true },
+  })
+  assert.equal(explicit.parentId?.type, 'ref')
+  assert.equal(explicit.parentId?.label, '父批注')
+  assert.equal(explicit.parentId?.writable, true)
+  assert.equal(explicit.dependsOn, undefined)
+
+  // 按功能组与单字段混用数组启用
+  const byArray = withBuiltinFields(
+    { title: { type: 'string', writable: true } },
+    'content',
+    'title',
+    ['appearance', 'tag', 'audit', 'dependsOn'],
+  )
+  assert.equal(byArray.emoji?.writable, true)
+  assert.equal(byArray.tag?.type, 'tag')
+  assert.equal(byArray.tag?.writable, true)
+  assert.equal(byArray.createdBy?.type, 'person')
+  assert.equal(byArray.createdBy?.writable, false)
+  assert.equal(byArray.updatedBy?.multiple, true)
+  assert.equal(byArray.dependsOn?.type, 'multi-ref')
+  assert.equal(byArray.parentId, undefined)
+  assert.equal(byArray.views, undefined)
+
+  // 按对象开关：先功能组，后单字段覆盖
+  const byObject = withBuiltinFields(
+    { title: { type: 'string', writable: true } },
+    'content',
+    'title',
+    { document: true, parentId: false, content: true },
+  )
+  assert.equal(byObject.emoji?.writable, true)
+  assert.equal(byObject.tag?.type, 'tag')
+  assert.equal(byObject.views?.writable, true)
+  assert.equal(byObject.propViews?.writable, true)
+  assert.equal(byObject.layouts?.label, '全局视图')
+  assert.equal(byObject.content?.type, 'file')
+  assert.equal(byObject.parentId, undefined)
+  assert.equal(byObject.dependsOn, undefined)
+
+  // 预设 all 覆盖全部可选通用字段
+  const all = withBuiltinFields(
+    { title: { type: 'string', writable: true } },
+    'content',
+    'title',
+    ['all'],
+  )
+  for (const key of OPTIONAL_BUILTIN_FIELD_KEYS) {
+    assert.ok(all[key], `expected optional builtin field ${key}`)
+  }
+  assert.deepEqual([...resolveBuiltinFieldKeys(['tree', 'deps'])].sort(), ['dependsOn', 'parentId'])
+  assert.ok(BUILTIN_FIELD_GROUPS.recordViews.includes('layouts'))
 })
 
 test('withBuiltinFields keeps 内容视图 even if a collection labels views as 视图', () => {
@@ -210,7 +253,7 @@ test('withBuiltinFields keeps 内容视图 even if a collection labels views as 
   assert.equal(fields.views?.label, '内容视图')
 })
 
-test('recordBuiltinValues fills required record columns', () => {
+test('recordBuiltinValues fills core and optionally filters by builtins', () => {
   assert.deepEqual(recordBuiltinValues({}), {
     createdAt: 0,
     updatedAt: 0,
@@ -222,6 +265,15 @@ test('recordBuiltinValues fills required record columns', () => {
     createdBy: null,
     updatedBy: null,
   })
+  assert.deepEqual(recordBuiltinValues({ createdAt: 10, emoji: '📄', parentId: 'p1' }, []), {
+    createdAt: 10,
+    updatedAt: 10,
+  })
+  assert.deepEqual(recordBuiltinValues({ createdAt: 10, emoji: '📄', parentId: 'p1' }, ['appearance']), {
+    createdAt: 10,
+    updatedAt: 10,
+    emoji: '📄',
+  })
   assert.equal(recordBuiltinValues({ createdAt: 10, emoji: '📄' }).emoji, '📄')
   assert.equal('tags' in recordBuiltinValues({ tags: ['a'] }), false)
   assert.equal(recordBuiltinValues({ parentId: 'p1' }).parentId, 'p1')
@@ -229,30 +281,18 @@ test('recordBuiltinValues fills required record columns', () => {
   assert.deepEqual(recordBuiltinValues({ dependsOn: ['a', 'a', ''] }).dependsOn, ['a'])
 })
 
-test('required record fields are icon, timestamps, tag, parent, and dependency', () => {
-  assert.deepEqual([...REQUIRED_RECORD_FIELD_KEYS].sort(), [
-    'createdAt',
-    'createdBy',
-    'dependsOn',
-    'emoji',
-    'layouts',
-    'parentId',
-    'propViews',
-    'sortOrder',
-    'tag',
-    'updatedAt',
-    'updatedBy',
-    'views',
-  ])
-  assert.equal(REQUIRED_RECORD_FIELDS.createdBy.type, 'person')
-  assert.equal(REQUIRED_RECORD_FIELDS.updatedBy.type, 'person')
-  assert.equal(REQUIRED_RECORD_FIELDS.updatedBy.multiple, true)
-  assert.equal(REQUIRED_RECORD_FIELDS.emoji.type, 'string')
-  assert.equal(REQUIRED_RECORD_FIELDS.tag.type, 'tag')
+test('required record fields are minimal timestamps while optional builtins are opt-in', () => {
+  assert.deepEqual([...REQUIRED_RECORD_FIELD_KEYS], [...CORE_RECORD_FIELD_KEYS])
+  assert.deepEqual([...REQUIRED_RECORD_FIELD_KEYS].sort(), ['createdAt', 'updatedAt'])
   assert.equal(REQUIRED_RECORD_FIELDS.createdAt.type, 'datetime')
   assert.equal(REQUIRED_RECORD_FIELDS.updatedAt.type, 'datetime')
-  assert.equal(REQUIRED_RECORD_FIELDS.parentId.type, 'ref')
-  assert.equal(REQUIRED_RECORD_FIELDS.dependsOn.type, 'multi-ref')
+  assert.equal(ALL_BUILTIN_RECORD_FIELDS.createdBy.type, 'person')
+  assert.equal(ALL_BUILTIN_RECORD_FIELDS.updatedBy.type, 'person')
+  assert.equal(ALL_BUILTIN_RECORD_FIELDS.updatedBy.multiple, true)
+  assert.equal(ALL_BUILTIN_RECORD_FIELDS.emoji.type, 'string')
+  assert.equal(ALL_BUILTIN_RECORD_FIELDS.tag.type, 'tag')
+  assert.equal(ALL_BUILTIN_RECORD_FIELDS.parentId.type, 'ref')
+  assert.equal(ALL_BUILTIN_RECORD_FIELDS.dependsOn.type, 'multi-ref')
   assert.equal(BUILTIN_FIELDS.content.type, 'file')
   assert.equal((TAG_PROPERTY_TYPES as readonly string[]).includes('file'), false)
   assert.equal(TAG_PROPERTY_TYPES.includes('attachment'), true)
@@ -298,19 +338,24 @@ test('actionVisibleToUser shows user and both, hides agent', () => {
 
 test('sanitizeRecordPatch rejects unknown, read-only, computed, and bad types', () => {
   const schema: CollectionSchema = {
-    fields: {
-      ...REQUIRED_RECORD_FIELDS,
-      title: { type: 'string', writable: true, label: '标题' },
-      score: { type: 'number', writable: true, label: '分数' },
-      status: { type: 'string', writable: true, enum: ['open', 'done'], label: '状态' },
-      spent: { type: 'number', writable: true, computed: true, label: '耗时' },
-    },
+    fields: withBuiltinFields(
+      {
+        title: { type: 'string', writable: true, label: '标题' },
+        score: { type: 'number', writable: true, label: '分数' },
+        status: { type: 'string', writable: true, enum: ['open', 'done'], label: '状态' },
+        spent: { type: 'number', writable: true, computed: true, label: '耗时' },
+      },
+      undefined,
+      'title',
+      ['audit'],
+    ),
   }
   assert.deepEqual(sanitizeRecordPatch(schema, { title: 'A', score: '3' }), { title: 'A', score: 3 })
   assert.throws(() => sanitizeRecordPatch(schema, { createdBy: { kind: 'user', name: '用户' } }), /field not writable: createdBy/)
   assert.throws(() => sanitizeRecordPatch(schema, { createdAt: 1 }), /field not writable: createdAt/)
   assert.throws(() => sanitizeRecordPatch(schema, { id: 'x' }), /field not writable: id/)
   assert.throws(() => sanitizeRecordPatch(schema, { spent: 1 }), /field not writable: spent/)
+  assert.throws(() => sanitizeRecordPatch(schema, { dependsOn: ['a'] }), /unknown field: dependsOn/)
   assert.throws(() => sanitizeRecordPatch(schema, { missing: 1 }), /unknown field: missing/)
   assert.throws(() => sanitizeRecordPatch(schema, { score: 'nope' }), /expected number/)
   assert.throws(() => sanitizeRecordPatch(schema, { status: 'closed' }), /value not in enum/)

@@ -62,7 +62,12 @@ test('page plugin stores pages in SQLite under .biu', async () => {
   assert.equal(registered[0]?.view?.route, '/pages')
   assert.equal(registered[0]?.view?.moduleId, 'page')
   assert.equal(registered[0]?.view?.icon, 'document')
-  const fields = withBuiltinFields(registered[0]!.schema.fields)
+  const fields = withBuiltinFields(
+    registered[0]!.schema.fields,
+    registered[0]!.schema.contentField,
+    'title',
+    registered[0]!.schema.builtins,
+  )
   assert.equal(fields.blurb, undefined)
   assert.equal(fields.count, undefined)
   assert.equal(fields.enabled, undefined)

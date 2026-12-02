@@ -40,6 +40,7 @@ async function setupDb() {
     schema: {
       labelField: 'title',
       parentField: 'parentId',
+      builtins: ['order'],
       fields: {
         ...REQUIRED_RECORD_FIELDS,
         title: { type: 'string', label: '标题', writable: true },

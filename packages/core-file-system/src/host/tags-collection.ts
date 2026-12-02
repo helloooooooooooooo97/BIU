@@ -145,6 +145,7 @@ export function tagsCollection(
     },
     records: { update: true, create: true, delete: true, allocateId: false },
     schema: {
+      builtins: ['appearance', 'tag', 'order', 'audit', 'recordViews'],
       contentField: 'notes',
       contentBackend: 'editorContent',
       columns: ['title', 'fieldCount', 'stampCount'],

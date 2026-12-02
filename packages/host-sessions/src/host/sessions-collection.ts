@@ -201,6 +201,7 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
     },
     records: { update: true, create: Boolean(sessions.create), delete: true, allocateId: true },
     schema: {
+      builtins: ['appearance', 'tag', 'tree', 'order', 'audit', 'recordViews'],
       contentField: 'events',
       contentBackend: 'computed',
       columns: ['title', 'tag', 'eventCount', 'projectPath', 'updatedAt'],
