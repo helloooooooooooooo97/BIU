@@ -1,5 +1,10 @@
 import { useCallback, useRef, type RefObject } from 'react'
-import { isElementInInactivePane, observePaneActive } from './inspector-pane-cost.ts'
+import {
+  isElementInInactivePane,
+  isElementInResizingSplit,
+  observePaneActive,
+  subscribeSplitResizeEnd,
+} from './inspector-pane-cost.ts'
 
 const TOOL = '.tasks-search-wrap, .tasks-sort-wrap, .tasks-filter-btn-wrap, .fsdb-refresh-wrap, .tasks-refresh'
 
@@ -82,13 +87,22 @@ export function useToolbarOverflow(ref: RefObject<HTMLDivElement | null>) {
     ref.current = node
     if (!node) return
     let raf = 0
+    let deferredByResize = false
     const run = () => {
       raf = 0
       if (!node.isConnected) return
+      if (isElementInResizingSplit(node)) {
+        deferredByResize = true
+        return
+      }
       fitToolbarTools(node)
     }
     const schedule = () => {
       if (isElementInInactivePane(node)) return
+      if (isElementInResizingSplit(node)) {
+        deferredByResize = true
+        return
+      }
       if (typeof requestAnimationFrame !== 'function') {
         run()
         return
@@ -103,6 +117,11 @@ export function useToolbarOverflow(ref: RefObject<HTMLDivElement | null>) {
     const mutation = new MutationObserver(schedule)
     mutation.observe(node, { childList: true, subtree: true, characterData: true })
     const stopPaneActive = observePaneActive(node, schedule)
+    const stopResizeEnd = subscribeSplitResizeEnd(() => {
+      if (!deferredByResize) return
+      deferredByResize = false
+      schedule()
+    })
     fitToolbarTools(node)
     cleanup.current = () => {
       if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
@@ -110,6 +129,7 @@ export function useToolbarOverflow(ref: RefObject<HTMLDivElement | null>) {
       resize?.disconnect()
       mutation.disconnect()
       stopPaneActive()
+      stopResizeEnd()
     }
   }, [ref])
 }

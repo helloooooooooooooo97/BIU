@@ -6545,6 +6545,11 @@ html.dark .shell-workspace-menu-action svg {
   position: absolute;
 }
 
+.inspector-stage.is-split-resizing .inspector-split-leaf,
+.inspector-stage.is-split-resizing .inspector-split-sash {
+  transition: none !important;
+}
+
 .inspector-split-leaf:not(.is-focused) .inspector-tab,
 .inspector-split-leaf:not(.is-focused) .inspector-tab.is-active,
 .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab .fsdb-crumb-btn,

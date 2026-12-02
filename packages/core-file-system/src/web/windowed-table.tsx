@@ -47,7 +47,12 @@ import {
   type PortalCellMount,
 } from './table-native-pool.ts'
 import { subscribeTags, tagCatalogRevision } from './tag-catalog.ts'
-import { isElementInInactivePane, observePaneActive } from './inspector-pane-cost.ts'
+import {
+  isElementInInactivePane,
+  isElementInResizingSplit,
+  observePaneActive,
+  subscribeSplitResizeEnd,
+} from './inspector-pane-cost.ts'
 
 const subscribeTagCatalog = (fn: () => void) => subscribeTags(undefined, fn)
 
@@ -241,21 +246,36 @@ export const TableCheckRail = memo(function TableCheckRail({
     const table = tableRef.current
     if (!table) return
     let raf = 0
+    let deferredByResize = false
     const schedule = () => {
       if (isElementInInactivePane(table)) return
+      if (isElementInResizingSplit(table)) {
+        deferredByResize = true
+        return
+      }
       if (raf) return
       raf = requestAnimationFrame(() => {
         raf = 0
+        if (isElementInResizingSplit(table)) {
+          deferredByResize = true
+          return
+        }
         syncDomSlots()
       })
     }
     const ro = new ResizeObserver(schedule)
     ro.observe(table)
     const stopPaneActive = observePaneActive(table, schedule)
+    const stopResizeEnd = subscribeSplitResizeEnd(() => {
+      if (!deferredByResize) return
+      deferredByResize = false
+      schedule()
+    })
     return () => {
       cancelAnimationFrame(raf)
       ro.disconnect()
       stopPaneActive()
+      stopResizeEnd()
     }
   }, [active, syncDomSlots, tableRef])
 

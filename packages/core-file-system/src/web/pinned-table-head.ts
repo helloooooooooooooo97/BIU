@@ -1,5 +1,10 @@
 import { useEffect, useState, type RefObject } from 'react'
-import { isElementInInactivePane, observePaneActive } from './inspector-pane-cost.ts'
+import {
+  isElementInInactivePane,
+  isElementInResizingSplit,
+  observePaneActive,
+  subscribeSplitResizeEnd,
+} from './inspector-pane-cost.ts'
 export type PinnedHeadLayout = { host: HTMLElement; width: number; tableWidth: number }
 
 export function usePinnedTableHead(tableRef: RefObject<HTMLTableElement | null>, wrapRef: RefObject<HTMLDivElement | null>) {
@@ -10,7 +15,7 @@ export function usePinnedTableHead(tableRef: RefObject<HTMLTableElement | null>,
     const page = wrap?.closest<HTMLElement>('.fsdb-right-body')
     if (!table || !wrap || !toolbar || !page) return
     const host = document.createElement('div'); host.className = 'fsdb-pinned-head-host'; toolbar.append(host)
-    let pinned = false, frame = 0
+    let pinned = false, frame = 0, deferredByResize = false
     let start = Infinity, end = Infinity
     let cached: PinnedHeadLayout | null = null
     const update = () => {
@@ -27,6 +32,10 @@ export function usePinnedTableHead(tableRef: RefObject<HTMLTableElement | null>,
     const measure = () => {
       frame = 0
       if (isElementInInactivePane(table)) return
+      if (!pinned && isElementInResizingSplit(table)) {
+        deferredByResize = true
+        return
+      }
       const rect = table.getBoundingClientRect(), pageRect = page.getBoundingClientRect(), bounds = wrap.getBoundingClientRect()
       const toolbarRect = toolbar.getBoundingClientRect(), height = table.tHead?.offsetHeight ?? 0
       const top = rect.top - pageRect.top - page.clientTop + page.scrollTop
@@ -39,6 +48,10 @@ export function usePinnedTableHead(tableRef: RefObject<HTMLTableElement | null>,
     }
     const schedule = () => {
       if (isElementInInactivePane(table)) return
+      if (!pinned && isElementInResizingSplit(table)) {
+        deferredByResize = true
+        return
+      }
       if (!frame) frame = requestAnimationFrame(measure)
     }
     const syncX = () => {
@@ -48,10 +61,15 @@ export function usePinnedTableHead(tableRef: RefObject<HTMLTableElement | null>,
     const observer = new ResizeObserver(schedule)
     for (const node of [page, wrap, table, toolbar, table.tHead, page.querySelector(':scope > .app-pane-in')]) if (node) observer.observe(node)
     const stopPaneActive = observePaneActive(table, schedule)
+    const stopResizeEnd = subscribeSplitResizeEnd(() => {
+      if (!deferredByResize) return
+      deferredByResize = false
+      schedule()
+    })
     page.addEventListener('scroll', update, { passive: true }); page.addEventListener('animationend', schedule)
     wrap.addEventListener('scroll', syncX, { passive: true }); measure()
     return () => {
-      cancelAnimationFrame(frame); observer.disconnect(); stopPaneActive()
+      cancelAnimationFrame(frame); observer.disconnect(); stopPaneActive(); stopResizeEnd()
       page.removeEventListener('scroll', update); page.removeEventListener('animationend', schedule); wrap.removeEventListener('scroll', syncX)
       wrap.classList.remove('has-docked-head'); table.tHead?.removeAttribute('aria-hidden'); host.remove()
     }
