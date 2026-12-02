@@ -6,18 +6,19 @@ const shell = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
 const inspector = readFileSync(resolve(import.meta.dirname, './session-inspector.tsx'), 'utf8')
 const channelView = readFileSync(resolve(import.meta.dirname, '../../../core-chat/src/web/channel-view.tsx'), 'utf8')
 
-describe('always-open workbench and chat close X button', () => {
-  it('keeps workbench always open without close-workbench toggle buttons', () => {
-    expect(shell).toMatch(/const inspectorOpen = true/)
-    expect(shell).not.toMatch(/data-testid="inspector-toggle"/)
-    expect(inspector).not.toMatch(/data-testid="inspector-overlay-close"/)
+describe('closable workbench (× next to ⋯) and chat collapse chevrons (»)', () => {
+  it('places a close workbench × button right next to ⋯ in the workbench header', () => {
+    expect(inspector).toMatch(/data-testid="workbench-close"[\s\S]*?<XMarkIcon/)
+    expect(shell).toMatch(/onCloseWorkbench=\{closeWorkbench\}/)
+    expect(shell).toMatch(/setInspectorOpen\(next\)/)
   })
 
-  it('uses XMarkIcon (×) to close the chat pane in both agent and channel headers', () => {
+  it('uses ChevronDoubleRightIcon (») to collapse chat and restores inspector-toggle when workbench is closed', () => {
     expect(shell).toMatch(/const canCollapseChat = inspectorVisible && !inspectorOverlay/)
-    expect(shell).toMatch(/data-testid="chat-pane-collapse"[\s\S]*?<XMarkIcon/)
+    expect(shell).toMatch(/data-testid="chat-pane-collapse"[\s\S]*?<ChevronDoubleRightIcon/)
+    expect(shell).toMatch(/data-testid="inspector-toggle"/)
     expect(shell).toMatch(/is-chat-collapsed/)
-    expect(channelView).toMatch(/data-testid="chat-pane-collapse"[\s\S]*?<XMarkIcon/)
+    expect(channelView).toMatch(/<ChevronDoubleRightIcon/)
     expect(inspector).toMatch(/data-testid="chat-pane-expand"/)
     expect(inspector).toMatch(/data-testid="inspector-sidebar-expand"/)
   })

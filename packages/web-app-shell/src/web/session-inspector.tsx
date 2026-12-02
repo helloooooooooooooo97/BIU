@@ -176,6 +176,7 @@ export type SessionInspectorProps = {
   overlay?: boolean
   fullOverlay?: boolean
   onCloseOverlay?: () => void
+  onCloseWorkbench?: () => void
   onWidthChange: (width: number) => void
   onWidthLive?: (width: number) => void
   useSessionView: ReturnType<typeof bindSessionView>
@@ -199,6 +200,7 @@ export const SessionInspector = memo(function SessionInspector({
   overlay = false,
   fullOverlay = false,
   onCloseOverlay,
+  onCloseWorkbench,
   onWidthChange,
   onWidthLive,
   useSessionView,
@@ -720,7 +722,7 @@ export const SessionInspector = memo(function SessionInspector({
 
   // 2) 工作台 → URL（切换工作台、切换标签页、焦点分栏变更、表/视图/记录导航）
   useEffect(() => {
-    if (!onNavigate || !locationPathname) return
+    if (!open || !onNavigate || !locationPathname) return
     if (hydratingRef.current || urlHydratingRef.current) return
     const curPath = locationPathname.replace(/\/+$/, '') || '/'
     const curRoute = parseAppPath(curPath)
@@ -765,6 +767,7 @@ export const SessionInspector = memo(function SessionInspector({
     locationPathname,
     locationSearch,
     onNavigate,
+    open,
     resolveTabWorkbenchContent,
     sessionId,
     tab,
@@ -1817,6 +1820,7 @@ export const SessionInspector = memo(function SessionInspector({
     </>
   )
 
+  const closeWorkbenchAction = onCloseWorkbench ?? onCloseOverlay
   const topRightControls = (
     <>
       {chatCollapsed && onExpandChat ? (
@@ -1829,6 +1833,18 @@ export const SessionInspector = memo(function SessionInspector({
           onClick={onExpandChat}
         >
           <ChevronDoubleLeftIcon {...chromeIcon} />
+        </button>
+      ) : null}
+      {closeWorkbenchAction ? (
+        <button
+          type="button"
+          className="chat-view-header-expand"
+          title="关闭工作台"
+          aria-label="关闭工作台"
+          data-testid="workbench-close"
+          onClick={closeWorkbenchAction}
+        >
+          <XMarkIcon {...chromeIcon} />
         </button>
       ) : null}
     </>
