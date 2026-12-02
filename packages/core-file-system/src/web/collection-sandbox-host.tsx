@@ -6,7 +6,7 @@ import { emitFsdbChange, type CollectionSchema, type DbRecord, type FieldSpec, t
 import { defaultTableSandboxCode, type TableSandboxItem } from '../shared/table-sandbox-model.ts'
 import { HostSourceEditor } from './host-source-editor.tsx'
 import { createBiuProxy } from './sandbox-biu.ts'
-import { compileHostSource, loadSandboxComponent, SandboxPreview } from './sandbox-compile.ts'
+import { loadSandboxComponent, SandboxPreview, useCompiledHostSource } from './sandbox-compile.ts'
 import {
   SandboxHostBar,
   SandboxSplitResize,
@@ -96,7 +96,7 @@ export function CollectionSandboxHost({
     [onPatchView, readOnly],
   )
 
-  const compiled = useMemo(() => compileHostSource(source, 'Block'), [source])
+  const compiled = useCompiledHostSource(source, 'Block')
 
   const resolveRow = useCallback((rowOrId: DbRecord | string) => {
     if (typeof rowOrId === 'string') {

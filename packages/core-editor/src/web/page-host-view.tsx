@@ -18,7 +18,7 @@ const HostSourceEditor = lazy(() =>
 import { getRecordViewCatalog, useRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
 import { writeRecordViewCatalog } from '@biu/core-file-system/record-sandboxes'
 import { SandboxHostField, useLiveDbRecord } from '@biu/core-file-system/record-prop-host'
-import { compileHostSource, loadSandboxComponent, SandboxPreview } from '@biu/core-file-system/sandbox-compile'
+import { loadSandboxComponent, SandboxPreview, useCompiledHostSource } from '@biu/core-file-system/sandbox-compile'
 import { createBiuProxy, createRecordSandboxBiu } from '@biu/core-file-system/sandbox-biu'
 import {
   SandboxHostBar,
@@ -263,7 +263,7 @@ export function PageHostView({
     [pageId, path, schema, setLive],
   )
 
-  const compiled = useMemo(() => compileHostSource(compiledSource, 'Block'), [compiledSource])
+  const compiled = useCompiledHostSource(compiledSource, 'Block')
   const biu = useMemo(
     () =>
       createRecordSandboxBiu({
