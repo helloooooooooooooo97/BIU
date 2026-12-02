@@ -345,6 +345,56 @@ const PluginModuleStage = memo(function PluginModuleStage({
   )
 })
 
+const EMPTY_DANCE_SESSIONS: never[] = []
+
+const ShellDanceStage = memo(function ShellDanceStage({
+  useSessionView,
+}: {
+  useSessionView: ReturnType<typeof bindSessionView>
+}) {
+  const dancing = useSyncExternalStore(
+    subscribeMascotDance,
+    () => isMascotDancing(),
+    () => false,
+  )
+  const danceShape = useSyncExternalStore(
+    subscribeMascotDance,
+    () => mascotDanceShape(),
+    () => 'circle' as const,
+  )
+  const sessions = useSessionView((state) => (dancing ? state.sessions : EMPTY_DANCE_SESSIONS))
+  return <DanceStage sessions={sessions} on={dancing} shape={danceShape} />
+})
+
+const ShellSearchPortal = memo(function ShellSearchPortal({
+  useSessionView,
+  focusSeq,
+  onClose,
+}: {
+  useSessionView: ReturnType<typeof bindSessionView>
+  focusSeq: number
+  onClose: () => void
+}) {
+  const rawSessions = useSessionView((state) => state.sessions)
+  const sessions = useMemo(
+    () =>
+      rawSessions.map((item) => ({
+        id: item.id,
+        title: item.title,
+        tags: item.tag?.tags,
+        updatedAt: item.updatedAt,
+        mascot: item.mascot,
+      })),
+    [rawSessions],
+  )
+  return createPortal(
+    <Suspense fallback={null}>
+      <ShellSearchPanel sessions={sessions} onClose={onClose} focusSeq={focusSeq} />
+    </Suspense>,
+    document.body,
+  )
+})
+
 function Shell(props: SlotProps) {
   const useSnapshot = props.useSnapshot as ReturnType<typeof bindSnapshot>
   const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
@@ -360,19 +410,9 @@ function Shell(props: SlotProps) {
   const navReady = useAppModulesNavReady ? useAppModulesNavReady() : true
   const pluginModules = modules.filter((item) => item.id !== 'agent')
   const sessionId = useSessionView((state) => state.sessionId)
+  const firstSessionId = useSessionView((state) => state.sessions[0]?.id ?? '')
   const overlayOpen = useSyncExternalStore(subscribeChatOverlay, getChatOverlay, () => false)
   const collections = useSnapshot((state) => state.collections)
-  const danceSessions = useSessionView((state) => state.sessions)
-  const dancing = useSyncExternalStore(
-    subscribeMascotDance,
-    () => isMascotDancing(),
-    () => false,
-  )
-  const danceShape = useSyncExternalStore(
-    subscribeMascotDance,
-    () => mascotDanceShape(),
-    () => 'circle' as const,
-  )
   const project = useSessionView((state) => {
     if (state.project?.name) return state.project
     const id = state.sessionId
@@ -538,6 +578,9 @@ function Shell(props: SlotProps) {
   const openSearch = useCallback(() => {
     setSearchOpen(true)
     setSearchFocusSeq((seq) => seq + 1)
+  }, [])
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false)
   }, [])
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -918,7 +961,7 @@ function Shell(props: SlotProps) {
 
   const targetAgentHref = sessionId
     ? sessionAppPath(sessionId)
-    : (danceSessions[0]?.id ? sessionAppPath(danceSessions[0].id) : '/')
+    : (firstSessionId ? sessionAppPath(firstSessionId) : '/')
 
   // 按 ⌘L 或从右侧/消息附带引用（biu:pick-attached）时，将主区切到代理会话并展开聊天框
   useEffect(() => {
@@ -1079,7 +1122,9 @@ function Shell(props: SlotProps) {
   }, [projectView, sessionView])
 
   const currentAgentSession = useSessionView((state) =>
-    state.sessionId ? state.sessions.find((item) => item.id === state.sessionId) ?? null : null,
+    activeAgentView !== 'chat' && state.sessionId
+      ? state.sessions.find((item) => item.id === state.sessionId) ?? null
+      : null,
   )
   const currentAgentTitle = currentAgentSession?.title?.trim() || '对话'
   const closeAgentSubView = useCallback(() => {
@@ -1194,63 +1239,93 @@ function Shell(props: SlotProps) {
     </header>
   )
 
-  const overlayHeader = (
-    <header className="chat-view-header" data-biu-ignore>
-      <div className="chat-view-header-left">
-        {project ? (
-          <div className="chat-view-project" title={project.path ?? project.name}>
-            <FolderGlyph className="chat-view-project-icon" />
-            <span className="chat-view-project-name">{project.name}</span>
-          </div>
-        ) : null}
-      </div>
-      <ChatSessionTitle useSessionView={useSessionView} sessionView={sessionView} />
-      <div className="chat-view-header-right">
-        <button
-          type="button"
-          className="chat-view-header-expand"
-          title="收起会话"
-          aria-label="收起会话"
-          data-testid="chat-overlay-shrink"
-          onPointerDown={(event) => {
-            event.preventDefault()
-            event.stopPropagation()
-            setOverlayThread(false)
-          }}
-        >
-          <MinusIcon {...chromeIcon} />
-        </button>
-        <button
-          type="button"
-          className="chat-view-header-expand"
-          title="在主栏打开"
-          aria-label="在主栏打开"
-          data-testid="chat-overlay-expand"
-          onPointerDown={(event) => {
-            event.preventDefault()
-            event.stopPropagation()
-            closeChatOverlay()
-            navigate(agentHref)
-          }}
-        >
-          <ArrowsPointingOutIcon {...chromeIcon} />
-        </button>
-        <button
-          type="button"
-          className="chat-view-header-expand"
-          title="关闭会话"
-          aria-label="关闭会话"
-          data-testid="chat-overlay-close"
-          onPointerDown={(event) => {
-            event.preventDefault()
-            event.stopPropagation()
-            closeChatOverlay()
-          }}
-        >
-          <XMarkIcon {...chromeIcon} />
-        </button>
-      </div>
-    </header>
+  const overlayHeader = useMemo(
+    () => (
+      <header className="chat-view-header" data-biu-ignore>
+        <div className="chat-view-header-left">
+          {project ? (
+            <div className="chat-view-project" title={project.path ?? project.name}>
+              <FolderGlyph className="chat-view-project-icon" />
+              <span className="chat-view-project-name">{project.name}</span>
+            </div>
+          ) : null}
+        </div>
+        <ChatSessionTitle useSessionView={useSessionView} sessionView={sessionView} />
+        <div className="chat-view-header-right">
+          <button
+            type="button"
+            className="chat-view-header-expand"
+            title="收起会话"
+            aria-label="收起会话"
+            data-testid="chat-overlay-shrink"
+            onPointerDown={(event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              setOverlayThread(false)
+            }}
+          >
+            <MinusIcon {...chromeIcon} />
+          </button>
+          <button
+            type="button"
+            className="chat-view-header-expand"
+            title="在主栏打开"
+            aria-label="在主栏打开"
+            data-testid="chat-overlay-expand"
+            onPointerDown={(event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              closeChatOverlay()
+              navigate(agentHref)
+            }}
+          >
+            <ArrowsPointingOutIcon {...chromeIcon} />
+          </button>
+          <button
+            type="button"
+            className="chat-view-header-expand"
+            title="关闭会话"
+            aria-label="关闭会话"
+            data-testid="chat-overlay-close"
+            onPointerDown={(event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              closeChatOverlay()
+            }}
+          >
+            <XMarkIcon {...chromeIcon} />
+          </button>
+        </div>
+      </header>
+    ),
+    [agentHref, navigate, project, sessionView, useSessionView],
+  )
+
+  const sidebarIconRail = sidebarNarrow && !leftDrawerOpen
+  const channelsHeader = useMemo(
+    () =>
+      channelSidebarEntries.length > 0 ? (
+        <>
+          {channelSidebarEntries.map((entry) => {
+            const extra = entry.props ? entry.props() : {}
+            return (
+              <entry.Component
+                key={entry.id}
+                {...extra}
+                routeChannelId={routeChannelId}
+                iconRail={sidebarIconRail}
+                renderSlot={props.renderSlot}
+              />
+            )
+          })}
+        </>
+      ) : null,
+    [channelSidebarEntries, props.renderSlot, routeChannelId, sidebarIconRail],
+  )
+
+  const inspectorCornerDock = useMemo(
+    () => (inspectorVisible ? <ShellDockPins useSessionView={useSessionView} inline onExpandChat={expandChatPane} /> : null),
+    [expandChatPane, inspectorVisible, useSessionView],
   )
 
   return (
@@ -1299,25 +1374,8 @@ function Shell(props: SlotProps) {
                     routeChannelId={routeChannelId}
                     useSessionView={useSessionView}
                     sessionView={sessionView}
-                    iconRail={sidebarNarrow && !leftDrawerOpen}
-                    channelsHeader={
-                      channelSidebarEntries.length > 0 ? (
-                        <>
-                          {channelSidebarEntries.map((entry) => {
-                            const extra = entry.props ? entry.props() : {}
-                            return (
-                              <entry.Component
-                                key={entry.id}
-                                {...extra}
-                                routeChannelId={routeChannelId}
-                                iconRail={sidebarNarrow && !leftDrawerOpen}
-                                renderSlot={props.renderSlot}
-                              />
-                            )
-                          })}
-                        </>
-                      ) : null
-                    }
+                    iconRail={sidebarIconRail}
+                    channelsHeader={channelsHeader}
                   />
                 </Suspense>
               ) : null}
@@ -1334,7 +1392,7 @@ function Shell(props: SlotProps) {
         </ShellSidebarFrame>
       ) : null}
 
-      <DanceStage sessions={danceSessions} on={dancing} shape={danceShape} />
+      <ShellDanceStage useSessionView={useSessionView} />
       {!inspectorVisible ? <ShellDockPins useSessionView={useSessionView} onExpandChat={expandChatPane} /> : null}
 
       <main className="app-stage" aria-hidden={chatHidden || undefined} inert={chatHidden || undefined}>
@@ -1403,7 +1461,7 @@ function Shell(props: SlotProps) {
         locationPathname={location.pathname}
         locationSearch={location.search}
         onNavigate={navigate}
-        cornerDock={inspectorVisible ? <ShellDockPins useSessionView={useSessionView} inline onExpandChat={expandChatPane} /> : null}
+        cornerDock={inspectorCornerDock}
       />
 
       <SessionConfigDialog
@@ -1519,24 +1577,13 @@ function Shell(props: SlotProps) {
           document.body,
         )
         : null}
-      {searchOpen
-        ? createPortal(
-          <Suspense fallback={null}>
-            <ShellSearchPanel
-              sessions={danceSessions.map((item) => ({
-                id: item.id,
-                title: item.title,
-                tags: item.tag?.tags,
-                updatedAt: item.updatedAt,
-                mascot: item.mascot,
-              }))}
-              onClose={() => setSearchOpen(false)}
-              focusSeq={searchFocusSeq}
-            />
-          </Suspense>,
-          document.body,
-        )
-        : null}
+      {searchOpen ? (
+        <ShellSearchPortal
+          useSessionView={useSessionView}
+          focusSeq={searchFocusSeq}
+          onClose={closeSearch}
+        />
+      ) : null}
       {props.renderSlot('root-overlays')}
     </div>
   )

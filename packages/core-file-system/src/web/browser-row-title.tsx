@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ArrowsPointingOutIcon,
@@ -24,12 +24,70 @@ import {
 
 const RecordEmojiBoard = lazy(() => import('@biu/biu-ui/emoji-board').then((m) => ({ default: m.RecordEmojiBoard })))
 
+const dockTipOwners = new Set<symbol>()
+let activeDockTipOwner: symbol | null = null
+const dockTipOwnerListeners = new Set<() => void>()
+
+function subscribeDockTipOwner(listener: () => void) {
+  dockTipOwnerListeners.add(listener)
+  return () => {
+    dockTipOwnerListeners.delete(listener)
+  }
+}
+
+function notifyDockTipOwners() {
+  for (const listener of dockTipOwnerListeners) listener()
+}
+
+function claimDockTipOwner(id: symbol) {
+  dockTipOwners.add(id)
+  if (activeDockTipOwner === null) {
+    activeDockTipOwner = id
+    notifyDockTipOwners()
+  }
+}
+
+function releaseDockTipOwner(id: symbol) {
+  dockTipOwners.delete(id)
+  if (activeDockTipOwner === id) {
+    activeDockTipOwner = dockTipOwners.values().next().value ?? null
+    notifyDockTipOwners()
+  }
+}
+
+type DockTipState = { text: string; anchor: HTMLElement } | null
+
+function sameDockTip(prev: DockTipState, next: DockTipState): DockTipState {
+  if (prev === next) return prev
+  if (prev && next && prev.anchor === next.anchor && prev.text === next.text) return prev
+  return next
+}
+
 export function DockHoverTip() {
-  const [tip, setTip] = useState<{ text: string; anchor: HTMLElement } | null>(null)
+  const ownerIdRef = useRef<symbol | null>(null)
+  if (!ownerIdRef.current) ownerIdRef.current = Symbol('dock-hover-tip')
+  const ownerId = ownerIdRef.current
+
+  useEffect(() => {
+    claimDockTipOwner(ownerId)
+    return () => releaseDockTipOwner(ownerId)
+  }, [ownerId])
+
+  const isOwner = useSyncExternalStore(
+    subscribeDockTipOwner,
+    () => activeDockTipOwner === ownerId,
+    () => false,
+  )
+
+  const [tip, setTip] = useState<DockTipState>(null)
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
   const tipRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
+    if (!isOwner) {
+      setTip(null)
+      return
+    }
     const read = (node: EventTarget | null) => {
       if (!(node instanceof Element)) return null
       const el = node.closest('[data-dock-tip]')
@@ -39,16 +97,20 @@ export function DockHoverTip() {
       if (!text) return null
       return { text, anchor: el }
     }
-    const onOver = (event: PointerEvent) => setTip(read(event.target))
-    const onOut = (event: PointerEvent) => setTip(read(event.relatedTarget))
-    const onFocusIn = (event: FocusEvent) => setTip(read(event.target))
-    const onFocusOut = (event: FocusEvent) => setTip(read(event.relatedTarget))
-    const clear = () => setTip(null)
+    const apply = (node: EventTarget | null) => {
+      const next = read(node)
+      setTip((prev) => sameDockTip(prev, next))
+    }
+    const onOver = (event: PointerEvent) => apply(event.target)
+    const onOut = (event: PointerEvent) => apply(event.relatedTarget)
+    const onFocusIn = (event: FocusEvent) => apply(event.target)
+    const onFocusOut = (event: FocusEvent) => apply(event.relatedTarget)
+    const clear = () => setTip((prev) => (prev === null ? prev : null))
     document.addEventListener('pointerover', onOver)
     document.addEventListener('pointerout', onOut)
     document.addEventListener('focusin', onFocusIn)
     document.addEventListener('focusout', onFocusOut)
-    window.addEventListener('scroll', clear, true)
+    window.addEventListener('scroll', clear, { capture: true, passive: true })
     window.addEventListener('pointerdown', clear, true)
     window.addEventListener('click', clear, true)
     return () => {
@@ -60,10 +122,10 @@ export function DockHoverTip() {
       window.removeEventListener('pointerdown', clear, true)
       window.removeEventListener('click', clear, true)
     }
-  }, [])
+  }, [isOwner])
 
   useEffect(() => {
-    if (!tip) return
+    if (!isOwner || !tip) return
     const { anchor } = tip
     const sync = () => {
       if (!anchor.isConnected || anchor.getAttribute('aria-expanded') === 'true') {
@@ -77,10 +139,10 @@ export function DockHoverTip() {
     const observer = new MutationObserver(sync)
     observer.observe(anchor, { attributes: true, attributeFilter: ['data-dock-tip', 'aria-expanded'] })
     return () => observer.disconnect()
-  }, [tip])
+  }, [isOwner, tip])
 
   useLayoutEffect(() => {
-    if (!tip || !tip.anchor.isConnected) {
+    if (!isOwner || !tip || !tip.anchor.isConnected) {
       setPos(null)
       return
     }
@@ -94,9 +156,9 @@ export function DockHoverTip() {
       padding: 8,
     })
     setPos({ left: placed.left, top: placed.top })
-  }, [tip])
+  }, [isOwner, tip])
 
-  if (!tip) return null
+  if (!isOwner || !tip) return null
   return createPortal(
     <div
       ref={tipRef}
@@ -357,7 +419,7 @@ export function RecordTitle({
   return (
     <>
       <span
-        className="fsdb-title-host"
+        className={toolsLive ? 'fsdb-title-host has-row-tools' : 'fsdb-title-host'}
         data-record-active={active ? '' : undefined}
         style={tree ? { paddingLeft: depth * 16 } : undefined}
         onMouseEnter={armTools}

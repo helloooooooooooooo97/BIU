@@ -6425,14 +6425,11 @@ html.dark .shell-workspace-menu-action svg {
 }
 
 /* 中间模块可以丢掉屏外绘制。右侧检查器 tab 里经常是绘画/页面，
-   content-visibility:hidden 会把画布卸掉，再点回来要重排好几秒。 */
+   content-visibility:hidden 会把画布卸掉，再点回来要重排好几秒。
+   外层容器已有 inert + visibility:hidden + pointer-events:none，
+   不再对后代挂载 `*` 通配选择器，避免隐藏 tab 放大样式重算开销。 */
 .app-stage-pane {
   content-visibility: hidden;
-}
-
-.inspector-stage-pane:not(.is-active) *,
-.app-stage-pane:not(.is-active) * {
-  pointer-events: none !important;
 }
 
 .inspector-stage-pane.is-active,

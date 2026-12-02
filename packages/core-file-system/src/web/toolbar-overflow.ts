@@ -1,39 +1,76 @@
 import { useCallback, useRef, type RefObject } from 'react'
+import { isElementInInactivePane, observePaneActive } from './inspector-pane-cost.ts'
 
 const TOOL = '.tasks-search-wrap, .tasks-sort-wrap, .tasks-filter-btn-wrap, .fsdb-refresh-wrap, .tasks-refresh'
 
 /** Keep a prefix of tools, reserving the view name and the create action. */
 export function fitToolbarTools(toolbar: HTMLElement) {
+  if (isElementInInactivePane(toolbar)) return
   const left = toolbar.querySelector<HTMLElement>(':scope > .tasks-toolbar-left')
   const right = toolbar.querySelector<HTMLElement>(':scope > .tasks-toolbar-right')
   if (!left || !right) return
   const children = [...right.children].filter((node): node is HTMLElement => node instanceof HTMLElement)
-  for (const child of children) child.removeAttribute('data-toolbar-hidden')
-  const tools = children.filter((child) => child.matches(TOOL))
+
+  // Only clear data-toolbar-hidden on nodes that actually have it so the steady-state
+  // case (no hidden tools) avoids mutating the DOM before measuring.
+  for (const child of children) {
+    if (child.hasAttribute('data-toolbar-hidden')) child.removeAttribute('data-toolbar-hidden')
+  }
+
+  const tools: HTMLElement[] = []
+  const fixedWidths: number[] = []
+  const toolWidths: number[] = []
+
+  // Batch all initial geometry & style reads together before any layout write.
   const toolbarStyle = getComputedStyle(toolbar)
   const gap = parseFloat(getComputedStyle(right).columnGap) || 0
-  const fixed = children.filter((child) => !child.matches(TOOL) && child.getBoundingClientRect().width > 0)
-  const reserved = fixed.reduce((sum, child) => sum + child.getBoundingClientRect().width, 0)
-    + Math.max(0, fixed.length - 1) * gap
-  const contentWidth = toolbar.clientWidth - (parseFloat(toolbarStyle.paddingLeft) || 0)
-    - (parseFloat(toolbarStyle.paddingRight) || 0)
-  left.style.maxWidth = `${Math.max(0, contentWidth - reserved - (parseFloat(toolbarStyle.columnGap) || 0))}px`
-  const available = Math.max(0, toolbar.getBoundingClientRect().right
-    - (parseFloat(toolbarStyle.paddingRight) || 0)
-    - left.getBoundingClientRect().right - (parseFloat(toolbarStyle.columnGap) || 0))
+  const paddingLeft = parseFloat(toolbarStyle.paddingLeft) || 0
+  const paddingRight = parseFloat(toolbarStyle.paddingRight) || 0
+  const toolbarGap = parseFloat(toolbarStyle.columnGap) || 0
+  const contentWidth = toolbar.clientWidth - paddingLeft - paddingRight
+
+  for (const child of children) {
+    const width = child.getBoundingClientRect().width
+    if (child.matches(TOOL)) {
+      tools.push(child)
+      toolWidths.push(width)
+    } else if (width > 0) {
+      fixedWidths.push(width)
+    }
+  }
+
+  let reserved = Math.max(0, fixedWidths.length - 1) * gap
+  for (let i = 0; i < fixedWidths.length; i += 1) reserved += fixedWidths[i]!
+
+  const nextMaxWidth = `${Math.max(0, contentWidth - reserved - toolbarGap)}px`
+  if (left.style.maxWidth !== nextMaxWidth) {
+    left.style.maxWidth = nextMaxWidth
+  }
+
+  const available = Math.max(
+    0,
+    toolbar.getBoundingClientRect().right - paddingRight - left.getBoundingClientRect().right - toolbarGap,
+  )
+
   let used = reserved
-  let count = fixed.length
+  let count = fixedWidths.length
   let full = false
-  for (const tool of tools) {
-    const width = tool.getBoundingClientRect().width
+  const toHide: HTMLElement[] = []
+  for (let i = 0; i < tools.length; i += 1) {
+    const width = toolWidths[i]!
     const needed = width + (count ? gap : 0)
     if (full || used + needed > available) {
       full = true
-      tool.setAttribute('data-toolbar-hidden', '')
+      toHide.push(tools[i]!)
     } else {
       used += needed
       count += 1
     }
+  }
+
+  // Batch writes after all reads so hiding one tool never forces reflow for the next tool.
+  for (let i = 0; i < toHide.length; i += 1) {
+    toHide[i]!.setAttribute('data-toolbar-hidden', '')
   }
 }
 
@@ -44,14 +81,35 @@ export function useToolbarOverflow(ref: RefObject<HTMLDivElement | null>) {
     cleanup.current = null
     ref.current = node
     if (!node) return
-    const fit = () => fitToolbarTools(node)
-    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit)
+    let raf = 0
+    const run = () => {
+      raf = 0
+      if (!node.isConnected) return
+      fitToolbarTools(node)
+    }
+    const schedule = () => {
+      if (isElementInInactivePane(node)) return
+      if (typeof requestAnimationFrame !== 'function') {
+        run()
+        return
+      }
+      if (raf) return
+      raf = requestAnimationFrame(run)
+    }
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule)
     resize?.observe(node)
     const left = node.querySelector(':scope > .tasks-toolbar-left')
     if (left) resize?.observe(left)
-    const mutation = new MutationObserver(fit)
+    const mutation = new MutationObserver(schedule)
     mutation.observe(node, { childList: true, subtree: true, characterData: true })
-    fit()
-    cleanup.current = () => { resize?.disconnect(); mutation.disconnect() }
+    const stopPaneActive = observePaneActive(node, schedule)
+    fitToolbarTools(node)
+    cleanup.current = () => {
+      if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
+      raf = 0
+      resize?.disconnect()
+      mutation.disconnect()
+      stopPaneActive()
+    }
   }, [ref])
 }
