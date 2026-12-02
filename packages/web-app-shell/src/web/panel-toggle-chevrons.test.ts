@@ -23,9 +23,13 @@ describe('closable workbench (× next to ⋯) and chat collapse chevrons (»)', 
     expect(inspector).toMatch(/data-testid="inspector-sidebar-expand"/)
   })
 
-  it('routes workbench URLs directly via SessionInspector props', () => {
+  it('routes workbench URLs directly via SessionInspector props without auto-expanding collapsed chat', () => {
     expect(shell).toMatch(/locationPathname=\{location\.pathname\}/)
     expect(shell).toMatch(/onNavigate=\{navigate\}/)
     expect(shell).toMatch(/new WorkbenchService\(ctx\)/)
+    expect(shell).toMatch(/if \(isWorkbenchAppPath\(location\.pathname\)\) return/)
+    expect(shell).toMatch(/const sidebarExpandOnWorkbench = leftHidden && inspectorVisible && !inspectorOverlay && \(inspectorOnLeft \|\| chatHidden\)/)
+    expect(shell).toMatch(/leftHidden=\{sidebarExpandOnWorkbench\}/)
+    expect(shell).toMatch(/leftHidden=\{sidebarExpandOnChat\}/)
   })
 })

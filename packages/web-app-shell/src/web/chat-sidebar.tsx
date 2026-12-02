@@ -277,9 +277,12 @@ const SessionRow = memo(function SessionRow({
         draggable={false}
         onDragStart={(event: DragEvent<HTMLElement>) => event.preventDefault()}
         onClick={(event) => {
-          if (getWorkbenchState().mode === 'independent' && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+          if (getWorkbenchState().mode === 'independent') {
             event.preventDefault()
             window.dispatchEvent(new CustomEvent('biu:open-session', { detail: { sessionId: item.id, keepUrl: true } }))
+          } else {
+            window.dispatchEvent(new Event('biu:expand-chat'))
           }
         }}
         className="flex h-full min-w-0 flex-1 items-center gap-1.5 text-inherit no-underline"
@@ -295,9 +298,12 @@ const SessionRow = memo(function SessionRow({
       to={sessionAppPath(item.id)}
       {...sessionRowMainProps}
       onClick={(event) => {
-        if (getWorkbenchState().mode === 'independent' && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+        if (getWorkbenchState().mode === 'independent') {
           event.preventDefault()
           window.dispatchEvent(new CustomEvent('biu:open-session', { detail: { sessionId: item.id, keepUrl: true } }))
+        } else {
+          window.dispatchEvent(new Event('biu:expand-chat'))
         }
       }}
       data-dock-tip={item.title}
