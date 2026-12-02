@@ -124,7 +124,7 @@ import {
   type TableHoldSnap,
 } from './browser-list-cache.ts'
 import { createTableSandboxItem, normalizeTableSandboxViews, type TableSandboxItem } from '../shared/table-sandbox-model.ts'
-import { DockHoverTip } from './browser-row-title.tsx'
+import { BrowserOverlays } from './browser-overlays.tsx'
 import { RecordActions, RowCheck } from './browser-row-controls.tsx'
 import { BrowserCellPopOverlay, renderBrowserCell } from './browser-cell-renderer.tsx'
 import { BrowserHeader } from './browser-header.tsx'
@@ -141,11 +141,10 @@ import { listStaticAttributeGroups, type StaticCollectionSource } from './static
 import { queryStaticCollectionAsync } from './table-compute-worker-client.ts'
 import { normalizeColumnSummaries } from './column-summary.ts'
 import { activeColumnSandboxItem, normalizeColumnViews, resolveColumnSandboxItems } from './column-sandbox-model.ts'
-import { ColumnHeaderMenu, type ColumnHeaderMenuTarget } from './column-header-menu.tsx'
+import type { ColumnHeaderMenuTarget } from './column-header-menu.tsx'
 import { KeyedSerialQueue, PendingFieldPatchTracker } from './record-write-queue.ts'
 import { ViewSyncController } from './view-sync-controller.ts'
 import { captureTableFoldSnapshot as captureFoldSnapshot, playTableFoldFlip } from './table-fold-flip.ts'
-import { BrowserDialogs } from './browser-dialogs.tsx'
 export { WindowedTable } from './windowed-table.tsx'
 import { useStickyToolbar } from './sticky-toolbar.ts'
 import { useToolbarOverflow } from './toolbar-overflow.ts'
@@ -295,7 +294,6 @@ function withManualOrderSorts(rules: SortRule[], labelField = 'title'): SortRule
 const SchemaFieldEditor = lazy(() => import('./schema-field.tsx').then((m) => ({ default: m.SchemaFieldEditor })))
 const VisibleColumnsFlyout = lazy(() => import('./column-order-menu.tsx').then((m) => ({ default: m.VisibleColumnsFlyout })))
 const LazySharePanel = lazy(() => import('./share-popover.tsx').then((m) => ({ default: m.SharePanel })))
-const LazyPageHistoryDialog = lazy(() => import('./page-history-dialog.tsx').then((m) => ({ default: m.PageHistoryDialog })))
 
 function DataSidebarPublisher(props: DataSidebarLive) {
   useLayoutEffect(() => {
@@ -4836,7 +4834,7 @@ export function CollectionBrowser({
         </div>
         </div>
       </div>
-      <BrowserDialogs
+      <BrowserOverlays
         dlg={dlg}
         setDlg={setDlg}
         collectionPath={collectionPath}
@@ -4853,89 +4851,76 @@ export function CollectionBrowser({
         onBulkEdit={(ids, key, raw) => void executeBulkEdit(ids, key, raw)}
         onBulkTag={(ids, tags) => void executeBulkTag(ids, tags)}
         onExecuteAction={(row, action) => void executeAction(row, action)}
-      />
-      {colHeaderMenu ? (
-        <ColumnHeaderMenu
-          target={colHeaderMenu}
-          collectionPath={collectionPath}
-          activeViewId={activeViewId}
-          activeViewName={activeView?.name}
-          tagCatalog={tagCatalog}
-          isTitle={colHeaderMenu.col.key === (schema?.labelField ?? 'title')}
-          canHide={colHeaderMenu.col.key !== (schema?.labelField ?? 'title') && colHeaderMenu.col.key !== 'actions'}
-          canSort={sortFields.some((item) => item.key === colHeaderMenu.col.key)}
-          canFilter={filterFields.some((item) => item.key === colHeaderMenu.col.key)}
-          canGroup={groupFields.some((item) => item.key === colHeaderMenu.col.key)}
-          activeSortDir={sorts.find((rule) => rule.field === colHeaderMenu.col.key)?.dir ?? null}
-          activeGrouped={groupBy === colHeaderMenu.col.key}
-          isFrozenEdge={effectiveFreezeUntil === colHeaderMenu.col.key}
-          summaryOp={columnSummaries[colHeaderMenu.col.key] ?? 'none'}
-          columnView={columnViews[colHeaderMenu.col.key]}
-          onClose={() => setColHeaderMenu(null)}
-          onChangeColumnView={(colKey, nextCfg) => {
-            const next = { ...columnViewsRef.current }
-            const hasActive = Boolean(nextCfg?.activeId && nextCfg.activeId !== 'default')
-            const hasItems = Boolean(nextCfg?.items?.length)
-            if (!nextCfg || (!hasActive && !hasItems)) delete next[colKey]
-            else next[colKey] = nextCfg
-            columnViewsRef.current = next
-            setColumnViews(next)
-            if ((!sheet || hasExternalViews) && activeViewId) patchActiveView({ columnViews: normalizeColumnViews(next) ?? {} })
-          }}
-          onFilter={(colKey) => {
-            const targetField = filterFields.find((item) => item.key === colKey)
-            if (targetField) {
-              const hasRule = filterTree.children.some((item) => item.kind === 'rule' && item.field === colKey)
-              if (!hasRule) {
-                applyFilterTree({
-                  ...filterTree,
-                  children: [...filterTree.children, { ...emptyFilterRule(colKey), op: defaultOpForKind(targetField.kind) }],
-                })
-              }
+        colHeaderMenu={colHeaderMenu}
+        activeViewId={activeViewId}
+        activeViewName={activeView?.name}
+        tagCatalog={tagCatalog}
+        isTitleCol={colHeaderMenu?.col.key === (schema?.labelField ?? 'title')}
+        canHideCol={colHeaderMenu?.col.key !== (schema?.labelField ?? 'title') && colHeaderMenu?.col.key !== 'actions'}
+        canSortCol={Boolean(colHeaderMenu && sortFields.some((item) => item.key === colHeaderMenu.col.key))}
+        canFilterCol={Boolean(colHeaderMenu && filterFields.some((item) => item.key === colHeaderMenu.col.key))}
+        canGroupCol={Boolean(colHeaderMenu && groupFields.some((item) => item.key === colHeaderMenu.col.key))}
+        activeSortDir={colHeaderMenu ? (sorts.find((rule) => rule.field === colHeaderMenu.col.key)?.dir ?? null) : null}
+        activeGrouped={Boolean(colHeaderMenu && groupBy === colHeaderMenu.col.key)}
+        isFrozenEdge={Boolean(colHeaderMenu && effectiveFreezeUntil === colHeaderMenu.col.key)}
+        summaryOp={colHeaderMenu ? (columnSummaries[colHeaderMenu.col.key] ?? 'none') : 'none'}
+        columnView={colHeaderMenu ? columnViews[colHeaderMenu.col.key] : undefined}
+        onCloseColHeaderMenu={() => setColHeaderMenu(null)}
+        onChangeColumnView={(colKey, nextCfg) => {
+          const next = { ...columnViewsRef.current }
+          const hasActive = Boolean(nextCfg?.activeId && nextCfg.activeId !== 'default')
+          const hasItems = Boolean(nextCfg?.items?.length)
+          if (!nextCfg || (!hasActive && !hasItems)) delete next[colKey]
+          else next[colKey] = nextCfg
+          columnViewsRef.current = next
+          setColumnViews(next)
+          if ((!sheet || hasExternalViews) && activeViewId) patchActiveView({ columnViews: normalizeColumnViews(next) ?? {} })
+        }}
+        onFilterCol={(colKey) => {
+          const targetField = filterFields.find((item) => item.key === colKey)
+          if (targetField) {
+            const hasRule = filterTree.children.some((item) => item.kind === 'rule' && item.field === colKey)
+            if (!hasRule) {
+              applyFilterTree({
+                ...filterTree,
+                children: [...filterTree.children, { ...emptyFilterRule(colKey), op: defaultOpForKind(targetField.kind) }],
+              })
             }
-            setFilterOpen(true)
-          }}
-          onSort={(colKey, dir) => {
-            if (!dir) {
-              applySorts(sorts.filter((rule) => rule.field !== colKey))
-              return
-            }
-            const rest = sorts.filter((rule) => rule.field !== colKey)
-            applySorts([{ ...emptySortRule(colKey), dir }, ...rest])
-          }}
-          onGroup={(colKey) => {
-            setGroupKey(groupBy === colKey ? '' : colKey)
-          }}
-          onSummary={(colKey, op) => {
-            const next = { ...columnSummariesRef.current }
-            if (op === 'none') delete next[colKey]
-            else next[colKey] = op
-            columnSummariesRef.current = next
-            setColumnSummaries(next)
-            if ((!sheet || hasExternalViews) && activeViewId) patchActiveView({ columnSummaries: normalizeColumnSummaries(next) ?? {} })
-          }}
-          onToggleFreeze={() =>
-            setFreezeUntilCol(effectiveFreezeUntil === colHeaderMenu.col.key ? '' : colHeaderMenu.col.key)
           }
-          onHide={(colKey) => toggleColumn(colKey)}
-        />
-      ) : null}
-      {historyOpen && detailId && collectionPath === PAGES_COLLECTION_PATH ? (
-        <Suspense fallback={null}>
-          <LazyPageHistoryDialog
-            recordId={detailId}
-            pageTitle={String(detailRow?.title ?? selected?.title ?? '')}
-            readOnly={normalizeAuthzRole(selected?.shareRole) === 'viewer' && !localData}
-            onClose={() => setHistoryOpen(false)}
-            onRestored={() => {
-              refreshOpenDetail()
-              window.dispatchEvent(new Event(FSDB_CHANGE_EVENT))
-            }}
-          />
-        </Suspense>
-      ) : null}
-      {renderCellPop()}
-      <DockHoverTip />
+          setFilterOpen(true)
+        }}
+        onSortCol={(colKey, dir) => {
+          if (!dir) {
+            applySorts(sorts.filter((rule) => rule.field !== colKey))
+            return
+          }
+          const rest = sorts.filter((rule) => rule.field !== colKey)
+          applySorts([{ ...emptySortRule(colKey), dir }, ...rest])
+        }}
+        onGroupCol={(colKey) => {
+          setGroupKey(groupBy === colKey ? '' : colKey)
+        }}
+        onSummaryCol={(colKey, op) => {
+          const next = { ...columnSummariesRef.current }
+          if (op === 'none') delete next[colKey]
+          else next[colKey] = op
+          columnSummariesRef.current = next
+          setColumnSummaries(next)
+          if ((!sheet || hasExternalViews) && activeViewId) patchActiveView({ columnSummaries: normalizeColumnSummaries(next) ?? {} })
+        }}
+        onToggleFreezeCol={() => {
+          if (!colHeaderMenu) return
+          setFreezeUntilCol(effectiveFreezeUntil === colHeaderMenu.col.key ? '' : colHeaderMenu.col.key)
+        }}
+        onHideCol={(colKey) => toggleColumn(colKey)}
+        historyOpen={historyOpen}
+        detailId={detailId}
+        historyPageTitle={String(detailRow?.title ?? selected?.title ?? '')}
+        historyReadOnly={normalizeAuthzRole(selected?.shareRole) === 'viewer' && !localData}
+        onCloseHistory={() => setHistoryOpen(false)}
+        onRestoredHistory={refreshOpenDetail}
+        cellPopNode={renderCellPop()}
+      />
     </div>
   )
 }

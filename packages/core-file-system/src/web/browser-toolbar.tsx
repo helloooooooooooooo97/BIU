@@ -35,9 +35,8 @@ import { readJson } from './db-client.ts'
 import type { GroupBucket, ViewMode } from './fields.ts'
 import { ModeGlyph, VIEW_MODES } from './fsdb-cells.tsx'
 import { TableGlyph, UiGlyph, ViewModeGlyph } from './nav-glyphs.tsx'
-import { PageBanner } from './page-banner.tsx'
 import type { QueryField } from './query-menus.tsx'
-import { ViewOrderMenu, ViewStatusBadge } from './view-order-menu.tsx'
+import { ViewStatusBadge } from './view-status-badge.tsx'
 import { canEditSavedView, canManageSavedView, viewStateKey, type GroupConfig, type SavedView } from './saved-view.ts'
 import type { TableSandboxItem } from '../shared/table-sandbox-model.ts'
 import { SandboxKindIcon } from './sandbox-kind-icon.tsx'
@@ -47,6 +46,8 @@ import { rememberViewEmoji } from './view-storage.ts'
 
 const RecordEmojiBoard = lazy(() => import('@biu/biu-ui/emoji-board').then((m) => ({ default: m.RecordEmojiBoard })))
 
+const LazyPageBanner = lazy(() => import('./page-banner.tsx').then((m) => ({ default: m.PageBanner })))
+const ViewOrderMenu = lazy(() => import('./view-order-menu.tsx').then((m) => ({ default: m.ViewOrderMenu })))
 const QueryFlyout = lazy(() => import('./query-menus.tsx').then((m) => ({ default: m.QueryFlyout })))
 const ViewSettingsMenu = lazy(() => import('./view-settings-menu.tsx').then((m) => ({ default: m.ViewSettingsMenu })))
 const BatchShareDialog = lazy(() => import('./batch-share-dialog.tsx').then((m) => ({ default: m.BatchShareDialog })))
@@ -401,30 +402,32 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
     <>
       {sheet ? null : (
         <>
-          <PageBanner
-            value={viewBanner}
-            writable={Boolean(activeViewId)}
-            path={activeViewId ? savedViewRecordPath(collectionPath, activeViewId) : undefined}
-            title={activeView?.name ?? title}
-            onChange={(next) => {
-              if (!activeViewId) return
-              const path = savedViewRecordPath(collectionPath, activeViewId)
-              if (!path) return
-              const prev = viewBanner
-              void readJson<{ value?: { banner?: unknown } }>('/api/db/update', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ path, content: { banner: next } }),
-              })
-                .then((data) => {
-                  setViewBanner(data.value?.banner ?? next)
-                  emitFsdbChange({ scope: 'content', path })
+          <Suspense fallback={null}>
+            <LazyPageBanner
+              value={viewBanner}
+              writable={Boolean(activeViewId)}
+              path={activeViewId ? savedViewRecordPath(collectionPath, activeViewId) : undefined}
+              title={activeView?.name ?? title}
+              onChange={(next) => {
+                if (!activeViewId) return
+                const path = savedViewRecordPath(collectionPath, activeViewId)
+                if (!path) return
+                const prev = viewBanner
+                void readJson<{ value?: { banner?: unknown } }>('/api/db/update', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ path, content: { banner: next } }),
                 })
-                .catch(() => {
-                  setViewBanner(prev)
-                })
-            }}
-          />
+                  .then((data) => {
+                    setViewBanner(data.value?.banner ?? next)
+                    emitFsdbChange({ scope: 'content', path })
+                  })
+                  .catch(() => {
+                    setViewBanner(prev)
+                  })
+              }}
+            />
+          </Suspense>
           <div className="fsdb-detail-icon-slot">
             {canEditViewIcon ? (
               <span className="fsdb-detail-title-icon-wrap">
