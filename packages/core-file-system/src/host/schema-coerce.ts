@@ -8,6 +8,7 @@ import {
   isAssignableRecordId,
   isTagFieldType,
   normalizeSchemaValue,
+  withBuiltinFields,
   type CollectionListQuery,
   type CollectionSchema,
   type CollectionSchemaPack,
@@ -455,9 +456,15 @@ export function takeBannerPatch(raw: Record<string, unknown>): { present: boolea
 }
 
 export async function assertSameTableLinks(spec: CollectionSpec, patch: Record<string, unknown>, selfId?: string) {
+  const resolvedFields = withBuiltinFields(
+    spec.schema?.fields ?? {},
+    spec.schema?.contentField,
+    spec.schema?.labelField ?? 'title',
+    spec.schema?.builtins,
+  )
   const ids: string[] = []
   for (const [key, value] of Object.entries(patch)) {
-    const field = spec.schema.fields[key]
+    const field = resolvedFields[key]
     if (!field) continue
     const kind = field.type === 'string[]' ? 'multi-select' : field.type
     if (kind === 'ref') {
@@ -480,7 +487,7 @@ export async function assertSameTableLinks(spec: CollectionSpec, patch: Record<s
     const hit = await spec.get(id)
     if (!hit) throw new Error(`unknown record in this table: ${id}`)
   }
-  const parentKey = spec.schema.parentField || (spec.schema.fields.parentId ? 'parentId' : '')
+  const parentKey = spec.schema?.parentField || (resolvedFields.parentId ? 'parentId' : '')
   if (selfId && parentKey && parentKey in patch) {
     let cursor = String(patch[parentKey] ?? '').trim()
     const seen = new Set<string>([selfId])

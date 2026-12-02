@@ -146,6 +146,7 @@ export function pluginsCollection(store: PluginStoreService): CollectionSpec {
     },
     records: { update: false, create: false, delete: true },
     schema: {
+      builtins: ['appearance', 'tag', 'audit', 'recordViews'],
       contentField: 'readme',
       contentBackend: 'editorContent',
       columns: [

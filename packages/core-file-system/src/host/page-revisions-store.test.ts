@@ -126,6 +126,7 @@ test('DatabaseService records /pages create, field/tag updates, content edits, r
       contentField: 'notes',
       contentBackend: 'editorContent',
       parentField: 'parentId',
+      builtins: ['tag'],
       fields: {
         ...REQUIRED_RECORD_FIELDS,
         title: { type: 'string', label: '标题', writable: true },

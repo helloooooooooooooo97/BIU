@@ -2440,7 +2440,7 @@ export function CollectionBrowser({
     dataPath !== DATA_COLLECTION_PATH &&
     !hasExplicitSort &&
     schema?.records?.update !== false &&
-    schema?.fields.sortOrder?.writable !== false
+    Boolean(schema?.fields.sortOrder?.writable)
   const canReparentRows = Boolean(
     treeOn &&
       parentKey &&

@@ -42,6 +42,7 @@ function pagesFixture(): CollectionSpec {
     schema: {
       labelField: 'title',
       contentField: 'content',
+      builtins: ['tag'],
       fields: {
         ...REQUIRED_RECORD_FIELDS,
         title: { type: 'string', writable: true },

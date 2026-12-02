@@ -72,6 +72,7 @@ export function pageBlocksCollection(store: PagesStore, index: PageBlocksIndex):
       icon: 'rectangle-group',
     },
     schema: {
+      builtins: ['audit'],
       contentField: 'data',
       columns: ['title', 'blockKind', 'plugin', 'pageId'],
       fields: {

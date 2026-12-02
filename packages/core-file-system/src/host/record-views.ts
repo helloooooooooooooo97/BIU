@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { openAndMigrateBiu } from '@biu/host-plugin-loader/data-dir'
-import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
+import { resolveBuiltinFieldKeys, type CollectionSpec, type DbRecord } from '@biu/type-file-system'
 import { listedRecordLayouts, parseRecordLayouts, parseRecordSandboxes } from '@biu/type-file-system/record-views'
 import { normalizeCollectionPath } from '../paths.ts'
 
@@ -111,18 +111,41 @@ function catalogPatch(raw: Record<string, unknown>): Partial<RecordViewCatalog> 
   return hit ? patch : null
 }
 
-export function attachRecordViews(store: RecordViewsStore, collectionPath: string, row: DbRecord | null | undefined) {
+type EnabledCatalogKeys = {
+  views: boolean
+  propViews: boolean
+  layouts: boolean
+}
+
+function enabledCatalogKeysFor(spec: CollectionSpec): EnabledCatalogKeys {
+  const enabled = resolveBuiltinFieldKeys(spec.schema?.builtins, spec.schema?.fields)
+  return {
+    views: enabled.has('views'),
+    propViews: enabled.has('propViews'),
+    layouts: enabled.has('layouts'),
+  }
+}
+
+export function attachRecordViews(
+  store: RecordViewsStore,
+  collectionPath: string,
+  row: DbRecord | null | undefined,
+  keys: EnabledCatalogKeys = { views: true, propViews: true, layouts: true },
+) {
   if (!row) return row
+  if (!keys.views && !keys.propViews && !keys.layouts) return row
   const extra = store.read(collectionPath, row.id)
   return {
     ...row,
-    views: extra.views,
-    propViews: extra.propViews,
-    layouts: listedRecordLayouts(extra.layouts),
+    ...(keys.views ? { views: extra.views } : {}),
+    ...(keys.propViews ? { propViews: extra.propViews } : {}),
+    ...(keys.layouts ? { layouts: listedRecordLayouts(extra.layouts) } : {}),
   }
 }
 
 export function wrapCollectionRecordViews(spec: CollectionSpec, store: RecordViewsStore): CollectionSpec {
+  const keys = enabledCatalogKeysFor(spec)
+  if (!keys.views && !keys.propViews && !keys.layouts) return spec
   const path = spec.path
   const get = spec.get.bind(spec)
   const list = spec.list.bind(spec)
@@ -130,7 +153,7 @@ export function wrapCollectionRecordViews(spec: CollectionSpec, store: RecordVie
   const create = spec.create?.bind(spec)
   return {
     ...spec,
-    get: async (id) => attachRecordViews(store, path, await get(id)),
+    get: async (id) => attachRecordViews(store, path, await get(id), keys),
     list: async (query) => {
       const rows = await list(query)
       if (!rows.length) return rows
@@ -139,9 +162,9 @@ export function wrapCollectionRecordViews(spec: CollectionSpec, store: RecordVie
         const extra = byId.get(row.id)
         return {
           ...row,
-          views: extra?.views ?? [],
-          propViews: extra?.propViews ?? [],
-          layouts: listedRecordLayouts(extra?.layouts ?? []),
+          ...(keys.views ? { views: extra?.views ?? [] } : {}),
+          ...(keys.propViews ? { propViews: extra?.propViews ?? [] } : {}),
+          ...(keys.layouts ? { layouts: listedRecordLayouts(extra?.layouts ?? []) } : {}),
         } as DbRecord
       })
     },
@@ -151,7 +174,7 @@ export function wrapCollectionRecordViews(spec: CollectionSpec, store: RecordVie
           if (catalog) store.write(path, id, catalog)
           const rest = withoutCatalog(patch)
           const row = Object.keys(rest).length ? await update(id, rest, options) : await get(id)
-          return attachRecordViews(store, path, row) as DbRecord
+          return attachRecordViews(store, path, row, keys) as DbRecord
         }
       : spec.update,
     create: create
@@ -161,7 +184,7 @@ export function wrapCollectionRecordViews(spec: CollectionSpec, store: RecordVie
             const catalog = catalogPatch(rows[index] ?? {})
             if (catalog) store.write(path, row.id, catalog)
           })
-          return created.map((row) => attachRecordViews(store, path, row) as DbRecord)
+          return created.map((row) => attachRecordViews(store, path, row, keys) as DbRecord)
         }
       : spec.create,
   }

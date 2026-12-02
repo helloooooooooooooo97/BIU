@@ -6,6 +6,7 @@ import {
   appendPerson,
   asPerson,
   asPersonList,
+  resolveBuiltinFieldKeys,
   type CollectionSpec,
   type DbRecord,
   type PersonValue,
@@ -151,23 +152,35 @@ export function applyRecordPersonOverlay(
   spec: CollectionSpec,
   row: DbRecord,
 ): DbRecord {
+  const enabled = resolveBuiltinFieldKeys(spec.schema?.builtins, spec.schema?.fields)
+  const wantCreatedBy = enabled.has('createdBy')
+  const wantUpdatedBy = enabled.has('updatedBy')
+  if (!wantCreatedBy && !wantUpdatedBy) return row
   if (isBuiltinPluginRow(spec.path, row)) {
     const official = { kind: 'user' as const, name: 'BIU官方', url: 'https://github.com/helloooooooooooooo97/biu' }
-    return { ...row, createdBy: official, updatedBy: [official] }
+    return {
+      ...row,
+      ...(wantCreatedBy ? { createdBy: official } : {}),
+      ...(wantUpdatedBy ? { updatedBy: [official] } : {}),
+    }
   }
   const meta = host.tags.recordMeta(spec.path, row.id)
   const rawCreatedBy = typeof row.createdBy === 'string' ? row.createdBy.trim() : ''
   const rowCreatedBy = rawCreatedBy
     ? ({ kind: 'user', accountId: rawCreatedBy, name: rawCreatedBy } as PersonValue)
     : asPerson(row.createdBy)
-  const resolvedCreatedBy = meta?.createdBy
-    ? resolveNamedPerson(host, meta.createdBy)
-    : rowCreatedBy
-      ? resolveNamedPerson(host, rowCreatedBy)
-      : null
-  const rawEditors = meta && asPersonList(meta.updatedBy).length
-    ? asPersonList(meta.updatedBy)
-    : asPersonList(row.updatedBy)
+  const resolvedCreatedBy = wantCreatedBy
+    ? meta?.createdBy
+      ? resolveNamedPerson(host, meta.createdBy)
+      : rowCreatedBy
+        ? resolveNamedPerson(host, rowCreatedBy)
+        : null
+    : null
+  const rawEditors = wantUpdatedBy
+    ? meta && asPersonList(meta.updatedBy).length
+      ? asPersonList(meta.updatedBy)
+      : asPersonList(row.updatedBy)
+    : []
   const editors = rawEditors.map((item) => resolveNamedPerson(host, item))
   if (!resolvedCreatedBy && !editors.length) return row
   return {

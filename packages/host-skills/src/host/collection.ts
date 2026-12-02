@@ -43,6 +43,7 @@ export function skillsCollection(skills: SkillsService): CollectionSpec {
     },
     records: { update: true, create: true, delete: true, allocateId: false },
     schema: {
+      builtins: ['appearance', 'tag', 'order', 'audit', 'recordViews'],
       contentField: 'notes',
       contentBackend: 'editorContent',
       columns: ['title', 'description', 'source', 'activationScope', 'enabled'],

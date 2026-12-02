@@ -659,7 +659,7 @@ test('unsupported saved groupBy falls back to a single 全部 bucket', () => {
 })
 
 test('parentFieldKey reads schema then parentId then data links', () => {
-  assert.equal(parentFieldKey(schema), 'parentId')
+  assert.equal(parentFieldKey(schema), null)
   assert.equal(
     parentFieldKey({
       labelField: 'title',

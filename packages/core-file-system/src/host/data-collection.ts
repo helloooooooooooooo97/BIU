@@ -76,6 +76,7 @@ export function dataCollection(tables: () => CollectionSpec[]): CollectionSpec {
     },
     records: { update: true },
     schema: {
+      builtins: ['document', 'deps'],
       columns: ['title', 'actions', 'table'],
       fields: {
         title: { type: 'string', label: '标题', writable: true },

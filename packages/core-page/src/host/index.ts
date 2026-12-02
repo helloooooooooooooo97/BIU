@@ -27,6 +27,7 @@ export function pagesCollection(store: PagesStore, index: PageBlocksIndex): Coll
       icon: 'document',
     },
     schema: {
+      builtins: ['document', 'deps'],
       contentField: 'notes',
       contentBackend: 'editorContent',
       parentField: 'parentId',

@@ -9,7 +9,7 @@ export function seedGroupRecord(base: Record<string, unknown>, groupBy: string, 
   const group = resolveGroupField(schema, groupBy, packs)
   if (!group) return null
   const custom = parseTagFlatColumnKey(group.key)
-  if (group.field.computed || (custom ? group.field.writable === false || schema?.fields.tag?.writable === false : !group.field.writable)) return null
+  if (group.field.computed || (custom ? group.field.writable === false || !schema?.fields.tag?.writable : !group.field.writable)) return null
   const strategy = strategyForField(group.field)
   if (!strategy) return null
   const ctx = { fieldKey: group.key, groupBy, field: group.field, packs }

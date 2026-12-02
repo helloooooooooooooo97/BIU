@@ -309,10 +309,16 @@ export const BUILTIN_FIELDS = {
   },
 } as const satisfies Record<string, FieldSpec>
 
-/** 规范化后的公共记录列。注册输入只需声明业务字段；Core 统一补齐。 */
-export const REQUIRED_RECORD_FIELD_KEYS = [
-  'createdAt',
-  'updatedAt',
+/** 每张表最小的内置内核字段（始终存在，不可关闭）。标题列（labelField）也始终存在。 */
+export const CORE_RECORD_FIELD_KEYS = ['createdAt', 'updatedAt'] as const
+
+export type CoreRecordFieldKey = (typeof CORE_RECORD_FIELD_KEYS)[number]
+
+export type CoreRecordFields = { [K in CoreRecordFieldKey]: FieldSpec }
+
+/** 可按集合按需开启的通用内置字段（默认极简不注入）。 */
+export const OPTIONAL_BUILTIN_FIELD_KEYS = [
+  'content',
   'emoji',
   'tag',
   'parentId',
@@ -325,13 +331,115 @@ export const REQUIRED_RECORD_FIELD_KEYS = [
   'layouts',
 ] as const
 
-export type RequiredRecordFieldKey = (typeof REQUIRED_RECORD_FIELD_KEYS)[number]
+export type OptionalBuiltinFieldKey = (typeof OPTIONAL_BUILTIN_FIELD_KEYS)[number]
 
-export type RequiredRecordFields = { [K in RequiredRecordFieldKey]: FieldSpec }
+/** 通用字段功能组：集合可按功能组批量开启，也可按单字段或对象开关组合覆盖。 */
+export const BUILTIN_FIELD_GROUPS = {
+  /** 外观：图标 */
+  appearance: ['emoji'],
+  /** 标签体系 */
+  tag: ['tag'],
+  /** 正文内容 */
+  content: ['content'],
+  /** 树形层级 */
+  tree: ['parentId'],
+  /** 依赖关系 */
+  deps: ['dependsOn'],
+  /** 手动拖拽排序 */
+  order: ['sortOrder'],
+  /** 审计人（创建人 / 编辑人） */
+  audit: ['createdBy', 'updatedBy'],
+  /** 记录级自定义视图（内容视图 / 属性视图 / 全局视图） */
+  recordViews: ['views', 'propViews', 'layouts'],
+  /** 预设：富文档型记录（图标 + 标签 + 树形 + 排序 + 审计 + 记录视图） */
+  document: ['emoji', 'tag', 'parentId', 'sortOrder', 'createdBy', 'updatedBy', 'views', 'propViews', 'layouts'],
+  /** 预设：全部可选通用字段 */
+  all: [
+    'content',
+    'emoji',
+    'tag',
+    'parentId',
+    'sortOrder',
+    'dependsOn',
+    'createdBy',
+    'updatedBy',
+    'views',
+    'propViews',
+    'layouts',
+  ],
+} as const satisfies Record<string, readonly OptionalBuiltinFieldKey[]>
 
-export type CollectionFields = RequiredRecordFields & Record<string, FieldSpec>
+export type BuiltinFieldGroupKey = keyof typeof BUILTIN_FIELD_GROUPS
+export type BuiltinFieldToken = OptionalBuiltinFieldKey | BuiltinFieldGroupKey
+export type BuiltinFieldsConfig =
+  | readonly BuiltinFieldToken[]
+  | Partial<Record<BuiltinFieldToken, boolean>>
+
+const OPTIONAL_BUILTIN_FIELD_SET = new Set<string>(OPTIONAL_BUILTIN_FIELD_KEYS)
+
+/**
+ * 解析集合启用的可选通用字段：
+ * 1. 默认极简（空集合）；
+ * 2. 集合在 schema.fields 中显式声明的可选内置字段自动启用；
+ * 3. 按 builtins 数组（可混用功能组与单字段）或对象开关（先功能组，后单字段覆盖）增删。
+ */
+export function resolveBuiltinFieldKeys(
+  builtins?: BuiltinFieldsConfig,
+  explicitFields?: Record<string, FieldSpec>,
+): Set<OptionalBuiltinFieldKey> {
+  const enabled = new Set<OptionalBuiltinFieldKey>()
+  if (explicitFields) {
+    for (const key of Object.keys(explicitFields)) {
+      if (OPTIONAL_BUILTIN_FIELD_SET.has(key)) enabled.add(key as OptionalBuiltinFieldKey)
+    }
+  }
+  if (Array.isArray(builtins)) {
+    for (const token of builtins) {
+      const group = BUILTIN_FIELD_GROUPS[token as BuiltinFieldGroupKey]
+      if (group) {
+        for (const key of group) enabled.add(key)
+      } else if (OPTIONAL_BUILTIN_FIELD_SET.has(token)) {
+        enabled.add(token as OptionalBuiltinFieldKey)
+      }
+    }
+  } else if (builtins && typeof builtins === 'object') {
+    const record = builtins as Partial<Record<BuiltinFieldToken, boolean>>
+    for (const [token, flag] of Object.entries(record)) {
+      const group = BUILTIN_FIELD_GROUPS[token as BuiltinFieldGroupKey]
+      if (!group) continue
+      if (flag === true) {
+        for (const key of group) enabled.add(key)
+      } else if (flag === false) {
+        for (const key of group) enabled.delete(key)
+      }
+    }
+    for (const [token, flag] of Object.entries(record)) {
+      if (!OPTIONAL_BUILTIN_FIELD_SET.has(token)) continue
+      if (flag === true) enabled.add(token as OptionalBuiltinFieldKey)
+      else if (flag === false) enabled.delete(token as OptionalBuiltinFieldKey)
+    }
+  }
+  return enabled
+}
+
+/** 规范化后的内核公共记录列（时间列；其余通用字段按集合 builtins 选配）。 */
+export const REQUIRED_RECORD_FIELD_KEYS = CORE_RECORD_FIELD_KEYS
+
+export type RequiredRecordFieldKey = CoreRecordFieldKey
+
+export type RequiredRecordFields = CoreRecordFields
+
+export type OptionalBuiltinFields = Partial<Record<OptionalBuiltinFieldKey, FieldSpec>>
+
+export type CollectionFields = CoreRecordFields & OptionalBuiltinFields & Record<string, FieldSpec>
 
 export const REQUIRED_RECORD_FIELDS: RequiredRecordFields = {
+  createdAt: BUILTIN_FIELDS.createdAt,
+  updatedAt: BUILTIN_FIELDS.updatedAt,
+}
+
+/** 全部通用字段定义集合（含内核 + 全部可选通用字段），便于测试夹具或总览表引用。 */
+export const ALL_BUILTIN_RECORD_FIELDS: Record<CoreRecordFieldKey | Exclude<OptionalBuiltinFieldKey, 'content'>, FieldSpec> = {
   createdAt: BUILTIN_FIELDS.createdAt,
   updatedAt: BUILTIN_FIELDS.updatedAt,
   emoji: BUILTIN_FIELDS.emoji,
@@ -665,26 +773,41 @@ export function normalizeSchemaValue(raw: unknown): SchemaFieldValue {
   return bindSchemaValue(tags, values)
 }
 
-export function recordBuiltinValues(row: Record<string, unknown> = {}) {
+export function recordBuiltinValues(
+  row: Record<string, unknown> = {},
+  builtins?: BuiltinFieldsConfig,
+) {
   const createdAt = Number(row.createdAt)
   const updatedAt = Number(row.updatedAt)
   const created = Number.isFinite(createdAt) && createdAt > 0 ? createdAt : 0
   const updated = Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : created
-  const dependsOn = Array.isArray(row.dependsOn)
-    ? [...new Set(row.dependsOn.map((item) => String(item).trim()).filter(Boolean))]
-    : []
-  const parentId = row.parentId == null || row.parentId === '' ? '' : String(row.parentId)
-  const sortOrder = row.sortOrder == null || row.sortOrder === '' ? '' : String(row.sortOrder)
-  return {
+  const enabled = builtins !== undefined ? resolveBuiltinFieldKeys(builtins) : null
+  const want = (key: OptionalBuiltinFieldKey) => enabled === null || enabled.has(key)
+  const out: Record<string, unknown> = {
     createdAt: created,
     updatedAt: updated,
-    emoji: String(row.emoji ?? ''),
-    tag: normalizeSchemaValue(row.tag),
-    parentId,
-    sortOrder,
-    dependsOn,
-    createdBy: asPerson(row.createdBy),
-    updatedBy: commitPersons(asPersonList(row.updatedBy)),
+  }
+  if (want('emoji')) out.emoji = String(row.emoji ?? '')
+  if (want('tag')) out.tag = normalizeSchemaValue(row.tag)
+  if (want('parentId')) out.parentId = row.parentId == null || row.parentId === '' ? '' : String(row.parentId)
+  if (want('sortOrder')) out.sortOrder = row.sortOrder == null || row.sortOrder === '' ? '' : String(row.sortOrder)
+  if (want('dependsOn')) {
+    out.dependsOn = Array.isArray(row.dependsOn)
+      ? [...new Set(row.dependsOn.map((item) => String(item).trim()).filter(Boolean))]
+      : []
+  }
+  if (want('createdBy')) out.createdBy = asPerson(row.createdBy)
+  if (want('updatedBy')) out.updatedBy = commitPersons(asPersonList(row.updatedBy))
+  return out as {
+    createdAt: number
+    updatedAt: number
+    emoji?: string
+    tag?: SchemaFieldValue
+    parentId?: string
+    sortOrder?: string
+    dependsOn?: string[]
+    createdBy?: PersonValue | null
+    updatedBy?: PersonValue | PersonValue[] | null
   }
 }
 
@@ -711,33 +834,91 @@ export function schemaSearchHaystack(raw: unknown, packs: CollectionSchemaPack[]
 
 export function withBuiltinFields(
   fields: Record<string, FieldSpec>,
-  contentField = 'content',
+  contentField?: string,
   labelField = 'title',
+  builtins?: BuiltinFieldsConfig,
 ): CollectionFields {
   const next = { ...fields }
+  const enabled = resolveBuiltinFieldKeys(builtins, fields)
   next.id = { ...BUILTIN_FIELDS.id, ...next.id, writable: false }
   if (!next[labelField]) next[labelField] = { ...BUILTIN_FIELDS.title, label: labelField === 'title' ? '标题' : labelField }
   if (!next.createdAt) next.createdAt = BUILTIN_FIELDS.createdAt
   if (!next.updatedAt) next.updatedAt = BUILTIN_FIELDS.updatedAt
-  if (!next.emoji) next.emoji = BUILTIN_FIELDS.emoji
-  else if (!next.emoji.computed) next.emoji = { ...BUILTIN_FIELDS.emoji, ...next.emoji, writable: true }
   delete next.tags
-  if (!next.tag) next.tag = BUILTIN_FIELDS.tag
-  else next.tag = { ...BUILTIN_FIELDS.tag, ...next.tag, type: 'tag' }
-  if (!next.parentId) next.parentId = BUILTIN_FIELDS.parentId
-  else if (!next.parentId.computed) next.parentId = { ...BUILTIN_FIELDS.parentId, ...next.parentId, type: 'ref', writable: true }
-  if (!next.sortOrder) next.sortOrder = BUILTIN_FIELDS.sortOrder
-  else if (!next.sortOrder.computed) next.sortOrder = { ...BUILTIN_FIELDS.sortOrder, ...next.sortOrder, type: 'string', writable: true }
-  if (!next.dependsOn) next.dependsOn = BUILTIN_FIELDS.dependsOn
-  else if (!next.dependsOn.computed) next.dependsOn = { ...BUILTIN_FIELDS.dependsOn, ...next.dependsOn, type: 'multi-ref', writable: true }
-  if (!next.createdBy) next.createdBy = BUILTIN_FIELDS.createdBy
-  else next.createdBy = { ...BUILTIN_FIELDS.createdBy, ...next.createdBy, type: 'person', writable: false }
-  if (!next.updatedBy) next.updatedBy = BUILTIN_FIELDS.updatedBy
-  else next.updatedBy = { ...BUILTIN_FIELDS.updatedBy, ...next.updatedBy, type: 'person', writable: false, multiple: true }
-  next.views = { ...BUILTIN_FIELDS.views, ...next.views, type: 'string', writable: true, label: BUILTIN_FIELDS.views.label }
-  next.propViews = { ...BUILTIN_FIELDS.propViews, ...next.propViews, type: 'string', writable: true, label: BUILTIN_FIELDS.propViews.label }
-  next.layouts = { ...BUILTIN_FIELDS.layouts, ...next.layouts, type: 'string', writable: true, label: BUILTIN_FIELDS.layouts.label }
-  if (contentField === 'content' && !next.content) next.content = BUILTIN_FIELDS.content
+
+  if (enabled.has('emoji')) {
+    if (!next.emoji) next.emoji = BUILTIN_FIELDS.emoji
+    else if (!next.emoji.computed) next.emoji = { ...BUILTIN_FIELDS.emoji, ...next.emoji, writable: true }
+  } else {
+    delete next.emoji
+  }
+
+  if (enabled.has('tag')) {
+    if (!next.tag) next.tag = BUILTIN_FIELDS.tag
+    else next.tag = { ...BUILTIN_FIELDS.tag, ...next.tag, type: 'tag' }
+  } else {
+    delete next.tag
+  }
+
+  if (enabled.has('parentId')) {
+    if (!next.parentId) next.parentId = BUILTIN_FIELDS.parentId
+    else if (!next.parentId.computed) next.parentId = { ...BUILTIN_FIELDS.parentId, ...next.parentId, type: 'ref', writable: true }
+  } else {
+    delete next.parentId
+  }
+
+  if (enabled.has('sortOrder')) {
+    if (!next.sortOrder) next.sortOrder = BUILTIN_FIELDS.sortOrder
+    else if (!next.sortOrder.computed) next.sortOrder = { ...BUILTIN_FIELDS.sortOrder, ...next.sortOrder, type: 'string', writable: true }
+  } else {
+    delete next.sortOrder
+  }
+
+  if (enabled.has('dependsOn')) {
+    if (!next.dependsOn) next.dependsOn = BUILTIN_FIELDS.dependsOn
+    else if (!next.dependsOn.computed) next.dependsOn = { ...BUILTIN_FIELDS.dependsOn, ...next.dependsOn, type: 'multi-ref', writable: true }
+  } else {
+    delete next.dependsOn
+  }
+
+  if (enabled.has('createdBy')) {
+    if (!next.createdBy) next.createdBy = BUILTIN_FIELDS.createdBy
+    else next.createdBy = { ...BUILTIN_FIELDS.createdBy, ...next.createdBy, type: 'person', writable: false }
+  } else {
+    delete next.createdBy
+  }
+
+  if (enabled.has('updatedBy')) {
+    if (!next.updatedBy) next.updatedBy = BUILTIN_FIELDS.updatedBy
+    else next.updatedBy = { ...BUILTIN_FIELDS.updatedBy, ...next.updatedBy, type: 'person', writable: false, multiple: true }
+  } else {
+    delete next.updatedBy
+  }
+
+  if (enabled.has('views')) {
+    next.views = { ...BUILTIN_FIELDS.views, ...next.views, type: 'string', writable: true, label: BUILTIN_FIELDS.views.label }
+  } else {
+    delete next.views
+  }
+
+  if (enabled.has('propViews')) {
+    next.propViews = { ...BUILTIN_FIELDS.propViews, ...next.propViews, type: 'string', writable: true, label: BUILTIN_FIELDS.propViews.label }
+  } else {
+    delete next.propViews
+  }
+
+  if (enabled.has('layouts')) {
+    next.layouts = { ...BUILTIN_FIELDS.layouts, ...next.layouts, type: 'string', writable: true, label: BUILTIN_FIELDS.layouts.label }
+  } else {
+    delete next.layouts
+  }
+
+  if (enabled.has('content') && (!contentField || contentField === 'content')) {
+    if (!next.content) next.content = BUILTIN_FIELDS.content
+  } else if (!enabled.has('content')) {
+    delete next.content
+  }
+
   const ordered: Record<string, FieldSpec> = {
     id: next.id,
     [labelField]: next[labelField]!,
@@ -789,10 +970,15 @@ export function actionVisibleToUser(action: { for?: CollectionActionAudience }) 
 export type CollectionSchema = {
   /** 标题列。缺省为 `title`；Core-File System 会补上该字段，且界面不可隐藏。 */
   labelField?: string
-  /** 记录正文：真正存的文件内容。默认 `content`。结构由登记方自定。 */
+  /** 记录正文：真正存的文件内容。未启用 content 且未指定时为 undefined。结构由登记方自定。 */
   contentField?: string
   /** 正文后端：sqlite 旁表 / 文件 / 只读投影。 */
   contentBackend?: 'editorContent' | 'file' | 'computed'
+  /**
+   * 集合选配的通用内置字段（支持功能组名、单字段名数组，或布尔开关对象）。
+   * 缺省极简，只保留 id / title(labelField) / createdAt / updatedAt。
+   */
+  builtins?: BuiltinFieldsConfig
   /** Core 补齐公共字段后的完整字段定义。 */
   fields: CollectionFields
   /** 表格默认可见列（须为 fields 的键）。不写则列出全部列表列。详情仍显示全部字段。 */

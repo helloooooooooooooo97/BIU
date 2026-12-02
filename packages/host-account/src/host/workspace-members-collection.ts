@@ -101,6 +101,7 @@ export function workspaceMembersCollection(
     } } : {}),
     records: { update: true, create: true, delete: true, allocateId: false },
     schema: {
+      builtins: ['appearance'],
       columns: ['title', 'email', 'role', 'status', 'membershipKind', 'lastActiveAt', 'joinedAt'],
       fields: {
         title: { type: 'string', label: '空间昵称' },
