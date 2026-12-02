@@ -6410,6 +6410,7 @@ html.dark .shell-workspace-menu-action svg {
 
 .inspector-stage-pane,
 .app-stage-pane {
+  position: relative;
   grid-area: 1 / 1;
   display: flex;
   min-height: 0;

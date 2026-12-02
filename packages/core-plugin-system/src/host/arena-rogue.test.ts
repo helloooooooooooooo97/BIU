@@ -28,6 +28,7 @@ test('arena-rogue is a unified workbench tab plugin with 12 weapons and active p
   assert.match(web, /activeRef\.current/)
   assert.match(web, /isEditableTarget/)
   assert.match(web, /inset: 0/)
+  assert.doesNotMatch(web, /rui-card/)
   assert.doesNotMatch(game, /setTransform\(1,\s*0,\s*0,\s*1/)
   assert.match(game, /fieldW/)
   assert.match(game, /fieldH/)
