@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render } from '@testing-library/react'
 import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
 import type { SlotsService } from '@biu/web-slots'
 import type { SlotEntry, SlotProps } from '@biu/types/slots'
-import { SessionInspector } from './session-inspector.tsx'
+import { Workbench as SessionInspector } from './workbench.tsx'
 import { setWorkbenchMode } from './workbench-store.ts'
 import { registerShellDataBridge } from './data-bridge.ts'
 

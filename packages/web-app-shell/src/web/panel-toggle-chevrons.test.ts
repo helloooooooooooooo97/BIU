@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 const shell = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-const inspector = readFileSync(resolve(import.meta.dirname, './session-inspector.tsx'), 'utf8')
+const inspector = readFileSync(resolve(import.meta.dirname, './workbench.tsx'), 'utf8')
 const channelView = readFileSync(resolve(import.meta.dirname, '../../../core-chat/src/web/channel-view.tsx'), 'utf8')
 
 describe('closable workbench (× next to ⋯) and chat collapse chevrons (»)', () => {

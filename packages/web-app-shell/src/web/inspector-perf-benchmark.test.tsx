@@ -2,7 +2,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { INSPECTOR_KEEP_ALIVE_LIMIT, touchInspectorMountedPanes } from './inspector-panels.ts'
-import { InspectorStagePane } from './session-inspector.tsx'
+import { WorkbenchStagePane as InspectorStagePane } from './workbench.tsx'
 
 /**
  * 100 个详情 Tab 的右侧检查器性能对比压测：

@@ -67,7 +67,7 @@ describe('sidebar text colors', () => {
     expect(frame).toMatch(/shellColumnStartWidth\(event\.currentTarget, 'left'/)
     expect(frame).toMatch(/pointercancel/)
     expect(frame).not.toMatch(/getBoundingClientRect\(\)\.width/)
-    const inspector = readFileSync(resolve(import.meta.dirname, './session-inspector.tsx'), 'utf8')
+    const inspector = readFileSync(resolve(import.meta.dirname, './workbench.tsx'), 'utf8')
     expect(inspector).toMatch(/shellColumnStartWidth\(event\.currentTarget, 'inspector'/)
     expect(inspector).toMatch(/pointercancel/)
     const shell = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')

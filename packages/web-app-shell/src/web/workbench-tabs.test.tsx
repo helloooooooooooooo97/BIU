@@ -5,7 +5,7 @@ import { useEffect } from 'react'
 import { Context } from 'cordis'
 import * as slots from '@biu/web-slots'
 import type { SlotsService } from '@biu/web-slots'
-import { Workbench } from './session-inspector.tsx'
+import { Workbench } from './workbench.tsx'
 import { resetWorkbenchStoreForTests, setWorkbenchMode } from './workbench-store.ts'
 
 function makeFakeSessionView(sessionId: string | null) {

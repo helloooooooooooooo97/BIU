@@ -5,7 +5,12 @@ import assert from 'node:assert/strict'
 import { mergeInspectorBind, normalizeInspectorBind } from '../../../type-session/src/index.ts'
 import { orderOpenedTabsWithPinned, reorderOpenedTabsRespectingPins } from './workbench-store.ts'
 
-const inspector = readFileSync(resolve(import.meta.dirname, './session-inspector.tsx'), 'utf8')
+const inspector = [
+  readFileSync(resolve(import.meta.dirname, './workbench-tab-bar.tsx'), 'utf8'),
+  readFileSync(resolve(import.meta.dirname, './workbench-stage-pane.tsx'), 'utf8'),
+  readFileSync(resolve(import.meta.dirname, './workbench-layout-store.ts'), 'utf8'),
+  readFileSync(resolve(import.meta.dirname, './workbench.tsx'), 'utf8'),
+].join('\n')
 const css = [
   readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8'),
   readFileSync(resolve(import.meta.dirname, '../../../../web/sidebar.css'), 'utf8'),
