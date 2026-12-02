@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowsPointingInIcon,
+  ArrowsPointingOutIcon,
   BookmarkIcon,
   BookmarkSlashIcon,
   EllipsisHorizontalIcon,
@@ -34,6 +35,8 @@ export function WorkbenchPaneMoreMenu({
   leafId,
   isSplit,
   compact = false,
+  fullscreen = false,
+  onToggleFullscreen,
   onSplitRight,
   onSplitDown,
   onCloseLeaf,
@@ -42,6 +45,8 @@ export function WorkbenchPaneMoreMenu({
   leafId: string
   isSplit: boolean
   compact?: boolean
+  fullscreen?: boolean
+  onToggleFullscreen?: () => void
   onSplitRight: () => void
   onSplitDown: () => void
   onCloseLeaf?: () => void
@@ -145,6 +150,24 @@ export function WorkbenchPaneMoreMenu({
             <span>{isSplit ? '向下拆分此分栏' : '向下拆分'}</span>
             <kbd className="inspector-tab-context-kbd">⌘⇧\</kbd>
           </button>
+          {onToggleFullscreen ? (
+            <>
+              <div className="inspector-tab-context-sep" />
+              <button
+                type="button"
+                role="menuitem"
+                className="inspector-tab-context-item"
+                data-testid={isSplit ? `workbench-fullscreen-${leafId}` : 'workbench-fullscreen'}
+                onClick={() => {
+                  setOpen(false)
+                  onToggleFullscreen()
+                }}
+              >
+                {fullscreen ? <ArrowsPointingInIcon aria-hidden className="size-3.5" /> : <ArrowsPointingOutIcon aria-hidden className="size-3.5" />}
+                <span>{fullscreen ? '退出全屏' : '全屏显示'}</span>
+              </button>
+            </>
+          ) : null}
           {isSplit && (onCloseLeaf || onCollapseAll) ? (
             <>
               <div className="inspector-tab-context-sep" />

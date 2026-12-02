@@ -197,7 +197,7 @@ export function BrandCornerMascot({
 
   return (
     <div className="brand-corner-cluster" data-testid="brand-corner-mascot" data-session-id={current?.id ?? activeId ?? ''}>
-      <div className="brand-corner-leading" data-plugin-tray>
+      <div className="brand-corner-leading">
         {leading}
       </div>
       <div className="brand-corner-mascot">

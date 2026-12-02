@@ -4,13 +4,14 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { ArenaGame } from '../../../../.plugin-dev/arena-rogue/web/game.ts'
 
-test('arena-rogue is a resizable window plugin with 12 weapons and extras slot', async () => {
+test('arena-rogue is a unified workbench tab plugin with 12 weapons and active pause isolation', async () => {
   const dir = resolve(import.meta.dirname, '../../../../.plugin-dev/arena-rogue')
   const manifest = JSON.parse(await readFile(resolve(dir, 'manifest.json'), 'utf8')) as {
     id: string
     name?: string
     headless?: boolean
-    shell?: { width: number; height: number; resizable?: boolean }
+    contributes?: { tab?: boolean }
+    shell?: unknown
   }
   const web = await readFile(resolve(dir, 'web/index.tsx'), 'utf8')
   const game = await readFile(resolve(dir, 'web/game.ts'), 'utf8')
@@ -18,11 +19,14 @@ test('arena-rogue is a resizable window plugin with 12 weapons and extras slot',
   assert.equal(manifest.id, 'arena-rogue')
   assert.equal(manifest.name, '枪火')
   assert.equal(manifest.headless, undefined)
-  assert.equal(manifest.shell?.resizable, true)
-  assert.ok((manifest.shell?.width ?? 0) >= 800)
+  assert.equal(manifest.shell, undefined)
+  assert.equal(manifest.contributes?.tab, true)
   assert.match(web, /export const name = 'arena-rogue'/)
-  assert.match(web, /plugin-store-extras/)
-  assert.match(web, /key: 'arena-rogue'/)
+  assert.match(web, /workbench-tabs/)
+  assert.match(web, /tabId: 'plugin:arena-rogue'/)
+  assert.match(web, /requiresSession: false/)
+  assert.match(web, /activeRef\.current/)
+  assert.match(web, /isEditableTarget/)
   assert.match(web, /inset: 0/)
   assert.doesNotMatch(game, /setTransform\(1,\s*0,\s*0,\s*1/)
   assert.match(game, /fieldW/)

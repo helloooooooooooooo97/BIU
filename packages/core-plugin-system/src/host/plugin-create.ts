@@ -6,13 +6,12 @@ import { promisify } from 'node:util'
 import { dirname, extname, join, resolve } from 'node:path'
 import type { Plugin as EsbuildPlugin } from 'esbuild'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
-import { declaredStoreShell, parseStoreShell, requireDeclaredShell, type StoreShell } from '../shell.ts'
 import { verifyWebPluginContract, type WebContractReport, type WebContractSource } from './web-verify.ts'
 
 export type StoreManifestContributes = {
   blocks?: string[]
   views?: string[]
-  window?: boolean
+  tab?: boolean
 }
 
 export type PluginCreateInput = {
@@ -29,7 +28,6 @@ export type PluginCreateInput = {
   authorUrl?: string
   builtin?: boolean
   headless?: boolean
-  shell?: StoreShell | Record<string, unknown>
   hostJs?: string
   webJs?: string
   files?: Record<string, string>
@@ -50,7 +48,6 @@ export type StoreManifestFields = {
   builtin?: boolean
   createdAt: number
   headless?: boolean
-  shell?: StoreShell
 }
 
 export function listingCreatedAt(createdAt: unknown) {
@@ -72,19 +69,24 @@ function parseContributes(raw: unknown): StoreManifestContributes | undefined {
   const rec = raw as Record<string, unknown>
   const blocks = Array.isArray(rec.blocks) ? [...new Set(rec.blocks.map((x) => String(x ?? '').trim()).filter(Boolean))] : undefined
   const views = Array.isArray(rec.views) ? [...new Set(rec.views.map((x) => String(x ?? '').trim()).filter(Boolean))] : undefined
-  const window = typeof rec.window === 'boolean' ? rec.window : undefined
-  if (!blocks?.length && !views?.length && window === undefined) return undefined
+  const tab =
+    typeof rec.tab === 'boolean'
+      ? rec.tab
+      : typeof rec.window === 'boolean'
+        ? rec.window
+        : undefined
+  if (!blocks?.length && !views?.length && tab === undefined) return undefined
   return {
     ...(blocks?.length ? { blocks } : {}),
     ...(views?.length ? { views } : {}),
-    ...(window !== undefined ? { window } : {}),
+    ...(tab !== undefined ? { tab } : {}),
   }
 }
 
 export function buildStoreManifest(
   input: Pick<
     PluginCreateInput,
-    'id' | 'name' | 'blurb' | 'version' | 'minAppVersion' | 'repository' | 'license' | 'contributes' | 'tags' | 'author' | 'authorUrl' | 'shell' | 'headless' | 'builtin'
+    'id' | 'name' | 'blurb' | 'version' | 'minAppVersion' | 'repository' | 'license' | 'contributes' | 'tags' | 'author' | 'authorUrl' | 'headless' | 'builtin'
   >,
   existing?: Partial<StoreManifestFields>,
   now = Date.now(),
@@ -111,9 +113,6 @@ export function buildStoreManifest(
     createdAt: Number.isFinite(createdAt) && createdAt > 0 ? createdAt : now,
     ...(input.builtin === true || existing?.builtin === true ? { builtin: true as const } : {}),
     ...(headless ? { headless: true } : {}),
-    ...(!headless && declaredStoreShell(input.shell ?? existing?.shell)
-      ? { shell: parseStoreShell(input.shell ?? existing?.shell) }
-      : {}),
   }
 }
 
@@ -143,7 +142,6 @@ export function parseStoreManifest(raw: unknown): StoreManifestFields {
       authorUrl: data.authorUrl != null ? String(data.authorUrl) : data.author_url != null ? String(data.author_url) : undefined,
       builtin: data.builtin === true,
       headless: data.headless === true,
-      shell: data.shell && typeof data.shell === 'object' && !Array.isArray(data.shell) ? (data.shell as Record<string, unknown>) : undefined,
     },
     { createdAt },
     listingCreatedAt(createdAt) || Date.now(),
@@ -768,12 +766,10 @@ const CONTRACT = [
   '契约：id 与 export const name 相同。每个沙箱都有自己的 package.json（没有第三方依赖也写一份，dependencies 可以为空）。可以 import npm；依赖写在这份 package.json，pack 会在沙箱 npm install 再打进 host.js/web.js，不要写进宿主 package.json。不要 import react / react-dom：Web 用宿主 globalThis.React、ReactDOM 与 ReactJSXRuntime。不要 import @biu/*（@biu/biu-ui 与 @biu/reui 除外）。页面块 UI 用 import { ReUI, Button } from \'@biu/reui\'，打包映射到 globalThis.ReUI，不要拷 web/reui.tsx。',
   '服务依赖必须顶层导出 inject：凡在 apply(ctx) 中使用 ctx.blockEditor / ctx.databaseUi / ctx.slots，必须在模块顶层写 export const inject = [\'blockEditor\']（或对应服务名数组），否则 Cordis 不会等待服务就绪导致静默跳过！',
   '安装与热更新路径：db_action /plugins/<id> action=sandbox 建 .plugin-dev/<id>/，首次安装用 action=pack，已安装插件改完源码后直接用 action=repack 热更新覆盖（无需先 uninstall）。sandbox 时 args.scope 与 db_create 相同：personal 私人（默认）、workspace 空间、shared 公开链接、local 本机；不要 db_create。不要直写 .plugin。不要改 packages/ 或 cordis.plugins.json。',
-  '有窗口的 Web：顶层写 export const inject = [\'slots\']，apply 里调 ctx.slots.place("plugin-store-extras", Comp, { key, props: () => ({ Icon }) })。Icon 可选。运行窗口会给 extras 套操纵栏（关/缩；resizable 才有全屏），key 尽量用插件 id。',
-  '无头插件：manifest 写 headless: true。有 web 也不要 shell，不要 place plugin-store-extras，不要操纵栏。只在 apply 里登记服务（如 blockEditor、databaseUi）。',
+  '工作台标签页 Web 插件：BIU 统一使用工作台标签页（不再使用悬浮窗）。顶层写 export const inject = [\'slots\']，apply 里调 ctx.slots.place("workbench-tabs", Comp, { key: `plugin:${name}`, props: () => ({ tabId: `plugin:${name}`, tabLabel: "<中文名>", tabDescription: "<简介>", requiresSession: false }) })。组件收到 { paneId, active } props，占满容器（width/height 100%，无需写死像素尺寸）；在 active === false 时请暂停动画循环并忽略全局键盘快捷键，防止切走标签页后误触发。',
+  '无头插件：manifest 写 headless: true。不要 place workbench-tabs，只在 apply 里登记服务（如 blockEditor、databaseUi）。',
   '页面块插件精确签名（严格按此写法，pack 会自动校验）：export const name = "<插件id>"; export const inject = ["blockEditor"]; export function apply(ctx) { ctx.blockEditor.registerBlock({ kind: "<块kind>", plugin: name, label: "<中文名>", blockType: "basic", hint: "<简介>", aliases: ["..."], defaults: { ... }, assets: [], View: MyCard }) }。注意：① manifest.tags 请包含 "page"（确保斜杠菜单直接发现）；② 字段名是 kind（不是 type）、大写 View（不是 render），plugin 必须等于本插件 id；③ blockType 写 "basic" 进斜杠「基础模块」，其它值各自成组；④ View 组件收到的 props 固定为 { data, update, writable, selected }——围栏 JSON 里的所有字段都在 props.data 里，写回块数据调用 props.update(patch)（不存在 props.block / props.config / props.updateData）；⑤ 无附件引用时写 assets: []。页面块插件的 README（介绍）必须含「示例写法」和完整 :::editorBlock 围栏（含 kind、plugin、体），让 agent 读 /plugins/<id> 介绍就知道语法。',
   '集合自定义整页模式用 export const inject = ["databaseUi"] + databaseUi.registerView(path, { id, label, plugin, View })。只换每一行的样子用 databaseUi.registerRowView(path 或 "*", { id, label, plugin, Row })，plugin 填本插件 id，宿主会打 data-biu-plugin，选取内部元素也能改这个插件。外壳和可见列由 File System 绑；Row 收到 record、fields、onOpen。',
-  '有窗口的 web 必须在 manifest / 本动作 shell 参数里写 width 与 height。无头插件不要写 shell。',
-  '/plugins 列表没有 listing.shell 对象，只有扁平字段 shellWidth、shellHeight、shellMinWidth、shellMinHeight、shellResizable、headless。有窗口时用 storeShellFromRecord 读尺寸。',
 ].join(' ')
 
 export const PLUGIN_SANDBOX_DESCRIPTION = [
@@ -796,7 +792,7 @@ export const PLUGIN_WRITE_FILE_DESCRIPTION =
 
 export const PLUGIN_PACK_DESCRIPTION = [
   '首次打包安装：把 .plugin-dev/<id>/ 沙箱打包进 .plugin/<id>/（manifest.json + bundle 后的 host.js / web.js），并自动执行 web 插件契约校验（检查 inject、registerBlock 的 kind/plugin/View、View props 写法）。若插件已安装（installed=true），请改用 action=repack 热更新。',
-  '入口：本机空间支持 host/index.ts|tsx|js 与 web/index.tsx|ts|js（至少一个）；云端空间非内置插件仅允许纯前端 web/index.tsx|ts|js，禁止包含 host/ 服务端代码。宿主只在 Node 跑，页面只在浏览器跑，两边分开放。有窗口的 web 必须已写 shell.width/height；无头插件写 headless: true 即可。已打开的插件会重新挂上。',
+  '入口：本机空间支持 host/index.ts|tsx|js 与 web/index.tsx|ts|js（至少一个）；云端空间非内置插件仅允许纯前端 web/index.tsx|ts|js，禁止包含 host/ 服务端代码。宿主只在 Node 跑，页面只在浏览器跑，两边分开放。标签页插件自动以工作台标签页展示，无头插件写 headless: true 即可。已打开的插件会重新挂上。',
   '每个沙箱都有 package.json。npm 依赖写在里面，pack 会在该目录 install，打进 bundle；没有第三方包时 dependencies 为空对象。不要把插件依赖加到宿主 package.json。',
 ].join(' ')
 
@@ -826,7 +822,6 @@ export function createArgs(args: Record<string, unknown>): PluginCreateInput {
     authorUrl: args.authorUrl != null ? String(args.authorUrl) : undefined,
     ...(args.builtin === true ? { builtin: true } : {}),
     headless: args.headless === true,
-    shell: args.shell && typeof args.shell === 'object' ? (args.shell as Record<string, unknown>) : undefined,
     hostJs: args.hostJs != null ? String(args.hostJs) : undefined,
     webJs: args.webJs != null ? String(args.webJs) : undefined,
     files: parseSandboxFiles(args.files),
@@ -842,7 +837,7 @@ const ID_NAME_BLURB = {
   blurb: {
     type: 'string',
     description:
-      '给后续 Agent 和用户看的说明书：插件做什么、怎么打开或调用（窗口 / 无头 / HTTP）、关键文件或 API、不要踩的坑。写两三句，不要只写四个字。',
+      '给后续 Agent 和用户看的说明书：插件做什么、怎么打开或调用（工作台标签页 / 页面块 / 无头 / HTTP）、关键文件或 API、不要踩的坑。写两三句，不要只写四个字。',
   },
   tags: {
     type: 'array',
@@ -853,19 +848,7 @@ const ID_NAME_BLURB = {
   authorUrl: { type: 'string', description: '作者主页 / 仓库链接' },
   headless: {
     type: 'boolean',
-    description: '无头插件：有 web 也不弹窗口、不要操纵栏。true 时不要写 shell。',
-  },
-  shell: {
-    type: 'object',
-      description: '有窗口的 web 必填。无头插件不要传。运行窗口内容区像素，对应 manifest.shell。必须给 width 和 height。',
-    properties: {
-      width: { type: 'number', description: '内容区宽，必填' },
-      height: { type: 'number', description: '内容区高，必填' },
-      minWidth: { type: 'number' },
-      minHeight: { type: 'number' },
-      resizable: { type: 'boolean', description: 'false 则锁死尺寸，适合固定画布' },
-    },
-    required: ['width', 'height'],
+    description: '无头插件：不挂载工作台标签页（例如纯页面块、视图扩展或纯后端工具插件）。',
   },
 }
 
@@ -898,4 +881,4 @@ export const PLUGIN_SANDBOX_PROPERTIES = {
   },
 }
 
-export { HOST_ENTRIES, WEB_ENTRIES, requireDeclaredShell, declaredStoreShell }
+export { HOST_ENTRIES, WEB_ENTRIES }

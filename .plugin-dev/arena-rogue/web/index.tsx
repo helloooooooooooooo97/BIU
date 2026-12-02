@@ -6,9 +6,31 @@ import { WEAPONS } from './weapons.ts'
 export const name = 'arena-rogue'
 export const inject = ['slots']
 
-function ArenaApp() {
+function isEditableTarget(target: EventTarget | null) {
+  if (!target || typeof (target as HTMLElement).tagName !== 'string') return false
+  const el = target as HTMLElement
+  const tag = el.tagName.toUpperCase()
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable
+}
+
+function ArenaApp({ active = true }: { active?: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const gameRef = useRef<ArenaGame | null>(null)
+  const activeRef = useRef(active)
+  const resumeRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    activeRef.current = active
+    const g = gameRef.current
+    if (!active && g) {
+      g.keys.clear()
+      g.mouse.down = false
+      return
+    }
+    if (active) {
+      resumeRef.current?.()
+    }
+  }, [active])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -44,6 +66,8 @@ function ArenaApp() {
     }
 
     const onKey = (event: KeyboardEvent, down: boolean) => {
+      if (!activeRef.current) return
+      if (down && isEditableTarget(event.target)) return
       const k = event.key.toLowerCase()
       if (down) {
         if (k === 'r' && g.over) g.start()
@@ -65,11 +89,13 @@ function ArenaApp() {
     const down = (e: KeyboardEvent) => onKey(e, true)
     const up = (e: KeyboardEvent) => onKey(e, false)
     const move = (e: PointerEvent) => {
+      if (!activeRef.current) return
       const p = toWorld(e.clientX, e.clientY)
       g.mouse.x = p.x
       g.mouse.y = p.y
     }
     const press = (e: PointerEvent) => {
+      if (!activeRef.current) return
       canvas.focus()
       const p = toWorld(e.clientX, e.clientY)
       g.mouse.x = p.x
@@ -88,6 +114,10 @@ function ArenaApp() {
     window.addEventListener('pointerup', release)
 
     const loop = (now: number) => {
+      if (!activeRef.current) {
+        raf = 0
+        return
+      }
       const dt = Math.min(0.033, (now - last) / 1000)
       last = now
       g.step(dt)
@@ -95,10 +125,19 @@ function ArenaApp() {
       if (ctx) g.draw(ctx)
       raf = requestAnimationFrame(loop)
     }
-    raf = requestAnimationFrame(loop)
+
+    const startLoop = () => {
+      if (!activeRef.current) return
+      fit()
+      last = performance.now()
+      if (!raf) raf = requestAnimationFrame(loop)
+    }
+    resumeRef.current = startLoop
+    startLoop()
 
     return () => {
-      cancelAnimationFrame(raf)
+      resumeRef.current = null
+      if (raf) cancelAnimationFrame(raf)
       ro.disconnect()
       window.removeEventListener('keydown', down)
       window.removeEventListener('keyup', up)
@@ -110,41 +149,56 @@ function ArenaApp() {
 
   return (
     <ReUI>
-    <div
-      data-testid="arena-rogue-root"
-      className="rui-card"
-      style={{
-        position: 'absolute',
-        inset: 0,
-        width: '100%',
-        height: '100%',
-        minHeight: 0,
-        background: '#07080c',
-        overflow: 'hidden',
-        padding: 0,
-      }}
-    >
-      <canvas
-        ref={canvasRef}
-        tabIndex={0}
-        data-testid="arena-rogue-canvas"
+      <div
+        data-testid="arena-rogue-root"
+        className="rui-card"
         style={{
           position: 'absolute',
           inset: 0,
-          display: 'block',
           width: '100%',
           height: '100%',
-          outline: 'none',
-          cursor: 'crosshair',
+          minHeight: 0,
+          background: '#07080c',
+          overflow: 'hidden',
+          padding: 0,
         }}
-      />
-    </div>
+      >
+        <canvas
+          ref={canvasRef}
+          tabIndex={0}
+          data-testid="arena-rogue-canvas"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            display: 'block',
+            width: '100%',
+            height: '100%',
+            outline: 'none',
+            cursor: 'crosshair',
+          }}
+        />
+      </div>
     </ReUI>
   )
 }
 
 export function apply(ctx: {
-  slots: { place: (slot: string, Comp: unknown, opt: { key: string }) => void }
+  slots: {
+    place: (
+      slot: string,
+      Comp: unknown,
+      opt: { key: string; props?: () => Record<string, unknown> },
+    ) => void
+  }
 }) {
-  ctx.slots.place('plugin-store-extras', ArenaApp, { key: 'arena-rogue' })
+  ctx.slots.place('workbench-tabs', ArenaApp, {
+    key: 'plugin:arena-rogue',
+    props: () => ({
+      tabId: 'plugin:arena-rogue',
+      tabLabel: '枪火',
+      tabDescription: '2D 枪战：十多种武器、冲刺、清屏爆炸。WASD 移动，鼠标瞄准开火。',
+      pluginId: 'arena-rogue',
+      requiresSession: false,
+    }),
+  })
 }

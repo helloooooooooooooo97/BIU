@@ -46,35 +46,33 @@ class FakeDatabaseUi extends Service implements DatabaseUi {
   }
 }
 
-test('plugin system web declares extras so store plugins can mount windows', async () => {
+test('plugin system web registers unified workbench-tabs bridge without floating windows', async () => {
   const ctx = new Context()
   await ctx.plugin(slots)
   new FakeDatabaseUi(ctx)
   ctx.slots.fill('root', () => null, {
     children: {
       'root-overlays': { kind: 'list' },
+      'workbench-tabs': { kind: 'list' },
     },
   })
   await ctx.plugin(plugins2Ui)
-  assert.equal(ctx.slots.list('root-overlays').some((item) => item.id === 'plugin-store-extras-layer'), true)
+  assert.equal(ctx.slots.list('root-overlays').some((item) => item.id === 'plugin-workbench-tabs-bridge'), true)
   assert.ok(ctx.slots.specOf('plugin-store-extras'))
   const { readFileSync } = await import('node:fs')
   const { resolve } = await import('node:path')
-  assert.match(readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8'), /listenEnablePageBlockPlugin/)
-  assert.match(readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8'), /watchInstalledPageBlocks/)
-  assert.match(readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8'), /watchRunningWindowPlugins/)
-  assert.match(readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8'), /addEventListener\('fsdb:change', load\)/)
-  assert.doesNotMatch(readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8'), /setInterval\(load/)
-})
-
-test('plugin extras keep windows mounted when minimized', async () => {
-  const { readFileSync } = await import('node:fs')
-  const { resolve } = await import('node:path')
   const src = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-  assert.doesNotMatch(src, /if \(minimized\[entry\.id\]\) return null/)
-  assert.match(src, /minimized=\{isMin\}/)
-  assert.match(src, /visibility: 'hidden'/)
-  assert.match(src, /data-minimized/)
+  assert.match(src, /listenEnablePageBlockPlugin/)
+  assert.match(src, /watchInstalledPageBlocks/)
+  assert.match(src, /watchRunningWindowPlugins/)
+  assert.match(src, /addEventListener\('fsdb:change', load\)/)
+  assert.match(src, /workbench-tabs/)
+  assert.match(src, /biu:workbench-open/)
+  assert.match(src, /biu:workbench-tab/)
+  assert.match(src, /PLUGIN_TAB_OPEN_EVENT/)
+  assert.doesNotMatch(src, /PluginAppWindow/)
+  assert.doesNotMatch(src, /PluginTrayPortal/)
+  assert.doesNotMatch(src, /setInterval\(load/)
 })
 
 test('plugin system web passes name/tags/action chrome into databaseUi', async () => {
@@ -84,6 +82,7 @@ test('plugin system web passes name/tags/action chrome into databaseUi', async (
   ctx.slots.fill('root', () => null, {
     children: {
       'root-overlays': { kind: 'list' },
+      'workbench-tabs': { kind: 'list' },
     },
   })
   await ctx.plugin(plugins2Ui)
@@ -92,16 +91,17 @@ test('plugin system web passes name/tags/action chrome into databaseUi', async (
   assert.equal(ui.last?.chrome.cells?.author, undefined)
   assert.equal(ui.last?.chrome.cells?.tags, undefined)
   assert.equal(ui.last?.chrome.Actions, undefined)
-  assert.equal(ui.last?.chrome.Action, undefined)
+  assert.equal(typeof ui.last?.chrome.Action, 'function')
 })
 
-test('plugin actions use the shared file-system capsules', async () => {
+test('plugin actions use the shared file-system capsules and expose open-tab button when running', async () => {
   const { readFileSync } = await import('node:fs')
   const { resolve } = await import('node:path')
   const chrome = readFileSync(resolve(import.meta.dirname, './chrome.tsx'), 'utf8')
   assert.doesNotMatch(chrome, /function PluginActions/)
-  assert.doesNotMatch(chrome, /Actions:/)
   assert.doesNotMatch(chrome, /tasks-icon-btn/)
+  assert.match(chrome, /requestOpenPluginTab/)
+  assert.match(chrome, /plugin-open-tab-/)
 })
 
 test('plugin title is the name only; tags are not a custom cell', async () => {
@@ -114,59 +114,22 @@ test('plugin title is the name only; tags are not a custom cell', async () => {
   assert.doesNotMatch(chrome, /plugin-enabled-dot/)
 })
 
-test('plugin window sizes from manifest.shell instead of measuring DOM', async () => {
+test('plugin workbench tabs bridge legacy plugin-store-extras without floating shell sizing', async () => {
   const { readFile } = await import('node:fs/promises')
   const { resolve } = await import('node:path')
   const src = await readFile(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-  assert.match(src, /data-shell-width=\{shell\.width\}/)
-  assert.match(src, /storeShellFromRecord/)
-  assert.match(src, /dismissAndStop/)
-  assert.match(src, /dismissed\[entry\.id\]/)
   assert.match(src, /listingIsHeadless/)
   assert.match(src, /extraProps\.headless === true/)
+  assert.match(src, /data-plugin-id=\{item\.pluginId\}/)
+  assert.match(src, /data-biu-plugin=\{item\.pluginId\}/)
+  assert.match(src, /RenderBoundary/)
+  assert.doesNotMatch(src, /storeShellFromRecord/)
+  assert.doesNotMatch(src, /PluginAppWindow/)
+  assert.doesNotMatch(src, /PluginTrayPortal/)
   assert.doesNotMatch(src, /measurePluginBox/)
-  assert.doesNotMatch(src, /ResizeObserver/)
   const create = await readFile(resolve(import.meta.dirname, '../host/plugin-create.ts'), 'utf8')
-  assert.match(create, /manifest\.shell/)
-})
-
-test('plugin window hover controls sit on the right without a title bar', async () => {
-  const { readFile } = await import('node:fs/promises')
-  const { resolve } = await import('node:path')
-  const src = await readFile(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-  assert.match(src, /data-plugin-id=\{pluginId\}/)
-  assert.match(src, /data-biu-plugin=\{pluginId\}/)
-  assert.match(src, /plugin-window-move/)
-  assert.match(src, /Bars2Icon/)
-  assert.match(src, /移动窗口/)
-  assert.doesNotMatch(src, /if \(\(event\.target as HTMLElement\)\.closest\('button'\)\) return/)
-  assert.match(src, /onPointerLeave=\{closeControlsSoon\}/)
-  assert.match(src, /storeShellFromRecord/)
-  assert.match(src, /left-full/)
-  assert.match(src, /pl-1\.5/)
-  assert.doesNotMatch(src, /w-16/)
-  assert.match(src, /size-8/)
-  assert.match(src, /data-controls-place/)
-  assert.match(src, /inside/)
-  assert.match(src, /fullscreen \|\| minimized \? undefined : openControls/)
-  assert.match(src, /width: '100vw'/)
-  assert.match(src, /height: '100vh'/)
-  assert.doesNotMatch(src, /100vw - 32px/)
-  assert.match(src, /flex-col/)
-  assert.match(src, /bg-white\/10/)
-  assert.match(src, /shell\.resizable \? \(/)
-  assert.match(src, /ArrowsPointingOutIcon/)
-  assert.doesNotMatch(src, /disabled=\{!shell\.resizable\}/)
-  assert.doesNotMatch(src, /不能放大/)
-  assert.doesNotMatch(src, /bg-white\/55/)
-  assert.doesNotMatch(src, /bg-\[#202020\]/)
-  assert.doesNotMatch(src, /bg-\[#ff5f57\]/)
-  assert.doesNotMatch(src, /bottom-4 left-1\/2/)
-  assert.doesNotMatch(src, /dock\.register/)
-  assert.doesNotMatch(src, /PuzzlePieceIcon/)
-  assert.doesNotMatch(src, /ExtraIcon/)
-  assert.match(src, /PluginTrayPortal/)
-  assert.match(src, /setMinimized\(prune\)/)
+  assert.match(create, /workbench-tabs/)
+  assert.doesNotMatch(create, /manifest\.shell/)
 })
 
 test('page-excalidraw sandbox stores scenes as page assets', async () => {

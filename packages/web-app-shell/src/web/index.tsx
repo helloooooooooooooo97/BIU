@@ -604,13 +604,19 @@ function Shell(props: SlotProps) {
       if (typeof n === 'number' && Number.isFinite(n)) persistInspectorWidth(n)
     }
     window.addEventListener('biu:inspector-width', onWidth)
-    return () => window.removeEventListener('biu:inspector-width', onWidth)
+    window.addEventListener('biu:workbench-width', onWidth)
+    return () => {
+      window.removeEventListener('biu:inspector-width', onWidth)
+      window.removeEventListener('biu:workbench-width', onWidth)
+    }
   }, [persistInspectorWidth])
   useEffect(() => {
     const onOpen = () => applyInspector(true)
     window.addEventListener('biu:inspector-open', onOpen)
+    window.addEventListener('biu:workbench-open', onOpen)
     return () => {
       window.removeEventListener('biu:inspector-open', onOpen)
+      window.removeEventListener('biu:workbench-open', onOpen)
     }
   }, [applyInspector])
   const appRoute = parseAppPath(location.pathname, pluginModules)
@@ -1531,6 +1537,7 @@ export function apply(ctx: Context) {
       log: { kind: 'single' },
       routes: { kind: 'single' },
       'app-modules': { kind: 'list' },
+      'workbench-tabs': { kind: 'list' },
       'inspector-panels': { kind: 'list' },
       'header-tools': { kind: 'list' },
       'corner-tools': { kind: 'list' },

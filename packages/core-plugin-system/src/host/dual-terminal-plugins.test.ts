@@ -24,7 +24,6 @@ describe('page terminal store plugin', () => {
 
     assert.equal(page.id, 'page-terminal')
     assert.equal(page.headless, true)
-    assert.equal(page.shell, undefined)
     assert.equal(existsSync(pluginFile('global-terminal', 'manifest.json')), false)
   })
 

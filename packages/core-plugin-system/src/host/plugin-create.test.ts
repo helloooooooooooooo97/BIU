@@ -93,13 +93,6 @@ test('sandbox then pack compiles host source into .plugin/<id>/', async () => {
     const listed = await store.list()
     assert.equal(listed[0]?.createdAt, manifest.createdAt)
     assert.equal(listed[0]?.lastRunAt, null)
-    assert.deepEqual(listed[0]?.shell, {
-      width: 480,
-      height: 360,
-      minWidth: 200,
-      minHeight: 160,
-      resizable: true,
-    })
     const hostJs = await readFile(join(pluginDir, 'store-echo', 'host.js'), 'utf8')
     assert.match(hostJs, /\bapply\b/)
     assert.doesNotMatch(hostJs, /ctx: \{/)
@@ -117,8 +110,8 @@ test('sandbox then pack compiles host source into .plugin/<id>/', async () => {
   }
 })
 
-test('sandbox then pack writes manifest.shell from input', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'plugin-shell-'))
+test('sandbox then pack allows web tab plugins without shell dimensions and emits contributes.tab', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'plugin-tab-'))
   try {
     const ctx = new Context()
     stubHub(ctx)
@@ -127,50 +120,21 @@ test('sandbox then pack writes manifest.shell from input', async () => {
     await installViaSandbox(store, {
       id: 'store-game',
       name: 'Game',
-      shell: { width: 640, height: 480, resizable: false },
-      webJs: `export const name = 'store-game'\nexport function apply() {}`,
+      webJs: `export const name = 'store-game'\nexport const inject = ['slots']\nfunction Game() { return null }\nexport function apply(ctx: any) { ctx.slots.place('workbench-tabs', Game, { key: 'plugin:store-game' }) }`,
     })
     const manifest = JSON.parse(await readFile(join(pluginDir, 'store-game', 'manifest.json'), 'utf8')) as {
-      shell: { width: number; height: number; resizable: boolean }
+      shell?: unknown
+      contributes?: { tab?: boolean }
     }
-    assert.equal(manifest.shell.width, 640)
-    assert.equal(manifest.shell.height, 480)
-    assert.equal(manifest.shell.resizable, false)
-    const listed = await store.list()
-    assert.equal(listed[0]?.shell?.width, 640)
-    assert.equal(listed[0]?.shell?.resizable, false)
+    assert.equal(manifest.shell, undefined)
+    assert.equal(manifest.contributes?.tab, true)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
 })
 
-test('sandbox with web rejects missing shell size', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'plugin-shell-required-'))
-  try {
-    const ctx = new Context()
-    stubHub(ctx)
-    const store = new PluginStoreService(
-      ctx,
-      join(dir, '.plugin'),
-      join(dir, 'store.json'),
-      join(dir, '.plugin-dev'),
-    ).open()
-    await assert.rejects(
-      () =>
-        store.initSandbox({
-          id: 'store-game',
-          name: 'Game',
-          webJs: `export const name = 'store-game'\nexport function apply() {}`,
-        }),
-      /shell\.width and shell\.height/,
-    )
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
-})
-
-test('pack with web rejects sandbox manifest without shell size', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'plugin-pack-shell-'))
+test('pack with web succeeds without manifest shell in unified tab mode', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'plugin-pack-tab-'))
   try {
     const ctx = new Context()
     stubHub(ctx)
@@ -187,13 +151,19 @@ test('pack with web rejects sandbox manifest without shell size', async () => {
       join(sandbox, 'web/index.tsx'),
       `export const name = 'store-ui'\nexport function apply() {}\n`,
     )
-    await assert.rejects(() => store.pack('store-ui'), /shell\.width and shell\.height/)
+    await store.pack('store-ui')
+    const packed = JSON.parse(await readFile(join(dir, '.plugin', 'store-ui', 'manifest.json'), 'utf8')) as {
+      contributes?: { tab?: boolean }
+      shell?: unknown
+    }
+    assert.equal(packed.shell, undefined)
+    assert.equal(packed.contributes?.tab, true)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
 })
 
-test('sandbox and pack allow web without shell when headless', async () => {
+test('sandbox and pack allow headless web plugins without contributes.tab', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'plugin-headless-'))
   try {
     const ctx = new Context()
@@ -212,13 +182,12 @@ test('sandbox and pack allow web without shell when headless', async () => {
     })
     const created = JSON.parse(await readFile(join(dir, '.plugin', 'store-skin', 'manifest.json'), 'utf8')) as {
       headless?: boolean
-      shell?: unknown
+      contributes?: { tab?: boolean }
     }
     assert.equal(created.headless, true)
-    assert.equal(created.shell, undefined)
+    assert.equal(created.contributes?.tab, undefined)
     const listed = await store.list()
     assert.equal(listed[0]?.headless, true)
-    assert.equal(listed[0]?.shell, undefined)
 
     await store.initSandbox({ id: 'store-skin-src', name: 'Skin Src', headless: true })
     const sandbox = join(dir, '.plugin-dev', 'store-skin-src')
@@ -227,10 +196,10 @@ test('sandbox and pack allow web without shell when headless', async () => {
     await store.pack('store-skin-src')
     const packed = JSON.parse(await readFile(join(dir, '.plugin', 'store-skin-src', 'manifest.json'), 'utf8')) as {
       headless?: boolean
-      shell?: unknown
+      contributes?: { tab?: boolean }
     }
     assert.equal(packed.headless, true)
-    assert.equal(packed.shell, undefined)
+    assert.equal(packed.contributes?.tab, undefined)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -351,7 +320,7 @@ test('sandbox/pack live on the plugins collection, not as tools', () => {
   const pack = spec.actions?.find((item) => item.id === 'pack')
   assert.equal(spec.actions?.find((item) => item.id === 'create'), undefined)
   assert.equal(sandbox?.allowMissing, true)
-  assert.match(JSON.stringify(sandbox?.parameters), /listing\.shell/)
+  assert.match(JSON.stringify(sandbox?.parameters), /workbench-tabs/)
   assert.match(String(pack?.parameters?.description ?? ''), /host\/index\.ts/)
   assert.match(String(pack?.parameters?.description ?? ''), /每个沙箱都有 package.json/)
 })
@@ -370,13 +339,12 @@ test('pack web jsx uses globalThis.React instead of bundling npm react', async (
     await store.initSandbox({
       id: 'store-jsx',
       name: 'JSX',
-      shell: { width: 320, height: 200 },
     })
     const sandbox = join(dir, '.plugin-dev', 'store-jsx')
     await mkdir(join(sandbox, 'web'), { recursive: true })
     await writeFile(
       join(sandbox, 'web/index.tsx'),
-      `export const name = 'store-jsx'\nexport const inject = ['slots']\nfunction Hi() { return <div data-testid="hi">hi</div> }\nexport function apply(ctx: { slots: { place: (name: string, Comp: unknown, opt: unknown) => void } }) {\n  ctx.slots.place('plugin-store-extras', Hi, { key: 'store-jsx' })\n}\n`,
+      `export const name = 'store-jsx'\nexport const inject = ['slots']\nfunction Hi() { return <div data-testid="hi">hi</div> }\nexport function apply(ctx: { slots: { place: (name: string, Comp: unknown, opt: unknown) => void } }) {\n  ctx.slots.place('workbench-tabs', Hi, { key: 'plugin:store-jsx' })\n}\n`,
     )
     await store.pack('store-jsx')
     const webJs = await readFile(join(dir, '.plugin', 'store-jsx', 'web.js'), 'utf8')
@@ -402,7 +370,6 @@ test('pack maps react/jsx-runtime to globalThis.ReactJSXRuntime', async () => {
     await store.initSandbox({
       id: 'store-jsx-rt',
       name: 'JSXRT',
-      shell: { width: 320, height: 200 },
     })
     const sandbox = join(dir, '.plugin-dev', 'store-jsx-rt')
     await mkdir(join(sandbox, 'web'), { recursive: true })

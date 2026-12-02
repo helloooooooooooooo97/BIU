@@ -6,14 +6,17 @@ export type InspectorPanelExtra = {
   common?: unknown
   action?: unknown
   repeatable?: unknown
+  catalog?: unknown
+  placeholder?: unknown
+  pluginId?: unknown
 }
 
-/** 右侧检查器跟当前 Session：页面附加块不进这一栏，但 Session 可以加数据库。 */
+/** 工作台标签准入：声明 requiresSession: false 的独立标签（如插件应用、独立工作台面板）不依赖当前会话。 */
 export function inspectorPanelMatches(extra: InspectorPanelExtra, sessionId: string | null): boolean {
+  if (extra.requiresSession === false) return true
   const kinds = Array.isArray(extra.centerKinds)
     ? extra.centerKinds.filter((item): item is InspectorCenterKind => typeof item === 'string')
     : []
-  if (kinds.includes('channel') && extra.requiresSession === false) return true
   if (!sessionId) return false
   if (kinds.length) return kinds.includes('session')
   if (extra.common) return false
@@ -39,6 +42,10 @@ const INSPECTOR_VIEW_OMIT = new Set([
   'useSnapshot',
   'slots',
   'repeatable',
+  'catalog',
+  'placeholder',
+  'pluginId',
+  'keepAlive',
 ])
 
 const inspectorViewPropsCache = new WeakMap<object, Record<string, unknown>>()
@@ -63,6 +70,11 @@ export function slotTabId(openedId: string) {
 export function inspectorTabCollectionPath(tabId: string) {
   const slot = slotTabId(tabId)
   return slot.startsWith('database:') ? slot.slice('database:'.length) : null
+}
+
+export function inspectorTabPluginId(tabId: string) {
+  const slot = slotTabId(tabId)
+  return slot.startsWith('plugin:') ? slot.slice('plugin:'.length) : null
 }
 
 const INSPECTOR_HOME_PATHS = [

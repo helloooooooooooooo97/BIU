@@ -256,7 +256,7 @@ test('concurrent pack on same plugin id serializes cleanly without staging ENOEN
   }
 })
 
-test('importPluginZip validates shell on prebuilt web zip and hot-remounts active plugin', async () => {
+test('importPluginZip imports prebuilt web zip without shell and hot-remounts active plugin', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'plugin-zip-remount-'))
   try {
     const ctx = new Context()
@@ -268,18 +268,11 @@ test('importPluginZip validates shell on prebuilt web zip and hot-remounts activ
       join(dir, '.plugin-dev'),
     ).open()
 
-    // Prebuilt web zip missing shell and not headless must fail
-    const badZip = buildZipArchive([
-      { path: 'manifest.json', data: Buffer.from(JSON.stringify({ id: 'zip-win', name: 'Zip Win' })) },
-      { path: 'web.js', data: Buffer.from('export const name = "zip-win"; export function apply() {}') },
-    ])
-    await assert.rejects(() => store.importPluginZip(badZip), /must set shell\.width and shell\.height/)
-
-    // Valid prebuilt web zip v1 -> open -> upload v2 -> hub remounts to v2
+    // Prebuilt web zip v1 (no shell needed in unified workbench tab mode) -> open -> upload v2 -> hub remounts to v2
     const v1Zip = buildZipArchive([
       {
         path: 'manifest.json',
-        data: Buffer.from(JSON.stringify({ id: 'zip-win', name: 'Zip Win', shell: { width: 400, height: 300 } })),
+        data: Buffer.from(JSON.stringify({ id: 'zip-win', name: 'Zip Win', contributes: { tab: true } })),
       },
       { path: 'web.js', data: Buffer.from('export const name = "zip-win"; export function apply() { return 1 }') },
     ])
@@ -290,7 +283,7 @@ test('importPluginZip validates shell on prebuilt web zip and hot-remounts activ
     const v2Zip = buildZipArchive([
       {
         path: 'manifest.json',
-        data: Buffer.from(JSON.stringify({ id: 'zip-win', name: 'Zip Win', shell: { width: 400, height: 300 } })),
+        data: Buffer.from(JSON.stringify({ id: 'zip-win', name: 'Zip Win', contributes: { tab: true } })),
       },
       { path: 'web.js', data: Buffer.from('export const name = "zip-win"; export function apply() { return 2 }') },
     ])
