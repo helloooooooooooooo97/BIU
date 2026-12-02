@@ -65,7 +65,7 @@ import { ShellSidebarFrame } from './shell-sidebar-frame.tsx'
 import { ChatSessionShare, ChatSessionTitle } from './chat-session-title.tsx'
 import { AgentCapabilitiesPanel } from './agent-capabilities-popover.tsx'
 import { BrandCornerMascot, DanceStage, SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
-import { SessionInspector } from './session-inspector.tsx'
+import { Workbench } from './workbench.tsx'
 import { SessionConfigDialog } from '@biu/web-session-view/dialog'
 import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
 import {
@@ -1449,7 +1449,7 @@ function Shell(props: SlotProps) {
         />
       </main>
 
-      <SessionInspector
+      <Workbench
         open={inspectorVisible}
         width={inspectorWidth}
         overlay={inspectorOverlay}

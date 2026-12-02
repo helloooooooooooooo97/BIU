@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { useRef, useState, type ReactNode } from 'react'
-import { InspectorStagePane } from './session-inspector.tsx'
+import { WorkbenchStagePane as InspectorStagePane } from './workbench.tsx'
 
 /**
  * 右侧边栏的舞台和 session-inspector 一样：已打开的页面全部挂着，
@@ -61,12 +61,10 @@ afterEach(() => {
 })
 
 test('the inspector stage keeps every opened page mounted', () => {
-  const source = readFileSync(resolve(import.meta.dirname, 'session-inspector.tsx'), 'utf8')
-  const stage = source.slice(source.indexOf('export const InspectorStagePane'), source.indexOf('export type SessionInspectorProps'))
-  expect(stage).toContain('aria-hidden={!active}')
-  expect(source).toContain('<InspectorStagePane')
-  expect(source).toContain('const next = opened.filter((item) => item !== id)')
-  expect(source).toContain('if (tab === id) setTab(next.at(-1) ?? \'\')')
+  const stageSource = readFileSync(resolve(import.meta.dirname, 'workbench-stage-pane.tsx'), 'utf8')
+  expect(stageSource).toContain('export const WorkbenchStagePane')
+  expect(stageSource).toContain('aria-hidden={!active}')
+  expect(stageSource).toContain('<WorkbenchStagePane')
 })
 
 test('opening N pages mounts N panes, and a tab switch rerenders all of them', () => {

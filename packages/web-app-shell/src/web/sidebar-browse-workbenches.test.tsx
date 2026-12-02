@@ -7,7 +7,7 @@ import { bindSessionView, type SessionListItem, type SessionViewService } from '
 import type { SlotsService } from '@biu/web-slots'
 import type { SlotEntry, SlotProps } from '@biu/types/slots'
 import { ChatSidebar } from './chat-sidebar.tsx'
-import { SessionInspector } from './session-inspector.tsx'
+import { Workbench as SessionInspector } from './workbench.tsx'
 import { reorderOpenedTabs, resetWorkbenchStoreForTests } from './workbench-store.ts'
 
 function makeSession(id: string, title: string): SessionListItem {

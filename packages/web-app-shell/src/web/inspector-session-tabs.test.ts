@@ -10,7 +10,7 @@ test('requiresSession tabs hide when no session is selected', () => {
 })
 
 test('inspector mascot uses live busySessions, not the stale list busy flag', () => {
-  const inspector = readFileSync(resolve(import.meta.dirname, './session-inspector.tsx'), 'utf8')
+  const inspector = readFileSync(resolve(import.meta.dirname, './workbench.tsx'), 'utf8')
   assert.match(inspector, /state\.busySessions\[state\.sessionId\]/)
   assert.doesNotMatch(inspector, /currentSession\?\.busy/)
 })
