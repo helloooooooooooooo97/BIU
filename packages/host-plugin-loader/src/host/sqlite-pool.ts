@@ -129,7 +129,7 @@ export function openPooledSqlite(
   if (!path || path === ':memory:') {
     const db = openSqlite(path, { ...opts, checkpointOnOpen: opts?.checkpointOnOpen !== false })
     migrate(db)
-    return db
+    return wrapPreparedStmtCache(db, MAX_SHARED_STMTS)
   }
 
   const resolvedPath = resolve(path)
