@@ -33,7 +33,7 @@ afterEach(() => {
   window.sessionStorage.clear()
 })
 
-test('Workbench opens session-independent workbench-tabs plugins, toggles active prop, and supports fullscreen toggle', async () => {
+test('Workbench opens session-independent workbench-tabs plugins and toggles active prop without fullscreen menu item', async () => {
   const ctx = new Context()
   await ctx.plugin(slots)
   ctx.slots.fill('root', () => null, {
@@ -99,13 +99,7 @@ test('Workbench opens session-independent workbench-tabs plugins, toggles active
   expect(activeStates).toContain(true)
   expect(activeStates).toContain(false)
 
-  // Toggle workbench fullscreen via pane more menu, and exit via Escape
+  // Fullscreen menu item is removed from pane more menu
   fireEvent.click(view.getByTestId('inspector-pane-more'))
-  fireEvent.click(view.getByTestId('workbench-fullscreen'))
-  expect(view.getByTestId('session-inspector').getAttribute('data-fullscreen')).toBe('true')
-
-  fireEvent.keyDown(window, { key: 'Escape' })
-  await waitFor(() => {
-    expect(view.getByTestId('session-inspector').getAttribute('data-fullscreen')).toBeNull()
-  })
+  expect(view.queryByTestId('workbench-fullscreen')).toBeNull()
 })

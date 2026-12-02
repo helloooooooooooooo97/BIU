@@ -1348,27 +1348,6 @@ export const SessionInspector = memo(function SessionInspector({
   const [dropIndicator, setDropIndicator] = useState<{ leafId: string; id: string; position: 'before' | 'after' } | null>(null)
   const [stageDropTarget, setStageDropTarget] = useState<{ leafId: string; zone: PaneDropZone } | null>(null)
   const [tabContextMenu, setTabContextMenu] = useState<TabContextMenuState | null>(null)
-  const [fullscreen, setFullscreen] = useState(false)
-
-  useEffect(() => {
-    if (!open && fullscreen) setFullscreen(false)
-  }, [open, fullscreen])
-
-  useEffect(() => {
-    if (!fullscreen) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      const target = event.target as HTMLElement | null
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
-      setFullscreen(false)
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [fullscreen])
-
-  const toggleFullscreen = useCallback(() => {
-    setFullscreen((prev) => !prev)
-  }, [])
 
   const clearTabDrag = () => {
     draggingTabIdRef.current = null
@@ -1863,15 +1842,14 @@ export const SessionInspector = memo(function SessionInspector({
         />
       ) : null}
       <aside
-        className={`session-inspector relative flex min-h-0 min-w-0 flex-col bg-(--biu-color-bg) text-(--biu-color-text)${open ? '' : ' is-closed'}${open && overlay ? ' is-overlay' : ''}${open && overlay && fullOverlay ? ' is-overlay-full' : ''}${splitActive ? ' is-split' : ''}${fullscreen ? ' is-fullscreen' : ''}`}
+        className={`session-inspector relative flex min-h-0 min-w-0 flex-col bg-(--biu-color-bg) text-(--biu-color-text)${open ? '' : ' is-closed'}${open && overlay ? ' is-overlay' : ''}${open && overlay && fullOverlay ? ' is-overlay-full' : ''}${splitActive ? ' is-split' : ''}`}
         data-testid="session-inspector"
         data-split-count={leafCount}
-        data-fullscreen={fullscreen ? 'true' : undefined}
         aria-label="代理工作台"
         aria-hidden={!open}
         inert={!open || undefined}
       >
-        {(open && overlay && fullOverlay) || chatCollapsed || fullscreen ? null : (
+        {(open && overlay && fullOverlay) || chatCollapsed ? null : (
           <div
             className="inspector-resize"
             data-biu-ignore
@@ -1896,8 +1874,6 @@ export const SessionInspector = memo(function SessionInspector({
               <WorkbenchPaneMoreMenu
                 leafId={focusedLeaf.id}
                 isSplit={false}
-                fullscreen={fullscreen}
-                onToggleFullscreen={toggleFullscreen}
                 onSplitRight={() => splitLeafDuplicate(focusedLeaf.id, 'row')}
                 onSplitDown={() => splitLeafDuplicate(focusedLeaf.id, 'column')}
               />
@@ -1933,8 +1909,6 @@ export const SessionInspector = memo(function SessionInspector({
                           leafId={leaf.id}
                           isSplit
                           compact={!isTopEdge}
-                          fullscreen={fullscreen}
-                          onToggleFullscreen={toggleFullscreen}
                           onSplitRight={() => splitLeafDuplicate(leaf.id, 'row')}
                           onSplitDown={() => splitLeafDuplicate(leaf.id, 'column')}
                           onCloseLeaf={() => closeSplitLeaf(leaf.id)}

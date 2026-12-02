@@ -7230,17 +7230,6 @@ html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-a
   border-left: none;
 }
 
-.session-inspector.is-fullscreen {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  width: 100vw;
-  height: 100vh;
-  max-width: none;
-  border-left: none;
-  border-right: none;
-}
-
 .inspector-resize {
   position: absolute;
   inset-block: 0;
