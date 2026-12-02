@@ -2058,6 +2058,45 @@ export class SessionViewService extends Service {
   }
 }
 
+export function hydrateSessionDeltaEvent(existingList: SessionEvent[], event: SessionEvent): SessionEvent {
+  if (event.type === 'tool/call' && typeof event.argumentsDelta === 'string') {
+    const prev =
+      existingList.find((item) => item.seq === event.seq && item.type === 'tool/call') ??
+      [...existingList].reverse().find((item) => item.type === 'tool/call' && item.id === event.id)
+    const prevArgs = prev && prev.type === 'tool/call' ? prev.arguments : ''
+    const { argumentsDelta, ...rest } = event
+    return { ...rest, arguments: prevArgs + argumentsDelta }
+  }
+  if (event.type === 'tool/result' && typeof event.detailDelta === 'string') {
+    const prev =
+      existingList.find((item) => item.seq === event.seq && item.type === 'tool/result') ??
+      [...existingList].reverse().find((item) => item.type === 'tool/result' && item.id === event.id)
+    const prevDetail = prev && prev.type === 'tool/result' ? prev.detail : ''
+    const { detailDelta, ...rest } = event
+    return { ...rest, detail: prevDetail + detailDelta }
+  }
+  return event
+}
+
+/** 将单条实时 SessionEvent（含增量 chunk / tool delta / 乐观消息替换）纯函数式并入事件列表。 */
+export function applySessionEvent(base: SessionEvent[], rawEvent: SessionEvent): SessionEvent[] {
+  const event = hydrateSessionDeltaEvent(base, rawEvent)
+  const dropPartialTools =
+    event.type === 'step/end' ||
+    event.type === 'turn/end' ||
+    (event.type === 'assistant/message' && !event.tool_calls?.length)
+  const cleaned = dropPartialTools
+    ? base.filter((item) => !(item.type === 'tool/call' && item.partial))
+    : base
+  const withoutOptimistic =
+    event.type === 'user/message'
+      ? cleaned.filter(
+          (item) => !(item.type === 'user/message' && item.seq < 0 && item.text === event.text),
+        )
+      : cleaned
+  return upsertEvent(withoutOptimistic, event)
+}
+
 function upsertEvent(events: SessionEvent[], event: SessionEvent) {
   if (event.type === 'content/edits') {
     const idx = events.findLastIndex((item) => item.type === 'content/edits' && item.turn === event.turn)

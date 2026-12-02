@@ -84,7 +84,25 @@ export function apply(ctx: Context) {
     let sessions: { dispose: () => void } | undefined
     let members: { dispose: () => void } | undefined
     let chatView: { dispose: () => void } | undefined
-    let chatTools: { dispose: () => void } | undefined
+    let channelChrome: { dispose: () => void } | undefined
+    let channelView: { dispose: () => void } | undefined
+    const ChannelRecordBody = (props: import('@biu/type-file-system/ui').FsContentProps) =>
+      createElement(ChannelStage, {
+        channelId: String(props.record.id),
+        embed: true,
+        readOnly: Boolean(props.readOnly),
+        useSessionView: slotProps.useSessionView,
+        sessionView: view,
+        slots: ctx.slots,
+      } as unknown as SlotProps)
+    channelChrome = ui.decorate('/channels', { Content: ChannelRecordBody })
+    channelView = ui.registerContentView('/channels', {
+      id: 'chat',
+      label: '聊天',
+      plugin: 'core-chat',
+      Icon: ChatBubbleLeftRightIcon,
+      Body: ChannelRecordBody,
+    })
     void import('./sessions-chrome.tsx').then((mod) => {
       if (disposed) return
       sessions = ui.decorate('/agents', mod.sessionsChrome())
@@ -93,9 +111,15 @@ export function apply(ctx: Context) {
         label: '聊天',
         plugin: 'core-chat',
         Icon: ChatBubbleLeftRightIcon,
-        Body: (props) => createElement(mod.SessionRecordChat, { ...props, sessionView: view }),
+        Body: (props) =>
+          createElement(mod.SessionRecordChat, {
+            ...props,
+            sessionView: view,
+            snapshot: ctx.get('snapshot') as
+              | { onMessage?: (type: string, handler: (payload: unknown) => void) => () => void }
+              | undefined,
+          }),
       })
-      chatTools = ui.registerDetailTools('/agents', mod.AGENTS_DETAIL_TOOLS)
     })
     void import('./members-chrome.tsx').then((mod) => {
       if (disposed) return
@@ -103,8 +127,9 @@ export function apply(ctx: Context) {
     })
     return () => {
       disposed = true
-      chatTools?.dispose()
       chatView?.dispose()
+      channelView?.dispose()
+      channelChrome?.dispose()
       members?.dispose()
       sessions?.dispose()
     }

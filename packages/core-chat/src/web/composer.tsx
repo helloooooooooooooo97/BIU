@@ -6,7 +6,8 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { EditorContent, useEditor } from '@tiptap/react'
 import Placeholder from '@tiptap/extension-placeholder'
 import type { SlotProps } from '@biu/web-slots'
-import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
+import { bindSessionView, type InboxQueueItem, type SessionViewService } from '@biu/web-session-view'
+import type { SessionGoal } from '@biu/type-session'
 import {
   consumePlainPasteIntent,
   filePickFromPath,
@@ -154,7 +155,81 @@ function matchModelOption(catalog: ModelOption[], provider: string, model: strin
   )
 }
 
+export type ChatComposerTarget = {
+  sessionId: string | null
+  pending: boolean
+  inbox: InboxQueueItem[]
+  goal?: SessionGoal
+  send: (
+    text: string,
+    kind?: 'wake' | 'inject',
+    extraTools?: string[],
+    images?: Array<{ name: string; mime: string; url: string }>,
+  ) => Promise<void>
+  cancel: () => Promise<void>
+  flushInbox: () => Promise<boolean | void>
+  dropInboxItem: (itemId: string) => Promise<boolean>
+  controlGoal: (action: 'pause' | 'resume' | 'clear') => Promise<void>
+  ensureSession: () => Promise<string>
+}
+
+export const EmbeddedChatComposer = memo(function EmbeddedChatComposer({
+  target,
+  embed = true,
+}: {
+  target: ChatComposerTarget
+  embed?: boolean
+}) {
+  return <ChatComposerCore embed={embed} target={target} />
+})
+
 export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
+  return <BoundChatComposer {...props} />
+})
+
+const BoundChatComposer = memo(function BoundChatComposer(props: SlotProps) {
+  const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
+  const pending = useSessionView((state) => state.pending)
+  const inbox = useSessionView((state) => state.inbox)
+  const sessionId = useSessionView((state) => state.sessionId)
+  const goal = useSessionView((state) => state.sessions.find((item) => item.id === state.sessionId)?.goal)
+  const sessionView = props.sessionView as SessionViewService
+  const target = useMemo<ChatComposerTarget>(
+    () => ({
+      sessionId,
+      pending,
+      inbox,
+      goal,
+      send: (text, kind, extraTools, images) => sessionView.send(text, kind, extraTools, images),
+      cancel: () => sessionView.cancel(),
+      flushInbox: () => sessionView.flushInbox(),
+      dropInboxItem: (itemId) => sessionView.dropInboxItem(itemId),
+      controlGoal: (action) => sessionView.controlGoal(action),
+      ensureSession: () => sessionView.ensureSession(),
+    }),
+    [goal, inbox, pending, sessionId, sessionView],
+  )
+  return (
+    <ChatComposerCore
+      embed={false}
+      target={target}
+      pick={props.pick as PickService | undefined}
+      sessionView={sessionView}
+    />
+  )
+})
+
+const ChatComposerCore = memo(function ChatComposerCore({
+  embed,
+  target,
+  pick,
+  sessionView,
+}: {
+  embed: boolean
+  target: ChatComposerTarget
+  pick?: PickService
+  sessionView?: SessionViewService
+}) {
   const formRef = useRef<HTMLFormElement>(null)
   const pickKeysRef = useRef(new Set<string>())
   const pendingRef = useRef(false)
@@ -193,18 +268,13 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
   const [modelProviders, setModelProviders] = useState<Record<string, boolean> | null>(null)
   /** 入口展示名 */
   const [endpointLabels, setEndpointLabels] = useState<Record<string, string>>({})
-  const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
-  const pending = useSessionView((state) => state.pending)
-  const inbox = useSessionView((state) => state.inbox)
-  const sessionId = useSessionView((state) => state.sessionId)
-  const goal = useSessionView((state) => state.sessions.find((item) => item.id === state.sessionId)?.goal)
-  const sessionView = props.sessionView as SessionViewService
-  const pick = props.pick as PickService | undefined
+  const { pending, inbox, sessionId, goal } = target
   const { refs: pickRefs } = usePickState(pick)
   const navigate = useNavigate()
   const location = useLocation()
 
   useEffect(() => {
+    if (embed) return
     const openConfig = () => {
       setModelOpen(false)
       setConfigOpen(true)
@@ -219,7 +289,7 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
       window.removeEventListener('biu:open-model-config', openConfig)
       window.removeEventListener('biu:open-model-menu', openMenu)
     }
-  }, [])
+  }, [embed])
 
   function openModelConfig() {
     setModelOpen(false)
@@ -405,7 +475,7 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
 
   function schedulePersistDraft(text: string) {
     if (restoringDraftRef.current) return
-    const targetId = activeDraftSessionRef.current ?? live.current.sessionView.get().sessionId
+    const targetId = activeDraftSessionRef.current ?? live.current.target.sessionId
     if (!targetId) return
     if (draftTimerRef.current != null) clearTimeout(draftTimerRef.current)
     draftTimerRef.current = setTimeout(() => {
@@ -449,9 +519,10 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
     picked,
     catalog,
     route: location.pathname,
-    sessionView,
+    target,
+    embed,
   })
-  live.current = { slash, filtered, pick, pickRefs, pendingImages, picked, catalog, route: location.pathname, sessionView }
+  live.current = { slash, filtered, pick, pickRefs, pendingImages, picked, catalog, route: location.pathname, target, embed }
   const pickToolRef = useRef<(name: string) => void>(() => {})
   const activeIndexRef = useRef(0)
   activeIndexRef.current = activeIndex
@@ -592,7 +663,9 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
       },
     },
     onCreate: ({ editor: created }) => {
-      if (isComposerFocusPending()) focusComposerEditor(created as unknown as Parameters<typeof focusComposerEditor>[0])
+      if (!live.current.embed && isComposerFocusPending()) {
+        focusComposerEditor(created as unknown as Parameters<typeof focusComposerEditor>[0])
+      }
     },
     onUpdate: ({ editor: ed }) => {
       const packed = serializeComposer(ed)
@@ -623,17 +696,18 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
   editorRef.current = editor
 
   useEffect(() => {
+    if (embed) return
     const onFocus = () => {
       focusComposerEditor(editorRef.current as unknown as Parameters<typeof focusComposerEditor>[0])
     }
     window.addEventListener('biu:composer-focus', onFocus)
     return () => window.removeEventListener('biu:composer-focus', onFocus)
-  }, [])
+  }, [embed])
 
   useEffect(() => {
-    if (!composerEditorReady(editor)) return
+    if (embed || !composerEditorReady(editor)) return
     if (isComposerFocusPending()) focusComposerEditor(editor as unknown as Parameters<typeof focusComposerEditor>[0])
-  }, [editor])
+  }, [embed, editor])
 
   useEffect(
     () => () => {
@@ -682,7 +756,7 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
     } finally {
       restoringDraftRef.current = false
     }
-    if (isComposerFocusPending()) focusComposerEditor(editor as unknown as Parameters<typeof focusComposerEditor>[0])
+    if (!embed && isComposerFocusPending()) focusComposerEditor(editor as unknown as Parameters<typeof focusComposerEditor>[0])
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, editor])
 
@@ -733,10 +807,10 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
       if (images.length) addImageFiles(images)
       if (uploads.length) {
         void (async () => {
-          const sessionId = await live.current.sessionView.ensureSession()
+          const uploadSessionId = await live.current.target.ensureSession()
           const refs = []
           for (const file of uploads) {
-            const path = await uploadComposerFile(sessionId, file)
+            const path = await uploadComposerFile(uploadSessionId, file)
             const ref = filePickFromUpload(path, file, live.current.route)
             if (ref) refs.push(ref)
           }
@@ -904,9 +978,9 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
     if (!content && !picked.length && !packedEditor.refs.length && !pendingImages.length) {
       if (inbox.some((item) => item.kind === 'wake')) {
         try {
-          await sessionView.flushInbox()
+          await target.flushInbox()
         } catch {
-          /* error 已写入 sessionView */
+          /* error 已写入目标会话状态 */
         }
       }
       return
@@ -921,7 +995,7 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
       return
     }
     try {
-      await sessionView.send(
+      await target.send(
         text,
         'wake',
         tools,
@@ -929,12 +1003,12 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
       )
       clearInput()
       pick?.clear()
-      const id = sessionView.get().sessionId
+      const id = embed ? target.sessionId : (sessionView?.get().sessionId ?? target.sessionId)
       if (id) {
         clearDraft(id)
         flushDraftTimer()
       }
-      if (id && shouldNavigateToSession(location.pathname, id)) navigate(`/agents/${id}`)
+      if (!embed && id && shouldNavigateToSession(location.pathname, id)) navigate(`/agents/${id}`)
     } catch {
       /* error 已写入 sessionView；输入与待发图片保留 */
     }
@@ -957,7 +1031,7 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
                 className="composer-goal-btn"
                 title="暂停"
                 aria-label="暂停 Goal"
-                onClick={() => void sessionView.controlGoal('pause')}
+                onClick={() => void target.controlGoal('pause')}
                 onMouseDown={(event) => event.preventDefault()}
               >
                 <PauseIcon className="size-4" aria-hidden />
@@ -968,7 +1042,7 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
                 className="composer-goal-btn"
                 title="继续"
                 aria-label="继续 Goal"
-                onClick={() => void sessionView.controlGoal('resume')}
+                onClick={() => void target.controlGoal('resume')}
                 onMouseDown={(event) => event.preventDefault()}
               >
                 <PlayIcon className="size-4" aria-hidden />
@@ -979,7 +1053,7 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
               className="composer-goal-btn"
               title="清除"
               aria-label="清除 Goal"
-              onClick={() => void sessionView.controlGoal('clear')}
+              onClick={() => void target.controlGoal('clear')}
               onMouseDown={(event) => event.preventDefault()}
             >
               <XMarkIcon className="size-4" aria-hidden />
@@ -1009,7 +1083,7 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
                     aria-label="编辑排队消息"
                     onClick={() => {
                       void (async () => {
-                        const ok = await sessionView.dropInboxItem(item.id)
+                        const ok = await target.dropInboxItem(item.id)
                         if (!ok || !composerEditorReady(editor)) return
                         runComposerCommands(editor, (ed) => {
                           ed.commands.setContent(jsonFromDraft(item.text))
@@ -1026,7 +1100,7 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
                     className="composer-inbox-btn"
                     title="删除"
                     aria-label="删除排队消息"
-                    onClick={() => void sessionView.dropInboxItem(item.id)}
+                    onClick={() => void target.dropInboxItem(item.id)}
                   >
                     <XMarkIcon className="size-4" aria-hidden />
                   </button>
@@ -1182,7 +1256,7 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
               className="composer-stop"
               title="停止"
               aria-label="停止生成"
-              onClick={() => void sessionView.cancel()}
+              onClick={() => void target.cancel()}
               onMouseDown={(event) => event.preventDefault()}
             >
               <span className="composer-stop-square" aria-hidden />

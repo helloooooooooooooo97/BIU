@@ -413,7 +413,7 @@ describe('composer dock stacking above sticky user', () => {
     expect(composer).toMatch(/const restoringDraftRef = useRef\(false\)/)
     expect(composer).toMatch(/const switching = Boolean\(prevId && prevId !== sessionId\)/)
     expect(composer).toMatch(/const keep = !switching \? \(pick\?\.refs\.slice\(\) \?\? \[\]\) : \[\]/)
-    expect(composer).toMatch(/const targetId = activeDraftSessionRef\.current \?\? live\.current\.sessionView\.get\(\)\.sessionId/)
+    expect(composer).toMatch(/const targetId = activeDraftSessionRef\.current \?\? live\.current\.(?:sessionView\.get\(\)|target)\.sessionId/)
   })
 
   it('reserves symmetric horizontal safe gutter in channel stage so the floating avatar rail never covers messages', () => {
