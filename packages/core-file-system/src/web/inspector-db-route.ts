@@ -364,23 +364,35 @@ export function showRecordInInspector(
 /** 工具查/改/删某张表后：打开右侧检查器并切到该表（中间主界面不动）。 */
 export function applyDatabaseReveal(reveal: unknown) {
   if (!reveal || typeof reveal !== 'object' || Array.isArray(reveal)) return
-  const rec = reveal as { collection?: unknown; recordId?: unknown; viewId?: unknown; unique?: unknown }
+  const rec = reveal as {
+    collection?: unknown
+    recordId?: unknown
+    viewId?: unknown
+    unique?: unknown
+    split?: unknown
+    sourcePaneId?: unknown
+  }
   const collection = normalizeCollectionPath(String(rec.collection ?? ''))
   if (!collection || collection === '/') return
   const unique = rec.unique === true
+  const split: InspectorSplitSide | undefined =
+    rec.split === 'right' || rec.split === 'left' || rec.split === 'down' || rec.split === 'up' ? rec.split : undefined
+  const sourcePaneId =
+    typeof rec.sourcePaneId === 'string' && rec.sourcePaneId.trim() ? rec.sourcePaneId.trim() : undefined
+  const opts = { unique, split, sourcePaneId }
   const explicitView = String(rec.viewId ?? '').trim()
   if (explicitView) rememberInspectorWorkingView(collection, explicitView)
   const recordId = String(rec.recordId ?? '').trim()
   const viewId = explicitView || openListView(collection) || inspectorWorkingView(collection)
   if (recordId) {
-    showInInspector(collection, databaseRecordPath(collection, recordId, viewId || undefined), { unique })
+    showInInspector(collection, databaseRecordPath(collection, recordId, viewId || undefined), opts)
     return
   }
   if (viewId) {
-    showInInspector(collection, databaseViewPath(collection, viewId), { unique })
+    showInInspector(collection, databaseViewPath(collection, viewId), opts)
     return
   }
-  showInInspector(collection, databaseAllViewPath(collection), { unique })
+  showInInspector(collection, databaseAllViewPath(collection), opts)
 }
 
 /** 视图表写入立刻套到来源表；检查器跟随仍只跟当前主 Session。 */

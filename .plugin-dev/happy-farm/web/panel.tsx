@@ -79,7 +79,7 @@ const WORLD_STYLES = `
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  background: radial-gradient(ellipse at 50% 0%, #16223a 0%, #0b1120 55%, #060913 100%);
+  background: radial-gradient(ellipse at 50% 0%, #1d2659 0%, #101536 52%, #080b20 100%);
   color: #e2e8f0;
   font-size: 13px;
   user-select: none;
@@ -1165,7 +1165,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
       anchorMapRef.current = built.anchorMap
       renderer.render(batchRef.current, parts, cam)
 
-      // 4. 投影 3D 锚点并按相机距离执行 LOD 显示策略（零 React 重渲染）
+      // 4. 投影 3D 锚点并执行「零文字墙」任天堂 LOD 策略（默认只显街区标牌 + 悬停/选中 + 正在运行/熔断气泡）
       const dist = cam.distance
       for (const lbl of built.labels) {
         const el = labelElsRef.current.get(lbl.id)
@@ -1180,16 +1180,13 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
           show = isHoverOrSel
         } else if (show && inp.labelMode === 'auto') {
           if (lbl.kind === 'district') {
-            show = dist > 60
+            show = dist > 46
           } else if (!isHoverOrSel) {
-            if (dist > 84) {
-              show = lbl.priority === 'high'
-            } else if (dist > 54) {
-              show = lbl.priority !== 'low'
-            }
+            // 彻底杜绝 30+ 铭牌堆叠成文字墙：非悬停/非选中状态下仅显示正在运行或告警的高优气泡
+            show = lbl.priority === 'high'
           }
         } else if (show && inp.labelMode === 'all') {
-          if (lbl.kind === 'district') show = dist > 60
+          if (lbl.kind === 'district') show = dist > 46
         }
 
         if (!show) {
@@ -1325,11 +1322,11 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
         const item = hit.payload as FarmItem
         if (isQuickAction) {
           void smartDispatchItem(item)
-        } else if (selectedPath === item.path) {
-          revealRecordInWorkbench(item.collection, item.recordId)
         } else {
+          // 左键点选即高亮并在右侧分屏联动打开源页面，保留左侧 3D 乐高全景常驻！
           setSelectedPath(item.path)
-          burstBricks(item.path, ['#22d3ee', '#ffd166'], 10)
+          burstBricks(item.path, ['#2ce8f5', '#fbd000'], 10)
+          revealRecordInWorkbench(item.collection, item.recordId)
         }
         return
       }
@@ -1555,7 +1552,14 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
   const activeBugs = state.bugs.filter((b) => b.stage !== 'done').length
   const ripeCount =
     state.issues.filter((i) => i.stage === 'done').length + state.bugs.filter((b) => b.stage === 'done').length
-  const busyWorkers = state.agents.filter((a) => a.busy).length
+  const dutyAgents = ROLES.filter((r) => Boolean(state.config.farmers[r]?.agentId)).length
+  const busyWorkers = Math.max(
+    state.runtime.activeTasks?.length ?? 0,
+    ROLES.filter((r) => {
+      const id = state.config.farmers[r]?.agentId
+      return Boolean(id && state.agents.some((a) => a.id === id && a.busy))
+    }).length,
+  )
   const projectLabel = state.config.project.name || '夜间乐高沙盘'
   const projectSub = state.config.project.cwd || `自动写入 ${state.config.project.defaultCollection} · 零配置自动孵化小人`
   const isEmptyFarm = fieldItems.length === 0 && state.perfs.length === 0
@@ -1591,7 +1595,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
           <span className={`hf-brick-pill${activeBugs > 0 ? ' is-danger' : ''}`}>🐛 活虫 {activeBugs}</span>
           <span className={`hf-brick-pill${ripeCount > 0 ? ' is-gold' : ''}`}>🏗️ 完工 {ripeCount}</span>
           <span className={`hf-brick-pill${busyWorkers > 0 ? ' is-cyan' : ''}`}>
-            🧑‍🌾 小人 {busyWorkers}/{state.agents.length}
+            🧑‍🌾 值守 {dutyAgents} · 活跃 {busyWorkers}
           </span>
 
           <div className="hf-mode-switch" title="切换自循环自动化档位">

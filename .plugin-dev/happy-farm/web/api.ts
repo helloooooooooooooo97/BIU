@@ -113,22 +113,33 @@ export async function fetchCollectionRecords(
     .filter((row) => row.id)
 }
 
-/** 在工作台直接打开任意源记录（页面或数据表记录）。 */
+/** 在右侧分屏直接打开任意源记录（保留左侧 3D 乐高全景常驻不切换）。 */
 export function revealRecordInWorkbench(collection: string, recordId: string) {
   window.dispatchEvent(new Event('biu:workbench-open'))
   window.dispatchEvent(
     new CustomEvent('biu:inspector-reveal', {
-      detail: { collection, recordId, unique: true },
+      detail: {
+        collection,
+        recordId,
+        unique: true,
+        split: 'right',
+        sourcePaneId: 'plugin:happy-farm',
+      },
     }),
   )
 }
 
-/** 打开目标集合目录（如 /tags 或 /plugins）。 */
+/** 在右侧分屏打开目标集合目录（如 /tags 或 /plugins）。 */
 export function revealCollectionInWorkbench(collection: string) {
   window.dispatchEvent(new Event('biu:workbench-open'))
   window.dispatchEvent(
     new CustomEvent('biu:inspector-reveal', {
-      detail: { collection, unique: true },
+      detail: {
+        collection,
+        unique: true,
+        split: 'right',
+        sourcePaneId: 'plugin:happy-farm',
+      },
     }),
   )
 }

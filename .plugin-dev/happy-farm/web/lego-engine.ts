@@ -556,7 +556,7 @@ void main() {
 }
 `
 
-const MAX_POINT_LIGHTS = 16
+const MAX_POINT_LIGHTS = 20
 
 const MAIN_FRAG = `#version 300 es
 precision highp float;
@@ -588,14 +588,14 @@ float calcShadow(vec4 sc, float ndotl) {
   if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) {
     return 1.0;
   }
-  float bias = max(0.0036 * (1.0 - ndotl), 0.0011);
+  float bias = max(0.0034 * (1.0 - ndotl), 0.0010);
   float z = proj.z - bias;
   float sum = 0.0;
   sum += texture(uShadowMap, vec3(proj.xy + vec2(-0.5, -0.5) * uShadowTexel, z));
   sum += texture(uShadowMap, vec3(proj.xy + vec2( 0.5, -0.5) * uShadowTexel, z));
   sum += texture(uShadowMap, vec3(proj.xy + vec2(-0.5,  0.5) * uShadowTexel, z));
   sum += texture(uShadowMap, vec3(proj.xy + vec2( 0.5,  0.5) * uShadowTexel, z));
-  return mix(0.32, 1.0, sum * 0.25);
+  return mix(0.36, 1.0, sum * 0.25);
 }
 
 vec3 acesToneMap(vec3 x) {
@@ -613,24 +613,28 @@ void main() {
   vec3 V = normalize(uCameraPos - vWorldPos);
   vec3 H = normalize(L + V);
 
-  // sRGB -> Linear 色彩空间（避免高饱和乐高塑料过曝发白）
+  // sRGB -> Linear（任天堂 × 乐高高纯度玩具色，线性空间精准受光不发灰）
   vec3 baseLinear = pow(max(vColor.rgb, vec3(0.001)), vec3(2.2));
 
   float ndotl = max(dot(N, L), 0.0);
   float shadow = calcShadow(vShadowCoord, ndotl);
 
-  // 夜间乐高微缩世界光影：冷蓝月光 + 深靛天光补光 + 轮廓边缘光
+  // 任天堂微缩夜景布光：深紫靛天鹅绒暗部 + 清透月光舞台主光（保真玩具固有色）
   float hemi = N.y * 0.5 + 0.5;
-  vec3 ambient = mix(vec3(0.048, 0.066, 0.112), vec3(0.155, 0.215, 0.36), hemi);
-  vec3 moonDiffuse = vec3(0.46, 0.58, 0.86) * ndotl * shadow * 0.68;
+  vec3 ambient = mix(vec3(0.068, 0.062, 0.155), vec3(0.165, 0.215, 0.39), hemi);
+  vec3 keyDiffuse = vec3(0.84, 0.85, 0.96) * ndotl * shadow * 0.86;
 
-  // ABS 塑料月光高光 + 轻微轮廓反光（夜间砖块边缘清晰立体）
-  float specPow = mix(48.0, 28.0, uIsStud);
-  float spec = pow(max(dot(N, H), 0.0), specPow) * shadow * (0.26 + 0.14 * uIsStud);
-  float rim = pow(1.0 - max(dot(N, V), 0.0), 3.2) * 0.12;
-  vec3 rimColor = vec3(0.32, 0.48, 0.78) * rim;
+  // 任天堂漆面 ABS 塑料柔光高光（大块地面抑制刺眼反白，小积木与凸点保留温润玩具光泽）
+  float isLargeGround = smoothstep(8.0, 18.0, max(vScale.x, vScale.z));
+  float specPow = mix(64.0, 36.0, uIsStud);
+  float specMask = mix(1.0, 0.18, isLargeGround);
+  float spec = pow(max(dot(N, H), 0.0), specPow) * shadow * (0.28 + 0.12 * uIsStud) * specMask;
 
-  // 局部点光源（暖黄乐高路灯、发光建筑窗、青色水井、红警灯）
+  // 柔和蓝紫轮廓边缘光（微缩模型立体剪影感）
+  float rim = pow(1.0 - max(dot(N, V), 0.0), 3.4) * 0.15 * mix(1.0, 0.25, isLargeGround);
+  vec3 rimColor = vec3(0.42, 0.54, 0.96) * rim;
+
+  // 20 路动态局部点光源（琥珀路灯、蘑菇屋暖窗、火山熔岩沟、发光水管/水井、红警灯）
   vec3 pointAccum = vec3(0.0);
   vec3 pointSpec = vec3(0.0);
   for (int i = 0; i < ${MAX_POINT_LIGHTS}; i++) {
@@ -645,43 +649,45 @@ void main() {
       vec3 lDir = toL / max(d, 0.001);
       float att = 1.0 - smoothstep(0.0, radius, d);
       att = att * att;
-      float pNdotL = max(dot(N, lDir), 0.18);
+      float pNdotL = max(dot(N, lDir), 0.26);
       pointAccum += lCol * (pNdotL * att * lInt);
       vec3 pH = normalize(lDir + V);
-      float pS = pow(max(dot(N, pH), 0.0), 32.0) * att * lInt * 0.22;
+      float pS = pow(max(dot(N, pH), 0.0), 36.0) * att * lInt * 0.24 * specMask;
       pointSpec += lCol * pS;
     }
   }
 
-  // 乐高砖块拼接缝微倒角
+  // 乐高砖块拼接微倒角（玩具块面干净分明）
   float edgeDist = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
-  float seamWidth = mix(0.048, 0.022, clamp(max(vScale.x, vScale.z) / 16.0, 0.0, 1.0));
-  float seam = mix(smoothstep(0.0, seamWidth, edgeDist), 1.0, uIsStud * 0.62);
-  float bevel = mix(0.76, 1.0, seam);
+  float seamWidth = mix(0.052, 0.018, clamp(max(vScale.x, vScale.z) / 14.0, 0.0, 1.0));
+  float seam = mix(smoothstep(0.0, seamWidth, edgeDist), 1.0, uIsStud * 0.65);
+  float bevel = mix(0.80, 1.0, seam);
 
   // 凸点顶环微高光
   float studRim = 0.0;
   if (uIsStud > 0.5 && N.y > 0.8) {
     float r = length(vUv - vec2(0.5));
-    studRim = smoothstep(0.32, 0.44, r) * (1.0 - smoothstep(0.44, 0.5, r)) * 0.14;
+    studRim = smoothstep(0.32, 0.44, r) * (1.0 - smoothstep(0.44, 0.5, r)) * 0.12;
   }
 
-  vec3 lit = baseLinear * (ambient + moonDiffuse + pointAccum) * bevel
-    + vec3(0.78, 0.86, 1.0) * (spec + studRim)
+  vec3 lit = baseLinear * (ambient + keyDiffuse + pointAccum) * bevel
+    + vec3(0.95, 0.94, 1.0) * (spec + studRim)
     + pointSpec
     + rimColor * bevel;
 
-  // 自发光乐高透明灯砖（线性叠加，经 ACES 柔和卷曲不发白死曝）
-  lit += baseLinear * (vEmissive * 1.95);
+  // 自发光乐高透明件（暖窗/问号砖/熔岩/能量光束）
+  lit += baseLinear * (vEmissive * 2.15);
 
-  // 深邃午夜远景雾（匹配大地图暗夜氛围）
+  // 午夜宝石蓝远景雾
   float dist = length(uCameraPos - vWorldPos);
-  float fog = clamp((dist - 155.0) / 175.0, 0.0, 0.42);
-  vec3 nightFog = vec3(0.012, 0.020, 0.045);
+  float fog = clamp((dist - 165.0) / 185.0, 0.0, 0.36);
+  vec3 nightFog = vec3(0.018, 0.024, 0.068);
   lit = mix(lit, nightFog, fog);
 
-  // ACES Filmic Tone Mapping + Linear -> sRGB
-  vec3 mapped = acesToneMap(lit * 1.18);
+  // ACES Tone Mapping + 轻微玩具色彩鲜活度保真 + Gamma 2.2
+  vec3 mapped = acesToneMap(lit * 1.24);
+  float luma = dot(mapped, vec3(0.2126, 0.7152, 0.0722));
+  mapped = clamp(mix(vec3(luma), mapped, 1.14), 0.0, 1.0);
   vec3 srgb = pow(mapped, vec3(1.0 / 2.2));
 
   if (uPixelStyle > 0.5) {
