@@ -1,4 +1,4 @@
-import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
+import { readStorageString, writeStorageString, writeStorageStringDeferred } from '@biu/biu-ui/client-storage'
 import { getSidebarPersist, SIDEBAR_PERSIST } from '@biu/web-session-view'
 
 /** 聊天列窄于此时自动弹出覆盖对话框（px）。不自动收回。 */
@@ -610,7 +610,7 @@ export function readOverlayWinState(): OverlayWinState {
 }
 export function writeOverlayWinState(state: OverlayWinState): void {
   try {
-    writeStorageString(OVERLAY_WIN_GEOM_KEY, JSON.stringify(state))
+    writeStorageStringDeferred(OVERLAY_WIN_GEOM_KEY, JSON.stringify(state))
   } catch {
     /* ignore */
   }

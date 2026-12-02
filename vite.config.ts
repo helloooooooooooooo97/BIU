@@ -48,7 +48,20 @@ export default defineConfig({
   // 防止两边互相覆写 node_modules/.vite/deps 导致 504 (Outdated Optimize Dep)。
   // 当临时 worktree 借用主仓 node_modules 软链时，缓存隔离到系统 tmpdir，避免污染主仓缓存。
   cacheDir: viteCacheDir,
-  plugins: [react(), tailwindcss(), releaseDevServerOnStop(), cordisPluginsVite(root)],
+  plugins: [
+    react(
+      isVitest
+        ? undefined
+        : {
+            babel: {
+              plugins: [['babel-plugin-react-compiler', { target: '19' }]],
+            },
+          },
+    ),
+    tailwindcss(),
+    releaseDevServerOnStop(),
+    cordisPluginsVite(root),
+  ],
   appType: 'spa',
   build: {
     rollupOptions: {
@@ -67,7 +80,14 @@ export default defineConfig({
           }
           if (id.includes('node_modules/@tiptap') || id.includes('node_modules/prosemirror')) return 'tiptap'
           if (id.includes('node_modules/katex')) return 'katex'
-          if (id.includes('node_modules/lowlight') || id.includes('node_modules/highlight.js')) return 'highlight'
+          if (
+            id.includes('node_modules/lowlight') ||
+            (id.includes('node_modules/highlight.js') &&
+              !id.includes('highlight.js/lib/core') &&
+              !id.includes('highlight.js/es/core'))
+          ) {
+            return 'highlight'
+          }
           if (id.includes('node_modules/sucrase')) return 'sandbox-compiler'
           if (id.includes('node_modules/@codemirror') || id.includes('node_modules/@lezer')) return 'codemirror'
         },

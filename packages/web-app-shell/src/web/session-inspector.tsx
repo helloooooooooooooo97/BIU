@@ -5,6 +5,7 @@ import {
   PlusIcon,
   Squares2X2Icon,
   XMarkIcon,
+  ChevronDoubleLeftIcon,
   ChevronDoubleRightIcon,
 } from '@heroicons/react/16/solid'
 import { chromeIcon } from './chrome-icon.ts'
@@ -23,7 +24,7 @@ import type { SlotsService } from '@biu/web-slots'
 import { inspectorTabDetailFromEvent, requestInspectorAction, shellColumnStartWidth } from './chat-overlay.ts'
 import { getThemeVersion, readLayout, subscribeTheme } from './theme.ts'
 import { inspectorCollectionMeta, inspectorHomeRank, inspectorPanelMatches, inspectorViewProps, isInspectorHomeOffer, nextRepeatableTabId, pruneOpenedForCollections, resolveInspectorTab, slotTabId, touchInspectorMountedPanes } from './inspector-panels.ts'
-import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
+import { readStorageString, writeStorageStringDeferred } from '@biu/biu-ui/client-storage'
 import { RecordIconView } from '@biu/biu-ui/record-icon'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { getInspectorCaption, getInspectorCaptionVersion, subscribeInspectorCaptions } from './inspector-captions.ts'
@@ -66,6 +67,7 @@ import {
   findLeaf,
   findLeafByTab,
   findTopLeftLeafId,
+  findTopRightLeafId,
   isSplitTree,
   listLeaves,
   moveTabToLeaf,
@@ -115,7 +117,7 @@ function readLocalInspectorBind(key = LOCAL_INSPECTOR_BIND_KEY): SessionInspecto
 
 function writeLocalInspectorBind(bind: SessionInspectorBind, key = LOCAL_INSPECTOR_BIND_KEY) {
   try {
-    writeStorageString(key, JSON.stringify(bind))
+    writeStorageStringDeferred(key, JSON.stringify(bind))
   } catch {
     /* ignore */
   }
@@ -135,7 +137,7 @@ function readStoredSplitTree(contextKey: string, validOpened: string[], fallback
 
 function writeStoredSplitTree(contextKey: string, tree: SplitNode) {
   try {
-    writeStorageString(`${SPLIT_TREE_STORAGE_PREFIX}${contextKey}`, JSON.stringify(tree))
+    writeStorageStringDeferred(`${SPLIT_TREE_STORAGE_PREFIX}${contextKey}`, JSON.stringify(tree))
   } catch {
     /* ignore */
   }
@@ -1817,6 +1819,7 @@ export const SessionInspector = memo(function SessionInspector({
   }
 
   const topLeftLeafId = splitActive ? findTopLeftLeafId(splitTree) : focusedLeaf.id
+  const topRightLeafId = splitActive ? findTopRightLeafId(splitTree) : focusedLeaf.id
   const topEdgeLeafIds = splitActive ? collectTopEdgeLeafIds(splitTree) : null
 
   const topLeftControls = (
@@ -1868,6 +1871,18 @@ export const SessionInspector = memo(function SessionInspector({
   )
 
   const closeWorkbenchAction = onCloseWorkbench ?? onCloseOverlay
+  const expandChatControl = chatCollapsed && onExpandChat ? (
+    <button
+      type="button"
+      className="chat-view-header-expand"
+      title="展开聊天"
+      aria-label="展开聊天"
+      data-testid="chat-pane-expand"
+      onClick={onExpandChat}
+    >
+      <ChevronDoubleLeftIcon {...chromeIcon} />
+    </button>
+  ) : null
 
   return (
     <>
@@ -1937,6 +1952,7 @@ export const SessionInspector = memo(function SessionInspector({
                         onSplitRight={() => splitLeafDuplicate(leaf.id, 'row')}
                         onSplitDown={() => splitLeafDuplicate(leaf.id, 'column')}
                       />
+                      {expandChatControl}
                       {closeWorkbenchAction ? (
                         <button
                           type="button"
@@ -1966,6 +1982,7 @@ export const SessionInspector = memo(function SessionInspector({
                         onCloseLeaf={() => closeSplitLeaf(leaf.id)}
                         onCollapseAll={collapseSplits}
                       />
+                      {leaf.id === topRightLeafId ? expandChatControl : null}
                       <button
                         type="button"
                         className="chat-view-header-expand inspector-split-btn"
