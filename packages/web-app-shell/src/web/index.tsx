@@ -551,8 +551,7 @@ function Shell(props: SlotProps) {
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [openSearch])
-  // 工作台作为主舞台始终保持开启，不再提供关闭工作台进入纯聊天模式
-  const inspectorOpen = true
+  const [inspectorOpen, setInspectorOpen] = useState(() => getSidebarPersist(SIDEBAR_PERSIST.inspectorOpen) !== '0')
   const [chatCollapsed, setChatCollapsed] = useState(() => getSidebarPersist(CHAT_COLLAPSED_PERSIST_KEY) === '1')
   const applyChatCollapsed = useCallback((next: boolean) => {
     setChatCollapsed(next)
@@ -568,7 +567,7 @@ function Shell(props: SlotProps) {
   })
   const layoutSnap = useRef({
     leftPane: true,
-    inspectorVisible: true,
+    inspectorVisible: inspectorOpen,
     inspectorWidth,
     sidebarWidth,
     sidebarCollapsed,
@@ -579,15 +578,27 @@ function Shell(props: SlotProps) {
   const columnResizingRef = useRef(false)
   const columnDragAxisRef = useRef<'sidebar' | 'inspector' | null>(null)
   const endColumnResizeRef = useRef<(patch?: { sidebar?: number; inspector?: number }) => void>(() => { })
-  const inspectorOpenRef = useRef(true)
-  inspectorOpenRef.current = true
-  const applyInspector = useCallback((_next: boolean) => {
-    if (!leftCanDockRef.current) setLeftDrawerOpen(false)
-    paintLiveLayoutRef.current({ inspectorOpen: true })
-    setSidebarPersist(SIDEBAR_PERSIST.inspectorOpen, '1')
-  }, [])
+  const inspectorOpenRef = useRef(inspectorOpen)
+  inspectorOpenRef.current = inspectorOpen
+  const applyInspector = useCallback((next: boolean) => {
+    if (next && !leftCanDockRef.current) setLeftDrawerOpen(false)
+    if (!next) applyChatCollapsed(false)
+    inspectorOpenRef.current = next
+    paintLiveLayoutRef.current({ inspectorOpen: next })
+    setInspectorOpen(next)
+    setSidebarPersist(SIDEBAR_PERSIST.inspectorOpen, next ? '1' : '0')
+  }, [applyChatCollapsed])
   const applyInspectorRef = useRef(applyInspector)
   applyInspectorRef.current = applyInspector
+  const closeWorkbench = useCallback(() => {
+    applyInspector(false)
+    requestInspectorClose()
+  }, [applyInspector])
+  const toggleInspector = useCallback(() => {
+    const next = !inspectorOpenRef.current
+    applyInspector(next)
+    if (!next) requestInspectorClose()
+  }, [applyInspector])
   const persistInspectorWidth = useCallback((width: number) => {
     const next = Math.min(INSPECTOR_MAX, Math.max(INSPECTOR_MIN, Math.round(width)))
     layoutSnap.current = commitShellLayoutSnap(layoutSnap.current, { inspectorWidth: next })
@@ -611,12 +622,27 @@ function Shell(props: SlotProps) {
     }
   }, [persistInspectorWidth])
   useEffect(() => {
-    const onOpen = () => applyInspector(true)
+    const persist = (next: boolean) => applyInspector(next)
+    const onOpen = () => persist(true)
+    const onClose = () => persist(false)
+    const onToggle = () => {
+      const next = !inspectorOpenRef.current
+      persist(next)
+      if (!next) queueMicrotask(() => requestInspectorClose())
+    }
     window.addEventListener('biu:inspector-open', onOpen)
     window.addEventListener('biu:workbench-open', onOpen)
+    window.addEventListener('biu:inspector-close', onClose)
+    window.addEventListener('biu:workbench-close', onClose)
+    window.addEventListener('biu:inspector-toggle', onToggle)
+    window.addEventListener('biu:workbench-toggle', onToggle)
     return () => {
       window.removeEventListener('biu:inspector-open', onOpen)
       window.removeEventListener('biu:workbench-open', onOpen)
+      window.removeEventListener('biu:inspector-close', onClose)
+      window.removeEventListener('biu:workbench-close', onClose)
+      window.removeEventListener('biu:inspector-toggle', onToggle)
+      window.removeEventListener('biu:workbench-toggle', onToggle)
     }
   }, [applyInspector])
   const appRoute = parseAppPath(location.pathname, pluginModules)
@@ -1140,14 +1166,30 @@ function Shell(props: SlotProps) {
           <button
             type="button"
             className="chat-view-header-expand"
-            title="关闭聊天"
-            aria-label="关闭聊天"
+            title="收起聊天"
+            aria-label="收起聊天"
             data-testid="chat-pane-collapse"
             onClick={() => applyChatCollapsed(true)}
           >
-            <XMarkIcon {...chromeIcon} />
+            <ChevronDoubleRightIcon {...chromeIcon} />
           </button>
-        ) : null}
+        ) : (
+          <button
+            type="button"
+            className={`chat-view-header-expand${inspectorOpen ? ' is-active' : ''}`}
+            title={inspectorOpen ? '收起工作台' : '打开工作台'}
+            aria-label={inspectorOpen ? '收起工作台' : '打开工作台'}
+            aria-pressed={inspectorOpen}
+            data-testid="inspector-toggle"
+            onClick={toggleInspector}
+          >
+            {(inspectorOnLeft ? !inspectorOpen : inspectorOpen) ? (
+              <ChevronDoubleRightIcon {...chromeIcon} />
+            ) : (
+              <ChevronDoubleLeftIcon {...chromeIcon} />
+            )}
+          </button>
+        )}
       </div>
     </header>
   )
@@ -1313,9 +1355,9 @@ function Shell(props: SlotProps) {
                     channelId={routeChannelId}
                     leftHidden={leftHidden}
                     expandSidebar={expandSidebar}
-                    inspectorOpen
-                    toggleInspector={canCollapseChat ? () => applyChatCollapsed(true) : undefined}
-                    rightToggleTitle={canCollapseChat ? '关闭聊天' : undefined}
+                    inspectorOpen={canCollapseChat ? true : inspectorOpen}
+                    toggleInspector={canCollapseChat ? () => applyChatCollapsed(true) : toggleInspector}
+                    rightToggleTitle={canCollapseChat ? '收起聊天' : undefined}
                     renderSlot={props.renderSlot}
                   />
                 )
@@ -1345,6 +1387,8 @@ function Shell(props: SlotProps) {
         width={inspectorWidth}
         overlay={inspectorOverlay}
         fullOverlay={inspectorFullOverlay}
+        onCloseOverlay={closeWorkbench}
+        onCloseWorkbench={closeWorkbench}
         onWidthChange={onInspectorWidthChange}
         onWidthLive={onInspectorWidthLive}
         useSessionView={useSessionView}

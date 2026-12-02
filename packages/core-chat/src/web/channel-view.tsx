@@ -33,7 +33,6 @@ import {
   Square2StackIcon,
   StarIcon,
   UserGroupIcon,
-  XMarkIcon,
 } from '@heroicons/react/16/solid'
 import { Button } from '@biu/biu-ui'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
@@ -1445,13 +1444,17 @@ export const ChannelStage = memo(function ChannelStage({
           {toggleInspector ? (
             <button
               type="button"
-              className="chat-view-header-expand"
-              title={rightToggleTitle ?? '关闭聊天'}
-              aria-label={rightToggleTitle ?? '关闭聊天'}
-              data-testid="chat-pane-collapse"
+              className={`chat-view-header-expand${inspectorOpen && !rightToggleTitle ? ' is-active' : ''}`}
+              title={rightToggleTitle ?? (inspectorOpen ? '收起工作台' : '打开工作台')}
+              aria-label={rightToggleTitle ?? (inspectorOpen ? '收起工作台' : '打开工作台')}
+              data-testid={rightToggleTitle ? 'chat-pane-collapse' : 'inspector-toggle'}
               onClick={toggleInspector}
             >
-              <XMarkIcon className="size-4" />
+              {inspectorOpen ? (
+                <ChevronDoubleRightIcon className="size-4" />
+              ) : (
+                <ChevronDoubleLeftIcon className="size-4" />
+              )}
             </button>
           ) : null}
         </div>
