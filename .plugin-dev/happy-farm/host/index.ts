@@ -134,7 +134,7 @@ export function apply(ctx: FarmHostContext) {
   ctx.tools?.register?.({
     name: 'farm_run_perf',
     description:
-      '执行开心农场中某条 #性能测试 记录配置的命令，采集耗时或 FARM_METRIC 数值并自动写回标签属性；若不达标可自动生成 #BUG 虫子。',
+      '执行乐高农场中某条 #性能测试 记录配置的命令，采集耗时或 FARM_METRIC 数值并自动写回标签属性；若不达标可自动生成 #BUG 虫子。',
     parameters: {
       type: 'object',
       properties: {

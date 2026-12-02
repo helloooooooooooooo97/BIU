@@ -1,4 +1,4 @@
-/** 开心农场：基于空间共享超标签的游戏化 Agent Loop 编排工作台。 */
+/** 乐高农场：3D 乐高像素风游戏化 Agent Loop 编排工作台。 */
 import { FarmPanel } from './panel.tsx'
 
 export const name = 'happy-farm'
@@ -17,9 +17,9 @@ export function apply(ctx: {
     key: 'plugin:happy-farm',
     props: () => ({
       tabId: 'plugin:happy-farm',
-      tabLabel: '开心农场',
+      tabLabel: '乐高农场',
       tabDescription:
-        '基于空间共享超标签（#BUG / #Issue / #性能测试）的游戏化 Agent Loop 编排工作台，串联巡检造虫、除虫修复、浇水验收与收获沉淀。',
+        '3D 乐高像素风游戏化 Agent Loop 编排工作台（基于空间共享超标签 #BUG / #Issue / #性能测试），串联巡检造虫、除虫修复、浇水验收与收获沉淀。',
       pluginId: 'happy-farm',
       requiresSession: false,
     }),

@@ -1,4 +1,4 @@
-/** 开心农场 2D 游戏化世界：草地木牌 + 农夫小屋 + 石砌水井 + 栅栏耕地 + 星露谷风快捷道具栏。 */
+/** 乐高农场 3D 像素体素世界：原生 WebGL2 乐高沙盘 + 凸点塑料光影 + 360° 视角交互 + 乐高积木道具栏。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   FARMER_ROLE_META,
@@ -19,6 +19,16 @@ import {
   saveFarmConfigApi,
   updateFarmItemApi,
 } from './api.ts'
+import {
+  LegoBatch,
+  LegoRenderer,
+  hexToRgb,
+  type CameraState,
+  type HitBox,
+  type Particle,
+  type Vec3,
+} from './lego-engine.ts'
+import { buildLegoFarmScene, type SceneLabel } from './lego-scene.ts'
 import { ConfigDrawer } from './modals/ConfigDrawer.tsx'
 import { PlantModal } from './modals/PlantModal.tsx'
 import { BugSprite, CropSprite, FarmerSprite, WellSprite } from './sprites.tsx'
@@ -27,13 +37,13 @@ type FarmTool = 'inspect' | 'plant' | 'bug' | 'fix' | 'water' | 'harvest'
 
 const ROLES: FarmerRole[] = ['scout', 'fixer', 'verifier', 'harvester']
 
-const TOOLS: Array<{ id: FarmTool; key: string; emoji: string; label: string; hint: string }> = [
-  { id: 'inspect', key: '1', emoji: '👆', label: '查看', hint: '点地块看详情或打开真实页面，点农夫打开对话' },
-  { id: 'plant', key: '2', emoji: '🌱', label: '播种', hint: '点任意空地种下 #Issue（新建或引入已有页面）' },
-  { id: 'bug', key: '3', emoji: '🐛', label: '报虫', hint: '点任意空地记一条 #BUG 虫子' },
-  { id: 'fix', key: '4', emoji: '🪓', label: '捉虫/干活', hint: '直接点虫子或作物地块，立刻派农夫 Agent 出动' },
-  { id: 'water', key: '5', emoji: '💧', label: '浇水验收', hint: '点水井跑真实性能测试，或点待验收地块派验收农夫' },
-  { id: 'harvest', key: '6', emoji: '🌾', label: '收获', hint: '点成熟作物或已消灭虫子，一键收获并生成复盘页' },
+const TOOLS: Array<{ id: FarmTool; key: string; emoji: string; label: string; hint: string; color: string }> = [
+  { id: 'inspect', key: '1', emoji: '👆', label: '查看', hint: '点地块看详情或打开真实页面，点乐高小人进实时对话', color: '#38bdf8' },
+  { id: 'plant', key: '2', emoji: '🌱', label: '播种', hint: '点空地积木种下 #Issue（新建或引入已有页面）', color: '#4ade80' },
+  { id: 'bug', key: '3', emoji: '🐛', label: '报虫', hint: '点空地积木记一条 #BUG 乐高甲虫', color: '#f87171' },
+  { id: 'fix', key: '4', emoji: '🪓', label: '捉虫/干活', hint: '直接点甲虫或作物地块，立刻派乐高农夫 Agent 出动', color: '#fb923c' },
+  { id: 'water', key: '5', emoji: '💧', label: '浇水验收', hint: '点石砖水井跑真实性能测试，或点地块派验收农夫', color: '#38bdf8' },
+  { id: 'harvest', key: '6', emoji: '🌾', label: '收获', hint: '点金色向日葵或胜利星，一键收获并写入复盘页', color: '#facc15' },
 ]
 
 const MODE_LABEL: Record<AutomationMode, string> = {
@@ -42,19 +52,26 @@ const MODE_LABEL: Record<AutomationMode, string> = {
   auto: '全自动',
 }
 
-type FloatingPop = { id: number; targetKey: string; text: string; tone: 'good' | 'warn' | 'bad' | 'info' }
-
-function fmtTime(ts: number | null | undefined): string {
-  if (!ts) return '未测'
-  const d = new Date(ts)
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+const DEFAULT_CAMERA: CameraState = {
+  yaw: 0.62,
+  pitch: 0.64,
+  distance: 31,
+  targetX: 0,
+  targetY: 0.4,
+  targetZ: 0.6,
 }
+
+type FloatingPop = { id: number; targetKey: string; text: string; tone: 'good' | 'warn' | 'bad' | 'info' }
 
 function isEditableTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null
   if (!el) return false
   const tag = el.tagName
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v))
 }
 
 const WORLD_STYLES = `
@@ -65,45 +82,168 @@ const WORLD_STYLES = `
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  background:
-    radial-gradient(circle at 18% 0%, rgba(126, 214, 128, .18), transparent 44%),
-    radial-gradient(circle at 86% 6%, rgba(86, 188, 240, .14), transparent 38%),
-    linear-gradient(180deg, #1b2c20 0%, #17251c 38%, #131f17 100%);
-  color: #eef3ea;
+  background: linear-gradient(180deg, #4faae8 0%, #83caf6 46%, #c7eaff 100%);
+  color: #f8fafc;
   font-size: 13px;
   user-select: none;
 }
 .hf-world.is-paused * { animation-play-state: paused !important; }
 
-/* 顶部游戏 HUD */
+/* 全屏 3D 乐高画布容器 */
+.hf-stage-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+.hf-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: grab;
+}
+.hf-canvas.is-grabbing { cursor: grabbing; }
+.hf-canvas.is-hover { cursor: pointer; }
+.hf-canvas.is-pixel { image-rendering: pixelated; image-rendering: crisp-edges; }
+
+/* 3D 投影悬浮标签层 */
+.hf-overlay-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 6;
+}
+.hf-tag3d {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  max-width: 148px;
+  padding: 3px 7px;
+  border-radius: 7px;
+  background: rgba(18, 25, 34, 0.84);
+  border: 2px solid rgba(255, 255, 255, 0.24);
+  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.38), 0 6px 14px rgba(0, 0, 0, 0.22);
+  color: #f8fafc;
+  font-size: 11px;
+  line-height: 1.2;
+  will-change: transform;
+  transition: border-color .12s, background .12s;
+}
+.hf-tag3d.is-muted {
+  opacity: 0.78;
+  background: rgba(24, 32, 42, 0.68);
+  border-style: dashed;
+}
+.hf-tag3d.is-hover {
+  border-color: #fde047;
+  background: rgba(14, 22, 32, 0.95);
+  z-index: 20;
+}
+.hf-tag3d.is-selected {
+  border-color: #4ade80;
+  box-shadow: 0 3px 0 #14532d, 0 0 0 2px rgba(74, 222, 128, 0.35);
+  z-index: 22;
+}
+.hf-tag3d-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+.hf-tag3d-title {
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 104px;
+}
+.hf-tag3d-badge {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 800;
+  background: rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+}
+.hf-tag3d-badge.is-p0, .hf-tag3d-badge.is-alarm { background: #dc2626; color: #fff; }
+.hf-tag3d-badge.is-p1 { background: #ea580c; color: #fff; }
+.hf-tag3d-badge.is-ripe { background: #eab308; color: #1c1917; }
+.hf-tag3d-badge.is-verify { background: #0284c7; color: #fff; }
+.hf-tag3d-bar {
+  width: 100%;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+.hf-tag3d-bar > i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #4ade80, #facc15);
+}
+
+/* 顶部乐高积木 HUD */
 .hf-hud {
-  z-index: 10;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 15;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 14px 8px;
-  background: linear-gradient(180deg, rgba(12,20,14,.72) 0%, rgba(12,20,14,0) 100%);
+  padding: 10px 14px;
+  pointer-events: none;
 }
+.hf-hud > * { pointer-events: auto; }
+
 .hf-signpost {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 9px;
-  padding: 5px 12px;
-  border-radius: 12px;
-  background: linear-gradient(180deg, #5d3e24, #462d18);
-  border: 2px solid #8a603b;
-  box-shadow: 0 4px 0 rgba(22, 12, 5, .55), inset 0 1px 0 rgba(255,235,195,.24);
+  padding: 6px 13px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #e12d24 0%, #bf1f18 100%);
+  border: 2px solid #ff6b63;
+  box-shadow: 0 4px 0 #7f1410, 0 8px 18px rgba(0, 0, 0, 0.28);
   cursor: pointer;
-  color: #fff6e5;
-  transition: transform .12s;
+  color: #fff;
+  transition: transform .1s, filter .12s;
 }
-.hf-signpost:hover { transform: translateY(-1px); }
-.hf-sign-title { font-size: 14px; font-weight: 800; letter-spacing: .02em; }
+.hf-signpost:hover { transform: translateY(-1px); filter: brightness(1.06); }
+.hf-signpost:active { transform: translateY(2px); box-shadow: 0 2px 0 #7f1410; }
+.hf-lego-stud-mark {
+  display: grid;
+  grid-template-columns: repeat(2, 8px);
+  gap: 3px;
+  padding: 4px;
+  border-radius: 6px;
+  background: #facc15;
+  box-shadow: inset 0 -2px 0 #ca8a04;
+}
+.hf-lego-stud-mark > i {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #fde047;
+  box-shadow: 0 1px 0 #a16207, inset 0 1px 0 #fef9c3;
+}
+.hf-sign-title { font-size: 14px; font-weight: 900; letter-spacing: .02em; text-shadow: 0 1px 0 rgba(0,0,0,.3); }
 .hf-sign-sub {
   font-size: 11px;
-  color: #f3d7a8;
+  color: #fee2e2;
   max-width: 210px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -116,470 +256,253 @@ const WORLD_STYLES = `
   align-items: center;
   gap: 6px;
 }
-.hf-wood-pill {
+.hf-brick-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: rgba(15, 25, 18, .72);
-  border: 1px solid rgba(154, 210, 158, .22);
-  color: #d9eadb;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(18, 25, 36, 0.86);
+  border: 2px solid rgba(255, 255, 255, 0.2);
+  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.36);
+  color: #f1f5f9;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 700;
 }
-.hf-wood-pill.is-danger { border-color: rgba(240, 102, 86, .55); color: #ff9c8f; background: rgba(68, 22, 18, .75); }
-.hf-wood-pill.is-gold { border-color: rgba(246, 201, 88, .5); color: #ffd977; }
+.hf-brick-pill.is-danger { background: #b91c1c; border-color: #fca5a5; color: #fff; box-shadow: 0 3px 0 #7f1d1d; }
+.hf-brick-pill.is-gold { background: #ca8a04; border-color: #fef08a; color: #fff; box-shadow: 0 3px 0 #854d0e; }
 
 .hf-mode-switch {
   display: inline-flex;
   padding: 2px;
-  border-radius: 999px;
-  background: rgba(12, 20, 14, .75);
-  border: 1px solid rgba(164, 214, 168, .24);
+  border-radius: 9px;
+  background: rgba(15, 23, 34, 0.88);
+  border: 2px solid rgba(255, 255, 255, 0.2);
+  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.35);
 }
 .hf-mode-seg {
   border: 0;
   background: transparent;
-  color: #9fb8a3;
+  color: #cbd5e1;
   padding: 3px 9px;
-  border-radius: 999px;
+  border-radius: 6px;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 700;
   cursor: pointer;
 }
-.hf-mode-seg.is-on { background: #3f9c54; color: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.35); }
-.hf-mode-seg.is-on.is-auto { background: #d48c1c; }
+.hf-mode-seg.is-on { background: #22c55e; color: #052e16; box-shadow: 0 1px 0 #15803d; }
+.hf-mode-seg.is-on.is-auto { background: #facc15; color: #422006; box-shadow: 0 1px 0 #a16207; }
 
 .hf-hud-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 5px 10px;
-  border-radius: 9px;
-  border: 1px solid rgba(255, 232, 188, .26);
-  background: linear-gradient(180deg, #4b6d49, #365236);
-  color: #f4faee;
+  padding: 5px 11px;
+  border-radius: 8px;
+  border: 2px solid #60a5fa;
+  background: linear-gradient(180deg, #2563eb 0%, #1d4ed8 100%);
+  color: #fff;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 800;
   cursor: pointer;
-  box-shadow: 0 2px 0 rgba(10,20,12,.5);
+  box-shadow: 0 3px 0 #1e3a8a, 0 5px 12px rgba(0, 0, 0, 0.22);
   transition: transform .1s, filter .12s;
 }
-.hf-hud-btn:hover:not(:disabled) { filter: brightness(1.12); transform: translateY(-1px); }
+.hf-hud-btn:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
+.hf-hud-btn:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 1px 0 #1e3a8a; }
 .hf-hud-btn:disabled { opacity: .55; cursor: not-allowed; }
 .hf-hud-btn.is-amber {
-  background: linear-gradient(180deg, #b87828, #8a5618);
-  border-color: rgba(255, 224, 150, .4);
+  background: linear-gradient(180deg, #f59e0b 0%, #d97706 100%);
+  border-color: #fde68a;
+  box-shadow: 0 3px 0 #92400e;
+}
+.hf-hud-btn.is-green {
+  background: linear-gradient(180deg, #22c55e 0%, #16a34a 100%);
+  border-color: #86efac;
+  box-shadow: 0 3px 0 #14532d;
+}
+.hf-hud-btn.is-dark {
+  background: rgba(18, 25, 36, 0.88);
+  border-color: rgba(255, 255, 255, 0.25);
+  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.45);
 }
 
-/* 可滚动草地世界 */
-.hf-meadow {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 6px 16px 98px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  background-image:
-    radial-gradient(rgba(148, 224, 146, .08) 1.5px, transparent 1.5px),
-    radial-gradient(rgba(96, 178, 102, .06) 1.5px, transparent 1.5px);
-  background-size: 28px 28px;
-  background-position: 0 0, 14px 14px;
-}
-
-/* 上方村庄区：农夫小屋 + 水井 + 农具棚 */
-.hf-village {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 12px;
-}
-.hf-hut {
-  position: relative;
-  padding: 10px 12px;
-  border-radius: 14px;
-  background: linear-gradient(180deg, rgba(44, 66, 46, .72), rgba(28, 44, 31, .78));
-  border: 2px solid rgba(145, 196, 138, .22);
-  box-shadow: 0 6px 16px rgba(0,0,0,.22), inset 0 1px 0 rgba(255,255,255,.07);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.hf-hut-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-.hf-hut-title {
-  font-size: 12px;
-  font-weight: 700;
-  color: #d6f0d2;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-.hf-mini-link {
-  border: 0;
-  background: rgba(0,0,0,.25);
-  color: #bdd7bf;
-  font-size: 11px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  cursor: pointer;
-}
-.hf-mini-link:hover { background: rgba(0,0,0,.42); color: #fff; }
-
-/* 农夫队列 */
-.hf-farmers-yard {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
-}
-.hf-farmer-spot {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  padding: 5px 4px;
-  border-radius: 10px;
-  border: 1px solid rgba(255,255,255,.08);
-  background: rgba(15, 26, 18, .45);
-  color: #e6f2e5;
-  cursor: pointer;
-  transition: transform .12s, border-color .15s, background .15s;
-}
-.hf-farmer-spot:hover { transform: translateY(-2px); border-color: rgba(140, 224, 148, .5); background: rgba(24, 42, 28, .7); }
-.hf-farmer-spot.is-unbound { opacity: .62; border-style: dashed; }
-.hf-farmer-spot.is-busy { border-color: #6fe382; box-shadow: 0 0 12px rgba(111,227,130,.28); }
-.hf-farmer-svg { width: 38px; height: 38px; display: block; }
-.hf-farmer-svg.is-compact { width: 30px; height: 30px; }
-.hf-farmer-svg.is-working { animation: hf-hop .75s ease-in-out infinite; }
-.hf-farmer-role { font-size: 10px; color: #a7c9aa; }
-.hf-farmer-name {
-  font-size: 11px;
-  font-weight: 600;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* 石砌水井区 */
-.hf-wells-yard {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: stretch;
-}
-.hf-well-spot {
-  position: relative;
-  flex: 1 1 110px;
-  min-width: 108px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 3px;
-  padding: 6px 8px;
-  border-radius: 11px;
-  border: 1px solid rgba(112, 198, 245, .28);
-  background: radial-gradient(circle at 50% 35%, rgba(78, 195, 255, .14), rgba(14, 24, 28, .55));
-  color: #e8f6ff;
-  cursor: pointer;
-  transition: transform .12s, border-color .15s;
-}
-.hf-well-spot:hover { transform: translateY(-2px); border-color: rgba(126, 214, 255, .65); }
-.hf-well-spot.is-alarm {
-  border-color: rgba(240, 98, 83, .65);
-  background: radial-gradient(circle at 50% 35%, rgba(240, 98, 83, .2), rgba(36, 16, 16, .62));
-}
-.hf-well-spot.is-add {
-  flex: 0 0 84px;
-  justify-content: center;
-  border-style: dashed;
-  border-color: rgba(130, 196, 224, .32);
-  background: rgba(14, 24, 28, .28);
-  color: #9ec4d6;
-}
-.hf-well-name {
-  font-size: 11px;
-  font-weight: 600;
-  text-align: center;
-  max-width: 120px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.hf-well-metric { font-size: 10px; color: #9ad8f8; }
-.hf-well-spot.is-alarm .hf-well-metric { color: #ff9c8f; }
-
-/* 农具棚挂架 */
-.hf-tools-rack {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.hf-rack-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 9px;
-  border-radius: 9px;
-  border: 1px solid rgba(214, 174, 120, .3);
-  background: linear-gradient(180deg, rgba(84, 58, 36, .65), rgba(56, 38, 22, .75));
-  color: #f8e9d2;
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: transform .1s, filter .12s;
-}
-.hf-rack-item:hover { transform: translateY(-1px); filter: brightness(1.14); }
-
-/* 开局引导牌 */
+/* 开局引导悬浮条 */
 .hf-welcome-board {
+  position: absolute;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 16;
+  width: min(680px, calc(100% - 28px));
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 11px 14px;
-  border-radius: 14px;
-  background: linear-gradient(135deg, rgba(72, 118, 66, .45), rgba(50, 82, 92, .38));
-  border: 2px dashed rgba(158, 228, 152, .45);
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(18, 26, 38, 0.92);
+  border: 2px solid #facc15;
+  box-shadow: 0 4px 0 #854d0e, 0 14px 30px rgba(0, 0, 0, 0.35);
 }
 
-/* 栅栏农田主区域 */
-.hf-fence-wrap {
-  position: relative;
-  padding: 14px;
-  border-radius: 18px;
-  background:
-    linear-gradient(180deg, rgba(35, 62, 34, .78), rgba(26, 46, 27, .86));
-  border: 3px solid #6e4a2b;
-  box-shadow:
-    inset 0 0 0 2px rgba(246, 212, 156, .14),
-    0 10px 26px rgba(0, 0, 0, .32);
-}
-.hf-fence-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-.hf-fence-title {
-  font-size: 13px;
-  font-weight: 800;
-  color: #e9f5df;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-.hf-tool-tip {
-  font-size: 11px;
-  color: #c7e0c2;
-  padding: 2px 9px;
-  border-radius: 999px;
-  background: rgba(12, 24, 14, .52);
-  border: 1px solid rgba(154, 214, 150, .2);
-}
-
-.hf-soil-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
-  gap: 12px;
-}
-
-/* 2.5D 立体棕土耕地格 */
-.hf-tile {
-  position: relative;
-  min-height: 138px;
-  padding: 8px 8px 10px;
-  border-radius: 14px;
-  border: 2px solid #765031;
-  background:
-    repeating-linear-gradient(
-      -12deg,
-      rgba(52, 30, 14, .34) 0px,
-      rgba(52, 30, 14, .34) 7px,
-      rgba(94, 59, 31, .28) 7px,
-      rgba(94, 59, 31, .28) 14px
-    ),
-    linear-gradient(180deg, #5c3c22 0%, #492e19 100%);
-  box-shadow:
-    0 5px 0 #311e10,
-    inset 0 2px 0 rgba(255, 224, 180, .14);
+/* 左下角 3D 视角与像素风控制条 */
+.hf-cam-dock {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  z-index: 18;
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+.hf-cam-row {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  cursor: pointer;
-  color: #fff6e8;
-  transition: transform .12s, box-shadow .12s, border-color .15s, filter .15s;
-}
-.hf-tile:hover {
-  transform: translateY(-3px);
-  box-shadow: 0 8px 0 #311e10, 0 10px 20px rgba(0,0,0,.35);
-  border-color: #b48453;
-}
-.hf-tile.is-selected {
-  border-color: #8bf297;
-  box-shadow: 0 5px 0 #264f2c, 0 0 0 3px rgba(139, 242, 151, .28);
-}
-.hf-tile.is-bug {
-  border-color: #a64938;
-  background:
-    repeating-linear-gradient(
-      -12deg,
-      rgba(68, 22, 16, .42) 0px,
-      rgba(68, 22, 16, .42) 7px,
-      rgba(98, 48, 30, .32) 7px,
-      rgba(98, 48, 30, .32) 14px
-    ),
-    linear-gradient(180deg, #5c3424 0%, #442318 100%);
-}
-.hf-tile.is-fused {
-  border-color: #ff5442;
-  box-shadow: 0 5px 0 #591610, 0 0 16px rgba(255, 84, 66, .38);
-}
-.hf-tile.is-ripe {
-  border-color: #f4c64b;
-  box-shadow: 0 5px 0 #664a10, 0 0 18px rgba(244, 198, 75, .28);
-}
-.hf-tile.is-damp {
-  filter: saturate(1.12);
-  border-color: #54b8ed;
-}
-.hf-tile.is-empty {
-  border-style: dashed;
-  border-color: rgba(164, 126, 86, .45);
-  background:
-    repeating-linear-gradient(
-      -12deg,
-      rgba(44, 28, 15, .28) 0px,
-      rgba(44, 28, 15, .28) 7px,
-      rgba(72, 47, 26, .22) 7px,
-      rgba(72, 47, 26, .22) 14px
-    ),
-    rgba(56, 37, 21, .52);
-  box-shadow: 0 3px 0 rgba(28, 17, 9, .65);
-  justify-content: center;
   gap: 4px;
-  color: rgba(232, 212, 184, .62);
+  padding: 4px;
+  border-radius: 10px;
+  background: rgba(15, 23, 34, 0.88);
+  border: 2px solid rgba(255, 255, 255, 0.2);
+  box-shadow: 0 4px 0 rgba(0, 0, 0, 0.38);
 }
-.hf-tile.is-empty:hover {
-  border-color: #7ee88f;
-  color: #bdf7c6;
-}
-
-.hf-tile-top {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  font-size: 10px;
-}
-.hf-tile-tag {
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: rgba(15, 10, 6, .55);
-  font-weight: 700;
-  color: #f6e7cc;
-}
-.hf-tile-tag.is-p0 { background: #c43025; color: #fff; }
-.hf-tile-tag.is-p1 { background: #b86a17; color: #fff; }
-.hf-tile-tag.is-ripe { background: #d49617; color: #1d1203; }
-.hf-tile-tag.is-verify { background: #2679ad; color: #fff; }
-
-.hf-sprite-stage {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 72px;
-  height: 66px;
-}
-.hf-sprite { width: 62px; height: 62px; display: block; }
-.hf-well-spot .hf-sprite { width: 48px; height: 48px; }
-.hf-sprite.is-bug-anim { animation: hf-bug-wiggle 1.8s ease-in-out infinite; }
-.hf-sprite.is-fused-anim { animation: hf-bug-shake .55s ease-in-out infinite; }
-.hf-sprite.is-ripe { animation: hf-ripe-bob 1.6s ease-in-out infinite; }
-.hf-sprite.is-well-run { animation: hf-hop .5s ease-in-out infinite; }
-
-.hf-tile-worker {
-  position: absolute;
-  right: -18px;
-  bottom: 0;
-  pointer-events: none;
-}
-
-.hf-tile-plate {
-  width: 100%;
-  padding: 3px 6px;
-  border-radius: 7px;
-  background: rgba(24, 14, 7, .74);
-  border: 1px solid rgba(226, 184, 130, .24);
-  text-align: center;
-}
-.hf-tile-name {
+.hf-cam-btn {
+  border: 0;
+  background: rgba(255, 255, 255, 0.08);
+  color: #e2e8f0;
+  padding: 4px 8px;
+  border-radius: 6px;
   font-size: 11px;
   font-weight: 700;
-  color: #fff6e6;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  cursor: pointer;
+  transition: background .12s, color .12s;
 }
-.hf-tile-bar {
-  margin-top: 3px;
-  height: 4px;
+.hf-cam-btn:hover { background: rgba(255, 255, 255, 0.18); color: #fff; }
+.hf-cam-btn.is-on { background: #facc15; color: #422006; box-shadow: 0 2px 0 #a16207; }
+.hf-cam-hint {
+  font-size: 10px;
+  font-weight: 600;
+  color: rgba(15, 23, 42, 0.82);
+  background: rgba(255, 255, 255, 0.72);
+  padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(255,255,255,.12);
-  overflow: hidden;
 }
-.hf-tile-bar > i {
-  display: block;
-  height: 100%;
-  background: linear-gradient(90deg, #56c968, #ffe066);
-  transition: width .35s ease;
-}
-.hf-tile.is-bug .hf-tile-bar > i { background: linear-gradient(90deg, #ef5946, #f4b740); }
 
 /* 飘字反馈 */
 .hf-pop {
   position: absolute;
-  left: 50%;
-  top: 12px;
-  transform: translateX(-50%);
+  left: 0;
+  top: 0;
   z-index: 25;
-  padding: 3px 9px;
-  border-radius: 999px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 2px solid rgba(255, 255, 255, 0.5);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 800;
   white-space: nowrap;
   pointer-events: none;
-  box-shadow: 0 4px 12px rgba(0,0,0,.4);
-  animation: hf-float-up 1.5s ease-out forwards;
+  box-shadow: 0 4px 0 rgba(0, 0, 0, 0.35);
+  animation: hf-float-up 1.55s ease-out forwards;
 }
-.hf-pop.is-good { background: #369e4d; color: #fff; }
-.hf-pop.is-info { background: #2984bd; color: #fff; }
-.hf-pop.is-warn { background: #c47d1c; color: #fff; }
-.hf-pop.is-bad { background: #c93b2f; color: #fff; }
+.hf-pop.is-hud { left: 50%; top: 58px; }
+.hf-pop.is-good { background: #16a34a; color: #fff; }
+.hf-pop.is-info { background: #0284c7; color: #fff; }
+.hf-pop.is-warn { background: #d97706; color: #fff; }
+.hf-pop.is-bad { background: #dc2626; color: #fff; }
+
+/* 底部悬浮乐高积木道具栏 + 跑马灯 */
+.hf-bottom-dock {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  z-index: 22;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  max-width: calc(100% - 24px);
+  pointer-events: none;
+}
+.hf-ticker {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 3px 11px;
+  border-radius: 999px;
+  background: rgba(15, 23, 34, 0.88);
+  border: 2px solid rgba(255, 255, 255, 0.2);
+  font-size: 11px;
+  font-weight: 600;
+  color: #e2e8f0;
+  cursor: pointer;
+  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.35);
+}
+.hf-ticker-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 340px; }
+
+.hf-hotbar {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 13px;
+  background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
+  border: 2px solid #475569;
+  box-shadow: 0 5px 0 #020617, 0 12px 26px rgba(0, 0, 0, 0.42);
+}
+.hf-slot {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-width: 58px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  border: 2px solid rgba(255, 255, 255, 0.14);
+  background: #334155;
+  box-shadow: 0 3px 0 #1e293b;
+  color: #e2e8f0;
+  cursor: pointer;
+  transition: transform .1s, border-color .12s, background .12s;
+}
+.hf-slot:hover { transform: translateY(-2px); border-color: rgba(255, 255, 255, 0.45); }
+.hf-slot.is-equipped {
+  transform: translateY(-5px);
+  border-color: #fef08a;
+  background: linear-gradient(180deg, #eab308 0%, #ca8a04 100%);
+  color: #1c1917;
+  box-shadow: 0 5px 0 #854d0e, 0 0 16px rgba(250, 204, 21, 0.45);
+}
+.hf-slot-key {
+  position: absolute;
+  left: 4px;
+  top: 2px;
+  font-size: 9px;
+  font-weight: 800;
+  opacity: .75;
+}
+.hf-slot-emoji { font-size: 17px; line-height: 1.1; }
+.hf-slot-label { font-size: 10px; font-weight: 800; white-space: nowrap; }
 
 /* 选中地块悬浮操作卡 */
 .hf-inspector-card {
   position: absolute;
   right: 14px;
-  bottom: 84px;
-  z-index: 30;
-  width: min(330px, calc(100% - 28px));
+  bottom: 92px;
+  z-index: 26;
+  width: min(334px, calc(100% - 28px));
   padding: 12px 14px;
-  border-radius: 14px;
-  background: rgba(18, 28, 21, .95);
-  border: 2px solid rgba(154, 212, 148, .38);
-  box-shadow: 0 16px 36px rgba(0,0,0,.55);
+  border-radius: 12px;
+  background: rgba(15, 23, 34, 0.94);
+  border: 2px solid #4ade80;
+  box-shadow: 0 5px 0 #14532d, 0 16px 36px rgba(0, 0, 0, 0.48);
   backdrop-filter: blur(8px);
   display: flex;
   flex-direction: column;
@@ -591,100 +514,58 @@ const WORLD_STYLES = `
   justify-content: space-between;
   gap: 8px;
 }
-.hf-inspector-title { font-size: 14px; font-weight: 700; line-height: 1.35; }
-.hf-inspector-meta { display: flex; flex-wrap: wrap; gap: 5px; font-size: 11px; color: #b6d1b9; }
-.hf-inspector-chip { padding: 2px 7px; border-radius: 6px; background: rgba(255,255,255,.08); }
+.hf-inspector-title { font-size: 14px; font-weight: 800; line-height: 1.35; display: flex; align-items: center; gap: 6px; }
+.hf-inspector-meta { display: flex; flex-wrap: wrap; gap: 5px; font-size: 11px; color: #cbd5e1; }
+.hf-inspector-chip { padding: 2px 7px; border-radius: 6px; background: rgba(255, 255, 255, 0.1); }
 .hf-inspector-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
-/* 底部悬浮游戏道具栏 + 跑马灯 */
-.hf-bottom-dock {
+/* 农具棚浮窗 */
+.hf-shed-popover {
   position: absolute;
-  left: 50%;
-  bottom: 10px;
-  transform: translateX(-50%);
+  right: 14px;
+  top: 58px;
   z-index: 28;
+  width: min(300px, calc(100% - 28px));
+  padding: 12px;
+  border-radius: 12px;
+  background: rgba(15, 23, 34, 0.95);
+  border: 2px solid #facc15;
+  box-shadow: 0 5px 0 #854d0e, 0 16px 34px rgba(0, 0, 0, 0.45);
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 5px;
-  max-width: calc(100% - 20px);
-  pointer-events: none;
-}
-.hf-ticker {
-  pointer-events: auto;
-  display: inline-flex;
-  align-items: center;
   gap: 8px;
-  max-width: 100%;
-  padding: 3px 10px;
-  border-radius: 999px;
-  background: rgba(12, 20, 14, .82);
-  border: 1px solid rgba(150, 204, 150, .24);
-  font-size: 11px;
-  color: #cfe6cf;
-  cursor: pointer;
 }
-.hf-ticker-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 380px; }
-
-.hf-hotbar {
-  pointer-events: auto;
+.hf-tools-rack { display: flex; flex-wrap: wrap; gap: 6px; }
+.hf-rack-item {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 6px 8px;
-  border-radius: 16px;
-  background: linear-gradient(180deg, rgba(68, 45, 25, .94), rgba(46, 30, 16, .96));
-  border: 2px solid #96683f;
-  box-shadow: 0 10px 26px rgba(0,0,0,.5), inset 0 1px 0 rgba(255, 232, 188, .22);
-}
-.hf-slot {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 1px;
-  min-width: 56px;
-  padding: 5px 7px;
-  border-radius: 10px;
-  border: 1.5px solid rgba(255, 224, 178, .14);
-  background: rgba(24, 15, 8, .55);
-  color: #e6d6bf;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 2px solid rgba(250, 204, 21, 0.35);
+  background: #334155;
+  color: #f8fafc;
+  font-size: 11px;
+  font-weight: 700;
   cursor: pointer;
-  transition: transform .1s, border-color .12s, background .12s;
+  box-shadow: 0 2px 0 #0f172a;
 }
-.hf-slot:hover { transform: translateY(-2px); border-color: rgba(255, 224, 178, .45); }
-.hf-slot.is-equipped {
-  transform: translateY(-4px);
-  border-color: #ffe066;
-  background: linear-gradient(180deg, rgba(132, 92, 34, .85), rgba(84, 54, 18, .92));
-  color: #fff;
-  box-shadow: 0 0 14px rgba(255, 224, 102, .35);
-}
-.hf-slot-key {
-  position: absolute;
-  left: 4px;
-  top: 2px;
-  font-size: 9px;
-  opacity: .65;
-}
-.hf-slot-emoji { font-size: 18px; line-height: 1.1; }
-.hf-slot-label { font-size: 10px; font-weight: 700; white-space: nowrap; }
+.hf-rack-item:hover { filter: brightness(1.12); transform: translateY(-1px); }
 
 /* 日志浮窗 */
 .hf-log-popover {
   position: absolute;
   left: 14px;
-  bottom: 84px;
-  z-index: 30;
-  width: min(380px, calc(100% - 28px));
-  max-height: 280px;
+  bottom: 86px;
+  z-index: 28;
+  width: min(370px, calc(100% - 28px));
+  max-height: 270px;
   display: flex;
   flex-direction: column;
-  border-radius: 14px;
-  background: rgba(16, 24, 18, .96);
-  border: 1.5px solid rgba(150, 206, 150, .3);
-  box-shadow: 0 14px 36px rgba(0,0,0,.55);
+  border-radius: 12px;
+  background: rgba(15, 23, 34, 0.95);
+  border: 2px solid #38bdf8;
+  box-shadow: 0 5px 0 #0c4a6e, 0 14px 36px rgba(0, 0, 0, 0.48);
   overflow: hidden;
 }
 .hf-log-list {
@@ -702,12 +583,43 @@ const WORLD_STYLES = `
   gap: 8px;
   font-size: 11px;
   padding: 4px 7px;
-  border-radius: 7px;
-  background: rgba(255,255,255,.04);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
 }
-.hf-log-row.is-good { color: #8ee89c; }
-.hf-log-row.is-warn { color: #f6c958; }
-.hf-log-row.is-bad { color: #ff8e7e; }
+.hf-log-row.is-good { color: #86efac; }
+.hf-log-row.is-warn { color: #fde047; }
+.hf-log-row.is-bad { color: #fca5a5; }
+
+/* 无 WebGL2 时的轻量乐高砖块降级网格 */
+.hf-fallback {
+  flex: 1;
+  overflow-y: auto;
+  padding: 68px 16px 96px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.hf-fallback-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+.hf-fallback-card {
+  padding: 10px;
+  border-radius: 10px;
+  background: #6f4627;
+  border: 2px solid #9a673e;
+  box-shadow: 0 4px 0 #3f2410;
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.hf-sprite { width: 32px; height: 32px; display: block; flex: none; }
+.hf-farmer-svg { width: 28px; height: 28px; display: block; }
+.hf-farmer-svg.is-compact { width: 22px; height: 22px; }
 
 /* 共用按钮 & 弹窗/抽屉样式 */
 .hf-btn {
@@ -716,36 +628,36 @@ const WORLD_STYLES = `
   gap: 5px;
   padding: 5px 10px;
   border-radius: 8px;
-  border: 1px solid rgba(255,255,255,.16);
-  background: rgba(255,255,255,.07);
-  color: #eef3ea;
+  border: 1.5px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.09);
+  color: #f1f5f9;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 700;
   cursor: pointer;
 }
-.hf-btn:hover:not(:disabled) { background: rgba(255,255,255,.14); }
+.hf-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.16); }
 .hf-btn:disabled { opacity: .5; cursor: not-allowed; }
-.hf-btn.is-primary { background: rgba(74, 188, 96, .26); border-color: rgba(112, 232, 132, .55); color: #9bf2a9; }
-.hf-btn.is-danger { background: rgba(226, 78, 62, .25); border-color: rgba(246, 114, 98, .55); color: #ffa094; }
-.hf-btn.is-info { background: rgba(58, 162, 224, .25); border-color: rgba(108, 202, 250, .5); color: #96dcff; }
+.hf-btn.is-primary { background: rgba(34, 197, 94, 0.28); border-color: #4ade80; color: #bbf7d0; }
+.hf-btn.is-danger { background: rgba(239, 68, 68, 0.28); border-color: #f87171; color: #fecaca; }
+.hf-btn.is-info { background: rgba(56, 189, 248, 0.26); border-color: #38bdf8; color: #bae6fd; }
 .hf-btn.is-sm { padding: 3px 8px; font-size: 11px; }
 .hf-icon-btn {
   border: 0;
   background: transparent;
-  color: #b4c7b7;
+  color: #cbd5e1;
   cursor: pointer;
   font-size: 14px;
   padding: 3px 6px;
   border-radius: 6px;
 }
-.hf-icon-btn:hover { background: rgba(255,255,255,.1); color: #fff; }
-.hf-muted { color: #9bb3a0; font-size: 11px; }
+.hf-icon-btn:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+.hf-muted { color: #94a3b8; font-size: 11px; }
 
 .hf-modal-backdrop {
   position: fixed;
   inset: 0;
   z-index: 60;
-  background: rgba(0,0,0,.58);
+  background: rgba(2, 6, 23, 0.58);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -758,9 +670,9 @@ const WORLD_STYLES = `
   display: flex;
   flex-direction: column;
   border-radius: 14px;
-  background: var(--biu-color-bg, #151a17);
-  border: 1px solid rgba(154, 210, 158, .22);
-  box-shadow: 0 20px 50px rgba(0,0,0,.5);
+  background: var(--biu-color-bg, #151b24);
+  border: 2px solid rgba(250, 204, 21, 0.35);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
   color: var(--biu-color-text, #eceef0);
 }
 .hf-drawer {
@@ -768,9 +680,9 @@ const WORLD_STYLES = `
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--biu-color-bg, #151a17);
-  border-left: 1px solid rgba(154, 210, 158, .22);
-  box-shadow: -12px 0 36px rgba(0,0,0,.45);
+  background: var(--biu-color-bg, #151b24);
+  border-left: 2px solid rgba(250, 204, 21, 0.3);
+  box-shadow: -12px 0 36px rgba(0, 0, 0, 0.45);
   color: var(--biu-color-text, #eceef0);
 }
 .hf-modal-head, .hf-modal-foot {
@@ -779,10 +691,10 @@ const WORLD_STYLES = `
   justify-content: space-between;
   gap: 8px;
   padding: 12px 16px;
-  border-bottom: 1px solid rgba(255,255,255,.08);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
-.hf-modal-foot { border-bottom: 0; border-top: 1px solid rgba(255,255,255,.08); justify-content: flex-end; }
-.hf-modal-title { font-size: 14px; font-weight: 700; }
+.hf-modal-foot { border-bottom: 0; border-top: 1px solid rgba(255, 255, 255, 0.08); justify-content: flex-end; }
+.hf-modal-title { font-size: 14px; font-weight: 800; }
 .hf-modal-body, .hf-drawer-body {
   flex: 1;
   min-height: 0;
@@ -797,25 +709,25 @@ const WORLD_STYLES = `
 .hf-seg-btn {
   padding: 7px 8px;
   border-radius: 8px;
-  border: 1px solid rgba(255,255,255,.12);
-  background: rgba(255,255,255,.04);
-  color: #a8b7ad;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: #cbd5e1;
   font-size: 12px;
   cursor: pointer;
 }
-.hf-seg-btn.is-active { background: rgba(87,201,106,.2); border-color: rgba(87,201,106,.55); color: #8ee89c; font-weight: 600; }
-.hf-seg-btn.is-active.is-danger { background: rgba(232,85,63,.2); border-color: rgba(232,85,63,.55); color: #ff9c8f; }
-.hf-seg-btn.is-active.is-info { background: rgba(63,168,232,.2); border-color: rgba(63,168,232,.55); color: #8ad6ff; }
+.hf-seg-btn.is-active { background: rgba(34, 197, 94, 0.22); border-color: #4ade80; color: #86efac; font-weight: 700; }
+.hf-seg-btn.is-active.is-danger { background: rgba(239, 68, 68, 0.22); border-color: #f87171; color: #fecaca; }
+.hf-seg-btn.is-active.is-info { background: rgba(56, 189, 248, 0.22); border-color: #38bdf8; color: #bae6fd; }
 .hf-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
-.hf-field > span { color: #a7b9ac; font-size: 11px; }
+.hf-field > span { color: #94a3b8; font-size: 11px; }
 .hf-field input, .hf-field select, .hf-field textarea {
   width: 100%;
   box-sizing: border-box;
   padding: 7px 9px;
   border-radius: 7px;
-  border: 1px solid rgba(255,255,255,.14);
-  background: rgba(0,0,0,.28);
-  color: #f0f4f1;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(0, 0, 0, 0.32);
+  color: #f1f5f9;
   font-size: 12px;
   font-family: inherit;
 }
@@ -830,7 +742,7 @@ const WORLD_STYLES = `
   overflow-y: auto;
   padding: 4px;
   border-radius: 8px;
-  border: 1px solid rgba(255,255,255,.1);
+  border: 1px solid rgba(255, 255, 255, 0.1);
 }
 .hf-record-opt {
   display: flex;
@@ -841,25 +753,25 @@ const WORLD_STYLES = `
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: #eef3ea;
+  color: #f1f5f9;
   font-size: 12px;
   cursor: pointer;
   text-align: left;
 }
-.hf-record-opt:hover { background: rgba(255,255,255,.06); }
-.hf-record-opt.is-selected { background: rgba(87,201,106,.2); color: #8ee89c; }
-.hf-empty-mini { padding: 24px; text-align: center; color: #b2cab5; font-size: 13px; }
-.hf-error { padding: 7px 10px; border-radius: 7px; background: rgba(232,85,63,.18); color: #ff9c8d; font-size: 12px; }
-.hf-cfg-section { display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid rgba(255,255,255,.08); }
+.hf-record-opt:hover { background: rgba(255, 255, 255, 0.08); }
+.hf-record-opt.is-selected { background: rgba(34, 197, 94, 0.24); color: #86efac; }
+.hf-empty-mini { padding: 36px; text-align: center; color: #0f172a; font-size: 14px; font-weight: 700; }
+.hf-error { padding: 7px 10px; border-radius: 7px; background: rgba(239, 68, 68, 0.22); color: #fecaca; font-size: 12px; }
+.hf-cfg-section { display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
 .hf-cfg-section h4 { margin: 0; font-size: 13px; }
 .hf-cfg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.hf-hint { margin: 0; font-size: 11px; color: #9eb3a3; line-height: 1.45; }
+.hf-hint { margin: 0; font-size: 11px; color: #cbd5e1; line-height: 1.45; }
 .hf-farmer-cfg-list { display: flex; flex-direction: column; gap: 8px; }
 .hf-farmer-cfg-card {
   padding: 10px;
   border-radius: 10px;
-  border: 1px solid rgba(255,255,255,.09);
-  background: rgba(255,255,255,.03);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -873,36 +785,18 @@ const WORLD_STYLES = `
   gap: 5px;
   padding: 4px 9px;
   border-radius: 999px;
-  border: 1px solid rgba(255,255,255,.12);
-  background: rgba(255,255,255,.04);
-  color: #a9bdb0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: #cbd5e1;
   font-size: 12px;
   cursor: pointer;
 }
-.hf-chip.is-picked { border-color: rgba(87,201,106,.55); background: rgba(87,201,106,.2); color: #8ee89c; }
+.hf-chip.is-picked { border-color: #4ade80; background: rgba(34, 197, 94, 0.24); color: #86efac; }
 
-@keyframes hf-bug-wiggle {
-  0%, 100% { transform: rotate(0deg) translateY(0); }
-  25% { transform: rotate(-6deg) translateY(-2px); }
-  75% { transform: rotate(6deg) translateY(1px); }
-}
-@keyframes hf-bug-shake {
-  0%, 100% { transform: translateX(0); }
-  25% { transform: translateX(-3px) rotate(-4deg); }
-  75% { transform: translateX(3px) rotate(4deg); }
-}
-@keyframes hf-ripe-bob {
-  0%, 100% { transform: translateY(0) scale(1); }
-  50% { transform: translateY(-4px) scale(1.04); }
-}
-@keyframes hf-hop {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-4px); }
-}
 @keyframes hf-float-up {
   0% { opacity: 0; transform: translate(-50%, 6px) scale(.9); }
-  18% { opacity: 1; transform: translate(-50%, -4px) scale(1); }
-  100% { opacity: 0; transform: translate(-50%, -28px) scale(1); }
+  16% { opacity: 1; transform: translate(-50%, -6px) scale(1.04); }
+  100% { opacity: 0; transform: translate(-50%, -34px) scale(1); }
 }
 `
 
@@ -911,31 +805,89 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
   const [loading, setLoading] = useState(true)
   const [tool, setTool] = useState<FarmTool>('inspect')
   const [selectedPath, setSelectedPath] = useState<string>('')
+  const [hoveredId, setHoveredId] = useState<string>('')
   const [busyKey, setBusyKey] = useState<string>('')
   const [pops, setPops] = useState<FloatingPop[]>([])
   const [plantKind, setPlantKind] = useState<FarmItemKind | null>(null)
   const [configOpen, setConfigOpen] = useState(false)
   const [logOpen, setLogOpen] = useState(false)
-  const popSeq = useRef(0)
+  const [shedOpen, setShedOpen] = useState(false)
+  const [pixelMode, setPixelMode] = useState(false)
+  const [showLabels, setShowLabels] = useState(true)
+  const [isDragging, setIsDragging] = useState(false)
+  const [webglFailed, setWebglFailed] = useState(false)
 
-  const spawnPop = useCallback((targetKey: string, text: string, tone: FloatingPop['tone'] = 'good') => {
-    const id = ++popSeq.current
-    setPops((prev) => [...prev.slice(-12), { id, targetKey, text, tone }])
-    window.setTimeout(() => {
-      setPops((prev) => prev.filter((item) => item.id !== id))
-    }, 1550)
+  const popSeq = useRef(0)
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const rendererRef = useRef<LegoRenderer | null>(null)
+  const batchRef = useRef<LegoBatch>(new LegoBatch())
+  const particlesRef = useRef<Particle[]>([])
+  const anchorMapRef = useRef<Map<string, Vec3>>(new Map())
+  const labelElsRef = useRef<Map<string, HTMLDivElement>>(new Map())
+  const popElsRef = useRef<Map<number, HTMLDivElement>>(new Map())
+
+  const camRef = useRef<CameraState>({ ...DEFAULT_CAMERA })
+  const targetCamRef = useRef<CameraState>({ ...DEFAULT_CAMERA })
+  const dragRef = useRef<{
+    active: boolean
+    mode: 'orbit' | 'pan'
+    startX: number
+    startY: number
+    lastX: number
+    lastY: number
+    moved: number
+  }>({ active: false, mode: 'orbit', startX: 0, startY: 0, lastX: 0, lastY: 0, moved: 0 })
+
+  const burstBricks = useCallback((targetKey: string, hexPalette: string[], count = 16) => {
+    const anchor = anchorMapRef.current.get(targetKey) ?? [0, 1.5, 0]
+    for (let i = 0; i < count; i++) {
+      const hex = hexPalette[i % hexPalette.length]!
+      const [r, g, b] = hexToRgb(hex)
+      const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.5
+      const speed = 2.2 + Math.random() * 3.8
+      particlesRef.current.push({
+        x: anchor[0] + (Math.random() - 0.5) * 0.8,
+        y: Math.max(0.6, anchor[1] - 0.7),
+        z: anchor[2] + (Math.random() - 0.5) * 0.8,
+        vx: Math.cos(angle) * speed,
+        vy: 3.6 + Math.random() * 4.2,
+        vz: Math.sin(angle) * speed,
+        rotY: Math.random() * Math.PI * 2,
+        vRot: (Math.random() - 0.5) * 10,
+        size: 0.24 + Math.random() * 0.2,
+        r,
+        g,
+        b,
+        life: 0.85 + Math.random() * 0.45,
+        maxLife: 1.3,
+      })
+    }
   }, [])
 
-  const refresh = useCallback(async (bootstrap = false) => {
-    try {
-      const next = await fetchFarmState(bootstrap)
-      setState(next)
-    } catch (err) {
-      spawnPop('hud', String(err instanceof Error ? err.message : err), 'bad')
-    } finally {
-      setLoading(false)
-    }
-  }, [spawnPop])
+  const spawnPop = useCallback(
+    (targetKey: string, text: string, tone: FloatingPop['tone'] = 'good') => {
+      const id = ++popSeq.current
+      setPops((prev) => [...prev.slice(-12), { id, targetKey, text, tone }])
+      window.setTimeout(() => {
+        setPops((prev) => prev.filter((item) => item.id !== id))
+      }, 1600)
+    },
+    [],
+  )
+
+  const refresh = useCallback(
+    async (bootstrap = false) => {
+      try {
+        const next = await fetchFarmState(bootstrap)
+        setState(next)
+      } catch (err) {
+        spawnPop('hud', String(err instanceof Error ? err.message : err), 'bad')
+      } finally {
+        setLoading(false)
+      }
+    },
+    [spawnPop],
+  )
 
   useEffect(() => {
     void refresh(true)
@@ -956,7 +908,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
     return () => window.clearInterval(timer)
   }, [active, refresh])
 
-  // 键盘数字键 1-6 切换道具（仅当前标签激活且无弹窗/输入框焦点时生效）
+  // 键盘数字键 1-6 切换乐高道具
   useEffect(() => {
     if (!active || plantKind || configOpen) return
     const onKeyDown = (event: KeyboardEvent) => {
@@ -969,6 +921,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
       } else if (event.key === 'Escape') {
         setSelectedPath('')
         setLogOpen(false)
+        setShedOpen(false)
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -977,7 +930,6 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
 
   const fieldItems = useMemo(() => {
     if (!state) return []
-    // 活虫与高优任务排前，已完成的排后
     const rank = (item: FarmItem) => {
       if (item.fused) return 0
       if (item.kind === 'bug' && item.stage !== 'done') return 1
@@ -998,52 +950,236 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
     return state.plugins.filter((p) => wanted.has(p.id))
   }, [state])
 
-  async function runAction(
-    targetKey: string,
-    payload: Parameters<typeof dispatchFarmAction>[0],
-    optimisticLabel: string,
-  ) {
-    setBusyKey(targetKey)
-    try {
-      const res = await dispatchFarmAction(payload)
-      spawnPop(targetKey, res.ok ? optimisticLabel : res.message, res.ok ? 'good' : 'warn')
-      await refresh(false)
-    } catch (err) {
-      spawnPop(targetKey, String(err instanceof Error ? err.message : err), 'bad')
-    } finally {
-      setBusyKey('')
-    }
+  // 计算当前静态标签元数据列表（避免每帧触发 React 重渲染，60fps 只更新 DOM transform）
+  const sceneLabels = useMemo<SceneLabel[]>(() => {
+    if (!state) return []
+    const tempBatch = new LegoBatch()
+    const built = buildLegoFarmScene(tempBatch, {
+      state,
+      fieldItems,
+      hoveredId,
+      selectedPath,
+      busyKey,
+      equippedTool: tool,
+      time: 0,
+    })
+    return built.labels
+  }, [state, fieldItems, hoveredId, selectedPath, busyKey, tool])
+
+  // 用 ref 向 60fps 渲染循环传递最新快照
+  const frameInputsRef = useRef({
+    state,
+    fieldItems,
+    hoveredId,
+    selectedPath,
+    busyKey,
+    tool,
+    pixelMode,
+    active,
+    pops,
+  })
+  frameInputsRef.current = {
+    state,
+    fieldItems,
+    hoveredId,
+    selectedPath,
+    busyKey,
+    tool,
+    pixelMode,
+    active,
+    pops,
   }
 
-  async function handleTileClick(item: FarmItem) {
-    if (tool === 'inspect') {
-      if (selectedPath === item.path) {
-        revealRecordInWorkbench(item.collection, item.recordId)
-      } else {
-        setSelectedPath(item.path)
-      }
+  // 初始化 WebGL2 渲染器 + 60fps 动画循环
+  useEffect(() => {
+    if (!state || webglFailed) return
+    const canvas = canvasRef.current
+    if (!canvas) return
+
+    let renderer: LegoRenderer
+    try {
+      renderer = new LegoRenderer(canvas)
+    } catch {
+      setWebglFailed(true)
       return
     }
-    if (tool === 'fix') {
-      if (item.fused) {
-        await runAction(item.path, { action: 'reset-fuse', targetPath: item.path }, '🔓 已解除熔断！')
+    rendererRef.current = renderer
+
+    const ro = new ResizeObserver(() => {
+      const rect = canvas.getBoundingClientRect()
+      renderer.resize(rect.width, rect.height)
+    })
+    ro.observe(canvas)
+    const rect0 = canvas.getBoundingClientRect()
+    renderer.resize(rect0.width, rect0.height)
+
+    let rafId = 0
+    let lastTs = performance.now()
+    const startTs = lastTs
+
+    const tick = (now: number) => {
+      rafId = window.requestAnimationFrame(tick)
+      const dt = Math.min(0.05, (now - lastTs) / 1000)
+      lastTs = now
+      const inp = frameInputsRef.current
+      if (!inp.active || !inp.state) return
+
+      // 1. 阻尼相机平滑插值
+      const cam = camRef.current
+      const tgt = targetCamRef.current
+      const k = 1 - Math.exp(-12 * dt)
+      cam.yaw += (tgt.yaw - cam.yaw) * k
+      cam.pitch += (tgt.pitch - cam.pitch) * k
+      cam.distance += (tgt.distance - cam.distance) * k
+      cam.targetX += (tgt.targetX - cam.targetX) * k
+      cam.targetY += (tgt.targetY - cam.targetY) * k
+      cam.targetZ += (tgt.targetZ - cam.targetZ) * k
+
+      // 2. 更新 3D 乐高积木粒子物理
+      const parts = particlesRef.current
+      for (let i = parts.length - 1; i >= 0; i--) {
+        const p = parts[i]!
+        p.life -= dt
+        if (p.life <= 0) {
+          parts.splice(i, 1)
+          continue
+        }
+        p.vy -= 14.5 * dt
+        p.x += p.vx * dt
+        p.y += p.vy * dt
+        p.z += p.vz * dt
+        p.rotY += p.vRot * dt
+        if (p.y < 0.16) {
+          p.y = 0.16
+          p.vy = Math.abs(p.vy) * 0.42
+          p.vx *= 0.72
+          p.vz *= 0.72
+        }
+      }
+
+      // 3. 构建本帧乐高场景 & 渲染
+      renderer.setPixelStyle(inp.pixelMode)
+      const rect = canvas.getBoundingClientRect()
+      renderer.resize(rect.width, rect.height)
+
+      const elapsed = (now - startTs) / 1000
+      const built = buildLegoFarmScene(batchRef.current, {
+        state: inp.state,
+        fieldItems: inp.fieldItems,
+        hoveredId: inp.hoveredId,
+        selectedPath: inp.selectedPath,
+        busyKey: inp.busyKey,
+        equippedTool: inp.tool,
+        time: elapsed,
+      })
+      anchorMapRef.current = built.anchorMap
+      renderer.render(batchRef.current, parts, cam)
+
+      // 4. 投影 3D 锚点并直接更新 2D 标签 DOM（零 React 重渲染）
+      for (const lbl of built.labels) {
+        const el = labelElsRef.current.get(lbl.id)
+        if (!el) continue
+        const proj = renderer.project(lbl.anchor)
+        if (!proj.visible) {
+          el.style.opacity = '0'
+        } else {
+          el.style.opacity = ''
+          el.style.transform = `translate3d(${proj.x.toFixed(1)}px, ${proj.y.toFixed(1)}px, 0) translate(-50%, -100%)`
+        }
+      }
+
+      // 5. 投影 3D 飘字位置
+      for (const pop of inp.pops) {
+        if (pop.targetKey === 'hud' || pop.targetKey === 'scout') continue
+        const el = popElsRef.current.get(pop.id)
+        if (!el) continue
+        const anchor = built.anchorMap.get(pop.targetKey)
+        if (!anchor) continue
+        const proj = renderer.project(anchor)
+        el.style.left = `${proj.x.toFixed(1)}px`
+        el.style.top = `${Math.max(54, proj.y - 12).toFixed(1)}px`
+      }
+    }
+
+    rafId = window.requestAnimationFrame(tick)
+    return () => {
+      window.cancelAnimationFrame(rafId)
+      ro.disconnect()
+      renderer.dispose()
+      rendererRef.current = null
+    }
+  }, [Boolean(state), webglFailed])
+
+  const runAction = useCallback(
+    async (
+      targetKey: string,
+      payload: Parameters<typeof dispatchFarmAction>[0],
+      optimisticLabel: string,
+      palette: string[] = ['#facc15', '#4ade80', '#38bdf8'],
+    ) => {
+      setBusyKey(targetKey)
+      burstBricks(targetKey, palette, 18)
+      try {
+        const res = await dispatchFarmAction(payload)
+        spawnPop(targetKey, res.ok ? optimisticLabel : res.message, res.ok ? 'good' : 'warn')
+        await refresh(false)
+      } catch (err) {
+        spawnPop(targetKey, String(err instanceof Error ? err.message : err), 'bad')
+      } finally {
+        setBusyKey('')
+      }
+    },
+    [burstBricks, refresh, spawnPop],
+  )
+
+  const handleTileClick = useCallback(
+    async (item: FarmItem) => {
+      if (tool === 'inspect') {
+        if (selectedPath === item.path) {
+          revealRecordInWorkbench(item.collection, item.recordId)
+        } else {
+          setSelectedPath(item.path)
+          burstBricks(item.path, ['#4ade80', '#facc15'], 10)
+        }
         return
       }
-      await runAction(item.path, { action: 'fix', targetPath: item.path }, '🪓 农夫出动！')
-      return
-    }
-    if (tool === 'water') {
-      await runAction(item.path, { action: 'verify', targetPath: item.path }, '💧 浇水验收中！')
-      return
-    }
-    if (tool === 'harvest') {
-      await runAction(item.path, { action: 'harvest', targetPath: item.path }, '🌾 丰收写入复盘！')
-      return
-    }
-    setSelectedPath(item.path)
-  }
+      if (tool === 'fix') {
+        if (item.fused) {
+          await runAction(item.path, { action: 'reset-fuse', targetPath: item.path }, '🔓 已解除熔断！', [
+            '#facc15',
+            '#ffffff',
+          ])
+          return
+        }
+        await runAction(item.path, { action: 'fix', targetPath: item.path }, '🪓 乐高农夫出动！', [
+          '#f97316',
+          '#facc15',
+          '#ef4444',
+        ])
+        return
+      }
+      if (tool === 'water') {
+        await runAction(item.path, { action: 'verify', targetPath: item.path }, '💧 浇水验收中！', [
+          '#38bdf8',
+          '#7dd3fc',
+          '#ffffff',
+        ])
+        return
+      }
+      if (tool === 'harvest') {
+        await runAction(item.path, { action: 'harvest', targetPath: item.path }, '🌾 丰收写入复盘！', [
+          '#facc15',
+          '#fde047',
+          '#4ade80',
+        ])
+        return
+      }
+      setSelectedPath(item.path)
+    },
+    [burstBricks, runAction, selectedPath, tool],
+  )
 
-  function handleEmptyTileClick() {
+  const handleEmptyTileClick = useCallback(() => {
     if (tool === 'bug') {
       setPlantKind('bug')
       return
@@ -1053,23 +1189,156 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
       return
     }
     setPlantKind('issue')
+  }, [tool])
+
+  const handleWellClick = useCallback(
+    async (well: FarmItem) => {
+      if (tool === 'inspect') {
+        setSelectedPath(well.path)
+        burstBricks(well.path, ['#38bdf8', '#bae6fd'], 10)
+        return
+      }
+      if (!well.perf?.command) {
+        setSelectedPath(well.path)
+        spawnPop(well.path, '请先点详情配置测试命令', 'warn')
+        return
+      }
+      await runAction(
+        well.path,
+        { action: 'run-perf', targetPath: well.path, spawnBugOnFail: true },
+        '💧 浇水实测通过！',
+        ['#38bdf8', '#7dd3fc', '#4ade80'],
+      )
+    },
+    [burstBricks, runAction, spawnPop, tool],
+  )
+
+  const handleHitClick = useCallback(
+    (hit: HitBox) => {
+      if (hit.kind === 'plot' && hit.payload) {
+        void handleTileClick(hit.payload as FarmItem)
+        return
+      }
+      if (hit.kind === 'empty') {
+        burstBricks(hit.id, ['#4ade80', '#facc15'], 12)
+        handleEmptyTileClick()
+        return
+      }
+      if (hit.kind === 'well' && hit.payload) {
+        void handleWellClick(hit.payload as FarmItem)
+        return
+      }
+      if (hit.kind === 'empty-well') {
+        burstBricks(hit.id, ['#38bdf8', '#ffffff'], 12)
+        setPlantKind('perf')
+        return
+      }
+      if (hit.kind === 'farmer' && hit.payload) {
+        const { agent } = hit.payload as { role: FarmerRole; agent?: { id: string } }
+        burstBricks(hit.id, ['#facc15', '#38bdf8'], 10)
+        if (agent) {
+          openAgentSession(agent.id)
+        } else {
+          setConfigOpen(true)
+        }
+        return
+      }
+      if (hit.kind === 'shed') {
+        burstBricks(hit.id, ['#facc15', '#f97316'], 10)
+        setShedOpen((v) => !v)
+        return
+      }
+      if (hit.kind === 'barn') {
+        burstBricks(hit.id, ['#ef4444', '#ffffff'], 10)
+        setConfigOpen(true)
+      }
+    },
+    [burstBricks, handleEmptyTileClick, handleTileClick, handleWellClick],
+  )
+
+  // 画布鼠标/触控轨道旋转、平移、缩放与点击拾取
+  function onCanvasPointerDown(e: React.PointerEvent<HTMLCanvasElement>) {
+    e.currentTarget.setPointerCapture(e.pointerId)
+    const isPan = e.button === 2 || e.button === 1 || e.shiftKey
+    dragRef.current = {
+      active: true,
+      mode: isPan ? 'pan' : 'orbit',
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      moved: 0,
+    }
+    setIsDragging(true)
   }
 
-  async function handleWellClick(well: FarmItem) {
-    if (tool === 'inspect') {
-      setSelectedPath(well.path)
+  function onCanvasPointerMove(e: React.PointerEvent<HTMLCanvasElement>) {
+    const canvas = canvasRef.current
+    const renderer = rendererRef.current
+    if (!canvas || !renderer) return
+
+    if (dragRef.current.active) {
+      const dx = e.clientX - dragRef.current.lastX
+      const dy = e.clientY - dragRef.current.lastY
+      dragRef.current.lastX = e.clientX
+      dragRef.current.lastY = e.clientY
+      dragRef.current.moved += Math.hypot(dx, dy)
+
+      const tgt = targetCamRef.current
+      if (dragRef.current.mode === 'orbit') {
+        tgt.yaw -= dx * 0.0085
+        tgt.pitch = clamp(tgt.pitch + dy * 0.0065, 0.3, 1.38)
+      } else {
+        const panScale = tgt.distance * 0.0014
+        const cos = Math.cos(tgt.yaw)
+        const sin = Math.sin(tgt.yaw)
+        tgt.targetX = clamp(tgt.targetX - (dx * cos + dy * sin) * panScale, -16, 16)
+        tgt.targetZ = clamp(tgt.targetZ - (-dx * sin + dy * cos) * panScale, -14, 16)
+      }
       return
     }
-    if (!well.perf?.command) {
-      setSelectedPath(well.path)
-      spawnPop(well.path, '请先点详情配置测试命令', 'warn')
-      return
+
+    const rect = canvas.getBoundingClientRect()
+    const hit = renderer.pick(e.clientX - rect.left, e.clientY - rect.top, batchRef.current.hitBoxes)
+    const nextId = hit?.id ?? ''
+    if (nextId !== hoveredId) {
+      setHoveredId(nextId)
     }
-    await runAction(
-      well.path,
-      { action: 'run-perf', targetPath: well.path, spawnBugOnFail: true },
-      '💧 浇水实测通过！',
-    )
+  }
+
+  function onCanvasPointerUp(e: React.PointerEvent<HTMLCanvasElement>) {
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId)
+    }
+    const wasClick = dragRef.current.active && dragRef.current.moved < 6 && e.button === 0
+    dragRef.current.active = false
+    setIsDragging(false)
+
+    if (wasClick && canvasRef.current && rendererRef.current) {
+      const rect = canvasRef.current.getBoundingClientRect()
+      const hit = rendererRef.current.pick(e.clientX - rect.left, e.clientY - rect.top, batchRef.current.hitBoxes)
+      if (hit) {
+        handleHitClick(hit)
+      } else {
+        setSelectedPath('')
+        setShedOpen(false)
+      }
+    }
+  }
+
+  function onCanvasWheel(e: React.WheelEvent<HTMLCanvasElement>) {
+    const tgt = targetCamRef.current
+    tgt.distance = clamp(tgt.distance + e.deltaY * 0.024, 13, 52)
+  }
+
+  function applyCameraPreset(preset: 'iso' | 'top' | 'reset') {
+    if (preset === 'iso') {
+      targetCamRef.current = { ...DEFAULT_CAMERA }
+    } else if (preset === 'top') {
+      targetCamRef.current = { yaw: 0, pitch: 1.32, distance: 34, targetX: 0, targetY: 0, targetZ: 0.5 }
+    } else {
+      targetCamRef.current = { ...DEFAULT_CAMERA }
+    }
   }
 
   async function handleModeChange(mode: AutomationMode) {
@@ -1090,6 +1359,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
     setBusyKey(`st:${item.path}`)
     try {
       await updateFarmItemApi({ path: item.path, tagId: item.tagId, values: { 状态: nextStatus } })
+      burstBricks(item.path, ['#4ade80', '#facc15'], 14)
       spawnPop(item.path, `状态 → ${nextStatus}`, 'good')
       await refresh(false)
     } catch (err) {
@@ -1104,7 +1374,8 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
     try {
       const res = await applyFarmStarterPreset()
       setState(res.state)
-      spawnPop('hud', res.created.length ? '✨ 体验水井与种子已种下！' : '体验预设已存在', 'good')
+      burstBricks('barn', ['#facc15', '#4ade80', '#38bdf8', '#ef4444'], 26)
+      spawnPop('hud', res.created.length ? '🧱 体验水井与乐高种子已拼装！' : '体验预设已存在', 'good')
     } catch (err) {
       spawnPop('hud', String(err instanceof Error ? err.message : err), 'bad')
     } finally {
@@ -1116,7 +1387,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
     return (
       <div className="hf-world">
         <style>{WORLD_STYLES}</style>
-        <div className="hf-empty-mini">🌾 正在进入开心农场…</div>
+        <div className="hf-empty-mini">🧱 正在拼装 3D 乐高农场…</div>
       </div>
     )
   }
@@ -1126,7 +1397,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
       <div className="hf-world">
         <style>{WORLD_STYLES}</style>
         <div className="hf-empty-mini">
-          农场加载失败，请确认开心农场插件已启用。
+          乐高农场加载失败，请确认插件已启用。
           <div style={{ marginTop: 10 }}>
             <button type="button" className="hf-hud-btn" onClick={() => void refresh(true)}>
               重新进入
@@ -1140,8 +1411,6 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
   const activeBugs = state.bugs.filter((b) => b.stage !== 'done').length
   const ripeCount =
     state.issues.filter((i) => i.stage === 'done').length + state.bugs.filter((b) => b.stage === 'done').length
-  const minSlots = Math.max(9, Math.ceil((fieldItems.length + 2) / 3) * 3)
-  const emptyCount = Math.max(2, minSlots - fieldItems.length)
   const activeToolMeta = TOOLS.find((t) => t.id === tool)!
   const projectLabel = state.config.project.name || '未绑定项目（点此绑定目录）'
   const projectSub = state.config.project.cwd || `默认写入 ${state.config.project.defaultCollection}`
@@ -1152,7 +1421,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
     <div className={`hf-world${active ? '' : ' is-paused'}`} data-testid="happy-farm-panel">
       <style>{WORLD_STYLES}</style>
 
-      {/* 顶部游戏 HUD */}
+      {/* 顶部乐高积木 HUD */}
       <header className="hf-hud">
         <button
           type="button"
@@ -1160,19 +1429,22 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
           title="点击绑定或切换当前农场的目标项目 / 目录"
           onClick={() => setConfigOpen(true)}
         >
-          <span style={{ fontSize: 20 }}>🏡</span>
+          <span className="hf-lego-stud-mark" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+            <i />
+          </span>
           <div style={{ textAlign: 'left', minWidth: 0 }}>
-            <div className="hf-sign-title">
-              开心农场 · {projectLabel}
-            </div>
+            <div className="hf-sign-title">乐高农场 · {projectLabel}</div>
             <div className="hf-sign-sub">{projectSub}</div>
           </div>
         </button>
 
         <div className="hf-hud-pills">
-          <span className={`hf-wood-pill${activeBugs > 0 ? ' is-danger' : ''}`}>🐛 活虫 {activeBugs}</span>
-          <span className={`hf-wood-pill${ripeCount > 0 ? ' is-gold' : ''}`}>🌾 可收 {ripeCount}</span>
-          <span className="hf-wood-pill">💧 水井 {state.perfs.length}</span>
+          <span className={`hf-brick-pill${activeBugs > 0 ? ' is-danger' : ''}`}>🐛 活虫 {activeBugs}</span>
+          <span className={`hf-brick-pill${ripeCount > 0 ? ' is-gold' : ''}`}>🌾 可收 {ripeCount}</span>
+          <span className="hf-brick-pill">💧 水井 {state.perfs.length}</span>
 
           <div className="hf-mode-switch" title="切换自循环自动化档位">
             {(['manual', 'semi-auto', 'auto'] as AutomationMode[]).map((m) => (
@@ -1192,283 +1464,271 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
             type="button"
             className="hf-hud-btn is-amber"
             disabled={busyKey === 'scout'}
-            onClick={() => void runAction('scout', { action: 'scout' }, '🔭 巡检农夫出发！')}
+            onClick={() =>
+              void runAction('scout', { action: 'scout' }, '🔭 乐高巡检员出发！', ['#38bdf8', '#facc15'])
+            }
           >
             {busyKey === 'scout' ? '巡田中…' : '🔭 巡田'}
+          </button>
+          <button type="button" className="hf-hud-btn is-dark" onClick={() => setShedOpen((v) => !v)}>
+            🧰 农具棚 ({linkedPlugins.length})
           </button>
           <button type="button" className="hf-hud-btn" onClick={() => setConfigOpen(true)}>
             ⚙️ 规则
           </button>
         </div>
-
-        {pops
-          .filter((p) => p.targetKey === 'hud' || p.targetKey === 'scout')
-          .map((p) => (
-            <div key={p.id} className={`hf-pop is-${p.tone}`} style={{ top: 52 }}>
-              {p.text}
-            </div>
-          ))}
       </header>
 
-      {/* 主草地世界 */}
-      <div className="hf-meadow">
-        {isEmptyFarm ? (
-          <div className="hf-welcome-board">
-            <div>
-              <strong>🌾 欢迎来到你的自循环农场！先点左上角木牌绑定目标项目目录，再选道具点土块就能玩</strong>
-              <div className="hf-hint">
-                或者先种下体验预设：会自动创建 1 口真实可测的性能水井 + 1 颗 Issue 种子，点水井即可体验「浇水实测 → 超阈值生虫 → 派农夫修复」。
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button
-                type="button"
-                className="hf-hud-btn is-amber"
-                disabled={busyKey === 'preset'}
-                onClick={() => void handlePreset()}
-              >
-                {busyKey === 'preset' ? '开垦中…' : '✨ 一键种下体验预设'}
-              </button>
-              <button type="button" className="hf-hud-btn" onClick={() => setConfigOpen(true)}>
-                📂 绑定项目目录
-              </button>
+      {/* HUD 级飘字 */}
+      {pops
+        .filter((p) => p.targetKey === 'hud' || p.targetKey === 'scout')
+        .map((p) => (
+          <div key={p.id} className={`hf-pop is-hud is-${p.tone}`}>
+            {p.text}
+          </div>
+        ))}
+
+      {/* 开局空农场引导牌 */}
+      {isEmptyFarm ? (
+        <div className="hf-welcome-board">
+          <div>
+            <strong>🧱 欢迎来到 3D 乐高农场！拖拽旋转沙盘，点空地积木或一键拼装体验预设</strong>
+            <div className="hf-hint">
+              自动创建 1 口真实可测的乐高水井 + 1 颗 Issue 乐高种子，体验「浇水实测 → 超阈值生虫 → 乐高农夫除虫」。
             </div>
           </div>
-        ) : null}
-
-        {/* 上方村庄区：农夫小屋 + 水井 + 农具棚 */}
-        <div className="hf-village">
-          {/* 农夫小屋 */}
-          <section className="hf-hut">
-            <div className="hf-hut-head">
-              <div className="hf-hut-title">🧑‍🌾 农夫小屋（点小人进实时对话）</div>
-              <button type="button" className="hf-mini-link" onClick={() => setConfigOpen(true)}>
-                换农夫
-              </button>
-            </div>
-            <div className="hf-farmers-yard">
-              {ROLES.map((role) => {
-                const meta = FARMER_ROLE_META[role]
-                const binding = state.config.farmers[role]
-                const agent = state.agents.find((a) => a.id === binding.agentId)
-                return (
-                  <button
-                    key={role}
-                    type="button"
-                    className={`hf-farmer-spot${agent ? '' : ' is-unbound'}${agent?.busy ? ' is-busy' : ''}`}
-                    title={agent ? `打开「${agent.title}」的实时会话` : `点击为「${meta.label}」绑定 Agent`}
-                    onClick={() => (agent ? openAgentSession(agent.id) : setConfigOpen(true))}
-                  >
-                    <FarmerSprite role={role} busy={agent?.busy} />
-                    <span className="hf-farmer-role">{meta.emoji} {meta.label}</span>
-                    <span className="hf-farmer-name">{agent ? agent.title : '待招募'}</span>
-                  </button>
-                )
-              })}
-            </div>
-          </section>
-
-          {/* 村庄水井区（#性能测试） */}
-          <section className="hf-hut">
-            <div className="hf-hut-head">
-              <div className="hf-hut-title">💧 性能水井（拿水瓢点水井即实测）</div>
-              <button
-                type="button"
-                className="hf-mini-link"
-                onClick={() => revealRecordInWorkbench('/tags', state.config.tags.perfTagId)}
-              >
-                #{state.config.tags.perfTagId}
-              </button>
-            </div>
-            <div className="hf-wells-yard">
-              {state.perfs.map((well) => {
-                const running = well.busy || busyKey === well.path
-                const snap = well.perf
-                const alarm = snap?.passed === false
-                return (
-                  <button
-                    key={well.stampId}
-                    type="button"
-                    className={`hf-well-spot${alarm ? ' is-alarm' : ''}`}
-                    title={tool === 'inspect' ? '点开水井详情' : '点击立即打水执行性能命令'}
-                    onClick={() => void handleWellClick(well)}
-                  >
-                    {pops
-                      .filter((p) => p.targetKey === well.path)
-                      .map((p) => (
-                        <div key={p.id} className={`hf-pop is-${p.tone}`}>
-                          {p.text}
-                        </div>
-                      ))}
-                    <WellSprite passed={snap?.passed ?? null} running={running} />
-                    <span className="hf-well-name">{well.title}</span>
-                    <span className="hf-well-metric">
-                      {running
-                        ? '采集中…'
-                        : snap?.latest != null
-                          ? `${snap.latest}${snap.threshold ? ` / ${snap.threshold}` : ''}`
-                          : fmtTime(snap?.lastRunAt)}
-                    </span>
-                  </button>
-                )
-              })}
-              <button
-                type="button"
-                className="hf-well-spot is-add"
-                onClick={() => setPlantKind('perf')}
-              >
-                <span style={{ fontSize: 20 }}>+</span>
-                <span style={{ fontSize: 11 }}>挖新水井</span>
-              </button>
-            </div>
-          </section>
-
-          {/* 农具棚（联动插件） */}
-          <section className="hf-hut">
-            <div className="hf-hut-head">
-              <div className="hf-hut-title">🧰 农具棚（一键呼出插件）</div>
-              <button
-                type="button"
-                className="hf-mini-link"
-                onClick={() => revealCollectionInWorkbench('/plugins')}
-              >
-                插件库
-              </button>
-            </div>
-            <div className="hf-tools-rack">
-              {linkedPlugins.length === 0 ? (
-                <button type="button" className="hf-rack-item" onClick={() => setConfigOpen(true)}>
-                  + 去配置挂载插件
-                </button>
-              ) : (
-                linkedPlugins.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className="hf-rack-item"
-                    onClick={() => openToolPlugin(p)}
-                  >
-                    <span>{p.running ? '🟢' : '⚪'}</span>
-                    <span>{p.name}</span>
-                  </button>
-                ))
-              )}
-            </div>
-          </section>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className="hf-hud-btn is-amber"
+              disabled={busyKey === 'preset'}
+              onClick={() => void handlePreset()}
+            >
+              {busyKey === 'preset' ? '拼装中…' : '✨ 一键种下体验预设'}
+            </button>
+            <button type="button" className="hf-hud-btn is-green" onClick={() => setConfigOpen(true)}>
+              📂 绑定项目目录
+            </button>
+          </div>
         </div>
+      ) : null}
 
-        {/* 主耕地农田（栅栏包围的 2.5D 土块） */}
-        <section className="hf-fence-wrap">
-          <div className="hf-fence-head">
-            <div className="hf-fence-title">
-              <span>🟫 农田耕地</span>
+      {/* 主 3D 乐高沙盘视口（或无 WebGL2 降级砖块网格） */}
+      {webglFailed ? (
+        <div className="hf-fallback">
+          <div className="hf-brick-pill">当前环境不支持 WebGL2，已自动切换为乐高像素砖块视图</div>
+          <div className="hf-fallback-grid">
+            {fieldItems.map((item) => (
               <button
+                key={item.stampId}
                 type="button"
-                className="hf-mini-link"
-                onClick={() => revealRecordInWorkbench('/tags', state.config.tags.bugTagId)}
+                className="hf-fallback-card"
+                onClick={() => void handleTileClick(item)}
               >
-                #{state.config.tags.bugTagId}
+                {item.kind === 'bug' ? (
+                  <BugSprite severity={item.severity} fused={item.fused} stage={item.stage} />
+                ) : (
+                  <CropSprite stage={item.stage} />
+                )}
+                <strong style={{ fontSize: 12 }}>{item.title}</strong>
+                <span className="hf-muted">{item.status}</span>
               </button>
-              <button
-                type="button"
-                className="hf-mini-link"
-                onClick={() => revealRecordInWorkbench('/tags', state.config.tags.issueTagId)}
-              >
-                #{state.config.tags.issueTagId}
-              </button>
-            </div>
-            <div className="hf-tool-tip">
-              当前手持：{activeToolMeta.emoji} <strong>{activeToolMeta.label}</strong> — {activeToolMeta.hint}
-            </div>
+            ))}
+            <button type="button" className="hf-fallback-card" onClick={handleEmptyTileClick}>
+              <span style={{ fontSize: 22 }}>+</span>
+              <span>点此种地 / 引入页面</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="hf-stage-wrap">
+          <canvas
+            ref={canvasRef}
+            className={`hf-canvas${isDragging ? ' is-grabbing' : hoveredId ? ' is-hover' : ''}${pixelMode ? ' is-pixel' : ''}`}
+            onPointerDown={onCanvasPointerDown}
+            onPointerMove={onCanvasPointerMove}
+            onPointerUp={onCanvasPointerUp}
+            onPointerCancel={onCanvasPointerUp}
+            onWheel={onCanvasWheel}
+            onContextMenu={(e) => e.preventDefault()}
+          />
+
+          {/* 3D 投影悬浮标签与飘字层 */}
+          <div className="hf-overlay-layer">
+            {showLabels
+              ? sceneLabels.map((lbl) => {
+                  const isHover = hoveredId === lbl.id
+                  const isSel = selectedPath && (lbl.id === `plot:${selectedPath}` || lbl.id === `well:${selectedPath}`)
+                  return (
+                    <div
+                      key={lbl.id}
+                      ref={(el) => {
+                        if (el) labelElsRef.current.set(lbl.id, el)
+                        else labelElsRef.current.delete(lbl.id)
+                      }}
+                      className={`hf-tag3d${lbl.muted ? ' is-muted' : ''}${isHover ? ' is-hover' : ''}${isSel ? ' is-selected' : ''}`}
+                    >
+                      <div className="hf-tag3d-row">
+                        {lbl.badge ? (
+                          <span className={`hf-tag3d-badge${lbl.badgeTone ? ` is-${lbl.badgeTone}` : ''}`}>
+                            {lbl.badge}
+                          </span>
+                        ) : null}
+                        <span className="hf-tag3d-title">{lbl.title}</span>
+                      </div>
+                      {typeof lbl.progress === 'number' ? (
+                        <div className="hf-tag3d-bar">
+                          <i style={{ width: `${Math.round(lbl.progress * 100)}%` }} />
+                        </div>
+                      ) : null}
+                    </div>
+                  )
+                })
+              : null}
+
+            {pops
+              .filter((p) => p.targetKey !== 'hud' && p.targetKey !== 'scout')
+              .map((p) => (
+                <div
+                  key={p.id}
+                  ref={(el) => {
+                    if (el) popElsRef.current.set(p.id, el)
+                    else popElsRef.current.delete(p.id)
+                  }}
+                  className={`hf-pop is-${p.tone}`}
+                >
+                  {p.text}
+                </div>
+              ))}
           </div>
 
-          <div className="hf-soil-grid">
-            {fieldItems.map((item) => {
-              const isSelected = selectedPath === item.path
-              const isBusy = item.busy || busyKey === item.path
-              const isRipe = item.stage === 'done'
-              const isVerify = item.stage === 'verifying'
-              const workerRole: FarmerRole = isVerify ? 'verifier' : 'fixer'
+          {/* 左下角：3D 视角预设 & 乐高像素风开关 */}
+          <div className="hf-cam-dock">
+            <div className="hf-cam-row">
+              <button
+                type="button"
+                className={`hf-cam-btn${pixelMode ? ' is-on' : ''}`}
+                title="一键切换复古 3D 乐高像素渲染滤镜"
+                onClick={() => setPixelMode((v) => !v)}
+              >
+                🧱 像素风
+              </button>
+              <button
+                type="button"
+                className={`hf-cam-btn${showLabels ? ' is-on' : ''}`}
+                title="显示或隐藏 3D 地块悬浮铭牌"
+                onClick={() => setShowLabels((v) => !v)}
+              >
+                🏷️ 铭牌
+              </button>
+              <button type="button" className="hf-cam-btn" onClick={() => applyCameraPreset('iso')}>
+                🎥 45°
+              </button>
+              <button type="button" className="hf-cam-btn" onClick={() => applyCameraPreset('top')}>
+                🗺️ 俯视
+              </button>
+              <button type="button" className="hf-cam-btn" onClick={() => applyCameraPreset('reset')}>
+                🔄 重置
+              </button>
+            </div>
+            <div className="hf-cam-hint">左键拖拽 360° 旋转 · 滚轮缩放 · 右键/Shift 拖拽平移</div>
+          </div>
+        </div>
+      )}
+
+      {/* 农具棚联动插件浮窗 */}
+      {shedOpen ? (
+        <aside className="hf-shed-popover">
+          <div className="hf-inspector-top">
+            <div>
+              <div className="hf-inspector-title">🧰 乐高农具棚（一键呼出插件）</div>
+              <div className="hf-muted">点选已挂载的工作区插件或管理空间标签</div>
+            </div>
+            <button type="button" className="hf-icon-btn" onClick={() => setShedOpen(false)}>
+              ✕
+            </button>
+          </div>
+          <div className="hf-tools-rack">
+            {linkedPlugins.length === 0 ? (
+              <button type="button" className="hf-rack-item" onClick={() => setConfigOpen(true)}>
+                + 去配置挂载插件
+              </button>
+            ) : (
+              linkedPlugins.map((p) => (
+                <button key={p.id} type="button" className="hf-rack-item" onClick={() => openToolPlugin(p)}>
+                  <span>{p.running ? '🟢' : '⚪'}</span>
+                  <span>{p.name}</span>
+                </button>
+              ))
+            )}
+          </div>
+          <div className="hf-inspector-actions" style={{ borderTop: '1px solid rgba(255,255,255,.1)', paddingTop: 8 }}>
+            <button
+              type="button"
+              className="hf-btn is-sm"
+              onClick={() => revealRecordInWorkbench('/tags', state.config.tags.bugTagId)}
+            >
+              #{state.config.tags.bugTagId}
+            </button>
+            <button
+              type="button"
+              className="hf-btn is-sm"
+              onClick={() => revealRecordInWorkbench('/tags', state.config.tags.issueTagId)}
+            >
+              #{state.config.tags.issueTagId}
+            </button>
+            <button
+              type="button"
+              className="hf-btn is-sm"
+              onClick={() => revealRecordInWorkbench('/tags', state.config.tags.perfTagId)}
+            >
+              #{state.config.tags.perfTagId}
+            </button>
+            <button
+              type="button"
+              className="hf-btn is-sm is-info"
+              onClick={() => revealCollectionInWorkbench('/plugins')}
+            >
+              插件库
+            </button>
+          </div>
+          <div className="hf-inspector-actions" style={{ borderTop: '1px solid rgba(255,255,255,.1)', paddingTop: 8 }}>
+            {ROLES.map((role) => {
+              const meta = FARMER_ROLE_META[role]
+              const binding = state.config.farmers[role]
+              const agent = state.agents.find((a) => a.id === binding.agentId)
               return (
                 <button
-                  key={item.stampId}
+                  key={role}
                   type="button"
-                  className={`hf-tile${item.kind === 'bug' ? ' is-bug' : ''}${item.fused ? ' is-fused' : ''}${isRipe ? ' is-ripe' : ''}${isVerify ? ' is-damp' : ''}${isSelected ? ' is-selected' : ''}`}
-                  onClick={() => void handleTileClick(item)}
+                  className="hf-btn is-sm"
+                  onClick={() => (agent ? openAgentSession(agent.id) : setConfigOpen(true))}
                 >
-                  {pops
-                    .filter((p) => p.targetKey === item.path)
-                    .map((p) => (
-                      <div key={p.id} className={`hf-pop is-${p.tone}`}>
-                        {p.text}
-                      </div>
-                    ))}
-
-                  <div className="hf-tile-top">
-                    <span
-                      className={`hf-tile-tag${item.fused || item.severity === 'P0' ? ' is-p0' : item.severity === 'P1' ? ' is-p1' : isRipe ? ' is-ripe' : isVerify ? ' is-verify' : ''}`}
-                    >
-                      {item.fused ? '🚨 熔断' : item.status}
-                    </span>
-                    <span className="hf-tile-tag">
-                      {item.kind === 'bug' ? item.severity || 'BUG' : item.table}
-                    </span>
-                  </div>
-
-                  <div className="hf-sprite-stage">
-                    {item.kind === 'bug' ? (
-                      <BugSprite severity={item.severity} fused={item.fused} stage={item.stage} />
-                    ) : (
-                      <CropSprite stage={item.stage} />
-                    )}
-                    {isBusy ? (
-                      <div className="hf-tile-worker" title="农夫正在这块地干活">
-                        <FarmerSprite role={workerRole} busy compact />
-                      </div>
-                    ) : null}
-                  </div>
-
-                  <div className="hf-tile-plate">
-                    <div className="hf-tile-name" title={item.title}>
-                      {item.title}
-                    </div>
-                    <div className="hf-tile-bar">
-                      <i style={{ width: `${Math.round(item.progress * 100)}%` }} />
-                    </div>
-                  </div>
+                  <FarmerSprite role={role} compact />
+                  <span>{agent ? agent.title : `${meta.label}·待招募`}</span>
                 </button>
               )
             })}
-
-            {Array.from({ length: emptyCount }, (_, idx) => (
-              <button
-                key={`empty-${idx}`}
-                type="button"
-                className="hf-tile is-empty"
-                onClick={handleEmptyTileClick}
-              >
-                <span style={{ fontSize: 22 }}>
-                  {tool === 'bug' ? '🐛' : tool === 'water' ? '💧' : '🌱'}
-                </span>
-                <span style={{ fontSize: 11, fontWeight: 600 }}>
-                  {tool === 'bug' ? '点此报虫' : tool === 'water' ? '点此挖水井' : '点此种地 / 引入页面'}
-                </span>
-              </button>
-            ))}
           </div>
-        </section>
-      </div>
+        </aside>
+      ) : null}
 
-      {/* 选中地块 / 水井悬浮详情卡 */}
+      {/* 选中地块 / 水井悬浮操作卡 */}
       {selectedItem ? (
         <aside className="hf-inspector-card">
           <div className="hf-inspector-top">
-            <div>
-              <div className="hf-inspector-title">
-                {selectedItem.kind === 'bug' ? '🐛 ' : selectedItem.kind === 'perf' ? '💧 ' : '🌱 '}
-                {selectedItem.title}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+              {selectedItem.kind === 'bug' ? (
+                <BugSprite severity={selectedItem.severity} fused={selectedItem.fused} stage={selectedItem.stage} />
+              ) : selectedItem.kind === 'perf' ? (
+                <WellSprite passed={selectedItem.perf?.passed ?? null} running={selectedItem.busy} />
+              ) : (
+                <CropSprite stage={selectedItem.stage} />
+              )}
+              <div style={{ minWidth: 0 }}>
+                <div className="hf-inspector-title">{selectedItem.title}</div>
+                <div className="hf-muted">{selectedItem.path}</div>
               </div>
-              <div className="hf-muted">{selectedItem.path}</div>
             </div>
             <button type="button" className="hf-icon-btn" onClick={() => setSelectedPath('')}>
               ✕
@@ -1487,7 +1747,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
           </div>
 
           {selectedItem.failureSummary ? (
-            <div className="hf-hint" style={{ color: '#ffb5a8' }}>
+            <div className="hf-hint" style={{ color: '#fca5a5' }}>
               失败摘要：{selectedItem.failureSummary}
             </div>
           ) : null}
@@ -1520,6 +1780,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
                     selectedItem.path,
                     { action: 'run-perf', targetPath: selectedItem.path, spawnBugOnFail: true },
                     '💧 浇水实测通过！',
+                    ['#38bdf8', '#7dd3fc', '#4ade80'],
                   )
                 }
               >
@@ -1534,6 +1795,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
                     selectedItem.path,
                     { action: 'reset-fuse', targetPath: selectedItem.path },
                     '🔓 已解除熔断！',
+                    ['#facc15', '#ffffff'],
                   )
                 }
               >
@@ -1549,7 +1811,8 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
                     void runAction(
                       selectedItem.path,
                       { action: 'fix', targetPath: selectedItem.path },
-                      '🪓 农夫出发！',
+                      '🪓 乐高农夫出发！',
+                      ['#f97316', '#facc15'],
                     )
                   }
                 >
@@ -1564,6 +1827,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
                       selectedItem.path,
                       { action: 'verify', targetPath: selectedItem.path },
                       '💧 验收中！',
+                      ['#38bdf8', '#ffffff'],
                     )
                   }
                 >
@@ -1578,6 +1842,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
                       selectedItem.path,
                       { action: 'harvest', targetPath: selectedItem.path },
                       '🌾 已收获！',
+                      ['#facc15', '#4ade80'],
                     )
                   }
                 >
@@ -1599,23 +1864,21 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
             {selectedItem.sessionId ? (
               <button
                 type="button"
-                className="hf-btn is-sm"
+                className="hf-btn is-sm is-info"
                 onClick={() => openAgentSession(selectedItem.sessionId!)}
               >
-                🤖 看会话
+                💬 打开会话
               </button>
             ) : null}
           </div>
         </aside>
       ) : null}
 
-      {/* 农事日志浮窗 */}
+      {/* 活动日志浮窗 */}
       {logOpen ? (
         <aside className="hf-log-popover">
           <div className="hf-modal-head" style={{ padding: '8px 12px' }}>
-            <span className="hf-modal-title" style={{ fontSize: 12 }}>
-              📜 农事循环日志（{state.logs.length}）
-            </span>
+            <strong style={{ fontSize: 12 }}>📜 乐高农场实时日志（{state.logs.length}）</strong>
             <button type="button" className="hf-icon-btn" onClick={() => setLogOpen(false)}>
               ✕
             </button>
@@ -1623,45 +1886,21 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
           <div className="hf-log-list">
             {state.logs.length === 0 ? (
               <div className="hf-muted" style={{ padding: 12, textAlign: 'center' }}>
-                暂无记录，选把工具点块地试试吧！
+                暂无记录，点选乐高积木开始干活吧！
               </div>
             ) : (
-              state.logs.slice(0, 25).map((log) => (
+              state.logs.map((log) => (
                 <div key={log.id} className={`hf-log-row is-${log.tone}`}>
-                  <span>
-                    <span className="hf-muted" style={{ marginRight: 5 }}>
-                      {fmtTime(log.at)}
-                    </span>
-                    {log.text}
-                  </span>
-                  <div style={{ display: 'flex', gap: 4 }}>
-                    {log.targetPath ? (
-                      <button
-                        type="button"
-                        className="hf-mini-link"
-                        onClick={() => {
-                          const slash = log.targetPath!.indexOf('/', 1)
-                          if (slash > 0) {
-                            revealRecordInWorkbench(
-                              log.targetPath!.slice(0, slash),
-                              log.targetPath!.slice(slash + 1),
-                            )
-                          }
-                        }}
-                      >
-                        记录
-                      </button>
-                    ) : null}
-                    {log.sessionId ? (
-                      <button
-                        type="button"
-                        className="hf-mini-link"
-                        onClick={() => openAgentSession(log.sessionId!)}
-                      >
-                        会话
-                      </button>
-                    ) : null}
-                  </div>
+                  <span>{log.text}</span>
+                  {log.sessionId ? (
+                    <button
+                      type="button"
+                      className="hf-btn is-sm"
+                      onClick={() => openAgentSession(log.sessionId!)}
+                    >
+                      会话
+                    </button>
+                  ) : null}
                 </div>
               ))
             )}
@@ -1669,23 +1908,28 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
         </aside>
       ) : null}
 
-      {/* 底部悬浮：跑马灯 + 星露谷风快捷道具栏 */}
+      {/* 底部悬浮乐高道具栏 + 实时跑马灯 */}
       <div className="hf-bottom-dock">
-        <button type="button" className="hf-ticker" onClick={() => setLogOpen((v) => !v)}>
-          <span>📜</span>
+        <button
+          type="button"
+          className="hf-ticker"
+          title="点击查看完整农场日志"
+          onClick={() => setLogOpen((v) => !v)}
+        >
+          <span>{activeToolMeta.emoji}</span>
           <span className="hf-ticker-text">
-            {latestLog ? `${fmtTime(latestLog.at)} ${latestLog.text}` : '点击数字键 1-6 切工具，直接点地块或水井开玩'}
+            {latestLog ? latestLog.text : `${activeToolMeta.label}：${activeToolMeta.hint}`}
           </span>
-          <span className="hf-muted">{logOpen ? '收起' : `全部(${state.logs.length})`}</span>
+          <span className="hf-muted">日志 ({state.logs.length})</span>
         </button>
 
-        <nav className="hf-hotbar" aria-label="农场道具栏">
+        <nav className="hf-hotbar" aria-label="乐高农场道具栏">
           {TOOLS.map((t) => (
             <button
               key={t.id}
               type="button"
               className={`hf-slot${tool === t.id ? ' is-equipped' : ''}`}
-              title={`[${t.key}] ${t.label}：${t.hint}`}
+              title={`${t.label}（快捷键 ${t.key}）：${t.hint}`}
               onClick={() => setTool(t.id)}
             >
               <span className="hf-slot-key">{t.key}</span>
@@ -1696,6 +1940,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
         </nav>
       </div>
 
+      {/* 播种 / 报虫 / 挖水井弹窗 */}
       {plantKind ? (
         <PlantModal
           initialKind={plantKind}
@@ -1703,11 +1948,13 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
           onClose={() => setPlantKind(null)}
           onPlanted={(msg) => {
             spawnPop('hud', msg, 'good')
+            burstBricks('barn', ['#4ade80', '#facc15', '#38bdf8'], 20)
             void refresh(false)
           }}
         />
       ) : null}
 
+      {/* 规则与项目绑定配置抽屉 */}
       {configOpen ? (
         <ConfigDrawer
           config={state.config}
