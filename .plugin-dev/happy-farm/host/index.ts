@@ -1,17 +1,18 @@
 /** 开心农场 Host 入口：空间共享超标签底座 + 多租户 Agent Loop 编排与 HTTP API。 */
 import type { FarmConfig, FarmDispatchRequest, FarmItemKind } from '../shared/types.ts'
-import type { FarmHostContext } from './db-types.ts'
+import { getOptionalService, type FarmHostContext, type ToolsLike } from './db-types.ts'
 import { HappyFarmOrchestrator } from './orchestrator.ts'
 
 export const name = 'happy-farm'
-export const inject = ['http', 'database']
+export const inject = ['http', 'database', 'tools']
 
 export function apply(ctx: FarmHostContext) {
   const orchestrator = new HappyFarmOrchestrator()
 
   ctx.http.route('GET', '/api/happy-farm/state', async (route) => {
     try {
-      const autoBootstrap = route.url.searchParams.get('bootstrap') !== '0'
+      const bootFlag = route.query?.get('bootstrap') ?? route.url?.searchParams?.get('bootstrap')
+      const autoBootstrap = bootFlag !== '0'
       const state = await orchestrator.readState(ctx, { autoBootstrap })
       route.send(200, state)
     } catch (error) {
@@ -107,7 +108,8 @@ export function apply(ctx: FarmHostContext) {
   })
 
   // 注册给 Agent 使用的轻量工具：允许验收/巡检农夫直接执行 #性能测试 水井并自动回写指标
-  ctx.tools?.register?.({
+  const tools = getOptionalService<ToolsLike>(ctx, 'tools')
+  tools?.register?.({
     name: 'farm_run_perf',
     description: '执行开心农场中某条 #性能测试 记录配置的命令，采集耗时或 FARM_METRIC 数值并自动写回标签属性；若不达标可自动生成 #BUG 虫子。',
     parameters: {

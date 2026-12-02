@@ -44,7 +44,8 @@ export type AgentsLike = {
 }
 
 export type HttpRouteLike = {
-  url: URL
+  query?: URLSearchParams
+  url?: URL
   params: Record<string, string>
   json: <T = unknown>() => Promise<T>
   send: (status: number, body: unknown) => void
@@ -72,9 +73,18 @@ export type AccountLike = {
 export type FarmHostContext = {
   http: HttpLike
   database: DatabaseLike
-  agents?: AgentsLike
   tools?: ToolsLike
+  agents?: AgentsLike
   account?: AccountLike
+  get?: (name: string) => unknown
   on?: (event: string, listener: (...args: unknown[]) => void) => () => void
   effect?: (callback: () => (() => void) | void, label?: string) => void
+}
+
+/** 安全读取 Cordis 可选服务（优先走 ctx.get，避免未声明 inject 时触发 Cordis 抛错）。 */
+export function getOptionalService<T>(ctx: FarmHostContext, key: 'agents' | 'account' | 'tools'): T | undefined {
+  if (typeof ctx.get === 'function') {
+    return ctx.get(key) as T | undefined
+  }
+  return ctx[key] as T | undefined
 }

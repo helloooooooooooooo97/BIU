@@ -14,7 +14,14 @@ import {
   type FarmerRole,
 } from '../shared/types.ts'
 import { loadFarmConfig, normalizeFarmConfig, saveFarmConfig } from './config.ts'
-import type { DatabaseLike, DbRecordLike, FarmHostContext } from './db-types.ts'
+import {
+  getOptionalService,
+  type AccountLike,
+  type AgentsLike,
+  type DatabaseLike,
+  type DbRecordLike,
+  type FarmHostContext,
+} from './db-types.ts'
 import { runPerfCommand, type PerfRunResult } from './perf-runner.ts'
 import { ensureBuiltinFarmTags, listWorkspaceTags, mergeRecordTag, normalizeRecordTag } from './tags-bootstrap.ts'
 
@@ -126,7 +133,8 @@ export class HappyFarmOrchestrator {
   private logSeq = 0
 
   private workspaceIdOf(ctx: FarmHostContext): string {
-    const ws = ctx.account?.currentActor?.()?.workspaceId?.trim()
+    const account = getOptionalService<AccountLike>(ctx, 'account')
+    const ws = account?.currentActor?.()?.workspaceId?.trim()
     return ws || 'local'
   }
 
@@ -280,6 +288,7 @@ export class HappyFarmOrchestrator {
 
   private async listAgents(ctx: FarmHostContext): Promise<FarmAgentSummary[]> {
     try {
+      const agentsService = getOptionalService<AgentsLike>(ctx, 'agents')
       const res = await ctx.database.list('/agents', undefined, { limit: 100, offset: 0 })
       const rows = Array.isArray(res.items) ? res.items : []
       return rows
@@ -289,7 +298,7 @@ export class HappyFarmOrchestrator {
             id,
             title: asString(row.title) || asString(row.name) || id,
             emoji: typeof row.emoji === 'string' ? row.emoji : undefined,
-            busy: Boolean(id && ctx.agents?.isBusy?.(id)),
+            busy: Boolean(id && agentsService?.isBusy?.(id)),
           }
         })
         .filter((item) => item.id)
@@ -681,10 +690,11 @@ export class HappyFarmOrchestrator {
     }
 
     if (req.action === 'scout') {
+      const agentsService = getOptionalService<AgentsLike>(ctx, 'agents')
       const agentId = this.resolveAgentId(config, 'scout', req.agentId)
       // 若配置了巡检 Agent 则拉起真实 Agent Loop；否则退化为执行全部水井性能检查
-      if (agentId && ctx.agents) {
-        if (ctx.agents.isBusy?.(agentId)) {
+      if (agentId && agentsService) {
+        if (agentsService.isBusy?.(agentId)) {
           return { ok: false, message: '巡检农夫正忙，请稍后再试', sessionId: agentId }
         }
         const summary = [
@@ -702,7 +712,7 @@ export class HappyFarmOrchestrator {
             issueSeed: config.tags.issueStates.seed,
             summary,
           }) + `\n\n${summary}`
-        const handle = await ctx.agents.create(agentId)
+        const handle = await agentsService.create(agentId)
         await handle.send(prompt, { wait: false, sender: { name: '开心农场' } })
         rt.nextScoutAt = Date.now() + config.safety.scoutIntervalMin * 60_000
         this.pushLog(wsId, {
@@ -755,8 +765,9 @@ export class HappyFarmOrchestrator {
       return { ok: false, message: '记录处于冷却期内，跳过自动触发' }
     }
 
+    const agentsService = getOptionalService<AgentsLike>(ctx, 'agents')
     const agentId = this.resolveAgentId(config, role, req.agentId)
-    if (!agentId || !ctx.agents) {
+    if (!agentId || !agentsService) {
       // 收获动作若未配收获 Agent，支持直接写入一份简洁的收获摘要页
       if (role === 'harvester') {
         const report = await ctx.database.create('/pages', [
@@ -791,7 +802,7 @@ export class HappyFarmOrchestrator {
       return { ok: false, message: `请先在配置中为「${FARMER_ROLE_META[role].label}」绑定一个 Agent` }
     }
 
-    if (ctx.agents.isBusy?.(agentId)) {
+    if (agentsService.isBusy?.(agentId)) {
       return { ok: false, message: `${FARMER_ROLE_META[role].label}农夫正忙`, sessionId: agentId }
     }
 
@@ -842,7 +853,7 @@ export class HappyFarmOrchestrator {
         rt.harvested.add(target.path)
       }
 
-      const handle = await ctx.agents.create(agentId)
+      const handle = await agentsService.create(agentId)
       await handle.send(prompt, { wait: false, sender: { name: '开心农场' } })
 
       this.pushLog(wsId, {
