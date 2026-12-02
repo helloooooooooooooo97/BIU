@@ -79,7 +79,15 @@ const WORLD_STYLES = `
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  background: radial-gradient(ellipse at 50% 0%, #1d2659 0%, #101536 52%, #080b20 100%);
+  background:
+    radial-gradient(1.5px 1.5px at 14% 18%, rgba(255, 255, 255, 0.72), transparent),
+    radial-gradient(1.5px 1.5px at 78% 14%, rgba(186, 230, 253, 0.78), transparent),
+    radial-gradient(1px 1px at 34% 26%, rgba(254, 240, 138, 0.68), transparent),
+    radial-gradient(1.5px 1.5px at 62% 22%, rgba(255, 255, 255, 0.65), transparent),
+    radial-gradient(1px 1px at 88% 32%, rgba(196, 181, 253, 0.75), transparent),
+    radial-gradient(1.5px 1.5px at 22% 72%, rgba(186, 230, 253, 0.55), transparent),
+    radial-gradient(1px 1px at 82% 68%, rgba(254, 240, 138, 0.6), transparent),
+    radial-gradient(ellipse at 50% 0%, #151c42 0%, #0a0f28 52%, #050714 100%);
   color: #e2e8f0;
   font-size: 13px;
   user-select: none;
@@ -470,8 +478,20 @@ const WORLD_STYLES = `
   height: 12px;
   border-radius: 50%;
   border: 1.5px solid #f8fafc;
-  box-shadow: 0 0 8px rgba(248, 250, 252, 0.5);
+  box-shadow: 0 0 8px rgba(248, 250, 252, 0.55);
   transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.hf-minimap-cam::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 50%;
+  width: 26px;
+  height: 22px;
+  transform: translateX(-50%);
+  background: linear-gradient(180deg, rgba(34, 211, 238, 0.04) 0%, rgba(34, 211, 238, 0.42) 100%);
+  clip-path: polygon(50% 100%, 4% 0%, 96% 0%);
   pointer-events: none;
 }
 
@@ -1209,14 +1229,16 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
         el.style.top = `${Math.max(54, proj.y - 12).toFixed(1)}px`
       }
 
-      // 6. 同步雷达小地图相机准星
+      // 6. 同步雷达小地图相机准星与实时朝向扇形锥
       const camDot = minimapCamRef.current
       if (camDot) {
         const b = inp.islandBounds
         const u = clamp((cam.targetX - b.minX) / Math.max(1, b.maxX - b.minX), 0.04, 0.96)
         const v = clamp((cam.targetZ - b.minZ) / Math.max(1, b.maxZ - b.minZ), 0.04, 0.96)
+        const deg = (-cam.yaw * 180) / Math.PI
         camDot.style.left = `${(u * 100).toFixed(1)}%`
         camDot.style.top = `${(v * 100).toFixed(1)}%`
+        camDot.style.transform = `translate(-50%, -50%) rotate(${deg.toFixed(1)}deg)`
       }
     }
 
@@ -1560,7 +1582,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
       return Boolean(id && state.agents.some((a) => a.id === id && a.busy))
     }).length,
   )
-  const projectLabel = state.config.project.name || '夜间乐高沙盘'
+  const projectLabel = state.config.project.name || 'BIU 研发基地 · 乐高星球'
   const projectSub = state.config.project.cwd || `自动写入 ${state.config.project.defaultCollection} · 零配置自动孵化小人`
   const isEmptyFarm = fieldItems.length === 0 && state.perfs.length === 0
   const latestLog = state.logs[0]
@@ -1586,7 +1608,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
             <i />
           </span>
           <div style={{ textAlign: 'left', minWidth: 0 }}>
-            <div className="hf-sign-title">🌙 {projectLabel}</div>
+            <div className="hf-sign-title">🪐 {projectLabel}</div>
             <div className="hf-sign-sub">{projectSub}</div>
           </div>
         </button>

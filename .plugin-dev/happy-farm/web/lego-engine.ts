@@ -556,7 +556,7 @@ void main() {
 }
 `
 
-const MAX_POINT_LIGHTS = 20
+const MAX_POINT_LIGHTS = 24
 
 const MAIN_FRAG = `#version 300 es
 precision highp float;
@@ -595,7 +595,7 @@ float calcShadow(vec4 sc, float ndotl) {
   sum += texture(uShadowMap, vec3(proj.xy + vec2( 0.5, -0.5) * uShadowTexel, z));
   sum += texture(uShadowMap, vec3(proj.xy + vec2(-0.5,  0.5) * uShadowTexel, z));
   sum += texture(uShadowMap, vec3(proj.xy + vec2( 0.5,  0.5) * uShadowTexel, z));
-  return mix(0.36, 1.0, sum * 0.25);
+  return mix(0.28, 1.0, sum * 0.25);
 }
 
 vec3 acesToneMap(vec3 x) {
@@ -613,28 +613,28 @@ void main() {
   vec3 V = normalize(uCameraPos - vWorldPos);
   vec3 H = normalize(L + V);
 
-  // sRGB -> Linear（任天堂 × 乐高高纯度玩具色，线性空间精准受光不发灰）
+  // sRGB -> Linear 空间
   vec3 baseLinear = pow(max(vColor.rgb, vec3(0.001)), vec3(2.2));
 
   float ndotl = max(dot(N, L), 0.0);
   float shadow = calcShadow(vShadowCoord, ndotl);
 
-  // 任天堂微缩夜景布光：深紫靛天鹅绒暗部 + 清透月光舞台主光（保真玩具固有色）
+  // 真正的暗夜星际乐高布光：深邃午夜靛暗部 + 克制冷月光（让无灯区沉进夜色，把视觉留给暖光/霓虹光池！）
   float hemi = N.y * 0.5 + 0.5;
-  vec3 ambient = mix(vec3(0.068, 0.062, 0.155), vec3(0.165, 0.215, 0.39), hemi);
-  vec3 keyDiffuse = vec3(0.84, 0.85, 0.96) * ndotl * shadow * 0.86;
+  vec3 ambient = mix(vec3(0.034, 0.040, 0.095), vec3(0.105, 0.142, 0.275), hemi);
+  vec3 keyDiffuse = vec3(0.46, 0.55, 0.80) * ndotl * shadow * 0.56;
 
-  // 任天堂漆面 ABS 塑料柔光高光（大块地面抑制刺眼反白，小积木与凸点保留温润玩具光泽）
+  // ABS 乐高塑料高光（抑制大面反白，突出颗粒凸点边缘的精致塑料反光）
   float isLargeGround = smoothstep(8.0, 18.0, max(vScale.x, vScale.z));
-  float specPow = mix(64.0, 36.0, uIsStud);
-  float specMask = mix(1.0, 0.18, isLargeGround);
-  float spec = pow(max(dot(N, H), 0.0), specPow) * shadow * (0.28 + 0.12 * uIsStud) * specMask;
+  float specPow = mix(56.0, 32.0, uIsStud);
+  float specMask = mix(1.0, 0.16, isLargeGround);
+  float spec = pow(max(dot(N, H), 0.0), specPow) * shadow * (0.20 + 0.14 * uIsStud) * specMask;
 
-  // 柔和蓝紫轮廓边缘光（微缩模型立体剪影感）
-  float rim = pow(1.0 - max(dot(N, V), 0.0), 3.4) * 0.15 * mix(1.0, 0.25, isLargeGround);
-  vec3 rimColor = vec3(0.42, 0.54, 0.96) * rim;
+  // 柔和深蓝星际轮廓边缘光
+  float rim = pow(1.0 - max(dot(N, V), 0.0), 3.3) * 0.14 * mix(1.0, 0.22, isLargeGround);
+  vec3 rimColor = vec3(0.32, 0.48, 0.92) * rim;
 
-  // 20 路动态局部点光源（琥珀路灯、蘑菇屋暖窗、火山熔岩沟、发光水管/水井、红警灯）
+  // 24 路动态局部点光源（暖黄光池、火箭发射台、瀑布青光、火山熔岩、红警灯、巡游车大灯）
   vec3 pointAccum = vec3(0.0);
   vec3 pointSpec = vec3(0.0);
   for (int i = 0; i < ${MAX_POINT_LIGHTS}; i++) {
@@ -649,45 +649,45 @@ void main() {
       vec3 lDir = toL / max(d, 0.001);
       float att = 1.0 - smoothstep(0.0, radius, d);
       att = att * att;
-      float pNdotL = max(dot(N, lDir), 0.26);
+      float pNdotL = max(dot(N, lDir), 0.28);
       pointAccum += lCol * (pNdotL * att * lInt);
       vec3 pH = normalize(lDir + V);
-      float pS = pow(max(dot(N, pH), 0.0), 36.0) * att * lInt * 0.24 * specMask;
+      float pS = pow(max(dot(N, pH), 0.0), 30.0) * att * lInt * (0.26 + 0.16 * uIsStud) * specMask;
       pointSpec += lCol * pS;
     }
   }
 
-  // 乐高砖块拼接微倒角（玩具块面干净分明）
+  // 乐高砖块拼接微倒角（每块砖与凸点清清楚楚）
   float edgeDist = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
-  float seamWidth = mix(0.052, 0.018, clamp(max(vScale.x, vScale.z) / 14.0, 0.0, 1.0));
-  float seam = mix(smoothstep(0.0, seamWidth, edgeDist), 1.0, uIsStud * 0.65);
-  float bevel = mix(0.80, 1.0, seam);
+  float seamWidth = mix(0.054, 0.018, clamp(max(vScale.x, vScale.z) / 14.0, 0.0, 1.0));
+  float seam = mix(smoothstep(0.0, seamWidth, edgeDist), 1.0, uIsStud * 0.62);
+  float bevel = mix(0.74, 1.0, seam);
 
-  // 凸点顶环微高光
+  // 凸点顶环微高光（让点光源照到的乐高颗粒晶莹剔透）
   float studRim = 0.0;
   if (uIsStud > 0.5 && N.y > 0.8) {
     float r = length(vUv - vec2(0.5));
-    studRim = smoothstep(0.32, 0.44, r) * (1.0 - smoothstep(0.44, 0.5, r)) * 0.12;
+    studRim = smoothstep(0.32, 0.44, r) * (1.0 - smoothstep(0.44, 0.5, r)) * 0.13;
   }
 
   vec3 lit = baseLinear * (ambient + keyDiffuse + pointAccum) * bevel
-    + vec3(0.95, 0.94, 1.0) * (spec + studRim)
+    + vec3(0.86, 0.90, 1.0) * (spec + studRim)
     + pointSpec
     + rimColor * bevel;
 
-  // 自发光乐高透明件（暖窗/问号砖/熔岩/能量光束）
-  lit += baseLinear * (vEmissive * 2.15);
+  // 自发光乐高透明件（暖窗/火箭引擎/熔岩/瀑布/星尘/能量光束）
+  lit += baseLinear * (vEmissive * 2.25);
 
-  // 午夜宝石蓝远景雾
+  // 深空星际远景雾
   float dist = length(uCameraPos - vWorldPos);
-  float fog = clamp((dist - 165.0) / 185.0, 0.0, 0.36);
-  vec3 nightFog = vec3(0.018, 0.024, 0.068);
-  lit = mix(lit, nightFog, fog);
+  float fog = clamp((dist - 175.0) / 190.0, 0.0, 0.38);
+  vec3 spaceFog = vec3(0.010, 0.014, 0.042);
+  lit = mix(lit, spaceFog, fog);
 
-  // ACES Tone Mapping + 轻微玩具色彩鲜活度保真 + Gamma 2.2
-  vec3 mapped = acesToneMap(lit * 1.24);
+  // ACES Tone Mapping + 鲜活玩具色保真 + Gamma 2.2
+  vec3 mapped = acesToneMap(lit * 1.22);
   float luma = dot(mapped, vec3(0.2126, 0.7152, 0.0722));
-  mapped = clamp(mix(vec3(luma), mapped, 1.14), 0.0, 1.0);
+  mapped = clamp(mix(vec3(luma), mapped, 1.15), 0.0, 1.0);
   vec3 srgb = pow(mapped, vec3(1.0 / 2.2));
 
   if (uPixelStyle > 0.5) {
@@ -750,8 +750,8 @@ export class LegoRenderer {
   private mainLocs: Record<string, WebGLUniformLocation | null>
   private shadowLocLightVP: WebGLUniformLocation | null
 
-  private boxData = new Float32Array(8192 * INSTANCE_FLOATS)
-  private studData = new Float32Array(16384 * INSTANCE_FLOATS)
+  private boxData = new Float32Array(12288 * INSTANCE_FLOATS)
+  private studData = new Float32Array(32768 * INSTANCE_FLOATS)
   private lightPosBuf = new Float32Array(MAX_POINT_LIGHTS * 4)
   private lightColBuf = new Float32Array(MAX_POINT_LIGHTS * 4)
 
