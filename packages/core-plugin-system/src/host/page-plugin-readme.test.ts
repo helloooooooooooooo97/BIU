@@ -15,16 +15,18 @@ test('sandbox is a core page block, not a store plugin', () => {
   assert.equal(existsSync(join(root, 'packages/core-editor/src/web/sandbox/block.tsx')), true)
 })
 
-test('page-tag page block is not registered', () => {
+test('removed store plugins no longer exist in .plugin-dev', () => {
   const page = readFileSync(join(root, 'packages/core-file-system/src/web/index.tsx'), 'utf8')
-  assert.equal(existsSync(join(sandbox, 'page-tag')), false)
+  for (const id of ['page-tag', 'arena-rogue', 'page-toc', 'page-code-runner', 'page-terminal']) {
+    assert.equal(existsSync(join(sandbox, id)), false, `${id} should be removed from .plugin-dev`)
+  }
   assert.doesNotMatch(page, /TagBlockView/)
   assert.doesNotMatch(page, /plugin: 'page-tag'/)
 })
 
 test('page block playground UIs use ReUI tokens instead of hardcoded light-theme colors', () => {
   const files = [
-    'page-toc/web/index.tsx',
+    'page-algorithm/web/index.tsx',
   ]
   for (const file of files) {
     const src = readFileSync(join(sandbox, file), 'utf8')
@@ -38,11 +40,8 @@ test('page plugin READMEs use live :::editorBlock fences, not wrapped in markdow
   const ids = [
     'page-algorithm',
     'page-browser',
-    'page-code-runner',
     'page-excalidraw',
     'page-html-blocks',
-    'page-terminal',
-    'page-toc',
     'page-video',
   ]
   for (const id of ids) {
@@ -64,7 +63,6 @@ test('page plugin READMEs use live :::editorBlock fences, not wrapped in markdow
 
 test('reui page blocks import @biu/reui rather than injecting STYLE_CSS or using BiuUi', () => {
   const files = [
-    'page-toc/web/index.tsx',
     'page-algorithm/web/index.tsx',
   ]
   for (const file of files) {

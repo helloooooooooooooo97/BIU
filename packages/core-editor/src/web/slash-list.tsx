@@ -3,7 +3,6 @@ import {
   CircleStackIcon,
   CodeBracketIcon,
   CodeBracketSquareIcon,
-  CommandLineIcon,
   FilmIcon,
   GlobeAltIcon,
   ListBulletIcon,
@@ -11,7 +10,6 @@ import {
   NumberedListIcon,
   PaintBrushIcon,
   PhotoIcon,
-  PlayIcon,
   RectangleGroupIcon,
   TableCellsIcon,
 } from '@heroicons/react/16/solid'
@@ -51,15 +49,8 @@ function slashIcon(id: string) {
   if (id === 'excalidraw' || id === 'page-excalidraw') return <PaintBrushIcon aria-hidden className="size-3.5" />
   if (id === 'html' || id === 'htmlframe' || id === 'page-html-blocks') return <CodeBracketSquareIcon aria-hidden className="size-3.5" />
   if (id === 'video' || id === 'page-video') return <FilmIcon aria-hidden className="size-3.5" />
-  if (id === 'code-run' || id === 'page-code-runner') return <PlayIcon aria-hidden className="size-3.5" />
-  if (id === 'terminal' || id === 'page-terminal') return <CommandLineIcon aria-hidden className="size-3.5" />
   if (id === 'browser' || id === 'page-browser') return <GlobeAltIcon aria-hidden className="size-3.5" />
   if (id === 'algorithm' || id === 'page-algorithm') return 'LC'
-  if (id === 'toc' || id === 'page-toc') {
-    return iconPath(
-      'M2 3.75A.75.75 0 0 1 2.75 3h10.5a.75.75 0 0 1 0 1.5H2.75A.75.75 0 0 1 2 3.75ZM2 8.25a.75.75 0 0 1 .75-.75h10.5a.75.75 0 0 1 0 1.5H2.75A.75.75 0 0 1 2 8.25ZM2 12.75a.75.75 0 0 1 .75-.75h4.5a.75.75 0 0 1 0 1.5h-4.5a.75.75 0 0 1-.75-.75Z',
-    )
-  }
   if (id === 'run') {
     return iconPath(
       'M3 3.25a.75.75 0 0 1 1.14-.64l8.25 4.75a.75.75 0 0 1 0 1.28l-8.25 4.75A.75.75 0 0 1 3 12.75v-9.5Z',

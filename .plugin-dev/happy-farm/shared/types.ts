@@ -189,12 +189,9 @@ export const FARMER_ROLE_META: Record<
 }
 
 export const DEFAULT_TOOL_PLUGINS = [
-  'page-terminal',
-  'page-code-runner',
   'page-browser',
   'page-excalidraw',
   'pages-dungeon',
-  'arena-rogue',
 ]
 
 export function createDefaultFarmConfig(): FarmConfig {
