@@ -3,6 +3,7 @@ import type {
   CollectionSchemaPack,
   DbRecord,
   FieldSpec,
+  FsdbRecordDelta,
 } from '@biu/type-file-system'
 import { parseAppPath } from '@biu/web-session-view'
 import { stampRecordId } from '../catalog-views.ts'
@@ -293,6 +294,88 @@ export function forgetListCache(path: string) {
   forgetExactPathCache(path)
   idbDeletePrefix('list', `${path}\0`)
   forgetDerivedOverviewCache(path)
+}
+
+/**
+ * 收到服务端 SSE 增量补丁时，直接原地更新内存与 IndexedDB 列表快照，避免整表缓存被粗暴清空。
+ * 若某个缓存快照按改动字段分组（如改了 status 而该视图按 status 分组），则精准失效该单条视图缓存。
+ */
+export function applyDeltaToListCache(delta: FsdbRecordDelta): boolean {
+  const prefix = `${delta.collection}\0`
+  let touched = false
+  for (const [key, snap] of [...listCache.entries()]) {
+    if (key !== delta.collection && !key.startsWith(prefix)) continue
+    if (delta.op === 'update') {
+      if (snap.groupBy && delta.patch && Object.prototype.hasOwnProperty.call(delta.patch, snap.groupBy)) {
+        listCache.delete(key)
+        idbDeletePrefix('list', key)
+        continue
+      }
+      let snapChanged = false
+      const nextItems = snap.items.map((row) => {
+        if (String(row.id) !== delta.recordId) return row
+        snapChanged = true
+        return { ...row, ...delta.patch }
+      })
+      let nextBuckets = snap.groupBuckets
+      if (snap.groupBuckets?.length) {
+        let bucketsChanged = false
+        nextBuckets = snap.groupBuckets.map((bucket) => {
+          let rowChanged = false
+          const rows = bucket.rows.map((row) => {
+            if (String(row.id) !== delta.recordId) return row
+            rowChanged = true
+            return { ...row, ...delta.patch }
+          })
+          if (!rowChanged) return bucket
+          bucketsChanged = true
+          return { ...bucket, rows }
+        })
+        if (bucketsChanged) snapChanged = true
+      }
+      if (snapChanged) {
+        const nextSnap: ListCacheSnap = { ...snap, items: nextItems, ...(nextBuckets ? { groupBuckets: nextBuckets } : {}) }
+        listCache.set(key, nextSnap)
+        idbPut('list', key, compactSnapForIdb(nextSnap))
+        touched = true
+      }
+    } else if (delta.op === 'delete') {
+      let snapChanged = false
+      const nextItems = snap.items.filter((row) => {
+        const match = String(row.id) === delta.recordId
+        if (match) snapChanged = true
+        return !match
+      })
+      let nextBuckets = snap.groupBuckets
+      if (snap.groupBuckets?.length) {
+        let bucketsChanged = false
+        nextBuckets = snap.groupBuckets.map((bucket) => {
+          const rows = bucket.rows.filter((row) => String(row.id) !== delta.recordId)
+          if (rows.length === bucket.rows.length) return bucket
+          bucketsChanged = true
+          return {
+            ...bucket,
+            rows,
+            ...(bucket.total != null ? { total: Math.max(0, bucket.total - (bucket.rows.length - rows.length)) } : {}),
+          }
+        })
+        if (bucketsChanged) snapChanged = true
+      }
+      if (snapChanged) {
+        const nextSnap: ListCacheSnap = {
+          ...snap,
+          items: nextItems,
+          total: Math.max(0, snap.total - 1),
+          ...(nextBuckets ? { groupBuckets: nextBuckets } : {}),
+        }
+        listCache.set(key, nextSnap)
+        idbPut('list', key, compactSnapForIdb(nextSnap))
+        touched = true
+      }
+    }
+  }
+  forgetDerivedOverviewCache(delta.collection)
+  return touched
 }
 
 /** 服务端 WebSocket 推送数据/标签变更时，同步失效前端列表缓存，避免切表或退出详情页时读到陈旧快照。 */

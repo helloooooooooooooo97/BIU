@@ -43,9 +43,9 @@ import { InspectorFileCatalog } from './inspector-file-catalog.tsx'
 import { applyDatabaseChannelPayload } from './inspector-db-route.ts'
 import { DatabaseUiService, getDatabaseUi } from './database-ui.ts'
 import { emitAppEventCoalesced } from '@biu/biu-ui/app-events'
-import { invalidateListCacheForFsdbChange } from './browser-list-cache.ts'
+import { applyDeltaToListCache, invalidateListCacheForFsdbChange } from './browser-list-cache.ts'
 import { invalidateListReads } from './db-client.ts'
-import { invalidatePrefetchedForFsdbChange } from './record-prefetch.ts'
+import { applyDeltaToPrefetched, invalidatePrefetchedForFsdbChange } from './record-prefetch.ts'
 import { invalidatePreviewTotalsForFsdbChange } from './sidebar-preview.ts'
 import {
   bootLoadCollections,
@@ -580,8 +580,13 @@ export function apply(ctx: Context) {
       const change = fsdbChangeDetail(parsed)
       if (change) {
         invalidateListReads()
-        invalidateListCacheForFsdbChange(change)
-        invalidatePrefetchedForFsdbChange(change)
+        if (change.scope === 'records' && change.delta) {
+          applyDeltaToListCache(change.delta)
+          applyDeltaToPrefetched(change.delta)
+        } else {
+          invalidateListCacheForFsdbChange(change)
+          invalidatePrefetchedForFsdbChange(change)
+        }
         invalidatePreviewTotalsForFsdbChange(change)
         emitFsdbChange(change)
       }

@@ -32,7 +32,9 @@ import { BoundedMap } from '@biu/biu-ui/cache'
 import { Service, type Context } from 'cordis'
 import {
   DATABASE_CHANNEL,
+  compactRecordDelta,
   databaseChannelPayload,
+  type FsdbRecordDelta,
   emptySchemaValue,
   isEmptySchemaValue,
   normalizeSchemaValue,
@@ -672,7 +674,14 @@ export class DatabaseService extends Service implements Database {
   private bumpQueued = false
   private pendingBumpTenants = new Map<
     string,
-    { workspaceId: string; accountId: string; paths: Set<string>; all: boolean }
+    {
+      workspaceId: string
+      accountId: string
+      paths: Set<string>
+      all: boolean
+      deltas: Map<string, Array<{ delta: FsdbRecordDelta; privateOnly: boolean }>>
+      deltaOverflow: Set<string>
+    }
   >()
 
   constructor(ctx: Context) {
@@ -1409,7 +1418,27 @@ export class DatabaseService extends Service implements Database {
     return out
   }
 
-  bump(path?: string) {
+  /**
+   * 计算记录在 SSE 增量补丁中的广播权限边界：
+   * - 'workspace'：单机工作区或空间可见记录，直接随空间广播携带 delta
+   * - 'private'：仅本人可见的私人记录，仅携带 private:true 发往当前账号自己的终端
+   * - 'fallback'：显式共享给特定协作者的记录，回退无字段的集合路径广播避免跨人泄漏
+   */
+  private deltaBroadcastVisibility(collectionPath: string, recordId: string, row?: DbRecord): 'workspace' | 'private' | 'fallback' {
+    if (this.deviceWorkspace() || !this.authorization()) return 'workspace'
+    try {
+      if (this.access.hasExternalAccess(collectionPath, recordId)) return 'fallback'
+      const stored = this.access.ownershipOf(collectionPath, recordId)
+      const label = this.access.shareScopeLabel(collectionPath, recordId, row ?? ({ id: recordId } as DbRecord), stored)
+      if (label === '空间') return 'workspace'
+      if (label === '私人') return 'private'
+      return 'fallback'
+    } catch {
+      return 'fallback'
+    }
+  }
+
+  bump(path?: string, delta?: FsdbRecordDelta, opts?: { privateDelta?: boolean }) {
     if (this.batchBumpDepth > 0) return
     this.clearVisibleCaches(path)
     this.ctx.emit('database/change', path)
@@ -1418,12 +1447,40 @@ export class DatabaseService extends Service implements Database {
     const key = `${workspaceId}\0${accountId}`
     let entry = this.pendingBumpTenants.get(key)
     if (!entry) {
-      entry = { workspaceId, accountId, paths: new Set(), all: false }
+      entry = {
+        workspaceId,
+        accountId,
+        paths: new Set(),
+        all: false,
+        deltas: new Map(),
+        deltaOverflow: new Set(),
+      }
       this.pendingBumpTenants.set(key, entry)
     }
     const cleanPath = String(path ?? '').trim()
-    if (cleanPath) entry.paths.add(cleanPath)
-    else entry.all = true
+    if (cleanPath) {
+      entry.paths.add(cleanPath)
+      const col = normalizeCollectionPath(cleanPath) || cleanPath
+      const safeDelta = delta ? compactRecordDelta(delta) : undefined
+      if (safeDelta && !entry.deltaOverflow.has(col)) {
+        let list = entry.deltas.get(col)
+        if (!list) {
+          list = []
+          entry.deltas.set(col, list)
+        }
+        if (list.length >= 4) {
+          entry.deltaOverflow.add(col)
+          entry.deltas.delete(col)
+        } else {
+          list.push({ delta: safeDelta, privateOnly: Boolean(opts?.privateDelta) })
+        }
+      } else if (!safeDelta) {
+        entry.deltaOverflow.add(col)
+        entry.deltas.delete(col)
+      }
+    } else {
+      entry.all = true
+    }
     if (this.bumpQueued) return
     this.bumpQueued = true
     queueMicrotask(() => {
@@ -1444,12 +1501,29 @@ export class DatabaseService extends Service implements Database {
           let sentTags = false
           let sentNotices = false
           for (const targetPath of collapsed) {
-            http?.broadcast?.(
-              DATABASE_CHANNEL,
-              databaseChannelPayload('records', { path: targetPath }),
-              tenant.workspaceId || undefined,
-              tenant.accountId || undefined,
-            )
+            const col = normalizeCollectionPath(targetPath) || targetPath
+            const queuedDeltas = !tenant.deltaOverflow.has(col) ? tenant.deltas.get(col) : undefined
+            if (queuedDeltas && queuedDeltas.length > 0 && targetPath === col) {
+              for (const item of queuedDeltas) {
+                http?.broadcast?.(
+                  DATABASE_CHANNEL,
+                  databaseChannelPayload('records', {
+                    path: targetPath,
+                    delta: item.delta,
+                    ...(item.privateOnly ? { private: true } : {}),
+                  }),
+                  tenant.workspaceId || undefined,
+                  tenant.accountId || undefined,
+                )
+              }
+            } else {
+              http?.broadcast?.(
+                DATABASE_CHANNEL,
+                databaseChannelPayload('records', { path: targetPath }),
+                tenant.workspaceId || undefined,
+                tenant.accountId || undefined,
+              )
+            }
             if (
               !sentTags &&
               (targetPath === TAGS_COLLECTION_PATH || targetPath.startsWith(`${TAGS_COLLECTION_PATH}/`))
@@ -2455,7 +2529,19 @@ export class DatabaseService extends Service implements Database {
       }
       this.refreshContentRefs(spec, next)
       await this.stampActor(spec.path, current.id)
-      this.bump(spec.path)
+      const fastAfterPatch: Record<string, unknown> = {}
+      for (const key of Object.keys(raw)) fastAfterPatch[key] = next[key] ?? null
+      if (next.updatedAt !== undefined) fastAfterPatch.updatedAt = next.updatedAt
+      const fastVis = this.deltaBroadcastVisibility(spec.path, current.id, next)
+      if (fastVis !== 'fallback') {
+        this.bump(
+          spec.path,
+          { op: 'update', collection: spec.path, recordId: current.id, patch: fastAfterPatch, rev: Date.now() },
+          { privateDelta: fastVis === 'private' },
+        )
+      } else {
+        this.bump(spec.path)
+      }
       const beforeRow = this.decorateRecord(spec, current)
       const beforeSnap: Record<string, unknown> = {}
       const afterSnap: Record<string, unknown> = {}
@@ -2522,7 +2608,21 @@ export class DatabaseService extends Service implements Database {
     if (!skipSharedMeta) this.indexTagRecord(spec, this.decorateRecord(spec, record))
     this.refreshContentRefs(spec, this.withBanner(spec, record), !skipSharedMeta)
     if (viewOnly) this.notifyViewCatalog(`${spec.path}/${record.id}`)
-    else this.bump(spec.path)
+    else {
+      const deltaPatch: Record<string, unknown> = {}
+      for (const key of Object.keys(patch)) deltaPatch[key] = record[key] ?? null
+      if (record.updatedAt !== undefined) deltaPatch.updatedAt = record.updatedAt
+      const vis = !moving && !personalEnableOnly ? this.deltaBroadcastVisibility(spec.path, record.id, record) : 'fallback'
+      if (vis !== 'fallback' && Object.keys(deltaPatch).length > 0) {
+        this.bump(
+          spec.path,
+          { op: 'update', collection: spec.path, recordId: record.id, patch: deltaPatch, rev: Date.now() },
+          { privateDelta: vis === 'private' },
+        )
+      } else {
+        this.bump(spec.path)
+      }
+    }
     const beforeSnap: Record<string, unknown> = {}
     const afterSnap: Record<string, unknown> = {}
     for (const key of Object.keys(patch)) {
@@ -2900,7 +3000,25 @@ export class DatabaseService extends Service implements Database {
           collab.removeUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
         }
       }
-      this.bump(spec.path)
+      if (ids.length >= 1 && ids.length <= 4) {
+        const rev = Date.now()
+        for (const row of matched) {
+          const id = String(row.id ?? '')
+          if (!id) continue
+          const vis = this.deltaBroadcastVisibility(spec.path, id, row)
+          if (vis !== 'fallback') {
+            this.bump(
+              spec.path,
+              { op: 'delete', collection: spec.path, recordId: id, rev },
+              { privateDelta: vis === 'private' },
+            )
+          } else {
+            this.bump(spec.path)
+          }
+        }
+      } else {
+        this.bump(spec.path)
+      }
       for (const row of matched) {
         const title = String(row.title ?? row.name ?? row.id ?? '').trim()
         this.logMemberActivity({
@@ -2963,7 +3081,25 @@ export class DatabaseService extends Service implements Database {
         }
       }
     }
-    this.bump(spec.path)
+    if (ids.length >= 1 && ids.length <= 4 && !parentKey && spec.path !== VIEWS_COLLECTION_PATH) {
+      const rev = Date.now()
+      for (const row of matched) {
+        const id = String(row.id ?? '')
+        if (!id) continue
+        const vis = this.deltaBroadcastVisibility(spec.path, id, row)
+        if (vis !== 'fallback') {
+          this.bump(
+            spec.path,
+            { op: 'delete', collection: spec.path, recordId: id, rev },
+            { privateDelta: vis === 'private' },
+          )
+        } else {
+          this.bump(spec.path)
+        }
+      }
+    } else {
+      this.bump(spec.path)
+    }
     this.recycleAssets?.()
     return { kind: 'deleted' as const, path: spec.path, ids }
   }
