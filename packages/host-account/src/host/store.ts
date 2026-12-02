@@ -72,16 +72,51 @@ export {
   type WorkspacePermissionPolicy,
 }
 
+type PresenceEntry = {
+  accountId: string
+  collection: string
+  recordId: string
+  seenAt: number
+}
+
+type CachedTokenAuth = {
+  account: Account
+  kind: 'auth' | 'guest'
+  sessionId?: string
+  expiresAt: number | null
+  lastSeenAt: number
+  cachedAt: number
+  authzMode: string
+}
+
+const HOT_CACHE_MAX_ENTRIES = 4096
+const TOKEN_AUTH_CACHE_MAX_ENTRIES = 2048
+const TOKEN_AUTH_CACHE_TTL_MS = 5_000
+
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, max: number) {
+  if (map.has(key)) map.delete(key)
+  else if (map.size >= max) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+  map.set(key, value)
+}
+
 export class CollabStore {
   readonly authorization: AuthorizationService
   readonly activations: ResourceActivationStore
   private lastActiveAccount: { accountId: string; at: number } | null = null
   private permissionPolicyCache = new Map<string, WorkspacePermissionPolicy>()
+  private presenceByWorkspace = new Map<string, Map<string, PresenceEntry>>()
+  private memberRoleCache = new Map<string, WorkspaceRole | null>()
+  private memberDisplayCache = new Map<string, { name: string; avatar: string }>()
+  private accountBasicCache = new Map<string, { id: string; name: string; createdAt: number }>()
+  private tokenAuthCache = new Map<string, CachedTokenAuth>()
   private db: DatabaseSync
 
   constructor(rawDb: DatabaseSync) {
     // 复用高频 SQLite prepared statement，避免 200+ 处鉴权/成员查询每次重复编译 SQL。
-    this.db = wrapPreparedStmtCache(rawDb, 256)
+    this.db = wrapPreparedStmtCache(rawDb, 512)
     this.activations = new ResourceActivationStore(this.db)
     this.authorization = new AuthorizationService(this.db, (accountId) => {
       const requested = currentRequestWorkspaceId()
@@ -389,6 +424,7 @@ export class CollabStore {
       if (nextAvatar.length > 240_000) throw new CollabError('头像太大', 400)
     }
     this.db.prepare('UPDATE accounts SET name = ?, avatar = ? WHERE id = ?').run(nextName, nextAvatar, accountId)
+    this.invalidateAccountCaches(accountId)
     return {
       id: row.id,
       name: nextName,
@@ -430,6 +466,7 @@ export class CollabStore {
     this.db
       .prepare('UPDATE auth_sessions SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL AND token_hash != ?')
       .run(now, accountId, keepHash)
+    this.invalidateTokensForAccount(accountId, keepToken)
     return { ok: true }
   }
 
@@ -444,6 +481,7 @@ export class CollabStore {
     this.db
       .prepare('UPDATE auth_sessions SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL AND token_hash != ?')
       .run(now, accountId, keepHash)
+    this.invalidateTokensForAccount(accountId, keepToken)
     return { ok: true }
   }
 
@@ -468,20 +506,89 @@ export class CollabStore {
     return this.stateValue('active')
   }
 
-  isMember(accountId: string, workspaceId: string) {
+  private invalidateMemberCache(workspaceId: string, accountId: string) {
+    const key = `${workspaceId}\0${accountId}`
+    this.memberRoleCache.delete(key)
+    this.memberDisplayCache.delete(key)
+  }
+
+  private invalidateWorkspaceCaches(workspaceId: string) {
+    this.permissionPolicyCache.delete(workspaceId)
+    this.presenceByWorkspace.delete(workspaceId)
+    const prefix = `${workspaceId}\0`
+    for (const key of this.memberRoleCache.keys()) {
+      if (key.startsWith(prefix)) this.memberRoleCache.delete(key)
+    }
+    for (const key of this.memberDisplayCache.keys()) {
+      if (key.startsWith(prefix)) this.memberDisplayCache.delete(key)
+    }
+    for (const [tok, entry] of this.tokenAuthCache) {
+      if (entry.kind === 'guest') this.tokenAuthCache.delete(tok)
+    }
+  }
+
+  private invalidateAccountCaches(accountId: string) {
+    this.accountBasicCache.delete(accountId)
+    const suffix = `\0${accountId}`
+    for (const key of this.memberDisplayCache.keys()) {
+      if (key.endsWith(suffix)) this.memberDisplayCache.delete(key)
+    }
+    this.invalidateTokensForAccount(accountId)
+  }
+
+  private invalidateTokensForAccount(accountId: string, keepToken = '') {
+    for (const [tok, entry] of this.tokenAuthCache) {
+      if (entry.account.id === accountId && (!keepToken || tok !== keepToken)) {
+        this.tokenAuthCache.delete(tok)
+      }
+    }
+  }
+
+  private invalidateTokenForSession(sessionId: string) {
+    for (const [tok, entry] of this.tokenAuthCache) {
+      if (entry.sessionId === sessionId) this.tokenAuthCache.delete(tok)
+    }
+  }
+
+  private resolveMemberDisplay(workspaceId: string, accountId: string): { name: string; avatar: string } {
+    const key = `${workspaceId}\0${accountId}`
+    const cached = this.memberDisplayCache.get(key)
+    if (cached) return cached
     const row = this.db
-      .prepare('SELECT role FROM workspace_members WHERE workspace_id = ? AND account_id = ?')
-      .get(workspaceId, accountId) as { role?: string } | undefined
-    return Boolean(row)
+      .prepare(
+        `SELECT COALESCE(NULLIF(m.display_name, ''), NULLIF(a.name, ''), NULLIF(a.email, ''), '未设置') AS name,
+                COALESCE(NULLIF(m.avatar, ''), NULLIF(a.avatar, ''), '') AS avatar
+         FROM accounts a
+         LEFT JOIN workspace_members m ON m.workspace_id = ? AND m.account_id = a.id
+         WHERE a.id = ?`,
+      )
+      .get(workspaceId, accountId) as { name?: string; avatar?: string } | undefined
+    const resolved = {
+      name: row?.name || '未设置',
+      avatar: row?.avatar || '',
+    }
+    setBounded(this.memberDisplayCache, key, resolved, HOT_CACHE_MAX_ENTRIES)
+    return resolved
+  }
+
+  isMember(accountId: string, workspaceId: string) {
+    return this.memberRole(accountId, workspaceId) !== null
   }
 
   memberRole(accountId: string, workspaceId: string): WorkspaceRole | null {
+    const key = `${workspaceId}\0${accountId}`
+    if (this.memberRoleCache.has(key)) {
+      return this.memberRoleCache.get(key) ?? null
+    }
     const row = this.db
       .prepare('SELECT role FROM workspace_members WHERE workspace_id = ? AND account_id = ?')
       .get(workspaceId, accountId) as { role?: string } | undefined
-    return row?.role === 'owner' || row?.role === 'admin' || row?.role === 'member' || row?.role === 'viewer'
-      ? row.role
-      : null
+    const role: WorkspaceRole | null =
+      row?.role === 'owner' || row?.role === 'admin' || row?.role === 'member' || row?.role === 'viewer'
+        ? row.role
+        : null
+    setBounded(this.memberRoleCache, key, role, HOT_CACHE_MAX_ENTRIES)
+    return role
   }
 
   /** 按主键单行查询成员资料（O(1)），用于锁定成员视图匹配，避免全员表扫描。 */
@@ -549,6 +656,7 @@ export class CollabStore {
       .prepare('SELECT account_id FROM auth_sessions WHERE token_hash = ? AND revoked_at IS NULL')
       .get(hash) as { account_id?: string } | undefined
     this.db.prepare('UPDATE auth_sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL').run(now, hash)
+    this.tokenAuthCache.delete(token)
     if (owner?.account_id && this.lastActiveAccount?.accountId === owner.account_id) {
       this.lastActiveAccount = null
     }
@@ -574,6 +682,7 @@ export class CollabStore {
     const row = this.db.prepare('SELECT account_id FROM auth_sessions WHERE id = ?').get(sessionId) as { account_id: string } | undefined
     if (!row || row.account_id !== actorId) throw new CollabError('代理不存在', 404)
     this.db.prepare('UPDATE auth_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL').run(now, sessionId)
+    this.invalidateTokenForSession(sessionId)
     return { id: sessionId }
   }
 
@@ -916,6 +1025,21 @@ export class CollabStore {
 
   accountByToken(token: string, now = Date.now()): Account | null {
     const LAST_SEEN_TOUCH_MS = 60_000
+    const authzMode = getRuntimePolicy().authzMode
+    const cached = this.tokenAuthCache.get(token)
+    if (cached) {
+      const fresh = now >= cached.cachedAt && now - cached.cachedAt < TOKEN_AUTH_CACHE_TTL_MS
+      const unexpired = !cached.expiresAt || cached.expiresAt > now
+      if (fresh && unexpired && cached.authzMode === authzMode) {
+        if (cached.sessionId && (!cached.lastSeenAt || now - cached.lastSeenAt >= LAST_SEEN_TOUCH_MS)) {
+          const table = cached.kind === 'auth' ? 'auth_sessions' : 'guest_sessions'
+          this.db.prepare(`UPDATE ${table} SET last_seen_at = ? WHERE id = ?`).run(now, cached.sessionId)
+          cached.lastSeenAt = now
+        }
+        return { ...cached.account }
+      }
+      this.tokenAuthCache.delete(token)
+    }
     const session = this.db
       .prepare(
         `SELECT a.id, a.name, a.email, a.avatar, a.created_at, a.must_change_password,
@@ -940,10 +1064,12 @@ export class CollabStore {
       | undefined
     if (session) {
       if (session.revoked_at || (session.expires_at && session.expires_at <= now)) return null
-      if (!session.last_seen_at || now - Number(session.last_seen_at) >= LAST_SEEN_TOUCH_MS) {
+      let lastSeenAt = Number(session.last_seen_at ?? 0)
+      if (!session.last_seen_at || now - lastSeenAt >= LAST_SEEN_TOUCH_MS) {
         this.db.prepare('UPDATE auth_sessions SET last_seen_at = ? WHERE id = ?').run(now, session.session_id)
+        lastSeenAt = now
       }
-      return {
+      const account: Account = {
         id: session.id,
         name: session.name,
         email: session.email ?? '',
@@ -951,6 +1077,21 @@ export class CollabStore {
         createdAt: session.created_at,
         mustChangePassword: Boolean(session.must_change_password),
       }
+      setBounded(
+        this.tokenAuthCache,
+        token,
+        {
+          account,
+          kind: 'auth',
+          sessionId: session.session_id,
+          expiresAt: session.expires_at ?? null,
+          lastSeenAt,
+          cachedAt: now,
+          authzMode,
+        },
+        TOKEN_AUTH_CACHE_MAX_ENTRIES,
+      )
+      return { ...account }
     }
     const row = this.db
       .prepare(
@@ -974,14 +1115,37 @@ export class CollabStore {
         }
       | undefined
     if (!row) return null
-    if (getRuntimePolicy().authzMode === 'rbac' && !row.guest_session_id) return null
+    if (authzMode === 'rbac' && !row.guest_session_id) return null
+    let lastSeenAt = Number(row.last_seen_at ?? 0)
     if (row.guest_session_id) {
       if (row.revoked_at || Number(row.expires_at) <= now) return null
-      if (!row.last_seen_at || now - Number(row.last_seen_at) >= LAST_SEEN_TOUCH_MS) {
+      if (!row.last_seen_at || now - lastSeenAt >= LAST_SEEN_TOUCH_MS) {
         this.db.prepare('UPDATE guest_sessions SET last_seen_at = ? WHERE id = ?').run(now, row.guest_session_id)
+        lastSeenAt = now
       }
     }
-    return { id: row.id, name: row.name, email: row.email ?? '', avatar: row.avatar ?? '', createdAt: row.created_at }
+    const account: Account = {
+      id: row.id,
+      name: row.name,
+      email: row.email ?? '',
+      avatar: row.avatar ?? '',
+      createdAt: row.created_at,
+    }
+    setBounded(
+      this.tokenAuthCache,
+      token,
+      {
+        account,
+        kind: 'guest',
+        sessionId: row.guest_session_id,
+        expiresAt: row.guest_session_id ? Number(row.expires_at ?? 0) : null,
+        lastSeenAt,
+        cachedAt: now,
+        authzMode,
+      },
+      TOKEN_AUTH_CACHE_MAX_ENTRIES,
+    )
+    return { ...account }
   }
 
   createWorkspace(ownerId: string, name: string, now = Date.now(), ownTransaction = true): Workspace {
@@ -998,6 +1162,7 @@ export class CollabStore {
           'INSERT INTO workspace_members (workspace_id, account_id, role, created_at) VALUES (?, ?, ?, ?)',
         )
         .run(workspace.id, ownerId, 'owner', now)
+      this.invalidateMemberCache(workspace.id, ownerId)
     }
     if (!ownTransaction) {
       write()
@@ -1118,6 +1283,7 @@ export class CollabStore {
       this.db.exec('ROLLBACK')
       throw error
     }
+    this.invalidateWorkspaceCaches(workspaceId)
     const next = this.listWorkspaces(actorId)[0]
     if (next) this.setActive(actorId, next.id)
     return { id: workspaceId, deleted: true as const, sessionIds, activeWorkspaceId: next?.id ?? '' }
@@ -1135,6 +1301,7 @@ export class CollabStore {
            member_kind = CASE WHEN workspace_members.member_kind = 'external' THEN 'member' ELSE workspace_members.member_kind END`,
       )
       .run(workspaceId, accountId, now)
+    this.invalidateMemberCache(workspaceId, accountId)
     this.authorization.invalidateAll()
     return this.members(actorId, workspaceId)
   }
@@ -1200,6 +1367,7 @@ export class CollabStore {
       this.db.exec('ROLLBACK')
       throw error
     }
+    this.invalidateMemberCache(invite.workspace_id, actorId)
     return { workspaceId: invite.workspace_id, role: invite.role }
   }
 
@@ -1319,6 +1487,7 @@ export class CollabStore {
       this.db.exec('ROLLBACK')
       throw error
     }
+    this.invalidateMemberCache(invite.workspace_id, accountId)
     return {
       id: accountId,
       name,
@@ -1437,6 +1606,8 @@ export class CollabStore {
       this.db.exec('ROLLBACK')
       throw error
     }
+    this.invalidateAccountCaches(accountId)
+    this.invalidateMemberCache(workspaceId, accountId)
     return { id: accountId, name }
   }
 
@@ -1523,6 +1694,11 @@ export class CollabStore {
       this.db.exec('ROLLBACK')
       throw error
     }
+    this.invalidateMemberCache(workspaceId, accountId)
+    this.presenceByWorkspace.get(workspaceId)?.delete(accountId)
+    if (target.member_kind === 'guest') {
+      this.invalidateAccountCaches(accountId)
+    }
     this.authorization.invalidateAll()
     return {
       id: accountId,
@@ -1554,12 +1730,15 @@ export class CollabStore {
         this.db.exec('ROLLBACK')
         throw error
       }
+      this.invalidateMemberCache(workspaceId, actorId)
+      this.invalidateMemberCache(workspaceId, accountId)
       this.authorization.invalidateAll()
       return this.members(accountId, workspaceId).find((row) => row.id === accountId)!
     }
     this.db
       .prepare('UPDATE workspace_members SET role = ? WHERE workspace_id = ? AND account_id = ?')
       .run(role, workspaceId, accountId)
+    this.invalidateMemberCache(workspaceId, accountId)
     this.authorization.invalidateAll()
     return this.members(actorId, workspaceId).find((row) => row.id === accountId)!
   }
@@ -2061,6 +2240,7 @@ export class CollabStore {
         `UPDATE workspace_members SET display_name = ?, avatar = ? WHERE workspace_id = ? AND account_id = ?`,
       )
       .run(display, avatar, current.workspaceId, actorId)
+    this.invalidateMemberCache(current.workspaceId, actorId)
     return { ...current, name: display, avatar }
   }
 
@@ -2294,6 +2474,7 @@ export class CollabStore {
          ON CONFLICT(workspace_id, account_id) DO UPDATE SET role = excluded.role`,
       )
       .run(id, input.accountId, role, now)
+    this.invalidateMemberCache(id, input.accountId)
   }
 
   listWorkspaces(accountId: string): Workspace[] {
@@ -3063,21 +3244,24 @@ export class CollabStore {
     now = Date.now(),
   ): PresenceRow {
     this.requireMember(actorId, workspaceId)
-    const account = this.requireAccount(actorId)
-    this.db
-      .prepare(
-        `INSERT INTO presence (workspace_id, account_id, collection, record_id, seen_at)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(workspace_id, account_id)
-         DO UPDATE SET collection = excluded.collection, record_id = excluded.record_id, seen_at = excluded.seen_at`,
-      )
-      .run(workspaceId, actorId, collection, recordId, now)
-    const person = this.workspacePerson(actorId)
+    this.requireAccount(actorId)
+    let wsPresence = this.presenceByWorkspace.get(workspaceId)
+    if (!wsPresence) {
+      wsPresence = new Map()
+      this.presenceByWorkspace.set(workspaceId, wsPresence)
+    }
+    wsPresence.set(actorId, {
+      accountId: actorId,
+      collection,
+      recordId,
+      seenAt: now,
+    })
+    const display = this.resolveMemberDisplay(workspaceId, actorId)
     return {
       workspaceId,
       accountId: actorId,
-      name: person?.name || account.name,
-      avatar: person?.avatar || account.avatar || '',
+      name: display.name,
+      avatar: display.avatar,
       collection,
       recordId,
       seenAt: now,
@@ -3086,33 +3270,29 @@ export class CollabStore {
 
   presence(actorId: string, workspaceId: string, now = Date.now()): PresenceRow[] {
     this.requireMember(actorId, workspaceId)
-    const rows = this.db
-      .prepare(
-        `SELECT p.workspace_id, p.account_id, COALESCE(NULLIF(m.display_name, ''), NULLIF(a.name, ''), NULLIF(a.email, ''), '未设置') AS name, COALESCE(NULLIF(m.avatar, ''), NULLIF(a.avatar, ''), '') AS avatar, p.collection, p.record_id, p.seen_at
-         FROM presence p
-         JOIN accounts a ON a.id = p.account_id
-         LEFT JOIN workspace_members m ON m.workspace_id = p.workspace_id AND m.account_id = p.account_id
-         WHERE p.workspace_id = ? AND p.seen_at >= ?
-         ORDER BY p.seen_at DESC`,
-      )
-      .all(workspaceId, now - PRESENCE_STALE_MS) as Array<{
-      workspace_id: string
-      account_id: string
-      name: string
-      avatar: string
-      collection: string
-      record_id: string
-      seen_at: number
-    }>
-    return rows.map((row) => ({
-      workspaceId: row.workspace_id,
-      accountId: row.account_id,
-      name: row.name,
-      avatar: row.avatar || '',
-      collection: row.collection,
-      recordId: row.record_id,
-      seenAt: row.seen_at,
-    }))
+    const wsPresence = this.presenceByWorkspace.get(workspaceId)
+    if (!wsPresence || wsPresence.size === 0) return []
+    const cutoff = now - PRESENCE_STALE_MS
+    const rows: PresenceRow[] = []
+    for (const [accountId, entry] of wsPresence) {
+      if (entry.seenAt < cutoff) {
+        wsPresence.delete(accountId)
+        continue
+      }
+      const display = this.resolveMemberDisplay(workspaceId, accountId)
+      rows.push({
+        workspaceId,
+        accountId,
+        name: display.name,
+        avatar: display.avatar,
+        collection: entry.collection,
+        recordId: entry.recordId,
+        seenAt: entry.seenAt,
+      })
+    }
+    if (wsPresence.size === 0) this.presenceByWorkspace.delete(workspaceId)
+    rows.sort((a, b) => b.seenAt - a.seenAt)
+    return rows
   }
 
   homeWorkspaceId() {
@@ -3579,6 +3759,7 @@ export class CollabStore {
            ON CONFLICT(workspace_id, account_id) DO NOTHING`,
         )
         .run(workspaceId, account.id, now)
+      this.invalidateMemberCache(workspaceId, account.id)
     }
     this.authorization.grant(actorId, resource, 'account', account.id, effectiveRole, now)
     this.recordActivity({
@@ -4470,6 +4651,8 @@ export class CollabStore {
     this.db
       .prepare(`DELETE FROM workspace_members WHERE workspace_id = ? AND account_id = ? AND member_kind = 'external'`)
       .run(workspaceId, accountId)
+    this.invalidateMemberCache(workspaceId, accountId)
+    this.presenceByWorkspace.get(workspaceId)?.delete(accountId)
     this.revokeMcpForMember(accountId, workspaceId)
   }
 
@@ -4598,19 +4781,21 @@ export class CollabStore {
   }
 
   private requireAccount(accountId: string) {
+    const cached = this.accountBasicCache.get(accountId)
+    if (cached) return cached
     const row = this.db.prepare('SELECT id, name, created_at FROM accounts WHERE id = ?').get(accountId) as
       | { id: string; name: string; created_at: number }
       | undefined
     if (!row) throw new CollabError('账号不存在', 404)
-    return { id: row.id, name: row.name, createdAt: row.created_at }
+    const entry = { id: row.id, name: row.name, createdAt: row.created_at }
+    setBounded(this.accountBasicCache, accountId, entry, HOT_CACHE_MAX_ENTRIES)
+    return entry
   }
 
   private requireMember(accountId: string, workspaceId: string) {
-    const row = this.db
-      .prepare('SELECT role FROM workspace_members WHERE workspace_id = ? AND account_id = ?')
-      .get(workspaceId, accountId) as { role: string } | undefined
-    if (!row) throw new CollabError('不是这个工作区的成员', 403)
-    return row.role
+    const role = this.memberRole(accountId, workspaceId)
+    if (!role) throw new CollabError('不是这个工作区的成员', 403)
+    return role
   }
 
   private requireInternalMember(accountId: string, workspaceId: string) {

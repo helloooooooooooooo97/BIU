@@ -5,7 +5,16 @@ import { dirname } from 'node:path'
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
 export const SQLITE_BUSY_TIMEOUT_MS = 5000
-export const SQLITE_WAL_AUTOCHECKPOINT = 256
+export const SQLITE_WAL_AUTOCHECKPOINT = 1000
+export const SQLITE_CACHE_SIZE_KB = 16_384
+export const SQLITE_MMAP_SIZE_BYTES = 64 * 1024 * 1024
+
+function positiveIntEnv(name: string, fallback: number): number {
+  const raw = process.env[name]
+  if (raw === undefined || raw === '') return fallback
+  const parsed = Number(raw)
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : fallback
+}
 
 export function quoteSqlitePath(path: string) {
   return `'${path.replaceAll("'", "''")}'`
@@ -13,11 +22,22 @@ export function quoteSqlitePath(path: string) {
 
 export function configureSqlite(db: DatabaseSync, opts?: { foreignKeys?: boolean; schema?: string }) {
   const prefix = opts?.schema ? `${opts.schema}.` : ''
+  const cacheKb = positiveIntEnv('BIU_SQLITE_CACHE_KB', SQLITE_CACHE_SIZE_KB)
+  const mmapBytes = positiveIntEnv('BIU_SQLITE_MMAP_BYTES', SQLITE_MMAP_SIZE_BYTES)
+  const walAutocheckpoint = positiveIntEnv('BIU_SQLITE_WAL_AUTOCHECKPOINT', SQLITE_WAL_AUTOCHECKPOINT)
   db.exec(`PRAGMA ${prefix}journal_mode = WAL`)
   db.exec(`PRAGMA ${prefix}synchronous = NORMAL`)
+  if (cacheKb > 0) db.exec(`PRAGMA ${prefix}cache_size = -${cacheKb}`)
+  if (mmapBytes > 0) {
+    try {
+      db.exec(`PRAGMA ${prefix}mmap_size = ${mmapBytes}`)
+    } catch {
+      /* ignore on platforms or memory DBs without mmap */
+    }
+  }
   if (opts?.schema) return
   db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`)
-  db.exec(`PRAGMA wal_autocheckpoint = ${SQLITE_WAL_AUTOCHECKPOINT}`)
+  db.exec(`PRAGMA wal_autocheckpoint = ${walAutocheckpoint}`)
   db.exec('PRAGMA temp_store = MEMORY')
   if (opts?.foreignKeys !== false) db.exec('PRAGMA foreign_keys = ON')
 }

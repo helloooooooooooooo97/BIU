@@ -48,7 +48,15 @@ export {
   parseIfMatch,
 } from './asset-cas.ts'
 export { adoptCasAssets, listCasAssetFiles, listDocAssetFiles } from './adopt-cas-assets.ts'
-export { openSqlite, configureSqlite, quoteSqlitePath, SQLITE_BUSY_TIMEOUT_MS, SQLITE_WAL_AUTOCHECKPOINT } from './sqlite-open.ts'
+export {
+  openSqlite,
+  configureSqlite,
+  quoteSqlitePath,
+  SQLITE_BUSY_TIMEOUT_MS,
+  SQLITE_WAL_AUTOCHECKPOINT,
+  SQLITE_CACHE_SIZE_KB,
+  SQLITE_MMAP_SIZE_BYTES,
+} from './sqlite-open.ts'
 export { ensureBiuAssetSchema, LATEST_BIU_SCHEMA, createLatestSchema } from './biu-schema.ts'
 export { migrateBiu, openAndMigrateBiu, sharedBiuPoolStats, closeAllSharedBiuConnections } from './biu-migrate.ts'
 export { migrateEvents, openAndMigrateEvents, LATEST_EVENTS_SCHEMA } from './events-migrate.ts'

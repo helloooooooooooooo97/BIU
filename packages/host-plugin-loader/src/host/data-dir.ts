@@ -15,7 +15,17 @@ export {
   parseIfMatch,
 } from './asset-cas.ts'
 export { adoptCasAssets, listCasAssetFiles, listDocAssetFiles, rewriteAssetText, upsertAttachmentRow, replacePageBlockRefs, ensureRefTables } from './adopt-cas-assets.ts'
-export { openSqlite, configureSqlite, quoteSqlitePath, SQLITE_BUSY_TIMEOUT_MS, SQLITE_WAL_AUTOCHECKPOINT, getSchemaVersion, setSchemaVersion } from './sqlite-open.ts'
+export {
+  openSqlite,
+  configureSqlite,
+  quoteSqlitePath,
+  SQLITE_BUSY_TIMEOUT_MS,
+  SQLITE_WAL_AUTOCHECKPOINT,
+  SQLITE_CACHE_SIZE_KB,
+  SQLITE_MMAP_SIZE_BYTES,
+  getSchemaVersion,
+  setSchemaVersion,
+} from './sqlite-open.ts'
 export { wrapPreparedStmtCache } from './sqlite-pool.ts'
 export {
   ensureBiuAssetSchema,
