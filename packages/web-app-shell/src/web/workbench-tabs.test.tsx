@@ -177,3 +177,62 @@ test('Workbench preserves existing pane mounts across 1->2->3 splits and collaps
   expect(mounts).toBe(1)
   expect(unmounts).toBe(0)
 })
+
+test('Workbench sinks drag, context-menu, caption, and pane-menu updates without re-rendering mounted panes', async () => {
+  const ctx = new Context()
+  await ctx.plugin(slots)
+  ctx.slots.fill('root', () => null, {
+    children: {
+      'workbench-tabs': { kind: 'list' },
+      'inspector-panels': { kind: 'list' },
+    },
+  })
+
+  let paneRenders = 0
+  function TrackedPane() {
+    paneRenders += 1
+    return <div data-testid="iso-pane">Isolated</div>
+  }
+  ctx.slots.fill('workbench-tabs', TrackedPane, {
+    props: () => ({ tabId: 'plugin:iso-a', tabLabel: 'Tab A', common: true, requiresSession: false }),
+  })
+  ctx.slots.fill('workbench-tabs', () => <div data-testid="iso-pane-b">B</div>, {
+    props: () => ({ tabId: 'plugin:iso-b', tabLabel: 'Tab B', common: true, requiresSession: false }),
+  })
+
+  const slotSvc = (ctx as unknown as { slots: SlotsService }).slots
+  const { useSessionView, sessionView } = makeFakeSessionView(null)
+  setWorkbenchMode('independent')
+
+  const view = render(
+    <Workbench
+      open
+      width={800}
+      onWidthChange={() => undefined}
+      useSessionView={useSessionView as never}
+      sessionView={sessionView as never}
+      slots={slotSvc}
+      renderSlot={() => null}
+    />,
+  )
+
+  act(() => {
+    window.dispatchEvent(new CustomEvent('biu:workbench-tab', { detail: 'plugin:iso-a' }))
+    window.dispatchEvent(new CustomEvent('biu:workbench-tab', { detail: 'plugin:iso-b' }))
+  })
+  await waitFor(() => expect(view.getByTestId('inspector-tab-slot-plugin:iso-b')).toBeTruthy())
+
+  const paneRendersBefore = paneRenders
+
+  // Dragging over tabs and opening/closing context menu must NOT re-render mounted panes
+  const slotA = view.getByTestId('inspector-tab-slot-plugin:iso-a')
+  const slotB = view.getByTestId('inspector-tab-slot-plugin:iso-b')
+  fireEvent.dragStart(slotA)
+  fireEvent.dragOver(slotB, { clientX: 10 })
+  fireEvent.dragEnd(slotA)
+  fireEvent.contextMenu(slotA, { clientX: 40, clientY: 40 })
+  expect(view.getByTestId('inspector-tab-context-menu')).toBeTruthy()
+  fireEvent.keyDown(window, { key: 'Escape' })
+
+  expect(paneRenders).toBe(paneRendersBefore)
+})

@@ -24,6 +24,7 @@ import {
   bindSessionView,
   buildDbPathFromWorkbenchContent,
   type SessionViewService,
+  type SessionViewState,
   type WorkbenchContentRoute,
 } from '@biu/web-session-view'
 import {
@@ -39,7 +40,6 @@ import {
   inspectorCollectionMeta,
   inspectorHomeRank,
   inspectorPanelMatches,
-  inspectorViewProps,
   isInspectorHomeOffer,
   nextRepeatableTabId,
   pruneOpenedForCollections,
@@ -49,16 +49,12 @@ import {
 } from './inspector-panels.ts'
 import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/biu-ui/app-events'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
-import { getInspectorCaptionVersion, subscribeInspectorCaptions } from './inspector-captions.ts'
 import {
   getInspectorDbPath,
-  getInspectorPaneMenu,
-  getInspectorPaneMenuVersion,
   isInspectorPaneAbandoned,
   restoreInspectorDbPaths,
   snapshotInspectorDbPaths,
   subscribeInspectorDbPath,
-  subscribeInspectorPaneMenu,
 } from './data-bridge.ts'
 import { mergeInspectorBind, type SessionInspectorBind } from '@biu/type-session'
 import {
@@ -84,20 +80,14 @@ import {
   collectTopEdgeLeafIds,
   isSplitTree,
   listLeaves,
-  moveTabToLeaf,
   normalizeSplitTree,
   setLeafActiveTab,
   setSplitRatio,
   updateLeaf,
-  type PaneDropZone,
   type SplitDirection,
   type SplitNode,
 } from './workbench-split-tree.ts'
-import {
-  WorkbenchPaneMoreMenu,
-  WorkbenchSplitDividers,
-  WorkbenchTabContextMenu,
-} from './workbench-split-view.tsx'
+import { WorkbenchPaneMoreMenu, WorkbenchSplitDividers } from './workbench-split-view.tsx'
 import {
   WORKBENCH_CATALOG_TAB_ID,
   createWorkbenchLayoutStore,
@@ -106,14 +96,15 @@ import {
   readStoredSplitTree,
   writeLocalWorkbenchBind,
   writeStoredSplitTree,
+  type WorkbenchCommitMeta,
   type WorkbenchCommitSnapshot,
-  type WorkbenchLayoutStore,
-  type WorkbenchTabDropIndicator,
 } from './workbench-layout-store.ts'
 import {
   InspectorStagePane,
   WorkbenchLeafStage,
+  WorkbenchPaneMenuSlot,
   WorkbenchStagePane,
+  WorkbenchTabContextMenuHost,
   type WorkbenchTabMeta,
 } from './workbench-stage-pane.tsx'
 import { WorkbenchTabBar } from './workbench-tab-bar.tsx'
@@ -159,6 +150,22 @@ export type WorkbenchProps = {
 /** @deprecated 请优先使用 WorkbenchProps */
 export type SessionInspectorProps = WorkbenchProps
 
+const noopSubscribe = () => () => {}
+
+function useSessionViewState<S>(
+  source: SessionViewService,
+  fallbackReader: ReturnType<typeof bindSessionView>,
+  sel: (state: SessionViewState) => S,
+): S {
+  const hasStore = typeof source?.subscribe === 'function' && typeof source?.get === 'function'
+  const read = () => (hasStore ? sel(source.get()) : fallbackReader(sel))
+  return useSyncExternalStore(hasStore ? source.subscribe : noopSubscribe, read, read)
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((item, idx) => item === b[idx])
+}
+
 export const Workbench = memo(function Workbench({
   open,
   width,
@@ -182,18 +189,18 @@ export const Workbench = memo(function Workbench({
   onNavigate,
   cornerDock,
 }: WorkbenchProps) {
-  const sessionId = useSessionView((state) => state.sessionId)
-  const currentSession = useSessionView((state) =>
+  const sessionId = useSessionViewState(sessionView, useSessionView, (state) => state.sessionId)
+  const currentSession = useSessionViewState(sessionView, useSessionView, (state) =>
     state.sessionId ? state.sessions.find((item) => item.id === state.sessionId) : undefined,
   )
-  const sessionBusy = useSessionView((state) => Boolean(state.sessionId && state.busySessions[state.sessionId]))
+  const sessionBusy = useSessionViewState(sessionView, useSessionView, (state) =>
+    Boolean(state.sessionId && state.busySessions[state.sessionId]),
+  )
   const sessionIdentity = sessionId ? resolveSessionMascot(sessionId, currentSession?.mascot) : null
   const sessionLabel = (currentSession?.title || '').trim() || (sessionIdentity ? `${sessionIdentity.shape}` : '')
-  const focusCallId = useSessionView((state) => state.focusCallId)
+  const focusCallId = useSessionViewState(sessionView, useSessionView, (state) => state.focusCallId)
   const workbenchEntries = useSlotEntries(slots, 'workbench-tabs')
   const legacyExtras = useSlotEntries(slots, 'inspector-panels')
-  const paneMenuRev = useSyncExternalStore(subscribeInspectorPaneMenu, getInspectorPaneMenuVersion, () => 0)
-  const captionRev = useSyncExternalStore(subscribeInspectorCaptions, getInspectorCaptionVersion, () => 0)
 
   const extraTabs = useMemo<WorkbenchTabMeta[]>(() => {
     const byId = new Map<string, WorkbenchTabMeta & { priority: number; order: number }>()
@@ -239,9 +246,7 @@ export const Workbench = memo(function Workbench({
   const activeWorkbenchId = workbenchState.activeWorkbenchId
   const activeCustomWorkbench = workbenchState.workbenches.find((item) => item.id === activeWorkbenchId)
   const inspectorModeRef = useRef<InspectorFollowMode>(inspectorMode)
-  inspectorModeRef.current = inspectorMode
   const activeWorkbenchIdRef = useRef<string>(activeWorkbenchId)
-  activeWorkbenchIdRef.current = activeWorkbenchId
   const prevModeRef = useRef<InspectorFollowMode>(inspectorMode)
   const prevWorkbenchIdRef = useRef<string>(activeWorkbenchId)
   const independentHydratedRef = useRef(false)
@@ -251,21 +256,12 @@ export const Workbench = memo(function Workbench({
       ? `independent:${activeWorkbenchId || 'default'}`
       : `follow:${sessionId ?? ''}`
   const contextKeyRef = useRef(workbenchContextKey)
-  contextKeyRef.current = workbenchContextKey
 
-  // ── 纯 TS 分屏树 & 标签页状态机（Zustand Vanilla Store）──
-  const layoutStoreRef = useRef<WorkbenchLayoutStore | null>(null)
-  if (!layoutStoreRef.current) {
-    layoutStoreRef.current = createWorkbenchLayoutStore()
-  }
-  const layoutStore = layoutStoreRef.current
+  // ── 纯 TS 分屏树 & 标签页状态机（顶层仅订阅结构态；拖拽/菜单/标题/面板菜单下沉至各自子组件）──
+  const [layoutStore] = useState(() => createWorkbenchLayoutStore())
   const splitTree = useStore(layoutStore, (s) => s.splitTree)
   const focusedLeafId = useStore(layoutStore, (s) => s.focusedLeafId)
   const pinned = useStore(layoutStore, (s) => s.pinned)
-  const draggingTabId = useStore(layoutStore, (s) => s.draggingTabId)
-  const dropIndicator = useStore(layoutStore, (s) => s.dropIndicator)
-  const stageDropTarget = useStore(layoutStore, (s) => s.stageDropTarget)
-  const tabContextMenu = useStore(layoutStore, (s) => s.tabContextMenu)
 
   const focusedLeaf = useMemo(
     () => findLeaf(splitTree, focusedLeafId) ?? listLeaves(splitTree)[0]!,
@@ -274,8 +270,8 @@ export const Workbench = memo(function Workbench({
   const opened = useMemo(() => allOpenedTabs(splitTree), [splitTree])
   const tab = focusedLeaf.activeTab
 
-  const inspectorReady = useSessionView((state) => state.inspectorReady)
-  const sessionInspector = useSessionView((state) => state.sessionInspector)
+  const inspectorReady = useSessionViewState(sessionView, useSessionView, (state) => state.inspectorReady)
+  const sessionInspector = useSessionViewState(sessionView, useSessionView, (state) => state.sessionInspector)
   const tabsRef = useRef<HTMLDivElement>(null)
   const hydratingRef = useRef(false)
   const hydrateSeqRef = useRef(0)
@@ -287,9 +283,8 @@ export const Workbench = memo(function Workbench({
   const tabRef = useRef(tab)
   const openedRef = useRef(opened)
   const pinnedRef = useRef(pinned)
-  tabRef.current = tab
-  openedRef.current = opened
-  pinnedRef.current = pinned
+  const workbenchesRef = useRef(workbenchState.workbenches)
+  const sessionIdRef = useRef(sessionId)
 
   const captureBind = useCallback((): SessionInspectorBind => {
     return {
@@ -334,14 +329,14 @@ export const Workbench = memo(function Workbench({
     [captureBind, flushPush, inspectorReady, sessionId],
   )
 
-  const syncAfterCommit = useCallback(
-    (snapshot: WorkbenchCommitSnapshot, opts?: { emitOpened?: boolean; persist?: boolean }) => {
+  const handleCommit = useCallback(
+    (snapshot: WorkbenchCommitSnapshot, meta: WorkbenchCommitMeta) => {
       openedRef.current = snapshot.opened
       pinnedRef.current = snapshot.pinned
       tabRef.current = snapshot.activeTab
-      if (opts?.persist !== false && !hydratingRef.current) {
+      if (meta.persist && !hydratingRef.current) {
         writeStoredSplitTree(contextKeyRef.current, snapshot.tree)
-        if (opts?.emitOpened !== false) {
+        if (meta.emitOpened) {
           const scopedSessionId = inspectorModeRef.current === 'follow' ? sessionId : null
           emitAppEvent('biu:inspector-opened', { sessionId: scopedSessionId, opened: snapshot.opened })
         }
@@ -351,17 +346,19 @@ export const Workbench = memo(function Workbench({
     [pushInspector, sessionId],
   )
 
-  const commitTree = useCallback(
-    (
-      rawTree: SplitNode,
-      nextFocusedLeafId?: string,
-      opts?: { emitOpened?: boolean; persist?: boolean; pinned?: string[] },
-    ) => {
-      const snapshot = layoutStore.getState().commitTree(rawTree, nextFocusedLeafId, { pinned: opts?.pinned })
-      syncAfterCommit(snapshot, opts)
-    },
-    [layoutStore, syncAfterCommit],
-  )
+  useLayoutEffect(() => {
+    inspectorModeRef.current = inspectorMode
+    activeWorkbenchIdRef.current = activeWorkbenchId
+    contextKeyRef.current = workbenchContextKey
+    tabRef.current = tab
+    openedRef.current = opened
+    pinnedRef.current = pinned
+    workbenchesRef.current = workbenchState.workbenches
+    sessionIdRef.current = sessionId
+    layoutStore.getState().setCommitListener(handleCommit)
+  })
+
+  useEffect(() => () => layoutStore.getState().setCommitListener(null), [layoutStore])
 
   const focusLeaf = useCallback(
     (leafId: string) => {
@@ -390,28 +387,12 @@ export const Workbench = memo(function Workbench({
     }
   }, [captureBind, sessionView])
 
-  const setTabInLeaf = useCallback(
-    (leafId: string, nextTab: string) => {
-      const snapshot = layoutStore.getState().setTabInLeaf(leafId, nextTab)
-      syncAfterCommit(snapshot, { emitOpened: false })
-    },
-    [layoutStore, syncAfterCommit],
-  )
-
-  const setTab = useCallback(
-    (next: string) => {
-      const snapshot = layoutStore.getState().setTab(next)
-      syncAfterCommit(snapshot, { emitOpened: false })
-    },
-    [layoutStore, syncAfterCommit],
-  )
-
   useEffect(() => {
     const pruned = pruneOpenedForCollections(opened, collections)
     if (pruned.length === opened.length) return
     const reconciled = normalizeSplitTree(layoutStore.getState().splitTree, pruned, tabRef.current)
-    commitTree(reconciled)
-  }, [collections, commitTree, layoutStore, opened])
+    layoutStore.getState().commitTree(reconciled)
+  }, [collections, layoutStore, opened])
 
   const dragRef = useRef<{ startX: number; startWidth: number; last: number } | null>(null)
   const prevContextKeyRef = useRef(workbenchContextKey)
@@ -448,7 +429,7 @@ export const Workbench = memo(function Workbench({
       const owner = tabNext ? findLeafByTab(restoredTree, tabNext) : null
       const focusId = owner?.id ?? listLeaves(restoredTree)[0]!.id
       const finalTree = tabNext && owner ? setLeafActiveTab(restoredTree, owner.id, tabNext) : restoredTree
-      commitTree(finalTree, focusId, { emitOpened: false, persist: false, pinned: pinnedNext })
+      layoutStore.getState().commitTree(finalTree, focusId, { emitOpened: false, persist: false, pinned: pinnedNext })
       return tabNext
     }
 
@@ -517,7 +498,7 @@ export const Workbench = memo(function Workbench({
     } else {
       hydratingRef.current = false
     }
-  }, [activeWorkbenchId, captureBind, commitTree, inspectorMode, inspectorReady, sessionId, sessionView])
+  }, [activeWorkbenchId, captureBind, inspectorMode, inspectorReady, layoutStore, sessionId, sessionInspector, sessionView])
 
   const [dbPathRev, setDbPathRev] = useState(0)
   useEffect(() => {
@@ -531,10 +512,6 @@ export const Workbench = memo(function Workbench({
   const lastSyncedUrlRef = useRef<string | null>(null)
   const urlHydratingRef = useRef(false)
   const didInitUrlRef = useRef(false)
-  const workbenchesRef = useRef(workbenchState.workbenches)
-  workbenchesRef.current = workbenchState.workbenches
-  const sessionIdRef = useRef(sessionId)
-  sessionIdRef.current = sessionId
   const lastWorkbenchKeyRef = useRef('')
 
   const resolveTabWorkbenchContent = useCallback((tabId: string): WorkbenchContentRoute | undefined => {
@@ -561,16 +538,19 @@ export const Workbench = memo(function Workbench({
       restoreInspectorDbPaths({ ...snapshotInspectorDbPaths(), [targetPaneId]: dbPath })
       const owner = findLeafByTab(curTree, targetPaneId)
       if (owner) {
-        const snapshot = layoutStore.getState().setTabInLeaf(owner.id, targetPaneId)
-        syncAfterCommit(snapshot, { persist: true })
+        layoutStore.getState().setTabInLeaf(owner.id, targetPaneId, { persist: true })
       } else {
-        const snapshot = layoutStore.getState().openOrActivateTab(focusLeafNode.id, targetPaneId)
-        syncAfterCommit(snapshot, { persist: true })
+        layoutStore.getState().openOrActivateTab(focusLeafNode.id, targetPaneId, undefined, WORKBENCH_CATALOG_TAB_ID, {
+          persist: true,
+        })
       }
     },
-    [layoutStore, syncAfterCommit],
+    [layoutStore],
   )
-  openContentInFocusedLeafRef.current = openContentInFocusedLeaf
+
+  useLayoutEffect(() => {
+    openContentInFocusedLeafRef.current = openContentInFocusedLeaf
+  }, [openContentInFocusedLeaf])
 
   const resetFocusedLeafToCatalog = useCallback(() => {
     const curState = layoutStore.getState()
@@ -578,13 +558,15 @@ export const Workbench = memo(function Workbench({
     const focusLeafNode = findLeaf(curTree, curState.focusedLeafId) ?? listLeaves(curTree)[0]!
     const existingCatalog = focusLeafNode.opened.find((id) => slotTabId(id) === WORKBENCH_CATALOG_TAB_ID)
     if (existingCatalog) {
-      const snapshot = layoutStore.getState().setTabInLeaf(focusLeafNode.id, existingCatalog)
-      syncAfterCommit(snapshot, { persist: false })
+      layoutStore.getState().setTabInLeaf(focusLeafNode.id, existingCatalog, { persist: false })
     } else {
-      const snapshot = layoutStore.getState().openOrActivateTab(focusLeafNode.id, WORKBENCH_CATALOG_TAB_ID)
-      syncAfterCommit(snapshot, { persist: false })
+      layoutStore
+        .getState()
+        .openOrActivateTab(focusLeafNode.id, WORKBENCH_CATALOG_TAB_ID, undefined, WORKBENCH_CATALOG_TAB_ID, {
+          persist: false,
+        })
     }
-  }, [layoutStore, syncAfterCommit])
+  }, [layoutStore])
 
   useEffect(() => {
     if (!locationPathname) return
@@ -659,14 +641,13 @@ export const Workbench = memo(function Workbench({
   ])
 
   const focusTabId = extraTabs.find((item) => item.focusOnCall)?.id
+  const allowedTabsKey = allowedTabs.join('|')
+
   useEffect(() => {
     if (inspectorMode === 'independent') return
     if (!focusCallId || !focusTabId) return
-    const snapshot = layoutStore
-      .getState()
-      .openOrActivateTab(layoutStore.getState().focusedLeafId, focusTabId)
-    syncAfterCommit(snapshot)
-  }, [focusCallId, focusTabId, inspectorMode, layoutStore, syncAfterCommit])
+    layoutStore.getState().openOrActivateTab(layoutStore.getState().focusedLeafId, focusTabId)
+  }, [focusCallId, focusTabId, inspectorMode, layoutStore])
 
   useEffect(() => {
     if (focusCallId && focusTabId) return
@@ -684,9 +665,12 @@ export const Workbench = memo(function Workbench({
       }
     }
     if (changed) {
-      commitTree(nextTree, layoutStore.getState().focusedLeafId, { emitOpened: false, persist: false })
+      layoutStore.getState().commitTree(nextTree, layoutStore.getState().focusedLeafId, {
+        emitOpened: false,
+        persist: false,
+      })
     }
-  }, [sessionId, focusCallId, focusTabId, allowedTabs.join('|'), opened, collections, commitTree, layoutStore])
+  }, [sessionId, focusCallId, focusTabId, allowedTabs, allowedTabsKey, opened, collections, layoutStore])
 
   useEffect(() => {
     const onTab = (event: Event) => {
@@ -694,18 +678,16 @@ export const Workbench = memo(function Workbench({
       if (!detail) return
       const { tabId: next, split, sourcePaneId } = detail
       const allowed = allowedTabs.includes(next) || allowedTabs.includes(slotTabId(next))
-      if (!allowed) return
-      if (isInspectorPaneAbandoned(next)) return
+      if (!allowed || isInspectorPaneAbandoned(next)) return
       const cur = layoutStore.getState()
       const sourceLeafId =
         (sourcePaneId ? findLeafByTab(cur.splitTree, sourcePaneId)?.id : undefined) ?? cur.focusedLeafId
-      const snapshot = cur.openOrActivateTab(sourceLeafId, next, split, WORKBENCH_CATALOG_TAB_ID)
-      syncAfterCommit(snapshot)
+      cur.openOrActivateTab(sourceLeafId, next, split, WORKBENCH_CATALOG_TAB_ID)
     }
     return onAppEvents(['biu:inspector-tab', 'biu:workbench-tab'], (_type, _detail, event) => {
       onTab(event)
     })
-  }, [allowedTabs.join('|'), layoutStore, syncAfterCommit])
+  }, [allowedTabs, allowedTabsKey, layoutStore])
 
   useLayoutEffect(() => {
     return onAppEvents(['biu:inspector-pane-closed', 'biu:workbench-pane-closed'], (_type, id) => {
@@ -714,12 +696,12 @@ export const Workbench = memo(function Workbench({
       if (!targets.length) return
       let lastSnapshot: WorkbenchCommitSnapshot | null = null
       for (const target of targets) {
-        const res = layoutStore.getState().closeTab(target)
+        const res = layoutStore.getState().closeTab(target, { silent: true })
         if (res) lastSnapshot = res.snapshot
       }
-      if (lastSnapshot) syncAfterCommit(lastSnapshot)
+      if (lastSnapshot) handleCommit(lastSnapshot, { emitOpened: true, persist: true })
     })
-  }, [layoutStore, syncAfterCommit])
+  }, [handleCommit, layoutStore])
 
   useEffect(() => {
     if (!open) {
@@ -733,7 +715,7 @@ export const Workbench = memo(function Workbench({
   }, [open, splitTree, sessionId, sessionView, extraTabs])
 
   const themeVersion = useSyncExternalStore(subscribeTheme, getThemeVersion, () => 0)
-  const _inspectorOnLeft = themeVersion >= 0 && readLayout() === 'inspector-left'
+  void themeVersion
 
   useEffect(() => {
     const onMove = (event: PointerEvent) => {
@@ -800,8 +782,9 @@ export const Workbench = memo(function Workbench({
   const headerTabById = useMemo(() => new Map(headerTabs.map((item) => [item.id, item])), [headerTabs])
 
   const mountedRef = useRef<string[]>([])
-  const mountedPanes = useMemo(() => {
-    let next = mountedRef.current
+  const [mountedPanes, setMountedPanes] = useState<string[]>([])
+  const nextMountedPanes = useMemo(() => {
+    let next = mountedPanes
     if (open) {
       const visibleTabs = listLeaves(splitTree)
         .map((leaf) => leaf.activeTab)
@@ -815,10 +798,16 @@ export const Workbench = memo(function Workbench({
     } else {
       next = touchInspectorMountedPanes(next, '', opened)
     }
-    mountedRef.current = next
     return next
-  }, [open, splitTree, opened])
-  const mountedSet = useMemo(() => new Set(mountedPanes), [mountedPanes])
+  }, [mountedPanes, open, splitTree, opened])
+
+  useLayoutEffect(() => {
+    mountedRef.current = nextMountedPanes
+    if (!sameStringList(nextMountedPanes, mountedPanes)) {
+      setMountedPanes(nextMountedPanes)
+    }
+  }, [mountedPanes, nextMountedPanes])
+  const mountedSet = useMemo(() => new Set(nextMountedPanes), [nextMountedPanes])
 
   const homeOffers = useMemo(
     () =>
@@ -862,59 +851,37 @@ export const Workbench = memo(function Workbench({
     return hit
   }, [])
 
-  const paintPaneRef = useRef<(paneId: string, active?: boolean) => ReactNode>(() => null)
-  paintPaneRef.current = (paneId, active = true) => {
-    const item = headerTabById.get(paneId)
-    const Pane = item?.entry?.Component
-    if (!item || !Pane) return null
-    return (
-      <Pane
-        {...inspectorViewProps((item.entry?.props?.() ?? {}) as Record<string, unknown>)}
-        paneId={item.id}
-        active={active}
-        renderSlot={renderSlot}
-      />
-    )
-  }
-
   const addCatalogTab = useCallback(
-    (targetLeafId = layoutStore.getState().focusedLeafId) => {
+    (targetLeafId?: string) => {
+      const leafId = targetLeafId ?? layoutStore.getState().focusedLeafId
       const instanceId = nextRepeatableTabId(WORKBENCH_CATALOG_TAB_ID)
-      const snapshot = layoutStore
-        .getState()
-        .addCatalogTab(targetLeafId, instanceId, isInspectorPaneAbandoned, WORKBENCH_CATALOG_TAB_ID)
-      syncAfterCommit(snapshot)
+      layoutStore.getState().addCatalogTab(leafId, instanceId, isInspectorPaneAbandoned, WORKBENCH_CATALOG_TAB_ID)
     },
-    [layoutStore, syncAfterCommit],
+    [layoutStore],
   )
 
   const pickOffer = useCallback(
-    (
-      item: WorkbenchTabMeta,
-      opts?: { newTab?: boolean; split?: 'right' },
-      targetLeafId = layoutStore.getState().focusedLeafId,
-    ) => {
+    (item: WorkbenchTabMeta, opts?: { newTab?: boolean; split?: 'right' }, targetLeafId?: string) => {
       if (item.action) {
         requestInspectorAction(item.action)
         return
       }
       const curState = layoutStore.getState()
-      const targetLeaf = findLeaf(curState.splitTree, targetLeafId) ?? listLeaves(curState.splitTree)[0]!
+      const resolvedLeafId = targetLeafId ?? curState.focusedLeafId
+      const targetLeaf = findLeaf(curState.splitTree, resolvedLeafId) ?? listLeaves(curState.splitTree)[0]!
       const activeCatalogId = slotTabId(targetLeaf.activeTab) === WORKBENCH_CATALOG_TAB_ID ? targetLeaf.activeTab : ''
       const activeCatalogPinned = Boolean(activeCatalogId && curState.pinned.includes(activeCatalogId))
       const nextId = item.repeatable ? nextRepeatableTabId(item.id) : item.id
 
       if (opts?.split === 'right') {
-        const snapshot = curState.openOrActivateTab(targetLeaf.id, nextId, 'right', WORKBENCH_CATALOG_TAB_ID)
-        syncAfterCommit(snapshot)
+        curState.openOrActivateTab(targetLeaf.id, nextId, 'right', WORKBENCH_CATALOG_TAB_ID)
         return
       }
 
       if (opts?.newTab || activeCatalogPinned) {
         const existingOwner = findLeafByTab(curState.splitTree, nextId)
         if (existingOwner) {
-          const snapshot = curState.setTabInLeaf(existingOwner.id, nextId)
-          syncAfterCommit(snapshot)
+          curState.setTabInLeaf(existingOwner.id, nextId)
           return
         }
         const liveLeafOpened = targetLeaf.opened.filter((id) => !isInspectorPaneAbandoned(id))
@@ -925,7 +892,7 @@ export const Workbench = memo(function Workbench({
           opened: baseOpened.includes(nextId) ? baseOpened : [...baseOpened, nextId],
           activeTab: nextId,
         }))
-        commitTree(nextTree, targetLeaf.id)
+        curState.commitTree(nextTree, targetLeaf.id)
         return
       }
 
@@ -933,24 +900,22 @@ export const Workbench = memo(function Workbench({
       if (existingOwner) {
         let nextTree = setLeafActiveTab(curState.splitTree, existingOwner.id, nextId)
         if (activeCatalogId && targetLeaf.opened.includes(activeCatalogId)) {
-          const closed = layoutStore.getState().closeTab(activeCatalogId)
+          const closed = curState.closeTab(activeCatalogId, { silent: true })
           if (closed) {
             nextTree = setLeafActiveTab(closed.snapshot.tree, existingOwner.id, nextId)
           }
         }
-        commitTree(nextTree, existingOwner.id)
+        curState.commitTree(nextTree, existingOwner.id)
         return
       }
 
       if (activeCatalogId && targetLeaf.opened.includes(activeCatalogId)) {
-        const snapshot = curState.replaceTabInLeaf(targetLeaf.id, activeCatalogId, nextId)
-        syncAfterCommit(snapshot)
+        curState.replaceTabInLeaf(targetLeaf.id, activeCatalogId, nextId)
       } else {
-        const snapshot = curState.openOrActivateTab(targetLeaf.id, nextId)
-        syncAfterCommit(snapshot)
+        curState.openOrActivateTab(targetLeaf.id, nextId)
       }
     },
-    [commitTree, layoutStore, syncAfterCommit],
+    [layoutStore],
   )
 
   const cloneTabForSplit = useCallback(
@@ -978,86 +943,70 @@ export const Workbench = memo(function Workbench({
     (leafId: string, direction: SplitDirection, explicitTabId?: string) => {
       const curState = layoutStore.getState()
       const leaf = findLeaf(curState.splitTree, leafId) ?? listLeaves(curState.splitTree)[0]!
-      const sourceTabId = explicitTabId ?? leaf.activeTab
-      const cloneId = cloneTabForSplit(sourceTabId)
-      const snapshot = curState.splitLeafWithClone(leaf.id, direction, cloneId, WORKBENCH_CATALOG_TAB_ID)
-      syncAfterCommit(snapshot)
+      const cloneId = cloneTabForSplit(explicitTabId ?? leaf.activeTab)
+      curState.splitLeafWithClone(leaf.id, direction, cloneId, WORKBENCH_CATALOG_TAB_ID)
     },
-    [cloneTabForSplit, layoutStore, syncAfterCommit],
+    [cloneTabForSplit, layoutStore],
   )
 
-  const splitLeafMove = useCallback(
-    (leafId: string, tabId: string, direction: SplitDirection) => {
-      const snapshot = layoutStore.getState().splitLeafMove(leafId, tabId, direction)
-      syncAfterCommit(snapshot)
+  const notifyClosedTabs = useCallback(
+    (removed: string[], emitWorkbenchEvent = false) => {
+      for (const id of removed) {
+        if (slotTabId(id) === focusTabId) sessionView.clearInspectCall()
+        tabHandlersRef.current.delete(id)
+        queueMicrotask(() => {
+          emitAppEvent('biu:inspector-pane-closed', id)
+          if (emitWorkbenchEvent) emitAppEvent('biu:workbench-pane-closed', id)
+        })
+      }
     },
-    [layoutStore, syncAfterCommit],
+    [focusTabId, sessionView],
   )
 
   const closeOpenedTab = useCallback(
     (id: string) => {
       if (pinnedRef.current.includes(id)) return
-      if (slotTabId(id) === focusTabId) sessionView.clearInspectCall()
       const res = layoutStore.getState().closeTab(id)
-      if (!res) return
-      syncAfterCommit(res.snapshot)
-      tabHandlersRef.current.delete(id)
-      queueMicrotask(() => {
-        emitAppEvent('biu:inspector-pane-closed', id)
-        emitAppEvent('biu:workbench-pane-closed', id)
-      })
+      if (res) notifyClosedTabs(res.removed, true)
     },
-    [focusTabId, layoutStore, sessionView, syncAfterCommit],
-  )
-
-  const togglePinTab = useCallback(
-    (leafId: string, tabId: string) => {
-      const snapshot = layoutStore.getState().togglePinTab(leafId, tabId)
-      syncAfterCommit(snapshot)
-    },
-    [layoutStore, syncAfterCommit],
-  )
-
-  const duplicateTabInLeaf = useCallback(
-    (leafId: string, tabId: string) => {
-      const cloneId = cloneTabForSplit(tabId)
-      const snapshot = layoutStore.getState().duplicateTabInLeaf(leafId, tabId, cloneId)
-      syncAfterCommit(snapshot)
-    },
-    [cloneTabForSplit, layoutStore, syncAfterCommit],
+    [layoutStore, notifyClosedTabs],
   )
 
   const closeOtherTabsInLeaf = useCallback(
     (leafId: string, keepTabId: string) => {
       const res = layoutStore.getState().closeOtherTabsInLeaf(leafId, keepTabId)
-      if (!res) return
-      syncAfterCommit(res.snapshot)
-      for (const id of res.removed) {
-        if (slotTabId(id) === focusTabId) sessionView.clearInspectCall()
-        tabHandlersRef.current.delete(id)
-        queueMicrotask(() => {
-          emitAppEvent('biu:inspector-pane-closed', id)
-        })
-      }
+      if (res) notifyClosedTabs(res.removed)
     },
-    [focusTabId, layoutStore, sessionView, syncAfterCommit],
+    [layoutStore, notifyClosedTabs],
   )
 
   const closeTabsToRightInLeaf = useCallback(
     (leafId: string, pivotTabId: string) => {
       const res = layoutStore.getState().closeTabsToRightInLeaf(leafId, pivotTabId)
-      if (!res) return
-      syncAfterCommit(res.snapshot)
-      for (const id of res.removed) {
-        if (slotTabId(id) === focusTabId) sessionView.clearInspectCall()
-        tabHandlersRef.current.delete(id)
-        queueMicrotask(() => {
-          emitAppEvent('biu:inspector-pane-closed', id)
-        })
-      }
+      if (res) notifyClosedTabs(res.removed)
     },
-    [focusTabId, layoutStore, sessionView, syncAfterCommit],
+    [layoutStore, notifyClosedTabs],
   )
+
+  const closeSplitLeaf = useCallback(
+    (leafId: string) => {
+      const result = layoutStore.getState().closeLeaf(leafId)
+      notifyClosedTabs(result.removedTabs)
+    },
+    [layoutStore, notifyClosedTabs],
+  )
+
+  const duplicateTabInLeaf = useCallback(
+    (leafId: string, tabId: string) => {
+      layoutStore.getState().duplicateTabInLeaf(leafId, tabId, cloneTabForSplit(tabId))
+    },
+    [cloneTabForSplit, layoutStore],
+  )
+
+  useLayoutEffect(() => {
+    tabActionsRef.current.setTab = (id) => layoutStore.getState().setTab(id)
+    tabActionsRef.current.close = closeOpenedTab
+  }, [closeOpenedTab, layoutStore])
 
   useEffect(() => {
     const onWorkbenchSync = (event: Event) => {
@@ -1090,7 +1039,7 @@ export const Workbench = memo(function Workbench({
         nextFocus = owner?.id ?? listLeaves(synced)[0]!.id
       }
       writeStoredSplitTree(contextKeyRef.current, nextTree)
-      commitTree(nextTree, nextFocus, {
+      curState.commitTree(nextTree, nextFocus, {
         emitOpened: false,
         persist: false,
         pinned: ordered.pinned,
@@ -1100,7 +1049,13 @@ export const Workbench = memo(function Workbench({
       const detail = (event as CustomEvent<{ workbenchId?: string; paneId?: string; direction?: SplitDirection }>)
         .detail
       if (!detail?.paneId || !detail.direction) return
-      if (detail.workbenchId && inspectorModeRef.current === 'independent' && detail.workbenchId !== activeWorkbenchIdRef.current) return
+      if (
+        detail.workbenchId &&
+        inspectorModeRef.current === 'independent' &&
+        detail.workbenchId !== activeWorkbenchIdRef.current
+      ) {
+        return
+      }
       const curTree = layoutStore.getState().splitTree
       const owner = findLeafByTab(curTree, detail.paneId) ?? listLeaves(curTree)[0]!
       splitLeafDuplicate(owner.id, detail.direction, detail.paneId)
@@ -1115,30 +1070,10 @@ export const Workbench = memo(function Workbench({
       offSync()
       offSplit()
     }
-  }, [commitTree, layoutStore, splitLeafDuplicate])
-
-  const closeSplitLeaf = useCallback(
-    (leafId: string) => {
-      const result = layoutStore.getState().closeLeaf(leafId)
-      syncAfterCommit(result.snapshot)
-      for (const id of result.removedTabs) {
-        tabHandlersRef.current.delete(id)
-        queueMicrotask(() => {
-          emitAppEvent('biu:inspector-pane-closed', id)
-        })
-      }
-    },
-    [layoutStore, syncAfterCommit],
-  )
-
-  const collapseSplits = useCallback(() => {
-    const snapshot = layoutStore.getState().collapseSplits()
-    syncAfterCommit(snapshot)
-  }, [layoutStore, syncAfterCommit])
+  }, [layoutStore, splitLeafDuplicate])
 
   const splitStageRef = useRef<HTMLDivElement>(null)
   const liveSplitTreeRef = useRef<SplitNode>(splitTree)
-  liveSplitTreeRef.current = splitTree
 
   const handleSplitRatioChange = useCallback(
     (branchId: string, ratio: number) => {
@@ -1176,9 +1111,6 @@ export const Workbench = memo(function Workbench({
     [layoutStore],
   )
 
-  tabActionsRef.current.setTab = setTab
-  tabActionsRef.current.close = closeOpenedTab
-
   // 快捷键：Cmd+\ 向右拆分，Cmd+Shift+\ 向下拆分
   useEffect(() => {
     if (!open) return
@@ -1191,92 +1123,6 @@ export const Workbench = memo(function Workbench({
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [layoutStore, open, splitLeafDuplicate])
-
-  const clearTabDrag = useCallback(() => {
-    layoutStore.getState().clearTabDrag()
-  }, [layoutStore])
-
-  const getDraggingTabId = useCallback(() => layoutStore.getState().draggingTabId, [layoutStore])
-  const getDropIndicator = useCallback(() => layoutStore.getState().dropIndicator, [layoutStore])
-
-  const extractDragTabId = useCallback(
-    (event: { dataTransfer?: DataTransfer | null }) =>
-      layoutStore.getState().draggingTabId ||
-      (() => {
-        try {
-          return event.dataTransfer?.getData('text/plain') || ''
-        } catch {
-          return ''
-        }
-      })(),
-    [layoutStore],
-  )
-
-  const isSameLeafPinMismatch = useCallback(
-    (sourceId: string, targetLeafId: string, targetPinned: boolean) => {
-      const state = layoutStore.getState()
-      const sourceOwner = findLeafByTab(state.splitTree, sourceId)
-      return sourceOwner?.id === targetLeafId && state.pinned.includes(sourceId) !== targetPinned
-    },
-    [layoutStore],
-  )
-
-  const canDropOnLeafEdge = useCallback(
-    (sourceId: string, leafId: string) => {
-      const sourceLeaf = findLeafByTab(layoutStore.getState().splitTree, sourceId)
-      return !(sourceLeaf?.id === leafId && sourceLeaf.opened.length <= 1)
-    },
-    [layoutStore],
-  )
-
-  const handleSetDropIndicator = useCallback(
-    (indicator: WorkbenchTabDropIndicator | null) => {
-      layoutStore.getState().setDropIndicator((prev) => {
-        if (!indicator) return prev ? null : prev
-        if (prev?.leafId === indicator.leafId && prev.id === indicator.id && prev.position === indicator.position) {
-          return prev
-        }
-        return indicator
-      })
-    },
-    [layoutStore],
-  )
-
-  const handleSetStageDropTarget = useCallback(
-    (target: { leafId: string; zone: PaneDropZone } | null) => {
-      layoutStore.getState().setStageDropTarget((prev) => {
-        if (!target) return prev ? null : prev
-        if (prev?.leafId === target.leafId && prev.zone === target.zone) return prev
-        return target
-      })
-    },
-    [layoutStore],
-  )
-
-  const handleTabDrop = useCallback(
-    (sourceId: string, targetLeafId: string, targetId: string, position: 'before' | 'after') => {
-      const snapshot = layoutStore.getState().dropTabOnTab(sourceId, targetLeafId, targetId, position)
-      if (snapshot) syncAfterCommit(snapshot)
-    },
-    [layoutStore, syncAfterCommit],
-  )
-
-  const handleDropTabOnLeafBar = useCallback(
-    (sourceId: string, targetLeafId: string) => {
-      layoutStore.getState().clearTabDrag()
-      const moved = moveTabToLeaf(layoutStore.getState().splitTree, sourceId, targetLeafId)
-      commitTree(moved.tree, moved.focusedLeafId)
-    },
-    [commitTree, layoutStore],
-  )
-
-  const handleStageDrop = useCallback(
-    (sourceId: string, targetLeafId: string, zone: PaneDropZone) => {
-      const snapshot = layoutStore.getState().dropTabOnStage(sourceId, targetLeafId, zone)
-      if (snapshot) syncAfterCommit(snapshot)
-    },
-    [layoutStore, syncAfterCommit],
-  )
 
   const splitActive = isSplitTree(splitTree)
   const splitLayout = useMemo(() => computeSplitLayout(splitTree), [splitTree])
@@ -1395,30 +1241,17 @@ export const Workbench = memo(function Workbench({
             const tabBar = (
               <WorkbenchTabBar
                 leaf={leaf}
+                layoutStore={layoutStore}
                 attachRef={!splitActive || isFocused}
                 tabsRef={tabsRef}
                 workbenchSwitchTick={workbenchSwitchTick}
                 pinned={pinned}
                 pinnedSet={pinnedSet}
                 splitActive={splitActive}
-                captionRev={captionRev}
                 headerTabById={headerTabById}
-                draggingTabId={draggingTabId}
-                dropIndicator={dropIndicator}
-                getDraggingTabId={getDraggingTabId}
-                getDropIndicator={getDropIndicator}
-                isSameLeafPinMismatch={isSameLeafPinMismatch}
-                extractDragTabId={extractDragTabId}
                 getTabHandlers={getTabHandlers}
-                onSelectTab={setTabInLeaf}
                 onCloseTab={closeOpenedTab}
                 onAddCatalogTab={addCatalogTab}
-                onOpenContextMenu={(menu) => layoutStore.getState().setTabContextMenu(menu)}
-                onDragStartTab={(id) => layoutStore.getState().setDraggingTabId(id)}
-                onSetDropIndicator={handleSetDropIndicator}
-                onDropTabOnTab={handleTabDrop}
-                onDropTabOnLeafBar={handleDropTabOnLeafBar}
-                onClearTabDrag={clearTabDrag}
               />
             )
             return (
@@ -1444,8 +1277,7 @@ export const Workbench = memo(function Workbench({
                   <div className="app-side-bar-head" data-biu-ignore>
                     {topLeftControls}
                     {tabBar}
-                    <div className="inspector-head-tools" data-pane-menu-rev={paneMenuRev}>
-                      {tab && paneMenuRev >= 0 ? getInspectorPaneMenu(tab) : null}
+                    <WorkbenchPaneMenuSlot paneId={tab} className="inspector-head-tools">
                       <WorkbenchPaneMoreMenu
                         leafId={leaf.id}
                         isSplit={false}
@@ -1465,14 +1297,13 @@ export const Workbench = memo(function Workbench({
                           <XMarkIcon {...chromeIcon} />
                         </button>
                       ) : null}
-                    </div>
+                    </WorkbenchPaneMenuSlot>
                   </div>
                 ) : (
                   <div className={`inspector-pane-head${isTopEdge ? ' is-top-edge' : ''}`} data-biu-ignore>
                     {leaf.id === topLeftLeafId ? topLeftControls : null}
                     {tabBar}
-                    <div className="inspector-pane-tools" data-pane-menu-rev={paneMenuRev}>
-                      {leaf.activeTab && paneMenuRev >= 0 ? getInspectorPaneMenu(leaf.activeTab) : null}
+                    <WorkbenchPaneMenuSlot paneId={leaf.activeTab} className="inspector-pane-tools">
                       <WorkbenchPaneMoreMenu
                         leafId={leaf.id}
                         isSplit
@@ -1480,7 +1311,7 @@ export const Workbench = memo(function Workbench({
                         onSplitRight={() => splitLeafDuplicate(leaf.id, 'row')}
                         onSplitDown={() => splitLeafDuplicate(leaf.id, 'column')}
                         onCloseLeaf={() => closeSplitLeaf(leaf.id)}
-                        onCollapseAll={collapseSplits}
+                        onCollapseAll={() => layoutStore.getState().collapseSplits()}
                       />
                       {leaf.id === topRightLeafId ? expandChatControl : null}
                       <button
@@ -1496,11 +1327,12 @@ export const Workbench = memo(function Workbench({
                       >
                         <XMarkIcon aria-hidden className={isTopEdge ? 'size-4' : 'size-3.5'} />
                       </button>
-                    </div>
+                    </WorkbenchPaneMenuSlot>
                   </div>
                 )}
                 <WorkbenchLeafStage
                   leaf={leaf}
+                  layoutStore={layoutStore}
                   isSingle={!splitActive}
                   isFocused={isFocused}
                   open={open}
@@ -1508,13 +1340,7 @@ export const Workbench = memo(function Workbench({
                   mountedSet={mountedSet}
                   homeOffers={homeOffers}
                   homeCatalogItems={homeCatalogItems}
-                  dropZone={stageDropTarget?.leafId === leaf.id ? stageDropTarget.zone : null}
-                  paintPaneRef={paintPaneRef}
-                  getDraggingTabId={getDraggingTabId}
-                  canDropOnLeafEdge={canDropOnLeafEdge}
-                  extractDragTabId={extractDragTabId}
-                  onSetDropTarget={handleSetStageDropTarget}
-                  onStageDrop={handleStageDrop}
+                  renderSlot={renderSlot}
                   onPickOffer={pickOffer}
                 />
               </section>
@@ -1531,18 +1357,17 @@ export const Workbench = memo(function Workbench({
             />
           ) : null}
         </div>
-        <WorkbenchTabContextMenu
-          menu={tabContextMenu}
-          onClose={() => layoutStore.getState().setTabContextMenu(null)}
-          onTogglePin={togglePinTab}
+        <WorkbenchTabContextMenuHost
+          layoutStore={layoutStore}
+          onTogglePin={(leafId, tabId) => layoutStore.getState().togglePinTab(leafId, tabId)}
           onDuplicateTab={duplicateTabInLeaf}
           onSplitDuplicate={(leafId, tabId, direction) => splitLeafDuplicate(leafId, direction, tabId)}
-          onSplitMove={(leafId, tabId, direction) => splitLeafMove(leafId, tabId, direction)}
+          onSplitMove={(leafId, tabId, direction) => layoutStore.getState().splitLeafMove(leafId, tabId, direction)}
           onCloseTab={closeOpenedTab}
           onCloseOtherTabs={closeOtherTabsInLeaf}
           onCloseTabsToRight={closeTabsToRightInLeaf}
           onCloseLeaf={closeSplitLeaf}
-          onCollapseAll={collapseSplits}
+          onCollapseAll={() => layoutStore.getState().collapseSplits()}
         />
         {cornerDock}
       </aside>

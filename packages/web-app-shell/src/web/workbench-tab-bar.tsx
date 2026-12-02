@@ -1,41 +1,33 @@
-import { memo, type MouseEvent, type RefObject } from 'react'
+import { memo, useSyncExternalStore, type MouseEvent, type RefObject } from 'react'
+import { useStore } from 'zustand'
 import { PlusIcon, Squares2X2Icon, XMarkIcon } from '@heroicons/react/16/solid'
 import { RecordIconView } from '@biu/biu-ui/record-icon'
 import { chromeIcon } from './chrome-icon.ts'
-import { getInspectorCaption } from './inspector-captions.ts'
+import { getInspectorCaption, getInspectorCaptionVersion, subscribeInspectorCaptions } from './inspector-captions.ts'
 import { inspectorViewProps, slotTabId } from './inspector-panels.ts'
-import { WORKBENCH_CATALOG_TAB_ID, type WorkbenchTabDropIndicator } from './workbench-layout-store.ts'
+import {
+  WORKBENCH_CATALOG_TAB_ID,
+  extractDragTabId,
+  isSameLeafPinMismatch,
+  type WorkbenchLayoutStore,
+} from './workbench-layout-store.ts'
 import { orderOpenedTabsWithPinned } from './workbench-store.ts'
 import type { SplitLeafNode } from './workbench-split-tree.ts'
-import type { TabContextMenuState } from './workbench-split-view.tsx'
 import type { WorkbenchTabMeta } from './workbench-stage-pane.tsx'
 
 export interface WorkbenchTabBarProps {
   leaf: SplitLeafNode
+  layoutStore: WorkbenchLayoutStore
   attachRef: boolean
   tabsRef: RefObject<HTMLDivElement | null>
   workbenchSwitchTick: number
   pinned: string[]
   pinnedSet: Set<string>
   splitActive: boolean
-  captionRev: number
   headerTabById: Map<string, WorkbenchTabMeta>
-  draggingTabId: string | null
-  dropIndicator: WorkbenchTabDropIndicator | null
-  getDraggingTabId: () => string | null
-  getDropIndicator: () => WorkbenchTabDropIndicator | null
-  isSameLeafPinMismatch: (sourceId: string, targetLeafId: string, targetPinned: boolean) => boolean
-  extractDragTabId: (event: { dataTransfer?: DataTransfer | null }) => string
   getTabHandlers: (id: string) => { onActivate: () => void; onClose: () => void }
-  onSelectTab: (leafId: string, tabId: string) => void
   onCloseTab: (tabId: string) => void
   onAddCatalogTab: (leafId: string) => void
-  onOpenContextMenu: (menu: TabContextMenuState) => void
-  onDragStartTab: (tabId: string) => void
-  onSetDropIndicator: (indicator: WorkbenchTabDropIndicator | null) => void
-  onDropTabOnTab: (sourceId: string, targetLeafId: string, targetId: string, position: 'before' | 'after') => void
-  onDropTabOnLeafBar: (sourceId: string, targetLeafId: string) => void
-  onClearTabDrag: () => void
 }
 
 function resolveTabDropPosition(event: { clientX: number; currentTarget: HTMLElement }): 'before' | 'after' {
@@ -46,35 +38,28 @@ function resolveTabDropPosition(event: { clientX: number; currentTarget: HTMLEle
 
 /**
  * 纯展示工作台标签栏：
- * 渲染置顶区与普通区标签、空工作台数据目录标签、拖拽插槽及新建按钮。
+ * 直接细粒度订阅当前分栏的拖拽状态与标题版本号，拖拽/标题更新不触发顶层 Workbench 重渲染。
  */
 export const WorkbenchTabBar = memo(function WorkbenchTabBar({
   leaf,
+  layoutStore,
   attachRef,
   tabsRef,
   workbenchSwitchTick,
   pinned,
   pinnedSet,
   splitActive,
-  captionRev,
   headerTabById,
-  draggingTabId,
-  dropIndicator,
-  getDraggingTabId,
-  getDropIndicator,
-  isSameLeafPinMismatch,
-  extractDragTabId,
   getTabHandlers,
-  onSelectTab,
   onCloseTab,
   onAddCatalogTab,
-  onOpenContextMenu,
-  onDragStartTab,
-  onSetDropIndicator,
-  onDropTabOnTab,
-  onDropTabOnLeafBar,
-  onClearTabDrag,
 }: WorkbenchTabBarProps) {
+  const draggingTabId = useStore(layoutStore, (s) => s.draggingTabId)
+  const dropIndicator = useStore(layoutStore, (s) =>
+    s.dropIndicator?.leafId === leaf.id ? s.dropIndicator : null,
+  )
+  const captionRev = useSyncExternalStore(subscribeInspectorCaptions, getInspectorCaptionVersion, () => 0)
+
   const orderedLeafIds = orderOpenedTabsWithPinned(leaf.opened, pinned).opened
   const leafTabs = orderedLeafIds.flatMap((id) => {
     const item = headerTabById.get(id)
@@ -92,7 +77,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
     const targetIdx = orderedLeafIds.indexOf(targetTabId)
     const canCloseOthers = orderedLeafIds.some((id) => id !== targetTabId && !pinnedSet.has(id))
     const canCloseRight = targetIdx >= 0 && orderedLeafIds.slice(targetIdx + 1).some((id) => !pinnedSet.has(id))
-    onOpenContextMenu({
+    layoutStore.getState().setTabContextMenu({
       x: event.clientX,
       y: event.clientY,
       leafId: leaf.id,
@@ -117,17 +102,16 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
       role="tablist"
       aria-label="工作台分区"
       onDragOver={(event) => {
-        const sourceId = getDraggingTabId()
-        if (!sourceId) return
+        if (!layoutStore.getState().draggingTabId) return
         event.preventDefault()
         if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
       }}
       onDrop={(event) => {
         if (event.target !== event.currentTarget) return
         event.preventDefault()
-        const sourceId = extractDragTabId(event)
+        const sourceId = extractDragTabId(layoutStore, event)
         if (!sourceId) return
-        onDropTabOnLeafBar(sourceId, leaf.id)
+        layoutStore.getState().dropTabOnLeafBar(sourceId, leaf.id)
       }}
     >
       {leafTabs.length === 0
@@ -149,7 +133,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
                 <button
                   type="button"
                   className="inspector-tab-main"
-                  onClick={() => onSelectTab(leaf.id, '')}
+                  onClick={() => layoutStore.getState().setTabInLeaf(leaf.id, '')}
                 >
                   <span className="inspector-tab-indicator" aria-hidden />
                   {catalogCaption?.emoji ? (
@@ -172,8 +156,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
           captionRev >= 0 ? (getInspectorCaption(item.id) ?? getInspectorCaption(slotTabId(item.id))) : undefined
         const itemLabel = itemCaption?.label || item.label
         const isDragging = draggingTabId === item.id
-        const dropPos =
-          dropIndicator?.leafId === leaf.id && dropIndicator?.id === item.id ? dropIndicator.position : null
+        const dropPos = dropIndicator?.id === item.id ? dropIndicator.position : null
         const slotClass = `inspector-tab-drag-slot${isPinned ? ' is-pinned' : ''}${isDragging ? ' is-dragging' : ''}${
           dropPos === 'before' ? ' is-drop-before' : dropPos === 'after' ? ' is-drop-after' : ''
         }`
@@ -206,7 +189,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
             <button
               type="button"
               className="inspector-tab-main"
-              onClick={() => onSelectTab(leaf.id, item.id)}
+              onClick={() => layoutStore.getState().setTabInLeaf(leaf.id, item.id)}
             >
               <span className="inspector-tab-indicator" aria-hidden />
               {itemCaption?.emoji ? (
@@ -256,7 +239,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
                 }
               }}
               onDragStart={(event) => {
-                onDragStartTab(item.id)
+                layoutStore.getState().setDraggingTabId(item.id)
                 try {
                   event.dataTransfer?.setData('text/plain', item.id)
                   if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
@@ -265,34 +248,34 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
                 }
               }}
               onDragOver={(event) => {
-                const sourceId = getDraggingTabId()
+                const sourceId = layoutStore.getState().draggingTabId
                 if (!sourceId || sourceId === item.id) return
-                if (isSameLeafPinMismatch(sourceId, leaf.id, isPinned)) return
+                if (isSameLeafPinMismatch(layoutStore, sourceId, leaf.id, isPinned)) return
                 event.preventDefault()
                 if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
                 const position = resolveTabDropPosition(event)
-                onSetDropIndicator({ leafId: leaf.id, id: item.id, position })
+                layoutStore.getState().setDropIndicator({ leafId: leaf.id, id: item.id, position })
               }}
               onDragLeave={(event) => {
                 if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                  const current = getDropIndicator()
+                  const current = layoutStore.getState().dropIndicator
                   if (current?.id === item.id && current?.leafId === leaf.id) {
-                    onSetDropIndicator(null)
+                    layoutStore.getState().setDropIndicator(null)
                   }
                 }
               }}
               onDrop={(event) => {
                 event.preventDefault()
                 event.stopPropagation()
-                const sourceId = extractDragTabId(event)
-                const indicator = getDropIndicator()
+                const sourceId = extractDragTabId(layoutStore, event)
+                const indicator = layoutStore.getState().dropIndicator
                 const position =
                   indicator?.leafId === leaf.id && indicator?.id === item.id
                     ? indicator.position
                     : resolveTabDropPosition(event)
-                onDropTabOnTab(sourceId, leaf.id, item.id, position)
+                layoutStore.getState().dropTabOnTab(sourceId, leaf.id, item.id, position)
               }}
-              onDragEnd={onClearTabDrag}
+              onDragEnd={() => layoutStore.getState().clearTabDrag()}
             >
               {content}
             </div>

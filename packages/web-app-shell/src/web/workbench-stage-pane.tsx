@@ -1,11 +1,22 @@
-import { memo, type ComponentType, type DragEvent, type ReactNode } from 'react'
+import { memo, useSyncExternalStore, type ComponentType, type DragEvent, type ReactNode } from 'react'
+import { useStore } from 'zustand'
 import { Squares2X2Icon } from '@heroicons/react/16/solid'
 import { chromeIcon } from './chrome-icon.ts'
-import { InspectorHomeCatalog } from './data-bridge.ts'
-import { inspectorCollectionMeta, slotTabId } from './inspector-panels.ts'
-import { WORKBENCH_CATALOG_TAB_ID } from './workbench-layout-store.ts'
-import { resolvePaneDropZone, type PaneDropZone, type SplitLeafNode } from './workbench-split-tree.ts'
-import { WorkbenchDropOverlay } from './workbench-split-view.tsx'
+import {
+  InspectorHomeCatalog,
+  getInspectorPaneMenu,
+  getInspectorPaneMenuVersion,
+  subscribeInspectorPaneMenu,
+} from './data-bridge.ts'
+import { inspectorCollectionMeta, inspectorViewProps, slotTabId } from './inspector-panels.ts'
+import {
+  WORKBENCH_CATALOG_TAB_ID,
+  canDropTabOnLeafEdge,
+  extractDragTabId,
+  type WorkbenchLayoutStore,
+} from './workbench-layout-store.ts'
+import { resolvePaneDropZone, type SplitDirection, type SplitLeafNode } from './workbench-split-tree.ts'
+import { WorkbenchDropOverlay, WorkbenchTabContextMenu } from './workbench-split-view.tsx'
 
 export interface WorkbenchTabMeta {
   entry: {
@@ -39,13 +50,17 @@ export interface WorkbenchHomeCatalogItem {
 export const WorkbenchStagePane = memo(function WorkbenchStagePane({
   paneId,
   active,
-  component: _component,
+  component: PaneComponent,
+  entryProps,
+  renderSlot,
   paintRef,
 }: {
   paneId: string
   active: boolean
   component?: ComponentType<any>
-  paintRef: { current: (paneId: string, active?: boolean) => ReactNode }
+  entryProps?: () => Record<string, unknown>
+  renderSlot?: (name: string) => ReactNode
+  paintRef?: { current: (paneId: string, active?: boolean) => ReactNode }
 }) {
   return (
     <div
@@ -54,20 +69,97 @@ export const WorkbenchStagePane = memo(function WorkbenchStagePane({
       aria-hidden={!active}
       inert={!active || undefined}
     >
-      {paintRef.current(paneId, active)}
+      {paintRef ? (
+        paintRef.current(paneId, active)
+      ) : PaneComponent ? (
+        <PaneComponent
+          {...inspectorViewProps((entryProps?.() ?? {}) as Record<string, unknown>)}
+          paneId={paneId}
+          active={active}
+          renderSlot={renderSlot}
+        />
+      ) : null}
     </div>
   )
 }, (prev, next) =>
   prev.paneId === next.paneId &&
   prev.active === next.active &&
   prev.component === next.component &&
+  prev.entryProps === next.entryProps &&
+  prev.renderSlot === next.renderSlot &&
   prev.paintRef === next.paintRef)
 
 /** @deprecated 请优先使用 WorkbenchStagePane */
 export const InspectorStagePane = WorkbenchStagePane
 
+/**
+ * 局部订阅面板扩展菜单版本号的轻量容器，避免菜单注册/更新触发整个 Workbench 重渲染。
+ */
+export const WorkbenchPaneMenuSlot = memo(function WorkbenchPaneMenuSlot({
+  paneId,
+  className,
+  children,
+}: {
+  paneId: string
+  className: string
+  children: ReactNode
+}) {
+  const paneMenuRev = useSyncExternalStore(subscribeInspectorPaneMenu, getInspectorPaneMenuVersion, () => 0)
+  return (
+    <div className={className} data-pane-menu-rev={paneMenuRev}>
+      {paneId && paneMenuRev >= 0 ? getInspectorPaneMenu(paneId) : null}
+      {children}
+    </div>
+  )
+})
+
+/**
+ * 局部订阅右键菜单状态的轻量宿主，打开/关闭标签右键菜单不触发 Workbench 重渲染。
+ */
+export const WorkbenchTabContextMenuHost = memo(function WorkbenchTabContextMenuHost({
+  layoutStore,
+  onTogglePin,
+  onDuplicateTab,
+  onSplitDuplicate,
+  onSplitMove,
+  onCloseTab,
+  onCloseOtherTabs,
+  onCloseTabsToRight,
+  onCloseLeaf,
+  onCollapseAll,
+}: {
+  layoutStore: WorkbenchLayoutStore
+  onTogglePin: (leafId: string, tabId: string) => void
+  onDuplicateTab: (leafId: string, tabId: string) => void
+  onSplitDuplicate: (leafId: string, tabId: string, direction: SplitDirection) => void
+  onSplitMove: (leafId: string, tabId: string, direction: SplitDirection) => void
+  onCloseTab: (tabId: string) => void
+  onCloseOtherTabs: (leafId: string, keepTabId: string) => void
+  onCloseTabsToRight: (leafId: string, pivotTabId: string) => void
+  onCloseLeaf: (leafId: string) => void
+  onCollapseAll: () => void
+}) {
+  const menu = useStore(layoutStore, (s) => s.tabContextMenu)
+  return (
+    <WorkbenchTabContextMenu
+      menu={menu}
+      onClose={() => layoutStore.getState().setTabContextMenu(null)}
+      onTogglePin={onTogglePin}
+      onDuplicateTab={onDuplicateTab}
+      onSplitDuplicate={onSplitDuplicate}
+      onSplitMove={onSplitMove}
+      onCloseTab={onCloseTab}
+      onCloseOtherTabs={onCloseOtherTabs}
+      onCloseTabsToRight={onCloseTabsToRight}
+      onCloseLeaf={onCloseLeaf}
+      onCollapseAll={onCollapseAll}
+    />
+  )
+})
+
 export interface WorkbenchLeafStageProps {
   leaf: SplitLeafNode
+  layoutStore: WorkbenchLayoutStore
   isSingle: boolean
   isFocused: boolean
   open: boolean
@@ -75,22 +167,17 @@ export interface WorkbenchLeafStageProps {
   mountedSet: Set<string>
   homeOffers: WorkbenchTabMeta[]
   homeCatalogItems: WorkbenchHomeCatalogItem[]
-  dropZone: PaneDropZone | null
-  paintPaneRef: { current: (paneId: string, active?: boolean) => ReactNode }
-  getDraggingTabId: () => string | null
-  canDropOnLeafEdge: (sourceId: string, leafId: string) => boolean
-  extractDragTabId: (event: { dataTransfer?: DataTransfer | null }) => string
-  onSetDropTarget: (target: { leafId: string; zone: PaneDropZone } | null) => void
-  onStageDrop: (sourceId: string, targetLeafId: string, zone: PaneDropZone) => void
+  renderSlot: (name: string) => ReactNode
   onPickOffer: (item: WorkbenchTabMeta, opts: { newTab?: boolean; split?: 'right' } | undefined, leafId: string) => void
 }
 
 /**
  * 纯展示分栏舞台组件：
- * 仅负责渲染已挂载的标签页舞台（保活切换）、空态数据目录表格以及拖拽分屏热区遮罩。
+ * 直接局部订阅当前分栏的拖拽热区（stageDropTarget），拖拽悬停不触发顶层 Workbench 或兄弟分栏重渲染。
  */
 export const WorkbenchLeafStage = memo(function WorkbenchLeafStage({
   leaf,
+  layoutStore,
   isSingle,
   isFocused,
   open,
@@ -98,15 +185,13 @@ export const WorkbenchLeafStage = memo(function WorkbenchLeafStage({
   mountedSet,
   homeOffers,
   homeCatalogItems,
-  dropZone,
-  paintPaneRef,
-  getDraggingTabId,
-  canDropOnLeafEdge,
-  extractDragTabId,
-  onSetDropTarget,
-  onStageDrop,
+  renderSlot,
   onPickOffer,
 }: WorkbenchLeafStageProps) {
+  const dropZone = useStore(layoutStore, (s) =>
+    s.stageDropTarget?.leafId === leaf.id ? s.stageDropTarget.zone : null,
+  )
+
   const leafTabs = leaf.opened.flatMap((id) => {
     const item = headerTabById.get(id)
     return item ? [item] : []
@@ -116,17 +201,19 @@ export const WorkbenchLeafStage = memo(function WorkbenchLeafStage({
   )
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
-    const sourceId = getDraggingTabId()
+    const sourceId = layoutStore.getState().draggingTabId
     if (!sourceId) return
     event.preventDefault()
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-    if (!canDropOnLeafEdge(sourceId, leaf.id)) {
-      onSetDropTarget(null)
+    if (!canDropTabOnLeafEdge(layoutStore, sourceId, leaf.id)) {
+      if (layoutStore.getState().stageDropTarget?.leafId === leaf.id) {
+        layoutStore.getState().setStageDropTarget(null)
+      }
       return
     }
     const rect = event.currentTarget.getBoundingClientRect()
     const zone = resolvePaneDropZone(event.clientX, event.clientY, rect)
-    onSetDropTarget({ leafId: leaf.id, zone })
+    layoutStore.getState().setStageDropTarget({ leafId: leaf.id, zone })
   }
 
   return (
@@ -136,17 +223,21 @@ export const WorkbenchLeafStage = memo(function WorkbenchLeafStage({
       onDragOver={handleDragOver}
       onDragLeave={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-          onSetDropTarget(null)
+          if (layoutStore.getState().stageDropTarget?.leafId === leaf.id) {
+            layoutStore.getState().setStageDropTarget(null)
+          }
         }
       }}
       onDrop={(event) => {
-        const sourceId = extractDragTabId(event)
+        const sourceId = extractDragTabId(layoutStore, event)
         if (!sourceId) return
         event.preventDefault()
         event.stopPropagation()
         const rect = event.currentTarget.getBoundingClientRect()
-        const zone = dropZone ?? resolvePaneDropZone(event.clientX, event.clientY, rect)
-        onStageDrop(sourceId, leaf.id, zone)
+        const target = layoutStore.getState().stageDropTarget
+        const zone =
+          target?.leafId === leaf.id ? target.zone : resolvePaneDropZone(event.clientX, event.clientY, rect)
+        layoutStore.getState().dropTabOnStage(sourceId, leaf.id, zone)
       }}
     >
       {leafTabs.map((item) =>
@@ -156,7 +247,8 @@ export const WorkbenchLeafStage = memo(function WorkbenchLeafStage({
             paneId={item.id}
             active={open && item.id === leaf.activeTab}
             component={item.entry.Component}
-            paintRef={paintPaneRef}
+            entryProps={item.entry.props}
+            renderSlot={renderSlot}
           />
         ) : null,
       )}
