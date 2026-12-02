@@ -1,4 +1,4 @@
-import { currentStorageWorkspaceId, readStorageString, removeStorageKey, writeStorageString } from '@biu/biu-ui/client-storage'
+import { currentStorageWorkspaceId, readStorageString, removeStorageKey, writeStorageStringDeferred } from '@biu/biu-ui/client-storage'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import {
   WORKSPACE_MEMBERS_COLLECTION_PATH,
@@ -646,7 +646,7 @@ export function persistLocalColumnWidths(
   try {
     const key = localColumnWidthsKey(collectionPath, viewId)
     const normalized = normalizeColumnWidths(widths)
-    if (Object.keys(normalized).length) writeStorageString(key, JSON.stringify(normalized))
+    if (Object.keys(normalized).length) writeStorageStringDeferred(key, JSON.stringify(normalized))
     else removeStorageKey(key)
   } catch {
     /* ignore */
@@ -694,7 +694,7 @@ export function persistCollapsedGroups(
     for (const [id, folded] of Object.entries(next)) {
       if (folded) compact[id] = true
     }
-    if (Object.keys(compact).length) writeStorageString(key, JSON.stringify(compact))
+    if (Object.keys(compact).length) writeStorageStringDeferred(key, JSON.stringify(compact))
     else removeStorageKey(key)
   } catch {
     /* ignore */

@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { Service, type Context } from 'cordis'
 import { useCordisService } from '@biu/web-slots'
 import { registerWorkspaceCache } from '@biu/biu-ui/cache'
-import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
+import { readStorageString, writeStorageString, writeStorageStringDeferred } from '@biu/biu-ui/client-storage'
 import { normalizeInspectorBind, type SessionInspectorBind } from '@biu/type-session'
 import { getInspectorCaption } from './inspector-captions.ts'
 import { nextRepeatableTabId, slotTabId } from './inspector-panels.ts'
@@ -159,7 +159,7 @@ function readLegacyIndependentBind(): SessionInspectorBind | undefined {
 
 function writeLegacyIndependentBind(bind?: SessionInspectorBind) {
   try {
-    writeStorageString(INDEPENDENT_INSPECTOR_BIND_KEY, JSON.stringify(bind ?? {}))
+    writeStorageStringDeferred(INDEPENDENT_INSPECTOR_BIND_KEY, JSON.stringify(bind ?? {}))
   } catch {
     /* ignore */
   }
@@ -216,7 +216,7 @@ function readStoredWorkbenches(): CustomWorkbench[] {
 
 function writeStoredWorkbenches(workbenches: CustomWorkbench[]) {
   try {
-    writeStorageString(CUSTOM_WORKBENCHES_STORAGE_KEY, JSON.stringify(workbenches))
+    writeStorageStringDeferred(CUSTOM_WORKBENCHES_STORAGE_KEY, JSON.stringify(workbenches))
   } catch {
     /* ignore */
   }
@@ -264,7 +264,7 @@ function readStoredAgentSnapshots(): Record<string, AgentWorkbenchSnapshot> {
 
 function writeStoredAgentSnapshots(snapshots: Record<string, AgentWorkbenchSnapshot>) {
   try {
-    writeStorageString(AGENT_WORKBENCH_SNAPSHOTS_KEY, JSON.stringify(snapshots))
+    writeStorageStringDeferred(AGENT_WORKBENCH_SNAPSHOTS_KEY, JSON.stringify(snapshots))
   } catch {
     /* ignore */
   }

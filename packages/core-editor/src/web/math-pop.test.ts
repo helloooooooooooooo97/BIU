@@ -7,12 +7,12 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 test('math pop opens below the formula and commits on Enter, not via window.prompt', async () => {
-  const kit = await readFile(resolve(import.meta.dirname, './kit.ts'), 'utf8')
-  assert.match(kit, /openMathPop/)
-  assert.doesNotMatch(kit, /window\.prompt/)
-  assert.doesNotMatch(kit, /const editorOf = \(\) => this\.editor/)
-  assert.match(kit, /pageMathPopKey/)
-  assert.match(kit, /handleDOMEvents/)
+  const mathSrc = await readFile(resolve(import.meta.dirname, './page-math.ts'), 'utf8')
+  assert.match(mathSrc, /openMathPop/)
+  assert.doesNotMatch(mathSrc, /window\.prompt/)
+  assert.doesNotMatch(mathSrc, /const editorOf = \(\) => this\.editor/)
+  assert.match(mathSrc, /pageMathPopKey/)
+  assert.match(mathSrc, /handleDOMEvents/)
   const css = await readFile(resolve(import.meta.dirname, './style.ts'), 'utf8')
   assert.match(css, /\.page-math-pop\{[^}]*position:fixed/)
   assert.match(css, /\.page-math-pop\{[^}]*z-index:var\(--biu-z-toast\)/)

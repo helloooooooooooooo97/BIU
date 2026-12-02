@@ -1,5 +1,3 @@
-import 'katex/dist/katex.min.css'
-import 'highlight.js/styles/github-dark.css'
 import type { Context } from 'cordis'
 import { DEFAULT_CHROME_PATH, type DatabaseUi } from '@biu/type-file-system/ui'
 import { RecordEditor } from './record-editor.tsx'

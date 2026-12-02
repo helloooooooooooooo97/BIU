@@ -1,4 +1,4 @@
-import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
+import { readStorageString, writeStorageStringDeferred } from '@biu/biu-ui/client-storage'
 import { DATA_MODULE_PATH } from './database-path.ts'
 
 export const MAIN_DATA_ROUTE_KEY = 'fsdb.mainRoute'
@@ -24,7 +24,7 @@ export function overlayDataRoute() {
 export function writeMainDataRoute(pathname: string) {
   try {
     if (!isMainDataRoute(pathname)) return
-    writeStorageString(MAIN_DATA_ROUTE_KEY, pathname, { scope: 'workspace' })
+    writeStorageStringDeferred(MAIN_DATA_ROUTE_KEY, pathname, { scope: 'workspace' })
   } catch {
     /* ignore */
   }
