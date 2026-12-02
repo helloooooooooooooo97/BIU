@@ -42,6 +42,7 @@ import { DatabaseInspectorBrowse, DatabaseInspectorTab, bindInspectorSnapshot, c
 import { InspectorFileCatalog } from './inspector-file-catalog.tsx'
 import { applyDatabaseChannelPayload } from './inspector-db-route.ts'
 import { DatabaseUiService, getDatabaseUi } from './database-ui.ts'
+import { emitAppEventCoalesced } from '@biu/biu-ui/app-events'
 import { invalidateListCacheForFsdbChange } from './browser-list-cache.ts'
 import { invalidateListReads } from './db-client.ts'
 import { invalidatePrefetchedForFsdbChange } from './record-prefetch.ts'
@@ -573,7 +574,7 @@ export function apply(ctx: Context) {
         parsed?.path === '/notices' ||
         parsed?.path?.startsWith('/notices/')
       ) {
-        window.dispatchEvent(new CustomEvent('biu:notices-change'))
+        emitAppEventCoalesced('biu:notices-change')
       }
       if (!parsed) return
       const change = fsdbChangeDetail(parsed)

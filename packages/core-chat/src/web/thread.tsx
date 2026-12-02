@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -974,7 +974,7 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
           clientHeight: parent.clientHeight,
         })
       : true
-    const bump = () => setRevealStart((start) => bumpRevealStart(start))
+    const bump = () => startTransition(() => setRevealStart((start) => bumpRevealStart(start)))
     if (fast) {
       const id = requestAnimationFrame(bump)
       return () => cancelAnimationFrame(id)

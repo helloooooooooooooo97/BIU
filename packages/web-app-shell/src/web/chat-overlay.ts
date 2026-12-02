@@ -1,3 +1,4 @@
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { readStorageString, writeStorageString, writeStorageStringDeferred } from '@biu/biu-ui/client-storage'
 import { getSidebarPersist, SIDEBAR_PERSIST } from '@biu/web-session-view'
 
@@ -616,7 +617,7 @@ export function writeOverlayWinState(state: OverlayWinState): void {
   }
 }
 export function requestOverlayFocus() {
-  window.dispatchEvent(new Event('biu:overlay-focus'))
+  emitAppEvent('biu:overlay-focus')
 }
 function openPickOverlay() {
   if (isChatPagePath(window.location.pathname)) {

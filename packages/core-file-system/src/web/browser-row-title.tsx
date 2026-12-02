@@ -18,6 +18,7 @@ import {
 } from './record-mark.tsx'
 import { cancelRecordPrefetch, prefetchRecordNow, scheduleRecordPrefetch } from './record-prefetch.ts'
 import { AccessIcon, accessText, accessTone, ScopeIcon, scopeText, scopeTone } from './share-scope-label.tsx'
+import { clearDockTip, setDockTip, useDockTip } from './browser-ui-store.ts'
 import {
   normalizeRecordEmoji,
   recordPreviewEmoji,
@@ -56,14 +57,6 @@ function releaseDockTipOwner(id: symbol) {
   }
 }
 
-type DockTipState = { text: string; anchor: HTMLElement } | null
-
-function sameDockTip(prev: DockTipState, next: DockTipState): DockTipState {
-  if (prev === next) return prev
-  if (prev && next && prev.anchor === next.anchor && prev.text === next.text) return prev
-  return next
-}
-
 export function DockHoverTip() {
   const ownerIdRef = useRef<symbol | null>(null)
   if (!ownerIdRef.current) ownerIdRef.current = Symbol('dock-hover-tip')
@@ -80,13 +73,13 @@ export function DockHoverTip() {
     () => false,
   )
 
-  const [tip, setTip] = useState<DockTipState>(null)
+  const tip = useDockTip()
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
   const tipRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (!isOwner) {
-      setTip(null)
+      clearDockTip()
       return
     }
     const read = (node: EventTarget | null) => {
@@ -99,14 +92,13 @@ export function DockHoverTip() {
       return { text, anchor: el }
     }
     const apply = (node: EventTarget | null) => {
-      const next = read(node)
-      setTip((prev) => sameDockTip(prev, next))
+      setDockTip(read(node))
     }
     const onOver = (event: PointerEvent) => apply(event.target)
     const onOut = (event: PointerEvent) => apply(event.relatedTarget)
     const onFocusIn = (event: FocusEvent) => apply(event.target)
     const onFocusOut = (event: FocusEvent) => apply(event.relatedTarget)
-    const clear = () => setTip((prev) => (prev === null ? prev : null))
+    const clear = () => clearDockTip()
     document.addEventListener('pointerover', onOver)
     document.addEventListener('pointerout', onOut)
     document.addEventListener('focusin', onFocusIn)
@@ -130,12 +122,12 @@ export function DockHoverTip() {
     const { anchor } = tip
     const sync = () => {
       if (!anchor.isConnected || anchor.getAttribute('aria-expanded') === 'true') {
-        setTip(null)
+        clearDockTip()
         return
       }
       const next = anchor.getAttribute('data-dock-tip')?.trim()
-      if (!next) setTip(null)
-      else if (next !== tip.text) setTip({ text: next, anchor })
+      if (!next) clearDockTip()
+      else if (next !== tip.text) setDockTip({ text: next, anchor })
     }
     const observer = new MutationObserver(sync)
     observer.observe(anchor, { attributes: true, attributeFilter: ['data-dock-tip', 'aria-expanded'] })
