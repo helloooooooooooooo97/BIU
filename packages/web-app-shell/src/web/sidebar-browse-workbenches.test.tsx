@@ -374,4 +374,88 @@ describe('sidebar 浏览 section, level-2 workbench tabs, and tab drag-and-drop'
     )
     assert.equal(subTabsAfter.length, 3)
   })
+
+  it('pins workbench tabs from sidebar in single and split views, rendering emoji/icon only without name or close button in header', async () => {
+    const { source, slots, useSessionView } = makeInspectorFixture()
+    const view = render(
+      <MemoryRouter initialEntries={['/agents/s-1']}>
+        <ChatSidebar
+          routeSessionId="s-1"
+          useSessionView={useSessionView}
+          sessionView={source as unknown as SessionViewService}
+        />
+        <SessionInspector
+          open
+          width={480}
+          onWidthChange={() => {}}
+          useSessionView={useSessionView}
+          sessionView={source as unknown as SessionViewService}
+          slots={slots as unknown as SlotsService}
+          renderSlot={() => null}
+        />
+      </MemoryRouter>,
+    )
+
+    await act(async () => {
+      fireEvent.click(view.getByTestId('sidebar-workbench-custom-default'))
+      await Promise.resolve()
+    })
+    for (const tabId of ['database:/pages', 'database:/skills']) {
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent('biu:inspector-tab', { detail: tabId }))
+        await Promise.resolve()
+      })
+    }
+
+    // Expand default workbench in sidebar and pin /skills via the sidebar row more menu
+    await act(async () => {
+      fireEvent.click(view.getByTestId('sidebar-workbench-fold-default'))
+      await Promise.resolve()
+    })
+    const skillsRow = view.getByTestId('sidebar-workbench-tab-default-database:/skills').closest('.chat-session-row')!
+    await act(async () => {
+      fireEvent.click(skillsRow.querySelector('[data-testid="sidebar-row-more"]')!)
+      await Promise.resolve()
+    })
+    await act(async () => {
+      fireEvent.click(view.getByTestId('sidebar-row-menu-pin'))
+      await Promise.resolve()
+    })
+
+    const pinnedHeaderTab = view.getByTestId('inspector-tab-database:/skills')
+    assert.equal(pinnedHeaderTab.getAttribute('data-pinned'), 'true')
+    assert.ok(pinnedHeaderTab.classList.contains('is-pinned'))
+    assert.equal(pinnedHeaderTab.querySelector('.inspector-tab-label'), null)
+    assert.equal(pinnedHeaderTab.querySelector('.inspector-crumb-close'), null)
+    assert.equal(view.queryByTestId('inspector-tab-close-database:/skills'), null)
+    assert.equal(pinnedHeaderTab.textContent, '')
+
+    // Split right via sidebar menu and pin /pages while split is active (must not crash on reconcileSplitTree)
+    const pagesRow = view.getByTestId('sidebar-workbench-tab-default-database:/pages').closest('.chat-session-row')!
+    await act(async () => {
+      fireEvent.click(pagesRow.querySelector('[data-testid="sidebar-row-more"]')!)
+      await Promise.resolve()
+    })
+    await act(async () => {
+      fireEvent.click(view.getByTestId('sidebar-row-menu-split-right'))
+      await Promise.resolve()
+    })
+    assert.equal(view.getByTestId('session-inspector').getAttribute('data-split-count'), '2')
+
+    const pagesRowAfterSplit = view.getByTestId('sidebar-workbench-tab-default-database:/pages').closest('.chat-session-row')!
+    await act(async () => {
+      fireEvent.click(pagesRowAfterSplit.querySelector('[data-testid="sidebar-row-more"]')!)
+      await Promise.resolve()
+    })
+    await act(async () => {
+      fireEvent.click(view.getByTestId('sidebar-row-menu-pin'))
+      await Promise.resolve()
+    })
+
+    const pinnedPagesTab = view.getByTestId('inspector-tab-database:/pages')
+    assert.equal(pinnedPagesTab.getAttribute('data-pinned'), 'true')
+    assert.equal(pinnedPagesTab.querySelector('.inspector-tab-label'), null)
+    assert.equal(pinnedPagesTab.querySelector('.inspector-crumb-close'), null)
+    assert.equal(pinnedPagesTab.textContent, '')
+  })
 })

@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { EllipsisHorizontalIcon, XMarkIcon } from '@heroicons/react/16/solid'
+import {
+  ArrowsPointingInIcon,
+  BookmarkIcon,
+  BookmarkSlashIcon,
+  EllipsisHorizontalIcon,
+  Square2StackIcon,
+  ViewColumnsIcon,
+  XMarkIcon,
+} from '@heroicons/react/16/solid'
 import {
   clampSplitRatio,
   DEFAULT_SPLIT_RATIO,
@@ -11,32 +19,15 @@ import {
 } from './workbench-split-tree.ts'
 
 export function SplitRightIcon({ className = 'size-4' }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 16 16" fill="none" aria-hidden>
-      <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.35" />
-      <path d="M8.5 2.5v11" stroke="currentColor" strokeWidth="1.35" />
-      <rect x="10" y="4.5" width="2.2" height="7" rx="0.8" fill="currentColor" opacity="0.35" />
-    </svg>
-  )
+  return <ViewColumnsIcon aria-hidden className={className} />
 }
 
 export function SplitDownIcon({ className = 'size-4' }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 16 16" fill="none" aria-hidden>
-      <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.35" />
-      <path d="M2 8.5h12" stroke="currentColor" strokeWidth="1.35" />
-      <rect x="4" y="10" width="8" height="2" rx="0.8" fill="currentColor" opacity="0.35" />
-    </svg>
-  )
+  return <ViewColumnsIcon aria-hidden className={`${className} rotate-90`} />
 }
 
 export function MergePanesIcon({ className = 'size-4' }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 16 16" fill="none" aria-hidden>
-      <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.35" />
-      <rect x="4" y="4.5" width="8" height="7" rx="1" fill="currentColor" opacity="0.18" />
-    </svg>
-  )
+  return <ArrowsPointingInIcon aria-hidden className={className} />
 }
 
 export function WorkbenchPaneMoreMenu({
@@ -217,20 +208,15 @@ export function WorkbenchDropOverlay({ zone }: { zone: PaneDropZone | null }) {
 }
 
 export function PinTabIcon({ className = 'size-3.5' }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden className={className}>
-      <path d="M9.828 2.172a1 1 0 0 1 1.414 0l2.586 2.586a1 1 0 0 1-.278 1.61l-2.36 1.049-.626 2.502a.75.75 0 0 1-1.258.348L7.26 8.22 3.78 11.7a.75.75 0 0 1-1.06-1.06L6.2 7.16 4.153 5.114a.75.75 0 0 1 .348-1.258l2.502-.626 1.05-2.36a1 1 0 0 1 1.775-.698Z" />
-    </svg>
-  )
+  return <BookmarkIcon aria-hidden className={className} />
+}
+
+export function UnpinTabIcon({ className = 'size-3.5' }: { className?: string }) {
+  return <BookmarkSlashIcon aria-hidden className={className} />
 }
 
 export function DuplicateTabIcon({ className = 'size-3.5' }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden className={className}>
-      <rect x="5" y="5" width="8.5" height="8.5" rx="1.6" />
-      <path d="M3.5 11H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6.5A1.5 1.5 0 0 1 11 3v.5" />
-    </svg>
-  )
+  return <Square2StackIcon aria-hidden className={className} />
 }
 
 export type TabContextMenuState = {
@@ -316,7 +302,7 @@ export function WorkbenchTabContextMenu({
           onClose()
         }}
       >
-        <PinTabIcon className="size-3.5" />
+        {menu.isPinned ? <UnpinTabIcon className="size-3.5" /> : <PinTabIcon className="size-3.5" />}
         <span>{menu.isPinned ? '取消固定标签页' : '固定标签页'}</span>
       </button>
       {menu.canDuplicate ? (
@@ -406,6 +392,7 @@ export function WorkbenchTabContextMenu({
             onClose()
           }}
         >
+          <XMarkIcon className="size-3.5" />
           <span>关闭标签页</span>
         </button>
       ) : null}
@@ -449,6 +436,7 @@ export function WorkbenchTabContextMenu({
               onClose()
             }}
           >
+            <XMarkIcon className="size-3.5" />
             <span>关闭此分栏</span>
           </button>
           <button

@@ -23,7 +23,7 @@ import {
 } from './inspector-db-route.ts'
 import { useCordisService } from '@biu/web-slots'
 import { useDatabaseUi } from './database-ui.ts'
-import { TableGlyph } from './nav-glyphs.tsx'
+import { CrumbItemGlyph, TableGlyph } from './nav-glyphs.tsx'
 import { paintCollectionViews, viewsForRegisteredCollection } from './collection-nav.ts'
 import { ensureFsdbStyle } from './fsdb-style.ts'
 
@@ -408,11 +408,22 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
 
   if (pinned) {
     const pinnedTitle = leaf?.label || '数据'
-    const pinnedEmoji = leafChoice?.emoji ?? leaf?.emoji
+    const pinnedEmoji = leafChoice?.emoji ?? leaf?.emoji ?? rootChoice?.emoji
     const pinnedIcon = pinnedEmoji ? (
       <RecordIconView value={pinnedEmoji} className="fsdb-record-emoji" />
-    ) : leafChoice?.icon ? (
-      <TableGlyph icon={leafChoice.icon} className="size-4" />
+    ) : leaf && (leaf.kind === 'record' || leaf.kind === 'scope') ? (
+      <CrumbItemGlyph
+        kind={leaf.kind}
+        icon={leaf.icon ?? leafChoice?.icon ?? rootChoice?.icon}
+        avatar={leaf.avatar ?? leafChoice?.avatar}
+        avatarSeed={leaf.avatarSeed ?? leafChoice?.avatarSeed}
+        mode={leafChoice?.mode}
+        mascot={leafChoice?.mascot ?? leaf.mascot}
+        collection={leaf.kind === 'record' && leaf.target.kind === 'record' ? leaf.target.collection : undefined}
+        recordId={leaf.kind === 'record' && leaf.target.kind === 'record' ? leaf.target.recordId : undefined}
+      />
+    ) : leafChoice?.icon ?? leaf?.icon ? (
+      <TableGlyph icon={leafChoice?.icon ?? leaf?.icon} className="size-4" />
     ) : rootChoice?.icon ? (
       <TableGlyph icon={rootChoice.icon} className="size-4" />
     ) : (

@@ -76,6 +76,7 @@ import {
   PinTabIcon,
   SplitDownIcon,
   SplitRightIcon,
+  UnpinTabIcon,
 } from './workbench-split-view.tsx'
 /** 与 web/sidebar.css 中 --biu-sidebar-row-height (32px) + margin-bottom (1px) 对齐 */
 const SESSION_ROW_PX = 33
@@ -1323,7 +1324,11 @@ export const ChatSidebar = memo(function ChatSidebar({
                                   {
                                     id: 'pin',
                                     label: isTabPinned ? '取消固定标签页' : '固定标签页',
-                                    icon: <PinTabIcon className="size-3.5 shrink-0" />,
+                                    icon: isTabPinned ? (
+                                      <UnpinTabIcon className="size-3.5 shrink-0" />
+                                    ) : (
+                                      <PinTabIcon className="size-3.5 shrink-0" />
+                                    ),
                                     onSelect: () => toggleCustomWorkbenchTabPin(wb.id, paneId),
                                   },
                                   {
@@ -1419,7 +1424,7 @@ export const ChatSidebar = memo(function ChatSidebar({
               setSidebarTabCtx(null)
             }}
           >
-            <PinTabIcon className="size-3.5" />
+            {sidebarTabCtx.isPinned ? <UnpinTabIcon className="size-3.5" /> : <PinTabIcon className="size-3.5" />}
             <span>{sidebarTabCtx.isPinned ? '取消固定标签页' : '固定标签页'}</span>
           </button>
           <button

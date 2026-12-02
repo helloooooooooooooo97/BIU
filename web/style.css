@@ -6144,6 +6144,12 @@ html.dark .shell-workspace-menu-action svg {
   gap: 0;
 }
 
+.inspector-tab.is-pinned .inspector-crumb-actions,
+.inspector-crumb-tab.is-pinned .inspector-crumb-actions,
+.inspector-tab.is-pinned .inspector-tab-label {
+  display: none;
+}
+
 .inspector-tabs-pin-sep {
   flex: none;
   width: 1px;

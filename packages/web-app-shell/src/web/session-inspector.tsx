@@ -622,9 +622,12 @@ export const SessionInspector = memo(function SessionInspector({
     activeTab?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })
   }, [tab])
 
-  const headerTabs = useMemo(
+  type HeaderTabItem = Omit<(typeof displayTabs)[number], 'entry'> & {
+    entry: (typeof displayTabs)[number]['entry'] | null
+  }
+  const headerTabs = useMemo<HeaderTabItem[]>(
     () =>
-      opened.flatMap((openedId) => {
+      opened.flatMap((openedId): HeaderTabItem[] => {
         if (isInspectorPaneAbandoned(openedId)) return []
         if (slotTabId(openedId) === INSPECTOR_CATALOG_TAB_ID) {
           return [{
@@ -982,11 +985,12 @@ export const SessionInspector = memo(function SessionInspector({
         }))
         nextFocus = only.id
       } else {
-        const synced = reconcileSplitTree(splitTreeRef.current, ordered.opened, targetTab)
+        const synced = normalizeSplitTree(splitTreeRef.current, ordered.opened, targetTab)
         const owner = targetTab ? findLeafByTab(synced, targetTab) : null
         nextTree = owner ? setLeafActiveTab(synced, owner.id, targetTab) : synced
         nextFocus = owner?.id ?? listLeaves(synced)[0]!.id
       }
+      writeStoredSplitTree(contextKeyRef.current, nextTree)
       commitTree(nextTree, nextFocus, {
         emitOpened: false,
         persist: false,
@@ -1177,13 +1181,16 @@ export const SessionInspector = memo(function SessionInspector({
         {leafTabs.length === 0 ? (() => {
           const catalogCaption = getInspectorCaption(INSPECTOR_CATALOG_TAB_ID)
           const catalogLabel = catalogCaption?.label || '数据目录'
+          const isCatalogPinned = pinnedSet.has(INSPECTOR_CATALOG_TAB_ID)
           return (
             <div
               role="tab"
               aria-selected="true"
-              className="inspector-tab is-active"
+              aria-label={isCatalogPinned ? catalogLabel : undefined}
+              className={`inspector-tab is-active${isCatalogPinned ? ' is-pinned' : ''}`}
               title={catalogLabel}
               data-testid={`inspector-tab-${INSPECTOR_CATALOG_TAB_ID}`}
+              data-pinned={isCatalogPinned ? 'true' : undefined}
               onContextMenu={(event) => openMenuForTab(event, INSPECTOR_CATALOG_TAB_ID, true)}
             >
               <button
@@ -1197,7 +1204,7 @@ export const SessionInspector = memo(function SessionInspector({
                 ) : (
                   <Squares2X2Icon {...chromeIcon} />
                 )}
-                <span className="inspector-tab-label">{catalogLabel}</span>
+                {isCatalogPinned ? null : <span className="inspector-tab-label">{catalogLabel}</span>}
               </button>
             </div>
           )
@@ -1226,7 +1233,7 @@ export const SessionInspector = memo(function SessionInspector({
                   active={active}
                   pinned={isPinned}
                   onActivate={handlers.onActivate}
-                  onClose={handlers.onClose}
+                  onClose={isPinned ? undefined : handlers.onClose}
                   paneId={item.id}
                 />
               )
