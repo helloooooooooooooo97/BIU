@@ -1,5 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { startTransition, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   ArchiveBoxArrowDownIcon,
@@ -465,7 +465,8 @@ export function ShellSearchPanel({
     return () => window.removeEventListener('fsdb:change', onChange)
   }, [])
 
-  const needle = query.trim().toLowerCase()
+  const deferredQuery = useDeferredValue(query)
+  const needle = deferredQuery.trim().toLowerCase()
 
   const localSessions = useMemo(() => {
     const sessionActions = schemaActionsRef.current.get('session')
@@ -506,14 +507,14 @@ export function ShellSearchPanel({
     const allRemote = listed
     if (reloadSeq) cacheRef.current.clear()
     const fromCache = allRemote.flatMap((item) => cacheRef.current.get(keyOf(item.id)) ?? [])
-    if (fromCache.length) setHits(fromCache)
+    if (fromCache.length) startTransition(() => setHits(fromCache))
     if (!remote.length) {
       setBusy(false)
       return
     }
     const missing = remote.filter((item) => !cacheRef.current.has(keyOf(item.id)))
     if (!missing.length) {
-      setHits(fromCache)
+      startTransition(() => setHits(fromCache))
       setBusy(false)
       return
     }

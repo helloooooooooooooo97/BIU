@@ -24,13 +24,11 @@ import {
   type ColumnSummaryOp,
 } from './column-summary.ts'
 import {
-  askAgentEditColumnSandbox,
-  compileColumnSandbox,
   defaultColumnSandboxCode,
   resolveColumnSandboxItems,
   type ColumnSandboxItem,
   type ColumnViewConfig,
-} from './column-sandbox-view.tsx'
+} from './column-sandbox-model.ts'
 import { parseTagFlatColumnKey, tagColumnHeadLabel } from './fields.ts'
 import { FieldGlyph } from './fsdb-cells.tsx'
 import { persistTags, tagFieldLabelOk } from './tag-catalog.ts'
@@ -210,7 +208,22 @@ export function ColumnHeaderMenu({
   const activeViewKey = columnView?.activeId ?? 'default'
   const activeSandbox = activeViewKey !== 'default' ? viewItems.find((item) => item.id === activeViewKey) ?? null : null
   const editingSandbox = editingSandboxId ? viewItems.find((item) => item.id === editingSandboxId) ?? null : null
-  const compileCheck = editingSandbox ? compileColumnSandbox(codeDraft) : null
+  const [compileCheck, setCompileCheck] = useState<{ ok: boolean; error?: string } | null>(null)
+  useEffect(() => {
+    if (!editingSandbox) {
+      setCompileCheck(null)
+      return
+    }
+    let cancelled = false
+    void import('./column-sandbox-view.tsx').then((mod) => {
+      if (cancelled) return
+      const res = mod.compileColumnSandbox(codeDraft)
+      setCompileCheck(res.ok ? { ok: true } : { ok: false, error: res.error })
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [editingSandbox, codeDraft])
 
   function persistTagFieldViews(nextViews: ColumnSandboxItem[]) {
     if (!tagPack || !tagField) return
@@ -608,16 +621,18 @@ export function ColumnHeaderMenu({
                                     aria-label={`让 Agent 修改 ${item.name}`}
                                     data-dock-tip="让 Agent 修改"
                                     onClick={() => {
-                                      askAgentEditColumnSandbox({
-                                        collectionPath,
-                                        viewId: activeViewId,
-                                        viewName: activeViewName,
-                                        columnKey: col.key,
-                                        columnLabel: initialName,
-                                        kind: col.kind,
-                                        sandbox: item,
-                                        tagPackId: tagPack?.id,
-                                        tagFieldKey: tagField?.key,
+                                      void import('./column-sandbox-view.tsx').then((mod) => {
+                                        mod.askAgentEditColumnSandbox({
+                                          collectionPath,
+                                          viewId: activeViewId,
+                                          viewName: activeViewName,
+                                          columnKey: col.key,
+                                          columnLabel: initialName,
+                                          kind: col.kind,
+                                          sandbox: item,
+                                          tagPackId: tagPack?.id,
+                                          tagFieldKey: tagField?.key,
+                                        })
                                       })
                                       onClose()
                                     }}

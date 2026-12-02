@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import {
   normalizeSchemaValue,
   retagSchemaValue,
@@ -18,7 +18,9 @@ import { PersonPickPanel } from './person-cell.tsx'
 import { RecordPickPanel } from './record-link-cell.tsx'
 import { asStringList, enumDisplayLabel, isRecordLinkField, isSingleRefField, parseTagFlatColumnKey, resolveFieldType } from './fields.ts'
 import { isViewCatalogField } from './view-catalog.ts'
-import { HostSourceEditor } from './host-source-editor.tsx'
+const LazyHostSourceEditor = lazy(() =>
+  import('./host-source-editor.tsx').then((m) => ({ default: m.HostSourceEditor })),
+)
 import { TAGS_COLLECTION_PATH } from './database-path.ts'
 import { ViewCatalogPickPanel } from './view-catalog-pick.tsx'
 
@@ -386,16 +388,18 @@ export function CellPopDraft({
       }
     })()
     return (
-      <HostSourceEditor
-        value={pretty}
-        language="json"
-        writable={field.writable !== false}
-        testId="fsdb-tag-fields-json"
-        onChange={(next) => {
-          rawRef.current = next
-          setText(next)
-        }}
-      />
+      <Suspense fallback={null}>
+        <LazyHostSourceEditor
+          value={pretty}
+          language="json"
+          writable={field.writable !== false}
+          testId="fsdb-tag-fields-json"
+          onChange={(next) => {
+            rawRef.current = next
+            setText(next)
+          }}
+        />
+      </Suspense>
     )
   }
 

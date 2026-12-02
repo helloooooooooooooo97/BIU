@@ -1,11 +1,15 @@
-import type { Dispatch, PointerEvent as ReactPointerEvent, ReactNode, RefObject, SetStateAction } from 'react'
+import { lazy, Suspense, type Dispatch, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject, type SetStateAction } from 'react'
 import { PlusIcon } from '@heroicons/react/16/solid'
 import type { CollectionInfo, CollectionSchema, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import { tagTone as schemaTagTone } from '@biu/biu-ui/tag-chip'
 import { TagFieldChips } from './schema-field.tsx'
 import { computeColumnSummary, type ColumnSummaryOp } from './column-summary.ts'
-import { activeColumnSandboxItem, ColumnSandboxCell, resolveColumnSandboxItems, type ColumnViewConfig } from './column-sandbox-view.tsx'
+import { activeColumnSandboxItem, resolveColumnSandboxItems, type ColumnViewConfig } from './column-sandbox-model.ts'
+
+const LazyColumnSandboxCell = lazy(() =>
+  import('./column-sandbox-view.tsx').then((m) => ({ default: m.ColumnSandboxCell })),
+)
 import { loadTags } from './tag-catalog.ts'
 import type { ColumnHeaderMenuTarget } from './column-header-menu.tsx'
 import {
@@ -398,14 +402,16 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
     if (activeSandbox) {
       const rawValue = parseTagFlatColumnKey(key) ? readTagFlatValue(row, key) : row[key]
       return (
-        <ColumnSandboxCell
-          code={activeSandbox.code}
-          value={rawValue}
-          row={row}
-          columnKey={key}
-          label={field.label ?? key}
-          kind={resolveFieldType(field)}
-        />
+        <Suspense fallback={null}>
+          <LazyColumnSandboxCell
+            code={activeSandbox.code}
+            value={rawValue}
+            row={row}
+            columnKey={key}
+            label={field.label ?? key}
+            kind={resolveFieldType(field)}
+          />
+        </Suspense>
       )
     }
     if (key === 'shareScope' || key === 'shareRole') {

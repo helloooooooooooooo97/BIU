@@ -1,4 +1,4 @@
-import { useCallback } from 'react'
+import { startTransition, useCallback } from 'react'
 import { normalizeSorts, resolveViewFilterTree, type FilterGroup, type SortRule } from '../query-logic.ts'
 import type { ViewMode } from './fields.ts'
 import { normalizeColumnSummaries, type ColumnSummaryOp } from './column-summary.ts'
@@ -101,27 +101,29 @@ export function useViewDisplayApplier(setters: ViewDisplaySetters) {
   return useCallback(
     (view: SavedView, columns: string[], overrides?: ViewDisplayOverrides) => {
       const snap = extractViewDisplayState(view, overrides)
-      setters.setMode(snap.mode)
-      setters.setSortField(snap.sortField)
-      setters.setSortDir(snap.sortDir)
-      setters.setSorts(snap.sorts)
-      setters.setFilters(snap.filters)
-      setters.setFilterTree(snap.filterTree)
-      setters.setColumnKeys(columns)
-      setters.setColumnWidths(snap.columnWidths)
-      setters.setColumnSummaries(snap.columnSummaries)
-      setters.setColumnViews(snap.columnViews)
-      setters.setGroupBy(snap.groupBy)
-      setters.setGroupConfig(snap.groupConfig)
-      setters.setShowTree(snap.showTree)
-      setters.setWrapCells(snap.wrapCells)
-      setters.setTruncateCells(snap.truncateCells)
-      setters.setShowRowNumbers(snap.showRowNumbers)
-      setters.setFreezeTitle(snap.freezeTitle)
-      setters.setFreezeUntil(snap.freezeUntil)
-      setters.setQuery(snap.query)
-      setters.setFetchQuery(snap.query)
-      setters.setPageSize(snap.pageSize)
+      startTransition(() => {
+        setters.setMode(snap.mode)
+        setters.setSortField(snap.sortField)
+        setters.setSortDir(snap.sortDir)
+        setters.setSorts(snap.sorts)
+        setters.setFilters(snap.filters)
+        setters.setFilterTree(snap.filterTree)
+        setters.setColumnKeys(columns)
+        setters.setColumnWidths(snap.columnWidths)
+        setters.setColumnSummaries(snap.columnSummaries)
+        setters.setColumnViews(snap.columnViews)
+        setters.setGroupBy(snap.groupBy)
+        setters.setGroupConfig(snap.groupConfig)
+        setters.setShowTree(snap.showTree)
+        setters.setWrapCells(snap.wrapCells)
+        setters.setTruncateCells(snap.truncateCells)
+        setters.setShowRowNumbers(snap.showRowNumbers)
+        setters.setFreezeTitle(snap.freezeTitle)
+        setters.setFreezeUntil(snap.freezeUntil)
+        setters.setQuery(snap.query)
+        setters.setFetchQuery(snap.query)
+        setters.setPageSize(snap.pageSize)
+      })
     },
     // React state setters are referentially stable.
     [],

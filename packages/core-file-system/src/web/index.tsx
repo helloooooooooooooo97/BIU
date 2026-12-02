@@ -44,6 +44,7 @@ import { applyDatabaseChannelPayload } from './inspector-db-route.ts'
 import { DatabaseUiService, getDatabaseUi } from './database-ui.ts'
 import { invalidateListCacheForFsdbChange } from './browser-list-cache.ts'
 import { invalidateListReads } from './db-client.ts'
+import { invalidatePrefetchedForFsdbChange } from './record-prefetch.ts'
 import { invalidatePreviewTotalsForFsdbChange } from './sidebar-preview.ts'
 import {
   bootLoadCollections,
@@ -55,7 +56,7 @@ import { dataChrome, setViaDataCrumbs, subscribeViaDataCrumbs, viaDataCrumbsOn, 
 import { writeMainDataRoute } from './main-data-route.ts'
 import { memberChrome } from './member-chrome.tsx'
 import { tagsChrome } from './tag-chrome.tsx'
-import { RecordProperties } from './record-prop-host.tsx'
+import { RecordProperties } from './record-properties.tsx'
 import { viewsChrome } from './views-chrome.ts'
 import { pageBlocksChrome } from './page-blocks-chrome.ts'
 import { viewsForRegisteredCollection } from './collection-nav.ts'
@@ -579,6 +580,7 @@ export function apply(ctx: Context) {
       if (change) {
         invalidateListReads()
         invalidateListCacheForFsdbChange(change)
+        invalidatePrefetchedForFsdbChange(change)
         invalidatePreviewTotalsForFsdbChange(change)
         emitFsdbChange(change)
       }
@@ -608,12 +610,14 @@ export function apply(ctx: Context) {
 
 if (typeof document !== 'undefined') {
   const id = 'biu-core-file-system-nav-error-style'
-  const style = document.getElementById(id) ?? document.createElement('style')
-  style.id = id
-  style.textContent = `
+  if (!document.getElementById(id)) {
+    const style = document.createElement('style')
+    style.id = id
+    style.textContent = `
 .fsdb-nav-errors{position:fixed;right:16px;bottom:16px;z-index:var(--biu-z-float);max-width:360px;border:var(--biu-stroke-width) solid var(--biu-color-danger);border-radius:12px;padding:12px 14px;background:var(--biu-color-surface);color:var(--biu-color-text);box-shadow:var(--biu-shadow-md)}
 .fsdb-nav-errors strong{display:block;margin-bottom:6px;color:var(--biu-color-danger);font-size:var(--biu-font-size-2)}
 .fsdb-nav-errors ul{margin:0;padding-left:18px;font-size:var(--biu-font-size-2);line-height:1.5}
 `
-  if (!document.getElementById(id)) document.head.appendChild(style)
+    document.head.appendChild(style)
+  }
 }

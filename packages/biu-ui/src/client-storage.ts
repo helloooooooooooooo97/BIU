@@ -52,14 +52,48 @@ function normalizeReadOpts(areaOrOpts?: StorageReadOptions): { area: StorageArea
 
 export function readStorageString(key: string, areaOrOpts: StorageReadOptions = 'local'): string | null {
   const { area, scope } = normalizeReadOpts(areaOrOpts)
+  const physicalKey = scope === 'workspace' ? workspaceScopedKey(key) : key
+  const queued = deferredQueue.get(physicalKey)
+  if (queued && queued.area === area) return queued.value
   const storage = getStorage(area)
   if (!storage) return null
-  const physicalKey = scope === 'workspace' ? workspaceScopedKey(key) : key
   try {
     return storage.getItem(physicalKey)
   } catch {
     return null
   }
+}
+
+const deferredQueue = new Map<string, { area: StorageArea; scope: StorageScope; value: string }>()
+let deferredTimer: ReturnType<typeof setTimeout> | null = null
+let deferredUnloadBound = false
+
+export function flushDeferredStorageWrites() {
+  if (deferredTimer != null) {
+    clearTimeout(deferredTimer)
+    deferredTimer = null
+  }
+  if (!deferredQueue.size) return
+  for (const [physicalKey, entry] of deferredQueue) {
+    const storage = getStorage(entry.area)
+    if (!storage) continue
+    try {
+      if (storage.getItem(physicalKey) !== entry.value) {
+        storage.setItem(physicalKey, entry.value)
+      }
+      if (entry.scope === 'workspace') scopedKeys.set(physicalKey, entry.area)
+    } catch {
+      /* ignore quota / private mode errors */
+    }
+  }
+  deferredQueue.clear()
+}
+
+function ensureDeferredUnloadFlush() {
+  if (deferredUnloadBound || typeof window === 'undefined') return
+  deferredUnloadBound = true
+  window.addEventListener('pagehide', flushDeferredStorageWrites)
+  window.addEventListener('beforeunload', flushDeferredStorageWrites)
 }
 
 export function writeStorageString(
@@ -72,7 +106,13 @@ export function writeStorageString(
   const storage = getStorage(area)
   if (!storage) return false
   const physicalKey = scope === 'workspace' ? workspaceScopedKey(key) : key
+  deferredQueue.delete(physicalKey)
   try {
+    // 相同值跳过同步写入，消除高频 UI 状态更新造成的无意义本地存储 IPC 阻塞
+    if (storage.getItem(physicalKey) === value) {
+      if (scope === 'workspace') scopedKeys.set(physicalKey, area)
+      return true
+    }
     storage.setItem(physicalKey, value)
     if (scope === 'workspace') scopedKeys.set(physicalKey, area)
     return true
@@ -81,11 +121,30 @@ export function writeStorageString(
   }
 }
 
+/** 合并高频 UI 状态写入（如分屏/列宽/标签页切换）到空闲窗口批量落盘，页面离开前保证 flush。 */
+export function writeStorageStringDeferred(
+  key: string,
+  value: string,
+  opts?: { area?: StorageArea; scope?: StorageScope; delayMs?: number },
+): void {
+  const area = opts?.area ?? 'local'
+  const scope = opts?.scope ?? 'global'
+  const physicalKey = scope === 'workspace' ? workspaceScopedKey(key) : key
+  deferredQueue.set(physicalKey, { area, scope, value })
+  ensureDeferredUnloadFlush()
+  if (deferredTimer != null) return
+  deferredTimer = setTimeout(() => {
+    deferredTimer = null
+    flushDeferredStorageWrites()
+  }, opts?.delayMs ?? 120)
+}
+
 export function removeStorageKey(key: string, areaOrOpts: StorageReadOptions = 'local'): boolean {
   const { area, scope } = normalizeReadOpts(areaOrOpts)
   const storage = getStorage(area)
   if (!storage) return false
   const physicalKey = scope === 'workspace' ? workspaceScopedKey(key) : key
+  deferredQueue.delete(physicalKey)
   try {
     storage.removeItem(physicalKey)
     scopedKeys.delete(physicalKey)

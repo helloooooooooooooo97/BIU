@@ -9,6 +9,7 @@ import {
   peekListCache,
   publishDeletedRowsToTrash,
   publishListedMutation,
+  recordsFingerprint,
   rememberListCache,
   upsertListCacheRecord,
 } from './browser-list-cache.ts'
@@ -168,5 +169,38 @@ describe('browser-list-cache & crumb-cache consistency', () => {
 
     invalidatePreviewTotalsForFsdbChange({ scope: 'tags' })
     assert.equal(getPreviewTotal('/tasks\0all\0title\0asc\0\0{}\0'), undefined)
+  })
+
+  it('recordsFingerprint detects field and nested tag changes without full JSON allocation', () => {
+    const base = [
+      {
+        id: 'p1',
+        title: '任务 A',
+        running: false,
+        updatedAt: 1700000000000,
+        tag: { tags: ['t1'], values: { t1: { status: 'open', score: 3.5 } } },
+      },
+      {
+        id: 'p2',
+        title: '任务 B',
+        running: true,
+        updatedAt: 1700000000001,
+        dependsOn: ['p1'],
+      },
+    ]
+    const fp0 = recordsFingerprint(base)
+    assert.equal(fp0, recordsFingerprint(structuredClone(base)))
+    assert.ok(fp0.length < 40, `expected compact fingerprint, got len=${fp0.length}`)
+
+    const toggled = structuredClone(base)
+    toggled[0]!.running = true
+    assert.notEqual(recordsFingerprint(toggled), fp0)
+
+    const retagged = structuredClone(base)
+    ;(retagged[0]!.tag as { values: { t1: { status: string } } }).values.t1.status = 'done'
+    assert.notEqual(recordsFingerprint(retagged), fp0)
+
+    assert.notEqual(recordsFingerprint([base[1]!, base[0]!]), fp0)
+    assert.equal(recordsFingerprint([]), '0')
   })
 })

@@ -16,6 +16,7 @@ import {
   RecordMark,
   recordPreviewMascot,
 } from './record-mark.tsx'
+import { cancelRecordPrefetch, prefetchRecordNow, scheduleRecordPrefetch } from './record-prefetch.ts'
 import { AccessIcon, accessText, accessTone, ScopeIcon, scopeText, scopeTone } from './share-scope-label.tsx'
 import {
   normalizeRecordEmoji,
@@ -355,6 +356,15 @@ export function isRecordActive(row: DbRecord): boolean {
   )
 }
 
+function prefetchPathForRow(row: DbRecord): string {
+  const direct = typeof row.path === 'string' ? row.path.trim() : ''
+  if (direct && direct.split('/').filter(Boolean).length >= 2) return direct
+  const table = typeof row.tablePath === 'string' ? row.tablePath.trim() : ''
+  const sourceId = typeof row.sourceId === 'string' ? row.sourceId.trim() : ''
+  if (table && sourceId) return `${table}/${sourceId}`
+  return ''
+}
+
 export function RecordTitle({
   row,
   label,
@@ -393,8 +403,16 @@ export function RecordTitle({
   toolsArmed?: boolean
 }) {
   const [toolsLive, setToolsLive] = useState(toolsArmed)
+  const prefetchPath = prefetchPathForRow(row)
   const armTools = () => {
     if (!toolsLive) setToolsLive(true)
+    if (prefetchPath) scheduleRecordPrefetch(prefetchPath)
+  }
+  const disarmPrefetch = () => {
+    if (prefetchPath) cancelRecordPrefetch(prefetchPath)
+  }
+  const warmNow = () => {
+    if (prefetchPath) prefetchRecordNow(prefetchPath)
   }
   const tree = openDetail && treeOn
   const typeIcon = typeof row.tableIcon === 'string' && row.tableIcon.trim() ? row.tableIcon : tableIcon
@@ -403,7 +421,7 @@ export function RecordTitle({
     const emoji = recordPreviewEmoji(row)
     const mascotRow = Boolean(recordPreviewMascot(row)) || row.tablePath === AGENTS_COLLECTION_PATH
     return (
-      <span className="fsdb-title-host" data-record-active={active ? '' : undefined} onMouseEnter={armTools}>
+      <span className="fsdb-title-host" data-record-active={active ? '' : undefined} onMouseEnter={armTools} onMouseLeave={disarmPrefetch} onPointerDown={warmNow}>
         {!mascotRow && emoji ? (
           <RecordIconView value={emoji} className="fsdb-record-emoji" />
         ) : (typeIcon && typeIcon !== tableIcon) || mascotRow ? (
@@ -423,6 +441,8 @@ export function RecordTitle({
         data-record-active={active ? '' : undefined}
         style={tree ? { paddingLeft: depth * 16 } : undefined}
         onMouseEnter={armTools}
+        onMouseLeave={disarmPrefetch}
+        onPointerDown={warmNow}
       >
         {tree ? (
           hasKids ? (

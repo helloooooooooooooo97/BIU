@@ -6,7 +6,7 @@ import { RecordEditor } from './record-editor.tsx'
 import { BlockEditorService } from './service.ts'
 import { PAGE_EDITOR_STYLE } from './style.ts'
 import { RecordDetailBar } from './record-detail-bar.tsx'
-import { registerSandboxBlock } from './sandbox/block.tsx'
+import { registerSandboxBlockLazy } from './sandbox/register.tsx'
 import { EDITOR_CONTENT_VIEWS, EDITOR_DETAIL_TOOLS } from './editor-content-views.ts'
 import { bindInlineEditSessionView } from './inline-edit-popover.tsx'
 
@@ -25,7 +25,6 @@ export { slideExtensions } from './slide.ts'
 export { LayoutPicker, LayoutGlyph, type LayoutPreset } from './layout-picker.tsx'
 export { markdownLocusFromRange, markdownLocusFromSelection, markdownLocusFromElement } from './markdown-locus.ts'
 export { PageBlockStage } from './page-blocks-view.tsx'
-export { PageHostView } from './page-host-view.tsx'
 export { isPageBlockId, pageBlockRecordId, parsePageBlockRecordId } from '../page-block-fence.ts'
 
 export const name = 'core-editor-ui'
@@ -37,7 +36,7 @@ export function apply(ctx: Context) {
     return () => bindInlineEditSessionView(null)
   }, 'core-editor.inline-edit-session')
   new BlockEditorService(ctx)
-  registerSandboxBlock(ctx.blockEditor)
+  registerSandboxBlockLazy(ctx.blockEditor)
   const ui = ctx.databaseUi
   // 凡是有 file 正文的表都走 Markdown；没有 contentField 的表不会用到这份 chrome。
   ctx.effect(() => ui.decorate(DEFAULT_CHROME_PATH, { Content: RecordEditor, DetailBar: RecordDetailBar }).dispose)
@@ -55,8 +54,10 @@ export function apply(ctx: Context) {
 
 if (typeof document !== 'undefined') {
   const id = 'biu-core-editor-style'
-  const style = document.getElementById(id) ?? document.createElement('style')
-  style.id = id
-  style.textContent = PAGE_EDITOR_STYLE
-  document.head.appendChild(style)
+  if (!document.getElementById(id)) {
+    const style = document.createElement('style')
+    style.id = id
+    style.textContent = PAGE_EDITOR_STYLE
+    document.head.appendChild(style)
+  }
 }

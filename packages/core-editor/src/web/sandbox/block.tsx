@@ -642,7 +642,7 @@ function SandboxBar({
   )
 }
 
-function SandboxCard({ data, update, writable, selected: nodeSelected }: BlockProps) {
+export function SandboxCard({ data, update, writable, selected: nodeSelected }: BlockProps) {
   const ro = !writable
   const title = String(data.title ?? '').trim() || '沙箱'
   const live = useSandboxSource(data, update, SANDBOX_SAMPLE)

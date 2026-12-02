@@ -213,9 +213,12 @@ test('sandbox view mounts the host sandbox and skips prosemirror', async () => {
       writable
     />,
   )
-  await waitFor(() => {
-    assert.ok(container.querySelector('[data-testid="page-host-view"]'))
-  })
+  await waitFor(
+    () => {
+      assert.ok(container.querySelector('[data-testid="page-host-view"]'))
+    },
+    { timeout: 4000 },
+  )
   assert.ok(container.querySelector('[data-testid="page-editor-host"]'))
   assert.equal(container.querySelector('[data-testid="page-editor"]'), null)
   assert.equal(container.querySelector('.tiptap'), null)
@@ -238,9 +241,12 @@ test('dropping a sandbox view unmounts the host even if present still names it',
       writable
     />,
   )
-  await waitFor(() => {
-    assert.ok(container.querySelector('[data-testid="page-host-view"]'))
-  })
+  await waitFor(
+    () => {
+      assert.ok(container.querySelector('[data-testid="page-host-view"]'))
+    },
+    { timeout: 4000 },
+  )
   patchRecordViewCatalog('/pages', 'gone', { views: [] })
   rerender(
     <RecordEditor
@@ -363,5 +369,41 @@ test('Route A: conflict banner preserves local work and dispatches explicit reso
   fireEvent.click(container.querySelector('[data-testid="page-editor-conflict-keep-local"]')!)
   fireEvent.click(container.querySelector('[data-testid="page-editor-conflict-take-remote"]')!)
   assert.deepEqual(chosen, ['apply-merged', 'keep-local', 'take-remote'])
+})
+
+test('switching record.id reuses the TipTap editor instance while isolating undo history', async () => {
+  const { getLivePageEditor } = await import('./editor-live-instance.ts')
+  const { container, rerender } = render(
+    <RecordEditor
+      record={{ id: 'p-reuse-1', title: '页面一' }}
+      field="notes"
+      value="第一篇正文"
+      path="/pages/p-reuse-1"
+      writable
+    />,
+  )
+  await waitFor(() => {
+    assert.match(container.textContent ?? '', /第一篇正文/)
+  })
+  const firstEditor = getLivePageEditor()
+  assert.ok(firstEditor)
+  firstEditor.commands.insertContent('（本地修改）')
+  assert.equal(firstEditor.can().undo(), true)
+
+  rerender(
+    <RecordEditor
+      record={{ id: 'p-reuse-2', title: '页面二' }}
+      field="notes"
+      value="第二篇正文"
+      path="/pages/p-reuse-2"
+      writable
+    />,
+  )
+  await waitFor(() => {
+    assert.match(container.textContent ?? '', /第二篇正文/)
+  })
+  const secondEditor = getLivePageEditor()
+  assert.equal(secondEditor, firstEditor)
+  assert.equal(secondEditor?.can().undo(), false)
 })
 
