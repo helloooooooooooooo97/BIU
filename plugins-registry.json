@@ -190,6 +190,27 @@
       "contributes": {
         "blocks": ["video"]
       }
+    },
+    {
+      "id": "happy-farm",
+      "name": "开心农场",
+      "blurb": "基于空间共享超标签（#BUG / #Issue / #性能测试）的游戏化 Agent Loop 编排工作台：页面与业务记录贴标即进农场，串联巡检造虫、除虫修复、浇水验收与收获沉淀。",
+      "version": "2.0.0",
+      "minAppVersion": "0.1.0",
+      "author": "BIU官方",
+      "authorUrl": "https://github.com/helloooooooooooooo97/BIU",
+      "license": "Apache-2.0",
+      "repository": "https://github.com/helloooooooooooooo97/BIU",
+      "repo": "helloooooooooooooo97/BIU",
+      "ref": "main",
+      "subdir": ".plugin-dev/happy-farm",
+      "tags": ["game", "farm", "agent-loop", "tags", "qa"],
+      "hasWeb": true,
+      "hasHost": true,
+      "headless": false,
+      "contributes": {
+        "tab": true
+      }
     }
   ]
 }
