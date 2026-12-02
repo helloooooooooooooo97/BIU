@@ -86,8 +86,103 @@ export function retainSavedColumn(key: string, schema: CollectionSchema | undefi
   return isListColumn(key) && resolveFieldType(field) !== 'file'
 }
 
+type HashState = { h1: number; h2: number }
+
+function mixInt(state: HashState, value: number) {
+  const v = value | 0
+  state.h1 = Math.imul(state.h1 ^ v, 0x01000193)
+  state.h2 = Math.imul(state.h2 ^ (v + 0x9e3779b9), 0x85ebca6b)
+}
+
+function mixString(state: HashState, text: string) {
+  const len = text.length
+  mixInt(state, len)
+  let h1 = state.h1
+  let h2 = state.h2
+  for (let i = 0; i < len; i += 1) {
+    const ch = text.charCodeAt(i)
+    h1 = Math.imul(h1 ^ ch, 0x01000193)
+    h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b)
+  }
+  state.h1 = h1
+  state.h2 = h2
+}
+
+function hashUnknown(state: HashState, value: unknown, depth: number) {
+  if (value === undefined) {
+    mixInt(state, 1)
+    return
+  }
+  if (value === null) {
+    mixInt(state, 2)
+    return
+  }
+  const kind = typeof value
+  if (kind === 'string') {
+    mixInt(state, 3)
+    mixString(state, value as string)
+    return
+  }
+  if (kind === 'number') {
+    const n = value as number
+    mixInt(state, 4)
+    if (Number.isInteger(n) && n >= -2147483648 && n <= 2147483647) {
+      mixInt(state, n)
+    } else if (Number.isFinite(n)) {
+      mixInt(state, Math.trunc(n / 4294967296))
+      mixInt(state, n >>> 0)
+      const frac = n - Math.trunc(n)
+      if (frac !== 0) mixInt(state, Math.round(frac * 1e9))
+    } else {
+      mixInt(state, Number.isNaN(n) ? 0x7fc00000 : n > 0 ? 0x7f800000 : 0xff800000)
+    }
+    return
+  }
+  if (kind === 'boolean') {
+    mixInt(state, value ? 5 : 6)
+    return
+  }
+  if (depth >= 8) {
+    mixInt(state, 7)
+    return
+  }
+  if (Array.isArray(value)) {
+    mixInt(state, 8)
+    mixInt(state, value.length)
+    for (let i = 0; i < value.length; i += 1) {
+      hashUnknown(state, value[i], depth + 1)
+    }
+    return
+  }
+  if (kind === 'object') {
+    mixInt(state, 9)
+    const obj = value as Record<string, unknown>
+    for (const key in obj) {
+      if (!Object.prototype.hasOwnProperty.call(obj, key)) continue
+      const fieldVal = obj[key]
+      if (fieldVal === undefined) continue
+      mixString(state, key)
+      hashUnknown(state, fieldVal, depth + 1)
+    }
+    mixInt(state, 10)
+    return
+  }
+  mixInt(state, 11)
+}
+
+/**
+ * 零中间字符串分配的流式双 32-bit 指纹（64-bit 碰撞空间），
+ * 完整覆盖所有字段与嵌套值（含 updatedAt 未变时的字段更新），消除大表 JSON.stringify 抖动与 GC 尖刺。
+ */
 export function recordsFingerprint(rows: Array<DbRecord & { path?: string }>) {
-  return JSON.stringify(rows)
+  const len = rows.length
+  if (len === 0) return '0'
+  const state: HashState = { h1: 0x811c9dc5 ^ len, h2: 0x9e3779b9 ^ (len << 5) }
+  for (let i = 0; i < len; i += 1) {
+    mixInt(state, i + 1)
+    hashUnknown(state, rows[i], 0)
+  }
+  return `${len}:${(state.h1 >>> 0).toString(36)}:${(state.h2 >>> 0).toString(36)}`
 }
 
 export function schemaFingerprint(schema?: CollectionSchema) {

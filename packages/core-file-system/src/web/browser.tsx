@@ -8,6 +8,7 @@ import { useBrowserViewConfig } from './use-browser-view-config.ts'
 import { useBrowserDetailState } from './use-browser-detail-state.ts'
 import {
   lazy,
+  startTransition,
   Suspense,
   type ComponentProps,
   type PointerEvent as ReactPointerEvent,
@@ -198,6 +199,13 @@ import {
   subscribePageWidth,
 } from './page-width.ts'
 import { HttpError, invalidateListReads, listCollection, listGroupedCollectionBatch, readJson } from './db-client.ts'
+import {
+  peekPrefetchedContent,
+  peekPrefetchedRecord,
+  rememberPrefetchedContent,
+  rememberPrefetchedRecord,
+} from './record-prefetch.ts'
+import { upsertEntities } from './entity-store.ts'
 import { savedViewRecordPath } from '../paths.ts'
 import { findViewNeighbor, indexOnPage, locateViewRecord, pageOfIndex, type ViewNeighborQuery } from './view-adjacent.ts'
 import { setViaDataCrumbs, viaDataViewId } from './data-chrome.ts'
@@ -1411,24 +1419,27 @@ export function CollectionBrowser({
           nextBuckets = placeCreatedRow(nextBuckets, row, reqGroupBy, nextSchema, tagCatalog, parentId)
         }
       }
-      setGroupBuckets((prev) => (sameGroupBuckets(prev, nextBuckets) ? prev : nextBuckets))
-      setItems((prev) => {
-        if (pendingView) {
-          confirmedCreates.current = new Set()
-          setTotal(listed.total)
-          return listed.items
+      startTransition(() => {
+        setGroupBuckets((prev) => (sameGroupBuckets(prev, nextBuckets) ? prev : nextBuckets))
+        setItems((prev) => {
+          if (pendingView) {
+            confirmedCreates.current = new Set()
+            setTotal(listed.total)
+            return listed.items
+          }
+          const kept = prev.filter((item) => confirmedCreates.current.has(String(item.id)) && !listed.items.some((row) => row.id === item.id))
+          for (const row of listed.items) confirmedCreates.current.delete(String(row.id))
+          const next = kept.length ? [...kept, ...listed.items] : listed.items
+          setTotal(listed.total + kept.length)
+          return recordsFingerprint(prev) === recordsFingerprint(next) ? prev : next
+        })
+        const openId = detailIdRef.current
+        if (openId) {
+          const hit = listed.items.find((item) => item.id === openId)
+          if (hit) setDetailRow((prev) => (prev?.id === openId ? applyPendingDetailPatches(overlayListed(prev, hit, listColumns)) : prev))
         }
-        const kept = prev.filter((item) => confirmedCreates.current.has(String(item.id)) && !listed.items.some((row) => row.id === item.id))
-        for (const row of listed.items) confirmedCreates.current.delete(String(row.id))
-        const next = kept.length ? [...kept, ...listed.items] : listed.items
-        setTotal(listed.total + kept.length)
-        return recordsFingerprint(prev) === recordsFingerprint(next) ? prev : next
       })
-      const openId = detailIdRef.current
-      if (openId) {
-        const hit = listed.items.find((item) => item.id === openId)
-        if (hit) setDetailRow((prev) => (prev?.id === openId ? applyPendingDetailPatches(overlayListed(prev, hit, listColumns)) : prev))
-      }
+      upsertEntities(dataPath, listed.items)
       if (!localStatic) {
         rememberListCache(
           cachePath,
@@ -1524,6 +1535,7 @@ export function CollectionBrowser({
     void readJson<{ value?: unknown; doc?: unknown; version?: number }>(`/api/db/content?path=${encodeURIComponent(path)}`, undefined, { fresh: true })
       .then((data) => {
         if (gen !== contentGen.current || contentWriteQueueRef.current!.hasPending(path)) return
+        rememberPrefetchedContent(path, data)
         if (Number.isInteger(data.version)) contentVersions.current.set(path, data.version!)
         else contentVersions.current.delete(path)
         setDetailBody(data.value ?? null)
@@ -1548,6 +1560,7 @@ export function CollectionBrowser({
       .then((data) => {
         const row = data.value
         if (gen !== recordGen.current || !row?.id) return
+        rememberPrefetchedRecord(`${dataPath}/${id}`, row)
         setDetailRow((prev) => {
           if (prev?.id && prev.id !== row.id) return prev
           return applyPendingDetailPatches({ ...prev, ...row, banner: row.banner ?? null })
@@ -1891,10 +1904,16 @@ export function CollectionBrowser({
     }
     let cancelled = false
     setDetailAccessDenied(false)
-    void readJson<{ value?: DbRecord }>(`/api/db/read?path=${encodeURIComponent(`${dataPath}/${detailId}`)}`)
+    const recordPath = `${dataPath}/${detailId}`
+    const warmRow = peekPrefetchedRecord(recordPath)
+    if (warmRow?.id) {
+      setDetailRow((prev) => (prev?.id === warmRow.id ? prev : applyPendingDetailPatches(warmRow)))
+    }
+    void readJson<{ value?: DbRecord }>(`/api/db/read?path=${encodeURIComponent(recordPath)}`)
       .then((data) => {
         const row = data.value
         if (cancelled || !row?.id) return
+        rememberPrefetchedRecord(recordPath, row)
         setDetailAccessDenied(false)
         setDetailRow(applyPendingDetailPatches(row))
       })
@@ -3019,6 +3038,18 @@ export function CollectionBrowser({
       setDetailConflict(null)
       setDetailBodyStatus('ready')
       setDetailBodyError('')
+      return
+    }
+    const path = sourceRecordPath(detailRowRef.current, detailId)
+    const warm = peekPrefetchedContent(path)
+    if (warm) {
+      if (Number.isInteger(warm.version)) contentVersions.current.set(path, warm.version!)
+      setDetailBody(warm.value)
+      setDetailDoc(warm.doc)
+      setDetailConflict(null)
+      setDetailBodyStatus('ready')
+      setDetailBodyError('')
+      pullDetailBody()
       return
     }
     setDetailBody(null)

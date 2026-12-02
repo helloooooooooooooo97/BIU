@@ -1,13 +1,15 @@
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   clearScopedStorage,
+  flushDeferredStorageWrites,
   getTrackedScopedStorageKeys,
   readStorageJson,
   readStorageString,
   removeStorageKey,
   writeStorageJson,
   writeStorageString,
+  writeStorageStringDeferred,
 } from './client-storage.ts'
 
 test('client-storage reads/writes strings and JSON safely and clears workspace-scoped keys', () => {
@@ -52,4 +54,34 @@ test('client-storage namespaces workspace-scoped keys by active biu.workspaceId'
 
   clearScopedStorage()
   removeStorageKey('biu.workspaceId', 'session')
+})
+
+test('writeStorageString skips redundant identical writes and writeStorageStringDeferred coalesces bursts', () => {
+  removeStorageKey('biu.test.noop')
+  removeStorageKey('biu.test.drag')
+  const setSpy = vi.spyOn(Storage.prototype, 'setItem')
+  try {
+    assert.equal(writeStorageString('biu.test.noop', 'v1'), true)
+    assert.equal(writeStorageString('biu.test.noop', 'v1'), true)
+    assert.equal(setSpy.mock.calls.length, 1)
+    assert.equal(writeStorageString('biu.test.noop', 'v2'), true)
+    assert.equal(setSpy.mock.calls.length, 2)
+
+    vi.useFakeTimers()
+    setSpy.mockClear()
+    for (let i = 0; i < 20; i += 1) {
+      writeStorageStringDeferred('biu.test.drag', String(i), { delayMs: 120 })
+    }
+    assert.equal(setSpy.mock.calls.length, 0)
+    assert.equal(readStorageString('biu.test.drag'), '19')
+    vi.advanceTimersByTime(125)
+    assert.equal(setSpy.mock.calls.length, 1)
+    assert.equal(readStorageString('biu.test.drag'), '19')
+  } finally {
+    flushDeferredStorageWrites()
+    vi.useRealTimers()
+    setSpy.mockRestore()
+    removeStorageKey('biu.test.noop')
+    removeStorageKey('biu.test.drag')
+  }
 })

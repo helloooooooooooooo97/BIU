@@ -1797,13 +1797,19 @@ body.is-col-reordering,body.is-col-reordering *{cursor:grabbing!important;user-s
 .fsdb-member-grants li em{flex:none;color:var(--biu-color-text-subtle);font-size:var(--biu-font-size-2);font-style:normal}
 `
 
+let fsdbStyleEl: HTMLStyleElement | null = null
+
 export function ensureFsdbStyle() {
   if (typeof document === 'undefined') return
+  if (fsdbStyleEl?.isConnected) return
   let style = document.getElementById(STYLE_ID) as HTMLStyleElement | null
   if (!style) {
     style = document.createElement('style')
     style.id = STYLE_ID
+    style.textContent = CSS
     document.head.appendChild(style)
+  } else if (!style.textContent) {
+    style.textContent = CSS
   }
-  if (style.textContent !== CSS) style.textContent = CSS
+  fsdbStyleEl = style
 }

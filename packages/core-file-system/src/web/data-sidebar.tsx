@@ -29,6 +29,7 @@ import { DATA_COLLECTION_PATH, TRASH_COLLECTION_PATH, WORKSPACE_MEMBERS_COLLECTI
 import { dataSidebarKind, isRecordTreeCollection, sortDataCollections } from './database-path.ts'
 import { rememberInspectorWorkingView } from './inspector-db-route.ts'
 import { readJson } from './db-client.ts'
+import { cancelRecordPrefetch, prefetchRecordNow, scheduleRecordPrefetch } from './record-prefetch.ts'
 import { paintCollectionViews } from './collection-nav.ts'
 import { canDeleteSavedView, canRemoveCollectionView, normalizeSavedView, type SavedView } from './saved-view.ts'
 import { useMemberDirectory } from './person-cell.tsx'
@@ -1175,6 +1176,9 @@ export const DataSidebar = memo(function DataSidebar({
                                 type="button"
                                 className="min-w-0 flex-1 truncate border-0 bg-transparent p-0 text-left font-medium text-inherit"
                                 title={label}
+                                onPointerEnter={() => scheduleRecordPrefetch(`${table.path}/${item.recordId}`)}
+                                onPointerLeave={() => cancelRecordPrefetch(`${table.path}/${item.recordId}`)}
+                                onPointerDown={() => prefetchRecordNow(`${table.path}/${item.recordId}`)}
                                 onClick={() => {
                                   if (!view) return
                                   openRecord(table.path, view, item.recordId, {

@@ -2,6 +2,7 @@ import { apiFetch } from '@biu/biu-ui/api-client'
 import { useEffect, useState } from 'react'
 import type { DbRecord } from '@biu/type-file-system'
 import { FSDB_CHANGE_EVENT, parseFsdbChange, type FsdbChangeDetail } from '@biu/type-file-system'
+import { subscribeEntity, upsertEntity } from './entity-store.ts'
 import { hydrateRecordViewCatalog } from './record-view-catalog.ts'
 
 export async function readDbRecord(path: string): Promise<DbRecord | null> {
@@ -34,20 +35,27 @@ export function useLiveDbRecord(collectionPath: string, record: DbRecord) {
   useEffect(() => {
     if (!collectionPath || !recordId) return
     let gone = false
+    const want = `${collectionPath}/${recordId}`
+    // 跨分屏 0ms 瞬时同步：任一面板写入/乐观更新同一条记录时直接推送，无需等待二次 HTTP 拉取
+    const unsubEntity = subscribeEntity(want, (row) => {
+      if (gone || !row?.id || row.id !== recordId) return
+      setLive((prev) => ({ ...prev, ...row }))
+    })
     const pull = () => {
-      void readDbRecord(`${collectionPath}/${recordId}`).then((row) => {
+      void readDbRecord(want).then((row) => {
         if (gone || !row?.id || row.id !== recordId) return
+        upsertEntity(want, row)
         setLive((prev) => ({ ...prev, ...row }))
       })
     }
     const onChange = (event: Event) => {
       const change = parseFsdbChange(event)
-      const want = `${collectionPath}/${recordId}`
       if (change.scope === 'views') {
         if (!change.path || change.path !== want) return
         void readDbRecord(want).then((row) => {
           if (gone || !row?.id || row.id !== recordId) return
           hydrateRecordViewCatalog(collectionPath, recordId, row)
+          upsertEntity(want, row)
           setLive((prev) => ({
             ...prev,
             views: row.views,
@@ -64,6 +72,7 @@ export function useLiveDbRecord(collectionPath: string, record: DbRecord) {
     window.addEventListener(FSDB_CHANGE_EVENT, onChange)
     return () => {
       gone = true
+      unsubEntity()
       window.removeEventListener(FSDB_CHANGE_EVENT, onChange)
     }
   }, [collectionPath, recordId])

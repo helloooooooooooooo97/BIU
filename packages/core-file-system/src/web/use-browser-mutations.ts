@@ -31,6 +31,7 @@ import { createdRowGroupKey, placeCreatedRow } from './group-insert.ts'
 import { setViaDataCrumbs } from './data-chrome.ts'
 import { PAGES_COLLECTION_PATH, TRASH_COLLECTION_PATH } from './database-path.ts'
 import { HttpError, invalidateListReads, readJson } from './db-client.ts'
+import { invalidatePrefetchedRecord, patchPrefetchedRecord } from './record-prefetch.ts'
 import {
   parentFieldKey,
   parseTagFlatColumnKey,
@@ -400,6 +401,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
             async () => initialRow,
             async (patch) => {
               if (dataPathRef.current === dataPath) {
+                patchPrefetchedRecord(path, patch)
                 mapListedRecords((item) => (item.id === row.id ? overlayListedRow(item, { ...item, ...patch }) : item))
                 setDetailRow((prev) => (prev?.id === row.id ? overlayListedRow(prev, { ...prev, ...patch }) : prev))
               }
@@ -410,6 +412,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
               })
               const next = data.value
               if (!next) throw new Error('保存失败：服务端没有返回记录')
+              patchPrefetchedRecord(path, next)
               if (dataPathRef.current === dataPath) {
                 const displayed = next.id === row.id ? next : overlayListedRow(row, { ...next, id: row.id })
                 const merge = (item: DbRecord) => (item.id === row.id ? overlayListedRow(item, displayed) : item)
@@ -635,8 +638,14 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
   }
 
   async function executeDeleteRecord(row: DbRecord) {
+    const target = sourceDeleteTarget(row)
+    const rowsById = new Map(itemsRef.current.map((item) => [String(item.id), item]))
+    // 0ms 乐观删除：点击删除立即关闭详情并移出当前行，失败时自动回滚刷新
+    if (!embed) onCloseRecord?.()
+    dropListedRecords([String(row.id)])
+    invalidatePrefetchedRecord(`${target.path}/${target.id}`)
+    invalidatePrefetchedRecord(`${dataPath}/${row.id}`)
     try {
-      const target = sourceDeleteTarget(row)
       let res: { path?: string; ids?: string[] } | undefined
       if (dataPath === TRASH_COLLECTION_PATH) {
         res = await readJson<{ path?: string; ids?: string[] }>('/api/db/action', {
@@ -661,8 +670,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
           ),
         ]),
       ]
-      if (!embed) onCloseRecord?.()
-      dropListedRecords(dropIds)
+      if (dropIds.length > 1) dropListedRecords(dropIds)
       publishListedMutation({
         path: dataPath,
         op: 'remove',
@@ -671,7 +679,6 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
         total: totalRef.current,
       })
       if (dataPath !== TRASH_COLLECTION_PATH) {
-        const rowsById = new Map(itemsRef.current.map((item) => [String(item.id), item]))
         const deletedRows = returnedSourceIds.map((id) => {
           const hit = rowsById.get(dataPath === target.path ? id : trashRecordId(target.path, id))
           return hit ? { ...hit, id } : { ...(id === target.id ? row : { title: id }), id }
@@ -680,15 +687,24 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
       }
       announceListChange()
       quietUntil.current = 0
-      await reload({ force: true })
+      void reload({ force: true })
     } catch (err) {
       setError(String(err))
+      quietUntil.current = 0
+      await reload({ force: true })
     }
   }
 
   async function executeDeleteRecords(ids: string[]) {
+    const rowsById = new Map(itemsRef.current.map((item) => [String(item.id), item]))
+    const initialGone = new Set(ids.map(String))
+    const initialDeletedRows = itemsRef.current.filter((row) => initialGone.has(String(row.id)))
+    // 0ms 乐观批量删除：立即清空勾选项并移出列表，服务端返回级联子记录后再补删
+    if (!embed && detailId && initialGone.has(String(detailId))) onCloseRecord?.()
+    setPickedIds([])
+    dropListedRecords(ids)
+    for (const id of ids) invalidatePrefetchedRecord(`${dataPath}/${id}`)
     try {
-      const rowsById = new Map(itemsRef.current.map((item) => [String(item.id), item]))
       const extraDropIds = new Set<string>(ids.map(String))
       const deletedByTable = new Map<string, Set<string>>()
       if (dataPath === TRASH_COLLECTION_PATH) {
@@ -710,6 +726,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
         for (const id of ids) {
           const row = rowsById.get(String(id))
           const target = sourceDeleteTarget(row ?? { id })
+          invalidatePrefetchedRecord(`${target.path}/${target.id}`)
           const bucket = groupedTargets.get(target.path) ?? []
           bucket.push(target.id)
           groupedTargets.set(target.path, bucket)
@@ -737,9 +754,12 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
       const allDropIds = [...extraDropIds]
       const gone = new Set(allDropIds)
       if (!embed && detailId && gone.has(String(detailId))) onCloseRecord?.()
-      const deletedRows = itemsRef.current.filter((row) => gone.has(String(row.id)))
-      setPickedIds([])
-      dropListedRecords(allDropIds)
+      const extraOnly = allDropIds.filter((id) => !initialGone.has(id))
+      if (extraOnly.length) dropListedRecords(extraOnly)
+      const deletedRows = [
+        ...initialDeletedRows,
+        ...itemsRef.current.filter((row) => !initialGone.has(String(row.id)) && gone.has(String(row.id))),
+      ]
       publishListedMutation({
         path: dataPath,
         op: 'remove',
@@ -767,7 +787,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
       }
       announceListChange()
       quietUntil.current = 0
-      await reload({ force: true })
+      void reload({ force: true })
     } catch (err) {
       setError(String(err))
       quietUntil.current = 0

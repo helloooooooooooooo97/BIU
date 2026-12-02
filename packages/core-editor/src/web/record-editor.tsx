@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { loadRecordLayouts, useActiveRecordLayout } from '@biu/core-file-system/record-layouts'
 import { hydrateRecordViewCatalog, useRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
 import { recordContentFallback } from '@biu/core-file-system/database-ui'
@@ -6,12 +6,12 @@ import { HeadlessPopover } from '@biu/biu-ui'
 import type { SourceEditorHandle } from './source-editor.tsx'
 const SourceEditor = lazy(() => import('./source-editor.tsx').then((m) => ({ default: m.SourceEditor })))
 import { restorePageScroll } from './editor-scroll-pin.ts'
-import { PageHostView } from './page-host-view.tsx'
+const PageHostView = lazy(() => import('./page-host-view.tsx').then((m) => ({ default: m.PageHostView })))
 import { ArrowPathIcon, ChatBubbleBottomCenterTextIcon, ChatBubbleLeftRightIcon, SparklesIcon } from '@heroicons/react/16/solid'
 import { EditorContent, useEditor } from '@tiptap/react'
 import { BubbleMenu } from '@tiptap/react/menus'
 import type { Editor } from '@tiptap/core'
-import { NodeSelection, Selection } from '@tiptap/pm/state'
+import { EditorState, NodeSelection, Selection } from '@tiptap/pm/state'
 import type { FsContentProps } from '@biu/type-file-system/ui'
 import {
   isEditorDoc,
@@ -437,14 +437,16 @@ function PageHostShell({
       data-page-path={path || ''}
       tabIndex={-1}
     >
-      <PageHostView
-        record={record}
-        viewId={viewId}
-        markdown={asMarkdown(value)}
-        schema={schema}
-        writable={writable !== false}
-        collectionPath={collectionOf(path)}
-      />
+      <Suspense fallback={null}>
+        <PageHostView
+          record={record}
+          viewId={viewId}
+          markdown={asMarkdown(value)}
+          schema={schema}
+          writable={writable !== false}
+          collectionPath={collectionOf(path)}
+        />
+      </Suspense>
     </div>
   )
 }
@@ -500,10 +502,29 @@ function PageDocEditor({
   const baseDocRef = useRef<EditorDoc | null>(doc && isEditorDoc(doc) ? normalizeEditorDoc(doc).doc : null)
   const sourceMode = useRef(source)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const idleCommitRef = useRef<number | null>(null)
+  const cancelScheduledCommit = () => {
+    let hadPending = false
+    if (timer.current) {
+      clearTimeout(timer.current)
+      timer.current = null
+      hadPending = true
+    }
+    if (idleCommitRef.current != null) {
+      if (typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleCommitRef.current)
+      }
+      idleCommitRef.current = null
+      hadPending = true
+    }
+    return hadPending
+  }
   const locusTimer = useRef<number | undefined>(undefined)
   useEffect(() => () => { if (locusTimer.current) window.clearTimeout(locusTimer.current) }, [])
   const remoteTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const typedAt = useRef(0)
+  const recordIdRef = useRef(record.id)
+  recordIdRef.current = record.id
   const valueRef = useRef(value)
   valueRef.current = value
   const docRef = useRef(doc)
@@ -511,6 +532,7 @@ function PageDocEditor({
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
   const hydratedId = useRef<string | null>(null)
+  const lastHydratedRecordId = useRef<string | null>(null)
   const sourceFind = useRef<SourceEditorHandle>(null)
   const hostRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<Editor | null>(null)
@@ -528,7 +550,7 @@ function PageDocEditor({
   const updateAnchorRef = useRef(comments.updateThreadAnchor)
   updateAnchorRef.current = comments.updateThreadAnchor
 
-  const commitEditorChange = (current: Editor, syncCommentAnchors = false) => {
+  const commitEditorChange = (current: Editor, syncCommentAnchors = false, changeCb = onChangeRef.current) => {
     if (current.isDestroyed || writableRef.current === false) return
     const next = persistEditorMarkdown(current)
     const nextDoc = serializeEditorDoc(current)
@@ -536,7 +558,7 @@ function PageDocEditor({
     if (next === saved.current && nextSig === savedDocSig.current) return
     saved.current = next
     savedDocSig.current = nextSig
-    onChangeRef.current?.(makeEditorContentPayload(next, nextDoc, { baseDoc: baseDocRef.current }))
+    changeCb?.(makeEditorContentPayload(next, nextDoc, { baseDoc: baseDocRef.current }))
     if (syncCommentAnchors) {
       const drifted = collectDriftedCommentAnchors(
         current,
@@ -548,12 +570,14 @@ function PageDocEditor({
     }
   }
 
+  const extensions = useMemo(() => recordEditorExtensions(), [])
+
   const editor = useEditor(
     {
       immediatelyRender: false,
       shouldRerenderOnTransaction: false,
       editable: writable !== false && status !== 'loading' && status !== 'failed',
-      extensions: recordEditorExtensions(),
+      extensions,
       content: doc && isEditorDoc(doc) ? normalizeEditorDoc(doc).doc : '',
       editorProps: {
         attributes: {
@@ -566,9 +590,10 @@ function PageDocEditor({
           if (isFindHotkey(event)) {
             event.preventDefault()
             const { from, to } = view.state.selection
-            patchPageFind(record.id, {
+            const activeRecordId = recordIdRef.current
+            patchPageFind(activeRecordId, {
               open: true,
-              query: from !== to ? view.state.doc.textBetween(from, to) : getPageFind(record.id).query,
+              query: from !== to ? view.state.doc.textBetween(from, to) : getPageFind(activeRecordId).query,
             })
             return true
           }
@@ -608,32 +633,35 @@ function PageDocEditor({
         }, 150)
       },
       onUpdate: ({ editor: current }) => {
-        if (hydratedId.current !== record.id) return
+        if (hydratedId.current !== recordIdRef.current) return
         if (writableRef.current === false) return
         typedAt.current = Date.now()
-        if (timer.current) clearTimeout(timer.current)
+        cancelScheduledCommit()
         timer.current = setTimeout(() => {
           timer.current = null
-          queueMicrotask(() => {
+          const runCommit = () => {
+            idleCommitRef.current = null
             if (current.isDestroyed || writableRef.current === false) return
             commitEditorChange(current, true)
-          })
+          }
+          if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+            idleCommitRef.current = window.requestIdleCallback(runCommit, { timeout: 250 })
+          } else {
+            queueMicrotask(runCommit)
+          }
         }, 400)
       },
       onBlur: ({ editor: current }) => {
-        if (hydratedId.current !== record.id) return
+        if (hydratedId.current !== recordIdRef.current) return
         if (writableRef.current === false) return
-        if (timer.current) {
-          clearTimeout(timer.current)
-          timer.current = null
-        }
+        cancelScheduledCommit()
         queueMicrotask(() => {
           if (current.isDestroyed || writableRef.current === false) return
           commitEditorChange(current, false)
         })
       },
     },
-    [record.id],
+    [],
   )
   editorRef.current = editor ?? null
 
@@ -659,6 +687,10 @@ function PageDocEditor({
 
   useEffect(() => {
     hydratedId.current = null
+    if (remoteTimer.current) {
+      clearTimeout(remoteTimer.current)
+      remoteTimer.current = null
+    }
   }, [record.id])
 
   useEffect(() => {
@@ -668,8 +700,19 @@ function PageDocEditor({
     const incomingSig = incomingDoc ? stableNodeJson(incomingDoc) : ''
     if (hydratedId.current !== record.id) {
       if (status === 'loading' || status === 'failed') return
+      const switchingRecord = lastHydratedRecordId.current !== null && lastHydratedRecordId.current !== record.id
       hydratedId.current = record.id
+      lastHydratedRecordId.current = record.id
       hydrateEditorContent(editor, md, incomingDoc)
+      if (switchingRecord && !editor.isDestroyed) {
+        // 复用 TipTap 实例切换文档时重置 ProseMirror State，确保撤销栈（Cmd+Z）按文档严格隔离，耗时 <1ms
+        editor.view.updateState(
+          EditorState.create({
+            doc: editor.state.doc,
+            plugins: editor.state.plugins,
+          }),
+        )
+      }
       const stamped = persistEditorMarkdown(editor)
       const currentDoc = serializeEditorDoc(editor)
       saved.current = stamped
@@ -739,9 +782,7 @@ function PageDocEditor({
 
   useEffect(() => {
     if (!editor || editor.isDestroyed || !source) return
-    if (!timer.current) return
-    clearTimeout(timer.current)
-    timer.current = null
+    if (!cancelScheduledCommit()) return
     commitEditorChange(editor, false)
   }, [source, editor])
 
@@ -774,19 +815,17 @@ function PageDocEditor({
     editor.setEditable(writable !== false && status !== 'loading' && status !== 'failed')
   }, [editor, writable, status])
 
-  useEffect(
-    () => () => {
-      if (timer.current) {
-        clearTimeout(timer.current)
-        timer.current = null
+  useEffect(() => {
+    const flushOnChange = onChange
+    return () => {
+      if (cancelScheduledCommit()) {
         const current = editorRef.current
         if (current && !current.isDestroyed && writableRef.current !== false) {
-          commitEditorChange(current, false)
+          commitEditorChange(current, false, flushOnChange)
         }
       }
-    },
-    [record.id],
-  )
+    }
+  }, [record.id])
 
   useEffect(() => {
     if (!editor || editor.isDestroyed) return

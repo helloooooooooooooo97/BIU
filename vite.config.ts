@@ -54,9 +54,11 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          // 把 React 核心与 Rollup CJS helper 固定在轻量共享 chunk，避免被吸入 tiptap 等重型异步分包导致首屏强制预加载
+          // 把 React 核心、Rollup CJS helper 与 Vite preload-helper 固定在轻量共享 chunk，
+          // 避免被吸入 tiptap / codemirror / sandbox-compiler 等重型异步分包导致首屏强制预加载
           if (
             id.includes('commonjsHelpers') ||
+            id.includes('vite/preload-helper') ||
             id.includes('/node_modules/react/') ||
             id.includes('/node_modules/react-dom/') ||
             id.includes('/node_modules/scheduler/')
@@ -66,6 +68,8 @@ export default defineConfig({
           if (id.includes('node_modules/@tiptap') || id.includes('node_modules/prosemirror')) return 'tiptap'
           if (id.includes('node_modules/katex')) return 'katex'
           if (id.includes('node_modules/lowlight') || id.includes('node_modules/highlight.js')) return 'highlight'
+          if (id.includes('node_modules/sucrase')) return 'sandbox-compiler'
+          if (id.includes('node_modules/@codemirror') || id.includes('node_modules/@lezer')) return 'codemirror'
         },
       },
     },

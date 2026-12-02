@@ -1,0 +1,223 @@
+import type { DbRecord, FsdbChangeDetail } from '@biu/type-file-system'
+import { isEditorDoc, type EditorDoc } from '@biu/type-file-system/editor-doc'
+import { BoundedMap } from './bounded-map.ts'
+import { readJson } from './db-client.ts'
+import { invalidateEntityPrefix, patchEntity, removeEntity, upsertEntity } from './entity-store.ts'
+import { registerWorkspaceCache } from './workspace-client-store.ts'
+
+export type PrefetchedRecordEntry = {
+  row: DbRecord
+  fetchedAt: number
+}
+
+export type PrefetchedContentEntry = {
+  value: unknown
+  doc: EditorDoc | null
+  version?: number
+  fetchedAt: number
+}
+
+const PREFETCH_MAX = 64
+const PREFETCH_FRESH_MS = 15_000
+const HOVER_DEBOUNCE_MS = 60
+
+const recordCache = new BoundedMap<string, PrefetchedRecordEntry>(PREFETCH_MAX)
+const contentCache = new BoundedMap<string, PrefetchedContentEntry>(PREFETCH_MAX)
+const inflightRecord = new Map<string, Promise<DbRecord | null>>()
+const inflightContent = new Map<string, Promise<PrefetchedContentEntry | null>>()
+const hoverTimers = new Map<string, ReturnType<typeof setTimeout>>()
+let detailChunkWarmed = false
+let cacheGen = 0
+
+registerWorkspaceCache('record-prefetch-cache', () => {
+  cacheGen += 1
+  recordCache.clear()
+  contentCache.clear()
+  inflightRecord.clear()
+  inflightContent.clear()
+  for (const timer of hoverTimers.values()) clearTimeout(timer)
+  hoverTimers.clear()
+})
+
+function normalizeRecordPath(path: string): string {
+  const trimmed = String(path ?? '').trim()
+  if (!trimmed) return ''
+  return trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+}
+
+function isFresh(fetchedAt: number, now = Date.now()): boolean {
+  return now - fetchedAt <= PREFETCH_FRESH_MS
+}
+
+export function rememberPrefetchedRecord(path: string, row: DbRecord) {
+  const key = normalizeRecordPath(path)
+  if (!key || !row?.id) return
+  recordCache.set(key, { row, fetchedAt: Date.now() })
+  upsertEntity(key, row)
+}
+
+export function rememberPrefetchedContent(
+  path: string,
+  payload: { value?: unknown; doc?: unknown; version?: number },
+) {
+  const key = normalizeRecordPath(path)
+  if (!key) return
+  contentCache.set(key, {
+    value: payload.value ?? null,
+    doc: isEditorDoc(payload.doc) ? payload.doc : null,
+    ...(Number.isInteger(payload.version) ? { version: payload.version } : {}),
+    fetchedAt: Date.now(),
+  })
+}
+
+export function peekPrefetchedRecord(path: string, maxAgeMs = PREFETCH_FRESH_MS): DbRecord | null {
+  const key = normalizeRecordPath(path)
+  if (!key) return null
+  const hit = recordCache.get(key)
+  if (!hit) return null
+  if (Date.now() - hit.fetchedAt > maxAgeMs) return null
+  return hit.row
+}
+
+export function peekPrefetchedContent(path: string, maxAgeMs = PREFETCH_FRESH_MS): PrefetchedContentEntry | null {
+  const key = normalizeRecordPath(path)
+  if (!key) return null
+  const hit = contentCache.get(key)
+  if (!hit) return null
+  if (Date.now() - hit.fetchedAt > maxAgeMs) return null
+  return hit
+}
+
+export function patchPrefetchedRecord(path: string, patch: Record<string, unknown>) {
+  const key = normalizeRecordPath(path)
+  if (!key) return
+  patchEntity(key, patch)
+  const hit = recordCache.get(key)
+  if (!hit) return
+  recordCache.set(key, { row: { ...hit.row, ...patch }, fetchedAt: Date.now() })
+}
+
+export function invalidatePrefetchedRecord(path: string) {
+  const key = normalizeRecordPath(path)
+  if (!key) return
+  recordCache.delete(key)
+  contentCache.delete(key)
+  removeEntity(key)
+}
+
+export function invalidatePrefetchedForFsdbChange(change?: FsdbChangeDetail | null) {
+  const rawPath = change && 'path' in change && typeof change.path === 'string' ? change.path : ''
+  const target = normalizeRecordPath(rawPath)
+  if (!target) {
+    recordCache.clear()
+    contentCache.clear()
+    invalidateEntityPrefix('')
+    return
+  }
+  const parts = target.split('/').filter(Boolean)
+  if (parts.length >= 2) {
+    if (change?.scope === 'content') {
+      contentCache.delete(target)
+      return
+    }
+    recordCache.delete(target)
+    contentCache.delete(target)
+    return
+  }
+  const prefix = `${target}/`
+  for (const key of [...recordCache.keys()]) {
+    if (key === target || key.startsWith(prefix)) recordCache.delete(key)
+  }
+  for (const key of [...contentCache.keys()]) {
+    if (key === target || key.startsWith(prefix)) contentCache.delete(key)
+  }
+}
+
+export function prefetchRecordNow(
+  path: string,
+  opts: { includeContent?: boolean } = {},
+) {
+  const key = normalizeRecordPath(path)
+  if (!key || key.split('/').filter(Boolean).length < 2) return
+  const startGen = cacheGen
+  if (!detailChunkWarmed && typeof window !== 'undefined') {
+    detailChunkWarmed = true
+    void import('./record-detail.tsx').catch(() => {
+      detailChunkWarmed = false
+    })
+  }
+  const recHit = recordCache.get(key)
+  if ((!recHit || !isFresh(recHit.fetchedAt)) && !inflightRecord.has(key)) {
+    const req = readJson<{ value?: DbRecord }>(`/api/db/read?path=${encodeURIComponent(key)}`)
+      .then((data) => {
+        const row = data?.value
+        if (cacheGen === startGen && row?.id) {
+          rememberPrefetchedRecord(key, row)
+          return row
+        }
+        return null
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (inflightRecord.get(key) === req) inflightRecord.delete(key)
+      })
+    inflightRecord.set(key, req)
+  }
+  if (opts.includeContent !== false) {
+    const bodyHit = contentCache.get(key)
+    if ((!bodyHit || !isFresh(bodyHit.fetchedAt)) && !inflightContent.has(key)) {
+      const req = readJson<{ value?: unknown; doc?: unknown; version?: number }>(
+        `/api/db/content?path=${encodeURIComponent(key)}`,
+      )
+        .then((data) => {
+          if (cacheGen !== startGen) return null
+          rememberPrefetchedContent(key, data ?? {})
+          return contentCache.get(key) ?? null
+        })
+        .catch(() => null)
+        .finally(() => {
+          if (inflightContent.get(key) === req) inflightContent.delete(key)
+        })
+      inflightContent.set(key, req)
+    }
+  }
+}
+
+export function scheduleRecordPrefetch(
+  path: string,
+  opts: { includeContent?: boolean; delayMs?: number } = {},
+) {
+  const key = normalizeRecordPath(path)
+  if (!key || key.split('/').filter(Boolean).length < 2) return
+  cancelRecordPrefetch(key)
+  const delay = opts.delayMs ?? HOVER_DEBOUNCE_MS
+  if (delay <= 0) {
+    prefetchRecordNow(key, opts)
+    return
+  }
+  const timer = setTimeout(() => {
+    hoverTimers.delete(key)
+    prefetchRecordNow(key, opts)
+  }, delay)
+  hoverTimers.set(key, timer)
+}
+
+export function cancelRecordPrefetch(path: string) {
+  const key = normalizeRecordPath(path)
+  if (!key) return
+  const timer = hoverTimers.get(key)
+  if (timer) {
+    clearTimeout(timer)
+    hoverTimers.delete(key)
+  }
+}
+
+export function clearRecordPrefetchCache() {
+  cacheGen += 1
+  recordCache.clear()
+  contentCache.clear()
+  inflightRecord.clear()
+  inflightContent.clear()
+  for (const timer of hoverTimers.values()) clearTimeout(timer)
+  hoverTimers.clear()
+}

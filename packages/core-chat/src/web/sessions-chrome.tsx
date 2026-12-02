@@ -694,9 +694,10 @@ export function sessionsChrome(): CollectionChrome {
 
 if (typeof document !== 'undefined') {
   const id = 'biu-sessions-chrome-style'
-  const style = document.getElementById(id) ?? document.createElement('style')
-  style.id = id
-  style.textContent = `
+  if (!document.getElementById(id)) {
+    const style = document.createElement('style')
+    style.id = id
+    style.textContent = `
 .sessions-title-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:var(--biu-font-weight-medium)}
 .fsdb-right-body:has(.fsdb-detail-stage .chat-pane-embed){overflow-x:hidden;overflow-y:auto}
 .fsdb-right-body:has(.fsdb-detail-stage .chat-pane-embed) > .app-pane-in,.inspector-database-page .fsdb-right-body:has(.chat-pane-embed) > .app-pane-in{display:flex;flex-direction:column;flex:1 0 auto;min-height:100%;width:100%;max-width:100%;min-width:0}
@@ -716,5 +717,6 @@ if (typeof document !== 'undefined') {
 .chat-pane-embed-composer{position:sticky;bottom:0;z-index:20;margin-top:auto;width:100%;max-width:100%;min-width:0;box-sizing:border-box;padding:12px 0 calc(1rem + 5px);background:linear-gradient(to bottom,transparent,var(--biu-color-bg) 24%)}
 .chat-pane-embed-composer .composer-stack,.chat-pane-embed-composer .composer-pill{max-width:100%;width:100%;min-width:0;box-sizing:border-box}
 `
-  document.head.appendChild(style)
+    document.head.appendChild(style)
+  }
 }
