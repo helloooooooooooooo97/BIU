@@ -1,25 +1,28 @@
-/** URL = 中心舞台。
- * `/` | `/agents/:id` | `/agents/:id/debug` | 插件 path
- * 数据模块（默认 `/database`）：
- *   `/database` 入口
- *   `/database/:type` 某张表
- *   `/database/:type/view/:viewId` 某个视图
- *   `/database/:type/record/:recordId` 某条记录（无视图时）
- *   `/database/:type/view/:viewId/record/:recordId` 从某个视图打开的记录
- * 旧写法 `/c/` `/v/` `/r/` 仍能解析，写入时改成上面这种。
+/** URL = 工作台主舞台。
+ * `/` | `/w/:workbenchId[/:collection[/view/:viewId][/record/:recordId]]`
+ * `| /agents/:id[/w/:collection[/view/:viewId][/record/:recordId]]`
+ * `| /agents/:id[/debug]` | `/channels/:id` | 插件 path
+ * 兼容旧 `/database/:type[/view/:viewId][/record/:recordId]`（及 `/c/` `/v/` `/r/`）。
  * `:type` 为集合 path 去掉前导 `/` 再 encode（`/pages` → `pages`）。
  */
 import { matchRegisteredModule, type AppModule } from '@biu/web-slots/app-modules'
 
 export type RouteView = 'chat' | 'debug'
 
-export type InspectorCenterKind = 'session' | 'channel' | 'collection-view' | 'record' | 'task' | 'module'
+export type InspectorCenterKind = 'workbench' | 'session' | 'channel' | 'collection-view' | 'record' | 'task' | 'module'
+
+export type WorkbenchContentRoute = {
+  collection: string
+  viewId?: string
+  recordId?: string
+}
 
 export type AppRoute =
   | { kind: 'home' }
   | { kind: 'auth'; mode: 'login' | 'register' }
   | { kind: 'share'; token: string; recordId?: string }
-  | { kind: 'session'; sessionId: string; view: RouteView }
+  | { kind: 'workbench'; workbenchId: string; content?: WorkbenchContentRoute }
+  | { kind: 'session'; sessionId: string; view: RouteView; workbenchContent?: WorkbenchContentRoute }
   | { kind: 'channel'; channelId: string }
   | { kind: 'module'; moduleId: string; path: string }
   | { kind: 'collection-view'; moduleId: string; path: string; collection: string; viewId?: string }
@@ -29,7 +32,77 @@ const DATABASE_FLAT = /^\/(?:c\/)?([^/]+)(?:\/(?:view|v)\/([^/]+)|\/(?:record|r)
 const DATABASE_NESTED_RECORD =
   /^\/(?:c\/)?([^/]+)\/(?:view|v)\/([^/]+)\/(?:record|r)\/([^/]+)$/
 const SESSION_APP = /^\/agents\/([^/]+)(?:\/(chat|debug|trajectory))?$/
+const SESSION_WORKBENCH = /^\/agents\/([^/]+)\/w(\/.+)$/
+const WORKBENCH_APP = /^\/w\/([^/]+)(\/.+)?$/
 const CHANNEL_APP = /^\/channels\/([^/]+)$/
+
+function parseWorkbenchContentSuffix(suffix: string): WorkbenchContentRoute | undefined {
+  const rest = normalizePath(suffix)
+  if (!rest || rest === '/') return undefined
+  const nested = rest.match(DATABASE_NESTED_RECORD)
+  if (nested?.[1] && nested[2] && nested[3]) {
+    return {
+      collection: decodeCollectionSeg(nested[1]),
+      viewId: decodeURIComponent(nested[2]),
+      recordId: decodeURIComponent(nested[3]),
+    }
+  }
+  const flat = rest.match(DATABASE_FLAT)
+  if (!flat?.[1]) return undefined
+  const collection = decodeCollectionSeg(flat[1])
+  const viewId = flat[2] ? decodeURIComponent(flat[2]) : undefined
+  const recordId = flat[3] ? decodeURIComponent(flat[3]) : undefined
+  return {
+    collection,
+    ...(viewId ? { viewId } : {}),
+    ...(recordId ? { recordId } : {}),
+  }
+}
+
+function buildWorkbenchContentSuffix(content?: WorkbenchContentRoute): string {
+  if (!content?.collection || content.collection === '/') return ''
+  const col = encodeCollectionSeg(content.collection)
+  if (!col) return ''
+  if (content.recordId && content.viewId) {
+    return `/${col}/view/${encodeURIComponent(content.viewId)}/record/${encodeURIComponent(content.recordId)}`
+  }
+  if (content.recordId) {
+    return `/${col}/record/${encodeURIComponent(content.recordId)}`
+  }
+  if (content.viewId) {
+    return `/${col}/view/${encodeURIComponent(content.viewId)}`
+  }
+  return `/${col}`
+}
+
+export function workbenchAppPath(workbenchId: string, content?: WorkbenchContentRoute) {
+  const safeId = encodeURIComponent(workbenchId || 'default')
+  return `/w/${safeId}${buildWorkbenchContentSuffix(content)}`
+}
+
+export function sessionWorkbenchPath(sessionId: string, content?: WorkbenchContentRoute) {
+  const base = `/agents/${encodeURIComponent(sessionId)}`
+  const suffix = buildWorkbenchContentSuffix(content)
+  return suffix ? `${base}/w${suffix}` : base
+}
+
+export function parseDbPathToWorkbenchContent(dbPath?: string): WorkbenchContentRoute | undefined {
+  if (!dbPath) return undefined
+  const normalized = normalizePath(dbPath.split('?')[0] || '')
+  if (!normalized || normalized === '/' || normalized === '/database') return undefined
+  const rest = normalized.startsWith('/database/') ? normalized.slice('/database'.length) : normalized
+  return parseWorkbenchContentSuffix(rest)
+}
+
+export function buildDbPathFromWorkbenchContent(content?: WorkbenchContentRoute): string {
+  const suffix = buildWorkbenchContentSuffix(content)
+  return suffix ? `/database${suffix}` : '/database'
+}
+
+export function isWorkbenchAppPath(pathname: string) {
+  const path = normalizePath(pathname)
+  return WORKBENCH_APP.test(path) || SESSION_WORKBENCH.test(path)
+}
 
 export function sessionAppPath(sessionId: string, view: RouteView = 'chat') {
   const base = `/agents/${encodeURIComponent(sessionId)}`
@@ -41,11 +114,24 @@ export function channelAppPath(channelId: string) {
 }
 
 export function isSessionAppPath(pathname: string) {
-  return SESSION_APP.test(normalizePath(pathname))
+  const path = normalizePath(pathname)
+  return SESSION_APP.test(path) || SESSION_WORKBENCH.test(path)
 }
 
 export function isChannelAppPath(pathname: string) {
   return CHANNEL_APP.test(normalizePath(pathname))
+}
+
+function parseWorkbenchApp(path: string): Extract<AppRoute, { kind: 'workbench' }> | null {
+  const match = path.match(WORKBENCH_APP)
+  if (!match?.[1]) return null
+  const workbenchId = decodeURIComponent(match[1])
+  const content = match[2] ? parseWorkbenchContentSuffix(match[2]) : undefined
+  return {
+    kind: 'workbench',
+    workbenchId,
+    ...(content ? { content } : {}),
+  }
 }
 
 function parseChannelApp(path: string): Extract<AppRoute, { kind: 'channel' }> | null {
@@ -58,6 +144,16 @@ function parseChannelApp(path: string): Extract<AppRoute, { kind: 'channel' }> |
 }
 
 function parseSessionApp(path: string): Extract<AppRoute, { kind: 'session' }> | null {
+  const wbMatch = path.match(SESSION_WORKBENCH)
+  if (wbMatch?.[1]) {
+    const content = parseWorkbenchContentSuffix(wbMatch[2] || '')
+    return {
+      kind: 'session',
+      sessionId: decodeURIComponent(wbMatch[1]),
+      view: 'chat',
+      ...(content ? { workbenchContent: content } : {}),
+    }
+  }
   const match = path.match(SESSION_APP)
   if (!match?.[1]) return null
   const segment = match[2]
@@ -125,6 +221,8 @@ export function parseAppPath(pathname: string, plugins: AppModule[] = []): AppRo
   const path = normalizePath(pathname)
   if (path === '/login') return { kind: 'auth', mode: 'login' }
   if (path === '/register' || path === '/signup') return { kind: 'auth', mode: 'register' }
+  const workbench = parseWorkbenchApp(path)
+  if (workbench) return workbench
   const session = parseSessionApp(path)
   if (session) return session
   const channel = parseChannelApp(path)
@@ -152,12 +250,13 @@ export function isKnownAppPath(pathname: string, plugins: AppModule[] = []): boo
   if (path === '/' || path === '/login' || path === '/register' || path === '/signup') return true
   if (/^\/share\/[^/]+(?:\/r\/[^/]+)?$/.test(path)) return true
   if (matchRegisteredModule(path, plugins)) return true
-  return isSessionAppPath(path) || isChannelAppPath(path)
+  return isWorkbenchAppPath(path) || isSessionAppPath(path) || isChannelAppPath(path)
 }
 
 export function buildAppPath(route: AppRoute): string {
   if (route.kind === 'home') return '/'
   if (route.kind === 'auth') return route.mode === 'register' ? '/register' : '/login'
+  if (route.kind === 'workbench') return workbenchAppPath(route.workbenchId, route.content)
   if (route.kind === 'channel') return channelAppPath(route.channelId)
   if (route.kind === 'share') {
     const base = `/share/${encodeURIComponent(route.token)}`
@@ -174,6 +273,9 @@ export function buildAppPath(route: AppRoute): string {
     }
     if (route.viewId) return `${next}/view/${encodeURIComponent(route.viewId)}`
     return next
+  }
+  if (route.workbenchContent) {
+    return sessionWorkbenchPath(route.sessionId, route.workbenchContent)
   }
   return sessionAppPath(route.sessionId, route.view)
 }

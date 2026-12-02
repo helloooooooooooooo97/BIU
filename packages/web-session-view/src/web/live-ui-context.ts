@@ -9,7 +9,8 @@ type LiveView = {
   }
 }
 
-const DATABASE_RECORD = /^\/database\/([^/]+)(?:\/view\/[^/]+)?\/record\/([^/]+)\/?$/
+const DATABASE_RECORD =
+  /^(?:\/database|\/w\/[^/]+|\/agents\/[^/]+\/w)\/([^/]+)(?:\/view\/[^/]+)?\/record\/([^/]+)\/?$/
 
 export function captureLiveUiContext(view: LiveView): LiveUiContext | undefined {
   const state = view.get()

@@ -36,7 +36,17 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import type { Context } from 'cordis'
 import type { SlotProps } from '@biu/web-slots'
 import { bindSnapshot, type SnapshotService } from '@biu/web-snapshot'
-import { bindSessionView, getSidebarPersist, parseAppPath, sessionAppPath, setSidebarPersist, SIDEBAR_PERSIST, type SessionViewService } from '@biu/web-session-view'
+import {
+  bindSessionView,
+  getSidebarPersist,
+  parseAppPath,
+  sessionAppPath,
+  sessionWorkbenchPath,
+  setSidebarPersist,
+  SIDEBAR_PERSIST,
+  workbenchAppPath,
+  type SessionViewService,
+} from '@biu/web-session-view'
 import { bindProjectView, type ProjectViewService } from '@biu/web-slots/project-view'
 import {
   isMascotDancing,
@@ -73,6 +83,7 @@ import { ShellSettingsPublicPlugins } from './shell-settings-public-plugins.tsx'
 import { hydrateWorkspaceProfile } from '@biu/biu-ui/workspace-profile'
 import { getThemeVersion, hydrateTheme, readLayout, subscribeTheme } from './theme.ts'
 import { getWorkspaceProfile, hydratePagePrefs, overlayDataRoute, ShellDataService } from './data-bridge.ts'
+import { getWorkbenchState, WorkbenchService } from './workbench-store.ts'
 import { isGlobalSearchHotkey } from './search-hotkey.ts'
 import { useSlotEntries } from '@biu/web-slots'
 import type { SlotsService } from '@biu/web-slots'
@@ -540,7 +551,8 @@ function Shell(props: SlotProps) {
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [openSearch])
-  const [inspectorOpen, setInspectorOpen] = useState(() => getSidebarPersist(SIDEBAR_PERSIST.inspectorOpen) === '1')
+  // 工作台作为主舞台始终保持开启，不再提供关闭工作台进入纯聊天模式
+  const inspectorOpen = true
   const [chatCollapsed, setChatCollapsed] = useState(() => getSidebarPersist(CHAT_COLLAPSED_PERSIST_KEY) === '1')
   const applyChatCollapsed = useCallback((next: boolean) => {
     setChatCollapsed(next)
@@ -556,7 +568,7 @@ function Shell(props: SlotProps) {
   })
   const layoutSnap = useRef({
     leftPane: true,
-    inspectorVisible: inspectorOpen,
+    inspectorVisible: true,
     inspectorWidth,
     sidebarWidth,
     sidebarCollapsed,
@@ -567,26 +579,15 @@ function Shell(props: SlotProps) {
   const columnResizingRef = useRef(false)
   const columnDragAxisRef = useRef<'sidebar' | 'inspector' | null>(null)
   const endColumnResizeRef = useRef<(patch?: { sidebar?: number; inspector?: number }) => void>(() => { })
-  const inspectorOpenRef = useRef(inspectorOpen)
-  inspectorOpenRef.current = inspectorOpen
-  const applyInspector = useCallback((next: boolean) => {
-    if (next && !leftCanDockRef.current) setLeftDrawerOpen(false)
-    inspectorOpenRef.current = next
-    paintLiveLayoutRef.current({ inspectorOpen: next })
-    setInspectorOpen(next)
-    setSidebarPersist(SIDEBAR_PERSIST.inspectorOpen, next ? '1' : '0')
+  const inspectorOpenRef = useRef(true)
+  inspectorOpenRef.current = true
+  const applyInspector = useCallback((_next: boolean) => {
+    if (!leftCanDockRef.current) setLeftDrawerOpen(false)
+    paintLiveLayoutRef.current({ inspectorOpen: true })
+    setSidebarPersist(SIDEBAR_PERSIST.inspectorOpen, '1')
   }, [])
   const applyInspectorRef = useRef(applyInspector)
   applyInspectorRef.current = applyInspector
-  const closeInspectorOverlay = useCallback(() => {
-    applyInspector(false)
-    requestInspectorClose()
-  }, [applyInspector])
-  const toggleInspector = useCallback(() => {
-    const next = !inspectorOpenRef.current
-    applyInspector(next)
-    if (!next) requestInspectorClose()
-  }, [applyInspector])
   const persistInspectorWidth = useCallback((width: number) => {
     const next = Math.min(INSPECTOR_MAX, Math.max(INSPECTOR_MIN, Math.round(width)))
     layoutSnap.current = commitShellLayoutSnap(layoutSnap.current, { inspectorWidth: next })
@@ -606,28 +607,44 @@ function Shell(props: SlotProps) {
     return () => window.removeEventListener('biu:inspector-width', onWidth)
   }, [persistInspectorWidth])
   useEffect(() => {
-    const persist = (next: boolean) => applyInspector(next)
-    const onOpen = () => persist(true)
-    const onClose = () => persist(false)
-    const onToggle = () => {
-      const next = !inspectorOpenRef.current
-      persist(next)
-      if (!next) queueMicrotask(() => requestInspectorClose())
-    }
+    const onOpen = () => applyInspector(true)
     window.addEventListener('biu:inspector-open', onOpen)
-    window.addEventListener('biu:inspector-close', onClose)
-    window.addEventListener('biu:inspector-toggle', onToggle)
     return () => {
       window.removeEventListener('biu:inspector-open', onOpen)
-      window.removeEventListener('biu:inspector-close', onClose)
-      window.removeEventListener('biu:inspector-toggle', onToggle)
     }
   }, [applyInspector])
   const appRoute = parseAppPath(location.pathname, pluginModules)
   const inspectorVisible = inspectorOpen
-  // 侧栏高亮跟 URL，不跟 store：点一下立刻亮，不等 load 完成
-  const routeSessionId = appRoute.kind === 'session' ? appRoute.sessionId : null
-  const routeChannelId = appRoute.kind === 'channel' ? appRoute.channelId : null
+  // 聊天/频道副舞台状态与主 URL 解耦：工作台 URL (/w/...) 切换时不打断右侧当前会话或频道
+  const [activeChatTarget, setActiveChatTarget] = useState<
+    { kind: 'session'; id?: string } | { kind: 'channel'; id: string }
+  >(() =>
+    appRoute.kind === 'channel'
+      ? { kind: 'channel', id: appRoute.channelId }
+      : appRoute.kind === 'session'
+        ? { kind: 'session', id: appRoute.sessionId }
+        : { kind: 'session' },
+  )
+  useEffect(() => {
+    if (appRoute.kind === 'channel') {
+      setActiveChatTarget({ kind: 'channel', id: appRoute.channelId })
+      applyChatCollapsed(false)
+    } else if (appRoute.kind === 'session') {
+      setActiveChatTarget({ kind: 'session', id: appRoute.sessionId })
+    }
+  }, [appRoute.kind, appRoute.kind === 'channel' ? appRoute.channelId : '', appRoute.kind === 'session' ? appRoute.sessionId : '', applyChatCollapsed])
+  const routeSessionId =
+    appRoute.kind === 'session'
+      ? appRoute.sessionId
+      : activeChatTarget.kind === 'session'
+        ? (activeChatTarget.id ?? sessionId)
+        : null
+  const routeChannelId =
+    appRoute.kind === 'channel'
+      ? appRoute.channelId
+      : activeChatTarget.kind === 'channel'
+        ? activeChatTarget.id
+        : null
   const channelSidebarEntries = useSlotEntries(slots, 'chat-sidebar-channels')
   const channelStageEntries = useSlotEntries(slots, 'channel-stage')
   const agentHref = sessionId ? sessionAppPath(sessionId) : '/'
@@ -680,7 +697,7 @@ function Shell(props: SlotProps) {
   const leftHidden = shellColumns.leftMode === 'hidden' || shellColumns.leftMode === 'none'
   const inspectorOverlay = inspectorVisible && shellColumns.inspectorMode === 'overlay'
   const inspectorFullOverlay = inspectorOverlay && viewportWidth < INSPECTOR_OVERLAY_FULL_BELOW
-  const canCollapseChat = inspectorOnLeft && inspectorVisible && !inspectorOverlay
+  const canCollapseChat = inspectorVisible && !inspectorOverlay
   const chatHidden = canCollapseChat && chatCollapsed
   leftCanDockRef.current = shellColumns.leftCanDock
   inspectorOverlayRef.current = inspectorOverlay
@@ -696,22 +713,17 @@ function Shell(props: SlotProps) {
     if (leftDrawerOpenRef.current && shellColumns.leftMode === 'hidden') setLeftDrawerOpen(false)
   }, [location.pathname, shellColumns.leftMode])
   useEffect(() => {
-    if (!leftDrawerOpen && !inspectorOverlay) return
+    if (!leftDrawerOpen) return
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || settingsOpen || searchOpen || configOpen) return
       if (leftDrawerOpenRef.current) {
         event.preventDefault()
         setLeftDrawerOpen(false)
-        return
-      }
-      if (inspectorOverlayRef.current) {
-        event.preventDefault()
-        closeInspectorOverlay()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [leftDrawerOpen, inspectorOverlay, settingsOpen, searchOpen, configOpen, closeInspectorOverlay])
+  }, [leftDrawerOpen, settingsOpen, searchOpen, configOpen])
   const dragPaintRaf = useRef(0)
   const dragPaintPending = useRef<{ sidebar?: number; inspector?: number }>({})
   const applyPendingColumnDrag = useCallback((patch?: { sidebar?: number; inspector?: number }) => {
@@ -921,19 +933,29 @@ function Shell(props: SlotProps) {
     }
   }, [applyChatCollapsed, location.pathname])
 
-  // 独立数据页 (/database) 已下线：访问旧链接时自动回到会话页并在右侧检查器打开对应数据
+  // 独立数据页 (/database) 已合并进工作台路由：访问旧链接时自动重定向到对应的工作台 URL
   useEffect(() => {
     const reveal = parseLegacyDatabaseReveal(location.pathname)
     if (!reveal) return
-    navigate(agentHref, { replace: true })
-    window.dispatchEvent(new CustomEvent('biu:inspector-reveal', { detail: reveal }))
-  }, [agentHref, location.pathname, navigate])
+    const wbState = getWorkbenchState()
+    const content = {
+      collection: reveal.collection,
+      ...(reveal.viewId ? { viewId: reveal.viewId } : {}),
+      ...(reveal.recordId ? { recordId: reveal.recordId } : {}),
+    }
+    const targetUrl =
+      wbState.mode === 'follow' && sessionId
+        ? sessionWorkbenchPath(sessionId, content)
+        : workbenchAppPath(wbState.activeWorkbenchId || 'default', content)
+    navigate(targetUrl, { replace: true })
+  }, [location.pathname, navigate, sessionId])
 
-  // 单向：URL → sessionView。插件还没挂上时不要把 /database 当成首页。
+  // 单向：URL → sessionView。插件还没挂上时不要把未知模块路径当成首页。
   useEffect(() => {
     const waitingOnNav =
       !navReady &&
       location.pathname !== '/' &&
+      !location.pathname.startsWith('/w/') &&
       !location.pathname.startsWith('/agents/') &&
       !location.pathname.startsWith('/channels/')
     if (waitingOnNav) return
@@ -954,18 +976,35 @@ function Shell(props: SlotProps) {
 
   useEffect(() => {
     const onOpen = (event: Event) => {
-      const sessionId = String((event as CustomEvent<{ sessionId?: string }>).detail?.sessionId ?? '').trim()
-      if (!sessionId) return
-      void sessionView.load(sessionId, { view: 'chat' })
+      const detail = (event as CustomEvent<{ sessionId?: string; keepUrl?: boolean }>).detail
+      const nextId = String(detail?.sessionId ?? '').trim()
+      if (!nextId) return
+      setActiveChatTarget({ kind: 'session', id: nextId })
+      applyChatCollapsed(false)
+      void sessionView.load(nextId, { view: 'chat' })
+      if (detail?.keepUrl) return
       if (isChatPagePath(window.location.pathname)) {
-        navigate(sessionAppPath(sessionId))
+        if (getWorkbenchState().mode !== 'independent') {
+          navigate(sessionAppPath(nextId))
+        }
       } else {
         openOverlayComposer()
       }
     }
+    const onOpenChannel = (event: Event) => {
+      const detail = (event as CustomEvent<{ channelId?: string; keepUrl?: boolean }>).detail
+      const nextChannelId = String(detail?.channelId ?? '').trim()
+      if (!nextChannelId) return
+      setActiveChatTarget({ kind: 'channel', id: nextChannelId })
+      applyChatCollapsed(false)
+    }
     window.addEventListener('biu:open-session', onOpen)
-    return () => window.removeEventListener('biu:open-session', onOpen)
-  }, [navigate, sessionView])
+    window.addEventListener('biu:open-channel', onOpenChannel)
+    return () => {
+      window.removeEventListener('biu:open-session', onOpen)
+      window.removeEventListener('biu:open-channel', onOpenChannel)
+    }
+  }, [applyChatCollapsed, navigate, sessionView])
 
   useEffect(() => {
     const onMissing = (event: Event) => {
@@ -1095,30 +1134,14 @@ function Shell(props: SlotProps) {
           <button
             type="button"
             className="chat-view-header-expand"
-            title="收起聊天"
-            aria-label="收起聊天"
+            title="关闭聊天"
+            aria-label="关闭聊天"
             data-testid="chat-pane-collapse"
             onClick={() => applyChatCollapsed(true)}
           >
-            <ChevronDoubleRightIcon {...chromeIcon} />
+            <XMarkIcon {...chromeIcon} />
           </button>
-        ) : (
-          <button
-            type="button"
-            className={`chat-view-header-expand${inspectorOpen ? ' is-active' : ''}`}
-            title={inspectorOpen ? '收起工作台' : '打开工作台'}
-            aria-label={inspectorOpen ? '收起工作台' : '打开工作台'}
-            aria-pressed={inspectorOpen}
-            data-testid="inspector-toggle"
-            onClick={toggleInspector}
-          >
-            {(inspectorOnLeft ? !inspectorOpen : inspectorOpen) ? (
-              <ChevronDoubleRightIcon {...chromeIcon} />
-            ) : (
-              <ChevronDoubleLeftIcon {...chromeIcon} />
-            )}
-          </button>
-        )}
+        ) : null}
       </div>
     </header>
   )
@@ -1284,9 +1307,9 @@ function Shell(props: SlotProps) {
                     channelId={routeChannelId}
                     leftHidden={leftHidden}
                     expandSidebar={expandSidebar}
-                    inspectorOpen={canCollapseChat ? true : inspectorOpen}
-                    toggleInspector={canCollapseChat ? () => applyChatCollapsed(true) : toggleInspector}
-                    rightToggleTitle={canCollapseChat ? '收起聊天' : undefined}
+                    inspectorOpen
+                    toggleInspector={canCollapseChat ? () => applyChatCollapsed(true) : undefined}
+                    rightToggleTitle={canCollapseChat ? '关闭聊天' : undefined}
                     renderSlot={props.renderSlot}
                   />
                 )
@@ -1316,7 +1339,6 @@ function Shell(props: SlotProps) {
         width={inspectorWidth}
         overlay={inspectorOverlay}
         fullOverlay={inspectorFullOverlay}
-        onCloseOverlay={closeInspectorOverlay}
         onWidthChange={onInspectorWidthChange}
         onWidthLive={onInspectorWidthLive}
         useSessionView={useSessionView}
@@ -1328,6 +1350,9 @@ function Shell(props: SlotProps) {
         onExpandSidebar={expandSidebar}
         chatCollapsed={chatHidden}
         onExpandChat={expandChatPane}
+        locationPathname={location.pathname}
+        locationSearch={location.search}
+        onNavigate={navigate}
         cornerDock={inspectorVisible ? <ShellDockPins useSessionView={useSessionView} inline onExpandChat={expandChatPane} /> : null}
       />
 
@@ -1469,6 +1494,7 @@ function Shell(props: SlotProps) {
 
 export function apply(ctx: Context) {
   new ShellDataService(ctx)
+  new WorkbenchService(ctx)
   const shellProps = {
     useSnapshot: bindSnapshot(ctx.snapshot as SnapshotService),
     useSessionView: bindSessionView(ctx.sessionView as SessionViewService),

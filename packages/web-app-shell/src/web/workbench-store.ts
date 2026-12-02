@@ -1,4 +1,6 @@
 import { useSyncExternalStore } from 'react'
+import { Service, type Context } from 'cordis'
+import { useCordisService } from '@biu/web-slots'
 import { registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
 import { normalizeInspectorBind, type SessionInspectorBind } from '@biu/type-session'
@@ -787,4 +789,39 @@ export function resetWorkbenchStoreForTests() {
   state = null
   pendingAgentTabTarget = null
   emit()
+}
+
+/**
+ * Cordis 4 Service wrapper for workbench state, exposing typed DI (`ctx.workbench`)
+ * and React Context access (`useWorkbenchService()`) while preserving backwards-compatible
+ * module exports during gradual migration.
+ */
+export class WorkbenchService extends Service {
+  constructor(ctx: Context) {
+    super(ctx, 'workbench')
+  }
+
+  getState = getWorkbenchState
+  subscribe = subscribeWorkbenchStore
+  setMode = setWorkbenchMode
+  selectCustomWorkbench = selectCustomWorkbench
+  createCustomWorkbench = createCustomWorkbench
+  renameCustomWorkbench = renameCustomWorkbench
+  deleteCustomWorkbench = deleteCustomWorkbench
+  saveCustomWorkbenchBind = saveCustomWorkbenchBind
+  getCustomWorkbenchBind = getCustomWorkbenchBind
+  closeCustomWorkbenchTab = closeCustomWorkbenchTab
+  duplicateCustomWorkbenchTab = duplicateCustomWorkbenchTab
+  togglePinCustomWorkbenchTab = togglePinCustomWorkbenchTab
+  splitCustomWorkbenchTab = splitCustomWorkbenchTab
+}
+
+export function useWorkbenchService(): WorkbenchService | undefined {
+  return useCordisService<WorkbenchService>('workbench')
+}
+
+declare module 'cordis' {
+  interface Context {
+    workbench: WorkbenchService
+  }
 }
