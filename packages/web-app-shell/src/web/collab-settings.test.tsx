@@ -154,7 +154,12 @@ test('switching spaces opens that space default session url', () => {
 })
 
 test('primary navigation does not call the removed chat overlay setter', () => {
-  const source = readFileSync(resolve(import.meta.dirname, './shell-chrome.tsx'), 'utf8')
+  const source = [
+    readFileSync(resolve(import.meta.dirname, './shell-chrome.tsx'), 'utf8'),
+    readFileSync(resolve(import.meta.dirname, './shell-settings-collab.tsx'), 'utf8'),
+    readFileSync(resolve(import.meta.dirname, './shell-settings-tools.tsx'), 'utf8'),
+    readFileSync(resolve(import.meta.dirname, './shell-notices.tsx'), 'utf8'),
+  ].join('\n')
   assert.doesNotMatch(source, /setChatOverlay/)
   assert.doesNotMatch(source, /window\.confirm/)
   assert.match(source, /settings-member-remove-dialog/)
@@ -233,8 +238,7 @@ test('workspace and member settings are separate and workspace switching stays o
 
 test('account settings are global and workspace switcher lives in the sidebar header', async () => {
   localStorage.setItem('biu.account.token', 'tok')
-  const source = readFileSync(resolve(import.meta.dirname, './shell-chrome.tsx'), 'utf8')
-  const switcherSource = source.slice(source.indexOf('export function ShellWorkspaceSwitcher'), source.indexOf('export function ShellSettingsCollab'))
+  const switcherSource = readFileSync(resolve(import.meta.dirname, './shell-workspace-switcher.tsx'), 'utf8')
   assert.doesNotMatch(switcherSource, /ChevronDownIcon|ChevronUpDownIcon/)
   globalThis.fetch = (async (path: string) => {
     const url = String(path)
@@ -944,11 +948,7 @@ test('transferring workspace owner requires typing workspace name and warns irre
 })
 
 test('ShellWorkspaceSwitcher switches workspace with timeout/cache reset and navigates away from stale URLs', () => {
-  const source = readFileSync(resolve(import.meta.dirname, './shell-chrome.tsx'), 'utf8')
-  const switcherSection = source.slice(
-    source.indexOf('export function ShellWorkspaceSwitcher'),
-    source.indexOf('export function ShellSettingsCollab'),
-  )
+  const switcherSection = readFileSync(resolve(import.meta.dirname, './shell-workspace-switcher.tsx'), 'utf8')
   assert.match(switcherSection, /resetWorkspaceClientCaches\(\)/)
   assert.match(switcherSection, /withSwitchTimeout\(/)
   assert.match(switcherSection, /window\.location\.assign\(defaultSessionPath\(sessions\)\)/)

@@ -37,7 +37,7 @@ test('declares generic module slots, not plugin ids', async () => {
 })
 
 test('update button does not download when already current', () => {
-  const chrome = readFileSync(resolve(import.meta.dirname, './shell-chrome.tsx'), 'utf8')
+  const chrome = readFileSync(resolve(import.meta.dirname, './shell-settings-account.tsx'), 'utf8')
   const shell = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
   assert.match(chrome, /相对于主分支暂时无最新提交版本/)
   assert.match(chrome, /if \(behind <= 0\)/)
@@ -170,7 +170,11 @@ test('settings and session config floats match search chrome', () => {
 
 test('settings appearance toggles day and night themes', () => {
   const shell = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-  const chrome = readFileSync(resolve(import.meta.dirname, './shell-chrome.tsx'), 'utf8')
+  const chrome = [
+    readFileSync(resolve(import.meta.dirname, './shell-settings-account.tsx'), 'utf8'),
+    readFileSync(resolve(import.meta.dirname, './shell-settings-collab.tsx'), 'utf8'),
+    readFileSync(resolve(import.meta.dirname, './shell-settings-tools.tsx'), 'utf8'),
+  ].join('\n')
   const cssDir = resolve(import.meta.dirname, '../../../../web')
   const css = readFileSync(resolve(cssDir, 'style.css'), 'utf8') + readFileSync(resolve(cssDir, 'sidebar.css'), 'utf8')
   const html = readFileSync(resolve(import.meta.dirname, '../../../../index.html'), 'utf8')
@@ -280,7 +284,7 @@ test('settings appearance toggles day and night themes', () => {
 
 test('settings lists an MCP pane for host token and clients', () => {
   const shell = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-  const chrome = readFileSync(resolve(import.meta.dirname, './shell-chrome.tsx'), 'utf8')
+  const chrome = readFileSync(resolve(import.meta.dirname, './shell-settings-tools.tsx'), 'utf8')
   const cssDir = resolve(import.meta.dirname, '../../../../web')
   const css = readFileSync(resolve(cssDir, 'style.css'), 'utf8') + readFileSync(resolve(cssDir, 'sidebar.css'), 'utf8')
   assert.match(shell, /key: 'mcp'/)
@@ -299,7 +303,7 @@ test('settings lists an MCP pane for host token and clients', () => {
 
 test('settings lists search and pick shortcuts', () => {
   const shell = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-  const chrome = readFileSync(resolve(import.meta.dirname, './shell-chrome.tsx'), 'utf8')
+  const chrome = readFileSync(resolve(import.meta.dirname, './shell-settings-tools.tsx'), 'utf8')
   assert.match(shell, /key: 'shortcuts'/)
   assert.match(shell, /ShellSettingsShortcuts/)
   assert.match(chrome, /data-testid="settings-shortcuts"/)
