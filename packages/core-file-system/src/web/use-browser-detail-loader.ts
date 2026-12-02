@@ -1,0 +1,175 @@
+import { useCallback, useRef, type Dispatch, type RefObject, type SetStateAction } from 'react'
+import type { DbRecord } from '@biu/type-file-system'
+import { isEditorDoc, type EditorContentConflictState, type EditorDoc } from '@biu/type-file-system/editor-doc'
+import { overlayListedRow, patchListCacheRecords } from './browser-list-cache.ts'
+import { DATA_COLLECTION_PATH } from './database-path.ts'
+import { invalidateListReads, readJson } from './db-client.ts'
+import { FSDB_DETAIL_REFRESH_EVENT } from './fsdb-events.ts'
+import { rememberPrefetchedContent, rememberPrefetchedRecord } from './record-prefetch.ts'
+import { KeyedSerialQueue, PendingFieldPatchTracker } from './record-write-queue.ts'
+import { pullTags } from './tag-catalog.ts'
+
+export interface UseBrowserDetailLoaderOptions {
+  dataPath: string
+  detailIdRef: RefObject<string | null>
+  detailRowRef: RefObject<DbRecord | null>
+  setDetailRow: Dispatch<SetStateAction<DbRecord | null>>
+  setDetailBody: Dispatch<SetStateAction<unknown>>
+  setDetailDoc: Dispatch<SetStateAction<EditorDoc | null>>
+  setDetailConflict: Dispatch<SetStateAction<EditorContentConflictState | null>>
+  setDetailBodyStatus: Dispatch<SetStateAction<'loading' | 'ready' | 'failed'>>
+  setDetailBodyError: Dispatch<SetStateAction<string>>
+  mapListedRecordsRef: RefObject<(map: (row: DbRecord) => DbRecord) => void>
+}
+
+/**
+ * 无头详情加载与写队列控制器：
+ * 管理详情记录/正文拉取、版本冲突状态、待提交字段补丁覆盖与串行写队列。
+ */
+export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
+  const {
+    dataPath,
+    detailIdRef,
+    detailRowRef,
+    setDetailRow,
+    setDetailBody,
+    setDetailDoc,
+    setDetailConflict,
+    setDetailBodyStatus,
+    setDetailBodyError,
+    mapListedRecordsRef,
+  } = opts
+
+  const pendingFieldTrackerRef = useRef<PendingFieldPatchTracker | null>(null)
+  if (!pendingFieldTrackerRef.current) pendingFieldTrackerRef.current = new PendingFieldPatchTracker()
+
+  const applyPendingDetailPatches = useCallback(
+    (row: DbRecord): DbRecord => pendingFieldTrackerRef.current!.overlay(row, overlayListedRow),
+    [],
+  )
+
+  const contentGen = useRef(0)
+  const contentVersions = useRef(new Map<string, number>())
+  const contentWriteQueueRef = useRef<KeyedSerialQueue | null>(null)
+  if (!contentWriteQueueRef.current) contentWriteQueueRef.current = new KeyedSerialQueue()
+  const fieldWriteQueueRef = useRef<KeyedSerialQueue | null>(null)
+  if (!fieldWriteQueueRef.current) fieldWriteQueueRef.current = new KeyedSerialQueue()
+  const recordGen = useRef(0)
+
+  const sourceRecordPath = useCallback(
+    (row?: DbRecord | null, id = '') => {
+      const table = String(row?.tablePath ?? '').trim()
+      const source = String(row?.sourceId ?? '').trim()
+      if (dataPath === DATA_COLLECTION_PATH && table && source) return `${table}/${source}`
+      return `${dataPath}/${id || row?.id || ''}`
+    },
+    [dataPath],
+  )
+
+  const sourceDeleteTarget = useCallback(
+    (row?: DbRecord | null) => {
+      const table = String(row?.tablePath ?? '').trim()
+      const source = String(row?.sourceId ?? '').trim()
+      if (dataPath === DATA_COLLECTION_PATH && table && source) return { path: table, id: source }
+      return { path: dataPath, id: String(row?.id ?? '') }
+    },
+    [dataPath],
+  )
+
+  const pullDetailBody = useCallback(() => {
+    const id = detailIdRef.current
+    if (!id) {
+      setDetailBody(null)
+      setDetailDoc(null)
+      setDetailConflict(null)
+      setDetailBodyStatus('ready')
+      setDetailBodyError('')
+      return
+    }
+    const path = sourceRecordPath(detailRowRef.current, id)
+    const gen = ++contentGen.current
+    void readJson<{ value?: unknown; doc?: unknown; version?: number }>(
+      `/api/db/content?path=${encodeURIComponent(path)}`,
+      undefined,
+      { fresh: true },
+    )
+      .then((data) => {
+        if (gen !== contentGen.current || contentWriteQueueRef.current!.hasPending(path)) return
+        rememberPrefetchedContent(path, data)
+        if (Number.isInteger(data.version)) contentVersions.current.set(path, data.version!)
+        else contentVersions.current.delete(path)
+        setDetailBody(data.value ?? null)
+        setDetailDoc(isEditorDoc(data.doc) ? data.doc : null)
+        setDetailConflict(null)
+        setDetailBodyStatus('ready')
+        setDetailBodyError('')
+      })
+      .catch((error) => {
+        if (gen !== contentGen.current) return
+        setDetailBody(null)
+        setDetailDoc(null)
+        setDetailBodyStatus('failed')
+        setDetailBodyError(error instanceof Error ? error.message : '正文加载失败')
+      })
+  }, [
+    detailIdRef,
+    detailRowRef,
+    setDetailBody,
+    setDetailBodyError,
+    setDetailBodyStatus,
+    setDetailConflict,
+    setDetailDoc,
+    sourceRecordPath,
+  ])
+
+  const pullDetailRecord = useCallback(() => {
+    const id = detailIdRef.current
+    if (!id) return
+    const gen = ++recordGen.current
+    void readJson<{ value?: DbRecord }>(
+      `/api/db/read?path=${encodeURIComponent(`${dataPath}/${id}`)}`,
+      undefined,
+      { fresh: true },
+    )
+      .then((data) => {
+        const row = data.value
+        if (gen !== recordGen.current || !row?.id) return
+        rememberPrefetchedRecord(`${dataPath}/${id}`, row)
+        setDetailRow((prev) => {
+          if (prev?.id && prev.id !== row.id) return prev
+          return applyPendingDetailPatches({ ...prev, ...row, banner: row.banner ?? null })
+        })
+        mapListedRecordsRef.current((item) => (item.id === row.id ? overlayListedRow(item, row) : item))
+        patchListCacheRecords(dataPath, (item) => (item.id === row.id ? overlayListedRow(item, row) : item))
+      })
+      .catch((error) => {
+        console.warn('[fsdb] pullDetailRecord failed', dataPath, error)
+      })
+  }, [applyPendingDetailPatches, dataPath, detailIdRef, mapListedRecordsRef, setDetailRow])
+
+  const refreshOpenDetail = useCallback(() => {
+    invalidateListReads()
+    void pullTags()
+    pullDetailBody()
+    pullDetailRecord()
+    const id = detailIdRef.current
+    if (id) {
+      window.dispatchEvent(new CustomEvent(FSDB_DETAIL_REFRESH_EVENT, { detail: { path: dataPath, id } }))
+    }
+  }, [dataPath, detailIdRef, pullDetailBody, pullDetailRecord])
+
+  return {
+    pendingFieldTrackerRef,
+    applyPendingDetailPatches,
+    contentGen,
+    contentVersions,
+    contentWriteQueueRef,
+    fieldWriteQueueRef,
+    recordGen,
+    sourceRecordPath,
+    sourceDeleteTarget,
+    pullDetailBody,
+    pullDetailRecord,
+    refreshOpenDetail,
+  }
+}
