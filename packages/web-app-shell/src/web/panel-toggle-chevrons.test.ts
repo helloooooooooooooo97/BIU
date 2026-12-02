@@ -19,7 +19,7 @@ describe('closable workbench (× next to ⋯) and chat collapse chevrons (»)', 
     expect(shell).toMatch(/data-testid="inspector-toggle"/)
     expect(shell).toMatch(/is-chat-collapsed/)
     expect(channelView).toMatch(/<ChevronDoubleRightIcon/)
-    expect(inspector).toMatch(/data-testid="chat-pane-expand"/)
+    expect(inspector).not.toMatch(/data-testid="chat-pane-expand"/)
     expect(inspector).toMatch(/data-testid="inspector-sidebar-expand"/)
   })
 
