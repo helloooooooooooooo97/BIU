@@ -308,47 +308,49 @@ export function apply(ctx: Context) {
       .map((plugin) => `${plugin.id}\0${plugin.web}\0${plugin.enabled}\0${plugin.state}`)
       .sort()
       .join('|')
-  let lastMountKey = ''
-  ctx.snapshot.subscribe(() => {
-    const key = mountKey()
-    if (key === lastMountKey) return
-    lastMountKey = key
-    void sync()
-  })
-  lastMountKey = mountKey()
+  let lastMountKey = mountKey()
   const epKeyOf = () => {
     const ep = getWorkspaceEndpoint()
     return `${ep.mode}|${ep.origin}|${ep.workspaceId}`
   }
   let lastEndpointKey = epKeyOf()
-  const offEndpoint = subscribeWorkspaceEndpoint(() => {
-    const nextKey = epKeyOf()
-    if (nextKey !== lastEndpointKey) {
-      lastEndpointKey = nextKey
-      storeWebRequested.clear()
-    }
-    void sync()
-  })
-  ctx.on('dispose', () => {
-    offEndpoint()
-    storeWebRequested.clear()
-    for (const fiber of forks.values()) {
-      void fiber.dispose().catch(() => undefined)
-    }
-    forks.clear()
-    forkWebs.clear()
-  })
-  if (typeof window !== 'undefined') {
+  ctx.effect(() => {
+    const offSnap = ctx.snapshot.subscribe(() => {
+      const key = mountKey()
+      if (key === lastMountKey) return
+      lastMountKey = key
+      void sync()
+    })
+    const offEndpoint = subscribeWorkspaceEndpoint(() => {
+      const nextKey = epKeyOf()
+      if (nextKey !== lastEndpointKey) {
+        lastEndpointKey = nextKey
+        storeWebRequested.clear()
+      }
+      void sync()
+    })
     const onEnable = (event: Event) => {
       const detail = (event as CustomEvent<{ plugin?: unknown; force?: unknown }>).detail
       const plugin = String(detail?.plugin ?? '').trim()
       if (plugin) storeWebRequested.add(plugin)
       void sync()
     }
-    window.addEventListener('biu:enable-page-block-plugin', onEnable)
-    ctx.on('dispose', () => {
-      window.removeEventListener('biu:enable-page-block-plugin', onEnable)
-    })
-  }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('biu:enable-page-block-plugin', onEnable)
+    }
+    return () => {
+      offSnap()
+      offEndpoint()
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('biu:enable-page-block-plugin', onEnable)
+      }
+      storeWebRequested.clear()
+      for (const fiber of forks.values()) {
+        void fiber.dispose().catch(() => undefined)
+      }
+      forks.clear()
+      forkWebs.clear()
+    }
+  }, 'ui-hub.lifecycle')
   return sync()
 }

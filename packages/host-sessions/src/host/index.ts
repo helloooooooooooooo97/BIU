@@ -382,6 +382,7 @@ export class SessionsService extends Service {
   private cache = new Map<string, SessionRecord>()
   private defaultSessionPromise: Promise<string> | null = null
   private autoRenaming = new Set<string>()
+  private agents?: { isBusy(id: string): boolean; inboxPending(id: string): number }
   /** 视图授权能不能看见这条会话。由数据库在启动时接上。 */
   viewAccess: (id: string, record?: { id?: unknown }) => boolean = () => false
 
@@ -391,11 +392,7 @@ export class SessionsService extends Service {
     } else if (this.cache.size >= MAX_SESSION_CACHE) {
       for (const candidate of this.cache.keys()) {
         if (this.persistTimers.has(candidate)) continue
-        try {
-          if (this.ctx.agents?.isBusy?.(candidate)) continue
-        } catch {
-          /* agents service optional */
-        }
+        if (this.agents?.isBusy?.(candidate)) continue
         this.cache.delete(candidate)
         if (this.cache.size < MAX_SESSION_CACHE) break
       }
@@ -405,6 +402,21 @@ export class SessionsService extends Service {
 
   constructor(ctx: Context) {
     super(ctx, 'sessions')
+    ctx.inject(['agents'], (inner) => {
+      const next = inner.agents as { isBusy(id: string): boolean; inboxPending(id: string): number }
+      this.agents = next
+      return () => {
+        if (this.agents === next) this.agents = undefined
+      }
+    })
+    ctx.effect(() => () => {
+      for (const [id, timer] of this.persistTimers) {
+        clearTimeout(timer)
+        const record = this.cache.get(id)
+        if (record) void this.ctx.sessionStore.save(record).catch(() => undefined)
+      }
+      this.persistTimers.clear()
+    }, 'sessions.persist-timers')
     ctx.inject(['database'], (inner) => {
       inner.database.register(
         sessionsCollection({
@@ -416,20 +428,8 @@ export class SessionsService extends Service {
           create: (opts) => this.create(opts?.id, opts),
           require: (id) => this.require(id),
           setProject: (id, project) => this.setProject(id, project),
-          isBusy: (id) => {
-            try {
-              return Boolean(this.ctx.agents?.isBusy(id))
-            } catch {
-              return false
-            }
-          },
-          inboxPending: (id) => {
-            try {
-              return Number(this.ctx.agents?.inboxPending(id) ?? 0)
-            } catch {
-              return 0
-            }
-          },
+          isBusy: (id) => Boolean(this.agents?.isBusy(id)),
+          inboxPending: (id) => Number(this.agents?.inboxPending(id) ?? 0),
           suggestTitle: (id, messages) => this.suggestTitleFromUserMessages(id, messages),
           sendMessage: (id, text, opts) => this.sendMessage(id, text, opts),
           fork: (id) => this.fork(id),
@@ -541,12 +541,7 @@ export class SessionsService extends Service {
       } finally {
         // 启动修复不应把全库历史会话常驻堆内存，未处于活跃态的会话立即释放
         if (!wasCached && !this.persistTimers.has(id)) {
-          let busy = false
-          try {
-            busy = Boolean(this.ctx.agents?.isBusy?.(id))
-          } catch {
-            busy = false
-          }
+          const busy = Boolean(this.agents?.isBusy?.(id))
           if (!busy) this.cache.delete(id)
         }
       }

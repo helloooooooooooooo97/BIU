@@ -308,6 +308,7 @@ export class SessionViewService extends Service {
       this.ctx.effect(() => off)
     }
     this.ctx.effect(() => () => {
+      if (this.sessionsRefreshTimer != null) clearTimeout(this.sessionsRefreshTimer)
       if (this.recordDetailTimer != null) clearTimeout(this.recordDetailTimer)
       if (this.busyReconcileTimer != null) clearTimeout(this.busyReconcileTimer)
     })

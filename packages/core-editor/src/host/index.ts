@@ -56,6 +56,9 @@ export function apply(ctx: Context) {
       store.open(legacyFile)
     }
     inner.database.register(commentsCollection(store))
+    return () => {
+      store.dispose()
+    }
   })
   const MAX_SANDBOX_SOURCE_BYTES = 512 * 1024
 
