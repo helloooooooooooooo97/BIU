@@ -533,6 +533,21 @@ export function hasPulledSavedViews(collectionPath: string) {
   return Boolean(path) && (pulledAllViews || pulledViewPaths.has(path))
 }
 
+/** Hydrate savedViews cache directly from a BFF `/api/db/view-bootstrap` payload. */
+export function hydrateSavedViewsFromBootstrap(collectionPath: string, rawViews: unknown[]) {
+  const path = String(collectionPath ?? '').trim()
+  if (!path || !Array.isArray(rawViews)) return false
+  if ((writeSeqByPath.get(path) ?? 0) > 0 && pulledViewPaths.has(path)) return false
+  pulledViewPaths.add(path)
+  const incoming = rawViews.map((v) => normalizeSavedView(v as SavedView))
+  const prevServer = serverViews.get(path) ?? []
+  const ranked = rankListedViews(incoming, prevServer)
+  if (JSON.stringify(prevServer) === JSON.stringify(ranked)) return false
+  serverViews.set(path, ranked)
+  emitViewsStoreChange()
+  return true
+}
+
 function viewsPullKey(collectionPaths: readonly string[]) {
   return collectionPaths.map((path) => String(path ?? '').trim()).filter(Boolean).sort().join('\0') || '*'
 }

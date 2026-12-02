@@ -430,6 +430,136 @@ export function registerDatabaseHttpRoutes(
       }
     })
   })
+  ctx.http.route('POST', '/api/db/view-bootstrap', async (route) => {
+    await send(route, async () => {
+      const body = (await route.json()) as {
+        path?: string
+        includeSavedViews?: boolean
+        includeTags?: boolean
+        list?: {
+          q?: string
+          sort?: string
+          dir?: string
+          sorts?: Array<{ field: string; dir: 'asc' | 'desc' }>
+          filter?: Record<string, unknown>
+          treeRoot?: string
+          limit?: number
+          offset?: number
+          columns?: string[]
+          includeSchema?: boolean
+        }
+        grouped?: {
+          q?: string
+          sort?: string
+          dir?: string
+          sorts?: Array<{ field: string; dir: 'asc' | 'desc' }>
+          columns?: string[]
+          includeSchema?: boolean
+          groups?: Array<{
+            key: string
+            filter?: Record<string, unknown>
+            limit?: number
+            offset?: number
+          }>
+        }
+      }
+      const rawPath = String(body?.path ?? '/')
+      const normalizedPath = normalizeCollectionPath(rawPath)
+      const stat = await db.stat(rawPath)
+      const out: Record<string, unknown> = { path: rawPath, stat }
+
+      if (body?.includeSavedViews && normalizedPath && normalizedPath !== '/' && normalizedPath !== VIEWS_COLLECTION_PATH) {
+        try {
+          await requireSavedViewsPath(normalizedPath)
+          ensureSeedsForPath(normalizedPath)
+          out.savedViews = savedViews.clientViewsFor(normalizedPath, currentAccountId())
+        } catch {
+          /* omit savedViews if path is not view-accessible */
+        }
+      }
+
+      if (body?.includeTags) {
+        try {
+          await db.requirePath(TAGS_COLLECTION_PATH, 'resource:read')
+          const allTags = tags.list('')
+          const allowedIds = db.visibleTagIds(
+            allTags.map((item) => item.id),
+            'resource:read',
+          )
+          out.tags = allTags.filter((item) => allowedIds.has(item.id))
+        } catch {
+          /* omit tags if caller lacks tag read permission */
+        }
+      }
+
+      if (body?.list) {
+        const l = body.list
+        const mergedFilter =
+          (l.filter && Object.keys(l.filter).length) || l.treeRoot
+            ? {
+                ...(l.filter ?? {}),
+                ...(l.treeRoot ? { $treeRoot: l.treeRoot } : {}),
+              }
+            : undefined
+        const listRes = await db.list(rawPath, mergedFilter, {
+          q: typeof l.q === 'string' ? l.q : '',
+          sortField: typeof l.sort === 'string' ? l.sort : '',
+          sortDir: l.dir === 'desc' ? 'desc' : 'asc',
+          sorts: Array.isArray(l.sorts) ? l.sorts : undefined,
+          limit: typeof l.limit === 'number' ? l.limit : undefined,
+          offset: typeof l.offset === 'number' ? l.offset : undefined,
+          columns: Array.isArray(l.columns) ? l.columns.filter((c): c is string => typeof c === 'string') : undefined,
+        })
+        if (l.includeSchema === false && listRes && typeof listRes === 'object' && 'schema' in listRes) {
+          const copy = { ...(listRes as Record<string, unknown>) }
+          delete copy.schema
+          out.list = copy
+        } else {
+          out.list = listRes
+        }
+      }
+
+      if (body?.grouped && Array.isArray(body.grouped.groups)) {
+        const g = body.grouped
+        const groups = (g.groups ?? []).slice(0, 120)
+        const q = typeof g.q === 'string' ? g.q : ''
+        const sortField = typeof g.sort === 'string' ? g.sort : ''
+        const sortDir: 'asc' | 'desc' = g.dir === 'desc' ? 'desc' : 'asc'
+        const sorts = Array.isArray(g.sorts) ? g.sorts : undefined
+        const columns = Array.isArray(g.columns) ? g.columns.filter((c): c is string => typeof c === 'string') : undefined
+        const includeSchema = g.includeSchema !== false
+        let sharedSchema: unknown
+        const buckets: Array<{ key: string; items: unknown[]; total: number }> = []
+        for (const group of groups) {
+          const res = (await db.list(rawPath, group.filter && Object.keys(group.filter).length ? group.filter : undefined, {
+            q,
+            sortField,
+            sortDir,
+            sorts,
+            limit: typeof group.limit === 'number' ? group.limit : undefined,
+            offset: typeof group.offset === 'number' ? group.offset : undefined,
+            columns,
+          })) as { items?: unknown[]; total?: number; schema?: unknown }
+          if (includeSchema && sharedSchema === undefined && res.schema !== undefined) {
+            sharedSchema = res.schema
+          }
+          buckets.push({
+            key: String(group.key ?? ''),
+            items: Array.isArray(res.items) ? res.items : [],
+            total: typeof res.total === 'number' ? res.total : Array.isArray(res.items) ? res.items.length : 0,
+          })
+        }
+        out.grouped = {
+          kind: 'grouped' as const,
+          path: rawPath,
+          ...(includeSchema && sharedSchema !== undefined ? { schema: sharedSchema } : {}),
+          buckets,
+        }
+      }
+
+      return out
+    })
+  })
   ctx.http.route('GET', '/api/db/groups', async (route) => {
     await send(route, () => {
       const raw = route.query.get('filter')

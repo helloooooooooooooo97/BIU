@@ -1,7 +1,15 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { apiJson } from '@biu/biu-ui/api-client'
-import { invalidateListReads, listCollection, readJson } from './db-client.ts'
+import {
+  bootstrapCollectionView,
+  invalidateListReads,
+  invalidateStatCache,
+  listCollection,
+  listGroupedCollectionBatch,
+  readJson,
+  statCollection,
+} from './db-client.ts'
 
 test('listCollection shares identical in-flight requests', async () => {
   let calls = 0
@@ -222,6 +230,113 @@ test('invalidateListReads also clears apiJson brief GET hold cache', async () =>
     assert.equal(first.v, 1)
     assert.equal(second.v, 2)
   } finally {
+    invalidateListReads()
+    globalThis.fetch = original
+  }
+})
+
+test('statCollection caches per-path stat and deduplicates concurrent callers', async () => {
+  let calls = 0
+  const original = globalThis.fetch
+  globalThis.fetch = (async () => {
+    calls += 1
+    await new Promise((r) => setTimeout(r, 15))
+    return new Response(JSON.stringify({ kind: 'collection', label: '插件' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }) as typeof fetch
+  try {
+    invalidateStatCache()
+    const [a, b] = await Promise.all([
+      statCollection<{ label: string }>('/plugins'),
+      statCollection<{ label: string }>('/plugins'),
+    ])
+    const c = await statCollection<{ label: string }>('/plugins')
+    assert.equal(calls, 1)
+    assert.equal(a.label, '插件')
+    assert.equal(b.label, '插件')
+    assert.equal(c.label, '插件')
+  } finally {
+    invalidateStatCache()
+    globalThis.fetch = original
+  }
+})
+
+test('listGroupedCollectionBatch deduplicates identical POST requests and clears on invalidateListReads', async () => {
+  let calls = 0
+  const original = globalThis.fetch
+  globalThis.fetch = (async () => {
+    calls += 1
+    await new Promise((r) => setTimeout(r, 15))
+    return new Response(JSON.stringify({ buckets: [{ key: 'a', items: [{ id: '1' }], total: 1 }] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }) as typeof fetch
+  try {
+    invalidateListReads()
+    const opts = { path: '/plugins', groups: [{ key: 'a', filters: { status: 'a' }, limit: 20, offset: 0 }] }
+    const [r1, r2] = await Promise.all([listGroupedCollectionBatch(opts), listGroupedCollectionBatch(opts)])
+    const r3 = await listGroupedCollectionBatch(opts)
+    assert.equal(calls, 1)
+    assert.equal(r1.buckets[0]?.total, 1)
+    assert.equal(r2.buckets[0]?.total, 1)
+    assert.equal(r3.buckets[0]?.total, 1)
+
+    invalidateListReads()
+    await listGroupedCollectionBatch(opts)
+    assert.equal(calls, 2)
+  } finally {
+    invalidateListReads()
+    globalThis.fetch = original
+  }
+})
+
+test('bootstrapCollectionView seeds stat cache and gracefully returns null on 404', async () => {
+  let calls = 0
+  const original = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    calls += 1
+    const url = String(input)
+    if (url.includes('/api/db/view-bootstrap') && calls === 1) {
+      return new Response(
+        JSON.stringify({
+          path: '/pages',
+          stat: { kind: 'collection', label: '页面' },
+          savedViews: [],
+          tags: [],
+          list: { items: [{ id: 'p1' }], total: 1 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({ error: 'not found' }), {
+      status: 404,
+      headers: { 'content-type': 'application/json' },
+    })
+  }) as typeof fetch
+  try {
+    invalidateStatCache()
+    invalidateListReads()
+    const boot = await bootstrapCollectionView({
+      path: '/pages',
+      includeSavedViews: true,
+      includeTags: true,
+      list: { limit: 20, offset: 0 },
+    })
+    assert.ok(boot?.list)
+    assert.equal(boot.list.total, 1)
+    // Subsequent statCollection hits seeded cache without a network call
+    const stat = await statCollection<{ label: string }>('/pages')
+    assert.equal(stat.label, '页面')
+    assert.equal(calls, 1)
+
+    // 404 returns null cleanly for fallback
+    const fallback = await bootstrapCollectionView({ path: '/legacy', includeSavedViews: true })
+    assert.equal(fallback, null)
+  } finally {
+    invalidateStatCache()
     invalidateListReads()
     globalThis.fetch = original
   }
