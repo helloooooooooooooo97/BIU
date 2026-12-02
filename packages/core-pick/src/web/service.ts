@@ -1,5 +1,6 @@
-import { useSyncExternalStore } from 'react'
+import { useCallback, useSyncExternalStore } from 'react'
 import { Service, type Context } from 'cordis'
+import { useCordisService } from '@biu/web-slots'
 import { pickKey, dedupePicks, type PickRef } from './types.ts'
 
 export type PickHover = { top: number; left: number; width: number; height: number }
@@ -158,17 +159,27 @@ export class PickService extends Service {
   }
 }
 
+export function usePickService(): PickService | undefined {
+  return useCordisService<PickService>('pick') ?? boundPick
+}
+
+const NOOP_PICK_SUBSCRIBE = () => () => undefined
+const ZERO_PICK_VERSION = () => 0
+
 export function usePickState(pick?: PickService) {
-  useSyncExternalStore(
-    (fn) => (pick ? pick.subscribe(fn) : () => {}),
-    () => pick?.version() ?? 0,
-    () => 0,
+  const resolved = usePickService()
+  const active = pick ?? resolved
+  const subscribe = useCallback(
+    (fn: () => void) => (active ? active.subscribe(fn) : NOOP_PICK_SUBSCRIBE()),
+    [active],
   )
+  const getSnapshot = useCallback(() => active?.version() ?? 0, [active])
+  useSyncExternalStore(subscribe, getSnapshot, ZERO_PICK_VERSION)
   return {
-    picking: pick?.picking ?? false,
-    refs: pick?.refs ?? [],
-    hover: pick?.hover ?? null,
-    marquee: pick?.marquee ?? null,
-    marqueeHits: pick?.marqueeHits ?? [],
+    picking: active?.picking ?? false,
+    refs: active?.refs ?? [],
+    hover: active?.hover ?? null,
+    marquee: active?.marquee ?? null,
+    marqueeHits: active?.marqueeHits ?? [],
   }
 }

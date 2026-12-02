@@ -548,57 +548,57 @@ export class ChannelService {
   }
 
   private wireApprovals() {
-    const approvals = this.ctx.get('approvals') as ApprovalsLike | undefined
-    if (!approvals?.onNotify) return
-    const offNotify = approvals.onNotify((payload) => {
-      if (!payload.channelId || !payload.runId) return
-      const job = this.runLookup.get(payload.runId)
-      if (!job) return
-      const state = this.queues.get(this.queueKey(job.channelId, job.agentId))
-      const ownerName = this.accountLabel(job.agentOwnerId)
-      const invokerName = this.accountLabel(job.invokerId)
-      if (state) {
-        state.status = 'waiting_approval'
-        state.stepLabel = `等待 ${ownerName} 审批 ${payload.name}`
-        this.pushRunEvent(job, state, {
-          ts: Date.now(),
-          kind: 'approval',
-          toolName: payload.name,
-          args: payload.args,
-          approvalId: payload.id,
-          text: `等待 ${ownerName} 审批工具 ${payload.name}`,
+    if (typeof this.ctx.inject !== 'function') return
+    this.ctx.inject(['approvals'], (inner) => {
+      const approvals = (inner as unknown as { approvals?: ApprovalsLike }).approvals
+      if (!approvals?.onNotify) return
+      const offNotify = approvals.onNotify((payload) => {
+        if (!payload.channelId || !payload.runId) return
+        const job = this.runLookup.get(payload.runId)
+        if (!job) return
+        const state = this.queues.get(this.queueKey(job.channelId, job.agentId))
+        const ownerName = this.accountLabel(job.agentOwnerId)
+        const invokerName = this.accountLabel(job.invokerId)
+        if (state) {
+          state.status = 'waiting_approval'
+          state.stepLabel = `等待 ${ownerName} 审批 ${payload.name}`
+          this.pushRunEvent(job, state, {
+            ts: Date.now(),
+            kind: 'approval',
+            toolName: payload.name,
+            args: payload.args,
+            approvalId: payload.id,
+            text: `等待 ${ownerName} 审批工具 ${payload.name}`,
+          })
+        }
+        this.updateRunRow(job.runId, { status: 'waiting_approval' })
+        // 在群里仅对 Agent Owner 弹出 Ephemeral 审批卡
+        const targetOwner = payload.accountId || job.agentOwnerId
+        this.insertMessage({
+          channelId: job.channelId,
+          senderType: 'system',
+          senderId: job.agentId,
+          replyToId: job.originMessageId,
+          text: `${invokerName} 在群里触发了敏感工具 \`${payload.name}\`，仅你可以批准或拒绝。`,
+          mentions: [],
+          traceId: job.runId,
+          ephemeralTo: targetOwner,
+          meta: {
+            kind: 'approval',
+            approvalId: payload.id,
+            toolName: payload.name,
+            args: payload.args,
+            status: 'pending',
+            runId: job.runId,
+            agentId: job.agentId,
+            invokerId: job.invokerId,
+            invokerName,
+          },
         })
-      }
-      this.updateRunRow(job.runId, { status: 'waiting_approval' })
-      // 在群里仅对 Agent Owner 弹出 Ephemeral 审批卡
-      const targetOwner = payload.accountId || job.agentOwnerId
-      this.insertMessage({
-        channelId: job.channelId,
-        senderType: 'system',
-        senderId: job.agentId,
-        replyToId: job.originMessageId,
-        text: `${invokerName} 在群里触发了敏感工具 \`${payload.name}\`，仅你可以批准或拒绝。`,
-        mentions: [],
-        traceId: job.runId,
-        ephemeralTo: targetOwner,
-        meta: {
-          kind: 'approval',
-          approvalId: payload.id,
-          toolName: payload.name,
-          args: payload.args,
-          status: 'pending',
-          runId: job.runId,
-          agentId: job.agentId,
-          invokerId: job.invokerId,
-          invokerName,
-        },
+        this.broadcastActivities(job.channelId, job.workspaceId)
       })
-      this.broadcastActivities(job.channelId, job.workspaceId)
-    })
-    this.disposeCallbacks.push(offNotify)
 
-    if (approvals.onDecide) {
-      const offDecide = approvals.onDecide((payload) => {
+      const offDecide = approvals.onDecide?.((payload) => {
         if (!payload.channelId || !payload.runId) return
         const job = this.runLookup.get(payload.runId)
         if (!job) return
@@ -611,8 +611,12 @@ export class ChannelService {
         this.updateApprovalMessageStatus(job.channelId, payload.id, payload.allow ? 'allowed' : 'denied', payload.accountId)
         this.broadcastActivities(job.channelId, job.workspaceId)
       })
-      this.disposeCallbacks.push(offDecide)
-    }
+
+      return () => {
+        offNotify()
+        offDecide?.()
+      }
+    })
   }
 
   private wireDatabaseChanges() {

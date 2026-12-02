@@ -15,6 +15,7 @@ export {
   useOptionalCordisContext,
   useCordisContext,
   useCordisService,
+  useCordisEvent,
 } from './cordis-react.tsx'
 
 import type { Context } from 'cordis'

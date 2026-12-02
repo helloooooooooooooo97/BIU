@@ -802,7 +802,7 @@ export class WorkbenchService extends Service {
   }
 
   getState = getWorkbenchState
-  subscribe = subscribeWorkbenchStore
+  subscribe = subscribeWorkbenches
   setMode = setWorkbenchMode
   selectCustomWorkbench = selectCustomWorkbench
   createCustomWorkbench = createCustomWorkbench
@@ -812,7 +812,7 @@ export class WorkbenchService extends Service {
   getCustomWorkbenchBind = getCustomWorkbenchBind
   closeCustomWorkbenchTab = closeCustomWorkbenchTab
   duplicateCustomWorkbenchTab = duplicateCustomWorkbenchTab
-  togglePinCustomWorkbenchTab = togglePinCustomWorkbenchTab
+  togglePinCustomWorkbenchTab = toggleCustomWorkbenchTabPin
   splitCustomWorkbenchTab = splitCustomWorkbenchTab
 }
 

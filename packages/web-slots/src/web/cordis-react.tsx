@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useSyncExternalStore, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react'
 import type { Context } from 'cordis'
 
 const CordisReactContext = createContext<Context | null>(null)
@@ -75,4 +75,31 @@ export function useCordisService<T = unknown>(name: string): T | undefined {
     [ctx, name],
   )
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
+/**
+ * 在 React 组件内订阅当前 Cordis Context 上的事件，随组件卸载或 Context 切换自动退订，
+ * 并通过 ref 保持最新回调引用，避免内联 handler 引起反复解绑/重订阅。
+ */
+export function useCordisEvent<TArgs extends unknown[] = unknown[]>(
+  event: string,
+  handler: (...args: TArgs) => void,
+) {
+  const ctx = useContext(CordisReactContext)
+  const handlerRef = useRef(handler)
+  handlerRef.current = handler
+
+  useEffect(() => {
+    if (!ctx) return
+    const off = (
+      ctx as unknown as {
+        on: (name: string, listener: (...args: TArgs) => void) => () => void
+      }
+    ).on(event, (...args: TArgs) => {
+      handlerRef.current(...args)
+    })
+    return () => {
+      off()
+    }
+  }, [ctx, event])
 }

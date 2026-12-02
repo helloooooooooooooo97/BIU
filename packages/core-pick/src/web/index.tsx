@@ -1,10 +1,10 @@
 import type { Context } from 'cordis'
 import type { SlotsService } from '@biu/web-slots'
 import { CursorArrowRaysIcon } from '@heroicons/react/16/solid'
-import { PickService, getPick, usePickState } from './service.ts'
+import { PickService, usePickService, usePickState } from './service.ts'
 import { PickOverlay } from './overlay.tsx'
 
-export { PickService, getPick, usePickState } from './service.ts'
+export { PickService, getPick, usePickService, usePickState } from './service.ts'
 export { formatPicks, formatPick, parsePicks, splitPickStream, dedupePicks, chipLabel, chipCaption, pickKey, pickPreview, pickIdFromText, textPickFromSelection, textPickFromPlain, filePickFromPath, pathLeaf, pickDomAttrs, pickChipAttrs, pickRefFromAttrs, withPickLocus, withHostSource, lineSpanLabel, chipSpanLabel, type PickRef, type PickRangeCell } from './types.ts'
 export { PICK_CLIPBOARD_MIME, rememberPickClipboard, clearPickClipboard, readPickClipboard, isPlainPasteHotkey, markPlainPasteIntent, consumePlainPasteIntent } from './clipboard.ts'
 export { bindEditorTextHost, editorHostFromNode } from './editor-host.ts'
@@ -16,7 +16,7 @@ export const name = 'pick-ui'
 export const inject = ['slots']
 
 function PickToggle() {
-  const pick = getPick()
+  const pick = usePickService()
   const state = usePickState(pick)
   return (
     <button
