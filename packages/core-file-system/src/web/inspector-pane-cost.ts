@@ -33,3 +33,20 @@ export function observePaneActive(node: Element | null | undefined, onActive: ()
   observer.observe(pane, { attributes: true, attributeFilter: ['class'] })
   return () => observer.disconnect()
 }
+
+export const SPLIT_RESIZE_END_EVENT = 'biu:split-resize-end'
+
+const RESIZING_SPLIT_SELECTOR = '.is-resizing, .is-split-resizing'
+
+/** 祖先壳层或工作台分栏正在拖拽调宽/调高时返回 true，期间跳过非关键几何回流测量。 */
+export function isElementInResizingSplit(node: Element | null | undefined): boolean {
+  if (!node) return false
+  return Boolean(node.closest(RESIZING_SPLIT_SELECTOR))
+}
+
+/** 订阅分栏拖拽结束事件，松手后一次性校准被延后的工具栏/表格几何测量。 */
+export function subscribeSplitResizeEnd(onEnd: () => void): () => void {
+  if (typeof window === 'undefined') return () => {}
+  window.addEventListener(SPLIT_RESIZE_END_EVENT, onEnd)
+  return () => window.removeEventListener(SPLIT_RESIZE_END_EVENT, onEnd)
+}

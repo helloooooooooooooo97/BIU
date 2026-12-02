@@ -506,16 +506,34 @@ function SplitBranchContainer({
     document.body.style.cursor = isRow ? 'col-resize' : 'row-resize'
     document.body.style.userSelect = 'none'
 
+    let raf = 0
+    let lastRatio = branch.ratio
+    let hasMoved = false
+    const apply = () => {
+      raf = 0
+      onRatioChange(branch.id, lastRatio)
+    }
     const onMove = (moveEvent: PointerEvent) => {
       const pos = isRow ? moveEvent.clientX - rect.left : moveEvent.clientY - rect.top
-      onRatioChange(branch.id, clampSplitRatio(pos / total))
+      lastRatio = clampSplitRatio(pos / total)
+      hasMoved = true
+      if (typeof requestAnimationFrame !== 'function') {
+        apply()
+      } else if (!raf) {
+        raf = requestAnimationFrame(apply)
+      }
     }
     const onUp = () => {
+      if (raf && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(raf)
+        raf = 0
+      }
       document.body.style.removeProperty('cursor')
       document.body.style.removeProperty('user-select')
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
+      if (hasMoved) onRatioChange(branch.id, lastRatio)
     }
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
@@ -567,10 +585,16 @@ export function WorkbenchSplitDividers({
   dividers,
   stageRef,
   onRatioChange,
+  onRatioLive,
+  onResizeStart,
+  onResizeEnd,
 }: {
   dividers: SplitDividerLayout[]
   stageRef: RefObject<HTMLDivElement | null>
   onRatioChange: (branchId: string, ratio: number) => void
+  onRatioLive?: (branchId: string, ratio: number) => void
+  onResizeStart?: () => void
+  onResizeEnd?: (branchId?: string, ratio?: number) => void
 }) {
   const startResize = (divider: SplitDividerLayout) => (event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault()
@@ -589,17 +613,42 @@ export function WorkbenchSplitDividers({
 
     document.body.style.cursor = isRow ? 'col-resize' : 'row-resize'
     document.body.style.userSelect = 'none'
+    onResizeStart?.()
 
+    let raf = 0
+    let lastRatio = DEFAULT_SPLIT_RATIO
+    let hasMoved = false
+    const applyLive = () => {
+      raf = 0
+      if (onRatioLive) onRatioLive(divider.branchId, lastRatio)
+      else onRatioChange(divider.branchId, lastRatio)
+    }
     const onMove = (moveEvent: PointerEvent) => {
       const pos = (isRow ? moveEvent.clientX : moveEvent.clientY) - branchStart
-      onRatioChange(divider.branchId, clampSplitRatio(pos / branchTotal))
+      lastRatio = clampSplitRatio(pos / branchTotal)
+      hasMoved = true
+      if (typeof requestAnimationFrame !== 'function') {
+        applyLive()
+      } else if (!raf) {
+        raf = requestAnimationFrame(applyLive)
+      }
     }
     const onUp = () => {
+      if (raf && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(raf)
+        raf = 0
+      }
       document.body.style.removeProperty('cursor')
       document.body.style.removeProperty('user-select')
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
+      if (hasMoved) {
+        if (onResizeEnd) onResizeEnd(divider.branchId, lastRatio)
+        else onRatioChange(divider.branchId, lastRatio)
+      } else {
+        onResizeEnd?.()
+      }
     }
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)

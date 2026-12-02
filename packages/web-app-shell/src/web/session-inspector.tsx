@@ -143,6 +143,32 @@ function writeStoredSplitTree(contextKey: string, tree: SplitNode) {
   }
 }
 
+function paintLiveSplitLayout(stage: HTMLElement | null, tree: SplitNode) {
+  if (!stage) return
+  const layout = computeSplitLayout(tree)
+  for (const { leaf, rect } of layout.leaves) {
+    const leafEl = stage.querySelector<HTMLElement>(`:scope > .inspector-split-leaf[data-leaf-id="${leaf.id}"]`)
+    if (!leafEl) continue
+    leafEl.style.left = `${(rect.left * 100).toFixed(4)}%`
+    leafEl.style.top = `${(rect.top * 100).toFixed(4)}%`
+    leafEl.style.width = `${(rect.width * 100).toFixed(4)}%`
+    leafEl.style.height = `${(rect.height * 100).toFixed(4)}%`
+  }
+  for (const divider of layout.dividers) {
+    const sashEl = stage.querySelector<HTMLElement>(`:scope > .inspector-split-sash[data-split-id="${divider.branchId}"]`)
+    if (!sashEl) continue
+    if (divider.direction === 'row') {
+      sashEl.style.left = `${(divider.position * 100).toFixed(4)}%`
+      sashEl.style.top = `${(divider.branchRect.top * 100).toFixed(4)}%`
+      sashEl.style.height = `${(divider.branchRect.height * 100).toFixed(4)}%`
+    } else {
+      sashEl.style.top = `${(divider.position * 100).toFixed(4)}%`
+      sashEl.style.left = `${(divider.branchRect.left * 100).toFixed(4)}%`
+      sashEl.style.width = `${(divider.branchRect.width * 100).toFixed(4)}%`
+    }
+  }
+}
+
 export const InspectorStagePane = memo(function InspectorStagePane({
   paneId,
   active,
@@ -1331,6 +1357,29 @@ export const SessionInspector = memo(function SessionInspector({
     [],
   )
 
+  const handleSplitResizeStart = useCallback(() => {
+    splitStageRef.current?.classList.add('is-split-resizing')
+  }, [])
+
+  const handleSplitRatioLive = useCallback((branchId: string, ratio: number) => {
+    const nextTree = setSplitRatio(splitTreeRef.current, branchId, ratio)
+    if (nextTree === splitTreeRef.current) return
+    splitTreeRef.current = nextTree
+    paintLiveSplitLayout(splitStageRef.current, nextTree)
+  }, [])
+
+  const handleSplitResizeEnd = useCallback((branchId?: string, ratio?: number) => {
+    splitStageRef.current?.classList.remove('is-split-resizing')
+    let nextTree = splitTreeRef.current
+    if (branchId && typeof ratio === 'number' && Number.isFinite(ratio)) {
+      nextTree = setSplitRatio(nextTree, branchId, ratio)
+      splitTreeRef.current = nextTree
+    }
+    setSplitTreeState(nextTree)
+    writeStoredSplitTree(contextKeyRef.current, nextTree)
+    window.dispatchEvent(new Event('biu:split-resize-end'))
+  }, [])
+
   tabActionsRef.current.setTab = setTab
   tabActionsRef.current.close = closeOpenedTab
 
@@ -1879,6 +1928,7 @@ export const SessionInspector = memo(function SessionInspector({
             return (
               <section
                 key={leaf.id}
+                data-leaf-id={leaf.id}
                 className={`inspector-split-leaf is-flat${splitActive ? '' : ' is-single'}${isFocused ? ' is-focused' : ''}`}
                 data-testid={splitActive ? `inspector-split-leaf-${leaf.id}` : undefined}
                 data-focused={splitActive ? (isFocused ? 'true' : 'false') : undefined}
@@ -1958,6 +2008,9 @@ export const SessionInspector = memo(function SessionInspector({
               dividers={splitLayout.dividers}
               stageRef={splitStageRef}
               onRatioChange={handleSplitRatioChange}
+              onRatioLive={handleSplitRatioLive}
+              onResizeStart={handleSplitResizeStart}
+              onResizeEnd={handleSplitResizeEnd}
             />
           ) : null}
         </div>

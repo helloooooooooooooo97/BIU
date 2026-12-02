@@ -850,7 +850,9 @@ function Shell(props: SlotProps) {
     }
     columnDragAxisRef.current = null
     columnResizingRef.current = false
+    shellRef.current?.classList.remove('is-resizing')
     setColumnResizing(false)
+    window.dispatchEvent(new Event('biu:split-resize-end'))
   }, [flushColumnDrag, persistInspectorWidth, persistSidebar])
   endColumnResizeRef.current = endColumnResize
   const paintLiveLayout = useCallback((patch: { inspectorOpen?: boolean; sidebarCollapsed?: boolean; sidebarWidth?: number }) => {
@@ -885,12 +887,14 @@ function Shell(props: SlotProps) {
         if (target.closest('.app-side-bar.is-narrow')) return
         columnDragAxisRef.current = 'sidebar'
         columnResizingRef.current = true
+        shellRef.current?.classList.add('is-resizing')
         setColumnResizing(true)
         return
       }
       if (target.closest('.inspector-resize')) {
         columnDragAxisRef.current = 'inspector'
         columnResizingRef.current = true
+        shellRef.current?.classList.add('is-resizing')
         setColumnResizing(true)
       }
     }

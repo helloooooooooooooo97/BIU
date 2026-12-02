@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { isElementInInactivePane, observePaneActive } from './inspector-pane-cost.ts'
 import { TABLE_COL_VIEWPORT_FALLBACK, tableColumnSlice } from './table-window.ts'
 
 export function useTableColumnViewport(options: {
@@ -9,6 +10,8 @@ export function useTableColumnViewport(options: {
   // Start conservatively wide until the parent-owned wrap ref is available; never expose a first-frame spacer.
   const [viewport, setViewport] = useState(() => ({ left: 0, width: typeof window === 'undefined' ? TABLE_COL_VIEWPORT_FALLBACK : window.innerWidth }))
   const actualViewport = useRef(viewport)
+  const committedViewport = useRef(viewport)
+  committedViewport.current = viewport
   const [interacted, setInteracted] = useState<string | null>(null)
   const offsets = useMemo(() => {
     const values = [0]
@@ -20,34 +23,58 @@ export function useTableColumnViewport(options: {
     const wrap = options.wrapRef.current, table = options.tableRef.current
     if (!wrap || !table) return
     let width = 0
+    let readRaf = 0
+    let cachedGutter: number | null = null
     const read = () => {
-      const gutter = parseFloat(getComputedStyle(wrap).getPropertyValue('--fsdb-check-gutter')) || 0
-      width = Math.max(1, wrap.clientWidth - gutter)
+      readRaf = 0
+      if (isElementInInactivePane(wrap)) return
+      if (cachedGutter === null) {
+        cachedGutter = parseFloat(getComputedStyle(wrap).getPropertyValue('--fsdb-check-gutter')) || 0
+      }
+      width = Math.max(1, wrap.clientWidth - cachedGutter)
       scroll()
+    }
+    const scheduleRead = () => {
+      if (isElementInInactivePane(wrap)) return
+      if (typeof requestAnimationFrame !== 'function') {
+        read()
+        return
+      }
+      if (readRaf) return
+      readRaf = requestAnimationFrame(read)
     }
     const scroll = () => {
       if (wrap.scrollTop) wrap.scrollTop = 0
       const next = { left: wrap.scrollLeft, width }
       actualViewport.current = next
-      setViewport((prev) => {
-        const model = current.current
-        const before = tableColumnSlice(model.keys.length, model.pinCount, prev.left, prev.width, model.widths)
-        const after = tableColumnSlice(model.keys.length, model.pinCount, next.left, next.width, model.widths)
-        return prev.width === next.width && before.start === after.start && before.end === after.end ? prev : next
-      })
+      const model = current.current
+      // 换行模式固定渲染全部列，不随视口宽度触发重渲染。
+      if (model.wrapCells) return
+      const prev = committedViewport.current
+      const before = tableColumnSlice(model.keys.length, model.pinCount, prev.left, prev.width, model.widths)
+      const after = tableColumnSlice(model.keys.length, model.pinCount, next.left, next.width, model.widths)
+      // 仅在可见列切片真正增减列时才触发 React 重渲染，避免左右拖宽每 1px 重绘整表。
+      if (before.start === after.start && before.end === after.end) return
+      committedViewport.current = next
+      setViewport(next)
     }
     const retain = (event: Event) => {
       const target = event.target
       if (target instanceof Element && table.contains(target)) setInteracted(target.closest<HTMLElement>('td[data-col-key]')?.dataset.colKey ?? null)
     }
-    const observer = new ResizeObserver(read)
+    const observer = new ResizeObserver(scheduleRead)
     observer.observe(wrap)
+    const stopPaneActive = observePaneActive(wrap, () => {
+      cachedGutter = null
+      scheduleRead()
+    })
     wrap.addEventListener('scroll', scroll, { passive: true })
     table.addEventListener('pointerdown', retain, true)
     table.addEventListener('focusin', retain)
     read()
     return () => {
-      observer.disconnect(); wrap.removeEventListener('scroll', scroll)
+      if (readRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readRaf)
+      observer.disconnect(); stopPaneActive(); wrap.removeEventListener('scroll', scroll)
       table.removeEventListener('pointerdown', retain, true); table.removeEventListener('focusin', retain)
     }
   }, [options.tableRef, options.wrapRef])

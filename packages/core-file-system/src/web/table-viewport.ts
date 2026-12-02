@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { useVirtualizer, type Range } from '@tanstack/react-virtual'
+import {
+  isElementInInactivePane,
+  isElementInResizingSplit,
+  observePaneActive,
+  subscribeSplitResizeEnd,
+} from './inspector-pane-cost.ts'
 import { tableVertScroller } from './table-drag-scroll.ts'
 import { TABLE_VIEWPORT_OVERSCAN, tableRowFallbackPx } from './table-window.ts'
 
@@ -74,8 +80,14 @@ export function useTableViewport(options: {
     if (!wrap || !table || !page) return
     setScroller(page)
     let frame = 0
+    let deferredByResize = false
     const measure = () => {
       frame = 0
+      if (isElementInInactivePane(table)) return
+      if (isElementInResizingSplit(table)) {
+        deferredByResize = true
+        return
+      }
       const head = table.tHead?.offsetHeight ?? 37
       const pageRect = page.getBoundingClientRect(), tableRect = table.getBoundingClientRect()
       const toolbar = table.closest('.fsdb-main')?.querySelector<HTMLElement>(':scope > .tasks-toolbar')
@@ -83,7 +95,14 @@ export function useTableViewport(options: {
       const padding = head + (toolbar?.offsetHeight ?? 0) + 10
       setGeometry((prev) => Math.abs(prev.margin - margin) < 0.25 && prev.padding === padding ? prev : { margin, padding })
     }
-    const schedule = () => { if (!frame) frame = requestAnimationFrame(measure) }
+    const schedule = () => {
+      if (isElementInInactivePane(table)) return
+      if (isElementInResizingSplit(table)) {
+        deferredByResize = true
+        return
+      }
+      if (!frame) frame = requestAnimationFrame(measure)
+    }
     const retain = (event: Event) => {
       const target = event.target
       if (!(target instanceof Element)) return
@@ -97,11 +116,17 @@ export function useTableViewport(options: {
     if (table.tHead) observer.observe(table.tHead)
     const content = page.querySelector(':scope > .app-pane-in')
     if (content) observer.observe(content)
+    const stopPaneActive = observePaneActive(table, schedule)
+    const stopResizeEnd = subscribeSplitResizeEnd(() => {
+      if (!deferredByResize) return
+      deferredByResize = false
+      schedule()
+    })
     table.addEventListener('pointerdown', retain, true); table.addEventListener('focusin', retain)
     wrap.addEventListener('scroll', lockInnerY, { passive: true })
     page.addEventListener('animationend', schedule)
     return () => {
-      cancelAnimationFrame(frame); observer.disconnect()
+      cancelAnimationFrame(frame); observer.disconnect(); stopPaneActive(); stopResizeEnd()
       table.removeEventListener('pointerdown', retain, true); table.removeEventListener('focusin', retain)
       wrap.removeEventListener('scroll', lockInnerY); page.removeEventListener('animationend', schedule)
     }
