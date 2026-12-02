@@ -2294,10 +2294,41 @@ function patchStreamingToolCall(
   return [...nodes.slice(0, -1), { ...last, parts, streaming: true, finished: false }]
 }
 
-export function bindSessionView(source: SessionViewService) {
-  return function useSessionView<S>(sel: (state: SessionViewState) => S): S {
+export type BoundSessionViewHook = (<S>(sel: (state: SessionViewState) => S) => S) & {
+  source?: SessionViewService
+}
+
+export function bindSessionView(source: SessionViewService): BoundSessionViewHook {
+  const hook = function useSessionView<S>(sel: (state: SessionViewState) => S): S {
     return useSyncExternalStore(source.subscribe, () => sel(source.get()), () => sel(source.get()))
-  }
+  } as BoundSessionViewHook
+  hook.source = source
+  return hook
+}
+
+const NOOP_SESSION_VIEW_SUBSCRIBE = () => () => {}
+
+/**
+ * React 19 Compiler friendly static hook for reading SessionViewService state.
+ * Accepts either a SessionViewService (or minimal `{ get, subscribe? }` test stub)
+ * or a `bindSessionView(...)` hook carrying `.source`.
+ */
+export function useSessionViewValue<S>(
+  sourceOrHook:
+    | (Pick<SessionViewService, 'get'> & Partial<Pick<SessionViewService, 'subscribe'>>)
+    | BoundSessionViewHook
+    | null
+    | undefined,
+  sel: (state: SessionViewState) => S,
+): S {
+  const source =
+    typeof sourceOrHook === 'function' ? sourceOrHook.source : sourceOrHook
+  const subscribe = source?.subscribe ?? NOOP_SESSION_VIEW_SUBSCRIBE
+  return useSyncExternalStore(
+    subscribe,
+    () => (source ? sel(source.get()) : sel(empty)),
+    () => (source ? sel(source.get()) : sel(empty)),
+  )
 }
 
 export const name = 'session-view'

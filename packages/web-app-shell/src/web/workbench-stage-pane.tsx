@@ -47,6 +47,14 @@ export interface WorkbenchHomeCatalogItem {
   icon?: string
 }
 
+function invokeLegacyPaintRef(
+  paintRef: { current: (paneId: string, active?: boolean) => ReactNode },
+  paneId: string,
+  active: boolean,
+): ReactNode {
+  return paintRef.current(paneId, active)
+}
+
 export const WorkbenchStagePane = memo(function WorkbenchStagePane({
   paneId,
   active,
@@ -70,7 +78,7 @@ export const WorkbenchStagePane = memo(function WorkbenchStagePane({
       inert={!active || undefined}
     >
       {paintRef ? (
-        paintRef.current(paneId, active)
+        invokeLegacyPaintRef(paintRef, paneId, active)
       ) : PaneComponent ? (
         <PaneComponent
           {...inspectorViewProps((entryProps?.() ?? {}) as Record<string, unknown>)}

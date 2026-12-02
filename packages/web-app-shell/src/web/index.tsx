@@ -1,7 +1,7 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/biu-ui/app-events'
 import { installGlobalWorkspaceTransport, syncWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   getChatOverlay,
@@ -35,7 +35,7 @@ import {
 import { useLocation, useNavigate } from 'react-router-dom'
 import type { Context } from 'cordis'
 import type { SlotProps } from '@biu/web-slots'
-import { bindSnapshot, type SnapshotService } from '@biu/web-snapshot'
+import { bindSnapshot, useSnapshotValue, type SnapshotService } from '@biu/web-snapshot'
 import {
   bindSessionView,
   getSidebarPersist,
@@ -43,6 +43,7 @@ import {
   parseAppPath,
   sessionAppPath,
   sessionWorkbenchPath,
+  useSessionViewValue,
   setSidebarPersist,
   SIDEBAR_PERSIST,
   workbenchAppPath,
@@ -58,6 +59,8 @@ import {
   bindAppModules,
   bindAppModulesNavReady,
   moduleIdFromPath,
+  useAppModulesNavReadyValue,
+  useAppModulesValue,
   type AppModulesService,
 } from '@biu/web-slots/app-modules'
 const ChatSidebar = lazy(() => import('./chat-sidebar.tsx').then((m) => ({ default: m.ChatSidebar })))
@@ -185,13 +188,13 @@ function DockSessionMascot({
 }) {
   const location = useLocation()
   const navigate = useNavigate()
-  const agents = useSessionView((state) => state.sessions)
-  const activeId = useSessionView((state) => state.sessionId)
+  const agents = useSessionViewValue(useSessionView, (state) => state.sessions)
+  const activeId = useSessionViewValue(useSessionView, (state) => state.sessionId)
   const overlayOpen = useSyncExternalStore(subscribeChatOverlay, getChatOverlay, () => false)
   const onChatPage = isChatPagePath(location.pathname)
   const targetAgentId = activeId || agents[0]?.id || ''
   const agentTargetHref = targetAgentId ? sessionAppPath(targetAgentId) : '/'
-  const busy = useSessionView((state) => {
+  const busy = useSessionViewValue(useSessionView, (state) => {
     const id = state.sessionId
     if (!id) return false
     return Boolean(state.busySessions[id])
@@ -336,8 +339,11 @@ const PluginModuleStage = memo(function PluginModuleStage({
   activeId: string
   renderSlot: SlotProps['renderSlot']
 }) {
-  const visited = useRef(new Set<string>())
-  if (activeId) visited.current.add(activeId)
+  const [visited, setVisited] = useState<string[]>(() => (activeId ? [activeId] : []))
+  useEffect(() => {
+    if (!activeId) return
+    setVisited((prev) => (prev.includes(activeId) ? prev : [...prev, activeId]))
+  }, [activeId])
   const entries = useSlotEntries(slots, 'app-modules')
   const sorted = [...entries].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
   return (
@@ -346,7 +352,7 @@ const PluginModuleStage = memo(function PluginModuleStage({
         const extra = entry.props?.() ?? {}
         const moduleId = String(extra.moduleId ?? extra.id ?? entry.id)
         const active = moduleId === activeId
-        if (!active && !visited.current.has(moduleId)) return null
+        if (!active && !visited.includes(moduleId)) return null
         const Component = entry.Component
         return (
           <div
@@ -381,7 +387,7 @@ const ShellDanceStage = memo(function ShellDanceStage({
     () => mascotDanceShape(),
     () => 'circle' as const,
   )
-  const sessions = useSessionView((state) => (dancing ? state.sessions : EMPTY_DANCE_SESSIONS))
+  const sessions = useSessionViewValue(useSessionView, (state) => (dancing ? state.sessions : EMPTY_DANCE_SESSIONS))
   return <DanceStage sessions={sessions} on={dancing} shape={danceShape} />
 })
 
@@ -394,7 +400,7 @@ const ShellSearchPortal = memo(function ShellSearchPortal({
   focusSeq: number
   onClose: () => void
 }) {
-  const rawSessions = useSessionView((state) => state.sessions)
+  const rawSessions = useSessionViewValue(useSessionView, (state) => state.sessions)
   const sessions = useMemo(
     () =>
       rawSessions.map((item) => ({
@@ -425,21 +431,22 @@ function Shell(props: SlotProps) {
   const slots = props.slots as SlotsService
   const navigate = useNavigate()
   const location = useLocation()
-  const modules = useAppModules()
-  const navReady = useAppModulesNavReady ? useAppModulesNavReady() : true
+  const modules = useAppModulesValue(appModules ?? useAppModules)
+  const navReady = useAppModulesNavReadyValue(useAppModulesNavReady ? (appModules ?? useAppModulesNavReady) : null)
   const pluginModules = modules.filter((item) => item.id !== 'agent')
-  const sessionId = useSessionView((state) => state.sessionId)
-  const firstSessionId = useSessionView((state) => state.sessions[0]?.id ?? '')
+  const sessionSource = sessionView ?? useSessionView
+  const sessionId = useSessionViewValue(sessionSource, (state) => state.sessionId)
+  const firstSessionId = useSessionViewValue(sessionSource, (state) => state.sessions[0]?.id ?? '')
   const overlayOpen = useSyncExternalStore(subscribeChatOverlay, getChatOverlay, () => false)
-  const collections = useSnapshot((state) => state.collections)
-  const project = useSessionView((state) => {
+  const collections = useSnapshotValue(useSnapshot, (state) => state.collections)
+  const project = useSessionViewValue(sessionSource, (state) => {
     if (state.project?.name) return state.project
     const id = state.sessionId
     if (!id) return undefined
     return state.sessions.find((item) => item.id === id)?.project
   })
-  const focusCallId = useSessionView((state) => state.focusCallId)
-  const routeView = useSessionView((state) => state.view)
+  const focusCallId = useSessionViewValue(sessionSource, (state) => state.focusCallId)
+  const routeView = useSessionViewValue(sessionSource, (state) => state.view)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<string>('account')
@@ -509,9 +516,14 @@ function Shell(props: SlotProps) {
   const leftDrawerOpenRef = useRef(leftDrawerOpen)
   const leftCanDockRef = useRef(true)
   const inspectorOverlayRef = useRef(false)
-  sidebarCollapsedRef.current = sidebarCollapsed
-  sidebarWidthRef.current = sidebarWidth
-  leftDrawerOpenRef.current = leftDrawerOpen
+  const endColumnResizeRef = useRef<(patch?: { sidebar?: number; inspector?: number }) => void>(() => {})
+  const applyInspectorRef = useRef<(next: boolean, opts?: { resetChat?: boolean }) => void>(() => {})
+  const paintLiveLayoutRef = useRef<(patch: { inspectorOpen?: boolean; sidebarCollapsed?: boolean; sidebarWidth?: number }) => void>(() => {})
+  useLayoutEffect(() => {
+    sidebarCollapsedRef.current = sidebarCollapsed
+    sidebarWidthRef.current = sidebarWidth
+    leftDrawerOpenRef.current = leftDrawerOpen
+  })
   const closeLeftDrawer = useCallback(() => {
     setLeftDrawerOpen(false)
   }, [])
@@ -639,9 +651,10 @@ function Shell(props: SlotProps) {
   const shellRef = useRef<HTMLDivElement>(null)
   const columnResizingRef = useRef(false)
   const columnDragAxisRef = useRef<'sidebar' | 'inspector' | null>(null)
-  const endColumnResizeRef = useRef<(patch?: { sidebar?: number; inspector?: number }) => void>(() => { })
   const inspectorOpenRef = useRef(inspectorOpen)
-  inspectorOpenRef.current = inspectorOpen
+  useLayoutEffect(() => {
+    inspectorOpenRef.current = inspectorOpen
+  })
   const applyInspector = useCallback((next: boolean) => {
     if (next && !leftCanDockRef.current) setLeftDrawerOpen(false)
     if (!next) applyChatCollapsed(false)
@@ -650,8 +663,9 @@ function Shell(props: SlotProps) {
     setInspectorOpen(next)
     setSidebarPersist(SIDEBAR_PERSIST.inspectorOpen, next ? '1' : '0')
   }, [applyChatCollapsed])
-  const applyInspectorRef = useRef(applyInspector)
-  applyInspectorRef.current = applyInspector
+  useLayoutEffect(() => {
+    applyInspectorRef.current = applyInspector
+  })
   const closeWorkbench = useCallback(() => {
     applyInspector(false)
     requestInspectorClose()
@@ -736,8 +750,8 @@ function Shell(props: SlotProps) {
   const channelStageEntries = useSlotEntries(slots, 'channel-stage')
   const agentHref = sessionId ? sessionAppPath(sessionId) : '/'
   const showChatSidebar = activeModule === 'agent'
-  const visitedChatSidebar = useRef(false)
-  if (showChatSidebar) visitedChatSidebar.current = true
+  const [visitedChatSidebar, setVisitedChatSidebar] = useState(showChatSidebar)
+  if (showChatSidebar && !visitedChatSidebar) setVisitedChatSidebar(true)
   const sidebarCol = sidebarColumnWidth(sidebarCollapsed, sidebarWidth)
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window === 'undefined' ? 1440 : window.innerWidth,
@@ -790,13 +804,17 @@ function Shell(props: SlotProps) {
   // 展开左侧边栏按钮 (») 放在工作台左上角，而不是中间偏右的聊天左上角。
   const sidebarExpandOnWorkbench = leftHidden && inspectorVisible && !inspectorOverlay && (inspectorOnLeft || chatHidden)
   const sidebarExpandOnChat = leftHidden && !sidebarExpandOnWorkbench
-  leftCanDockRef.current = shellColumns.leftCanDock
-  inspectorOverlayRef.current = inspectorOverlay
-  layoutSnap.current.leftPane = leftPane
   const paintedCols = useRef({ left: shellColumns.left, inspector: shellColumns.inspector, center: shellColumns.center })
-  if (!columnResizing) {
-    paintedCols.current = { left: shellColumns.left, inspector: shellColumns.inspector, center: shellColumns.center }
-  }
+  useLayoutEffect(() => {
+    leftCanDockRef.current = shellColumns.leftCanDock
+    inspectorOverlayRef.current = inspectorOverlay
+    layoutSnap.current.leftPane = leftPane
+    if (!columnResizing) {
+      paintedCols.current = { left: shellColumns.left, inspector: shellColumns.inspector, center: shellColumns.center }
+    } else {
+      applyShellColumnCssVars(shellRef.current, paintedCols.current)
+    }
+  })
   useEffect(() => {
     if (shellColumns.leftCanDock && leftDrawerOpen) setLeftDrawerOpen(false)
   }, [shellColumns.leftCanDock, leftDrawerOpen])
@@ -870,7 +888,9 @@ function Shell(props: SlotProps) {
     setColumnResizing(false)
     emitAppEvent('biu:split-resize-end')
   }, [flushColumnDrag, persistInspectorWidth, persistSidebar])
-  endColumnResizeRef.current = endColumnResize
+  useLayoutEffect(() => {
+    endColumnResizeRef.current = endColumnResize
+  })
   const paintLiveLayout = useCallback((patch: { inspectorOpen?: boolean; sidebarCollapsed?: boolean; sidebarWidth?: number }) => {
     const snap = commitShellLayoutSnap(layoutSnap.current, patch)
     layoutSnap.current = snap
@@ -885,8 +905,9 @@ function Shell(props: SlotProps) {
     applyShellColumnCssVars(shellRef.current, cols)
     publishShellLayout(cols)
   }, [])
-  const paintLiveLayoutRef = useRef(paintLiveLayout)
-  paintLiveLayoutRef.current = paintLiveLayout
+  useLayoutEffect(() => {
+    paintLiveLayoutRef.current = paintLiveLayout
+  })
   const paintColumnDrag = useCallback((patch: { sidebar?: number; inspector?: number }) => {
     Object.assign(dragPaintPending.current, patch)
     if (dragPaintRaf.current) return
@@ -1148,7 +1169,7 @@ function Shell(props: SlotProps) {
     }
   }, [projectView, sessionView])
 
-  const currentAgentSession = useSessionView((state) =>
+  const currentAgentSession = useSessionViewValue(sessionSource, (state) =>
     activeAgentView !== 'chat' && state.sessionId
       ? state.sessions.find((item) => item.id === state.sessionId) ?? null
       : null,
@@ -1365,12 +1386,16 @@ function Shell(props: SlotProps) {
         }${leftHidden ? ' is-left-hidden' : ''}`}
       data-testid="app-shell"
       style={
-        {
-          ['--sidebar-col' as string]: `${paintedCols.current.left}px`,
-          ['--sidebar-flyout-width' as string]: `${Math.max(SIDEBAR_MIN, sidebarWidth)}px`,
-          ['--inspector-width' as string]: `${paintedCols.current.inspector}px`,
-          ['--center-col' as string]: `${paintedCols.current.center}px`,
-        } as CSSProperties
+        (columnResizing
+          ? {
+              '--sidebar-flyout-width': `${Math.max(SIDEBAR_MIN, sidebarWidth)}px`,
+            }
+          : {
+              '--sidebar-col': `${shellColumns.left}px`,
+              '--sidebar-flyout-width': `${Math.max(SIDEBAR_MIN, sidebarWidth)}px`,
+              '--inspector-width': `${shellColumns.inspector}px`,
+              '--center-col': `${shellColumns.center}px`,
+            }) as unknown as CSSProperties
       }
     >
       {leftPane ? (
@@ -1394,7 +1419,7 @@ function Shell(props: SlotProps) {
               aria-hidden={!showChatSidebar}
               inert={!showChatSidebar || undefined}
             >
-              {showChatSidebar || visitedChatSidebar.current ? (
+              {showChatSidebar || visitedChatSidebar ? (
                 <Suspense fallback={null}>
                   <ChatSidebar
                     routeSessionId={routeSessionId}

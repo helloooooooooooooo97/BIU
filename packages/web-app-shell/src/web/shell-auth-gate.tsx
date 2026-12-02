@@ -352,6 +352,38 @@ export function AuthGate({ children }: { children: ReactNode }) {
   )
 }
 
+async function loadActiveWorkspaceLocationSafe(token: string): Promise<'device' | 'cloud'> {
+  try {
+    const current = (await accountFetch(token, '/api/account/active')) as {
+      workspaceId?: string
+      location?: 'device' | 'cloud'
+    }
+    if (current.location === 'cloud' || current.location === 'device') {
+      return current.location
+    }
+    const listed = (await accountFetch(token, '/api/account/workspaces')) as { workspaces?: CollabWorkspace[] }
+    const id = String(current.workspaceId ?? '')
+    const workspace = (listed.workspaces ?? []).find((item) => item.id === id)
+    return workspace?.location === 'cloud' ? 'cloud' : 'device'
+  } catch {
+    return 'device'
+  }
+}
+
+async function loadActiveWorkspaceAvatarSafe(token: string): Promise<{ id: string; avatar: string }> {
+  try {
+    const [listed, current] = await Promise.all([
+      accountFetch(token, '/api/account/workspaces') as Promise<{ workspaces?: CollabWorkspace[] }>,
+      accountFetch(token, '/api/account/active') as Promise<{ workspaceId?: string }>,
+    ])
+    const id = String(current.workspaceId ?? '')
+    const workspace = (listed.workspaces ?? []).find((item) => item.id === id) ?? (listed.workspaces ?? [])[0]
+    return { id, avatar: workspace?.avatar?.trim() ?? '' }
+  } catch {
+    return { id: '', avatar: '' }
+  }
+}
+
 export function useActiveWorkspaceLocation(): 'device' | 'cloud' {
   const [location, setLocation] = useState<'device' | 'cloud'>('device')
   useEffect(() => {
@@ -359,24 +391,8 @@ export function useActiveWorkspaceLocation(): 'device' | 'cloud' {
     const load = async () => {
       const token = readAccountToken()
       if (!token) return
-      try {
-        const current = (await accountFetch(token, '/api/account/active')) as {
-          workspaceId?: string
-          location?: 'device' | 'cloud'
-        }
-        if (cancelled) return
-        if (current.location === 'cloud' || current.location === 'device') {
-          setLocation(current.location)
-          return
-        }
-        const listed = (await accountFetch(token, '/api/account/workspaces')) as { workspaces?: CollabWorkspace[] }
-        if (cancelled) return
-        const id = String(current.workspaceId ?? '')
-        const workspace = (listed.workspaces ?? []).find((item) => item.id === id)
-        setLocation(workspace?.location === 'cloud' ? 'cloud' : 'device')
-      } catch {
-        if (!cancelled) setLocation('device')
-      }
+      const next = await loadActiveWorkspaceLocationSafe(token)
+      if (!cancelled) setLocation(next)
     }
     void load()
     const off = onAppEvent('biu:account-token', load)
@@ -402,19 +418,10 @@ export function useActiveWorkspaceAvatar(): string {
         }
         return
       }
-      try {
-        const [listed, current] = await Promise.all([
-          accountFetch(token, '/api/account/workspaces') as Promise<{ workspaces?: CollabWorkspace[] }>,
-          accountFetch(token, '/api/account/active') as Promise<{ workspaceId?: string }>,
-        ])
-        if (cancelled) return
-        const id = String(current.workspaceId ?? '')
-        activeIdRef.current = id
-        const workspace = (listed.workspaces ?? []).find((item) => item.id === id) ?? (listed.workspaces ?? [])[0]
-        setAvatar(workspace?.avatar?.trim() ?? '')
-      } catch {
-        if (!cancelled) setAvatar('')
-      }
+      const next = await loadActiveWorkspaceAvatarSafe(token)
+      if (cancelled) return
+      activeIdRef.current = next.id
+      setAvatar(next.avatar)
     }
     void load()
     const offToken = onAppEvent('biu:account-token', load)

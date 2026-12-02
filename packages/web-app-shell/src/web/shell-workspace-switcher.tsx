@@ -24,6 +24,31 @@ import {
   type CollabWorkspace,
 } from './shell-account-api.ts'
 
+async function fetchWorkspaceSwitcherState(token: string) {
+  try {
+    const [listed, current, me, cloud] = await Promise.all([
+      accountFetch(token, '/api/account/workspaces') as Promise<{ workspaces?: CollabWorkspace[] }>,
+      accountFetch(token, '/api/account/active') as Promise<{ workspaceId?: string }>,
+      getAccountMe(token) as Promise<{ id?: string; email?: string; name?: string; avatar?: string; online?: boolean }>,
+      accountFetch(token, '/api/account/cloud').catch(() => ({})) as Promise<{
+        accounts?: Array<{ id: string; email?: string; name?: string; avatar?: string; origin?: string; active?: boolean }>
+      }>,
+    ])
+    return {
+      ok: true as const,
+      workspaces: listed.workspaces ?? [],
+      workspaceId: String(current.workspaceId ?? ''),
+      localAccount: String(me.name || me.email || ''),
+      localAvatar: String(me.avatar ?? ''),
+      localAccountId: String(me.id ?? ''),
+      hostOnline: me.online === true,
+      cloudAccounts: Array.isArray(cloud.accounts) ? cloud.accounts : [],
+    }
+  } catch {
+    return { ok: false as const }
+  }
+}
+
 export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSettings?: () => void }) {
   const workspaceProfile = useWorkspaceProfile()
   const [workspaces, setWorkspaces] = useState<CollabWorkspace[]>([])
@@ -38,8 +63,8 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
   const [hostOnline, setHostOnline] = useState(false)
   const [cloudAccounts, setCloudAccounts] = useState<Array<{ id: string; email?: string; name?: string; avatar?: string; origin?: string; active?: boolean }>>([])
   const [cloudMenuOpen, setCloudMenuOpen] = useState(false)
-  const triggerRef = useRef<HTMLButtonElement>(null)
-  const cloudExpandRef = useRef<HTMLButtonElement>(null)
+  const [triggerEl, setTriggerEl] = useState<HTMLButtonElement | null>(null)
+  const [cloudExpandEl, setCloudExpandEl] = useState<HTMLButtonElement | null>(null)
   const switchingRef = useRef(false)
 
   useEffect(() => {
@@ -47,28 +72,20 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
     const load = async () => {
       const token = readAccountToken()
       if (!token) return
-      try {
-        const [listed, current, me, cloud] = await Promise.all([
-          accountFetch(token, '/api/account/workspaces') as Promise<{ workspaces?: CollabWorkspace[] }>,
-          accountFetch(token, '/api/account/active') as Promise<{ workspaceId?: string }>,
-          getAccountMe(token) as Promise<{ id?: string; email?: string; name?: string; avatar?: string; online?: boolean }>,
-          accountFetch(token, '/api/account/cloud').catch(() => ({})) as Promise<{
-            accounts?: Array<{ id: string; email?: string; name?: string; avatar?: string; origin?: string; active?: boolean }>
-          }>,
-        ])
-        if (cancelled) return
-        setWorkspaces(listed.workspaces ?? [])
-        const workspaceId = String(current.workspaceId ?? '')
-        setActive(workspaceId)
-        if (workspaceId) writeSessionWorkspaceId(workspaceId)
-        setLocalAccount(String(me.name || me.email || ''))
-        setLocalAvatar(String(me.avatar ?? ''))
-        setLocalAccountId(String(me.id ?? ''))
-        setHostOnline(me.online === true)
-        setCloudAccounts(Array.isArray(cloud.accounts) ? cloud.accounts : [])
-      } catch {
-        if (!cancelled) setWorkspaces([])
+      const res = await fetchWorkspaceSwitcherState(token)
+      if (cancelled) return
+      if (!res.ok) {
+        setWorkspaces([])
+        return
       }
+      setWorkspaces(res.workspaces)
+      setActive(res.workspaceId)
+      if (res.workspaceId) writeSessionWorkspaceId(res.workspaceId)
+      setLocalAccount(res.localAccount)
+      setLocalAvatar(res.localAvatar)
+      setLocalAccountId(res.localAccountId)
+      setHostOnline(res.hostOnline)
+      setCloudAccounts(res.cloudAccounts)
     }
     void load()
     const offAccount = onAppEvent('biu:account-token', load)
@@ -149,7 +166,7 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
   return (
     <div className="shell-workspace-switch-wrap">
       <button
-        ref={triggerRef}
+        ref={setTriggerEl}
         type="button"
         className={`shell-workspace-switcher${open ? ' is-open' : ''}`}
         aria-label="切换空间"
@@ -179,7 +196,7 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
       </button>
       {open ? (
         <AnchorMenu
-          anchor={triggerRef.current}
+          anchor={triggerEl}
           onClose={() => {
             setOpen(false)
             setCloudMenuOpen(false)
@@ -350,7 +367,7 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
                     </button>
                     {hostOnline ? null : (
                       <button
-                        ref={cloudExpandRef}
+                        ref={setCloudExpandEl}
                         type="button"
                         aria-label="更多在线账号"
                         aria-expanded={cloudMenuOpen}
@@ -369,7 +386,7 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
       ) : null}
       {open && cloudMenuOpen && !hostOnline ? (
         <AnchorMenu
-          anchor={cloudExpandRef.current}
+          anchor={cloudExpandEl}
           onClose={() => setCloudMenuOpen(false)}
           placement="right"
           minWidth={220}

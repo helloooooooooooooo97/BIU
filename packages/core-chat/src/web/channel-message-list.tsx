@@ -100,6 +100,7 @@ export function computeChannelMessageMeta(
 
 const ChannelMessageListInner = forwardRef<ChannelMessageListHandle, ChannelMessageListProps>(
   function ChannelMessageListInner(props, ref) {
+    'use no memo'
     const {
       messages,
       scrollRef,

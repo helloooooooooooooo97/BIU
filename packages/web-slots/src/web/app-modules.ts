@@ -90,18 +90,52 @@ export class AppModulesService extends Service {
   }
 }
 
-export function bindAppModules(source: AppModulesService) {
-  return function useAppModules(): AppModule[] {
+export type BoundAppModulesHook = (() => AppModule[]) & { source?: AppModulesService }
+export type BoundAppModulesNavReadyHook = (() => boolean) & { source?: AppModulesService }
+
+export function bindAppModules(source: AppModulesService): BoundAppModulesHook {
+  const hook = function useAppModules(): AppModule[] {
     const version = useSyncExternalStore(source.subscribe, source.version, source.version)
     return version >= 0 ? source.list() : []
-  }
+  } as BoundAppModulesHook
+  hook.source = source
+  return hook
 }
 
-export function bindAppModulesNavReady(source: AppModulesService) {
-  return function useAppModulesNavReady(): boolean {
+export function bindAppModulesNavReady(source: AppModulesService): BoundAppModulesNavReadyHook {
+  const hook = function useAppModulesNavReady(): boolean {
     const version = useSyncExternalStore(source.subscribe, source.version, source.version)
     return version >= 0 ? source.isNavReady() : false
-  }
+  } as BoundAppModulesNavReadyHook
+  hook.source = source
+  return hook
+}
+
+const NOOP_APP_MODULES_SUBSCRIBE = () => () => {}
+const EMPTY_APP_MODULES: AppModule[] = []
+
+export function useAppModulesValue(
+  sourceOrHook: AppModulesService | BoundAppModulesHook | null | undefined,
+): AppModule[] {
+  const source = typeof sourceOrHook === 'function' ? sourceOrHook.source : sourceOrHook
+  const version = useSyncExternalStore(
+    source ? source.subscribe : NOOP_APP_MODULES_SUBSCRIBE,
+    source ? source.version : () => 0,
+    source ? source.version : () => 0,
+  )
+  return source && version >= 0 ? source.list() : EMPTY_APP_MODULES
+}
+
+export function useAppModulesNavReadyValue(
+  sourceOrHook: AppModulesService | BoundAppModulesNavReadyHook | null | undefined,
+): boolean {
+  const source = typeof sourceOrHook === 'function' ? sourceOrHook.source : sourceOrHook
+  const version = useSyncExternalStore(
+    source ? source.subscribe : NOOP_APP_MODULES_SUBSCRIBE,
+    source ? source.version : () => 0,
+    source ? source.version : () => 0,
+  )
+  return source && version >= 0 ? source.isNavReady() : true
 }
 
 export function moduleIdFromPath(pathname: string, plugins: AppModule[] = []): string {

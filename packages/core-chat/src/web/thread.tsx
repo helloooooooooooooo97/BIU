@@ -19,7 +19,7 @@ import {
 } from '@heroicons/react/16/solid'
 import { ImageThumbs } from './image-thumbs.tsx'
 import { ForkGlyph } from './fork-glyph.tsx'
-import { bindSessionView, type SessionListItem, type SessionViewService } from '@biu/web-session-view'
+import { bindSessionView, useSessionViewValue, type SessionListItem, type SessionViewService } from '@biu/web-session-view'
 import { nodeIdFromOutlineEvent } from '@biu/web-session-view'
 import {
   formatTokens,
@@ -63,6 +63,21 @@ import { splitReplyForDisplay } from './reply-display.ts'
 
 export { groupNodesIntoTurns } from './thread-reveal.ts'
 export { splitReplyForDisplay }
+
+function runFollowWithScrollLock(
+  adjustingScrollRef: { current: boolean },
+  parent: HTMLElement,
+  anchor: string | null,
+) {
+  adjustingScrollRef.current = true
+  try {
+    if (anchor) reserveLiveTurnRoom(parent, anchor)
+    if (anchor) followChatOutput(parent, anchor)
+    else pinChatToLatest(parent)
+  } finally {
+    adjustingScrollRef.current = false
+  }
+}
 
 /** 提早预取更早消息，避免滑到顶才开始请求 */
 const PREFETCH_OLDER_PX = 720
@@ -289,14 +304,12 @@ function ReplyActions({
     }
   }
 
-  async function fork() {
+  function fork() {
     if (forkBusy) return
     setForkBusy(true)
-    try {
-      await onFork()
-    } finally {
+    void Promise.resolve(onFork()).finally(() => {
       setForkBusy(false)
-    }
+    })
   }
 
   return (
@@ -703,39 +716,42 @@ export const ChatNodeList = memo(function ChatNodeList({
 export const ChatThread = memo(function ChatThread(props: SlotProps) {
   const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
   const sessionView = props.sessionView as SessionViewService
+  const sessionSource = sessionView ?? useSessionView
   const navigate = useNavigate()
-  const nodes = useSessionView((state) => state.nodes)
-  const sessionId = useSessionView((state) => state.sessionId)
-  const switchingSession = useSessionView((state) => state.switchingSession)
+  const nodes = useSessionViewValue(sessionSource, (state) => state.nodes)
+  const sessionId = useSessionViewValue(sessionSource, (state) => state.sessionId)
+  const switchingSession = useSessionViewValue(sessionSource, (state) => state.switchingSession)
   const turns = useMemo(() => groupNodesIntoTurns(nodes), [nodes])
   const totalTurns = turns.length
   const [revealStart, setRevealStart] = useState(() => firstPaintStartIndex(totalTurns))
-  const sessionKeyRef = useRef(sessionId)
-  const prevTotalRef = useRef(totalTurns)
-  const revealPendingRef = useRef(false)
-  if (sessionId !== sessionKeyRef.current) {
-    sessionKeyRef.current = sessionId
+  const [trackedSessionId, setTrackedSessionId] = useState(sessionId)
+  const [trackedTotal, setTrackedTotal] = useState(totalTurns)
+  const [revealPending, setRevealPending] = useState(false)
+  let nextRevealPending = revealPending
+  if (sessionId !== trackedSessionId) {
+    setTrackedSessionId(sessionId)
     // 切会话时先留着上一段画面，回合数还是旧的，这时重算会把新会话切成空白。
-    revealPendingRef.current = true
+    nextRevealPending = true
+    setRevealPending(true)
   }
   const revealStale = totalTurns > 0 && revealStart >= totalTurns
   if (
     !switchingSession &&
-    (revealPendingRef.current || (prevTotalRef.current === 0 && totalTurns > 0) || revealStale)
+    (nextRevealPending || (trackedTotal === 0 && totalTurns > 0) || revealStale)
   ) {
-    revealPendingRef.current = false
-    prevTotalRef.current = totalTurns
+    if (nextRevealPending) setRevealPending(false)
+    if (trackedTotal !== totalTurns) setTrackedTotal(totalTurns)
     const next = revealStartForMemory(nodes, recalledChatScroll(sessionId), totalTurns)
     if (next !== revealStart) setRevealStart(next)
-  } else if (!switchingSession) {
-    prevTotalRef.current = totalTurns
+  } else if (!switchingSession && trackedTotal !== totalTurns) {
+    setTrackedTotal(totalTurns)
   }
   const mountedNodes = useMemo(() => sliceTurnsFrom(nodes, revealStart), [nodes, revealStart])
-  const pending = useSessionView((state) => state.pending)
-  const sessions = useSessionView((state) => state.sessions)
-  const error = useSessionView((state) => state.error)
-  const hasMoreOlder = useSessionView((state) => state.hasMoreOlder)
-  const loadingOlder = useSessionView((state) => state.loadingOlder)
+  const pending = useSessionViewValue(sessionSource, (state) => state.pending)
+  const sessions = useSessionViewValue(sessionSource, (state) => state.sessions)
+  const error = useSessionViewValue(sessionSource, (state) => state.error)
+  const hasMoreOlder = useSessionViewValue(sessionSource, (state) => state.hasMoreOlder)
+  const loadingOlder = useSessionViewValue(sessionSource, (state) => state.loadingOlder)
   const rootRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLElement | null>(null)
   const stickToBottomRef = useRef(true)
@@ -744,7 +760,9 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
   const ignoreNextScrollRef = useRef(false)
   const adjustingScrollRef = useRef(false)
   const sessionIdRef = useRef(sessionId)
-  sessionIdRef.current = sessionId
+  useLayoutEffect(() => {
+    sessionIdRef.current = sessionId
+  }, [sessionId])
   const restoredForRef = useRef<string | null>(null)
   const holdOlderRef = useRef(false)
   const maxScrollRef = useRef(0)
@@ -832,15 +850,7 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
   const latestUserId = [...mountedNodes].reverse().find((node) => node.kind === 'user')?.id ?? ''
 
   const applyFollow = (parent: HTMLElement) => {
-    const anchor = followAnchorRef.current
-    adjustingScrollRef.current = true
-    try {
-      if (anchor) reserveLiveTurnRoom(parent, anchor)
-      if (anchor) followChatOutput(parent, anchor)
-      else pinChatToLatest(parent)
-    } finally {
-      adjustingScrollRef.current = false
-    }
+    runFollowWithScrollLock(adjustingScrollRef, parent, followAnchorRef.current)
   }
 
   useLayoutEffect(() => {

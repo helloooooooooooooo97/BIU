@@ -226,7 +226,7 @@ function NoticeBell({
   const unread = rows.filter((row) => row.read !== true && !noticeIsForActiveRoute(row, location.pathname))
   const inbox = rows.filter((row) => row.read !== true)
   const badge = unread.length > 99 ? '99+' : unread.length ? String(unread.length) : ''
-  const triggerRef = useRef<HTMLButtonElement>(null)
+  const [triggerEl, setTriggerEl] = useState<HTMLButtonElement | null>(null)
   const [approvalNotice, setApprovalNotice] = useState<NoticeRow | null>(null)
 
   const markAllRead = () => {
@@ -265,7 +265,7 @@ function NoticeBell({
         active={open}
         testId="chrome-notify"
         icon={<BellIcon {...chromeIcon} />}
-        buttonRef={triggerRef}
+        buttonRef={setTriggerEl}
         onClick={() => onOpenChange(!open)}
       >
         {badge ? (
@@ -276,7 +276,7 @@ function NoticeBell({
       </SideAction>
       {open ? (
         <AnchorMenu
-          anchor={triggerRef.current}
+          anchor={triggerEl}
           onClose={() => onOpenChange(false)}
           placement="right"
           minWidth={320}
