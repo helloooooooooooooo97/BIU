@@ -199,11 +199,16 @@ test('happy-farm packs cleanly, mounts inside real StoreCapability sandbox, hand
     assert.ok(tagData.tags.includes(bugTagId))
     assert.equal(tagData.values[bugTagId]?.['严重度'], 'P0')
 
-    // 6. PUT /api/happy-farm/config 绑定农夫与安全阀
+    // 6. PUT /api/happy-farm/config 绑定优化目标项目目录、农夫与安全阀
     const cfgRes = await callRoute(routes, 'PUT /api/happy-farm/config', {
       workspaceId: 'ws-alpha',
       body: {
         mode: 'auto',
+        project: {
+          name: '支付核心服务',
+          cwd: tempRoot,
+          defaultCollection: '/pages',
+        },
         safety: { maxRetries: 2, recordCooldownSec: 5, scoutIntervalMin: 15, maxConcurrent: 2 },
         farmers: {
           scout: { role: 'scout', agentId: 'agent-scout', enabled: true },
@@ -212,8 +217,9 @@ test('happy-farm packs cleanly, mounts inside real StoreCapability sandbox, hand
       },
     })
     assert.equal(cfgRes.status, 200)
+    assert.equal((cfgRes.body.config as { project?: { name?: string } })?.project?.name, '支付核心服务')
 
-    // 7. POST /api/happy-farm/dispatch 派农夫除虫 -> 经 db.action('/agents/<id>', 'send') 唤醒
+    // 7. POST /api/happy-farm/dispatch 派农夫除虫 -> 经 db.action('/agents/<id>', 'send') 唤醒，且注入绑定的项目名与目录
     const fixRes = await callRoute(routes, 'POST /api/happy-farm/dispatch', {
       workspaceId: 'ws-alpha',
       body: { action: 'fix', targetPath: `/pages/${pageId}` },
@@ -224,6 +230,8 @@ test('happy-farm packs cleanly, mounts inside real StoreCapability sandbox, hand
     assert.equal(sent[0]!.sessionId, 'agent-fixer')
     assert.equal(sent[0]!.wait, false)
     assert.match(sent[0]!.text, new RegExp(`/pages/${pageId}`))
+    assert.match(sent[0]!.text, /支付核心服务/)
+    assert.ok(sent[0]!.text.includes(tempRoot))
 
     // 8. 触发熔断保护 -> 拒绝派发 -> 解除熔断
     await callRoute(routes, 'POST /api/happy-farm/update-item', {

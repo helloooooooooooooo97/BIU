@@ -50,6 +50,13 @@ export function normalizeFarmConfig(raw: unknown): FarmConfig {
   }
 
   const safetyIn = (input.safety ?? {}) as Partial<FarmConfig['safety']>
+  const projectIn = (input.project ?? {}) as Partial<FarmConfig['project']>
+  const rawDefaultCol = typeof projectIn.defaultCollection === 'string' ? projectIn.defaultCollection.trim() : ''
+  const defaultCollection = rawDefaultCol
+    ? rawDefaultCol.startsWith('/')
+      ? rawDefaultCol
+      : `/${rawDefaultCol}`
+    : base.project.defaultCollection
   const toolPlugins = Array.isArray(input.toolPlugins)
     ? [...new Set(input.toolPlugins.map((id) => String(id ?? '').trim()).filter(Boolean))]
     : base.toolPlugins
@@ -57,6 +64,11 @@ export function normalizeFarmConfig(raw: unknown): FarmConfig {
   return {
     v: 2,
     mode: asMode(input.mode, base.mode),
+    project: {
+      name: typeof projectIn.name === 'string' ? projectIn.name.trim() : base.project.name,
+      cwd: typeof projectIn.cwd === 'string' ? projectIn.cwd.trim() : base.project.cwd,
+      defaultCollection,
+    },
     tags: {
       bugTagId: nonEmpty(tagsIn.bugTagId, base.tags.bugTagId),
       issueTagId: nonEmpty(tagsIn.issueTagId, base.tags.issueTagId),
