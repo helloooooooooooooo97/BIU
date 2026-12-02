@@ -131,6 +131,13 @@ export interface WorkbenchCommitSnapshot {
   activeTab: string
 }
 
+export interface WorkbenchCommitMeta {
+  emitOpened: boolean
+  persist: boolean
+}
+
+export type WorkbenchCommitListener = (snapshot: WorkbenchCommitSnapshot, meta: WorkbenchCommitMeta) => void
+
 export interface WorkbenchLayoutState {
   splitTree: SplitNode
   focusedLeafId: string
@@ -140,92 +147,98 @@ export interface WorkbenchLayoutState {
   stageDropTarget: WorkbenchStageDropTarget | null
   tabContextMenu: TabContextMenuState | null
 
-  /** 原子提交分屏树 + 焦点分栏 + 置顶列表，返回归一化后的快照供宿主持久化/广播 */
+  /** 注册统一提交回调（持久化 + 事件广播），避免宿主为每个 action 手写重复 wrapper */
+  setCommitListener: (listener: WorkbenchCommitListener | null) => void
   commitTree: (
     rawTree: SplitNode,
     nextFocusedLeafId?: string,
-    opts?: { pinned?: string[] },
+    opts?: { pinned?: string[]; emitOpened?: boolean; persist?: boolean },
   ) => WorkbenchCommitSnapshot
-  /** 仅切换焦点分栏；若无变化返回 null */
   focusLeaf: (leafId: string) => { leafId: string; activeTab: string } | null
-  /** 激活指定分栏内的标签页 */
-  setTabInLeaf: (leafId: string, nextTab: string) => WorkbenchCommitSnapshot
-  /** 在标签所属分栏（或当前焦点分栏）内激活标签页 */
+  setTabInLeaf: (leafId: string, nextTab: string, opts?: { persist?: boolean }) => WorkbenchCommitSnapshot
   setTab: (nextTab: string) => WorkbenchCommitSnapshot
-  /** 打开或激活标签（支持 split='right' 拆出右分栏） */
   openOrActivateTab: (
     sourceLeafId: string,
     tabId: string,
     split?: 'right',
     catalogTabId?: string,
+    opts?: { persist?: boolean },
   ) => WorkbenchCommitSnapshot
-  /** 在目标分栏中替换或新增标签 */
   replaceTabInLeaf: (leafId: string, oldTabId: string, newTabId: string) => WorkbenchCommitSnapshot
-  /** 在目标分栏中新建数据目录标签页 */
   addCatalogTab: (
     targetLeafId: string,
     instanceId: string,
     isAbandoned?: (id: string) => boolean,
     catalogTabId?: string,
   ) => WorkbenchCommitSnapshot
-  /** 置顶或取消置顶标签 */
   togglePinTab: (leafId: string, tabId: string) => WorkbenchCommitSnapshot
-  /** 在同一分栏内复制标签到紧邻位置 */
   duplicateTabInLeaf: (leafId: string, sourceTabId: string, cloneId: string) => WorkbenchCommitSnapshot
-  /** 按方向拆出新分栏并放入克隆标签 */
   splitLeafWithClone: (
     leafId: string,
     direction: SplitDirection,
     cloneId: string,
     catalogTabId?: string,
   ) => WorkbenchCommitSnapshot
-  /** 将指定标签移动拆分到目标方向的新分栏 */
   splitLeafMove: (leafId: string, tabId: string, direction: SplitDirection) => WorkbenchCommitSnapshot
-  /** 关闭单个未置顶标签；若被置顶则返回 null */
-  closeTab: (tabId: string) => { snapshot: WorkbenchCommitSnapshot; removed: string[] } | null
-  /** 关闭分栏内除指定标签和置顶标签外的其他标签 */
+  closeTab: (tabId: string, opts?: { silent?: boolean }) => { snapshot: WorkbenchCommitSnapshot; removed: string[] } | null
   closeOtherTabsInLeaf: (leafId: string, keepTabId: string) => { snapshot: WorkbenchCommitSnapshot; removed: string[] } | null
-  /** 关闭分栏内右侧所有未置顶标签 */
   closeTabsToRightInLeaf: (leafId: string, pivotTabId: string) => { snapshot: WorkbenchCommitSnapshot; removed: string[] } | null
-  /** 关闭整个分栏 */
   closeLeaf: (leafId: string) => { snapshot: WorkbenchCommitSnapshot; removedTabs: string[] }
-  /** 合并所有分栏为单一分栏 */
   collapseSplits: () => WorkbenchCommitSnapshot
-  /** 调整分割线比例；无变化返回 null */
   setSplitRatio: (branchId: string, ratio: number) => SplitNode | null
-  /** 拖拽标签到另一标签前后 */
   dropTabOnTab: (
     sourceId: string,
     targetLeafId: string,
     targetId: string,
     position: 'before' | 'after',
   ) => WorkbenchCommitSnapshot | null
-  /** 拖拽标签到分栏舞台热区（center 合并或边缘拆栏） */
+  dropTabOnLeafBar: (sourceId: string, targetLeafId: string) => WorkbenchCommitSnapshot | null
   dropTabOnStage: (sourceId: string, targetLeafId: string, zone: PaneDropZone) => WorkbenchCommitSnapshot | null
 
   setDraggingTabId: (id: string | null) => void
-  setDropIndicator: (
-    next:
-      | WorkbenchTabDropIndicator
-      | null
-      | ((prev: WorkbenchTabDropIndicator | null) => WorkbenchTabDropIndicator | null),
-  ) => void
-  setStageDropTarget: (
-    next:
-      | WorkbenchStageDropTarget
-      | null
-      | ((prev: WorkbenchStageDropTarget | null) => WorkbenchStageDropTarget | null),
-  ) => void
+  setDropIndicator: (next: WorkbenchTabDropIndicator | null) => void
+  setStageDropTarget: (next: WorkbenchStageDropTarget | null) => void
   setTabContextMenu: (menu: TabContextMenuState | null) => void
   clearTabDrag: () => void
 }
 
 export type WorkbenchLayoutStore = StoreApi<WorkbenchLayoutState>
 
+export function extractDragTabId(
+  store: WorkbenchLayoutStore,
+  event: { dataTransfer?: DataTransfer | null },
+): string {
+  return (
+    store.getState().draggingTabId ||
+    (() => {
+      try {
+        return event.dataTransfer?.getData('text/plain') || ''
+      } catch {
+        return ''
+      }
+    })()
+  )
+}
+
+export function isSameLeafPinMismatch(
+  store: WorkbenchLayoutStore,
+  sourceId: string,
+  targetLeafId: string,
+  targetPinned: boolean,
+): boolean {
+  const state = store.getState()
+  const sourceOwner = findLeafByTab(state.splitTree, sourceId)
+  return sourceOwner?.id === targetLeafId && state.pinned.includes(sourceId) !== targetPinned
+}
+
+export function canDropTabOnLeafEdge(store: WorkbenchLayoutStore, sourceId: string, leafId: string): boolean {
+  const sourceLeaf = findLeafByTab(store.getState().splitTree, sourceId)
+  return !(sourceLeaf?.id === leafId && sourceLeaf.opened.length <= 1)
+}
+
 /**
  * 纯 TypeScript 工作台分屏树与标签页状态机（Zustand Vanilla Store）。
- * 将树结构变更、置顶排序、标签关闭/拆分/拖拽逻辑与 React 视图彻底解耦，
- * 支持单测直接驱动与组件细粒度订阅。
+ * 支持子组件局部订阅拖拽/菜单状态，避免顶层 Workbench 产生无谓重渲染。
  */
 export function createWorkbenchLayoutStore(initial?: {
   splitTree?: SplitNode
@@ -235,12 +248,13 @@ export function createWorkbenchLayoutStore(initial?: {
   const initialTree = initial?.splitTree ?? createSingleLeaf([], '')
   const initialFocus = initial?.focusedLeafId ?? ROOT_LEAF_ID
   const initialPinned = initial?.pinned ?? []
+  let commitListener: WorkbenchCommitListener | null = null
 
   return createStore<WorkbenchLayoutState>()((set, get) => {
     const commitTree = (
       rawTree: SplitNode,
       nextFocusedLeafId?: string,
-      opts?: { pinned?: string[] },
+      opts?: { pinned?: string[]; emitOpened?: boolean; persist?: boolean; silent?: boolean },
     ): WorkbenchCommitSnapshot => {
       const state = get()
       const normalized = normalizeTreePins(rawTree, opts?.pinned ?? state.pinned)
@@ -262,10 +276,18 @@ export function createWorkbenchLayoutStore(initial?: {
         focusedLeafId: targetFocus,
         pinned: normalized.pinned,
       })
+      if (!opts?.silent && commitListener) {
+        commitListener(snapshot, {
+          emitOpened: opts?.emitOpened ?? true,
+          persist: opts?.persist ?? true,
+        })
+      }
       return snapshot
     }
 
     const clearTabDrag = () => {
+      const s = get()
+      if (!s.draggingTabId && !s.dropIndicator && !s.stageDropTarget) return
       set({
         draggingTabId: null,
         dropIndicator: null,
@@ -282,6 +304,10 @@ export function createWorkbenchLayoutStore(initial?: {
       stageDropTarget: null,
       tabContextMenu: null,
 
+      setCommitListener(listener) {
+        commitListener = listener
+      },
+
       commitTree,
 
       focusLeaf(leafId) {
@@ -294,9 +320,9 @@ export function createWorkbenchLayoutStore(initial?: {
         return { leafId, activeTab: leaf.activeTab }
       },
 
-      setTabInLeaf(leafId, nextTab) {
+      setTabInLeaf(leafId, nextTab, opts) {
         const nextTree = setLeafActiveTab(get().splitTree, leafId, nextTab)
-        return commitTree(nextTree, leafId)
+        return commitTree(nextTree, leafId, { emitOpened: false, persist: opts?.persist ?? true })
       },
 
       setTab(nextTab) {
@@ -304,16 +330,16 @@ export function createWorkbenchLayoutStore(initial?: {
         const owner = nextTab ? findLeafByTab(state.splitTree, nextTab) : null
         const leafId = owner?.id ?? state.focusedLeafId
         const nextTree = setLeafActiveTab(state.splitTree, leafId, nextTab)
-        return commitTree(nextTree, leafId)
+        return commitTree(nextTree, leafId, { emitOpened: false })
       },
 
-      openOrActivateTab(sourceLeafId, tabId, split, catalogTabId = WORKBENCH_CATALOG_TAB_ID) {
+      openOrActivateTab(sourceLeafId, tabId, split, catalogTabId = WORKBENCH_CATALOG_TAB_ID, opts) {
         const state = get()
         const { tree, leafId } =
           split === 'right'
             ? openTabInRightSplit(state.splitTree, sourceLeafId, tabId, catalogTabId)
             : addOrActivateTabInLeaf(state.splitTree, sourceLeafId, tabId)
-        return commitTree(tree, leafId)
+        return commitTree(tree, leafId, { persist: opts?.persist ?? true })
       },
 
       replaceTabInLeaf(leafId, oldTabId, newTabId) {
@@ -400,11 +426,11 @@ export function createWorkbenchLayoutStore(initial?: {
         return commitTree(next.tree, next.focusedLeafId)
       },
 
-      closeTab(tabId) {
+      closeTab(tabId, opts) {
         const state = get()
         if (state.pinned.includes(tabId)) return null
         const closed = closeTabInTree(state.splitTree, tabId, state.focusedLeafId)
-        const snapshot = commitTree(closed.tree, closed.focusedLeafId)
+        const snapshot = commitTree(closed.tree, closed.focusedLeafId, { silent: opts?.silent })
         return { snapshot, removed: [tabId] }
       },
 
@@ -479,6 +505,13 @@ export function createWorkbenchLayoutStore(initial?: {
         return commitTree(moved.tree, moved.focusedLeafId)
       },
 
+      dropTabOnLeafBar(sourceId, targetLeafId) {
+        clearTabDrag()
+        if (!sourceId) return null
+        const moved = moveTabToLeaf(get().splitTree, sourceId, targetLeafId)
+        return commitTree(moved.tree, moved.focusedLeafId)
+      },
+
       dropTabOnStage(sourceId, targetLeafId, zone) {
         clearTabDrag()
         if (!sourceId) return null
@@ -492,17 +525,26 @@ export function createWorkbenchLayoutStore(initial?: {
       },
 
       setDraggingTabId(draggingTabId) {
+        if (get().draggingTabId === draggingTabId) return
         set({ draggingTabId })
       },
       setDropIndicator(next) {
-        set((prev) => ({
-          dropIndicator: typeof next === 'function' ? next(prev.dropIndicator) : next,
-        }))
+        const prev = get().dropIndicator
+        if (!next) {
+          if (prev !== null) set({ dropIndicator: null })
+          return
+        }
+        if (prev?.leafId === next.leafId && prev.id === next.id && prev.position === next.position) return
+        set({ dropIndicator: next })
       },
       setStageDropTarget(next) {
-        set((prev) => ({
-          stageDropTarget: typeof next === 'function' ? next(prev.stageDropTarget) : next,
-        }))
+        const prev = get().stageDropTarget
+        if (!next) {
+          if (prev !== null) set({ stageDropTarget: null })
+          return
+        }
+        if (prev?.leafId === next.leafId && prev.zone === next.zone) return
+        set({ stageDropTarget: next })
       },
       setTabContextMenu(tabContextMenu) {
         set({ tabContextMenu })
