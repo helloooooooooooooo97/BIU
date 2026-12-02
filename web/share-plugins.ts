@@ -91,11 +91,13 @@ export async function loadSharePagePlugins(token: string, pluginIds: string[], p
     if (!mod) continue
     const plugin = shareWebPluginOf(mod)
     if (!plugin || !sharePluginInjectOk((plugin as { inject?: unknown }).inject)) continue
+    let fiber: ReturnType<typeof ctx.plugin> | undefined
     try {
-      const fiber = ctx.plugin(plugin)
+      fiber = ctx.plugin(plugin)
       await fiber
       loaded.add(id)
     } catch {
+      void fiber?.dispose().catch(() => undefined)
       /* missing View stays as PageBlockMissing */
     }
   }

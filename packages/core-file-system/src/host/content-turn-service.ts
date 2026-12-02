@@ -14,6 +14,9 @@ export class ContentTurnService extends Service {
 
   constructor(ctx: Context) {
     super(ctx, 'contentTurns')
+    ctx.effect(() => () => {
+      this.store.dispose()
+    }, 'contentTurns.store-dispose')
   }
 
   open(path: string) {

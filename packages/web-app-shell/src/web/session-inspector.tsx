@@ -982,7 +982,7 @@ export const SessionInspector = memo(function SessionInspector({
         }))
         nextFocus = only.id
       } else {
-        const synced = reconcileSplitTree(splitTreeRef.current, ordered.opened, targetTab)
+        const synced = normalizeSplitTree(splitTreeRef.current, ordered.opened, targetTab)
         const owner = targetTab ? findLeafByTab(synced, targetTab) : null
         nextTree = owner ? setLeafActiveTab(synced, owner.id, targetTab) : synced
         nextFocus = owner?.id ?? listLeaves(synced)[0]!.id

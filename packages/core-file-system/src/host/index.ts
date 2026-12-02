@@ -678,6 +678,26 @@ export class DatabaseService extends Service implements Database {
         if (this.assets.blobStore() === next) this.assets.setBlobStore(undefined)
       }
     })
+    ctx.inject(['account'], (inner) => {
+      const auth = getAccountService(inner)?.authorization
+      if (!auth) return
+      this.unbindAuth?.()
+      this.boundAuth = auth
+      const off = auth.onInvalidate(() => this.bump())
+      this.unbindAuth = off
+      return () => {
+        off()
+        if (this.unbindAuth === off) {
+          this.unbindAuth = undefined
+          this.boundAuth = undefined
+        }
+      }
+    })
+    ctx.effect(() => () => {
+      this.unbindAuth?.()
+      this.unbindAuth = undefined
+      this.boundAuth = undefined
+    }, 'database.auth-cleanup')
     this.access = new DatabaseAccessPolicy({
       tags: this.tags,
       shares: this.shares,

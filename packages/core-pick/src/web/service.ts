@@ -24,6 +24,10 @@ export class PickService extends Service {
   constructor(ctx: Context) {
     super(ctx, 'pick')
     boundPick = this
+    ctx.effect(() => () => {
+      if (boundPick === this) boundPick = undefined
+      this.listeners.clear()
+    }, 'pick.lifecycle')
     if (typeof window !== 'undefined') {
       ctx.effect(() => {
         const onClosed = () => this.exit()

@@ -81,11 +81,34 @@ export class SnapshotService extends Service {
   private lastEndpointKey = ''
   private endpointGen = 0
   private reconnectAttempt = 0
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private pluginsPullTimer: ReturnType<typeof setTimeout> | null = null
   private inflightPull: Promise<void> | null = null
+  private disposed = false
 
   constructor(ctx: Context) {
     super(ctx, 'snapshot')
+    this.ctx.effect(() => () => {
+      this.disposed = true
+      this.connectSeq += 1
+      if (this.reconnectTimer !== null) {
+        clearTimeout(this.reconnectTimer)
+        this.reconnectTimer = null
+      }
+      if (this.pluginsPullTimer !== null) {
+        clearTimeout(this.pluginsPullTimer)
+        this.pluginsPullTimer = null
+      }
+      const prev = this.socket
+      this.socket = null
+      try {
+        prev?.close()
+      } catch {
+        /* ignore */
+      }
+      this.listeners.clear()
+      this.messageHandlers.clear()
+    }, 'snapshot.lifecycle')
     const ep = getWorkspaceEndpoint()
     this.lastEndpointKey = `${ep.mode}|${ep.origin}|${ep.workspaceId}`
     const unsubEndpoint = subscribeWorkspaceEndpoint((next) => {
@@ -252,6 +275,11 @@ export class SnapshotService extends Service {
   private connectSeq = 0
 
   private connect() {
+    if (this.disposed) return
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
     const seq = ++this.connectSeq
     const preview = isLandingPreview()
     const workspaceId = preview ? '' : readCurrentWorkspaceId()
@@ -259,7 +287,7 @@ export class SnapshotService extends Service {
     const ep = getWorkspaceEndpoint()
     if (!preview && ep.mode === 'cloud' && ep.origin) {
       void mintWsTicket(ep).then((wsTicket) => {
-        if (seq !== this.connectSeq || this.authStopped) return
+        if (this.disposed || seq !== this.connectSeq || this.authStopped) return
         this.openSocket(resolveWsUrl(`/ws${query}`, { wsTicket }))
       })
       return
@@ -350,6 +378,7 @@ export class SnapshotService extends Service {
       }
       ws.onclose = (event) => {
         if (this.socket === ws) this.socket = null
+        if (this.disposed) return
         if (import.meta.env.MODE === 'test') return
         if (this.authStopped) return
         // 4401 未登录、4403 不在这个空间：重连只会再打一遍 /api/snapshot。
@@ -360,7 +389,11 @@ export class SnapshotService extends Service {
         const baseDelay = Math.min(15_000, 1200 * 2 ** Math.min(this.reconnectAttempt, 4))
         this.reconnectAttempt += 1
         const jitter = Math.round(baseDelay * (0.7 + Math.random() * 0.6))
-        setTimeout(() => this.connect(), jitter)
+        if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer)
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null
+          if (!this.disposed) this.connect()
+        }, jitter)
       }
     } catch {
       /* jsdom 无 WebSocket 实现时跳过 */

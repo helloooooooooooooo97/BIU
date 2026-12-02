@@ -496,4 +496,22 @@ export class CommentsStore {
     }, 50)
     this.flushTimer.unref?.()
   }
+
+  dispose() {
+    if (!this.flushTimer) return
+    clearTimeout(this.flushTimer)
+    this.flushTimer = null
+    if (!this.file || this.db) return
+    try {
+      if (!this.dirEnsured) {
+        mkdirSync(dirname(this.file), { recursive: true })
+        this.dirEnsured = true
+      }
+      const tmp = `${this.file}.${process.pid}.tmp`
+      writeFileSync(tmp, JSON.stringify(this.rows), 'utf8')
+      renameSync(tmp, this.file)
+    } catch {
+      /* ignore teardown persist error */
+    }
+  }
 }

@@ -72,6 +72,7 @@ export class ApprovalsService extends Service {
       return () => {
         offRevoked()
         offDeleted()
+        rejectMatching(() => true)
       }
     }, 'approvals.tenant-lifecycle')
     ctx.tools.guard(async (req) => {

@@ -181,4 +181,14 @@ export class ContentTurnStore {
     })
     await this.flushInFlight
   }
+
+  dispose() {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer)
+      this.flushTimer = null
+    }
+    if (this.flushDirty) {
+      void this.drainFlush()
+    }
+  }
 }

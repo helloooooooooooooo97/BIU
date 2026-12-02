@@ -9,6 +9,9 @@ export class NoticesService extends Service {
 
   constructor(ctx: Context) {
     super(ctx, 'notices')
+    ctx.effect(() => () => {
+      this.store.dispose()
+    }, 'notices.store-dispose')
     ctx.inject(['database'], (inner) => {
       inner.database.register(noticesCollection(this.store))
     })

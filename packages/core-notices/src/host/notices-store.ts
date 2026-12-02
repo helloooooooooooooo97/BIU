@@ -298,4 +298,16 @@ export class NoticesStore {
     }, 50)
     this.flushTimer.unref?.()
   }
+
+  dispose() {
+    if (!this.flushTimer) return
+    clearTimeout(this.flushTimer)
+    this.flushTimer = null
+    if (!this.file || this.file === ':memory:') return
+    try {
+      writeFileSync(this.file, `${JSON.stringify(this.rows)}\n`)
+    } catch {
+      /* ignore teardown flush error */
+    }
+  }
 }
