@@ -986,8 +986,8 @@ body.fsdb-row-dragging,body.fsdb-row-dragging *{cursor:grabbing!important;user-s
 .fsdb-detail-title-block{position:relative;display:flex;flex:1;min-width:0;flex-direction:column;gap:6px}
 .fsdb-detail-actionbar{position:sticky;top:calc(100% - 35px);z-index:26;display:flex;justify-content:center;width:100%;height:0;min-height:0;overflow:visible;pointer-events:none}
 .fsdb-page.is-plugins .fsdb-detail-actionbar{top:calc(100% - 55px)}
-.fsdb-detail-title-icon-wrap{position:relative;flex:none}
-.fsdb-detail-icon-slot{position:relative;z-index:24;width:100%;margin:-42px 0 8px;pointer-events:none}
+.fsdb-detail-title-icon-wrap{position:relative;display:inline-flex;flex:none}
+.fsdb-detail-icon-slot{position:relative;z-index:24;display:flex;align-items:center;width:100%;margin:-42px 0 8px;pointer-events:none}
 .fsdb-detail-icon-slot > *{pointer-events:auto}
 .fsdb-detail-title-icon{display:inline-flex;align-items:center;justify-content:center;width:78px;height:78px;margin:0;border:0;border-radius:18px;padding:0;background:transparent;color:var(--biu-color-icon);font-size:64px;line-height:1;overflow:visible}
 .fsdb-detail-title-icon svg{width:78px;height:78px;color:var(--biu-color-icon)}

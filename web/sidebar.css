@@ -231,6 +231,7 @@ html.dark .fsdb-views {
 
 .session-inspector .app-side-bar-head {
   background: var(--biu-color-bg);
+  gap: 2px;
 }
 
 .app-side-bar-module-slot {
