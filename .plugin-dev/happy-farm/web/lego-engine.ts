@@ -44,7 +44,18 @@ export type StudInstance = {
 
 export type HitBox = {
   id: string
-  kind: 'plot' | 'empty' | 'empty-bug' | 'empty-issue' | 'well' | 'empty-well' | 'farmer' | 'shed' | 'barn' | 'spawn-pad'
+  kind:
+    | 'plot'
+    | 'empty'
+    | 'empty-bug'
+    | 'empty-issue'
+    | 'well'
+    | 'empty-well'
+    | 'farmer'
+    | 'shed'
+    | 'barn'
+    | 'spawn-pad'
+    | 'rocket'
   min: Vec3
   max: Vec3
   anchor: Vec3
@@ -556,7 +567,7 @@ void main() {
 }
 `
 
-const MAX_POINT_LIGHTS = 24
+export const MAX_POINT_LIGHTS = 24
 
 const MAIN_FRAG = `#version 300 es
 precision highp float;
@@ -595,7 +606,7 @@ float calcShadow(vec4 sc, float ndotl) {
   sum += texture(uShadowMap, vec3(proj.xy + vec2( 0.5, -0.5) * uShadowTexel, z));
   sum += texture(uShadowMap, vec3(proj.xy + vec2(-0.5,  0.5) * uShadowTexel, z));
   sum += texture(uShadowMap, vec3(proj.xy + vec2( 0.5,  0.5) * uShadowTexel, z));
-  return mix(0.28, 1.0, sum * 0.25);
+  return mix(0.26, 1.0, sum * 0.25);
 }
 
 vec3 acesToneMap(vec3 x) {
@@ -613,28 +624,28 @@ void main() {
   vec3 V = normalize(uCameraPos - vWorldPos);
   vec3 H = normalize(L + V);
 
-  // sRGB -> Linear 空间
+  // sRGB -> Linear（乐高高纯度 ABS 塑料色，线性空间精准受光）
   vec3 baseLinear = pow(max(vColor.rgb, vec3(0.001)), vec3(2.2));
 
   float ndotl = max(dot(N, L), 0.0);
   float shadow = calcShadow(vShadowCoord, ndotl);
 
-  // 真正的暗夜星际乐高布光：深邃午夜靛暗部 + 克制冷月光（让无灯区沉进夜色，把视觉留给暖光/霓虹光池！）
+  // 真·深邃暗夜宇宙乐高布光：深靛蓝暗部 + 克制银蓝月光主光，让局部暖灯/青灯/红警光池层次分明
   float hemi = N.y * 0.5 + 0.5;
   vec3 ambient = mix(vec3(0.034, 0.040, 0.095), vec3(0.105, 0.142, 0.275), hemi);
   vec3 keyDiffuse = vec3(0.46, 0.55, 0.80) * ndotl * shadow * 0.56;
 
-  // ABS 乐高塑料高光（抑制大面反白，突出颗粒凸点边缘的精致塑料反光）
+  // ABS 塑料月光柔高光（大块地面抑制反白，小积木与凸点保留温润漆面光泽）
   float isLargeGround = smoothstep(8.0, 18.0, max(vScale.x, vScale.z));
-  float specPow = mix(56.0, 32.0, uIsStud);
+  float specPow = mix(64.0, 34.0, uIsStud);
   float specMask = mix(1.0, 0.16, isLargeGround);
-  float spec = pow(max(dot(N, H), 0.0), specPow) * shadow * (0.20 + 0.14 * uIsStud) * specMask;
+  float spec = pow(max(dot(N, H), 0.0), specPow) * shadow * (0.22 + 0.15 * uIsStud) * specMask;
 
-  // 柔和深蓝星际轮廓边缘光
-  float rim = pow(1.0 - max(dot(N, V), 0.0), 3.3) * 0.14 * mix(1.0, 0.22, isLargeGround);
-  vec3 rimColor = vec3(0.32, 0.48, 0.92) * rim;
+  // 柔和月蓝轮廓边缘光（微缩模型暗夜立体剪影感）
+  float rim = pow(1.0 - max(dot(N, V), 0.0), 3.4) * 0.16 * mix(1.0, 0.22, isLargeGround);
+  vec3 rimColor = vec3(0.36, 0.52, 0.98) * rim;
 
-  // 24 路动态局部点光源（暖黄光池、火箭发射台、瀑布青光、火山熔岩、红警灯、巡游车大灯）
+  // 24 路动态局部点光源（琥珀路灯、蘑菇屋暖窗、火箭尾焰、青光水井、红警灯，在乐高凸点边缘折射星光）
   vec3 pointAccum = vec3(0.0);
   vec3 pointSpec = vec3(0.0);
   for (int i = 0; i < ${MAX_POINT_LIGHTS}; i++) {
@@ -649,43 +660,46 @@ void main() {
       vec3 lDir = toL / max(d, 0.001);
       float att = 1.0 - smoothstep(0.0, radius, d);
       att = att * att;
-      float pNdotL = max(dot(N, lDir), 0.28);
-      pointAccum += lCol * (pNdotL * att * lInt);
+      float pNdotL = max(dot(N, lDir), 0.22);
+      pointAccum += lCol * (pNdotL * att * lInt * 1.15);
       vec3 pH = normalize(lDir + V);
-      float pS = pow(max(dot(N, pH), 0.0), 30.0) * att * lInt * (0.26 + 0.16 * uIsStud) * specMask;
+      float pPow = mix(42.0, 26.0, uIsStud);
+      float pS = pow(max(dot(N, pH), 0.0), pPow) * att * lInt * (0.28 + 0.34 * uIsStud) * specMask;
       pointSpec += lCol * pS;
     }
   }
 
-  // 乐高砖块拼接微倒角（每块砖与凸点清清楚楚）
+  // 乐高砖块拼接微倒角（玩具块面干净分明）
   float edgeDist = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
-  float seamWidth = mix(0.054, 0.018, clamp(max(vScale.x, vScale.z) / 14.0, 0.0, 1.0));
-  float seam = mix(smoothstep(0.0, seamWidth, edgeDist), 1.0, uIsStud * 0.62);
-  float bevel = mix(0.74, 1.0, seam);
+  float seamWidth = mix(0.052, 0.018, clamp(max(vScale.x, vScale.z) / 14.0, 0.0, 1.0));
+  float seam = mix(smoothstep(0.0, seamWidth, edgeDist), 1.0, uIsStud * 0.65);
+  float bevel = mix(0.78, 1.0, seam);
 
-  // 凸点顶环微高光（让点光源照到的乐高颗粒晶莹剔透）
+  // 乐高凸点顶环微高光（月光反射 + 局部彩色点光源环边闪烁）
   float studRim = 0.0;
   if (uIsStud > 0.5 && N.y > 0.8) {
     float r = length(vUv - vec2(0.5));
-    studRim = smoothstep(0.32, 0.44, r) * (1.0 - smoothstep(0.44, 0.5, r)) * 0.13;
+    studRim = smoothstep(0.30, 0.43, r) * (1.0 - smoothstep(0.43, 0.50, r));
   }
+  vec3 studSparkle = (vec3(0.68, 0.78, 1.0) * (0.09 + 0.07 * shadow) + pointAccum * 0.42) * studRim;
 
   vec3 lit = baseLinear * (ambient + keyDiffuse + pointAccum) * bevel
-    + vec3(0.86, 0.90, 1.0) * (spec + studRim)
+    + vec3(0.84, 0.89, 1.0) * spec
+    + studSparkle
     + pointSpec
     + rimColor * bevel;
 
-  // 自发光乐高透明件（暖窗/火箭引擎/熔岩/瀑布/星尘/能量光束）
+  // 自发光乐高透明件（暖窗/问号砖/熔岩/能量光束/火箭尾焰）
   lit += baseLinear * (vEmissive * 2.25);
 
-  // 深空星际远景雾
+  // 深空宇宙靛蓝远景雾
   float dist = length(uCameraPos - vWorldPos);
-  float fog = clamp((dist - 175.0) / 190.0, 0.0, 0.38);
-  vec3 spaceFog = vec3(0.010, 0.014, 0.042);
-  lit = mix(lit, spaceFog, fog);
+  float fog = clamp((dist - 165.0) / 185.0, 0.0, 0.38);
+  vec3 nightFog = vec3(0.014, 0.019, 0.056);
+  lit = mix(lit, nightFog, fog);
 
-  // ACES Tone Mapping + 鲜活玩具色保真 + Gamma 2.2
-  vec3 mapped = acesToneMap(lit * 1.22);
+  // ACES Filmic Tone Mapping + 玩具色彩鲜活度保真 (1.15) + Gamma 2.2
+  vec3 mapped = acesToneMap(lit * 1.18);
   float luma = dot(mapped, vec3(0.2126, 0.7152, 0.0722));
   mapped = clamp(mix(vec3(luma), mapped, 1.15), 0.0, 1.0);
   vec3 srgb = pow(mapped, vec3(1.0 / 2.2));
@@ -736,13 +750,30 @@ export class LegoRenderer {
   private mainProg: WebGLProgram
   private shadowProg: WebGLProgram
 
-  private boxVao: WebGLVertexArrayObject
+  private boxGeomVbo: WebGLBuffer
   private boxVertCount: number
-  private boxInstBuf: WebGLBuffer
-
-  private studVao: WebGLVertexArrayObject
+  private studGeomVbo: WebGLBuffer
   private studVertCount: number
+
+  // 动态批次 VAO / 实例 VBO
+  private boxVao: WebGLVertexArrayObject
+  private boxInstBuf: WebGLBuffer
+  private boxTransVao: WebGLVertexArrayObject
+  private boxTransInstBuf: WebGLBuffer
+  private studVao: WebGLVertexArrayObject
   private studInstBuf: WebGLBuffer
+
+  // 静态批次 VAO / 实例 VBO（setStaticBatch 一次性上传 STATIC_DRAW，60fps 零重复上传）
+  private staticBoxVao: WebGLVertexArrayObject
+  private staticBoxInstBuf: WebGLBuffer
+  private staticBoxTransVao: WebGLVertexArrayObject
+  private staticBoxTransInstBuf: WebGLBuffer
+  private staticStudVao: WebGLVertexArrayObject
+  private staticStudInstBuf: WebGLBuffer
+  private staticOpaqueBoxCount = 0
+  private staticTransBoxCount = 0
+  private staticStudCount = 0
+  private staticLights: PointLight[] = []
 
   private shadowFbo: WebGLFramebuffer
   private shadowTex: WebGLTexture
@@ -751,6 +782,7 @@ export class LegoRenderer {
   private shadowLocLightVP: WebGLUniformLocation | null
 
   private boxData = new Float32Array(12288 * INSTANCE_FLOATS)
+  private boxTransData = new Float32Array(2048 * INSTANCE_FLOATS)
   private studData = new Float32Array(32768 * INSTANCE_FLOATS)
   private lightPosBuf = new Float32Array(MAX_POINT_LIGHTS * 4)
   private lightColBuf = new Float32Array(MAX_POINT_LIGHTS * 4)
@@ -792,19 +824,39 @@ export class LegoRenderer {
     }
     this.shadowLocLightVP = gl.getUniformLocation(this.shadowProg, 'uLightVP')
 
-    // 立方体 VAO
+    // 共享立方体几何 VBO + 动态/静态 VAO
     const boxVerts = createBoxGeometry()
     this.boxVertCount = boxVerts.length / 8
-    const boxSetup = this.createMeshVao(boxVerts)
-    this.boxVao = boxSetup.vao
-    this.boxInstBuf = boxSetup.instBuf
+    this.boxGeomVbo = this.createGeometryVbo(boxVerts)
 
-    // 圆柱凸点 VAO
+    const dynBox = this.createInstancedVao(this.boxGeomVbo)
+    this.boxVao = dynBox.vao
+    this.boxInstBuf = dynBox.instBuf
+
+    const dynBoxTrans = this.createInstancedVao(this.boxGeomVbo)
+    this.boxTransVao = dynBoxTrans.vao
+    this.boxTransInstBuf = dynBoxTrans.instBuf
+
+    const stBox = this.createInstancedVao(this.boxGeomVbo)
+    this.staticBoxVao = stBox.vao
+    this.staticBoxInstBuf = stBox.instBuf
+
+    const stBoxTrans = this.createInstancedVao(this.boxGeomVbo)
+    this.staticBoxTransVao = stBoxTrans.vao
+    this.staticBoxTransInstBuf = stBoxTrans.instBuf
+
+    // 共享圆柱凸点几何 VBO + 动态/静态 VAO
     const studVerts = createCylinderGeometry(12)
     this.studVertCount = studVerts.length / 8
-    const studSetup = this.createMeshVao(studVerts)
-    this.studVao = studSetup.vao
-    this.studInstBuf = studSetup.instBuf
+    this.studGeomVbo = this.createGeometryVbo(studVerts)
+
+    const dynStud = this.createInstancedVao(this.studGeomVbo)
+    this.studVao = dynStud.vao
+    this.studInstBuf = dynStud.instBuf
+
+    const stStud = this.createInstancedVao(this.studGeomVbo)
+    this.staticStudVao = stStud.vao
+    this.staticStudInstBuf = stStud.instBuf
 
     // 阴影贴图 FBO
     const shadowTex = gl.createTexture()!
@@ -842,15 +894,20 @@ export class LegoRenderer {
     this.lightVP = mat4Multiply(lightProj, lightView)
   }
 
-  private createMeshVao(verts: Float32Array): { vao: WebGLVertexArrayObject; instBuf: WebGLBuffer } {
+  private createGeometryVbo(verts: Float32Array): WebGLBuffer {
+    const gl = this.gl
+    const vbo = gl.createBuffer()!
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo)
+    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW)
+    return vbo
+  }
+
+  private createInstancedVao(geomVbo: WebGLBuffer): { vao: WebGLVertexArrayObject; instBuf: WebGLBuffer } {
     const gl = this.gl
     const vao = gl.createVertexArray()!
     gl.bindVertexArray(vao)
 
-    const vbo = gl.createBuffer()!
-    gl.bindBuffer(gl.ARRAY_BUFFER, vbo)
-    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW)
-
+    gl.bindBuffer(gl.ARRAY_BUFFER, geomVbo)
     const stride = 8 * 4
     gl.enableVertexAttribArray(0)
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, 0)
@@ -880,6 +937,90 @@ export class LegoRenderer {
 
     gl.bindVertexArray(null)
     return { vao, instBuf }
+  }
+
+  /**
+   * 打包并一次性上传静态场景批次（地形、地壳、瀑布底座、树木、静态建筑、路灯等）至独立 STATIC_DRAW GPU 缓冲。
+   * 后续每帧调用 render(dynamicBatch, particles, cam) 时直接复用静态 VBO，避免每帧 60fps 重复打包上传。
+   * 传入 null 可清空静态缓存，完全兼容单批次渲染模式。
+   */
+  setStaticBatch(batch: LegoBatch | null) {
+    if (this.disposed) return
+    const gl = this.gl
+    if (!batch) {
+      this.staticOpaqueBoxCount = 0
+      this.staticTransBoxCount = 0
+      this.staticStudCount = 0
+      this.staticLights = []
+      return
+    }
+
+    let opaqueCount = 0
+    let transCount = 0
+    for (let i = 0; i < batch.bricks.length; i++) {
+      if ((batch.bricks[i]!.alpha ?? 1) < 0.99) transCount++
+      else opaqueCount++
+    }
+
+    const opaqueBuf = opaqueCount > 0 ? new Float32Array(opaqueCount * INSTANCE_FLOATS) : null
+    const transBuf = transCount > 0 ? new Float32Array(transCount * INSTANCE_FLOATS) : null
+    let oi = 0
+    let ti = 0
+    for (let i = 0; i < batch.bricks.length; i++) {
+      const b = batch.bricks[i]!
+      const isTrans = (b.alpha ?? 1) < 0.99
+      const target = isTrans ? transBuf! : opaqueBuf!
+      const o = (isTrans ? ti++ : oi++) * INSTANCE_FLOATS
+      target[o] = b.x
+      target[o + 1] = b.y
+      target[o + 2] = b.z
+      target[o + 3] = b.rotY ?? 0
+      target[o + 4] = b.w
+      target[o + 5] = b.h
+      target[o + 6] = b.d
+      target[o + 7] = b.r
+      target[o + 8] = b.g
+      target[o + 9] = b.b
+      target[o + 10] = isTrans ? (b.alpha ?? 0.6) : 1
+      target[o + 11] = b.emissive ?? 0
+    }
+
+    this.staticOpaqueBoxCount = opaqueCount
+    this.staticTransBoxCount = transCount
+    if (opaqueBuf) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.staticBoxInstBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, opaqueBuf, gl.STATIC_DRAW)
+    }
+    if (transBuf) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.staticBoxTransInstBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, transBuf, gl.STATIC_DRAW)
+    }
+
+    const studCount = batch.studs.length
+    this.staticStudCount = studCount
+    if (studCount > 0) {
+      const studBuf = new Float32Array(studCount * INSTANCE_FLOATS)
+      for (let i = 0; i < studCount; i++) {
+        const s = batch.studs[i]!
+        const o = i * INSTANCE_FLOATS
+        studBuf[o] = s.x
+        studBuf[o + 1] = s.y
+        studBuf[o + 2] = s.z
+        studBuf[o + 3] = 0
+        studBuf[o + 4] = s.radius
+        studBuf[o + 5] = s.height
+        studBuf[o + 6] = s.radius
+        studBuf[o + 7] = s.r
+        studBuf[o + 8] = s.g
+        studBuf[o + 9] = s.b
+        studBuf[o + 10] = s.alpha ?? 1
+        studBuf[o + 11] = s.emissive ?? 0
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.staticStudInstBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, studBuf, gl.STATIC_DRAW)
+    }
+
+    this.staticLights = batch.lights.map((l) => ({ ...l }))
   }
 
   setPixelStyle(enabled: boolean) {
@@ -923,7 +1064,7 @@ export class LegoRenderer {
     this.viewProj = mat4Multiply(proj, view)
     this.invViewProj = mat4Invert(this.viewProj) ?? mat4Identity()
 
-    // 2. 打包砖块实例数据（不透明优先，半透明放后以正确混合）
+    // 2. 打包动态砖块与粒子实例数据（不透明与半透明分离上传，避免二次覆盖）
     const totalBoxes = batch.bricks.length + particles.length
     this.boxData = this.ensureCapacity(this.boxData, totalBoxes * INSTANCE_FLOATS)
 
@@ -968,52 +1109,60 @@ export class LegoRenderer {
       this.boxData[o + 11] = 0.25
       opaqueBoxCount++
     }
-    let boxCount = opaqueBoxCount
-    for (let i = 0; i < transBoxes.length; i++) {
-      const b = transBoxes[i]!
-      const o = boxCount * INSTANCE_FLOATS
-      this.boxData[o] = b.x
-      this.boxData[o + 1] = b.y
-      this.boxData[o + 2] = b.z
-      this.boxData[o + 3] = b.rotY ?? 0
-      this.boxData[o + 4] = b.w
-      this.boxData[o + 5] = b.h
-      this.boxData[o + 6] = b.d
-      this.boxData[o + 7] = b.r
-      this.boxData[o + 8] = b.g
-      this.boxData[o + 9] = b.b
-      this.boxData[o + 10] = b.alpha ?? 0.6
-      this.boxData[o + 11] = b.emissive ?? 0
-      boxCount++
+
+    const transCount = transBoxes.length
+    if (transCount > 0) {
+      this.boxTransData = this.ensureCapacity(this.boxTransData, transCount * INSTANCE_FLOATS)
+      for (let i = 0; i < transCount; i++) {
+        const b = transBoxes[i]!
+        const o = i * INSTANCE_FLOATS
+        this.boxTransData[o] = b.x
+        this.boxTransData[o + 1] = b.y
+        this.boxTransData[o + 2] = b.z
+        this.boxTransData[o + 3] = b.rotY ?? 0
+        this.boxTransData[o + 4] = b.w
+        this.boxTransData[o + 5] = b.h
+        this.boxTransData[o + 6] = b.d
+        this.boxTransData[o + 7] = b.r
+        this.boxTransData[o + 8] = b.g
+        this.boxTransData[o + 9] = b.b
+        this.boxTransData[o + 10] = b.alpha ?? 0.6
+        this.boxTransData[o + 11] = b.emissive ?? 0
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.boxTransInstBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, this.boxTransData.subarray(0, transCount * INSTANCE_FLOATS), gl.DYNAMIC_DRAW)
     }
 
-    // 3. 打包凸点/圆柱实例数据
+    // 3. 打包动态凸点/圆柱实例数据
     const studCount = batch.studs.length
-    this.studData = this.ensureCapacity(this.studData, studCount * INSTANCE_FLOATS)
-    for (let i = 0; i < studCount; i++) {
-      const s = batch.studs[i]!
-      const o = i * INSTANCE_FLOATS
-      this.studData[o] = s.x
-      this.studData[o + 1] = s.y
-      this.studData[o + 2] = s.z
-      this.studData[o + 3] = 0
-      this.studData[o + 4] = s.radius
-      this.studData[o + 5] = s.height
-      this.studData[o + 6] = s.radius
-      this.studData[o + 7] = s.r
-      this.studData[o + 8] = s.g
-      this.studData[o + 9] = s.b
-      this.studData[o + 10] = s.alpha ?? 1
-      this.studData[o + 11] = s.emissive ?? 0
+    if (studCount > 0) {
+      this.studData = this.ensureCapacity(this.studData, studCount * INSTANCE_FLOATS)
+      for (let i = 0; i < studCount; i++) {
+        const s = batch.studs[i]!
+        const o = i * INSTANCE_FLOATS
+        this.studData[o] = s.x
+        this.studData[o + 1] = s.y
+        this.studData[o + 2] = s.z
+        this.studData[o + 3] = 0
+        this.studData[o + 4] = s.radius
+        this.studData[o + 5] = s.height
+        this.studData[o + 6] = s.radius
+        this.studData[o + 7] = s.r
+        this.studData[o + 8] = s.g
+        this.studData[o + 9] = s.b
+        this.studData[o + 10] = s.alpha ?? 1
+        this.studData[o + 11] = s.emissive ?? 0
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.studInstBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, this.studData.subarray(0, studCount * INSTANCE_FLOATS), gl.DYNAMIC_DRAW)
     }
 
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.boxInstBuf)
-    gl.bufferData(gl.ARRAY_BUFFER, this.boxData.subarray(0, boxCount * INSTANCE_FLOATS), gl.DYNAMIC_DRAW)
+    if (opaqueBoxCount > 0) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.boxInstBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, this.boxData.subarray(0, opaqueBoxCount * INSTANCE_FLOATS), gl.DYNAMIC_DRAW)
+    }
 
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.studInstBuf)
-    gl.bufferData(gl.ARRAY_BUFFER, this.studData.subarray(0, studCount * INSTANCE_FLOATS), gl.DYNAMIC_DRAW)
-
-    // 4. Pass 1: 方向光阴影贴图（仅渲染不透明砖块与凸点）
+    // 4. Pass 1: 方向光阴影贴图（静态 + 动态不透明砖块与凸点）
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo)
     gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE)
     gl.enable(gl.DEPTH_TEST)
@@ -1025,9 +1174,17 @@ export class LegoRenderer {
     gl.useProgram(this.shadowProg)
     gl.uniformMatrix4fv(this.shadowLocLightVP, false, this.lightVP)
 
+    if (this.staticOpaqueBoxCount > 0) {
+      gl.bindVertexArray(this.staticBoxVao)
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, this.boxVertCount, this.staticOpaqueBoxCount)
+    }
     if (opaqueBoxCount > 0) {
       gl.bindVertexArray(this.boxVao)
       gl.drawArraysInstanced(gl.TRIANGLES, 0, this.boxVertCount, opaqueBoxCount)
+    }
+    if (this.staticStudCount > 0) {
+      gl.bindVertexArray(this.staticStudVao)
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, this.studVertCount, this.staticStudCount)
     }
     if (studCount > 0) {
       gl.bindVertexArray(this.studVao)
@@ -1048,11 +1205,10 @@ export class LegoRenderer {
     gl.uniform2f(this.mainLocs.uShadowTexel, 1 / SHADOW_SIZE, 1 / SHADOW_SIZE)
     gl.uniform1f(this.mainLocs.uPixelStyle, this.pixelStyle ? 1 : 0)
 
-    // 上传动态局部点光源（夜间路灯/警灯/水井/建筑暖光）
-    const lightCount = Math.min(MAX_POINT_LIGHTS, batch.lights.length)
-    for (let i = 0; i < lightCount; i++) {
-      const l = batch.lights[i]!
-      const o = i * 4
+    // 合并上传局部点光源（动态高优光源 + 静态常驻路灯/窗灯，上限 24 路）
+    let lightCount = 0
+    const writeLight = (l: PointLight) => {
+      const o = lightCount * 4
       this.lightPosBuf[o] = l.x
       this.lightPosBuf[o + 1] = l.y
       this.lightPosBuf[o + 2] = l.z
@@ -1061,6 +1217,13 @@ export class LegoRenderer {
       this.lightColBuf[o + 1] = Math.pow(Math.max(0.001, l.g), 2.2)
       this.lightColBuf[o + 2] = Math.pow(Math.max(0.001, l.b), 2.2)
       this.lightColBuf[o + 3] = l.intensity
+      lightCount++
+    }
+    for (let i = 0; i < batch.lights.length && lightCount < MAX_POINT_LIGHTS; i++) {
+      writeLight(batch.lights[i]!)
+    }
+    for (let i = 0; i < this.staticLights.length && lightCount < MAX_POINT_LIGHTS; i++) {
+      writeLight(this.staticLights[i]!)
     }
     gl.uniform1i(this.mainLocs.uLightCount, lightCount)
     if (lightCount > 0) {
@@ -1072,35 +1235,46 @@ export class LegoRenderer {
     gl.bindTexture(gl.TEXTURE_2D, this.shadowTex)
     gl.uniform1i(this.mainLocs.uShadowMap, 0)
 
-    // 先画不透明砖块 + 凸点
+    // 先画静态 + 动态不透明砖块与凸点
     gl.disable(gl.BLEND)
     gl.depthMask(true)
-    if (opaqueBoxCount > 0) {
+    if (this.staticOpaqueBoxCount > 0 || opaqueBoxCount > 0) {
       gl.uniform1f(this.mainLocs.uIsStud, 0)
-      gl.bindVertexArray(this.boxVao)
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, this.boxVertCount, opaqueBoxCount)
+      if (this.staticOpaqueBoxCount > 0) {
+        gl.bindVertexArray(this.staticBoxVao)
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, this.boxVertCount, this.staticOpaqueBoxCount)
+      }
+      if (opaqueBoxCount > 0) {
+        gl.bindVertexArray(this.boxVao)
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, this.boxVertCount, opaqueBoxCount)
+      }
     }
-    if (studCount > 0) {
+    if (this.staticStudCount > 0 || studCount > 0) {
       gl.uniform1f(this.mainLocs.uIsStud, 1)
-      gl.bindVertexArray(this.studVao)
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, this.studVertCount, studCount)
+      if (this.staticStudCount > 0) {
+        gl.bindVertexArray(this.staticStudVao)
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, this.studVertCount, this.staticStudCount)
+      }
+      if (studCount > 0) {
+        gl.bindVertexArray(this.studVao)
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, this.studVertCount, studCount)
+      }
     }
 
-    // 再画半透明乐高砖（水体、选中光环、玻璃窗等）
-    const transCount = boxCount - opaqueBoxCount
-    if (transCount > 0) {
+    // 再画静态 + 动态半透明乐高砖（水体、选中光环、玻璃窗、能量束等）
+    if (this.staticTransBoxCount > 0 || transCount > 0) {
       gl.enable(gl.BLEND)
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
       gl.depthMask(false)
       gl.uniform1f(this.mainLocs.uIsStud, 0)
-      gl.bindVertexArray(this.boxVao)
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.boxInstBuf)
-      gl.bufferData(
-        gl.ARRAY_BUFFER,
-        this.boxData.subarray(opaqueBoxCount * INSTANCE_FLOATS, boxCount * INSTANCE_FLOATS),
-        gl.DYNAMIC_DRAW,
-      )
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, this.boxVertCount, transCount)
+      if (this.staticTransBoxCount > 0) {
+        gl.bindVertexArray(this.staticBoxTransVao)
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, this.boxVertCount, this.staticTransBoxCount)
+      }
+      if (transCount > 0) {
+        gl.bindVertexArray(this.boxTransVao)
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, this.boxVertCount, transCount)
+      }
       gl.depthMask(true)
       gl.disable(gl.BLEND)
     }
@@ -1161,9 +1335,19 @@ export class LegoRenderer {
     gl.deleteFramebuffer(this.shadowFbo)
     gl.deleteTexture(this.shadowTex)
     gl.deleteVertexArray(this.boxVao)
+    gl.deleteVertexArray(this.boxTransVao)
     gl.deleteVertexArray(this.studVao)
+    gl.deleteVertexArray(this.staticBoxVao)
+    gl.deleteVertexArray(this.staticBoxTransVao)
+    gl.deleteVertexArray(this.staticStudVao)
+    gl.deleteBuffer(this.boxGeomVbo)
+    gl.deleteBuffer(this.studGeomVbo)
     gl.deleteBuffer(this.boxInstBuf)
+    gl.deleteBuffer(this.boxTransInstBuf)
     gl.deleteBuffer(this.studInstBuf)
+    gl.deleteBuffer(this.staticBoxInstBuf)
+    gl.deleteBuffer(this.staticBoxTransInstBuf)
+    gl.deleteBuffer(this.staticStudInstBuf)
     gl.deleteProgram(this.mainProg)
     gl.deleteProgram(this.shadowProg)
   }

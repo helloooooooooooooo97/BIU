@@ -226,6 +226,8 @@ export function createDefaultFarmConfig(): FarmConfig {
   }
 }
 
+export type FarmPerfTrend = 'up' | 'down' | 'flat'
+
 export type FarmPerfSnapshot = {
   metric: string
   command: string
@@ -234,6 +236,8 @@ export type FarmPerfSnapshot = {
   threshold: number | null
   passed: boolean | null
   lastRunAt: number | null
+  history?: number[]
+  trend?: FarmPerfTrend
 }
 
 export type FarmItem = {
@@ -305,6 +309,17 @@ export type FarmActiveTask = {
   role: FarmerRole
   agentId: string
   startedAt: number
+  toolName?: string
+  stepSummary?: string
+  elapsedSec?: number
+}
+
+export type FarmPlanetProgress = {
+  level: number
+  xp: number
+  nextLevelXp: number
+  resolvedTotal: number
+  milestoneCount: number
 }
 
 export type FarmStatePayload = {
@@ -324,17 +339,45 @@ export type FarmStatePayload = {
     mode: AutomationMode
     nextScoutAt: number | null
     fusedCount: number
+    planet?: FarmPlanetProgress
   }
 }
 
-export type FarmDispatchAction = 'scout' | 'fix' | 'verify' | 'harvest' | 'reset-fuse' | 'run-perf' | 'spawn-agent'
+export type FarmDispatchAction =
+  | 'scout'
+  | 'fix'
+  | 'verify'
+  | 'harvest'
+  | 'reset-fuse'
+  | 'run-perf'
+  | 'spawn-agent'
+  | 'batch-fix'
 
 export type FarmDispatchRequest = {
   action: FarmDispatchAction
   targetPath?: string
+  targetPaths?: string[]
   kind?: FarmItemKind
   role?: FarmerRole
   agentId?: string
   note?: string
   spawnBugOnFail?: boolean
+}
+
+export type FarmBatchDispatchItemResult = {
+  path: string
+  ok: boolean
+  message: string
+  sessionId?: string
+}
+
+export type FarmDispatchResponse = {
+  ok: boolean
+  message: string
+  sessionId?: string
+  spawnedBugPath?: string
+  detail?: unknown
+  results?: FarmBatchDispatchItemResult[]
+  dispatchedCount?: number
+  skippedCount?: number
 }

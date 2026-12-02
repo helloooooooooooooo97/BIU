@@ -1,7 +1,7 @@
 /** 开心农场 Host 入口：空间共享超标签底座 + 多租户 Agent Loop 编排与 HTTP API。 */
 import type { FarmConfig, FarmDispatchRequest, FarmItemKind } from '../shared/types.ts'
 import type { FarmHostContext, HttpRouteLike } from './db-types.ts'
-import { HappyFarmOrchestrator } from './orchestrator.ts'
+import { AUTO_SCOUT_TICK_MS, HappyFarmOrchestrator } from './orchestrator.ts'
 
 export const name = 'happy-farm'
 export const inject = ['http', 'database', 'tools']
@@ -161,7 +161,12 @@ export function apply(ctx: FarmHostContext) {
   })
 
   ctx.effect?.(() => {
+    const scoutTimer = setInterval(() => {
+      void orchestrator.tickAutoScout(ctx).catch(() => undefined)
+    }, AUTO_SCOUT_TICK_MS)
+    scoutTimer.unref?.()
     return () => {
+      clearInterval(scoutTimer)
       offDbChange?.()
       orchestrator.dispose()
     }

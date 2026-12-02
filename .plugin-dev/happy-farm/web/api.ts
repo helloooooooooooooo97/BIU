@@ -2,6 +2,7 @@
 import type {
   FarmConfig,
   FarmDispatchRequest,
+  FarmDispatchResponse,
   FarmItemKind,
   FarmStatePayload,
 } from '../shared/types.ts'
@@ -64,13 +65,25 @@ export async function updateFarmItemApi(payload: {
 
 export async function dispatchFarmAction(
   payload: FarmDispatchRequest,
-): Promise<{ ok: boolean; message: string; sessionId?: string; spawnedBugPath?: string }> {
+): Promise<FarmDispatchResponse> {
   const res = await fetch('/api/happy-farm/dispatch', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
   return readJson(res)
+}
+
+export async function batchDispatchFarmAction(
+  targetPaths: string[],
+  options?: { note?: string; agentId?: string },
+): Promise<FarmDispatchResponse> {
+  return dispatchFarmAction({
+    action: 'batch-fix',
+    targetPaths,
+    note: options?.note,
+    agentId: options?.agentId,
+  })
 }
 
 export async function spawnFarmAgent(

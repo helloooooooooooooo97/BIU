@@ -1,5 +1,8 @@
 /** 受控性能测试 / 质检命令执行器：采集耗时或 FARM_METRIC=<number> 指标。 */
 import { spawn } from 'node:child_process'
+import type { FarmPerfTrend } from '../shared/types.ts'
+
+export const MAX_PERF_HISTORY = 8
 
 export type PerfRunResult = {
   ok: boolean
@@ -9,6 +12,24 @@ export type PerfRunResult = {
   stdout: string
   stderr: string
   timedOut: boolean
+}
+
+/** 往性能读数历史中追加新读数，并保留最近 MAX_PERF_HISTORY（8）条有效数值。 */
+export function appendPerfHistory(existing: readonly number[] | undefined, value: number, limit = MAX_PERF_HISTORY): number[] {
+  const base = Array.isArray(existing) ? existing.filter((n) => Number.isFinite(n)) : []
+  if (!Number.isFinite(value)) return base.slice(-limit)
+  return [...base, value].slice(-limit)
+}
+
+/** 根据最近两次性能读数计算变化趋势（up / down / flat）。 */
+export function computePerfTrend(history: readonly number[] | undefined): FarmPerfTrend {
+  if (!Array.isArray(history) || history.length < 2) return 'flat'
+  const prev = history[history.length - 2]!
+  const curr = history[history.length - 1]!
+  if (!Number.isFinite(prev) || !Number.isFinite(curr)) return 'flat'
+  const delta = curr - prev
+  if (Math.abs(delta) <= 1e-6) return 'flat'
+  return delta > 0 ? 'up' : 'down'
 }
 
 const MAX_OUTPUT_CHARS = 8_000

@@ -1,22 +1,31 @@
 /** 多租户开心农场编排器：基于 /tags 跨表收集 + 安全阀（冷却/并发/熔断）+ 真实 agentLoop 驱动。 */
 import {
   FARMER_ROLE_META,
+  type FarmActiveTask,
   type FarmActivityLog,
   type FarmAgentSummary,
+  type FarmBatchDispatchItemResult,
   type FarmCollectionOption,
   type FarmConfig,
   type FarmDispatchRequest,
+  type FarmDispatchResponse,
   type FarmItem,
   type FarmItemKind,
   type FarmPerfSnapshot,
+  type FarmPlanetProgress,
   type FarmPluginSummary,
   type FarmStatePayload,
   type FarmerRole,
 } from '../shared/types.ts'
 import { loadFarmConfig, normalizeFarmConfig, saveFarmConfig } from './config.ts'
 import type { DatabaseLike, DbRecordLike, FarmHostContext } from './db-types.ts'
-import { runPerfCommand, type PerfRunResult } from './perf-runner.ts'
+import { appendPerfHistory, computePerfTrend, runPerfCommand, type PerfRunResult } from './perf-runner.ts'
 import { ensureBuiltinFarmTags, listWorkspaceTags, mergeRecordTag, normalizeRecordTag } from './tags-bootstrap.ts'
+
+export const AUTO_SCOUT_TICK_MS = 60_000
+const LOCK_START_GRACE_MS = 5_000
+const LOCK_MAX_DURATION_MS = 15 * 60_000
+const PROGRESS_PROBE_TIMEOUT_MS = 400
 
 const EXCLUDED_PLANT_COLLECTIONS = new Set([
   '/tags',
@@ -40,10 +49,18 @@ const INTERNAL_FARMER_PRESET: Record<FarmerRole, { title: string; emoji: string 
   harvester: { title: '乐高小人·收获', emoji: '🌾' },
 }
 
+type ActiveLockEntry = {
+  role: FarmerRole
+  agentId: string
+  startedAt: number
+  seenBusy: boolean
+}
+
 type WorkspaceRuntime = {
-  activeLocks: Map<string, { role: FarmerRole; agentId: string; startedAt: number }>
+  activeLocks: Map<string, ActiveLockEntry>
   cooldowns: Map<string, number>
   harvested: Set<string>
+  perfHistory: Map<string, number[]>
   logs: FarmActivityLog[]
   nextScoutAt: number | null
   lastAutoScanAt: number
@@ -105,7 +122,7 @@ function readIssueStage(
   return { stage: 'active', progress: clampPct(progressRaw, 0.4) }
 }
 
-function readPerfSnapshot(values: Record<string, unknown>): FarmPerfSnapshot {
+function readPerfSnapshot(values: Record<string, unknown>, history?: number[]): FarmPerfSnapshot {
   const baseline = asNumber(values['基线值'])
   const latest = asNumber(values['最新值'])
   const threshold = asNumber(values['阈值'])
@@ -116,6 +133,7 @@ function readPerfSnapshot(values: Record<string, unknown>): FarmPerfSnapshot {
       : latest !== null && threshold !== null && threshold > 0
         ? latest <= threshold
         : null
+  const readings = Array.isArray(history) ? [...history] : latest !== null ? [latest] : []
   return {
     metric: asString(values['指标名']) || '耗时(ms)',
     command: asString(values['命令或目标']),
@@ -124,12 +142,44 @@ function readPerfSnapshot(values: Record<string, unknown>): FarmPerfSnapshot {
     threshold,
     passed,
     lastRunAt: asNumber(values['上次运行']),
+    history: readings,
+    trend: computePerfTrend(readings),
+  }
+}
+
+export function computePlanetProgress(
+  bugs: readonly FarmItem[],
+  issues: readonly FarmItem[],
+  perfs: readonly FarmItem[],
+): FarmPlanetProgress {
+  const resolvedBugs = bugs.filter((item) => item.stage === 'done').length
+  const resolvedIssues = issues.filter((item) => item.stage === 'done').length
+  const passingWells = perfs.filter((item) => item.perf?.passed === true).length
+  const resolvedTotal = resolvedBugs + resolvedIssues + passingWells
+  const xp = resolvedBugs * 30 + resolvedIssues * 25 + passingWells * 20
+
+  let level = 1
+  let step = 50
+  let nextLevelXp = step
+  while (xp >= nextLevelXp) {
+    level += 1
+    step += 30
+    nextLevelXp += step
+  }
+
+  return {
+    level,
+    xp,
+    nextLevelXp,
+    resolvedTotal,
+    milestoneCount: Math.max(0, level - 1),
   }
 }
 
 export class HappyFarmOrchestrator {
   private readonly workspaces = new Map<string, WorkspaceRuntime>()
   private readonly mutatingKeys = new Set<string>()
+  private autoScoutTickRunning = false
   private logSeq = 0
 
   private workspaceIdOf(wsId?: string): string {
@@ -144,6 +194,7 @@ export class HappyFarmOrchestrator {
         activeLocks: new Map(),
         cooldowns: new Map(),
         harvested: new Set(),
+        perfHistory: new Map(),
         logs: [],
         nextScoutAt: null,
         lastAutoScanAt: 0,
@@ -151,6 +202,150 @@ export class HappyFarmOrchestrator {
       this.workspaces.set(wsId, rt)
     }
     return rt
+  }
+
+  /** 按真实代理繁忙状态与 15 分钟安全超时动态维护任务锁（不再 2s 硬清）。 */
+  private pruneActiveLocks(rt: WorkspaceRuntime, busyAgents: Set<string>, now = Date.now()) {
+    for (const [path, lock] of rt.activeLocks.entries()) {
+      const elapsed = now - lock.startedAt
+      if (elapsed >= LOCK_MAX_DURATION_MS) {
+        rt.activeLocks.delete(path)
+        continue
+      }
+      if (lock.agentId === 'perf-runner') continue
+      if (busyAgents.has(lock.agentId)) {
+        lock.seenBusy = true
+        continue
+      }
+      if (lock.seenBusy || elapsed >= LOCK_START_GRACE_MS) {
+        rt.activeLocks.delete(path)
+      }
+    }
+  }
+
+  private syncNextScoutSchedule(rt: WorkspaceRuntime, config: FarmConfig, now = Date.now()) {
+    const autoScoutEnabled =
+      config.mode === 'auto' && config.farmers.scout.enabled && config.safety.scoutIntervalMin > 0
+    if (!autoScoutEnabled) {
+      rt.nextScoutAt = null
+      return
+    }
+    if (rt.nextScoutAt === null) {
+      rt.nextScoutAt = now + config.safety.scoutIntervalMin * 60_000
+    }
+  }
+
+  /** 非阻塞短超时探测运行中代理的实时工具与步骤摘要。 */
+  private async probeAgentProgress(
+    ctx: FarmHostContext,
+    agentId: string,
+  ): Promise<{ toolName?: string; stepSummary?: string } | null> {
+    if (!ctx.database.action || !agentId || agentId === 'perf-runner') return null
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const timeoutPromise = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), PROGRESS_PROBE_TIMEOUT_MS)
+        timer.unref?.()
+      })
+      const raw = await Promise.race([
+        ctx.database.action(`/agents/${agentId}`, 'progress', {}).catch(() => null),
+        timeoutPromise,
+      ])
+      if (!raw || typeof raw !== 'object') return null
+      const obj = raw as Record<string, unknown>
+      const payload =
+        obj.result && typeof obj.result === 'object' ? (obj.result as Record<string, unknown>) : obj
+
+      let toolName: string | undefined
+      const lastTool = payload.lastTool
+      if (lastTool && typeof lastTool === 'object') {
+        const name = asString((lastTool as Record<string, unknown>).name)
+        if (name) toolName = name
+      }
+      if (!toolName) {
+        const directTool = asString(payload.toolName)
+        if (directTool) toolName = directTool
+      }
+
+      let stepSummary = asString(payload.stepSummary) || undefined
+      if (!stepSummary) {
+        const assistantText = asString(payload.assistantText)
+        if (assistantText) {
+          const singleLine = assistantText.replace(/\s+/g, ' ').trim()
+          stepSummary = singleLine.length > 60 ? `${singleLine.slice(0, 60)}…` : singleLine
+        }
+      }
+      if (!stepSummary) {
+        const turn = asNumber(payload.turn)
+        const step = asNumber(payload.step)
+        if (turn !== null || step !== null) {
+          const parts: string[] = []
+          if (turn !== null) parts.push(`Turn ${turn}`)
+          if (step !== null) parts.push(`Step ${step}`)
+          stepSummary = parts.join(' · ')
+        } else if (toolName) {
+          stepSummary = `正在调用 ${toolName}`
+        }
+      }
+
+      return toolName || stepSummary ? { toolName, stepSummary } : null
+    } catch {
+      return null
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
+  private async buildActiveTasks(
+    ctx: FarmHostContext,
+    rt: WorkspaceRuntime,
+    busyAgents: Set<string>,
+    now = Date.now(),
+  ): Promise<FarmActiveTask[]> {
+    const entries = [...rt.activeLocks.entries()]
+    if (entries.length === 0) return []
+
+    const probeIds = [
+      ...new Set(
+        entries
+          .map(([, info]) => info.agentId)
+          .filter((id) => Boolean(id) && id !== 'perf-runner' && busyAgents.has(id)),
+      ),
+    ]
+    const telemetryByAgent = new Map<string, { toolName?: string; stepSummary?: string }>()
+    if (probeIds.length > 0 && ctx.database.action) {
+      const probed = await Promise.all(
+        probeIds.map(async (agentId) => [agentId, await this.probeAgentProgress(ctx, agentId)] as const),
+      )
+      for (const [agentId, data] of probed) {
+        if (data) telemetryByAgent.set(agentId, data)
+      }
+    }
+
+    return entries.map(([path, info]) => {
+      const elapsedSec = Math.max(0, Math.floor((now - info.startedAt) / 1000))
+      if (info.agentId === 'perf-runner') {
+        return {
+          path,
+          role: info.role,
+          agentId: info.agentId,
+          startedAt: info.startedAt,
+          toolName: 'farm_run_perf',
+          stepSummary: '性能水井检测中',
+          elapsedSec,
+        }
+      }
+      const tel = telemetryByAgent.get(info.agentId)
+      return {
+        path,
+        role: info.role,
+        agentId: info.agentId,
+        startedAt: info.startedAt,
+        ...(tel?.toolName ? { toolName: tel.toolName } : {}),
+        ...(tel?.stepSummary ? { stepSummary: tel.stepSummary } : {}),
+        elapsedSec,
+      }
+    })
   }
 
   private pushLog(
@@ -260,7 +455,14 @@ export class HappyFarmOrchestrator {
           busy,
         })
       } else {
-        const perf = readPerfSnapshot(values)
+        const existingHist = rt.perfHistory.get(path)
+        const latestVal = asNumber(values['最新值'])
+        let perfHist = existingHist
+        if ((!perfHist || perfHist.length === 0) && latestVal !== null) {
+          perfHist = appendPerfHistory(undefined, latestVal)
+          rt.perfHistory.set(path, perfHist)
+        }
+        const perf = readPerfSnapshot(values, perfHist)
         const stage: FarmItem['stage'] = perf.passed === true ? 'done' : perf.passed === false ? 'todo' : 'active'
         out.push({
           stampId: String(row.id),
@@ -503,13 +705,18 @@ export class HappyFarmOrchestrator {
       }
     }
 
+    const now = Date.now()
     const agents = await this.listAgents(ctx)
     const busyAgents = new Set(agents.filter((a) => a.busy).map((a) => a.id))
-    const [bugs, issues, perfs, plugins] = await Promise.all([
+    this.pruneActiveLocks(rt, busyAgents, now)
+    this.syncNextScoutSchedule(rt, config, now)
+
+    const [bugs, issues, perfs, plugins, activeTasks] = await Promise.all([
       this.collectByTag(ctx.database, config.tags.bugTagId, 'bug', config, rt, busyAgents),
       this.collectByTag(ctx.database, config.tags.issueTagId, 'issue', config, rt, busyAgents),
       this.collectByTag(ctx.database, config.tags.perfTagId, 'perf', config, rt, busyAgents),
       this.listPlugins(ctx),
+      this.buildActiveTasks(ctx, rt, busyAgents, now),
     ])
 
     const tagsReady =
@@ -518,6 +725,7 @@ export class HappyFarmOrchestrator {
       available.some((t) => t.id === config.tags.perfTagId)
 
     const fusedCount = bugs.filter((item) => item.fused).length
+    const planet = computePlanetProgress(bugs, issues, perfs)
 
     return {
       config,
@@ -532,15 +740,11 @@ export class HappyFarmOrchestrator {
       logs: rt.logs,
       runtime: {
         activeLocks: [...rt.activeLocks.keys()],
-        activeTasks: [...rt.activeLocks.entries()].map(([path, info]) => ({
-          path,
-          role: info.role,
-          agentId: info.agentId,
-          startedAt: info.startedAt,
-        })),
+        activeTasks,
         mode: config.mode,
         nextScoutAt: rt.nextScoutAt,
         fusedCount,
+        planet,
       },
     }
   }
@@ -571,6 +775,7 @@ export class HappyFarmOrchestrator {
       },
     })
     const saved = await saveFarmConfig(ctx.database, merged)
+    this.syncNextScoutSchedule(this.runtimeOf(wsId), saved)
     this.pushLog(wsId, {
       action: 'config',
       tone: 'info',
@@ -672,6 +877,11 @@ export class HappyFarmOrchestrator {
     this.mutatingKeys.add(cleanPath)
     try {
       const updated = await mergeRecordTag(ctx.database, cleanPath, input.tagId, input.values)
+      const manualMetric = asNumber(input.values['最新值'])
+      if (manualMetric !== null) {
+        const rt = this.runtimeOf(wsId)
+        rt.perfHistory.set(cleanPath, appendPerfHistory(rt.perfHistory.get(cleanPath), manualMetric))
+      }
       this.pushLog(wsId, {
         action: 'update',
         targetPath: cleanPath,
@@ -698,11 +908,16 @@ export class HappyFarmOrchestrator {
 
     const command = item.perf?.command ?? ''
     const cwd = state.config.project.cwd || undefined
-    rt.activeLocks.set(targetPath, { role: 'verifier', agentId: 'perf-runner', startedAt: Date.now() })
+    rt.activeLocks.set(targetPath, { role: 'verifier', agentId: 'perf-runner', startedAt: Date.now(), seenBusy: true })
     try {
       const run = await runPerfCommand(command, { cwd })
       const threshold = item.perf?.threshold ?? null
       const passed = run.ok && (threshold === null || threshold <= 0 || run.metricValue <= threshold)
+      let prevHist = rt.perfHistory.get(targetPath)
+      if ((!prevHist || prevHist.length === 0) && item.perf?.latest !== null && item.perf?.latest !== undefined) {
+        prevHist = appendPerfHistory(undefined, item.perf.latest)
+      }
+      rt.perfHistory.set(targetPath, appendPerfHistory(prevHist, run.metricValue))
       this.mutatingKeys.add(targetPath)
       await mergeRecordTag(ctx.database, targetPath, item.tagId, {
         最新值: run.metricValue,
@@ -766,15 +981,246 @@ export class HappyFarmOrchestrator {
     return (overrideAgentId || config.farmers[role]?.agentId || '').trim()
   }
 
+  private buildItemPrompt(config: FarmConfig, role: FarmerRole, target: FarmItem, note?: string): string {
+    const nextStatus =
+      target.kind === 'bug' ? config.tags.bugStates.verifying : config.tags.issueStates.verifying
+    const passStatus =
+      target.kind === 'bug' ? config.tags.bugStates.done : config.tags.issueStates.ripe
+    const failStatus =
+      target.kind === 'bug' ? config.tags.bugStates.todo : config.tags.issueStates.seed
+    return renderTemplate(config.farmers[role].prompt, {
+      projectName: config.project.name || '当前工作区',
+      projectPath: config.project.cwd || '(工作区根目录)',
+      defaultCollection: config.project.defaultCollection || '/pages',
+      path: target.path,
+      title: target.title,
+      tagId: target.tagId,
+      retry: String(target.retries),
+      summary: [target.failureSummary || '', note || ''].filter(Boolean).join('；') || '无',
+      nextStatus,
+      passStatus,
+      failStatus,
+      bugTagId: config.tags.bugTagId,
+      issueTagId: config.tags.issueTagId,
+      perfTagId: config.tags.perfTagId,
+    })
+  }
+
+  /** 框选并发派单（batch-fix）：遵守 maxConcurrent 上限，按需自动孵化内部乐高小人并并行派发。 */
+  private async dispatchBatchFix(
+    ctx: FarmHostContext,
+    req: FarmDispatchRequest,
+    state: FarmStatePayload,
+    wsId: string,
+  ): Promise<FarmDispatchResponse> {
+    const rt = this.runtimeOf(wsId)
+    const { config } = state
+    const rawPaths = Array.isArray(req.targetPaths) && req.targetPaths.length > 0
+      ? req.targetPaths
+      : req.targetPath
+        ? [req.targetPath]
+        : []
+    const uniquePaths = [
+      ...new Set(
+        rawPaths
+          .map((p) => String(p ?? '').trim())
+          .filter(Boolean)
+          .map((p) => (p.startsWith('/') ? p : `/${p}`)),
+      ),
+    ]
+    if (uniquePaths.length === 0) {
+      return {
+        ok: false,
+        message: '缺少目标记录 targetPaths',
+        results: [],
+        dispatchedCount: 0,
+        skippedCount: 0,
+      }
+    }
+
+    const allItems = new Map<string, FarmItem>()
+    for (const item of [...state.bugs, ...state.issues, ...state.perfs]) {
+      allItems.set(item.path, item)
+    }
+
+    const maxConcurrent = Math.max(1, config.safety.maxConcurrent)
+    const localAgents = state.agents.map((a) => ({ ...a }))
+    const usedAgentIds = new Set<string>(localAgents.filter((a) => a.busy).map((a) => a.id))
+    for (const lock of rt.activeLocks.values()) {
+      if (lock.agentId && lock.agentId !== 'perf-runner') usedAgentIds.add(lock.agentId)
+    }
+
+    const preset = INTERNAL_FARMER_PRESET.fixer
+    const pickAvailableFixer = async (): Promise<{ id: string; title: string } | null> => {
+      if (!ctx.database.action) return null
+      const preferredIds = [req.agentId, config.farmers.fixer.agentId]
+        .map((id) => (id || '').trim())
+        .filter(Boolean)
+      for (const id of preferredIds) {
+        if (usedAgentIds.has(id)) continue
+        const found = localAgents.find((a) => a.id === id)
+        if (found) return { id: found.id, title: found.title }
+        if (id === req.agentId?.trim()) return { id, title: id }
+      }
+      const reusable = localAgents.find((a) => a.title.startsWith(preset.title) && !usedAgentIds.has(a.id))
+      if (reusable) {
+        if (!config.farmers.fixer.agentId) {
+          config.farmers.fixer.agentId = reusable.id
+          await saveFarmConfig(ctx.database, config).catch(() => undefined)
+        }
+        return { id: reusable.id, title: reusable.title }
+      }
+      const existingCount = localAgents.filter((a) => a.title.startsWith(preset.title)).length
+      const spawned = await this.spawnInternalAgent(ctx, config, 'fixer', wsId, {
+        bindToRole: !config.farmers.fixer.agentId,
+        suffix: existingCount > 0 ? `#${existingCount + 1}` : undefined,
+      })
+      if (!spawned) return null
+      localAgents.push({ id: spawned.id, title: spawned.title, busy: false })
+      return spawned
+    }
+
+    type PreparedAssignment = {
+      index: number
+      target: FarmItem
+      agentId: string
+      farmerName: string
+      startedAt: number
+    }
+
+    const results: Array<FarmBatchDispatchItemResult | undefined> = new Array(uniquePaths.length)
+    const prepared: PreparedAssignment[] = []
+
+    for (let i = 0; i < uniquePaths.length; i++) {
+      const path = uniquePaths[i]!
+      const target = allItems.get(path)
+      if (!target) {
+        results[i] = { path, ok: false, message: `未找到目标记录：${path}` }
+        continue
+      }
+      if (target.kind === 'perf') {
+        results[i] = { path, ok: false, message: `「${target.title}」是性能水井，请单独浇水检测` }
+        continue
+      }
+      if (target.stage === 'done') {
+        results[i] = { path, ok: false, message: `「${target.title}」已完成，无需重复派单` }
+        continue
+      }
+      if (target.fused) {
+        results[i] = {
+          path,
+          ok: false,
+          message: `「${target.title}」已触发熔断（重试 ${target.retries}/${config.safety.maxRetries}）`,
+        }
+        continue
+      }
+      if (rt.activeLocks.has(target.path)) {
+        results[i] = { path, ok: false, message: `「${target.title}」正在处理中` }
+        continue
+      }
+      if (rt.activeLocks.size >= maxConcurrent) {
+        results[i] = { path, ok: false, message: `已达到并发上限（${maxConcurrent}），跳过派发` }
+        continue
+      }
+
+      const assigned = await pickAvailableFixer()
+      if (!assigned) {
+        results[i] = {
+          path,
+          ok: false,
+          message: '暂无空闲除虫小人（当前环境不支持继续自动孵化）',
+        }
+        continue
+      }
+
+      const startedAt = Date.now()
+      usedAgentIds.add(assigned.id)
+      rt.activeLocks.set(target.path, { role: 'fixer', agentId: assigned.id, startedAt, seenBusy: false })
+      rt.cooldowns.set(target.path, startedAt)
+      prepared.push({
+        index: i,
+        target,
+        agentId: assigned.id,
+        farmerName: assigned.title,
+        startedAt,
+      })
+    }
+
+    await Promise.all(
+      prepared.map(async ({ index, target, agentId, farmerName }) => {
+        const prompt = this.buildItemPrompt(config, 'fixer', target, req.note)
+        try {
+          const activeStatus =
+            target.kind === 'bug' ? config.tags.bugStates.fixing : config.tags.issueStates.growing
+          this.mutatingKeys.add(target.path)
+          await mergeRecordTag(ctx.database, target.path, target.tagId, {
+            状态: activeStatus,
+            负责农夫: farmerName,
+            关联会话: agentId,
+          })
+          setTimeout(() => this.mutatingKeys.delete(target.path), 300)
+
+          await this.sendToAgent(ctx, agentId, prompt)
+
+          this.pushLog(wsId, {
+            role: 'fixer',
+            action: 'batch-fix',
+            targetPath: target.path,
+            targetTitle: target.title,
+            sessionId: agentId,
+            tone: 'info',
+            text: `⚡ 并发指派「${farmerName}」处理「${target.title}」`,
+          })
+          results[index] = {
+            path: target.path,
+            ok: true,
+            message: `已指派 ${farmerName} 执行除虫修复`,
+            sessionId: agentId,
+          }
+        } catch (err) {
+          const cur = rt.activeLocks.get(target.path)
+          if (cur?.agentId === agentId) rt.activeLocks.delete(target.path)
+          results[index] = {
+            path: target.path,
+            ok: false,
+            message: err instanceof Error ? err.message : String(err),
+            sessionId: agentId,
+          }
+        }
+      }),
+    )
+
+    const finalResults = results.filter((r): r is FarmBatchDispatchItemResult => Boolean(r))
+    const dispatchedCount = finalResults.filter((r) => r.ok).length
+    const skippedCount = finalResults.length - dispatchedCount
+    const firstSession = finalResults.find((r) => r.ok && r.sessionId)?.sessionId
+
+    return {
+      ok: dispatchedCount > 0,
+      message:
+        dispatchedCount > 0
+          ? `已并发派发 ${dispatchedCount}/${finalResults.length} 项任务${skippedCount > 0 ? `（跳过 ${skippedCount} 项）` : ''}`
+          : finalResults[0]?.message || '没有可并发派发的目标',
+      sessionId: firstSession,
+      results: finalResults,
+      dispatchedCount,
+      skippedCount,
+    }
+  }
+
   async dispatch(
     ctx: FarmHostContext,
     req: FarmDispatchRequest,
     options?: { automatic?: boolean; wsId?: string },
-  ): Promise<{ ok: boolean; message: string; sessionId?: string; spawnedBugPath?: string; detail?: unknown }> {
+  ): Promise<FarmDispatchResponse> {
     const wsId = this.workspaceIdOf(options?.wsId)
     const rt = this.runtimeOf(wsId)
     const state = await this.readState(ctx, { wsId })
     const { config } = state
+
+    if (req.action === 'batch-fix') {
+      return this.dispatchBatchFix(ctx, req, state, wsId)
+    }
 
     if (req.action === 'run-perf') {
       if (!req.targetPath) throw new Error('缺少 targetPath')
@@ -803,6 +1249,7 @@ export class HappyFarmOrchestrator {
         wsId,
       )
       rt.cooldowns.delete(target.path)
+      rt.activeLocks.delete(target.path)
       this.pushLog(wsId, {
         action: 'reset-fuse',
         targetPath: target.path,
@@ -877,7 +1324,7 @@ export class HappyFarmOrchestrator {
           action: 'scout',
           sessionId: agentId,
           tone: 'info',
-          text: `🔭 已唤醒巡检农夫开始巡田`,
+          text: options?.automatic ? '🔭 定时自动巡检：已唤醒巡检农夫开始巡田' : '🔭 已唤醒巡检农夫开始巡田',
         })
         return { ok: true, message: '已唤醒巡检农夫', sessionId: agentId }
       }
@@ -982,33 +1429,11 @@ export class HappyFarmOrchestrator {
     }
 
     const farmerName = agentRow?.title || agentId
+    const prompt = this.buildItemPrompt(config, role, target, req.note)
 
-    const nextStatus =
-      target.kind === 'bug' ? config.tags.bugStates.verifying : config.tags.issueStates.verifying
-    const passStatus =
-      target.kind === 'bug' ? config.tags.bugStates.done : config.tags.issueStates.ripe
-    const failStatus =
-      target.kind === 'bug' ? config.tags.bugStates.todo : config.tags.issueStates.seed
-
-    const prompt = renderTemplate(config.farmers[role].prompt, {
-      projectName: config.project.name || '当前工作区',
-      projectPath: config.project.cwd || '(工作区根目录)',
-      defaultCollection: config.project.defaultCollection || '/pages',
-      path: target.path,
-      title: target.title,
-      tagId: target.tagId,
-      retry: String(target.retries),
-      summary: [target.failureSummary || '', req.note || ''].filter(Boolean).join('；') || '无',
-      nextStatus,
-      passStatus,
-      failStatus,
-      bugTagId: config.tags.bugTagId,
-      issueTagId: config.tags.issueTagId,
-      perfTagId: config.tags.perfTagId,
-    })
-
-    rt.activeLocks.set(target.path, { role, agentId, startedAt: Date.now() })
-    rt.cooldowns.set(target.path, Date.now())
+    const startedAt = Date.now()
+    rt.activeLocks.set(target.path, { role, agentId, startedAt, seenBusy: false })
+    rt.cooldowns.set(target.path, startedAt)
     try {
       if (role === 'fixer') {
         const activeStatus =
@@ -1042,11 +1467,10 @@ export class HappyFarmOrchestrator {
         text: `${FARMER_ROLE_META[role].emoji} 已指派「${farmerName}」处理「${target.title}」`,
       })
       return { ok: true, message: `已指派 ${farmerName} 执行${FARMER_ROLE_META[role].label}`, sessionId: agentId }
-    } finally {
-      setTimeout(() => {
-        const cur = rt.activeLocks.get(target.path)
-        if (cur?.agentId === agentId) rt.activeLocks.delete(target.path)
-      }, 2000)
+    } catch (error) {
+      const cur = rt.activeLocks.get(target.path)
+      if (cur?.agentId === agentId) rt.activeLocks.delete(target.path)
+      throw error
     }
   }
 
@@ -1155,6 +1579,50 @@ export class HappyFarmOrchestrator {
           await this.dispatch(ctx, { action: 'harvest', targetPath: item.path }, { automatic: true, wsId }).catch(() => undefined)
         }
       }
+    }
+  }
+
+  /** 定时自动巡检心跳：检查 auto 模式且启用了巡检的工作区，到达 nextScoutAt 时自动拉起巡检。 */
+  async tickAutoScout(ctx: FarmHostContext, now = Date.now()): Promise<{ triggered: string[] }> {
+    if (this.autoScoutTickRunning) return { triggered: [] }
+    this.autoScoutTickRunning = true
+    const triggered: string[] = []
+    try {
+      const wsIds = this.workspaces.size > 0 ? [...this.workspaces.keys()] : ['local']
+      for (const wsId of wsIds) {
+        let config: FarmConfig
+        try {
+          const loaded = await loadFarmConfig(ctx.database)
+          config = loaded.config
+        } catch {
+          continue
+        }
+        const enabled =
+          config.mode === 'auto' && config.farmers.scout.enabled && config.safety.scoutIntervalMin > 0
+        if (!enabled) {
+          const existingRt = this.workspaces.get(wsId)
+          if (existingRt) existingRt.nextScoutAt = null
+          continue
+        }
+        const rt = this.runtimeOf(wsId)
+        const intervalMs = config.safety.scoutIntervalMin * 60_000
+        if (rt.nextScoutAt === null) {
+          rt.nextScoutAt = now + intervalMs
+          continue
+        }
+        if (now < rt.nextScoutAt) continue
+
+        rt.nextScoutAt = now + intervalMs
+        try {
+          const res = await this.dispatch(ctx, { action: 'scout' }, { automatic: true, wsId })
+          if (res.ok) triggered.push(wsId)
+        } catch {
+          /* 定时巡检异常隔离，等待下一个周期重试 */
+        }
+      }
+      return { triggered }
+    } finally {
+      this.autoScoutTickRunning = false
     }
   }
 }
