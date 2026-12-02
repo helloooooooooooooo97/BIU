@@ -1,6 +1,6 @@
 import { readStorageString } from '@biu/biu-ui/client-storage'
 import { apiFetch } from '@biu/biu-ui/api-client'
-import { onAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { useSyncExternalStore } from 'react'
 import { Service, type Context } from 'cordis'
@@ -339,8 +339,8 @@ export class SessionViewService extends Service {
         }
         this.scheduleRefreshSessions({ refresh: true })
       }
-      window.addEventListener('fsdb:change', onLibrary)
-      this.ctx.effect(() => () => window.removeEventListener('fsdb:change', onLibrary))
+      const offLibrary = onAppEvent('fsdb:change', (_detail, event) => onLibrary(event))
+      this.ctx.effect(() => offLibrary)
     }
   }
 
@@ -487,7 +487,7 @@ export class SessionViewService extends Service {
       ...this.pendingInspector(),
     })
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('biu:session-missing', { detail: { sessionId } }))
+      emitAppEvent('biu:session-missing', { sessionId })
     }
     await this.refreshSessions({ refresh: true })
     await this.loadMostRecentSession(sessionId)
@@ -933,8 +933,8 @@ export class SessionViewService extends Service {
     if (this.recordDetailTimer != null) clearTimeout(this.recordDetailTimer)
     this.recordDetailTimer = setTimeout(() => {
       this.recordDetailTimer = null
-      window.dispatchEvent(new CustomEvent('fsdb:detail-refresh', { detail: { path: '/agents', id: sessionId } }))
-      window.dispatchEvent(new CustomEvent('fsdb:change', { detail: { scope: 'records', path: '/agents' } }))
+      emitAppEvent('fsdb:detail-refresh', { path: '/agents', id: sessionId })
+      emitAppEvent('fsdb:change', { scope: 'records', path: '/agents' })
     }, 80)
   }
 

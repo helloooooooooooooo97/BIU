@@ -1,3 +1,4 @@
+import { onAppEvent } from '@biu/biu-ui/app-events'
 import {
   forwardRef,
   memo,
@@ -692,8 +693,7 @@ export const ChannelComposer = memo(
       const onFocus = () => {
         focusComposerEditor(editorRef.current as unknown as Parameters<typeof focusComposerEditor>[0])
       }
-      window.addEventListener('biu:composer-focus', onFocus)
-      return () => window.removeEventListener('biu:composer-focus', onFocus)
+      return onAppEvent('biu:composer-focus', onFocus)
     }, [embed])
 
     useEffect(() => {

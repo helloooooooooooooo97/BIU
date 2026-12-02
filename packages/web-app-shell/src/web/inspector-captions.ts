@@ -1,3 +1,6 @@
+import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
+import { createExternalStore } from '@biu/biu-ui/external-store'
+
 export type InspectorCaption = {
   label: string
   kind?: string
@@ -6,33 +9,28 @@ export type InspectorCaption = {
   emoji?: string
 }
 
-const captions = new Map<string, InspectorCaption>()
-const listeners = new Set<() => void>()
-let version = 0
+const captionsStore = createExternalStore<ReadonlyMap<string, InspectorCaption>>(new Map())
 
-function emit() {
-  version += 1
-  for (const fn of listeners) fn()
-}
-
-function onCaption(event: Event) {
-  const detail = (event as CustomEvent).detail as { id?: unknown; label?: unknown; kind?: unknown; mode?: unknown; icon?: unknown; emoji?: unknown } | undefined
+function applyCaptionDetail(detail: Record<string, unknown> | undefined) {
   const id = typeof detail?.id === 'string' ? detail.id : ''
   if (!id) return
   const label = typeof detail?.label === 'string' ? detail.label.trim() : ''
+  const prevMap = captionsStore.getSnapshot()
   if (!label) {
-    captions.delete(id)
-    emit()
+    if (!prevMap.has(id)) return
+    const nextMap = new Map(prevMap)
+    nextMap.delete(id)
+    captionsStore.set(nextMap)
     return
   }
-  const next = {
+  const next: InspectorCaption = {
     label,
     kind: typeof detail?.kind === 'string' ? detail.kind : undefined,
     mode: typeof detail?.mode === 'string' ? detail.mode : undefined,
     icon: typeof detail?.icon === 'string' ? detail.icon : undefined,
     emoji: typeof detail?.emoji === 'string' ? detail.emoji : undefined,
   }
-  const prev = captions.get(id)
+  const prev = prevMap.get(id)
   if (
     prev &&
     prev.label === next.label &&
@@ -43,33 +41,35 @@ function onCaption(event: Event) {
   ) {
     return
   }
-  captions.set(id, next)
-  emit()
+  const nextMap = new Map(prevMap)
+  nextMap.set(id, next)
+  captionsStore.set(nextMap)
 }
 
 if (typeof window !== 'undefined') {
-  window.addEventListener('biu:inspector-caption', onCaption)
+  onAppEvent('biu:inspector-caption', (detail) => applyCaptionDetail(detail))
 }
 
 export function subscribeInspectorCaptions(fn: () => void) {
-  listeners.add(fn)
-  return () => {
-    listeners.delete(fn)
-  }
+  return captionsStore.subscribe(fn)
 }
 
 export function getInspectorCaptionVersion() {
-  return version
+  return captionsStore.getVersion()
+}
+
+export function getInspectorCaptionSnapshot(): ReadonlyMap<string, InspectorCaption> {
+  return captionsStore.getSnapshot()
+}
+
+export function useInspectorCaptions(): ReadonlyMap<string, InspectorCaption> {
+  return captionsStore.useSnapshot()
 }
 
 export function getInspectorCaption(id: string) {
-  return captions.get(id)
+  return captionsStore.getSnapshot().get(id)
 }
 
 export function reportInspectorCaption(id: string, caption: InspectorCaption | null) {
-  window.dispatchEvent(
-    new CustomEvent('biu:inspector-caption', {
-      detail: caption ? { id, ...caption } : { id, label: '' },
-    }),
-  )
+  emitAppEvent('biu:inspector-caption', caption ? { id, ...caption } : { id, label: '' })
 }

@@ -3498,11 +3498,11 @@ function NoticeBell({
       setRows([])
       load()
     }
-    window.addEventListener('biu:notices-change', scheduleLoad)
+    const offNotices = onAppEvent('biu:notices-change', scheduleLoad)
     const offApp = onAppEvents(['biu:account-token', 'biu:workspace-profile'], onTenantChange)
     return () => {
       window.clearTimeout(timer)
-      window.removeEventListener('biu:notices-change', scheduleLoad)
+      offNotices()
       offApp()
     }
   }, [load])
@@ -3592,11 +3592,7 @@ function NoticeBell({
                 data-testid="chrome-notify-all"
                 onClick={() => {
                   onOpenChange(false)
-                  window.dispatchEvent(
-                    new CustomEvent('biu:inspector-reveal', {
-                      detail: { collection: '/notices', unique: true },
-                    }),
-                  )
+                  emitAppEvent('biu:inspector-reveal', { collection: '/notices', unique: true })
                 }}
               >
                 查看全部

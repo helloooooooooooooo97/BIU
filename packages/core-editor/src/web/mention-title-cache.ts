@@ -1,4 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { onAppEvent } from '@biu/biu-ui/app-events'
 import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { MENTION_KIND_PATH, parseMentionId } from '@biu/core-file-system/mention-markup'
 
@@ -62,7 +63,7 @@ export function requestMentionTitles(ids: Iterable<string>) {
 function bindChange() {
   if (bound || typeof window === 'undefined') return
   bound = true
-  window.addEventListener('fsdb:change', clearMentionTitleCache)
+  onAppEvent('fsdb:change', clearMentionTitleCache)
 }
 
 async function flushMentionTitles() {

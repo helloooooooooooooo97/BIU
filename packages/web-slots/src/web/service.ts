@@ -22,6 +22,7 @@ function withDispose<T>(placed: T) {
 export class SlotsService extends Service {
   private declared = new Map<string, SlotSpec>([['root', { kind: 'single' }]])
   private entries = new Map<string, SlotEntry[]>()
+  private snapshots = new Map<string, readonly SlotEntry[]>()
   private versions = new Map<string, number>()
   private listeners = new Map<string, Map<SlotEvent, Set<() => void>>>()
 
@@ -117,8 +118,19 @@ export class SlotsService extends Service {
     return [...(this.entries.get(name) ?? [])]
   }
 
+  /** React 19 / useSyncExternalStore 不可变快照：仅在对应槽位条目变更时生成新数组引用。 */
+  snapshot(name: string): readonly SlotEntry[] {
+    let snap = this.snapshots.get(name)
+    if (!snap) {
+      snap = Object.freeze([...(this.entries.get(name) ?? [])])
+      this.snapshots.set(name, snap)
+    }
+    return snap
+  }
+
   private emit(name: string, event: SlotEvent) {
     if (event === SlotEvent.Entries) {
+      this.snapshots.delete(name)
       this.versions.set(name, (this.versions.get(name) ?? 0) + 1)
     }
     for (const fn of this.listeners.get(name)?.get(event) ?? []) fn()

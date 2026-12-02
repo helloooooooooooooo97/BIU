@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import { Service, type Context } from 'cordis'
+import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { useCordisService } from '@biu/web-slots'
 import { pickKey, dedupePicks, type PickRef } from './types.ts'
 
@@ -30,11 +31,7 @@ export class PickService extends Service {
       this.listeners.clear()
     }, 'pick.lifecycle')
     if (typeof window !== 'undefined') {
-      ctx.effect(() => {
-        const onClosed = () => this.exit()
-        window.addEventListener('biu:overlay-closed', onClosed)
-        return () => window.removeEventListener('biu:overlay-closed', onClosed)
-      })
+      ctx.effect(() => onAppEvent('biu:overlay-closed', () => this.exit()))
     }
   }
 
@@ -106,13 +103,11 @@ export class PickService extends Service {
   }
 
   private emitAttached() {
-    if (typeof window === 'undefined') return
-    window.dispatchEvent(new Event('biu:pick-attached'))
+    emitAppEvent('biu:pick-attached')
   }
 
   private emitMode() {
-    if (typeof window === 'undefined') return
-    window.dispatchEvent(new CustomEvent('biu:pick-mode', { detail: { picking: this.picking } }))
+    emitAppEvent('biu:pick-mode', { picking: this.picking })
   }
 
   removeLast() {

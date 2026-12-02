@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { onAppEvent } from '@biu/biu-ui/app-events'
 import {
   formatTokens,
   formatTrajectoryUsage,
@@ -73,10 +74,10 @@ function useContextLimit() {
         .catch(() => {})
     }
     load()
-    window.addEventListener('biu:chat-config-changed', load)
+    const off = onAppEvent('biu:chat-config-changed', load)
     return () => {
       cancelled = true
-      window.removeEventListener('biu:chat-config-changed', load)
+      off()
     }
   }, [])
   return limit

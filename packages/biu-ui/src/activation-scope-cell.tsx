@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { emitAppEvent } from './app-events.ts'
 import {
   ChatBubbleLeftRightIcon,
   ChevronDownIcon,
@@ -334,9 +335,9 @@ function BatchGrantPopover({
       setFeedback(parts.length ? `已为 ${parts.join('、')}${verb}` : `已批量${verb}`)
 
       if (kind === 'plugin' && enabled) {
-        window.dispatchEvent(new CustomEvent('biu:enable-page-block-plugin', { detail: { plugin: resourceId } }))
+        emitAppEvent('biu:enable-page-block-plugin', { plugin: resourceId })
       }
-      window.dispatchEvent(new CustomEvent('fsdb:change'))
+      emitAppEvent('fsdb:change')
       closeTimerRef.current = window.setTimeout(() => {
         closeTimerRef.current = null
         setOpen(false)
@@ -670,9 +671,9 @@ function ActivationScopeCellInner({
       const nextFeedback = opts?.feedbackLabel || '已更新'
       setFeedback(nextFeedback)
       if (kind === 'plugin' && body.effective?.enabled) {
-        window.dispatchEvent(new CustomEvent('biu:enable-page-block-plugin', { detail: { plugin: resourceId } }))
+        emitAppEvent('biu:enable-page-block-plugin', { plugin: resourceId })
       }
-      window.dispatchEvent(new CustomEvent('fsdb:change'))
+      emitAppEvent('fsdb:change')
       if (opts?.autoClose) {
         closeTimerRef.current = window.setTimeout(() => {
           closeTimerRef.current = null

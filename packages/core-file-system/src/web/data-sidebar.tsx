@@ -76,6 +76,7 @@ import {
   toggleStarredRecord,
   toggleStarredView,
 } from './view-storage.ts'
+import { useStarredRecords, useStarredViews } from './starred-storage.ts'
 import { pickDomAttrs, recordPickKind, viewPickId } from './pick-dom.ts'
 import { toggleExpandedViewKey } from './sidebar-nav.ts'
 import { TableGlyph, ViewModeGlyph } from './nav-glyphs.tsx'
@@ -326,8 +327,7 @@ function ViewRecordPreview({
   const totalsVersion = useSyncExternalStore(subscribePreviewTotals, getPreviewTotalsVersion, () => 0)
   const crumbsVersion = useSyncExternalStore(subscribeCrumbs, getCrumbsVersion, () => 0)
   const crumbTick = skipFetch ? crumbsVersion : 0
-  const starredRecordsVersion = useSyncExternalStore(subscribeStarredRecords, getStarredRecordsVersion, () => 0)
-  const starredRecords = starredRecordsVersion >= 0 ? getStarredRecords() : []
+  const starredRecords = useStarredRecords()
 
   useEffect(() => {
     if (!open) return
@@ -714,11 +714,9 @@ export const DataSidebar = memo(function DataSidebar({
   }, [activeViewId, collectionPath, pendingPick])
   const litPath = pendingPick?.path ?? collectionPath
   const litViewId = pendingPick?.viewId ?? activeViewId
-  const starredViewsVersion = useSyncExternalStore(subscribeStarredViews, getStarredViewsVersion, () => 0)
-  const starredRecordsVersion = useSyncExternalStore(subscribeStarredRecords, getStarredRecordsVersion, () => 0)
   const viewOrderVersion = useSyncExternalStore(subscribeViewOrder, getViewOrderVersion, () => 0)
-  const starredViews = starredViewsVersion >= 0 ? getStarredViews() : []
-  const starredRecords = starredRecordsVersion >= 0 ? getStarredRecords() : []
+  const starredViews = useStarredViews()
+  const starredRecords = useStarredRecords()
   const collapsedSections = useSidebarCollapseStore((state) => state.collapsed)
   const toggleSection = useSidebarCollapseStore((state) => state.toggle)
   const favOpen = collapsedSections[DATA_SECTION_FAV] !== true

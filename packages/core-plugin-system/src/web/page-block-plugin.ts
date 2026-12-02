@@ -224,8 +224,8 @@ export function watchRunningWindowPlugins() {
         for (const id of runningTabPlugins) {
           if (!nextRunningTabs.has(id)) {
             const tabId = pluginWorkbenchTabId(id)
-            window.dispatchEvent(new CustomEvent('biu:workbench-pane-closed', { detail: tabId }))
-            window.dispatchEvent(new CustomEvent('biu:inspector-pane-closed', { detail: tabId }))
+            emitAppEvent('biu:workbench-pane-closed', tabId)
+            emitAppEvent('biu:inspector-pane-closed', tabId)
           }
         }
       }
@@ -240,13 +240,12 @@ export function watchRunningWindowPlugins() {
     }
   }
   void tick()
-  const onChange = () => {
+  const offChange = onAppEvent('fsdb:change', () => {
     void tick()
-  }
-  window.addEventListener('fsdb:change', onChange)
+  })
   return () => {
     cancelled = true
-    window.removeEventListener('fsdb:change', onChange)
+    offChange()
   }
 }
 
@@ -254,15 +253,14 @@ export const watchRunningTabPlugins = watchRunningWindowPlugins
 
 export function watchInstalledPageBlocks() {
   void refreshInstalledPageBlocks()
-  const onChange = () => {
+  const offChange = onAppEvent('fsdb:change', () => {
     void refreshInstalledPageBlocks()
-  }
-  window.addEventListener('fsdb:change', onChange)
+  })
   const offOpen = onSlashCatalogOpen(() => {
     void refreshInstalledPageBlocks()
   })
   return () => {
-    window.removeEventListener('fsdb:change', onChange)
+    offChange()
     offOpen()
   }
 }

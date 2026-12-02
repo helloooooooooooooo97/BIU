@@ -10,6 +10,7 @@ import {
 } from '@biu/public-mascot'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { RecordIconView } from '@biu/biu-ui/record-icon'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { onAppEvents } from '@biu/biu-ui/app-events'
 import { ChatCount } from '@biu/biu-ui/chat-count'
@@ -280,9 +281,9 @@ const SessionRow = memo(function SessionRow({
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
           if (getWorkbenchState().mode === 'independent') {
             event.preventDefault()
-            window.dispatchEvent(new CustomEvent('biu:open-session', { detail: { sessionId: item.id, keepUrl: true } }))
+            emitAppEvent('biu:open-session', { sessionId: item.id, keepUrl: true })
           } else {
-            window.dispatchEvent(new Event('biu:expand-chat'))
+            emitAppEvent('biu:expand-chat')
           }
         }}
         className="flex h-full min-w-0 flex-1 items-center gap-1.5 text-inherit no-underline"
@@ -301,9 +302,9 @@ const SessionRow = memo(function SessionRow({
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
         if (getWorkbenchState().mode === 'independent') {
           event.preventDefault()
-          window.dispatchEvent(new CustomEvent('biu:open-session', { detail: { sessionId: item.id, keepUrl: true } }))
+          emitAppEvent('biu:open-session', { sessionId: item.id, keepUrl: true })
         } else {
-          window.dispatchEvent(new Event('biu:expand-chat'))
+          emitAppEvent('biu:expand-chat')
         }
       }}
       data-dock-tip={item.title}
@@ -691,7 +692,7 @@ export const ChatSidebar = memo(function ChatSidebar({
     (id: string) => {
       if (isChatPagePath(window.location.pathname)) {
         if (getWorkbenchState().mode === 'independent') {
-          window.dispatchEvent(new CustomEvent('biu:open-session', { detail: { sessionId: id, keepUrl: true } }))
+          emitAppEvent('biu:open-session', { sessionId: id, keepUrl: true })
         } else {
           navigate(sessionAppPath(id))
         }

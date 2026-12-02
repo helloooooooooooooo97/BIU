@@ -1,4 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DbRecord } from '@biu/type-file-system'
 import { blockDataUnchanged } from './page-block-meta.ts'
@@ -40,7 +41,7 @@ export async function writeBlockData(id: string, data: Record<string, unknown>) 
   })
   const body = (await res.json()) as { error?: string }
   if (!res.ok) throw new Error(body.error || res.statusText)
-  window.dispatchEvent(new Event('fsdb:change'))
+  emitAppEvent('fsdb:change')
 }
 
 export function mergeLiveBlockData(

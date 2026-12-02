@@ -37,6 +37,7 @@ import {
 import { Button } from '@biu/biu-ui'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { resolveAssetUrl } from '@biu/biu-ui/workspace-transport'
 import { onAppEvents } from '@biu/biu-ui/app-events'
 import { ChatDockStack, ChatStage as BiuChatStage } from '@biu/biu-ui/chat-pane'
@@ -1491,11 +1492,7 @@ export const ChannelStage = memo(function ChannelStage({
               onClick={() => {
                 const targetId = savedPageNotice.id
                 setSavedPageNotice(null)
-                window.dispatchEvent(
-                  new CustomEvent('biu:inspector-reveal', {
-                    detail: { collection: '/pages', recordId: targetId, unique: true },
-                  }),
-                )
+                emitAppEvent('biu:inspector-reveal', { collection: '/pages', recordId: targetId, unique: true })
               }}
             >
               打开页面

@@ -1,5 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
-import { onAppEvents } from '@biu/biu-ui/app-events'
+import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/biu-ui/app-events'
 import { installGlobalWorkspaceTransport, syncWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -560,10 +560,10 @@ function Shell(props: SlotProps) {
       }
       void hydrateWorkspaceProfile()
     }
-    window.addEventListener('fsdb:change', onLibrary)
+    const offLibrary = onAppEvent('fsdb:change', (_detail, event) => onLibrary(event))
     void hydrateTheme()
     void hydratePagePrefs()
-    return () => window.removeEventListener('fsdb:change', onLibrary)
+    return offLibrary
   }, [])
   useEffect(() => {
     if (!settingsOpen) return
@@ -654,40 +654,33 @@ function Shell(props: SlotProps) {
   }, [])
   const activeModule = moduleIdFromPath(location.pathname, pluginModules)
   useEffect(() => {
-    const onWidth = (event: Event) => {
-      const n = (event as CustomEvent<number>).detail
-      if (typeof n === 'number' && Number.isFinite(n)) persistInspectorWidth(n)
-    }
-    window.addEventListener('biu:inspector-width', onWidth)
-    window.addEventListener('biu:workbench-width', onWidth)
-    return () => {
-      window.removeEventListener('biu:inspector-width', onWidth)
-      window.removeEventListener('biu:workbench-width', onWidth)
-    }
+    return onAppEvents(['biu:inspector-width', 'biu:workbench-width'], (_type, detail) => {
+      if (typeof detail === 'number' && Number.isFinite(detail)) persistInspectorWidth(detail)
+    })
   }, [persistInspectorWidth])
   useEffect(() => {
     const persist = (next: boolean) => applyInspector(next)
-    const onOpen = () => persist(true)
-    const onClose = () => persist(false)
-    const onToggle = () => {
-      const next = !inspectorOpenRef.current
-      persist(next)
-      if (!next) queueMicrotask(() => requestInspectorClose())
-    }
-    window.addEventListener('biu:inspector-open', onOpen)
-    window.addEventListener('biu:workbench-open', onOpen)
-    window.addEventListener('biu:inspector-close', onClose)
-    window.addEventListener('biu:workbench-close', onClose)
-    window.addEventListener('biu:inspector-toggle', onToggle)
-    window.addEventListener('biu:workbench-toggle', onToggle)
-    return () => {
-      window.removeEventListener('biu:inspector-open', onOpen)
-      window.removeEventListener('biu:workbench-open', onOpen)
-      window.removeEventListener('biu:inspector-close', onClose)
-      window.removeEventListener('biu:workbench-close', onClose)
-      window.removeEventListener('biu:inspector-toggle', onToggle)
-      window.removeEventListener('biu:workbench-toggle', onToggle)
-    }
+    return onAppEvents(
+      [
+        'biu:inspector-open',
+        'biu:workbench-open',
+        'biu:inspector-close',
+        'biu:workbench-close',
+        'biu:inspector-toggle',
+        'biu:workbench-toggle',
+      ],
+      (type) => {
+        if (type === 'biu:inspector-open' || type === 'biu:workbench-open') {
+          persist(true)
+        } else if (type === 'biu:inspector-close' || type === 'biu:workbench-close') {
+          persist(false)
+        } else {
+          const next = !inspectorOpenRef.current
+          persist(next)
+          if (!next) queueMicrotask(() => requestInspectorClose())
+        }
+      },
+    )
   }, [applyInspector])
   const appRoute = parseAppPath(location.pathname, pluginModules)
   const inspectorVisible = inspectorOpen
@@ -857,7 +850,7 @@ function Shell(props: SlotProps) {
     columnResizingRef.current = false
     shellRef.current?.classList.remove('is-resizing')
     setColumnResizing(false)
-    window.dispatchEvent(new Event('biu:split-resize-end'))
+    emitAppEvent('biu:split-resize-end')
   }, [flushColumnDrag, persistInspectorWidth, persistSidebar])
   endColumnResizeRef.current = endColumnResize
   const paintLiveLayout = useCallback((patch: { inspectorOpen?: boolean; sidebarCollapsed?: boolean; sidebarWidth?: number }) => {
@@ -919,7 +912,7 @@ function Shell(props: SlotProps) {
   const onSidebarWidthLive = useCallback((width: number) => paintColumnDrag({ sidebar: width }), [paintColumnDrag])
   const onInspectorWidthLive = useCallback((width: number) => paintColumnDrag({ inspector: width }), [paintColumnDrag])
   useEffect(() => {
-    window.dispatchEvent(new CustomEvent('biu:shell-sidebar-width', { detail: shellColumns.left }))
+    emitAppEvent('biu:shell-sidebar-width', shellColumns.left)
     publishShellLayout({ left: shellColumns.left, inspector: shellColumns.inspector })
   }, [shellColumns.left, shellColumns.inspector])
   useEffect(() => {
@@ -932,16 +925,14 @@ function Shell(props: SlotProps) {
       if (sidebarCollapsedRef.current || sidebarWidthRef.current < SIDEBAR_LABEL_AT) expandSidebar()
       else collapseSidebar()
     }
-    const onCollapse = () => collapseSidebar()
-    const onExpand = () => expandSidebar()
-    window.addEventListener('biu:toggle-shell-sidebar', toggle)
-    window.addEventListener('biu:collapse-shell-sidebar', onCollapse)
-    window.addEventListener('biu:expand-shell-sidebar', onExpand)
-    return () => {
-      window.removeEventListener('biu:toggle-shell-sidebar', toggle)
-      window.removeEventListener('biu:collapse-shell-sidebar', onCollapse)
-      window.removeEventListener('biu:expand-shell-sidebar', onExpand)
-    }
+    return onAppEvents(
+      ['biu:toggle-shell-sidebar', 'biu:collapse-shell-sidebar', 'biu:expand-shell-sidebar'],
+      (type) => {
+        if (type === 'biu:toggle-shell-sidebar') toggle()
+        else if (type === 'biu:collapse-shell-sidebar') collapseSidebar()
+        else expandSidebar()
+      },
+    )
   }, [collapseSidebar, expandSidebar])
 
   const activeAgentView: AgentMainView = useMemo(() => {
@@ -999,14 +990,13 @@ function Shell(props: SlotProps) {
       applyChatCollapsed(false)
     }
     window.addEventListener('keydown', onKey)
-    window.addEventListener('biu:pick-attached', onPickAttached)
-    window.addEventListener('biu:composer-focus', onComposerFocus)
-    window.addEventListener('biu:expand-chat', onComposerFocus)
+    const offApp = onAppEvents(['biu:pick-attached', 'biu:composer-focus', 'biu:expand-chat'], (type) => {
+      if (type === 'biu:pick-attached') onPickAttached()
+      else onComposerFocus()
+    })
     return () => {
       window.removeEventListener('keydown', onKey)
-      window.removeEventListener('biu:pick-attached', onPickAttached)
-      window.removeEventListener('biu:composer-focus', onComposerFocus)
-      window.removeEventListener('biu:expand-chat', onComposerFocus)
+      offApp()
     }
   }, [applyChatCollapsed, location.pathname, navigate, targetAgentHref])
 
@@ -1075,8 +1065,7 @@ function Shell(props: SlotProps) {
   }, [activeModule, sessionView])
 
   useEffect(() => {
-    const onOpen = (event: Event) => {
-      const detail = (event as CustomEvent<{ sessionId?: string; keepUrl?: boolean }>).detail
+    const offSession = onAppEvent('biu:open-session', (detail) => {
       const nextId = String(detail?.sessionId ?? '').trim()
       if (!nextId) return
       setActiveChatTarget({ kind: 'session', id: nextId })
@@ -1090,32 +1079,27 @@ function Shell(props: SlotProps) {
       } else {
         openOverlayComposer()
       }
-    }
-    const onOpenChannel = (event: Event) => {
-      const detail = (event as CustomEvent<{ channelId?: string; keepUrl?: boolean }>).detail
+    })
+    const offChannel = onAppEvent('biu:open-channel', (detail) => {
       const nextChannelId = String(detail?.channelId ?? '').trim()
       if (!nextChannelId) return
       setActiveChatTarget({ kind: 'channel', id: nextChannelId })
       applyChatCollapsed(false)
-    }
-    window.addEventListener('biu:open-session', onOpen)
-    window.addEventListener('biu:open-channel', onOpenChannel)
+    })
     return () => {
-      window.removeEventListener('biu:open-session', onOpen)
-      window.removeEventListener('biu:open-channel', onOpenChannel)
+      offSession()
+      offChannel()
     }
   }, [applyChatCollapsed, navigate, sessionView])
 
   useEffect(() => {
-    const onMissing = (event: Event) => {
-      const id = String((event as CustomEvent<{ sessionId?: string }>).detail?.sessionId ?? '')
+    return onAppEvent('biu:session-missing', (detail) => {
+      const id = String(detail?.sessionId ?? '')
       if (!id) return
       const prefix = sessionAppPath(id)
       const path = location.pathname
       if (path === prefix || path.startsWith(`${prefix}/`)) navigate('/', { replace: true })
-    }
-    window.addEventListener('biu:session-missing', onMissing)
-    return () => window.removeEventListener('biu:session-missing', onMissing)
+    })
   }, [location.pathname, navigate])
 
   useEffect(() => {

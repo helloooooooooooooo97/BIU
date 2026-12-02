@@ -1,8 +1,9 @@
-import { useSyncExternalStore } from 'react'
 import { Service, type Context } from 'cordis'
 import { useCordisService } from '@biu/web-slots'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { readStorageString, writeStorageString, writeStorageStringDeferred } from '@biu/biu-ui/client-storage'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 import { normalizeInspectorBind, type SessionInspectorBind } from '@biu/type-session'
 import { getInspectorCaption } from './inspector-captions.ts'
 import { nextRepeatableTabId, slotTabId } from './inspector-panels.ts'
@@ -280,70 +281,54 @@ function sameStringArray(a: readonly string[] | undefined, b: readonly string[] 
   return true
 }
 
-let state: WorkbenchStoreState | null = null
-let pendingAgentTabTarget: { sessionId: string; tabId: string } | null = null
-const listeners = new Set<() => void>()
-
-function ensureState(): WorkbenchStoreState {
-  if (state) return state
+function initWorkbenchState(): WorkbenchStoreState {
   const workbenches = readStoredWorkbenches()
   const activeWorkbenchId = readStoredActiveWorkbenchId(workbenches)
-  state = {
+  return {
     mode: readInspectorMode(),
     activeWorkbenchId,
     workbenches,
     agentSnapshots: readStoredAgentSnapshots(),
   }
-  return state
 }
 
-function emit() {
-  for (const listener of listeners) {
-    try {
-      listener()
-    } catch {
-      /* isolate subscriber errors */
-    }
-  }
+const workbenchStore = createExternalStore<WorkbenchStoreState>(initWorkbenchState)
+let pendingAgentTabTarget: { sessionId: string; tabId: string } | null = null
+
+function ensureState(): WorkbenchStoreState {
+  return workbenchStore.getSnapshot()
 }
 
 function commit(
   next: WorkbenchStoreState,
   opts: { persistMode?: boolean; persistList?: boolean; persistActive?: boolean; persistAgents?: boolean } = {},
 ) {
-  state = next
   if (opts.persistMode) writeInspectorMode(next.mode)
   if (opts.persistList) writeStoredWorkbenches(next.workbenches)
   if (opts.persistActive) writeStoredActiveWorkbenchId(next.activeWorkbenchId)
   if (opts.persistAgents) writeStoredAgentSnapshots(next.agentSnapshots)
-  emit()
+  workbenchStore.set(next)
 }
 
 registerWorkspaceCache('workbench-store', () => {
-  state = null
   pendingAgentTabTarget = null
-  emit()
+  workbenchStore.reset()
 })
 
 export function subscribeWorkbenches(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-  }
+  return workbenchStore.subscribe(listener)
 }
 
 export function getWorkbenchState(): WorkbenchStoreState {
-  return ensureState()
+  return workbenchStore.getSnapshot()
 }
 
 export function useWorkbenchState(): WorkbenchStoreState {
-  return useSyncExternalStore(subscribeWorkbenches, getWorkbenchState, getWorkbenchState)
+  return workbenchStore.useSnapshot()
 }
 
 function requestOpenInspectorPane() {
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('biu:inspector-open'))
-  }
+  emitAppEvent('biu:inspector-open')
 }
 
 export function setWorkbenchMode(mode: InspectorFollowMode) {
@@ -469,7 +454,7 @@ export function selectCustomWorkbench(id: string, targetTabId?: string) {
   writeLegacyIndependentBind(nextBind)
   requestOpenInspectorPane()
   if (targetTabId && alreadyHere && typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('biu:inspector-tab', { detail: targetTabId }))
+    emitAppEvent('biu:inspector-tab', targetTabId)
   }
 }
 
@@ -501,11 +486,11 @@ export function addCatalogTabToWorkbench(id: string): string | null {
   )
   writeLegacyIndependentBind(nextBind)
   requestOpenInspectorPane()
-  if (alreadyHere && typeof window !== 'undefined') {
+  if (alreadyHere) {
     if (prevOpened.length === 0) {
-      window.dispatchEvent(new CustomEvent('biu:inspector-tab', { detail: 'catalog' }))
+      emitAppEvent('biu:inspector-tab', 'catalog')
     }
-    window.dispatchEvent(new CustomEvent('biu:inspector-tab', { detail: instanceId }))
+    emitAppEvent('biu:inspector-tab', instanceId)
   }
   return instanceId
 }
@@ -519,8 +504,8 @@ export function selectAgentWorkbench(sessionId?: string, targetTabId?: string) {
     commit({ ...cur, mode: 'follow' }, { persistMode: true })
   }
   requestOpenInspectorPane()
-  if (targetTabId && cur.mode === 'follow' && typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('biu:inspector-tab', { detail: targetTabId }))
+  if (targetTabId && cur.mode === 'follow') {
+    emitAppEvent('biu:inspector-tab', targetTabId)
   }
 }
 
@@ -571,13 +556,17 @@ export function saveCustomWorkbenchBind(id: string, bind: SessionInspectorBind) 
   } else {
     return
   }
-  state = { ...cur, workbenches }
   writeStoredWorkbenches(workbenches)
   if (cur.activeWorkbenchId === id) {
     writeLegacyIndependentBind(normalized)
   }
   // 当打开的标签页列表或激活标签变更时通知订阅者，让侧栏「浏览」二级标签列表实时同步
-  if (tabsChanged) emit()
+  if (tabsChanged) {
+    workbenchStore.set({ ...cur, workbenches })
+  } else {
+    // 仅更新内部 bind（如 dbPaths）而不触发无意义的侧栏重渲染
+    Object.assign(cur, { workbenches })
+  }
 }
 
 /** 切换自定义工作台内某标签页的固定状态（侧栏与顶栏双向同步）。 */
@@ -603,9 +592,9 @@ export function toggleCustomWorkbenchTabPin(workbenchId: string, paneId: string)
   )
   commit({ ...cur, workbenches }, { persistList: true })
   if (cur.activeWorkbenchId === target.id) writeLegacyIndependentBind(nextBind)
-  if (alreadyHere && typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('biu:inspector-pin-toggle', { detail: { workbenchId: target.id, paneId } }))
-    window.dispatchEvent(new CustomEvent('biu:inspector-workbench-sync', { detail: { workbenchId: target.id } }))
+  if (alreadyHere) {
+    emitAppEvent('biu:inspector-pin-toggle', { workbenchId: target.id, paneId })
+    emitAppEvent('biu:inspector-workbench-sync', { workbenchId: target.id })
   }
 }
 
@@ -648,8 +637,8 @@ export function duplicateCustomWorkbenchTab(workbenchId: string, paneId: string)
   )
   writeLegacyIndependentBind(nextBind)
   requestOpenInspectorPane()
-  if (alreadyHere && typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('biu:inspector-workbench-sync', { detail: { workbenchId: target.id, focusTab: cloneId } }))
+  if (alreadyHere) {
+    emitAppEvent('biu:inspector-workbench-sync', { workbenchId: target.id, focusTab: cloneId })
   }
   return cloneId
 }
@@ -679,8 +668,8 @@ export function reorderCustomWorkbenchTabs(
   )
   commit({ ...cur, workbenches }, { persistList: true })
   if (cur.activeWorkbenchId === target.id) writeLegacyIndependentBind(nextBind)
-  if (alreadyHere && typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('biu:inspector-workbench-sync', { detail: { workbenchId: target.id } }))
+  if (alreadyHere) {
+    emitAppEvent('biu:inspector-workbench-sync', { workbenchId: target.id })
   }
 }
 
@@ -707,10 +696,10 @@ export function closeOtherCustomWorkbenchTabs(workbenchId: string, keepPaneId: s
   )
   commit({ ...cur, workbenches }, { persistList: true })
   if (cur.activeWorkbenchId === target.id) writeLegacyIndependentBind(nextBind)
-  if (alreadyHere && typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('biu:inspector-workbench-sync', { detail: { workbenchId: target.id } }))
+  if (alreadyHere) {
+    emitAppEvent('biu:inspector-workbench-sync', { workbenchId: target.id })
     for (const id of removed) {
-      window.dispatchEvent(new CustomEvent('biu:inspector-pane-closed', { detail: id }))
+      emitAppEvent('biu:inspector-pane-closed', id)
     }
   }
 }
@@ -741,10 +730,10 @@ export function closeCustomWorkbenchTabsAfter(workbenchId: string, pivotPaneId: 
   )
   commit({ ...cur, workbenches }, { persistList: true })
   if (cur.activeWorkbenchId === target.id) writeLegacyIndependentBind(nextBind)
-  if (alreadyHere && typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('biu:inspector-workbench-sync', { detail: { workbenchId: target.id } }))
+  if (alreadyHere) {
+    emitAppEvent('biu:inspector-workbench-sync', { workbenchId: target.id })
     for (const id of removed) {
-      window.dispatchEvent(new CustomEvent('biu:inspector-pane-closed', { detail: id }))
+      emitAppEvent('biu:inspector-pane-closed', id)
     }
   }
 }
@@ -754,9 +743,7 @@ export function splitCustomWorkbenchTab(workbenchId: string, paneId: string, dir
   selectCustomWorkbench(workbenchId, paneId)
   if (typeof window !== 'undefined') {
     window.setTimeout(() => {
-      window.dispatchEvent(
-        new CustomEvent('biu:inspector-split-tab', { detail: { workbenchId, paneId, direction } }),
-      )
+      emitAppEvent('biu:inspector-split-tab', { workbenchId, paneId, direction })
     }, 0)
   }
 }
@@ -783,15 +770,14 @@ export function closeCustomWorkbenchTab(workbenchId: string, paneId: string) {
   )
   commit({ ...cur, workbenches }, { persistList: true })
   if (cur.activeWorkbenchId === target.id) writeLegacyIndependentBind(nextBind)
-  if (alreadyHere && typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('biu:inspector-pane-closed', { detail: paneId }))
+  if (alreadyHere) {
+    emitAppEvent('biu:inspector-pane-closed', paneId)
   }
 }
 
 export function resetWorkbenchStoreForTests() {
-  state = null
   pendingAgentTabTarget = null
-  emit()
+  workbenchStore.reset()
 }
 
 /**

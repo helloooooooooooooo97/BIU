@@ -30,6 +30,7 @@
     "./cache": "./src/cache.ts",
     "./workspace-transport": "./src/workspace-transport.ts",
     "./app-events": "./src/app-events.ts",
+    "./external-store": "./src/external-store.ts",
     "./client-storage": "./src/client-storage.ts",
     "./clipboard": "./src/clipboard.ts",
     "./db-ui": "./src/db-ui.ts",

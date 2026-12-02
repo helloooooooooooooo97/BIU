@@ -4,34 +4,76 @@
  * while giving every `biu:*` event a single typed registry.
  */
 export interface BiuEventMap {
+  // Account & workspace
   'biu:account-token': { token?: string; action?: string } | undefined
   'biu:workspace-profile': Record<string, unknown> | undefined
   'biu:workspace-meta': { workspaceId?: string; name?: string; avatar?: string } | undefined
+  'biu:workspace-switch': { workspaceId?: string } | undefined
+  'biu:notices-change': Record<string, unknown> | undefined
+
+  // Session, channel & chat
+  'biu:open-session': { sessionId: string; keepUrl?: boolean }
+  'biu:open-channel': { channelId: string; keepUrl?: boolean }
+  'biu:session-missing': { sessionId: string }
+  'biu:expand-chat': undefined
+  'biu:overlay-focus': undefined
+  'biu:overlay-closed': undefined
+  'biu:composer-focus': Record<string, unknown> | undefined
+  'biu:composer-draft': Record<string, unknown> | undefined
+  'biu:composer-paste': Record<string, unknown> | undefined
   'biu:chat-config-changed': Record<string, unknown> | undefined
+  'biu:chat-outline-go': { nodeId?: string } | Record<string, unknown> | undefined
+  'biu:open-model-config': Record<string, unknown> | undefined
+  'biu:open-model-menu': Record<string, unknown> | undefined
+  'biu:channel-read': { channelId?: string } | undefined
+
+  // Workbench & inspector
   'biu:inspector-reveal': Record<string, unknown> | undefined
   'biu:inspector-open': Record<string, unknown> | undefined
   'biu:inspector-close': Record<string, unknown> | undefined
-  'biu:inspector-tab': Record<string, unknown> | undefined
   'biu:inspector-toggle': Record<string, unknown> | undefined
+  'biu:inspector-tab': string | Record<string, unknown> | undefined
+  'biu:inspector-action': Record<string, unknown> | undefined
   'biu:inspector-caption': Record<string, unknown> | undefined
-  'biu:inspector-pane-closed': Record<string, unknown> | undefined
+  'biu:inspector-opened': string[] | Record<string, unknown> | undefined
+  'biu:inspector-pane-closed': string | Record<string, unknown> | undefined
+  'biu:inspector-pin-toggle': { workbenchId?: string; paneId?: string } | Record<string, unknown> | undefined
+  'biu:inspector-split-tab': { workbenchId?: string; paneId?: string; direction?: 'row' | 'column' } | Record<string, unknown> | undefined
+  'biu:inspector-width': number | Record<string, unknown> | undefined
+  'biu:inspector-workbench-sync': { workbenchId?: string; focusTab?: string } | Record<string, unknown> | undefined
+  'biu:workbench-open': Record<string, unknown> | undefined
+  'biu:workbench-close': Record<string, unknown> | undefined
+  'biu:workbench-toggle': Record<string, unknown> | undefined
+  'biu:workbench-tab': string | Record<string, unknown> | undefined
+  'biu:workbench-width': number | Record<string, unknown> | undefined
+  'biu:workbench-pane-closed': string | Record<string, unknown> | undefined
+  'biu:split-resize-end': undefined
+
+  // Shell & sidebar chrome
+  'biu:shell-layout': Record<string, unknown> | undefined
+  'biu:shell-sidebar-width': number | Record<string, unknown> | undefined
+  'biu:toggle-shell-sidebar': undefined
+  'biu:collapse-shell-sidebar': undefined
+  'biu:expand-shell-sidebar': undefined
+
+  // Pick, editor & fsdb bridge
+  'biu:pick-mode': Record<string, unknown> | undefined
+  'biu:pick-attached': Record<string, unknown> | undefined
+  'biu:page-prefs': Record<string, unknown> | undefined
+  'biu:page-outline': Record<string, unknown> | undefined
+  'biu:page-view': Record<string, unknown> | undefined
+  'biu:page-find': Record<string, unknown> | undefined
+  'biu:page-find-open': Record<string, unknown> | undefined
   'biu:enable-page-block-plugin': { plugin: string; kind?: string }
   'biu:page-block-plugin-phase': { plugin: string; phase: string }
-  'biu:pick-mode': Record<string, unknown> | undefined
-  'biu:page-prefs': Record<string, unknown> | undefined
-  'biu:composer-focus': Record<string, unknown> | undefined
-  'biu:chat-outline-go': Record<string, unknown> | undefined
-  'biu:page-outline': Record<string, unknown> | undefined
   'biu:asset-changed': Record<string, unknown> | undefined
   'biu:focus-record-title': Record<string, unknown> | undefined
   'biu:focus-record-content': Record<string, unknown> | undefined
-  'biu:notices-change': Record<string, unknown> | undefined
-  'biu:open-session': { sessionId: string }
-  'biu:overlay-focus': undefined
-  'biu:composer-draft': Record<string, unknown> | undefined
-  'biu:composer-paste': Record<string, unknown> | undefined
-  'biu:channel-read': { channelId?: string } | undefined
-  'biu:workspace-switch': { workspaceId?: string } | undefined
+  'biu:focus-shell-table': Record<string, unknown> | undefined
+  'biu:clear-shell-table-cell': Record<string, unknown> | undefined
+  'biu:open-tag': Record<string, unknown> | undefined
+  'fsdb:change': Record<string, unknown> | undefined
+  'fsdb:detail-refresh': { path?: string; id?: string; recordId?: string } | undefined
 }
 
 export type BiuEventName = keyof BiuEventMap

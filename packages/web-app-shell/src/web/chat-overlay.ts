@@ -1,4 +1,4 @@
-import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { readStorageString, writeStorageString, writeStorageStringDeferred } from '@biu/biu-ui/client-storage'
 import { getSidebarPersist, SIDEBAR_PERSIST } from '@biu/web-session-view'
 
@@ -223,7 +223,7 @@ export function commitShellLayoutSnap(
 
 export function publishShellLayout(cols: { left: number; inspector: number }) {
   if (typeof window === 'undefined') return
-  window.dispatchEvent(new CustomEvent('biu:shell-layout', { detail: { left: cols.left, inspector: cols.inspector } }))
+  emitAppEvent('biu:shell-layout', { left: cols.left, inspector: cols.inspector })
 }
 
 export function shellLayoutFromEvent(event: Event): { left: number; inspector: number } | null {
@@ -350,7 +350,7 @@ export function setChatOverlay(next: boolean) {
 
 function notifyOverlayClosed() {
   if (typeof window === 'undefined') return
-  window.dispatchEvent(new Event('biu:overlay-closed'))
+  emitAppEvent('biu:overlay-closed')
 }
 
 export function closeChatOverlay() {
@@ -401,7 +401,7 @@ let composerFocusPending = false
 export function requestComposerFocus() {
   composerFocusPending = true
   if (typeof window === 'undefined') return
-  const fire = () => window.dispatchEvent(new Event('biu:composer-focus'))
+  const fire = () => emitAppEvent('biu:composer-focus')
   requestAnimationFrame(fire)
   window.setTimeout(fire, 40)
   window.setTimeout(fire, 200)
@@ -487,11 +487,11 @@ export function setOverlayAutohide(next: boolean) {
 }
 
 export function requestInspectorClose() {
-  window.dispatchEvent(new Event('biu:inspector-close'))
+  emitAppEvent('biu:inspector-close')
 }
 export function requestInspectorAction(action: string) {
   if (!action) return
-  window.dispatchEvent(new CustomEvent('biu:inspector-action', { detail: action }))
+  emitAppEvent('biu:inspector-action', action)
 }
 export type InspectorTabEventDetail = {
   tabId: string
@@ -628,11 +628,11 @@ function openPickOverlay() {
 }
 
 if (typeof window !== 'undefined') {
-  window.addEventListener('biu:pick-attached', () => {
+  onAppEvent('biu:pick-attached', () => {
     openPickOverlay()
   })
-  window.addEventListener('biu:pick-mode', (event) => {
-    pickLive = Boolean((event as CustomEvent<{ picking?: boolean }>).detail?.picking)
+  onAppEvent('biu:pick-mode', (detail) => {
+    pickLive = Boolean((detail as { picking?: boolean } | undefined)?.picking)
     if (pickLive) openPickOverlay()
   })
 }

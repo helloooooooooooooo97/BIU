@@ -1,30 +1,36 @@
-import { test } from 'vitest'
-import assert from 'node:assert/strict'
+import { describe, expect, it, vi } from 'vitest'
 import { emitAppEvent, onAppEvent, onAppEvents } from './app-events.ts'
 
-test('emitAppEvent and onAppEvent deliver typed payloads and remain compatible with window CustomEvent', () => {
-  const seen: Array<{ plugin: string; phase: string }> = []
-  const off = onAppEvent('biu:page-block-plugin-phase', (detail) => {
-    seen.push(detail)
-  })
-  const multiSeen: string[] = []
-  const offMulti = onAppEvents(['biu:account-token', 'biu:chat-config-changed'], (type) => {
-    multiSeen.push(type)
-  })
+describe('app-events typed bus', () => {
+  it('dispatches typed payloads with full CustomEvent wire compatibility', () => {
+    const seen: Array<{ sessionId: string; keepUrl?: boolean }> = []
+    const off = onAppEvent('biu:open-session', (detail) => {
+      seen.push(detail)
+    })
 
-  try {
-    emitAppEvent('biu:page-block-plugin-phase', { plugin: 'page-toc', phase: 'ready' })
-    assert.deepEqual(seen, [{ plugin: 'page-toc', phase: 'ready' }])
+    emitAppEvent('biu:open-session', { sessionId: 's-1', keepUrl: true })
+    // External plugins using raw CustomEvent remain compatible
+    window.dispatchEvent(new CustomEvent('biu:open-session', { detail: { sessionId: 's-2' } }))
 
-    emitAppEvent('biu:account-token', undefined)
-    emitAppEvent('biu:chat-config-changed', undefined)
-    assert.deepEqual(multiSeen, ['biu:account-token', 'biu:chat-config-changed'])
-  } finally {
+    expect(seen).toEqual([
+      { sessionId: 's-1', keepUrl: true },
+      { sessionId: 's-2' },
+    ])
     off()
-    offMulti()
-  }
+    emitAppEvent('biu:open-session', { sessionId: 's-3' })
+    expect(seen).toHaveLength(2)
+  })
 
-  // Unsubscribed listeners do not fire
-  emitAppEvent('biu:page-block-plugin-phase', { plugin: 'page-toc', phase: 'idle' })
-  assert.equal(seen.length, 1)
+  it('supports multi-event subscription with single cleanup', () => {
+    const fn = vi.fn()
+    const off = onAppEvents(['biu:inspector-open', 'biu:workbench-open'], (type) => fn(type))
+    emitAppEvent('biu:inspector-open')
+    emitAppEvent('biu:workbench-open')
+    expect(fn).toHaveBeenCalledTimes(2)
+    expect(fn).toHaveBeenNthCalledWith(1, 'biu:inspector-open')
+    expect(fn).toHaveBeenNthCalledWith(2, 'biu:workbench-open')
+    off()
+    emitAppEvent('biu:inspector-open')
+    expect(fn).toHaveBeenCalledTimes(2)
+  })
 })

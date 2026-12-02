@@ -7,6 +7,7 @@ import {
   XCircleIcon,
   XMarkIcon,
 } from '@heroicons/react/16/solid'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { revealInspectorRecord } from './notice-open.ts'
 
@@ -140,7 +141,7 @@ export function NoticeApprovalModal({
         if (!parsed) {
           // 非审批申请负载（例如历史审批结果通知）点击后自动标为已读，避免一直卡在未读收件箱
           void markNoticeRead(noticeId).then(() => {
-            window.dispatchEvent(new Event('biu:notices-change'))
+            emitAppEvent('biu:notices-change')
             onResolved?.()
           })
           throw new Error('该通知暂不支持弹窗审批')
@@ -153,7 +154,7 @@ export function NoticeApprovalModal({
         setHandledByName(parsed.handledByName)
         if (parsed.status !== 'pending') {
           void markNoticeRead(noticeId).then(() => {
-            window.dispatchEvent(new Event('biu:notices-change'))
+            emitAppEvent('biu:notices-change')
             onResolved?.()
           })
         }
@@ -215,8 +216,8 @@ export function NoticeApprovalModal({
       setGrantedRole(data.request?.grantedRole ?? (decision === 'approve' ? role : undefined))
       if (data.request?.handledByName) setHandledByName(data.request.handledByName)
       await markNoticeRead(noticeId)
-      window.dispatchEvent(new Event('fsdb:change'))
-      window.dispatchEvent(new Event('biu:notices-change'))
+      emitAppEvent('fsdb:change')
+      emitAppEvent('biu:notices-change')
       onResolved?.()
     } catch (err) {
       setError(err instanceof Error ? err.message : '审批提交失败')

@@ -1,4 +1,6 @@
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 import type { ChatNode } from './session-project.ts'
 
 export type ChatOutlineFilter = 'user' | 'all'
@@ -13,17 +15,14 @@ export type ChatOutlineItem = {
 const OPEN_KEY = 'cordis.chatOutline.open'
 const FILTER_KEY = 'cordis.chatOutline.filter'
 
-const outlineListeners = new Set<() => void>()
+const outlineStore = createExternalStore<number>(0)
 
 function emitOutlineChange() {
-  for (const fn of outlineListeners) fn()
+  outlineStore.set((n) => n + 1)
 }
 
 export function subscribeChatOutline(fn: () => void) {
-  outlineListeners.add(fn)
-  return () => {
-    outlineListeners.delete(fn)
-  }
+  return outlineStore.subscribe(fn)
 }
 
 export function getChatOutlineOpen(): boolean {
@@ -82,7 +81,7 @@ export function deriveChatOutline(nodes: ChatNode[], filter: ChatOutlineFilter):
 }
 
 export function requestChatOutlineGo(nodeId: string) {
-  window.dispatchEvent(new CustomEvent('biu:chat-outline-go', { detail: { nodeId } }))
+  emitAppEvent('biu:chat-outline-go', { nodeId })
 }
 
 export function nodeIdFromOutlineEvent(event: Event): string | undefined {

@@ -1,5 +1,6 @@
 import { currentStorageWorkspaceId, readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 import { peekRecord } from './crumb-cache.ts'
 
 export type StarredView = { path: string; viewId: string; name?: string }
@@ -96,17 +97,24 @@ export function loadStarredRecords(): StarredRecord[] {
   }
 }
 
-let starredViews = loadStarredViews()
-let starredVersion = 0
-let starredRecords = loadStarredRecords()
-let starredRecordsVersion = 0
-let viewOrderMap = loadViewOrderMap()
-let viewOrderVersion = 0
 let starredHydrateSeq = 0
 let starredHydratedOnce = false
-const starredListeners = new Set<() => void>()
-const starredRecordListeners = new Set<() => void>()
-const viewOrderListeners = new Set<() => void>()
+
+function ensureStarredHydrated() {
+  if (starredHydratedOnce) return
+  starredHydratedOnce = true
+  void hydrateStarredFromServer()
+}
+
+const starredViewsStore = createExternalStore<StarredView[]>(() => loadStarredViews(), {
+  onSubscribe: ensureStarredHydrated,
+})
+const starredRecordsStore = createExternalStore<StarredRecord[]>(() => loadStarredRecords(), {
+  onSubscribe: ensureStarredHydrated,
+})
+const viewOrderStore = createExternalStore<Record<string, string[]>>(() => loadViewOrderMap(), {
+  onSubscribe: ensureStarredHydrated,
+})
 
 function pushStarredToServer(patch: {
   starredViews?: StarredView[]
@@ -147,34 +155,26 @@ export async function hydrateStarredFromServer() {
   }
 }
 
-function ensureStarredHydrated() {
-  if (starredHydratedOnce) return
-  starredHydratedOnce = true
-  void hydrateStarredFromServer()
-}
-
 export function getStarredViews() {
-  return starredViews
+  return starredViewsStore.getSnapshot()
 }
 
 export function subscribeStarredViews(fn: () => void) {
-  starredListeners.add(fn)
-  ensureStarredHydrated()
-  return () => {
-    starredListeners.delete(fn)
-  }
+  return starredViewsStore.subscribe(fn)
 }
 
 export function getStarredViewsVersion() {
-  return starredVersion
+  return starredViewsStore.getVersion()
+}
+
+export function useStarredViews(): StarredView[] {
+  return starredViewsStore.useSnapshot()
 }
 
 export function persistStarredViews(items: StarredView[], options?: { remote?: boolean }) {
   if (options?.remote !== false) starredHydrateSeq += 1
-  starredViews = items
-  starredVersion += 1
   writeStorageString(starredViewsKey(), JSON.stringify(items))
-  for (const fn of starredListeners) fn()
+  starredViewsStore.set([...items])
   if (options?.remote !== false) pushStarredToServer({ starredViews: items })
 }
 
@@ -199,27 +199,25 @@ export function removeStarredViews(path: string, viewIds: Iterable<string>) {
 }
 
 export function getStarredRecords() {
-  return starredRecords
+  return starredRecordsStore.getSnapshot()
 }
 
 export function subscribeStarredRecords(fn: () => void) {
-  starredRecordListeners.add(fn)
-  ensureStarredHydrated()
-  return () => {
-    starredRecordListeners.delete(fn)
-  }
+  return starredRecordsStore.subscribe(fn)
 }
 
 export function getStarredRecordsVersion() {
-  return starredRecordsVersion
+  return starredRecordsStore.getVersion()
+}
+
+export function useStarredRecords(): StarredRecord[] {
+  return starredRecordsStore.useSnapshot()
 }
 
 export function persistStarredRecords(items: StarredRecord[], options?: { remote?: boolean }) {
   if (options?.remote !== false) starredHydrateSeq += 1
-  starredRecords = items
-  starredRecordsVersion += 1
   writeStorageString(starredRecordsKey(), JSON.stringify(items))
-  for (const fn of starredRecordListeners) fn()
+  starredRecordsStore.set([...items])
   if (options?.remote !== false) pushStarredToServer({ starredRecords: items })
 }
 
@@ -251,31 +249,25 @@ export function starredRecordEmoji(item: StarredRecord) {
 
 export function getViewOrder(path: string): string[] | undefined {
   const key = String(path ?? '').trim()
-  return key ? viewOrderMap[key] : undefined
+  return key ? viewOrderStore.getSnapshot()[key] : undefined
 }
 
 export function getAllViewOrders(): Record<string, string[]> {
-  return viewOrderMap
+  return viewOrderStore.getSnapshot()
 }
 
 export function subscribeViewOrder(fn: () => void) {
-  viewOrderListeners.add(fn)
-  ensureStarredHydrated()
-  return () => {
-    viewOrderListeners.delete(fn)
-  }
+  return viewOrderStore.subscribe(fn)
 }
 
 export function getViewOrderVersion() {
-  return viewOrderVersion
+  return viewOrderStore.getVersion()
 }
 
 function persistViewOrderMap(next: Record<string, string[]>, options?: { remote?: boolean }) {
   if (options?.remote !== false) starredHydrateSeq += 1
-  viewOrderMap = next
-  viewOrderVersion += 1
   writeStorageString(viewOrderKey(), JSON.stringify(next))
-  for (const fn of viewOrderListeners) fn()
+  viewOrderStore.set({ ...next })
   if (options?.remote !== false) pushStarredToServer({ viewOrder: next })
 }
 
@@ -290,14 +282,12 @@ export function persistViewOrderForPath(path: string, ids: string[], options?: {
     seen.add(id)
     clean.push(id)
   }
-  const next: Record<string, string[]> = { ...viewOrderMap }
+  const next: Record<string, string[]> = { ...viewOrderStore.getSnapshot() }
   if (clean.length > 0) next[key] = clean
   else delete next[key]
   if (options?.remote !== false) starredHydrateSeq += 1
-  viewOrderMap = next
-  viewOrderVersion += 1
   writeStorageString(viewOrderKey(), JSON.stringify(next))
-  for (const fn of viewOrderListeners) fn()
+  viewOrderStore.set(next)
   if (options?.remote !== false) pushStarredToServer({ viewOrder: { [key]: clean } })
 }
 

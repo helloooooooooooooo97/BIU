@@ -560,7 +560,7 @@ export function apply(ctx: Context) {
     const offSnap = snapshot.subscribe?.(fromSnap)
     let debounce = 0
     const offNotices = snapshot.onMessage('notices/change', () => {
-      window.dispatchEvent(new CustomEvent('biu:notices-change'))
+      emitAppEventCoalesced('biu:notices-change')
     })
     const off = snapshot.onMessage(DATABASE_CHANNEL, (payload) => {
       const parsed = parseDatabaseChannel(payload)

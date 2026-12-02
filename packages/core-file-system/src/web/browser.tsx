@@ -194,11 +194,9 @@ import {
   viewForPath,
 } from './view-storage.ts'
 import {
-  getPagePrefs,
-  getPageWidth,
-  getPageWidthVersion,
   getWorkspaceProfile,
-  subscribePageWidth,
+  usePagePrefs,
+  usePageWidth,
 } from './page-width.ts'
 import { HttpError, invalidateListReads, listCollection, listGroupedCollectionBatch, readJson } from './db-client.ts'
 import {
@@ -3080,9 +3078,8 @@ export function CollectionBrowser({
       window.removeEventListener(FSDB_CHANGE_EVENT, onChange)
     }
   }, [sheet, collectionPath, activeViewId])
-  const pageWidthVersion = useSyncExternalStore(subscribePageWidth, getPageWidthVersion, () => 0)
-  const pageWidth = pageWidthVersion >= 0 ? getPageWidth() : 'max'
-  const pagePrefs = pageWidthVersion >= 0 ? getPagePrefs() : ({} as ReturnType<typeof getPagePrefs>)
+  const pageWidth = usePageWidth()
+  const pagePrefs = usePagePrefs()
 
   const liveViewLabel = activeView?.name?.trim() || title
   const liveViewEmoji = viewEmoji || activeView?.emoji || ''

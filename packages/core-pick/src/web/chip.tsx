@@ -1,3 +1,4 @@
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import {
   CircleStackIcon,
   StopCircleIcon,
@@ -266,7 +267,7 @@ export function inspectPathTarget(path: string) {
 export function revealInspectPath(path: string) {
   const detail = inspectPathTarget(path)
   if (!detail || typeof window === 'undefined') return detail
-  window.dispatchEvent(new Event('biu:inspector-open'))
+  emitAppEvent('biu:inspector-open')
   window.dispatchEvent(new CustomEvent(INSPECTOR_REVEAL, { detail }))
   return detail
 }
