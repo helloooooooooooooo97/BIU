@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent, type Ref, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type Ref, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { MagnifyingGlassIcon, PlusIcon } from '@heroicons/react/16/solid'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
@@ -244,6 +244,13 @@ export function CrumbTrail({
   }, [allowMenu])
 
   useEffect(() => {
+    if (!openId) return
+    const closeOnDrag = () => setOpenId(null)
+    window.addEventListener('dragstart', closeOnDrag, true)
+    return () => window.removeEventListener('dragstart', closeOnDrag, true)
+  }, [openId])
+
+  useEffect(() => {
     if (!collapseToLeaf) {
       setLeafOnly(false)
       return
@@ -310,9 +317,8 @@ export function CrumbTrail({
                 aria-label={rootLocked ? '展开父级' : crumb.label}
                 aria-haspopup={canPick ? 'menu' : undefined}
                 aria-expanded={rootLocked ? (allowMenu ? parentsOpen : undefined) : canPick ? open : undefined}
-                onPointerDown={(event: PointerEvent<HTMLButtonElement>) => {
+                onClick={(event: MouseEvent<HTMLButtonElement>) => {
                   if (event.button !== 0) return
-                  event.preventDefault()
                   event.stopPropagation()
                   if (rootLocked) {
                     if (allowMenu) setParentsOpen((value) => !value)

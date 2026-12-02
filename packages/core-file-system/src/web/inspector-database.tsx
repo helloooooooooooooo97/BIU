@@ -18,6 +18,7 @@ import {
   isInspectorAgentWorking,
   isInspectorPaneAbandoned,
   setInspectorDbPath,
+  showInInspector,
   subscribeInspectorAgentWorking,
   subscribeInspectorDbPath,
 } from './inspector-db-route.ts'
@@ -549,8 +550,17 @@ export function DatabaseInspectorBrowse(props: SlotProps) {
       tables={tables}
       routeViewId={viewId}
       routeRecordId={recordId ?? null}
-      onOpenTable={(path, nextViewId) => {
-        setInspectorDbPath(id, databaseViewPath(path, nextViewId ?? defaultViewId(path)))
+      onOpenTable={(path, nextViewId, opts) => {
+        const href = databaseViewPath(path, nextViewId ?? defaultViewId(path))
+        if (opts?.split === 'right') {
+          showInInspector(path, href, { newTab: true, split: 'right', sourcePaneId: id })
+          return
+        }
+        if (opts?.newTab) {
+          showInInspector(path, href, { newTab: true, sourcePaneId: id })
+          return
+        }
+        setInspectorDbPath(id, href)
       }}
       onOpenView={(nextViewId) => setInspectorDbPath(id, databaseViewPath(DATA_COLLECTION_PATH, nextViewId))}
       onOpenRecord={(path, view, recordIdNext) => {
@@ -571,8 +581,17 @@ export function DatabaseInspectorBrowse(props: SlotProps) {
       routeRecordId={recordId ?? null}
       routeViewId={viewId}
       crumbFromData={viaData && currentPath !== DATA_COLLECTION_PATH}
-      onOpenTable={(path, nextViewId) => {
-        setInspectorDbPath(id, databaseViewPath(path, nextViewId ?? defaultViewId(path)))
+      onOpenTable={(path, nextViewId, opts) => {
+        const href = databaseViewPath(path, nextViewId ?? defaultViewId(path))
+        if (opts?.split === 'right') {
+          showInInspector(path, href, { newTab: true, split: 'right', sourcePaneId: id })
+          return
+        }
+        if (opts?.newTab) {
+          showInInspector(path, href, { newTab: true, sourcePaneId: id })
+          return
+        }
+        setInspectorDbPath(id, href)
       }}
       onOpenView={(nextViewId) => setInspectorDbPath(id, databaseViewPath(currentPath, nextViewId))}
       onOpenRecord={(recordIdNext, nextViewId, nextCollection) => {

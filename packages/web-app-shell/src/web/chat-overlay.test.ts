@@ -43,6 +43,7 @@ import {
   OVERLAY_CHAT_HEIGHT_MIN,
   OVERLAY_WIN_MIN_H,
   OVERLAY_WIN_MIN_W,
+  inspectorTabDetailFromEvent,
   inspectorTabFromEvent,
   requestInspectorAction,
   requestComposerFocus,
@@ -660,8 +661,16 @@ test('saved layout recomputes when the viewport changes', () => {
   assert.equal(parseOverlayLayout('bottom'), 'right')
 })
 
-test('inspector tab event accepts string or { tabId }', () => {
+test('inspector tab event accepts string or { tabId, split, sourcePaneId }', () => {
   assert.equal(inspectorTabFromEvent(new CustomEvent('biu:inspector-tab', { detail: 'database' })), 'database')
   assert.equal(inspectorTabFromEvent(new CustomEvent('biu:inspector-tab', { detail: { tabId: 'traj' } })), 'traj')
   assert.equal(inspectorTabFromEvent(new Event('biu:inspector-tab')), undefined)
+  assert.deepEqual(
+    inspectorTabDetailFromEvent(
+      new CustomEvent('biu:inspector-tab', {
+        detail: { tabId: 'database:/pages::r1', split: 'right', sourcePaneId: 'database:/pages' },
+      }),
+    ),
+    { tabId: 'database:/pages::r1', split: 'right', sourcePaneId: 'database:/pages' },
+  )
 })

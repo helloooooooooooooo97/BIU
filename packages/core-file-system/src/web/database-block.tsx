@@ -326,11 +326,11 @@ export function DatabaseBlockView({ data, update, writable, selected }: Database
     (row: DbRecord) => {
       if (collectionPath === DATA_COLLECTION_PATH) {
         const stamp = stampRowOpenTarget(row)
-        if (stamp) showRecordInInspector(stamp.collection, stamp.recordId)
+        if (stamp) showRecordInInspector(stamp.collection, stamp.recordId, undefined, { newTab: true })
         return true
       }
       const id = String(row.id ?? '').trim()
-      if (id) showRecordInInspector(collectionPath, id)
+      if (id) showRecordInInspector(collectionPath, id, undefined, { newTab: true })
       return true
     },
     [collectionPath],
@@ -355,7 +355,7 @@ export function DatabaseBlockView({ data, update, writable, selected }: Database
           tables={orderedTables}
           externalViews={externalViews}
           onOpenRecord={(recordId, _viewId, collection) => {
-            showRecordInInspector(collection || collectionPath, recordId)
+            showRecordInInspector(collection || collectionPath, recordId, undefined, { newTab: true })
           }}
           onOpenRow={handleOpenRow}
         />

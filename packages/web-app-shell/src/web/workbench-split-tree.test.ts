@@ -8,6 +8,7 @@ import {
   collectTopEdgeLeafIds,
   createSingleLeaf,
   findLeaf,
+  findRightSiblingLeaf,
   findTopLeftLeafId,
   findTopRightLeafId,
   isSplitTree,
@@ -15,6 +16,7 @@ import {
   moveTabToLeaf,
   moveTabToSplitEdge,
   normalizeSplitTree,
+  openTabInRightSplit,
   resolvePaneDropZone,
   setSplitRatio,
   splitLeaf,
@@ -128,5 +130,36 @@ describe('workbench-split-tree', () => {
     assert.equal(findTopLeftLeafId(three), 'leaf-a')
     assert.equal(findTopRightLeafId(three), leafB)
     assert.deepEqual([...collectTopEdgeLeafIds(three)].sort(), ['leaf-a', leafB].sort())
+  })
+
+  test('openTabInRightSplit creates a right split once and reuses an existing right sibling leaf', () => {
+    const root = createSingleLeaf(['database:/pages'], 'database:/pages', 'leaf-left')
+    assert.equal(findRightSiblingLeaf(root, 'leaf-left'), null)
+
+    // 1. Single pane -> splits rightward with new tab focused on right
+    const first = openTabInRightSplit(root, 'leaf-left', 'database:/pages::r1')
+    assert.equal(isSplitTree(first.tree), true)
+    assert.equal(listLeaves(first.tree).length, 2)
+    assert.equal(findRightSiblingLeaf(first.tree, 'leaf-left')?.id, first.leafId)
+    assert.deepEqual(findLeaf(first.tree, first.leafId)?.opened, ['database:/pages::r1'])
+
+    // 2. Opening another right split from the left pane reuses the existing right pane instead of adding a 3rd column
+    const second = openTabInRightSplit(first.tree, 'leaf-left', 'database:/pages::r2')
+    assert.equal(listLeaves(second.tree).length, 2)
+    assert.equal(second.leafId, first.leafId)
+    assert.deepEqual(findLeaf(second.tree, second.leafId)?.opened, ['database:/pages::r1', 'database:/pages::r2'])
+    assert.equal(findLeaf(second.tree, second.leafId)?.activeTab, 'database:/pages::r2')
+
+    // 3. Opening a right split from the rightmost pane splits it rightward into a 3rd column
+    const third = openTabInRightSplit(second.tree, second.leafId, 'database:/pages::r3')
+    assert.equal(listLeaves(third.tree).length, 3)
+    assert.deepEqual(findLeaf(third.tree, third.leafId)?.opened, ['database:/pages::r3'])
+
+    // 4. Empty workbench leaf seeds fallback tab before splitting
+    const empty = createSingleLeaf([], '', 'leaf-empty')
+    const seeded = openTabInRightSplit(empty, 'leaf-empty', 'database:/pages::r4', 'catalog')
+    assert.equal(listLeaves(seeded.tree).length, 2)
+    assert.deepEqual(findLeaf(seeded.tree, 'leaf-empty')?.opened, ['catalog'])
+    assert.deepEqual(findLeaf(seeded.tree, seeded.leafId)?.opened, ['database:/pages::r4'])
   })
 })

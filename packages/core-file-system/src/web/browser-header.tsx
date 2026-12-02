@@ -31,7 +31,6 @@ export const BrowserHeader = memo(function BrowserHeader({
   schema,
   filterFields,
   filterValueOptions,
-  viewStarred,
   layoutOpen,
   layoutRef,
   inspectorOpen,
@@ -62,7 +61,6 @@ export const BrowserHeader = memo(function BrowserHeader({
   schema?: CollectionSchema
   filterFields?: QueryField[]
   filterValueOptions?: (field: QueryField) => Array<{ value: string; label: string }>
-  viewStarred: boolean
   layoutOpen: boolean
   layoutRef: RefObject<HTMLDivElement | null>
   inspectorOpen: boolean
