@@ -1,5 +1,5 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs'
+import { dirname, join, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { Plugin as VitePlugin } from 'vite'
 
@@ -156,7 +156,43 @@ export async function importConfiguredPackage(root: string, packageName: string)
   return import(packageName)
 }
 
+function pathEntryExists(path: string): boolean {
+  try {
+    lstatSync(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 判断 targetPath 最终落盘的真实目录是否位于 root 内部。
+ * 当临时 git worktree 通过软链借用主仓的 node_modules 时，
+ * join(root, 'node_modules') 会解析到主仓，返回 false，避免覆写主仓软链。
+ */
+export function isPathOwnedByRoot(root: string, targetPath: string): boolean {
+  let realRoot: string
+  try {
+    realRoot = realpathSync(root)
+  } catch {
+    return false
+  }
+  let cur = targetPath
+  while (!pathEntryExists(cur)) {
+    const parent = dirname(cur)
+    if (parent === cur) return false
+    cur = parent
+  }
+  try {
+    const realCur = realpathSync(cur)
+    return realCur === realRoot || realCur.startsWith(realRoot + sep)
+  } catch {
+    return false
+  }
+}
+
 export function linkConfiguredPackages(root: string) {
+  if (!isPathOwnedByRoot(root, join(root, 'node_modules'))) return
   const names = new Set<string>()
   for (const item of allConfiguredEntries(root)) {
     if (item.package) names.add(splitPackageRef(item.package).name)
@@ -170,6 +206,7 @@ export function linkConfiguredPackages(root: string) {
       continue
     }
     const linkPath = join(root, 'node_modules', ...name.split('/'))
+    if (!isPathOwnedByRoot(root, dirname(linkPath))) continue
     mkdirSync(dirname(linkPath), { recursive: true })
     try {
       const stat = lstatSync(linkPath)
@@ -196,13 +233,132 @@ function posix(path: string) {
   return path.replace(/\\/g, '/')
 }
 
-/** Vite：能力 web loaders + web 内核加载列表。主仓源码不出现具体包名。 */
+type WorkspacePackageMeta = {
+  dir: string
+  pkgFile: string
+  mtimeMs: number
+  exports?: unknown
+  main?: string
+}
+
+function resolveExportSubpath(exportsField: unknown, mainField: string | undefined, subpath: string): string | null {
+  if (exportsField === undefined) {
+    return subpath === '.' ? mainField || 'src/index.ts' : subpath
+  }
+  if (typeof exportsField === 'string') {
+    return subpath === '.' ? exportsField : null
+  }
+  if (!exportsField || typeof exportsField !== 'object') return null
+  const record = exportsField as Record<string, unknown>
+  if (Object.prototype.hasOwnProperty.call(record, subpath)) {
+    const rel = exportRel(record[subpath] as string | { default?: string; import?: string } | undefined, '')
+    return rel || null
+  }
+  for (const [pattern, target] of Object.entries(record)) {
+    const star = pattern.indexOf('*')
+    if (star === -1) continue
+    const prefix = pattern.slice(0, star)
+    const suffix = pattern.slice(star + 1)
+    if (subpath.startsWith(prefix) && subpath.endsWith(suffix) && subpath.length >= prefix.length + suffix.length) {
+      const matched = subpath.slice(prefix.length, subpath.length - suffix.length)
+      const rel = exportRel(target as string | { default?: string; import?: string } | undefined, '')
+      if (rel) return rel.replace('*', matched)
+    }
+  }
+  const hasSubpathKeys = Object.keys(record).some((key) => key.startsWith('.'))
+  if (subpath === '.' && !hasSubpathKeys) {
+    const rel = exportRel(record as { default?: string; import?: string }, '')
+    return rel || null
+  }
+  return null
+}
+
+function readWorkspacePackageIndex(root: string): Map<string, WorkspacePackageMeta> {
+  const map = new Map<string, WorkspacePackageMeta>()
+  const base = join(root, 'packages')
+  if (!existsSync(base)) return map
+  for (const dir of readdirSync(base)) {
+    const pkgDir = join(base, dir)
+    const pkgFile = join(pkgDir, 'package.json')
+    if (!existsSync(pkgFile)) continue
+    try {
+      const mtimeMs = statSync(pkgFile).mtimeMs
+      const pkg = JSON.parse(readFileSync(pkgFile, 'utf8')) as {
+        name?: string
+        exports?: unknown
+        main?: string
+      }
+      if (!pkg.name) continue
+      map.set(pkg.name, { dir: pkgDir, pkgFile, mtimeMs, exports: pkg.exports, main: pkg.main })
+    } catch {
+      /* skip */
+    }
+  }
+  return map
+}
+
+function resolveWithIndex(
+  index: Map<string, WorkspacePackageMeta>,
+  specifier: string,
+): string | null {
+  const suffixIdx = specifier.search(/[?#]/)
+  const bare = suffixIdx === -1 ? specifier : specifier.slice(0, suffixIdx)
+  const suffix = suffixIdx === -1 ? '' : specifier.slice(suffixIdx)
+  if (!bare || bare.startsWith('.') || bare.startsWith('/') || bare.startsWith('\0') || bare.includes(':')) {
+    return null
+  }
+  const { name, subpath } = splitPackageRef(bare)
+  let meta = index.get(name)
+  if (!meta) return null
+  try {
+    const currentMtime = statSync(meta.pkgFile).mtimeMs
+    if (currentMtime !== meta.mtimeMs) {
+      const pkg = JSON.parse(readFileSync(meta.pkgFile, 'utf8')) as {
+        exports?: unknown
+        main?: string
+      }
+      meta = { ...meta, mtimeMs: currentMtime, exports: pkg.exports, main: pkg.main }
+      index.set(name, meta)
+    }
+  } catch {
+    return null
+  }
+  const rel = resolveExportSubpath(meta.exports, meta.main, subpath)
+  if (!rel) return null
+  const candidate = join(meta.dir, rel)
+  try {
+    if (!statSync(candidate).isFile()) return null
+    return posix(realpathSync(candidate)) + suffix
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 直接按当前仓库 root/packages/* 的 package.json exports 解析工作区包，
+ * 不依赖 node_modules/@biu/* 软链，保证临时 worktree 借用主仓 node_modules 时仍解析到自身源码。
+ */
+export function resolveWorkspacePackageSpecifier(root: string, specifier: string): string | null {
+  return resolveWithIndex(readWorkspacePackageIndex(root), specifier)
+}
+
+/** Vite：能力 web loaders + web 内核加载列表 + 当前仓库工作区包解析。主仓源码不出现具体包名。 */
 export function cordisPluginsVite(root = process.cwd()): VitePlugin {
+  let workspaceIndex = readWorkspacePackageIndex(root)
   return {
     name: 'cordis-plugins',
+    enforce: 'pre',
     resolveId(id) {
       if (id === VIRTUAL_UI) return RESOLVED_UI
       if (id === VIRTUAL_WEB) return RESOLVED_WEB
+      const resolved = resolveWithIndex(workspaceIndex, id)
+      if (resolved) return resolved
+      // 若开发期新增了 packages/* 目录，按需刷新一次索引再试
+      if (id.startsWith('@biu/')) {
+        workspaceIndex = readWorkspacePackageIndex(root)
+        return resolveWithIndex(workspaceIndex, id)
+      }
+      return null
     },
     load(id) {
       if (id === RESOLVED_UI) {
