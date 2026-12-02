@@ -282,8 +282,11 @@ test('fetchGitHubPluginRegistry parses remote registry and falls back to repo pl
     },
   })
   assert.equal(fallback.source, 'local-fallback')
-  assert.ok(fallback.plugins.length >= 9)
-  assert.ok(fallback.plugins.some((p) => p.id === 'page-toc'))
+  assert.ok(fallback.plugins.length >= 6)
+  assert.ok(fallback.plugins.some((p) => p.id === 'page-excalidraw'))
+  for (const removed of ['arena-rogue', 'page-toc', 'page-code-runner', 'page-terminal']) {
+    assert.equal(fallback.plugins.some((p) => p.id === removed), false, `${removed} should not be in plugins-registry.json`)
+  }
 })
 
 test('fetchGitHubPluginZip enforces SHA-256 on prebuilt release zip and extracts repo subdir with repository metadata', async () => {
