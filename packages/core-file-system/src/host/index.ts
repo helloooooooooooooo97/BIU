@@ -3,6 +3,7 @@ import {
   dataHome,
   dataPath,
   currentAccountId,
+  currentRequestWorkspaceId,
   deleteEditorContent,
   listEditorBlocks,
   mutateEditorBlock,
@@ -793,15 +794,17 @@ export class DatabaseService extends Service implements Database {
     const listed = idSet ? rows.filter((row) => idSet.has(row.id)) : rows
     const hidden = this.tags.deletedIds(spec.path)
     const builtinPlugin = (row: Record<string, unknown>) => isBuiltinPluginRow(spec.path, row)
+    const actorAccountId = currentAccountId()
+    const actorWorkspaceId = currentRequestWorkspaceId() || String(this.collabStore()?.activeWorkspaceId?.() ?? '').trim()
     const keepUserInstalledPlugin = (row: Record<string, unknown>) =>
       spec.path === PLUGINS_COLLECTION_PATH &&
       Boolean(
         row.detached === true ||
           row.publicPlugin === true ||
           this.collabStore()?.isPublicPlugin?.(String(row.id ?? '')) ||
-          (currentAccountId() &&
-            currentRequestWorkspaceId() &&
-            this.collabStore()?.hasUserPluginInstall?.(currentAccountId(), currentRequestWorkspaceId(), String(row.id ?? ''))),
+          (actorAccountId &&
+            actorWorkspaceId &&
+            this.collabStore()?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, String(row.id ?? ''))),
       )
     return query.trash
       ? listed.filter((row) => hidden.has(row.id) && !builtinPlugin(row))
@@ -2875,9 +2878,25 @@ export class DatabaseService extends Service implements Database {
     }
     if (!hard) {
       const at = Date.now()
+      const collab = spec.path === PLUGINS_COLLECTION_PATH ? this.collabStore() : undefined
+      const actor = spec.path === PLUGINS_COLLECTION_PATH ? this.authorization()?.currentActor() : null
+      const actorAccountId = actor?.accountId || currentAccountId()
+      const actorWorkspaceId =
+        actor?.workspaceId || currentRequestWorkspaceId() || String(collab?.activeWorkspaceId?.() ?? '').trim()
       for (const id of ids) {
         this.tags.markDeleted(spec.path, id, at)
         this.shares.revokeRecord(spec.path, id)
+        // 移入回收站时移除删除者本人的插件锁定安装记录，避免被 keepUserInstalledPlugin 立即复活；
+        // 其他成员已锁定的独立版本不受影响。
+        if (
+          spec.path === PLUGINS_COLLECTION_PATH &&
+          actorAccountId &&
+          actorWorkspaceId &&
+          collab?.isMember?.(actorAccountId, actorWorkspaceId) &&
+          collab?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
+        ) {
+          collab.removeUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
+        }
       }
       this.bump(spec.path)
       for (const row of matched) {
