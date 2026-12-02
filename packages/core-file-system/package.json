@@ -20,6 +20,7 @@
     "./sandbox-pick-pane": "./src/web/sandbox-pick-pane.ts",
     "./sandbox-ui": "./src/web/sandbox-ui.ts",
     "./sandbox-compile": "./src/web/sandbox-compile.ts",
+    "./sandbox-compile-worker": "./src/web/sandbox-compile-worker-client.ts",
     "./sandbox-biu": "./src/web/sandbox-biu.ts",
     "./sandbox-host-shell": "./src/web/sandbox-host-shell.tsx",
     "./sandbox-kind-icon": "./src/web/sandbox-kind-icon.tsx",

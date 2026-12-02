@@ -89,7 +89,6 @@ export default defineConfig({
             return 'highlight'
           }
           if (id.includes('node_modules/sucrase')) return 'sandbox-compiler'
-          if (id.includes('sandbox-compile') && !id.includes('.worker.')) return 'sandbox-compile'
           if (id.includes('node_modules/@codemirror') || id.includes('node_modules/@lezer')) return 'codemirror'
         },
       },

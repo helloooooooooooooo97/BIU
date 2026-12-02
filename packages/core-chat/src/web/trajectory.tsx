@@ -1,4 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
+import './trajectory.css'
 import { memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUpIcon } from '@heroicons/react/16/solid'
 import type { SlotProps } from '@biu/web-slots'

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-const css = readFileSync(resolve(process.cwd(), 'web/style.css'), 'utf8')
+const css = readFileSync(resolve(import.meta.dirname, './marketing-site/marketing-site.css'), 'utf8')
 
 /** 去掉注释后，按 @media 切分，返回 {base, medias:[{cond,seg}]} */
 function split(css: string): { base: string; medias: { cond: string; seg: string }[] } {
@@ -246,7 +246,7 @@ test('板块间距：小字→大字、大字→内容 各自统一', () => {
   assert.deepEqual(bad, [], `这些板块的小字间距没统一：\n${bad.join('\n')}`)
 })
 
-const siteCss = css.slice(css.indexOf('\n.site {\n'))
+const siteCss = css.slice(Math.max(0, css.indexOf('.site {\n')))
 
 test('官网字号只走一套刻度，不再出现 11/15/17/19/25px 这种相邻档', () => {
   const used = new Set([...siteCss.matchAll(/font-size:\s*(\d+)px/g)].map((m) => Number(m[1])))

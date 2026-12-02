@@ -17,6 +17,8 @@ const INDEX_HTML = resolve(DIST_DIR, 'index.html')
 
 const ENTRY_RAW_LIMIT_KB = 120
 const ENTRY_GZIP_LIMIT_KB = 40
+const ENTRY_CSS_RAW_LIMIT_KB = 300
+const ENTRY_CSS_GZIP_LIMIT_KB = 55
 const HEAVY_LAZY_PREFIXES = ['codemirror-', 'sandbox-compiler-', 'sandbox-compile-', 'katex-', 'highlight-']
 const PROTECTED_EAGER_PREFIXES = ['tiptap-', 'browser-', 'channel-view-', 'page-blocks-chrome-', 'thread-']
 
@@ -55,6 +57,29 @@ const preloadRegex = /<link[^>]+rel="modulepreload"[^>]+href="\/assets\/([^"]+)"
 const preloads = []
 for (const match of html.matchAll(preloadRegex)) {
   preloads.push(match[1])
+}
+
+const entryCssMatch = html.match(/<link[^>]+rel="stylesheet"[^>]+href="\/assets\/([^"]+\.css)"/)
+if (entryCssMatch) {
+  const entryCssFile = entryCssMatch[1]
+  const cssBuf = readFileSync(resolve(ASSETS_DIR, entryCssFile))
+  const cssGz = gzipSync(cssBuf)
+  const cssRawKb = cssBuf.length / 1024
+  const cssGzKb = cssGz.length / 1024
+  notes.push(`Entry CSS (${entryCssFile}): ${kb(cssBuf.length)} raw / ${kb(cssGz.length)} gzip (limit: ${ENTRY_CSS_RAW_LIMIT_KB} / ${ENTRY_CSS_GZIP_LIMIT_KB} kB)`)
+  if (cssRawKb > ENTRY_CSS_RAW_LIMIT_KB) {
+    failures.push(`Entry CSS raw size ${cssRawKb.toFixed(2)} kB exceeds ${ENTRY_CSS_RAW_LIMIT_KB} kB`)
+  }
+  if (cssGzKb > ENTRY_CSS_GZIP_LIMIT_KB) {
+    failures.push(`Entry CSS gzip size ${cssGzKb.toFixed(2)} kB exceeds ${ENTRY_CSS_GZIP_LIMIT_KB} kB`)
+  }
+  const entryCssText = cssBuf.toString('utf8')
+  if (entryCssText.includes('.site-hero-copy')) {
+    failures.push(`Marketing site CSS (.site-hero-copy) leaked back into workspace entry CSS "${entryCssFile}"`)
+  }
+  if (entryCssText.includes('.settings-studio-stage')) {
+    failures.push(`Appearance studio CSS (.settings-studio-stage) leaked back into workspace entry CSS "${entryCssFile}"`)
+  }
 }
 notes.push(`HTML modulepreload chunks (${preloads.length}): ${preloads.join(', ') || '(none)'}`)
 for (const file of preloads) {
