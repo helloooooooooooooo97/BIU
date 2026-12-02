@@ -3,6 +3,7 @@ import { isEditorDoc, type EditorDoc } from '@biu/type-file-system/editor-doc'
 import { BoundedMap } from './bounded-map.ts'
 import { readJson } from './db-client.ts'
 import { invalidateEntityPrefix, patchEntity, removeEntity, upsertEntity } from './entity-store.ts'
+import { idbDelete, idbDeletePrefix, idbGet, idbPut } from './idb-cache.ts'
 import { registerWorkspaceCache } from './workspace-client-store.ts'
 
 export type PrefetchedRecordEntry = {
@@ -54,6 +55,7 @@ export function rememberPrefetchedRecord(path: string, row: DbRecord) {
   if (!key || !row?.id) return
   recordCache.set(key, { row, fetchedAt: Date.now() })
   upsertEntity(key, row)
+  idbPut('record', key, row)
 }
 
 export function rememberPrefetchedContent(
@@ -62,12 +64,49 @@ export function rememberPrefetchedContent(
 ) {
   const key = normalizeRecordPath(path)
   if (!key) return
-  contentCache.set(key, {
+  const entry: PrefetchedContentEntry = {
     value: payload.value ?? null,
     doc: isEditorDoc(payload.doc) ? payload.doc : null,
     ...(Number.isInteger(payload.version) ? { version: payload.version } : {}),
     fetchedAt: Date.now(),
+  }
+  contentCache.set(key, entry)
+  idbPut('content', key, {
+    value: entry.value,
+    doc: entry.doc,
+    ...(entry.version !== undefined ? { version: entry.version } : {}),
   })
+}
+
+export async function hydrateRecordFromIdb(path: string): Promise<DbRecord | null> {
+  const key = normalizeRecordPath(path)
+  if (!key) return null
+  const mem = peekPrefetchedRecord(key)
+  if (mem) return mem
+  const row = await idbGet<DbRecord>('record', key)
+  if (!row?.id) return null
+  if (!recordCache.has(key)) {
+    recordCache.set(key, { row, fetchedAt: Date.now() })
+    upsertEntity(key, row)
+  }
+  return recordCache.get(key)?.row ?? row
+}
+
+export async function hydrateContentFromIdb(path: string): Promise<PrefetchedContentEntry | null> {
+  const key = normalizeRecordPath(path)
+  if (!key) return null
+  const mem = peekPrefetchedContent(key)
+  if (mem) return mem
+  const raw = await idbGet<{ value?: unknown; doc?: unknown; version?: number }>('content', key)
+  if (!raw) return null
+  const entry: PrefetchedContentEntry = {
+    value: raw.value ?? null,
+    doc: isEditorDoc(raw.doc) ? raw.doc : null,
+    ...(Number.isInteger(raw.version) ? { version: raw.version } : {}),
+    fetchedAt: Date.now(),
+  }
+  if (!contentCache.has(key)) contentCache.set(key, entry)
+  return contentCache.get(key) ?? entry
 }
 
 export function peekPrefetchedRecord(path: string, maxAgeMs = PREFETCH_FRESH_MS): DbRecord | null {
@@ -94,7 +133,9 @@ export function patchPrefetchedRecord(path: string, patch: Record<string, unknow
   patchEntity(key, patch)
   const hit = recordCache.get(key)
   if (!hit) return
-  recordCache.set(key, { row: { ...hit.row, ...patch }, fetchedAt: Date.now() })
+  const nextRow = { ...hit.row, ...patch }
+  recordCache.set(key, { row: nextRow, fetchedAt: Date.now() })
+  idbPut('record', key, nextRow)
 }
 
 export function invalidatePrefetchedRecord(path: string) {
@@ -103,6 +144,8 @@ export function invalidatePrefetchedRecord(path: string) {
   recordCache.delete(key)
   contentCache.delete(key)
   removeEntity(key)
+  idbDelete('record', key)
+  idbDelete('content', key)
 }
 
 export function invalidatePrefetchedForFsdbChange(change?: FsdbChangeDetail | null) {
@@ -112,16 +155,21 @@ export function invalidatePrefetchedForFsdbChange(change?: FsdbChangeDetail | nu
     recordCache.clear()
     contentCache.clear()
     invalidateEntityPrefix('')
+    idbDeletePrefix('record', '/')
+    idbDeletePrefix('content', '/')
     return
   }
   const parts = target.split('/').filter(Boolean)
   if (parts.length >= 2) {
     if (change?.scope === 'content') {
       contentCache.delete(target)
+      idbDelete('content', target)
       return
     }
     recordCache.delete(target)
     contentCache.delete(target)
+    idbDelete('record', target)
+    idbDelete('content', target)
     return
   }
   const prefix = `${target}/`
@@ -131,6 +179,8 @@ export function invalidatePrefetchedForFsdbChange(change?: FsdbChangeDetail | nu
   for (const key of [...contentCache.keys()]) {
     if (key === target || key.startsWith(prefix)) contentCache.delete(key)
   }
+  idbDeletePrefix('record', prefix)
+  idbDeletePrefix('content', prefix)
 }
 
 export function prefetchRecordNow(

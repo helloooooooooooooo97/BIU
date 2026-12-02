@@ -102,6 +102,7 @@ import {
   collectionFromAppUrl,
   emptyListHold,
   forgetListCache,
+  hydrateListCacheFromIdb,
   isListColumn,
   listCache,
   listHoldFromCache,
@@ -200,6 +201,8 @@ import {
 } from './page-width.ts'
 import { HttpError, invalidateListReads, listCollection, listGroupedCollectionBatch, readJson } from './db-client.ts'
 import {
+  hydrateContentFromIdb,
+  hydrateRecordFromIdb,
   peekPrefetchedContent,
   peekPrefetchedRecord,
   rememberPrefetchedContent,
@@ -1854,6 +1857,27 @@ export function CollectionBrowser({
   }, [dataPath, routeRecordId, staticSource])
 
   useEffect(() => {
+    if (staticSource || routeRecordId) return
+    if (peekListCache(cachePath, routeViewId)) return
+    let cancelled = false
+    const startIdentity = listIdentityKey
+    void hydrateListCacheFromIdb(cachePath, routeViewId).then((snap) => {
+      if (cancelled || !snap || listReadySent.current || loadedIdentityRef.current === startIdentity) return
+      startTransition(() => {
+        setItems((prev) => (prev.length ? prev : snap.items))
+        setTotal((prev) => (prev > 0 ? prev : snap.total))
+        if (snap.stat) setStat((prev) => (prev?.schema ? prev : snap.stat))
+        if (snap.groupBuckets?.length) {
+          setGroupBuckets((prev) => (prev.length ? prev : snap.groupBuckets!))
+        }
+      })
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [cachePath, listIdentityKey, routeRecordId, routeViewId, staticSource])
+
+  useEffect(() => {
     if (!staticSource) return
     void reloadRef.current({ force: true })
   }, [staticSource])
@@ -1906,11 +1930,18 @@ export function CollectionBrowser({
     setDetailAccessDenied(false)
     const recordPath = `${dataPath}/${detailId}`
     const warmRow = peekPrefetchedRecord(recordPath)
+    let networkSettled = false
     if (warmRow?.id) {
       setDetailRow((prev) => (prev?.id === warmRow.id ? prev : applyPendingDetailPatches(warmRow)))
+    } else {
+      void hydrateRecordFromIdb(recordPath).then((idbRow) => {
+        if (cancelled || networkSettled || !idbRow?.id) return
+        setDetailRow((prev) => (prev?.id === idbRow.id ? prev : applyPendingDetailPatches(idbRow)))
+      })
     }
     void readJson<{ value?: DbRecord }>(`/api/db/read?path=${encodeURIComponent(recordPath)}`)
       .then((data) => {
+        networkSettled = true
         const row = data.value
         if (cancelled || !row?.id) return
         rememberPrefetchedRecord(recordPath, row)
@@ -3057,7 +3088,20 @@ export function CollectionBrowser({
     setDetailConflict(null)
     setDetailBodyStatus('loading')
     setDetailBodyError('')
+    const startContentGen = contentGen.current + 1
+    let cancelled = false
+    void hydrateContentFromIdb(path).then((idbContent) => {
+      if (cancelled || !idbContent || contentGen.current !== startContentGen) return
+      if (contentWriteQueueRef.current!.hasPending(path)) return
+      if (Number.isInteger(idbContent.version)) contentVersions.current.set(path, idbContent.version!)
+      setDetailBody((prev: unknown) => (prev !== null ? prev : idbContent.value))
+      setDetailDoc((prev) => (prev !== null ? prev : idbContent.doc))
+      setDetailBodyStatus((prev) => (prev === 'loading' ? 'ready' : prev))
+    })
     pullDetailBody()
+    return () => {
+      cancelled = true
+    }
   }, [collectionPath, dataPath, detailId, pullDetailBody])
 
   function rememberActiveView(id: string) {
