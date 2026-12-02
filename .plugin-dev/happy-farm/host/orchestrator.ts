@@ -905,7 +905,7 @@ export class HappyFarmOrchestrator {
           content: [
             `# ${perfTitle}`,
             '',
-            '这是开心农场内置的性能水井示例。点击农场里的「💧 浇水」即可真实运行下方命令，并将采集到的 `FARM_METRIC` 数值写回 `#性能测试` 标签属性。',
+            '这是乐高农场内置的性能水井示例。点击农场里的「💧 浇水」即可真实运行下方命令，并将采集到的 `FARM_METRIC` 数值写回 `#性能测试` 标签属性。',
             '',
             '你可以把命令替换成任意项目压测脚本、单测命令（如 `npx vitest run ...`）或构建命令（如 `npm run build`），一旦超阈值或退出码非 0，农场会自动生成一条真实的 `#BUG` 虫子等待农夫修复。',
           ].join('\n'),
@@ -922,7 +922,7 @@ export class HappyFarmOrchestrator {
       created.push(planted.path)
     }
 
-    const issueTitle = '体验开心农场 Agent Loop 自循环'
+    const issueTitle = '体验乐高农场 Agent Loop 自循环'
     if (!state.issues.some((i) => i.title === issueTitle)) {
       const planted = await this.plant(
         ctx,

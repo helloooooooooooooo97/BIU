@@ -1,4 +1,4 @@
-/** 开心农场：前后端共享的类型定义、默认空间标签模板与默认配置。 */
+/** 乐高农场：前后端共享的类型定义、默认空间标签模板与默认配置。 */
 
 export type AutomationMode = 'manual' | 'semi-auto' | 'auto'
 
@@ -41,7 +41,7 @@ export const BUILTIN_TAG_TEMPLATES: BuiltinTagTemplate[] = [
     slot: 'bug',
     defaultTitle: 'BUG',
     preferredId: 'bug',
-    description: '开心农场空间共享标签：记录真实 Bug / 异常，映射为田地里的虫子。',
+    description: '乐高农场空间共享标签：记录真实 Bug / 异常，映射为田地里的虫子。',
     fields: [
       { key: '状态', type: 'select', enum: ['待排查', '修复中', '待验收', '已消灭'], example: '待排查' },
       { key: '严重度', type: 'select', enum: ['P0', 'P1', 'P2'], example: 'P1' },
@@ -56,7 +56,7 @@ export const BUILTIN_TAG_TEMPLATES: BuiltinTagTemplate[] = [
     slot: 'issue',
     defaultTitle: 'Issue',
     preferredId: 'issue',
-    description: '开心农场空间共享标签：记录需求与任务，映射为田地里生长的作物。',
+    description: '乐高农场空间共享标签：记录需求与任务，映射为田地里生长的作物。',
     fields: [
       { key: '状态', type: 'select', enum: ['种子', '生长中', '待验收', '已成熟'], example: '种子' },
       { key: '优先级', type: 'select', enum: ['高', '中', '低'], example: '中' },
@@ -69,7 +69,7 @@ export const BUILTIN_TAG_TEMPLATES: BuiltinTagTemplate[] = [
     slot: 'perf',
     defaultTitle: '性能测试',
     preferredId: 'xing-neng-ce-shi',
-    description: '开心农场空间共享标签：记录性能基准或质检命令，映射为水井浇水验收基准。',
+    description: '乐高农场空间共享标签：记录性能基准或质检命令，映射为水井浇水验收基准。',
     fields: [
       { key: '指标名', type: 'string', example: '耗时(ms)' },
       { key: '命令或目标', type: 'string', example: 'npm run build' },
@@ -139,7 +139,7 @@ export const FARMER_ROLE_META: Record<
     emoji: '🔭',
     blurb: '定时或手动扫描代码、日志、性能基准或页面待办，发现问题自动贴 #BUG / #Issue。',
     defaultPrompt: [
-      '你是开心农场的「巡检造虫」农夫。',
+      '你是乐高农场的「巡检造虫」农夫。',
       '目标绑定项目：{{projectName}}（目录：{{projectPath}}）。',
       '请检查该绑定项目或当前工作区（代码、近期改动、未完成页面或性能测试结果），如果发现真实 Bug、性能退化或待跟进问题：',
       '1. 使用 db_create 在 {{defaultCollection}} 创建记录（或 db_update 更新已有记录），并给它贴上标签 {{bugTagId}}（状态={{bugTodo}}，严重度=P0/P1/P2，来源=巡检，失败摘要写清复现线索）。',
@@ -152,7 +152,7 @@ export const FARMER_ROLE_META: Record<
     emoji: '🪓',
     blurb: '认领 #BUG（虫子）与 #Issue（作物），定位问题、推进改动并提交待验收。',
     defaultPrompt: [
-      '你是开心农场的「除虫修复」农夫。',
+      '你是乐高农场的「除虫修复」农夫。',
       '目标绑定项目：{{projectName}}（目录：{{projectPath}}）。',
       '请处理目标记录：{{path}}（标题：{{title}}，标签：{{tagId}}，当前重试：{{retry}}）。',
       '补充上下文：{{summary}}',
@@ -166,7 +166,7 @@ export const FARMER_ROLE_META: Record<
     emoji: '💧',
     blurb: '对「待验收」的虫子/作物执行回归测试、性能压测或审查；通过则成熟，不通过则打回重试。',
     defaultPrompt: [
-      '你是开心农场的「浇水验收」农夫。',
+      '你是乐高农场的「浇水验收」农夫。',
       '目标绑定项目：{{projectName}}（目录：{{projectPath}}）。',
       '请验收目标记录：{{path}}（标题：{{title}}，标签：{{tagId}}，当前重试：{{retry}}）。',
       '执行要求：',
@@ -180,7 +180,7 @@ export const FARMER_ROLE_META: Record<
     emoji: '🌾',
     blurb: '对「已消灭 / 已成熟」的记录生成复盘摘要到 /pages 并整理基线。',
     defaultPrompt: [
-      '你是开心农场的「收获整理」农夫。',
+      '你是乐高农场的「收获整理」农夫。',
       '目标绑定项目：{{projectName}}（目录：{{projectPath}}）。',
       '目标记录 {{path}}（标题：{{title}}）已经完成闭环。',
       '请读取该记录的最终结果，在 /pages 生成或追加一份简短的「农场收获复盘」，记录问题根因、修复要点与性能指标变化。',

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -12,6 +12,9 @@ import { wrapStorePlugin } from '../../../host-hub/src/host/store-context.ts'
 import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
 import { PluginStoreService } from './store.ts'
 import type { HttpRouteLike } from '../../../../.plugin-dev/happy-farm/host/db-types.ts'
+import { createDefaultFarmConfig, type FarmItem, type FarmStatePayload } from '../../../../.plugin-dev/happy-farm/shared/types.ts'
+import { LegoBatch } from '../../../../.plugin-dev/happy-farm/web/lego-engine.ts'
+import { buildLegoFarmScene } from '../../../../.plugin-dev/happy-farm/web/lego-scene.ts'
 
 function createPagesCollection() {
   let seq = 0
@@ -159,6 +162,8 @@ test('happy-farm packs cleanly, mounts inside real StoreCapability sandbox, hand
     ).open()
     const packed = await store.pack('happy-farm')
     assert.equal(packed.id, 'happy-farm')
+    const packedManifest = JSON.parse(await readFile(join(pluginDir, 'happy-farm', 'manifest.json'), 'utf8')) as { name: string }
+    assert.equal(packedManifest.name, '乐高农场')
 
     // 2. 加载打包后的真实 host.js，并用生产环境同一套 wrapStorePlugin 沙箱挂载（严格拦截 account/agents 等内核服务）
     const hostFile = join(pluginDir, 'happy-farm', 'host.js')
@@ -277,4 +282,98 @@ test('happy-farm packs cleanly, mounts inside real StoreCapability sandbox, hand
   } finally {
     await rm(tempRoot, { recursive: true, force: true })
   }
+})
+
+test('lego-scene builds 3D LEGO bricks, studs, hitBoxes, and projected anchors for farm items', () => {
+  const cfg = createDefaultFarmConfig()
+  cfg.farmers.fixer.agentId = 'agent-fixer'
+  const bugItem: FarmItem = {
+    stampId: 's-1',
+    collection: '/pages',
+    recordId: 'p-bug',
+    path: '/pages/p-bug',
+    table: '页面',
+    title: '登录超时异常',
+    kind: 'bug',
+    tagId: 'bug',
+    values: {},
+    status: '待排查',
+    stage: 'todo',
+    progress: 0.2,
+    severity: 'P0',
+    retries: 3,
+    fused: true,
+    busy: true,
+  }
+  const issueItem: FarmItem = {
+    stampId: 's-2',
+    collection: '/pages',
+    recordId: 'p-issue',
+    path: '/pages/p-issue',
+    table: '页面',
+    title: '上线 3D 乐高农场',
+    kind: 'issue',
+    tagId: 'issue',
+    values: {},
+    status: '已成熟',
+    stage: 'done',
+    progress: 1,
+    retries: 0,
+    fused: false,
+    busy: false,
+  }
+  const perfItem: FarmItem = {
+    stampId: 's-3',
+    collection: '/pages',
+    recordId: 'p-perf',
+    path: '/pages/p-perf',
+    table: '页面',
+    title: '构建耗时水井',
+    kind: 'perf',
+    tagId: 'xing-neng-ce-shi',
+    values: {},
+    status: '达标',
+    stage: 'done',
+    progress: 1,
+    retries: 0,
+    fused: false,
+    busy: true,
+    perf: { metric: '耗时(ms)', command: 'npm run build', baseline: 200, latest: 180, threshold: 500, passed: true, lastRunAt: Date.now() },
+  }
+  const mockState: FarmStatePayload = {
+    config: cfg,
+    tagsReady: true,
+    availableTags: [],
+    bugs: [bugItem],
+    issues: [issueItem],
+    perfs: [perfItem],
+    agents: [{ id: 'agent-fixer', title: '乐高除虫侠', busy: true }],
+    plugins: [],
+    collections: [{ path: '/pages', label: '页面' }],
+    logs: [],
+    runtime: { activeLocks: [], mode: 'manual', nextScoutAt: null, fusedCount: 1 },
+  }
+
+  const batch = new LegoBatch()
+  const built = buildLegoFarmScene(batch, {
+    state: mockState,
+    fieldItems: [bugItem, issueItem],
+    hoveredId: 'plot:/pages/p-bug',
+    selectedPath: '/pages/p-issue',
+    busyKey: '/pages/p-perf',
+    equippedTool: 'inspect',
+    time: 1.5,
+  })
+
+  assert.ok(batch.bricks.length > 100, `expected >100 LEGO bricks, got ${batch.bricks.length}`)
+  assert.ok(batch.studs.length > 200, `expected >200 LEGO studs, got ${batch.studs.length}`)
+  assert.ok(batch.hitBoxes.some((b) => b.id === 'plot:/pages/p-bug' && b.kind === 'plot'))
+  assert.ok(batch.hitBoxes.some((b) => b.id === 'plot:/pages/p-issue' && b.kind === 'plot'))
+  assert.ok(batch.hitBoxes.some((b) => b.id === 'well:/pages/p-perf' && b.kind === 'well'))
+  assert.ok(batch.hitBoxes.some((b) => b.id === 'farmer:fixer' && b.kind === 'farmer'))
+  assert.ok(batch.hitBoxes.some((b) => b.id === 'shed' && b.kind === 'shed'))
+  assert.ok(batch.hitBoxes.some((b) => b.id === 'barn' && b.kind === 'barn'))
+  assert.ok(built.anchorMap.has('/pages/p-bug'))
+  assert.ok(built.anchorMap.has('/pages/p-perf'))
+  assert.ok(built.labels.some((l) => l.title === '登录超时异常' && l.badge === '🚨熔断'))
 })
