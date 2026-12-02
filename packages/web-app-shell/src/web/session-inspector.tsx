@@ -1824,7 +1824,7 @@ export const SessionInspector = memo(function SessionInspector({
 
   const topLeftControls = (
     <>
-      {leftHidden && chatCollapsed && onExpandSidebar ? (
+      {leftHidden && onExpandSidebar ? (
         <button
           type="button"
           className="chat-view-header-expand shrink-0"

@@ -39,6 +39,7 @@ import { bindSnapshot, type SnapshotService } from '@biu/web-snapshot'
 import {
   bindSessionView,
   getSidebarPersist,
+  isWorkbenchAppPath,
   parseAppPath,
   sessionAppPath,
   sessionWorkbenchPath,
@@ -774,6 +775,10 @@ function Shell(props: SlotProps) {
   const inspectorFullOverlay = inspectorOverlay && viewportWidth < INSPECTOR_OVERLAY_FULL_BELOW
   const canCollapseChat = inspectorVisible && !inspectorOverlay
   const chatHidden = canCollapseChat && chatCollapsed
+  // 当工作台紧贴屏幕最左边（默认 inspector-left 且工作台展开，或聊天已折叠）时，
+  // 展开左侧边栏按钮 (») 放在工作台左上角，而不是中间偏右的聊天左上角。
+  const sidebarExpandOnWorkbench = leftHidden && inspectorVisible && !inspectorOverlay && (inspectorOnLeft || chatHidden)
+  const sidebarExpandOnChat = leftHidden && !sidebarExpandOnWorkbench
   leftCanDockRef.current = shellColumns.leftCanDock
   inspectorOverlayRef.current = inspectorOverlay
   layoutSnap.current.leftPane = leftPane
@@ -996,21 +1001,37 @@ function Shell(props: SlotProps) {
     window.addEventListener('keydown', onKey)
     window.addEventListener('biu:pick-attached', onPickAttached)
     window.addEventListener('biu:composer-focus', onComposerFocus)
+    window.addEventListener('biu:expand-chat', onComposerFocus)
     return () => {
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('biu:pick-attached', onPickAttached)
       window.removeEventListener('biu:composer-focus', onComposerFocus)
+      window.removeEventListener('biu:expand-chat', onComposerFocus)
     }
   }, [applyChatCollapsed, location.pathname, navigate, targetAgentHref])
 
-  const prevChatPathRef = useRef(location.pathname)
+  const prevChatTargetKeyRef = useRef<string>(
+    appRoute.kind === 'channel'
+      ? `channel:${appRoute.channelId}`
+      : appRoute.kind === 'session'
+        ? `session:${appRoute.sessionId}`
+        : '',
+  )
   useEffect(() => {
-    if (prevChatPathRef.current === location.pathname) return
-    prevChatPathRef.current = location.pathname
-    if (isChatPagePath(location.pathname)) {
-      applyChatCollapsed(false)
-    }
-  }, [applyChatCollapsed, location.pathname])
+    // 工作台内部路由切换（/w/...、/agents/:id/w/...，如打开右侧分栏或切换记录）绝不被动弹出已收起的聊天窗口；
+    // 仅当真正切换到新的会话 (/agents/:newId) 或频道 (/channels/:id) 时才展开聊天。
+    if (isWorkbenchAppPath(location.pathname)) return
+    const nextRoute = parseAppPath(location.pathname, pluginModules)
+    const nextKey =
+      nextRoute.kind === 'channel'
+        ? `channel:${nextRoute.channelId}`
+        : nextRoute.kind === 'session'
+          ? `session:${nextRoute.sessionId}`
+          : ''
+    if (!nextKey || nextKey === prevChatTargetKeyRef.current) return
+    prevChatTargetKeyRef.current = nextKey
+    applyChatCollapsed(false)
+  }, [applyChatCollapsed, location.pathname, pluginModules])
 
   // 独立数据页 (/database) 已合并进工作台路由：访问旧链接时自动重定向到对应的工作台 URL
   useEffect(() => {
@@ -1140,7 +1161,7 @@ function Shell(props: SlotProps) {
   const chatHeader = (
     <header className="chat-view-header" data-biu-ignore>
       <div className="chat-view-header-left min-w-0">
-        {leftHidden ? (
+        {sidebarExpandOnChat ? (
           <button
             type="button"
             className="chat-view-header-expand"
@@ -1415,7 +1436,7 @@ function Shell(props: SlotProps) {
                     key={entry.id}
                     {...extra}
                     channelId={routeChannelId}
-                    leftHidden={leftHidden}
+                    leftHidden={sidebarExpandOnChat}
                     expandSidebar={expandSidebar}
                     inspectorOpen={canCollapseChat ? true : inspectorOpen}
                     toggleInspector={canCollapseChat ? () => applyChatCollapsed(true) : toggleInspector}
@@ -1458,7 +1479,7 @@ function Shell(props: SlotProps) {
         slots={slots}
         renderSlot={props.renderSlot}
         collections={collections}
-        leftHidden={leftHidden}
+        leftHidden={sidebarExpandOnWorkbench}
         onExpandSidebar={expandSidebar}
         chatCollapsed={chatHidden}
         onExpandChat={expandChatPane}
