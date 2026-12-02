@@ -33,6 +33,13 @@ const EXCLUDED_PLANT_COLLECTIONS = new Set([
   '/channels',
 ])
 
+const INTERNAL_FARMER_PRESET: Record<FarmerRole, { title: string; emoji: string }> = {
+  scout: { title: '乐高小人·巡检', emoji: '🔭' },
+  fixer: { title: '乐高小人·除虫', emoji: '🪓' },
+  verifier: { title: '乐高小人·验收', emoji: '💧' },
+  harvester: { title: '乐高小人·收获', emoji: '🌾' },
+}
+
 type WorkspaceRuntime = {
   activeLocks: Map<string, { role: FarmerRole; agentId: string; startedAt: number }>
   cooldowns: Map<string, number>
@@ -348,6 +355,93 @@ export class HappyFarmOrchestrator {
     return options
   }
 
+  /** 内部自动孵化一个乐高小人（直接通过 /agents 集合创建专属会话代理，免去用户手动配置）。 */
+  private async spawnInternalAgent(
+    ctx: FarmHostContext,
+    config: FarmConfig,
+    role: FarmerRole,
+    wsId: string,
+    opts?: { bindToRole?: boolean; suffix?: string },
+  ): Promise<{ id: string; title: string } | null> {
+    const preset = INTERNAL_FARMER_PRESET[role]
+    const title = opts?.suffix ? `${preset.title} ${opts.suffix}` : preset.title
+    const record: Record<string, unknown> = {
+      title,
+      emoji: preset.emoji,
+      systemPrompt: config.farmers[role]?.prompt || FARMER_ROLE_META[role].defaultPrompt,
+    }
+    if (config.project.cwd) {
+      record.projectPath = config.project.cwd
+    }
+    try {
+      const created = await ctx.database.create('/agents', [record])
+      const entry = created.items?.[0] ?? created.created?.[0]
+      const id = String(entry?.value?.id ?? entry?.id ?? '').trim()
+      if (!id) return null
+      if (opts?.bindToRole !== false) {
+        const nextConfig = normalizeFarmConfig({
+          ...config,
+          farmers: {
+            ...config.farmers,
+            [role]: {
+              ...config.farmers[role],
+              agentId: id,
+              enabled: true,
+            },
+          },
+        })
+        await saveFarmConfig(ctx.database, nextConfig).catch(() => undefined)
+        config.farmers[role].agentId = id
+        config.farmers[role].enabled = true
+      }
+      this.pushLog(wsId, {
+        role,
+        action: 'spawn-agent',
+        sessionId: id,
+        tone: 'good',
+        text: `🧱 自动孵化内部乐高小人「${title}」并就位`,
+      })
+      return { id, title }
+    } catch {
+      // /agents 集合在只读或测试沙箱中可能禁用 create，静默回退
+      return null
+    }
+  }
+
+  /** 确保某个工种已有可用小人：优先使用显式绑定 → 复用已有内部小人 → 自动新建内部小人。 */
+  private async ensureRoleAgent(
+    ctx: FarmHostContext,
+    config: FarmConfig,
+    role: FarmerRole,
+    agents: FarmAgentSummary[],
+    wsId: string,
+    overrideAgentId?: string,
+  ): Promise<{ id: string; title: string; busy: boolean } | null> {
+    const directId = (overrideAgentId || config.farmers[role]?.agentId || '').trim()
+    if (directId) {
+      const existing = agents.find((a) => a.id === directId)
+      if (existing) return { id: existing.id, title: existing.title, busy: existing.busy }
+      if (overrideAgentId) return { id: directId, title: directId, busy: false }
+    }
+
+    // 复用同工种已存在的内部乐高小人
+    const preset = INTERNAL_FARMER_PRESET[role]
+    const reusable = agents.find((a) => a.title.startsWith(preset.title) && !a.busy)
+      ?? agents.find((a) => a.title.startsWith(preset.title))
+    if (reusable) {
+      config.farmers[role].agentId = reusable.id
+      await saveFarmConfig(ctx.database, config).catch(() => undefined)
+      return { id: reusable.id, title: reusable.title, busy: reusable.busy }
+    }
+
+    // 自动孵化新的内部乐高小人
+    const spawned = await this.spawnInternalAgent(ctx, config, role, wsId, { bindToRole: true })
+    if (spawned) {
+      return { id: spawned.id, title: spawned.title, busy: false }
+    }
+    return null
+  }
+
   async bootstrap(ctx: FarmHostContext, wsIdArg?: string): Promise<{
     config: FarmConfig
     created: string[]
@@ -366,6 +460,18 @@ export class HappyFarmOrchestrator {
       },
     })
     await saveFarmConfig(ctx.database, nextConfig)
+
+    // 零配置自动孵化核心乐高小人（若 /agents 支持创建）
+    const existingAgents = await this.listAgents(ctx)
+    for (const role of ['scout', 'fixer', 'verifier'] as FarmerRole[]) {
+      if (!nextConfig.farmers[role].agentId) {
+        const ensured = await this.ensureRoleAgent(ctx, nextConfig, role, existingAgents, wsId)
+        if (ensured && !existingAgents.some((a) => a.id === ensured.id)) {
+          existingAgents.push({ id: ensured.id, title: ensured.title, busy: false })
+        }
+      }
+    }
+
     if (result.created.length || result.updated.length) {
       this.pushLog(wsId, {
         action: 'bootstrap',
@@ -426,6 +532,12 @@ export class HappyFarmOrchestrator {
       logs: rt.logs,
       runtime: {
         activeLocks: [...rt.activeLocks.keys()],
+        activeTasks: [...rt.activeLocks.entries()].map(([path, info]) => ({
+          path,
+          role: info.role,
+          agentId: info.agentId,
+          startedAt: info.startedAt,
+        })),
         mode: config.mode,
         nextScoutAt: rt.nextScoutAt,
         fusedCount,
@@ -701,10 +813,41 @@ export class HappyFarmOrchestrator {
       return { ok: true, message: '已解除熔断' }
     }
 
+    if (req.action === 'spawn-agent') {
+      const role: FarmerRole = req.role ?? 'fixer'
+      const forceFresh = req.note === 'new'
+      if (!forceFresh) {
+        const ensured = await this.ensureRoleAgent(ctx, config, role, state.agents, wsId)
+        if (ensured) {
+          return {
+            ok: true,
+            message: `乐高小人「${ensured.title}」已就位`,
+            sessionId: ensured.id,
+          }
+        }
+      }
+      const count = state.agents.filter((a) => a.title.startsWith(INTERNAL_FARMER_PRESET[role].title)).length
+      const spawned = await this.spawnInternalAgent(ctx, config, role, wsId, {
+        bindToRole: true,
+        suffix: count > 0 ? `#${count + 1}` : undefined,
+      })
+      if (!spawned) {
+        return { ok: false, message: '当前环境不支持自动创建代理，请在工作区先创建或绑定已有 Agent' }
+      }
+      return {
+        ok: true,
+        message: `已孵化新乐高小人「${spawned.title}」`,
+        sessionId: spawned.id,
+      }
+    }
+
     if (req.action === 'scout') {
-      const agentId = this.resolveAgentId(config, 'scout', req.agentId)
-      const agentRow = state.agents.find((a) => a.id === agentId)
-      // 若配置了巡检 Agent 则通过原生 db.action('/agents/<id>', 'send') 拉起真实 Agent Loop
+      const ensured = ctx.database.action
+        ? await this.ensureRoleAgent(ctx, config, 'scout', state.agents, wsId, req.agentId)
+        : null
+      const agentId = ensured?.id ?? this.resolveAgentId(config, 'scout', req.agentId)
+      const agentRow = ensured ?? state.agents.find((a) => a.id === agentId)
+      // 若已有或已自动孵化巡检 Agent 则通过原生 db.action('/agents/<id>', 'send') 拉起真实 Agent Loop
       if (agentId && ctx.database.action) {
         if (agentRow?.busy) {
           return { ok: false, message: '巡检农夫正忙，请稍后再试', sessionId: agentId }
@@ -779,7 +922,26 @@ export class HappyFarmOrchestrator {
       return { ok: false, message: '记录处于冷却期内，跳过自动触发' }
     }
 
-    const agentId = this.resolveAgentId(config, role, req.agentId)
+    const ensuredAgent = ctx.database.action
+      ? await this.ensureRoleAgent(ctx, config, role, state.agents, wsId, req.agentId)
+      : null
+    let agentId = ensuredAgent?.id ?? this.resolveAgentId(config, role, req.agentId)
+    let agentRow: { id: string; title: string; busy: boolean } | undefined =
+      ensuredAgent ?? state.agents.find((a) => a.id === agentId)
+
+    // 若默认绑定的小人正忙且非自动模式，尝试动态孵化一位新小人并行干活
+    if (agentRow?.busy && !options?.automatic && !req.agentId && ctx.database.action) {
+      const extraCount = state.agents.filter((a) => a.title.startsWith(INTERNAL_FARMER_PRESET[role].title)).length
+      const spawned = await this.spawnInternalAgent(ctx, config, role, wsId, {
+        bindToRole: false,
+        suffix: `#${extraCount + 1}`,
+      })
+      if (spawned) {
+        agentId = spawned.id
+        agentRow = { id: spawned.id, title: spawned.title, busy: false }
+      }
+    }
+
     if (!agentId || !ctx.database.action) {
       // 收获动作若未配收获 Agent，支持直接写入一份简洁的收获摘要页
       if (role === 'harvester') {
@@ -812,12 +974,11 @@ export class HappyFarmOrchestrator {
         })
         return { ok: true, message: '已生成收获复盘页面' }
       }
-      return { ok: false, message: `请先在配置中为「${FARMER_ROLE_META[role].label}」绑定一个 Agent` }
+      return { ok: false, message: `当前环境无法自动孵化「${FARMER_ROLE_META[role].label}」小人，请在配置中手动绑定 Agent` }
     }
 
-    const agentRow = state.agents.find((a) => a.id === agentId)
     if (agentRow?.busy) {
-      return { ok: false, message: `${FARMER_ROLE_META[role].label}农夫正忙`, sessionId: agentId }
+      return { ok: false, message: `${FARMER_ROLE_META[role].label}小人正忙`, sessionId: agentId }
     }
 
     const farmerName = agentRow?.title || agentId
@@ -969,8 +1130,8 @@ export class HappyFarmOrchestrator {
     const { config } = state
     if (config.mode !== 'auto') return
 
-    // 1. 待排查的未熔断 Bug -> 除虫修复
-    if (config.farmers.fixer.enabled && config.farmers.fixer.agentId) {
+    // 1. 待排查的未熔断 Bug -> 除虫修复（自动复用或孵化内部小人）
+    if (config.farmers.fixer.enabled) {
       for (const bug of state.bugs) {
         if (bug.stage === 'todo' && !bug.fused && !bug.busy) {
           await this.dispatch(ctx, { action: 'fix', targetPath: bug.path }, { automatic: true, wsId }).catch(() => undefined)
@@ -979,7 +1140,7 @@ export class HappyFarmOrchestrator {
     }
 
     // 2. 待验收的 Bug / Issue -> 浇水验收
-    if (config.farmers.verifier.enabled && config.farmers.verifier.agentId) {
+    if (config.farmers.verifier.enabled) {
       for (const item of [...state.bugs, ...state.issues]) {
         if (item.stage === 'verifying' && !item.busy) {
           await this.dispatch(ctx, { action: 'verify', targetPath: item.path }, { automatic: true, wsId }).catch(() => undefined)
@@ -988,7 +1149,7 @@ export class HappyFarmOrchestrator {
     }
 
     // 3. 已消灭 / 已成熟 -> 收获整理（每条记录仅自动收获一次）
-    if (config.farmers.harvester.enabled && config.farmers.harvester.agentId) {
+    if (config.farmers.harvester.enabled) {
       for (const item of [...state.bugs, ...state.issues]) {
         if (item.stage === 'done' && !item.busy && !rt.harvested.has(item.path)) {
           await this.dispatch(ctx, { action: 'harvest', targetPath: item.path }, { automatic: true, wsId }).catch(() => undefined)

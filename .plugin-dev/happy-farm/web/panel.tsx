@@ -1,4 +1,4 @@
-/** 乐高农场 3D 像素体素世界：原生 WebGL2 乐高沙盘 + 凸点塑料光影 + 360° 视角交互 + 乐高积木道具栏。 */
+/** 夜间模式 3D 乐高微缩世界：原生 WebGL2 夜间乐高沙盘 + 零配置内部小人孵化 + 上下文直觉交互 + LOD 铭牌 + 雷达小地图。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   FARMER_ROLE_META,
@@ -17,6 +17,7 @@ import {
   revealCollectionInWorkbench,
   revealRecordInWorkbench,
   saveFarmConfigApi,
+  spawnFarmAgent,
   updateFarmItemApi,
 } from './api.ts'
 import {
@@ -28,23 +29,19 @@ import {
   type Particle,
   type Vec3,
 } from './lego-engine.ts'
-import { buildLegoFarmScene, type SceneLabel } from './lego-scene.ts'
+import {
+  buildLegoFarmScene,
+  type MinimapDot,
+  type SceneDistrict,
+  type SceneLabel,
+} from './lego-scene.ts'
 import { ConfigDrawer } from './modals/ConfigDrawer.tsx'
 import { PlantModal } from './modals/PlantModal.tsx'
 import { BugSprite, CropSprite, FarmerSprite, WellSprite } from './sprites.tsx'
 
-type FarmTool = 'inspect' | 'plant' | 'bug' | 'fix' | 'water' | 'harvest'
+type LabelMode = 'auto' | 'all' | 'off'
 
 const ROLES: FarmerRole[] = ['scout', 'fixer', 'verifier', 'harvester']
-
-const TOOLS: Array<{ id: FarmTool; key: string; emoji: string; label: string; hint: string; color: string }> = [
-  { id: 'inspect', key: '1', emoji: '👆', label: '查看', hint: '点地块看详情或打开真实页面，点乐高小人进实时对话', color: '#38bdf8' },
-  { id: 'plant', key: '2', emoji: '🌱', label: '播种', hint: '点空地积木种下 #Issue（新建或引入已有页面）', color: '#4ade80' },
-  { id: 'bug', key: '3', emoji: '🐛', label: '报虫', hint: '点空地积木记一条 #BUG 乐高甲虫', color: '#f87171' },
-  { id: 'fix', key: '4', emoji: '🪓', label: '捉虫/干活', hint: '直接点甲虫或作物地块，立刻派乐高农夫 Agent 出动', color: '#fb923c' },
-  { id: 'water', key: '5', emoji: '💧', label: '浇水验收', hint: '点石砖水井跑真实性能测试，或点地块派验收农夫', color: '#38bdf8' },
-  { id: 'harvest', key: '6', emoji: '🌾', label: '收获', hint: '点金色向日葵或胜利星，一键收获并写入复盘页', color: '#facc15' },
-]
 
 const MODE_LABEL: Record<AutomationMode, string> = {
   manual: '手动',
@@ -53,12 +50,12 @@ const MODE_LABEL: Record<AutomationMode, string> = {
 }
 
 const DEFAULT_CAMERA: CameraState = {
-  yaw: 0.62,
-  pitch: 0.64,
-  distance: 31,
+  yaw: 0.56,
+  pitch: 0.62,
+  distance: 92,
   targetX: 0,
   targetY: 0.4,
-  targetZ: 0.6,
+  targetZ: 2,
 }
 
 type FloatingPop = { id: number; targetKey: string; text: string; tone: 'good' | 'warn' | 'bad' | 'info' }
@@ -82,8 +79,8 @@ const WORLD_STYLES = `
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  background: linear-gradient(180deg, #4faae8 0%, #83caf6 46%, #c7eaff 100%);
-  color: #f8fafc;
+  background: radial-gradient(ellipse at 50% 0%, #16223a 0%, #0b1120 55%, #060913 100%);
+  color: #e2e8f0;
   font-size: 13px;
   user-select: none;
 }
@@ -108,7 +105,7 @@ const WORLD_STYLES = `
 .hf-canvas.is-hover { cursor: pointer; }
 .hf-canvas.is-pixel { image-rendering: pixelated; image-rendering: crisp-edges; }
 
-/* 3D 投影悬浮标签层 */
+/* 3D 投影悬浮标签层（支持相机距离 LOD） */
 .hf-overlay-layer {
   position: absolute;
   inset: 0;
@@ -124,31 +121,41 @@ const WORLD_STYLES = `
   flex-direction: column;
   align-items: center;
   gap: 2px;
-  max-width: 148px;
-  padding: 3px 7px;
+  max-width: 158px;
+  padding: 3px 8px;
   border-radius: 7px;
-  background: rgba(18, 25, 34, 0.84);
-  border: 2px solid rgba(255, 255, 255, 0.24);
-  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.38), 0 6px 14px rgba(0, 0, 0, 0.22);
-  color: #f8fafc;
+  background: rgba(10, 15, 28, 0.84);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.48);
+  backdrop-filter: blur(6px);
+  color: #f1f5f9;
   font-size: 11px;
   line-height: 1.2;
-  will-change: transform;
-  transition: border-color .12s, background .12s;
+  will-change: transform, opacity;
+  transition: border-color .14s, background .14s, opacity .18s;
+}
+.hf-tag3d.is-district {
+  max-width: 190px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(10, 15, 28, 0.9);
+  border: 1px solid rgba(250, 204, 21, 0.35);
+  font-size: 12px;
+  letter-spacing: .02em;
 }
 .hf-tag3d.is-muted {
-  opacity: 0.78;
-  background: rgba(24, 32, 42, 0.68);
+  opacity: 0.72;
+  background: rgba(15, 23, 42, 0.68);
   border-style: dashed;
 }
 .hf-tag3d.is-hover {
-  border-color: #fde047;
-  background: rgba(14, 22, 32, 0.95);
+  border-color: #ffd166;
+  background: rgba(11, 17, 30, 0.96);
   z-index: 20;
 }
 .hf-tag3d.is-selected {
-  border-color: #4ade80;
-  box-shadow: 0 3px 0 #14532d, 0 0 0 2px rgba(74, 222, 128, 0.35);
+  border-color: #34d399;
+  box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.32), 0 8px 20px rgba(0, 0, 0, 0.55);
   z-index: 22;
 }
 .hf-tag3d-row {
@@ -162,35 +169,36 @@ const WORLD_STYLES = `
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 104px;
+  max-width: 112px;
 }
+.hf-tag3d.is-district .hf-tag3d-title { max-width: 140px; }
 .hf-tag3d-badge {
   flex: none;
   padding: 1px 5px;
   border-radius: 4px;
   font-size: 9px;
   font-weight: 800;
-  background: rgba(255, 255, 255, 0.14);
-  color: #e2e8f0;
+  background: rgba(148, 163, 184, 0.18);
+  color: #cbd5e1;
 }
-.hf-tag3d-badge.is-p0, .hf-tag3d-badge.is-alarm { background: #dc2626; color: #fff; }
-.hf-tag3d-badge.is-p1 { background: #ea580c; color: #fff; }
-.hf-tag3d-badge.is-ripe { background: #eab308; color: #1c1917; }
-.hf-tag3d-badge.is-verify { background: #0284c7; color: #fff; }
+.hf-tag3d-badge.is-p0, .hf-tag3d-badge.is-alarm { background: rgba(244, 63, 94, 0.88); color: #fff; }
+.hf-tag3d-badge.is-p1 { background: rgba(249, 115, 22, 0.88); color: #fff; }
+.hf-tag3d-badge.is-ripe { background: rgba(250, 204, 21, 0.9); color: #1c1917; }
+.hf-tag3d-badge.is-verify { background: rgba(34, 211, 238, 0.25); color: #67e8f9; border: 1px solid rgba(34, 211, 238, 0.45); }
 .hf-tag3d-bar {
   width: 100%;
   height: 3px;
   border-radius: 2px;
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.12);
   overflow: hidden;
 }
 .hf-tag3d-bar > i {
   display: block;
   height: 100%;
-  background: linear-gradient(90deg, #4ade80, #facc15);
+  background: linear-gradient(90deg, #22d3ee, #ffd166);
 }
 
-/* 顶部乐高积木 HUD */
+/* 顶部暗夜微磨砂 HUD */
 .hf-hud {
   position: absolute;
   top: 0;
@@ -212,39 +220,39 @@ const WORLD_STYLES = `
   display: inline-flex;
   align-items: center;
   gap: 9px;
-  padding: 6px 13px;
+  padding: 6px 12px;
   border-radius: 10px;
-  background: linear-gradient(180deg, #e12d24 0%, #bf1f18 100%);
-  border: 2px solid #ff6b63;
-  box-shadow: 0 4px 0 #7f1410, 0 8px 18px rgba(0, 0, 0, 0.28);
+  background: rgba(11, 17, 30, 0.84);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(10px);
   cursor: pointer;
-  color: #fff;
-  transition: transform .1s, filter .12s;
+  color: #f1f5f9;
+  transition: border-color .14s, background .14s;
 }
-.hf-signpost:hover { transform: translateY(-1px); filter: brightness(1.06); }
-.hf-signpost:active { transform: translateY(2px); box-shadow: 0 2px 0 #7f1410; }
+.hf-signpost:hover { border-color: rgba(255, 209, 102, 0.55); background: rgba(15, 23, 42, 0.94); }
 .hf-lego-stud-mark {
   display: grid;
-  grid-template-columns: repeat(2, 8px);
+  grid-template-columns: repeat(2, 7px);
   gap: 3px;
   padding: 4px;
   border-radius: 6px;
-  background: #facc15;
-  box-shadow: inset 0 -2px 0 #ca8a04;
+  background: #b5261e;
+  box-shadow: inset 0 -2px 0 #7d1814;
 }
 .hf-lego-stud-mark > i {
   display: block;
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: #fde047;
-  box-shadow: 0 1px 0 #a16207, inset 0 1px 0 #fef9c3;
+  background: #ffd166;
+  box-shadow: 0 1px 0 #92400e;
 }
-.hf-sign-title { font-size: 14px; font-weight: 900; letter-spacing: .02em; text-shadow: 0 1px 0 rgba(0,0,0,.3); }
+.hf-sign-title { font-size: 13px; font-weight: 800; letter-spacing: .01em; }
 .hf-sign-sub {
   font-size: 11px;
-  color: #fee2e2;
-  max-width: 210px;
+  color: #94a3b8;
+  max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -262,69 +270,81 @@ const WORLD_STYLES = `
   gap: 5px;
   padding: 5px 10px;
   border-radius: 8px;
-  background: rgba(18, 25, 36, 0.86);
-  border: 2px solid rgba(255, 255, 255, 0.2);
-  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.36);
-  color: #f1f5f9;
+  background: rgba(11, 17, 30, 0.84);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  backdrop-filter: blur(8px);
+  color: #cbd5e1;
   font-size: 12px;
   font-weight: 700;
 }
-.hf-brick-pill.is-danger { background: #b91c1c; border-color: #fca5a5; color: #fff; box-shadow: 0 3px 0 #7f1d1d; }
-.hf-brick-pill.is-gold { background: #ca8a04; border-color: #fef08a; color: #fff; box-shadow: 0 3px 0 #854d0e; }
+.hf-brick-pill.is-danger {
+  background: rgba(244, 63, 94, 0.22);
+  border-color: rgba(244, 63, 94, 0.55);
+  color: #fda4af;
+}
+.hf-brick-pill.is-gold {
+  background: rgba(250, 204, 21, 0.16);
+  border-color: rgba(250, 204, 21, 0.45);
+  color: #fde047;
+}
+.hf-brick-pill.is-cyan {
+  background: rgba(34, 211, 238, 0.14);
+  border-color: rgba(34, 211, 238, 0.4);
+  color: #67e8f9;
+}
 
 .hf-mode-switch {
   display: inline-flex;
   padding: 2px;
-  border-radius: 9px;
-  background: rgba(15, 23, 34, 0.88);
-  border: 2px solid rgba(255, 255, 255, 0.2);
-  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.35);
+  border-radius: 8px;
+  background: rgba(11, 17, 30, 0.86);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  backdrop-filter: blur(8px);
 }
 .hf-mode-seg {
   border: 0;
   background: transparent;
-  color: #cbd5e1;
-  padding: 3px 9px;
+  color: #94a3b8;
+  padding: 4px 9px;
   border-radius: 6px;
   font-size: 11px;
   font-weight: 700;
   cursor: pointer;
 }
-.hf-mode-seg.is-on { background: #22c55e; color: #052e16; box-shadow: 0 1px 0 #15803d; }
-.hf-mode-seg.is-on.is-auto { background: #facc15; color: #422006; box-shadow: 0 1px 0 #a16207; }
+.hf-mode-seg.is-on { background: rgba(52, 211, 153, 0.22); color: #6ee7b7; }
+.hf-mode-seg.is-on.is-auto { background: rgba(255, 209, 102, 0.24); color: #ffd166; }
 
 .hf-hud-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 5px 11px;
+  padding: 5px 10px;
   border-radius: 8px;
-  border: 2px solid #60a5fa;
-  background: linear-gradient(180deg, #2563eb 0%, #1d4ed8 100%);
-  color: #fff;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  background: rgba(15, 23, 42, 0.86);
+  backdrop-filter: blur(8px);
+  color: #e2e8f0;
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 700;
   cursor: pointer;
-  box-shadow: 0 3px 0 #1e3a8a, 0 5px 12px rgba(0, 0, 0, 0.22);
-  transition: transform .1s, filter .12s;
+  transition: border-color .12s, background .12s, color .12s;
 }
-.hf-hud-btn:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
-.hf-hud-btn:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 1px 0 #1e3a8a; }
-.hf-hud-btn:disabled { opacity: .55; cursor: not-allowed; }
+.hf-hud-btn:hover:not(:disabled) { border-color: rgba(226, 232, 240, 0.45); background: rgba(30, 41, 59, 0.94); color: #fff; }
+.hf-hud-btn:disabled { opacity: .5; cursor: not-allowed; }
 .hf-hud-btn.is-amber {
-  background: linear-gradient(180deg, #f59e0b 0%, #d97706 100%);
-  border-color: #fde68a;
-  box-shadow: 0 3px 0 #92400e;
+  background: rgba(245, 158, 11, 0.2);
+  border-color: rgba(251, 191, 36, 0.5);
+  color: #fde68a;
+}
+.hf-hud-btn.is-cyan {
+  background: rgba(34, 211, 238, 0.16);
+  border-color: rgba(34, 211, 238, 0.45);
+  color: #67e8f9;
 }
 .hf-hud-btn.is-green {
-  background: linear-gradient(180deg, #22c55e 0%, #16a34a 100%);
-  border-color: #86efac;
-  box-shadow: 0 3px 0 #14532d;
-}
-.hf-hud-btn.is-dark {
-  background: rgba(18, 25, 36, 0.88);
-  border-color: rgba(255, 255, 255, 0.25);
-  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.45);
+  background: rgba(52, 211, 153, 0.18);
+  border-color: rgba(52, 211, 153, 0.48);
+  color: #6ee7b7;
 }
 
 /* 开局引导悬浮条 */
@@ -342,12 +362,13 @@ const WORLD_STYLES = `
   gap: 10px;
   padding: 10px 14px;
   border-radius: 12px;
-  background: rgba(18, 26, 38, 0.92);
-  border: 2px solid #facc15;
-  box-shadow: 0 4px 0 #854d0e, 0 14px 30px rgba(0, 0, 0, 0.35);
+  background: rgba(11, 17, 30, 0.92);
+  border: 1px solid rgba(255, 209, 102, 0.45);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(10px);
 }
 
-/* 左下角 3D 视角与像素风控制条 */
+/* 左下角 3D 视角与 LOD 控制条 */
 .hf-cam-dock {
   position: absolute;
   left: 14px;
@@ -364,14 +385,14 @@ const WORLD_STYLES = `
   gap: 4px;
   padding: 4px;
   border-radius: 10px;
-  background: rgba(15, 23, 34, 0.88);
-  border: 2px solid rgba(255, 255, 255, 0.2);
-  box-shadow: 0 4px 0 rgba(0, 0, 0, 0.38);
+  background: rgba(11, 17, 30, 0.86);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  backdrop-filter: blur(8px);
 }
 .hf-cam-btn {
   border: 0;
-  background: rgba(255, 255, 255, 0.08);
-  color: #e2e8f0;
+  background: transparent;
+  color: #94a3b8;
   padding: 4px 8px;
   border-radius: 6px;
   font-size: 11px;
@@ -379,15 +400,79 @@ const WORLD_STYLES = `
   cursor: pointer;
   transition: background .12s, color .12s;
 }
-.hf-cam-btn:hover { background: rgba(255, 255, 255, 0.18); color: #fff; }
-.hf-cam-btn.is-on { background: #facc15; color: #422006; box-shadow: 0 2px 0 #a16207; }
+.hf-cam-btn:hover { background: rgba(255, 255, 255, 0.1); color: #f8fafc; }
+.hf-cam-btn.is-on { background: rgba(255, 209, 102, 0.22); color: #ffd166; }
 .hf-cam-hint {
   font-size: 10px;
   font-weight: 600;
-  color: rgba(15, 23, 42, 0.82);
-  background: rgba(255, 255, 255, 0.72);
+  color: #94a3b8;
+  background: rgba(11, 17, 30, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.16);
   padding: 2px 8px;
   border-radius: 999px;
+}
+
+/* 右下角交互式雷达小地图 */
+.hf-minimap {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 20;
+  width: 176px;
+  padding: 6px;
+  border-radius: 10px;
+  background: rgba(10, 15, 28, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
+  backdrop-filter: blur(10px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.hf-minimap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  font-weight: 700;
+  color: #94a3b8;
+}
+.hf-minimap-board {
+  position: relative;
+  width: 162px;
+  height: 112px;
+  border-radius: 7px;
+  background: radial-gradient(circle at 50% 50%, #17273b 0%, #0b1322 100%);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  overflow: hidden;
+  cursor: crosshair;
+}
+.hf-minimap-zone {
+  position: absolute;
+  border-radius: 4px;
+  border: 1px dashed rgba(148, 163, 184, 0.22);
+  pointer-events: none;
+}
+.hf-minimap-dot {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.hf-minimap-dot.is-pulse {
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.22);
+}
+.hf-minimap-cam {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid #f8fafc;
+  box-shadow: 0 0 8px rgba(248, 250, 252, 0.5);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
 }
 
 /* 飘字反馈 */
@@ -398,32 +483,32 @@ const WORLD_STYLES = `
   z-index: 25;
   padding: 4px 10px;
   border-radius: 8px;
-  border: 2px solid rgba(255, 255, 255, 0.5);
+  border: 1px solid rgba(255, 255, 255, 0.3);
   font-size: 11px;
   font-weight: 800;
   white-space: nowrap;
   pointer-events: none;
-  box-shadow: 0 4px 0 rgba(0, 0, 0, 0.35);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
   animation: hf-float-up 1.55s ease-out forwards;
 }
 .hf-pop.is-hud { left: 50%; top: 58px; }
-.hf-pop.is-good { background: #16a34a; color: #fff; }
-.hf-pop.is-info { background: #0284c7; color: #fff; }
-.hf-pop.is-warn { background: #d97706; color: #fff; }
-.hf-pop.is-bad { background: #dc2626; color: #fff; }
+.hf-pop.is-good { background: rgba(22, 163, 74, 0.92); color: #fff; }
+.hf-pop.is-info { background: rgba(2, 132, 199, 0.92); color: #fff; }
+.hf-pop.is-warn { background: rgba(217, 119, 6, 0.92); color: #fff; }
+.hf-pop.is-bad { background: rgba(225, 29, 72, 0.92); color: #fff; }
 
-/* 底部悬浮乐高积木道具栏 + 跑马灯 */
+/* 底部居中：街区快速跳转栏 + 快捷操作 + 实时跑马灯 */
 .hf-bottom-dock {
   position: absolute;
   left: 50%;
-  bottom: 12px;
+  bottom: 14px;
   transform: translateX(-50%);
   z-index: 22;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
-  max-width: calc(100% - 24px);
+  gap: 6px;
+  max-width: calc(100% - 380px);
   pointer-events: none;
 }
 .hf-ticker {
@@ -434,76 +519,71 @@ const WORLD_STYLES = `
   max-width: 100%;
   padding: 3px 11px;
   border-radius: 999px;
-  background: rgba(15, 23, 34, 0.88);
-  border: 2px solid rgba(255, 255, 255, 0.2);
+  background: rgba(11, 17, 30, 0.84);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  backdrop-filter: blur(8px);
   font-size: 11px;
   font-weight: 600;
-  color: #e2e8f0;
+  color: #cbd5e1;
   cursor: pointer;
-  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.35);
 }
-.hf-ticker-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 340px; }
+.hf-ticker-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 320px; }
 
-.hf-hotbar {
+.hf-district-bar {
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  border-radius: 13px;
-  background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
-  border: 2px solid #475569;
-  box-shadow: 0 5px 0 #020617, 0 12px 26px rgba(0, 0, 0, 0.42);
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 12px;
+  background: rgba(10, 15, 28, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
+  backdrop-filter: blur(10px);
 }
-.hf-slot {
-  position: relative;
-  display: flex;
-  flex-direction: column;
+.hf-district-btn {
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 1px;
-  min-width: 58px;
-  padding: 5px 7px;
+  gap: 5px;
+  padding: 5px 10px;
   border-radius: 8px;
-  border: 2px solid rgba(255, 255, 255, 0.14);
-  background: #334155;
-  box-shadow: 0 3px 0 #1e293b;
-  color: #e2e8f0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 700;
   cursor: pointer;
-  transition: transform .1s, border-color .12s, background .12s;
+  white-space: nowrap;
+  transition: background .12s, border-color .12s, color .12s;
 }
-.hf-slot:hover { transform: translateY(-2px); border-color: rgba(255, 255, 255, 0.45); }
-.hf-slot.is-equipped {
-  transform: translateY(-5px);
-  border-color: #fef08a;
-  background: linear-gradient(180deg, #eab308 0%, #ca8a04 100%);
-  color: #1c1917;
-  box-shadow: 0 5px 0 #854d0e, 0 0 16px rgba(250, 204, 21, 0.45);
+.hf-district-btn:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.hf-district-btn.is-active {
+  background: rgba(34, 211, 238, 0.16);
+  border-color: rgba(34, 211, 238, 0.45);
+  color: #67e8f9;
 }
-.hf-slot-key {
-  position: absolute;
-  left: 4px;
-  top: 2px;
-  font-size: 9px;
-  font-weight: 800;
-  opacity: .75;
+.hf-district-sep { width: 1px; height: 18px; background: rgba(148, 163, 184, 0.2); margin: 0 2px; }
+.hf-district-count {
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  background: rgba(148, 163, 184, 0.18);
+  color: #e2e8f0;
 }
-.hf-slot-emoji { font-size: 17px; line-height: 1.1; }
-.hf-slot-label { font-size: 10px; font-weight: 800; white-space: nowrap; }
 
 /* 选中地块悬浮操作卡 */
 .hf-inspector-card {
   position: absolute;
   right: 14px;
-  bottom: 92px;
+  bottom: 162px;
   z-index: 26;
-  width: min(334px, calc(100% - 28px));
+  width: min(338px, calc(100% - 28px));
   padding: 12px 14px;
   border-radius: 12px;
-  background: rgba(15, 23, 34, 0.94);
-  border: 2px solid #4ade80;
-  box-shadow: 0 5px 0 #14532d, 0 16px 36px rgba(0, 0, 0, 0.48);
-  backdrop-filter: blur(8px);
+  background: rgba(11, 17, 30, 0.94);
+  border: 1px solid rgba(52, 211, 153, 0.5);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.58);
+  backdrop-filter: blur(12px);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -516,7 +596,7 @@ const WORLD_STYLES = `
 }
 .hf-inspector-title { font-size: 14px; font-weight: 800; line-height: 1.35; display: flex; align-items: center; gap: 6px; }
 .hf-inspector-meta { display: flex; flex-wrap: wrap; gap: 5px; font-size: 11px; color: #cbd5e1; }
-.hf-inspector-chip { padding: 2px 7px; border-radius: 6px; background: rgba(255, 255, 255, 0.1); }
+.hf-inspector-chip { padding: 2px 7px; border-radius: 6px; background: rgba(255, 255, 255, 0.08); }
 .hf-inspector-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
 /* 农具棚浮窗 */
@@ -525,12 +605,13 @@ const WORLD_STYLES = `
   right: 14px;
   top: 58px;
   z-index: 28;
-  width: min(300px, calc(100% - 28px));
+  width: min(312px, calc(100% - 28px));
   padding: 12px;
   border-radius: 12px;
-  background: rgba(15, 23, 34, 0.95);
-  border: 2px solid #facc15;
-  box-shadow: 0 5px 0 #854d0e, 0 16px 34px rgba(0, 0, 0, 0.45);
+  background: rgba(11, 17, 30, 0.95);
+  border: 1px solid rgba(255, 209, 102, 0.42);
+  box-shadow: 0 16px 34px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(12px);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -542,30 +623,30 @@ const WORLD_STYLES = `
   gap: 5px;
   padding: 5px 9px;
   border-radius: 8px;
-  border: 2px solid rgba(250, 204, 21, 0.35);
-  background: #334155;
-  color: #f8fafc;
+  border: 1px solid rgba(255, 209, 102, 0.3);
+  background: rgba(30, 41, 59, 0.85);
+  color: #f1f5f9;
   font-size: 11px;
   font-weight: 700;
   cursor: pointer;
-  box-shadow: 0 2px 0 #0f172a;
 }
-.hf-rack-item:hover { filter: brightness(1.12); transform: translateY(-1px); }
+.hf-rack-item:hover { filter: brightness(1.14); }
 
 /* 日志浮窗 */
 .hf-log-popover {
   position: absolute;
   left: 14px;
-  bottom: 86px;
+  bottom: 84px;
   z-index: 28;
   width: min(370px, calc(100% - 28px));
   max-height: 270px;
   display: flex;
   flex-direction: column;
   border-radius: 12px;
-  background: rgba(15, 23, 34, 0.95);
-  border: 2px solid #38bdf8;
-  box-shadow: 0 5px 0 #0c4a6e, 0 14px 36px rgba(0, 0, 0, 0.48);
+  background: rgba(11, 17, 30, 0.95);
+  border: 1px solid rgba(34, 211, 238, 0.4);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(12px);
   overflow: hidden;
 }
 .hf-log-list {
@@ -588,9 +669,9 @@ const WORLD_STYLES = `
 }
 .hf-log-row.is-good { color: #86efac; }
 .hf-log-row.is-warn { color: #fde047; }
-.hf-log-row.is-bad { color: #fca5a5; }
+.hf-log-row.is-bad { color: #fda4af; }
 
-/* 无 WebGL2 时的轻量乐高砖块降级网格 */
+/* 无 WebGL2 时的轻量降级网格 */
 .hf-fallback {
   flex: 1;
   overflow-y: auto;
@@ -607,10 +688,9 @@ const WORLD_STYLES = `
 .hf-fallback-card {
   padding: 10px;
   border-radius: 10px;
-  background: #6f4627;
-  border: 2px solid #9a673e;
-  box-shadow: 0 4px 0 #3f2410;
-  color: #fff;
+  background: rgba(30, 41, 59, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: #f1f5f9;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -628,36 +708,36 @@ const WORLD_STYLES = `
   gap: 5px;
   padding: 5px 10px;
   border-radius: 8px;
-  border: 1.5px solid rgba(255, 255, 255, 0.18);
-  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(255, 255, 255, 0.07);
   color: #f1f5f9;
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
 }
-.hf-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.16); }
+.hf-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.14); }
 .hf-btn:disabled { opacity: .5; cursor: not-allowed; }
-.hf-btn.is-primary { background: rgba(34, 197, 94, 0.28); border-color: #4ade80; color: #bbf7d0; }
-.hf-btn.is-danger { background: rgba(239, 68, 68, 0.28); border-color: #f87171; color: #fecaca; }
-.hf-btn.is-info { background: rgba(56, 189, 248, 0.26); border-color: #38bdf8; color: #bae6fd; }
+.hf-btn.is-primary { background: rgba(52, 211, 153, 0.2); border-color: rgba(52, 211, 153, 0.5); color: #6ee7b7; }
+.hf-btn.is-danger { background: rgba(244, 63, 94, 0.22); border-color: rgba(244, 63, 94, 0.55); color: #fda4af; }
+.hf-btn.is-info { background: rgba(34, 211, 238, 0.18); border-color: rgba(34, 211, 238, 0.48); color: #67e8f9; }
 .hf-btn.is-sm { padding: 3px 8px; font-size: 11px; }
 .hf-icon-btn {
   border: 0;
   background: transparent;
-  color: #cbd5e1;
+  color: #94a3b8;
   cursor: pointer;
   font-size: 14px;
   padding: 3px 6px;
   border-radius: 6px;
 }
-.hf-icon-btn:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+.hf-icon-btn:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
 .hf-muted { color: #94a3b8; font-size: 11px; }
 
 .hf-modal-backdrop {
   position: fixed;
   inset: 0;
   z-index: 60;
-  background: rgba(2, 6, 23, 0.58);
+  background: rgba(2, 6, 23, 0.65);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -670,9 +750,9 @@ const WORLD_STYLES = `
   display: flex;
   flex-direction: column;
   border-radius: 14px;
-  background: var(--biu-color-bg, #151b24);
-  border: 2px solid rgba(250, 204, 21, 0.35);
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+  background: var(--biu-color-bg, #0f172a);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
   color: var(--biu-color-text, #eceef0);
 }
 .hf-drawer {
@@ -680,9 +760,9 @@ const WORLD_STYLES = `
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--biu-color-bg, #151b24);
-  border-left: 2px solid rgba(250, 204, 21, 0.3);
-  box-shadow: -12px 0 36px rgba(0, 0, 0, 0.45);
+  background: var(--biu-color-bg, #0f172a);
+  border-left: 1px solid rgba(148, 163, 184, 0.24);
+  box-shadow: -12px 0 36px rgba(0, 0, 0, 0.55);
   color: var(--biu-color-text, #eceef0);
 }
 .hf-modal-head, .hf-modal-foot {
@@ -715,9 +795,9 @@ const WORLD_STYLES = `
   font-size: 12px;
   cursor: pointer;
 }
-.hf-seg-btn.is-active { background: rgba(34, 197, 94, 0.22); border-color: #4ade80; color: #86efac; font-weight: 700; }
-.hf-seg-btn.is-active.is-danger { background: rgba(239, 68, 68, 0.22); border-color: #f87171; color: #fecaca; }
-.hf-seg-btn.is-active.is-info { background: rgba(56, 189, 248, 0.22); border-color: #38bdf8; color: #bae6fd; }
+.hf-seg-btn.is-active { background: rgba(52, 211, 153, 0.2); border-color: #34d399; color: #6ee7b7; font-weight: 700; }
+.hf-seg-btn.is-active.is-danger { background: rgba(244, 63, 94, 0.22); border-color: #f43f5e; color: #fda4af; }
+.hf-seg-btn.is-active.is-info { background: rgba(34, 211, 238, 0.2); border-color: #22d3ee; color: #67e8f9; }
 .hf-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
 .hf-field > span { color: #94a3b8; font-size: 11px; }
 .hf-field input, .hf-field select, .hf-field textarea {
@@ -726,7 +806,7 @@ const WORLD_STYLES = `
   padding: 7px 9px;
   border-radius: 7px;
   border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(0, 0, 0, 0.32);
+  background: rgba(0, 0, 0, 0.35);
   color: #f1f5f9;
   font-size: 12px;
   font-family: inherit;
@@ -759,9 +839,9 @@ const WORLD_STYLES = `
   text-align: left;
 }
 .hf-record-opt:hover { background: rgba(255, 255, 255, 0.08); }
-.hf-record-opt.is-selected { background: rgba(34, 197, 94, 0.24); color: #86efac; }
-.hf-empty-mini { padding: 36px; text-align: center; color: #0f172a; font-size: 14px; font-weight: 700; }
-.hf-error { padding: 7px 10px; border-radius: 7px; background: rgba(239, 68, 68, 0.22); color: #fecaca; font-size: 12px; }
+.hf-record-opt.is-selected { background: rgba(52, 211, 153, 0.22); color: #6ee7b7; }
+.hf-empty-mini { padding: 36px; text-align: center; color: #cbd5e1; font-size: 14px; font-weight: 700; }
+.hf-error { padding: 7px 10px; border-radius: 7px; background: rgba(244, 63, 94, 0.22); color: #fda4af; font-size: 12px; }
 .hf-cfg-section { display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
 .hf-cfg-section h4 { margin: 0; font-size: 13px; }
 .hf-cfg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -791,7 +871,7 @@ const WORLD_STYLES = `
   font-size: 12px;
   cursor: pointer;
 }
-.hf-chip.is-picked { border-color: #4ade80; background: rgba(34, 197, 94, 0.24); color: #86efac; }
+.hf-chip.is-picked { border-color: #34d399; background: rgba(52, 211, 153, 0.2); color: #6ee7b7; }
 
 @keyframes hf-float-up {
   0% { opacity: 0; transform: translate(-50%, 6px) scale(.9); }
@@ -803,7 +883,6 @@ const WORLD_STYLES = `
 export function FarmPanel({ active = true }: { active?: boolean }) {
   const [state, setState] = useState<FarmStatePayload | null>(null)
   const [loading, setLoading] = useState(true)
-  const [tool, setTool] = useState<FarmTool>('inspect')
   const [selectedPath, setSelectedPath] = useState<string>('')
   const [hoveredId, setHoveredId] = useState<string>('')
   const [busyKey, setBusyKey] = useState<string>('')
@@ -813,7 +892,8 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
   const [logOpen, setLogOpen] = useState(false)
   const [shedOpen, setShedOpen] = useState(false)
   const [pixelMode, setPixelMode] = useState(false)
-  const [showLabels, setShowLabels] = useState(true)
+  const [labelMode, setLabelMode] = useState<LabelMode>('auto')
+  const [activeDistrict, setActiveDistrict] = useState<SceneDistrict['id']>('overview')
   const [isDragging, setIsDragging] = useState(false)
   const [webglFailed, setWebglFailed] = useState(false)
 
@@ -825,18 +905,20 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
   const anchorMapRef = useRef<Map<string, Vec3>>(new Map())
   const labelElsRef = useRef<Map<string, HTMLDivElement>>(new Map())
   const popElsRef = useRef<Map<number, HTMLDivElement>>(new Map())
+  const minimapCamRef = useRef<HTMLDivElement | null>(null)
 
   const camRef = useRef<CameraState>({ ...DEFAULT_CAMERA })
   const targetCamRef = useRef<CameraState>({ ...DEFAULT_CAMERA })
   const dragRef = useRef<{
     active: boolean
     mode: 'orbit' | 'pan'
+    button: number
     startX: number
     startY: number
     lastX: number
     lastY: number
     moved: number
-  }>({ active: false, mode: 'orbit', startX: 0, startY: 0, lastX: 0, lastY: 0, moved: 0 })
+  }>({ active: false, mode: 'orbit', button: 0, startX: 0, startY: 0, lastX: 0, lastY: 0, moved: 0 })
 
   const burstBricks = useCallback((targetKey: string, hexPalette: string[], count = 16) => {
     const anchor = anchorMapRef.current.get(targetKey) ?? [0, 1.5, 0]
@@ -844,17 +926,17 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
       const hex = hexPalette[i % hexPalette.length]!
       const [r, g, b] = hexToRgb(hex)
       const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.5
-      const speed = 2.2 + Math.random() * 3.8
+      const speed = 2.4 + Math.random() * 4.2
       particlesRef.current.push({
         x: anchor[0] + (Math.random() - 0.5) * 0.8,
         y: Math.max(0.6, anchor[1] - 0.7),
         z: anchor[2] + (Math.random() - 0.5) * 0.8,
         vx: Math.cos(angle) * speed,
-        vy: 3.6 + Math.random() * 4.2,
+        vy: 3.8 + Math.random() * 4.4,
         vz: Math.sin(angle) * speed,
         rotY: Math.random() * Math.PI * 2,
         vRot: (Math.random() - 0.5) * 10,
-        size: 0.24 + Math.random() * 0.2,
+        size: 0.24 + Math.random() * 0.22,
         r,
         g,
         b,
@@ -870,7 +952,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
       setPops((prev) => [...prev.slice(-12), { id, targetKey, text, tone }])
       window.setTimeout(() => {
         setPops((prev) => prev.filter((item) => item.id !== id))
-      }, 1600)
+      }, 1700)
     },
     [],
   )
@@ -908,17 +990,13 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
     return () => window.clearInterval(timer)
   }, [active, refresh])
 
-  // 键盘数字键 1-6 切换乐高道具
+  // Escape 关闭浮窗
   useEffect(() => {
     if (!active || plantKind || configOpen) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return
       if (isEditableTarget(event.target)) return
-      const match = TOOLS.find((t) => t.key === event.key)
-      if (match) {
-        event.preventDefault()
-        setTool(match.id)
-      } else if (event.key === 'Escape') {
+      if (event.key === 'Escape') {
         setSelectedPath('')
         setLogOpen(false)
         setShedOpen(false)
@@ -930,13 +1008,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
 
   const fieldItems = useMemo(() => {
     if (!state) return []
-    const rank = (item: FarmItem) => {
-      if (item.fused) return 0
-      if (item.kind === 'bug' && item.stage !== 'done') return 1
-      if (item.kind === 'issue' && item.stage !== 'done') return 2
-      return 3
-    }
-    return [...state.bugs, ...state.issues].sort((a, b) => rank(a) - rank(b))
+    return [...state.bugs, ...state.issues]
   }, [state])
 
   const selectedItem = useMemo(() => {
@@ -950,9 +1022,21 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
     return state.plugins.filter((p) => wanted.has(p.id))
   }, [state])
 
-  // 计算当前静态标签元数据列表（避免每帧触发 React 重渲染，60fps 只更新 DOM transform）
-  const sceneLabels = useMemo<SceneLabel[]>(() => {
-    if (!state) return []
+  // 计算静态场景元数据（标签列表 + 街区 + 小地图点位 + 岛屿边界）
+  const sceneMeta = useMemo<{
+    labels: SceneLabel[]
+    districts: SceneDistrict[]
+    minimapDots: MinimapDot[]
+    islandBounds: { minX: number; maxX: number; minZ: number; maxZ: number }
+  }>(() => {
+    if (!state) {
+      return {
+        labels: [],
+        districts: [],
+        minimapDots: [],
+        islandBounds: { minX: -50, maxX: 54, minZ: -34, maxZ: 34 },
+      }
+    }
     const tempBatch = new LegoBatch()
     const built = buildLegoFarmScene(tempBatch, {
       state,
@@ -960,23 +1044,28 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
       hoveredId,
       selectedPath,
       busyKey,
-      equippedTool: tool,
+      equippedTool: 'inspect',
       time: 0,
     })
-    return built.labels
-  }, [state, fieldItems, hoveredId, selectedPath, busyKey, tool])
+    return {
+      labels: built.labels,
+      districts: built.districts,
+      minimapDots: built.minimapDots,
+      islandBounds: built.islandBounds,
+    }
+  }, [state, fieldItems, hoveredId, selectedPath, busyKey])
 
-  // 用 ref 向 60fps 渲染循环传递最新快照
   const frameInputsRef = useRef({
     state,
     fieldItems,
     hoveredId,
     selectedPath,
     busyKey,
-    tool,
     pixelMode,
+    labelMode,
     active,
     pops,
+    islandBounds: sceneMeta.islandBounds,
   })
   frameInputsRef.current = {
     state,
@@ -984,13 +1073,14 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
     hoveredId,
     selectedPath,
     busyKey,
-    tool,
     pixelMode,
+    labelMode,
     active,
     pops,
+    islandBounds: sceneMeta.islandBounds,
   }
 
-  // 初始化 WebGL2 渲染器 + 60fps 动画循环
+  // 初始化 WebGL2 渲染器 + 60fps 动画循环 + LOD 投影 + 小地图相机准星同步
   useEffect(() => {
     if (!state || webglFailed) return
     const canvas = canvasRef.current
@@ -1027,7 +1117,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
       // 1. 阻尼相机平滑插值
       const cam = camRef.current
       const tgt = targetCamRef.current
-      const k = 1 - Math.exp(-12 * dt)
+      const k = 1 - Math.exp(-11 * dt)
       cam.yaw += (tgt.yaw - cam.yaw) * k
       cam.pitch += (tgt.pitch - cam.pitch) * k
       cam.distance += (tgt.distance - cam.distance) * k
@@ -1049,15 +1139,15 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
         p.y += p.vy * dt
         p.z += p.vz * dt
         p.rotY += p.vRot * dt
-        if (p.y < 0.16) {
-          p.y = 0.16
+        if (p.y < 0.18) {
+          p.y = 0.18
           p.vy = Math.abs(p.vy) * 0.42
           p.vx *= 0.72
           p.vz *= 0.72
         }
       }
 
-      // 3. 构建本帧乐高场景 & 渲染
+      // 3. 构建本帧夜间乐高场景 & 渲染
       renderer.setPixelStyle(inp.pixelMode)
       const rect = canvas.getBoundingClientRect()
       renderer.resize(rect.width, rect.height)
@@ -1069,18 +1159,40 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
         hoveredId: inp.hoveredId,
         selectedPath: inp.selectedPath,
         busyKey: inp.busyKey,
-        equippedTool: inp.tool,
+        equippedTool: 'inspect',
         time: elapsed,
       })
       anchorMapRef.current = built.anchorMap
       renderer.render(batchRef.current, parts, cam)
 
-      // 4. 投影 3D 锚点并直接更新 2D 标签 DOM（零 React 重渲染）
+      // 4. 投影 3D 锚点并按相机距离执行 LOD 显示策略（零 React 重渲染）
+      const dist = cam.distance
       for (const lbl of built.labels) {
         const el = labelElsRef.current.get(lbl.id)
         if (!el) continue
         const proj = renderer.project(lbl.anchor)
-        if (!proj.visible) {
+        const isHoverOrSel =
+          inp.hoveredId === lbl.id ||
+          Boolean(inp.selectedPath && (lbl.id === `plot:${inp.selectedPath}` || lbl.id === `well:${inp.selectedPath}`))
+
+        let show = proj.visible
+        if (show && inp.labelMode === 'off') {
+          show = isHoverOrSel
+        } else if (show && inp.labelMode === 'auto') {
+          if (lbl.kind === 'district') {
+            show = dist > 60
+          } else if (!isHoverOrSel) {
+            if (dist > 84) {
+              show = lbl.priority === 'high'
+            } else if (dist > 54) {
+              show = lbl.priority !== 'low'
+            }
+          }
+        } else if (show && inp.labelMode === 'all') {
+          if (lbl.kind === 'district') show = dist > 60
+        }
+
+        if (!show) {
           el.style.opacity = '0'
         } else {
           el.style.opacity = ''
@@ -1099,6 +1211,16 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
         el.style.left = `${proj.x.toFixed(1)}px`
         el.style.top = `${Math.max(54, proj.y - 12).toFixed(1)}px`
       }
+
+      // 6. 同步雷达小地图相机准星
+      const camDot = minimapCamRef.current
+      if (camDot) {
+        const b = inp.islandBounds
+        const u = clamp((cam.targetX - b.minX) / Math.max(1, b.maxX - b.minX), 0.04, 0.96)
+        const v = clamp((cam.targetZ - b.minZ) / Math.max(1, b.maxZ - b.minZ), 0.04, 0.96)
+        camDot.style.left = `${(u * 100).toFixed(1)}%`
+        camDot.style.top = `${(v * 100).toFixed(1)}%`
+      }
     }
 
     rafId = window.requestAnimationFrame(tick)
@@ -1115,7 +1237,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
       targetKey: string,
       payload: Parameters<typeof dispatchFarmAction>[0],
       optimisticLabel: string,
-      palette: string[] = ['#facc15', '#4ade80', '#38bdf8'],
+      palette: string[] = ['#ffd166', '#22d3ee', '#34d399'],
     ) => {
       setBusyKey(targetKey)
       burstBricks(targetKey, palette, 18)
@@ -1132,137 +1254,135 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
     [burstBricks, refresh, spawnPop],
   )
 
-  const handleTileClick = useCallback(
+  /** 上下文一键智能派单（右键/快捷按钮：无需切换工具栏，按实体当前阶段自动执行最合理的动作） */
+  const smartDispatchItem = useCallback(
     async (item: FarmItem) => {
-      if (tool === 'inspect') {
-        if (selectedPath === item.path) {
-          revealRecordInWorkbench(item.collection, item.recordId)
-        } else {
+      if (item.kind === 'perf') {
+        if (!item.perf?.command) {
           setSelectedPath(item.path)
-          burstBricks(item.path, ['#4ade80', '#facc15'], 10)
-        }
-        return
-      }
-      if (tool === 'fix') {
-        if (item.fused) {
-          await runAction(item.path, { action: 'reset-fuse', targetPath: item.path }, '🔓 已解除熔断！', [
-            '#facc15',
-            '#ffffff',
-          ])
+          spawnPop(item.path, '请先点详情配置测试命令', 'warn')
           return
         }
-        await runAction(item.path, { action: 'fix', targetPath: item.path }, '🪓 乐高农夫出动！', [
-          '#f97316',
-          '#facc15',
-          '#ef4444',
-        ])
+        await runAction(
+          item.path,
+          { action: 'run-perf', targetPath: item.path, spawnBugOnFail: true },
+          '💧 压测水井通过！',
+          ['#22d3ee', '#7dd3fc', '#34d399'],
+        )
         return
       }
-      if (tool === 'water') {
-        await runAction(item.path, { action: 'verify', targetPath: item.path }, '💧 浇水验收中！', [
-          '#38bdf8',
-          '#7dd3fc',
+      if (item.fused) {
+        await runAction(item.path, { action: 'reset-fuse', targetPath: item.path }, '🔓 已解除熔断！', [
+          '#ffd166',
           '#ffffff',
         ])
         return
       }
-      if (tool === 'harvest') {
-        await runAction(item.path, { action: 'harvest', targetPath: item.path }, '🌾 丰收写入复盘！', [
-          '#facc15',
-          '#fde047',
-          '#4ade80',
+      if (item.stage === 'verifying') {
+        await runAction(item.path, { action: 'verify', targetPath: item.path }, '💧 已派验收小人！', [
+          '#22d3ee',
+          '#e0f2fe',
         ])
         return
       }
-      setSelectedPath(item.path)
+      if (item.stage === 'done') {
+        await runAction(item.path, { action: 'harvest', targetPath: item.path }, '🌾 已收获写入复盘！', [
+          '#facc15',
+          '#34d399',
+        ])
+        return
+      }
+      await runAction(item.path, { action: 'fix', targetPath: item.path }, '🪓 乐高小人自动出动！', [
+        '#f97316',
+        '#ffd166',
+        '#f43f5e',
+      ])
     },
-    [burstBricks, runAction, selectedPath, tool],
+    [runAction, spawnPop],
   )
 
-  const handleEmptyTileClick = useCallback(() => {
-    if (tool === 'bug') {
-      setPlantKind('bug')
-      return
-    }
-    if (tool === 'water') {
-      setPlantKind('perf')
-      return
-    }
-    setPlantKind('issue')
-  }, [tool])
-
-  const handleWellClick = useCallback(
-    async (well: FarmItem) => {
-      if (tool === 'inspect') {
-        setSelectedPath(well.path)
-        burstBricks(well.path, ['#38bdf8', '#bae6fd'], 10)
-        return
+  const handleSpawnMinifig = useCallback(
+    async (role: FarmerRole, fresh = false) => {
+      const key = fresh ? 'spawn-pad' : `farmer:${role}`
+      setBusyKey(key)
+      burstBricks(key, ['#22d3ee', '#ffd166', '#34d399'], 20)
+      try {
+        const res = await spawnFarmAgent(role, fresh)
+        spawnPop(key, res.message, res.ok ? 'good' : 'warn')
+        await refresh(false)
+      } catch (err) {
+        spawnPop(key, String(err instanceof Error ? err.message : err), 'bad')
+      } finally {
+        setBusyKey('')
       }
-      if (!well.perf?.command) {
-        setSelectedPath(well.path)
-        spawnPop(well.path, '请先点详情配置测试命令', 'warn')
-        return
-      }
-      await runAction(
-        well.path,
-        { action: 'run-perf', targetPath: well.path, spawnBugOnFail: true },
-        '💧 浇水实测通过！',
-        ['#38bdf8', '#7dd3fc', '#4ade80'],
-      )
     },
-    [burstBricks, runAction, spawnPop, tool],
+    [burstBricks, refresh, spawnPop],
   )
 
   const handleHitClick = useCallback(
-    (hit: HitBox) => {
-      if (hit.kind === 'plot' && hit.payload) {
-        void handleTileClick(hit.payload as FarmItem)
+    (hit: HitBox, isQuickAction: boolean) => {
+      if ((hit.kind === 'plot' || hit.kind === 'well') && hit.payload) {
+        const item = hit.payload as FarmItem
+        if (isQuickAction) {
+          void smartDispatchItem(item)
+        } else if (selectedPath === item.path) {
+          revealRecordInWorkbench(item.collection, item.recordId)
+        } else {
+          setSelectedPath(item.path)
+          burstBricks(item.path, ['#22d3ee', '#ffd166'], 10)
+        }
         return
       }
-      if (hit.kind === 'empty') {
-        burstBricks(hit.id, ['#4ade80', '#facc15'], 12)
-        handleEmptyTileClick()
+      if (hit.kind === 'empty-bug') {
+        burstBricks(hit.id, ['#f43f5e', '#ffd166'], 12)
+        setPlantKind('bug')
         return
       }
-      if (hit.kind === 'well' && hit.payload) {
-        void handleWellClick(hit.payload as FarmItem)
+      if (hit.kind === 'empty-issue' || hit.kind === 'empty') {
+        burstBricks(hit.id, ['#34d399', '#ffd166'], 12)
+        setPlantKind('issue')
         return
       }
       if (hit.kind === 'empty-well') {
-        burstBricks(hit.id, ['#38bdf8', '#ffffff'], 12)
+        burstBricks(hit.id, ['#22d3ee', '#e0f2fe'], 12)
         setPlantKind('perf')
         return
       }
+      if (hit.kind === 'spawn-pad') {
+        void handleSpawnMinifig('fixer', true)
+        return
+      }
       if (hit.kind === 'farmer' && hit.payload) {
-        const { agent } = hit.payload as { role: FarmerRole; agent?: { id: string } }
-        burstBricks(hit.id, ['#facc15', '#38bdf8'], 10)
+        const { role, agent } = hit.payload as { role: FarmerRole; agent?: { id: string } }
         if (agent) {
+          burstBricks(hit.id, ['#22d3ee', '#ffd166'], 10)
           openAgentSession(agent.id)
         } else {
-          setConfigOpen(true)
+          // 零配置：点击未孵化的小人直接内部自动创建！
+          void handleSpawnMinifig(role, false)
         }
         return
       }
       if (hit.kind === 'shed') {
-        burstBricks(hit.id, ['#facc15', '#f97316'], 10)
+        burstBricks(hit.id, ['#ffd166', '#f97316'], 10)
         setShedOpen((v) => !v)
         return
       }
       if (hit.kind === 'barn') {
-        burstBricks(hit.id, ['#ef4444', '#ffffff'], 10)
+        burstBricks(hit.id, ['#b5261e', '#ffd166'], 10)
         setConfigOpen(true)
       }
     },
-    [burstBricks, handleEmptyTileClick, handleTileClick, handleWellClick],
+    [burstBricks, handleSpawnMinifig, selectedPath, smartDispatchItem],
   )
 
-  // 画布鼠标/触控轨道旋转、平移、缩放与点击拾取
   function onCanvasPointerDown(e: React.PointerEvent<HTMLCanvasElement>) {
     e.currentTarget.setPointerCapture(e.pointerId)
     const isPan = e.button === 2 || e.button === 1 || e.shiftKey
     dragRef.current = {
       active: true,
       mode: isPan ? 'pan' : 'orbit',
+      button: e.button,
       startX: e.clientX,
       startY: e.clientY,
       lastX: e.clientX,
@@ -1286,14 +1406,14 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
 
       const tgt = targetCamRef.current
       if (dragRef.current.mode === 'orbit') {
-        tgt.yaw -= dx * 0.0085
-        tgt.pitch = clamp(tgt.pitch + dy * 0.0065, 0.3, 1.38)
+        tgt.yaw -= dx * 0.0075
+        tgt.pitch = clamp(tgt.pitch + dy * 0.006, 0.28, 1.42)
       } else {
         const panScale = tgt.distance * 0.0014
         const cos = Math.cos(tgt.yaw)
         const sin = Math.sin(tgt.yaw)
-        tgt.targetX = clamp(tgt.targetX - (dx * cos + dy * sin) * panScale, -16, 16)
-        tgt.targetZ = clamp(tgt.targetZ - (-dx * sin + dy * cos) * panScale, -14, 16)
+        tgt.targetX = clamp(tgt.targetX - (dx * cos + dy * sin) * panScale, -56, 58)
+        tgt.targetZ = clamp(tgt.targetZ - (-dx * sin + dy * cos) * panScale, -40, 44)
       }
       return
     }
@@ -1310,16 +1430,17 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId)
     }
-    const wasClick = dragRef.current.active && dragRef.current.moved < 6 && e.button === 0
+    const wasShortClick = dragRef.current.active && dragRef.current.moved < 6
+    const btn = dragRef.current.button
     dragRef.current.active = false
     setIsDragging(false)
 
-    if (wasClick && canvasRef.current && rendererRef.current) {
+    if (wasShortClick && (btn === 0 || btn === 2) && canvasRef.current && rendererRef.current) {
       const rect = canvasRef.current.getBoundingClientRect()
       const hit = rendererRef.current.pick(e.clientX - rect.left, e.clientY - rect.top, batchRef.current.hitBoxes)
       if (hit) {
-        handleHitClick(hit)
-      } else {
+        handleHitClick(hit, btn === 2)
+      } else if (btn === 0) {
         setSelectedPath('')
         setShedOpen(false)
       }
@@ -1328,15 +1449,38 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
 
   function onCanvasWheel(e: React.WheelEvent<HTMLCanvasElement>) {
     const tgt = targetCamRef.current
-    tgt.distance = clamp(tgt.distance + e.deltaY * 0.024, 13, 52)
+    tgt.distance = clamp(tgt.distance + e.deltaY * 0.045, 16, 148)
+  }
+
+  function flyToDistrict(d: SceneDistrict) {
+    setActiveDistrict(d.id)
+    targetCamRef.current = {
+      yaw: d.id === 'overview' ? DEFAULT_CAMERA.yaw : 0.42,
+      pitch: d.id === 'overview' ? 0.66 : 0.64,
+      distance: d.distance,
+      targetX: d.cx,
+      targetY: 0.4,
+      targetZ: d.cz,
+    }
+  }
+
+  function onMinimapClick(e: React.MouseEvent<HTMLDivElement>) {
+    const rect = e.currentTarget.getBoundingClientRect()
+    const u = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1)
+    const v = clamp((e.clientY - rect.top) / Math.max(1, rect.height), 0, 1)
+    const b = sceneMeta.islandBounds
+    targetCamRef.current.targetX = b.minX + u * (b.maxX - b.minX)
+    targetCamRef.current.targetZ = b.minZ + v * (b.maxZ - b.minZ)
+    if (targetCamRef.current.distance > 78) {
+      targetCamRef.current.distance = 52
+    }
   }
 
   function applyCameraPreset(preset: 'iso' | 'top' | 'reset') {
-    if (preset === 'iso') {
-      targetCamRef.current = { ...DEFAULT_CAMERA }
-    } else if (preset === 'top') {
-      targetCamRef.current = { yaw: 0, pitch: 1.32, distance: 34, targetX: 0, targetY: 0, targetZ: 0.5 }
+    if (preset === 'top') {
+      targetCamRef.current = { yaw: 0, pitch: 1.38, distance: 112, targetX: 0, targetY: 0, targetZ: 2 }
     } else {
+      setActiveDistrict('overview')
       targetCamRef.current = { ...DEFAULT_CAMERA }
     }
   }
@@ -1359,7 +1503,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
     setBusyKey(`st:${item.path}`)
     try {
       await updateFarmItemApi({ path: item.path, tagId: item.tagId, values: { 状态: nextStatus } })
-      burstBricks(item.path, ['#4ade80', '#facc15'], 14)
+      burstBricks(item.path, ['#34d399', '#ffd166'], 14)
       spawnPop(item.path, `状态 → ${nextStatus}`, 'good')
       await refresh(false)
     } catch (err) {
@@ -1374,8 +1518,8 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
     try {
       const res = await applyFarmStarterPreset()
       setState(res.state)
-      burstBricks('barn', ['#facc15', '#4ade80', '#38bdf8', '#ef4444'], 26)
-      spawnPop('hud', res.created.length ? '🧱 体验水井与乐高种子已拼装！' : '体验预设已存在', 'good')
+      burstBricks('barn', ['#ffd166', '#34d399', '#22d3ee', '#f43f5e'], 28)
+      spawnPop('hud', res.created.length ? '🧱 体验水井与乐高建筑蓝图已拼装！' : '体验预设已存在', 'good')
     } catch (err) {
       spawnPop('hud', String(err instanceof Error ? err.message : err), 'bad')
     } finally {
@@ -1387,7 +1531,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
     return (
       <div className="hf-world">
         <style>{WORLD_STYLES}</style>
-        <div className="hf-empty-mini">🧱 正在拼装 3D 乐高农场…</div>
+        <div className="hf-empty-mini">🌙 正在点亮夜间 3D 乐高世界…</div>
       </div>
     )
   }
@@ -1397,7 +1541,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
       <div className="hf-world">
         <style>{WORLD_STYLES}</style>
         <div className="hf-empty-mini">
-          乐高农场加载失败，请确认插件已启用。
+          乐高世界加载失败，请确认插件已启用。
           <div style={{ marginTop: 10 }}>
             <button type="button" className="hf-hud-btn" onClick={() => void refresh(true)}>
               重新进入
@@ -1411,22 +1555,24 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
   const activeBugs = state.bugs.filter((b) => b.stage !== 'done').length
   const ripeCount =
     state.issues.filter((i) => i.stage === 'done').length + state.bugs.filter((b) => b.stage === 'done').length
-  const activeToolMeta = TOOLS.find((t) => t.id === tool)!
-  const projectLabel = state.config.project.name || '未绑定项目（点此绑定目录）'
-  const projectSub = state.config.project.cwd || `默认写入 ${state.config.project.defaultCollection}`
+  const busyWorkers = state.agents.filter((a) => a.busy).length
+  const projectLabel = state.config.project.name || '夜间乐高沙盘'
+  const projectSub = state.config.project.cwd || `自动写入 ${state.config.project.defaultCollection} · 零配置自动孵化小人`
   const isEmptyFarm = fieldItems.length === 0 && state.perfs.length === 0
   const latestLog = state.logs[0]
+  const bounds = sceneMeta.islandBounds
+  const labelModeLabel = labelMode === 'auto' ? '智能LOD' : labelMode === 'all' ? '全显' : '隐藏'
 
   return (
     <div className={`hf-world${active ? '' : ' is-paused'}`} data-testid="happy-farm-panel">
       <style>{WORLD_STYLES}</style>
 
-      {/* 顶部乐高积木 HUD */}
+      {/* 顶部暗夜微磨砂 HUD */}
       <header className="hf-hud">
         <button
           type="button"
           className="hf-signpost"
-          title="点击绑定或切换当前农场的目标项目 / 目录"
+          title="点击绑定目标项目目录或查看规则"
           onClick={() => setConfigOpen(true)}
         >
           <span className="hf-lego-stud-mark" aria-hidden="true">
@@ -1436,15 +1582,17 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
             <i />
           </span>
           <div style={{ textAlign: 'left', minWidth: 0 }}>
-            <div className="hf-sign-title">乐高农场 · {projectLabel}</div>
+            <div className="hf-sign-title">🌙 {projectLabel}</div>
             <div className="hf-sign-sub">{projectSub}</div>
           </div>
         </button>
 
         <div className="hf-hud-pills">
           <span className={`hf-brick-pill${activeBugs > 0 ? ' is-danger' : ''}`}>🐛 活虫 {activeBugs}</span>
-          <span className={`hf-brick-pill${ripeCount > 0 ? ' is-gold' : ''}`}>🌾 可收 {ripeCount}</span>
-          <span className="hf-brick-pill">💧 水井 {state.perfs.length}</span>
+          <span className={`hf-brick-pill${ripeCount > 0 ? ' is-gold' : ''}`}>🏗️ 完工 {ripeCount}</span>
+          <span className={`hf-brick-pill${busyWorkers > 0 ? ' is-cyan' : ''}`}>
+            🧑‍🌾 小人 {busyWorkers}/{state.agents.length}
+          </span>
 
           <div className="hf-mode-switch" title="切换自循环自动化档位">
             {(['manual', 'semi-auto', 'auto'] as AutomationMode[]).map((m) => (
@@ -1465,13 +1613,21 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
             className="hf-hud-btn is-amber"
             disabled={busyKey === 'scout'}
             onClick={() =>
-              void runAction('scout', { action: 'scout' }, '🔭 乐高巡检员出发！', ['#38bdf8', '#facc15'])
+              void runAction('scout', { action: 'scout' }, '🔭 巡检小人已出发！', ['#22d3ee', '#ffd166'])
             }
           >
-            {busyKey === 'scout' ? '巡田中…' : '🔭 巡田'}
+            {busyKey === 'scout' ? '巡检中…' : '🔭 巡检'}
           </button>
-          <button type="button" className="hf-hud-btn is-dark" onClick={() => setShedOpen((v) => !v)}>
-            🧰 农具棚 ({linkedPlugins.length})
+          <button
+            type="button"
+            className="hf-hud-btn is-cyan"
+            disabled={busyKey === 'spawn-pad'}
+            onClick={() => void handleSpawnMinifig('fixer', true)}
+          >
+            + 孵化小人
+          </button>
+          <button type="button" className="hf-hud-btn" onClick={() => setShedOpen((v) => !v)}>
+            🧰 工坊 ({linkedPlugins.length})
           </button>
           <button type="button" className="hf-hud-btn" onClick={() => setConfigOpen(true)}>
             ⚙️ 规则
@@ -1488,13 +1644,13 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
           </div>
         ))}
 
-      {/* 开局空农场引导牌 */}
+      {/* 开局空沙盘引导牌 */}
       {isEmptyFarm ? (
         <div className="hf-welcome-board">
           <div>
-            <strong>🧱 欢迎来到 3D 乐高农场！拖拽旋转沙盘，点空地积木或一键拼装体验预设</strong>
+            <strong>🌙 夜间多街区 3D 乐高世界已就绪 · 无需手动绑 Agent，点任务即可自动孵化小人干活</strong>
             <div className="hf-hint">
-              自动创建 1 口真实可测的乐高水井 + 1 颗 Issue 乐高种子，体验「浇水实测 → 超阈值生虫 → 乐高农夫除虫」。
+              右键任意虫子/任务/水井一键派单；点击各街区空基座新建记录；或一键拼装体验预设点亮沙盘。
             </div>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
@@ -1504,26 +1660,26 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
               disabled={busyKey === 'preset'}
               onClick={() => void handlePreset()}
             >
-              {busyKey === 'preset' ? '拼装中…' : '✨ 一键种下体验预设'}
+              {busyKey === 'preset' ? '拼装中…' : '✨ 一键拼装体验预设'}
             </button>
-            <button type="button" className="hf-hud-btn is-green" onClick={() => setConfigOpen(true)}>
-              📂 绑定项目目录
+            <button type="button" className="hf-hud-btn is-green" onClick={() => setPlantKind('issue')}>
+              + 新建任务建筑
             </button>
           </div>
         </div>
       ) : null}
 
-      {/* 主 3D 乐高沙盘视口（或无 WebGL2 降级砖块网格） */}
+      {/* 主 3D 乐高沙盘视口 */}
       {webglFailed ? (
         <div className="hf-fallback">
-          <div className="hf-brick-pill">当前环境不支持 WebGL2，已自动切换为乐高像素砖块视图</div>
+          <div className="hf-brick-pill">当前环境不支持 WebGL2，已自动切换为夜间砖块列表视图</div>
           <div className="hf-fallback-grid">
             {fieldItems.map((item) => (
               <button
                 key={item.stampId}
                 type="button"
                 className="hf-fallback-card"
-                onClick={() => void handleTileClick(item)}
+                onClick={() => setSelectedPath(item.path)}
               >
                 {item.kind === 'bug' ? (
                   <BugSprite severity={item.severity} fused={item.fused} stage={item.stage} />
@@ -1534,9 +1690,9 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
                 <span className="hf-muted">{item.status}</span>
               </button>
             ))}
-            <button type="button" className="hf-fallback-card" onClick={handleEmptyTileClick}>
+            <button type="button" className="hf-fallback-card" onClick={() => setPlantKind('issue')}>
               <span style={{ fontSize: 22 }}>+</span>
-              <span>点此种地 / 引入页面</span>
+              <span>点此新建任务 / 引入页面</span>
             </button>
           </div>
         </div>
@@ -1553,38 +1709,36 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
             onContextMenu={(e) => e.preventDefault()}
           />
 
-          {/* 3D 投影悬浮标签与飘字层 */}
+          {/* 3D 投影悬浮标签与飘字层（带相机距离 LOD） */}
           <div className="hf-overlay-layer">
-            {showLabels
-              ? sceneLabels.map((lbl) => {
-                  const isHover = hoveredId === lbl.id
-                  const isSel = selectedPath && (lbl.id === `plot:${selectedPath}` || lbl.id === `well:${selectedPath}`)
-                  return (
-                    <div
-                      key={lbl.id}
-                      ref={(el) => {
-                        if (el) labelElsRef.current.set(lbl.id, el)
-                        else labelElsRef.current.delete(lbl.id)
-                      }}
-                      className={`hf-tag3d${lbl.muted ? ' is-muted' : ''}${isHover ? ' is-hover' : ''}${isSel ? ' is-selected' : ''}`}
-                    >
-                      <div className="hf-tag3d-row">
-                        {lbl.badge ? (
-                          <span className={`hf-tag3d-badge${lbl.badgeTone ? ` is-${lbl.badgeTone}` : ''}`}>
-                            {lbl.badge}
-                          </span>
-                        ) : null}
-                        <span className="hf-tag3d-title">{lbl.title}</span>
-                      </div>
-                      {typeof lbl.progress === 'number' ? (
-                        <div className="hf-tag3d-bar">
-                          <i style={{ width: `${Math.round(lbl.progress * 100)}%` }} />
-                        </div>
-                      ) : null}
+            {sceneMeta.labels.map((lbl) => {
+              const isHover = hoveredId === lbl.id
+              const isSel = selectedPath && (lbl.id === `plot:${selectedPath}` || lbl.id === `well:${selectedPath}`)
+              return (
+                <div
+                  key={lbl.id}
+                  ref={(el) => {
+                    if (el) labelElsRef.current.set(lbl.id, el)
+                    else labelElsRef.current.delete(lbl.id)
+                  }}
+                  className={`hf-tag3d${lbl.kind === 'district' ? ' is-district' : ''}${lbl.muted ? ' is-muted' : ''}${isHover ? ' is-hover' : ''}${isSel ? ' is-selected' : ''}`}
+                >
+                  <div className="hf-tag3d-row">
+                    {lbl.badge ? (
+                      <span className={`hf-tag3d-badge${lbl.badgeTone ? ` is-${lbl.badgeTone}` : ''}`}>
+                        {lbl.badge}
+                      </span>
+                    ) : null}
+                    <span className="hf-tag3d-title">{lbl.title}</span>
+                  </div>
+                  {typeof lbl.progress === 'number' ? (
+                    <div className="hf-tag3d-bar">
+                      <i style={{ width: `${Math.round(lbl.progress * 100)}%` }} />
                     </div>
-                  )
-                })
-              : null}
+                  ) : null}
+                </div>
+              )
+            })}
 
             {pops
               .filter((p) => p.targetKey !== 'hud' && p.targetKey !== 'scout')
@@ -1602,47 +1756,79 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
               ))}
           </div>
 
-          {/* 左下角：3D 视角预设 & 乐高像素风开关 */}
+          {/* 左下角：视角与 LOD 开关 */}
           <div className="hf-cam-dock">
             <div className="hf-cam-row">
               <button
                 type="button"
                 className={`hf-cam-btn${pixelMode ? ' is-on' : ''}`}
-                title="一键切换复古 3D 乐高像素渲染滤镜"
+                title="一键切换复古乐高像素滤镜"
                 onClick={() => setPixelMode((v) => !v)}
               >
-                🧱 像素风
+                🧱 像素
               </button>
               <button
                 type="button"
-                className={`hf-cam-btn${showLabels ? ' is-on' : ''}`}
-                title="显示或隐藏 3D 地块悬浮铭牌"
-                onClick={() => setShowLabels((v) => !v)}
+                className={`hf-cam-btn${labelMode !== 'off' ? ' is-on' : ''}`}
+                title="切换铭牌显示：智能LOD（远景只看灯火与告警）/ 全显 / 隐藏"
+                onClick={() =>
+                  setLabelMode((m) => (m === 'auto' ? 'all' : m === 'all' ? 'off' : 'auto'))
+                }
               >
-                🏷️ 铭牌
-              </button>
-              <button type="button" className="hf-cam-btn" onClick={() => applyCameraPreset('iso')}>
-                🎥 45°
+                🏷️ {labelModeLabel}
               </button>
               <button type="button" className="hf-cam-btn" onClick={() => applyCameraPreset('top')}>
-                🗺️ 俯视
+                🗺️ 顶视
               </button>
               <button type="button" className="hf-cam-btn" onClick={() => applyCameraPreset('reset')}>
-                🔄 重置
+                🔄 全局
               </button>
             </div>
-            <div className="hf-cam-hint">左键拖拽 360° 旋转 · 滚轮缩放 · 右键/Shift 拖拽平移</div>
+            <div className="hf-cam-hint">左键选/拖拽旋转 · 右键实体一键派小人 · 右键拖拽平移 · 滚轮缩放</div>
+          </div>
+
+          {/* 右下角：交互式雷达小地图 */}
+          <div className="hf-minimap">
+            <div className="hf-minimap-head">
+              <span>📡 街区雷达</span>
+              <span>点此飞越</span>
+            </div>
+            <div className="hf-minimap-board" onClick={onMinimapClick}>
+              {/* 4 个街区示意框 */}
+              <div className="hf-minimap-zone" style={{ left: '26%', top: '8%', width: '28%', height: '24%' }} />
+              <div className="hf-minimap-zone" style={{ left: '62%', top: '8%', width: '32%', height: '26%' }} />
+              <div
+                className="hf-minimap-zone"
+                style={{ left: '8%', top: '44%', width: '34%', height: '46%', borderColor: 'rgba(244,63,94,0.35)' }}
+              />
+              <div
+                className="hf-minimap-zone"
+                style={{ left: '48%', top: '44%', width: '44%', height: '46%', borderColor: 'rgba(52,211,153,0.32)' }}
+              />
+              {sceneMeta.minimapDots.map((dot) => {
+                const u = clamp((dot.x - bounds.minX) / Math.max(1, bounds.maxX - bounds.minX), 0.04, 0.96)
+                const v = clamp((dot.z - bounds.minZ) / Math.max(1, bounds.maxZ - bounds.minZ), 0.04, 0.96)
+                return (
+                  <span
+                    key={dot.id}
+                    className={`hf-minimap-dot${dot.pulse ? ' is-pulse' : ''}`}
+                    style={{ left: `${(u * 100).toFixed(1)}%`, top: `${(v * 100).toFixed(1)}%`, background: dot.color }}
+                  />
+                )
+              })}
+              <div ref={minimapCamRef} className="hf-minimap-cam" style={{ left: '50%', top: '50%' }} />
+            </div>
           </div>
         </div>
       )}
 
-      {/* 农具棚联动插件浮窗 */}
+      {/* 农具工坊浮窗 */}
       {shedOpen ? (
         <aside className="hf-shed-popover">
           <div className="hf-inspector-top">
             <div>
-              <div className="hf-inspector-title">🧰 乐高农具棚（一键呼出插件）</div>
-              <div className="hf-muted">点选已挂载的工作区插件或管理空间标签</div>
+              <div className="hf-inspector-title">🧰 乐高农具工坊</div>
+              <div className="hf-muted">呼出工作区插件、管理标签或直达乐高小人会话</div>
             </div>
             <button type="button" className="hf-icon-btn" onClick={() => setShedOpen(false)}>
               ✕
@@ -1702,10 +1888,10 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
                   key={role}
                   type="button"
                   className="hf-btn is-sm"
-                  onClick={() => (agent ? openAgentSession(agent.id) : setConfigOpen(true))}
+                  onClick={() => (agent ? openAgentSession(agent.id) : void handleSpawnMinifig(role, false))}
                 >
                   <FarmerSprite role={role} compact />
-                  <span>{agent ? agent.title : `${meta.label}·待招募`}</span>
+                  <span>{agent ? agent.title : `孵化·${meta.label}`}</span>
                 </button>
               )
             })}
@@ -1713,7 +1899,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
         </aside>
       ) : null}
 
-      {/* 选中地块 / 水井悬浮操作卡 */}
+      {/* 选中实体悬浮上下文操作卡 */}
       {selectedItem ? (
         <aside className="hf-inspector-card">
           <div className="hf-inspector-top">
@@ -1747,7 +1933,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
           </div>
 
           {selectedItem.failureSummary ? (
-            <div className="hf-hint" style={{ color: '#fca5a5' }}>
+            <div className="hf-hint" style={{ color: '#fda4af' }}>
               失败摘要：{selectedItem.failureSummary}
             </div>
           ) : null}
@@ -1765,91 +1951,45 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
             <button
               type="button"
               className="hf-btn is-sm is-primary"
+              disabled={busyKey === selectedItem.path}
+              onClick={() => void smartDispatchItem(selectedItem)}
+            >
+              {selectedItem.kind === 'perf'
+                ? '💧 立即压测'
+                : selectedItem.fused
+                  ? '🔓 解除熔断'
+                  : selectedItem.stage === 'verifying'
+                    ? '💧 派小人验收'
+                    : selectedItem.stage === 'done'
+                      ? '🌾 收获复盘'
+                      : '🪓 派小人处理'}
+            </button>
+
+            <button
+              type="button"
+              className="hf-btn is-sm"
               onClick={() => revealRecordInWorkbench(selectedItem.collection, selectedItem.recordId)}
             >
               📄 打开源页面
             </button>
 
-            {selectedItem.kind === 'perf' ? (
+            {selectedItem.kind !== 'perf' && !selectedItem.fused && selectedItem.stage !== 'verifying' ? (
               <button
                 type="button"
                 className="hf-btn is-sm is-info"
-                disabled={busyKey === selectedItem.path || !selectedItem.perf?.command}
+                disabled={busyKey === selectedItem.path}
                 onClick={() =>
                   void runAction(
                     selectedItem.path,
-                    { action: 'run-perf', targetPath: selectedItem.path, spawnBugOnFail: true },
-                    '💧 浇水实测通过！',
-                    ['#38bdf8', '#7dd3fc', '#4ade80'],
+                    { action: 'verify', targetPath: selectedItem.path },
+                    '💧 验收小人出发！',
+                    ['#22d3ee', '#ffffff'],
                   )
                 }
               >
-                💧 浇水实测
+                💧 验收
               </button>
-            ) : selectedItem.fused ? (
-              <button
-                type="button"
-                className="hf-btn is-sm is-danger"
-                onClick={() =>
-                  void runAction(
-                    selectedItem.path,
-                    { action: 'reset-fuse', targetPath: selectedItem.path },
-                    '🔓 已解除熔断！',
-                    ['#facc15', '#ffffff'],
-                  )
-                }
-              >
-                🔓 解除熔断
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className="hf-btn is-sm is-primary"
-                  disabled={busyKey === selectedItem.path}
-                  onClick={() =>
-                    void runAction(
-                      selectedItem.path,
-                      { action: 'fix', targetPath: selectedItem.path },
-                      '🪓 乐高农夫出发！',
-                      ['#f97316', '#facc15'],
-                    )
-                  }
-                >
-                  🪓 派农夫
-                </button>
-                <button
-                  type="button"
-                  className="hf-btn is-sm is-info"
-                  disabled={busyKey === selectedItem.path}
-                  onClick={() =>
-                    void runAction(
-                      selectedItem.path,
-                      { action: 'verify', targetPath: selectedItem.path },
-                      '💧 验收中！',
-                      ['#38bdf8', '#ffffff'],
-                    )
-                  }
-                >
-                  💧 验收
-                </button>
-                <button
-                  type="button"
-                  className="hf-btn is-sm"
-                  disabled={busyKey === selectedItem.path}
-                  onClick={() =>
-                    void runAction(
-                      selectedItem.path,
-                      { action: 'harvest', targetPath: selectedItem.path },
-                      '🌾 已收获！',
-                      ['#facc15', '#4ade80'],
-                    )
-                  }
-                >
-                  🌾 收获
-                </button>
-              </>
-            )}
+            ) : null}
 
             {selectedItem.kind === 'bug' && selectedItem.stage === 'active' ? (
               <button
@@ -1867,7 +2007,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
                 className="hf-btn is-sm is-info"
                 onClick={() => openAgentSession(selectedItem.sessionId!)}
               >
-                💬 打开会话
+                💬 小人会话
               </button>
             ) : null}
           </div>
@@ -1878,7 +2018,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
       {logOpen ? (
         <aside className="hf-log-popover">
           <div className="hf-modal-head" style={{ padding: '8px 12px' }}>
-            <strong style={{ fontSize: 12 }}>📜 乐高农场实时日志（{state.logs.length}）</strong>
+            <strong style={{ fontSize: 12 }}>📜 乐高世界实时日志（{state.logs.length}）</strong>
             <button type="button" className="hf-icon-btn" onClick={() => setLogOpen(false)}>
               ✕
             </button>
@@ -1886,7 +2026,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
           <div className="hf-log-list">
             {state.logs.length === 0 ? (
               <div className="hf-muted" style={{ padding: 12, textAlign: 'center' }}>
-                暂无记录，点选乐高积木开始干活吧！
+                暂无记录，右键任意虫子/建筑即可自动孵化小人开工！
               </div>
             ) : (
               state.logs.map((log) => (
@@ -1908,39 +2048,45 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
         </aside>
       ) : null}
 
-      {/* 底部悬浮乐高道具栏 + 实时跑马灯 */}
+      {/* 底部居中：街区飞越导航条 + 快捷新建 + 实时日志跑马灯 */}
       <div className="hf-bottom-dock">
         <button
           type="button"
           className="hf-ticker"
-          title="点击查看完整农场日志"
+          title="点击查看完整运行日志"
           onClick={() => setLogOpen((v) => !v)}
         >
-          <span>{activeToolMeta.emoji}</span>
+          <span>📡</span>
           <span className="hf-ticker-text">
-            {latestLog ? latestLog.text : `${activeToolMeta.label}：${activeToolMeta.hint}`}
+            {latestLog ? latestLog.text : '右键任意地块一键派小人（自动孵化内部 Agent） · 点击雷达小地图飞越街区'}
           </span>
           <span className="hf-muted">日志 ({state.logs.length})</span>
         </button>
 
-        <nav className="hf-hotbar" aria-label="乐高农场道具栏">
-          {TOOLS.map((t) => (
+        <nav className="hf-district-bar" aria-label="街区快速飞越">
+          {sceneMeta.districts.map((d) => (
             <button
-              key={t.id}
+              key={d.id}
               type="button"
-              className={`hf-slot${tool === t.id ? ' is-equipped' : ''}`}
-              title={`${t.label}（快捷键 ${t.key}）：${t.hint}`}
-              onClick={() => setTool(t.id)}
+              className={`hf-district-btn${activeDistrict === d.id ? ' is-active' : ''}`}
+              onClick={() => flyToDistrict(d)}
             >
-              <span className="hf-slot-key">{t.key}</span>
-              <span className="hf-slot-emoji">{t.emoji}</span>
-              <span className="hf-slot-label">{t.label}</span>
+              <span>{d.emoji}</span>
+              <span>{d.label}</span>
+              <span className="hf-district-count">{d.count}</span>
             </button>
           ))}
+          <span className="hf-district-sep" />
+          <button type="button" className="hf-district-btn" onClick={() => setPlantKind('issue')}>
+            <span>+ 建任务</span>
+          </button>
+          <button type="button" className="hf-district-btn" onClick={() => setPlantKind('bug')}>
+            <span>+ 报虫</span>
+          </button>
         </nav>
       </div>
 
-      {/* 播种 / 报虫 / 挖水井弹窗 */}
+      {/* 新建任务 / 报虫 / 挖水井弹窗 */}
       {plantKind ? (
         <PlantModal
           initialKind={plantKind}
@@ -1948,7 +2094,7 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
           onClose={() => setPlantKind(null)}
           onPlanted={(msg) => {
             spawnPop('hud', msg, 'good')
-            burstBricks('barn', ['#4ade80', '#facc15', '#38bdf8'], 20)
+            burstBricks('barn', ['#34d399', '#ffd166', '#22d3ee'], 20)
             void refresh(false)
           }}
         />

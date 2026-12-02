@@ -73,6 +73,13 @@ export async function dispatchFarmAction(
   return readJson(res)
 }
 
+export async function spawnFarmAgent(
+  role: 'scout' | 'fixer' | 'verifier' | 'harvester',
+  fresh = false,
+): Promise<{ ok: boolean; message: string; sessionId?: string }> {
+  return dispatchFarmAction({ action: 'spawn-agent', role, note: fresh ? 'new' : undefined })
+}
+
 export async function applyFarmStarterPreset(): Promise<{ created: string[]; state: FarmStatePayload }> {
   const res = await fetch('/api/happy-farm/preset', { method: 'POST' })
   return readJson(res)

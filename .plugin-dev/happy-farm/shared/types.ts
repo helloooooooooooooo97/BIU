@@ -197,7 +197,7 @@ export const DEFAULT_TOOL_PLUGINS = [
 export function createDefaultFarmConfig(): FarmConfig {
   return {
     v: 2,
-    mode: 'manual',
+    mode: 'semi-auto',
     project: {
       name: '',
       cwd: '',
@@ -300,6 +300,13 @@ export type FarmTagOption = {
   stampCount: number
 }
 
+export type FarmActiveTask = {
+  path: string
+  role: FarmerRole
+  agentId: string
+  startedAt: number
+}
+
 export type FarmStatePayload = {
   config: FarmConfig
   tagsReady: boolean
@@ -313,18 +320,20 @@ export type FarmStatePayload = {
   logs: FarmActivityLog[]
   runtime: {
     activeLocks: string[]
+    activeTasks?: FarmActiveTask[]
     mode: AutomationMode
     nextScoutAt: number | null
     fusedCount: number
   }
 }
 
-export type FarmDispatchAction = 'scout' | 'fix' | 'verify' | 'harvest' | 'reset-fuse' | 'run-perf'
+export type FarmDispatchAction = 'scout' | 'fix' | 'verify' | 'harvest' | 'reset-fuse' | 'run-perf' | 'spawn-agent'
 
 export type FarmDispatchRequest = {
   action: FarmDispatchAction
   targetPath?: string
   kind?: FarmItemKind
+  role?: FarmerRole
   agentId?: string
   note?: string
   spawnBugOnFail?: boolean
