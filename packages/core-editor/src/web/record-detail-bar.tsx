@@ -109,15 +109,15 @@ export function RecordDetailBar({
   const listedPropViews = catalog.propViews
   const listedContentViews = catalog.views
   const ui = useDatabaseUi()
-  useSyncExternalStore(
+  const uiKey = useSyncExternalStore(
     (fn) => (ui ? ui.subscribe(fn) : () => undefined),
     () =>
       ui
         ? `${ui.contentViews(path).map((item) => item.id).join(',')}|${ui.detailTools(path).sorts?.length ?? 0}|${ui.detailTools(path).filters?.length ?? 0}|${ui.detailTools(path).Search ? 1 : 0}`
         : '',
   )
-  const registeredModes = ui?.contentViews(path) ?? EDITOR_CONTENT_VIEWS
-  const detailTools = ui ? ui.detailTools(path) : EDITOR_DETAIL_TOOLS
+  const registeredModes = ui && uiKey !== null ? ui.contentViews(path) : EDITOR_CONTENT_VIEWS
+  const detailTools = ui && uiKey !== null ? ui.detailTools(path) : EDITOR_DETAIL_TOOLS
   const [open, setOpen] = useState<string | null>(null)
   const [settingsTab, setSettingsTab] = useState<DetailSettingsTab>('view')
   const [openAcc, setOpenAcc] = useState<'content' | 'prop' | null>(null)

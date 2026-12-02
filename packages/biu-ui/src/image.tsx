@@ -153,8 +153,8 @@ function ImageRoot({
   fallback?: ReactNode
 }) {
   const group = useContext(PreviewGroupContext)
-  useSyncExternalStore(subscribeWorkspaceEndpoint, getWorkspaceEndpoint, getWorkspaceEndpoint)
-  const resolvedSrc = src ? resolveAssetUrl(src) : src
+  const workspaceEndpoint = useSyncExternalStore(subscribeWorkspaceEndpoint, getWorkspaceEndpoint, getWorkspaceEndpoint)
+  const resolvedSrc = src && workspaceEndpoint ? resolveAssetUrl(src) : src
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>(resolvedSrc ? 'loading' : 'error')
   const [soloOpen, setSoloOpen] = useState(false)
   const [zoomed, setZoomed] = useState(false)

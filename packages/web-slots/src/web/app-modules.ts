@@ -92,15 +92,15 @@ export class AppModulesService extends Service {
 
 export function bindAppModules(source: AppModulesService) {
   return function useAppModules(): AppModule[] {
-    useSyncExternalStore(source.subscribe, source.version, source.version)
-    return source.list()
+    const version = useSyncExternalStore(source.subscribe, source.version, source.version)
+    return version >= 0 ? source.list() : []
   }
 }
 
 export function bindAppModulesNavReady(source: AppModulesService) {
   return function useAppModulesNavReady(): boolean {
-    useSyncExternalStore(source.subscribe, source.version, source.version)
-    return source.isNavReady()
+    const version = useSyncExternalStore(source.subscribe, source.version, source.version)
+    return version >= 0 ? source.isNavReady() : false
   }
 }
 

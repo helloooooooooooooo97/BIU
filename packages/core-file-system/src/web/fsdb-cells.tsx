@@ -381,7 +381,7 @@ export function DefaultCell({
     return <ActionCell field={field} fieldKey={fieldKey ?? ''} onRun={onRun} />
   }
   if (catalogKey && record && collectionPath) {
-    const option = selectedViewCatalogOption(collectionPath, record, catalogKey)
+    const option = catalogTick !== null ? selectedViewCatalogOption(collectionPath, record, catalogKey) : null
     if (!option) return null
     if (plain) return <span className="fsdb-select-text">{option.name}</span>
     return (

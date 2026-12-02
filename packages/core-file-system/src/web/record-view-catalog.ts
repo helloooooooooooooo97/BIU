@@ -179,8 +179,10 @@ export function subscribeRecordViewCatalog(fn: () => void) {
 }
 
 export function useRecordViewCatalog(collectionPath: string, recordId: string) {
-  useSyncExternalStore(subscribeRecordViewCatalog, () => seq)
-  return getRecordViewCatalog(collectionPath, recordId)
+  const version = useSyncExternalStore(subscribeRecordViewCatalog, () => seq)
+  return version >= 0
+    ? getRecordViewCatalog(collectionPath, recordId)
+    : ({ views: [], propViews: [] } as unknown as ReturnType<typeof getRecordViewCatalog>)
 }
 
 export function emitViewCatalogChange(collectionPath: string, recordId: string) {

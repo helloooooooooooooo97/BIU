@@ -44,8 +44,8 @@ function TagColumnPackRow({
   filterQuery?: string
 }) {
   const [open, setOpen] = useState(defaultOpen)
-  useSyncExternalStore(subscribeTagChrome, tagCatalogRevision)
-  const tone = schemaTagTone(pack.id)
+  const tagRev = useSyncExternalStore(subscribeTagChrome, tagCatalogRevision)
+  const tone = tagRev >= 0 ? schemaTagTone(pack.id) : undefined
   const allLive = pack.fields.filter((field) => !field.deleted)
   const allKeys = allLive.map((field) => tagFlatColumnKey(pack.id, field.key))
   const q = filterQuery.trim()

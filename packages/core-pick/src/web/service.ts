@@ -174,12 +174,20 @@ export function usePickState(pick?: PickService) {
     [active],
   )
   const getSnapshot = useCallback(() => active?.version() ?? 0, [active])
-  useSyncExternalStore(subscribe, getSnapshot, ZERO_PICK_VERSION)
-  return {
-    picking: active?.picking ?? false,
-    refs: active?.refs ?? [],
-    hover: active?.hover ?? null,
-    marquee: active?.marquee ?? null,
-    marqueeHits: active?.marqueeHits ?? [],
-  }
+  const version = useSyncExternalStore(subscribe, getSnapshot, ZERO_PICK_VERSION)
+  return version >= 0
+    ? {
+        picking: active?.picking ?? false,
+        refs: active?.refs ?? [],
+        hover: active?.hover ?? null,
+        marquee: active?.marquee ?? null,
+        marqueeHits: active?.marqueeHits ?? [],
+      }
+    : {
+        picking: false,
+        refs: [],
+        hover: null,
+        marquee: null,
+        marqueeHits: [],
+      }
 }

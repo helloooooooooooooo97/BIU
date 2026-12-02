@@ -30,10 +30,10 @@ export function LayoutPrefsMenu({
   onChange?: (patch: Partial<PagePrefs>) => void
 }) {
   const apply = onChange ?? persistPagePrefs
-  useSyncExternalStore(subscribePageWidth, getPageWidthVersion, () => 0)
-  useSyncExternalStore(subscribeTheme, getThemeVersion, () => 0)
-  const live = onChange ? prefs : getPagePrefs()
-  const theme = readTheme()
+  const pageWidthVersion = useSyncExternalStore(subscribePageWidth, getPageWidthVersion, () => 0)
+  const themeVersion = useSyncExternalStore(subscribeTheme, getThemeVersion, () => 0)
+  const live = onChange ? prefs : (pageWidthVersion >= 0 ? getPagePrefs() : prefs)
+  const theme = themeVersion >= 0 ? readTheme() : 'light'
   const pickTheme = (next: ThemeMode) => {
     applyTheme(next)
     void persistTheme(next).catch(() => {})

@@ -3014,9 +3014,9 @@ export function CollectionBrowser({
       window.removeEventListener(FSDB_CHANGE_EVENT, onChange)
     }
   }, [sheet, collectionPath, activeViewId])
-  useSyncExternalStore(subscribePageWidth, getPageWidthVersion, () => 0)
-  const pageWidth = getPageWidth()
-  const pagePrefs = getPagePrefs()
+  const pageWidthVersion = useSyncExternalStore(subscribePageWidth, getPageWidthVersion, () => 0)
+  const pageWidth = pageWidthVersion >= 0 ? getPageWidth() : 'max'
+  const pagePrefs = pageWidthVersion >= 0 ? getPagePrefs() : ({} as ReturnType<typeof getPagePrefs>)
 
   const liveViewLabel = activeView?.name?.trim() || title
   const liveViewEmoji = viewEmoji || activeView?.emoji || ''

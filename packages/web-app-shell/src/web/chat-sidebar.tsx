@@ -776,7 +776,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   )
 
   const workbenchState = useWorkbenchState()
-  useSyncExternalStore(subscribeInspectorCaptions, getInspectorCaptionVersion, () => 0)
+  const captionVersion = useSyncExternalStore(subscribeInspectorCaptions, getInspectorCaptionVersion, () => 0)
   const [editingWorkbenchId, setEditingWorkbenchId] = useState<string | null>(null)
   const [editingWorkbenchDraft, setEditingWorkbenchDraft] = useState('')
   const [sidebarTabDrag, setSidebarTabDrag] = useState<{ wbId: string; sourceId: string } | null>(null)
@@ -1214,8 +1214,8 @@ export const ChatSidebar = memo(function ChatSidebar({
                     <SidebarFold open={wbExpanded} className="sidebar-session-list min-w-0">
                       <div className="flex min-w-0 flex-col pl-[11px]" data-testid={`sidebar-workbench-tabs-${wb.id}`}>
                         {openedTabs.map((paneId, tabIdx) => {
-                          const tabLabel = workbenchTabLabel(paneId)
-                          const tabCaption = workbenchTabCaption(paneId)
+                          const tabLabel = captionVersion >= 0 ? workbenchTabLabel(paneId) : ''
+                          const tabCaption = captionVersion >= 0 ? workbenchTabCaption(paneId) : undefined
                           const isTabPinned = pinnedTabSet.has(paneId)
                           const isTabActive = isActive && activeTabId === paneId
                           const hasPinnedAndRegular =

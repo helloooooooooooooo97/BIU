@@ -161,6 +161,7 @@ export class ShellDataStore {
   private dbPathSubBound = false
   private paneMenuSubBound = false
   private pageWidthSubBound = false
+  private snapshot: ShellDataBridge = { ...this.current }
   private version = 0
   private readonly bridgeSubs = new Set<() => void>()
 
@@ -173,7 +174,10 @@ export class ShellDataStore {
 
   readonly getBridgeVersion = () => this.version
 
+  readonly getBridgeSnapshot = () => this.snapshot
+
   private emitBridgeChange() {
+    this.snapshot = { ...this.current }
     this.version += 1
     for (const fn of this.bridgeSubs) fn()
   }
@@ -405,9 +409,8 @@ export function useShellDataStore(): ShellDataStore {
 function useSubscribedBridge(): ShellDataBridge {
   const store = useShellDataStore()
   const subscribe = useCallback((fn: () => void) => store.subscribeBridge(fn), [store])
-  const getSnapshot = useCallback(() => store.getBridgeVersion(), [store])
-  useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-  return store.current
+  const getSnapshot = useCallback(() => store.getBridgeSnapshot(), [store])
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
 /**
