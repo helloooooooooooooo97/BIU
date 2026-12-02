@@ -1,4 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { ActivationScopeCell } from '@biu/biu-ui/activation-scope-cell'
 import { actionTone } from '@biu/biu-ui/tag-chip'
 import { useRef, useState, type ChangeEvent } from 'react'
@@ -106,7 +107,7 @@ function SkillLibraryView({ rows, onOpen }: FsViewProps) {
       const body = await response.json() as { ok?: boolean; id?: string; error?: string }
       if (!response.ok || !body.ok) throw new Error(body.error || `HTTP ${response.status}`)
       setMessage(`已导入 ${body.id || 'Skill'}`)
-      window.dispatchEvent(new CustomEvent('fsdb:change'))
+      emitAppEvent('fsdb:change')
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error))
     } finally {

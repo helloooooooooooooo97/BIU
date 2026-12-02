@@ -1,4 +1,5 @@
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 
 export type ThemeMode = 'light' | 'dark'
 export type ThemeAccent = 'blue' | 'purple' | 'green' | 'orange' | 'pink' | 'red'
@@ -171,6 +172,16 @@ export const APPEARANCE_PRESETS: ReadonlyArray<AppearancePreset> = [
   },
 ]
 
+export type ThemeSnapshot = {
+  mode: ThemeMode
+  accent: ThemeAccent
+  layout: ShellLayoutMode
+  surface: ThemeSurface
+  ambientTint: AmbientTint
+  density: UiDensity
+  font: UiFont
+}
+
 let current: ThemeMode | null = null
 let currentAccent: ThemeAccent | null = null
 let currentLayout: ShellLayoutMode | null = null
@@ -178,12 +189,32 @@ let currentSurface: ThemeSurface | null = null
 let currentAmbientTint: AmbientTint | null = null
 let currentDensity: UiDensity | null = null
 let currentFont: UiFont | null = null
-let themeVersion = 0
-const themeListeners = new Set<() => void>()
+
+function buildThemeSnapshot(): ThemeSnapshot {
+  return {
+    mode: readTheme(),
+    accent: readAccent(),
+    layout: readLayout(),
+    surface: readSurface(),
+    ambientTint: readAmbientTint(),
+    density: readDensity(),
+    font: readFont(),
+  }
+}
+
+const themeStore = createExternalStore<ThemeSnapshot>(() => buildThemeSnapshot(), {
+  equals: (a, b) =>
+    a.mode === b.mode &&
+    a.accent === b.accent &&
+    a.layout === b.layout &&
+    a.surface === b.surface &&
+    a.ambientTint === b.ambientTint &&
+    a.density === b.density &&
+    a.font === b.font,
+})
 
 function emitThemeChange() {
-  themeVersion += 1
-  for (const listener of themeListeners) listener()
+  themeStore.reset(buildThemeSnapshot())
 }
 
 function normalizeTheme(value: unknown): ThemeMode | null {
@@ -215,14 +246,19 @@ function normalizeFont(value: unknown): UiFont | null {
 }
 
 export function subscribeTheme(listener: () => void) {
-  themeListeners.add(listener)
-  return () => {
-    themeListeners.delete(listener)
-  }
+  return themeStore.subscribe(listener)
 }
 
 export function getThemeVersion() {
-  return themeVersion
+  return themeStore.getVersion()
+}
+
+export function getThemeSnapshot(): ThemeSnapshot {
+  return themeStore.getSnapshot()
+}
+
+export function useThemeSnapshot(): ThemeSnapshot {
+  return themeStore.useSnapshot()
 }
 
 export function readTheme(): ThemeMode {
@@ -490,13 +526,13 @@ export function applyAppearancePreset(
   })
 }
 
-export function activeAppearancePresetId(): string | null {
-  const mode = readTheme()
-  const surface = readSurface()
-  const accent = readAccent()
-  const ambientTint = readAmbientTint()
-  const font = readFont()
-  const density = readDensity()
+export function activeAppearancePresetId(snap?: ThemeSnapshot): string | null {
+  const mode = snap?.mode ?? readTheme()
+  const surface = snap?.surface ?? readSurface()
+  const accent = snap?.accent ?? readAccent()
+  const ambientTint = snap?.ambientTint ?? readAmbientTint()
+  const font = snap?.font ?? readFont()
+  const density = snap?.density ?? readDensity()
   const hit = APPEARANCE_PRESETS.find(
     (item) =>
       item.mode === mode &&
@@ -509,15 +545,15 @@ export function activeAppearancePresetId(): string | null {
   return hit ? hit.id : null
 }
 
-export function isDefaultAppearance(): boolean {
+export function isDefaultAppearance(snap?: ThemeSnapshot): boolean {
   return (
-    readTheme() === 'light' &&
-    readSurface() === 'clean' &&
-    readAccent() === 'blue' &&
-    readAmbientTint() === 'off' &&
-    readDensity() === 'comfortable' &&
-    readFont() === 'sans' &&
-    readLayout() === 'inspector-left'
+    (snap?.mode ?? readTheme()) === 'light' &&
+    (snap?.surface ?? readSurface()) === 'clean' &&
+    (snap?.accent ?? readAccent()) === 'blue' &&
+    (snap?.ambientTint ?? readAmbientTint()) === 'off' &&
+    (snap?.density ?? readDensity()) === 'comfortable' &&
+    (snap?.font ?? readFont()) === 'sans' &&
+    (snap?.layout ?? readLayout()) === 'inspector-left'
   )
 }
 

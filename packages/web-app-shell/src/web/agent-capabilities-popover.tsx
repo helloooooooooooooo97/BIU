@@ -1,4 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
 import {
   AcademicCapIcon,
@@ -132,9 +133,7 @@ export function AgentCapabilitiesPanel({
 
   useEffect(() => {
     if (!active) return
-    const onDbChange = () => void load()
-    window.addEventListener('fsdb:change', onDbChange)
-    return () => window.removeEventListener('fsdb:change', onDbChange)
+    return onAppEvent('fsdb:change', () => void load())
   }, [active, load])
 
   if (!sessionId) return null
@@ -162,7 +161,7 @@ export function AgentCapabilitiesPanel({
       const body = (await res.json().catch(() => ({}))) as { error?: string }
       if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
       await load()
-      window.dispatchEvent(new CustomEvent('fsdb:change'))
+      emitAppEvent('fsdb:change')
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -221,11 +220,7 @@ export function AgentCapabilitiesPanel({
           title={tab === 'mcp' ? '前往管理 MCP' : '前往管理技能'}
           onClick={() => {
             onNavigateAway?.()
-            window.dispatchEvent(
-              new CustomEvent('biu:inspector-reveal', {
-                detail: { collection: tab === 'mcp' ? '/mcp' : '/skills', unique: true },
-              }),
-            )
+            emitAppEvent('biu:inspector-reveal', { collection: tab === 'mcp' ? '/mcp' : '/skills', unique: true })
           }}
         >
           <span>管理</span>

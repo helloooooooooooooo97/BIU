@@ -1,4 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { useEffect, useState } from 'react'
 import {
   ArrowsPointingOutIcon,
@@ -39,7 +40,7 @@ async function writeBlockTitle(id: string, title: string) {
   })
   const body = (await res.json()) as { error?: string }
   if (!res.ok) throw new Error(body.error || res.statusText)
-  window.dispatchEvent(new Event('fsdb:change'))
+  emitAppEvent('fsdb:change')
 }
 
 export function openSourcePage(pageId: string) {

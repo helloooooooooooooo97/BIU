@@ -19,7 +19,7 @@ describe('React 19 Compiler compatibility for external-store hooks', () => {
   it('includes the useSyncExternalStore version in useSlotEntries memo guard', () => {
     const code = compileWithReact19('./use-slots.ts')
     expect(code).toMatch(/useSyncExternalStore\(/)
-    // Memo guard around slots.list(name) MUST include `version` so late plugin slot fills are not frozen to []
+    // Memo guard around slots.snapshot/list(name) MUST include `version` so late plugin slot fills are not frozen to []
     expect(code).toMatch(/\$\[\d+\]\s*!==\s*version[\s\S]*slots\.list\(name\)/)
   })
 

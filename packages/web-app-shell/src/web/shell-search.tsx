@@ -1,4 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { startTransition, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -210,11 +211,10 @@ function viewOpenTarget(hit: { kind: SearchKind; id: string; record?: Record<str
 /** Enter：右侧检查器打开，不改路由、不换主 Session。 */
 export function openSearchHit(hit: { kind: SearchKind; id: string; record?: Record<string, unknown> }) {
   const view = viewOpenTarget(hit)
-  window.dispatchEvent(
-    new CustomEvent('biu:inspector-reveal', {
-      detail: { ...(view ?? { collection: searchCollection(hit.kind), recordId: hit.id }), unique: true },
-    }),
-  )
+  emitAppEvent('biu:inspector-reveal', {
+    ...(view ?? { collection: searchCollection(hit.kind), recordId: hit.id }),
+    unique: true,
+  })
 }
 
 /** Shift+Enter：左侧主区打开并改路由；只有会话会换成主 Session。 */
@@ -335,7 +335,7 @@ function HitActions({ hit }: { hit: SearchHit }) {
         }),
       })
       if (!res.ok) return
-      window.dispatchEvent(new Event('fsdb:change'))
+      emitAppEvent('fsdb:change')
     } finally {
       acting.current = false
     }
@@ -460,9 +460,7 @@ export function ShellSearchPanel({
   }, [focusSeq])
 
   useEffect(() => {
-    const onChange = () => setReloadSeq((seq) => seq + 1)
-    window.addEventListener('fsdb:change', onChange)
-    return () => window.removeEventListener('fsdb:change', onChange)
+    return onAppEvent('fsdb:change', () => setReloadSeq((seq) => seq + 1))
   }, [])
 
   const deferredQuery = useDeferredValue(query)

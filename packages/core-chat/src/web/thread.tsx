@@ -1,4 +1,5 @@
 import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { onAppEvent } from '@biu/biu-ui/app-events'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -777,8 +778,7 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
       setRevealStart((start) => Math.min(start, idx))
       setOutlineJump((value) => value + 1)
     }
-    window.addEventListener('biu:chat-outline-go', onGo)
-    return () => window.removeEventListener('biu:chat-outline-go', onGo)
+    return onAppEvent('biu:chat-outline-go', (_detail, event) => onGo(event))
   }, [nodes])
 
   useLayoutEffect(() => {

@@ -1,4 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { ActivationScopeCell } from '@biu/biu-ui/activation-scope-cell'
 import { actionTone } from '@biu/biu-ui/tag-chip'
 import { CellMulti } from '@biu/biu-ui/db-ui'
@@ -45,7 +46,7 @@ async function patchMcp(id: string, content: Record<string, unknown>) {
   })
   const body = (await res.json()) as { error?: string }
   if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
-  window.dispatchEvent(new Event('fsdb:change'))
+  emitAppEvent('fsdb:change')
 }
 
 function FilterCell({ field, value, record }: FsCellProps) {

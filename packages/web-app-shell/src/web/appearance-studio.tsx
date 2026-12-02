@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore, type MouseEvent } from 'react'
+import { useState, type MouseEvent } from 'react'
 import './appearance-studio.css'
 import { ArrowPathIcon, CheckIcon, SparklesIcon } from '@heroicons/react/16/solid'
 import {
@@ -18,18 +18,10 @@ import {
   applyLayout,
   applySurface,
   applyTheme,
-  getThemeVersion,
   isDefaultAppearance,
-  readAccent,
-  readAmbientTint,
-  readDensity,
-  readFont,
-  readLayout,
-  readSurface,
-  readTheme,
   resetAppearance,
   runAppearanceTransition,
-  subscribeTheme,
+  useThemeSnapshot,
   type AmbientTint,
   type AppearancePreset,
   type ShellLayoutMode,
@@ -82,16 +74,16 @@ const SURFACE_PREVIEW_PALETTE: Record<
 }
 
 export function AppearanceStudioSection() {
-  const themeVersion = useSyncExternalStore(subscribeTheme, getThemeVersion, () => 0)
-  const theme = themeVersion >= 0 ? readTheme() : 'light'
-  const accent = themeVersion >= 0 ? readAccent() : 'graphite'
-  const layout = themeVersion >= 0 ? readLayout() : 'inspector-left'
-  const surface = themeVersion >= 0 ? readSurface() : 'clean'
-  const ambientTint = themeVersion >= 0 ? readAmbientTint() : 'off'
-  const density = themeVersion >= 0 ? readDensity() : 'comfortable'
-  const font = themeVersion >= 0 ? readFont() : 'sans'
-  const activePresetId = themeVersion >= 0 ? activeAppearancePresetId() : null
-  const isDefault = themeVersion >= 0 ? isDefaultAppearance() : true
+  const snap = useThemeSnapshot()
+  const theme = snap.mode
+  const accent = snap.accent
+  const layout = snap.layout
+  const surface = snap.surface
+  const ambientTint = snap.ambientTint
+  const density = snap.density
+  const font = snap.font
+  const activePresetId = activeAppearancePresetId(snap)
+  const isDefault = isDefaultAppearance(snap)
   const [hoveredPreset, setHoveredPreset] = useState<AppearancePreset | null>(null)
 
   const previewMode: ThemeMode = hoveredPreset?.mode ?? theme

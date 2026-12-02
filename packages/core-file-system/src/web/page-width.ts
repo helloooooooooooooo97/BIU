@@ -1,6 +1,8 @@
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { KeyedSingleflight, registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 import { PAGE_PREFS_EVENT } from './fsdb-events.ts'
 
 export type PageWidth = 'max' | 'full'
@@ -115,46 +117,56 @@ async function postPagePrefs(next: PagePrefs) {
   if (!res.ok) throw new Error(`pagePrefs persist failed: ${res.status}`)
 }
 
-let prefs: PagePrefs = typeof localStorage === 'undefined' ? { ...DEFAULT_PREFS } : readCachedPagePrefs()
-let pageWidthVersion = 0
-let prefsWriteGen = 0
-const listeners = new Set<() => void>()
-
-function emit() {
-  pageWidthVersion += 1
-  applyPagePrefs(prefs)
-  for (const fn of listeners) fn()
+function samePagePrefs(a: PagePrefs, b: PagePrefs) {
+  return (
+    a.wide === b.wide &&
+    a.outlineExpand === b.outlineExpand &&
+    a.outlinePin === b.outlinePin &&
+    a.navPin === b.navPin &&
+    a.bodySize === b.bodySize &&
+    a.bodyGap === b.bodyGap
+  )
 }
 
+const pagePrefsStore = createExternalStore<PagePrefs>(
+  typeof localStorage === 'undefined' ? { ...DEFAULT_PREFS } : readCachedPagePrefs(),
+  { equals: samePagePrefs },
+)
+let prefsWriteGen = 0
+
 function commit(next: PagePrefs) {
-  if (JSON.stringify(next) === JSON.stringify(prefs)) return
-  prefs = next
+  if (samePagePrefs(next, pagePrefsStore.getSnapshot())) return
   writeCachedPagePrefs(next)
   applyPagePrefs(next)
-  if (typeof window !== 'undefined') window.dispatchEvent(new Event(PAGE_PREFS_EVENT))
-  emit()
+  emitAppEvent(PAGE_PREFS_EVENT)
+  pagePrefsStore.set(next)
 }
 
 export function getPagePrefs() {
-  return prefs
+  return pagePrefsStore.getSnapshot()
 }
 
-export function getPageWidth() {
-  return prefs.wide ? 'full' : 'max'
+export function getPageWidth(): PageWidth {
+  return pagePrefsStore.getSnapshot().wide ? 'full' : 'max'
 }
 
 export function getPageWidthVersion() {
-  return pageWidthVersion
+  return pagePrefsStore.getVersion()
 }
 
 export function subscribePageWidth(fn: () => void) {
-  listeners.add(fn)
-  return () => {
-    listeners.delete(fn)
-  }
+  return pagePrefsStore.subscribe(fn)
 }
 
-export function applyPagePrefs(next = prefs) {
+export function usePagePrefs(): PagePrefs {
+  return pagePrefsStore.useSnapshot()
+}
+
+export function usePageWidth(): PageWidth {
+  return pagePrefsStore.useSnapshot((state) => (state.wide ? 'full' : 'max'))
+}
+
+export function applyPagePrefs(next = pagePrefsStore.getSnapshot()) {
   if (typeof document === 'undefined') return
   const root = document.documentElement
   root.dataset.widePage = next.wide ? '1' : '0'
@@ -166,9 +178,10 @@ export function applyPagePrefs(next = prefs) {
 }
 
 export async function persistPagePrefs(patch: Partial<PagePrefs>) {
-  const next = parsePagePrefs({ ...prefs, ...patch }, prefs)
-  if (JSON.stringify(next) === JSON.stringify(prefs)) return prefs
-  const previous = prefs
+  const cur = pagePrefsStore.getSnapshot()
+  const next = parsePagePrefs({ ...cur, ...patch }, cur)
+  if (samePagePrefs(next, cur)) return cur
+  const previous = cur
   prefsWriteGen += 1
   const gen = prefsWriteGen
   commit(next)
@@ -179,7 +192,7 @@ export async function persistPagePrefs(patch: Partial<PagePrefs>) {
     throw error
   }
   if (gen !== prefsWriteGen) return getPagePrefs()
-  return prefs
+  return pagePrefsStore.getSnapshot()
 }
 
 export function persistPageWidth(next: PageWidth) {
@@ -192,12 +205,13 @@ export async function hydratePagePrefs() {
     const data = await getWorkspaceProfile()
     if (gen !== prefsWriteGen) return getPagePrefs()
     if (!data) return getPagePrefs()
+    const cur = pagePrefsStore.getSnapshot()
     if (data.pagePrefs && typeof data.pagePrefs === 'object') {
-      commit(parsePagePrefs(data.pagePrefs, prefs))
-      return prefs
+      commit(parsePagePrefs(data.pagePrefs, cur))
+      return pagePrefsStore.getSnapshot()
     }
-    void postPagePrefs(prefs).catch(() => undefined)
-    return prefs
+    void postPagePrefs(cur).catch(() => undefined)
+    return cur
   } catch {
     return getPagePrefs()
   }

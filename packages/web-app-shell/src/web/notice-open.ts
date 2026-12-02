@@ -1,3 +1,5 @@
+import { emitAppEvent } from '@biu/biu-ui/app-events'
+
 export type NoticeClickRow = {
   id: string
   kind?: string
@@ -65,11 +67,7 @@ export function noticeOpenHref(row: NoticeClickRow) {
 }
 
 export function revealInspectorRecord(collection: string, recordId: string) {
-  window.dispatchEvent(
-    new CustomEvent('biu:inspector-reveal', {
-      detail: { collection, recordId, unique: true },
-    }),
-  )
+  emitAppEvent('biu:inspector-reveal', { collection, recordId, unique: true })
 }
 
 /** 会话/频道通知跳转到主区；记录与通知详情统一在右侧检查器打开（独立数据页已下线）。 */

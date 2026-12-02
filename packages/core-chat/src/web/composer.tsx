@@ -1,5 +1,6 @@
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { onAppEvent, onAppEvents } from '@biu/biu-ui/app-events'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { ArrowUpIcon, ChevronDownIcon, FlagIcon, PauseIcon, PencilSquareIcon, PlayIcon, PlusIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { useLocation, useNavigate } from 'react-router-dom'
@@ -283,12 +284,10 @@ const ChatComposerCore = memo(function ChatComposerCore({
       setConfigOpen(false)
       setModelOpen(true)
     }
-    window.addEventListener('biu:open-model-config', openConfig)
-    window.addEventListener('biu:open-model-menu', openMenu)
-    return () => {
-      window.removeEventListener('biu:open-model-config', openConfig)
-      window.removeEventListener('biu:open-model-menu', openMenu)
-    }
+    return onAppEvents(['biu:open-model-config', 'biu:open-model-menu'], (type) => {
+      if (type === 'biu:open-model-config') openConfig()
+      else openMenu()
+    })
   }, [embed])
 
   function openModelConfig() {
@@ -376,11 +375,10 @@ const ChatComposerCore = memo(function ChatComposerCore({
     }
 
     reload()
-    const onConfigChanged = () => reload()
-    window.addEventListener('biu:chat-config-changed', onConfigChanged)
+    const off = onAppEvent('biu:chat-config-changed', () => reload())
     return () => {
       cancelled = true
-      window.removeEventListener('biu:chat-config-changed', onConfigChanged)
+      off()
     }
   }, [])
 
@@ -700,8 +698,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
     const onFocus = () => {
       focusComposerEditor(editorRef.current as unknown as Parameters<typeof focusComposerEditor>[0])
     }
-    window.addEventListener('biu:composer-focus', onFocus)
-    return () => window.removeEventListener('biu:composer-focus', onFocus)
+    return onAppEvent('biu:composer-focus', onFocus)
   }, [embed])
 
   useEffect(() => {

@@ -1,4 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { ReUI } from '@biu/reui'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { javascript } from '@codemirror/lang-javascript'
@@ -125,8 +126,7 @@ function useSandboxSource(
       if (nextEtag && nextEtag === etagRef.current) return
       setRev((n) => n + 1)
     }
-    window.addEventListener('biu:asset-changed', onAsset)
-    return () => window.removeEventListener('biu:asset-changed', onAsset)
+    return onAppEvent('biu:asset-changed', (_detail, event) => onAsset(event))
   }, [])
   const save = (next: string) => {
     setSource(next)
@@ -172,7 +172,7 @@ function useSandboxSource(
     })
     const data = (await res.json().catch(() => ({}))) as { error?: string }
     if (!res.ok) throw new Error(data.error || res.statusText)
-    window.dispatchEvent(new Event('fsdb:change'))
+    emitAppEvent('fsdb:change')
     return data
   }
   return { source, save, readData, writeData, record, patchData }

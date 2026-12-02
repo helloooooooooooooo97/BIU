@@ -1,4 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ChatPane, ChatStage } from '@biu/biu-ui/chat-pane'
@@ -233,10 +234,10 @@ export function SessionRecordChat({
         .then((body) => apply(body as { events?: unknown; busy?: unknown; hasMore?: unknown } | null))
         .catch(() => undefined)
     }
-    window.addEventListener('fsdb:detail-refresh', onRefresh)
+    const offRefresh = onAppEvent('fsdb:detail-refresh', (_detail, event) => onRefresh(event))
     return () => {
       ac.abort()
-      window.removeEventListener('fsdb:detail-refresh', onRefresh)
+      offRefresh()
     }
   }, [sessionId, value])
 
@@ -627,7 +628,7 @@ export function SessionRecordChat({
     const body = (await res.json().catch(() => ({}))) as { id?: string }
     const id = String(body.id ?? '').trim()
     if (!res.ok || !id) return
-    window.dispatchEvent(new Event('fsdb:change'))
+    emitAppEvent('fsdb:change')
     navigate(`/agents/${id}`)
   }, [navigate, sessionId])
 

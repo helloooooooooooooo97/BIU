@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import type { Context } from 'cordis'
 import { RenderBoundary } from '@biu/biu-ui'
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { useSlotEntries, type SlotsService } from '@biu/web-slots'
 import type { SlotProps } from '@biu/types/slots'
 import type { DatabaseUi } from '@biu/type-file-system/ui'
@@ -42,8 +43,8 @@ function resolveListing(extraId: string, items: StoreListing[]) {
 
 function dispatchOpenWorkbenchTab(tabId: string) {
   if (!tabId || typeof window === 'undefined') return
-  window.dispatchEvent(new Event('biu:workbench-open'))
-  window.dispatchEvent(new CustomEvent('biu:workbench-tab', { detail: tabId }))
+  emitAppEvent('biu:workbench-open')
+  emitAppEvent('biu:workbench-tab', tabId)
 }
 
 function resolveWorkbenchTabIdForPlugin(
@@ -89,10 +90,10 @@ function PluginWorkbenchTabsBridge(props: SlotProps) {
         })
     }
     load()
-    window.addEventListener('fsdb:change', load)
+    const off = onAppEvent('fsdb:change', load)
     return () => {
       cancelled = true
-      window.removeEventListener('fsdb:change', load)
+      off()
     }
   }, [legacyExtraIds])
 

@@ -1,12 +1,11 @@
-import { useState, useSyncExternalStore } from 'react'
+import { useState } from 'react'
 import { AdjustmentsHorizontalIcon, ChevronLeftIcon } from '@heroicons/react/16/solid'
 import { AnchorMenu } from '@biu/biu-ui/anchor-menu'
 import { LayoutPrefsMenu } from './layout-prefs-menu.tsx'
-import { getPagePrefs, getPageWidthVersion, subscribePageWidth } from './page-width.ts'
+import { usePagePrefs } from './page-width.ts'
 
 export function PaneConfigMenuItem() {
-  const pageWidthVersion = useSyncExternalStore(subscribePageWidth, getPageWidthVersion, () => 0)
-  const pagePrefs = pageWidthVersion >= 0 ? getPagePrefs() : ({} as ReturnType<typeof getPagePrefs>)
+  const pagePrefs = usePagePrefs()
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   return (
     <>

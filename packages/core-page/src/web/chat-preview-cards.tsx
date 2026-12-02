@@ -1,3 +1,4 @@
+import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -108,7 +109,7 @@ function ensurePreviewCacheEvents() {
   if (eventsBound || typeof window === 'undefined') return
   eventsBound = true
   const bump = () => invalidateChatPreviewCache()
-  window.addEventListener('fsdb:change', bump)
+  onAppEvent('fsdb:change', bump)
   onAppEvents(['biu:account-token', 'biu:workspace-profile'], bump)
 }
 
@@ -668,7 +669,7 @@ export async function grantRecordFromChat(payload: {
         })
         if (retryRes.ok) {
           if (typeof window !== 'undefined') {
-            window.dispatchEvent(new Event('fsdb:change'))
+            emitAppEvent('fsdb:change')
           }
           return
         }
@@ -679,7 +680,7 @@ export async function grantRecordFromChat(payload: {
     throw new Error(errMsg)
   }
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new Event('fsdb:change'))
+    emitAppEvent('fsdb:change')
   }
 }
 

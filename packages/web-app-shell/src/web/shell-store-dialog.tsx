@@ -1,4 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
@@ -357,11 +358,7 @@ export function ShellStoreDialog({
                   data-testid="store-open-collection"
                   onClick={() => {
                     onClose()
-                    window.dispatchEvent(
-                      new CustomEvent('biu:inspector-reveal', {
-                        detail: { collection: activeCategory.collectionPath, unique: true },
-                      }),
-                    )
+                    emitAppEvent('biu:inspector-reveal', { collection: activeCategory.collectionPath, unique: true })
                   }}
                 >
                   <span>管理列表</span>
@@ -455,11 +452,11 @@ export function ShellStoreDialog({
                         onClick={() => {
                           if (!activeCategory.collectionPath) return
                           onClose()
-                          window.dispatchEvent(
-                            new CustomEvent('biu:inspector-reveal', {
-                              detail: { collection: activeCategory.collectionPath, recordId: item.id, unique: true },
-                            }),
-                          )
+                          emitAppEvent('biu:inspector-reveal', {
+                            collection: activeCategory.collectionPath,
+                            recordId: item.id,
+                            unique: true,
+                          })
                         }}
                       >
                         <div className="flex w-full items-center justify-between gap-2">

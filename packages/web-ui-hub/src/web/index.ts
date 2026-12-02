@@ -1,5 +1,6 @@
 import type { Context, Fiber, Plugin } from 'cordis'
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { clientLog, clientLogErrorText } from '@biu/biu-ui/event-log'
 import {
   getPendingWorkspaceEndpointSync,
@@ -165,7 +166,7 @@ export function apply(ctx: Context) {
 
   function reportRuntimePluginFailed(id: string) {
     if (typeof window === 'undefined') return
-    window.dispatchEvent(new CustomEvent('biu:page-block-plugin-phase', { detail: { plugin: id, phase: 'failed' } }))
+    emitAppEvent('biu:page-block-plugin-phase', { plugin: id, phase: 'failed' })
   }
 
   async function resolvePlugin(_id: string, web?: string): Promise<Plugin | undefined> {
@@ -335,15 +336,11 @@ export function apply(ctx: Context) {
       if (plugin) storeWebRequested.add(plugin)
       void sync()
     }
-    if (typeof window !== 'undefined') {
-      window.addEventListener('biu:enable-page-block-plugin', onEnable)
-    }
+    const offEnable = onAppEvent('biu:enable-page-block-plugin', (_detail, event) => onEnable(event))
     return () => {
       offSnap()
       offEndpoint()
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('biu:enable-page-block-plugin', onEnable)
-      }
+      offEnable()
       storeWebRequested.clear()
       for (const fiber of forks.values()) {
         void fiber.dispose().catch(() => undefined)

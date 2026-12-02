@@ -1,14 +1,15 @@
-import { useSyncExternalStore } from 'react'
-import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 import type { RecordLayoutSort } from '@biu/type-file-system/record-views'
 import type { CommentAnchor } from './comment-anchor.ts'
 
 export type PageSort = RecordLayoutSort
 
-export const PAGE_FIND_OPEN_EVENT = 'biu:page-find-open'
-export const PAGE_OUTLINE_EVENT = 'biu:page-outline'
-export const PAGE_VIEW_EVENT = 'biu:page-view'
-export const PAGE_FIND_EVENT = 'biu:page-find'
+export const PAGE_FIND_OPEN_EVENT = 'biu:page-find-open' as const
+export const PAGE_OUTLINE_EVENT = 'biu:page-outline' as const
+export const PAGE_VIEW_EVENT = 'biu:page-view' as const
+export const PAGE_FIND_EVENT = 'biu:page-find' as const
 
 export type PageFindState = {
   open: boolean
@@ -18,18 +19,28 @@ export type PageFindState = {
 }
 
 const emptyFind: PageFindState = { open: false, query: '', index: 0, total: 0 }
-const findStore = new BoundedMap<string, PageFindState>(128)
-let findSeq = 0
-const findListeners = new Set<() => void>()
+const MAX_STORED_RECORDS = 128
 
-function bumpFind() {
-  findSeq += 1
-  for (const fn of findListeners) fn()
-  if (typeof window !== 'undefined') window.dispatchEvent(new Event(PAGE_FIND_EVENT))
+const findStore = createExternalStore<ReadonlyMap<string, PageFindState>>(new Map())
+
+function withBoundedEntry<T>(
+  prev: ReadonlyMap<string, T>,
+  key: string,
+  value: T,
+): Map<string, T> {
+  const next = new Map(prev)
+  next.delete(key)
+  next.set(key, value)
+  while (next.size > MAX_STORED_RECORDS) {
+    const oldest = next.keys().next().value
+    if (oldest === undefined) break
+    next.delete(oldest)
+  }
+  return next
 }
 
 export function getPageFind(recordId: string): PageFindState {
-  return findStore.get(String(recordId ?? '')) ?? emptyFind
+  return findStore.getSnapshot().get(String(recordId ?? '')) ?? emptyFind
 }
 
 export function patchPageFind(recordId: string, patch: Partial<PageFindState>) {
@@ -42,19 +53,21 @@ export function patchPageFind(recordId: string, patch: Partial<PageFindState>) {
     index: patch.index ?? prev.index,
     total: patch.total ?? prev.total,
   }
-  findStore.set(id, next)
-  bumpFind()
+  if (
+    next.open === prev.open &&
+    next.query === prev.query &&
+    next.index === prev.index &&
+    next.total === prev.total
+  ) {
+    return
+  }
+  findStore.set((cur) => withBoundedEntry(cur, id, next))
+  emitAppEvent(PAGE_FIND_EVENT)
 }
 
-export function usePageFind(recordId: string) {
-  const version = useSyncExternalStore(
-    (fn) => {
-      findListeners.add(fn)
-      return () => findListeners.delete(fn)
-    },
-    () => findSeq,
-  )
-  return version >= 0 ? getPageFind(recordId) : emptyFind
+export function usePageFind(recordId: string): PageFindState {
+  const key = String(recordId ?? '')
+  return findStore.useSnapshot((map) => map.get(key) ?? emptyFind)
 }
 
 export type CommentFilter = 'open' | 'resolved' | 'all'
@@ -76,24 +89,17 @@ const emptyCommentsUi: EditorCommentsUiState = {
   resolvedCount: 0,
   draftAnchor: null,
 }
-const commentsUiStore = new BoundedMap<string, EditorCommentsUiState>(128)
-let commentsUiSeq = 0
-const commentsUiListeners = new Set<() => void>()
+
+const commentsUiStore = createExternalStore<ReadonlyMap<string, EditorCommentsUiState>>(new Map())
 
 registerWorkspaceCache('editor-view-state', () => {
-  findStore.clear()
-  commentsUiStore.clear()
-  bumpFind()
-  bumpCommentsUi()
+  findStore.set(new Map())
+  emitAppEvent(PAGE_FIND_EVENT)
+  commentsUiStore.set(new Map())
 })
 
-function bumpCommentsUi() {
-  commentsUiSeq += 1
-  for (const fn of commentsUiListeners) fn()
-}
-
 export function getEditorCommentsUi(recordId: string): EditorCommentsUiState {
-  return commentsUiStore.get(String(recordId ?? '')) ?? emptyCommentsUi
+  return commentsUiStore.getSnapshot().get(String(recordId ?? '')) ?? emptyCommentsUi
 }
 
 export function patchEditorCommentsUi(recordId: string, patch: Partial<EditorCommentsUiState>) {
@@ -118,17 +124,10 @@ export function patchEditorCommentsUi(recordId: string, patch: Partial<EditorCom
   ) {
     return
   }
-  commentsUiStore.set(id, next)
-  bumpCommentsUi()
+  commentsUiStore.set((cur) => withBoundedEntry(cur, id, next))
 }
 
-export function useEditorCommentsUi(recordId: string) {
-  const version = useSyncExternalStore(
-    (fn) => {
-      commentsUiListeners.add(fn)
-      return () => commentsUiListeners.delete(fn)
-    },
-    () => commentsUiSeq,
-  )
-  return version >= 0 ? getEditorCommentsUi(recordId) : emptyCommentsUi
+export function useEditorCommentsUi(recordId: string): EditorCommentsUiState {
+  const key = String(recordId ?? '')
+  return commentsUiStore.useSnapshot((map) => map.get(key) ?? emptyCommentsUi)
 }

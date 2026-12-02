@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import type { FsContentProps } from '@biu/type-file-system/ui'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 
@@ -126,8 +127,8 @@ function AccessRequestNoticeCard({ payload }: { payload: AccessRequestNoticePayl
       setStatus(data.request?.status ?? (decision === 'approve' ? 'approved' : 'rejected'))
       if (data.request?.grantedRole) setGrantedRole(data.request.grantedRole)
       if (data.request?.handledByName) setHandledByName(data.request.handledByName)
-      window.dispatchEvent(new Event('fsdb:change'))
-      window.dispatchEvent(new Event('biu:notices-change'))
+      emitAppEvent('fsdb:change')
+      emitAppEvent('biu:notices-change')
     } catch (err) {
       setError(err instanceof Error ? err.message : '审批失败')
     } finally {
