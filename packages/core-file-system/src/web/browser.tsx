@@ -1,11 +1,25 @@
 import { writeStorageString } from '@biu/biu-ui/client-storage'
+import { useStore } from 'zustand'
 import { normalizeAuthzRole } from '../shared/authz-labels.ts'
 import { useViewerIdentity } from './authz-api.ts'
 import { registerWorkspaceCache } from './workspace-client-store.ts'
+import { createBrowserDataStore, type BrowserDataStore } from './browser-data-store.ts'
 import { useBrowserPopovers } from './use-browser-popovers.ts'
 import { useBrowserBulkUi } from './use-browser-bulk-ui.ts'
 import { useBrowserViewConfig } from './use-browser-view-config.ts'
 import { useBrowserDetailState } from './use-browser-detail-state.ts'
+import { useBrowserDetailLoader } from './use-browser-detail-loader.ts'
+import {
+  isDefaultViewSortRules,
+  isManualOrderSortRules,
+  useBrowserListLoader,
+  withManualOrderSorts,
+  type PendingPathQuery,
+} from './use-browser-list-loader.ts'
+import { useBrowserViewActions } from './use-browser-view-actions.ts'
+import { useBrowserSseSync } from './use-browser-sse-sync.ts'
+import { useBrowserRowReorder } from './use-browser-row-reorder.tsx'
+import { cellFieldWritable, markCellOn, useBrowserCellSelection } from './use-browser-cell-selection.ts'
 import {
   lazy,
   startTransition,
@@ -270,25 +284,6 @@ import {
   type SortRule,
 } from '../query-logic.ts'
 
-function isDefaultViewSortRules(rules: SortRule[], labelField = 'title') {
-  if (!isCustomSorts(rules, labelField)) return true
-  return (
-    rules.length === 1 &&
-    rules[0]?.field === DEFAULT_VIEW_SORT_FIELD &&
-    rules[0]?.dir === DEFAULT_VIEW_SORT_DIR
-  )
-}
-
-function isManualOrderSortRules(rules: SortRule[]) {
-  return rules.length === 1 && rules[0]?.field === 'sortOrder' && rules[0]?.dir === 'asc'
-}
-
-function withManualOrderSorts(rules: SortRule[], labelField = 'title'): SortRule[] {
-  if (isManualOrderSortRules(rules)) return rules
-  if (!isDefaultViewSortRules(rules, labelField)) return rules
-  return [{ id: 's:sortOrder', field: 'sortOrder', dir: 'asc' }, ...rules]
-}
-
 const SchemaFieldEditor = lazy(() => import('./schema-field.tsx').then((m) => ({ default: m.SchemaFieldEditor })))
 const VisibleColumnsFlyout = lazy(() => import('./column-order-menu.tsx').then((m) => ({ default: m.VisibleColumnsFlyout })))
 const LazySharePanel = lazy(() => import('./share-popover.tsx').then((m) => ({ default: m.SharePanel })))
@@ -314,20 +309,6 @@ registerWorkspaceCache('browser-local-data', () => {
   cachedLocalData = null
 })
 
-function sameGroupBuckets(a: GroupBucket[], b: GroupBucket[]): boolean {
-  if (a === b) return true
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i += 1) {
-    const x = a[i]!
-    const y = b[i]!
-    if (x.key !== y.key || x.label !== y.label || x.total !== y.total || x.rows.length !== y.rows.length) {
-      return false
-    }
-    if (recordsFingerprint(x.rows) !== recordsFingerprint(y.rows)) return false
-  }
-  return true
-}
-
 function flatMapKey(obj: Record<string, boolean | number | string | undefined>): string {
   let out = ''
   for (const key in obj) {
@@ -341,22 +322,6 @@ function flatMapKey(obj: Record<string, boolean | number | string | undefined>):
 const EMPTY_FILTERS: Record<string, string> = {}
 
 const EMPTY_COL_WINDOW: TableColumnSlice = { pin: 0, start: 0, end: 0, padLeft: 0, padRight: 0 }
-
-type PendingPathQuery = {
-  listed: SavedView[]
-  view: SavedView
-  fetchQuery: string
-  sortField: string
-  sortDir: 'asc' | 'desc'
-  sorts: SortRule[]
-  queryFilters: Record<string, unknown>
-  groupBy: string
-  pageSize: number
-  wrapCells: boolean
-  tree: boolean
-  listColumns: string[] | undefined
-  activeViewId: string
-}
 
 type OriginViewNav = {
   items: Array<DbRecord & { id: string }>
@@ -462,9 +427,26 @@ export function CollectionBrowser({
   staticSourceRef.current = staticSource
   const peekBrowserCache: typeof peekListCache = (path, viewId, minLimit) =>
     peekListCache(collectionListCachePath(path, sheet, lockedFilters), viewId, minLimit)
-  const [stat, setStat] = useState<StatResult | null>(() => staticSource?.stat ?? peekBrowserCache(dataPath, routeViewId)?.stat ?? null)
-  const [items, setItems] = useState<Array<DbRecord & { path?: string }>>(() => staticSource?.items ?? peekBrowserCache(dataPath, routeViewId)?.items ?? [])
-  const [error, setError] = useState('')
+  const dataStoreRef = useRef<BrowserDataStore | null>(null)
+  if (!dataStoreRef.current) {
+    const seed = peekBrowserCache(dataPath, routeViewId)
+    dataStoreRef.current = createBrowserDataStore({
+      stat: staticSource?.stat ?? seed?.stat ?? null,
+      items: staticSource?.items ?? seed?.items ?? [],
+      total: staticSource?.items.length ?? seed?.total ?? 0,
+      groupBuckets: seed?.groupBuckets ?? [],
+      error: '',
+      page: 0,
+    })
+  }
+  const dataStore = dataStoreRef.current
+  const stat = useStore(dataStore, (s) => s.stat)
+  const items = useStore(dataStore, (s) => s.items)
+  const total = useStore(dataStore, (s) => s.total)
+  const groupBuckets = useStore(dataStore, (s) => s.groupBuckets)
+  const error = useStore(dataStore, (s) => s.error)
+  const page = useStore(dataStore, (s) => s.page)
+  const { setStat, setItems, setTotal, setGroupBuckets, setError, setPage } = dataStore.getState()
   const {
     openDetailId,
     setOpenDetailId,
@@ -521,7 +503,6 @@ export function CollectionBrowser({
   const externalViewsOnChangeRef = useRef(externalViews?.onChange)
   externalViewsOnChangeRef.current = externalViews?.onChange
   const [query, setQuery] = useState(initialSheetView?.query ?? initialView?.query ?? '')
-  const [page, setPage] = useState(0)
   const [localData, setLocalData] = useState(() => cachedLocalData === true)
   const [localKnown, setLocalKnown] = useState(() => cachedLocalData != null)
   const [createScope, setCreateScope] = useState<'personal' | 'workspace' | 'shared' | 'local'>(
@@ -550,7 +531,6 @@ export function CollectionBrowser({
       live = false
     }
   }, [])
-  const [total, setTotal] = useState(() => staticSource?.items.length ?? peekBrowserCache(dataPath, routeViewId)?.total ?? 0)
   const {
     pageSize,
     setPageSize,
@@ -886,7 +866,6 @@ export function CollectionBrowser({
   }, [activeViewId, collectionPath, groupBy, routeViewId])
   const [groupPages, setGroupPages] = useState<Record<string, number>>({})
   const [groupFillKeys, setGroupFillKeys] = useState<string[]>([])
-  const [groupBuckets, setGroupBuckets] = useState<GroupBucket[]>(() => peekBrowserCache(dataPath, routeViewId)?.groupBuckets ?? [])
   const [paintedPath, setPaintedPath] = useState(dataPath)
   const tablePaintSnapshotRef = useRef<TableHoldSnap | null>(null)
   const tableHoldRef = useRef<TableHoldSnap | null>(null)
@@ -1194,397 +1173,101 @@ export function CollectionBrowser({
     releaseHoldOnPaintRef.current = false
     tableHoldRef.current = null
   }
-  const reload = useCallback(async (opts?: { force?: boolean; reuseGroups?: boolean }) => {
-    const waitingHold = Boolean(pendingPathQueryRef.current || tableHoldRef.current)
-    if (!opts?.force && !waitingHold && !routeViewReadyRef.current) return true
-    if (!opts?.force && Date.now() < quietUntil.current) return true
-    const hit = reloadInflightRef.current
-    if (!opts?.force && hit?.key === reloadKey) return hit.promise
-    const gen = ++reloadGen.current
-    const fetchPath = dataPath
-    const staleFetch = () => gen !== reloadGen.current || dataPathRef.current !== fetchPath
-    const promise = (async () => {
-    const pending = pendingPathQueryRef.current
-    const switching = Boolean(pending || tableHoldRef.current)
-    const reqQuery = pending?.fetchQuery ?? fetchQuery
-    const reqSortField = pending?.sortField ?? sortField
-    const reqSortDir = pending?.sortDir ?? sortDir
-    const reqSorts = withManualOrderSorts(pending?.sorts ?? sorts, schemaRef.current?.labelField ?? 'title')
-    const reqEffectiveSortField = reqSorts[0]?.field ?? reqSortField
-    const reqEffectiveSortDir = reqSorts[0]?.dir ?? reqSortDir
-    const reqFilters = pending?.queryFilters ?? queryFilters
-    const reqGroupBy = pending?.groupBy ?? groupBy
-    const reqPageSize = pageSize
-    if (pending) pending.pageSize = reqPageSize
-    const reqWrap = pending?.wrapCells ?? wrapCells
-    const reqTree = (pending?.tree ?? showTree) && dataPath !== DATA_COLLECTION_PATH
-    const reqColumns = pending?.listColumns ?? listColumns
-    const reqViewId = pending?.activeViewId ?? activeViewId
-    const listOpts = {
-      path: dataPath,
-      query: reqQuery,
-      sortField: reqEffectiveSortField,
-      sortDir: reqEffectiveSortDir,
-      sorts: reqSorts,
-      filters: reqFilters,
-      columns: reqColumns,
-      fresh: Boolean(opts?.force),
-    }
-    try {
-      const localStatic = staticSourceRef.current
-      const heldStat = switching ? null : statHoldRef.current
-      const nextStatPromise = localStatic
-        ? Promise.resolve(localStatic.stat)
-        : heldStat?.schema
-          ? Promise.resolve(heldStat)
-          : readJson<StatResult>(`/api/db/stat?path=${encodeURIComponent(dataPath)}`, undefined, { fresh: Boolean(opts?.force) })
-      let reqParentKey = parentFieldKey(schemaRef.current)
-      if (reqTree && !reqParentKey) {
-        reqParentKey = parentFieldKey((await nextStatPromise).schema)
-      }
-      const hasKnownSchema = Boolean(heldStat?.schema || (!switching && schemaRef.current))
-      const listPage = (input: {
-        path: string
-        limit: number
-        offset?: number
-        query?: string
-        sortField?: string
-        sortDir?: string
-        sorts?: typeof reqSorts
-        filters?: Record<string, unknown>
-        columns?: string[]
-      }) =>
-        localStatic
-          ? queryStaticCollectionAsync(localStatic, input)
-          : listTreeCollection({
-              ...input,
-              tree: reqTree && Boolean(reqParentKey),
-              parentKey: reqParentKey,
-              list: (next) => listCollection({ ...next, includeSchema: !hasKnownSchema, fresh: Boolean(opts?.force) }),
-            })
-      const extraGroupValues = (schema?: CollectionSchema) => {
-        const group = groupField(schema, reqGroupBy, tagCatalog)
-        if (!group || group.field.enum?.length) return []
-        const kind = resolveFieldType(group.field)
-        if (kind === 'datetime' || kind === 'number' || kind === 'boolean') return []
-        const fromRows = switching ? [] : uniqueValues(itemsRef.current, group.key, group.field)
-        if (group.key === 'table' || group.key === 'tablePath') {
-          const fromTables = tables
-            .map((table) =>
-              group.key === 'tablePath'
-                ? String(table.path ?? '').trim()
-                : String(table.view?.title ?? table.label ?? table.path.replace(/^\//, '')).trim(),
-            )
-            .filter(Boolean)
-          return [...new Set([...fromTables, ...fromRows])]
-        }
-        if (kind === 'tag' && !parseTagFlatColumnKey(group.key)) {
-          const fromCatalog = tagCatalog.map((pack) => String(pack.id ?? '').trim()).filter(Boolean)
-          return [...new Set([...fromCatalog, ...fromRows])]
-        }
-        if (switching) return []
-        return fromRows
-      }
-      const loadGroups = (schema?: CollectionSchema) =>
-        listGroupedCollection({
-          ...listOpts,
-          groupBy: reqGroupBy,
-          groupValues: () =>
-            localStatic
-              ? Promise.resolve(
-                  listStaticAttributeGroups(localStatic, {
-                    groupBy: reqGroupBy,
-                    query: reqQuery,
-                    filters: reqFilters,
-                  }),
-                )
-              : listAttributeGroups({
-                  ...listOpts,
-                  groupBy: reqGroupBy,
-                  filters: reqFilters,
-                }),
-          schema,
-          packs: tagCatalog,
-          extraValues: extraGroupValues(schema),
-          pageSize: reqPageSize,
-          groupPages: switching || opts?.force ? {} : groupPagesRef.current,
-          wrap: reqWrap,
-          fillKeys: switching || opts?.force ? [] : groupFillKeys,
-          reuseUnchanged: Boolean(opts?.reuseGroups && !opts?.force && !switching && loadedIdentityRef.current === listIdentityKey),
-          previous:
-            !opts?.force && !switching && loadedIdentityRef.current === listIdentityKey
-              ? groupBucketsRef.current
-              : undefined,
-          previousPages: switching || opts?.force ? {} : loadedPagesRef.current,
-          listBatch:
-            !localStatic && !(reqTree && Boolean(reqParentKey))
-              ? (groups) =>
-                  listGroupedCollectionBatch({
-                    path: listOpts.path,
-                    query: listOpts.query,
-                    sortField: listOpts.sortField,
-                    sortDir: listOpts.sortDir,
-                    sorts: listOpts.sorts,
-                    columns: listOpts.columns,
-                    includeSchema: !hasKnownSchema,
-                    groups,
-                  })
-              : undefined,
-          list: (input) =>
-            localStatic
-              ? queryStaticCollectionAsync(localStatic, input)
-              : listTreeCollection({
-                  ...input,
-                  tree: reqTree && Boolean(reqParentKey),
-                  parentKey: reqParentKey,
-                  list: (next) => listCollection({ ...next, includeSchema: !hasKnownSchema, fresh: Boolean(opts?.force) }),
-                }),
-        })
-      let nextStat: StatResult
-      let listed: { items: Array<DbRecord & { path?: string }>; total: number; schema?: CollectionSchema }
-      let buckets: GroupBucket[] = []
-      const loadUngrouped = () => listPage({ ...listOpts, limit: reqPageSize, offset: switching ? 0 : page * reqPageSize })
-      if (reqGroupBy) {
-        const cachedSchema = switching ? undefined : schemaRef.current
-        const cachedKeys = groupListKeys(cachedSchema, reqGroupBy, extraGroupValues(cachedSchema), tagCatalog)
-        if (cachedKeys.length) {
-          const [statResult, grouped] = await Promise.all([nextStatPromise, loadGroups(cachedSchema)])
-          nextStat = statResult
-          if (staleFetch()) return true
-          if (grouped) {
-            listed = grouped
-            buckets = grouped.buckets
-          } else {
-            listed = await loadUngrouped()
-          }
-        } else {
-          nextStat = await nextStatPromise
-          if (staleFetch()) return true
-          const grouped = await loadGroups(nextStat.schema)
-          if (staleFetch()) return true
-          if (grouped) {
-            listed = grouped
-            buckets = grouped.buckets
-          } else {
-            listed = await loadUngrouped()
-          }
-        }
-      } else {
-        const [statResult, ungrouped] = await Promise.all([nextStatPromise, loadUngrouped()])
-        nextStat = statResult
-        listed = ungrouped
-      }
-      if (staleFetch()) return true
-      const nextSchema = listed.schema ?? nextStat.schema
-      const pendingView = pendingPathQueryRef.current
-      pendingPathQueryRef.current = null
-      tableHoldRef.current = null
-      if (pendingView) {
-        skipColumnReload.current = true
-        const view = pendingView.view
-        setViews((prev) => (sameSavedViews(prev, pendingView.listed) ? prev : pendingView.listed))
-        setActiveViewId(view.id)
-        applyViewDisplay(
-          view,
-          sheet
-            ? collectSheetColumns(sheetPack)
-            : pinActionColumn(nextSchema, view.columns, hasRowActionColumn(dataPath, nextSchema)),
-          {
-            sorts: pendingView.sorts,
-            groupBy: pendingView.groupBy,
-            wrapCells: pendingView.wrapCells,
-            query: pendingView.fetchQuery,
-            pageSize: pendingView.pageSize,
-          },
-        )
-        setPage(0)
-        setGroupPages({})
-        setGroupFillKeys([])
-        setCollapsed({})
-        setTreeKidsByParent({})
-        treeKidsInflight.current = new Set()
-        setCollapsedGroups(loadCollapsedGroups(dataPath, pendingView.activeViewId, pendingView.groupBy))
-      }
-      setStat((prev) =>
-        prev?.schema && schemaFingerprint(prev.schema) === schemaFingerprint(nextSchema) ? prev : { ...nextStat, schema: nextSchema },
-      )
-      const listedIds = new Set(listed.items.map((row) => String(row.id)))
-      const keptCreates = itemsRef.current.filter(
-        (item) => confirmedCreates.current.has(String(item.id)) && !listedIds.has(String(item.id)),
-      )
-      let nextBuckets = buckets
-      if (reqGroupBy && keptCreates.length) {
-        const parentField = parentFieldKey(nextSchema)
-        for (const row of keptCreates) {
-          const parentId = parentField ? String(row[parentField] ?? '').trim() : ''
-          nextBuckets = placeCreatedRow(nextBuckets, row, reqGroupBy, nextSchema, tagCatalog, parentId)
-        }
-      }
-      startTransition(() => {
-        setGroupBuckets((prev) => (sameGroupBuckets(prev, nextBuckets) ? prev : nextBuckets))
-        setItems((prev) => {
-          if (pendingView) {
-            confirmedCreates.current = new Set()
-            setTotal(listed.total)
-            return listed.items
-          }
-          const kept = prev.filter((item) => confirmedCreates.current.has(String(item.id)) && !listed.items.some((row) => row.id === item.id))
-          for (const row of listed.items) confirmedCreates.current.delete(String(row.id))
-          const next = kept.length ? [...kept, ...listed.items] : listed.items
-          setTotal(listed.total + kept.length)
-          return recordsFingerprint(prev) === recordsFingerprint(next) ? prev : next
-        })
-        const openId = detailIdRef.current
-        if (openId) {
-          const hit = listed.items.find((item) => item.id === openId)
-          if (hit) setDetailRow((prev) => (prev?.id === openId ? applyPendingDetailPatches(overlayListed(prev, hit, listColumns)) : prev))
-        }
-      })
-      upsertEntities(dataPath, listed.items)
-      if (!localStatic) {
-        rememberListCache(
-          cachePath,
-          {
-            items: listed.items,
-            total: listed.total,
-            stat: { ...nextStat, schema: nextSchema },
-            groupBuckets: buckets,
-            groupBy: reqGroupBy,
-            listLimit: reqPageSize,
-          },
-          reqViewId,
-        )
-        if (reqViewId) rememberPreviewTotalForView(collectionPath, reqViewId, listed.total)
-      }
-      setError('')
-      loadedIdentityRef.current = pendingView
-        ? `${dataPath}\0${reqPageSize}\0${pendingView.fetchQuery}\0${pendingView.sortField}\0${pendingView.sortDir}\0${sortsStateKey(pendingView.sorts)}\0${JSON.stringify(pendingView.queryFilters)}\0${pendingView.activeViewId}\0${customView ? 'full' : 'proj'}\0${pendingView.groupBy}\0tree:${pendingView.tree && reqParentKey && dataPath !== DATA_COLLECTION_PATH ? reqParentKey : ''}`
-        : listIdentityKey
-      loadedColumnsRef.current = reqColumns ? new Set(reqColumns) : null
-      loadedPagesRef.current = { ...groupPagesRef.current }
-      if (opts?.force && !pendingView && reqTree && reqParentKey) {
-        for (const parentId of Object.keys(treeKidsByParentRef.current)) {
-          void loadTreeKidsRef.current(parentId, true)
-        }
-      }
-      if (!listReadySent.current) listReadySent.current = true
-      return true
-    } catch (err) {
-      if (staleFetch()) return false
-      pendingPathQueryRef.current = null
-      tableHoldRef.current = null
-      setError(String(err))
-      if (!listReadySent.current) listReadySent.current = true
-      return false
-    }
-    })()
-    reloadInflightRef.current = { key: reloadKey, promise }
-    try {
-      return await promise
-    } finally {
-      if (reloadInflightRef.current?.promise === promise) reloadInflightRef.current = null
-      if ((pendingPathQueryRef.current || tableHoldRef.current) && !reloadInflightRef.current) {
-        void reloadRef.current({ force: true })
-      }
-    }
-  }, [activeViewId, cachePath, collectionPath, customView, dataPath, tagCatalog, fetchQuery, groupBy, groupFillKeys, listColumns, listIdentityKey, queryFilters, page, pageSize, reloadKey, sortDir, sortField, sorts, wrapCells, showTree])
-  const reloadRef = useRef(reload)
-  reloadRef.current = reload
   const detailIdRef = useRef<string | null>(null)
   detailIdRef.current = detailId
   const detailRowRef = useRef(detailRow)
   detailRowRef.current = detailRow
-  const pendingFieldTrackerRef = useRef<PendingFieldPatchTracker | null>(null)
-  if (!pendingFieldTrackerRef.current) pendingFieldTrackerRef.current = new PendingFieldPatchTracker()
-  const applyPendingDetailPatches = useCallback(
-    (row: DbRecord): DbRecord => pendingFieldTrackerRef.current!.overlay(row, overlayListedRow),
-    [],
-  )
-  const contentGen = useRef(0)
-  const contentVersions = useRef(new Map<string, number>())
-  const contentWriteQueueRef = useRef<KeyedSerialQueue | null>(null)
-  if (!contentWriteQueueRef.current) contentWriteQueueRef.current = new KeyedSerialQueue()
-  const fieldWriteQueueRef = useRef<KeyedSerialQueue | null>(null)
-  if (!fieldWriteQueueRef.current) fieldWriteQueueRef.current = new KeyedSerialQueue()
-  const recordGen = useRef(0)
-  const sourceRecordPath = (row?: DbRecord | null, id = '') => {
-    const table = String(row?.tablePath ?? '').trim()
-    const source = String(row?.sourceId ?? '').trim()
-    if (dataPath === DATA_COLLECTION_PATH && table && source) return `${table}/${source}`
-    return `${dataPath}/${id || row?.id || ''}`
-  }
+  const mapListedRecordsRef = useRef<(map: (row: DbRecord) => DbRecord) => void>(() => {})
+  const {
+    pendingFieldTrackerRef,
+    applyPendingDetailPatches,
+    contentGen,
+    contentVersions,
+    contentWriteQueueRef,
+    fieldWriteQueueRef,
+    recordGen,
+    sourceRecordPath,
+    sourceDeleteTarget,
+    pullDetailBody,
+    pullDetailRecord,
+    refreshOpenDetail,
+  } = useBrowserDetailLoader({
+    dataPath,
+    detailIdRef,
+    detailRowRef,
+    setDetailRow,
+    setDetailBody,
+    setDetailDoc,
+    setDetailConflict,
+    setDetailBodyStatus,
+    setDetailBodyError,
+    mapListedRecordsRef,
+  })
 
-  const sourceDeleteTarget = (row?: DbRecord | null) => {
-    const table = String(row?.tablePath ?? '').trim()
-    const source = String(row?.sourceId ?? '').trim()
-    if (dataPath === DATA_COLLECTION_PATH && table && source) return { path: table, id: source }
-    return { path: dataPath, id: String(row?.id ?? '') }
-  }
-
-  const pullDetailBody = useCallback(() => {
-    const id = detailIdRef.current
-    if (!id) {
-      setDetailBody(null)
-      setDetailDoc(null)
-      setDetailConflict(null)
-      setDetailBodyStatus('ready')
-      setDetailBodyError('')
-      return
-    }
-    const path = sourceRecordPath(detailRowRef.current, id)
-    const gen = ++contentGen.current
-    void readJson<{ value?: unknown; doc?: unknown; version?: number }>(`/api/db/content?path=${encodeURIComponent(path)}`, undefined, { fresh: true })
-      .then((data) => {
-        if (gen !== contentGen.current || contentWriteQueueRef.current!.hasPending(path)) return
-        rememberPrefetchedContent(path, data)
-        if (Number.isInteger(data.version)) contentVersions.current.set(path, data.version!)
-        else contentVersions.current.delete(path)
-        setDetailBody(data.value ?? null)
-        setDetailDoc(isEditorDoc(data.doc) ? data.doc : null)
-        setDetailConflict(null)
-        setDetailBodyStatus('ready')
-        setDetailBodyError('')
-      })
-      .catch((error) => {
-        if (gen !== contentGen.current) return
-        setDetailBody(null)
-        setDetailDoc(null)
-        setDetailBodyStatus('failed')
-        setDetailBodyError(error instanceof Error ? error.message : '正文加载失败')
-      })
-  }, [dataPath])
-  const pullDetailRecord = useCallback(() => {
-    const id = detailIdRef.current
-    if (!id) return
-    const gen = ++recordGen.current
-    void readJson<{ value?: DbRecord }>(`/api/db/read?path=${encodeURIComponent(`${dataPath}/${id}`)}`, undefined, { fresh: true })
-      .then((data) => {
-        const row = data.value
-        if (gen !== recordGen.current || !row?.id) return
-        rememberPrefetchedRecord(`${dataPath}/${id}`, row)
-        setDetailRow((prev) => {
-          if (prev?.id && prev.id !== row.id) return prev
-          return applyPendingDetailPatches({ ...prev, ...row, banner: row.banner ?? null })
-        })
-        mapListedRecords((item) => (item.id === row.id ? overlayListedRow(item, row) : item))
-        patchListCacheRecords(dataPath, (item) => (item.id === row.id ? overlayListedRow(item, row) : item))
-      })
-      .catch((error) => {
-        console.warn('[fsdb] pullDetailRecord failed', dataPath, error)
-      })
-  }, [dataPath])
-  const refreshOpenDetail = useCallback(() => {
-    invalidateListReads()
-    void pullTags()
-    pullDetailBody()
-    pullDetailRecord()
-    const id = detailIdRef.current
-    if (id) {
-      window.dispatchEvent(
-        new CustomEvent(FSDB_DETAIL_REFRESH_EVENT, { detail: { path: dataPath, id } }),
-      )
-    }
-  }, [dataPath, pullDetailBody, pullDetailRecord])
+  const { reload, reloadRef } = useBrowserListLoader({
+    collectionPath,
+    dataPath,
+    cachePath,
+    activeViewId,
+    customView,
+    sheet,
+    sheetPack,
+    tables,
+    tagCatalog,
+    fetchQuery,
+    sortField,
+    sortDir,
+    sorts,
+    queryFilters,
+    groupBy,
+    groupFillKeys,
+    listColumns,
+    listIdentityKey,
+    reloadKey,
+    page,
+    pageSize,
+    wrapCells,
+    showTree,
+    dataPathRef,
+    schemaRef,
+    itemsRef,
+    groupBucketsRef,
+    groupPagesRef,
+    loadedPagesRef,
+    loadedIdentityRef,
+    loadedColumnsRef,
+    pendingPathQueryRef,
+    tableHoldRef,
+    statHoldRef,
+    staticSourceRef,
+    routeViewReadyRef,
+    quietUntil,
+    reloadInflightRef,
+    reloadGen,
+    skipColumnReload,
+    confirmedCreates,
+    treeKidsInflight,
+    treeKidsByParentRef,
+    loadTreeKidsRef,
+    listReadySent,
+    detailIdRef,
+    applyPendingDetailPatches,
+    applyViewDisplay,
+    setViews,
+    setActiveViewId,
+    setPage,
+    setGroupPages,
+    setGroupFillKeys,
+    setCollapsed,
+    setTreeKidsByParent,
+    setCollapsedGroups,
+    setStat,
+    setGroupBuckets,
+    setItems,
+    setTotal,
+    setDetailRow,
+    setError,
+  })
   const steppingView = useRef(false)
 
   useEffect(() => {
@@ -1720,165 +1403,40 @@ export function CollectionBrowser({
     window.dispatchEvent(new Event(FSDB_LIST_READY_EVENT))
   })
 
-  const deltaViewRef = useRef({
-    q: fetchQuery,
-    filter: queryFilters as Record<string, unknown> | undefined,
-    sortField,
-    sorts,
-    groupBy,
-    parentField: treeParentKey ?? undefined,
-    treeOn: showTree,
-  })
-  deltaViewRef.current = {
-    q: fetchQuery,
-    filter: queryFilters as Record<string, unknown> | undefined,
-    sortField,
-    sorts,
-    groupBy,
-    parentField: treeParentKey ?? undefined,
-    treeOn: showTree,
-  }
-
   const hasStaticSource = Boolean(staticSource)
-  useEffect(() => {
-    if (hasStaticSource) return
-    let debounce = 0
-    let pendingViews = false
-    let pendingTags = false
-    let pendingData = false
-    let pendingShares = false
-    let pendingContent = false
-    const flush = () => {
-      const viewsTouched = pendingViews
-      const tagsTouched = pendingTags
-      const dataTouched = pendingData
-      const sharesTouched = pendingShares
-      const contentTouched = pendingContent
-      pendingViews = false
-      pendingTags = false
-      pendingData = false
-      pendingShares = false
-      pendingContent = false
-      if (contentTouched && detailIdRef.current) {
-        pullDetailBody()
-      }
-      if (dataTouched) {
-        if (tagsTouched || dataPathRef.current === '/tags') void pullTags()
-        // 页面记录打开时不要把整张表（私人/空间/共享三包）再拉一遍。
-        // 装全部页面插件会连续 bump /plugins，每个 change 都 force list 会把 Chrome 打到 ERR_INSUFFICIENT_RESOURCES。
-        if (detailIdRef.current) {
-          refreshOpenDetail()
-          if (sharesTouched) {
-            for (const parentId of Object.keys(treeKidsByParentRef.current)) {
-              void loadTreeKidsRef.current(parentId, true)
-            }
-          }
-        } else if (!sharesTouched && Date.now() < quietUntil.current) {
-          // 刚创建的子行还在本地树里；立刻 force 顶层列表会把子节点从分组里冲掉。
-        } else {
-          void reloadRef.current({ force: true })
-        }
-      } else if (tagsTouched) {
-        void pullTags()
-      }
-      if (viewsTouched) void syncViewsRef.current()
-    }
-    const onChange = (event: Event) => {
-      if (event.type === FSDB_SHARES_CHANGE_EVENT) {
-        listCache.clear()
-        invalidateListReads()
-        pendingShares = true
-        pendingData = true
-      } else {
-        const change = parseFsdbChange(event)
-        if (change.scope === 'content') {
-          const path = String(change.path ?? '')
-          const id = detailIdRef.current
-          if (id && path.endsWith(`/${id}`)) {
-            if (isElementInInactivePane(pageRef.current)) {
-              pendingContent = true
-            } else {
-              pullDetailBody()
-            }
-          }
-          return
-        }
-        if (change.scope === 'records' && !fsdbRecordChangeReloadsList(change, dataPathRef.current)) return
-        if (change.scope === 'records' && change.delta && change.delta.collection === dataPathRef.current) {
-          const delta = change.delta
-          if (delta.op === 'update' && detailIdRef.current && detailIdRef.current === delta.recordId) {
-            setDetailRow((prev) =>
-              prev && String(prev.id) === delta.recordId
-                ? applyPendingDetailPatches({ ...prev, ...delta.patch })
-                : prev,
-            )
-          }
-          const inPlace = canApplyDeltaInPlace(delta, {
-            dataPath: dataPathRef.current,
-            ...deltaViewRef.current,
-            records: itemsRef.current,
-            total: totalRef.current,
-            detailId: detailIdRef.current ?? undefined,
-          })
-          if (inPlace) {
-            const hadRow = itemsRef.current.some((row) => String(row.id) === delta.recordId)
-            setItems((prev) => {
-              const patched = patchRecordsWithDelta(prev, delta)
-              return patched.changed ? patched.next : prev
-            })
-            if (delta.op === 'delete' && hadRow) {
-              setTotal((prev) => Math.max(0, prev - 1))
-            }
-            if (groupByRef.current) {
-              setGroupBuckets((prev) => {
-                if (!prev?.length) return prev
-                let bucketsChanged = false
-                const next = prev.map((bucket) => {
-                  const patched = patchRecordsWithDelta(bucket.rows, delta)
-                  if (!patched.changed) return bucket
-                  bucketsChanged = true
-                  return {
-                    ...bucket,
-                    rows: patched.next,
-                    ...(patched.removed && bucket.total != null
-                      ? { total: Math.max(0, bucket.total - 1) }
-                      : {}),
-                  }
-                })
-                return bucketsChanged ? next : prev
-              })
-            }
-            return
-          }
-        }
-        if (change.scope === 'views') pendingViews = true
-        else if (change.scope === 'tags') pendingTags = true
-        else pendingData = true
-      }
-      // 后台保活标签页冻结刷新：仅累计脏标记，切回激活态时一次性合并刷新。
-      if (isElementInInactivePane(pageRef.current)) {
-        window.clearTimeout(debounce)
-        debounce = 0
-        return
-      }
-      window.clearTimeout(debounce)
-      debounce = window.setTimeout(flush, 120)
-    }
-    const stopPaneActive = observePaneActive(pageRef.current, () => {
-      if (!pendingViews && !pendingTags && !pendingData && !pendingShares && !pendingContent) return
-      window.clearTimeout(debounce)
-      debounce = 0
-      flush()
-    })
-    window.addEventListener(FSDB_CHANGE_EVENT, onChange)
-    window.addEventListener(FSDB_SHARES_CHANGE_EVENT, onChange)
-    return () => {
-      window.clearTimeout(debounce)
-      stopPaneActive()
-      window.removeEventListener(FSDB_CHANGE_EVENT, onChange)
-      window.removeEventListener(FSDB_SHARES_CHANGE_EVENT, onChange)
-    }
-  }, [collectionPath, dataPath, hasStaticSource, nested, pullDetailBody, pullDetailRecord, refreshOpenDetail])
+  useBrowserSseSync({
+    hasStaticSource,
+    collectionPath,
+    dataPath,
+    dataPathRef,
+    detailIdRef,
+    pageRef,
+    itemsRef,
+    totalRef,
+    groupByRef,
+    quietUntilRef: quietUntil,
+    treeKidsByParentRef,
+    loadTreeKidsRef,
+    reloadRef,
+    syncViewsRef,
+    deltaView: {
+      q: fetchQuery,
+      filter: queryFilters as Record<string, unknown> | undefined,
+      sortField,
+      sorts,
+      groupBy,
+      parentField: treeParentKey ?? undefined,
+      treeOn: showTree,
+    },
+    applyPendingDetailPatches,
+    setItems,
+    setTotal,
+    setGroupBuckets,
+    setDetailRow,
+    pullDetailBody,
+    pullDetailRecord,
+    refreshOpenDetail,
+  })
 
   useEffect(() => {
     if (routeRecordId || staticSource) return
@@ -2543,319 +2101,46 @@ export function CollectionBrowser({
     })
   }, [grouped, grouping, groupPages, pageSize, tablePaintNodes])
 
-  const paintCheckHover = useCallback((next: string | 'head' | null, force = false) => {
-    if (!force && checkHoverRef.current === next) return
-    const root = checkStackRef.current
-    if (root) {
-      const key = next == null ? null : String(next)
-      for (const el of Array.from(root.querySelectorAll('.fsdb-check-slot'))) {
-        el.classList.toggle('is-hover', key != null && el.getAttribute('data-check') === key)
-      }
-    }
-    checkHoverRef.current = next
-  }, [])
-
-  const pickedIdSet = useMemo(() => new Set(pickedIds), [pickedIds])
   const tableIcons = useMemo(() => buildTableIconLookup(tables), [tables])
-  const togglePicked = useCallback((ids: string[], on: boolean) => {
-    setPickedIds((prev) => {
-      if (on) {
-        const next = new Set(prev)
-        for (const id of ids) next.add(id)
-        return [...next]
-      }
-      const drop = new Set(ids)
-      return prev.filter((id) => !drop.has(id))
-    })
-  }, [])
-
-  const labelFieldKey = schema?.labelField ?? 'title'
-  const isManualSort = isManualOrderSortRules(sorts)
-  const isDefaultViewSort = isDefaultViewSortRules(sorts, labelFieldKey)
-  const hasExplicitSort = !isDefaultViewSort && !isManualSort
-  const canDragRows =
-    mode === 'table' &&
-    !staticSource &&
-    !fetchQuery &&
-    dataPath !== DATA_COLLECTION_PATH &&
-    !hasExplicitSort &&
-    schema?.records?.update !== false &&
-    Boolean(schema?.fields.sortOrder?.writable)
-  const canReparentRows = Boolean(
-    treeOn &&
-      parentKey &&
-      schema?.fields[parentKey]?.writable !== false &&
-      schema?.records?.update,
-  )
-
-  const flatRowEntries = useMemo<FlatRowEntry[]>(() => {
-    const out: FlatRowEntry[] = []
-    let activeGroupKey: string | undefined
-    for (const node of tablePaintNodes) {
-      if (node.kind === 'group-head') {
-        activeGroupKey = node.groupKey
-        continue
-      }
-      if (node.kind !== 'row') continue
-      const row = node.row
-      const pid = parentKey ? String(row[parentKey] ?? '').trim() : ''
-      out.push({
-        id: String(row.id),
-        row,
-        parentId: pid && pid !== String(row.id) ? pid : '',
-        depth: node.depth,
-        hasKids: node.hasKids,
-        expanded: !node.fold,
-        ...(grouping ? { groupKey: activeGroupKey } : {}),
-      })
-    }
-    return out
-  }, [grouping, parentKey, tablePaintNodes])
-  const flatRowEntriesRef = useRef(flatRowEntries)
-  flatRowEntriesRef.current = flatRowEntries
-
-  const applyRowReorder = useCallback(
-    async (draggedId: string, drop: RowDropTarget) => {
-      const pKey = parentKey ?? ''
-      if (
-        drop.position === 'inside' &&
-        treeOn &&
-        pKey &&
-        !Object.prototype.hasOwnProperty.call(treeKidsByParentRef.current, drop.targetId)
-      ) {
-        await loadTreeKidsRef.current(drop.targetId)
-      }
-      const entries = flatRowEntriesRef.current
-      const draggedEntry = entries.find((item) => item.id === draggedId)
-      if (!draggedEntry) return
-      const oldParentId = draggedEntry.parentId
-      const draggedGroupKey = draggedEntry.groupKey
-      const plan = computeRowReorderPlan({
-        entries,
-        draggedId,
-        drop,
-        parentKey: canReparentRows ? pKey : null,
-        siblingsForParent: (pid) => {
-          if (!pid) {
-            if (grouping && draggedGroupKey != null) {
-              const bucket = grouped.find((item) => (item.key || 'unset') === draggedGroupKey)
-              return bucket?.rows ?? []
-            }
-            return visible
-          }
-          return treeKidsByParentRef.current[pid] ?? []
-        },
-      })
-      if (!plan || !plan.patches.length) return
-
-      const manualRule = withManualOrderSorts(sorts, labelFieldKey)
-      const patchById = new Map(plan.patches.map((item) => [item.id, item.patch]))
-      const applyLocalPatches = (patchMap: Map<string, Record<string, unknown>>, nextParent: string, prevParent: string, movedParent: boolean) => {
-        const mergeRow = (row: DbRecord) => {
-          const p = patchMap.get(String(row.id))
-          return p ? { ...row, ...p } : row
-        }
-        const draggedUpdated = mergeRow(draggedEntry.row)
-
-        const updateBuckets = (oldRemainingCount: number) => {
-          if (!grouping) return
-          setGroupBuckets((prev) =>
-            prev.map((bucket) => {
-              const bKey = bucket.key || 'unset'
-              if (draggedGroupKey != null && bKey !== draggedGroupKey) return bucket
-              let nextRows = bucket.rows
-                .filter((row) => !(movedParent && prevParent === '' && String(row.id) === draggedId))
-                .map((row) => {
-                  let updated = mergeRow(row)
-                  if (movedParent && nextParent && String(updated.id) === nextParent) {
-                    updated = { ...updated, [TREE_HAS_KIDS]: true }
-                  }
-                  if (movedParent && prevParent && String(updated.id) === prevParent) {
-                    updated = { ...updated, [TREE_HAS_KIDS]: oldRemainingCount > 0 }
-                  }
-                  return updated
-                })
-              if (movedParent && !nextParent && !nextRows.some((row) => String(row.id) === draggedId)) {
-                nextRows = [...nextRows, draggedUpdated]
-              }
-              if (!nextParent || !movedParent) {
-                nextRows = sortRecordsBy(nextRows, manualRule)
-              }
-              return { ...bucket, rows: nextRows }
-            }),
-          )
-        }
-
-        if (!movedParent) {
-          if (!nextParent) {
-            setItems((prev) => sortRecordsBy(prev.map(mergeRow), manualRule))
-            updateBuckets(0)
-          } else {
-            setTreeKidsByParent((prev) => {
-              const bucket = prev[nextParent]
-              if (!bucket) return prev
-              return { ...prev, [nextParent]: sortRecordsBy(bucket.map(mergeRow), manualRule) }
-            })
-          }
-          return
-        }
-
-        // 跨父级移动：同时更新旧父级与新父级桶及 TREE_HAS_KIDS 标记
-        const oldRemainingKids = prevParent
-          ? (treeKidsByParentRef.current[prevParent] ?? []).filter((row) => String(row.id) !== draggedId).map(mergeRow)
-          : []
-        setItems((prev) => {
-          let nextList = prev
-            .filter((row) => !(prevParent === '' && String(row.id) === draggedId))
-            .map((row) => {
-              let updated = mergeRow(row)
-              if (nextParent && String(updated.id) === nextParent) updated = { ...updated, [TREE_HAS_KIDS]: true }
-              if (prevParent && String(updated.id) === prevParent) {
-                updated = { ...updated, [TREE_HAS_KIDS]: oldRemainingKids.length > 0 }
-              }
-              return updated
-            })
-          if (!nextParent && !nextList.some((row) => String(row.id) === draggedId)) {
-            nextList = [...nextList, draggedUpdated]
-          }
-          return sortRecordsBy(nextList, manualRule)
-        })
-        updateBuckets(oldRemainingKids.length)
-        setTreeKidsByParent((prev) => {
-          const nextMap: Record<string, DbRecord[]> = {}
-          for (const [k, list] of Object.entries(prev)) {
-            let mapped = list
-              .filter((row) => !(k === prevParent && String(row.id) === draggedId))
-              .map((row) => {
-                let updated = mergeRow(row)
-                if (nextParent && String(updated.id) === nextParent) updated = { ...updated, [TREE_HAS_KIDS]: true }
-                if (prevParent && String(updated.id) === prevParent) {
-                  updated = { ...updated, [TREE_HAS_KIDS]: oldRemainingKids.length > 0 }
-                }
-                return updated
-              })
-            if (k === nextParent) {
-              if (!mapped.some((row) => String(row.id) === draggedId)) mapped = [...mapped, draggedUpdated]
-              mapped = sortRecordsBy(mapped, manualRule)
-            }
-            nextMap[k] = mapped
-          }
-          if (nextParent && !Object.prototype.hasOwnProperty.call(nextMap, nextParent)) {
-            nextMap[nextParent] = [draggedUpdated]
-          }
-          return nextMap
-        })
-        if (nextParent) {
-          setCollapsed((prev) => (prev[nextParent] === false ? prev : { ...prev, [nextParent]: false }))
-        }
-      }
-
-      applyLocalPatches(patchById, plan.nextParentId, oldParentId, plan.parentChanged)
-
-      try {
-        quietUntil.current = Date.now() + 800
-        await tableEditHistoryRef.current.editBatch(
-          plan.patches.map((item) => ({
-            key: `${dataPath}/${item.id}`,
-            patch: item.patch,
-            read: async () => item.prev,
-            write: async (patch) => {
-              const data = await readJson<{ value?: DbRecord }>('/api/db/update', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ path: `${dataPath}/${item.id}`, content: patch }),
-              })
-              return (data.value ?? patch) as Record<string, unknown>
-            },
-          })),
-        )
-        invalidateListReads()
-        emitFsdbChange({ scope: 'records', path: dataPath })
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : '调整顺序失败'
-        setNotice(msg)
-        void reload()
-      }
-    },
-    [canReparentRows, dataPath, grouped, grouping, labelFieldKey, parentKey, reload, sorts, treeOn, visible],
-  )
-  const applyRowReorderRef = useRef(applyRowReorder)
-  applyRowReorderRef.current = applyRowReorder
-
-  const startRowDrag = useCallback(
-    (event: ReactPointerEvent<HTMLElement>, rowId: string) => {
-      if (!canDragRows) return
-      const entry = flatRowEntriesRef.current.find((item) => item.id === rowId)
-      const label = String(entry?.row[labelFieldKey] ?? entry?.row.title ?? rowId).trim() || rowId
-      startTableRowDrag(event, {
-        rowId,
-        label,
-        treeOn,
-        allowReparent: canReparentRows,
-        getTable: () => tableWrapRef.current?.querySelector('table') ?? null,
-        getShell: () => (tableWrapRef.current?.closest('.tasks-table-shell') as HTMLElement | null) ?? null,
-        getEntries: () => flatRowEntriesRef.current,
-        onAutoExpand: (targetId) => {
-          setCollapsed((prev) => (prev[targetId] === false ? prev : { ...prev, [targetId]: false }))
-          void loadTreeKidsRef.current(targetId)
-        },
-        onCommit: (drop) => {
-          void applyRowReorderRef.current(rowId, drop)
-        },
-      })
-    },
-    [canDragRows, canReparentRows, labelFieldKey, treeOn],
-  )
-
-  const renderRowGutter = useCallback(
-    (id: string) => (
-      <>
-        {canDragRows ? (
-          <button
-            type="button"
-            className="fsdb-row-drag"
-            aria-label={canReparentRows ? '拖拽调整顺序或层级' : '拖拽调整顺序'}
-            title={canReparentRows ? '拖拽调整顺序或层级' : '拖拽调整顺序'}
-            onPointerDown={(event) => startRowDrag(event, id)}
-          >
-            <DndGrip />
-          </button>
-        ) : null}
-        <RowCheck id={id} pickedIdSet={pickedIdSet} onTogglePicked={togglePicked} />
-      </>
-    ),
-    [canDragRows, canReparentRows, pickedIdSet, startRowDrag, togglePicked],
-  )
-
-  const checkDrawRef = useRef({
-    renderHead: () => <RowCheck ids={pickableIds} pickedIdSet={pickedIdSet} onTogglePicked={togglePicked} />,
-    renderRow: (id: string) => renderRowGutter(id),
-    hasPicked: () => pickedIds.length > 0,
+  const {
+    paintCheckHover,
+    togglePicked,
+    checkStore,
+    renderCheckHead,
+    renderCheckRow,
+  } = useBrowserRowReorder({
+    dataPath,
+    mode,
+    hasStaticSource,
+    fetchQuery,
+    schema,
+    sorts,
+    withManualOrderSorts,
+    isDefaultViewSortRules,
+    isManualOrderSortRules,
+    treeOn,
+    parentKey,
+    grouping,
+    grouped,
+    visible,
+    tablePaintNodes,
+    pickableIds,
+    pickedIds,
+    setPickedIds,
+    setItems,
+    setGroupBuckets,
+    setTreeKidsByParent,
+    setCollapsed,
+    setNotice,
+    reload,
+    tableWrapRef,
+    checkStackRef,
+    checkHoverRef,
+    treeKidsByParentRef,
+    loadTreeKidsRef,
+    quietUntilRef: quietUntil,
+    tableEditHistoryRef,
   })
-  checkDrawRef.current.renderHead = () => <RowCheck ids={pickableIds} pickedIdSet={pickedIdSet} onTogglePicked={togglePicked} />
-  checkDrawRef.current.renderRow = (id: string) => renderRowGutter(id)
-  checkDrawRef.current.hasPicked = () => pickedIds.length > 0
-
-  const checkListenersRef = useRef(new Set<() => void>())
-  const checkVersionRef = useRef(0)
-  const checkStore = useMemo<TableCheckStore>(() => ({
-    subscribe: (listener) => {
-      checkListenersRef.current.add(listener)
-      return () => { checkListenersRef.current.delete(listener) }
-    },
-    getVersion: () => checkVersionRef.current,
-    hasPicked: () => checkDrawRef.current.hasPicked(),
-    renderHead: () => checkDrawRef.current.renderHead(),
-    renderRow: (id: string) => checkDrawRef.current.renderRow(id),
-  }), [])
-
-  useLayoutEffect(() => {
-    checkVersionRef.current += 1
-    for (const listener of checkListenersRef.current) listener()
-  }, [canDragRows, canReparentRows, hasExplicitSort, pickableIds, pickedIds])
-
-  const renderCheckHead = useCallback(() => checkDrawRef.current.renderHead(), [])
-  const renderCheckRow = useCallback((id: string) => checkDrawRef.current.renderRow(id), [])
 
   const listedSelected = detailId ? items.find((item) => item.id === detailId) : undefined
   const selected = useMemo(() => {
@@ -3447,215 +2732,94 @@ export function CollectionBrowser({
     )
   }
 
-  function setVisibleColumns(next: string[]) {
-    const pinned = pinActionColumn(schema, next, rowActionColumn)
-    if (!pinned.length) return
-    setColumnKeys(pinned)
-    if ((sheet && !hasExternalViews) || !activeViewId) return
-    patchActiveView({ columns: pinned })
-  }
+  const createChildRecordRef = useRef<(row: DbRecord) => Promise<void>>(async () => {})
+  const executeActionRef = useRef<(row: DbRecord, action: CollectionActionInfo) => Promise<void>>(async () => {})
 
-  function toggleColumn(key: string) {
-    if (key === schema?.labelField || key === 'actions') return
-    const current = columnKeys.length ? columnKeys : columns.map((col) => col.key)
-    const next = current.includes(key) ? current.filter((item) => item !== key) : [...current, key]
-    if (!next.length) return
-    setVisibleColumns(next)
-  }
-
-  function toggleManyColumns(keys: string[], show: boolean) {
-    const lockedKey = schema?.labelField
-    const targets = keys.filter((key) => key !== lockedKey && key !== 'actions')
-    if (!targets.length) return
-    const current = columnKeys.length ? columnKeys : columns.map((col) => col.key)
-    const targetSet = new Set(targets)
-    const next = show
-      ? [...current, ...targets.filter((key) => !current.includes(key))]
-      : current.filter((key) => !targetSet.has(key))
-    if (!next.length) return
-    setVisibleColumns(next)
-  }
-
-  function changePageSize(next: number) {
-    const size = normalizePageSize(next)
-    if (size === pageSize) return
-    if (pendingPathQueryRef.current) pendingPathQueryRef.current = { ...pendingPathQueryRef.current, pageSize: size }
-    setPageSize(size)
-    setPage(0)
-    patchActiveView({ pageSize: size })
-  }
-
-  function setWrap(next: boolean) {
-    setWrapCells(next)
-    patchActiveView({ wrap: next })
-  }
-
-  function setTruncate(next: boolean) {
-    setTruncateCells(next)
-    patchActiveView({ truncate: next })
-  }
-
-  function setRowNumbers(next: boolean) {
-    setShowRowNumbers(next)
-    patchActiveView({ rowNumbers: next })
-  }
-
-  function createSandboxView() {
-    const item = createTableSandboxItem(sandboxViews, activeView?.name || title)
-    const next = [...sandboxViews, item]
-    setMode(item.id as ViewMode)
-    patchActiveView({ sandboxViews: next, mode: item.id as ViewMode })
-  }
-
-  function patchSandboxView(updated: TableSandboxItem) {
-    const next = sandboxViews.map((item) => (item.id === updated.id ? updated : item))
-    patchActiveView({ sandboxViews: next })
-  }
-
-  function setGroupKey(next: string) {
-    setGroupBy(next)
-    if (next !== groupBy) {
-      setGroupConfig(undefined)
-      patchActiveView({ groupBy: next, groupConfig: undefined })
-    } else {
-      patchActiveView({ groupBy: next })
-    }
-  }
-
-  function setGroupSettings(next: GroupConfig | undefined) {
-    const norm = normalizeGroupConfig(next)
-    setGroupConfig(norm)
-    patchActiveView({ groupConfig: norm })
-  }
-
-  function setTree(next: boolean) {
-    setShowTree(next)
-    patchActiveView({ tree: next })
-  }
-
-  function setFreezeTitleCol(next: boolean) {
-    const until = next ? (schema?.labelField ?? 'title') : ''
-    setFreezeTitle(next)
-    setFreezeUntil(until)
-    patchActiveView({ freezeTitle: next, freezeUntil: until || undefined })
-  }
-
-  function setFreezeUntilCol(colKey: string) {
-    const next = colKey.trim()
-    setFreezeUntil(next)
-    setFreezeTitle(Boolean(next))
-    patchActiveView({ freezeUntil: next || undefined, freezeTitle: Boolean(next) })
-  }
-
-  async function runAction(row: DbRecord, action: CollectionActionInfo) {
-    if (action.id === 'add-child') {
-      await createChildRecord(row)
-      return
-    }
-    if (action.id === 'delete' || action.id === 'trash' || action.id === 'remove') {
-      if (collectionPath === PLUGINS_COLLECTION_PATH && row.builtin === true) return
-      setDlg({ kind: 'delete-record', row })
-      return
-    }
-    if (action.id === 'chat') {
-      const sessionId = String(row.sourceId ?? row.id ?? '').trim()
-      if (sessionId) {
-        window.dispatchEvent(new CustomEvent(OPEN_SESSION_EVENT, { detail: { sessionId } }))
-      }
-      return
-    }
-    if (action.id === 'pack' && (row.installed === true || row.installed === 'true')) {
-      setDlg({
-        kind: 'action',
-        row,
-        action: {
-          ...action,
-          label: '再次安装',
-          confirm: '已经存在已安装的插件，要再安装一次吗？',
-        },
-      })
-      return
-    }
-    if (action.confirm) {
-      setDlg({ kind: 'action', row, action })
-      return
-    }
-    await executeAction(row, action)
-  }
-
-  function findListedRecord(id: string): DbRecord | undefined {
-    const hit = itemsRef.current.find((item) => String(item.id) === id)
-    if (hit) return hit
-    for (const kids of Object.values(treeKidsByParentRef.current)) {
-      const child = kids.find((item) => String(item.id) === id)
-      if (child) return child
-    }
-    return undefined
-  }
-
-  function mapListedRecords(map: (row: DbRecord) => DbRecord) {
-    setItems((prev) => {
-      const next = prev.map((item) => map(item) as typeof item)
-      const same = recordsFingerprint(prev) === recordsFingerprint(next)
-      if (!same) itemsRef.current = next
-      return same ? prev : next
-    })
-    setGroupBuckets((prev) => {
-      const next = remapGroupedRecords(prev, map, groupByRef.current, schemaRef.current, tagCatalogRef.current)
-      groupBucketsRef.current = next
-      return next
-    })
-    setTreeKidsByParent((prev) => {
-      const next = remapTreeKidsRecords(prev, map)
-      if (next !== prev) treeKidsByParentRef.current = next
-      return next
-    })
-  }
-
-  function dropListedRecords(ids: string[], opts?: { keepHistory?: boolean }) {
-    const gone = new Set(ids.filter(Boolean).map(String))
-    if (!gone.size) return
-    for (const id of gone) {
-      confirmedCreates.current.delete(id)
-      if (!opts?.keepHistory) void tableEditHistoryRef.current.forget(`${collectionPathRef.current}/${id}`)
-    }
-    const prev = itemsRef.current
-    const next = prev.filter((item) => !gone.has(String(item.id)))
-    const removed = prev.length - next.length
-    if (removed) {
-      itemsRef.current = next
-      totalRef.current = Math.max(0, totalRef.current - removed)
-      setItems(next)
-      setTotal(totalRef.current)
-    }
-    setGroupBuckets((groups) =>
-      groups
-        .map((group) => {
-          const rows = group.rows.filter((row) => !gone.has(String(row.id)))
-          const dropped = group.rows.length - rows.length
-          if (!dropped) return group
-          return {
-            ...group,
-            rows,
-            total: group.total != null ? Math.max(0, group.total - dropped) : undefined,
-          }
-        })
-        .filter((group) => group.rows.length > 0 || (group.total ?? 0) > 0 || group.key === ''),
-    )
-    setTreeKidsByParent((prevKids) => {
-      const nextKids = dropTreeKidsRecords(prevKids, gone)
-      if (nextKids !== prevKids) treeKidsByParentRef.current = nextKids
-      return nextKids
-    })
-  }
-
-  function announceListChange(keepCache = false, noticePath = dataPathRef.current) {
-    tableHoldRef.current = null
-    pendingPathQueryRef.current = null
-    if (!keepCache) forgetListCache(dataPath)
-    invalidateListReads()
-    emitFsdbChange({ scope: 'records', path: noticePath })
-  }
+  const {
+    setVisibleColumns,
+    toggleColumn,
+    toggleManyColumns,
+    changePageSize,
+    setWrap,
+    setTruncate,
+    setRowNumbers,
+    createSandboxView,
+    patchSandboxView,
+    setGroupKey,
+    setGroupSettings,
+    setTree,
+    setFreezeTitleCol,
+    setFreezeUntilCol,
+    runAction,
+    findListedRecord,
+    mapListedRecords,
+    dropListedRecords,
+    announceListChange,
+    applySorts,
+    applyFilterTree,
+    flushPendingQuery,
+    changeQuery,
+  } = useBrowserViewActions({
+    collectionPath,
+    dataPath,
+    title,
+    schema,
+    rowActionColumn,
+    sheet,
+    hasExternalViews,
+    activeViewId,
+    activeView,
+    columnKeys,
+    columns,
+    pageSize,
+    groupBy,
+    sandboxViews,
+    collectionPathRef,
+    dataPathRef,
+    schemaRef,
+    tagCatalogRef,
+    groupByRef,
+    itemsRef,
+    totalRef,
+    groupBucketsRef,
+    treeKidsByParentRef,
+    confirmedCreates,
+    tableEditHistoryRef,
+    tableHoldRef,
+    pendingPathQueryRef,
+    activeViewIdRef,
+    viewsRef,
+    pendingQueryDraftRef,
+    pendingQueryTimerRef,
+    flushPendingQueryRef,
+    mapListedRecordsRef,
+    patchActiveView,
+    setColumnKeys,
+    setPageSize,
+    setPage,
+    setWrapCells,
+    setTruncateCells,
+    setShowRowNumbers,
+    setMode,
+    setGroupBy,
+    setGroupConfig,
+    setShowTree,
+    setFreezeTitle,
+    setFreezeUntil,
+    setSorts,
+    setSortField,
+    setSortDir,
+    setFilterTree,
+    setFilters,
+    setQuery,
+    setItems,
+    setTotal,
+    setGroupBuckets,
+    setTreeKidsByParent,
+    setDlg,
+    createChildRecord: (row) => createChildRecordRef.current(row),
+    executeAction: (row, action) => executeActionRef.current(row, action),
+  })
 
   useEffect(() => {
     const onMut = (event: Event) => {
@@ -3785,101 +2949,38 @@ export function CollectionBrowser({
     landCreatedTitleCell: (rowId) => landCreatedTitleCellRef.current(rowId),
     onCloseRecord,
   })
+  createChildRecordRef.current = createChildRecord
+  executeActionRef.current = executeAction
 
-  function cellFieldWritable(field: FieldSpec) {
-    const kind = resolveFieldType(field)
-    return Boolean(field.writable) && kind !== 'file' && kind !== 'action'
-  }
-
-  function markCellOn(td: HTMLElement, writable: boolean) {
-    const table = td.closest('table')
-    table?.querySelectorAll('td.is-cell-on, td.is-cell-range').forEach((node) => {
-      if (node === td) return
-      node.classList.remove('is-cell-on', 'is-cell-ro', 'is-cell-range')
-    })
-    td.classList.add('is-cell-on')
-    td.classList.remove('is-cell-range')
-    td.classList.toggle('is-cell-ro', !writable)
-  }
-
-  function paintCellRangeClasses() {
-    if (tableHoldRef.current) return
-    liveSelectionRef.current!.paint(tableRef.current)
-  }
-
-  function applyCellRange(anchor: TableCellCursor, focus: TableCellCursor, commit = true) {
-    liveSelectionRef.current!.apply(anchor, focus, tableRef.current)
-    if (commit) setCellPickEpoch((n) => n + 1)
-  }
-
-  // Loading, grouping, sorting and column changes can happen during an active gesture.
-  useLayoutEffect(() => {
-    if (tableHoldRef.current) return
-    liveSelectionRef.current!.reconcile(tableRef.current)
-  }, [selectionModel])
-
-  function tableCellFromPoint(x: number, y: number) {
-    const table = tableRef.current
-    if (!table) return null
-    const stack = typeof document.elementsFromPoint === 'function' ? document.elementsFromPoint(x, y) : [document.elementFromPoint(x, y)]
-    for (const hit of stack) {
-      if (!(hit instanceof Element) || !table.contains(hit)) continue
-      const td = hit.closest('td')
-      if (!td || !table.contains(td)) continue
-      const id = td.closest('tr')?.dataset.recordId
-      const key = td.dataset.colKey
-      if (!id || !key || key.startsWith('pad:') || key === 'fsdb-col-fill') continue
-      const cursor = tableCursorFromCell(td)
-      return cursor ? { td, ...cursor } : null
-    }
-    return null
-  }
-
-  function blurPaneCaret() {
-    const root = pageRef.current
-    const active = typeof document !== 'undefined' ? document.activeElement : null
-    if (!(active instanceof HTMLElement) || !root?.contains(active)) return
-    if (active === tableRef.current) {
-      active.blur()
-      return
-    }
-    if (active.closest('input, textarea, select, [contenteditable="true"], .tiptap, .page-editor, .fsdb-detail-title-input')) {
-      active.blur()
-    }
-  }
-
-  function clearTableCellPick() {
-    const had = Boolean(cellPickRef.current || cellPop)
-    cellPickRef.current = null
-    cellRangeRef.current = null
-    cellRangeSetRef.current = new Set()
-    cellAnchorRef.current = null
-    tableRef.current?.querySelectorAll('td.is-cell-on, td.is-cell-range').forEach((node) => {
-      node.classList.remove('is-cell-on', 'is-cell-ro', 'is-cell-range')
-    })
-    blurPaneCaret()
-    if (had) {
-      setCellPop(null)
-      setCellPickEpoch((n) => n + 1)
-    }
-  }
-
-  useLayoutEffect(() => {
-    // A cursor belongs to its table/view, even when the destination reuses row ids.
-    tableDragScrollStopRef.current?.()
-    tableDragScrollStopRef.current = null
-    clearTableCellPick()
-    tableAutoLandedRef.current = ''
-  }, [collectionPath, dataPath, activeViewId])
-
-  useLayoutEffect(() => {
-    tableAutoLandLiveRef.current()
+  const {
+    paintCellRangeClasses,
+    applyCellRange,
+    tableCellFromPoint,
+    blurPaneCaret,
+    clearTableCellPick,
+    claimThisTableCell,
+  } = useBrowserCellSelection({
+    sheet,
+    embed,
+    collectionPath,
+    dataPath,
+    activeViewId,
+    selectionModel,
+    tableRef,
+    pageRef,
+    tableHoldRef,
+    liveSelectionRef,
+    cellPickRef,
+    cellRangeRef,
+    cellRangeSetRef,
+    cellAnchorRef,
+    tableDragScrollStopRef,
+    tableAutoLandedRef,
+    tableAutoLandLiveRef,
+    cellPopActive: Boolean(cellPop),
+    setCellPop,
+    setCellPickEpoch,
   })
-
-  function claimThisTableCell() {
-    if (sheet) return
-    claimTableCellPick(embed ? 'inspector' : 'main')
-  }
 
   const labelOf = (row: DbRecord) => crumbRecordLabel(row, schema?.labelField)
   const crumbs = useMemo(() => {
@@ -4277,66 +3378,6 @@ export function CollectionBrowser({
     loadTreeKids,
     flattenRows,
   })
-
-  function applySorts(next: SortRule[]) {
-    const sortFieldNext = next[0]?.field ?? 'title'
-    const sortDirNext = next[0]?.dir ?? 'asc'
-    setSorts(next)
-    setSortField(sortFieldNext)
-    setSortDir(sortDirNext)
-    if ((!sheet || hasExternalViews) && activeViewIdRef.current) {
-      patchActiveView({ sorts: next, sortField: sortFieldNext, sortDir: sortDirNext })
-    }
-  }
-
-  function applyFilterTree(next: FilterGroup) {
-    setFilterTree(next)
-    if (!countFilterRules(next)) setFilters({})
-    // Preserve $scope lock when writing user filterTree edits.
-    if ((!sheet || hasExternalViews) && activeViewId) {
-      const current = viewsRef.current.find((view) => view.id === activeViewId)
-      const preservedLocks: Record<string, string> = {}
-      if (current?.filters?.$scope) preservedLocks.$scope = current.filters.$scope
-      patchActiveView({ filterTree: next, filters: preservedLocks })
-    }
-  }
-
-  function flushPendingQuery() {
-    window.clearTimeout(pendingQueryTimerRef.current)
-    pendingQueryTimerRef.current = 0
-    const draft = pendingQueryDraftRef.current
-    pendingQueryDraftRef.current = null
-    if (!draft) return
-    if (sheet && !hasExternalViews) return
-    const target = viewsRef.current.find((view) => view.id === draft.viewId)
-    if (!target || (target.query ?? '') === draft.query) return
-    patchActiveView({ query: draft.query })
-  }
-  flushPendingQueryRef.current = flushPendingQuery
-
-  function changeQuery(next: string) {
-    setQuery(next)
-    if ((sheet && !hasExternalViews) || !activeViewIdRef.current) return
-    pendingQueryDraftRef.current = { viewId: activeViewIdRef.current, query: next }
-    window.clearTimeout(pendingQueryTimerRef.current)
-    pendingQueryTimerRef.current = window.setTimeout(() => {
-      flushPendingQueryRef.current()
-    }, 350)
-  }
-
-  useEffect(() => {
-    const onHide = () => {
-      if (document.visibilityState === 'hidden') flushPendingQueryRef.current()
-    }
-    const onBeforeUnload = () => flushPendingQueryRef.current()
-    window.addEventListener('beforeunload', onBeforeUnload)
-    document.addEventListener('visibilitychange', onHide)
-    return () => {
-      window.removeEventListener('beforeunload', onBeforeUnload)
-      document.removeEventListener('visibilitychange', onHide)
-      flushPendingQueryRef.current()
-    }
-  }, [])
 
   viewsRef.current = views
 
