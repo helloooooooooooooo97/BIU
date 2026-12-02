@@ -560,10 +560,7 @@ const CSS = `
 .fsdb-row-drag{position:relative;z-index:12;display:inline-flex;align-items:center;justify-content:center;width:22px;height:var(--biu-size-control-md);padding:0;border:0;border-radius:6px;background:transparent;color:var(--biu-color-icon);opacity:0;cursor:grab;pointer-events:auto;touch-action:none;transition:none}
 .fsdb-row-drag:hover,.fsdb-row-drag:focus-visible{background:var(--biu-color-bg-hover);color:var(--biu-color-icon-active)}
 .fsdb-row-drag:active{cursor:grabbing}
-.fsdb-row-drag.is-disabled{cursor:not-allowed}
-.fsdb-row-drag.is-disabled:hover{background:transparent;color:var(--biu-color-icon)}
 .fsdb-check-slot.is-hover .fsdb-row-drag,.fsdb-check-slot:hover .fsdb-row-drag,.fsdb-row-drag:hover,.fsdb-row-drag:focus-visible{opacity:1}
-.fsdb-check-slot.is-hover .fsdb-row-drag.is-disabled,.fsdb-check-slot:hover .fsdb-row-drag.is-disabled{opacity:.35}
 body.fsdb-row-dragging,body.fsdb-row-dragging *{cursor:grabbing!important;user-select:none!important}
 .fsdb-row-drag-ghost{position:fixed;z-index:9999;pointer-events:none;max-width:260px;padding:4px 10px;border:1px solid color-mix(in srgb,var(--biu-color-border) 90%,transparent);border-radius:5px;background:color-mix(in srgb,var(--biu-color-bg-elevated,var(--biu-color-bg)) 94%,transparent);box-shadow:0 6px 20px rgba(0,0,0,.22),0 1px 4px rgba(0,0,0,.1);color:var(--biu-color-text);font-size:var(--biu-font-size-3);font-weight:var(--biu-font-weight-medium);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
 .fsdb-row-drop-line{position:absolute;z-index:25;height:2px;pointer-events:none;background:var(--biu-color-emphasis,var(--biu-color-ink-blue,#3b82f6));border-radius:1px}

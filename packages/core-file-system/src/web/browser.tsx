@@ -2435,9 +2435,11 @@ export function CollectionBrowser({
   const hasExplicitSort = !isDefaultViewSort && !isManualSort
   const canDragRows =
     mode === 'table' &&
+    !staticSource &&
     !fetchQuery &&
     dataPath !== DATA_COLLECTION_PATH &&
     !hasExplicitSort &&
+    schema?.records?.update !== false &&
     schema?.fields.sortOrder?.writable !== false
   const canReparentRows = Boolean(
     treeOn &&
@@ -2678,19 +2680,11 @@ export function CollectionBrowser({
           >
             <DndGrip />
           </button>
-        ) : hasExplicitSort && mode === 'table' && !fetchQuery && dataPath !== DATA_COLLECTION_PATH ? (
-          <span
-            className="fsdb-row-drag is-disabled"
-            aria-hidden="true"
-            title="当前已按列排序，清除排序后可拖拽调整顺序"
-          >
-            <DndGrip />
-          </span>
         ) : null}
         <RowCheck id={id} pickedIdSet={pickedIdSet} onTogglePicked={togglePicked} />
       </>
     ),
-    [canDragRows, canReparentRows, dataPath, fetchQuery, hasExplicitSort, mode, pickedIdSet, startRowDrag, togglePicked],
+    [canDragRows, canReparentRows, pickedIdSet, startRowDrag, togglePicked],
   )
 
   const checkDrawRef = useRef({
