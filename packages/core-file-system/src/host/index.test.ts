@@ -3235,6 +3235,7 @@ test('a member sandbox is private until the owner shares it, and start/pack/unin
   db.register({
     id: 'plugins',
     path: '/plugins',
+    records: { update: false, create: false, delete: true },
     schema: {
       labelField: 'title',
       builtins: ['audit'],
@@ -3242,6 +3243,10 @@ test('a member sandbox is private until the owner shares it, and start/pack/unin
     },
     list: () => [...rows.values()],
     get: (id) => rows.get(id) ?? null,
+    remove: async (query) => {
+      for (const id of query.ids ?? []) rows.delete(id)
+      return query.ids ?? []
+    },
     actions: [
       {
         id: 'sandbox',
@@ -3385,6 +3390,29 @@ test('a member sandbox is private until the owner shares it, and start/pack/unin
     assert.equal(openList.items.find((row) => row.id === 'ada-open')?.shareScope, '空间')
     assert.equal(openList.items.find((row) => row.id === 'ada-open')?.hasExternal, true)
     assert.equal(openList.items.some((row) => row.id === 'ada-plug'), true)
+
+    // 删除自己创建的且本人已安装锁定的插件：本人列表立刻移除并进回收站，不因本人 plugin_user_installs 复活；
+    // 其他已锁定该插件的成员仍继续保留其副本。
+    collab.setUserPluginInstall(ada.id, workspace.id, 'ada-plug', {
+      versionHash: 'v1hash000001',
+      versionLabel: 'v1',
+      manifest: { id: 'ada-plug', name: 'Ada 插件' },
+      enabled: true,
+    })
+    collab.setUserPluginInstall(bob.id, workspace.id, 'ada-plug', {
+      versionHash: 'v1hash000001',
+      versionLabel: 'v1',
+      manifest: { id: 'ada-plug', name: 'Ada 插件' },
+      enabled: true,
+    })
+    const removed = await runWithAccount(ada.id, () => db.remove('/plugins', { ids: ['ada-plug'] }))
+    assert.deepEqual(removed.ids, ['ada-plug'])
+    assert.equal(collab.hasUserPluginInstall(ada.id, workspace.id, 'ada-plug'), false)
+    assert.equal(collab.hasUserPluginInstall(bob.id, workspace.id, 'ada-plug'), true)
+    const adaAfterDelete = asCollection(await runWithAccount(ada.id, () => db.list('/plugins')))
+    assert.equal(adaAfterDelete.items.some((row) => row.id === 'ada-plug'), false)
+    const bobAfterDelete = asCollection(await runWithAccount(bob.id, () => db.list('/plugins')))
+    assert.equal(bobAfterDelete.items.some((row) => row.id === 'ada-plug'), true)
   } finally {
     if (previous === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = previous

@@ -2557,9 +2557,18 @@ export class PluginStoreService extends Service {
     if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
     const account = this.accountStore()
     const actorAccountId = currentAccountId()
-    const actorWorkspaceId = currentRequestWorkspaceId()
-    // 开发者卸载自己维护的发布槽位时，若未影响其他已锁定用户，仅清理未锁定加载态与自身发布槽位
+    const actorWorkspaceId = currentRequestWorkspaceId() || String(account?.activeWorkspaceId?.() ?? '').trim()
+    // 开发者卸载自己维护的发布槽位时，移除调用者本人的锁定副本（避免自己卸载后反而残留为 detached 幽灵行），
+    // 同时保留其他已锁定独立版本的用户不受影响。
     await this.ensureLegacyReleaseCaptured(id)
+    if (
+      actorAccountId &&
+      actorWorkspaceId &&
+      account?.isMember?.(actorAccountId, actorWorkspaceId) &&
+      account?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
+    ) {
+      account.removeUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
+    }
     account?.forgetPluginLoads?.(id)
     const dest = this.pluginPath(id)
     if (isPathInside(this.pluginDir, dest) && !isPathInside(this.sandboxDir, dest)) {
@@ -2585,9 +2594,7 @@ export class PluginStoreService extends Service {
       await this.hub().drop(id)
       this.setEnabled(id, false)
     }
-    if (!actorAccountId || !actorWorkspaceId) {
-      this.setLocalPinnedVersion(id, null)
-    }
+    this.setLocalPinnedVersion(id, null)
     this.invalidateList()
     const lastRunAt = { ...this.state.lastRunAt }
     delete lastRunAt[id]
@@ -2596,6 +2603,7 @@ export class PluginStoreService extends Service {
     if (!account?.hasAnyUserPluginInstall?.(id, false)) {
       account?.removePluginPackage?.(currentAccountId(), id)
     }
+    this.broadcastPluginUpdate()
   }
 
   /** 彻底删除：删掉发布产物与沙箱源码；若有用户已锁定独立版本，不可变发布快照仍保留在 .plugin-versions/。 */
@@ -2608,6 +2616,7 @@ export class PluginStoreService extends Service {
       await rm(sandbox, { recursive: true, force: true })
     }
     this.invalidateList()
+    this.broadcastPluginUpdate()
   }
 
   private readmeDir(id: string) {

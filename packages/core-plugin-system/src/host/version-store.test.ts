@@ -249,10 +249,21 @@ test('user pinned version survives developer repack, permission revocation, unin
       }),
     )
 
-    // 5. 开发者彻底删除插件（uninstall + destroy）—— Alice 关掉再重新打开，依然能正常运行自己的独立快照 v1！
+    // 5. 开发者先给自己安装并锁定 v1，再彻底删除插件（uninstall + destroy）——
+    //    开发者自己的锁定副本必须一并清除，不再以 detached 幽灵行复活；
+    //    而其他成员 Alice 关掉再重新打开，依然能正常运行自己的独立快照 v1！
     await runWithAccount(dev.id, () =>
       runWithRequestWorkspace(ws.id, async () => {
+        await store.openPlugin('team-widget')
+        assert.equal(account.hasUserPluginInstall(dev.id, ws.id, 'team-widget'), true)
+        await store.uninstall('team-widget')
+        assert.equal(account.hasUserPluginInstall(dev.id, ws.id, 'team-widget'), false)
+        const afterUninstall = await store.list()
+        assert.equal(afterUninstall.some((item) => item.id === 'team-widget'), false)
         await store.destroy('team-widget')
+        assert.equal(account.hasUserPluginInstall(dev.id, ws.id, 'team-widget'), false)
+        assert.equal((await store.list()).some((item) => item.id === 'team-widget'), false)
+        assert.equal((await store.listSandboxes()).some((item) => item.id === 'team-widget'), false)
       }),
     )
     // hub 因为还有活跃用户 Alice/Bob 保持挂载
