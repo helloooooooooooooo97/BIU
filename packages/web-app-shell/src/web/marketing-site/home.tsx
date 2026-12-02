@@ -3,10 +3,7 @@ import { Link } from 'react-router-dom'
 import { DownloadIcon, GitHubButton, SiteChrome, SiteFaq, SiteFinalCta, type SiteAction } from './site-chrome.tsx'
 import { usePageMeta } from './use-page-meta.ts'
 import { asset } from './site-base.ts'
-import { USE_CASES, ZH_USE_CASES } from './use-cases.tsx'
-import { COMPARE_PAGES, ZH_COMPARE_PAGES } from './compare.tsx'
-import { BLOG_POSTS, readingMinutes, type BlogPost } from './blog-posts.ts'
-import { ZH_BLOG_POSTS } from './zh/blog-posts.ts'
+import { HOME_COMPARE_SUMMARIES, HOME_TOP_POSTS, HOME_USE_CASES } from './home-preview-data.ts'
 import { BrandMark, useBrandConfig } from './brand-mark.tsx'
 import { useSiteLocale, type SiteLocale } from './locale.tsx'
 
@@ -482,20 +479,12 @@ function usePrefersReducedMotion() {
   return reduced
 }
 
-function topHomePosts(posts: BlogPost[]) {
-  return posts
-    .map((post, index) => ({ post, index }))
-    .sort((a, b) => (a.post.date < b.post.date ? 1 : a.post.date > b.post.date ? -1 : a.index - b.index))
-    .slice(0, 2)
-    .map(({ post }) => post)
-}
-
 export function MarketingHome({ onLogin, onStart }: { onLogin: SiteAction; onStart: SiteAction }) {
   const { locale } = useSiteLocale()
   const copy = HOME_COPY[locale]
-  const useCases = locale === 'zh' ? ZH_USE_CASES : USE_CASES
-  const comparePages = locale === 'zh' ? ZH_COMPARE_PAGES : COMPARE_PAGES
-  const homePosts = topHomePosts(locale === 'zh' ? ZH_BLOG_POSTS : BLOG_POSTS)
+  const useCases = HOME_USE_CASES[locale]
+  const comparePages = HOME_COMPARE_SUMMARIES[locale]
+  const homePosts = HOME_TOP_POSTS[locale]
   const homeCompares = copy.compareSpecs.flatMap((spec) => {
     const page = comparePages.find((item) => item.slug === spec.slug)
     return page ? [{ page, verb: spec.verb, line: spec.line }] : []
@@ -793,7 +782,7 @@ export function MarketingHome({ onLogin, onStart }: { onLogin: SiteAction; onSta
               <Link key={post.slug} className="site-idea-post" to={`/blog/${post.slug}`} data-reveal>
                 <span className="site-idea-meta">
                   <time dateTime={post.date}>{post.date.replace(/-/g, '.')}</time>
-                  <span>{copy.readMinutes(readingMinutes(post, locale))}</span>
+                  <span>{copy.readMinutes(post.minutes)}</span>
                 </span>
                 <h3>{post.title}</h3>
                 <p>{post.summary}</p>

@@ -19,6 +19,8 @@ const ENTRY_RAW_LIMIT_KB = 120
 const ENTRY_GZIP_LIMIT_KB = 40
 const ENTRY_CSS_RAW_LIMIT_KB = 300
 const ENTRY_CSS_GZIP_LIMIT_KB = 55
+const MAX_NON_EDITOR_JS_CHUNK_KB = 350
+const EXEMPT_LARGE_CHUNKS = ['codemirror-', 'tiptap-']
 const HEAVY_LAZY_PREFIXES = ['codemirror-', 'sandbox-compiler-', 'sandbox-compile-', 'katex-', 'highlight-']
 const PROTECTED_EAGER_PREFIXES = ['tiptap-', 'browser-', 'channel-view-', 'page-blocks-chrome-', 'thread-']
 
@@ -144,7 +146,14 @@ if (!editorCssAsset) failures.push('Static core-editor CSS asset missing from di
 
 notes.push(`Static CSS assets: fsdb -> ${fsdbCssAsset ?? 'MISSING'}, editor -> ${editorCssAsset ?? 'MISSING'}`)
 
-// Report isolated heavy chunks
+// Report isolated heavy chunks & enforce max non-editor JS chunk ceiling
+for (const f of jsFiles) {
+  if (EXEMPT_LARGE_CHUNKS.some((prefix) => f.startsWith(prefix))) continue
+  const sizeKb = statSync(resolve(ASSETS_DIR, f)).size / 1024
+  if (sizeKb > MAX_NON_EDITOR_JS_CHUNK_KB) {
+    failures.push(`Non-editor JS chunk "${f}" (${sizeKb.toFixed(2)} kB) exceeds ${MAX_NON_EDITOR_JS_CHUNK_KB} kB ceiling`)
+  }
+}
 const heavyReport = jsFiles
   .filter((f) => HEAVY_LAZY_PREFIXES.some((prefix) => f.startsWith(prefix)))
   .map((f) => `${f} (${kb(statSync(resolve(ASSETS_DIR, f)).size)})`)

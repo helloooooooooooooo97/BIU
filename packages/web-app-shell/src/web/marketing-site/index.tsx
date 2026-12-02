@@ -1,22 +1,27 @@
-import { useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { Route, Routes, useLocation } from 'react-router-dom'
 import './marketing-site.css'
 import type { SiteAction } from './site-chrome.tsx'
 import { SiteChrome, SiteFinalCta, SiteLoginContext } from './site-chrome.tsx'
 import { MarketingHome } from './home.tsx'
-import { MarketingProduct } from './product.tsx'
-import { MarketingPricing } from './pricing.tsx'
-import { MarketingDownload } from './download.tsx'
-import { MarketingSecurity } from './security.tsx'
-import { MarketingCompareDetail, MarketingCompareIndex } from './compare.tsx'
-import { MarketingUseCaseDetail, MarketingUseCases } from './use-cases.tsx'
-import { MarketingBrand } from './brand.tsx'
-import { MarketingInvest } from './invest.tsx'
-import { MarketingBlog, MarketingBlogPost } from './blog.tsx'
-import { MarketingChangelog, MarketingDocs } from './resources.tsx'
 import { type AuthMode, MarketingAuth } from './auth.tsx'
 import { usePageMeta } from './use-page-meta.ts'
 import { readSiteLocale, saveSiteLocale, SiteLocaleContext, useSiteLocale, type SiteLocale } from './locale.tsx'
+
+const MarketingProduct = lazy(() => import('./product.tsx').then((m) => ({ default: m.MarketingProduct })))
+const MarketingPricing = lazy(() => import('./pricing.tsx').then((m) => ({ default: m.MarketingPricing })))
+const MarketingDownload = lazy(() => import('./download.tsx').then((m) => ({ default: m.MarketingDownload })))
+const MarketingSecurity = lazy(() => import('./security.tsx').then((m) => ({ default: m.MarketingSecurity })))
+const MarketingCompareIndex = lazy(() => import('./compare.tsx').then((m) => ({ default: m.MarketingCompareIndex })))
+const MarketingCompareDetail = lazy(() => import('./compare.tsx').then((m) => ({ default: m.MarketingCompareDetail })))
+const MarketingUseCases = lazy(() => import('./use-cases.tsx').then((m) => ({ default: m.MarketingUseCases })))
+const MarketingUseCaseDetail = lazy(() => import('./use-cases.tsx').then((m) => ({ default: m.MarketingUseCaseDetail })))
+const MarketingBrand = lazy(() => import('./brand.tsx').then((m) => ({ default: m.MarketingBrand })))
+const MarketingInvest = lazy(() => import('./invest.tsx').then((m) => ({ default: m.MarketingInvest })))
+const MarketingBlog = lazy(() => import('./blog.tsx').then((m) => ({ default: m.MarketingBlog })))
+const MarketingBlogPost = lazy(() => import('./blog.tsx').then((m) => ({ default: m.MarketingBlogPost })))
+const MarketingChangelog = lazy(() => import('./resources.tsx').then((m) => ({ default: m.MarketingChangelog })))
+const MarketingDocs = lazy(() => import('./resources.tsx').then((m) => ({ default: m.MarketingDocs })))
 
 export type MarketingSiteProps = {
   onLogin: SiteAction
@@ -162,6 +167,7 @@ export function MarketingSite({ onLogin, onStart, auth, login = true }: Marketin
   return (
     <SiteLocaleContext.Provider value={localeValue}>
       <SiteLoginContext.Provider value={login}>
+        <Suspense fallback={null}>
         <Routes>
           <Route path="/" element={<MarketingHome onLogin={onLogin} onStart={onStart} />} />
           <Route path="/product" element={<MarketingProduct onLogin={onLogin} onStart={onStart} />} />
@@ -197,6 +203,7 @@ export function MarketingSite({ onLogin, onStart, auth, login = true }: Marketin
             element={<Placeholder {...NOT_FOUND[locale]} onLogin={onLogin} onStart={onStart} />}
           />
         </Routes>
+        </Suspense>
       </SiteLoginContext.Provider>
     </SiteLocaleContext.Provider>
   )

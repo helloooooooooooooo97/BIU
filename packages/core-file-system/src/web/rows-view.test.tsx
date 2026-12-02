@@ -45,4 +45,27 @@ test('rows shell paints one Row per record with bound fields', () => {
     buttons.map((item) => item.textContent),
     ['甲', '乙'],
   )
+  assert.equal(container.querySelector('[data-testid="fsdb-rows-view"]')?.getAttribute('data-rows-virtual'), '0')
+})
+
+test('rows shell switches to virtualized mode when row count exceeds threshold with active viewport', () => {
+  const many = Array.from({ length: 120 }, (_, i) => ({ id: `r-${i}`, title: `Item ${i}` }))
+  const { container } = render(
+    <CollectionRowsShell
+      rows={many}
+      schema={{ labelField: 'title', fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string', label: '标题' } } }}
+      columns={['title']}
+      onOpen={() => undefined}
+      forceVirtualize
+      Row={({ fields, onOpen }) => (
+        <button type="button" onClick={onOpen}>
+          {String(fields[0]?.value ?? '')}
+        </button>
+      )}
+    />,
+  )
+  const host = container.querySelector('[data-testid="fsdb-rows-view"]')
+  assert.equal(host?.getAttribute('data-rows-virtual'), '1')
+  // Virtualized list must mount far fewer DOM items than the full 120-row dataset
+  assert.ok(container.querySelectorAll('button').length < many.length)
 })
