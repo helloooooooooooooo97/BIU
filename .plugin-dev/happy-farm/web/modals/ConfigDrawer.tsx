@@ -3,6 +3,7 @@ import { useState } from 'react'
 import {
   FARMER_ROLE_META,
   type FarmAgentSummary,
+  type FarmCollectionOption,
   type FarmConfig,
   type FarmerRole,
   type FarmPluginSummary,
@@ -17,6 +18,7 @@ export function ConfigDrawer({
   tags,
   agents,
   plugins,
+  collections,
   onClose,
   onSaved,
 }: {
@@ -24,6 +26,7 @@ export function ConfigDrawer({
   tags: FarmTagOption[]
   agents: FarmAgentSummary[]
   plugins: FarmPluginSummary[]
+  collections: FarmCollectionOption[]
   onClose: () => void
   onSaved: (msg: string) => void
 }) {
@@ -91,6 +94,56 @@ export function ConfigDrawer({
         </div>
 
         <div className="hf-drawer-body">
+          <section className="hf-cfg-section">
+            <h4>0. 绑定农田目标（项目 / 本地目录 / 默认集合）</h4>
+            <p className="hf-hint">
+              把这块农场绑定到任意代码项目或目录：性能水井命令会在该目录下执行，所有农夫 Agent 巡检与除虫也会自动聚焦该项目。
+            </p>
+            <div className="hf-grid-2">
+              <label className="hf-field">
+                <span>项目名称（显示在农场木牌上）</span>
+                <input
+                  value={draft.project.name}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, project: { ...p.project, name: e.target.value } }))
+                  }
+                  placeholder="例如：BIU 主仓库 / 支付服务"
+                />
+              </label>
+              <label className="hf-field">
+                <span>新种记录默认写入集合</span>
+                <select
+                  value={draft.project.defaultCollection}
+                  onChange={(e) =>
+                    setDraft((p) => ({
+                      ...p,
+                      project: { ...p.project, defaultCollection: e.target.value },
+                    }))
+                  }
+                >
+                  {collections.map((c) => (
+                    <option key={c.path} value={c.path}>
+                      {c.label} ({c.path})
+                    </option>
+                  ))}
+                  {!collections.some((c) => c.path === draft.project.defaultCollection) ? (
+                    <option value={draft.project.defaultCollection}>{draft.project.defaultCollection}</option>
+                  ) : null}
+                </select>
+              </label>
+              <label className="hf-field hf-span-2">
+                <span>项目绝对路径 / 工作目录（留空则默认当前 BIU 工作区根目录）</span>
+                <input
+                  value={draft.project.cwd}
+                  onChange={(e) =>
+                    setDraft((p) => ({ ...p, project: { ...p.project, cwd: e.target.value } }))
+                  }
+                  placeholder="例如：/Users/apple1/Desktop/my-project"
+                />
+              </label>
+            </div>
+          </section>
+
           <section className="hf-cfg-section">
             <div className="hf-cfg-head">
               <h4>1. 空间超标签映射（/tags）</h4>

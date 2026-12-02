@@ -439,6 +439,10 @@ export class HappyFarmOrchestrator {
     const merged = normalizeFarmConfig({
       ...current,
       ...patch,
+      project: {
+        ...current.project,
+        ...(patch.project ?? {}),
+      },
       tags: {
         ...current.tags,
         ...(patch.tags ?? {}),
@@ -483,9 +487,9 @@ export class HappyFarmOrchestrator {
         : input.kind === 'issue'
           ? state.config.tags.issueTagId
           : state.config.tags.perfTagId
-    const collection = (input.collection || '/pages').startsWith('/')
-      ? input.collection || '/pages'
-      : `/${input.collection}`
+    const defaultCol = state.config.project.defaultCollection || '/pages'
+    const rawCol = input.collection || defaultCol
+    const collection = rawCol.startsWith('/') ? rawCol : `/${rawCol}`
 
     const defaultValues: Record<string, unknown> =
       input.kind === 'bug'
@@ -581,9 +585,10 @@ export class HappyFarmOrchestrator {
     if (!item) throw new Error(`未找到性能测试记录：${targetPath}`)
 
     const command = item.perf?.command ?? ''
+    const cwd = state.config.project.cwd || undefined
     rt.activeLocks.set(targetPath, { role: 'verifier', agentId: 'perf-runner', startedAt: Date.now() })
     try {
-      const run = await runPerfCommand(command)
+      const run = await runPerfCommand(command, { cwd })
       const threshold = item.perf?.threshold ?? null
       const passed = run.ok && (threshold === null || threshold <= 0 || run.metricValue <= threshold)
       this.mutatingKeys.add(targetPath)
@@ -712,6 +717,9 @@ export class HappyFarmOrchestrator {
           .join('\n')
         const prompt =
           renderTemplate(config.farmers.scout.prompt, {
+            projectName: config.project.name || '当前工作区',
+            projectPath: config.project.cwd || '(工作区根目录)',
+            defaultCollection: config.project.defaultCollection || '/pages',
             bugTagId: config.tags.bugTagId,
             issueTagId: config.tags.issueTagId,
             perfTagId: config.tags.perfTagId,
@@ -822,6 +830,9 @@ export class HappyFarmOrchestrator {
       target.kind === 'bug' ? config.tags.bugStates.todo : config.tags.issueStates.seed
 
     const prompt = renderTemplate(config.farmers[role].prompt, {
+      projectName: config.project.name || '当前工作区',
+      projectPath: config.project.cwd || '(工作区根目录)',
+      defaultCollection: config.project.defaultCollection || '/pages',
       path: target.path,
       title: target.title,
       tagId: target.tagId,
