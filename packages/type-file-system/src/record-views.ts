@@ -51,7 +51,7 @@ export function defaultRecordLayout(contentViewId = 'doc'): RecordLayoutView {
     builtin: true,
     contentViewId,
     propViewId: DEFAULT_RECORD_PROP_VIEW_ID,
-    sort: contentViewId === 'chat' ? 'time-desc' : 'doc',
+    sort: contentViewId === 'chat' ? 'time-asc' : 'doc',
     filterKinds: [],
     group: '',
   }

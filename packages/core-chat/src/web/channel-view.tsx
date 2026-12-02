@@ -105,6 +105,9 @@ const EMPTY_ACTIVITIES: ChannelAgentActivity[] = []
 /** 首帧仅挂载最新若干条消息填满视口，其余历史消息按帧渐进补挂，避免长频道首屏卡顿。 */
 const CHANNEL_FIRST_PAINT_MESSAGES = 24
 const CHANNEL_REVEAL_BATCH = 30
+/** 嵌入记录详情页时采用按需窗口懒加载：首屏仅挂最近若干条，上滑接近顶部时分批展开并拉取更早消息。 */
+const EMBED_INITIAL_MESSAGES = 12
+const EMBED_REVEAL_BATCH = 16
 
 function formatSentAt(ts: number) {
   if (!ts) return ''
@@ -304,6 +307,8 @@ function useLiveWorkspaceAvatars() {
 
 export const ChannelStage = memo(function ChannelStage({
   channelId,
+  embed = false,
+  readOnly = false,
   leftHidden,
   expandSidebar,
   inspectorOpen,
@@ -315,6 +320,8 @@ export const ChannelStage = memo(function ChannelStage({
   pick,
 }: {
   channelId: string
+  embed?: boolean
+  readOnly?: boolean
   leftHidden?: boolean
   expandSidebar?: () => void
   inspectorOpen?: boolean
@@ -327,8 +334,10 @@ export const ChannelStage = memo(function ChannelStage({
 }) {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
-  const activeThreadRootId = searchParams.get('thread') || null
-  const activeTraceId = searchParams.get('trace') || null
+  const [embedThreadRootId, setEmbedThreadRootId] = useState<string | null>(null)
+  const [embedTraceId, setEmbedTraceId] = useState<string | null>(null)
+  const activeThreadRootId = embed ? embedThreadRootId : searchParams.get('thread') || null
+  const activeTraceId = embed ? embedTraceId : searchParams.get('trace') || null
   const detail = useChannelStore((s) => s.details[channelId])
   const activeThread = useChannelStore((s) => (activeThreadRootId ? s.threads[activeThreadRootId] : undefined))
   const activeTraceRun = useChannelStore((s) => (activeTraceId ? s.runs[activeTraceId] : undefined))
@@ -374,7 +383,7 @@ export const ChannelStage = memo(function ChannelStage({
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [unreadDividerSeq, setUnreadDividerSeq] = useState<number | null>(null)
   const [pendingNewCount, setPendingNewCount] = useState(0)
-  const [revealLimit, setRevealLimit] = useState(CHANNEL_FIRST_PAINT_MESSAGES)
+  const [revealLimit, setRevealLimit] = useState(() => (embed ? EMBED_INITIAL_MESSAGES : CHANNEL_FIRST_PAINT_MESSAGES))
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const composerRef = useRef<ChannelComposerHandle>(null)
@@ -387,9 +396,10 @@ export const ChannelStage = memo(function ChannelStage({
   const unreadAnchorCapturedRef = useRef('')
 
   useEffect(() => {
+    if (embed) return
     setActiveChannelId(channelId)
     return () => setActiveChannelId(null)
-  }, [channelId])
+  }, [channelId, embed])
 
   useEffect(() => {
     let cancelled = false
@@ -397,9 +407,11 @@ export const ChannelStage = memo(function ChannelStage({
     setLoading(!hasCached)
     setError('')
     setReplyTo(null)
+    setEmbedThreadRootId(null)
+    setEmbedTraceId(null)
     setUnreadDividerSeq(null)
     setPendingNewCount(0)
-    setRevealLimit(CHANNEL_FIRST_PAINT_MESSAGES)
+    setRevealLimit(embed ? EMBED_INITIAL_MESSAGES : CHANNEL_FIRST_PAINT_MESSAGES)
     setEditingMsgId(null)
     setHeaderMenuOpen(false)
     setMsgMenu(null)
@@ -494,7 +506,7 @@ export const ChannelStage = memo(function ChannelStage({
   }, [activeThreadRootId, messages, revealLimit])
 
   useEffect(() => {
-    if (activeThreadRootId || revealLimit >= messages.length) return
+    if (embed || activeThreadRootId || revealLimit >= messages.length) return
     const bump = () => setRevealLimit((cur) => Math.min(messages.length, cur + CHANNEL_REVEAL_BATCH))
     if (typeof requestAnimationFrame === 'function') {
       const id = requestAnimationFrame(bump)
@@ -502,7 +514,7 @@ export const ChannelStage = memo(function ChannelStage({
     }
     const timer = window.setTimeout(bump, 16)
     return () => window.clearTimeout(timer)
-  }, [activeThreadRootId, messages.length, revealLimit])
+  }, [activeThreadRootId, embed, messages.length, revealLimit])
 
   const activeTypingUsers = useMemo(() => {
     void typingTick
@@ -538,15 +550,15 @@ export const ChannelStage = memo(function ChannelStage({
     [channelId, messages],
   )
 
-  const targetMsgParam = searchParams.get('msg')
+  const targetMsgParam = embed ? null : searchParams.get('msg')
   useEffect(() => {
-    if (!targetMsgParam || !detail || detail.channel.id !== channelId) return
+    if (embed || !targetMsgParam || !detail || detail.channel.id !== channelId) return
     void jumpToMessage(targetMsgParam)
     const next = new URLSearchParams(searchParams)
     next.delete('msg')
     next.delete('trace')
     setSearchParams(next, { replace: true })
-  }, [channelId, detail, jumpToMessage, searchParams, setSearchParams, targetMsgParam])
+  }, [channelId, detail, embed, jumpToMessage, searchParams, setSearchParams, targetMsgParam])
 
   useEffect(() => {
     if (floatingTab !== 'search') return
@@ -590,38 +602,57 @@ export const ChannelStage = memo(function ChannelStage({
 
   const openThread = useCallback(
     (rootMsgId: string) => {
+      if (embed) {
+        setEmbedThreadRootId(rootMsgId)
+        setEmbedTraceId(null)
+        void loadChannelThread(channelId, rootMsgId)
+        return
+      }
       const next = new URLSearchParams(searchParams)
       next.set('thread', rootMsgId)
       next.delete('trace')
       setSearchParams(next)
       void loadChannelThread(channelId, rootMsgId)
     },
-    [channelId, searchParams, setSearchParams],
+    [channelId, embed, searchParams, setSearchParams],
   )
 
   const closeThread = useCallback(() => {
+    if (embed) {
+      setEmbedThreadRootId(null)
+      setEmbedTraceId(null)
+      return
+    }
     const next = new URLSearchParams(searchParams)
     next.delete('thread')
     next.delete('trace')
     setSearchParams(next)
-  }, [searchParams, setSearchParams])
+  }, [embed, searchParams, setSearchParams])
 
   const openTrace = useCallback(
     (runId: string) => {
       if (!runId) return
       openChannelRunTrace(channelId, runId)
+      if (embed) {
+        setEmbedTraceId(runId)
+        return
+      }
       const next = new URLSearchParams(searchParams)
       next.set('trace', runId)
       setSearchParams(next)
     },
-    [channelId, searchParams, setSearchParams],
+    [channelId, embed, searchParams, setSearchParams],
   )
 
   const closeTrace = useCallback(() => {
+    if (embed) {
+      setEmbedTraceId(null)
+      return
+    }
     const next = new URLSearchParams(searchParams)
     next.delete('trace')
     setSearchParams(next)
-  }, [searchParams, setSearchParams])
+  }, [embed, searchParams, setSearchParams])
 
   const handleSummarize = useCallback(
     (unreadOnly = false) => {
@@ -700,9 +731,17 @@ export const ChannelStage = memo(function ChannelStage({
     }
   }, [activeThreadRootId, channelId, detail, mainMessages, myAccountId])
 
+  const getScrollContainer = useCallback(() => {
+    const stage = scrollRef.current
+    if (!embed) return stage
+    return stage?.closest<HTMLElement>('.fsdb-right-body') ?? stage
+  }, [embed])
+
+  const embedPrependingRef = useRef(false)
+
   // 智能滚动：仅首次加载、自己在底部或自己刚发消息时滚到底部；往上翻历史时显示「N 条新消息」胶囊
   useEffect(() => {
-    const el = scrollRef.current
+    const el = getScrollContainer()
     const lastMsg = messages.at(-1)
     const lastId = lastMsg?.id ?? ''
     const isInitialLoad = prevMsgCountRef.current === 0 && messages.length > 0
@@ -712,9 +751,10 @@ export const ChannelStage = memo(function ChannelStage({
     prevMsgCountRef.current = messages.length
     prevLastMsgIdRef.current = lastId
 
-    if (!el) return
+    if (!el || embedPrependingRef.current) return
     if (isInitialLoad || sentByMe || nearBottomRef.current) {
       el.scrollTop = el.scrollHeight
+      nearBottomRef.current = true
       setPendingNewCount((n) => (n === 0 ? n : 0))
       if (
         !activeThreadRootId &&
@@ -726,49 +766,107 @@ export const ChannelStage = memo(function ChannelStage({
     } else if (appendedAtEnd) {
       setPendingNewCount((n) => n + 1)
     }
-  }, [activeThreadRootId, channelId, detail?.channel.lastReadSeq, detail?.channel.unreadCount, messages, activities.length, myAccountId])
+  }, [activeThreadRootId, channelId, detail?.channel.lastReadSeq, detail?.channel.unreadCount, getScrollContainer, messages, activities.length, myAccountId])
+
+  useEffect(() => {
+    if (!embed) return
+    const stage = scrollRef.current
+    const scroller = getScrollContainer()
+    if (!stage || !scroller || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      if (embedPrependingRef.current) return
+      if (nearBottomRef.current) {
+        scroller.scrollTop = scroller.scrollHeight
+      }
+    })
+    ro.observe(stage)
+    return () => ro.disconnect()
+  }, [channelId, embed, getScrollContainer])
 
   const handleLoadOlder = useCallback(async () => {
+    const el = getScrollContainer()
+    if (embed && !activeThreadRootId && revealLimit < messages.length) {
+      const prevHeight = el?.scrollHeight ?? 0
+      const prevTop = el?.scrollTop ?? 0
+      nearBottomRef.current = false
+      embedPrependingRef.current = true
+      setRevealLimit((cur) => Math.min(messages.length, cur + EMBED_REVEAL_BATCH))
+      if (el) {
+        requestAnimationFrame(() => {
+          const delta = el.scrollHeight - prevHeight
+          if (delta > 0) el.scrollTop = prevTop + delta
+          embedPrependingRef.current = false
+        })
+      } else {
+        embedPrependingRef.current = false
+      }
+      return
+    }
     if (loadingOlder || !detail?.hasMoreMessages) return
-    const el = scrollRef.current
     const prevHeight = el?.scrollHeight ?? 0
     const prevTop = el?.scrollTop ?? 0
+    nearBottomRef.current = false
+    embedPrependingRef.current = true
     setLoadingOlder(true)
     try {
       const res = await loadOlderChannelMessages(channelId)
-      if (res.added > 0 && el) {
-        requestAnimationFrame(() => {
-          const delta = el.scrollHeight - prevHeight
-          el.scrollTop = prevTop + delta
-        })
+      if (res.added > 0) {
+        if (embed) setRevealLimit((cur) => cur + res.added)
+        if (el) {
+          requestAnimationFrame(() => {
+            const delta = el.scrollHeight - prevHeight
+            if (delta > 0) el.scrollTop = prevTop + delta
+            embedPrependingRef.current = false
+          })
+        } else {
+          embedPrependingRef.current = false
+        }
+      } else {
+        embedPrependingRef.current = false
       }
     } finally {
       setLoadingOlder(false)
     }
-  }, [channelId, detail?.hasMoreMessages, loadingOlder])
+  }, [activeThreadRootId, channelId, detail?.hasMoreMessages, embed, getScrollContainer, loadingOlder, messages.length, revealLimit])
 
   useEffect(() => {
-    const el = scrollRef.current
+    const el = getScrollContainer()
     if (!el) return
+    let lastTop = el.scrollTop
     const onScroll = () => {
-      const distToBottom = el.scrollHeight - el.scrollTop - el.clientHeight
-      const near = distToBottom < 120
-      nearBottomRef.current = near
+      const top = el.scrollTop
+      const scrollingUp = top < lastTop - 1
+      lastTop = top
+      const distToBottom = el.scrollHeight - top - el.clientHeight
+      const near = embed ? (!scrollingUp && distToBottom < 48) : distToBottom < 120
+      if (scrollingUp && embed) {
+        nearBottomRef.current = false
+      } else if (near || !embed) {
+        nearBottomRef.current = near
+      }
       if (near && pendingNewCount > 0) {
         setPendingNewCount(0)
         const latestSeq = messages.at(-1)?.seq ?? 0
         if (latestSeq > 0) void markChannelRead(channelId, latestSeq)
       }
-      if (el.scrollTop < 60 && detail?.hasMoreMessages && !loadingOlder) {
+      const hasHiddenLocal = embed && !activeThreadRootId && revealLimit < messages.length
+      if (embed) {
+        if (scrollingUp && (hasHiddenLocal || (detail?.hasMoreMessages && !loadingOlder))) {
+          const stageEl = scrollRef.current
+          if (stageEl && stageEl.getBoundingClientRect().top >= el.getBoundingClientRect().top - 240) {
+            void handleLoadOlder()
+          }
+        }
+      } else if (top < 60 && detail?.hasMoreMessages && !loadingOlder) {
         void handleLoadOlder()
       }
     }
     el.addEventListener('scroll', onScroll, { passive: true })
     return () => el.removeEventListener('scroll', onScroll)
-  }, [channelId, detail?.hasMoreMessages, handleLoadOlder, loadingOlder, messages, pendingNewCount])
+  }, [activeThreadRootId, channelId, detail?.hasMoreMessages, embed, getScrollContainer, handleLoadOlder, loadingOlder, messages, pendingNewCount, revealLimit])
 
   const scrollToBottom = useCallback(() => {
-    const el = scrollRef.current
+    const el = getScrollContainer()
     if (el) {
       if (typeof el.scrollTo === 'function') {
         el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
@@ -780,7 +878,7 @@ export const ChannelStage = memo(function ChannelStage({
     setPendingNewCount(0)
     const latestSeq = messages.at(-1)?.seq ?? 0
     if (latestSeq > 0) void markChannelRead(channelId, latestSeq)
-  }, [channelId, messages])
+  }, [channelId, getScrollContainer, messages])
 
   const handleDrop = useCallback((event: DragEvent<HTMLDivElement>) => {
     event.preventDefault()
@@ -1018,11 +1116,15 @@ export const ChannelStage = memo(function ChannelStage({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="channel-stage">
-      {/* 顶部栏：与 BIU 数据面包屑一致的扁平头部，支持 聊天 / 讨论串 / 执行详情 多级面包屑 */}
-      <header className="chat-view-header" data-biu-ignore>
+    <div
+      className={embed ? 'chat-pane chat-pane-embed flex min-w-0 flex-col' : 'flex min-h-0 flex-1 flex-col overflow-hidden'}
+      data-testid={embed ? 'channel-record-chat' : 'channel-stage'}
+    >
+      {/* 顶部栏：与 BIU 数据面包屑一致的扁平头部，支持 聊天 / 讨论串 / 执行详情 多级面包屑；嵌入记录详情页时仅在讨论串或执行详情子视图展示返回面包屑 */}
+      {!embed || activeThreadRootId || activeTraceId ? (
+      <header className={embed ? 'chat-view-header !px-0' : 'chat-view-header'} data-biu-ignore>
         <div className="chat-view-header-left min-w-0">
-          {leftHidden ? (
+          {!embed && leftHidden ? (
             <button
               type="button"
               className="chat-view-header-expand"
@@ -1251,6 +1353,7 @@ export const ChannelStage = memo(function ChannelStage({
           </nav>
         </div>
 
+        {!embed ? (
         <div className="chat-view-header-right shrink-0">
           <button
             type="button"
@@ -1352,7 +1455,9 @@ export const ChannelStage = memo(function ChannelStage({
             </button>
           ) : null}
         </div>
+        ) : null}
       </header>
+      ) : null}
 
       {/* 一键存为 BIU 页面的成功提示条 */}
       {savedPageNotice ? (
@@ -1391,37 +1496,38 @@ export const ChannelStage = memo(function ChannelStage({
 
       {/* 主对话舞台：与 AgentMainPanels 完全相同的居中舞台 + 底部悬浮胶囊输入栏 */}
       <div
-        className={`relative flex min-h-0 w-full flex-1 flex-col overflow-hidden${dragOver ? ' ring-2 ring-inset ring-(--biu-color-icon-active)' : ''}`}
-        data-testid="agent-center"
-        data-has-floating-rail={members.length > 0 || floatingTab !== null ? 'true' : undefined}
+        className={`${embed ? 'relative flex min-w-0 w-full flex-1 flex-col' : 'relative flex min-h-0 w-full flex-1 flex-col overflow-hidden'}${dragOver ? ' ring-2 ring-inset ring-(--biu-color-icon-active)' : ''}`}
+        data-testid={embed ? undefined : 'agent-center'}
+        data-has-floating-rail={!embed && (members.length > 0 || floatingTab !== null) ? 'true' : undefined}
         onDragOver={(e) => {
+          if (readOnly) return
           if (e.dataTransfer?.types?.includes('Files')) {
             e.preventDefault()
             setDragOver(true)
           }
         }}
         onDragLeave={() => setDragOver(false)}
-        onDrop={handleDrop}
+        onDrop={readOnly ? undefined : handleDrop}
       >
         {dragOver ? (
           <div className="pointer-events-none absolute inset-3 z-20 flex items-center justify-center rounded-xl border-2 border-dashed border-(--biu-color-border) bg-(--biu-color-bg)/85 text-[14px] font-medium text-(--biu-color-text)">
             松开鼠标即可上传图片或文件到当前聊天
           </div>
         ) : null}
-        <div className="absolute inset-0 z-1 flex min-h-0 overflow-hidden">
-          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <div className={embed ? 'flex min-w-0 flex-1 flex-col' : 'absolute inset-0 z-1 flex min-h-0 overflow-hidden'}>
+          <div className={embed ? 'relative flex min-w-0 flex-1 flex-col' : 'relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'}>
             {activeTraceId ? (
               <div
-                className="flex min-h-0 flex-1 flex-col overflow-y-auto px-[var(--biu-pad-page)] py-3"
+                className={embed ? 'flex min-w-0 flex-col py-3' : 'flex min-h-0 flex-1 flex-col overflow-y-auto px-[var(--biu-pad-page)] py-3'}
                 data-testid="channel-stage-trace"
               >
-                <div className="mx-auto flex min-h-0 w-full max-w-[920px] flex-1 flex-col">
+                <div className={embed ? 'flex min-w-0 w-full flex-col' : 'mx-auto flex min-h-0 w-full max-w-[920px] flex-1 flex-col'}>
                   <ChannelRunInspector channelId={channelId} runId={activeTraceId} />
                 </div>
               </div>
             ) : (
             <>
-            <BiuChatStage variant="center" stageRef={scrollRef}>
+            <BiuChatStage variant={embed ? 'pane' : 'center'} stageRef={scrollRef}>
               {isForum && !activeThreadRootId && channel ? (
                 <ChannelForumBoard
                   channelId={channelId}
@@ -1448,7 +1554,7 @@ export const ChannelStage = memo(function ChannelStage({
                   </div>
                 ) : null}
 
-                {!activeThreadRootId && detail?.hasMoreMessages ? (
+                {!activeThreadRootId && (detail?.hasMoreMessages || (embed && revealLimit < messages.length)) ? (
                   <div className="mb-3 flex justify-center">
                     <button
                       type="button"
@@ -1572,11 +1678,19 @@ export const ChannelStage = memo(function ChannelStage({
             </BiuChatStage>
 
             {/* 底部悬浮胶囊发送栏：完全复用 .chat-composer-dock + .composer-stack + .composer-pill */}
-            {!(isForum && !activeThreadRootId && activities.length === 0 && !error) ? (
-            <div className="chat-composer-dock pointer-events-none absolute inset-x-0 bottom-0 bg-transparent px-[var(--biu-pad-page)] pb-[calc(1rem+5px)]">
+            {!(isForum && !activeThreadRootId && activities.length === 0 && !error) &&
+            !(readOnly && activities.length === 0 && activeTypingUsers.length === 0 && !error) ? (
+            <div
+              className={
+                embed
+                  ? 'chat-pane-embed-composer'
+                  : 'chat-composer-dock pointer-events-none absolute inset-x-0 bottom-0 bg-transparent px-[var(--biu-pad-page)] pb-[calc(1rem+5px)]'
+              }
+              data-testid={embed ? 'channel-record-composer' : undefined}
+            >
               <ChatDockStack>
                 <div className="composer-stack" data-biu-ignore>
-                  {pendingNewCount > 0 && !(isForum && !activeThreadRootId) ? (
+                  {!embed && pendingNewCount > 0 && !(isForum && !activeThreadRootId) ? (
                     <div className="pointer-events-auto flex justify-center">
                       <button
                         type="button"
@@ -1649,7 +1763,7 @@ export const ChannelStage = memo(function ChannelStage({
                     </div>
                   ) : null}
 
-                  {isForum && !activeThreadRootId ? null : isReadOnlyMember ? (
+                  {readOnly || (isForum && !activeThreadRootId) ? null : isReadOnlyMember ? (
                     <div
                       className="pointer-events-auto flex items-center justify-center gap-2 rounded-full border border-(--biu-color-border) bg-(--biu-color-bg-subtle)/95 px-4 py-2.5 text-[12.5px] text-(--biu-color-text-muted) shadow-xs backdrop-blur-md"
                       data-testid="channel-readonly-member-bar"
@@ -1697,7 +1811,8 @@ export const ChannelStage = memo(function ChannelStage({
                       replyTo={replyTo}
                       onClearReplyTo={clearReplyTo}
                       onError={setError}
-                      pick={pick}
+                      pick={embed ? undefined : pick}
+                      embed={embed}
                     />
                   )}
                 </div>
@@ -1710,7 +1825,7 @@ export const ChannelStage = memo(function ChannelStage({
         </div>
 
         {/* 聊天窗内部右侧悬浮控制面板：收起为等大头像轨，原地承载 成员 / 搜索 / 置顶 / 收藏 / 总结 / 管理 / 名片（零中心弹窗） */}
-        {members.length > 0 || floatingTab !== null ? (
+        {!embed && (members.length > 0 || floatingTab !== null) ? (
           <ChannelFloatingSidebar
             channelId={channelId}
             channel={channel}

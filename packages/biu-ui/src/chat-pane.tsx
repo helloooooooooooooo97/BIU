@@ -32,12 +32,14 @@ export function ChatDockStack({ children }: { children?: ReactNode }) {
 export function ChatPane({
   thread,
   aside,
+  footer,
   embed,
   paneRef,
   style,
 }: {
   thread: ReactNode
   aside?: ReactNode
+  footer?: ReactNode
   embed?: boolean
   paneRef?: Ref<HTMLDivElement>
   style?: CSSProperties
@@ -51,6 +53,7 @@ export function ChatPane({
     >
       {aside}
       <div className="chat-overlay-thread">{thread}</div>
+      {footer}
     </div>
   )
 }

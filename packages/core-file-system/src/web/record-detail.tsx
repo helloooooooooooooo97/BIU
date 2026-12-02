@@ -725,6 +725,7 @@ export function RecordDetail({
                           conflict={detailConflict}
                           onResolveConflict={onResolveConflict}
                           writable={Boolean(spec.writable) && !readOnly && detailBodyStatus === 'ready'}
+                          readOnly={readOnly}
                           path={
                             collectionPath === DATA_COLLECTION_PATH && selected.tablePath && selected.sourceId
                               ? `${String(selected.tablePath)}/${String(selected.sourceId)}`

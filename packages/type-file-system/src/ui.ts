@@ -122,6 +122,8 @@ export type FsContentProps = {
   /** Resolve an active content conflict without losing local work. */
   onResolveConflict?: (strategy: 'keep-local' | 'take-remote' | 'apply-merged') => void
   writable?: boolean
+  /** 记录详情是否处于只读态（例如公开分享页或仅查看权限）。 */
+  readOnly?: boolean
   onChange?: (next: unknown) => void
   /** 记录路径，如 /pages/p002，给选区 pick 注入 db_content 句柄。 */
   path?: string

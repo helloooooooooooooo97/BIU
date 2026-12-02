@@ -122,6 +122,8 @@ export type ChannelComposerProps = {
   onClearReplyTo: () => void
   onError: (message: string) => void
   pick?: PickService
+  /** 嵌入记录详情页时跳过全局聚焦热键监听，避免抢占侧栏输入框焦点。 */
+  embed?: boolean
 }
 
 function ComposerMemberAvatar({ avatar, seed }: { avatar?: string; seed: string }) {
@@ -161,7 +163,7 @@ function collectClipboardFiles(clipboard: DataTransfer | null | undefined): File
 
 export const ChannelComposer = memo(
   forwardRef<ChannelComposerHandle, ChannelComposerProps>(function ChannelComposer(
-    { channelId, threadRootId, isDm, channelKind, members, resolveAvatar, replyTo, onClearReplyTo, onError, pick },
+    { channelId, threadRootId, isDm, channelKind, members, resolveAvatar, replyTo, onClearReplyTo, onError, pick, embed = false },
     ref,
   ) {
     const draftKey = threadRootId ? `${channelId}:thread:${threadRootId}` : channelId
@@ -552,7 +554,7 @@ export const ChannelComposer = memo(
         },
       },
       onCreate: ({ editor: created }) => {
-        if (isComposerFocusPending()) {
+        if (!embed && isComposerFocusPending()) {
           focusComposerEditor(created as unknown as Parameters<typeof focusComposerEditor>[0])
         }
       },
@@ -686,19 +688,20 @@ export const ChannelComposer = memo(
 
     // 响应全局聚焦事件
     useEffect(() => {
+      if (embed) return
       const onFocus = () => {
         focusComposerEditor(editorRef.current as unknown as Parameters<typeof focusComposerEditor>[0])
       }
       window.addEventListener('biu:composer-focus', onFocus)
       return () => window.removeEventListener('biu:composer-focus', onFocus)
-    }, [])
+    }, [embed])
 
     useEffect(() => {
-      if (!composerEditorReady(editor)) return
+      if (embed || !composerEditorReady(editor)) return
       if (isComposerFocusPending()) {
         focusComposerEditor(editor as unknown as Parameters<typeof focusComposerEditor>[0])
       }
-    }, [editor])
+    }, [embed, editor])
 
     // 卸载清理定时器与本地图片预览 URL
     useEffect(
@@ -771,7 +774,7 @@ export const ChannelComposer = memo(
       setEditorHasChips(restored.hasChips)
       scheduleCanSubmit(Boolean(restored.plain.trim()) || restored.hasChips, switching ? 0 : live.current.attachments.length, true)
       setExpanded(restored.plain.includes('\n') || restored.hasChips)
-      if (isComposerFocusPending()) {
+      if (!embed && isComposerFocusPending()) {
         focusComposerEditor(editor as unknown as Parameters<typeof focusComposerEditor>[0])
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
