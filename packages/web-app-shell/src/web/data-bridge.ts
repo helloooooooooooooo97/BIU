@@ -64,7 +64,7 @@ export interface ShellInspectorCatalogItem {
 
 export interface ShellInspectorCatalogProps {
   items: ShellInspectorCatalogItem[]
-  onPick: (id: string, opts?: { newTab?: boolean }) => void
+  onPick: (id: string, opts?: { newTab?: boolean; split?: 'right' }) => void
 }
 
 export interface ShellDataBridge {

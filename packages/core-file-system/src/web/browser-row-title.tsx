@@ -202,8 +202,8 @@ export function RecordOpenControls({
           type="button"
           className="tasks-icon-btn tasks-title-open"
           data-testid="record-title-split"
-          aria-label="在右侧打开"
-          title="在右侧打开"
+          aria-label="在右侧分栏打开"
+          title="在右侧分栏打开"
           onClick={(event) => {
             event.stopPropagation()
             onOpenSplit()
@@ -220,8 +220,8 @@ export function RecordOpenControls({
             data-testid="record-title-open"
             {...pick}
             data-biu-action="open"
-            aria-label="查看详情"
-            title="查看详情"
+            aria-label="在新标签页打开"
+            title="在新标签页打开"
             onClick={(event) => {
               event.stopPropagation()
               onOpenRow()

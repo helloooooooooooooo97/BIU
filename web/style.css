@@ -6015,6 +6015,9 @@ html.dark .shell-workspace-menu-action svg {
   flex: none;
   align-items: center;
   height: 100%;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: element;
 }
 
 .inspector-tab-drag-slot.is-dragging {
@@ -6512,6 +6515,8 @@ html.dark .shell-workspace-menu-action svg {
   min-width: 0;
   overflow: hidden;
   background: var(--biu-color-bg);
+  container-type: inline-size;
+  container-name: inspector-pane;
 }
 
 .inspector-split-leaf::before {
@@ -7734,12 +7739,12 @@ html.dark .composer-model-flyout {
   }
 }
 
-/* 检查器收窄时同样优先压缩页面左右边距 */
+/* 检查器及分栏收窄时优先压缩页面左右边距，但至少预留最小宽度给多选、拖拽按钮与上下页控件 */
 @container inspector-pane (max-width: 820px) {
   .fsdb-page,
   .fsdb-main,
   .fsdb-detail-main {
-    --biu-pad-page: clamp(16px, calc((100cqi - 640px) / 2), 80px);
+    --biu-pad-page: clamp(52px, calc((100cqi - 640px) / 2), 80px);
   }
 }
 

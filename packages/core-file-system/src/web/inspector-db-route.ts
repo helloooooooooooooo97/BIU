@@ -268,10 +268,31 @@ export function reuseInspectorOfferPane(_tabId: string, _opened: string[]): stri
   return undefined
 }
 
-function revealInspectorPane(paneId: string, href: string) {
+export type InspectorSplitSide = 'right'
+
+export type ShowInInspectorOptions = {
+  unique?: boolean
+  newTab?: boolean
+  split?: InspectorSplitSide
+  sourcePaneId?: string
+}
+
+function revealInspectorPane(
+  paneId: string,
+  href: string,
+  opts?: { split?: InspectorSplitSide; sourcePaneId?: string },
+) {
   setInspectorDbPath(paneId, href)
   window.dispatchEvent(new Event(INSPECTOR_OPEN_EVENT))
-  window.dispatchEvent(new CustomEvent(INSPECTOR_TAB_EVENT, { detail: paneId }))
+  const detail =
+    opts?.split || opts?.sourcePaneId
+      ? {
+          tabId: paneId,
+          ...(opts.split ? { split: opts.split } : {}),
+          ...(opts.sourcePaneId ? { sourcePaneId: opts.sourcePaneId } : {}),
+        }
+      : paneId
+  window.dispatchEvent(new CustomEvent(INSPECTOR_TAB_EVENT, { detail }))
 }
 
 function nextInspectorPaneId(tabId: string) {
@@ -287,21 +308,25 @@ export function focusInspectorIfOpen(collection: string, href: string) {
 }
 
 /** 右侧工作台打开这条路径，中间主界面不动。不去重，允许同一数据页在多个标签页中独立打开。 */
-export function showInInspector(collection: string, href: string, opts?: { unique?: boolean; newTab?: boolean }) {
+export function showInInspector(collection: string, href: string, opts?: ShowInInspectorOptions) {
   const tabId = inspectorCollectionTabId(collection)
   const unique = opts?.unique === true
-  if (opts?.newTab) {
-    revealInspectorPane(nextInspectorPaneId(tabId), href)
+  const revealOpts =
+    opts?.split || opts?.sourcePaneId
+      ? { split: opts.split, sourcePaneId: opts.sourcePaneId }
+      : undefined
+  if (opts?.newTab || opts?.split) {
+    revealInspectorPane(nextInspectorPaneId(tabId), href, revealOpts)
     return
   }
   const paneIds = paneIdsForTab(tabId)
   if (unique) {
     const live = paneIds.filter((id) => getInspectorDbPath(id))
     const target = live.length ? nextInspectorPaneId(tabId) : tabId
-    revealInspectorPane(target, href)
+    revealInspectorPane(target, href, revealOpts)
     return
   }
-  revealInspectorPane(tabId, href)
+  revealInspectorPane(tabId, href, revealOpts)
 }
 
 /** 已打开这条记录的检查器栏切到回收站里的同一行，主界面不动。 */
@@ -319,18 +344,20 @@ export function moveInspectorRecordsToTrash(collection: string, recordIds: strin
   }
 }
 
-/** 右侧检查器打开这条记录。同一页已在检查器里则只聚焦。newTab 时不占用当前列表栏。 */
+/** 右侧检查器打开这条记录。newTab 时在当前分栏新建标签页，split === 'right' 时在右侧分栏打开。 */
 export function showRecordInInspector(
   collection: string,
   recordId: string,
   viewId?: string | null,
-  opts?: { newTab?: boolean },
+  opts?: { newTab?: boolean; split?: InspectorSplitSide; sourcePaneId?: string },
 ) {
   const view = String(viewId ?? '').trim() || openListView(collection) || inspectorWorkingView(collection)
   if (view) rememberInspectorWorkingView(collection, view)
   showInInspector(collection, databaseRecordPath(collection, recordId, view || undefined), {
     unique: true,
     newTab: opts?.newTab === true,
+    split: opts?.split,
+    sourcePaneId: opts?.sourcePaneId,
   })
 }
 

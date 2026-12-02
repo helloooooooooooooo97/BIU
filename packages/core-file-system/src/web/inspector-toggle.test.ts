@@ -1592,12 +1592,13 @@ test('Escape does not pop record detail back to the list crumb', () => {
   assert.match(browser, /parentCrumbTarget\(crumbs\)/)
 })
 
-test('view star action lives on the toolbar action bar instead of the top nav bar, and detail keeps layout config', () => {
+test('view star action is removed from the toolbar and pane menu, while detail keeps layout config', () => {
   const menu = readFileSync(resolve(import.meta.dirname, './pane-more-menu.tsx'), 'utf8')
   const toolbar = readFileSync(resolve(import.meta.dirname, './browser-toolbar.tsx'), 'utf8')
-  assert.match(toolbar, /<ViewPaneMenu/)
+  assert.doesNotMatch(toolbar, /<ViewPaneMenu/)
   assert.doesNotMatch(browser, /reportInspectorPaneMenu/)
-  assert.match(menu, /data-testid="fsdb-view-star"/)
+  assert.doesNotMatch(menu, /data-testid="fsdb-view-star"/)
+  assert.doesNotMatch(menu, /function ViewPaneMenu/)
   assert.match(menu, /data-testid="fsdb-pane-config"/)
   assert.match(menu, /布局配置/)
   assert.match(menu, /LayoutPrefsMenu/)
@@ -1605,10 +1606,6 @@ test('view star action lives on the toolbar action bar instead of the top nav ba
   assert.doesNotMatch(menu, /data-testid="fsdb-pane-width-wide"/)
   assert.doesNotMatch(menu, /data-testid="fsdb-pane-width-narrow"/)
   assert.doesNotMatch(menu, />\s*配置\s*</)
-  const viewMenu = menu.slice(menu.indexOf('function ViewPaneMenu'), menu.length)
-  assert.doesNotMatch(viewMenu, /data-testid="fsdb-view-share"/)
-  assert.doesNotMatch(viewMenu, /<PaneConfigMenuItem/)
-  assert.match(viewMenu, /data-testid="fsdb-view-star"/)
   assert.match(detail, /<PaneConfigMenuItem \/>/)
 })
 
