@@ -101,7 +101,7 @@ test('image size and align persist through markdown', () => {
 
 test('image chrome uses the same top slide bar as html and slide', () => {
   const view = readFileSync(resolve(import.meta.dirname, './editor-image-view.tsx'), 'utf8')
-  const css = readFileSync(resolve(import.meta.dirname, './style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './editor.css'), 'utf8')
   assert.match(view, /className="page-slide-bar"/)
   assert.match(view, /ArrowsPointingOutIcon/)
   assert.doesNotMatch(view, /page-image-bar/)

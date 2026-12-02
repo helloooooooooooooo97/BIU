@@ -834,7 +834,9 @@ export const ChannelStage = memo(function ChannelStage({
     const el = getScrollContainer()
     if (!el) return
     let lastTop = el.scrollTop
-    const onScroll = () => {
+    let scrollRaf = 0
+    const flushScroll = () => {
+      scrollRaf = 0
       const top = el.scrollTop
       const scrollingUp = top < lastTop - 1
       lastTop = top
@@ -862,8 +864,19 @@ export const ChannelStage = memo(function ChannelStage({
         void handleLoadOlder()
       }
     }
+    const onScroll = () => {
+      if (typeof requestAnimationFrame !== 'function') {
+        flushScroll()
+        return
+      }
+      if (scrollRaf) return
+      scrollRaf = requestAnimationFrame(flushScroll)
+    }
     el.addEventListener('scroll', onScroll, { passive: true })
-    return () => el.removeEventListener('scroll', onScroll)
+    return () => {
+      el.removeEventListener('scroll', onScroll)
+      if (scrollRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(scrollRaf)
+    }
   }, [activeThreadRootId, channelId, detail?.hasMoreMessages, embed, getScrollContainer, handleLoadOlder, loadingOlder, messages, pendingNewCount, revealLimit])
 
   const scrollToBottom = useCallback(() => {

@@ -37,7 +37,7 @@ test('tag chips jump to the tag record like parent and depend chips', () => {
 test('detail tag cell opens FieldValuePop unless the click is on a tag', () => {
   const schemaUi = readFileSync(resolve(import.meta.dirname, './schema-field.tsx'), 'utf8')
   const pop = readFileSync(resolve(import.meta.dirname, './field-value-pop.tsx'), 'utf8')
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(schemaUi, /const tagPop =/)
   assert.match(schemaUi, /\{tagPop\}/)
   assert.match(pop, /if \(\(event\.target as HTMLElement\)\.closest\(POP_HOST_IGNORE\)\) return/)

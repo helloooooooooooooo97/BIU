@@ -21,7 +21,7 @@ test('toolbar scrolling leaves the header position to the anchored portal', () =
 
 describe('sticky toolbar reading progress bar', () => {
   it('uses GPU transform scaleX and native CSS Scroll-Driven Animation with JS fallback guarded by supportsScrollDrivenProgress', () => {
-    const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+    const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
     const fsSticky = readFileSync(resolve(import.meta.dirname, './sticky-toolbar.ts'), 'utf8')
     const edSticky = readFileSync(resolve(import.meta.dirname, '../../../core-editor/src/web/sticky-toolbar.ts'), 'utf8')
 

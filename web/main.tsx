@@ -3,6 +3,7 @@ import './types.ts'
 import './style.css'
 import { installGlobalWorkspaceTransport, syncWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
 import { isChunkLoadError, reloadForChunkError } from '@biu/biu-ui/render-boundary'
+import { markPerfEnd, markPerfStart, startPerfRum } from '@biu/biu-ui/perf-rum'
 import { applyStoredTheme } from '@biu/web-app-shell/theme'
 import { parseSharePath } from '../packages/core-file-system/src/share-snapshot.ts'
 import { applyPagePrefs } from '../packages/core-file-system/src/web/page-width.ts'
@@ -14,6 +15,8 @@ function isShareHref(pathname = window.location.pathname) {
   return Boolean(parseSharePath(pathname))
 }
 
+startPerfRum()
+markPerfStart('cold-boot')
 applyStoredTheme()
 applyPagePrefs()
 if (typeof window !== 'undefined') {
@@ -57,4 +60,5 @@ export const webBoot = (async () => {
       throw error
     }
   }
+  markPerfEnd('cold-boot')
 })()

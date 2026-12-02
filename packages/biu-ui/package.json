@@ -35,6 +35,7 @@
     "./db-ui": "./src/db-ui.ts",
     "./db-search": "./src/search-menu.tsx",
     "./event-log": "./src/event-log.ts",
+    "./perf-rum": "./src/perf-rum.ts",
     "./activation-scope-cell": "./src/activation-scope-cell.tsx"
   },
   "peerDependencies": {

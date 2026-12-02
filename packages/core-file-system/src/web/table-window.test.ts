@@ -187,7 +187,7 @@ test('unmeasured wide tables start with a bounded horizontal window', () => {
 
 test('virtual table anti-flicker guards stay intact', () => {
   assert.ok(TABLE_VIEWPORT_OVERSCAN >= 8)
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   const tableSrc = readFileSync(resolve(import.meta.dirname, './windowed-table.tsx'), 'utf8')
   const viewportSrc = readFileSync(resolve(import.meta.dirname, './table-viewport.ts'), 'utf8')
   assert.match(css, /\.fsdb-right-body:has\(\.tasks-table-wrap\)\{overflow-anchor:none\}/)

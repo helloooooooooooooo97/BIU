@@ -8,7 +8,7 @@ import { ColumnHeaderMenu } from './column-header-menu.tsx'
 describe('ColumnHeaderMenu', () => {
   it('uses global HeadlessPopover and global popover CSS tokens', () => {
     const src = readFileSync(resolve(import.meta.dirname, './column-header-menu.tsx'), 'utf8')
-    const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+    const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
 
     expect(src).toContain('HeadlessPopover')
     expect(src).not.toContain('createPortal(')

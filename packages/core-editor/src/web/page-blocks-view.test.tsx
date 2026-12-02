@@ -42,7 +42,7 @@ test('live block data keeps the record title and does not persist a stale one', 
 })
 
 test('component gallery can scroll inside the collection stage', () => {
-  const css = readFileSync(resolve(import.meta.dirname, './style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './editor.css'), 'utf8')
   assert.match(css, /\.page-blocks-view\{[^}]*min-height:0/)
   assert.match(css, /\.page-blocks-view\{[^}]*overflow:auto/)
   assert.match(css, /\.page-blocks-view-head\{[^}]*display:flex/)

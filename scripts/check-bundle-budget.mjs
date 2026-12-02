@@ -1,0 +1,137 @@
+#!/usr/bin/env node
+/**
+ * CI 前端构建体积与分包隔离门禁（Bundle Budget Guardrail）
+ * 校验项：
+ * 1. dist/index.html 入口脚本体积与 modulepreload 白名单（禁止首屏预加载重型按需包）
+ * 2. 核心常规路径 chunk（入口、browser、tiptap、channel-view、page-blocks-chrome）不得静态 import
+ *    codemirror / sandbox-compiler / sandbox-compile / katex / highlight
+ * 3. fsdb.css 与 editor.css 必须静态抽离至 dist/assets/*.css，禁止回退内联进 JS chunk
+ */
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { gzipSync } from 'node:zlib'
+
+const DIST_DIR = resolve(process.cwd(), 'dist')
+const ASSETS_DIR = resolve(DIST_DIR, 'assets')
+const INDEX_HTML = resolve(DIST_DIR, 'index.html')
+
+const ENTRY_RAW_LIMIT_KB = 120
+const ENTRY_GZIP_LIMIT_KB = 40
+const HEAVY_LAZY_PREFIXES = ['codemirror-', 'sandbox-compiler-', 'sandbox-compile-', 'katex-', 'highlight-']
+const PROTECTED_EAGER_PREFIXES = ['tiptap-', 'browser-', 'channel-view-', 'page-blocks-chrome-', 'thread-']
+
+const failures = []
+const notes = []
+
+function kb(bytes) {
+  return `${(bytes / 1024).toFixed(2)} kB`
+}
+
+if (!existsSync(INDEX_HTML) || !existsSync(ASSETS_DIR)) {
+  console.error('❌ dist/index.html or dist/assets/ not found. Run `npm run build` first.')
+  process.exit(1)
+}
+
+const html = readFileSync(INDEX_HTML, 'utf8')
+const entryMatch = html.match(/<script[^>]+type="module"[^>]+src="\/assets\/([^"]+\.js)"/)
+if (!entryMatch) {
+  failures.push('Could not locate entry <script type="module"> in dist/index.html')
+} else {
+  const entryFile = entryMatch[1]
+  const buf = readFileSync(resolve(ASSETS_DIR, entryFile))
+  const gz = gzipSync(buf)
+  const rawKb = buf.length / 1024
+  const gzKb = gz.length / 1024
+  notes.push(`Entry JS (${entryFile}): ${kb(buf.length)} raw / ${kb(gz.length)} gzip (limit: ${ENTRY_RAW_LIMIT_KB} / ${ENTRY_GZIP_LIMIT_KB} kB)`)
+  if (rawKb > ENTRY_RAW_LIMIT_KB) {
+    failures.push(`Entry JS raw size ${rawKb.toFixed(2)} kB exceeds ${ENTRY_RAW_LIMIT_KB} kB`)
+  }
+  if (gzKb > ENTRY_GZIP_LIMIT_KB) {
+    failures.push(`Entry JS gzip size ${gzKb.toFixed(2)} kB exceeds ${ENTRY_GZIP_LIMIT_KB} kB`)
+  }
+}
+
+const preloadRegex = /<link[^>]+rel="modulepreload"[^>]+href="\/assets\/([^"]+)"/g
+const preloads = []
+for (const match of html.matchAll(preloadRegex)) {
+  preloads.push(match[1])
+}
+notes.push(`HTML modulepreload chunks (${preloads.length}): ${preloads.join(', ') || '(none)'}`)
+for (const file of preloads) {
+  if (HEAVY_LAZY_PREFIXES.some((prefix) => file.startsWith(prefix))) {
+    failures.push(`Heavy lazy chunk "${file}" is eagerly modulepreloaded in dist/index.html`)
+  }
+  if (PROTECTED_EAGER_PREFIXES.some((prefix) => file.startsWith(prefix))) {
+    failures.push(`Feature chunk "${file}" should not be eagerly modulepreloaded in dist/index.html`)
+  }
+}
+
+const files = readdirSync(ASSETS_DIR)
+const jsFiles = files.filter((f) => f.endsWith('.js'))
+const cssFiles = files.filter((f) => f.endsWith('.css'))
+
+// Check heavy lazy chunk static import isolation
+const staticImportRe = /import(?:\s+[^'"]*?\s+from\s*|\s*)['"]\.\/([^'"]+\.js)['"]/g
+const protectedFiles = new Set(preloads)
+if (entryMatch) protectedFiles.add(entryMatch[1])
+for (const f of jsFiles) {
+  if (PROTECTED_EAGER_PREFIXES.some((prefix) => f.startsWith(prefix))) {
+    protectedFiles.add(f)
+  }
+}
+
+for (const file of protectedFiles) {
+  const fullPath = resolve(ASSETS_DIR, file)
+  if (!existsSync(fullPath)) continue
+  const src = readFileSync(fullPath, 'utf8')
+  for (const m of src.matchAll(staticImportRe)) {
+    const imported = m[1]
+    if (HEAVY_LAZY_PREFIXES.some((prefix) => imported.startsWith(prefix))) {
+      failures.push(`Protected chunk "${file}" statically imports heavy lazy chunk "${imported}"`)
+    }
+  }
+}
+
+// Check static CSS extraction (no regression back to JS-inlined fsdb/editor styles)
+let fsdbCssInJs = null
+let editorCssInJs = null
+for (const file of jsFiles) {
+  const src = readFileSync(resolve(ASSETS_DIR, file), 'utf8')
+  if (!fsdbCssInJs && src.includes('.fsdb-data-overview{')) fsdbCssInJs = file
+  if (!editorCssInJs && src.includes('.page-editor-loading-icon')) editorCssInJs = file
+}
+if (fsdbCssInJs) {
+  failures.push(`fsdb CSS appears inlined inside JS chunk "${fsdbCssInJs}" instead of static .css`)
+}
+if (editorCssInJs) {
+  failures.push(`core-editor CSS appears inlined inside JS chunk "${editorCssInJs}" instead of static .css`)
+}
+
+let fsdbCssAsset = null
+let editorCssAsset = null
+for (const file of cssFiles) {
+  const src = readFileSync(resolve(ASSETS_DIR, file), 'utf8')
+  if (!fsdbCssAsset && src.includes('.fsdb-data-overview')) fsdbCssAsset = `${file} (${kb(statSync(resolve(ASSETS_DIR, file)).size)})`
+  if (!editorCssAsset && src.includes('.page-editor-loading-icon')) editorCssAsset = `${file} (${kb(statSync(resolve(ASSETS_DIR, file)).size)})`
+}
+if (!fsdbCssAsset) failures.push('Static fsdb CSS asset missing from dist/assets/*.css')
+if (!editorCssAsset) failures.push('Static core-editor CSS asset missing from dist/assets/*.css')
+
+notes.push(`Static CSS assets: fsdb -> ${fsdbCssAsset ?? 'MISSING'}, editor -> ${editorCssAsset ?? 'MISSING'}`)
+
+// Report isolated heavy chunks
+const heavyReport = jsFiles
+  .filter((f) => HEAVY_LAZY_PREFIXES.some((prefix) => f.startsWith(prefix)))
+  .map((f) => `${f} (${kb(statSync(resolve(ASSETS_DIR, f)).size)})`)
+notes.push(`Isolated heavy lazy chunks (${heavyReport.length}): ${heavyReport.join(', ')}`)
+
+console.log('=== BIU Bundle Budget Report ===')
+for (const line of notes) console.log('  •', line)
+
+if (failures.length > 0) {
+  console.error('\n❌ Bundle budget violations:')
+  for (const err of failures) console.error('  -', err)
+  process.exit(1)
+}
+
+console.log('\n✅ All bundle budget & lazy-isolation checks passed.')

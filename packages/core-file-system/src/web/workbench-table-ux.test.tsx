@@ -86,7 +86,7 @@ describe('workbench table UX fixes', () => {
     const dots = view.container.querySelector('.page-block-handle-dots.fsdb-dnd-grip-dots')
     expect(dots).toBeTruthy()
 
-    const fsdbCss = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+    const fsdbCss = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
     const appCss = readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8')
     const toolbarSrc = readFileSync(resolve(import.meta.dirname, './browser-toolbar.tsx'), 'utf8')
     const paneMenuSrc = readFileSync(resolve(import.meta.dirname, './pane-more-menu.tsx'), 'utf8')

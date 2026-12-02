@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 
-const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
 
 test('list and detail share the chat column max width with side padding', () => {
   assert.match(css, /\.fsdb-main > :not\(\.fsdb-page-banner\)\{[^}]*max-width:var\(--biu-chat-max-width\)/)

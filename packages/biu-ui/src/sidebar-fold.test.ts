@@ -19,7 +19,7 @@ test('biu-ui fold uses grid 0fr to 1fr', () => {
 
 test('table groups and detail tags/properties share the sidebar fold transition curves', () => {
   const sidebarCss = readFileSync(resolve(import.meta.dirname, '../../../web/sidebar.css'), 'utf8')
-  const fsdbCss = readFileSync(resolve(import.meta.dirname, '../../core-file-system/src/web/fsdb-style.ts'), 'utf8')
+  const fsdbCss = readFileSync(resolve(import.meta.dirname, '../../core-file-system/src/web/fsdb.css'), 'utf8')
   const propRow = readFileSync(resolve(import.meta.dirname, '../../core-file-system/src/web/property-row.tsx'), 'utf8')
   const propHost = readFileSync(resolve(import.meta.dirname, '../../core-file-system/src/web/record-prop-host.tsx'), 'utf8')
   const rowTitle = readFileSync(resolve(import.meta.dirname, '../../core-file-system/src/web/browser-row-title.tsx'), 'utf8')

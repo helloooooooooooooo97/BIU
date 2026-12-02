@@ -22,7 +22,7 @@ test('person inspect target opens agents on sessions and users on members', () =
 })
 
 test('person pick list caps at ten visible rows', () => {
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(css, /\.fsdb-person-options\{[^}]*max-height:calc\(10 \* 28px \+ 9 \* 2px\)/)
   assert.match(css, /\.fsdb-person-options\{[^}]*overflow:auto/)
   assert.match(css, /\.fsdb-person-option\{[^}]*min-height:28px/)

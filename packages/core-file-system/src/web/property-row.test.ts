@@ -6,7 +6,7 @@ describe('PropertyRow description popover', () => {
   it('shows description via a right-aligned info icon button + HeadlessPopover instead of hovering the property name', () => {
     const row = readFileSync(resolve(import.meta.dirname, './property-row.tsx'), 'utf8')
     const schema = readFileSync(resolve(import.meta.dirname, './schema-field.tsx'), 'utf8')
-    const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+    const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
 
     // PropertyRow no longer attaches description hover tooltip to the property name
     expect(row).not.toContain('data-dock-tip')

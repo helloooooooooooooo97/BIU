@@ -13,7 +13,7 @@ test('math pop opens below the formula and commits on Enter, not via window.prom
   assert.doesNotMatch(mathSrc, /const editorOf = \(\) => this\.editor/)
   assert.match(mathSrc, /pageMathPopKey/)
   assert.match(mathSrc, /handleDOMEvents/)
-  const css = await readFile(resolve(import.meta.dirname, './style.ts'), 'utf8')
+  const css = await readFile(resolve(import.meta.dirname, './editor.css'), 'utf8')
   assert.match(css, /\.page-math-pop\{[^}]*position:fixed/)
   assert.match(css, /\.page-math-pop\{[^}]*z-index:var\(--biu-z-toast\)/)
 

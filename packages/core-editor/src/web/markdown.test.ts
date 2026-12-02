@@ -166,7 +166,7 @@ test('slash suggestion uses a fixed high stacking context', async () => {
   const { readFile } = await import('node:fs/promises')
   const { resolve } = await import('node:path')
   const src = await readFile(resolve(import.meta.dirname, './slash.ts'), 'utf8')
-  const css = await readFile(resolve(import.meta.dirname, './style.ts'), 'utf8')
+  const css = await readFile(resolve(import.meta.dirname, './editor.css'), 'utf8')
   assert.match(src, /slashMayOpen\(editor\)/)
   assert.match(src, /strategy: 'fixed'/)
   assert.match(src, /keepInWindow/)

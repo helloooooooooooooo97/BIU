@@ -139,16 +139,31 @@ export function DockHoverTip() {
       setPos(null)
       return
     }
-    const rect = tip.anchor.getBoundingClientRect()
-    const el = tipRef.current
-    const placed = computeFloatingPosition({
-      anchor: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, width: rect.width, height: rect.height },
-      floating: { width: el?.offsetWidth || 80, height: el?.offsetHeight || 24 },
-      placement: 'top',
-      offset: 8,
-      padding: 8,
-    })
-    setPos({ left: placed.left, top: placed.top })
+    let rafId = 0
+    const measure = () => {
+      rafId = 0
+      if (!tip.anchor.isConnected) {
+        setPos(null)
+        return
+      }
+      const rect = tip.anchor.getBoundingClientRect()
+      const el = tipRef.current
+      const placed = computeFloatingPosition({
+        anchor: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, width: rect.width, height: rect.height },
+        floating: { width: el?.offsetWidth || 80, height: el?.offsetHeight || 24 },
+        placement: 'top',
+        offset: 8,
+        padding: 8,
+      })
+      setPos((prev) => (prev && prev.left === placed.left && prev.top === placed.top ? prev : { left: placed.left, top: placed.top }))
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(measure)
+      return () => {
+        if (rafId) cancelAnimationFrame(rafId)
+      }
+    }
+    measure()
   }, [isOwner, tip])
 
   if (!isOwner || !tip) return null

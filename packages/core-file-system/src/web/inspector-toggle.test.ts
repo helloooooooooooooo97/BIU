@@ -21,7 +21,7 @@ const detail =
   readFileSync(resolve(import.meta.dirname, './record-detail.tsx'), 'utf8') +
   '\n' +
   readFileSync(resolve(import.meta.dirname, './fsdb-events.ts'), 'utf8')
-const style = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+const style = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
 
 test('embedded record details can share their explicit record target', () => {
   assert.match(browser, /share=\{\s*nested && detailId \?/)
@@ -415,7 +415,7 @@ test('title cell row tools skip the overflow action menu', () => {
   assert.match(browser, /onVisibleColumns=\{setVisibleColumns\}/)
   assert.match(detail, /data-testid="fsdb-detail-delete"/)
   assert.match(detail, /删除页面/)
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(css, /\.fsdb-detail-more-item\.is-danger\{/)
   assert.match(browser, /collectionPath === PLUGINS_COLLECTION_PATH \? ' is-plugins'/)
   assert.doesNotMatch(browser, /fsdb-detail-more-item/)
@@ -450,7 +450,7 @@ test('deletable tables can pick rows and bulk-act over the table header', () => 
   assert.match(browser, /sendPickedRowsToChat/)
   assert.match(browser, /sendTableSelectionToChat/)
   assert.match(browser, /<ChatBubbleLeftRightIcon aria-hidden className="size-\[14px\]"/)
-  const bulkCss = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const bulkCss = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(bulkCss, /\.fsdb-bulk-slot\{[^}]*display:inline-flex/)
   assert.doesNotMatch(bulkCss, /--fsdb-bulk-shift/)
   assert.match(bulkCss, /\.fsdb-bulk\{[^}]*background:var\(--biu-color-bg-popover\)/)
@@ -687,7 +687,7 @@ test('plugins toolbar asks for a new plugin via composer draft', () => {
   assert.match(browser, /action=pack/)
   assert.match(browser, /getPick\(\)\?\.attach/)
   assert.doesNotMatch(browser, /canAskNewPlugin \? null/)
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(css, /:not\(:has\(\.fsdb-create-scope-wrap\)\) \.fsdb-create-btn\{border-radius:var\(--biu-radius-sm\)\}/)
 })
 
@@ -712,7 +712,7 @@ test('create record sits at the right of the toolbar with a blue label', () => {
     browser,
     /className="tasks-toolbar-left"[\s\S]*?aria-label="新建记录"[\s\S]*?className="tasks-toolbar-right"/,
   )
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(css, /\.fsdb-create-btn\{[^}]*border-radius:var\(--biu-radius-sm\)/)
   assert.match(css, /\.fsdb-create-group\{[^}]*background:var\(--biu-color-emphasis/)
   assert.match(css, /\.fsdb-create-btn\{[^}]*color:var\(--biu-color-on-emphasis\)/)
@@ -1002,7 +1002,7 @@ test('filesystem header expands the shared left sidebar and toggles the right in
 
 test('database extras sit after the record detail, not in the inspector', () => {
   const page = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-  const style = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const style = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.doesNotMatch(page, /biu:inspector-open/)
   assert.match(page, /slots\.place\('inspector-panels'/)
   assert.match(page, /view\?\.inspector/)
@@ -1404,7 +1404,7 @@ test('session collection uses the cursor glyph labeled 代理', () => {
 
 test('channels collection uses chat-bubble-left-right glyph distinct from agent cursor icon', () => {
   const glyphs = readFileSync(resolve(import.meta.dirname, './table-glyph.tsx'), 'utf8')
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb-style.ts'), 'utf8')
+  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   const spec = readFileSync(resolve(import.meta.dirname, '../../../core-chat/src/host/channels-collection.ts'), 'utf8')
   assert.match(spec, /label: '聊天'/)
   assert.match(spec, /icon: 'chat-bubble-left-right'/)
