@@ -21,7 +21,7 @@ import {
   timeBucketForTimestamp,
   useSidebarViewPrefs,
 } from '@biu/biu-ui/sidebar-filter-menu'
-import { useActiveWorkspaceLocation } from './shell-chrome.tsx'
+import { useActiveWorkspaceLocation } from './shell-auth-gate.tsx'
 import {
   bindSessionView,
   buildSidebarSections,

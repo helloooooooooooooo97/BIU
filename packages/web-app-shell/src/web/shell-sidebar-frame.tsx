@@ -4,7 +4,9 @@ import { computeFloatingPosition } from '@biu/biu-ui/floating-position'
 import { TOOLTIP_OVERLAY_Z, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { ChevronDoubleLeftIcon, ChevronDoubleRightIcon, CloudIcon, ComputerDesktopIcon } from '@heroicons/react/16/solid'
 import { chromeIcon } from './chrome-icon.ts'
-import { ShellSidePlaces, ShellSidebarAccount, ShellWorkspaceSwitcher, useActiveWorkspaceLocation } from './shell-chrome.tsx'
+import { useActiveWorkspaceLocation } from './shell-auth-gate.tsx'
+import { ShellSidePlaces, ShellSidebarAccount } from './shell-notices.tsx'
+import { ShellWorkspaceSwitcher } from './shell-workspace-switcher.tsx'
 import {
   isSidebarFlyoutKeepTarget,
   isSidebarFlyoutIgnoreTarget,

@@ -68,19 +68,37 @@ import { BrandCornerMascot, DanceStage, SidebarMascot, resolveSessionMascot } fr
 import { Workbench } from './workbench.tsx'
 import { SessionConfigDialog } from '@biu/web-session-view/dialog'
 import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
-import {
-  AuthGate,
-  ShellSettingsAccount,
-  ShellSettingsAppearance,
-  ShellSettingsConnections,
-  ShellSettingsMembers,
-  ShellSettingsMcp,
-  ShellSettingsPermissions,
-  ShellSettingsSecurity,
-  ShellSettingsShortcuts,
-  ShellSettingsWorkspace,
-} from './shell-chrome.tsx'
-import { ShellSettingsPublicPlugins } from './shell-settings-public-plugins.tsx'
+import { AuthGate } from './shell-auth-gate.tsx'
+const ShellSettingsAccount = lazy(() =>
+  import('./shell-settings-account.tsx').then((m) => ({ default: m.ShellSettingsAccount })),
+)
+const ShellSettingsConnections = lazy(() =>
+  import('./shell-settings-account.tsx').then((m) => ({ default: m.ShellSettingsConnections })),
+)
+const ShellSettingsSecurity = lazy(() =>
+  import('./shell-settings-account.tsx').then((m) => ({ default: m.ShellSettingsSecurity })),
+)
+const ShellSettingsWorkspace = lazy(() =>
+  import('./shell-settings-collab.tsx').then((m) => ({ default: m.ShellSettingsWorkspace })),
+)
+const ShellSettingsMembers = lazy(() =>
+  import('./shell-settings-collab.tsx').then((m) => ({ default: m.ShellSettingsMembers })),
+)
+const ShellSettingsPermissions = lazy(() =>
+  import('./shell-settings-collab.tsx').then((m) => ({ default: m.ShellSettingsPermissions })),
+)
+const ShellSettingsAppearance = lazy(() =>
+  import('./shell-settings-tools.tsx').then((m) => ({ default: m.ShellSettingsAppearance })),
+)
+const ShellSettingsMcp = lazy(() =>
+  import('./shell-settings-tools.tsx').then((m) => ({ default: m.ShellSettingsMcp })),
+)
+const ShellSettingsShortcuts = lazy(() =>
+  import('./shell-settings-tools.tsx').then((m) => ({ default: m.ShellSettingsShortcuts })),
+)
+const ShellSettingsPublicPlugins = lazy(() =>
+  import('./shell-settings-public-plugins.tsx').then((m) => ({ default: m.ShellSettingsPublicPlugins })),
+)
 import { hydrateWorkspaceProfile } from '@biu/biu-ui/workspace-profile'
 import { getThemeVersion, hydrateTheme, readLayout, subscribeTheme } from './theme.ts'
 import { getWorkspaceProfile, hydratePagePrefs, overlayDataRoute, ShellDataService } from './data-bridge.ts'
@@ -1569,16 +1587,18 @@ function Shell(props: SlotProps) {
                   <XMarkIcon {...chromeIcon} />
                 </button>
                 <div className="settings-pane">
-                  {settingsTab === 'account' ? <ShellSettingsAccount /> : null}
-                  {settingsTab === 'connections' ? <ShellSettingsConnections /> : null}
-                  {settingsTab === 'security' ? <ShellSettingsSecurity /> : null}
-                  {settingsTab === 'workspace' ? <ShellSettingsWorkspace /> : null}
-                  {settingsTab === 'members' && workspaceLocation === 'cloud' ? <ShellSettingsMembers /> : null}
-                  {settingsTab === 'style' ? <ShellSettingsAppearance /> : null}
-                  {settingsTab === 'mcp' ? <ShellSettingsMcp onLeave={() => setSettingsOpen(false)} /> : null}
-                  {settingsTab === 'permissions' ? <ShellSettingsPermissions /> : null}
-                  {settingsTab === 'shortcuts' ? <ShellSettingsShortcuts /> : null}
-                  {settingsTab === 'public-plugins' && isSuperAdmin ? <ShellSettingsPublicPlugins /> : null}
+                  <Suspense fallback={null}>
+                    {settingsTab === 'account' ? <ShellSettingsAccount /> : null}
+                    {settingsTab === 'connections' ? <ShellSettingsConnections /> : null}
+                    {settingsTab === 'security' ? <ShellSettingsSecurity /> : null}
+                    {settingsTab === 'workspace' ? <ShellSettingsWorkspace /> : null}
+                    {settingsTab === 'members' && workspaceLocation === 'cloud' ? <ShellSettingsMembers /> : null}
+                    {settingsTab === 'style' ? <ShellSettingsAppearance /> : null}
+                    {settingsTab === 'mcp' ? <ShellSettingsMcp onLeave={() => setSettingsOpen(false)} /> : null}
+                    {settingsTab === 'permissions' ? <ShellSettingsPermissions /> : null}
+                    {settingsTab === 'shortcuts' ? <ShellSettingsShortcuts /> : null}
+                    {settingsTab === 'public-plugins' && isSuperAdmin ? <ShellSettingsPublicPlugins /> : null}
+                  </Suspense>
                 </div>
               </div>
             </div>
