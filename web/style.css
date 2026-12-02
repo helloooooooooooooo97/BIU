@@ -372,7 +372,9 @@ html.dark[data-surface="oled"] {
 }
 
 /* 氛围着色：工作台顶栏微光，不干扰正文 */
-html[data-ambient-tint="vivid"] .session-inspector > .app-side-bar-head {
+html[data-ambient-tint="vivid"] .session-inspector > .app-side-bar-head,
+html[data-ambient-tint="vivid"] .session-inspector .app-side-bar-head,
+html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-edge {
   background: linear-gradient(
     90deg,
     color-mix(in srgb, var(--biu-color-emphasis) 7%, var(--biu-color-bg)),
@@ -6526,6 +6528,26 @@ html.dark .shell-workspace-menu-action svg {
   container-name: inspector-pane;
 }
 
+.inspector-stage.is-flat-stage {
+  position: relative;
+  display: block;
+}
+
+.inspector-split-leaf.is-flat {
+  position: absolute;
+  box-sizing: border-box;
+}
+
+.inspector-split-leaf.is-flat.is-single {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.inspector-split-sash.is-flat {
+  position: absolute;
+}
+
 .inspector-split-leaf:not(.is-focused) .inspector-tab,
 .inspector-split-leaf:not(.is-focused) .inspector-tab.is-active,
 .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab .fsdb-crumb-btn,
@@ -6562,8 +6584,8 @@ html:not(.dark) .inspector-split-leaf:not(.is-focused) .inspector-crumb-tab.is-a
   height: 36px;
   padding: 0 8px;
   flex-shrink: 0;
-  border-bottom: 1px solid var(--biu-color-border);
-  background: color-mix(in srgb, var(--biu-color-bg-subtle) 70%, var(--biu-color-bg));
+  border-bottom: none;
+  background: var(--biu-color-bg);
 }
 
 .inspector-pane-head.is-top-edge {

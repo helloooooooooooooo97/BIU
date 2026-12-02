@@ -1,3 +1,4 @@
+import { ArrowTopRightOnSquareIcon } from '@heroicons/react/16/solid'
 import { ActivationScopeCell } from '@biu/biu-ui/activation-scope-cell'
 import { actionTone } from '@biu/biu-ui/tag-chip'
 import type { DbRecord } from '@biu/type-file-system'
@@ -86,11 +87,12 @@ function PluginActivationAction({ action, record, busy, renderDefault }: FsActio
       record != null &&
       isTabPluginRow(record as Record<string, unknown>)
     return (
-      <span className="fsdb-action-split">
+      <>
         {canOpenTab ? (
           <button
             type="button"
-            className="biu-tag biu-tag-button biu-tag-tone-accent"
+            className="fsdb-action-btn"
+            style={{ ['--biu-tag' as string]: actionTone('start') }}
             disabled={busy}
             data-testid={`plugin-open-tab-${String(record.id ?? '')}`}
             onClick={(event) => {
@@ -98,20 +100,23 @@ function PluginActivationAction({ action, record, busy, renderDefault }: FsActio
               requestOpenPluginTab(String(record.id ?? ''))
             }}
           >
-            打开
+            <ArrowTopRightOnSquareIcon aria-hidden className="size-[14px]" />
+            <span>打开</span>
           </button>
         ) : null}
-        {renderDefault?.()}
-        <ActivationScopeCell
-          kind="plugin"
-          resourceId={String(record?.id ?? '')}
-          summary={String(record?.activationScope ?? '')}
-          disabled={busy}
-          variant="shield"
-          tone={actionTone(action.id, action.tone)}
-          align="start"
-        />
-      </span>
+        <span className="fsdb-action-split">
+          {renderDefault?.()}
+          <ActivationScopeCell
+            kind="plugin"
+            resourceId={String(record?.id ?? '')}
+            summary={String(record?.activationScope ?? '')}
+            disabled={busy}
+            variant="shield"
+            tone={actionTone(action.id, action.tone)}
+            align="start"
+          />
+        </span>
+      </>
     )
   }
   return renderDefault?.() ?? null

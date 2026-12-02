@@ -21,6 +21,31 @@ export type SplitBranchNode = {
 
 export type SplitNode = SplitLeafNode | SplitBranchNode
 
+export type SplitRect = {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+export type SplitLeafLayout = {
+  leaf: SplitLeafNode
+  rect: SplitRect
+}
+
+export type SplitDividerLayout = {
+  branchId: string
+  direction: SplitDirection
+  ratio: number
+  branchRect: SplitRect
+  position: number
+}
+
+export type SplitLayout = {
+  leaves: SplitLeafLayout[]
+  dividers: SplitDividerLayout[]
+}
+
 export const MIN_SPLIT_RATIO = 0.15
 export const MAX_SPLIT_RATIO = 0.85
 export const DEFAULT_SPLIT_RATIO = 0.5
@@ -68,6 +93,50 @@ export function isSplitTree(node: SplitNode): boolean {
 export function listLeaves(node: SplitNode): SplitLeafNode[] {
   if (node.kind === 'leaf') return [node]
   return [...listLeaves(node.first), ...listLeaves(node.second)]
+}
+
+/**
+ * 将二叉树分栏布局展平为绝对百分比矩形 + 分隔线列表。
+ * 配合扁平列表按 leaf.id 渲染，保证单栏↔分栏、2栏→3栏、关栏/合栏时
+ * 所有存活分栏的 React Fiber 位置与 key 始终不变，彻底消除整棵树 unmount/remount 卡顿。
+ */
+export function computeSplitLayout(node: SplitNode): SplitLayout {
+  const leaves: SplitLeafLayout[] = []
+  const dividers: SplitDividerLayout[] = []
+  const walk = (cur: SplitNode, rect: SplitRect) => {
+    if (cur.kind === 'leaf') {
+      leaves.push({ leaf: cur, rect })
+      return
+    }
+    const r = clampSplitRatio(cur.ratio)
+    if (cur.direction === 'row') {
+      const firstW = rect.width * r
+      const secondW = rect.width - firstW
+      dividers.push({
+        branchId: cur.id,
+        direction: 'row',
+        ratio: r,
+        branchRect: rect,
+        position: rect.left + firstW,
+      })
+      walk(cur.first, { left: rect.left, top: rect.top, width: firstW, height: rect.height })
+      walk(cur.second, { left: rect.left + firstW, top: rect.top, width: secondW, height: rect.height })
+    } else {
+      const firstH = rect.height * r
+      const secondH = rect.height - firstH
+      dividers.push({
+        branchId: cur.id,
+        direction: 'column',
+        ratio: r,
+        branchRect: rect,
+        position: rect.top + firstH,
+      })
+      walk(cur.first, { left: rect.left, top: rect.top, width: rect.width, height: firstH })
+      walk(cur.second, { left: rect.left, top: rect.top + firstH, width: rect.width, height: secondH })
+    }
+  }
+  walk(node, { left: 0, top: 0, width: 1, height: 1 })
+  return { leaves, dividers }
 }
 
 export function allOpenedTabs(node: SplitNode): string[] {

@@ -62,6 +62,7 @@ import {
   closeTabInTree,
   collapseToSingleLeaf,
   collectTopEdgeLeafIds,
+  computeSplitLayout,
   createSingleLeaf,
   findLeaf,
   findLeafByTab,
@@ -87,7 +88,7 @@ import {
 import {
   WorkbenchDropOverlay,
   WorkbenchPaneMoreMenu,
-  WorkbenchSplitTreeRenderer,
+  WorkbenchSplitDividers,
   WorkbenchTabContextMenu,
   type TabContextMenuState,
 } from './workbench-split-view.tsx'
@@ -1399,7 +1400,9 @@ export const SessionInspector = memo(function SessionInspector({
   }
 
   const splitActive = isSplitTree(splitTree)
-  const leafCount = useMemo(() => listLeaves(splitTree).length, [splitTree])
+  const splitLayout = useMemo(() => computeSplitLayout(splitTree), [splitTree])
+  const leafCount = splitLayout.leaves.length
+  const splitStageRef = useRef<HTMLDivElement>(null)
 
   const pinnedSet = useMemo(() => new Set(pinned), [pinned])
 
@@ -1712,7 +1715,7 @@ export const SessionInspector = memo(function SessionInspector({
           aria-hidden={Boolean(leafExtraActive)}
           inert={leafExtraActive ? true : undefined}
         >
-          {homeOffers.length ? (
+          {!leafExtraActive && homeOffers.length ? (
             <InspectorHomeCatalog
               items={homeCatalogItems}
               onPick={(id, opts) => {
@@ -1865,64 +1868,72 @@ export const SessionInspector = memo(function SessionInspector({
           />
         )}
 
-        {!splitActive ? (
-          <div className="app-side-bar-head" data-biu-ignore>
-            {topLeftControls}
-            {renderLeafTabs(focusedLeaf, true)}
-            <div className="inspector-head-tools" data-pane-menu-rev={paneMenuRev}>
-              {tab ? getInspectorPaneMenu(tab) : null}
-              <WorkbenchPaneMoreMenu
-                leafId={focusedLeaf.id}
-                isSplit={false}
-                onSplitRight={() => splitLeafDuplicate(focusedLeaf.id, 'row')}
-                onSplitDown={() => splitLeafDuplicate(focusedLeaf.id, 'column')}
-              />
-              {topRightControls}
-            </div>
-          </div>
-        ) : null}
-
-        <div className={`inspector-stage${workbenchSwitchTick > 0 ? ' is-workbench-switching' : ''}${splitActive ? ' is-split-grid' : ''}`}>
-          {!splitActive ? (
-            renderLeafStage(focusedLeaf, true)
-          ) : (
-            <WorkbenchSplitTreeRenderer
-              node={splitTree}
-              onRatioChange={handleSplitRatioChange}
-              renderLeaf={(leaf) => {
-                const isFocused = leaf.id === focusedLeaf.id
-                const isTopEdge = Boolean(topEdgeLeafIds?.has(leaf.id))
-                return (
-                  <section
-                    key={leaf.id}
-                    className={`inspector-split-leaf${isFocused ? ' is-focused' : ''}`}
-                    data-testid={`inspector-split-leaf-${leaf.id}`}
-                    data-focused={isFocused ? 'true' : 'false'}
-                    onPointerDown={() => focusLeaf(leaf.id)}
-                  >
-                    <div className={`inspector-pane-head${isTopEdge ? ' is-top-edge' : ''}`} data-biu-ignore>
-                      {leaf.id === topLeftLeafId ? topLeftControls : null}
-                      {renderLeafTabs(leaf, isFocused)}
-                      <div className="inspector-pane-tools" data-pane-menu-rev={paneMenuRev}>
-                        {leaf.activeTab ? getInspectorPaneMenu(leaf.activeTab) : null}
-                        <WorkbenchPaneMoreMenu
-                          leafId={leaf.id}
-                          isSplit
-                          compact={!isTopEdge}
-                          onSplitRight={() => splitLeafDuplicate(leaf.id, 'row')}
-                          onSplitDown={() => splitLeafDuplicate(leaf.id, 'column')}
-                          onCloseLeaf={() => closeSplitLeaf(leaf.id)}
-                          onCollapseAll={collapseSplits}
-                        />
-                        {leaf.id === topRightLeafId ? topRightControls : null}
-                      </div>
+        <div
+          ref={splitStageRef}
+          className={`inspector-stage is-flat-stage${workbenchSwitchTick > 0 ? ' is-workbench-switching' : ''}${splitActive ? ' is-split-grid' : ''}`}
+        >
+          {splitLayout.leaves.map(({ leaf, rect }) => {
+            const isFocused = !splitActive || leaf.id === focusedLeaf.id
+            const isTopEdge = !splitActive || Boolean(topEdgeLeafIds?.has(leaf.id))
+            return (
+              <section
+                key={leaf.id}
+                className={`inspector-split-leaf is-flat${splitActive ? '' : ' is-single'}${isFocused ? ' is-focused' : ''}`}
+                data-testid={splitActive ? `inspector-split-leaf-${leaf.id}` : undefined}
+                data-focused={splitActive ? (isFocused ? 'true' : 'false') : undefined}
+                style={splitActive ? {
+                  left: `${(rect.left * 100).toFixed(4)}%`,
+                  top: `${(rect.top * 100).toFixed(4)}%`,
+                  width: `${(rect.width * 100).toFixed(4)}%`,
+                  height: `${(rect.height * 100).toFixed(4)}%`,
+                } : undefined}
+                onPointerDown={splitActive ? () => focusLeaf(leaf.id) : undefined}
+              >
+                {!splitActive ? (
+                  <div className="app-side-bar-head" data-biu-ignore>
+                    {topLeftControls}
+                    {renderLeafTabs(leaf, true)}
+                    <div className="inspector-head-tools" data-pane-menu-rev={paneMenuRev}>
+                      {tab ? getInspectorPaneMenu(tab) : null}
+                      <WorkbenchPaneMoreMenu
+                        leafId={leaf.id}
+                        isSplit={false}
+                        onSplitRight={() => splitLeafDuplicate(leaf.id, 'row')}
+                        onSplitDown={() => splitLeafDuplicate(leaf.id, 'column')}
+                      />
+                      {topRightControls}
                     </div>
-                    {renderLeafStage(leaf, false)}
-                  </section>
-                )
-              }}
+                  </div>
+                ) : (
+                  <div className={`inspector-pane-head${isTopEdge ? ' is-top-edge' : ''}`} data-biu-ignore>
+                    {leaf.id === topLeftLeafId ? topLeftControls : null}
+                    {renderLeafTabs(leaf, isFocused)}
+                    <div className="inspector-pane-tools" data-pane-menu-rev={paneMenuRev}>
+                      {leaf.activeTab ? getInspectorPaneMenu(leaf.activeTab) : null}
+                      <WorkbenchPaneMoreMenu
+                        leafId={leaf.id}
+                        isSplit
+                        compact={!isTopEdge}
+                        onSplitRight={() => splitLeafDuplicate(leaf.id, 'row')}
+                        onSplitDown={() => splitLeafDuplicate(leaf.id, 'column')}
+                        onCloseLeaf={() => closeSplitLeaf(leaf.id)}
+                        onCollapseAll={collapseSplits}
+                      />
+                      {leaf.id === topRightLeafId ? topRightControls : null}
+                    </div>
+                  </div>
+                )}
+                {renderLeafStage(leaf, !splitActive)}
+              </section>
+            )
+          })}
+          {splitActive ? (
+            <WorkbenchSplitDividers
+              dividers={splitLayout.dividers}
+              stageRef={splitStageRef}
+              onRatioChange={handleSplitRatioChange}
             />
-          )}
+          ) : null}
         </div>
         <WorkbenchTabContextMenu
           menu={tabContextMenu}

@@ -1887,7 +1887,7 @@ export function CollectionBrowser({
     return () => {
       cancelled = true
     }
-  }, [collectionPath, dataPath, detailId, localData, reloadKey])
+  }, [collectionPath, dataPath, detailId, localData])
 
   useEffect(() => () => window.clearTimeout(noticeTimer.current), [])
 
