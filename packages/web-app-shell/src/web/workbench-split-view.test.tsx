@@ -27,6 +27,7 @@ test('WorkbenchSplitDividers coalesces pointermove into rAF live callbacks and c
     branchId: 'b1',
     direction: 'row',
     position: 0.5,
+    ratio: 0.5,
     branchRect: { left: 0, top: 0, width: 1, height: 1 },
   }
 

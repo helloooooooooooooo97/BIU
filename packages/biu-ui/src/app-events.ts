@@ -33,7 +33,7 @@ export interface BiuEventMap {
   'biu:inspector-close': Record<string, unknown> | undefined
   'biu:inspector-toggle': Record<string, unknown> | undefined
   'biu:inspector-tab': string | Record<string, unknown> | undefined
-  'biu:inspector-action': Record<string, unknown> | undefined
+  'biu:inspector-action': string | Record<string, unknown> | undefined
   'biu:inspector-caption': Record<string, unknown> | undefined
   'biu:inspector-opened': string[] | Record<string, unknown> | undefined
   'biu:inspector-pane-closed': string | Record<string, unknown> | undefined

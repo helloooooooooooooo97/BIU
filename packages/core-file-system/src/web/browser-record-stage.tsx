@@ -400,7 +400,6 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
               target={{
                 kind: 'record',
                 collection: collectionPath,
-                viewId: activeViewId ?? undefined,
                 recordId: detailId,
                 title: String(detailRow?.title ?? title),
               }}

@@ -313,8 +313,6 @@ export function registerDatabaseHttpRoutes(
                 theme: body.theme === 'dark' || body.theme === 'light' ? body.theme : undefined,
                 accent: typeof body.accent === 'string' ? (body.accent as never) : undefined,
                 pagePrefs: body.pagePrefs,
-                starredViews: body.starredViews as never,
-                starredRecords: body.starredRecords as never,
               }),
             )
           : asPublicProfile()

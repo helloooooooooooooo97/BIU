@@ -1610,7 +1610,7 @@ test('trajectory refresh collapses a burst and skips an unchanged index', async 
 })
 
 test('releaseTrajectory during in-flight ensureTrajectory does not leave trajectoryLoading stuck', async () => {
-  let resolveFetch: (() => void) | null = null
+  const fetchGate: { resolve: (() => void) | null } = { resolve: null }
   let hits = 0
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input)
@@ -1618,7 +1618,7 @@ test('releaseTrajectory during in-flight ensureTrajectory does not leave traject
       hits += 1
       if (hits === 1) {
         await new Promise<void>((resolve) => {
-          resolveFetch = resolve
+          fetchGate.resolve = resolve
         })
       }
       return {
@@ -1643,7 +1643,7 @@ test('releaseTrajectory during in-flight ensureTrajectory does not leave traject
   assert.equal(view.get().trajectoryLoading, true)
   view.releaseTrajectory()
   assert.equal(view.get().trajectoryLoading, false)
-  resolveFetch?.()
+  fetchGate.resolve?.()
   await first
   await view.ensureTrajectory()
   assert.equal(view.get().trajectoryLoading, false)
@@ -1651,11 +1651,11 @@ test('releaseTrajectory during in-flight ensureTrajectory does not leave traject
 
   // 2) In debug (trajectory) view: inspector calling releaseTrajectory must not abort the main trajectory fetch.
   hits = 0
-  resolveFetch = null
+  fetchGate.resolve = null
   view.setView('debug')
   assert.equal(view.get().trajectoryLoading, true)
   view.releaseTrajectory()
-  resolveFetch?.()
+  ;(fetchGate.resolve as (() => void) | null)?.()
   await new Promise((resolve) => setTimeout(resolve, 10))
   assert.equal(view.get().trajectoryLoading, false)
   assert.equal(view.get().trajectory.length, 1)

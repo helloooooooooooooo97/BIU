@@ -177,8 +177,8 @@ test('GroupQueryMenu toggles grouping on and off while preserving saved field an
   const seenConfigs: Array<GroupConfig | undefined> = []
   const initialConfig: GroupConfig = { sort: 'desc', hideEmpty: false }
   const groups = [
-    { key: 'a', label: 'A', total: 2 },
-    { key: 'b', label: 'B', total: 1 },
+    { key: 'a', label: 'A', count: 2 },
+    { key: 'b', label: 'B', count: 1 },
   ]
 
   function Harness() {

@@ -129,7 +129,7 @@ export class FileSystemAssets {
         const existing = await this.blob.get(`name/${file}`, { rootDir: this.dir })
         const currentEtag = existing ? contentAddressHash(existing) : ''
         if (currentEtag && currentEtag !== opts.etag) {
-          throw new AssetConflictError(file, currentEtag)
+          throw new AssetConflictError(currentEtag)
         }
       }
       const meta = await this.blob.put(`name/${file}`, buf, { contentType: mimeOfAsset(file), rootDir: this.dir })

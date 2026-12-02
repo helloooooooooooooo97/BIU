@@ -60,10 +60,6 @@ function pagesFixture(): CollectionSpec {
         rows.set(id, next)
         return next
       }),
-    readContent: (id) => bodies.get(id) ?? '',
-    writeContent: (id, value) => {
-      bodies.set(id, value)
-    },
     update: (id, patch) => {
       const current = rows.get(id)
       if (!current) throw new Error(`unknown page: ${id}`)

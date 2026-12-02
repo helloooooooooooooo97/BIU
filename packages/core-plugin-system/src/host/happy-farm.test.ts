@@ -105,7 +105,7 @@ async function callRoute(
     query: new URLSearchParams(opts?.query ?? ''),
     params: {},
     req: { headers: opts?.workspaceId ? { 'x-biu-workspace': opts.workspaceId } : {} },
-    json: async () => opts?.body ?? {},
+    json: async <T = unknown>() => (opts?.body ?? {}) as T,
     send: (s, b) => {
       status = s
       response = b
@@ -172,7 +172,7 @@ test('happy-farm packs cleanly, mounts inside real StoreCapability sandbox, hand
     assert.ok(registeredTools.includes('farm_run_perf'))
 
     // 3. 触发真实 database/change 事件（之前会触发 StoreCapabilityError: service:account 崩溃）
-    ctx.emit('database/change' as never, '/pages')
+    ;(ctx.emit as (name: string, ...args: unknown[]) => void)('database/change', '/pages')
     await new Promise((r) => setTimeout(r, 40))
 
     // 4. GET /api/happy-farm/state 自动幂等初始化 3 个空间共享标签
@@ -199,7 +199,11 @@ test('happy-farm packs cleanly, mounts inside real StoreCapability sandbox, hand
     })
     assert.equal(planted.status, 200)
     const afterStamp = await db.read(`/pages/${pageId}`)
-    const tagData = afterStamp.value?.tag as { tags: string[]; values: Record<string, Record<string, unknown>> }
+    assert.ok('value' in afterStamp)
+    const tagData = (afterStamp.value as Record<string, unknown> | undefined)?.tag as {
+      tags: string[]
+      values: Record<string, Record<string, unknown>>
+    }
     assert.ok(tagData.tags.includes(existingTagId))
     assert.ok(tagData.tags.includes(bugTagId))
     assert.equal(tagData.values[bugTagId]?.['严重度'], 'P0')

@@ -21,9 +21,9 @@ test('SqliteSessionStore.loadEvent fetches a single event by (sessionId, seq)', 
       id: 'sess-1',
       version: SESSION_FORMAT_VERSION,
       events: [
-        { seq: 1, ts: 1000, type: 'user/message', text: 'first' },
+        { seq: 1, ts: 1000, type: 'user/message', text: 'first', kind: 'wake' },
         { seq: 2, ts: 2000, type: 'assistant/message', text: 'second' },
-        { seq: 3, ts: 3000, type: 'user/message', text: 'third' },
+        { seq: 3, ts: 3000, type: 'user/message', text: 'third', kind: 'wake' },
       ],
     })
 

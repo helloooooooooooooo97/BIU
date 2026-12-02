@@ -14,8 +14,7 @@ function makeSession(id: string, title: string): SessionListItem {
   return {
     id,
     title,
-    messageCount: 2,
-    createdAt: 1700000000000,
+    eventCount: 2,
     updatedAt: 1700000001000,
   }
 }
@@ -27,6 +26,7 @@ function Pane({ paneId }: SlotProps) {
 function makeSlotEntry(id: string, label: string): SlotEntry {
   return {
     id,
+    name: 'inspector',
     order: 1,
     Component: Pane,
     props: () => ({
@@ -35,6 +35,7 @@ function makeSlotEntry(id: string, label: string): SlotEntry {
       centerKinds: ['session'],
       requiresSession: true,
     }),
+    children: [],
   }
 }
 
