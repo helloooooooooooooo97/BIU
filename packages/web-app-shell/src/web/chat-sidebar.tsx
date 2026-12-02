@@ -29,6 +29,7 @@ import {
   folderNameFromPath,
   sessionActivityAt,
   sessionAppPath,
+  useSessionViewValue,
   useSidebarCollapseStore,
   type SessionListItem,
   type SessionViewService,
@@ -39,6 +40,16 @@ import {
 import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
 import { SIDEBAR_ROW_MAIN_CLASS, SidebarRow, SidebarRowMain } from '@biu/web-session-view/sidebar-row'
 import { chromeIcon, chromeIconClass } from './chrome-icon.ts'
+
+function setMoveDragPayload(dt: DataTransfer | null | undefined, paneId: string) {
+  if (!dt) return
+  try {
+    dt.setData('text/plain', paneId)
+    dt.effectAllowed = 'move'
+  } catch {
+    /* ignore */
+  }
+}
 import { isChatPagePath, openOverlayComposer } from './chat-overlay.ts'
 import {
   ChevronRightIcon,
@@ -435,6 +446,7 @@ const WindowedSessionList = memo(function WindowedSessionList({
   onOpen?: (item: SessionListItem) => void
   iconRail?: boolean
 }) {
+  'use no memo'
   const hostRef = useRef<HTMLDivElement>(null)
   const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null)
   const bindHost = useCallback((node: HTMLDivElement | null) => {
@@ -546,10 +558,11 @@ export const ChatSidebar = memo(function ChatSidebar({
   channelsHeader,
 }: ChatSidebarProps) {
   const navigate = useNavigate()
-  const sessions = useSessionView((state) => state.sessions)
-  const sessionId = useSessionView((state) => state.sessionId)
+  const sessionSource = sessionView ?? useSessionView
+  const sessions = useSessionViewValue(sessionSource, (state) => state.sessions)
+  const sessionId = useSessionViewValue(sessionSource, (state) => state.sessionId)
   // 用签名订阅，避免 busySessions 对象引用抖动导致整栏重渲
-  const busySignature = useSessionView((state) =>
+  const busySignature = useSessionViewValue(sessionSource, (state) =>
     Object.keys(state.busySessions)
       .sort()
       .join(','),
@@ -1263,12 +1276,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                               }}
                               onDragStart={(event) => {
                                 setSidebarTabDrag({ wbId: wb.id, sourceId: paneId })
-                                try {
-                                  event.dataTransfer?.setData('text/plain', paneId)
-                                  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
-                                } catch {
-                                  /* ignore */
-                                }
+                                setMoveDragPayload(event.dataTransfer, paneId)
                               }}
                               onDragOver={(event) => {
                                 if (!sidebarTabDrag || sidebarTabDrag.wbId !== wb.id || sidebarTabDrag.sourceId === paneId) return

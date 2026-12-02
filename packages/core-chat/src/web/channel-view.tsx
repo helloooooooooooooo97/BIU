@@ -43,6 +43,48 @@ import { onAppEvents } from '@biu/biu-ui/app-events'
 import { ChatDockStack, ChatStage as BiuChatStage } from '@biu/biu-ui/chat-pane'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
 import { PickChip, pickPreview, splitPickStream, type PickService } from '@biu/core-pick/web'
+
+async function saveChannelMessageAsPageSafe(
+  channelName: string | undefined,
+  channelId: string,
+  msg: ChannelMessageView,
+): Promise<{ ok: true; created: Awaited<ReturnType<typeof saveChannelContentAsPage>> } | { ok: false; error: string }> {
+  try {
+    const chTitle = channelName || '聊天'
+    const title = `${chTitle} · ${msg.senderName} 的发言沉淀`
+    let md = `> 来源：聊天「#${chTitle}」 · 发送人：${msg.senderName}\n\n${msg.text}\n`
+    if (msg.threadSummary && msg.threadSummary.replyCount > 0) {
+      const thread = await loadChannelThread(channelId, msg.id)
+      if (thread?.replies.length) {
+        md += `\n## 讨论串回复（${thread.replies.length} 条）\n\n`
+        for (const r of thread.replies) {
+          if (r.deletedAt) continue
+          md += `- **${r.senderName}**：${r.text}\n`
+        }
+      }
+    }
+    const created = await saveChannelContentAsPage(title, md)
+    return { ok: true, created }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function runAsyncWithFinally<T>(
+  task: () => Promise<T>,
+  onFinally: () => void,
+  onError?: (err: unknown) => void,
+): Promise<T | undefined> {
+  try {
+    return await task()
+  } catch (err) {
+    if (onError) onError(err)
+    else throw err
+    return undefined
+  } finally {
+    onFinally()
+  }
+}
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { bindSessionView, channelAppPath, sessionAppPath, type SessionViewService } from '@biu/web-session-view'
 import type { SlotsService } from '@biu/web-slots'
@@ -693,27 +735,11 @@ export const ChannelStage = memo(function ChannelStage({
   const handleSaveMessageAsPage = useCallback(
     async (msg: ChannelMessageView) => {
       setError('')
-      try {
-        const chTitle = channel?.name || '聊天'
-        const title = `${chTitle} · ${msg.senderName} 的发言沉淀`
-        let md = `> 来源：聊天「#${chTitle}」 · 发送人：${msg.senderName}\n\n${msg.text}\n`
-        if (msg.threadSummary && msg.threadSummary.replyCount > 0) {
-          const thread = await loadChannelThread(channelId, msg.id)
-          if (thread?.replies.length) {
-            md += `\n## 讨论串回复（${thread.replies.length} 条）\n\n`
-            for (const r of thread.replies) {
-              if (r.deletedAt) continue
-              md += `- **${r.senderName}**：${r.text}\n`
-            }
-          }
-        }
-        const created = await saveChannelContentAsPage(title, md)
-        setSavedPageNotice(created)
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err))
-      }
+      const res = await saveChannelMessageAsPageSafe(channel?.name, channelId, msg)
+      if (res.ok) setSavedPageNotice(res.created)
+      else setError(res.error)
     },
-    [channel?.name, channelId],
+    [channel, channelId],
   )
 
   // 进入频道后捕获一次未读游标用于渲染「以下是新消息」分割线，并上报已读
@@ -810,25 +836,26 @@ export const ChannelStage = memo(function ChannelStage({
     nearBottomRef.current = false
     embedPrependingRef.current = true
     setLoadingOlder(true)
-    try {
-      const res = await loadOlderChannelMessages(channelId)
-      if (res.added > 0) {
-        if (embed) setRevealLimit((cur) => cur + res.added)
-        if (el) {
-          requestAnimationFrame(() => {
-            const delta = el.scrollHeight - prevHeight
-            if (delta > 0) el.scrollTop = prevTop + delta
+    await runAsyncWithFinally(
+      async () => {
+        const res = await loadOlderChannelMessages(channelId)
+        if (res.added > 0) {
+          if (embed) setRevealLimit((cur) => cur + res.added)
+          if (el) {
+            requestAnimationFrame(() => {
+              const delta = el.scrollHeight - prevHeight
+              if (delta > 0) el.scrollTop = prevTop + delta
+              embedPrependingRef.current = false
+            })
+          } else {
             embedPrependingRef.current = false
-          })
+          }
         } else {
           embedPrependingRef.current = false
         }
-      } else {
-        embedPrependingRef.current = false
-      }
-    } finally {
-      setLoadingOlder(false)
-    }
+      },
+      () => setLoadingOlder(false),
+    )
   }, [activeThreadRootId, channelId, detail?.hasMoreMessages, embed, getScrollContainer, loadingOlder, messages.length, revealLimit])
 
   useEffect(() => {
@@ -909,15 +936,15 @@ export const ChannelStage = memo(function ChannelStage({
       if (!next || savingEdit) return
       setSavingEdit(true)
       setError('')
-      try {
-        await editChannelMessage(channelId, msgId, next)
-        setEditingMsgId(null)
-        setEditingDraft('')
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err))
-      } finally {
-        setSavingEdit(false)
-      }
+      await runAsyncWithFinally(
+        async () => {
+          await editChannelMessage(channelId, msgId, next)
+          setEditingMsgId(null)
+          setEditingDraft('')
+        },
+        () => setSavingEdit(false),
+        (err) => setError(err instanceof Error ? err.message : String(err)),
+      )
     },
     [channelId, editingDraft, savingEdit],
   )
@@ -969,13 +996,11 @@ export const ChannelStage = memo(function ChannelStage({
 
   const handleApproval = useCallback(async (approvalId: string, allow: boolean) => {
     setDecidingApproval(approvalId)
-    try {
-      await decideChannelApproval(approvalId, allow)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setDecidingApproval(null)
-    }
+    await runAsyncWithFinally(
+      () => decideChannelApproval(approvalId, allow),
+      () => setDecidingApproval(null),
+      (err) => setError(err instanceof Error ? err.message : String(err)),
+    )
   }, [])
 
   const handleCancelEdit = useCallback(() => setEditingMsgId(null), [])
@@ -1098,25 +1123,23 @@ export const ChannelStage = memo(function ChannelStage({
     if (!activeThreadRootId || updatingForumStatus) return
     setUpdatingForumStatus(true)
     setError('')
-    try {
-      await updateForumPost(channelId, activeThreadRootId, { postStatus: nextStatus })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setUpdatingForumStatus(false)
-    }
+    await runAsyncWithFinally(
+      () => updateForumPost(channelId, activeThreadRootId, { postStatus: nextStatus }),
+      () => setUpdatingForumStatus(false),
+      (err) => setError(err instanceof Error ? err.message : String(err)),
+    )
   }
 
   const handleAutoName = async () => {
     if (isDm || namingTitle) return
     setNamingTitle(true)
-    try {
-      await autoNameChannel(channelId)
-    } catch {
-      /* ignore */
-    } finally {
-      setNamingTitle(false)
-    }
+    await runAsyncWithFinally(
+      () => autoNameChannel(channelId),
+      () => setNamingTitle(false),
+      () => {
+        /* ignore */
+      },
+    )
   }
 
   const commitTitleEdit = async () => {

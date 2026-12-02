@@ -5,6 +5,16 @@ import { RecordIconView } from '@biu/biu-ui/record-icon'
 import { chromeIcon } from './chrome-icon.ts'
 import { getInspectorCaption, getInspectorCaptionVersion, subscribeInspectorCaptions } from './inspector-captions.ts'
 import { inspectorViewProps, slotTabId } from './inspector-panels.ts'
+
+function setTabDragPayload(dt: DataTransfer | null | undefined, tabId: string) {
+  if (!dt) return
+  try {
+    dt.setData('text/plain', tabId)
+    dt.effectAllowed = 'move'
+  } catch {
+    // ignore in synthetic test environments
+  }
+}
 import {
   WORKBENCH_CATALOG_TAB_ID,
   extractDragTabId,
@@ -240,12 +250,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
               }}
               onDragStart={(event) => {
                 layoutStore.getState().setDraggingTabId(item.id)
-                try {
-                  event.dataTransfer?.setData('text/plain', item.id)
-                  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
-                } catch {
-                  // ignore in synthetic test environments
-                }
+                setTabDragPayload(event.dataTransfer, item.id)
               }}
               onDragOver={(event) => {
                 const sourceId = layoutStore.getState().draggingTabId

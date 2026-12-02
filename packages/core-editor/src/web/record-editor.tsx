@@ -6,6 +6,52 @@ import { HeadlessPopover } from '@biu/biu-ui'
 import type { SourceEditorHandle } from './source-editor.tsx'
 const SourceEditor = lazy(() => import('./source-editor.tsx').then((m) => ({ default: m.SourceEditor })))
 import { restorePageScroll } from './editor-scroll-pin.ts'
+
+function scrollEditorPosIntoView(editor: Editor, pos: number) {
+  try {
+    const hit = editor.view.domAtPos(pos)
+    const el = hit.node instanceof Element ? hit.node : hit.node.parentElement
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  } catch {
+    /* ignore scroll failure */
+  }
+}
+
+function resolveSelectionPopoverCoords(editor: Editor, from: number, to: number): { top: number; left: number } {
+  try {
+    const startCoords = editor.view.coordsAtPos(from)
+    const endCoords = to > from ? editor.view.coordsAtPos(to) : startCoords
+    return {
+      top: Math.round(Math.max(startCoords.bottom, endCoords.bottom) + 8),
+      left: Math.round(startCoords.left),
+    }
+  } catch {
+    return { top: 120, left: 120 }
+  }
+}
+
+function measurePosTopOffset(editor: Editor, pos: number, baseTop: number): number | null {
+  try {
+    const coords = editor.view.coordsAtPos(pos)
+    return Number.isFinite(coords.top) ? Math.max(0, Math.round(coords.top - baseTop)) : null
+  } catch {
+    return null
+  }
+}
+
+function collectCommentIdsAtElement(editor: Editor | null, target: HTMLElement | null, initialId: string): string[] {
+  const ids = [initialId]
+  if (!editor || editor.isDestroyed || !target) return ids
+  try {
+    const pos = editor.view.posAtDOM(target, 0)
+    for (const id of getCommentIdsAtPos(editor, pos)) {
+      if (!ids.includes(id)) ids.push(id)
+    }
+  } catch {
+    /* ignore pos lookup failure */
+  }
+  return ids
+}
 const PageHostView = lazy(() => import('./page-host-view.tsx').then((m) => ({ default: m.PageHostView })))
 import { ArrowPathIcon, ChatBubbleBottomCenterTextIcon, ChatBubbleLeftRightIcon, SparklesIcon } from '@heroicons/react/16/solid'
 import { EditorContent, useEditor } from '@tiptap/react'
@@ -524,33 +570,36 @@ function PageDocEditor({
   const remoteTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const typedAt = useRef(0)
   const recordIdRef = useRef(record.id)
-  recordIdRef.current = record.id
   const valueRef = useRef(value)
-  valueRef.current = value
   const docRef = useRef(doc)
-  docRef.current = doc
   const onChangeRef = useRef(onChange)
-  onChangeRef.current = onChange
   const hydratedId = useRef<string | null>(null)
   const lastHydratedRecordId = useRef<string | null>(null)
   const sourceFind = useRef<SourceEditorHandle>(null)
   const hostRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<Editor | null>(null)
   const pathRef = useRef(path)
-  pathRef.current = path
   const writableRef = useRef(writable)
-  writableRef.current = writable
   const titleRef = useRef(recordTitle(record))
-  titleRef.current = recordTitle(record)
   const find = usePageFind(record.id)
   const commentsUi = useEditorCommentsUi(record.id)
   const comments = useRecordComments(path || '')
   const commentThreadsRef = useRef(comments.threads)
-  commentThreadsRef.current = comments.threads
   const updateAnchorRef = useRef(comments.updateThreadAnchor)
-  updateAnchorRef.current = comments.updateThreadAnchor
+  useLayoutEffect(() => {
+    recordIdRef.current = record.id
+    valueRef.current = value
+    docRef.current = doc
+    onChangeRef.current = onChange
+    pathRef.current = path
+    writableRef.current = writable
+    titleRef.current = recordTitle(record)
+    commentThreadsRef.current = comments.threads
+    updateAnchorRef.current = comments.updateThreadAnchor
+  })
 
-  const commitEditorChange = (current: Editor, syncCommentAnchors = false, changeCb = onChangeRef.current) => {
+  const commitEditorChange = (current: Editor, syncCommentAnchors = false, changeCb?: typeof onChangeRef.current) => {
+    const resolvedChangeCb = changeCb === undefined ? onChangeRef.current : changeCb
     if (current.isDestroyed || writableRef.current === false) return
     const next = persistEditorMarkdown(current)
     const nextDoc = serializeEditorDoc(current)
@@ -558,7 +607,7 @@ function PageDocEditor({
     if (next === saved.current && nextSig === savedDocSig.current) return
     saved.current = next
     savedDocSig.current = nextSig
-    changeCb?.(makeEditorContentPayload(next, nextDoc, { baseDoc: baseDocRef.current }))
+    resolvedChangeCb?.(makeEditorContentPayload(next, nextDoc, { baseDoc: baseDocRef.current }))
     if (syncCommentAnchors) {
       const drifted = collectDriftedCommentAnchors(
         current,
@@ -663,7 +712,9 @@ function PageDocEditor({
     },
     [],
   )
-  editorRef.current = editor ?? null
+  useLayoutEffect(() => {
+    editorRef.current = editor ?? null
+  }, [editor])
 
   useEffect(() => {
     if (!editor || editor.isDestroyed) return
@@ -937,13 +988,7 @@ function PageDocEditor({
     if (!editor || editor.isDestroyed || source) return
     const range = getCommentRange(editor, threadId)
     if (!range) return
-    try {
-      const hit = editor.view.domAtPos(range.from)
-      const el = hit.node instanceof Element ? hit.node : hit.node.parentElement
-      el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    } catch {
-      /* ignore scroll failure */
-    }
+    scrollEditorPosIntoView(editor, range.from)
   }
 
   const askAiForComment = (thread: CommentThread) => {
@@ -1029,16 +1074,7 @@ function PageDocEditor({
     const selection = to > from ? doc.textBetween(from, to, '\n') : ''
     const before = doc.textBetween(Math.max(0, from - 400), from, '\n')
     const after = doc.textBetween(to, Math.min(doc.content.size, to + 400), '\n')
-    let top = 120
-    let left = 120
-    try {
-      const startCoords = editor.view.coordsAtPos(from)
-      const endCoords = to > from ? editor.view.coordsAtPos(to) : startCoords
-      top = Math.round(Math.max(startCoords.bottom, endCoords.bottom) + 8)
-      left = Math.round(startCoords.left)
-    } catch {
-      /* fallback coordinates */
-    }
+    const { top, left } = resolveSelectionPopoverCoords(editor, from, to)
     setInlineEditTarget({ from, to, selection, before, after, top, left })
   }
 
@@ -1105,16 +1141,7 @@ function PageDocEditor({
       })
       if (commentsUi.draftAnchor) {
         const hit = resolveCommentAnchor(editor.state.doc, commentsUi.draftAnchor)
-        if (hit) {
-          try {
-            const coords = editor.view.coordsAtPos(hit.from)
-            setDraftCommentTop(Number.isFinite(coords.top) ? Math.max(0, Math.round(coords.top - baseTop)) : null)
-          } catch {
-            setDraftCommentTop(null)
-          }
-        } else {
-          setDraftCommentTop(null)
-        }
+        setDraftCommentTop(hit ? measurePosTopOffset(editor, hit.from, baseTop) : null)
       } else {
         setDraftCommentTop(null)
       }
@@ -1314,17 +1341,7 @@ function PageDocEditor({
                 patchEditorCommentsUi(record.id, { activeId: commentId })
                 return
               }
-              const ids = [commentId]
-              if (editor && !editor.isDestroyed && target) {
-                try {
-                  const pos = editor.view.posAtDOM(target, 0)
-                  for (const id of getCommentIdsAtPos(editor, pos)) {
-                    if (!ids.includes(id)) ids.push(id)
-                  }
-                } catch {
-                  /* ignore pos lookup failure */
-                }
-              }
+              const ids = collectCommentIdsAtElement(editor, target, commentId)
               const box = target?.getBoundingClientRect()
               const rect = box
                 ? { top: box.top, bottom: box.bottom, left: box.left, right: box.right }
@@ -1383,7 +1400,7 @@ function PageDocEditor({
           {inlineEditTarget && present !== 'table' && writable !== false ? (
             <InlineEditPopover
               target={inlineEditTarget}
-              title={titleRef.current}
+              title={recordTitle(record)}
               onApply={applyInlineEdit}
               onClose={() => {
                 setInlineEditTarget(null)

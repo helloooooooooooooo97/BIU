@@ -12,6 +12,7 @@ import {
   useState,
   useSyncExternalStore,
   type ComponentProps,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactElement,
   type ReactNode,
@@ -499,14 +500,18 @@ const TableBody = memo(function TableBody({ nodes, items, margin, totalSize, mea
       style: {
         ...(element.props as ComponentProps<'tr'>).style,
         ...(emptyOnly ? {} : { transform: `translate3d(0, ${top}px, 0)` }),
-        ...(delayMs > 0 ? { ['--fsdb-row-delay' as string]: `${delayMs}ms` } : {}),
+        ...(delayMs > 0 ? ({ '--fsdb-row-delay': `${delayMs}ms` } as unknown as CSSProperties) : {}),
       },
     } as ComponentProps<'tr'>) : element)
   }
   return (
     <tbody
       className={`fsdb-grid-body${emptyOnly ? ' is-empty' : ''}`}
-      style={emptyOnly ? undefined : { height: `${Math.max(0, Math.round(totalSize))}px`, ['--fsdb-pad-row' as string]: `${padRow}px` }}
+      style={
+        emptyOnly
+          ? undefined
+          : ({ height: `${Math.max(0, Math.round(totalSize))}px`, '--fsdb-pad-row': `${padRow}px` } as CSSProperties)
+      }
     >
       {children}
     </tbody>
@@ -702,7 +707,7 @@ const NativeTableBody = memo(function NativeTableBody({
       <tbody
         ref={poolBodyRef}
         className="fsdb-grid-body"
-        style={{ height: `${totalPx}px`, ['--fsdb-pad-row' as string]: `${padRow}px` }}
+        style={{ height: `${totalPx}px`, '--fsdb-pad-row': `${padRow}px` } as CSSProperties}
         onClick={(event) => {
           const btn = (event.target as Element | null)?.closest('button.fsdb-boolbtn[data-native-bool="1"]')
           if (!btn) return
@@ -910,7 +915,7 @@ export const WindowedTable = memo(function WindowedTable({
             <div className="fsdb-pinned-head-stage" style={{ width: `${pinnedHead.tableWidth}px` }}>
               <table
                 className="tasks-table is-cols-fixed is-grid fsdb-pinned-head-table"
-                style={{ ...colWidthVars, width: pinnedHead.tableWidth, ['--fsdb-pin-title' as string]: `${columnPx[0] || 240}px` }}
+                style={{ ...colWidthVars, width: pinnedHead.tableWidth, '--fsdb-pin-title': `${columnPx[0] || 240}px` } as CSSProperties}
               >
                 <colgroup>
                   {columns.slice(0, colWindow.pin).map((col, index) => <col key={col.key} data-col-key={col.key} style={paintedColStyle(index)} />)}
@@ -936,14 +941,16 @@ export const WindowedTable = memo(function WindowedTable({
         ref={tableRef}
         tabIndex={0}
         className={`tasks-table${wrapCells ? ' is-wrap' : ''} is-cols-fixed is-grid${truncateCells ? ' is-truncate' : ''}${resizingCol ? ' is-col-resize' : ''}`}
-        style={{
-          ...colWidthVars,
-          minWidth: `${paintedTablePx}px`,
-          outline: 'none',
-          ['--fsdb-table-px' as string]: `${paintedTablePx}px`,
-          ['--fsdb-pin-title' as string]: `${columnPx[0] || 240}px`,
-          ...(padCols ? { ['--fsdb-pad-cols' as string]: padCols } : {}),
-        }}
+        style={
+          {
+            ...colWidthVars,
+            minWidth: `${paintedTablePx}px`,
+            outline: 'none',
+            '--fsdb-table-px': `${paintedTablePx}px`,
+            '--fsdb-pin-title': `${columnPx[0] || 240}px`,
+            ...(padCols ? { '--fsdb-pad-cols': padCols } : {}),
+          } as CSSProperties
+        }
         onPointerDown={(event) => chromeRef.current.onPointerDown?.(event)}
         onPointerMove={(event) => chromeRef.current.onPointerMove?.(event)}
         onClick={(event) => chromeRef.current.onClick?.(event)}

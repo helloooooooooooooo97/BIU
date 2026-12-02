@@ -1,4 +1,16 @@
 import { writeStorageString } from '@biu/biu-ui/client-storage'
+
+const preloadRecordDetail = () => {
+  void import('./record-detail.tsx')
+}
+
+async function runBrowserAsyncFinally(task: () => Promise<void>, onFinally: () => void) {
+  try {
+    await task()
+  } finally {
+    onFinally()
+  }
+}
 import { useStore } from 'zustand'
 import { normalizeAuthzRole } from '../shared/authz-labels.ts'
 import { useViewerIdentity } from './authz-api.ts'
@@ -488,18 +500,15 @@ export function CollectionBrowser({
     () => dbUi?.rowViews(collectionPath) ?? EMPTY_ROW_VIEWS,
   )
   const hasExternalViews = Boolean(sheet && externalViews?.views?.length)
-  const initialExternalViews = useMemo(
-    () => (hasExternalViews ? externalViews!.views.map((view) => normalizeSavedView(view)) : undefined),
-    // Seeded once on mount; CollectionBrowser owns live edits and writes back via externalViews.onChange.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
+  // Seeded once on mount; CollectionBrowser owns live edits and writes back via externalViews.onChange.
+  const [initialExternalViews] = useState(() =>
+    hasExternalViews ? externalViews!.views.map((view) => normalizeSavedView(view)) : undefined,
   )
-  const initialSheetView = useMemo(() => {
+  const [initialSheetView] = useState(() => {
     if (!initialExternalViews?.length) return undefined
     const wantId = String(externalViews?.activeViewId ?? '').trim()
     return initialExternalViews.find((view) => view.id === wantId) ?? initialExternalViews[0]
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  })
   const externalViewsOnChangeRef = useRef(externalViews?.onChange)
   externalViewsOnChangeRef.current = externalViews?.onChange
   const [query, setQuery] = useState(initialSheetView?.query ?? initialView?.query ?? '')
@@ -1297,6 +1306,8 @@ export function CollectionBrowser({
     noticeTimer.current = window.setTimeout(() => setNotice(''), 1800)
   }
 
+  const applyViewRef = useRef<(view: SavedView) => void>(() => {})
+
   useLayoutEffect(() => {
     const pathChanged = layoutPathRef.current !== dataPath
     layoutPathRef.current = dataPath
@@ -1309,7 +1320,7 @@ export function CollectionBrowser({
       if (stored || listed[0]) {
         const next = pickViewForRoute(listed, collectionPath, routeViewId) || stored || listed[0]
         setViews((prev) => (sameSavedViews(prev, listed) ? prev : listed))
-        if (next) applyView(next)
+        if (next) applyViewRef.current(next)
         return
       }
       setViews([])
@@ -1505,7 +1516,7 @@ export function CollectionBrowser({
   }, [staticSource])
 
   useEffect(() => {
-    if (routeRecordId) void import('./record-detail.tsx')
+    if (routeRecordId) preloadRecordDetail()
   }, [routeRecordId])
 
   useEffect(() => {
@@ -1850,48 +1861,51 @@ export function CollectionBrowser({
         return
       }
       treeKidsInflight.current.add(key)
-      try {
-        let childBaseFilters: Record<string, unknown> | undefined = queryFiltersRef.current
-        const activeGroupBy = groupByRef.current
-        if (activeGroupBy) {
-          const ownerBucket = groupBucketsRef.current.find((bucket) =>
-            rowsWithTreeKids(bucket.rows, treeKidsByParentRef.current).some(
-              (row) => String(row.id) === key || String(row.sourceId ?? '') === key,
-            ),
-          )
-          if (ownerBucket) {
-            const merged = mergeListFilters(
-              childBaseFilters ?? {},
-              groupListFilter(activeGroupBy, ownerBucket.key, schemaRef.current, tagCatalogRef.current),
+      await runBrowserAsyncFinally(
+        async () => {
+          let childBaseFilters: Record<string, unknown> | undefined = queryFiltersRef.current
+          const activeGroupBy = groupByRef.current
+          if (activeGroupBy) {
+            const ownerBucket = groupBucketsRef.current.find((bucket) =>
+              rowsWithTreeKids(bucket.rows, treeKidsByParentRef.current).some(
+                (row) => String(row.id) === key || String(row.sourceId ?? '') === key,
+              ),
             )
-            childBaseFilters = merged ?? undefined
+            if (ownerBucket) {
+              const merged = mergeListFilters(
+                childBaseFilters ?? {},
+                groupListFilter(activeGroupBy, ownerBucket.key, schemaRef.current, tagCatalogRef.current),
+              )
+              childBaseFilters = merged ?? undefined
+            }
           }
-        }
-        const kidSorts = withManualOrderSorts(sorts, schemaRef.current?.labelField ?? 'title')
-        const listed = await listTreeChildren({
-          path: dataPath,
-          parentKey: field,
-          parentId: key,
-          query: fetchQuery,
-          sortField: kidSorts[0]?.field ?? sortField,
-          sortDir: kidSorts[0]?.dir ?? sortDir,
-          sorts: kidSorts,
-          filters: childBaseFilters,
-          columns: listColumns,
-          list: (input) => listCollection({ ...input, fresh: true }),
-        })
-        setTreeKidsByParent((prev) => {
-          const incoming = listed.items
-          if (!force && Object.prototype.hasOwnProperty.call(prev, key)) return prev
-          const incomingIds = new Set(incoming.map((row) => String(row.id)))
-          const kept = (prev[key] ?? []).filter(
-            (row) => confirmedCreates.current.has(String(row.id)) && !incomingIds.has(String(row.id)),
-          )
-          return { ...prev, [key]: kept.length ? [...kept, ...incoming] : incoming }
-        })
-      } finally {
-        treeKidsInflight.current.delete(key)
-      }
+          const kidSorts = withManualOrderSorts(sorts, schemaRef.current?.labelField ?? 'title')
+          const listed = await listTreeChildren({
+            path: dataPath,
+            parentKey: field,
+            parentId: key,
+            query: fetchQuery,
+            sortField: kidSorts[0]?.field ?? sortField,
+            sortDir: kidSorts[0]?.dir ?? sortDir,
+            sorts: kidSorts,
+            filters: childBaseFilters,
+            columns: listColumns,
+            list: (input) => listCollection({ ...input, fresh: true }),
+          })
+          setTreeKidsByParent((prev) => {
+            const incoming = listed.items
+            if (!force && Object.prototype.hasOwnProperty.call(prev, key)) return prev
+            const incomingIds = new Set(incoming.map((row) => String(row.id)))
+            const kept = (prev[key] ?? []).filter(
+              (row) => confirmedCreates.current.has(String(row.id)) && !incomingIds.has(String(row.id)),
+            )
+            return { ...prev, [key]: kept.length ? [...kept, ...incoming] : incoming }
+          })
+        },
+        () => {
+          treeKidsInflight.current.delete(key)
+        },
+      )
     },
     [dataPath, fetchQuery, listColumns, parentKey, sortDir, sortField, sorts, treeOn],
   )
@@ -2164,48 +2178,51 @@ export function CollectionBrowser({
   const stepViewRecord = async (delta: -1 | 1) => {
     if (!selected || steppingView.current) return
     steppingView.current = true
-    try {
-      if (crumbFromData && originNav) {
+    await runBrowserAsyncFinally(
+      async () => {
+        if (crumbFromData && originNav) {
+          const hit = await findViewNeighbor({
+            currentId: originStamp,
+            delta,
+            items: originNav.items,
+            page: originNav.page,
+            pageSize: originNav.pageSize,
+            total: originNav.total,
+            query: originNav.query,
+            list: listCollection,
+          })
+          if (!hit) return
+          const stamp = stampRowOpenTarget(hit.row ?? { id: hit.id })
+          if (!stamp) return
+          onOpenRecord?.(stamp.recordId, undefined, stamp.collection)
+          return
+        }
         const hit = await findViewNeighbor({
-          currentId: originStamp,
+          currentId: selected.id,
           delta,
-          items: originNav.items,
-          page: originNav.page,
-          pageSize: originNav.pageSize,
-          total: originNav.total,
-          query: originNav.query,
+          items,
+          page,
+          pageSize,
+          total,
+          query: {
+            path: dataPath,
+            query: fetchQuery,
+            sortField,
+            sortDir,
+            sorts,
+            filters: queryFilters,
+            columns: listColumns,
+          },
           list: listCollection,
         })
         if (!hit) return
-        const stamp = stampRowOpenTarget(hit.row ?? { id: hit.id })
-        if (!stamp) return
-        onOpenRecord?.(stamp.recordId, undefined, stamp.collection)
-        return
-      }
-      const hit = await findViewNeighbor({
-        currentId: selected.id,
-        delta,
-        items,
-        page,
-        pageSize,
-        total,
-        query: {
-          path: dataPath,
-          query: fetchQuery,
-          sortField,
-          sortDir,
-          sorts,
-          filters: queryFilters,
-          columns: listColumns,
-        },
-        list: listCollection,
-      })
-      if (!hit) return
-      if (hit.page !== page) setPage(hit.page)
-      setDetailId(hit.id, hit.row ?? null)
-    } finally {
-      steppingView.current = false
-    }
+        if (hit.page !== page) setPage(hit.page)
+        setDetailId(hit.id, hit.row ?? null)
+      },
+      () => {
+        steppingView.current = false
+      },
+    )
   }
   useEffect(() => {
     if (!crumbFromData || !detailId) {
@@ -2529,8 +2546,11 @@ export function CollectionBrowser({
     setViewMenuOpen(false)
   }
 
-  viewsRef.current = views
-  activeViewIdRef.current = activeViewId
+  useLayoutEffect(() => {
+    applyViewRef.current = applyView
+    viewsRef.current = views
+    activeViewIdRef.current = activeViewId
+  })
   adoptViewRef.current = (view: SavedView) => {
     if (sheet) return
     const painted = paintListedViews(collectionPath)

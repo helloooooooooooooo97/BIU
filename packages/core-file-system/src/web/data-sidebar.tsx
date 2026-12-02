@@ -33,6 +33,30 @@ import { cancelRecordPrefetch, prefetchRecordNow, scheduleRecordPrefetch } from 
 import { paintCollectionViews } from './collection-nav.ts'
 import { canDeleteSavedView, canRemoveCollectionView, normalizeSavedView, type SavedView } from './saved-view.ts'
 import { useMemberDirectory } from './person-cell.tsx'
+
+const EMPTY_RECORD_TRAIL: ReadonlySet<string> = new Set()
+
+async function readStarredRecordSafe(path: string, recordId: string): Promise<DbRecord | null> {
+  try {
+    const data = await readJson<{ value?: DbRecord }>(`/api/db/read?path=${encodeURIComponent(`${path}/${recordId}`)}`)
+    return data.value ?? null
+  } catch {
+    return null
+  }
+}
+
+async function createChildRecordSafe(tablePath: string, parentId: string): Promise<DbRecord | null> {
+  try {
+    const data = await readJson<{ items?: Array<{ value?: DbRecord }> }>('/api/db/create', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: tablePath, records: [{ parentId }] }),
+    })
+    return data.items?.[0]?.value ?? null
+  } catch {
+    return null
+  }
+}
 import {
   fetchViewPreview,
   getPreviewTotal,
@@ -383,7 +407,8 @@ function ViewRecordPreview({
       rememberPreviewTotal(key, total)
       setState({ items, total, schema, loading: false, error: '' })
     } catch (err) {
-      setState((prev) => ({ ...prev, loading: false, error: String(err) }))
+      const errorText = String(err)
+      setState((prev) => ({ ...prev, loading: false, error: errorText }))
     }
   }
 
@@ -481,11 +506,12 @@ function ViewRecordPreview({
     })
   }
 
-  function renderRecords(scope: DbRecord[], parentId = '', trail: ReadonlySet<string> = new Set()) {
+  function renderRecords(scope: DbRecord[], parentId = '', trail?: ReadonlySet<string>) {
+    const seen = trail ?? EMPTY_RECORD_TRAIL
     const rows = parentKey ? treeChildren(scope, parentKey, parentId) : parentId ? [] : scope
     return rows.map((row) => {
-      if (trail.has(row.id)) return null
-      const nextTrail = new Set(trail)
+      if (seen.has(row.id)) return null
+      const nextTrail = new Set(seen)
       nextTrail.add(row.id)
       const label = recordPreviewLabel(row)
       const kids = parentKey ? treeChildren(scope, parentKey, row.id) : []
@@ -807,7 +833,9 @@ export const DataSidebar = memo(function DataSidebar({
   }
 
   const viewsForRef = useRef(viewsFor)
-  viewsForRef.current = viewsFor
+  useLayoutEffect(() => {
+    viewsForRef.current = viewsFor
+  })
 
   const starredRows = starredViews.flatMap((item) => {
     const table = listedTables.find((row) => row.path === item.path)
@@ -853,21 +881,16 @@ export const DataSidebar = memo(function DataSidebar({
             if (item.label) rememberRecords(item.path, [{ id: item.recordId, label: item.label, emoji: item.emoji }])
             return
           }
-          try {
-            const data = await readJson<{ value?: DbRecord }>(`/api/db/read?path=${encodeURIComponent(`${item.path}/${item.recordId}`)}`)
-            const row = data.value
-            if (cancelled || !row?.id) return
-            const label = recordPreviewLabel(row)
-            const emoji = recordPreviewEmoji(row)
-            rememberRecords(item.path, [{ id: row.id, label, emoji, mascot: row.mascot }])
-            persistStarredRecords(
-              getStarredRecords().map((entry) =>
-                entry.path === item.path && entry.recordId === item.recordId ? { ...entry, label, emoji } : entry,
-              ),
-            )
-          } catch {
-            /* ignore */
-          }
+          const row = await readStarredRecordSafe(item.path, item.recordId)
+          if (cancelled || !row?.id) return
+          const label = recordPreviewLabel(row)
+          const emoji = recordPreviewEmoji(row)
+          rememberRecords(item.path, [{ id: row.id, label, emoji, mascot: row.mascot }])
+          persistStarredRecords(
+            getStarredRecords().map((entry) =>
+              entry.path === item.path && entry.recordId === item.recordId ? { ...entry, label, emoji } : entry,
+            ),
+          )
         }),
       )
     })
@@ -1205,22 +1228,14 @@ export const DataSidebar = memo(function DataSidebar({
                                   onClick={(event) => {
                                     event.stopPropagation()
                                     void (async () => {
-                                      try {
-                                        const data = await readJson<{ items?: Array<{ value?: DbRecord }> }>('/api/db/create', {
-                                          method: 'POST',
-                                          headers: { 'content-type': 'application/json' },
-                                          body: JSON.stringify({ path: table.path, records: [{ parentId: item.recordId }] }),
-                                        })
-                                        for (const key of [...previewCache.keys()]) {
-                                          if (key.startsWith(`${table.path}\0`)) previewCache.delete(key)
-                                        }
-                                        window.dispatchEvent(new Event(FSDB_CHANGE_EVENT))
-                                        if (expandedViewKey !== previewKey) toggleViewPreview(previewKey)
-                                        const created = data.items?.[0]?.value
-                                        if (created?.id && view) openRecord(table.path, view, created.id, created)
-                                      } catch {
-                                        /* ignore */
+                                      const created = await createChildRecordSafe(table.path, item.recordId)
+                                      if (!created) return
+                                      for (const key of [...previewCache.keys()]) {
+                                        if (key.startsWith(`${table.path}\0`)) previewCache.delete(key)
                                       }
+                                      window.dispatchEvent(new Event(FSDB_CHANGE_EVENT))
+                                      if (expandedViewKey !== previewKey) toggleViewPreview(previewKey)
+                                      if (created.id && view) openRecord(table.path, view, created.id, created)
                                     })()
                                   }}
                                 >

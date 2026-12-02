@@ -403,10 +403,36 @@ export class SnapshotService extends Service {
 
 type SessionEventLike = { type: string; seq: number; ts: number; [key: string]: unknown }
 
-export function bindSnapshot(source: SnapshotService) {
-  return function useSnapshot<S>(sel: (state: Snapshot) => S): S {
+export type BoundSnapshotHook = (<S>(sel: (state: Snapshot) => S) => S) & {
+  source?: SnapshotService
+}
+
+export function bindSnapshot(source: SnapshotService): BoundSnapshotHook {
+  const hook = function useSnapshot<S>(sel: (state: Snapshot) => S): S {
     return useSyncExternalStore(source.subscribe, () => sel(source.get()), () => sel(source.get()))
-  }
+  } as BoundSnapshotHook
+  hook.source = source
+  return hook
+}
+
+const NOOP_SNAPSHOT_SUBSCRIBE = () => () => {}
+
+export function useSnapshotValue<S>(
+  sourceOrHook:
+    | (Pick<SnapshotService, 'get'> & Partial<Pick<SnapshotService, 'subscribe'>>)
+    | BoundSnapshotHook
+    | null
+    | undefined,
+  sel: (state: Snapshot) => S,
+): S {
+  const source =
+    typeof sourceOrHook === 'function' ? sourceOrHook.source : sourceOrHook
+  const subscribe = source?.subscribe ?? NOOP_SNAPSHOT_SUBSCRIBE
+  return useSyncExternalStore(
+    subscribe,
+    () => (source ? sel(source.get()) : sel(empty)),
+    () => (source ? sel(source.get()) : sel(empty)),
+  )
 }
 
 export const name = 'snapshot'

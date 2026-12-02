@@ -1,13 +1,47 @@
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { onAppEvent, onAppEvents } from '@biu/biu-ui/app-events'
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { ArrowUpIcon, ChevronDownIcon, FlagIcon, PauseIcon, PencilSquareIcon, PlayIcon, PlusIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { EditorContent, useEditor } from '@tiptap/react'
 import Placeholder from '@tiptap/extension-placeholder'
 import type { SlotProps } from '@biu/web-slots'
-import { bindSessionView, type InboxQueueItem, type SessionViewService } from '@biu/web-session-view'
+import { bindSessionView, useSessionViewValue, type InboxQueueItem, type SessionViewService } from '@biu/web-session-view'
+
+function runWithBoolFlag(flagRef: { current: boolean }, fn: () => void) {
+  flagRef.current = true
+  try {
+    fn()
+  } finally {
+    flagRef.current = false
+  }
+}
+
+async function runAsyncFinally(task: () => Promise<void>, onFinally: () => void) {
+  try {
+    await task()
+  } finally {
+    onFinally()
+  }
+}
+
+function readDroppedUriList(dt: DataTransfer): string {
+  try {
+    return dt.getData('text/uri-list') || dt.getData('text/plain') || ''
+  } catch {
+    return ''
+  }
+}
+
+async function runBoolSafe(task: () => Promise<void>): Promise<boolean> {
+  try {
+    await task()
+    return true
+  } catch {
+    return false
+  }
+}
 import type { SessionGoal } from '@biu/type-session'
 import {
   consumePlainPasteIntent,
@@ -190,11 +224,12 @@ export const ChatComposer = memo(function ChatComposer(props: SlotProps) {
 
 const BoundChatComposer = memo(function BoundChatComposer(props: SlotProps) {
   const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
-  const pending = useSessionView((state) => state.pending)
-  const inbox = useSessionView((state) => state.inbox)
-  const sessionId = useSessionView((state) => state.sessionId)
-  const goal = useSessionView((state) => state.sessions.find((item) => item.id === state.sessionId)?.goal)
   const sessionView = props.sessionView as SessionViewService
+  const sessionSource = sessionView ?? useSessionView
+  const pending = useSessionViewValue(sessionSource, (state) => state.pending)
+  const inbox = useSessionViewValue(sessionSource, (state) => state.inbox)
+  const sessionId = useSessionViewValue(sessionSource, (state) => state.sessionId)
+  const goal = useSessionViewValue(sessionSource, (state) => state.sessions.find((item) => item.id === state.sessionId)?.goal)
   const target = useMemo<ChatComposerTarget>(
     () => ({
       sessionId,
@@ -295,7 +330,9 @@ const ChatComposerCore = memo(function ChatComposerCore({
     setConfigOpen(true)
   }
 
-  pendingRef.current = pending
+  useLayoutEffect(() => {
+    pendingRef.current = pending
+  }, [pending])
 
   useEffect(() => {
     let cancelled = false
@@ -413,7 +450,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
           }
         }
         const cfg: Record<string, boolean> = {}
-        const labels: Record<string, string> = { ...endpointLabels }
+        const labels: Record<string, string> = {}
         const endpoints = data.endpoints as Array<{ id: string; label?: string; configured?: boolean }> | undefined
         if (Array.isArray(endpoints)) {
           for (const ep of endpoints) {
@@ -426,13 +463,11 @@ const ChatComposerCore = memo(function ChatComposerCore({
           for (const [k, v] of Object.entries(providers)) cfg[k] = Boolean(v?.configured)
         }
         if (Object.keys(cfg).length) setModelProviders(cfg)
-        setEndpointLabels(labels)
+        setEndpointLabels((prev) => ({ ...prev, ...labels }))
       })
       .catch(() => {
         /* ignore */
       })
-    // endpointLabels 仅作合并基础，不纳入依赖避免循环刷新
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modelOpen])
 
   const filtered = useMemo(() => {
@@ -451,11 +486,14 @@ const ChatComposerCore = memo(function ChatComposerCore({
 
   function scheduleCanSubmit(
     value: string,
-    tools: string[] = picked,
-    picks = pickRefs.length,
-    imageCount = pendingImages.length,
+    tools?: string[],
+    picks?: number,
+    imageCount?: number,
   ) {
-    const next = Boolean(value.trim()) || tools.length > 0 || picks > 0 || imageCount > 0
+    const resolvedTools = tools ?? picked
+    const resolvedPicks = picks ?? pickRefs.length
+    const resolvedImageCount = imageCount ?? pendingImages.length
+    const next = Boolean(value.trim()) || resolvedTools.length > 0 || resolvedPicks > 0 || resolvedImageCount > 0
     if (debounceRef.current != null) clearTimeout(debounceRef.current)
     if (next === canSubmitRef.current) {
       if (next) {
@@ -520,10 +558,12 @@ const ChatComposerCore = memo(function ChatComposerCore({
     target,
     embed,
   })
-  live.current = { slash, filtered, pick, pickRefs, pendingImages, picked, catalog, route: location.pathname, target, embed }
   const pickToolRef = useRef<(name: string) => void>(() => {})
   const activeIndexRef = useRef(0)
-  activeIndexRef.current = activeIndex
+  useLayoutEffect(() => {
+    live.current = { slash, filtered, pick, pickRefs, pendingImages, picked, catalog, route: location.pathname, target, embed }
+    activeIndexRef.current = activeIndex
+  })
 
   useEffect(() => {
     if (!slashKeyboardNavRef.current) return
@@ -545,7 +585,13 @@ const ChatComposerCore = memo(function ChatComposerCore({
     extensions: [
       ...composerDocExtensions(),
       Placeholder.configure({
-        placeholder: () => (pendingRef.current ? 'Add a follow up…' : 'Add a follow up'),
+        placeholder: ({ editor: ed }) =>
+          ed.options.editorProps?.attributes &&
+          typeof ed.options.editorProps.attributes === 'object' &&
+          'data-pending' in ed.options.editorProps.attributes &&
+          ed.options.editorProps.attributes['data-pending'] === 'true'
+            ? 'Add a follow up…'
+            : 'Add a follow up',
       }),
     ],
     editorProps: {
@@ -691,7 +737,9 @@ const ChatComposerCore = memo(function ChatComposerCore({
   })
 
   const editorRef = useRef(editor)
-  editorRef.current = editor
+  useLayoutEffect(() => {
+    editorRef.current = editor
+  }, [editor])
 
   useEffect(() => {
     if (embed) return
@@ -714,6 +762,13 @@ const ChatComposerCore = memo(function ChatComposerCore({
     [],
   )
 
+  const pickLatestRef = useRef(pick)
+  const embedLatestRef = useRef(embed)
+  useLayoutEffect(() => {
+    pickLatestRef.current = pick
+    embedLatestRef.current = embed
+  })
+
   useEffect(() => {
     if (!composerEditorReady(editor)) return
     const prevId = activeDraftSessionRef.current
@@ -727,12 +782,12 @@ const ChatComposerCore = memo(function ChatComposerCore({
     activeDraftSessionRef.current = sessionId
     if (!sessionId) return
 
+    const curPick = pickLatestRef.current
     const draft = readDraftMap()[sessionId]
     // 仅在输入框首次挂载（从其他页面带入 ⌘L 引用）时保留 pick.refs；切换 Agent 时严禁把上一个 Agent 的引用带入新 Agent。
-    const keep = !switching ? (pick?.refs.slice() ?? []) : []
-    restoringDraftRef.current = true
-    try {
-      if (!pick?.picking) pick?.clear()
+    const keep = !switching ? (curPick?.refs.slice() ?? []) : []
+    runWithBoolFlag(restoringDraftRef, () => {
+      if (!curPick?.picking) curPick?.clear()
       pickKeysRef.current = new Set()
       if (switching) {
         setPicked([])
@@ -744,17 +799,14 @@ const ChatComposerCore = memo(function ChatComposerCore({
       if (typeof draft === 'string' && draft) {
         runComposerCommands(editor, (ed) => ed.commands.setContent(jsonFromDraft(draft)))
         const { refs } = serializeComposer(editor)
-        if (refs.length) pick?.addMany(refs)
+        if (refs.length) curPick?.addMany(refs)
       } else {
         runComposerCommands(editor, (ed) => ed.commands.clearContent())
       }
-      if (keep.length && !pick?.picking) pick?.addMany(keep)
+      if (keep.length && !curPick?.picking) curPick?.addMany(keep)
       pickKeysRef.current = collectPickKeys(editor)
-    } finally {
-      restoringDraftRef.current = false
-    }
-    if (!embed && isComposerFocusPending()) focusComposerEditor(editor as unknown as Parameters<typeof focusComposerEditor>[0])
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    })
+    if (!embedLatestRef.current && isComposerFocusPending()) focusComposerEditor(editor as unknown as Parameters<typeof focusComposerEditor>[0])
   }, [sessionId, editor])
 
   useEffect(() => {
@@ -781,12 +833,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
   const takeDroppedFiles = useCallback(
     (dt: DataTransfer | null | undefined) => {
       if (!dt) return false
-      let uriList = ''
-      try {
-        uriList = dt.getData('text/uri-list') || dt.getData('text/plain') || ''
-      } catch {
-        uriList = ''
-      }
+      const uriList = readDroppedUriList(dt)
       const files = dt.files
       const paths = collectDroppedFilePaths(files, { uriList })
       const images = collectImageFiles(files).filter((file) => !fileAbsolutePath(file))
@@ -821,7 +868,9 @@ const ChatComposerCore = memo(function ChatComposerCore({
     },
     [addImageFiles, editor],
   )
-  takeDroppedRef.current = takeDroppedFiles
+  useLayoutEffect(() => {
+    takeDroppedRef.current = takeDroppedFiles
+  })
 
   function clearInput() {
     if (debounceRef.current != null) {
@@ -867,95 +916,96 @@ const ChatComposerCore = memo(function ChatComposerCore({
     }
   }, [catalog.length, editor])
 
-  const pickTool = useCallback(
-    (name: string, slashState: SlashState | null = slash) => {
-      if (name === 'goal') {
-        if (editor && slashState) {
-          deletePlainRange(editor, slashState.start, slashState.end)
-          editor.chain().focus().insertContent('/goal ').run()
-        }
-        setSlash(null)
-        const packed = serializeComposer(editor)
-        scheduleCanSubmit(packed.plain, picked, packed.refs.length)
-        return
+  const pickTool = (name: string, slashState: SlashState | null = slash) => {
+    if (name === 'goal') {
+      if (editor && slashState) {
+        deletePlainRange(editor, slashState.start, slashState.end)
+        editor.chain().focus().insertContent('/goal ').run()
       }
-      setPicked((prev) => {
-        const nextTools = prev.includes(name) ? prev : [...prev, name]
-        if (editor && slashState) deletePlainRange(editor, slashState.start, slashState.end)
-        const packed = serializeComposer(editor)
-        scheduleCanSubmit(packed.plain, nextTools, packed.refs.length)
-        return nextTools
-      })
       setSlash(null)
-    },
-    [slash, editor, picked],
-  )
-  pickToolRef.current = pickTool
+      const packed = serializeComposer(editor)
+      scheduleCanSubmit(packed.plain, picked, packed.refs.length)
+      return
+    }
+    setPicked((prev) => {
+      const nextTools = prev.includes(name) ? prev : [...prev, name]
+      if (editor && slashState) deletePlainRange(editor, slashState.start, slashState.end)
+      const packed = serializeComposer(editor)
+      scheduleCanSubmit(packed.plain, nextTools, packed.refs.length)
+      return nextTools
+    })
+    setSlash(null)
+  }
+  useLayoutEffect(() => {
+    pickToolRef.current = pickTool
+  })
 
   async function selectModel(option: ModelOption) {
     if (modelBusy || option.id === modelOption.id) return
     setModelBusy(true)
-    try {
-      const res = await apiFetch('/api/chat/config', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          endpointId: option.endpointId,
-          provider: option.provider,
-          model: option.model,
-        }),
-      })
-      if (!res.ok) return
-      const data = (await res.json()) as {
-        provider?: string
-        model?: string
-        thinking?: ThinkingMode
-        reasoningEffort?: ReasoningEffort
-        contextWindow?: ContextWindow
-        speed?: SpeedMode
-        capabilities?: ModelCapabilities
-      }
-      if (data.provider && data.model) setModelOption(matchModelOption(allModels, data.provider, data.model))
-      else setModelOption(option)
-      if (data.thinking === 'enabled' || data.thinking === 'disabled') setThinking(data.thinking)
-      if (data.reasoningEffort === 'high' || data.reasoningEffort === 'max') setReasoningEffort(data.reasoningEffort)
-      if (data.contextWindow === '200k' || data.contextWindow === '1m') setContextWindow(data.contextWindow)
-      if (data.speed === 'fast' || data.speed === 'slow') setSpeed(data.speed)
-      if (data.capabilities) setModelCaps(data.capabilities)
-    } finally {
-      setModelBusy(false)
-    }
+    await runAsyncFinally(
+      async () => {
+        const res = await apiFetch('/api/chat/config', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            endpointId: option.endpointId,
+            provider: option.provider,
+            model: option.model,
+          }),
+        })
+        if (!res.ok) return
+        const data = (await res.json()) as {
+          provider?: string
+          model?: string
+          thinking?: ThinkingMode
+          reasoningEffort?: ReasoningEffort
+          contextWindow?: ContextWindow
+          speed?: SpeedMode
+          capabilities?: ModelCapabilities
+        }
+        if (data.provider && data.model) setModelOption(matchModelOption(allModels, data.provider, data.model))
+        else setModelOption(option)
+        if (data.thinking === 'enabled' || data.thinking === 'disabled') setThinking(data.thinking)
+        if (data.reasoningEffort === 'high' || data.reasoningEffort === 'max') setReasoningEffort(data.reasoningEffort)
+        if (data.contextWindow === '200k' || data.contextWindow === '1m') setContextWindow(data.contextWindow)
+        if (data.speed === 'fast' || data.speed === 'slow') setSpeed(data.speed)
+        if (data.capabilities) setModelCaps(data.capabilities)
+      },
+      () => setModelBusy(false),
+    )
   }
 
   async function patchModelMode(next: Partial<ModelModeValues>) {
     setModelBusy(true)
-    try {
-      const res = await apiFetch('/api/chat/config', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          thinking: next.thinking,
-          speed: next.speed,
-          reasoningEffort: next.effort,
-          contextWindow: next.context,
-        }),
-      })
-      if (!res.ok) return
-      const data = (await res.json()) as {
-        thinking?: ThinkingMode
-        reasoningEffort?: ReasoningEffort
-        contextWindow?: ContextWindow
-        speed?: SpeedMode
-        capabilities?: ModelCapabilities
-      }
-      if (data.thinking === 'enabled' || data.thinking === 'disabled') setThinking(data.thinking)
-      if (data.reasoningEffort === 'high' || data.reasoningEffort === 'max') setReasoningEffort(data.reasoningEffort)
-      if (data.contextWindow === '200k' || data.contextWindow === '1m') setContextWindow(data.contextWindow)
-      if (data.speed === 'fast' || data.speed === 'slow') setSpeed(data.speed)
-      if (data.capabilities) setModelCaps(data.capabilities)
-    } finally {
-      setModelBusy(false)
-    }
+    await runAsyncFinally(
+      async () => {
+        const res = await apiFetch('/api/chat/config', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            thinking: next.thinking,
+            speed: next.speed,
+            reasoningEffort: next.effort,
+            contextWindow: next.context,
+          }),
+        })
+        if (!res.ok) return
+        const data = (await res.json()) as {
+          thinking?: ThinkingMode
+          reasoningEffort?: ReasoningEffort
+          contextWindow?: ContextWindow
+          speed?: SpeedMode
+          capabilities?: ModelCapabilities
+        }
+        if (data.thinking === 'enabled' || data.thinking === 'disabled') setThinking(data.thinking)
+        if (data.reasoningEffort === 'high' || data.reasoningEffort === 'max') setReasoningEffort(data.reasoningEffort)
+        if (data.contextWindow === '200k' || data.contextWindow === '1m') setContextWindow(data.contextWindow)
+        if (data.speed === 'fast' || data.speed === 'slow') setSpeed(data.speed)
+        if (data.capabilities) setModelCaps(data.capabilities)
+      },
+      () => setModelBusy(false),
+    )
   }
 
   async function onSubmit(event: FormEvent) {
@@ -991,24 +1041,26 @@ const ChatComposerCore = memo(function ChatComposerCore({
     } catch {
       return
     }
-    try {
-      await target.send(
+    const sent = await runBoolSafe(() =>
+      target.send(
         text,
         'wake',
         tools,
         packed.filter((item) => /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i.test(item.url)),
-      )
-      clearInput()
-      pick?.clear()
-      const id = embed ? target.sessionId : (sessionView?.get().sessionId ?? target.sessionId)
-      if (id) {
-        clearDraft(id)
-        flushDraftTimer()
-      }
-      if (!embed && id && shouldNavigateToSession(location.pathname, id)) navigate(`/agents/${id}`)
-    } catch {
+      ),
+    )
+    if (!sent) {
       /* error 已写入 sessionView；输入与待发图片保留 */
+      return
     }
+    clearInput()
+    pick?.clear()
+    const id = embed ? target.sessionId : (sessionView?.get().sessionId ?? target.sessionId)
+    if (id) {
+      clearDraft(id)
+      flushDraftTimer()
+    }
+    if (!embed && id && shouldNavigateToSession(location.pathname, id)) navigate(`/agents/${id}`)
   }
 
   return (
