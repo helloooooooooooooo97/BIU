@@ -371,13 +371,130 @@ test('lego-scene builds 3D LEGO bricks, studs, hitBoxes, and projected anchors f
 
   assert.ok(batch.bricks.length > 100, `expected >100 LEGO bricks, got ${batch.bricks.length}`)
   assert.ok(batch.studs.length > 200, `expected >200 LEGO studs, got ${batch.studs.length}`)
+  assert.ok(batch.lights.length > 0, 'expected Night-Mode LEGO point lights')
   assert.ok(batch.hitBoxes.some((b) => b.id === 'plot:/pages/p-bug' && b.kind === 'plot'))
   assert.ok(batch.hitBoxes.some((b) => b.id === 'plot:/pages/p-issue' && b.kind === 'plot'))
   assert.ok(batch.hitBoxes.some((b) => b.id === 'well:/pages/p-perf' && b.kind === 'well'))
   assert.ok(batch.hitBoxes.some((b) => b.id === 'farmer:fixer' && b.kind === 'farmer'))
   assert.ok(batch.hitBoxes.some((b) => b.id === 'shed' && b.kind === 'shed'))
   assert.ok(batch.hitBoxes.some((b) => b.id === 'barn' && b.kind === 'barn'))
+  assert.ok(batch.hitBoxes.some((b) => b.id === 'spawn-pad' && b.kind === 'spawn-pad'))
   assert.ok(built.anchorMap.has('/pages/p-bug'))
   assert.ok(built.anchorMap.has('/pages/p-perf'))
+  assert.ok(built.districts.length >= 5, 'expected overview + 4 named districts')
+  assert.ok(built.minimapDots.length >= 3, 'expected minimap dots for items/landmarks')
   assert.ok(built.labels.some((l) => l.title === '登录超时异常' && l.badge === '🚨熔断'))
+})
+
+test('happy-farm auto-spawns internal LEGO minifig agents without manual binding when /agents supports create', async () => {
+  const tempRoot = await mkdtemp(join(tmpdir(), 'biu-hf-autospawn-'))
+  try {
+    const ctx = new Context()
+    const db = new DatabaseService(ctx)
+    const pages = createPagesCollection()
+    const sent: Array<{ sessionId: string; text: string; wait: unknown }> = []
+    let agentSeq = 0
+    const agentRows: Array<{ id: string; title: string; busy: boolean }> = []
+    db.register(pages.spec as never)
+    db.register(tagsCollection(db.tags, () => [{ id: 'pages', path: '/pages', label: '页面' }]))
+    db.register({
+      id: 'agents',
+      path: '/agents',
+      label: '代理',
+      schema: {
+        builtins: [] as const,
+        fields: {
+          ...REQUIRED_RECORD_FIELDS,
+          title: { type: 'string' as const, writable: true },
+          emoji: { type: 'string' as const, writable: true },
+          systemPrompt: { type: 'string' as const, writable: true },
+          projectPath: { type: 'string' as const, writable: true },
+          busy: { type: 'boolean' as const },
+        },
+      },
+      records: { create: true, update: false },
+      list: () => agentRows,
+      get: (id: string) => agentRows.find((r) => r.id === id),
+      create: (items: Array<Record<string, unknown>>) =>
+        items.map((item) => {
+          const id = `auto-agent-${++agentSeq}`
+          const rec = { id, title: String(item.title ?? id), busy: false }
+          agentRows.push(rec)
+          return rec
+        }),
+      actions: [
+        {
+          id: 'send',
+          label: '发消息',
+          for: 'agent' as const,
+          placement: [] as const,
+          run: async (id: string, _rec: Record<string, unknown>, args?: Record<string, unknown>) => {
+            sent.push({ sessionId: id, text: String(args?.text ?? ''), wait: args?.wait })
+            return { ok: true, sessionId: id, queued: true, wait: false }
+          },
+        },
+      ],
+    } as never)
+
+    const routes = new Map<string, (route: HttpRouteLike) => Promise<void> | void>()
+    ;(ctx as unknown as { provide: (name: string, val: unknown) => void }).provide('http', {
+      route: (method: string, path: string, handler: (route: HttpRouteLike) => Promise<void> | void) => {
+        routes.set(`${method} ${path}`, handler)
+      },
+      broadcast: () => {},
+    })
+    ;(ctx as unknown as { provide: (name: string, val: unknown) => void }).provide('tools', {
+      register: () => {},
+      annotate: () => {},
+    })
+    ;(ctx as unknown as { provide: (name: string, val: unknown) => void }).provide('hub', {
+      snapshot: () => ({ plugins: [] }),
+      adopt: async () => {},
+      drop: async () => {},
+    })
+
+    const pluginDir = join(tempRoot, '.plugin')
+    const store = new PluginStoreService(
+      ctx,
+      pluginDir,
+      join(tempRoot, 'store.json'),
+      resolve(import.meta.dirname, '../../../../.plugin-dev'),
+    ).open()
+    await store.pack('happy-farm')
+    const hostFile = join(pluginDir, 'happy-farm', 'host.js')
+    const mod = (await import(`${pathToFileURL(hostFile).href}?t=${Date.now()}`)) as Plugin
+    await ctx.plugin(wrapStorePlugin(mod, 'happy-farm'))
+
+    // 首次进入自动初始化并孵化内部小人（无需手动绑定）
+    const initRes = await callRoute(routes, 'GET /api/happy-farm/state', { query: 'bootstrap=1', workspaceId: 'ws-auto' })
+    assert.equal(initRes.status, 200)
+    assert.ok(agentRows.length >= 3, `expected >=3 auto-spawned internal agents, got ${agentRows.length}`)
+
+    // 种一条 Bug 后无需手动绑定直接派单除虫
+    const planted = await callRoute(routes, 'POST /api/happy-farm/plant', {
+      workspaceId: 'ws-auto',
+      body: { kind: 'bug', title: '零配置自动除虫测试' },
+    })
+    assert.equal(planted.status, 200)
+
+    const fixRes = await callRoute(routes, 'POST /api/happy-farm/dispatch', {
+      workspaceId: 'ws-auto',
+      body: { action: 'fix', targetPath: String(planted.body.path) },
+    })
+    assert.equal(fixRes.status, 200)
+    assert.equal(fixRes.body.ok, true)
+    assert.equal(sent.length, 1)
+    assert.ok(String(fixRes.body.sessionId ?? '').startsWith('auto-agent-'))
+
+    // 手动点 "+ 孵化小人" 可再生成一位新小人
+    const spawnRes = await callRoute(routes, 'POST /api/happy-farm/dispatch', {
+      workspaceId: 'ws-auto',
+      body: { action: 'spawn-agent', role: 'fixer', note: 'new' },
+    })
+    assert.equal(spawnRes.status, 200)
+    assert.equal(spawnRes.body.ok, true)
+    assert.ok(agentRows.length >= 4)
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true })
+  }
 })

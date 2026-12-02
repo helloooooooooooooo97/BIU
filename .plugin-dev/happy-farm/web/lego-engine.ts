@@ -44,11 +44,22 @@ export type StudInstance = {
 
 export type HitBox = {
   id: string
-  kind: 'plot' | 'empty' | 'well' | 'empty-well' | 'farmer' | 'shed' | 'barn'
+  kind: 'plot' | 'empty' | 'empty-bug' | 'empty-issue' | 'well' | 'empty-well' | 'farmer' | 'shed' | 'barn' | 'spawn-pad'
   min: Vec3
   max: Vec3
   anchor: Vec3
   payload?: unknown
+}
+
+export type PointLight = {
+  x: number
+  y: number
+  z: number
+  r: number
+  g: number
+  b: number
+  radius: number
+  intensity: number
 }
 
 export type ProjectedAnchor = {
@@ -105,11 +116,19 @@ export class LegoBatch {
   bricks: BrickInstance[] = []
   studs: StudInstance[] = []
   hitBoxes: HitBox[] = []
+  lights: PointLight[] = []
 
   clear() {
     this.bricks.length = 0
     this.studs.length = 0
     this.hitBoxes.length = 0
+    this.lights.length = 0
+  }
+
+  /** 添加一个局部点光源（夜间乐高路灯、警灯、发光水井、建筑暖窗等） */
+  light(x: number, y: number, z: number, hex: string, radius = 14, intensity = 1.2) {
+    const [r, g, b] = hexToRgb(hex)
+    this.lights.push({ x, y, z, r, g, b, radius, intensity })
   }
 
   /**
@@ -537,6 +556,8 @@ void main() {
 }
 `
 
+const MAX_POINT_LIGHTS = 16
+
 const MAIN_FRAG = `#version 300 es
 precision highp float;
 precision highp sampler2DShadow;
@@ -555,6 +576,9 @@ uniform sampler2DShadow uShadowMap;
 uniform vec2 uShadowTexel;
 uniform float uPixelStyle;
 uniform float uIsStud;
+uniform int uLightCount;
+uniform vec4 uLightPosRadius[${MAX_POINT_LIGHTS}];
+uniform vec4 uLightColorInt[${MAX_POINT_LIGHTS}];
 
 out vec4 outColor;
 
@@ -564,14 +588,23 @@ float calcShadow(vec4 sc, float ndotl) {
   if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) {
     return 1.0;
   }
-  float bias = max(0.0018 * (1.0 - ndotl), 0.0006);
+  float bias = max(0.0036 * (1.0 - ndotl), 0.0011);
   float z = proj.z - bias;
   float sum = 0.0;
   sum += texture(uShadowMap, vec3(proj.xy + vec2(-0.5, -0.5) * uShadowTexel, z));
   sum += texture(uShadowMap, vec3(proj.xy + vec2( 0.5, -0.5) * uShadowTexel, z));
   sum += texture(uShadowMap, vec3(proj.xy + vec2(-0.5,  0.5) * uShadowTexel, z));
   sum += texture(uShadowMap, vec3(proj.xy + vec2( 0.5,  0.5) * uShadowTexel, z));
-  return mix(0.42, 1.0, sum * 0.25);
+  return mix(0.32, 1.0, sum * 0.25);
+}
+
+vec3 acesToneMap(vec3 x) {
+  const float a = 2.51;
+  const float b = 0.03;
+  const float c = 2.43;
+  const float d = 0.59;
+  const float e = 0.14;
+  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
 void main() {
@@ -580,48 +613,82 @@ void main() {
   vec3 V = normalize(uCameraPos - vWorldPos);
   vec3 H = normalize(L + V);
 
+  // sRGB -> Linear 色彩空间（避免高饱和乐高塑料过曝发白）
+  vec3 baseLinear = pow(max(vColor.rgb, vec3(0.001)), vec3(2.2));
+
   float ndotl = max(dot(N, L), 0.0);
   float shadow = calcShadow(vShadowCoord, ndotl);
 
-  // 经典乐高 ABS 塑料质感：暖阳光 + 清爽天光补光 + 柔和边缘倒角 + 塑料高光
+  // 夜间乐高微缩世界光影：冷蓝月光 + 深靛天光补光 + 轮廓边缘光
   float hemi = N.y * 0.5 + 0.5;
-  vec3 ambient = mix(vec3(0.32, 0.36, 0.44), vec3(0.60, 0.68, 0.76), hemi);
-  vec3 diffuse = vec3(1.04, 0.99, 0.90) * ndotl * shadow * 0.76;
+  vec3 ambient = mix(vec3(0.048, 0.066, 0.112), vec3(0.155, 0.215, 0.36), hemi);
+  vec3 moonDiffuse = vec3(0.46, 0.58, 0.86) * ndotl * shadow * 0.68;
 
-  // 塑料清漆高光
-  float specPow = mix(42.0, 26.0, uIsStud);
-  float spec = pow(max(dot(N, H), 0.0), specPow) * shadow * (0.28 + 0.14 * uIsStud);
+  // ABS 塑料月光高光 + 轻微轮廓反光（夜间砖块边缘清晰立体）
+  float specPow = mix(48.0, 28.0, uIsStud);
+  float spec = pow(max(dot(N, H), 0.0), specPow) * shadow * (0.26 + 0.14 * uIsStud);
+  float rim = pow(1.0 - max(dot(N, V), 0.0), 3.2) * 0.12;
+  vec3 rimColor = vec3(0.32, 0.48, 0.78) * rim;
 
-  // 乐高砖块拼接缝微倒角（让每块砖清晰分明！）
+  // 局部点光源（暖黄乐高路灯、发光建筑窗、青色水井、红警灯）
+  vec3 pointAccum = vec3(0.0);
+  vec3 pointSpec = vec3(0.0);
+  for (int i = 0; i < ${MAX_POINT_LIGHTS}; i++) {
+    if (i >= uLightCount) break;
+    vec3 lPos = uLightPosRadius[i].xyz;
+    float radius = max(uLightPosRadius[i].w, 0.1);
+    vec3 lCol = uLightColorInt[i].rgb;
+    float lInt = uLightColorInt[i].w;
+    vec3 toL = lPos - vWorldPos;
+    float d = length(toL);
+    if (d < radius) {
+      vec3 lDir = toL / max(d, 0.001);
+      float att = 1.0 - smoothstep(0.0, radius, d);
+      att = att * att;
+      float pNdotL = max(dot(N, lDir), 0.18);
+      pointAccum += lCol * (pNdotL * att * lInt);
+      vec3 pH = normalize(lDir + V);
+      float pS = pow(max(dot(N, pH), 0.0), 32.0) * att * lInt * 0.22;
+      pointSpec += lCol * pS;
+    }
+  }
+
+  // 乐高砖块拼接缝微倒角
   float edgeDist = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
-  float seamWidth = mix(0.045, 0.025, clamp(max(vScale.x, vScale.z) / 14.0, 0.0, 1.0));
-  float seam = mix(smoothstep(0.0, seamWidth, edgeDist), 1.0, uIsStud * 0.65);
-  float bevel = mix(0.84, 1.0, seam);
+  float seamWidth = mix(0.048, 0.022, clamp(max(vScale.x, vScale.z) / 16.0, 0.0, 1.0));
+  float seam = mix(smoothstep(0.0, seamWidth, edgeDist), 1.0, uIsStud * 0.62);
+  float bevel = mix(0.76, 1.0, seam);
 
   // 凸点顶环微高光
   float studRim = 0.0;
   if (uIsStud > 0.5 && N.y > 0.8) {
     float r = length(vUv - vec2(0.5));
-    studRim = smoothstep(0.32, 0.44, r) * (1.0 - smoothstep(0.44, 0.5, r)) * 0.16;
+    studRim = smoothstep(0.32, 0.44, r) * (1.0 - smoothstep(0.44, 0.5, r)) * 0.14;
   }
 
-  // 像素风开启时增加轻微卡通阶梯感，强化像素颗粒美学
-  vec3 baseColor = vColor.rgb;
-  vec3 lit = baseColor * (ambient + diffuse) * bevel + vec3(spec + studRim);
-  lit += baseColor * vEmissive * 0.88;
+  vec3 lit = baseLinear * (ambient + moonDiffuse + pointAccum) * bevel
+    + vec3(0.78, 0.86, 1.0) * (spec + studRim)
+    + pointSpec
+    + rimColor * bevel;
 
-  // 柔和远景雾（匹配清爽天蓝背景）
+  // 自发光乐高透明灯砖（线性叠加，经 ACES 柔和卷曲不发白死曝）
+  lit += baseLinear * (vEmissive * 1.95);
+
+  // 深邃午夜远景雾（匹配大地图暗夜氛围）
   float dist = length(uCameraPos - vWorldPos);
-  float fog = clamp((dist - 58.0) / 54.0, 0.0, 0.35);
-  vec3 skyFog = vec3(0.62, 0.83, 0.97);
-  lit = mix(lit, skyFog, fog);
+  float fog = clamp((dist - 155.0) / 175.0, 0.0, 0.42);
+  vec3 nightFog = vec3(0.012, 0.020, 0.045);
+  lit = mix(lit, nightFog, fog);
+
+  // ACES Filmic Tone Mapping + Linear -> sRGB
+  vec3 mapped = acesToneMap(lit * 1.18);
+  vec3 srgb = pow(mapped, vec3(1.0 / 2.2));
 
   if (uPixelStyle > 0.5) {
-    // 微妙 24 级色彩量化，保留明快乐高色同时更有像素游戏味
-    lit = floor(lit * 24.0 + 0.5) / 24.0;
+    srgb = floor(srgb * 22.0 + 0.5) / 22.0;
   }
 
-  outColor = vec4(lit, vColor.a);
+  outColor = vec4(srgb, vColor.a);
 }
 `
 
@@ -655,7 +722,7 @@ function createProgram(gl: WebGL2RenderingContext, vsSrc: string, fsSrc: string)
 }
 
 const INSTANCE_FLOATS = 12 // posRot(4) + scale(3) + color(4) + emissive(1)
-const SHADOW_SIZE = 1024
+const SHADOW_SIZE = 2048
 
 export class LegoRenderer {
   private gl: WebGL2RenderingContext
@@ -677,8 +744,10 @@ export class LegoRenderer {
   private mainLocs: Record<string, WebGLUniformLocation | null>
   private shadowLocLightVP: WebGLUniformLocation | null
 
-  private boxData = new Float32Array(4096 * INSTANCE_FLOATS)
-  private studData = new Float32Array(8192 * INSTANCE_FLOATS)
+  private boxData = new Float32Array(8192 * INSTANCE_FLOATS)
+  private studData = new Float32Array(16384 * INSTANCE_FLOATS)
+  private lightPosBuf = new Float32Array(MAX_POINT_LIGHTS * 4)
+  private lightColBuf = new Float32Array(MAX_POINT_LIGHTS * 4)
 
   private viewProj = mat4Identity()
   private invViewProj = mat4Identity()
@@ -711,6 +780,9 @@ export class LegoRenderer {
       uShadowTexel: gl.getUniformLocation(this.mainProg, 'uShadowTexel'),
       uPixelStyle: gl.getUniformLocation(this.mainProg, 'uPixelStyle'),
       uIsStud: gl.getUniformLocation(this.mainProg, 'uIsStud'),
+      uLightCount: gl.getUniformLocation(this.mainProg, 'uLightCount'),
+      uLightPosRadius: gl.getUniformLocation(this.mainProg, 'uLightPosRadius'),
+      uLightColorInt: gl.getUniformLocation(this.mainProg, 'uLightColorInt'),
     }
     this.shadowLocLightVP = gl.getUniformLocation(this.shadowProg, 'uLightVP')
 
@@ -758,9 +830,9 @@ export class LegoRenderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     this.shadowFbo = shadowFbo
 
-    // 固定阳光方向矩阵（暖下午斜射，突出乐高凸点立体阴影）
-    const lightView = mat4LookAt([24, 34, 22], [0, 0, 0], [0, 1, 0])
-    const lightProj = mat4Ortho(-26, 26, -24, 24, 6, 86)
+    // 夜间月光斜射矩阵（覆盖超大分区乐高沙盘）
+    const lightView = mat4LookAt([68, 92, 58], [0, 0, 0], [0, 1, 0])
+    const lightProj = mat4Ortho(-88, 88, -76, 76, 10, 260)
     this.lightVP = mat4Multiply(lightProj, lightView)
   }
 
@@ -840,7 +912,7 @@ export class LegoRenderer {
       cam.targetZ + cam.distance * cp * Math.cos(cam.yaw),
     ]
     const aspect = this.cssWidth / Math.max(1, this.cssHeight)
-    const proj = mat4Perspective((36 * Math.PI) / 180, aspect, 0.5, 160)
+    const proj = mat4Perspective((36 * Math.PI) / 180, aspect, 0.5, 340)
     const view = mat4LookAt(eye, [cam.targetX, cam.targetY, cam.targetZ], [0, 1, 0])
     this.viewProj = mat4Multiply(proj, view)
     this.invViewProj = mat4Invert(this.viewProj) ?? mat4Identity()
@@ -969,6 +1041,26 @@ export class LegoRenderer {
     gl.uniform3f(this.mainLocs.uSunDir, 0.52, 0.78, 0.36)
     gl.uniform2f(this.mainLocs.uShadowTexel, 1 / SHADOW_SIZE, 1 / SHADOW_SIZE)
     gl.uniform1f(this.mainLocs.uPixelStyle, this.pixelStyle ? 1 : 0)
+
+    // 上传动态局部点光源（夜间路灯/警灯/水井/建筑暖光）
+    const lightCount = Math.min(MAX_POINT_LIGHTS, batch.lights.length)
+    for (let i = 0; i < lightCount; i++) {
+      const l = batch.lights[i]!
+      const o = i * 4
+      this.lightPosBuf[o] = l.x
+      this.lightPosBuf[o + 1] = l.y
+      this.lightPosBuf[o + 2] = l.z
+      this.lightPosBuf[o + 3] = l.radius
+      this.lightColBuf[o] = Math.pow(Math.max(0.001, l.r), 2.2)
+      this.lightColBuf[o + 1] = Math.pow(Math.max(0.001, l.g), 2.2)
+      this.lightColBuf[o + 2] = Math.pow(Math.max(0.001, l.b), 2.2)
+      this.lightColBuf[o + 3] = l.intensity
+    }
+    gl.uniform1i(this.mainLocs.uLightCount, lightCount)
+    if (lightCount > 0) {
+      gl.uniform4fv(this.mainLocs.uLightPosRadius, this.lightPosBuf)
+      gl.uniform4fv(this.mainLocs.uLightColorInt, this.lightColBuf)
+    }
 
     gl.activeTexture(gl.TEXTURE0)
     gl.bindTexture(gl.TEXTURE_2D, this.shadowTex)
