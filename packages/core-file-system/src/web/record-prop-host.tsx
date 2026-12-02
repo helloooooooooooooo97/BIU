@@ -25,7 +25,7 @@ import { FieldValuePop } from './field-value-pop.tsx'
 import { loadTags } from './tag-catalog.ts'
 import { recordResourcePath } from './cell-media.tsx'
 import { bindSandboxPickPane, recordPropHostPickKey } from './sandbox-pick-pane.ts'
-import { compileHostSource, loadSandboxComponent, SandboxPreview } from './sandbox-compile.ts'
+import { loadSandboxComponent, SandboxPreview, useCompiledHostSource } from './sandbox-compile.ts'
 import { createBiuProxy, createRecordSandboxBiu } from './sandbox-biu.ts'
 import {
   SandboxHostBar,
@@ -176,7 +176,7 @@ export function RecordPropHostView({
     [collectionPath, recordId, schema, setLive],
   )
 
-  const compiled = useMemo(() => compileHostSource(compiledSource, 'Field'), [compiledSource])
+  const compiled = useCompiledHostSource(compiledSource, 'Field')
   const biu = useMemo(
     () =>
       createRecordSandboxBiu({

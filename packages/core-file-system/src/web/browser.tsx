@@ -137,7 +137,8 @@ import { canApplyDeltaInPlace, patchRecordsWithDelta } from './delta-sync.ts'
 import { buildTableIconLookup, createBrowserTablePaint } from './browser-table-paint.tsx'
 import { BrowserRecordStage } from './browser-record-stage.tsx'
 import { isAccessRequestableCollection } from './access-request-gate.tsx'
-import { listStaticAttributeGroups, queryStaticCollection, type StaticCollectionSource } from './static-collection.ts'
+import { listStaticAttributeGroups, type StaticCollectionSource } from './static-collection.ts'
+import { queryStaticCollectionAsync } from './table-compute-worker-client.ts'
 import { normalizeColumnSummaries } from './column-summary.ts'
 import { activeColumnSandboxItem, normalizeColumnViews, resolveColumnSandboxItems } from './column-sandbox-model.ts'
 import { ColumnHeaderMenu, type ColumnHeaderMenuTarget } from './column-header-menu.tsx'
@@ -1258,7 +1259,7 @@ export function CollectionBrowser({
         columns?: string[]
       }) =>
         localStatic
-          ? Promise.resolve(queryStaticCollection(localStatic, input))
+          ? queryStaticCollectionAsync(localStatic, input)
           : listTreeCollection({
               ...input,
               tree: reqTree && Boolean(reqParentKey),
@@ -1335,7 +1336,7 @@ export function CollectionBrowser({
               : undefined,
           list: (input) =>
             localStatic
-              ? Promise.resolve(queryStaticCollection(localStatic, input))
+              ? queryStaticCollectionAsync(localStatic, input)
               : listTreeCollection({
                   ...input,
                   tree: reqTree && Boolean(reqParentKey),
