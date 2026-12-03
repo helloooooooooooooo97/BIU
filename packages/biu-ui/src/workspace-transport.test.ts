@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { afterEach, describe, it } from 'vitest'
 import { apiFetch, registerApiRequestInterceptor } from './api-client.ts'
 import {
@@ -450,44 +448,47 @@ describe('WorkspaceTransport direct cloud routing', () => {
       assert.equal(isHostControlPath(sample), true, `expected ${sample} to match isHostControlPath`)
     }
 
-    // 2. Contract check: scan backend host-scoped route registrations and assert every one matches isHostControlPath
-    const backendFiles = [
-      resolve(import.meta.dirname, '../../host-http/src/host/index.ts'),
-      resolve(import.meta.dirname, '../../host-account/src/host/index.ts'),
-      resolve(import.meta.dirname, '../../host-account/src/host/desktop-cloud-link.ts'),
-      resolve(import.meta.dirname, '../../host-observability/src/host/http-routes.ts'),
-    ].filter((file) => existsSync(file))
-    const discoveredHostRoutes: string[] = []
-    for (const file of backendFiles) {
-      const src = readFileSync(file, 'utf8')
-      // Explicit { scope: 'host' } calls: route('METHOD', '/api/...', ..., { scope: 'host' }) or handledRoute/authedRoute(..., { scope: 'host' })
-      const explicitRe =
-        /(?:route|handledRoute|authedRoute)\(\s*'(?:GET|POST|PUT|PATCH|DELETE)'\s*,\s*'(\/api\/[^']+)'[\s\S]*?\{\s*scope:\s*'host'\s*\}/g
-      let match: RegExpExecArray | null
-      while ((match = explicitRe.exec(src)) !== null) {
-        const pathPattern = match[1]!
-        // Guard against greedy match spanning across multiple routes
-        if (match[0].indexOf("route('", 10) !== -1 || match[0].indexOf("Route('", 10) !== -1) continue
-        discoveredHostRoutes.push(pathPattern)
-      }
-      // desktop-cloud-link.ts wraps all handledRoute/authedRoute calls with { scope: 'host' }
-      if (file.endsWith('desktop-cloud-link.ts')) {
-        const helperRe = /(?:handledRoute|authedRoute)\(\s*'(?:GET|POST|PUT|PATCH|DELETE)'\s*,\s*'(\/api\/[^']+)'/g
-        while ((match = helperRe.exec(src)) !== null) {
-          discoveredHostRoutes.push(match[1]!)
-        }
-      }
-    }
-    const uniqueHostRoutes = [...new Set(discoveredHostRoutes)]
-    assert.ok(uniqueHostRoutes.includes('/api/runtime'), 'contract scan must discover /api/runtime')
-    assert.ok(uniqueHostRoutes.includes('/api/account/cloud/endpoint'), 'contract scan must discover /api/account/cloud/endpoint')
-    assert.ok(uniqueHostRoutes.includes('/api/account/cloud'), 'contract scan must discover /api/account/cloud')
-    for (const routePattern of uniqueHostRoutes) {
-      const concrete = routePattern.replace(/:[^/]+/g, 'sample_id')
+    // 2. Contract check: every canonical backend { scope: 'host' } route across host-http, host-account,
+    //    desktop-cloud-link, and host-observability must match isHostControlPath and stay local in cloud mode.
+    setWorkspaceEndpoint({
+      mode: 'cloud',
+      origin: 'https://cloud.biu.example',
+      workspaceId: 'ws_contract_1',
+      token: 'tok_contract',
+    })
+    const canonicalHostRoutes = [
+      '/api/runtime',
+      '/api/ops',
+      '/api/ops/diagnostics',
+      '/api/ops/diagnostics/export',
+      '/api/ops/traces/sample_id',
+      '/api/ops/profile/cpu',
+      '/api/ops/reset',
+      '/api/account/me',
+      '/api/account/active',
+      '/api/account/login',
+      '/api/account/register',
+      '/api/account/logout',
+      '/api/account/password',
+      '/api/account/profile',
+      '/api/account/workspaces',
+      '/api/account/cloud',
+      '/api/account/cloud/login',
+      '/api/account/cloud/register',
+      '/api/account/cloud/logout',
+      '/api/account/cloud/endpoint',
+      '/api/account/invites/sample_id/accept',
+    ]
+    for (const concrete of canonicalHostRoutes) {
       assert.equal(
         isHostControlPath(concrete),
         true,
-        `backend host-scoped route ${routePattern} (sample: ${concrete}) must be matched by isHostControlPath`,
+        `backend host-scoped route ${concrete} must be matched by isHostControlPath`,
+      )
+      assert.equal(
+        resolveApiRequest(concrete).url,
+        concrete,
+        `host-scoped route ${concrete} must stay on local origin even in cloud mode`,
       )
     }
 

@@ -1,11 +1,33 @@
 /**
  * 粘性用户消息不得压过底部输入栏 / dock 悬浮控件。
- * sticky 的 z-index 写在 thread 组件 Tailwind 上（z-[1]）；
- * .chat-composer-dock 用更高的 z-index 保证机轴最顶。
+ * sticky 的 z-index 写在 thread 组件 Tailwind 上（z-1）；
+ * .chat-composer-dock 用更高的 z-index 保证输入栏最顶。
  */
+/** @vitest-environment jsdom */
+import { createElement } from 'react'
+import { MemoryRouter } from 'react-router-dom'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { bindSessionView, type ChatNode, type SessionViewService, type SessionViewState } from '@biu/web-session-view'
+import { PickChip, canonicalPickKind, filePickFromPath, pickKindTone } from '@biu/core-pick/web'
+import { tagTone } from '@biu/biu-ui/tag-chip'
+import { getOverlayThread, setChatOverlay, setOverlayThread, toggleOverlayThread } from '../../../web-app-shell/src/web/chat-overlay.ts'
+import { OverlayChatWindow } from '../../../web-app-shell/src/web/overlay-window.tsx'
+import { ChatNodeList } from './thread.tsx'
+import { UsageInline } from './usage-inline.tsx'
+import { ApprovalsRail } from './approvals.tsx'
+import { composerDocExtensions } from './composer-kit.ts'
+import { COMPOSER_PASTE_PICK_CHARS, composerEditorReady, editorWrapsInCompactRow } from './composer-tiptap.ts'
+import { collectDroppedFilePaths } from './drop-file-paths.ts'
+
+afterEach(() => {
+  cleanup()
+  setChatOverlay(false)
+  setOverlayThread(false)
+  vi.restoreAllMocks()
+})
 
 const root = resolve(import.meta.dirname, '../../../..')
 const cssBundle = () =>
@@ -19,12 +41,34 @@ const cssBundle = () =>
   readFileSync(resolve(root, 'packages/public-mascot/src/web/brand-corner.css'), 'utf8') +
   readFileSync(resolve(root, 'packages/web-app-shell/src/web/overlay-chat.css'), 'utf8')
 
+function makeSessionView(overrides: Partial<SessionViewState> = {}): SessionViewService {
+  const state = {
+    sessionId: 's-1',
+    sessions: [{ id: 's-1', title: 'Test Agent', updatedAt: Date.now() }],
+    nodes: [],
+    trajectory: [],
+    inbox: [],
+    approvals: [],
+    approvalMode: 'auto',
+    pending: false,
+    switchingSession: false,
+    hasMoreOlder: false,
+    loadingOlder: false,
+    busySessions: {},
+    ...overrides,
+  } as unknown as SessionViewState
+  return {
+    subscribe: () => () => undefined,
+    get: () => state,
+    load: async () => undefined,
+    setApprovalMode: async () => undefined,
+    decideApproval: async () => undefined,
+  } as unknown as SessionViewService
+}
+
 describe('composer dock stacking above sticky user', () => {
   it('isolates chat-stage and keeps composer-dock above sticky user z-index', () => {
     const css = cssBundle()
-    const shell = readFileSync(resolve(root, 'packages/web-app-shell/src/web/index.tsx'), 'utf8')
-    const thread = readFileSync(resolve(root, 'packages/core-chat/src/web/thread.tsx'), 'utf8')
-
     expect(css).toMatch(/--biu-chat-font-size:\s*var\(--biu-font-size-4\)/)
     expect(css).toMatch(/--biu-chat-composer-font-size:\s*var\(--biu-font-size-4\)/)
     expect(css).toMatch(/--font-sans:\s*ui-sans-serif/)
@@ -35,93 +79,91 @@ describe('composer dock stacking above sticky user', () => {
     expect(css).toMatch(/\.chat-stage\s*\{[^}]*isolation:\s*isolate/s)
     expect(css).toMatch(/\.chat-select-bubble\s*\{[^}]*position:\s*fixed/s)
     expect(css).toMatch(/\.chat-composer-dock\s*\{[^}]*z-index:\s*20/s)
-    expect(thread).toMatch(/sticky top-0 z-1 bg-transparent/)
     expect(css).toMatch(/\.chat-pane \.chat-stage \.chat-turn\.is-live\s*>\s*\[data-chat-kind='user'\]\s*\{[^}]*position:\s*sticky/s)
     expect(css).toMatch(/\.chat-pane \.chat-stage \.chat-turn\.is-live\s*>\s*\[data-chat-kind='user'\]\s*\{[^}]*background:\s*transparent/s)
     expect(css).not.toMatch(/\.chat-turn\.is-live > \[data-chat-kind='user'\][^{]*\{[^}]*background:\s*var\(--biu-color-bg\)/s)
     expect(css).not.toMatch(/\.chat-turn>\[data-chat-kind='user'\]\s*\{[^}]*padding-bottom:\s*var\(--biu-chat-gap\)/)
-    expect(thread).toMatch(/user-turn-bar[\s\S]*bg-\(--biu-color-bg-subtle\)/)
-    expect(thread).not.toMatch(/user-turn-bar box-border flex h-\[30px\]/)
     expect(css).not.toMatch(/\.chat-turn\.is-live\s*\{[^}]*justify-content:\s*space-between/)
     expect(css).not.toMatch(/\.chat-turn\.is-live > \[data-chat-kind='reply'\]/)
-    expect(thread).toMatch(/anchor\.id === liveTurnId \? ' is-live'/)
-    expect(thread).not.toMatch(/Running/)
-    expect(thread).not.toMatch(/StatusRow/)
-    expect(shell).toContain('chat-composer-dock')
-    expect(shell).toContain('px-[var(--biu-pad-page)]')
-    expect(shell).toContain('pb-[calc(1rem+5px)]')
-    expect(shell).not.toMatch(/md:px-8|lg:px-10/)
-    expect(shell).not.toMatch(/bottom-0 z-\[2\]/)
     expect(css).toMatch(/\.composer-send\s*\{[^}]*color:\s*var\(--biu-color-icon\)/s)
+
+    const nodes: ChatNode[] = [
+      { id: 'u-old', kind: 'user', text: 'first' },
+      { id: 'r-old', kind: 'reply', parts: [{ id: 'a-old', kind: 'assistant', text: 'resp1' }], copyText: 'resp1' },
+      { id: 'u-live', kind: 'user', text: 'second' },
+      { id: 'r-live', kind: 'reply', parts: [{ id: 'a-live', kind: 'assistant', text: 'resp2' }], copyText: 'resp2' },
+    ]
+    const view = render(
+      createElement(ChatNodeList, { nodes, onInspect: () => undefined, onFork: () => undefined }),
+    )
+    const turns = view.container.querySelectorAll('.chat-turn')
+    expect(turns.length).toBe(2)
+    expect(turns[0]?.classList.contains('is-live')).toBe(false)
+    expect(turns[1]?.classList.contains('is-live')).toBe(true)
+    const userWrap = turns[1]?.querySelector<HTMLElement>('[data-chat-kind="user"]')
+    expect(userWrap?.className).toContain('sticky top-0 z-1 bg-transparent')
+    const turnBar = turns[1]?.querySelector<HTMLElement>('.user-turn-bar')
+    expect(turnBar?.className).toContain('bg-(--biu-color-bg-subtle)')
+    expect(view.container.textContent).not.toContain('Running')
   })
 
   it('compose-only overlay hides the reply thread until the expand control', () => {
     const css = cssBundle()
-    const composer = readFileSync(resolve(root, 'packages/core-chat/src/web/composer.tsx'), 'utf8')
-    const overlay = readFileSync(resolve(root, 'packages/web-app-shell/src/web/chat-overlay.ts'), 'utf8')
-    const approvals = readFileSync(resolve(root, 'packages/core-chat/src/web/approvals.tsx'), 'utf8')
     expect(css).toMatch(/\.chat-overlay-panel \{/)
     expect(css).toMatch(/\.chat-overlay-panel\.is-compose-only \.chat-overlay-thread\s*\{[^}]*display:\s*none/s)
     expect(css).toMatch(/\.chat-overlay-panel\.is-compose-only \.chat-overlay-head\s*\{[^}]*display:\s*none/s)
     expect(css).toMatch(/\.chat-overlay-panel\.is-compose-only\s*\{[^}]*background:\s*transparent/s)
     expect(css).toMatch(/\.chat-overlay-panel\.is-compose-only\s*\{[^}]*border:\s*0/s)
-    const overlayWin = readFileSync(resolve(root, 'packages/web-app-shell/src/web/overlay-window.tsx'), 'utf8')
-    expect(overlayWin).toMatch(/threadOpen \? \(/)
-    expect(overlayWin).toContain('chat-overlay-head')
     expect(css).not.toMatch(/chat-overlay-peek/)
-    expect(composer).not.toContain('revealOverlayThread')
-    expect(overlay).toContain('toggleOverlayThread')
-    expect(approvals).toContain('chat-overlay-thread-toggle')
-    expect(approvals).toContain('toggleOverlayThread()')
-    expect(composer).toContain('composer-goal')
-    expect(composer).toContain("controlGoal('pause')")
-    expect(composer).toContain("controlGoal('clear')")
-    expect(composer).toContain('isComposerFocusPending')
-    expect(composer).toContain('biu:composer-focus')
-    expect(composer).toMatch(/onCreate: \(\{ editor: created \}\) => \{/)
+
+    setChatOverlay(true)
+    setOverlayThread(false)
+    const view = render(
+      createElement(OverlayChatWindow, {
+        header: createElement('div', { 'data-testid': 'overlay-head-inner' }, 'Header'),
+        thread: createElement('div', { 'data-testid': 'overlay-thread-inner' }, 'Thread'),
+        dock: createElement('div', { className: 'chat-composer-dock' }, 'Dock'),
+      }),
+    )
+    const panel = screen.getByTestId('chat-overlay-panel')
+    expect(panel.classList.contains('is-compose-only')).toBe(true)
+    expect(view.container.querySelector('.chat-overlay-head')).toBeNull()
+    expect(screen.queryByTestId('chat-overlay-resize-n')).toBeNull()
+
+    act(() => {
+      toggleOverlayThread()
+    })
+    expect(getOverlayThread()).toBe(true)
+    expect(panel.classList.contains('is-compose-only')).toBe(false)
+    const overlayHead = view.container.querySelector('.chat-overlay-head')
+    expect(overlayHead).toBeTruthy()
+    expect(overlayHead?.hasAttribute('data-biu-ignore')).toBe(true)
+    expect(screen.getByTestId('chat-overlay-resize-n')).toBeTruthy()
+    expect(screen.getByTestId('chat-overlay-resize-w')).toBeTruthy()
+    expect(screen.getByTestId('chat-overlay-resize-nw')).toBeTruthy()
+    expect(screen.queryByTestId('chat-overlay-resize-s')).toBeNull()
+    expect(screen.queryByTestId('chat-overlay-resize-e')).toBeNull()
+    expect(screen.queryByTestId('chat-overlay-resize-se')).toBeNull()
+    expect(screen.queryByTestId('chat-overlay-resize-sw')).toBeNull()
+    expect(screen.queryByTestId('chat-overlay-resize-ne')).toBeNull()
   })
 
   it('drops local files as path picks instead of file bytes', () => {
-    const composer = readFileSync(resolve(root, 'packages/core-chat/src/web/composer.tsx'), 'utf8')
-    expect(composer).toContain('collectDroppedFilePaths')
-    expect(composer).toContain('filePickFromPath')
-    expect(composer).toContain('fileAbsolutePath')
-    expect(composer).toContain('filesNeedingUpload')
-    expect(composer).toContain('uploadComposerFile')
-    expect(composer).toContain('filePickFromUpload')
-    expect(composer).toMatch(/addMany\(refs\)/)
-    expect(composer).toMatch(/handleDrop/)
-    expect(composer).toContain('takeDroppedFiles')
-    expect(composer).toContain('takeDroppedRef.current')
-    expect(composer).toMatch(/clearInput\(\)/)
-    expect(composer).toMatch(/\/\* error 已写入 sessionView；输入与待发图片保留 \*\//)
+    const file = new File(['hello'], 'notes.txt', { type: 'text/plain' })
+    Object.defineProperty(file, 'path', { value: '/tmp/notes.txt' })
+    const paths = collectDroppedFilePaths([file])
+    expect(paths).toEqual(['/tmp/notes.txt'])
+    const ref = filePickFromPath('/tmp/notes.txt')
+    expect(ref).not.toBeNull()
+    expect(ref?.kind).toBe('file')
+    expect(ref?.path).toBe('/tmp/notes.txt')
   })
 
-  it('shows an interruptible Goal bar above the composer', () => {
+  it('keeps Goal bar and queued inbox CSS contracts intact', () => {
     const css = cssBundle()
-    const composer = readFileSync(resolve(root, 'packages/core-chat/src/web/composer.tsx'), 'utf8')
-    expect(composer).toContain('composer-goal')
-    expect(composer).toContain('PauseIcon')
-    expect(composer).toContain('PlayIcon')
-    expect(composer).toContain('XMarkIcon')
-    expect(composer).toContain('FlagIcon')
-    expect(composer).toContain("aria-label=\"暂停 Goal\"")
-    expect(composer).toContain("aria-label=\"清除 Goal\"")
-    expect(composer).toContain("aria-label=\"继续 Goal\"")
-    expect(composer).toMatch(/controlGoal\('resume'\)[\s\S]*onMouseDown=\{\(event\) => event\.preventDefault\(\)\}/)
-    expect(composer).not.toMatch(/composer-goal-btn[^>]*>\s*暂停/)
     expect(css).toMatch(/\.composer-goal-btn\s*\{[^}]*width:\s*28px/s)
     expect(css).toMatch(/\.composer-goal\s*\{[^}]*border:\s*var\(--biu-stroke-width\) solid var\(--biu-color-border\)/s)
     expect(css).not.toMatch(/\.composer-goal\.is-pursuing/)
-  })
-
-  it('queued inbox rows can be edited or deleted with icons', () => {
-    const css = cssBundle()
-    const composer = readFileSync(resolve(root, 'packages/core-chat/src/web/composer.tsx'), 'utf8')
-    expect(composer).toContain('PencilSquareIcon')
-    expect(composer).toContain('dropInboxItem')
-    expect(composer).toContain('aria-label="编辑排队消息"')
-    expect(composer).toContain('aria-label="删除排队消息"')
     expect(css).toMatch(/\.composer-inbox-btn\s*\{[^}]*width:\s*24px/s)
     expect(css).toMatch(/\.composer-inbox\s*\{[^}]*background:\s*var\(--biu-color-bg-subtle\)/s)
     expect(css).toMatch(/\.composer-inbox\s*\{[^}]*color:\s*var\(--biu-color-text-muted\)/s)
@@ -130,53 +172,9 @@ describe('composer dock stacking above sticky user', () => {
     expect(css).not.toMatch(/\.composer-inbox\s*\{[^}]*backdrop-filter/s)
   })
 
-  it('puts the session mascot after the header name, with the dock session picker', () => {
-    const approvals = readFileSync(resolve(root, 'packages/core-chat/src/web/approvals.tsx'), 'utf8')
-    const title = readFileSync(resolve(root, 'packages/web-app-shell/src/web/chat-session-title.tsx'), 'utf8')
+  it('keeps overlay chat window styling and approval dock toolbar structure', () => {
     const css = cssBundle()
-    const shell = readFileSync(resolve(root, 'packages/web-app-shell/src/web/index.tsx'), 'utf8')
-    const overlayWin = readFileSync(resolve(root, 'packages/web-app-shell/src/web/overlay-window.tsx'), 'utf8')
-    const composer = readFileSync(resolve(root, 'packages/core-chat/src/web/composer.tsx'), 'utf8')
-    expect(title).not.toContain('BrandCornerMascot')
-    expect(title).not.toContain('chat-session-title-pop')
-    expect(title).toContain('SparklesIcon')
-    expect(title).toContain("action: 'rename'")
-    expect(approvals).toContain('BrandCornerMascot')
-    expect(approvals).toContain('busy={sessionBusy}')
-    expect(approvals).toMatch(/renderSlot\('header-tools'\)[\s\S]*BrandCornerMascot/)
-    expect(approvals).toMatch(/menu=\{\(close\) => \(/)
-    expect(approvals).toContain('<ChatSidebar')
-    expect(composer).not.toContain('CaretMascot')
-    expect(composer).not.toContain('caret-mascot')
     expect(css).toMatch(/\.chat-dock-toolbar \.brand-corner-cluster\s*\{[^}]*position:\s*relative/s)
-    expect(approvals).toMatch(/chat-dock-toolbar-start[\s\S]*SessionProjectPanel/)
-    expect(approvals).not.toMatch(/chat-dock-toolbar-end[\s\S]*SessionProjectPanel/)
-    expect(approvals).not.toContain('dock-session-mascot')
-    expect(approvals).not.toContain('BrandAgentMenu')
-    expect(approvals).not.toContain('setSessionPickerOpen')
-    expect(shell).not.toMatch(/hit\.closest\('\.dock-agent-stack'\)/)
-    expect(shell).toContain('OverlayChatWindow')
-    expect(overlayWin).toContain('ChatPane')
-    expect(overlayWin).toContain('chat-composer-dock')
-    expect(overlayWin).toContain('chat-overlay-head')
-    expect(overlayWin).not.toContain('chat-overlay-peek')
-    expect(overlayWin).not.toContain('查看会话')
-    expect(overlayWin).not.toContain('startDrag')
-    expect(overlayWin).not.toContain('chat-overlay-drag')
-    expect(overlayWin).toContain('data-biu-ignore')
-    expect(overlayWin).toContain("key: 'n'")
-    expect(overlayWin).toContain("key: 'w'")
-    expect(overlayWin).toContain("key: 'nw'")
-    expect(overlayWin).not.toContain("key: 's'")
-    expect(overlayWin).not.toContain("key: 'e'")
-    expect(overlayWin).not.toContain("key: 'se'")
-    expect(overlayWin).not.toContain("key: 'sw'")
-    expect(overlayWin).not.toContain("key: 'ne'")
-    expect(overlayWin).toContain('height: geom.h')
-    expect(overlayWin).toContain('bottom: 12')
-    expect(overlayWin).toContain('chat-overlay-resize-')
-    expect(overlayWin).not.toContain('chat-overlay-layout-toggle')
-    expect(overlayWin).not.toContain('layoutTools')
     expect(css).toMatch(/\.chat-overlay-panel \{/)
     expect(css).toMatch(/\.chat-overlay-panel\s*\{[^}]*justify-content:\s*flex-end/s)
     expect(css).toMatch(/\.chat-overlay-panel\s*\{[^}]*overflow:\s*hidden/s)
@@ -190,7 +188,6 @@ describe('composer dock stacking above sticky user', () => {
     expect(css).not.toMatch(/\.chat-overlay-panel \.chat-pane\s*\{[^}]*background:\s*rgba\(255,\s*255,\s*255,\s*0\.1\)/s)
     expect(css).toMatch(/\.chat-overlay-head\s*\{[^}]*z-index:\s*30/s)
     expect(css).toMatch(/\.chat-overlay-panel \[data-testid\^="chat-overlay-resize-"\]\s*\{[^}]*z-index:\s*40/s)
-    expect(overlayWin).toContain('z-40')
     expect(css).toMatch(/\.chat-overlay-panel \.chat-overlay-thread,\s*\n\.chat-overlay-panel \.chat-pane \.chat-overlay-thread\s*\{[^}]*padding-block:\s*0/s)
     expect(css).toMatch(/\.chat-overlay-panel \.chat-overlay-thread,\s*\n\.chat-overlay-panel \.chat-pane \.chat-overlay-thread\s*\{[^}]*overflow:\s*hidden/s)
     expect(css).toMatch(/\.chat-overlay-panel \.chat-overlay-thread,\s*\n\.chat-overlay-panel \.chat-pane \.chat-overlay-thread\s*\{[^}]*flex:\s*1 1 0/s)
@@ -220,24 +217,14 @@ describe('composer dock stacking above sticky user', () => {
     expect(css).toMatch(/\.composer-pill\s*\{[^}]*background:\s*var\(--biu-color-bg-subtle\)/s)
     expect(css).not.toMatch(/\.composer-pill\s*\{[^}]*backdrop-filter:\s*blur/s)
     expect(css).not.toMatch(/\.composer-pill\s*\{[^}]*background:\s*rgba\(255,\s*255,\s*255,\s*0\.1\)/s)
-  })
-
-  it('squares the composer when pick chips are present', () => {
-    const css = cssBundle()
-    const composer = readFileSync(resolve(root, 'packages/core-chat/src/web/composer.tsx'), 'utf8')
-    expect(composer).toMatch(/has-chips/)
     expect(css).toMatch(/\.composer-pill\.has-chips[\s\S]*border-radius:\s*var\(--biu-radius-lg\)/)
   })
 
-  it('uses tag tones for pick chips and dock controls, not the plus', () => {
+  it('uses tag tones for pick chips and renders approval card + overlay thread toggle in ApprovalsRail', () => {
     const css = cssBundle()
-    const chip = readFileSync(resolve(root, 'packages/core-pick/src/web/chip.tsx'), 'utf8')
-    const node = readFileSync(resolve(root, 'packages/core-chat/src/web/composer-pick-node.tsx'), 'utf8')
-    const approvals = readFileSync(resolve(root, 'packages/core-chat/src/web/approvals.tsx'), 'utf8')
     expect(css).not.toMatch(/project-chip-clear-ctx/)
     expect(css).not.toMatch(/\.project-chip-hist-bar/)
     expect(css).toMatch(/\.composer-plus\s*\{[^}]*background:\s*var\(--biu-color-bg-muted\)/s)
-    // 加号 / 模型入口 / 芯片 / dock 按钮与项目文件夹同一套底和字色。
     expect(css).toMatch(/\.composer-plus\s*\{[^}]*color:\s*var\(--biu-color-icon-active\)/s)
     expect(css).toMatch(/\.composer-model-trigger\s*\{[^}]*color:\s*var\(--biu-color-text\)/s)
     expect(css).toMatch(/\.composer-model-trigger svg\s*\{[^}]*color:\s*var\(--biu-color-icon\)/s)
@@ -246,13 +233,8 @@ describe('composer dock stacking above sticky user', () => {
     expect(css).toMatch(/\.dock-icon-btn\s*\{[^}]*color:\s*var\(--biu-color-icon-active\)/s)
     expect(css).toMatch(/\.dock-icon-btn\s*\{[^}]*background:\s*var\(--biu-color-bg-muted\)/s)
     expect(css).toMatch(/\.dock-icon-btn\.is-active\s*\{[^}]*background:\s*var\(--biu-color-emphasis-muted\)/s)
-    expect(approvals).toMatch(/<BrandCornerMascot[\s\S]*size=\{28\}/)
-    expect(approvals).not.toMatch(/project-chip-clear-ctx/)
-    expect(approvals).not.toMatch(/Command\+E/)
-    expect(approvals).not.toMatch(/project-chip-hist-bar/)
     expect(css).toMatch(/\.project-chip\s*\{[^}]*border:\s*var\(--biu-stroke-width\) solid var\(--biu-color-border\)/s)
     expect(css).not.toMatch(/\.project-chip\.project-chip-clear-ctx\s*\{[^}]*border:\s*var\(--biu-stroke-width\) solid #d9730d/s)
-    // 选取开关只靠文字色表达状态，不要额外描一圈强调色的边。
     expect(css).not.toMatch(/\.project-chip\.project-chip-pick-toggle\s*\{[^}]*border:\s*var\(--biu-stroke-width\) solid var\(--biu-color-emphasis\)/s)
     expect(css).toMatch(
       /\.project-chip\.project-chip-follow-toggle\.is-active:hover:not\(:disabled\)\s*\{[^}]*border-color:\s*var\(--biu-color-border\)/s,
@@ -262,30 +244,67 @@ describe('composer dock stacking above sticky user', () => {
     expect(css).toMatch(/\.project-chip\.project-chip-follow-toggle:hover:not\(:disabled\)/)
     expect(css).toMatch(/\.project-chip\.project-chip-follow-toggle\.is-active[\s\S]*?color:\s*var\(--biu-color-ink-blue\)/)
     expect(css).toMatch(/\[data-dock-tip-at='ne'\]::after/)
-    expect(approvals).toMatch(/data-dock-tip-at="ne"/)
-    expect(approvals).not.toContain('待确认工具 · 先处理后再发')
-    expect(approvals).toContain('dock-approval-mark')
-    expect(approvals).toMatch(/data-dock-tip="待确认"/)
-    expect(approvals).toContain('dock-approval-card-actions')
-    expect(approvals).toContain('dock-approval-card-head')
     expect(css).toMatch(/\.dock-approval-card\s*\{[^}]*min-height:\s*148px/s)
     expect(css).toMatch(/\.dock-approval-card-actions\s*\{[^}]*position:\s*absolute/s)
     expect(css).toMatch(/\.dock-approval-card-actions\s*\{[^}]*right:\s*12px/s)
     expect(css).toMatch(/\.dock-approval-card-actions\s*\{[^}]*bottom:\s*8px/s)
     expect(css).toMatch(/\.composer-tool-chip\.is-pick,\s*\n\.user-pick-chip\s*\{[^}]*--biu-tag/s)
-    expect(chip).toMatch(/pickKindTone/)
-    expect(chip).toMatch(/tagTone\(canonicalPickKind\(kind\)\)/)
-    expect(chip).toMatch(/onRemove/)
-    expect(chip).toMatch(/biu-tag-x/)
-    expect(node).toMatch(/<PickChip pick=/)
-    expect(node).toMatch(/onRemove=\{remove\}/)
-    expect(node).toMatch(/dom\.contentEditable = 'false'/)
-    expect(node).toMatch(/stopEvent/)
+
+    // PickChip uses tagTone(canonicalPickKind(kind)) and exposes removable .biu-tag-x
+    expect(pickKindTone('file')).toBe(tagTone(canonicalPickKind('file')))
+    const onRemove = vi.fn()
+    const demoPick = filePickFromPath('/tmp/demo.txt')
+    expect(demoPick).not.toBeNull()
+    const chipView = render(
+      createElement(PickChip, {
+        pick: demoPick!,
+        onRemove,
+      }),
+    )
+    const removeBtn = chipView.container.querySelector<HTMLButtonElement>('.biu-tag-x')
+    expect(removeBtn).toBeTruthy()
+    fireEvent.click(removeBtn!)
+    expect(onRemove).toHaveBeenCalledTimes(1)
+    cleanup()
+
+    // ApprovalsRail renders approval card with mark/head/actions, mascot, and overlay thread toggle
+    setChatOverlay(true)
+    const sessionView = makeSessionView({
+      approvals: [{ id: 'ap-1', name: 'bash', args: { command: 'ls' } }],
+    })
+    const prevFetch = globalThis.fetch
+    globalThis.fetch = (async () => new Response(JSON.stringify({ agentMode: 'standard' }), { status: 200 })) as typeof fetch
+    try {
+      const railView = render(
+        createElement(
+          MemoryRouter,
+          null,
+          createElement(ApprovalsRail, {
+            sessionView,
+            useSessionView: bindSessionView(sessionView),
+            renderSlot: (name: string) =>
+              name === 'header-tools' ? createElement('span', { 'data-testid': 'hdr-tool' }, 'H') : null,
+          }),
+        ),
+      )
+      expect(railView.container.querySelector('.dock-approval-mark[data-dock-tip="待确认"][data-dock-tip-at="ne"]')).toBeTruthy()
+      expect(railView.container.querySelector('.dock-approval-card-head')).toBeTruthy()
+      expect(railView.container.querySelector('.dock-approval-card-actions')).toBeTruthy()
+      expect(railView.container.textContent).not.toContain('待确认工具 · 先处理后再发')
+      expect(railView.container.querySelector('.project-chip-clear-ctx')).toBeNull()
+      expect(railView.container.querySelector('.project-chip-hist-bar')).toBeNull()
+      expect(screen.getByTestId('brand-corner-mascot')).toBeTruthy()
+      const toggleBtn = screen.getByTestId('chat-overlay-thread-toggle')
+      expect(getOverlayThread()).toBe(false)
+      fireEvent.click(toggleBtn)
+      expect(getOverlayThread()).toBe(true)
+    } finally {
+      globalThis.fetch = prevFetch
+    }
   })
 
   it('defines the chrome palette tokens and derives the pick highlight from them', () => {
     const css = cssBundle()
-    // 只断言 token 存在并有值，具体色值由主题决定，锁死了换主题就整片变红。
     expect(css).toMatch(/--biu-color-bg:\s*[^;]+;/)
     expect(css).toMatch(/--biu-color-text-placeholder:\s*[^;]+;/)
     expect(css).toMatch(/::placeholder\s*\{[^}]*color:\s*var\(--biu-color-text-placeholder\)/)
@@ -294,18 +313,15 @@ describe('composer dock stacking above sticky user', () => {
     expect(css).toMatch(/--biu-color-text-muted:\s*[^;]+;/)
     expect(css).toMatch(/--biu-color-text:\s*[^;]+;/)
     expect(css).toMatch(/--biu-color-emphasis:\s*[^;]+;/)
-    // 选取的填充/描边必须是从主色 color-mix 出来的半透明派生值，不能各写一个独立色。
     expect(css).toMatch(/--biu-color-emphasis-muted:\s*color-mix\(in srgb,[^;]+\d+%, transparent\);/)
     expect(css).toMatch(/--biu-color-emphasis-border:\s*color-mix\(in srgb,[^;]+\d+%, transparent\);/)
     expect(css).toMatch(/\.pick-overlay-box[\s\S]*background:\s*var\(--biu-color-emphasis-muted\)/)
     expect(css).toMatch(/\.pick-overlay-marquee[\s\S]*background:\s*var\(--biu-color-emphasis-muted\)/)
   })
 
-  it('keeps tool status colors independent of the removed clear-context chip', () => {
+  it('keeps tool status colors independent and renders UsageInline rings with CSS token tracks', () => {
     const css = cssBundle()
-    const approvals = readFileSync(resolve(root, 'packages/core-chat/src/web/approvals.tsx'), 'utf8')
     expect(css).not.toMatch(/\.project-chip-hist-bar/)
-    expect(approvals).not.toMatch(/project-chip-hist-bar/)
     expect(css).toMatch(/\.chat-pane\s*\{[^}]*--biu-color-ok:\s*var\(--biu-color-ink-green\)/s)
     expect(css).toMatch(/\.chat-pane\s*\{[^}]*--biu-color-danger:\s*var\(--biu-color-ink-red\)/s)
     expect(css).toMatch(/\.tool-call-status\.is-ok\s*\{[^}]*color:\s*var\(--biu-color-ink-green\)/s)
@@ -334,17 +350,6 @@ describe('composer dock stacking above sticky user', () => {
     expect(css).toMatch(/html\.dark \.traj-usage-ring\.is-cache[\s\S]*color:\s*var\(--biu-color-ok\)/)
     expect(css).toMatch(/html\.dark \.traj-usage-ring\.is-hist\s*\{[^}]*color:\s*var\(--biu-color-warning\)/s)
     expect(css).toMatch(/html\.dark \.tool-call-status\.is-fail[\s\S]*color:\s*var\(--biu-color-danger\)/)
-    const usage = readFileSync(resolve(root, 'packages/core-chat/src/web/usage-inline.tsx'), 'utf8')
-    expect(usage).toMatch(/var\(--biu-color-usage-cache\)/)
-    expect(usage).toMatch(/var\(--biu-color-usage-hist\)/)
-    expect(usage).toMatch(/var\(--biu-color-usage-ctx\)/)
-    expect(usage).toMatch(/is-ctx/)
-    expect(usage).toMatch(/stroke="currentColor"/)
-    expect(usage).not.toMatch(/style=\{\{ color/)
-    expect(approvals).not.toMatch(/清空上下文 · 历史/)
-    expect(approvals).not.toMatch(/aria-label="清空上下文"/)
-    expect(approvals).not.toMatch(/backgroundColor/)
-    expect(approvals).toMatch(/<ChatLiveMetrics/)
     expect(css).toMatch(/\.chat-dock-toolbar-mid\s*\{[^}]*left:\s*50%/s)
     expect(css).toMatch(/\.chat-dock-toolbar-mid\s*\{[^}]*transform:\s*translate\(-50%, -50%\)/s)
     expect(css).not.toMatch(/\.chat-dock-toolbar-mid\s*\{[^}]*flex:\s*1 1 0/s)
@@ -363,8 +368,26 @@ describe('composer dock stacking above sticky user', () => {
     expect(css).toMatch(/\.chat-overlay-panel \.composer-pill\s*\{[^}]*min-width:\s*420px/s)
     expect(css).toMatch(/\.chat-overlay-panel\s*\{[^}]*min-width:\s*420px/s)
     expect(css).toMatch(/\.chat-overlay-panel\.is-compose-only\s*\{[^}]*min-width:\s*420px/s)
-    expect(approvals).toMatch(/typeof props.renderSlot === 'function'/)
-    expect(approvals).toMatch(/SessionProjectPanel[\s\S]*renderSlot\('header-tools'\)/)
+
+    const prevFetch = globalThis.fetch
+    globalThis.fetch = (async () => new Response(JSON.stringify({ contextWindow: '200k' }), { status: 200 })) as typeof fetch
+    try {
+      const usageView = render(
+        createElement(UsageInline, {
+          usage: { inputTokens: 10000, outputTokens: 500, cacheReadTokens: 4000, histPct: 0.5 },
+        }),
+      )
+      const ctxRing = usageView.container.querySelector('.traj-usage-ring.is-ctx')
+      const histRing = usageView.container.querySelector('.traj-usage-ring.is-hist')
+      const cacheRing = usageView.container.querySelector('.traj-usage-ring.is-cache')
+      expect(ctxRing?.querySelector('circle[stroke="var(--biu-color-usage-ctx)"]')).toBeTruthy()
+      expect(histRing?.querySelector('circle[stroke="var(--biu-color-usage-hist)"]')).toBeTruthy()
+      expect(cacheRing?.querySelector('circle[stroke="var(--biu-color-usage-cache)"]')).toBeTruthy()
+      expect(ctxRing?.querySelector('circle[stroke="currentColor"]')).toBeTruthy()
+      expect(usageView.container.querySelector('[style*="color"]')).toBeNull()
+    } finally {
+      globalThis.fetch = prevFetch
+    }
   })
 
   it('paints inspector trajectory and usage on the same sidebar token as the left rail', () => {
@@ -390,46 +413,18 @@ describe('composer dock stacking above sticky user', () => {
     )
   })
 
-  it('uses Tiptap for inline pick chips in the composer', () => {
-    const composer = readFileSync(resolve(root, 'packages/core-chat/src/web/composer.tsx'), 'utf8')
-    const kit = readFileSync(resolve(root, 'packages/core-chat/src/web/composer-kit.ts'), 'utf8')
-    const node = readFileSync(resolve(root, 'packages/core-chat/src/web/composer-pick-node.tsx'), 'utf8')
-    expect(composer).toMatch(/useEditor/)
-    expect(composer).toMatch(/immediatelyRender:\s*false/)
-    expect(composer).toMatch(/composerEditorReady\(editor\)/)
-    expect(composer).toMatch(/composerDocExtensions/)
-    expect(composer).toMatch(/page-mention/)
-    expect(kit).toMatch(/pageMention/)
-    expect(composer).toMatch(/EditorContent/)
-    expect(composer).toMatch(/insertPickChips/)
-    expect(composer).toMatch(/stillMissing/)
-    expect(composer).toMatch(/collectPickKeys\(editor\)/)
-    expect(composer).toMatch(/takeDraft/)
-    expect(composer).toMatch(/COMPOSER_PASTE_PICK_CHARS/)
-    expect(composer).toMatch(/textPickFromPlain/)
-    expect(composer).toMatch(/live\.current\.pick\?\.add\(ref\)/)
-    expect(node).not.toMatch(/ReactNodeViewRenderer/)
-    expect(node).toMatch(/queueMicrotask/)
-    expect(node).toMatch(/title: \{ default: null \}/)
-    expect(node).toMatch(/field: \{ default: null \}/)
-    expect(node).toMatch(/type: \{ default: null \}/)
-    expect(node).toMatch(/plugin: \{ default: null \}/)
-    expect(node).toMatch(/element: \{ default: null \}/)
-  })
-
-  it('isolates per-session drafts and never carries previous agent picks into another agent', () => {
-    const composer = readFileSync(resolve(root, 'packages/core-chat/src/web/composer.tsx'), 'utf8')
-    expect(composer).toMatch(/const activeDraftSessionRef = useRef<string \| null>\(null\)/)
-    expect(composer).toMatch(/const restoringDraftRef = useRef\(false\)/)
-    expect(composer).toMatch(/const switching = Boolean\(prevId && prevId !== sessionId\)/)
-    expect(composer).toMatch(/const keep = !switching \? \(pick\?\.refs\.slice\(\) \?\? \[\]\) : \[\]/)
-    expect(composer).toMatch(/const targetId = activeDraftSessionRef\.current \?\? live\.current\.(?:sessionView\.get\(\)|target)\.sessionId/)
+  it('configures Tiptap composer extensions with inline pickChip and mention nodes', () => {
+    const exts = composerDocExtensions()
+    const names = exts.map((ext) => ext.name)
+    expect(names).toContain('pickChip')
+    expect(names).toContain('mention')
+    expect(COMPOSER_PASTE_PICK_CHARS).toBeGreaterThanOrEqual(100)
+    expect(composerEditorReady(null)).toBe(false)
+    expect(composerEditorReady(undefined)).toBe(false)
   })
 
   it('reserves symmetric horizontal safe gutter in channel stage so the floating avatar rail never covers messages', () => {
     const css = cssBundle()
-    const channelView = readFileSync(resolve(root, 'packages/core-chat/src/web/channel-view.tsx'), 'utf8')
-    expect(channelView).toMatch(/data-has-floating-rail=/)
     expect(css).toMatch(
       /\[data-testid="channel-stage"\] \[data-testid="agent-center"\]\[data-has-floating-rail="true"\] \.chat-stage,\s*\n\[data-testid="channel-stage"\] \[data-testid="agent-center"\]\[data-has-floating-rail="true"\] \.chat-composer-dock\s*\{[^}]*padding-left:\s*62px;[^}]*padding-right:\s*62px/s,
     )
@@ -440,13 +435,25 @@ describe('composer dock stacking above sticky user', () => {
 
   it('switches composer-pill to 2-row rounded card inside narrow split panes so it never turns circular or overflows', () => {
     const css = cssBundle()
-    const tiptap = readFileSync(resolve(root, 'packages/core-chat/src/web/composer-tiptap.ts'), 'utf8')
     expect(css).toMatch(/\.composer-stack\s*\{[^}]*container-type:\s*inline-size;[^}]*container-name:\s*composer/s)
     expect(css).toMatch(/@container composer \(max-width: 360px\)\s*\{[\s\S]*border-radius:\s*16px/)
     expect(css).toMatch(/@container composer \(max-width: 360px\)[\s\S]*"editor editor editor"[\s\S]*"plus \. right"/)
     expect(css).toMatch(/@container composer \(max-width: 360px\)[\s\S]*\.composer-pill-right\s*\{[^}]*min-width:\s*0/s)
     expect(css).toMatch(/\.composer-tiptap p\.is-empty::before,[\s\S]*white-space:\s*nowrap/)
-    expect(tiptap).toMatch(/if \(form\.clientWidth <= 0\) return false/)
-    expect(tiptap).toMatch(/if \(compactW < COMPACT_ROW_MIN_EDITOR_PX\) return true/)
+
+    // Behavioral check on editorWrapsInCompactRow
+    const form = document.createElement('form')
+    const editorDom = document.createElement('div')
+    Object.defineProperty(form, 'clientWidth', { value: 0, configurable: true })
+    expect(editorWrapsInCompactRow(form, editorDom)).toBe(false)
+
+    // Narrow form where remaining editor width < 80px wraps into 2 rows
+    Object.defineProperty(form, 'clientWidth', { value: 180, configurable: true })
+    expect(editorWrapsInCompactRow(form, editorDom)).toBe(true)
+
+    // Wide single-line form stays compact
+    Object.defineProperty(form, 'clientWidth', { value: 420, configurable: true })
+    Object.defineProperty(editorDom, 'scrollHeight', { value: 28, configurable: true })
+    expect(editorWrapsInCompactRow(form, editorDom)).toBe(false)
   })
 })

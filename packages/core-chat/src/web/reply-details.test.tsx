@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { BugAntIcon, MapIcon } from '@heroicons/react/16/solid'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { ChatNodeList, splitReplyForDisplay } from './thread.tsx'
@@ -89,20 +90,46 @@ describe('Details collapse UI', () => {
   })
 
   it('keeps Details open chrome at sidebar-fg instead of the black active token', () => {
-    const thread = readFileSync(resolve(import.meta.dirname, './thread.tsx'), 'utf8')
+    const nodes: ChatNode[] = [{ id: 'u-1', kind: 'user', text: 'do the thing' }, loopReply()]
+    render(<ChatNodeList nodes={nodes} onInspect={() => {}} onFork={async () => {}} />)
+
+    const toggle = screen.getByTestId('details-toggle')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    const tokens = toggle.className.split(/\s+/)
+    expect(tokens).toContain('bg-(--biu-color-bg-hover)')
+    expect(tokens).toContain('text-(--biu-color-text-muted)')
+    expect(tokens).not.toContain('text-(--biu-color-text)')
+
     const css =
       readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8') +
       readFileSync(resolve(import.meta.dirname, './chat-thread.css'), 'utf8')
-    expect(thread).toContain('data-testid="details-toggle"')
-    expect(thread).toMatch(/detailsOpen \? ' bg-\(--biu-color-bg-hover\) text-\(--biu-color-text-muted\)'/)
-    expect(thread).not.toMatch(/detailsOpen \? ' bg-\(--biu-color-bg-hover\) text-\(--biu-color-text\)'/)
     expect(css).toMatch(/\.chat-reply-details\s*\{[^}]*color:\s*var\(--biu-color-text-muted\)/s)
     expect(css).toMatch(/html:not\(\.dark\) \.chat-reply-details[\s\S]*color:\s*var\(--biu-color-text-muted\)/)
   })
 
-  it('inspect button uses the trajectory map icon', () => {
-    const source = readFileSync(resolve(import.meta.dirname, './tool-card.tsx'), 'utf8')
-    expect(source).toContain('<MapIcon className="size-3.5" aria-hidden />')
-    expect(source).not.toContain('BugAntIcon')
+  it('inspect button uses the trajectory map icon and invokes onInspect with callId', () => {
+    const nodes: ChatNode[] = [{ id: 'u-1', kind: 'user', text: 'do the thing' }, loopReply()]
+    const onInspect = vi.fn()
+    render(<ChatNodeList nodes={nodes} onInspect={onInspect} onFork={async () => {}} />)
+
+    fireEvent.click(screen.getByTestId('details-toggle'))
+    const inspectBtn = screen.getByLabelText('在轨迹中查看')
+    const svg = inspectBtn.querySelector('svg')
+    expect(svg).toBeTruthy()
+    expect(svg?.getAttribute('aria-hidden')).toBe('true')
+
+    const mapRender = render(<MapIcon className="size-3.5" aria-hidden />)
+    const bugRender = render(<BugAntIcon className="size-3.5" aria-hidden />)
+    const actualPaths = [...(svg?.querySelectorAll('path') ?? [])].map((p) => p.getAttribute('d'))
+    const mapPaths = [...mapRender.container.querySelectorAll('path')].map((p) => p.getAttribute('d'))
+    const bugPaths = [...bugRender.container.querySelectorAll('path')].map((p) => p.getAttribute('d'))
+    expect(actualPaths.length).toBeGreaterThan(0)
+    expect(actualPaths).toEqual(mapPaths)
+    expect(actualPaths).not.toEqual(bugPaths)
+
+    fireEvent.click(inspectBtn)
+    expect(onInspect).toHaveBeenCalledWith('c1')
   })
 })

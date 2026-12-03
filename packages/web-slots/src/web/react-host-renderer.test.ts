@@ -1,4 +1,7 @@
-import { test } from 'vitest'
+/** @vitest-environment jsdom */
+import { createElement } from 'react'
+import { act, cleanup, render, screen } from '@testing-library/react'
+import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Context } from 'cordis'
@@ -9,8 +12,10 @@ import * as sessionView from '@biu/web-session-view'
 import * as projectView from '@biu/web-slots/project-view'
 import * as shell from '@biu/web-app-shell'
 import { renderRoot } from './react-host-renderer.tsx'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+
+afterEach(() => {
+  cleanup()
+})
 
 test('shell renderer keeps the auth boundary through SlotOutlet', async () => {
   const ctx = new Context()
@@ -23,7 +28,27 @@ test('shell renderer keeps the auth boundary through SlotOutlet', async () => {
   const html = renderToStaticMarkup(renderRoot(ctx.slots, ctx.appModules))
   assert.doesNotMatch(html, /Activity bar/)
   assert.match(html, /data-testid="auth-gate"/)
-  const src = readFileSync(resolve(import.meta.dirname, './react-host-renderer.tsx'), 'utf8')
-  assert.match(src, /SlotOutlet/)
-  assert.doesNotMatch(src, /function Outlet/)
+})
+
+test('renderRoot delegates root rendering to SlotOutlet and reacts to late root slot fills', async () => {
+  const ctx = new Context()
+  await ctx.plugin(slots)
+  await ctx.plugin(appModules)
+
+  const view = render(createElement('div', null, renderRoot(ctx.slots, ctx.appModules, ctx)))
+  assert.equal(view.container.querySelector('[data-testid="late-root"]'), null)
+
+  let disposeRoot: (() => void) | undefined
+  act(() => {
+    const handle = ctx.slots.fill('root', () => createElement('div', { 'data-testid': 'late-root' }, 'mounted'))
+    disposeRoot = () => {
+      void handle()
+    }
+  })
+  assert.equal(screen.getByTestId('late-root').textContent, 'mounted')
+
+  act(() => {
+    disposeRoot?.()
+  })
+  assert.equal(view.container.querySelector('[data-testid="late-root"]'), null)
 })

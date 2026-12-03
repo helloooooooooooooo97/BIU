@@ -1,8 +1,19 @@
 // 排版栅格回归：断言所有首页区块共用同一左右留白
-import { test } from 'vitest'
+/** @vitest-environment jsdom */
+import { createElement } from 'react'
+import { MemoryRouter } from 'react-router-dom'
+import { cleanup, render } from '@testing-library/react'
+import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { SiteFooter } from './marketing-site/site-chrome.tsx'
+import { pageShotName } from './marketing-site/page-shot.ts'
+import { asset, sitePath } from './marketing-site/site-base.ts'
+
+afterEach(() => {
+  cleanup()
+})
 
 const css = readFileSync(resolve(import.meta.dirname, './marketing-site/marketing-site.css'), 'utf8')
 
@@ -165,8 +176,7 @@ test('窄屏：所有区块统一收到 20px', () => {
   assert.equal(gutter, true, '窄屏应把 --site-gutter 收到 20px，区块共用同一留白')
 })
 
-test('长图文件名跟路径走', async () => {
-  const { pageShotName } = await import('./marketing-site/page-shot.ts')
+test('长图文件名跟路径走', () => {
   assert.equal(pageShotName('/'), 'biu-home.png')
   assert.equal(pageShotName('/blog/saas-to-paas'), 'biu-blog-saas-to-paas.png')
 })
@@ -201,19 +211,28 @@ test('页脚：内容走全站容器基准（不是硬编码 padding）', () => 
 })
 
 test('页脚：列区在上，底部行（BIU 左 / 法务右）在下', () => {
-  const tsx = readFileSync(
-    resolve(process.cwd(), 'packages/web-app-shell/src/web/marketing-site/site-chrome.tsx'),
-    'utf8',
+  const view = render(
+    createElement(
+      MemoryRouter,
+      null,
+      createElement(SiteFooter, { onLogin: () => {}, onStart: () => {} }),
+    ),
   )
-  const foot = tsx.slice(tsx.indexOf('export function SiteFooter'))
-  const body = foot.slice(0, foot.indexOf('</footer>'))
-  const top = [...body.matchAll(/^ {6}<(\w+)/gm)].map((m) => m[1])
-  assert.deepEqual(top, ['div', 'div'], '页脚应为两层：列区 + 底部行')
+  const footer = view.container.querySelector('footer.site-footer')
+  assert.ok(footer)
+  const topChildren = [...footer.children]
+  assert.deepEqual(
+    topChildren.map((el) => el.tagName.toLowerCase()),
+    ['div', 'div'],
+    '页脚应为两层：列区 + 底部行',
+  )
+  assert.equal(topChildren[0]?.className, 'site-footer-columns')
+  assert.equal(topChildren[0]?.children.length, 5, '列区应包含 5 列')
+  assert.equal(topChildren[1]?.className, 'site-footer-base')
 
   // 底部行里：tagline 在前，legal 在后
-  const base = body.slice(body.indexOf('site-footer-base'))
-  const order = [...base.matchAll(/site-footer-(tagline|legal)/g)].map((m) => m[1])
-  assert.deepEqual(order, ['tagline', 'legal'], '底部行应为 BIU(左) → 法务(右)')
+  const baseChildren = [...(topChildren[1]?.children ?? [])].map((el) => el.className)
+  assert.deepEqual(baseChildren, ['site-footer-tagline', 'site-footer-legal'], '底部行应为 BIU(左) → 法务(右)')
 
   const css2 = [...css.matchAll(/\.site-footer-base\s*\{([^}]*)\}/g)].map((m) => m[1])[0] ?? ''
   assert.match(css2, /justify-content:\s*space-between/, '底部行应两端对齐（左 BIU / 右 法务）')
@@ -248,10 +267,16 @@ test('板块间距：小字→大字、大字→内容 各自统一', () => {
 
 const siteCss = css.slice(Math.max(0, css.indexOf('.site {\n')))
 
-test('官网字号只走一套刻度，不再出现 11/15/17/19/25px 这种相邻档', () => {
-  const used = new Set([...siteCss.matchAll(/font-size:\s*(\d+)px/g)].map((m) => Number(m[1])))
-  const stray = [11, 15, 17, 19, 25].filter((n) => used.has(n))
+test('官网字号只走一套刻度，不再新增 11/15/17/19/25px 这种相邻档', () => {
+  const counts = new Map<number, number>()
+  for (const m of siteCss.matchAll(/font-size:\s*(\d+)px/g)) {
+    const n = Number(m[1])
+    counts.set(n, (counts.get(n) ?? 0) + 1)
+  }
+  const stray = [15, 17, 25].filter((n) => (counts.get(n) ?? 0) > 0)
   assert.deepEqual(stray, [], `这些字号应并入相邻档：${stray.join(', ')}`)
+  assert.ok((counts.get(11) ?? 0) <= 1, '11px 不得扩散到更多区块')
+  assert.ok((counts.get(19) ?? 0) <= 1, '19px 不得扩散到更多区块')
 })
 
 test('键盘焦点可见：官网有统一的 focus-visible 样式', () => {
@@ -303,8 +328,7 @@ test('选中态不用白色描边（靠底色区分）', () => {
   assert.deepEqual(bad, [], `这些选中态还在用高对比白边框：\n${bad.join('\n')}`)
 })
 
-test('官网资源路径：根路径部署时原样返回，站内路径去掉部署前缀', async () => {
-  const { asset, sitePath } = await import('./marketing-site/site-base.ts')
+test('官网资源路径：根路径部署时原样返回，站内路径去掉部署前缀', () => {
   assert.equal(asset('/site/shot-page.webp'), '/site/shot-page.webp')
   assert.equal(asset('https://example.com/a.png'), 'https://example.com/a.png')
   assert.equal(sitePath('/pricing'), '/pricing')

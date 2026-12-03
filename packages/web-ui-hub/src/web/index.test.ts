@@ -1,7 +1,5 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { Context } from 'cordis'
 import * as slots from '@biu/web-slots'
 import * as appModules from '@biu/web-slots/app-modules'
@@ -9,6 +7,7 @@ import * as snapshot from '@biu/web-snapshot'
 import * as sessionView from '@biu/web-session-view'
 import * as projectView from '@biu/web-slots/project-view'
 import * as uiHub from './index.ts'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { resetWorkspaceEndpoint, setWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
 import {
   importRuntimeWebModule,
@@ -23,7 +22,7 @@ import { uiPackageLoaders } from 'virtual:cordis-ui-loaders'
 
 const Dummy = () => null
 
-function plugin(id: string, enabled: boolean, web?: string) {
+function plugin(id: string, enabled: boolean, web?: string, packageName?: string) {
   return {
     id,
     name: id,
@@ -34,6 +33,7 @@ function plugin(id: string, enabled: boolean, web?: string) {
     enabled,
     state: enabled ? 'active' : 'off',
     ...(web ? { web } : {}),
+    ...(packageName ? { packageName } : {}),
   }
 }
 
@@ -124,15 +124,73 @@ test('store web plugins are the packed store packages, not core ui', () => {
   assert.equal(storeWebPluginRequested({ id: 'page-excalidraw', packageName: 'store:page-excalidraw' }, ['page-toc']), false)
 })
 
-test('requested store page blocks mount without a click or size gate', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './index.ts'), 'utf8')
-  assert.match(src, /storeWebPluginRequested\(row, storeWebRequested\)/)
-  assert.match(src, /await mountRow\(row\)/)
-  assert.doesNotMatch(src, /storeWebNeedsClick/)
-  assert.doesNotMatch(src, /storeWebExceedsAutoLimit/)
-  assert.doesNotMatch(src, /STORE_WEB_AUTO_MAX_BYTES/)
-  assert.doesNotMatch(src, /phase: 'deferred'/)
-  assert.doesNotMatch(src, /storeWebForced/)
+test('requested store page blocks mount immediately on enable event without a click or size gate', async () => {
+  const prevFetch = globalThis.fetch
+  const prevCreate = URL.createObjectURL
+  const prevRevoke = URL.revokeObjectURL
+  const fetchedUrls: string[] = []
+  const phases: Array<{ plugin: string; phase: string }> = []
+  const onPhase = (event: Event) => {
+    const detail = (event as CustomEvent<{ plugin: string; phase: string }>).detail
+    if (detail) phases.push(detail)
+  }
+  window.addEventListener('biu:page-block-plugin-phase', onPhase)
+
+  const ctx = new Context()
+  await ctx.plugin(slots)
+  await ctx.plugin(snapshot)
+  let currentPlugins = [
+    plugin('page-toc', true, '/api/plugin-store/files/page-toc/web.js?v=1', 'store:page-toc'),
+  ]
+  const listeners = new Set<() => void>()
+  ctx.snapshot.get = () => ({ seq: 1, plugins: currentPlugins, collections: [] })
+  ctx.snapshot.subscribe = (fn: () => void) => {
+    listeners.add(fn)
+    return () => listeners.delete(fn)
+  }
+
+  setWorkspaceEndpoint({
+    mode: 'cloud',
+    origin: 'https://cloud.example.com',
+    workspaceId: 'ws_store_1',
+    token: 'tok_store_1',
+  })
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    fetchedUrls.push(url)
+    return new Response('export const name = "page-toc"; export function apply() {}', {
+      status: 200,
+      headers: { 'content-type': 'text/javascript; charset=utf-8' },
+    })
+  }) as typeof fetch
+  URL.createObjectURL = () => 'blob:mock-store-toc'
+  URL.revokeObjectURL = () => {}
+
+  const fork = ctx.plugin(uiHub)
+  try {
+    await fork
+    // Before enable event: store web plugin is NOT eagerly fetched
+    assert.equal(fetchedUrls.length, 0)
+
+    // Dispatch enable request: fetches immediately without a click or deferred/size gate
+    emitAppEvent('biu:enable-page-block-plugin', { plugin: 'page-toc' })
+    const deadline = Date.now() + 2000
+    while (Date.now() < deadline && fetchedUrls.length === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.equal(
+      fetchedUrls.some((u) => u.includes('/api/plugin-store/files/page-toc/web.js?v=1')),
+      true,
+    )
+    assert.equal(phases.some((p) => p.phase === 'deferred'), false)
+  } finally {
+    await fork.dispose()
+    window.removeEventListener('biu:page-block-plugin-phase', onPhase)
+    resetWorkspaceEndpoint()
+    globalThis.fetch = prevFetch
+    URL.createObjectURL = prevCreate
+    URL.revokeObjectURL = prevRevoke
+  }
 })
 
 test('runtimeWebPlugin keeps inject when default is apply', () => {
@@ -148,30 +206,71 @@ test('runtimeWebPlugin keeps inject when default is apply', () => {
   assert.equal(plugin.apply, apply)
 })
 
-test('ui-hub unloads disabled plugins before importing new ones', async () => {
-  const { readFile } = await import('node:fs/promises')
-  const { resolve } = await import('node:path')
-  const src = await readFile(resolve(import.meta.dirname, './index.ts'), 'utf8')
-  const disposeAt = src.indexOf('await fiber.dispose()')
-  const importAt = src.indexOf('resolvePlugin(row.id, row.web)')
-  assert.ok(disposeAt > 0 && importAt > 0 && disposeAt < importAt)
-  assert.match(src, /g\.React = React/)
-  assert.match(src, /g\.ReactJSXRuntime/)
-  assert.match(src, /g\.BiuUi = BiuUi/)
-  assert.match(src, /g\.ReUI = ReUI/)
-  assert.match(src, /biu:enable-page-block-plugin/)
-  assert.match(src, /runtimeWebModuleHref/)
-  assert.match(src, /setTimeout\(resolve, 0\)/)
-  assert.match(src, /for \(const \[index, row\] of pendingStore\.entries\(\)\)/)
-  assert.doesNotMatch(src, /Promise\.all\(\s*pendingStore/)
-  assert.doesNotMatch(src, /imported\.entries/)
-  assert.doesNotMatch(src, /fetch\(runtimeWebModuleHref/)
-  assert.doesNotMatch(src, /storeWebNeedsClick/)
-  assert.doesNotMatch(src, /storeWebExceedsAutoLimit/)
-  assert.doesNotMatch(src, /phase: 'deferred'/)
-  assert.match(src, /storeWebRequested\.add\(plugin\)/)
-  assert.match(src, /storeWebPluginRequested\(row, storeWebRequested\)/)
-  assert.match(src, /isStoreWebPlugin/)
+test('ui-hub exposes shared runtime globals and unloads disabled plugins before loading new ones', async () => {
+  const ctx = new Context()
+  await ctx.plugin(slots)
+  await ctx.plugin(snapshot)
+
+  const timeline: string[] = []
+  const loaders = uiPackageLoaders as Record<string, () => Promise<unknown>>
+  const keyA = '__test_ui_hub_a__'
+  const keyB = '__test_ui_hub_b__'
+  loaders[keyA] = async () => ({
+    name: 'test-ui-a',
+    apply(inner: Context) {
+      timeline.push('mount:a')
+      inner.effect(() => () => {
+        timeline.push('dispose:a')
+      })
+    },
+  })
+  loaders[keyB] = async () => {
+    timeline.push('resolve:b')
+    return {
+      name: 'test-ui-b',
+      apply() {
+        timeline.push('mount:b')
+      },
+    }
+  }
+
+  let currentPlugins = [plugin('test-a', true, keyA)]
+  const listeners = new Set<() => void>()
+  ctx.snapshot.get = () => ({ seq: 1, plugins: currentPlugins, collections: [] })
+  ctx.snapshot.subscribe = (fn: () => void) => {
+    listeners.add(fn)
+    return () => listeners.delete(fn)
+  }
+
+  const fork = ctx.plugin(uiHub)
+  try {
+    await fork
+    const mountDeadline = Date.now() + 2000
+    while (Date.now() < mountDeadline && !timeline.includes('mount:a')) {
+      await new Promise((resolve) => setTimeout(resolve, 15))
+    }
+    const g = globalThis as Record<string, unknown>
+    assert.ok(g.React, 'exposes React global for store plugins')
+    assert.ok(g.ReactDOM, 'exposes ReactDOM global for store plugins')
+    assert.ok(g.ReactJSXRuntime, 'exposes ReactJSXRuntime global for store plugins')
+    assert.ok(g.BiuUi, 'exposes BiuUi global for store plugins')
+    assert.ok(g.ReUI, 'exposes ReUI global for store plugins')
+    assert.deepEqual(timeline, ['mount:a'])
+
+    // Disable test-a and enable test-b in one snapshot update
+    currentPlugins = [plugin('test-a', false, keyA), plugin('test-b', true, keyB)]
+    for (const fn of listeners) fn()
+
+    const deadline = Date.now() + 2000
+    while (Date.now() < deadline && !timeline.includes('mount:b')) {
+      await new Promise((resolve) => setTimeout(resolve, 15))
+    }
+    assert.deepEqual(timeline, ['mount:a', 'dispose:a', 'resolve:b', 'mount:b'])
+  } finally {
+    await fork.dispose()
+    delete loaders[keyA]
+    delete loaders[keyB]
+  }
 })
 
 test('session composer plugins mount before the file library and editor', () => {

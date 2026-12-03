@@ -1,74 +1,124 @@
+/** @vitest-environment jsdom */
+import { createElement, createRef } from 'react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { test } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import { mergeInspectorBind, normalizeInspectorBind } from '../../../type-session/src/index.ts'
 import { orderOpenedTabsWithPinned, reorderOpenedTabsRespectingPins } from './workbench-store.ts'
+import { inspectorCollectionMeta, inspectorHomeRank, isInspectorHomeOffer, nextRepeatableTabId, pruneOpenedForCollections, resolveInspectorTab, slotTabId } from './inspector-panels.ts'
+import { createWorkbenchLayoutStore, WORKBENCH_CATALOG_TAB_ID } from './workbench-layout-store.ts'
+import { WorkbenchTabBar } from './workbench-tab-bar.tsx'
+import { MergePanesIcon, SplitDownIcon, SplitRightIcon, WorkbenchPaneMoreMenu } from './workbench-split-view.tsx'
+import type { WorkbenchTabMeta } from './workbench-stage-pane.tsx'
 
-const inspector = [
-  readFileSync(resolve(import.meta.dirname, './workbench-tab-bar.tsx'), 'utf8'),
-  readFileSync(resolve(import.meta.dirname, './workbench-stage-pane.tsx'), 'utf8'),
-  readFileSync(resolve(import.meta.dirname, './workbench-layout-store.ts'), 'utf8'),
-  readFileSync(resolve(import.meta.dirname, './workbench.tsx'), 'utf8'),
-].join('\n')
+afterEach(() => {
+  cleanup()
+})
+
 const css = [
   readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8'),
   readFileSync(resolve(import.meta.dirname, '../../../../web/sidebar.css'), 'utf8'),
   readFileSync(resolve(import.meta.dirname, './workbench.css'), 'utf8'),
 ].join('\n')
 
-test('inspector header places plus right after tabs, renders mascot when linked, and plus adds a catalog tab without popovers', () => {
-  assert.doesNotMatch(inspector, /data-testid="inspector-more"/)
-  assert.doesNotMatch(inspector, /data-testid="inspector-more-menu"/)
-  assert.doesNotMatch(inspector, /data-testid="inspector-add-menu"/)
-  assert.match(inspector, /inspector-tabs[\s\S]*inspector-add[\s\S]*inspector-head-tools/)
-  assert.match(inspector, /inspectorMode === 'follow'[\s\S]*<SidebarMascot/)
-  assert.match(inspector, /addCatalogTab/)
-  assert.match(inspector, /INSPECTOR_CATALOG_TAB_ID/)
-  assert.match(inspector, /label: '数据目录'/)
-  assert.doesNotMatch(inspector, /closePaneLabel/)
-  assert.doesNotMatch(inspector, /关闭页面/)
-  assert.doesNotMatch(inspector, /inspector-more-close/)
-  assert.doesNotMatch(inspector, /关闭 \$\{name\}/)
-  assert.match(inspector, /inspector-add/)
-  assert.match(inspector, /className="app-side-bar-head" data-biu-ignore/)
-  assert.match(inspector, /PlusIcon/)
-  assert.match(inspector, /inspector-empty/)
-  assert.match(inspector, /isInspectorHomeOffer/)
-  assert.match(inspector, /InspectorHomeCatalog/)
-  assert.match(inspector, /inspectorCollectionMeta/)
-  assert.match(inspector, /inspectorHomeRank\(a\.id\) - inspectorHomeRank\(b\.id\)/)
-  assert.doesNotMatch(inspector, /选择要看的内容/)
-  assert.doesNotMatch(inspector, /点右上角加号/)
-  assert.doesNotMatch(inspector, />面板</)
-  assert.doesNotMatch(inspector, /还没有打开的面板/)
-  assert.match(inspector, /resolveSessionMascot/)
-  assert.match(inspector, /resolveInspectorTab\(/)
-  assert.match(inspector, /activeTab: instanceId/)
+test('inspector catalog helpers order home collections, prune removed ones, and plus button adds a catalog tab', () => {
+  assert.equal(WORKBENCH_CATALOG_TAB_ID, 'catalog')
+  assert.equal(isInspectorHomeOffer('database:/pages'), true)
+  assert.equal(isInspectorHomeOffer('catalog'), false)
+  assert.ok(inspectorHomeRank('database:/data') < inspectorHomeRank('database:/pages'))
+  assert.ok(inspectorHomeRank('database:/pages') < inspectorHomeRank('database:/custom-table'))
+  assert.equal(inspectorCollectionMeta('database:/pages').group, '核心数据')
+  assert.equal(inspectorCollectionMeta('database:/custom', '自定义').group, '扩展数据')
+  assert.deepEqual(
+    pruneOpenedForCollections(['catalog', 'database:/pages', 'database:/gone'], [{ path: '/pages' }]),
+    ['catalog', 'database:/pages'],
+  )
+  assert.equal(resolveInspectorTab('database:/pages', ['database:/pages'], ['database:/pages']), 'database:/pages')
+  assert.equal(resolveInspectorTab('missing', ['database:/pages'], ['database:/pages']), 'database:/pages')
+
   assert.match(css, /\.inspector-empty-table\s*\{/)
   assert.match(css, /\.inspector-empty-row\s*\{[^}]*cursor:\s*pointer/s)
-  assert.match(inspector, /item.Tab/)
-  assert.match(inspector, /pruneOpenedForCollections/)
-  assert.match(inspector, /biu:inspector-opened/)
 })
 
-test('inspector supports repeatable tabs and closing tabs cleanly', () => {
-  assert.match(inspector, /repeatable/)
-  assert.match(inspector, /nextRepeatableTabId/)
-  assert.doesNotMatch(inspector, /reuseInspectorOfferPane/)
-  assert.match(inspector, /slotTabId/)
-  assert.match(inspector, /paneId=\{item.id\}/)
-  assert.match(inspector, /inspector-stage-pane/)
-  assert.match(inspector, /(?:headerTabs|leafTabs)\.map\(\(item/)
-  assert.doesNotMatch(inspector, /displayTabs.find\(\(item\) => item.id === tab\)/)
-  assert.match(inspector, /XMarkIcon/)
-  assert.match(inspector, /onClose=\{isPinned \? undefined : handlers\.onClose\}/)
-  assert.match(inspector, /queueMicrotask/)
-  assert.match(inspector, /biu:inspector-pane-closed/)
-  assert.match(inspector, /slotTabId\(id\) === focusTabId\) sessionView.clearInspectCall/)
-  assert.match(inspector, /if \(!focusCallId \|\| !focusTabId\) return/)
-  assert.doesNotMatch(inspector, /item\.repeatable \? \(/)
-  assert.doesNotMatch(inspector, /添加\$\{item\.label\}/)
+test('inspector supports repeatable tabs, pin-aware closing, and middle-click close cleanly', () => {
+  const rep1 = nextRepeatableTabId('database:/pages')
+  const rep2 = nextRepeatableTabId('database:/pages')
+  assert.notEqual(rep1, rep2)
+  assert.equal(slotTabId(rep1), 'database:/pages')
+  assert.equal(slotTabId('catalog'), 'catalog')
+
+  const layoutStore = createWorkbenchLayoutStore()
+  const closed: string[] = []
+  const activated: string[] = []
+  const addedLeaves: string[] = []
+
+  const headerTabById = new Map<string, WorkbenchTabMeta>([
+    [
+      'catalog',
+      {
+        id: 'catalog',
+        label: '数据目录',
+        repeatable: true,
+        props: {},
+      } as unknown as WorkbenchTabMeta,
+    ],
+    [
+      'database:/pages',
+      {
+        id: 'database:/pages',
+        label: '页面',
+        repeatable: true,
+        props: {},
+      } as unknown as WorkbenchTabMeta,
+    ],
+  ])
+
+  const view = render(
+    createElement(WorkbenchTabBar, {
+      leaf: { kind: 'leaf', id: 'leaf-1', opened: ['catalog', 'database:/pages'], activeTab: 'database:/pages' },
+      layoutStore,
+      attachRef: true,
+      tabsRef: createRef<HTMLDivElement>(),
+      workbenchSwitchTick: 0,
+      pinned: ['catalog'],
+      pinnedSet: new Set(['catalog']),
+      splitActive: false,
+      headerTabById,
+      getTabHandlers: (id: string) => ({
+        onActivate: () => activated.push(id),
+        onClose: () => closed.push(id),
+      }),
+      onCloseTab: (id: string) => closed.push(id),
+      onAddCatalogTab: (leafId: string) => addedLeaves.push(leafId),
+    }),
+  )
+
+  // Pinned tab has .is-pinned and NO close button; pin separator sits between pinned and regular tabs
+  assert.ok(view.container.querySelector('.inspector-tab.is-pinned'))
+  assert.ok(view.container.querySelector('.inspector-tabs-pin-sep'))
+  assert.equal(screen.queryByTestId('inspector-tab-close-catalog'), null)
+  const closePages = screen.getByTestId('inspector-tab-close-database:/pages')
+  assert.ok(closePages)
+
+  // Plus button adds catalog tab directly without any popover menu
+  assert.equal(screen.queryByTestId('inspector-add-menu'), null)
+  fireEvent.click(screen.getByTestId('inspector-add'))
+  assert.deepEqual(addedLeaves, ['leaf-1'])
+
+  // Close button and middle-click close unpinned tab
+  fireEvent.click(closePages)
+  assert.deepEqual(closed, ['database:/pages'])
+
+  // Right-click opens tab context menu state in layoutStore
+  const pagesTab = view.container.querySelectorAll('.inspector-tab')[1]!
+  fireEvent.contextMenu(pagesTab)
+  const menuState = layoutStore.getState().tabContextMenu
+  assert.ok(menuState)
+  assert.equal(menuState.tabId, 'database:/pages')
+  assert.equal(menuState.isPinned, false)
+
   assert.match(css, /\.inspector-crumb-close\s*\{[^}]*border-radius:\s*var\(--biu-radius-full\)/s)
   assert.match(css, /\.inspector-crumb-close\s*\{[^}]*background:\s*color-mix\(/s)
   assert.match(css, /\.inspector-crumb-actions\s*\{[^}]*position:\s*absolute/s)
@@ -80,8 +130,6 @@ test('inspector supports repeatable tabs and closing tabs cleanly', () => {
   assert.match(css, /\.inspector-tab\[data-dock-tip\]::after\s*\{[^}]*content:\s*none/s)
   assert.match(css, /\.inspector-tab:hover,\s*\n\.inspector-tab\.is-active,\s*\n\.inspector-tab\.is-active:hover\s*\{[^}]*color:\s*var\(--biu-color-text\)/s)
   assert.match(css, /\.inspector-crumb-tab \.fsdb-crumb-btn:hover[\s\S]*?background:\s*transparent/)
-  assert.match(inspector, /inspector-tab-close-\$\{item.id\}/)
-  assert.match(inspector, /inspector-tab-main/)
   assert.match(css, /\.inspector-crumb-tab \.inspector-crumb-full \.fsdb-crumb:not\(:last-child\):not\(:first-child\)/)
   assert.match(css, /\.inspector-crumb-tab \.inspector-crumb-full:not\(\.is-parents-open\) \.fsdb-crumb:last-child:not\(:first-child\) \.fsdb-crumb-btn > :not\(\.chat-view-project-name\)\s*\{[^}]*display:\s*none/s)
   assert.match(css, /\.inspector-crumb-tab \.inspector-crumb-full\.is-parents-open \.fsdb-crumb:not\(:last-child\):not\(:first-child\)/)
@@ -94,7 +142,6 @@ test('inspector supports repeatable tabs and closing tabs cleanly', () => {
   assert.match(css, /\.inspector-crumb-tab \.fsdb-crumb svg[\s\S]*?width:\s*16px/)
   assert.doesNotMatch(css, /is-crumb-open/)
   assert.doesNotMatch(css, /inspector-crumb-toggle/)
-  assert.doesNotMatch(inspector, /inspector-add-check/)
   assert.match(css, /\.session-inspector \.inspector-tab svg[\s\S]*color:\s*var\(--biu-color-icon\)/)
   assert.match(css, /html\.dark \{[^}]*--biu-color-icon: #bab9b5/)
 })
@@ -102,7 +149,6 @@ test('inspector supports repeatable tabs and closing tabs cleanly', () => {
 test('inspector header tabs sit on the same vertical center as the main header', () => {
   assert.match(css, /\.app-side-bar-head\s*\{[^}]*align-items:\s*center/s)
   assert.match(css, /\.inspector-tabs\s*\{[^}]*align-items:\s*center/s)
-  // 检查器与它的头栏必须和主画布共用同一个底色 token，才不会露出接缝。
   assert.match(css, /\.session-inspector\s*\{[^}]*background:\s*var\(--biu-color-bg\)/s)
   assert.match(css, /\.session-inspector \.app-side-bar-head\s*\{[^}]*background:\s*var\(--biu-color-bg\)/s)
   assert.match(css, /\.inspector-tabs\s*\{[^}]*padding:\s*0/s)
@@ -123,16 +169,13 @@ test('inspector header tabs sit on the same vertical center as the main header',
 })
 
 test('opened rows in the inspector add menu use the icon gray for every glyph', () => {
-  // 上方已打开的项目行：左侧图标 + 右侧关闭叉号，两种主题都要是 #bab9b5
   assert.match(css, /^\.inspector-add-row>svg,\s*\n\.inspector-add-row \.size-4,[\s\S]*?color:\s*var\(--biu-color-icon-fixed\)/m)
   const block = css.slice(css.indexOf('.inspector-add-row>svg,'))
   const rule = block.slice(0, block.indexOf('}'))
   for (const selector of ['.inspector-add-close', '.inspector-add-close svg', '.inspector-add-row-main>svg']) {
     assert.equal(rule.includes(selector), true, selector)
   }
-  // 行本身仍然可以继承文本色（那是给文字的），但图标有独立规则覆盖
   assert.match(css, /^\.inspector-add-row \{[^}]*color: var\(--biu-color-text\)/m)
-  // 亮色主题同样钉成图标灰
   assert.match(css, /html:not\(\.dark\) \.inspector-add-close svg,[\s\S]*?color:\s*var\(--biu-color-icon-fixed\)/)
 })
 
@@ -142,28 +185,28 @@ test('sidebar create-agent button is hidden when expanded and only shown when co
   assert.match(sidebarCss, /\.app-side-bar\.is-narrow \.sidebar-create-agent-head\s*\{[^}]*display:\s*block/s)
 })
 
-test('workbench tabs support browser-style pinning, icon-only pinned pills, unified context menu, and pin-aware ordering', () => {
-  const splitView = readFileSync(resolve(import.meta.dirname, './workbench-split-view.tsx'), 'utf8')
-  assert.match(splitView, /inspector-tab-context-menu/)
-  assert.match(splitView, /固定标签页/)
-  assert.match(splitView, /取消固定标签页/)
-  assert.match(splitView, /复制标签页/)
-  assert.match(splitView, /关闭其他标签页/)
-  assert.match(splitView, /关闭右侧标签页/)
-  // 所有标签页与分栏菜单图标必须统一来自 @heroicons/react/16/solid，不能手写风格不一致的自定义 <svg>
-  assert.doesNotMatch(splitView, /<svg\b/)
-  assert.match(splitView, /from '@heroicons\/react\/16\/solid'/)
-  assert.match(splitView, /BookmarkIcon/)
-  assert.match(splitView, /BookmarkSlashIcon/)
-  assert.match(splitView, /Square2StackIcon/)
-  assert.match(splitView, /ViewColumnsIcon/)
-  assert.match(splitView, /ArrowsPointingInIcon/)
-  assert.doesNotMatch(inspector, /reconcileSplitTree/)
-  assert.match(inspector, /inspector-tabs-pin-sep/)
-  assert.match(inspector, /onAuxClick/)
+test('workbench tabs support browser-style pinning, unified pane menu with Heroicons, and pin-aware ordering', () => {
+  const onSplitRight = vi.fn()
+  const onSplitDown = vi.fn()
+  const menuView = render(
+    createElement(WorkbenchPaneMoreMenu, {
+      leafId: 'leaf-main',
+      isSplit: false,
+      onSplitRight,
+      onSplitDown,
+    }),
+  )
+  fireEvent.click(screen.getByTestId('inspector-pane-more'))
+  const menu = screen.getByTestId('inspector-pane-more-menu')
+  assert.ok(menu)
+  assert.ok(menu.querySelectorAll('svg').length >= 2)
+  assert.ok(render(createElement(SplitRightIcon)).container.querySelector('svg'))
+  assert.ok(render(createElement(SplitDownIcon)).container.querySelector('svg'))
+  assert.ok(render(createElement(MergePanesIcon)).container.querySelector('svg'))
+  assert.ok(menuView.container)
+
   assert.match(css, /\.inspector-tab\.is-pinned/)
   assert.match(css, /\.inspector-tab\.is-pinned \.inspector-crumb-actions/)
-  // 分栏聚焦态不使用顶部蓝色横条，而是用未聚焦分栏文字降灰（#A2A2A2 / text-muted）与当前聚焦高亮标签（#D4D4D4 / text）区分
   assert.doesNotMatch(css, /\.inspector-split-leaf\.is-focused::before/)
   assert.match(css, /\.inspector-split-leaf:not\(\.is-focused\) \.inspector-tab\.is-active[\s\S]*?color:\s*var\(--biu-color-text-muted\)/)
 

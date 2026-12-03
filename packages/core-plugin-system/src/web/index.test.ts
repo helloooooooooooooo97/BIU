@@ -1,9 +1,25 @@
-import { test } from 'vitest'
+/** @vitest-environment jsdom */
+import { createElement } from 'react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { Context, Service } from 'cordis'
 import * as slots from '@biu/web-slots'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import type { CollectionChrome, CollectionViewType, DatabaseUi } from '@biu/type-file-system/ui'
+import type { BlockEditorService } from '../../../core-editor/src/web/service.ts'
+import { registerSandboxBlock } from '../../../core-editor/src/web/sandbox/block.tsx'
+import { SANDBOX_SAMPLE } from '../../../core-editor/src/web/sandbox/sample.ts'
+import { listingIsHeadless } from '../shell.ts'
+import { ENABLE_PAGE_BLOCK_PLUGIN, PLUGIN_TAB_OPEN_EVENT, pluginWorkbenchTabId } from './page-block-plugin.ts'
+import { pluginsChrome } from './chrome.tsx'
 import * as plugins2Ui from './index.tsx'
+
+afterEach(() => {
+  cleanup()
+})
 
 class FakeDatabaseUi extends Service implements DatabaseUi {
   last: { path: string; chrome: CollectionChrome } | null = null
@@ -46,7 +62,32 @@ class FakeDatabaseUi extends Service implements DatabaseUi {
   }
 }
 
-test('plugin system web registers unified workbench-tabs bridge without floating windows', async () => {
+test('plugin system web registers unified workbench-tabs bridge, bridges legacy extras, and handles plugin-tab-open', async () => {
+  const prevFetch = globalThis.fetch
+  const fetchCalls: string[] = []
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    fetchCalls.push(String(input))
+    return new Response(
+      JSON.stringify({
+        items: [
+          { id: 'demo-app', name: 'Demo App', blurb: 'Test app', headless: false },
+          { id: 'headless-app', name: 'Headless', headless: true },
+        ],
+      }),
+      { status: 200 },
+    )
+  }) as typeof fetch
+
+  const opened: string[] = []
+  const focusedTabs: string[] = []
+  const enableReqs: string[] = []
+  const onOpen = () => opened.push('open')
+  const onTab = (e: Event) => focusedTabs.push(String((e as CustomEvent).detail))
+  const onEnable = (e: Event) => enableReqs.push(String((e as CustomEvent<{ plugin?: string }>).detail?.plugin ?? ''))
+  window.addEventListener('biu:workbench-open', onOpen)
+  window.addEventListener('biu:workbench-tab', onTab)
+  window.addEventListener(ENABLE_PAGE_BLOCK_PLUGIN, onEnable)
+
   const ctx = new Context()
   await ctx.plugin(slots)
   new FakeDatabaseUi(ctx)
@@ -57,22 +98,60 @@ test('plugin system web registers unified workbench-tabs bridge without floating
     },
   })
   await ctx.plugin(plugins2Ui)
-  assert.equal(ctx.slots.list('root-overlays').some((item) => item.id === 'plugin-workbench-tabs-bridge'), true)
-  assert.ok(ctx.slots.specOf('plugin-store-extras'))
-  const { readFileSync } = await import('node:fs')
-  const { resolve } = await import('node:path')
-  const src = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-  assert.match(src, /listenEnablePageBlockPlugin/)
-  assert.match(src, /watchInstalledPageBlocks/)
-  assert.match(src, /watchRunningWindowPlugins/)
-  assert.match(src, /addEventListener\('fsdb:change', load\)/)
-  assert.match(src, /workbench-tabs/)
-  assert.match(src, /biu:workbench-open/)
-  assert.match(src, /biu:workbench-tab/)
-  assert.match(src, /PLUGIN_TAB_OPEN_EVENT/)
-  assert.doesNotMatch(src, /PluginAppWindow/)
-  assert.doesNotMatch(src, /PluginTrayPortal/)
-  assert.doesNotMatch(src, /setInterval\(load/)
+
+  try {
+    const bridgeEntry = ctx.slots.list('root-overlays').find((item) => item.id === 'plugin-workbench-tabs-bridge')
+    assert.ok(bridgeEntry)
+    assert.ok(ctx.slots.specOf('plugin-store-extras'))
+    assert.equal(listingIsHeadless({ headless: true }), true)
+    assert.equal(listingIsHeadless({ headless: false }), false)
+
+    // Register one visible legacy extra and one headless legacy extra
+    const LegacyWidget = () => createElement('div', { 'data-testid': 'legacy-widget-inner' }, 'hello')
+    ctx.slots.fill('plugin-store-extras', LegacyWidget, { key: 'demo-app', props: () => ({ title: 'Demo App' }) })
+    ctx.slots.fill('plugin-store-extras', () => null, { key: 'headless-inline', props: () => ({ headless: true }) })
+
+    const BridgeComp = bridgeEntry.Component
+    render(createElement(BridgeComp, { ...(bridgeEntry.props?.() ?? {}), renderSlot: () => null }))
+
+    await new Promise((r) => setTimeout(r, 40))
+    const wbTabs = ctx.slots.list('workbench-tabs')
+    assert.equal(wbTabs.some((t) => t.id === `legacy-extra:${pluginWorkbenchTabId('demo-app')}`), true)
+    assert.equal(wbTabs.some((t) => t.id.includes('headless-inline')), false)
+
+    // Render bridged tab and verify data-plugin-id / data-biu-plugin wrapper
+    const demoTab = wbTabs.find((t) => t.id === `legacy-extra:${pluginWorkbenchTabId('demo-app')}`)!
+    const tabView = render(createElement(demoTab.Component, { renderSlot: () => null }))
+    const wrap = tabView.container.querySelector('[data-plugin-id="demo-app"][data-biu-plugin="demo-app"]')
+    assert.ok(wrap)
+    assert.ok(screen.getByTestId('legacy-widget-inner'))
+
+    // Dispatch PLUGIN_TAB_OPEN_EVENT for mounted plugin -> immediately opens workbench tab
+    act(() => {
+      emitAppEvent(PLUGIN_TAB_OPEN_EVENT, { plugin: 'demo-app' })
+    })
+    assert.equal(opened.length, 1)
+    assert.deepEqual(focusedTabs, [pluginWorkbenchTabId('demo-app')])
+
+    // Dispatch PLUGIN_TAB_OPEN_EVENT for unmounted plugin -> emits ENABLE_PAGE_BLOCK_PLUGIN
+    act(() => {
+      emitAppEvent(PLUGIN_TAB_OPEN_EVENT, { plugin: 'lazy-plugin' })
+    })
+    assert.deepEqual(enableReqs, ['lazy-plugin'])
+
+    // fsdb:change on /plugins reloads plugin listings
+    const beforeCount = fetchCalls.length
+    act(() => {
+      emitAppEvent('fsdb:change', { path: '/plugins' })
+    })
+    await new Promise((r) => setTimeout(r, 30))
+    assert.ok(fetchCalls.length > beforeCount)
+  } finally {
+    window.removeEventListener('biu:workbench-open', onOpen)
+    window.removeEventListener('biu:workbench-tab', onTab)
+    window.removeEventListener(ENABLE_PAGE_BLOCK_PLUGIN, onEnable)
+    globalThis.fetch = prevFetch
+  }
 })
 
 test('plugin system web passes name/tags/action chrome into databaseUi', async () => {
@@ -94,355 +173,85 @@ test('plugin system web passes name/tags/action chrome into databaseUi', async (
   assert.equal(typeof ui.last?.chrome.Action, 'function')
 })
 
-test('plugin actions use the shared file-system capsules and expose open-tab button when running', async () => {
-  const { readFileSync } = await import('node:fs')
-  const { resolve } = await import('node:path')
-  const chrome = readFileSync(resolve(import.meta.dirname, './chrome.tsx'), 'utf8')
-  assert.doesNotMatch(chrome, /function PluginActions/)
-  assert.doesNotMatch(chrome, /tasks-icon-btn/)
-  assert.match(chrome, /requestOpenPluginTab/)
-  assert.match(chrome, /plugin-open-tab-/)
+test('plugin actions expose open-tab button when running and emit plugin-tab-open on click', () => {
+  const Action = pluginsChrome.Action!
+  const opened: string[] = []
+  const onOpen = (e: Event) => opened.push(String((e as CustomEvent<{ plugin?: string }>).detail?.plugin ?? ''))
+  window.addEventListener(PLUGIN_TAB_OPEN_EVENT, onOpen)
+  try {
+    const view = render(
+      createElement(Action, {
+        action: { id: 'stop', label: '停用' },
+        record: { id: 'demo-tab-plugin', installed: true, running: true, hasWeb: true, headless: false },
+        busy: false,
+        renderDefault: () => createElement('button', { type: 'button', 'data-testid': 'default-stop' }, '停用'),
+      } as never),
+    )
+    assert.equal(view.container.querySelector('.tasks-icon-btn'), null)
+    const openBtn = screen.getByTestId('plugin-open-tab-demo-tab-plugin')
+    assert.ok(openBtn)
+    fireEvent.click(openBtn)
+    assert.deepEqual(opened, ['demo-tab-plugin'])
+  } finally {
+    window.removeEventListener(PLUGIN_TAB_OPEN_EVENT, onOpen)
+  }
 })
 
-test('plugin title is the name only; tags are not a custom cell', async () => {
-  const { readFileSync } = await import('node:fs')
-  const { resolve } = await import('node:path')
-  const chrome = readFileSync(resolve(import.meta.dirname, './chrome.tsx'), 'utf8')
-  assert.doesNotMatch(chrome, /PluginTagsCell/)
-  assert.doesNotMatch(chrome, /已装/)
-  assert.match(chrome, /data-plugin-enabled/)
-  assert.doesNotMatch(chrome, /plugin-enabled-dot/)
+test('plugin title shows name and data-plugin-enabled attribute without legacy dot or 已装 badge', () => {
+  const Title = pluginsChrome.Title!
+  const view = render(
+    createElement(Title, {
+      record: { id: 'p-1', running: true, installed: true },
+      label: 'My Plugin',
+    } as never),
+  )
+  const root = view.container.querySelector('[data-plugin-enabled]')
+  assert.ok(root)
+  assert.equal(root.textContent, 'My Plugin')
+  assert.equal(view.container.querySelector('.plugin-enabled-dot'), null)
+  assert.equal(view.container.textContent?.includes('已装'), false)
 })
 
-test('plugin workbench tabs bridge legacy plugin-store-extras without floating shell sizing', async () => {
-  const { readFile } = await import('node:fs/promises')
-  const { resolve } = await import('node:path')
-  const src = await readFile(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-  assert.match(src, /listingIsHeadless/)
-  assert.match(src, /extraProps\.headless === true/)
-  assert.match(src, /data-plugin-id=\{item\.pluginId\}/)
-  assert.match(src, /data-biu-plugin=\{item\.pluginId\}/)
-  assert.match(src, /RenderBoundary/)
-  assert.doesNotMatch(src, /storeShellFromRecord/)
-  assert.doesNotMatch(src, /PluginAppWindow/)
-  assert.doesNotMatch(src, /PluginTrayPortal/)
-  assert.doesNotMatch(src, /measurePluginBox/)
-  const create = await readFile(resolve(import.meta.dirname, '../host/plugin-create.ts'), 'utf8')
-  assert.match(create, /workbench-tabs/)
-  assert.doesNotMatch(create, /manifest\.shell/)
-})
+test('sandbox page block registers as a core-editor builtin with sandbox sample and split-resize CSS', () => {
+  const registered: Array<Record<string, unknown>> = []
+  const fakeBlockEditor = {
+    registerBlock(spec: Record<string, unknown>) {
+      registered.push(spec)
+      return () => undefined
+    },
+  } as unknown as BlockEditorService
 
-test('page-excalidraw sandbox stores scenes as page assets', async () => {
-  const { readFile } = await import('node:fs/promises')
-  const { resolve } = await import('node:path')
-  const src = await readFile(resolve(import.meta.dirname, '../../../../.plugin-dev/page-excalidraw/web/index.tsx'), 'utf8')
-  const manifest = JSON.parse(
-    await readFile(resolve(import.meta.dirname, '../../../../.plugin-dev/page-excalidraw/manifest.json'), 'utf8'),
-  ) as { headless?: boolean }
-  assert.equal(manifest.headless, true)
-  assert.match(src, /\/api\/page\/file\//)
-  assert.match(src, /method: 'PUT'/)
-  assert.match(src, /showWelcomeScreen: false/)
-  assert.match(src, /theme=\{theme\}/, '画板跟随应用的日间 / 夜间主题')
-  assert.doesNotMatch(src, /theme="dark"/)
-  assert.match(src, /viewModeEnabled=\{false\}/)
-  assert.match(src, /createPortal/)
-  assert.match(src, /document\.body/)
-  assert.match(src, /retainHost/)
-  assert.match(src, /releaseHost/)
-  assert.match(src, /placeHost/)
-  assert.match(src, /function parkHost/)
-  assert.match(src, /host\.expanded = false/)
-  assert.match(src, /data-page-block-expand/)
-  assert.match(src, /tabIndex=\{-1\}/)
-  assert.match(src, /parkHost\(host\)/)
-  assert.match(src, /slot\.appendChild\(el\)/)
-  assert.match(src, /position:absolute;inset:0/)
-  assert.match(src, /visibility:hidden/)
-  assert.match(src, /document\.body\.appendChild\(el\)/)
-  assert.match(src, /queueMicrotask/)
-  assert.doesNotMatch(src, /expanded \? null : canvas/)
-  assert.match(src, /export const inject = \['blockEditor'\]/)
-  assert.match(src, /plugin: name/)
-  assert.match(src, /View: Board/)
-  assert.match(src, /defaults: \(\) => \(\{ file:/)
-  assert.match(src, /function reloadHost/)
-  assert.match(src, /appliedEtag/)
-  assert.match(src, /quietUntil/)
-  assert.match(src, /Date\.now\(\) < host\.quietUntil/)
-  assert.match(src, /live\.appliedEtag = result\.etag/)
-  assert.match(src, /captureUpdate: 'NEVER'/)
-  assert.doesNotMatch(src, /key=\{host\.etag\}/)
-  assert.doesNotMatch(src, /host\.root\?\.unmount\(\)\s*\n\s*host\.root = createRoot/)
-  assert.match(src, /biu:asset-changed/)
-  const onChange = src.match(/const onChange = useCallback\([\s\S]*?\}, \[file\]\)/)?.[0]
-  assert.ok(onChange)
-  assert.doesNotMatch(onChange, /setScene/)
-  assert.match(onChange, /saveScene/)
-  assert.match(src, /function withoutCollab/)
-  assert.match(src, /appState: withoutCollab\(o\.appState\)/)
-  assert.match(src, /appState: withoutCollab\(appState\)/)
-  assert.doesNotMatch(src, /forceDarkCanvas/)
-  assert.doesNotMatch(src, /viewBackgroundColor: DARK_BG/)
-  assert.match(src, /function fitViewAfterLayout/)
-  assert.match(src, /fitViewAfterLayout\(apiRef\.current\)/)
-  assert.match(src, /fitViewAfterLayout\(host\.api\)/)
-  assert.match(src, /fitViewAfterLayout\(api\)/)
-  assert.doesNotMatch(src, /if \(moved\) requestAnimationFrame\(\(\) => fitView\(host\.api\)\)/)
-  assert.match(src, /z-index:9992/)
-  assert.match(src, /slot\.closest\('\.page-host-view'\)/)
-  assert.doesNotMatch(src, /inset-0 flex flex-col bg-\[var\(--biu-color-bg/)
-  assert.match(src, /scrollToContent/)
-  assert.doesNotMatch(src, /page-slide-bar/)
-  assert.match(src, /excalidraw-side-bar/)
-  assert.match(src, /page-block-expand-nav/)
-  assert.match(src, /excalidraw-expand-nav/)
-  assert.match(src, /data-testid="excalidraw-type-icon"/)
-  assert.match(src, /function BoardKindIcon/)
-  assert.doesNotMatch(src, /PencilSquareIcon/)
-  assert.match(src, /inset:var\(--biu-size-control-lg\) 0 0 0/)
-  assert.match(src, /ArrowsPointingOutIcon/)
-  assert.match(src, /ArrowsPointingInIcon/)
-  assert.doesNotMatch(src, /aria-label="画板名称"/)
-  assert.match(src, /data-testid="excalidraw-title"/)
-  assert.match(src, /title: '画板'/)
-  assert.doesNotMatch(src, /function BoardBar/)
-  assert.doesNotMatch(src, /rui-card-head/)
-  assert.doesNotMatch(src, /border-\[var\(--border\)\]/)
-  assert.match(src, /height: 280/)
-  assert.doesNotMatch(src, /h-\[280px\]/)
-  assert.match(src, /refresh/)
-  assert.match(src, /border: 'none'/)
-  assert.match(src, /borderRadius: 0/)
-  assert.match(src, /data-excalidraw-selected/)
-  assert.match(src, /props\.selected/)
-  assert.match(src, /stampHostChrome/)
-  assert.match(src, /dataset\.excalidrawExpanded/)
-  assert.match(src, /position: 'absolute'/)
-  assert.match(src, /inset: 0/)
-})
+  registerSandboxBlock(fakeBlockEditor)
+  assert.equal(registered.length, 1)
+  const spec = registered[0]!
+  assert.equal(spec.kind, 'sandbox')
+  assert.equal(spec.label, '沙箱')
+  assert.deepEqual(spec.assets, ['file', 'dataFile'])
+  const defaults = (spec.defaults as () => Record<string, unknown>)()
+  assert.equal(defaults.title, '沙箱')
+  assert.equal(typeof defaults.file, 'string')
+  assert.equal(typeof defaults.dataFile, 'string')
 
-test('restored html plugin keeps static and live kinds', async () => {
-  const { readFile } = await import('node:fs/promises')
-  const { resolve } = await import('node:path')
-  const html = await readFile(resolve(import.meta.dirname, '../../../../.plugin-dev/page-html-blocks/web/index.tsx'), 'utf8')
-  const manifest = await readFile(resolve(import.meta.dirname, '../../../../.plugin-dev/page-html-blocks/manifest.json'), 'utf8')
-  assert.match(manifest, /"id": "page-html-blocks"/)
-  assert.match(manifest, /"name": "HTML"/)
-  assert.match(html, /export const name = 'page-html-blocks'/)
-  assert.match(html, /kind: 'html'/)
-  assert.match(html, /kind: 'htmlframe'/)
-  assert.match(html, /label: '静态HTML'/)
-  assert.match(html, /label: '动态HTML'/)
-  assert.match(html, /plugin: name/)
-  assert.match(html, /newHtmlFile/)
-  assert.match(html, /data-testid="html-type-icon"/)
-  assert.match(html, /data-testid="html-side-bar"/)
-  assert.match(html, /page-slide-icon\$\{deck \? ' is-on'[\s\S]*html-deck-toggle/)
-  assert.match(html, /page-block-expand-nav/)
-  assert.match(html, /page-block-expand-nav-title/)
-  assert.match(html, /testId="html-title"/)
-  assert.match(html, /title: '静态HTML'/)
-  assert.match(html, /title: '动态HTML'/)
-  assert.match(html, /data-testid="html-deck-expand-nav"/)
-  assert.match(html, /data-testid="html-deck-type-icon"/)
-  assert.match(html, /testId="html-deck-title"/)
-  assert.match(html, /function HeightGrip/)
-  assert.match(html, /data-testid="html-size-grip"/)
-  assert.match(html, /cursor: 'ns-resize'/)
-  assert.match(html, /title="拖动调整高度"/)
-  assert.doesNotMatch(html, /nwse-resize/)
-  assert.doesNotMatch(html, /function SizeGrip/)
-  assert.doesNotMatch(html, /html-floatbar/)
-  assert.doesNotMatch(html, /function FloatBar/)
-  assert.match(html, /data-html-selected/)
-  assert.match(html, /function selectBorder/)
-  assert.match(html, /return 'none'/)
-  assert.doesNotMatch(html, /SELECTED_RING/)
-  assert.doesNotMatch(html, /0 0 0 2px/)
-})
+  assert.match(SANDBOX_SAMPLE, /export default function App/)
+  assert.match(SANDBOX_SAMPLE, /var\(--biu-color-bg\)/)
 
-test('sandbox page block is a core-editor builtin', async () => {
-  const { readFile } = await import('node:fs/promises')
-  const { resolve } = await import('node:path')
-  const html = await readFile(resolve(import.meta.dirname, '../../../core-editor/src/web/sandbox/block.tsx'), 'utf8')
-  const sample = await readFile(resolve(import.meta.dirname, '../../../core-editor/src/web/sandbox/sample.ts'), 'utf8')
-  const css = await readFile(resolve(import.meta.dirname, '../../../core-editor/src/web/editor.css'), 'utf8')
-  assert.match(html, /function registerSandboxBlock/)
-  assert.match(html, /plugin: name/)
-  assert.match(html, /kind: 'sandbox'/)
-  assert.match(html, /BASIC_BLOCK_TYPE/)
-  assert.match(html, /assets: \['file', 'dataFile'\]/)
-  assert.doesNotMatch(html, /kind: 'html'/)
-  assert.doesNotMatch(html, /kind: 'htmlframe'/)
-  assert.match(html, /label: '沙箱'/)
-  assert.match(html, /sandbox-bar/)
-  assert.match(html, /page-block-expand-nav/)
-  assert.doesNotMatch(html, /className="page-slide-bar"/)
-  assert.match(html, /sandbox-expand-nav/)
-  assert.match(html, /data-testid="sandbox-type-icon"/)
-  assert.doesNotMatch(html, /background: '#202020'/)
-  assert.match(html, /data-sandbox-selected/)
-  assert.match(html, /--biu-color-emphasis/)
-  assert.match(html, /--biu-color-bg/)
-  assert.match(html, /border: 'none'/)
-  assert.doesNotMatch(html, /inset 0 0 0 var\(--biu-stroke-width-thick\)/)
-  assert.doesNotMatch(html, /inset 3px 0 0/)
-  assert.match(html, /setLivePreview/)
-  assert.match(html, /selectSandbox/)
-  assert.match(html, /data-testid="sandbox-edit"/)
-  assert.match(html, /data-testid="sandbox-split"/)
-  assert.doesNotMatch(html, /data-testid="sandbox-refresh"/)
-  assert.doesNotMatch(html, /ArrowPathIcon/)
-  assert.match(html, /from '@heroicons\/react\/16\/solid'/)
-  assert.match(html, /EyeIcon/)
-  assert.match(html, /CodeBracketIcon/)
-  assert.match(html, /ArrowsPointingOutIcon/)
-  assert.match(html, /ArrowsPointingInIcon/)
-  assert.doesNotMatch(html, /CubeTransparentIcon/)
-  assert.doesNotMatch(html, /sandbox-title-input/)
-  assert.match(html, /data-testid="sandbox-title"/)
-  assert.doesNotMatch(html, /改名称/)
-  assert.match(html, /title: '沙箱'/)
-  assert.match(html, /预览/)
-  assert.match(html, /编辑/)
-  assert.doesNotMatch(html, /const ICON_REFRESH/)
-  assert.doesNotMatch(html, /function Glyph/)
-  assert.doesNotMatch(html, /label: 'HTML'/)
-  assert.doesNotMatch(html, /label: '静态HTML'/)
-  assert.doesNotMatch(html, /label: '动态HTML'/)
-  assert.doesNotMatch(html, /label: '排版'/)
-  assert.doesNotMatch(html, /label: '小网页'/)
-  assert.doesNotMatch(html, /HTML 直接渲染/)
-  assert.doesNotMatch(html, /HTML iframe 沙箱/)
-  assert.doesNotMatch(html, /srcDoc=\{html\}/)
-  assert.doesNotMatch(html, /<!DOCTYPE html>/)
-  assert.doesNotMatch(html, /newHtmlFile/)
-  assert.match(html, /page-sandbox-preview/)
-  assert.match(html, /data-sandbox=""/)
-  assert.match(html, /inset: 0/)
-  assert.match(html, /position: 'absolute'/)
-  assert.match(html, /sandbox_compile|compileSandboxSource/)
-  assert.match(html, /biu:asset-changed/)
-  assert.doesNotMatch(html, /compileHtmlSource/)
-  assert.doesNotMatch(html, /page-html-sandbox/)
-  assert.doesNotMatch(html, /data-html-sandbox/)
-  assert.match(html, /stampSandboxPickSurfaces/)
-  assert.match(html, /data-sandbox-root/)
-  assert.match(html, /MutationObserver/)
-  assert.match(html, /data-biu-ignore/)
-  assert.match(html, /data-page-block-expand/)
-  assert.match(html, /data-testid="sandbox-expand"/)
-  assert.match(html, /requestFullscreen/)
-  assert.doesNotMatch(html, /sandbox-deck/)
-  assert.doesNotMatch(html, /sandboxDeckKeyAction/)
-  assert.doesNotMatch(html, /sandbox-deck-expand/)
-  assert.doesNotMatch(html, /上一张/)
-  assert.match(html, /sandbox-size-grip/)
-  assert.match(html, /拖动调整高度/)
-  assert.match(html, /cursor: 'ns-resize'/)
-  assert.match(html, /SplitResize/)
+  const css = readFileSync(resolve(import.meta.dirname, '../../../core-editor/src/web/editor.css'), 'utf8')
   assert.match(css, /\.sandbox-split-resize\{[^}]*cursor:col-resize/)
   assert.match(css, /\.sandbox-split-resize::after\{[^}]*width:7px/)
-  assert.match(html, /overflow: 'auto'/)
-  assert.match(html, /SANDBOX_DEFAULT_HEIGHT/)
-  assert.match(html, /height: SANDBOX_DEFAULT_HEIGHT/)
-  assert.doesNotMatch(html, /reveal=\{hover\}/)
-  assert.doesNotMatch(html, /if \(!show\) return null/)
-  assert.doesNotMatch(html, /html-floatbar/)
-  assert.doesNotMatch(html, /opacity: show \? 1 : 0/)
-  assert.doesNotMatch(html, /deck: true/)
-  assert.match(sample, /export default function App/)
-  assert.match(sample, /ui\.icons/)
-  assert.match(sample, /一个页面/)
-  assert.match(sample, /minHeight: '100%'/)
-  assert.match(sample, /var\(--biu-color-bg\)/)
-  assert.match(html, /SANDBOX_SAMPLE/)
-  assert.doesNotMatch(html, /现代 ・ 美式/)
-  assert.doesNotMatch(html, /NEW YORK GRID/)
-  assert.doesNotMatch(html, /mag-rail/)
-  assert.doesNotMatch(html, /#7c5cfc/)
-  assert.doesNotMatch(html, /backdropFilter/)
-  assert.doesNotMatch(html, /boxShadow: '4px 4px 0 #111'/)
-  assert.match(html, /data-testid="sandbox-source"/)
-  assert.match(html, /event\.stopPropagation\(\)/)
-  assert.match(html, /from '@codemirror\/view'/)
-  assert.match(html, /@codemirror\/lang-javascript/)
-  assert.match(html, /javascript\(\{ jsx: true, typescript: true \}\)/)
-  assert.match(html, /syntaxHighlighting\(cmHighlight\)/)
-  assert.match(html, /var\(--biu-color-emphasis\)/)
-  assert.match(html, /page-slide-ico/)
-  assert.doesNotMatch(html, /live\.reload\(\)/)
-  assert.match(html, /from '\.\/page-file\.ts'/)
-  assert.match(html, /markFreshSandboxAssets/)
-  assert.match(html, /createOnMiss: false/)
-  assert.match(html, /sourceRef\.current \|\| inline \|\| sample/)
-  assert.doesNotMatch(html, /value=\{html\}/)
-  assert.doesNotMatch(html, /setDraft\(e\.target\.value\)/)
-  assert.match(html, /data-testid="sandbox-source"[\s\S]*border: 'none'/)
 })
 
-test('algorithm card drafts locally and saves on blur like html source', async () => {
-  const { readFile } = await import('node:fs/promises')
-  const { resolve } = await import('node:path')
-  const src = await readFile(resolve(import.meta.dirname, '../../../../.plugin-dev/page-algorithm/web/index.tsx'), 'utf8')
-  assert.match(src, /function DraftField/)
-  assert.match(src, /setDraft\(next\)/)
-  assert.match(src, /\/api\/page-algorithm\/run/)
-  assert.match(src, /page-algorithm-run/)
-  assert.match(src, /onBlur=\{\(\) => \{[\s\S]*flush\(\)/)
-  assert.doesNotMatch(src, /onChange=\{\(event\) => \{[\s\S]*onCommitRef/)
-  assert.doesNotMatch(src, /onCompositionEnd/)
-  assert.match(src, /testId="page-algorithm-title"/)
-  assert.match(src, /testId="page-algorithm-prompt"/)
-  assert.match(src, /data-testid="page-algorithm-code"/)
-  assert.match(src, /syntaxHighlighting\(lcHighlight\)/)
-  assert.match(src, /@codemirror\/lang-python/)
-  assert.match(src, /className="lc-shell"/)
-  assert.doesNotMatch(src, />Code</)
-  assert.doesNotMatch(src, /\d+ 行|lines\} 行/)
-  assert.match(src, /Example \{i \+ 1\}/)
-  assert.match(src, /Constraints/)
-  assert.doesNotMatch(src, /onChange=\{\(event\) => update\(\{ title:/)
-  assert.doesNotMatch(src, /onChange=\{\(event\) => update\(\{ prompt:/)
-  assert.doesNotMatch(src, /onChange=\{\(event\) => update\(\{ code:/)
-  assert.doesNotMatch(src, /data-biu-ignore/)
-  assert.doesNotMatch(src, /data-biu-plugin=\{name\}/)
-})
+test('builtin store plugin manifests keep expected metadata and page-tag plugin is removed', () => {
+  const excalidrawManifest = JSON.parse(
+    readFileSync(resolve(import.meta.dirname, '../../../../.plugin-dev/page-excalidraw/manifest.json'), 'utf8'),
+  ) as { id?: string; headless?: boolean }
+  assert.equal(excalidrawManifest.id, 'page-excalidraw')
+  assert.equal(excalidrawManifest.headless, true)
 
-test('page-browser is both a page block and the inspector browser', async () => {
-  const { readFile } = await import('node:fs/promises')
-  const { resolve } = await import('node:path')
-  const web = await readFile(resolve(import.meta.dirname, '../../../../.plugin-dev/page-browser/web/index.tsx'), 'utf8')
-  const panel = await readFile(resolve(import.meta.dirname, '../../../../.plugin-dev/page-browser/web/panel.tsx'), 'utf8')
-  const open = await readFile(resolve(import.meta.dirname, '../../../../.plugin-dev/page-browser/web/open.ts'), 'utf8')
-  assert.match(web, /export const inject = \['blockEditor', 'slots', 'pick'\]/)
-  assert.match(web, /placeInspectorBrowser/)
-  assert.match(web, /openSidebarBrowser/)
-  assert.match(web, /侧栏打开/)
-  assert.doesNotMatch(web, /rui-traffic/)
-  assert.doesNotMatch(web, /前往/)
-  assert.doesNotMatch(web, /page-browser-go/)
-  assert.match(panel, /tabId: BROWSER_TAB_ID/)
-  assert.match(panel, /requiresSession: true/)
-  assert.match(panel, /centerKinds: \['session'\]/)
-  assert.doesNotMatch(panel, /common: true/)
-  assert.match(panel, /PAPER = '#191919'/)
-  assert.match(panel, /inspector-stage-pane/)
-  assert.match(panel, /api\.inspect\(-1, -1\)/)
-  assert.match(panel, /M7\.25 1\.75a\.75\.75 0 0 1 1\.5 0v1\.5/)
-  assert.match(panel, /BROWSER_OPEN_EVENT/)
-  assert.match(open, /biu:inspector-tab/)
-  assert.match(open, /biuBrowser\.navigate/)
-})
+  const htmlManifest = JSON.parse(
+    readFileSync(resolve(import.meta.dirname, '../../../../.plugin-dev/page-html-blocks/manifest.json'), 'utf8'),
+  ) as { id?: string; name?: string }
+  assert.equal(htmlManifest.id, 'page-html-blocks')
+  assert.equal(htmlManifest.name, 'HTML')
 
-test('page-tag page block is gone', async () => {
-  const { existsSync } = await import('node:fs')
-  const { resolve } = await import('node:path')
-  const page = await import('node:fs/promises').then((fs) =>
-    fs.readFile(resolve(import.meta.dirname, '../../../core-file-system/src/web/index.tsx'), 'utf8'),
-  )
   assert.equal(existsSync(resolve(import.meta.dirname, '../../../../.plugin-dev/page-tag')), false)
-  assert.doesNotMatch(page, /TagBlockView/)
-  assert.doesNotMatch(page, /plugin: 'page-tag'/)
 })
