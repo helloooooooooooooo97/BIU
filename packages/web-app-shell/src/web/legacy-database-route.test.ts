@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { test } from 'vitest'
 import { isAgentSwitchHotkey, parseLegacyDatabaseReveal } from './index.tsx'
 import { isAgentPagePath } from './chat-overlay.ts'
@@ -52,10 +50,12 @@ test('parseLegacyDatabaseReveal maps /database routes to inspector reveal payloa
   })
 })
 
-test('core-file-system no longer mounts standalone /database page or module-sidebar', () => {
-  const fsIndex = readFileSync(resolve(import.meta.dirname, '../../../core-file-system/src/web/index.tsx'), 'utf8')
-  assert.doesNotMatch(fsIndex, /slots\.place\('module-sidebar',\s*DataSidebarSlot/)
-  assert.doesNotMatch(fsIndex, /slots\.place\('app-modules',\s*CollectionPage/)
-  assert.doesNotMatch(fsIndex, /appModules\.register\(/)
-  assert.match(fsIndex, /syncInspectorOffers\(views\)/)
+test('parseLegacyDatabaseReveal normalizes collection paths with trailing slashes and encoded view ids', () => {
+  assert.deepEqual(parseLegacyDatabaseReveal('/database/plugins/'), { collection: '/plugins', unique: true })
+  assert.deepEqual(parseLegacyDatabaseReveal('/database/tags/view/my%20view'), {
+    collection: '/tags',
+    viewId: 'my view',
+    unique: true,
+  })
+  assert.equal(parseLegacyDatabaseReveal('/settings/account'), null)
 })

@@ -1,7 +1,5 @@
 import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { MarketingSite } from './marketing-site/index.tsx'
@@ -25,15 +23,21 @@ function renderSite(path: string, onSubmit: (c: Creds) => Promise<void>) {
   return view
 }
 
-test('login submit label sits on the vertical center of the pill', () => {
-  const css = readFileSync(resolve(import.meta.dirname, './marketing-site/marketing-site.css'), 'utf8')
-  const go = css.slice(css.indexOf('.site-auth .auth-go {'), css.indexOf('.site-auth .auth-go:disabled'))
-  assert.match(go, /display: inline-flex/)
-  assert.match(go, /align-items: center/)
-  assert.match(go, /justify-content: center/)
-  assert.match(go, /line-height: 1/)
-  assert.match(go, /padding: 0 18px/)
-  assert.doesNotMatch(go, /padding: 13px 18px/)
+test('login and signup submit buttons render with auth-go pill class and submit type', () => {
+  renderSite('/login', async () => {})
+  const loginBtn = screen.getByTestId('auth-submit') as HTMLButtonElement
+  assert.equal(loginBtn.type, 'submit')
+  assert.equal(loginBtn.classList.contains('auth-go'), true)
+  assert.ok(loginBtn.closest('.site-auth'))
+  assert.match(loginBtn.textContent ?? '', /登录/)
+  cleanup()
+
+  renderSite('/signup', async () => {})
+  const signupBtn = screen.getByTestId('auth-submit') as HTMLButtonElement
+  assert.equal(signupBtn.type, 'submit')
+  assert.equal(signupBtn.classList.contains('auth-go'), true)
+  assert.match(signupBtn.textContent ?? '', /注册/)
+  cleanup()
 })
 
 test('/login 与 /signup 是独立路由，表单之外不放品牌区和返回入口', () => {

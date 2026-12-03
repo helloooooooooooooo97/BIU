@@ -1,7 +1,5 @@
 import { afterEach, test, vi } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -18,9 +16,12 @@ import {
   visibleRowActions,
   isGlobalSearchHotkey,
 } from './shell-search.tsx'
+import { registerShellDataBridge } from './data-bridge.ts'
+import { consumeComposerFocusPending, isComposerFocusPending } from './chat-overlay.ts'
 
 afterEach(() => {
   cleanup()
+  consumeComposerFocusPending()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -91,82 +92,175 @@ test('pickRecentHits takes the newest records per kind', () => {
   )
 })
 
-test('empty search lists every kind by updatedAt instead of skipping remotes', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './shell-search.tsx'), 'utf8')
-  assert.doesNotMatch(src, /if \(!needle && scope === 'all'\) \{\s*setHits\(\[\]\)/)
-  assert.match(src, /sort: 'updatedAt'/)
-  assert.match(src, /item.id === 'session' \? '\/agents'/)
-  assert.match(src, /空着时视图、代理、成员、页面、插件、标签各按更新时间列最近/)
-  assert.doesNotMatch(src, /window\.confirm/)
-  assert.match(src, /<ConfirmDialog/)
+test('empty search fetches every kind sorted by updatedAt and displays empty hint when no hits exist', async () => {
+  const seenRequests: Array<{ path: string; sort: string | null; dir: string | null }> = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://test.local')
+      if (url.pathname === '/api/db/list') {
+        seenRequests.push({
+          path: url.searchParams.get('path') ?? '',
+          sort: url.searchParams.get('sort'),
+          dir: url.searchParams.get('dir'),
+        })
+      }
+      return new Response(JSON.stringify({ items: [], schema: { actions: [] } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }),
+  )
+
+  const view = render(
+    createElement(
+      MemoryRouter,
+      { initialEntries: ['/'] },
+      createElement(ShellSearchPanel, { sessions: [], onClose: () => {} }),
+    ),
+  )
+
+  await waitFor(() => {
+    assert.ok(view.getByText(/空着时视图、代理、成员、页面、插件、标签各按更新时间列最近/))
+  })
+  const paths = seenRequests.map((r) => r.path)
+  for (const expectedPath of ['/views', '/agents', '/workspace-members', '/pages', '/plugins', '/tags']) {
+    assert.ok(paths.includes(expectedPath), `expected empty search to query ${expectedPath}`)
+  }
+  assert.ok(seenRequests.every((r) => r.sort === 'updatedAt' && r.dir === 'desc'))
 })
 
-test('plugin search hits turn the icon green when enabled', () => {
+test('plugin search hits mark enabled icon with is-enabled class and render tags left of actions with ConfirmDialog', async () => {
+  const actionPosts: Array<{ path?: string; action?: string }> = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://test.local')
+      if (url.pathname === '/api/db/list' && url.searchParams.get('path') === '/plugins') {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: 'plug-on',
+                title: 'Active Plugin',
+                enabled: true,
+                tag: { tags: ['prod'] },
+                updatedAt: 200,
+              },
+              {
+                id: 'plug-off',
+                title: 'Stopped Plugin',
+                enabled: false,
+                updatedAt: 100,
+              },
+            ],
+            schema: {
+              actions: [
+                { id: 'delete', label: '卸载', tone: 'danger', confirm: '确认卸载插件？' },
+                { id: 'report', label: '汇报进度', placement: ['row', 'detail'], for: 'both' },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.pathname === '/api/db/action' && init?.method === 'POST') {
+        actionPosts.push(JSON.parse(String(init.body ?? '{}')) as { path?: string; action?: string })
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ items: [], schema: { actions: [] } }), { status: 200 })
+    }),
+  )
+
   assert.equal(pluginRecordEnabled({ enabled: true }), true)
   assert.equal(pluginRecordEnabled({ enabled: 'true' }), true)
+  assert.equal(pluginRecordEnabled({ running: true }), true)
   assert.equal(pluginRecordEnabled({}), false)
-  const src = readFileSync(resolve(import.meta.dirname, './shell-search.tsx'), 'utf8')
-  assert.match(src, /pluginRecordEnabled\(item\.record\)/)
-  assert.match(src, /shell-search-hit-icon\$\{[^}]*is-enabled/)
-  assert.doesNotMatch(src, /plugin-enabled-dot/)
-  const css = readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8')
-  assert.match(css, /\.shell-search-hit-icon\.is-enabled[^}]*color:\s*var\(--biu-color-emphasis\)/)
+
+  const view = render(
+    createElement(
+      MemoryRouter,
+      { initialEntries: ['/'] },
+      createElement(ShellSearchPanel, { sessions: [], onClose: () => {} }),
+    ),
+  )
+
+  await waitFor(() => {
+    assert.ok(view.getByText('Active Plugin'))
+    assert.ok(view.getByText('Stopped Plugin'))
+  })
+
+  const hits = view.container.querySelectorAll('.shell-search-hit')
+  assert.equal(hits.length, 2)
+  assert.equal(hits[0]!.querySelector('.shell-search-hit-icon')?.classList.contains('is-enabled'), true)
+  assert.equal(hits[1]!.querySelector('.shell-search-hit-icon')?.classList.contains('is-enabled'), false)
+  assert.equal(view.container.querySelector('.plugin-enabled-dot'), null)
+
+  // Tags render left of actions inside shell-search-hit-aside
+  const aside = hits[0]!.querySelector('.shell-search-hit-aside')!
+  const asideChildren = Array.from(aside.children)
+  assert.equal(asideChildren[0]?.className, 'shell-search-hit-tags')
+  assert.equal(asideChildren[1]?.className, 'shell-search-hit-actions')
+  assert.match(asideChildren[0]!.textContent ?? '', /prod/)
+  assert.equal(view.queryByRole('button', { name: '汇报进度' }), null)
+
+  // Clicking a confirmed action opens ConfirmDialog (never window.confirm) and posts on confirm
+  const dangerBtn = hits[0]!.querySelector('button.shell-search-hit-action.is-danger') as HTMLButtonElement
+  assert.ok(dangerBtn)
+  fireEvent.click(dangerBtn)
+  const dialog = view.getByTestId('shell-search-action-dialog')
+  assert.match(dialog.textContent ?? '', /确认卸载插件/)
+  const confirmBtn = dialog.querySelector('button.is-danger') as HTMLButtonElement
+  fireEvent.click(confirmBtn)
+
+  await waitFor(() => {
+    assert.deepEqual(actionPosts, [{ path: '/plugins/plug-on', action: 'delete' }])
+  })
 })
 
-test('session task page plugin hits render tags left of actions', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './shell-search.tsx'), 'utf8')
-  assert.doesNotMatch(src, /HitKindTag/)
-  assert.match(src, /HitRecordTags/)
-  assert.match(src, /HitActions/)
-  assert.match(src, /<span>\{action\.label\}<\/span>/)
-  assert.match(src, /shell-search-hit-aside/)
-  assert.match(src, /shell-search-hit-tags/)
-  assert.match(src, /shell-search-hit-actions/)
-  assert.match(src, /const cls = 'size-4'/)
-  const css = readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8')
-  assert.match(css, /\.shell-search-hit-aside\s*\{[^}]*margin-left:\s*auto/s)
-  assert.match(css, /\.shell-search-input\s*\{[^}]*font-weight:\s*var\(--biu-font-weight-medium\)/s)
-  assert.match(css, /\.shell-search-hit\s*\{[^}]*font-weight:\s*var\(--biu-font-weight-medium\)/s)
-  assert.match(css, /\.shell-search-hint\s*\{[^}]*font-weight:\s*var\(--biu-font-weight-semibold\)/s)
-  assert.match(css, /\.shell-search-foot\s*\{[^}]*font-weight:\s*var\(--biu-font-weight-semibold\)/s)
-  assert.match(css, /\.shell-search-hit-tags \.biu-tag\s*\{[^}]*font-weight:\s*var\(--biu-font-weight-medium\)/s)
-  assert.match(css, /\.shell-search-go\s*\{[^}]*color:\s*var\(--biu-color-icon\)/s)
-  assert.match(css, /\.shell-search-hit-icon\s*\{[^}]*color:\s*var\(--biu-color-icon\)/s)
-  assert.match(css, /\.shell-search-hit\.is-active \.shell-search-hit-icon[\s\S]*?color:\s*var\(--biu-color-icon-active\)/s)
-  assert.match(css, /\.shell-search-hit-action\s*\{[^}]*--biu-tag:\s*var\(--biu-color-ink-gray\)/s)
-  assert.match(css, /\.shell-search-hit-action\.is-danger\s*\{[^}]*--biu-tag:\s*var\(--biu-color-ink-red\)/s)
-  assert.match(css, /\.shell-search-hit-action\s*\{[^}]*border:\s*0/s)
-  assert.match(css, /\.shell-search-hit-action\s*\{[^}]*border-radius:\s*var\(--biu-radius-full\)/s)
-  assert.match(css, /\.shell-search-hit-action\s*\{[^}]*height:\s*var\(--biu-space-5\)/s)
-  assert.match(css, /\.shell-search-hit-action\s*\{[^}]*background:\s*color-mix\(in srgb,\s*var\(--biu-tag\)\s*22%,\s*transparent\)/s)
-  assert.match(css, /\.shell-search-hit-action\s*\{[^}]*color:\s*var\(--biu-tag\)/s)
-  assert.match(css, /\.shell-search-hit-action\s*\{[^}]*padding:\s*0 9px 0 7px/s)
-})
+test('search hit marks render record emoji when set and fall back to session mascot', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://test.local')
+      if (url.pathname === '/api/db/list' && url.searchParams.get('path') === '/pages') {
+        return new Response(
+          JSON.stringify({
+            items: [{ id: 'p-emoji', title: 'Rocket Note', emoji: '🚀', updatedAt: 300 }],
+            schema: { actions: [] },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response(JSON.stringify({ items: [], schema: { actions: [] } }), { status: 200 })
+    }),
+  )
 
-test('search hit icons follow record mark: emoji, else session mascot', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './shell-search.tsx'), 'utf8')
-  assert.match(src, /function HitMark/)
-  assert.match(src, /fsdb-record-emoji/)
-  assert.match(src, /SidebarMascot/)
-  assert.match(src, /resolveSessionMascot/)
-  assert.match(src, /scrollIntoView\(\{ block: 'nearest' \}\)/)
-})
+  const view = render(
+    createElement(
+      MemoryRouter,
+      { initialEntries: ['/'] },
+      createElement(ShellSearchPanel, {
+        sessions: [{ id: 's-mascot', title: 'Mascot Agent', updatedAt: 200 }],
+        onClose: () => {},
+      }),
+    ),
+  )
 
-test('tag search scope is named 标签 with tag icon', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './shell-search.tsx'), 'utf8')
-  assert.match(src, /label: '视图'/)
-  assert.match(src, /kind === 'view'[\s\S]*return <TableCellsIcon/)
-  assert.match(src, /label: '标签'/)
-  assert.match(src, /kind === 'plugin'[\s\S]*return <PuzzlePieceIcon/)
-  assert.match(src, /return <TagIcon className=\{className\} \/>/)
-  assert.doesNotMatch(src, /label: '类型'/)
-})
+  await waitFor(() => {
+    assert.ok(view.getByText('Rocket Note'))
+    assert.ok(view.getByText('Mascot Agent'))
+  })
 
-test('search does not draw agent progress as a hit action', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './shell-search.tsx'), 'utf8')
-  assert.match(src, /actionVisibleToUser\(action\)/)
-  assert.match(src, /SEARCH_SKIP_ACTION_IDS/)
-  assert.match(src, /id === 'deliver'\) return <PaperAirplaneIcon/)
+  const emojiMark = view.container.querySelector('.fsdb-record-emoji')
+  assert.ok(emojiMark)
+  assert.match(emojiMark.textContent ?? '', /🚀/)
+  // Scope tab labels include 标签, 视图, 插件 (and not legacy 类型)
+  const scopeTabs = view.getByRole('tablist', { name: '搜索范围' })
+  assert.match(scopeTabs.textContent ?? '', /视图/)
+  assert.match(scopeTabs.textContent ?? '', /插件/)
+  assert.match(scopeTabs.textContent ?? '', /标签/)
+  assert.doesNotMatch(scopeTabs.textContent ?? '', /类型/)
 })
 
 test('search hits hide agent-only actions', () => {
@@ -196,13 +290,80 @@ test('search hits never show report even if placement is row', () => {
   )
 })
 
-test('search hit actions use collection chrome.Actions when registered', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './shell-search.tsx'), 'utf8')
-  assert.match(src, /getDatabaseUi\(\)\?\.chrome\(searchCollection\(hit\.kind\)\)\?\.Actions/)
-  assert.match(src, /placedRowActions\(hit\.actions\)/)
-  assert.match(src, /<Actions/)
-  assert.doesNotMatch(src, /if \(next !== record\) setRecord\(next\)/)
-  assert.match(src, /addEventListener\('fsdb:change'/)
+test('search hit actions delegate to registered collection chrome.Actions and emit fsdb:change after running', async () => {
+  const ranCalls: Array<{ path?: string; action?: string }> = []
+  let fsdbChanges = 0
+  const onChange = () => {
+    fsdbChanges += 1
+  }
+  window.addEventListener('fsdb:change', onChange)
+
+  const unregister = registerShellDataBridge({
+    getDatabaseUi: () => ({
+      chrome: (collectionPath: string) =>
+        collectionPath === '/pages'
+          ? {
+              Actions: ({ actions, record, place, run }) =>
+                createElement(
+                  'button',
+                  {
+                    type: 'button',
+                    'data-testid': 'custom-chrome-action',
+                    'data-place': place,
+                    'data-record-id': String(record.id ?? ''),
+                    onClick: () => run(actions[0]!),
+                  },
+                  `Custom:${actions[0]?.label ?? ''}`,
+                ),
+            }
+          : undefined,
+    }),
+  })
+
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://test.local')
+      if (url.pathname === '/api/db/list' && url.searchParams.get('path') === '/pages') {
+        return new Response(
+          JSON.stringify({
+            items: [{ id: 'p-act', title: 'Actionable Page', updatedAt: 100 }],
+            schema: { actions: [{ id: 'deliver', label: '派工', placement: ['row'] }] },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.pathname === '/api/db/action' && init?.method === 'POST') {
+        ranCalls.push(JSON.parse(String(init.body ?? '{}')) as { path?: string; action?: string })
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ items: [], schema: { actions: [] } }), { status: 200 })
+    }),
+  )
+
+  try {
+    const view = render(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ['/'] },
+        createElement(ShellSearchPanel, { sessions: [], onClose: () => {} }),
+      ),
+    )
+
+    const customBtn = await view.findByTestId('custom-chrome-action')
+    assert.equal(customBtn.getAttribute('data-place'), 'row')
+    assert.equal(customBtn.getAttribute('data-record-id'), 'p-act')
+    assert.equal(customBtn.textContent, 'Custom:派工')
+
+    fireEvent.click(customBtn)
+    await waitFor(() => {
+      assert.deepEqual(ranCalls, [{ path: '/pages/p-act', action: 'deliver' }])
+      assert.equal(fsdbChanges, 1)
+    })
+  } finally {
+    unregister()
+    window.removeEventListener('fsdb:change', onChange)
+  }
 })
 
 test('⌘⇧F always opens global search; ⌘F skips the page editor', () => {
@@ -213,10 +374,49 @@ test('⌘⇧F always opens global search; ⌘F skips the page editor', () => {
   assert.equal(isGlobalSearchHotkey({ key: 'f', metaKey: false, ctrlKey: false, altKey: false, shiftKey: true }), false)
 })
 
-test('opening a session on the left closes search and focuses the composer', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './shell-search.tsx'), 'utf8')
-  assert.match(src, /onClose\(\)\s*if \(side === 'left' && hit\.kind === 'session'\) requestComposerFocus\(\)/)
-  assert.doesNotMatch(src, /refocusSearchField/)
+test('opening a session on the left via Shift+Enter navigates, closes search, and requests composer focus', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(JSON.stringify({ items: [], schema: { actions: [] } }), { status: 200 })),
+  )
+
+  let closed = false
+  const view = render(
+    createElement(
+      MemoryRouter,
+      { initialEntries: ['/'] },
+      createElement(
+        Routes,
+        null,
+        createElement(Route, {
+          path: '/',
+          element: createElement(ShellSearchPanel, {
+            sessions: [{ id: 'sess-left', title: 'Left Agent', updatedAt: 500 }],
+            onClose: () => {
+              closed = true
+            },
+          }),
+        }),
+        createElement(Route, {
+          path: '/agents/:sessionId',
+          element: createElement('div', { 'data-testid': 'agent-route-landed' }, 'agent-landed'),
+        }),
+      ),
+    ),
+  )
+
+  await waitFor(() => {
+    assert.ok(view.getByText('Left Agent'))
+  })
+
+  const input = view.getByTestId('shell-search-input')
+  fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })
+
+  await waitFor(() => {
+    assert.equal(closed, true)
+    assert.ok(view.getByTestId('agent-route-landed'))
+  })
+  assert.equal(isComposerFocusPending(), true)
 })
 
 test('global search lists workspace members with avatars and pressing Enter opens 1v1 DM chat', async () => {

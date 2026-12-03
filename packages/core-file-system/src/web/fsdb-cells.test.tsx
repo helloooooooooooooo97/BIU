@@ -1,7 +1,5 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { render } from '@testing-library/react'
 import { ActionCell, actionIcon, DefaultCell, fieldDraftValue } from './fsdb-cells.tsx'
 
@@ -163,25 +161,32 @@ test('empty cells render no placeholder copy', () => {
   assert.equal(emptyFile.container.textContent, '')
 })
 
-test('table image cells skip antd; editors still use Image preview', () => {
-  const cells = readFileSync(resolve(import.meta.dirname, './fsdb-cells.tsx'), 'utf8')
-  const media = readFileSync(resolve(import.meta.dirname, './cell-media.tsx'), 'utf8')
-  const mediaField = readFileSync(resolve(import.meta.dirname, './cell-media-field.tsx'), 'utf8')
-  const thumbs = readFileSync(resolve(import.meta.dirname, '../../../core-chat/src/web/image-thumbs.tsx'), 'utf8')
-  const tools = readFileSync(resolve(import.meta.dirname, '../../../core-chat/src/web/tool-card.tsx'), 'utf8')
-  assert.match(cells, /deferMissing=\{plain\}/)
-  assert.doesNotMatch(cells, /from 'antd'/)
-  assert.doesNotMatch(cells, /Image\.PreviewGroup/)
-  assert.doesNotMatch(cells, /fsdb-lightbox/)
-  assert.doesNotMatch(media, /from 'antd'/)
-  assert.doesNotMatch(mediaField, /from 'antd'/)
-  assert.match(mediaField, /from '@biu\/biu-ui'/)
-  assert.match(mediaField, /Image\.PreviewGroup/)
-  assert.doesNotMatch(thumbs, /from 'antd'/)
-  assert.doesNotMatch(thumbs, /Image\.PreviewGroup/)
-  assert.match(thumbs, /chat-image-preview/)
-  assert.doesNotMatch(tools, /from 'antd'/)
-  assert.doesNotMatch(tools, /Image\.PreviewGroup/)
+test('table image cells render native thumbnails without antd wrappers and plain ref cells defer missing fetches', async () => {
+  const { container } = render(<DefaultCell field={{ type: 'image' }} value="/page-covers/blue.png" plain />)
+  assert.ok(container.querySelector('img[src="/page-covers/blue.png"]'))
+  assert.equal(container.querySelector('.ant-image'), null)
+  assert.equal(container.querySelector('.fsdb-lightbox'), null)
+
+  let fetchCalls = 0
+  const prevFetch = globalThis.fetch
+  globalThis.fetch = (async () => {
+    fetchCalls += 1
+    return new Response(JSON.stringify({ value: { id: 'p-missing', title: 'Remote' } }), { status: 200 })
+  }) as typeof fetch
+  try {
+    render(
+      <DefaultCell
+        field={{ type: 'ref', collection: '/pages' }}
+        value="p-missing"
+        collectionPath="/editor-blocks"
+        plain
+      />,
+    )
+    await new Promise((r) => setTimeout(r, 20))
+    assert.equal(fetchCalls, 0, 'plain table ref cells must defer missing peer fetches')
+  } finally {
+    globalThis.fetch = prevFetch
+  }
 })
 
 test('fieldDraftValue preserves Unix ms timestamp for datetime fields so CellDateTime parses it', () => {
@@ -190,10 +195,19 @@ test('fieldDraftValue preserves Unix ms timestamp for datetime fields so CellDat
   assert.equal(fieldDraftValue({ type: 'datetime' }, '2026-11-20 10:57:14'), '2026-11-20 10:57:14')
 })
 
-test('ActionCell renders borderless rounded pill button matching tag chip color formula', () => {
-  let ran = false
-  const { container } = render(
-    <ActionCell field={{ type: 'action', label: '添加', action: 'add-child' }} fieldKey="add" onRun={() => { ran = true }} />,
+test('ActionCell renders semantic-toned pill button, stops propagation, and maps danger actions to red tone', () => {
+  let ran = 0
+  let parentClicks = 0
+  const { container, rerender } = render(
+    <div onClick={() => { parentClicks += 1 }}>
+      <ActionCell
+        field={{ type: 'action', label: '添加', action: 'add-child' }}
+        fieldKey="add"
+        onRun={() => {
+          ran += 1
+        }}
+      />
+    </div>,
   )
   const btn = container.querySelector('button.fsdb-action-btn') as HTMLButtonElement
   assert.ok(btn)
@@ -201,11 +215,20 @@ test('ActionCell renders borderless rounded pill button matching tag chip color 
   assert.ok(btn.querySelector('svg'))
   assert.equal(btn.querySelector('span')?.textContent, '添加')
   btn.click()
-  assert.equal(ran, true)
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
-  assert.match(css, /\.fsdb-action-btn\{[^}]*border:0/)
-  assert.match(css, /\.fsdb-action-btn\{[^}]*border-radius:var\(--biu-radius-full\)/)
-  assert.match(css, /\.fsdb-action-btn\{[^}]*background:color-mix\(in srgb,var\(--biu-tag\) 22%,transparent\)/)
-  assert.match(css, /\.fsdb-action-btn\{[^}]*color:var\(--biu-tag\)/)
-  assert.match(css, /\.fsdb-action-btn:hover:not\(:disabled\)\{[^}]*background:color-mix\(in srgb,var\(--biu-tag\) 34%,transparent\)/)
+  assert.equal(ran, 1)
+  assert.equal(parentClicks, 0)
+
+  rerender(
+    <div onClick={() => { parentClicks += 1 }}>
+      <ActionCell
+        field={{ type: 'action', label: '删除', action: 'delete' }}
+        fieldKey="delete"
+      />
+    </div>,
+  )
+  const dangerBtn = container.querySelector('button.fsdb-action-btn') as HTMLButtonElement
+  assert.equal(dangerBtn.style.getPropertyValue('--biu-tag'), 'var(--biu-color-ink-red)')
+  assert.equal(dangerBtn.getAttribute('aria-label'), '删除')
+  dangerBtn.click()
+  assert.equal(ran, 1)
 })

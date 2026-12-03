@@ -1,24 +1,20 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { afterEach, test } from 'vitest'
 import { Image } from './image.tsx'
 
 afterEach(() => cleanup())
 
-test('Image uses Tailwind token classes and no injected CSS', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './image.tsx'), 'utf8')
-  assert.match(src, /function ImageRoot/)
-  assert.match(src, /biu-image-skeleton/)
-  assert.match(src, /border-biu-border/)
-  assert.match(src, /rounded-\[var\(--biu-radius-md\)\]/)
-  assert.doesNotMatch(src, /createElement\('style'\)/)
-})
+test('Image shows skeleton without injecting style tags, opens preview dialog with zoom, and renders error fallback', () => {
+  const beforeStyles = document.querySelectorAll('style').length
+  const { container, rerender } = render(<Image src="/ok.png" alt="cover" width={56} height={56} />)
+  assert.equal(document.querySelectorAll('style').length, beforeStyles)
 
-test('Image shows skeleton then preview, and error fallback', () => {
-  const { rerender } = render(<Image src="/ok.png" alt="cover" width={56} height={56} />)
+  const frame = container.firstElementChild as HTMLElement
+  assert.match(frame.className, /border-biu-border/)
+  assert.match(frame.className, /rounded-\[var\(--biu-radius-md\)\]/)
   assert.ok(document.querySelector('.biu-image-skeleton'))
+
   const img = screen.getByAltText('cover')
   fireEvent.load(img)
   assert.equal(document.querySelector('.biu-image-skeleton'), null)

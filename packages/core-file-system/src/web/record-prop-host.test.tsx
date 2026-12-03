@@ -1,8 +1,6 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, test, vi } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { cleanup, render, screen } from '@testing-library/react'
 import type { ComponentType } from 'react'
 import React, { useMemo, useState } from 'react'
@@ -73,28 +71,34 @@ test('sandbox throw is caught as a child so the host keeps its own hooks', () =>
   assert.match(screen.getByTestId('render-boundary-fallback').textContent ?? '', /sandbox boom/)
 })
 
-test('property sandbox code pane uses the shared host CodeMirror and unified sandbox modules', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './record-prop-host.tsx'), 'utf8')
-  const biuSrc = readFileSync(resolve(import.meta.dirname, './sandbox-biu.ts'), 'utf8')
-  const shellSrc = readFileSync(resolve(import.meta.dirname, './sandbox-host-shell.tsx'), 'utf8')
-  const editor = readFileSync(resolve(import.meta.dirname, './host-source-editor.tsx'), 'utf8')
-  assert.match(src, /recordResourcePath\(collectionPath, recordId\)/)
-  assert.match(src, /path: recordPath/)
-  assert.match(src, /HostSourceEditor/)
-  assert.match(src, /createRecordSandboxBiu/)
-  assert.match(src, /createBiuProxy/)
-  assert.match(src, /useLiveDbRecord/)
-  assert.match(src, /useDebouncedSandboxSource/)
-  assert.match(biuSrc, /createSandboxFilesApi/)
-  assert.match(biuSrc, /createSandboxDocsApi/)
-  assert.match(biuSrc, /findFieldByName/)
-  assert.match(biuSrc, /fieldKey/)
-  assert.match(shellSrc, /useRecordViewFileTick/)
-  assert.match(src, /language="javascript"/)
-  assert.doesNotMatch(src, /page-tag-host-source/)
-  assert.match(editor, /javascript\(\{ jsx: true, typescript: true \}\)/)
-  assert.match(editor, /lineNumbers/)
-  assert.match(editor, /className="page-source"/)
+test('property sandbox exposes files, docs, toast, and label-based field lookup via injected biu proxy', () => {
+  rememberRecordViewFile(
+    '/pages',
+    'home',
+    'api-shape-prop.jsx',
+    `export default function App() {
+      return (
+        <div>
+          <span data-testid="prop-has-files">{String(typeof biu.files?.read === 'function' && typeof biu.files?.upload === 'function')}</span>
+          <span data-testid="prop-has-docs">{String(typeof biu.docs?.read === 'function' && typeof biu.docs?.write === 'function')}</span>
+          <span data-testid="prop-has-toast">{String(typeof biu.toast === 'function')}</span>
+          <span data-testid="prop-field-by-label">{String(biu.get('标题') ?? '')}</span>
+        </div>
+      )
+    }`,
+  )
+  render(
+    <RecordPropHostView
+      record={{ id: 'home', title: '演示页' }}
+      view={{ id: 'card-api', name: '卡片', kind: 'sandbox', file: 'api-shape-prop.jsx', dataFile: 'api-shape-data.json' }}
+      schema={{ fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string', label: '标题', writable: true } } }}
+      collectionPath="/pages"
+    />,
+  )
+  assert.equal(screen.getByTestId('prop-has-files').textContent, 'true')
+  assert.equal(screen.getByTestId('prop-has-docs').textContent, 'true')
+  assert.equal(screen.getByTestId('prop-has-toast').textContent, 'true')
+  assert.equal(screen.getByTestId('prop-field-by-label').textContent, '演示页')
 })
 
 test('property sandbox preserves useState across record updates, injects ui.icons, and returns a Promise from biu.set', async () => {

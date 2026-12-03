@@ -3,6 +3,7 @@ import { act } from 'react'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, it } from 'vitest'
+import { flushDeferredStorageWrites } from '@biu/biu-ui/client-storage'
 import { bindSessionView, type SessionListItem, type SessionViewService } from '@biu/web-session-view'
 import type { SlotsService } from '@biu/web-slots'
 import type { SlotEntry, SlotProps } from '@biu/types/slots'
@@ -89,12 +90,14 @@ function makeInspectorFixture() {
 describe('sidebar 浏览 section, level-2 workbench tabs, and tab drag-and-drop', () => {
   beforeEach(() => {
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    flushDeferredStorageWrites()
     localStorage.clear()
     resetWorkbenchStoreForTests()
   })
 
   afterEach(() => {
     cleanup()
+    flushDeferredStorageWrites()
     localStorage.clear()
     resetWorkbenchStoreForTests()
   })
