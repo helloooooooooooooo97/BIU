@@ -1,10 +1,12 @@
 import { test, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
+import { resetWorkspaceClientCaches } from '@biu/biu-ui/cache'
 import * as sessionView from './index.ts'
-import { SessionViewService, resetSessionsListGet } from './index.ts'
+import { SessionViewService, resetSessionsListGet, type SessionListItem } from './index.ts'
 
 afterEach(() => {
+  resetWorkspaceClientCaches()
   resetSessionsListGet()
 })
 
@@ -1884,4 +1886,134 @@ test('ingest streams partial tool/call previews and seamlessly promotes authorit
   view.ingest('s-tool', { type: 'turn/end', turn: 1, reason: 'cancelled', seq: 7, ts: 11 })
   assert.equal(view.get().events.some((e) => e.type === 'tool/call' && e.id === 'c-orphan'), false)
   await fiber.dispose()
+})
+
+test('ingest does not trigger refreshSessions on chunks or partial tool calls while switchingSession is true', async () => {
+  mockFetch({
+    '/api/agents': () => ({ sessions: [{ id: 's-switch', title: 'Switch' }] }),
+    '/api/agents/s-switch?turns=': () => new Promise(() => undefined),
+    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
+  })
+  const ctx = new Context()
+  const fiber = await ctx.plugin(sessionView)
+  try {
+    const view = ctx.sessionView as SessionViewService
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await view.load('s-switch', { view: 'chat' })
+    assert.equal(view.get().switchingSession, true)
+
+    let refreshCalls = 0
+    const origRefresh = view.refreshSessions.bind(view)
+    view.refreshSessions = (async (opts) => {
+      refreshCalls += 1
+      return origRefresh(opts)
+    }) as typeof view.refreshSessions
+
+    for (let i = 0; i < 15; i += 1) {
+      view.ingest('s-switch', { type: 'assistant/chunk', seq: i + 1, ts: Date.now(), text: 'tok' })
+      view.ingest('s-switch', {
+        type: 'tool/call',
+        id: 'tc-1',
+        name: 'fs_read',
+        arguments: '{"path":"a"}',
+        partial: true,
+        seq: -(i + 1),
+        ts: Date.now(),
+      })
+    }
+    await new Promise((resolve) => setTimeout(resolve, 260))
+    assert.equal(refreshCalls, 0)
+  } finally {
+    await fiber.dispose()
+  }
+})
+
+test('ingest suppresses GET /api/agents refresh storm for intermediate step/tool/message events and self-emitted fsdb:change', async () => {
+  const prevToken = localStorage.getItem('biu.account.token')
+  localStorage.setItem('biu.account.token', 'tok-test')
+  mockFetch({
+    '/api/agents': () => ({ sessions: [{ id: 's-active', title: 'Active' }, { id: 's-bg', title: 'Bg' }] }),
+    '/api/approvals': () => ({ mode: 'auto', pending: [] }),
+  })
+  const ctx = new Context()
+  const fiber = await ctx.plugin(sessionView)
+  try {
+    const view = ctx.sessionView as SessionViewService
+    view.ingest('s-active', { type: 'session/open', version: 1, seq: 0, ts: 1 })
+    await new Promise((resolve) => setTimeout(resolve, 350))
+
+    const refreshCalls: Array<{ refresh?: boolean } | undefined> = []
+    const origRefresh = view.refreshSessions.bind(view)
+    view.refreshSessions = (async (opts) => {
+      refreshCalls.push(opts)
+      return origRefresh(opts)
+    }) as typeof view.refreshSessions
+
+    // Intermediate events for both active and background sessions must NOT schedule GET /api/agents
+    view.ingest('s-active', { type: 'system/prompt', text: 'sys', seq: 1, ts: 2 })
+    view.ingest('s-active', { type: 'step/start', turn: 1, step: 0, seq: 2, ts: 3 })
+    view.ingest('s-active', { type: 'tool/call', id: 'c1', name: 'fs_read', arguments: '{}', seq: 3, ts: 4 })
+    view.ingest('s-active', { type: 'tool/result', id: 'c1', name: 'fs_read', ok: true, detail: 'ok', seq: 4, ts: 5 })
+    view.ingest('s-active', { type: 'assistant/message', text: 'done', seq: 5, ts: 6 })
+    view.ingest('s-active', { type: 'step/end', turn: 1, step: 0, seq: 6, ts: 7 })
+    view.ingest('s-bg', { type: 'system/prompt', text: 'sys', seq: 1, ts: 2 })
+    view.ingest('s-bg', { type: 'step/start', turn: 1, step: 0, seq: 2, ts: 3 })
+    view.ingest('s-bg', { type: 'tool/call', id: 'c2', name: 'fs_read', arguments: '{}', seq: 3, ts: 4 })
+    view.ingest('s-bg', { type: 'tool/result', id: 'c2', name: 'fs_read', ok: true, detail: 'ok', seq: 4, ts: 5 })
+    view.ingest('s-bg', { type: 'assistant/message', text: 'bg done', seq: 5, ts: 6 })
+    view.ingest('s-bg', { type: 'step/end', turn: 1, step: 0, seq: 6, ts: 7 })
+
+    await new Promise((resolve) => setTimeout(resolve, 260))
+    assert.equal(refreshCalls.length, 0)
+
+    // user/message + turn/end trigger only a single debounced non-forced refresh (no self-amplified { refresh: true })
+    view.ingest('s-active', { type: 'user/message', text: 'hi', seq: 7, ts: 8 })
+    view.ingest('s-active', { type: 'turn/end', turn: 1, reason: 'complete', seq: 8, ts: 9 })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    assert.equal(refreshCalls.length, 1)
+    assert.equal(refreshCalls[0]?.refresh, undefined)
+
+    // External fsdb:change for /agents still triggers a forced refresh
+    window.dispatchEvent(new CustomEvent('fsdb:change', { detail: { scope: 'records', path: '/agents' } }))
+    await new Promise((resolve) => setTimeout(resolve, 260))
+    assert.equal(refreshCalls.length, 2)
+    assert.equal(refreshCalls[1]?.refresh, true)
+  } finally {
+    await fiber.dispose()
+    if (prevToken === null) localStorage.removeItem('biu.account.token')
+    else localStorage.setItem('biu.account.token', prevToken)
+  }
+})
+
+test('sessionsEqual short-circuits undefined/same-reference inspector and goal without JSON.stringify', async () => {
+  const { sessionsEqual } = await import('./session-state-helpers.ts')
+  const origStringify = JSON.stringify
+  let stringifyCalls = 0
+  JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
+    stringifyCalls += 1
+    return origStringify(...args)
+  }) as typeof JSON.stringify
+  try {
+    const sharedInspector = { kind: 'db', path: '/pages' } as unknown as SessionListItem['inspector']
+    const sharedGoal = { status: 'pursuing', text: 'ship it' } as unknown as SessionListItem['goal']
+    const a: SessionListItem[] = [
+      { id: 's1', title: 'A', eventCount: 1, updatedAt: 10 },
+      { id: 's2', title: 'B', eventCount: 2, updatedAt: 20, inspector: sharedInspector, goal: sharedGoal },
+    ]
+    const b: SessionListItem[] = [
+      { id: 's1', title: 'A', eventCount: 1, updatedAt: 10 },
+      { id: 's2', title: 'B', eventCount: 2, updatedAt: 20, inspector: sharedInspector, goal: sharedGoal },
+    ]
+    assert.equal(sessionsEqual(a, b), true)
+    assert.equal(stringifyCalls, 0)
+
+    const c: SessionListItem[] = [
+      { id: 's1', title: 'A', eventCount: 1, updatedAt: 10, inspector: sharedInspector },
+      { id: 's2', title: 'B', eventCount: 2, updatedAt: 20, inspector: sharedInspector, goal: sharedGoal },
+    ]
+    assert.equal(sessionsEqual(a, c), false)
+    assert.equal(stringifyCalls, 0)
+  } finally {
+    JSON.stringify = origStringify
+  }
 })

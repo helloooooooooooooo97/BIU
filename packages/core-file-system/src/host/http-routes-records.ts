@@ -18,7 +18,8 @@ import { asDeleteQuery, parseListColumnsParam, parseSortsParam } from './schema-
 import { DATABASE_TOOL_NAMES } from './agent-tools.ts'
 import {
   databaseHttpFailure,
-  matchesHttpEtag,
+  extractOriginClientId,
+  runWithOriginClientId,
   sendDatabaseRoute,
   type DatabaseHttpRouteContext,
 } from './http-routes-shared.ts'
@@ -298,6 +299,9 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
       const normalizedPath = normalizeCollectionPath(rawPath)
       const stat = await db.stat(rawPath)
       const out: Record<string, unknown> = { path: rawPath, stat }
+      const statHasSchema = Boolean(
+        stat && typeof stat === 'object' && 'schema' in stat && (stat as { schema?: unknown }).schema,
+      )
 
       if (body?.includeSavedViews && normalizedPath && normalizedPath !== '/' && normalizedPath !== VIEWS_COLLECTION_PATH) {
         try {
@@ -341,7 +345,7 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
           offset: typeof l.offset === 'number' ? l.offset : undefined,
           columns: Array.isArray(l.columns) ? l.columns.filter((c): c is string => typeof c === 'string') : undefined,
         })
-        if (l.includeSchema === false && listRes && typeof listRes === 'object' && 'schema' in listRes) {
+        if ((l.includeSchema === false || statHasSchema) && listRes && typeof listRes === 'object' && 'schema' in listRes) {
           const copy = { ...(listRes as Record<string, unknown>) }
           delete copy.schema
           out.list = copy
@@ -351,7 +355,10 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
       }
 
       if (body?.grouped && Array.isArray(body.grouped.groups)) {
-        out.grouped = await runGroupedList(rawPath, body.grouped)
+        out.grouped = await runGroupedList(
+          rawPath,
+          statHasSchema ? { ...body.grouped, includeSchema: false } : body.grouped,
+        )
       }
 
       return out
@@ -414,13 +421,8 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
       const version = typeof result.version === 'number' && result.version > 0 ? result.version : 0
       if (version > 0) {
         const etag = `W/"v${version}"`
-        route.res.setHeader('etag', etag)
-        route.res.setHeader('cache-control', 'private, no-cache')
-        if (matchesHttpEtag(route.req.headers['if-none-match'], etag)) {
-          route.res.writeHead(304, { etag, 'cache-control': 'private, no-cache' })
-          route.res.end()
-          return
-        }
+        route.res.setHeader?.('etag', etag)
+        route.res.setHeader?.('cache-control', 'private, no-cache')
       }
       const omitBody = (route.query.get('includeBody') === '0' || route.query.get('includeBody') === 'false') && Boolean(result.doc)
       if (omitBody) {
@@ -436,45 +438,47 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
   })
 
   ctx.http.route('POST', '/api/db/content', async (route) => {
-    try {
-      const body = (await route.json()) as {
-        path?: string
-        value?: unknown
-        doc?: unknown
-        baseDoc?: unknown
-        patch?: unknown
-        version?: unknown
-        force?: unknown
-        compact?: unknown
+    await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
+      try {
+        const body = (await route.json()) as {
+          path?: string
+          value?: unknown
+          doc?: unknown
+          baseDoc?: unknown
+          patch?: unknown
+          version?: unknown
+          force?: unknown
+          compact?: unknown
+        }
+        const path = String(body?.path ?? '')
+        const version = typeof body?.version === 'number' && Number.isInteger(body.version) ? body.version : undefined
+        route.send(
+          200,
+          await db.writeContent(path, body?.value, version, {
+            doc: body?.doc,
+            baseDoc: body?.baseDoc,
+            patch: body?.patch,
+            force: body?.force === true,
+            compact: body?.compact === true,
+          }),
+        )
+      } catch (error) {
+        if (error instanceof EditorContentConflictError) {
+          route.send(409, {
+            error: error.message,
+            code: error.code,
+            expectedVersion: error.expectedVersion,
+            actualVersion: error.actualVersion,
+            ...(error.detail?.serverBody !== undefined ? { serverValue: error.detail.serverBody } : {}),
+            ...(error.detail?.serverDoc !== undefined ? { serverDoc: error.detail.serverDoc } : {}),
+            ...(error.detail?.conflicts ? { conflicts: error.detail.conflicts } : {}),
+            ...(error.detail?.mergedPreview ? { mergedPreview: error.detail.mergedPreview } : {}),
+          })
+          return
+        }
+        route.send(400, { error: String(error) })
       }
-      const path = String(body?.path ?? '')
-      const version = typeof body?.version === 'number' && Number.isInteger(body.version) ? body.version : undefined
-      route.send(
-        200,
-        await db.writeContent(path, body?.value, version, {
-          doc: body?.doc,
-          baseDoc: body?.baseDoc,
-          patch: body?.patch,
-          force: body?.force === true,
-          compact: body?.compact === true,
-        }),
-      )
-    } catch (error) {
-      if (error instanceof EditorContentConflictError) {
-        route.send(409, {
-          error: error.message,
-          code: error.code,
-          expectedVersion: error.expectedVersion,
-          actualVersion: error.actualVersion,
-          ...(error.detail?.serverBody !== undefined ? { serverValue: error.detail.serverBody } : {}),
-          ...(error.detail?.serverDoc !== undefined ? { serverDoc: error.detail.serverDoc } : {}),
-          ...(error.detail?.conflicts ? { conflicts: error.detail.conflicts } : {}),
-          ...(error.detail?.mergedPreview ? { mergedPreview: error.detail.mergedPreview } : {}),
-        })
-        return
-      }
-      route.send(400, { error: String(error) })
-    }
+    })
   })
 
   ctx.http.route('GET', '/api/db/content/blocks', async (route) => {
@@ -486,63 +490,67 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
   })
 
   ctx.http.route('POST', '/api/db/content/blocks', async (route) => {
-    try {
-      const body = (await route.json()) as {
-        path?: string
-        op?: 'replace_block' | 'insert_block' | 'delete_block' | 'patch_block'
-        blockId?: string
-        afterBlockId?: string
-        markdown?: string
-        plugin?: string
-        data?: Record<string, unknown>
-        replace?: boolean
-        version?: unknown
+    await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
+      try {
+        const body = (await route.json()) as {
+          path?: string
+          op?: 'replace_block' | 'insert_block' | 'delete_block' | 'patch_block'
+          blockId?: string
+          afterBlockId?: string
+          markdown?: string
+          plugin?: string
+          data?: Record<string, unknown>
+          replace?: boolean
+          version?: unknown
+        }
+        const path = String(body?.path ?? '')
+        const version = typeof body?.version === 'number' && Number.isInteger(body.version) ? body.version : undefined
+        if (!body?.op) {
+          route.send(400, { error: 'op is required' })
+          return
+        }
+        route.send(
+          200,
+          await db.mutateContentBlock(
+            path,
+            {
+              op: body.op,
+              blockId: body.blockId,
+              afterBlockId: body.afterBlockId,
+              markdown: body.markdown,
+              plugin: body.plugin,
+              data: body.data,
+              replace: body.replace,
+            },
+            version,
+          ),
+        )
+      } catch (error) {
+        if (error instanceof EditorContentConflictError) {
+          route.send(409, {
+            error: error.message,
+            code: error.code,
+            expectedVersion: error.expectedVersion,
+            actualVersion: error.actualVersion,
+            ...(error.detail?.serverBody !== undefined ? { serverValue: error.detail.serverBody } : {}),
+            ...(error.detail?.serverDoc !== undefined ? { serverDoc: error.detail.serverDoc } : {}),
+          })
+          return
+        }
+        route.send(400, { error: String(error) })
       }
-      const path = String(body?.path ?? '')
-      const version = typeof body?.version === 'number' && Number.isInteger(body.version) ? body.version : undefined
-      if (!body?.op) {
-        route.send(400, { error: 'op is required' })
-        return
-      }
-      route.send(
-        200,
-        await db.mutateContentBlock(
-          path,
-          {
-            op: body.op,
-            blockId: body.blockId,
-            afterBlockId: body.afterBlockId,
-            markdown: body.markdown,
-            plugin: body.plugin,
-            data: body.data,
-            replace: body.replace,
-          },
-          version,
-        ),
-      )
-    } catch (error) {
-      if (error instanceof EditorContentConflictError) {
-        route.send(409, {
-          error: error.message,
-          code: error.code,
-          expectedVersion: error.expectedVersion,
-          actualVersion: error.actualVersion,
-          ...(error.detail?.serverBody !== undefined ? { serverValue: error.detail.serverBody } : {}),
-          ...(error.detail?.serverDoc !== undefined ? { serverDoc: error.detail.serverDoc } : {}),
-        })
-        return
-      }
-      route.send(400, { error: String(error) })
-    }
+    })
   })
 
   ctx.http.route('POST', '/api/db/update', async (route) => {
-    try {
-      const body = (await route.json()) as { path?: string; content?: unknown }
-      route.send(200, await db.update(String(body?.path ?? ''), body?.content))
-    } catch (error) {
-      route.send(400, { error: String(error) })
-    }
+    await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
+      try {
+        const body = (await route.json()) as { path?: string; content?: unknown }
+        route.send(200, await db.update(String(body?.path ?? ''), body?.content))
+      } catch (error) {
+        route.send(400, { error: String(error) })
+      }
+    })
   })
 
   ctx.http.route('GET', '/api/db/pages/:id/revisions', async (route) => {
@@ -563,103 +571,115 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
   })
 
   ctx.http.route('POST', '/api/db/pages/:id/revisions/:revId/restore', async (route) => {
-    await sendDatabaseRoute(route, () => {
-      const revId = Number(route.params.revId)
-      if (!Number.isInteger(revId) || revId <= 0) throw new Error('invalid revision id')
-      return db.restorePageRevision(decodeURIComponent(String(route.params.id ?? '')), revId)
-    })
+    await runWithOriginClientId(extractOriginClientId(route.req?.headers), () =>
+      sendDatabaseRoute(route, () => {
+        const revId = Number(route.params.revId)
+        if (!Number.isInteger(revId) || revId <= 0) throw new Error('invalid revision id')
+        return db.restorePageRevision(decodeURIComponent(String(route.params.id ?? '')), revId)
+      }),
+    )
   })
 
   ctx.http.route('POST', '/api/db/batch-update', async (route) => {
-    try {
-      const body = (await route.json()) as {
-        path?: string
-        ids?: string[]
-        viewId?: string
-        view_id?: string
-        filter?: Record<string, unknown>
-        q?: string
-        fields?: Record<string, unknown>
-        updates?: Array<{ id: string; fields: Record<string, unknown> }>
-        dryRun?: boolean
-        dry_run?: boolean
-        maxRecords?: number
-        max_records?: number
+    await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
+      try {
+        const body = (await route.json()) as {
+          path?: string
+          ids?: string[]
+          viewId?: string
+          view_id?: string
+          filter?: Record<string, unknown>
+          q?: string
+          fields?: Record<string, unknown>
+          updates?: Array<{ id: string; fields: Record<string, unknown> }>
+          dryRun?: boolean
+          dry_run?: boolean
+          maxRecords?: number
+          max_records?: number
+        }
+        route.send(
+          200,
+          await db.batchUpdate(String(body?.path ?? ''), {
+            ids: body?.ids,
+            viewId: body?.viewId ?? body?.view_id,
+            filter: body?.filter,
+            q: body?.q,
+            fields: body?.fields,
+            updates: body?.updates,
+            dryRun: body?.dryRun ?? body?.dry_run,
+            maxRecords: body?.maxRecords ?? body?.max_records,
+          }),
+        )
+      } catch (error) {
+        route.send(400, { error: String(error) })
       }
-      route.send(
-        200,
-        await db.batchUpdate(String(body?.path ?? ''), {
-          ids: body?.ids,
-          viewId: body?.viewId ?? body?.view_id,
-          filter: body?.filter,
-          q: body?.q,
-          fields: body?.fields,
-          updates: body?.updates,
-          dryRun: body?.dryRun ?? body?.dry_run,
-          maxRecords: body?.maxRecords ?? body?.max_records,
-        }),
-      )
-    } catch (error) {
-      route.send(400, { error: String(error) })
-    }
+    })
   })
 
   ctx.http.route('POST', '/api/db/create', async (route) => {
-    try {
-      const body = (await route.json()) as {
-        path?: string
-        records?: unknown
-        content?: unknown
-        scope?: 'personal' | 'workspace' | 'shared' | 'local'
+    await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
+      try {
+        const body = (await route.json()) as {
+          path?: string
+          records?: unknown
+          content?: unknown
+          scope?: 'personal' | 'workspace' | 'shared' | 'local'
+        }
+        const scope =
+          body?.scope === 'workspace' ? 'workspace' : body?.scope === 'shared' ? 'shared' : body?.scope === 'local' ? 'local' : 'personal'
+        const created = await db.create(String(body?.path ?? ''), body?.records ?? body?.content, {
+          scope: activeDataLocation() === 'device' && scope !== 'shared' ? 'local' : scope,
+        })
+        route.send(200, created)
+      } catch (error) {
+        route.send(400, { error: String(error) })
       }
-      const scope =
-        body?.scope === 'workspace' ? 'workspace' : body?.scope === 'shared' ? 'shared' : body?.scope === 'local' ? 'local' : 'personal'
-      const created = await db.create(String(body?.path ?? ''), body?.records ?? body?.content, {
-        scope: activeDataLocation() === 'device' && scope !== 'shared' ? 'local' : scope,
-      })
-      route.send(200, created)
-    } catch (error) {
-      route.send(400, { error: String(error) })
-    }
+    })
   })
 
   ctx.http.route('POST', '/api/db/duplicate', async (route) => {
-    try {
-      const body = (await route.json()) as {
-        path?: string
-        scope?: 'personal' | 'workspace' | 'local'
-        title?: string
+    await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
+      try {
+        const body = (await route.json()) as {
+          path?: string
+          scope?: 'personal' | 'workspace' | 'local'
+          title?: string
+        }
+        const requestedScope =
+          body?.scope === 'workspace' ? 'workspace' : body?.scope === 'local' ? 'local' : 'personal'
+        const effectiveScope = activeDataLocation() === 'device' ? 'local' : requestedScope
+        const duplicated = await db.duplicate(String(body?.path ?? ''), {
+          scope: effectiveScope,
+          ...(typeof body?.title === 'string' && body.title.trim() ? { title: body.title.trim() } : {}),
+        })
+        route.send(200, duplicated)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        route.send(message.includes('permission denied') ? 403 : 400, { error: message })
       }
-      const requestedScope =
-        body?.scope === 'workspace' ? 'workspace' : body?.scope === 'local' ? 'local' : 'personal'
-      const effectiveScope = activeDataLocation() === 'device' ? 'local' : requestedScope
-      const duplicated = await db.duplicate(String(body?.path ?? ''), {
-        scope: effectiveScope,
-        ...(typeof body?.title === 'string' && body.title.trim() ? { title: body.title.trim() } : {}),
-      })
-      route.send(200, duplicated)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      route.send(message.includes('permission denied') ? 403 : 400, { error: message })
-    }
+    })
   })
 
   ctx.http.route('POST', '/api/db/delete', async (route) => {
-    try {
-      const body = (await route.json()) as { path?: string; ids?: unknown; q?: unknown; filter?: unknown; purge?: unknown }
-      route.send(200, await db.remove(String(body?.path ?? ''), asDeleteQuery((body ?? {}) as Record<string, unknown>)))
-    } catch (error) {
-      route.send(400, { error: String(error) })
-    }
+    await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
+      try {
+        const body = (await route.json()) as { path?: string; ids?: unknown; q?: unknown; filter?: unknown; purge?: unknown }
+        route.send(200, await db.remove(String(body?.path ?? ''), asDeleteQuery((body ?? {}) as Record<string, unknown>)))
+      } catch (error) {
+        route.send(400, { error: String(error) })
+      }
+    })
   })
 
   ctx.http.route('POST', '/api/db/restore', async (route) => {
-    try {
-      const body = (await route.json()) as { path?: string; ids?: unknown; q?: unknown; filter?: unknown }
-      route.send(200, await db.restore(String(body?.path ?? ''), asDeleteQuery((body ?? {}) as Record<string, unknown>)))
-    } catch (error) {
-      route.send(400, { error: String(error) })
-    }
+    await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
+      try {
+        const body = (await route.json()) as { path?: string; ids?: unknown; q?: unknown; filter?: unknown }
+        route.send(200, await db.restore(String(body?.path ?? ''), asDeleteQuery((body ?? {}) as Record<string, unknown>)))
+      } catch (error) {
+        route.send(400, { error: String(error) })
+      }
+    })
   })
 
   ctx.http.route('GET', '/api/db/trash', async (route) => {
@@ -667,31 +687,35 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
   })
 
   ctx.http.route('POST', '/api/page/sandbox/patch', async (route) => {
-    try {
-      const body = (await route.json()) as { path?: string; tagId?: string; values?: unknown }
-      route.send(200, await db.patchTagSandbox(String(body?.path ?? ''), String(body?.tagId ?? ''), body?.values))
-    } catch (error) {
-      route.send(400, { error: String(error) })
-    }
+    await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
+      try {
+        const body = (await route.json()) as { path?: string; tagId?: string; values?: unknown }
+        route.send(200, await db.patchTagSandbox(String(body?.path ?? ''), String(body?.tagId ?? ''), body?.values))
+      } catch (error) {
+        route.send(400, { error: String(error) })
+      }
+    })
   })
 
   ctx.http.route('POST', '/api/db/action', async (route) => {
-    let path = ''
-    let action = ''
-    try {
-      const body = (await route.json()) as { path?: string; action?: string; args?: unknown }
-      path = String(body?.path ?? '')
-      action = String(body?.action ?? '')
-      const extra =
-        body?.args && typeof body.args === 'object' && !Array.isArray(body.args)
-          ? (body.args as Record<string, unknown>)
-          : undefined
-      route.send(200, await db.action(path, action, extra))
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      ctx.logger('database').warn(`action ${action || '(none)'} ${path || '(none)'}: ${message}`)
-      route.send(400, { error: String(error) })
-    }
+    await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
+      let path = ''
+      let action = ''
+      try {
+        const body = (await route.json()) as { path?: string; action?: string; args?: unknown }
+        path = String(body?.path ?? '')
+        action = String(body?.action ?? '')
+        const extra =
+          body?.args && typeof body.args === 'object' && !Array.isArray(body.args)
+            ? (body.args as Record<string, unknown>)
+            : undefined
+        route.send(200, await db.action(path, action, extra))
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        ctx.logger('database').warn(`action ${action || '(none)'} ${path || '(none)'}: ${message}`)
+        route.send(400, { error: String(error) })
+      }
+    })
   })
 
   ctx.http.route('POST', '/api/db/tool', async (route) => {

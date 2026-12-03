@@ -41,6 +41,45 @@ export function artifactMime(name: string) {
       return 'image/webp'
     case '.svg':
       return 'image/svg+xml'
+    case '.txt':
+    case '.log':
+      return 'text/plain; charset=utf-8'
+    case '.md':
+    case '.markdown':
+      return 'text/markdown; charset=utf-8'
+    case '.json':
+      return 'application/json; charset=utf-8'
+    case '.csv':
+      return 'text/csv; charset=utf-8'
+    case '.xml':
+      return 'application/xml; charset=utf-8'
+    case '.html':
+    case '.htm':
+      return 'text/html; charset=utf-8'
+    case '.css':
+      return 'text/css; charset=utf-8'
+    case '.js':
+    case '.mjs':
+      return 'application/javascript; charset=utf-8'
+    case '.yaml':
+    case '.yml':
+      return 'text/yaml; charset=utf-8'
+    case '.pdf':
+      return 'application/pdf'
+    case '.mp3':
+      return 'audio/mpeg'
+    case '.wav':
+      return 'audio/wav'
+    case '.ogg':
+      return 'audio/ogg'
+    case '.m4a':
+      return 'audio/mp4'
+    case '.mp4':
+      return 'video/mp4'
+    case '.webm':
+      return 'video/webm'
+    case '.mov':
+      return 'video/quicktime'
     default:
       return 'application/octet-stream'
   }
@@ -189,12 +228,36 @@ export async function ingestSessionImages(options: {
 /** 解析并校验 artifact 文件路径；非法或穿越返回 null。 */
 export function resolveArtifactFile(sessionId: string, name: string, baseDir = dataHome()) {
   if (!sessionId || !name) return null
+  if (sessionId.includes('/') || sessionId.includes('\\') || sessionId.includes('..')) return null
   if (name.includes('/') || name.includes('\\') || name.includes('..')) return null
   if (!/^[\w.\-]+$/.test(name)) return null
   const dir = artifactsDir(sessionId, baseDir)
   const full = join(dir, name)
   if (relative(dir, full).startsWith('..')) return null
   return full
+}
+
+const ARTIFACT_URL_RE = /^\/api\/agents\/([^/?#]+)\/artifacts\/([^/?#]+)(?:[?#].*)?$/
+
+/** 从 `/api/agents/:id/artifacts/:name` URL 解析 `{ sessionId, name }`，非法或穿越返回 null。 */
+export function parseArtifactUrl(url: string): { sessionId: string; name: string } | null {
+  const match = ARTIFACT_URL_RE.exec(String(url ?? '').trim())
+  if (!match) return null
+  try {
+    const sessionId = decodeURIComponent(match[1]!)
+    const name = decodeURIComponent(match[2]!)
+    if (!sessionId || !name) return null
+    if (sessionId.includes('/') || sessionId.includes('\\') || sessionId.includes('..')) return null
+    if (name.includes('/') || name.includes('\\') || name.includes('..') || !/^[\w.\-]+$/.test(name)) return null
+    return { sessionId, name }
+  } catch {
+    return null
+  }
+}
+
+export function isVisionArtifactUrl(url: string): boolean {
+  const parsed = parseArtifactUrl(url)
+  return Boolean(parsed && isVisionImagePath(parsed.name))
 }
 
 const PASTE_DATA_URL = /^data:(image\/(?:png|jpe?g|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$/i
@@ -220,7 +283,7 @@ function decodePastedDataUrl(url: string): { mime: string; data: Buffer } | null
   }
 }
 
-/** 把对话里粘贴的 data URL 写到 `.biu/artifacts/<sessionId>/`（提供 blob 时走 BlobStorePort），返回带本机 path 的条目。 */
+/** 把对话里粘贴的 data URL 写到 `.biu/artifacts/<sessionId>/`（提供 blob 时走 BlobStorePort），返回带 artifact URL 与本机 path 的条目。 */
 export async function persistPastedImages(
   sessionId: string,
   images: Array<{ name?: string; mime?: string; url?: string }>,
@@ -259,7 +322,7 @@ export async function persistPastedImages(
     out.push({
       name,
       mime: decoded.mime,
-      url: String(item.url),
+      url: `/api/agents/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(name)}`,
       path: dest,
     })
   }

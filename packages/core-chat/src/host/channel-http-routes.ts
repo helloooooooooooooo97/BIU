@@ -12,6 +12,7 @@ import type {
   GroupChannelKind,
 } from '../shared/channel-types.ts'
 import { normalizeAgentContextMode, type ChannelLlmResolver } from './channel-types.ts'
+import { IMMUTABLE_PRIVATE_CACHE_CONTROL, sendBinaryResponse } from './binary-http.ts'
 import type { ChannelService } from './channels.ts'
 
 export function createChannelLlmResolver(
@@ -285,17 +286,16 @@ export function registerChannelHttpRoutes(ctx: Context, service: ChannelService)
     try {
       const file = await service.readUploadAsync(route.params.id, decodeURIComponent(route.params.fileId))
       if (!file) return route.send(404, { error: 'unknown attachment' })
-      if (route.res.headersSent) return
-      const disposition = file.mime.startsWith('image/')
-        ? 'inline'
-        : `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`
-      route.res.writeHead(200, {
-        'content-type': file.mime,
-        'content-disposition': disposition,
-        'cache-control': 'private, max-age=3600',
-        'content-length': file.data.byteLength,
+      const disposition =
+        file.mime.startsWith('image/') || file.mime.startsWith('audio/') || file.mime.startsWith('video/')
+          ? 'inline'
+          : `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`
+      await sendBinaryResponse(route, {
+        data: file.data,
+        contentType: file.mime,
+        contentDisposition: disposition,
+        cacheControl: IMMUTABLE_PRIVATE_CACHE_CONTROL,
       })
-      route.res.end(file.data)
     } catch (error) {
       sendError(route, error)
     }

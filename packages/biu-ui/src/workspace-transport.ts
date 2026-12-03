@@ -152,6 +152,10 @@ export function updateWorkspaceAssetTicket(ticket: AssetTicket | null): void {
 }
 
 export function resetWorkspaceEndpoint(): void {
+  if (ticketRefreshTimer) {
+    clearInterval(ticketRefreshTimer)
+    ticketRefreshTimer = null
+  }
   setWorkspaceEndpoint(DEFAULT_ENDPOINT)
 }
 
@@ -324,10 +328,46 @@ function isCloudEndpoint(ep: WorkspaceEndpoint = activeEndpoint): boolean {
   return ep.mode === 'cloud' && Boolean(ep.origin)
 }
 
+function normalizeNonTicketSearch(url: URL): string {
+  const entries: Array<[string, string]> = []
+  url.searchParams.forEach((value, key) => {
+    if (key === 'uid' || key === 'exp' || key === 'sig') return
+    entries.push([key, value])
+  })
+  entries.sort((a, b) => (a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0])))
+  return entries.map(([k, v]) => `${k}=${v}`).join('&')
+}
+
+function isLoadedImageElement(el: Element): boolean {
+  if (typeof HTMLImageElement !== 'undefined') {
+    return el instanceof HTMLImageElement && el.complete && el.naturalWidth > 0
+  }
+  const candidate = el as unknown as { complete?: unknown; naturalWidth?: unknown }
+  return (
+    el.tagName?.toUpperCase() === 'IMG' &&
+    candidate.complete === true &&
+    typeof candidate.naturalWidth === 'number' &&
+    candidate.naturalWidth > 0
+  )
+}
+
+function isSameSignedAssetTarget(current: string, next: string): boolean {
+  if (!/^https?:\/\//i.test(current) || !/^https?:\/\//i.test(next)) return false
+  try {
+    const curUrl = new URL(current)
+    const nextUrl = new URL(next)
+    if (curUrl.origin !== nextUrl.origin || curUrl.pathname !== nextUrl.pathname) return false
+    return normalizeNonTicketSearch(curUrl) === normalizeNonTicketSearch(nextUrl)
+  } catch {
+    return false
+  }
+}
+
 /**
  * Rewrite relative asset `src` / `href` attributes on DOM elements (`<img>`, `<video>`, `<audio>`,
  * `<source>`, `<a>`) to direct signed cloud URLs, tracking the original logical path so ticket
- * rotations can re-sign live elements transparently.
+ * rotations can re-sign live elements transparently without busting immutable browser cache for
+ * already-loaded `<img>` elements.
  */
 export function rewriteElementAssetUrls(root: { querySelectorAll?: (selector: string) => Iterable<Element> } | Element): void {
   if (!isCloudEndpoint()) return
@@ -337,6 +377,9 @@ export function rewriteElementAssetUrls(root: { querySelectorAll?: (selector: st
     if (!isSignedAssetPath(logical)) return
     const next = resolveAssetUrl(logical)
     if (next === current) return
+    if (attr === 'src' && isLoadedImageElement(el) && isSameSignedAssetTarget(current, next)) {
+      return
+    }
     if (!el.hasAttribute(logicalAttr)) el.setAttribute(logicalAttr, logical)
     el.setAttribute(attr, next)
   }
@@ -513,14 +556,40 @@ function localControlHeaders(): Record<string, string> {
   return headers
 }
 
+const INITIAL_ASSET_TICKET_TIMEOUT_MS = 1500
+
+async function fetchAssetTicket(
+  origin: string,
+  workspaceId: string,
+  token?: string,
+): Promise<AssetTicket | null> {
+  const cleanOrigin = origin.replace(/\/+$/, '')
+  if (!cleanOrigin) return null
+  try {
+    const tRes = await globalThis.fetch(`${cleanOrigin}/api/asset-ticket`, {
+      credentials: 'omit',
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(workspaceId ? { 'X-Biu-Workspace-Id': workspaceId } : {}),
+      },
+    })
+    if (!tRes.ok) return null
+    const ticket = (await tRes.json()) as AssetTicket
+    return ticket?.sig && ticket?.exp ? ticket : null
+  } catch {
+    return null
+  }
+}
+
 /**
  * Fetch active workspace endpoint from local desktop host (`/api/account/cloud/endpoint`).
- * If active workspace is cloud, immediately mints a short-lived asset ticket from the cloud origin
- * and schedules automatic renewal every 10 minutes.
+ * If active workspace is cloud, mints a short-lived asset ticket from the cloud origin before
+ * notifying DOM observers (bounded by a short timeout) so initial `<img>` tags do not fire 401
+ * unauthenticated requests, and schedules automatic renewal every 10 minutes.
  */
 export async function syncWorkspaceEndpoint(
   workspaceId = '',
-  opts?: { force?: boolean },
+  opts?: { force?: boolean; ticketTimeoutMs?: number },
 ): Promise<WorkspaceEndpoint> {
   const effectiveWorkspaceId = workspaceId.trim() || readActiveWorkspaceId()
   const token = readAccountToken()
@@ -552,34 +621,42 @@ export async function syncWorkspaceEndpoint(
       }
       if (seq !== endpointSyncSeq) return getWorkspaceEndpoint()
       if (data.mode === 'cloud' && data.origin && data.workspaceId) {
+        const ticketTimeoutMs = opts?.ticketTimeoutMs ?? INITIAL_ASSET_TICKET_TIMEOUT_MS
+        const ticketPromise = fetchAssetTicket(data.origin, data.workspaceId, data.token)
+        let timeoutHandle: ReturnType<typeof setTimeout> | null = null
+        let settledBeforeTimeout = false
+        const initialTicket = await Promise.race([
+          ticketPromise.then((ticket) => {
+            settledBeforeTimeout = true
+            return ticket
+          }),
+          new Promise<null>((resolve) => {
+            timeoutHandle = setTimeout(() => resolve(null), ticketTimeoutMs)
+          }),
+        ])
+        if (timeoutHandle) clearTimeout(timeoutHandle)
+        if (seq !== endpointSyncSeq) return getWorkspaceEndpoint()
         setWorkspaceEndpoint({
           mode: 'cloud',
           origin: data.origin,
           workspaceId: data.workspaceId,
           token: data.token,
-          assetTicket: null,
+          assetTicket: initialTicket,
         })
+        if (!settledBeforeTimeout) {
+          void ticketPromise.then((lateTicket) => {
+            if (seq !== endpointSyncSeq || !lateTicket) return
+            updateWorkspaceAssetTicket(lateTicket)
+          })
+        }
         const refreshTicket = async () => {
+          if (seq !== endpointSyncSeq) return
           const ep = getWorkspaceEndpoint()
           if (ep.mode !== 'cloud' || !ep.origin) return
-          try {
-            const tRes = await globalThis.fetch(`${ep.origin}/api/asset-ticket`, {
-              credentials: 'omit',
-              headers: {
-                ...(ep.token ? { Authorization: `Bearer ${ep.token}` } : {}),
-                ...(ep.workspaceId ? { 'X-Biu-Workspace-Id': ep.workspaceId } : {}),
-              },
-            })
-            if (tRes.ok) {
-              const ticket = (await tRes.json()) as AssetTicket
-              if (ticket?.sig && ticket?.exp) updateWorkspaceAssetTicket(ticket)
-            }
-          } catch {
-            /* retry on next tick */
-          }
+          const ticket = await fetchAssetTicket(ep.origin, ep.workspaceId, ep.token)
+          if (seq !== endpointSyncSeq) return
+          if (ticket) updateWorkspaceAssetTicket(ticket)
         }
-        // Mint asset ticket in background so workspace API requests aren't delayed by a second round-trip.
-        void refreshTicket()
         ticketRefreshTimer = setInterval(() => {
           void refreshTicket()
         }, 10 * 60 * 1000)

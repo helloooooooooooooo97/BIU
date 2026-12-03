@@ -175,12 +175,31 @@ export function isSameProjectMeta(
   )
 }
 
+function tagsEqual(a?: string[], b?: string[]): boolean {
+  if (a === b) return true
+  const lenA = a?.length ?? 0
+  const lenB = b?.length ?? 0
+  if (lenA !== lenB) return false
+  for (let i = 0; i < lenA; i += 1) {
+    if (a![i] !== b![i]) return false
+  }
+  return true
+}
+
+function jsonOptionalEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (a == null && b == null) return true
+  if (a == null || b == null) return false
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
 export function sessionsEqual(a: SessionListItem[], b: SessionListItem[]): boolean {
   if (a === b) return true
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) {
     const left = a[i]!
     const right = b[i]!
+    if (left === right) continue
     if (
       left.id !== right.id ||
       left.title !== right.title ||
@@ -194,9 +213,9 @@ export function sessionsEqual(a: SessionListItem[], b: SessionListItem[]): boole
       left.mascot?.eye !== right.mascot?.eye ||
       Boolean(left.busy) !== Boolean(right.busy) ||
       Boolean(left.pinned) !== Boolean(right.pinned) ||
-      (left.tag?.tags ?? []).join('\0') !== (right.tag?.tags ?? []).join('\0') ||
-      JSON.stringify(left.inspector ?? null) !== JSON.stringify(right.inspector ?? null) ||
-      JSON.stringify(left.goal ?? null) !== JSON.stringify(right.goal ?? null)
+      !tagsEqual(left.tag?.tags, right.tag?.tags) ||
+      !jsonOptionalEqual(left.inspector, right.inspector) ||
+      !jsonOptionalEqual(left.goal, right.goal)
     ) {
       return false
     }

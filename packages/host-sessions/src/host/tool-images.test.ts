@@ -253,3 +253,39 @@ test('liftToolImages reads session artifacts, CAS/named DB assets, and channel u
     assert.equal(parts[1]?.image_url?.url, DATA_URL)
   }
 })
+
+test('liftToolImages hydrates user message artifact URLs from disk and drops missing or svg artifacts', async () => {
+  const baseDir = await mkdtemp(join(tmpdir(), 'biu-lift-user-'))
+  const dir = artifactsDir('sess-u1', baseDir)
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'shot.png'), TINY_PNG)
+  await writeFile(join(dir, 'fake.png'), Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'))
+
+  const messages: LlmMessage[] = [
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: '看看这张图' },
+        { type: 'image_url', image_url: { url: '/api/agents/sess-u1/artifacts/shot.png' } },
+        { type: 'image_url', image_url: { url: '/api/agents/sess-u1/artifacts/fake.png' } },
+        { type: 'image_url', image_url: { url: '/api/agents/sess-u1/artifacts/missing.png' } },
+      ],
+    },
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: '图删了' },
+        { type: 'image_url', image_url: { url: '/api/agents/sess-u1/artifacts/missing.png' } },
+      ],
+    },
+  ]
+
+  const lifted = await liftToolImages(messages, 'sess-u1', { baseDir })
+  const firstParts = lifted[0]?.content as Array<{ type: string; text?: string; image_url?: { url: string } }>
+  assert.equal(Array.isArray(firstParts), true)
+  assert.equal(firstParts.length, 2)
+  assert.equal(firstParts[0]?.text, '看看这张图')
+  assert.equal(firstParts[1]?.image_url?.url, DATA_URL)
+  // 缺失图不会把相对路径漏给 LLM，退回纯文本
+  assert.equal(lifted[1]?.content, '图删了')
+})

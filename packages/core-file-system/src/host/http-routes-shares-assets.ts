@@ -1,4 +1,7 @@
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import type { IncomingMessage } from 'node:http'
+import { constants as zlibConstants, createBrotliCompress, createGzip } from 'node:zlib'
 import type { RouteContext } from '@biu/types/http'
 import type { Context } from 'cordis'
 import {
@@ -31,7 +34,16 @@ import { buildShareSnapshot, computeViewPublicStats, parseViewShareRecordId } fr
 import { publicShareUrl } from './share-origin.ts'
 import { readSharePluginWebJsAsync, zipSharePluginSourceAsync } from './share-plugin-pack.ts'
 import type { SharesStore } from './shares-store.ts'
-import { matchesHttpEtag, splitPath, type DatabaseHttpRouteContext } from './http-routes-shared.ts'
+import {
+  ASSET_COMPRESS_MIN_BYTES,
+  encodeAssetPayloadAsync,
+  isCompressibleAssetType,
+  matchesHttpEtag,
+  mergeVaryHeader,
+  negotiateAssetEncoding,
+  splitPath,
+  type DatabaseHttpRouteContext,
+} from './http-routes-shared.ts'
 
 function parseByteRange(
   rangeHeader: string | string[] | undefined,
@@ -61,13 +73,21 @@ function parseByteRange(
   return { start, end }
 }
 
+const MAX_BUFFERED_ASSET_COMPRESS_BYTES = 4 * 1024 * 1024
+
+function destroyReadableStream(stream: NodeJS.ReadableStream) {
+  if ('destroy' in stream && typeof (stream as { destroy?: unknown }).destroy === 'function') {
+    ;(stream as NodeJS.ReadableStream & { destroy: () => void }).destroy()
+  }
+}
+
 async function sendOpenedAsset(
   route: { req: IncomingMessage; res: import('node:http').ServerResponse },
   asset: OpenedAsset,
   baseHeaders: Record<string, string>,
 ): Promise<void> {
   const quotedEtag = `"${asset.etag}"`
-  if (matchesHttpEtag(route.req.headers['if-none-match'], quotedEtag)) {
+  if (asset.kind === 'not-modified' || matchesHttpEtag(route.req.headers['if-none-match'], quotedEtag)) {
     route.res.writeHead(304, {
       ...baseHeaders,
       etag: quotedEtag,
@@ -90,6 +110,87 @@ async function sendOpenedAsset(
   const start = range ? range.start : 0
   const end = range ? range.end : Math.max(0, asset.size - 1)
   const contentLength = asset.size === 0 ? 0 : end - start + 1
+  const acceptEncoding = route.req.headers['accept-encoding']
+  const wantCompress =
+    !isPartial &&
+    asset.size >= ASSET_COMPRESS_MIN_BYTES &&
+    isCompressibleAssetType(asset.type) &&
+    negotiateAssetEncoding(acceptEncoding) !== null
+
+  if (wantCompress && (asset.kind === 'buffer' || asset.size <= MAX_BUFFERED_ASSET_COMPRESS_BYTES)) {
+    const rawBuf = asset.kind === 'buffer' ? asset.bytes : await readFile(asset.filePath)
+    const { body: outBuf, encoding } = await encodeAssetPayloadAsync(rawBuf, asset.type, acceptEncoding, {
+      cacheKey: `asset:${asset.etag}`,
+    })
+    const headers: Record<string, string> = {
+      ...baseHeaders,
+      'content-type': asset.type,
+      'content-length': String(outBuf.length),
+      'accept-ranges': 'bytes',
+      etag: quotedEtag,
+      ...(encoding
+        ? {
+            'content-encoding': encoding,
+            vary: mergeVaryHeader(baseHeaders.vary ?? baseHeaders.Vary, 'Accept-Encoding'),
+          }
+        : {}),
+    }
+    route.res.writeHead(200, headers)
+    route.res.end(outBuf)
+    return
+  }
+
+  const canPipe = typeof route.res.on === 'function' && typeof route.res.write === 'function'
+  if (wantCompress && asset.kind === 'file' && canPipe) {
+    const encoding = negotiateAssetEncoding(acceptEncoding)!
+    const headers: Record<string, string> = {
+      ...baseHeaders,
+      'content-type': asset.type,
+      'content-encoding': encoding,
+      vary: mergeVaryHeader(baseHeaders.vary ?? baseHeaders.Vary, 'Accept-Encoding'),
+      'accept-ranges': 'bytes',
+      etag: quotedEtag,
+    }
+    route.res.writeHead(200, headers)
+    await new Promise<void>((resolve, reject) => {
+      const stream = asset.createStream()
+      const compressor =
+        encoding === 'br'
+          ? createBrotliCompress({
+              params: {
+                [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+                [zlibConstants.BROTLI_PARAM_QUALITY]: 3,
+              },
+            })
+          : createGzip({ level: 5 })
+      let settled = false
+      const done = (err?: Error) => {
+        if (settled) return
+        settled = true
+        if (err) reject(err)
+        else resolve()
+      }
+      const onErr = (err: Error) => {
+        destroyReadableStream(stream)
+        compressor.destroy()
+        if (!route.res.writableEnded) route.res.destroy(err)
+        done(err)
+      }
+      stream.on('error', onErr)
+      compressor.on('error', onErr)
+      route.res.on('close', () => {
+        if (!route.res.writableFinished) {
+          destroyReadableStream(stream)
+          compressor.destroy()
+        }
+        done()
+      })
+      route.res.on('finish', () => done())
+      stream.pipe(compressor).pipe(route.res)
+    })
+    return
+  }
+
   const headers: Record<string, string> = {
     ...baseHeaders,
     'content-type': asset.type,
@@ -108,7 +209,6 @@ async function sendOpenedAsset(
     route.res.end(slice)
     return
   }
-  const canPipe = typeof route.res.on === 'function' && typeof route.res.write === 'function'
   if (!canPipe) {
     const chunks: Buffer[] = []
     await new Promise<void>((resolve, reject) => {
@@ -122,12 +222,23 @@ async function sendOpenedAsset(
   }
   await new Promise<void>((resolve, reject) => {
     const stream = asset.createStream(isPartial ? { start, end } : undefined)
+    let settled = false
+    const done = (err?: Error) => {
+      if (settled) return
+      settled = true
+      if (err) reject(err)
+      else resolve()
+    }
     stream.on('error', (err) => {
+      destroyReadableStream(stream)
       if (!route.res.writableEnded) route.res.destroy(err)
-      reject(err)
+      done(err)
     })
-    route.res.on('close', () => resolve())
-    route.res.on('finish', () => resolve())
+    route.res.on('close', () => {
+      if (!route.res.writableFinished) destroyReadableStream(stream)
+      done()
+    })
+    route.res.on('finish', () => done())
     stream.pipe(route.res)
   })
 }
@@ -601,7 +712,9 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
         route.send(404, { error: 'not found' })
         return
       }
-      const opened = await assets.openAny(name)
+      const opened = await assets.openAny(name, {
+        matchesEtag: (etag) => matchesHttpEtag(route.req.headers['if-none-match'], etag),
+      })
       await sendOpenedAsset(route, opened, {
         'cache-control': isHashedAssetName(name) ? 'public, max-age=31536000, immutable' : 'private, no-cache',
       })
@@ -669,12 +782,32 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
         route.send(404, { error: 'not found' })
         return
       }
-      route.res.writeHead(200, {
-        'content-type': 'text/javascript; charset=utf-8',
-        'cache-control': 'no-store',
+      const rawBuf = Buffer.from(body, 'utf8')
+      const etag = `"${createHash('sha256').update(rawBuf).digest('hex').slice(0, 24)}"`
+      const baseHeaders: Record<string, string> = {
+        'cache-control': 'public, max-age=300',
+        etag,
         'Access-Control-Allow-Origin': '*',
+      }
+      if (matchesHttpEtag(route.req.headers['if-none-match'], etag)) {
+        route.res.writeHead(304, baseHeaders)
+        route.res.end()
+        return
+      }
+      const contentType = 'text/javascript; charset=utf-8'
+      const { body: outBuf, encoding } = await encodeAssetPayloadAsync(
+        rawBuf,
+        contentType,
+        route.req.headers['accept-encoding'],
+        { cacheKey: `share-plugin:${id}:${etag}` },
+      )
+      route.res.writeHead(200, {
+        ...baseHeaders,
+        'content-type': contentType,
+        'content-length': String(outBuf.length),
+        ...(encoding ? { 'content-encoding': encoding, vary: 'Accept-Encoding' } : {}),
       })
-      route.res.end(body)
+      route.res.end(outBuf)
     } catch {
       route.send(404, { error: 'not found' })
     }
@@ -720,7 +853,9 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
       const path = route.query.get('path') || String(route.req.headers['x-biu-resource-path'] ?? '')
       if (path) await db.requireAssetForPath(name, path, 'resource:read')
       else db.requireAsset(name, 'resource:read')
-      const opened = await assets.openAny(name)
+      const opened = await assets.openAny(name, {
+        matchesEtag: (etag) => matchesHttpEtag(route.req.headers['if-none-match'], etag),
+      })
       const suggested = route.query.get('download')
       const inline = !suggested && (opened.type.startsWith('image/') || opened.type.startsWith('audio/') || opened.type.startsWith('video/'))
       await sendOpenedAsset(route, opened, {

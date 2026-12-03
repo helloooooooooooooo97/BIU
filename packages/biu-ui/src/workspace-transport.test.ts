@@ -13,6 +13,7 @@ import {
   resolveWsUrl,
   rewriteElementAssetUrls,
   setWorkspaceEndpoint,
+  subscribeWorkspaceEndpoint,
   syncWorkspaceEndpoint,
   updateWorkspaceAssetTicket,
 } from './workspace-transport.ts'
@@ -518,6 +519,242 @@ describe('WorkspaceTransport direct cloud routing', () => {
     ]
     for (const path of dataPlanePaths) {
       assert.equal(isHostControlPath(path), false, `data-plane route ${path} must NOT be classified as host control`)
+    }
+  })
+
+  it('mints initial asset ticket before notifying endpoint listeners so initial img rewrite never fires unauthenticated 401 URLs', async () => {
+    const exp1 = Date.now() + 60_000
+    const seenEndpoints: Array<{ mode: string; sig: string | null }> = []
+    const unsub = subscribeWorkspaceEndpoint((ep) => {
+      if (ep.mode === 'cloud') {
+        seenEndpoints.push({ mode: ep.mode, sig: ep.assetTicket?.sig ?? null })
+      }
+    })
+    const prevFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('/api/account/cloud/endpoint')) {
+        return new Response(
+          JSON.stringify({
+            mode: 'cloud',
+            origin: 'https://cloud.biu.example',
+            workspaceId: 'ws_no_401',
+            token: 'tok_cloud',
+          }),
+          { status: 200 },
+        )
+      }
+      if (url === 'https://cloud.biu.example/api/asset-ticket') {
+        return new Response(
+          JSON.stringify({ uid: 'acc_1', ws: 'ws_no_401', exp: exp1, sig: 'sig_initial' }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }) as typeof globalThis.fetch
+
+    try {
+      const ep = await syncWorkspaceEndpoint('ws_no_401')
+      assert.equal(ep.mode, 'cloud')
+      assert.equal(ep.assetTicket?.sig, 'sig_initial')
+      // Listeners only received the cloud endpoint ONCE, already carrying the valid assetTicket
+      assert.deepEqual(seenEndpoints, [{ mode: 'cloud', sig: 'sig_initial' }])
+      assert.equal(
+        resolveAssetUrl('/api/db/file/hero.png'),
+        `https://cloud.biu.example/api/db/file/hero.png?uid=acc_1&ws=ws_no_401&exp=${exp1}&sig=sig_initial`,
+      )
+    } finally {
+      unsub()
+      globalThis.fetch = prevFetch
+    }
+  })
+
+  it('bounds initial asset-ticket wait with timeout and applies late ticket when it arrives', async () => {
+    let releaseTicket!: () => void
+    const ticketGate = new Promise<void>((resolve) => {
+      releaseTicket = resolve
+    })
+    const expLate = Date.now() + 60_000
+    const prevFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('/api/account/cloud/endpoint')) {
+        return new Response(
+          JSON.stringify({
+            mode: 'cloud',
+            origin: 'https://cloud.biu.example',
+            workspaceId: 'ws_slow_ticket',
+            token: 'tok_cloud',
+          }),
+          { status: 200 },
+        )
+      }
+      if (url === 'https://cloud.biu.example/api/asset-ticket') {
+        await ticketGate
+        return new Response(
+          JSON.stringify({ uid: 'acc_1', ws: 'ws_slow_ticket', exp: expLate, sig: 'sig_late' }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }) as typeof globalThis.fetch
+
+    const lateUpdates: Array<string | null> = []
+    const unsub = subscribeWorkspaceEndpoint((ep) => {
+      if (ep.workspaceId === 'ws_slow_ticket') {
+        lateUpdates.push(ep.assetTicket?.sig ?? null)
+      }
+    })
+    try {
+      const ep = await syncWorkspaceEndpoint('ws_slow_ticket', { ticketTimeoutMs: 25 })
+      assert.equal(ep.mode, 'cloud')
+      assert.equal(ep.assetTicket, null)
+      assert.deepEqual(lateUpdates, [null])
+
+      releaseTicket()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      assert.deepEqual(lateUpdates, [null, 'sig_late'])
+    } finally {
+      unsub()
+      globalThis.fetch = prevFetch
+    }
+  })
+
+  it('preserves immutable browser cache for already-loaded img on periodic ticket rotation but rewrites unloaded/errored img or origin/workspace change', () => {
+    class FakeHTMLImageElement {
+      tagName = 'IMG'
+      complete: boolean
+      naturalWidth: number
+      writes = 0
+      private attrs: Map<string, string>
+      constructor(attrs: Record<string, string>, opts: { complete: boolean; naturalWidth: number }) {
+        this.attrs = new Map(Object.entries(attrs))
+        this.complete = opts.complete
+        this.naturalWidth = opts.naturalWidth
+      }
+      getAttribute(k: string) {
+        return this.attrs.get(k) ?? null
+      }
+      setAttribute(k: string, v: string) {
+        if (k === 'src') this.writes += 1
+        this.attrs.set(k, v)
+      }
+      hasAttribute(k: string) {
+        return this.attrs.has(k)
+      }
+    }
+
+    const prevImgCtor = (globalThis as { HTMLImageElement?: unknown }).HTMLImageElement
+    Object.defineProperty(globalThis, 'HTMLImageElement', {
+      configurable: true,
+      value: FakeHTMLImageElement,
+    })
+
+    try {
+      const loadedImg = new FakeHTMLImageElement(
+        { src: '/api/db/file/cached.png' },
+        { complete: true, naturalWidth: 640 },
+      )
+      const erroredImg = new FakeHTMLImageElement(
+        { src: '/api/db/file/broken.png' },
+        { complete: true, naturalWidth: 0 },
+      )
+      const pendingImg = new FakeHTMLImageElement(
+        { src: '/api/db/file/loading.png' },
+        { complete: false, naturalWidth: 0 },
+      )
+      const linkMap = new Map<string, string>([['href', '/api/doc/file/spec.pdf']])
+      const link = {
+        tagName: 'A',
+        getAttribute: (k: string) => linkMap.get(k) ?? null,
+        setAttribute: (k: string, v: string) => linkMap.set(k, v),
+        hasAttribute: (k: string) => linkMap.has(k),
+      } as unknown as Element
+
+      const root = {
+        querySelectorAll: () => [
+          loadedImg as unknown as Element,
+          erroredImg as unknown as Element,
+          pendingImg as unknown as Element,
+          link,
+        ],
+      }
+
+      const exp1 = Date.now() + 60_000
+      setWorkspaceEndpoint({
+        mode: 'cloud',
+        origin: 'https://cloud.biu.example',
+        workspaceId: 'ws_1',
+        token: 'tok',
+        assetTicket: { uid: 'acc_1', ws: 'ws_1', exp: exp1, sig: 'sig1' },
+      })
+      rewriteElementAssetUrls(root)
+      assert.equal(
+        loadedImg.getAttribute('src'),
+        `https://cloud.biu.example/api/db/file/cached.png?uid=acc_1&ws=ws_1&exp=${exp1}&sig=sig1`,
+      )
+      assert.equal(loadedImg.writes, 1)
+
+      // Periodic 10-minute ticket rotation on same origin + workspace:
+      // loadedImg MUST NOT mutate src, while errored/pending img and <a> link MUST re-sign
+      const exp2 = Date.now() + 120_000
+      updateWorkspaceAssetTicket({ uid: 'acc_1', ws: 'ws_1', exp: exp2, sig: 'sig2' })
+      rewriteElementAssetUrls(root)
+      assert.equal(
+        loadedImg.getAttribute('src'),
+        `https://cloud.biu.example/api/db/file/cached.png?uid=acc_1&ws=ws_1&exp=${exp1}&sig=sig1`,
+      )
+      assert.equal(loadedImg.writes, 1)
+      assert.equal(
+        erroredImg.getAttribute('src'),
+        `https://cloud.biu.example/api/db/file/broken.png?uid=acc_1&ws=ws_1&exp=${exp2}&sig=sig2`,
+      )
+      assert.equal(
+        pendingImg.getAttribute('src'),
+        `https://cloud.biu.example/api/db/file/loading.png?uid=acc_1&ws=ws_1&exp=${exp2}&sig=sig2`,
+      )
+      assert.equal(
+        link.getAttribute('href'),
+        `https://cloud.biu.example/api/doc/file/spec.pdf?uid=acc_1&ws=ws_1&exp=${exp2}&sig=sig2`,
+      )
+
+      // Switching workspace on the same origin MUST rewrite even loaded images
+      const exp3 = Date.now() + 180_000
+      setWorkspaceEndpoint({
+        mode: 'cloud',
+        origin: 'https://cloud.biu.example',
+        workspaceId: 'ws_2',
+        token: 'tok2',
+        assetTicket: { uid: 'acc_1', ws: 'ws_2', exp: exp3, sig: 'sig3' },
+      })
+      rewriteElementAssetUrls(root)
+      assert.equal(
+        loadedImg.getAttribute('src'),
+        `https://cloud.biu.example/api/db/file/cached.png?uid=acc_1&ws=ws_2&exp=${exp3}&sig=sig3`,
+      )
+      assert.equal(loadedImg.writes, 2)
+
+      // Switching cloud origin MUST rewrite even loaded images
+      const exp4 = Date.now() + 240_000
+      setWorkspaceEndpoint({
+        mode: 'cloud',
+        origin: 'https://cloud2.biu.example',
+        workspaceId: 'ws_2',
+        token: 'tok2',
+        assetTicket: { uid: 'acc_1', ws: 'ws_2', exp: exp4, sig: 'sig4' },
+      })
+      rewriteElementAssetUrls(root)
+      assert.equal(
+        loadedImg.getAttribute('src'),
+        `https://cloud2.biu.example/api/db/file/cached.png?uid=acc_1&ws=ws_2&exp=${exp4}&sig=sig4`,
+      )
+      assert.equal(loadedImg.writes, 3)
+    } finally {
+      if (prevImgCtor === undefined) {
+        delete (globalThis as { HTMLImageElement?: unknown }).HTMLImageElement
+      } else {
+        Object.defineProperty(globalThis, 'HTMLImageElement', { configurable: true, value: prevImgCtor })
+      }
     }
   })
 })

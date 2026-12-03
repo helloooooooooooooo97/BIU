@@ -1,4 +1,4 @@
-import { createServer, type IncomingMessage, type Server } from 'node:http'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { Service, type Context } from 'cordis'
@@ -13,21 +13,39 @@ import { issueWsTicket } from './ws-ticket.ts'
 import {
   HttpRouter,
   PayloadTooLargeError,
+  buildCorsHeaders,
   extractRequestTokens,
   maxBodyBytesForPath,
   readBody,
   rewriteLegacyAgentApi,
+  sendNotModified,
 } from './http-router.ts'
 import { HttpWsHub, deliverTenantEvent, type SocketMeta } from './http-ws-hub.ts'
+import { isDroppableStreamEvent } from './http-ws-auth.ts'
 import { paintDocumentTheme } from './http-static.ts'
+import {
+  encodeHttpPayload,
+  encodeHttpPayloadAsync,
+  matchesIfNoneMatch,
+  mergeVaryHeader,
+  negotiateEncoding,
+} from './compress.ts'
 
 export {
   PayloadTooLargeError,
+  buildCorsHeaders,
   deliverTenantEvent,
+  encodeHttpPayload,
+  encodeHttpPayloadAsync,
+  isDroppableStreamEvent,
+  matchesIfNoneMatch,
   maxBodyBytesForPath,
+  mergeVaryHeader,
+  negotiateEncoding,
   paintDocumentTheme,
   readBody,
   rewriteLegacyAgentApi,
+  sendNotModified,
 }
 
 export type HttpListenConfig = {
@@ -279,8 +297,21 @@ export class HttpService extends Service {
     return this.wsHub.filterReachableAccounts(accountIds)
   }
 
+  corsHeaders(reqOrOrigin?: IncomingMessage | string): Record<string, string> {
+    const origin = typeof reqOrOrigin === 'string' ? reqOrOrigin : reqOrOrigin?.headers?.origin
+    return buildCorsHeaders(origin)
+  }
+
+  sendNotModified(req: IncomingMessage, res: ServerResponse, extraHeaders?: Record<string, string>) {
+    sendNotModified(req, res, extraHeaders)
+  }
+
   broadcast(type: string, payload: unknown, workspaceId?: string, accountId?: string) {
     this.wsHub.broadcast(type, payload, workspaceId, accountId)
+  }
+
+  broadcastWorkspace(workspaceId: string, type: string, payload: unknown) {
+    this.wsHub.broadcastWorkspace(workspaceId, type, payload)
   }
 
   broadcastAccount(accountId: string, type: string, payload: unknown) {

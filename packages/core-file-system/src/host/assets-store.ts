@@ -77,6 +77,13 @@ export type OpenedAsset =
       etag: string
       storage: 'hash' | 'name'
     }
+  | {
+      kind: 'not-modified'
+      size: number
+      type: string
+      etag: string
+      storage: 'hash' | 'name'
+    }
 
 const MAX_DOC_ETAG_CACHE = 256
 
@@ -234,10 +241,36 @@ export class FileSystemAssets {
    * Stream-oriented asset opener supporting zero-copy local-fs streaming, Range (206),
    * and zero-read 304 ETag validation without loading entire files into RAM.
    */
-  async openAny(name: string): Promise<OpenedAsset> {
+  async openAny(name: string, opts?: { matchesEtag?: (quotedEtag: string) => boolean }): Promise<OpenedAsset> {
     const file = basename(name)
     if (!file || file !== name.replace(/\\/g, '/')) throw new Error('invalid asset')
     if (this.blob) {
+      if (isHashedAssetName(file) && opts?.matchesEtag?.(`"${file}"`)) {
+        // Content-addressed blob's ETag is the filename itself: short-circuit 304 without downloading blob bytes.
+        return {
+          kind: 'not-modified',
+          size: 0,
+          type: mimeOfAsset(file),
+          etag: file,
+          storage: 'hash',
+        }
+      }
+      if (!isHashedAssetName(file) && opts?.matchesEtag && typeof this.blob.head === 'function') {
+        try {
+          const meta = await this.blob.head(`name/${file}`, { rootDir: this.dir })
+          if (meta?.etag && opts.matchesEtag(`"${meta.etag}"`)) {
+            return {
+              kind: 'not-modified',
+              size: meta.size,
+              type: mimeOfAsset(file),
+              etag: meta.etag,
+              storage: 'name',
+            }
+          }
+        } catch {
+          /* fall through to readAny */
+        }
+      }
       const loaded = await this.readAny(file)
       return {
         kind: 'buffer',

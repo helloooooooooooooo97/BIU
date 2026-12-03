@@ -955,3 +955,46 @@ test('a view grant lets the other member see an inherited session', async () => 
   assert.equal(runWithAccount(bob.id, () => ctx.sessions.inWorkspace(sharedId)), true)
 })
 
+test('deriveMessages projects raster artifact image URLs and rejects svg artifact URLs', () => {
+  const events: SessionEvent[] = [
+    { type: 'session/open', version: 1, seq: 0, ts: 0 },
+    {
+      type: 'user/message',
+      text: '看图',
+      kind: 'wake',
+      seq: 1,
+      ts: 1,
+      images: [
+        { name: 'shot.png', mime: 'image/png', url: '/api/agents/s1/artifacts/shot.png' },
+        { name: 'logo.svg', mime: 'image/svg+xml', url: '/api/agents/s1/artifacts/logo.svg' },
+      ],
+    },
+  ]
+  const out = deriveMessages(events)
+  const user = out.find((item) => item.role === 'user')
+  assert.ok(Array.isArray(user?.content))
+  const parts = user?.content as Array<{ type: string; text?: string; image_url?: { url: string } }>
+  assert.equal(parts.length, 2)
+  assert.equal(parts[1]?.image_url?.url, '/api/agents/s1/artifacts/shot.png')
+})
+
+test('append persists system/prompt without broadcasting full text over session/event WS', async () => {
+  const ctx = new Context()
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  await ctx.plugin(sessions)
+  const emitted: Array<{ sessionId: string; type: string }> = []
+  ctx.on('session/event', (payload) => {
+    emitted.push({ sessionId: payload.sessionId, type: payload.event.type })
+  })
+  const record = await ctx.sessions.create()
+  const promptText = 'SYSTEM PROMPT '.repeat(2000)
+  const appended = await ctx.sessions.append(record.id, { type: 'system/prompt', text: promptText })
+  await ctx.sessions.append(record.id, { type: 'user/message', text: 'hello', kind: 'wake' })
+
+  assert.equal(emitted.some((item) => item.type === 'system/prompt'), false)
+  assert.equal(emitted.some((item) => item.type === 'user/message'), true)
+  const fetched = await ctx.sessions.getEvent(record.id, appended.seq)
+  assert.equal(fetched?.type, 'system/prompt')
+  assert.equal(fetched?.type === 'system/prompt' && fetched.text, promptText)
+})
+

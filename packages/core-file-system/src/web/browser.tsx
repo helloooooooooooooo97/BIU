@@ -1480,6 +1480,7 @@ export function CollectionBrowser({
     dataPath,
     dataPathRef,
     detailIdRef,
+    contentVersionsRef: contentVersions,
     pageRef,
     itemsRef,
     totalRef,
@@ -1622,15 +1623,15 @@ export function CollectionBrowser({
     setDetailAccessDenied(false)
     const recordPath = `${dataPath}/${detailId}`
     const warmRow = peekPrefetchedRecord(recordPath)
-    let networkSettled = false
     if (warmRow?.id) {
       setDetailRow((prev) => (prev?.id === warmRow.id ? prev : applyPendingDetailPatches(warmRow)))
-    } else {
-      void hydrateRecordFromIdb(recordPath).then((idbRow) => {
-        if (cancelled || networkSettled || !idbRow?.id) return
-        setDetailRow((prev) => (prev?.id === idbRow.id ? prev : applyPendingDetailPatches(idbRow)))
-      })
+      return
     }
+    let networkSettled = false
+    void hydrateRecordFromIdb(recordPath).then((idbRow) => {
+      if (cancelled || networkSettled || !idbRow?.id) return
+      setDetailRow((prev) => (prev?.id === idbRow.id ? prev : applyPendingDetailPatches(idbRow)))
+    })
     void readJson<{ value?: DbRecord }>(`/api/db/read?path=${encodeURIComponent(recordPath)}`)
       .then((data) => {
         networkSettled = true
@@ -2503,13 +2504,13 @@ export function CollectionBrowser({
     const path = sourceRecordPath(detailRowRef.current, detailId)
     const warm = peekPrefetchedContent(path)
     if (warm) {
+      bumpContentGen()
       if (Number.isInteger(warm.version)) contentVersions.current.set(path, warm.version!)
       setDetailBody(warm.value)
       setDetailDoc(warm.doc)
       setDetailConflict(null)
       setDetailBodyStatus('ready')
       setDetailBodyError('')
-      pullDetailBody()
       return
     }
     setDetailBody(null)
@@ -2527,7 +2528,7 @@ export function CollectionBrowser({
       setDetailDoc((prev) => (prev !== null ? prev : idbContent.doc))
       setDetailBodyStatus((prev) => (prev === 'loading' ? 'ready' : prev))
     })
-    pullDetailBody()
+    pullDetailBody({ fresh: false })
     return () => {
       cancelled = true
     }

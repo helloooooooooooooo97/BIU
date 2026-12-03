@@ -12,6 +12,7 @@ import { peekRecord, subscribeCrumbs } from './view-storage.ts'
 import { showRecordInInspector } from './inspector-db-route.ts'
 import { OPEN_TAG_EVENT } from './fsdb-events.ts'
 import { TAGS_COLLECTION_PATH } from './database-path.ts'
+import { withClientTabHeaders } from './db-client.ts'
 import { registerWorkspaceCache } from './workspace-client-store.ts'
 
 export { OPEN_TAG_EVENT }
@@ -127,7 +128,7 @@ export async function persistTags(tags: CollectionSchemaPack[], _collectionPath?
   const incoming = parseTags(tags)
   const res = await apiFetch('/api/db/tags', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: withClientTabHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify({ tags: incoming }),
   })
   const body = (await res.json().catch(() => ({}))) as { tags?: unknown[] }
@@ -139,7 +140,7 @@ export async function createTag(title: string): Promise<CollectionSchemaPack> {
   const name = title.trim() || '未命名标签'
   const res = await apiFetch('/api/db/create', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: withClientTabHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify({ path: TAGS_COLLECTION_PATH, records: [{ title: name }] }),
   })
   const body = (await res.json().catch(() => ({}))) as {

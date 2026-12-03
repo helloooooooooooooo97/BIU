@@ -1,10 +1,16 @@
 import { readFileSync, statSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { extname, join } from 'node:path'
 import { hostShareProxyUi } from '@biu/host-plugin-loader/env'
 import { profilePath } from '@biu/host-plugin-loader/data-dir'
-import { encodeHttpPayloadAsync } from './compress.ts'
+import {
+  COMPRESS_MIN_BYTES,
+  encodeHttpPayloadAsync,
+  getCachedCompressedPayload,
+  isCompressibleContentType,
+  negotiateEncoding,
+} from './compress.ts'
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -101,15 +107,40 @@ export async function serveStatic(
   const relative = (pathname === '/' ? '/index.html' : pathname).replace(/\.\./g, '')
   const acceptEncoding = req.headers['accept-encoding']
   try {
-    let data = await readFile(join(publicDir, relative))
+    const fullPath = join(publicDir, relative)
     const type = MIME[extname(relative)] ?? 'application/octet-stream'
     const isHtml = type.includes('text/html')
     const hashed = !isHtml && isHashedAssetPath(pathname)
-    if (isHtml) data = asHtml(data)
-    const { body: outBuf, encoding } = await encodeHttpPayloadAsync(data, type, acceptEncoding, {
-      cacheKey: hashed ? `${publicDir}:${pathname}` : undefined,
-      staticQuality: hashed ? 6 : 3,
-    })
+    let outBuf: Buffer
+    let encoding: 'br' | 'gzip' | null = null
+    if (hashed) {
+      const st = await stat(fullPath)
+      if (!st.isFile()) throw new Error('not a file')
+      const cacheKey = `${publicDir}:${pathname}:${st.mtimeMs}:${st.size}`
+      const preferred =
+        st.size >= COMPRESS_MIN_BYTES && isCompressibleContentType(type) ? negotiateEncoding(acceptEncoding) : null
+      const cached = preferred ? getCachedCompressedPayload(cacheKey, preferred) : undefined
+      if (cached && preferred) {
+        outBuf = cached
+        encoding = preferred
+      } else {
+        const data = await readFile(fullPath)
+        const encoded = await encodeHttpPayloadAsync(data, type, acceptEncoding, {
+          cacheKey,
+          staticQuality: 6,
+        })
+        outBuf = encoded.body
+        encoding = encoded.encoding
+      }
+    } else {
+      let data = await readFile(fullPath)
+      if (isHtml) data = asHtml(data)
+      const encoded = await encodeHttpPayloadAsync(data, type, acceptEncoding, {
+        staticQuality: 3,
+      })
+      outBuf = encoded.body
+      encoding = encoded.encoding
+    }
     const headers: Record<string, string> = {
       'content-type': type,
       'content-length': String(outBuf.length),

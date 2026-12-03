@@ -61,15 +61,42 @@ export function isCompressibleContentType(contentType: string): boolean {
   )
 }
 
-export function mergeVaryHeader(existing: string | undefined, value: string): string {
-  if (!existing) return value
-  const parts = existing
-    .split(',')
-    .map((p) => p.trim())
-    .filter(Boolean)
-  if (parts.some((p) => p.toLowerCase() === value.toLowerCase())) return parts.join(', ')
-  parts.push(value)
+export function mergeVaryHeader(
+  existing: string | string[] | number | undefined,
+  ...values: Array<string | string[] | number | undefined>
+): string {
+  const parts: string[] = []
+  const seen = new Set<string>()
+  const addRaw = (raw: string | string[] | number | undefined) => {
+    if (raw === undefined || raw === null) return
+    const items = Array.isArray(raw) ? raw : [String(raw)]
+    for (const item of items) {
+      for (const token of String(item).split(',')) {
+        const clean = token.trim()
+        if (!clean) continue
+        const key = clean.toLowerCase()
+        if (seen.has(key)) continue
+        seen.add(key)
+        parts.push(clean)
+      }
+    }
+  }
+  addRaw(existing)
+  for (const val of values) addRaw(val)
   return parts.join(', ')
+}
+
+export function getCachedCompressedPayload(cacheKey: string, encoding: HttpEncoding): Buffer | undefined {
+  const fullKey = `${cacheKey}\0${encoding}`
+  const cached = staticCompressCache.get(fullKey)
+  if (!cached) return undefined
+  staticCompressCache.delete(fullKey)
+  staticCompressCache.set(fullKey, cached)
+  return cached
+}
+
+export function clearStaticCompressCacheForTest() {
+  staticCompressCache.clear()
 }
 
 export function compressPayload(
@@ -94,7 +121,7 @@ export function compressPayload(
           },
         })
       : gzipSync(data, { level: 6 })
-  if (opts.cacheKey) {
+  if (opts.cacheKey && compressed.length < data.length) {
     if (staticCompressCache.size >= MAX_STATIC_COMPRESS_CACHE) {
       const oldest = staticCompressCache.keys().next().value
       if (oldest !== undefined) staticCompressCache.delete(oldest)
@@ -151,7 +178,7 @@ export async function compressPayloadAsync(
           },
         })
       : await gzipAsync(data, { level: 5 })
-  if (opts.cacheKey) {
+  if (opts.cacheKey && compressed.length < data.length) {
     if (staticCompressCache.size >= MAX_STATIC_COMPRESS_CACHE) {
       const oldest = staticCompressCache.keys().next().value
       if (oldest !== undefined) staticCompressCache.delete(oldest)

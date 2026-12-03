@@ -1,8 +1,12 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
 import * as sessionStore from '@biu/host-session-store'
 import * as sessions from '@biu/host-sessions'
+import { persistPastedImages } from '@biu/host-sessions/artifacts'
 import * as tools from '@biu/host-tools'
 import * as systemPrompt from '@biu/host-agents/system-prompt'
 import { AgentLoop, MAX_TOOL_RESULT_CHARS, truncateToolResult, type AgentTurn } from '@biu/host-agent-loop'
@@ -95,9 +99,27 @@ test('streamed tool deltas emit live partial previews before llm.chat finishes w
     parameters: { type: 'object', properties: { text: { type: 'string' } } },
     execute: (args) => String(args.text ?? ''),
   })
-  const liveEvents: Array<{ type: string; id?: string; arguments?: string; partial?: boolean; seq: number }> = []
+  const liveEvents: Array<{
+    type: string
+    id?: string
+    arguments?: string
+    argumentsDelta?: string
+    partial?: boolean
+    seq: number
+  }> = []
   ctx.on('session/event', (payload) => {
-    const ev = (payload as { event: { type: string; id?: string; arguments?: string; partial?: boolean; seq: number } }).event
+    const ev = (
+      payload as {
+        event: {
+          type: string
+          id?: string
+          arguments?: string
+          argumentsDelta?: string
+          partial?: boolean
+          seq: number
+        }
+      }
+    ).event
     if (ev.type === 'tool/call' || ev.type === 'assistant/message') liveEvents.push({ ...ev })
   })
   let sawPreviewDuringChat = false
@@ -126,7 +148,14 @@ test('streamed tool deltas emit live partial previews before llm.chat finishes w
   const previews = liveEvents.filter((e) => e.type === 'tool/call' && e.partial === true)
   assert.ok(previews.length >= 2)
   assert.equal(previews[0]?.arguments, '{"text":"hel')
-  assert.equal(previews.at(-1)?.arguments, '{"text":"hello world"}')
+  assert.equal(previews[0]?.argumentsDelta, undefined)
+  assert.equal(previews[1]?.arguments, '')
+  assert.equal(previews[1]?.argumentsDelta, 'lo world"}')
+  const reconstructed = previews.reduce(
+    (acc, ev) => (typeof ev.argumentsDelta === 'string' ? acc + ev.argumentsDelta : ev.arguments ?? ''),
+    '',
+  )
+  assert.equal(reconstructed, '{"text":"hello world"}')
 
   // 持久化日志仍严格保持 assistant/message -> tool/call -> tool/result，且不残存 partial
   const persisted = (await ctx.sessions.require(sessionId)).events
@@ -649,4 +678,105 @@ test('first completed reply does not overwrite an explicit custom session title'
   await new Promise((resolve) => setTimeout(resolve, 20))
   assert.equal(actions.length, 0)
   assert.equal((await ctx.sessions.require(custom.id)).config?.title, '专属架构师')
+})
+
+test('streamed tool previews emit O(N) delta frames and fall back to full arguments on reset/shrink', async () => {
+  const { ctx, sessionId } = await spine()
+  ctx.tools.register({
+    name: 'write_big',
+    description: 'write_big',
+    parameters: { type: 'object', properties: { body: { type: 'string' } } },
+    execute: () => 'ok',
+  })
+  const previews: Array<{ arguments: string; argumentsDelta?: string }> = []
+  ctx.on('session/event', (payload) => {
+    const ev = (payload as { event: { type: string; partial?: boolean; arguments?: string; argumentsDelta?: string } }).event
+    if (ev.type === 'tool/call' && ev.partial) {
+      previews.push({ arguments: ev.arguments ?? '', argumentsDelta: ev.argumentsDelta })
+    }
+  })
+  let chats = 0
+  const chunk = 'A'.repeat(200)
+  const llm: LlmClient = {
+    async chat(_messages, _tools, _signal, options) {
+      chats += 1
+      if (chats > 1) return { content: 'done', toolCalls: [] }
+      let acc = '{"body":"'
+      options?.onToolDelta?.({ id: 'call-delta', name: 'write_big', arguments: acc })
+      for (let i = 0; i < 4; i++) {
+        acc += chunk
+        options?.onToolDelta?.({ id: 'call-delta', name: 'write_big', arguments: acc })
+        await new Promise((resolve) => setTimeout(resolve, 80))
+      }
+      // 模拟参数重置/缩短：应回退发全量 arguments
+      options?.onToolDelta?.({ id: 'call-delta', name: 'write_big', arguments: '{"body":"reset"}' })
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      return {
+        content: null,
+        toolCalls: [{ id: 'call-delta', name: 'write_big', arguments: '{"body":"reset"}' }],
+      }
+    },
+  }
+  const loop = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+  await loop.run([{ kind: 'wake', text: 'write' }])
+
+  assert.equal(previews.length, 6)
+  assert.equal(previews[0]?.arguments, '{"body":"')
+  assert.equal(previews[0]?.argumentsDelta, undefined)
+  for (let i = 1; i <= 4; i++) {
+    assert.equal(previews[i]?.arguments, '')
+    assert.equal(previews[i]?.argumentsDelta, chunk)
+  }
+  // 回退帧发完整 arguments，不带 argumentsDelta
+  assert.equal(previews[5]?.arguments, '{"body":"reset"}')
+  assert.equal(previews[5]?.argumentsDelta, undefined)
+
+  // 按客户端 hydrate 规则还原，最终应为 reset 后的完整参数
+  const reconstructed = previews.reduce(
+    (acc, ev) => (typeof ev.argumentsDelta === 'string' ? acc + ev.argumentsDelta : ev.arguments),
+    '',
+  )
+  assert.equal(reconstructed, '{"body":"reset"}')
+})
+
+test('persisted pasted image artifact URL is hydrated to data URL for llm.chat without storing base64 in session log', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'biu-loop-img-'))
+  const prevCwd = process.cwd()
+  process.chdir(base)
+  try {
+    const { ctx, sessionId } = await spine()
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    const rawDataUrl = `data:image/png;base64,${tinyPng.toString('base64')}`
+    const saved = await persistPastedImages(sessionId, [
+      { name: 'shot.png', mime: 'image/png', url: rawDataUrl },
+    ])
+    assert.equal(saved[0]?.url, `/api/agents/${encodeURIComponent(sessionId)}/artifacts/shot.png`)
+
+    let seenUrls: string[] = []
+    const llm: LlmClient = {
+      async chat(messages) {
+        seenUrls = messages.flatMap((m) =>
+          Array.isArray(m.content)
+            ? m.content.filter((p) => p.type === 'image_url').map((p) => p.image_url.url)
+            : [],
+        )
+        return { content: '看到了', toolCalls: [] }
+      },
+    }
+    const loop = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+    const turn = await loop.run([{ kind: 'wake', text: '看看', images: saved }])
+    assert.equal(turn.text, '看到了')
+    assert.deepEqual(seenUrls, [rawDataUrl])
+
+    // 会话日志中只存 artifact URL，不存 base64
+    const userEvent = (await ctx.sessions.require(sessionId)).events.find((e) => e.type === 'user/message')
+    assert.equal(userEvent?.type, 'user/message')
+    assert.equal(userEvent?.type === 'user/message' && userEvent.images?.[0]?.url, saved[0]?.url)
+  } finally {
+    process.chdir(prevCwd)
+    await rm(base, { recursive: true, force: true })
+  }
 })

@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { Service, type Context, type Fiber, type Plugin } from 'cordis'
 import { findRepoRoot, readCordisConfig } from '@biu/host-plugin-loader'
+import { matchesIfNoneMatch, sendNotModified } from '@biu/host-http'
 import type { CatalogEntry } from './catalog.ts'
 import { kernelCatalogRows } from './kernel-rows.ts'
 import { resolveCatalog } from './resolve-catalog.ts'
@@ -59,14 +61,66 @@ export class HubService extends Service {
   constructor(ctx: Context, catalog: CatalogEntry[]) {
     super(ctx, 'hub')
     let snapTimer: ReturnType<typeof setTimeout> | null = null
+    let pendingGlobal = false
+    const pendingWorkspaces = new Set<string>()
+    const pendingAccounts = new Set<string>()
     const pushSnapshot = () => {
       this.stateGen += 1
+      const wsId = currentRequestWorkspaceId().trim()
+      const acctId = currentAccountId().trim()
+      if (wsId) pendingWorkspaces.add(wsId)
+      else if (acctId) pendingAccounts.add(acctId)
+      else pendingGlobal = true
       if (snapTimer) return
       snapTimer = setTimeout(() => {
         snapTimer = null
+        const ts = Date.now()
+        const sendGlobal = pendingGlobal
+        const workspaces = [...pendingWorkspaces]
+        const accounts = [...pendingAccounts]
+        pendingGlobal = false
+        pendingWorkspaces.clear()
+        pendingAccounts.clear()
         // Snapshot contains an account-specific plugin manifest. Push only an
         // invalidation signal; every browser pulls its own filtered snapshot.
-        broadcastPluginsChanged(ctx)
+        if (sendGlobal) {
+          broadcastPluginsChanged(ctx)
+          return
+        }
+        const httpSvc = getHttpPort(ctx) as
+          | {
+              broadcast?: (type: string, payload: unknown, workspaceId?: string, accountId?: string) => void
+              broadcastWorkspace?: (workspaceId: string, type: string, payload: unknown) => void
+              broadcastAccount?: (accountId: string, type: string, payload: unknown) => void
+            }
+          | undefined
+        const rt = getRealtimePort(ctx)
+        for (const ws of workspaces) {
+          if (typeof httpSvc?.broadcastWorkspace === 'function') {
+            httpSvc.broadcastWorkspace(ws, 'plugins/changed', { ts })
+          } else if (typeof httpSvc?.broadcast === 'function') {
+            httpSvc.broadcast('plugins/changed', { ts, workspaceId: ws }, ws, '')
+          } else {
+            void rt?.publish?.('biu:ws:broadcast', {
+              type: 'plugins/changed',
+              payload: { ts, workspaceId: ws },
+              workspaceId: ws,
+            })
+          }
+        }
+        for (const acct of accounts) {
+          if (typeof httpSvc?.broadcastAccount === 'function') {
+            httpSvc.broadcastAccount(acct, 'plugins/changed', { ts })
+          } else if (typeof httpSvc?.broadcast === 'function') {
+            httpSvc.broadcast('plugins/changed', { ts, accountId: acct }, undefined, acct)
+          } else {
+            void rt?.publish?.('biu:ws:broadcast', {
+              type: 'plugins/changed',
+              payload: { ts, accountId: acct },
+              accountId: acct,
+            })
+          }
+        }
       }, 40)
     }
     ctx.effect(() => () => {
@@ -75,8 +129,8 @@ export class HubService extends Service {
         snapTimer = null
       }
     }, 'hub.snap-timer')
-    ctx.on('internal/status', pushSnapshot)
-    ctx.on(HUB_CHANGE, pushSnapshot)
+    ctx.on('internal/status', () => pushSnapshot())
+    ctx.on(HUB_CHANGE, () => pushSnapshot())
     for (const entry of catalog) {
       this.forks.set(entry.id, { entry })
     }
@@ -137,9 +191,26 @@ export class HubService extends Service {
   }
 
   snapshotEtag(accountId: string, workspaceId: string): string {
-    const db = this.ctx.get('database') as { collectionsList?: () => Array<{ id: string; path: string }> } | undefined
-    const colCount = db?.collectionsList ? db.collectionsList().length : 0
-    return `W/"snap-${this.stateGen}-${colCount}-${accountId}:${workspaceId}"`
+    const db = this.ctx.get('database') as
+      | { collectionsList?: () => Array<{ id: string; path: string; label?: string }> }
+      | undefined
+    const cols = db?.collectionsList ? db.collectionsList() : []
+    const store = getAccountPort(this.ctx)?.store
+    const hash = createHash('sha1')
+    hash.update(`gen:${this.stateGen}\0acct:${accountId}\0ws:${workspaceId}\0`)
+    for (const col of cols) {
+      hash.update(`c:${col.id}:${col.path}:${col.label ?? ''}\0`)
+    }
+    for (const { entry, fiber } of this.forks.values()) {
+      if (!isStorePackage(entry.packageName)) continue
+      const allowed = Boolean(store?.canAccessPlugin?.(accountId, workspaceId, entry.id))
+      if (!allowed) continue
+      const pinned = store?.pinnedPluginVersion?.(accountId, workspaceId, entry.id) ?? ''
+      const enabled = Boolean(fiber && fiber.uid !== null)
+      hash.update(`p:${entry.id}:${enabled ? 1 : 0}:${pinned}:${entry.web ?? ''}\0`)
+    }
+    const fp = hash.digest('hex').slice(0, 12)
+    return `W/"snap-${this.stateGen}-${cols.length}-${fp}"`
   }
 
   snapshotFor(accountId: string, workspaceId: string) {
@@ -260,30 +331,34 @@ export type { CatalogEntry } from './catalog.ts'
 export const name = 'hub'
 export const inject = [] as const
 
+export function registerSnapshotRoute(ctx: Context, hubInstance?: HubService) {
+  const hub = hubInstance ?? (ctx.hub as HubService)
+  ctx.http.route('GET', '/api/snapshot', (route) => {
+    const accountId = currentAccountId()
+    const workspaceId = currentRequestWorkspaceId()
+    const etag = hub.snapshotEtag(accountId, workspaceId)
+    const vary = 'Authorization, Cookie, X-Biu-Workspace-Id'
+    route.res.setHeader('cache-control', 'private, no-cache')
+    route.res.setHeader('etag', etag)
+    route.res.setHeader('vary', vary)
+    if (matchesIfNoneMatch(route.req.headers['if-none-match'], etag)) {
+      sendNotModified(route.req, route.res, {
+        'cache-control': 'private, no-cache',
+        etag,
+        vary,
+      })
+      return
+    }
+    route.send(200, hub.snapshotFor(accountId, workspaceId))
+  })
+}
+
 export async function apply(ctx: Context) {
   const catalog = await resolveCatalog()
   const hub = new HubService(ctx, catalog)
   await hub.mountEnabled()
   ctx.inject(['http'], (httpCtx) => {
-    httpCtx.http.route('GET', '/api/snapshot', (route) => {
-      const accountId = currentAccountId()
-      const workspaceId = currentRequestWorkspaceId()
-      const etag = hub.snapshotEtag(accountId, workspaceId)
-      route.res.setHeader('cache-control', 'private, no-cache')
-      route.res.setHeader('etag', etag)
-      route.res.setHeader('vary', 'Authorization, Cookie, X-Biu-Workspace-Id')
-      const inm = String(route.req.headers['if-none-match'] ?? '').trim()
-      if (inm && (inm === '*' || inm.split(',').some((t) => t.trim().replace(/^W\//i, '') === etag.replace(/^W\//i, '')))) {
-        route.res.writeHead(304, {
-          'cache-control': 'private, no-cache',
-          etag,
-          vary: 'Authorization, Cookie, X-Biu-Workspace-Id',
-        })
-        route.res.end()
-        return
-      }
-      route.send(200, hub.snapshotFor(accountId, workspaceId))
-    })
+    registerSnapshotRoute(httpCtx, hub)
   })
   broadcastPluginsChanged(ctx)
 }

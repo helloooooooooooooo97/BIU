@@ -3,7 +3,7 @@ import { basename, isAbsolute, resolve } from 'node:path'
 import { assetsRootPath, dataHome, dataPath, hashedAssetRel, isHashedAssetName } from '@biu/host-plugin-loader/data-dir'
 import type { BlobStorePort } from '@biu/host-plugin-loader/ports'
 import { messageEventSeqs, stampMessageSeqs, type LlmContentPart, type LlmMessage } from '@biu/host-llm'
-import { artifactMime, isVisionImagePath, readArtifactFile } from './artifacts.ts'
+import { artifactMime, isVisionImagePath, parseArtifactUrl, readArtifactFile } from './artifacts.ts'
 
 /** 与用户贴图同一档：单次最多 6 张、单张 8MB。svg 视觉模型普遍不认。 */
 export const MAX_TOOL_IMAGES = 6
@@ -238,7 +238,43 @@ export async function liftToolImages(
   const blob = options?.blob
   const out: LlmMessage[] = []
   for (const message of messages) {
-    if (skipSeqs.size && messageEventSeqs(message).some((seq) => skipSeqs.has(seq))) {
+    const isSkipped = skipSeqs.size > 0 && messageEventSeqs(message).some((seq) => skipSeqs.has(seq))
+    if (message.role === 'user' && Array.isArray(message.content)) {
+      let changed = false
+      const nextParts: LlmContentPart[] = []
+      for (const part of message.content) {
+        if (part.type !== 'image_url') {
+          nextParts.push(part)
+          continue
+        }
+        const parsed = parseArtifactUrl(part.image_url.url)
+        if (!parsed) {
+          nextParts.push(part)
+          continue
+        }
+        changed = true
+        if (isSkipped) continue
+        const file = await readArtifactFile(parsed.sessionId, parsed.name, baseDir)
+        const hydrated = file ? dataUrl(file.mime, file.data) : null
+        if (hydrated) {
+          nextParts.push({ type: 'image_url', image_url: { url: hydrated } })
+        }
+      }
+      if (!changed) {
+        out.push(message)
+        continue
+      }
+      const hasAnyImage = nextParts.some((part) => part.type === 'image_url')
+      const nextContent: LlmMessage['content'] = hasAnyImage
+        ? nextParts
+        : nextParts
+            .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
+            .map((part) => part.text)
+            .join('\n')
+      out.push(stampMessageSeqs({ ...message, content: nextContent }, messageEventSeqs(message)))
+      continue
+    }
+    if (isSkipped) {
       out.push(message)
       continue
     }

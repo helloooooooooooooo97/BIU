@@ -4,7 +4,7 @@ import {
   WORKSPACE_MEMBERS_COLLECTION_PATH,
   normalizeCollectionPath,
 } from '../paths.ts'
-import { invalidateListReads, readJson } from './db-client.ts'
+import { invalidateListReads, readJson, withClientTabHeaders } from './db-client.ts'
 import { looksLikeFilterTree, normalizeFilterGroup, parseSortsInput } from '../query-logic.ts'
 import {
   canEditSavedView,
@@ -382,7 +382,7 @@ export async function pushSavedViewsMutation(
   try {
     const res = await apiFetch('/api/db/saved-views', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: withClientTabHeaders({ 'content-type': 'application/json' }),
       body: JSON.stringify({
         path: collectionPath,
         upsert: upsert.map(patchWirePayload),

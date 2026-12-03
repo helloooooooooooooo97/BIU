@@ -1,4 +1,4 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
+import { ApiHttpError, apiFetch, apiJson } from '@biu/biu-ui/api-client'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { asPerson, emitFsdbChange, FSDB_CHANGE_EVENT, type DbRecord, type PersonValue } from '@biu/type-file-system'
 import type { CommentAnchor } from './comment-anchor.ts'
@@ -114,16 +114,44 @@ export function sortCommentThreadsByPosition(
   })
 }
 
-export async function fetchComments(targetPath: string, signal?: AbortSignal): Promise<CommentItem[]> {
+export const COMMENT_LIST_COLUMNS = [
+  'id',
+  'body',
+  'targetPath',
+  'threadId',
+  'parentId',
+  'status',
+  'anchor',
+  'author',
+  'createdBy',
+  'createdAt',
+  'updatedAt',
+] as const
+
+export async function fetchComments(
+  targetPath: string,
+  signal?: AbortSignal,
+  opts?: { fresh?: boolean },
+): Promise<CommentItem[]> {
   if (!targetPath) return []
   const params = new URLSearchParams({
     path: '/comments',
     limit: '500',
+    includeSchema: '0',
+    columns: COMMENT_LIST_COLUMNS.join(','),
     filter: JSON.stringify({ targetPath }),
   })
-  const res = await apiFetch(`/api/db/list?${params.toString()}`, { signal })
-  if (!res.ok) return []
-  const data = (await res.json()) as { items?: DbRecord[] }
+  let data: { items?: DbRecord[] }
+  try {
+    data = await apiJson<{ items?: DbRecord[] }>(
+      `/api/db/list?${params.toString()}`,
+      signal ? { signal } : undefined,
+      opts?.fresh ? { fresh: true, shareInflightWhenFresh: true } : undefined,
+    )
+  } catch (error) {
+    if (error instanceof ApiHttpError) return []
+    throw error
+  }
   const items = Array.isArray(data?.items) ? data.items : []
   return items
     .map(commentItemFromRecord)
@@ -194,14 +222,14 @@ export function useRecordComments(targetPath: string) {
   const [items, setItems] = useState<CommentItem[]>([])
   const [loaded, setLoaded] = useState(false)
 
-  const reload = useCallback(async (signal?: AbortSignal) => {
+  const reload = useCallback(async (signal?: AbortSignal, opts?: { fresh?: boolean }) => {
     if (!targetPath) {
       setItems([])
       setLoaded(true)
       return
     }
     try {
-      const next = await fetchComments(targetPath, signal)
+      const next = await fetchComments(targetPath, signal, opts)
       if (signal?.aborted) return
       setItems(next)
       setLoaded(true)
@@ -223,7 +251,7 @@ export function useRecordComments(targetPath: string) {
       const detail = (event as CustomEvent<{ path?: string }>).detail
       const changed = String(detail?.path ?? '')
       if (!changed || changed === '/comments' || changed.startsWith('/comments/')) {
-        void reload()
+        void reload(undefined, { fresh: true })
       }
     }
     window.addEventListener(FSDB_CHANGE_EVENT, onChange)
@@ -235,7 +263,7 @@ export function useRecordComments(targetPath: string) {
       const text = body.trim()
       if (!text || !targetPath) return null
       const created = await apiCreateComment({ body: text, targetPath, anchor })
-      await reload()
+      await reload(undefined, { fresh: true })
       return created
     },
     [reload, targetPath],
@@ -246,7 +274,7 @@ export function useRecordComments(targetPath: string) {
       const text = body.trim()
       if (!text || !targetPath) return null
       const created = await apiCreateComment({ body: text, targetPath, threadId, parentId: threadId })
-      await reload()
+      await reload(undefined, { fresh: true })
       return created
     },
     [reload, targetPath],
@@ -256,7 +284,7 @@ export function useRecordComments(targetPath: string) {
     async (id: string, status: 'open' | 'resolved') => {
       setItems((prev) => prev.map((item) => (item.id === id ? { ...item, status } : item)))
       await apiUpdateComment(id, { status })
-      await reload()
+      await reload(undefined, { fresh: true })
     },
     [reload],
   )
@@ -273,7 +301,7 @@ export function useRecordComments(targetPath: string) {
     async (id: string) => {
       setItems((prev) => prev.filter((item) => item.id !== id && item.threadId !== id))
       await apiDeleteComment(id)
-      await reload()
+      await reload(undefined, { fresh: true })
     },
     [reload],
   )

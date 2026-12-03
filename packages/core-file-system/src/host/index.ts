@@ -32,6 +32,7 @@ import {
 } from '@biu/type-file-system'
 import { registerDatabaseTools } from './agent-tools.ts'
 import { databaseHttpFailure, registerDatabaseHttpRoutes } from './http-routes.ts'
+import { currentOriginClientId } from './http-routes-shared.ts'
 export { databaseHttpFailure }
 import { SavedViewsStore, viewRecordId, viewsCollection, type StoredView } from './saved-views.ts'
 import { RecordViewsStore, wrapCollectionRecordViews } from './record-views.ts'
@@ -154,6 +155,7 @@ export class DatabaseService extends Service implements Database {
     {
       workspaceId: string
       accountId: string
+      originClientId: string
       paths: Set<string>
       all: boolean
       deltas: Map<string, Array<{ delta: FsdbRecordDelta; privateOnly: boolean }>>
@@ -239,7 +241,7 @@ export class DatabaseService extends Service implements Database {
       persistRecordTag: (spec, recordId, tag, record) => this.persistRecordTag(spec, recordId, tag, record),
       indexTagRecord: (spec, record) => this.indexTagRecord(spec, record),
       refreshContentRefs: (spec, record, refreshBody) => this.refreshContentRefs(spec, record, refreshBody),
-      notifyContent: (path) => this.notifyContent(path),
+      notifyContent: (path, version) => this.notifyContent(path, version),
       bump: (path) => this.bump(path),
       actorHost: () => this.actorHost(),
       logMemberActivity: (input) => this.logMemberActivity(input),
@@ -643,10 +645,12 @@ export class DatabaseService extends Service implements Database {
     this.ctx.emit('database/change', TAGS_COLLECTION_PATH)
     const workspaceId = resolveScopedWorkspaceId(this.ctx)
     const accountId = currentAccountId()
+    const originClientId = currentOriginClientId()
+    const base = databaseChannelPayload('tags')
     broadcastDatabaseEvent(
       this.ctx,
       DATABASE_CHANNEL,
-      databaseChannelPayload('tags'),
+      originClientId ? { ...base, originClientId } : base,
       workspaceId || undefined,
       accountId || undefined,
     )
@@ -661,23 +665,30 @@ export class DatabaseService extends Service implements Database {
     this.ctx.emit('database/change', VIEWS_COLLECTION_PATH)
     const recPath = String(path ?? '').trim()
     const workspaceId = resolveScopedWorkspaceId(this.ctx)
+    const originClientId = currentOriginClientId()
+    const base = databaseChannelPayload('views', recPath ? { path: recPath } : {})
     broadcastDatabaseEvent(
       this.ctx,
       DATABASE_CHANNEL,
-      databaseChannelPayload('views', recPath ? { path: recPath } : {}),
+      originClientId ? { ...base, originClientId } : base,
       workspaceId || undefined,
     )
   }
 
-  notifyContent(path: string) {
+  notifyContent(path: string, version?: number) {
     // visibleCache 不保存 Markdown 正文，自动保存正文无需清空全空间列表缓存
     const workspaceId = resolveScopedWorkspaceId(this.ctx)
-    broadcastDatabaseEvent(
-      this.ctx,
-      DATABASE_CHANNEL,
-      databaseChannelPayload('content', { path }),
-      workspaceId || undefined,
-    )
+    const originClientId = currentOriginClientId()
+    const base = databaseChannelPayload('content', { path })
+    const payload =
+      originClientId || (typeof version === 'number' && Number.isInteger(version) && version > 0)
+        ? {
+            ...base,
+            ...(originClientId ? { originClientId } : {}),
+            ...(typeof version === 'number' && Number.isInteger(version) && version > 0 ? { version } : {}),
+          }
+        : base
+    broadcastDatabaseEvent(this.ctx, DATABASE_CHANNEL, payload, workspaceId || undefined)
   }
 
   private collapseBumpPaths(paths: Set<string>): string[] {
@@ -731,12 +742,14 @@ export class DatabaseService extends Service implements Database {
     this.ctx.emit('database/change', path)
     const workspaceId = resolveScopedWorkspaceId(this.ctx)
     const accountId = currentAccountId()
-    const key = `${workspaceId}\0${accountId}`
+    const originClientId = currentOriginClientId()
+    const key = `${workspaceId}\0${accountId}\0${originClientId}`
     let entry = this.pendingBumpTenants.get(key)
     if (!entry) {
       entry = {
         workspaceId,
         accountId,
+        originClientId,
         paths: new Set(),
         all: false,
         deltas: new Map(),
@@ -775,11 +788,13 @@ export class DatabaseService extends Service implements Database {
       const tenants = [...this.pendingBumpTenants.values()]
       this.pendingBumpTenants.clear()
       for (const tenant of tenants) {
+        const withOrigin = <T extends Record<string, unknown>>(payload: T): T =>
+          tenant.originClientId ? ({ ...payload, originClientId: tenant.originClientId } as T) : payload
         if (tenant.all || tenant.paths.size === 0) {
           broadcastDatabaseEvent(
             this.ctx,
             DATABASE_CHANNEL,
-            databaseChannelPayload('records'),
+            withOrigin(databaseChannelPayload('records')),
             tenant.workspaceId || undefined,
             tenant.accountId || undefined,
           )
@@ -795,11 +810,13 @@ export class DatabaseService extends Service implements Database {
                 broadcastDatabaseEvent(
                   this.ctx,
                   DATABASE_CHANNEL,
-                  databaseChannelPayload('records', {
-                    path: targetPath,
-                    delta: item.delta,
-                    ...(item.privateOnly ? { private: true } : {}),
-                  }),
+                  withOrigin(
+                    databaseChannelPayload('records', {
+                      path: targetPath,
+                      delta: item.delta,
+                      ...(item.privateOnly ? { private: true } : {}),
+                    }),
+                  ),
                   tenant.workspaceId || undefined,
                   tenant.accountId || undefined,
                 )
@@ -808,7 +825,7 @@ export class DatabaseService extends Service implements Database {
               broadcastDatabaseEvent(
                 this.ctx,
                 DATABASE_CHANNEL,
-                databaseChannelPayload('records', { path: targetPath }),
+                withOrigin(databaseChannelPayload('records', { path: targetPath })),
                 tenant.workspaceId || undefined,
                 tenant.accountId || undefined,
               )
@@ -821,7 +838,7 @@ export class DatabaseService extends Service implements Database {
               broadcastDatabaseEvent(
                 this.ctx,
                 DATABASE_CHANNEL,
-                databaseChannelPayload('tags'),
+                withOrigin(databaseChannelPayload('tags')),
                 tenant.workspaceId || undefined,
                 tenant.accountId || undefined,
               )

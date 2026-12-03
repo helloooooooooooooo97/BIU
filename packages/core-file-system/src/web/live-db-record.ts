@@ -2,7 +2,10 @@ import { apiFetch } from '@biu/biu-ui/api-client'
 import { useEffect, useState } from 'react'
 import type { DbRecord } from '@biu/type-file-system'
 import { FSDB_CHANGE_EVENT, parseFsdbChange, type FsdbChangeDetail } from '@biu/type-file-system'
+import { CLIENT_TAB_ID } from './db-client.ts'
 import { subscribeEntity, upsertEntity } from './entity-store.ts'
+import { parseFsdbChangeMeta, type FsdbChangeMeta } from './fsdb-events.ts'
+import { peekPrefetchedContent } from './record-prefetch.ts'
 import { hydrateRecordViewCatalog } from './record-view-catalog.ts'
 
 export async function readDbRecord(path: string): Promise<DbRecord | null> {
@@ -19,11 +22,27 @@ export async function readDbRecord(path: string): Promise<DbRecord | null> {
 }
 
 /** Agent / 其它页改完记录后，属性沙箱自己再拉一次，不指望父组件把 record 换掉。 */
-export function liveRecordShouldPull(change: FsdbChangeDetail, collectionPath: string, recordId: string) {
+export function liveRecordShouldPull(
+  change: FsdbChangeDetail,
+  collectionPath: string,
+  recordId: string,
+  meta?: FsdbChangeMeta,
+  localKnownVersion?: number,
+) {
   const want = `${collectionPath}/${recordId}`
   if (change.scope === 'views') return Boolean(change.path) && change.path === want
   if (change.scope !== 'records' && change.scope !== 'content') return false
-  return change.path === want
+  if (change.path !== want) return false
+  if (meta?.originClientId && meta.originClientId === CLIENT_TAB_ID) return false
+  if (
+    change.scope === 'content' &&
+    typeof meta?.version === 'number' &&
+    typeof localKnownVersion === 'number' &&
+    meta.version <= localKnownVersion
+  ) {
+    return false
+  }
+  return true
 }
 
 export function useLiveDbRecord(collectionPath: string, record: DbRecord) {
@@ -50,6 +69,7 @@ export function useLiveDbRecord(collectionPath: string, record: DbRecord) {
     }
     const onChange = (event: Event) => {
       const change = parseFsdbChange(event)
+      const meta = parseFsdbChangeMeta(event)
       if (change.scope === 'views') {
         if (!change.path || change.path !== want) return
         void readDbRecord(want).then((row) => {
@@ -66,7 +86,8 @@ export function useLiveDbRecord(collectionPath: string, record: DbRecord) {
         return
       }
       if (change.scope === 'content' && change.path && change.path !== want) return
-      if (!liveRecordShouldPull(change, collectionPath, recordId)) return
+      const localKnownVersion = peekPrefetchedContent(want)?.version
+      if (!liveRecordShouldPull(change, collectionPath, recordId, meta, localKnownVersion)) return
       pull()
     }
     window.addEventListener(FSDB_CHANGE_EVENT, onChange)

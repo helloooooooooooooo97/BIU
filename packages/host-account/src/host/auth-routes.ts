@@ -2,11 +2,12 @@ import type { Context } from 'cordis'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import { getRealtimePort } from '@biu/host-plugin-loader/ports'
 import { emitTenantRevoked } from '@biu/host-plugin-loader/tenant-state'
+import { buildCorsHeaders, matchesIfNoneMatch, sendNotModified } from '@biu/host-http'
 import type { RouteContext } from '@biu/types/http'
 import { CollabError } from './store.ts'
 import type { AccountService } from './account-service.ts'
 import { authRateLimitMax, checkDistributedRateLimit, clientIp, SlidingWindowLimiter } from './rate-limit.ts'
-import { decodeBase64AvatarDataUrl } from './avatar-url.ts'
+import { decodeBase64AvatarDataUrl, toAccountAvatarUrl } from './avatar-url.ts'
 import { bearer, fail } from './route-helpers.ts'
 import { rememberLogin, type AccountRouteKit } from './route-kit.ts'
 
@@ -252,12 +253,12 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
       const etag = `"${decoded.hash}"`
       const cacheControl =
         version && version === decoded.hash ? 'public, max-age=31536000, immutable' : 'public, max-age=300'
-      if (String(route.req.headers['if-none-match'] ?? '').trim() === etag) {
-        route.res.writeHead(304, { etag, 'cache-control': cacheControl })
-        route.res.end()
+      if (matchesIfNoneMatch(route.req.headers['if-none-match'], etag)) {
+        sendNotModified(route.req, route.res, { etag, 'cache-control': cacheControl })
         return
       }
       route.res.writeHead(200, {
+        ...buildCorsHeaders(route.req.headers.origin),
         'content-type': decoded.contentType,
         'content-length': String(decoded.body.length),
         etag,
@@ -273,16 +274,18 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
     'GET',
     '/api/account/me',
     async (route, me) => {
-      let wp: { name: string; fallbackName?: string; avatar: string } | null = null
+      let wp: { workspaceId?: string; name: string; fallbackName?: string; avatar: string } | null = null
       try {
         wp = account.store.workspaceProfile(me.id)
       } catch {
         /* 无活跃空间时回退全局账号 */
       }
+      const rawAvatar = wp ? wp.avatar : me.avatar
+      const avatarWorkspaceId = wp ? wp.workspaceId : undefined
       route.send(200, {
         ...me,
         name: wp ? (wp.name || wp.fallbackName || me.name) : me.name,
-        avatar: wp ? wp.avatar : me.avatar,
+        avatar: toAccountAvatarUrl(rawAvatar ?? '', me.id, avatarWorkspaceId),
         online: getRuntimePolicy().hostMode === 'cloud',
         isSuperAdmin: account.store.isSuperAdmin(me.id),
       })

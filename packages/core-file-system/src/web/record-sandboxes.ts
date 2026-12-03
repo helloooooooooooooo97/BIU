@@ -5,6 +5,7 @@ import { BIU_ASSET_CHANGED_EVENT } from '@biu/type-file-system'
 import type { RecordSandboxView } from '@biu/type-file-system/record-views'
 import { parseRecordLayouts, parseRecordSandboxes, seedRecordSandbox } from '@biu/type-file-system/record-views'
 import { normalizeCollectionPath } from '../paths.ts'
+import { withClientTabHeaders } from './db-client.ts'
 import { emitViewCatalogChange, getRecordViewCatalog, patchRecordViewCatalog } from './record-view-catalog.ts'
 
 function recordViewFileUrl(collectionPath: string, recordId: string, name: string) {
@@ -175,7 +176,7 @@ export async function writeRecordViewCatalog(
   patchRecordViewCatalog(path, id, { [fieldKey]: parsed, ...extra })
   const res = await apiFetch('/api/db/update', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: withClientTabHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify({
       path: `${path}/${id}`,
       content: { [fieldKey]: JSON.stringify(parsed) },

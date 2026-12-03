@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { cleanup, render, waitFor } from '@testing-library/react'
 import { REQUIRED_RECORD_FIELDS, type CollectionSchema } from '@biu/type-file-system'
 import { invalidateListReads } from './db-client.ts'
+import { clearRecordPrefetchCache } from './record-prefetch.ts'
 import { CollectionBrowser } from './browser.tsx'
 
 function inspectInspectorPage(root: Document = globalThis.document) {
@@ -21,6 +22,7 @@ function inspectInspectorPage(root: Document = globalThis.document) {
 afterEach(() => {
   cleanup()
   invalidateListReads()
+  clearRecordPrefetchCache()
 })
 
 if (typeof window.matchMedia !== 'function') {

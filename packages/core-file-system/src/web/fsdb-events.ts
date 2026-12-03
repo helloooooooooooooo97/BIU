@@ -2,12 +2,51 @@ import {
   BIU_ASSET_CHANGED_EVENT,
   CONTENT_JUMP_EVENT,
   FSDB_CHANGE_EVENT,
+  type FsdbChangeDetail,
 } from '@biu/type-file-system'
 
 export {
   BIU_ASSET_CHANGED_EVENT,
   CONTENT_JUMP_EVENT,
   FSDB_CHANGE_EVENT,
+}
+
+export type FsdbChangeMeta = {
+  originClientId?: string
+  version?: number
+}
+
+export function emitFsdbChangeWithMeta(detail: FsdbChangeDetail, meta?: FsdbChangeMeta) {
+  if (typeof window === 'undefined') return
+  const base =
+    detail.scope === 'content'
+      ? { scope: 'content' as const, content: true, path: detail.path }
+      : detail.scope === 'views'
+        ? { scope: 'views' as const, views: true, ...(detail.path ? { path: detail.path } : {}) }
+        : detail.scope === 'tags'
+          ? { scope: 'tags' as const, tags: true }
+          : {
+              scope: 'records' as const,
+              ...(detail.path ? { path: detail.path } : {}),
+              ...(detail.delta ? { delta: detail.delta } : {}),
+            }
+  const payload = {
+    ...base,
+    ...(meta?.originClientId ? { originClientId: meta.originClientId } : {}),
+    ...(typeof meta?.version === 'number' && Number.isInteger(meta.version) ? { version: meta.version } : {}),
+  }
+  window.dispatchEvent(new CustomEvent(FSDB_CHANGE_EVENT, { detail: payload }))
+}
+
+export function parseFsdbChangeMeta(event: Event): FsdbChangeMeta {
+  const d = (event as CustomEvent<Record<string, unknown> | undefined>).detail
+  if (!d || typeof d !== 'object') return {}
+  const originClientId = typeof d.originClientId === 'string' && d.originClientId ? d.originClientId : undefined
+  const version = typeof d.version === 'number' && Number.isInteger(d.version) ? d.version : undefined
+  return {
+    ...(originClientId ? { originClientId } : {}),
+    ...(version !== undefined ? { version } : {}),
+  }
 }
 
 export const FSDB_SHARES_CHANGE_EVENT = 'fsdb:shares-change' as const

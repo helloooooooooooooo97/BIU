@@ -252,10 +252,15 @@ test('droppable transient events are skipped under socket backpressure', async (
   http.broadcastAccount('acc-1', 'channel/typing', { channelId: 'ch-1' })
   http.broadcast('event', { name: 'custom' }, 'ws-a', 'acc-1')
   http.broadcast('clock', { iso: '2026-01-01' })
-  assert.equal(slow.sent.length, 0, 'transient droppable events should be dropped when bufferedAmount > 1MB')
+  http.broadcast('session', { sessionId: 's1', event: { type: 'assistant/chunk', text: 'abc' } }, 'ws-a', 'acc-1')
+  http.broadcast('session', { sessionId: 's1', event: { type: 'tool/call', partial: true, name: 'read' } }, 'ws-a', 'acc-1')
+  http.broadcast('session', { sessionId: 's1', event: { type: 'tool/result', partial: true, output: '...' } }, 'ws-a', 'acc-1')
+  assert.equal(slow.sent.length, 0, 'transient droppable events and partial tool previews should be dropped when bufferedAmount > 1MB')
 
-  // Important state mutation is still delivered
+  // Final (non-partial) tool events and state mutations are still delivered
+  http.broadcast('session', { sessionId: 's1', event: { type: 'tool/call', partial: false, name: 'read' } }, 'ws-a', 'acc-1')
+  http.broadcast('session', { sessionId: 's1', event: { type: 'tool/result', name: 'read', output: 'done' } }, 'ws-a', 'acc-1')
   http.broadcastAccount('acc-1', 'channel/message', { text: 'important' })
-  assert.equal(slow.sent.length, 1)
+  assert.equal(slow.sent.length, 3)
   await ctx.fiber.dispose()
 })
