@@ -9,7 +9,9 @@
     "./slots": "./src/slots.ts",
     "./http": "./src/http.ts",
     "./agent-loop": "./src/agent-loop.ts",
-    "./host-context": "./src/host-context.ts"
+    "./host-context": "./src/host-context.ts",
+    "./api-schema": "./src/api-schema.ts",
+    "./api-contracts": "./src/api-contracts.ts"
   },
   "dependencies": {
     "@biu/type-session": "0.1.0"

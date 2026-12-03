@@ -3,6 +3,8 @@ import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import { getRealtimePort } from '@biu/host-plugin-loader/ports'
 import { emitTenantRevoked } from '@biu/host-plugin-loader/tenant-state'
 import { buildCorsHeaders, matchesIfNoneMatch, sendNotModified } from '@biu/host-http'
+import { parseContractBody, sendValidationError } from '@biu/host-http/contract-route'
+import { ACCOUNT_CONTRACTS } from '@biu/types/api-contracts'
 import type { RouteContext } from '@biu/types/http'
 import { CollabError } from './store.ts'
 import type { AccountService } from './account-service.ts'
@@ -53,8 +55,12 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
     'POST',
     '/api/account/active',
     async (route, me) => {
-      const body = (await route.json()) as { workspaceId?: string }
-      const workspaceId = account.store.setActive(me.id, String(body.workspaceId ?? ''))
+      const parsed = parseContractBody(ACCOUNT_CONTRACTS.setActiveWorkspace, await route.json())
+      if (!parsed.ok) {
+        sendValidationError(route, parsed.issues)
+        return
+      }
+      const workspaceId = account.store.setActive(me.id, String(parsed.data.workspaceId ?? ''))
       route.send(200, { workspaceId, location: account.workspaceLocation(workspaceId) })
     },
     { scope: 'host' },
@@ -86,11 +92,15 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
     '/api/account/register',
     async (route) => {
       try {
-        const body = (await route.json()) as { email?: string; password?: string; name?: string }
-        const email = String(body.email ?? '')
+        const parsed = parseContractBody(ACCOUNT_CONTRACTS.register, await route.json())
+        if (!parsed.ok) {
+          sendValidationError(route, parsed.issues)
+          return
+        }
+        const email = String(parsed.data.email ?? '')
         if (!(await enforceAuthRateLimit(route, 'register', email))) return
-        const password = String(body.password ?? '')
-        const name = String(body.name ?? '')
+        const password = String(parsed.data.password ?? '')
+        const name = String(parsed.data.name ?? '')
         if (!password.trim()) throw new CollabError('密码不能为空', 400)
         if (!email.trim()) throw new CollabError('邮箱不能为空', 400)
         const created = await account.store.registerAsync(name, Date.now(), password, email)
@@ -118,12 +128,16 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
     '/api/account/login',
     async (route) => {
       try {
-        const body = (await route.json()) as { email?: string; password?: string }
-        const email = String(body.email ?? '')
+        const parsed = parseContractBody(ACCOUNT_CONTRACTS.login, await route.json())
+        if (!parsed.ok) {
+          sendValidationError(route, parsed.issues)
+          return
+        }
+        const email = String(parsed.data.email ?? '')
         if (!(await enforceAuthRateLimit(route, 'login', email))) return
         const found = await account.store.loginAsync(
           email,
-          String(body.password ?? ''),
+          String(parsed.data.password ?? ''),
           String(route.req.headers['user-agent'] ?? '浏览器'),
         )
         const workspaceId = account.store.enter(found.id)
@@ -170,11 +184,15 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
     '/api/account/password',
     async (route, me) => {
       if (!(await enforceAuthRateLimit(route, 'password', me.id))) return
-      const body = (await route.json()) as { currentPassword?: string; nextPassword?: string }
+      const parsed = parseContractBody(ACCOUNT_CONTRACTS.changePassword, await route.json())
+      if (!parsed.ok) {
+        sendValidationError(route, parsed.issues)
+        return
+      }
       const changed = await account.store.changePasswordAsync(
         me.id,
-        String(body.currentPassword ?? ''),
-        String(body.nextPassword ?? ''),
+        String(parsed.data.currentPassword ?? ''),
+        String(parsed.data.nextPassword ?? ''),
         bearer(route),
       )
       ctx.http.disconnectRevokedSessions(me.id)
@@ -302,10 +320,14 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
     'POST',
     '/api/account/profile',
     async (route, me) => {
-      const body = (await route.json()) as { name?: unknown; avatar?: unknown }
+      const parsed = parseContractBody(ACCOUNT_CONTRACTS.updateProfile, await route.json())
+      if (!parsed.ok) {
+        sendValidationError(route, parsed.issues)
+        return
+      }
       const updated = account.store.saveAccountProfile(me.id, {
-        ...(typeof body.name === 'string' ? { name: body.name } : {}),
-        ...(typeof body.avatar === 'string' ? { avatar: body.avatar } : {}),
+        ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
+        ...(parsed.data.avatar !== undefined ? { avatar: parsed.data.avatar } : {}),
       })
       route.send(200, {
         ...updated,
@@ -321,10 +343,14 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
   })
 
   authedRoute('POST', '/api/account/workspace-profile', async (route, me) => {
-    const body = (await route.json()) as { name?: unknown; avatar?: unknown }
+    const parsed = parseContractBody(ACCOUNT_CONTRACTS.updateWorkspaceProfile, await route.json())
+    if (!parsed.ok) {
+      sendValidationError(route, parsed.issues)
+      return
+    }
     const saved = account.store.saveWorkspaceProfile(me.id, {
-      ...(typeof body.name === 'string' ? { name: body.name } : {}),
-      ...(typeof body.avatar === 'string' ? { avatar: body.avatar } : {}),
+      ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
+      ...(parsed.data.avatar !== undefined ? { avatar: parsed.data.avatar } : {}),
     })
     ctx.http.broadcast('database', { ts: Date.now(), scope: 'records', path: '/workspace-members' }, saved.workspaceId)
     route.send(200, saved)
@@ -359,8 +385,12 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
   })
 
   authedRoute('POST', '/api/agents/:id/pin', async (route, me) => {
-    const body = (await route.json()) as { pinned?: unknown }
-    const saved = account.store.setAgentPinned(me.id, String(route.params.id ?? ''), Boolean(body.pinned))
+    const parsed = parseContractBody(ACCOUNT_CONTRACTS.pinAgent, await route.json())
+    if (!parsed.ok) {
+      sendValidationError(route, parsed.issues)
+      return
+    }
+    const saved = account.store.setAgentPinned(me.id, String(route.params.id ?? ''), Boolean(parsed.data.pinned))
     route.send(200, {
       id: String(route.params.id ?? ''),
       pinned: saved.pinnedAgents.includes(String(route.params.id ?? '')),

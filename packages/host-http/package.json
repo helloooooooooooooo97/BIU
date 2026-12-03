@@ -7,7 +7,8 @@
   "description": "HTTP / WS 内核",
   "exports": {
     ".": "./src/host/index.ts",
-    "./compress": "./src/host/compress.ts"
+    "./compress": "./src/host/compress.ts",
+    "./contract-route": "./src/host/contract-route.ts"
   },
   "peerDependencies": {
     "cordis": "4.0.0-rc.8",
