@@ -20,7 +20,7 @@ import {
   type ForumPostStatus,
 } from '../shared/channel-types.ts'
 import type { ChannelAccessHelper } from './channel-access.ts'
-import type { ChannelDbHandle } from './channel-db.ts'
+import { runInImmediateTransaction, type ChannelDbHandle } from './channel-db.ts'
 import type { ChannelSummariesRepo } from './channel-summaries-repo.ts'
 import {
   safeJsonParse,
@@ -655,83 +655,95 @@ export class ChannelMessagesRepo {
     const db = this.dbHandle.db()
     const id = allocateRecordId()
     const now = Date.now()
-    const maxRow = db
-      .prepare(`SELECT COALESCE(MAX(seq), 0) AS max_seq FROM channel_messages WHERE channel_id = ?`)
-      .get(input.channelId) as { max_seq?: number } | undefined
-    const seq = Number(maxRow?.max_seq ?? 0) + 1
     const threadRootId = String(input.threadRootId ?? '').trim()
-    db.prepare(
-      `INSERT INTO channel_messages
-        (id, channel_id, seq, sender_type, sender_id, reply_to_id, thread_root_id, text, mentions_json, attachments_json, trace_id, ephemeral_to, meta_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      id,
-      input.channelId,
-      seq,
-      input.senderType,
-      input.senderId,
-      input.replyToId ?? '',
-      threadRootId,
-      input.text,
-      JSON.stringify(input.mentions ?? []),
-      JSON.stringify(input.attachments ?? []),
-      input.traceId ?? '',
-      input.ephemeralTo ?? '',
-      JSON.stringify(input.meta ?? {}),
-      now,
-    )
-    let unhiddenAccountIds: string[] = []
-    if (!input.ephemeralTo) {
-      db.prepare(`UPDATE channels SET updated_at = ? WHERE id = ?`).run(now, input.channelId)
-      const hiddenRows = db
-        .prepare(
-          `SELECT member_id FROM channel_members
-           WHERE channel_id = ? AND member_type = 'account' AND hidden_at > 0`,
-        )
-        .all(input.channelId) as Array<{ member_id: string }>
-      if (hiddenRows.length > 0) {
-        unhiddenAccountIds = hiddenRows.map((r) => r.member_id)
-        db.prepare(
-          `UPDATE channel_members SET hidden_at = 0
-           WHERE channel_id = ? AND member_type = 'account' AND hidden_at > 0`,
-        ).run(input.channelId)
-      }
-      if (input.senderType === 'account' && input.senderId && !threadRootId) {
-        db.prepare(
-          `UPDATE channel_members
-           SET last_read_seq = MAX(last_read_seq, ?)
-           WHERE channel_id = ? AND member_type = 'account' AND member_id = ?`,
-        ).run(seq, input.channelId, input.senderId)
-      }
-      if (threadRootId) {
-        if (input.senderType === 'account' && input.senderId) {
-          this.summaries.setThreadFollowState(input.channelId, threadRootId, input.senderId, 'follow')
+    const mentions = input.mentions ?? []
+    const mentionsJson = JSON.stringify(mentions)
+    const attachmentsJson = JSON.stringify(input.attachments ?? [])
+    const metaJson = JSON.stringify(input.meta ?? {})
+
+    const { row, ch, unhiddenAccountIds } = runInImmediateTransaction(db, () => {
+      const maxRow = db
+        .prepare(`SELECT COALESCE(MAX(seq), 0) AS max_seq FROM channel_messages WHERE channel_id = ?`)
+        .get(input.channelId) as { max_seq?: number } | undefined
+      const seq = Number(maxRow?.max_seq ?? 0) + 1
+      db.prepare(
+        `INSERT INTO channel_messages
+          (id, channel_id, seq, sender_type, sender_id, reply_to_id, thread_root_id, text, mentions_json, attachments_json, trace_id, ephemeral_to, meta_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        id,
+        input.channelId,
+        seq,
+        input.senderType,
+        input.senderId,
+        input.replyToId ?? '',
+        threadRootId,
+        input.text,
+        mentionsJson,
+        attachmentsJson,
+        input.traceId ?? '',
+        input.ephemeralTo ?? '',
+        metaJson,
+        now,
+      )
+      let unhidden: string[] = []
+      if (!input.ephemeralTo) {
+        db.prepare(`UPDATE channels SET updated_at = ? WHERE id = ?`).run(now, input.channelId)
+        const hiddenRows = db
+          .prepare(
+            `SELECT member_id FROM channel_members
+             WHERE channel_id = ? AND member_type = 'account' AND hidden_at > 0`,
+          )
+          .all(input.channelId) as Array<{ member_id: string }>
+        if (hiddenRows.length > 0) {
+          unhidden = hiddenRows.map((r) => r.member_id)
+          db.prepare(
+            `UPDATE channel_members SET hidden_at = 0
+             WHERE channel_id = ? AND member_type = 'account' AND hidden_at > 0`,
+          ).run(input.channelId)
         }
-        const rootAuthor = db
-          .prepare(`SELECT sender_type, sender_id FROM channel_messages WHERE id = ? AND channel_id = ?`)
-          .get(threadRootId, input.channelId) as { sender_type?: string; sender_id?: string } | undefined
-        if (rootAuthor?.sender_type === 'account' && rootAuthor.sender_id) {
-          this.summaries.setThreadFollowState(input.channelId, threadRootId, rootAuthor.sender_id, 'follow', { onlyIfUnset: true })
+        if (input.senderType === 'account' && input.senderId && !threadRootId) {
+          db.prepare(
+            `UPDATE channel_members
+             SET last_read_seq = MAX(last_read_seq, ?)
+             WHERE channel_id = ? AND member_type = 'account' AND member_id = ?`,
+          ).run(seq, input.channelId, input.senderId)
         }
-        const mentions = input.mentions ?? []
-        for (const m of mentions) {
-          if (m.kind === 'account' && m.id) {
-            this.summaries.setThreadFollowState(input.channelId, threadRootId, m.id, 'follow')
+        if (threadRootId) {
+          if (input.senderType === 'account' && input.senderId) {
+            this.summaries.setThreadFollowState(input.channelId, threadRootId, input.senderId, 'follow')
           }
-        }
-        if (mentions.some((m) => m.kind === 'everyone')) {
-          const chMeta = db.prepare(`SELECT * FROM channels WHERE id = ?`).get(input.channelId) as ChannelRow | undefined
-          if (chMeta) {
-            for (const hid of this.access.channelHumanAccountIds(chMeta.id, chMeta.workspace_id, chMeta.access_mode === 'workspace')) {
-              this.summaries.setThreadFollowState(input.channelId, threadRootId, hid, 'follow', { onlyIfUnset: true })
+          const rootAuthor = db
+            .prepare(`SELECT sender_type, sender_id FROM channel_messages WHERE id = ? AND channel_id = ?`)
+            .get(threadRootId, input.channelId) as { sender_type?: string; sender_id?: string } | undefined
+          if (rootAuthor?.sender_type === 'account' && rootAuthor.sender_id) {
+            this.summaries.setThreadFollowState(input.channelId, threadRootId, rootAuthor.sender_id, 'follow', { onlyIfUnset: true })
+          }
+          for (const m of mentions) {
+            if (m.kind === 'account' && m.id) {
+              this.summaries.setThreadFollowState(input.channelId, threadRootId, m.id, 'follow')
+            }
+          }
+          if (mentions.some((m) => m.kind === 'everyone')) {
+            const chMeta = db.prepare(`SELECT * FROM channels WHERE id = ?`).get(input.channelId) as ChannelRow | undefined
+            if (chMeta) {
+              const followIgnoreStmt = db.prepare(
+                `INSERT OR IGNORE INTO channel_thread_follows (channel_id, root_message_id, account_id, state, updated_at)
+                 VALUES (?, ?, ?, 'follow', ?)`,
+              )
+              for (const hid of this.access.channelHumanAccountIds(chMeta.id, chMeta.workspace_id, chMeta.access_mode === 'workspace')) {
+                if (hid) followIgnoreStmt.run(input.channelId, threadRootId, hid, now)
+              }
             }
           }
         }
       }
-    }
-    const row = db.prepare(`SELECT * FROM channel_messages WHERE id = ?`).get(id) as MessageRow
+      const insertedRow = db.prepare(`SELECT * FROM channel_messages WHERE id = ?`).get(id) as MessageRow
+      const channelRow = db.prepare(`SELECT * FROM channels WHERE id = ?`).get(input.channelId) as ChannelRow | undefined
+      return { row: insertedRow, ch: channelRow, unhiddenAccountIds: unhidden }
+    })
+
     const view = this.hydrateMessage(row)
-    const ch = db.prepare(`SELECT * FROM channels WHERE id = ?`).get(input.channelId) as ChannelRow | undefined
     if (ch) {
       if (input.ephemeralTo) {
         this.access.broadcastToAccounts([input.ephemeralTo], ch.workspace_id, 'channel/message', { message: view })

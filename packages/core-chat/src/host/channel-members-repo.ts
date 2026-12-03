@@ -6,7 +6,7 @@ import {
   type ChannelMemberView,
 } from '../shared/channel-types.ts'
 import type { ChannelAccessHelper } from './channel-access.ts'
-import type { ChannelDbHandle } from './channel-db.ts'
+import { runInImmediateTransaction, type ChannelDbHandle } from './channel-db.ts'
 import {
   isWorkspaceDefaultRow,
   normalizeAgentContextMode,
@@ -214,25 +214,27 @@ export class ChannelMembersRepo {
 
     const prunedAccountIds: string[] = []
     const affectedChannelIds: string[] = []
-    for (const [chId, info] of removedByChannel.entries()) {
-      for (const accId of info.accountIds) {
-        delMember.run(chId, accId)
-        try {
-          delFollow.run(chId, accId)
-        } catch {
-          /* ignore if channel_thread_follows absent */
+    runInImmediateTransaction(db, () => {
+      for (const [chId, info] of removedByChannel.entries()) {
+        for (const accId of info.accountIds) {
+          delMember.run(chId, accId)
+          try {
+            delFollow.run(chId, accId)
+          } catch {
+            /* ignore if channel_thread_follows absent */
+          }
+          prunedAccountIds.push(accId)
         }
-        prunedAccountIds.push(accId)
-      }
-      if (info.createdBy && info.accountIds.includes(info.createdBy)) {
-        const nextMember = nextOwnerStmt.get(chId) as { member_id?: string } | undefined
-        if (nextMember?.member_id) {
-          updateCreator.run(nextMember.member_id, chId)
-          promoteOwner.run(chId, nextMember.member_id)
+        if (info.createdBy && info.accountIds.includes(info.createdBy)) {
+          const nextMember = nextOwnerStmt.get(chId) as { member_id?: string } | undefined
+          if (nextMember?.member_id) {
+            updateCreator.run(nextMember.member_id, chId)
+            promoteOwner.run(chId, nextMember.member_id)
+          }
         }
+        affectedChannelIds.push(chId)
       }
-      affectedChannelIds.push(chId)
-    }
+    })
 
     store.authorization?.invalidateAll?.()
 

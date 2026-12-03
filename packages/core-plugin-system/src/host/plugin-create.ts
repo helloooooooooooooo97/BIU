@@ -533,18 +533,30 @@ export async function ensureSandboxPackageJson(dest: string, id: string) {
 const execFileAsync = promisify(execFile)
 
 /**
- * 插件 pack 共用一个 esbuild 服务，IPC 必须靠事件循环收。
- * 多个 pack 同时跑时，同步 npm 会堵住循环，esbuild 管道写满后两边互相等。
- * 整段 bundle（含 npm install）排成一条队列。
+ * 按 pluginId / 沙箱根目录分桶串行化打包（npm install + esbuild）：
+ * 同一个插件的并发 pack 互斥，防止竞态覆写同一沙箱的 node_modules；
+ * 不同插件完全并行，避免单个用户 120-180s 的 npm install/rebuild 阻塞其他用户打包。
  */
-let packTail: Promise<void> = Promise.resolve()
+const packLocks = new Map<string, Promise<void>>()
 
-export function withPluginPackLock<T>(fn: () => Promise<T>): Promise<T> {
-  const run = packTail.then(fn, fn)
-  packTail = run.then(
+export function withPluginPackLock<T>(fn: () => Promise<T>): Promise<T>
+export function withPluginPackLock<T>(pluginId: string, fn: () => Promise<T>): Promise<T>
+export function withPluginPackLock<T>(
+  pluginIdOrFn: string | (() => Promise<T>),
+  maybeFn?: () => Promise<T>,
+): Promise<T> {
+  const key = typeof pluginIdOrFn === 'string' ? pluginIdOrFn.trim() || '__default__' : '__default__'
+  const fn = typeof pluginIdOrFn === 'function' ? pluginIdOrFn : maybeFn!
+  const prev = packLocks.get(key) ?? Promise.resolve()
+  const run = prev.then(fn, fn)
+  const tail = run.then(
     () => undefined,
     () => undefined,
   )
+  packLocks.set(key, tail)
+  void tail.finally(() => {
+    if (packLocks.get(key) === tail) packLocks.delete(key)
+  })
   return run
 }
 
@@ -739,8 +751,10 @@ export async function copyPluginRuntimeDependenciesAsync(sandbox: string, dest: 
 }
 
 /** 沙箱入口打包：相对 import + 沙箱 npm（react / @biu/* 除外；web 的 @biu/biu-ui 与 @biu/reui 映射到宿主）。 */
-export async function bundleStoreEntry(entryFile: string, kind: 'host' | 'web') {
-  return withPluginPackLock(async () => (await bundleStoreEntryDetailed(entryFile, kind)).code)
+export async function bundleStoreEntry(entryFile: string, kind: 'host' | 'web', pluginId?: string) {
+  const sandbox = await pluginRootAsync(dirname(entryFile))
+  const lockKey = pluginId?.trim() || resolve(sandbox)
+  return withPluginPackLock(lockKey, async () => (await bundleStoreEntryDetailed(entryFile, kind, sandbox)).code)
 }
 
 /** 打包 web 入口并执行静态契约校验（不执行租户代码，拦截缺 inject、registerBlock 误写 type/render、误写 View props）。 */
@@ -748,8 +762,10 @@ export async function bundleAndVerifyWebEntry(
   entryFile: string,
   opts: { id: string; headless?: boolean },
 ): Promise<{ code: string; report: WebContractReport }> {
-  return withPluginPackLock(async () => {
-    const built = await bundleStoreEntryDetailed(entryFile, 'web')
+  const sandbox = await pluginRootAsync(dirname(entryFile))
+  const lockKey = opts.id?.trim() || resolve(sandbox)
+  return withPluginPackLock(lockKey, async () => {
+    const built = await bundleStoreEntryDetailed(entryFile, 'web', sandbox)
     const report = verifyWebPluginContract({
       id: opts.id,
       headless: opts.headless,
@@ -760,8 +776,8 @@ export async function bundleAndVerifyWebEntry(
   })
 }
 
-async function bundleStoreEntryDetailed(entryFile: string, kind: 'host' | 'web') {
-  const sandbox = await pluginRootAsync(dirname(entryFile))
+async function bundleStoreEntryDetailed(entryFile: string, kind: 'host' | 'web', resolvedSandbox?: string) {
+  const sandbox = resolvedSandbox ?? (await pluginRootAsync(dirname(entryFile)))
   await ensureSandboxNpm(sandbox, { kind })
   const { build } = await import('esbuild')
   const result = await build({

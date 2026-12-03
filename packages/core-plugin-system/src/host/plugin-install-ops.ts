@@ -143,7 +143,7 @@ export async function packLockedOp(
   let packedManifest = manifest
   try {
     if (hostEntry) {
-      await writePluginPackAsset(staging, 'host.js', await bundleStoreEntry(hostEntry, 'host'), {
+      await writePluginPackAsset(staging, 'host.js', await bundleStoreEntry(hostEntry, 'host', manifest.id), {
         contentType: 'text/javascript; charset=utf-8',
         blob,
       })
@@ -329,7 +329,7 @@ export async function installVersionOp(
     })
     account?.setPluginLoad?.(accountId, workspaceId, id, true)
     store.invalidateList()
-    store.broadcastPluginUpdate()
+    store.broadcastPluginUpdate({ scope: 'account', workspaceId, accountId })
     return {
       id,
       codeVersion: resolved.entry.codeHash,
@@ -350,7 +350,9 @@ export async function installVersionOp(
   await store.setEnabled(id, true)
   await store.touchLastRun(id)
   store.invalidateList()
-  store.broadcastPluginUpdate()
+  store.broadcastPluginUpdate(
+    accountId ? { scope: 'account', workspaceId, accountId } : workspaceId ? { scope: 'workspace', workspaceId } : undefined,
+  )
   return {
     id,
     codeVersion: resolved.entry.codeHash,
@@ -412,7 +414,7 @@ export async function openPluginOp(store: PluginStoreInternals, id: string, opts
     }
     account?.setPluginLoad?.(accountId, workspaceId, id, true)
     store.invalidateList()
-    store.broadcastPluginUpdate()
+    store.broadcastPluginUpdate({ scope: 'account', workspaceId, accountId })
     return (await store.list()).find((item) => item.id === id)
   }
 
@@ -458,14 +460,16 @@ export async function uninstallMyInstallOp(store: PluginStoreInternals, id: stri
       await store.setEnabled(id, false)
     }
     store.invalidateList()
-    store.broadcastPluginUpdate()
+    store.broadcastPluginUpdate({ scope: 'account', workspaceId, accountId })
     return { id, removed: true }
   }
   await store.setLocalPinnedVersion(id, null)
   await store.hub().drop(id)
   await store.setEnabled(id, false)
   store.invalidateList()
-  store.broadcastPluginUpdate()
+  store.broadcastPluginUpdate(
+    accountId ? { scope: 'account', workspaceId, accountId } : workspaceId ? { scope: 'workspace', workspaceId } : undefined,
+  )
   return { id, removed: true }
 }
 
@@ -484,13 +488,15 @@ export async function closePluginOp(store: PluginStoreInternals, id: string) {
       await store.setEnabled(id, false)
     }
     store.invalidateList()
-    store.broadcastPluginUpdate()
+    store.broadcastPluginUpdate({ scope: 'account', workspaceId, accountId })
     return
   }
   await store.hub().drop(id)
   await store.setEnabled(id, false)
   store.invalidateList()
-  store.broadcastPluginUpdate()
+  store.broadcastPluginUpdate(
+    accountId ? { scope: 'account', workspaceId, accountId } : workspaceId ? { scope: 'workspace', workspaceId } : undefined,
+  )
 }
 
 /**
@@ -552,18 +558,25 @@ export async function uninstallPluginOp(store: PluginStoreInternals, id: string)
   if (!account?.hasAnyUserPluginInstall?.(id, false)) {
     account?.removePluginPackage?.(currentAccountId(), id)
   }
-  store.broadcastPluginUpdate()
+  const isGlobalPlugin = store.isBuiltin(id) || store.isPublicPlugin(id)
+  store.broadcastPluginUpdate(
+    !isGlobalPlugin && actorWorkspaceId ? { scope: 'workspace', workspaceId: actorWorkspaceId } : { scope: 'global' },
+  )
 }
 
 /** 彻底删除：删掉发布产物与沙箱源码；若有用户已锁定独立版本，不可变发布快照仍保留在 .plugin-versions/。 */
 export async function destroyPluginOp(store: PluginStoreInternals, id: string) {
   if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
   if (store.isBuiltin(id)) throw new Error(`cannot delete built-in plugin: ${id}`)
+  const isPublic = store.isPublicPlugin(id)
+  const workspaceId = currentRequestWorkspaceId() || String(store.accountStore()?.activeWorkspaceId?.() ?? '').trim()
   await store.uninstall(id)
   const sandbox = store.sandboxPath(id)
   if (isPathInside(store.sandboxDir, sandbox) && (await pathExists(sandbox))) {
     await rm(sandbox, { recursive: true, force: true })
   }
   store.invalidateList()
-  store.broadcastPluginUpdate()
+  store.broadcastPluginUpdate(
+    !isPublic && workspaceId ? { scope: 'workspace', workspaceId } : { scope: 'global' },
+  )
 }

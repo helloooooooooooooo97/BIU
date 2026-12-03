@@ -255,8 +255,11 @@ export async function listInstalledPluginsOp(store: PluginStoreInternals): Promi
       if (!(await pathExists(join(dir, 'manifest.json')))) continue
       const manifest = await readManifest(dir)
       const enabled = store.isEnabled(manifest.id)
-      const [stats, codeVersion] = await Promise.all([pluginDirStats(dir), hashInstalledPluginCode(dir)])
-      const vIndex = store.versionStore.readIndex(manifest.id)
+      const [stats, codeVersion, vIndex] = await Promise.all([
+        pluginDirStats(dir),
+        hashInstalledPluginCode(dir),
+        store.versionStore.readIndexAsync(manifest.id),
+      ])
       const latestRel = vIndex.releases[vIndex.releases.length - 1]
       const matchedRel = codeVersion ? vIndex.releases.find((r) => r.codeHash === codeVersion) : undefined
       const td = store.takedownInfo(manifest.id)
@@ -601,7 +604,7 @@ export async function submitPublicPluginOp(
     manifest: resolved.entry.manifest,
   })
   store.invalidateList()
-  store.broadcastPluginUpdate()
+  store.broadcastPluginUpdate(workspaceId ? { scope: 'workspace', workspaceId } : { scope: 'global' })
   return sub
 }
 

@@ -13,7 +13,6 @@ import {
 import {
   currentAccountId,
   currentRequestWorkspaceId,
-  openAndMigrateBiu,
   readEditorContent,
   writeEditorContent,
 } from '@biu/host-plugin-loader/data-dir'
@@ -79,22 +78,19 @@ export async function readReadmeOp(store: PluginStoreInternals, id: string) {
   const sqlitePath = store.contentSqlitePath()
   if (await pathExists(sqlitePath)) {
     try {
-      const db = openAndMigrateBiu(sqlitePath)
+      const db = await store.openContentDb(sqlitePath)
+      const body = readEditorContent(db, '/plugins', id)
+      if (body) return body
+      const text = await readDiskReadme(store, id)
+      if (!text) return ''
       try {
-        const body = readEditorContent(db, '/plugins', id)
-        if (body) return body
-        const text = await readDiskReadme(store, id)
-        if (!text) return ''
-        try {
-          writeEditorContent(db, '/plugins', id, text)
-        } catch (error) {
-          store.warnReadme(error)
-        }
-        return text
-      } finally {
-        db.close()
+        writeEditorContent(db, '/plugins', id, text)
+      } catch (error) {
+        store.warnReadme(error)
       }
+      return text
     } catch (error) {
+      store.invalidateContentDb(sqlitePath)
       store.warnReadme(error)
     }
   }
@@ -112,11 +108,12 @@ export async function writeReadmeOp(
   if (options?.persistContent !== false) {
     const sqlitePath = store.contentSqlitePath()
     await mkdir(dirname(sqlitePath), { recursive: true })
-    const db = openAndMigrateBiu(sqlitePath)
     try {
+      const db = await store.openContentDb(sqlitePath)
       writeEditorContent(db, '/plugins', id, text)
-    } finally {
-      db.close()
+    } catch (error) {
+      store.invalidateContentDb(sqlitePath)
+      throw error
     }
   }
   const sandbox = store.sandboxPath(id)

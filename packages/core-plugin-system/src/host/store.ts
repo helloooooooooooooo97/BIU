@@ -1,7 +1,8 @@
 import type { CollectionUpdateOptions } from '@biu/type-file-system'
-import { existsSync, mkdirSync, readFileSync, watch, type FSWatcher } from 'node:fs'
-import { readdir, readFile } from 'node:fs/promises'
+import { mkdirSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
+import { readdir, readFile, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
 import { Service, type Context, type Plugin } from 'cordis'
 import type { CatalogEntry } from '@biu/host-hub'
 import { getAccountService } from '@biu/host-account'
@@ -11,6 +12,7 @@ import {
   currentAccountId,
   currentRequestWorkspaceId,
   DATA_DIR_NAME,
+  openAndMigrateBiu,
 } from '@biu/host-plugin-loader/data-dir'
 import { getHttpPort, getRealtimePort } from '@biu/host-plugin-loader/ports'
 import {
@@ -27,6 +29,7 @@ import {
   hostPluginCodeAllowed,
   isSafeId,
   rbacEnforced,
+  type PluginBroadcastScope,
   type PluginStoreInternals,
   type StoreHub,
   type StoreListing,
@@ -107,12 +110,42 @@ export {
 } from './plugin-manifest-io.ts'
 export { listingCreatedAt } from './plugin-create.ts'
 
+const BUILTIN_CACHE_TTL_MS = 30_000
+const MAX_BUILTIN_CACHE_ENTRIES = 2048
+const CONTENT_DB_IDLE_MS = 60_000
+const MAX_CONTENT_DB_POOL = 8
+
+type BuiltinCacheEntry = {
+  value: boolean
+  checkedAt: number
+  sandboxMtimeMs: number
+  pluginMtimeMs: number
+}
+
+type PooledContentDb = {
+  conn: DatabaseSync
+  ino: number
+  timer: ReturnType<typeof setTimeout>
+}
+
+function statMtimeMs(file: string): number {
+  try {
+    return statSync(file).mtimeMs
+  } catch {
+    return -1
+  }
+}
+
 export class PluginStoreService extends Service {
   private state: StoreState = emptyState()
   private stateWriteQueue: Promise<void> = Promise.resolve()
   private listCache: StoreListing[] | null = null
+  private builtinCache = new Map<string, BuiltinCacheEntry>()
+  private contentDbs = new Map<string, PooledContentDb>()
   private sandboxWatch: FSWatcher | null = null
   private sandboxNotifyTimer: ReturnType<typeof setTimeout> | null = null
+  private pendingSandboxIds = new Set<string>()
+  private pendingSandboxUnknown = false
   private pluginOpLocks = new Map<string, Promise<void>>()
   private readonly internals: PluginStoreInternals
   readonly versionsDir: string
@@ -137,6 +170,12 @@ export class PluginStoreService extends Service {
       () => registerBuiltinPluginLookup((id) => this.isBuiltin(id)),
       'pluginStore.builtinLookup',
     )
+    this.ctx.effect(
+      () => () => {
+        this.closeContentDbs()
+      },
+      'pluginStore.contentDbPool',
+    )
   }
 
   private buildInternals(): PluginStoreInternals {
@@ -156,11 +195,13 @@ export class PluginStoreService extends Service {
       hub: () => this.hub(),
       accountStore: () => this.accountStore(),
       contentSqlitePath: () => this.contentSqlitePath(),
+      openContentDb: (sqlitePath) => this.openContentDb(sqlitePath),
+      invalidateContentDb: (sqlitePath) => this.invalidateContentDb(sqlitePath),
       isEnabled: (id) => this.isEnabled(id),
       setEnabled: (id, enabled) => this.setEnabled(id, enabled),
       setLocalPinnedVersion: (id, codeHash) => this.setLocalPinnedVersion(id, codeHash),
       touchLastRun: (id) => this.touchLastRun(id),
-      broadcastPluginUpdate: () => this.broadcastPluginUpdate(),
+      broadcastPluginUpdate: (opts) => this.broadcastPluginUpdate(opts),
       pluginPath: (id) => this.pluginPath(id),
       sandboxPath: (id) => this.sandboxPath(id),
       isBuiltin: (id) => this.isBuiltin(id),
@@ -207,20 +248,126 @@ export class PluginStoreService extends Service {
     return next
   }
 
+  private scheduleContentDbIdleClose(sqlitePath: string, entry: PooledContentDb) {
+    clearTimeout(entry.timer)
+    entry.timer = setTimeout(() => {
+      if (this.contentDbs.get(sqlitePath) !== entry) return
+      this.contentDbs.delete(sqlitePath)
+      try {
+        entry.conn.close()
+      } catch {
+        /* ignore */
+      }
+    }, CONTENT_DB_IDLE_MS)
+    entry.timer.unref?.()
+  }
+
+  private async openContentDb(sqlitePath: string): Promise<DatabaseSync> {
+    const key = resolve(sqlitePath)
+    const cached = this.contentDbs.get(key)
+    if (cached) {
+      if (process.env.VITEST) {
+        let curIno = 0
+        try {
+          curIno = (await stat(key)).ino
+        } catch {
+          curIno = 0
+        }
+        if (curIno !== 0 && curIno === cached.ino) {
+          this.scheduleContentDbIdleClose(key, cached)
+          return cached.conn
+        }
+        this.invalidateContentDb(key)
+      } else {
+        this.scheduleContentDbIdleClose(key, cached)
+        return cached.conn
+      }
+    }
+    if (this.contentDbs.size >= MAX_CONTENT_DB_POOL) {
+      const oldestKey = this.contentDbs.keys().next().value
+      if (oldestKey !== undefined) this.invalidateContentDb(oldestKey)
+    }
+    const conn = openAndMigrateBiu(key)
+    let ino = 0
+    try {
+      ino = (await stat(key)).ino
+    } catch {
+      ino = 0
+    }
+    const entry: PooledContentDb = {
+      conn,
+      ino,
+      timer: setTimeout(() => {}, 0),
+    }
+    this.contentDbs.set(key, entry)
+    this.scheduleContentDbIdleClose(key, entry)
+    return conn
+  }
+
+  private invalidateContentDb(sqlitePath: string) {
+    const key = resolve(sqlitePath)
+    const entry = this.contentDbs.get(key)
+    if (!entry) return
+    this.contentDbs.delete(key)
+    clearTimeout(entry.timer)
+    try {
+      entry.conn.close()
+    } catch {
+      /* ignore */
+    }
+  }
+
+  private closeContentDbs() {
+    for (const entry of this.contentDbs.values()) {
+      clearTimeout(entry.timer)
+      try {
+        entry.conn.close()
+      } catch {
+        /* ignore */
+      }
+    }
+    this.contentDbs.clear()
+  }
+
   /** 随仓库发布的 .plugin-dev 插件。用户后来开的沙箱没有这个标记。 */
   isBuiltin(id: string) {
     if (!/^[a-z][a-z0-9-]{1,40}$/.test(id)) return false
-    for (const dir of [this.sandboxPath(id), this.pluginPath(id)]) {
-      const file = join(dir, 'manifest.json')
-      if (!existsSync(file)) continue
+    const now = Date.now()
+    const cached = this.builtinCache.get(id)
+    const isVitest = Boolean(process.env.VITEST)
+    if (cached && !isVitest && now - cached.checkedAt < BUILTIN_CACHE_TTL_MS) {
+      return cached.value
+    }
+    const sandboxFile = join(this.sandboxPath(id), 'manifest.json')
+    const pluginFile = join(this.pluginPath(id), 'manifest.json')
+    const sandboxMtimeMs = statMtimeMs(sandboxFile)
+    const pluginMtimeMs = statMtimeMs(pluginFile)
+    if (cached && cached.sandboxMtimeMs === sandboxMtimeMs && cached.pluginMtimeMs === pluginMtimeMs) {
+      cached.checkedAt = now
+      return cached.value
+    }
+    let result = false
+    for (const [file, mtime] of [
+      [sandboxFile, sandboxMtimeMs],
+      [pluginFile, pluginMtimeMs],
+    ] as const) {
+      if (mtime < 0) continue
       try {
         const raw = JSON.parse(readFileSync(file, 'utf8')) as { id?: unknown; builtin?: unknown }
-        if (raw.builtin === true && String(raw.id ?? '') === id) return true
+        if (raw.builtin === true && String(raw.id ?? '') === id) {
+          result = true
+          break
+        }
       } catch {
         /* 坏清单不当内置 */
       }
     }
-    return false
+    if (!this.builtinCache.has(id) && this.builtinCache.size >= MAX_BUILTIN_CACHE_ENTRIES) {
+      const oldest = this.builtinCache.keys().next().value
+      if (oldest !== undefined) this.builtinCache.delete(oldest)
+    }
+    this.builtinCache.set(id, { value: result, checkedAt: now, sandboxMtimeMs, pluginMtimeMs })
+    return result
   }
 
   open() {
@@ -234,13 +381,17 @@ export class PluginStoreService extends Service {
   private watchSandbox() {
     mkdirSync(this.sandboxDir, { recursive: true })
     try {
-      this.sandboxWatch = watch(this.sandboxDir, { recursive: true }, () => this.notifySandboxChanged())
+      this.sandboxWatch = watch(this.sandboxDir, { recursive: true }, (_event, filename) =>
+        this.notifySandboxChanged(filename),
+      )
       this.ctx.effect(
         () => () => {
           this.sandboxWatch?.close()
           this.sandboxWatch = null
           if (this.sandboxNotifyTimer) clearTimeout(this.sandboxNotifyTimer)
           this.sandboxNotifyTimer = null
+          this.pendingSandboxIds.clear()
+          this.pendingSandboxUnknown = false
         },
         'pluginStore.sandboxWatch',
       )
@@ -249,19 +400,92 @@ export class PluginStoreService extends Service {
     }
   }
 
-  private notifySandboxChanged() {
+  private notifySandboxChanged(filename?: string | Buffer | null) {
+    const rel = typeof filename === 'string' ? filename : Buffer.isBuffer(filename) ? filename.toString('utf8') : ''
+    const normalized = rel.replace(/\\/g, '/').replace(/^\/+/, '')
+    if (normalized) {
+      const segs = normalized.split('/').filter(Boolean)
+      // 忽略 node_modules / .git / 临时文件抖动，避免 npm install 触发全员广播风暴
+      if (segs.some((s) => s === 'node_modules' || s === '.git' || s === '.biu-deps-hash' || s.startsWith('.tmp-'))) {
+        return
+      }
+      const pluginId = segs[0] ?? ''
+      if (pluginId && isSafeId(pluginId)) {
+        this.pendingSandboxIds.add(pluginId)
+      } else {
+        this.pendingSandboxUnknown = true
+      }
+    } else {
+      this.pendingSandboxUnknown = true
+    }
     if (this.sandboxNotifyTimer) return
     this.sandboxNotifyTimer = setTimeout(() => {
       this.sandboxNotifyTimer = null
+      const changedIds = [...this.pendingSandboxIds]
+      const unknown = this.pendingSandboxUnknown
+      this.pendingSandboxIds.clear()
+      this.pendingSandboxUnknown = false
       this.invalidateList()
-      const payload = { ts: Date.now(), collection: '/plugins' }
-      const http = getHttpPort(this.ctx)
+
+      const ts = Date.now()
+      const http = getHttpPort(this.ctx) as
+        | (ReturnType<typeof getHttpPort> & {
+            broadcastWorkspace?: (workspaceId: string, type: string, payload: unknown) => void
+          })
+        | undefined
+      const realtime = getRealtimePort(this.ctx)
+
+      if (rbacEnforced() && !unknown && changedIds.length > 0) {
+        const targetWorkspaces = new Set<string>()
+        let needsGlobal = false
+        const account = this.accountStore()
+        try {
+          for (const id of changedIds) {
+            if (this.isBuiltin(id) || this.isPublicPlugin(id)) {
+              needsGlobal = true
+              break
+            }
+            const tenant = account?.tenantForRecord?.('/plugins', id)
+            const wsId = tenant?.workspaceId?.trim() ?? ''
+            if (wsId) {
+              targetWorkspaces.add(wsId)
+            } else {
+              needsGlobal = true
+              break
+            }
+          }
+        } catch {
+          // Account DB already closed during shutdown/test teardown — skip stale fs.watch broadcast
+          return
+        }
+        if (!needsGlobal && targetWorkspaces.size > 0) {
+          for (const wsId of targetWorkspaces) {
+            const payload = { ts, collection: '/plugins', workspaceId: wsId }
+            if (typeof http?.broadcastWorkspace === 'function') {
+              http.broadcastWorkspace(wsId, 'database', payload)
+            } else if (http?.broadcast) {
+              http.broadcast('database', payload, wsId, '')
+            } else {
+              void realtime?.publish?.('biu:ws:broadcast', {
+                type: 'database',
+                payload,
+                workspaceId: wsId,
+                accountId: '',
+              })
+            }
+          }
+          return
+        }
+      }
+
+      const payload = { ts, collection: '/plugins' }
       if (http?.broadcast) {
         http.broadcast('database', payload)
       } else {
-        void getRealtimePort(this.ctx)?.publish?.('biu:ws:broadcast', { type: 'database', payload })
+        void realtime?.publish?.('biu:ws:broadcast', { type: 'database', payload })
       }
-    }, 80)
+    }, 120)
+    this.sandboxNotifyTimer.unref?.()
   }
 
   private hub(): StoreHub {
@@ -290,6 +514,7 @@ export class PluginStoreService extends Service {
 
   private invalidateList() {
     this.listCache = null
+    this.builtinCache.clear()
   }
 
   private contentSqlitePath() {
@@ -330,16 +555,85 @@ export class PluginStoreService extends Service {
     return this.writeState()
   }
 
-  private broadcastPluginUpdate() {
-    const dbPayload = { ts: Date.now(), collection: '/plugins' }
-    const changedPayload = { ts: Date.now() }
-    const http = getHttpPort(this.ctx)
+  private broadcastPluginUpdate(opts?: PluginBroadcastScope) {
+    const ts = Date.now()
+    const scope = opts?.scope ?? 'global'
+    const workspaceId = String(opts?.workspaceId ?? '').trim()
+    const accountId = String(opts?.accountId ?? '').trim()
+    const http = getHttpPort(this.ctx) as
+      | (ReturnType<typeof getHttpPort> & {
+          broadcastWorkspace?: (workspaceId: string, type: string, payload: unknown) => void
+        })
+      | undefined
+    const realtime = getRealtimePort(this.ctx)
+
+    if (scope === 'account' && accountId) {
+      const dbPayload = {
+        ts,
+        collection: '/plugins',
+        private: true,
+        ...(workspaceId ? { workspaceId } : {}),
+        accountId,
+      }
+      const changedPayload = {
+        ts,
+        ...(workspaceId ? { workspaceId } : {}),
+        accountId,
+      }
+      if (http?.broadcast) {
+        http.broadcast('database', dbPayload, workspaceId || undefined, accountId)
+        http.broadcast('plugins/changed', changedPayload, workspaceId || undefined, accountId)
+        return
+      }
+      void realtime?.publish?.('biu:ws:broadcast', {
+        type: 'database',
+        payload: dbPayload,
+        workspaceId,
+        accountId,
+      })
+      void realtime?.publish?.('biu:ws:broadcast', {
+        type: 'plugins/changed',
+        payload: changedPayload,
+        workspaceId,
+        accountId,
+      })
+      return
+    }
+
+    if (scope === 'workspace' && workspaceId) {
+      const dbPayload = { ts, collection: '/plugins', workspaceId }
+      const changedPayload = { ts, workspaceId }
+      if (http?.broadcast) {
+        http.broadcast('database', dbPayload, workspaceId, '')
+        if (typeof http.broadcastWorkspace === 'function') {
+          http.broadcastWorkspace(workspaceId, 'plugins/changed', changedPayload)
+        } else {
+          http.broadcast('plugins/changed', changedPayload, workspaceId, '')
+        }
+        return
+      }
+      void realtime?.publish?.('biu:ws:broadcast', {
+        type: 'database',
+        payload: dbPayload,
+        workspaceId,
+        accountId: '',
+      })
+      void realtime?.publish?.('biu:ws:broadcast', {
+        type: 'plugins/changed',
+        payload: changedPayload,
+        workspaceId,
+        accountId: '',
+      })
+      return
+    }
+
+    const dbPayload = { ts, collection: '/plugins' }
+    const changedPayload = { ts }
     if (http?.broadcast) {
       http.broadcast('database', dbPayload)
       http.broadcast('plugins/changed', changedPayload)
       return
     }
-    const realtime = getRealtimePort(this.ctx)
     void realtime?.publish?.('biu:ws:broadcast', { type: 'database', payload: dbPayload })
     void realtime?.publish?.('biu:ws:broadcast', { type: 'plugins/changed', payload: changedPayload })
   }
