@@ -29,23 +29,6 @@ function toPosix(relPath: string): string {
   return relPath.replace(/\\/g, '/')
 }
 
-/**
- * Legacy single-node realtime optimization in host-http (outside Workstream 4 file ownership).
- * Once RealtimeBusPort exposes an explicit capability flag (e.g. `isDistributed`), remove this entry.
- */
-const LEGACY_MEMORY_DRIVER_BRANCH_ALLOWLIST = new Set([
-  'packages/host-http/src/host/index.ts',
-])
-
-/**
- * Temporary allowlist for parallel Workstream 1 (@profile-policy) which migrates
- * packages/host-lsp/src/host/index.ts from isOnlineRuntime() to getRuntimePolicy().allowHostProcess.
- * Remove this entry after Workstream 1 merges.
- */
-const PENDING_ONLINE_RUNTIME_ALLOWLIST = new Set([
-  'packages/host-lsp/src/host/index.ts',
-])
-
 test('abstraction boundary: no driver-name branching (.driver ===/!== local-fs|memory) outside host-drivers-local', () => {
   const localFsRe = /\.driver\s*[!=]==\s*['"]local-fs['"]/
   const memoryRe = /\.driver\s*[!=]==\s*['"]memory['"]/
@@ -59,7 +42,7 @@ test('abstraction boundary: no driver-name branching (.driver ===/!== local-fs|m
       if (localFsRe.test(text)) {
         violations.push(`${rel} (local-fs driver branch)`)
       }
-      if (memoryRe.test(text) && !LEGACY_MEMORY_DRIVER_BRANCH_ALLOWLIST.has(rel)) {
+      if (memoryRe.test(text)) {
         violations.push(`${rel} (memory driver branch)`)
       }
     }
@@ -106,7 +89,6 @@ test('abstraction boundary: no isOnlineRuntime or BIU_ONLINE references outside 
     if (pkg === 'host-plugin-loader') continue
     for (const file of walkSourceFiles(join(PACKAGES_DIR, pkg, 'src'))) {
       const rel = toPosix(relative(REPO_ROOT, file))
-      if (PENDING_ONLINE_RUNTIME_ALLOWLIST.has(rel)) continue
       const text = readFileSync(file, 'utf8')
       if (onlineLeakRe.test(text)) {
         violations.push(rel)

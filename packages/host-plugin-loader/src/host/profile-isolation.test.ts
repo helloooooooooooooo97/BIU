@@ -256,28 +256,31 @@ test('cordis.plugins.json isolates desktop-only plugins from cloud-api and cloud
   assert.ok(cloudWorkerIds.includes('sandbox'), 'cloud-worker must include sandbox')
 })
 
-test('desktop and cloud-api profiles satisfy full static inject closure', () => {
+test('desktop, cloud-api, and cloud-worker profiles satisfy full static inject closure', () => {
   const desktopReport = verifyProfileInjectClosure('desktop')
   assert.ok(desktopReport.checkedPlugins > 0)
   assert.ok(desktopReport.provided.includes('fs'))
   assert.ok(desktopReport.provided.includes('sandbox'))
   assert.ok(desktopReport.provided.includes('shell'))
+  assert.ok(desktopReport.provided.includes('cloudBridge'))
 
   const cloudApiReport = verifyProfileInjectClosure('cloud-api')
   assert.ok(cloudApiReport.checkedPlugins > 0)
   assert.ok(!cloudApiReport.provided.includes('fs'))
+  assert.ok(!cloudApiReport.provided.includes('cloudBridge'))
   assert.ok(cloudApiReport.provided.includes('sandbox'))
   assert.ok(cloudApiReport.provided.includes('subprocess'))
   assert.ok(cloudApiReport.provided.includes('shell'))
   assert.ok(cloudApiReport.provided.includes('jobs'))
 
-  // cloud-worker no longer misses `fs`; once domain-http-split merges, enable:
-  // verifyProfileInjectClosure('cloud-worker')
-  const cloudWorkerReport = inspectProfileInjectClosure('cloud-worker')
-  for (const issue of cloudWorkerReport.missing) {
-    assert.ok(
-      !issue.missingServices.includes('fs'),
-      `cloud-worker plugin ${issue.pluginId} must not inject desktop-only service "fs"`,
-    )
-  }
+  const cloudWorkerReport = verifyProfileInjectClosure('cloud-worker')
+  assert.ok(cloudWorkerReport.checkedPlugins > 0)
+  assert.ok(!cloudWorkerReport.provided.includes('http'))
+  assert.ok(!cloudWorkerReport.provided.includes('fs'))
+  assert.ok(!cloudWorkerReport.provided.includes('cloudBridge'))
+  assert.ok(cloudWorkerReport.provided.includes('account'))
+  assert.ok(cloudWorkerReport.provided.includes('database'))
+  assert.ok(cloudWorkerReport.provided.includes('chat'))
+  assert.ok(cloudWorkerReport.provided.includes('sandbox'))
+  assert.ok(cloudWorkerReport.provided.includes('shell'))
 })

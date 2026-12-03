@@ -24,6 +24,7 @@ interface LockEntry {
 
 export class MemoryRealtimeDriver extends Service implements RealtimeBusPort {
   readonly driver = 'memory'
+  readonly isDistributed = false
   readonly nodeId: string
 
   private subscribers = new Map<string, Set<(message: RealtimeMessage<unknown>) => void>>()

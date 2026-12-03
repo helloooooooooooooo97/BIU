@@ -258,6 +258,8 @@ export interface RateLimitCheckResult {
 export interface RealtimeBusPort {
   readonly driver: string
   readonly nodeId: string
+  /** True for cross-node distributed drivers (e.g. Redis); false/omitted for single-node in-memory drivers. */
+  readonly isDistributed?: boolean
   publish<T = unknown>(channel: string, payload: T): Promise<void> | void
   subscribe<T = unknown>(channel: string, handler: (message: RealtimeMessage<T>) => void): () => void
   issueWsTicket(input: {
