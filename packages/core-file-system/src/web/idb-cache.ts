@@ -17,12 +17,16 @@ export type IdbMirrorAdapter = {
   applyBatch: (ops: Array<{ op: 'put'; row: IdbMirrorRow } | { op: 'delete'; fullKey: string }>) => Promise<void>
   deleteByPrefix: (workspaceId: string, kind: IdbMirrorKind, logicalPrefix: string) => Promise<void>
   clearWorkspace: (workspaceId: string) => Promise<void>
+  prune?: (opts: { now: number; maxAgeMs: number; maxEntries: number }) => Promise<number>
 }
 
 const DB_NAME = 'biu-fsdb-mirror-v1'
 const DB_VERSION = 1
 const STORE_NAME = 'kv'
-const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000
+export const DEFAULT_IDB_TTL_MS = 24 * 60 * 60 * 1000
+export const MAX_IDB_ENTRIES = 500
+export const IDB_SWEEP_WRITE_INTERVAL = 25
+const DEFAULT_TTL_MS = DEFAULT_IDB_TTL_MS
 const WRITE_COALESCE_MS = 180
 
 let dbPromise: Promise<IDBDatabase | null> | null = null
@@ -32,6 +36,10 @@ let lastWorkspaceId = ''
 const pendingOps = new Map<string, { op: 'put'; row: IdbMirrorRow } | { op: 'delete'; fullKey: string }>()
 let flushTimer: ReturnType<typeof setTimeout> | null = null
 let unloadBound = false
+let writesSinceLastSweep = 0
+let sweepScheduled = false
+let sweepTimeoutId: ReturnType<typeof setTimeout> | null = null
+let sweepIdleId: number | null = null
 
 function activeWorkspace(): string {
   const ws = currentStorageWorkspaceId().trim()
@@ -149,18 +157,111 @@ const nativeAdapter: IdbMirrorAdapter = {
       }
     })
   },
+  async prune({ now, maxAgeMs, maxEntries }) {
+    const db = await openNativeDb()
+    if (!db) return 0
+    return new Promise<number>((resolve) => {
+      try {
+        const tx = db.transaction(STORE_NAME, 'readwrite')
+        const store = tx.objectStore(STORE_NAME)
+        const expiredKeys: string[] = []
+        const liveEntries: Array<{ fullKey: string; savedAt: number }> = []
+        let deleted = 0
+        tx.oncomplete = () => resolve(deleted)
+        tx.onerror = () => resolve(0)
+        tx.onabort = () => resolve(0)
+        const cursorReq = store.openCursor()
+        cursorReq.onsuccess = () => {
+          const cursor = cursorReq.result
+          if (cursor) {
+            const row = cursor.value as IdbMirrorRow | undefined
+            const fullKey = String(cursor.primaryKey)
+            const savedAt = typeof row?.savedAt === 'number' ? row.savedAt : 0
+            if (now - savedAt > maxAgeMs) {
+              expiredKeys.push(fullKey)
+            } else {
+              liveEntries.push({ fullKey, savedAt })
+            }
+            cursor.continue()
+            return
+          }
+          for (const key of expiredKeys) {
+            store.delete(key)
+            deleted += 1
+          }
+          if (liveEntries.length > maxEntries) {
+            liveEntries.sort((a, b) => a.savedAt - b.savedAt)
+            const excess = liveEntries.length - maxEntries
+            for (let i = 0; i < excess; i += 1) {
+              store.delete(liveEntries[i]!.fullKey)
+              deleted += 1
+            }
+          }
+        }
+      } catch {
+        resolve(0)
+      }
+    })
+  },
 }
 
 function adapter(): IdbMirrorAdapter {
   return testAdapter ?? nativeAdapter
 }
 
+function cancelScheduledSweep() {
+  sweepScheduled = false
+  if (sweepTimeoutId != null) {
+    clearTimeout(sweepTimeoutId)
+    sweepTimeoutId = null
+  }
+  if (sweepIdleId != null && typeof cancelIdleCallback === 'function') {
+    cancelIdleCallback(sweepIdleId)
+    sweepIdleId = null
+  }
+}
+
 export function setIdbMirrorAdapterForTest(next: IdbMirrorAdapter | null) {
   testAdapter = next
   pendingOps.clear()
+  writesSinceLastSweep = 0
+  cancelScheduledSweep()
   if (flushTimer != null) {
     clearTimeout(flushTimer)
     flushTimer = null
+  }
+}
+
+export async function sweepIdbMirrorCache(opts?: {
+  maxAgeMs?: number
+  maxEntries?: number
+}): Promise<number> {
+  const pruneFn = adapter().prune
+  if (!pruneFn) return 0
+  try {
+    return await pruneFn({
+      now: Date.now(),
+      maxAgeMs: opts?.maxAgeMs ?? DEFAULT_TTL_MS,
+      maxEntries: opts?.maxEntries ?? MAX_IDB_ENTRIES,
+    })
+  } catch {
+    return 0
+  }
+}
+
+function scheduleOpportunisticSweep() {
+  if (sweepScheduled) return
+  sweepScheduled = true
+  const run = () => {
+    sweepScheduled = false
+    sweepTimeoutId = null
+    sweepIdleId = null
+    void sweepIdbMirrorCache()
+  }
+  if (typeof requestIdleCallback === 'function') {
+    sweepIdleId = requestIdleCallback(run, { timeout: 5000 })
+  } else {
+    sweepTimeoutId = setTimeout(run, 0)
   }
 }
 
@@ -172,10 +273,21 @@ export async function flushIdbMirrorWrites(): Promise<void> {
   if (!pendingOps.size) return
   const ops = [...pendingOps.values()]
   pendingOps.clear()
+  let putCount = 0
+  for (let i = 0; i < ops.length; i += 1) {
+    if (ops[i]!.op === 'put') putCount += 1
+  }
   try {
     await adapter().applyBatch(ops)
   } catch {
     /* ignore quota / private browsing errors */
+  }
+  if (putCount > 0) {
+    writesSinceLastSweep += putCount
+    if (writesSinceLastSweep >= IDB_SWEEP_WRITE_INTERVAL) {
+      writesSinceLastSweep = 0
+      scheduleOpportunisticSweep()
+    }
   }
 }
 
@@ -222,14 +334,25 @@ export async function idbGet<T>(
   const pending = pendingOps.get(fullKey)
   if (pending) {
     if (pending.op === 'delete') return null
-    if (Date.now() - pending.row.savedAt > maxAgeMs) return null
+    if (Date.now() - pending.row.savedAt > maxAgeMs) {
+      pendingOps.set(fullKey, { op: 'delete', fullKey })
+      scheduleFlush()
+      return null
+    }
     return pending.row.payload as T
   }
   try {
     const row = await adapter().get(fullKey)
     if (!row) return null
     if (row.workspaceId !== workspaceId) return null
-    if (Date.now() - row.savedAt > maxAgeMs) return null
+    if (Date.now() - row.savedAt > maxAgeMs) {
+      // Fire-and-forget delete of expired record instead of leaving dead rows forever.
+      if (!pendingOps.has(fullKey)) {
+        pendingOps.set(fullKey, { op: 'delete', fullKey })
+        scheduleFlush()
+      }
+      return null
+    }
     return row.payload as T
   } catch {
     return null
