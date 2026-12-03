@@ -1,4 +1,5 @@
 import { memo } from 'react'
+import './mascot-dance.css'
 import type { SessionListItem } from '@biu/web-session-view'
 import type { MascotDanceShape } from './mascot-dance.ts'
 import type { SessionMascotIdentity } from './grok-bot-types.ts'

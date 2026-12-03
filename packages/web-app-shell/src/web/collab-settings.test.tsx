@@ -169,7 +169,9 @@ test('primary navigation does not call the removed chat overlay setter', () => {
 test('workspace and member settings are separate and workspace switching stays out of settings', async () => {
   localStorage.clear()
   localStorage.setItem('biu.account.token', 'tok')
-  const css = readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8')
+  const css =
+    readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8') +
+    readFileSync(resolve(import.meta.dirname, './shell-settings-panes.css'), 'utf8')
   assert.match(css, /\.settings-account-action\s*\{[^}]*font:\s*inherit/)
   assert.match(css, /\.settings-account-action\s*\{[^}]*border:\s*var\(--biu-stroke-width\) solid var\(--biu-color-border\)/)
   assert.match(css, /\.settings-account-action\s*\{[^}]*height:\s*32px/)

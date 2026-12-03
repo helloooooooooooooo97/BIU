@@ -1,0 +1,899 @@
+日间展开态用 var(--biu-color-text-muted)，不要落到正文 --biu-color-text（var(--biu-color-text)）。 */
+.chat-reply-details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--biu-chat-gap);
+  color: var(--biu-color-text-muted);
+}
+
+.chat-reply-details .chat-md,
+.chat-reply-details .chat-md-stream-pre,
+.chat-reply-details .chat-md p,
+.chat-reply-details .chat-md li,
+.chat-reply-details .chat-md h1,
+.chat-reply-details .chat-md h2,
+.chat-reply-details .chat-md h3,
+.chat-reply-details .chat-md h4,
+.chat-reply-details .chat-md code,
+.chat-reply-details .chat-md pre,
+.chat-reply-details .chat-md pre code {
+  color: var(--biu-color-text-muted);
+}
+
+.chat-reply-details .chat-md a {
+  color: var(--biu-color-text-muted);
+}
+
+.chat-reply-details .chat-step-bar {
+  background: color-mix(in srgb, var(--biu-color-bg-subtle) 42%, var(--biu-color-bg));
+}
+
+.chat-reply-details .chat-reply-meta,
+.chat-reply-details .chat-reply-meta-item,
+.chat-reply-details .chat-reply-meta-icon {
+  color: var(--biu-color-text-subtle);
+}
+
+.chat-reply-details .tool-call,
+.chat-reply-details .tool-call-head,
+.chat-reply-details .tool-call-toggle {
+  color: var(--biu-color-icon);
+}
+
+.chat-reply-details .tool-call-head:hover::before,
+.chat-reply-details .tool-call-head.is-open::before {
+  background: color-mix(in srgb, var(--biu-color-bg-subtle) 42%, var(--biu-color-bg));
+}
+
+.chat-reply-details[hidden] {
+  display: none !important;
+}
+
+.chat-node-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--biu-chat-gap);
+}
+
+.chat-node-list [data-testid='chat-turn'],
+.chat-turn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--biu-chat-gap-turn);
+}
+
+.chat-user-card {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  overflow: hidden;
+  border: var(--biu-stroke-width) solid var(--biu-color-bg-muted);
+  border-radius: var(--biu-radius-lg);
+  background: var(--biu-color-bg-subtle);
+}
+
+.chat-user-card-body {
+  padding: var(--biu-chat-pad-y) var(--biu-chat-pad-x);
+  font-weight: var(--biu-font-weight-regular);
+}
+
+.chat-reply-actions-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  margin-top: var(--biu-chat-gap);
+  padding: 0 var(--biu-chat-reply-pad-x);
+}
+
+.chat-reply-end-status {
+  display: grid;
+  place-items: center;
+  width: auto;
+  height: auto;
+  background: transparent;
+}
+
+.chat-assistant-body {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: hidden;
+}
+
+.chat-reply-block {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  flex-direction: column;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  overflow-x: hidden;
+  overflow-y: visible;
+}
+
+.chat-reply-block.is-streaming {
+  /* 流式时也不加框，仅靠正文本身 */
+}
+
+.chat-reply-body {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--biu-chat-gap);
+  padding: 0 var(--biu-chat-reply-pad-x);
+  color: var(--biu-color-text);
+  font-size: var(--biu-chat-font-size);
+  font-weight: var(--biu-font-weight-regular);
+  line-height: var(--biu-chat-line-height);
+}
+
+.chat-step-bar {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  border-radius: 8px;
+  background: var(--biu-color-bg-subtle);
+  padding: var(--biu-chat-pad-y) var(--biu-chat-pad-x);
+  box-shadow: none;
+}
+
+.chat-step-bar .chat-reply-meta {
+  width: 100%;
+}
+
+.chat-reply-meta {
+  display: inline-flex;
+  min-width: 0;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 10px;
+  overflow: hidden;
+  color: var(--biu-color-text-muted);
+  font-size: var(--biu-chat-ui-font-size);
+  line-height: 1;
+}
+
+.chat-reply-meta-item {
+  display: inline-flex;
+  min-width: 0;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  color: var(--biu-color-text-muted);
+  line-height: 1;
+}
+
+.chat-reply-meta-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  color: var(--biu-color-icon);
+}
+
+.user-turn-bar svg:not(.traj-usage-ring) {
+  color: var(--biu-color-icon);
+}
+
+.user-turn-bar .tool-call-status svg {
+  color: inherit;
+}
+
+.chat-reply-meta-value {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.tool-call {
+  position: relative;
+  width: 100%;
+  align-self: stretch;
+  font-size: var(--biu-chat-ui-font-size);
+}
+
+.tool-call-head {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 2px;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: 6px;
+}
+
+.tool-call-head::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: transparent;
+}
+
+.tool-call-head>* {
+  position: relative;
+  z-index: 1;
+}
+
+.tool-call-head:hover::before,
+.tool-call-head.is-open::before {
+  background-color: var(--biu-color-bg-subtle);
+}
+
+.tool-call-toggle {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  border: 0;
+  border-radius: 6px;
+  padding: 4px 0;
+  background: transparent;
+  color: var(--biu-color-text-muted);
+  cursor: pointer;
+  text-align: left;
+}
+
+.tool-call-toggle:hover {
+  background: transparent;
+}
+
+.tool-call-chevron {
+  display: grid;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  place-items: center;
+  color: var(--biu-color-icon);
+}
+
+.tool-call-chevron.is-ok {
+  color: var(--biu-color-ink-green);
+}
+
+.tool-call-chevron.is-fail {
+  color: var(--biu-color-ink-red);
+}
+
+.tool-call-title {
+  flex-shrink: 0;
+  font-size: var(--biu-chat-ui-font-size);
+  font-weight: var(--biu-font-weight-semibold);
+  color: var(--biu-color-text-muted);
+}
+
+.tool-call-summary {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-size: var(--biu-chat-ui-font-size);
+  font-weight: var(--biu-font-weight-medium);
+  color: var(--biu-color-text-subtle);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 运行中：扫光只走文字。底色始终填满字形，扫到边上时字也不会空掉。 */
+.tool-call-head.is-running .tool-call-title,
+.tool-call-head.is-running .tool-call-summary {
+  color: var(--biu-color-text-muted);
+  background-color: var(--biu-color-text-muted);
+  background-image: linear-gradient(105deg,
+      var(--biu-color-text-muted) 0%,
+      var(--biu-color-text-muted) 38%,
+      var(--biu-color-text) 50%,
+      var(--biu-color-text-muted) 62%,
+      var(--biu-color-text-muted) 100%);
+  background-size: 220% 100%;
+  background-repeat: no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: tool-call-text-pulse 1.6s linear infinite;
+}
+
+.tool-call-head.is-running .tool-call-summary {
+  color: var(--biu-color-text-subtle);
+  background-color: var(--biu-color-text-subtle);
+  background-image: linear-gradient(105deg,
+      var(--biu-color-text-subtle) 0%,
+      var(--biu-color-text-subtle) 38%,
+      var(--biu-color-text-muted) 50%,
+      var(--biu-color-text-subtle) 62%,
+      var(--biu-color-text-subtle) 100%);
+}
+
+@keyframes tool-call-text-pulse {
+  0% {
+    background-position: 120% 0;
+  }
+
+  100% {
+    background-position: -40% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tool-call-head.is-running .tool-call-title,
+  .tool-call-head.is-running .tool-call-summary {
+    animation: none;
+    color: var(--biu-color-text-muted);
+    background-image: none;
+    background-color: transparent;
+    -webkit-text-fill-color: currentColor;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+  }
+
+  .tool-call-head.is-running .tool-call-summary {
+    color: var(--biu-color-text-subtle);
+  }
+}
+
+.tool-call-status {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border: 0;
+  background: transparent;
+  color: var(--biu-color-icon);
+}
+
+.tool-call-status.is-ok {
+  color: var(--biu-color-ink-green);
+}
+
+.tool-call-status.is-fail {
+  color: var(--biu-color-ink-red);
+}
+
+.tool-call-status.is-running {
+  color: var(--biu-color-icon);
+}
+
+.tool-call-chars {
+  flex-shrink: 0;
+  padding: 0 2px 0 6px;
+  font-size: 11px;
+  font-weight: var(--biu-font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+  color: var(--biu-color-text-subtle);
+  line-height: 24px;
+}
+
+.tool-call-head:hover .tool-call-chars,
+.tool-call-head:focus-within .tool-call-chars,
+.tool-call-head:has(.tool-call-copy.is-done) .tool-call-chars {
+  display: none;
+}
+
+.tool-call-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  z-index: 3;
+  width: 0;
+  min-width: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.tool-call-head:hover .tool-call-tools,
+.tool-call-head:focus-within .tool-call-tools,
+.tool-call-tools:has(.tool-call-copy.is-done) {
+  width: auto;
+  overflow: visible;
+  pointer-events: auto;
+}
+
+.tool-call-inspect {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--biu-color-icon-muted);
+  cursor: pointer;
+}
+
+.tool-call-inspect:hover {
+  background: var(--biu-color-bg-hover);
+}
+
+.tool-call-inspect,
+.tool-call-inspect:hover,
+.tool-call-inspect svg {
+  color: var(--biu-color-icon-muted);
+}
+
+.tool-call-copy,
+.chat-code-copy {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  place-items: center;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--biu-color-icon);
+  cursor: pointer;
+}
+
+.tool-call-copy,
+.tool-call-copy:hover,
+.tool-call-copy.is-done,
+.tool-call-copy svg {
+  color: var(--biu-color-icon-muted);
+}
+
+.chat-code-copy {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 2;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.chat-reply-block:hover .chat-code-copy,
+.chat-code:hover .chat-code-copy,
+.chat-code-copy:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.tool-call-copy:hover,
+.chat-code-copy:hover {
+  background: var(--biu-color-bg-hover);
+}
+
+.chat-code-copy:hover {
+  color: var(--biu-color-icon-active);
+}
+
+.chat-code-copy.is-done {
+  color: var(--biu-color-ok);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.tool-call-copy.is-done {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.chat-reply-actions {
+  display: inline-flex;
+  height: 100%;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+}
+
+.chat-reply-actions .chat-assistant-action {
+  width: var(--biu-size-control-md);
+  height: var(--biu-size-control-md);
+}
+
+.chat-assistant-action {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--biu-color-icon);
+  cursor: pointer;
+}
+
+.chat-assistant-action:hover:not(:disabled) {
+  background: var(--biu-color-bg-hover);
+  color: var(--biu-color-icon-active);
+}
+
+.chat-assistant-action:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.chat-assistant-action.is-done {
+  color: var(--biu-color-ok);
+}
+
+/* Chat Markdown */
+.chat-md {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-wrap: anywhere;
+}
+
+.chat-md-stream-pre {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.chat-md> :first-child {
+  margin-top: 0;
+}
+
+.chat-md> :last-child {
+  margin-bottom: 0;
+}
+
+.tool-call-body {
+  margin-top: var(--biu-chat-gap);
+  padding: 0;
+}
+
+.chat-md p,
+.chat-md ul,
+.chat-md ol,
+.chat-md pre,
+.chat-md blockquote,
+.chat-md table,
+.chat-md .chat-code {
+  margin: var(--biu-chat-gap) 0;
+}
+
+.chat-md .chat-code {
+  position: relative;
+  max-width: 100%;
+}
+
+.chat-md .chat-code pre {
+  margin: 0;
+}
+
+.chat-md h1,
+.chat-md h2,
+.chat-md h3,
+.chat-md h4 {
+  margin: 0.8em 0 0.35em;
+  font-weight: var(--biu-font-weight-semibold);
+  line-height: 1.35;
+}
+
+.chat-md h1 {
+  font-size: 1.25em;
+}
+
+.chat-md h2 {
+  font-size: 1.12em;
+}
+
+.chat-md h3 {
+  font-size: 1.05em;
+}
+
+.chat-md ul,
+.chat-md ol {
+  padding-left: 1.35em;
+}
+
+.chat-md li+li {
+  margin-top: 0.2em;
+}
+
+.chat-md a {
+  color: var(--biu-color-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.chat-md code {
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+  background: var(--biu-color-bg-hover);
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+
+.chat-md pre {
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow-x: auto;
+  border-radius: 10px;
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  padding: 10px 12px;
+  background: var(--biu-color-bg-code);
+}
+
+.chat-md pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.chat-md pre code.hljs {
+  display: block;
+  padding: 0;
+  background: var(--biu-color-bg-code);
+  color: inherit;
+}
+
+/* github-dark 的 token 在白底/浅代码底上看不见；夜间仍走原主题。 */
+html:not(.dark) .hljs,
+html:not(.dark) .hljs-subst {
+  color: var(--biu-color-text);
+  background: transparent;
+}
+
+html:not(.dark) .hljs-comment,
+html:not(.dark) .hljs-quote {
+  color: var(--biu-color-text-muted);
+}
+
+html:not(.dark) .hljs-keyword,
+html:not(.dark) .hljs-selector-tag,
+html:not(.dark) .hljs-literal,
+html:not(.dark) .hljs-deletion {
+  color: #9f1239;
+}
+
+html:not(.dark) .hljs-string,
+html:not(.dark) .hljs-doctag,
+html:not(.dark) .hljs-addition {
+  color: #166534;
+}
+
+html:not(.dark) .hljs-title,
+html:not(.dark) .hljs-section,
+html:not(.dark) .hljs-name,
+html:not(.dark) .hljs-selector-id {
+  color: #1d4ed8;
+}
+
+html:not(.dark) .hljs-number,
+html:not(.dark) .hljs-attr,
+html:not(.dark) .hljs-variable,
+html:not(.dark) .hljs-template-variable,
+html:not(.dark) .hljs-symbol {
+  color: #c2410c;
+}
+
+html:not(.dark) .hljs-built_in,
+html:not(.dark) .hljs-type,
+html:not(.dark) .hljs-class .hljs-title {
+  color: #6d28d9;
+}
+
+html:not(.dark) .hljs-meta,
+html:not(.dark) .hljs-meta .hljs-string {
+  color: #0f766e;
+}
+
+/* highlight.js 深色主题默认会滚动条很小，这里让 pre 内部横向滚动自然 */
+.chat-md pre code.hljs {
+  white-space: pre;
+}
+
+.chat-md blockquote {
+  border-left: 3px solid color-mix(in srgb, var(--biu-color-text) 45%, transparent);
+  padding-left: 0.8em;
+  color: var(--biu-color-text-muted);
+}
+
+.chat-md table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+
+.chat-md th,
+.chat-md td {
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  padding: 6px 8px;
+  text-align: left;
+}
+
+.chat-md th {
+  background: var(--biu-color-bg-faint);
+}
+
+.chat-md hr {
+  border: 0;
+  border-top: var(--biu-stroke-width) solid var(--biu-color-border);
+  margin: 0.9em 0;
+}
+
+.tool-artifacts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 10px;
+}
+
+.tool-artifact {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: hidden;
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  border-radius: 12px;
+  background: var(--biu-color-surface);
+  color: inherit;
+}
+
+.tool-artifact-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: color-mix(in srgb, var(--biu-color-bg-subtle) 92%, #fff);
+  cursor: zoom-in;
+}
+
+.tool-artifact-img {
+  display: block;
+  width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+}
+
+.tool-artifact-caption {
+  padding: 0 10px 8px;
+  color: var(--biu-color-text-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--biu-chat-ui-font-size);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-chart {
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--biu-color-bg-subtle);
+}
+
+.tool-chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px 0;
+  color: var(--biu-color-text-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--biu-chat-ui-font-size);
+}
+
+.tool-chart-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  color: var(--biu-color-text-subtle);
+}
+
+.tool-chart-grid {
+  stroke: currentColor;
+  stroke-opacity: 0.18;
+}
+
+.tool-chart-label {
+  fill: currentColor;
+  font-size: 9px;
+  font-family: var(--font-mono);
+}
+
+.tool-chart-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 0 12px 10px;
+  color: var(--biu-color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--biu-chat-ui-font-size);
+}
+
+.tool-chart-stats b {
+  margin-right: 4px;
+  color: var(--biu-color-text);
+  font-weight: var(--biu-font-weight-semibold);
+}
+
+.tool-chart-json {
+  border-top: var(--biu-stroke-width) solid var(--biu-color-border);
+  color: var(--biu-color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--biu-chat-ui-font-size);
+}
+
+.tool-chart-json summary {
+  cursor: pointer;
+  padding: 8px 12px;
+  color: var(--biu-color-text-subtle);
+  list-style: none;
+}
+
+.tool-chart-json summary::-webkit-details-marker {
+  display: none;
+}
+
+.tool-chart-json pre {
+  max-height: 16rem;
+  overflow: auto;
+  margin: 0;
+  padding: 0 12px 10px;
+  white-space: pre-wrap;
+}
+
+/* 工具结果放大层：撑到接近视口，把卡片里的高度上限全部解掉 */
+/* 放大即全屏：.biu-float-overlay 自带 24px 内边距和居中，全屏时都要让开 */
+.tool-zoom-overlay {
+  padding: 0;
+}
+
+/* 用 100% 撑满 overlay（它已是 fixed inset:0）；100vw/100vh 含滚动条宽度，会把标题栏顶出去 */
+.tool-zoom {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+}
+
+/* 关闭按钮必须一直在：内容再长也不许把标题栏挤走 */
+.tool-zoom>.biu-float-head {
+  flex: none;
+}
+
+.tool-zoom-body {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  padding: 12px 14px 14px;
+}
+
+.tool-zoom-body pre,
+.tool-zoom-body .tool-chart-json pre {
+  max-height: none;
+}
+
+.tool-zoom-body .tool-artifact-img {
+  max-height: none;
+}
+
+.tool-zoom-body .tool-artifacts {
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+}
+
+html:not(.dark) .chat-reply-details,
+html:not(.dark) .chat-reply-details .chat-md,
+html:not(.dark) .chat-reply-details .chat-md-stream-pre,
+html:not(.dark) .chat-reply-details .chat-md p,
+html:not(.dark) .chat-reply-details .chat-md li,
+html:not(.dark) .chat-reply-details .chat-md h1,
+html:not(.dark) .chat-reply-details .chat-md h2,
+html:not(.dark) .chat-reply-details .chat-md h3,
+html:not(.dark) .chat-reply-details .chat-md h4,
+html:not(.dark) .chat-reply-details .chat-md code,
+html:not(.dark) .chat-reply-details .chat-md pre,
+html:not(.dark) .chat-reply-details .chat-md pre code,
+html:not(.dark) .chat-reply-details .chat-md a {
+  color: var(--biu-color-text-muted);
+}

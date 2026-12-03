@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import './shell-settings-panes.css'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { ensureStyleTag } from '@biu/biu-ui/style-tag'
 

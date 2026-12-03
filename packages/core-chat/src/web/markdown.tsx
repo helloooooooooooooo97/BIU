@@ -1,4 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import './chat-thread.css'
 import { bindCodeCopyClicks, enhanceCodeCopy } from './code-copy.ts'
 import {
   ensureMarkdownHighlight,

@@ -87,7 +87,9 @@ describe('workbench table UX fixes', () => {
     expect(dots).toBeTruthy()
 
     const fsdbCss = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
-    const appCss = readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8')
+    const appCss =
+      readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8') +
+      readFileSync(resolve(import.meta.dirname, '../../../web-app-shell/src/web/workbench.css'), 'utf8')
     const toolbarSrc = readFileSync(resolve(import.meta.dirname, './browser-toolbar.tsx'), 'utf8')
     const paneMenuSrc = readFileSync(resolve(import.meta.dirname, './pane-more-menu.tsx'), 'utf8')
 

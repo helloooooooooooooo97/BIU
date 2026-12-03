@@ -1,4 +1,5 @@
 import { lazy, useCallback, useEffect, useState } from 'react'
+import './shell-settings.css'
 import {
   CloudIcon,
   CommandLineIcon,

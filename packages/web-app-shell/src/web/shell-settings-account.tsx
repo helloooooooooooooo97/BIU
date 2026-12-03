@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import './shell-settings-panes.css'
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { ArrowPathIcon, CameraIcon } from '@heroicons/react/16/solid'
 import { AI_AVATAR_THEMES, AiAvatar, buildAiAvatarDataUrl, detectAiAvatarTheme } from '@biu/biu-ui/ai-avatar'

@@ -1,4 +1,5 @@
 import { lazy, memo, Suspense, useEffect, useState } from 'react'
+import './composer.css'
 import { ArrowUpIcon } from '@heroicons/react/16/solid'
 import { readStorageString } from '@biu/biu-ui/client-storage'
 import { onAppEvent } from '@biu/biu-ui/app-events'

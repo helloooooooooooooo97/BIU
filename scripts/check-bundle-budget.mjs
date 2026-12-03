@@ -17,8 +17,8 @@ const INDEX_HTML = resolve(DIST_DIR, 'index.html')
 
 const ENTRY_RAW_LIMIT_KB = 120
 const ENTRY_GZIP_LIMIT_KB = 40
-const ENTRY_CSS_RAW_LIMIT_KB = 300
-const ENTRY_CSS_GZIP_LIMIT_KB = 55
+const ENTRY_CSS_RAW_LIMIT_KB = 240
+const ENTRY_CSS_GZIP_LIMIT_KB = 42
 const MAX_NON_EDITOR_JS_CHUNK_KB = 350
 const EXEMPT_LARGE_CHUNKS = ['codemirror-', 'tiptap-']
 const HEAVY_LAZY_PREFIXES = ['tiptap-', 'codemirror-', 'sandbox-compiler-', 'sandbox-compile-', 'katex-', 'highlight-']
@@ -83,11 +83,22 @@ if (entryCssMatch) {
     failures.push(`Entry CSS gzip size ${cssGzKb.toFixed(2)} kB exceeds ${ENTRY_CSS_GZIP_LIMIT_KB} kB`)
   }
   const entryCssText = cssBuf.toString('utf8')
-  if (entryCssText.includes('.site-hero-copy')) {
-    failures.push(`Marketing site CSS (.site-hero-copy) leaked back into workspace entry CSS "${entryCssFile}"`)
-  }
-  if (entryCssText.includes('.settings-studio-stage')) {
-    failures.push(`Appearance studio CSS (.settings-studio-stage) leaked back into workspace entry CSS "${entryCssFile}"`)
+  const lazyEntryCssGuards = [
+    ['.site-hero-copy', 'Marketing site CSS'],
+    ['.settings-studio-stage', 'Appearance studio CSS'],
+    ['.settings-float', 'Settings modal shell CSS'],
+    ['.settings-perm-section', 'Settings permissions/share modal CSS'],
+    ['.mascot-dance-stage', 'Mascot dance stage CSS'],
+    ['.inspector-split-leaf', 'Workbench / session inspector CSS'],
+    ['.scfg-float', 'Session config dialog CSS'],
+    ['.composer-slash', 'Chat composer CSS'],
+    ['.tool-zoom-overlay', 'Chat thread / tool-card CSS'],
+    ['.usage-panel', 'Trajectory / usage-panel CSS'],
+  ]
+  for (const [selector, label] of lazyEntryCssGuards) {
+    if (entryCssText.includes(selector)) {
+      failures.push(`${label} (${selector}) leaked back into workspace entry CSS "${entryCssFile}"`)
+    }
   }
 }
 notes.push(`HTML modulepreload chunks (${preloads.length}): ${preloads.join(', ') || '(none)'}`)
@@ -150,32 +161,50 @@ for (const file of protectedFiles) {
   }
 }
 
-// Check static CSS extraction (no regression back to JS-inlined fsdb/editor styles)
-let fsdbCssInJs = null
-let editorCssInJs = null
+// Check static CSS extraction (no regression back to JS-inlined styles)
+const staticCssChecks = [
+  { key: 'fsdb', label: 'fsdb CSS', jsMarker: '.fsdb-data-overview{', cssMarker: '.fsdb-data-overview' },
+  { key: 'editor', label: 'core-editor CSS', jsMarker: '.page-editor-loading-icon', cssMarker: '.page-editor-loading-icon' },
+  { key: 'settings-panes', label: 'settings panes CSS', jsMarker: '.settings-perm-section{', cssMarker: '.settings-perm-section' },
+  { key: 'mascot-dance', label: 'mascot dance CSS', jsMarker: '.mascot-dance-stage{', cssMarker: '.mascot-dance-stage' },
+  { key: 'workbench', label: 'workbench CSS', jsMarker: '.inspector-split-leaf{', cssMarker: '.inspector-split-leaf' },
+  { key: 'chat-thread', label: 'chat thread CSS', jsMarker: '.tool-zoom-overlay{', cssMarker: '.tool-zoom-overlay' },
+  { key: 'composer', label: 'composer CSS', jsMarker: '.composer-slash{', cssMarker: '.composer-slash' },
+]
+const inlinedJsByKey = new Map()
 for (const file of jsFiles) {
   const src = readFileSync(resolve(ASSETS_DIR, file), 'utf8')
-  if (!fsdbCssInJs && src.includes('.fsdb-data-overview{')) fsdbCssInJs = file
-  if (!editorCssInJs && src.includes('.page-editor-loading-icon')) editorCssInJs = file
+  for (const check of staticCssChecks) {
+    if (!inlinedJsByKey.has(check.key) && src.includes(check.jsMarker)) {
+      inlinedJsByKey.set(check.key, file)
+    }
+  }
 }
-if (fsdbCssInJs) {
-  failures.push(`fsdb CSS appears inlined inside JS chunk "${fsdbCssInJs}" instead of static .css`)
-}
-if (editorCssInJs) {
-  failures.push(`core-editor CSS appears inlined inside JS chunk "${editorCssInJs}" instead of static .css`)
+for (const check of staticCssChecks) {
+  const inlinedFile = inlinedJsByKey.get(check.key)
+  if (inlinedFile) {
+    failures.push(`${check.label} appears inlined inside JS chunk "${inlinedFile}" instead of static .css`)
+  }
 }
 
-let fsdbCssAsset = null
-let editorCssAsset = null
+const cssAssetByKey = new Map()
 for (const file of cssFiles) {
   const src = readFileSync(resolve(ASSETS_DIR, file), 'utf8')
-  if (!fsdbCssAsset && src.includes('.fsdb-data-overview')) fsdbCssAsset = `${file} (${kb(statSync(resolve(ASSETS_DIR, file)).size)})`
-  if (!editorCssAsset && src.includes('.page-editor-loading-icon')) editorCssAsset = `${file} (${kb(statSync(resolve(ASSETS_DIR, file)).size)})`
+  for (const check of staticCssChecks) {
+    if (!cssAssetByKey.has(check.key) && src.includes(check.cssMarker)) {
+      cssAssetByKey.set(check.key, `${file} (${kb(statSync(resolve(ASSETS_DIR, file)).size)})`)
+    }
+  }
 }
-if (!fsdbCssAsset) failures.push('Static fsdb CSS asset missing from dist/assets/*.css')
-if (!editorCssAsset) failures.push('Static core-editor CSS asset missing from dist/assets/*.css')
+for (const check of staticCssChecks) {
+  if (!cssAssetByKey.has(check.key)) {
+    failures.push(`Static ${check.label} asset missing from dist/assets/*.css`)
+  }
+}
 
-notes.push(`Static CSS assets: fsdb -> ${fsdbCssAsset ?? 'MISSING'}, editor -> ${editorCssAsset ?? 'MISSING'}`)
+notes.push(
+  `Static CSS assets: ${staticCssChecks.map((c) => `${c.key} -> ${cssAssetByKey.get(c.key) ?? 'MISSING'}`).join(', ')}`,
+)
 
 // Report isolated heavy chunks & enforce max non-editor JS chunk ceiling
 for (const f of jsFiles) {
