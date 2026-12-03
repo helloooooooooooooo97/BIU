@@ -17,8 +17,8 @@ const INDEX_HTML = resolve(DIST_DIR, 'index.html')
 
 const ENTRY_RAW_LIMIT_KB = 90
 const ENTRY_GZIP_LIMIT_KB = 30
-const ENTRY_CSS_RAW_LIMIT_KB = 185
-const ENTRY_CSS_GZIP_LIMIT_KB = 32
+const ENTRY_CSS_RAW_LIMIT_KB = 160
+const ENTRY_CSS_GZIP_LIMIT_KB = 28
 const MAX_NON_EDITOR_JS_CHUNK_KB = 350
 const EXEMPT_LARGE_CHUNKS = ['codemirror-', 'tiptap-']
 const HEAVY_LAZY_PREFIXES = ['tiptap-', 'codemirror-', 'sandbox-compiler-', 'sandbox-compile-', 'katex-', 'highlight-']
