@@ -52,6 +52,8 @@ export function PageImageView({ node, updateAttributes, selected, editor }: Node
   const writable = editor.isEditable
   const [zoom, setZoom] = useState(false)
   const [bust, setBust] = useState(0)
+  const [dragWidth, setDragWidth] = useState<number | null>(null)
+  const displayWidth = dragWidth ?? width
   const frameRef = useRef<HTMLDivElement>(null)
   const shown = bust && src ? `${src}${src.includes('?') ? '&' : '?'}reload=${bust}` : src
 
@@ -72,16 +74,33 @@ export function PageImageView({ node, updateAttributes, selected, editor }: Node
     const startW = frameRef.current?.getBoundingClientRect().width ?? width ?? 240
     const host = editor.view.dom.closest('.page-editor') ?? editor.view.dom
     const max = Math.max(120, host instanceof HTMLElement ? host.clientWidth : 720)
+    let latestWidth: number | null = null
+    let rafId: number | null = null
     const move = (next: PointerEvent) => {
       const raw = startW + (next.clientX - startX) * (align === 'right' ? -1 : 1)
-      updateAttributes({ width: Math.min(max, clampImageWidth(raw) ?? 80) })
+      latestWidth = Math.min(max, clampImageWidth(raw) ?? 80)
+      if (rafId != null) return
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        if (latestWidth != null) setDragWidth(latestWidth)
+      })
     }
-    const up = () => {
+    const finish = () => {
+      if (rafId != null) {
+        cancelAnimationFrame(rafId)
+        rafId = null
+      }
       window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', finish)
+      setDragWidth(null)
+      if (latestWidth != null && latestWidth !== width) {
+        updateAttributes({ width: latestWidth })
+      }
     }
     window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
+    window.addEventListener('pointerup', finish)
+    window.addEventListener('pointercancel', finish)
   }
 
   const lightbox =
@@ -108,7 +127,7 @@ export function PageImageView({ node, updateAttributes, selected, editor }: Node
       data-align={align}
       contentEditable={false}
     >
-      <div className="page-image-shell" style={width ? { width } : undefined}>
+      <div className="page-image-shell" style={displayWidth ? { width: displayWidth } : undefined}>
         <div className="page-slide-bar" data-biu-ignore contentEditable={false}>
           {writable ? (
             <>

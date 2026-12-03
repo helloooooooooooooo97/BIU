@@ -1,5 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
-import { useEffect, useRef, useState, type ComponentType, type SVGProps } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type SVGProps } from 'react'
 import type { Editor } from '@tiptap/core'
 import type { Node } from '@tiptap/pm/model'
 import { EditorContent, useEditor } from '@tiptap/react'
@@ -139,28 +139,37 @@ function flushEmbed(editor: Editor, pos: number, child: Editor | null) {
 
 function BlockEmbed({ editor, pos }: { editor: Editor; pos: number }) {
   const posRef = useRef(pos)
-  posRef.current = pos
-  const childRef = useRef<Editor | null>(null)
-  const json = editor.state.doc.nodeAt(pos)?.toJSON()
-  const embed = useEditor({
-    extensions: pageEmbedExtensions(),
-    content: json ? { type: 'doc', content: [json] } : { type: 'doc', content: [] },
-    editable: editor.isEditable,
-    immediatelyRender: false,
-    shouldRerenderOnTransaction: false,
-    editorProps: { attributes: { class: 'tiptap' } },
-    onCreate: ({ editor: child }) => {
-      childRef.current = child
-    },
-    onUpdate: ({ editor: child }) => {
-      childRef.current = child
-    },
-    onBlur: ({ editor: child, event }) => {
-      const next = event?.relatedTarget
-      if (next instanceof Element && next.closest('.page-slash,.page-bubble,.page-math-pop,.page-block-handle-menu,.layout-picker-menu')) return
-      flushEmbed(editor, posRef.current, child)
-    },
+  useLayoutEffect(() => {
+    posRef.current = pos
   })
+  const childRef = useRef<Editor | null>(null)
+  const extensions = useMemo(() => pageEmbedExtensions(), [])
+  const [initialContent] = useState(() => {
+    const json = editor.state.doc.nodeAt(pos)?.toJSON()
+    return json ? { type: 'doc', content: [json] } : { type: 'doc', content: [] }
+  })
+  const embed = useEditor(
+    {
+      extensions,
+      content: initialContent,
+      editable: editor.isEditable,
+      immediatelyRender: false,
+      shouldRerenderOnTransaction: false,
+      editorProps: { attributes: { class: 'tiptap' } },
+      onCreate: ({ editor: child }) => {
+        childRef.current = child
+      },
+      onUpdate: ({ editor: child }) => {
+        childRef.current = child
+      },
+      onBlur: ({ editor: child, event }) => {
+        const next = event?.relatedTarget
+        if (next instanceof Element && next.closest('.page-slash,.page-bubble,.page-math-pop,.page-block-handle-menu,.layout-picker-menu')) return
+        flushEmbed(editor, posRef.current, child)
+      },
+    },
+    [],
+  )
 
   useEffect(() => {
     embed?.setEditable(editor.isEditable)
@@ -223,39 +232,86 @@ export function pageBlockTagPath(collection: string, pageId: string, blockId: st
   return `/editor-blocks/${id}`
 }
 
-function BlockTagCell({
-  collection,
-  pageId,
-  blockId,
-  writable,
-  catalog,
-}: {
-  collection: string
-  pageId: string
-  blockId: string
-  writable: boolean
-  catalog: TagOption[]
-}) {
-  const recordPath = pageBlockTagPath(collection, pageId, blockId)
-  const [value, setValue] = useState<SchemaFieldValue>({ tags: [], values: {} })
-  const [open, setOpen] = useState(false)
+const EMPTY_TAG_VALUE: SchemaFieldValue = { tags: [], values: {} }
+const BLOCK_TAG_BATCH_SIZE = 100
+
+function useBlockTagValues(collection: string, pageId: string, blockIds: string[]) {
+  const [tagsByPath, setTagsByPath] = useState<Map<string, SchemaFieldValue>>(() => new Map())
+  const loadedPathsRef = useRef<Set<string>>(new Set())
+
+  const recordEntries = useMemo(() => {
+    const seen = new Set<string>()
+    const entries: Array<{ id: string; path: string }> = []
+    for (const blockId of blockIds) {
+      if (!blockId) continue
+      const id = pageBlockRecordId(collection, pageId, blockId)
+      if (!parsePageBlockRecordId(id)) continue
+      const path = `/editor-blocks/${id}`
+      if (seen.has(path)) continue
+      seen.add(path)
+      entries.push({ id, path })
+    }
+    return entries
+  }, [collection, pageId, blockIds])
+
+  const entriesKey = useMemo(() => recordEntries.map((item) => item.id).join('\0'), [recordEntries])
+
   useEffect(() => {
-    if (!recordPath) return
+    const missing = recordEntries.filter((item) => !loadedPathsRef.current.has(item.path))
+    if (!missing.length) return
+    for (const item of missing) loadedPathsRef.current.add(item.path)
     let gone = false
-    void apiFetch(`/api/db/read?path=${encodeURIComponent(recordPath)}`)
-      .then((res) => res.json())
-      .then((body) => {
-        if (!gone) setValue(normalizeSchemaValue(body?.value?.tag))
+    const chunks: Array<Array<{ id: string; path: string }>> = []
+    for (let i = 0; i < missing.length; i += BLOCK_TAG_BATCH_SIZE) {
+      chunks.push(missing.slice(i, i + BLOCK_TAG_BATCH_SIZE))
+    }
+    void Promise.all(
+      chunks.map(async (chunk) => {
+        const ids = chunk.map((item) => item.id)
+        const params = new URLSearchParams({
+          path: '/editor-blocks',
+          limit: String(ids.length),
+          offset: '0',
+          q: '',
+          sort: 'id',
+          dir: 'asc',
+          filter: JSON.stringify({ $ids: ids }),
+          columns: 'id,tag',
+        })
+        const res = await apiFetch(`/api/db/list?${params}`)
+        const body = (await res.json()) as { items?: Array<{ id?: unknown; tag?: unknown }> }
+        return Array.isArray(body?.items) ? body.items : []
+      }),
+    )
+      .then((results) => {
+        if (gone) return
+        setTagsByPath((prev) => {
+          const next = new Map(prev)
+          for (const items of results) {
+            for (const item of items) {
+              const id = String(item.id ?? '').trim()
+              if (!id) continue
+              next.set(`/editor-blocks/${id}`, normalizeSchemaValue(item.tag))
+            }
+          }
+          return next
+        })
       })
-      .catch(() => {})
+      .catch(() => {
+        for (const item of missing) loadedPathsRef.current.delete(item.path)
+      })
     return () => {
       gone = true
     }
-  }, [recordPath])
+  }, [entriesKey, recordEntries])
 
-  const save = (nextIds: string[]) => {
-    const next = retagSchemaValue(value, nextIds)
-    setValue(next)
+  const updateTagValue = (recordPath: string, next: SchemaFieldValue) => {
+    loadedPathsRef.current.add(recordPath)
+    setTagsByPath((prev) => {
+      const updated = new Map(prev)
+      updated.set(recordPath, next)
+      return updated
+    })
     void apiFetch('/api/db/update', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -263,12 +319,41 @@ function BlockTagCell({
     }).catch(() => {})
   }
 
+  return { tagsByPath, updateTagValue }
+}
+
+function BlockTagCell({
+  collection,
+  pageId,
+  blockId,
+  writable,
+  catalog,
+  catalogById,
+  value,
+  onSave,
+}: {
+  collection: string
+  pageId: string
+  blockId: string
+  writable: boolean
+  catalog: TagOption[]
+  catalogById: Map<string, string>
+  value: SchemaFieldValue
+  onSave: (recordPath: string, next: SchemaFieldValue) => void
+}) {
+  const recordPath = pageBlockTagPath(collection, pageId, blockId)
+  const [open, setOpen] = useState(false)
+
+  const save = (nextIds: string[]) => {
+    if (!recordPath) return
+    onSave(recordPath, retagSchemaValue(value, nextIds))
+  }
+
   const toggle = (id: string) => {
     save(value.tags.includes(id) ? value.tags.filter((item) => item !== id) : [...value.tags, id])
   }
 
   if (!recordPath) return <div className="fsdb-cell">—</div>
-  const byId = new Map(catalog.map((item) => [item.id, item.label]))
   return (
     <div className="page-blocks-table-tag" onMouseDown={(event) => event.stopPropagation()}>
       {value.tags.length ? (
@@ -277,7 +362,7 @@ function BlockTagCell({
             <TagChip
               key={id}
               id={id}
-              label={byId.get(id) || id}
+              label={catalogById.get(id) || id}
               icon={<TagIcon aria-hidden className="size-3.5" />}
               onRemove={writable ? () => toggle(id) : undefined}
             />
@@ -377,9 +462,12 @@ export function PageBlocksTable({
   const fallback = recordContentFallback(collection)
   const view = useActiveRecordLayout(collection, recordId, fallback)
   const catalog = useTagCatalog()
+  const catalogById = useMemo(() => new Map(catalog.map((item) => [item.id, item.label])), [catalog])
   const [openIds, setOpenIds] = useState<string[]>([])
   const openRef = useRef(openIds)
-  openRef.current = openIds
+  useLayoutEffect(() => {
+    openRef.current = openIds
+  })
   const [, setTick] = useState(0)
   useEffect(() => {
     const bump = () => {
@@ -400,6 +488,9 @@ export function PageBlocksTable({
       .slice()
       .sort((a, b) => comparePageBlocks({ kind: a.type, label: a.label }, { kind: b.type, label: b.label }, view.sort) || a.id.localeCompare(b.id) || a.pos - b.pos)
   }
+
+  const rowBlockIds = useMemo(() => rows.map((row) => row.id), [rows])
+  const { tagsByPath, updateTagValue } = useBlockTagValues(collection, recordId, rowBlockIds)
 
   const toggle = (key: string) => {
     setOpenIds((cur) => (cur.includes(key) ? cur.filter((id) => id !== key) : [...cur, key]))
@@ -429,6 +520,8 @@ export function PageBlocksTable({
             rows.map((row, index) => {
               const key = row.id || `i-${index}`
               const open = openIds.includes(key)
+              const tagPath = pageBlockTagPath(collection, recordId, row.id)
+              const tagValue = (tagPath ? tagsByPath.get(tagPath) : undefined) ?? EMPTY_TAG_VALUE
               return (
                 <FragmentRow
                   key={key}
@@ -439,6 +532,9 @@ export function PageBlocksTable({
                   pageId={recordId}
                   writable={writable}
                   catalog={catalog}
+                  catalogById={catalogById}
+                  tagValue={tagValue}
+                  onUpdateTag={updateTagValue}
                   onToggle={() => toggle(key)}
                 />
               )
@@ -464,6 +560,9 @@ function FragmentRow({
   pageId,
   writable,
   catalog,
+  catalogById,
+  tagValue,
+  onUpdateTag,
   onToggle,
 }: {
   row: { id: string; kind: string; type: string; label: string; pos: number }
@@ -473,6 +572,9 @@ function FragmentRow({
   pageId: string
   writable: boolean
   catalog: TagOption[]
+  catalogById: Map<string, string>
+  tagValue: SchemaFieldValue
+  onUpdateTag: (recordPath: string, next: SchemaFieldValue) => void
   onToggle: () => void
 }) {
   return (
@@ -488,7 +590,16 @@ function FragmentRow({
           <div className="page-blocks-table-content">{row.label}</div>
         </td>
         <td>
-          <BlockTagCell collection={collection} pageId={pageId} blockId={row.id} writable={writable} catalog={catalog} />
+          <BlockTagCell
+            collection={collection}
+            pageId={pageId}
+            blockId={row.id}
+            writable={writable}
+            catalog={catalog}
+            catalogById={catalogById}
+            value={tagValue}
+            onSave={onUpdateTag}
+          />
         </td>
       </tr>
       {open ? (
