@@ -1,8 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { CLEAR_SHELL_TABLE_CELL, FOCUS_SHELL_TABLE, claimTableCellPick, consumePendingTablePane, firstTableTitleCell, formatTableCellsForClipboard, moveTableCell, readTablePaneRest, rememberTablePaneRest, requestTablePaneFocus, tableActionArrowLeave, tableActionButtonStep, tableCellRange, tableCellRangeKey, tableCellRangeRowIds, tableClearKey, tableClearedValue, tableCopyHotkey, tableCreateKey, tableKeyDir, tableNavKeys, tablePaneFromEvent, tablePaneHotkey, tablePaneOther, tableSendChatHotkey, tableTitleOpenWhere, tableTreeArrowAction, tableTypeToEditChar, writeClipboardText } from './table-keys.ts'
+import { CLEAR_SHELL_TABLE_CELL, FOCUS_SHELL_TABLE, claimTableCellPick, consumePendingTablePane, firstTableTitleCell, formatTableCellsForClipboard, moveTableCell, readTablePaneRest, rememberTablePaneRest, requestTablePaneFocus, tableActionArrowLeave, tableActionButtonStep, tableCellRange, tableCellRangeKey, tableCellRangeRowIds, tableClearKey, tableClearedValue, tableCopyHotkey, tableCreateKey, tableKeyDir, tableKeyFromEditingTarget, tableNavKeys, tablePaneFromEvent, tablePaneHotkey, tablePaneOther, tableSendChatHotkey, tableTitleOpenWhere, tableTreeArrowAction, tableTypeToEditChar, writeClipboardText } from './table-keys.ts'
 
 test('first table cell is the title of the first row', () => {
   assert.deepEqual(firstTableTitleCell(['a', 'b'], ['status', 'title', 'actions'], 'title'), { id: 'a', key: 'title' })
@@ -129,14 +127,6 @@ test('⌘L on a table cell is the same chat hotkey as the document', () => {
   assert.equal(tableSendChatHotkey({ ...chord, shiftKey: true }), false)
   assert.equal(tableSendChatHotkey({ ...chord, altKey: true }), false)
   assert.equal(tableSendChatHotkey({ ...chord, key: 'k' }), false)
-  const browser = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
-  assert.match(browser, /tableSendChatHotkey\(event\)/)
-  assert.match(browser, /sendSelectedCellToChat/)
-  assert.match(browser, /sendTableSelectionToChat/)
-  assert.match(browser, /sendPickedRowsToChat/)
-  assert.match(browser, /fieldPickId\(row\.id, cursor\.key\)/)
-  assert.match(browser, /field: cursor\.key/)
-  assert.match(browser, /inCell && selected/)
 })
 
 test('⌘\\ toggles the main and inspector panes', () => {
@@ -256,14 +246,23 @@ test('writeClipboardText uses navigator.clipboard and falls back to execCommand 
   }
 })
 
-test('browser table copy respects editing targets and native text selection', () => {
-  const browser = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
-  const fnStart = browser.indexOf('function onTableKeyDown')
-  const fnBody = browser.slice(fnStart, fnStart + 2500)
-  assert.ok(fnBody.indexOf('if (tableKeyFromEditingTarget(event.target)) return') < fnBody.indexOf('if (tableCopyHotkey(event))'))
-  const copyStart = browser.indexOf('function copySelectedTableCells')
-  const copyBody = browser.slice(copyStart, fnStart)
-  assert.match(copyBody, /window\.getSelection\(\)/)
-  assert.match(copyBody, /!sel\.isCollapsed/)
-  assert.match(copyBody, /formatTableCellsForClipboard/)
+test('tableKeyFromEditingTarget guards inputs, textareas, menus, and dialogs from table hotkeys', () => {
+  const input = document.createElement('input')
+  const textarea = document.createElement('textarea')
+  const cell = document.createElement('td')
+  const menu = document.createElement('div')
+  menu.setAttribute('role', 'menu')
+  const menuItem = document.createElement('button')
+  menu.appendChild(menuItem)
+  const pop = document.createElement('div')
+  pop.className = 'fsdb-cell-pop'
+  const popChild = document.createElement('span')
+  pop.appendChild(popChild)
+
+  assert.equal(tableKeyFromEditingTarget(null), false)
+  assert.equal(tableKeyFromEditingTarget(cell), false)
+  assert.equal(tableKeyFromEditingTarget(input), true)
+  assert.equal(tableKeyFromEditingTarget(textarea), true)
+  assert.equal(tableKeyFromEditingTarget(menuItem), true)
+  assert.equal(tableKeyFromEditingTarget(popChild), true)
 })

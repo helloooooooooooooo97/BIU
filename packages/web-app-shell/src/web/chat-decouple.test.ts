@@ -1,42 +1,88 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { test } from 'vitest'
+/** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
+import { afterEach, test } from 'vitest'
+import {
+  closeChatOverlay,
+  consumeComposerFocusPending,
+  getChatOverlay,
+  getOverlayThread,
+  isAgentPagePath,
+  isChatPagePath,
+  openOverlayComposer,
+  setChatOverlay,
+  setOverlayThread,
+  shouldCloseOverlayOnOutside,
+} from './chat-overlay.ts'
 
-const shell = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
+afterEach(() => {
+  setChatOverlay(false)
+  setOverlayThread(false)
+  consumeComposerFocusPending()
+  window.history.replaceState(null, '', '/')
+})
 
-test('overlay chat is a resident floating window off the agent page', () => {
-  assert.match(shell, /showCenter=\{activeModule === 'agent'\}/)
-  const overlay = readFileSync(resolve(import.meta.dirname, './chat-overlay.ts'), 'utf8')
-  assert.match(overlay, /isChatPagePath/)
-  assert.match(overlay, /requestComposerFocus\(\)/)
-  assert.match(shell, /overlayMounted && overlayOpen/)
-  assert.match(shell, /chat-overlay-close/)
-  assert.match(shell, /closeChatOverlay\(\)/)
-  assert.match(shell, /onPointerDown/)
-  assert.doesNotMatch(shell, /if \(overlay\) setChatOverlay\(true\)/)
-  assert.doesNotMatch(shell, /overlayCollapsed/)
-  assert.doesNotMatch(shell, /is-compose-only/)
-  assert.doesNotMatch(shell, /is-autohide/)
-  assert.doesNotMatch(shell, /chat-overlay-toggle/)
-  assert.doesNotMatch(shell, /toggleChatOverlay/)
-  assert.doesNotMatch(shell, /chat-overlay-pin/)
-  const overlayHead = shell.slice(shell.indexOf('const overlayHeader'))
-  assert.doesNotMatch(overlayHead.slice(0, 2200), /chat-overlay-thread-toggle/)
-  assert.match(overlayHead.slice(0, 1800), /chat-view-project/)
-  const approvals = readFileSync(resolve(import.meta.dirname, '../../../core-chat/src/web/approvals.tsx'), 'utf8')
-  assert.match(approvals, /chat-dock-toolbar-start[\s\S]*SessionProjectPanel/)
-  assert.doesNotMatch(approvals, /chat-dock-toolbar-end[\s\S]*SessionProjectPanel/)
-  assert.doesNotMatch(overlayHead.slice(0, 1600), /layoutTools/)
-  assert.doesNotMatch(overlayHead.slice(0, 1600), /chat-overlay-layout/)
-  assert.match(overlayHead.slice(0, 2200), /chat-overlay-shrink/)
-  assert.match(overlayHead.slice(0, 2200), /<MinusIcon \{\.\.\.chromeIcon\} \/>/)
-  assert.doesNotMatch(overlayHead.slice(0, 2200), /ArrowsPointingInIcon/)
-  assert.match(overlayHead.slice(0, 2200), /setOverlayThread\(false\)/)
-  assert.match(overlayHead.slice(0, 2200), /chat-overlay-expand/)
-  assert.match(overlayHead.slice(0, 2200), /navigate\(agentHref\)/)
-  assert.match(overlayHead.slice(0, 2200), /chat-overlay-close/)
-  assert.doesNotMatch(overlayHead.slice(0, 1600), /inspector-toggle/)
-  assert.match(shell, /data-testid="agent-center"/)
-  assert.match(shell, /mountCenter/)
+test('overlay chat opens only off chat/agent pages and requests composer focus', () => {
+  assert.equal(isAgentPagePath('/'), true)
+  assert.equal(isAgentPagePath('/agents/s1'), true)
+  assert.equal(isAgentPagePath('/channels/c1'), false)
+  assert.equal(isChatPagePath('/channels/c1'), true)
+  assert.equal(isChatPagePath('/settings/account'), false)
+
+  // On a chat page: do not pop up the floating overlay, only queue composer focus
+  window.history.replaceState(null, '', '/agents/s1')
+  openOverlayComposer({ revealThread: true })
+  assert.equal(getChatOverlay(), false)
+  assert.equal(consumeComposerFocusPending(), true)
+
+  // Off chat pages: opens the resident floating window and optionally expands thread
+  window.history.replaceState(null, '', '/settings/account')
+  openOverlayComposer()
+  assert.equal(getChatOverlay(), true)
+  assert.equal(getOverlayThread(), false)
+  assert.equal(consumeComposerFocusPending(), true)
+
+  openOverlayComposer({ revealThread: true })
+  assert.equal(getOverlayThread(), true)
+})
+
+test('outside pointer closes collapsed overlay except clicks inside panel/dialog/flyout, never when expanded', () => {
+  const panel = document.createElement('div')
+  panel.setAttribute('data-testid', 'chat-overlay-panel')
+  const inside = document.createElement('button')
+  panel.appendChild(inside)
+  const flyout = document.createElement('div')
+  flyout.className = 'composer-model-flyout'
+  const outside = document.createElement('div')
+  document.body.append(panel, flyout, outside)
+
+  try {
+    setChatOverlay(true)
+    setOverlayThread(false)
+
+    assert.equal(shouldCloseOverlayOnOutside(inside), false)
+    assert.equal(shouldCloseOverlayOnOutside(flyout), false)
+    assert.equal(shouldCloseOverlayOnOutside(outside), true)
+
+    // Expanded thread stays open when clicking outside
+    setOverlayThread(true)
+    assert.equal(shouldCloseOverlayOnOutside(outside), false)
+
+    // Closing overlay emits biu:overlay-closed and clears state
+    let closedEvents = 0
+    const onClosed = () => {
+      closedEvents += 1
+    }
+    window.addEventListener('biu:overlay-closed', onClosed)
+    try {
+      closeChatOverlay()
+      assert.equal(getChatOverlay(), false)
+      assert.equal(closedEvents, 1)
+    } finally {
+      window.removeEventListener('biu:overlay-closed', onClosed)
+    }
+  } finally {
+    panel.remove()
+    flyout.remove()
+    outside.remove()
+  }
 })

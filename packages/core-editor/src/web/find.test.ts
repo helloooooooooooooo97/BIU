@@ -1,15 +1,24 @@
-import { test } from 'vitest'
+/** @vitest-environment jsdom */
+import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
+import { createElement } from 'react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { Editor } from '@tiptap/core'
 import { NodeSelection } from '@tiptap/pm/state'
 import { findInPmDoc, findRanges, htmlVisibleText, wrapFindIndex } from './find-ranges.ts'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { applyEditorFind } from './find-plugin.ts'
 import { recordEditorExtensions } from './kit.ts'
 import { isFindHotkey } from './find-bar.tsx'
+import { EditorDetailSearch } from './editor-detail-search.tsx'
+import { EDITOR_DETAIL_TOOLS } from './editor-content-views.ts'
+import { patchPageFind } from './editor-view-state.ts'
 import { PAGE_EDITOR_STYLE } from './style.ts'
 import { TAG_TONE_ROSE } from '@biu/biu-ui'
+
+afterEach(() => {
+  cleanup()
+  patchPageFind('find-toolbar-1', { open: false, query: '', index: 0, total: 0 })
+})
 
 test('findRanges is case-insensitive and walks every hit', () => {
   assert.deepEqual(findRanges('Hello hello HELLO', 'hello'), [
@@ -28,7 +37,7 @@ test('wrapFindIndex wraps around', () => {
   assert.equal(wrapFindIndex(0, 0), 0)
 })
 
-test('findInPmDoc matches visible text positions', () => {
+test('findInPmDoc matches visible text positions with collapsed cursor selection so style bubble stays down', () => {
   const editor = new Editor({
     extensions: recordEditorExtensions(),
     content: '第一段\n\n你好世界\n\n你好',
@@ -40,9 +49,11 @@ test('findInPmDoc matches visible text positions', () => {
   assert.equal(first.total, 2)
   assert.equal(editor.state.selection.empty, true)
   assert.equal(editor.state.selection.from, hits[0]!.from)
+  assert.equal(editor.state.selection.to, hits[0]!.from)
   applyEditorFind(editor, '你好', 1)
   assert.equal(editor.state.selection.empty, true)
   assert.equal(editor.state.selection.from, hits[1]!.from)
+  assert.equal(editor.state.selection.to, hits[1]!.from)
   editor.destroy()
 })
 
@@ -51,7 +62,7 @@ test('htmlVisibleText keeps inner copy', () => {
   assert.equal(htmlVisibleText('<script>x()</script><p>海报</p>'), '海报')
 })
 
-test('findInPmDoc highlights an html pageBlock once, not each inner match', () => {
+test('findInPmDoc highlights an html pageBlock once with NodeSelection, not each inner match', () => {
   const editor = new Editor({
     extensions: recordEditorExtensions(),
     content: `正文\n\n:::editorBlock {kind=sandbox plugin=page-sandbox}\n{"html":"<div>爱乐之城海报 爱乐之城</div>"}\n:::\n`,
@@ -83,38 +94,32 @@ test('findInPmDoc matches across marks in one paragraph', () => {
   editor.destroy()
 })
 
-test('find jump does not range-select, so the style bubble stays down', () => {
-  const plugin = readFileSync(resolve(import.meta.dirname, './find-plugin.ts'), 'utf8')
-  assert.match(plugin, /TextSelection\.create\(editor\.state\.doc, hit\.from\)/)
-  assert.doesNotMatch(plugin, /TextSelection\.create\(editor\.state\.doc, hit\.from, hit\.to\)/)
-})
-
-test('tiptap find jump uses outline scroll, not ProseMirror scrollIntoView', () => {
-  const plugin = readFileSync(resolve(import.meta.dirname, './find-plugin.ts'), 'utf8')
-  assert.match(plugin, /scrollOutlineTarget/)
-  assert.match(plugin, /scrollFindLikeOutline/)
-  assert.match(plugin, /handleScrollToSelection/)
-  assert.match(plugin, /Decoration\.node/)
-  assert.match(plugin, /NodeSelection\.create/)
-  assert.doesNotMatch(plugin, /tr\.scrollIntoView/)
-})
-
 test('isFindHotkey is command/ctrl f without shift', () => {
   assert.equal(isFindHotkey({ key: 'f', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }), true)
   assert.equal(isFindHotkey({ key: 'f', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false }), true)
   assert.equal(isFindHotkey({ key: 'f', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true }), false)
 })
 
-test('page find lives in the toolbar, not a floating slot', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './editor-detail-search.tsx'), 'utf8')
-  const tools = readFileSync(resolve(import.meta.dirname, './editor-content-views.ts'), 'utf8')
-  const bar = readFileSync(resolve(import.meta.dirname, './record-detail-bar.tsx'), 'utf8')
-  assert.match(src, /tasks-search-wrap/)
-  assert.match(src, /aria-label="上一个"/)
-  assert.match(src, /aria-label="下一个"/)
-  assert.match(tools, /Search: EditorDetailSearch/)
-  assert.match(bar, /detailTools\.Search/)
-  assert.doesNotMatch(src, /createPortal/)
+test('page find lives inline in the detail toolbar (not a portal) with prev/next navigation', () => {
+  assert.equal(EDITOR_DETAIL_TOOLS.Search, EditorDetailSearch)
+  const view = render(
+    createElement(EditorDetailSearch, {
+      record: { id: 'find-toolbar-1', title: '测试页' },
+    }),
+  )
+  assert.ok(view.container.querySelector('.tasks-search-wrap'))
+  fireEvent.click(screen.getByRole('button', { name: '搜索' }))
+  const input = screen.getByTestId('page-find')
+  assert.equal(view.container.contains(input), true)
+  fireEvent.change(input, { target: { value: 'hello' } })
+  act(() => {
+    patchPageFind('find-toolbar-1', { total: 3, index: 0 })
+  })
+  assert.equal(screen.getByTestId('page-find-count').textContent, '1/3')
+  fireEvent.click(screen.getByRole('button', { name: '下一个' }))
+  assert.equal(screen.getByTestId('page-find-count').textContent, '2/3')
+  fireEvent.click(screen.getByRole('button', { name: '上一个' }))
+  assert.equal(screen.getByTestId('page-find-count').textContent, '1/3')
   assert.doesNotMatch(PAGE_EDITOR_STYLE, /\.page-find-slot\{/)
   assert.doesNotMatch(PAGE_EDITOR_STYLE, /\.page-find-box\{/)
 })

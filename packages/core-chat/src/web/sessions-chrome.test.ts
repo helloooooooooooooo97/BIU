@@ -1,79 +1,118 @@
-import { test } from 'vitest'
+/** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { sessionsChrome } from './sessions-chrome.tsx'
+import { createElement } from 'react'
+import { MemoryRouter } from 'react-router-dom'
+import { cleanup, render, waitFor } from '@testing-library/react'
+import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
+import type { SessionViewService, SessionViewState } from '@biu/web-session-view'
+import { afterEach, test, vi } from 'vitest'
+import { RECORD_CHAT_FETCH_TURNS, SessionRecordChat, sessionsChrome } from './sessions-chrome.tsx'
 
-const chrome = sessionsChrome()
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
 
-test('session table uses mascot as the standalone icon property, title is just the label', () => {
+test('sessionsChrome renders standalone mascot icon, plain title label, and formatted mascot cells', () => {
+  const chrome = sessionsChrome()
   assert.equal(typeof chrome.Title, 'function')
   assert.equal(typeof chrome.Icon, 'function')
-  const src = readFileSync(resolve(import.meta.dirname, './sessions-chrome.tsx'), 'utf8')
-  assert.match(src, /function SessionIcon/)
-  assert.match(src, /size=\{size\}/)
-  assert.match(src, /SidebarMascot/)
-  assert.match(src, /resolveSessionMascot/)
-  assert.match(src, /sessions-title-label/)
-  assert.doesNotMatch(src, /className="sessions-title"/)
-  assert.equal(typeof chrome.cells?.mascotShape, 'function')
   assert.equal(typeof chrome.Content, 'function')
-  assert.match(src, /ChatPane/)
-  assert.match(src, /ChatStage/)
-  assert.doesNotMatch(src, /from '\.\/thread\.tsx'/)
-  assert.match(src, /lazy\(\(\) => import\('\.\/thread\.tsx'\)/)
-  assert.match(src, /embed/)
-  assert.doesNotMatch(src, /session-outline-host/)
-  assert.doesNotMatch(src, /createPortal/)
-  assert.doesNotMatch(src, /OutlineNav/)
-  assert.doesNotMatch(src, /50cqh/)
-  assert.doesNotMatch(src, /container-type/)
-  assert.match(src, /\/api\/agents\/\$\{sessionId\}\?turns=\$\{RECORD_CHAT_FETCH_TURNS\}/)
-  assert.match(src, /\/api\/agents\/\$\{sessionId\}\/events\?beforeSeq=/)
-  assert.match(src, /RECORD_CHAT_FETCH_TURNS/)
-  assert.match(src, /RECORD_CHAT_INITIAL_TURNS/)
-  assert.match(src, /cache: 'no-store'/)
-  assert.match(src, /fsdb:detail-refresh/)
-  assert.match(src, /seeded\?\.length/)
-  assert.doesNotMatch(src, /if \(seeded\?\.length\) \{\s*setNodes\(seeded\)\s*return/)
-  assert.doesNotMatch(src, /SESSION_LOAD_TURNS/)
-  assert.match(src, /background:var\(--biu-color-bg\)/)
-  assert.doesNotMatch(src, /background:#191919/)
-  assert.match(src, /\.fsdb-detail-main:has\(\.chat-pane-embed\)\{[^}]*--biu-chat-max-width:none/)
-  assert.match(src, /\.fsdb-detail-main:has\(\.chat-pane-embed\) > :not\(\.fsdb-page-banner\)\{[^}]*max-width:none/)
-  assert.match(src, /\.fsdb-detail-main:has\(\.chat-pane-embed\) \.chat-overlay-thread,\.fsdb-detail-main:has\(\.chat-pane-embed\) \.chat-stage\{[^}]*overflow:visible/)
-  assert.match(src, /\.fsdb-detail-main:has\(\.chat-pane-embed\) \.chat-overlay-thread,\.fsdb-detail-main:has\(\.chat-pane-embed\) \.chat-stage\{[^}]*overscroll-behavior:auto/)
-  assert.match(src, /\.fsdb-detail-main:has\(\.chat-pane-embed\) \.chat-stage>\*,\.fsdb-detail-main:has\(\.chat-pane-embed\) \.chat-node-list/)
-  assert.match(src, /\.fsdb-detail-main:has\(\.chat-pane-embed\) \.chat-user-card\{[^}]*max-width:none/)
-  assert.match(src, /\.fsdb-fileview:has\(\.chat-pane-embed\)[^}]*flex:1 0 auto/)
-  assert.match(src, /\.fsdb-detail-stage \.fsdb-detail-screen:has\(\.chat-pane-embed\)\{[^}]*flex:1 1 0%;width:0;min-width:0;max-width:100%/)
-  assert.match(src, /\.chat-pane-embed-composer\{[^}]*position:sticky;bottom:0;[^}]*margin-top:auto/)
-  assert.doesNotMatch(src, /sessionView\.load\(/)
-  assert.match(src, /\/api\/agents\/\$\{sessionId\}\/fork/)
-  assert.match(src, /navigate\(`\/agents\/\$\{id\}`\)/)
-  assert.doesNotMatch(src, /onFork=\{\(\) => undefined\}/)
-  assert.match(src, /eventsFromContent/)
-  assert.match(src, /nodesFromContent\(value\)/)
-  assert.doesNotMatch(src, /SlotOutlet/)
-  assert.doesNotMatch(src, /ChatDockStack/)
-  assert.doesNotMatch(src, /name="composer"/)
-  assert.doesNotMatch(src, /ApprovalsRail/)
-  assert.doesNotMatch(src, /session-record-log/)
-  const index = readFileSync(resolve(import.meta.dirname, './index.ts'), 'utf8')
-  assert.match(index, /decorate\('\/agents', mod\.sessionsChrome/)
-  assert.match(index, /registerContentView\('\/agents'/)
-  assert.match(index, /registerContentView\('\/channels'/)
-  assert.match(index, /decorate\('\/channels'/)
-  assert.match(index, /id: 'chat'/)
-  assert.match(index, /mod.SessionRecordChat/)
-  assert.match(src, /export function SessionRecordChat/)
-  assert.match(src, /lazy\(\(\) => import\('\.\/composer\.tsx'\)/)
-  assert.match(src, /chat-pane-embed-composer/)
-  assert.doesNotMatch(index, /registerDetailTools\('\/agents'/)
-  assert.doesNotMatch(index, /registerDetailTools\('\/channels'/)
-  assert.doesNotMatch(src, /AGENTS_DETAIL_TOOLS/)
-  assert.match(src, /newestFirst=\{false\}/)
-  assert.match(src, /live\?\.sessionId === sessionId \? live.nodes : nodes/)
-  assert.match(src, /sessionView.subscribe/)
-  assert.match(index, /sessionView: view/)
+  assert.equal(typeof chrome.cells?.mascotShape, 'function')
+  assert.equal(typeof chrome.cells?.mascotColor, 'function')
+  assert.equal(typeof chrome.cells?.mascotEye, 'function')
+
+  const Icon = chrome.Icon!
+  const Title = chrome.Title!
+  const ShapeCell = chrome.cells!.mascotShape!
+  const EyeCell = chrome.cells!.mascotEye!
+
+  const record = { id: 'sess-1', mascot: { shape: 'blob', color: 'mint', eye: 0 } }
+  const iconView = render(createElement(Icon, { record, size: 24 }))
+  assert.ok(iconView.container.querySelector('.sidebar-mascot'))
+  iconView.unmount()
+
+  const titleView = render(createElement(Title, { record, label: '研发助手' }))
+  const titleEl = titleView.container.querySelector('.sessions-title-label')
+  assert.ok(titleEl)
+  assert.equal(titleEl.textContent, '研发助手')
+  assert.equal(titleView.container.querySelector('.sessions-title'), null)
+  titleView.unmount()
+
+  const shapeView = render(
+    createElement(ShapeCell, { field: 'mascotShape', spec: { type: 'string' }, value: 'blob', record, fallback: '' }),
+  )
+  assert.ok((shapeView.container.textContent ?? '').length > 0)
+  shapeView.unmount()
+
+  const invalidEye = render(
+    createElement(EyeCell, { field: 'mascotEye', spec: { type: 'number' }, value: 'not-a-number', record, fallback: '' }),
+  )
+  assert.equal(invalidEye.container.textContent, '—')
+})
+
+test('SessionRecordChat fetches recent turns with no-store and subscribes to live sessionView updates', async () => {
+  const requests: Array<{ url: string; cache?: RequestCache }> = []
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = String(input)
+    requests.push({ url, cache: init?.cache })
+    return new Response(
+      JSON.stringify({
+        events: [
+          { seq: 1, type: 'user/message', ts: 1700000000000, text: '历史提问' },
+          { seq: 2, type: 'assistant/message', ts: 1700000001000, text: '历史回复' },
+        ],
+        hasMore: false,
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+  })
+
+  let subscribed = 0
+  const state = {
+    sessionId: 'other-session',
+    sessions: [],
+    nodes: [],
+    trajectory: [],
+    inbox: [],
+    pending: false,
+    switchingSession: false,
+    hasMoreOlder: false,
+    loadingOlder: false,
+    busySessions: {},
+  } as unknown as SessionViewState
+  const sessionView = {
+    subscribe: () => {
+      subscribed += 1
+      return () => undefined
+    },
+    get: () => state,
+  } as unknown as SessionViewService
+
+  const view = render(
+    createElement(
+      MemoryRouter,
+      null,
+      createElement(SessionRecordChat, {
+        path: '/agents',
+        record: { id: 'sess-42' },
+        field: 'content',
+        spec: { type: 'file' },
+        value: null,
+        schema: { fields: { ...REQUIRED_RECORD_FIELDS } },
+        sessionView,
+      }),
+    ),
+  )
+
+  assert.ok(view.container.querySelector('.chat-pane-embed'))
+  assert.ok(subscribed >= 1)
+
+  await waitFor(() => {
+    assert.ok(
+      requests.some(
+        (req) => req.url === `/api/agents/sess-42?turns=${RECORD_CHAT_FETCH_TURNS}` && req.cache === 'no-store',
+      ),
+    )
+  })
 })

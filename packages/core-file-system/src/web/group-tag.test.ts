@@ -1,13 +1,27 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { REQUIRED_RECORD_FIELDS, type CollectionSchema } from '@biu/type-file-system'
-import { tagFlatColumnKey, GROUP_STRATEGIES, groupField, groupableFields, groupListKeys, groupRecords, isGroupableKind } from './fields'
+import {
+  tagFlatColumnKey,
+  GROUP_STRATEGIES,
+  groupField,
+  groupableFields,
+  groupListFilter,
+  groupListKeys,
+  groupRecords,
+  isGroupableKind,
+} from './fields'
 
 const schema: CollectionSchema = {
   labelField: 'title',
-  fields: { ...REQUIRED_RECORD_FIELDS, title: { type: 'string' }, tag: { type: 'tag' } },
+  fields: {
+    ...REQUIRED_RECORD_FIELDS,
+    title: { type: 'string' },
+    tag: { type: 'tag' },
+    done: { type: 'boolean', label: '完成' },
+    labels: { type: 'multi-select', label: '分类', enum: ['a', 'b'] },
+    due: { type: 'datetime', label: '截止' },
+  },
 }
 
 const packs = [
@@ -77,15 +91,39 @@ test('number tag fields group by interval, not distinct values', () => {
   assert.equal(groupListKeys(schema, key, ['3', '4', '40'], packs).some((item) => item.key === '3'), false)
 })
 
-test('groupRecords and groupListKeys dispatch only through GROUP_STRATEGIES', () => {
-  const fields = readFileSync(resolve(import.meta.dirname, './fields.ts'), 'utf8')
-  const groupRecordsFn = fields.slice(fields.indexOf('export function groupRecords'), fields.indexOf('export function groupRowBucketKeys'))
-  const listKeysFn = fields.slice(fields.indexOf('export function groupListKeys'), fields.indexOf('export function groupListFilter'))
-  const filterFn = fields.slice(fields.indexOf('export function groupListFilter'), fields.indexOf('export function mergeListFilters'))
-  assert.match(groupRecordsFn, /strategyForField/)
-  assert.match(listKeysFn, /strategyForField/)
-  assert.match(filterFn, /strategyForField/)
-  assert.doesNotMatch(groupRecordsFn, /kind === 'boolean'/)
-  assert.doesNotMatch(listKeysFn, /kind === 'multi-select'/)
-  assert.doesNotMatch(filterFn, /kind === 'datetime'/)
+test('GROUP_STRATEGIES uniformly drives groupRecords, groupListKeys, and groupListFilter for boolean, multi-select, and datetime', () => {
+  for (const kind of ['boolean', 'multi-select', 'datetime', 'select', 'number', 'tag'] as const) {
+    assert.ok(GROUP_STRATEGIES[kind], `strategy registered for ${kind}`)
+  }
+
+  const boolGroups = groupRecords(
+    [
+      { id: '1', title: 'done', done: true },
+      { id: '2', title: 'todo', done: false },
+    ],
+    schema,
+    'done',
+  )
+  assert.deepEqual(
+    boolGroups.map((g) => g.key),
+    ['true', 'false'],
+  )
+  assert.ok(groupListKeys(schema, 'done', []).length >= 2)
+  assert.ok(groupListFilter('done', 'true', schema))
+
+  const multiGroups = groupRecords(
+    [
+      { id: '1', title: 'both', labels: ['a', 'b'] },
+      { id: '2', title: 'empty', labels: [] },
+    ],
+    schema,
+    'labels',
+  )
+  assert.ok(multiGroups.some((g) => g.key === 'a' && g.rows.some((r) => r.id === '1')))
+  assert.ok(multiGroups.some((g) => g.key === 'b' && g.rows.some((r) => r.id === '1')))
+  assert.ok(groupListFilter('labels', 'a', schema))
+
+  const dtKeys = groupListKeys(schema, 'due', [])
+  assert.ok(dtKeys.length > 0)
+  assert.ok(groupListFilter('due', dtKeys[0]!.key, schema))
 })

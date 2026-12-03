@@ -1,9 +1,7 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { pullCrumbRecords, recordChoicesFromRows, CRUMB_RECORD_LIMIT } from './crumb-records.ts'
-import { loadRecords, rememberRecords } from './view-storage.ts'
+import { loadRecords, rememberRecords, subscribeCrumbs } from './view-storage.ts'
 import type { Crumb } from './sidebar-nav.ts'
 
 function mockFetch(impl: typeof fetch) {
@@ -85,15 +83,20 @@ test('recordChoicesFromRows keeps the current crumb when missing from the page',
   assert.equal(choices[1]?.target.kind, 'record')
 })
 
-test('crumb menu opens by refetching records and views, with a loading placeholder', () => {
-  const trail = readFileSync(resolve(import.meta.dirname, './crumb-trail.tsx'), 'utf8')
-  const inspector = readFileSync(resolve(import.meta.dirname, './inspector-database.tsx'), 'utf8')
-  assert.match(trail, /pullCrumbRecords/)
-  assert.match(trail, /pullSavedViews/)
-  assert.match(trail, /加载中…/)
-  assert.match(trail, /delayCrumbQuery/)
-  assert.doesNotMatch(trail, /setTimeout/)
+test('crumb store enforces CRUMB_RECORD_LIMIT and notifies subscribeCrumbs listeners on update', () => {
   assert.equal(CRUMB_RECORD_LIMIT, 40)
-  assert.match(inspector, /subscribeCrumbs/)
-  assert.match(inspector, /loadRecords\(collection, activeViewId\)/)
+  let notified = 0
+  const stop = subscribeCrumbs(() => {
+    notified += 1
+  })
+  try {
+    rememberRecords('/pages-crumb-notify', [{ id: 'r1', label: '条目一' }], 'v-notify')
+    assert.equal(notified, 1)
+    assert.deepEqual(
+      loadRecords('/pages-crumb-notify', 'v-notify').map((item) => item.id),
+      ['r1'],
+    )
+  } finally {
+    stop()
+  }
 })

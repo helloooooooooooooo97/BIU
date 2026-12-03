@@ -11,10 +11,11 @@ const PACKAGES_DIR = join(REPO_ROOT, 'packages')
  * inspect `.ts`/`.tsx` production source files via string/regex matching.
  *
  * Baseline before Track 5 hardening: 131 source-regex test files (139 total `readFileSync` tests).
+ * Round 1 lowered ceiling to 108; Round 2 lowered ceiling to 72 (-36 files converted).
  * Lower this number whenever you convert legacy source-regex tests into real behavioral/DOM/unit tests;
  * never raise it.
  */
-const MAX_SOURCE_REGEX_TESTS = 108
+const MAX_SOURCE_REGEX_TESTS = 72
 
 function walkTestFiles(dir: string, out: string[] = []): string[] {
   if (!existsSync(dir)) return out
