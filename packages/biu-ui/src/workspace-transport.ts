@@ -259,12 +259,17 @@ function isEditorManagedElement(el: Element): boolean {
   return typeof el.closest === 'function' && Boolean(el.closest('.ProseMirror, [contenteditable="true"]'))
 }
 
+function isCloudEndpoint(ep: WorkspaceEndpoint = activeEndpoint): boolean {
+  return ep.mode === 'cloud' && Boolean(ep.origin)
+}
+
 /**
  * Rewrite relative asset `src` / `href` attributes on DOM elements (`<img>`, `<video>`, `<audio>`,
  * `<source>`, `<a>`) to direct signed cloud URLs, tracking the original logical path so ticket
  * rotations can re-sign live elements transparently.
  */
 export function rewriteElementAssetUrls(root: { querySelectorAll?: (selector: string) => Iterable<Element> } | Element): void {
+  if (!isCloudEndpoint()) return
   const applyAttr = (el: Element, attr: 'src' | 'href', logicalAttr: string) => {
     const current = el.getAttribute(attr) || ''
     const logical = el.getAttribute(logicalAttr) || current
@@ -302,8 +307,9 @@ function installAssetUrlObserver(): () => void {
   if (assetObserverCleanup || typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
     return () => {}
   }
-  rewriteElementAssetUrls(document)
+  let observing = false
   const observer = new MutationObserver((mutations) => {
+    if (!isCloudEndpoint()) return
     for (const m of mutations) {
       if (m.type === 'attributes' && m.target instanceof Element) {
         rewriteElementAssetUrls(m.target)
@@ -314,17 +320,30 @@ function installAssetUrlObserver(): () => void {
       }
     }
   })
-  observer.observe(document.documentElement, {
-    subtree: true,
-    childList: true,
-    attributes: true,
-    attributeFilter: ['src', 'href'],
-  })
-  const unsub = subscribeWorkspaceEndpoint(() => {
-    rewriteElementAssetUrls(document)
-  })
+  const syncObserver = (ep: WorkspaceEndpoint) => {
+    if (isCloudEndpoint(ep)) {
+      if (!observing && document.documentElement) {
+        observer.observe(document.documentElement, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          attributeFilter: ['src', 'href'],
+        })
+        observing = true
+      }
+      rewriteElementAssetUrls(document)
+    } else if (observing) {
+      observer.disconnect()
+      observing = false
+    }
+  }
+  syncObserver(activeEndpoint)
+  const unsub = subscribeWorkspaceEndpoint(syncObserver)
   assetObserverCleanup = () => {
-    observer.disconnect()
+    if (observing) {
+      observer.disconnect()
+      observing = false
+    }
     unsub()
     assetObserverCleanup = null
   }
@@ -397,6 +416,7 @@ export function installGlobalWorkspaceTransport(): () => void {
 
 let ticketRefreshTimer: ReturnType<typeof setInterval> | null = null
 let endpointSyncPromise: Promise<WorkspaceEndpoint> | null = null
+let endpointSyncKey: string | null = null
 let endpointSyncSeq = 0
 
 /**
@@ -436,17 +456,25 @@ function localControlHeaders(): Record<string, string> {
  * If active workspace is cloud, immediately mints a short-lived asset ticket from the cloud origin
  * and schedules automatic renewal every 10 minutes.
  */
-export async function syncWorkspaceEndpoint(workspaceId = ''): Promise<WorkspaceEndpoint> {
-  const seq = ++endpointSyncSeq
-  if (ticketRefreshTimer) {
-    clearInterval(ticketRefreshTimer)
-    ticketRefreshTimer = null
-  }
+export async function syncWorkspaceEndpoint(
+  workspaceId = '',
+  opts?: { force?: boolean },
+): Promise<WorkspaceEndpoint> {
   const effectiveWorkspaceId =
     workspaceId.trim() ||
     readStorageString('biu.workspaceId', 'session') ||
     readStorageString('biu.workspaceId') ||
     ''
+  const token = readStorageString('biu.account.token') || ''
+  const flightKey = `${effectiveWorkspaceId}\0${token}`
+  if (!opts?.force && endpointSyncPromise && endpointSyncKey === flightKey) {
+    return endpointSyncPromise
+  }
+  const seq = ++endpointSyncSeq
+  if (ticketRefreshTimer) {
+    clearInterval(ticketRefreshTimer)
+    ticketRefreshTimer = null
+  }
   const qs = effectiveWorkspaceId ? `?workspaceId=${encodeURIComponent(effectiveWorkspaceId)}` : ''
   const run = (async (): Promise<WorkspaceEndpoint> => {
     try {
@@ -512,9 +540,13 @@ export async function syncWorkspaceEndpoint(workspaceId = ''): Promise<Workspace
     }
   })()
   endpointSyncPromise = run
+  endpointSyncKey = flightKey
   try {
     return await run
   } finally {
-    if (endpointSyncPromise === run) endpointSyncPromise = null
+    if (endpointSyncPromise === run) {
+      endpointSyncPromise = null
+      endpointSyncKey = null
+    }
   }
 }

@@ -9,6 +9,7 @@ import type { DatabaseUi } from '@biu/type-file-system/ui'
 import { pluginsChrome } from './chrome.tsx'
 import {
   ENABLE_PAGE_BLOCK_PLUGIN,
+  isPluginsFsdbChange,
   listenEnablePageBlockPlugin,
   PLUGIN_TAB_OPEN_EVENT,
   pluginWorkbenchTabId,
@@ -90,7 +91,10 @@ function PluginWorkbenchTabsBridge(props: SlotProps) {
         })
     }
     load()
-    const off = onAppEvent('fsdb:change', load)
+    const off = onAppEvent('fsdb:change', (detail) => {
+      if (!isPluginsFsdbChange(detail)) return
+      load()
+    })
     return () => {
       cancelled = true
       off()

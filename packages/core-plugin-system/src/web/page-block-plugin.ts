@@ -185,6 +185,16 @@ export function runningWindowPluginNeedsWeb(row: Record<string, unknown>) {
   return !pluginTags(row).includes('page')
 }
 
+export function isPluginsFsdbChange(detail: Record<string, unknown> | undefined | null): boolean {
+  if (!detail || typeof detail !== 'object') return true
+  const scope = typeof detail.scope === 'string' ? detail.scope.trim() : ''
+  if (scope && scope !== 'records') return false
+  if (!scope && (detail.tags || detail.views || detail.content)) return false
+  const rawPath = typeof detail.path === 'string' ? detail.path.trim() : ''
+  if (!rawPath || rawPath === '*') return true
+  return rawPath === '/plugins' || rawPath.startsWith('/plugins/')
+}
+
 const WINDOW_PLUGIN_LIST_COLUMNS = 'id,running,hasWeb,headless,tags'
 
 /** 运行中的非页面块插件由 ui-hub 加载 web.js；新启动的标签页插件自动在当前工作台打开，停止时关闭对应标签页。 */
@@ -240,7 +250,8 @@ export function watchRunningWindowPlugins() {
     }
   }
   void tick()
-  const offChange = onAppEvent('fsdb:change', () => {
+  const offChange = onAppEvent('fsdb:change', (detail) => {
+    if (!isPluginsFsdbChange(detail)) return
     void tick()
   })
   return () => {
@@ -253,7 +264,8 @@ export const watchRunningTabPlugins = watchRunningWindowPlugins
 
 export function watchInstalledPageBlocks() {
   void refreshInstalledPageBlocks()
-  const offChange = onAppEvent('fsdb:change', () => {
+  const offChange = onAppEvent('fsdb:change', (detail) => {
+    if (!isPluginsFsdbChange(detail)) return
     void refreshInstalledPageBlocks()
   })
   const offOpen = onSlashCatalogOpen(() => {

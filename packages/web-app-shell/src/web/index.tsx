@@ -774,7 +774,7 @@ function Shell(props: SlotProps) {
         setWindowResizing(false)
       }, 160)
     }
-    sync()
+    applyWidth()
     window.addEventListener('resize', sync)
     return () => {
       window.clearTimeout(timer)

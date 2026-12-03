@@ -48,14 +48,16 @@ export function readWorkspaceProfile(): WorkspaceProfile {
 }
 
 export function writeWorkspaceProfile(next: WorkspaceProfile) {
-  const saved = remember({
+  const normalized: WorkspaceProfile = {
     name: next.name.trim().slice(0, 40),
     avatar: next.avatar.trim(),
     accountId: next.accountId !== undefined ? next.accountId.trim() : (cached.accountId ?? ''),
     email: next.email !== undefined ? next.email.trim() : (cached.email ?? ''),
     fallbackName: next.fallbackName !== undefined ? next.fallbackName.trim().slice(0, 40) : (cached.fallbackName ?? ''),
     hydrated: next.hydrated !== undefined ? next.hydrated : cached.hydrated,
-  })
+  }
+  if (sameProfile(cached, normalized)) return cached
+  const saved = remember(normalized)
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(EVENT))
   return saved
 }

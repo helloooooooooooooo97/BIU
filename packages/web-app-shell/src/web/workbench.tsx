@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
   type ComponentType,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
 import { useStore } from 'zustand'
@@ -393,6 +394,9 @@ export const Workbench = memo(function Workbench({
   }, [collections, layoutStore, opened])
 
   const dragRef = useRef<{ startX: number; startWidth: number; last: number } | null>(null)
+  const dragCleanupRef = useRef<(() => void) | null>(null)
+  const onWidthChangeRef = useRef(onWidthChange)
+  const onWidthLiveRef = useRef(onWidthLive)
   const prevContextKeyRef = useRef(workbenchContextKey)
   const [workbenchSwitchTick, setWorkbenchSwitchTick] = useState(0)
 
@@ -715,32 +719,55 @@ export const Workbench = memo(function Workbench({
   const themeVersion = useSyncExternalStore(subscribeTheme, getThemeVersion, () => 0)
   void themeVersion
 
+  useLayoutEffect(() => {
+    onWidthChangeRef.current = onWidthChange
+    onWidthLiveRef.current = onWidthLive
+  })
+
   useEffect(() => {
-    const onMove = (event: PointerEvent) => {
-      const drag = dragRef.current
-      if (!drag) return
-      const delta = readLayout() === 'default' ? drag.startX - event.clientX : event.clientX - drag.startX
-      const next = drag.startWidth + delta
-      drag.last = next
-      if (onWidthLive) onWidthLive(next)
-      else onWidthChange(next)
-    }
-    const onUp = () => {
-      const drag = dragRef.current
-      dragRef.current = null
-      document.body.style.removeProperty('cursor')
-      document.body.style.removeProperty('user-select')
-      if (drag && onWidthLive) onWidthChange(drag.last)
-    }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
     return () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
+      dragCleanupRef.current?.()
     }
-  }, [onWidthChange, onWidthLive])
+  }, [])
+
+  const startResizeDrag = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      event.preventDefault()
+      dragCleanupRef.current?.()
+      const visual = shellColumnStartWidth(event.currentTarget, 'inspector', width)
+      dragRef.current = { startX: event.clientX, startWidth: visual, last: visual }
+      document.body.style.cursor = 'col-resize'
+      document.body.style.userSelect = 'none'
+      const onMove = (moveEvent: PointerEvent) => {
+        const drag = dragRef.current
+        if (!drag) return
+        const delta = readLayout() === 'default' ? drag.startX - moveEvent.clientX : moveEvent.clientX - drag.startX
+        const next = drag.startWidth + delta
+        drag.last = next
+        if (onWidthLiveRef.current) onWidthLiveRef.current(next)
+        else onWidthChangeRef.current(next)
+      }
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onMove)
+        window.removeEventListener('pointerup', onUp)
+        window.removeEventListener('pointercancel', onUp)
+        dragCleanupRef.current = null
+        document.body.style.removeProperty('cursor')
+        document.body.style.removeProperty('user-select')
+      }
+      const onUp = () => {
+        const drag = dragRef.current
+        dragRef.current = null
+        cleanup()
+        if (drag && onWidthLiveRef.current) onWidthChangeRef.current(drag.last)
+      }
+      dragCleanupRef.current = cleanup
+      window.addEventListener('pointermove', onMove)
+      window.addEventListener('pointerup', onUp)
+      window.addEventListener('pointercancel', onUp)
+    },
+    [width],
+  )
 
   useEffect(() => {
     const activeTab = tabsRef.current?.querySelector<HTMLElement>(
@@ -1206,13 +1233,7 @@ export const Workbench = memo(function Workbench({
             data-biu-ignore
             data-testid="inspector-resize"
             title="拖动调整宽度"
-            onPointerDown={(event) => {
-              event.preventDefault()
-              const visual = shellColumnStartWidth(event.currentTarget, 'inspector', width)
-              dragRef.current = { startX: event.clientX, startWidth: visual, last: visual }
-              document.body.style.cursor = 'col-resize'
-              document.body.style.userSelect = 'none'
-            }}
+            onPointerDown={startResizeDrag}
           />
         )}
 

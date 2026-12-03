@@ -9,11 +9,14 @@ import { filterSlashItems } from '../../../core-editor/src/web/slash.ts'
 import { resetSlashCatalog, setListedPluginIds } from '../../../core-editor/src/web/slash-memory.ts'
 import {
   ENABLE_PAGE_BLOCK_PLUGIN,
+  isPluginsFsdbChange,
   listenEnablePageBlockPlugin,
   pageBlockPluginFromEvent,
   refreshInstalledPageBlocks,
   runningWindowPluginNeedsWeb,
   startStorePlugin,
+  watchInstalledPageBlocks,
+  watchRunningWindowPlugins,
 } from './page-block-plugin.ts'
 
 test('page block enable event extracts plugin id rather than kind', () => {
@@ -255,5 +258,47 @@ test('listener catches page blocks that asked to start before it mounted', async
     stop()
     fetchMock.restore()
     setPageBlockPluginPhase('page-late', 'idle')
+  }
+})
+
+test('isPluginsFsdbChange filters out unrelated collections and non-record scopes', () => {
+  assert.equal(isPluginsFsdbChange(undefined), true)
+  assert.equal(isPluginsFsdbChange(null), true)
+  assert.equal(isPluginsFsdbChange({ scope: 'records' }), true)
+  assert.equal(isPluginsFsdbChange({ scope: 'records', path: '*' }), true)
+  assert.equal(isPluginsFsdbChange({ scope: 'records', path: '/plugins' }), true)
+  assert.equal(isPluginsFsdbChange({ scope: 'records', path: '/plugins/arena-rogue' }), true)
+  assert.equal(isPluginsFsdbChange({ scope: 'records', path: '/pages' }), false)
+  assert.equal(isPluginsFsdbChange({ scope: 'records', path: '/plugins-extra' }), false)
+  assert.equal(isPluginsFsdbChange({ scope: 'tags' }), false)
+  assert.equal(isPluginsFsdbChange({ tags: true }), false)
+  assert.equal(isPluginsFsdbChange({ scope: 'views', path: '/plugins' }), false)
+  assert.equal(isPluginsFsdbChange({ scope: 'content', path: '/pages/1' }), false)
+})
+
+test('plugin watchers ignore unrelated fsdb:change events and only refetch for /plugins or wildcard', async () => {
+  const fetchMock = stubFetch(() => ({ status: 200, body: { items: [], total: 0 } }))
+  const stopRunning = watchRunningWindowPlugins()
+  const stopInstalled = watchInstalledPageBlocks()
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const initialCalls = fetchMock.calls.length
+    assert.equal(initialCalls, 2)
+
+    // Unrelated edits must NOT trigger refetches
+    window.dispatchEvent(new CustomEvent('fsdb:change', { detail: { scope: 'records', path: '/pages/p1' } }))
+    window.dispatchEvent(new CustomEvent('fsdb:change', { detail: { scope: 'tags' } }))
+    window.dispatchEvent(new CustomEvent('fsdb:change', { detail: { scope: 'content', path: '/pages/p1' } }))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.equal(fetchMock.calls.length, initialCalls)
+
+    // /plugins change triggers both watchers
+    window.dispatchEvent(new CustomEvent('fsdb:change', { detail: { scope: 'records', path: '/plugins/my-plug' } }))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.equal(fetchMock.calls.length, initialCalls + 2)
+  } finally {
+    stopRunning()
+    stopInstalled()
+    fetchMock.restore()
   }
 })

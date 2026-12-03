@@ -52,3 +52,37 @@ test('hydrateWorkspaceProfile shares one in-flight GET', async () => {
     writeWorkspaceProfile({ name: '', avatar: '' })
   }
 })
+
+test('writeWorkspaceProfile skips dispatching biu:workspace-profile when profile is unchanged', () => {
+  const prevWindow = (globalThis as { window?: unknown }).window
+  let dispatches = 0
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      dispatchEvent: () => {
+        dispatches += 1
+        return true
+      },
+    },
+  })
+  try {
+    writeWorkspaceProfile({ name: '', avatar: '', accountId: '', email: '', fallbackName: '', hydrated: false })
+    dispatches = 0
+    // Writing an identical profile must not dispatch
+    writeWorkspaceProfile({ name: '', avatar: '', accountId: '', email: '', fallbackName: '', hydrated: false })
+    assert.equal(dispatches, 0)
+    // Writing a changed profile dispatches once
+    writeWorkspaceProfile({ name: 'Biu', avatar: '' })
+    assert.equal(dispatches, 1)
+    // Writing the same changed profile again does not dispatch
+    writeWorkspaceProfile({ name: 'Biu', avatar: '' })
+    assert.equal(dispatches, 1)
+  } finally {
+    writeWorkspaceProfile({ name: '', avatar: '', accountId: '', email: '', fallbackName: '', hydrated: false })
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window
+    } else {
+      Object.defineProperty(globalThis, 'window', { configurable: true, value: prevWindow })
+    }
+  }
+})
