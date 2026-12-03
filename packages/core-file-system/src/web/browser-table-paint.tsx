@@ -4,13 +4,18 @@ import type { CollectionInfo, CollectionSchema, DbRecord, FieldSpec, FieldType }
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import { tagTone as schemaTagTone } from '@biu/biu-ui/tag-chip'
 import { TagFieldChips } from './schema-field.tsx'
-import { computeColumnSummary, type ColumnSummaryOp } from './column-summary.ts'
-import { activeColumnSandboxItem, resolveColumnSandboxItems, type ColumnViewConfig } from './column-sandbox-model.ts'
+import { computeColumnSummary, type ColumnSummaryOp, type ColumnSummaryResult } from './column-summary.ts'
+import {
+  activeColumnSandboxItem,
+  resolveColumnSandboxItems,
+  type ColumnSandboxItem,
+  type ColumnViewConfig,
+} from './column-sandbox-model.ts'
 
 const LazyColumnSandboxCell = lazy(() =>
   import('./column-sandbox-view.tsx').then((m) => ({ default: m.ColumnSandboxCell })),
 )
-import { loadTags } from './tag-catalog.ts'
+import { loadTags, tagCatalogRevision } from './tag-catalog.ts'
 import type { ColumnHeaderMenuTarget } from './column-header-menu.tsx'
 import {
   asStringList,
@@ -123,6 +128,28 @@ export type BrowserTablePaintDeps = {
   items?: DbRecord[]
   loadTreeKids: (parentId: string) => Promise<void>
   flattenRows: (rows: DbRecord[]) => Array<{ row: DbRecord; depth: number; hasKids: boolean; kidCount: number }>
+}
+
+const summaryResultCache = new WeakMap<DbRecord[], Map<string, ColumnSummaryResult | null>>()
+
+function computeCachedColumnSummary(
+  rows: DbRecord[],
+  stamp: string,
+  colKey: string,
+  field: FieldSpec | undefined,
+  op: ColumnSummaryOp,
+): ColumnSummaryResult | null {
+  if (op === 'none') return null
+  let byColOp = summaryResultCache.get(rows)
+  if (!byColOp) {
+    byColOp = new Map()
+    summaryResultCache.set(rows, byColOp)
+  }
+  const cacheKey = `${stamp}\0${colKey}\0${op}`
+  if (byColOp.has(cacheKey)) return byColOp.get(cacheKey) ?? null
+  const computed = computeColumnSummary(rows, colKey, field, op)
+  byColOp.set(cacheKey, computed)
+  return computed
 }
 
 export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
@@ -394,11 +421,34 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
     )
   }
 
+  // Precompute active column sandbox lookup once per render / tag catalog revision
+  // instead of calling loadTags() on every visible row × column cell.
+  let cachedSandboxTagRev = -1
+  let cachedSandboxMap: Map<string, ColumnSandboxItem> | null = null
+  function resolveActiveColumnSandbox(colKey: string): ColumnSandboxItem | null {
+    const rev = tagCatalogRevision()
+    if (!cachedSandboxMap || cachedSandboxTagRev !== rev) {
+      cachedSandboxTagRev = rev
+      const next = new Map<string, ColumnSandboxItem>()
+      const viewKeys = Object.keys(columnViews)
+      if (viewKeys.length > 0) {
+        let tags: ReturnType<typeof loadTags> | undefined
+        for (let i = 0; i < viewKeys.length; i += 1) {
+          const key = viewKeys[i]!
+          const cfg = columnViews[key]
+          if (!cfg || !cfg.activeId || cfg.activeId === 'default') continue
+          if (tags === undefined) tags = loadTags()
+          const active = activeColumnSandboxItem(cfg, resolveColumnSandboxItems(key, cfg, tags))
+          if (active) next.set(key, active)
+        }
+      }
+      cachedSandboxMap = next
+    }
+    return cachedSandboxMap.get(colKey) ?? null
+  }
+
   function paintTableCell(row: DbRecord, key: string, field: FieldSpec) {
-    const activeSandbox = activeColumnSandboxItem(
-      columnViews[key],
-      resolveColumnSandboxItems(key, columnViews[key], loadTags()),
-    )
+    const activeSandbox = resolveActiveColumnSandbox(key)
     if (activeSandbox) {
       const rawValue = parseTagFlatColumnKey(key) ? readTagFlatValue(row, key) : row[key]
       return (
@@ -528,10 +578,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
     ) {
       return { kind: 'portal' }
     }
-    const activeSandbox = activeColumnSandboxItem(
-      columnViews[key],
-      resolveColumnSandboxItems(key, columnViews[key], loadTags()),
-    )
+    const activeSandbox = resolveActiveColumnSandbox(key)
     if (activeSandbox) return { kind: 'portal' }
 
     const kind = resolveFieldType(col.field)
@@ -753,7 +800,7 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
           return <td key={col.key} data-col-key={col.key} style={pinStyle} className={[pinCls, 'fsdb-summary-td'].filter(Boolean).join(' ')} />
         }
         const op = columnSummaries[col.key] ?? 'none'
-        const result = computeColumnSummary(node.rows, col.key, col.field, op)
+        const result = computeCachedColumnSummary(node.rows, node.stamp, col.key, col.field, op)
         return (
           <td key={col.key} data-col-key={col.key} style={pinStyle} className={[pinCls, 'fsdb-summary-td'].filter(Boolean).join(' ')}>
             <button

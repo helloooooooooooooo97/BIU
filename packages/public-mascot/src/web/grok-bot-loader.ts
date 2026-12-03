@@ -37,7 +37,14 @@ function injectScript(src: string): Promise<void> {
       },
       { once: true },
     )
-    el.addEventListener('error', () => reject(new Error(`failed to load ${src}`)), { once: true })
+    el.addEventListener(
+      'error',
+      () => {
+        el.remove()
+        reject(new Error(`failed to load ${src}`))
+      },
+      { once: true },
+    )
     document.head.appendChild(el)
   })
 }
@@ -57,14 +64,20 @@ export function loadGrokGeo(): Promise<void> {
 /**
  * Full character runtime (springs / RAF). Prefer not to call this on the
  * session-switch hot path — static marks via `loadGrokGeo` are enough.
+ *
+ * All scripts are injected with `async = false` in dependency order so the
+ * browser downloads them in parallel while guaranteeing strict in-order execution.
  */
 export function loadGrokBot(): Promise<void> {
   if (typeof window !== 'undefined' && window.GrokCharacter && window.GROK_GEO) {
     return Promise.resolve()
   }
   if (!characterPromise) {
-    characterPromise = loadGrokGeo()
-      .then(() => CHARACTER_SCRIPTS.reduce((chain, src) => chain.then(() => injectScript(src)), Promise.resolve()))
+    characterPromise = Promise.all([
+      loadGrokGeo(),
+      ...CHARACTER_SCRIPTS.map((src) => injectScript(src)),
+    ])
+      .then(() => undefined)
       .catch((err) => {
         characterPromise = null
         throw err

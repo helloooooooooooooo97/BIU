@@ -45,18 +45,28 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
   })
   const pickState = usePickState(pick)
 
+  const [hydrated, setHydrated] = useState(
+    () =>
+      pending ||
+      inboxLen > 0 ||
+      hasGoal ||
+      pickState.refs.length > 0 ||
+      pickState.picking ||
+      isComposerFocusPending() ||
+      hasStoredDraft(sessionId),
+  )
+
   const mustHydrateNow =
-    pending ||
-    inboxLen > 0 ||
-    hasGoal ||
-    pickState.refs.length > 0 ||
-    pickState.picking ||
-    isComposerFocusPending() ||
-    hasStoredDraft(sessionId)
+    !hydrated &&
+    (pending ||
+      inboxLen > 0 ||
+      hasGoal ||
+      pickState.refs.length > 0 ||
+      pickState.picking ||
+      isComposerFocusPending() ||
+      hasStoredDraft(sessionId))
 
-  const [hydrated, setHydrated] = useState(mustHydrateNow)
-
-  if (mustHydrateNow && !hydrated) {
+  if (mustHydrateNow) {
     setHydrated(true)
   }
 

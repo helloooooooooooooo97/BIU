@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { afterEach, beforeEach, describe, it } from 'vitest'
+import { afterEach, beforeEach, describe, it, vi } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { emitAppEvent } from '@biu/biu-ui/app-events'
@@ -75,5 +75,24 @@ describe('LazyChatComposerShell', () => {
     // Emitting focus event is also safe after hydration starts
     emitAppEvent('biu:composer-focus', undefined)
     assert.ok(view.container.querySelector('.composer-stack'))
+  })
+
+  it('does not read localStorage for stored drafts on re-renders after hydration', () => {
+    const { source, useSessionView } = makeSessionFixture({ pending: true })
+    const getItemSpy = vi.spyOn(Storage.prototype, 'getItem')
+    const view = render(
+      <MemoryRouter>
+        <LazyChatComposerShell sessionView={source} useSessionView={useSessionView} renderSlot={() => null} />
+      </MemoryRouter>,
+    )
+    getItemSpy.mockClear()
+    view.rerender(
+      <MemoryRouter>
+        <LazyChatComposerShell sessionView={source} useSessionView={useSessionView} renderSlot={() => null} />
+      </MemoryRouter>,
+    )
+    const draftReads = getItemSpy.mock.calls.filter(([key]) => key === 'chat.draft')
+    assert.equal(draftReads.length, 0)
+    getItemSpy.mockRestore()
   })
 })

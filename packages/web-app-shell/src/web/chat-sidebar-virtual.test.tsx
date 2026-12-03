@@ -199,6 +199,18 @@ test('agents sidebar defaults to ungrouped, renders plus button, and hides empty
     )
     assert.equal(groupedView.queryByText('未分组'), null)
     assert.ok(groupedView.queryByText('hello'))
+
+    // Collapsing a project group unmounts its WindowedSessionList virtualizer
+    assert.equal(groupedView.container.querySelectorAll('[data-session-window]').length, 1)
+    const groupToggle = groupedView.getByText('hello').closest('[role="button"]')!
+    await act(async () => {
+      fireEvent.click(groupToggle)
+    })
+    assert.equal(groupedView.container.querySelectorAll('[data-session-window]').length, 0)
+    await act(async () => {
+      fireEvent.click(groupToggle)
+    })
+    assert.equal(groupedView.container.querySelectorAll('[data-session-window]').length, 1)
   } finally {
     window.localStorage.removeItem('biu.sidebar.agents.view')
   }

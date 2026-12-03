@@ -44,8 +44,13 @@ const CSS = `
 .db-datetime.is-overdue .db-datetime-trigger,.db-datetime.is-overdue .db-datetime-label,.db-datetime.is-overdue{color:var(--biu-color-danger)}
 `
 
+const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
+
+let installedStyleEl: HTMLStyleElement | null = null
+
 export function ensureDbSearchStyle() {
   if (typeof document === 'undefined') return
+  if (installedStyleEl?.isConnected) return
   let style = document.getElementById(STYLE_ID) as HTMLStyleElement | null
   if (!style) {
     style = document.createElement('style')
@@ -53,6 +58,7 @@ export function ensureDbSearchStyle() {
     document.head.appendChild(style)
   }
   if (style.textContent !== CSS) style.textContent = CSS
+  installedStyleEl = style
 }
 
 const OPTION_SEL = [
@@ -152,7 +158,9 @@ export function DbMenu({
   footer?: ReactNode
   className?: string
 } & Record<string, unknown>) {
-  ensureDbSearchStyle()
+  useIsomorphicLayoutEffect(() => {
+    ensureDbSearchStyle()
+  }, [])
   return (
     <AnchorMenu
       anchor={anchor}
@@ -253,7 +261,9 @@ export function PickPanel({
   empty?: ReactNode
   className?: string
 }) {
-  ensureDbSearchStyle()
+  useIsomorphicLayoutEffect(() => {
+    ensureDbSearchStyle()
+  }, [])
   const { listRef, onKeyDown } = useOptionCursor(query)
   return (
     <div

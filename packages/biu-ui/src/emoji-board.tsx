@@ -1,4 +1,6 @@
-import { useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react'
+
+const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 import { createPortal } from 'react-dom'
 import { apiFetch } from './api-client.ts'
 import { useFloatingPosition } from './floating-position.ts'
@@ -230,13 +232,19 @@ const CSS = `
 .biu-icon-board-err{font-size:11.5px;color:#dc2626}
 `
 
+let installedStyleEl: HTMLStyleElement | null = null
+
 function ensureEmojiBoardStyle() {
   if (typeof document === 'undefined') return
-  if (document.getElementById(STYLE_ID)) return
-  const style = document.createElement('style')
-  style.id = STYLE_ID
-  style.textContent = CSS
-  document.head.appendChild(style)
+  if (installedStyleEl?.isConnected) return
+  let style = document.getElementById(STYLE_ID) as HTMLStyleElement | null
+  if (!style) {
+    style = document.createElement('style')
+    style.id = STYLE_ID
+    style.textContent = CSS
+    document.head.appendChild(style)
+  }
+  installedStyleEl = style
 }
 
 function sanitizeImageFileName(file: File, prefix = 'avatar'): string {
@@ -352,7 +360,9 @@ export function RecordEmojiBoard({
   onClear: () => void
   onClose: () => void
 }) {
-  ensureEmojiBoardStyle()
+  useIsomorphicLayoutEffect(() => {
+    ensureEmojiBoardStyle()
+  }, [])
   const parsedCurrent = useMemo(() => parseRecordIcon(value), [value])
   const initialTab: BoardTab =
     parsedCurrent.kind === 'icon' ? 'icon' : parsedCurrent.kind === 'image' ? 'avatar' : 'emoji'

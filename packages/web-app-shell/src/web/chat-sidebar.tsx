@@ -1005,7 +1005,9 @@ export const ChatSidebar = memo(function ChatSidebar({
 
                 <SidebarFold open={!sectionCollapsed}>
                   <div className="sidebar-section-rows flex min-w-0 flex-col pt-0.5">
-                    {section.sessions ? list(section, section.kind === 'pinned' ? 'pinned' : 'flat', section.sessions) : null}
+                    {!sectionCollapsed && section.sessions
+                      ? list(section, section.kind === 'pinned' ? 'pinned' : 'flat', section.sessions)
+                      : null}
                     {section.groups?.map((group) => {
                       const collapsed = Boolean(collapsedProjects[group.key])
                       const isTimeGroup = group.key.startsWith('time:')
@@ -1062,7 +1064,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                             ) : null}
                           </div>
                           <SidebarFold open={!collapsed} className="sidebar-session-list min-w-0">
-                            {list(section, group.key, group.sessions)}
+                            {!sectionCollapsed && !collapsed ? list(section, group.key, group.sessions) : null}
                           </SidebarFold>
                         </div>
                       )

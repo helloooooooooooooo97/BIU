@@ -1,5 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react'
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { createPortal } from 'react-dom'
 import {
   fieldIsWritable,
@@ -43,9 +43,12 @@ import { writeRecordViewCatalog } from './record-sandboxes.ts'
 import { loadRecordLayouts, useActiveRecordLayout } from './record-layouts.ts'
 import { getRecordViewCatalog, hydrateRecordViewCatalog, useRecordViewCatalog } from './record-view-catalog.ts'
 import { recordContentFallback } from './database-ui.ts'
-import { HostSourceEditor } from './host-source-editor.tsx'
 import { useLiveDbRecord } from './live-db-record.ts'
 import { recordPropSourceText, reviveJsonValue } from './record-prop-source.ts'
+
+const LazyHostSourceEditor = lazy(() =>
+  import('./host-source-editor.tsx').then((m) => ({ default: m.HostSourceEditor })),
+)
 
 export { useLiveDbRecord, readDbRecord } from './live-db-record.ts'
 export { recordPropSourceText, reviveJsonValue } from './record-prop-source.ts'
@@ -313,17 +316,19 @@ export function RecordPropHostView({
             data-biu-title={view.name || '属性沙盒'}
             data-biu-label={view.name || '属性沙盒'}
           >
-            <HostSourceEditor
-              value={source}
-              language="javascript"
-              writable={writable}
-              pickHost={{
-                path: recordPath,
-                name: view.file,
-                title: view.name || '属性沙盒',
-              }}
-              onChange={onSourceChange}
-            />
+            <Suspense fallback={<div className="page-source" data-testid="page-source-editor" />}>
+              <LazyHostSourceEditor
+                value={source}
+                language="javascript"
+                writable={writable}
+                pickHost={{
+                  path: recordPath,
+                  name: view.file,
+                  title: view.name || '属性沙盒',
+                }}
+                onChange={onSourceChange}
+              />
+            </Suspense>
             <div className="page-host-compile" data-testid="record-prop-host-compile" data-ok={compiled.ok && !patchError ? '1' : '0'}>
               {compiled.ok ? (patchError ? `写入失败 · ${patchError}` : '编译通过') : `编译失败 · ${compiled.error}`}
             </div>
@@ -354,7 +359,9 @@ export function RecordProperties({ record, schema, collectionPath, writable, chi
   const hidden = present === 'hidden'
   const body =
     present === SOURCE_RECORD_PROP_VIEW_ID ? (
-      <HostSourceEditor value={recordPropSourceText(liveRecord, schema)} language="json" writable={false} testId="record-prop-source" />
+      <Suspense fallback={<div className="page-source" data-testid="record-prop-source" data-readonly="1" />}>
+        <LazyHostSourceEditor value={recordPropSourceText(liveRecord, schema)} language="json" writable={false} testId="record-prop-source" />
+      </Suspense>
     ) : !path || !sandbox ? (
       children
     ) : (

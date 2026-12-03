@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+
+const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 import { emitAppEvent } from './app-events.ts'
 import {
   ChatBubbleLeftRightIcon,
@@ -102,8 +104,11 @@ const STYLE_CSS = `
 .biu-act-error{margin:0;font-size:11px;color:var(--biu-color-danger)}
 `
 
+let installedStyleEl: HTMLStyleElement | null = null
+
 function ensureStyle() {
   if (typeof document === 'undefined') return
+  if (installedStyleEl?.isConnected) return
   let style = document.getElementById(STYLE_ID) as HTMLStyleElement | null
   if (!style) {
     style = document.createElement('style')
@@ -111,6 +116,7 @@ function ensureStyle() {
     document.head.appendChild(style)
   }
   if (style.textContent !== STYLE_CSS) style.textContent = STYLE_CSS
+  installedStyleEl = style
 }
 
 function ActionSpinner() {
@@ -549,7 +555,9 @@ export function ActivationScopeCell(props: {
   tone?: string
   align?: 'start' | 'center' | 'end'
 }) {
-  ensureStyle()
+  useIsomorphicLayoutEffect(() => {
+    ensureStyle()
+  }, [])
   if (props.variant === 'shield') {
     if (props.kind === 'mcp' && props.builtin) return null
     return (

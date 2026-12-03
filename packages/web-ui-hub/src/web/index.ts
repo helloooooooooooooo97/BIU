@@ -134,6 +134,41 @@ export function orderUiPlugins<T extends { id: string }>(rows: T[]): T[] {
     .map((item) => item.row)
 }
 
+function isInitialChatRoute(): boolean {
+  if (typeof window === 'undefined' || !window.location) return false
+  const pathname = window.location.pathname || '/'
+  return pathname === '/' || pathname === '/agents' || pathname.startsWith('/agents/')
+}
+
+function deferForIdle(timeoutMs = 250): Promise<void> {
+  return new Promise((resolve) => {
+    const win = typeof window !== 'undefined' ? window : undefined
+    const ric = win && typeof win.requestIdleCallback === 'function' ? win.requestIdleCallback.bind(win) : undefined
+    const cic = win && typeof win.cancelIdleCallback === 'function' ? win.cancelIdleCallback.bind(win) : undefined
+    if (ric) {
+      let settled = false
+      let idleId: number | undefined
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        if (idleId !== undefined) cic?.(idleId)
+        resolve()
+      }, timeoutMs)
+      idleId = ric(
+        () => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          resolve()
+        },
+        { timeout: timeoutMs },
+      )
+      return
+    }
+    setTimeout(resolve, timeoutMs)
+  })
+}
+
 export function apply(ctx: Context) {
   if (typeof globalThis !== 'undefined') {
     const g = globalThis as typeof globalThis & {
@@ -148,7 +183,6 @@ export function apply(ctx: Context) {
     g.ReactJSXRuntime = ReactJSXRuntime
     g.BiuUi = BiuUi
     g.ReUI = ReUI
-    ReUI.installReUIStyles()
   }
 
   const forks = new Map<string, Fiber>()
@@ -241,8 +275,8 @@ export function apply(ctx: Context) {
       const coreRows = orderedRows.filter((row) => !isStoreWebPlugin(row))
       const storeRows = orderedRows.filter((row) => isStoreWebPlugin(row))
 
-      // 首屏聊天组（core-pick / core-chat）并行拉取并优先挂载，随后让出主线程一帧，
-      // 再并行拉取其余核心 UI 插件（文件库、编辑器等），避免串行加载瀑布。
+      // 首屏聊天组（core-pick / core-chat）并行拉取并优先挂载，随后在初始聊天路由上推迟到浏览器空闲期
+      // （或最多 250ms 后）再并行拉取其余核心 UI 插件（文件库、编辑器等），避免首屏渲染与大块 CSS/JS 抢主线程。
       const firstCoreRows = coreRows.filter((row) =>
         SESSION_UI_FIRST.includes(row.id as (typeof SESSION_UI_FIRST)[number]),
       )
@@ -251,7 +285,11 @@ export function apply(ctx: Context) {
       )
       await mountCoreGroup(firstCoreRows)
       if (firstCoreRows.length > 0 && restCoreRows.length > 0) {
-        await new Promise((resolve) => setTimeout(resolve, 0))
+        if (isInitialChatRoute()) {
+          await deferForIdle(250)
+        } else {
+          await new Promise((resolve) => setTimeout(resolve, 0))
+        }
       }
       await mountCoreGroup(restCoreRows)
 

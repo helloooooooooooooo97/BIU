@@ -16,6 +16,7 @@ import {
   serializeChannelComposer,
   writeChannelDraft,
 } from './channel-composer-tiptap.ts'
+import { editorWrapsInCompactRow } from './composer-tiptap.ts'
 import { resetChannelStore } from './channel-store.ts'
 import type { ChannelMemberView } from '../shared/channel-types.ts'
 
@@ -137,6 +138,41 @@ test('channel draft storage persists and clears per channelId', () => {
   assert.equal(readChannelDraft('ch-b'), null)
   clearChannelDraft('ch-a')
   assert.equal(readChannelDraft('ch-a'), null)
+
+  // Caps channel.draft storage to 30 most-recent entries
+  for (let i = 0; i < 35; i++) {
+    writeChannelDraft(`ch-${i}`, {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: `draft-${i}` }] }],
+    })
+  }
+  const stored = JSON.parse(localStorage.getItem('channel.draft') ?? '{}') as Record<string, unknown>
+  assert.equal(Object.keys(stored).length, 30)
+  assert.equal(readChannelDraft('ch-0'), null)
+  assert.equal(readChannelDraft('ch-4'), null)
+  assert.ok(readChannelDraft('ch-5'))
+  assert.ok(readChannelDraft('ch-34'))
+})
+
+test('editorWrapsInCompactRow measures without mutating document.body', () => {
+  const form = document.createElement('form')
+  Object.defineProperty(form, 'clientWidth', { value: 400, configurable: true })
+  const editorDom = document.createElement('div')
+  editorDom.innerHTML = '<p>hello world</p>'
+  Object.defineProperty(editorDom, 'scrollHeight', { value: 28, configurable: true })
+
+  const appendSpy = vi.spyOn(document.body, 'append')
+  const appendChildSpy = vi.spyOn(document.body, 'appendChild')
+
+  assert.equal(editorWrapsInCompactRow(form, editorDom), false)
+  form.classList.add('is-expanded')
+  assert.equal(editorWrapsInCompactRow(form, editorDom), false)
+
+  Object.defineProperty(editorDom, 'scrollHeight', { value: 56, configurable: true })
+  assert.equal(editorWrapsInCompactRow(form, editorDom), true)
+
+  assert.equal(appendSpy.mock.calls.length, 0)
+  assert.equal(appendChildSpy.mock.calls.length, 0)
 })
 
 test('ChannelComposer inserts atomic @mention chip, fetches page mentions in unified popup, and sends structured mentions', async () => {

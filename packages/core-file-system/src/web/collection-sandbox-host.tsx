@@ -1,10 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { createPortal } from 'react-dom'
 import { RenderBoundary } from '@biu/biu-ui'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { emitFsdbChange, type CollectionSchema, type DbRecord, type FieldSpec, type FieldType } from '@biu/type-file-system'
 import { defaultTableSandboxCode, type TableSandboxItem } from '../shared/table-sandbox-model.ts'
-import { HostSourceEditor } from './host-source-editor.tsx'
 import { createBiuProxy } from './sandbox-biu.ts'
 import { loadSandboxComponent, SandboxPreview } from './sandbox-compile.ts'
 import { useCompiledHostSource } from './sandbox-compile-worker-client.ts'
@@ -18,6 +17,10 @@ import {
   useScopedSandboxStyles,
   type HostTab,
 } from './sandbox-host-shell.tsx'
+
+const LazyHostSourceEditor = lazy(() =>
+  import('./host-source-editor.tsx').then((m) => ({ default: m.HostSourceEditor })),
+)
 
 export type CollectionSandboxColumn = {
   key: string
@@ -61,10 +64,13 @@ export function CollectionSandboxHost({
   const [tab, setTab] = useState<HostTab>('preview')
   const [expanded, setExpanded] = useState(false)
   const [splitWidth, setSplitWidth] = useState(0)
-  const [source, setSource] = useState(view.code || defaultTableSandboxCode(title))
+  const initialSource = view.code || defaultTableSandboxCode(title)
+  const [source, setSource] = useState(initialSource)
+  const [compiledSource, setCompiledSource] = useState(initialSource)
   const [dataState, setDataState] = useState<Record<string, unknown>>(() => view.data ?? {})
   const previewRef = useRef<HTMLDivElement>(null)
   const splitPaneRef = useRef<HTMLDivElement>(null)
+  const compileTimerRef = useRef<number | null>(null)
   const saveTimerRef = useRef<number | null>(null)
   const viewRef = useRef(view)
   viewRef.current = view
@@ -73,11 +79,18 @@ export function CollectionSandboxHost({
   const { toast, showToast } = useSandboxToast()
 
   useEffect(() => {
-    setSource(view.code || defaultTableSandboxCode(title))
+    if (compileTimerRef.current != null) {
+      window.clearTimeout(compileTimerRef.current)
+      compileTimerRef.current = null
+    }
+    const next = view.code || defaultTableSandboxCode(title)
+    setSource(next)
+    setCompiledSource(next)
     setDataState(view.data ?? {})
   }, [view.id, title])
 
   useEffect(() => () => {
+    if (compileTimerRef.current != null) window.clearTimeout(compileTimerRef.current)
     if (saveTimerRef.current != null) window.clearTimeout(saveTimerRef.current)
   }, [])
 
@@ -87,6 +100,11 @@ export function CollectionSandboxHost({
   const commitSource = useCallback(
     (nextCode: string) => {
       setSource(nextCode)
+      if (compileTimerRef.current != null) window.clearTimeout(compileTimerRef.current)
+      compileTimerRef.current = window.setTimeout(() => {
+        compileTimerRef.current = null
+        setCompiledSource(nextCode)
+      }, 150)
       if (readOnly) return
       if (saveTimerRef.current != null) window.clearTimeout(saveTimerRef.current)
       saveTimerRef.current = window.setTimeout(() => {
@@ -97,7 +115,7 @@ export function CollectionSandboxHost({
     [onPatchView, readOnly],
   )
 
-  const compiled = useCompiledHostSource(source, 'Block')
+  const compiled = useCompiledHostSource(compiledSource, 'Block')
 
   const resolveRow = useCallback((rowOrId: DbRecord | string) => {
     if (typeof rowOrId === 'string') {
@@ -217,12 +235,14 @@ export function CollectionSandboxHost({
 
   const editorNode = (
     <div className="fsdb-collection-sandbox-editor">
-      <HostSourceEditor
-        value={source}
-        writable={!readOnly}
-        onChange={commitSource}
-        testId="collection-sandbox-editor"
-      />
+      <Suspense fallback={<div className="page-source" data-testid="collection-sandbox-editor" />}>
+        <LazyHostSourceEditor
+          value={source}
+          writable={!readOnly}
+          onChange={commitSource}
+          testId="collection-sandbox-editor"
+        />
+      </Suspense>
     </div>
   )
 

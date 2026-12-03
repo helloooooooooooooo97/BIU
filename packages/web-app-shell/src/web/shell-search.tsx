@@ -49,6 +49,7 @@ export const SEARCH_SCOPES: Array<{
 
 const PER_KIND = 8
 const DEBOUNCE_MS = 160
+const MAX_SEARCH_CACHE_ENTRIES = 40
 const NAV_ACTION_IDS = new Set(['open-split', 'open-page'])
 /** Agent-only / internal actions that must never appear on search hits. */
 const SEARCH_SKIP_ACTION_IDS = new Set([
@@ -450,8 +451,10 @@ export function ShellSearchPanel({
   const [busy, setBusy] = useState(false)
   const [active, setActive] = useState(0)
   const [reloadSeq, setReloadSeq] = useState(0)
+  const lastClearedReloadSeqRef = useRef(0)
   const cacheRef = useRef(new Map<string, SearchHit[]>())
   const schemaActionsRef = useRef(new Map<SearchKind, SearchAction[]>())
+  const hasLocalSessions = sessions.length > 0
 
   useLayoutEffect(() => {
     const node = inputRef.current
@@ -500,10 +503,14 @@ export function ShellSearchPanel({
     const remote = listed.filter((item) => {
       if (scope !== 'all' && item.id !== scope) return false
       if (item.id === 'message' && !needle) return false
+      if (item.id === 'session' && hasLocalSessions) return false
       return true
     })
     const allRemote = listed
-    if (reloadSeq) cacheRef.current.clear()
+    if (reloadSeq !== lastClearedReloadSeqRef.current) {
+      lastClearedReloadSeqRef.current = reloadSeq
+      cacheRef.current.clear()
+    }
     const fromCache = allRemote.flatMap((item) => cacheRef.current.get(keyOf(item.id)) ?? [])
     if (fromCache.length) startTransition(() => setHits(fromCache))
     if (!remote.length) {
@@ -557,7 +564,15 @@ export function ShellSearchPanel({
         if (ac.signal.aborted) return
         groups.forEach((rows, index) => {
           const kind = missing[index]?.id
-          if (kind) cacheRef.current.set(keyOf(kind), rows)
+          if (!kind) return
+          const key = keyOf(kind)
+          cacheRef.current.delete(key)
+          cacheRef.current.set(key, rows)
+          while (cacheRef.current.size > MAX_SEARCH_CACHE_ENTRIES) {
+            const oldest = cacheRef.current.keys().next().value
+            if (oldest === undefined) break
+            cacheRef.current.delete(oldest)
+          }
         })
         setHits(allRemote.flatMap((item) => cacheRef.current.get(keyOf(item.id)) ?? []))
         setBusy(false)
@@ -567,7 +582,7 @@ export function ShellSearchPanel({
       ac.abort()
       window.clearTimeout(timer)
     }
-  }, [needle, scope, reloadSeq])
+  }, [needle, scope, reloadSeq, hasLocalSessions])
 
   const grouped = useMemo(() => {
     const remote = hits.filter((item) => scope === 'all' || item.kind === scope)

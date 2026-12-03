@@ -567,12 +567,23 @@ const NativeTableBody = memo(function NativeTableBody({
 
   useLayoutEffect(() => {
     const tbody = poolBodyRef.current
-    if (!tbody) return
     const overlay = overlayBodyRef.current
-    if (overlay) {
+    if (!tbody || !overlay) return
+    const syncOverlayTop = () => {
       const topPx = `${tbody.offsetTop}px`
       if (overlay.style.top !== topPx) overlay.style.top = topPx
     }
+    syncOverlayTop()
+    const thead = tbody.parentElement?.querySelector('thead')
+    if (!thead || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(syncOverlayTop)
+    observer.observe(thead)
+    return () => observer.disconnect()
+  }, [])
+
+  useLayoutEffect(() => {
+    const tbody = poolBodyRef.current
+    if (!tbody) return
     let pool = poolRef.current
     if (!pool) {
       pool = new NativeRowPool(tbody)
@@ -582,13 +593,13 @@ const NativeTableBody = memo(function NativeTableBody({
     const nextPortals = pool.sync(frame)
     if (!samePortalMounts(prevPortalsRef.current, nextPortals)) {
       prevPortalsRef.current = nextPortals
-      setPortals(nextPortals)
+      setPortals((prev) => (samePortalMounts(prev, nextPortals) ? prev : nextPortals))
     }
     if (paintedWindow.current !== windowKey) {
       paintedWindow.current = windowKey
       paintRef.current.paintSelection?.()
     }
-    // 明确列出帧输入依赖，避免 setPortals(nextPortals) 触发的二次 render 重复执行 pool.sync 与 tbody.offsetTop 回流。
+    // 明确列出帧输入依赖，避免 setPortals(nextPortals) 触发的二次 render 重复执行 pool.sync。
   }, [nodes, items, margin, colKeys, activeRowId, pickMode, cellViewStamp, tagRev, scrollDirection])
 
   useLayoutEffect(() => {
@@ -726,12 +737,20 @@ export const WindowedTable = memo(function WindowedTable({
   useLayoutEffect(() => {
     if (dockedViewportRef.current && wrapRef.current) dockedViewportRef.current.scrollLeft = wrapRef.current.scrollLeft
   }, [pinnedHead, wrapRef])
+  const layoutKey = useMemo(
+    () => JSON.stringify([columns.map((col) => col.key), wrapCells, truncateCells]),
+    [columns, wrapCells, truncateCells],
+  )
+  const measureKey = useMemo(
+    () => (wrapCells && !resizingCol ? JSON.stringify(columnWidths) : ''),
+    [wrapCells, resizingCol, columnWidths],
+  )
   const { virtualizer, items, margin, isScrolling, scrollDirection, revealRow } = useTableViewport({
     nodes,
     wrapCells,
     resetKey,
-    layoutKey: JSON.stringify([columns.map((col) => col.key), wrapCells, truncateCells]),
-    measureKey: wrapCells && !resizingCol ? JSON.stringify(columnWidths) : '',
+    layoutKey,
+    measureKey,
     tableRef,
     wrapRef,
     retainedRowId,
