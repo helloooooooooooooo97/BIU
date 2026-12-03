@@ -23,6 +23,7 @@ import {
 } from '../shared/types.ts'
 import {
   applyCivStarterPreset,
+  deleteCivNode,
   dispatchCivAction,
   fetchCivState,
   openAgentSession,
@@ -773,6 +774,8 @@ export function CivPanel() {
     [refreshState, showToast],
   )
 
+  const [confirmDeleteNodeId, setConfirmDeleteNodeId] = useState<string>('')
+
   const handleAppearanceUpdate = useCallback(
     async (node: RdNode, values: Record<string, unknown>, label: string) => {
       setBusyAction('更新外观')
@@ -781,6 +784,25 @@ export function CivPanel() {
         if (res.state) setSnapshot(res.state)
         else await refreshState(false)
         showToast(`已同步「${node.title}」的${label}至超标签`, 'good')
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), 'bad')
+      } finally {
+        setBusyAction('')
+      }
+    },
+    [refreshState, showToast],
+  )
+
+  const handleDeleteNode = useCallback(
+    async (node: RdNode) => {
+      setBusyAction('删除节点')
+      try {
+        const res = await deleteCivNode(node.id)
+        if (res.state) setSnapshot(res.state)
+        else await refreshState(false)
+        setConfirmDeleteNodeId('')
+        setSelectedHexKey('')
+        showToast(`已删除「${node.title}」（对应 Page 已移入回收站）`, 'info')
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), 'bad')
       } finally {
@@ -1817,6 +1839,45 @@ export function CivPanel() {
                   </div>
                 </div>
               ) : null}
+            </div>
+
+            {/* Delete Node (Equivalent to BIU Page Delete -> Move to Trash) */}
+            <div className="civ-danger-row">
+              {confirmDeleteNodeId === selectedNode.id ? (
+                <div className="civ-delete-confirm">
+                  <span className="civ-delete-confirm-text">
+                    删除后对应源 Page 将移入回收站，确认？
+                  </span>
+                  <div className="civ-delete-confirm-actions">
+                    <button
+                      type="button"
+                      className="civ-delete-btn is-confirm"
+                      disabled={Boolean(busyAction)}
+                      onClick={() => void handleDeleteNode(selectedNode)}
+                    >
+                      {busyAction === '删除节点' ? '删除中…' : '确认删除'}
+                    </button>
+                    <button
+                      type="button"
+                      className="civ-delete-cancel-btn"
+                      disabled={Boolean(busyAction)}
+                      onClick={() => setConfirmDeleteNodeId('')}
+                    >
+                      取消
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="civ-delete-btn"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => setConfirmDeleteNodeId(selectedNode.id)}
+                  title="删除该节点并同步将源 BIU Page 移入回收站"
+                >
+                  🗑️ 删除节点（删除源 Page）
+                </button>
+              )}
             </div>
           </aside>
         ) : selectedTile &&
@@ -3819,5 +3880,75 @@ const CIV_STYLES = `
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.28);
   flex: 0 0 auto;
+}
+
+.civ-danger-row {
+  padding-top: 8px;
+  border-top: 1px solid rgba(199, 166, 92, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.civ-delete-btn {
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(199, 78, 70, 0.42);
+  background: rgba(132, 34, 30, 0.22);
+  color: #f0b3ae;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.civ-delete-btn:hover:not(:disabled) {
+  background: rgba(168, 44, 38, 0.38);
+  border-color: rgba(224, 102, 92, 0.72);
+  color: #ffe3e0;
+}
+
+.civ-delete-btn.is-confirm {
+  width: auto;
+  flex: 1;
+  background: rgba(185, 52, 44, 0.78);
+  border-color: #e67c73;
+  color: #fff5f4;
+  font-weight: 600;
+}
+
+.civ-delete-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(214, 88, 78, 0.55);
+  background: rgba(102, 24, 22, 0.34);
+}
+
+.civ-delete-confirm-text {
+  font-size: 11px;
+  color: #f5cfc9;
+  line-height: 1.4;
+}
+
+.civ-delete-confirm-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.civ-delete-cancel-btn {
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(199, 166, 92, 0.32);
+  background: rgba(15, 25, 42, 0.72);
+  color: #d9cfb8;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.civ-delete-cancel-btn:hover:not(:disabled) {
+  border-color: rgba(226, 197, 126, 0.7);
 }
 `

@@ -58,7 +58,7 @@ function createPagesCollection() {
           title: { type: 'string' as const, label: '标题', writable: true },
         },
       },
-      records: { create: true, update: true, delete: false },
+      records: { create: true, update: true, delete: true },
       list: (query?: { ids?: string[] }) => {
         if (query?.ids) return query.ids.map((id) => rows.get(id)).filter(Boolean) as { id: string }[]
         return [...rows.values()] as { id: string }[]
@@ -77,6 +77,11 @@ function createPagesCollection() {
         const next = { ...prev, ...patch, id }
         rows.set(id, next)
         return next as { id: string }
+      },
+      remove: (query?: { ids?: string[] }) => {
+        for (const id of query?.ids ?? []) {
+          rows.delete(id)
+        }
       },
     },
   }
@@ -601,6 +606,33 @@ test('2. R&D Knowledge Graph Compilation, ref/multi-ref Edges & Blocking Propaga
     const updatedNode = updatedSnap.graph.nodes.find((n) => n.id === pinnedNodeId)
     assert.equal(updatedNode?.buildingStyle, 'fortress')
     assert.equal(updatedNode?.tileColor, 'snow')
+
+    // Delete node via /api/code-civ/nodes/delete -> removes underlying BIU Page & clears pinnedCoords
+    const delRes = await callRoute(env.routes, 'POST /api/code-civ/nodes/delete', {
+      workspaceId: wsId,
+      body: { nodeId: pinnedNodeId },
+    })
+    assert.equal(delRes.status, 200)
+    assert.equal(delRes.body.ok, true)
+    assert.equal(delRes.body.deletedId, pinnedNodeId)
+    const afterDelSnap = delRes.body.state as CivWorldSnapshot
+    assert.equal(
+      afterDelSnap.graph.nodes.some((n) => n.id === pinnedNodeId),
+      false,
+      'deleted node should be removed from graph',
+    )
+    assert.equal(
+      afterDelSnap.config.pinnedCoords?.[pinnedNodeId],
+      undefined,
+      'deleted node pinnedCoord should be cleaned up',
+    )
+    const deletedRecordId = pinnedNodeId.replace(/^\/pages\//, '')
+    const livePages = await env.db.list('/pages', undefined, { limit: 200, offset: 0 })
+    assert.equal(
+      livePages.items.some((p) => String(p.id) === deletedRecordId),
+      false,
+      'underlying BIU Page should be soft-deleted (moved to trash) when node is deleted',
+    )
   } finally {
     await env.cleanup()
   }
@@ -926,11 +958,12 @@ test('5. Starter Preset (POST /api/code-civ/preset) & Lightweight Simplified Civ
     assert.ok(hasOuterBorder, 'expected outer territory border bars at y=0.032')
     assert.ok(hasInnerBorder, 'expected inner territory border bars at y=0.044')
 
-    // Verify landmarks & hexes generated across static + dynamic batches
+    // Verify landmarks, articulated Agent characters & renovation spheres generated across batches
     assert.ok(staticBatch.instances.hex.length >= snapshot.tiles.length)
-    assert.ok(dynamicBatch.instances.cyl.length > 0, 'expected Capital / tower / pawn cylinders')
+    assert.ok(dynamicBatch.instances.cyl.length > 0, 'expected Capital / tower / character cylinders')
     assert.ok(dynamicBatch.instances.cone.length > 0, 'expected roofs / tents / arrow tips')
     assert.ok(dynamicBatch.instances.gable.length > 0, 'expected classical pitched roofs')
+    assert.ok(dynamicBatch.instances.sphere.length > 0, 'expected rounded character heads & renovation dust spheres')
 
     // Verify dashed crimson blocking arrows (#C83E35 -> r ≈ 0.784, g ≈ 0.243, b ≈ 0.208)
     const crimsonDashes = dynamicBatch.instances.box.filter(

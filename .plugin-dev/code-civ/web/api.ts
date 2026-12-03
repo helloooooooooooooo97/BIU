@@ -90,6 +90,17 @@ export async function updateCivNode(
   return readJson<{ ok?: boolean; state?: CivWorldSnapshot }>(res)
 }
 
+export async function deleteCivNode(
+  nodeId: string,
+): Promise<{ ok?: boolean; deletedId?: string; title?: string; state?: CivWorldSnapshot }> {
+  const res = await fetch('/api/code-civ/nodes/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nodeId }),
+  })
+  return readJson<{ ok?: boolean; deletedId?: string; title?: string; state?: CivWorldSnapshot }>(res)
+}
+
 export async function dispatchCivAction(payload: CivDispatchRequest): Promise<CivDispatchResponse> {
   const res = await fetch('/api/code-civ/dispatch', {
     method: 'POST',
