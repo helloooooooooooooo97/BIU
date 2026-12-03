@@ -1,4 +1,6 @@
 import type { Context, Plugin } from 'cordis'
+import { runWithPlugin } from '@biu/host-plugin-loader/data-dir'
+import { runWithToolOrigin } from '@biu/host-tools'
 
 /**
  * 商店插件（`store:*`）允许注入/访问的宿主服务白名单。
@@ -72,6 +74,19 @@ export const STORE_RESERVED_ROUTE_PREFIXES = [
 /** 禁止商店插件劫持的核心 WebSocket 路径。 */
 export const STORE_RESERVED_WS_EXACT = new Set<string>(['/ws', '/ws/share', '/ws/account'])
 
+/** 禁止商店插件广播的内核保留事件类型（防止伪造全站刷新或权限事件）。 */
+export const STORE_BLOCKED_BROADCAST_TYPES = new Set<string>([
+  'plugins/changed',
+  'tenant/revoked',
+  'workspace/deleted',
+  'account/logout',
+  'account/changed',
+])
+
+/** 商店插件单实例广播限流窗口与阈值（防御广播风暴）。 */
+export const STORE_BROADCAST_WINDOW_MS = 10_000
+export const STORE_BROADCAST_MAX_PER_WINDOW = 60
+
 /** 禁止商店插件调用的 HttpService 内核管理方法。 */
 const BLOCKED_HTTP_METHODS = new Set<string>([
   'beginDrain',
@@ -91,6 +106,7 @@ const BLOCKED_EMIT_EVENTS = new Set<string>([
   'http/ready',
   'http/share-ready',
   'account/request',
+  'hub/change',
 ])
 
 export class StoreCapabilityError extends Error {
@@ -140,6 +156,20 @@ export function assertStoreWsAllowed(pluginId: string, path: string): void {
   }
 }
 
+export function assertStoreBroadcastAllowed(pluginId: string, eventType: string): void {
+  const normalized = String(eventType ?? '').trim()
+  if (!normalized) {
+    throw new StoreCapabilityError(pluginId, 'http.broadcast:', 'broadcast event type must be non-empty')
+  }
+  if (STORE_BLOCKED_BROADCAST_TYPES.has(normalized)) {
+    throw new StoreCapabilityError(
+      pluginId,
+      `http.broadcast:${normalized}`,
+      `broadcast event "${normalized}" is reserved for kernel services`,
+    )
+  }
+}
+
 export function extractInjectNames(injectSpec: unknown): string[] {
   if (!injectSpec) return []
   if (Array.isArray(injectSpec)) {
@@ -174,7 +204,27 @@ export function assertStoreServicesAllowed(pluginId: string, serviceNames: Itera
   }
 }
 
-function createRestrictedHttp(rawHttp: Record<string, unknown>, pluginId: string): Record<string, unknown> {
+function createRestrictedHttp(
+  rawHttp: Record<string, unknown>,
+  pluginId: string,
+  broadcastTimestamps: number[],
+): Record<string, unknown> {
+  const checkBroadcastRateLimit = () => {
+    const now = Date.now()
+    const cutoff = now - STORE_BROADCAST_WINDOW_MS
+    while (broadcastTimestamps.length > 0 && broadcastTimestamps[0]! <= cutoff) {
+      broadcastTimestamps.shift()
+    }
+    if (broadcastTimestamps.length >= STORE_BROADCAST_MAX_PER_WINDOW) {
+      throw new StoreCapabilityError(
+        pluginId,
+        'http.broadcast:rate-limit',
+        `broadcast rate limit exceeded (${STORE_BROADCAST_MAX_PER_WINDOW} per ${STORE_BROADCAST_WINDOW_MS}ms)`,
+      )
+    }
+    broadcastTimestamps.push(now)
+  }
+
   return new Proxy(rawHttp, {
     get(target, prop, receiver) {
       if (typeof prop === 'string') {
@@ -190,13 +240,36 @@ function createRestrictedHttp(rawHttp: Record<string, unknown>, pluginId: string
         if (prop === 'route') {
           return (method: string, pattern: string, ...rest: unknown[]) => {
             assertStoreRouteAllowed(pluginId, pattern)
-            return (target.route as (...args: unknown[]) => unknown).call(target, method, pattern, ...rest)
+            return runWithPlugin(pluginId, () =>
+              (target.route as (...args: unknown[]) => unknown).call(target, method, pattern, ...rest),
+            )
           }
         }
         if (prop === 'ws') {
           return (path: string, ...rest: unknown[]) => {
             assertStoreWsAllowed(pluginId, path)
-            return (target.ws as (...args: unknown[]) => unknown).call(target, path, ...rest)
+            return runWithPlugin(pluginId, () =>
+              (target.ws as (...args: unknown[]) => unknown).call(target, path, ...rest),
+            )
+          }
+        }
+        if (prop === 'broadcast') {
+          return (type: string, ...rest: unknown[]) => {
+            assertStoreBroadcastAllowed(pluginId, type)
+            checkBroadcastRateLimit()
+            return (target.broadcast as (...args: unknown[]) => unknown).call(target, type, ...rest)
+          }
+        }
+        if (prop === 'broadcastWorkspace') {
+          return (workspaceId: string, type: string, ...rest: unknown[]) => {
+            assertStoreBroadcastAllowed(pluginId, type)
+            checkBroadcastRateLimit()
+            return (target.broadcastWorkspace as (...args: unknown[]) => unknown).call(
+              target,
+              workspaceId,
+              type,
+              ...rest,
+            )
           }
         }
       }
@@ -206,7 +279,23 @@ function createRestrictedHttp(rawHttp: Record<string, unknown>, pluginId: string
   })
 }
 
+function createRestrictedTools(rawTools: Record<string, unknown>, pluginId: string): Record<string, unknown> {
+  return new Proxy(rawTools, {
+    get(target, prop, receiver) {
+      if (prop === 'register') {
+        return (...args: unknown[]) =>
+          runWithPlugin(pluginId, () =>
+            runWithToolOrigin('store', () => (target.register as (...a: unknown[]) => unknown).apply(target, args)),
+          )
+      }
+      const value = Reflect.get(target, prop, receiver)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+}
+
 const restrictedCache = new WeakMap<Context, Map<string, Context>>()
+const restrictedProxySet = new WeakSet<Context>()
 
 /**
  * 为商店插件构建受限 Cordis Context 能力代理：
@@ -217,6 +306,7 @@ const restrictedCache = new WeakMap<Context, Map<string, Context>>()
  * - 保留 `ctx.effect` / `ctx.on` / `ctx.logger` 与 Fiber 生命周期，确保卸载时自动回收
  */
 export function createRestrictedStoreContext(realCtx: Context, pluginId: string): Context {
+  if (restrictedProxySet.has(realCtx)) return realCtx
   let byPlugin = restrictedCache.get(realCtx)
   if (!byPlugin) {
     byPlugin = new Map()
@@ -227,15 +317,28 @@ export function createRestrictedStoreContext(realCtx: Context, pluginId: string)
 
   let cachedHttpSource: unknown = null
   let cachedHttpProxy: Record<string, unknown> | null = null
+  let cachedToolsSource: unknown = null
+  let cachedToolsProxy: Record<string, unknown> | null = null
+  const broadcastTimestamps: number[] = []
 
   const getRestrictedHttp = () => {
     const raw = realCtx.get('http') as Record<string, unknown> | undefined
     if (!raw) return undefined
     if (raw !== cachedHttpSource || !cachedHttpProxy) {
       cachedHttpSource = raw
-      cachedHttpProxy = createRestrictedHttp(raw, pluginId)
+      cachedHttpProxy = createRestrictedHttp(raw, pluginId, broadcastTimestamps)
     }
     return cachedHttpProxy
+  }
+
+  const getRestrictedTools = () => {
+    const raw = realCtx.get('tools') as Record<string, unknown> | undefined
+    if (!raw) return undefined
+    if (raw !== cachedToolsSource || !cachedToolsProxy) {
+      cachedToolsSource = raw
+      cachedToolsProxy = createRestrictedTools(raw, pluginId)
+    }
+    return cachedToolsProxy
   }
 
   const proxy: Context = new Proxy(realCtx, {
@@ -246,6 +349,9 @@ export function createRestrictedStoreContext(realCtx: Context, pluginId: string)
       if (typeof prop === 'string') {
         if (prop === 'http') {
           return getRestrictedHttp()
+        }
+        if (prop === 'tools') {
+          return getRestrictedTools()
         }
         if (STORE_BLOCKED_SERVICES.has(prop)) {
           throw new StoreCapabilityError(
@@ -259,6 +365,7 @@ export function createRestrictedStoreContext(realCtx: Context, pluginId: string)
             const key = String(serviceName)
             assertStoreServicesAllowed(pluginId, [key])
             if (key === 'http') return getRestrictedHttp()
+            if (key === 'tools') return getRestrictedTools()
             return target.get(key as never)
           }
         }
@@ -319,8 +426,12 @@ export function createRestrictedStoreContext(realCtx: Context, pluginId: string)
   })
 
   byPlugin.set(pluginId, proxy)
+  restrictedProxySet.add(proxy)
   return proxy
 }
+
+/** Alias kept for ergonomics alongside `createRestrictedStoreContext`. */
+export const createStorePluginContext = createRestrictedStoreContext
 
 function isClassConstructor(fn: unknown): fn is new (ctx: Context, config: unknown) => unknown {
   if (typeof fn !== 'function') return false

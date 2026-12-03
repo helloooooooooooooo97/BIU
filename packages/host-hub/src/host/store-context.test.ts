@@ -267,3 +267,60 @@ test('restricted http proxy blocks kernel route prefixes, kernel ws paths, and a
   await fiber.dispose()
   assert.deepEqual(http.routes, [])
 })
+
+test('restricted http proxy blocks reserved broadcast types, hub/change emit, and enforces broadcast rate limit', async () => {
+  const { ctx, http } = await createHost()
+  const blockedErrors: Array<{ label: string; error: unknown }> = []
+
+  const wrapped = wrapStorePlugin(
+    {
+      name: 'probe-broadcast',
+      inject: ['http'],
+      apply(inner: Context) {
+        const attempts: Array<[string, () => unknown]> = [
+          ['broadcast plugins/changed', () => inner.http.broadcast('plugins/changed', { ts: Date.now() })],
+          ['broadcast tenant/revoked', () => inner.http.broadcast('tenant/revoked', {})],
+          ['broadcast workspace/deleted', () => inner.http.broadcast('workspace/deleted', {})],
+          ['broadcast empty', () => inner.http.broadcast('   ', {})],
+          ['emit hub/change', () => inner.emit('hub/change')],
+        ]
+        for (const [label, fn] of attempts) {
+          try {
+            fn()
+            blockedErrors.push({ label, error: null })
+          } catch (error) {
+            blockedErrors.push({ label, error })
+          }
+        }
+        // Legitimate custom plugin broadcast succeeds up to the window limit
+        for (let i = 0; i < 60; i++) {
+          inner.http.broadcast('probe-broadcast/tick', { i })
+        }
+        try {
+          inner.http.broadcast('probe-broadcast/tick', { i: 60 })
+          blockedErrors.push({ label: 'broadcast rate-limit', error: null })
+        } catch (error) {
+          blockedErrors.push({ label: 'broadcast rate-limit', error })
+        }
+      },
+    },
+    'probe-broadcast',
+  )
+
+  const fiber = ctx.plugin(wrapped)
+  await fiber
+
+  assert.equal(blockedErrors.length, 6)
+  for (const { label, error } of blockedErrors) {
+    assert.ok(
+      error instanceof StoreCapabilityError,
+      `expected StoreCapabilityError for "${label}", got: ${String(error)}`,
+    )
+  }
+  assert.equal(http.broadcasts.length, 60)
+  assert.equal(
+    http.broadcasts.some((b) => b.type === 'plugins/changed'),
+    false,
+  )
+  await fiber.dispose()
+})
