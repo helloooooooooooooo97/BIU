@@ -14,6 +14,29 @@ import {
   type SessionViewState,
 } from './session-state-helpers.ts'
 
+const NON_LIST_SESSION_EVENT_TYPES = new Set([
+  'assistant/chunk',
+  'system/prompt',
+  'step/start',
+  'step/end',
+  'tool/call',
+  'tool/result',
+  'assistant/message',
+  'content/edits',
+])
+
+const SESSION_REALTIME_FSDB_SOURCE = 'session-realtime'
+
+function isStreamingPreviewEvent(event: SessionEvent): boolean {
+  return event.type === 'assistant/chunk' || (event.type === 'tool/call' && Boolean(event.partial))
+}
+
+function shouldRefreshSessionsForEvent(event: SessionEvent): boolean {
+  const type = (event as { type?: string }).type
+  if (!type) return false
+  return !NON_LIST_SESSION_EVENT_TYPES.has(type)
+}
+
 export interface SessionRealtimeHost {
   getState(): SessionViewState
   setStateSilent(next: SessionViewState): void
@@ -56,6 +79,15 @@ export class SessionRealtimeController {
   }
 
   resetWorkspace() {
+    if (this.sessionsRefreshTimer != null) {
+      clearTimeout(this.sessionsRefreshTimer)
+      this.sessionsRefreshTimer = null
+    }
+    this.sessionsRefreshForce = false
+    if (this.recordDetailTimer != null) {
+      clearTimeout(this.recordDetailTimer)
+      this.recordDetailTimer = null
+    }
     this.locallyIdle.clear()
     this.busyHoldUntil = 0
     this.clearBusyReconcileTimer()
@@ -164,21 +196,22 @@ export class SessionRealtimeController {
     if (rawEvent.type === 'turn/end' || rawEvent.type === 'turn/start') {
       this.applyTurnBusy(sessionId, rawEvent.type)
     }
+    const streamPreview = isStreamingPreviewEvent(rawEvent)
+    const wantsSessionListRefresh = !streamPreview && shouldRefreshSessionsForEvent(rawEvent)
     const latest = this.host.getState()
     if (latest.sessionId && latest.sessionId !== sessionId) {
-      // 其他会话的流式 token / tool 预览不触发全量 GET /api/agents，避免多用户流式输出形成惊群
-      if (rawEvent.type === 'assistant/chunk' || (rawEvent.type === 'tool/call' && rawEvent.partial)) return
-      this.scheduleRefreshSessions()
+      // 其他会话的流式 token / 中间步进事件不触发全量 GET /api/agents，避免多用户流式输出形成惊群
+      if (wantsSessionListRefresh) this.scheduleRefreshSessions()
       return
     }
     // 切会话过渡期仍挂着上一段 nodes，勿把新 session 的流式事件混进去。
     // 空壳（还没套上旧画面）可以立刻吃本 session 的事件，否则发送后要等 revalidate 才出现用户气泡。
     if (latest.switchingSession) {
-      void this.host.refreshSessions()
+      if (wantsSessionListRefresh) this.scheduleRefreshSessions()
       if (latest.sessionId !== sessionId) return
       if (this.holdPreviousThread) return
     }
-    if (rawEvent.type === 'assistant/chunk' || (rawEvent.type === 'tool/call' && rawEvent.partial)) {
+    if (streamPreview) {
       this.pendingStreamEvents.push({ sessionId, event: rawEvent })
       this.scheduleChunkNotify()
       return
@@ -211,7 +244,7 @@ export class SessionRealtimeController {
     if (event.type === 'user/message' || event.type === 'turn/end') this.scheduleRecordDetailBump(sessionId)
     // 检查器打开后 trajectoryLive=true：即使 URL 仍是 chat 也要刷新右侧轨迹
     if (this.host.wantsTrajectory()) this.scheduleRefreshTrajectoryIndex()
-    this.scheduleRefreshSessions()
+    if (wantsSessionListRefresh) this.scheduleRefreshSessions()
   }
 
   flushPendingStreamEvents(): boolean {
@@ -536,7 +569,11 @@ export class SessionRealtimeController {
     this.recordDetailTimer = setTimeout(() => {
       this.recordDetailTimer = null
       emitAppEvent('fsdb:detail-refresh', { path: '/agents', id: sessionId })
-      emitAppEvent('fsdb:change', { scope: 'records', path: '/agents' })
+      emitAppEvent('fsdb:change', {
+        scope: 'records',
+        path: '/agents',
+        source: SESSION_REALTIME_FSDB_SOURCE,
+      })
     }, 80)
   }
 
@@ -578,6 +615,7 @@ export function bindSessionFsdbRefresh(onRefresh: () => void): () => void {
   if (typeof window === 'undefined') return () => {}
   return onAppEvent('fsdb:change', (detail) => {
     if (detail && typeof detail === 'object') {
+      if (detail.source === SESSION_REALTIME_FSDB_SOURCE) return
       const scope = typeof detail.scope === 'string' ? detail.scope : undefined
       if (scope && scope !== 'records') return
       const path = typeof detail.path === 'string' ? detail.path.trim() : ''

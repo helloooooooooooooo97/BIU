@@ -242,19 +242,44 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
     refreshInFlightRef.current = false
   }, [sessionId, open])
 
-  // 打开时刷新一次，并在打开期间轮询保持同步（隐藏页签暂停，避免多用户并发轮询放大）
+  // 打开时刷新一次，并在打开期间轮询保持同步（隐藏页签暂停定时器，切回可见时立即刷新并恢复轮询）
   useEffect(() => {
-    if (!open) return
-    void refresh()
-    const timer = window.setInterval(() => {
+    if (!open || !sessionId) return
+    let timer: number | null = null
+    const stopPolling = () => {
+      if (timer !== null) {
+        window.clearInterval(timer)
+        timer = null
+      }
+    }
+    const startPolling = () => {
+      if (timer !== null) return
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      timer = window.setInterval(() => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          stopPolling()
+          return
+        }
+        void refresh()
+      }, 5000)
+    }
+    if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
       void refresh()
-    }, 5000)
+      startPolling()
+    }
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') void refresh()
+      if (document.visibilityState === 'hidden') {
+        stopPolling()
+        return
+      }
+      if (document.visibilityState === 'visible') {
+        void refresh()
+        startPolling()
+      }
     }
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
-      window.clearInterval(timer)
+      stopPolling()
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [open, sessionId, refresh])
