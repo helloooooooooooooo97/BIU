@@ -1,0 +1,359 @@
+import { memo, type DragEvent } from 'react'
+import { Link } from 'react-router-dom'
+import { ChevronRightIcon, FolderMinusIcon, MapIcon, PlusIcon, StarIcon } from '@heroicons/react/16/solid'
+import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
+import { AiAvatar } from '@biu/biu-ui/ai-avatar'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { SidebarFilterMenu } from '@biu/biu-ui/sidebar-filter-menu'
+import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
+import {
+  sessionAppPath,
+  type SessionListItem,
+  type SessionSidebarGroup,
+} from '@biu/web-session-view'
+import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
+import { SIDEBAR_ROW_MAIN_CLASS, SidebarRow, SidebarRowMain } from '@biu/web-session-view/sidebar-row'
+import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
+import { chromeIcon, chromeIconClass } from './chrome-icon.ts'
+import {
+  formatSessionTime,
+  type AgentSidebarPrefs,
+  type AgentSubView,
+  type ChatMemberInfo,
+} from './chat-sidebar-helpers.ts'
+import { getWorkbenchState } from './workbench-store.ts'
+
+export type SessionRowMainProps = {
+  readonly draggable: false
+  readonly onDragStart: (event: DragEvent<HTMLElement>) => void
+  readonly className: string
+  readonly 'data-dock-tip-at': 'e'
+}
+
+export const SessionRowMascot = memo(function SessionRowMascot({
+  item,
+  size = 21,
+  busy,
+  dancing,
+}: {
+  item: SessionListItem
+  size?: number
+  busy: boolean
+  dancing: boolean
+}) {
+  return (
+    <SidebarMascot
+      size={size}
+      sessionId={item.id}
+      identity={resolveSessionMascot(item.id, item.mascot)}
+      busy={busy}
+      animate={false}
+      dancing={dancing}
+      title={item.title}
+    />
+  )
+})
+
+export const SessionRow = memo(function SessionRow({
+  item,
+  active,
+  activeView = '',
+  expanded = false,
+  canExpand = false,
+  iconRail = false,
+  busy,
+  dancing,
+  creator,
+  showTime = true,
+  rowMainProps,
+  onToggleExpand,
+  onDelete,
+  onPin,
+  onOpen,
+}: {
+  item: SessionListItem
+  active: boolean
+  activeView?: AgentSubView
+  expanded?: boolean
+  canExpand?: boolean
+  iconRail?: boolean
+  busy: boolean
+  dancing: boolean
+  creator?: ChatMemberInfo | null
+  showTime?: boolean
+  rowMainProps: SessionRowMainProps
+  onToggleExpand?: (id: string) => void
+  onDelete: (item: SessionListItem) => void
+  onPin: (item: SessionListItem) => void
+  onOpen?: (item: SessionListItem) => void
+}) {
+  const pinned = Boolean(item.pinned)
+  const timeLabel = showTime ? formatSessionTime(item.updatedAt) : ''
+  const label = (
+    <span className="sidebar-label min-w-0 flex-1 truncate font-medium">{item.title}</span>
+  )
+  const timeNode = timeLabel ? (
+    <span
+      className="shrink-0 text-[11px] leading-none text-(--biu-color-text-subtle) tabular-nums"
+      data-testid="sidebar-session-time"
+    >
+      {timeLabel}
+    </span>
+  ) : null
+  const mascotSize = iconRail ? 22 : 21
+  const main = onOpen ? (
+    <button type="button" {...rowMainProps} data-dock-tip={item.title} onClick={() => onOpen(item)}>
+      <SessionRowMascot item={item} size={mascotSize} busy={busy} dancing={dancing} />
+      {label}
+      {timeNode}
+    </button>
+  ) : canExpand && onToggleExpand ? (
+    <SidebarRowMain>
+      <button
+        type="button"
+        className="group/fold relative grid size-6 shrink-0 cursor-pointer place-items-center border-0 bg-transparent p-0 text-inherit"
+        title={expanded ? `收起 ${item.title} 的轨迹` : `展开 ${item.title} 的轨迹`}
+        aria-label={expanded ? `收起 ${item.title} 的轨迹` : `展开 ${item.title} 的轨迹`}
+        aria-expanded={expanded}
+        data-testid={`sidebar-session-fold-${item.id}`}
+        onClick={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          onToggleExpand(item.id)
+        }}
+      >
+        <span className="sidebar-rail-icon sidebar-group-fold">
+          <span className="sidebar-group-fold-face relative group-hover:hidden! group-hover/fold:hidden!">
+            <SessionRowMascot item={item} size={mascotSize} busy={busy} dancing={dancing} />
+          </span>
+          <span className="sidebar-group-fold-chevron group-hover:grid! group-hover/fold:grid!">
+            <ChevronRightIcon
+              className={`size-4 shrink-0 opacity-80 sidebar-chevron${expanded ? ' is-open' : ''}`}
+            />
+          </span>
+        </span>
+      </button>
+      <Link
+        to={sessionAppPath(item.id)}
+        draggable={false}
+        onDragStart={(event: DragEvent<HTMLElement>) => event.preventDefault()}
+        onClick={(event) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+          if (getWorkbenchState().mode === 'independent') {
+            event.preventDefault()
+            emitAppEvent('biu:open-session', { sessionId: item.id, keepUrl: true })
+          } else {
+            emitAppEvent('biu:expand-chat')
+          }
+        }}
+        className="flex h-full min-w-0 flex-1 items-center gap-1.5 text-inherit no-underline"
+        data-dock-tip={item.title}
+        data-dock-tip-at="e"
+      >
+        {label}
+        {timeNode}
+      </Link>
+    </SidebarRowMain>
+  ) : (
+    <Link
+      to={sessionAppPath(item.id)}
+      {...rowMainProps}
+      onClick={(event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+        if (getWorkbenchState().mode === 'independent') {
+          event.preventDefault()
+          emitAppEvent('biu:open-session', { sessionId: item.id, keepUrl: true })
+        } else {
+          emitAppEvent('biu:expand-chat')
+        }
+      }}
+      data-dock-tip={item.title}
+    >
+      <SessionRowMascot item={item} size={mascotSize} busy={busy} dancing={dancing} />
+      {label}
+      {timeNode}
+    </Link>
+  )
+  const creatorTrail = creator ? (
+    <span
+      className="sidebar-creator-avatar"
+      data-testid="sidebar-session-creator-avatar"
+      title={`创建人：${creator.name}`}
+      aria-label={`创建人：${creator.name}`}
+    >
+      {creator.avatar ? <img src={creator.avatar} alt="" /> : <AiAvatar seed={creator.id} size={16} />}
+    </span>
+  ) : null
+  const rowActive = active
+  return (
+    <div className="min-w-0">
+      <SidebarRow
+        active={rowActive}
+        pinned={pinned}
+        main={main}
+        trail={creatorTrail}
+        onDelete={() => onDelete(item)}
+        deleteLabel={`Delete session ${item.title}`}
+        deleteIcon={<TrashGlyph {...chromeIcon} />}
+        onStar={() => onPin(item)}
+        starOn={pinned}
+        starLabel={pinned ? `取消收藏 ${item.title}` : `收藏 ${item.title}`}
+        starIcon={<StarIcon {...chromeIcon} />}
+        attrs={{
+          'data-biu-kind': 'session',
+          'data-biu-id': item.id,
+          'data-biu-label': item.title,
+          'data-dock-tip': item.title,
+          'data-dock-tip-at': 'e',
+        }}
+      />
+      {canExpand && expanded ? (
+        <SidebarFold open animate={false} className="sidebar-session-list min-w-0">
+          <div className="flex min-w-0 flex-col pl-[11px]" data-testid={`sidebar-session-subviews-${item.id}`}>
+            <SidebarRow
+              active={active && activeView === 'trajectory'}
+              attrs={{
+                'data-biu-kind': 'trajectory',
+                'data-biu-id': item.id,
+                'data-biu-label': `${item.title} · 轨迹`,
+              }}
+              main={
+                <Link
+                  to={`${sessionAppPath(item.id)}?view=trajectory`}
+                  data-testid={`sidebar-session-trajectory-${item.id}`}
+                  className={SIDEBAR_ROW_MAIN_CLASS}
+                  title={`查看 ${item.title} 的运行轨迹`}
+                >
+                  <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
+                    <span className="sidebar-rail-icon">
+                      <MapIcon className="size-4 shrink-0" />
+                    </span>
+                  </span>
+                  <span className="sidebar-label min-w-0 flex-1 truncate font-medium">轨迹</span>
+                </Link>
+              }
+            />
+          </div>
+        </SidebarFold>
+      ) : null}
+    </div>
+  )
+})
+
+/** 分组头的「脸 + 折叠箭头」：hover/聚焦时脸让位给箭头。 */
+export const GroupFoldGlyph = memo(function GroupFoldGlyph({
+  group,
+  collapsed,
+}: {
+  group: SessionSidebarGroup
+  collapsed: boolean
+}) {
+  const chevron = (
+    <ChevronRightIcon
+      className={chromeIconClass(`opacity-80 sidebar-chevron${collapsed ? '' : ' is-open'}`)}
+    />
+  )
+  return (
+    <span className="sidebar-rail-icon sidebar-group-fold" aria-hidden>
+      <span className="sidebar-group-fold-face">
+        {group.kind === 'ungrouped' ? (
+          <FolderMinusIcon className={chromeIconClass('opacity-80')} />
+        ) : (
+          <FolderGlyph />
+        )}
+      </span>
+      <span className="sidebar-group-fold-chevron">{chevron}</span>
+    </span>
+  )
+})
+
+export const AgentSectionActions = memo(function AgentSectionActions({
+  agentPrefs,
+  onPatchPrefs,
+  onResetPrefs,
+  onCreateChat,
+}: {
+  agentPrefs: AgentSidebarPrefs
+  onPatchPrefs: (patch: Partial<AgentSidebarPrefs>) => void
+  onResetPrefs: () => void
+  onCreateChat: () => void
+}) {
+  return (
+    <>
+      <SidebarFilterMenu
+        testId="sidebar-agents-filter"
+        title="代理分组、排序与筛选"
+        grouping={{
+          id: 'groupBy',
+          label: '分组',
+          value: agentPrefs.groupBy,
+          defaultValue: 'none',
+          options: [
+            { value: 'none', label: '不分组' },
+            { value: 'project', label: '项目' },
+            { value: 'updated', label: '更新时间' },
+          ],
+          onChange: (value) => onPatchPrefs({ groupBy: value }),
+        }}
+        ordering={{
+          id: 'orderBy',
+          label: '排序',
+          value: agentPrefs.orderBy,
+          defaultValue: 'updated',
+          options: [
+            { value: 'updated', label: '最近活跃' },
+            { value: 'name', label: '名称' },
+          ],
+          onChange: (value) => onPatchPrefs({ orderBy: value }),
+        }}
+        shows={[
+          {
+            id: 'showTime',
+            label: '显示时间',
+            checked: agentPrefs.showTime,
+            onChange: (checked) => onPatchPrefs({ showTime: checked }),
+          },
+        ]}
+        filters={[
+          {
+            id: 'status',
+            label: '状态',
+            value: agentPrefs.status,
+            defaultValue: 'all',
+            options: [
+              { value: 'all', label: '全部' },
+              { value: 'busy', label: '运行中' },
+              { value: 'idle', label: '空闲' },
+            ],
+            onChange: (value) => onPatchPrefs({ status: value }),
+          },
+          {
+            id: 'starred',
+            label: '收藏',
+            value: agentPrefs.starred,
+            defaultValue: 'all',
+            options: [
+              { value: 'all', label: '全部' },
+              { value: 'starred', label: '仅收藏' },
+            ],
+            onChange: (value) => onPatchPrefs({ starred: value }),
+          },
+        ]}
+        onResetFilters={onResetPrefs}
+      />
+      <button
+        type="button"
+        className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent p-0 text-(--biu-color-text-muted) hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)"
+        title="添加 Agent"
+        aria-label="添加 Agent"
+        data-testid="sidebar-create-agent"
+        onClick={(event) => {
+          event.stopPropagation()
+          onCreateChat()
+        }}
+      >
+        <PlusIcon className="size-4 shrink-0" />
+      </button>
+    </>
+  )
+})

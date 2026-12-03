@@ -511,9 +511,9 @@ function appendCoalescedRunEvents(
   for (const ev of incoming) {
     const last = next.at(-1)
     if (ev.kind === 'delta' && last?.kind === 'delta') {
-      next[next.length - 1] = { ...last, text: last.text + ev.text, ts: ev.ts }
+      next[next.length - 1] = { ...last, text: (last.text ?? '') + (ev.text ?? ''), ts: ev.ts }
     } else if (ev.kind === 'thinking' && last?.kind === 'thinking') {
-      next[next.length - 1] = { ...last, text: last.text + ev.text, ts: ev.ts }
+      next[next.length - 1] = { ...last, text: (last.text ?? '') + (ev.text ?? ''), ts: ev.ts }
     } else {
       next.push(ev)
     }
