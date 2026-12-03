@@ -4,7 +4,7 @@ import { TenantStateMap } from '@biu/host-plugin-loader/tenant-state'
 import { Service, type Context } from 'cordis'
 import type { LlmConfig } from '@biu/host-llm'
 import { currentSessionId } from '@biu/host-sessions/scope'
-import type { AgentToolMode } from '@biu/host-tools'
+import { runWithToolPolicy, type AgentToolMode } from '@biu/host-tools'
 import type { ChatMessage } from './chat-types.ts'
 import type { ContextWindow } from './model-catalog.ts'
 import {
@@ -129,7 +129,6 @@ export class ChatService extends Service {
       await pending
     }
     if (getRuntimePolicy().authzMode === 'rbac') {
-      if (next) this.syncToolsMode()
       return
     }
     if (next === this.activeAccountId) return
@@ -222,7 +221,11 @@ export class ChatService extends Service {
     this.syncToolsMode()
     const last = messages.filter((item) => item.role === 'user').at(-1)?.content?.trim() ?? ''
     const agent = await this.ctx.agents.create(sessionId)
-    const result = await agent.send(last)
+    const effective = this.resolveEffective(agent.sessionId).effective
+    const result = await runWithToolPolicy(
+      { mode: effective.agentMode, extras: effective.extraTools },
+      () => agent.send(last),
+    )
     return { text: result.text, sessionId: agent.sessionId, steps: result.steps }
   }
 
@@ -234,6 +237,9 @@ export class ChatService extends Service {
   }
 
   private syncToolsMode() {
+    // 云端多租户下不修改共享 ToolsService 状态，避免并发用户互相覆写并触发全局 hub/change 广播风暴；
+    // 每次视图渲染与回合执行通过 runWithToolPolicy 按当前请求账号/会话动态解析。
+    if (getRuntimePolicy().authzMode === 'rbac') return
     this.ctx.tools.setMode(this.config.agentMode)
     this.ctx.tools.setPinnedExtras(this.config.extraTools)
   }

@@ -320,7 +320,9 @@ export async function importPluginZipOp(
   }
 
   store.invalidateList()
-  store.broadcastPluginUpdate()
+  store.broadcastPluginUpdate(
+    !isBuiltinTarget && workspaceId ? { scope: 'workspace', workspaceId } : { scope: 'global' },
+  )
 
   let submission: ReturnType<NonNullable<StoreAccountStore['submitPublicPlugin']>> | undefined
   if (opts?.submitPublic) {

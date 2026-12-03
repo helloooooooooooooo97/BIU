@@ -1,3 +1,4 @@
+import type { DatabaseSync } from 'node:sqlite'
 import type { Context } from 'cordis'
 import type { CatalogEntry } from '@biu/host-hub'
 import type { getAccountService } from '@biu/host-account'
@@ -185,6 +186,12 @@ export type InstallVersionResult = {
   listing: StoreListing | undefined
 }
 
+export type PluginBroadcastScope = {
+  scope?: 'account' | 'workspace' | 'global'
+  workspaceId?: string
+  accountId?: string
+}
+
 /** Narrow internal facade passed from PluginStoreService to domain sub-modules. */
 export interface PluginStoreInternals {
   readonly ctx: Context
@@ -200,11 +207,13 @@ export interface PluginStoreInternals {
   hub(): StoreHub
   accountStore(): StoreAccountStore | undefined
   contentSqlitePath(): string
+  openContentDb(sqlitePath: string): Promise<DatabaseSync>
+  invalidateContentDb(sqlitePath: string): void
   isEnabled(id: string): boolean
   setEnabled(id: string, enabled: boolean): Promise<void>
   setLocalPinnedVersion(id: string, codeHash: string | null): Promise<void>
   touchLastRun(id: string): Promise<void>
-  broadcastPluginUpdate(): void
+  broadcastPluginUpdate(opts?: PluginBroadcastScope): void
   pluginPath(id: string): string
   sandboxPath(id: string): string
   isBuiltin(id: string): boolean
