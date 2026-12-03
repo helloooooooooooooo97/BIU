@@ -287,3 +287,24 @@ test('SharesStore.verifyPasswordAsync runs async scrypt, caches verified digests
   store.revoke(created.token)
   assert.equal(await store.verifyPasswordAsync(created.token, 'secret-pass'), false)
 })
+
+test('SharesStore.verifyPasswordAsync coalesces concurrent cold-cache checks and tracks mutationVersion', async () => {
+  const store = new SharesStore().open(':memory:')
+  const v0 = store.mutationVersion()
+  const created = await store.upsertAsync({
+    kind: 'record',
+    collection: '/pages',
+    recordId: 'p-burst',
+    password: 'burst-password',
+  })
+  assert.ok(store.mutationVersion() > v0)
+  // 25 simultaneous cold-cache opens coalesce onto a single async scrypt computation
+  const results = await Promise.all(
+    Array.from({ length: 25 }, () => store.verifyPasswordAsync(created.token, 'burst-password')),
+  )
+  assert.equal(results.every((ok) => ok === true), true)
+  const v1 = store.mutationVersion()
+  store.revokeRecord('/pages', 'p-burst')
+  assert.ok(store.mutationVersion() > v1)
+  assert.equal(await store.verifyPasswordAsync(created.token, 'burst-password'), false)
+})

@@ -25,3 +25,33 @@ test('parallel recordEdit of five 你好 pages publishes every file', async () =
   assert.deepEqual(last.sort(), ['/pages/p1', '/pages/p2', '/pages/p3', '/pages/p4', '/pages/p5'])
   assert.equal(service.summaries('sess-hello', 1).length, 5)
 })
+
+test('publishChain is sharded per session so a slow session does not block other sessions', async () => {
+  const completionOrder: string[] = []
+  let releaseSlow = () => {}
+  const sessions = {
+    peek: () => ({ events: [{ type: 'turn/start', turn: 1 }] }),
+    append: async (id: string) => {
+      if (id === 'sess-slow') {
+        await new Promise<void>((resolve) => {
+          releaseSlow = resolve
+        })
+      }
+      completionOrder.push(id)
+    },
+  }
+  const ctx = new Context()
+  const service = new ContentTurnService(ctx).open(':memory:')
+  const serviceCtx = (service as unknown as { ctx: Context }).ctx
+  const get = serviceCtx.get.bind(serviceCtx)
+  serviceCtx.get = ((name: string) => (name === 'sessions' ? sessions : get(name))) as typeof serviceCtx.get
+
+  const slowPromise = runWithSession('sess-slow', () => service.recordEdit('/pages/slow', 'a', 'b', 'Slow'))
+  // Fast session must complete even while sess-slow is blocked in sessions.append
+  await runWithSession('sess-fast', () => service.recordEdit('/pages/fast', 'x', 'y', 'Fast'))
+  assert.deepEqual(completionOrder, ['sess-fast'])
+
+  releaseSlow()
+  await slowPromise
+  assert.deepEqual(completionOrder, ['sess-fast', 'sess-slow'])
+})

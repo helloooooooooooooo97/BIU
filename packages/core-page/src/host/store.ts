@@ -171,28 +171,46 @@ export class PagesStore {
   }
 
   private db: import('node:sqlite').DatabaseSync | null = null
+  private initPromise: Promise<import('node:sqlite').DatabaseSync> | null = null
 
   private async ensureDirs() {
     migrateLegacyPageDir(this.fs.resolve('.'))
     await mkdir(this.assetsDir, { recursive: true })
   }
 
-  private async openDb() {
-    await this.ensureDirs()
+  private async openDb(): Promise<import('node:sqlite').DatabaseSync> {
     if (this.db) return this.db
-    const db = openAndMigrateBiu(this.fs.resolve(PAGE_DB), { foreignKeys: false })
-    this.db = db
-    await this.migrateMarkdown()
-    adoptCasAssets(this.fs.resolve(DATA_DIR_NAME))
-    return db
+    if (this.initPromise) return this.initPromise
+    const pending = (async () => {
+      await this.ensureDirs()
+      const db = openAndMigrateBiu(this.fs.resolve(PAGE_DB), { foreignKeys: false })
+      try {
+        await this.migrateMarkdown(db)
+        adoptCasAssets(this.fs.resolve(DATA_DIR_NAME))
+      } catch (error) {
+        try {
+          db.close()
+        } catch {
+          /* ignore */
+        }
+        throw error
+      }
+      this.db = db
+      return db
+    })()
+    this.initPromise = pending
+    try {
+      return await pending
+    } finally {
+      if (this.initPromise === pending) this.initPromise = null
+    }
   }
 
   async sqlite() {
     return this.openDb()
   }
 
-  private async migrateMarkdown() {
-    if (!this.db) return
+  private async migrateMarkdown(db: import('node:sqlite').DatabaseSync) {
     let names: string[] = []
     try {
       names = await this.fs.list(PAGE_ROOT)
@@ -205,9 +223,9 @@ export class PagesStore {
       if (!ID_RE.test(id)) continue
       try {
         const row = rowFromFile(id, await this.fs.read(pageRel(id)))
-        const hit = this.db.prepare('SELECT id FROM pages WHERE id = ?').get(id) as { id?: string } | undefined
-        if (!hit) this.upsert(row)
-        else if (!readEditorContent(this.db, '/pages', id).trim() && row.notes) this.upsert(row)
+        const hit = db.prepare('SELECT id FROM pages WHERE id = ?').get(id) as { id?: string } | undefined
+        if (!hit) this.upsert(row, true, db)
+        else if (!readEditorContent(db, '/pages', id).trim() && row.notes) this.upsert(row, true, db)
         await unlink(this.fs.resolve(pageRel(id)))
       } catch {
         /* skip unreadable */
@@ -215,9 +233,10 @@ export class PagesStore {
     }
   }
 
-  private upsert(row: PageRow, writeNotes = true) {
-    if (!this.db) return
-    this.db.prepare(`
+  private upsert(row: PageRow, writeNotes = true, dbOverride?: import('node:sqlite').DatabaseSync) {
+    const db = dbOverride ?? this.db
+    if (!db) return
+    db.prepare(`
       INSERT INTO pages (
         id, title, parent_id,
         depends_on_json, emoji, created_at, updated_at
@@ -227,7 +246,7 @@ export class PagesStore {
         parent_id=excluded.parent_id, depends_on_json=excluded.depends_on_json, emoji=excluded.emoji,
         updated_at=excluded.updated_at
     `).run(row.id, row.title, row.parentId, JSON.stringify(row.dependsOn), row.emoji, row.createdAt, row.updatedAt)
-    if (writeNotes) writeEditorContent(this.db, '/pages', row.id, row.notes, { transaction: false })
+    if (writeNotes) writeEditorContent(db, '/pages', row.id, row.notes, { transaction: false })
   }
 
   async list(ids?: string[]): Promise<PageRow[]> {
@@ -267,27 +286,39 @@ export class PagesStore {
     return queryPagesGroupPage(db, query)
   }
 
-  async get(id: string): Promise<PageRow | null> {
+  private getMetaSync(db: import('node:sqlite').DatabaseSync, id: string): PageRow | null {
     if (!ID_RE.test(id)) return null
-    const db = await this.openDb()
     const hit = db.prepare(`
       SELECT id, title, parent_id,
         depends_on_json, emoji, created_at, updated_at
       FROM pages WHERE id = ?
     `).get(id) as SqlPageRow | undefined
-    if (!hit) return null
-    const row = rowFromSql(hit)
+    return hit ? rowFromSql(hit) : null
+  }
+
+  async get(id: string): Promise<PageRow | null> {
+    if (!ID_RE.test(id)) return null
+    const db = await this.openDb()
+    const row = this.getMetaSync(db, id)
+    if (!row) return null
     row.notes = readEditorContent(db, '/pages', id)
     return row
   }
 
   async update(id: string, patch: Record<string, unknown>, options?: CollectionUpdateOptions): Promise<PageRow> {
-    const current = await this.get(id)
+    const db = await this.openDb()
+    const current = this.getMetaSync(db, id)
     if (!current) throw new Error(`unknown page: ${id}`)
+    const hasNotes = 'notes' in patch
+    const writeNotes = hasNotes && options?.persistContent !== false
     const next = applyPatch(current, patch)
-    await this.openDb()
-    this.upsert(next, 'notes' in patch && options?.persistContent !== false)
-    return (await this.get(id))!
+    this.upsert(next, writeNotes, db)
+    if (options?.persistContent === false || hasNotes) {
+      return next
+    }
+    // Metadata/title-only update: avoid double full-content reads by loading notes at most once.
+    next.notes = readEditorContent(db, '/pages', id)
+    return next
   }
 
   async create(fields: Record<string, unknown> = {}): Promise<PageRow> {
@@ -305,8 +336,8 @@ export class PagesStore {
     row.createdAt = typeof fields.createdAt === 'number' && fields.createdAt > 0 ? fields.createdAt : ts
     row.updatedAt = typeof fields.updatedAt === 'number' && fields.updatedAt > 0 ? fields.updatedAt : ts
     if (typeof fields.title === 'string') row.title = fields.title.trim()
-    await this.write(row)
-    return (await this.get(id))!
+    this.upsert(row, true, db)
+    return row
   }
 
   async remove(id: string) {
@@ -396,11 +427,6 @@ export class PagesStore {
     await this.openDb()
     adoptCasAssets(this.fs.resolve(DATA_DIR_NAME))
     await this.runGc(opts)
-  }
-
-  private async write(row: PageRow) {
-    await this.openDb()
-    this.upsert(row)
   }
 }
 

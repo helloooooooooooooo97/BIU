@@ -56,11 +56,22 @@ export function rowFromSql(row: SqlPageRow): PageRow {
   }
 }
 
+const tableExistsCache = new WeakMap<DatabaseSync, Map<string, boolean>>()
+
 function hasTable(db: DatabaseSync, name: string): boolean {
+  let cache = tableExistsCache.get(db)
+  if (!cache) {
+    cache = new Map<string, boolean>()
+    tableExistsCache.set(db, cache)
+  }
+  const cached = cache.get(name)
+  if (cached !== undefined) return cached
   const row = db
     .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1`)
     .get(name)
-  return Boolean(row)
+  const exists = Boolean(row)
+  cache.set(name, exists)
+  return exists
 }
 
 const CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u

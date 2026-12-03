@@ -286,10 +286,13 @@ export async function executeEditContent(
     replaced = next.replaced
   }
   const nextText = typeof next === 'object' ? next.text : next
-  await host.writeContent(path, nextText, current.version)
+  const saved = await host.writeContent(path, nextText, current.version)
   const locus = mutationLocus(command === 'find_replace' ? 'str_replace' : command, text, nextText, patch)
-  const written = await host.content(current.path)
-  const after = asContentText(written.value)
+  const savedRec = saved && typeof saved === 'object' ? (saved as { value?: unknown }) : null
+  const after =
+    savedRec && savedRec.value !== undefined
+      ? asContentText(savedRec.value)
+      : asContentText((await host.content(current.path)).value)
   const title = await host.contentTitle(current.path)
   await host.recordContentEdit?.(current.path, text, after, title)
   return {

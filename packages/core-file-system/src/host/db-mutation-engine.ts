@@ -118,7 +118,7 @@ export type DatabaseMutationHost = {
   stampActor: (collection: string, recordId: string) => Promise<void>
   persistRecordTag: (spec: CollectionSpec, recordId: string, tag: unknown, record: DbRecord) => unknown
   indexTagRecord: (spec: CollectionSpec, record: DbRecord) => void
-  refreshContentRefs: (spec: CollectionSpec, record: DbRecord, refreshBody?: boolean) => void
+  refreshContentRefs: (spec: CollectionSpec, record: DbRecord, refreshBody?: boolean, knownBody?: string) => void
   disposeSessionAgents: (ids: string[]) => void
   notifyContent: (path: string) => void
   notifyViewCatalog: (path?: string) => void
@@ -1191,7 +1191,9 @@ export class DatabaseMutationEngine {
     }
     const next = afterRun ?? (await spec.get(parts[1]!)) ?? record
     this.host.indexTagRecord(spec, next)
-    this.host.bump()
+    this.host.bump(
+      spec.path === TRASH_COLLECTION_PATH || spec.path === PLUGINS_COLLECTION_PATH ? undefined : spec.path,
+    )
     return {
       kind: 'record' as const,
       path: `${spec.path}/${next.id}`,

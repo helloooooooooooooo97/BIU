@@ -10,7 +10,7 @@ function sameText(left: string, right: string) {
 
 export class ContentTurnService extends Service {
   store = new ContentTurnStore()
-  private publishChain: Promise<void> = Promise.resolve()
+  private publishChains = new Map<string, Promise<void>>()
 
   constructor(ctx: Context) {
     super(ctx, 'contentTurns')
@@ -80,11 +80,22 @@ export class ContentTurnService extends Service {
   }
 
   private publishLatest(sessionId: string, turn: number) {
-    this.publishChain = this.publishChain.then(
+    const key = sessionId.trim() || '__default__'
+    const prev = this.publishChains.get(key) ?? Promise.resolve()
+    const next = prev.then(
       () => this.publish(sessionId, turn),
       () => this.publish(sessionId, turn),
     )
-    return this.publishChain
+    const cleanup = next.then(
+      () => {
+        if (this.publishChains.get(key) === cleanup) this.publishChains.delete(key)
+      },
+      () => {
+        if (this.publishChains.get(key) === cleanup) this.publishChains.delete(key)
+      },
+    )
+    this.publishChains.set(key, cleanup)
+    return next
   }
 
   private async publish(sessionId: string, turn: number) {
