@@ -239,7 +239,10 @@ export class SessionViewService extends Service {
     return () => this.listeners.delete(listener)
   }
 
-  get = () => this.value
+  get = () => {
+    this.realtime.flushPendingStreamEvents()
+    return this.value
+  }
 
   setView(view: ConversationView) {
     this.replace({ view, focusCallId: view === 'chat' ? undefined : this.value.focusCallId })

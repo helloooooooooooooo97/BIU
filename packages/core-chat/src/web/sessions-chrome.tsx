@@ -10,9 +10,11 @@ import type { DbRecord } from '@biu/type-file-system'
 import {
   applySessionEvent,
   projectNodes,
+  reuseStableNodes,
   type ChatNode,
   type InboxQueueItem,
   type SessionEvent,
+  type SessionListItem,
   type SessionViewService,
 } from '@biu/web-session-view'
 import type { ChatComposerTarget } from './composer.tsx'
@@ -106,6 +108,76 @@ function findEmbedScroller(el: HTMLElement | null): HTMLElement | null {
   return el?.closest<HTMLElement>('.fsdb-right-body') ?? null
 }
 
+const NOOP_INSPECT = () => undefined
+const EMPTY_LIVE_NODES: ChatNode[] = []
+const EMPTY_LIVE_INBOX: InboxQueueItem[] = []
+
+type SessionRecordLiveSlice = {
+  sessionId: string | null
+  nodes: ChatNode[]
+  pending: boolean
+  busy: boolean
+  inbox: InboxQueueItem[]
+  goal: SessionListItem['goal']
+  error: string | undefined
+  hasMoreOlder: boolean
+  loadingOlder: boolean
+}
+
+function useSessionRecordLive(
+  sessionView: SessionViewService | undefined,
+  sessionId: string,
+): SessionRecordLiveSlice | null {
+  const subscribe = useCallback(
+    (fn: () => void) => (sessionView ? sessionView.subscribe(fn) : () => undefined),
+    [sessionView],
+  )
+  const cachedRef = useRef<SessionRecordLiveSlice | null>(null)
+  const getSnapshot = useCallback((): SessionRecordLiveSlice | null => {
+    const state = sessionView?.get()
+    if (!state) return null
+    const isLive = state.sessionId === sessionId
+    const nextSessionId = isLive ? state.sessionId : null
+    const nextNodes = isLive ? state.nodes : EMPTY_LIVE_NODES
+    const nextPending = isLive ? Boolean(state.pending) : false
+    const nextBusy = Boolean(state.busySessions?.[sessionId])
+    const nextInbox = isLive ? state.inbox : EMPTY_LIVE_INBOX
+    const nextGoal = state.sessions?.find((item) => item.id === sessionId)?.goal
+    const nextError = isLive ? state.error : undefined
+    const nextHasMoreOlder = isLive ? Boolean(state.hasMoreOlder) : false
+    const nextLoadingOlder = isLive ? Boolean(state.loadingOlder) : false
+    const prev = cachedRef.current
+    if (
+      prev &&
+      prev.sessionId === nextSessionId &&
+      prev.nodes === nextNodes &&
+      prev.pending === nextPending &&
+      prev.busy === nextBusy &&
+      prev.inbox === nextInbox &&
+      prev.goal === nextGoal &&
+      prev.error === nextError &&
+      prev.hasMoreOlder === nextHasMoreOlder &&
+      prev.loadingOlder === nextLoadingOlder
+    ) {
+      return prev
+    }
+    const next: SessionRecordLiveSlice = {
+      sessionId: nextSessionId,
+      nodes: nextNodes,
+      pending: nextPending,
+      busy: nextBusy,
+      inbox: nextInbox,
+      goal: nextGoal,
+      error: nextError,
+      hasMoreOlder: nextHasMoreOlder,
+      loadingOlder: nextLoadingOlder,
+    }
+    cachedRef.current = next
+    return next
+  }, [sessionId, sessionView])
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
 export function SessionRecordChat({
   record,
   value,
@@ -117,26 +189,40 @@ export function SessionRecordChat({
   const navigate = useNavigate()
   const paneRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
-  const live = useSyncExternalStore(
-    (fn) => (sessionView ? sessionView.subscribe(fn) : () => undefined),
-    () => sessionView?.get() ?? null,
-    () => sessionView?.get() ?? null,
+  const live = useSessionRecordLive(sessionView, sessionId)
+
+  const [localThread, setLocalThread] = useState<{ events: SessionEvent[]; nodes: ChatNode[] }>(() => {
+    const initialEvents = eventsFromContent(value) ?? []
+    return { events: initialEvents, nodes: projectNodes(initialEvents) }
+  })
+  const setEvents = useCallback(
+    (updater: SessionEvent[] | ((prev: SessionEvent[]) => SessionEvent[])) => {
+      setLocalThread((prev) => {
+        const nextEvents = typeof updater === 'function' ? updater(prev.events) : updater
+        if (nextEvents === prev.events) return prev
+        return {
+          events: nextEvents,
+          nodes: reuseStableNodes(prev.nodes, projectNodes(nextEvents)),
+        }
+      })
+    },
+    [],
   )
-  const [events, setEvents] = useState<SessionEvent[]>(() => eventsFromContent(value) ?? [])
+  const events = localThread.events
+  const nodes = localThread.nodes
   const [localPending, setLocalPending] = useState(false)
   const [localInbox, setLocalInbox] = useState<InboxQueueItem[]>([])
   const [localError, setLocalError] = useState<string | undefined>(undefined)
   const [localHasMoreOlder, setLocalHasMoreOlder] = useState(false)
   const [localLoadingOlder, setLocalLoadingOlder] = useState(false)
 
-  const nodes = useMemo(() => projectNodes(events), [events])
   const shown = live?.sessionId === sessionId ? live.nodes : nodes
   const isLiveSession = live?.sessionId === sessionId
   const pending = isLiveSession
     ? Boolean(live?.pending)
-    : localPending || Boolean(live?.busySessions?.[sessionId])
+    : localPending || Boolean(live?.busy)
   const inbox = isLiveSession ? (live?.inbox ?? []) : localInbox
-  const goal = live?.sessions.find((item) => item.id === sessionId)?.goal
+  const goal = live?.goal
   const shownError = isLiveSession ? live?.error : localError
   const hasMoreServer = isLiveSession ? Boolean(live?.hasMoreOlder) : localHasMoreOlder
   const loadingOlder = isLiveSession ? Boolean(live?.loadingOlder) : localLoadingOlder
@@ -243,13 +329,46 @@ export function SessionRecordChat({
 
   useEffect(() => {
     if (!snapshot?.onMessage) return
+    let pendingEvents: SessionEvent[] = []
+    let frameId: number | ReturnType<typeof setTimeout> | null = null
+    const cancelFrame = () => {
+      if (frameId == null) return
+      if (typeof cancelAnimationFrame === 'function' && typeof frameId === 'number') {
+        cancelAnimationFrame(frameId)
+      } else {
+        clearTimeout(frameId)
+      }
+      frameId = null
+    }
+    const flushEvents = () => {
+      cancelFrame()
+      if (!pendingEvents.length) return
+      const batch = pendingEvents
+      pendingEvents = []
+      setEvents((prev) => {
+        let next = prev
+        for (const ev of batch) next = applySessionEvent(next, ev)
+        return next
+      })
+    }
     const offSession = snapshot.onMessage('session', (payload) => {
       const detail = payload as { sessionId?: string; event?: SessionEvent } | undefined
       if (!detail || detail.sessionId !== sessionId || !detail.event) return
       const ev = detail.event
-      setEvents((prev) => applySessionEvent(prev, ev))
       if (ev.type === 'turn/start') setLocalPending(true)
       if (ev.type === 'turn/end') setLocalPending(false)
+      pendingEvents.push(ev)
+      const isStreamEvent = ev.type === 'assistant/chunk' || (ev.type === 'tool/call' && ev.partial)
+      if (!isStreamEvent) {
+        flushEvents()
+        return
+      }
+      if (frameId == null) {
+        frameId =
+          typeof requestAnimationFrame === 'function'
+            ? requestAnimationFrame(flushEvents)
+            : setTimeout(flushEvents, 0)
+      }
     })
     const offAgent = snapshot.onMessage('agent', (payload) => {
       const detail = payload as { sessionId?: string; status?: 'idle' | 'running' } | undefined
@@ -262,11 +381,13 @@ export function SessionRecordChat({
       setLocalInbox(detail.inbox)
     })
     return () => {
+      cancelFrame()
+      pendingEvents = []
       offSession()
       offAgent()
       offInbox()
     }
-  }, [sessionId, snapshot])
+  }, [sessionId, setEvents, snapshot])
 
   const loadMoreOlder = useCallback(async () => {
     const scroller = findEmbedScroller(paneRef.current)
@@ -656,7 +777,7 @@ export function SessionRecordChat({
               nodes={mountedNodes}
               sessionId={sessionId}
               newestFirst={false}
-              onInspect={() => undefined}
+              onInspect={NOOP_INSPECT}
               onFork={onFork}
             />
           </Suspense>

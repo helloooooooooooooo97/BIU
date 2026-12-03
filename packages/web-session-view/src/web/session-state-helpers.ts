@@ -262,20 +262,47 @@ export function reconcileInboxWithLocals(
   return keep.length ? [...server, ...keep] : server
 }
 
+function findLastEvent<T extends SessionEvent>(
+  list: readonly SessionEvent[],
+  predicate: (item: SessionEvent) => item is T,
+): T | undefined {
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const item = list[i]!
+    if (predicate(item)) return item
+  }
+  return undefined
+}
+
 export function hydrateSessionDeltaEvent(existingList: SessionEvent[], event: SessionEvent): SessionEvent {
   if (event.type === 'tool/call' && typeof event.argumentsDelta === 'string') {
     const prev =
-      existingList.find((item) => item.seq === event.seq && item.type === 'tool/call') ??
-      [...existingList].reverse().find((item) => item.type === 'tool/call' && item.id === event.id)
-    const prevArgs = prev && prev.type === 'tool/call' ? prev.arguments : ''
+      findLastEvent(
+        existingList,
+        (item): item is Extract<SessionEvent, { type: 'tool/call' }> =>
+          item.type === 'tool/call' && item.seq === event.seq,
+      ) ??
+      findLastEvent(
+        existingList,
+        (item): item is Extract<SessionEvent, { type: 'tool/call' }> =>
+          item.type === 'tool/call' && item.id === event.id,
+      )
+    const prevArgs = prev ? prev.arguments : ''
     const { argumentsDelta, ...rest } = event
     return { ...rest, arguments: prevArgs + argumentsDelta }
   }
   if (event.type === 'tool/result' && typeof event.detailDelta === 'string') {
     const prev =
-      existingList.find((item) => item.seq === event.seq && item.type === 'tool/result') ??
-      [...existingList].reverse().find((item) => item.type === 'tool/result' && item.id === event.id)
-    const prevDetail = prev && prev.type === 'tool/result' ? prev.detail : ''
+      findLastEvent(
+        existingList,
+        (item): item is Extract<SessionEvent, { type: 'tool/result' }> =>
+          item.type === 'tool/result' && item.seq === event.seq,
+      ) ??
+      findLastEvent(
+        existingList,
+        (item): item is Extract<SessionEvent, { type: 'tool/result' }> =>
+          item.type === 'tool/result' && item.id === event.id,
+      )
+    const prevDetail = prev ? prev.detail : ''
     const { detailDelta, ...rest } = event
     return { ...rest, detail: prevDetail + detailDelta }
   }

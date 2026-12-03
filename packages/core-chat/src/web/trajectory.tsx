@@ -139,6 +139,12 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
     document.getElementById(`traj-call-${focusCallId}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
   }, [focusCallId, rows])
 
+  const selectedRowKey = useMemo(() => {
+    if (selectedSeq == null) return null
+    const hit = rows.find((row) => row.seq === selectedSeq)
+    return hit ? `${hit.seq}:${hit.type}` : null
+  }, [rows, selectedSeq])
+
   useEffect(() => {
     if (selectedSeq == null) {
       setDetailEvent(null)
@@ -146,7 +152,7 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
       setDetailError(undefined)
       return
     }
-    if (!rows.some((row) => row.seq === selectedSeq)) {
+    if (selectedRowKey == null) {
       setSelectedSeq(null)
       return
     }
@@ -181,7 +187,7 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
     return () => {
       cancelled = true
     }
-  }, [selectedSeq, rows, sessionId, sessionView])
+  }, [selectedSeq, selectedRowKey, sessionId, sessionView])
 
   if (!sessionId) {
     return (

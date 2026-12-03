@@ -46,6 +46,8 @@ import {
 } from './channel-http-api.ts'
 import {
   MAX_CACHED_CHANNEL_DETAILS,
+  MAX_CACHED_RUNS,
+  MAX_CACHED_THREADS,
   createEmptyChannelStoreState,
   deriveSidebarThreadsFromMessages,
   pruneRecord,
@@ -357,7 +359,7 @@ export async function loadChannelThread(
     if (!payload) return null
     setState((prev) => ({
       ...prev,
-      threads: { ...prev.threads, [payload.root.id]: payload },
+      threads: pruneRecord({ ...prev.threads, [payload.root.id]: payload }, MAX_CACHED_THREADS, payload.root.id),
     }))
     return payload
   } catch {
@@ -536,7 +538,11 @@ export async function loadChannelRun(channelId: string, runId: string): Promise<
     if (!run) return null
     setState((prev) => ({
       ...prev,
-      runs: { ...prev.runs, [runId]: run },
+      runs: pruneRecord(
+        { ...prev.runs, [runId]: run },
+        MAX_CACHED_RUNS,
+        prev.inspected?.runId ?? runId,
+      ),
     }))
     return run
   } catch {

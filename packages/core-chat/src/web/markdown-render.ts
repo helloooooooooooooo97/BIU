@@ -25,7 +25,7 @@ export function ensureMarkdownHighlight(): Promise<void> {
         marked.use(mod.markdownHighlight)
         highlightReady = true
         htmlCache.clear()
-        streamFrozenCache = { prefix: '', html: '' }
+        streamFrozenCache.clear()
         for (const fn of highlightListeners) {
           try {
             fn()
@@ -69,8 +69,14 @@ const CACHE_LIMIT = 1200
 /** text → 已消毒 HTML；虚表卸载再挂时同步命中，首帧即可贴 HTML */
 const htmlCache = new BoundedMap<string, string>(CACHE_LIMIT)
 
-/** 流式前缀增量缓存：段落或代码块闭合后只解析新增 delta，把流式长文从 O(N²) 降到 O(N)。 */
-let streamFrozenCache: { prefix: string; html: string } = { prefix: '', html: '' }
+const STREAM_FROZEN_CACHE_LIMIT = 8
+
+/** 流式前缀增量缓存（有界 LRU）：支持多个并发流式 MarkdownBody 实例互不踩踏，把流式长文从 O(N²) 降到 O(N)。 */
+const streamFrozenCache = new BoundedMap<string, { prefix: string; html: string }>(STREAM_FROZEN_CACHE_LIMIT)
+
+function streamCacheKey(frozen: string): string {
+  return frozen.slice(0, 64)
+}
 
 function touchCache(text: string, html: string) {
   htmlCache.set(text, html)
@@ -141,23 +147,47 @@ function parseLiveFragment(text: string): string {
 
 function resolveStreamFrozenHtml(frozen: string): string {
   if (!frozen) return ''
+  const key = streamCacheKey(frozen)
   const cached = getCachedMarkdownHtml(frozen)
   if (cached != null) {
-    streamFrozenCache = { prefix: frozen, html: cached }
+    streamFrozenCache.set(key, { prefix: frozen, html: cached })
     return cached
   }
-  if (streamFrozenCache.prefix === frozen) return streamFrozenCache.html
-  if (streamFrozenCache.prefix && frozen.startsWith(streamFrozenCache.prefix)) {
-    const delta = frozen.slice(streamFrozenCache.prefix.length)
+  const direct = streamFrozenCache.get(key)
+  if (direct?.prefix === frozen) return direct.html
+
+  let bestKey: string | null = null
+  let bestEntry: { prefix: string; html: string } | null = null
+  if (direct && direct.prefix && frozen.startsWith(direct.prefix)) {
+    bestKey = key
+    bestEntry = direct
+  } else {
+    for (const [k, entry] of streamFrozenCache.entries()) {
+      if (entry.prefix === frozen) {
+        streamFrozenCache.get(k)
+        return entry.html
+      }
+      if (entry.prefix && frozen.startsWith(entry.prefix)) {
+        if (!bestEntry || entry.prefix.length > bestEntry.prefix.length) {
+          bestKey = k
+          bestEntry = entry
+        }
+      }
+    }
+  }
+
+  if (bestEntry) {
+    const delta = frozen.slice(bestEntry.prefix.length)
     const dirty = marked.parse(delta, { async: false }) as string
-    const html = streamFrozenCache.html + sanitizeMarkdownHtml(dirty)
-    streamFrozenCache = { prefix: frozen, html }
+    const html = bestEntry.html + sanitizeMarkdownHtml(dirty)
+    if (bestKey && bestKey !== key) streamFrozenCache.delete(bestKey)
+    streamFrozenCache.set(key, { prefix: frozen, html })
     if (frozen.includes('```')) touchCache(frozen, html)
     return html
   }
   const dirty = marked.parse(frozen, { async: false }) as string
   const html = sanitizeMarkdownHtml(dirty)
-  streamFrozenCache = { prefix: frozen, html }
+  streamFrozenCache.set(key, { prefix: frozen, html })
   if (frozen.includes('```')) touchCache(frozen, html)
   return html
 }
@@ -174,5 +204,5 @@ export function parseMarkdownLive(text: string): string {
 /** 测试用：清空缓存 */
 export function resetMarkdownRenderForTests() {
   htmlCache.clear()
-  streamFrozenCache = { prefix: '', html: '' }
+  streamFrozenCache.clear()
 }

@@ -151,9 +151,13 @@ export function chatVisibleRoom(parent: HTMLElement): number {
 /** 让最新一回合至少有一屏可见高度，短回复也能把用户消息顶到视口上沿。 */
 export function reserveLiveTurnRoom(parent: HTMLElement, anchorId: string) {
   const height = parent.clientHeight > 0 ? `${chatVisibleRoom(parent)}px` : ''
+  const updates: Array<{ turn: HTMLElement; next: string }> = []
   for (const turn of parent.querySelectorAll<HTMLElement>('.chat-turn')) {
     const next = turn.dataset.turnAnchor === anchorId ? height : ''
-    if (turn.style.minHeight !== next) turn.style.minHeight = next
+    if (turn.style.minHeight !== next) updates.push({ turn, next })
+  }
+  for (const { turn, next } of updates) {
+    turn.style.minHeight = next
   }
 }
 
@@ -163,7 +167,6 @@ export function reserveLiveTurnRoom(parent: HTMLElement, anchorId: string) {
  * 回复高出剩余可见高度后外层贴底，多出来的往上挤。
  */
 export function followChatOutput(parent: HTMLElement, anchorId: string) {
-  const maxScroll = Math.max(0, parent.scrollHeight - parent.clientHeight)
   const turn = parent.querySelector<HTMLElement>(turnSelector(anchorId))
   const escaped =
     typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(anchorId) : anchorId
@@ -171,25 +174,39 @@ export function followChatOutput(parent: HTMLElement, anchorId: string) {
   // 回合盒子本身不 sticky；用它的文档坐标钉顶，避免 sticky 用户消息的视觉 top 把滚动钉死在遮挡位置。
   const pin = turn instanceof HTMLElement ? turn : user
   if (!(pin instanceof HTMLElement)) {
+    const maxScroll = Math.max(0, parent.scrollHeight - parent.clientHeight)
     parent.scrollTop = maxScroll
     return
   }
   const reply = turn
     ? turn.querySelector<HTMLElement>(':scope > [data-chat-kind="reply"]')
     : parent.querySelector<HTMLElement>('[data-chat-kind="reply"]')
-  if (reply) reply.style.maxHeight = ''
-  const pinTop = Math.max(0, offsetInScroller(pin, parent))
-  const endEl = reply ?? user ?? pin
-  const contentEnd = offsetInScroller(endEl, parent) + endEl.offsetHeight
+  // 先完成必要样式写入，再集中读取所有几何属性，避免读-写-读强制同步重排
+  if (reply && reply.style.maxHeight !== '') reply.style.maxHeight = ''
+
+  const scrollHeight = parent.scrollHeight
+  const clientHeight = parent.clientHeight
+  const scrollTop = parent.scrollTop
+  const parentTop = parent.getBoundingClientRect().top
   const room = chatVisibleRoom(parent)
-  const replyHeight = reply?.offsetHeight ?? 0
+  const pinOffset = pin.getBoundingClientRect().top - parentTop + scrollTop
+  const pinTop = Math.max(0, pinOffset)
+  const endEl = reply ?? user ?? pin
+  const endOffset = endEl === pin ? pinOffset : endEl.getBoundingClientRect().top - parentTop + scrollTop
+  const endHeight = endEl.offsetHeight
+  const contentEnd = endOffset + endHeight
+  const replyHeight = reply ? (reply === endEl ? endHeight : reply.offsetHeight) : 0
+  const maxScroll = Math.max(0, scrollHeight - clientHeight)
+
   // 第一行按文档流排在气泡下面。只要回复本身还没高过可见一屏，就钉在回合顶，
   // 不要用「用户气泡+回复 > 可见剩余」去贴底，否则第一行会被 sticky 挡住。
-  if (replyHeight <= room) {
-    parent.scrollTop = Math.min(pinTop, maxScroll)
-    return
+  const targetScrollTop =
+    replyHeight <= room
+      ? Math.min(pinTop, maxScroll)
+      : Math.min(Math.max(0, contentEnd - room), maxScroll)
+  if (parent.scrollTop !== targetScrollTop) {
+    parent.scrollTop = targetScrollTop
   }
-  parent.scrollTop = Math.min(Math.max(0, contentEnd - room), maxScroll)
 }
 
 export function pinChatToLatest(parent: HTMLElement) {

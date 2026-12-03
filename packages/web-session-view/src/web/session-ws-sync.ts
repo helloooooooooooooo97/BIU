@@ -33,6 +33,9 @@ export class SessionRealtimeController {
   /** 切会话时画面还是上一段：ingest 不能往旧 events 上叠新 session */
   private holdPreviousThread = false
   private chunkRaf: number | null = null
+  private pendingStreamEvents: Array<{ sessionId: string; event: SessionEvent }> = []
+  private trajRefreshTimer: ReturnType<typeof setTimeout> | null = null
+  private lastTrajRefreshAt = 0
   private sessionsRefreshTimer: ReturnType<typeof setTimeout> | null = null
   private sessionsRefreshForce = false
   private recordDetailTimer: ReturnType<typeof setTimeout> | null = null
@@ -44,11 +47,9 @@ export class SessionRealtimeController {
     if (this.sessionsRefreshTimer != null) clearTimeout(this.sessionsRefreshTimer)
     if (this.recordDetailTimer != null) clearTimeout(this.recordDetailTimer)
     if (this.busyReconcileTimer != null) clearTimeout(this.busyReconcileTimer)
-    if (this.chunkRaf != null) {
-      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.chunkRaf)
-      else clearTimeout(this.chunkRaf)
-      this.chunkRaf = null
-    }
+    this.clearTrajRefreshTimer()
+    this.cancelChunkFrame()
+    this.pendingStreamEvents.length = 0
     this.sessionsRefreshTimer = null
     this.recordDetailTimer = null
     this.busyReconcileTimer = null
@@ -58,6 +59,10 @@ export class SessionRealtimeController {
     this.locallyIdle.clear()
     this.busyHoldUntil = 0
     this.clearBusyReconcileTimer()
+    this.clearTrajRefreshTimer()
+    this.lastTrajRefreshAt = 0
+    this.cancelChunkFrame()
+    this.pendingStreamEvents.length = 0
   }
 
   setHoldPreviousThread(hold: boolean) {
@@ -75,6 +80,40 @@ export class SessionRealtimeController {
   clearBusyHold() {
     this.busyHoldUntil = 0
     this.clearBusyReconcileTimer()
+    this.clearTrajRefreshTimer()
+    this.cancelChunkFrame()
+    this.pendingStreamEvents.length = 0
+  }
+
+  private clearTrajRefreshTimer() {
+    if (this.trajRefreshTimer != null) {
+      clearTimeout(this.trajRefreshTimer)
+      this.trajRefreshTimer = null
+    }
+  }
+
+  private cancelChunkFrame() {
+    if (this.chunkRaf == null) return
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.chunkRaf)
+    else clearTimeout(this.chunkRaf)
+    this.chunkRaf = null
+  }
+
+  private scheduleRefreshTrajectoryIndex() {
+    const now = Date.now()
+    const elapsed = now - this.lastTrajRefreshAt
+    if (elapsed >= 250 && this.trajRefreshTimer == null) {
+      this.lastTrajRefreshAt = now
+      void this.host.refreshTrajectoryIndex()
+      return
+    }
+    if (this.trajRefreshTimer != null) return
+    const wait = Math.max(40, 250 - elapsed)
+    this.trajRefreshTimer = setTimeout(() => {
+      this.trajRefreshTimer = null
+      this.lastTrajRefreshAt = Date.now()
+      if (this.host.wantsTrajectory()) void this.host.refreshTrajectoryIndex()
+    }, wait)
   }
 
   clearBusyReconcileTimer() {
@@ -122,16 +161,13 @@ export class SessionRealtimeController {
   }
 
   ingest(sessionId: string, rawEvent: SessionEvent) {
-    const state = this.host.getState()
-    const existingList = state.sessionId === sessionId ? state.events : []
-    const event = hydrateSessionDeltaEvent(existingList, rawEvent)
-    if (event.type === 'turn/end' || event.type === 'turn/start') {
-      this.applyTurnBusy(sessionId, event.type)
+    if (rawEvent.type === 'turn/end' || rawEvent.type === 'turn/start') {
+      this.applyTurnBusy(sessionId, rawEvent.type)
     }
     const latest = this.host.getState()
     if (latest.sessionId && latest.sessionId !== sessionId) {
       // 其他会话的流式 token / tool 预览不触发全量 GET /api/agents，避免多用户流式输出形成惊群
-      if (event.type === 'assistant/chunk' || (event.type === 'tool/call' && event.partial)) return
+      if (rawEvent.type === 'assistant/chunk' || (rawEvent.type === 'tool/call' && rawEvent.partial)) return
       this.scheduleRefreshSessions()
       return
     }
@@ -142,17 +178,15 @@ export class SessionRealtimeController {
       if (latest.sessionId !== sessionId) return
       if (this.holdPreviousThread) return
     }
-    if (event.type === 'assistant/chunk') {
-      this.ingestChunk(sessionId, event)
-      return
-    }
-    if (event.type === 'tool/call' && event.partial) {
-      this.ingestToolPreview(sessionId, event)
+    if (rawEvent.type === 'assistant/chunk' || (rawEvent.type === 'tool/call' && rawEvent.partial)) {
+      this.pendingStreamEvents.push({ sessionId, event: rawEvent })
+      this.scheduleChunkNotify()
       return
     }
     this.flushChunkFrame()
     const cur = this.host.getState()
     const base = cur.sessionId === sessionId ? cur.events : []
+    const event = hydrateSessionDeltaEvent(base, rawEvent)
     const dropPartialTools =
       event.type === 'step/end' ||
       event.type === 'turn/end' ||
@@ -176,40 +210,75 @@ export class SessionRealtimeController {
     this.host.stashCurrent()
     if (event.type === 'user/message' || event.type === 'turn/end') this.scheduleRecordDetailBump(sessionId)
     // 检查器打开后 trajectoryLive=true：即使 URL 仍是 chat 也要刷新右侧轨迹
-    if (this.host.wantsTrajectory()) void this.host.refreshTrajectoryIndex()
+    if (this.host.wantsTrajectory()) this.scheduleRefreshTrajectoryIndex()
     this.scheduleRefreshSessions()
   }
 
-  private ingestToolPreview(sessionId: string, event: Extract<SessionEvent, { type: 'tool/call' }>) {
-    const cur = this.host.getState()
-    const events = upsertEvent(cur.sessionId === sessionId ? cur.events : [], event)
-    const nodes = patchStreamingToolCall(cur.nodes, event) ?? this.host.buildNodes(events)
-    this.host.setStateSilent({
-      ...cur,
-      sessionId,
-      events,
-      nodes,
-      error: undefined,
-    })
-    this.scheduleChunkNotify()
-  }
+  flushPendingStreamEvents(): boolean {
+    if (!this.pendingStreamEvents.length) return false
+    const batch = this.pendingStreamEvents
+    this.pendingStreamEvents = []
 
-  private ingestChunk(sessionId: string, event: Extract<SessionEvent, { type: 'assistant/chunk' }>) {
     const cur = this.host.getState()
-    const events = upsertEvent(cur.sessionId === sessionId ? cur.events : [], event)
-    const chunk = events.at(-1)
-    const nodes =
-      chunk?.type === 'assistant/chunk'
-        ? patchStreamingNodes(cur.nodes, chunk)
-        : this.host.buildNodes(events)
+    let currentSessionId = cur.sessionId
+    let events: SessionEvent[] | null = null
+    let nodes = cur.nodes
+    let dirty = false
+
+    for (let i = 0; i < batch.length; i += 1) {
+      const { sessionId, event: raw } = batch[i]!
+      if (currentSessionId && currentSessionId !== sessionId) continue
+      if (events === null) {
+        events = currentSessionId === sessionId ? cur.events : []
+        currentSessionId = sessionId
+      }
+      if (raw.type === 'assistant/chunk') {
+        let mergedText = raw.text
+        let lastTs = raw.ts
+        const isReasoning = raw.channel === 'reasoning'
+        while (i + 1 < batch.length) {
+          const next = batch[i + 1]!
+          if (
+            next.sessionId === sessionId &&
+            next.event.type === 'assistant/chunk' &&
+            (next.event.channel === 'reasoning') === isReasoning
+          ) {
+            mergedText += next.event.text
+            lastTs = next.event.ts
+            i += 1
+          } else {
+            break
+          }
+        }
+        const coalesced: Extract<SessionEvent, { type: 'assistant/chunk' }> = {
+          ...raw,
+          text: mergedText,
+          ts: lastTs,
+        }
+        events = upsertEvent(events, coalesced)
+        const tail = events.at(-1)
+        nodes =
+          tail?.type === 'assistant/chunk'
+            ? patchStreamingNodes(nodes, tail)
+            : this.host.buildNodes(events)
+        dirty = true
+      } else if (raw.type === 'tool/call' && raw.partial) {
+        const hydrated = hydrateSessionDeltaEvent(events, raw) as Extract<SessionEvent, { type: 'tool/call' }>
+        events = upsertEvent(events, hydrated)
+        nodes = patchStreamingToolCall(nodes, hydrated) ?? this.host.buildNodes(events)
+        dirty = true
+      }
+    }
+
+    if (!dirty || events === null) return false
     this.host.setStateSilent({
       ...cur,
-      sessionId,
+      sessionId: currentSessionId,
       events,
       nodes,
       error: undefined,
     })
-    this.scheduleChunkNotify()
+    return true
   }
 
   private scheduleChunkNotify() {
@@ -220,16 +289,19 @@ export class SessionRealtimeController {
         : (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0) as unknown as number
     this.chunkRaf = schedule(() => {
       this.chunkRaf = null
-      this.host.notifyListeners()
+      if (this.flushPendingStreamEvents()) {
+        this.host.notifyListeners()
+      }
     }) as number
   }
 
   private flushChunkFrame() {
-    if (this.chunkRaf == null) return
-    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.chunkRaf)
-    else clearTimeout(this.chunkRaf)
-    this.chunkRaf = null
-    this.host.notifyListeners()
+    const hadRaf = this.chunkRaf != null
+    this.cancelChunkFrame()
+    const applied = this.flushPendingStreamEvents()
+    if (hadRaf || applied) {
+      this.host.notifyListeners()
+    }
   }
 
   setAgentStatus(status: 'idle' | 'running', step?: number, sessionId?: string) {

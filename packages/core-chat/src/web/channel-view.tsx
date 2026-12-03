@@ -386,7 +386,7 @@ export const ChannelStage = memo(function ChannelStage({
   const activeTraceId = embed ? embedTraceId : searchParams.get('trace') || null
   const detail = useChannelStore((s) => s.details[channelId])
   const activeThread = useChannelStore((s) => (activeThreadRootId ? s.threads[activeThreadRootId] : undefined))
-  const activeTraceRun = useChannelStore((s) => (activeTraceId ? s.runs[activeTraceId] : undefined))
+  const activeTraceAgentName = useChannelStore((s) => (activeTraceId ? s.runs[activeTraceId]?.agentName : undefined))
   const typingUsersRaw = useChannelStore((s) => s.typingByChannel[channelId])
   const workspaceProfile = useWorkspaceProfile()
   const { resolveAvatar, isOnline } = useLiveWorkspaceAvatars()
@@ -934,9 +934,15 @@ export const ChannelStage = memo(function ChannelStage({
     }
   }, [])
 
+  const editingDraftRef = useRef(editingDraft)
+  const handleEditingDraftChange = useCallback((next: string) => {
+    editingDraftRef.current = next
+    setEditingDraft(next)
+  }, [])
+
   const commitEditMessage = useCallback(
     async (msgId: string) => {
-      const next = editingDraft.trim()
+      const next = editingDraftRef.current.trim()
       if (!next || savingEdit) return
       setSavingEdit(true)
       setError('')
@@ -944,13 +950,13 @@ export const ChannelStage = memo(function ChannelStage({
         async () => {
           await editChannelMessage(channelId, msgId, next)
           setEditingMsgId(null)
-          setEditingDraft('')
+          handleEditingDraftChange('')
         },
         () => setSavingEdit(false),
         (err) => setError(err instanceof Error ? err.message : String(err)),
       )
     },
-    [channelId, editingDraft, savingEdit],
+    [channelId, handleEditingDraftChange, savingEdit],
   )
 
   const handleRecallMessage = useCallback(
@@ -1299,7 +1305,7 @@ export const ChannelStage = memo(function ChannelStage({
                   >
                     <CpuChipIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" aria-hidden />
                     <span className="truncate">
-                      {activeTraceRun?.agentName ? `执行详情 · ${activeTraceRun.agentName}` : '执行详情'}
+                      {activeTraceAgentName ? `执行详情 · ${activeTraceAgentName}` : '执行详情'}
                     </span>
                   </span>
                 ) : null}
@@ -1675,7 +1681,7 @@ export const ChannelStage = memo(function ChannelStage({
                   onOpenTrace={openTrace}
                   onAgentClick={handleAgentClick}
                   onApproval={handleApproval}
-                  onEditingDraftChange={setEditingDraft}
+                  onEditingDraftChange={handleEditingDraftChange}
                   onCancelEdit={handleCancelEdit}
                   onCommitEdit={commitEditMessage}
                   onToggleReactPicker={handleToggleReactPicker}
@@ -2003,7 +2009,7 @@ export const ChannelStage = memo(function ChannelStage({
                     onClick={() => {
                       setMsgMenu(null)
                       setEditingMsgId(targetMsg.id)
-                      setEditingDraft(targetMsg.text)
+                      handleEditingDraftChange(targetMsg.text)
                     }}
                   >
                     <PencilSquareIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
