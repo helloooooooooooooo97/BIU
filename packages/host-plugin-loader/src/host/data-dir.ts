@@ -59,12 +59,15 @@ export {
 export {
   liveAssetNames,
   gcCasAssets,
+  gcCasAssetsAsync,
   previewGcCasAssets,
+  previewGcCasAssetsAsync,
   listGcCandidates,
   ASSET_GC_GRACE_MS,
   ASSET_GC_CANDIDATE_MS,
   ASSET_GC_INTERVAL_MS,
   workspaceFromSqlite,
+  type GcAssetsOptions,
 } from './gc-assets.ts'
 export { copyReferencedEditorAssets } from './pack-editor-assets.ts'
 import { adoptTwoSqlite } from './sqlite-two.ts'

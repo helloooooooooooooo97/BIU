@@ -67,6 +67,20 @@ function allConfiguredNames() {
       if (item.web) names.add(splitPackageRef(item.web).name)
     }
   }
+  const base = join(root, 'packages')
+  if (existsSync(base)) {
+    for (const dir of readdirSync(base)) {
+      if (!dir.startsWith('host-drivers-')) continue
+      const pkgFile = join(base, dir, 'package.json')
+      if (!existsSync(pkgFile)) continue
+      try {
+        const pkg = JSON.parse(readFileSync(pkgFile, 'utf8'))
+        if (pkg.name) names.add(pkg.name)
+      } catch {
+        /* skip */
+      }
+    }
+  }
   return names
 }
 
