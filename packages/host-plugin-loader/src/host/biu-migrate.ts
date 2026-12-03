@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node
 import { basename, dirname, join } from 'node:path'
 import { openPooledSqlite, sharedSqlitePoolStats, closeAllSharedSqliteConnections } from './sqlite-pool.ts'
 import { assertSqliteVersion, getSchemaVersion, isEmptyDatabase, quoteSqlitePath, setSchemaVersion } from './sqlite-open.ts'
-import { CREATE_ACCESS_REQUESTS_SQL, CREATE_CORE_SQL, CREATE_PAGE_REVISIONS_SQL, CREATE_PLUGIN_PUBLIC_SQL, CREATE_PLUGIN_VERSION_STATE_SQL, CREATE_RESOURCE_ACTIVATIONS_SQL, LATEST_BIU_SCHEMA, createLatestSchema, dropLegacyEditorColumns, ensureChannelsSchema, ensureConcurrencyPerfIndexes, ensureEditorBlockStorageSchema, ensurePagesPerfIndexes, hasRequiredAssetTables, markBiuAssetSchemaReady, rebuildPageBlockCollectionKeys, tableColumnNames, tableNames } from './biu-schema.ts'
+import { CREATE_ACCESS_REQUESTS_SQL, CREATE_CORE_SQL, CREATE_NOTICES_AND_CONTENT_TURNS_SQL, CREATE_PAGE_REVISIONS_SQL, CREATE_PLUGIN_PUBLIC_SQL, CREATE_PLUGIN_VERSION_STATE_SQL, CREATE_RESOURCE_ACTIVATIONS_SQL, LATEST_BIU_SCHEMA, createLatestSchema, dropLegacyEditorColumns, ensureChannelsSchema, ensureConcurrencyPerfIndexes, ensureEditorBlockStorageSchema, ensurePagesPerfIndexes, hasRequiredAssetTables, markBiuAssetSchemaReady, rebuildPageBlockCollectionKeys, tableColumnNames, tableNames } from './biu-schema.ts'
 import { copyLegacyBodies, rebuildContentRefs } from './editor-content.ts'
 import { parseFrontmatterBody } from './gc-assets.ts'
 
@@ -2165,6 +2165,9 @@ export const BIU_MIGRATIONS: Migration[] = [
   } },
   { version: 73, module: 'core', name: 'concurrency_perf_indexes_v2', up: (db) => {
     ensureConcurrencyPerfIndexes(db)
+  } },
+  { version: 74, module: 'core', name: 'notices_and_content_turns_sqlite', up: (db) => {
+    db.exec(CREATE_NOTICES_AND_CONTENT_TURNS_SQL)
   } },
 ]
 
