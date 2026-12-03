@@ -120,3 +120,49 @@ export function WorkspaceAvatar({
     </svg>
   )
 }
+
+/**
+ * 与官网博客署名「BIU 团队」头像（site-article-avatar + BrandMark BRAND_DEFAULT）同源：
+ * 白色圆形底 + 居中的 70% 深海配色 2:1:1 BIU 品牌标记（r = 191.8 / 580 * 100 ≈ 33.07）。
+ */
+const OFFICIAL_AVATAR_MARK_R = 33.07
+
+export function BiuOfficialAvatar({
+  size = 18,
+  className,
+  'data-testid': testId,
+}: {
+  size?: number
+  className?: string
+  'data-testid'?: string
+}) {
+  const rawId = useId()
+  const clipId = `biu-official-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`
+  const [c0, c1, c2] = WORKSPACE_AVATAR_PRESETS[0]!.colors
+
+  return (
+    <svg
+      viewBox="0 0 100 100"
+      width={size}
+      height={size}
+      className={className}
+      aria-hidden="true"
+      data-testid={testId}
+      data-biu-official-avatar="brand-mark"
+    >
+      <defs>
+        <clipPath id={clipId}>
+          <circle cx="50" cy="50" r={OFFICIAL_AVATAR_MARK_R} />
+        </clipPath>
+      </defs>
+      <circle cx="50" cy="50" r="50" fill="#ffffff" />
+      <g clipPath={`url(#${clipId})`}>
+        <g transform={AVATAR_ROTATE}>
+          <rect x="-10" y="-10" width="120" height="120" fill={c2} />
+          <polygon points={AVATAR_B_TOP_POINTS} fill={c0} />
+          <rect x="50" y="-10" width="60" height="60" fill={c1} />
+        </g>
+      </g>
+    </svg>
+  )
+}
