@@ -6,6 +6,7 @@ import { CollabError, id, inviteToken, tokenHash, type Workspace } from './store
 
 export type WorkspaceMemberDeps = {
   revokeMcpForMember: (accountId: string, workspaceId: string, now?: number) => void
+  flushLastSeenUpdates?: () => void
 }
 
 export class WorkspaceMemberStore {
@@ -373,6 +374,7 @@ export class WorkspaceMemberStore {
 
   members(actorId: string, workspaceId: string, now = Date.now()) {
     this.core.requireMember(actorId, workspaceId)
+    this.deps.flushLastSeenUpdates?.()
     const rows = this.db
       .prepare(
         `SELECT a.id,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { checkDistributedRateLimit, SlidingWindowLimiter } from './rate-limit.ts'
+import { checkAuthRateLimit, checkDistributedRateLimit, SlidingWindowLimiter } from './rate-limit.ts'
 
 test('SlidingWindowLimiter blocks bursts and recovers after window expires', () => {
   const limiter = new SlidingWindowLimiter(10_000, 3)
@@ -53,4 +53,63 @@ test('checkDistributedRateLimit delegates to RealtimeBusPort when registered and
     now: 2000,
   })
   assert.equal(second.allowed, false)
+})
+
+test('checkAuthRateLimit allows 200 users behind one corporate NAT IP while blocking single-account brute force and IP floods', async () => {
+  const limiter = new SlidingWindowLimiter(60_000, 20)
+  const corpNatIp = '203.0.113.10'
+  const t0 = 100_000
+
+  // 200 distinct users behind one NAT IP all log in within 1 minute without lockout
+  for (let i = 0; i < 200; i += 1) {
+    const res = await checkAuthRateLimit(undefined, limiter, {
+      action: 'login',
+      ip: corpNatIp,
+      identifier: `user${i}@corp.example.com`,
+      accountMaxAttempts: 20,
+      now: t0 + i,
+    })
+    assert.equal(res.allowed, true, `user ${i} behind shared NAT IP should be allowed`)
+  }
+
+  // Brute-forcing a single account from that IP hits the per-(IP + identifier) limit at attempt 21
+  for (let i = 1; i < 20; i += 1) {
+    const res = await checkAuthRateLimit(undefined, limiter, {
+      action: 'login',
+      ip: corpNatIp,
+      identifier: 'USER0@corp.example.com',
+      accountMaxAttempts: 20,
+      now: t0 + 500 + i,
+    })
+    assert.equal(res.allowed, true)
+  }
+  const blockedAccount = await checkAuthRateLimit(undefined, limiter, {
+    action: 'login',
+    ip: corpNatIp,
+    identifier: 'user0@corp.example.com',
+    accountMaxAttempts: 20,
+    now: t0 + 600,
+  })
+  assert.equal(blockedAccount.allowed, false)
+
+  // Another user on the same corporate NAT IP is still unaffected
+  const otherUser = await checkAuthRateLimit(undefined, limiter, {
+    action: 'login',
+    ip: corpNatIp,
+    identifier: 'user201@corp.example.com',
+    accountMaxAttempts: 20,
+    now: t0 + 601,
+  })
+  assert.equal(otherUser.allowed, true)
+
+  // Exceeding the per-IP ceiling (e.g., custom ipMaxAttempts=230) blocks further requests from that IP
+  const ipFlood = await checkAuthRateLimit(undefined, limiter, {
+    action: 'login',
+    ip: corpNatIp,
+    identifier: 'flood@corp.example.com',
+    accountMaxAttempts: 20,
+    ipMaxAttempts: 220,
+    now: t0 + 602,
+  })
+  assert.equal(ipFlood.allowed, false)
 })

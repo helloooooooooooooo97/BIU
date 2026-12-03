@@ -67,7 +67,13 @@ export class AccountService extends Service implements AccountServicePort {
         ),
       ),
     )
-    ctx.effect(() => () => db.close(), 'host-account.db')
+    ctx.effect(
+      () => () => {
+        this.store.flushLastSeenUpdates()
+        db.close()
+      },
+      'host-account.db',
+    )
   }
 
   /** Exposed for desktop-only plugins (e.g. DesktopCloudBridgeService) sharing the same SQLite handle. */

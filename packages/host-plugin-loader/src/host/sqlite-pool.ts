@@ -4,6 +4,19 @@ import { openSqlite } from './sqlite-open.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
+const SQLITE_RAW_TARGET = Symbol('biu.sqliteRawTarget')
+
+/** Unwraps `wrapPreparedStmtCache` / `wrapSharedHandle` proxies to the underlying `DatabaseSync`. */
+export function unwrapSqliteHandle(db: DatabaseSync): DatabaseSync {
+  let cur: DatabaseSync = db
+  for (let i = 0; i < 8; i++) {
+    const next = (cur as unknown as Record<symbol, DatabaseSync | undefined>)[SQLITE_RAW_TARGET]
+    if (!next || next === cur) break
+    cur = next
+  }
+  return cur
+}
+
 interface SharedPoolEntry {
   key: string
   resolvedPath: string
@@ -59,6 +72,7 @@ export function wrapPreparedStmtCache(raw: DatabaseSync, maxStmts = MAX_SHARED_S
   const prepare = createStmtPreparer(raw, stmtCache, maxStmts)
   return new Proxy(raw, {
     get(target, prop, receiver) {
+      if (prop === SQLITE_RAW_TARGET) return target
       if (prop === 'prepare') return prepare
       if (prop === 'close') {
         return () => {
@@ -77,6 +91,7 @@ function wrapSharedHandle(entry: SharedPoolEntry): DatabaseSync {
   const prepare = createStmtPreparer(entry.raw, entry.stmtCache, MAX_SHARED_STMTS)
   return new Proxy(entry.raw, {
     get(target, prop, receiver) {
+      if (prop === SQLITE_RAW_TARGET) return target
       if (prop === 'prepare') return prepare
       if (prop === 'close') {
         return () => {

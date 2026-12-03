@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { mkdirSync, writeFileSync, readFileSync, existsSync, mkdtempSync, renameSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DATA_DIR_NAME, LEGACY_DATA_DIR_NAME, LEGACY_PAGE_ROOT, PAGE_DB, PAGE_ROOT, adoptPackedUserData, biuSqlitePath, dataDir, dataHome, dataPath, isOnlineRuntime, migrateDataDir, migrateLegacyPageDir, profilePath, runWithWorkspace } from './data-dir.ts'
+import { DATA_DIR_NAME, LEGACY_DATA_DIR_NAME, LEGACY_PAGE_ROOT, PAGE_DB, PAGE_ROOT, adoptPackedUserData, biuSqlitePath, dataDir, dataHome, dataPath, invalidateDataDirCache, isOnlineRuntime, migrateDataDir, migrateLegacyPageDir, profilePath, runWithWorkspace } from './data-dir.ts'
 import { adoptCasAssets } from './adopt-cas-assets.ts'
 import { hashedAssetName, hashedAssetRel } from './asset-cas.ts'
 
@@ -355,5 +355,29 @@ test('data directory initialization adopts legacy files introduced after warmup'
   assert.equal(dataDir(root), dir)
   assert.equal(readFileSync(join(dir, 'late.txt'), 'utf8'), 'late')
   assert.equal(existsSync(join(root, LEGACY_DATA_DIR_NAME)), false)
+})
+
+test('dataDir skips repeated FS syscalls within BIU_DATA_DIR_REVALIDATE_MS TTL and revalidates after invalidation', () => {
+  const prev = process.env.BIU_DATA_DIR_REVALIDATE_MS
+  const root = mkdtempSync(join(tmpdir(), 'biu-dir-ttl-'))
+  process.env.BIU_DATA_DIR_REVALIDATE_MS = '60000'
+  try {
+    const dir = dataDir(root)
+    // Introduce a legacy dir during TTL window: cached hot-path returns without hitting FS
+    mkdirSync(join(root, LEGACY_DATA_DIR_NAME))
+    writeFileSync(join(root, LEGACY_DATA_DIR_NAME, 'deferred.txt'), 'ok')
+    assert.equal(dataDir(root), dir)
+    assert.equal(biuSqlitePath(root), join(dir, 'biu.sqlite'))
+    assert.equal(existsSync(join(root, LEGACY_DATA_DIR_NAME)), true, 'TTL fast-path must avoid FS checks')
+
+    // Explicit invalidation forces revalidation and adopts the legacy dir
+    invalidateDataDirCache(root)
+    assert.equal(dataDir(root), dir)
+    assert.equal(existsSync(join(root, LEGACY_DATA_DIR_NAME)), false)
+    assert.equal(readFileSync(join(dir, 'deferred.txt'), 'utf8'), 'ok')
+  } finally {
+    if (prev === undefined) delete process.env.BIU_DATA_DIR_REVALIDATE_MS
+    else process.env.BIU_DATA_DIR_REVALIDATE_MS = prev
+  }
 })
 

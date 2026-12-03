@@ -4,6 +4,8 @@ import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ensureBiuAssetSchema } from './biu-schema.ts'
+import { openAndMigrateBiu } from './biu-migrate.ts'
+import { replacePageBlockRefs, upsertAttachmentRow } from './adopt-cas-assets.ts'
 import {
   SQLITE_BUSY_TIMEOUT_MS,
   SQLITE_CACHE_SIZE_KB,
@@ -59,4 +61,56 @@ test('ensureBiuAssetSchema creates attachments and banner tables once', () => {
     ),
     ['attachments', 'banner_gallery', 'block_refs', 'content_refs', 'record_banners'],
   )
+})
+
+test('ensureBiuAssetSchema skips repeat DDL/PRAGMA/UPDATE via WeakSet per handle and after migrate', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-schema-once-'))
+  const rawDb = openSqlite(join(dir, 'raw.sqlite'))
+  const execSqls: string[] = []
+  const trackedDb = new Proxy(rawDb, {
+    get(target, prop, receiver) {
+      if (prop === 'exec') {
+        return (sql: string) => {
+          execSqls.push(sql)
+          return target.exec(sql)
+        }
+      }
+      const val = Reflect.get(target, prop, receiver)
+      return typeof val === 'function' ? val.bind(target) : val
+    },
+  })
+  try {
+    ensureBiuAssetSchema(trackedDb)
+    assert.ok(execSqls.length > 0, 'first call on empty DB should initialize schema')
+    execSqls.length = 0
+    ensureBiuAssetSchema(trackedDb)
+    replacePageBlockRefs(trackedDb, '/pages', 'p1', [{ blockId: 'b1', names: ['hero.png'] }])
+    upsertAttachmentRow(trackedDb, { name: 'hero.png', etag: 'e1', mime: 'image/png', bytes: 12 })
+    assert.equal(execSqls.length, 0, 'subsequent calls on the same handle must execute zero DDL/UPDATE execs')
+  } finally {
+    rawDb.close()
+  }
+
+  // Migrated pooled DB is pre-marked ready so even the first save runs zero DDL
+  const migrated = openAndMigrateBiu(join(dir, 'migrated.sqlite'))
+  const migratedExecs: string[] = []
+  const trackedMigrated = new Proxy(migrated, {
+    get(target, prop, receiver) {
+      if (prop === 'exec') {
+        return (sql: string) => {
+          migratedExecs.push(sql)
+          return target.exec(sql)
+        }
+      }
+      const val = Reflect.get(target, prop, receiver)
+      return typeof val === 'function' ? val.bind(target) : val
+    },
+  })
+  try {
+    ensureBiuAssetSchema(trackedMigrated)
+    replacePageBlockRefs(trackedMigrated, '/pages', 'p2', [{ blockId: 'b2', names: ['pic.png'] }])
+    assert.equal(migratedExecs.length, 0, 'openAndMigrateBiu handle must skip DDL on first ensureBiuAssetSchema')
+  } finally {
+    migrated.close()
+  }
 })
