@@ -1,7 +1,7 @@
 import type { Context } from 'cordis'
 import { CLOUD_VIRTUAL_ROOT, createCloudFolder, listCloudFolders } from '@biu/host-plugin-loader/cloud-folders'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
-import { getAccountPort } from '@biu/host-plugin-loader/ports'
+import { getAccountPort, getBlobPort } from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import { estimateTokens, liftToolImages } from '@biu/host-sessions'
 import { persistDroppedFile, persistPastedImages, readArtifactFile, withPastedImagePicks } from '@biu/host-sessions/artifacts'
@@ -464,11 +464,16 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     const record = await requireWritableSession(route.params.id, route)
     if (!record) return
     try {
-      const saved = await persistDroppedFile(route.params.id, {
-        name: String(route.query.get('name') ?? '').trim(),
-        mime: String(route.req.headers['content-type'] ?? ''),
-        data: await route.bytes(),
-      })
+      const saved = await persistDroppedFile(
+        route.params.id,
+        {
+          name: String(route.query.get('name') ?? '').trim(),
+          mime: String(route.req.headers['content-type'] ?? ''),
+          data: await route.bytes(),
+        },
+        undefined,
+        getBlobPort(ctx),
+      )
       route.send(200, saved)
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
@@ -479,7 +484,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
   ctx.http.route('GET', '/api/agents/:id/artifacts/:name', async (route) => {
     const record = await visibleSession(route.params.id)
     if (!record) return route.send(404, { error: 'unknown session' })
-    const file = await readArtifactFile(route.params.id, route.params.name)
+    const file = await readArtifactFile(route.params.id, route.params.name, undefined, getBlobPort(ctx))
     if (!file) return route.send(404, { error: 'unknown artifact' })
     await sendBinaryResponse(route, {
       data: file.data,
@@ -522,7 +527,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     route.send(200, {
       id: record.id,
       seq,
-      messages: await liftToolImages(buildRequestMessages(record.events, seq), record.id),
+      messages: await liftToolImages(buildRequestMessages(record.events, seq), record.id, { blob: getBlobPort(ctx) }),
       toolsTokens: toolsSchemaTokens,
     })
   })
@@ -647,7 +652,7 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     let text = payload.text ?? ''
     if (incomingImages.length) {
       try {
-        images = await persistPastedImages(route.params.id, incomingImages)
+        images = await persistPastedImages(route.params.id, incomingImages, undefined, getBlobPort(ctx))
         text = withPastedImagePicks(text, images)
       } catch {
         return route.send(400, { error: '粘贴的图片未能保存到本地，请重试' })

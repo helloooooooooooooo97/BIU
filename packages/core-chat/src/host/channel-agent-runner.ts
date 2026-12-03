@@ -7,6 +7,7 @@ import {
   type LlmMessage,
 } from '@biu/host-llm'
 import { runWithAccount, runWithActorContext, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
+import { getBlobPort } from '@biu/host-plugin-loader/ports'
 import { liftToolImages } from '@biu/host-sessions'
 import { runWithSession } from '@biu/host-sessions/scope'
 import { runWithToolPolicy, type AgentToolMode } from '@biu/host-tools'
@@ -609,7 +610,7 @@ export class ChannelAgentRunner {
               content: [{ type: 'text', text: detail }, ...directParts],
             }
           } else {
-            const lifted = await liftToolImages([toolMsg], job.agentId)
+            const lifted = await liftToolImages([toolMsg], job.agentId, { blob: getBlobPort(this.access.ctx) })
             if (lifted[0]) toolMsg = lifted[0]
           }
         }

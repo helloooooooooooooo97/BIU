@@ -1,4 +1,4 @@
-import { getChatPort } from '@biu/host-plugin-loader/ports'
+import { getBlobPort, getChatPort } from '@biu/host-plugin-loader/ports'
 import { Service, type Context } from 'cordis'
 import { hostCtxBudget } from '@biu/host-plugin-loader/env'
 import { currentAccountId, currentActorContext, runWithActorContext } from '@biu/host-plugin-loader/data-dir'
@@ -106,7 +106,9 @@ export class AgentLoop implements AgentRunner {
     } else if (kind === 'orphan-tools') {
       const healed = await session.healOpenLog(this.sessionId)
       if (!healed) return { kind: 'fail', detail: String(error) }
-      const lifted = await liftToolImages(session.deriveMessages(this.sessionId), this.sessionId)
+      const lifted = await liftToolImages(session.deriveMessages(this.sessionId), this.sessionId, {
+        blob: getBlobPort(this.ctx),
+      })
       const budget = this.resolveCtxBudget()
       next = budget > 0 ? applyContextBudget(lifted, budget) : lifted
     } else {
@@ -375,7 +377,7 @@ export class AgentLoop implements AgentRunner {
       const omitSeqs = (await session.get(this.sessionId))?.config?.omitImageSeqs
       const rawMessages = skipImages && !omitSeqs?.length
         ? omitImageContent(derived)
-        : await liftToolImages(derived, this.sessionId, { skipSeqs: omitSeqs })
+        : await liftToolImages(derived, this.sessionId, { skipSeqs: omitSeqs, blob: getBlobPort(this.ctx) })
       if (this.signal.aborted) {
         await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
         throw new Error('cancelled')

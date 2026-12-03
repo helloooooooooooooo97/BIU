@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { Context } from 'cordis'
+import { Context, Service } from 'cordis'
+import type { BlobStorePort } from '@biu/host-plugin-loader/ports'
+import { artifactsDir } from '@biu/host-sessions/artifacts'
 import * as sessionStore from '@biu/host-session-store'
 import * as sessions from '@biu/host-sessions'
 import { persistPastedImages } from '@biu/host-sessions/artifacts'
@@ -775,6 +777,132 @@ test('persisted pasted image artifact URL is hydrated to data URL for llm.chat w
     const userEvent = (await ctx.sessions.require(sessionId)).events.find((e) => e.type === 'user/message')
     assert.equal(userEvent?.type, 'user/message')
     assert.equal(userEvent?.type === 'user/message' && userEvent.images?.[0]?.url, saved[0]?.url)
+  } finally {
+    process.chdir(prevCwd)
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('AgentLoop passes mounted BlobStorePort into liftToolImages on normal steps and orphan-tools recovery', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'biu-loop-blob-'))
+  const prevCwd = process.cwd()
+  process.chdir(base)
+  try {
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    const expectedDataUrl = `data:image/png;base64,${tinyPng.toString('base64')}`
+
+    const mountMemoryBlob = (ctx: Context, sessionId: string) => {
+      const expectedRoot = artifactsDir(sessionId)
+      const getCalls: Array<{ key: string; rootDir?: string }> = []
+      class MemoryBlob extends Service implements BlobStorePort {
+        readonly driver = 'memory-test'
+        constructor(c: Context) {
+          super(c, 'blob')
+        }
+        async put() { return { key: '', size: 0 } }
+        async get(key: string, opts?: { rootDir?: string }) {
+          getCalls.push({ key, rootDir: opts?.rootDir })
+          if (key === 'snap.png' && opts?.rootDir === expectedRoot) return tinyPng
+          return null
+        }
+        async head() { return null }
+        async delete() { return false }
+        async list() { return [] }
+        async putCas() { return { hash: '', name: '', size: 0 } }
+        async getCas() { return null }
+        signAssetTicket() { return { uid: '', ws: '', exp: 0, sig: '' } }
+        verifyAssetTicket() { return null }
+        resolveDownloadUrl(name: string) { return name }
+      }
+      new MemoryBlob(ctx)
+      return { getCalls, expectedRoot }
+    }
+
+    // 1. Normal step liftToolImages uses BlobStorePort
+    {
+      const { ctx, sessionId } = await spine()
+      const { getCalls, expectedRoot } = mountMemoryBlob(ctx, sessionId)
+      ctx.tools.register({
+        name: 'snap',
+        description: 'snap',
+        parameters: { type: 'object', properties: {} },
+        execute: () => ({ artifacts: [{ name: 'snap.png', mime: 'image/png' }] }),
+      })
+      let callIdx = 0
+      let liftedUrls: string[] = []
+      const llm: LlmClient = {
+        async chat(messages) {
+          callIdx += 1
+          if (callIdx === 1) {
+            return { content: '', toolCalls: [{ id: 'tc-1', name: 'snap', arguments: '{}' }] }
+          }
+          liftedUrls = messages
+            .filter((m) => m.role === 'tool' && Array.isArray(m.content))
+            .flatMap((m) =>
+              (m.content as Array<{ type: string; image_url?: { url: string } }>)
+                .filter((p) => p.type === 'image_url')
+                .map((p) => p.image_url!.url),
+            )
+          return { content: 'saw snap', toolCalls: [] }
+        },
+      }
+      const loop = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+      const turn = await loop.run([{ kind: 'wake', text: 'take snap' }])
+      assert.equal(turn.text, 'saw snap')
+      assert.deepEqual(liftedUrls, [expectedDataUrl])
+      assert.ok(getCalls.some((c) => c.key === 'snap.png' && c.rootDir === expectedRoot))
+    }
+
+    // 2. Orphan-tools recovery liftToolImages uses BlobStorePort
+    {
+      const { ctx, sessionId } = await spine()
+      const { getCalls, expectedRoot } = mountMemoryBlob(ctx, sessionId)
+      // Pre-seed a completed tool result referencing snap.png plus an orphan tool/call so healOpenLog triggers
+      await ctx.sessions.append(sessionId, { type: 'user/message', text: 'prev', kind: 'wake' })
+      await ctx.sessions.append(sessionId, {
+        type: 'assistant/message',
+        text: '',
+        tool_calls: [
+          { id: 'tc-ok', name: 'snap', arguments: '{}' },
+          { id: 'tc-orphan', name: 'snap', arguments: '{}' },
+        ],
+      })
+      await ctx.sessions.append(sessionId, {
+        type: 'tool/result',
+        id: 'tc-ok',
+        name: 'snap',
+        ok: true,
+        detail: JSON.stringify({ artifacts: [{ name: 'snap.png', mime: 'image/png' }] }),
+      })
+
+      let attempt = 0
+      let recoveredUrls: string[] = []
+      const llm: LlmClient = {
+        async chat(messages) {
+          attempt += 1
+          if (attempt === 1) {
+            throw new Error("400 An assistant message with 'tool_calls' must be followed by tool messages")
+          }
+          recoveredUrls = messages
+            .filter((m) => m.role === 'tool' && Array.isArray(m.content))
+            .flatMap((m) =>
+              (m.content as Array<{ type: string; image_url?: { url: string } }>)
+                .filter((p) => p.type === 'image_url')
+                .map((p) => p.image_url!.url),
+            )
+          return { content: 'recovered', toolCalls: [] }
+        },
+      }
+      const loop = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
+      const turn = await loop.run([{ kind: 'wake', text: 'continue' }])
+      assert.equal(turn.text, 'recovered')
+      assert.equal(attempt, 2)
+      assert.deepEqual(recoveredUrls, [expectedDataUrl])
+      assert.ok(getCalls.filter((c) => c.key === 'snap.png' && c.rootDir === expectedRoot).length >= 2)
+    }
   } finally {
     process.chdir(prevCwd)
     await rm(base, { recursive: true, force: true })
