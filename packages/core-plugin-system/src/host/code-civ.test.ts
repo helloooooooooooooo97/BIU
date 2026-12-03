@@ -1,0 +1,901 @@
+// @vitest-environment node
+import { afterAll, beforeAll, test } from 'vitest'
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { Context, type Plugin } from 'cordis'
+import { DatabaseService } from '../../../core-file-system/src/host/index.ts'
+import { tagsCollection } from '../../../core-file-system/src/host/tags-collection.ts'
+import { wrapStorePlugin } from '../../../host-hub/src/host/store-context.ts'
+import { REQUIRED_RECORD_FIELDS } from '@biu/type-file-system'
+import { PluginStoreService } from './store.ts'
+import type { HttpRouteLike } from '../../../../.plugin-dev/code-civ/host/db-types.ts'
+import {
+  CIV_TAG_IDS,
+  createDefaultCivConfig,
+  hexDistance,
+  hexKey,
+  type CivWorldSnapshot,
+  type HexCoord,
+  type RdEdge,
+  type RdNode,
+} from '../../../../.plugin-dev/code-civ/shared/types.ts'
+import { buildCivHexLayout, findHexPath } from '../../../../.plugin-dev/code-civ/host/hex-layout.ts'
+import {
+  HEX_RADIUS,
+  HexBatch,
+  axialToWorld,
+  worldToAxial,
+} from '../../../../.plugin-dev/code-civ/web/hex-engine.ts'
+import {
+  buildCivDynamicScene,
+  buildCivStaticScene,
+} from '../../../../.plugin-dev/code-civ/web/civ-scene.ts'
+
+type RegisteredTool = {
+  name: string
+  description: string
+  parameters: Record<string, unknown>
+  execute: (args: Record<string, unknown>) => Promise<unknown>
+}
+
+function createPagesCollection() {
+  let seq = 0
+  const rows = new Map<string, Record<string, unknown>>()
+  return {
+    rows,
+    spec: {
+      id: 'pages',
+      path: '/pages',
+      label: '页面',
+      schema: {
+        builtins: ['tag', 'audit'] as const,
+        contentField: 'body',
+        fields: {
+          ...REQUIRED_RECORD_FIELDS,
+          title: { type: 'string' as const, label: '标题', writable: true },
+        },
+      },
+      records: { create: true, update: true, delete: false },
+      list: (query?: { ids?: string[] }) => {
+        if (query?.ids) return query.ids.map((id) => rows.get(id)).filter(Boolean) as { id: string }[]
+        return [...rows.values()] as { id: string }[]
+      },
+      get: (id: string) => rows.get(id) as { id: string } | undefined,
+      create: (items: Array<Record<string, unknown>>) =>
+        items.map((item) => {
+          const id = String(item.id ?? `p-${++seq}`)
+          const rec = { ...item, id, title: String(item.title ?? '未命名页面') }
+          rows.set(id, rec)
+          return rec as { id: string }
+        }),
+      update: (id: string, patch: Record<string, unknown>) => {
+        const prev = rows.get(id)
+        if (!prev) throw new Error(`missing page ${id}`)
+        const next = { ...prev, ...patch, id }
+        rows.set(id, next)
+        return next as { id: string }
+      },
+    },
+  }
+}
+
+function createSettingsCollection() {
+  const rows = new Map<string, Record<string, unknown>>()
+  return {
+    rows,
+    spec: {
+      id: 'settings',
+      path: '/settings',
+      label: '设置',
+      schema: {
+        builtins: [] as const,
+        fields: {
+          ...REQUIRED_RECORD_FIELDS,
+          key: { type: 'string' as const, writable: true },
+          title: { type: 'string' as const, writable: true },
+          value: { type: 'string' as const, writable: true },
+        },
+      },
+      records: { create: true, update: true, delete: false },
+      list: () => [...rows.values()] as { id: string }[],
+      get: (id: string) => rows.get(id) as { id: string } | undefined,
+      create: (items: Array<Record<string, unknown>>) =>
+        items.map((item) => {
+          const id = String(item.id ?? item.key ?? `s-${rows.size + 1}`)
+          const rec = { ...item, id }
+          rows.set(id, rec)
+          return rec as { id: string }
+        }),
+      update: (id: string, patch: Record<string, unknown>) => {
+        const prev = rows.get(id)
+        if (!prev) throw new Error(`missing setting ${id}`)
+        const next = { ...prev, ...patch, id }
+        rows.set(id, next)
+        return next as { id: string }
+      },
+    },
+  }
+}
+
+function createAgentsCollection(options?: {
+  initial?: Array<{ id: string; title: string; busy: boolean }>
+  allowCreate?: boolean
+}) {
+  let seq = 0
+  const rows: Array<{ id: string; title: string; busy: boolean; systemPrompt?: string }> = [
+    ...(options?.initial ?? []),
+  ]
+  const sent: Array<{ sessionId: string; text: string; wait: unknown }> = []
+  const allowCreate = options?.allowCreate ?? true
+
+  return {
+    rows,
+    sent,
+    spec: {
+      id: 'agents',
+      path: '/agents',
+      label: '代理',
+      schema: {
+        builtins: [] as const,
+        fields: {
+          ...REQUIRED_RECORD_FIELDS,
+          title: { type: 'string' as const, writable: true },
+          emoji: { type: 'string' as const, writable: true },
+          systemPrompt: { type: 'string' as const, writable: true },
+          projectPath: { type: 'string' as const, writable: true },
+          busy: { type: 'boolean' as const },
+        },
+      },
+      records: { create: allowCreate, update: false },
+      list: () => rows,
+      get: (id: string) => rows.find((r) => r.id === id),
+      ...(allowCreate
+        ? {
+            create: (items: Array<Record<string, unknown>>) =>
+              items.map((item) => {
+                const id = `civ-agent-${++seq}`
+                const rec = {
+                  id,
+                  title: String(item.title ?? id),
+                  busy: false,
+                  systemPrompt: typeof item.systemPrompt === 'string' ? item.systemPrompt : undefined,
+                }
+                rows.push(rec)
+                return rec
+              }),
+          }
+        : {}),
+      actions: [
+        {
+          id: 'send',
+          label: '发消息',
+          for: 'agent' as const,
+          placement: [] as const,
+          run: async (id: string, _rec: Record<string, unknown>, args?: Record<string, unknown>) => {
+            sent.push({ sessionId: id, text: String(args?.text ?? ''), wait: args?.wait })
+            return { ok: true, sessionId: id, queued: true, wait: false }
+          },
+        },
+        {
+          id: 'progress',
+          label: '读取进度',
+          for: 'agent' as const,
+          placement: [] as const,
+          run: async () => ({}),
+        },
+      ],
+    },
+  }
+}
+
+async function callRoute(
+  routes: Map<string, (route: HttpRouteLike) => Promise<void> | void>,
+  key: string,
+  opts?: { query?: string; body?: unknown; workspaceId?: string },
+) {
+  const handler = routes.get(key)
+  assert.ok(handler, `missing route ${key}`)
+  let status = 0
+  let response: unknown = null
+  await handler({
+    query: new URLSearchParams(opts?.query ?? ''),
+    params: {},
+    req: { headers: opts?.workspaceId ? { 'x-biu-workspace': opts.workspaceId } : {} },
+    json: async <T = unknown>() => (opts?.body ?? {}) as T,
+    send: (s, b) => {
+      status = s
+      response = b
+    },
+  })
+  return { status, body: response as Record<string, unknown> }
+}
+
+let sharedPackRoot = ''
+let sharedPluginDir = ''
+let sharedPackedId = ''
+let sharedHostMod: Plugin | null = null
+
+beforeAll(async () => {
+  sharedPackRoot = await mkdtemp(join(tmpdir(), 'biu-code-civ-pack-'))
+  sharedPluginDir = join(sharedPackRoot, '.plugin')
+  const packCtx = new Context()
+  const store = new PluginStoreService(
+    packCtx,
+    sharedPluginDir,
+    join(sharedPackRoot, 'store.json'),
+    resolve(import.meta.dirname, '../../../../.plugin-dev'),
+  ).open()
+  const packed = await store.pack('code-civ')
+  sharedPackedId = packed.id
+  const hostFile = join(sharedPluginDir, 'code-civ', 'host.js')
+  sharedHostMod = (await import(`${pathToFileURL(hostFile).href}?t=${Date.now()}`)) as Plugin
+}, 30_000)
+
+afterAll(async () => {
+  if (sharedPackRoot) {
+    await rm(sharedPackRoot, { recursive: true, force: true })
+  }
+})
+
+async function mountPackedCodeCiv(options?: {
+  initialAgents?: Array<{ id: string; title: string; busy: boolean }>
+  allowAgentCreate?: boolean
+}) {
+  assert.ok(sharedHostMod, 'packed code-civ host module should be loaded')
+  const tempRoot = await mkdtemp(join(tmpdir(), 'biu-code-civ-e2e-'))
+  const ctx = new Context()
+  const db = new DatabaseService(ctx)
+  const pages = createPagesCollection()
+  const settings = createSettingsCollection()
+  const agents = createAgentsCollection({
+    initial: options?.initialAgents,
+    allowCreate: options?.allowAgentCreate ?? true,
+  })
+
+  db.register(pages.spec as never)
+  db.register(settings.spec as never)
+  db.register(tagsCollection(db.tags, () => [{ id: 'pages', path: '/pages', label: '页面' }]))
+  db.register(agents.spec as never)
+
+  const scopes: Array<{ collection: string; id: string; scope: string }> = []
+  const origRemember = db.rememberScope.bind(db)
+  db.rememberScope = (collection, recordId, scope) => {
+    scopes.push({ collection, id: recordId, scope })
+    origRemember(collection, recordId, scope)
+  }
+
+  const routes = new Map<string, (route: HttpRouteLike) => Promise<void> | void>()
+  const registeredTools = new Map<string, RegisteredTool>()
+  ;(ctx as unknown as { provide: (name: string, val: unknown) => void }).provide('http', {
+    route: (method: string, path: string, handler: (route: HttpRouteLike) => Promise<void> | void) => {
+      routes.set(`${method} ${path}`, handler)
+    },
+    broadcast: () => {},
+  })
+  ;(ctx as unknown as { provide: (name: string, val: unknown) => void }).provide('tools', {
+    register: (tool: RegisteredTool) => {
+      registeredTools.set(tool.name, tool)
+    },
+    annotate: () => {},
+  })
+  ;(ctx as unknown as { provide: (name: string, val: unknown) => void }).provide('hub', {
+    snapshot: () => ({ plugins: [] }),
+    adopt: async () => {},
+    drop: async () => {},
+  })
+
+  await ctx.plugin(wrapStorePlugin(sharedHostMod, 'code-civ'))
+
+  return {
+    tempRoot,
+    pluginDir: sharedPluginDir,
+    packed: { id: sharedPackedId },
+    ctx,
+    db,
+    pages,
+    settings,
+    agents,
+    scopes,
+    routes,
+    registeredTools,
+    cleanup: async () => {
+      await rm(tempRoot, { recursive: true, force: true })
+    },
+  }
+}
+
+test('1. Pack & Sandbox Mount + 5 Native Super-Tags Bootstrap', async () => {
+  const env = await mountPackedCodeCiv()
+  try {
+    assert.equal(env.packed.id, 'code-civ')
+    const manifest = JSON.parse(
+      await readFile(join(env.pluginDir, 'code-civ', 'manifest.json'), 'utf8'),
+    ) as { id: string; name: string; contributes?: { tab?: boolean } }
+    assert.equal(manifest.id, 'code-civ')
+    assert.equal(manifest.name, '文明：代码')
+    assert.equal(manifest.contributes?.tab, true)
+    const webBundle = await stat(join(env.pluginDir, 'code-civ', 'web.js'))
+    assert.ok(webBundle.size > 0, 'expected packed web.js bundle')
+
+    assert.ok(env.registeredTools.has('civ_run_gate'), 'expected civ_run_gate tool registered')
+
+    // Emit database/change safely inside StoreCapability sandbox (must not throw)
+    ;(env.ctx.emit as (name: string, ...args: unknown[]) => void)('database/change', '/pages')
+    await new Promise((r) => setTimeout(r, 40))
+
+    // GET /api/code-civ/state?bootstrap=1 creates all 5 super-tags with ref/multi-ref/person specs
+    const res = await callRoute(env.routes, 'GET /api/code-civ/state', {
+      query: 'bootstrap=1',
+      workspaceId: 'ws-boot',
+    })
+    assert.equal(res.status, 200)
+    const snapshot = res.body as unknown as CivWorldSnapshot
+    assert.equal(snapshot.config.tags.domainTagId, CIV_TAG_IDS.domain)
+    assert.equal(snapshot.config.tags.milestoneTagId, CIV_TAG_IDS.milestone)
+    assert.equal(snapshot.config.tags.workTagId, CIV_TAG_IDS.work_item)
+    assert.equal(snapshot.config.tags.incidentTagId, CIV_TAG_IDS.incident)
+    assert.equal(snapshot.config.tags.gateTagId, CIV_TAG_IDS.quality_gate)
+
+    // Verify workspace scope remembered for all 5 tags
+    const scopedIds = new Set(
+      env.scopes.filter((s) => s.collection === '/tags' && s.scope === 'workspace').map((s) => s.id),
+    )
+    for (const tagId of Object.values(CIV_TAG_IDS)) {
+      assert.ok(scopedIds.has(tagId), `expected workspace scope for tag ${tagId}`)
+    }
+
+    // Inspect /tags records and assert native ref / multi-ref / person field specs
+    const tagList = await env.db.list('/tags', undefined, { limit: 50, offset: 0 })
+    const byId = new Map((tagList.items ?? []).map((t) => [String(t.id), t]))
+    assert.equal(byId.size, 5)
+
+    const fieldsOf = (id: string) => {
+      const raw = byId.get(id)?.fields
+      if (Array.isArray(raw)) return raw as Array<{ key: string; type: string }>
+      if (typeof raw === 'string') return JSON.parse(raw) as Array<{ key: string; type: string }>
+      return []
+    }
+
+    const domainFields = fieldsOf(CIV_TAG_IDS.domain)
+    assert.ok(domainFields.some((f) => f.key === '负责人' && f.type === 'person'))
+
+    const workFields = fieldsOf(CIV_TAG_IDS.work_item)
+    assert.ok(workFields.some((f) => f.key === '所属模块' && f.type === 'ref'))
+    assert.ok(workFields.some((f) => f.key === '关联里程碑' && f.type === 'ref'))
+    assert.ok(workFields.some((f) => f.key === '前置阻塞' && f.type === 'multi-ref'))
+    assert.ok(workFields.some((f) => f.key === '验收门禁' && f.type === 'multi-ref'))
+    assert.ok(workFields.some((f) => f.key === '负责单位' && f.type === 'person'))
+
+    const incidentFields = fieldsOf(CIV_TAG_IDS.incident)
+    assert.ok(incidentFields.some((f) => f.key === '触发来源' && f.type === 'ref'))
+    assert.ok(incidentFields.some((f) => f.key === '阻塞目标' && f.type === 'multi-ref'))
+    assert.ok(incidentFields.some((f) => f.key === '负责单位' && f.type === 'person'))
+
+    const gateFields = fieldsOf(CIV_TAG_IDS.quality_gate)
+    assert.ok(gateFields.some((f) => f.key === '所属模块' && f.type === 'ref'))
+
+    // Verify /settings persistence record created cleanly for ws-boot without duplicates on update
+    assert.ok(env.settings.rows.has('code-civ.state.ws-boot'))
+    const savedRow = env.settings.rows.get('code-civ.state.ws-boot')
+    assert.equal(savedRow?.key, 'code-civ:state:ws-boot')
+    assert.equal(env.settings.rows.size, 1)
+
+    const cfgRes = await callRoute(env.routes, 'PUT /api/code-civ/config', {
+      workspaceId: 'ws-boot',
+      body: { mode: 'auto', project: { name: '测试文明', cwd: env.tempRoot, defaultCollection: '/pages' } },
+    })
+    assert.equal(cfgRes.status, 200)
+    assert.equal(env.settings.rows.size, 1, 'updating config should update existing /settings row without duplicates')
+    const updatedVal = JSON.parse(String(env.settings.rows.get('code-civ.state.ws-boot')?.value ?? '{}')) as {
+      config?: { mode?: string; project?: { name?: string } }
+    }
+    assert.equal(updatedVal.config?.mode, 'auto')
+    assert.equal(updatedVal.config?.project?.name, '测试文明')
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('2. R&D Knowledge Graph Compilation, ref/multi-ref Edges & Blocking Propagation', async () => {
+  const env = await mountPackedCodeCiv()
+  try {
+    const wsId = 'ws-graph'
+    await callRoute(env.routes, 'GET /api/code-civ/state', { query: 'bootstrap=1', workspaceId: wsId })
+
+    // Create 1 #模块
+    const domRes = await callRoute(env.routes, 'POST /api/code-civ/nodes', {
+      workspaceId: wsId,
+      body: {
+        kind: 'domain',
+        title: '核心引擎',
+        values: { 代码目录: 'packages/core-engine', 城区色系: '钴蓝' },
+      },
+    })
+    assert.equal(domRes.status, 200)
+    const domRecordId = String(domRes.body.recordId)
+    const domNodeId = String(domRes.body.nodeId)
+
+    // Create 1 #里程碑
+    const msRes = await callRoute(env.routes, 'POST /api/code-civ/nodes', {
+      workspaceId: wsId,
+      body: {
+        kind: 'milestone',
+        title: 'v1.0 内核里程碑',
+        values: { 状态: '建设中', 奇观形态: '尖碑' },
+      },
+    })
+    assert.equal(msRes.status, 200)
+    const msRecordId = String(msRes.body.recordId)
+    const msNodeId = String(msRes.body.nodeId)
+
+    // Create 1 #门禁
+    const gateRes = await callRoute(env.routes, 'POST /api/code-civ/nodes', {
+      workspaceId: wsId,
+      body: {
+        kind: 'quality_gate',
+        title: '核心单测门禁',
+        values: {
+          所属模块: domRecordId,
+          指标名: '耗时(ms)',
+          执行命令: `node -e "console.log('CIV_METRIC=50')"`,
+          阈值: 200,
+          最新值: 50,
+          是否达标: true,
+        },
+      },
+    })
+    assert.equal(gateRes.status, 200)
+    const gateRecordId = String(gateRes.body.recordId)
+    const gateNodeId = String(gateRes.body.nodeId)
+
+    // Create 2 #需求 (work1 = done, work2 = active)
+    const work1Res = await callRoute(env.routes, 'POST /api/code-civ/nodes', {
+      workspaceId: wsId,
+      body: {
+        kind: 'work_item',
+        title: '完成基础架构',
+        values: {
+          状态: '已交付',
+          优先级: 'P1',
+          所属模块: domRecordId,
+          关联里程碑: msRecordId,
+          验收门禁: [gateRecordId],
+          进度: 1,
+        },
+      },
+    })
+    assert.equal(work1Res.status, 200)
+
+    const work2Res = await callRoute(env.routes, 'POST /api/code-civ/nodes', {
+      workspaceId: wsId,
+      body: {
+        kind: 'work_item',
+        title: '实现增量调度器',
+        values: {
+          状态: '开发中',
+          优先级: 'P0',
+          所属模块: domRecordId,
+          关联里程碑: msRecordId,
+          验收门禁: [gateRecordId],
+          进度: 0.4,
+        },
+      },
+    })
+    assert.equal(work2Res.status, 200)
+    const work2RecordId = String(work2Res.body.recordId)
+    const work2NodeId = String(work2Res.body.nodeId)
+
+    // Create 1 P0 #缺陷 with 阻塞目标: [work2.recordId] & 触发来源: gate.recordId
+    const incRes = await callRoute(env.routes, 'POST /api/code-civ/nodes', {
+      workspaceId: wsId,
+      body: {
+        kind: 'incident',
+        title: '死锁阻塞主线',
+        values: {
+          状态: '待排查',
+          严重度: 'P0',
+          所属模块: domRecordId,
+          触发来源: gateRecordId,
+          阻塞目标: [work2RecordId],
+          验收门禁: [gateRecordId],
+          失败摘要: '并发写锁未释放',
+        },
+      },
+    })
+    assert.equal(incRes.status, 200)
+    const incNodeId = String(incRes.body.nodeId)
+
+    const stateRes = await callRoute(env.routes, 'GET /api/code-civ/state', { workspaceId: wsId })
+    assert.equal(stateRes.status, 200)
+    const snap = stateRes.body as unknown as CivWorldSnapshot
+
+    // Assert all 5 RdEdgeKind edges exist
+    const edgeKinds = new Set(snap.graph.edges.map((e) => e.kind))
+    for (const kind of ['belongs_to', 'contributes_to', 'blocks', 'verified_by', 'triggered_by'] as const) {
+      assert.ok(edgeKinds.has(kind), `expected edge kind ${kind} in graph.edges`)
+    }
+    assert.ok(
+      snap.graph.edges.some((e) => e.kind === 'belongs_to' && e.fromId === work2NodeId && e.toId === domNodeId),
+    )
+    assert.ok(
+      snap.graph.edges.some((e) => e.kind === 'contributes_to' && e.fromId === work2NodeId && e.toId === msNodeId),
+    )
+    assert.ok(
+      snap.graph.edges.some((e) => e.kind === 'blocks' && e.fromId === incNodeId && e.toId === work2NodeId),
+    )
+    assert.ok(
+      snap.graph.edges.some((e) => e.kind === 'verified_by' && e.fromId === work2NodeId && e.toId === gateNodeId),
+    )
+    assert.ok(
+      snap.graph.edges.some((e) => e.kind === 'triggered_by' && e.fromId === incNodeId && e.toId === gateNodeId),
+    )
+
+    // Assert work2 is marked blocked and blocker lists work2 in blockingIds
+    const work2Node = snap.graph.nodes.find((n) => n.id === work2NodeId)
+    const incNode = snap.graph.nodes.find((n) => n.id === incNodeId)
+    assert.equal(work2Node?.stage, 'blocked')
+    assert.deepEqual(work2Node?.blockedByIds, [incNodeId])
+    assert.deepEqual(incNode?.blockingIds, [work2NodeId])
+
+    // Assert milestone progress aggregates to 0.5 (1 done / 2 contributing work items)
+    const msNode = snap.graph.nodes.find((n) => n.id === msNodeId)
+    assert.equal(msNode?.progress, 0.5)
+    assert.equal(snap.metrics.activeWonder?.progress, 0.5)
+    assert.equal(snap.metrics.activeWonder?.doneCount, 1)
+    assert.equal(snap.metrics.activeWonder?.totalCount, 2)
+
+    // Assert unblock is ranked #1 in turnQueue
+    assert.ok(snap.turnQueue.length > 0)
+    assert.equal(snap.turnQueue[0]?.category, 'unblock')
+    assert.equal(snap.turnQueue[0]?.nodeId, incNodeId)
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('3. Deterministic Hex Layout, District Clustering & O(1) Axial Picking Precision', () => {
+  const cfg = createDefaultCivConfig()
+
+  const domA: RdNode = {
+    id: '/pages/dom-a',
+    recordId: 'dom-a',
+    collection: '/pages',
+    tagId: CIV_TAG_IDS.domain,
+    kind: 'domain',
+    title: '渲染引擎',
+    stage: 'active',
+    statusText: '治理中',
+    priority: 'P1',
+    progress: 1,
+    retries: 0,
+    fused: false,
+    busy: false,
+    districtColor: 'cobalt',
+    blockedByIds: [],
+    blockingIds: [],
+    gateIds: [],
+  }
+  const domB: RdNode = {
+    id: '/pages/dom-b',
+    recordId: 'dom-b',
+    collection: '/pages',
+    tagId: CIV_TAG_IDS.domain,
+    kind: 'domain',
+    title: '插件宿主',
+    stage: 'active',
+    statusText: '治理中',
+    priority: 'P1',
+    progress: 1,
+    retries: 0,
+    fused: false,
+    busy: false,
+    districtColor: 'emerald',
+    blockedByIds: [],
+    blockingIds: [],
+    gateIds: [],
+  }
+  const makeWork = (id: string, domainId: string): RdNode => ({
+    id: `/pages/${id}`,
+    recordId: id,
+    collection: '/pages',
+    tagId: CIV_TAG_IDS.work_item,
+    kind: 'work_item',
+    title: id,
+    stage: 'active',
+    statusText: '开发中',
+    priority: 'P1',
+    progress: 0.5,
+    retries: 0,
+    fused: false,
+    busy: false,
+    domainId,
+    blockedByIds: [],
+    blockingIds: [],
+    gateIds: [],
+  })
+
+  const nodes: RdNode[] = [
+    domA,
+    domB,
+    makeWork('w-a1', domA.id),
+    makeWork('w-a2', domA.id),
+    makeWork('w-a3', domA.id),
+    makeWork('w-b1', domB.id),
+    makeWork('w-b2', domB.id),
+  ]
+  const edges: RdEdge[] = nodes
+    .filter((n) => n.domainId)
+    .map((n) => ({
+      id: `belongs_to:${n.id}->${n.domainId}`,
+      kind: 'belongs_to',
+      fromId: n.id,
+      toId: n.domainId!,
+    }))
+
+  const layout1 = buildCivHexLayout({ nodes, edges }, cfg)
+  const layout2 = buildCivHexLayout({ nodes, edges }, cfg)
+
+  // Deterministic coordinates
+  assert.deepEqual(
+    layout1.tiles.map((t) => `${hexKey(t.coord)}:${t.biome}:${t.nodeId ?? ''}`),
+    layout2.tiles.map((t) => `${hexKey(t.coord)}:${t.biome}:${t.nodeId ?? ''}`),
+  )
+
+  // (0,0) is Capital with visible fog
+  const capitalTile = layout1.tiles.find((t) => t.coord.q === 0 && t.coord.r === 0)
+  assert.ok(capitalTile, 'expected Capital tile at (0,0)')
+  assert.equal(capitalTile.biome, 'capital')
+  assert.equal(capitalTile.fog, 'visible')
+
+  // Nodes in the same Domain cluster tightly around their domain anchor
+  const anchorA = layout1.nodeCoords.get(domA.id)!
+  const anchorB = layout1.nodeCoords.get(domB.id)!
+  assert.ok(anchorA && anchorB)
+  for (const wId of ['/pages/w-a1', '/pages/w-a2', '/pages/w-a3']) {
+    const coord = layout1.nodeCoords.get(wId)!
+    assert.ok(coord, `missing coord for ${wId}`)
+    assert.ok(hexDistance(coord, anchorA) <= 2, `expected ${wId} clustered near domA (dist=${hexDistance(coord, anchorA)})`)
+    assert.ok(
+      hexDistance(coord, anchorA) < hexDistance(coord, anchorB),
+      `expected ${wId} closer to domA than domB`,
+    )
+  }
+
+  // Coast, ocean, and parchment Fog of War outer rings are generated
+  assert.ok(layout1.tiles.some((t) => t.biome === 'coast' && t.fog === 'visible'))
+  assert.ok(layout1.tiles.some((t) => t.biome === 'ocean' && t.fog === 'discovered'))
+  assert.ok(layout1.tiles.some((t) => t.biome === 'fog' && t.fog === 'unexplored'))
+
+  // BFS pathfinding connects Capital to Domain A across passable tiles
+  const path = findHexPath({ q: 0, r: 0 }, anchorA, layout1.tiles)
+  assert.ok(path.length >= 2)
+  assert.deepEqual(path[0], { q: 0, r: 0 })
+  assert.deepEqual(path[path.length - 1], anchorA)
+  for (let i = 1; i < path.length; i++) {
+    assert.equal(hexDistance(path[i - 1]!, path[i]!), 1)
+  }
+
+  // O(1) Axial picking precision across 81 axial coordinates ([-4..4] x [-4..4]) + interior offsets
+  const testCoords: HexCoord[] = []
+  for (let q = -4; q <= 4; q++) {
+    for (let r = -4; r <= 4; r++) {
+      testCoords.push({ q, r })
+    }
+  }
+  assert.ok(testCoords.length >= 50)
+  for (const c of testCoords) {
+    const [wx, wz] = axialToWorld(c)
+    const exact = worldToAxial(wx, wz)
+    assert.deepEqual(exact, c, `exact round-trip failed for (${c.q}, ${c.r})`)
+
+    // Also test interior offsets well within the hex inradius (HEX_RADIUS * sqrt(3)/2 ≈ 1.732)
+    for (const [dx, dz] of [
+      [HEX_RADIUS * 0.35, 0],
+      [-HEX_RADIUS * 0.35, 0],
+      [0, HEX_RADIUS * 0.35],
+      [0, -HEX_RADIUS * 0.35],
+      [HEX_RADIUS * 0.25, -HEX_RADIUS * 0.25],
+    ] as const) {
+      const jittered = worldToAxial(wx + dx, wz + dz)
+      assert.deepEqual(jittered, c, `jittered pick failed for (${c.q}, ${c.r}) offset (${dx}, ${dz})`)
+    }
+  }
+})
+
+test('4. Quality Gate Execution (civ_run_gate) -> Auto-Spawn Linked Incident + Auto-Spawn Agent Units on next-turn', async () => {
+  const env = await mountPackedCodeCiv({ initialAgents: [], allowAgentCreate: true })
+  try {
+    const wsId = 'ws-gate-agent'
+    await callRoute(env.routes, 'GET /api/code-civ/state', { query: 'bootstrap=1', workspaceId: wsId })
+
+    // Configure project metadata
+    await callRoute(env.routes, 'PUT /api/code-civ/config', {
+      workspaceId: wsId,
+      body: {
+        project: { name: '代码文明核心仓', cwd: env.tempRoot, defaultCollection: '/pages' },
+      },
+    })
+
+    // Create Domain + Failing Gate
+    const domRes = await callRoute(env.routes, 'POST /api/code-civ/nodes', {
+      workspaceId: wsId,
+      body: {
+        kind: 'domain',
+        title: '支付网关模块',
+        values: { 代码目录: 'packages/payment-gateway', 城区色系: '赭金' },
+      },
+    })
+    const domRecordId = String(domRes.body.recordId)
+
+    const failGateRes = await callRoute(env.routes, 'POST /api/code-civ/nodes', {
+      workspaceId: wsId,
+      body: {
+        kind: 'quality_gate',
+        title: '延迟压测门禁',
+        values: {
+          所属模块: domRecordId,
+          指标名: 'P99延迟(ms)',
+          执行命令: `node -e "console.log('CIV_METRIC=640')"`,
+          基线值: 120,
+          阈值: 200,
+          是否达标: true,
+        },
+      },
+    })
+    assert.equal(failGateRes.status, 200)
+    const failGateNodeId = String(failGateRes.body.nodeId)
+
+    // Run failing gate via POST /api/code-civ/dispatch (action: 'run-gate')
+    const runFailRes = await callRoute(env.routes, 'POST /api/code-civ/dispatch', {
+      workspaceId: wsId,
+      body: {
+        action: 'run-gate',
+        targetNodeId: failGateNodeId,
+        spawnIncidentOnFail: true,
+      },
+    })
+    assert.equal(runFailRes.status, 200)
+    assert.equal(runFailRes.body.ok, false)
+    const spawnedIncidentId = String(runFailRes.body.spawnedIncidentId ?? '')
+    assert.ok(spawnedIncidentId.startsWith('/pages/'), `expected spawned incident path, got ${spawnedIncidentId}`)
+
+    const afterGateSnap = runFailRes.body.state as CivWorldSnapshot
+    const gateNode = afterGateSnap.graph.nodes.find((n) => n.id === failGateNodeId)
+    assert.equal(gateNode?.gate?.passed, false)
+    assert.equal(gateNode?.gate?.latest, 640)
+
+    const spawnedIncident = afterGateSnap.graph.nodes.find((n) => n.id === spawnedIncidentId)
+    assert.ok(spawnedIncident, 'expected auto-spawned incident node in graph')
+    assert.equal(spawnedIncident.kind, 'incident')
+    assert.equal(spawnedIncident.triggeredById, failGateNodeId)
+    assert.ok(
+      afterGateSnap.graph.edges.some(
+        (e) => e.kind === 'triggered_by' && e.fromId === spawnedIncidentId && e.toId === failGateNodeId,
+      ),
+      'expected triggered_by edge from spawned incident to gate',
+    )
+
+    // Now make the gate pass via civ_run_gate tool directly so next-turn prioritizes fixing the spawned incident!
+    await callRoute(env.routes, 'POST /api/code-civ/nodes/update', {
+      workspaceId: wsId,
+      body: {
+        nodeId: failGateNodeId,
+        values: { 执行命令: `node -e "console.log('CIV_METRIC=95')"` },
+      },
+    })
+    const tool = env.registeredTools.get('civ_run_gate')!
+    const toolRes = (await tool.execute({
+      nodeId: failGateNodeId,
+      spawnIncidentOnFail: false,
+    })) as { ok: boolean; passed: boolean; metricValue: number }
+    // Tool executes on default workspaceId ('local'), so verify route-based pass on wsId as well
+    assert.equal(toolRes.passed, true)
+    assert.equal(toolRes.metricValue, 95)
+
+    // Re-run passing gate on wsId so wsId state has passed=true
+    const passRes = await callRoute(env.routes, 'POST /api/code-civ/dispatch', {
+      workspaceId: wsId,
+      body: { action: 'run-gate', targetNodeId: failGateNodeId, spawnIncidentOnFail: false },
+    })
+    assert.equal(passRes.status, 200)
+    assert.equal(passRes.body.ok, true)
+
+    // Verify zero agents exist before next-turn
+    assert.equal(env.agents.rows.length, 0)
+    assert.equal(env.agents.sent.length, 0)
+
+    // Dispatch next-turn -> auto-spawns internal BIU agent via /agents create and sends contextual prompt
+    const nextTurnRes = await callRoute(env.routes, 'POST /api/code-civ/dispatch', {
+      workspaceId: wsId,
+      body: { action: 'next-turn' },
+    })
+    assert.equal(nextTurnRes.status, 200)
+    assert.equal(nextTurnRes.body.ok, true)
+    assert.ok(Number(nextTurnRes.body.turn) >= 2)
+    assert.equal(env.agents.rows.length, 1, 'expected 1 auto-spawned internal agent')
+    assert.equal(env.agents.sent.length, 1, 'expected 1 contextual prompt sent to auto-spawned agent')
+
+    const dispatchedPrompt = env.agents.sent[0]!.text
+    assert.equal(env.agents.sent[0]!.sessionId, env.agents.rows[0]!.id)
+    assert.equal(env.agents.sent[0]!.wait, false)
+    assert.match(dispatchedPrompt, /支付网关模块/, 'prompt should contain linked domain context')
+    assert.match(dispatchedPrompt, /延迟压测门禁/, 'prompt should contain linked gate context')
+    assert.ok(dispatchedPrompt.includes(spawnedIncidentId), 'prompt should reference target incident path')
+  } finally {
+    await env.cleanup()
+  }
+}, 15_000)
+
+test('5. Starter Preset (POST /api/code-civ/preset) & Lightweight Simplified Civ VI Scene', async () => {
+  const env = await mountPackedCodeCiv()
+  try {
+    const wsId = 'ws-preset-scene'
+    const presetRes = await callRoute(env.routes, 'POST /api/code-civ/preset', {
+      workspaceId: wsId,
+    })
+    assert.equal(presetRes.status, 200)
+    assert.ok(Number(presetRes.body.count) >= 10, `expected >=10 preset nodes, got ${presetRes.body.count}`)
+
+    const snapshot = presetRes.body.state as CivWorldSnapshot
+    assert.equal(snapshot.districts.length, 3, 'expected 3 districts in starter preset')
+    assert.ok(snapshot.graph.nodes.some((n) => n.kind === 'milestone'))
+    assert.ok(snapshot.graph.nodes.filter((n) => n.kind === 'work_item').length >= 4)
+    assert.ok(snapshot.graph.nodes.filter((n) => n.kind === 'incident').length >= 2)
+    assert.ok(snapshot.graph.nodes.filter((n) => n.kind === 'quality_gate').length >= 2)
+    assert.ok(snapshot.graph.edges.some((e) => e.kind === 'blocks'), 'expected blocking edge in starter preset')
+    assert.ok(snapshot.graph.nodes.some((n) => n.stage === 'blocked'), 'expected blocked work_item in starter preset')
+
+    // Build Simplified Civ VI 3D scene in Node without throwing
+    const staticBatch = new HexBatch()
+    const dynamicBatch = new HexBatch()
+
+    buildCivStaticScene(staticBatch, snapshot)
+
+    const blockedNode = snapshot.graph.nodes.find((n) => n.stage === 'blocked')!
+    const blockedTile = snapshot.tiles.find((t) => t.nodeId === blockedNode.id)!
+    const sceneRes = buildCivDynamicScene(dynamicBatch, snapshot, {
+      selectedHexKey: hexKey(blockedTile.coord),
+      hoveredHexKey: '0,0',
+      showRelations: true,
+      time: 1.25,
+    })
+
+    const totalInstances = staticBatch.totalCount + dynamicBatch.totalCount
+    assert.ok(totalInstances > 50, `expected meaningful 3D primitives, got ${totalInstances}`)
+    assert.ok(
+      totalInstances < 1500,
+      `expected lightweight scene (< 1,500 instances, 85%+ lighter than LEGO planet), got ${totalInstances}`,
+    )
+
+    // Verify double-line territory borders exist cleanly at y=0.032 and y=0.044 (zero Z-fighting)
+    const hasOuterBorder = staticBatch.instances.box.some((b) => Math.abs(b.y - 0.032) < 1e-4)
+    const hasInnerBorder = staticBatch.instances.box.some((b) => Math.abs(b.y - 0.044) < 1e-4)
+    assert.ok(hasOuterBorder, 'expected outer territory border bars at y=0.032')
+    assert.ok(hasInnerBorder, 'expected inner territory border bars at y=0.044')
+
+    // Verify landmarks & hexes generated across static + dynamic batches
+    assert.ok(staticBatch.instances.hex.length >= snapshot.tiles.length)
+    assert.ok(dynamicBatch.instances.cyl.length > 0, 'expected Capital / tower / pawn cylinders')
+    assert.ok(dynamicBatch.instances.cone.length > 0, 'expected roofs / tents / arrow tips')
+    assert.ok(dynamicBatch.instances.gable.length > 0, 'expected classical pitched roofs')
+
+    // Verify dashed crimson blocking arrows (#C83E35 -> r ≈ 0.784, g ≈ 0.243, b ≈ 0.208)
+    const crimsonDashes = dynamicBatch.instances.box.filter(
+      (b) => b.r > 0.7 && b.g < 0.35 && b.b < 0.3 && b.y > 0.3,
+    )
+    assert.ok(crimsonDashes.length >= 5, `expected dashed crimson blocking arrows, got ${crimsonDashes.length}`)
+
+    // Verify labels & anchorMap populated for Capital, districts, nodes, and units
+    assert.ok(sceneRes.labels.some((l) => l.kind === 'capital'))
+    assert.equal(sceneRes.labels.filter((l) => l.kind === 'district').length, 3)
+    assert.ok(sceneRes.labels.some((l) => l.kind === 'node' && l.id === blockedNode.id && l.badge === '阻塞'))
+    assert.ok(sceneRes.anchorMap.has('0,0'))
+    assert.ok(sceneRes.anchorMap.has(blockedNode.id))
+    assert.equal(sceneRes.tileByKey.size, snapshot.tiles.length)
+  } finally {
+    await env.cleanup()
+  }
+})

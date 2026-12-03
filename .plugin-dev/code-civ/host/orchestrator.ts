@@ -1,0 +1,2023 @@
+/** 《文明：代码》多租户编排器：5 张原生超标签初始化、持久化配置、门禁命令执行、内部 Agent 自动孵化与回合调度。 */
+import { exec } from 'node:child_process'
+import {
+  CIV_ROLES,
+  CIV_TAG_TEMPLATES,
+  CIV_UNIT_ROLE_META,
+  createDefaultCivConfig,
+  DEFAULT_INCIDENT_STATES,
+  DEFAULT_MILESTONE_STATES,
+  DEFAULT_WORK_STATES,
+  HEX_DIRECTIONS,
+  type AutomationMode,
+  type CivAgentSummary,
+  type CivConfig,
+  type CivCreateNodeRequest,
+  type CivDispatchRequest,
+  type CivLogEntry,
+  type CivTagFieldSpec,
+  type CivTagTemplate,
+  type CivTurnAction,
+  type CivUnit,
+  type CivUnitRole,
+  type CivUpdateNodeRequest,
+  type CivWorldSnapshot,
+  type HexCoord,
+  type RdNode,
+  type RdNodeKind,
+} from '../shared/types.ts'
+import type { CivHostContext, DatabaseLike, DbCreatedEntry, DbRecordLike } from './db-types.ts'
+import {
+  appendGateHistory,
+  asNumber,
+  asString,
+  compileRdGraph,
+  normalizeRecordTag,
+  parseTaggedRows,
+  type RawTaggedRecord,
+  type RecordTagPayload,
+} from './graph.ts'
+import { buildCivHexLayout, findHexPath } from './hex-layout.ts'
+import { computeMetricsAndTurnQueue } from './turn-advisor.ts'
+
+const LOCK_START_GRACE_MS = 5_000
+const LOCK_MAX_DURATION_MS = 15 * 60_000
+const PROGRESS_PROBE_TIMEOUT_MS = 350
+const DEFAULT_GATE_TIMEOUT_MS = 45_000
+const MAX_OUTPUT_CHARS = 8_000
+
+const EXCLUDED_COLLECTIONS = new Set([
+  '/tags',
+  '/plugins',
+  '/agents',
+  '/trash',
+  '/data',
+  '/views',
+  '/notices',
+  '/comments',
+  '/editor-blocks',
+  '/mcp',
+  '/skills',
+  '/channels',
+  '/settings',
+])
+
+const INTERNAL_UNIT_PRESET: Record<CivUnitRole, { title: string; emoji: string }> = {
+  scout: { title: '文明单位·斥候', emoji: '🔭' },
+  builder: { title: '文明单位·建造者', emoji: '🏗️' },
+  fixer: { title: '文明单位·消防官', emoji: '⚔️' },
+  qa: { title: '文明单位·质检官', emoji: '🛡️' },
+  chronicler: { title: '文明单位·史官', emoji: '📜' },
+}
+
+const ROLE_HOME_COORD: Record<CivUnitRole, HexCoord> = {
+  scout: HEX_DIRECTIONS[0]!,
+  builder: HEX_DIRECTIONS[1]!,
+  fixer: HEX_DIRECTIONS[2]!,
+  qa: HEX_DIRECTIONS[3]!,
+  chronicler: HEX_DIRECTIONS[4]!,
+}
+
+type PersistedWorkspaceState = {
+  v: 1
+  config: CivConfig
+  turn: number
+  gateHistory: Record<string, number[]>
+}
+
+type ActiveLockEntry = {
+  role: CivUnitRole
+  agentId: string
+  startedAt: number
+  seenBusy: boolean
+}
+
+type UnitMotionState = {
+  coord: HexCoord
+  path: HexCoord[]
+  targetNodeId?: string
+  updatedAt: number
+}
+
+type WorkspaceRuntime = {
+  configCache: CivConfig | null
+  turn: number
+  gateHistory: Map<string, number[]>
+  activeLocks: Map<string, ActiveLockEntry>
+  unitMotion: Map<CivUnitRole, UnitMotionState>
+  cooldowns: Map<string, number>
+  chronicledIds: Set<string>
+  logs: CivLogEntry[]
+  lastAutoScanAt: number
+  hydrated: boolean
+}
+
+export type GateRunResult = {
+  ok: boolean
+  passed: boolean
+  nodeId: string
+  exitCode: number | null
+  durationMs: number
+  metricValue: number
+  stdout: string
+  stderr: string
+  timedOut: boolean
+  spawnedIncidentId?: string
+}
+
+export type CivDispatchResult = {
+  ok: boolean
+  message: string
+  sessionId?: string
+  turn?: number
+  selectedAction?: CivTurnAction
+  spawnedIncidentId?: string
+  gateResult?: GateRunResult
+}
+
+type ExistingTagRow = {
+  id: string
+  title: string
+  stampCount: number
+  fields: CivTagFieldSpec[]
+  notes: string
+}
+
+function clampInt(value: unknown, fallback: number, min: number, max: number): number {
+  const num = Number(value)
+  if (!Number.isFinite(num)) return fallback
+  return Math.max(min, Math.min(max, Math.round(num)))
+}
+
+function asMode(value: unknown, fallback: AutomationMode): AutomationMode {
+  return value === 'manual' || value === 'semi-auto' || value === 'auto' ? value : fallback
+}
+
+function nonEmpty(value: unknown, fallback: string): string {
+  const text = typeof value === 'string' ? value.trim() : ''
+  return text || fallback
+}
+
+function normalizeCollectionPath(raw: string | undefined, fallback = '/pages'): string {
+  const trimmed = (raw ?? '').trim()
+  if (!trimmed) return fallback
+  return trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+}
+
+function renderTemplate(template: string, vars: Record<string, string>): string {
+  return template.replace(/\{\{(\w+)\}\}/g, (_, key: string) => vars[key] ?? '')
+}
+
+function extractCreatedId(res: { items?: DbCreatedEntry[]; created?: DbCreatedEntry[] }): string {
+  const first =
+    (Array.isArray(res.items) && res.items[0]) ||
+    (Array.isArray(res.created) && res.created[0]) ||
+    undefined
+  const id = first?.value?.id ?? first?.id
+  return id ? String(id).trim() : ''
+}
+
+function clipOutput(text: string): string {
+  if (text.length <= MAX_OUTPUT_CHARS) return text
+  return `${text.slice(0, MAX_OUTPUT_CHARS)}\n…(truncated)`
+}
+
+export function parseCivMetric(stdout: string, stderr: string, durationMs: number): number {
+  const combined = `${stdout}\n${stderr}`
+  const match = combined.match(/CIV_METRIC\s*=\s*(-?\d+(?:\.\d+)?)/i)
+  if (match) {
+    const parsed = Number(match[1])
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return durationMs
+}
+
+export function normalizeCivConfig(raw: unknown): CivConfig {
+  const base = createDefaultCivConfig()
+  if (!raw || typeof raw !== 'object') return base
+  const input = raw as Partial<CivConfig>
+
+  const projectIn = (input.project ?? {}) as Partial<CivConfig['project']>
+  const tagsIn = (input.tags ?? {}) as Partial<CivConfig['tags']>
+  const unitsIn = (input.units ?? {}) as Partial<Record<CivUnitRole, Partial<CivConfig['units'][CivUnitRole]>>>
+  const safetyIn = (input.safety ?? {}) as Partial<CivConfig['safety']>
+
+  const units = { ...base.units }
+  for (const role of CIV_ROLES) {
+    const u = unitsIn[role]
+    units[role] = {
+      role,
+      agentId: typeof u?.agentId === 'string' ? u.agentId.trim() : base.units[role].agentId,
+      enabled: typeof u?.enabled === 'boolean' ? u.enabled : base.units[role].enabled,
+      prompt: nonEmpty(u?.prompt, CIV_UNIT_ROLE_META[role].defaultPrompt),
+    }
+  }
+
+  const pinnedCoords: Record<string, HexCoord> = {}
+  if (input.pinnedCoords && typeof input.pinnedCoords === 'object') {
+    for (const [nodeId, coord] of Object.entries(input.pinnedCoords)) {
+      if (
+        coord &&
+        typeof coord === 'object' &&
+        typeof coord.q === 'number' &&
+        typeof coord.r === 'number' &&
+        Number.isFinite(coord.q) &&
+        Number.isFinite(coord.r)
+      ) {
+        pinnedCoords[nodeId] = { q: Math.round(coord.q), r: Math.round(coord.r) }
+      }
+    }
+  }
+
+  return {
+    v: 1,
+    mode: asMode(input.mode, base.mode),
+    project: {
+      name: typeof projectIn.name === 'string' ? projectIn.name.trim() : base.project.name,
+      cwd: typeof projectIn.cwd === 'string' ? projectIn.cwd.trim() : base.project.cwd,
+      defaultCollection: normalizeCollectionPath(projectIn.defaultCollection, base.project.defaultCollection),
+    },
+    tags: {
+      domainTagId: nonEmpty(tagsIn.domainTagId, base.tags.domainTagId),
+      milestoneTagId: nonEmpty(tagsIn.milestoneTagId, base.tags.milestoneTagId),
+      workTagId: nonEmpty(tagsIn.workTagId, base.tags.workTagId),
+      incidentTagId: nonEmpty(tagsIn.incidentTagId, base.tags.incidentTagId),
+      gateTagId: nonEmpty(tagsIn.gateTagId, base.tags.gateTagId),
+    },
+    units,
+    safety: {
+      maxRetries: clampInt(safetyIn.maxRetries, base.safety.maxRetries, 1, 20),
+      recordCooldownSec: clampInt(safetyIn.recordCooldownSec, base.safety.recordCooldownSec, 5, 86_400),
+      maxConcurrent: clampInt(safetyIn.maxConcurrent, base.safety.maxConcurrent, 1, 8),
+    },
+    pinnedCoords,
+  }
+}
+
+function parseFieldsJson(raw: unknown): CivTagFieldSpec[] {
+  if (Array.isArray(raw)) {
+    return raw.filter((item): item is CivTagFieldSpec => Boolean(item && typeof item === 'object' && 'key' in item))
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed)) {
+        return parsed.filter((item): item is CivTagFieldSpec => Boolean(item && typeof item === 'object' && 'key' in item))
+      }
+    } catch {
+      return []
+    }
+  }
+  return []
+}
+
+function mergeTagFields(
+  existing: CivTagFieldSpec[],
+  required: CivTagFieldSpec[],
+): { fields: CivTagFieldSpec[]; changed: boolean } {
+  const byKey = new Map<string, CivTagFieldSpec>()
+  for (const field of existing) {
+    const key = String(field.key ?? '').trim()
+    if (key) byKey.set(key, field)
+  }
+  let changed = false
+  const next = [...existing]
+  for (const req of required) {
+    if (!byKey.has(req.key)) {
+      next.push(req)
+      byKey.set(req.key, req)
+      changed = true
+    }
+  }
+  return { fields: next, changed }
+}
+
+async function listWorkspaceTags(db: DatabaseLike): Promise<ExistingTagRow[]> {
+  try {
+    const res = await db.list('/tags', undefined, { limit: 200, offset: 0 })
+    const items = Array.isArray(res.items) ? res.items : []
+    return items
+      .filter((row) => !row.sourceId && !row.tablePath)
+      .map((row) => ({
+        id: String(row.id ?? '').trim(),
+        title: String(row.title ?? row.id ?? '').trim(),
+        stampCount: Number(row.stampCount ?? 0) || 0,
+        fields: parseFieldsJson(row.fields),
+        notes: typeof row.notes === 'string' ? row.notes : '',
+      }))
+      .filter((row) => row.id)
+  } catch {
+    return []
+  }
+}
+
+async function mergeRecordTag(
+  db: DatabaseLike,
+  recordPath: string,
+  tagId: string,
+  fieldPatch: Record<string, unknown>,
+): Promise<DbRecordLike | undefined> {
+  const cleanPath = recordPath.startsWith('/') ? recordPath : `/${recordPath}`
+  let current: RecordTagPayload = { tags: [], values: {} }
+  try {
+    const read = await db.read(cleanPath)
+    current = normalizeRecordTag(read.value?.tag)
+  } catch {
+    /* newly created record without tag yet */
+  }
+  const tags = current.tags.includes(tagId) ? current.tags : [...current.tags, tagId]
+  const nextTagValues: Record<string, unknown> = { ...(current.values[tagId] ?? {}) }
+  for (const [key, val] of Object.entries(fieldPatch)) {
+    if (val !== undefined) nextTagValues[key] = val
+  }
+  const nextPayload: RecordTagPayload = {
+    tags,
+    values: {
+      ...current.values,
+      [tagId]: nextTagValues,
+    },
+  }
+  const updated = await db.update(cleanPath, { tag: nextPayload })
+  return updated.value
+}
+
+function stateMarkerOpen(wsId: string): string {
+  return `<!-- code-civ:state:${wsId}`
+}
+
+function stateMarkerClose(wsId: string): string {
+  return `code-civ:state:${wsId} -->`
+}
+
+function extractPersistedFromNotes(notes: string, wsId: string): PersistedWorkspaceState | null {
+  const open = stateMarkerOpen(wsId)
+  const close = stateMarkerClose(wsId)
+  const start = notes.indexOf(open)
+  if (start === -1) return null
+  const end = notes.indexOf(close, start + open.length)
+  if (end === -1) return null
+  const jsonText = notes.slice(start + open.length, end).trim()
+  if (!jsonText) return null
+  try {
+    const parsed = JSON.parse(jsonText) as Partial<PersistedWorkspaceState>
+    return normalizePersistedState(parsed)
+  } catch {
+    return null
+  }
+}
+
+function embedPersistedInNotes(existingNotes: string, wsId: string, state: PersistedWorkspaceState): string {
+  const open = stateMarkerOpen(wsId)
+  const close = stateMarkerClose(wsId)
+  const block = `${open}\n${JSON.stringify(state)}\n${close}`
+  const start = existingNotes.indexOf(open)
+  if (start !== -1) {
+    const end = existingNotes.indexOf(close, start + open.length)
+    if (end !== -1) {
+      return `${existingNotes.slice(0, start)}${block}${existingNotes.slice(end + close.length)}`
+    }
+  }
+  const trimmed = existingNotes.trim()
+  return trimmed ? `${trimmed}\n\n${block}` : block
+}
+
+function normalizePersistedState(raw: unknown): PersistedWorkspaceState {
+  if (!raw || typeof raw !== 'object') {
+    return { v: 1, config: createDefaultCivConfig(), turn: 1, gateHistory: {} }
+  }
+  const obj = raw as Partial<PersistedWorkspaceState>
+  const gateHistory: Record<string, number[]> = {}
+  if (obj.gateHistory && typeof obj.gateHistory === 'object') {
+    for (const [k, arr] of Object.entries(obj.gateHistory)) {
+      if (Array.isArray(arr)) {
+        const clean = arr.map((n) => Number(n)).filter((n) => Number.isFinite(n)).slice(-8)
+        if (clean.length > 0) gateHistory[k] = clean
+      }
+    }
+  }
+  return {
+    v: 1,
+    config: normalizeCivConfig(obj.config),
+    turn: Math.max(1, Math.round(Number(obj.turn) || 1)),
+    gateHistory,
+  }
+}
+
+function runShellGateCommand(
+  command: string,
+  options?: { cwd?: string; timeoutMs?: number },
+): Promise<{ ok: boolean; exitCode: number | null; durationMs: number; metricValue: number; stdout: string; stderr: string; timedOut: boolean }> {
+  const trimmed = command.trim()
+  if (!trimmed) {
+    return Promise.resolve({
+      ok: false,
+      exitCode: -1,
+      durationMs: 0,
+      metricValue: 0,
+      stdout: '',
+      stderr: '未配置门禁执行命令（请填写标签属性「执行命令」）',
+      timedOut: false,
+    })
+  }
+  const timeoutMs = Math.max(1000, Math.min(options?.timeoutMs ?? DEFAULT_GATE_TIMEOUT_MS, 180_000))
+  const startedAt = Date.now()
+
+  return new Promise((resolve) => {
+    exec(
+      trimmed,
+      {
+        cwd: options?.cwd || process.cwd(),
+        timeout: timeoutMs,
+        maxBuffer: 512 * 1024,
+        env: process.env,
+      },
+      (error, stdoutRaw, stderrRaw) => {
+        const durationMs = Math.max(1, Date.now() - startedAt)
+        const stdout = clipOutput(String(stdoutRaw ?? '').trim())
+        const stderr = clipOutput(String(stderrRaw ?? '').trim())
+        const errObj = error as (Error & { code?: number | string; killed?: boolean; signal?: string }) | null
+        const timedOut = Boolean(errObj?.killed && errObj?.signal === 'SIGTERM')
+        const exitCode =
+          errObj === null
+            ? 0
+            : typeof errObj.code === 'number'
+              ? errObj.code
+              : -1
+        const finalStderr =
+          stderr || (errObj && exitCode !== 0 ? clipOutput(errObj.message) : '')
+        const metricValue = parseCivMetric(stdout, finalStderr, durationMs)
+        resolve({
+          ok: !timedOut && exitCode === 0,
+          exitCode,
+          durationMs,
+          metricValue,
+          stdout,
+          stderr: finalStderr,
+          timedOut,
+        })
+      },
+    )
+  })
+}
+
+export class CodeCivOrchestrator {
+  private readonly workspaces = new Map<string, WorkspaceRuntime>()
+  private readonly mutatingKeys = new Set<string>()
+  private logSeq = 0
+
+  private workspaceIdOf(wsId?: string): string {
+    const clean = typeof wsId === 'string' ? wsId.trim() : ''
+    return clean || 'local'
+  }
+
+  private runtimeOf(wsId: string): WorkspaceRuntime {
+    let rt = this.workspaces.get(wsId)
+    if (!rt) {
+      rt = {
+        configCache: null,
+        turn: 1,
+        gateHistory: new Map(),
+        activeLocks: new Map(),
+        unitMotion: new Map(),
+        cooldowns: new Map(),
+        chronicledIds: new Set(),
+        logs: [],
+        lastAutoScanAt: 0,
+        hydrated: false,
+      }
+      this.workspaces.set(wsId, rt)
+    }
+    return rt
+  }
+
+  private pushLog(wsId: string, entry: Omit<CivLogEntry, 'id' | 'at'>): CivLogEntry {
+    const rt = this.runtimeOf(wsId)
+    const full: CivLogEntry = {
+      id: `civ-${Date.now()}-${++this.logSeq}`,
+      at: Date.now(),
+      ...entry,
+    }
+    rt.logs = [full, ...rt.logs].slice(0, 60)
+    return full
+  }
+
+  dispose() {
+    this.workspaces.clear()
+    this.mutatingKeys.clear()
+  }
+
+  private settingsStateKey(wsId: string): string {
+    return `code-civ:state:${wsId}`
+  }
+
+  /** 生成严格符合 BIU isAssignableRecordId (`/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/`) 的记录 ID。 */
+  private settingsRecordId(wsId: string): string {
+    const safe = wsId.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'local'
+    return `code-civ.state.${safe}`.slice(0, 64)
+  }
+
+  private hasSettingsCollection(db: DatabaseLike): boolean {
+    const cols = db.collectionsList?.()
+    if (!cols) return false
+    return cols.some((c) => c.path === '/settings')
+  }
+
+  private async findSettingsRow(
+    db: DatabaseLike,
+    wsId: string,
+  ): Promise<{ id: string; row: DbRecordLike } | null> {
+    const recordId = this.settingsRecordId(wsId)
+    const logicalKey = this.settingsStateKey(wsId)
+    try {
+      const res = await db.read(`/settings/${recordId}`)
+      if (res?.value) return { id: String(res.value.id ?? recordId), row: res.value }
+    } catch {
+      /* fall back to list lookup */
+    }
+    try {
+      const listed = await db.list('/settings', undefined, { limit: 200, offset: 0 })
+      const items = Array.isArray(listed.items) ? listed.items : []
+      const hit = items.find(
+        (r) =>
+          String(r.id ?? '') === recordId ||
+          String(r.key ?? '') === logicalKey ||
+          String(r.title ?? '') === logicalKey,
+      )
+      if (hit && hit.id) return { id: String(hit.id), row: hit }
+    } catch {
+      /* ignore */
+    }
+    return null
+  }
+
+  private async readTagNotes(db: DatabaseLike, tagId: string, inlineNotes: string): Promise<string> {
+    if (db.content) {
+      try {
+        const res = await db.content(`/tags/${tagId}`)
+        if (typeof res?.value === 'string') return res.value
+      } catch {
+        /* fallback */
+      }
+    }
+    return inlineNotes
+  }
+
+  private async writeTagNotes(db: DatabaseLike, tagId: string, notes: string): Promise<void> {
+    if (db.writeContent) {
+      try {
+        await db.writeContent(`/tags/${tagId}`, notes)
+        return
+      } catch {
+        /* fallback */
+      }
+    }
+    await db.update(`/tags/${tagId}`, { notes })
+  }
+
+  private async loadWorkspaceState(db: DatabaseLike, wsId: string): Promise<PersistedWorkspaceState> {
+    const rt = this.runtimeOf(wsId)
+
+    // 1. Prefer /settings collection when registered (e.g. StoreCapability sandbox / workspace settings)
+    if (this.hasSettingsCollection(db)) {
+      try {
+        const found = await this.findSettingsRow(db, wsId)
+        if (found?.row) {
+          const rawVal = found.row.value ?? found.row.json ?? found.row
+          const parsed = typeof rawVal === 'string' ? JSON.parse(rawVal) : rawVal
+          const normalized = normalizePersistedState(parsed)
+          this.hydrateRuntime(rt, normalized)
+          return normalized
+        }
+      } catch {
+        /* try /tags fallback */
+      }
+    }
+
+    // 2. Fall back to carrier tag notes in /tags (guaranteed built-in BIU collection)
+    const tags = await listWorkspaceTags(db)
+    const ordered = [
+      ...tags.filter((t) => t.id.startsWith('civ-')),
+      ...tags.filter((t) => !t.id.startsWith('civ-')),
+    ]
+    for (const tag of ordered) {
+      const notes = await this.readTagNotes(db, tag.id, tag.notes)
+      const parsed = extractPersistedFromNotes(notes, wsId)
+      if (parsed) {
+        this.hydrateRuntime(rt, parsed)
+        return parsed
+      }
+    }
+
+    // 3. Fall back to in-memory cache or default
+    const fallback: PersistedWorkspaceState = {
+      v: 1,
+      config: rt.configCache ? normalizeCivConfig(rt.configCache) : createDefaultCivConfig(),
+      turn: rt.turn,
+      gateHistory: Object.fromEntries(rt.gateHistory.entries()),
+    }
+    this.hydrateRuntime(rt, fallback)
+    return fallback
+  }
+
+  private hydrateRuntime(rt: WorkspaceRuntime, state: PersistedWorkspaceState) {
+    rt.configCache = state.config
+    rt.turn = Math.max(rt.turn, state.turn)
+    for (const [k, hist] of Object.entries(state.gateHistory)) {
+      if (!rt.gateHistory.has(k) || rt.gateHistory.get(k)!.length < hist.length) {
+        rt.gateHistory.set(k, [...hist])
+      }
+    }
+    rt.hydrated = true
+  }
+
+  private async saveWorkspaceState(db: DatabaseLike, wsId: string, config: CivConfig): Promise<CivConfig> {
+    const rt = this.runtimeOf(wsId)
+    const normalizedConfig = normalizeCivConfig(config)
+    rt.configCache = normalizedConfig
+    const payload: PersistedWorkspaceState = {
+      v: 1,
+      config: normalizedConfig,
+      turn: rt.turn,
+      gateHistory: Object.fromEntries(rt.gateHistory.entries()),
+    }
+
+    if (this.hasSettingsCollection(db)) {
+      const recordId = this.settingsRecordId(wsId)
+      const logicalKey = this.settingsStateKey(wsId)
+      const serialized = JSON.stringify(payload)
+      try {
+        const existing = await this.findSettingsRow(db, wsId)
+        if (existing) {
+          await db.update(`/settings/${existing.id}`, {
+            key: logicalKey,
+            title: logicalKey,
+            value: serialized,
+          })
+          return normalizedConfig
+        }
+        await db.create('/settings', [
+          {
+            id: recordId,
+            key: logicalKey,
+            title: logicalKey,
+            value: serialized,
+          },
+        ])
+        return normalizedConfig
+      } catch {
+        /* fall back to /tags carrier notes */
+      }
+    }
+
+    try {
+      const tags = await listWorkspaceTags(db)
+      const carrier =
+        tags.find((t) => t.id === normalizedConfig.tags.domainTagId) ??
+        tags.find((t) => t.id.startsWith('civ-')) ??
+        tags[0]
+      if (carrier) {
+        const notes = await this.readTagNotes(db, carrier.id, carrier.notes)
+        const nextNotes = embedPersistedInNotes(notes, wsId, payload)
+        await this.writeTagNotes(db, carrier.id, nextNotes)
+      }
+    } catch {
+      /* read-only fallback: keep in-memory */
+    }
+    return normalizedConfig
+  }
+
+  private matchTagTemplate(
+    existing: readonly ExistingTagRow[],
+    configuredId: string,
+    tpl: CivTagTemplate,
+  ): ExistingTagRow | undefined {
+    if (configuredId) {
+      const byConfigured = existing.find((t) => t.id === configuredId)
+      if (byConfigured) return byConfigured
+    }
+    const byPreferred = existing.find((t) => t.id === tpl.id)
+    if (byPreferred) return byPreferred
+    const lowerTitle = tpl.title.trim().toLowerCase()
+    return existing.find((t) => t.title.trim().toLowerCase() === lowerTitle)
+  }
+
+  private tagIdForSlot(tags: CivConfig['tags'], slot: RdNodeKind): string {
+    switch (slot) {
+      case 'domain':
+        return tags.domainTagId
+      case 'milestone':
+        return tags.milestoneTagId
+      case 'work_item':
+        return tags.workTagId
+      case 'incident':
+        return tags.incidentTagId
+      case 'quality_gate':
+        return tags.gateTagId
+    }
+  }
+
+  async bootstrap(
+    ctx: CivHostContext,
+    wsIdArg?: string,
+  ): Promise<{ config: CivConfig; created: string[]; updated: string[] }> {
+    const wsId = this.workspaceIdOf(wsIdArg)
+    const persisted = await this.loadWorkspaceState(ctx.database, wsId)
+    const existing = await listWorkspaceTags(ctx.database)
+    const resolved: Record<RdNodeKind, string> = {
+      domain: persisted.config.tags.domainTagId,
+      milestone: persisted.config.tags.milestoneTagId,
+      work_item: persisted.config.tags.workTagId,
+      incident: persisted.config.tags.incidentTagId,
+      quality_gate: persisted.config.tags.gateTagId,
+    }
+    const created: string[] = []
+    const updated: string[] = []
+
+    for (const tpl of CIV_TAG_TEMPLATES) {
+      const configuredId = this.tagIdForSlot(persisted.config.tags, tpl.slot)
+      const found = this.matchTagTemplate(existing, configuredId, tpl)
+      if (!found) {
+        // 先以英文稳定 ID 创建，确保 tagsCollection 的 slugTagId 生成精确 ID（civ-domain 等），再更新中文展示标题
+        const res = await ctx.database.create(
+          '/tags',
+          [
+            {
+              title: tpl.id,
+              fields: tpl.fields,
+              notes: tpl.description,
+            },
+          ],
+          { scope: 'workspace' },
+        )
+        const id = extractCreatedId(res) || tpl.id
+        await ctx.database.update(`/tags/${id}`, {
+          title: tpl.title,
+          fields: tpl.fields,
+        })
+        ctx.database.rememberScope?.('/tags', id, 'workspace')
+        resolved[tpl.slot] = id
+        created.push(id)
+        existing.push({
+          id,
+          title: tpl.title,
+          stampCount: 0,
+          fields: tpl.fields,
+          notes: tpl.description,
+        })
+      } else {
+        resolved[tpl.slot] = found.id
+        const merged = mergeTagFields(found.fields, tpl.fields)
+        if (merged.changed) {
+          await ctx.database.update(`/tags/${found.id}`, { fields: merged.fields })
+          updated.push(found.id)
+        }
+        ctx.database.rememberScope?.('/tags', found.id, 'workspace')
+      }
+    }
+
+    const nextConfig = normalizeCivConfig({
+      ...persisted.config,
+      tags: {
+        domainTagId: resolved.domain,
+        milestoneTagId: resolved.milestone,
+        workTagId: resolved.work_item,
+        incidentTagId: resolved.incident,
+        gateTagId: resolved.quality_gate,
+      },
+    })
+    await this.saveWorkspaceState(ctx.database, wsId, nextConfig)
+
+    if (created.length > 0 || updated.length > 0) {
+      this.pushLog(wsId, {
+        tone: 'good',
+        text: `🏛️ 已初始化 5 张文明超标签（新建 ${created.length} 张，补全 ${updated.length} 张）`,
+      })
+    }
+
+    return { config: nextConfig, created, updated }
+  }
+
+  private async listAgents(ctx: CivHostContext): Promise<CivAgentSummary[]> {
+    try {
+      const res = await ctx.database.list('/agents', undefined, { limit: 100, offset: 0 })
+      const rows = Array.isArray(res.items) ? res.items : []
+      return rows
+        .map((row) => {
+          const id = String(row.id ?? '').trim()
+          return {
+            id,
+            title: asString(row.title) || asString(row.name) || id,
+            busy: Boolean(row.busy || row.running || row.status === 'running'),
+          }
+        })
+        .filter((item) => Boolean(item.id))
+    } catch {
+      return []
+    }
+  }
+
+  private listPlantableCollections(db: DatabaseLike): string[] {
+    const raw = db.collectionsList?.() ?? []
+    const cols: string[] = []
+    for (const col of raw) {
+      if (!col.path || EXCLUDED_COLLECTIONS.has(col.path)) continue
+      const supportsTag = !col.schema?.builtins || col.schema.builtins.includes('tag')
+      if (!supportsTag) continue
+      if (col.records?.update === false && col.records?.create === false) continue
+      cols.push(col.path)
+    }
+    if (!cols.includes('/pages')) {
+      cols.unshift('/pages')
+    }
+    return cols
+  }
+
+  private pruneActiveLocks(rt: WorkspaceRuntime, busyAgents: Set<string>, now = Date.now()) {
+    for (const [nodeId, lock] of rt.activeLocks.entries()) {
+      const elapsed = now - lock.startedAt
+      if (elapsed >= LOCK_MAX_DURATION_MS) {
+        rt.activeLocks.delete(nodeId)
+        continue
+      }
+      if (lock.agentId === 'gate-runner') continue
+      if (busyAgents.has(lock.agentId)) {
+        lock.seenBusy = true
+        continue
+      }
+      if (lock.seenBusy || elapsed >= LOCK_START_GRACE_MS) {
+        rt.activeLocks.delete(nodeId)
+      }
+    }
+  }
+
+  private async probeAgentProgress(
+    ctx: CivHostContext,
+    agentId: string,
+  ): Promise<{ toolName?: string; stepSummary?: string } | null> {
+    if (!ctx.database.action || !agentId || agentId === 'gate-runner') return null
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const timeoutPromise = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), PROGRESS_PROBE_TIMEOUT_MS)
+        timer.unref?.()
+      })
+      const raw = await Promise.race([
+        ctx.database.action(`/agents/${agentId}`, 'progress', {}).catch(() => null),
+        timeoutPromise,
+      ])
+      if (!raw || typeof raw !== 'object') return null
+      const obj = raw as Record<string, unknown>
+      const payload =
+        obj.result && typeof obj.result === 'object' ? (obj.result as Record<string, unknown>) : obj
+
+      let toolName: string | undefined
+      const lastTool = payload.lastTool
+      if (lastTool && typeof lastTool === 'object') {
+        toolName = asString((lastTool as Record<string, unknown>).name) || undefined
+      }
+      if (!toolName) {
+        toolName = asString(payload.toolName) || undefined
+      }
+
+      let stepSummary = asString(payload.stepSummary) || undefined
+      if (!stepSummary) {
+        const assistantText = asString(payload.assistantText)
+        if (assistantText) {
+          const clean = assistantText.replace(/\s+/g, ' ').trim()
+          stepSummary = clean.length > 56 ? `${clean.slice(0, 56)}…` : clean
+        }
+      }
+      if (!stepSummary && toolName) {
+        stepSummary = `正在调用 ${toolName}`
+      }
+      return toolName || stepSummary ? { toolName, stepSummary } : null
+    } catch {
+      return null
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
+  private async collectTagRecords(
+    db: DatabaseLike,
+    tagId: string,
+    kind: RdNodeKind,
+  ): Promise<RawTaggedRecord[]> {
+    if (!tagId) return []
+    try {
+      const res = await db.list('/tags', { tagId }, { limit: 300, offset: 0 })
+      const items = Array.isArray(res.items) ? res.items : []
+      return parseTaggedRows(items, tagId, kind)
+    } catch {
+      return []
+    }
+  }
+
+  private async buildUnits(
+    ctx: CivHostContext,
+    config: CivConfig,
+    rt: WorkspaceRuntime,
+    agents: readonly CivAgentSummary[],
+    busyAgents: ReadonlySet<string>,
+    tiles: ReturnType<typeof buildCivHexLayout>['tiles'],
+    nodeCoords: Map<string, HexCoord>,
+    now = Date.now(),
+  ): Promise<CivUnit[]> {
+    const lockByRole = new Map<CivUnitRole, { nodeId: string; lock: ActiveLockEntry }>()
+    for (const [nodeId, lock] of rt.activeLocks.entries()) {
+      if (!lockByRole.has(lock.role)) {
+        lockByRole.set(lock.role, { nodeId, lock })
+      }
+    }
+
+    const probeIds = [
+      ...new Set(
+        [...lockByRole.values()]
+          .map((e) => e.lock.agentId)
+          .filter((id) => Boolean(id) && id !== 'gate-runner' && busyAgents.has(id)),
+      ),
+    ]
+    const telemetryByAgent = new Map<string, { toolName?: string; stepSummary?: string }>()
+    if (probeIds.length > 0 && ctx.database.action) {
+      const probed = await Promise.all(
+        probeIds.map(async (id) => [id, await this.probeAgentProgress(ctx, id)] as const),
+      )
+      for (const [id, data] of probed) {
+        if (data) telemetryByAgent.set(id, data)
+      }
+    }
+
+    return CIV_ROLES.map((role) => {
+      const binding = config.units[role]
+      const meta = CIV_UNIT_ROLE_META[role]
+      const active = lockByRole.get(role)
+      const motion = rt.unitMotion.get(role)
+      const agentId = active?.lock.agentId || binding.agentId || undefined
+      const agentRow = agentId ? agents.find((a) => a.id === agentId) : undefined
+
+      let coord = motion?.coord ?? ROLE_HOME_COORD[role]
+      let path = motion?.path ?? [coord]
+      let targetNodeId = active?.nodeId ?? motion?.targetNodeId
+      let state: CivUnit['state'] = 'idle'
+      let telemetry: CivUnit['telemetry']
+
+      if (active) {
+        const targetCoord = nodeCoords.get(active.nodeId) ?? { q: 0, r: 0 }
+        const elapsedMs = Math.max(0, now - active.lock.startedAt)
+        const elapsedSec = Math.floor(elapsedMs / 1000)
+        coord = targetCoord
+        path =
+          motion?.targetNodeId === active.nodeId && motion.path.length > 0
+            ? motion.path
+            : findHexPath(ROLE_HOME_COORD[role], targetCoord, tiles)
+        state = elapsedMs < 2000 && path.length > 1 ? 'moving' : 'working'
+        const probed = telemetryByAgent.get(active.lock.agentId)
+        telemetry = {
+          startedAt: active.lock.startedAt,
+          elapsedSec,
+          ...(active.lock.agentId === 'gate-runner'
+            ? { toolName: 'civ_run_gate', stepSummary: '正在执行门禁校验' }
+            : {
+                ...(probed?.toolName ? { toolName: probed.toolName } : {}),
+                ...(probed?.stepSummary ? { stepSummary: probed.stepSummary } : {}),
+              }),
+        }
+      } else if (agentRow?.busy) {
+        state = 'working'
+      } else if (motion && now - motion.updatedAt < 4000 && motion.path.length > 1) {
+        state = 'moving'
+      }
+
+      return {
+        unitId: `unit:${role}`,
+        role,
+        ...(agentId && agentId !== 'gate-runner' ? { agentId } : {}),
+        title: agentRow?.title || `${meta.label}`,
+        coord,
+        path,
+        ...(targetNodeId ? { targetNodeId } : {}),
+        state,
+        ...(telemetry ? { telemetry } : {}),
+      }
+    })
+  }
+
+  async readState(
+    ctx: CivHostContext,
+    options?: { autoBootstrap?: boolean; wsId?: string },
+  ): Promise<CivWorldSnapshot> {
+    const wsId = this.workspaceIdOf(options?.wsId)
+    const rt = this.runtimeOf(wsId)
+
+    let persisted = await this.loadWorkspaceState(ctx.database, wsId)
+    let config = persisted.config
+    let existingTags = await listWorkspaceTags(ctx.database)
+
+    const hasAllTags =
+      existingTags.some((t) => t.id === config.tags.domainTagId) &&
+      existingTags.some((t) => t.id === config.tags.milestoneTagId) &&
+      existingTags.some((t) => t.id === config.tags.workTagId) &&
+      existingTags.some((t) => t.id === config.tags.incidentTagId) &&
+      existingTags.some((t) => t.id === config.tags.gateTagId)
+
+    if (!hasAllTags && options?.autoBootstrap !== false) {
+      try {
+        const boot = await this.bootstrap(ctx, wsId)
+        config = boot.config
+        existingTags = await listWorkspaceTags(ctx.database)
+      } catch {
+        /* read-only sandbox fallback */
+      }
+    }
+
+    const now = Date.now()
+    const agents = await this.listAgents(ctx)
+    const busyAgents = new Set(agents.filter((a) => a.busy).map((a) => a.id))
+    this.pruneActiveLocks(rt, busyAgents, now)
+
+    const [domainRows, milestoneRows, workRows, incidentRows, gateRows] = await Promise.all([
+      this.collectTagRecords(ctx.database, config.tags.domainTagId, 'domain'),
+      this.collectTagRecords(ctx.database, config.tags.milestoneTagId, 'milestone'),
+      this.collectTagRecords(ctx.database, config.tags.workTagId, 'work_item'),
+      this.collectTagRecords(ctx.database, config.tags.incidentTagId, 'incident'),
+      this.collectTagRecords(ctx.database, config.tags.gateTagId, 'quality_gate'),
+    ])
+
+    const allRaw = [...domainRows, ...milestoneRows, ...workRows, ...incidentRows, ...gateRows]
+    const busyNodePaths = new Set(rt.activeLocks.keys())
+    const graph = compileRdGraph(allRaw, {
+      config,
+      busyNodePaths,
+      busyAgentIds: busyAgents,
+      gateHistory: rt.gateHistory,
+    })
+
+    const { tiles, districts, nodeCoords } = buildCivHexLayout(graph, config)
+    const units = await this.buildUnits(ctx, config, rt, agents, busyAgents, tiles, nodeCoords, now)
+    const { metrics, turnQueue } = computeMetricsAndTurnQueue(
+      graph,
+      tiles,
+      units,
+      config,
+      rt.turn,
+      { chronicledIds: rt.chronicledIds },
+    )
+
+    return {
+      config,
+      graph,
+      districts,
+      tiles,
+      units,
+      metrics,
+      turnQueue,
+      agents,
+      collections: this.listPlantableCollections(ctx.database),
+      logs: rt.logs,
+    }
+  }
+
+  async updateConfig(
+    ctx: CivHostContext,
+    patch: Partial<CivConfig>,
+    wsIdArg?: string,
+  ): Promise<CivConfig> {
+    const wsId = this.workspaceIdOf(wsIdArg)
+    const persisted = await this.loadWorkspaceState(ctx.database, wsId)
+    const current = persisted.config
+    const mergedUnits = { ...current.units }
+    if (patch.units) {
+      for (const role of CIV_ROLES) {
+        if (patch.units[role]) {
+          mergedUnits[role] = { ...current.units[role], ...patch.units[role], role }
+        }
+      }
+    }
+    const merged = normalizeCivConfig({
+      ...current,
+      ...patch,
+      project: { ...current.project, ...(patch.project ?? {}) },
+      tags: { ...current.tags, ...(patch.tags ?? {}) },
+      units: mergedUnits,
+      safety: { ...current.safety, ...(patch.safety ?? {}) },
+      pinnedCoords: patch.pinnedCoords !== undefined ? patch.pinnedCoords : current.pinnedCoords,
+    })
+    const saved = await this.saveWorkspaceState(ctx.database, wsId, merged)
+    this.pushLog(wsId, {
+      tone: 'info',
+      text: `⚙️ 已更新帝国规则（自动化：${saved.mode}，最大并发：${saved.safety.maxConcurrent}）`,
+    })
+    return saved
+  }
+
+  async pinCoord(
+    ctx: CivHostContext,
+    nodeId: string,
+    coord: HexCoord | null | undefined,
+    wsIdArg?: string,
+  ): Promise<CivConfig> {
+    const wsId = this.workspaceIdOf(wsIdArg)
+    const cleanId = nodeId.startsWith('/') ? nodeId : `/${nodeId}`
+    const persisted = await this.loadWorkspaceState(ctx.database, wsId)
+    const nextPinned: Record<string, HexCoord> = { ...(persisted.config.pinnedCoords ?? {}) }
+    if (coord && Number.isFinite(coord.q) && Number.isFinite(coord.r)) {
+      nextPinned[cleanId] = { q: Math.round(coord.q), r: Math.round(coord.r) }
+    } else {
+      delete nextPinned[cleanId]
+    }
+    return this.updateConfig(ctx, { pinnedCoords: nextPinned }, wsId)
+  }
+
+  async createNode(
+    ctx: CivHostContext,
+    req: CivCreateNodeRequest,
+    wsIdArg?: string,
+  ): Promise<{ id: string; nodeId: string; recordId: string; collection: string; tagId: string; title: string }> {
+    const wsId = this.workspaceIdOf(wsIdArg)
+    const snapshot = await this.readState(ctx, { autoBootstrap: true, wsId })
+    const { config } = snapshot
+    const tagId = this.tagIdForSlot(config.tags, req.kind)
+    const collection = normalizeCollectionPath(req.collection || config.project.defaultCollection, '/pages')
+
+    const defaultTitleByKind: Record<RdNodeKind, string> = {
+      domain: '未命名模块',
+      milestone: '未命名里程碑',
+      work_item: '未命名需求',
+      incident: '未命名缺陷',
+      quality_gate: '未命名门禁',
+    }
+    const title = asString(req.title) || defaultTitleByKind[req.kind]
+
+    const defaults: Record<string, unknown> =
+      req.kind === 'domain'
+        ? { 城区色系: '钴蓝' }
+        : req.kind === 'milestone'
+          ? { 状态: DEFAULT_MILESTONE_STATES.active, 奇观形态: '尖碑' }
+          : req.kind === 'work_item'
+            ? { 状态: DEFAULT_WORK_STATES.backlog, 优先级: 'P1', 进度: 0 }
+            : req.kind === 'incident'
+              ? { 状态: DEFAULT_INCIDENT_STATES.backlog, 严重度: 'P1', 重试次数: 0 }
+              : { 指标名: '耗时(ms)', 执行命令: '', 基线值: 0, 阈值: 1000, 是否达标: true }
+
+    const mergedValues = { ...defaults, ...(req.values ?? {}) }
+
+    const created = await ctx.database.create(collection, [{ title }])
+    const recordId = extractCreatedId(created)
+    if (!recordId) {
+      throw new Error(`在 ${collection} 创建记录失败`)
+    }
+    const nodeId = `${collection}/${recordId}`
+    if (req.content && ctx.database.writeContent) {
+      await ctx.database.writeContent(nodeId, req.content).catch(() => undefined)
+    }
+
+    this.mutatingKeys.add(nodeId)
+    try {
+      await mergeRecordTag(ctx.database, nodeId, tagId, mergedValues)
+    } finally {
+      setTimeout(() => this.mutatingKeys.delete(nodeId), 300)
+    }
+
+    const kindEmoji: Record<RdNodeKind, string> = {
+      domain: '🗺️',
+      milestone: '🏛️',
+      work_item: '🏗️',
+      incident: '⚔️',
+      quality_gate: '🛡️',
+    }
+    this.pushLog(wsId, {
+      tone: req.kind === 'incident' ? 'warn' : 'good',
+      text: `${kindEmoji[req.kind]} 已创建「${title}」（#${tagId}）`,
+    })
+
+    return { id: nodeId, nodeId, recordId, collection, tagId, title }
+  }
+
+  async updateNode(
+    ctx: CivHostContext,
+    req: CivUpdateNodeRequest & { tagId?: string },
+    wsIdArg?: string,
+  ): Promise<{ ok: true; nodeId: string; tagId: string; record?: DbRecordLike }> {
+    const wsId = this.workspaceIdOf(wsIdArg)
+    const cleanNodeId = req.nodeId.startsWith('/') ? req.nodeId : `/${req.nodeId}`
+    const persisted = await this.loadWorkspaceState(ctx.database, wsId)
+    const civTagIds = new Set(Object.values(persisted.config.tags))
+
+    let tagId = asString(req.tagId)
+    if (!tagId) {
+      try {
+        const read = await ctx.database.read(cleanNodeId)
+        const payload = normalizeRecordTag(read.value?.tag)
+        tagId = payload.tags.find((t) => civTagIds.has(t)) ?? payload.tags[0] ?? ''
+      } catch {
+        /* fallback */
+      }
+    }
+    if (!tagId) {
+      throw new Error(`无法确定记录 ${cleanNodeId} 所属的文明超标签`)
+    }
+
+    this.mutatingKeys.add(cleanNodeId)
+    try {
+      const updated = await mergeRecordTag(ctx.database, cleanNodeId, tagId, req.values)
+      const manualMetric = asNumber(req.values['最新值'])
+      if (manualMetric !== null) {
+        const rt = this.runtimeOf(wsId)
+        rt.gateHistory.set(cleanNodeId, appendGateHistory(rt.gateHistory.get(cleanNodeId), manualMetric))
+        await this.saveWorkspaceState(ctx.database, wsId, persisted.config).catch(() => undefined)
+      }
+      this.pushLog(wsId, {
+        tone: 'info',
+        text: `📝 已更新「${asString(updated?.title) || cleanNodeId}」的 #${tagId} 属性`,
+      })
+      return { ok: true, nodeId: cleanNodeId, tagId, record: updated }
+    } finally {
+      setTimeout(() => this.mutatingKeys.delete(cleanNodeId), 300)
+    }
+  }
+
+  async runGate(
+    ctx: CivHostContext,
+    nodeIdArg: string,
+    options?: { spawnIncidentOnFail?: boolean; wsId?: string },
+  ): Promise<GateRunResult> {
+    const wsId = this.workspaceIdOf(options?.wsId)
+    const rt = this.runtimeOf(wsId)
+    const cleanId = nodeIdArg.startsWith('/') ? nodeIdArg : `/${nodeIdArg}`
+    const snapshot = await this.readState(ctx, { autoBootstrap: false, wsId })
+    const gateNode = snapshot.graph.nodes.find(
+      (n) => n.kind === 'quality_gate' && (n.id === cleanId || n.recordId === nodeIdArg),
+    )
+    if (!gateNode) {
+      throw new Error(`未找到门禁记录：${nodeIdArg}`)
+    }
+
+    const command = gateNode.gate?.command ?? ''
+    const cwd = snapshot.config.project.cwd || undefined
+    const gateCoord = snapshot.tiles.find((t) => t.nodeId === gateNode.id)?.coord ?? { q: 0, r: 0 }
+    const prevQaCoord = rt.unitMotion.get('qa')?.coord ?? ROLE_HOME_COORD.qa
+    rt.unitMotion.set('qa', {
+      coord: gateCoord,
+      path: findHexPath(prevQaCoord, gateCoord, snapshot.tiles),
+      targetNodeId: gateNode.id,
+      updatedAt: Date.now(),
+    })
+    rt.activeLocks.set(gateNode.id, {
+      role: 'qa',
+      agentId: 'gate-runner',
+      startedAt: Date.now(),
+      seenBusy: true,
+    })
+
+    try {
+      const run = await runShellGateCommand(command, { cwd })
+      const threshold = gateNode.gate?.threshold ?? null
+      const passed = run.ok && (threshold === null || threshold <= 0 || run.metricValue <= threshold)
+
+      let prevHist = rt.gateHistory.get(gateNode.id)
+      if ((!prevHist || prevHist.length === 0) && gateNode.gate?.latest !== null && gateNode.gate?.latest !== undefined) {
+        prevHist = appendGateHistory(undefined, gateNode.gate.latest)
+      }
+      rt.gateHistory.set(gateNode.id, appendGateHistory(prevHist, run.metricValue))
+
+      this.mutatingKeys.add(gateNode.id)
+      await mergeRecordTag(ctx.database, gateNode.id, gateNode.tagId, {
+        最新值: run.metricValue,
+        是否达标: passed,
+        上次运行: Date.now(),
+      })
+      await this.saveWorkspaceState(ctx.database, wsId, snapshot.config).catch(() => undefined)
+
+      let spawnedIncidentId: string | undefined
+      if (!passed && options?.spawnIncidentOnFail !== false) {
+        const reason = run.timedOut
+          ? `门禁命令超时（${run.durationMs}ms）`
+          : !run.ok
+            ? `退出码 ${run.exitCode}：${(run.stderr || run.stdout || '执行失败').slice(0, 240)}`
+            : `指标 ${run.metricValue} 超出阈值 ${threshold}`
+        const domainNode = gateNode.domainId
+          ? snapshot.graph.nodes.find((n) => n.id === gateNode.domainId)
+          : undefined
+        const incidentValues: Record<string, unknown> = {
+          状态: DEFAULT_INCIDENT_STATES.backlog,
+          严重度: !run.ok || run.timedOut ? 'P0' : 'P1',
+          触发来源: gateNode.recordId,
+          验收门禁: [gateNode.recordId],
+          重试次数: 0,
+          失败摘要: reason,
+        }
+        if (domainNode) {
+          incidentValues['所属模块'] = domainNode.recordId
+        }
+        const createdInc = await this.createNode(
+          ctx,
+          {
+            kind: 'incident',
+            collection: snapshot.config.project.defaultCollection || '/pages',
+            title: `门禁告警：${gateNode.title}`,
+            content: [
+              `# 门禁告警：${gateNode.title}`,
+              '',
+              `- 触发门禁：\`${gateNode.id}\``,
+              `- 执行命令：\`${command}\``,
+              `- 最新读数：\`${run.metricValue}\`（阈值：\`${threshold ?? '无'}\`）`,
+              `- 退出码：\`${run.exitCode}\``,
+              '',
+              '## 输出摘要',
+              '```',
+              run.stderr || run.stdout || '(无输出)',
+              '```',
+            ].join('\n'),
+            values: incidentValues,
+          },
+          wsId,
+        )
+        spawnedIncidentId = createdInc.nodeId
+      }
+
+      this.pushLog(wsId, {
+        tone: passed ? 'good' : 'bad',
+        text: passed
+          ? `🛡️ 门禁通过「${gateNode.title}」：${gateNode.gate?.metric ?? '指标'} = ${run.metricValue}`
+          : `🔥 门禁告警「${gateNode.title}」：${run.metricValue}（exit=${run.exitCode}）${spawnedIncidentId ? '，已自动生成关联缺陷' : ''}`,
+      })
+
+      return {
+        ok: passed,
+        passed,
+        nodeId: gateNode.id,
+        exitCode: run.exitCode,
+        durationMs: run.durationMs,
+        metricValue: run.metricValue,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        timedOut: run.timedOut,
+        ...(spawnedIncidentId ? { spawnedIncidentId } : {}),
+      }
+    } finally {
+      rt.activeLocks.delete(gateNode.id)
+      setTimeout(() => this.mutatingKeys.delete(gateNode.id), 300)
+    }
+  }
+
+  private async spawnInternalAgent(
+    ctx: CivHostContext,
+    config: CivConfig,
+    role: CivUnitRole,
+    wsId: string,
+    opts?: { bindToRole?: boolean; suffix?: string },
+  ): Promise<{ id: string; title: string } | null> {
+    const preset = INTERNAL_UNIT_PRESET[role]
+    const title = opts?.suffix ? `${preset.title} ${opts.suffix}` : preset.title
+    const record: Record<string, unknown> = {
+      title,
+      emoji: preset.emoji,
+      systemPrompt: config.units[role]?.prompt || CIV_UNIT_ROLE_META[role].defaultPrompt,
+    }
+    if (config.project.cwd) {
+      record.projectPath = config.project.cwd
+    }
+    try {
+      const created = await ctx.database.create('/agents', [record])
+      const id = extractCreatedId(created)
+      if (!id) return null
+      if (opts?.bindToRole !== false) {
+        config.units[role] = {
+          ...config.units[role],
+          agentId: id,
+          enabled: true,
+        }
+        await this.saveWorkspaceState(ctx.database, wsId, config).catch(() => undefined)
+      }
+      this.pushLog(wsId, {
+        tone: 'good',
+        sessionId: id,
+        text: `${preset.emoji} 已自动招募内部单位「${title}」并编入序列`,
+      })
+      return { id, title }
+    } catch {
+      return null
+    }
+  }
+
+  private async ensureRoleAgent(
+    ctx: CivHostContext,
+    config: CivConfig,
+    role: CivUnitRole,
+    agents: readonly CivAgentSummary[],
+    wsId: string,
+    overrideAgentId?: string,
+  ): Promise<{ id: string; title: string; busy: boolean } | null> {
+    const directId = (overrideAgentId || config.units[role]?.agentId || '').trim()
+    if (directId) {
+      const existing = agents.find((a) => a.id === directId)
+      if (existing) return existing
+      if (overrideAgentId) return { id: directId, title: directId, busy: false }
+    }
+
+    const preset = INTERNAL_UNIT_PRESET[role]
+    const reusable =
+      agents.find((a) => a.title.startsWith(preset.title) && !a.busy) ??
+      agents.find((a) => a.title.startsWith(preset.title))
+    if (reusable) {
+      config.units[role] = { ...config.units[role], agentId: reusable.id, enabled: true }
+      await this.saveWorkspaceState(ctx.database, wsId, config).catch(() => undefined)
+      return reusable
+    }
+
+    const spawned = await this.spawnInternalAgent(ctx, config, role, wsId, { bindToRole: true })
+    if (spawned) {
+      return { id: spawned.id, title: spawned.title, busy: false }
+    }
+
+    // Read-only /agents fallback: reuse first idle workspace agent if available
+    const fallbackIdle = agents.find((a) => !a.busy) ?? agents[0]
+    return fallbackIdle ?? null
+  }
+
+  private async sendToAgent(ctx: CivHostContext, agentId: string, prompt: string): Promise<void> {
+    if (!ctx.database.action) {
+      throw new Error('当前数据库服务不支持向代理发消息（action=send）')
+    }
+    await ctx.database.action(`/agents/${agentId}`, 'send', {
+      text: prompt,
+      wait: false,
+    })
+  }
+
+  private buildNodeContextText(node: RdNode, allNodes: readonly RdNode[]): string {
+    const byId = new Map(allNodes.map((n) => [n.id, n]))
+    const parts: string[] = []
+    if (node.domainId) {
+      const dom = byId.get(node.domainId)
+      if (dom) {
+        parts.push(`所属模块：${dom.title}${dom.codeDir ? `（目录：${dom.codeDir}）` : ''}`)
+      }
+    }
+    if (node.milestoneId) {
+      const ms = byId.get(node.milestoneId)
+      if (ms) {
+        parts.push(`关联里程碑：${ms.title}（当前进度 ${Math.round(ms.progress * 100)}%）`)
+      }
+    }
+    if (node.triggeredById) {
+      const src = byId.get(node.triggeredById)
+      if (src) parts.push(`触发来源：${src.title}（${src.id}）`)
+    }
+    if (node.blockedByIds.length > 0) {
+      const names = node.blockedByIds.map((id) => byId.get(id)?.title ?? id).join('、')
+      parts.push(`前置阻塞：${names}`)
+    }
+    if (node.blockingIds.length > 0) {
+      const names = node.blockingIds.map((id) => byId.get(id)?.title ?? id).join('、')
+      parts.push(`正阻塞下游：${names}`)
+    }
+    if (node.gateIds.length > 0) {
+      const gates = node.gateIds
+        .map((id) => {
+          const g = byId.get(id)
+          if (!g) return id
+          const status = g.gate?.passed === true ? '达标' : g.gate?.passed === false ? '告警' : '未测'
+          return `${g.title}（${g.id}，${status}${g.gate?.command ? `，命令：${g.gate.command}` : ''}）`
+        })
+        .join('；')
+      parts.push(`关联验收门禁：${gates}`)
+    }
+    if (node.failureSummary) {
+      parts.push(`失败摘要：${node.failureSummary}`)
+    }
+    return parts.length > 0 ? parts.join(' | ') : '无额外关联上下文'
+  }
+
+  private buildRolePrompt(
+    config: CivConfig,
+    role: CivUnitRole,
+    target: RdNode,
+    allNodes: readonly RdNode[],
+  ): string {
+    const byId = new Map(allNodes.map((n) => [n.id, n]))
+    const domainNode = target.domainId ? byId.get(target.domainId) : undefined
+    const milestoneNode = target.milestoneId ? byId.get(target.milestoneId) : undefined
+
+    const nextStatus =
+      target.kind === 'incident'
+        ? DEFAULT_INCIDENT_STATES.verifying
+        : target.kind === 'work_item'
+          ? DEFAULT_WORK_STATES.verifying
+          : DEFAULT_MILESTONE_STATES.done
+    const passStatus =
+      target.kind === 'incident'
+        ? DEFAULT_INCIDENT_STATES.done
+        : target.kind === 'work_item'
+          ? DEFAULT_WORK_STATES.done
+          : DEFAULT_MILESTONE_STATES.done
+    const failStatus =
+      target.kind === 'incident'
+        ? DEFAULT_INCIDENT_STATES.backlog
+        : target.kind === 'work_item'
+          ? DEFAULT_WORK_STATES.backlog
+          : DEFAULT_MILESTONE_STATES.active
+
+    return renderTemplate(config.units[role].prompt, {
+      projectName: config.project.name || '当前工作区',
+      projectPath: config.project.cwd || '(工作区根目录)',
+      defaultCollection: config.project.defaultCollection || '/pages',
+      path: target.id,
+      title: target.title,
+      tagId: target.tagId,
+      priority: target.priority,
+      retry: String(target.retries),
+      domainTitle: domainNode
+        ? `${domainNode.title}${domainNode.codeDir ? ` (${domainNode.codeDir})` : ''}`
+        : '首都直辖',
+      milestoneTitle: milestoneNode?.title ?? '无',
+      context: this.buildNodeContextText(target, allNodes),
+      nextStatus,
+      passStatus,
+      failStatus,
+      incidentTagId: config.tags.incidentTagId,
+      incidentBacklog: DEFAULT_INCIDENT_STATES.backlog,
+    })
+  }
+
+  async dispatch(
+    ctx: CivHostContext,
+    req: CivDispatchRequest,
+    options?: { automatic?: boolean; wsId?: string; skipTurnIncrement?: boolean },
+  ): Promise<CivDispatchResult> {
+    const wsId = this.workspaceIdOf(options?.wsId)
+    const rt = this.runtimeOf(wsId)
+    const snapshot = await this.readState(ctx, { autoBootstrap: true, wsId })
+    const { config } = snapshot
+
+    // 1. Next Turn engine: advance turn counter and execute highest-urgency action
+    if (req.action === 'next-turn') {
+      if (!options?.skipTurnIncrement) {
+        rt.turn += 1
+        await this.saveWorkspaceState(ctx.database, wsId, config).catch(() => undefined)
+      }
+      const topAction = snapshot.turnQueue[0]
+      if (!topAction) {
+        this.pushLog(wsId, {
+          tone: 'info',
+          text: `⏭️ 进入第 ${rt.turn} 回合，帝国疆域风平浪静`,
+        })
+        return { ok: true, message: `已进入第 ${rt.turn} 回合`, turn: rt.turn }
+      }
+      const inner = await this.dispatch(ctx, topAction.dispatch, {
+        wsId,
+        automatic: options?.automatic,
+        skipTurnIncrement: true,
+      })
+      return {
+        ...inner,
+        turn: rt.turn,
+        selectedAction: topAction,
+      }
+    }
+
+    // 2. Run Quality Gate
+    if (req.action === 'run-gate') {
+      if (!req.targetNodeId) throw new Error('缺少 targetNodeId')
+      const gateResult = await this.runGate(ctx, req.targetNodeId, {
+        spawnIncidentOnFail: req.spawnIncidentOnFail,
+        wsId,
+      })
+      return {
+        ok: gateResult.passed,
+        message: gateResult.passed
+          ? `门禁通过（${gateResult.metricValue}）`
+          : `门禁告警（${gateResult.metricValue}）`,
+        spawnedIncidentId: gateResult.spawnedIncidentId,
+        gateResult,
+      }
+    }
+
+    // 3. Reset Fuse
+    if (req.action === 'reset-fuse') {
+      if (!req.targetNodeId) throw new Error('缺少 targetNodeId')
+      const cleanId = req.targetNodeId.startsWith('/') ? req.targetNodeId : `/${req.targetNodeId}`
+      const target = snapshot.graph.nodes.find((n) => n.id === cleanId || n.recordId === req.targetNodeId)
+      if (!target) throw new Error(`未找到目标节点：${req.targetNodeId}`)
+      const resetStatus =
+        target.kind === 'incident' ? DEFAULT_INCIDENT_STATES.backlog : DEFAULT_WORK_STATES.backlog
+      await this.updateNode(
+        ctx,
+        {
+          nodeId: target.id,
+          tagId: target.tagId,
+          values: { 状态: resetStatus, 重试次数: 0 },
+        },
+        wsId,
+      )
+      rt.cooldowns.delete(target.id)
+      rt.activeLocks.delete(target.id)
+      this.pushLog(wsId, {
+        tone: 'good',
+        text: `🔓 已解除「${target.title}」熔断，重试次数已归零`,
+      })
+      return { ok: true, message: `已解除「${target.title}」熔断` }
+    }
+
+    // 4. Scout Patrol
+    if (req.action === 'scout') {
+      const role: CivUnitRole = req.role ?? 'scout'
+      const ensured = ctx.database.action
+        ? await this.ensureRoleAgent(ctx, config, role, snapshot.agents, wsId, req.agentId)
+        : null
+      if (ensured && ctx.database.action) {
+        if (ensured.busy) {
+          return { ok: false, message: '斥候单位正忙，请稍后再试', sessionId: ensured.id }
+        }
+        const domainSummary = snapshot.districts
+          .map((d) => `${d.title}(${d.nodeCount}项/${d.activeIncidents}缺陷)`)
+          .join('、')
+        const gateSummary = snapshot.graph.nodes
+          .filter((n) => n.kind === 'quality_gate')
+          .map((g) => `${g.title}[${g.statusText}]`)
+          .join('、')
+        const summary = [
+          `当前第 ${rt.turn} 回合（${snapshot.metrics.eraLabel}），稳定度 ${snapshot.metrics.stability}，科技 ${snapshot.metrics.science}。`,
+          domainSummary ? `城区格局：${domainSummary}。` : '当前尚无城区模块。',
+          gateSummary ? `门禁态势：${gateSummary}。` : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
+
+        const prompt =
+          renderTemplate(config.units.scout.prompt, {
+            projectName: config.project.name || '当前工作区',
+            projectPath: config.project.cwd || '(工作区根目录)',
+            defaultCollection: config.project.defaultCollection || '/pages',
+            incidentTagId: config.tags.incidentTagId,
+            incidentBacklog: DEFAULT_INCIDENT_STATES.backlog,
+          }) + `\n\n${summary}`
+
+        const targetCoord = snapshot.districts[0]?.center ?? { q: 0, r: 0 }
+        const prevCoord = rt.unitMotion.get('scout')?.coord ?? ROLE_HOME_COORD.scout
+        rt.unitMotion.set('scout', {
+          coord: targetCoord,
+          path: findHexPath(prevCoord, targetCoord, snapshot.tiles),
+          updatedAt: Date.now(),
+        })
+
+        await this.sendToAgent(ctx, ensured.id, prompt)
+        this.pushLog(wsId, {
+          tone: 'info',
+          sessionId: ensured.id,
+          text: `🔭 已派遣「${ensured.title}」巡检帝国疆域与门禁基线`,
+        })
+        return { ok: true, message: `已派遣「${ensured.title}」探图巡检`, sessionId: ensured.id }
+      }
+
+      // Fallback: run configured gates when no agent action is available
+      const runnableGates = snapshot.graph.nodes.filter(
+        (n) => n.kind === 'quality_gate' && Boolean(n.gate?.command),
+      )
+      if (runnableGates.length > 0) {
+        let passed = 0
+        let failed = 0
+        for (const gate of runnableGates) {
+          const res = await this.runGate(ctx, gate.id, { spawnIncidentOnFail: true, wsId })
+          if (res.passed) passed += 1
+          else failed += 1
+        }
+        return {
+          ok: failed === 0,
+          message: `已代跑门禁巡检：通过 ${passed} 项，告警 ${failed} 项`,
+        }
+      }
+      return { ok: false, message: '暂无可用斥候 Agent 或可执行门禁' }
+    }
+
+    // 5. Targeted actions: build / fix / verify / chronicle
+    if (!req.targetNodeId) throw new Error('缺少 targetNodeId')
+    const cleanId = req.targetNodeId.startsWith('/') ? req.targetNodeId : `/${req.targetNodeId}`
+    const target = snapshot.graph.nodes.find((n) => n.id === cleanId || n.recordId === req.targetNodeId)
+    if (!target) throw new Error(`未找到目标节点：${req.targetNodeId}`)
+
+    const defaultRole: CivUnitRole =
+      req.action === 'build'
+        ? 'builder'
+        : req.action === 'fix'
+          ? 'fixer'
+          : req.action === 'verify'
+            ? 'qa'
+            : 'chronicler'
+    const role: CivUnitRole = req.role ?? defaultRole
+
+    if ((role === 'fixer' || role === 'builder') && target.fused) {
+      return {
+        ok: false,
+        message: `「${target.title}」已触发熔断（重试 ${target.retries}/${config.safety.maxRetries}），请先解除熔断`,
+      }
+    }
+    if (rt.activeLocks.has(target.id)) {
+      return { ok: false, message: `「${target.title}」已有单位正在处理中` }
+    }
+    if (options?.automatic && rt.activeLocks.size >= config.safety.maxConcurrent) {
+      return { ok: false, message: `已达并发上限（${config.safety.maxConcurrent}），等待空闲槽位` }
+    }
+
+    const lastAt = rt.cooldowns.get(target.id) ?? 0
+    if (options?.automatic && Date.now() - lastAt < config.safety.recordCooldownSec * 1000) {
+      return { ok: false, message: '该节点仍在冷却期内，跳过自动调度' }
+    }
+
+    const ensured = ctx.database.action
+      ? await this.ensureRoleAgent(ctx, config, role, snapshot.agents, wsId, req.agentId)
+      : null
+
+    if (!ensured || !ctx.database.action) {
+      if (role === 'chronicler') {
+        const report = await ctx.database.create(config.project.defaultCollection || '/pages', [
+          { title: `文明纪事：${target.title}` },
+        ])
+        const reportId = extractCreatedId(report)
+        if (reportId && ctx.database.writeContent) {
+          await ctx.database
+            .writeContent(
+              `${config.project.defaultCollection || '/pages'}/${reportId}`,
+              [
+                `# 文明纪事：${target.title}`,
+                '',
+                `- 源节点：\`${target.id}\``,
+                `- 状态：\`${target.statusText}\``,
+                `- 关联上下文：${this.buildNodeContextText(target, snapshot.graph.nodes)}`,
+                `- 镌刻时间：${new Date().toISOString()}`,
+              ].join('\n'),
+            )
+            .catch(() => undefined)
+        }
+        rt.chronicledIds.add(target.id)
+        this.pushLog(wsId, {
+          tone: 'good',
+          text: `📜 已为「${target.title}」镌刻文明纪事页面`,
+        })
+        return { ok: true, message: `已生成「${target.title}」文明纪事页面` }
+      }
+      return {
+        ok: false,
+        message: `当前环境无法招募「${CIV_UNIT_ROLE_META[role].label}」，请在规则抽屉中手动绑定 Agent`,
+      }
+    }
+
+    if (ensured.busy) {
+      return {
+        ok: false,
+        message: `${CIV_UNIT_ROLE_META[role].label}「${ensured.title}」正忙`,
+        sessionId: ensured.id,
+      }
+    }
+
+    const prompt = this.buildRolePrompt(config, role, target, snapshot.graph.nodes)
+    const startedAt = Date.now()
+    const targetCoord = snapshot.tiles.find((t) => t.nodeId === target.id)?.coord ?? { q: 0, r: 0 }
+    const prevCoord = rt.unitMotion.get(role)?.coord ?? ROLE_HOME_COORD[role]
+
+    rt.activeLocks.set(target.id, { role, agentId: ensured.id, startedAt, seenBusy: false })
+    rt.cooldowns.set(target.id, startedAt)
+    rt.unitMotion.set(role, {
+      coord: targetCoord,
+      path: findHexPath(prevCoord, targetCoord, snapshot.tiles),
+      targetNodeId: target.id,
+      updatedAt: startedAt,
+    })
+
+    try {
+      if (role === 'builder' || role === 'fixer') {
+        const activeStatus =
+          target.kind === 'incident' ? DEFAULT_INCIDENT_STATES.active : DEFAULT_WORK_STATES.active
+        this.mutatingKeys.add(target.id)
+        await mergeRecordTag(ctx.database, target.id, target.tagId, {
+          状态: activeStatus,
+          负责单位: ensured.title,
+          关联会话: ensured.id,
+        })
+        setTimeout(() => this.mutatingKeys.delete(target.id), 300)
+      } else if (role === 'qa') {
+        this.mutatingKeys.add(target.id)
+        await mergeRecordTag(ctx.database, target.id, target.tagId, {
+          关联会话: ensured.id,
+        })
+        setTimeout(() => this.mutatingKeys.delete(target.id), 300)
+      } else if (role === 'chronicler') {
+        rt.chronicledIds.add(target.id)
+      }
+
+      await this.sendToAgent(ctx, ensured.id, prompt)
+
+      this.pushLog(wsId, {
+        tone: 'info',
+        sessionId: ensured.id,
+        text: `${CIV_UNIT_ROLE_META[role].emoji} 已派遣「${ensured.title}」前往处理「${target.title}」`,
+      })
+      return {
+        ok: true,
+        message: `已派遣「${ensured.title}」执行${CIV_UNIT_ROLE_META[role].label}任务`,
+        sessionId: ensured.id,
+      }
+    } catch (error) {
+      const cur = rt.activeLocks.get(target.id)
+      if (cur?.agentId === ensured.id) rt.activeLocks.delete(target.id)
+      throw error
+    }
+  }
+
+  /** 一键导入体验文明：3 #模块 + 1 #里程碑 + 4 #需求 + 2 #缺陷 + 2 #门禁（全量原生 BIU ref/multi-ref 联结）。 */
+  async applyStarterPreset(
+    ctx: CivHostContext,
+    wsIdArg?: string,
+  ): Promise<{ created: string[]; count: number }> {
+    const wsId = this.workspaceIdOf(wsIdArg)
+    const snapshot = await this.readState(ctx, { autoBootstrap: true, wsId })
+    const existingByTitle = new Map(snapshot.graph.nodes.map((n) => [n.title, n]))
+    const created: string[] = []
+
+    const ensureNode = async (req: CivCreateNodeRequest): Promise<{ nodeId: string; recordId: string }> => {
+      const existing = existingByTitle.get(req.title)
+      if (existing) {
+        return { nodeId: existing.id, recordId: existing.recordId }
+      }
+      const res = await this.createNode(ctx, req, wsId)
+      created.push(res.nodeId)
+      return { nodeId: res.nodeId, recordId: res.recordId }
+    }
+
+    // 1. 3 Domains (#模块)
+    const domRender = await ensureNode({
+      kind: 'domain',
+      title: '渲染引擎',
+      content: '# 渲染引擎\n\n负责六边形沙盘 WebGL2 实例化渲染、双色国界线与羊皮纸战争迷雾。',
+      values: { 代码目录: 'packages/core-renderer', 城区色系: '钴蓝' },
+    })
+    const domHost = await ensureNode({
+      kind: 'domain',
+      title: '插件宿主',
+      content: '# 插件宿主\n\n负责 StoreCapability 沙箱隔离、超标签引导、回合调度与内部 Agent 编排。',
+      values: { 代码目录: 'packages/core-plugin-system', 城区色系: '翠绿' },
+    })
+    const domStorage = await ensureNode({
+      kind: 'domain',
+      title: '数据存储',
+      content: '# 数据存储\n\n负责跨表 ref / multi-ref 知识图谱索引与工作区持久化配置。',
+      values: { 代码目录: 'packages/core-file-system', 城区色系: '赭金' },
+    })
+
+    // 2. 1 Milestone (#里程碑)
+    const milestone = await ensureNode({
+      kind: 'milestone',
+      title: 'v1.0 文明沙盘发布',
+      content: '# v1.0 文明沙盘发布\n\n完成《文明：代码》六边形研发战略沙盘核心闭环，达成黄金时代！',
+      values: { 状态: DEFAULT_MILESTONE_STATES.active, 奇观形态: '尖碑' },
+    })
+
+    // 3. 2 Quality Gates (#门禁)
+    const gateRender = await ensureNode({
+      kind: 'quality_gate',
+      title: '沙盘帧率与实例化门禁',
+      content: '# 沙盘帧率与实例化门禁\n\n确保静态与动态场景总实例数轻量化、帧耗时低于阈值。',
+      values: {
+        所属模块: domRender.recordId,
+        指标名: '帧耗时(ms)',
+        执行命令: `node -e "console.log('CIV_METRIC=38')"`,
+        基线值: 42,
+        最新值: 38,
+        阈值: 60,
+        是否达标: true,
+        上次运行: Date.now(),
+      },
+    })
+    const gateHost = await ensureNode({
+      kind: 'quality_gate',
+      title: '沙箱权限与类型安全门禁',
+      content: '# 沙箱权限与类型安全门禁\n\n确保商店插件严格遵守白名单能力并通过类型校验。',
+      values: {
+        所属模块: domHost.recordId,
+        指标名: '检查耗时(ms)',
+        执行命令: `node -e "console.log('CIV_METRIC=38')"`,
+        基线值: 45,
+        最新值: 38,
+        阈值: 80,
+        是否达标: true,
+        上次运行: Date.now(),
+      },
+    })
+
+    // 4. 4 Work Items (#需求: 已交付 / 待验收 / 开发中 / 待规划)
+    await ensureNode({
+      kind: 'work_item',
+      title: '六边形轴坐标拾取与低模渲染',
+      content: '# 六边形轴坐标拾取与低模渲染\n\n已完成 $O(1)$ 轴坐标拾取与金辉低模建筑渲染管线。',
+      values: {
+        状态: DEFAULT_WORK_STATES.done,
+        优先级: 'P0',
+        所属模块: domRender.recordId,
+        关联里程碑: milestone.recordId,
+        验收门禁: [gateRender.recordId],
+        进度: 1,
+      },
+    })
+    await ensureNode({
+      kind: 'work_item',
+      title: '双色国界线与战争迷雾边缘着色',
+      content: '# 双色国界线与战争迷雾边缘着色\n\n已完成城区外围双色国界线与羊皮纸迷雾环，待质检官验收。',
+      values: {
+        状态: DEFAULT_WORK_STATES.verifying,
+        优先级: 'P1',
+        所属模块: domRender.recordId,
+        关联里程碑: milestone.recordId,
+        验收门禁: [gateRender.recordId],
+        进度: 0.85,
+      },
+    })
+    const workHost = await ensureNode({
+      kind: 'work_item',
+      title: '回合调度引擎与 Agent 自动孵化',
+      content: '# 回合调度引擎与 Agent 自动孵化\n\n实现「下一回合」战略推荐队列与零配置内部单位招募。',
+      values: {
+        状态: DEFAULT_WORK_STATES.active,
+        优先级: 'P0',
+        所属模块: domHost.recordId,
+        关联里程碑: milestone.recordId,
+        验收门禁: [gateHost.recordId],
+        进度: 0.55,
+      },
+    })
+    await ensureNode({
+      kind: 'work_item',
+      title: '跨表 ref 知识图谱增量索引',
+      content: '# 跨表 ref 知识图谱增量索引\n\n计划支持大规模工作区下的增量图谱编译与坐标持久化。',
+      values: {
+        状态: DEFAULT_WORK_STATES.backlog,
+        优先级: 'P1',
+        所属模块: domStorage.recordId,
+        关联里程碑: milestone.recordId,
+        进度: 0.1,
+      },
+    })
+
+    // 5. 2 Incidents (#缺陷: 1 P0 阻塞 workHost + 1 P1)
+    await ensureNode({
+      kind: 'incident',
+      title: '沙箱事件循环并发锁竞争',
+      content: '# 沙箱事件循环并发锁竞争\n\n高频 `database/change` 通知下出现短时并发调度竞争，正阻塞回合调度主线。',
+      values: {
+        状态: DEFAULT_INCIDENT_STATES.backlog,
+        严重度: 'P0',
+        所属模块: domHost.recordId,
+        阻塞目标: [workHost.recordId],
+        验收门禁: [gateHost.recordId],
+        重试次数: 0,
+        失败摘要: '高频变更事件下并发锁未及时去重，阻塞下游需求推进',
+      },
+    })
+    await ensureNode({
+      kind: 'incident',
+      title: '高分屏下海岸线锯齿抖动',
+      content: '# 高分屏下海岸线锯齿抖动\n\n2x 缩放比下低模海岸边缘偶发轻微深度抖动，需微调近裁剪面与坡度。',
+      values: {
+        状态: DEFAULT_INCIDENT_STATES.backlog,
+        严重度: 'P1',
+        所属模块: domStorage.recordId,
+        重试次数: 0,
+        失败摘要: '海岸浅滩边缘在斜视角下存在轻微像素闪烁',
+      },
+    })
+
+    this.pushLog(wsId, {
+      tone: 'good',
+      text: `✨ 已建立体验文明（新增 ${created.length} 个原生 Page 节点，3 大城区 + 1 奇观 + 2 门禁）`,
+    })
+
+    return { created, count: created.length }
+  }
+
+  /** 响应原生 database/change 事件：在 auto 模式下自动驱动解阻、验收与门禁防线。 */
+  async onDatabaseChange(ctx: CivHostContext, changedPath?: string, wsIdArg?: string): Promise<void> {
+    if (changedPath && this.mutatingKeys.has(changedPath)) return
+    const wsId = this.workspaceIdOf(wsIdArg)
+    const rt = this.runtimeOf(wsId)
+    const now = Date.now()
+    if (now - rt.lastAutoScanAt < 800) return
+    rt.lastAutoScanAt = now
+
+    let snapshot: CivWorldSnapshot
+    try {
+      snapshot = await this.readState(ctx, { autoBootstrap: false, wsId })
+    } catch {
+      return
+    }
+
+    if (snapshot.config.mode !== 'auto') return
+
+    // In auto mode, pick top actionable item respecting concurrency & cooldown guardrails
+    for (const action of snapshot.turnQueue) {
+      if (action.category === 'scout' || action.category === 'reset_fuse') continue
+      if (rt.activeLocks.size >= snapshot.config.safety.maxConcurrent) break
+      const role = action.dispatch.role
+      if (role && !snapshot.config.units[role]?.enabled) continue
+      await this.dispatch(ctx, action.dispatch, { automatic: true, wsId }).catch(() => undefined)
+    }
+  }
+}

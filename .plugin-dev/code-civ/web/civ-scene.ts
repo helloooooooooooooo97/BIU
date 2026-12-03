@@ -1,0 +1,1090 @@
+/**
+ * 《文明：代码》简化版《文明 6》3D 沙盘场景构建器
+ *
+ * - buildCivStaticScene: 地形六边形、沙滩海岸、静谧深海、羊皮纸战争迷雾、小麦金丘陵、低模松林、
+ *   双色城区国界线（y=0.032 / 0.044，仅外边界）、门禁石砌城墙（GPU STATIC_DRAW 一次上传）
+ * - buildCivDynamicScene: 首都主城、四阶段演化建筑、蛮族缺陷营地与红色虚线阻塞箭头、
+ *   门禁瞭望塔、奇观脚手架与金色贡献弧线、选中/悬停金框、Agent 棋子与白色虚线行进路径
+ */
+
+import {
+  CIV_UNIT_ROLE_META,
+  DISTRICT_PALETTE,
+  HEX_DIRECTIONS,
+  hexKey,
+  type CivHexTile,
+  type CivWorldSnapshot,
+  type HexCoord,
+  type RdNode,
+} from '../shared/types.ts'
+import { HEX_RADIUS, HexBatch, axialToWorld, type Vec3 } from './hex-engine.ts'
+
+export type SceneLabel = {
+  id: string
+  kind: 'capital' | 'district' | 'node' | 'unit'
+  coord: HexCoord
+  anchor: Vec3
+  title: string
+  badge?: string
+  tone?: 'neutral' | 'blue' | 'gold' | 'red' | 'green'
+  progress?: number
+  busy?: boolean
+  priority: 'high' | 'normal' | 'low'
+}
+
+export type BuildCivSceneResult = {
+  labels: SceneLabel[]
+  anchorMap: Map<string, Vec3>
+  tileByKey: Map<string, CivHexTile>
+}
+
+const SQRT3 = Math.sqrt(3)
+const HEX_APOTHEM = (HEX_RADIUS * SQRT3) / 2
+
+// ─── Deterministic Helpers ─────────────────────────────────────────────────────
+
+function hashCoord(c: HexCoord): number {
+  let n = Math.imul(c.q, 374761393) + Math.imul(c.r, 668265263)
+  n = (n ^ (n >>> 13)) >>> 0
+  n = Math.imul(n, 1274126177) >>> 0
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967295
+}
+
+/** Right-handed Y rotation aligning local +X to XZ vector (dx, dz) */
+function angleXZ(dx: number, dz: number): number {
+  return Math.atan2(-dz, dx)
+}
+
+function isWaterBiome(biome: CivHexTile['biome']): boolean {
+  return biome === 'ocean' || biome === 'coast'
+}
+
+function isLandTile(tile: CivHexTile): boolean {
+  return tile.fog !== 'unexplored' && tile.biome !== 'fog' && !isWaterBiome(tile.biome)
+}
+
+function pickPaletteColor(colors: readonly string[], h: number): string {
+  const idx = Math.min(colors.length - 1, Math.floor(h * colors.length))
+  return colors[idx]
+}
+
+// ─── Hex Perimeter Border & Wall Helpers ───────────────────────────────────────
+
+function addEdgeBar(
+  batch: HexBatch,
+  wx: number,
+  wz: number,
+  dirIdx: number,
+  inset: number,
+  y: number,
+  length: number,
+  height: number,
+  thickness: number,
+  color: string,
+  opts?: { shade?: number; emissive?: number },
+): void {
+  const dirAng = -(dirIdx * Math.PI) / 3
+  const nx = Math.cos(dirAng)
+  const nz = Math.sin(dirAng)
+  const dist = HEX_APOTHEM - inset
+  const cx = wx + nx * dist
+  const cz = wz + nz * dist
+  // Edge tangent perpendicular to normal
+  const ry = angleXZ(-nz, nx)
+  batch.box(cx, y, cz, length, height, thickness, color, {
+    ry,
+    shade: opts?.shade,
+    emissive: opts?.emissive,
+  })
+}
+
+function addHexHighlightRing(
+  batch: HexBatch,
+  wx: number,
+  wz: number,
+  y: number,
+  color: string,
+  thickness: number,
+  emissive: number,
+  shade = 0.35,
+): void {
+  for (let i = 0; i < 6; i++) {
+    addEdgeBar(batch, wx, wz, i, 0.08, y, HEX_RADIUS * 0.96, 0.022, thickness, color, {
+      shade,
+      emissive,
+    })
+  }
+}
+
+function addCrenellatedWallEdge(batch: HexBatch, wx: number, wz: number, dirIdx: number): void {
+  const dirAng = -(dirIdx * Math.PI) / 3
+  const nx = Math.cos(dirAng)
+  const nz = Math.sin(dirAng)
+  const tx = -nz
+  const tz = nx
+  const dist = HEX_APOTHEM - 0.28
+  const cx = wx + nx * dist
+  const cz = wz + nz * dist
+  const ry = angleXZ(tx, tz)
+
+  // Low stone defensive wall body
+  batch.box(cx, 0.0, cz, HEX_RADIUS * 0.78, 0.26, 0.16, '#C8C1B6', { ry })
+  // Top stone cap ledge
+  batch.box(cx, 0.26, cz, HEX_RADIUS * 0.80, 0.05, 0.20, '#D7D0C4', { ry })
+  // 3 crisp stone merlons along wall
+  for (const offset of [-0.52, 0.0, 0.52]) {
+    batch.box(cx + tx * offset, 0.31, cz + tz * offset, 0.24, 0.12, 0.18, '#E4DDD1', { ry })
+  }
+}
+
+// ─── Biome Props (Static) ──────────────────────────────────────────────────────
+
+function addPineTree(batch: HexBatch, x: number, z: number, scale: number, tint: string): void {
+  batch.cyl(x, 0.0, z, 0.065 * scale, 0.22 * scale, '#6E4E35')
+  batch.cone(x, 0.18 * scale, z, 0.28 * scale, 0.62 * scale, tint, { ry: scale * 2.1 })
+}
+
+function addForestGrove(batch: HexBatch, wx: number, wz: number, h: number, hasNode: boolean): void {
+  const greens = ['#566F3A', '#4B6333', '#617C42'] as const
+  if (hasNode) {
+    // Tuck 2 compact pines behind the landmark so silhouette stays clean
+    const offsets: Array<[number, number, number]> = [
+      [-0.86, -0.78, 0.82],
+      [0.84, -0.82, 0.78],
+    ]
+    offsets.forEach(([ox, oz, sc], idx) => {
+      addPineTree(batch, wx + ox, wz + oz, sc, greens[(idx + Math.floor(h * 3)) % greens.length])
+    })
+    return
+  }
+
+  const offsets: Array<[number, number, number]> = [
+    [-0.58, -0.42, 1.05],
+    [0.52, -0.46, 0.96],
+    [0.04, 0.06, 1.18],
+    [-0.64, 0.44, 0.92],
+    [0.58, 0.40, 1.02],
+  ]
+  offsets.forEach(([ox, oz, sc], idx) => {
+    const jx = ((h * 17 + idx * 0.31) % 1 - 0.5) * 0.16
+    const jz = ((h * 29 + idx * 0.47) % 1 - 0.5) * 0.16
+    addPineTree(batch, wx + ox + jx, wz + oz + jz, sc, greens[(idx + Math.floor(h * 5)) % greens.length])
+  })
+}
+
+function addWheatHills(batch: HexBatch, wx: number, wz: number, h: number, hasNode: boolean): void {
+  if (hasNode) {
+    // Subtle raised sandstone-wheat terrace beneath landmark
+    batch.hex(wx, 0.0, wz, 1.24, 0.055, '#DEC066')
+    return
+  }
+  // Low-poly golden wheat faceted hill dome (matching mockup)
+  batch.cone(wx - 0.08, 0.0, wz - 0.04, 1.26, 0.58, '#DCBA5C', { ry: h * Math.PI })
+  batch.cone(wx + 0.48, 0.0, wz + 0.34, 0.68, 0.34, '#CAA54A', { ry: h * Math.PI + 0.6 })
+}
+
+function addVolcanicCrags(batch: HexBatch, wx: number, wz: number, h: number, hasNode: boolean): void {
+  if (hasNode) return
+  batch.cone(wx - 0.25, 0.0, wz - 0.12, 0.58, 0.56, '#504741', { ry: h * 2.5 })
+  batch.cone(wx + 0.44, 0.0, wz + 0.28, 0.42, 0.38, '#62564E', { ry: h * 4.1 })
+}
+
+// ─── Static Scene Builder (GPU STATIC_DRAW) ────────────────────────────────────
+
+const PLAINS_COLORS = ['#96A454', '#8F9E4F', '#9BA959', '#92A051'] as const
+const FOREST_COLORS = ['#8A9B4C', '#839447', '#8F9F50'] as const
+const HILLS_COLORS = ['#D6B458', '#CFA94E', '#DCBC60'] as const
+const PARCHMENT_COLORS = ['#E6D3AE', '#E0CB9F', '#D9C295'] as const
+const OCEAN_COLORS = ['#1F455F', '#224A65', '#1D415A'] as const
+const COAST_COLORS = ['#285573', '#2C5C7B', '#25506D'] as const
+
+export function buildCivStaticScene(batch: HexBatch, snapshot: CivWorldSnapshot): void {
+  batch.clear()
+
+  const tileByKey = new Map<string, CivHexTile>()
+  for (const tile of snapshot.tiles) {
+    tileByKey.set(hexKey(tile.coord), tile)
+  }
+
+  const nodeById = new Map<string, RdNode>()
+  for (const node of snapshot.graph.nodes) {
+    nodeById.set(node.id, node)
+  }
+
+  // 1. Terrain hexes, beaches, sea, parchment Fog of War, and biome props
+  for (const tile of snapshot.tiles) {
+    const [wx, wz] = axialToWorld(tile.coord)
+    const h = hashCoord(tile.coord)
+
+    if (tile.fog === 'unexplored' || tile.biome === 'fog') {
+      batch.hex(wx, -0.32, wz, HEX_RADIUS * 1.003, 0.25, pickPaletteColor(PARCHMENT_COLORS, h), {
+        shade: 0.95,
+      })
+      continue
+    }
+
+    if (tile.biome === 'ocean') {
+      batch.hex(wx, -0.34, wz, HEX_RADIUS * 1.005, 0.16, pickPaletteColor(OCEAN_COLORS, h), {
+        shade: 0.65,
+      })
+      continue
+    }
+
+    if (tile.biome === 'coast') {
+      batch.hex(wx, -0.34, wz, HEX_RADIUS * 1.005, 0.20, pickPaletteColor(COAST_COLORS, h), {
+        shade: 0.65,
+      })
+      continue
+    }
+
+    // Coastal sandy beach shelf peeking underneath outer land tiles
+    let touchesWater = false
+    for (const d of HEX_DIRECTIONS) {
+      const nb = tileByKey.get(hexKey({ q: tile.coord.q + d.q, r: tile.coord.r + d.r }))
+      if (!nb || isWaterBiome(nb.biome)) {
+        touchesWater = true
+        break
+      }
+    }
+    if (touchesWater) {
+      batch.hex(wx, -0.26, wz, HEX_RADIUS * 1.045, 0.21, '#E5C891')
+    }
+
+    // Playable land hex top flush at y = 0.0 (zero Z-fighting with borders at 0.032/0.044)
+    let landColor = pickPaletteColor(PLAINS_COLORS, h)
+    if (tile.biome === 'capital') landColor = '#DFD5BE'
+    else if (tile.biome === 'hills') landColor = pickPaletteColor(HILLS_COLORS, h)
+    else if (tile.biome === 'forest') landColor = pickPaletteColor(FOREST_COLORS, h)
+    else if (tile.biome === 'volcanic') landColor = '#786A5D'
+
+    batch.hex(wx, -0.22, wz, HEX_RADIUS * 0.986, 0.22, landColor)
+
+    const hasNode = Boolean(tile.nodeId) || tile.biome === 'capital'
+    if (tile.biome === 'forest') {
+      addForestGrove(batch, wx, wz, h, hasNode)
+    } else if (tile.biome === 'hills') {
+      addWheatHills(batch, wx, wz, h, hasNode)
+    } else if (tile.biome === 'volcanic') {
+      addVolcanicCrags(batch, wx, wz, h, hasNode)
+    }
+  }
+
+  // 2. Crisp Civ VI Double-Line Territory Borders (ONLY on outer perimeter edges)
+  for (const tile of snapshot.tiles) {
+    if (!isLandTile(tile)) continue
+    const [wx, wz] = axialToWorld(tile.coord)
+    const node = tile.nodeId ? nodeById.get(tile.nodeId) : undefined
+
+    let borderOuter = ''
+    let borderInner = ''
+    let mode: 'domain' | 'capital' | 'incident' | null = null
+
+    if (tile.domainId) {
+      const pal = DISTRICT_PALETTE[tile.districtColor ?? 'cobalt']
+      borderOuter = pal.borderOuter
+      borderInner = pal.borderInner
+      mode = 'domain'
+    } else if (tile.biome === 'capital') {
+      borderOuter = '#4D4539'
+      borderInner = '#EFE5CE'
+      mode = 'capital'
+    } else if (node && node.kind === 'incident' && node.stage !== 'done') {
+      borderOuter = '#5E1A18'
+      borderInner = '#B94038'
+      mode = 'incident'
+    }
+
+    if (!mode) continue
+
+    for (let dirIdx = 0; dirIdx < 6; dirIdx++) {
+      const d = HEX_DIRECTIONS[dirIdx]
+      const nb = tileByKey.get(hexKey({ q: tile.coord.q + d.q, r: tile.coord.r + d.r }))
+
+      let isOuterEdge = false
+      if (mode === 'domain') {
+        isOuterEdge = !nb || nb.domainId !== tile.domainId
+      } else if (mode === 'capital') {
+        isOuterEdge = !nb || nb.biome !== 'capital'
+      } else if (mode === 'incident') {
+        isOuterEdge = true
+      }
+
+      if (!isOuterEdge) continue
+
+      // Outer dark line at y=0.032, inner district saturated line at y=0.044
+      addEdgeBar(batch, wx, wz, dirIdx, 0.055, 0.032, HEX_RADIUS * 1.00, 0.018, 0.068, borderOuter)
+      addEdgeBar(batch, wx, wz, dirIdx, 0.132, 0.044, HEX_RADIUS * 0.91, 0.018, 0.078, borderInner)
+    }
+
+    // 3. Low stone defensive walls along outer edges of quality_gate tiles
+    if (node && node.kind === 'quality_gate') {
+      let wallsPlaced = 0
+      for (let dirIdx = 0; dirIdx < 6 && wallsPlaced < 2; dirIdx++) {
+        const d = HEX_DIRECTIONS[dirIdx]
+        const nb = tileByKey.get(hexKey({ q: tile.coord.q + d.q, r: tile.coord.r + d.r }))
+        const exposed = !nb || !isLandTile(nb) || nb.domainId !== tile.domainId
+        if (exposed) {
+          addCrenellatedWallEdge(batch, wx, wz, dirIdx)
+          wallsPlaced++
+        }
+      }
+      if (wallsPlaced === 0) {
+        addCrenellatedWallEdge(batch, wx, wz, 2)
+      }
+    }
+  }
+}
+
+// ─── Low-Poly Landmarks (Dynamic) ──────────────────────────────────────────────
+
+function addCapitalKeep(batch: HexBatch, wx: number, wz: number, goldenAge: boolean): void {
+  // White-stone plinth & cylindrical keep
+  batch.cyl(wx, 0.0, wz, 0.78, 0.14, '#D6CFC0')
+  batch.cyl(wx, 0.14, wz, 0.54, 0.96, '#ECE6DA')
+
+  // 4 stone buttresses
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2 + Math.PI / 4
+    batch.box(wx + Math.cos(a) * 0.48, 0.14, wz + Math.sin(a) * 0.48, 0.22, 0.82, 0.22, '#DFD8CA', {
+      ry: -a,
+    })
+  }
+
+  // Arched front gateway
+  batch.box(wx, 0.14, wz + 0.52, 0.22, 0.34, 0.14, '#3D362F')
+
+  // Upper parapet ring + 6 stone crenellations
+  batch.cyl(wx, 1.06, wz, 0.62, 0.14, '#E2DBCE')
+  for (let i = 0; i < 6; i++) {
+    const a = (i * Math.PI) / 3
+    batch.box(wx + Math.cos(a) * 0.52, 1.20, wz + Math.sin(a) * 0.52, 0.18, 0.14, 0.14, '#F0EAE0', {
+      ry: -a + Math.PI / 2,
+    })
+  }
+
+  // Warm golden conical roof & finial
+  batch.cone(wx, 1.20, wz, 0.60, 0.62, goldenAge ? '#DFB958' : '#CBA452', {
+    shade: 0.35,
+    emissive: goldenAge ? 0.14 : 0.0,
+  })
+  batch.cyl(wx, 1.80, wz, 0.045, 0.18, '#E3BE62', { shade: 0.35 })
+}
+
+function addScaffoldingFrame(batch: HexBatch, wx: number, wz: number, radius: number, height: number): void {
+  const postCol = '#8A5E36'
+  const railCol = '#A6784A'
+  const corners: Array<[number, number]> = [
+    [-radius, -radius],
+    [radius, -radius],
+    [radius, radius],
+    [-radius, radius],
+  ]
+  for (const [cx, cz] of corners) {
+    batch.cyl(wx + cx, 0.0, wz + cz, 0.04, height, postCol)
+  }
+  // Two horizontal cross-rail tiers
+  const tier1 = height * 0.42
+  const tier2 = height * 0.84
+  const span = radius * 2.08
+  for (const ty of [tier1, tier2]) {
+    batch.box(wx, ty, wz - radius, span, 0.045, 0.045, railCol)
+    batch.box(wx, ty, wz + radius, span, 0.045, 0.045, railCol)
+    batch.box(wx - radius, ty, wz, 0.045, 0.045, span, railCol)
+    batch.box(wx + radius, ty, wz, 0.045, 0.045, span, railCol)
+  }
+}
+
+function addClassicalHall(
+  batch: HexBatch,
+  x: number,
+  y: number,
+  z: number,
+  w: number,
+  h: number,
+  d: number,
+  roofColor: string,
+  ry = 0,
+): void {
+  batch.box(x, y, z, w, h, d, '#ECE6DA', { ry })
+  batch.gable(x, y + h, z, w * 1.08, h * 0.68, d * 1.12, roofColor, { ry })
+}
+
+function addBlockedMarker(batch: HexBatch, wx: number, y: number, wz: number, time: number): void {
+  const bob = Math.sin(time * 2.4) * 0.04
+  const py = y + bob
+  // Clean crimson pause/lock shield marker
+  batch.box(wx, py, wz, 0.44, 0.44, 0.12, '#B93830', { emissive: 0.15 })
+  batch.box(wx - 0.08, py + 0.09, wz + 0.03, 0.09, 0.26, 0.10, '#F5EFE2')
+  batch.box(wx + 0.08, py + 0.09, wz + 0.03, 0.09, 0.26, 0.10, '#F5EFE2')
+}
+
+function addWorkItemLandmark(
+  batch: HexBatch,
+  wx: number,
+  wz: number,
+  node: RdNode,
+  tile: CivHexTile,
+  time: number,
+): number {
+  const pal = DISTRICT_PALETTE[tile.districtColor ?? 'cobalt']
+  const roofMain = pal.roof
+  const roofTerracotta = '#C36B46'
+
+  const effectiveStage =
+    node.stage === 'blocked'
+      ? node.progress >= 0.7
+        ? 'verifying'
+        : node.progress >= 0.2
+          ? 'active'
+          : 'backlog'
+      : node.stage
+
+  let topY = 1.25
+
+  if (effectiveStage === 'backlog') {
+    // Wooden stakes & timber foundation
+    batch.box(wx, 0.0, wz, 1.24, 0.08, 0.96, '#D2C7B2')
+    const stakes: Array<[number, number]> = [
+      [-0.56, -0.42],
+      [0.56, -0.42],
+      [0.56, 0.42],
+      [-0.56, 0.42],
+    ]
+    for (const [sx, sz] of stakes) {
+      batch.cyl(wx + sx, 0.08, wz + sz, 0.045, 0.34, '#7E5634')
+    }
+    // Stacked timber beams
+    batch.box(wx - 0.18, 0.08, wz + 0.06, 0.64, 0.14, 0.20, '#9E7044', { ry: 0.18 })
+    batch.box(wx + 0.22, 0.08, wz - 0.14, 0.52, 0.12, 0.18, '#B48454', { ry: -0.25 })
+    batch.box(wx - 0.06, 0.22, wz - 0.02, 0.48, 0.10, 0.16, '#8B6038', { ry: 0.08 })
+    topY = 0.95
+  } else if (effectiveStage === 'active') {
+    // Half-built brick/stone walls + wooden scaffolding
+    batch.box(wx, 0.0, wz, 1.32, 0.09, 1.04, '#D4CBB9')
+    batch.box(wx, 0.09, wz, 0.96, 0.54, 0.72, '#DDD4C5')
+    batch.box(wx - 0.02, 0.63, wz - 0.24, 0.92, 0.16, 0.22, '#BC7250')
+    batch.box(wx + 0.28, 0.63, wz + 0.12, 0.34, 0.18, 0.44, '#C8805B')
+    addScaffoldingFrame(batch, wx, wz, 0.64, 0.98)
+    topY = 1.40
+  } else if (effectiveStage === 'verifying') {
+    // Completed white-stone & terracotta/blue-tiled hall
+    batch.box(wx, 0.0, wz, 1.38, 0.10, 1.12, '#D5CEBF')
+    addClassicalHall(batch, wx - 0.06, 0.10, wz - 0.04, 1.04, 0.56, 0.72, roofMain, 0.12)
+    addClassicalHall(batch, wx + 0.46, 0.10, wz + 0.28, 0.46, 0.38, 0.44, roofTerracotta, -0.35)
+    // Portico entrance
+    batch.box(wx - 0.08, 0.10, wz + 0.34, 0.24, 0.32, 0.10, '#46382B')
+    topY = 1.55
+  } else {
+    // 'done': Multi-building classical academy cluster (terracotta & cobalt pitched roofs!)
+    batch.box(wx, 0.0, wz, 1.58, 0.10, 1.34, '#D8D1C2', { ry: 0.15 })
+    addClassicalHall(batch, wx - 0.30, 0.10, wz - 0.24, 0.86, 0.56, 0.58, roofMain, 0.22)
+    addClassicalHall(batch, wx + 0.38, 0.10, wz - 0.06, 0.72, 0.48, 0.52, roofTerracotta, -0.42)
+    addClassicalHall(batch, wx - 0.04, 0.10, wz + 0.38, 0.68, 0.42, 0.46, roofMain, 0.08)
+    // Tiny antique-gold courtyard finial
+    batch.cyl(wx + 0.06, 0.10, wz + 0.02, 0.07, 0.46, '#E8E2D6')
+    batch.cone(wx + 0.06, 0.56, wz + 0.02, 0.11, 0.20, '#D8B150', { shade: 0.35 })
+    topY = 1.72
+  }
+
+  if (node.stage === 'blocked' || node.fused) {
+    addBlockedMarker(batch, wx, topY + 0.06, wz, time)
+    topY += 0.56
+  }
+
+  return topY
+}
+
+function addIncidentCamp(batch: HexBatch, wx: number, wz: number, node: RdNode, time: number): number {
+  if (node.stage === 'done') {
+    // Cleared peaceful outpost stone cairn
+    batch.cyl(wx, 0.0, wz, 0.46, 0.10, '#C8C1B4')
+    batch.cyl(wx, 0.10, wz, 0.05, 0.82, '#6A4C32')
+    batch.box(wx + 0.16, 0.66, wz, 0.32, 0.20, 0.04, '#4A8B6F')
+    return 1.20
+  }
+
+  // Charred earth circle
+  batch.hex(wx, 0.0, wz, 0.96, 0.04, '#6E5A4C')
+
+  // Dark crimson barbarian pavilion tent
+  batch.cone(wx - 0.06, 0.04, wz + 0.04, 0.84, 0.28, '#5E1B1B', { ry: 0.35 })
+  batch.cone(wx - 0.06, 0.16, wz + 0.04, 0.74, 0.86, '#7E2525', { ry: 0.35 })
+  // Dark tent entrance cutout
+  batch.box(wx + 0.24, 0.04, wz + 0.46, 0.26, 0.42, 0.22, '#2B1616', { ry: 0.45 })
+
+  // 4 angled wooden tent poles / stakes
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2 + 0.5
+    batch.cyl(wx - 0.06 + Math.cos(a) * 0.86, 0.0, wz + 0.04 + Math.sin(a) * 0.86, 0.035, 0.40, '#624226', {
+      rx: Math.sin(a) * 0.28,
+      rz: -Math.cos(a) * 0.28,
+    })
+  }
+
+  // Tall flagpole + crisp fluttering crimson banner flag
+  const fx = wx - 0.06
+  const fz = wz + 0.04
+  batch.cyl(fx, 0.92, fz, 0.04, 0.84, '#5D3E23')
+  const flutter = Math.sin(time * 3.0) * 0.08
+  batch.box(fx + 0.24, 1.44, fz, 0.48, 0.28, 0.045, '#C43830', { ry: flutter, emissive: 0.12 })
+  batch.cyl(fx, 1.75, fz, 0.06, 0.07, '#CFA84E', { shade: 0.35 })
+
+  return 1.98
+}
+
+function addQualityGateTower(batch: HexBatch, wx: number, wz: number, node: RdNode): number {
+  const passed = node.gate?.passed !== false
+  const bannerColor = passed ? '#3B79C4' : '#B94038'
+
+  // Stepped stone foundation
+  batch.box(wx, 0.0, wz, 0.94, 0.14, 0.94, '#C5BEB2')
+  // Stone watchtower shaft
+  batch.box(wx, 0.14, wz, 0.68, 1.06, 0.68, '#DDD6CA')
+  // Dark doorway & narrow embrasure window
+  batch.box(wx, 0.14, wz + 0.34, 0.22, 0.36, 0.08, '#3B3530')
+  batch.box(wx, 0.72, wz + 0.34, 0.10, 0.24, 0.08, '#3B3530')
+
+  // Parapet cornice
+  batch.box(wx, 1.20, wz, 0.82, 0.14, 0.82, '#CFC8BC')
+  // 4 corner stone crenellations
+  const offsets: Array<[number, number]> = [
+    [-0.31, -0.31],
+    [0.31, -0.31],
+    [0.31, 0.31],
+    [-0.31, 0.31],
+  ]
+  for (const [ox, oz] of offsets) {
+    batch.box(wx + ox, 1.34, wz + oz, 0.20, 0.16, 0.20, '#E8E2D6')
+  }
+
+  // Shield banner on front + rooftop flag
+  batch.box(wx, 0.76, wz + 0.38, 0.24, 0.30, 0.05, bannerColor, { emissive: passed ? 0.06 : 0.16 })
+  batch.cyl(wx + 0.22, 1.34, wz - 0.18, 0.032, 0.50, '#6B4E34')
+  batch.box(wx + 0.38, 1.60, wz - 0.18, 0.32, 0.20, 0.04, bannerColor, { emissive: passed ? 0.06 : 0.16 })
+
+  return 1.96
+}
+
+function addMilestoneWonder(batch: HexBatch, wx: number, wz: number, node: RdNode): number {
+  const finished = node.stage === 'done' || node.progress >= 1
+  const p = finished ? 1 : Math.max(0.28, Math.min(0.98, node.progress || 0.35))
+  const style = node.wonderStyle ?? 'obelisk'
+  const goldColor = finished ? '#E2BD5A' : '#CFA950'
+  const goldEmissive = finished ? 0.24 : 0.06
+
+  // Grand stepped stone pedestal
+  batch.box(wx, 0.0, wz, 1.32, 0.14, 1.32, '#CFC8BA')
+  batch.box(wx, 0.14, wz, 1.02, 0.14, 1.02, '#E2DBCE')
+
+  let topY = 2.35
+
+  if (style === 'temple') {
+    const colH = 0.52 + 0.42 * p
+    const cols: Array<[number, number]> = [
+      [-0.38, -0.32],
+      [0.0, -0.32],
+      [0.38, -0.32],
+      [-0.38, 0.32],
+      [0.0, 0.32],
+      [0.38, 0.32],
+    ]
+    for (const [cx, cz] of cols) {
+      batch.cyl(wx + cx, 0.28, wz + cz, 0.085, colH, '#F0EAE0')
+    }
+    batch.box(wx, 0.28 + colH, wz, 1.02, 0.12, 0.86, '#E8E1D4')
+    if (p >= 0.65) {
+      batch.gable(wx, 0.40 + colH, wz, 1.08, 0.48, 0.92, finished ? goldColor : '#DFD7C8', {
+        shade: finished ? 0.35 : 0,
+        emissive: finished ? goldEmissive : 0,
+      })
+    }
+    topY = 0.98 + colH
+  } else if (style === 'lighthouse') {
+    const h1 = 0.60 + 0.50 * p
+    batch.cyl(wx, 0.28, wz, 0.42, h1, '#ECE6DA')
+    batch.cyl(wx, 0.28 + h1 * 0.45, wz, 0.44, 0.14, '#C89B49', { shade: 0.35 })
+    batch.cyl(wx, 0.28 + h1, wz, 0.50, 0.12, '#DFD8CA')
+    if (p >= 0.55) {
+      batch.cyl(wx, 0.40 + h1, wz, 0.28, 0.34, '#F5E7B8', { emissive: finished ? 0.30 : 0.12 })
+      batch.cone(wx, 0.74 + h1, wz, 0.36, 0.34, goldColor, { shade: 0.35, emissive: goldEmissive })
+    }
+    topY = 1.18 + h1
+  } else {
+    // Classic White-Stone & Antique-Gold Obelisk (matches mockup bottom-right!)
+    const shaftH = 0.82 + 0.96 * p
+    batch.box(wx, 0.28, wz, 0.50, shaftH * 0.58, 0.50, '#ECE6DA')
+    batch.box(wx, 0.28 + shaftH * 0.56, wz, 0.38, shaftH * 0.46, 0.38, '#F2ECE2')
+    batch.cone(wx, 0.28 + shaftH, wz, 0.28, 0.42, goldColor, {
+      ry: Math.PI / 4,
+      shade: 0.35,
+      emissive: goldEmissive,
+    })
+    topY = 0.78 + shaftH
+  }
+
+  // Wooden scaffolding while Wonder is still under construction
+  if (!finished) {
+    addScaffoldingFrame(batch, wx, wz, 0.78, Math.min(1.38, topY * 0.62))
+  }
+
+  return topY + 0.18
+}
+
+// ─── Dashed Curved Relation Arrows & Paths ─────────────────────────────────────
+
+function addDashedArc(
+  batch: HexBatch,
+  from: [number, number],
+  to: [number, number],
+  color: string,
+  opts: {
+    peakY: number
+    startY?: number
+    endY?: number
+    segments: number
+    dashLen: number
+    thickness: number
+    arrow?: boolean
+    shade?: number
+    emissive?: number
+    phase?: number
+  },
+): void {
+  const dx = to[0] - from[0]
+  const dz = to[1] - from[1]
+  const dist = Math.hypot(dx, dz)
+  if (dist < 0.2) return
+
+  // Trim endpoints slightly so arrows start/end cleanly at landmark rims
+  const trimStart = Math.min(0.85, dist * 0.22)
+  const trimEnd = Math.min(0.85, dist * 0.22)
+  const ux = dx / dist
+  const uz = dz / dist
+
+  const sx = from[0] + ux * trimStart
+  const sz = from[1] + uz * trimStart
+  const ex = to[0] - ux * trimEnd
+  const ez = to[1] - uz * trimEnd
+
+  const startY = opts.startY ?? 0.34
+  const endY = opts.endY ?? 0.34
+  const phase = opts.phase ?? 0
+
+  const sample = (t: number): Vec3 => {
+    const x = sx + (ex - sx) * t
+    const z = sz + (ez - sz) * t
+    const base = startY + (endY - startY) * t
+    const arc = 4 * t * (1 - t) * (opts.peakY - Math.max(startY, endY) * 0.5)
+    return [x, base + Math.max(0, arc), z]
+  }
+
+  const segs = Math.max(3, opts.segments)
+  const limit = opts.arrow ? segs - 1 : segs
+
+  for (let i = 0; i < limit; i++) {
+    const t = Math.min(0.95, (i + 0.5 + phase) / segs)
+    const t0 = Math.max(0.0, t - 0.04)
+    const t1 = Math.min(1.0, t + 0.04)
+    const p = sample(t)
+    const p0 = sample(t0)
+    const p1 = sample(t1)
+
+    const tx = p1[0] - p0[0]
+    const ty = p1[1] - p0[1]
+    const tz = p1[2] - p0[2]
+    const horiz = Math.hypot(tx, tz) || 0.001
+    const ry = angleXZ(tx, tz)
+    const rz = Math.atan2(ty, horiz)
+
+    batch.box(p[0], p[1], p[2], opts.dashLen, opts.thickness, opts.thickness, color, {
+      ry,
+      rz,
+      shade: opts.shade,
+      emissive: opts.emissive,
+    })
+  }
+
+  if (opts.arrow) {
+    const tip = sample(0.98)
+    const prev = sample(0.86)
+    const tx = tip[0] - prev[0]
+    const tz = tip[2] - prev[2]
+    const ry = angleXZ(tx, tz)
+    // Cone points along +Y by default; tilt -90° around Z so apex points along local +X, then yaw by ry!
+    batch.cone(tip[0], tip[1], tip[2], opts.thickness * 1.9, opts.dashLen * 1.25, color, {
+      ry,
+      rz: -Math.PI / 2,
+      shade: opts.shade,
+      emissive: opts.emissive,
+    })
+  }
+}
+
+function addWhiteDottedPath(batch: HexBatch, path: HexCoord[]): void {
+  if (path.length < 2) return
+  for (let s = 0; s < path.length - 1; s++) {
+    const [x0, z0] = axialToWorld(path[s])
+    const [x1, z1] = axialToWorld(path[s + 1])
+    const dx = x1 - x0
+    const dz = z1 - z0
+    const ry = angleXZ(dx, dz)
+    const dots = 6
+    for (let i = 1; i <= dots; i++) {
+      const t = i / (dots + 1)
+      batch.box(x0 + dx * t, 0.056, z0 + dz * t, 0.22, 0.018, 0.085, '#F5EFE2', {
+        ry,
+        emissive: 0.12,
+      })
+    }
+  }
+}
+
+// ─── Stylized Miniature Agent Unit Pawns ───────────────────────────────────────
+
+function addAgentPawn(
+  batch: HexBatch,
+  x: number,
+  y: number,
+  z: number,
+  role: keyof typeof CIV_UNIT_ROLE_META,
+): void {
+  const tunicColor = CIV_UNIT_ROLE_META[role].accent
+  const hatColors: Record<keyof typeof CIV_UNIT_ROLE_META, string> = {
+    scout: '#3B6E56',
+    builder: '#D2A64F',
+    fixer: '#8E2924',
+    qa: '#C9A24B',
+    chronicler: '#624486',
+  }
+
+  // Dark wooden tabletop pawn plinth
+  batch.cyl(x, y, z, 0.21, 0.06, '#4B3828')
+  // Tunic body
+  batch.cyl(x, y + 0.06, z, 0.145, 0.34, tunicColor)
+  // Warm clay head
+  batch.cyl(x, y + 0.40, z, 0.11, 0.18, '#EBC8A4')
+  // Distinct role cap/crest
+  if (role === 'scout' || role === 'fixer') {
+    batch.cone(x, y + 0.56, z, 0.16, 0.18, hatColors[role])
+  } else {
+    batch.cyl(x, y + 0.56, z, 0.145, 0.09, hatColors[role], {
+      shade: role === 'qa' || role === 'builder' ? 0.35 : 0,
+    })
+  }
+  // Tiny role badge/tool beside torso
+  batch.box(x + 0.15, y + 0.18, z + 0.05, 0.07, 0.22, 0.07, role === 'qa' ? '#D6B152' : '#7A5434')
+}
+
+// ─── Dynamic Scene Builder ─────────────────────────────────────────────────────
+
+export function buildCivDynamicScene(
+  batch: HexBatch,
+  snapshot: CivWorldSnapshot,
+  opts: { selectedHexKey: string; hoveredHexKey: string; showRelations: boolean; time: number },
+): BuildCivSceneResult {
+  batch.clear()
+
+  const tileByKey = new Map<string, CivHexTile>()
+  const tileByNodeId = new Map<string, CivHexTile>()
+  const nodeById = new Map<string, RdNode>()
+  const anchorMap = new Map<string, Vec3>()
+  const labels: SceneLabel[] = []
+
+  for (const node of snapshot.graph.nodes) {
+    nodeById.set(node.id, node)
+  }
+
+  for (const tile of snapshot.tiles) {
+    const key = hexKey(tile.coord)
+    tileByKey.set(key, tile)
+    if (tile.nodeId) {
+      tileByNodeId.set(tile.nodeId, tile)
+    }
+  }
+
+  // 1. Capital & Node Landmarks
+  for (const tile of snapshot.tiles) {
+    if (!isLandTile(tile)) continue
+    const key = hexKey(tile.coord)
+    const [wx, wz] = axialToWorld(tile.coord)
+
+    if (tile.biome === 'capital' && tile.coord.q === 0 && tile.coord.r === 0) {
+      addCapitalKeep(batch, wx, wz, snapshot.metrics.goldenAge)
+      const anchor: Vec3 = [wx, 2.30, wz]
+      anchorMap.set('capital', anchor)
+      anchorMap.set(key, anchor)
+      labels.push({
+        id: 'capital',
+        kind: 'capital',
+        coord: tile.coord,
+        anchor,
+        title: snapshot.config.project.name || '代码首都',
+        badge: snapshot.metrics.eraLabel,
+        tone: snapshot.metrics.goldenAge ? 'gold' : 'neutral',
+        priority: 'high',
+      })
+    }
+
+    if (!tile.nodeId) continue
+    const node = nodeById.get(tile.nodeId)
+    if (!node) continue
+
+    let topY = 1.4
+    if (node.kind === 'work_item') {
+      topY = addWorkItemLandmark(batch, wx, wz, node, tile, opts.time)
+    } else if (node.kind === 'incident') {
+      topY = addIncidentCamp(batch, wx, wz, node, opts.time)
+    } else if (node.kind === 'quality_gate') {
+      topY = addQualityGateTower(batch, wx, wz, node)
+    } else if (node.kind === 'milestone') {
+      topY = addMilestoneWonder(batch, wx, wz, node)
+    } else {
+      // domain marker stone obelisk if a domain itself occupies a tile
+      batch.cyl(wx, 0.0, wz, 0.34, 0.14, '#D6CFC0')
+      batch.box(wx, 0.14, wz, 0.34, 0.68, 0.34, '#ECE6DA')
+      topY = 1.1
+    }
+
+    const anchor: Vec3 = [wx, topY + 0.24, wz]
+    anchorMap.set(node.id, anchor)
+    anchorMap.set(key, anchor)
+
+    const isSelected = opts.selectedHexKey === key
+    let badge: string | undefined
+    let tone: SceneLabel['tone'] = 'neutral'
+    let priority: SceneLabel['priority'] = 'normal'
+
+    if (node.kind === 'incident') {
+      badge = node.fused ? '熔断' : node.priority
+      tone = node.stage === 'done' ? 'green' : 'red'
+      priority = node.stage === 'done' ? 'low' : 'high'
+    } else if (node.kind === 'milestone') {
+      badge = `${Math.round((node.stage === 'done' ? 1 : node.progress) * 100)}%`
+      tone = 'gold'
+      priority = 'high'
+    } else if (node.kind === 'quality_gate') {
+      badge = node.gate?.passed === false ? '告警' : node.gate?.passed === true ? '达标' : '待检'
+      tone = node.gate?.passed === false ? 'red' : 'blue'
+      priority = node.gate?.passed === false ? 'high' : 'normal'
+    } else if (node.kind === 'work_item') {
+      badge = node.fused ? '熔断' : node.stage === 'blocked' ? '阻塞' : node.statusText
+      tone =
+        node.stage === 'blocked' || node.fused
+          ? 'red'
+          : node.stage === 'done'
+            ? 'green'
+            : node.stage === 'verifying'
+              ? 'gold'
+              : 'blue'
+      priority =
+        node.stage === 'blocked' || node.fused || node.busy
+          ? 'high'
+          : node.stage === 'active' || node.stage === 'verifying'
+            ? 'normal'
+            : 'low'
+    }
+
+    if (isSelected) priority = 'high'
+
+    labels.push({
+      id: node.id,
+      kind: 'node',
+      coord: tile.coord,
+      anchor,
+      title: node.title,
+      badge,
+      tone,
+      progress: node.progress,
+      busy: node.busy,
+      priority,
+    })
+  }
+
+  // District summary labels
+  for (const dist of snapshot.districts) {
+    const [dx, dz] = axialToWorld(dist.center)
+    const anchor: Vec3 = [dx, 1.55, dz]
+    anchorMap.set(dist.id, anchor)
+    const distTone: SceneLabel['tone'] =
+      dist.activeIncidents > 0
+        ? 'red'
+        : dist.color === 'cobalt'
+          ? 'blue'
+          : dist.color === 'emerald'
+            ? 'green'
+            : dist.color === 'ochre'
+              ? 'gold'
+              : 'neutral'
+    labels.push({
+      id: dist.id,
+      kind: 'district',
+      coord: dist.center,
+      anchor,
+      title: dist.title,
+      badge: dist.activeIncidents > 0 ? `!${dist.activeIncidents}` : `${dist.doneCount}/${dist.nodeCount}`,
+      tone: distTone,
+      priority: 'normal',
+    })
+  }
+
+  // 2. Selected & Hovered Hex Golden Highlight Frames
+  if (opts.hoveredHexKey && opts.hoveredHexKey !== opts.selectedHexKey) {
+    const hovTile = tileByKey.get(opts.hoveredHexKey)
+    if (hovTile && isLandTile(hovTile)) {
+      const [hx, hz] = axialToWorld(hovTile.coord)
+      addHexHighlightRing(batch, hx, hz, 0.052, '#EFE2B6', 0.075, 0.14, 0.25)
+    }
+  }
+  if (opts.selectedHexKey) {
+    const selTile = tileByKey.get(opts.selectedHexKey)
+    if (selTile && isLandTile(selTile)) {
+      const [sx, sz] = axialToWorld(selTile.coord)
+      addHexHighlightRing(batch, sx, sz, 0.060, '#E8C45E', 0.105, 0.24, 0.35)
+    }
+  }
+
+  // 3. Dashed Relation Arcs (blocks crimson arrows, contributes_to golden arcs, verified_by cyan links)
+  const selectedTile = opts.selectedHexKey ? tileByKey.get(opts.selectedHexKey) : undefined
+  const selectedNodeId = selectedTile?.nodeId
+  const activeWonderId = snapshot.metrics.activeWonder?.milestoneId
+
+  for (const edge of snapshot.graph.edges) {
+    if (edge.kind === 'belongs_to') continue
+    const fromTile = tileByNodeId.get(edge.fromId)
+    const toTile = tileByNodeId.get(edge.toId)
+    if (!fromTile || !toTile) continue
+    if (hexKey(fromTile.coord) === hexKey(toTile.coord)) continue
+
+    const fromNode = nodeById.get(edge.fromId)
+    const touchesSelected =
+      Boolean(selectedNodeId) && (edge.fromId === selectedNodeId || edge.toId === selectedNodeId)
+    const fromXZ = axialToWorld(fromTile.coord)
+    const toXZ = axialToWorld(toTile.coord)
+
+    if (edge.kind === 'blocks') {
+      const unresolved = !fromNode || fromNode.stage !== 'done'
+      if (!unresolved && !opts.showRelations && !touchesSelected) continue
+      addDashedArc(batch, fromXZ, toXZ, '#C83E35', {
+        peakY: 0.56,
+        startY: 0.36,
+        endY: 0.34,
+        segments: 7,
+        dashLen: 0.34,
+        thickness: 0.072,
+        arrow: true,
+        emissive: 0.14,
+      })
+    } else if (edge.kind === 'contributes_to') {
+      const isWonderFeed = Boolean(activeWonderId && edge.toId === activeWonderId)
+      if (!opts.showRelations && !touchesSelected && !isWonderFeed) continue
+      addDashedArc(batch, fromXZ, toXZ, '#D8AF4E', {
+        peakY: 1.05,
+        startY: 0.45,
+        endY: 0.65,
+        segments: 8,
+        dashLen: 0.24,
+        thickness: 0.052,
+        arrow: false,
+        shade: 0.35,
+        emissive: touchesSelected ? 0.20 : 0.08,
+      })
+    } else if (edge.kind === 'verified_by') {
+      if (!opts.showRelations && !touchesSelected) continue
+      addDashedArc(batch, fromXZ, toXZ, '#4AA4B6', {
+        peakY: 0.88,
+        startY: 0.42,
+        endY: 0.52,
+        segments: 7,
+        dashLen: 0.24,
+        thickness: 0.052,
+        arrow: false,
+        emissive: 0.12,
+      })
+    } else if (edge.kind === 'triggered_by') {
+      if (!opts.showRelations && !touchesSelected) continue
+      addDashedArc(batch, fromXZ, toXZ, '#D27A3E', {
+        peakY: 0.72,
+        startY: 0.42,
+        endY: 0.42,
+        segments: 6,
+        dashLen: 0.24,
+        thickness: 0.054,
+        arrow: true,
+        emissive: 0.10,
+      })
+    }
+  }
+
+  // 4. Stylized Agent Unit Pawns + White Dotted Hex-Center Paths
+  const tileUnitCounts = new Map<string, number>()
+
+  snapshot.units.forEach((unit, idx) => {
+    if (unit.path.length >= 2) {
+      addWhiteDottedPath(batch, unit.path)
+    }
+
+    let ux: number
+    let uz: number
+
+    if (unit.state === 'moving' && unit.path.length >= 2) {
+      // Smooth tabletop march interpolation along unit.path
+      const totalSegs = unit.path.length - 1
+      const cycle = ((opts.time * 0.65 + idx * 0.23) % 1) * totalSegs
+      const segIdx = Math.min(totalSegs - 1, Math.floor(cycle))
+      const frac = cycle - segIdx
+      const [x0, z0] = axialToWorld(unit.path[segIdx])
+      const [x1, z1] = axialToWorld(unit.path[segIdx + 1])
+      ux = x0 + (x1 - x0) * frac
+      uz = z0 + (z1 - z0) * frac
+    } else {
+      const [bx, bz] = axialToWorld(unit.coord)
+      const uKey = hexKey(unit.coord)
+      const slot = tileUnitCounts.get(uKey) ?? 0
+      tileUnitCounts.set(uKey, slot + 1)
+
+      const uTile = tileByKey.get(uKey)
+      const crowded = Boolean(uTile?.nodeId) || uTile?.biome === 'capital'
+      if (crowded || slot > 0) {
+        const angle = slot * 1.35 + 0.65
+        const rad = crowded ? 0.92 : 0.42
+        ux = bx + Math.cos(angle) * rad
+        uz = bz + Math.sin(angle) * rad
+      } else {
+        ux = bx
+        uz = bz
+      }
+    }
+
+    const bob =
+      unit.state === 'working'
+        ? Math.abs(Math.sin(opts.time * 4.2 + idx)) * 0.075
+        : unit.state === 'moving'
+          ? Math.abs(Math.sin(opts.time * 6.0 + idx)) * 0.06
+          : 0
+
+    addAgentPawn(batch, ux, bob, uz, unit.role)
+
+    const anchor: Vec3 = [ux, 1.15 + bob, uz]
+    anchorMap.set(unit.unitId, anchor)
+    labels.push({
+      id: unit.unitId,
+      kind: 'unit',
+      coord: unit.coord,
+      anchor,
+      title: unit.title,
+      badge: CIV_UNIT_ROLE_META[unit.role].shortLabel,
+      tone:
+        unit.role === 'fixer'
+          ? 'red'
+          : unit.role === 'qa'
+            ? 'gold'
+            : unit.role === 'scout'
+              ? 'green'
+              : 'blue',
+      busy: unit.state !== 'idle',
+      priority: unit.state !== 'idle' ? 'high' : 'low',
+    })
+  })
+
+  return { labels, anchorMap, tileByKey }
+}
