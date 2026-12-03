@@ -8,6 +8,7 @@ import {
   PageBlocksView,
   PageBlockContent,
   buildBlockPickRef,
+  clearPageNameCache,
   openSourcePage,
   openBlockInInspector,
   pageLabelOf,
@@ -15,6 +16,7 @@ import {
 } from './page-blocks-view.tsx'
 
 afterEach(() => {
+  clearPageNameCache()
   vi.unstubAllGlobals()
 })
 
@@ -140,4 +142,50 @@ test('block gallery cards support quoting to chat and copying structured pick re
   const restored = readPickClipboard(undefined, copiedUrl)
   assert.equal(restored?.length, 1)
   assert.equal(restored?.[0]?.path, '/editor-blocks//pages::p1::a1b2c3d4')
+})
+
+test('usePageNames skips rows with pageTitle, batches missing ids via /api/db/list $ids, and caches results', async () => {
+  const ctx = new Context()
+  new BlockEditorService(ctx)
+  const fetchMock = vi.fn(async (input: RequestInfo) => {
+    const url = String(input)
+    if (url.includes('/api/db/list')) {
+      return {
+        ok: true,
+        json: async () => ({
+          items: [
+            { id: 'p2', title: '页面二' },
+            { id: 'p3', title: '页面三' },
+          ],
+        }),
+      }
+    }
+    return { ok: true, json: async () => ({}) }
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const rows = [
+    { id: 'p1::a1', title: '块1', pageId: 'p1', pageTitle: '已有标题', blockKind: 'gone', data: '{}' },
+    { id: 'p2::a1', title: '块2', pageId: 'p2', blockKind: 'gone', data: '{}' },
+    { id: 'p3::a1', title: '块3', pageId: 'p3', blockKind: 'gone', data: '{}' },
+    { id: 'p2::a2', title: '块4', pageId: 'p2', blockKind: 'gone', data: '{}' },
+  ]
+  const { container, rerender } = render(<PageBlocksView path="/editor-blocks" rows={rows} onOpen={() => undefined} />)
+
+  await waitFor(() => {
+    const labels = [...container.querySelectorAll('[data-testid="page-blocks-view-page"]')].map((el) => el.textContent)
+    assert.deepEqual(labels, ['已有标题', '页面二', '页面三', '页面二'])
+  })
+
+  const listCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/db/list'))
+  const readCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/db/read'))
+  assert.equal(listCalls.length, 1)
+  assert.equal(readCalls.length, 0)
+  const listUrl = decodeURIComponent(String(listCalls[0]?.[0] ?? ''))
+  assert.match(listUrl, /"\$ids":\["p2","p3"\]/)
+  assert.doesNotMatch(listUrl, /"p1"/)
+
+  // Re-rendering with the same ids hits the bounded cache with zero additional fetches
+  rerender(<PageBlocksView path="/editor-blocks" rows={[...rows]} onOpen={() => undefined} />)
+  assert.equal(fetchMock.mock.calls.length, 1)
 })

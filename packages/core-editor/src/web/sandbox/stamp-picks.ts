@@ -20,9 +20,13 @@ const HIT = new Set([
   'ARTICLE',
   'SECTION',
 ])
+const SHORT_LABEL_TAGS = new Set(['DIV', 'SPAN', 'H1', 'H2', 'H3', 'H4', 'P', 'BUTTON', 'A'])
+const MAX_LABEL_LEN = 80
 
 export const SANDBOX_PICK_KIND = 'sandbox'
 export const SANDBOX_PICK_MARK = 'data-sandbox-pick'
+
+const stampedByRoot = new WeakMap<HTMLElement, Set<HTMLElement>>()
 
 function hashText(value: string) {
   let hash = 2166136261
@@ -33,16 +37,25 @@ function hashText(value: string) {
   return (hash >>> 0).toString(16).slice(0, 8)
 }
 
-function surfaceLabel(el: HTMLElement) {
-  const named =
-    el.getAttribute('alt') ||
-    el.getAttribute('title') ||
-    el.getAttribute('aria-label') ||
-    (el instanceof HTMLAnchorElement ? el.textContent : '')
-  const short = [...el.querySelectorAll('div, span, h1, h2, h3, h4, p, button, a')]
-    .map((node) => (node.childElementCount === 0 ? (node.textContent ?? '').replace(/\s+/g, ' ').trim() : ''))
-    .find((text) => text.length >= 2 && text.length <= 40)
-  return (named || short || el.textContent || el.tagName.toLowerCase()).replace(/\s+/g, ' ').trim().slice(0, 80)
+function normalizeText(value: string | null | undefined) {
+  return (value ?? '').replace(/\s+/g, ' ').trim()
+}
+
+function appendSnippet(acc: string, part: string) {
+  if (!part || acc.length >= MAX_LABEL_LEN) return acc
+  return acc ? `${acc} ${part}`.slice(0, MAX_LABEL_LEN) : part.slice(0, MAX_LABEL_LEN)
+}
+
+function setAttrIfChanged(el: HTMLElement, name: string, value: string) {
+  if (el.getAttribute(name) !== value) el.setAttribute(name, value)
+}
+
+function clearElementAttrs(el: Element) {
+  el.removeAttribute(SANDBOX_PICK_MARK)
+  el.removeAttribute('data-biu-kind')
+  el.removeAttribute('data-biu-id')
+  el.removeAttribute('data-biu-label')
+  el.removeAttribute('data-biu-plugin')
 }
 
 export function isSandboxPickSurface(el: Element, _root?: Element) {
@@ -59,19 +72,21 @@ export function sandboxBlockKey(host: Element | null, source: string) {
 }
 
 export function clearSandboxPickSurfaces(root: ParentNode) {
+  if (root instanceof HTMLElement) {
+    const prev = stampedByRoot.get(root)
+    if (prev) {
+      for (const el of prev) clearElementAttrs(el)
+      stampedByRoot.delete(root)
+    }
+  }
   const nodes = 'querySelectorAll' in root ? [...root.querySelectorAll(`[${SANDBOX_PICK_MARK}]`)] : []
   if (root instanceof Element && root.hasAttribute(SANDBOX_PICK_MARK)) nodes.push(root)
-  for (const el of nodes) {
-    el.removeAttribute(SANDBOX_PICK_MARK)
-    el.removeAttribute('data-biu-kind')
-    el.removeAttribute('data-biu-id')
-    el.removeAttribute('data-biu-label')
-    el.removeAttribute('data-biu-plugin')
-  }
+  for (const el of nodes) clearElementAttrs(el)
 }
 
 export function stampSandboxPickSurfaces(root: HTMLElement, blockKey: string, opts?: { includeRoot?: boolean; plugin?: string }) {
-  clearSandboxPickSurfaces(root)
+  const prevStamped = stampedByRoot.get(root)
+  const nextStamped = new Set<HTMLElement>()
   const prefix = `${SANDBOX_PICK_KIND}:${blockKey}`
   const plugin =
     opts?.plugin?.trim() ||
@@ -79,23 +94,77 @@ export function stampSandboxPickSurfaces(root: HTMLElement, blockKey: string, op
     root.closest('[data-page-block-plugin]')?.getAttribute('data-page-block-plugin') ||
     root.closest('[data-plugin-id]')?.getAttribute('data-plugin-id') ||
     ''
-  const stamp = (el: HTMLElement, path: string) => {
-    const label = surfaceLabel(el)
-    el.setAttribute(SANDBOX_PICK_MARK, '')
-    el.setAttribute('data-biu-kind', SANDBOX_PICK_KIND)
-    el.setAttribute('data-biu-id', `${prefix}:${path}`)
-    if (label) el.setAttribute('data-biu-label', label)
-    if (plugin) el.setAttribute('data-biu-plugin', plugin)
+
+  const stamp = (el: HTMLElement, path: string, descShort: string, text: string) => {
+    const named =
+      el.getAttribute('alt') ||
+      el.getAttribute('title') ||
+      el.getAttribute('aria-label') ||
+      (el instanceof HTMLAnchorElement ? text : '')
+    const label = normalizeText(named || descShort || text || el.tagName.toLowerCase()).slice(0, MAX_LABEL_LEN)
+    setAttrIfChanged(el, SANDBOX_PICK_MARK, '')
+    setAttrIfChanged(el, 'data-biu-kind', SANDBOX_PICK_KIND)
+    setAttrIfChanged(el, 'data-biu-id', `${prefix}:${path}`)
+    if (label) setAttrIfChanged(el, 'data-biu-label', label)
+    else if (el.hasAttribute('data-biu-label')) el.removeAttribute('data-biu-label')
+    if (plugin) setAttrIfChanged(el, 'data-biu-plugin', plugin)
+    else if (el.hasAttribute('data-biu-plugin')) el.removeAttribute('data-biu-plugin')
+    nextStamped.add(el)
   }
-  if (opts?.includeRoot !== false && isSandboxPickSurface(root)) stamp(root, 'root')
-  const walk = (el: Element, path: string) => {
-    let i = 0
-    for (const child of el.children) {
-      const next = `${path}/${i}`
-      if (child instanceof HTMLElement && isSandboxPickSurface(child, root)) stamp(child, next)
-      walk(child, next)
-      i += 1
+
+  const walk = (el: Element, path: string, allowStamp: boolean): { short: string; text: string } => {
+    if (el.childElementCount === 0) {
+      const fullText = normalizeText(el.textContent)
+      const text = fullText.slice(0, MAX_LABEL_LEN)
+      if (allowStamp && el instanceof HTMLElement && !SKIP.has(el.tagName)) {
+        stamp(el, path, '', text)
+      }
+      const ownShort = SHORT_LABEL_TAGS.has(el.tagName) && fullText.length >= 2 && fullText.length <= 40 ? fullText : ''
+      return { short: ownShort, text }
+    }
+
+    let firstShort = ''
+    let text = ''
+    let childIndex = 0
+    for (const node of el.childNodes) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (text.length < MAX_LABEL_LEN) {
+          text = appendSnippet(text, normalizeText(node.textContent))
+        }
+      } else if (node.nodeType === Node.ELEMENT_NODE) {
+        const child = node as Element
+        const nextPath = `${path}/${childIndex}`
+        childIndex += 1
+        const info = walk(child, nextPath, true)
+        if (!firstShort && info.short) firstShort = info.short
+        if (text.length < MAX_LABEL_LEN && info.text) {
+          text = appendSnippet(text, info.text)
+        }
+      }
+    }
+
+    if (
+      allowStamp &&
+      el instanceof HTMLElement &&
+      !SKIP.has(el.tagName) &&
+      (HIT.has(el.tagName) || Boolean(text))
+    ) {
+      stamp(el, path, firstShort, text)
+    }
+
+    return { short: firstShort, text }
+  }
+
+  const includeRoot = opts?.includeRoot !== false
+  const rootInfo = walk(root, '0', false)
+  if (includeRoot && !SKIP.has(root.tagName) && (HIT.has(root.tagName) || root.childElementCount === 0 || Boolean(rootInfo.text))) {
+    stamp(root, 'root', rootInfo.short, rootInfo.text)
+  }
+
+  if (prevStamped) {
+    for (const el of prevStamped) {
+      if (!nextStamped.has(el)) clearElementAttrs(el)
     }
   }
-  walk(root, '0')
+  stampedByRoot.set(root, nextStamped)
 }

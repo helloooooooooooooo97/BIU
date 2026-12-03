@@ -73,41 +73,129 @@ export function pageLabelOf(row: DbRecord, resolved?: string) {
   return ''
 }
 
+const PAGE_NAME_CACHE_LIMIT = 500
+const PAGE_NAME_BATCH_SIZE = 100
+const pageNameCache = new Map<string, string>()
+
+function getCachedPageName(pageId: string): string | undefined {
+  if (!pageNameCache.has(pageId)) return undefined
+  const value = pageNameCache.get(pageId)!
+  pageNameCache.delete(pageId)
+  pageNameCache.set(pageId, value)
+  return value
+}
+
+function setCachedPageName(pageId: string, name: string) {
+  if (pageNameCache.has(pageId)) pageNameCache.delete(pageId)
+  else if (pageNameCache.size >= PAGE_NAME_CACHE_LIMIT) {
+    const oldest = pageNameCache.keys().next().value
+    if (oldest !== undefined) pageNameCache.delete(oldest)
+  }
+  pageNameCache.set(pageId, name)
+}
+
+export function clearPageNameCache() {
+  pageNameCache.clear()
+}
+
 async function readPageName(pageId: string) {
   const res = await apiFetch(`/api/db/read?path=${encodeURIComponent(`/pages/${pageId}`)}`)
   const body = (await res.json()) as { value?: DbRecord }
   return pageNameFromRecord(body.value, pageId)
 }
 
-function usePageNames(ids: string[]) {
-  const key = [...new Set(ids.filter(Boolean))].sort().join('\0')
-  const [names, setNames] = useState<Record<string, string>>({})
-  useEffect(() => {
-    if (!key) {
-      setNames({})
-      return
-    }
-    let cancelled = false
-    const unique = key.split('\0')
-    void Promise.all(
-      unique.map(async (id) => {
-        try {
-          return [id, await readPageName(id)] as const
-        } catch {
-          return [id, ''] as const
+async function batchReadPageNames(ids: string[]): Promise<Record<string, string>> {
+  const resolved: Record<string, string> = {}
+  const chunks: string[][] = []
+  for (let i = 0; i < ids.length; i += PAGE_NAME_BATCH_SIZE) {
+    chunks.push(ids.slice(i, i + PAGE_NAME_BATCH_SIZE))
+  }
+  await Promise.all(
+    chunks.map(async (chunk) => {
+      try {
+        const params = new URLSearchParams({
+          path: '/pages',
+          limit: String(chunk.length),
+          offset: '0',
+          sort: 'id',
+          dir: 'asc',
+          filter: JSON.stringify({ $ids: chunk }),
+          columns: 'id,title,name,label',
+          includeSchema: '0',
+        })
+        const res = await apiFetch(`/api/db/list?${params}`)
+        const body = (await res.json()) as { items?: DbRecord[] }
+        if (res.ok && Array.isArray(body?.items)) {
+          for (const id of chunk) resolved[id] = ''
+          for (const item of body.items) {
+            const id = String(item?.id ?? '').trim()
+            if (!id) continue
+            resolved[id] = pageNameFromRecord(item, id)
+          }
+          return
         }
-      }),
-    ).then((pairs) => {
+      } catch {
+        /* fallback to individual reads below */
+      }
+      await Promise.all(
+        chunk.map(async (id) => {
+          try {
+            resolved[id] = await readPageName(id)
+          } catch {
+            resolved[id] = ''
+          }
+        }),
+      )
+    }),
+  )
+  return resolved
+}
+
+function usePageNames(rows: DbRecord[]) {
+  const missingIds: string[] = []
+  const seenMissing = new Set<string>()
+  const known: Record<string, string> = {}
+
+  for (const row of rows) {
+    const pageId = String(row.pageId ?? '').trim()
+    if (!pageId) continue
+    const indexed = pageLabelOf(row)
+    if (indexed) {
+      setCachedPageName(pageId, indexed)
+      known[pageId] = indexed
+      continue
+    }
+    const cached = getCachedPageName(pageId)
+    if (cached !== undefined) {
+      known[pageId] = cached
+      continue
+    }
+    if (!seenMissing.has(pageId)) {
+      seenMissing.add(pageId)
+      missingIds.push(pageId)
+    }
+  }
+
+  const missingKey = missingIds.sort().join('\0')
+  const [fetched, setFetched] = useState<Record<string, string>>({})
+
+  useEffect(() => {
+    if (!missingKey) return
+    let cancelled = false
+    const unique = missingKey.split('\0')
+    void batchReadPageNames(unique).then((pairs) => {
       if (cancelled) return
-      const next: Record<string, string> = {}
-      for (const [id, name] of pairs) next[id] = name
-      setNames(next)
+      for (const [id, name] of Object.entries(pairs)) {
+        setCachedPageName(id, name)
+      }
+      setFetched((prev) => ({ ...prev, ...pairs }))
     })
     return () => {
       cancelled = true
     }
-  }, [key])
-  return names
+  }, [missingKey])
+
+  return { ...fetched, ...known }
 }
 
 export function PageBlockContent({ record, value, writable, onChange }: FsContentProps) {
@@ -250,8 +338,7 @@ function BlockCard({
 
 export function PageBlocksView({ rows, onOpen }: FsViewProps) {
   useBlockEditorVersion()
-  const pageIds = rows.map((row) => String(row.pageId ?? '').trim())
-  const pageNames = usePageNames(pageIds)
+  const pageNames = usePageNames(rows)
   if (!rows.length) return <p className="fsdb-empty">暂无组件</p>
   return (
     <div className="page-editor page-blocks-view" data-testid="page-blocks-view">

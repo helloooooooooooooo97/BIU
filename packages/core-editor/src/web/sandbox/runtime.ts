@@ -1,15 +1,18 @@
 import React from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
-import { compileJsxSource, compileSandboxSource, looksLikeJsx, transpileJsx } from './compile.ts'
+import { hasForbiddenModuleSyntax, stripReactImports } from '@biu/core-file-system/sandbox-compile'
+import { compileSandboxSource, looksLikeJsx, transpileJsx, type SandboxCompileResult } from './compile.ts'
 import { sandboxGlobals } from './gate.ts'
 import { sandboxUi } from '@biu/core-file-system/sandbox-ui'
 const roots = new WeakMap<ShadowRoot, Root>()
 
 let cachedThemeKey = ''
 let cachedThemeCss = ''
-let cachedStyleCount = -1
+let cachedSourceSheets: CSSStyleSheet[] = []
 let cachedAdoptedSheets: CSSStyleSheet[] = []
+const adoptedSheetCache = new WeakMap<CSSStyleSheet, { ruleCount: number; copy: CSSStyleSheet }>()
+const opaqueSheetCache = new WeakSet<CSSStyleSheet>()
 
 export function hostThemeCss() {
   if (typeof document === 'undefined') return ''
@@ -33,28 +36,50 @@ export const SANDBOX_PICK_MODE_CSS =
 
 export function adoptDocumentStyles(shadow: ShadowRoot) {
   if (typeof document === 'undefined' || typeof CSSStyleSheet === 'undefined') return
-  const count = document.styleSheets.length
-  if (count !== cachedStyleCount) {
+  const current = document.styleSheets
+  const len = current.length
+  let sameList = len === cachedSourceSheets.length
+  if (sameList) {
+    for (let i = 0; i < len; i += 1) {
+      if (current[i] !== cachedSourceSheets[i]) {
+        sameList = false
+        break
+      }
+    }
+  }
+  if (!sameList) {
+    const nextSources: CSSStyleSheet[] = []
     const sheets: CSSStyleSheet[] = []
-    for (const sheet of document.styleSheets) {
+    for (let i = 0; i < len; i += 1) {
+      const sheet = current[i]
+      if (!sheet) continue
+      nextSources.push(sheet)
+      if (opaqueSheetCache.has(sheet)) continue
       try {
+        const rules = sheet.cssRules
+        const ruleCount = rules.length
+        const cached = adoptedSheetCache.get(sheet)
+        if (cached && cached.ruleCount === ruleCount) {
+          sheets.push(cached.copy)
+          continue
+        }
         const copy = new CSSStyleSheet()
-        copy.replaceSync([...sheet.cssRules].map((rule) => rule.cssText).join('\n'))
+        copy.replaceSync([...rules].map((rule) => rule.cssText).join('\n'))
+        adoptedSheetCache.set(sheet, { ruleCount, copy })
         sheets.push(copy)
       } catch {
         /* opaque / cross-origin */
+        opaqueSheetCache.add(sheet)
       }
     }
-    cachedStyleCount = count
+    cachedSourceSheets = nextSources
     cachedAdoptedSheets = sheets
   }
   shadow.adoptedStyleSheets = cachedAdoptedSheets
 }
 
 function prepareJsx(source: string) {
-  return source
-    .replace(/^\s*import\s+[\s\S]*?from\s+['"]react['"]\s*;?\s*$/gim, '')
-    .replace(/^\s*import\s+React\s*;?\s*$/gim, '')
+  return stripReactImports(source)
     .replace(/export\s+default\s+function\s+([A-Za-z_][\w]*)/g, 'function $1')
     .replace(/export\s+default\s+/g, 'const __Component = ')
 }
@@ -67,17 +92,18 @@ export type SandboxIO = {
 }
 
 function mountJsx(source: string, root: ShadowRoot, io?: SandboxIO) {
-  const compiled = compileJsxSource(source)
-  if (!compiled.ok) throw new Error(compiled.error)
-  let live = true
-  const biu = {
-    read: () => (live && io ? io.read() : Promise.resolve(null)),
-    write: (value: unknown) => (live && io ? io.write(value) : Promise.resolve()),
-    record: () => (live && io?.record ? io.record() : { path: '', collection: '', id: '' }),
-    patch: (values: unknown) => (live && io?.patch ? io.patch(values) : Promise.reject(new Error('no current record'))),
+  const text = source.trim()
+  if (!text) throw new Error('empty source')
+  if (hasForbiddenModuleSyntax(text, false)) {
+    throw new Error('source cannot import or require modules')
   }
-  ;(root as ShadowRoot & { __sandboxIoLive?: () => void }).__sandboxIoLive = () => {
-    live = false
+  const stripped = prepareJsx(text)
+  if (hasForbiddenModuleSyntax(stripped, true)) {
+    throw new Error('source cannot import or require modules')
+  }
+  const transpiled = transpileJsx(stripped)
+  if (hasForbiddenModuleSyntax(transpiled, false)) {
+    throw new Error('source cannot import or require modules')
   }
   const factory = new Function(
     'React',
@@ -89,9 +115,19 @@ function mountJsx(source: string, root: ShadowRoot, io?: SandboxIO) {
     'biu',
     'ui',
     `"use strict";
-     ${transpileJsx(prepareJsx(source))}
+     ${transpiled}
      return (typeof __Component === "function" && __Component) || (typeof App === "function" && App);`,
   )
+  let live = true
+  const biu = {
+    read: () => (live && io ? io.read() : Promise.resolve(null)),
+    write: (value: unknown) => (live && io ? io.write(value) : Promise.resolve()),
+    record: () => (live && io?.record ? io.record() : { path: '', collection: '', id: '' }),
+    patch: (values: unknown) => (live && io?.patch ? io.patch(values) : Promise.reject(new Error('no current record'))),
+  }
+  ;(root as ShadowRoot & { __sandboxIoLive?: () => void }).__sandboxIoLive = () => {
+    live = false
+  }
   const preview = root.host instanceof HTMLElement ? root.host : null
   const globals = sandboxGlobals(preview)
   const Component = factory(React, hostThemeCss(), globals.window, globals.document, globals.globalThis, globals.self, biu, sandboxUi)
@@ -116,7 +152,7 @@ export function unmountSandbox(root: ShadowRoot | null) {
   root.innerHTML = ''
 }
 
-export function mountSandbox(root: ShadowRoot, source: string, io?: SandboxIO) {
+export function mountSandbox(root: ShadowRoot, source: string, io?: SandboxIO): SandboxCompileResult {
   const text = String(source ?? '')
   roots.get(root)?.unmount()
   roots.delete(root)
@@ -135,10 +171,11 @@ export function mountSandbox(root: ShadowRoot, source: string, io?: SandboxIO) {
     mount.setAttribute('data-sandbox-root', '')
     mount.innerHTML = text
     root.append(mount)
-    return compileSandboxSource(text)
+    if (!text.trim()) return { ok: false, error: 'empty source' }
+    return { ok: false, error: 'sandbox source must be a React component', mode: 'jsx' }
   }
   mountJsx(text, root, io)
-  return compileSandboxSource(text)
+  return { ok: true, mode: 'jsx' }
 }
 
 export { compileSandboxSource }
