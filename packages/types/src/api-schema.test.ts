@@ -14,6 +14,7 @@ import {
   CHANNEL_CONTRACTS,
   defineApiContract,
   FSDB_CONTRACTS,
+  SESSION_CONTRACTS,
   type ContractBody,
   type ContractParams,
   type ContractQuery,
@@ -170,14 +171,38 @@ describe('@biu/types/api-contracts', () => {
 
     expectTypeOf<ContractParams<typeof ACCOUNT_CONTRACTS.me>>().toEqualTypeOf<undefined>()
     expectTypeOf<ContractParams<typeof CHANNEL_CONTRACTS.sendMessage>>().toEqualTypeOf<Record<'id', string>>()
+    expectTypeOf<ContractParams<typeof CHANNEL_CONTRACTS.updateWebhook>>().toEqualTypeOf<
+      Record<'id' | 'webhookId', string>
+    >()
+    expectTypeOf<ContractParams<typeof CHANNEL_CONTRACTS.removeMember>>().toEqualTypeOf<
+      Record<'id' | 'type' | 'memberId', string>
+    >()
+    expectTypeOf<ContractParams<typeof SESSION_CONTRACTS.eventRequest>>().toEqualTypeOf<
+      Record<'id' | 'seq', string>
+    >()
+    expectTypeOf<ContractBody<typeof SESSION_CONTRACTS.controlGoal>>().toEqualTypeOf<{
+      action: 'pause' | 'resume' | 'clear'
+    }>()
+    expectTypeOf<ContractParams<typeof ACCOUNT_CONTRACTS.acceptInvite>>().toEqualTypeOf<Record<'token', string>>()
   })
 
-  it('exposes frozen contracts for Account, FSDB, and Channels domains', () => {
+  it('exposes frozen contracts for Account, FSDB, Channels, and Sessions domains', () => {
     assert.equal(API_CONTRACTS.account.login.method, 'POST')
     assert.equal(API_CONTRACTS.account.login.path, '/api/account/login')
+    assert.equal(API_CONTRACTS.account.getCloudStatus.path, '/api/account/cloud')
+    assert.equal(API_CONTRACTS.account.acceptInvite.path, '/api/account/invites/:token/accept')
     assert.equal(API_CONTRACTS.fsdb.create.path, '/api/db/create')
     assert.equal(API_CONTRACTS.fsdb.list.method, 'GET')
+    assert.equal(API_CONTRACTS.fsdb.viewBootstrap.path, '/api/db/view-bootstrap')
     assert.equal(API_CONTRACTS.channels.listMessages.path, '/api/channels/:id/messages')
+    assert.equal(API_CONTRACTS.channels.createWebhook.path, '/api/channels/:id/webhooks')
+    assert.equal(API_CONTRACTS.channels.followThread.path, '/api/channels/:id/threads/:rootMsgId/follow')
+    assert.equal(API_CONTRACTS.sessions.list.path, '/api/agents')
+    assert.equal(API_CONTRACTS.sessions.sendMessage.path, '/api/agents/:id/messages')
+    assert.equal(API_CONTRACTS.sessions.controlGoal.path, '/api/agents/:id/goal')
+    assert.equal(API_CONTRACTS.sessions.decideApproval.path, '/api/approvals/:id')
     assert.equal(Object.isFrozen(FSDB_CONTRACTS.groupedList), true)
+    assert.equal(Object.isFrozen(SESSION_CONTRACTS.create), true)
+    assert.equal(Object.isFrozen(CHANNEL_CONTRACTS.toggleReaction), true)
   })
 })

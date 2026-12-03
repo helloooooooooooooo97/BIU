@@ -1,7 +1,14 @@
 import { readStorageString, removeStorageKey, writeStorageString } from '@biu/biu-ui/client-storage'
 import { emitAppEvent } from '@biu/biu-ui/app-events'
-import { apiFetch, registerApiRequestInterceptor } from '@biu/biu-ui/api-client'
+import { apiFetch, ApiHttpError, registerApiRequestInterceptor } from '@biu/biu-ui/api-client'
+import { callApi, type CallApiOptions } from '@biu/biu-ui/typed-api'
 import { KeyedSingleflight, registerWorkspaceCache } from '@biu/biu-ui/cache'
+import {
+  ACCOUNT_CONTRACTS,
+  type ApiContract,
+  type ContractBody,
+  type ContractResponse,
+} from '@biu/types/api-contracts'
 import { clearWorkspaceId, readWorkspaceId } from './tenant-fetch.ts'
 
 export const ACCOUNT_KEY = 'biu.account.token'
@@ -74,7 +81,7 @@ export function readAccountToken() {
 
 export function writeAccountToken(next: string) {
   if (!next && typeof window !== 'undefined') {
-    void apiFetch('/api/account/logout', { method: 'POST' }).catch((error) => {
+    void callApi(ACCOUNT_CONTRACTS.logout, { allowEmptyResponse: true }).catch((error) => {
       console.warn('[shell] logout request failed', error)
     })
   }
@@ -119,17 +126,45 @@ export function isAuthFailure(err: unknown): boolean {
   return status === 401 || status === 403
 }
 
+function buildAccountHeaders(token: string, extra?: HeadersInit): Headers {
+  const workspaceId = isLandingPreview() ? '' : readWorkspaceId()
+  const headers = new Headers(extra)
+  if (!headers.has('content-type')) headers.set('content-type', 'application/json')
+  if (token && !headers.has('authorization')) headers.set('authorization', `Bearer ${token}`)
+  if (workspaceId && !headers.has('x-biu-workspace-id')) headers.set('x-biu-workspace-id', workspaceId)
+  return headers
+}
+
+function toAccountFetchError(error: unknown): never {
+  if (error instanceof ApiHttpError) {
+    const bodyErr = typeof error.body?.error === 'string' && error.body.error ? error.body.error : ''
+    const err = new Error(bodyErr || '请求失败') as AccountFetchError
+    err.status = error.status
+    throw err
+  }
+  throw error
+}
+
+export async function callAccountApi<C extends ApiContract>(
+  token: string,
+  contract: C,
+  opts?: CallApiOptions<C>,
+): Promise<ContractResponse<C>> {
+  const merged = {
+    ...(opts ?? {}),
+    headers: buildAccountHeaders(token, opts?.headers),
+  } as CallApiOptions<C>
+  try {
+    return await (callApi as (c: C, o?: CallApiOptions<C>) => Promise<ContractResponse<C>>)(contract, merged)
+  } catch (error) {
+    toAccountFetchError(error)
+  }
+}
 
 export async function accountFetch(token: string, path: string, init?: RequestInit) {
-  const workspaceId = isLandingPreview() ? '' : readWorkspaceId()
-  const res = await fetch(path, {
+  const res = await apiFetch(path, {
     ...init,
-    headers: {
-      'content-type': 'application/json',
-      ...(token ? { authorization: `Bearer ${token}` } : {}),
-      ...(workspaceId ? { 'x-biu-workspace-id': workspaceId } : {}),
-      ...init?.headers,
-    },
+    headers: buildAccountHeaders(token, init?.headers),
   })
   const body = (await res.json().catch(() => ({}))) as { error?: string }
   if (!res.ok) {
@@ -141,14 +176,69 @@ export async function accountFetch(token: string, path: string, init?: RequestIn
   return body as Record<string, unknown>
 }
 
+export async function loginAccountApi(
+  body: ContractBody<typeof ACCOUNT_CONTRACTS.login>,
+): Promise<ContractResponse<typeof ACCOUNT_CONTRACTS.login>> {
+  return callAccountApi('', ACCOUNT_CONTRACTS.login, { body })
+}
+
+export async function registerAccountApi(
+  body: ContractBody<typeof ACCOUNT_CONTRACTS.register>,
+): Promise<ContractResponse<typeof ACCOUNT_CONTRACTS.register>> {
+  return callAccountApi('', ACCOUNT_CONTRACTS.register, { body })
+}
+
+export async function getActiveWorkspaceApi(
+  token: string,
+): Promise<ContractResponse<typeof ACCOUNT_CONTRACTS.getActiveWorkspace>> {
+  return callAccountApi(token, ACCOUNT_CONTRACTS.getActiveWorkspace)
+}
+
+export async function setActiveWorkspaceApi(
+  token: string,
+  workspaceId: string,
+): Promise<ContractResponse<typeof ACCOUNT_CONTRACTS.setActiveWorkspace>> {
+  return callAccountApi(token, ACCOUNT_CONTRACTS.setActiveWorkspace, { body: { workspaceId } })
+}
+
+export async function listWorkspacesApi(
+  token: string,
+): Promise<ContractResponse<typeof ACCOUNT_CONTRACTS.listWorkspaces>> {
+  return callAccountApi(token, ACCOUNT_CONTRACTS.listWorkspaces)
+}
+
+export async function createWorkspaceApi(
+  token: string,
+  body: ContractBody<typeof ACCOUNT_CONTRACTS.createWorkspace>,
+): Promise<ContractResponse<typeof ACCOUNT_CONTRACTS.createWorkspace>> {
+  return callAccountApi(token, ACCOUNT_CONTRACTS.createWorkspace, { body })
+}
+
+export async function acceptWorkspaceInviteApi(
+  token: string,
+  inviteToken: string,
+): Promise<ContractResponse<typeof ACCOUNT_CONTRACTS.acceptInvite>> {
+  return callAccountApi(token, ACCOUNT_CONTRACTS.acceptInvite, { params: { token: inviteToken } })
+}
+
+export async function getCloudStatusApi(
+  token: string,
+): Promise<ContractResponse<typeof ACCOUNT_CONTRACTS.getCloudStatus>> {
+  return callAccountApi(token, ACCOUNT_CONTRACTS.getCloudStatus)
+}
+
 const ACCOUNT_ME_HOLD_MS = 400
 const accountMeSingleflight = new KeyedSingleflight<string, Record<string, unknown>>()
 
 /** One in-flight GET /api/account/me for AuthGate and the workspace switcher. */
 export async function getAccountMe(token: string): Promise<Record<string, unknown>> {
-  return accountMeSingleflight.run(token, () => accountFetch(token, '/api/account/me'), {
-    holdMs: ACCOUNT_ME_HOLD_MS,
-  })
+  return accountMeSingleflight.run(
+    token,
+    () => callAccountApi(token, ACCOUNT_CONTRACTS.me) as Promise<Record<string, unknown>>,
+    {
+      holdMs: ACCOUNT_ME_HOLD_MS,
+    },
+  )
 }
 
 export function resetAccountMeGet() {
@@ -158,7 +248,6 @@ export function resetAccountMeGet() {
 registerWorkspaceCache('shell-account-me', resetAccountMeGet)
 
 const WORKSPACE_SWITCH_TIMEOUT_MS = 4000
-
 
 export function withSwitchTimeout<T>(promise: Promise<T>, ms = WORKSPACE_SWITCH_TIMEOUT_MS): Promise<T> {
   return new Promise<T>((resolve, reject) => {
