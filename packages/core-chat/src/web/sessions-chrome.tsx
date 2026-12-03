@@ -1,4 +1,5 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
+import { callApiResult } from '@biu/biu-ui/typed-api'
+import { SESSION_CONTRACTS } from '@biu/types/api-contracts'
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { runWithFinally } from '@biu/biu-ui/async-utils'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -93,16 +94,21 @@ function nodesFromContent(value: unknown): ChatNode[] | null {
 }
 
 function loadSessionNodes(sessionId: string, signal?: AbortSignal) {
-  return apiFetch(`/api/agents/${sessionId}?turns=${RECORD_CHAT_FETCH_TURNS}`, { signal, cache: 'no-store' }).then((res) =>
-    res.ok ? res.json() : null,
-  )
+  return callApiResult(SESSION_CONTRACTS.detail, {
+    params: { id: sessionId },
+    query: { turns: RECORD_CHAT_FETCH_TURNS },
+    signal,
+    fetchInit: { cache: 'no-store' },
+  }).then((res) => (res.ok ? res.data : null))
 }
 
 function loadOlderSessionEvents(sessionId: string, beforeSeq: number, signal?: AbortSignal) {
-  return apiFetch(`/api/agents/${sessionId}/events?beforeSeq=${beforeSeq}&turns=${RECORD_CHAT_FETCH_TURNS}`, {
+  return callApiResult(SESSION_CONTRACTS.events, {
+    params: { id: sessionId },
+    query: { beforeSeq, turns: RECORD_CHAT_FETCH_TURNS },
     signal,
-    cache: 'no-store',
-  }).then((res) => (res.ok ? res.json() : null))
+    fetchInit: { cache: 'no-store' },
+  }).then((res) => (res.ok ? res.data : null))
 }
 
 function findEmbedScroller(el: HTMLElement | null): HTMLElement | null {
@@ -203,25 +209,25 @@ async function postSessionRecordMessage(
   },
 ) {
   try {
-    const res = await apiFetch(`/api/agents/${sessionId}/messages`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
+    const res = await callApiResult(SESSION_CONTRACTS.sendMessage, {
+      params: { id: sessionId },
+      body,
+      allowEmptyResponse: true,
     })
-    const data = (await res.json().catch(() => ({}))) as {
-      error?: string
-      text?: string
-      busy?: boolean
-      inbox?: InboxQueueItem[]
-    }
     if (opts.localId) {
       opts.onClearLocalId(opts.localId)
     }
     if (!res.ok) {
-      const errMsg = data.error || `发送失败：${res.status}`
+      const errMsg = (typeof res.body.error === 'string' && res.body.error) || `发送失败：${res.status}`
       opts.onSetError(errMsg)
       if (opts.effectiveKind === 'wake') opts.onSetPending(false)
       throw new Error(errMsg)
+    }
+    const data = res.data as {
+      error?: string
+      text?: string
+      busy?: boolean
+      inbox?: InboxQueueItem[]
     }
     if (Array.isArray(data.inbox)) opts.onSetInbox(data.inbox)
     if (data.busy === false) {
@@ -257,16 +263,15 @@ async function postFlushSessionInbox(
   onError: (msg: string) => void,
 ): Promise<boolean> {
   try {
-    const res = await apiFetch(`/api/agents/${sessionId}/inbox/flush`, { method: 'POST' })
-    const data = (await res.json().catch(() => ({}))) as {
-      error?: string
-      flushed?: boolean
-      inbox?: InboxQueueItem[]
-    }
+    const res = await callApiResult(SESSION_CONTRACTS.flushInbox, {
+      params: { id: sessionId },
+      allowEmptyResponse: true,
+    })
     if (!res.ok) {
-      onError(data.error || `冲刷队列失败：${res.status}`)
+      onError((typeof res.body.error === 'string' && res.body.error) || `冲刷队列失败：${res.status}`)
       return false
     }
+    const data = res.data as { flushed?: boolean; inbox?: InboxQueueItem[] }
     if (Array.isArray(data.inbox)) onInbox(data.inbox)
     return Boolean(data.flushed)
   } catch (err) {
@@ -283,21 +288,22 @@ async function postDropSessionInboxItem(
   onError: (msg: string) => void,
 ): Promise<boolean> {
   try {
-    const res = await apiFetch(`/api/agents/${sessionId}/inbox/drop`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: itemId }),
+    const res = await callApiResult(SESSION_CONTRACTS.dropInboxItem, {
+      params: { id: sessionId },
+      body: { id: itemId },
+      allowEmptyResponse: true,
     })
-    const data = (await res.json().catch(() => ({}))) as { error?: string; inbox?: InboxQueueItem[] }
     if (!res.ok) {
-      if (res.status === 404 || data.error === 'unknown inbox item') {
-        if (Array.isArray(data.inbox)) onInbox(data.inbox)
+      const errMsg = typeof res.body.error === 'string' ? res.body.error : ''
+      if (res.status === 404 || errMsg === 'unknown inbox item') {
+        if (Array.isArray(res.body.inbox)) onInbox(res.body.inbox as InboxQueueItem[])
         else onRemoveLocal(itemId)
         return false
       }
-      onError(data.error || `删除排队失败：${res.status}`)
+      onError(errMsg || `删除排队失败：${res.status}`)
       return false
     }
+    const data = res.data as { inbox?: InboxQueueItem[] }
     if (Array.isArray(data.inbox)) onInbox(data.inbox)
     return true
   } catch (err) {
@@ -436,10 +442,13 @@ export function SessionRecordChat({
       .then((body) => {
         apply(body as { events?: unknown; busy?: unknown; hasMore?: unknown } | null)
         if (body && (body as { busy?: unknown }).busy) {
-          void apiFetch(`/api/agents/${sessionId}/inbox`, { signal: ac.signal })
-            .then((res) => (res.ok ? res.json() : null))
-            .then((data: { inbox?: InboxQueueItem[] } | null) => {
-              if (data && Array.isArray(data.inbox)) setLocalInbox(data.inbox)
+          void callApiResult(SESSION_CONTRACTS.getInbox, {
+            params: { id: sessionId },
+            signal: ac.signal,
+          })
+            .then((res) => (res.ok ? res.data : null))
+            .then((data) => {
+              if (data && Array.isArray(data.inbox)) setLocalInbox(data.inbox as InboxQueueItem[])
             })
             .catch(() => undefined)
         }
@@ -747,14 +756,14 @@ export function SessionRecordChat({
         await sessionView.controlGoal(action)
         return
       }
-      const res = await apiFetch(`/api/agents/${sessionId}/goal`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action }),
+      const res = await callApiResult(SESSION_CONTRACTS.controlGoal, {
+        params: { id: sessionId },
+        body: { action },
+        allowEmptyResponse: true,
       })
-      const data = (await res.json().catch(() => ({}))) as { error?: string }
       if (!res.ok) {
-        setLocalError(data.error || `Goal ${action} 失败`)
+        const errMsg = typeof res.body.error === 'string' && res.body.error ? res.body.error : `Goal ${action} 失败`
+        setLocalError(errMsg)
         return
       }
       setLocalPending(action === 'resume')
@@ -769,7 +778,10 @@ export function SessionRecordChat({
       await sessionView.cancel()
       return
     }
-    const aborting = apiFetch(`/api/agents/${sessionId}/cancel`, { method: 'POST' }).catch(() => undefined)
+    const aborting = callApiResult(SESSION_CONTRACTS.cancel, {
+      params: { id: sessionId },
+      allowEmptyResponse: true,
+    }).catch(() => undefined)
     if (goalRef.current?.status === 'pursuing') void controlGoalForSession('pause')
     await aborting
     setLocalPending(false)
@@ -822,18 +834,11 @@ export function SessionRecordChat({
   )
 
   const onFork = useCallback(async (upToSeq?: number) => {
-    const res = await apiFetch(
-      `/api/agents/${sessionId}/fork`,
-      upToSeq != null
-        ? {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ upToSeq }),
-          }
-        : { method: 'POST' },
-    )
-    const body = (await res.json().catch(() => ({}))) as { id?: string }
-    const id = String(body.id ?? '').trim()
+    const res = await callApiResult(SESSION_CONTRACTS.fork, {
+      params: { id: sessionId },
+      ...(upToSeq != null ? { body: { upToSeq } } : {}),
+    })
+    const id = res.ok ? String(res.data.id ?? '').trim() : ''
     if (!res.ok || !id) return
     emitAppEvent('fsdb:change')
     navigate(`/agents/${id}`)

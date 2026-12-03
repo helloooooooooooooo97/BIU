@@ -1,5 +1,6 @@
 import './shell-search.css'
-import { apiFetch } from '@biu/biu-ui/api-client'
+import { callApi, callApiResult } from '@biu/biu-ui/typed-api'
+import { CHANNEL_CONTRACTS, FSDB_CONTRACTS } from '@biu/types/api-contracts'
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { startTransition, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -258,17 +259,18 @@ function hitFromRow(kind: SearchKind, row: Record<string, unknown>, actions: Sea
 }
 
 async function listKind(path: string, query: string, signal: AbortSignal) {
-  const params = new URLSearchParams({
-    path,
-    limit: String(PER_KIND),
-    offset: '0',
-    q: query,
-    sort: 'updatedAt',
-    dir: 'desc',
-    filter: '{}',
-  })
-  const res = await apiFetch(`/api/db/list?${params}`, { signal })
-  const body = (await res.json()) as {
+  const body = (await callApi(FSDB_CONTRACTS.list, {
+    query: {
+      path,
+      limit: PER_KIND,
+      offset: 0,
+      q: query,
+      sort: 'updatedAt',
+      dir: 'desc',
+      filter: '{}',
+    },
+    signal,
+  })) as {
     items?: Array<Record<string, unknown>>
     schema?: { actions?: unknown }
   }
@@ -314,14 +316,13 @@ async function postSearchHitAction(hit: SearchHit, action: SearchAction): Promis
   const cornerSessionId = String(
     document.querySelector('[data-testid="brand-corner-mascot"]')?.getAttribute('data-session-id') ?? '',
   ).trim()
-  const res = await apiFetch('/api/db/action', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
+  const res = await callApiResult(FSDB_CONTRACTS.action, {
+    body: {
       path: `${searchCollection(hit.kind)}/${hit.id}`,
       action: action.id,
       ...(action.id === 'deliver' && cornerSessionId ? { args: { sessionId: cornerSessionId, wait: false } } : {}),
-    }),
+    },
+    allowEmptyResponse: true,
   })
   return res.ok
 }
@@ -447,22 +448,20 @@ async function fetchRemoteSearchKindHits(
 ): Promise<SearchHit[]> {
   try {
     if (item.id === 'message') {
-      const res = await apiFetch(
-        `/api/channels/search?q=${encodeURIComponent(needle)}&limit=${PER_KIND}`,
-        { signal },
-      )
+      const res = await callApiResult(CHANNEL_CONTRACTS.search, {
+        query: { q: needle, limit: PER_KIND },
+        signal,
+      })
       if (!res.ok) return []
-      const body = (await res.json()) as {
-        hits?: Array<{
-          id: string
-          channelId: string
-          channelName: string
-          senderName: string
-          text: string
-          createdAt: number
-        }>
-      }
-      return (Array.isArray(body.hits) ? body.hits : []).map((h) => ({
+      const hits = res.data.hits as Array<{
+        id: string
+        channelId: string
+        channelName: string
+        senderName: string
+        text: string
+        createdAt: number
+      }>
+      return (Array.isArray(hits) ? hits : []).map((h) => ({
         kind: 'message' as const,
         id: h.id,
         title: `${h.senderName} · #${h.channelName}: ${h.text.slice(0, 80)}`,
@@ -637,13 +636,11 @@ export function ShellSearchPanel({
     }
     if (hit.kind === 'member') {
       onClose()
-      void apiFetch('/api/channels/dm', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ targetAccountId: hit.id }),
+      void callApiResult(CHANNEL_CONTRACTS.openOrCreateDm, {
+        body: { targetAccountId: hit.id },
       })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((body: { channel?: { id?: string } } | null) => {
+        .then((res) => (res.ok ? (res.data as { channel?: { id?: string } }) : null))
+        .then((body) => {
           const channelId = String(body?.channel?.id ?? '').trim()
           if (!channelId) return
           setChatOverlay(false)

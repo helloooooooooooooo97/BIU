@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react'
-import { apiFetch } from '@biu/biu-ui/api-client'
 import { onAppEvents } from '@biu/biu-ui/app-events'
+import { callApi, callApiResult } from '@biu/biu-ui/typed-api'
+import { ACCOUNT_CONTRACTS, AUTHZ_CONTRACTS } from '@biu/types/api-contracts'
 import type { AccessExplanation } from '../access-explanation.ts'
-import { readJson } from './db-client.ts'
+import { withClientTabHeaders } from './db-client.ts'
 import { registerWorkspaceCache } from './workspace-client-store.ts'
+
+const AUTHZ_DEDUPE_HOLD_MS = 400
 
 export type ViewerIdentity = {
   accountId: string
@@ -38,8 +41,8 @@ export async function loadViewerIdentity(opts: { fresh?: boolean } = {}): Promis
   if (!opts.fresh && viewerIdentityPromise) return viewerIdentityPromise
   const gen = viewerIdentityGen
   const req = Promise.all([
-    apiFetch('/api/account/me').then((res) => (res.ok ? res.json() : null)).catch(() => null),
-    apiFetch('/api/account/workspace-profile').then((res) => (res.ok ? res.json() : null)).catch(() => null),
+    callApiResult(ACCOUNT_CONTRACTS.me).then((res) => (res.ok ? res.data : null)).catch(() => null),
+    callApiResult(ACCOUNT_CONTRACTS.getWorkspaceProfile).then((res) => (res.ok ? res.data : null)).catch(() => null),
   ])
     .then(([me, wp]) => {
       const meObj = me as {
@@ -117,8 +120,10 @@ export type AuthzChannelSummary = {
 }
 
 export function fetchRecordShare<T>(collection: string, recordId: string, opts?: { fresh?: boolean }): Promise<T> {
-  const params = new URLSearchParams({ kind: 'record', collection, recordId })
-  return readJson<T>(`/api/db/shares?${params.toString()}`, undefined, opts)
+  return callApi(AUTHZ_CONTRACTS.getShare, {
+    query: { kind: 'record', collection, recordId },
+    dedupe: { fresh: opts?.fresh, dedupeHoldMs: AUTHZ_DEDUPE_HOLD_MS },
+  }) as Promise<T>
 }
 
 export function saveRecordShare<T>(payload: {
@@ -129,16 +134,17 @@ export function saveRecordShare<T>(payload: {
   sharePlugins?: boolean
   allowCopy?: boolean
 }): Promise<T> {
-  return readJson<T>('/api/db/shares', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ kind: 'record', ...payload }),
-  })
+  return callApi(AUTHZ_CONTRACTS.saveShare, {
+    body: { kind: 'record', ...payload },
+    headers: withClientTabHeaders(),
+  }) as Promise<T>
 }
 
 export function fetchRecordAccess<T>(collection: string, recordId: string): Promise<T> {
-  const params = new URLSearchParams({ collection, recordId })
-  return readJson<T>(`/api/account/access?${params.toString()}`)
+  return callApi(AUTHZ_CONTRACTS.getRecordAccess, {
+    query: { collection, recordId },
+    dedupe: { dedupeHoldMs: AUTHZ_DEDUPE_HOLD_MS },
+  }) as Promise<T>
 }
 
 export function grantRecordAccess(payload: {
@@ -150,11 +156,7 @@ export function grantRecordAccess(payload: {
   memberViewId?: string
   channelId?: string
 }) {
-  return readJson('/api/account/access', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  })
+  return callApi(AUTHZ_CONTRACTS.grantRecordAccess, { body: payload })
 }
 
 export function patchRecordAccess(payload: {
@@ -164,11 +166,7 @@ export function patchRecordAccess(payload: {
   memberDefaultRole?: 'viewer' | 'editor'
   inheritanceMode?: 'inherit' | 'custom'
 }) {
-  return readJson('/api/account/access', {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  })
+  return callApi(AUTHZ_CONTRACTS.patchRecordAccess, { body: payload })
 }
 
 export function revokeRecordAccess(payload: {
@@ -177,11 +175,7 @@ export function revokeRecordAccess(payload: {
   subjectType: 'account' | 'member_view' | 'channel'
   subjectId: string
 }) {
-  return readJson('/api/account/access', {
-    method: 'DELETE',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  })
+  return callApi(AUTHZ_CONTRACTS.revokeRecordAccess, { body: payload })
 }
 
 export function createGuestInvite(payload: {
@@ -190,11 +184,7 @@ export function createGuestInvite(payload: {
   role: 'viewer' | 'editor'
   expiresInHours: number
 }) {
-  return readJson<{ path: string; url?: string }>('/api/account/access/guest-invite', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  })
+  return callApi(AUTHZ_CONTRACTS.createGuestInvite, { body: payload })
 }
 
 export function fetchAccessExplanation(params: {
@@ -203,30 +193,37 @@ export function fetchAccessExplanation(params: {
   tableLabel?: string
   roleHint?: string
 }): Promise<AccessExplanation> {
-  const search = new URLSearchParams({
-    collection: params.collection,
-    recordId: params.recordId,
-    ...(params.tableLabel ? { tableLabel: params.tableLabel } : {}),
-    ...(params.roleHint ? { role: params.roleHint } : {}),
-  })
-  return readJson<AccessExplanation>(`/api/db/access-explain?${search.toString()}`, undefined, { fresh: true })
+  return callApi(AUTHZ_CONTRACTS.explainAccess, {
+    query: {
+      collection: params.collection,
+      recordId: params.recordId,
+      ...(params.tableLabel ? { tableLabel: params.tableLabel } : {}),
+      ...(params.roleHint ? { role: params.roleHint } : {}),
+    },
+    dedupe: { fresh: true, dedupeHoldMs: AUTHZ_DEDUPE_HOLD_MS },
+  }) as unknown as Promise<AccessExplanation>
 }
 
 export function fetchMemberViews(): Promise<{ views?: MemberViewSummary[]; channels?: AuthzChannelSummary[] }> {
-  return readJson<{ views?: MemberViewSummary[]; channels?: AuthzChannelSummary[] }>('/api/db/member-views')
+  return callApi(AUTHZ_CONTRACTS.listMemberViews, {
+    dedupe: { dedupeHoldMs: AUTHZ_DEDUPE_HOLD_MS },
+  }) as Promise<{ views?: MemberViewSummary[]; channels?: AuthzChannelSummary[] }>
 }
 
 export function resolveMemberView<T = { id: string; name?: string; email?: string; avatar?: string }>(
   viewId: string,
 ): Promise<{ members?: T[] }> {
-  return readJson<{ members?: T[] }>(`/api/db/member-views/${encodeURIComponent(viewId)}/resolve`)
+  return callApi(AUTHZ_CONTRACTS.resolveMemberView, {
+    params: { viewId },
+    dedupe: { dedupeHoldMs: AUTHZ_DEDUPE_HOLD_MS },
+  }) as Promise<{ members?: T[] }>
 }
 
 export async function releaseMemberView(viewId: string, action: 'unlock' | 'delete', mode: string): Promise<boolean> {
-  const res = await apiFetch(`/api/db/member-views/${encodeURIComponent(viewId)}/release`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ action, mode }),
+  const res = await callApiResult(AUTHZ_CONTRACTS.releaseMemberView, {
+    params: { viewId },
+    body: { action, mode },
+    allowEmptyResponse: true,
   })
   return res.ok
 }
@@ -236,10 +233,9 @@ export function previewBatchPermissions(payloadJson: string): Promise<{
   manageableCount?: number
   skippedCount?: number
 }> {
-  return readJson('/api/db/batch-permissions/preview', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: payloadJson,
+  return callApi(AUTHZ_CONTRACTS.previewBatchPermissions, {
+    body: JSON.parse(payloadJson) as unknown,
+    headers: withClientTabHeaders(),
   })
 }
 
@@ -248,10 +244,9 @@ export function applyBatchPermissions(payload: Record<string, unknown>): Promise
   updatedCount?: number
   skippedCount?: number
 }> {
-  return readJson('/api/db/batch-permissions/apply', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
+  return callApi(AUTHZ_CONTRACTS.applyBatchPermissions, {
+    body: payload,
+    headers: withClientTabHeaders(),
   })
 }
 
@@ -286,11 +281,9 @@ export function createAccessRequest(payload: {
   requestedRole: AccessRequestRole
   note?: string
 }): Promise<{ submitted: boolean; updated?: boolean; request?: AccessRequestItem | null }> {
-  return readJson('/api/account/access-requests', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  })
+  return callApi(AUTHZ_CONTRACTS.createAccessRequest, {
+    body: payload,
+  }) as Promise<{ submitted: boolean; updated?: boolean; request?: AccessRequestItem | null }>
 }
 
 export function fetchAccessRequests(params: {
@@ -300,28 +293,30 @@ export function fetchAccessRequests(params: {
   recordId?: string
   limit?: number
 } = {}): Promise<{ items: AccessRequestItem[] }> {
-  const search = new URLSearchParams()
-  if (params.scope) search.set('scope', params.scope)
-  if (params.status) search.set('status', params.status)
-  if (params.collection) search.set('collection', params.collection)
-  if (params.recordId) search.set('recordId', params.recordId)
-  if (params.limit) search.set('limit', String(params.limit))
-  return readJson(`/api/account/access-requests?${search.toString()}`, undefined, { fresh: true })
+  return callApi(AUTHZ_CONTRACTS.listAccessRequests, {
+    query: {
+      ...(params.scope ? { scope: params.scope } : {}),
+      ...(params.status ? { status: params.status } : {}),
+      ...(params.collection ? { collection: params.collection } : {}),
+      ...(params.recordId ? { recordId: params.recordId } : {}),
+      ...(params.limit ? { limit: params.limit } : {}),
+    },
+    dedupe: { fresh: true, dedupeHoldMs: AUTHZ_DEDUPE_HOLD_MS },
+  }) as Promise<{ items: AccessRequestItem[] }>
 }
 
 export function decideAccessRequest(
   id: string,
   payload: { decision: 'approve' | 'reject'; grantedRole?: AccessRequestRole; decisionNote?: string },
 ): Promise<{ request: AccessRequestItem }> {
-  return readJson(`/api/account/access-requests/${encodeURIComponent(id)}/decide`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  })
+  return callApi(AUTHZ_CONTRACTS.decideAccessRequest, {
+    params: { id },
+    body: payload,
+  }) as Promise<{ request: AccessRequestItem }>
 }
 
 export function cancelAccessRequest(id: string): Promise<{ request: AccessRequestItem }> {
-  return readJson(`/api/account/access-requests/${encodeURIComponent(id)}/cancel`, {
-    method: 'POST',
-  })
+  return callApi(AUTHZ_CONTRACTS.cancelAccessRequest, {
+    params: { id },
+  }) as Promise<{ request: AccessRequestItem }>
 }

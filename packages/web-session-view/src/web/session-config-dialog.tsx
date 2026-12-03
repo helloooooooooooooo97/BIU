@@ -1,4 +1,5 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
+import { callApi, callApiResult } from '@biu/biu-ui/typed-api'
+import { FSDB_CONTRACTS, SESSION_CONTRACTS, type ContractBody } from '@biu/types/api-contracts'
 import './session-config.css'
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { WrenchScrewdriverIcon, XMarkIcon } from '@heroicons/react/16/solid'
@@ -70,11 +71,10 @@ function SessionTagPicker({
 
   useEffect(() => {
     let cancelled = false
-    void apiFetch('/api/db/tags')
-      .then((res) => res.json())
-      .then((body: { tags?: CollectionSchemaPack[] }) => {
+    void callApi(FSDB_CONTRACTS.getTags)
+      .then((body) => {
         if (cancelled || !Array.isArray(body.tags)) return
-        setCatalog(body.tags)
+        setCatalog(body.tags as CollectionSchemaPack[])
       })
       .catch(() => undefined)
     return () => {
@@ -111,10 +111,9 @@ function SessionTagPicker({
       onChange({ tags: resolved, values })
     }
     if (packs !== catalog) {
-      void apiFetch('/api/db/tags', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ tags: packs }),
+      void callApiResult(FSDB_CONTRACTS.saveTags, {
+        body: { tags: packs },
+        allowEmptyResponse: true,
       })
         .then((res) => {
           if (!res.ok) return
@@ -152,10 +151,11 @@ async function fetchSessionInspectorPayload(
   sessionId: string,
 ): Promise<{ ok: true; body: InspectorPayload } | { ok: false; error: string }> {
   try {
-    const res = await apiFetch(`/api/agents/${sessionId}/inspector`)
+    const res = await callApiResult(SESSION_CONTRACTS.inspector, {
+      params: { id: sessionId },
+    })
     if (!res.ok) return { ok: false, error: `Error: HTTP ${res.status}` }
-    const body = (await res.json()) as InspectorPayload
-    return { ok: true, body }
+    return { ok: true, body: res.data as unknown as InspectorPayload }
   } catch (err) {
     return { ok: false, error: String(err) }
   }
@@ -163,13 +163,13 @@ async function fetchSessionInspectorPayload(
 
 async function patchSessionConfigRequest(
   sessionId: string,
-  patch: Record<string, unknown>,
+  patch: ContractBody<typeof SESSION_CONTRACTS.updateConfig>,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
-    const res = await apiFetch(`/api/agents/${sessionId}/config`, {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(patch),
+    const res = await callApiResult(SESSION_CONTRACTS.updateConfig, {
+      params: { id: sessionId },
+      body: patch,
+      allowEmptyResponse: true,
     })
     if (!res.ok) return { ok: false, error: `Error: 保存失败 HTTP ${res.status}` }
     return { ok: true }
@@ -268,7 +268,7 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
     }
   }, [open, sessionId, refresh])
 
-  async function patchSessionConfig(patch: Record<string, unknown>) {
+  async function patchSessionConfig(patch: ContractBody<typeof SESSION_CONTRACTS.updateConfig>) {
     if (!sessionId) return
     setBusy(true)
     setError('')

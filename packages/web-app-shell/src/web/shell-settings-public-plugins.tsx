@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import './shell-settings-panes.css'
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { buildContractPath, callApiResult } from '@biu/biu-ui/typed-api'
+import { PLUGIN_CONTRACTS } from '@biu/types/api-contracts'
 import { ensureStyleTag } from '@biu/biu-ui/style-tag'
 
 export interface PublicSubmissionDto {
@@ -113,14 +115,16 @@ async function fetchAdminPublicPluginsData(): Promise<
   { ok: true; data: AdminPublicPluginsResponse } | { ok: false; error: string }
 > {
   try {
-    const res = await apiFetch('/api/plugin-store/admin/public-plugins')
-    const body = (await res.json().catch(() => ({}))) as AdminPublicPluginsResponse & { error?: string }
-    if (!res.ok) return { ok: false, error: body.error || `HTTP ${res.status}` }
+    const res = await callApiResult(PLUGIN_CONTRACTS.listAdminPublicPlugins)
+    if (!res.ok) {
+      const errMsg = typeof res.body.error === 'string' && res.body.error ? res.body.error : `HTTP ${res.status}`
+      return { ok: false, error: errMsg }
+    }
     return {
       ok: true,
       data: {
-        submissions: Array.isArray(body.submissions) ? body.submissions : [],
-        publicPlugins: Array.isArray(body.publicPlugins) ? body.publicPlugins : [],
+        submissions: Array.isArray(res.data.submissions) ? (res.data.submissions as PublicSubmissionDto[]) : [],
+        publicPlugins: Array.isArray(res.data.publicPlugins) ? (res.data.publicPlugins as PublicPluginAdminItem[]) : [],
       },
     }
   } catch (err) {
@@ -133,13 +137,15 @@ async function postPublicSubmissionReview(
   opts: { approve: boolean; promoteBuiltin?: boolean; reviewNote?: string },
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
-    const res = await apiFetch(`/api/plugin-store/admin/public-submissions/${encodeURIComponent(subId)}/review`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(opts),
+    const res = await callApiResult(PLUGIN_CONTRACTS.reviewPublicSubmission, {
+      params: { submissionId: subId },
+      body: opts,
+      allowEmptyResponse: true,
     })
-    const body = (await res.json().catch(() => ({}))) as { error?: string }
-    if (!res.ok) return { ok: false, error: body.error || `HTTP ${res.status}` }
+    if (!res.ok) {
+      const errMsg = typeof res.body.error === 'string' && res.body.error ? res.body.error : `HTTP ${res.status}`
+      return { ok: false, error: errMsg }
+    }
     return { ok: true }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
@@ -151,13 +157,15 @@ async function postRevokePublicPlugin(
   versionHash?: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
-    const res = await apiFetch(`/api/plugin-store/admin/public-plugins/${encodeURIComponent(pluginId)}/revoke`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(versionHash ? { version: versionHash } : {}),
+    const res = await callApiResult(PLUGIN_CONTRACTS.revokePublicPlugin, {
+      params: { id: pluginId },
+      body: versionHash ? { version: versionHash } : {},
+      allowEmptyResponse: true,
     })
-    const body = (await res.json().catch(() => ({}))) as { error?: string }
-    if (!res.ok) return { ok: false, error: body.error || `HTTP ${res.status}` }
+    if (!res.ok) {
+      const errMsg = typeof res.body.error === 'string' && res.body.error ? res.body.error : `HTTP ${res.status}`
+      return { ok: false, error: errMsg }
+    }
     return { ok: true }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
@@ -171,7 +179,8 @@ async function downloadPublicPluginZipFile(
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
     const res = await apiFetch(
-      `/api/plugin-store/${encodeURIComponent(pluginId)}/download?v=${encodeURIComponent(versionHash)}`,
+      buildContractPath(PLUGIN_CONTRACTS.download.path, { id: pluginId }, { v: versionHash }),
+      { method: PLUGIN_CONTRACTS.download.method },
     )
     if (!res.ok) {
       const body = (await res.json().catch(() => ({}))) as { error?: string }
@@ -200,14 +209,15 @@ async function uploadPublicPluginZipFile(
 ): Promise<{ ok: true; id?: string; versionLabel?: string } | { ok: false; error: string }> {
   try {
     const base64 = await fileToBase64(file)
-    const res = await apiFetch('/api/plugin-store/upload-zip', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ base64, submitPublic: true, note: `离线上传：${file.name}` }),
+    const res = await callApiResult(PLUGIN_CONTRACTS.uploadZip, {
+      body: { base64, submitPublic: true, note: `离线上传：${file.name}` },
+      allowEmptyResponse: true,
     })
-    const body = (await res.json().catch(() => ({}))) as { id?: string; versionLabel?: string; error?: string }
-    if (!res.ok) return { ok: false, error: body.error || `HTTP ${res.status}` }
-    return { ok: true, id: body.id, versionLabel: body.versionLabel }
+    if (!res.ok) {
+      const errMsg = typeof res.body.error === 'string' && res.body.error ? res.body.error : `HTTP ${res.status}`
+      return { ok: false, error: errMsg }
+    }
+    return { ok: true, id: res.data.id, versionLabel: res.data.versionLabel }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }
@@ -218,19 +228,20 @@ async function importPublicPluginGitHub(
   sha256: string,
 ): Promise<{ ok: true; id?: string; versionLabel?: string } | { ok: false; error: string }> {
   try {
-    const res = await apiFetch('/api/plugin-store/import-github', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
+    const res = await callApiResult(PLUGIN_CONTRACTS.importGithub, {
+      body: {
         url: rawUrl,
         ...(sha256 ? { sha256 } : {}),
         submitPublic: true,
         note: `GitHub 导入：${rawUrl}`,
-      }),
+      },
+      allowEmptyResponse: true,
     })
-    const body = (await res.json().catch(() => ({}))) as { id?: string; versionLabel?: string; error?: string }
-    if (!res.ok) return { ok: false, error: body.error || `HTTP ${res.status}` }
-    return { ok: true, id: body.id, versionLabel: body.versionLabel }
+    if (!res.ok) {
+      const errMsg = typeof res.body.error === 'string' && res.body.error ? res.body.error : `HTTP ${res.status}`
+      return { ok: false, error: errMsg }
+    }
+    return { ok: true, id: res.data.id, versionLabel: res.data.versionLabel }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }

@@ -4,6 +4,8 @@ import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/biu-ui/app-events'
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { callApi, callApiResult } from '@biu/biu-ui/typed-api'
+import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
 import { BellIcon, CheckIcon, Cog6ToothIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
 import { AnchorMenu } from '@biu/biu-ui/anchor-menu'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
@@ -144,10 +146,17 @@ function NoticeBell({
   const [rows, setRows] = useState<NoticeRow[]>([])
 
   const load = useCallback(() => {
-    void apiFetch('/api/db/list?path=/notices&sort=updatedAt&dir=desc&limit=40&columns=id,title,body,kind,read,href,sourceKey,createdAt,updatedAt')
-      .then((res) => res.json() as Promise<{ items?: Array<Record<string, unknown>> }>)
+    void callApi(FSDB_CONTRACTS.list, {
+      query: {
+        path: '/notices',
+        sort: 'updatedAt',
+        dir: 'desc',
+        limit: 40,
+        columns: 'id,title,body,kind,read,href,sourceKey,createdAt,updatedAt',
+      },
+    })
       .then((data) => {
-        const items = Array.isArray(data.items) ? data.items : []
+        const items = Array.isArray(data.items) ? (data.items as Array<Record<string, unknown>>) : []
         setRows(
           items.flatMap((item) => {
             const id = noticeIdOf(item)
@@ -224,10 +233,9 @@ function NoticeBell({
     }
     setRows((prev) => prev.map((item) => (item.id === row.id ? { ...item, read: true } : item)))
     const href = applyNoticeClick(row)
-    void apiFetch('/api/db/update', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ path: `/notices/${row.id}`, content: { read: true } }),
+    void callApiResult(FSDB_CONTRACTS.update, {
+      body: { path: `/notices/${row.id}`, content: { read: true } },
+      allowEmptyResponse: true,
     })
       .then(() => load())
       .catch(() => load())

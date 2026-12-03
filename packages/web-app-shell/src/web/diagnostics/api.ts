@@ -1,4 +1,6 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { buildContractPath, callApiResult } from '@biu/biu-ui/typed-api'
+import { DIAGNOSTICS_CONTRACTS } from '@biu/types/api-contracts'
 import type { DiagnosticsSnapshot, DiagnosticsTraceItem, DiagnosticsWindow } from './types.ts'
 
 export type DiagnosticsApiResult<T> =
@@ -33,11 +35,15 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   }
 }
 
-async function readErrorMessage(res: Response, fallback: string): Promise<string> {
-  const body = (await res.json().catch(() => null)) as { error?: unknown; message?: unknown } | null
+function pickErrorMessage(body: Record<string, unknown> | null | undefined, fallback: string): string {
   if (typeof body?.error === 'string' && body.error.trim()) return body.error.trim()
   if (typeof body?.message === 'string' && body.message.trim()) return body.message.trim()
   return fallback
+}
+
+async function readErrorMessage(res: Response, fallback: string): Promise<string> {
+  const body = (await res.json().catch(() => null)) as Record<string, unknown> | null
+  return pickErrorMessage(body, fallback)
 }
 
 export async function fetchDiagnosticsSnapshot(
@@ -45,17 +51,16 @@ export async function fetchDiagnosticsSnapshot(
   signal?: AbortSignal,
 ): Promise<DiagnosticsApiResult<DiagnosticsSnapshot>> {
   try {
-    const res = await apiFetch(`/api/ops/diagnostics?window=${encodeURIComponent(window)}`, { signal })
+    const res = await callApiResult(DIAGNOSTICS_CONTRACTS.getSnapshot, {
+      query: { window },
+      signal,
+    })
     if (!res.ok) {
       const forbidden = res.status === 401 || res.status === 403
-      const msg = await readErrorMessage(
-        res,
-        forbidden ? '仅平台超级管理员可查看系统诊断面板' : `加载诊断数据失败 (HTTP ${res.status})`,
-      )
-      return { ok: false, status: res.status, forbidden, error: msg }
+      const fallback = forbidden ? '仅平台超级管理员可查看系统诊断面板' : `加载诊断数据失败 (HTTP ${res.status})`
+      return { ok: false, status: res.status, forbidden, error: pickErrorMessage(res.body, fallback) }
     }
-    const data = (await res.json()) as DiagnosticsSnapshot
-    return { ok: true, data }
+    return { ok: true, data: res.data as unknown as DiagnosticsSnapshot }
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       return { ok: false, status: 0, forbidden: false, error: '' }
@@ -75,7 +80,9 @@ export async function fetchTraceById(traceId: string): Promise<DiagnosticsApiRes
     return { ok: false, status: 400, forbidden: false, error: '请输入 Trace ID' }
   }
   try {
-    const res = await apiFetch(`/api/ops/traces/${encodeURIComponent(cleanId)}`)
+    const res = await callApiResult(DIAGNOSTICS_CONTRACTS.getTrace, {
+      params: { traceId: cleanId },
+    })
     if (!res.ok) {
       const forbidden = res.status === 401 || res.status === 403
       const notFound = res.status === 404
@@ -84,11 +91,10 @@ export async function fetchTraceById(traceId: string): Promise<DiagnosticsApiRes
         : forbidden
           ? '无权限查询 Trace 详情'
           : `查询 Trace 失败 (HTTP ${res.status})`
-      const msg = await readErrorMessage(res, fallback)
-      return { ok: false, status: res.status, forbidden, notFound, error: msg }
+      return { ok: false, status: res.status, forbidden, notFound, error: pickErrorMessage(res.body, fallback) }
     }
-    const body = (await res.json()) as { trace?: DiagnosticsTraceItem | null }
-    if (!body?.trace) {
+    const trace = res.data.trace as DiagnosticsTraceItem | null | undefined
+    if (!trace) {
       return {
         ok: false,
         status: 404,
@@ -97,7 +103,7 @@ export async function fetchTraceById(traceId: string): Promise<DiagnosticsApiRes
         error: `未找到 Trace：${cleanId}`,
       }
     }
-    return { ok: true, data: body.trace }
+    return { ok: true, data: trace }
   } catch (err) {
     return {
       ok: false,
@@ -110,7 +116,9 @@ export async function fetchTraceById(traceId: string): Promise<DiagnosticsApiRes
 
 export async function exportDiagnosticsBundle(): Promise<DiagnosticsApiResult<{ filename: string }>> {
   try {
-    const res = await apiFetch('/api/ops/diagnostics/export')
+    const res = await apiFetch(buildContractPath(DIAGNOSTICS_CONTRACTS.exportBundle.path), {
+      method: DIAGNOSTICS_CONTRACTS.exportBundle.method,
+    })
     if (!res.ok) {
       const forbidden = res.status === 401 || res.status === 403
       const msg = await readErrorMessage(res, `导出诊断包失败 (HTTP ${res.status})`)
@@ -133,8 +141,8 @@ export async function exportDiagnosticsBundle(): Promise<DiagnosticsApiResult<{ 
 
 export async function captureCpuProfile(durationSec = 10): Promise<DiagnosticsApiResult<{ filename: string }>> {
   try {
-    const res = await apiFetch('/api/ops/profile/cpu', {
-      method: 'POST',
+    const res = await apiFetch(buildContractPath(DIAGNOSTICS_CONTRACTS.captureCpuProfile.path), {
+      method: DIAGNOSTICS_CONTRACTS.captureCpuProfile.method,
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ durationSec }),
     })
@@ -164,14 +172,15 @@ export async function captureCpuProfile(durationSec = 10): Promise<DiagnosticsAp
 
 export async function resetDiagnosticsMetrics(): Promise<DiagnosticsApiResult<{ resetAt: number }>> {
   try {
-    const res = await apiFetch('/api/ops/reset', { method: 'POST' })
+    const res = await callApiResult(DIAGNOSTICS_CONTRACTS.resetMetrics, {
+      allowEmptyResponse: true,
+    })
     if (!res.ok) {
       const forbidden = res.status === 401 || res.status === 403
-      const msg = await readErrorMessage(res, `重置统计失败 (HTTP ${res.status})`)
-      return { ok: false, status: res.status, forbidden, error: msg }
+      const fallback = `重置统计失败 (HTTP ${res.status})`
+      return { ok: false, status: res.status, forbidden, error: pickErrorMessage(res.body, fallback) }
     }
-    const body = (await res.json().catch(() => ({}))) as { resetAt?: number }
-    return { ok: true, data: { resetAt: typeof body.resetAt === 'number' ? body.resetAt : Date.now() } }
+    return { ok: true, data: { resetAt: typeof res.data.resetAt === 'number' ? res.data.resetAt : Date.now() } }
   } catch (err) {
     return {
       ok: false,

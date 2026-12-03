@@ -11,9 +11,14 @@ import {
 import {
   ACCOUNT_CONTRACTS,
   API_CONTRACTS,
+  AUTHZ_CONTRACTS,
   CHANNEL_CONTRACTS,
+  CONFIG_CONTRACTS,
   defineApiContract,
+  DIAGNOSTICS_CONTRACTS,
   FSDB_CONTRACTS,
+  NOTICE_CONTRACTS,
+  PLUGIN_CONTRACTS,
   SESSION_CONTRACTS,
   type ContractBody,
   type ContractParams,
@@ -184,25 +189,101 @@ describe('@biu/types/api-contracts', () => {
       action: 'pause' | 'resume' | 'clear'
     }>()
     expectTypeOf<ContractParams<typeof ACCOUNT_CONTRACTS.acceptInvite>>().toEqualTypeOf<Record<'token', string>>()
+    expectTypeOf<ContractParams<typeof PLUGIN_CONTRACTS.reviewPublicSubmission>>().toEqualTypeOf<
+      Record<'submissionId', string>
+    >()
+    expectTypeOf<ContractParams<typeof DIAGNOSTICS_CONTRACTS.getTrace>>().toEqualTypeOf<Record<'traceId', string>>()
+    expectTypeOf<ContractParams<typeof AUTHZ_CONTRACTS.resolveMemberView>>().toEqualTypeOf<Record<'viewId', string>>()
+    expectTypeOf<ContractParams<typeof AUTHZ_CONTRACTS.decideAccessRequest>>().toEqualTypeOf<Record<'id', string>>()
+    expectTypeOf<ContractQuery<typeof DIAGNOSTICS_CONTRACTS.getSnapshot>>().toEqualTypeOf<{
+      window?: '5m' | '15m' | '60m'
+    }>()
+    expectTypeOf<ContractBody<typeof AUTHZ_CONTRACTS.releaseMemberView>>().toEqualTypeOf<{
+      action: 'unlock' | 'delete'
+      mode: string
+    }>()
+    expectTypeOf<ContractParams<typeof SESSION_CONTRACTS.inspector>>().toEqualTypeOf<Record<'id', string>>()
   })
 
-  it('exposes frozen contracts for Account, FSDB, Channels, and Sessions domains', () => {
+  it('exposes frozen contracts for Account, FSDB, Channels, Sessions, Config, Plugins, Diagnostics, Authz, and Notices domains', () => {
     assert.equal(API_CONTRACTS.account.login.method, 'POST')
     assert.equal(API_CONTRACTS.account.login.path, '/api/account/login')
+    assert.equal(API_CONTRACTS.account.getWorkspaceProfile.method, 'GET')
+    assert.equal(API_CONTRACTS.account.getWorkspaceProfile.path, '/api/account/workspace-profile')
     assert.equal(API_CONTRACTS.account.getCloudStatus.path, '/api/account/cloud')
     assert.equal(API_CONTRACTS.account.acceptInvite.path, '/api/account/invites/:token/accept')
     assert.equal(API_CONTRACTS.fsdb.create.path, '/api/db/create')
     assert.equal(API_CONTRACTS.fsdb.list.method, 'GET')
     assert.equal(API_CONTRACTS.fsdb.viewBootstrap.path, '/api/db/view-bootstrap')
+    assert.equal(API_CONTRACTS.fsdb.previewStatus.path, '/api/db/preview-status')
+    assert.equal(API_CONTRACTS.fsdb.getTags.path, '/api/db/tags')
+    assert.equal(API_CONTRACTS.fsdb.saveTags.method, 'POST')
     assert.equal(API_CONTRACTS.channels.listMessages.path, '/api/channels/:id/messages')
     assert.equal(API_CONTRACTS.channels.createWebhook.path, '/api/channels/:id/webhooks')
     assert.equal(API_CONTRACTS.channels.followThread.path, '/api/channels/:id/threads/:rootMsgId/follow')
     assert.equal(API_CONTRACTS.sessions.list.path, '/api/agents')
+    assert.equal(API_CONTRACTS.sessions.detail.path, '/api/agents/:id')
+    assert.equal(API_CONTRACTS.sessions.inspector.path, '/api/agents/:id/inspector')
     assert.equal(API_CONTRACTS.sessions.sendMessage.path, '/api/agents/:id/messages')
     assert.equal(API_CONTRACTS.sessions.controlGoal.path, '/api/agents/:id/goal')
     assert.equal(API_CONTRACTS.sessions.decideApproval.path, '/api/approvals/:id')
+    assert.equal(API_CONTRACTS.config.getChatConfig.path, '/api/chat/config')
+    assert.equal(API_CONTRACTS.config.updateChatConfig.method, 'POST')
+    assert.equal(API_CONTRACTS.config.testChatConfig.path, '/api/chat/config/test')
+    assert.equal(API_CONTRACTS.plugins.listAdminPublicPlugins.path, '/api/plugin-store/admin/public-plugins')
+    assert.equal(
+      API_CONTRACTS.plugins.reviewPublicSubmission.path,
+      '/api/plugin-store/admin/public-submissions/:submissionId/review',
+    )
+    assert.equal(API_CONTRACTS.plugins.revokePublicPlugin.path, '/api/plugin-store/admin/public-plugins/:id/revoke')
+    assert.equal(API_CONTRACTS.plugins.download.path, '/api/plugin-store/:id/download')
+    assert.equal(API_CONTRACTS.plugins.uploadZip.path, '/api/plugin-store/upload-zip')
+    assert.equal(API_CONTRACTS.plugins.importGithub.path, '/api/plugin-store/import-github')
+    assert.equal(API_CONTRACTS.diagnostics.getSnapshot.path, '/api/ops/diagnostics')
+    assert.equal(API_CONTRACTS.diagnostics.getTrace.path, '/api/ops/traces/:traceId')
+    assert.equal(API_CONTRACTS.diagnostics.exportBundle.path, '/api/ops/diagnostics/export')
+    assert.equal(API_CONTRACTS.diagnostics.captureCpuProfile.path, '/api/ops/profile/cpu')
+    assert.equal(API_CONTRACTS.diagnostics.resetMetrics.path, '/api/ops/reset')
+    assert.equal(API_CONTRACTS.authz.getShare.path, '/api/db/shares')
+    assert.equal(API_CONTRACTS.authz.grantRecordAccess.path, '/api/account/access')
+    assert.equal(API_CONTRACTS.authz.createGuestInvite.path, '/api/account/access/guest-invite')
+    assert.equal(API_CONTRACTS.authz.explainAccess.path, '/api/db/access-explain')
+    assert.equal(API_CONTRACTS.authz.resolveMemberView.path, '/api/db/member-views/:viewId/resolve')
+    assert.equal(API_CONTRACTS.authz.previewBatchPermissions.path, '/api/db/batch-permissions/preview')
+    assert.equal(API_CONTRACTS.authz.decideAccessRequest.path, '/api/account/access-requests/:id/decide')
+    assert.equal(API_CONTRACTS.notices.markAllRead.path, '/api/db/notices/read-all')
     assert.equal(Object.isFrozen(FSDB_CONTRACTS.groupedList), true)
     assert.equal(Object.isFrozen(SESSION_CONTRACTS.create), true)
     assert.equal(Object.isFrozen(CHANNEL_CONTRACTS.toggleReaction), true)
+    assert.equal(Object.isFrozen(CONFIG_CONTRACTS.testChatConfig), true)
+    assert.equal(Object.isFrozen(PLUGIN_CONTRACTS.reviewPublicSubmission), true)
+    assert.equal(Object.isFrozen(DIAGNOSTICS_CONTRACTS.getSnapshot), true)
+    assert.equal(Object.isFrozen(AUTHZ_CONTRACTS.grantRecordAccess), true)
+    assert.equal(Object.isFrozen(NOTICE_CONTRACTS.markAllRead), true)
+
+    // Runtime validation checks for newly added domain schemas
+    assert.equal(
+      safeParse(AUTHZ_CONTRACTS.createAccessRequest.body!, {
+        collection: '/pages',
+        recordId: 'p1',
+        requestedRole: 'editor',
+        note: 'please grant',
+      }).ok,
+      true,
+    )
+    assert.equal(
+      safeParse(AUTHZ_CONTRACTS.createAccessRequest.body!, {
+        collection: '/pages',
+        recordId: 'p1',
+        requestedRole: 'superadmin',
+      }).ok,
+      false,
+    )
+    assert.equal(safeParse(DIAGNOSTICS_CONTRACTS.getSnapshot.query!, { window: '15m' }).ok, true)
+    assert.equal(safeParse(DIAGNOSTICS_CONTRACTS.getSnapshot.query!, { window: '24h' }).ok, false)
+    assert.equal(
+      safeParse(PLUGIN_CONTRACTS.reviewPublicSubmission.body!, { approve: true, promoteBuiltin: false }).ok,
+      true,
+    )
   })
 })

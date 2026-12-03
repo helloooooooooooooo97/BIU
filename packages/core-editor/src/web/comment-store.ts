@@ -1,4 +1,6 @@
-import { ApiHttpError, apiFetch, apiJson } from '@biu/biu-ui/api-client'
+import { ApiHttpError } from '@biu/biu-ui/api-client'
+import { callApi, callApiResult } from '@biu/biu-ui/typed-api'
+import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { asPerson, emitFsdbChange, FSDB_CHANGE_EVENT, type DbRecord, type PersonValue } from '@biu/type-file-system'
 import type { CommentAnchor } from './comment-anchor.ts'
@@ -134,20 +136,19 @@ export async function fetchComments(
   opts?: { fresh?: boolean },
 ): Promise<CommentItem[]> {
   if (!targetPath) return []
-  const params = new URLSearchParams({
-    path: '/comments',
-    limit: '500',
-    includeSchema: '0',
-    columns: COMMENT_LIST_COLUMNS.join(','),
-    filter: JSON.stringify({ targetPath }),
-  })
   let data: { items?: DbRecord[] }
   try {
-    data = await apiJson<{ items?: DbRecord[] }>(
-      `/api/db/list?${params.toString()}`,
-      signal ? { signal } : undefined,
-      opts?.fresh ? { fresh: true, shareInflightWhenFresh: true } : undefined,
-    )
+    data = (await callApi(FSDB_CONTRACTS.list, {
+      query: {
+        path: '/comments',
+        limit: 500,
+        includeSchema: '0',
+        columns: COMMENT_LIST_COLUMNS.join(','),
+        filter: JSON.stringify({ targetPath }),
+      },
+      signal,
+      dedupe: opts?.fresh ? { fresh: true, shareInflightWhenFresh: true } : {},
+    })) as { items?: DbRecord[] }
   } catch (error) {
     if (error instanceof ApiHttpError) return []
     throw error
@@ -165,10 +166,8 @@ async function apiCreateComment(input: {
   parentId?: string
   anchor?: CommentAnchor | null
 }): Promise<CommentItem | null> {
-  const res = await apiFetch('/api/db/create', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const res = await callApiResult(FSDB_CONTRACTS.create, {
+    body: {
       path: '/comments',
       records: [
         {
@@ -180,11 +179,11 @@ async function apiCreateComment(input: {
           anchor: input.anchor ? JSON.stringify(input.anchor) : '',
         },
       ],
-    }),
+    },
   })
   if (!res.ok) return null
   emitFsdbChange({ scope: 'records', path: '/comments' })
-  const data = (await res.json()) as { items?: DbRecord[]; ids?: string[]; records?: DbRecord[] }
+  const data = res.data as { items?: DbRecord[]; ids?: string[]; records?: DbRecord[] }
   const first = data?.items?.[0] ?? data?.records?.[0]
   return first ? commentItemFromRecord(first) : null
 }
@@ -197,10 +196,9 @@ export async function apiUpdateComment(
   if (patch.body !== undefined) content.body = patch.body
   if (patch.status !== undefined) content.status = patch.status
   if (patch.anchor !== undefined) content.anchor = patch.anchor ? JSON.stringify(patch.anchor) : ''
-  const res = await apiFetch('/api/db/update', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path: `/comments/${id}`, content }),
+  const res = await callApiResult(FSDB_CONTRACTS.update, {
+    body: { path: `/comments/${id}`, content },
+    allowEmptyResponse: true,
   })
   if (!res.ok) return false
   emitFsdbChange({ scope: 'records', path: '/comments' })
@@ -208,10 +206,9 @@ export async function apiUpdateComment(
 }
 
 async function apiDeleteComment(id: string): Promise<boolean> {
-  const res = await apiFetch('/api/db/delete', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path: '/comments', ids: [id] }),
+  const res = await callApiResult(FSDB_CONTRACTS.delete, {
+    body: { path: '/comments', ids: [id] },
+    allowEmptyResponse: true,
   })
   if (!res.ok) return false
   emitFsdbChange({ scope: 'records', path: '/comments' })
