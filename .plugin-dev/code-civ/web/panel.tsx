@@ -41,7 +41,7 @@ import { CreateNodeModal } from './modals/CreateNodeModal.tsx'
 const DEFAULT_CAMERA: CameraState = {
   yaw: 0.44,
   pitch: 0.78,
-  distance: 28,
+  distance: 19,
   targetX: 0,
   targetY: 0,
   targetZ: 0,
@@ -295,6 +295,7 @@ export function CivPanel() {
   const [webglUnavailable, setWebglUnavailable] = useState(false)
 
   const [selectedHexKey, setSelectedHexKey] = useState<string>('')
+  const [selectedUnitId, setSelectedUnitId] = useState<string>('')
   const [hoveredHexKey, setHoveredHexKey] = useState<string>('')
   const [showRelations, setShowRelations] = useState<boolean>(true)
   const [leftCollapsed, setLeftCollapsed] = useState<boolean>(false)
@@ -327,6 +328,7 @@ export function CivPanel() {
 
   const snapshotRef = useRef<CivWorldSnapshot | null>(null)
   const selectedHexRef = useRef<string>('')
+  const selectedUnitIdRef = useRef<string>('')
   const hoveredHexRef = useRef<string>('')
   const showRelationsRef = useRef<boolean>(true)
   const dirtyRef = useRef<boolean>(true)
@@ -433,6 +435,10 @@ export function CivPanel() {
 
   const selectedTile = selectedHexKey ? tileByKey.get(selectedHexKey) : undefined
   const selectedNode = selectedTile?.nodeId ? nodeById.get(selectedTile.nodeId) : undefined
+  const selectedUnit = useMemo<CivUnit | undefined>(() => {
+    if (!snapshot || !selectedUnitId) return undefined
+    return snapshot.units.find((u) => u.unitId === selectedUnitId)
+  }, [snapshot, selectedUnitId])
 
   const activeUnitOnSelected = useMemo<CivUnit | undefined>(() => {
     if (!snapshot || !selectedNode) return undefined
@@ -453,6 +459,11 @@ export function CivPanel() {
   }, [selectedHexKey])
 
   useEffect(() => {
+    selectedUnitIdRef.current = selectedUnitId
+    dirtyRef.current = true
+  }, [selectedUnitId])
+
+  useEffect(() => {
     hoveredHexRef.current = hoveredHexKey
     dirtyRef.current = true
   }, [hoveredHexKey])
@@ -469,7 +480,7 @@ export function CivPanel() {
       ...targetCamRef.current,
       targetX: wx,
       targetZ: wz,
-      distance: zoomDistance ?? clamp(targetCamRef.current.distance, 15, 28),
+      distance: zoomDistance ?? clamp(targetCamRef.current.distance, 10, 22),
     }
     dirtyRef.current = true
   }, [])
@@ -478,8 +489,9 @@ export function CivPanel() {
     (nodeId: string) => {
       const tile = tileByNodeId.get(nodeId)
       if (tile) {
+        setSelectedUnitId('')
         setSelectedHexKey(hexKey(tile.coord))
-        flyToCoord(tile.coord, 21)
+        flyToCoord(tile.coord, 15)
       }
     },
     [tileByNodeId, flyToCoord],
@@ -487,16 +499,17 @@ export function CivPanel() {
 
   const selectAndFlyToCoord = useCallback(
     (coord: HexCoord, nodeId?: string) => {
+      setSelectedUnitId('')
       if (nodeId) {
         const nodeTile = tileByNodeId.get(nodeId)
         if (nodeTile) {
           setSelectedHexKey(hexKey(nodeTile.coord))
-          flyToCoord(nodeTile.coord, 21)
+          flyToCoord(nodeTile.coord, 15)
           return
         }
       }
       setSelectedHexKey(hexKey(coord))
-      flyToCoord(coord, 22)
+      flyToCoord(coord, 16)
     },
     [tileByNodeId, flyToCoord],
   )
@@ -603,6 +616,7 @@ export function CivPanel() {
       const sceneRes = buildCivDynamicScene(dyn, snap, {
         selectedHexKey: selectedHexRef.current,
         hoveredHexKey: hoveredHexRef.current,
+        selectedUnitId: selectedUnitIdRef.current,
         showRelations: showRelationsRef.current,
         time: nowMs * 0.001,
       })
@@ -624,7 +638,7 @@ export function CivPanel() {
         const el = labelElsRef.current.get(lbl.id)
         if (!el) continue
         const hideByZoom =
-          lbl.priority === 'low' && zoomDist > 33 && hexKey(lbl.coord) !== selectedHexRef.current
+          lbl.priority === 'low' && zoomDist > 28 && hexKey(lbl.coord) !== selectedHexRef.current
         if (hideByZoom) {
           el.style.opacity = '0'
           el.style.pointerEvents = 'none'
@@ -662,7 +676,10 @@ export function CivPanel() {
           setCreateModalKind(null)
           setCreateCoord(null)
         } else if (configOpen) setConfigOpen(false)
-        else setSelectedHexKey('')
+        else {
+          setSelectedUnitId('')
+          setSelectedHexKey('')
+        }
       } else if (e.key === 'r' || e.key === 'R') {
         targetCamRef.current = { ...DEFAULT_CAMERA }
         dirtyRef.current = true
@@ -859,15 +876,26 @@ export function CivPanel() {
       }
 
       if (!picked?.tile || picked.tile.biome === 'ocean' || picked.tile.biome === 'fog') {
-        if (d.button === 0) setSelectedHexKey('')
+        if (d.button === 0) {
+          setSelectedUnitId('')
+          setSelectedHexKey('')
+        }
         return
       }
 
       const key = hexKey(picked.coord)
       if (d.button === 0) {
-        setSelectedHexKey(key)
+        const unitOnTile = snapshotRef.current?.units.find((u) => hexKey(u.coord) === key)
+        if (unitOnTile && !picked.tile.nodeId) {
+          setSelectedUnitId(unitOnTile.unitId)
+          setSelectedHexKey(key)
+        } else {
+          setSelectedUnitId('')
+          setSelectedHexKey(key)
+        }
       } else if (d.button === 2) {
         // Right-click without dragging -> smart-dispatch that hex immediately!
+        setSelectedUnitId('')
         setSelectedHexKey(key)
         const node = picked.tile.nodeId ? nodeById.get(picked.tile.nodeId) : undefined
         if (node) {
@@ -895,7 +923,7 @@ export function CivPanel() {
     const factor = e.deltaY > 0 ? 1.09 : 0.92
     targetCamRef.current = {
       ...targetCamRef.current,
-      distance: clamp(targetCamRef.current.distance * factor, 10, 56),
+      distance: clamp(targetCamRef.current.distance * factor, 6.5, 52),
     }
     dirtyRef.current = true
   }, [])
@@ -1122,7 +1150,8 @@ export function CivPanel() {
             <div className="civ-label-layer" aria-hidden="true">
               {sceneLabels.map((lbl) => {
                 const key = hexKey(lbl.coord)
-                const isSelected = key === selectedHexKey
+                const isSelected =
+                  lbl.kind === 'unit' ? lbl.id === selectedUnitId : !selectedUnitId && key === selectedHexKey
                 return (
                   <div
                     key={lbl.id}
@@ -1133,8 +1162,15 @@ export function CivPanel() {
                     className={`civ-map-label is-kind-${lbl.kind} is-tone-${lbl.tone ?? 'neutral'} ${isSelected ? 'is-selected' : ''}`}
                     onClick={(e) => {
                       e.stopPropagation()
-                      setSelectedHexKey(key)
-                      flyToCoord(lbl.coord, 21)
+                      if (lbl.kind === 'unit') {
+                        setSelectedUnitId(lbl.id)
+                        setSelectedHexKey(key)
+                        flyToCoord(lbl.coord, 15)
+                      } else {
+                        setSelectedUnitId('')
+                        setSelectedHexKey(key)
+                        flyToCoord(lbl.coord, 15)
+                      }
                     }}
                   >
                     {lbl.busy ? <span className="civ-label-pulse" /> : null}
@@ -1296,8 +1332,154 @@ export function CivPanel() {
           )
         ) : null}
 
-        {/* Right Floating Page Context Card */}
-        {selectedNode ? (
+        {/* Right Floating Context Card: Agent Unit / Page Node / Empty Tile */}
+        {selectedUnit ? (() => {
+          const roleMeta = CIV_UNIT_ROLE_META[selectedUnit.role]
+          const targetNode = selectedUnit.targetNodeId ? nodeById.get(selectedUnit.targetNodeId) : undefined
+          const matchingAction = snapshot?.turnQueue.find((a) => a.dispatch.role === selectedUnit.role)
+          const unitElapsed = selectedUnit.telemetry?.startedAt
+            ? Math.max(0, Math.floor((nowTick - selectedUnit.telemetry.startedAt) / 1000))
+            : selectedUnit.telemetry?.elapsedSec ?? 0
+          const stateLabel =
+            selectedUnit.state === 'working'
+              ? '执行中'
+              : selectedUnit.state === 'moving'
+                ? '行进中'
+                : '待命中'
+          const canCreateHere = Boolean(
+            selectedTile &&
+              !selectedTile.nodeId &&
+              !(selectedTile.coord.q === 0 && selectedTile.coord.r === 0),
+          )
+          return (
+            <aside className="civ-card civ-right-card" aria-label="Agent 详情卡">
+              <div className="civ-right-head">
+                <div className="civ-right-title-wrap">
+                  <h3 className="civ-right-title">
+                    {roleMeta.emoji} {selectedUnit.title}
+                  </h3>
+                  <button
+                    type="button"
+                    className="civ-icon-btn"
+                    onClick={() => {
+                      setSelectedUnitId('')
+                      setSelectedHexKey('')
+                    }}
+                    aria-label="关闭 Agent 卡片"
+                  >
+                    ✕
+                  </button>
+                </div>
+                <div className="civ-right-badges-row">
+                  <div className="civ-right-pills">
+                    <span
+                      className={`civ-status-pill ${selectedUnit.state !== 'idle' ? 'is-stage-done' : ''}`}
+                    >
+                      {roleMeta.label} · {stateLabel}
+                    </span>
+                    <span className="civ-status-pill">
+                      坐标 ({selectedUnit.coord.q}, {selectedUnit.coord.r})
+                    </span>
+                  </div>
+                  {selectedUnit.agentId ? (
+                    <button
+                      type="button"
+                      className="civ-open-page-btn"
+                      onClick={() => openAgentSession(selectedUnit.agentId || '')}
+                    >
+                      💬 打开会话
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="civ-empty-tile-desc">{roleMeta.blurb}</div>
+
+              {targetNode ? (
+                <div className="civ-relations">
+                  <div className="civ-rel-row">
+                    <span className="civ-rel-label">当前目标</span>
+                    <span className="civ-rel-colon">:</span>
+                    <div className="civ-rel-pills">
+                      <button
+                        type="button"
+                        className="civ-rel-pill is-tone-gold"
+                        onClick={() => selectAndFlyToNode(targetNode.id)}
+                      >
+                        {targetNode.title}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+
+              {selectedUnit.state !== 'idle' ? (
+                <div className="civ-telemetry-strip">
+                  <div className="civ-telemetry-left">
+                    <span className="civ-telemetry-dot is-live" />
+                    <span className="civ-telemetry-text">
+                      {selectedUnit.telemetry?.stepSummary ||
+                        selectedUnit.telemetry?.toolName ||
+                        '正在执行任务'}{' '}
+                      · {formatTimer(unitElapsed)}
+                    </span>
+                  </div>
+                </div>
+              ) : null}
+
+              {selectedUnit.role === 'scout' ? (
+                <button
+                  type="button"
+                  className="civ-cta-btn is-tone-cobalt"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => void runDispatch({ action: 'scout', role: 'scout' }, '仓库巡检', selectedUnit.coord)}
+                >
+                  {busyAction === '仓库巡检' ? '正在派发 Agent…' : '🔭 立即执行仓库巡检'}
+                </button>
+              ) : matchingAction ? (
+                <button
+                  type="button"
+                  className="civ-cta-btn is-tone-gold"
+                  disabled={Boolean(busyAction)}
+                  onClick={() =>
+                    void runDispatch(matchingAction.dispatch, matchingAction.ctaLabel, matchingAction.coord)
+                  }
+                >
+                  {busyAction === matchingAction.ctaLabel
+                    ? '正在派发 Agent…'
+                    : `${matchingAction.ctaLabel}：${matchingAction.title}`}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="civ-cta-btn is-tone-cobalt"
+                  onClick={() => setConfigOpen(true)}
+                >
+                  ⚙️ 配置 {roleMeta.label} 绑定与指令
+                </button>
+              )}
+
+              <div className="civ-empty-tile-quick">
+                <button
+                  type="button"
+                  className="civ-quick-pill"
+                  onClick={() => setConfigOpen(true)}
+                >
+                  ⚙️ 角色配置
+                </button>
+                {canCreateHere && selectedTile ? (
+                  <button
+                    type="button"
+                    className="civ-quick-pill"
+                    onClick={() => openCreateModal('work_item', selectedTile.coord)}
+                  >
+                    + 在此地块新建节点
+                  </button>
+                ) : null}
+              </div>
+            </aside>
+          )
+        })() : selectedNode ? (
           <aside className="civ-card civ-right-card" aria-label="Page 上下文卡">
             <div className="civ-right-head">
               <div className="civ-right-title-wrap">

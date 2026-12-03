@@ -747,6 +747,7 @@ function addAgentPawn(
   y: number,
   z: number,
   role: keyof typeof CIV_UNIT_ROLE_META,
+  selected = false,
 ): void {
   const tunicColor = CIV_UNIT_ROLE_META[role].accent
   const hatColors: Record<keyof typeof CIV_UNIT_ROLE_META, string> = {
@@ -757,22 +758,25 @@ function addAgentPawn(
     chronicler: '#624486',
   }
 
+  if (selected) {
+    batch.cyl(x, y + 0.01, z, 0.42, 0.03, '#E8C97A', { shade: 0.35, emissive: 0.32 })
+  }
   // Dark wooden tabletop pawn plinth
-  batch.cyl(x, y, z, 0.21, 0.06, '#4B3828')
+  batch.cyl(x, y, z, 0.28, 0.08, '#4B3828')
   // Tunic body
-  batch.cyl(x, y + 0.06, z, 0.145, 0.34, tunicColor)
+  batch.cyl(x, y + 0.08, z, 0.195, 0.44, tunicColor)
   // Warm clay head
-  batch.cyl(x, y + 0.40, z, 0.11, 0.18, '#EBC8A4')
+  batch.cyl(x, y + 0.52, z, 0.145, 0.23, '#EBC8A4')
   // Distinct role cap/crest
   if (role === 'scout' || role === 'fixer') {
-    batch.cone(x, y + 0.56, z, 0.16, 0.18, hatColors[role])
+    batch.cone(x, y + 0.73, z, 0.21, 0.24, hatColors[role])
   } else {
-    batch.cyl(x, y + 0.56, z, 0.145, 0.09, hatColors[role], {
+    batch.cyl(x, y + 0.73, z, 0.195, 0.12, hatColors[role], {
       shade: role === 'qa' || role === 'builder' ? 0.35 : 0,
     })
   }
   // Tiny role badge/tool beside torso
-  batch.box(x + 0.15, y + 0.18, z + 0.05, 0.07, 0.22, 0.07, role === 'qa' ? '#D6B152' : '#7A5434')
+  batch.box(x + 0.20, y + 0.24, z + 0.06, 0.09, 0.29, 0.09, role === 'qa' ? '#D6B152' : '#7A5434')
 }
 
 // ─── Dynamic Scene Builder ─────────────────────────────────────────────────────
@@ -780,7 +784,13 @@ function addAgentPawn(
 export function buildCivDynamicScene(
   batch: HexBatch,
   snapshot: CivWorldSnapshot,
-  opts: { selectedHexKey: string; hoveredHexKey: string; showRelations: boolean; time: number },
+  opts: {
+    selectedHexKey: string
+    hoveredHexKey: string
+    selectedUnitId?: string
+    showRelations: boolean
+    time: number
+  },
 ): BuildCivSceneResult {
   batch.clear()
 
@@ -1062,9 +1072,10 @@ export function buildCivDynamicScene(
           ? Math.abs(Math.sin(opts.time * 6.0 + idx)) * 0.06
           : 0
 
-    addAgentPawn(batch, ux, bob, uz, unit.role)
+    const isUnitSelected = Boolean(opts.selectedUnitId && opts.selectedUnitId === unit.unitId)
+    addAgentPawn(batch, ux, bob, uz, unit.role, isUnitSelected)
 
-    const anchor: Vec3 = [ux, 1.15 + bob, uz]
+    const anchor: Vec3 = [ux, 1.45 + bob, uz]
     anchorMap.set(unit.unitId, anchor)
     labels.push({
       id: unit.unitId,
@@ -1082,7 +1093,7 @@ export function buildCivDynamicScene(
               ? 'green'
               : 'blue',
       busy: unit.state !== 'idle',
-      priority: unit.state !== 'idle' ? 'high' : 'low',
+      priority: unit.state !== 'idle' || isUnitSelected ? 'high' : 'normal',
     })
   })
 
