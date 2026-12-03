@@ -1,0 +1,255 @@
+import { timingSafeEqual } from 'node:crypto'
+import type { Context } from 'cordis'
+import type { Method, RouteContext, RouteHandler, RouteOptions } from '@biu/types/http'
+import { currentAccountId } from '@biu/host-plugin-loader/data-dir'
+import { getAccountPort, type DiagnosticsSnapshot } from '@biu/host-plugin-loader/ports'
+import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { ProfilerBusyError } from './profiler.ts'
+import { resolveSlowSqlThresholdMs } from './sql-profiler.ts'
+import { resolveNPlusOneThreshold, resolveSlowReqMs, type SlowTraceRecord } from './trace-store.ts'
+import { resolveStallThresholdMs } from './runtime-collector.ts'
+
+export interface HttpRouteRegistrar {
+  route(method: Method, pattern: string, handler: RouteHandler, options?: RouteOptions): unknown
+}
+
+export interface ObservabilityRouteTarget {
+  getDiagnostics(window?: '5m' | '15m' | '60m'): DiagnosticsSnapshot
+  renderPrometheusMetrics(): string
+  getTrace(traceId: string): SlowTraceRecord | undefined
+  captureCpuProfile(durationSec?: number): Promise<Record<string, unknown>>
+  isCpuProfiling(): boolean
+  reset(): void
+}
+
+function extractBearerToken(route: RouteContext): string {
+  const header = String(route.req.headers.authorization ?? '')
+  return /^Bearer\s+(\S+)$/i.exec(header)?.[1] ?? ''
+}
+
+function extractCookieToken(route: RouteContext): string {
+  const parts = String(route.req.headers.cookie ?? '')
+    .split(';')
+    .map((part) => part.trim())
+  const primary = parts.find((part) => part.startsWith('biu_account='))
+  if (primary) return decodeURIComponent(primary.slice('biu_account='.length))
+  const legacy = parts.find((part) => part.startsWith('biu_legacy_account='))
+  return legacy ? decodeURIComponent(legacy.slice('biu_legacy_account='.length)) : ''
+}
+
+function constantTimeEquals(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8')
+  const bufB = Buffer.from(b, 'utf8')
+  if (bufA.length !== bufB.length) return false
+  return timingSafeEqual(bufA, bufB)
+}
+
+function resolveAccountId(ctx: Context, route: RouteContext): string {
+  const scoped = currentAccountId().trim()
+  if (scoped) return scoped
+  const token = extractBearerToken(route) || extractCookieToken(route)
+  if (!token) return ''
+  try {
+    return getAccountPort(ctx)?.store?.accountByToken?.(token)?.id ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function isSuperAdminAccount(ctx: Context, accountId: string): boolean {
+  if (!accountId) return false
+  try {
+    return Boolean(getAccountPort(ctx)?.store?.isSuperAdmin?.(accountId))
+  } catch {
+    return false
+  }
+}
+
+function requireOpsAdmin(ctx: Context, route: RouteContext): boolean {
+  if (getRuntimePolicy().authzMode !== 'rbac') return true
+  const accountId = resolveAccountId(ctx, route)
+  if (!accountId) {
+    route.send(401, { error: '需要登录' })
+    return false
+  }
+  if (!isSuperAdminAccount(ctx, accountId)) {
+    route.send(403, { error: '仅超级管理员可访问运维诊断接口' })
+    return false
+  }
+  return true
+}
+
+function authorizeMetricsRequest(ctx: Context, route: RouteContext): boolean {
+  const configuredToken = String(process.env.BIU_METRICS_TOKEN ?? '').trim()
+  const bearer = extractBearerToken(route)
+
+  if (configuredToken) {
+    if (bearer && constantTimeEquals(bearer, configuredToken)) {
+      return true
+    }
+    const accountId = resolveAccountId(ctx, route)
+    if (isSuperAdminAccount(ctx, accountId)) {
+      return true
+    }
+    if (!accountId) {
+      route.send(401, { error: 'Unauthorized: invalid or missing metrics token' })
+    } else {
+      route.send(403, { error: 'Forbidden: super admin or metrics token required' })
+    }
+    return false
+  }
+
+  if (getRuntimePolicy().authzMode !== 'rbac') {
+    return true
+  }
+
+  const accountId = resolveAccountId(ctx, route)
+  if (!accountId) {
+    route.send(401, { error: 'Unauthorized' })
+    return false
+  }
+  if (!isSuperAdminAccount(ctx, accountId)) {
+    route.send(403, { error: 'Forbidden: super admin required' })
+    return false
+  }
+  return true
+}
+
+function parseWindow(raw: string | null, fallback: '5m' | '15m' | '60m' = '15m'): '5m' | '15m' | '60m' {
+  if (raw === '5m' || raw === '15m' || raw === '60m') return raw
+  return fallback
+}
+
+function buildSafeEnvSummary(): Record<string, string | number | boolean> {
+  const policy = getRuntimePolicy()
+  return {
+    profile: policy.profile,
+    hostMode: policy.hostMode,
+    authzMode: policy.authzMode,
+    nodeVersion: process.version,
+    platform: process.platform,
+    arch: process.arch,
+    uvThreadpoolSize: Number(process.env.UV_THREADPOOL_SIZE) || 4,
+    slowSqlMs: resolveSlowSqlThresholdMs(),
+    slowReqMs: resolveSlowReqMs(),
+    nPlusOneSql: resolveNPlusOneThreshold(),
+    stallMs: resolveStallThresholdMs(),
+    metricsTokenConfigured: Boolean(String(process.env.BIU_METRICS_TOKEN ?? '').trim()),
+  }
+}
+
+export function registerObservabilityRoutes(
+  ctx: Context,
+  http: HttpRouteRegistrar,
+  obs: ObservabilityRouteTarget,
+): void {
+  http.route(
+    'GET',
+    '/metrics',
+    (route) => {
+      if (!authorizeMetricsRequest(ctx, route)) return
+      const payload = Buffer.from(obs.renderPrometheusMetrics(), 'utf8')
+      route.res.writeHead(200, {
+        'content-type': 'text/plain; version=0.0.4; charset=utf-8',
+        'content-length': String(payload.length),
+        'cache-control': 'no-store',
+      })
+      route.res.end(payload)
+    },
+    { scope: 'public' },
+  )
+
+  http.route(
+    'GET',
+    '/api/ops/diagnostics',
+    (route) => {
+      if (!requireOpsAdmin(ctx, route)) return
+      const window = parseWindow(route.query.get('window'), '15m')
+      route.res.setHeader('cache-control', 'no-store')
+      route.send(200, obs.getDiagnostics(window))
+    },
+    { scope: 'host' },
+  )
+
+  http.route(
+    'GET',
+    '/api/ops/diagnostics/export',
+    (route) => {
+      if (!requireOpsAdmin(ctx, route)) return
+      const window = parseWindow(route.query.get('window'), '60m')
+      const snapshot = obs.getDiagnostics(window)
+      const exported = {
+        ...snapshot,
+        exportedAt: new Date().toISOString(),
+        envSummary: buildSafeEnvSummary(),
+      }
+      route.res.setHeader('content-disposition', `attachment; filename="biu-diagnostics-${Date.now()}.json"`)
+      route.res.setHeader('cache-control', 'no-store')
+      route.send(200, exported)
+    },
+    { scope: 'host' },
+  )
+
+  http.route(
+    'GET',
+    '/api/ops/traces/:traceId',
+    (route) => {
+      if (!requireOpsAdmin(ctx, route)) return
+      const traceId = String(route.params.traceId ?? '').trim()
+      const trace = obs.getTrace(traceId)
+      if (!trace) {
+        route.send(404, { error: 'trace not found' })
+        return
+      }
+      route.res.setHeader('cache-control', 'no-store')
+      route.send(200, { trace })
+    },
+    { scope: 'host' },
+  )
+
+  http.route(
+    'POST',
+    '/api/ops/profile/cpu',
+    async (route) => {
+      if (!requireOpsAdmin(ctx, route)) return
+      if (obs.isCpuProfiling()) {
+        route.send(409, { error: 'CPU profiler is already running' })
+        return
+      }
+      let durationSec: number | undefined
+      try {
+        const body = (await route.json()) as { durationSec?: unknown } | null
+        if (body && typeof body === 'object' && body.durationSec !== undefined) {
+          const parsed = Number(body.durationSec)
+          if (Number.isFinite(parsed)) durationSec = parsed
+        }
+      } catch {
+        // Empty or non-JSON body falls back to default durationSec (10s)
+      }
+      try {
+        const profile = await obs.captureCpuProfile(durationSec)
+        route.res.setHeader('content-disposition', `attachment; filename="biu-cpu-${Date.now()}.cpuprofile"`)
+        route.res.setHeader('cache-control', 'no-store')
+        route.send(200, profile)
+      } catch (error) {
+        if (error instanceof ProfilerBusyError) {
+          route.send(409, { error: error.message })
+          return
+        }
+        route.send(500, { error: String(error instanceof Error ? error.message : error) })
+      }
+    },
+    { scope: 'host' },
+  )
+
+  http.route(
+    'POST',
+    '/api/ops/reset',
+    (route) => {
+      if (!requireOpsAdmin(ctx, route)) return
+      obs.reset()
+      route.send(200, { ok: true, resetAt: Date.now() })
+    },
+    { scope: 'host' },
+  )
+}

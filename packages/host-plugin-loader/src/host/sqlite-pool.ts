@@ -1,10 +1,145 @@
 import { statSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { performance } from 'node:perf_hooks'
 import { openSqlite } from './sqlite-open.ts'
+import type { SqlMetricEvent } from './ports.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
+type StatementSync = ReturnType<DatabaseSync['prepare']>
 
 const SQLITE_RAW_TARGET = Symbol('biu.sqliteRawTarget')
+
+export type SqliteObserver = (ev: SqlMetricEvent) => void
+
+let sqliteObserver: SqliteObserver | null = null
+
+export function setSqliteObserver(observer: SqliteObserver | null): void {
+  sqliteObserver = observer
+}
+
+export function getSqliteObserver(): SqliteObserver | null {
+  return sqliteObserver
+}
+
+const BEGIN_TX_RE = /^\s*BEGIN\b/i
+const END_TX_RE = /^\s*(?:COMMIT\b|END\b|ROLLBACK\b(?!\s+TO\b))/i
+const INLINE_END_TX_RE = /;\s*(?:COMMIT\b|END\b|ROLLBACK\b(?!\s+TO\b))/i
+
+function isBeginTxSql(sql: string): boolean {
+  return BEGIN_TX_RE.test(sql)
+}
+
+function isEndTxSql(sql: string, isBegin: boolean): boolean {
+  if (END_TX_RE.test(sql)) return true
+  return isBegin && INLINE_END_TX_RE.test(sql)
+}
+
+function extractSqliteErrorCode(err: unknown): string | number | undefined {
+  if (!err || typeof err !== 'object') return undefined
+  const e = err as { errcode?: unknown; errstr?: unknown; code?: unknown; message?: unknown }
+  const text = `${typeof e.errstr === 'string' ? e.errstr : ''} ${typeof e.message === 'string' ? e.message : ''}`
+  if (e.errcode === 5 || /SQLITE_BUSY|database is locked/i.test(text)) {
+    return 'SQLITE_BUSY'
+  }
+  if (typeof e.errstr === 'string' && e.errstr) return e.errstr
+  if (typeof e.code === 'string' && e.code) return e.code
+  if (typeof e.errcode === 'number') return e.errcode
+  return undefined
+}
+
+const observedStmtCache = new WeakMap<StatementSync, StatementSync>()
+
+function wrapObservedStatement(stmt: StatementSync, sql: string): StatementSync {
+  const existing = observedStmtCache.get(stmt)
+  if (existing) return existing
+  const isBeginTx = isBeginTxSql(sql)
+  const isEndTx = isEndTxSql(sql, isBeginTx)
+
+  const wrapOp = (op: 'get' | 'all' | 'run') => {
+    const orig = stmt[op] as (...args: unknown[]) => unknown
+    return (...args: unknown[]) => {
+      const obs = sqliteObserver
+      if (!obs) return orig.apply(stmt, args)
+      const start = performance.now()
+      try {
+        const result = orig.apply(stmt, args)
+        const durationMs = performance.now() - start
+        try {
+          obs({ sql, op, durationMs, isBeginTx, isEndTx })
+        } catch {
+          /* observer failure must never affect query results */
+        }
+        return result
+      } catch (err) {
+        const durationMs = performance.now() - start
+        try {
+          obs({
+            sql,
+            op,
+            durationMs,
+            errorCode: extractSqliteErrorCode(err),
+            isBeginTx,
+            isEndTx,
+          })
+        } catch {
+          /* observer failure must never mask SQLite errors */
+        }
+        throw err
+      }
+    }
+  }
+
+  const wrappedGet = wrapOp('get')
+  const wrappedAll = wrapOp('all')
+  const wrappedRun = wrapOp('run')
+
+  const proxy = new Proxy(stmt, {
+    get(target, prop, receiver) {
+      if (prop === 'get') return wrappedGet
+      if (prop === 'all') return wrappedAll
+      if (prop === 'run') return wrappedRun
+      const value = Reflect.get(target, prop, receiver)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+  observedStmtCache.set(stmt, proxy)
+  return proxy
+}
+
+function createObservedExec(target: DatabaseSync) {
+  return (sql: string) => {
+    const obs = sqliteObserver
+    if (!obs) return target.exec(sql)
+    const isBeginTx = isBeginTxSql(sql)
+    const isEndTx = isEndTxSql(sql, isBeginTx)
+    const start = performance.now()
+    try {
+      const result = target.exec(sql)
+      const durationMs = performance.now() - start
+      try {
+        obs({ sql, op: 'exec', durationMs, isBeginTx, isEndTx })
+      } catch {
+        /* observer failure must never affect exec */
+      }
+      return result
+    } catch (err) {
+      const durationMs = performance.now() - start
+      try {
+        obs({
+          sql,
+          op: 'exec',
+          durationMs,
+          errorCode: extractSqliteErrorCode(err),
+          isBeginTx,
+          isEndTx,
+        })
+      } catch {
+        /* observer failure must never mask SQLite errors */
+      }
+      throw err
+    }
+  }
+}
 
 /** Unwraps `wrapPreparedStmtCache` / `wrapSharedHandle` proxies to the underlying `DatabaseSync`. */
 export function unwrapSqliteHandle(db: DatabaseSync): DatabaseSync {
@@ -49,7 +184,7 @@ function createStmtPreparer(
       // LRU touch so dynamic IN (...) queries never permanently starve hot statements.
       stmtCache.delete(sql)
       stmtCache.set(sql, cached)
-      return cached
+      return sqliteObserver ? wrapObservedStatement(cached, sql) : cached
     }
     cached = target.prepare(sql)
     if (maxStmts > 0) {
@@ -59,7 +194,7 @@ function createStmtPreparer(
       }
       stmtCache.set(sql, cached)
     }
-    return cached
+    return sqliteObserver ? wrapObservedStatement(cached, sql) : cached
   }
 }
 
@@ -70,10 +205,12 @@ function createStmtPreparer(
 export function wrapPreparedStmtCache(raw: DatabaseSync, maxStmts = MAX_SHARED_STMTS): DatabaseSync {
   const stmtCache = new Map<string, ReturnType<DatabaseSync['prepare']>>()
   const prepare = createStmtPreparer(raw, stmtCache, maxStmts)
+  const exec = createObservedExec(raw)
   return new Proxy(raw, {
     get(target, prop, receiver) {
       if (prop === SQLITE_RAW_TARGET) return target
       if (prop === 'prepare') return prepare
+      if (prop === 'exec') return exec
       if (prop === 'close') {
         return () => {
           stmtCache.clear()
@@ -89,10 +226,12 @@ export function wrapPreparedStmtCache(raw: DatabaseSync, maxStmts = MAX_SHARED_S
 function wrapSharedHandle(entry: SharedPoolEntry): DatabaseSync {
   let closed = false
   const prepare = createStmtPreparer(entry.raw, entry.stmtCache, MAX_SHARED_STMTS)
+  const exec = createObservedExec(entry.raw)
   return new Proxy(entry.raw, {
     get(target, prop, receiver) {
       if (prop === SQLITE_RAW_TARGET) return target
       if (prop === 'prepare') return prepare
+      if (prop === 'exec') return exec
       if (prop === 'close') {
         return () => {
           if (closed) return
