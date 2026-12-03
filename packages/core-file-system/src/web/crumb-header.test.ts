@@ -1,11 +1,15 @@
 /** @vitest-environment jsdom */
+import { transformFileSync } from '@babel/core'
+import reactCompiler from 'babel-plugin-react-compiler'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { CrumbTrail } from './crumb-trail.tsx'
 import { FSDB_CRUMB_LABELS_EVENT } from './fsdb-events.ts'
+import { DatabaseInspectorTab, bindInspectorSnapshot } from './inspector-database.tsx'
+import { setInspectorDbPath } from './inspector-db-route.ts'
 import { crumbButtonAction, pathForCrumbTarget, type Crumb } from './sidebar-nav.ts'
 import { defaultViewId, peekRecord, rememberRecords, rememberViews } from './view-storage.ts'
 
@@ -146,6 +150,51 @@ describe('顶栏三级标题', () => {
       expect(labelEvents).toBeGreaterThanOrEqual(0)
     } finally {
       window.removeEventListener(FSDB_CRUMB_LABELS_EVENT, onLabel)
+    }
+  })
+
+  it('React 19 Compiler 保留 tick/version 依赖，记录标题后到达时工作台面包屑实时展示名称', () => {
+    const compile = (relPath: string) =>
+      transformFileSync(resolve(import.meta.dirname, relPath), {
+        parserOpts: { plugins: ['typescript', 'jsx'] },
+        plugins: [[reactCompiler, { target: '19' }]],
+      })?.code ?? ''
+
+    const inspectorCompiled = compile('./inspector-database.tsx')
+    expect(inspectorCompiled).toMatch(/\$\[\d+\]\s*!==\s*tick[\s\S]*crumbsForRoute\(inspectorPath/)
+
+    const sidebarCompiled = compile('./data-sidebar.tsx')
+    expect(sidebarCompiled).toMatch(
+      /\$\[\d+\]\s*!==\s*viewOrderVersion[\s\S]*\$\[\d+\]\s*!==\s*viewsTick[\s\S]*paintCollectionViews\(/,
+    )
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(() => undefined))
+    const paneId = 'database:/pages#crumb-compiler-test'
+    const recordId = 'p-crumb-compiler-late'
+    const tables = [{ path: '/pages', label: '页面', view: { title: '页面', icon: 'document' } }]
+    bindInspectorSnapshot({
+      subscribe: () => () => undefined,
+      get: () => ({ collections: tables as never }),
+    })
+    setInspectorDbPath(paneId, `/database/pages/record/${recordId}`)
+
+    try {
+      const view = render(
+        createElement(DatabaseInspectorTab, {
+          active: true,
+          paneId,
+          seedCollection: '/pages',
+        }),
+      )
+      expect(view.container.textContent).not.toContain('13123')
+
+      act(() => {
+        rememberRecords('/pages', [{ id: recordId, label: '13123' }])
+      })
+
+      expect(view.container.textContent).toContain('13123')
+    } finally {
+      bindInspectorSnapshot(undefined)
     }
   })
 })

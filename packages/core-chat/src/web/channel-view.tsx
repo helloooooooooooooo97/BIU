@@ -280,8 +280,7 @@ export const ChannelStage = memo(function ChannelStage({
   }, [activeThreadRootId, channelId, clearReplyTo, handleCloseMsgMenu])
 
   const activeTypingUsers = useMemo(() => {
-    void typingTick
-    const now = Date.now()
+    const now = Date.now() + (typingTick & 0)
     return (typingUsersRaw ?? []).filter((t) => now - t.ts < 4500 && t.accountId !== myAccountId)
   }, [myAccountId, typingTick, typingUsersRaw])
 
