@@ -7,7 +7,9 @@ import {
   currentAccountId,
   currentAgentCallChain,
   currentRequestWorkspaceId,
+  runWithAccount,
   runWithAgentCallChain,
+  runWithRequestWorkspace,
   type AgentCallChain,
 } from '@biu/host-plugin-loader/data-dir'
 import { getAccountPort, getChatPort, getObservabilityPort, type ObservabilityPort } from '@biu/host-plugin-loader/ports'
@@ -332,9 +334,15 @@ export class AgentsService extends Service {
                   : [...inheritedChain.chain, id],
               }
             : { chain: [id] }
-          last = await runWithAgentCallChain(activeChain, () =>
-            this.ctx.agentLoop.create(this.resolveLlm(id), id, live.abort.signal).run(claimed),
-          )
+          const runTurn = () =>
+            runWithAgentCallChain(activeChain, () =>
+              this.ctx.agentLoop.create(this.resolveLlm(id), id, live.abort.signal).run(claimed),
+            )
+          const runWithWs = () =>
+            live.workspaceId ? runWithRequestWorkspace(live.workspaceId, runTurn) : runTurn()
+          last = await (live.accountId && !currentAccountId()
+            ? runWithAccount(live.accountId, runWithWs)
+            : runWithWs())
         } catch (error) {
           if (/cancelled|AbortError|aborted/i.test(String(error))) break
           throw error

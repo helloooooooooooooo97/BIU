@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { openAndMigrateBiu } from '@biu/host-plugin-loader/data-dir'
+import {
+  WorkspaceShardLruCache,
+  isWorkspaceShardingEnabled,
+  openAndMigrateBiu,
+  openWorkspaceBiuForBase,
+} from '@biu/host-plugin-loader/data-dir'
 import type { CollectionInfo, CollectionSpec, DbRecord } from '@biu/type-file-system'
 import { normalizeSchemaValue, recordBuiltinValues } from '@biu/type-file-system'
 import { defaultSeedViewsForCollection, type TableRef } from '../catalog-views.ts'
@@ -116,6 +121,15 @@ const PATCH_META_KEYS = new Set([
 export class SavedViewsStore {
   private byPath = new Map<string, StoredView[]>()
   private db: DatabaseSync | null = null
+  private basePath = ':memory:'
+  private shardDbs = new WorkspaceShardLruCache<DatabaseSync>((db) => {
+    try {
+      db.close()
+    } catch {
+      /* ignore */
+    }
+  })
+  private hydratedWorkspaces = new Set<string>()
   private workspaceResolver?: () => string
   private policyGuard?: PolicyViewGuard
 
@@ -127,9 +141,33 @@ export class SavedViewsStore {
     this.policyGuard = guard
   }
 
+  private isShardedWorkspace(workspaceId: string): boolean {
+    return Boolean(workspaceId.trim() && this.basePath !== ':memory:' && isWorkspaceShardingEnabled())
+  }
+
+  private dbForWorkspace(workspaceId: string): DatabaseSync | null {
+    const ws = workspaceId.trim()
+    if (this.isShardedWorkspace(ws)) {
+      return this.shardDbs.getOrCreate(ws, () =>
+        openWorkspaceBiuForBase(this.basePath, ws, { foreignKeys: false }),
+      )
+    }
+    return this.db
+  }
+
+  private ensureWorkspaceHydrated(workspaceId: string) {
+    const ws = workspaceId.trim()
+    if (!this.isShardedWorkspace(ws) || this.hydratedWorkspaces.has(ws)) return
+    const db = this.dbForWorkspace(ws)
+    if (!db) return
+    this.hydratedWorkspaces.add(ws)
+    this.hydrateFromDb(db, ws)
+  }
+
   private resolveWorkspaceId(explicit?: string): string {
-    if (explicit !== undefined) return explicit
-    return this.workspaceResolver?.() ?? ''
+    const ws = explicit !== undefined ? explicit : (this.workspaceResolver?.() ?? '')
+    if (ws) this.ensureWorkspaceHydrated(ws)
+    return ws
   }
 
   private isForeignOwned(prev: StoredView | undefined, accountId: string): boolean {
@@ -141,6 +179,7 @@ export class SavedViewsStore {
   getMemberView(workspaceId: string, viewId: string): StoredView | null {
     const id = viewId.trim()
     if (!id) return null
+    if (workspaceId) this.ensureWorkspaceHydrated(workspaceId)
     const list = this.byPath.get(bucketKey(workspaceId, WORKSPACE_MEMBERS_COLLECTION_PATH)) ?? []
     const hit = list.find((v) => String(v.id) === id)
     if (hit) return hit
@@ -177,6 +216,7 @@ export class SavedViewsStore {
     table?: TableRef,
     workspaceId = this.resolveWorkspaceId(),
   ): StoredView[] {
+    if (workspaceId) this.ensureWorkspaceHydrated(workspaceId)
     const path = normalizeCollectionPath(collectionPath)
     if (!path || path === '/' || path === VIEWS_COLLECTION_PATH) return []
     const key = bucketKey(workspaceId, path)
@@ -322,6 +362,9 @@ export class SavedViewsStore {
   }
 
   open(path = ':memory:') {
+    this.shardDbs.clear()
+    this.hydratedWorkspaces.clear()
+    this.basePath = path
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
     this.db = openAndMigrateBiu(path, { foreignKeys: false })
     this.hydrate()
@@ -331,22 +374,34 @@ export class SavedViewsStore {
   private hydrate() {
     if (!this.db) return
     this.byPath.clear()
+    this.hydrateFromDb(this.db)
+  }
+
+  private hydrateFromDb(db: DatabaseSync, onlyWorkspaceId?: string) {
     let rows: ViewRow[] = []
+    const whereSql = onlyWorkspaceId ? ' WHERE workspace_id = ?' : ''
+    const params = onlyWorkspaceId ? [onlyWorkspaceId] : []
     try {
-      rows = this.db
-        .prepare('SELECT workspace_id, collection, view_id, payload_json, revision FROM saved_views')
-        .all() as ViewRow[]
+      rows = db
+        .prepare(`SELECT workspace_id, collection, view_id, payload_json, revision FROM saved_views${whereSql}`)
+        .all(...params) as ViewRow[]
     } catch {
       try {
-        rows = this.db
-          .prepare('SELECT workspace_id, collection, view_id, payload_json FROM saved_views')
-          .all() as ViewRow[]
+        rows = db
+          .prepare(`SELECT workspace_id, collection, view_id, payload_json FROM saved_views${whereSql}`)
+          .all(...params) as ViewRow[]
       } catch {
-        rows = this.db.prepare('SELECT collection, view_id, payload_json FROM saved_views').all() as ViewRow[]
+        rows = db.prepare('SELECT collection, view_id, payload_json FROM saved_views').all() as ViewRow[]
+      }
+    }
+    if (onlyWorkspaceId) {
+      const prefix = `${onlyWorkspaceId}\t`
+      for (const key of [...this.byPath.keys()]) {
+        if (key.startsWith(prefix)) this.byPath.delete(key)
       }
     }
     for (const row of rows) {
-      const workspaceId = String(row.workspace_id ?? '')
+      const workspaceId = onlyWorkspaceId ?? String(row.workspace_id ?? '')
       const collection = normalizeCollectionPath(row.collection)
       if (!collection || collection === '/' || collection === VIEWS_COLLECTION_PATH) continue
       let parsed: StoredView | null = null
@@ -383,13 +438,14 @@ export class SavedViewsStore {
     removedKeys: string[],
     workspaceId: string,
   ) {
-    if (!this.db || (!upserted.length && !removedKeys.length)) return
+    const targetDb = this.dbForWorkspace(workspaceId)
+    if (!targetDb || (!upserted.length && !removedKeys.length)) return
     const path = normalizeCollectionPath(collectionPath)
     const now = Date.now()
     let hasRevisionCol = true
     let upsert: ReturnType<DatabaseSync['prepare']>
     try {
-      upsert = this.db.prepare(
+      upsert = targetDb.prepare(
         `INSERT INTO saved_views (workspace_id, collection, view_id, payload_json, updated_at, revision)
          VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(workspace_id, collection, view_id) DO UPDATE SET
@@ -399,7 +455,7 @@ export class SavedViewsStore {
       )
     } catch {
       hasRevisionCol = false
-      upsert = this.db.prepare(
+      upsert = targetDb.prepare(
         `INSERT INTO saved_views (workspace_id, collection, view_id, payload_json, updated_at)
          VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(workspace_id, collection, view_id) DO UPDATE SET
@@ -407,8 +463,8 @@ export class SavedViewsStore {
            updated_at = excluded.updated_at`,
       )
     }
-    const delView = this.db.prepare('DELETE FROM saved_views WHERE workspace_id = ? AND collection = ? AND view_id = ?')
-    this.db.exec('BEGIN IMMEDIATE')
+    const delView = targetDb.prepare('DELETE FROM saved_views WHERE workspace_id = ? AND collection = ? AND view_id = ?')
+    targetDb.exec('BEGIN IMMEDIATE')
     try {
       for (const view of upserted) {
         const id = String(view.id ?? '').trim()
@@ -422,9 +478,9 @@ export class SavedViewsStore {
         const viewId = String(rawId ?? '').trim()
         if (viewId) delView.run(workspaceId, path, viewId)
       }
-      this.db.exec('COMMIT')
+      targetDb.exec('COMMIT')
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      targetDb.exec('ROLLBACK')
       throw error
     }
   }
@@ -453,6 +509,8 @@ export class SavedViewsStore {
     for (const key of [...this.byPath.keys()]) {
       if (key.startsWith(prefix)) this.byPath.delete(key)
     }
+    this.hydratedWorkspaces.delete(workspaceId)
+    this.shardDbs.delete(workspaceId)
   }
 
   viewsFor(collectionPath: string, accountId = '', workspaceId = this.resolveWorkspaceId()): StoredView[] {

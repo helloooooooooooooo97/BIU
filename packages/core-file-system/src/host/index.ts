@@ -1266,7 +1266,11 @@ export function apply(ctx: Context) {
   savedViews.open(process.env.VITEST ? ':memory:' : biuSqlitePath())
   db.savedViews = savedViews
   ctx.on('workspace/deleted', ({ workspaceId }) => {
-    if (workspaceId) savedViews.clearWorkspace(workspaceId)
+    if (workspaceId) {
+      savedViews.clearWorkspace(workspaceId)
+      db.tags.closeWorkspace(workspaceId)
+      db.recordViews.closeWorkspace(workspaceId)
+    }
     db.purgeWorkspaceCaches()
   })
   db.recordViews.open(biuSqlitePath())

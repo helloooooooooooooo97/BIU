@@ -1,6 +1,10 @@
 import { BoundedMap } from '@biu/biu-ui/cache'
 import {
+  WorkspaceShardLruCache,
+  currentRequestWorkspaceId,
+  isWorkspaceShardingEnabled,
   openAndMigrateBiu,
+  openWorkspaceBiuForBase,
   writeEditorContent,
   readEditorContent,
 } from '@biu/host-plugin-loader/data-dir'
@@ -95,33 +99,64 @@ const TAG_ROW_SQL = 'id, label, fields_json, created_at, updated_at'
 /** 分面目录由 File System 用 SQLite 管：目录 + 跨表倒排，查询不扫全表。 */
 export class TagStore {
   private db: DatabaseSync | null = null
+  private basePath = ':memory:'
+  private shardDbs = new WorkspaceShardLruCache<DatabaseSync>((db) => {
+    try {
+      db.close()
+    } catch {
+      /* ignore */
+    }
+  })
+  private initializedDbs = new WeakSet<DatabaseSync>()
   readonly metaStore = new RecordMetaStore(() => this.ensure())
   private statsVersion = 0
-  private filledCountsCache: { version: number; data: Record<string, Record<string, number>> } | null = null
+  private filledCountsCache = new BoundedMap<string, { version: number; data: Record<string, Record<string, number>> }>(64)
   private observedOptionsCache = new BoundedMap<string, { version: number; data: Record<string, string[]> }>(256)
 
   private invalidateStatsCache() {
     this.statsVersion += 1
-    this.filledCountsCache = null
+    this.filledCountsCache.clear()
     this.observedOptionsCache.clear()
   }
 
+  private initTagDb(db: DatabaseSync): DatabaseSync {
+    if (this.initializedDbs.has(db)) return db
+    this.ensureCreatedAtColumn(db)
+    this.ensureGroupIndexTables(db)
+    const prevDb = this.db
+    this.db = db
+    try {
+      this.metaStore.ensureTables()
+    } finally {
+      this.db = prevDb
+    }
+    this.removeCollectedRowIndexes(db)
+    this.initializedDbs.add(db)
+    return db
+  }
+
   open(path = ':memory:') {
+    this.shardDbs.clear()
+    this.basePath = path
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
     this.db = openAndMigrateBiu(path)
     this.invalidateStatsCache()
-    this.ensureCreatedAtColumn()
-    this.ensureGroupIndexTables()
-    this.metaStore.ensureTables()
-    this.removeCollectedRowIndexes()
+    this.initTagDb(this.db)
     return this
   }
 
+  closeWorkspace(workspaceId: string) {
+    const ws = workspaceId.trim()
+    if (ws) {
+      this.shardDbs.delete(ws)
+      this.invalidateStatsCache()
+    }
+  }
+
   /** Repair old read-side indexing of synthetic /tags/<collection>::<id> rows. */
-  private removeCollectedRowIndexes() {
+  private removeCollectedRowIndexes(db: DatabaseSync = this.db!) {
     // These rows are derived projections; real tag definitions and all source
     // records are retained, including any legacy tag definition with this ID.
-    const db = this.db!
     db.exec('SAVEPOINT repair_collected_tag_indexes')
     try {
       for (const table of ['tag_stamps', 'tag_record_values', 'tag_group_values']) {
@@ -136,8 +171,8 @@ export class TagStore {
     }
   }
 
-  private ensureGroupIndexTables() {
-    this.db!.exec(`
+  private ensureGroupIndexTables(db: DatabaseSync = this.db!) {
+    db.exec(`
       CREATE TABLE IF NOT EXISTS tag_group_fields (
         collection TEXT NOT NULL, field TEXT NOT NULL, signature TEXT NOT NULL,
         PRIMARY KEY (collection, field)
@@ -235,8 +270,7 @@ export class TagStore {
     return [...groups.map(row => ({ key: row.key, total: Number(row.total) })), { key: '', total: new Set(visibleIds).size - filled.n }]
   }
 
-  private ensureCreatedAtColumn() {
-    const db = this.db!
+  private ensureCreatedAtColumn(db: DatabaseSync = this.db!) {
     const cols = db.prepare('PRAGMA table_info(tags)').all() as Array<{ name: string }>
     if (!cols.some((col) => col.name === 'created_at')) {
       db.exec(`ALTER TABLE tags ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0`)
@@ -437,7 +471,8 @@ export class TagStore {
   observedFieldOptions(tagId: string, limit = 20): Record<string, string[]> {
     const want = String(tagId ?? '').trim()
     if (!want) return {}
-    const cacheKey = `${want}\0${limit}`
+    const wsScope = currentRequestWorkspaceId().trim()
+    const cacheKey = `${wsScope}\0${want}\0${limit}`
     const cached = this.observedOptionsCache.get(cacheKey)
     if (cached && cached.version === this.statsVersion) return cached.data
     const pack = this.get(want)
@@ -490,8 +525,10 @@ export class TagStore {
   }
 
   filledFieldCounts(): Record<string, Record<string, number>> {
-    if (this.filledCountsCache && this.filledCountsCache.version === this.statsVersion) {
-      return this.filledCountsCache.data
+    const wsScope = currentRequestWorkspaceId().trim()
+    const cached = this.filledCountsCache.get(wsScope)
+    if (cached && cached.version === this.statsVersion) {
+      return cached.data
     }
     const live = new Map(
       this.list().map((pack) => [
@@ -521,11 +558,34 @@ export class TagStore {
         if (!Object.keys(counts).length) delete out[tagId]
       }
     }
-    this.filledCountsCache = { version: this.statsVersion, data: out }
+    this.filledCountsCache.set(wsScope, { version: this.statsVersion, data: out })
     return out
   }
 
   ensure() {
+    const wsId = currentRequestWorkspaceId().trim()
+    if (this.basePath !== ':memory:' && wsId && isWorkspaceShardingEnabled()) {
+      return this.shardDbs.getOrCreate(wsId, () => {
+        const shardDb = openWorkspaceBiuForBase(this.basePath, wsId)
+        // Temporarily bind during metaStore.ensureTables()
+        if (!this.initializedDbs.has(shardDb)) {
+          this.ensureCreatedAtColumn(shardDb)
+          this.ensureGroupIndexTables(shardDb)
+          shardDb.exec(`
+            CREATE TABLE IF NOT EXISTS record_meta (
+              collection TEXT NOT NULL, record_id TEXT NOT NULL,
+              created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0,
+              created_by_json TEXT NOT NULL DEFAULT '', updated_by_json TEXT NOT NULL DEFAULT '[]',
+              deleted_at INTEGER NOT NULL DEFAULT 0,
+              PRIMARY KEY (collection, record_id)
+            )
+          `)
+          this.removeCollectedRowIndexes(shardDb)
+          this.initializedDbs.add(shardDb)
+        }
+        return shardDb
+      })
+    }
     if (!this.db) this.open(':memory:')
     return this.db!
   }

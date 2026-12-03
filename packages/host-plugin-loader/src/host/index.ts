@@ -61,6 +61,23 @@ export {
 } from './sqlite-open.ts'
 export { ensureBiuAssetSchema, LATEST_BIU_SCHEMA, createLatestSchema } from './biu-schema.ts'
 export { migrateBiu, openAndMigrateBiu, sharedBiuPoolStats, closeAllSharedBiuConnections } from './biu-migrate.ts'
+export { closeSharedSqliteConnectionsByPrefix, sharedWorkspaceShardCount } from './sqlite-pool.ts'
+export {
+  WORKSPACES_DIR_NAME,
+  isWorkspaceShardingEnabled,
+  maxOpenWorkspaceShards,
+  safeWorkspaceDirName,
+  workspaceDirForBase,
+  workspaceShardPathForBase,
+  workspaceEventsPathForBase,
+  workspaceShardExistsForBase,
+  WorkspaceShardLruCache,
+  ensureWorkspaceShardSeeded,
+  ensureWorkspaceEventsSeeded,
+  openWorkspaceBiuForBase,
+  deleteWorkspaceShardForBase,
+  resetWorkspaceShardSeedCache,
+} from './workspace-shards.ts'
 export { migrateEvents, openAndMigrateEvents, LATEST_EVENTS_SCHEMA } from './events-migrate.ts'
 export {
   type SqlDialect,

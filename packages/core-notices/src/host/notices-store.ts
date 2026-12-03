@@ -2,7 +2,14 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { allocateRecordId, recordBuiltinValues, type DbRecord } from '@biu/type-file-system'
-import { biuSqlitePath, currentTenantScope, openAndMigrateBiu } from '@biu/host-plugin-loader/data-dir'
+import {
+  WorkspaceShardLruCache,
+  biuSqlitePath,
+  currentTenantScope,
+  isWorkspaceShardingEnabled,
+  openAndMigrateBiu,
+  openWorkspaceBiuForBase,
+} from '@biu/host-plugin-loader/data-dir'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
@@ -280,7 +287,18 @@ export class NoticesStore {
     this.bySource.clear()
   }
 
+  private baseSqlitePath = ''
+  private shardDbs = new WorkspaceShardLruCache<DatabaseSync>((db) => {
+    try {
+      db.close()
+    } catch {
+      /* ignore */
+    }
+  })
+
   private closeDb() {
+    this.shardDbs.clear()
+    this.baseSqlitePath = ''
     if (this.db && this.ownsDb) {
       try {
         this.db.close()
@@ -290,6 +308,19 @@ export class NoticesStore {
     }
     this.db = null
     this.ownsDb = false
+  }
+
+  private dbFor(workspaceId?: string): DatabaseSync | null {
+    if (!this.db) return null
+    const ws = String(workspaceId ?? currentTenantScope().workspaceId ?? '').trim()
+    if (this.baseSqlitePath && this.baseSqlitePath !== ':memory:' && ws && isWorkspaceShardingEnabled()) {
+      return this.shardDbs.getOrCreate(ws, () => {
+        const shardDb = openWorkspaceBiuForBase(this.baseSqlitePath, ws, { foreignKeys: false })
+        shardDb.exec(ENSURE_NOTICES_SQL)
+        return shardDb
+      })
+    }
+    return this.db
   }
 
   private indexRow(row: NoticeRow, prepend = false) {
@@ -377,6 +408,7 @@ export class NoticesStore {
     const db = openAndMigrateBiu(sqliteTarget, { foreignKeys: false })
     db.exec(ENSURE_NOTICES_SQL)
     this.db = db
+    this.baseSqlitePath = sqliteTarget
     this.ownsDb = true
     this.file = ''
     const legacyPath =
@@ -413,9 +445,10 @@ export class NoticesStore {
 
   list() {
     const scope = currentTenantScope()
-    if (this.db) {
+    const db = this.dbFor(scope.workspaceId)
+    if (db) {
       const ws = this.sqlWorkspaceClause(scope.workspaceId)
-      const rows = this.db
+      const rows = db
         .prepare(
           `SELECT id, account_id, workspace_id, source_key, read, created_at, updated_at, payload_json
            FROM notices
@@ -439,9 +472,10 @@ export class NoticesStore {
 
   get(id: string) {
     const scope = currentTenantScope()
-    if (this.db) {
+    const db = this.dbFor(scope.workspaceId)
+    if (db) {
       const ws = this.sqlWorkspaceClause(scope.workspaceId)
-      const raw = this.db
+      const raw = db
         .prepare(
           `SELECT id, account_id, workspace_id, source_key, read, created_at, updated_at, payload_json
            FROM notices
@@ -462,8 +496,9 @@ export class NoticesStore {
     const accountId = (input.accountId ?? scope.accountId).trim()
     const workspaceId = (input.workspaceId ?? scope.workspaceId).trim()
 
-    if (this.db) {
-      return this.pushSql(this.db, { ...input, title, sourceKey, accountId, workspaceId })
+    const db = this.dbFor(workspaceId)
+    if (db) {
+      return this.pushSql(db, { ...input, title, sourceKey, accountId, workspaceId })
     }
 
     const targetScope = { accountId, workspaceId, key: `${accountId}\0${workspaceId}` }
@@ -641,12 +676,13 @@ export class NoticesStore {
   }
 
   update(id: string, patch: { read?: boolean }) {
-    if (this.db) {
+    const db = this.dbFor()
+    if (db) {
       const row = this.get(id)
       if (!row) throw new Error('unknown notice')
       if (patch.read !== undefined) row.read = Boolean(patch.read)
       row.updatedAt = Date.now()
-      this.db.prepare(`UPDATE notices SET read = ?, updated_at = ? WHERE id = ?`).run(
+      db.prepare(`UPDATE notices SET read = ?, updated_at = ? WHERE id = ?`).run(
         row.read ? 1 : 0,
         row.updatedAt,
         row.id,
@@ -662,10 +698,11 @@ export class NoticesStore {
   }
 
   remove(id: string) {
-    if (this.db) {
+    const db = this.dbFor()
+    if (db) {
       const target = this.get(id)
       if (!target) throw new Error('unknown notice')
-      this.db.prepare(`DELETE FROM notices WHERE id = ?`).run(target.id)
+      db.prepare(`DELETE FROM notices WHERE id = ?`).run(target.id)
       return
     }
     const scope = currentTenantScope()
@@ -685,10 +722,11 @@ export class NoticesStore {
     const key = sourceKey.trim()
     if (!key) return 0
     const scope = currentTenantScope()
-    if (this.db) {
+    const db = this.dbFor(scope.workspaceId)
+    if (db) {
       const ws = this.sqlWorkspaceClause(scope.workspaceId)
       const now = Date.now()
-      const res = this.db
+      const res = db
         .prepare(
           `UPDATE notices SET read = 1, updated_at = ?
            WHERE source_key = ? AND account_id = ? AND read = 0 AND ${ws.clause}`,
@@ -719,8 +757,8 @@ export class NoticesStore {
     const key = sourceKey.trim()
     const ws = workspaceId.trim()
     if (!key) return []
-    if (this.db) {
-      const db = this.db
+    const db = this.dbFor(ws)
+    if (db) {
       const rawRows = (
         ws
           ? db
@@ -780,10 +818,11 @@ export class NoticesStore {
 
   markAllRead() {
     const scope = currentTenantScope()
-    if (this.db) {
+    const db = this.dbFor(scope.workspaceId)
+    if (db) {
       const ws = this.sqlWorkspaceClause(scope.workspaceId)
       const now = Date.now()
-      const res = this.db
+      const res = db
         .prepare(
           `UPDATE notices SET read = 1, updated_at = ?
            WHERE account_id = ? AND read = 0 AND ${ws.clause}`,
@@ -807,9 +846,10 @@ export class NoticesStore {
 
   clear() {
     const scope = currentTenantScope()
-    if (this.db) {
+    const db = this.dbFor(scope.workspaceId)
+    if (db) {
       const ws = this.sqlWorkspaceClause(scope.workspaceId)
-      const res = this.db
+      const res = db
         .prepare(`DELETE FROM notices WHERE account_id = ? AND ${ws.clause}`)
         .run(scope.accountId, ...ws.params)
       return Number(res.changes) || 0

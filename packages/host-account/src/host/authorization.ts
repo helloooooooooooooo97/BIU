@@ -468,14 +468,22 @@ export class AuthorizationService {
     return collectRoleChain(accountId, resource, this.policyEvalDeps(), new Set(), 0, true)
   }
 
+  private workspaceDbResolver?: (workspaceId: string) => DatabaseSync
+
+  setWorkspaceDbResolver(resolver: (workspaceId: string) => DatabaseSync) {
+    this.workspaceDbResolver = resolver
+  }
+
   /** 动态校验账号当前是否仍在指定群聊中（退群/被移出/群解散或移出空间后立即返回 false）。 */
   matchesChannel(workspaceId: string, channelId: string, accountId: string): boolean {
-    return matchesChannelRow(this.db, workspaceId, channelId, accountId)
+    const wsDb = this.workspaceDbResolver?.(workspaceId) ?? this.db
+    return matchesChannelRow(this.db, workspaceId, channelId, accountId, wsDb)
   }
 
   /** 校验聊天组是否允许作为动态授权对象：必须同空间、非私聊，且授权人对该群可见（群成员、空间公开群或空间管理员）。 */
   isGrantableChannel(workspaceId: string, channelId: string, actorId: string): boolean {
-    return isGrantableChannelRow(this.db, workspaceId, channelId, actorId, (acc, ws) => this.membership(acc, ws))
+    const wsDb = this.workspaceDbResolver?.(workspaceId) ?? this.db
+    return isGrantableChannelRow(this.db, workspaceId, channelId, actorId, (acc, ws) => this.membership(acc, ws), wsDb)
   }
 
   membershipKind(accountId: string, workspaceId: string): 'member' | 'external' | 'guest' {

@@ -26,7 +26,23 @@ export {
   getSchemaVersion,
   setSchemaVersion,
 } from './sqlite-open.ts'
-export { wrapPreparedStmtCache } from './sqlite-pool.ts'
+export { wrapPreparedStmtCache, closeSharedSqliteConnectionsByPrefix, sharedWorkspaceShardCount } from './sqlite-pool.ts'
+export {
+  WORKSPACES_DIR_NAME,
+  isWorkspaceShardingEnabled,
+  maxOpenWorkspaceShards,
+  safeWorkspaceDirName,
+  workspaceDirForBase,
+  workspaceShardPathForBase,
+  workspaceEventsPathForBase,
+  workspaceShardExistsForBase,
+  WorkspaceShardLruCache,
+  ensureWorkspaceShardSeeded,
+  ensureWorkspaceEventsSeeded,
+  openWorkspaceBiuForBase,
+  deleteWorkspaceShardForBase,
+  resetWorkspaceShardSeedCache,
+} from './workspace-shards.ts'
 export {
   ensureBiuAssetSchema,
   ensureChannelsSchema,
@@ -73,6 +89,14 @@ export { copyReferencedEditorAssets } from './pack-editor-assets.ts'
 import { adoptTwoSqlite } from './sqlite-two.ts'
 import { adoptCasAssets } from './adopt-cas-assets.ts'
 import { openAndMigrateBiu } from './biu-migrate.ts'
+import {
+  deleteWorkspaceShardForBase,
+  openWorkspaceBiuForBase,
+  workspaceDirForBase,
+  workspaceEventsPathForBase,
+  workspaceShardExistsForBase,
+  workspaceShardPathForBase,
+} from './workspace-shards.ts'
 
 export const DATA_DIR_NAME = '.biu'
 export const LEGACY_DATA_DIR_NAME = '.cordis'
@@ -421,12 +445,61 @@ export function dataPath(parent = dataHome(), ...parts: string[]): string {
   return join(dataDir(parent), ...parts)
 }
 
+/** 全局控制面 SQLite（账号、会话 token、空间成员、权限策略、分享索引、公共插件商店）。 */
 export function biuSqlitePath(parent = dataHome()) {
   return dataPath(parent, 'biu.sqlite')
 }
 
+export const globalBiuSqlitePath = biuSqlitePath
+
+/** 全局事件库 SQLite。 */
 export function eventsSqlitePath(parent = dataHome()) {
   return dataPath(parent, 'events.sqlite')
+}
+
+export const globalEventsSqlitePath = eventsSqlitePath
+
+/** 指定空间的独立数据目录：`<dataDir>/workspaces/<safeWorkspaceId>`。 */
+export function workspaceDataDir(workspaceId: string, parent = dataHome()): string {
+  return workspaceDirForBase(biuSqlitePath(parent), workspaceId)
+}
+
+/** 指定空间的独立 `biu.sqlite` 分片路径（未开启拆库或空 workspaceId 时回退到全局库）。 */
+export function workspaceBiuSqlitePath(workspaceId: string, parent = dataHome()): string {
+  return workspaceShardPathForBase(biuSqlitePath(parent), workspaceId)
+}
+
+/** 指定空间的独立 `events.sqlite` 分片路径（未开启拆库或空 workspaceId 时回退到全局事件库）。 */
+export function workspaceEventsSqlitePath(workspaceId: string, parent = dataHome()): string {
+  return workspaceEventsPathForBase(eventsSqlitePath(parent), workspaceId)
+}
+
+/** 当前请求作用域下的 `biu.sqlite` 路径：有空间上下文且开启拆库时自动路由到空间独立库。 */
+export function scopedBiuSqlitePath(workspaceId = currentRequestWorkspaceId(), parent = dataHome()): string {
+  return workspaceShardPathForBase(biuSqlitePath(parent), workspaceId)
+}
+
+/** 当前请求作用域下的 `events.sqlite` 路径：有空间上下文且开启拆库时自动路由到空间独立事件库。 */
+export function scopedEventsSqlitePath(workspaceId = currentRequestWorkspaceId(), parent = dataHome()): string {
+  return workspaceEventsPathForBase(eventsSqlitePath(parent), workspaceId)
+}
+
+/** 判断指定空间的分片库文件是否已存在。 */
+export function workspaceShardExists(workspaceId: string, parent = dataHome()): boolean {
+  return workspaceShardExistsForBase(biuSqlitePath(parent), workspaceId)
+}
+
+/** 打开当前或指定空间的 `biu.sqlite` 分片（自动完成迁移与旧单库无损回填）。 */
+export function openWorkspaceBiu(
+  workspaceId = currentRequestWorkspaceId(),
+  opts?: { parent?: string; foreignKeys?: boolean; checkpointOnOpen?: boolean },
+) {
+  return openWorkspaceBiuForBase(biuSqlitePath(opts?.parent ?? dataHome()), workspaceId, opts)
+}
+
+/** 关闭并物理删除指定空间的 SQLite 分片目录。 */
+export function deleteWorkspaceShard(workspaceId: string, parent = dataHome()): boolean {
+  return deleteWorkspaceShardForBase(biuSqlitePath(parent), workspaceId)
 }
 
 const RESERVED_HOST_PROFILES = new Set(['desktop', 'cloud-api', 'cloud-worker', 'all'])

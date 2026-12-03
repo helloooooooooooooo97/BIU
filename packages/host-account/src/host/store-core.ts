@@ -1,10 +1,14 @@
 import { createHash, randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
+  WorkspaceShardLruCache,
   currentAccountId,
   currentRequestWorkspaceId,
+  deleteWorkspaceShardForBase,
+  openWorkspaceBiuForBase,
   superAdminEmail,
   superAdminPassword,
+  workspaceShardExistsForBase,
   wrapPreparedStmtCache,
 } from '@biu/host-plugin-loader/data-dir'
 import { ResourceActivationStore } from '@biu/host-plugin-loader/activation'
@@ -59,8 +63,16 @@ export function setBounded<K, V>(map: Map<K, V>, key: K, value: V, max: number) 
 
 export class StoreCore {
   readonly db: DatabaseSync
+  readonly dbFilePath: string
   readonly authorization: AuthorizationService
   readonly activations: ResourceActivationStore
+  private workspaceShardDbs = new WorkspaceShardLruCache<DatabaseSync>((db) => {
+    try {
+      db.close()
+    } catch {
+      /* ignore */
+    }
+  })
   lastActiveAccount: { accountId: string; at: number } | null = null
   readonly permissionPolicyCache = new Map<string, WorkspacePermissionPolicy>()
   readonly presenceByWorkspace = new Map<string, Map<string, PresenceEntry>>()
@@ -74,12 +86,21 @@ export class StoreCore {
   constructor(rawDb: DatabaseSync) {
     // 复用高频 SQLite prepared statement，避免 200+ 处鉴权/成员查询每次重复编译 SQL。
     this.db = wrapPreparedStmtCache(rawDb, 512)
+    let detectedPath = ''
+    try {
+      const dbs = this.db.prepare('PRAGMA database_list').all() as Array<{ name?: string; file?: string }>
+      detectedPath = String(dbs.find((row) => row.name === 'main')?.file ?? '').trim()
+    } catch {
+      detectedPath = ''
+    }
+    this.dbFilePath = detectedPath
     this.activations = new ResourceActivationStore(this.db)
     this.authorization = new AuthorizationService(this.db, (accountId) => {
       const requested = currentRequestWorkspaceId()
       if (requested && this.isMember(accountId, requested)) return requested
       return this.accountActiveWorkspace(accountId)
     })
+    this.authorization.setWorkspaceDbResolver((wsId) => this.workspaceDataDb(wsId))
     this.authorization.onInvalidate(() => {
       this.invalidateMembershipCache()
     })
@@ -89,6 +110,30 @@ export class StoreCore {
     this.ensureWorkspaceAvatarColumn()
     this.ensureWorkspacePermissionPolicyTable()
     this.authorization.setWorkspaceAgentShareCap((wsId) => agentShareRoleCeiling(this.workspacePermissionPolicy(wsId)))
+  }
+
+  /** 若该空间存在独立分片 SQLite，则返回对应分片连接（读 channels/saved_views）；否则回退主库。 */
+  workspaceDataDb(workspaceId: string): DatabaseSync {
+    const ws = String(workspaceId ?? '').trim()
+    if (!ws || !this.dbFilePath || !workspaceShardExistsForBase(this.dbFilePath, ws)) {
+      return this.db
+    }
+    return this.workspaceShardDbs.getOrCreate(ws, () =>
+      openWorkspaceBiuForBase(this.dbFilePath, ws, { foreignKeys: false }),
+    )
+  }
+
+  /** 物理关闭并删除该空间的 SQLite 分片目录。 */
+  deleteWorkspaceDataShard(workspaceId: string): boolean {
+    const ws = String(workspaceId ?? '').trim()
+    if (!ws) return false
+    this.workspaceShardDbs.delete(ws)
+    if (!this.dbFilePath) return false
+    return deleteWorkspaceShardForBase(this.dbFilePath, ws)
+  }
+
+  closeWorkspaceShards(): void {
+    this.workspaceShardDbs.clear()
   }
 
   private scrubLegacyPasswordRecall() {

@@ -1,6 +1,12 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { openAndMigrateBiu } from '@biu/host-plugin-loader/data-dir'
+import {
+  WorkspaceShardLruCache,
+  currentRequestWorkspaceId,
+  isWorkspaceShardingEnabled,
+  openAndMigrateBiu,
+  openWorkspaceBiuForBase,
+} from '@biu/host-plugin-loader/data-dir'
 import { resolveBuiltinFieldKeys, type CollectionSpec, type DbRecord } from '@biu/type-file-system'
 import { listedRecordLayouts, parseRecordLayouts, parseRecordSandboxes } from '@biu/type-file-system/record-views'
 import { normalizeCollectionPath } from '../paths.ts'
@@ -17,14 +23,33 @@ const CATALOG_KEYS = ['views', 'propViews', 'layouts'] as const
 
 export class RecordViewsStore {
   private db: DatabaseSync | null = null
+  private basePath = ':memory:'
+  private shardDbs = new WorkspaceShardLruCache<DatabaseSync>((db) => {
+    try {
+      db.close()
+    } catch {
+      /* ignore */
+    }
+  })
 
   open(path = ':memory:') {
+    this.shardDbs.clear()
+    this.basePath = path
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
     this.db = openAndMigrateBiu(path)
     return this
   }
 
+  closeWorkspace(workspaceId: string) {
+    const ws = workspaceId.trim()
+    if (ws) this.shardDbs.delete(ws)
+  }
+
   private ensure() {
+    const wsId = currentRequestWorkspaceId().trim()
+    if (this.basePath !== ':memory:' && wsId && isWorkspaceShardingEnabled()) {
+      return this.shardDbs.getOrCreate(wsId, () => openWorkspaceBiuForBase(this.basePath, wsId))
+    }
     if (!this.db) this.open()
     return this.db!
   }

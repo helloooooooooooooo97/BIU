@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, readdirSync, readFileSync, realpathSync, renam
 import { access, copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, posix, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
-import { biuSqlitePath, dataHome, dataPath, openAndMigrateBiu, readEditorContent, writeEditorContent } from '@biu/host-plugin-loader/data-dir'
+import { biuSqlitePath, dataHome, dataPath, openWorkspaceBiu, readEditorContent, writeEditorContent } from '@biu/host-plugin-loader/data-dir'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 
 export type SkillRecord = {
@@ -590,7 +590,7 @@ export class SkillsStore {
 
   private hydrateEditorContent(loaded: SkillRecord): SkillRecord {
     try {
-      const db = openAndMigrateBiu(biuSqlitePath())
+      const db = openWorkspaceBiu()
       try {
         const body = readEditorContent(db, this.editorCollectionPath(), loaded.id)
         if (body) loaded.notes = body
@@ -621,7 +621,7 @@ export class SkillsStore {
   private persistEditorContent(next: SkillRecord, options?: CollectionUpdateOptions) {
     if (options?.persistContent !== false) {
       try {
-        const db = openAndMigrateBiu(biuSqlitePath())
+        const db = openWorkspaceBiu()
         try {
           writeEditorContent(db, this.editorCollectionPath(), next.id, next.notes)
         } finally {

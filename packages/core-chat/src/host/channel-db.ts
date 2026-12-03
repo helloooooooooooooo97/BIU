@@ -2,7 +2,14 @@ import { statSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { dataDir, ensureChannelsSchema, openAndMigrateBiu } from '@biu/host-plugin-loader/data-dir'
+import {
+  biuSqlitePath,
+  currentRequestWorkspaceId,
+  ensureChannelsSchema,
+  maxOpenWorkspaceShards,
+  openWorkspaceBiuForBase,
+  scopedBiuSqlitePath,
+} from '@biu/host-plugin-loader/data-dir'
 
 const PROD_INODE_RECHECK_MS = 60_000
 let savepointSeq = 0
@@ -110,11 +117,15 @@ export class ChannelDbHandle {
     if (this.dbOverride) {
       conn = this.dbOverride
     } else {
-      const sqlitePath = join(dataDir(), 'biu.sqlite')
+      const wsId = currentRequestWorkspaceId().trim()
+      const basePath = biuSqlitePath()
+      const sqlitePath = scopedBiuSqlitePath(wsId)
       const cached = this.cachedDbByPath.get(sqlitePath)
       const now = Date.now()
       const isVitest = Boolean(process.env.VITEST)
       if (!isVitest && cached && !cached.stale) {
+        this.cachedDbByPath.delete(sqlitePath)
+        this.cachedDbByPath.set(sqlitePath, cached)
         if (!cached.checking && now - cached.checkedAt >= PROD_INODE_RECHECK_MS) {
           this.scheduleAsyncInodeRecheck(sqlitePath, cached, now)
         }
@@ -127,6 +138,8 @@ export class ChannelDbHandle {
           ino = 0
         }
         if (cached && !cached.stale && ino !== 0 && cached.ino === ino) {
+          this.cachedDbByPath.delete(sqlitePath)
+          this.cachedDbByPath.set(sqlitePath, cached)
           cached.checkedAt = now
           conn = cached.conn
         } else {
@@ -138,7 +151,19 @@ export class ChannelDbHandle {
               /* ignore */
             }
           }
-          conn = openAndMigrateBiu(sqlitePath)
+          const maxOpen = maxOpenWorkspaceShards()
+          while (this.cachedDbByPath.size >= maxOpen) {
+            const oldestKey = this.cachedDbByPath.keys().next().value
+            if (!oldestKey) break
+            const oldest = this.cachedDbByPath.get(oldestKey)
+            this.cachedDbByPath.delete(oldestKey)
+            try {
+              oldest?.conn.close()
+            } catch {
+              /* ignore */
+            }
+          }
+          conn = openWorkspaceBiuForBase(basePath, wsId)
           let finalIno = ino
           if (!finalIno) {
             try {
