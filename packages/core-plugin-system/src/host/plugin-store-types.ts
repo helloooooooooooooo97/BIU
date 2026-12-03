@@ -75,7 +75,8 @@ export type StoreManifest = StoreManifestFields
 export type StoreHub = {
   adopt(entry: CatalogEntry): Promise<unknown>
   drop(id: string): Promise<unknown>
-  snapshot(): { plugins: Array<{ id: string; enabled?: boolean; state?: string; web?: string }> }
+  markPluginFailed?(id: string, reason: string): Promise<void> | void
+  snapshot(): { plugins: Array<{ id: string; enabled?: boolean; state?: string; error?: string; web?: string }> }
 }
 
 export type StoreState = {

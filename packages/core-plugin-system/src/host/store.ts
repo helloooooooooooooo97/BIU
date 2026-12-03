@@ -93,6 +93,11 @@ import {
   rollbackSourceOp,
 } from './plugin-distribution-ops.ts'
 import { registerPluginStoreRoutes } from './plugin-http-routes.ts'
+import {
+  createWorkerBackedPlugin,
+  resolvePluginIsolationMode,
+  type PluginWorkerHost,
+} from './plugin-worker-host.ts'
 
 export {
   CLOUD_HOST_PLUGIN_ERROR,
@@ -142,6 +147,7 @@ export class PluginStoreService extends Service {
   private stateWriteQueue: Promise<void> = Promise.resolve()
   private listCache: StoreListing[] | null = null
   private builtinCache = new BoundedMap<string, BuiltinCacheEntry>(MAX_BUILTIN_CACHE_ENTRIES)
+  private workerHosts = new BoundedMap<string, PluginWorkerHost>(512)
   private contentDbs = new Map<string, PooledContentDb>()
   private sandboxWatch: FSWatcher | null = null
   private sandboxNotifyTimer: ReturnType<typeof setTimeout> | null = null
@@ -172,8 +178,11 @@ export class PluginStoreService extends Service {
       'pluginStore.builtinLookup',
     )
     this.ctx.effect(
-      () => () => {
+      () => async () => {
         this.closeContentDbs()
+        const hosts = [...this.workerHosts.values()]
+        this.workerHosts.clear()
+        await Promise.all(hosts.map((h) => h.dispose().catch(() => undefined)))
       },
       'pluginStore.contentDbPool',
     )
@@ -875,6 +884,10 @@ export class PluginStoreService extends Service {
     return null
   }
 
+  getWorkerHost(id: string): PluginWorkerHost | undefined {
+    return this.workerHosts.get(id)
+  }
+
   private async mountFromDisk(manifest: StoreManifest, dir: string) {
     const hostFile = join(dir, 'host.js')
     const webFile = join(dir, 'web.js')
@@ -890,10 +903,31 @@ export class PluginStoreService extends Service {
     if (hostCode && !hostPluginCodeAllowed() && !isBuiltinTarget) {
       throw new Error(CLOUD_HOST_PLUGIN_ERROR)
     }
-    const mod = (hostCode
-      ? await importHostFile(hostFile)
-      : { name: manifest.id, apply() {} }) as Plugin & { inject?: string[]; setInstallDir?: (dir: string) => void }
-    mod.setInstallDir?.(dir)
+    const isolationMode = resolvePluginIsolationMode({ isBuiltin: isBuiltinTarget })
+    let mod: Plugin & { inject?: string[]; setInstallDir?: (dir: string) => void }
+    if (hostCode && isolationMode === 'worker') {
+      mod = createWorkerBackedPlugin({
+        pluginId: manifest.id,
+        hostFile,
+        installDir: dir,
+        onHostCreated: (host) => {
+          this.workerHosts.set(manifest.id, host)
+        },
+        onFault: async (reason) => {
+          await this.hub().markPluginFailed?.(manifest.id, reason)
+          this.invalidateList()
+        },
+      }) as Plugin & { inject?: string[]; setInstallDir?: (dir: string) => void }
+    } else {
+      this.workerHosts.delete(manifest.id)
+      mod = (hostCode
+        ? await importHostFile(hostFile)
+        : { name: manifest.id, apply() {} }) as Plugin & {
+        inject?: string[]
+        setInstallDir?: (dir: string) => void
+      }
+      mod.setInstallDir?.(dir)
+    }
     const entry: CatalogEntry = {
       id: manifest.id,
       name: manifest.name,
