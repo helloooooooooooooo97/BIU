@@ -164,13 +164,31 @@ export async function archiveCivSnapshot(
 
 export async function createCivUnit(
   payload: CivCreateUnitRequest,
-): Promise<{ ok?: boolean; unitId?: string; agentId?: string; title?: string; state?: CivWorldSnapshot }> {
+): Promise<{
+  ok?: boolean
+  unitId?: string
+  agentId?: string
+  title?: string
+  personaId?: string
+  propLabel?: string
+  tagline?: string
+  state?: CivWorldSnapshot
+}> {
   const res = await fetch('/api/code-civ/units', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
-  return readJson<{ ok?: boolean; unitId?: string; agentId?: string; title?: string; state?: CivWorldSnapshot }>(res)
+  return readJson<{
+    ok?: boolean
+    unitId?: string
+    agentId?: string
+    title?: string
+    personaId?: string
+    propLabel?: string
+    tagline?: string
+    state?: CivWorldSnapshot
+  }>(res)
 }
 
 export async function moveCivUnit(

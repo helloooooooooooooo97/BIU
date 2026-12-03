@@ -1,20 +1,58 @@
-/** 《文明：代码》规则与编排配置抽屉：项目绑定、自动化模式、5 单位岗位绑定与熔断阈值。 */
+/** 《文明：代码》规则与编排配置抽屉：项目绑定、自动化模式、5 大职能 Agent 绑定与安全熔断阈值。 */
 import { useState } from 'react'
 import {
-  CIV_ROLES,
-  CIV_UNIT_ROLE_META,
+  ROLE_BUILDING_STYLE,
   type AutomationMode,
   type CivAgentSummary,
   type CivConfig,
   type CivUnitRole,
 } from '../../shared/types.ts'
+import { WONDER_BUILDING_META } from '../../shared/great-people.ts'
 import { bootstrapCivTags, revealCollectionInWorkbench, saveCivConfig } from '../api.ts'
 
 const MODE_OPTIONS: Array<{ value: AutomationMode; label: string; desc: string }> = [
-  { value: 'manual', label: '手动触发', desc: '仅点击「执行下一步」或节点操作按钮时派发 Agent' },
-  { value: 'semi-auto', label: '半自动推荐', desc: '实时计算优先待办队列，并自动回写门禁与阻塞状态' },
+  { value: 'manual', label: '手动触发', desc: '仅点击节点操作按钮或拖放专家到建筑时派发 Agent' },
+  { value: 'semi-auto', label: '半自动推荐', desc: '实时计算优先待办队列，并自动回写测试校验与阻塞状态' },
   { value: 'auto', label: '全自动巡航', desc: '允许系统按并发上限自动派发就绪任务与回归验收' },
 ]
+
+const CONFIG_ROLE_ORDER: readonly CivUnitRole[] = ['scout', 'fixer', 'builder', 'qa', 'chronicler'] as const
+
+const ROLE_DISPLAY_META: Record<
+  CivUnitRole,
+  { emoji: string; label: string; tagLabel: string; blurb: string }
+> = {
+  scout: {
+    emoji: '🏛️',
+    label: '产品专家（灵感穹顶）',
+    tagLabel: '#产品',
+    blurb: '负责 #产品 规划、PRD 方案与场景洞察，支持在建筑下挂载子 Page 容器。',
+  },
+  fixer: {
+    emoji: '🎨',
+    label: '设计专家（美学圣殿）',
+    tagLabel: '#设计',
+    blurb: '负责 #设计 交互方案、视觉规范、组件系统与 3D 动效评审。',
+  },
+  builder: {
+    emoji: '⚙️',
+    label: '开发专家（黑客工坊）',
+    tagLabel: '#开发',
+    blurb: '负责 #开发 功能实现、缺陷修复、性能优化与架构重构并流转至待验收。',
+  },
+  qa: {
+    emoji: '🛡️',
+    label: '测试专家（守望灯塔）',
+    tagLabel: '#测试',
+    blurb: '负责 #测试 自动化校验命令执行、指标阈值守卫与质量回归验收。',
+  },
+  chronicler: {
+    emoji: '🧭',
+    label: '项目专家（战略指挥塔）',
+    tagLabel: '#项目',
+    blurb: '负责 #项目 版本里程碑统筹、阶段总结快照归档与复盘战报沉淀。',
+  },
+}
 
 export function ConfigDrawer({
   config,
@@ -127,7 +165,7 @@ export function ConfigDrawer({
                 </select>
               </label>
               <label className="civ-field civ-span-2">
-                <span>工作目录 cwd（门禁命令与 Agent 聚焦目录，留空则默认当前工作区）</span>
+                <span>工作目录 cwd（#测试 校验命令与 Agent 聚焦目录，留空则默认当前工作区）</span>
                 <input
                   value={draft.project.cwd}
                   onChange={(e) =>
@@ -160,23 +198,24 @@ export function ConfigDrawer({
 
           <section className="civ-cfg-section">
             <div className="civ-cfg-head">
-              <h4>3. Agent 角色绑定（5 类岗位）</h4>
+              <h4>3. Agent 职能绑定（5 大职能）</h4>
             </div>
             <p className="civ-cfg-hint">未绑定具体 Agent 时，派单将自动在当前空间创建专属内部 Agent。</p>
             <div className="civ-unit-list">
-              {CIV_ROLES.map((role) => {
-                const meta = CIV_UNIT_ROLE_META[role]
+              {CONFIG_ROLE_ORDER.map((role) => {
+                const display = ROLE_DISPLAY_META[role]
+                const wonder = WONDER_BUILDING_META[ROLE_BUILDING_STYLE[role]]
                 const binding = draft.units[role]
                 const expanded = expandedRole === role
                 return (
                   <div key={role} className="civ-unit-row">
                     <div className="civ-unit-row-top">
                       <div className="civ-unit-identity">
-                        <span className="civ-unit-dot" style={{ background: meta.accent }} />
+                        <span className="civ-unit-dot" style={{ background: wonder.flagColor }} />
                         <span className="civ-unit-name">
-                          {meta.emoji} {meta.label}
+                          {display.emoji} {display.label}
                         </span>
-                        <span className="civ-unit-short">{meta.shortLabel}</span>
+                        <span className="civ-unit-short">{display.tagLabel}</span>
                       </div>
                       <label className="civ-toggle">
                         <input
@@ -187,7 +226,7 @@ export function ConfigDrawer({
                         <span>启用</span>
                       </label>
                     </div>
-                    <div className="civ-unit-blurb">{meta.blurb}</div>
+                    <div className="civ-unit-blurb">{display.blurb}</div>
                     <div className="civ-unit-controls">
                       <select
                         value={binding.agentId}
@@ -306,11 +345,11 @@ export function ConfigDrawer({
               </div>
             </div>
             <div className="civ-tag-pills-row">
-              <span>#模块 ({draft.tags.domainTagId})</span>
-              <span>#里程碑 ({draft.tags.milestoneTagId})</span>
-              <span>#需求 ({draft.tags.workTagId})</span>
-              <span>#缺陷 ({draft.tags.incidentTagId})</span>
-              <span>#门禁 ({draft.tags.gateTagId})</span>
+              <span>#产品 ({draft.tags.domainTagId})</span>
+              <span>#设计 ({draft.tags.incidentTagId})</span>
+              <span>#开发 ({draft.tags.workTagId})</span>
+              <span>#测试 ({draft.tags.gateTagId})</span>
+              <span>#项目 ({draft.tags.milestoneTagId})</span>
             </div>
           </section>
 
