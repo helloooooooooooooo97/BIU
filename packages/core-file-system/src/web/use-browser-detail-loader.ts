@@ -1,9 +1,9 @@
-import { useCallback, useRef, type Dispatch, type RefObject, type SetStateAction } from 'react'
+import { useCallback, useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from 'react'
 import type { DbRecord } from '@biu/type-file-system'
 import { isEditorDoc, type EditorContentConflictState, type EditorDoc } from '@biu/type-file-system/editor-doc'
 import { overlayListedRow, patchListCacheRecords } from './browser-list-cache.ts'
 import { DATA_COLLECTION_PATH } from './database-path.ts'
-import { invalidateListReads, readJson } from './db-client.ts'
+import { invalidateListReads, isAbortError, readJson } from './db-client.ts'
 import { FSDB_DETAIL_REFRESH_EVENT } from './fsdb-events.ts'
 import { rememberPrefetchedContent, rememberPrefetchedRecord } from './record-prefetch.ts'
 import { KeyedSerialQueue, PendingFieldPatchTracker } from './record-write-queue.ts'
@@ -49,8 +49,20 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
   )
 
   const contentGen = useRef(0)
+  const bodyAbortRef = useRef<AbortController | null>(null)
+  const recordAbortRef = useRef<AbortController | null>(null)
   const bumpContentGen = useCallback(() => {
     contentGen.current += 1
+    bodyAbortRef.current?.abort()
+    bodyAbortRef.current = null
+  }, [])
+  useEffect(() => {
+    return () => {
+      bodyAbortRef.current?.abort()
+      bodyAbortRef.current = null
+      recordAbortRef.current?.abort()
+      recordAbortRef.current = null
+    }
   }, [])
   const contentVersions = useRef(new Map<string, number>())
   const contentWriteQueueRef = useRef<KeyedSerialQueue | null>(null)
@@ -80,6 +92,8 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
   )
 
   const pullDetailBody = useCallback(() => {
+    bodyAbortRef.current?.abort()
+    bodyAbortRef.current = null
     const id = detailIdRef.current
     if (!id) {
       setDetailBody(null)
@@ -91,13 +105,15 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
     }
     const path = sourceRecordPath(detailRowRef.current, id)
     const gen = ++contentGen.current
+    const controller = new AbortController()
+    bodyAbortRef.current = controller
     void readJson<{ value?: unknown; doc?: unknown; version?: number }>(
       `/api/db/content?path=${encodeURIComponent(path)}`,
-      undefined,
+      { signal: controller.signal },
       { fresh: true },
     )
       .then((data) => {
-        if (gen !== contentGen.current || contentWriteQueueRef.current!.hasPending(path)) return
+        if (controller.signal.aborted || gen !== contentGen.current || contentWriteQueueRef.current!.hasPending(path)) return
         rememberPrefetchedContent(path, data)
         if (Number.isInteger(data.version)) contentVersions.current.set(path, data.version!)
         else contentVersions.current.delete(path)
@@ -108,11 +124,14 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
         setDetailBodyError('')
       })
       .catch((error) => {
-        if (gen !== contentGen.current) return
+        if (isAbortError(error) || controller.signal.aborted || gen !== contentGen.current) return
         setDetailBody(null)
         setDetailDoc(null)
         setDetailBodyStatus('failed')
         setDetailBodyError(error instanceof Error ? error.message : '正文加载失败')
+      })
+      .finally(() => {
+        if (bodyAbortRef.current === controller) bodyAbortRef.current = null
       })
   }, [
     detailIdRef,
@@ -126,17 +145,21 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
   ])
 
   const pullDetailRecord = useCallback(() => {
+    recordAbortRef.current?.abort()
+    recordAbortRef.current = null
     const id = detailIdRef.current
     if (!id) return
     const gen = ++recordGen.current
+    const controller = new AbortController()
+    recordAbortRef.current = controller
     void readJson<{ value?: DbRecord }>(
       `/api/db/read?path=${encodeURIComponent(`${dataPath}/${id}`)}`,
-      undefined,
+      { signal: controller.signal },
       { fresh: true },
     )
       .then((data) => {
         const row = data.value
-        if (gen !== recordGen.current || !row?.id) return
+        if (controller.signal.aborted || gen !== recordGen.current || !row?.id) return
         rememberPrefetchedRecord(`${dataPath}/${id}`, row)
         setDetailRow((prev) => {
           if (prev?.id && prev.id !== row.id) return prev
@@ -146,7 +169,11 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
         patchListCacheRecords(dataPath, (item) => (item.id === row.id ? overlayListedRow(item, row) : item))
       })
       .catch((error) => {
+        if (isAbortError(error) || controller.signal.aborted || gen !== recordGen.current) return
         console.warn('[fsdb] pullDetailRecord failed', dataPath, error)
+      })
+      .finally(() => {
+        if (recordAbortRef.current === controller) recordAbortRef.current = null
       })
   }, [applyPendingDetailPatches, dataPath, detailIdRef, mapListedRecordsRef, setDetailRow])
 

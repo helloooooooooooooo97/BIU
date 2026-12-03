@@ -184,3 +184,50 @@ test('missing or trashed parent ref renders a non-clickable muted badge instead 
     globalThis.fetch = original
   }
 })
+
+test('multiple missing peer ids across chips batch into a single /api/db/list $ids request', async () => {
+  const urls: string[] = []
+  const original = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    urls.push(url)
+    assert.match(url, /\/api\/db\/list/)
+    assert.match(url, /batch-a/)
+    assert.match(url, /batch-b/)
+    return new Response(
+      JSON.stringify({
+        items: [
+          { id: 'batch-a', title: '批量甲' },
+          { id: 'batch-b', title: '批量乙' },
+        ],
+        total: 2,
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )
+  }) as typeof fetch
+  try {
+    const { container } = render(
+      <div>
+        <RecordLinkChips
+          field={{ type: 'ref', collection: '/pages' }}
+          fieldKey="pageId"
+          value="batch-a"
+          collectionPath="/editor-blocks"
+        />
+        <RecordLinkChips
+          field={{ type: 'ref', collection: '/pages' }}
+          fieldKey="pageId"
+          value="batch-b"
+          collectionPath="/editor-blocks"
+        />
+      </div>,
+    )
+    await waitFor(() => {
+      const titles = [...container.querySelectorAll('.fsdb-ref-chip-title')].map((node) => node.textContent)
+      assert.deepEqual(titles, ['批量甲', '批量乙'])
+    })
+    assert.equal(urls.length, 1)
+  } finally {
+    globalThis.fetch = original
+  }
+})

@@ -288,7 +288,7 @@ test('pages and tasks sidebar records nest by parentId; other tables stay flat',
   assert.match(path, /TASKS_COLLECTION_PATH = '\/tasks'/)
   assert.match(path, /function isRecordTreeCollection/)
   assert.match(sidebar, /isRecordTreeCollection\(path\)/)
-  assert.match(sidebar, /treeChildren\(scope, parentKey, parentId\)/)
+  assert.match(sidebar, /buildTreeChildrenMap\(/)
   assert.match(sidebar, /title=\{\`\$\{kidCount\} 个子记录\`\}/)
   assert.match(sidebar, /在 \$\{label\} 下添加子记录/)
   assert.match(sidebar, /toggleStarredRecord/)

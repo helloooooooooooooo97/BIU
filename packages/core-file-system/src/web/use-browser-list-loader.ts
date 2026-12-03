@@ -1,6 +1,7 @@
 import {
   startTransition,
   useCallback,
+  useEffect,
   useRef,
   type Dispatch,
   type RefObject,
@@ -42,6 +43,7 @@ import {
 import { hasHydratedTags, hydrateTagsFromBootstrap } from './tag-catalog.ts'
 import {
   bootstrapCollectionView,
+  isAbortError,
   listCollection,
   listGroupedCollectionBatch,
   statCollection,
@@ -254,6 +256,13 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
   const reloadRef = useRef<(reloadOpts?: { force?: boolean; reuseGroups?: boolean }) => Promise<boolean>>(
     async () => true,
   )
+  const listAbortRef = useRef<AbortController | null>(null)
+  useEffect(() => {
+    return () => {
+      listAbortRef.current?.abort()
+      listAbortRef.current = null
+    }
+  }, [])
 
   const reload = useCallback(
     async (reloadOpts?: { force?: boolean; reuseGroups?: boolean }) => {
@@ -262,9 +271,13 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
       if (!reloadOpts?.force && Date.now() < quietUntil.current) return true
       const hit = reloadInflightRef.current
       if (!reloadOpts?.force && hit?.key === reloadKey) return hit.promise
+      listAbortRef.current?.abort()
+      const controller = new AbortController()
+      listAbortRef.current = controller
+      const signal = controller.signal
       const gen = ++reloadGen.current
       const fetchPath = dataPath
-      const staleFetch = () => gen !== reloadGen.current || dataPathRef.current !== fetchPath
+      const staleFetch = () => signal.aborted || gen !== reloadGen.current || dataPathRef.current !== fetchPath
       const promise = (async () => {
         const pending = pendingPathQueryRef.current
         const switching = Boolean(pending || tableHoldRef.current)
@@ -314,15 +327,16 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
                 path: dataPath,
                 includeSavedViews: !sheet && !hasPulledSavedViews(collectionPath),
                 includeTags: !hasHydratedTags(),
+                signal,
               }).then((boot) => {
                 if (boot?.stat) {
                   hydrateBootMeta(boot)
                   return boot.stat as StatResult
                 }
-                return statCollection<StatResult>(dataPath, { fresh: Boolean(reloadOpts?.force) })
+                return statCollection<StatResult>(dataPath, { fresh: Boolean(reloadOpts?.force), signal })
               })
             }
-            return statCollection<StatResult>(dataPath, { fresh: Boolean(reloadOpts?.force) })
+            return statCollection<StatResult>(dataPath, { fresh: Boolean(reloadOpts?.force), signal })
           }
           const nextStatPromise = canBootstrap && !reqGroupBy && !reqTree ? null : fetchStat()
           let reqParentKey = parentFieldKey(schemaRef.current)
@@ -347,7 +361,7 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
                   tree: reqTree && Boolean(reqParentKey),
                   parentKey: reqParentKey,
                   list: (next) =>
-                    listCollection({ ...next, includeSchema: !hasKnownSchema, fresh: Boolean(reloadOpts?.force) }),
+                    listCollection({ ...next, includeSchema: !hasKnownSchema, fresh: Boolean(reloadOpts?.force), signal }),
                 })
           const extraGroupValues = (schema?: CollectionSchema) => {
             const group = groupField(schema, reqGroupBy, tagCatalog)
@@ -389,6 +403,7 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
                       ...listOpts,
                       groupBy: reqGroupBy,
                       filters: reqFilters,
+                      signal,
                     }),
               schema,
               packs: tagCatalog,
@@ -420,6 +435,7 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
                         columns: listOpts.columns,
                         includeSchema: !hasKnownSchema,
                         fresh: Boolean(reloadOpts?.force),
+                        signal,
                         groups,
                       })
                   : undefined,
@@ -431,7 +447,7 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
                       tree: reqTree && Boolean(reqParentKey),
                       parentKey: reqParentKey,
                       list: (next) =>
-                        listCollection({ ...next, includeSchema: !hasKnownSchema, fresh: Boolean(reloadOpts?.force) }),
+                        listCollection({ ...next, includeSchema: !hasKnownSchema, fresh: Boolean(reloadOpts?.force), signal }),
                     }),
             })
           let nextStat: StatResult
@@ -469,6 +485,7 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
               path: dataPath,
               includeSavedViews: !sheet && !hasPulledSavedViews(collectionPath),
               includeTags: !hasHydratedTags(),
+              signal,
               list: {
                 query: listOpts.query,
                 sortField: listOpts.sortField,
@@ -600,7 +617,7 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
           if (!listReadySent.current) listReadySent.current = true
           return true
         } catch (err) {
-          if (staleFetch()) return false
+          if (isAbortError(err) || staleFetch()) return false
           pendingPathQueryRef.current = null
           tableHoldRef.current = null
           setError(String(err))
@@ -612,6 +629,7 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
       try {
         return await promise
       } finally {
+        if (listAbortRef.current === controller) listAbortRef.current = null
         if (reloadInflightRef.current?.promise === promise) reloadInflightRef.current = null
         if ((pendingPathQueryRef.current || tableHoldRef.current) && !reloadInflightRef.current) {
           void reloadRef.current({ force: true })
