@@ -950,3 +950,115 @@ test('LegoAudio degrades safely as a no-op in node environment', () => {
     LegoAudio.playRocketLaunch()
   })
 })
+
+test('lego-scene emits translucent jelly bricks/studs and eliminates road-vs-baseplate Z-fighting', () => {
+  resetPlanetSceneCaches()
+
+  const bugItem = {
+    stampId: 'stamp-jelly-bug',
+    kind: 'bug' as const,
+    collection: '/notes',
+    recordId: 'jelly-bug-1',
+    path: '/notes/jelly-bug-1',
+    title: '果冻甲虫 Z-fighting 回归校验',
+    table: 'Bug',
+    status: '待修复',
+    stage: 'todo' as const,
+    severity: 'P0',
+    retries: 0,
+    fused: false,
+    busy: false,
+    progress: 0.25,
+  }
+  const issueItem = {
+    stampId: 'stamp-jelly-issue',
+    kind: 'issue' as const,
+    collection: '/notes',
+    recordId: 'jelly-issue-1',
+    path: '/notes/jelly-issue-1',
+    title: '果冻屋顶研发舱',
+    table: 'Issue',
+    status: '待开发',
+    stage: 'todo' as const,
+    retries: 0,
+    fused: false,
+    busy: false,
+    progress: 0.4,
+  }
+
+  const mockState = {
+    config: {
+      mode: 'manual' as const,
+      project: { name: 'BIU Jelly Planet', cwd: '/repo', defaultCollection: '/notes' },
+      tags: {
+        bugTagId: 'bug',
+        issueTagId: 'issue',
+        perfTagId: 'perf',
+        bugStates: { todo: '待修复', active: '修复中', verifying: '待验收', done: '已关闭' },
+        issueStates: { todo: '待开发', active: '开发中', verifying: '待验收', done: '已完成' },
+      },
+      farmers: {
+        scout: { enabled: true, agentId: 'a1' },
+        fixer: { enabled: true, agentId: 'a2' },
+        verifier: { enabled: false },
+        harvester: { enabled: false },
+      },
+      safety: { maxConcurrent: 2, maxRetries: 3, recordCooldownSec: 5, scoutIntervalMin: 15 },
+      toolPlugins: [],
+    },
+    bugs: [bugItem],
+    issues: [issueItem],
+    perfs: [],
+    agents: [
+      { id: 'a1', title: '巡检小人', busy: false },
+      { id: 'a2', title: '除虫小人', busy: false },
+    ],
+    plugins: [],
+    collections: ['/notes'],
+    availableTags: [],
+    logs: [],
+    runtime: {
+      scoutRunning: false,
+      activeLocks: [],
+      activeTasks: [],
+      planet: { level: 2, xp: 10, nextLevelXp: 100, resolvedTotal: 3, milestoneCount: 0 },
+    },
+  }
+
+  const staticBatch = new LegoBatch()
+  buildLegoPlanetStatic(staticBatch, { state: mockState, fieldItems: [bugItem, issueItem], xrayMode: false })
+
+  // 1. 静态层防 Z-fighting 断言：底板 y=0 凸点（非管道/树干圆柱）顶面最高 <= 0.12，而所有 y=0 路面顶面 >= 0.25，彻底消除共面闪烁
+  const baseplateStuds = staticBatch.studs.filter((s) => s.height <= 0.3 && Math.abs(s.y - s.height * 0.5) < 0.01)
+  assert.ok(baseplateStuds.length > 0, 'expected baseplate studs at y=0')
+  const maxBaseStudTop = Math.max(...baseplateStuds.map((s) => s.y + s.height * 0.5))
+  assert.ok(maxBaseStudTop <= 0.12, `expected baseplate stud top <= 0.12, got ${maxBaseStudTop}`)
+
+  const groundRoads = staticBatch.bricks.filter((b) => Math.abs(b.y - b.h * 0.5) < 0.01 && b.w > 15 && b.d >= 3.5 && b.d <= 5.0)
+  assert.ok(groundRoads.length >= 1, 'expected east-west main road brick at y=0')
+  for (const road of groundRoads) {
+    const roadTop = road.y + road.h * 0.5
+    assert.ok(
+      roadTop >= maxBaseStudTop + 0.12,
+      `expected road top (${roadTop}) strictly above baseplate stud top (${maxBaseStudTop}) to avoid Z-fighting`,
+    )
+  }
+
+  // 2. 动态层果冻透明材质断言：果冻屋顶/甲虫背甲/选中光框均输出半透明砖块 (alpha < 0.985) 与半透明凸点
+  const dynBatch = new LegoBatch()
+  buildLegoPlanetDynamic(dynBatch, {
+    state: mockState,
+    fieldItems: [bugItem, issueItem],
+    hoveredId: '',
+    selectedPath: bugItem.path,
+    busyKey: '',
+    equippedTool: 'inspect',
+    time: 1.0,
+    xrayMode: false,
+    rocketLaunchProgress: 0,
+  })
+  const jellyBricks = dynBatch.bricks.filter((b) => (b.alpha ?? 1) < 0.985)
+  const jellyStuds = dynBatch.studs.filter((s) => (s.alpha ?? 1) < 0.985)
+  assert.ok(jellyBricks.length >= 8, `expected translucent jelly bricks >= 8, got ${jellyBricks.length}`)
+  assert.ok(jellyStuds.length >= 4, `expected translucent jelly studs >= 4, got ${jellyStuds.length}`)
+})

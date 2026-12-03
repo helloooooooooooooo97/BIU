@@ -732,10 +732,12 @@ function appendPlanetStatic(batch: LegoBatch, L: PlanetLayout, xray: boolean) {
   batch.brick(islandCX, -0.45, southCZ - topChamfer * 0.5, islandW, 0.45, Math.max(4, southD - topChamfer), topPine, {
     studs: true,
     studStep: 1.75,
+    studHeight: 0.10,
   })
   batch.brick(islandCX, -0.45, islandMaxZ - topChamfer * 0.5, islandW - topChamfer * 2, 0.45, topChamfer, topPine, {
     studs: true,
     studStep: 1.75,
+    studHeight: 0.10,
   })
   for (const sx of [-1, 1]) {
     const cw = topChamfer * 0.58
@@ -747,7 +749,7 @@ function appendPlanetStatic(batch: LegoBatch, L: PlanetLayout, xray: boolean) {
       0.45,
       cw,
       topPine,
-      { studs: true, studStep: 1.75 },
+      { studs: true, studStep: 1.75, studHeight: 0.10 },
     )
   }
   // 2) 西北半部陆地（x: islandMinX .. bayMinX, z: islandMinZ .. bayMaxZ），承载 BIU 指挥高台，带西北八边形切角
@@ -758,16 +760,19 @@ function appendPlanetStatic(batch: LegoBatch, L: PlanetLayout, xray: boolean) {
   batch.brick(nwCX, -0.45, nwCZ + topChamfer * 0.5, nwW, 0.45, Math.max(4, nwD - topChamfer), topPine, {
     studs: true,
     studStep: 1.75,
+    studHeight: 0.10,
   })
   batch.brick(nwCX + topChamfer * 0.5, -0.45, islandMinZ + topChamfer * 0.5, Math.max(4, nwW - topChamfer), 0.45, topChamfer, topPine, {
     studs: true,
     studStep: 1.75,
+    studHeight: 0.10,
   })
   {
     const cw = topChamfer * 0.58
     batch.brick(islandMinX + topChamfer - cw * 0.48, -0.45, islandMinZ + topChamfer - cw * 0.48, cw, 0.45, cw, topPine, {
       studs: true,
       studStep: 1.75,
+      studHeight: 0.10,
     })
   }
   // 3) 东北能量湾外缘岬角窄边（北/东外沿，与八边形崖底严密衔接）
@@ -777,6 +782,7 @@ function appendPlanetStatic(batch: LegoBatch, L: PlanetLayout, xray: boolean) {
     batch.brick(L.bayMinX + northRimW * 0.5, -0.45, islandMinZ + northRimD * 0.5, northRimW, 0.45, northRimD, topPine, {
       studs: true,
       studStep: 1.75,
+      studHeight: 0.10,
     })
   }
   if (islandMaxX > L.bayMaxX + 0.5) {
@@ -785,19 +791,22 @@ function appendPlanetStatic(batch: LegoBatch, L: PlanetLayout, xray: boolean) {
     batch.brick(L.bayMaxX + eastRimW * 0.5, -0.45, islandMinZ + topChamfer + eastRimD * 0.5, eastRimW, 0.45, eastRimD, topPine, {
       studs: true,
       studStep: 1.75,
+      studHeight: 0.10,
     })
   }
 
-  // 双色棋盘深松绿凸点草皮板块（增添暗夜表面纹理层次）
+  // 双色棋盘深松绿凸点草皮板块（避开道路与海湾走廊，杜绝任何共面 Z-fighting 闪烁）
   const patchStep = 10.0
   for (let gx = islandMinX + 12; gx < islandMaxX - 10; gx += patchStep) {
     for (let gz = islandMinZ + 12; gz < islandMaxZ - 10; gz += patchStep) {
-      // 跳过东北下沉海湾区域，避免遮挡水域
+      // 跳过东北下沉海湾区域与十字主干道区域，避免凸点穿模或共面闪烁
       if (gx > L.bayMinX - 4 && gz < L.bayMaxZ + 4) continue
+      if (Math.abs(gz - -7.2) < 6.4 || Math.abs(gx) < 6.6) continue
       if ((Math.round(gx / patchStep) + Math.round(gz / patchStep)) % 2 === 0) {
-        batch.brick(gx, -0.04, gz, patchStep - 0.6, 0.08, patchStep - 0.6, dimColor(PLANET.nightPineB, xray, 'mid'), {
+        batch.brick(gx, 0.0, gz, patchStep - 0.8, 0.12, patchStep - 0.8, dimColor(PLANET.nightPineB, xray, 'mid'), {
           studs: true,
           studStep: 1.75,
+          studHeight: 0.09,
         })
       }
     }
@@ -821,7 +830,8 @@ function appendPlanetStatic(batch: LegoBatch, L: PlanetLayout, xray: boolean) {
   ]
   for (const [vx, vy, vz, vw, vh, vd, col] of veinCoords) {
     batch.brick(vx, vy, vz, vw, vh, vd, dimColor(col, xray, 'light'), {
-      emissive: dimEmissive(0.92, xray),
+      alpha: 0.76,
+      emissive: dimEmissive(0.88, xray),
     })
   }
 
@@ -834,32 +844,36 @@ function appendPlanetStatic(batch: LegoBatch, L: PlanetLayout, xray: boolean) {
   for (const [ix, iy, iz, iw, id, crystalCol] of islets) {
     batch.brick(ix, iy - 3.0, iz, iw * 0.45, 1.5, id * 0.45, dimColor(PLANET.crustAbyss, xray, 'dark'))
     batch.brick(ix, iy - 1.5, iz, iw * 0.78, 1.5, id * 0.78, dimColor(PLANET.crustBasalt, xray, 'dark'))
-    batch.brick(ix, iy, iz, iw, 0.5, id, dimColor(PLANET.nightPineB, xray, 'mid'), { studs: true, studStep: 1.6 })
-    // 伴星水晶簇
+    batch.brick(ix, iy, iz, iw, 0.5, id, dimColor(PLANET.nightPineB, xray, 'mid'), { studs: true, studStep: 1.6, studHeight: 0.11 })
+    // 伴星果冻水晶簇
     batch.brick(ix, iy + 0.5, iz, 0.85, 1.8, 0.85, dimColor(crystalCol, xray, 'light'), {
       rotY: 0.4,
-      emissive: dimEmissive(0.9, xray),
+      alpha: 0.74,
+      emissive: dimEmissive(0.82, xray),
     })
     batch.brick(ix + 0.95, iy + 0.5, iz + 0.55, 0.58, 1.15, 0.58, dimColor(crystalCol, xray, 'light'), {
       rotY: -0.35,
-      emissive: dimEmissive(0.85, xray),
+      alpha: 0.74,
+      emissive: dimEmissive(0.78, xray),
     })
   }
 
-  // 2. 暗砂岩凸点十字主干道（夜间发光导引条 + 凸点路沿）
+  // 2. 暗砂岩凸点十字主干道（抬高至 h=0.28/0.26 错层防共面，彻底杜绝底板凸点 Z-fighting 闪烁！）
   const roadCol = dimColor(PLANET.sandstone, xray, 'mid')
   const roadBorder = dimColor(PLANET.sandstoneDark, xray, 'dark')
-  batch.brick(0, 0.0, -7.2, islandW - 22, 0.18, 4.0, roadCol, { studs: true, studStep: 1.6 })
-  batch.brick(0, 0.0, L.districtCenterZ - 0.8, 4.4, 0.18, L.districtDepth + 13, roadCol, { studs: true, studStep: 1.6 })
+  batch.brick(0, 0.0, -7.2, islandW - 22, 0.28, 4.0, roadCol, { studs: true, studStep: 1.6, studHeight: 0.12 })
+  batch.brick(0, 0.0, L.districtCenterZ - 0.8, 4.4, 0.25, L.districtDepth + 13, roadCol, { studs: true, studStep: 1.6, studHeight: 0.12 })
   // 道路两侧暗石路沿
-  batch.brick(0, 0.0, -9.35, islandW - 24, 0.24, 0.42, roadBorder, { studs: true, studStep: 1.5 })
-  batch.brick(0, 0.0, -5.05, islandW - 24, 0.24, 0.42, roadBorder, { studs: true, studStep: 1.5 })
-  // 中心发光能量导引线
-  batch.brick(0, 0.19, -7.2, islandW - 26, 0.06, 0.34, dimColor(PLANET.amberWarm, xray, 'light'), {
-    emissive: dimEmissive(0.75, xray),
+  batch.brick(0, 0.0, -9.35, islandW - 24, 0.34, 0.42, roadBorder, { studs: true, studStep: 1.5, studHeight: 0.11 })
+  batch.brick(0, 0.0, -5.05, islandW - 24, 0.34, 0.42, roadBorder, { studs: true, studStep: 1.5, studHeight: 0.11 })
+  // 中心果冻发光能量导引线（错层抬升至道路顶面之上，无共面闪烁）
+  batch.brick(0, 0.30, -7.2, islandW - 26, 0.07, 0.34, dimColor(PLANET.amberWarm, xray, 'light'), {
+    alpha: 0.84,
+    emissive: dimEmissive(0.78, xray),
   })
-  batch.brick(0, 0.19, L.districtCenterZ - 0.8, 0.34, 0.06, L.districtDepth + 7, dimColor(PLANET.energyCyan, xray, 'light'), {
-    emissive: dimEmissive(0.68, xray),
+  batch.brick(0, 0.27, L.districtCenterZ - 0.8, 0.34, 0.07, L.districtDepth + 7, dimColor(PLANET.energyCyan, xray, 'light'), {
+    alpha: 0.84,
+    emissive: dimEmissive(0.72, xray),
   })
 
   // 3. 🏛️ BIU 指挥高台（y = +2.8 凸点石堡台地 + 石阶 + 指挥主塔静体 + 火箭发射架 + 工具工坊 + 篝火营地）
@@ -1142,9 +1156,10 @@ function appendPlanetStatic(batch: LegoBatch, L: PlanetLayout, xray: boolean) {
 
   // 5. 🌋 西翼「故障隔离坞」（暗紫玄武岩凸点甲板 + 熔岩沟槽壁 + 入口警示拱门 + 工业龙门吊架 + 雷达与探照灯塔座）
   const { bugCenterX, bugPadW, bugPadD, bugPadCZ, districtStartZ } = L
-  batch.brick(bugCenterX, 0.0, bugPadCZ, bugPadW, 0.24, bugPadD, dimColor(PLANET.basaltPurple, xray, 'dark'), {
+  batch.brick(bugCenterX, 0.0, bugPadCZ, bugPadW, 0.28, bugPadD, dimColor(PLANET.basaltPurple, xray, 'dark'), {
     studs: true,
     studStep: 1.5,
+    studHeight: 0.10,
   })
   // 熔岩隔离沟外侧暗岩围堤
   batch.brick(bugCenterX, 0.0, bugPadCZ - bugPadD * 0.5 - 0.6, bugPadW + 1.4, 0.45, 0.65, dimColor(PLANET.basaltTrim, xray, 'mid'), {
@@ -1203,9 +1218,10 @@ function appendPlanetStatic(batch: LegoBatch, L: PlanetLayout, xray: boolean) {
 
   // 6. 🏗️ BIU 建设村落（东翼双层凸点夜松梯田 y=0 & y=+1.4 + 中央数据喷泉广场静体）
   const { issueCenterX, issueGridW, frontPadD, frontPadCZ, terraceSplitRow, terraceY, backRows } = L
-  batch.brick(issueCenterX, 0.0, frontPadCZ, issueGridW + 4.4, 0.22, frontPadD, dimColor(PLANET.nightPineB, xray, 'dark'), {
+  batch.brick(issueCenterX, 0.0, frontPadCZ, issueGridW + 4.4, 0.28, frontPadD, dimColor(PLANET.nightPineB, xray, 'dark'), {
     studs: true,
     studStep: 1.55,
+    studHeight: 0.10,
   })
 
   if (backRows > 0) {
@@ -1213,9 +1229,10 @@ function appendPlanetStatic(batch: LegoBatch, L: PlanetLayout, xray: boolean) {
     const backPadD = backRows * L.pitch + 2.2
     const backPadCZ = backStartZ + (backRows * L.pitch - L.plotGap - L.plotSize) * 0.5
     batch.brick(issueCenterX, 0.0, backPadCZ, issueGridW + 4.8, terraceY, backPadD, dimColor(PLANET.regolithWarm, xray, 'dark'))
-    batch.brick(issueCenterX, terraceY, backPadCZ, issueGridW + 4.8, 0.24, backPadD, dimColor(PLANET.terracePineA, xray, 'mid'), {
+    batch.brick(issueCenterX, terraceY, backPadCZ, issueGridW + 4.8, 0.28, backPadD, dimColor(PLANET.terracePineA, xray, 'mid'), {
       studs: true,
       studStep: 1.55,
+      studHeight: 0.10,
     })
     // 连接前村与后村梯田的乐高石阶
     buildLegoStairs(
@@ -1223,8 +1240,8 @@ function appendPlanetStatic(batch: LegoBatch, L: PlanetLayout, xray: boolean) {
       issueCenterX,
       backStartZ - 3.1,
       backStartZ - 1.35,
-      0.18,
-      terraceY + 0.22,
+      0.28,
+      terraceY + 0.28,
       5.2,
       4,
       dimColor(PLANET.sandstone, xray, 'mid'),
@@ -1234,20 +1251,22 @@ function appendPlanetStatic(batch: LegoBatch, L: PlanetLayout, xray: boolean) {
 
   // 中央发光乐高数据喷泉广场（静体石盘 + 喷泉池壁 + 2 张休闲长椅）
   const { fountainX: fx, fountainZ: fz } = L
-  batch.brick(fx, 0.0, fz, 10.6, 0.22, 6.2, dimColor(PLANET.sandstoneDark, xray, 'dark'), {
+  batch.brick(fx, 0.0, fz, 10.6, 0.28, 6.2, dimColor(PLANET.sandstoneDark, xray, 'dark'), {
     studs: true,
     studStep: 1.5,
+    studHeight: 0.10,
   })
-  batch.brick(fx, 0.22, fz, 4.4, 0.52, 4.4, dimColor(PLANET.slateLight, xray, 'mid'), {
+  batch.brick(fx, 0.28, fz, 4.4, 0.52, 4.4, dimColor(PLANET.slateLight, xray, 'mid'), {
     studs: true,
     studStep: 1.1,
   })
-  batch.cylinder(fx, 0.35, fz, 1.65, 0.48, dimColor(PLANET.harborMid, xray, 'mid'), {
+  batch.cylinder(fx, 0.42, fz, 1.65, 0.48, dimColor(PLANET.harborMid, xray, 'mid'), {
+    alpha: 0.74,
     emissive: dimEmissive(0.75, xray),
   })
-  batch.cylinder(fx, 0.72, fz, 0.52, 1.35, dimColor(PLANET.legoWhite, xray, 'light'))
-  buildLegoBench(batch, fx - 3.9, 0.22, fz, Math.PI * 0.5, xray)
-  buildLegoBench(batch, fx + 3.9, 0.22, fz, -Math.PI * 0.5, xray)
+  batch.cylinder(fx, 0.78, fz, 0.52, 1.35, dimColor(PLANET.legoWhite, xray, 'light'))
+  buildLegoBench(batch, fx - 3.9, 0.28, fz, Math.PI * 0.5, xray)
+  buildLegoBench(batch, fx + 3.9, 0.28, fz, -Math.PI * 0.5, xray)
 
   // 7. 复古暖金路灯静体 + 街区入口经典翡翠管道
   const lampSpots: Array<[number, number, number, string]> = [
@@ -1288,7 +1307,7 @@ function appendPlanetStatic(batch: LegoBatch, L: PlanetLayout, xray: boolean) {
     const tx = islandMinX + 13 + (i / 8) * (islandW - 26)
     buildAlienPineTree(batch, tx, 0, islandMaxZ - 3.4 - rnd(i, 5) * 2.2, i + 2, xray)
   }
-  // 荧光乐高蘑菇（青/紫/暖金发光凸点菌盖）
+  // 荧光果冻乐高蘑菇（青/紫/暖金半透明发光凸点菌盖）
   const mushCols = [PLANET.crystalCyan, PLANET.crystalViolet, PLANET.amberGlow, PLANET.legoRed]
   for (let i = 0; i < 12; i++) {
     const mx = islandMinX + 13 + rnd(i, 7) * (islandW - 26)
@@ -1298,7 +1317,8 @@ function appendPlanetStatic(batch: LegoBatch, L: PlanetLayout, xray: boolean) {
       studs: true,
       studStep: 0.42,
       studColor: dimColor(PLANET.legoWhite, xray, 'light'),
-      emissive: dimEmissive(0.75, xray),
+      alpha: 0.78,
+      emissive: dimEmissive(0.62, xray),
     })
   }
 }
@@ -1611,14 +1631,14 @@ function buildLegoWell(
     alarm ? PLANET.crimsonAlert : opts.xray && !critical ? PLANET.slateLight : PLANET.pipeRim,
   )
 
-  // 发光水面
+  // 果冻透明发光水面
   const waveY = y + 1.98 + Math.sin(opts.time * (opts.running ? 9 : 2.8) + cx) * 0.06
-  batch.cylinder(cx, waveY, cz, 0.74, 0.2, waterHex, {
-    alpha: 0.9,
-    emissive: alarm || opts.running ? 1.0 : dimEmissive(0.85, opts.xray),
+  batch.cylinder(cx, waveY, cz, 0.74, 0.22, waterHex, {
+    alpha: 0.72,
+    emissive: alarm || opts.running ? 0.9 : dimEmissive(0.68, opts.xray),
   })
 
-  // 3D 垂直指标柱（高度 = latest / threshold）
+  // 3D 果冻透明垂直指标柱（高度 = latest / threshold）
   const ratio =
     opts.latest != null && opts.threshold != null && opts.threshold > 0
       ? Math.max(0.18, Math.min(1.5, opts.latest / opts.threshold))
@@ -1628,28 +1648,29 @@ function buildLegoWell(
   batch.brick(cx + 1.24, y + 0.3, cz - 0.95, 0.46, gaugeH, 0.46, gaugeColor, {
     studs: true,
     studStep: 0.44,
-    emissive: opts.xray && !critical ? 0.4 : 0.95,
+    alpha: 0.76,
+    emissive: opts.xray && !critical ? 0.3 : 0.72,
   })
   // 阈值刻度白环
   batch.brick(cx + 1.24, y + 0.3 + 2.95, cz - 0.95, 0.58, 0.12, 0.58, PLANET.legoWhite, { emissive: 0.55 })
 
-  // 3D 趋势指示箭头砖（up / down / flat）
+  // 3D 果冻趋势指示箭头砖（up / down / flat）
   if (opts.trend) {
     const tx = cx - 1.24
     const tz = cz - 0.95
     const ty = y + 1.75 + Math.sin(opts.time * 3.4 + cx) * 0.14
     if (opts.trend === 'up') {
       const col = alarm ? PLANET.crimsonAlert : PLANET.amberWarm
-      batch.brick(tx, ty, tz, 0.22, 0.52, 0.22, col, { emissive: 0.95 })
-      batch.brick(tx, ty + 0.48, tz, 0.58, 0.22, 0.22, col, { emissive: 1.0 })
-      batch.brick(tx, ty + 0.68, tz, 0.3, 0.2, 0.22, col, { emissive: 1.0 })
+      batch.brick(tx, ty, tz, 0.22, 0.52, 0.22, col, { alpha: 0.78, emissive: 0.8 })
+      batch.brick(tx, ty + 0.48, tz, 0.58, 0.22, 0.22, col, { alpha: 0.78, emissive: 0.85 })
+      batch.brick(tx, ty + 0.68, tz, 0.3, 0.2, 0.22, col, { alpha: 0.78, emissive: 0.85 })
     } else if (opts.trend === 'down') {
       const col = PLANET.emeraldOk
-      batch.brick(tx, ty + 0.38, tz, 0.22, 0.52, 0.22, col, { emissive: 0.95 })
-      batch.brick(tx, ty + 0.2, tz, 0.58, 0.22, 0.22, col, { emissive: 1.0 })
-      batch.brick(tx, ty, tz, 0.3, 0.2, 0.22, col, { emissive: 1.0 })
+      batch.brick(tx, ty + 0.38, tz, 0.22, 0.52, 0.22, col, { alpha: 0.78, emissive: 0.8 })
+      batch.brick(tx, ty + 0.2, tz, 0.58, 0.22, 0.22, col, { alpha: 0.78, emissive: 0.85 })
+      batch.brick(tx, ty, tz, 0.3, 0.2, 0.22, col, { alpha: 0.78, emissive: 0.85 })
     } else {
-      batch.brick(tx, ty + 0.35, tz, 0.62, 0.2, 0.22, PLANET.energyCyan, { emissive: 0.85 })
+      batch.brick(tx, ty + 0.35, tz, 0.62, 0.2, 0.22, PLANET.energyCyan, { alpha: 0.78, emissive: 0.75 })
     }
   }
 
@@ -1712,34 +1733,38 @@ function buildBiuIssuePod(
     batch.brick(cx + 0.48, y + 0.78, cz + 1.1, 0.56, 0.56, 0.16, dim ? PLANET.xrayLight : PLANET.amberWarm, {
       emissive: dim ? 0.15 : 0.95,
     })
-    // 实心彩色凸点屋顶
-    batch.brick(cx, y + 1.58, cz, 2.6, 0.38, 2.45, roofMain, { studs: true, studStep: 0.85 })
-    batch.brick(cx, y + 1.96, cz, 1.75, 0.34, 1.65, roofDark, { studs: true, studStep: 0.8 })
+    // 透明果冻彩色凸点屋顶（哑光白墙 + 晶莹透光果冻屋顶！）
+    batch.brick(cx, y + 1.58, cz, 2.6, 0.38, 2.45, roofMain, { studs: true, studStep: 0.85, alpha: dim ? 0.95 : 0.78, emissive: dim ? 0.05 : 0.22 })
+    batch.brick(cx, y + 1.96, cz, 1.75, 0.34, 1.65, roofDark, { studs: true, studStep: 0.8, alpha: dim ? 0.95 : 0.8, emissive: dim ? 0.05 : 0.18 })
     // 屋顶彩色小旗
     batch.cylinder(cx + 0.78, y + 2.3, cz - 0.5, 0.08, 1.05, dim ? PLANET.xrayLight : PLANET.slateLight)
     batch.brick(cx + 1.08, y + 2.95, cz - 0.5, 0.62, 0.34, 0.12, roofMain, {
-      emissive: dim ? 0.1 : 0.4,
+      alpha: 0.82,
+      emissive: dim ? 0.1 : 0.42,
     })
-    // 悬浮旋转金问号砖
+    // 悬浮旋转果冻金问号砖
     const bob = Math.sin(time * 3.4 + cx * 0.5) * 0.16
     batch.brick(cx - 0.15, y + 2.72 + bob, cz, 0.66, 0.66, 0.66, dim ? PLANET.xrayLight : PLANET.amberGlow, {
       rotY: time * 1.15 + colorIdx,
-      emissive: dim ? 0.2 : 0.92,
+      alpha: 0.78,
+      emissive: dim ? 0.2 : 0.78,
     })
     return
   }
 
   if (stage === 'active') {
-    // 施工中研发实验室：1.5 层实心主体 + 彩色雨棚 + 双暖窗 + 旋转黄吊机
+    // 施工中研发实验室：1.5 层实心主体 + 果冻彩色雨棚 + 双暖窗 + 旋转黄吊机
     const wallH = 1.6 + clamp(progress, 0.2, 1) * 0.85
     batch.brick(cx, y, cz, 2.75, 0.26, 2.75, baseCol, { studs: true, studStep: 0.9 })
     batch.brick(cx, y + 0.26, cz, 2.32, wallH, 2.2, wallCol, { studs: true, studStep: 1.1 })
-    batch.brick(cx, y + 0.55, cz + 1.12, 0.82, 1.0, 0.14, roofMain)
+    batch.brick(cx, y + 0.55, cz + 1.12, 0.82, 1.0, 0.14, roofMain, { alpha: 0.8, emissive: 0.2 })
     batch.brick(cx + 0.74, y + 0.85, cz + 1.12, 0.56, 0.56, 0.14, PLANET.amberWarm, {
-      emissive: dim ? 0.2 : 0.95,
+      alpha: 0.82,
+      emissive: dim ? 0.2 : 0.82,
     })
     batch.brick(cx - 0.74, y + 0.85, cz + 1.12, 0.56, 0.56, 0.14, PLANET.energyCyan, {
-      emissive: dim ? 0.25 : 0.9,
+      alpha: 0.82,
+      emissive: dim ? 0.25 : 0.8,
     })
     const craneRot = Math.sin(time * 1.3 + cx) * 0.48
     batch.brick(cx + 0.85, y + 0.26 + wallH, cz - 0.65, 0.32, 1.4, 0.32, PLANET.hazardYellow)
@@ -1751,40 +1776,42 @@ function buildBiuIssuePod(
   }
 
   if (stage === 'verifying') {
-    // 待验收穹顶研发站：双层凸点彩色屋顶 + 发光青色检测窗 + 旋转青色验证晶石
+    // 待验收穹顶研发站：双层透明果冻彩色屋顶 + 发光青色检测窗 + 旋转果冻验证晶石
     batch.brick(cx, y, cz, 2.78, 0.26, 2.78, baseCol, { studs: true, studStep: 0.9 })
     batch.brick(cx, y + 0.26, cz, 2.34, 1.95, 2.24, wallCol)
-    batch.brick(cx, y + 0.9, cz + 1.15, 1.25, 0.76, 0.15, PLANET.energyCyan, { emissive: 0.95 })
-    batch.brick(cx, y + 2.21, cz, 2.76, 0.44, 2.58, roofMain, { studs: true, studStep: 0.88 })
-    batch.brick(cx, y + 2.65, cz, 1.9, 0.4, 1.75, roofDark, { studs: true, studStep: 0.82 })
+    batch.brick(cx, y + 0.9, cz + 1.15, 1.25, 0.76, 0.15, PLANET.energyCyan, { alpha: 0.8, emissive: 0.85 })
+    batch.brick(cx, y + 2.21, cz, 2.76, 0.44, 2.58, roofMain, { studs: true, studStep: 0.88, alpha: 0.76, emissive: 0.24 })
+    batch.brick(cx, y + 2.65, cz, 1.9, 0.4, 1.75, roofDark, { studs: true, studStep: 0.82, alpha: 0.78, emissive: 0.22 })
     const dropY = y + 3.45 + Math.sin(time * 4.2 + cx) * 0.18
     batch.brick(cx, dropY, cz, 0.64, 0.64, 0.64, PLANET.energyCyan, {
       rotY: time * 1.9,
-      emissive: 1.0,
+      alpha: 0.74,
+      emissive: 0.85,
     })
     return
   }
 
-  // done（已成熟）：高耸双层亮灯 BIU 研发塔楼 + 四面琥珀暖窗 + 凸点彩顶 + 烟囱 + 悬浮无敌金星
+  // done（已成熟）：高耸双层亮灯 BIU 研发塔楼 + 四面琥珀暖窗 + 透明果冻彩顶 + 烟囱 + 悬浮果冻无敌金星
   batch.brick(cx, y, cz, 2.85, 0.28, 2.85, baseCol, { studs: true, studStep: 0.9 })
   batch.brick(cx, y + 0.28, cz, 2.42, 2.85, 2.32, wallCol)
   batch.brick(cx, y + 1.65, cz, 2.52, 0.22, 2.42, dim ? PLANET.xrayDark : PLANET.slateMid)
-  const winEm = dim ? 0.16 : 1.0
+  const winEm = dim ? 0.16 : 0.85
   const winCol = dim ? PLANET.xrayLight : PLANET.amberWarm
   for (const wy of [0.76, 1.98]) {
-    batch.brick(cx, y + wy, cz + 1.2, 1.5, 0.62, 0.14, winCol, { emissive: winEm })
-    batch.brick(cx, y + wy, cz - 1.2, 1.5, 0.62, 0.14, winCol, { emissive: winEm })
-    batch.brick(cx + 1.24, y + wy, cz, 0.14, 0.62, 1.42, winCol, { emissive: winEm })
-    batch.brick(cx - 1.24, y + wy, cz, 0.14, 0.62, 1.42, winCol, { emissive: winEm })
+    batch.brick(cx, y + wy, cz + 1.2, 1.5, 0.62, 0.14, winCol, { alpha: 0.84, emissive: winEm })
+    batch.brick(cx, y + wy, cz - 1.2, 1.5, 0.62, 0.14, winCol, { alpha: 0.84, emissive: winEm })
+    batch.brick(cx + 1.24, y + wy, cz, 0.14, 0.62, 1.42, winCol, { alpha: 0.84, emissive: winEm })
+    batch.brick(cx - 1.24, y + wy, cz, 0.14, 0.62, 1.42, winCol, { alpha: 0.84, emissive: winEm })
   }
-  batch.brick(cx, y + 3.13, cz, 2.85, 0.46, 2.7, roofMain, { studs: true, studStep: 0.9 })
-  batch.brick(cx, y + 3.59, cz, 1.95, 0.44, 1.85, roofDark, { studs: true, studStep: 0.85 })
+  batch.brick(cx, y + 3.13, cz, 2.85, 0.46, 2.7, roofMain, { studs: true, studStep: 0.9, alpha: dim ? 0.95 : 0.76, emissive: dim ? 0.05 : 0.24 })
+  batch.brick(cx, y + 3.59, cz, 1.95, 0.44, 1.85, roofDark, { studs: true, studStep: 0.85, alpha: dim ? 0.95 : 0.78, emissive: dim ? 0.05 : 0.2 })
   // 烟囱 & 天线
   batch.brick(cx + 0.74, y + 3.59, cz - 0.48, 0.48, 0.98, 0.48, dim ? PLANET.xrayMid : PLANET.legoDarkRed)
-  // 悬浮无敌金星
+  // 悬浮果冻无敌金星
   batch.brick(cx, y + 4.65 + Math.sin(time * 3.8 + cx) * 0.16, cz, 0.58, 0.58, 0.58, dim ? PLANET.xrayLight : PLANET.amberGlow, {
     rotY: time * 2.0,
-    emissive: dim ? 0.18 : 1.0,
+    alpha: 0.76,
+    emissive: dim ? 0.18 : 0.88,
   })
 }
 
@@ -1812,15 +1839,18 @@ function buildLegoCyberBeetle(
     const sy = y + 0.76 + bob
     batch.brick(cx, sy, cz, 1.12, 0.36, 0.44, dim ? PLANET.xrayLight : PLANET.emeraldOk, {
       rotY: opts.time * 1.4,
-      emissive: dim ? 0.15 : 0.88,
+      alpha: 0.74,
+      emissive: dim ? 0.15 : 0.76,
     })
     batch.brick(cx, sy, cz, 0.44, 0.36, 1.12, dim ? PLANET.xrayLight : PLANET.emeraldOk, {
       rotY: opts.time * 1.4,
-      emissive: dim ? 0.15 : 0.88,
+      alpha: 0.74,
+      emissive: dim ? 0.15 : 0.76,
     })
     batch.brick(cx, sy + 0.42, cz, 0.48, 0.48, 0.48, dim ? PLANET.xrayLight : PLANET.amberGlow, {
       rotY: -opts.time * 1.8,
-      emissive: dim ? 0.18 : 1.0,
+      alpha: 0.76,
+      emissive: dim ? 0.18 : 0.88,
     })
     return
   }
@@ -1843,13 +1873,14 @@ function buildLegoCyberBeetle(
     h: number,
     d: number,
     color: string,
-    bOpts?: { studs?: boolean; studStep?: number; emissive?: number },
+    bOpts?: { studs?: boolean; studStep?: number; emissive?: number; alpha?: number },
   ) => {
     batch.brick(bx + (lx * cos + lz * sin) * s, y + ly * s, cz + (-lx * sin + lz * cos) * s, w * s, h * s, d * s, color, {
       rotY: rot,
       studs: bOpts?.studs,
       studStep: bOpts?.studStep ? bOpts.studStep * s : undefined,
       emissive: bOpts?.emissive,
+      alpha: bOpts?.alpha,
     })
   }
 
@@ -1859,9 +1890,9 @@ function buildLegoCyberBeetle(
     put(0.9, 0.04 + (lz === 0 ? -legWiggle : legWiggle), lz, 0.46, 0.22, 0.2, dark)
   }
 
-  // 乐高凸点背甲 + 白色尖刺
-  put(0, 0.16, 0, 1.5, 0.56, 1.56, shell, { studs: true, studStep: 0.72, emissive: isP0 ? 0.3 : 0.14 })
-  put(0, 0.72, -0.04, 1.14, 0.42, 1.16, shell, { studs: true, studStep: 0.56, emissive: isP0 ? 0.3 : 0.14 })
+  // 透明果冻红宝石/琥珀乐高凸点背甲 + 白色尖刺
+  put(0, 0.16, 0, 1.5, 0.56, 1.56, shell, { studs: true, studStep: 0.72, alpha: 0.76, emissive: isP0 ? 0.34 : 0.22 })
+  put(0, 0.72, -0.04, 1.14, 0.42, 1.16, shell, { studs: true, studStep: 0.56, alpha: 0.76, emissive: isP0 ? 0.34 : 0.22 })
   put(-0.34, 1.14, -0.26, 0.24, 0.24, 0.24, PLANET.legoWhite)
   put(0.34, 1.14, 0.22, 0.24, 0.24, 0.24, PLANET.legoWhite)
   put(0, 1.14, 0.28, 0.24, 0.26, 0.24, PLANET.legoWhite)
@@ -1908,7 +1939,7 @@ function buildLunarRover(batch: LegoBatch, time: number, xray: boolean) {
   const dir = Math.cos(phase) >= 0 ? 1 : -1
   const rotY = dir > 0 ? Math.PI * 0.5 : -Math.PI * 0.5
   const rz = -7.2
-  const ry = 0.22
+  const ry = 0.29
   const cos = Math.cos(rotY)
   const sin = Math.sin(rotY)
 
@@ -1962,7 +1993,7 @@ function buildEnergyBeam(batch: LegoBatch, from: Vec3, to: Vec3, color: string, 
     const z = from[2] + (to[2] - from[2]) * t
     const arc = Math.sin(t * Math.PI) * arcH
     const y = from[1] + (to[1] - from[1]) * t + arc
-    batch.brick(x, y, z, 0.36, 0.36, 0.36, color, { rotY: time * 3.2 + i, emissive: 1.0 })
+    batch.brick(x, y, z, 0.36, 0.36, 0.36, color, { rotY: time * 3.2 + i, alpha: 0.78, emissive: 0.92 })
   }
 }
 
@@ -2457,14 +2488,20 @@ function appendPlanetDynamic(batch: LegoBatch, L: PlanetLayout, opts: BuildScene
           : item.fused
             ? PLANET.crimsonAlert
             : isSelected
-              ? PLANET.emeraldOk
+              ? PLANET.energyCyan
               : isBusy
                 ? PLANET.energyCyan
                 : PLANET.amberGlow
-        batch.brick(px, 0.24, pz, L.plotSize + 0.44, 0.15, L.plotSize + 0.44, rimColor, {
-          alpha: isSelected || isHovered || isDrop ? 0.9 : 0.65,
-          emissive: 0.95,
-        })
+        const accentColor = isSelected ? PLANET.amberGlow : rimColor
+        const span = L.plotSize + 0.56
+        const half = span * 0.5
+        const thick = 0.22
+        const rimAlpha = isSelected || isHovered || isDrop ? 0.84 : 0.62
+        const rimEm = 0.92
+        batch.brick(px, 0.31, pz - half, span, 0.16, thick, rimColor, { alpha: rimAlpha, emissive: rimEm })
+        batch.brick(px, 0.31, pz + half, span, 0.16, thick, accentColor, { alpha: rimAlpha, emissive: rimEm })
+        batch.brick(px - half, 0.31, pz, thick, 0.16, span - thick * 2, rimColor, { alpha: rimAlpha, emissive: rimEm })
+        batch.brick(px + half, 0.31, pz, thick, 0.16, span - thick * 2, accentColor, { alpha: rimAlpha, emissive: rimEm })
       }
 
       const soilColor = item.fused
@@ -2475,12 +2512,12 @@ function appendPlanetDynamic(batch: LegoBatch, L: PlanetLayout, opts: BuildScene
             ? PLANET.xrayMid
             : PLANET.basaltTrim
       const liftY = isHovered || isDrop ? 0.3 : 0
-      batch.brick(px, 0.24 + liftY, pz, L.plotSize, 0.34, L.plotSize, soilColor, {
+      batch.brick(px, 0.28 + liftY, pz, L.plotSize, 0.34, L.plotSize, soilColor, {
         studs: true,
         studStep: 1.2,
       })
 
-      const topY = 0.58 + liftY
+      const topY = 0.62 + liftY
       const castLight = (isP0 || (xray && isBusy)) && !isRipe && bugLightsUsed < 4
       if (castLight) bugLightsUsed++
       buildLegoCyberBeetle(batch, px, topY, pz, {
@@ -2550,14 +2587,16 @@ function appendPlanetDynamic(batch: LegoBatch, L: PlanetLayout, opts: BuildScene
       const eid = `empty-bug:${i}`
       const isHovered = hoveredId === eid
       const liftY = isHovered ? 0.22 : 0
-      batch.brick(px, 0.24 + liftY, pz, L.plotSize - 0.18, 0.22, L.plotSize - 0.18, dimColor(PLANET.basaltDeep, xray, 'dark'), {
+      batch.brick(px, 0.28 + liftY, pz, L.plotSize - 0.18, 0.22, L.plotSize - 0.18, dimColor(PLANET.basaltDeep, xray, 'dark'), {
         studs: true,
         studStep: 1.2,
       })
-      batch.brick(px, 0.48 + liftY, pz, 1.05, 0.14, 0.28, PLANET.lavaOrange, {
+      batch.brick(px, 0.52 + liftY, pz, 1.05, 0.14, 0.28, PLANET.lavaOrange, {
+        alpha: 0.82,
         emissive: isHovered ? 1.0 : dimEmissive(0.35, xray),
       })
-      batch.brick(px, 0.48 + liftY, pz, 0.28, 0.14, 1.05, PLANET.lavaOrange, {
+      batch.brick(px, 0.52 + liftY, pz, 0.28, 0.14, 1.05, PLANET.lavaOrange, {
+        alpha: 0.82,
         emissive: isHovered ? 1.0 : dimEmissive(0.35, xray),
       })
       const eAnchor: Vec3 = [px, 1.25, pz]
@@ -2572,11 +2611,12 @@ function appendPlanetDynamic(batch: LegoBatch, L: PlanetLayout, opts: BuildScene
     }
   }
 
-  // 5. 🏗️ BIU 建设村落：数据喷泉水花晶体 + 实心彩色研发舱/塔楼
+  // 5. 🏗️ BIU 建设村落：数据喷泉水花晶体 + 实心彩色果冻研发舱/塔楼
   const { fountainX: fx, fountainZ: fz } = L
   batch.brick(fx, 2.35 + Math.sin(time * 3.0) * 0.2, fz, 0.82, 0.82, 0.82, dimColor(PLANET.crystalCyan, xray, 'light'), {
     rotY: time * 1.4,
-    emissive: dimEmissive(1.0, xray),
+    alpha: 0.74,
+    emissive: dimEmissive(0.92, xray),
   })
   for (let i = 0; i < 6; i++) {
     const phase = (time * 1.9 + i / 6) % 1
@@ -2584,8 +2624,8 @@ function appendPlanetDynamic(batch: LegoBatch, L: PlanetLayout, opts: BuildScene
     const r = 0.2 + phase * 1.25
     const wy = 2.0 + Math.sin(phase * Math.PI) * 1.35 - phase * 0.9
     batch.brick(fx + Math.cos(a) * r, wy, fz + Math.sin(a) * r, 0.24, 0.24, 0.24, dimColor('#a5f3fc', xray, 'light'), {
-      alpha: 0.88,
-      emissive: dimEmissive(0.95, xray),
+      alpha: 0.78,
+      emissive: dimEmissive(0.88, xray),
     })
   }
 
@@ -2595,7 +2635,7 @@ function appendPlanetDynamic(batch: LegoBatch, L: PlanetLayout, opts: BuildScene
     const row = Math.floor(i / L.issueCols)
     const px = L.issueStartX + col * L.pitch
     const pz = L.districtStartZ + row * L.pitch
-    const baseY = row >= L.terraceSplitRow ? L.terraceY + 0.24 : 0.22
+    const baseY = row >= L.terraceSplitRow ? L.terraceY + 0.28 : 0.28
     const item = L.issueBySlot.get(i)
 
     if (item) {
@@ -2612,16 +2652,22 @@ function appendPlanetDynamic(batch: LegoBatch, L: PlanetLayout, opts: BuildScene
         const rimColor = isDrop
           ? PLANET.emeraldOk
           : isSelected
-            ? PLANET.emeraldOk
+            ? PLANET.energyCyan
             : isBusy
               ? PLANET.energyCyan
               : isHovered
                 ? PLANET.amberGlow
                 : PLANET.amberWarm
-        batch.brick(px, baseY, pz, L.plotSize + 0.44, 0.14, L.plotSize + 0.44, rimColor, {
-          alpha: isSelected || isHovered || isDrop ? 0.9 : 0.55,
-          emissive: xray && !isBusy && !isSelected && !isHovered && !isDrop ? 0.15 : 0.88,
-        })
+        const accentColor = isSelected ? PLANET.amberGlow : rimColor
+        const span = L.plotSize + 0.56
+        const half = span * 0.5
+        const thick = 0.22
+        const rimAlpha = isSelected || isHovered || isDrop ? 0.84 : 0.56
+        const rimEm = xray && !isBusy && !isSelected && !isHovered && !isDrop ? 0.15 : 0.88
+        batch.brick(px, baseY + 0.03, pz - half, span, 0.16, thick, rimColor, { alpha: rimAlpha, emissive: rimEm })
+        batch.brick(px, baseY + 0.03, pz + half, span, 0.16, thick, accentColor, { alpha: rimAlpha, emissive: rimEm })
+        batch.brick(px - half, baseY + 0.03, pz, thick, 0.16, span - thick * 2, rimColor, { alpha: rimAlpha, emissive: rimEm })
+        batch.brick(px + half, baseY + 0.03, pz, thick, 0.16, span - thick * 2, accentColor, { alpha: rimAlpha, emissive: rimEm })
       }
 
       const liftY = isHovered || isDrop ? 0.32 : 0
