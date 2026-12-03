@@ -472,8 +472,7 @@ export class SkillsStore {
     }
   }
 
-  async writeFileAsync(id: string, rel: string, input: string | { content?: string; from?: string }) {
-    await this.requireAsync(id)
+  private async writeFileUnlockedAsync(id: string, rel: string, input: string | { content?: string; from?: string }) {
     const safe = assertSkillRelPath(rel)
     const dest = join(await this.filesDirAsync(id), ...safe.split('/'))
     await mkdir(join(dest, '..'), { recursive: true })
@@ -485,6 +484,22 @@ export class SkillsStore {
     const content = typeof input === 'string' ? input : String(input.content ?? '')
     await writeFile(dest, content)
     return { path: safe }
+  }
+
+  async writeFileAsync(id: string, rel: string, input: string | { content?: string; from?: string }) {
+    await this.requireAsync(id)
+    return this.writeFileUnlockedAsync(id, rel, input)
+  }
+
+  private async stageFilesAsync(id: string, files: SkillImportFile[]) {
+    const dir = await this.filesDirAsync(id)
+    await rm(dir, { recursive: true, force: true })
+    try {
+      for (const file of files) await this.writeFileUnlockedAsync(id, file.path, file)
+    } catch (error) {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+      throw error
+    }
   }
 
   async replaceFilesAsync(id: string, files: SkillImportFile[]) {
@@ -809,6 +824,9 @@ export class SkillsStore {
       : await this.allocateIdAsync(slugify(name) || 'new-skill')
     if (await this.getAsync(id)) throw new Error(`skill already exists: ${id}`)
     const now = Date.now()
+    // Stage accompanying skill files BEFORE atomically publishing `<id>.md` so concurrent readers
+    // never observe a newly created skill with an incomplete file tree.
+    if (input.files?.length) await this.stageFilesAsync(id, input.files)
     const created = await this.putAsync({
       id,
       name,
@@ -821,7 +839,6 @@ export class SkillsStore {
       createdAt: now,
       updatedAt: now,
     })
-    if (input.files?.length) await this.replaceFilesAsync(id, input.files)
     return created
   }
 
@@ -846,7 +863,7 @@ export class SkillsStore {
   async importAsync(input: SkillImportInput) {
     const packed = await packSkillImportAsync(input.files ?? [])
     const description = String(input.description || packed.parsed.meta.description || '').trim()
-    const created = await this.createAsync({
+    return this.createAsync({
       id: trySkillId(String(input.id ?? '')) || trySkillId(packed.parsed.meta.name || '') || undefined,
       name: input.name || packed.parsed.meta.name,
       description,
@@ -855,10 +872,9 @@ export class SkillsStore {
       emoji: input.emoji,
       enabled: input.enabled,
       notes: packed.notes,
+      files: packed.files,
       draft: input.draft ?? !description,
     })
-    if (packed.files.length) await this.replaceFilesAsync(created.id, packed.files)
-    return created
   }
 
   private applyPatch(

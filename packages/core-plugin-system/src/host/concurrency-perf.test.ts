@@ -235,10 +235,13 @@ describe('core-plugin-system concurrency & perf protections', () => {
       await utimes(manifestPath, future2, future2)
       assert.equal(store.isBuiltin('ws-plugin'), false)
 
+      // Drain any pending debounced fs.watch notification from the manifest writes above before checking openPlugin broadcasts.
+      await new Promise((r) => setTimeout(r, 200))
+
       // 2. Personal openPlugin/close must broadcast ONLY to the acting account (private: true + accountId)
       calls.length = 0
       await asUser('alice', () => store.openPlugin('ws-plugin'))
-      const openDb = calls.find((c) => c.type === 'database')
+      const openDb = calls.find((c) => c.type === 'database' && c.payload.private === true)
       const openChanged = calls.find((c) => c.type === 'plugins/changed')
       assert.equal(openDb?.accountId, 'alice')
       assert.equal(openDb?.workspaceId, 'ws-1')
