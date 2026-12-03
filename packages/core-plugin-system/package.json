@@ -17,6 +17,7 @@
     "@biu/biu-ui": "0.1.0",
     "@biu/core-editor": "0.1.0",
     "@biu/host-account": "0.1.0",
+    "@biu/host-http": "0.1.0",
     "@biu/host-hub": "0.1.0",
     "@biu/host-plugin-loader": "0.1.0",
     "@biu/type-file-system": "0.1.0",
