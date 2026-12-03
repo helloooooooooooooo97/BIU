@@ -38,7 +38,7 @@ import {
   type RdNode,
   type RdNodeKind,
 } from '../shared/types.ts'
-import { GREAT_PERSON_BY_ID, resolveGreatPerson } from '../shared/great-people.ts'
+import { GREAT_PERSON_BY_ID, getGreatPeopleByRole, resolveGreatPerson, type GreatPersonSpec } from '../shared/great-people.ts'
 import type { CivHostContext, DatabaseLike, DbCreatedEntry, DbRecordLike } from './db-types.ts'
 import {
   aggregateContainerChildren,
@@ -1120,46 +1120,75 @@ export class CodeCivOrchestrator {
   private async filterLiveRecords(
     db: DatabaseLike,
     rows: RawTaggedRecord[],
-  ): Promise<{ liveRows: RawTaggedRecord[]; liveItemsByCollection: Map<string, DbRecordLike[]> }> {
-    const liveItemsByCollection = new Map<string, DbRecordLike[]>()
-    if (rows.length === 0) return { liveRows: rows, liveItemsByCollection }
-    const idsByCollection = new Map<string, Set<string>>()
-    for (const row of rows) {
-      let set = idsByCollection.get(row.collection)
-      if (!set) {
-        set = new Set<string>()
-        idsByCollection.set(row.collection, set)
-      }
-      set.add(row.recordId)
-    }
+  ): Promise<{ liveRows: RawTaggedRecord[]; liveRecordById: Map<string, DbRecordLike> }> {
+    const liveRecordById = new Map<string, DbRecordLike>()
+    if (rows.length === 0) return { liveRows: rows, liveRecordById }
 
-    const liveByCollection = new Map<string, Set<string>>()
+    const uniqueIds = [...new Set(rows.map((row) => row.id))]
     await Promise.all(
-      [...idsByCollection.entries()].map(async ([collection, idSet]) => {
+      uniqueIds.map(async (id) => {
         try {
-          const res = await db.list(collection, undefined, {
-            limit: Math.max(idSet.size + 100, 500),
-            offset: 0,
-          })
-          const items = Array.isArray(res.items) ? res.items : []
-          liveItemsByCollection.set(collection, items)
-          const live = new Set<string>()
-          for (const item of items) {
-            const id = String(item.id ?? '').trim()
-            if (id) live.add(id)
+          const res = await db.read(id)
+          if (res?.value) {
+            liveRecordById.set(id, res.value)
           }
-          liveByCollection.set(collection, live)
         } catch {
-          // If a collection cannot be queried, preserve its rows conservatively
+          /* soft-deleted / trashed / inaccessible record */
         }
       }),
     )
 
-    const liveRows = rows.filter((row) => {
-      const live = liveByCollection.get(row.collection)
-      return !live || live.has(row.recordId)
-    })
-    return { liveRows, liveItemsByCollection }
+    const liveRows = rows.filter((row) => liveRecordById.has(row.id))
+    return { liveRows, liveRecordById }
+  }
+
+  private async aggregateChildPages(
+    db: DatabaseLike,
+    nodes: readonly RdNode[],
+    liveRecordById: ReadonlyMap<string, DbRecordLike>,
+  ): Promise<void> {
+    if (nodes.length === 0) return
+
+    for (const node of nodes) {
+      const rec = liveRecordById.get(node.id)
+      const ownParent = asString(rec?.parentId)
+      if (ownParent) node.parentId = ownParent
+    }
+
+    const childRowsByCollection = new Map<string, Map<string, DbRecordLike>>()
+    await Promise.all(
+      nodes.map(async (node) => {
+        try {
+          const res = await db.list(node.collection, { parentId: node.recordId }, { limit: 50, offset: 0 })
+          const items = Array.isArray(res.items) ? res.items : []
+          if (items.length === 0) return
+          let colMap = childRowsByCollection.get(node.collection)
+          if (!colMap) {
+            colMap = new Map<string, DbRecordLike>()
+            childRowsByCollection.set(node.collection, colMap)
+          }
+          for (const item of items) {
+            const id = asString(item.id)
+            if (id) colMap.set(id, item)
+          }
+        } catch {
+          /* ignore collections that cannot filter by parentId */
+        }
+      }),
+    )
+
+    const nodesByCollection = new Map<string, RdNode[]>()
+    for (const node of nodes) {
+      const list = nodesByCollection.get(node.collection) ?? []
+      list.push(node)
+      nodesByCollection.set(node.collection, list)
+    }
+
+    for (const [collection, colNodes] of nodesByCollection.entries()) {
+      const childMap = childRowsByCollection.get(collection)
+      if (!childMap || childMap.size === 0) continue
+      aggregateContainerChildren(colNodes, [...childMap.values()], collection)
+    }
   }
 
   private async collectTagRecords(
@@ -1168,12 +1197,20 @@ export class CodeCivOrchestrator {
     kind: RdNodeKind,
   ): Promise<RawTaggedRecord[]> {
     if (!tagId) return []
+    const pageSize = 200
+    const maxPages = 5
+    const allItems: DbRecordLike[] = []
     try {
-      const res = await db.list('/tags', { tagId }, { limit: 300, offset: 0 })
-      const items = Array.isArray(res.items) ? res.items : []
-      return parseTaggedRows(items, tagId, kind)
+      for (let page = 0; page < maxPages; page++) {
+        const res = await db.list('/tags', { tagId }, { limit: pageSize, offset: page * pageSize })
+        const items = Array.isArray(res.items) ? res.items : []
+        if (items.length === 0) break
+        allItems.push(...items)
+        if (items.length < pageSize) break
+      }
+      return parseTaggedRows(allItems, tagId, kind)
     } catch {
-      return []
+      return allItems.length > 0 ? parseTaggedRows(allItems, tagId, kind) : []
     }
   }
 
@@ -1213,11 +1250,39 @@ export class CodeCivOrchestrator {
       })
     }
 
+    // Verify placed agents not present in the first page of /agents via direct db.read
+    // so newly created native Agents never disappear when /agents has > 100 entries.
+    const missingAgentIds = [
+      ...new Set(placedList.map((p) => p.agentId).filter((id) => Boolean(id) && !agentById.has(id))),
+    ]
+    if (missingAgentIds.length > 0) {
+      await Promise.all(
+        missingAgentIds.map(async (agentId) => {
+          try {
+            const res = await ctx.database.read(`/agents/${agentId}`)
+            if (res?.value) {
+              const row = res.value
+              const id = String(row.id ?? agentId).trim() || agentId
+              agentById.set(agentId, {
+                id,
+                title: asString(row.title) || asString(row.name) || id,
+                busy: Boolean(row.busy || row.running || row.status === 'running'),
+              })
+            }
+          } catch {
+            /* deleted or inaccessible agent */
+          }
+        }),
+      )
+    }
+
     const probeIds = [
       ...new Set(
         [...lockByAgent.values()]
           .map((e) => e.lock.agentId)
-          .filter((id) => Boolean(id) && id !== 'gate-runner' && busyAgents.has(id)),
+          .filter(
+            (id) => Boolean(id) && id !== 'gate-runner' && (busyAgents.has(id) || Boolean(agentById.get(id)?.busy)),
+          ),
       ),
     ]
     const telemetryByAgent = new Map<string, { toolName?: string; stepSummary?: string }>()
@@ -1329,7 +1394,7 @@ export class CodeCivOrchestrator {
       this.collectTagRecords(ctx.database, config.tags.gateTagId, 'quality_gate'),
     ])
 
-    const { liveRows, liveItemsByCollection } = await this.filterLiveRecords(ctx.database, [
+    const { liveRows, liveRecordById } = await this.filterLiveRecords(ctx.database, [
       ...domainRows,
       ...milestoneRows,
       ...workRows,
@@ -1346,20 +1411,8 @@ export class CodeCivOrchestrator {
       gateHistory: rt.gateHistory,
     })
 
-    // Aggregate parent-child container Pages from live /pages records (reusing already-fetched items)
-    const defaultCol = config.project.defaultCollection || '/pages'
-    let livePages = liveItemsByCollection.get(defaultCol) ?? liveItemsByCollection.get('/pages')
-    if (!livePages && graph.nodes.length > 0) {
-      try {
-        const pageRes = await ctx.database.list(defaultCol, undefined, { limit: 500, offset: 0 })
-        livePages = Array.isArray(pageRes.items) ? pageRes.items : []
-      } catch {
-        livePages = []
-      }
-    }
-    if (livePages && livePages.length > 0) {
-      aggregateContainerChildren(graph.nodes, livePages, defaultCol)
-    }
+    // Aggregate parent-child container Pages per live container node (immune to >200 page truncation)
+    await this.aggregateChildPages(ctx.database, graph.nodes, liveRecordById)
 
     const { tiles, districts, nodeCoords } = buildCivHexLayout(graph, config)
     const units = await this.buildUnits(ctx, config, rt, agents, busyAgents, tiles, nodeCoords, now)
@@ -1877,12 +1930,21 @@ export class CodeCivOrchestrator {
     return { ok: true, nodeId, title, entry }
   }
 
-  /** 创建或放置原生 BIU Agent 小人到任意 (q, r) 地块（自动升格为陆地并持久化）。 */
+  /** 创建或放置原生 BIU Agent 小人到任意 (q, r) 地块（自动升格为陆地并持久化；未指定 personaId 时触发职业盲盒摇人）。 */
   async createUnit(
     ctx: CivHostContext,
     req: CivCreateUnitRequest,
     wsIdArg?: string,
-  ): Promise<{ ok: true; unitId: string; agentId: string; title: string; role: CivUnitRole }> {
+  ): Promise<{
+    ok: true
+    unitId: string
+    agentId: string
+    title: string
+    role: CivUnitRole
+    personaId: string
+    propLabel: string
+    tagline: string
+  }> {
     const wsId = this.workspaceIdOf(wsIdArg)
     if (!CIV_ROLES.includes(req.role)) throw new Error('无效的角色类型 role')
     const coord: HexCoord = {
@@ -1892,11 +1954,24 @@ export class CodeCivOrchestrator {
 
     const persisted = await this.loadWorkspaceState(ctx.database, wsId)
     const config = persisted.config
-    const meta = CIV_UNIT_ROLE_META[req.role]
-    const persona = resolveGreatPerson(req.personaId, req.role)
-    const personaId = persona.id
+    const explicitPersonaId = asString(req.personaId)
+    let rolled: GreatPersonSpec
+    if (explicitPersonaId) {
+      rolled = resolveGreatPerson(explicitPersonaId, req.role)
+    } else {
+      const rolePool = getGreatPeopleByRole(req.role)
+      const placedPersonaIds = new Set(
+        (config.placedUnits ?? [])
+          .map((u) => u.personaId)
+          .filter((id): id is string => Boolean(id)),
+      )
+      const unplaced = rolePool.filter((p) => !placedPersonaIds.has(p.id))
+      const pool = unplaced.length > 0 ? unplaced : rolePool
+      rolled = pool[Math.floor(Math.random() * pool.length)] ?? resolveGreatPerson(undefined, req.role)
+    }
+    const personaId = rolled.id
     let agentId = asString(req.agentId)
-    let title = asString(req.title) || (req.personaId ? persona.name : INTERNAL_UNIT_PRESET[req.role].title)
+    let title = asString(req.title) || rolled.name
 
     if (agentId) {
       // 复用已有原生 BIU Agent
@@ -1913,9 +1988,7 @@ export class CodeCivOrchestrator {
       const record: Record<string, unknown> = {
         title,
         emoji: preset.emoji,
-        systemPrompt: req.personaId
-          ? persona.systemPrompt
-          : config.units[req.role].prompt || persona.systemPrompt || meta.defaultPrompt,
+        systemPrompt: rolled.systemPrompt,
       }
       if (config.project.cwd) {
         record.projectPath = config.project.cwd
@@ -1948,7 +2021,16 @@ export class CodeCivOrchestrator {
       text: `${INTERNAL_UNIT_PRESET[req.role].emoji} 已在 (${coord.q}, ${coord.r}) 放置 Agent「${title}」`,
     })
     ctx.http.broadcast?.('code-civ:state-changed', { wsId, reason: 'create-unit', agentId })
-    return { ok: true, unitId: `unit:${agentId}`, agentId, title, role: req.role }
+    return {
+      ok: true,
+      unitId: `unit:${agentId}`,
+      agentId,
+      title,
+      role: req.role,
+      personaId: rolled.id,
+      propLabel: rolled.propLabel,
+      tagline: rolled.tagline,
+    }
   }
 
   /** 将已放置的小人自由搬家到任意 (q, r) 地块（自动升格陆地）。 */

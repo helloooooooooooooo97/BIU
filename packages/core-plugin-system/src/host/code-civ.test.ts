@@ -1202,3 +1202,70 @@ test('6. Child Page Container Aggregation, Unpin (Keep Source Page), Snapshot Ar
     await env.cleanup()
   }
 })
+
+test('7. >200-Page Placement Regression & Blind-Box Great Person Gacha Roll', async () => {
+  const env = await mountPackedCodeCiv()
+  try {
+    const wsId = 'ws-regressions'
+    await callRoute(env.routes, 'GET /api/code-civ/state', { query: 'bootstrap=1', workspaceId: wsId })
+
+    // 1. Seed 210 extra dummy pages in /pages so newly created pages fall past the 200-item list clamp
+    const dummyItems = Array.from({ length: 210 }, (_, idx) => ({
+      title: `历史占位页面-${idx + 1}`,
+    }))
+    await env.db.create('/pages', dummyItems)
+
+    // Call POST /api/code-civ/nodes at { q: -6, r: 14 }
+    const farCoord: HexCoord = { q: -6, r: 14 }
+    const placeRes = await callRoute(env.routes, 'POST /api/code-civ/nodes', {
+      workspaceId: wsId,
+      body: {
+        kind: 'incident',
+        title: '远端落图回归校验',
+        coord: farCoord,
+        values: { 建筑样式: '堡垒', 状态: '待开始', 优先级: 'P1' },
+      },
+    })
+    assert.equal(placeRes.status, 200)
+    const createdNodeId = String(placeRes.body.nodeId)
+    assert.ok(createdNodeId.startsWith('/pages/'), `expected /pages/* nodeId, got ${createdNodeId}`)
+
+    const placedSnap = placeRes.body.state as CivWorldSnapshot
+    assert.ok(
+      placedSnap.graph.nodes.some((n) => n.id === createdNodeId),
+      `expected state.graph.nodes to contain newly created node ${createdNodeId} despite >200 pages in /pages`,
+    )
+    const farTile = placedSnap.tiles.find((t) => t.coord.q === -6 && t.coord.r === 14)
+    assert.ok(farTile, 'expected state.tiles to contain a tile at (-6, 14)')
+    assert.notEqual(farTile.biome, 'ocean', 'tile at (-6, 14) should be promoted to land, not ocean')
+    assert.notEqual(farTile.biome, 'fog', 'tile at (-6, 14) should be promoted to land, not fog')
+    assert.equal(farTile.nodeId, createdNodeId, 'tile at (-6, 14) should bind nodeId === createdNodeId')
+
+    // 2. Blind-box gacha roll: POST /api/code-civ/units without personaId for role 'fixer' (设计)
+    const gachaCoord: HexCoord = { q: 2, r: -1 }
+    const gachaRes = await callRoute(env.routes, 'POST /api/code-civ/units', {
+      workspaceId: wsId,
+      body: { role: 'fixer', coord: gachaCoord },
+    })
+    assert.equal(gachaRes.status, 200)
+    assert.equal(gachaRes.body.ok, true)
+    const designGreatPeople = new Set(['jony-ive', 'dieter-rams', 'don-norman', 'dylan-field', 'kenya-hara'])
+    const rolledPersonaId = String(gachaRes.body.personaId ?? '')
+    assert.ok(
+      designGreatPeople.has(rolledPersonaId),
+      `expected body.personaId to be one of the 5 Design Great People, got ${rolledPersonaId}`,
+    )
+    const rolledAgentId = String(gachaRes.body.agentId ?? '')
+    assert.ok(rolledAgentId, 'expected rolled agentId')
+
+    const gachaSnap = gachaRes.body.state as CivWorldSnapshot
+    const rolledUnit = gachaSnap.units.find(
+      (u) => u.agentId === rolledAgentId && u.personaId === rolledPersonaId,
+    )
+    assert.ok(rolledUnit, `expected state.units to contain rolled unit ${rolledAgentId} (${rolledPersonaId})`)
+    assert.equal(rolledUnit.role, 'fixer')
+    assert.deepEqual(rolledUnit.coord, gachaCoord)
+  } finally {
+    await env.cleanup()
+  }
+})

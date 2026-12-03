@@ -1,14 +1,10 @@
 /** 《文明：代码》简化版《文明 6》深海蓝与古铜金 HUD + 超轻量 WebGL2 六边形战略沙盘。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  BUILDING_STYLE_LABELS,
   BUILDING_STYLE_META,
-  BUILDING_STYLE_ROLE,
   CIV_COMMON_STATUS_ENUM,
-  CIV_ROLES,
+  CIV_DEFAULT_BUILDING_STYLE_BY_KIND,
   CIV_UNIT_ROLE_META,
-  DEFAULT_INCIDENT_STATES,
-  DEFAULT_MILESTONE_STATES,
   DEFAULT_WORK_STATES,
   DISTRICT_PALETTE,
   ROLE_BUILDING_STYLE,
@@ -26,7 +22,6 @@ import {
   type CivUnitRole,
   type CivViewFilter,
   type CivWorldSnapshot,
-  type DistrictColorKey,
   type HexCoord,
   type RdNode,
   type RdNodeKind,
@@ -34,10 +29,7 @@ import {
 } from '../shared/types.ts'
 import {
   WONDER_BUILDING_META,
-  getDefaultGreatPerson,
-  getGreatPeopleByRole,
   resolveGreatPerson,
-  type GreatPersonSpec,
 } from '../shared/great-people.ts'
 import {
   applyCivStarterPreset,
@@ -88,6 +80,10 @@ const KIND_LABEL: Record<RdNodeKind, string> = {
   quality_gate: '测试',
   milestone: '项目',
 }
+
+/** 底部 Dock 与外观选择器的统一五维顺序：产品 / 设计 / 开发 / 测试 / 项目 */
+const DOCK_ROLE_ORDER: readonly CivUnitRole[] = ['scout', 'fixer', 'builder', 'qa', 'chronicler'] as const
+const WONDER_STYLE_ORDER: readonly BuildingStyleKey[] = ['dome', 'fortress', 'workshop', 'tower', 'academy'] as const
 
 /** 5 大超标签与奇观建筑夜间主题色（严格对齐 3D 沙盘地块与发光边框色） */
 const TAG_COLOR_BY_KIND: Record<RdNodeKind, string> = {
@@ -190,7 +186,7 @@ function getPrimaryCta(node: RdNode): PrimaryCta {
   }
   if (node.kind === 'quality_gate') {
     return {
-      label: '🛡️ 运行门禁',
+      label: '🛡️ 运行测试校验',
       tone: node.gate?.passed === false ? 'terracotta' : 'gold',
       request: { action: 'run-gate', targetNodeId: node.id, spawnIncidentOnFail: true },
     }
@@ -198,20 +194,20 @@ function getPrimaryCta(node: RdNode): PrimaryCta {
   if (node.kind === 'incident') {
     if (node.stage === 'verifying') {
       return {
-        label: '🛡️ 派 QA 验收',
+        label: '🛡️ 派测试验收',
         tone: 'gold',
         request: { action: 'verify', targetNodeId: node.id, role: 'qa' },
       }
     }
     if (node.stage === 'done') {
       return {
-        label: '📜 生成复盘',
+        label: '🧭 生成项目复盘',
         tone: 'cobalt',
         request: { action: 'chronicle', targetNodeId: node.id, role: 'chronicler' },
       }
     }
     return {
-      label: node.blockingIds.length > 0 ? '⚔️ 派修复解阻' : '⚔️ 派修复处理',
+      label: node.blockingIds.length > 0 ? '🎨 派设计解阻' : '🎨 派设计推进',
       tone: 'terracotta',
       request: { action: 'fix', targetNodeId: node.id, role: 'fixer' },
     }
@@ -219,20 +215,20 @@ function getPrimaryCta(node: RdNode): PrimaryCta {
   if (node.kind === 'work_item') {
     if (node.stage === 'verifying') {
       return {
-        label: '🛡️ 派 QA 验收',
+        label: '🛡️ 派测试验收',
         tone: 'gold',
         request: { action: 'verify', targetNodeId: node.id, role: 'qa' },
       }
     }
     if (node.stage === 'done') {
       return {
-        label: '📜 生成复盘',
+        label: '🧭 生成项目复盘',
         tone: 'cobalt',
         request: { action: 'chronicle', targetNodeId: node.id, role: 'chronicler' },
       }
     }
     return {
-      label: '🏗️ 派开发推进',
+      label: '⚙️ 派开发推进',
       tone: 'gold',
       request: { action: 'build', targetNodeId: node.id, role: 'builder' },
     }
@@ -240,19 +236,19 @@ function getPrimaryCta(node: RdNode): PrimaryCta {
   if (node.kind === 'milestone') {
     if (node.stage === 'done' || node.progress >= 1) {
       return {
-        label: '📜 生成复盘',
+        label: '🧭 生成项目复盘',
         tone: 'gold',
         request: { action: 'chronicle', targetNodeId: node.id, role: 'chronicler' },
       }
     }
     return {
-      label: '🔭 巡检里程碑',
+      label: '🧭 统筹项目进度',
       tone: 'cobalt',
       request: { action: 'scout', targetNodeId: node.id, role: 'scout' },
     }
   }
   return {
-    label: '🔭 巡检模块',
+    label: '🏛️ 派产品规划',
     tone: 'cobalt',
     request: { action: 'scout', targetNodeId: node.id, role: 'scout' },
   }
@@ -407,7 +403,7 @@ export function CivPanel() {
   // Freeform Dock placement, drag-to-map, relocation & pickables state
   type DockPlacePayload =
     | { kind: 'building'; style: BuildingStyleKey; label: string; emoji: string; accent: string }
-    | { kind: 'agent'; role: CivUnitRole; personaId?: string; label: string; emoji: string; accent: string }
+    | { kind: 'agent'; role: CivUnitRole; label: string; emoji: string; accent: string }
     | { kind: 'existing_page'; page: CivPickablePage; label: string; emoji: string; accent: string }
     | { kind: 'existing_agent'; agent: CivAgentSummary; role: CivUnitRole; label: string; emoji: string; accent: string }
 
@@ -418,7 +414,6 @@ export function CivPanel() {
   const [pendingPlace, setPendingPlace] = useState<DockPlacePayload | null>(null)
   const [relocating, setRelocating] = useState<RelocateTarget | null>(null)
   const [dockPopover, setDockPopover] = useState<'pages' | 'agents' | null>(null)
-  const [dockRosterRole, setDockRosterRole] = useState<CivUnitRole | null>(null)
   const [pickables, setPickables] = useState<{ pages: CivPickablePage[]; agents: CivAgentSummary[] }>({
     pages: [],
     agents: [],
@@ -436,7 +431,6 @@ export function CivPanel() {
   }>({ x: 0, y: 0, startX: 0, startY: 0, moved: false, coord: null })
   const dragGhostElRef = useRef<HTMLDivElement | null>(null)
   const dragGhostCoordElRef = useRef<HTMLSpanElement | null>(null)
-  const rosterPopoverElRef = useRef<HTMLDivElement | null>(null)
   const [confirmDeleteUnitId, setConfirmDeleteUnitId] = useState<string>('')
 
   const startDockDrag = useCallback(
@@ -966,7 +960,6 @@ export function CivPanel() {
         if (pendingPlace) setPendingPlace(null)
         else if (relocating) setRelocating(null)
         else if (dockPopover) setDockPopover(null)
-        else if (dockRosterRole) setDockRosterRole(null)
         else if (pickingTileForCreate) setPickingTileForCreate(false)
         else if (monitorOpen) setMonitorOpen(false)
         else if (createModalKind) {
@@ -984,7 +977,7 @@ export function CivPanel() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [pendingPlace, relocating, dockPopover, dockRosterRole, pickingTileForCreate, monitorOpen, createModalKind, configOpen])
+  }, [pendingPlace, relocating, dockPopover, pickingTileForCreate, monitorOpen, createModalKind, configOpen])
 
   // Dispatch helper
   const runDispatch = useCallback(
@@ -1252,7 +1245,6 @@ export function CivPanel() {
           }
           const styleLabel = BUILDING_STYLE_META[payload.style].label
           const wonderMeta = WONDER_BUILDING_META[payload.style]
-          const role = BUILDING_STYLE_ROLE[payload.style]
           const kindByStyle: Record<BuildingStyleKey, RdNodeKind> = {
             dome: 'domain',
             fortress: 'incident',
@@ -1274,7 +1266,10 @@ export function CivPanel() {
           else await refreshState(false)
           setSelectedUnitId('')
           setSelectedHexKey(targetKey)
-          showToast(`已在 (${coord.q}, ${coord.r}) 落成「${wonderMeta.wonderName}」（#${KIND_LABEL[kindByStyle[payload.style]]} · ${CIV_UNIT_ROLE_META[role].shortLabel}）`, 'good')
+          showToast(
+            `已在 (${coord.q}, ${coord.r}) 落成「${wonderMeta.wonderName}」（#${wonderMeta.professionLabel}）`,
+            'good',
+          )
         } else if (payload.kind === 'existing_page') {
           if (existingNode) {
             showToast(`地块 (${coord.q}, ${coord.r}) 已有建筑占用`, 'warn')
@@ -1293,16 +1288,16 @@ export function CivPanel() {
           showToast(`已将 Page「${payload.page.title}」放置到 (${coord.q}, ${coord.r})`, 'good')
         } else if (payload.kind === 'agent' || payload.kind === 'existing_agent') {
           const role = payload.role
-          const agentId = payload.kind === 'existing_agent' ? payload.agent.id : undefined
-          const personaId = payload.kind === 'agent' ? payload.personaId : undefined
-          const res = await createCivUnit({
-            role,
-            ...(agentId ? { agentId } : {}),
-            ...(personaId ? { personaId, title: payload.label } : {}),
-            coord,
-          })
+          const wonder = WONDER_BUILDING_META[ROLE_BUILDING_STYLE[role]]
+          const isBlindBox = payload.kind === 'agent'
+          const res = isBlindBox
+            ? await createCivUnit({ role, coord })
+            : await createCivUnit({ role, agentId: payload.agent.id, coord })
           if (res.state) setSnapshot(res.state)
           else await refreshState(false)
+
+          const rolledTitle = res.title || payload.label
+          const propLabel = (res as { propLabel?: string }).propLabel
 
           // If dropped directly onto an existing building -> immediately start renovating/working on it!
           if (existingNode && res.agentId) {
@@ -1325,16 +1320,26 @@ export function CivPanel() {
             if (disp.state) setSnapshot(disp.state)
             setSelectedUnitId(res.unitId || '')
             setSelectedHexKey(targetKey)
-            showToast(`已派「${res.title || payload.label}」直接开工翻修「${existingNode.title}」`, 'good', disp.sessionId)
+            showToast(
+              isBlindBox
+                ? `🎲 摇出了【${wonder.professionLabel}】${rolledTitle}！已立即开工翻修「${existingNode.title}」`
+                : `已派「${rolledTitle}」直接开工翻修「${existingNode.title}」`,
+              'good',
+              disp.sessionId,
+            )
           } else {
             setSelectedUnitId(res.unitId || '')
             setSelectedHexKey(targetKey)
-            showToast(`已在 (${coord.q}, ${coord.r}) 创建并放置原生 Agent「${res.title || payload.label}」`, 'good')
+            showToast(
+              isBlindBox
+                ? `🎲 摇出了【${wonder.professionLabel}】${rolledTitle}${propLabel ? `（道具：${propLabel}）` : ''}，已落地 (${coord.q}, ${coord.r})`
+                : `已在 (${coord.q}, ${coord.r}) 放置原生 Agent「${rolledTitle}」`,
+              'good',
+            )
           }
         }
         setPendingPlace(null)
         setDockPopover(null)
-        setDockRosterRole(null)
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), 'bad')
       } finally {
@@ -1345,7 +1350,6 @@ export function CivPanel() {
   )
 
   const openDockPopover = useCallback(async (kind: 'pages' | 'agents') => {
-    setDockRosterRole(null)
     setDockPopover((cur) => (cur === kind ? null : kind))
     try {
       const data = await fetchCivPickables()
@@ -1377,10 +1381,6 @@ export function CivPanel() {
     const clearDrag = () => {
       dragPreviewHexRef.current = ''
       dirtyRef.current = true
-      if (rosterPopoverElRef.current) {
-        rosterPopoverElRef.current.style.opacity = ''
-        rosterPopoverElRef.current.style.pointerEvents = ''
-      }
       setDockDrag(null)
     }
 
@@ -1410,10 +1410,6 @@ export function CivPanel() {
       if (coordEl) {
         coordEl.textContent = picked ? `(${picked.coord.q}, ${picked.coord.r})` : overCanvas ? '' : '松手取消'
       }
-      if (moved && rosterPopoverElRef.current) {
-        rosterPopoverElRef.current.style.opacity = '0.2'
-        rosterPopoverElRef.current.style.pointerEvents = 'none'
-      }
     }
 
     const onUp = (e: PointerEvent) => {
@@ -1433,7 +1429,6 @@ export function CivPanel() {
         setPendingPlace((cur) => (cur && cur.kind === payload.kind && cur.label === payload.label ? null : payload))
         setRelocating(null)
         setDockPopover(null)
-        setDockRosterRole(null)
       }
     }
 
@@ -1768,12 +1763,13 @@ export function CivPanel() {
       if (unit.state === 'idle') {
         const id = `alert:idle:${unit.unitId}`
         if (!dismissedAlertIds[id]) {
+          const wonder = WONDER_BUILDING_META[ROLE_BUILDING_STYLE[unit.role]]
           list.push({
             id,
             tone: 'info',
             icon: '⚡',
             title: unit.title,
-            sub: `${CIV_UNIT_ROLE_META[unit.role].shortLabel} 待命`,
+            sub: `${wonder.professionLabel}专家 待命`,
             unitId: unit.unitId,
             coord: unit.coord,
           })
@@ -2097,7 +2093,7 @@ export function CivPanel() {
         {/* Non-blocking Blank Map Hint Banner (100% open & freeform interactive map!) */}
         {!loading && !loadError && isEmptyWorld && !pendingPlace && !relocating ? (
           <div className="civ-mode-banner">
-            <span>🌉 硅谷湾区空白沙盘：从下方 Dock 拖拽或点击「产品/设计/开发/测试/项目」奇观建筑或伟人到任意格子开拓</span>
+            <span>🌉 硅谷湾区空白沙盘：从下方 Dock 拖拽或点击「产品/设计/开发/测试/项目」奇观建筑或盲盒专家到任意格子开拓</span>
             <button
               type="button"
               className="civ-mode-banner-btn"
@@ -2132,24 +2128,24 @@ export function CivPanel() {
           </div>
         ) : null}
 
-        {/* Left Collapsible Card: 模块总览 / 待办队列 */}
+        {/* Left Collapsible Card: 产品总览 / 待办队列 */}
         {snapshot && !isEmptyWorld ? (
           leftCollapsed ? (
             <button
               type="button"
               className="civ-left-pill"
               onClick={() => setLeftCollapsed(false)}
-              title="展开模块总览与待办队列"
+              title="展开产品总览与待办队列"
             >
-              <span>🏛️ 模块 ({snapshot.districts.length})</span>
+              <span>🏛️ 产品 ({snapshot.districts.length})</span>
               <span className="civ-era-dot">·</span>
               <span>待办 ({snapshot.turnQueue.length})</span>
               <span className="civ-chevron">▾</span>
             </button>
           ) : (
-            <aside className="civ-card civ-left-card" aria-label="模块总览与待办队列">
+            <aside className="civ-card civ-left-card" aria-label="产品总览与待办队列">
               <div className="civ-card-head">
-                <span className="civ-card-title">模块总览</span>
+                <span className="civ-card-title">产品总览</span>
                 <button
                   type="button"
                   className="civ-icon-btn"
@@ -2163,7 +2159,7 @@ export function CivPanel() {
 
               <div className="civ-district-list">
                 {snapshot.districts.length === 0 ? (
-                  <div className="civ-muted-empty">尚无 #模块 节点</div>
+                  <div className="civ-muted-empty">尚无 #产品 节点</div>
                 ) : (
                   snapshot.districts.map((dist) => {
                     const pal = DISTRICT_PALETTE[dist.color] ?? DISTRICT_PALETTE.cobalt
@@ -2296,8 +2292,6 @@ export function CivPanel() {
                 道具：{persona.propLabel} · {persona.tagline}
               </div>
 
-              <div className="civ-empty-tile-desc">{roleMeta.blurb}</div>
-
               {targetNode ? (
                 <div className="civ-relations">
                   <div className="civ-rel-row">
@@ -2335,9 +2329,9 @@ export function CivPanel() {
                   type="button"
                   className="civ-cta-btn is-tone-cobalt"
                   disabled={Boolean(busyAction)}
-                  onClick={() => void runDispatch({ action: 'scout', role: 'scout' }, '仓库巡检', selectedUnit.coord)}
+                  onClick={() => void runDispatch({ action: 'scout', role: 'scout' }, '产品规划巡检', selectedUnit.coord)}
                 >
-                  {busyAction === '仓库巡检' ? '正在派发 Agent…' : '🔭 立即执行仓库巡检'}
+                  {busyAction === '产品规划巡检' ? '正在派发 Agent…' : '🏛️ 立即执行产品巡检'}
                 </button>
               ) : matchingAction ? (
                 <button
@@ -2358,7 +2352,7 @@ export function CivPanel() {
                   className="civ-cta-btn is-tone-cobalt"
                   onClick={() => setConfigOpen(true)}
                 >
-                  ⚙️ 配置 {roleMeta.label} 绑定与指令
+                  ⚙️ 配置 {persona.professionLabel}专家 绑定与指令
                 </button>
               )}
 
@@ -2526,7 +2520,7 @@ export function CivPanel() {
             {selectedNode.kind === 'milestone' ? (
               <div className="civ-meta-box">
                 <div className="civ-progress-head">
-                  <span>里程碑进度</span>
+                  <span>项目进度</span>
                   <strong>{Math.round(selectedNode.progress * 100)}%</strong>
                 </div>
                 <div className="civ-progress-track">
@@ -2594,7 +2588,7 @@ export function CivPanel() {
                   <span className={`civ-telemetry-dot ${activeUnitOnSelected || selectedNode.busy ? 'is-live' : ''}`} />
                   <span className="civ-telemetry-text">
                     {activeUnitOnSelected
-                      ? `${CIV_UNIT_ROLE_META[activeUnitOnSelected.role].label} ${
+                      ? `${activeUnitOnSelected.title} ${
                           activeUnitOnSelected.telemetry?.stepSummary ||
                           activeUnitOnSelected.telemetry?.toolName ||
                           '正在执行'
@@ -2660,52 +2654,32 @@ export function CivPanel() {
             {/* Appearance Customization (Building Style & Tile Color -> Synced to BIU Super-Tag) */}
             <div className="civ-appearance-box">
               <div className="civ-appearance-row">
-                <span className="civ-quick-label">
-                  {selectedNode.kind === 'milestone' ? '地标样式' : '建筑样式'}
-                </span>
+                <span className="civ-quick-label">建筑样式</span>
                 <div className="civ-quick-pills">
-                  {selectedNode.kind === 'milestone'
-                    ? (
-                        [
-                          ['obelisk', '尖碑'],
-                          ['temple', '圣殿'],
-                          ['lighthouse', '灯塔'],
-                        ] as const
-                      ).map(([key, label]) => {
-                        const isCur = (selectedNode.wonderStyle ?? 'obelisk') === key
-                        return (
-                          <button
-                            key={key}
-                            type="button"
-                            className={`civ-quick-pill ${isCur ? 'is-current' : ''}`}
-                            disabled={isCur || Boolean(busyAction)}
-                            onClick={() =>
-                              void handleAppearanceUpdate(selectedNode, { 奇观形态: label }, `地标样式（${label}）`)
-                            }
-                          >
-                            {label}
-                          </button>
-                        )
-                      })
-                    : BUILDING_STYLE_LABELS.map((label) => {
-                        const curLabel = selectedNode.buildingStyle
-                          ? BUILDING_STYLE_META[selectedNode.buildingStyle].label
-                          : ''
-                        const isCur = curLabel === label
-                        return (
-                          <button
-                            key={label}
-                            type="button"
-                            className={`civ-quick-pill ${isCur ? 'is-current' : ''}`}
-                            disabled={isCur || Boolean(busyAction)}
-                            onClick={() =>
-                              void handleAppearanceUpdate(selectedNode, { 建筑样式: label }, `建筑样式（${label}）`)
-                            }
-                          >
-                            {label}
-                          </button>
-                        )
-                      })}
+                  {WONDER_STYLE_ORDER.map((styleKey) => {
+                    const wonder = WONDER_BUILDING_META[styleKey]
+                    const styleLabel = BUILDING_STYLE_META[styleKey].label
+                    const curStyle =
+                      selectedNode.buildingStyle ?? CIV_DEFAULT_BUILDING_STYLE_BY_KIND[selectedNode.kind]
+                    const isCur = curStyle === styleKey
+                    return (
+                      <button
+                        key={styleKey}
+                        type="button"
+                        className={`civ-quick-pill ${isCur ? 'is-current' : ''}`}
+                        disabled={isCur || Boolean(busyAction)}
+                        onClick={() =>
+                          void handleAppearanceUpdate(
+                            selectedNode,
+                            { 建筑样式: styleLabel },
+                            `建筑样式（${wonder.wonderName}）`,
+                          )
+                        }
+                      >
+                        {wonder.wonderName}
+                      </button>
+                    )
+                  })}
                 </div>
               </div>
 
@@ -2740,32 +2714,6 @@ export function CivPanel() {
                   })}
                 </div>
               </div>
-
-              {selectedNode.kind === 'domain' ? (
-                <div className="civ-appearance-row">
-                  <span className="civ-quick-label">模块色系</span>
-                  <div className="civ-color-swatch-row">
-                    {(Object.keys(DISTRICT_PALETTE) as DistrictColorKey[]).map((key) => {
-                      const pal = DISTRICT_PALETTE[key]
-                      const isCur = (selectedNode.districtColor ?? 'cobalt') === key
-                      return (
-                        <button
-                          key={key}
-                          type="button"
-                          className={`civ-color-swatch ${isCur ? 'is-active' : ''}`}
-                          disabled={isCur || Boolean(busyAction)}
-                          onClick={() =>
-                            void handleAppearanceUpdate(selectedNode, { 城区色系: pal.label }, `模块色系（${pal.label}）`)
-                          }
-                        >
-                          <span className="civ-color-swatch-dot" style={{ background: pal.badge }} />
-                          <span>{pal.label}</span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                </div>
-              ) : null}
             </div>
 
             {/* Child Pages Container (原生 parentId 子 Page 树) */}
@@ -3017,73 +2965,12 @@ export function CivPanel() {
                   )}
                 </div>
               </div>
-            ) : dockRosterRole ? (() => {
-              const roleMeta = CIV_UNIT_ROLE_META[dockRosterRole]
-              const wonderMeta = WONDER_BUILDING_META[ROLE_BUILDING_STYLE[dockRosterRole]]
-              const rosterPeople: GreatPersonSpec[] = getGreatPeopleByRole(dockRosterRole)
-              return (
-                <div
-                  ref={rosterPopoverElRef}
-                  className="civ-dock-popover civ-dock-roster-popover"
-                >
-                  <div className="civ-dock-popover-head">
-                    <span>
-                      {roleMeta.emoji} {wonderMeta.professionLabel} · {wonderMeta.wonderName}（选择专家）
-                    </span>
-                    <button type="button" className="civ-icon-btn" onClick={() => setDockRosterRole(null)}>
-                      ✕
-                    </button>
-                  </div>
-                  <div className="civ-dock-popover-list">
-                    {rosterPeople.map((gp) => {
-                      const accent = gp.visual.accentColor || ROLE_MOTIF_COLOR[gp.role].light
-                      const profAccent = wonderMeta.flagColor || ROLE_MOTIF_COLOR[gp.role].light
-                      const payload: DockPlacePayload = {
-                        kind: 'agent',
-                        role: gp.role,
-                        personaId: gp.id,
-                        label: gp.name,
-                        emoji: roleMeta.emoji,
-                        accent,
-                      }
-                      const isActive = pendingPlace?.kind === 'agent' && pendingPlace.personaId === gp.id
-                      return (
-                        <button
-                          key={gp.id}
-                          type="button"
-                          className={`civ-dock-popover-item civ-dock-roster-item ${isActive ? 'is-active' : ''}`}
-                          title={`拖拽或点击放置「${gp.name}」（${gp.propLabel}）`}
-                          onPointerDown={(e) => startDockDrag(payload, e)}
-                        >
-                          <div className="civ-dock-roster-top">
-                            <span className="civ-dock-roster-name-wrap">
-                              <span className="civ-dock-dot" style={{ background: accent }} />
-                              <span
-                                className="civ-dock-prof-pill"
-                                style={{
-                                  borderColor: `${profAccent}aa`,
-                                  background: `${profAccent}30`,
-                                }}
-                              >
-                                {gp.professionLabel}
-                              </span>
-                              <span className="civ-dock-roster-name">{gp.name}</span>
-                            </span>
-                            <span className="civ-dock-roster-prop">{gp.propLabel}</span>
-                          </div>
-                          <div className="civ-dock-roster-tagline">{gp.tagline}</div>
-                        </button>
-                      )
-                    })}
-                  </div>
-                </div>
-              )
-            })() : null}
+            ) : null}
 
             <div className="civ-dock-bar">
               <div className="civ-dock-group">
                 <span className="civ-dock-group-label">建筑</span>
-                {CIV_ROLES.map((role) => {
+                {DOCK_ROLE_ORDER.map((role) => {
                   const style = ROLE_BUILDING_STYLE[role]
                   const wonderMeta = WONDER_BUILDING_META[style]
                   const roleMeta = CIV_UNIT_ROLE_META[role]
@@ -3101,7 +2988,7 @@ export function CivPanel() {
                       key={style}
                       type="button"
                       className={`civ-dock-item ${isActive ? 'is-active' : ''}`}
-                      title={`拖拽或点击放置「${wonderMeta.wonderName} · ${wonderMeta.subtitle}」（1:1 关联${wonderMeta.professionLabel}）`}
+                      title={`拖拽或点击放置「${wonderMeta.wonderName} · ${wonderMeta.subtitle}」（1:1 关联 #${wonderMeta.professionLabel}）`}
                       onPointerDown={(e) => startDockDrag(payload, e)}
                     >
                       <span
@@ -3131,57 +3018,36 @@ export function CivPanel() {
 
               <div className="civ-dock-group">
                 <span className="civ-dock-group-label">专家</span>
-                {CIV_ROLES.map((role) => {
-                  const roleMeta = CIV_UNIT_ROLE_META[role]
-                  const wonderMeta = WONDER_BUILDING_META[ROLE_BUILDING_STYLE[role]]
-                  const flagship = getDefaultGreatPerson(role)
-                  const profAccent = wonderMeta.flagColor || ROLE_MOTIF_COLOR[role].light
-                  const accent = flagship.visual.accentColor || profAccent
+                {DOCK_ROLE_ORDER.map((role) => {
+                  const wonder = WONDER_BUILDING_META[ROLE_BUILDING_STYLE[role]]
+                  const profAccent = wonder.flagColor || ROLE_MOTIF_COLOR[role].light
                   const payload: DockPlacePayload = {
                     kind: 'agent',
                     role,
-                    personaId: flagship.id,
-                    label: flagship.name,
-                    emoji: roleMeta.emoji,
-                    accent,
+                    label: `盲盒·${wonder.professionLabel}`,
+                    emoji: '🎲',
+                    accent: profAccent,
                   }
-                  const isActive =
-                    pendingPlace?.kind === 'agent' &&
-                    pendingPlace.role === role &&
-                    (!pendingPlace.personaId || pendingPlace.personaId === flagship.id)
-                  const isRosterOpen = dockRosterRole === role
+                  const isActive = pendingPlace?.kind === 'agent' && pendingPlace.role === role
                   return (
-                    <div key={role} className="civ-dock-split">
-                      <button
-                        type="button"
-                        className={`civ-dock-item civ-dock-split-main ${isActive ? 'is-active' : ''}`}
-                        title={`拖拽或点击放置「${flagship.name}」（${flagship.professionLabel} · ${flagship.tagline}）；拖到建筑上立即开工`}
-                        onPointerDown={(e) => startDockDrag(payload, e)}
-                      >
-                        <span
-                          className="civ-dock-prof-pill"
-                          style={{
-                            borderColor: `${profAccent}aa`,
-                            background: `${profAccent}30`,
-                          }}
-                        >
-                          {flagship.professionLabel}
-                        </span>
-                        <span className="civ-dock-item-name">{flagship.name}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`civ-dock-caret ${isRosterOpen ? 'is-active' : ''}`}
-                        aria-label={`展开${flagship.professionLabel}专家库`}
-                        title={`展开全部 5 位${flagship.professionLabel}专家`}
-                        onClick={() => {
-                          setDockPopover(null)
-                          setDockRosterRole((cur) => (cur === role ? null : role))
-                        }}
-                      >
-                        ▾
-                      </button>
-                    </div>
+                    <button
+                      key={role}
+                      type="button"
+                      className={`civ-dock-item ${isActive ? 'is-active' : ''}`}
+                      style={
+                        !isActive
+                          ? {
+                              borderColor: `${profAccent}88`,
+                              background: `${profAccent}1f`,
+                            }
+                          : undefined
+                      }
+                      title={`拖拽或点击盲盒招募【${wonder.professionLabel}】专家（随机摇出 1 位隐藏伟人）；拖到建筑上直接开工`}
+                      onPointerDown={(e) => startDockDrag(payload, e)}
+                    >
+                      <span className="civ-dock-emoji">🎲</span>
+                      <span className="civ-dock-item-name">{wonder.professionLabel}</span>
+                    </button>
                   )
                 })}
                 <button
