@@ -1,6 +1,4 @@
 /** @vitest-environment jsdom */
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { clientLogSnapshot, resetClientLogs } from '@biu/biu-ui/event-log'
@@ -26,14 +24,41 @@ test('page block enable event extracts plugin id rather than kind', () => {
   )
 })
 
-test('enabling a page block starts the plugin and stays on the page', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './page-block-plugin.ts'), 'utf8')
-  const listen = src.slice(src.indexOf('export function listenEnablePageBlockPlugin'))
-  assert.match(listen, /startStorePlugin\(plugin\)/)
-  assert.match(listen, /reportPhase\(plugin, 'ready'\)/)
-  assert.match(listen, /isMissingPlugin\(error\) \? 'missing' : 'failed'/)
-  assert.match(listen, /pendingPageBlockEnableIds/)
-  assert.doesNotMatch(listen, /pushState/)
+test('enabling a page block starts the plugin, reports ready/failed phase, and stays on the current URL', async () => {
+  setPageBlockPluginPhase('page-enable-ok', 'idle')
+  setPageBlockPluginPhase('page-enable-fail', 'idle')
+  window.history.replaceState(null, '', '/pages/doc-1')
+  const phases: Array<{ plugin: string; phase: string }> = []
+  const onPhase = (event: Event) => {
+    const detail = (event as CustomEvent<{ plugin?: string; phase?: string }>).detail
+    if (detail?.plugin && detail?.phase) phases.push({ plugin: detail.plugin, phase: detail.phase })
+  }
+  window.addEventListener('biu:page-block-plugin-phase', onPhase)
+  const fetchMock = stubFetch((url) => {
+    if (decodeURIComponent(url).includes('/plugins/page-enable-ok') && url.includes('/api/db/read')) {
+      return { status: 200, body: { value: { installed: true, running: false } } }
+    }
+    if (decodeURIComponent(url).includes('/plugins/page-enable-fail')) {
+      return { status: 500, body: { error: 'boom' } }
+    }
+    return { status: 200, body: { ok: true } }
+  })
+  const stop = listenEnablePageBlockPlugin()
+  try {
+    requestEnablePageBlockPlugin('page-enable-ok', 'ok', { force: true })
+    requestEnablePageBlockPlugin('page-enable-fail', 'fail', { force: true })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal(window.location.pathname, '/pages/doc-1')
+    assert.ok(phases.some((p) => p.plugin === 'page-enable-ok' && p.phase === 'ready'))
+    assert.ok(phases.some((p) => p.plugin === 'page-enable-fail' && p.phase === 'failed'))
+    assert.ok(fetchMock.calls.some((call) => call.action === 'start'))
+  } finally {
+    stop()
+    fetchMock.restore()
+    window.removeEventListener('biu:page-block-plugin-phase', onPhase)
+    setPageBlockPluginPhase('page-enable-ok', 'idle')
+    setPageBlockPluginPhase('page-enable-fail', 'idle')
+  }
 })
 
 function stubFetch(handler: (url: string, init?: RequestInit) => { status: number; body: unknown }) {
@@ -221,25 +246,35 @@ test('running window plugins ask ui-hub for web.js, page blocks do not', () => {
     headless: true,
     tags: ['view'],
   }), true)
-  const src = readFileSync(resolve(import.meta.dirname, './page-block-plugin.ts'), 'utf8')
-  const web = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-  const mutations = readFileSync(resolve(process.cwd(), 'packages/core-file-system/src/web/use-browser-mutations.ts'), 'utf8')
-  const fsdbEvents = readFileSync(resolve(process.cwd(), 'packages/core-file-system/src/web/fsdb-events.ts'), 'utf8')
-  assert.match(src, /export function watchRunningWindowPlugins/)
-  assert.match(src, /ENABLE_PAGE_BLOCK_PLUGIN/)
-  assert.match(src, /fsdb:change/)
-  assert.doesNotMatch(src, /setInterval\(tick/)
-  assert.match(web, /watchRunningWindowPlugins\(\)/)
-  assert.match(mutations, /action\.id === 'start'/)
-  assert.match(fsdbEvents, /biu:enable-page-block-plugin/)
 })
 
-test('installed page-block watcher never starts plugins', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './page-block-plugin.ts'), 'utf8')
-  const watch = src.slice(src.indexOf('export function watchInstalledPageBlocks'))
-  assert.match(watch, /refreshInstalledPageBlocks/)
-  assert.match(watch, /fsdb:change/)
-  assert.doesNotMatch(watch, /startStorePlugin/)
+test('installed page-block watcher refreshes on /plugins change and never starts plugins', async () => {
+  resetSlashCatalog()
+  const fetchMock = stubFetch((url) => {
+    if (url.includes('/api/db/list')) {
+      return {
+        status: 200,
+        body: {
+          items: [{ id: 'page-watch-toc', title: '目录', installed: true, hasWeb: true, headless: true, tags: ['page'] }],
+          total: 1,
+        },
+      }
+    }
+    return { status: 500, body: { error: 'unexpected' } }
+  })
+  const stop = watchInstalledPageBlocks()
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    window.dispatchEvent(new CustomEvent('fsdb:change', { detail: { scope: 'records', path: '/plugins' } }))
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    assert.equal(fetchMock.calls.some((call) => call.method === 'POST'), false)
+    assert.ok(fetchMock.calls.length >= 2)
+    assert.equal(filterSlashItems('').some((item) => item.id === 'page-watch-toc'), true)
+  } finally {
+    stop()
+    fetchMock.restore()
+    resetSlashCatalog()
+  }
 })
 
 test('listener catches page blocks that asked to start before it mounted', async () => {

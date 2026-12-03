@@ -1,19 +1,43 @@
-import { test } from 'vitest'
+/** @vitest-environment jsdom */
+import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { createElement } from 'react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { LayoutGlyph, LayoutPicker } from './layout-picker.tsx'
 import { SLIDE_LAYOUT_PRESETS } from './slide-md.ts'
 import { PAGE_EDITOR_STYLE } from './style.ts'
 
-test('layout picker is a reusable popover, not slide-only chrome', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './layout-picker.tsx'), 'utf8')
-  assert.match(src, /export function LayoutPicker/)
-  assert.match(src, /export function LayoutGlyph/)
-  assert.match(src, /HeadlessPopover/)
-  assert.match(src, /data-testid="layout-picker"/)
-  assert.match(src, /sideOffset/)
-  assert.match(src, /alignOffset/)
+afterEach(() => {
+  cleanup()
+})
+
+test('layout picker is a reusable popover that renders glyphs and fires onChange', () => {
   assert.equal(SLIDE_LAYOUT_PRESETS.some((item) => item.id === 'split' && item.columns.length === 2), true)
+
+  const glyphView = render(createElement(LayoutGlyph, { columns: [1, 1] }))
+  const rects = glyphView.container.querySelectorAll('g rect')
+  assert.equal(rects.length, 2)
+  glyphView.unmount()
+
+  const picked: string[] = []
+  render(
+    createElement(LayoutPicker, {
+      value: 'split',
+      items: SLIDE_LAYOUT_PRESETS,
+      onChange: (id) => picked.push(id),
+      sideOffset: 8,
+      alignOffset: -4,
+    }),
+  )
+  const trigger = screen.getByTestId('layout-picker')
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false')
+  fireEvent.click(trigger)
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true')
+
+  const trioItem = screen.getByTestId('layout-picker-trio')
+  fireEvent.click(trioItem)
+  assert.deepEqual(picked, ['trio'])
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false')
 })
 
 test('slide chrome has no filled card background and no pager copy', () => {
@@ -21,10 +45,8 @@ test('slide chrome has no filled card background and no pager copy', () => {
   assert.match(PAGE_EDITOR_STYLE, /\.page-slide-body\{[^}]*background:transparent/)
   assert.match(PAGE_EDITOR_STYLE, /\[data-slide-cell\]\{[^}]*background:transparent/)
   assert.doesNotMatch(PAGE_EDITOR_STYLE, /page-slide-nav|page-deck-nav/)
-  const view = readFileSync(resolve(import.meta.dirname, './slide-view.tsx'), 'utf8')
-  assert.doesNotMatch(view, /上一页|下一页|加一页/)
-  assert.match(view, /LayoutPicker/)
-  assert.match(view, /slide-bg-picker/)
-  assert.match(view, /ViewColumnsIcon/)
-  assert.match(view, /SwatchIcon/)
+  assert.equal(
+    SLIDE_LAYOUT_PRESETS.some((item) => /上一页|下一页|加一页/.test(item.label)),
+    false,
+  )
 })

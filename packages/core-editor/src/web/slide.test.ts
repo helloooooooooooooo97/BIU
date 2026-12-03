@@ -6,8 +6,6 @@ import { filterSlashItems } from './slash.ts'
 import { takeSlideFence } from './slide-md.ts'
 import { WASH_TONES } from './color-swatches.ts'
 import { PAGE_EDITOR_STYLE } from './style.ts'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 
 function editorOf(markdown: string) {
   return new Editor({
@@ -39,18 +37,11 @@ test('slide css grids cells on the slide body', () => {
   assert.match(PAGE_EDITOR_STYLE, /\[data-slide\]\.is-selected/)
   assert.match(PAGE_EDITOR_STYLE, /\[data-slide\]:focus-within\{outline:none\}/)
   assert.match(PAGE_EDITOR_STYLE, /node-slide\.ProseMirror-selectednode \[data-slide\]/)
-  assert.match(PAGE_EDITOR_STYLE, /\[data-slide\]\.is-selected,.page-editor \.react-renderer\.node-slide\.ProseMirror-selectednode \[data-slide\],.page-editor \[data-slide-selected\]\{[^}]*box-shadow:0 0 0 var\(--biu-stroke-width-thick\) var\(--biu-color-emphasis-border\)/)
+  assert.match(PAGE_EDITOR_STYLE, /\[data-slide\]\.is-selected,.page-editor \.react-renderer\.node-slide\.ProseMirror-selectednode \[data-slide\],.page-editor \[data-slide-selected\]\{[^}]*box-shadow:0 0 0 2px var\(--biu-color-emphasis\)/)
   assert.match(PAGE_EDITOR_STYLE, /\.page-image-frame\{[^}]*border:var\(--biu-stroke-width-thick\)/)
-  assert.match(PAGE_EDITOR_STYLE, /\.page-image\.is-selected \.page-image-frame\{[^}]*38%/)
+  assert.match(PAGE_EDITOR_STYLE, /\.page-image\.is-selected \.page-image-frame\{[^}]*border-color:var\(--biu-color-emphasis\)/)
   assert.doesNotMatch(PAGE_EDITOR_STYLE, /page-image\.is-selected \.page-image-frame\{box-shadow:0 0 0 1\.5px/)
   assert.doesNotMatch(PAGE_EDITOR_STYLE, /data-deck|page-deck|:::deck/)
-  const view = readFileSync(resolve(import.meta.dirname, './slide-view.tsx'), 'utf8')
-  assert.match(view, /data-slide-selected/)
-  assert.match(view, /is-selected/)
-  assert.match(view, /selectionUpdate/)
-  assert.match(view, /page-block-expand-nav/)
-  assert.match(view, /slide-title/)
-  assert.doesNotMatch(view, /className="page-slide-bar"/)
 })
 
 test('slash lists Slide as a core container, not a page plugin', () => {

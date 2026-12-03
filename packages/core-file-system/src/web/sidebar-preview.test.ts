@@ -1,7 +1,5 @@
-import { test } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import {
   getPreviewTotal,
   nextPreviewLimit,
@@ -17,11 +15,17 @@ import {
   invalidatePreviewTotals,
   SIDEBAR_PREVIEW_PAGE,
   VIEW_PREVIEW_IDLE_MS,
+  whenListIdle,
   isPaintedListReady,
   markPaintedListReady,
   resetPaintedListReady,
   viewTotalKey,
 } from './sidebar-preview.ts'
+
+afterEach(() => {
+  vi.useRealTimers()
+  resetPaintedListReady()
+})
 
 test('record emoji keeps a short grapheme and clears empty', () => {
   assert.equal(normalizeRecordEmoji(' 🔥 '), '🔥')
@@ -100,13 +104,29 @@ test('sidebar preview does not refetch the currently painted view', () => {
   )
 })
 
-test('view preview waits past first paint so ready is not blocked', () => {
+test('whenListIdle waits for the full idleMs delay and can be cancelled before firing', () => {
+  vi.useFakeTimers()
+  markPaintedListReady()
   assert.equal(VIEW_PREVIEW_IDLE_MS, 800)
-  const src = readFileSync(resolve(import.meta.dirname, './sidebar-preview.ts'), 'utf8')
-  assert.doesNotMatch(src, /setTimeout\(run, 8000\)/)
-  assert.match(src, /setTimeout\(run, idleMs\)/)
-  assert.doesNotMatch(src, /Math.min\(400, idleMs\)/)
-  assert.doesNotMatch(src, /requestIdleCallback/)
+
+  let fired = 0
+  const cancel1 = whenListIdle(() => {
+    fired += 1
+  }, VIEW_PREVIEW_IDLE_MS)
+  vi.advanceTimersByTime(400)
+  assert.equal(fired, 0)
+  vi.advanceTimersByTime(400)
+  assert.equal(fired, 1)
+  cancel1()
+
+  let cancelledFired = 0
+  const cancel2 = whenListIdle(() => {
+    cancelledFired += 1
+  }, VIEW_PREVIEW_IDLE_MS)
+  vi.advanceTimersByTime(300)
+  cancel2()
+  vi.advanceTimersByTime(1000)
+  assert.equal(cancelledFired, 0)
 })
 
 test('sidebar preview waits until the painted list is marked ready', () => {

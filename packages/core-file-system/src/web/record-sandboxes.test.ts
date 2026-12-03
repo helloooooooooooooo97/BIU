@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { afterEach, test, vi } from 'vitest'
 import {
   applyRecordViewAssetChanged,
   peekRecordViewFile,
   putRecordViewFile,
+  readRecordViewFile,
   RecordViewFileConflictError,
   rememberRecordViewFile,
   resetRecordViewFileState,
@@ -13,15 +12,33 @@ import {
 
 afterEach(() => {
   applyRecordViewAssetChanged({ name: 'prop-view-note-a.jsx', etag: 'other' })
+  vi.unstubAllGlobals()
+  resetRecordViewFileState()
 })
 
-test('sandbox files use the shared db file route', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './record-sandboxes.ts'), 'utf8')
-  assert.match(src, /\/api\/db\/file/)
-  assert.doesNotMatch(src, /\/api\/tag\/file/)
-  assert.doesNotMatch(src, /\/api\/page\/file/)
-  assert.doesNotMatch(src, /TAGS_COLLECTION_PATH/)
-  assert.doesNotMatch(src, /PAGES_COLLECTION_PATH/)
+test('sandbox files read and write via the shared /api/db/file route across collections', async () => {
+  const urls: string[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      urls.push(String(input))
+      return new Response('export default function App(){return null}', {
+        status: 200,
+        headers: { etag: '"e1"' },
+      })
+    }),
+  )
+
+  await readRecordViewFile('/pages', 'p1', 'view-a.jsx', '')
+  await putRecordViewFile('/tags', 't1', 'prop-a.jsx', 'export default () => null', 'text/plain; charset=utf-8')
+  await readRecordViewFile('/notes', 'n1', 'view-n.jsx', '')
+
+  assert.equal(urls.length, 3)
+  for (const url of urls) {
+    assert.match(url, /\/api\/db\/file/)
+    assert.doesNotMatch(url, /\/api\/tag\/file/)
+    assert.doesNotMatch(url, /\/api\/page\/file/)
+  }
 })
 
 test('agent asset-changed drops cached property sandbox jsx', () => {
@@ -64,6 +81,4 @@ test('putRecordViewFile throws RecordViewFileConflictError when onConflict is th
     () => putRecordViewFile('/notes', 'n1', 'data.json', '{"a":2}', 'application/json', { onConflict: 'throw' }),
     (err: unknown) => err instanceof RecordViewFileConflictError && err.status === 409 && err.etag === 'etag-new',
   )
-  vi.unstubAllGlobals()
-  resetRecordViewFileState()
 })

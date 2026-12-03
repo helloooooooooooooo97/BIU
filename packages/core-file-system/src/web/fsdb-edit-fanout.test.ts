@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import {
@@ -57,12 +55,20 @@ test('editing one record does not reload other records of the same table', () =>
   assert.deepEqual(createdRow, { legacy: 8, sameTable: 8, listReload: 8 })
 })
 
-test('record edits emit the record path and list reload ignores it', () => {
-  const browser = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
-  const inspector = readFileSync(resolve(import.meta.dirname, './inspector-database.tsx'), 'utf8')
-  assert.match(browser, /fsdbRecordChangeReloadsList\(change, dataPathRef\.current\)/)
-  assert.match(browser, /announceListChange\(true, path\)/)
-  assert.match(inspector, /fsdbChangeHitsPane\(change, collectionPath, recordId\)/)
-  assert.match(inspector, /useViewTick\(tabCollection, tabRecordId \?\? ''\)/)
-  assert.match(inspector, /useViewTick\(currentPath, recordId \?\? ''\)/)
+test('record-scoped changes target only the matching pane and do not trigger collection list reloads', () => {
+  const singleRecordEdit = parseFsdbChange(
+    new CustomEvent('fsdb:change', { detail: { scope: 'records', path: '/pages/p1' } }),
+  )
+  assert.equal(fsdbRecordChangeReloadsList(singleRecordEdit, '/pages'), false)
+  assert.equal(fsdbChangeHitsPane(singleRecordEdit, '/pages', 'p1'), true)
+  assert.equal(fsdbChangeHitsPane(singleRecordEdit, '/pages', 'p2'), false)
+  assert.equal(fsdbChangeHitsPane(singleRecordEdit, '/notes', 'n1'), false)
+  assert.equal(fsdbChangeHitsCollection(singleRecordEdit, '/notes'), false)
+
+  const collectionWideChange = parseFsdbChange(
+    new CustomEvent('fsdb:change', { detail: { scope: 'records', path: '/pages' } }),
+  )
+  assert.equal(fsdbRecordChangeReloadsList(collectionWideChange, '/pages'), true)
+  assert.equal(fsdbRecordChangeReloadsList(collectionWideChange, '/notes'), false)
+  assert.equal(fsdbChangeHitsPane(collectionWideChange, '/pages', 'p1'), true)
 })

@@ -1,9 +1,8 @@
 import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { uniqueViewName } from '@biu/type-file-system/record-views'
 import { getRecordViewCatalog, hydrateRecordViewCatalog, patchRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
+import { listViewCatalogOptions } from '@biu/core-file-system/view-catalog'
 import {
   applyRecordViewAssetChanged,
   peekRecordViewFile,
@@ -60,14 +59,16 @@ test('hydrate does not wipe a live catalog with an empty seed', () => {
   assert.equal(getRecordViewCatalog('/pages', 'p-keep').views[0]?.id, 'need')
 })
 
-test('unique view names match table copy numbering', () => {
+test('unique view names match table copy numbering and catalog options expose custom views', () => {
   assert.equal(uniqueViewName('官网 副本', []), '官网 副本')
   assert.equal(uniqueViewName('官网 副本', ['官网 副本']), '官网 副本 2')
   assert.equal(uniqueViewName('官网 副本', ['官网 副本', '官网 副本 2']), '官网 副本 3')
-  const catalog = readFileSync(resolve(import.meta.dirname, '../../../core-file-system/src/web/view-catalog.ts'), 'utf8')
-  assert.match(catalog, /createRecordSandboxView/)
-  assert.match(catalog, /fieldKey: key/)
-  assert.doesNotMatch(catalog, /Date\.now\(\)/)
+
+  patchRecordViewCatalog('/pages', 'p-opts', {
+    views: [{ id: 'site1', name: '官网', kind: 'sandbox', file: 'site1.jsx', dataFile: 'site1.json' }],
+  })
+  const options = listViewCatalogOptions('/pages', { id: 'p-opts' }, 'views')
+  assert.equal(options.some((opt) => opt.id === 'site1' && opt.name === '官网' && !opt.builtin), true)
 })
 
 test('readRecordViewFile uses memory and does not GET again after a 404', async () => {

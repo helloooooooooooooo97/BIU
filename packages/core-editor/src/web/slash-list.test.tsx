@@ -2,8 +2,6 @@ import { createRef } from 'react'
 import { act, render } from '@testing-library/react'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { PAGE_EDITOR_STYLE } from './style.ts'
 import { scrollMenuChild, SlashList } from './slash-list.tsx'
 import { SLASH_ITEMS } from './slash.ts'
@@ -100,10 +98,38 @@ test('failed slash item shows a plugin log link that does not insert', () => {
   }
 })
 
-test('slash list uses svg icons for built-in and block items', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './slash-list.tsx'), 'utf8')
-  for (const id of ['bullet', 'ordered', 'quote', 'code', 'divider', 'image', 'slide', 'table', 'database', 'excalidraw', 'html', 'video', 'browser', 'run', 'sandbox']) {
-    assert.match(src, new RegExp(`id === '${id}'`), `slash icon for ${id}`)
+test('slash list renders 16x16 svg icons for built-in and block items', () => {
+  const base = SLASH_ITEMS[0]!
+  const ids = [
+    'bullet',
+    'ordered',
+    'quote',
+    'code',
+    'divider',
+    'image',
+    'slide',
+    'table',
+    'database',
+    'excalidraw',
+    'html',
+    'video',
+    'browser',
+    'run',
+    'sandbox',
+  ]
+  const items = ids.map((id) => ({
+    ...base,
+    id,
+    label: id,
+    blockType: 'basic',
+    blockTypeLabel: '基础模块',
+  }))
+  const { container } = render(<SlashList items={items} command={() => undefined} />)
+  const icons = Array.from(container.querySelectorAll('.page-slash-icon'))
+  assert.equal(icons.length, ids.length)
+  for (let i = 0; i < ids.length; i += 1) {
+    const svg = icons[i]?.querySelector('svg')
+    assert.ok(svg, `slash icon for ${ids[i]} should render an svg`)
+    assert.equal(svg.getAttribute('viewBox'), '0 0 16 16', `slash icon for ${ids[i]} should use 16x16 viewBox`)
   }
-  assert.match(src, /viewBox="0 0 16 16"/)
 })

@@ -1,31 +1,22 @@
-import { test } from 'vitest'
+/** @vitest-environment jsdom */
+import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { createElement } from 'react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { UserGroupIcon, UsersIcon } from '@heroicons/react/16/solid'
 import { emptyFilterGroup } from '../query-logic.ts'
 import { paintCollectionViews } from './collection-nav.ts'
 import { rankListedViews, type SavedView } from './saved-view.ts'
 import { createBrowserViewCrud } from './use-browser-view-crud.ts'
-import { viewScopeMeta } from './view-order-menu.tsx'
+import { ViewOrderMenu, viewScopeMeta, ViewStatusBadge } from './view-order-menu.tsx'
 import { applyUserViewOrder, getViewOrder, persistViewOrderForPath, rememberViews } from './view-storage.ts'
+
+afterEach(() => {
+  cleanup()
+})
 
 test('persistViewOrder stores per-user viewOrder in workspace prefs without mutating shared saved-views', async () => {
   const path = '/pages-behavior-reorder'
-  const mem: Record<string, string> = {}
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true,
-    value: {
-      getItem: (key: string) => mem[key] ?? null,
-      setItem: (key: string, value: string) => { mem[key] = value },
-      removeItem: (key: string) => { delete mem[key] },
-    },
-  })
-  const prevWin = (globalThis as Record<string, unknown>).window
-  if (!prevWin) {
-    ;(globalThis as Record<string, unknown>).window = { dispatchEvent: () => true }
-  }
-
   const v1: SavedView = { id: 'v1', name: '全部页面', mode: 'table', locked: true, sortField: 'title', sortDir: 'asc', filters: {}, columns: ['title'], rank: 0 }
   const v2: SavedView = { id: 'v2', name: '二', mode: 'table', sortField: 'title', sortDir: 'asc', filters: {}, columns: ['title'], rank: 1 }
   const v3: SavedView = { id: 'v3', name: '三', mode: 'table', sortField: 'title', sortDir: 'asc', filters: {}, columns: ['title'], rank: 2 }
@@ -104,25 +95,10 @@ test('persistViewOrder stores per-user viewOrder in workspace prefs without muta
   } finally {
     persistViewOrderForPath(path, [], { remote: false })
     globalThis.fetch = prevFetch
-    if (!prevWin) delete (globalThis as Record<string, unknown>).window
   }
 })
 
-test('DragOverlay in popover menus portals to document.body and ViewOrderMenu overlay preserves row icons', () => {
-  const orderMenu = readFileSync(resolve(import.meta.dirname, './view-order-menu.tsx'), 'utf8')
-  const queryMenus = readFileSync(resolve(import.meta.dirname, './query-menus.tsx'), 'utf8')
-  const columnMenu = readFileSync(resolve(import.meta.dirname, './column-order-menu.tsx'), 'utf8')
-  for (const [name, src] of [
-    ['view-order-menu.tsx', orderMenu],
-    ['query-menus.tsx', queryMenus],
-    ['column-order-menu.tsx', columnMenu],
-  ] as const) {
-    assert.match(src, /createPortal\([\s\S]*?<DragOverlay zIndex=\{overlayZ\(OVERLAY_Z\.drag\)\}[\s\S]*?document\.body/, `${name} should portal DragOverlay to document.body above popover layers`)
-  }
-  assert.match(orderMenu, /<DragOverlay[\s\S]*?onToggleLock=\{onToggleLock \? \(\) => undefined : undefined\}[\s\S]*?canRemove=\{canRemove && canDeleteSavedView\(active\) && canRemoveCollectionView\(views, active\)\}/)
-})
-
-test('view switcher button and dropdown resolve and render unified shareScope + locked badges', () => {
+test('ViewStatusBadge and ViewOrderMenu render unified shareScope + locked badges, filter, and invoke row callbacks', () => {
   const personal = viewScopeMeta({ shareScope: 'personal', locked: false })
   const shared = viewScopeMeta({ shareScope: 'shared', locked: false })
   const workspace = viewScopeMeta({ shareScope: 'workspace', locked: true })
@@ -137,11 +113,46 @@ test('view switcher button and dropdown resolve and render unified shareScope + 
     /动态成员组/,
   )
 
-  const toolbar = readFileSync(resolve(import.meta.dirname, './browser-toolbar.tsx'), 'utf8')
-  const orderMenu = readFileSync(resolve(import.meta.dirname, './view-order-menu.tsx'), 'utf8')
-  assert.match(toolbar, /data-testid="fsdb-view-tab"[\s\S]*?<ViewStatusBadge/)
-  assert.doesNotMatch(toolbar, /data-testid="fsdb-view-lock-btn"/)
-  assert.match(orderMenu, /data-testid="fsdb-view-tab-status"/)
-  assert.match(orderMenu, /data-testid=\{`view-lock-btn-\$\{view\.id\}`\}/)
-  assert.match(orderMenu, /data-testid=\{`view-scope-btn-\$\{view\.id\}`\}/)
+  const badge = render(createElement(ViewStatusBadge, { view: { shareScope: 'workspace', locked: true } }))
+  const statusEl = screen.getByTestId('fsdb-view-tab-status')
+  assert.match(statusEl.getAttribute('title') ?? '', /已锁定配置/)
+  badge.unmount()
+
+  const views: SavedView[] = [
+    { id: 'v-ws', name: '团队总览', mode: 'table', shareScope: 'workspace', locked: true, sortField: 'title', sortDir: 'asc', filters: {}, columns: ['title'], viewRole: 'owner' },
+    { id: 'v-mine', name: '个人草稿', mode: 'table', shareScope: 'personal', locked: false, sortField: 'title', sortDir: 'asc', filters: {}, columns: ['title'], viewRole: 'owner' },
+  ]
+  const selected: string[] = []
+  const toggledLocks: string[] = []
+  const openedScopes: string[] = []
+
+  render(
+    createElement(ViewOrderMenu, {
+      views,
+      activeViewId: 'v-ws',
+      onSelect: (v) => selected.push(v.id),
+      onCopy: () => undefined,
+      onDelete: () => undefined,
+      onToggleLock: (v) => toggledLocks.push(v.id),
+      onOpenShare: (v) => openedScopes.push(v.id),
+      onReorder: () => undefined,
+      onAdd: () => undefined,
+    }),
+  )
+
+  assert.ok(screen.getByTestId('view-lock-btn-v-ws'))
+  assert.ok(screen.getByTestId('view-scope-btn-v-ws'))
+
+  fireEvent.click(screen.getByTestId('view-lock-btn-v-ws'))
+  assert.deepEqual(toggledLocks, ['v-ws'])
+
+  fireEvent.click(screen.getByTestId('view-scope-btn-v-mine'))
+  assert.deepEqual(openedScopes, ['v-mine'])
+
+  // Search filters views by name and clicking selects the matching view
+  const search = screen.getByTestId('tasks-sort-search')
+  fireEvent.change(search, { target: { value: '草稿' } })
+  assert.equal(screen.queryByText('团队总览'), null)
+  fireEvent.click(screen.getByText('个人草稿'))
+  assert.deepEqual(selected, ['v-mine'])
 })

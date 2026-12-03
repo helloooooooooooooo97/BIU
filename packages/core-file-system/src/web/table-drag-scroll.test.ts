@@ -1,8 +1,8 @@
+/** @vitest-environment jsdom */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import {
+  bindTableDragScroll,
   TABLE_DRAG_SCROLL_EDGE,
   tableDragScrollBand,
   tableDragScrollDelta,
@@ -39,19 +39,46 @@ test('tableVertScroller prefers the page body scroller', () => {
   body.remove()
 })
 
-test('table pointer down starts edge autoscroll while dragging', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
-  assert.match(src, /tableVertScroller/)
-  assert.match(src, /bindTableDragScroll/)
-  assert.match(src, /chat-overlay-panel/)
-  assert.match(src, /CELL_POP_DRAG_PX/)
-  assert.match(src, /selectText: false/)
-  assert.match(src, /applyCellRange/)
-  assert.match(src, /tableCellFromPoint/)
-  assert.match(src, /paintCellRangeClasses/)
-  assert.match(src, /CELL_RANGE_IGNORE/)
-  assert.match(src, /is-cell-drag/)
-  assert.match(src, /onTableContextMenu/)
-  assert.match(src, /tableCellRangeRowIds/)
-  assert.match(src, /setPickedIds\(ids\)/)
+test('bindTableDragScroll arms past drag threshold, reports drag points, and cleans up on pointerup', () => {
+  const scroller = document.createElement('div')
+  let armed = 0
+  let ended = 0
+  const dragged: Array<{ x: number; y: number }> = []
+
+  const stop = bindTableDragScroll({
+    scroller: () => scroller,
+    origin: { x: 100, y: 100 },
+    dragPx: 6,
+    selectText: false,
+    onArmed: () => {
+      armed += 1
+    },
+    onDrag: (ptr) => {
+      dragged.push(ptr)
+    },
+    onEnd: () => {
+      ended += 1
+    },
+  })
+
+  try {
+    // Small movement below threshold does not arm
+    window.dispatchEvent(new MouseEvent('pointermove', { clientX: 102, clientY: 101, buttons: 1 }))
+    assert.equal(armed, 0)
+    assert.equal(dragged.length, 0)
+
+    // Movement beyond dragPx arms and emits drag coords
+    window.dispatchEvent(new MouseEvent('pointermove', { clientX: 120, clientY: 115, buttons: 1 }))
+    assert.equal(armed, 1)
+    assert.deepEqual(dragged, [{ x: 120, y: 115 }])
+
+    // Pointerup ends drag and detaches listeners
+    window.dispatchEvent(new MouseEvent('pointerup', { clientX: 120, clientY: 115, buttons: 0 }))
+    assert.equal(ended, 1)
+
+    window.dispatchEvent(new MouseEvent('pointermove', { clientX: 150, clientY: 160, buttons: 1 }))
+    assert.equal(dragged.length, 1)
+  } finally {
+    stop()
+  }
 })

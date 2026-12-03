@@ -1,11 +1,22 @@
-import { test } from 'vitest'
+/** @vitest-environment jsdom */
+import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { createElement } from 'react'
+import { cleanup, render } from '@testing-library/react'
 import { Editor } from '@tiptap/core'
 import { recordEditorExtensions } from './kit.ts'
-import { listPageTableBlocks, pageBlockTagPath, replaceBlockPlainText, writeBackTableBlock } from './page-blocks-table.tsx'
+import {
+  listPageTableBlocks,
+  PageBlocksTable,
+  pageBlockTagPath,
+  replaceBlockPlainText,
+  writeBackTableBlock,
+} from './page-blocks-table.tsx'
 import { PAGE_EDITOR_STYLE } from './style.ts'
+
+afterEach(() => {
+  cleanup()
+})
 
 test('table view lists every top-level block', () => {
   const editor = new Editor({
@@ -47,12 +58,23 @@ test('table mode hides the document and keeps the content peek', () => {
   assert.match(PAGE_EDITOR_STYLE, /tr:hover \.page-blocks-table-kind-expand/)
 })
 
-test('table view has a tag column for block ids', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './page-blocks-table.tsx'), 'utf8')
-  assert.match(src, /标签/)
-  assert.match(src, /pageBlockTagPath/)
-  assert.match(src, /BlockTagCell/)
-  assert.match(src, /row\.id/)
+test('table view renders a tag column for blocks with block ids', () => {
+  const editor = new Editor({
+    extensions: recordEditorExtensions(),
+    content: '# 甲\n\n乙',
+    contentType: 'markdown',
+  })
+  const view = render(
+    createElement(PageBlocksTable, {
+      editor,
+      recordId: 'p001',
+      path: '/pages/p001',
+    }),
+  )
+  const headers = Array.from(view.container.querySelectorAll('th')).map((th) => th.textContent?.trim())
+  assert.ok(headers.includes('标签'))
+  assert.ok(view.container.querySelectorAll('tbody tr').length >= 2)
+  editor.destroy()
 })
 
 test('tag path skips headings and empty block ids', () => {

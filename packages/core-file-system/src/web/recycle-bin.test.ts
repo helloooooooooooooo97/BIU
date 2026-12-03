@@ -1,44 +1,56 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { isSystemCollection, TRASH_COLLECTION_PATH } from '../paths.ts'
+import { trashCollection, type TrashStore } from '../host/trash-collection.ts'
+import { stampRecordId } from '../host/tags-collection.ts'
 
-test('recycle bin is a registered /trash table with restore and delete actions', () => {
-  const page = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-  const sidebar = readFileSync(resolve(import.meta.dirname, './data-sidebar.tsx'), 'utf8')
-  const host = readFileSync(resolve(import.meta.dirname, '../host/index.ts'), 'utf8')
-  const spec = readFileSync(resolve(import.meta.dirname, '../host/trash-collection.ts'), 'utf8')
-  const paths =
-    readFileSync(resolve(import.meta.dirname, '../paths.ts'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './database-path.ts'), 'utf8')
-  assert.doesNotMatch(sidebar, /sidebar-recycle-bin/)
-  assert.doesNotMatch(sidebar, /RECYCLE_BIN_PATH/)
-  assert.doesNotMatch(page, /isRecycleBinPath/)
-  assert.doesNotMatch(page, /RECYCLE_BIN_PATH/)
-  assert.match(host, /trashCollection\(db, gcHooks\)/)
-  assert.doesNotMatch(host, /assetGcCollection/)
-  assert.match(paths, /TRASH_COLLECTION_PATH = '\/trash'/)
-  assert.doesNotMatch(paths, /CORE_COLLECTION_ORDER = \[[^\]]*TRASH_COLLECTION_PATH/)
-  assert.match(paths, /SYSTEM_COLLECTION_ORDER = \[[^\]]*TRASH_COLLECTION_PATH/)
-  assert.match(spec, /path: TRASH_COLLECTION_PATH/)
-  assert.match(spec, /id: 'restore'/)
-  assert.match(spec, /id: 'delete'/)
-  assert.match(spec, /purge: true/)
-  const browser =
-    readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './browser-controller-helpers.ts'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './use-browser-mutations.ts'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './browser-list-cache.ts'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './browser-dialogs.tsx'), 'utf8')
-  assert.match(browser, /const inTrash = collectionPath === TRASH_COLLECTION_PATH/)
-  assert.match(browser, /canBulkDelete/)
-  assert.match(browser, /dataPath === TRASH_COLLECTION_PATH/)
-  assert.match(browser, /action: 'delete'/)
-  assert.match(browser, /确定彻底删除选中的/)
-  assert.match(browser, /if \(dataPath !== TRASH_COLLECTION_PATH\) \{[\s\S]*?publishDeletedRowsToTrash/)
+test('recycle bin is a registered /trash system table with restore and purge-delete actions', async () => {
+  assert.equal(TRASH_COLLECTION_PATH, '/trash')
+  assert.equal(isSystemCollection(TRASH_COLLECTION_PATH), true)
+
+  const calls: Array<{ op: 'restore' | 'remove'; path: string; query: unknown }> = []
+  const store: TrashStore = {
+    async listTrash() {
+      return {
+        items: [
+          {
+            id: 'p1',
+            path: '/pages/p1',
+            collection: '/pages',
+            collectionLabel: '页面',
+            title: '已删除文档',
+            deletedAt: 1700000000000,
+          },
+        ],
+      }
+    },
+    async restore(path, query) {
+      calls.push({ op: 'restore', path, query })
+      return { ok: true }
+    },
+    async remove(path, query) {
+      calls.push({ op: 'remove', path, query })
+      return { ok: true }
+    },
+  }
+
+  const spec = trashCollection(store)
+  assert.equal(spec.path, '/trash')
+  assert.equal(spec.records?.create, false)
+  assert.equal(spec.records?.update, false)
+  assert.equal(spec.records?.delete, false)
+
+  const restoreAction = spec.actions?.find((a) => a.id === 'restore')
+  const deleteAction = spec.actions?.find((a) => a.id === 'delete')
+  assert.ok(restoreAction)
+  assert.ok(deleteAction)
+
+  const rowId = stampRecordId('/pages', 'p1')
+  await restoreAction.run!(rowId, {} as never)
+  await deleteAction.run!(rowId, {} as never)
+
+  assert.deepEqual(calls, [
+    { op: 'restore', path: '/pages', query: { ids: ['p1'] } },
+    { op: 'remove', path: '/pages', query: { ids: ['p1'], purge: true } },
+  ])
 })

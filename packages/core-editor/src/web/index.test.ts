@@ -1,7 +1,5 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { Context, Service } from 'cordis'
 import {
   DEFAULT_CHROME_PATH,
@@ -11,6 +9,7 @@ import {
   type FsDetailTools,
   type FsRecordContentView,
 } from '@biu/type-file-system/ui'
+import { EditorDetailSearch } from './editor-detail-search.tsx'
 import * as editorUi from './index.ts'
 import { RecordEditor } from './record-editor.tsx'
 
@@ -18,7 +17,7 @@ class FakeDatabaseUi extends Service implements DatabaseUi {
   paths: string[] = []
   registered: Array<{ path: string; id: string; label: string }> = []
   content: Array<{ path: string; id: string }> = []
-  tools: Array<{ path: string }> = []
+  tools: Array<{ path: string; tools: FsDetailTools }> = []
   constructor(ctx: Context) {
     super(ctx, 'databaseUi')
   }
@@ -41,8 +40,8 @@ class FakeDatabaseUi extends Service implements DatabaseUi {
     assert.equal(view.Body, RecordEditor)
     return { dispose() {} }
   }
-  registerDetailTools(path: string, _tools: FsDetailTools) {
-    this.tools.push({ path })
+  registerDetailTools(path: string, tools: FsDetailTools) {
+    this.tools.push({ path, tools })
     return { dispose() {} }
   }
   chrome() {
@@ -73,15 +72,11 @@ test('core-editor paints Content as the default for every file body', async () =
   assert.deepEqual(ui.registered, [])
   assert.deepEqual(ui.content.map((item) => item.id), ['doc', 'outline', 'table', 'source'])
   assert.equal(ui.content.every((item) => item.path === DEFAULT_CHROME_PATH), true)
-  assert.deepEqual(ui.tools, [{ path: DEFAULT_CHROME_PATH }])
+  assert.equal(ui.tools.length, 1)
+  assert.equal(ui.tools[0]?.path, DEFAULT_CHROME_PATH)
+  assert.equal(ui.tools[0]?.tools.Search, EditorDetailSearch)
   assert.equal(ui.content.some((item) => item.id === 'hidden'), false)
-  const toolsSrc = readFileSync(resolve(import.meta.dirname, './editor-content-views.ts'), 'utf8')
-  assert.match(toolsSrc, /Search: EditorDetailSearch/)
-  assert.doesNotMatch(toolsSrc, /id: 'hidden'/)
   assert.ok(ctx.blockEditor)
   assert.equal(ctx.blockEditor.block('sandbox')?.plugin, 'page-sandbox')
   assert.equal(ctx.blockEditor.block('sandbox')?.label, '沙箱')
-  const src = readFileSync(resolve(import.meta.dirname, './index.ts'), 'utf8')
-  assert.doesNotMatch(src, /bindPageViewCatalogHost/)
-  assert.match(src, /registerSandboxBlock/)
 })

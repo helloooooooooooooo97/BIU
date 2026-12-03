@@ -1,7 +1,5 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { Context, Service } from 'cordis'
 import {
   type CollectionChrome,
@@ -16,6 +14,7 @@ import * as pageUi from './index.ts'
 class FakeDatabaseUi extends Service implements DatabaseUi {
   paths: string[] = []
   registered: Array<{ path: string; id: string; label: string; plugin?: string }> = []
+  disposed = { chrome: 0, view: 0 }
   constructor(ctx: Context) {
     super(ctx, 'databaseUi')
   }
@@ -23,11 +22,19 @@ class FakeDatabaseUi extends Service implements DatabaseUi {
     this.paths.push(path)
     assert.equal(path, '/editor-blocks')
     assert.equal(chrome.Content, PageBlockContent)
-    return { dispose() {} }
+    return {
+      dispose: () => {
+        this.disposed.chrome += 1
+      },
+    }
   }
   registerView(path: string, view: CollectionViewType) {
     this.registered.push({ path, id: view.id, label: view.label, plugin: view.plugin })
-    return { dispose() {} }
+    return {
+      dispose: () => {
+        this.disposed.view += 1
+      },
+    }
   }
   registerRowView() {
     return { dispose() {} }
@@ -58,14 +65,16 @@ class FakeDatabaseUi extends Service implements DatabaseUi {
   }
 }
 
-test('page web owns /editor-blocks chrome, not the default record editor', async () => {
+test('page web owns /editor-blocks chrome, not /pages or the default record editor', async () => {
   assert.equal(pageUi.name, 'page-ui')
   const ctx = new Context()
   const ui = new FakeDatabaseUi(ctx)
-  await ctx.plugin(pageUi)
+  const fork = ctx.plugin(pageUi)
+  await fork
   assert.deepEqual(ui.paths, ['/editor-blocks'])
+  assert.equal(ui.paths.includes('/pages'), false)
   assert.deepEqual(ui.registered, [{ path: '/editor-blocks', id: 'blocks', label: '组件', plugin: 'page-ui' }])
-  const src = readFileSync(resolve(import.meta.dirname, './index.ts'), 'utf8')
-  assert.doesNotMatch(src, /RecordEditor/)
-  assert.doesNotMatch(src, /ui\.decorate\('\/pages'/)
+  await fork.dispose()
+  assert.equal(ui.disposed.chrome, 1)
+  assert.equal(ui.disposed.view, 1)
 })

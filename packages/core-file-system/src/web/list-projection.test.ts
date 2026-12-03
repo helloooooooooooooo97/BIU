@@ -1,50 +1,72 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { test } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
 import assert from 'node:assert/strict'
+import { REQUIRED_RECORD_FIELDS, type CollectionSchema } from '@biu/type-file-system'
+import { invalidateListReads, listCollection } from './db-client.ts'
+import { actionWhenKeys, listProjectionKeys } from './fields.ts'
+import { previewColumns } from './sidebar-preview.ts'
 
-import { readBrowserModuleSource } from './browser-test-sources.ts'
+afterEach(() => {
+  invalidateListReads()
+  vi.restoreAllMocks()
+})
 
-test('table list and previews pass view columns to /api/db/list', () => {
-  const browser = readBrowserModuleSource()
-  const client = readFileSync(resolve(import.meta.dirname, './db-client.ts'), 'utf8')
-  const host =
-    readFileSync(resolve(import.meta.dirname, '../host/index.ts'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, '../host/http-routes.ts'), 'utf8')
-  const fields = readFileSync(resolve(import.meta.dirname, './fields.ts'), 'utf8')
-  const preview = readFileSync(resolve(import.meta.dirname, './sidebar-preview.ts'), 'utf8')
-  const people = readFileSync(resolve(import.meta.dirname, './person-cell.tsx'), 'utf8')
-  const links = readFileSync(resolve(import.meta.dirname, './record-link-cell.tsx'), 'utf8')
-  assert.match(browser, /listProjectionKeys/)
-  assert.match(browser, /columns: listColumns/)
-  assert.match(browser, /columnKeys.length \? columnKeys : schemaDefaultKeys/)
-  assert.match(browser, /retainSavedColumn/)
-  assert.match(browser, /groupListKeys\(cachedSchema, reqGroupBy/)
-  assert.doesNotMatch(browser, /cachedSchema \? groupListKeys/)
-  assert.match(browser, /Object.keys\(chrome.cells\)/)
-  assert.match(browser, /LIST_SEED_COLUMNS/)
-  assert.match(browser, /key !== 'tags'/)
-  assert.doesNotMatch(browser, /'tags',\s*'dueAt'/)
-  assert.doesNotMatch(host, /ensureColumn\(ensureColumn\(spec\.schema\.columns, 'tag'\), 'tags'\)/)
-  assert.doesNotMatch(browser, /if \(chrome\?\.cells\) return undefined/)
-  assert.match(browser, /\/api\/db\/read\?path=/)
-  assert.match(client, /if \(opts\.columns\?\.length\) params\.set\('columns'/)
-  assert.match(client, /opts.sorts.map\(\(item\) => \(\{ field: item.field, dir: item.dir \}\)\)/)
-  assert.match(host, /columns: parseListColumnsParam\(route\.query\.get\('columns'\)\)/)
-  assert.match(host, /listedColumnKeys\(page\?\.columns, schema\.labelField \?\? 'title', schema\)/)
-  assert.match(host, /for \(const key of actionWhenKeys\(schema\)\) add\(key\)/)
-  assert.match(fields, /for \(const key of actionWhenKeys\(opts\.schema\)\) add\(key\)/)
-  assert.match(browser, /listReadySent\.current \? '暂无记录' : ''/)
-  assert.match(browser, /if \(paintedPath !== dataPath\)/)
-  assert.match(browser, /nodes: EMPTY_HOLD_NODES/)
-  assert.match(browser, /tableHoldRef.current = tablePaintSnapshotRef.current \?\? emptyListHold/)
-  assert.match(browser, /held\?\.nodes \?\? tablePaintNodes/)
-  assert.doesNotMatch(browser, /reloadKey = .*listColumnsKey/)
-  assert.match(browser, /collectQueryFields\(sorts, filterTree/)
-  assert.match(browser, /flattenTagColumns\(tagCatalog\)\.map\(\(item\) => \(\{/)
-  assert.match(preview, /const columns = \['title', 'emoji', 'mascot', 'parentId'\]/)
-  assert.match(preview, /columns: previewColumns\(view\)/)
-  assert.match(people, /columns: \['title', 'mascot'\]/)
-  assert.match(links, /columns: \['label', 'emoji'\]/)
+test('listProjectionKeys includes visible columns, groupBy field, and actionWhenKeys', () => {
+  const schema: CollectionSchema = {
+    labelField: 'title',
+    fields: {
+      ...REQUIRED_RECORD_FIELDS,
+      title: { type: 'string', label: '标题' },
+      status: { type: 'select', enum: ['open', 'done'] },
+      enabled: { type: 'boolean' },
+      owner: { type: 'string' },
+    },
+    actions: [
+      { id: 'disable', label: '停用', when: { enabled: true } },
+    ],
+  }
+  assert.deepEqual(actionWhenKeys(schema), ['enabled'])
+
+  const projected = listProjectionKeys({
+    schema,
+    columns: ['title'],
+    groupBy: 'status',
+  })
+  assert.ok(projected)
+  assert.equal(projected.includes('title'), true)
+  assert.equal(projected.includes('status'), true)
+  assert.equal(projected.includes('enabled'), true)
+  assert.equal(projected.includes('owner'), false)
+})
+
+test('listCollection forwards projected columns and sorts to /api/db/list query params', async () => {
+  const urls: string[] = []
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    urls.push(String(input))
+    return new Response(
+      JSON.stringify({ items: [{ id: 'p1', title: '文档一' }], total: 1 }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+  })
+
+  const page = await listCollection({
+    path: '/pages',
+    columns: ['title', 'status'],
+    sorts: [{ field: 'updatedAt', dir: 'desc' }],
+    limit: 25,
+    fresh: true,
+  })
+
+  assert.equal(page.items.length, 1)
+  assert.equal(urls.length, 1)
+  const parsed = new URL(urls[0]!, 'http://localhost')
+  assert.equal(parsed.pathname, '/api/db/list')
+  assert.equal(parsed.searchParams.get('path'), '/pages')
+  assert.equal(parsed.searchParams.get('columns'), 'title,status')
+  assert.deepEqual(JSON.parse(parsed.searchParams.get('sorts') ?? '[]'), [{ field: 'updatedAt', dir: 'desc' }])
+})
+
+test('previewColumns projects sidebar essentials plus optional groupBy column', () => {
+  assert.deepEqual(previewColumns({}), ['title', 'emoji', 'mascot', 'parentId'])
+  assert.deepEqual(previewColumns({ groupBy: 'status' }), ['title', 'emoji', 'mascot', 'parentId', 'status'])
+  assert.deepEqual(previewColumns({ groupBy: 'title' }), ['title', 'emoji', 'mascot', 'parentId'])
 })

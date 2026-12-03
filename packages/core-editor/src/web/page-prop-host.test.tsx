@@ -1,14 +1,65 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { Context, Service } from 'cordis'
+import {
+  DEFAULT_CHROME_PATH,
+  type CollectionChrome,
+  type DatabaseUi,
+} from '@biu/type-file-system/ui'
+import * as editorUi from './index.ts'
 import { PAGE_EDITOR_STYLE } from './style.ts'
 
-test('pages chrome uses the default RecordProperties host instead of a page-only Properties layer', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './index.ts'), 'utf8')
-  assert.doesNotMatch(src, /decorate\('\/pages', \{ Properties: PageProperties \}\)/)
-  assert.doesNotMatch(src, /PageProperties/)
-  assert.doesNotMatch(src, /page-prop-host/)
+class RecordingDatabaseUi extends Service implements DatabaseUi {
+  decorated: Array<{ path: string; chrome: CollectionChrome }> = []
+  constructor(ctx: Context) {
+    super(ctx, 'databaseUi')
+  }
+  decorate(path: string, chrome: CollectionChrome) {
+    this.decorated.push({ path, chrome })
+    return { dispose() {} }
+  }
+  registerView() {
+    return { dispose() {} }
+  }
+  registerRowView() {
+    return { dispose() {} }
+  }
+  registerContentView() {
+    return { dispose() {} }
+  }
+  registerDetailTools() {
+    return { dispose() {} }
+  }
+  chrome() {
+    return {}
+  }
+  views() {
+    return []
+  }
+  rowViews() {
+    return []
+  }
+  contentViews() {
+    return []
+  }
+  detailTools() {
+    return {}
+  }
+  subscribe() {
+    return () => undefined
+  }
+}
+
+test('pages chrome uses the default RecordProperties host instead of a page-only Properties layer', async () => {
+  const ctx = new Context()
+  const ui = new RecordingDatabaseUi(ctx)
+  await ctx.plugin(editorUi)
+  assert.deepEqual(
+    ui.decorated.map((entry) => entry.path),
+    [DEFAULT_CHROME_PATH],
+  )
+  assert.equal(ui.decorated.some((entry) => entry.path === '/pages'), false)
+  assert.equal(ui.decorated[0]?.chrome.Properties, undefined)
 })
 
 test('property sandbox nav tools use the same muted icon color as page chrome', () => {

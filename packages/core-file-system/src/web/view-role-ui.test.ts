@@ -1,10 +1,20 @@
+/** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { describe, it } from 'vitest'
+import { createElement } from 'react'
+import { cleanup, render } from '@testing-library/react'
+import { afterEach, describe, it, vi } from 'vitest'
+import { emptyFilterGroup } from '../query-logic.ts'
 import { canDeleteSavedView, canEditSavedView, normalizeViewRole } from '../shared/saved-view.ts'
+import { rankListedViews, type SavedView } from './saved-view.ts'
+import { createBrowserViewCrud } from './use-browser-view-crud.ts'
+import { ViewOrderMenu } from './view-order-menu.tsx'
 import { mergeSavedViewLists, savedViewFromRecord } from './view-storage.ts'
 import { SavedViewsStore } from '../host/saved-views.ts'
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
 
 describe('view role permissions & UI guards', () => {
   it('maps viewRole to edit/delete capabilities accurately', () => {
@@ -77,29 +87,95 @@ describe('view role permissions & UI guards', () => {
     assert.equal(rows.find((r) => r.viewId === 'v-read')?.viewRole, 'viewer')
   })
 
-  it('enforces viewRole across toolbar H1, ViewSettingsMenu, ViewOrderMenu, CRUD, SharePopover, and /api/db/shares', () => {
-    const toolbarSrc = readFileSync(resolve(import.meta.dirname, './browser-toolbar.tsx'), 'utf8')
-    const settingsSrc = readFileSync(resolve(import.meta.dirname, './view-settings-menu.tsx'), 'utf8')
-    const orderSrc = readFileSync(resolve(import.meta.dirname, './view-order-menu.tsx'), 'utf8')
-    const crudSrc = readFileSync(resolve(import.meta.dirname, './use-browser-view-crud.ts'), 'utf8')
-    const shareSrc = readFileSync(resolve(import.meta.dirname, './share-popover.tsx'), 'utf8')
-    const routesSrc = readFileSync(resolve(import.meta.dirname, '../host/http-routes.ts'), 'utf8')
+  it('ViewOrderMenu gates delete actions by viewRole and createBrowserViewCrud blocks viewer mutations from posting', async () => {
+    const viewerView: SavedView = {
+      id: 'v-viewer',
+      name: '只读视图',
+      mode: 'table',
+      shareScope: 'shared',
+      viewRole: 'viewer',
+      sortField: 'title',
+      sortDir: 'asc',
+      filters: {},
+      columns: ['title'],
+    }
+    const ownerView: SavedView = {
+      id: 'v-owner',
+      name: '我的视图',
+      mode: 'table',
+      shareScope: 'personal',
+      viewRole: 'owner',
+      sortField: 'title',
+      sortDir: 'asc',
+      filters: {},
+      columns: ['title'],
+    }
 
-    // H1 view title only renders editable input when canEditSavedView(activeView)
-    assert.match(toolbarSrc, /activeView && canEditSavedView\(activeView\)/)
-    // ViewSettingsMenu uses canEditSavedView & canManageSavedView and omits permission/lock rows
-    assert.match(settingsSrc, /canEditSavedView\(activeView\)/)
-    assert.match(settingsSrc, /canManageSavedView\(activeView\)/)
-    assert.doesNotMatch(settingsSrc, /fsdb-vset-share-row|fsdb-vset-lock-row/)
-    // ViewOrderMenu gates delete per view via canDeleteSavedView(view) and last workspace view protection
-    assert.match(orderSrc, /canRemove=\{canRemove && canDeleteSavedView\(view\) && canRemoveCollectionView\(views, view\)\}/)
-    // CRUD keeps viewer edits local-only without server POST or localStorage pollution
-    assert.match(crudSrc, /if \(!externalViews && !canEditSavedView\(current\)\)/)
-    assert.match(crudSrc, /if \(!externalViews && !canEditSavedView\(target\)\) return/)
-    assert.match(crudSrc, /if \(!canDeleteSavedView\(view\)\) return/)
-    // SharePopover only handles record sharing (no dead view-sharing branches)
-    assert.doesNotMatch(shareSrc, /VIEW_ROLE_OPTIONS|hidePublicTab|inheritedInternal/)
-    // POST /api/db/shares only allows record shares
-    assert.match(routesSrc, /body\.kind !== 'record'/)
+    const menuView = render(
+      createElement(ViewOrderMenu, {
+        views: [viewerView, ownerView],
+        activeViewId: 'v-viewer',
+        onSelect: () => undefined,
+        onCopy: () => undefined,
+        onDelete: () => undefined,
+        onReorder: () => undefined,
+        onAdd: () => undefined,
+      }),
+    )
+    // Only the owner view should render a delete button; viewer view cannot be deleted
+    const deleteButtons = Array.from(menuView.container.querySelectorAll('button.tasks-viewdd-act.is-danger[title="删除"]'))
+    assert.equal(deleteButtons.length, 1)
+
+    // CRUD keeps viewer rename/delete/patch local-only without POSTing /api/db/saved-views
+    const savedViewsPosts: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.includes('/api/db/saved-views')) savedViewsPosts.push(url)
+      return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+
+    let latest = [viewerView, ownerView]
+    const viewsRef = { current: latest }
+    const crud = createBrowserViewCrud({
+      sheet: false,
+      collectionPath: '/pages-role-guard',
+      title: '页面',
+      routeScope: null,
+      catalogLocks: {},
+      schemaDefaultKeys: ['title'],
+      views: latest,
+      viewsRef,
+      setViews: (next) => { latest = typeof next === 'function' ? next(latest) : next },
+      activeViewId: 'v-viewer',
+      activeView: viewerView,
+      activeViewIdRef: { current: 'v-viewer' },
+      viewsWriteGenRef: { current: 0 },
+      setViewsSaveError: () => {},
+      setViewMenuOpen: () => {},
+      pageRef: { current: null },
+      mode: 'table',
+      sortField: 'title',
+      sortDir: 'asc',
+      sorts: [],
+      filterTree: emptyFilterGroup(),
+      columnKeys: ['title'],
+      columnWidths: {},
+      groupBy: '',
+      showTree: false,
+      wrapCells: false,
+      truncateCells: true,
+      freezeTitle: false,
+      query: '',
+      listedViews: (_p, user) => user,
+      paintListedViews: () => viewsRef.current,
+      rankListedViews,
+      selectView: () => {},
+    })
+
+    crud.renameView({ ...viewerView, name: '尝试改名' })
+    crud.deleteView(viewerView)
+    await new Promise((r) => setTimeout(r, 20))
+    assert.equal(savedViewsPosts.length, 0)
+    assert.equal(viewsRef.current.some((v) => v.id === 'v-viewer' && v.name === '只读视图'), true)
   })
 })
