@@ -52,7 +52,6 @@ export interface HostControlRoutePattern {
  */
 export const HOST_CONTROL_ROUTE_PATTERNS: readonly HostControlRoutePattern[] = [
   { pattern: '/api/runtime', match: 'exact', reason: 'Local host runtime policy and active workspace probe (scope: host)' },
-  { pattern: '/api/update', match: 'exact', reason: 'Desktop host self-updater' },
   { pattern: '/api/account/me', match: 'exact', reason: 'Local host account identity (scope: host)' },
   { pattern: '/api/account/active', match: 'exact', reason: 'Local host active workspace pointer (scope: host)' },
   { pattern: '/api/account/login', match: 'exact', reason: 'Local host authentication (scope: host)' },

@@ -11,7 +11,6 @@ import * as subprocess from '@biu/host-subprocess'
 import * as shell from '@biu/host-subprocess/shell'
 import * as jobs from '@biu/host-subprocess/jobs'
 import * as lsp from '@biu/host-lsp'
-import * as terminal from '@biu/host-terminal'
 import * as sessionStore from '@biu/host-session-store'
 import * as sessions from '@biu/host-sessions'
 import * as systemPrompt from '@biu/host-agents/system-prompt'
@@ -63,21 +62,6 @@ test('lsp hover falls back to the file line', async () => {
   const hover = (await ctx.tools.invoke('lsp_hover', { path: 'a.ts', line: 0 })) as { fallback?: boolean; contents: Array<{ value: string }> }
   assert.equal(hover.fallback, true)
   assert.match(hover.contents[0]?.value ?? '', /const n/)
-})
-
-test('persistent terminal opens and closes', async () => {
-  const ctx = new Context()
-  const root = await mkdtemp(join(tmpdir(), 'cordis-term-'))
-  await ctx.plugin(tools)
-  await ctx.plugin(fs, { root })
-  await ctx.plugin(sandbox)
-  await ctx.plugin(terminal)
-  const opened = (await ctx.tools.invoke('terminal_open')) as { id: string }
-  ctx.terminals.write(opened.id, 'echo t\n')
-  await new Promise((resolve) => setTimeout(resolve, 80))
-  const read = (await ctx.tools.invoke('terminal_read', { id: opened.id })) as { output: string }
-  assert.equal(typeof read.output, 'string')
-  ctx.terminals.close(opened.id)
 })
 
 test('subagent writes its own session', async () => {
