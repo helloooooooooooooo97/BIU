@@ -6,7 +6,8 @@
  * 2. 右侧只编辑当前 Provider：Key / Base URL / 模型列表 / 设为默认
  * 3. 一处保存，不再拆成三块互相抢焦点
  */
-import { apiFetch } from '@biu/biu-ui/api-client'
+import { callApiResult } from '@biu/biu-ui/typed-api'
+import { CONFIG_CONTRACTS, type ContractBody } from '@biu/types/api-contracts'
 import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { runWithFinally } from '@biu/biu-ui/async-utils'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -81,7 +82,7 @@ const inputCls = [
   'placeholder:text-(--biu-color-text-placeholder) focus:border-(--biu-color-text)',
 ].join(' ')
 
-async function postChatConfigTest(payload: Record<string, unknown>): Promise<
+async function postChatConfigTest(payload: ContractBody<typeof CONFIG_CONTRACTS.testChatConfig>): Promise<
   | {
       ok: true
       status: number
@@ -90,12 +91,11 @@ async function postChatConfigTest(payload: Record<string, unknown>): Promise<
   | { ok: false; error: string }
 > {
   try {
-    const res = await apiFetch('/api/chat/config/test', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
-    })
-    const data = (await res.json()) as {
+    const res = await callApiResult(CONFIG_CONTRACTS.testChatConfig, { body: payload })
+    if (!res.ok && res.body.code === 'INVALID_JSON_RESPONSE') {
+      return { ok: false, error: res.error }
+    }
+    const data = (res.ok ? res.data : res.body) as {
       ok?: boolean
       detail?: string
       latencyMs?: number
@@ -318,7 +318,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
     setStatus('')
     await runWithFinally(
       async () => {
-        const body: Record<string, unknown> = {}
+        const body: ContractBody<typeof CONFIG_CONTRACTS.updateChatConfig> = {}
         const nextModel = opts?.model ?? (isDefaultProvider ? defaultModel : activeModels[0]?.model)
         if (opts?.makeDefault || isDefaultProvider) {
           body.endpointId = activeId
@@ -349,16 +349,12 @@ export function ChatConfig(props?: { onClose?: () => void }) {
           }
         }
 
-        const res = await apiFetch('/api/chat/config', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(body),
-        })
+        const res = await callApiResult(CONFIG_CONTRACTS.updateChatConfig, { body })
         if (!res.ok) {
           setError(`保存失败：HTTP ${res.status}`)
           return
         }
-        applyPublic((await res.json()) as ChatPublicConfig, activeId)
+        applyPublic(res.data as unknown as ChatPublicConfig, activeId)
         setStatus(opts?.makeDefault ? '已设为默认并保存' : '已保存')
       },
       () => setSaving(false),
@@ -371,7 +367,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
     setError('')
     await runWithFinally(
       async () => {
-        const body: Record<string, unknown> = {
+        const body: ContractBody<typeof CONFIG_CONTRACTS.updateChatConfig> = {
           endpointId: activeId,
           model: m.model,
         }
@@ -379,16 +375,12 @@ export function ChatConfig(props?: { onClose?: () => void }) {
         if (!isOfficial(activeId) && urlDraft.trim()) {
           body.setBaseUrl = { [activeId]: urlDraft.trim() }
         }
-        const res = await apiFetch('/api/chat/config', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(body),
-        })
+        const res = await callApiResult(CONFIG_CONTRACTS.updateChatConfig, { body })
         if (!res.ok) {
           setError(`保存失败：HTTP ${res.status}`)
           return
         }
-        applyPublic((await res.json()) as ChatPublicConfig, activeId)
+        applyPublic(res.data as unknown as ChatPublicConfig, activeId)
         setStatus(`默认模型：${m.label}`)
       },
       () => setSaving(false),
@@ -436,31 +428,27 @@ export function ChatConfig(props?: { onClose?: () => void }) {
       return
     }
     setError('')
-    const res = await apiFetch('/api/chat/config', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ addModel: { endpointId: activeId, model: name, label: name } }),
+    const res = await callApiResult(CONFIG_CONTRACTS.updateChatConfig, {
+      body: { addModel: { endpointId: activeId, model: name, label: name } },
     })
     if (!res.ok) {
       setError(`添加失败：HTTP ${res.status}`)
       return
     }
-    applyPublic((await res.json()) as ChatPublicConfig, activeId)
+    applyPublic(res.data as unknown as ChatPublicConfig, activeId)
     setNewModelName('')
     setStatus(`已添加 ${name}`)
   }
 
   async function onRemoveModel(id: string) {
-    const res = await apiFetch('/api/chat/config', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ removeCustomModel: id }),
+    const res = await callApiResult(CONFIG_CONTRACTS.updateChatConfig, {
+      body: { removeCustomModel: id },
     })
     if (!res.ok) {
       setError(`删除模型失败：HTTP ${res.status}`)
       return
     }
-    applyPublic((await res.json()) as ChatPublicConfig, activeId)
+    applyPublic(res.data as unknown as ChatPublicConfig, activeId)
     setStatus('已删除模型')
   }
 
@@ -475,7 +463,7 @@ export function ChatConfig(props?: { onClose?: () => void }) {
     setError('')
 
     if (fromPreset && !newLabel.trim()) {
-      const body: Record<string, unknown> = { endpointId: fromPreset.id }
+      const body: ContractBody<typeof CONFIG_CONTRACTS.updateChatConfig> = { endpointId: fromPreset.id }
       if (newKey.trim()) body.setApiKey = { [fromPreset.id]: newKey.trim() }
       else if (fromPreset.group === 'local') body.setApiKey = { [fromPreset.id]: 'local' }
       if (newUrl.trim() && newUrl.trim() !== fromPreset.defaultBaseUrl) {
@@ -483,37 +471,29 @@ export function ChatConfig(props?: { onClose?: () => void }) {
       }
       const first = modelCatalog.find((m) => m.endpointId === fromPreset.id)
       if (first) body.model = first.model
-      const res = await apiFetch('/api/chat/config', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      })
+      const res = await callApiResult(CONFIG_CONTRACTS.updateChatConfig, { body })
       if (!res.ok) {
         setError(`接入失败：HTTP ${res.status}`)
         return
       }
-      applyPublic((await res.json()) as ChatPublicConfig, fromPreset.id)
+      applyPublic(res.data as unknown as ChatPublicConfig, fromPreset.id)
     } else {
-      const res = await apiFetch('/api/chat/config', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
+      const res = await callApiResult(CONFIG_CONTRACTS.updateChatConfig, {
+        body: {
           addEndpoint: { label, baseUrl, protocol: newProtocol },
-        }),
+        },
       })
       if (!res.ok) {
         setError(`添加失败：HTTP ${res.status}`)
         return
       }
-      let data = (await res.json()) as ChatPublicConfig
+      let data = res.data as unknown as ChatPublicConfig
       const newId = data.endpointId
       if (newKey.trim() && newId) {
-        const res2 = await apiFetch('/api/chat/config', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ setApiKey: { [newId]: newKey.trim() }, endpointId: newId }),
+        const res2 = await callApiResult(CONFIG_CONTRACTS.updateChatConfig, {
+          body: { setApiKey: { [newId]: newKey.trim() }, endpointId: newId },
         })
-        if (res2.ok) data = (await res2.json()) as ChatPublicConfig
+        if (res2.ok) data = res2.data as unknown as ChatPublicConfig
       }
       applyPublic(data, newId)
     }
@@ -526,16 +506,14 @@ export function ChatConfig(props?: { onClose?: () => void }) {
   async function onRemoveConnection(id: string) {
     if (isOfficial(id)) return
     setError('')
-    const res = await apiFetch('/api/chat/config', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ removeCustomEndpoint: id }),
+    const res = await callApiResult(CONFIG_CONTRACTS.updateChatConfig, {
+      body: { removeCustomEndpoint: id },
     })
     if (!res.ok) {
       setError(`删除失败：HTTP ${res.status}`)
       return
     }
-    applyPublic((await res.json()) as ChatPublicConfig, 'deepseek')
+    applyPublic(res.data as unknown as ChatPublicConfig, 'deepseek')
     setAdding(false)
     setStatus('已删除连接')
   }

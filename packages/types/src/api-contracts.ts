@@ -109,6 +109,17 @@ const channelMemberTypeSchema = s.enum(['account', 'agent'])
 const forumPostStatusSchema = s.enum(['open', 'resolved', 'closed'])
 const approvalModeSchema = s.enum(['auto', 'hold'])
 const goalActionSchema = s.enum(['pause', 'resume', 'clear'])
+const previewStatusSchema = s.enum(['accessible', 'forbidden', 'deleted'])
+const diagnosticsWindowSchema = s.enum(['5m', '15m', '60m'])
+const accessRequestRoleSchema = s.enum(['viewer', 'commenter', 'editor', 'manager'])
+const accessRequestStatusSchema = s.enum(['pending', 'approved', 'rejected', 'cancelled'])
+const accessSubjectTypeSchema = s.enum(['account', 'member_view', 'channel'])
+const collaboratorKindSchema = s.enum(['internal', 'external'])
+const accessModeSchema = s.enum(['private', 'members'])
+const memberDefaultRoleSchema = s.enum(['viewer', 'editor'])
+const inheritanceModeSchema = s.enum(['inherit', 'custom'])
+const memberViewReleaseActionSchema = s.enum(['unlock', 'delete'])
+const accessRequestDecisionSchema = s.enum(['approve', 'reject'])
 
 // ---------------------------------------------------------------------------
 // 1. Account & Auth Contracts
@@ -272,6 +283,22 @@ export const ACCOUNT_CONTRACTS = {
         name: s.string(),
         online: s.boolean(),
         isSuperAdmin: s.boolean(),
+      },
+      { passthrough: true },
+    ),
+  }),
+
+  getWorkspaceProfile: defineApiContract({
+    method: 'GET',
+    path: '/api/account/workspace-profile',
+    response: s.object(
+      {
+        workspaceId: s.optional(s.string()),
+        accountId: s.optional(s.string()),
+        name: s.optional(s.string()),
+        fallbackName: s.optional(s.string()),
+        avatar: s.optional(s.string()),
+        email: s.optional(s.string()),
       },
       { passthrough: true },
     ),
@@ -530,7 +557,7 @@ export const FSDB_CONTRACTS = {
       limit: s.optional(s.number({ coerce: true, int: true, min: 0 })),
       offset: s.optional(s.number({ coerce: true, int: true, min: 0 })),
       columns: s.optional(s.string()),
-      includeSchema: s.optional(s.boolean({ coerce: true })),
+      includeSchema: s.optional(s.union([s.boolean({ coerce: true }), s.enum(['0', '1'])])),
     }),
     response: s.object(
       {
@@ -761,6 +788,42 @@ export const FSDB_CONTRACTS = {
       },
       { passthrough: true },
     ),
+  }),
+
+  previewStatus: defineApiContract({
+    method: 'GET',
+    path: '/api/db/preview-status',
+    query: s.object({
+      path: s.string(),
+    }),
+    response: s.object(
+      {
+        status: s.optional(previewStatusSchema),
+        canRequest: s.optional(s.boolean()),
+        sourcePageStatus: s.optional(previewStatusSchema),
+      },
+      { passthrough: true },
+    ),
+  }),
+
+  getTags: defineApiContract({
+    method: 'GET',
+    path: '/api/db/tags',
+    response: s.object(
+      {
+        tags: s.optional(s.array(s.unknown())),
+      },
+      { passthrough: true },
+    ),
+  }),
+
+  saveTags: defineApiContract({
+    method: 'POST',
+    path: '/api/db/tags',
+    body: s.object({
+      tags: s.array(s.unknown()),
+    }),
+    response: s.record(s.unknown()),
   }),
 } as const
 
@@ -1294,6 +1357,44 @@ export const SESSION_CONTRACTS = {
     ),
   }),
 
+  detail: defineApiContract({
+    method: 'GET',
+    path: '/api/agents/:id',
+    query: s.object({
+      turns: s.optional(s.number({ coerce: true, int: true, min: 1 })),
+      beforeSeq: s.optional(s.number({ coerce: true, int: true, min: 0 })),
+    }),
+    response: s.object(
+      {
+        events: s.optional(s.array(s.unknown())),
+        busy: s.optional(s.boolean()),
+        hasMore: s.optional(s.boolean()),
+      },
+      { passthrough: true },
+    ),
+  }),
+
+  inspector: defineApiContract({
+    method: 'GET',
+    path: '/api/agents/:id/inspector',
+    response: s.object(
+      {
+        sessionId: s.string(),
+        title: s.optional(s.nullable(s.string())),
+        agentMode: s.string(),
+        extraTools: s.array(s.string()),
+        defaults: s.optional(s.unknown()),
+        config: s.optional(s.nullable(s.unknown())),
+        effective: s.optional(s.unknown()),
+        sources: s.array(s.unknown()),
+        tools: s.array(s.unknown()),
+        contextWindow: s.optional(s.string()),
+        contextWindowTokens: s.optional(s.number()),
+      },
+      { passthrough: true },
+    ),
+  }),
+
   events: defineApiContract({
     method: 'GET',
     path: '/api/agents/:id/events',
@@ -1384,10 +1485,21 @@ export const SESSION_CONTRACTS = {
   updateConfig: defineApiContract({
     method: 'PATCH',
     path: '/api/agents/:id/config',
-    body: s.object({
-      title: s.optional(s.nullable(s.string())),
-      inspector: s.optional(s.nullable(s.unknown())),
-    }),
+    body: s.object(
+      {
+        title: s.optional(s.nullable(s.string())),
+        inspector: s.optional(s.nullable(s.unknown())),
+        provider: s.optional(s.string()),
+        model: s.optional(s.string()),
+        systemPrompt: s.optional(s.string()),
+        agentMode: s.optional(s.string()),
+        extraTools: s.optional(s.array(s.string())),
+        tag: s.optional(s.unknown()),
+        pinned: s.optional(s.boolean()),
+        autoCompactInputTokens: s.optional(s.number()),
+      },
+      { passthrough: true },
+    ),
     response: s.record(s.unknown()),
   }),
 
@@ -1520,9 +1632,575 @@ export const SESSION_CONTRACTS = {
   }),
 } as const
 
+// ---------------------------------------------------------------------------
+// 5. Chat / Model Config Contracts
+// ---------------------------------------------------------------------------
+
+const chatPublicConfigResponseSchema = s.object(
+  {
+    endpointId: s.optional(s.string()),
+    provider: s.optional(s.string()),
+    model: s.optional(s.string()),
+    configured: s.optional(s.boolean()),
+    hint: s.optional(s.string()),
+    baseUrl: s.optional(s.string()),
+    providers: s.optional(s.record(s.unknown())),
+    endpoints: s.optional(s.array(s.unknown())),
+    modelCatalog: s.optional(s.array(s.unknown())),
+    acceptsApiKeys: s.optional(s.boolean()),
+    secretsLocalOnly: s.optional(s.boolean()),
+  },
+  { passthrough: true },
+)
+
+export const CONFIG_CONTRACTS = {
+  getChatConfig: defineApiContract({
+    method: 'GET',
+    path: '/api/chat/config',
+    response: chatPublicConfigResponseSchema,
+  }),
+
+  updateChatConfig: defineApiContract({
+    method: 'POST',
+    path: '/api/chat/config',
+    body: s.object(
+      {
+        endpointId: s.optional(s.string()),
+        model: s.optional(s.string()),
+        setApiKey: s.optional(s.record(s.nullable(s.string()))),
+        setBaseUrl: s.optional(s.record(s.nullable(s.string()))),
+        addModel: s.optional(
+          s.object({
+            endpointId: s.string(),
+            model: s.string(),
+            label: s.optional(s.string()),
+          }),
+        ),
+        removeCustomModel: s.optional(s.string()),
+        addEndpoint: s.optional(
+          s.object({
+            label: s.string(),
+            baseUrl: s.string(),
+            protocol: s.optional(s.string()),
+          }),
+        ),
+        removeCustomEndpoint: s.optional(s.string()),
+      },
+      { passthrough: true },
+    ),
+    response: chatPublicConfigResponseSchema,
+  }),
+
+  testChatConfig: defineApiContract({
+    method: 'POST',
+    path: '/api/chat/config/test',
+    body: s.object(
+      {
+        endpointId: s.optional(s.string()),
+        apiKey: s.optional(s.string()),
+        baseUrl: s.optional(s.string()),
+        model: s.optional(s.string()),
+      },
+      { passthrough: true },
+    ),
+    response: s.object(
+      {
+        ok: s.optional(s.boolean()),
+        detail: s.optional(s.string()),
+        latencyMs: s.optional(s.number()),
+        config: s.optional(chatPublicConfigResponseSchema),
+      },
+      { passthrough: true },
+    ),
+  }),
+} as const
+
+// ---------------------------------------------------------------------------
+// 6. Plugin Store & Public Plugin Admin Contracts
+// ---------------------------------------------------------------------------
+
+export const PLUGIN_CONTRACTS = {
+  listMarketplace: defineApiContract({
+    method: 'GET',
+    path: '/api/plugin-store/marketplace',
+    response: s.object(
+      {
+        items: s.optional(s.array(s.record(s.unknown()))),
+      },
+      { passthrough: true },
+    ),
+  }),
+
+  installRegistry: defineApiContract({
+    method: 'POST',
+    path: '/api/plugin-store/install-registry',
+    body: s.record(s.unknown()),
+    response: s.record(s.unknown()),
+  }),
+
+  listVersions: defineApiContract({
+    method: 'GET',
+    path: '/api/plugin-store/:id/versions',
+    response: s.object(
+      {
+        versions: s.optional(s.array(s.record(s.unknown()))),
+      },
+      { passthrough: true },
+    ),
+  }),
+
+  installVersion: defineApiContract({
+    method: 'POST',
+    path: '/api/plugin-store/:id/install-version',
+    body: s.object(
+      {
+        version: s.optional(s.string()),
+        codeHash: s.optional(s.string()),
+      },
+      { passthrough: true },
+    ),
+    response: s.record(s.unknown()),
+  }),
+
+  uninstallMine: defineApiContract({
+    method: 'POST',
+    path: '/api/plugin-store/:id/uninstall-mine',
+    response: s.record(s.unknown()),
+  }),
+
+  rollbackSource: defineApiContract({
+    method: 'POST',
+    path: '/api/plugin-store/:id/rollback-source',
+    body: s.record(s.unknown()),
+    response: s.record(s.unknown()),
+  }),
+
+  takedown: defineApiContract({
+    method: 'POST',
+    path: '/api/plugin-store/:id/takedown',
+    body: s.object(
+      {
+        active: s.optional(s.boolean()),
+        reason: s.optional(s.string()),
+      },
+      { passthrough: true },
+    ),
+    response: s.record(s.unknown()),
+  }),
+
+  download: defineApiContract({
+    method: 'GET',
+    path: '/api/plugin-store/:id/download',
+    query: s.object({
+      v: s.optional(s.string()),
+    }),
+    response: s.unknown(),
+  }),
+
+  uploadZip: defineApiContract({
+    method: 'POST',
+    path: '/api/plugin-store/upload-zip',
+    body: s.object(
+      {
+        base64: s.string(),
+        submitPublic: s.optional(s.boolean()),
+        note: s.optional(s.string()),
+      },
+      { passthrough: true },
+    ),
+    response: s.object(
+      {
+        id: s.optional(s.string()),
+        versionLabel: s.optional(s.string()),
+        error: s.optional(s.string()),
+      },
+      { passthrough: true },
+    ),
+  }),
+
+  importGithub: defineApiContract({
+    method: 'POST',
+    path: '/api/plugin-store/import-github',
+    body: s.object(
+      {
+        url: s.string(),
+        sha256: s.optional(s.string()),
+        submitPublic: s.optional(s.boolean()),
+        note: s.optional(s.string()),
+      },
+      { passthrough: true },
+    ),
+    response: s.object(
+      {
+        id: s.optional(s.string()),
+        versionLabel: s.optional(s.string()),
+        error: s.optional(s.string()),
+      },
+      { passthrough: true },
+    ),
+  }),
+
+  submitPublic: defineApiContract({
+    method: 'POST',
+    path: '/api/plugin-store/:id/submit-public',
+    body: s.object(
+      {
+        version: s.optional(s.string()),
+        note: s.optional(s.string()),
+      },
+      { passthrough: true },
+    ),
+    response: s.record(s.unknown()),
+  }),
+
+  listAdminPublicPlugins: defineApiContract({
+    method: 'GET',
+    path: '/api/plugin-store/admin/public-plugins',
+    response: s.object(
+      {
+        submissions: s.optional(s.array(s.unknown())),
+        publicPlugins: s.optional(s.array(s.unknown())),
+      },
+      { passthrough: true },
+    ),
+  }),
+
+  reviewPublicSubmission: defineApiContract({
+    method: 'POST',
+    path: '/api/plugin-store/admin/public-submissions/:submissionId/review',
+    body: s.object({
+      approve: s.boolean(),
+      promoteBuiltin: s.optional(s.boolean()),
+      reviewNote: s.optional(s.string()),
+    }),
+    response: s.record(s.unknown()),
+  }),
+
+  revokePublicPlugin: defineApiContract({
+    method: 'POST',
+    path: '/api/plugin-store/admin/public-plugins/:id/revoke',
+    body: s.object({
+      version: s.optional(s.string()),
+    }),
+    response: s.record(s.unknown()),
+  }),
+} as const
+
+// ---------------------------------------------------------------------------
+// 7. Ops & Diagnostics Contracts
+// ---------------------------------------------------------------------------
+
+export const DIAGNOSTICS_CONTRACTS = {
+  getSnapshot: defineApiContract({
+    method: 'GET',
+    path: '/api/ops/diagnostics',
+    query: s.object({
+      window: s.optional(diagnosticsWindowSchema),
+    }),
+    response: s.record(s.unknown()),
+  }),
+
+  getTrace: defineApiContract({
+    method: 'GET',
+    path: '/api/ops/traces/:traceId',
+    response: s.object(
+      {
+        trace: s.optional(s.nullable(s.record(s.unknown()))),
+      },
+      { passthrough: true },
+    ),
+  }),
+
+  exportBundle: defineApiContract({
+    method: 'GET',
+    path: '/api/ops/diagnostics/export',
+    response: s.unknown(),
+  }),
+
+  captureCpuProfile: defineApiContract({
+    method: 'POST',
+    path: '/api/ops/profile/cpu',
+    body: s.object({
+      durationSec: s.optional(s.number({ min: 1 })),
+    }),
+    response: s.unknown(),
+  }),
+
+  resetMetrics: defineApiContract({
+    method: 'POST',
+    path: '/api/ops/reset',
+    response: s.object(
+      {
+        resetAt: s.optional(s.number()),
+      },
+      { passthrough: true },
+    ),
+  }),
+} as const
+
+// ---------------------------------------------------------------------------
+// 8. Authorization, Sharing & Access Request Contracts
+// ---------------------------------------------------------------------------
+
+export const AUTHZ_CONTRACTS = {
+  getShare: defineApiContract({
+    method: 'GET',
+    path: '/api/db/shares',
+    query: s.object({
+      kind: s.string(),
+      collection: s.string(),
+      recordId: s.optional(s.string()),
+      viewId: s.optional(s.string()),
+    }),
+    response: s.record(s.unknown()),
+  }),
+
+  saveShare: defineApiContract({
+    method: 'POST',
+    path: '/api/db/shares',
+    body: s.object(
+      {
+        kind: s.string(),
+        collection: s.string(),
+        recordId: s.optional(s.string()),
+        viewId: s.optional(s.string()),
+        password: s.optional(s.nullable(s.string())),
+        enabled: s.optional(s.boolean()),
+        sharePlugins: s.optional(s.boolean()),
+        allowCopy: s.optional(s.boolean()),
+      },
+      { passthrough: true },
+    ),
+    response: s.record(s.unknown()),
+  }),
+
+  getRecordAccess: defineApiContract({
+    method: 'GET',
+    path: '/api/account/access',
+    query: s.object({
+      collection: s.string(),
+      recordId: s.string(),
+    }),
+    response: s.record(s.unknown()),
+  }),
+
+  grantRecordAccess: defineApiContract({
+    method: 'POST',
+    path: '/api/account/access',
+    body: s.object({
+      collection: s.string(),
+      recordId: s.string(),
+      role: s.string(),
+      collaboratorKind: s.optional(collaboratorKindSchema),
+      email: s.optional(s.string()),
+      accountId: s.optional(s.string()),
+      memberViewId: s.optional(s.string()),
+      channelId: s.optional(s.string()),
+    }),
+    response: s.record(s.unknown()),
+  }),
+
+  patchRecordAccess: defineApiContract({
+    method: 'PATCH',
+    path: '/api/account/access',
+    body: s.object({
+      collection: s.string(),
+      recordId: s.string(),
+      accessMode: s.optional(accessModeSchema),
+      memberDefaultRole: s.optional(memberDefaultRoleSchema),
+      inheritanceMode: s.optional(inheritanceModeSchema),
+    }),
+    response: s.record(s.unknown()),
+  }),
+
+  revokeRecordAccess: defineApiContract({
+    method: 'DELETE',
+    path: '/api/account/access',
+    body: s.object({
+      collection: s.string(),
+      recordId: s.string(),
+      subjectType: accessSubjectTypeSchema,
+      subjectId: s.string(),
+    }),
+    response: s.record(s.unknown()),
+  }),
+
+  createGuestInvite: defineApiContract({
+    method: 'POST',
+    path: '/api/account/access/guest-invite',
+    body: s.object({
+      collection: s.string(),
+      recordId: s.string(),
+      role: memberDefaultRoleSchema,
+      expiresInHours: s.number(),
+    }),
+    response: s.object(
+      {
+        path: s.string(),
+        url: s.optional(s.string()),
+      },
+      { passthrough: true },
+    ),
+  }),
+
+  explainAccess: defineApiContract({
+    method: 'GET',
+    path: '/api/db/access-explain',
+    query: s.object({
+      collection: s.string(),
+      recordId: s.string(),
+      tableLabel: s.optional(s.string()),
+      role: s.optional(s.string()),
+    }),
+    response: s.record(s.unknown()),
+  }),
+
+  listMemberViews: defineApiContract({
+    method: 'GET',
+    path: '/api/db/member-views',
+    response: s.object(
+      {
+        views: s.optional(s.array(s.unknown())),
+        channels: s.optional(s.array(s.unknown())),
+      },
+      { passthrough: true },
+    ),
+  }),
+
+  resolveMemberView: defineApiContract({
+    method: 'GET',
+    path: '/api/db/member-views/:viewId/resolve',
+    response: s.object(
+      {
+        members: s.optional(s.array(s.unknown())),
+      },
+      { passthrough: true },
+    ),
+  }),
+
+  releaseMemberView: defineApiContract({
+    method: 'POST',
+    path: '/api/db/member-views/:viewId/release',
+    body: s.object({
+      action: memberViewReleaseActionSchema,
+      mode: s.string(),
+    }),
+    response: s.record(s.unknown()),
+  }),
+
+  previewBatchPermissions: defineApiContract({
+    method: 'POST',
+    path: '/api/db/batch-permissions/preview',
+    body: s.unknown(),
+    response: s.object(
+      {
+        totalCount: s.optional(s.number()),
+        manageableCount: s.optional(s.number()),
+        skippedCount: s.optional(s.number()),
+      },
+      { passthrough: true },
+    ),
+  }),
+
+  applyBatchPermissions: defineApiContract({
+    method: 'POST',
+    path: '/api/db/batch-permissions/apply',
+    body: s.record(s.unknown()),
+    response: s.object(
+      {
+        error: s.optional(s.string()),
+        updatedCount: s.optional(s.number()),
+        skippedCount: s.optional(s.number()),
+      },
+      { passthrough: true },
+    ),
+  }),
+
+  createAccessRequest: defineApiContract({
+    method: 'POST',
+    path: '/api/account/access-requests',
+    body: s.object({
+      collection: s.string(),
+      recordId: s.string(),
+      requestedRole: accessRequestRoleSchema,
+      note: s.optional(s.string()),
+    }),
+    response: s.object(
+      {
+        submitted: s.optional(s.boolean()),
+        updated: s.optional(s.boolean()),
+        request: s.optional(s.nullable(s.unknown())),
+      },
+      { passthrough: true },
+    ),
+  }),
+
+  listAccessRequests: defineApiContract({
+    method: 'GET',
+    path: '/api/account/access-requests',
+    query: s.object({
+      scope: s.optional(s.enum(['inbox', 'mine'])),
+      status: s.optional(s.union([accessRequestStatusSchema, s.literal('all')])),
+      collection: s.optional(s.string()),
+      recordId: s.optional(s.string()),
+      limit: s.optional(s.number({ coerce: true, int: true, min: 1 })),
+    }),
+    response: s.object(
+      {
+        items: s.array(s.unknown()),
+      },
+      { passthrough: true },
+    ),
+  }),
+
+  decideAccessRequest: defineApiContract({
+    method: 'POST',
+    path: '/api/account/access-requests/:id/decide',
+    body: s.object({
+      decision: accessRequestDecisionSchema,
+      grantedRole: s.optional(accessRequestRoleSchema),
+      decisionNote: s.optional(s.string()),
+    }),
+    response: s.object(
+      {
+        request: s.unknown(),
+      },
+      { passthrough: true },
+    ),
+  }),
+
+  cancelAccessRequest: defineApiContract({
+    method: 'POST',
+    path: '/api/account/access-requests/:id/cancel',
+    response: s.object(
+      {
+        request: s.unknown(),
+      },
+      { passthrough: true },
+    ),
+  }),
+} as const
+
+// ---------------------------------------------------------------------------
+// 9. Notices Contracts
+// ---------------------------------------------------------------------------
+
+export const NOTICE_CONTRACTS = {
+  markAllRead: defineApiContract({
+    method: 'POST',
+    path: '/api/db/notices/read-all',
+    response: s.record(s.unknown()),
+  }),
+} as const
+
 export const API_CONTRACTS = {
   account: ACCOUNT_CONTRACTS,
   fsdb: FSDB_CONTRACTS,
   channels: CHANNEL_CONTRACTS,
   sessions: SESSION_CONTRACTS,
+  config: CONFIG_CONTRACTS,
+  plugins: PLUGIN_CONTRACTS,
+  diagnostics: DIAGNOSTICS_CONTRACTS,
+  authz: AUTHZ_CONTRACTS,
+  notices: NOTICE_CONTRACTS,
 } as const

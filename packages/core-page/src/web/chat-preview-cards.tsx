@@ -16,7 +16,8 @@ import {
   UserPlusIcon,
   ViewColumnsIcon,
 } from '@heroicons/react/16/solid'
-import { apiFetch } from '@biu/biu-ui/api-client'
+import { callApiResult } from '@biu/biu-ui/typed-api'
+import { AUTHZ_CONTRACTS, FSDB_CONTRACTS } from '@biu/types/api-contracts'
 import { onAppEvents } from '@biu/biu-ui/app-events'
 import type { DbRecord } from '@biu/type-file-system'
 import { PageBlockStage } from '@biu/core-editor/page-blocks-stage'
@@ -66,9 +67,9 @@ type PreviewStatusProbe = {
 
 async function probePreviewStatus(path: string): Promise<PreviewStatusProbe | null> {
   try {
-    const res = await apiFetch(`/api/db/preview-status?path=${encodeURIComponent(path)}`)
+    const res = await callApiResult(FSDB_CONTRACTS.previewStatus, { query: { path } })
     if (!res.ok) return null
-    const body = (await res.json().catch(() => null)) as Partial<PreviewStatusProbe> | null
+    const body = res.data
     if (body?.status === 'accessible' || body?.status === 'forbidden' || body?.status === 'deleted') {
       return {
         status: body.status,
@@ -355,9 +356,12 @@ async function probeSourcePage(recordId: string): Promise<{ alive: boolean; titl
     return { alive: false, title: '' }
   }
   try {
-    const pRes = await apiFetch(`/api/db/read?path=${encodeURIComponent(`/pages/${parsed.pageId}`)}`)
+    const pRes = await callApiResult(FSDB_CONTRACTS.read, {
+      query: { path: `/pages/${parsed.pageId}` },
+      allowEmptyResponse: true,
+    })
     if (!pRes.ok) return { alive: false, title: '' }
-    const pBody = (await pRes.json().catch(() => ({}))) as { value?: DbRecord }
+    const pBody = pRes.data as { value?: DbRecord }
     return {
       alive: true,
       title: pageNameFromRecord(pBody.value, parsed.pageId),
@@ -399,22 +403,16 @@ export type PageMetaFetchResult =
 export async function loadPageRecordMeta(recordId: string): Promise<PageMetaFetchResult> {
   const result = await fetchRecordWithCache<string>(`page-meta:${recordId}`, async () => {
     const path = `/pages/${recordId}`
-    const res = await apiFetch(`/api/db/read?path=${encodeURIComponent(path)}`)
-    if (res.status === 403) return { status: 'forbidden' }
-    if (res.status === 404) {
-      const probe = await probePreviewStatus(path)
-      return probe?.status === 'deleted' ? { status: 'deleted' } : { status: 'forbidden' }
-    }
+    const res = await callApiResult(FSDB_CONTRACTS.read, { query: { path } })
     if (!res.ok) {
-      const errBody = (await res.json().catch(() => ({}))) as { code?: string; error?: string }
-      if (errBody.code === 'FORBIDDEN') return { status: 'forbidden' }
-      if (errBody.code === 'NOT_FOUND') {
+      if (res.status === 403 || res.body.code === 'FORBIDDEN') return { status: 'forbidden' }
+      if (res.status === 404 || res.body.code === 'NOT_FOUND') {
         const probe = await probePreviewStatus(path)
         return probe?.status === 'deleted' ? { status: 'deleted' } : { status: 'forbidden' }
       }
-      return { status: 'error', message: errBody.error || res.statusText }
+      return { status: 'error', message: res.error }
     }
-    const body = (await res.json()) as {
+    const body = res.data as {
       value?: DbRecord
       schema?: { fields?: Record<string, { label?: string }> }
     }
@@ -437,22 +435,16 @@ export async function loadPageRecordMeta(recordId: string): Promise<PageMetaFetc
 async function loadPageRecordPreview(recordId: string): Promise<PreviewFetchResult<string>> {
   return fetchRecordWithCache<string>(`page:${recordId}`, async () => {
     const path = `/pages/${recordId}`
-    const res = await apiFetch(`/api/db/read?path=${encodeURIComponent(path)}`)
-    if (res.status === 403) return { status: 'forbidden' }
-    if (res.status === 404) {
-      const probe = await probePreviewStatus(path)
-      return probe?.status === 'deleted' ? { status: 'deleted' } : { status: 'forbidden' }
-    }
+    const res = await callApiResult(FSDB_CONTRACTS.read, { query: { path } })
     if (!res.ok) {
-      const errBody = (await res.json().catch(() => ({}))) as { code?: string; error?: string }
-      if (errBody.code === 'FORBIDDEN') return { status: 'forbidden' }
-      if (errBody.code === 'NOT_FOUND') {
+      if (res.status === 403 || res.body.code === 'FORBIDDEN') return { status: 'forbidden' }
+      if (res.status === 404 || res.body.code === 'NOT_FOUND') {
         const probe = await probePreviewStatus(path)
         return probe?.status === 'deleted' ? { status: 'deleted' } : { status: 'forbidden' }
       }
-      return { status: 'error', message: errBody.error || res.statusText }
+      return { status: 'error', message: res.error }
     }
-    const body = (await res.json()) as {
+    const body = res.data as {
       value?: DbRecord
       schema?: { fields?: Record<string, { label?: string }> }
     }
@@ -461,10 +453,9 @@ async function loadPageRecordPreview(recordId: string): Promise<PreviewFetchResu
     let content: string = typeof body.value.notes === 'string' ? body.value.notes : ''
     if (!content) {
       try {
-        const cRes = await apiFetch(`/api/db/content?path=${encodeURIComponent(path)}`)
-        if (cRes.ok) {
-          const cBody = (await cRes.json()) as { value?: unknown }
-          if (typeof cBody.value === 'string') content = cBody.value
+        const cRes = await callApiResult(FSDB_CONTRACTS.readContent, { query: { path } })
+        if (cRes.ok && typeof cRes.data.value === 'string') {
+          content = cRes.data.value
         }
       } catch {
         /* ignore excerpt fetch failure */
@@ -499,24 +490,20 @@ async function classifyMissingBlock(recordId: string): Promise<PreviewFetchResul
 async function loadBlockRecordPreview(recordId: string): Promise<PreviewFetchResult<unknown>> {
   return fetchRecordWithCache<unknown>(`block:${recordId}`, async () => {
     const path = `/editor-blocks/${recordId}`
-    const res = await apiFetch(`/api/db/read?path=${encodeURIComponent(path)}`)
-    if (res.status === 403) return { status: 'forbidden' }
-    if (res.status === 404) return classifyMissingBlock(recordId)
+    const res = await callApiResult(FSDB_CONTRACTS.read, { query: { path } })
     if (!res.ok) {
-      const errBody = (await res.json().catch(() => ({}))) as { code?: string; error?: string }
-      if (errBody.code === 'FORBIDDEN') return { status: 'forbidden' }
-      if (errBody.code === 'NOT_FOUND') return classifyMissingBlock(recordId)
-      return { status: 'error', message: errBody.error || res.statusText }
+      if (res.status === 403 || res.body.code === 'FORBIDDEN') return { status: 'forbidden' }
+      if (res.status === 404 || res.body.code === 'NOT_FOUND') return classifyMissingBlock(recordId)
+      return { status: 'error', message: res.error }
     }
-    const body = (await res.json()) as { value?: DbRecord }
+    const body = res.data as { value?: DbRecord }
     if (!body.value) return classifyMissingBlock(recordId)
 
     let content: unknown = body.value.data
     try {
-      const cRes = await apiFetch(`/api/db/content?path=${encodeURIComponent(path)}`)
-      if (cRes.ok) {
-        const cBody = (await cRes.json()) as { value?: unknown }
-        if (cBody.value !== undefined && cBody.value !== '') content = cBody.value
+      const cRes = await callApiResult(FSDB_CONTRACTS.readContent, { query: { path } })
+      if (cRes.ok && cRes.data.value !== undefined && cRes.data.value !== '') {
+        content = cRes.data.value
       }
     } catch {
       /* fallback to row.data */
@@ -578,19 +565,18 @@ export function useViewportVisibility(node: HTMLElement | null) {
 }
 
 export async function submitAccessRequest(collection: string, recordId: string, requestedRole: GrantRole = 'editor') {
-  const res = await apiFetch('/api/account/access-requests', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
+  const res = await callApiResult(AUTHZ_CONTRACTS.createAccessRequest, {
+    body: {
       collection,
       recordId,
       requestedRole,
       note: '来自聊天预览卡片申请访问',
-    }),
+    },
+    allowEmptyResponse: true,
   })
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string }
-    throw new Error(body.error || '提交申请失败')
+    const errMsg = typeof res.body.error === 'string' && res.body.error ? res.body.error : '提交申请失败'
+    throw new Error(errMsg)
   }
 }
 
@@ -609,9 +595,12 @@ async function resolveWorkspaceMemberContact(
     }
   }
   try {
-    const readRes = await apiFetch(`/api/db/read?path=${encodeURIComponent(`/workspace-members/${cleanId}`)}`)
+    const readRes = await callApiResult(FSDB_CONTRACTS.read, {
+      query: { path: `/workspace-members/${cleanId}` },
+      allowEmptyResponse: true,
+    })
     if (readRes.ok) {
-      const readBody = (await readRes.json().catch(() => ({}))) as { value?: Record<string, unknown> }
+      const readBody = readRes.data as { value?: Record<string, unknown> }
       const hit = parseRow(readBody.value)
       if (hit) return hit
     }
@@ -619,9 +608,12 @@ async function resolveWorkspaceMemberContact(
     /* fallback to list */
   }
   try {
-    const listRes = await apiFetch('/api/db/list?path=%2Fworkspace-members&limit=200')
+    const listRes = await callApiResult(FSDB_CONTRACTS.list, {
+      query: { path: '/workspace-members', limit: 200 },
+      allowEmptyResponse: true,
+    })
     if (listRes.ok) {
-      const listBody = (await listRes.json().catch(() => ({}))) as { items?: Array<Record<string, unknown>> }
+      const listBody = listRes.data as { items?: Array<Record<string, unknown>> }
       const matched = (listBody.items ?? []).find((item) => String(item.id ?? '').trim() === cleanId)
       const hit = parseRow(matched)
       if (hit) return hit
@@ -639,28 +631,25 @@ export async function grantRecordFromChat(payload: {
   channelId?: string
   accountId?: string
 }) {
-  const res = await apiFetch('/api/account/access', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
+  const res = await callApiResult(AUTHZ_CONTRACTS.grantRecordAccess, {
+    body: payload,
+    allowEmptyResponse: true,
   })
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string }
-    const errMsg = body.error || '授权失败'
+    const errMsg = typeof res.body.error === 'string' && res.body.error ? res.body.error : '授权失败'
     // 兼容尚未重启/升级到 accountId 路由的后端：自动反查 /workspace-members 邮箱并降级按 email 授权
     if (payload.accountId && res.status === 400 && errMsg.includes('邮箱')) {
       const contact = await resolveWorkspaceMemberContact(payload.accountId)
       if (contact) {
-        const retryRes = await apiFetch('/api/account/access', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
+        const retryRes = await callApiResult(AUTHZ_CONTRACTS.grantRecordAccess, {
+          body: {
             collection: payload.collection,
             recordId: payload.recordId,
             role: payload.role,
             email: contact.email,
             collaboratorKind: contact.collaboratorKind,
-          }),
+          },
+          allowEmptyResponse: true,
         })
         if (retryRes.ok) {
           if (typeof window !== 'undefined') {
@@ -668,8 +657,8 @@ export async function grantRecordFromChat(payload: {
           }
           return
         }
-        const retryBody = (await retryRes.json().catch(() => ({}))) as { error?: string }
-        throw new Error(retryBody.error || errMsg)
+        const retryErr = typeof retryRes.body.error === 'string' && retryRes.body.error ? retryRes.body.error : errMsg
+        throw new Error(retryErr)
       }
     }
     throw new Error(errMsg)
