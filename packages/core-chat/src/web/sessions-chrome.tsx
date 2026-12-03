@@ -1,5 +1,6 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
+import { runWithFinally } from '@biu/biu-ui/async-utils'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ChatPane, ChatStage } from '@biu/biu-ui/chat-pane'
@@ -178,6 +179,133 @@ function useSessionRecordLive(
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
+async function runQuietly(task: () => Promise<void>) {
+  try {
+    await task()
+  } catch {
+    /* ignore */
+  }
+}
+
+async function postSessionRecordMessage(
+  sessionId: string,
+  body: Record<string, unknown>,
+  opts: {
+    localId: string | null
+    effectiveKind: 'wake' | 'inject'
+    onClearLocalId: (id: string) => void
+    onSetInbox: (inbox: InboxQueueItem[]) => void
+    onSetPending: (pending: boolean) => void
+    onSetError: (error: string) => void
+    onSetEvents: (events: SessionEvent[]) => void
+    onSetHasMoreOlder: (hasMore: boolean) => void
+    onRefreshSessions: () => void
+  },
+) {
+  try {
+    const res = await apiFetch(`/api/agents/${sessionId}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string
+      text?: string
+      busy?: boolean
+      inbox?: InboxQueueItem[]
+    }
+    if (opts.localId) {
+      opts.onClearLocalId(opts.localId)
+    }
+    if (!res.ok) {
+      const errMsg = data.error || `发送失败：${res.status}`
+      opts.onSetError(errMsg)
+      if (opts.effectiveKind === 'wake') opts.onSetPending(false)
+      throw new Error(errMsg)
+    }
+    if (Array.isArray(data.inbox)) opts.onSetInbox(data.inbox)
+    if (data.busy === false) {
+      opts.onSetPending(false)
+      void loadSessionNodes(sessionId)
+        .then((reloaded: { events?: unknown; hasMore?: unknown } | null) => {
+          if (reloaded && Array.isArray(reloaded.events)) {
+            opts.onSetEvents(reloaded.events as SessionEvent[])
+          }
+          if (reloaded && typeof reloaded.hasMore === 'boolean') {
+            opts.onSetHasMoreOlder(reloaded.hasMore)
+          }
+        })
+        .catch(() => undefined)
+    }
+    if (typeof data.text === 'string' && data.text.startsWith('模型调用失败：')) {
+      opts.onSetError(data.text)
+    }
+    opts.onRefreshSessions()
+  } catch (err) {
+    if (opts.localId) {
+      opts.onClearLocalId(opts.localId)
+    }
+    if (opts.effectiveKind === 'wake') opts.onSetPending(false)
+    opts.onSetError(err instanceof Error ? err.message : String(err))
+    throw err
+  }
+}
+
+async function postFlushSessionInbox(
+  sessionId: string,
+  onInbox: (inbox: InboxQueueItem[]) => void,
+  onError: (msg: string) => void,
+): Promise<boolean> {
+  try {
+    const res = await apiFetch(`/api/agents/${sessionId}/inbox/flush`, { method: 'POST' })
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string
+      flushed?: boolean
+      inbox?: InboxQueueItem[]
+    }
+    if (!res.ok) {
+      onError(data.error || `冲刷队列失败：${res.status}`)
+      return false
+    }
+    if (Array.isArray(data.inbox)) onInbox(data.inbox)
+    return Boolean(data.flushed)
+  } catch (err) {
+    onError(err instanceof Error ? err.message : String(err))
+    return false
+  }
+}
+
+async function postDropSessionInboxItem(
+  sessionId: string,
+  itemId: string,
+  onInbox: (inbox: InboxQueueItem[]) => void,
+  onRemoveLocal: (itemId: string) => void,
+  onError: (msg: string) => void,
+): Promise<boolean> {
+  try {
+    const res = await apiFetch(`/api/agents/${sessionId}/inbox/drop`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: itemId }),
+    })
+    const data = (await res.json().catch(() => ({}))) as { error?: string; inbox?: InboxQueueItem[] }
+    if (!res.ok) {
+      if (res.status === 404 || data.error === 'unknown inbox item') {
+        if (Array.isArray(data.inbox)) onInbox(data.inbox)
+        else onRemoveLocal(itemId)
+        return false
+      }
+      onError(data.error || `删除排队失败：${res.status}`)
+      return false
+    }
+    if (Array.isArray(data.inbox)) onInbox(data.inbox)
+    return true
+  } catch (err) {
+    onError(err instanceof Error ? err.message : String(err))
+    return false
+  }
+}
+
 export function SessionRecordChat({
   record,
   value,
@@ -229,39 +357,43 @@ export function SessionRecordChat({
 
   const totalTurns = useMemo(() => groupNodesIntoTurns(shown).length, [shown])
   const [revealStart, setRevealStart] = useState(() => Math.max(0, totalTurns - RECORD_CHAT_INITIAL_TURNS))
-  const prevTotalTurnsRef = useRef(totalTurns)
+  const [prevTotalTurns, setPrevTotalTurns] = useState(totalTurns)
   const stickToBottomRef = useRef(true)
   const initialScrolledRef = useRef(false)
   const prependRef = useRef<{ top: number; height: number } | null>(null)
   const prefetchLockRef = useRef(false)
 
   // 当会话首次拉到数据时，窗口锚定到最后 RECORD_CHAT_INITIAL_TURNS 回合
-  if (prevTotalTurnsRef.current === 0 && totalTurns > 0) {
-    const targetStart = Math.max(0, totalTurns - RECORD_CHAT_INITIAL_TURNS)
-    if (revealStart !== targetStart) setRevealStart(targetStart)
+  if (prevTotalTurns !== totalTurns) {
+    if (prevTotalTurns === 0 && totalTurns > 0) {
+      const targetStart = Math.max(0, totalTurns - RECORD_CHAT_INITIAL_TURNS)
+      if (revealStart !== targetStart) setRevealStart(targetStart)
+    }
+    setPrevTotalTurns(totalTurns)
   }
-  prevTotalTurnsRef.current = totalTurns
 
   const mountedNodes = useMemo(() => sliceTurnsFrom(shown, revealStart), [shown, revealStart])
   const hasOlderHidden = revealStart > 0
   const canLoadOlder = hasOlderHidden || hasMoreServer
 
   const pendingRef = useRef(pending)
-  pendingRef.current = pending
   const inboxRef = useRef(inbox)
-  inboxRef.current = inbox
   const goalRef = useRef(goal)
-  goalRef.current = goal
   const eventsRef = useRef(events)
-  eventsRef.current = events
   const revealStartRef = useRef(revealStart)
-  revealStartRef.current = revealStart
   const hasMoreServerRef = useRef(hasMoreServer)
-  hasMoreServerRef.current = hasMoreServer
   const loadingOlderRef = useRef(loadingOlder)
-  loadingOlderRef.current = loadingOlder
   const isLiveSessionRef = useRef(isLiveSession)
-  isLiveSessionRef.current = isLiveSession
+  useLayoutEffect(() => {
+    pendingRef.current = pending
+    inboxRef.current = inbox
+    goalRef.current = goal
+    eventsRef.current = events
+    revealStartRef.current = revealStart
+    hasMoreServerRef.current = hasMoreServer
+    loadingOlderRef.current = loadingOlder
+    isLiveSessionRef.current = isLiveSession
+  })
 
   const prevSessionIdRef = useRef(sessionId)
 
@@ -283,7 +415,7 @@ export function SessionRecordChat({
       stickToBottomRef.current = true
       initialScrolledRef.current = false
       prependRef.current = null
-      prevTotalTurnsRef.current = nextTurns
+      setPrevTotalTurns(nextTurns)
     } else if (seeded?.length && seededEvents) {
       setEvents((prev) => (prev.length === 0 ? seededEvents : prev))
     }
@@ -406,49 +538,53 @@ export function SessionRecordChat({
     stickToBottomRef.current = false
     prefetchLockRef.current = true
     capturePrepend()
-    try {
-      if (isLiveSessionRef.current && sessionView) {
-        const beforeCount = groupNodesIntoTurns(sessionView.get().nodes).length
-        const loaded = await sessionView.loadOlder()
-        if (loaded) {
-          const afterCount = groupNodesIntoTurns(sessionView.get().nodes).length
-          const addedTurns = Math.max(0, afterCount - beforeCount)
-          // 新增的历史回合全量展开到当前顶部（已在本地按 RECORD_CHAT_FETCH_TURNS 分页）
-          if (addedTurns > 0) setRevealStart(0)
-        }
-        return
-      }
-      const firstSeq = eventsRef.current.find((item) => item.seq >= 0)?.seq
-      if (firstSeq == null) {
-        setLocalHasMoreOlder(false)
-        return
-      }
-      setLocalLoadingOlder(true)
-      const body = (await loadOlderSessionEvents(sessionId, firstSeq)) as {
-        events?: SessionEvent[]
-        hasMore?: boolean
-      } | null
-      const older = Array.isArray(body?.events) ? body.events : []
-      if (!older.length) {
-        setLocalHasMoreOlder(false)
-        return
-      }
-      setEvents((prev) => {
-        const seen = new Set(prev.map((item) => item.seq))
-        const merged = [...older.filter((item) => !seen.has(item.seq)), ...prev]
-        return merged.sort((a, b) => a.seq - b.seq)
-      })
-      setLocalHasMoreOlder(Boolean(body?.hasMore))
-    } catch {
-      /* ignore */
-    } finally {
-      setLocalLoadingOlder(false)
-      prefetchLockRef.current = false
-    }
-  }, [sessionId, sessionView])
+    await runWithFinally(
+      () =>
+        runQuietly(async () => {
+          if (isLiveSessionRef.current && sessionView) {
+            const beforeCount = groupNodesIntoTurns(sessionView.get().nodes).length
+            const loaded = await sessionView.loadOlder()
+            if (loaded) {
+              const afterCount = groupNodesIntoTurns(sessionView.get().nodes).length
+              const addedTurns = Math.max(0, afterCount - beforeCount)
+              // 新增的历史回合全量展开到当前顶部（已在本地按 RECORD_CHAT_FETCH_TURNS 分页）
+              if (addedTurns > 0) setRevealStart(0)
+            }
+            return
+          }
+          const firstSeq = eventsRef.current.find((item) => item.seq >= 0)?.seq
+          if (firstSeq == null) {
+            setLocalHasMoreOlder(false)
+            return
+          }
+          setLocalLoadingOlder(true)
+          const body = (await loadOlderSessionEvents(sessionId, firstSeq)) as {
+            events?: SessionEvent[]
+            hasMore?: boolean
+          } | null
+          const older = Array.isArray(body?.events) ? body.events : []
+          if (!older.length) {
+            setLocalHasMoreOlder(false)
+            return
+          }
+          setEvents((prev) => {
+            const seen = new Set(prev.map((item) => item.seq))
+            const merged = [...older.filter((item) => !seen.has(item.seq)), ...prev]
+            return merged.sort((a, b) => a.seq - b.seq)
+          })
+          setLocalHasMoreOlder(Boolean(body?.hasMore))
+        }),
+      () => {
+        setLocalLoadingOlder(false)
+        prefetchLockRef.current = false
+      },
+    )
+  }, [sessionId, sessionView, setEvents])
 
   const loadMoreOlderRef = useRef(loadMoreOlder)
-  loadMoreOlderRef.current = loadMoreOlder
+  useLayoutEffect(() => {
+    loadMoreOlderRef.current = loadMoreOlder
+  }, [loadMoreOlder])
 
   // 监听外层滚动容器：上滑松开自动下滚，滑回底部重新跟随；滚近消息顶部时懒加载更早回合
   useEffect(() => {
@@ -588,55 +724,21 @@ export function SessionRecordChat({
           )
         }
       }
-      try {
-        const res = await apiFetch(`/api/agents/${sessionId}/messages`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(body),
-        })
-        const data = (await res.json().catch(() => ({}))) as {
-          error?: string
-          text?: string
-          busy?: boolean
-          inbox?: InboxQueueItem[]
-        }
-        if (localId) {
-          setLocalInbox((prev) => prev.filter((item) => item.id !== localId))
-        }
-        if (!res.ok) {
-          const errMsg = data.error || `发送失败：${res.status}`
-          setLocalError(errMsg)
-          if (effectiveKind === 'wake') setLocalPending(false)
-          throw new Error(errMsg)
-        }
-        if (Array.isArray(data.inbox)) setLocalInbox(data.inbox)
-        if (data.busy === false) {
-          setLocalPending(false)
-          void loadSessionNodes(sessionId)
-            .then((reloaded: { events?: unknown; hasMore?: unknown } | null) => {
-              if (reloaded && Array.isArray(reloaded.events)) {
-                setEvents(reloaded.events as SessionEvent[])
-              }
-              if (reloaded && typeof reloaded.hasMore === 'boolean') {
-                setLocalHasMoreOlder(reloaded.hasMore)
-              }
-            })
-            .catch(() => undefined)
-        }
-        if (typeof data.text === 'string' && data.text.startsWith('模型调用失败：')) {
-          setLocalError(data.text)
-        }
-        void sessionView?.refreshSessions?.({ refresh: true })
-      } catch (err) {
-        if (localId) {
-          setLocalInbox((prev) => prev.filter((item) => item.id !== localId))
-        }
-        if (effectiveKind === 'wake') setLocalPending(false)
-        setLocalError(err instanceof Error ? err.message : String(err))
-        throw err
-      }
+      await postSessionRecordMessage(sessionId, body, {
+        localId,
+        effectiveKind,
+        onClearLocalId: (id) => setLocalInbox((prev) => prev.filter((item) => item.id !== id)),
+        onSetInbox: setLocalInbox,
+        onSetPending: setLocalPending,
+        onSetError: setLocalError,
+        onSetEvents: setEvents,
+        onSetHasMoreOlder: setLocalHasMoreOlder,
+        onRefreshSessions: () => {
+          void sessionView?.refreshSessions?.({ refresh: true })
+        },
+      })
     },
-    [sessionId, sessionView],
+    [sessionId, sessionView, setEvents],
   )
 
   const controlGoalForSession = useCallback(
@@ -679,23 +781,7 @@ export function SessionRecordChat({
     }
     if (!inboxRef.current.some((item) => item.kind === 'wake')) return false
     setLocalPending(true)
-    try {
-      const res = await apiFetch(`/api/agents/${sessionId}/inbox/flush`, { method: 'POST' })
-      const data = (await res.json().catch(() => ({}))) as {
-        error?: string
-        flushed?: boolean
-        inbox?: InboxQueueItem[]
-      }
-      if (!res.ok) {
-        setLocalError(data.error || `冲刷队列失败：${res.status}`)
-        return false
-      }
-      if (Array.isArray(data.inbox)) setLocalInbox(data.inbox)
-      return Boolean(data.flushed)
-    } catch (err) {
-      setLocalError(err instanceof Error ? err.message : String(err))
-      return false
-    }
+    return postFlushSessionInbox(sessionId, setLocalInbox, setLocalError)
   }, [sessionId, sessionView])
 
   const dropSessionInboxItem = useCallback(
@@ -708,28 +794,13 @@ export function SessionRecordChat({
         setLocalInbox((prev) => prev.filter((item) => item.id !== itemId))
         return true
       }
-      try {
-        const res = await apiFetch(`/api/agents/${sessionId}/inbox/drop`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ id: itemId }),
-        })
-        const data = (await res.json().catch(() => ({}))) as { error?: string; inbox?: InboxQueueItem[] }
-        if (!res.ok) {
-          if (res.status === 404 || data.error === 'unknown inbox item') {
-            if (Array.isArray(data.inbox)) setLocalInbox(data.inbox)
-            else setLocalInbox((prev) => prev.filter((item) => item.id !== itemId))
-            return false
-          }
-          setLocalError(data.error || `删除排队失败：${res.status}`)
-          return false
-        }
-        if (Array.isArray(data.inbox)) setLocalInbox(data.inbox)
-        return true
-      } catch (err) {
-        setLocalError(err instanceof Error ? err.message : String(err))
-        return false
-      }
+      return postDropSessionInboxItem(
+        sessionId,
+        itemId,
+        setLocalInbox,
+        (id) => setLocalInbox((prev) => prev.filter((item) => item.id !== id)),
+        setLocalError,
+      )
     },
     [sessionId, sessionView],
   )

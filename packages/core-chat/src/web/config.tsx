@@ -8,6 +8,7 @@
  */
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { runWithFinally } from '@biu/biu-ui/async-utils'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { CheckIcon, ChevronDownIcon, ArrowPathIcon, PlusIcon, MagnifyingGlassIcon, SignalSlashIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { HeadlessDismiss } from '@biu/biu-ui'
@@ -79,6 +80,32 @@ const inputCls = [
   'border border-(--biu-color-border) bg-(--biu-color-bg-input) outline-none',
   'placeholder:text-(--biu-color-text-placeholder) focus:border-(--biu-color-text)',
 ].join(' ')
+
+async function postChatConfigTest(payload: Record<string, unknown>): Promise<
+  | {
+      ok: true
+      status: number
+      data: { ok?: boolean; detail?: string; latencyMs?: number; config?: ChatPublicConfig }
+    }
+  | { ok: false; error: string }
+> {
+  try {
+    const res = await apiFetch('/api/chat/config/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    const data = (await res.json()) as {
+      ok?: boolean
+      detail?: string
+      latencyMs?: number
+      config?: ChatPublicConfig
+    }
+    return { ok: true, status: res.status, data }
+  } catch (err) {
+    return { ok: false, error: String(err) }
+  }
+}
 
 export function ChatConfig(props?: { onClose?: () => void }) {
   const [activeId, setActiveId] = useState('deepseek')
@@ -289,81 +316,83 @@ export function ChatConfig(props?: { onClose?: () => void }) {
     setSaving(true)
     setError('')
     setStatus('')
-    try {
-      const body: Record<string, unknown> = {}
-      const nextModel = opts?.model ?? (isDefaultProvider ? defaultModel : activeModels[0]?.model)
-      if (opts?.makeDefault || isDefaultProvider) {
-        body.endpointId = activeId
-        if (nextModel) body.model = nextModel
-      }
-      if (keyDraft.trim()) body.setApiKey = { [activeId]: keyDraft.trim() }
-      if (!isOfficial(activeId)) {
-        const base = urlDraft.trim()
-        if (base && base !== active.defaultBaseUrl) body.setBaseUrl = { [activeId]: base }
-        else if (base === active.defaultBaseUrl && active.baseUrl !== active.defaultBaseUrl) {
-          body.setBaseUrl = { [activeId]: null }
-        }
-      }
-      // 至少要有可写内容，或设为默认
-      if (
-        !body.endpointId &&
-        !body.setApiKey &&
-        !body.setBaseUrl &&
-        !opts?.makeDefault
-      ) {
-        // 仅切换默认模型（当前已是默认入口）
-        if (isDefaultProvider && opts?.model) {
+    await runWithFinally(
+      async () => {
+        const body: Record<string, unknown> = {}
+        const nextModel = opts?.model ?? (isDefaultProvider ? defaultModel : activeModels[0]?.model)
+        if (opts?.makeDefault || isDefaultProvider) {
           body.endpointId = activeId
-          body.model = opts.model
-        } else {
-          setStatus('没有需要保存的更改')
+          if (nextModel) body.model = nextModel
+        }
+        if (keyDraft.trim()) body.setApiKey = { [activeId]: keyDraft.trim() }
+        if (!isOfficial(activeId)) {
+          const base = urlDraft.trim()
+          if (base && base !== active.defaultBaseUrl) body.setBaseUrl = { [activeId]: base }
+          else if (base === active.defaultBaseUrl && active.baseUrl !== active.defaultBaseUrl) {
+            body.setBaseUrl = { [activeId]: null }
+          }
+        }
+        // 至少要有可写内容，或设为默认
+        if (
+          !body.endpointId &&
+          !body.setApiKey &&
+          !body.setBaseUrl &&
+          !opts?.makeDefault
+        ) {
+          // 仅切换默认模型（当前已是默认入口）
+          if (isDefaultProvider && opts?.model) {
+            body.endpointId = activeId
+            body.model = opts.model
+          } else {
+            setStatus('没有需要保存的更改')
+            return
+          }
+        }
+
+        const res = await apiFetch('/api/chat/config', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+        if (!res.ok) {
+          setError(`保存失败：HTTP ${res.status}`)
           return
         }
-      }
-
-      const res = await apiFetch('/api/chat/config', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-      if (!res.ok) {
-        setError(`保存失败：HTTP ${res.status}`)
-        return
-      }
-      applyPublic((await res.json()) as ChatPublicConfig, activeId)
-      setStatus(opts?.makeDefault ? '已设为默认并保存' : '已保存')
-    } finally {
-      setSaving(false)
-    }
+        applyPublic((await res.json()) as ChatPublicConfig, activeId)
+        setStatus(opts?.makeDefault ? '已设为默认并保存' : '已保存')
+      },
+      () => setSaving(false),
+    )
   }
 
   async function pickDefaultModel(m: ModelDef) {
     setDefaultModel(m.model)
     setSaving(true)
     setError('')
-    try {
-      const body: Record<string, unknown> = {
-        endpointId: activeId,
-        model: m.model,
-      }
-      if (keyDraft.trim()) body.setApiKey = { [activeId]: keyDraft.trim() }
-      if (!isOfficial(activeId) && urlDraft.trim()) {
-        body.setBaseUrl = { [activeId]: urlDraft.trim() }
-      }
-      const res = await apiFetch('/api/chat/config', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-      if (!res.ok) {
-        setError(`保存失败：HTTP ${res.status}`)
-        return
-      }
-      applyPublic((await res.json()) as ChatPublicConfig, activeId)
-      setStatus(`默认模型：${m.label}`)
-    } finally {
-      setSaving(false)
-    }
+    await runWithFinally(
+      async () => {
+        const body: Record<string, unknown> = {
+          endpointId: activeId,
+          model: m.model,
+        }
+        if (keyDraft.trim()) body.setApiKey = { [activeId]: keyDraft.trim() }
+        if (!isOfficial(activeId) && urlDraft.trim()) {
+          body.setBaseUrl = { [activeId]: urlDraft.trim() }
+        }
+        const res = await apiFetch('/api/chat/config', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+        if (!res.ok) {
+          setError(`保存失败：HTTP ${res.status}`)
+          return
+        }
+        applyPublic((await res.json()) as ChatPublicConfig, activeId)
+        setStatus(`默认模型：${m.label}`)
+      },
+      () => setSaving(false),
+    )
   }
 
   async function onTestConnection() {
@@ -371,39 +400,33 @@ export function ChatConfig(props?: { onClose?: () => void }) {
     setTesting(true)
     setTestHint('')
     setError('')
-    try {
-      const res = await apiFetch('/api/chat/config/test', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
+    await runWithFinally(
+      async () => {
+        const result = await postChatConfigTest({
           endpointId: activeId,
           ...(keyDraft.trim() ? { apiKey: keyDraft.trim() } : {}),
           ...(!isOfficial(activeId) && urlDraft.trim() ? { baseUrl: urlDraft.trim() } : {}),
           ...(isDefaultProvider && defaultModel ? { model: defaultModel } : {}),
           ...(!isDefaultProvider && activeModels[0]?.model ? { model: activeModels[0].model } : {}),
-        }),
-      })
-      const data = (await res.json()) as {
-        ok?: boolean
-        detail?: string
-        latencyMs?: number
-        config?: ChatPublicConfig
-      }
-      // 失败：服务端拉黑入口（绿点变灰、下拉不可选）；成功：解除拉黑并可写入草稿 Key
-      if (data.config) applyPublic(data.config, activeId)
-      if (data.ok) {
-        setKeyDraft('')
-        setTestHint(data.detail || '连接成功')
-        setStatus('连接正常')
-      } else {
-        setTestHint('')
-        setError(data.detail || `连接失败（HTTP ${res.status}）· 已从可选模型中移除`)
-      }
-    } catch (err) {
-      setError(String(err))
-    } finally {
-      setTesting(false)
-    }
+        })
+        if (!result.ok) {
+          setError(result.error)
+          return
+        }
+        const { data, status: httpStatus } = result
+        // 失败：服务端拉黑入口（绿点变灰、下拉不可选）；成功：解除拉黑并可写入草稿 Key
+        if (data.config) applyPublic(data.config, activeId)
+        if (data.ok) {
+          setKeyDraft('')
+          setTestHint(data.detail || '连接成功')
+          setStatus('连接正常')
+        } else {
+          setTestHint('')
+          setError(data.detail || `连接失败（HTTP ${httpStatus}）· 已从可选模型中移除`)
+        }
+      },
+      () => setTesting(false),
+    )
   }
 
   async function onAddModel() {

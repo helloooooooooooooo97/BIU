@@ -1,17 +1,27 @@
+import { useSyncExternalStore } from 'react'
 import type { SlotProps } from '@biu/web-slots'
-import { bindProjectView, type ProjectViewService } from '@biu/web-slots/project-view'
+import type { ProjectViewService, ProjectViewState } from '@biu/web-slots/project-view'
 import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
 import { CloudFolderPickerDialog } from './cloud-folder-picker.tsx'
 
+const EMPTY_PROJECT_VIEW_STATE: ProjectViewState = {
+  sessionId: null,
+  busy: false,
+  pickerOpen: false,
+}
+
+const NOOP_SUBSCRIBE = () => () => {}
+
+function useProjectViewState(projectView: ProjectViewService | undefined): ProjectViewState {
+  const subscribe = projectView?.subscribe ?? NOOP_SUBSCRIBE
+  const getSnapshot = () => (projectView ? projectView.get() : EMPTY_PROJECT_VIEW_STATE)
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
 /** 紧凑项目绑定：始终仅文件夹图标；未绑定虚线框，绑定后实线，无文字/高亮。 */
 export function SessionProjectPanel(props: SlotProps) {
-  const useProjectView = props.useProjectView as ReturnType<typeof bindProjectView>
   const projectView = props.projectView as ProjectViewService
-  const sessionId = useProjectView((state) => state.sessionId)
-  const project = useProjectView((state) => state.project)
-  const busy = useProjectView((state) => state.busy)
-  const pickerOpen = useProjectView((state) => state.pickerOpen)
-  const error = useProjectView((state) => state.error)
+  const { sessionId, project, busy, pickerOpen, error } = useProjectViewState(projectView)
 
   if (!sessionId) {
     return (

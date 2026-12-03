@@ -4,7 +4,7 @@ import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { EditorState } from '@codemirror/state'
 import { EditorView, drawSelection, keymap, lineNumbers } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import type { SandboxCompileResult } from './compile.ts'
 
 const field = {
@@ -75,8 +75,10 @@ export function SourceEditor({
   const draftRef = useRef(source)
   const sourceRef = useRef(source)
   const onChangeRef = useRef(onChange)
-  sourceRef.current = source
-  onChangeRef.current = onChange
+  useLayoutEffect(() => {
+    sourceRef.current = source
+    onChangeRef.current = onChange
+  }, [source, onChange])
   useEffect(() => {
     const el = host.current
     if (!el) return

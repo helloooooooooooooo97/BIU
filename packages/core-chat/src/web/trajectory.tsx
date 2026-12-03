@@ -1,9 +1,10 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { runWithFinally } from '@biu/biu-ui/async-utils'
 import './trajectory.css'
 import { memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUpIcon } from '@heroicons/react/16/solid'
 import type { SlotProps } from '@biu/web-slots'
-import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
+import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
 import {
   formatTokens,
   sumTrajectoryRowUsage,
@@ -77,14 +78,45 @@ function FoldCaret({ open }: { open: boolean }) {
 const TRAJ_NEAR_BOTTOM_PX = 96
 
 
+async function loadTrajectoryEventDetailBundle(
+  sessionView: SessionViewService | undefined,
+  sessionId: string | null,
+  selectedSeq: number,
+  isCancelled: () => boolean,
+  onEvent: (event: SessionEvent | null) => void,
+  onRequest: (request: { messages: DerivedMessage[]; toolsTokens: number }) => void,
+  onError: (error: string) => void,
+) {
+  try {
+    const event = sessionView
+      ? await sessionView.fetchEventDetail(selectedSeq)
+      : sessionId
+        ? await loadEventDetail(sessionId, selectedSeq)
+        : null
+    if (isCancelled()) return
+    onEvent(event)
+    if (event?.type === 'assistant/message') {
+      const request = sessionView
+        ? await sessionView.fetchEventRequest(selectedSeq)
+        : sessionId
+          ? await loadEventRequest(sessionId, selectedSeq)
+          : { messages: [], toolsTokens: 0 }
+      if (!isCancelled()) onRequest(request)
+    }
+  } catch (error) {
+    if (!isCancelled()) onError(String(error))
+  }
+}
+
 export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
   const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
   const sessionView = props.sessionView as SessionViewService | undefined
-  const rows = useSessionView((state) => state.trajectory)
-  const focusCallId = useSessionView((state) => state.focusCallId)
-  const sessionId = useSessionView((state) => state.sessionId)
-  const trajectoryHasMore = useSessionView((state) => state.trajectoryHasMore)
-  const trajectoryLoading = useSessionView((state) => state.trajectoryLoading)
+  const sessionSource = sessionView ?? useSessionView
+  const rows = useSessionViewValue(sessionSource, (state) => state.trajectory)
+  const focusCallId = useSessionViewValue(sessionSource, (state) => state.focusCallId)
+  const sessionId = useSessionViewValue(sessionSource, (state) => state.sessionId)
+  const trajectoryHasMore = useSessionViewValue(sessionSource, (state) => state.trajectoryHasMore)
+  const trajectoryLoading = useSessionViewValue(sessionSource, (state) => state.trajectoryLoading)
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null)
   const [detailEvent, setDetailEvent] = useState<SessionEvent | null>(null)
   const [detailRequest, setDetailRequest] = useState<{ messages: DerivedMessage[]; toolsTokens: number } | null>(
@@ -161,29 +193,21 @@ export const TrajectoryView = memo(function TrajectoryView(props: SlotProps) {
     setDetailError(undefined)
     setDetailEvent(null)
     setDetailRequest(null)
-    void (async () => {
-      try {
-        const event = sessionView
-          ? await sessionView.fetchEventDetail(selectedSeq)
-          : sessionId
-            ? await loadEventDetail(sessionId, selectedSeq)
-            : null
-        if (cancelled) return
-        setDetailEvent(event)
-        if (event?.type === 'assistant/message') {
-          const request = sessionView
-            ? await sessionView.fetchEventRequest(selectedSeq)
-            : sessionId
-              ? await loadEventRequest(sessionId, selectedSeq)
-              : { messages: [], toolsTokens: 0 }
-          if (!cancelled) setDetailRequest(request)
-        }
-      } catch (error) {
-        if (!cancelled) setDetailError(String(error))
-      } finally {
+    void runWithFinally(
+      () =>
+        loadTrajectoryEventDetailBundle(
+          sessionView,
+          sessionId,
+          selectedSeq,
+          () => cancelled,
+          setDetailEvent,
+          setDetailRequest,
+          setDetailError,
+        ),
+      () => {
         if (!cancelled) setDetailLoading(false)
-      }
-    })()
+      },
+    )
     return () => {
       cancelled = true
     }
