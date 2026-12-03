@@ -387,6 +387,7 @@ export function CivPanel() {
   const [selectedUnitId, setSelectedUnitId] = useState<string>('')
   const [hoveredHexKey, setHoveredHexKey] = useState<string>('')
   const [showRelations, setShowRelations] = useState<boolean>(true)
+  const [showAllLabels, setShowAllLabels] = useState<boolean>(false)
   const [viewFilter, setViewFilter] = useState<CivViewFilter>('default')
   const [leftCollapsed, setLeftCollapsed] = useState<boolean>(false)
 
@@ -480,6 +481,7 @@ export function CivPanel() {
   const hoveredHexRef = useRef<string>('')
   const dragPreviewHexRef = useRef<string>('')
   const showRelationsRef = useRef<boolean>(true)
+  const showAllLabelsRef = useRef<boolean>(false)
   const viewFilterRef = useRef<CivViewFilter>('default')
   const dirtyRef = useRef<boolean>(true)
   const prevNodeStagesRef = useRef<Map<string, string>>(new Map())
@@ -633,6 +635,15 @@ export function CivPanel() {
     showRelationsRef.current = showRelations
     dirtyRef.current = true
   }, [showRelations])
+
+  useEffect(() => {
+    showAllLabelsRef.current = showAllLabels
+    dirtyRef.current = true
+  }, [showAllLabels])
+
+  useEffect(() => {
+    dirtyRef.current = true
+  }, [sceneLabels])
 
   useEffect(() => {
     viewFilterRef.current = viewFilter
@@ -858,11 +869,40 @@ export function CivPanel() {
         rank: number
       }> = []
 
+      const nodeCoordKeys = new Set<string>()
+      for (const lbl of sceneRes.labels) {
+        if (lbl.kind === 'node') {
+          nodeCoordKeys.add(hexKey(lbl.coord))
+        }
+      }
+
       for (const lbl of sceneRes.labels) {
         const el = labelElsRef.current.get(lbl.id)
         if (!el) continue
+        const coordKey = hexKey(lbl.coord)
+        // Always suppress duplicate district labels when a node label occupies the same hex
+        if (lbl.kind === 'district' && nodeCoordKeys.has(coordKey)) {
+          el.style.opacity = '0'
+          el.style.pointerEvents = 'none'
+          continue
+        }
+        const isHovered = Boolean(hoveredHexRef.current) && coordKey === hoveredHexRef.current
+        const isSelected =
+          (Boolean(selectedHexRef.current) && coordKey === selectedHexRef.current) ||
+          (Boolean(selectedUnitIdRef.current) && lbl.id === selectedUnitIdRef.current)
+        const isBusy = lbl.busy === true
+
+        if (!showAllLabelsRef.current && !isHovered && !isSelected && !isBusy) {
+          el.style.opacity = '0'
+          el.style.pointerEvents = 'none'
+          continue
+        }
+
         const hideByZoom =
-          lbl.priority === 'low' && zoomDist > 28 && hexKey(lbl.coord) !== selectedHexRef.current
+          showAllLabelsRef.current &&
+          lbl.priority === 'low' &&
+          zoomDist > 28 &&
+          coordKey !== selectedHexRef.current
         if (hideByZoom) {
           el.style.opacity = '0'
           el.style.pointerEvents = 'none'
@@ -875,7 +915,7 @@ export function CivPanel() {
           continue
         }
         const rank =
-          lbl.id === selectedUnitIdRef.current || hexKey(lbl.coord) === selectedHexRef.current
+          isSelected
             ? 3
             : lbl.priority === 'high'
               ? 2
@@ -1942,6 +1982,14 @@ export function CivPanel() {
               title="切换显示 ref / multi-ref 关系连线"
             >
               🔗 关系
+            </button>
+            <button
+              type="button"
+              className={`civ-tool-btn ${showAllLabels ? 'is-active' : ''}`}
+              onClick={() => setShowAllLabels((v) => !v)}
+              title="切换常驻显示全部 3D 标题标签（默认仅悬停/选中/施工时显示）"
+            >
+              🏷️ 标签
             </button>
             <button
               type="button"
@@ -3720,8 +3768,10 @@ const CIV_STYLES = `
   white-space: nowrap;
   box-shadow: 0 2px 6px rgba(8, 14, 24, 0.42);
   cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
   will-change: transform;
-  transition: border-color 0.15s ease;
+  transition: border-color 0.15s ease, opacity 0.14s ease;
 }
 
 .civ-map-label.is-kind-capital {
