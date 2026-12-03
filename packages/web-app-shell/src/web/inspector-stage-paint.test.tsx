@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { useRef, useState, type ReactNode } from 'react'
@@ -60,11 +58,20 @@ afterEach(() => {
   renders.clear()
 })
 
-test('the inspector stage keeps every opened page mounted', () => {
-  const stageSource = readFileSync(resolve(import.meta.dirname, 'workbench-stage-pane.tsx'), 'utf8')
-  expect(stageSource).toContain('export const WorkbenchStagePane')
-  expect(stageSource).toContain('aria-hidden={!active}')
-  expect(stageSource).toContain('<WorkbenchStagePane')
+test('the inspector stage keeps every opened page mounted and toggles aria-hidden/is-active', () => {
+  const view = render(<Harness count={3} />)
+  const panes = Array.from(view.container.querySelectorAll('.inspector-stage-pane'))
+  expect(panes.length).toBe(3)
+  expect(panes[0]?.classList.contains('is-active')).toBe(true)
+  expect(panes[0]?.getAttribute('aria-hidden')).toBe('false')
+  expect(panes[1]?.classList.contains('is-active')).toBe(false)
+  expect(panes[1]?.getAttribute('aria-hidden')).toBe('true')
+  expect(panes[2]?.getAttribute('aria-hidden')).toBe('true')
+
+  fireEvent.click(view.getByRole('button', { name: 'switch' }))
+  expect(panes[0]?.getAttribute('aria-hidden')).toBe('true')
+  expect(panes[1]?.classList.contains('is-active')).toBe(true)
+  expect(panes[1]?.getAttribute('aria-hidden')).toBe('false')
 })
 
 test('opening N pages mounts N panes, and a tab switch rerenders all of them', () => {

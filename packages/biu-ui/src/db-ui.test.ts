@@ -1,73 +1,121 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { test } from 'vitest'
 import assert from 'node:assert/strict'
+import { createElement } from 'react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, test } from 'vitest'
+import { CellDateTime, CellMulti, CellSelect } from './db-ui.ts'
 
-test('database-ui ships one search menu for select and multi-select', () => {
-  const menu = readFileSync(resolve(import.meta.dirname, './search-menu.tsx'), 'utf8')
-  const select = readFileSync(resolve(import.meta.dirname, './cell-select.tsx'), 'utf8')
-  const multi = readFileSync(resolve(import.meta.dirname, './cell-multi.tsx'), 'utf8')
-  assert.match(menu, /function DbSearchMenu/)
-  assert.match(menu, /export function useOptionCursor/)
-  assert.match(menu, /function optionCursorIndex/)
-  assert.match(menu, /armed\.current/)
-  assert.match(menu, /el\.closest\('\.is-active, \.is-selected, \.is-on'\)/)
-  assert.match(menu, /event.key === 'ArrowDown' \|\| event.key === 'ArrowUp'/)
-  assert.match(menu, /hit.click\(\)/)
-  assert.match(menu, /db-search-menu/)
-  assert.match(menu, /db-search-menu fsdb-page/)
-  assert.match(menu, /\.db-search-option \.fsdb-field-glyph,\.db-cell-select-trigger \.fsdb-field-glyph\{[^}]*color:var\(--biu-color-icon\)/)
-  assert.match(menu, /className="db-search-field"/)
-  assert.match(menu, /\.db-search-field\{[^}]*background:transparent/)
-  assert.match(menu, /\.db-search-field\{[^}]*border:0/)
-  assert.match(menu, /\.db-search-menu\{[^}]*border:var\(--biu-stroke-width\) solid var\(--biu-color-border-popover\)/)
-  assert.match(menu, /\.db-search-field input\{[^}]*font-size:var\(--biu-font-size-4\)/)
-  assert.match(menu, /\.db-search-field input::placeholder\{[^}]*font-size:var\(--biu-font-size-4\)/)
-  assert.match(select, /<DbSearchMenu/)
-  assert.match(multi, /<DbMenu/)
-  assert.match(multi, /TagChip/)
-  assert.doesNotMatch(multi, /<input/)
-  assert.doesNotMatch(multi, /db-cell-multi-input/)
-  assert.match(menu, /\.db-cell-multi-box\{[^}]*display:flex/)
-  assert.doesNotMatch(menu, /max-width:110px/)
-  assert.match(menu, /\.db-cell-select-trigger\{[^}]*max-width:none/)
-  assert.match(menu, /\.db-cell-select-trigger\{[^}]*background:transparent/)
-  assert.match(menu, /\.db-cell-select-trigger\.is-empty\{[^}]*background:transparent/)
-  assert.match(menu, /\.db-cell-select-main\{[^}]*display:inline-flex[^}]*align-items:center[^}]*min-width:0/)
-  assert.match(select, /className="db-cell-select-main"/)
-  assert.match(menu, /\.db-cell-multi-box:hover,\.db-cell-multi-box\[aria-expanded="true"\]\{[^}]*background:transparent/)
-  assert.doesNotMatch(menu, /\.db-cell-multi-box\{[^}]*min-height:28px/)
-  assert.doesNotMatch(menu, /\.db-cell-multi-input/)
-  assert.doesNotMatch(multi, /搜索或添加/)
-  assert.match(select, /chips/)
-  assert.match(select, /<TagChip/)
-  assert.match(multi, /multiple = true/)
-  assert.match(multi, /<TagChip id=\{item\.value\}/)
-  assert.match(multi, /is-empty/)
-  assert.match(multi, /setOpen\(true\)/)
-  assert.match(menu, /\.db-cell-multi\.is-empty\{[^}]*width:100%/)
-  assert.match(menu, /\.db-cell-multi-box\.is-empty\{[^}]*width:100%/)
-  assert.match(menu, /\.db-cell-multi-box\.is-empty\{[^}]*min-height:var\(--biu-size-control-sm\)/)
-  assert.doesNotMatch(select, /添加「/)
-  assert.doesNotMatch(select, /未选择/)
-  assert.match(select, /Boolean\(item\.value\)/)
+afterEach(() => cleanup())
+
+test('CellSelect opens shared DbSearchMenu, filters options, supports keyboard navigation and chip rendering', () => {
+  const picked: string[] = []
+  render(
+    createElement(CellSelect, {
+      value: 'open',
+      chips: true,
+      allowCreate: true,
+      options: [
+        { value: 'open', label: '进行中' },
+        { value: 'done', label: '已完成' },
+        { value: '', label: '空项应被过滤' },
+      ],
+      onSelect: (next) => picked.push(next),
+    }),
+  )
+
+  const trigger = screen.getByRole('button')
+  assert.equal(trigger.getAttribute('aria-haspopup'), 'listbox')
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false')
+  assert.ok(trigger.querySelector('.biu-tag'))
+
+  fireEvent.click(trigger)
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true')
+  const searchInput = document.querySelector('.db-search-field input') as HTMLInputElement
+  assert.ok(searchInput)
+  assert.equal(document.querySelector('.db-search-menu')?.classList.contains('fsdb-page'), true)
+  // Empty-value options must not appear in the menu
+  assert.equal(screen.queryByText('空项应被过滤'), null)
+
+  // Filtering and pressing Enter selects the matched option
+  fireEvent.change(searchInput, { target: { value: '完成' } })
+  fireEvent.keyDown(searchInput, { key: 'Enter' })
+  assert.deepEqual(picked, ['done'])
 })
 
-test('datetime cell uses biu-ui Calendar, not datetime-local or antd', () => {
-  const picker = readFileSync(resolve(import.meta.dirname, './cell-datetime.tsx'), 'utf8')
-  const index = readFileSync(resolve(import.meta.dirname, './db-ui.ts'), 'utf8')
-  const menu = readFileSync(resolve(import.meta.dirname, './search-menu.tsx'), 'utf8')
-  assert.match(picker, /<Calendar/)
-  assert.match(picker, /from '\.\/index\.ts'/)
-  assert.doesNotMatch(picker, /from 'antd'/)
-  assert.doesNotMatch(picker, /datetime-local/)
-  assert.doesNotMatch(picker, /<DbMenu/)
-  assert.match(index, /CellDateTime/)
-  assert.match(menu, /\.db-datetime\{[^}]*color:inherit/)
-  assert.match(menu, /\.db-datetime-trigger,.db-datetime-label\{[^}]*color:var\(--biu-color-text\)/)
-  assert.match(menu, /\.db-datetime-trigger:not\(:empty\)::placeholder,.db-datetime \.db-datetime-trigger:empty\{[^}]*font-weight:var\(--biu-font-weight-medium\)/)
-  assert.match(menu, /\.db-datetime-trigger:focus-visible\{[^}]*outline:none/)
-  assert.match(picker, /type="time"/)
-  assert.doesNotMatch(picker, /CalendarDaysIcon/)
-  assert.match(picker, /⚠️ 无法解析/)
+test('CellMulti displays TagChips without inline text input and toggles/creates tags inside DbMenu', () => {
+  const changes: string[][] = []
+  const { container, rerender } = render(
+    createElement(CellMulti, {
+      values: [],
+      options: [
+        { value: 'ui', label: '界面' },
+        { value: 'api', label: '接口' },
+      ],
+      onChange: (next) => changes.push(next),
+    }),
+  )
+
+  const root = container.querySelector('.db-cell-multi') as HTMLElement
+  const box = container.querySelector('.db-cell-multi-box') as HTMLElement
+  assert.equal(root.classList.contains('is-empty'), true)
+  assert.equal(box.classList.contains('is-empty'), true)
+  assert.equal(container.querySelector('input'), null)
+
+  fireEvent.click(box)
+  assert.equal(box.getAttribute('aria-expanded'), 'true')
+  fireEvent.click(screen.getByText('界面'))
+  assert.deepEqual(changes, [['ui']])
+
+  rerender(
+    createElement(CellMulti, {
+      values: ['ui'],
+      options: [
+        { value: 'ui', label: '界面' },
+        { value: 'api', label: '接口' },
+      ],
+      onChange: (next) => changes.push(next),
+    }),
+  )
+  assert.equal(root.classList.contains('is-empty'), false)
+  // Remove chip via TagChip close button
+  const removeButtons = screen.getAllByRole('button', { name: '移除 界面' })
+  fireEvent.click(removeButtons[0]!)
+  assert.deepEqual(changes.at(-1), [])
+})
+
+test('CellDateTime renders Calendar + time input in popover, supports clear, and flags unparseable values', () => {
+  const changes: Array<number | null> = []
+  const initial = new Date(2026, 9, 12, 14, 30, 0, 0).getTime()
+  const { rerender } = render(
+    createElement(CellDateTime, {
+      value: initial,
+      onChange: (next) => changes.push(next),
+    }),
+  )
+
+  const trigger = document.querySelector('.db-datetime-trigger') as HTMLButtonElement
+  assert.equal(trigger.textContent, '2026/10/12 14:30')
+
+  fireEvent.click(trigger)
+  // Uses biu-ui Calendar + time input, never datetime-local
+  assert.equal(document.querySelector('input[type="datetime-local"]'), null)
+  const timeInput = screen.getByLabelText('时间') as HTMLInputElement
+  assert.equal(timeInput.type, 'time')
+  assert.equal(timeInput.value, '14:30')
+
+  fireEvent.click(screen.getByRole('button', { name: '2026-10-20' }))
+  assert.equal(typeof changes[0], 'number')
+  assert.equal(new Date(changes[0]!).getDate(), 20)
+  assert.equal(new Date(changes[0]!).getHours(), 14)
+
+  fireEvent.click(screen.getByRole('button', { name: '清除' }))
+  assert.equal(changes.at(-1), null)
+
+  rerender(
+    createElement(CellDateTime, {
+      value: 'not-a-timestamp',
+      writable: false,
+      onChange: () => {},
+    }),
+  )
+  assert.equal(document.querySelector('.db-datetime-label')?.textContent, '⚠️ 无法解析')
 })

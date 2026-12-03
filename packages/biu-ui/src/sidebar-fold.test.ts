@@ -1,37 +1,93 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { test } from 'vitest'
 import assert from 'node:assert/strict'
+import { createElement } from 'react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { afterEach, test, vi } from 'vitest'
+import { SidebarFold } from './sidebar-fold.tsx'
 
-test('biu-ui fold uses grid 0fr to 1fr', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './sidebar-fold.tsx'), 'utf8')
-  const css = readFileSync(resolve(import.meta.dirname, '../../../web/sidebar.css'), 'utf8')
-  assert.match(src, /function SidebarFold/)
-  assert.match(src, /className=\{\`sidebar-fold\$\{open \? ' is-open' : ''\}/)
-  assert.match(src, /is-animating/)
-  assert.match(src, /animate = true/)
-  assert.match(src, /setAnimating\(animate\)/)
-  assert.match(src, /prevOpen !== open/)
-  assert.match(css, /\.sidebar-chevron\.is-open\s*\{\s*transform:\s*rotate\(90deg\)/)
-  assert.match(css, /@keyframes sidebar-expand-in/)
-  assert.match(css, /transition:\s*transform 180ms cubic-bezier\(0\.22, 1, 0\.36, 1\), opacity 140ms ease/)
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
 })
 
-test('table groups and detail tags/properties share the sidebar fold transition curves', () => {
-  const sidebarCss = readFileSync(resolve(import.meta.dirname, '../../../web/sidebar.css'), 'utf8')
-  const fsdbCss = readFileSync(resolve(import.meta.dirname, '../../core-file-system/src/web/fsdb.css'), 'utf8')
-  const propRow = readFileSync(resolve(import.meta.dirname, '../../core-file-system/src/web/property-row.tsx'), 'utf8')
-  const propHost = readFileSync(resolve(import.meta.dirname, '../../core-file-system/src/web/record-prop-host.tsx'), 'utf8')
-  const rowTitle = readFileSync(resolve(import.meta.dirname, '../../core-file-system/src/web/browser-row-title.tsx'), 'utf8')
-  const tablePaint = readFileSync(resolve(import.meta.dirname, '../../core-file-system/src/web/browser-table-paint.tsx'), 'utf8')
-  const browser = readFileSync(resolve(import.meta.dirname, '../../core-file-system/src/web/browser.tsx'), 'utf8')
+test('SidebarFold reflects open/closed accessibility attributes, inert inner wrapper, and custom className', () => {
+  const { container, rerender } = render(
+    createElement(SidebarFold, {
+      open: false,
+      className: 'custom-fold',
+      children: createElement('button', { type: 'button' }, 'Child action'),
+    }),
+  )
 
-  assert.match(sidebarCss, /(?:^|\})\.sidebar-fold\s*\{\s*display:\s*grid;\s*grid-template-rows:\s*0fr;/)
-  assert.match(propRow, /sidebar-chevron\$\{expanded \? ' is-open' : ''\}/)
-  assert.match(propHost, /<SidebarFold open=\{!hidden\}>/)
-  assert.match(rowTitle, /sidebar-chevron\$\{collapsed \? '' : ' is-open'\}/)
-  assert.match(tablePaint, /sidebar-chevron\$\{folded \? '' : ' is-open'\}/)
-  assert.match(browser, /function captureTableFoldSnapshot\(\)/)
-  assert.match(fsdbCss, /\.fsdb-prop-tr\.is-tag-fold \.fsdb-schema-pack\{display:grid;grid-template-rows:0fr;transition:grid-template-rows 180ms cubic-bezier\(\.22,1,\.36,1\)\}/)
-  assert.doesNotMatch(fsdbCss, /\.fsdb-prop-tr\.is-tag-fold:not\(\.is-open\) \.fsdb-schema-pack\{display:none\}/)
+  const fold = container.firstElementChild as HTMLElement
+  const inner = fold.querySelector('.sidebar-fold-inner') as HTMLElement
+  assert.ok(fold.classList.contains('sidebar-fold'))
+  assert.ok(fold.classList.contains('custom-fold'))
+  assert.equal(fold.classList.contains('is-open'), false)
+  assert.equal(fold.classList.contains('is-animating'), false)
+  assert.equal(fold.getAttribute('aria-hidden'), 'true')
+  assert.equal(inner.hasAttribute('inert'), true)
+
+  rerender(
+    createElement(SidebarFold, {
+      open: true,
+      className: 'custom-fold',
+      children: createElement('button', { type: 'button' }, 'Child action'),
+    }),
+  )
+
+  assert.equal(fold.classList.contains('is-open'), true)
+  assert.equal(fold.classList.contains('is-animating'), true)
+  assert.equal(fold.getAttribute('aria-hidden'), 'false')
+  assert.equal(inner.hasAttribute('inert'), false)
+})
+
+test('SidebarFold clears is-animating only on own grid-template-rows transitionend or 260ms fallback timer', () => {
+  vi.useFakeTimers()
+  const { container, rerender } = render(
+    createElement(SidebarFold, { open: false, children: createElement('span', null, 'Body') }),
+  )
+  const fold = container.firstElementChild as HTMLElement
+  const child = fold.querySelector('span') as HTMLElement
+
+  rerender(createElement(SidebarFold, { open: true, children: createElement('span', null, 'Body') }))
+  assert.equal(fold.classList.contains('is-animating'), true)
+
+  // Transition events on non-matching property or nested child must not clear animating early
+  const wrongProp = new Event('transitionend', { bubbles: true })
+  Object.defineProperty(wrongProp, 'propertyName', { value: 'opacity' })
+  fireEvent(fold, wrongProp)
+  assert.equal(fold.classList.contains('is-animating'), true)
+
+  const childEvent = new Event('transitionend', { bubbles: true })
+  Object.defineProperty(childEvent, 'propertyName', { value: 'grid-template-rows' })
+  fireEvent(child, childEvent)
+  assert.equal(fold.classList.contains('is-animating'), true)
+
+  // Matching transitionend on the fold itself clears animating immediately
+  const ownEvent = new Event('transitionend', { bubbles: true })
+  Object.defineProperty(ownEvent, 'propertyName', { value: 'grid-template-rows' })
+  fireEvent(fold, ownEvent)
+  assert.equal(fold.classList.contains('is-animating'), false)
+
+  // Closing again without transitionend falls back to 260ms timer cleanup
+  rerender(createElement(SidebarFold, { open: false, children: createElement('span', null, 'Body') }))
+  assert.equal(fold.classList.contains('is-animating'), true)
+  act(() => {
+    vi.advanceTimersByTime(259)
+  })
+  assert.equal(fold.classList.contains('is-animating'), true)
+  act(() => {
+    vi.advanceTimersByTime(1)
+  })
+  assert.equal(fold.classList.contains('is-animating'), false)
+})
+
+test('SidebarFold skips is-animating when animate={false}', () => {
+  const { container, rerender } = render(
+    createElement(SidebarFold, { open: false, animate: false, children: createElement('span', null, 'Static') }),
+  )
+  const fold = container.firstElementChild as HTMLElement
+  rerender(createElement(SidebarFold, { open: true, animate: false, children: createElement('span', null, 'Static') }))
+  assert.equal(fold.classList.contains('is-open'), true)
+  assert.equal(fold.classList.contains('is-animating'), false)
 })

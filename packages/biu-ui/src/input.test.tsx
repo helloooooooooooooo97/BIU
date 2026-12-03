@@ -1,20 +1,22 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { afterEach, test } from 'vitest'
 import { Input } from './input.tsx'
 
 afterEach(() => cleanup())
 
-test('Input uses Tailwind token classes', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './input.tsx'), 'utf8')
-  assert.match(src, /function Input/)
-  assert.match(src, /bg-biu-input/)
-  assert.match(src, /border-biu-border/)
-  assert.match(src, /focus:border-biu-emphasis/)
-  assert.match(src, /h-\[var\(--biu-size-control-md\)\]/)
-  assert.doesNotMatch(src, /createElement\('style'\)/)
+test('Input renders Tailwind token classes without injecting style tags and forwards className/placeholder', () => {
+  const beforeStyles = document.querySelectorAll('style').length
+  render(<Input aria-label="search" placeholder="输入关键词" className="extra-field" />)
+  const field = screen.getByRole('textbox', { name: 'search' })
+  assert.equal(field.classList.contains('biu-input'), true)
+  assert.equal(field.classList.contains('extra-field'), true)
+  assert.equal(field.getAttribute('placeholder'), '输入关键词')
+  assert.match(field.className, /bg-biu-input/)
+  assert.match(field.className, /border-biu-border/)
+  assert.match(field.className, /focus:border-biu-emphasis/)
+  assert.match(field.className, /h-\[var\(--biu-size-control-md\)\]/)
+  assert.equal(document.querySelectorAll('style').length, beforeStyles)
 })
 
 test('Input types and can be disabled', () => {

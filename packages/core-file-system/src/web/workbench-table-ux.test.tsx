@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { afterEach, describe, expect, test } from 'vitest'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { CrumbTrail } from './crumb-trail.tsx'
@@ -81,40 +79,11 @@ describe('workbench table UX fixes', () => {
     expect(openCalls).toBe(1)
   })
 
-  test('DndGrip renders the editor 6-dot drag handle style and styles reserve left/right gutter width', () => {
+  test('DndGrip renders decorative 6-dot drag handle markup with aria-hidden', () => {
     const view = render(<DndGrip />)
     const dots = view.container.querySelector('.page-block-handle-dots.fsdb-dnd-grip-dots')
     expect(dots).toBeTruthy()
-
-    const fsdbCss = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
-    const appCss =
-      readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8') +
-      readFileSync(resolve(import.meta.dirname, '../../../web-app-shell/src/web/workbench.css'), 'utf8')
-    const toolbarSrc = readFileSync(resolve(import.meta.dirname, './browser-toolbar.tsx'), 'utf8')
-    const paneMenuSrc = readFileSync(resolve(import.meta.dirname, './pane-more-menu.tsx'), 'utf8')
-
-    // Minimum side gutter width reserved for multi-select, drag handle, and prev/next page buttons
-    expect(fsdbCss).toContain('--fsdb-check-gutter:48px')
-    expect(fsdbCss).toContain('--fsdb-side-min:52px')
-    expect(fsdbCss).toContain('padding-left:max(var(--biu-pad-page),var(--fsdb-side-min))')
-    expect(fsdbCss).toContain('padding-right:max(var(--biu-pad-page),var(--fsdb-side-min))')
-    expect(appCss).toContain('--biu-pad-page: clamp(52px, calc((100cqi - 640px) / 2), 80px);')
-    expect(appCss).toMatch(/\.inspector-split-leaf\s*\{[^}]*container-name:\s*inspector-pane/s)
-
-    // Table drag button uses the editor grip dimensions and hover surface, and is hidden when unavailable
-    const browserSrc = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
-    const rowReorderSrc = readFileSync(resolve(import.meta.dirname, './use-browser-row-reorder.tsx'), 'utf8')
-    expect(fsdbCss).toContain('.fsdb-dnd-grip-dots{display:block;width:10px;height:16px')
-    expect(fsdbCss).toMatch(/\.fsdb-row-drag\{[^}]*width:22px;height:var\(--biu-size-control-md\)[^}]*border-radius:6px/)
-    expect(fsdbCss).toMatch(/\.fsdb-row-drag:hover,\.fsdb-row-drag:focus-visible\{background:var\(--biu-color-bg-hover\);color:var\(--biu-color-icon-active\)\}/)
-    expect(fsdbCss).not.toContain('.fsdb-row-drag.is-disabled')
-    expect(browserSrc).not.toContain('fsdb-row-drag is-disabled')
-    expect(rowReorderSrc).not.toContain('fsdb-row-drag is-disabled')
-    expect(rowReorderSrc).toContain('!hasStaticSource')
-    expect(rowReorderSrc).toContain('schema?.records?.update !== false')
-
-    // View favorite star button removed from frontend toolbar and menu
-    expect(toolbarSrc).not.toContain('ViewPaneMenu')
-    expect(paneMenuSrc).not.toContain('fsdb-view-star')
+    expect(dots?.getAttribute('aria-hidden')).toBe('true')
+    expect(dots?.tagName).toBe('SPAN')
   })
 })

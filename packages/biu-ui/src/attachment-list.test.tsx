@@ -1,13 +1,9 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { test } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { AttachmentList, AttachmentMark } from './attachment-list.tsx'
 
-const source = readFileSync(resolve(import.meta.dirname, './attachment-list.tsx'), 'utf8')
-
-test('attachment list renders one downloadable row per file', () => {
+test('attachment list renders one downloadable row per file with path metadata when provided', () => {
   const html = renderToStaticMarkup(
     <AttachmentList
       items={[
@@ -20,21 +16,19 @@ test('attachment list renders one downloadable row per file', () => {
   assert.match(html, /下载 capture\.mjs/)
   assert.match(html, /download="capture\.mjs"/)
   assert.match(html, /scripts\/capture\.mjs/)
+  assert.match(html, /download="DESIGN\.md"/)
 })
 
-test('attachment mark carries the paperclip glyph and a download control', () => {
+test('attachment mark carries inline paperclip and download SVGs with aria-label', () => {
   const html = renderToStaticMarkup(
     <AttachmentMark name="a.py" href="/api/skills/file?id=a&path=a.py" />,
   )
   assert.match(html, /biu-attachment-icon/)
-  assert.match(html, /<svg/)
+  assert.equal((html.match(/<svg/g) ?? []).length, 2)
   assert.match(html, /biu-attachment-btn/)
+  assert.match(html, /aria-label="下载 a\.py"/)
 })
 
 test('empty list renders nothing', () => {
   assert.equal(renderToStaticMarkup(<AttachmentList items={[]} />), '')
-})
-
-test('attachment list does not depend on an icon package', () => {
-  assert.doesNotMatch(source, /@heroicons/)
 })

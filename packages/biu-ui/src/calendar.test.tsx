@@ -1,25 +1,17 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { afterEach, test } from 'vitest'
 import { Calendar } from './calendar.tsx'
 
 afterEach(() => cleanup())
 
-test('Calendar uses Tailwind token classes and no injected CSS', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './calendar.tsx'), 'utf8')
-  assert.match(src, /function Calendar/)
-  assert.match(src, /from 'class-variance-authority'/)
-  assert.match(src, /border-biu-border/)
-  assert.match(src, /rounded-\[var\(--biu-radius-md\)\]/)
-  assert.match(src, /h-\[var\(--biu-size-control-md\)\]/)
-  assert.doesNotMatch(src, /createElement\('style'\)/)
-})
-
-test('Calendar highlights today', () => {
-  render(<Calendar />)
-  assert.ok(document.querySelector('[aria-current="date"]'))
+test('Calendar renders token-styled controls without injecting style tags and highlights today', () => {
+  const beforeStyles = document.querySelectorAll('style').length
+  const { container } = render(<Calendar />)
+  assert.equal(document.querySelectorAll('style').length, beforeStyles)
+  assert.ok(container.querySelector('[aria-current="date"]'))
+  const navBtn = screen.getByRole('button', { name: '下个月' })
+  assert.match(navBtn.className, /rounded-\[var\(--biu-radius-md\)\]/)
 })
 
 test('Calendar navigates months, highlights today/selected, and skips disabled dates', () => {

@@ -1,8 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { render, waitFor } from '@testing-library/react'
+import { fireEvent, render, waitFor } from '@testing-library/react'
 import { RecordLinkChips } from './record-link-cell.tsx'
 
 test('parent and depend chips show title, not the record id', () => {
@@ -146,13 +144,25 @@ test('cross-table chips share one read for the same peer id', async () => {
   }
 })
 
-test('ref picker lists titles and does not print ids beside them', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './record-link-cell.tsx'), 'utf8')
-  assert.match(src, /crumbRecordLabel/)
-  assert.match(src, /\/api\/db\/read/)
-  assert.match(src, /const peerReads = new Map/)
-  assert.doesNotMatch(src, /fsdb-ref-id/)
-  assert.doesNotMatch(src, /id\.slice\(0, 8\)/)
+test('ref chips render titles without printing raw ids and invoke onOpen on click', () => {
+  const opened: string[] = []
+  const { container } = render(
+    <RecordLinkChips
+      field={{ type: 'ref', collection: '/pages' }}
+      fieldKey="pageId"
+      value="rec-long-12345678"
+      collectionPath="/editor-blocks"
+      records={[{ id: 'rec-long-12345678', title: '目标文档' }]}
+      onOpen={(id) => opened.push(id)}
+    />,
+  )
+  assert.equal(container.querySelector('.fsdb-ref-id'), null)
+  assert.equal(container.querySelector('.fsdb-ref-chip-title')?.textContent, '目标文档')
+  assert.equal(container.textContent?.includes('rec-long'), false)
+  const btn = container.querySelector('button.fsdb-ref-chip') as HTMLButtonElement
+  assert.ok(btn)
+  fireEvent.click(btn)
+  assert.deepEqual(opened, ['rec-long-12345678'])
 })
 
 test('missing or trashed parent ref renders a non-clickable muted badge instead of raw id or 404 link', async () => {

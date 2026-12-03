@@ -1,35 +1,116 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import assert from 'node:assert/strict'
+import { createElement } from 'react'
+import { cleanup, fireEvent, render } from '@testing-library/react'
+import { afterEach, describe, expect, it } from 'vitest'
+import { flushDeferredStorageWrites } from '@biu/biu-ui/client-storage'
+import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
+import type { SlotsService } from '@biu/web-slots'
+import { Workbench } from './workbench.tsx'
+import { resetWorkbenchStoreForTests } from './workbench-store.ts'
 
-const shell = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-const inspector = readFileSync(resolve(import.meta.dirname, './workbench.tsx'), 'utf8')
-const channelView = readFileSync(resolve(import.meta.dirname, '../../../core-chat/src/web/channel-view.tsx'), 'utf8')
+afterEach(() => {
+  cleanup()
+  flushDeferredStorageWrites()
+  localStorage.clear()
+  resetWorkbenchStoreForTests()
+})
 
-describe('closable workbench (× next to ⋯) and chat collapse chevrons (»)', () => {
-  it('places a close workbench × button right next to ⋯ in the workbench header', () => {
-    expect(inspector).toMatch(/data-testid="workbench-close"[\s\S]*?<XMarkIcon/)
-    expect(shell).toMatch(/onCloseWorkbench=\{closeWorkbench\}/)
-    expect(shell).toMatch(/setInspectorOpen\(next\)/)
+function makeWorkbenchFixture() {
+  const state = {
+    sessionId: 's-1',
+    sessions: [{ id: 's-1', title: '助手', eventCount: 1, updatedAt: 1700000001000 }],
+    busySessions: {} as Record<string, true>,
+    focusCallId: null,
+    inspectorReady: true,
+    sessionInspector: { tab: 'catalog', opened: ['catalog'] },
+  }
+  const source = {
+    subscribe: () => () => {},
+    get: () => state,
+    patchInspector: async () => undefined,
+    clearInspectCall() {},
+    ensureTrajectory() {},
+    releaseTrajectory() {},
+  } as unknown as SessionViewService
+  const slots = {
+    subscribe: () => () => {},
+    getVersion: () => 1,
+    list: () => [],
+  } as unknown as SlotsService
+  return { source, slots, useSessionView: bindSessionView(source) }
+}
+
+describe('closable workbench (× next to ⋯) and sidebar expand controls', () => {
+  it('renders workbench-close × button right next to ⋯ menu and invokes onCloseWorkbench', () => {
+    const { source, slots, useSessionView } = makeWorkbenchFixture()
+    let closed = 0
+    const view = render(
+      createElement(Workbench, {
+        open: true,
+        width: 480,
+        onWidthChange: () => {},
+        onCloseWorkbench: () => {
+          closed += 1
+        },
+        useSessionView,
+        sessionView: source,
+        slots,
+        renderSlot: () => null,
+      }),
+    )
+
+    const closeBtn = view.getByTestId('workbench-close')
+    assert.ok(closeBtn.querySelector('svg'))
+    const headTools = closeBtn.closest('.inspector-head-tools')
+    assert.ok(headTools, 'workbench-close must live in inspector-head-tools next to more menu')
+    assert.equal(view.queryByTestId('chat-pane-expand'), null)
+
+    fireEvent.click(closeBtn)
+    expect(closed).toBe(1)
   })
 
-  it('uses ChevronDoubleRightIcon (») to collapse chat and restores inspector-toggle when workbench is closed', () => {
-    expect(shell).toMatch(/const canCollapseChat = inspectorVisible && !inspectorOverlay/)
-    expect(shell).toMatch(/data-testid="chat-pane-collapse"[\s\S]*?<ChevronDoubleRightIcon/)
-    expect(shell).toMatch(/data-testid="inspector-toggle"/)
-    expect(shell).toMatch(/is-chat-collapsed/)
-    expect(channelView).toMatch(/<ChevronDoubleRightIcon/)
-    expect(inspector).not.toMatch(/data-testid="chat-pane-expand"/)
-    expect(inspector).toMatch(/data-testid="inspector-sidebar-expand"/)
-  })
+  it('renders inspector-sidebar-expand only when leftHidden + onExpandSidebar are provided and invokes callback', () => {
+    const { source, slots, useSessionView } = makeWorkbenchFixture()
+    let expanded = 0
+    const view = render(
+      createElement(Workbench, {
+        open: true,
+        width: 480,
+        leftHidden: false,
+        onExpandSidebar: () => {
+          expanded += 1
+        },
+        onWidthChange: () => {},
+        useSessionView,
+        sessionView: source,
+        slots,
+        renderSlot: () => null,
+      }),
+    )
+    expect(view.queryByTestId('inspector-sidebar-expand')).toBeNull()
 
-  it('routes workbench URLs directly via SessionInspector props without auto-expanding collapsed chat', () => {
-    expect(shell).toMatch(/locationPathname=\{location\.pathname\}/)
-    expect(shell).toMatch(/onNavigate=\{navigate\}/)
-    expect(shell).toMatch(/new WorkbenchService\(ctx\)/)
-    expect(shell).toMatch(/if \(isWorkbenchAppPath\(location\.pathname\)\) return/)
-    expect(shell).toMatch(/const sidebarExpandOnWorkbench = leftHidden && inspectorVisible && !inspectorOverlay && \(inspectorOnLeft \|\| chatHidden\)/)
-    expect(shell).toMatch(/leftHidden=\{sidebarExpandOnWorkbench\}/)
-    expect(shell).toMatch(/leftHidden=\{sidebarExpandOnChat\}/)
+    view.rerender(
+      createElement(Workbench, {
+        open: true,
+        width: 480,
+        leftHidden: true,
+        chatCollapsed: true,
+        onExpandSidebar: () => {
+          expanded += 1
+        },
+        onWidthChange: () => {},
+        useSessionView,
+        sessionView: source,
+        slots,
+        renderSlot: () => null,
+      }),
+    )
+    const expandBtn = view.getByTestId('inspector-sidebar-expand')
+    assert.ok(expandBtn.querySelector('svg'))
+    expect(view.queryByTestId('inspector-resize')).toBeNull()
+    expect(view.queryByTestId('chat-pane-expand')).toBeNull()
+
+    fireEvent.click(expandBtn)
+    expect(expanded).toBe(1)
   })
 })

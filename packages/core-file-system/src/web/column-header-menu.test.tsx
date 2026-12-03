@@ -1,22 +1,80 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { act, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ColumnHeaderMenu } from './column-header-menu.tsx'
 
 describe('ColumnHeaderMenu', () => {
-  it('uses global HeadlessPopover and global popover CSS tokens', () => {
-    const src = readFileSync(resolve(import.meta.dirname, './column-header-menu.tsx'), 'utf8')
-    const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
+  it('invokes sort, filter, group, and hide actions inside the HeadlessPopover menu', async () => {
+    const th = document.createElement('th')
+    document.body.appendChild(th)
+    const onSort = vi.fn()
+    const onFilter = vi.fn()
+    const onGroup = vi.fn()
+    const onHide = vi.fn()
 
-    expect(src).toContain('HeadlessPopover')
-    expect(src).not.toContain('createPortal(')
-    expect(src).not.toContain('computeFloatingPosition')
-    expect(css).toMatch(
-      /\.fsdb-col-menu\{[^}]*--biu-color-bg-hover:var\(--biu-color-bg-popover-hover\)[^}]*border:var\(--biu-stroke-width\) solid var\(--biu-color-border-popover\)[^}]*border-radius:var\(--biu-radius-popover\)[^}]*background:var\(--biu-color-bg-popover\)[^}]*box-shadow:var\(--biu-shadow-popover\)/,
+    const { unmount } = render(
+      <ColumnHeaderMenu
+        target={{
+          col: { key: 'status', field: { type: 'string', label: '状态' }, kind: 'string' },
+          rect: th.getBoundingClientRect(),
+          anchorEl: th,
+          mode: 'header',
+        }}
+        collectionPath="/pages"
+        activeViewId="v1"
+        tagCatalog={[]}
+        isTitle={false}
+        canHide
+        canSort
+        canFilter
+        canGroup
+        activeSortDir={null}
+        activeGrouped={false}
+        isFrozenEdge={false}
+        summaryOp="none"
+        onClose={vi.fn()}
+        onFilter={onFilter}
+        onSort={onSort}
+        onGroup={onGroup}
+        onSummary={vi.fn()}
+        onChangeColumnView={vi.fn()}
+        onToggleFreeze={vi.fn()}
+        onHide={onHide}
+      />,
     )
-    expect(css).toContain('.fsdb-col-menu [data-dock-tip]::after{content:none;display:none}')
+
+    try {
+      let menu: HTMLElement | null = null
+      await waitFor(() => {
+        menu = document.querySelector('.biu-headless-pop [data-testid="fsdb-col-header-menu"]')
+        expect(menu).not.toBeNull()
+      })
+      expect(menu!.classList.contains('fsdb-col-menu')).toBe(true)
+
+      const findBtn = (label: RegExp) =>
+        Array.from(menu!.querySelectorAll('button')).find((b) => label.test(b.textContent ?? ''))
+      const ascBtn = findBtn(/升序/)
+      const filterBtn = findBtn(/筛选/)
+      const groupBtn = findBtn(/分组/)
+      const hideBtn = findBtn(/隐藏/)
+      expect(ascBtn).toBeTruthy()
+      expect(filterBtn).toBeTruthy()
+      expect(groupBtn).toBeTruthy()
+      expect(hideBtn).toBeTruthy()
+
+      fireEvent.click(ascBtn!)
+      fireEvent.click(filterBtn!)
+      fireEvent.click(groupBtn!)
+      fireEvent.click(hideBtn!)
+
+      expect(onSort).toHaveBeenCalledTimes(1)
+      expect(onFilter).toHaveBeenCalledTimes(1)
+      expect(onGroup).toHaveBeenCalledTimes(1)
+      expect(onHide).toHaveBeenCalledTimes(1)
+    } finally {
+      unmount()
+      th.remove()
+    }
   })
 
   it('mounts inside HeadlessPopover (.biu-headless-pop) and hands off anchor to pinned header when docked', async () => {

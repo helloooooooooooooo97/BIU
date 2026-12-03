@@ -1,7 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { afterEach, test, vi } from 'vitest'
 
 let desktopModuleLoadCount = 0
@@ -33,17 +31,9 @@ function json(body: unknown, status = 200) {
   })
 }
 
-test('shell-settings-account and shell-workspace-switcher only load shell-desktop-cloud-panel via React.lazy', () => {
-  const accountSrc = readFileSync(resolve(import.meta.dirname, 'shell-settings-account.tsx'), 'utf8')
-  const switcherSrc = readFileSync(resolve(import.meta.dirname, 'shell-workspace-switcher.tsx'), 'utf8')
-
-  assert.doesNotMatch(accountSrc, /^\s*import\s+(?!type\b)[^;\n]*shell-desktop-cloud-panel/m)
-  assert.match(accountSrc, /lazy\(\(\)\s*=>\s*import\(['"]\.\/shell-desktop-cloud-panel\.tsx['"]\)\)/)
-  assert.match(accountSrc, /<Suspense fallback=\{null\}>/)
-
-  assert.doesNotMatch(switcherSrc, /^\s*import\s+(?!type\b)[^;\n]*shell-desktop-cloud-panel/m)
-  assert.match(switcherSrc, /lazy\(\(\)\s*=>\s*\n?\s*import\(['"]\.\/shell-desktop-cloud-panel\.tsx['"]\)/)
-  assert.match(switcherSrc, /<Suspense fallback=\{null\}>/)
+test('importing shell-settings-account and shell-workspace-switcher does not eagerly load shell-desktop-cloud-panel', () => {
+  assert.equal(typeof ShellSettingsConnections, 'function')
+  assert.equal(typeof ShellWorkspaceSwitcher, 'function')
   assert.equal(desktopModuleLoadCount, 0)
 })
 
