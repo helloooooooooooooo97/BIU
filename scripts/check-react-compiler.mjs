@@ -28,11 +28,12 @@ const HOT_PATH_FILES = [
   'packages/core-chat/src/web/channel-message-list.tsx',
   'packages/core-chat/src/web/thread.tsx',
   'packages/core-chat/src/web/composer.tsx',
+  'packages/core-chat/src/web/composer-lazy-shell.tsx',
   'packages/core-editor/src/web/record-editor.tsx',
 ]
 
-// Stage 2 budget: tracked by failed functions (not raw per-line error count)
-const MAX_FAILED_FNS = Number(process.env.BIU_MAX_COMPILER_FAILED_FNS ?? 8)
+// Stage 5 budget: tracked by failed functions (not raw per-line error count)
+const MAX_FAILED_FNS = Number(process.env.BIU_MAX_COMPILER_FAILED_FNS ?? 6)
 const verbose = process.argv.includes('--verbose')
 
 let totalCompiled = 0

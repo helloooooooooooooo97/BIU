@@ -911,6 +911,7 @@ export function CollectionBrowser({
     tableHoldRef.current = tablePaintSnapshotRef.current ?? emptyListHold(tablePaintSnapshotRef.current, view ?? null, path)
     releaseHoldOnPaintRef.current = false
   }
+  const activeViewIdRef = useRef<string | null>(null)
   const holdNavRef = useRef<(path: string, viewId?: string) => void>(() => undefined)
   holdNavRef.current = (path, viewId) => {
     if (!path) return
@@ -1071,7 +1072,6 @@ export function CollectionBrowser({
   const pendingQueryTimerRef = useRef<number>(0)
   const pendingQueryDraftRef = useRef<{ viewId: string; query: string } | null>(null)
   const flushPendingQueryRef = useRef<() => void>(() => {})
-  const activeViewIdRef = useRef<string | null>(null)
   const routeViewIdRef = useRef<string | undefined>(routeViewId)
   routeViewIdRef.current = routeViewId
   const viewSyncRef = useRef<ViewSyncController | null>(null)
@@ -1191,6 +1191,7 @@ export function CollectionBrowser({
     pendingFieldTrackerRef,
     applyPendingDetailPatches,
     contentGen,
+    bumpContentGen,
     contentVersions,
     contentWriteQueueRef,
     fieldWriteQueueRef,
@@ -2428,7 +2429,7 @@ export function CollectionBrowser({
 
   useEffect(() => {
     if (!detailId) {
-      contentGen.current += 1
+      bumpContentGen()
       setDetailBody(null)
       setDetailDoc(null)
       setDetailConflict(null)
@@ -2467,7 +2468,7 @@ export function CollectionBrowser({
     return () => {
       cancelled = true
     }
-  }, [collectionPath, dataPath, detailId, pullDetailBody])
+  }, [bumpContentGen, collectionPath, dataPath, detailId, pullDetailBody])
 
   function rememberActiveView(id: string) {
     activeViewIdRef.current = id

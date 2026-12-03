@@ -49,6 +49,9 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
   )
 
   const contentGen = useRef(0)
+  const bumpContentGen = useCallback(() => {
+    contentGen.current += 1
+  }, [])
   const contentVersions = useRef(new Map<string, number>())
   const contentWriteQueueRef = useRef<KeyedSerialQueue | null>(null)
   if (!contentWriteQueueRef.current) contentWriteQueueRef.current = new KeyedSerialQueue()
@@ -162,6 +165,7 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
     pendingFieldTrackerRef,
     applyPendingDetailPatches,
     contentGen,
+    bumpContentGen,
     contentVersions,
     contentWriteQueueRef,
     fieldWriteQueueRef,
