@@ -1,0 +1,659 @@
+import v8 from 'node:v8'
+import { Service, type Context } from 'cordis'
+import { BoundedMap } from '@biu/biu-ui/cache'
+import { currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
+import {
+  getSqliteObserver,
+  setSqliteObserver,
+  type CacheStatSnapshot,
+  type DiagnosticsSnapshot,
+  type ObservabilityPort,
+  type RequestTraceContext,
+  type SqlMetricEvent,
+} from '@biu/host-plugin-loader/ports'
+import {
+  MetricsRegistry,
+  RingBuffer,
+  computePercentile,
+  computePercentiles,
+  round2,
+  sanitizePrometheusName,
+  type CounterMetric,
+  type HistogramMetric,
+} from './metrics-registry.ts'
+import {
+  SqlProfiler,
+  getFingerprintCacheStats,
+  normalizeSqlFingerprint,
+} from './sql-profiler.ts'
+import { TraceStore, type SlowTraceRecord } from './trace-store.ts'
+import { RuntimeCollector } from './runtime-collector.ts'
+import { TenantHotspotTracker } from './tenant-hotspot.ts'
+import { ProfilerBusyError, RuntimeProfiler, clampProfileDurationSec } from './profiler.ts'
+import { registerObservabilityRoutes, type HttpRouteRegistrar } from './http-routes.ts'
+
+export {
+  MetricsRegistry,
+  RingBuffer,
+  SqlProfiler,
+  TraceStore,
+  RuntimeCollector,
+  TenantHotspotTracker,
+  RuntimeProfiler,
+  ProfilerBusyError,
+  clampProfileDurationSec,
+  normalizeSqlFingerprint,
+  registerObservabilityRoutes,
+}
+
+const HTTP_BUCKETS_MS = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000]
+const SQL_BUCKETS_MS = [1, 2, 5, 10, 15, 25, 50, 100, 250, 500, 1000]
+const LLM_TTFT_BUCKETS_MS = [100, 250, 500, 1000, 2000, 5000, 10000, 30000]
+const SUBPROCESS_WAIT_BUCKETS_MS = [5, 15, 50, 100, 250, 500, 1000, 5000]
+const MAX_TRACKED_ROUTES = 500
+
+interface RouteAccumulator {
+  method: string
+  pattern: string
+  count: number
+  errors: number
+  maxMs: number
+  durations: RingBuffer<number>
+}
+
+export class ObservabilityService extends Service implements ObservabilityPort {
+  readonly registry = new MetricsRegistry()
+  readonly sqlProfiler = new SqlProfiler()
+  readonly traceStore = new TraceStore()
+  readonly tenantHotspots = new TenantHotspotTracker()
+  readonly profiler = new RuntimeProfiler()
+  readonly runtimeCollector: RuntimeCollector
+
+  private readonly httpRequestsCounter: CounterMetric
+  private readonly httpDurationHistogram: HistogramMetric
+  private readonly sqlQueriesCounter: CounterMetric
+  private readonly sqlDurationHistogram: HistogramMetric
+  private readonly sqlBusyCounter: CounterMetric
+  private readonly wsEventsCounter: CounterMetric
+  private readonly llmRequestsCounter: CounterMetric
+  private readonly llmTtftHistogram: HistogramMetric
+  private readonly subprocessWaitHistogram: HistogramMetric
+  private readonly webTimeoutsCounter: CounterMetric
+  private readonly mcpCallsCounter: CounterMetric
+
+  private readonly httpRoutes = new BoundedMap<string, RouteAccumulator>(MAX_TRACKED_ROUTES)
+  private readonly httpDurations = new RingBuffer<number>(512)
+  private httpTotalRequests = 0
+  private httpError4xx = 0
+  private httpError5xx = 0
+
+  private wsBroadcastFrames = 0
+  private wsDroppedFrames = 0
+  private wsKickedSlowClients = 0
+  private wsLastSweepMs = 0
+
+  private llmRequests = 0
+  private llmErrors = 0
+  private llmTimeouts = 0
+  private readonly llmTtftSamples = new RingBuffer<number>(256)
+
+  private readonly subprocessQueueWaitSamples = new RingBuffer<number>(256)
+  private webTimeouts = 0
+  private mcpCalls = 0
+  private mcpErrors = 0
+
+  private readonly gauges = new Map<string, () => Record<string, number>>()
+  private readonly cacheStats = new Map<string, () => { size: number; maxSize: number }>()
+
+  constructor(ctx: Context) {
+    super(ctx, 'observability')
+
+    this.httpRequestsCounter = this.registry.counter('biu_http_requests_total', 'Total HTTP requests handled')
+    this.httpDurationHistogram = this.registry.histogram(
+      'biu_http_request_duration_ms',
+      'HTTP request duration in milliseconds',
+      HTTP_BUCKETS_MS,
+    )
+    this.sqlQueriesCounter = this.registry.counter('biu_sqlite_queries_total', 'Total SQLite queries executed')
+    this.sqlDurationHistogram = this.registry.histogram(
+      'biu_sqlite_query_duration_ms',
+      'SQLite query duration in milliseconds',
+      SQL_BUCKETS_MS,
+    )
+    this.sqlBusyCounter = this.registry.counter('biu_sqlite_busy_total', 'Total SQLITE_BUSY errors')
+    this.wsEventsCounter = this.registry.counter('biu_ws_events_total', 'Total WebSocket events')
+    this.llmRequestsCounter = this.registry.counter('biu_llm_requests_total', 'Total LLM requests')
+    this.llmTtftHistogram = this.registry.histogram(
+      'biu_llm_ttft_ms',
+      'LLM time-to-first-token in milliseconds',
+      LLM_TTFT_BUCKETS_MS,
+    )
+    this.subprocessWaitHistogram = this.registry.histogram(
+      'biu_subprocess_queue_wait_ms',
+      'Subprocess queue wait duration in milliseconds',
+      SUBPROCESS_WAIT_BUCKETS_MS,
+    )
+    this.webTimeoutsCounter = this.registry.counter('biu_web_timeouts_total', 'Total web fetch/curl timeouts')
+    this.mcpCallsCounter = this.registry.counter('biu_mcp_calls_total', 'Total MCP tool calls')
+
+    this.runtimeCollector = new RuntimeCollector({
+      getActiveSql: () => this.sqlProfiler.getStallSql(),
+      getInFlight: () => ({
+        count: this.traceStore.getInFlightCount(),
+        routes: this.traceStore.getInFlightRoutes(10),
+      }),
+      getHttpStats: () => ({
+        totalRequests: this.httpTotalRequests,
+        p95Ms: computePercentile(this.httpDurations.toArray(), 0.95),
+      }),
+      getSqlTotalQueries: () => this.sqlProfiler.getTotalQueries(),
+      getWsConnections: () => this.readGaugeValue(['ws.connections', 'ws_connections'], 0),
+      getActiveAgents: () =>
+        this.readGaugeValue(['agents.activeAgents', 'agents.active', 'agent.activeAgents', 'activeAgents'], 0),
+      getSubprocessActive: () => this.readGaugeValue(['subprocess.active', 'subprocessActive'], 0),
+    })
+
+    // Register core internal observability caches so utilization is always visible
+    this.registerCacheStat('obs:sql-fingerprints', () => getFingerprintCacheStats())
+    this.registerCacheStat('obs:slow-sql', () => this.sqlProfiler.getSlowSqlMapStats())
+    this.registerCacheStat('obs:traces', () => this.traceStore.getCacheStats())
+    this.registerCacheStat('obs:hot-workspaces', () => this.tenantHotspots.getCacheStats())
+
+    // Register dynamic Prometheus scrape collectors for runtime + registered gauges + caches
+    this.registry.registerCollector('runtime-and-gauges', () => this.collectDynamicPrometheusSamples())
+
+    // Mount SQLite observer and runtime collector under Cordis lifecycle
+    ctx.effect(() => {
+      const observer = (ev: SqlMetricEvent) => this.handleSqliteEvent(ev)
+      setSqliteObserver(observer)
+      this.runtimeCollector.start()
+      return () => {
+        if (getSqliteObserver() === observer) {
+          setSqliteObserver(null)
+        }
+        this.runtimeCollector.stop()
+        this.profiler.dispose()
+      }
+    }, 'observability.lifecycle')
+  }
+
+  private handleSqliteEvent(ev: SqlMetricEvent): void {
+    const trace = this.traceStore.currentTrace()
+    const route = trace ? `${trace.method} ${trace.pattern}` : ''
+    const outcome = this.sqlProfiler.record(ev, route)
+
+    this.sqlQueriesCounter.inc({ op: ev.op, status: ev.errorCode ? 'error' : 'ok' })
+    this.sqlDurationHistogram.observe(outcome.durationMs, { op: ev.op })
+    if (outcome.isBusy) {
+      this.sqlBusyCounter.inc()
+    }
+    if (trace) {
+      this.traceStore.recordSql(outcome.fingerprint, outcome.durationMs)
+    }
+    const wsId = trace?.workspaceId || currentRequestWorkspaceId()
+    if (wsId) {
+      this.tenantHotspots.recordSql(wsId, outcome.durationMs)
+    }
+  }
+
+  runWithTrace<T>(
+    meta: { method: string; pattern: string; workspaceId?: string; traceId?: string },
+    fn: () => Promise<T> | T,
+  ): Promise<T> | T {
+    return this.traceStore.runWithTrace(meta, fn)
+  }
+
+  currentTrace(): RequestTraceContext | undefined {
+    return this.traceStore.currentTrace()
+  }
+
+  recordAuthMs(ms: number): void {
+    this.traceStore.recordAuthMs(ms)
+  }
+
+  recordCompressMs(ms: number): void {
+    this.traceStore.recordCompressMs(ms)
+  }
+
+  setTraceWorkspace(workspaceId: string): void {
+    this.traceStore.setTraceWorkspace(workspaceId)
+  }
+
+  recordHttpFinish(info: {
+    method: string
+    pattern: string
+    status: number
+    totalMs: number
+    workspaceId?: string
+  }): void {
+    const method = info.method || 'GET'
+    const pattern = info.pattern || '/'
+    const status = Number.isFinite(info.status) ? info.status : 200
+    const totalMs = Number.isFinite(info.totalMs) && info.totalMs >= 0 ? info.totalMs : 0
+    const statusClass = `${Math.floor(status / 100)}xx`
+
+    this.httpTotalRequests += 1
+    if (status >= 400 && status < 500) this.httpError4xx += 1
+    if (status >= 500) this.httpError5xx += 1
+    this.httpDurations.push(totalMs)
+
+    const routeKey = `${method} ${pattern}`
+    let acc = this.httpRoutes.get(routeKey)
+    if (!acc) {
+      acc = { method, pattern, count: 0, errors: 0, maxMs: 0, durations: new RingBuffer<number>(128) }
+      this.httpRoutes.set(routeKey, acc)
+    }
+    acc.count += 1
+    if (status >= 400) acc.errors += 1
+    if (totalMs > acc.maxMs) acc.maxMs = totalMs
+    acc.durations.push(totalMs)
+
+    this.httpRequestsCounter.inc({ method, route: pattern, status: statusClass })
+    this.httpDurationHistogram.observe(totalMs, { method, route: pattern })
+
+    this.traceStore.recordHttpFinish(info)
+
+    const wsId = info.workspaceId || this.traceStore.currentTrace()?.workspaceId || currentRequestWorkspaceId()
+    if (wsId) {
+      this.tenantHotspots.recordHttp(wsId)
+    }
+  }
+
+  recordWsEvent(event: 'broadcast' | 'drop' | 'kick', count = 1, workspaceId?: string): void {
+    const n = Number.isFinite(count) && count > 0 ? Math.floor(count) : 1
+    if (event === 'broadcast') {
+      this.wsBroadcastFrames += n
+      const wsId = workspaceId || currentRequestWorkspaceId()
+      if (wsId) this.tenantHotspots.recordWsBroadcast(wsId, n)
+    } else if (event === 'drop') {
+      this.wsDroppedFrames += n
+    } else if (event === 'kick') {
+      this.wsKickedSlowClients += n
+    }
+    this.wsEventsCounter.inc({ event }, n)
+  }
+
+  recordWsSweep(ms: number): void {
+    if (Number.isFinite(ms) && ms >= 0) {
+      this.wsLastSweepMs = ms
+    }
+  }
+
+  recordLlmMetric(info: { ttftMs?: number; totalMs?: number; error?: boolean; timeout?: boolean }): void {
+    this.llmRequests += 1
+    if (info.error) this.llmErrors += 1
+    if (info.timeout) this.llmTimeouts += 1
+    if (info.ttftMs !== undefined && Number.isFinite(info.ttftMs) && info.ttftMs >= 0) {
+      this.llmTtftSamples.push(info.ttftMs)
+      this.llmTtftHistogram.observe(info.ttftMs)
+    }
+    const outcome = info.timeout ? 'timeout' : info.error ? 'error' : 'ok'
+    this.llmRequestsCounter.inc({ status: outcome })
+  }
+
+  recordSubprocessQueueWait(waitMs: number): void {
+    if (!Number.isFinite(waitMs) || waitMs < 0) return
+    this.subprocessQueueWaitSamples.push(waitMs)
+    this.subprocessWaitHistogram.observe(waitMs)
+  }
+
+  recordWebEvent(event: 'timeout'): void {
+    if (event === 'timeout') {
+      this.webTimeouts += 1
+      this.webTimeoutsCounter.inc()
+    }
+  }
+
+  recordMcpCall(info: { error?: boolean }): void {
+    this.mcpCalls += 1
+    if (info.error) this.mcpErrors += 1
+    this.mcpCallsCounter.inc({ status: info.error ? 'error' : 'ok' })
+  }
+
+  registerGauge(name: string, fn: () => Record<string, number>): () => void {
+    const clean = String(name ?? '').trim()
+    if (!clean) return () => {}
+    this.gauges.set(clean, fn)
+    return () => {
+      if (this.gauges.get(clean) === fn) this.gauges.delete(clean)
+    }
+  }
+
+  registerCacheStat(name: string, fn: () => { size: number; maxSize: number }): () => void {
+    const clean = String(name ?? '').trim()
+    if (!clean) return () => {}
+    this.cacheStats.set(clean, fn)
+    return () => {
+      if (this.cacheStats.get(clean) === fn) this.cacheStats.delete(clean)
+    }
+  }
+
+  private collectAllGauges(): Map<string, number> {
+    const flat = new Map<string, number>()
+    for (const [group, fn] of this.gauges) {
+      let values: Record<string, number>
+      try {
+        values = fn()
+      } catch {
+        continue
+      }
+      if (!values || typeof values !== 'object') continue
+      for (const [key, val] of Object.entries(values)) {
+        if (!Number.isFinite(val)) continue
+        flat.set(`${group}.${key}`, val)
+        if (!flat.has(key)) flat.set(key, val)
+      }
+    }
+    return flat
+  }
+
+  private readGaugeValue(keys: string[], fallback = 0, flat?: Map<string, number>): number {
+    const map = flat ?? this.collectAllGauges()
+    for (const k of keys) {
+      const val = map.get(k)
+      if (val !== undefined) return val
+    }
+    return fallback
+  }
+
+  private collectCacheStats(): CacheStatSnapshot[] {
+    const out: CacheStatSnapshot[] = []
+    for (const [name, fn] of this.cacheStats) {
+      try {
+        const res = fn()
+        const size = Math.max(0, Number(res?.size) || 0)
+        const maxSize = Math.max(0, Number(res?.maxSize) || 0)
+        const utilization = maxSize > 0 ? round2(size / maxSize) : 0
+        out.push({ name, size, maxSize, utilization })
+      } catch {
+        /* ignore faulty cache stat provider */
+      }
+    }
+    out.sort((a, b) => b.utilization - a.utilization || a.name.localeCompare(b.name))
+    return out
+  }
+
+  private collectDynamicPrometheusSamples() {
+    const runtime = this.runtimeCollector.getRuntimeSnapshot()
+    const samples: Array<{ name: string; help?: string; value: number; labels?: Record<string, string> }> = [
+      { name: 'biu_process_uptime_seconds', help: 'Process uptime in seconds', value: runtime.uptimeSec },
+      { name: 'biu_process_resident_memory_bytes', help: 'Resident memory size in bytes', value: runtime.memory.rssBytes },
+      { name: 'biu_nodejs_heap_used_bytes', help: 'V8 heap used bytes', value: runtime.memory.heapUsedBytes },
+      { name: 'biu_nodejs_heap_total_bytes', help: 'V8 heap total bytes', value: runtime.memory.heapTotalBytes },
+      { name: 'biu_nodejs_eventloop_lag_p50_ms', help: 'Event loop lag p50 in ms', value: runtime.eventLoop.p50Ms },
+      { name: 'biu_nodejs_eventloop_lag_p95_ms', help: 'Event loop lag p95 in ms', value: runtime.eventLoop.p95Ms },
+      { name: 'biu_nodejs_eventloop_lag_p99_ms', help: 'Event loop lag p99 in ms', value: runtime.eventLoop.p99Ms },
+      { name: 'biu_nodejs_eventloop_lag_max_ms', help: 'Event loop lag max in ms', value: runtime.eventLoop.maxMs },
+      { name: 'biu_libuv_queue_delay_p95_ms', help: 'libuv threadpool queue delay p95 in ms', value: runtime.libuvQueueMs.p95 },
+      { name: 'biu_http_in_flight_requests', help: 'Currently in-flight HTTP requests', value: this.traceStore.getInFlightCount() },
+      { name: 'biu_sqlite_pool_connections', help: 'Active shared SQLite pool connections', value: runtime.dbFiles.poolConnections },
+      { name: 'biu_sqlite_pool_refs', help: 'Active shared SQLite handle references', value: runtime.dbFiles.poolRefs },
+      { name: 'biu_db_file_bytes', help: 'SQLite database file size in bytes', value: runtime.dbFiles.biuBytes, labels: { file: 'biu.sqlite' } },
+      { name: 'biu_db_file_bytes', help: 'SQLite database file size in bytes', value: runtime.dbFiles.biuWalBytes, labels: { file: 'biu.sqlite-wal' } },
+      { name: 'biu_db_file_bytes', help: 'SQLite database file size in bytes', value: runtime.dbFiles.eventsBytes, labels: { file: 'events.sqlite' } },
+      { name: 'biu_db_file_bytes', help: 'SQLite database file size in bytes', value: runtime.dbFiles.eventsWalBytes, labels: { file: 'events.sqlite-wal' } },
+    ]
+
+    for (const [group, fn] of this.gauges) {
+      let values: Record<string, number>
+      try {
+        values = fn()
+      } catch {
+        continue
+      }
+      if (!values || typeof values !== 'object') continue
+      for (const [key, value] of Object.entries(values)) {
+        if (!Number.isFinite(value)) continue
+        const metricName = sanitizePrometheusName(`biu_${group}_${key}`)
+        samples.push({ name: metricName, help: `Registered gauge ${group}.${key}`, value })
+      }
+    }
+
+    for (const cache of this.collectCacheStats()) {
+      samples.push({
+        name: 'biu_cache_entries',
+        help: 'Current entries in bounded caches',
+        value: cache.size,
+        labels: { cache: cache.name },
+      })
+      samples.push({
+        name: 'biu_cache_utilization_ratio',
+        help: 'Bounded cache utilization ratio (size / maxSize)',
+        value: cache.utilization,
+        labels: { cache: cache.name },
+      })
+    }
+
+    return samples
+  }
+
+  private evaluateHealth(
+    runtime: DiagnosticsSnapshot['runtime'],
+    http: DiagnosticsSnapshot['http'],
+    ws: DiagnosticsSnapshot['ws'],
+    sqlite: DiagnosticsSnapshot['sqlite'],
+    caches: CacheStatSnapshot[],
+  ): { health: 'healthy' | 'degraded' | 'critical'; healthReasons: string[] } {
+    const reasons: string[] = []
+    let level: 'healthy' | 'degraded' | 'critical' = 'healthy'
+
+    const bump = (next: 'degraded' | 'critical', reason: string) => {
+      reasons.push(reason)
+      if (next === 'critical' || level === 'healthy') {
+        level = next
+      }
+    }
+
+    if (runtime.eventLoop.p99Ms >= 250 || runtime.eventLoop.maxMs >= 500) {
+      bump('critical', `Event loop stall (p99=${runtime.eventLoop.p99Ms}ms, max=${runtime.eventLoop.maxMs}ms)`)
+    } else if (runtime.eventLoop.p95Ms >= 50 || runtime.eventLoop.maxMs >= 100) {
+      bump('degraded', `Event loop lag elevated (p95=${runtime.eventLoop.p95Ms}ms, max=${runtime.eventLoop.maxMs}ms)`)
+    }
+
+    if (runtime.libuvQueueMs.p95 >= 50) {
+      bump('degraded', `libuv threadpool queue delay elevated (p95=${runtime.libuvQueueMs.p95}ms)`)
+    }
+
+    const heapLimit = v8.getHeapStatistics().heap_size_limit
+    if (heapLimit > 0) {
+      const heapRatio = runtime.memory.heapUsedBytes / heapLimit
+      if (heapRatio >= 0.9) {
+        bump('critical', `V8 heap usage critical (${Math.round(heapRatio * 100)}% of limit)`)
+      } else if (heapRatio >= 0.8) {
+        bump('degraded', `V8 heap usage high (${Math.round(heapRatio * 100)}% of limit)`)
+      }
+    }
+
+    if (sqlite.busyCount >= 10) {
+      bump('critical', `Frequent SQLITE_BUSY contention (${sqlite.busyCount} errors)`)
+    } else if (sqlite.busyCount > 0) {
+      bump('degraded', `SQLITE_BUSY detected (${sqlite.busyCount} errors)`)
+    }
+
+    if (sqlite.txMaxMs >= 500) {
+      bump('degraded', `Long SQLite transaction detected (max=${sqlite.txMaxMs}ms)`)
+    }
+
+    if (http.totalRequests >= 20 && http.error5xx / http.totalRequests >= 0.05) {
+      bump('critical', `High HTTP 5xx error rate (${http.error5xx}/${http.totalRequests})`)
+    } else if (http.totalRequests >= 10 && http.error5xx / http.totalRequests >= 0.01) {
+      bump('degraded', `Elevated HTTP 5xx errors (${http.error5xx}/${http.totalRequests})`)
+    }
+
+    if (http.p95Ms >= 500) {
+      bump('degraded', `Slow HTTP p95 latency (${http.p95Ms}ms)`)
+    }
+
+    if (ws.droppedFrames > 0 || ws.kickedSlowClients > 0) {
+      bump('degraded', `WS backpressure active (dropped=${ws.droppedFrames}, kicked=${ws.kickedSlowClients})`)
+    }
+
+    for (const c of caches) {
+      if (c.maxSize > 0 && c.utilization >= 0.95) {
+        bump('degraded', `Cache ${c.name} near capacity (${c.size}/${c.maxSize})`)
+      }
+    }
+
+    return { health: level, healthReasons: reasons }
+  }
+
+  getDiagnostics(window: '5m' | '15m' | '60m' = '15m'): DiagnosticsSnapshot {
+    const now = Date.now()
+    const gauges = this.collectAllGauges()
+    const runtime = this.runtimeCollector.getRuntimeSnapshot()
+    const sqlite = this.sqlProfiler.getSnapshot()
+    const caches = this.collectCacheStats()
+
+    const httpPerc = computePercentiles(this.httpDurations.toArray())
+    const routes = [...this.httpRoutes.values()]
+      .map((acc) => {
+        const p = computePercentiles(acc.durations.toArray())
+        return {
+          method: acc.method,
+          pattern: acc.pattern,
+          count: acc.count,
+          errors: acc.errors,
+          p50Ms: round2(p.p50),
+          p95Ms: round2(p.p95),
+          p99Ms: round2(p.p99),
+          maxMs: round2(acc.maxMs),
+        }
+      })
+      .sort((a, b) => b.p95Ms - a.p95Ms || b.count - a.count)
+      .slice(0, 50)
+
+    const http: DiagnosticsSnapshot['http'] = {
+      totalRequests: this.httpTotalRequests,
+      inFlight: this.traceStore.getInFlightCount(),
+      error4xx: this.httpError4xx,
+      error5xx: this.httpError5xx,
+      p50Ms: round2(httpPerc.p50),
+      p95Ms: round2(httpPerc.p95),
+      p99Ms: round2(httpPerc.p99),
+      routes,
+    }
+
+    const ws: DiagnosticsSnapshot['ws'] = {
+      connections: this.readGaugeValue(['ws.connections', 'ws_connections'], 0, gauges),
+      broadcastFrames: this.wsBroadcastFrames,
+      droppedFrames: this.wsDroppedFrames,
+      kickedSlowClients: this.wsKickedSlowClients,
+      maxBufferedBytes: this.readGaugeValue(['ws.maxBufferedBytes', 'ws.max_buffered_bytes'], 0, gauges),
+      lastSweepMs: round2(this.wsLastSweepMs),
+    }
+
+    const llmTtftArr = this.llmTtftSamples.toArray()
+    const agentAndRuntime: DiagnosticsSnapshot['agentAndRuntime'] = {
+      activeAgents: this.readGaugeValue(['agents.activeAgents', 'agents.active', 'agent.activeAgents', 'activeAgents'], 0, gauges),
+      activeSubagents: this.readGaugeValue(['agents.activeSubagents', 'subagents.active', 'activeSubagents'], 0, gauges),
+      queuedInbox: this.readGaugeValue(['agents.queuedInbox', 'inbox.queued', 'queuedInbox'], 0, gauges),
+      sessionCacheEntries: this.readGaugeValue(['sessions.cacheEntries', 'session-store.entries', 'sessions.entries', 'sessionCacheEntries'], 0, gauges),
+      sessionCacheBytes: this.readGaugeValue(['sessions.cacheBytes', 'session-store.bytes', 'sessions.bytes', 'sessionCacheBytes'], 0, gauges),
+      llm: {
+        requests: this.llmRequests,
+        errors: this.llmErrors,
+        timeouts: this.llmTimeouts,
+        ttftP50Ms: round2(computePercentile(llmTtftArr, 0.5)),
+        ttftP95Ms: round2(computePercentile(llmTtftArr, 0.95)),
+      },
+      subprocess: {
+        active: this.readGaugeValue(['subprocess.active', 'subprocessActive'], 0, gauges),
+        limit: this.readGaugeValue(['subprocess.limit', 'subprocessLimit'], 0, gauges),
+        queued: this.readGaugeValue(['subprocess.queued', 'subprocessQueued'], 0, gauges),
+        queueWaitP95Ms: round2(computePercentile(this.subprocessQueueWaitSamples.toArray(), 0.95)),
+      },
+      jobs: {
+        active: this.readGaugeValue(['jobs.active', 'jobsActive'], 0, gauges),
+        retained: this.readGaugeValue(['jobs.retained', 'jobsRetained'], 0, gauges),
+      },
+      webCurl: {
+        active: this.readGaugeValue(['web.active', 'webCurl.active', 'webActive'], 0, gauges),
+        queued: this.readGaugeValue(['web.queued', 'webCurl.queued', 'webQueued'], 0, gauges),
+        timeouts: this.webTimeouts,
+      },
+      mcp: {
+        connections: this.readGaugeValue(['mcp.connections', 'mcp.activeConnections', 'mcpConnections'], 0, gauges),
+        calls: this.mcpCalls,
+        errors: this.mcpErrors,
+      },
+    }
+
+    const { health, healthReasons } = this.evaluateHealth(runtime, http, ws, sqlite, caches)
+    const windowMinutes = window === '5m' ? 5 : window === '15m' ? 15 : 60
+
+    return {
+      ts: now,
+      window,
+      health,
+      healthReasons,
+      runtime,
+      timeseries: this.runtimeCollector.getTimeseries(window, now),
+      http,
+      ws,
+      sqlite,
+      agentAndRuntime,
+      slowTraces: this.traceStore.getSlowTraces(),
+      stallSnapshots: this.runtimeCollector.getStallSnapshots(),
+      hotWorkspaces: this.tenantHotspots.getTopWorkspaces(20, windowMinutes, now),
+      caches,
+      profiler: {
+        cpuProfiling: this.profiler.isCpuProfiling(),
+        heapSpaces: this.profiler.getHeapSpaces(),
+      },
+    }
+  }
+
+  renderPrometheusMetrics(): string {
+    return this.registry.renderPrometheus()
+  }
+
+  getTrace(traceId: string): SlowTraceRecord | undefined {
+    return this.traceStore.getTraceById(traceId)
+  }
+
+  captureCpuProfile(durationSec?: number): Promise<Record<string, unknown>> {
+    return this.profiler.captureCpuProfile(durationSec)
+  }
+
+  isCpuProfiling(): boolean {
+    return this.profiler.isCpuProfiling()
+  }
+
+  reset(): void {
+    this.registry.reset()
+    this.sqlProfiler.reset()
+    this.traceStore.reset()
+    this.runtimeCollector.reset()
+    this.tenantHotspots.reset()
+    this.httpRoutes.clear()
+    this.httpDurations.clear()
+    this.httpTotalRequests = 0
+    this.httpError4xx = 0
+    this.httpError5xx = 0
+    this.wsBroadcastFrames = 0
+    this.wsDroppedFrames = 0
+    this.wsKickedSlowClients = 0
+    this.wsLastSweepMs = 0
+    this.llmRequests = 0
+    this.llmErrors = 0
+    this.llmTimeouts = 0
+    this.llmTtftSamples.clear()
+    this.subprocessQueueWaitSamples.clear()
+    this.webTimeouts = 0
+    this.mcpCalls = 0
+    this.mcpErrors = 0
+  }
+}
+
+export const name = 'observability'
+export const inject = [] as const
+
+export function apply(ctx: Context): void {
+  const obs = new ObservabilityService(ctx)
+  ctx.inject(['http'], (httpCtx) => {
+    const http = httpCtx.get('http' as never) as HttpRouteRegistrar | undefined
+    if (http) {
+      registerObservabilityRoutes(httpCtx, http, obs)
+    }
+  })
+}

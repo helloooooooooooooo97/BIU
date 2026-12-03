@@ -375,6 +375,180 @@ export interface AgentDispatchPort {
   cancelSessionTurn?(sessionId: string): Promise<boolean> | boolean
 }
 
+// ============================================================================
+// Runtime Observability Port
+// ============================================================================
+
+export interface SqlMetricEvent {
+  sql: string
+  op: 'get' | 'all' | 'run' | 'exec'
+  durationMs: number
+  errorCode?: string | number
+  isBeginTx?: boolean
+  isEndTx?: boolean
+}
+
+export interface RequestTraceContext {
+  traceId: string
+  startedAt: number
+  method: string
+  pattern: string
+  workspaceId: string
+  authMs: number
+  sqlMs: number
+  sqlCount: number
+  compressMs: number
+  topSql: Array<{ fingerprint: string; durationMs: number }>
+}
+
+export interface CacheStatSnapshot {
+  name: string
+  size: number
+  maxSize: number
+  utilization: number
+}
+
+export interface DiagnosticsSnapshot {
+  ts: number
+  window: '5m' | '15m' | '60m'
+  health: 'healthy' | 'degraded' | 'critical'
+  healthReasons: string[]
+  runtime: {
+    profile: string
+    nodeVersion: string
+    pid: number
+    uptimeSec: number
+    uvThreadpoolSize: number
+    eventLoop: { p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number }
+    libuvQueueMs: { latest: number; p95: number; max: number }
+    memory: { rssBytes: number; heapUsedBytes: number; heapTotalBytes: number; externalBytes: number; arrayBuffersBytes: number }
+    gc: { count: number; totalPauseMs: number; maxPauseMs: number; byKind: Record<string, { count: number; totalMs: number }> }
+    cpu: { userMs: number; systemMs: number }
+    dbFiles: { biuBytes: number; biuWalBytes: number; eventsBytes: number; eventsWalBytes: number; poolConnections: number; poolRefs: number }
+  }
+  timeseries: Array<{
+    ts: number
+    elP95Ms: number
+    elMaxMs: number
+    libuvMs: number
+    heapUsedMb: number
+    rssMb: number
+    httpRps: number
+    httpP95Ms: number
+    wsConnections: number
+    sqlQps: number
+    activeAgents: number
+  }>
+  http: {
+    totalRequests: number
+    inFlight: number
+    error4xx: number
+    error5xx: number
+    p50Ms: number
+    p95Ms: number
+    p99Ms: number
+    routes: Array<{ method: string; pattern: string; count: number; errors: number; p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number }>
+  }
+  ws: {
+    connections: number
+    broadcastFrames: number
+    droppedFrames: number
+    kickedSlowClients: number
+    maxBufferedBytes: number
+    lastSweepMs: number
+  }
+  sqlite: {
+    totalQueries: number
+    slowQueryCount: number
+    busyCount: number
+    txCount: number
+    txMaxMs: number
+    txP95Ms: number
+    activeSql: string | null
+    topSlowSql: Array<{ fingerprint: string; count: number; totalMs: number; avgMs: number; p95Ms: number; maxMs: number; busyCount: number; lastRoute: string; lastSeenAt: number }>
+  }
+  agentAndRuntime: {
+    activeAgents: number
+    activeSubagents: number
+    queuedInbox: number
+    sessionCacheEntries: number
+    sessionCacheBytes: number
+    llm: { requests: number; errors: number; timeouts: number; ttftP50Ms: number; ttftP95Ms: number }
+    subprocess: { active: number; limit: number; queued: number; queueWaitP95Ms: number }
+    jobs: { active: number; retained: number }
+    webCurl: { active: number; queued: number; timeouts: number }
+    mcp: { connections: number; calls: number; errors: number }
+  }
+  slowTraces: Array<{
+    traceId: string
+    ts: number
+    method: string
+    pattern: string
+    status: number
+    workspaceId: string
+    totalMs: number
+    authMs: number
+    sqlMs: number
+    sqlCount: number
+    compressMs: number
+    nPlusOne: boolean
+    topSql: Array<{ fingerprint: string; durationMs: number }>
+  }>
+  stallSnapshots: Array<{
+    ts: number
+    lagMs: number
+    activeSql: string | null
+    inFlightCount: number
+    inFlightRoutes: string[]
+    heapUsedMb: number
+    activeAgents: number
+    subprocessActive: number
+  }>
+  hotWorkspaces: Array<{
+    workspaceId: string
+    httpRequests: number
+    sqlCount: number
+    sqlTotalMs: number
+    wsBroadcasts: number
+    activeAgents: number
+  }>
+  caches: CacheStatSnapshot[]
+  profiler: {
+    cpuProfiling: boolean
+    heapSpaces: Array<{ name: string; usedBytes: number; sizeBytes: number; availableBytes: number }>
+  }
+}
+
+export interface ObservabilityPort {
+  runWithTrace<T>(
+    meta: { method: string; pattern: string; workspaceId?: string; traceId?: string },
+    fn: () => Promise<T> | T,
+  ): Promise<T> | T
+  currentTrace(): RequestTraceContext | undefined
+  recordAuthMs(ms: number): void
+  recordCompressMs(ms: number): void
+  setTraceWorkspace(workspaceId: string): void
+  recordHttpFinish(info: {
+    method: string
+    pattern: string
+    status: number
+    totalMs: number
+    workspaceId?: string
+  }): void
+  recordWsEvent(event: 'broadcast' | 'drop' | 'kick', count?: number, workspaceId?: string): void
+  recordWsSweep(ms: number): void
+  recordLlmMetric(info: { ttftMs?: number; totalMs?: number; error?: boolean; timeout?: boolean }): void
+  recordSubprocessQueueWait(waitMs: number): void
+  recordWebEvent(event: 'timeout'): void
+  recordMcpCall(info: { error?: boolean }): void
+  registerGauge(name: string, fn: () => Record<string, number>): () => void
+  registerCacheStat(name: string, fn: () => { size: number; maxSize: number }): () => void
+  getDiagnostics(window?: '5m' | '15m' | '60m'): DiagnosticsSnapshot
+  renderPrometheusMetrics(): string
+}
+
+export { setSqliteObserver, getSqliteObserver, sharedSqlitePoolStats } from './sqlite-pool.ts'
+
 function safeGet<T>(ctx: Context, name: string): T | undefined {
   try {
     return ctx.get(name as never) as T | undefined
@@ -449,4 +623,8 @@ export function getMcpPort(ctx: Context): McpPort | undefined {
 
 export function getSkillsPort(ctx: Context): SkillsPort | undefined {
   return safeGet<SkillsPort>(ctx, 'skills')
+}
+
+export function getObservabilityPort(ctx: Context): ObservabilityPort | undefined {
+  return safeGet<ObservabilityPort>(ctx, 'observability')
 }
