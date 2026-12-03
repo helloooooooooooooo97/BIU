@@ -1146,7 +1146,7 @@ export const Workbench = memo(function Workbench({
       ) : null}
       <button
         type="button"
-        className={`chat-view-header-expand shrink-0${inspectorMode === 'independent' ? ' is-active' : ''}`}
+        className="chat-view-header-expand shrink-0"
         title={
           inspectorMode === 'follow'
             ? `跟随模式（${sessionLabel || '当前代理'} 的工作台）· 切换主代理时同步切换 · 点击切为独立模式`
