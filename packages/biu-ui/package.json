@@ -32,6 +32,7 @@
     "./app-events": "./src/app-events.ts",
     "./external-store": "./src/external-store.ts",
     "./client-storage": "./src/client-storage.ts",
+    "./storage": "./src/storage.ts",
     "./clipboard": "./src/clipboard.ts",
     "./db-ui": "./src/db-ui.ts",
     "./db-search": "./src/search-menu.tsx",

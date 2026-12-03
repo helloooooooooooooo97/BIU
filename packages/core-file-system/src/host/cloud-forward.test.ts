@@ -9,6 +9,7 @@ import * as http from '@biu/host-http'
 import * as account from '@biu/host-account'
 import * as desktopCloudLink from '@biu/host-account/desktop-cloud-link'
 import * as tools from '@biu/host-tools'
+import { resetWorkspaceEndpoint, resolveApiRequest, setWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
 import { apply as applyFileSystem } from './index.ts'
 
 const dirs: string[] = []
@@ -115,10 +116,33 @@ test('desktop cloud writes send the workspace header and forward bulk delete, re
       headers: auth,
       body: JSON.stringify({ workspaceId: 'cloud-ws' }),
     })).status, 200)
+    const endpointRes = await fetch(`${origin}/api/account/cloud/endpoint?workspaceId=cloud-ws`, { headers: auth })
+    assert.equal(endpointRes.status, 200)
+    const endpoint = (await endpointRes.json()) as {
+      mode?: 'local' | 'cloud'
+      origin?: string
+      workspaceId?: string
+      token?: string
+    }
+    assert.equal(endpoint.mode, 'cloud')
+    assert.equal(endpoint.origin, process.env.BIU_REMOTE_ORIGIN)
+    assert.equal(endpoint.workspaceId, 'cloud-ws')
+    assert.equal(endpoint.token, 'remote-token')
+
+    setWorkspaceEndpoint({
+      mode: 'cloud',
+      origin: endpoint.origin!,
+      workspaceId: endpoint.workspaceId!,
+      token: endpoint.token,
+    })
+    const directFetch = (path: string, init?: RequestInit) => {
+      const resolved = resolveApiRequest(path, init)
+      return fetch(resolved.url, resolved.init)
+    }
     const headers = { ...auth, 'x-biu-workspace-id': 'cloud-ws' }
 
     captured.length = 0
-    const created = await fetch(`${origin}/api/db/create`, {
+    const created = await directFetch('/api/db/create', {
       method: 'POST',
       headers,
       body: JSON.stringify({ path: '/pages', records: [{ title: '云端页' }] }),
@@ -129,7 +153,7 @@ test('desktop cloud writes send the workspace header and forward bulk delete, re
     assert.equal(createHit?.method, 'POST')
 
     captured.length = 0
-    const written = await fetch(`${origin}/api/db/content`, {
+    const written = await directFetch('/api/db/content', {
       method: 'POST',
       headers,
       body: JSON.stringify({ path: '/pages/p1', value: 'hello' }),
@@ -138,12 +162,12 @@ test('desktop cloud writes send the workspace header and forward bulk delete, re
     assert.equal(captured.some((item) => item.url === '/api/db/content' && item.workspaceId === 'cloud-ws'), true)
 
     captured.length = 0
-    const read = await fetch(`${origin}/api/db/content?path=${encodeURIComponent('/pages/p1')}`, { headers })
+    const read = await directFetch(`/api/db/content?path=${encodeURIComponent('/pages/p1')}`, { headers })
     assert.equal(read.status, 200)
     assert.equal(captured.some((item) => item.url.includes('/api/db/content') && item.method === 'GET' && item.workspaceId === 'cloud-ws'), true)
 
     captured.length = 0
-    const deleted = await fetch(`${origin}/api/db/delete`, {
+    const deleted = await directFetch('/api/db/delete', {
       method: 'POST',
       headers,
       body: JSON.stringify({ path: '/pages', ids: ['p1', 'p2'] }),
@@ -154,7 +178,7 @@ test('desktop cloud writes send the workspace header and forward bulk delete, re
     assert.deepEqual(deleteHit?.body.ids, ['p1', 'p2'])
 
     captured.length = 0
-    const restored = await fetch(`${origin}/api/db/restore`, {
+    const restored = await directFetch('/api/db/restore', {
       method: 'POST',
       headers,
       body: JSON.stringify({ path: '/pages', ids: ['p1'] }),
@@ -163,12 +187,12 @@ test('desktop cloud writes send the workspace header and forward bulk delete, re
     assert.equal(captured.some((item) => item.url === '/api/db/restore' && item.workspaceId === 'cloud-ws'), true)
 
     captured.length = 0
-    const listed = await fetch(`${origin}/api/db/shares?collection=/pages&kind=record&recordId=p1`, { headers })
+    const listed = await directFetch('/api/db/shares?collection=/pages&kind=record&recordId=p1', { headers })
     assert.equal(listed.status, 200)
     assert.equal(captured.some((item) => item.url.includes('/api/db/shares') && item.method === 'GET' && item.workspaceId === 'cloud-ws'), true)
 
     captured.length = 0
-    const revoked = await fetch(`${origin}/api/db/shares`, {
+    const revoked = await directFetch('/api/db/shares', {
       method: 'POST',
       headers,
       body: JSON.stringify({ kind: 'record', collection: '/pages', recordId: 'p1', enabled: false }),
@@ -176,6 +200,7 @@ test('desktop cloud writes send the workspace header and forward bulk delete, re
     assert.equal(revoked.status, 200)
     assert.equal(captured.some((item) => item.url === '/api/db/shares' && item.body.enabled === false && item.workspaceId === 'cloud-ws'), true)
   } finally {
+    resetWorkspaceEndpoint()
     await accountFiber.dispose()
     await httpFiber.dispose()
     await new Promise<void>((resolve, reject) => remote.close((error) => (error ? reject(error) : resolve())))

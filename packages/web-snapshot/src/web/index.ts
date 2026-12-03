@@ -1,7 +1,7 @@
-import { readStorageString } from '@biu/biu-ui/client-storage'
+import { isStorageAvailable, readAccountToken, readActiveWorkspaceId } from '@biu/biu-ui/storage'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { onAppEvent } from '@biu/biu-ui/app-events'
-import { getWorkspaceEndpoint, mintWsTicket, resolveWsUrl, subscribeWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
+import { getWorkspaceEndpoint, resolveWorkspaceWsUrl, subscribeWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
 import { useSyncExternalStore } from 'react'
 import { Service, type Context } from 'cordis'
 import { startMascotDance } from '@biu/public-mascot'
@@ -36,12 +36,8 @@ export interface Snapshot {
 const empty: Snapshot = { seq: 0, plugins: [], collections: [] }
 
 function hasAccountToken() {
-  if (typeof localStorage === 'undefined') return true
-  try {
-    return Boolean(readStorageString('biu.account.token'))
-  } catch {
-    return true
-  }
+  if (!isStorageAvailable('local')) return true
+  return Boolean(readAccountToken())
 }
 
 function isLandingPreview() {
@@ -50,7 +46,7 @@ function isLandingPreview() {
 }
 
 function readCurrentWorkspaceId() {
-  return readStorageString('biu.workspaceId', 'session') || readStorageString('biu.workspaceId') || ''
+  return readActiveWorkspaceId()
 }
 
 /** 快照比 shell 的 fetch 包装更早上；自己带上空间，避免本机第一次 /api/snapshot 没有 workspaceId。 */
@@ -60,7 +56,7 @@ function snapshotRequestHeaders(): HeadersInit {
   try {
     const workspaceId = readCurrentWorkspaceId()
     if (workspaceId) headers['x-biu-workspace-id'] = workspaceId
-    const token = readStorageString('biu.account.token') || ''
+    const token = readAccountToken()
     if (token) headers.authorization = `Bearer ${token}`
   } catch {
     /* ignore */
@@ -284,16 +280,10 @@ export class SnapshotService extends Service {
     const preview = isLandingPreview()
     const workspaceId = preview ? '' : readCurrentWorkspaceId()
     const query = preview ? '?landingPreview=1' : workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : ''
-    const ep = getWorkspaceEndpoint()
-    if (!preview && ep.mode === 'cloud' && ep.origin) {
-      void mintWsTicket(ep).then((wsTicket) => {
-        if (this.disposed || seq !== this.connectSeq || this.authStopped) return
-        this.openSocket(resolveWsUrl(`/ws${query}`, { wsTicket }))
-      })
-      return
-    }
-    const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-    this.openSocket(`${proto}://${location.host}/ws${query}`)
+    void resolveWorkspaceWsUrl(`/ws${query}`, { preview }).then((targetUrl) => {
+      if (this.disposed || seq !== this.connectSeq || this.authStopped) return
+      this.openSocket(targetUrl)
+    })
   }
 
   private openSocket(targetUrl: string) {

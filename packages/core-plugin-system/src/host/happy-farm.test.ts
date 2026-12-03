@@ -954,58 +954,65 @@ test('LegoAudio degrades safely as a no-op in node environment', () => {
 test('lego-scene emits translucent jelly bricks/studs and eliminates road-vs-baseplate Z-fighting', () => {
   resetPlanetSceneCaches()
 
-  const bugItem = {
+  const bugItem: FarmItem = {
     stampId: 'stamp-jelly-bug',
-    kind: 'bug' as const,
+    kind: 'bug',
+    tagId: 'bug',
+    values: {},
     collection: '/notes',
     recordId: 'jelly-bug-1',
     path: '/notes/jelly-bug-1',
     title: '果冻甲虫 Z-fighting 回归校验',
     table: 'Bug',
     status: '待修复',
-    stage: 'todo' as const,
+    stage: 'todo',
     severity: 'P0',
     retries: 0,
     fused: false,
     busy: false,
     progress: 0.25,
   }
-  const issueItem = {
+  const issueItem: FarmItem = {
     stampId: 'stamp-jelly-issue',
-    kind: 'issue' as const,
+    kind: 'issue',
+    tagId: 'issue',
+    values: {},
     collection: '/notes',
     recordId: 'jelly-issue-1',
     path: '/notes/jelly-issue-1',
     title: '果冻屋顶研发舱',
     table: 'Issue',
     status: '待开发',
-    stage: 'todo' as const,
+    stage: 'todo',
     retries: 0,
     fused: false,
     busy: false,
     progress: 0.4,
   }
 
-  const mockState = {
+  const baseConfig = createDefaultFarmConfig()
+  const mockState: FarmStatePayload = {
     config: {
-      mode: 'manual' as const,
+      ...baseConfig,
+      mode: 'manual',
       project: { name: 'BIU Jelly Planet', cwd: '/repo', defaultCollection: '/notes' },
       tags: {
         bugTagId: 'bug',
         issueTagId: 'issue',
         perfTagId: 'perf',
-        bugStates: { todo: '待修复', active: '修复中', verifying: '待验收', done: '已关闭' },
-        issueStates: { todo: '待开发', active: '开发中', verifying: '待验收', done: '已完成' },
+        bugStates: { todo: '待修复', fixing: '修复中', verifying: '待验收', done: '已关闭' },
+        issueStates: { seed: '待开发', growing: '开发中', verifying: '待验收', ripe: '已完成' },
       },
       farmers: {
-        scout: { enabled: true, agentId: 'a1' },
-        fixer: { enabled: true, agentId: 'a2' },
-        verifier: { enabled: false },
-        harvester: { enabled: false },
+        scout: { ...baseConfig.farmers.scout, enabled: true, agentId: 'a1' },
+        fixer: { ...baseConfig.farmers.fixer, enabled: true, agentId: 'a2' },
+        verifier: { ...baseConfig.farmers.verifier, enabled: false, agentId: '' },
+        harvester: { ...baseConfig.farmers.harvester, enabled: false, agentId: '' },
       },
       safety: { maxConcurrent: 2, maxRetries: 3, recordCooldownSec: 5, scoutIntervalMin: 15 },
       toolPlugins: [],
     },
+    tagsReady: true,
     bugs: [bugItem],
     issues: [issueItem],
     perfs: [],
@@ -1014,11 +1021,13 @@ test('lego-scene emits translucent jelly bricks/studs and eliminates road-vs-bas
       { id: 'a2', title: '除虫小人', busy: false },
     ],
     plugins: [],
-    collections: ['/notes'],
+    collections: [{ path: '/notes', label: '笔记' }],
     availableTags: [],
     logs: [],
     runtime: {
-      scoutRunning: false,
+      mode: 'manual',
+      nextScoutAt: null,
+      fusedCount: 0,
       activeLocks: [],
       activeTasks: [],
       planet: { level: 2, xp: 10, nextLevelXp: 100, resolvedTotal: 3, milestoneCount: 0 },
