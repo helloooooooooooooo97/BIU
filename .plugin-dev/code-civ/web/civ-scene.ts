@@ -1,13 +1,15 @@
 /**
- * 《文明：代码》简化版《文明 6》3D 沙盘场景构建器
+ * 《文明：代码》硅谷湾区建筑微缩沙盘（Architectural Maquette）3D 场景构建器
  *
- * - buildCivStaticScene: 地形六边形、沙滩海岸、静谧深海、羊皮纸战争迷雾、小麦金丘陵、低模松林、
- *   双色城区国界线（y=0.032 / 0.044，仅外边界）、门禁石砌城墙（GPU STATIC_DRAW 一次上传）
- * - buildCivDynamicScene: 首都主城、四阶段演化建筑、蛮族缺陷营地与红色虚线阻塞箭头、
- *   门禁瞭望塔、奇观脚手架与金色贡献弧线、选中/悬停金框、Agent 棋子与白色虚线行进路径
+ * - buildCivStaticScene: 硅谷蓝图未开拓地块、加州晴朗校园草坪与浅砂岩广场、东/南旧金山湾碧水与金色沙滩、
+ *   西/北圣克鲁兹金色丘陵与红杉棕榈林、远景朱红金门大桥、帆船与太阳能板阵列、
+ *   双色城区边界线（y=0.032 / 0.044，仅外边界）、现代广场花坛护栏（GPU STATIC_DRAW 一次上传）
+ * - buildCivDynamicScene: 5 大职业微缩奇观建筑、蛮族缺陷营地与红色虚线阻塞箭头、
+ *   门禁瞭望塔、奇观脚手架与金色贡献弧线、选中/悬停金框、25 位科技伟人棋子与显式 5 职业标签
  */
 
 import {
+  WONDER_BUILDING_META,
   resolveGreatPerson,
   type GreatPersonPropKind,
 } from '../shared/great-people.ts'
@@ -125,7 +127,8 @@ function addHexHighlightRing(
   }
 }
 
-function addCrenellatedWallEdge(batch: HexBatch, wx: number, wz: number, dirIdx: number): void {
+/** Sleek modern architectural plaza planter bench & brushed-metal railing (replaces medieval crenellated wall) */
+function addModernPlazaPlanterEdge(batch: HexBatch, wx: number, wz: number, dirIdx: number): void {
   const dirAng = -(dirIdx * Math.PI) / 3
   const nx = Math.cos(dirAng)
   const nz = Math.sin(dirAng)
@@ -136,27 +139,50 @@ function addCrenellatedWallEdge(batch: HexBatch, wx: number, wz: number, dirIdx:
   const cz = wz + nz * dist
   const ry = angleXZ(tx, tz)
 
-  // Low stone defensive wall body
-  batch.box(cx, 0.0, cz, HEX_RADIUS * 0.78, 0.26, 0.16, '#C8C1B6', { ry })
-  // Top stone cap ledge
-  batch.box(cx, 0.26, cz, HEX_RADIUS * 0.80, 0.05, 0.20, '#D7D0C4', { ry })
-  // 3 crisp stone merlons along wall
-  for (const offset of [-0.52, 0.0, 0.52]) {
-    batch.box(cx + tx * offset, 0.31, cz + tz * offset, 0.24, 0.12, 0.18, '#E4DDD1', { ry })
+  // Clean light-gray architectural concrete planter base & crisp white coping trim
+  batch.box(cx, 0.0, cz, HEX_RADIUS * 0.78, 0.16, 0.18, '#DDE3E8', { ry })
+  batch.box(cx, 0.16, cz, HEX_RADIUS * 0.80, 0.035, 0.21, '#F4F7FA', { ry })
+  // Brushed aluminum/glass architectural safety railing along outer lip
+  batch.box(cx + nx * 0.06, 0.26, cz + nz * 0.06, HEX_RADIUS * 0.74, 0.03, 0.03, '#9FB4C7', {
+    ry,
+    shade: 0.35,
+  })
+  // 3 manicured California campus boxwood shrubs tucked cleanly inside the planter
+  for (const offset of [-0.46, 0.0, 0.46]) {
+    batch.box(cx + tx * offset, 0.19, cz + tz * offset, 0.28, 0.11, 0.11, offset === 0 ? '#5F8E4E' : '#4D7A42', {
+      ry,
+    })
   }
 }
 
-// ─── Biome Props (Static) ──────────────────────────────────────────────────────
+// ─── Silicon Valley Biome & Scenic Props (Static) ──────────────────────────────
 
 function addPineTree(batch: HexBatch, x: number, z: number, scale: number, tint: string): void {
-  batch.cyl(x, 0.0, z, 0.065 * scale, 0.22 * scale, '#6E4E35')
-  batch.cone(x, 0.18 * scale, z, 0.28 * scale, 0.62 * scale, tint, { ry: scale * 2.1 })
+  batch.cyl(x, 0.0, z, 0.06 * scale, 0.24 * scale, '#7A4B34')
+  batch.cone(x, 0.20 * scale, z, 0.26 * scale, 0.68 * scale, tint, { ry: scale * 2.1 })
+}
+
+function addPalmTree(batch: HexBatch, x: number, y: number, z: number, scale = 1.0, tiltYaw = 0): void {
+  const trunkH = 0.78 * scale
+  batch.cyl(x, y, z, 0.042 * scale, trunkH, '#B89872', { ry: tiltYaw, rx: 0.07 })
+  const topY = y + trunkH - 0.04 * scale
+  const topX = x + Math.sin(tiltYaw) * 0.05 * scale
+  const topZ = z + Math.cos(tiltYaw) * 0.05 * scale
+  for (let i = 0; i < 4; i++) {
+    const a = tiltYaw + (i * Math.PI) / 2 + 0.35
+    const fx = topX + Math.cos(a) * 0.19 * scale
+    const fz = topZ + Math.sin(a) * 0.19 * scale
+    batch.box(fx, topY, fz, 0.36 * scale, 0.04 * scale, 0.11 * scale, i % 2 === 0 ? '#5F8E4E' : '#4D7A42', {
+      ry: angleXZ(Math.cos(a), Math.sin(a)),
+      rz: -0.26,
+    })
+  }
 }
 
 function addForestGrove(batch: HexBatch, wx: number, wz: number, h: number, hasNode: boolean): void {
-  const greens = ['#566F3A', '#4B6333', '#617C42'] as const
+  const greens = ['#4D7A42', '#5F8E4E', '#548548'] as const
   if (hasNode) {
-    // Tuck 2 compact pines behind the landmark so silhouette stays clean
+    // Tuck 2 compact redwoods behind the landmark so silhouette stays clean
     const offsets: Array<[number, number, number]> = [
       [-0.86, -0.78, 0.82],
       [0.84, -0.82, 0.78],
@@ -181,15 +207,15 @@ function addForestGrove(batch: HexBatch, wx: number, wz: number, h: number, hasN
   })
 }
 
-function addWheatHills(batch: HexBatch, wx: number, wz: number, h: number, hasNode: boolean): void {
+function addSantaCruzHills(batch: HexBatch, wx: number, wz: number, h: number, hasNode: boolean): void {
   if (hasNode) {
-    // Subtle raised sandstone-wheat terrace beneath landmark
-    batch.hex(wx, 0.0, wz, 1.24, 0.055, '#DEC066')
+    // Subtle raised warm California sandstone terrace beneath landmark
+    batch.hex(wx, 0.0, wz, 1.24, 0.055, '#E6DFD2')
     return
   }
-  // Low-poly golden wheat faceted hill dome (matching mockup)
-  batch.cone(wx - 0.08, 0.0, wz - 0.04, 1.26, 0.58, '#DCBA5C', { ry: h * Math.PI })
-  batch.cone(wx + 0.48, 0.0, wz + 0.34, 0.68, 0.34, '#CAA54A', { ry: h * Math.PI + 0.6 })
+  // Iconic California golden low-poly rolling hills
+  batch.cone(wx - 0.08, 0.0, wz - 0.04, 1.26, 0.56, '#DFC06A', { ry: h * Math.PI })
+  batch.cone(wx + 0.48, 0.0, wz + 0.34, 0.68, 0.34, '#D2B059', { ry: h * Math.PI + 0.6 })
 }
 
 function addVolcanicCrags(batch: HexBatch, wx: number, wz: number, h: number, hasNode: boolean): void {
@@ -198,21 +224,135 @@ function addVolcanicCrags(batch: HexBatch, wx: number, wz: number, h: number, ha
   batch.cone(wx + 0.44, 0.0, wz + 0.28, 0.42, 0.38, '#62564E', { ry: h * 4.1 })
 }
 
+function addBaySailboat(batch: HexBatch, x: number, y: number, z: number, yaw: number): void {
+  const cos = Math.cos(yaw)
+  const sin = Math.sin(yaw)
+  // Crisp white yacht hull + subtle navy waterline trim
+  batch.box(x, y, z, 0.52, 0.10, 0.18, '#F8FAFC', { ry: yaw })
+  batch.box(x, y - 0.02, z, 0.54, 0.04, 0.19, '#2C5278', { ry: yaw })
+  // Mast + crisp triangular white sail
+  batch.cyl(x + cos * 0.03, y + 0.10, z - sin * 0.03, 0.016, 0.52, '#DCE4EC')
+  batch.cone(x + cos * 0.06, y + 0.14, z - sin * 0.06, 0.15, 0.46, '#FFFFFF', {
+    ry: yaw,
+    emissive: 0.06,
+  })
+}
+
+function addSolarPanelArray(batch: HexBatch, x: number, y: number, z: number, yaw: number): void {
+  const cos = Math.cos(yaw)
+  const sin = Math.sin(yaw)
+  // 2 brushed-aluminum support stanchions
+  batch.cyl(x - cos * 0.32, y, z + sin * 0.32, 0.032, 0.24, '#94A3B8', { shade: 0.35 })
+  batch.cyl(x + cos * 0.32, y, z - sin * 0.32, 0.032, 0.24, '#94A3B8', { shade: 0.35 })
+  // Sleek tilted blue-gray photovoltaic panel with metallic sheen
+  batch.box(x, y + 0.22, z, 0.96, 0.045, 0.54, '#3B526B', { ry: yaw, rx: 0.36, shade: 0.35 })
+  batch.box(x, y + 0.20, z, 1.00, 0.025, 0.58, '#CBD5E1', { ry: yaw, rx: 0.36, shade: 0.35 })
+}
+
+/**
+ * Sleek low-poly vermilion Golden Gate Bridge spanning the distant East/South San Francisco Bay horizon.
+ * Positioned safely outside the active playfield (~26 primitives total).
+ */
+function addGoldenGateBridge(batch: HexBatch, cx: number, cz: number, yaw: number): void {
+  const cos = Math.cos(yaw)
+  const sin = Math.sin(yaw)
+  // Helper transforming bridge-local (along span, height y, across deck) into world space
+  const toW = (along: number, y: number, across: number): Vec3 => [
+    cx + along * cos + across * sin,
+    y,
+    cz - along * sin + across * cos,
+  ]
+
+  const deckY = 0.72
+  const spanHalf = 7.4
+  const towerOffset = 3.2
+  const towerH = 3.15
+  const vermilion = '#C8442F'
+  const vermilionDark = '#B43925'
+
+  // Long clean vermilion bridge deck girder + light-gray roadway surface
+  const deckPos = toW(0, deckY, 0)
+  batch.box(deckPos[0], deckPos[1], deckPos[2], spanHalf * 2, 0.16, 0.76, vermilion, { ry: yaw })
+  const roadPos = toW(0, deckY + 0.15, 0)
+  batch.box(roadPos[0], roadPos[1], roadPos[2], spanHalf * 2, 0.04, 0.56, '#CBD5E1', { ry: yaw })
+
+  // Twin art-deco towers (North & South towers)
+  for (const side of [-1, 1] as const) {
+    const tx = side * towerOffset
+    // Concrete bay pier footing
+    const pier = toW(tx, -0.26, 0)
+    batch.box(pier[0], pier[1], pier[2], 0.56, 0.44, 1.18, '#D5DBE0', { ry: yaw })
+
+    // Left & right vertical art-deco tower legs
+    for (const legZ of [-0.36, 0.36] as const) {
+      const leg = toW(tx, 0.16, legZ)
+      batch.box(leg[0], leg[1], leg[2], 0.22, towerH, 0.20, vermilion, { ry: yaw })
+    }
+
+    // 3 stepped horizontal art-deco cross-braces
+    for (const braceY of [1.45, 2.25, 3.05] as const) {
+      const brace = toW(tx, braceY, 0)
+      batch.box(brace[0], brace[1], brace[2], 0.18, 0.14, 0.78, vermilionDark, { ry: yaw })
+    }
+  }
+
+  // Graceful segmented catenary suspension cables (center span + two outer approach spans)
+  const addCableSeg = (a0: number, y0: number, a1: number, y1: number) => {
+    const midA = (a0 + a1) * 0.5
+    const midY = (y0 + y1) * 0.5
+    const len = Math.hypot(a1 - a0, y1 - y0)
+    const pitch = Math.atan2(y1 - y0, a1 - a0)
+    for (const across of [-0.36, 0.36] as const) {
+      const p = toW(midA, midY, across)
+      batch.box(p[0], p[1], p[2], len, 0.055, 0.055, '#D44F39', { ry: yaw, rz: pitch })
+    }
+  }
+
+  const topY = 0.16 + towerH - 0.08
+  // Center catenary (4 segments between -towerOffset and +towerOffset)
+  const centerPts: Array<[number, number]> = [
+    [-towerOffset, topY],
+    [-towerOffset * 0.5, 1.62],
+    [0, 1.10],
+    [towerOffset * 0.5, 1.62],
+    [towerOffset, topY],
+  ]
+  for (let i = 0; i < centerPts.length - 1; i++) {
+    addCableSeg(centerPts[i][0], centerPts[i][1], centerPts[i + 1][0], centerPts[i + 1][1])
+  }
+  // Outer approach cables descending to deck ends
+  addCableSeg(-spanHalf, deckY + 0.14, -towerOffset, topY)
+  addCableSeg(towerOffset, topY, spanHalf, deckY + 0.14)
+}
+
 // ─── Static Scene Builder (GPU STATIC_DRAW) ────────────────────────────────────
 
-const PLAINS_COLORS = ['#96A454', '#8F9E4F', '#9BA959', '#92A051'] as const
-const FOREST_COLORS = ['#8A9B4C', '#839447', '#8F9F50'] as const
-const HILLS_COLORS = ['#D6B458', '#CFA94E', '#DCBC60'] as const
-const PARCHMENT_COLORS = ['#E6D3AE', '#E0CB9F', '#D9C295'] as const
-const OCEAN_COLORS = ['#1F455F', '#224A65', '#1D415A'] as const
-const COAST_COLORS = ['#285573', '#2C5C7B', '#25506D'] as const
+const PLAINS_COLORS = ['#8FB35B', '#95B860', '#8AB056', '#98BB64'] as const
+const PLAZA_COLORS = ['#E6DFD2', '#EAE3D6', '#E1D9CB'] as const
+const FOREST_COLORS = ['#84A953', '#7DA34D', '#8BB059'] as const
+const HILLS_COLORS = ['#DFC06A', '#D2B059', '#E4C774'] as const
+const BLUEPRINT_COLORS = ['#DCE5EC', '#D3DFE8', '#D8E2EA'] as const
+const BAY_OCEAN_COLORS = ['#3A7CA5', '#4083AC', '#36759D'] as const
+const BAY_COAST_COLORS = ['#478BB5', '#4D91BB', '#4185AF'] as const
+
+/** East/South half -> San Francisco Bay; West/North half -> Santa Cruz Mountains */
+function isEastSouthBay(wx: number, wz: number): boolean {
+  return wx + wz >= -1.0
+}
 
 export function buildCivStaticScene(batch: HexBatch, snapshot: CivWorldSnapshot): void {
   batch.clear()
 
   const tileByKey = new Map<string, CivHexTile>()
+  let hasClaimedLand = false
+  let maxTileRadius = 11.5
+
   for (const tile of snapshot.tiles) {
     tileByKey.set(hexKey(tile.coord), tile)
+    if (isLandTile(tile)) hasClaimedLand = true
+    const [tx, tz] = axialToWorld(tile.coord)
+    const r = Math.hypot(tx, tz)
+    if (r > maxTileRadius) maxTileRadius = r
   }
 
   const nodeById = new Map<string, RdNode>()
@@ -220,53 +360,113 @@ export function buildCivStaticScene(batch: HexBatch, snapshot: CivWorldSnapshot)
     nodeById.set(node.id, node)
   }
 
-  // 1. Terrain hexes, beaches, sea, parchment Fog of War, and biome props
+  const baySailCandidates: Array<[number, number]> = []
+
+  // 1. Silicon Valley Bay Area terrain hexes: blueprint tiles, campus lawns/plazas, SF Bay & Santa Cruz Mountains
   for (const tile of snapshot.tiles) {
     const [wx, wz] = axialToWorld(tile.coord)
     const h = hashCoord(tile.coord)
+    const eastSouth = isEastSouthBay(wx, wz)
 
+    // Unclaimed / outer perimeter fog tiles -> clean light-blue-gray tech blueprint tiles (zero parchment!)
     if (tile.fog === 'unexplored' || tile.biome === 'fog') {
-      batch.hex(wx, -0.32, wz, HEX_RADIUS * 1.003, 0.25, pickPaletteColor(PARCHMENT_COLORS, h), {
-        shade: 0.95,
+      batch.hex(wx, -0.32, wz, HEX_RADIUS * 1.002, 0.25, pickPaletteColor(BLUEPRINT_COLORS, h), {
+        shade: 0.05,
       })
       continue
     }
 
-    if (tile.biome === 'ocean') {
-      batch.hex(wx, -0.34, wz, HEX_RADIUS * 1.005, 0.16, pickPaletteColor(OCEAN_COLORS, h), {
-        shade: 0.65,
+    // Blank world central explorable zone -> clean light-blue-gray tech blueprint tiles
+    if (!hasClaimedLand && tile.biome === 'coast') {
+      batch.hex(wx, -0.28, wz, HEX_RADIUS * 0.992, 0.24, pickPaletteColor(BLUEPRINT_COLORS, h), {
+        shade: 0.05,
       })
       continue
     }
 
-    if (tile.biome === 'coast') {
-      batch.hex(wx, -0.34, wz, HEX_RADIUS * 1.005, 0.20, pickPaletteColor(COAST_COLORS, h), {
-        shade: 0.65,
-      })
+    // Outer ocean / coast tiles split into East/South San Francisco Bay vs West/North Santa Cruz Mountains
+    if (tile.biome === 'ocean' || tile.biome === 'coast') {
+      if (eastSouth) {
+        const isCoast = tile.biome === 'coast'
+        batch.hex(
+          wx,
+          -0.34,
+          wz,
+          HEX_RADIUS * 1.005,
+          isCoast ? 0.20 : 0.16,
+          pickPaletteColor(isCoast ? BAY_COAST_COLORS : BAY_OCEAN_COLORS, h),
+          { shade: 0.65 },
+        )
+        if (!isCoast) {
+          baySailCandidates.push([wx, wz])
+        }
+      } else if (tile.biome === 'coast') {
+        // Inland ring adjacent to campus -> crisp light-blue-gray tech blueprint expansion tile
+        batch.hex(wx, -0.30, wz, HEX_RADIUS * 0.994, 0.24, pickPaletteColor(BLUEPRINT_COLORS, h), {
+          shade: 0.05,
+        })
+      } else {
+        // West/North outer tiles -> Santa Cruz Mountains golden rolling foothills + redwoods & palms
+        batch.hex(wx, -0.26, wz, HEX_RADIUS * 0.996, 0.26, pickPaletteColor(HILLS_COLORS, h))
+        if (h < 0.55) {
+          batch.cone(wx - 0.12, 0.0, wz - 0.06, 1.18, 0.52 + h * 0.25, '#DFC06A', { ry: h * Math.PI })
+          addPineTree(batch, wx + 0.55, wz + 0.28, 0.85, '#4D7A42')
+        } else if (h < 0.82) {
+          addPineTree(batch, wx - 0.42, wz - 0.22, 0.96, '#4D7A42')
+          addPineTree(batch, wx + 0.36, wz + 0.26, 0.84, '#5F8E4E')
+        } else {
+          batch.cone(wx + 0.15, 0.0, wz - 0.12, 0.95, 0.42, '#D2B059', { ry: h * 3.1 })
+          addPalmTree(batch, wx - 0.48, 0.0, wz + 0.32, 0.88, h * Math.PI * 2)
+        }
+      }
       continue
     }
 
-    // Coastal sandy beach shelf peeking underneath outer land tiles
-    let touchesWater = false
+    // Shoreline / campus edge shelf peeking underneath outer claimed land tiles
+    let touchesBayWater = false
+    let touchesOuterEdge = false
     for (const d of HEX_DIRECTIONS) {
       const nb = tileByKey.get(hexKey({ q: tile.coord.q + d.q, r: tile.coord.r + d.r }))
       if (!nb || isWaterBiome(nb.biome)) {
-        touchesWater = true
-        break
+        touchesOuterEdge = true
+        if (nb) {
+          const [nx, nz] = axialToWorld(nb.coord)
+          if (isEastSouthBay(nx, nz)) {
+            touchesBayWater = true
+            break
+          }
+        } else if (eastSouth) {
+          touchesBayWater = true
+          break
+        }
       }
     }
-    if (touchesWater) {
-      batch.hex(wx, -0.26, wz, HEX_RADIUS * 1.045, 0.21, '#E5C891')
+    if (touchesBayWater) {
+      // Warm golden California shoreline sand along San Francisco Bay
+      batch.hex(wx, -0.26, wz, HEX_RADIUS * 1.045, 0.21, '#E8D0A0')
+    } else if (touchesOuterEdge) {
+      // Clean modern light-gray/white architectural walkway curb along inland campus rim
+      batch.hex(wx, -0.25, wz, HEX_RADIUS * 1.032, 0.21, '#E4E8EC')
     }
 
-    // Playable land hex top flush at y = 0.0 (zero Z-fighting with borders at 0.032/0.044)
-    let landColor = pickPaletteColor(PLAINS_COLORS, h)
-    if (tile.biome === 'capital') landColor = '#DFD5BE'
-    else if (tile.biome === 'hills') landColor = pickPaletteColor(HILLS_COLORS, h)
-    else if (tile.biome === 'forest') landColor = pickPaletteColor(FOREST_COLORS, h)
-    else if (tile.biome === 'volcanic') landColor = '#786A5D'
-
+    // Playable claimed land hex top flush at y = 0.0 (zero Z-fighting with borders at 0.032/0.044)
     const tileNode = tile.nodeId ? nodeById.get(tile.nodeId) : undefined
+    let landColor = pickPaletteColor(PLAINS_COLORS, h)
+    if (tile.biome === 'capital') {
+      landColor = '#E6DFD2'
+    } else if (tile.biome === 'hills') {
+      landColor = pickPaletteColor(HILLS_COLORS, h)
+    } else if (tile.biome === 'forest') {
+      landColor = pickPaletteColor(FOREST_COLORS, h)
+    } else if (tile.biome === 'volcanic') {
+      landColor = '#786A5D'
+    } else if (
+      tileNode &&
+      (tileNode.kind === 'domain' || tileNode.kind === 'milestone' || tileNode.kind === 'quality_gate')
+    ) {
+      landColor = pickPaletteColor(PLAZA_COLORS, h)
+    }
+
     if (tileNode?.tileColor && TILE_COLOR_PALETTE[tileNode.tileColor]?.hex) {
       landColor = TILE_COLOR_PALETTE[tileNode.tileColor].hex
     }
@@ -277,13 +477,13 @@ export function buildCivStaticScene(batch: HexBatch, snapshot: CivWorldSnapshot)
     if (tile.biome === 'forest') {
       addForestGrove(batch, wx, wz, h, hasNode)
     } else if (tile.biome === 'hills') {
-      addWheatHills(batch, wx, wz, h, hasNode)
+      addSantaCruzHills(batch, wx, wz, h, hasNode)
     } else if (tile.biome === 'volcanic') {
       addVolcanicCrags(batch, wx, wz, h, hasNode)
     }
   }
 
-  // 2. Crisp Civ VI Double-Line Territory Borders (ONLY on outer perimeter edges)
+  // 2. Crisp Double-Line Territory Borders (ONLY on outer perimeter edges, y=0.032 & y=0.044)
   for (const tile of snapshot.tiles) {
     if (!isLandTile(tile)) continue
     const [wx, wz] = axialToWorld(tile.coord)
@@ -299,8 +499,8 @@ export function buildCivStaticScene(batch: HexBatch, snapshot: CivWorldSnapshot)
       borderInner = pal.borderInner
       mode = 'domain'
     } else if (tile.biome === 'capital') {
-      borderOuter = '#4D4539'
-      borderInner = '#EFE5CE'
+      borderOuter = '#64748B'
+      borderInner = '#F8FAFC'
       mode = 'capital'
     } else if (node && node.kind === 'incident' && node.stage !== 'done') {
       borderOuter = '#5E1A18'
@@ -330,22 +530,62 @@ export function buildCivStaticScene(batch: HexBatch, snapshot: CivWorldSnapshot)
       addEdgeBar(batch, wx, wz, dirIdx, 0.132, 0.044, HEX_RADIUS * 0.91, 0.018, 0.078, borderInner)
     }
 
-    // 3. Low stone defensive walls along outer edges of quality_gate tiles
+    // 3. Sleek modern architectural plaza planters & railings along outer edges of quality_gate tiles
     if (node && node.kind === 'quality_gate') {
-      let wallsPlaced = 0
-      for (let dirIdx = 0; dirIdx < 6 && wallsPlaced < 2; dirIdx++) {
+      let edgesPlaced = 0
+      for (let dirIdx = 0; dirIdx < 6 && edgesPlaced < 2; dirIdx++) {
         const d = HEX_DIRECTIONS[dirIdx]
         const nb = tileByKey.get(hexKey({ q: tile.coord.q + d.q, r: tile.coord.r + d.r }))
         const exposed = !nb || !isLandTile(nb) || nb.domainId !== tile.domainId
         if (exposed) {
-          addCrenellatedWallEdge(batch, wx, wz, dirIdx)
-          wallsPlaced++
+          addModernPlazaPlanterEdge(batch, wx, wz, dirIdx)
+          edgesPlaced++
         }
       }
-      if (wallsPlaced === 0) {
-        addCrenellatedWallEdge(batch, wx, wz, 2)
+      if (edgesPlaced === 0) {
+        addModernPlazaPlanterEdge(batch, wx, wz, 2)
       }
     }
+  }
+
+  // 4. Distant Silicon Valley Scenic Landmarks (positioned safely outside active playfield)
+  // 4a. 2-3 tiny low-poly white sailboats/yachts floating on San Francisco Bay
+  if (baySailCandidates.length > 0) {
+    const boatCount = Math.min(3, baySailCandidates.length)
+    const step = Math.max(1, Math.floor(baySailCandidates.length / boatCount))
+    for (let i = 0; i < boatCount; i++) {
+      const [bx, bz] = baySailCandidates[(i * step) % baySailCandidates.length]!
+      addBaySailboat(batch, bx + (i - 1) * 0.25, -0.17, bz + 0.18, 0.55 + i * 0.95)
+    }
+  } else {
+    const bayR = maxTileRadius + 3.2
+    addBaySailboat(batch, bayR * 0.72, -0.17, bayR * 0.42, 0.6)
+    addBaySailboat(batch, bayR * 0.48, -0.17, bayR * 0.78, 1.4)
+  }
+
+  // 4b. Sleek low-poly vermilion Golden Gate Bridge spanning the distant East/South Bay horizon
+  const bridgeDist = maxTileRadius + 7.5
+  addGoldenGateBridge(batch, bridgeDist * 0.72, bridgeDist * 0.68, -Math.PI * 0.24)
+
+  // 4c. 3 tiny tilted blue-gray solar panel arrays & California palm trees along the outer campus rim
+  const rimDist = maxTileRadius + 3.8
+  const solarPlacements: Array<[number, number, number]> = [
+    [-rimDist * 0.86, rimDist * 0.36, 0.35],
+    [-rimDist * 0.58, -rimDist * 0.78, -0.45],
+    [rimDist * 0.38, -rimDist * 0.88, -0.15],
+  ]
+  for (const [sx, sz, yaw] of solarPlacements) {
+    addSolarPanelArray(batch, sx, -0.26, sz, yaw)
+  }
+
+  const palmPlacements: Array<[number, number, number]> = [
+    [-rimDist * 0.72, rimDist * 0.58, 0.4],
+    [-rimDist * 0.92, -rimDist * 0.12, 1.8],
+    [rimDist * 0.12, -rimDist * 0.94, 3.1],
+    [rimDist * 0.86, -rimDist * 0.38, 4.7],
+  ]
+  for (const [px, pz, yaw] of palmPlacements) {
+    addPalmTree(batch, px, -0.26, pz, 1.05, yaw)
   }
 }
 
@@ -2401,6 +2641,14 @@ export function buildCivDynamicScene(
 
     if (isSelected) priority = 'high'
 
+    // Explicit 5-profession prefix on building labels (preserving exact '阻塞' badge when blocked)
+    if (node.buildingStyle && node.stage !== 'blocked') {
+      const profLabel = WONDER_BUILDING_META[node.buildingStyle]?.professionLabel
+      if (profLabel) {
+        badge = badge ? `${profLabel} · ${badge}` : profLabel
+      }
+    }
+
     labels.push({
       id: node.id,
       kind: 'node',
@@ -2612,13 +2860,14 @@ export function buildCivDynamicScene(
 
     const anchor: Vec3 = [ux, 1.56, uz]
     anchorMap.set(unit.unitId, anchor)
+    const person = resolveGreatPerson(unit.personaId, unit.role)
     labels.push({
       id: unit.unitId,
       kind: 'unit',
       coord: unit.coord,
       anchor,
       title: unit.title,
-      badge: CIV_UNIT_ROLE_META[unit.role].shortLabel,
+      badge: person.professionLabel,
       tone:
         unit.role === 'fixer'
           ? 'red'

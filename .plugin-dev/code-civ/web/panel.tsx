@@ -33,6 +33,7 @@ import {
   WONDER_BUILDING_META,
   getDefaultGreatPerson,
   getGreatPeopleByRole,
+  resolveGreatPerson,
   type GreatPersonSpec,
 } from '../shared/great-people.ts'
 import {
@@ -1695,7 +1696,7 @@ export function CivPanel() {
         {/* Non-blocking Blank Map Hint Banner (100% open & freeform interactive map!) */}
         {!loading && !loadError && isEmptyWorld && !pendingPlace && !relocating ? (
           <div className="civ-mode-banner">
-            <span>🗺️ 空白沙盘：从下方 Dock 拖拽或点击建筑 / 原生 Agent 到任意六边形即可开拓陆地</span>
+            <span>🌉 硅谷湾区空白沙盘：从下方 Dock 拖拽或点击「产品/设计/开发/测试/项目」奇观建筑或伟人到任意格子开拓</span>
             <button
               type="button"
               className="civ-mode-banner-btn"
@@ -1831,6 +1832,7 @@ export function CivPanel() {
         {/* Right Floating Context Card: Agent Unit / Page Node / Empty Tile */}
         {selectedUnit ? (() => {
           const roleMeta = CIV_UNIT_ROLE_META[selectedUnit.role]
+          const persona = resolveGreatPerson(selectedUnit.personaId, selectedUnit.role)
           const targetNode = selectedUnit.targetNodeId ? nodeById.get(selectedUnit.targetNodeId) : undefined
           const matchingAction = snapshot?.turnQueue.find((a) => a.dispatch.role === selectedUnit.role)
           const unitElapsed = selectedUnit.telemetry?.startedAt
@@ -1871,7 +1873,7 @@ export function CivPanel() {
                     <span
                       className={`civ-status-pill ${selectedUnit.state !== 'idle' ? 'is-stage-done' : ''}`}
                     >
-                      {roleMeta.label} · {stateLabel}
+                      {persona.professionLabel} · {persona.buildingName} · {stateLabel}
                     </span>
                     <span className="civ-status-pill">
                       坐标 ({selectedUnit.coord.q}, {selectedUnit.coord.r})
@@ -1887,6 +1889,10 @@ export function CivPanel() {
                     </button>
                   ) : null}
                 </div>
+              </div>
+
+              <div className="civ-persona-meta">
+                道具：{persona.propLabel} · {persona.tagline}
               </div>
 
               <div className="civ-empty-tile-desc">{roleMeta.blurb}</div>
@@ -2045,6 +2051,20 @@ export function CivPanel() {
               </div>
               <div className="civ-right-badges-row">
                 <div className="civ-right-pills">
+                  {selectedNode.buildingStyle ? (() => {
+                    const wonder = WONDER_BUILDING_META[selectedNode.buildingStyle]
+                    return (
+                      <span
+                        className="civ-status-pill civ-prof-badge"
+                        style={{
+                          borderColor: `${wonder.flagColor}bb`,
+                          background: `${wonder.flagColor}2e`,
+                        }}
+                      >
+                        {wonder.professionLabel} · {wonder.wonderName}
+                      </span>
+                    )
+                  })() : null}
                   <span
                     className={`civ-status-pill is-kind-${selectedNode.kind} is-stage-${selectedNode.stage}`}
                   >
@@ -2541,7 +2561,7 @@ export function CivPanel() {
                 >
                   <div className="civ-dock-popover-head">
                     <span>
-                      {roleMeta.emoji} {wonderMeta.professionLabel}伟人图鉴 · {wonderMeta.wonderName}
+                      {roleMeta.emoji} {wonderMeta.professionLabel} · {wonderMeta.wonderName}（选择伟人）
                     </span>
                     <button type="button" className="civ-icon-btn" onClick={() => setDockRosterRole(null)}>
                       ✕
@@ -2550,6 +2570,7 @@ export function CivPanel() {
                   <div className="civ-dock-popover-list">
                     {rosterPeople.map((gp) => {
                       const accent = gp.visual.accentColor || ROLE_MOTIF_COLOR[gp.role].light
+                      const profAccent = wonderMeta.flagColor || ROLE_MOTIF_COLOR[gp.role].light
                       const payload: DockPlacePayload = {
                         kind: 'agent',
                         role: gp.role,
@@ -2582,6 +2603,15 @@ export function CivPanel() {
                           <div className="civ-dock-roster-top">
                             <span className="civ-dock-roster-name-wrap">
                               <span className="civ-dock-dot" style={{ background: accent }} />
+                              <span
+                                className="civ-dock-prof-pill"
+                                style={{
+                                  borderColor: `${profAccent}aa`,
+                                  background: `${profAccent}30`,
+                                }}
+                              >
+                                {gp.professionLabel}
+                              </span>
                               <span className="civ-dock-roster-name">{gp.name}</span>
                             </span>
                             <span className="civ-dock-roster-prop">{gp.propLabel}</span>
@@ -2631,7 +2661,15 @@ export function CivPanel() {
                         })
                       }}
                     >
-                      <span className="civ-dock-dot" style={{ background: accent }} />
+                      <span
+                        className="civ-dock-prof-pill"
+                        style={{
+                          borderColor: `${accent}aa`,
+                          background: `${accent}30`,
+                        }}
+                      >
+                        {wonderMeta.professionLabel}
+                      </span>
                       <span className="civ-dock-item-name">{wonderMeta.wonderName}</span>
                     </button>
                   )
@@ -2652,8 +2690,10 @@ export function CivPanel() {
                 <span className="civ-dock-group-label">伟人</span>
                 {CIV_ROLES.map((role) => {
                   const roleMeta = CIV_UNIT_ROLE_META[role]
+                  const wonderMeta = WONDER_BUILDING_META[ROLE_BUILDING_STYLE[role]]
                   const flagship = getDefaultGreatPerson(role)
-                  const accent = flagship.visual.accentColor || ROLE_MOTIF_COLOR[role].light
+                  const profAccent = wonderMeta.flagColor || ROLE_MOTIF_COLOR[role].light
+                  const accent = flagship.visual.accentColor || profAccent
                   const payload: DockPlacePayload = {
                     kind: 'agent',
                     role,
@@ -2672,7 +2712,7 @@ export function CivPanel() {
                       <button
                         type="button"
                         className={`civ-dock-item civ-dock-split-main ${isActive ? 'is-active' : ''}`}
-                        title={`拖拽或点击放置「${flagship.name}」（${flagship.tagline}）；拖到建筑上立即开工`}
+                        title={`拖拽或点击放置「${flagship.name}」（${flagship.professionLabel} · ${flagship.tagline}）；拖到建筑上立即开工`}
                         onPointerDown={(e) => {
                           if (e.button !== 0) return
                           e.preventDefault()
@@ -2687,7 +2727,15 @@ export function CivPanel() {
                           })
                         }}
                       >
-                        <span className="civ-dock-emoji">{roleMeta.emoji}</span>
+                        <span
+                          className="civ-dock-prof-pill"
+                          style={{
+                            borderColor: `${profAccent}aa`,
+                            background: `${profAccent}30`,
+                          }}
+                        >
+                          {flagship.professionLabel}
+                        </span>
                         <span className="civ-dock-item-name">{flagship.name}</span>
                       </button>
                       <button
@@ -3483,6 +3531,21 @@ const CIV_STYLES = `
   background: rgba(45, 114, 78, 0.32);
   border-color: rgba(88, 178, 130, 0.58);
   color: #c2ebd4;
+}
+
+.civ-status-pill.civ-prof-badge {
+  color: #fbf5e8;
+  font-weight: 600;
+}
+
+.civ-persona-meta {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #eddcb8;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: rgba(199, 166, 92, 0.11);
+  border: 1px solid rgba(199, 166, 92, 0.3);
 }
 
 .civ-open-page-btn {
@@ -4798,15 +4861,15 @@ const CIV_STYLES = `
   align-items: center;
   gap: 8px;
   pointer-events: none;
-  max-width: calc(100% - 220px);
+  max-width: calc(100% - 160px);
 }
 
 .civ-dock-bar {
   pointer-events: auto;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 7px 12px;
+  gap: 8px;
+  padding: 6px 10px;
   border-radius: 14px;
   border: 1px solid rgba(212, 178, 102, 0.44);
   background: rgba(13, 24, 42, 0.9);
@@ -4814,18 +4877,20 @@ const CIV_STYLES = `
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
   user-select: none;
   overflow-x: auto;
+  max-width: 100%;
 }
 
 .civ-dock-group {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
+  flex: 0 0 auto;
 }
 
 .civ-dock-group-label {
   font-size: 10.5px;
   color: #b7a98c;
-  padding: 0 4px;
+  padding: 0 3px;
   letter-spacing: 0.04em;
   flex: 0 0 auto;
 }
@@ -4840,16 +4905,32 @@ const CIV_STYLES = `
 .civ-dock-item {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 9px;
+  gap: 4px;
+  padding: 4px 7px;
   border-radius: 8px;
   border: 1px solid rgba(199, 166, 92, 0.28);
   background: rgba(22, 38, 64, 0.8);
   color: #efe4cc;
-  font-size: 11.5px;
+  font-size: 11px;
   cursor: grab;
   white-space: nowrap;
+  flex: 0 0 auto;
   transition: transform 110ms ease, border-color 110ms ease, background 110ms ease;
+}
+
+.civ-dock-prof-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(226, 197, 126, 0.55);
+  background: rgba(199, 166, 92, 0.22);
+  color: #f8f2e4;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.02em;
+  flex: 0 0 auto;
 }
 
 .civ-dock-item:hover {

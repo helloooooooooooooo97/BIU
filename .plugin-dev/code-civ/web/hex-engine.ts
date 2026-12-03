@@ -1,12 +1,12 @@
 /**
- * 《文明：代码》超轻量 WebGL2 简化版《文明 6》渲染引擎
+ * 《文明：代码》超轻量 WebGL2 硅谷建筑微缩沙盘（Architectural Maquette）渲染引擎
  *
  * 特性：
  * - Pointy-top 六边形轴坐标 O(1) 世界投影与精确立方体取整拾取
- * - 5 种低模硬边基础几何体（hex / box / cyl / cone / gable）实例化合批
+ * - 6 种低模硬边基础几何体（hex / box / cyl / cone / gable / sphere）实例化合批
  * - 静态层（STATIC_DRAW）与动态层（DYNAMIC_DRAW）分离上传
- * - 黄金时刻单主光（sunDir=[0.58,0.78,0.42]）+ 2048x2048 PCF 软阴影 + 暖半球环境光
- * - 复古羊皮纸底图 + 微弱航海罗盘/经纬环（零霓虹、零 Bloom、零 Z-fighting）
+ * - 加州晴空日光主光（sunDir=[0.58,0.78,0.42]）+ 2048x2048 PCF 软阴影 + 晴空半球环境光
+ * - 现代建筑等高线蓝图底板 + 浅蓝灰制图网格（零发黄羊皮纸、零霓虹、零 Z-fighting）
  */
 
 import type { HexCoord } from '../shared/types.ts'
@@ -30,7 +30,7 @@ export type PrimitiveOpts = {
   rx?: number
   ry?: number
   rz?: number
-  /** 材质提示：0=哑光石木草地, 0.35=古铜金微光泽, 0.65=静谧深海, 0.95=羊皮纸迷雾 */
+  /** 材质提示：0=哑光石木草地, 0.05=现代蓝图未开拓格, 0.35=阳极金属/太阳能光泽, 0.65=加州晴朗海湾, 0.95=外围等高线蓝图 */
   shade?: number
   /** 微弱提亮（用于选中金框或奇观微光，克制不使用霓虹） */
   emissive?: number
@@ -699,14 +699,16 @@ float sampleShadow(vec4 lightClip, float ndotl) {
   return lit / 9.0;
 }
 
-float cartographicPattern(vec2 xz) {
-  float r = length(xz);
-  float ring1 = smoothstep(0.075, 0.0, abs(fract(r / 9.5) - 0.5) * 9.5);
-  float ring2 = smoothstep(0.06, 0.0, abs(r - 18.0));
-  float ring3 = smoothstep(0.06, 0.0, abs(r - 27.5));
-  float ang = atan(xz.y, xz.x);
-  float spokes = smoothstep(0.012, 0.0, abs(sin(ang * 6.0))) * smoothstep(8.0, 16.0, r);
-  return clamp(ring1 * 0.45 + ring2 * 0.75 + ring3 * 0.65 + spokes * 0.40, 0.0, 1.0);
+float blueprintPattern(vec2 xz) {
+  // Subtle organic topographic contour rings + crisp architectural drafting grid
+  float warp = sin(xz.x * 0.14 + 0.5) * cos(xz.y * 0.13 - 0.3) * 1.45;
+  float r = length(xz) + warp;
+  float contour = smoothstep(0.085, 0.0, abs(fract(r / 7.5) - 0.5) * 7.5);
+  vec2 gMajor = abs(fract(xz / 8.0 + 0.5) - 0.5) * 8.0;
+  float gridMajor = smoothstep(0.065, 0.0, min(gMajor.x, gMajor.y));
+  vec2 gMinor = abs(fract(xz / 2.0 + 0.5) - 0.5) * 2.0;
+  float gridMinor = smoothstep(0.032, 0.0, min(gMinor.x, gMinor.y));
+  return clamp(contour * 0.42 + gridMajor * 0.55 + gridMinor * 0.22, 0.0, 1.0);
 }
 
 void main() {
@@ -716,72 +718,76 @@ void main() {
 
   vec3 base = v_color;
 
-  // Material 0.95: Antique parchment Fog of War with subtle cartographic lines & paper grain
-  if (v_shade > 0.85) {
-    float grain = (hash21(floor(v_worldPos.xz * 3.5)) - 0.5) * 0.035;
-    float lines = cartographicPattern(v_worldPos.xz);
-    base += grain;
-    base = mix(base, vec3(0.58, 0.46, 0.30), lines * 0.28);
+  // Material 0.05: Clean light-blue-gray tech blueprint tile with crisp subtle drafting grid
+  if (v_shade > 0.02 && v_shade < 0.12) {
+    float bp = blueprintPattern(v_worldPos.xz);
+    base = mix(base, vec3(0.56, 0.67, 0.77), bp * 0.20);
   }
 
-  // Material 0.65: Calm deep navy-teal sea with subtle gentle wave variation
+  // Material 0.95: Outer architectural blueprint perimeter with topographic contours
+  if (v_shade > 0.85) {
+    float bp = blueprintPattern(v_worldPos.xz);
+    base = mix(base, vec3(0.52, 0.64, 0.76), bp * 0.28);
+  }
+
+  // Material 0.65: Bright California azure San Francisco Bay water with gentle wave shimmer
   if (v_shade > 0.55 && v_shade < 0.80) {
     float wave = sin(v_worldPos.x * 0.55 + v_worldPos.z * 0.35) * cos(v_worldPos.z * 0.48 - v_worldPos.x * 0.22);
-    base *= (0.96 + 0.04 * wave);
+    base *= (0.965 + 0.035 * wave);
   }
 
   float ndotl = max(dot(N, L), 0.0);
   float shadow = (ndotl > 0.01 && v_shade < 0.85) ? sampleShadow(v_lightClip, ndotl) : 1.0;
 
-  // Warm golden-hour sky (#F3E7CC) and soft olive-slate shadow (#4A5663) hemisphere ambient
-  vec3 skyCol = vec3(0.953, 0.906, 0.800);
-  vec3 gndCol = vec3(0.290, 0.337, 0.388);
+  // Bright California clear-sky (#DFF0FA) and clean cool slate shadow (#5D6B7A) hemisphere ambient
+  vec3 skyCol = vec3(0.875, 0.935, 0.985);
+  vec3 gndCol = vec3(0.365, 0.420, 0.480);
   float hemi = N.y * 0.5 + 0.5;
-  vec3 ambient = mix(gndCol, skyCol, hemi) * 0.60;
+  vec3 ambient = mix(gndCol, skyCol, hemi) * 0.64;
 
-  // Golden-hour sun directional light
-  vec3 sunCol = vec3(1.0, 0.945, 0.825);
-  float litFactor = mix(0.22, 1.0, shadow);
-  vec3 diffuse = sunCol * (ndotl * 0.88 * litFactor);
+  // Crisp sunny California daylight directional sun
+  vec3 sunCol = vec3(1.0, 0.985, 0.945);
+  float litFactor = mix(0.26, 1.0, shadow);
+  vec3 diffuse = sunCol * (ndotl * 0.86 * litFactor);
 
-  // Subtle warm fill bounce from opposite azimuth so shadowed low-poly facets stay readable
-  vec3 fillDir = normalize(vec3(-L.x, 0.35, -L.z));
-  float fill = max(dot(N, fillDir), 0.0) * 0.14;
-  vec3 fillLight = vec3(0.86, 0.78, 0.62) * fill;
+  // Clean sky fill bounce from opposite azimuth so shadowed low-poly facets stay crisp & airy
+  vec3 fillDir = normalize(vec3(-L.x, 0.38, -L.z));
+  float fill = max(dot(N, fillDir), 0.0) * 0.16;
+  vec3 fillLight = vec3(0.76, 0.85, 0.94) * fill;
 
   vec3 color = base * (ambient + diffuse + fillLight);
 
-  // Subtle brushed antique gold highlight (shade ~ 0.35) or calm sea sheen (shade ~ 0.65)
+  // Subtle brushed aluminum / solar glass highlight (shade ~ 0.35) or bright bay sheen (shade ~ 0.65)
   vec3 H = normalize(L + V);
   if (v_shade > 0.20 && v_shade < 0.50) {
-    float spec = pow(max(dot(N, H), 0.0), 28.0) * 0.34 * shadow;
-    color += vec3(1.0, 0.92, 0.68) * spec;
+    float spec = pow(max(dot(N, H), 0.0), 30.0) * 0.34 * shadow;
+    color += vec3(0.96, 0.98, 1.0) * spec;
   } else if (v_shade > 0.55 && v_shade < 0.80) {
     float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-    float spec = pow(max(dot(N, H), 0.0), 42.0) * 0.18 * shadow;
-    color += vec3(0.75, 0.85, 0.88) * (fresnel * 0.12 + spec);
+    float spec = pow(max(dot(N, H), 0.0), 46.0) * 0.22 * shadow;
+    color += vec3(0.84, 0.93, 0.99) * (fresnel * 0.16 + spec);
   } else {
-    // Gentle matte bevel rim so low-poly edges read crisply without shine
+    // Gentle matte bevel rim so low-poly maquette edges read crisply without shine
     float rim = pow(1.0 - max(dot(N, V), 0.0), 4.0) * 0.06 * max(N.y, 0.0);
     color += skyCol * rim;
   }
 
-  // Controlled emissive lift (used sparingly for selected golden ring / active wonder gleam)
+  // Controlled emissive lift (used sparingly for selected ring / active wonder gleam)
   color += base * v_emissive * 0.42;
 
-  // Very gentle distant parchment horizon blend (never washes out the board)
+  // Gentle California clear-sky horizon blend (#D8E4EE)
   float dist = length(v_worldPos.xz - u_eyePos.xz * 0.15);
-  float fogAmt = smoothstep(52.0, 125.0, dist) * 0.45;
-  color = mix(color, vec3(0.890, 0.816, 0.667), fogAmt);
+  float fogAmt = smoothstep(56.0, 132.0, dist) * 0.44;
+  color = mix(color, vec3(0.847, 0.894, 0.933), fogAmt);
 
-  // Clean gentle warm highlight rolloff (preserves matte pastel palette)
-  color = color / (vec3(1.0) + max(color - vec3(0.82), vec3(0.0)) * 0.38);
+  // Clean gentle highlight rolloff (preserves bright architectural maquette palette)
+  color = color / (vec3(1.0) + max(color - vec3(0.85), vec3(0.0)) * 0.34);
 
   fragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
 }
 `
 
-const PARCHMENT_VS = /* glsl */ `#version 300 es
+const BLUEPRINT_VS = /* glsl */ `#version 300 es
 precision highp float;
 layout(location = 0) in vec2 a_pos;
 uniform mat4 u_viewProj;
@@ -795,40 +801,42 @@ void main() {
 }
 `
 
-const PARCHMENT_FS = /* glsl */ `#version 300 es
+const BLUEPRINT_FS = /* glsl */ `#version 300 es
 precision highp float;
 in vec2 v_worldXZ;
 out vec4 fragColor;
 
-float hash21(vec2 p) {
-  p = fract(p * vec2(127.1, 311.7));
-  p += dot(p, p + 34.23);
-  return fract(p.x * p.y);
-}
-
 void main() {
   float r = length(v_worldXZ);
-  // Warm antique parchment gradient (#E6D3AE center -> #D9C295 outer)
-  vec3 innerP = vec3(0.902, 0.827, 0.682);
-  vec3 outerP = vec3(0.851, 0.761, 0.584);
-  vec3 col = mix(innerP, outerP, smoothstep(10.0, 48.0, r));
+  // Bright California clear-sky architectural blueprint baseplate (#E3EDF5 center -> #D8E4EE outer)
+  vec3 innerB = vec3(0.890, 0.929, 0.961);
+  vec3 outerB = vec3(0.847, 0.894, 0.933);
+  vec3 col = mix(innerB, outerB, smoothstep(10.0, 56.0, r));
 
-  // Subtle paper fiber grain
-  float g1 = hash21(floor(v_worldXZ * 2.5));
-  float g2 = hash21(floor(v_worldXZ * 0.6));
-  col += ((g1 * 0.5 + g2 * 0.5) - 0.5) * 0.032;
+  // Subtle architectural topographic contour rings (organic Bay Area terrain elevation lines)
+  float warp = sin(v_worldXZ.x * 0.11 + 0.4) * cos(v_worldXZ.y * 0.10 - 0.6) * 2.2
+             + sin((v_worldXZ.x - v_worldXZ.y) * 0.06) * 1.4;
+  float topoVal = r + warp;
+  float contourMajor = smoothstep(0.095, 0.0, abs(fract(topoVal / 10.0) - 0.5) * 10.0);
+  float contourMinor = smoothstep(0.055, 0.0, abs(fract(topoVal / 5.0) - 0.5) * 5.0);
 
-  // Cartographic compass rings & subtle meridian lines
-  float ringMajor = smoothstep(0.09, 0.0, abs(fract(r / 11.0) - 0.5) * 11.0);
-  float ringDouble = smoothstep(0.06, 0.0, abs(fract((r - 0.35) / 11.0) - 0.5) * 11.0);
-  float ang = atan(v_worldXZ.y, v_worldXZ.x);
-  float spokes = smoothstep(0.010, 0.0, abs(sin(ang * 6.0))) * smoothstep(6.0, 14.0, r);
-  float subSpokes = smoothstep(0.005, 0.0, abs(sin(ang * 12.0))) * smoothstep(12.0, 22.0, r);
+  // Crisp light-blue/slate architectural drafting grid lines
+  vec2 gMajor = abs(fract(v_worldXZ / 8.0 + 0.5) - 0.5) * 8.0;
+  float gridMajor = smoothstep(0.065, 0.0, min(gMajor.x, gMajor.y));
+  vec2 gMinor = abs(fract(v_worldXZ / 2.0 + 0.5) - 0.5) * 2.0;
+  float gridMinor = smoothstep(0.030, 0.0, min(gMinor.x, gMinor.y));
 
-  // Subtle compass rose ornament in corners (~distance 20..32)
-  float ornament = smoothstep(0.08, 0.0, abs(r - 22.0)) * 0.8 + smoothstep(0.08, 0.0, abs(r - 22.6)) * 0.5;
-  float ink = clamp(ringMajor * 0.36 + ringDouble * 0.18 + spokes * 0.32 + subSpokes * 0.15 + ornament * 0.38, 0.0, 1.0);
-  col = mix(col, vec3(0.56, 0.44, 0.28), ink * 0.36);
+  // Subtle architectural datum ring around campus center
+  float datumRing = smoothstep(0.07, 0.0, abs(r - 24.0)) * 0.55;
+
+  // Fade drafting lines gently in the far distance so horizon stays airy and clean
+  float fade = 1.0 - smoothstep(42.0, 120.0, r) * 0.72;
+  float ink = clamp(
+    (contourMajor * 0.34 + contourMinor * 0.14 + gridMajor * 0.36 + gridMinor * 0.14 + datumRing * 0.30) * fade,
+    0.0,
+    1.0
+  );
+  col = mix(col, vec3(0.565, 0.678, 0.784), ink * 0.42);
 
   fragColor = vec4(col, 1.0);
 }
@@ -891,7 +899,7 @@ export class HexRenderer {
 
   private readonly mainProg: WebGLProgram
   private readonly shadowProg: WebGLProgram
-  private readonly parchmentProg: WebGLProgram
+  private readonly blueprintProg: WebGLProgram
 
   private readonly mainLoc: {
     viewProj: WebGLUniformLocation | null
@@ -906,15 +914,15 @@ export class HexRenderer {
     lightVP: WebGLUniformLocation | null
   }
 
-  private readonly parchmentLoc: {
+  private readonly blueprintLoc: {
     viewProj: WebGLUniformLocation | null
     center: WebGLUniformLocation | null
   }
 
   private readonly shadowFbo: WebGLFramebuffer
   private readonly shadowTex: WebGLTexture
-  private readonly parchmentVao: WebGLVertexArrayObject
-  private readonly parchmentVbo: WebGLBuffer
+  private readonly blueprintVao: WebGLVertexArrayObject
+  private readonly blueprintVbo: WebGLBuffer
 
   private readonly meshes: Record<MeshKind, GpuMeshSet>
   private scratchArray = new Float32Array(256 * FLOATS_PER_INSTANCE)
@@ -941,7 +949,7 @@ export class HexRenderer {
 
     this.mainProg = createProgram(gl, MAIN_VS, MAIN_FS)
     this.shadowProg = createProgram(gl, SHADOW_VS, SHADOW_FS)
-    this.parchmentProg = createProgram(gl, PARCHMENT_VS, PARCHMENT_FS)
+    this.blueprintProg = createProgram(gl, BLUEPRINT_VS, BLUEPRINT_FS)
 
     this.mainLoc = {
       viewProj: gl.getUniformLocation(this.mainProg, 'u_viewProj'),
@@ -956,9 +964,9 @@ export class HexRenderer {
       lightVP: gl.getUniformLocation(this.shadowProg, 'u_lightVP'),
     }
 
-    this.parchmentLoc = {
-      viewProj: gl.getUniformLocation(this.parchmentProg, 'u_viewProj'),
-      center: gl.getUniformLocation(this.parchmentProg, 'u_center'),
+    this.blueprintLoc = {
+      viewProj: gl.getUniformLocation(this.blueprintProg, 'u_viewProj'),
+      center: gl.getUniformLocation(this.blueprintProg, 'u_center'),
     }
 
     // 2048x2048 Depth Shadow Map FBO
@@ -994,16 +1002,16 @@ export class HexRenderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     gl.bindTexture(gl.TEXTURE_2D, null)
 
-    // Parchment ground quad
-    const parchmentVao = gl.createVertexArray()
-    const parchmentVbo = gl.createBuffer()
-    if (!parchmentVao || !parchmentVbo) {
-      throw new Error('Failed to create parchment ground buffers')
+    // Architectural blueprint contour baseplate quad
+    const blueprintVao = gl.createVertexArray()
+    const blueprintVbo = gl.createBuffer()
+    if (!blueprintVao || !blueprintVbo) {
+      throw new Error('Failed to create blueprint ground buffers')
     }
-    this.parchmentVao = parchmentVao
-    this.parchmentVbo = parchmentVbo
-    gl.bindVertexArray(parchmentVao)
-    gl.bindBuffer(gl.ARRAY_BUFFER, parchmentVbo)
+    this.blueprintVao = blueprintVao
+    this.blueprintVbo = blueprintVbo
+    gl.bindVertexArray(blueprintVao)
+    gl.bindBuffer(gl.ARRAY_BUFFER, blueprintVbo)
     gl.bufferData(
       gl.ARRAY_BUFFER,
       new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]),
@@ -1218,18 +1226,18 @@ export class HexRenderer {
     gl.colorMask(true, true, true, true)
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
 
-    // ── Pass 2: Main Golden-Hour Tabletop Render ──
+    // ── Pass 2: Main California Clear-Sky Maquette Render ──
     gl.viewport(0, 0, this.canvas.width, this.canvas.height)
-    // Warm antique parchment fallback clear (#E6D3AE)
-    gl.clearColor(0.902, 0.827, 0.682, 1.0)
+    // Bright California clear-sky / architectural blueprint clear (#D8E4EE)
+    gl.clearColor(0.847, 0.894, 0.933, 1.0)
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
 
-    // Draw parchment cartographic tabletop floor
+    // Draw modern architectural contour-line blueprint baseplate
     gl.disable(gl.CULL_FACE)
-    gl.useProgram(this.parchmentProg)
-    gl.uniformMatrix4fv(this.parchmentLoc.viewProj, false, viewProj)
-    gl.uniform2f(this.parchmentLoc.center, cam.targetX * 0.25, cam.targetZ * 0.25)
-    gl.bindVertexArray(this.parchmentVao)
+    gl.useProgram(this.blueprintProg)
+    gl.uniformMatrix4fv(this.blueprintLoc.viewProj, false, viewProj)
+    gl.uniform2f(this.blueprintLoc.center, cam.targetX * 0.25, cam.targetZ * 0.25)
+    gl.bindVertexArray(this.blueprintVao)
     gl.drawArrays(gl.TRIANGLES, 0, 6)
     gl.bindVertexArray(null)
     gl.enable(gl.CULL_FACE)
@@ -1341,12 +1349,12 @@ export class HexRenderer {
       gl.deleteBuffer(m.dynamicLayer.instanceBuffer)
       gl.deleteVertexArray(m.dynamicLayer.vao)
     }
-    gl.deleteBuffer(this.parchmentVbo)
-    gl.deleteVertexArray(this.parchmentVao)
+    gl.deleteBuffer(this.blueprintVbo)
+    gl.deleteVertexArray(this.blueprintVao)
     gl.deleteTexture(this.shadowTex)
     gl.deleteFramebuffer(this.shadowFbo)
     gl.deleteProgram(this.mainProg)
     gl.deleteProgram(this.shadowProg)
-    gl.deleteProgram(this.parchmentProg)
+    gl.deleteProgram(this.blueprintProg)
   }
 }
