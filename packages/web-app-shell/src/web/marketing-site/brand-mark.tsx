@@ -50,7 +50,7 @@ function p([x, y]: [number, number]) {
  *   线 2：315° → 圆心（与线 1 严格垂直）
  * 三块依次为：225°→315°（B 上弧，90°）、315°→45°（B 下弧，90°）、45°→225°（U，180°）。
  */
-export const BRAND_SPLIT = { a: 225, b: 315, c: 45 } as const
+const BRAND_SPLIT = { a: 225, b: 315, c: 45 } as const
 const SPLIT = BRAND_SPLIT
 
 /** viewBox 的边长（= BOX*2），用于把「屏幕像素」换算成 viewBox 单位。 */
@@ -63,7 +63,7 @@ const VB_SIZE = BOX * 2
  */
 const MIN_STROKE_PX = 1
 
-export type BrandMarkProps = {
+type BrandMarkProps = {
   /** 三块扇区的填充色：B 上弧 / B 下弧 / U。 */
   colors?: [string, string, string]
   /** 圆的描边色。 */
@@ -221,7 +221,7 @@ function BrandMarkShapes({
 
 /** 印花单元：小标记 + 紧间距，铺满视口。 */
 export const BRAND_PRINT_TILE = 42
-export const BRAND_PRINT_MARK = 24
+const BRAND_PRINT_MARK = 24
 
 /**
  * 预设配色。
@@ -265,7 +265,7 @@ const PRESETS: Array<{ name: string; zh: string; colors: [string, string, string
 
 const STORAGE_KEY = 'cordis.brand.studio'
 
-export type BrandConfig = {
+type BrandConfig = {
   c0: string
   c1: string
   c2: string
@@ -278,9 +278,9 @@ export type BrandConfig = {
 }
 
 /** 中线那一列印花的相对透明度；越往两侧越接近 1。 */
-export const BRAND_PRINT_FLOOR = 0.15
+const BRAND_PRINT_FLOOR = 0.15
 /** 中线那一列印花的相对尺寸；越往两侧越接近 1。 */
-export const BRAND_PRINT_MIN_SCALE = 0.6
+const BRAND_PRINT_MIN_SCALE = 0.6
 /** 尺寸分几档。每档一个 pattern，档位少一点，DOM 也就少一点。 */
 const PRINT_SIZE_LEVELS = 5
 
@@ -296,18 +296,18 @@ function printEase(center: number, width: number): number {
  * 某一列印花的相对透明度：中线最淡、两侧最实。每一枚标记各取一个透明度，
  * 渐变靠标记本身表达，不用蒙版去裁 —— 也就不会出现被切掉半个的标记和可见的分界线。
  */
-export function brandPrintAlpha(center: number, width: number): number {
+function brandPrintAlpha(center: number, width: number): number {
   const eased = printEase(center, width)
   return Math.round((BRAND_PRINT_FLOOR + (1 - BRAND_PRINT_FLOOR) * eased) * 100) / 100
 }
 
 /** 某一列印花落在第几档尺寸（0 最小，PRINT_SIZE_LEVELS - 1 为原尺寸）。 */
-export function brandPrintLevel(center: number, width: number): number {
+function brandPrintLevel(center: number, width: number): number {
   return Math.round(printEase(center, width) * (PRINT_SIZE_LEVELS - 1))
 }
 
 /** 把颜色压成同明度的灰：同色系印花只留形状和明暗，不带色相。 */
-export function toMonoGray(hex: string): string {
+function toMonoGray(hex: string): string {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim())
   if (!m) return hex
   const n = parseInt(m[1], 16)
@@ -452,7 +452,7 @@ const clampNum = (v: unknown, min: number, max: number, fallback: number) => {
  * 逐项校验后再采用 —— localStorage 里可能是旧版本或被人手改过的脏数据，
  * 直接展开会让图形渲染出 NaN。
  */
-export function parseBrandConfig(raw: unknown): BrandConfig {
+function parseBrandConfig(raw: unknown): BrandConfig {
   if (!raw || typeof raw !== 'object') return BRAND_DEFAULT
   const o = raw as Record<string, unknown>
   return {
@@ -488,7 +488,7 @@ function readStored(): BrandConfig {
   }
 }
 
-export function getBrandConfig(): BrandConfig {
+function getBrandConfig(): BrandConfig {
   if (!current) current = readStored()
   return current
 }
@@ -511,12 +511,12 @@ function commit(next: BrandConfig) {
   for (const listener of listeners) listener(next)
 }
 
-export function setBrandConfig(next: BrandConfig) {
+function setBrandConfig(next: BrandConfig) {
   commit(next)
 }
 
 /** 订阅配置变化，返回取消订阅函数。 */
-export function subscribeBrandConfig(listener: (config: BrandConfig) => void) {
+function subscribeBrandConfig(listener: (config: BrandConfig) => void) {
   listeners.add(listener)
   return () => {
     listeners.delete(listener)

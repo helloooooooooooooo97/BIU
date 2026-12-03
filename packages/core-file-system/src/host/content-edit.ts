@@ -1,4 +1,4 @@
-export const DEFAULT_VIEW_WINDOW = 80
+const DEFAULT_VIEW_WINDOW = 80
 
 export type ContentCommand =
   | 'view'
@@ -53,7 +53,7 @@ export function resolveContentCommand(args: Record<string, unknown>): ContentCom
   return args.value !== undefined || args.from !== undefined ? 'write' : 'view'
 }
 
-export function numberLines(text: string) {
+function numberLines(text: string) {
   const lines = text.split('\n')
   const width = String(Math.max(lines.length, 1)).length
   return lines.map((line, index) => `${String(index + 1).padStart(width)}\t${line}`)
@@ -121,7 +121,7 @@ function parseViewRange(viewRange: unknown, lineCount: number) {
   return { start, end: Math.min(end, Math.max(lineCount, 1)) }
 }
 
-export type ContentLocus = { start_line: number; end_line: number; text?: string }
+type ContentLocus = { start_line: number; end_line: number; text?: string }
 
 export function lineAtOffset(text: string, offset: number) {
   if (offset <= 0) return 1
@@ -139,7 +139,7 @@ function stripJumpLine(line: string) {
     .trim()
 }
 
-export function withJumpText(next: string, locus: ContentLocus): ContentLocus {
+function withJumpText(next: string, locus: ContentLocus): ContentLocus {
   const lines = next.split('\n')
   const last = Math.max(lines.length, 1)
   const a = Math.min(Math.max(1, locus.start_line), last) - 1
@@ -152,7 +152,7 @@ export function withJumpText(next: string, locus: ContentLocus): ContentLocus {
   return { ...locus, ...(text ? { text } : {}) }
 }
 
-export function changedOffsets(before: string, after: string) {
+function changedOffsets(before: string, after: string) {
   let i = 0
   const min = Math.min(before.length, after.length)
   while (i < min && before[i] === after[i]) i += 1
@@ -161,7 +161,7 @@ export function changedOffsets(before: string, after: string) {
   return { start: i, end: after.length - j }
 }
 
-export function locusFromRange(text: string, start: number, end: number): ContentLocus {
+function locusFromRange(text: string, start: number, end: number): ContentLocus {
   const from = Math.max(0, start)
   const to = Math.max(from, end)
   return withJumpText(text, {
@@ -242,7 +242,7 @@ const MAX_REGEX_REPEAT = 1000
  * 静态拦截高危 ReDoS 正则（嵌套量词、重复分支、超大重复次数、量词内反向引用），
  * 防止单个 db_content / db_file 请求将 Node.js 事件循环永久卡死。
  */
-export function assertSafeRegexPattern(source: string) {
+function assertSafeRegexPattern(source: string) {
   if (source.length > MAX_REGEX_PATTERN_LENGTH) {
     throw new Error(`regex pattern too long (max ${MAX_REGEX_PATTERN_LENGTH} chars)`)
   }

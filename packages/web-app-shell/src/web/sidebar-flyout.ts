@@ -1,14 +1,14 @@
 /** 侧栏飞出热区几何与 `shell-sidebar-frame` 解耦，方便单测（sidebar-flyout.test.ts）。 */
-export const SIDEBAR_FLYOUT_EDGE = 20
+const SIDEBAR_FLYOUT_EDGE = 20
 export const SIDEBAR_FLYOUT_HIDE_MS = 240
 /** 唤醒热区：视口中间偏上，把正中留给标题目录。 */
-export const SIDEBAR_FLYOUT_WAKE_TOP = 0.22
-export const SIDEBAR_FLYOUT_WAKE_BOTTOM = 0.42
-export const SIDEBAR_FLYOUT_KEEP = '.brand-agent-menu, .chat-sidebar-popover, .shell-notify-pop, [data-sidebar-flyout-keep]'
+const SIDEBAR_FLYOUT_WAKE_TOP = 0.22
+const SIDEBAR_FLYOUT_WAKE_BOTTOM = 0.42
+const SIDEBAR_FLYOUT_KEEP = '.brand-agent-menu, .chat-sidebar-popover, .shell-notify-pop, [data-sidebar-flyout-keep]'
 /** 输入框上的小人及其悬浮窗不算侧栏热区。 */
-export const SIDEBAR_FLYOUT_IGNORE = '.brand-corner-cluster'
+const SIDEBAR_FLYOUT_IGNORE = '.brand-corner-cluster'
 
-export function isSidebarFlyoutWakeY(clientY: number, viewportHeight: number) {
+function isSidebarFlyoutWakeY(clientY: number, viewportHeight: number) {
   if (viewportHeight <= 0) return true
   const top = viewportHeight * SIDEBAR_FLYOUT_WAKE_TOP
   const bottom = viewportHeight * SIDEBAR_FLYOUT_WAKE_BOTTOM

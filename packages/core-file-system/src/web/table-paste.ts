@@ -24,7 +24,7 @@ export type TableClipboardCell = {
   fromInternal: boolean
 }
 
-export type TableClipboardPayload = {
+type TableClipboardPayload = {
   plain: string
   matrix: TableClipboardCell[][]
   at: number
@@ -35,7 +35,7 @@ export type TablePasteColumn = {
   field: FieldSpec
 }
 
-export type TablePasteMutation = {
+type TablePasteMutation = {
   row: DbRecord
   rowIndex: number
   colIndex: number
@@ -44,7 +44,7 @@ export type TablePasteMutation = {
   value: unknown
 }
 
-export type TablePasteStats = {
+type TablePasteStats = {
   updated: number
   unchanged: number
   skippedReadonly: number
@@ -52,7 +52,7 @@ export type TablePasteStats = {
   totalTargetCells: number
 }
 
-export type TablePastePlan = {
+type TablePastePlan = {
   mutations: TablePasteMutation[]
   appliedRange: { anchor: TableCellCursor; focus: TableCellCursor } | null
   stats: TablePasteStats
@@ -72,7 +72,7 @@ export function clearTableClipboard() {
   internalClipboard = null
 }
 
-export function readTableClipboard(plain?: string | null): TableClipboardPayload | null {
+function readTableClipboard(plain?: string | null): TableClipboardPayload | null {
   if (!internalClipboard) return null
   if (plain === undefined || plain === null) return internalClipboard
   if (normalizeClipboardPlain(plain) === normalizeClipboardPlain(internalClipboard.plain)) {
@@ -358,7 +358,7 @@ function cloneSafe<T>(value: T): T {
   }
 }
 
-export type CoerceResult =
+type CoerceResult =
   | { ok: true; value: unknown }
   | { ok: false; reason: 'invalid' }
 
@@ -517,7 +517,7 @@ export function coerceClipboardCell(cell: TableClipboardCell, targetField: Field
   return { ok: false, reason: 'invalid' }
 }
 
-export type PasteBounds = {
+type PasteBounds = {
   rStart: number
   rEnd: number
   cStart: number

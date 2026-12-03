@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 
-export type DockTipState = {
+type DockTipState = {
   text: string
   anchor: HTMLElement
 } | null
@@ -52,8 +52,4 @@ export function clearPaneHoveredRow(paneKey: string) {
 
 export function useDockTip(): DockTipState {
   return useBrowserUiStore((s) => s.dockTip)
-}
-
-export function usePaneHoveredRow(paneKey: string): string | null {
-  return useBrowserUiStore((s) => s.hoveredRowByPane[paneKey] ?? null)
 }

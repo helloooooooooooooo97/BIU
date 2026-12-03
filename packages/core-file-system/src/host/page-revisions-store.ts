@@ -3,7 +3,7 @@ import { diffLineStats } from './line-diff.ts'
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
 export type PageRevisionOp = 'create' | 'content' | 'fields' | 'mixed' | 'restore'
-export type PageRevisionActorKind = 'user' | 'agent'
+type PageRevisionActorKind = 'user' | 'agent'
 
 export type PageRevisionActor = {
   kind: PageRevisionActorKind
@@ -67,7 +67,7 @@ type RawRevisionRow = {
   updated_at: number
 }
 
-export type RecordPageRevisionInput = {
+type RecordPageRevisionInput = {
   recordId: string
   op: PageRevisionOp
   actor: PageRevisionActor
@@ -80,9 +80,9 @@ export type RecordPageRevisionInput = {
   now?: number
 }
 
-export const USER_COALESCE_WINDOW_MS = 5 * 60 * 1000
-export const AGENT_COALESCE_WINDOW_MS = 15 * 1000
-export const MAX_REVISIONS_PER_PAGE = 150
+const USER_COALESCE_WINDOW_MS = 5 * 60 * 1000
+const AGENT_COALESCE_WINDOW_MS = 15 * 1000
+const MAX_REVISIONS_PER_PAGE = 150
 
 function normalizeText(value: string) {
   return value.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
@@ -156,7 +156,7 @@ function rowToSummary(row: RawRevisionRow): PageRevisionSummary {
   }
 }
 
-export function mergeFieldChanges(
+function mergeFieldChanges(
   existing: PageRevisionFieldChange[],
   incoming: PageRevisionFieldChange[],
 ): PageRevisionFieldChange[] {
@@ -186,7 +186,7 @@ export function mergeFieldChanges(
   return [...byField.values()]
 }
 
-export function buildRevisionSummary(opts: {
+function buildRevisionSummary(opts: {
   op: PageRevisionOp
   changes: PageRevisionFieldChange[]
   addedLines: number

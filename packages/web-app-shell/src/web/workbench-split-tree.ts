@@ -1,5 +1,5 @@
 export type SplitDirection = 'row' | 'column'
-export type SplitEdge = 'left' | 'right' | 'top' | 'bottom'
+type SplitEdge = 'left' | 'right' | 'top' | 'bottom'
 export type PaneDropZone = 'center' | SplitEdge
 
 export type SplitLeafNode = {
@@ -21,14 +21,14 @@ export type SplitBranchNode = {
 
 export type SplitNode = SplitLeafNode | SplitBranchNode
 
-export type SplitRect = {
+type SplitRect = {
   left: number
   top: number
   width: number
   height: number
 }
 
-export type SplitLeafLayout = {
+type SplitLeafLayout = {
   leaf: SplitLeafNode
   rect: SplitRect
 }
@@ -41,13 +41,13 @@ export type SplitDividerLayout = {
   position: number
 }
 
-export type SplitLayout = {
+type SplitLayout = {
   leaves: SplitLeafLayout[]
   dividers: SplitDividerLayout[]
 }
 
-export const MIN_SPLIT_RATIO = 0.15
-export const MAX_SPLIT_RATIO = 0.85
+const MIN_SPLIT_RATIO = 0.15
+const MAX_SPLIT_RATIO = 0.85
 export const DEFAULT_SPLIT_RATIO = 0.5
 export const ROOT_LEAF_ID = 'leaf-root'
 

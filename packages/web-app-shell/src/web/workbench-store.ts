@@ -1,5 +1,4 @@
 import { Service, type Context } from 'cordis'
-import { useCordisService } from '@biu/web-slots'
 import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { readStorageString, writeStorageString, writeStorageStringDeferred } from '@biu/biu-ui/client-storage'
@@ -10,14 +9,13 @@ import { nextRepeatableTabId, slotTabId } from './inspector-panels.ts'
 
 export const INDEPENDENT_INSPECTOR_BIND_KEY = 'biu.inspector.independent.bind'
 export const INSPECTOR_MODE_STORAGE_KEY = 'biu.inspector.mode'
-export const CUSTOM_WORKBENCHES_STORAGE_KEY = 'biu.inspector.workbenches'
-export const ACTIVE_WORKBENCH_ID_STORAGE_KEY = 'biu.inspector.activeWorkbenchId'
-export const AGENT_WORKBENCH_SNAPSHOTS_KEY = 'biu.inspector.agentSnapshots'
+const CUSTOM_WORKBENCHES_STORAGE_KEY = 'biu.inspector.workbenches'
+const ACTIVE_WORKBENCH_ID_STORAGE_KEY = 'biu.inspector.activeWorkbenchId'
 export const DEFAULT_CUSTOM_WORKBENCH_ID = 'default'
 
 export type InspectorFollowMode = 'follow' | 'independent'
 
-export interface CustomWorkbench {
+interface CustomWorkbench {
   id: string
   name: string
   createdAt: number
@@ -25,16 +23,10 @@ export interface CustomWorkbench {
   bind?: SessionInspectorBind
 }
 
-export interface AgentWorkbenchSnapshot {
-  tab: string
-  opened: string[]
-}
-
-export interface WorkbenchStoreState {
+interface WorkbenchStoreState {
   mode: InspectorFollowMode
   activeWorkbenchId: string
   workbenches: CustomWorkbench[]
-  agentSnapshots: Record<string, AgentWorkbenchSnapshot>
 }
 
 /** 拖拽重排已打开标签页列表（纯函数，不修改原数组）。 */
@@ -241,36 +233,6 @@ function writeStoredActiveWorkbenchId(id: string) {
   }
 }
 
-function readStoredAgentSnapshots(): Record<string, AgentWorkbenchSnapshot> {
-  try {
-    const raw = readStorageString(AGENT_WORKBENCH_SNAPSHOTS_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object') return {}
-    const out: Record<string, AgentWorkbenchSnapshot> = {}
-    for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!key || !val || typeof val !== 'object') continue
-      const rec = val as Record<string, unknown>
-      const opened = Array.isArray(rec.opened)
-        ? rec.opened.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
-        : []
-      const tab = typeof rec.tab === 'string' ? rec.tab : ''
-      out[key] = { tab, opened }
-    }
-    return out
-  } catch {
-    return {}
-  }
-}
-
-function writeStoredAgentSnapshots(snapshots: Record<string, AgentWorkbenchSnapshot>) {
-  try {
-    writeStorageStringDeferred(AGENT_WORKBENCH_SNAPSHOTS_KEY, JSON.stringify(snapshots))
-  } catch {
-    /* ignore */
-  }
-}
-
 function sameStringArray(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
   const la = a ?? []
   const lb = b ?? []
@@ -288,12 +250,10 @@ function initWorkbenchState(): WorkbenchStoreState {
     mode: readInspectorMode(),
     activeWorkbenchId,
     workbenches,
-    agentSnapshots: readStoredAgentSnapshots(),
   }
 }
 
 const workbenchStore = createExternalStore<WorkbenchStoreState>(initWorkbenchState)
-let pendingAgentTabTarget: { sessionId: string; tabId: string } | null = null
 
 function ensureState(): WorkbenchStoreState {
   return workbenchStore.getSnapshot()
@@ -301,21 +261,19 @@ function ensureState(): WorkbenchStoreState {
 
 function commit(
   next: WorkbenchStoreState,
-  opts: { persistMode?: boolean; persistList?: boolean; persistActive?: boolean; persistAgents?: boolean } = {},
+  opts: { persistMode?: boolean; persistList?: boolean; persistActive?: boolean } = {},
 ) {
   if (opts.persistMode) writeInspectorMode(next.mode)
   if (opts.persistList) writeStoredWorkbenches(next.workbenches)
   if (opts.persistActive) writeStoredActiveWorkbenchId(next.activeWorkbenchId)
-  if (opts.persistAgents) writeStoredAgentSnapshots(next.agentSnapshots)
   workbenchStore.set(next)
 }
 
 registerWorkspaceCache('workbench-store', () => {
-  pendingAgentTabTarget = null
   workbenchStore.reset()
 })
 
-export function subscribeWorkbenches(listener: () => void): () => void {
+function subscribeWorkbenches(listener: () => void): () => void {
   return workbenchStore.subscribe(listener)
 }
 
@@ -493,40 +451,6 @@ export function addCatalogTabToWorkbench(id: string): string | null {
     emitAppEvent('biu:inspector-tab', instanceId)
   }
   return instanceId
-}
-
-export function selectAgentWorkbench(sessionId?: string, targetTabId?: string) {
-  const cur = ensureState()
-  if (sessionId && targetTabId) {
-    pendingAgentTabTarget = { sessionId, tabId: targetTabId }
-  }
-  if (cur.mode !== 'follow') {
-    commit({ ...cur, mode: 'follow' }, { persistMode: true })
-  }
-  requestOpenInspectorPane()
-  if (targetTabId && cur.mode === 'follow') {
-    emitAppEvent('biu:inspector-tab', targetTabId)
-  }
-}
-
-export function consumePendingAgentTab(sessionId: string): string | null {
-  if (!pendingAgentTabTarget || pendingAgentTabTarget.sessionId !== sessionId) return null
-  const tabId = pendingAgentTabTarget.tabId
-  pendingAgentTabTarget = null
-  return tabId
-}
-
-export function syncAgentWorkbenchSnapshot(sessionId: string, snapshot: AgentWorkbenchSnapshot) {
-  const id = String(sessionId ?? '').trim()
-  if (!id) return
-  const cur = ensureState()
-  const prev = cur.agentSnapshots[id]
-  if (prev && prev.tab === snapshot.tab && sameStringArray(prev.opened, snapshot.opened)) return
-  const agentSnapshots = {
-    ...cur.agentSnapshots,
-    [id]: { tab: snapshot.tab, opened: [...snapshot.opened] },
-  }
-  commit({ ...cur, agentSnapshots }, { persistAgents: true })
 }
 
 export function getCustomWorkbenchBind(id?: string): SessionInspectorBind | undefined {
@@ -776,14 +700,12 @@ export function closeCustomWorkbenchTab(workbenchId: string, paneId: string) {
 }
 
 export function resetWorkbenchStoreForTests() {
-  pendingAgentTabTarget = null
   workbenchStore.reset()
 }
 
 /**
  * Cordis 4 Service wrapper for workbench state, exposing typed DI (`ctx.workbench`)
- * and React Context access (`useWorkbenchService()`) while preserving backwards-compatible
- * module exports during gradual migration.
+ * while preserving backwards-compatible module exports during gradual migration.
  */
 export class WorkbenchService extends Service {
   constructor(ctx: Context) {
@@ -803,10 +725,6 @@ export class WorkbenchService extends Service {
   duplicateCustomWorkbenchTab = duplicateCustomWorkbenchTab
   togglePinCustomWorkbenchTab = toggleCustomWorkbenchTabPin
   splitCustomWorkbenchTab = splitCustomWorkbenchTab
-}
-
-export function useWorkbenchService(): WorkbenchService | undefined {
-  return useCordisService<WorkbenchService>('workbench')
 }
 
 declare module 'cordis' {

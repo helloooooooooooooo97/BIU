@@ -1,7 +1,7 @@
 import type { CollectionSchema, DbRecord, FieldSpec } from '@biu/type-file-system'
 import type { SortRule } from '../query-logic.ts'
 import { computeColumnSummary, type ColumnSummaryOp, type ColumnSummaryResult } from '../shared/column-summary.ts'
-import { listStaticAttributeGroups, queryStaticCollection, type StaticCollectionSource } from './static-collection.ts'
+import { queryStaticCollection, type StaticCollectionSource } from './static-collection.ts'
 import type { TableWorkerRequest, TableWorkerResponse } from './table-compute.worker.ts'
 
 /** 超过该行数时自动下沉到 Web Worker，避免主线程筛选/排序/汇总引发 50ms+ Long Task。 */
@@ -113,23 +113,6 @@ export function queryStaticCollectionAsync(
   return dispatchWorker(
     (id) => ({ id, op: 'queryStatic', source, opts }),
     () => queryStaticCollection(source, opts),
-  )
-}
-
-export function listStaticAttributeGroupsAsync(
-  source: StaticCollectionSource,
-  opts: {
-    groupBy: string
-    query?: string
-    filters?: Record<string, unknown>
-  },
-): Promise<Array<{ key: string; total: number }>> {
-  if (source.items.length < TABLE_WORKER_ROW_THRESHOLD) {
-    return Promise.resolve(listStaticAttributeGroups(source, opts))
-  }
-  return dispatchWorker(
-    (id) => ({ id, op: 'listGroups', source, opts }),
-    () => listStaticAttributeGroups(source, opts),
   )
 }
 

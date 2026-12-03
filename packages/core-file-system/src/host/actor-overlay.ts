@@ -15,7 +15,7 @@ import { AGENTS_COLLECTION_PATH } from '../paths.ts'
 import { isBuiltinPluginRow } from './access-policy.ts'
 import type { TagStore } from './tags-store.ts'
 
-export function sessionTitleFromRow(row: unknown): string {
+function sessionTitleFromRow(row: unknown): string {
   if (!row || typeof row !== 'object' || Array.isArray(row)) return ''
   const rec = row as Record<string, unknown>
   const title = String(rec.title ?? rec.name ?? '').trim()
@@ -27,7 +27,7 @@ export function sessionTitleFromRow(row: unknown): string {
   return ''
 }
 
-export function sessionMascotFromRow(row: unknown): PersonValue['mascot'] {
+function sessionMascotFromRow(row: unknown): PersonValue['mascot'] {
   if (!row || typeof row !== 'object' || Array.isArray(row)) return undefined
   const raw = (row as { mascot?: unknown }).mascot
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
@@ -40,7 +40,7 @@ export function sessionMascotFromRow(row: unknown): PersonValue['mascot'] {
   }
 }
 
-export function sessionPersonFromRow(row: unknown): { name: string; mascot?: PersonValue['mascot'] } {
+function sessionPersonFromRow(row: unknown): { name: string; mascot?: PersonValue['mascot'] } {
   const name = sessionTitleFromRow(row)
   const mascot = sessionMascotFromRow(row)
   return mascot ? { name, mascot } : { name }
@@ -63,7 +63,7 @@ export type ActorOverlayHost = {
  * 只走内存缓存，绝不调用集合 get()：那是 async，会 await list() 全表重列，
  * 再 require() 把整条 events 读出来，表格每渲染一格就被卡一次。
  */
-export function peekSessionRow(host: ActorOverlayHost, sessionId: string): unknown {
+function peekSessionRow(host: ActorOverlayHost, sessionId: string): unknown {
   const sessions = host.collection(AGENTS_COLLECTION_PATH) as
     | { peek?: (id: string) => unknown; get?: (id: string) => unknown }
     | undefined
@@ -72,11 +72,11 @@ export function peekSessionRow(host: ActorOverlayHost, sessionId: string): unkno
   return host.sessionsService()?.peek?.(sessionId)
 }
 
-export function peekSessionPerson(host: ActorOverlayHost, sessionId: string) {
+function peekSessionPerson(host: ActorOverlayHost, sessionId: string) {
   return sessionPersonFromRow(peekSessionRow(host, sessionId))
 }
 
-export async function querySessionPerson(
+async function querySessionPerson(
   host: ActorOverlayHost,
   sessionId: string,
 ): Promise<{ name: string; mascot?: PersonValue['mascot'] }> {
@@ -92,7 +92,7 @@ export async function querySessionPerson(
   return sessionPersonFromRow(await host.sessionsService()?.get?.(sessionId))
 }
 
-export function resolveNamedPerson(host: ActorOverlayHost, person: PersonValue): PersonValue {
+function resolveNamedPerson(host: ActorOverlayHost, person: PersonValue): PersonValue {
   if (person.kind === 'user' && person.accountId) {
     const member = host.workspacePerson(person.accountId)
     return member?.name ? { ...person, name: member.name } : person

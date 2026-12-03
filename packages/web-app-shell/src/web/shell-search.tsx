@@ -31,7 +31,7 @@ import type { CollectionActionInfo, DbRecord } from '@biu/type-file-system'
 import { getDatabaseUi, loadTags } from './data-bridge.ts'
 import { setChatOverlay, requestComposerFocus } from './chat-overlay.ts'
 
-export type SearchKind = 'view' | 'session' | 'member' | 'message' | 'page' | 'plugin' | 'tag'
+type SearchKind = 'view' | 'session' | 'member' | 'message' | 'page' | 'plugin' | 'tag'
 
 export const SEARCH_SCOPES: Array<{
   id: SearchKind
@@ -62,7 +62,7 @@ const SEARCH_SKIP_ACTION_IDS = new Set([
   'status',
 ])
 
-export type SearchAction = {
+type SearchAction = {
   id: string
   label: string
   tone?: 'danger'
@@ -72,7 +72,7 @@ export type SearchAction = {
   when?: Record<string, unknown>
 }
 
-export type SearchMascot = { shape: string; color: string; eye?: number }
+type SearchMascot = { shape: string; color: string; eye?: number }
 
 export type SearchHit = {
   kind: SearchKind
@@ -89,7 +89,7 @@ export type SearchHit = {
 /** ⌘⇧F always opens global search. ⌘F does too, except inside the page editor. */
 export { isGlobalSearchHotkey } from './search-hotkey.ts'
 
-export type SessionHint = {
+type SessionHint = {
   id: string
   title: string
   tags?: string[]
@@ -139,11 +139,11 @@ export function pluginRecordEnabled(row?: Record<string, unknown>) {
 }
 
 /** 与列表 RecordMark 相同：支持 Emoji（最多两枚）、矢量图标（icon:...）与头像图片（img:... / img-circle:...）。 */
-export function recordEmoji(row: Record<string, unknown>) {
+function recordEmoji(row: Record<string, unknown>) {
   return normalizeRecordIconValue(row.emoji)
 }
 
-export function recordMascot(row: Record<string, unknown>): SearchMascot | undefined {
+function recordMascot(row: Record<string, unknown>): SearchMascot | undefined {
   const raw = row.mascot
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const mascot = raw as { shape?: unknown; color?: unknown; eye?: unknown }
