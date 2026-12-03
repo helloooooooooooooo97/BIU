@@ -10,7 +10,12 @@ import {
   runWithRequestWorkspace,
 } from '@biu/host-plugin-loader/data-dir'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
-import { getAccountPort, getObservabilityPort, getRealtimePort } from '@biu/host-plugin-loader/ports'
+import {
+  getAccountPort,
+  getObservabilityPort,
+  getRealtimePort,
+  type RealtimeBusPort,
+} from '@biu/host-plugin-loader/ports'
 import {
   GLOBAL_BROADCAST_EVENTS,
   WS_HEARTBEAT_INTERVAL_MS,
@@ -187,7 +192,16 @@ export class HttpWsHub {
       socket.on('close', () => {
         this.unregisterSocket(socket)
       })
-      const auth = await authenticateSocket(this.ctx, request)
+      let auth
+      try {
+        auth = await authenticateSocket(this.ctx, request)
+      } catch (err) {
+        this.ctx.logger?.('http')?.warn(`ws auth error (/ws): ${String(err)}`)
+        if (socket.readyState === socket.OPEN) {
+          socket.close(4401, 'tenant')
+        }
+        return
+      }
       if (socket.readyState !== socket.OPEN) return
       if (auth.error) {
         socket.close(auth.error, auth.error === 4403 ? 'workspace' : 'tenant')
@@ -288,7 +302,16 @@ export class HttpWsHub {
         socket.on('close', () => {
           this.unregisterCustomSocket(socket)
         })
-        const auth = await authenticateSocket(this.ctx, request)
+        let auth
+        try {
+          auth = await authenticateSocket(this.ctx, request)
+        } catch (err) {
+          this.ctx.logger?.('http')?.warn(`ws auth error (${path}): ${String(err)}`)
+          if (socket.readyState === socket.OPEN) {
+            socket.close(4401, 'tenant')
+          }
+          return
+        }
         if (socket.readyState !== socket.OPEN) return
         if (getRuntimePolicy().authzMode === 'rbac') {
           if (auth.error) {
@@ -852,6 +875,19 @@ export class HttpWsHub {
     return out
   }
 
+  private publishRealtime(realtime: RealtimeBusPort, channel: string, payload: unknown) {
+    try {
+      const pending = realtime.publish(channel, payload)
+      if (pending && typeof (pending as Promise<void>).catch === 'function') {
+        ;(pending as Promise<void>).catch((err) => {
+          this.ctx.logger?.('http')?.warn(`realtime publish failed (${channel}): ${String(err)}`)
+        })
+      }
+    } catch (err) {
+      this.ctx.logger?.('http')?.warn(`realtime publish failed (${channel}): ${String(err)}`)
+    }
+  }
+
   broadcast(type: string, payload: unknown, workspaceId?: string, accountId?: string) {
     let sessionId = ''
     if (payload && typeof payload === 'object') {
@@ -869,7 +905,7 @@ export class HttpWsHub {
     accountId ||= currentAccountId()
     const realtime = getRealtimePort(this.ctx)
     if (realtime) {
-      void realtime.publish('biu:ws:broadcast', { type, payload, workspaceId, accountId, sessionId })
+      this.publishRealtime(realtime, 'biu:ws:broadcast', { type, payload, workspaceId, accountId, sessionId })
       return
     }
     this.deliverLocalBroadcast(type, payload, workspaceId, accountId, sessionId)
@@ -1017,7 +1053,7 @@ export class HttpWsHub {
         const bucket = this.socketsByWorkspace.get(clean)
         if ((!bucket || bucket.size === 0) && this.unboundSockets.size === 0) return
       }
-      void realtime.publish('biu:ws:broadcast', { type, payload, workspaceId: clean, accountId: '', sessionId: '' })
+      this.publishRealtime(realtime, 'biu:ws:broadcast', { type, payload, workspaceId: clean, accountId: '', sessionId: '' })
       return
     }
     this.deliverLocalBroadcast(type, payload, clean, '', '')
@@ -1035,7 +1071,7 @@ export class HttpWsHub {
         const bucket = this.socketsByAccount.get(clean)
         if (!bucket || bucket.size === 0) return
       }
-      void realtime.publish('biu:ws:account', { accountId: clean, type, payload })
+      this.publishRealtime(realtime, 'biu:ws:account', { accountId: clean, type, payload })
       return
     }
     this.deliverLocalAccountBroadcast(clean, type, payload)
@@ -1053,7 +1089,7 @@ export class HttpWsHub {
     if (targets.length === 0) return
     const realtime = getRealtimePort(this.ctx)
     if (realtime) {
-      void realtime.publish('biu:ws:accounts', { accountIds: targets, type, payload })
+      this.publishRealtime(realtime, 'biu:ws:accounts', { accountIds: targets, type, payload })
       return
     }
     this.deliverLocalAccountsBroadcast(targets, type, payload)

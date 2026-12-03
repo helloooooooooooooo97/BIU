@@ -131,13 +131,24 @@ function broadcastDatabaseEvent(
     http.broadcast(type, payload, workspaceId, accountId)
     return
   }
-  void getRealtimePort(ctx)?.publish?.('biu:ws:broadcast', {
-    type,
-    payload,
-    workspaceId: workspaceId ?? '',
-    accountId: accountId ?? '',
-    sessionId: '',
-  })
+  const realtime = getRealtimePort(ctx)
+  if (!realtime?.publish) return
+  try {
+    const pending = realtime.publish('biu:ws:broadcast', {
+      type,
+      payload,
+      workspaceId: workspaceId ?? '',
+      accountId: accountId ?? '',
+      sessionId: '',
+    })
+    if (pending && typeof (pending as Promise<void>).catch === 'function') {
+      ;(pending as Promise<void>).catch((err) => {
+        ctx.logger?.('database')?.warn(`realtime publish failed (biu:ws:broadcast): ${String(err)}`)
+      })
+    }
+  } catch (err) {
+    ctx.logger?.('database')?.warn(`realtime publish failed (biu:ws:broadcast): ${String(err)}`)
+  }
 }
 
 export class DatabaseService extends Service implements Database {
@@ -1395,18 +1406,24 @@ export function apply(ctx: Context) {
       assetsDir: db.assets.root(),
       sqlitePath,
       notices,
+      blob: getBlobPort(ctx) ?? db.assets.blobStore(),
     }
+  }
+  const runAssetGcSafely = () => {
+    void runWorkspaceAssetGc(gcHooks()).catch((err) => {
+      ctx.logger?.('database')?.warn(`asset gc failed: ${String(err)}`)
+    })
   }
   db.register(trashCollection(db, gcHooks))
   db.recycleAssets = () => {
     if (process.env.VITEST) return
-    void runWorkspaceAssetGc(gcHooks())
+    runAssetGcSafely()
   }
   ctx.effect(() => {
-    if (!process.env.VITEST) void runWorkspaceAssetGc(gcHooks())
+    if (!process.env.VITEST) runAssetGcSafely()
     const tick = setInterval(() => {
       if (process.env.VITEST) return
-      void runWorkspaceAssetGc(gcHooks())
+      runAssetGcSafely()
     }, ASSET_GC_INTERVAL_MS)
     tick.unref()
     return () => clearInterval(tick)

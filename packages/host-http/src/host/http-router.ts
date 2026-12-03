@@ -222,6 +222,47 @@ function isOpsRoute(pathname: string) {
   return pathname === '/api/ops' || pathname.startsWith('/api/ops/')
 }
 
+function isPresignRedirectAssetPattern(pattern: string): boolean {
+  return (
+    pattern === '/api/db/file/:name' ||
+    pattern === '/api/page/file/:name' ||
+    pattern === '/api/doc/file/:name'
+  )
+}
+
+async function tryPresignAssetRedirect(
+  ctx: Context,
+  res: ServerResponse,
+  corsHeaders: Record<string, string>,
+  name: string,
+  accountId: string,
+  workspaceId: string,
+): Promise<boolean> {
+  const blob = getBlobPort(ctx)
+  if (!blob || typeof blob.resolveDownloadUrl !== 'function') return false
+  try {
+    const ticket =
+      accountId && workspaceId && typeof blob.signAssetTicket === 'function'
+        ? blob.signAssetTicket({ accountId, workspaceId })
+        : undefined
+    const resolved = await blob.resolveDownloadUrl(name, ticket)
+    if (typeof resolved !== 'string' || !/^https?:\/\//i.test(resolved) || /[\r\n]/.test(resolved)) {
+      return false
+    }
+    if (res.writableEnded || res.destroyed) return true
+    res.writeHead(302, {
+      ...corsHeaders,
+      Location: resolved,
+      'Cache-Control': 'private, no-store',
+    })
+    res.end()
+    return true
+  } catch (err) {
+    ctx.logger?.('http')?.warn(`s3 presign redirect fallback (${name}): ${String(err)}`)
+    return false
+  }
+}
+
 export class HttpRouter {
   private routes: Route[] = []
   private pluginAccessCache = new Map<string, { allowed: boolean; expiresAt: number }>()
@@ -602,7 +643,30 @@ export class HttpRouter {
         }
         if (effectiveWorkspace) obs?.setTraceWorkspace(effectiveWorkspace)
         recordAuthOnce()
-        await runWithAccount(accountId, () => runWithRequestWorkspace(effectiveWorkspace, () => match.handler(context)))
+        await runWithAccount(accountId, () =>
+          runWithRequestWorkspace(effectiveWorkspace, async () => {
+            if (
+              process.env.BIU_S3_PRESIGN_REDIRECT === '1' &&
+              method === 'GET' &&
+              params.name &&
+              isPresignRedirectAssetPattern(match.pattern)
+            ) {
+              const redirected = await tryPresignAssetRedirect(
+                ctx,
+                res,
+                corsHeaders,
+                params.name,
+                accountId,
+                effectiveWorkspace,
+              )
+              if (redirected) {
+                sentStatus = 302
+                return
+              }
+            }
+            await match.handler(context)
+          }),
+        )
         if (pendingSend) await pendingSend
       } catch (error) {
         recordAuthOnce()

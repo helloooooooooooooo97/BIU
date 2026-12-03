@@ -120,7 +120,13 @@ export async function authenticateSocket(ctx: Context, request: IncomingMessage)
   const store = getAccountPort(ctx)?.store
   if (wsTicketRaw) {
     const realtime = getRealtimePort(ctx)
-    const consumed = realtime ? await realtime.consumeWsTicket(wsTicketRaw) : consumeWsTicket(wsTicketRaw)
+    let consumed
+    try {
+      consumed = realtime ? await realtime.consumeWsTicket(wsTicketRaw) : consumeWsTicket(wsTicketRaw)
+    } catch (err) {
+      ctx.logger?.('http')?.warn(`ws ticket consume failed: ${String(err)}`)
+      return { accountId: '', workspaceId: '', token: '', error: 4401 as const }
+    }
     if (!consumed) {
       return { accountId: '', workspaceId: '', token: '', error: 4401 as const }
     }
