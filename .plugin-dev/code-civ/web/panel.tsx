@@ -48,11 +48,22 @@ const DEFAULT_CAMERA: CameraState = {
 }
 
 const KIND_LABEL: Record<RdNodeKind, string> = {
-  domain: '模块城区',
-  milestone: '里程碑奇观',
+  domain: '模块',
+  milestone: '里程碑',
   work_item: '需求',
   incident: '缺陷',
   quality_gate: '质量门禁',
+}
+
+const BIOME_LABEL: Record<CivHexTile['biome'], string> = {
+  capital: '主仓库中心',
+  plains: '平原空地',
+  hills: '丘陵空地',
+  forest: '林地空地',
+  coast: '海岸扩展地',
+  ocean: '深海',
+  fog: '未探索区域',
+  volcanic: '告警地带',
 }
 
 const STAGE_LABEL: Record<RdNode['stage'], string> = {
@@ -123,20 +134,20 @@ function getPrimaryCta(node: RdNode): PrimaryCta {
   if (node.kind === 'incident') {
     if (node.stage === 'verifying') {
       return {
-        label: '🛡️ 派质检官验收',
+        label: '🛡️ 派 QA 验收',
         tone: 'gold',
         request: { action: 'verify', targetNodeId: node.id, role: 'qa' },
       }
     }
     if (node.stage === 'done') {
       return {
-        label: '📜 史官复盘',
+        label: '📜 生成复盘',
         tone: 'cobalt',
         request: { action: 'chronicle', targetNodeId: node.id, role: 'chronicler' },
       }
     }
     return {
-      label: node.blockingIds.length > 0 ? '⚔️ 派消防官解阻' : '⚔️ 派消防官修复',
+      label: node.blockingIds.length > 0 ? '⚔️ 派修复解阻' : '⚔️ 派修复处理',
       tone: 'terracotta',
       request: { action: 'fix', targetNodeId: node.id, role: 'fixer' },
     }
@@ -144,20 +155,20 @@ function getPrimaryCta(node: RdNode): PrimaryCta {
   if (node.kind === 'work_item') {
     if (node.stage === 'verifying') {
       return {
-        label: '🛡️ 派质检官验收',
+        label: '🛡️ 派 QA 验收',
         tone: 'gold',
         request: { action: 'verify', targetNodeId: node.id, role: 'qa' },
       }
     }
     if (node.stage === 'done') {
       return {
-        label: '📜 史官复盘',
+        label: '📜 生成复盘',
         tone: 'cobalt',
         request: { action: 'chronicle', targetNodeId: node.id, role: 'chronicler' },
       }
     }
     return {
-      label: '🏗️ 派建造者构建',
+      label: '🏗️ 派开发推进',
       tone: 'gold',
       request: { action: 'build', targetNodeId: node.id, role: 'builder' },
     }
@@ -165,19 +176,19 @@ function getPrimaryCta(node: RdNode): PrimaryCta {
   if (node.kind === 'milestone') {
     if (node.stage === 'done' || node.progress >= 1) {
       return {
-        label: '📜 史官复盘',
+        label: '📜 生成复盘',
         tone: 'gold',
         request: { action: 'chronicle', targetNodeId: node.id, role: 'chronicler' },
       }
     }
     return {
-      label: '🔭 斥候巡检奇观',
+      label: '🔭 巡检里程碑',
       tone: 'cobalt',
       request: { action: 'scout', targetNodeId: node.id, role: 'scout' },
     }
   }
   return {
-    label: '🔭 斥候巡检城区',
+    label: '🔭 巡检模块',
     tone: 'cobalt',
     request: { action: 'scout', targetNodeId: node.id, role: 'scout' },
   }
@@ -289,7 +300,15 @@ export function CivPanel() {
   const [leftCollapsed, setLeftCollapsed] = useState<boolean>(false)
 
   const [createModalKind, setCreateModalKind] = useState<RdNodeKind | null>(null)
+  const [createCoord, setCreateCoord] = useState<HexCoord | null>(null)
+  const [pickingTileForCreate, setPickingTileForCreate] = useState<boolean>(false)
   const [configOpen, setConfigOpen] = useState<boolean>(false)
+
+  const openCreateModal = useCallback((kind: RdNodeKind, coord?: HexCoord | null) => {
+    setCreateCoord(coord ?? null)
+    setPickingTileForCreate(false)
+    setCreateModalKind(kind)
+  }, [])
 
   const [busyAction, setBusyAction] = useState<string>('')
   const [toast, setToast] = useState<ToastState | null>(null)
@@ -638,8 +657,11 @@ export function CivPanel() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isEditableTarget(e.target)) return
       if (e.key === 'Escape') {
-        if (createModalKind) setCreateModalKind(null)
-        else if (configOpen) setConfigOpen(false)
+        if (pickingTileForCreate) setPickingTileForCreate(false)
+        else if (createModalKind) {
+          setCreateModalKind(null)
+          setCreateCoord(null)
+        } else if (configOpen) setConfigOpen(false)
         else setSelectedHexKey('')
       } else if (e.key === 'r' || e.key === 'R') {
         targetCamRef.current = { ...DEFAULT_CAMERA }
@@ -648,7 +670,7 @@ export function CivPanel() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [createModalKind, configOpen])
+  }, [pickingTileForCreate, createModalKind, configOpen])
 
   // Dispatch helper
   const runDispatch = useCallback(
@@ -681,13 +703,13 @@ export function CivPanel() {
     const topAction = snapshot?.turnQueue[0]
     void runDispatch(
       { action: 'next-turn' },
-      '下一回合',
+      '执行下一步',
       topAction?.coord,
     )
   }, [snapshot, runDispatch])
 
   const handleApplyPreset = useCallback(async () => {
-    setBusyAction('生成体验文明')
+    setBusyAction('生成示例项目')
     try {
       const res = await applyCivStarterPreset()
       if (res.state) {
@@ -697,7 +719,7 @@ export function CivPanel() {
       }
       targetCamRef.current = { ...DEFAULT_CAMERA }
       dirtyRef.current = true
-      showToast(`已建立体验文明（创建 ${res.created?.length ?? 0} 个原生 BIU Page 节点）`, 'good')
+      showToast(`已生成示例研发项目（创建 ${res.created?.length ?? 0} 个原生 BIU Page 节点）`, 'good')
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'bad')
     } finally {
@@ -818,6 +840,24 @@ export function CivPanel() {
       if (d.moved) return
 
       const picked = pickTileFromEvent(e.clientX, e.clientY)
+
+      if (pickingTileForCreate && d.button === 0) {
+        if (!picked?.tile || picked.tile.biome === 'ocean' || picked.tile.biome === 'fog') {
+          showToast('请选择陆地或海岸上的空闲地块', 'warn')
+          return
+        }
+        if ((picked.coord.q === 0 && picked.coord.r === 0) || picked.tile.nodeId) {
+          showToast('该地块已有节点占用，请选择空闲地块', 'warn')
+          return
+        }
+        setCreateCoord(picked.coord)
+        setSelectedHexKey(hexKey(picked.coord))
+        setPickingTileForCreate(false)
+        flyToCoord(picked.coord, 22)
+        showToast(`已选定落地地块 (${picked.coord.q}, ${picked.coord.r})`, 'good')
+        return
+      }
+
       if (!picked?.tile || picked.tile.biome === 'ocean' || picked.tile.biome === 'fog') {
         if (d.button === 0) setSelectedHexKey('')
         return
@@ -836,7 +876,7 @@ export function CivPanel() {
         }
       }
     },
-    [pickTileFromEvent, nodeById, runDispatch],
+    [pickTileFromEvent, pickingTileForCreate, nodeById, runDispatch, flyToCoord, showToast],
   )
 
   const handleDoubleClick = useCallback(
@@ -869,7 +909,9 @@ export function CivPanel() {
       ? selectedNode.recordId
       : selectedNode?.domainId
         ? nodeById.get(selectedNode.domainId)?.recordId ?? ''
-        : ''
+        : selectedTile?.domainId
+          ? nodeById.get(selectedTile.domainId)?.recordId ?? ''
+          : ''
 
   // Build relation rows for the right floating Page context card
   const relationRows = useMemo(() => {
@@ -886,8 +928,8 @@ export function CivPanel() {
       if (list.length > 0) rows.push({ label, tone, nodes: list })
     }
 
-    pushSingle('所属城区', selectedNode.domainId, 'neutral')
-    pushSingle('关联奇观', selectedNode.milestoneId, 'gold')
+    pushSingle('所属模块', selectedNode.domainId, 'neutral')
+    pushSingle('关联里程碑', selectedNode.milestoneId, 'gold')
     pushSingle('触发来源', selectedNode.triggeredById, 'blue')
     pushMany('前置阻塞', selectedNode.blockedByIds, 'red')
     pushMany('阻塞目标', selectedNode.blockingIds, 'red')
@@ -912,29 +954,29 @@ export function CivPanel() {
       <header className="civ-topbar">
         <div className="civ-brand">
           <CivEmblem />
-          <span className="civ-brand-title">文明：代码</span>
+          <span className="civ-brand-title">研发沙盘</span>
           {snapshot?.config.project.name ? (
             <span className="civ-brand-project">{snapshot.config.project.name}</span>
           ) : null}
         </div>
 
-        <div className="civ-yields" aria-label="帝国产出">
-          <div className="civ-yield-pill" title="科技：已完成需求 + 已落成奇观 × 3">
+        <div className="civ-yields" aria-label="研发指标">
+          <div className="civ-yield-pill" title="已交付：已完成需求 + 已完成里程碑 × 3">
             <span className="civ-yield-ico">🔬</span>
-            <span className="civ-yield-label">科技</span>
+            <span className="civ-yield-label">已交付</span>
             <strong className="civ-yield-val">{metrics?.science ?? 0}</strong>
           </div>
-          <div className="civ-yield-pill" title="产能：并发效率与阻塞衰减">
+          <div className="civ-yield-pill" title="并行效率：并发推进度与阻塞衰减">
             <span className="civ-yield-ico">⚙️</span>
-            <span className="civ-yield-label">产能</span>
+            <span className="civ-yield-label">效率</span>
             <strong className="civ-yield-val">{metrics?.production ?? 0}%</strong>
           </div>
           <div
             className={`civ-yield-pill ${metrics?.goldenAge ? 'is-golden' : ''}`}
-            title={metrics?.goldenAge ? '黄金时代：系统稳定度高且持续交付' : '稳定度：受活跃缺陷与失败门禁影响'}
+            title={metrics?.goldenAge ? '健康交付中：系统健康度高且持续交付' : '健康度：受活跃缺陷与失败门禁影响'}
           >
             <span className="civ-yield-ico">🛡️</span>
-            <span className="civ-yield-label">稳定</span>
+            <span className="civ-yield-label">健康度</span>
             <strong className="civ-yield-val">{metrics?.stability ?? 100}</strong>
           </div>
           <button
@@ -942,8 +984,8 @@ export function CivPanel() {
             className="civ-yield-pill is-clickable"
             title={
               metrics?.activeWonder
-                ? `${metrics.activeWonder.title}（${metrics.activeWonder.doneCount}/${metrics.activeWonder.totalCount}）— 点击飞往奇观`
-                : '奇观进度'
+                ? `${metrics.activeWonder.title}（${metrics.activeWonder.doneCount}/${metrics.activeWonder.totalCount}）— 点击定位里程碑`
+                : '里程碑进度'
             }
             onClick={() => {
               if (metrics?.activeWonder) {
@@ -952,19 +994,19 @@ export function CivPanel() {
             }}
           >
             <span className="civ-yield-ico">🏛️</span>
-            <span className="civ-yield-label">奇观</span>
+            <span className="civ-yield-label">里程碑</span>
             <strong className="civ-yield-val">{wonderPct}%</strong>
           </button>
         </div>
 
         <div className="civ-top-right">
-          <div className="civ-era-badge" title="点击重置镜头至首都 (0, 0)" onClick={() => {
+          <div className="civ-era-badge" title="点击复位镜头至主仓库 (0, 0)" onClick={() => {
             targetCamRef.current = { ...DEFAULT_CAMERA }
             dirtyRef.current = true
           }}>
-            <span>{metrics?.eraLabel ?? '开荒时代'}</span>
+            <span>{metrics?.eraLabel ?? '启动期'}</span>
             <span className="civ-era-dot">·</span>
-            <span>第 {metrics?.turn ?? 1} 回合</span>
+            <span>第 {metrics?.turn ?? 1} 轮</span>
           </div>
 
           <div className="civ-top-actions">
@@ -972,10 +1014,10 @@ export function CivPanel() {
               type="button"
               className="civ-tool-btn"
               disabled={Boolean(busyAction)}
-              onClick={() => void runDispatch({ action: 'scout', role: 'scout' }, '斥候探图')}
-              title="派斥候巡检代码库与未闭环 Page"
+              onClick={() => void runDispatch({ action: 'scout', role: 'scout' }, '仓库巡检')}
+              title="派巡检 Agent 扫描代码库与未闭环 Page"
             >
-              🔭 探图
+              🔭 巡检
             </button>
             <button
               type="button"
@@ -988,8 +1030,15 @@ export function CivPanel() {
             <button
               type="button"
               className="civ-tool-btn is-gold"
-              onClick={() => setCreateModalKind('work_item')}
-              title="新建原生 BIU Page 节点"
+              onClick={() =>
+                openCreateModal(
+                  'work_item',
+                  selectedTile && !selectedTile.nodeId && !(selectedTile.coord.q === 0 && selectedTile.coord.r === 0)
+                    ? selectedTile.coord
+                    : null,
+                )
+              }
+              title="新建原生 BIU Page 节点（支持自选地块）"
             >
               + 新建
             </button>
@@ -997,9 +1046,9 @@ export function CivPanel() {
               type="button"
               className="civ-tool-btn"
               onClick={() => setConfigOpen(true)}
-              title="配置项目绑定、Agent 岗位与安全阀门"
+              title="配置项目绑定、Agent 角色与安全阀门"
             >
-              ⚙️ 规则
+              ⚙️ 配置
             </button>
           </div>
         </div>
@@ -1046,7 +1095,7 @@ export function CivPanel() {
           <>
             <canvas
               ref={canvasRef}
-              className="civ-canvas"
+              className={`civ-canvas ${pickingTileForCreate ? 'is-picking' : ''}`}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
@@ -1055,6 +1104,19 @@ export function CivPanel() {
               onWheel={handleWheel}
               onContextMenu={(e) => e.preventDefault()}
             />
+
+            {pickingTileForCreate ? (
+              <div className="civ-pick-banner" role="status">
+                <span>📍 请在地图上点击一个空闲地块作为新建节点的位置</span>
+                <button
+                  type="button"
+                  className="civ-btn civ-btn-ghost civ-btn-xs"
+                  onClick={() => setPickingTileForCreate(false)}
+                >
+                  取消选地块
+                </button>
+              </div>
+            ) : null}
 
             {/* Projected crisp HTML anchors synced directly in RAF */}
             <div className="civ-label-layer" aria-hidden="true">
@@ -1089,13 +1151,13 @@ export function CivPanel() {
         {loading ? (
           <div className="civ-center-overlay">
             <div className="civ-welcome-card is-compact">
-              <div className="civ-welcome-title">正在勘测代码大陆…</div>
+              <div className="civ-welcome-title">正在加载研发图谱…</div>
             </div>
           </div>
         ) : loadError ? (
           <div className="civ-center-overlay">
             <div className="civ-welcome-card is-compact">
-              <div className="civ-welcome-title">无法加载文明快照</div>
+              <div className="civ-welcome-title">无法加载沙盘快照</div>
               <p className="civ-welcome-desc">{loadError}</p>
               <button type="button" className="civ-btn civ-btn-gold" onClick={() => void refreshState(true)}>
                 重新连接
@@ -1111,9 +1173,9 @@ export function CivPanel() {
               <div className="civ-welcome-emblem">
                 <CivEmblem />
               </div>
-              <h2 className="civ-welcome-title">建立你的代码文明</h2>
+              <h2 className="civ-welcome-title">初始化你的研发沙盘</h2>
               <p className="civ-welcome-desc">
-                基于 BIU 原生 Page 与 5 张关联超标签（#模块 / #里程碑 / #需求 / #缺陷 / #门禁），将研发图谱映射为六边形战略沙盘，并通过「下一回合」驱动真实 Agent 闭环。
+                基于 BIU 原生 Page 与 5 张关联超标签（#模块 / #里程碑 / #需求 / #缺陷 / #门禁），将研发图谱映射为六边形沙盘，并驱动 Agent 自动巡检、开发、修复与验收闭环。
               </p>
               <div className="civ-welcome-actions">
                 <button
@@ -1122,12 +1184,12 @@ export function CivPanel() {
                   disabled={Boolean(busyAction)}
                   onClick={() => void handleApplyPreset()}
                 >
-                  {busyAction === '生成体验文明' ? '正在开疆拓土…' : '✨ 一键生成体验文明'}
+                  {busyAction === '生成示例项目' ? '正在生成示例…' : '✨ 一键生成示例项目'}
                 </button>
                 <button
                   type="button"
                   className="civ-btn civ-btn-ghost"
-                  onClick={() => setCreateModalKind('domain')}
+                  onClick={() => openCreateModal('domain', null)}
                 >
                   + 新建节点
                 </button>
@@ -1136,24 +1198,24 @@ export function CivPanel() {
           </div>
         ) : null}
 
-        {/* Left Collapsible Card: 城区总览 / 回合队列 */}
+        {/* Left Collapsible Card: 模块总览 / 待办队列 */}
         {snapshot && !isEmptyWorld ? (
           leftCollapsed ? (
             <button
               type="button"
               className="civ-left-pill"
               onClick={() => setLeftCollapsed(false)}
-              title="展开城区总览与回合队列"
+              title="展开模块总览与待办队列"
             >
-              <span>🏛️ 城区 ({snapshot.districts.length})</span>
+              <span>🏛️ 模块 ({snapshot.districts.length})</span>
               <span className="civ-era-dot">·</span>
-              <span>队列 ({snapshot.turnQueue.length})</span>
+              <span>待办 ({snapshot.turnQueue.length})</span>
               <span className="civ-chevron">▾</span>
             </button>
           ) : (
-            <aside className="civ-card civ-left-card" aria-label="城区总览与回合队列">
+            <aside className="civ-card civ-left-card" aria-label="模块总览与待办队列">
               <div className="civ-card-head">
-                <span className="civ-card-title">城区总览</span>
+                <span className="civ-card-title">模块总览</span>
                 <button
                   type="button"
                   className="civ-icon-btn"
@@ -1167,7 +1229,7 @@ export function CivPanel() {
 
               <div className="civ-district-list">
                 {snapshot.districts.length === 0 ? (
-                  <div className="civ-muted-empty">尚无 #模块 城区</div>
+                  <div className="civ-muted-empty">尚无 #模块 节点</div>
                 ) : (
                   snapshot.districts.map((dist) => {
                     const pal = DISTRICT_PALETTE[dist.color] ?? DISTRICT_PALETTE.cobalt
@@ -1205,7 +1267,7 @@ export function CivPanel() {
               <div className="civ-divider" />
 
               <div className="civ-subhead">
-                <span>回合队列</span>
+                <span>待办队列</span>
                 <span className="civ-subhead-meta">Top {Math.min(5, snapshot.turnQueue.length)}</span>
               </div>
 
@@ -1307,11 +1369,11 @@ export function CivPanel() {
               </div>
             ) : null}
 
-            {/* Milestone Wonder progress */}
+            {/* Milestone progress */}
             {selectedNode.kind === 'milestone' ? (
               <div className="civ-meta-box">
                 <div className="civ-progress-head">
-                  <span>奇观建设进度</span>
+                  <span>里程碑进度</span>
                   <strong>{Math.round(selectedNode.progress * 100)}%</strong>
                 </div>
                 <div className="civ-progress-track">
@@ -1385,7 +1447,7 @@ export function CivPanel() {
                           '正在执行'
                         } · ${formatTimer(selectedUnitElapsed)}`
                       : selectedNode.busy
-                        ? '单位 Agent 正在执行中…'
+                        ? 'Agent 正在执行中…'
                         : '已关联 Agent 会话'}
                   </span>
                 </div>
@@ -1415,7 +1477,7 @@ export function CivPanel() {
                   )
                 }
               >
-                {busyAction === selectedCta.label ? '正在派遣单位…' : selectedCta.label}
+                {busyAction === selectedCta.label ? '正在派发 Agent…' : selectedCta.label}
               </button>
             ) : null}
 
@@ -1442,9 +1504,70 @@ export function CivPanel() {
               </div>
             ) : null}
           </aside>
+        ) : selectedTile &&
+          !(selectedTile.coord.q === 0 && selectedTile.coord.r === 0) &&
+          !pickingTileForCreate ? (
+          <aside className="civ-card civ-right-card civ-empty-tile-card" aria-label="空闲地块操作卡">
+            <div className="civ-right-head">
+              <div className="civ-right-title-wrap">
+                <h3 className="civ-right-title">
+                  空闲地块 ({selectedTile.coord.q}, {selectedTile.coord.r})
+                </h3>
+                <button
+                  type="button"
+                  className="civ-icon-btn"
+                  onClick={() => setSelectedHexKey('')}
+                  aria-label="关闭地块卡片"
+                >
+                  ✕
+                </button>
+              </div>
+              <div className="civ-right-pills">
+                <span className="civ-status-pill">{BIOME_LABEL[selectedTile.biome]}</span>
+                {selectedTile.domainId && nodeById.get(selectedTile.domainId) ? (
+                  <span className="civ-status-pill">
+                    归属：{nodeById.get(selectedTile.domainId)?.title}
+                  </span>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="civ-empty-tile-desc">
+              在此地块创建原生 BIU Page 节点，落位后将固定在当前坐标，不再随机漂移。
+            </div>
+
+            <button
+              type="button"
+              className="civ-cta-btn is-tone-gold"
+              onClick={() => openCreateModal('work_item', selectedTile.coord)}
+            >
+              + 在此地块新建节点
+            </button>
+
+            <div className="civ-empty-tile-quick">
+              {(
+                [
+                  ['work_item', '#需求'],
+                  ['incident', '#缺陷'],
+                  ['domain', '#模块'],
+                  ['milestone', '#里程碑'],
+                  ['quality_gate', '#门禁'],
+                ] as const
+              ).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  type="button"
+                  className="civ-quick-pill"
+                  onClick={() => openCreateModal(k, selectedTile.coord)}
+                >
+                  + {lbl}
+                </button>
+              ))}
+            </div>
+          </aside>
         ) : null}
 
-        {/* Iconic Bottom-Right Circular «下一回合» Button + Recommendation Pill */}
+        {/* Iconic Bottom-Right Circular «执行下一步» Button + Recommendation Pill */}
         {snapshot && !isEmptyWorld ? (
           <div className="civ-turn-dock">
             {topTurnAction ? (
@@ -1452,10 +1575,10 @@ export function CivPanel() {
                 type="button"
                 className="civ-turn-hint"
                 onClick={() => selectAndFlyToCoord(topTurnAction.coord, topTurnAction.nodeId)}
-                title="点击定位至建议行动六边形"
+                title="点击定位至推荐节点"
               >
                 <span className="civ-turn-hint-tag">
-                  建议行动 1/{snapshot.turnQueue.length}
+                  推荐下一步 1/{snapshot.turnQueue.length}
                 </span>
                 <span className="civ-turn-hint-text">{topTurnAction.reason || topTurnAction.title}</span>
               </button>
@@ -1463,17 +1586,17 @@ export function CivPanel() {
 
             <button
               type="button"
-              className={`civ-next-turn-btn ${busyAction === '下一回合' ? 'is-busy' : ''}`}
+              className={`civ-next-turn-btn ${busyAction === '执行下一步' ? 'is-busy' : ''}`}
               disabled={Boolean(busyAction)}
               onClick={handleNextTurn}
-              title={topTurnAction ? `下一回合：${topTurnAction.ctaLabel}（${topTurnAction.title}）` : '下一回合'}
+              title={topTurnAction ? `执行下一步：${topTurnAction.ctaLabel}（${topTurnAction.title}）` : '执行下一步'}
             >
               <span className="civ-next-turn-inner">
                 <svg className="civ-turn-chevrons" width="22" height="16" viewBox="0 0 24 18" aria-hidden="true">
                   <path d="M3 2.5L11 9L3 15.5V2.5ZM13 2.5L21 9L13 15.5V2.5Z" fill="currentColor" />
                 </svg>
                 <span className="civ-next-turn-label">
-                  {busyAction === '下一回合' ? '推进中' : '下一回合'}
+                  {busyAction === '执行下一步' ? '执行中' : '下一步'}
                 </span>
               </span>
             </button>
@@ -1483,7 +1606,7 @@ export function CivPanel() {
         {/* Subtle Bottom-Left Controls Hint */}
         {!webglUnavailable && !isEmptyWorld ? (
           <div className="civ-controls-hint">
-            左键拖拽旋转 · 右键拖拽平移 · 滚轮缩放 · 右键点地块直派 · 双击开源 Page · R 复位
+            左键拖拽旋转 · 右键拖拽平移 · 滚轮缩放 · 点空地块可直接新建 · 右键点节点直派 · 双击开源 Page · R 复位
           </div>
         ) : null}
 
@@ -1512,10 +1635,29 @@ export function CivPanel() {
           collections={snapshot.collections}
           existingNodes={snapshot.graph.nodes}
           defaultDomainRecordId={selectedDomainRecordId}
-          onClose={() => setCreateModalKind(null)}
-          onCreated={(msg, res) => {
-            if (res.state) setSnapshot(res.state)
+          selectedCoord={createCoord}
+          hidden={pickingTileForCreate}
+          onRequestPickTile={() => setPickingTileForCreate(true)}
+          onClearCoord={() => setCreateCoord(null)}
+          onClose={() => {
+            setCreateModalKind(null)
+            setCreateCoord(null)
+            setPickingTileForCreate(false)
+          }}
+          onCreated={(msg, res, coord) => {
+            const nextState = res.state
+            if (nextState) setSnapshot(nextState)
             else void refreshState(false)
+            const createdNodeId = res.nodeId ?? res.id
+            const landedTile =
+              (createdNodeId && nextState?.tiles.find((t) => t.nodeId === createdNodeId)) ||
+              (coord ? { coord } : undefined)
+            if (landedTile) {
+              setSelectedHexKey(hexKey(landedTile.coord))
+              flyToCoord(landedTile.coord, 21)
+            }
+            setCreateCoord(null)
+            setPickingTileForCreate(false)
             showToast(msg, 'good')
           }}
         />
@@ -3230,5 +3372,83 @@ const CIV_STYLES = `
 
 .civ-btn-gold:hover:not(:disabled) {
   filter: brightness(1.07);
+}
+
+.civ-canvas.is-picking {
+  cursor: crosshair;
+}
+
+.civ-pick-banner {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(19, 32, 54, 0.95);
+  border: 1px solid #e2c57e;
+  box-shadow: 0 8px 24px rgba(7, 13, 24, 0.56);
+  color: #f6e7be;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.civ-tile-pick-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  margin-bottom: 12px;
+  border-radius: 7px;
+  background: rgba(12, 22, 38, 0.78);
+  border: 1px solid rgba(199, 166, 92, 0.36);
+}
+
+.civ-tile-pick-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  min-width: 0;
+}
+
+.civ-tile-pick-label {
+  color: #b7ad9a;
+  font-weight: 500;
+}
+
+.civ-tile-pick-coord {
+  color: #e4c985;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.civ-tile-pick-auto {
+  color: #a99f8c;
+}
+
+.civ-tile-pick-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.civ-empty-tile-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #c8beab;
+}
+
+.civ-empty-tile-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 `

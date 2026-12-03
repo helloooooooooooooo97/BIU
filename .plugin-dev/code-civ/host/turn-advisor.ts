@@ -14,11 +14,11 @@ import {
 const CAPITAL_COORD: HexCoord = { q: 0, r: 0 }
 
 const ERA_LADDER: ReadonlyArray<{ id: CivEraId; label: string; minScience: number }> = [
-  { id: 'cybernetic', label: '智脑时代', minScience: 18 },
-  { id: 'automation', label: '自动化时代', minScience: 10 },
-  { id: 'industrial', label: '工业时代', minScience: 5 },
-  { id: 'classical', label: '古典时代', minScience: 2 },
-  { id: 'pioneer', label: '开荒时代', minScience: 0 },
+  { id: 'cybernetic', label: '高效交付期', minScience: 18 },
+  { id: 'automation', label: '自动化期', minScience: 10 },
+  { id: 'industrial', label: '迭代期', minScience: 5 },
+  { id: 'classical', label: '建设期', minScience: 2 },
+  { id: 'pioneer', label: '启动期', minScience: 0 },
 ]
 
 function clamp(val: number, min: number, max: number): number {
@@ -31,7 +31,7 @@ function resolveEra(science: number): { era: CivEraId; eraLabel: string } {
       return { era: tier.id, eraLabel: tier.label }
     }
   }
-  return { era: 'pioneer', eraLabel: '开荒时代' }
+  return { era: 'pioneer', eraLabel: '启动期' }
 }
 
 export function computeMetricsAndTurnQueue(
@@ -175,7 +175,7 @@ export function computeMetricsAndTurnQueue(
         category: 'unblock',
         title: `解阻：${node.title}`,
         reason: `正阻塞 ${blockedCount} 项下游工作${firstBlocked ? `（如「${firstBlocked.title}」）` : ''}，优先打通主线`,
-        ctaLabel: isIncident ? '⚔️ 派消防官解阻' : '🏗️ 优先打通前置',
+        ctaLabel: isIncident ? '⚔️ 派修复解阻' : '🏗️ 优先打通前置',
         dispatch: isIncident
           ? { action: 'fix', targetNodeId: node.id, role: 'fixer' }
           : { action: 'build', targetNodeId: node.id, role: 'builder' },
@@ -192,8 +192,8 @@ export function computeMetricsAndTurnQueue(
           coord: coordOf(node.id),
           urgency: 92 + busyPenalty(node),
           category: 'defend_gate',
-          title: `守卫门禁：${node.title}`,
-          reason: `门禁指标 ${node.gate.latest ?? '异常'} 超出阈值 ${node.gate.threshold ?? '基线'}，城墙防线告警`,
+          title: `门禁告警：${node.title}`,
+          reason: `门禁指标 ${node.gate.latest ?? '异常'} 超出阈值 ${node.gate.threshold ?? '基线'}，请复测或排查`,
           ctaLabel: '🛡️ 复测门禁',
           dispatch: {
             action: 'run-gate',
@@ -209,7 +209,7 @@ export function computeMetricsAndTurnQueue(
           coord: coordOf(node.id),
           urgency: 38 + busyPenalty(node),
           category: 'defend_gate',
-          title: `巡检门禁：${node.title}`,
+          title: `运行门禁：${node.title}`,
           reason: '尚无最新门禁读数，建议执行一次基线校验',
           ctaLabel: '🛡️ 运行门禁',
           dispatch: {
@@ -232,9 +232,9 @@ export function computeMetricsAndTurnQueue(
           coord: coordOf(node.id),
           urgency: 44 + busyPenalty(node),
           category: 'complete_wonder',
-          title: `奇观纪事：${node.title}`,
-          reason: '里程碑奇观已达标落成，适合派遣史官沉淀架构复盘与纪事',
-          ctaLabel: '📜 史官复盘',
+          title: `里程碑复盘：${node.title}`,
+          reason: '里程碑已达标完成，适合生成技术复盘与交付总结',
+          ctaLabel: '📜 生成复盘',
           dispatch: { action: 'chronicle', targetNodeId: node.id, role: 'chronicler' },
         })
       }
@@ -253,9 +253,9 @@ export function computeMetricsAndTurnQueue(
         title: `待验收：${node.title}`,
         reason:
           node.gateIds.length > 0
-            ? `关联 ${node.gateIds.length} 道验收门禁，请质检官回归验证并交付`
-            : '已完成开发/修复，等待质检官回归验收',
-        ctaLabel: '🛡️ 派质检官验收',
+            ? `关联 ${node.gateIds.length} 道验收门禁，等待 QA 回归验证并交付`
+            : '已完成开发/修复，等待 QA 回归验收',
+        ctaLabel: '🛡️ 派 QA 验收',
         dispatch: { action: 'verify', targetNodeId: node.id, role: 'qa' },
       })
       continue
@@ -270,9 +270,9 @@ export function computeMetricsAndTurnQueue(
         coord: coordOf(node.id),
         urgency: base + busyPenalty(node),
         category: 'fix_incident',
-        title: `清剿缺陷：${node.title}`,
-        reason: `${node.priority} 级缺陷正在削弱帝国稳定度${node.failureSummary ? `（${node.failureSummary.slice(0, 32)}）` : ''}`,
-        ctaLabel: '⚔️ 派消防官修复',
+        title: `修复缺陷：${node.title}`,
+        reason: `${node.priority} 级缺陷正在影响系统健康度${node.failureSummary ? `（${node.failureSummary.slice(0, 32)}）` : ''}`,
+        ctaLabel: '⚔️ 派修复处理',
         dispatch: { action: 'fix', targetNodeId: node.id, role: 'fixer' },
       })
       continue
@@ -288,11 +288,11 @@ export function computeMetricsAndTurnQueue(
         coord: coordOf(node.id),
         urgency: 56 + prioBoost + wonderBoost + busyPenalty(node),
         category: 'build',
-        title: `建设需求：${node.title}`,
+        title: `开发需求：${node.title}`,
         reason: node.milestoneId
-          ? `${node.priority} 级未阻塞需求，推进后可直接拉升世界奇观进度`
-          : `${node.priority} 级待规划需求，可立即派遣建造者开工`,
-        ctaLabel: '🏗️ 派建造者构建',
+          ? `${node.priority} 级未阻塞需求，推进后可直接拉升里程碑进度`
+          : `${node.priority} 级待规划需求，可立即派开发 Agent 开工`,
+        ctaLabel: '🏗️ 派开发推进',
         dispatch: { action: 'build', targetNodeId: node.id, role: 'builder' },
       })
       continue
@@ -307,8 +307,8 @@ export function computeMetricsAndTurnQueue(
         urgency: 46 + prioBoost,
         category: 'build',
         title: `继续推进：${node.title}`,
-        reason: '需求处于开发中且当前无活跃单位值守，可续派建造者推进至待验收',
-        ctaLabel: '🏗️ 续派建造者',
+        reason: '需求处于开发中且当前无活跃 Agent 执行，可续派开发推进至待验收',
+        ctaLabel: '🏗️ 续派开发',
         dispatch: { action: 'build', targetNodeId: node.id, role: 'builder' },
       })
     }
@@ -321,9 +321,9 @@ export function computeMetricsAndTurnQueue(
       coord: CAPITAL_COORD,
       urgency: actions.length === 0 ? 50 : 20,
       category: 'scout',
-      title: '派遣斥候巡检疆域',
-      reason: '扫描代码库改动、未闭环页面与门禁基线，拨开战争迷雾',
-      ctaLabel: '🔭 派遣斥候',
+      title: '仓库与门禁巡检',
+      reason: '扫描代码库改动、未闭环页面与门禁基线',
+      ctaLabel: '🔭 开始巡检',
       dispatch: { action: 'scout', role: 'scout' },
     })
   }

@@ -818,7 +818,7 @@ export function buildCivDynamicScene(
         kind: 'capital',
         coord: tile.coord,
         anchor,
-        title: snapshot.config.project.name || '代码首都',
+        title: snapshot.config.project.name || '主仓库',
         badge: snapshot.metrics.eraLabel,
         tone: snapshot.metrics.goldenAge ? 'gold' : 'neutral',
         priority: 'high',

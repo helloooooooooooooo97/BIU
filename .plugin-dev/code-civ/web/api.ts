@@ -28,6 +28,7 @@ export type CivBootstrapResponse = {
 
 export type CivCreateNodeResponse = {
   id?: string
+  nodeId?: string
   path?: string
   recordId?: string
   tagId?: string

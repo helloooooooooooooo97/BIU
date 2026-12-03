@@ -1,11 +1,12 @@
 /** 《文明：代码》新建原生 BIU Page 节点弹窗：支持 5 类超标签与 ref / multi-ref 关系直连。 */
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   DEFAULT_INCIDENT_STATES,
   DEFAULT_MILESTONE_STATES,
   DEFAULT_WORK_STATES,
   DISTRICT_PALETTE,
   type DistrictColorKey,
+  type HexCoord,
   type RdNode,
   type RdNodeKind,
   type RdPriority,
@@ -13,11 +14,11 @@ import {
 import { createCivNode, type CivCreateNodeResponse } from '../api.ts'
 
 const KIND_TABS: Array<{ kind: RdNodeKind; label: string; tag: string; icon: string; desc: string }> = [
-  { kind: 'work_item', label: '需求', tag: '#需求', icon: '🏛️', desc: '城区内的学院/工坊研发任务' },
-  { kind: 'incident', label: '缺陷', tag: '#缺陷', icon: '⚔️', desc: '故障与阻塞项，投影为蛮族营地' },
-  { kind: 'domain', label: '模块', tag: '#模块', icon: '🗺️', desc: '业务子系统，划定独立色系城区' },
-  { kind: 'milestone', label: '里程碑', tag: '#里程碑', icon: '🗿', desc: '版本目标，聚合子需求进度的奇观' },
-  { kind: 'quality_gate', label: '门禁', tag: '#门禁', icon: '🛡️', desc: '单测/类型/压测守城门禁命令' },
+  { kind: 'work_item', label: '需求', tag: '#需求', icon: '🏛️', desc: '研发需求与功能任务，支持关联模块、里程碑与验收门禁' },
+  { kind: 'incident', label: '缺陷', tag: '#缺陷', icon: '⚔️', desc: '线上/测试故障与阻塞项，可标记受影响的下游需求' },
+  { kind: 'domain', label: '模块', tag: '#模块', icon: '🗺️', desc: '业务子系统或代码目录，在地图上聚合成独立模块区域' },
+  { kind: 'milestone', label: '里程碑', tag: '#里程碑', icon: '🗿', desc: '版本目标与关键节点，自动汇总关联需求的交付进度' },
+  { kind: 'quality_gate', label: '门禁', tag: '#门禁', icon: '🛡️', desc: '单测、类型检查或性能压测命令，自动采集指标并校验阈值' },
 ]
 
 const DISTRICT_COLOR_OPTIONS: Array<{ key: DistrictColorKey; label: string }> = [
@@ -80,6 +81,10 @@ export function CreateNodeModal({
   collections,
   existingNodes,
   defaultDomainRecordId = '',
+  selectedCoord = null,
+  hidden = false,
+  onRequestPickTile,
+  onClearCoord,
   onClose,
   onCreated,
 }: {
@@ -88,8 +93,12 @@ export function CreateNodeModal({
   collections: string[]
   existingNodes: RdNode[]
   defaultDomainRecordId?: string
+  selectedCoord?: HexCoord | null
+  hidden?: boolean
+  onRequestPickTile: () => void
+  onClearCoord: () => void
   onClose: () => void
-  onCreated: (message: string, res: CivCreateNodeResponse) => void
+  onCreated: (message: string, res: CivCreateNodeResponse, coord?: HexCoord) => void
 }) {
   const [kind, setKind] = useState<RdNodeKind>(initialKind)
   const [collection, setCollection] = useState(defaultCollection || collections[0] || '/pages')
@@ -125,6 +134,12 @@ export function CreateNodeModal({
 
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (defaultDomainRecordId && !domainRef) {
+      setDomainRef(defaultDomainRecordId)
+    }
+  }, [defaultDomainRecordId, domainRef])
 
   const domains = useMemo(() => existingNodes.filter((n) => n.kind === 'domain'), [existingNodes])
   const milestones = useMemo(() => existingNodes.filter((n) => n.kind === 'milestone'), [existingNodes])
@@ -203,9 +218,11 @@ export function CreateNodeModal({
         title: trimmedTitle,
         content: content.trim() || undefined,
         values,
+        ...(selectedCoord ? { coord: selectedCoord } : {}),
       })
       const tab = KIND_TABS.find((t) => t.kind === kind)
-      onCreated(`已新建 ${tab?.tag ?? ''}「${trimmedTitle}」`, res)
+      const coordSuffix = selectedCoord ? `，已落位 (${selectedCoord.q}, ${selectedCoord.r})` : ''
+      onCreated(`已新建 ${tab?.tag ?? ''}「${trimmedTitle}」${coordSuffix}`, res, selectedCoord ?? undefined)
       onClose()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -217,11 +234,15 @@ export function CreateNodeModal({
   const activeTab = KIND_TABS.find((t) => t.kind === kind) ?? KIND_TABS[0]
 
   return (
-    <div className="civ-modal-backdrop" onClick={onClose}>
+    <div
+      className="civ-modal-backdrop"
+      style={hidden ? { display: 'none' } : undefined}
+      onClick={onClose}
+    >
       <div className="civ-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <div className="civ-modal-head">
           <div>
-            <div className="civ-modal-title">🏛️ 新建文明节点（原生 BIU Page）</div>
+            <div className="civ-modal-title">🏛️ 新建研发节点（原生 BIU Page）</div>
             <div className="civ-modal-subtitle">{activeTab.desc}</div>
           </div>
           <button type="button" className="civ-icon-btn" onClick={onClose} aria-label="关闭">
@@ -244,6 +265,37 @@ export function CreateNodeModal({
         </div>
 
         <div className="civ-modal-body">
+          <div className="civ-tile-pick-bar">
+            <div className="civ-tile-pick-info">
+              <span className="civ-tile-pick-label">落地地块</span>
+              {selectedCoord ? (
+                <span className="civ-tile-pick-coord">
+                  📍 已指定 ({selectedCoord.q}, {selectedCoord.r})
+                </span>
+              ) : (
+                <span className="civ-tile-pick-auto">自动布局（未指定坐标）</span>
+              )}
+            </div>
+            <div className="civ-tile-pick-actions">
+              <button
+                type="button"
+                className="civ-btn civ-btn-ghost civ-btn-xs"
+                onClick={onRequestPickTile}
+              >
+                {selectedCoord ? '🗺️ 重新选地块' : '🗺️ 在地图上选地块'}
+              </button>
+              {selectedCoord ? (
+                <button
+                  type="button"
+                  className="civ-btn civ-btn-ghost civ-btn-xs"
+                  onClick={onClearCoord}
+                >
+                  改为自动
+                </button>
+              ) : null}
+            </div>
+          </div>
+
           <div className="civ-form-grid">
             <label className="civ-field civ-span-2">
               <span>标题 *</span>
@@ -279,7 +331,7 @@ export function CreateNodeModal({
             {kind === 'domain' ? (
               <>
                 <label className="civ-field">
-                  <span>城区色系</span>
+                  <span>模块色系</span>
                   <select value={districtColorLabel} onChange={(e) => setDistrictColorLabel(e.target.value)}>
                     {DISTRICT_COLOR_OPTIONS.map((opt) => (
                       <option key={opt.key} value={opt.label}>
@@ -312,7 +364,7 @@ export function CreateNodeModal({
                   </select>
                 </label>
                 <label className="civ-field">
-                  <span>奇观形态</span>
+                  <span>地标样式</span>
                   <select value={wonderStyle} onChange={(e) => setWonderStyle(e.target.value)}>
                     {WONDER_STYLE_OPTIONS.map((st) => (
                       <option key={st} value={st}>
@@ -353,7 +405,7 @@ export function CreateNodeModal({
                 <label className="civ-field">
                   <span>所属模块 (ref)</span>
                   <select value={domainRef} onChange={(e) => setDomainRef(e.target.value)}>
-                    <option value="">暂不归属城区</option>
+                    <option value="">暂不归属模块</option>
                     {domains.map((d) => (
                       <option key={d.id} value={d.recordId}>
                         {d.title}
@@ -364,7 +416,7 @@ export function CreateNodeModal({
                 <label className="civ-field civ-span-2">
                   <span>关联里程碑 (ref)</span>
                   <select value={milestoneRef} onChange={(e) => setMilestoneRef(e.target.value)}>
-                    <option value="">暂不关联奇观</option>
+                    <option value="">暂不关联里程碑</option>
                     {milestones.map((m) => (
                       <option key={m.id} value={m.recordId}>
                         {m.title}
@@ -414,7 +466,7 @@ export function CreateNodeModal({
                 <label className="civ-field">
                   <span>所属模块 (ref)</span>
                   <select value={domainRef} onChange={(e) => setDomainRef(e.target.value)}>
-                    <option value="">暂不归属城区</option>
+                    <option value="">暂不归属模块</option>
                     {domains.map((d) => (
                       <option key={d.id} value={d.recordId}>
                         {d.title}
@@ -464,7 +516,7 @@ export function CreateNodeModal({
                 <label className="civ-field">
                   <span>所属模块 (ref)</span>
                   <select value={domainRef} onChange={(e) => setDomainRef(e.target.value)}>
-                    <option value="">全局守城门禁</option>
+                    <option value="">全局质量门禁</option>
                     {domains.map((d) => (
                       <option key={d.id} value={d.recordId}>
                         {d.title}

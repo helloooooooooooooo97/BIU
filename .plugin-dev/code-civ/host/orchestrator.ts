@@ -63,11 +63,11 @@ const EXCLUDED_COLLECTIONS = new Set([
 ])
 
 const INTERNAL_UNIT_PRESET: Record<CivUnitRole, { title: string; emoji: string }> = {
-  scout: { title: '文明单位·斥候', emoji: '🔭' },
-  builder: { title: '文明单位·建造者', emoji: '🏗️' },
-  fixer: { title: '文明单位·消防官', emoji: '⚔️' },
-  qa: { title: '文明单位·质检官', emoji: '🛡️' },
-  chronicler: { title: '文明单位·史官', emoji: '📜' },
+  scout: { title: '研发 Agent·巡检', emoji: '🔭' },
+  builder: { title: '研发 Agent·开发', emoji: '🏗️' },
+  fixer: { title: '研发 Agent·修复', emoji: '⚔️' },
+  qa: { title: '研发 Agent·QA', emoji: '🛡️' },
+  chronicler: { title: '研发 Agent·复盘', emoji: '📜' },
 }
 
 const ROLE_HOME_COORD: Record<CivUnitRole, HexCoord> = {
@@ -790,7 +790,7 @@ export class CodeCivOrchestrator {
     if (created.length > 0 || updated.length > 0) {
       this.pushLog(wsId, {
         tone: 'good',
-        text: `🏛️ 已初始化 5 张文明超标签（新建 ${created.length} 张，补全 ${updated.length} 张）`,
+        text: `🏛️ 已初始化 5 张研发超标签（新建 ${created.length} 张，补全 ${updated.length} 张）`,
       })
     }
 
@@ -1178,6 +1178,21 @@ export class CodeCivOrchestrator {
       setTimeout(() => this.mutatingKeys.delete(nodeId), 300)
     }
 
+    // 若用户指定了落地地块（排除 (0,0) 主仓库中心），则持久化固定坐标
+    if (
+      req.coord &&
+      typeof req.coord.q === 'number' &&
+      typeof req.coord.r === 'number' &&
+      Number.isFinite(req.coord.q) &&
+      Number.isFinite(req.coord.r)
+    ) {
+      const cq = Math.round(req.coord.q)
+      const cr = Math.round(req.coord.r)
+      if (!(cq === 0 && cr === 0)) {
+        await this.pinCoord(ctx, nodeId, { q: cq, r: cr }, wsId)
+      }
+    }
+
     const kindEmoji: Record<RdNodeKind, string> = {
       domain: '🗺️',
       milestone: '🏛️',
@@ -1560,9 +1575,9 @@ export class CodeCivOrchestrator {
       if (!topAction) {
         this.pushLog(wsId, {
           tone: 'info',
-          text: `⏭️ 进入第 ${rt.turn} 回合，帝国疆域风平浪静`,
+          text: `⏭️ 进入第 ${rt.turn} 轮，当前无待处理事项`,
         })
-        return { ok: true, message: `已进入第 ${rt.turn} 回合`, turn: rt.turn }
+        return { ok: true, message: `已进入第 ${rt.turn} 轮`, turn: rt.turn }
       }
       const inner = await this.dispatch(ctx, topAction.dispatch, {
         wsId,
@@ -1627,7 +1642,7 @@ export class CodeCivOrchestrator {
         : null
       if (ensured && ctx.database.action) {
         if (ensured.busy) {
-          return { ok: false, message: '斥候单位正忙，请稍后再试', sessionId: ensured.id }
+          return { ok: false, message: '巡检 Agent 正忙，请稍后再试', sessionId: ensured.id }
         }
         const domainSummary = snapshot.districts
           .map((d) => `${d.title}(${d.nodeCount}项/${d.activeIncidents}缺陷)`)
@@ -1637,9 +1652,9 @@ export class CodeCivOrchestrator {
           .map((g) => `${g.title}[${g.statusText}]`)
           .join('、')
         const summary = [
-          `当前第 ${rt.turn} 回合（${snapshot.metrics.eraLabel}），稳定度 ${snapshot.metrics.stability}，科技 ${snapshot.metrics.science}。`,
-          domainSummary ? `城区格局：${domainSummary}。` : '当前尚无城区模块。',
-          gateSummary ? `门禁态势：${gateSummary}。` : '',
+          `当前第 ${rt.turn} 轮（${snapshot.metrics.eraLabel}），健康度 ${snapshot.metrics.stability}，已交付 ${snapshot.metrics.science}。`,
+          domainSummary ? `模块分布：${domainSummary}。` : '当前尚无模块节点。',
+          gateSummary ? `门禁状态：${gateSummary}。` : '',
         ]
           .filter(Boolean)
           .join('\n')
@@ -1665,9 +1680,9 @@ export class CodeCivOrchestrator {
         this.pushLog(wsId, {
           tone: 'info',
           sessionId: ensured.id,
-          text: `🔭 已派遣「${ensured.title}」巡检帝国疆域与门禁基线`,
+          text: `🔭 已派发「${ensured.title}」巡检代码库与门禁基线`,
         })
-        return { ok: true, message: `已派遣「${ensured.title}」探图巡检`, sessionId: ensured.id }
+        return { ok: true, message: `已派发「${ensured.title}」执行巡检`, sessionId: ensured.id }
       }
 
       // Fallback: run configured gates when no agent action is available
@@ -1687,7 +1702,7 @@ export class CodeCivOrchestrator {
           message: `已代跑门禁巡检：通过 ${passed} 项，告警 ${failed} 项`,
         }
       }
-      return { ok: false, message: '暂无可用斥候 Agent 或可执行门禁' }
+      return { ok: false, message: '暂无可用巡检 Agent 或可执行门禁' }
     }
 
     // 5. Targeted actions: build / fix / verify / chronicle
@@ -1713,7 +1728,7 @@ export class CodeCivOrchestrator {
       }
     }
     if (rt.activeLocks.has(target.id)) {
-      return { ok: false, message: `「${target.title}」已有单位正在处理中` }
+      return { ok: false, message: `「${target.title}」已有 Agent 正在处理中` }
     }
     if (options?.automatic && rt.activeLocks.size >= config.safety.maxConcurrent) {
       return { ok: false, message: `已达并发上限（${config.safety.maxConcurrent}），等待空闲槽位` }
@@ -1731,7 +1746,7 @@ export class CodeCivOrchestrator {
     if (!ensured || !ctx.database.action) {
       if (role === 'chronicler') {
         const report = await ctx.database.create(config.project.defaultCollection || '/pages', [
-          { title: `文明纪事：${target.title}` },
+          { title: `研发复盘：${target.title}` },
         ])
         const reportId = extractCreatedId(report)
         if (reportId && ctx.database.writeContent) {
@@ -1739,12 +1754,12 @@ export class CodeCivOrchestrator {
             .writeContent(
               `${config.project.defaultCollection || '/pages'}/${reportId}`,
               [
-                `# 文明纪事：${target.title}`,
+                `# 研发复盘：${target.title}`,
                 '',
                 `- 源节点：\`${target.id}\``,
                 `- 状态：\`${target.statusText}\``,
                 `- 关联上下文：${this.buildNodeContextText(target, snapshot.graph.nodes)}`,
-                `- 镌刻时间：${new Date().toISOString()}`,
+                `- 生成时间：${new Date().toISOString()}`,
               ].join('\n'),
             )
             .catch(() => undefined)
@@ -1752,13 +1767,13 @@ export class CodeCivOrchestrator {
         rt.chronicledIds.add(target.id)
         this.pushLog(wsId, {
           tone: 'good',
-          text: `📜 已为「${target.title}」镌刻文明纪事页面`,
+          text: `📜 已为「${target.title}」生成研发复盘页面`,
         })
-        return { ok: true, message: `已生成「${target.title}」文明纪事页面` }
+        return { ok: true, message: `已生成「${target.title}」研发复盘页面` }
       }
       return {
         ok: false,
-        message: `当前环境无法招募「${CIV_UNIT_ROLE_META[role].label}」，请在规则抽屉中手动绑定 Agent`,
+        message: `当前环境无法自动创建「${CIV_UNIT_ROLE_META[role].label}」，请在配置抽屉中手动绑定 Agent`,
       }
     }
 
@@ -1987,7 +2002,7 @@ export class CodeCivOrchestrator {
 
     this.pushLog(wsId, {
       tone: 'good',
-      text: `✨ 已建立体验文明（新增 ${created.length} 个原生 Page 节点，3 大城区 + 1 奇观 + 2 门禁）`,
+      text: `✨ 已生成示例研发项目（新增 ${created.length} 个原生 Page 节点，3 个模块 + 1 个里程碑 + 2 道门禁）`,
     })
 
     return { created, count: created.length }
