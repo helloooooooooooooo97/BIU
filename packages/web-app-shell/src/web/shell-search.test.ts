@@ -286,3 +286,54 @@ test('global search lists workspace members with avatars and pressing Enter open
     assert.ok(view.getByTestId('channel-route-landed'))
   })
 })
+
+test('global search preserves cache across scope switches after fsdb:change and skips /agents when sessions prop is supplied', async () => {
+  const fetchedPaths: string[] = []
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://test.local')
+    if (url.pathname === '/api/db/list') {
+      const path = url.searchParams.get('path') ?? ''
+      fetchedPaths.push(path)
+      if (path === '/pages') {
+        return new Response(
+          JSON.stringify({ items: [{ id: 'p-1', title: 'Alpha Page', updatedAt: 100 }], schema: { actions: [] } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+    }
+    return new Response(JSON.stringify({ items: [], schema: { actions: [] } }), { status: 200 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const view = render(
+    createElement(
+      MemoryRouter,
+      { initialEntries: ['/'] },
+      createElement(ShellSearchPanel, {
+        sessions: [{ id: 's-local', title: 'Local Agent', updatedAt: 200 }],
+        onClose: () => {},
+      }),
+    ),
+  )
+
+  await waitFor(() => {
+    assert.ok(view.getByText('Alpha Page'))
+    assert.ok(view.getByText('Local Agent'))
+  })
+  assert.equal(fetchedPaths.includes('/agents'), false, 'must not redundantly fetch /agents when sessions prop is provided')
+
+  // Trigger a single fsdb:change reload -> invalidates cache once
+  fetchedPaths.length = 0
+  window.dispatchEvent(new Event('fsdb:change'))
+  await waitFor(() => {
+    assert.ok(fetchedPaths.includes('/pages'))
+  })
+
+  // Switching scope after reloadSeq >= 1 must reuse the populated cache without re-fetching /pages
+  fetchedPaths.length = 0
+  fireEvent.click(view.getByRole('button', { name: '页面' }))
+  await waitFor(() => {
+    assert.ok(view.getByText('Alpha Page'))
+  })
+  assert.equal(fetchedPaths.includes('/pages'), false, 'cache must not be cleared again when reloadSeq did not change')
+})

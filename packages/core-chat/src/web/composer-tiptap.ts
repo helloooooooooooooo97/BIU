@@ -22,23 +22,18 @@ export function editorWrapsInCompactRow(form: HTMLElement, editorDom: HTMLElemen
     (left?.offsetWidth ?? 28) -
     (right?.offsetWidth ?? 80)
   if (compactW < COMPACT_ROW_MIN_EDITOR_PX) return true
-  const probe = editorDom.cloneNode(true) as HTMLElement
-  probe.removeAttribute('contenteditable')
-  probe.style.cssText = [
-    'position:absolute',
-    'left:-9999px',
-    'top:0',
-    `width:${compactW}px`,
-    'height:auto',
-    'max-height:none',
-    'overflow:visible',
-    `line-height:${COMPOSER_LINE_PX}px`,
-    'word-break:break-word',
-  ].join(';')
-  document.body.append(probe)
-  const wraps = probe.scrollHeight > COMPOSER_LINE_PX + 4
-  probe.remove()
-  return wraps
+  if (editorDom.scrollHeight > COMPOSER_LINE_PX + 4) return true
+  if (!form.classList.contains('is-expanded')) return false
+  if (!editorDom.textContent?.trim()) return false
+  if (typeof document !== 'undefined' && typeof document.createRange === 'function') {
+    const target = editorDom.firstElementChild ?? editorDom
+    const range = document.createRange()
+    range.selectNodeContents(target)
+    const rect = range.getBoundingClientRect()
+    if (rect.height > COMPOSER_LINE_PX + 4) return true
+    if (rect.width > 0) return rect.width > compactW - 4
+  }
+  return false
 }
 
 function attrsToRef(attrs: Record<string, unknown>): PickRef | null {

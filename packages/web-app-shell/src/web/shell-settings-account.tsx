@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { ArrowPathIcon, CameraIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon } from '@heroicons/react/16/solid'
@@ -34,6 +34,14 @@ export function ShellSettingsAccount() {
   const currentAvatar = workspaceProfile.hydrated ? workspaceProfile.avatar : (workspaceProfile.avatar || account.avatar)
   const activeAiTheme = detectAiAvatarTheme(currentAvatar)
   const baseSeed = workspaceProfile.accountId || account.id || currentName || workspaceProfile.email || account.email || 'biu-ai'
+  const aiAvatarSwatches = useMemo(
+    () =>
+      AI_AVATAR_THEMES.map((theme) => ({
+        theme,
+        previewUrl: buildAiAvatarDataUrl(theme.id, `${baseSeed}:${aiVariant}`),
+      })),
+    [baseSeed, aiVariant],
+  )
 
   useEffect(() => {
     if (!token) return
@@ -262,24 +270,21 @@ export function ShellSettingsAccount() {
             </button>
           </div>
           <div className="settings-avatar-swatches" role="group" aria-label="预设头像">
-            {AI_AVATAR_THEMES.map((theme) => {
-              const previewUrl = buildAiAvatarDataUrl(theme.id, `${baseSeed}:${aiVariant}`)
-              return (
-                <button
-                  key={theme.id}
-                  type="button"
-                  className={`settings-avatar-swatch${activeAiTheme === theme.id ? ' is-on' : ''}`}
-                  data-testid={`settings-avatar-theme-${theme.id}`}
-                  title={theme.label}
-                  aria-label={`选择${theme.label}头像`}
-                  aria-pressed={activeAiTheme === theme.id}
-                  disabled={savingProfile}
-                  onClick={() => saveAccountProfile({ avatar: previewUrl }, `已切换为${theme.label}头像。`)}
-                >
-                  <img src={previewUrl} alt="" />
-                </button>
-              )
-            })}
+            {aiAvatarSwatches.map(({ theme, previewUrl }) => (
+              <button
+                key={theme.id}
+                type="button"
+                className={`settings-avatar-swatch${activeAiTheme === theme.id ? ' is-on' : ''}`}
+                data-testid={`settings-avatar-theme-${theme.id}`}
+                title={theme.label}
+                aria-label={`选择${theme.label}头像`}
+                aria-pressed={activeAiTheme === theme.id}
+                disabled={savingProfile}
+                onClick={() => saveAccountProfile({ avatar: previewUrl }, `已切换为${theme.label}头像。`)}
+              >
+                <img src={previewUrl} alt="" />
+              </button>
+            ))}
           </div>
         </div>
       </div>

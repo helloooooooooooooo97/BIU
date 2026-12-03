@@ -565,24 +565,28 @@ export const ChannelComposer = memo(
         setEditorHasChips(packed.hasChips)
         scheduleCanSubmit(hasContent, live.current.attachments.length)
 
-        const el = ed.view.dom
-        const form = formRef.current
-        const wraps = form ? editorWrapsInCompactRow(form, el) : el.scrollHeight > COMPOSER_LINE_PX + 4
-        setExpanded(
-          wraps ||
-            packed.plain.includes('\n') ||
-            packed.hasChips ||
-            live.current.hasExternalChips,
-        )
+        const forcedExpanded =
+          packed.plain.includes('\n') ||
+          packed.hasChips ||
+          live.current.hasExternalChips
+        if (forcedExpanded) {
+          setExpanded(true)
+        } else {
+          const el = ed.view.dom
+          const form = formRef.current
+          const wraps = form ? editorWrapsInCompactRow(form, el) : el.scrollHeight > COMPOSER_LINE_PX + 4
+          setExpanded(wraps)
+        }
 
         if (!restoringDraftRef.current) {
           const targetChannel = activeDraftChannelRef.current ?? live.current.channelId
           if (targetChannel) {
             if (draftTimerRef.current != null) clearTimeout(draftTimerRef.current)
-            const snapshot = hasContent ? ed.getJSON() : null
             draftTimerRef.current = setTimeout(() => {
               draftTimerRef.current = null
-              if (snapshot) writeChannelDraft(targetChannel, snapshot)
+              if (!composerEditorReady(ed)) return
+              if (activeDraftChannelRef.current && activeDraftChannelRef.current !== targetChannel) return
+              if (hasContent) writeChannelDraft(targetChannel, ed.getJSON())
               else clearChannelDraft(targetChannel)
             }, DRAFT_DEBOUNCE_MS)
           }
@@ -594,7 +598,7 @@ export const ChannelComposer = memo(
 
         setMentionTrigger(readChannelMentionAtCursor(ed))
 
-        const liveKeys = collectPickKeys(ed)
+        const liveKeys = new Set(packed.refs.map((ref) => pickKey(ref)))
         for (const r of live.current.pick?.refs ?? []) {
           const key = pickKey(r)
           if (!liveKeys.has(key)) live.current.pick?.remove(key)
@@ -718,13 +722,13 @@ export const ChannelComposer = memo(
       const packed = serializeChannelComposer(editorRef.current)
       const hasContent = Boolean(packed.plain.trim()) || packed.hasChips
       scheduleCanSubmit(hasContent, attachments.length, true)
-      if (hasExternalChips) {
+      if (hasExternalChips || packed.plain.includes('\n') || packed.hasChips) {
         setExpanded(true)
       } else if (composerEditorReady(editorRef.current)) {
         const el = editorRef.current.view.dom
         const form = formRef.current
         const wraps = form ? editorWrapsInCompactRow(form, el) : el.scrollHeight > COMPOSER_LINE_PX + 4
-        setExpanded(wraps || packed.plain.includes('\n') || packed.hasChips)
+        setExpanded(wraps)
       }
     }, [attachments.length, hasExternalChips, scheduleCanSubmit])
 

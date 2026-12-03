@@ -90,6 +90,7 @@ export { COMPOSER_PASTE_PICK_CHARS }
 /** 草稿持久化：跟随 session 存 localStorage，停止输入该时长后写入。草稿内容完整保存、完整恢复，不限制长度。 */
 const DRAFT_KEY = 'chat.draft'
 const DRAFT_DEBOUNCE_MS = 300
+const MAX_DRAFT_ENTRIES = 30
 
 function readDraftMap(): Record<string, string> {
   try {
@@ -112,7 +113,14 @@ function readDraftMap(): Record<string, string> {
 function writeDraft(sessionId: string, text: string) {
   try {
     const map = readDraftMap()
+    delete map[sessionId]
     map[sessionId] = text
+    const keys = Object.keys(map)
+    if (keys.length > MAX_DRAFT_ENTRIES) {
+      for (const stale of keys.slice(0, keys.length - MAX_DRAFT_ENTRIES)) {
+        delete map[stale]
+      }
+    }
     writeStorageString(DRAFT_KEY, JSON.stringify(map))
   } catch {
     /* 忽略：localStorage 不可用则静默降级，不影响输入 */
@@ -580,9 +588,8 @@ const ChatComposerCore = memo(function ChatComposerCore({
     }
   }, [activeIndex, slash?.open, filtered.length])
 
-  const editor = useEditor({
-    immediatelyRender: false,
-    extensions: [
+  const extensions = useMemo(
+    () => [
       ...composerDocExtensions(),
       Placeholder.configure({
         placeholder: ({ editor: ed }) =>
@@ -594,6 +601,12 @@ const ChatComposerCore = memo(function ChatComposerCore({
             : 'Add a follow up',
       }),
     ],
+    [],
+  )
+
+  const editor = useEditor({
+    immediatelyRender: false,
+    extensions,
     editorProps: {
       attributes: {
         class: 'composer-tiptap',
@@ -714,20 +727,23 @@ const ChatComposerCore = memo(function ChatComposerCore({
     onUpdate: ({ editor: ed }) => {
       const packed = serializeComposer(ed)
       scheduleCanSubmit(packed.plain, live.current.picked, packed.refs.length, live.current.pendingImages.length)
-      const el = ed.view.dom
-      const form = formRef.current
-      const wraps = form ? editorWrapsInCompactRow(form, el) : el.scrollHeight > COMPOSER_LINE_PX + 4
-      setExpanded(
-        wraps ||
-          packed.plain.includes('\n') ||
-          packed.refs.length > 0 ||
-          live.current.picked.length > 0 ||
-          live.current.pendingImages.length > 0,
-      )
+      const forcedExpanded =
+        packed.plain.includes('\n') ||
+        packed.refs.length > 0 ||
+        live.current.picked.length > 0 ||
+        live.current.pendingImages.length > 0
+      if (forcedExpanded) {
+        setExpanded(true)
+      } else {
+        const el = ed.view.dom
+        const form = formRef.current
+        const wraps = form ? editorWrapsInCompactRow(form, el) : el.scrollHeight > COMPOSER_LINE_PX + 4
+        setExpanded(wraps)
+      }
       schedulePersistDraft(packed.text)
       const caret = editorCaretPlain(ed)
       setSlash(readSlashAtCursor(caret.value, caret.cursor))
-      const liveKeys = collectPickKeys(ed)
+      const liveKeys = new Set(packed.refs.map((ref) => pickKey(ref)))
       for (const ref of live.current.pick?.refs ?? []) {
         const key = pickKey(ref)
         if (!liveKeys.has(key)) live.current.pick?.remove(key)

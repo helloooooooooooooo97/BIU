@@ -10,6 +10,7 @@ import { composerEditorReady } from './composer-tiptap.ts'
 import { ChannelMentionNode } from './channel-mention-node.tsx'
 
 const CHANNEL_DRAFT_KEY = 'channel.draft'
+const MAX_CHANNEL_DRAFT_ENTRIES = 30
 
 export type ChannelMentionTrigger = {
   query: string
@@ -226,7 +227,14 @@ export function writeChannelDraft(channelId: string, doc: JSONContent) {
   if (!channelId) return
   try {
     const map = readDraftMap()
+    delete map[channelId]
     map[channelId] = doc
+    const keys = Object.keys(map)
+    if (keys.length > MAX_CHANNEL_DRAFT_ENTRIES) {
+      for (const stale of keys.slice(0, keys.length - MAX_CHANNEL_DRAFT_ENTRIES)) {
+        delete map[stale]
+      }
+    }
     writeStorageString(CHANNEL_DRAFT_KEY, JSON.stringify(map))
   } catch {
     /* ignore */
