@@ -1,56 +1,50 @@
 /** 《文明：代码》新建原生 BIU Page 节点弹窗：支持 5 类全新超标签（#产品/#设计/#开发/#测试/#项目）与 ref / multi-ref 关系直连。 */
 import { useEffect, useMemo, useState } from 'react'
 import {
-  BUILDING_STYLE_META,
+  CIV_BASE_BUILDINGS,
+  CIV_BASE_STYLES,
   CIV_COMMON_STATUS_ENUM,
-  CIV_DEFAULT_BUILDING_STYLE_BY_KIND,
   CIV_PRIORITY_ENUM,
-  TILE_COLOR_PALETTE,
-  type BuildingStyleKey,
+  resolveBaseBuildingStyle,
+  type BaseBuildingStyleKey,
   type HexCoord,
   type RdNode,
   type RdNodeKind,
   type RdPriority,
-  type TileColorKey,
 } from '../../shared/types.ts'
-import { WONDER_BUILDING_META } from '../../shared/great-people.ts'
 import { createCivNode, type CivCreateNodeResponse } from '../api.ts'
 
 const KIND_TABS: ReadonlyArray<{
   kind: RdNodeKind
+  style: BaseBuildingStyleKey
   title: string
   tag: string
   icon: string
+  color: string
   desc: string
-}> = [
-  { kind: 'domain', title: '产品', tag: '#产品', icon: '🏛️', desc: '灵感穹顶 · 产品规划与需求方案' },
-  { kind: 'incident', title: '设计', tag: '#设计', icon: '🎨', desc: '美学圣殿 · 交互与视觉设计方案' },
-  { kind: 'work_item', title: '开发', tag: '#开发', icon: '⚙️', desc: '黑客工坊 · 功能开发与缺陷修复' },
-  { kind: 'quality_gate', title: '测试', tag: '#测试', icon: '🛡️', desc: '守望灯塔 · 自动化校验与质量验收' },
-  { kind: 'milestone', title: '项目', tag: '#项目', icon: '🧭', desc: '战略指挥塔 · 阶段里程碑与统筹复盘' },
-]
+}> = CIV_BASE_STYLES.map((style) => {
+  const spec = CIV_BASE_BUILDINGS[style]
+  return {
+    kind: spec.kind,
+    style: spec.style,
+    title: spec.name,
+    tag: spec.name,
+    icon: spec.icon,
+    color: spec.color,
+    desc: `${spec.name}（${spec.tagLabel}）· ${spec.subtitle}`,
+  }
+})
 
 const TAG_TITLE_BY_KIND: Record<RdNodeKind, string> = {
-  domain: '产品',
-  incident: '设计',
-  work_item: '开发',
-  quality_gate: '测试',
-  milestone: '项目',
+  domain: '产品基地',
+  incident: '研发基地',
+  work_item: '研发基地',
+  quality_gate: '测试基地',
+  milestone: '产品基地',
 }
 
-const WONDER_STYLE_ORDER: readonly BuildingStyleKey[] = [
-  'dome',
-  'fortress',
-  'workshop',
-  'tower',
-  'academy',
-] as const
-
 const DELIVERY_TYPE_OPTIONS = ['PRD', '场景方案', '原型思路', '用户调研'] as const
-const DESIGN_TYPE_OPTIONS = ['交互方案', '视觉规范', '组件系统', '3D动效'] as const
-const REVIEW_STATUS_OPTIONS = ['待评审', '需调整', '已定稿'] as const
 const TASK_TYPE_OPTIONS = ['功能开发', '缺陷修复', '性能优化', '架构重构'] as const
-const RECORD_TYPE_OPTIONS = ['版本里程碑', '阶段快照', '复盘战报'] as const
 
 function MultiRefPicker({
   label,
@@ -121,31 +115,24 @@ export function CreateNodeModal({
   onClose: () => void
   onCreated: (message: string, res: CivCreateNodeResponse, coord?: HexCoord) => void
 }) {
-  const [kind, setKind] = useState<RdNodeKind>(initialKind)
+  const initialStyle = resolveBaseBuildingStyle(undefined, initialKind)
+  const [kind, setKind] = useState<RdNodeKind>(CIV_BASE_BUILDINGS[initialStyle].kind)
   const [collection, setCollection] = useState(defaultCollection || collections[0] || '/pages')
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
 
-  // Common Section II fields
+  // Common fields (building style & color are strictly bound to the base type)
   const [priority, setPriority] = useState<RdPriority>('P1')
   const [status, setStatus] = useState<string>('待开始')
   const [depRefs, setDepRefs] = useState<string[]>([])
-  const [buildingStyle, setBuildingStyle] = useState<BuildingStyleKey>(
-    CIV_DEFAULT_BUILDING_STYLE_BY_KIND[initialKind],
-  )
-  const [tileColorLabel, setTileColorLabel] = useState<string>('默认')
+  const buildingStyle = resolveBaseBuildingStyle(undefined, kind)
+  const buildingSpec = CIV_BASE_BUILDINGS[buildingStyle]
 
   // #产品 (domain) fields
   const [deliveryType, setDeliveryType] = useState<string>(DELIVERY_TYPE_OPTIONS[0])
   const [targetUsers, setTargetUsers] = useState('')
-  const [projectRef, setProjectRef] = useState('')
 
-  // #设计 (incident) fields
-  const [designType, setDesignType] = useState<string>(DESIGN_TYPE_OPTIONS[0])
-  const [reviewStatus, setReviewStatus] = useState<string>(REVIEW_STATUS_OPTIONS[0])
-  const [productRef, setProductRef] = useState(defaultDomainRecordId)
-
-  // #开发 (work_item) fields
+  // #研发 (work_item) fields
   const [taskType, setTaskType] = useState<string>(TASK_TYPE_OPTIONS[0])
   const [codeDir, setCodeDir] = useState('')
   const [upstreamRefs, setUpstreamRefs] = useState<string[]>(
@@ -157,35 +144,25 @@ export function CreateNodeModal({
   const [threshold, setThreshold] = useState('1500')
   const [verifyTargetRefs, setVerifyTargetRefs] = useState<string[]>([])
 
-  // #项目 (milestone) fields
-  const [recordType, setRecordType] = useState<string>(RECORD_TYPE_OPTIONS[0])
-  const [targetDate, setTargetDate] = useState('')
-  const [scopeRefs, setScopeRefs] = useState<string[]>([])
-
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
     if (defaultDomainRecordId) {
-      if (!productRef) setProductRef(defaultDomainRecordId)
       setUpstreamRefs((prev) => (prev.length === 0 ? [defaultDomainRecordId] : prev))
     }
-  }, [defaultDomainRecordId, productRef])
+  }, [defaultDomainRecordId])
 
   function handleSelectKind(nextKind: RdNodeKind) {
     setKind(nextKind)
-    setBuildingStyle(CIV_DEFAULT_BUILDING_STYLE_BY_KIND[nextKind])
   }
 
-  const productNodes = useMemo(() => existingNodes.filter((n) => n.kind === 'domain'), [existingNodes])
-  const projectNodes = useMemo(() => existingNodes.filter((n) => n.kind === 'milestone'), [existingNodes])
   const upstreamCandidates = useMemo(
-    () => existingNodes.filter((n) => n.kind === 'domain' || n.kind === 'incident'),
+    () => existingNodes.filter((n) => n.kind === 'domain'),
     [existingNodes],
   )
-  const devNodes = useMemo(() => existingNodes.filter((n) => n.kind === 'work_item'), [existingNodes])
-  const scopeCandidates = useMemo(
-    () => existingNodes.filter((n) => n.kind !== 'milestone'),
+  const devNodes = useMemo(
+    () => existingNodes.filter((n) => n.kind === 'work_item' || n.kind === 'incident'),
     [existingNodes],
   )
 
@@ -211,23 +188,15 @@ export function CreateNodeModal({
     const values: Record<string, unknown> = {
       优先级: priority,
       状态: status,
-      建筑样式: BUILDING_STYLE_META[buildingStyle].label,
+      建筑样式: buildingSpec.name,
     }
     if (depRefs.length > 0) {
       values['前置依赖'] = depRefs
-    }
-    if (tileColorLabel && tileColorLabel !== '默认') {
-      values['地块颜色'] = tileColorLabel
     }
 
     if (kind === 'domain') {
       values['交付类型'] = deliveryType
       if (targetUsers.trim()) values['目标用户'] = targetUsers.trim()
-      if (projectRef) values['所属项目'] = projectRef
-    } else if (kind === 'incident') {
-      values['设计类型'] = designType
-      values['评审状态'] = reviewStatus
-      if (productRef) values['关联产品'] = productRef
     } else if (kind === 'work_item') {
       values['任务类型'] = taskType
       if (codeDir.trim()) values['代码目录'] = codeDir.trim()
@@ -239,12 +208,6 @@ export function CreateNodeModal({
         values['指标阈值'] = tNum
       }
       if (verifyTargetRefs.length > 0) values['验证对象'] = verifyTargetRefs
-    } else if (kind === 'milestone') {
-      values['记录类型'] = recordType
-      if (targetDate.trim()) values['目标日期'] = targetDate.trim()
-      if (scopeRefs.length > 0) values['统筹范围'] = scopeRefs
-      values['完成进度'] =
-        status === '已完成' ? 100 : status === '待验收' ? 85 : status === '进行中' ? 50 : 0
     }
 
     setSubmitting(true)
@@ -293,10 +256,19 @@ export function CreateNodeModal({
               key={tab.kind}
               type="button"
               className={`civ-kind-tab ${kind === tab.kind ? 'is-active' : ''}`}
+              style={kind === tab.kind ? { borderColor: tab.color, boxShadow: `0 0 0 1px ${tab.color}44 inset` } : undefined}
               onClick={() => handleSelectKind(tab.kind)}
             >
-              <span>{tab.icon}</span>
-              <span>{tab.tag}</span>
+              <span
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: 999,
+                  background: tab.color,
+                  display: 'inline-block',
+                }}
+              />
+              <span>{tab.title}</span>
             </button>
           ))}
         </div>
@@ -388,20 +360,33 @@ export function CreateNodeModal({
             </label>
 
             <label className="civ-field">
-              <span>建筑样式（同步至标签）</span>
-              <select
-                value={buildingStyle}
-                onChange={(e) => setBuildingStyle(e.target.value as BuildingStyleKey)}
+              <span>建筑与专属色（1:1 绑定）</span>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  height: 34,
+                  padding: '0 10px',
+                  borderRadius: 8,
+                  border: `1px solid ${buildingSpec.color}66`,
+                  background: `${buildingSpec.color}18`,
+                  color: '#f8fafc',
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                }}
               >
-                {WONDER_STYLE_ORDER.map((styleKey) => {
-                  const wonder = WONDER_BUILDING_META[styleKey]
-                  return (
-                    <option key={styleKey} value={styleKey}>
-                      {wonder.wonderName}（#{wonder.professionLabel}）
-                    </option>
-                  )
-                })}
-              </select>
+                <span
+                  style={{
+                    width: 9,
+                    height: 9,
+                    borderRadius: 999,
+                    background: buildingSpec.color,
+                    boxShadow: `0 0 8px ${buildingSpec.color}`,
+                  }}
+                />
+                <span>{buildingSpec.name}</span>
+              </div>
             </label>
 
             {/* #产品 (domain) specific fields */}
@@ -425,58 +410,10 @@ export function CreateNodeModal({
                     placeholder="例如：研发团队 / 产品负责人"
                   />
                 </label>
-                <label className="civ-field civ-span-2">
-                  <span>所属项目 (ref #项目)</span>
-                  <select value={projectRef} onChange={(e) => setProjectRef(e.target.value)}>
-                    <option value="">暂不关联项目</option>
-                    {projectNodes.map((m) => (
-                      <option key={m.id} value={m.recordId}>
-                        {m.title}
-                      </option>
-                    ))}
-                  </select>
-                </label>
               </>
             ) : null}
 
-            {/* #设计 (incident) specific fields */}
-            {kind === 'incident' ? (
-              <>
-                <label className="civ-field">
-                  <span>设计类型</span>
-                  <select value={designType} onChange={(e) => setDesignType(e.target.value)}>
-                    {DESIGN_TYPE_OPTIONS.map((opt) => (
-                      <option key={opt} value={opt}>
-                        {opt}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="civ-field">
-                  <span>评审状态</span>
-                  <select value={reviewStatus} onChange={(e) => setReviewStatus(e.target.value)}>
-                    {REVIEW_STATUS_OPTIONS.map((opt) => (
-                      <option key={opt} value={opt}>
-                        {opt}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="civ-field civ-span-2">
-                  <span>关联产品 (ref #产品)</span>
-                  <select value={productRef} onChange={(e) => setProductRef(e.target.value)}>
-                    <option value="">暂不关联产品</option>
-                    {productNodes.map((d) => (
-                      <option key={d.id} value={d.recordId}>
-                        {d.title}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </>
-            ) : null}
-
-            {/* #开发 (work_item) specific fields */}
+            {/* #研发 (work_item) specific fields */}
             {kind === 'work_item' ? (
               <>
                 <label className="civ-field">
@@ -498,8 +435,8 @@ export function CreateNodeModal({
                   />
                 </label>
                 <MultiRefPicker
-                  label="关联上游 (multi-ref)"
-                  hint="选择上游 #产品 或 #设计 方案"
+                  label="关联上游产品 (multi-ref)"
+                  hint="选择上游产品基地"
                   options={upstreamCandidates}
                   selected={upstreamRefs}
                   onToggle={(id) => toggleId(upstreamRefs, id, setUpstreamRefs)}
@@ -524,37 +461,10 @@ export function CreateNodeModal({
                 </label>
                 <MultiRefPicker
                   label="验证对象 (multi-ref)"
-                  hint="选择本校验守护的 #开发 任务"
+                  hint="选择本校验守护的研发基地"
                   options={devNodes}
                   selected={verifyTargetRefs}
                   onToggle={(id) => toggleId(verifyTargetRefs, id, setVerifyTargetRefs)}
-                />
-              </>
-            ) : null}
-
-            {/* #项目 (milestone) specific fields */}
-            {kind === 'milestone' ? (
-              <>
-                <label className="civ-field">
-                  <span>记录类型</span>
-                  <select value={recordType} onChange={(e) => setRecordType(e.target.value)}>
-                    {RECORD_TYPE_OPTIONS.map((opt) => (
-                      <option key={opt} value={opt}>
-                        {opt}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="civ-field">
-                  <span>目标日期</span>
-                  <input type="date" value={targetDate} onChange={(e) => setTargetDate(e.target.value)} />
-                </label>
-                <MultiRefPicker
-                  label="统筹范围 (multi-ref)"
-                  hint="选择本阶段统筹的 #产品 / #设计 / #开发 / #测试 节点"
-                  options={scopeCandidates}
-                  selected={scopeRefs}
-                  onToggle={(id) => toggleId(scopeRefs, id, setScopeRefs)}
                 />
               </>
             ) : null}
@@ -567,35 +477,6 @@ export function CreateNodeModal({
               selected={depRefs}
               onToggle={(id) => toggleId(depRefs, id, setDepRefs)}
             />
-
-            {/* Common 地块颜色 */}
-            <div className="civ-field civ-span-2">
-              <div className="civ-field-label-row">
-                <span>地块颜色（同步至标签）</span>
-                <span className="civ-field-hint">{tileColorLabel}</span>
-              </div>
-              <div className="civ-color-swatch-row">
-                {(Object.keys(TILE_COLOR_PALETTE) as TileColorKey[]).map((key) => {
-                  const item = TILE_COLOR_PALETTE[key]
-                  const active = tileColorLabel === item.label
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      className={`civ-color-swatch ${active ? 'is-active' : ''}`}
-                      onClick={() => setTileColorLabel(item.label)}
-                      title={item.label}
-                    >
-                      <span
-                        className="civ-color-swatch-dot"
-                        style={{ background: item.hex || 'linear-gradient(135deg, #94a856 50%, #d8b65a 50%)' }}
-                      />
-                      <span>{item.label}</span>
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
 
             <label className="civ-field civ-span-2">
               <span>正文说明（可选）</span>

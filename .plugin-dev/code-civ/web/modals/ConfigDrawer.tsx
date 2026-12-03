@@ -1,56 +1,57 @@
 /** 《文明：代码》规则与编排配置抽屉：项目绑定、自动化模式、5 大职能 Agent 绑定与安全熔断阈值。 */
 import { useState } from 'react'
 import {
-  ROLE_BUILDING_STYLE,
+  CIV_BASE_BUILDINGS,
+  CIV_BASE_ROLES,
+  resolveBaseBuildingByRole,
   type AutomationMode,
   type CivAgentSummary,
   type CivConfig,
   type CivUnitRole,
 } from '../../shared/types.ts'
-import { WONDER_BUILDING_META } from '../../shared/great-people.ts'
 import { bootstrapCivTags, revealCollectionInWorkbench, saveCivConfig } from '../api.ts'
 
 const MODE_OPTIONS: Array<{ value: AutomationMode; label: string; desc: string }> = [
-  { value: 'manual', label: '手动触发', desc: '仅点击节点操作按钮或拖放专家到建筑时派发 Agent' },
+  { value: 'manual', label: '手动触发', desc: '仅点击基地操作按钮时派发 Agent' },
   { value: 'semi-auto', label: '半自动推荐', desc: '实时计算优先待办队列，并自动回写测试校验与阻塞状态' },
   { value: 'auto', label: '全自动巡航', desc: '允许系统按并发上限自动派发就绪任务与回归验收' },
 ]
 
-const CONFIG_ROLE_ORDER: readonly CivUnitRole[] = ['scout', 'fixer', 'builder', 'qa', 'chronicler'] as const
+const CONFIG_ROLE_ORDER: readonly CivUnitRole[] = CIV_BASE_ROLES
 
 const ROLE_DISPLAY_META: Record<
   CivUnitRole,
   { emoji: string; label: string; tagLabel: string; blurb: string }
 > = {
   scout: {
-    emoji: '🏛️',
-    label: '产品专家（灵感穹顶）',
+    emoji: CIV_BASE_BUILDINGS.dome.icon,
+    label: '产品基地 Agent',
     tagLabel: '#产品',
-    blurb: '负责 #产品 规划、PRD 方案与场景洞察，支持在建筑下挂载子 Page 容器。',
+    blurb: '负责产品规划、PRD 方案与需求拆解，支持在基地内挂载子 Page 容器。',
   },
   fixer: {
-    emoji: '🎨',
-    label: '设计专家（美学圣殿）',
-    tagLabel: '#设计',
-    blurb: '负责 #设计 交互方案、视觉规范、组件系统与 3D 动效评审。',
+    emoji: CIV_BASE_BUILDINGS.workshop.icon,
+    label: '研发基地 Agent',
+    tagLabel: '#研发',
+    blurb: '负责缺陷修复与阻塞解除。',
   },
   builder: {
-    emoji: '⚙️',
-    label: '开发专家（黑客工坊）',
-    tagLabel: '#开发',
-    blurb: '负责 #开发 功能实现、缺陷修复、性能优化与架构重构并流转至待验收。',
+    emoji: CIV_BASE_BUILDINGS.workshop.icon,
+    label: '研发基地 Agent',
+    tagLabel: '#研发',
+    blurb: '负责功能实现、缺陷修复、性能优化与架构重构并流转至待验收。',
   },
   qa: {
-    emoji: '🛡️',
-    label: '测试专家（守望灯塔）',
+    emoji: CIV_BASE_BUILDINGS.tower.icon,
+    label: '测试基地 Agent',
     tagLabel: '#测试',
-    blurb: '负责 #测试 自动化校验命令执行、指标阈值守卫与质量回归验收。',
+    blurb: '负责自动化校验命令执行、指标阈值守卫与质量回归验收。',
   },
   chronicler: {
-    emoji: '🧭',
-    label: '项目专家（战略指挥塔）',
-    tagLabel: '#项目',
-    blurb: '负责 #项目 版本里程碑统筹、阶段总结快照归档与复盘战报沉淀。',
+    emoji: CIV_BASE_BUILDINGS.dome.icon,
+    label: '产品基地 Agent',
+    tagLabel: '#产品',
+    blurb: '负责阶段总结快照归档与复盘沉淀。',
   },
 }
 
@@ -198,20 +199,20 @@ export function ConfigDrawer({
 
           <section className="civ-cfg-section">
             <div className="civ-cfg-head">
-              <h4>3. Agent 职能绑定（5 大职能）</h4>
+              <h4>3. Agent 职能绑定（三大基地）</h4>
             </div>
             <p className="civ-cfg-hint">未绑定具体 Agent 时，派单将自动在当前空间创建专属内部 Agent。</p>
             <div className="civ-unit-list">
               {CONFIG_ROLE_ORDER.map((role) => {
                 const display = ROLE_DISPLAY_META[role]
-                const wonder = WONDER_BUILDING_META[ROLE_BUILDING_STYLE[role]]
+                const base = resolveBaseBuildingByRole(role)
                 const binding = draft.units[role]
                 const expanded = expandedRole === role
                 return (
                   <div key={role} className="civ-unit-row">
                     <div className="civ-unit-row-top">
                       <div className="civ-unit-identity">
-                        <span className="civ-unit-dot" style={{ background: wonder.flagColor }} />
+                        <span className="civ-unit-dot" style={{ background: base.color }} />
                         <span className="civ-unit-name">
                           {display.emoji} {display.label}
                         </span>
@@ -340,16 +341,20 @@ export function ConfigDrawer({
                   onClick={handleBootstrap}
                   disabled={bootstrapping}
                 >
-                  {bootstrapping ? '校验中…' : '一键校验 5 张超标签'}
+                  {bootstrapping ? '校验中…' : '一键校验超标签'}
                 </button>
               </div>
             </div>
             <div className="civ-tag-pills-row">
-              <span>#产品 ({draft.tags.domainTagId})</span>
-              <span>#设计 ({draft.tags.incidentTagId})</span>
-              <span>#开发 ({draft.tags.workTagId})</span>
-              <span>#测试 ({draft.tags.gateTagId})</span>
-              <span>#项目 ({draft.tags.milestoneTagId})</span>
+              <span style={{ borderColor: `${CIV_BASE_BUILDINGS.dome.color}66` }}>
+                #产品 ({draft.tags.domainTagId})
+              </span>
+              <span style={{ borderColor: `${CIV_BASE_BUILDINGS.workshop.color}66` }}>
+                #研发 ({draft.tags.workTagId})
+              </span>
+              <span style={{ borderColor: `${CIV_BASE_BUILDINGS.tower.color}66` }}>
+                #测试 ({draft.tags.gateTagId})
+              </span>
             </div>
           </section>
 

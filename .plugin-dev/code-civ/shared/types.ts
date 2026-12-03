@@ -21,7 +21,107 @@ export type DistrictColorKey = 'cobalt' | 'emerald' | 'ochre' | 'plum'
 
 export type WonderStyleKey = 'obelisk' | 'temple' | 'lighthouse'
 
-export type BuildingStyleKey = 'academy' | 'workshop' | 'tower' | 'dome' | 'fortress'
+export type BuildingStyleKey = 'dome' | 'workshop' | 'tower' | 'academy' | 'fortress'
+
+/** 三大核心基地建筑样式（唯一主展示集合：产品基地 / 研发基地 / 测试基地） */
+export type BaseBuildingStyleKey = 'dome' | 'workshop' | 'tower'
+
+export const CIV_BASE_STYLES: readonly BaseBuildingStyleKey[] = ['dome', 'workshop', 'tower'] as const
+export const CIV_BASE_KINDS: readonly RdNodeKind[] = ['domain', 'work_item', 'quality_gate'] as const
+export const CIV_BASE_ROLES: readonly CivUnitRole[] = ['scout', 'builder', 'qa'] as const
+
+export type BaseBuildingSpec = {
+  style: BaseBuildingStyleKey
+  kind: RdNodeKind
+  role: CivUnitRole
+  name: string
+  shortLabel: string
+  tagLabel: string
+  icon: string
+  subtitle: string
+  /** 1:1 强绑定专属色系 */
+  color: string
+  lightColor: string
+  darkFill: string
+  borderOuter: string
+  roofColor: string
+}
+
+/** 建筑 ↔ 色彩 1:1 强绑定规范（琥珀金=产品基地，钴蓝=研发基地，青翠绿=测试基地；红色仅留给异常告警） */
+export const CIV_BASE_BUILDINGS: Record<BaseBuildingStyleKey, BaseBuildingSpec> = {
+  dome: {
+    style: 'dome',
+    kind: 'domain',
+    role: 'scout',
+    name: '产品基地',
+    shortLabel: '产品',
+    tagLabel: '#产品',
+    icon: '🏛️',
+    subtitle: '产品规划、PRD 与核心需求枢纽',
+    color: '#F5B749',
+    lightColor: '#FFE08A',
+    darkFill: '#242019',
+    borderOuter: '#7A591B',
+    roofColor: '#E8A838',
+  },
+  workshop: {
+    style: 'workshop',
+    kind: 'work_item',
+    role: 'builder',
+    name: '研发基地',
+    shortLabel: '研发',
+    tagLabel: '#研发',
+    icon: '⚙️',
+    subtitle: '功能开发、架构实现与缺陷修复',
+    color: '#4C8DFF',
+    lightColor: '#8EC0FF',
+    darkFill: '#172133',
+    borderOuter: '#1E468A',
+    roofColor: '#3B7DF5',
+  },
+  tower: {
+    style: 'tower',
+    kind: 'quality_gate',
+    role: 'qa',
+    name: '测试基地',
+    shortLabel: '测试',
+    tagLabel: '#测试',
+    icon: '🛡️',
+    subtitle: '自动化校验、质量门禁与回归验收',
+    color: '#2DD4A0',
+    lightColor: '#7EF2CC',
+    darkFill: '#152722',
+    borderOuter: '#176149',
+    roofColor: '#22B889',
+  },
+}
+
+/** 全图唯一警示色（仅用于阻塞 / 熔断 / 门禁失败等异常状态） */
+export const CIV_ALERT_COLOR = {
+  color: '#FF5468',
+  lightColor: '#FF99A6',
+  darkFill: '#2D1A1F',
+  borderOuter: '#7D202C',
+} as const
+
+/** 将任意建筑样式或节点类型归一化到三大核心基地样式 */
+export function resolveBaseBuildingStyle(
+  style?: BuildingStyleKey,
+  kind?: RdNodeKind,
+): BaseBuildingStyleKey {
+  if (style === 'dome' || style === 'academy') return 'dome'
+  if (style === 'tower') return 'tower'
+  if (style === 'workshop' || style === 'fortress') return 'workshop'
+  if (kind === 'domain' || kind === 'milestone') return 'dome'
+  if (kind === 'quality_gate') return 'tower'
+  return 'workshop'
+}
+
+export function resolveBaseBuildingByRole(role: CivUnitRole): BaseBuildingSpec {
+  if (role === 'scout' || role === 'chronicler') return CIV_BASE_BUILDINGS.dome
+  if (role === 'qa') return CIV_BASE_BUILDINGS.tower
+  return CIV_BASE_BUILDINGS.workshop
+}
 
 export type TileColorKey =
   | 'default'
@@ -130,26 +230,30 @@ export const WONDER_STYLE_BY_LABEL: Record<string, WonderStyleKey> = {
 }
 
 export const BUILDING_STYLE_META: Record<BuildingStyleKey, { label: string }> = {
-  academy: { label: '学院' },
-  workshop: { label: '工坊' },
-  tower: { label: '塔楼' },
-  dome: { label: '穹顶' },
-  fortress: { label: '堡垒' },
+  dome: { label: '产品基地' },
+  workshop: { label: '研发基地' },
+  tower: { label: '测试基地' },
+  academy: { label: '产品基地' },
+  fortress: { label: '研发基地' },
 }
 
-export const BUILDING_STYLE_LABELS = ['学院', '工坊', '塔楼', '穹顶', '堡垒'] as const
+export const BUILDING_STYLE_LABELS = ['产品基地', '研发基地', '测试基地'] as const
 
 export const BUILDING_STYLE_BY_LABEL: Record<string, BuildingStyleKey> = {
-  学院: 'academy',
-  工坊: 'workshop',
-  塔楼: 'tower',
+  产品基地: 'dome',
+  研发基地: 'workshop',
+  测试基地: 'tower',
+  // Legacy labels normalized cleanly onto the 3 bases
   穹顶: 'dome',
-  堡垒: 'fortress',
-  academy: 'academy',
+  学院: 'dome',
+  工坊: 'workshop',
+  堡垒: 'workshop',
+  塔楼: 'tower',
+  academy: 'dome',
   workshop: 'workshop',
   tower: 'tower',
   dome: 'dome',
-  fortress: 'fortress',
+  fortress: 'workshop',
 }
 
 export const TILE_COLOR_PALETTE: Record<TileColorKey, { label: string; hex: string }> = {
@@ -224,10 +328,10 @@ export const CIV_PRIORITY_ENUM = ['P0', 'P1', 'P2'] as const
 
 export const CIV_DEFAULT_BUILDING_STYLE_BY_KIND: Record<RdNodeKind, BuildingStyleKey> = {
   domain: 'dome',
-  incident: 'fortress',
+  incident: 'workshop',
   work_item: 'workshop',
   quality_gate: 'tower',
-  milestone: 'academy',
+  milestone: 'dome',
 }
 
 export const DEFAULT_WORK_STATES = {
@@ -268,10 +372,10 @@ export const CIV_TAG_TEMPLATES: CivTagTemplate[] = [
     slot: 'domain',
     id: CIV_TAG_IDS.domain,
     title: '产品',
-    description: '硅谷沙盘超标签 — #产品（灵感穹顶）：PRD、场景方案、原型思路与用户调研，支持挂载子 Page 容器。',
+    description: '研发沙盘超标签 — #产品（产品基地）：PRD、场景方案、原型思路与用户调研，支持挂载子 Page 容器。',
     defaultBuildingStyle: 'dome',
     fields: [
-      ...makeCommonTagFields('穹顶'),
+      ...makeCommonTagFields('产品基地'),
       { key: '交付类型', type: 'select', enum: ['PRD', '场景方案', '原型思路', '用户调研'], example: 'PRD' },
       { key: '目标用户', type: 'string', example: '研发团队 / 终端用户' },
       { key: '核心价值', type: 'string', example: '提升协作效率与可视化观测能力' },
@@ -281,11 +385,11 @@ export const CIV_TAG_TEMPLATES: CivTagTemplate[] = [
   {
     slot: 'incident',
     id: CIV_TAG_IDS.incident,
-    title: '设计',
-    description: '硅谷沙盘超标签 — #设计（美学圣殿）：交互方案、视觉规范、组件系统与 3D 动效，支持挂载子 Page 容器。',
-    defaultBuildingStyle: 'fortress',
+    title: '缺陷',
+    description: '研发沙盘超标签 — #缺陷（研发基地）：缺陷排查与阻塞故障跟踪。',
+    defaultBuildingStyle: 'workshop',
     fields: [
-      ...makeCommonTagFields('堡垒'),
+      ...makeCommonTagFields('研发基地'),
       { key: '设计类型', type: 'select', enum: ['交互方案', '视觉规范', '组件系统', '3D动效'], example: '交互方案' },
       { key: '评审状态', type: 'select', enum: ['待评审', '需调整', '已定稿'], example: '待评审' },
       { key: '关联产品', type: 'ref', collection: '/pages', description: '关联 #产品 Page recordId' },
@@ -294,43 +398,43 @@ export const CIV_TAG_TEMPLATES: CivTagTemplate[] = [
   {
     slot: 'work_item',
     id: CIV_TAG_IDS.work_item,
-    title: '开发',
-    description: '硅谷沙盘超标签 — #开发（黑客工坊）：功能开发、缺陷修复、性能优化与架构重构，支持挂载子 Page 容器。',
+    title: '研发',
+    description: '研发沙盘超标签 — #研发（研发基地）：功能开发、缺陷修复、性能优化与架构重构，支持挂载子 Page 容器。',
     defaultBuildingStyle: 'workshop',
     fields: [
-      ...makeCommonTagFields('工坊'),
+      ...makeCommonTagFields('研发基地'),
       { key: '任务类型', type: 'select', enum: ['功能开发', '缺陷修复', '性能优化', '架构重构'], example: '功能开发' },
       { key: '代码目录', type: 'string', example: 'packages/core-renderer' },
       { key: 'PR链接', type: 'url' },
-      { key: '关联上游', type: 'multi-ref', collection: '/pages', description: '关联上游 #产品 或 #设计 Page recordId' },
+      { key: '关联上游', type: 'multi-ref', collection: '/pages', description: '关联上游 #产品 Page recordId' },
     ],
   },
   {
     slot: 'quality_gate',
     id: CIV_TAG_IDS.quality_gate,
     title: '测试',
-    description: '硅谷沙盘超标签 — #测试（守望灯塔）：自动化校验命令、门禁阈值与质量守护，支持 civ_run_gate 一键执行。',
+    description: '研发沙盘超标签 — #测试（测试基地）：自动化校验命令、门禁阈值与质量守护，支持 civ_run_gate 一键执行。',
     defaultBuildingStyle: 'tower',
     fields: [
-      ...makeCommonTagFields('塔楼'),
+      ...makeCommonTagFields('测试基地'),
       { key: '校验命令', type: 'string', example: 'npm test', description: '支持 civ_run_gate 一键执行' },
       { key: '指标阈值', type: 'number', example: 1500 },
       { key: '最新结果', type: 'select', enum: ['未运行', '通过', '失败'], example: '未运行' },
-      { key: '验证对象', type: 'multi-ref', collection: '/pages', description: '验证的 #开发 Page recordId 列表' },
+      { key: '验证对象', type: 'multi-ref', collection: '/pages', description: '验证的 #研发 Page recordId 列表' },
     ],
   },
   {
     slot: 'milestone',
     id: CIV_TAG_IDS.milestone,
     title: '项目',
-    description: '硅谷沙盘超标签 — #项目（战略指挥塔）：版本里程碑、阶段快照与复盘战报，统筹全链路交付进度。',
-    defaultBuildingStyle: 'academy',
+    description: '研发沙盘超标签 — #项目（产品基地）：版本里程碑、阶段快照与复盘战报，统筹全链路交付进度。',
+    defaultBuildingStyle: 'dome',
     fields: [
-      ...makeCommonTagFields('学院'),
+      ...makeCommonTagFields('产品基地'),
       { key: '记录类型', type: 'select', enum: ['版本里程碑', '阶段快照', '复盘战报'], example: '版本里程碑' },
       { key: '目标日期', type: 'datetime' },
       { key: '完成进度', type: 'number', example: 0 },
-      { key: '统筹范围', type: 'multi-ref', collection: '/pages', description: '统筹关联的 #产品/#设计/#开发/#测试 Page recordId 列表' },
+      { key: '统筹范围', type: 'multi-ref', collection: '/pages', description: '统筹关联的 #产品/#研发/#测试 Page recordId 列表' },
     ],
   },
 ]
@@ -438,11 +542,11 @@ export const BUILDING_STYLE_ROLE: Record<BuildingStyleKey, CivUnitRole> = {
 }
 
 export const ROLE_MOTIF_COLOR: Record<CivUnitRole, { primary: string; light: string; glow: string }> = {
-  builder: { primary: '#2E629C', light: '#3B82F6', glow: '#78B0F0' },
-  fixer: { primary: '#E06D53', light: '#EE866E', glow: '#F7A994' },
-  qa: { primary: '#2C557E', light: '#3BA676', glow: '#6CE0A4' },
-  scout: { primary: '#D7DDE2', light: '#E5BE5C', glow: '#F6DE8D' },
-  chronicler: { primary: '#684592', light: '#8B5CF6', glow: '#B28AE3' },
+  scout: { primary: '#E8A838', light: '#F5B749', glow: '#FFE08A' },
+  builder: { primary: '#3B7DF5', light: '#4C8DFF', glow: '#8EC0FF' },
+  fixer: { primary: '#3B7DF5', light: '#4C8DFF', glow: '#8EC0FF' },
+  qa: { primary: '#22B889', light: '#2DD4A0', glow: '#7EF2CC' },
+  chronicler: { primary: '#E8A838', light: '#F5B749', glow: '#FFE08A' },
 }
 
 export type CivUnitBinding = {
