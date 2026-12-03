@@ -83,8 +83,10 @@ test('migrateLegacyPageDir can move between workspace roots', () => {
 test('dataPath(file) stays inside the active workspace', () => {
   const prevHome = process.env.BIU_HOME
   const prevProfile = process.env.BIU_PROFILE
+  const prevUserProfile = process.env.BIU_USER_PROFILE_PATH
   delete process.env.BIU_HOME
   delete process.env.BIU_PROFILE
+  delete process.env.BIU_USER_PROFILE_PATH
   const home = mkdtempSync(join(tmpdir(), 'biu-scope-'))
   const other = mkdtempSync(join(tmpdir(), 'biu-other-'))
   try {
@@ -103,6 +105,43 @@ test('dataPath(file) stays inside the active workspace', () => {
     else process.env.BIU_HOME = prevHome
     if (prevProfile === undefined) delete process.env.BIU_PROFILE
     else process.env.BIU_PROFILE = prevProfile
+    if (prevUserProfile === undefined) delete process.env.BIU_USER_PROFILE_PATH
+    else process.env.BIU_USER_PROFILE_PATH = prevUserProfile
+  }
+})
+
+test('profilePath prefers BIU_USER_PROFILE_PATH and ignores HostProfile values in BIU_PROFILE', () => {
+  const prevProfile = process.env.BIU_PROFILE
+  const prevUserProfile = process.env.BIU_USER_PROFILE_PATH
+  const root = mkdtempSync(join(tmpdir(), 'biu-profile-path-'))
+  try {
+    const fallback = join(root, DATA_DIR_NAME, 'profile.json')
+
+    // HostProfile tokens must NOT be treated as file paths
+    delete process.env.BIU_USER_PROFILE_PATH
+    for (const token of ['desktop', 'cloud-api', 'cloud-worker', 'all', ' Cloud-API ']) {
+      process.env.BIU_PROFILE = token
+      assert.equal(profilePath(root), fallback, `BIU_PROFILE=${token} should fall back to default profile.json`)
+    }
+
+    // Legacy file path in BIU_PROFILE remains supported when BIU_USER_PROFILE_PATH is unset
+    const legacyFile = join(root, 'legacy-profile.json')
+    process.env.BIU_PROFILE = legacyFile
+    assert.equal(profilePath(root), legacyFile)
+
+    // BIU_USER_PROFILE_PATH takes precedence over BIU_PROFILE
+    const explicitFile = join(root, 'explicit-profile.json')
+    process.env.BIU_USER_PROFILE_PATH = explicitFile
+    process.env.BIU_PROFILE = legacyFile
+    assert.equal(profilePath(root), explicitFile)
+
+    process.env.BIU_PROFILE = 'cloud-api'
+    assert.equal(profilePath(root), explicitFile)
+  } finally {
+    if (prevProfile === undefined) delete process.env.BIU_PROFILE
+    else process.env.BIU_PROFILE = prevProfile
+    if (prevUserProfile === undefined) delete process.env.BIU_USER_PROFILE_PATH
+    else process.env.BIU_USER_PROFILE_PATH = prevUserProfile
   }
 })
 

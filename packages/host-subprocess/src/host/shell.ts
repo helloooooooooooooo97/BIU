@@ -2,6 +2,7 @@ import { Service, type Context } from 'cordis'
 import type { SpawnResult } from '@biu/host-subprocess'
 import { posixShellArgv, describeHostRuntime, hostShellKind } from '@biu/host-subprocess'
 import { currentSessionId } from '@biu/host-sessions/scope'
+import { resolveExecutionRoot } from '@biu/host-plugin-loader/cloud-folders'
 import { dataHome } from '@biu/host-plugin-loader/data-dir'
 import {
   extractImagePathCandidates,
@@ -53,7 +54,7 @@ export class ShellService extends Service {
 }
 
 export const name = 'shell'
-export const inject = ['subprocess', 'tools', 'fs']
+export const inject = ['subprocess', 'tools']
 
 export function apply(ctx: Context) {
   const shell = new ShellService(ctx)
@@ -91,7 +92,7 @@ export function apply(ctx: Context) {
       const sessionId = currentSessionId()
       if (!sessionId) return base
 
-      const workspaceRoot = ctx.fs.effectiveRoot()
+      const workspaceRoot = resolveExecutionRoot(ctx)
       const mapVirtualPath = (p: string) =>
         p === '/workspace' ? workspaceRoot : p.startsWith('/workspace/') ? p.slice('/workspace/'.length) : p
       const candidates = [

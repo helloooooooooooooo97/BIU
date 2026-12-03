@@ -10,19 +10,24 @@ import {
 
 const savedEnv = {
   BIU_ONLINE: process.env.BIU_ONLINE,
+  BIU_PROFILE: process.env.BIU_PROFILE,
   BIU_ALLOW_UNSAFE_SANDBOX: process.env.BIU_ALLOW_UNSAFE_SANDBOX,
 }
 
 afterEach(() => {
   if (savedEnv.BIU_ONLINE === undefined) delete process.env.BIU_ONLINE
   else process.env.BIU_ONLINE = savedEnv.BIU_ONLINE
+  if (savedEnv.BIU_PROFILE === undefined) delete process.env.BIU_PROFILE
+  else process.env.BIU_PROFILE = savedEnv.BIU_PROFILE
   if (savedEnv.BIU_ALLOW_UNSAFE_SANDBOX === undefined) delete process.env.BIU_ALLOW_UNSAFE_SANDBOX
   else process.env.BIU_ALLOW_UNSAFE_SANDBOX = savedEnv.BIU_ALLOW_UNSAFE_SANDBOX
 })
 
 test('getRuntimePolicy derives consistent host capabilities for cloud and desktop modes', () => {
   const cloud = getRuntimePolicy(true)
+  assert.equal(cloud.profile, 'cloud-api')
   assert.equal(cloud.hostMode, 'cloud')
+  assert.equal(cloud.acceptsHttpTraffic, true)
   assert.equal(cloud.authzMode, 'rbac')
   assert.equal(cloud.acceptsUserApiKeys, true)
   assert.equal(cloud.encryptSecretsAtRest, true)
@@ -37,7 +42,9 @@ test('getRuntimePolicy derives consistent host capabilities for cloud and deskto
   assert.equal(cloud.allowWorkspaceInvites, true)
 
   const desktop = getRuntimePolicy(false)
+  assert.equal(desktop.profile, 'desktop')
   assert.equal(desktop.hostMode, 'desktop')
+  assert.equal(desktop.acceptsHttpTraffic, true)
   assert.equal(desktop.authzMode, 'local-allow-all')
   assert.equal(desktop.acceptsUserApiKeys, true)
   assert.equal(desktop.encryptSecretsAtRest, false)
@@ -50,6 +57,64 @@ test('getRuntimePolicy derives consistent host capabilities for cloud and deskto
   assert.equal(desktop.isolateWorkspaceDirs, false)
   assert.equal(desktop.enforceTenantQuotas, false)
   assert.equal(desktop.allowWorkspaceInvites, false)
+})
+
+test('getRuntimePolicy resolves HostProfile matrix and supports capability overrides', () => {
+  delete process.env.BIU_ONLINE
+  process.env.BIU_PROFILE = 'cloud-worker'
+  const worker = getRuntimePolicy()
+  assert.equal(worker.profile, 'cloud-worker')
+  assert.equal(worker.hostMode, 'cloud')
+  assert.equal(worker.acceptsHttpTraffic, false)
+  assert.equal(worker.authzMode, 'rbac')
+  assert.equal(worker.sandboxPolicy, 'required')
+  assert.equal(worker.allowHostProcess, false)
+  assert.equal(worker.isolateWorkspaceDirs, true)
+
+  process.env.BIU_PROFILE = 'cloud-api'
+  const api = getRuntimePolicy()
+  assert.equal(api.profile, 'cloud-api')
+  assert.equal(api.hostMode, 'cloud')
+  assert.equal(api.acceptsHttpTraffic, true)
+  assert.equal(api.sandboxPolicy, 'required')
+
+  process.env.BIU_PROFILE = 'desktop'
+  process.env.BIU_ONLINE = '1'
+  const forcedDesktop = getRuntimePolicy()
+  assert.equal(forcedDesktop.profile, 'desktop')
+  assert.equal(forcedDesktop.hostMode, 'desktop')
+  assert.equal(forcedDesktop.acceptsHttpTraffic, true)
+  assert.equal(forcedDesktop.allowHostProcess, true)
+
+  // 'all' falls back to BIU_ONLINE
+  process.env.BIU_PROFILE = 'all'
+  process.env.BIU_ONLINE = '1'
+  const allOnline = getRuntimePolicy()
+  assert.equal(allOnline.profile, 'cloud-api')
+  assert.equal(allOnline.hostMode, 'cloud')
+  assert.equal(allOnline.acceptsHttpTraffic, true)
+
+  process.env.BIU_ONLINE = '0'
+  const allOffline = getRuntimePolicy()
+  assert.equal(allOffline.profile, 'desktop')
+  assert.equal(allOffline.hostMode, 'desktop')
+  assert.equal(allOffline.acceptsHttpTraffic, true)
+
+  // Explicit options + overrides
+  const selfHosted = getRuntimePolicy({
+    profile: 'cloud-api',
+    overrides: { allowHostProcess: true, enforceTenantQuotas: false },
+  })
+  assert.equal(selfHosted.profile, 'cloud-api')
+  assert.equal(selfHosted.hostMode, 'cloud')
+  assert.equal(selfHosted.acceptsHttpTraffic, true)
+  assert.equal(selfHosted.allowHostProcess, true)
+  assert.equal(selfHosted.enforceTenantQuotas, false)
+  assert.equal(selfHosted.isolateWorkspaceDirs, true)
+
+  const workerFromOptions = getRuntimePolicy({ profile: 'cloud-worker' })
+  assert.equal(workerFromOptions.profile, 'cloud-worker')
+  assert.equal(workerFromOptions.acceptsHttpTraffic, false)
 })
 
 test('resolveScopedWorkspaceId refuses implicit activeWorkspaceId fallback in cloud mode', async () => {

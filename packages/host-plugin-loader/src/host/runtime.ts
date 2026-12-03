@@ -1,13 +1,19 @@
 import type { Context } from 'cordis'
 import { currentRequestWorkspaceId, isOnlineRuntime } from './data-dir.ts'
+import { resolveHostProfile, type ConcreteHostProfile, type HostProfile } from './plugin-loader.ts'
 import { getAccountPort, type AccountServicePort } from './ports.ts'
 
+export type { HostProfile, ConcreteHostProfile }
 export type HostMode = 'cloud' | 'desktop'
 export type AuthzMode = 'rbac' | 'local-allow-all'
 export type SandboxPolicy = 'required' | 'off'
 
 export interface RuntimePolicy {
+  /** Resolved deployment profile driving this policy matrix. */
+  profile: HostProfile
   hostMode: HostMode
+  /** Whether this host process accepts inbound HTTP/WS traffic (false for headless cloud-worker). */
+  acceptsHttpTraffic: boolean
   /** Whether RBAC / workspace membership / builtin plugin guards are enforced. */
   authzMode: AuthzMode
   /** Whether users may submit/store their own LLM API keys on this host. */
@@ -34,43 +40,67 @@ export interface RuntimePolicy {
   allowWorkspaceInvites: boolean
 }
 
+export interface RuntimePolicyOptions {
+  profile?: HostProfile
+  overrides?: Partial<RuntimePolicy>
+}
+
 /**
- * Unified runtime policy derived from the host deployment mode.
- * Business plugins should query capabilities here instead of branching on BIU_ONLINE directly.
+ * Unified runtime policy derived from the host deployment profile.
+ * Business plugins should query capabilities here instead of branching on BIU_ONLINE / BIU_PROFILE directly.
  */
-export function getRuntimePolicy(online = isOnlineRuntime()): RuntimePolicy {
-  if (online) {
-    return {
-      hostMode: 'cloud',
-      authzMode: 'rbac',
-      acceptsUserApiKeys: true,
-      encryptSecretsAtRest: true,
-      allowCloudLinking: false,
-      sandboxPolicy: 'required',
-      allowImplicitActiveWorkspace: false,
-      allowHostProcess: false,
-      allowHostPluginCode: false,
-      allowHostPathBinding: false,
-      isolateWorkspaceDirs: true,
-      enforceTenantQuotas: true,
-      allowWorkspaceInvites: true,
-    }
+export function getRuntimePolicy(input?: boolean | RuntimePolicyOptions): RuntimePolicy {
+  let rawProfile: HostProfile
+  let overrides: Partial<RuntimePolicy> | undefined
+
+  if (typeof input === 'boolean') {
+    rawProfile = input ? 'cloud-api' : 'desktop'
+  } else {
+    rawProfile = input?.profile ?? resolveHostProfile()
+    overrides = input?.overrides
   }
-  return {
-    hostMode: 'desktop',
-    authzMode: 'local-allow-all',
-    acceptsUserApiKeys: true,
-    encryptSecretsAtRest: false,
-    allowCloudLinking: true,
-    sandboxPolicy: 'off',
-    allowImplicitActiveWorkspace: true,
-    allowHostProcess: true,
-    allowHostPluginCode: true,
-    allowHostPathBinding: true,
-    isolateWorkspaceDirs: false,
-    enforceTenantQuotas: false,
-    allowWorkspaceInvites: false,
-  }
+
+  const effectiveProfile: ConcreteHostProfile =
+    rawProfile === 'all' ? (isOnlineRuntime() ? 'cloud-api' : 'desktop') : rawProfile
+
+  const base: RuntimePolicy =
+    effectiveProfile === 'desktop'
+      ? {
+          profile: 'desktop',
+          hostMode: 'desktop',
+          acceptsHttpTraffic: true,
+          authzMode: 'local-allow-all',
+          acceptsUserApiKeys: true,
+          encryptSecretsAtRest: false,
+          allowCloudLinking: true,
+          sandboxPolicy: 'off',
+          allowImplicitActiveWorkspace: true,
+          allowHostProcess: true,
+          allowHostPluginCode: true,
+          allowHostPathBinding: true,
+          isolateWorkspaceDirs: false,
+          enforceTenantQuotas: false,
+          allowWorkspaceInvites: false,
+        }
+      : {
+          profile: effectiveProfile,
+          hostMode: 'cloud',
+          acceptsHttpTraffic: effectiveProfile !== 'cloud-worker',
+          authzMode: 'rbac',
+          acceptsUserApiKeys: true,
+          encryptSecretsAtRest: true,
+          allowCloudLinking: false,
+          sandboxPolicy: 'required',
+          allowImplicitActiveWorkspace: false,
+          allowHostProcess: false,
+          allowHostPluginCode: false,
+          allowHostPathBinding: false,
+          isolateWorkspaceDirs: true,
+          enforceTenantQuotas: true,
+          allowWorkspaceInvites: true,
+        }
+
+  return overrides ? { ...base, ...overrides } : base
 }
 
 function accountServiceOf(ctx: Context): AccountServicePort | undefined {

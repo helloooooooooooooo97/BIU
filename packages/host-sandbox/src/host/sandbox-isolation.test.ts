@@ -232,3 +232,66 @@ test('ConcurrencyLimiter caps simultaneous sandbox executions', async () => {
   assert.equal(peak, 3)
   assert.equal(active, 0)
 })
+
+test('sandbox, subprocess, and shell boot and run in cloud-api/cloud-worker without fs service', async () => {
+  const prevProfile = process.env.BIU_PROFILE
+  const prevOnline = process.env.BIU_ONLINE
+  const prevHome = process.env.BIU_HOME
+  const prevDriver = process.env.BIU_SANDBOX_DRIVER
+  const prevUnsafe = process.env.BIU_ALLOW_UNSAFE_SANDBOX
+  const tempHome = mkdtempSync(join(tmpdir(), 'biu-cloud-nofs-'))
+  delete process.env.BIU_ONLINE
+  process.env.BIU_PROFILE = 'cloud-worker'
+  process.env.BIU_HOME = tempHome
+  process.env.BIU_SANDBOX_DRIVER = 'env-only'
+  process.env.BIU_ALLOW_UNSAFE_SANDBOX = '1'
+  try {
+    const ctx = new Context()
+    await ctx.plugin(tools)
+    await ctx.plugin(sessionStore, { driver: 'memory' })
+    await ctx.plugin(sessions)
+    // Intentionally do NOT mount `fs` (desktop-only in cordis.plugins.json)
+    await ctx.plugin(sandbox)
+    await ctx.plugin(subprocess)
+    await ctx.plugin(shell)
+
+    const withTenant = <T,>(wsId: string, accountId: string, fn: () => T) =>
+      runWithRequestWorkspace(wsId, () => runWithAccount(accountId, fn))
+
+    // Sandbox + bash execute immediately inside per-tenant cloud work root
+    const res = (await withTenant('ws-cloud', 'acct-cloud', () =>
+      ctx.tools.invoke('bash', { command: 'pwd' }),
+    )) as { code: number | null; stdout: string }
+    assert.equal(res.code, 0)
+    assert.ok(
+      res.stdout.trim().endsWith(join('workspaces', 'ws-cloud', 'users', 'acct-cloud', 'work')),
+      `unexpected pwd: ${res.stdout}`,
+    )
+
+    // Bound cloud project subfolder is also respected without fs mounted
+    const rec = await ctx.sessions.create()
+    await withTenant('ws-cloud', 'acct-cloud', () =>
+      ctx.sessions.setProject(rec.id, { path: '/workspace/worker-proj', create: true }),
+    )
+    const projRes = (await withTenant('ws-cloud', 'acct-cloud', () =>
+      runWithSession(rec.id, () => ctx.tools.invoke('bash', { command: 'pwd' })),
+    )) as { code: number | null; stdout: string }
+    assert.equal(projRes.code, 0)
+    assert.ok(
+      projRes.stdout.trim().endsWith(join('workspaces', 'ws-cloud', 'users', 'acct-cloud', 'work', 'worker-proj')),
+      `unexpected project pwd: ${projRes.stdout}`,
+    )
+  } finally {
+    if (prevProfile === undefined) delete process.env.BIU_PROFILE
+    else process.env.BIU_PROFILE = prevProfile
+    if (prevOnline === undefined) delete process.env.BIU_ONLINE
+    else process.env.BIU_ONLINE = prevOnline
+    if (prevHome === undefined) delete process.env.BIU_HOME
+    else process.env.BIU_HOME = prevHome
+    if (prevDriver === undefined) delete process.env.BIU_SANDBOX_DRIVER
+    else process.env.BIU_SANDBOX_DRIVER = prevDriver
+    if (prevUnsafe === undefined) delete process.env.BIU_ALLOW_UNSAFE_SANDBOX
+    else process.env.BIU_ALLOW_UNSAFE_SANDBOX = prevUnsafe
+    rmSync(tempHome, { recursive: true, force: true })
+  }
+})
