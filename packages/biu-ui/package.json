@@ -27,6 +27,7 @@
     "./confirm-dialog": "./src/confirm-dialog.tsx",
     "./render-boundary": "./src/render-boundary.tsx",
     "./api-client": "./src/api-client.ts",
+    "./typed-api": "./src/typed-api.ts",
     "./cache": "./src/cache.ts",
     "./workspace-transport": "./src/workspace-transport.ts",
     "./app-events": "./src/app-events.ts",
@@ -49,6 +50,7 @@
     "react": "^19.1.1"
   },
   "dependencies": {
+    "@biu/types": "0.1.0",
     "@radix-ui/react-dismissable-layer": "^1.1.19",
     "@radix-ui/react-popover": "^1.1.6",
     "class-variance-authority": "^0.7.1",

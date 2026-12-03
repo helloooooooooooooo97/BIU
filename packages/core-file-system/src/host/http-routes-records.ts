@@ -4,6 +4,8 @@ import {
   currentRequestWorkspaceId,
 } from '@biu/host-plugin-loader/data-dir'
 import { getAccountService } from '@biu/host-account'
+import { parseContractBody, sendValidationError } from '@biu/host-http/contract-route'
+import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import { getToolsPort } from '@biu/host-plugin-loader/ports'
 import { asPublicProfileAsync, writeWorkspaceProfileAsync } from './workspace-profile.ts'
@@ -242,24 +244,18 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
   }
 
   ctx.http.route('POST', '/api/db/grouped-list', async (route) => {
-    await sendDatabaseRoute(route, async () => {
-      const body = (await route.json()) as {
-        path?: string
-        q?: string
-        sort?: string
-        dir?: string
-        sorts?: Array<{ field: string; dir: 'asc' | 'desc' }>
-        columns?: string[]
-        includeSchema?: boolean
-        groups?: Array<{
-          key: string
-          filter?: Record<string, unknown>
-          limit?: number
-          offset?: number
-        }>
+    try {
+      const parsed = parseContractBody(FSDB_CONTRACTS.groupedList, await route.json())
+      if (!parsed.ok) {
+        sendValidationError(route, parsed.issues)
+        return
       }
-      return runGroupedList(String(body?.path ?? '/'), body ?? {})
-    })
+      const body = parsed.data
+      route.send(200, await runGroupedList(String(body.path ?? '/'), body))
+    } catch (error) {
+      const failure = databaseHttpFailure(error)
+      route.send(failure.status, failure.body)
+    }
   })
 
   ctx.http.route('POST', '/api/db/view-bootstrap', async (route) => {
@@ -440,26 +436,22 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
   ctx.http.route('POST', '/api/db/content', async (route) => {
     await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
       try {
-        const body = (await route.json()) as {
-          path?: string
-          value?: unknown
-          doc?: unknown
-          baseDoc?: unknown
-          patch?: unknown
-          version?: unknown
-          force?: unknown
-          compact?: unknown
+        const parsed = parseContractBody(FSDB_CONTRACTS.writeContent, await route.json())
+        if (!parsed.ok) {
+          sendValidationError(route, parsed.issues)
+          return
         }
-        const path = String(body?.path ?? '')
-        const version = typeof body?.version === 'number' && Number.isInteger(body.version) ? body.version : undefined
+        const body = parsed.data
+        const path = String(body.path ?? '')
+        const version = typeof body.version === 'number' && Number.isInteger(body.version) ? body.version : undefined
         route.send(
           200,
-          await db.writeContent(path, body?.value, version, {
-            doc: body?.doc,
-            baseDoc: body?.baseDoc,
-            patch: body?.patch,
-            force: body?.force === true,
-            compact: body?.compact === true,
+          await db.writeContent(path, body.value, version, {
+            doc: body.doc,
+            baseDoc: body.baseDoc,
+            patch: body.patch,
+            force: body.force === true,
+            compact: body.compact === true,
           }),
         )
       } catch (error) {
@@ -545,8 +537,12 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
   ctx.http.route('POST', '/api/db/update', async (route) => {
     await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
       try {
-        const body = (await route.json()) as { path?: string; content?: unknown }
-        route.send(200, await db.update(String(body?.path ?? ''), body?.content))
+        const parsed = parseContractBody(FSDB_CONTRACTS.update, await route.json())
+        if (!parsed.ok) {
+          sendValidationError(route, parsed.issues)
+          return
+        }
+        route.send(200, await db.update(String(parsed.data.path ?? ''), parsed.data.content))
       } catch (error) {
         route.send(400, { error: String(error) })
       }
@@ -583,31 +579,23 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
   ctx.http.route('POST', '/api/db/batch-update', async (route) => {
     await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
       try {
-        const body = (await route.json()) as {
-          path?: string
-          ids?: string[]
-          viewId?: string
-          view_id?: string
-          filter?: Record<string, unknown>
-          q?: string
-          fields?: Record<string, unknown>
-          updates?: Array<{ id: string; fields: Record<string, unknown> }>
-          dryRun?: boolean
-          dry_run?: boolean
-          maxRecords?: number
-          max_records?: number
+        const parsed = parseContractBody(FSDB_CONTRACTS.batchUpdate, await route.json())
+        if (!parsed.ok) {
+          sendValidationError(route, parsed.issues)
+          return
         }
+        const body = parsed.data
         route.send(
           200,
-          await db.batchUpdate(String(body?.path ?? ''), {
-            ids: body?.ids,
-            viewId: body?.viewId ?? body?.view_id,
-            filter: body?.filter,
-            q: body?.q,
-            fields: body?.fields,
-            updates: body?.updates,
-            dryRun: body?.dryRun ?? body?.dry_run,
-            maxRecords: body?.maxRecords ?? body?.max_records,
+          await db.batchUpdate(String(body.path ?? ''), {
+            ids: body.ids,
+            viewId: body.viewId ?? body.view_id,
+            filter: body.filter,
+            q: body.q,
+            fields: body.fields,
+            updates: body.updates,
+            dryRun: body.dryRun ?? body.dry_run,
+            maxRecords: body.maxRecords ?? body.max_records,
           }),
         )
       } catch (error) {
@@ -619,15 +607,15 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
   ctx.http.route('POST', '/api/db/create', async (route) => {
     await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
       try {
-        const body = (await route.json()) as {
-          path?: string
-          records?: unknown
-          content?: unknown
-          scope?: 'personal' | 'workspace' | 'shared' | 'local'
+        const parsed = parseContractBody(FSDB_CONTRACTS.create, await route.json())
+        if (!parsed.ok) {
+          sendValidationError(route, parsed.issues)
+          return
         }
+        const body = parsed.data
         const scope =
-          body?.scope === 'workspace' ? 'workspace' : body?.scope === 'shared' ? 'shared' : body?.scope === 'local' ? 'local' : 'personal'
-        const created = await db.create(String(body?.path ?? ''), body?.records ?? body?.content, {
+          body.scope === 'workspace' ? 'workspace' : body.scope === 'shared' ? 'shared' : body.scope === 'local' ? 'local' : 'personal'
+        const created = await db.create(String(body.path ?? ''), body.records ?? body.content, {
           scope: activeDataLocation() === 'device' && scope !== 'shared' ? 'local' : scope,
         })
         route.send(200, created)
@@ -640,17 +628,18 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
   ctx.http.route('POST', '/api/db/duplicate', async (route) => {
     await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
       try {
-        const body = (await route.json()) as {
-          path?: string
-          scope?: 'personal' | 'workspace' | 'local'
-          title?: string
+        const parsed = parseContractBody(FSDB_CONTRACTS.duplicate, await route.json())
+        if (!parsed.ok) {
+          sendValidationError(route, parsed.issues)
+          return
         }
+        const body = parsed.data
         const requestedScope =
-          body?.scope === 'workspace' ? 'workspace' : body?.scope === 'local' ? 'local' : 'personal'
+          body.scope === 'workspace' ? 'workspace' : body.scope === 'local' ? 'local' : 'personal'
         const effectiveScope = activeDataLocation() === 'device' ? 'local' : requestedScope
-        const duplicated = await db.duplicate(String(body?.path ?? ''), {
+        const duplicated = await db.duplicate(String(body.path ?? ''), {
           scope: effectiveScope,
-          ...(typeof body?.title === 'string' && body.title.trim() ? { title: body.title.trim() } : {}),
+          ...(typeof body.title === 'string' && body.title.trim() ? { title: body.title.trim() } : {}),
         })
         route.send(200, duplicated)
       } catch (error) {
@@ -663,8 +652,12 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
   ctx.http.route('POST', '/api/db/delete', async (route) => {
     await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
       try {
-        const body = (await route.json()) as { path?: string; ids?: unknown; q?: unknown; filter?: unknown; purge?: unknown }
-        route.send(200, await db.remove(String(body?.path ?? ''), asDeleteQuery((body ?? {}) as Record<string, unknown>)))
+        const parsed = parseContractBody(FSDB_CONTRACTS.delete, await route.json())
+        if (!parsed.ok) {
+          sendValidationError(route, parsed.issues)
+          return
+        }
+        route.send(200, await db.remove(String(parsed.data.path ?? ''), asDeleteQuery(parsed.data as Record<string, unknown>)))
       } catch (error) {
         route.send(400, { error: String(error) })
       }
@@ -674,8 +667,12 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
   ctx.http.route('POST', '/api/db/restore', async (route) => {
     await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
       try {
-        const body = (await route.json()) as { path?: string; ids?: unknown; q?: unknown; filter?: unknown }
-        route.send(200, await db.restore(String(body?.path ?? ''), asDeleteQuery((body ?? {}) as Record<string, unknown>)))
+        const parsed = parseContractBody(FSDB_CONTRACTS.restore, await route.json())
+        if (!parsed.ok) {
+          sendValidationError(route, parsed.issues)
+          return
+        }
+        route.send(200, await db.restore(String(parsed.data.path ?? ''), asDeleteQuery(parsed.data as Record<string, unknown>)))
       } catch (error) {
         route.send(400, { error: String(error) })
       }
@@ -702,11 +699,16 @@ export function registerDatabaseRecordRoutes(routeCtx: DatabaseHttpRouteContext)
       let path = ''
       let action = ''
       try {
-        const body = (await route.json()) as { path?: string; action?: string; args?: unknown }
-        path = String(body?.path ?? '')
-        action = String(body?.action ?? '')
+        const parsed = parseContractBody(FSDB_CONTRACTS.action, await route.json())
+        if (!parsed.ok) {
+          sendValidationError(route, parsed.issues)
+          return
+        }
+        const body = parsed.data
+        path = String(body.path ?? '')
+        action = String(body.action ?? '')
         const extra =
-          body?.args && typeof body.args === 'object' && !Array.isArray(body.args)
+          body.args && typeof body.args === 'object' && !Array.isArray(body.args)
             ? (body.args as Record<string, unknown>)
             : undefined
         route.send(200, await db.action(path, action, extra))
