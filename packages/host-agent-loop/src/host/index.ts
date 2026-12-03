@@ -231,6 +231,8 @@ export class AgentLoop implements AgentRunner {
     let toolPreviewSeq = 0
     const toolPreviewSeqById = new Map<string, number>()
     const toolPreviewSent = new Set<string>()
+    const toolPreviewLastArgs = new Map<string, string>()
+    const toolPreviewLastName = new Map<string, string>()
     let toolPreviewBuf = new Map<string, { id: string; name: string; arguments: string }>()
     let toolPreviewTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -242,17 +244,40 @@ export class AgentLoop implements AgentRunner {
         seq = toolPreviewSeq
         toolPreviewSeqById.set(call.id, seq)
       }
+      const prevArgs = toolPreviewLastArgs.get(call.id)
+      const prevName = toolPreviewLastName.get(call.id)
+      if (prevArgs !== undefined && prevArgs === call.arguments && prevName === call.name) {
+        return
+      }
+      toolPreviewLastArgs.set(call.id, call.arguments)
+      toolPreviewLastName.set(call.id, call.name)
+      const isDelta =
+        prevArgs !== undefined &&
+        prevArgs.length > 0 &&
+        call.arguments.length >= prevArgs.length &&
+        call.arguments.startsWith(prevArgs)
       this.ctx.emit('session/event', {
         sessionId: this.sessionId,
-        event: {
-          type: 'tool/call',
-          id: call.id,
-          name: call.name,
-          arguments: call.arguments,
-          partial: true,
-          seq,
-          ts: Date.now(),
-        },
+        event: isDelta
+          ? {
+              type: 'tool/call',
+              id: call.id,
+              name: call.name,
+              arguments: '',
+              argumentsDelta: call.arguments.slice(prevArgs.length),
+              partial: true,
+              seq,
+              ts: Date.now(),
+            }
+          : {
+              type: 'tool/call',
+              id: call.id,
+              name: call.name,
+              arguments: call.arguments,
+              partial: true,
+              seq,
+              ts: Date.now(),
+            },
       })
     }
 
@@ -275,6 +300,8 @@ export class AgentLoop implements AgentRunner {
       toolPreviewBuf.clear()
       toolPreviewSent.clear()
       toolPreviewSeqById.clear()
+      toolPreviewLastArgs.clear()
+      toolPreviewLastName.clear()
     }
 
     const queueToolPreview = (call: { id: string; name: string; arguments: string }) => {

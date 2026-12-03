@@ -17,6 +17,7 @@ import { isAgentToolMode, type AgentToolMode } from '@biu/host-tools'
 import { allocateRecordId, isAssignableRecordId } from '@biu/type-file-system'
 import { isSessionCompactPoint, sanitizeLiveUiContext, type SessionConfig, type SessionRecord } from '@biu/type-session'
 import type { ChatConfigPatch } from './chat-config.ts'
+import { IMMUTABLE_PRIVATE_CACHE_CONTROL, sendBinaryResponse } from './binary-http.ts'
 import { computeTurnStats, databaseOf, liveSessionItems, openSessionHttpPayload, type TurnStat } from './chat-runtime.ts'
 import type { ChatMessage } from './chat-types.ts'
 import type { ChatService } from './index.ts'
@@ -480,13 +481,11 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     if (!record) return route.send(404, { error: 'unknown session' })
     const file = await readArtifactFile(route.params.id, route.params.name)
     if (!file) return route.send(404, { error: 'unknown artifact' })
-    if (route.res.headersSent) return
-    route.res.writeHead(200, {
-      'content-type': file.mime,
-      'cache-control': 'private, max-age=3600',
-      'content-length': file.data.byteLength,
+    await sendBinaryResponse(route, {
+      data: file.data,
+      contentType: file.mime,
+      cacheControl: IMMUTABLE_PRIVATE_CACHE_CONTROL,
     })
-    route.res.end(file.data)
   })
 
   ctx.http.route('GET', '/api/agents/:id/events/:seq', async (route) => {

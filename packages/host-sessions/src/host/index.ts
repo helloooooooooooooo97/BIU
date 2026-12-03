@@ -26,6 +26,7 @@ import {
   sessionCompactSummaryText,
   mergeContentEditFiles,
 } from '@biu/type-session'
+import { isVisionArtifactUrl } from './artifacts.ts'
 import {
   ensureSessionMascot,
   isSessionMascot,
@@ -111,7 +112,9 @@ export function deriveMessages(events: SessionEvent[], omitImageSeqs?: Iterable<
       flushOrphanTools()
       const images = omit.has(event.seq)
         ? []
-        : event.images?.filter((item) => item?.url && isVisionImageUrl(item.url)) ?? []
+        : event.images?.filter(
+            (item) => item?.url && (isVisionImageUrl(item.url) || isVisionArtifactUrl(item.url)),
+          ) ?? []
       if (images.length) {
         pushDerived(
           messages,
@@ -771,6 +774,12 @@ export class SessionsService extends Service {
         await this.persist(record)
       }
       this.ctx.emit('session/event', { sessionId: id, event })
+      return event
+    } else if (body.type === 'system/prompt') {
+      // system/prompt 动辄 10–50KB+，聊天 UI 不渲染，轨迹/调试面板按需通过 GET /api/agents/:id/events/:seq 读取；
+      // 仅持久化到事件日志，不经 WS 广播。
+      this.clearPersistTimer(id)
+      await this.persist(record)
       return event
     } else {
       this.ctx.emit('session/event', { sessionId: id, event })

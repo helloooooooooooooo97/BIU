@@ -4,10 +4,13 @@ import { join } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
+  artifactMime,
   extractImagePathCandidates,
   findRecentImageFiles,
   ingestSessionImages,
+  isVisionArtifactUrl,
   MAX_DROPPED_FILE_BYTES,
+  parseArtifactUrl,
   persistDroppedFile,
   persistPastedImages,
   pastedImagePickText,
@@ -105,6 +108,9 @@ test('persistPastedImages writes data URLs into session artifacts and names pick
   assert.equal(saved.length, 2)
   assert.equal(saved[0]?.name, 'shot.png')
   assert.equal(saved[1]?.name, 'shot-1.png')
+  assert.equal(saved[0]?.url, '/api/agents/sess-paste/artifacts/shot.png')
+  assert.equal(saved[1]?.url, '/api/agents/sess-paste/artifacts/shot-1.png')
+  assert.equal(saved[0]?.url.startsWith('data:'), false)
   assert.ok(saved[0]?.path?.includes(`${join('artifacts', 'sess-paste')}`))
   const file = await readArtifactFile('sess-paste', 'shot.png', baseDir)
   assert.deepEqual(file?.data, TINY_PNG)
@@ -144,6 +150,7 @@ test('persistPastedImages rejects non data URLs', async () => {
 test('resolveArtifactFile rejects path traversal', () => {
   assert.equal(resolveArtifactFile('s1', '../x.png'), null)
   assert.equal(resolveArtifactFile('s1', 'a/b.png'), null)
+  assert.equal(resolveArtifactFile('../escape', 'ok.png'), null)
   assert.equal(resolveArtifactFile('s1', 'ok.png')?.endsWith('ok.png'), true)
 })
 
@@ -220,4 +227,22 @@ test('ingestSessionImages, persistPastedImages, persistDroppedFile, and readArti
   )
   assert.equal(dropped.name, 'note.pdf')
   assert.equal((await readArtifactFile('sess-blob', 'note.pdf', baseDir, blob))?.data.toString('utf8'), 'pdf-bytes')
+})
+
+test('parseArtifactUrl and isVisionArtifactUrl validate artifact image URLs safely', () => {
+  assert.deepEqual(parseArtifactUrl('/api/agents/sess-1/artifacts/shot.png'), {
+    sessionId: 'sess-1',
+    name: 'shot.png',
+  })
+  assert.deepEqual(parseArtifactUrl('/api/agents/sess-1/artifacts/shot.png?asset_ticket=abc'), {
+    sessionId: 'sess-1',
+    name: 'shot.png',
+  })
+  assert.equal(parseArtifactUrl('/api/agents/sess-1/artifacts/..%2Fsecret.png'), null)
+  assert.equal(parseArtifactUrl('/api/other/sess-1/artifacts/shot.png'), null)
+  assert.equal(isVisionArtifactUrl('/api/agents/sess-1/artifacts/shot.png'), true)
+  assert.equal(isVisionArtifactUrl('/api/agents/sess-1/artifacts/logo.svg'), false)
+  assert.equal(isVisionArtifactUrl('/api/agents/sess-1/artifacts/notes.md'), false)
+  assert.equal(artifactMime('notes.md'), 'text/markdown; charset=utf-8')
+  assert.equal(artifactMime('data.json'), 'application/json; charset=utf-8')
 })
