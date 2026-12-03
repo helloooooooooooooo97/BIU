@@ -85,16 +85,11 @@ export default defineConfig({
           ) {
             return 'react-vendor'
           }
+          if (id.includes('node_modules/@floating-ui/')) return 'floating-ui'
           if (id.includes('node_modules/@tiptap') || id.includes('node_modules/prosemirror')) return 'tiptap'
           if (id.includes('node_modules/katex')) return 'katex'
-          if (
-            id.includes('node_modules/lowlight') ||
-            (id.includes('node_modules/highlight.js') &&
-              !id.includes('highlight.js/lib/core') &&
-              !id.includes('highlight.js/es/core'))
-          ) {
-            return 'highlight'
-          }
+          if (id.includes('highlight.js/lib/core') || id.includes('highlight.js/es/core')) return 'hljs-core'
+          if (id.includes('node_modules/lowlight') || id.includes('node_modules/highlight.js')) return 'highlight'
           if (id.includes('node_modules/sucrase')) return 'sandbox-compiler'
           if (id.includes('node_modules/@codemirror') || id.includes('node_modules/@lezer')) return 'codemirror'
         },

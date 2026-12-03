@@ -8,6 +8,10 @@
   "exports": {
     "./host": "./src/host/index.ts",
     "./web": "./src/web/index.ts",
+    "./web-plugin": "./src/web/plugin.tsx",
+    "./service": "./src/web/service.ts",
+    "./page-blocks-stage": "./src/web/page-blocks-view.tsx",
+    "./page-block-fence": "./src/page-block-fence.ts",
     "./mention": "./src/web/mention.ts",
     "./slash-memory": "./src/web/slash-memory.ts",
     "./page-block-meta": "./src/web/page-block-meta.ts"

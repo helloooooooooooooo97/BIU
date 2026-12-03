@@ -26,7 +26,7 @@ const ChatMessageOutline = lazySlot(async () => ({
   default: (await import('./message-outline.tsx')).ChatMessageOutline,
 }))
 const TrajectoryView = lazySlot(async () => ({ default: (await import('./trajectory.tsx')).TrajectoryView }))
-const ChatComposer = lazySlot(async () => ({ default: (await import('./composer.tsx')).ChatComposer }))
+const ChatComposer = lazySlot(async () => ({ default: (await import('./composer-lazy-shell.tsx')).LazyChatComposerShell }))
 const ChatConfigBanner = lazySlot(async () => ({ default: (await import('./config-banner.tsx')).ChatConfigBanner }))
 const ApprovalsRail = lazySlot(async () => ({ default: (await import('./approvals.tsx')).ApprovalsRail }))
 const ChatLiveHud = lazySlot(async () => ({ default: (await import('./live-hud.tsx')).ChatLiveHud }))

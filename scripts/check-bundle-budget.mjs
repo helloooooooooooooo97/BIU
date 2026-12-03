@@ -21,8 +21,15 @@ const ENTRY_CSS_RAW_LIMIT_KB = 300
 const ENTRY_CSS_GZIP_LIMIT_KB = 55
 const MAX_NON_EDITOR_JS_CHUNK_KB = 350
 const EXEMPT_LARGE_CHUNKS = ['codemirror-', 'tiptap-']
-const HEAVY_LAZY_PREFIXES = ['codemirror-', 'sandbox-compiler-', 'sandbox-compile-', 'katex-', 'highlight-']
-const PROTECTED_EAGER_PREFIXES = ['tiptap-', 'browser-', 'channel-view-', 'page-blocks-chrome-', 'thread-']
+const HEAVY_LAZY_PREFIXES = ['tiptap-', 'codemirror-', 'sandbox-compiler-', 'sandbox-compile-', 'katex-', 'highlight-']
+const PROTECTED_EAGER_PREFIXES = [
+  'browser-',
+  'channel-view-',
+  'page-blocks-chrome-',
+  'thread-',
+  'plugin-',
+  'composer-lazy-shell-',
+]
 
 const failures = []
 const notes = []
@@ -97,8 +104,20 @@ const files = readdirSync(ASSETS_DIR)
 const jsFiles = files.filter((f) => f.endsWith('.js'))
 const cssFiles = files.filter((f) => f.endsWith('.css'))
 
-// Check heavy lazy chunk static import isolation
+// Check heavy lazy chunk static import isolation (including transitive static imports)
 const staticImportRe = /import(?:\s+[^'"]*?\s+from\s*|\s*)['"]\.\/([^'"]+\.js)['"]/g
+const staticImportsByFile = new Map()
+for (const file of jsFiles) {
+  const fullPath = resolve(ASSETS_DIR, file)
+  if (!existsSync(fullPath)) continue
+  const src = readFileSync(fullPath, 'utf8')
+  const imports = []
+  for (const m of src.matchAll(staticImportRe)) {
+    imports.push(m[1])
+  }
+  staticImportsByFile.set(file, [...new Set(imports)])
+}
+
 const protectedFiles = new Set(preloads)
 if (entryMatch) protectedFiles.add(entryMatch[1])
 for (const f of jsFiles) {
@@ -108,13 +127,25 @@ for (const f of jsFiles) {
 }
 
 for (const file of protectedFiles) {
-  const fullPath = resolve(ASSETS_DIR, file)
-  if (!existsSync(fullPath)) continue
-  const src = readFileSync(fullPath, 'utf8')
-  for (const m of src.matchAll(staticImportRe)) {
-    const imported = m[1]
-    if (HEAVY_LAZY_PREFIXES.some((prefix) => imported.startsWith(prefix))) {
-      failures.push(`Protected chunk "${file}" statically imports heavy lazy chunk "${imported}"`)
+  const visited = new Set([file])
+  const queue = [{ chunk: file, chain: [file] }]
+  const reportedHeavy = new Set()
+  while (queue.length > 0) {
+    const current = queue.shift()
+    const imports = staticImportsByFile.get(current.chunk) ?? []
+    for (const imported of imports) {
+      if (HEAVY_LAZY_PREFIXES.some((prefix) => imported.startsWith(prefix))) {
+        if (!reportedHeavy.has(imported)) {
+          reportedHeavy.add(imported)
+          const via = current.chain.length > 1 ? ` (via ${current.chain.slice(1).join(' -> ')})` : ''
+          failures.push(`Protected chunk "${file}" statically imports heavy lazy chunk "${imported}"${via}`)
+        }
+        continue
+      }
+      if (!visited.has(imported)) {
+        visited.add(imported)
+        queue.push({ chunk: imported, chain: [...current.chain, imported] })
+      }
     }
   }
 }

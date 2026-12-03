@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
@@ -98,7 +98,11 @@ import type {
   ChannelSearchHit,
   ForumPostStatus,
 } from '../shared/channel-types.ts'
-import { ChannelComposer, type ChannelComposerHandle } from './channel-composer.tsx'
+import type { ChannelComposerHandle } from './channel-composer.tsx'
+
+const ChannelComposer = lazy(() =>
+  import('./channel-composer.tsx').then((m) => ({ default: m.ChannelComposer })),
+)
 import { ChannelFloatingSidebar, type ChannelFloatingTab } from './channel-floating-sidebar.tsx'
 import { ChannelMessageList, type ChannelMessageListHandle } from './channel-message-list.tsx'
 import { ChannelRunInspector } from './channel-run-inspector.tsx'
@@ -1808,20 +1812,22 @@ export const ChannelStage = memo(function ChannelStage({
                       ) : null}
                     </div>
                   ) : (
-                    <ChannelComposer
-                      ref={composerRef}
-                      channelId={channelId}
-                      threadRootId={activeThreadRootId}
-                      isDm={isDm}
-                      channelKind={channel?.kind}
-                      members={members}
-                      resolveAvatar={resolveAvatar}
-                      replyTo={replyTo}
-                      onClearReplyTo={clearReplyTo}
-                      onError={setError}
-                      pick={embed ? undefined : pick}
-                      embed={embed}
-                    />
+                    <Suspense fallback={<div className="channel-composer-loading" style={{ minHeight: 52 }} />}>
+                      <ChannelComposer
+                        ref={composerRef}
+                        channelId={channelId}
+                        threadRootId={activeThreadRootId}
+                        isDm={isDm}
+                        channelKind={channel?.kind}
+                        members={members}
+                        resolveAvatar={resolveAvatar}
+                        replyTo={replyTo}
+                        onClearReplyTo={clearReplyTo}
+                        onError={setError}
+                        pick={embed ? undefined : pick}
+                        embed={embed}
+                      />
+                    </Suspense>
                   )}
                 </div>
               </ChatDockStack>

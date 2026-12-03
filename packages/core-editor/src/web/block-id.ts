@@ -2,6 +2,9 @@ import { Extension } from '@tiptap/core'
 import { Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/pm/state'
 import type { Node as PmNode } from '@tiptap/pm/model'
 import type { Editor } from '@tiptap/core'
+import { kindLabel } from './block-kind-label.ts'
+
+export { kindLabel }
 import { matchFenceCloseLine, parseFenceOpenLine } from '@biu/type-file-system/editor-doc'
 import { createPageBlockId, isPageBlockId } from '../page-block-fence.ts'
 import { withCodeFenceId } from './code-md.ts'
@@ -38,26 +41,6 @@ export function listDocBlocks(doc: PmNode) {
     out.push({ id, kind: node.type.name, label, pos })
   })
   return out
-}
-
-export function kindLabel(kind: string) {
-  return (
-    {
-      paragraph: '段落',
-      heading: '标题',
-      blockquote: '引用',
-      bulletList: '列表',
-      orderedList: '有序列表',
-      codeBlock: '代码',
-      horizontalRule: '分隔线',
-      table: '表格',
-      editorBlock: '组件',
-      pageBlock: '组件',
-      slide: '幻灯片',
-      blockMath: '公式',
-      image: '图片',
-    }[kind] ?? kind
-  )
 }
 
 function shouldAssign(transactions: readonly Transaction[]) {

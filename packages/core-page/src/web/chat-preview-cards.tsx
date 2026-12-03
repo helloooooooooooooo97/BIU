@@ -19,14 +19,9 @@ import {
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { onAppEvents } from '@biu/biu-ui/app-events'
 import type { DbRecord } from '@biu/type-file-system'
-import {
-  PageBlockStage,
-  getBlockEditor,
-  isPageBlockId,
-  pageBlockRecordId,
-  parsePageBlockRecordId,
-  useBlockEditorVersion,
-} from '@biu/core-editor/web'
+import { PageBlockStage } from '@biu/core-editor/page-blocks-stage'
+import { getBlockEditor, useBlockEditorVersion } from '@biu/core-editor/service'
+import { isPageBlockId, pageBlockRecordId, parsePageBlockRecordId } from '@biu/core-editor/page-block-fence'
 import type { PickRef } from '@biu/core-pick/web'
 import { openBlockInInspector, openSourcePage, pageLabelOf, pageNameFromRecord } from './page-blocks-view.tsx'
 
