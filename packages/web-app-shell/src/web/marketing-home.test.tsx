@@ -1,13 +1,60 @@
-import { afterEach, test } from 'vitest'
+import { afterEach, beforeAll, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { MarketingHome } from './marketing-site/home.tsx'
 import { MarketingSite } from './marketing-site/index.tsx'
 import { BrandMark, resetBrandConfigCache } from './marketing-site/brand-mark.tsx'
 import { SITE_LOCALE_KEY } from './marketing-site/locale.tsx'
+
+beforeAll(async () => {
+  await Promise.all([
+    import('./marketing-site/product.tsx'),
+    import('./marketing-site/pricing.tsx'),
+    import('./marketing-site/download.tsx'),
+    import('./marketing-site/security.tsx'),
+    import('./marketing-site/compare.tsx'),
+    import('./marketing-site/use-cases.tsx'),
+    import('./marketing-site/brand.tsx'),
+    import('./marketing-site/invest.tsx'),
+    import('./marketing-site/blog.tsx'),
+    import('./marketing-site/resources.tsx'),
+  ])
+  const lazyPaths = [
+    '/product',
+    '/pricing',
+    '/download',
+    '/security',
+    '/compare',
+    '/compare/vs-notion',
+    '/use-cases',
+    '/use-cases/tech',
+    '/brand',
+    '/invest',
+    '/blog',
+    '/blog/ai-native-software',
+    '/changelog',
+    '/docs',
+  ]
+  for (const path of lazyPaths) {
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <MarketingSite onLogin={() => {}} onStart={() => {}} />
+      </MemoryRouter>,
+    )
+    await waitFor(
+      () => {
+        assert.ok(document.querySelector('.site'), `lazy route ${path} failed to resolve`)
+      },
+      { timeout: 10_000 },
+    )
+    cleanup()
+  }
+  localStorage.clear()
+  resetBrandConfigCache()
+}, 30_000)
 
 // 品牌调节器会把配置写进 localStorage。测试之间必须隔离，
 // 否则前一个用例存的颜色会污染后一个的「默认值」断言。
@@ -102,14 +149,13 @@ test('landing page embeds real empty product surfaces and opens account actions'
   assert.ok(band.closest('.site-hero'), '产品句和下载入口在首屏底部')
   assert.equal(document.querySelector('.site-hero-epigraph'), null, '首屏去掉引语以压紧高度')
   assert.equal(document.querySelector('.site-hero-sub')?.textContent, 'The next medium for human–AI collaboration')
-  assert.match(document.querySelector('.site-hero-verb-note')?.textContent ?? '', /01 build/, '动词下方有人话解读条')
   const productLine = document.querySelector('.site-hero-band h2')
   assert.equal(productLine?.textContent, 'Compose all your software on one page')
   assert.equal(document.querySelector('.site-hero-band .site-eyebrow')?.textContent, 'Open Source · Free · All in One')
-  assert.match(document.querySelector('.site-hero-band-desc')?.textContent ?? '', /whiteboards, tables, code/, '承接带有一句大白话翻译')
+  assert.equal((document.querySelector('.site-hero-shot') as HTMLImageElement | null)?.getAttribute('src'), '/site/shot-page.webp')
   assert.ok(h1.compareDocumentPosition(productLine!) & Node.DOCUMENT_POSITION_FOLLOWING, '产品句在主张下面')
   assert.equal(document.querySelector('.site-hero-lead'), null, '首屏不放长说明')
-  assert.match(document.querySelector('.site-demo-lead')?.textContent ?? '', /^In BIU, every block is fully functional software.*technical interview coaching experience/, '说明并进真实界面「页面」的介绍')
+  assert.match(document.querySelector('.site-demo-lead')?.textContent ?? '', /^Every block on a BIU page is live, full-stack software.*complete experience/, '说明并进真实界面「页面」的介绍')
   assert.equal(document.querySelector('.site-hero .site-section-label'), null)
 
   // P0-13：演示区用静态截图，不再嵌 iframe（iframe 会完整加载 web 应用三次）
@@ -198,7 +244,7 @@ test('home 收窄后：深度内容下沉，导航指向独立页', () => {
   assert.match(brandMark?.querySelector('rect')?.getAttribute('fill') ?? '', /#ffffff/i, '左上角标记保留白色圆角底')
   assert.match(nav.textContent ?? '', /Product/)
   assert.match(nav.textContent ?? '', /Pricing/)
-  assert.match(nav.textContent ?? '', /Why BIU/)
+  assert.match(nav.textContent ?? '', /Compare/)
   // 首页主张：All in One —— 页面组合软件
   assert.match(screen.getByRole('heading', { level: 1 }).getAttribute('aria-label') ?? '', /builds, stores, composes, distributes, and derives/)
   assert.equal(document.querySelector('.site-hero-band h2')?.textContent, 'Compose all your software on one page')
@@ -227,19 +273,19 @@ test('首页三扇门通向场景、对比和想法，深度留在内页', () =>
 
   const compareLinks = within(compare).getAllByRole('link')
   assert.deepEqual(
-    compareLinks.slice(0, 3).map((link) => link.getAttribute('href')),
-    ['/compare/vs-notion', '/compare/vs-obsidian', '/compare/vs-chatgpt'],
+    compareLinks.slice(0, 5).map((link) => link.getAttribute('href')),
+    ['/compare/vs-cursor', '/compare/vs-supabase', '/compare/vs-k8s', '/compare/vs-app-stores', '/compare/vs-github'],
   )
-  assert.match(compareLinks[0]?.textContent ?? '', /Notion/)
-  assert.match(compareLinks[0]?.textContent ?? '', /Plugins define your block types/)
+  assert.match(compareLinks[0]?.textContent ?? '', /Cursor/)
+  assert.match(compareLinks[0]?.textContent ?? '', /01 Build/)
   assert.doesNotMatch(compare.textContent ?? '', /combine software on one page for clients or teams/, '不把长对照贴进卡片')
-  assert.equal(compareLinks[3]?.getAttribute('href'), '/compare')
+  assert.equal(compareLinks[5]?.getAttribute('href'), '/compare')
   assert.equal(screen.queryByText('BIU vs Linux'), null)
   assert.equal(screen.queryByText('Everything is a file'), null)
 
   const ideaLinks = within(ideas).getAllByRole('link')
-  assert.equal(ideaLinks[0]?.getAttribute('href'), '/blog/ai-native-software')
-  assert.equal(ideaLinks[1]?.getAttribute('href'), '/blog/all-in-one')
+  assert.equal(ideaLinks[0]?.getAttribute('href'), '/blog/after-code-goes-to-zero')
+  assert.equal(ideaLinks[1]?.getAttribute('href'), '/blog/five-trillion-dollar-markets')
   assert.match(ideaLinks[0]?.textContent ?? '', /min read/)
   assert.equal(ideaLinks[2]?.getAttribute('href'), '/brand')
   assert.match(ideaLinks[2]?.textContent ?? '', /One circle, two lines, three blocks/)
@@ -289,7 +335,7 @@ test('每个官网路径都能渲染，且各页有独立 h1', () => {
     ['/pricing', /Free and open source/],
     ['/download', /Run BIU on your device/],
     ['/security', /You decide where your data lives/],
-    ['/compare', /Compare BIU with the best in every category/],
+    ['/compare', /Five stages of software, benchmarked against the best at every layer/],
   ]
   for (const [path, pattern] of cases) {
     renderSite(path)
@@ -382,7 +428,7 @@ test('定位：All in One、开源免费，文案不夸大', () => {
   renderSite('/compare')
   body = document.body.textContent ?? ''
   assert.doesNotMatch(body, /Ask what BIU cannot do/)
-  assert.match(body, /Information current as of October 2026/)
+  assert.match(body, /Information current as of November 2026/)
   cleanup()
 
   renderSite('/compare/vs-notion')
@@ -400,23 +446,23 @@ test('定位：All in One、开源免费，文案不夸大', () => {
 
 test('博客：总览列出每篇文章，文章页能打开并链到下一篇', () => {
   renderSite('/blog')
-  assert.match(screen.getByRole('heading', { level: 1 }).textContent ?? '', /How BIU thinks/)
+  assert.match(screen.getByRole('heading', { level: 1 }).textContent ?? '', /On the next medium for software/)
   const links = Array.from(document.querySelectorAll('a.site-blog-item')).map((a) => a.getAttribute('href'))
   assert.ok(links.length >= 4, '至少四篇理念文章')
-  assert.ok(links.includes('/blog/all-in-one'), '第一篇讲 All in One')
+  assert.ok(links.includes('/blog/ai-native-software'), '第一篇讲人与 Agent 的软件介质')
   cleanup()
 
-  renderSite('/blog/all-in-one')
-  assert.match(screen.getByRole('heading', { level: 1 }).textContent ?? '', /All in One/)
-  assert.match(document.body.textContent ?? '', /:::editorBlock/)
+  renderSite('/blog/ai-native-software')
+  assert.match(screen.getByRole('heading', { level: 1 }).textContent ?? '', /A software medium for humans and agents/)
   assert.ok(screen.getByRole('navigation', { name: 'Next article' }).querySelector('a[href^="/blog/"]'))
   cleanup()
 
   renderSite('/blog/saas-to-paas')
   assert.match(screen.getByRole('heading', { level: 1 }).textContent ?? '', /Software as a Service and Page as a Service: From SaaS to PaaS/)
+  assert.match(document.body.textContent ?? '', /:::editorBlock/)
   assert.deepEqual(
     Array.from(document.querySelectorAll('h2')).map((h) => h.textContent?.split(':')[0]).slice(0, 5),
-    ['Create', 'Store', 'Distribute', 'Compose', 'Derive'],
+    ['Build', 'Store', 'Compose', 'Distribute', 'Derive'],
     '五个角度依次讲',
   )
   cleanup()
@@ -491,7 +537,7 @@ test('每页写入独立的 title / description / canonical（规划 §7.2）', 
     ['/pricing', /Pricing · BIU/],
     ['/security', /Security · BIU/],
     ['/product', /Product · BIU/],
-    ['/compare', /Compare · BIU/],
+    ['/compare', /Why BIU · BIU/],
   ]
   for (const [path, pattern] of cases) {
     renderSite(path)
@@ -668,14 +714,21 @@ test('对比页：两个 harness 归入「编码 Harness」，且不谎称对方
 
 test('对比页：harness 这类对手的能力不比 BIU 弱，不应滥用 ❌', () => {
   // 纪律的另一面：对方同样支持插件与多 agent 时，不能把它写成 ❌ 来抬高自己。
-  const src = readFileSync(resolve(import.meta.dirname, './marketing-site/compare.tsx'), 'utf8')
   for (const slug of ['vs-dsh', 'vs-pi']) {
-    const start = src.indexOf(`slug: '${slug}'`)
-    const end = src.indexOf('  },\n  {', start)
-    const rows = src.slice(start, end)
-    assert.equal(rows.includes('❌'), false, `${slug} 不该出现 ❌：对手能力强于或等于 BIU 时，硬标 ❌ 是撒谎`)
+    renderSite(`/compare/${slug}`)
+    const table = document.querySelector('.site-compare-table')
+    assert.ok(table, `${slug} 应渲染对比表`)
+    assert.equal(
+      table.querySelectorAll('.site-mark[data-mark="no"]').length,
+      0,
+      `${slug} 不该出现 ❌：对手能力强于或等于 BIU 时，硬标 ❌ 是撒谎`,
+    )
     // 但必须如实承认对方的长处
-    assert.match(rows, /⚠️|✅/, `${slug} 应如实标注对方强项`)
+    assert.ok(
+      table.querySelectorAll('.site-mark[data-mark="warn"], .site-mark[data-mark="yes"]').length > 0,
+      `${slug} 应如实标注对方强项`,
+    )
+    cleanup()
   }
 })
 
@@ -903,8 +956,10 @@ test('标签页图标、README 横条、分享卡片都是当前品牌标记（�
   assert.match(read('favicon.svg'), /<rect [^>]*fill="#ffffff"/, 'README / 左上角图标保留白色圆角底')
   assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="\/favicon\.svg/)
   assert.match(html, /<meta property="og:image" content="\/og-image\.png" \/>/, '爬虫不执行脚本，og:image 要写在静态 HTML 里')
-  const meta = readFileSync(resolve(process.cwd(), 'packages/web-app-shell/src/web/marketing-site/use-page-meta.ts'), 'utf8')
-  assert.match(meta, /DEFAULT_IMAGE = '\/og-image\.png'/)
+  renderSite('/product')
+  const ogImage = document.head.querySelector('meta[property="og:image"]')?.getAttribute('content') ?? ''
+  assert.match(ogImage, /\/og-image\.png$/, 'usePageMeta 默认注入 /og-image.png')
+  cleanup()
 })
 
 test('品牌页：圆的大小可调，且不影响背景方块', () => {
@@ -1047,29 +1102,31 @@ test('下载页：按系统给主按钮，命令一键复制', async () => {
   cleanup()
 })
 
-test('对比页：最常被问的三个排在最前', () => {
+test('对比页：按五个软件阶段分组展示，首组为 01 Build', () => {
   renderSite('/compare')
-  const featured = document.querySelector('.site-compare-featured')!
-  assert.match(featured.querySelector('h2')?.textContent ?? '', /Most requested/)
-  const links = Array.from(featured.querySelectorAll('a')).map((a) => a.getAttribute('href'))
-  assert.deepEqual(links, ['/compare/vs-notion', '/compare/vs-obsidian', '/compare/vs-chatgpt'])
-  assert.equal(document.querySelector('.site-compare-group'), featured, '「最常被问」是第一组')
+  const groups = Array.from(document.querySelectorAll('.site-compare-group'))
+  assert.equal(groups.length, 5, '按 Build/Store/Compose/Distribute/Derive 五个阶段分组')
+  const first = groups[0]!
+  assert.match(first.querySelector('h2')?.textContent ?? '', /01 Build/)
+  const links = Array.from(first.querySelectorAll('a.site-compare-card')).map((a) => a.getAttribute('href'))
+  assert.deepEqual(links, ['/compare/vs-cursor', '/compare/vs-dsh', '/compare/vs-pi', '/compare/vs-chatgpt', '/compare/vs-claude'])
   cleanup()
 })
 
-test('场景页：卡片写明组合了哪些块，团队协作说明云端现状', () => {
+test('场景页：六大行业卡片写明组合块，子页展示角色方案与交付说明', () => {
   renderSite('/use-cases')
   const chips = document.querySelectorAll('.site-usecase-card .site-block-chips')
   assert.ok(chips.length >= 6, '每张场景卡都列出组合的块')
   const cards = [...document.querySelectorAll('.site-usecase-card')]
-  assert.ok(cards.every((card) => !card.querySelector('small, .site-usecase-note')), '卡片只留一组块清单，交付物和云端说明放进子页')
+  assert.ok(cards.every((card) => !card.querySelector('small, .site-usecase-note')), '卡片只留一组块清单，交付物与说明放进子页')
   assert.ok(cards.every((card) => !card.textContent?.includes('Blocks combined on this page')), '块清单不加小标题')
-  const collaboration = cards.find((card) => card.querySelector('h2')?.textContent === 'Team Collaboration')!
-  assert.ok(!/Page Regression Tests|HTML/.test(collaboration.textContent ?? ''), '团队协作只放协作相关的块')
+  const tech = cards.find((card) => card.querySelector('h2')?.textContent === 'Tech & Software')
+  assert.ok(tech, '包含科技与互联网行业卡片')
   cleanup()
-  renderSite('/use-cases/collaboration')
-  assert.ok(screen.getByRole('heading', { name: 'Blocks combined on this page' }))
-  assert.match(document.querySelector('.site-usecase-note')?.textContent ?? '', /official cloud service is coming soon/)
+  renderSite('/use-cases/tech')
+  assert.equal(screen.getByRole('heading', { level: 1 }).textContent, 'Tech & Software')
+  assert.ok(document.querySelector('.site-usecase-blocks .site-block-chips'), '子页展示角色使用的块清单')
+  assert.ok(document.querySelector('.site-usecase-note'), '子页展示角色与交付说明')
   cleanup()
 })
 

@@ -65,7 +65,13 @@ test('db_delete waits for approval even in auto mode', async () => {
   ctx.tools.register({
     name: 'db_delete',
     description: 'delete',
-    parameters: { type: 'object', properties: {} },
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        ids: { type: 'array', items: { type: 'string' } },
+      },
+    },
     execute: () => 'deleted',
   })
   ctx.approvals.mode = 'auto'
@@ -83,7 +89,13 @@ test('db_delete deny in auto mode blocks the tool', async () => {
   ctx.tools.register({
     name: 'db_delete',
     description: 'delete',
-    parameters: { type: 'object', properties: {} },
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        ids: { type: 'array', items: { type: 'string' } },
+      },
+    },
     execute: () => 'deleted',
   })
   ctx.approvals.mode = 'auto'

@@ -43,6 +43,7 @@ const HOT_PATH_FILES = [
 // Packages enforced at strictly 0 compiler bailouts in --all mode
 const ZERO_BAILOUT_PACKAGES = new Set([
   'biu-ui',
+  'core-chat',
   'core-editor',
   'core-file-system',
   'host-mcp',
@@ -52,16 +53,17 @@ const ZERO_BAILOUT_PACKAGES = new Set([
   'core-page',
   'core-plugin-system',
   'core-notices',
+  'web-app-shell',
   'web-slots',
   'web-session-view',
   'web-ui-hub',
   'public-mascot',
 ])
 
-// Hot-path budget: tracked by failed functions (only 2 third-party library bailouts remain)
-const MAX_FAILED_FNS = Number(process.env.BIU_MAX_COMPILER_FAILED_FNS ?? 2)
-// Full-repo ceiling for --all mode (only the 2 third-party @tanstack/react-virtual useVirtualizer calls remain)
-const MAX_REPO_FAILED_FNS = Number(process.env.BIU_MAX_REPO_COMPILER_FAILED_FNS ?? 2)
+// Hot-path budget: strictly 0 bailed functions
+const MAX_FAILED_FNS = Number(process.env.BIU_MAX_COMPILER_FAILED_FNS ?? 0)
+// Full-repo ceiling for --all mode: strictly 0 bailed functions across all packages
+const MAX_REPO_FAILED_FNS = Number(process.env.BIU_MAX_REPO_COMPILER_FAILED_FNS ?? 0)
 
 const scanAll = process.argv.includes('--all')
 const verbose = process.argv.includes('--verbose')
