@@ -35,9 +35,6 @@
   --biu-color-bg-faint: var(--biu-color-text-soft);
   --biu-color-overlay: color-mix(in srgb, var(--biu-color-bg) 72%, transparent);
   --biu-color-bg-code: #f7f7f5;
-}
-
-:root {
 
   --biu-color-icon: #787773;
   --biu-color-icon-active: #4d4c49;
@@ -502,7 +499,6 @@ body {
 
 @layer components {
 /* 氛围着色：工作台顶栏微光，不干扰正文 */
-html[data-ambient-tint="vivid"] .session-inspector > .app-side-bar-head,
 html[data-ambient-tint="vivid"] .session-inspector .app-side-bar-head,
 html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-edge {
   background: linear-gradient(
@@ -520,10 +516,6 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
   overflow: hidden;
   background: var(--biu-color-bg);
   color: var(--biu-color-text);
-}
-
-.app-shell.is-inspector-open {
-  overflow: hidden;
 }
 
 @media (max-width: 1280px) {
@@ -548,10 +540,6 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
   gap: 8px;
   border-bottom: 0;
   padding: 0 12px;
-}
-
-.shell-side-places .app-side-actions-item {
-  position: relative;
 }
 
 .biu-float-overlay {
@@ -613,23 +601,6 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
   background: var(--biu-color-bg-hover);
   color: var(--biu-color-text);
 }
-
-/* Session config & create dialog CSS extracted to packages/web-session-view/src/web/session-config.css */
-/* Settings modal shell CSS extracted to packages/web-app-shell/src/web/shell-settings.css */
-/* Settings lazy panes CSS extracted to packages/web-app-shell/src/web/shell-settings-panes.css */
-
-/* Global search modal CSS extracted to packages/web-app-shell/src/web/shell-search.css */
-/* Notices popover CSS extracted to packages/web-app-shell/src/web/shell-notices.css */
-/* Auth gate CSS extracted to packages/web-app-shell/src/web/shell-auth.css */
-/* Workspace switcher CSS extracted to packages/web-app-shell/src/web/shell-workspace.css */
-/* Workspace create modal CSS extracted to packages/web-app-shell/src/web/shell-workspace-create.css */
-/* Floating overlay chat CSS extracted to packages/web-app-shell/src/web/overlay-chat.css */
-/* Brand corner mascot CSS extracted to packages/public-mascot/src/web/brand-corner.css */
-/* Confirm dialog CSS extracted to packages/biu-ui/src/confirm-dialog.css */
-/* Outline rail CSS extracted to packages/biu-ui/src/outline-nav.css */
-/* Emoji picker CSS extracted to packages/biu-ui/src/emoji-board.css */
-/* Chat dock, live HUD, approvals & select-bubble CSS extracted to packages/core-chat/src/web/chat-dock.css */
-/* Pick overlay & pick chip CSS extracted to packages/core-pick/src/web/pick-overlay.css */
 
 .chat-view-session-title-wrap {
   position: absolute;
@@ -709,7 +680,6 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
   text-overflow: clip;
 }
 
-/* Workbench / Session Inspector CSS extracted to packages/web-app-shell/src/web/workbench.css */
 .inspector-stage,
 .app-stage {
   position: relative;
@@ -821,18 +791,6 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .inspector-stage-pane.is-active,
-  .inspector-stage.is-workbench-switching,
-  .inspector-tabs.is-workbench-switching,
-  .biu-skeleton-bar::after,
-  .biu-loading-delayed {
-    animation: none !important;
-    opacity: 1 !important;
-    transform: none !important;
-  }
-}
-
 .app-stage-pane.is-active {
   content-visibility: visible;
 }
@@ -930,7 +888,8 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
 .app-shell-agent.is-inspector-open.is-chat-collapsed>.session-inspector {
   border-left: 0;
 }
-.app-shell-agent.is-inspector-open.is-chat-collapsed>main {
+.app-shell-agent.is-inspector-open.is-chat-collapsed>main,
+[data-shell-layout="inspector-left"] .app-shell-agent.is-inspector-open.is-chat-collapsed>main {
   overflow: hidden;
   pointer-events: none;
   visibility: hidden;
@@ -940,11 +899,6 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
 }
 [data-shell-layout="inspector-left"] .app-shell-agent.is-inspector-open.is-chat-collapsed>.session-inspector {
   border-right: 0;
-}
-[data-shell-layout="inspector-left"] .app-shell-agent.is-inspector-open.is-chat-collapsed>main {
-  overflow: hidden;
-  pointer-events: none;
-  visibility: hidden;
 }
 [data-shell-layout="inspector-left"] .app-shell-agent>.session-inspector {
   grid-column: 2;
@@ -971,18 +925,6 @@ html[data-ambient-tint="vivid"] .session-inspector .inspector-pane-head.is-top-e
 .app-shell-agent.is-resizing,
 .app-shell-agent.is-window-resizing {
   transition: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-
-  .app-shell-agent,
-  .app-shell-module,
-  .inspector-stage-pane,
-  .app-stage-pane,
-  .app-pane-in {
-    transition: none;
-    animation: none;
-  }
 }
 
 .session-inspector {
@@ -1149,13 +1091,6 @@ html.dark .traj-usage-ring.is-hist {
   container-name: agent-center;
 }
 
-.app-shell-agent>.session-inspector {
-  min-width: 0;
-  max-width: none;
-  container-type: inline-size;
-  container-name: inspector-pane;
-}
-
 .app-shell-agent.is-inspector-open [data-testid="agent-center"] .chat-stage,
 .app-shell-agent.is-inspector-open [data-testid="agent-center"] .chat-composer-dock {
   padding-left: var(--biu-pad-page);
@@ -1216,6 +1151,10 @@ html.dark .traj-usage-ring.is-hist {
   grid-column: 3;
   grid-row: 1;
   position: relative;
+  min-width: 0;
+  max-width: none;
+  container-type: inline-size;
+  container-name: inspector-pane;
   /* 主栏写死 z-index:0，检查器默认 auto 会被会话区盖住溢出的筛选/排序 */
   z-index: 1;
 }
@@ -1272,13 +1211,6 @@ html.dark .traj-usage-ring.is-hist {
   transform-origin: var(--radix-popover-content-transform-origin, top center);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .biu-headless-pop[data-state="open"],
-  .session-inspector:not(.is-closed) {
-    animation: none;
-  }
-}
-
 .app-side-actions {
   display: flex;
   flex-direction: column;
@@ -1293,11 +1225,6 @@ html.dark .traj-usage-ring.is-hist {
 .shell-side-places .app-side-actions-item {
   gap: 6px;
   padding: 8px;
-}
-
-.shell-side-places .app-side-actions-icon {
-  width: 16px;
-  height: 16px;
 }
 
 .app-stage .app-side-actions {
@@ -1391,7 +1318,6 @@ html.dark .traj-usage-ring.is-hist {
 .fsdb-bulk-menu,
 .fsdb-layout-menu,
 .fsdb-vset,
-.fsdb-col-tag-flyout,
 .fsdb-pager-size-menu,
 .fsdb-detail-more-menu,
 .fsdb-banner-pop,
@@ -1399,7 +1325,6 @@ html.dark .traj-usage-ring.is-hist {
 .fsdb-cellselect-menu,
 .fsdb-cell-pop,
 .fsdb-share-panel,
-.fsdb-scope-panel,
 .fsdb-share-member-options,
 .fsdb-share-res-pop,
 .fsdb-share-owner-card,
@@ -1409,11 +1334,8 @@ html.dark .traj-usage-ring.is-hist {
 .page-bubble,
 .page-slash,
 .page-color-menu,
-.page-find-box,
 .page-math-pop,
 .db-search-menu,
-.inspector-more-menu,
-.inspector-add-menu,
 .composer-model-panel,
 .composer-model-flyout,
 .fsdb-page .tasks-viewdd-menu,
@@ -1553,8 +1475,6 @@ html.dark .traj-usage-ring.is-hist {
   z-index: var(--biu-z-float);
 }
 
-/* 右侧检查器：用量卡片用输入条同色底，不要描边 */
-/* Trajectory & usage-panel CSS extracted to packages/core-chat/src/web/trajectory.css */
 .traj-usage {
   display: inline-flex;
   align-items: center;
@@ -1654,10 +1574,6 @@ html.dark .traj-usage-ring.is-hist {
   margin-inline: auto;
 }
 
-/* 折叠靠 hidden，不卸载，展开不再重建 Markdown/工具 DOM。
-/* Chat thread, markdown & tool-card CSS extracted to packages/core-chat/src/web/chat-thread.css */
-/* Chat composer CSS extracted to packages/core-chat/src/web/composer.css */
-
 .chat-view-header-expand.is-active {
   background: var(--biu-color-bg-hover);
   color: var(--biu-color-icon-active);
@@ -1668,8 +1584,6 @@ html.dark .traj-usage-ring.is-hist {
   background: transparent;
   color: var(--biu-color-warning-on-surface);
 }
-
-/* Mascot Dance Stage CSS extracted to packages/public-mascot/src/web/mascot-dance.css */
 
 /* 画板挂在 body / 页面块里时：隔离 Tailwind preflight，避免工具条竖排撑满、图标被撑爆 */
 [data-excalidraw-host] {
@@ -1748,7 +1662,28 @@ html.dark .traj-usage-ring.is-hist {
   display: none !important;
 }
 
-/* Marketing Site CSS extracted to packages/web-app-shell/src/web/marketing-site/marketing-site.css */
+@media (prefers-reduced-motion: reduce) {
+  .inspector-stage-pane.is-active,
+  .inspector-stage.is-workbench-switching,
+  .inspector-tabs.is-workbench-switching,
+  .biu-skeleton-bar::after,
+  .biu-loading-delayed {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  .app-shell-agent,
+  .app-shell-module,
+  .inspector-stage-pane,
+  .app-stage-pane,
+  .app-pane-in,
+  .biu-headless-pop[data-state="open"],
+  .session-inspector:not(.is-closed) {
+    transition: none;
+    animation: none;
+  }
+}
 }
 
 @layer utilities {
