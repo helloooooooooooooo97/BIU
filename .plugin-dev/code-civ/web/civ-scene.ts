@@ -533,33 +533,37 @@ function addBuildingRenovationEffects(
     ry: boomRy + Math.sin(time * 2.2) * 0.15,
   })
 
-  // 4. Billowing cartoon/Civ renovation dust clouds rising around the building
-  const dustColors = ['#F2EAD9', '#E6DBC5', '#EDE3CE', '#DDD1B8'] as const
-  const dustCount = 7
-  for (let i = 0; i < dustCount; i++) {
-    const life = (time * 0.72 + i / dustCount + phaseOffset) % 1
-    const baseAng = (i / dustCount) * Math.PI * 2 + 0.4
-    const radial = footprintRadius * 0.68 + life * 0.54
+  // 4. Subtle warm rising sandstone motes & golden hammer sparks (no bulky opaque white balls!)
+  const moteColors = ['#EBD49E', '#DFC07D', '#F2DFB4', '#D6B16A'] as const
+  const moteCount = 6
+  for (let i = 0; i < moteCount; i++) {
+    const life = (time * 0.95 + i / moteCount + phaseOffset) % 1
+    const baseAng = (i / moteCount) * Math.PI * 2 + time * 0.35
+    const radial = footprintRadius * 0.55 + life * 0.34
     const px = wx + Math.cos(baseAng) * radial
     const pz = wz + Math.sin(baseAng) * radial
-    const py = 0.06 + life * (scaffH * 0.82)
-    // Expand quickly then shrink away smoothly
-    const radius = Math.sin(life * Math.PI) * (0.14 + (i % 3) * 0.035)
-    if (radius > 0.025) {
-      batch.sphere(px, py, pz, radius, dustColors[i % dustColors.length])
+    const py = 0.14 + life * (scaffH * 0.78)
+    const size = Math.sin(life * Math.PI) * 0.052
+    if (size > 0.012) {
+      batch.box(px, py, pz, size, size * 0.7, size, moteColors[i % moteColors.length], {
+        ry: baseAng + life * 2.2,
+        rz: life * 1.4,
+        shade: 0.25,
+        emissive: 0.18 * Math.sin(life * Math.PI),
+      })
     }
   }
 
-  // 5. Hammer-synced golden sparks & wood chips popping outward
+  // 5. Hammer-synced golden sparks & wood chips popping cleanly from the renovation site
   if (impact > 0.05) {
     const burstProgress = 1 - impact
     for (let i = 0; i < 5; i++) {
       const a = i * 1.25 + phaseOffset * 7 + Math.floor(time * 2.15) * 0.9
-      const dist = 0.24 + burstProgress * 0.62
-      const sx = wx + Math.cos(a) * (footprintRadius * 0.55 + dist * 0.45)
-      const sz = wz + Math.sin(a) * (footprintRadius * 0.55 + dist * 0.45)
-      const sy = 0.42 + Math.sin(burstProgress * Math.PI) * 0.58 + (i % 2) * 0.16
-      const szSpark = 0.045 + impact * 0.055
+      const dist = 0.18 + burstProgress * 0.46
+      const sx = wx + Math.cos(a) * (footprintRadius * 0.48 + dist * 0.45)
+      const sz = wz + Math.sin(a) * (footprintRadius * 0.48 + dist * 0.45)
+      const sy = 0.36 + Math.sin(burstProgress * Math.PI) * 0.46 + (i % 2) * 0.12
+      const szSpark = 0.032 + impact * 0.042
       batch.box(
         sx,
         sy,
@@ -572,7 +576,7 @@ function addBuildingRenovationEffects(
           rx: burstProgress * 2.4,
           ry: a,
           shade: 0.35,
-          emissive: 0.42 * impact,
+          emissive: 0.48 * impact,
         },
       )
     }
@@ -1023,62 +1027,63 @@ function addWhiteDottedPath(batch: HexBatch, path: HexCoord[]): void {
   }
 }
 
-// ─── Stylized Articulated Miniature Agent Characters ───────────────────────────
+// ─── Sleek Civ-Style Tabletop Figurines (Tapered Organic Silhouette) ───────────
 
 type CharacterPalette = {
+  robe: string
   tunic: string
   trim: string
-  pants: string
   boots: string
   hat: string
   hatAccent: string
-  cape?: string
+  cape: string
 }
 
 const ROLE_PALETTES: Record<keyof typeof CIV_UNIT_ROLE_META, CharacterPalette> = {
   builder: {
-    tunic: '#2E629C',
-    trim: '#D9A74A',
-    pants: '#3E4858',
-    boots: '#4A3321',
-    hat: '#E3B042',
-    hatAccent: '#FFF3C4',
+    robe: '#274F7D',
+    tunic: '#356BA6',
+    trim: '#DFB658',
+    boots: '#463324',
+    hat: '#294E78',
+    hatAccent: '#E8C468',
+    cape: '#1E3E63',
   },
   fixer: {
-    tunic: '#A52D2A',
-    trim: '#D8B158',
-    pants: '#3C3535',
-    boots: '#3B281E',
-    hat: '#6F7782',
+    robe: '#842220',
+    tunic: '#B2332F',
+    trim: '#DFB658',
+    boots: '#3B2820',
+    hat: '#76808C',
     hatAccent: '#D93B34',
-    cape: '#88201E',
+    cape: '#7A1C1A',
   },
   qa: {
-    tunic: '#B8892D',
-    trim: '#2E5984',
-    pants: '#394657',
-    boots: '#473222',
-    hat: '#2F5B88',
-    hatAccent: '#E7C15D',
-    cape: '#2C4E72',
+    robe: '#9C7324',
+    tunic: '#C4963A',
+    trim: '#2D5985',
+    boots: '#463324',
+    hat: '#2B547E',
+    hatAccent: '#ECC86A',
+    cape: '#26496C',
   },
   scout: {
-    tunic: '#2F7A5B',
-    trim: '#C99E4C',
-    pants: '#453D32',
-    boots: '#4A3423',
-    hat: '#246148',
-    hatAccent: '#E4BA56',
-    cape: '#255E47',
+    robe: '#256149',
+    tunic: '#328261',
+    trim: '#D3A852',
+    boots: '#473424',
+    hat: '#1E543E',
+    hatAccent: '#E7BF62',
+    cape: '#1F5640',
   },
   chronicler: {
-    tunic: '#684592',
-    trim: '#E0B956',
-    pants: '#3D354B',
-    boots: '#483326',
-    hat: '#4C316E',
-    hatAccent: '#E5BE5C',
-    cape: '#533577',
+    robe: '#533577',
+    tunic: '#714A9E',
+    trim: '#E3BC5E',
+    boots: '#463327',
+    hat: '#462C66',
+    hatAccent: '#E8C366',
+    cape: '#482D69',
   },
 }
 
@@ -1107,206 +1112,182 @@ function addAgentCharacter(
     z - lx * sinY + lz * cosY,
   ]
 
-  // Animation parameters by state
-  const walkCycle = opts.time * 7.2 + opts.phaseOffset * 6.28
-  const idleBreath = Math.sin(opts.time * 2.4 + opts.phaseOffset * 5) * 0.014
+  // Smooth continuous animations
+  const walkCycle = opts.time * 7.4 + opts.phaseOffset * 6.28
+  const idleBreath = Math.sin(opts.time * 2.2 + opts.phaseOffset * 5) * 0.012
   const strike = renovationStrikeBeat(opts.time, opts.phaseOffset)
 
-  const stride = opts.state === 'moving' ? Math.sin(walkCycle) * 0.52 : 0
-  const walkBounce = opts.state === 'moving' ? Math.abs(Math.sin(walkCycle)) * 0.055 : 0
+  const stride = opts.state === 'moving' ? Math.sin(walkCycle) * 0.44 : 0
+  const walkBounce = opts.state === 'moving' ? Math.abs(Math.sin(walkCycle)) * 0.045 : 0
   const torsoLean =
     opts.state === 'working'
-      ? 0.14 + Math.max(0, -strike.armSwing) * 0.24
+      ? 0.12 + Math.max(0, -strike.armSwing) * 0.22
       : opts.state === 'moving'
         ? 0.08
         : 0
   const bodyY = walkBounce + idleBreath
 
-  // 1. Sleek bronze miniature stand + golden selection halo
+  // 1. Thin antique-bronze figurine base + warm gold selection ring
   if (opts.selected) {
-    batch.cyl(x, y + 0.008, z, 0.44, 0.032, '#ECC96E', { shade: 0.35, emissive: 0.36 })
+    batch.cyl(x, y + 0.008, z, 0.40, 0.026, '#ECC96E', { shade: 0.35, emissive: 0.36 })
   }
-  batch.cyl(x, y, z, 0.30, 0.038, '#5E4B39', { shade: 0.25 })
-  batch.cyl(x, y + 0.034, z, 0.27, 0.016, '#876F54', { shade: 0.3 })
+  batch.cyl(x, y, z, 0.25, 0.028, '#5C4B3B', { shade: 0.25 })
+  batch.cyl(x, y + 0.024, z, 0.22, 0.012, '#8F785B', { shade: 0.3 })
 
-  // 2. Articulated Boots & Legs
-  const leftLegHip = toWorld(-0.085, 0.33 + bodyY, 0)
-  const rightLegHip = toWorld(0.085, 0.33 + bodyY, 0)
-  // Legs hang down from hip (rx = Math.PI points +Y downward; +/- stride swings forward/back)
-  const drawLeg = (hip: Vec3, swing: number) => {
-    const rx = Math.PI - swing
-    // Thigh/trouser
-    batch.cyl(hip[0], hip[1], hip[2], 0.058, 0.22, pal.pants, { ry: opts.yaw, rx })
-    // Lower boot at leg tip
-    const footLx = 0
-    const footDy = -Math.cos(swing) * 0.25
-    const footDz = Math.sin(swing) * 0.25
-    const fx = hip[0] + footLx * cosY + footDz * sinY
-    const fy = Math.max(y + 0.04, hip[1] + footDy - 0.05)
-    const fz = hip[2] - footLx * sinY + footDz * cosY
-    batch.box(fx, fy, fz, 0.105, 0.095, 0.15, pal.boots, { ry: opts.yaw })
+  // 2. Slender Striding Feet peeking beneath the flowing coat/robe
+  const drawFoot = (side: -1 | 1, swing: number) => {
+    const fz = Math.sin(swing) * 0.14
+    const fy = Math.max(0.032, 0.036 + Math.max(0, Math.sin(swing)) * 0.035)
+    const fp = toWorld(side * 0.062, fy, fz)
+    batch.ellipsoid(fp[0], fp[1], fp[2], 0.044, 0.072, 0.068, pal.boots, { ry: opts.yaw })
   }
-  drawLeg(leftLegHip, stride)
-  drawLeg(rightLegHip, -stride)
+  drawFoot(-1, stride)
+  drawFoot(1, -stride)
 
-  // 3. Layered Tunic Torso, Waist Belt, Collar & Role Back Gear (Cape / Backpack)
-  const waist = toWorld(0, 0.32 + bodyY, 0)
-  // Tunic skirt / lower coat flare
-  batch.cyl(waist[0], waist[1], waist[2], 0.175, 0.14, pal.tunic, { ry: opts.yaw, rx: torsoLean * 0.4 })
-  // Upper chest torso
-  const chest = toWorld(0, 0.44 + bodyY, torsoLean * 0.04)
-  batch.box(chest[0], chest[1], chest[2], 0.30, 0.32, 0.20, pal.tunic, { ry: opts.yaw, rx: torsoLean })
-  // Leather belt & gleaming brass buckle
-  const belt = toWorld(0, 0.43 + bodyY, torsoLean * 0.02)
-  batch.box(belt[0], belt[1], belt[2], 0.315, 0.065, 0.215, '#4A3322', { ry: opts.yaw, rx: torsoLean })
-  const buckle = toWorld(0, 0.435 + bodyY, 0.11 + torsoLean * 0.02)
-  batch.box(buckle[0], buckle[1], buckle[2], 0.075, 0.055, 0.03, '#E5BE5C', {
+  // 3. Sculpted Tapered Coat / Robe Silhouette (Monument Valley / Civ VI aesthetic — NO boxy LEGO torso!)
+  const skirtPos = toWorld(0, 0.06 + bodyY, 0)
+  // Flowing lower coat cone tapering gracefully up to the waist
+  batch.cone(skirtPos[0], skirtPos[1], skirtPos[2], 0.20, 0.56, pal.robe, {
+    ry: opts.yaw,
+    rx: torsoLean * 0.25,
+  })
+  // Soft contoured upper tunic (ellipsoid torso, not a flat cube!)
+  const chestPos = toWorld(0, 0.35 + bodyY, torsoLean * 0.04)
+  batch.ellipsoid(chestPos[0], chestPos[1], chestPos[2], 0.148, 0.39, 0.118, pal.tunic, {
     ry: opts.yaw,
     rx: torsoLean,
-    shade: 0.35,
   })
-  // Chest trim / apron / collar scarf
-  const collar = toWorld(0, 0.72 + bodyY, torsoLean * 0.08)
-  batch.cyl(collar[0], collar[1], collar[2], 0.125, 0.055, pal.trim, { ry: opts.yaw, rx: torsoLean })
+  // Subtle woven waist sash & collar mantle
+  const sashPos = toWorld(0, 0.41 + bodyY, torsoLean * 0.03)
+  batch.cyl(sashPos[0], sashPos[1], sashPos[2], 0.128, 0.045, pal.trim, {
+    ry: opts.yaw,
+    rx: torsoLean,
+    shade: 0.3,
+  })
+  const mantlePos = toWorld(0, 0.64 + bodyY, torsoLean * 0.07)
+  batch.cone(mantlePos[0], mantlePos[1], mantlePos[2], 0.175, 0.15, pal.cape, {
+    ry: opts.yaw,
+    rx: torsoLean,
+  })
+  // Flowing back cloak draped gently behind shoulders
+  const cloakSway = opts.state === 'moving' ? 0.24 + Math.sin(walkCycle) * 0.06 : 0.12
+  const cloakTop = toWorld(0, 0.70 + bodyY, -0.065 + torsoLean * 0.06)
+  batch.cone(cloakTop[0], cloakTop[1], cloakTop[2], 0.14, 0.50, pal.cape, {
+    ry: opts.yaw,
+    rx: Math.PI + cloakSway,
+  })
 
-  // Shoulder pauldrons
+  // 4. Sculpted Oval Head + Refined Classical Civ Headgear
+  const headBaseY = 0.75 + bodyY
+  const headPos = toWorld(0, headBaseY, torsoLean * 0.10)
+  batch.ellipsoid(headPos[0], headPos[1], headPos[2], 0.132, 0.28, 0.132, '#F0CCA8')
+
+  // Subtle dark eyes (small, refined — not cartoonish)
   for (const side of [-1, 1] as const) {
-    const sh = toWorld(side * 0.175, 0.66 + bodyY, torsoLean * 0.08)
-    batch.sphere(sh[0], sh[1], sh[2], 0.072, role === 'fixer' ? '#6D7682' : pal.tunic, {
-      shade: role === 'fixer' ? 0.3 : 0,
-    })
+    const eye = toWorld(side * 0.044, headBaseY + 0.135, 0.116 + torsoLean * 0.10)
+    batch.sphere(eye[0], eye[1], eye[2], 0.017, '#2A221D')
   }
 
-  // Cape or Scout Backpack
-  if (role === 'scout') {
-    const pack = toWorld(0, 0.48 + bodyY, -0.14 + torsoLean * 0.04)
-    batch.box(pack[0], pack[1], pack[2], 0.22, 0.24, 0.13, '#7C5332', { ry: opts.yaw, rx: torsoLean })
-    const roll = toWorld(0, 0.72 + bodyY, -0.14 + torsoLean * 0.06)
-    batch.cyl(roll[0], roll[1], roll[2], 0.055, 0.24, '#D6C29F', { ry: opts.yaw, rz: Math.PI / 2 })
-  } else if (pal.cape) {
-    const capeSway = opts.state === 'moving' ? 0.28 + Math.sin(walkCycle) * 0.08 : 0.12
-    const capeTop = toWorld(0, 0.71 + bodyY, -0.10 + torsoLean * 0.06)
-    batch.box(capeTop[0], capeTop[1], capeTop[2], 0.26, 0.40, 0.04, pal.cape, {
-      ry: opts.yaw,
-      rx: Math.PI + capeSway,
-    })
-  }
-
-  // 4. Rounded Head, Eyes & Distinct Role Headgear
-  const headCenterY = 0.78 + bodyY
-  const headPos = toWorld(0, headCenterY, torsoLean * 0.12)
-  // Cute rounded clay-peach head (radius 0.165 -> height 0.33, center at headCenterY + 0.165)
-  batch.sphere(headPos[0], headPos[1], headPos[2], 0.165, '#F2CCA6')
-
-  // Crisp expressive eyes facing forward (+Z)
-  for (const side of [-1, 1] as const) {
-    const eye = toWorld(side * 0.058, headCenterY + 0.155, 0.142 + torsoLean * 0.12)
-    batch.sphere(eye[0], eye[1], eye[2], 0.024, '#2A221D')
-  }
-
-  // Distinct Role Headgear
-  const hatBaseY = headCenterY + 0.23
-  const hatPos = toWorld(0, hatBaseY, torsoLean * 0.12)
+  // Classical Civilization Headgear per role (sleek & cohesive with the tabletop map)
+  const hatBaseY = headBaseY + 0.20
+  const hatPos = toWorld(0, hatBaseY, torsoLean * 0.10)
   if (role === 'builder') {
-    // Engineer's golden hard hat: brim + rounded dome + bright headlamp gem
-    batch.cyl(hatPos[0], hatPos[1], hatPos[2], 0.215, 0.036, pal.hat, { shade: 0.3 })
-    batch.ellipsoid(hatPos[0], hatPos[1] + 0.015, hatPos[2], 0.175, 0.19, 0.185, pal.hat, { shade: 0.3 })
-    const lamp = toWorld(0, hatBaseY + 0.075, 0.165 + torsoLean * 0.12)
-    batch.sphere(lamp[0], lamp[1], lamp[2], 0.036, pal.hatAccent, { emissive: 0.35 })
+    // Master Architect's Renaissance velvet beret + antique-gold headband & plume
+    batch.cyl(hatPos[0], hatPos[1] - 0.005, hatPos[2], 0.145, 0.028, pal.trim, { shade: 0.35 })
+    batch.ellipsoid(hatPos[0], hatPos[1] + 0.012, hatPos[2], 0.178, 0.115, 0.168, pal.hat)
+    const pin = toWorld(0.11, hatBaseY + 0.055, 0.04 + torsoLean * 0.10)
+    batch.cone(pin[0], pin[1], pin[2], 0.028, 0.13, pal.hatAccent, { ry: opts.yaw, rz: -0.45, shade: 0.35 })
   } else if (role === 'fixer') {
-    // Knight/vanguard steel helmet + golden brow band + tall crimson plume crest
-    batch.ellipsoid(hatPos[0], hatPos[1] - 0.01, hatPos[2], 0.18, 0.20, 0.185, pal.hat, { shade: 0.35 })
-    batch.cyl(hatPos[0], hatPos[1] + 0.02, hatPos[2], 0.185, 0.035, pal.trim, { shade: 0.35 })
-    const crest = toWorld(0, hatBaseY + 0.14, -0.02 + torsoLean * 0.12)
-    batch.box(crest[0], crest[1], crest[2], 0.048, 0.14, 0.26, pal.hatAccent, { ry: opts.yaw })
+    // Sleek steel-bronze crested legion helm + flowing crimson plume
+    batch.ellipsoid(hatPos[0], hatPos[1] - 0.015, hatPos[2], 0.148, 0.175, 0.152, pal.hat, { shade: 0.35 })
+    batch.cyl(hatPos[0], hatPos[1] + 0.01, hatPos[2], 0.152, 0.026, pal.trim, { shade: 0.35 })
+    const crest = toWorld(0, hatBaseY + 0.13, -0.02 + torsoLean * 0.10)
+    batch.ellipsoid(crest[0], crest[1], crest[2], 0.032, 0.12, 0.145, pal.hatAccent, { ry: opts.yaw })
   } else if (role === 'qa') {
-    // Inspector's navy beret / officer cap + gold visor + feather
-    batch.cyl(hatPos[0], hatPos[1], hatPos[2], 0.195, 0.075, pal.hat)
-    const visor = toWorld(0, hatBaseY, 0.12 + torsoLean * 0.12)
-    batch.box(visor[0], visor[1], visor[2], 0.22, 0.028, 0.12, '#1E2A38', { ry: opts.yaw })
-    const badge = toWorld(0, hatBaseY + 0.035, 0.175 + torsoLean * 0.12)
-    batch.sphere(badge[0], badge[1], badge[2], 0.028, pal.hatAccent, { shade: 0.35 })
+    // Scholar-Inspector's navy peaked cap + golden laurel emblem
+    batch.ellipsoid(hatPos[0], hatPos[1], hatPos[2], 0.162, 0.11, 0.165, pal.hat)
+    const brim = toWorld(0, hatBaseY + 0.005, 0.08 + torsoLean * 0.10)
+    batch.ellipsoid(brim[0], brim[1], brim[2], 0.13, 0.026, 0.09, '#1C2A3A', { ry: opts.yaw })
+    const emblem = toWorld(0, hatBaseY + 0.042, 0.145 + torsoLean * 0.10)
+    batch.sphere(emblem[0], emblem[1], emblem[2], 0.022, pal.hatAccent, { shade: 0.35 })
   } else if (role === 'scout') {
-    // Ranger's brimmed pointed hat + jaunty golden feather
-    batch.cyl(hatPos[0], hatPos[1], hatPos[2], 0.23, 0.032, pal.hat)
-    batch.cone(hatPos[0], hatPos[1] + 0.025, hatPos[2], 0.16, 0.26, pal.hat, { rx: -0.14, ry: opts.yaw })
-    const feather = toWorld(0.14, hatBaseY + 0.05, 0.02 + torsoLean * 0.12)
-    batch.box(feather[0], feather[1], feather[2], 0.032, 0.18, 0.06, pal.hatAccent, { ry: opts.yaw, rz: -0.35 })
+    // Forest Ranger's tapered conical hood & brim + golden quill feather
+    batch.cyl(hatPos[0], hatPos[1], hatPos[2], 0.195, 0.024, pal.hat)
+    batch.cone(hatPos[0], hatPos[1] + 0.018, hatPos[2], 0.135, 0.25, pal.hat, { rx: -0.18, ry: opts.yaw })
+    const feather = toWorld(0.115, hatBaseY + 0.04, 0.02 + torsoLean * 0.10)
+    batch.cone(feather[0], feather[1], feather[2], 0.022, 0.16, pal.hatAccent, { ry: opts.yaw, rz: -0.42 })
   } else {
-    // Chronicler's scholar mortarboard + gold tassel
-    batch.cyl(hatPos[0], hatPos[1], hatPos[2], 0.155, 0.07, pal.hat)
-    batch.box(hatPos[0], hatPos[1] + 0.07, hatPos[2], 0.34, 0.032, 0.34, pal.hat, { ry: opts.yaw + Math.PI / 4 })
-    const tassel = toWorld(0.16, hatBaseY + 0.01, 0.08 + torsoLean * 0.12)
-    batch.cyl(tassel[0], tassel[1], tassel[2], 0.022, 0.08, pal.hatAccent, { shade: 0.35 })
+    // Chronicler's draped scholar hood & golden circlet
+    batch.ellipsoid(hatPos[0], hatPos[1] - 0.01, hatPos[2], 0.155, 0.15, 0.162, pal.hat)
+    batch.cyl(hatPos[0], hatPos[1] + 0.02, hatPos[2], 0.156, 0.024, pal.hatAccent, { shade: 0.35 })
+    const tail = toWorld(0, hatBaseY + 0.06, -0.11 + torsoLean * 0.10)
+    batch.cone(tail[0], tail[1], tail[2], 0.085, 0.16, pal.hat, { ry: opts.yaw, rx: -0.95 })
   }
 
-  // 5. Articulated Arms + Handheld Role Tools
+  // 5. Slender Tapered Arms + Elegant Handheld Role Instruments
   const rightArmSwing =
     opts.state === 'working'
       ? strike.armSwing
       : opts.state === 'moving'
-        ? stride * 0.85
-        : Math.sin(opts.time * 1.8 + opts.phaseOffset * 3) * 0.06
+        ? stride * 0.78
+        : Math.sin(opts.time * 1.8 + opts.phaseOffset * 3) * 0.05
   const leftArmSwing =
     opts.state === 'working'
-      ? 0.42 // hold blueprint / shield / tome steadily forward
+      ? 0.38
       : opts.state === 'moving'
-        ? -stride * 0.85
-        : -Math.sin(opts.time * 1.8 + opts.phaseOffset * 3) * 0.06
+        ? -stride * 0.78
+        : -Math.sin(opts.time * 1.8 + opts.phaseOffset * 3) * 0.05
 
-  const drawArmWithHand = (side: -1 | 1, swing: number): Vec3 => {
-    const sh = toWorld(side * 0.195, 0.68 + bodyY, torsoLean * 0.08)
-    const armLen = 0.27
-    // rx = Math.PI - swing rotates +Y downward and forward (+Z) by `swing` radians
+  const drawSlenderArm = (side: -1 | 1, swing: number): Vec3 => {
+    const sh = toWorld(side * 0.145, 0.66 + bodyY, torsoLean * 0.07)
+    const armLen = 0.24
     const rx = Math.PI - swing
-    batch.cyl(sh[0], sh[1], sh[2], 0.048, armLen, pal.tunic, { ry: opts.yaw, rx })
-    // Compute world position of the hand at the tip of the arm
+    batch.cyl(sh[0], sh[1], sh[2], 0.036, armLen, pal.tunic, { ry: opts.yaw, rx })
     const dy = -Math.cos(swing) * armLen
     const dz = Math.sin(swing) * armLen
     const handPos: Vec3 = [sh[0] + dz * sinY, sh[1] + dy, sh[2] + dz * cosY]
-    batch.sphere(handPos[0], handPos[1] - 0.042, handPos[2], 0.046, '#F2CCA6')
+    batch.sphere(handPos[0], handPos[1] - 0.034, handPos[2], 0.035, '#F0CCA8')
     return handPos
   }
 
-  const leftHand = drawArmWithHand(-1, leftArmSwing)
-  const rightHand = drawArmWithHand(1, rightArmSwing)
+  const leftHand = drawSlenderArm(-1, leftArmSwing)
+  const rightHand = drawSlenderArm(1, rightArmSwing)
 
-  // Right-hand primary tool (rotates naturally with rightArmSwing!)
+  // Right-hand instrument (rotates smoothly with rightArmSwing)
   const toolPitch = Math.PI * 0.5 - rightArmSwing
   if (role === 'builder') {
-    // Heavy forge / carpenter hammer swinging toward the building
-    batch.cyl(rightHand[0], rightHand[1], rightHand[2], 0.024, 0.36, '#7C512D', { ry: opts.yaw, rx: toolPitch })
-    const headDist = 0.33
+    // Sleek brass-headed mason's mallet + parchment scroll in left hand
+    batch.cyl(rightHand[0], rightHand[1], rightHand[2], 0.018, 0.32, '#7A502C', { ry: opts.yaw, rx: toolPitch })
+    const headDist = 0.30
     const hx = rightHand[0] + Math.sin(toolPitch) * headDist * sinY
     const hy = rightHand[1] + Math.cos(toolPitch) * headDist
     const hz = rightHand[2] + Math.sin(toolPitch) * headDist * cosY
-    batch.box(hx, hy - 0.045, hz, 0.10, 0.09, 0.22, '#6E7782', {
+    batch.cyl(hx, hy - 0.04, hz, 0.048, 0.16, '#C8A04A', {
       ry: opts.yaw,
       rx: toolPitch - Math.PI / 2,
       shade: 0.35,
     })
-    // Rolled parchment blueprint in left hand
-    batch.cyl(leftHand[0], leftHand[1] - 0.02, leftHand[2], 0.036, 0.24, '#EFE5CC', {
+    batch.cyl(leftHand[0], leftHand[1] - 0.02, leftHand[2], 0.028, 0.21, '#EFE5CC', {
       ry: opts.yaw,
       rx: Math.PI / 3,
-      rz: 0.3,
+      rz: 0.28,
     })
   } else if (role === 'fixer') {
-    // Gleaming iron broadsword / heavy wrench
-    batch.cyl(rightHand[0], rightHand[1], rightHand[2], 0.022, 0.12, '#5C3B22', { ry: opts.yaw, rx: toolPitch })
-    const bladeDist = 0.12
+    // Tapered silver-steel sword
+    batch.cyl(rightHand[0], rightHand[1], rightHand[2], 0.016, 0.10, '#5C3B22', { ry: opts.yaw, rx: toolPitch })
+    const bladeDist = 0.10
     const bx = rightHand[0] + Math.sin(toolPitch) * bladeDist * sinY
     const by = rightHand[1] + Math.cos(toolPitch) * bladeDist
     const bz = rightHand[2] + Math.sin(toolPitch) * bladeDist * cosY
-    batch.box(bx, by, bz, 0.042, 0.38, 0.095, '#C5CDD6', {
+    batch.cone(bx, by, bz, 0.042, 0.40, '#CCD4DD', {
       ry: opts.yaw,
       rx: toolPitch,
       shade: 0.4,
-      emissive: opts.state === 'working' ? 0.15 : 0.04,
+      emissive: opts.state === 'working' ? 0.14 : 0.04,
     })
   } else if (role === 'qa') {
-    // Golden inspection staff + blue kite shield in left hand
-    batch.cyl(rightHand[0], rightHand[1], rightHand[2], 0.020, 0.36, '#C89E44', {
+    // Golden compass-staff + curved emblem shield
+    batch.cyl(rightHand[0], rightHand[1], rightHand[2], 0.016, 0.36, '#CFA348', {
       ry: opts.yaw,
       rx: toolPitch,
       shade: 0.35,
@@ -1315,29 +1296,27 @@ function addAgentCharacter(
     const tx = rightHand[0] + Math.sin(toolPitch) * tipDist * sinY
     const ty = rightHand[1] + Math.cos(toolPitch) * tipDist
     const tz = rightHand[2] + Math.sin(toolPitch) * tipDist * cosY
-    batch.sphere(tx, ty - 0.04, tz, 0.068, '#9CD5E8', { emissive: 0.22 })
-    // Left-hand shield
-    batch.box(leftHand[0], leftHand[1] - 0.12, leftHand[2], 0.20, 0.26, 0.048, '#2F5B88', { ry: opts.yaw })
-    batch.box(leftHand[0], leftHand[1] - 0.07, leftHand[2], 0.10, 0.14, 0.062, '#E5BE5C', {
+    batch.sphere(tx, ty - 0.032, tz, 0.052, '#9AD4E8', { emissive: 0.24 })
+    batch.ellipsoid(leftHand[0], leftHand[1] - 0.10, leftHand[2], 0.09, 0.22, 0.032, '#2B547E', { ry: opts.yaw })
+    batch.ellipsoid(leftHand[0], leftHand[1] - 0.05, leftHand[2], 0.045, 0.11, 0.042, '#E8C466', {
       ry: opts.yaw,
       shade: 0.35,
     })
   } else if (role === 'scout') {
-    // Tall wooden lantern staff with warm glowing amber lantern
-    batch.cyl(rightHand[0], rightHand[1] - 0.14, rightHand[2], 0.022, 0.62, '#6E4B2B', {
+    // Tall ranger staff with glowing warm amber lantern
+    batch.cyl(rightHand[0], rightHand[1] - 0.12, rightHand[2], 0.018, 0.62, '#6E4B2B', {
       ry: opts.yaw,
-      rx: rightArmSwing * 0.25,
+      rx: rightArmSwing * 0.22,
     })
-    const lanternY = rightHand[1] + 0.44
-    batch.sphere(rightHand[0], lanternY, rightHand[2], 0.062, '#F7D26B', { emissive: 0.45 })
+    batch.sphere(rightHand[0], rightHand[1] + 0.46, rightHand[2], 0.052, '#F7D26B', { emissive: 0.45 })
   } else {
-    // Chronicler: white feather quill in right hand + open parchment book in left hand
-    batch.box(rightHand[0], rightHand[1], rightHand[2], 0.028, 0.26, 0.055, '#F5F0E4', {
+    // Chronicler: white quill + leather-bound chronicle
+    batch.cone(rightHand[0], rightHand[1], rightHand[2], 0.022, 0.24, '#F5F0E4', {
       ry: opts.yaw,
       rx: toolPitch,
     })
-    batch.box(leftHand[0], leftHand[1] - 0.03, leftHand[2], 0.22, 0.045, 0.17, '#7C4B2C', { ry: opts.yaw })
-    batch.box(leftHand[0], leftHand[1] + 0.01, leftHand[2], 0.19, 0.024, 0.14, '#F5ECD6', { ry: opts.yaw })
+    batch.box(leftHand[0], leftHand[1] - 0.025, leftHand[2], 0.18, 0.038, 0.14, '#6E4226', { ry: opts.yaw })
+    batch.box(leftHand[0], leftHand[1] + 0.008, leftHand[2], 0.155, 0.02, 0.115, '#F5ECD6', { ry: opts.yaw })
   }
 }
 
@@ -1365,6 +1344,7 @@ export function buildCivDynamicScene(
   // Track which nodes & tiles currently have an active unit working/dispatched to them
   const activeUnitNodeIds = new Set<string>()
   const activeUnitTileKeys = new Set<string>()
+  const renovatingTileKeys = new Set<string>()
   for (const unit of snapshot.units) {
     if (unit.state === 'working' || unit.state === 'moving') {
       if (unit.targetNodeId) activeUnitNodeIds.add(unit.targetNodeId)
@@ -1430,20 +1410,22 @@ export function buildCivDynamicScene(
     }
 
     // In-place building renovation & construction VFX while task is active / being worked on until done
+    // (Idle barbarian incident tents stay clean until an Agent is actually dispatched/busy on them)
     const isRenovating =
       node.stage !== 'done' &&
       (activeUnitNodeIds.has(node.id) ||
         activeUnitTileKeys.has(key) ||
         Boolean(node.busy) ||
-        ((node.kind === 'work_item' || node.kind === 'incident') && node.stage === 'active'))
+        (node.kind === 'work_item' && node.stage === 'active'))
 
     if (isRenovating) {
+      renovatingTileKeys.add(key)
       const footprintR =
         node.buildingStyle === 'academy' || node.buildingStyle === 'fortress' || node.buildingStyle === 'workshop'
-          ? 0.90
+          ? 0.86
           : node.kind === 'milestone'
-            ? 0.84
-            : 0.72
+            ? 0.82
+            : 0.68
       addBuildingRenovationEffects(
         batch,
         wx,
@@ -1454,7 +1436,7 @@ export function buildCivDynamicScene(
         hashCoord(tile.coord),
         node.kind !== 'milestone',
       )
-      topY = Math.max(topY, 1.72)
+      topY = Math.max(topY, 1.65)
     }
 
     const anchor: Vec3 = [wx, topY + 0.24, wz]
@@ -1659,12 +1641,13 @@ export function buildCivDynamicScene(
 
       const uTile = tileByKey.get(uKey)
       const crowded = Boolean(uTile?.nodeId) || uTile?.biome === 'capital'
+      const workingOnSite = unit.state === 'working' || (crowded && renovatingTileKeys.has(uKey))
       if (crowded || slot > 0) {
         const angle = slot * 1.35 + 0.78
-        const rad = crowded ? (unit.state === 'working' ? 1.06 : 0.98) : 0.48
+        const rad = crowded ? (workingOnSite ? 1.04 : 0.96) : 0.46
         ux = bx + Math.cos(angle) * rad
         uz = bz + Math.sin(angle) * rad
-        if (unit.state === 'working' && crowded) {
+        if (workingOnSite && crowded) {
           // Face directly toward the building under renovation
           yaw = Math.atan2(bx - ux, bz - uz)
         }
@@ -1674,9 +1657,16 @@ export function buildCivDynamicScene(
       }
     }
 
+    const effectiveUnitState: 'idle' | 'moving' | 'working' =
+      unit.state === 'moving'
+        ? 'moving'
+        : unit.state === 'working' || renovatingTileKeys.has(hexKey(unit.coord))
+          ? 'working'
+          : 'idle'
+
     addAgentCharacter(batch, ux, 0, uz, unit.role, {
       selected: isUnitSelected,
-      state: unit.state,
+      state: effectiveUnitState,
       yaw,
       time: opts.time,
       phaseOffset: idx * 0.19,
