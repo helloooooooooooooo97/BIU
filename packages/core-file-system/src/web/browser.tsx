@@ -34,6 +34,7 @@ import { useBrowserRowReorder } from './use-browser-row-reorder.tsx'
 import { cellFieldWritable, markCellOn, useBrowserCellSelection } from './use-browser-cell-selection.ts'
 import {
   lazy,
+  memo,
   startTransition,
   Suspense,
   type ComponentProps,
@@ -155,12 +156,18 @@ import { RecordActions, RowCheck } from './browser-row-controls.tsx'
 import { BrowserCellPopOverlay, renderBrowserCell } from './browser-cell-renderer.tsx'
 import { BrowserHeader } from './browser-header.tsx'
 import { BrowserListChrome } from './browser-toolbar.tsx'
-import { createBrowserTableNav } from './use-browser-table-nav.ts'
-import { createBrowserViewCrud } from './use-browser-view-crud.ts'
 import { useViewDisplayApplier } from './use-browser-view-display.ts'
-import { createBrowserMutations } from './use-browser-mutations.ts'
 import { canApplyDeltaInPlace, patchRecordsWithDelta } from './delta-sync.ts'
-import { buildTableIconLookup, createBrowserTablePaint } from './browser-table-paint.tsx'
+import { buildTableIconLookup } from './browser-table-paint.tsx'
+import {
+  NOOP_STORE_SUBSCRIBE,
+  useBrowserMutations,
+  useBrowserTableNav,
+  useBrowserTablePaint,
+  useBrowserViewCrud,
+  useSyncTableChromeBag,
+  useSyncTablePaintBag,
+} from './table-ref-helpers.ts'
 import { BrowserRecordStage } from './browser-record-stage.tsx'
 import { isAccessRequestableCollection } from './access-request-gate.tsx'
 import { listStaticAttributeGroups, type StaticCollectionSource } from './static-collection.ts'
@@ -312,8 +319,23 @@ function SharePanel(props: ComponentProps<typeof LazySharePanel>) {
   return <Suspense fallback={null}><LazySharePanel {...props} /></Suspense>
 }
 
+const LockedListChrome = memo(
+  function LockedListChrome({ lock: _lock, ...props }: ComponentProps<typeof BrowserListChrome> & { lock: string }) {
+    return <BrowserListChrome {...props} />
+  },
+  (prev, next) => prev.lock === next.lock,
+)
+
+const LockedListHeader = memo(
+  function LockedListHeader({ lock: _lock, ...props }: ComponentProps<typeof BrowserHeader> & { lock: string }) {
+    return <BrowserHeader {...props} />
+  },
+  (prev, next) => prev.lock === next.lock,
+)
+
 const EMPTY_VIEWS: CollectionViewType[] = []
 const EMPTY_ROW_VIEWS: CollectionRowViewType[] = []
+const EMPTY_SANDBOX_VIEWS: TableSandboxItem[] = []
 const EMPTY_PICK = {}
 
 let cachedLocalData: boolean | null = null
@@ -332,6 +354,7 @@ function flatMapKey(obj: Record<string, boolean | number | string | undefined>):
 }
 
 const EMPTY_FILTERS: Record<string, string> = {}
+const EMPTY_TABLES: CollectionInfo[] = []
 
 const EMPTY_COL_WINDOW: TableColumnSlice = { pin: 0, start: 0, end: 0, padLeft: 0, padRight: 0 }
 
@@ -350,7 +373,7 @@ export function CollectionBrowser({
   title,
   blurb,
   chrome,
-  tables = [],
+  tables = EMPTY_TABLES,
   onOpenTable,
   lockedFilters = EMPTY_FILTERS,
   routeRecordId = null,
@@ -434,15 +457,12 @@ export function CollectionBrowser({
   const cachePath = collectionListCachePath(dataPath, sheet, lockedFilters)
   const tableEditHistory = useMemo(() => new TableEditHistory(), [cachePath])
   const tableEditHistoryRef = useRef(tableEditHistory)
-  tableEditHistoryRef.current = tableEditHistory
   const staticSourceRef = useRef(staticSource)
-  staticSourceRef.current = staticSource
   const peekBrowserCache: typeof peekListCache = (path, viewId, minLimit) =>
     peekListCache(collectionListCachePath(path, sheet, lockedFilters), viewId, minLimit)
-  const dataStoreRef = useRef<BrowserDataStore | null>(null)
-  if (!dataStoreRef.current) {
+  const [dataStore] = useState<BrowserDataStore>(() => {
     const seed = peekBrowserCache(dataPath, routeViewId)
-    dataStoreRef.current = createBrowserDataStore({
+    return createBrowserDataStore({
       stat: staticSource?.stat ?? seed?.stat ?? null,
       items: staticSource?.items ?? seed?.items ?? [],
       total: staticSource?.items.length ?? seed?.total ?? 0,
@@ -450,8 +470,7 @@ export function CollectionBrowser({
       error: '',
       page: 0,
     })
-  }
-  const dataStore = dataStoreRef.current
+  })
   const stat = useStore(dataStore, (s) => s.stat)
   const items = useStore(dataStore, (s) => s.items)
   const total = useStore(dataStore, (s) => s.total)
@@ -480,7 +499,6 @@ export function CollectionBrowser({
   const [detailDoc, setDetailDoc] = useState<EditorDoc | null>(null)
   const [detailConflict, setDetailConflict] = useState<EditorContentConflictState | null>(null)
   const detailConflictRef = useRef<EditorContentConflictState | null>(null)
-  detailConflictRef.current = detailConflict
   const actingRef = useRef(false)
   const [actingKey, setActingKey] = useState<{ rowId: string; actionId: string } | null>(null)
   const initialView = (() => {
@@ -510,7 +528,6 @@ export function CollectionBrowser({
     return initialExternalViews.find((view) => view.id === wantId) ?? initialExternalViews[0]
   })
   const externalViewsOnChangeRef = useRef(externalViews?.onChange)
-  externalViewsOnChangeRef.current = externalViews?.onChange
   const [query, setQuery] = useState(initialSheetView?.query ?? initialView?.query ?? '')
   const [localData, setLocalData] = useState(() => cachedLocalData === true)
   const [localKnown, setLocalKnown] = useState(() => cachedLocalData != null)
@@ -597,9 +614,7 @@ export function CollectionBrowser({
   const customView = extraViews.find((view) => view.id === mode)
   const rowView = customView ? undefined : extraRows.find((view) => view.id === mode)
   const columnSummariesRef = useRef(columnSummaries)
-  columnSummariesRef.current = columnSummaries
   const columnViewsRef = useRef(columnViews)
-  columnViewsRef.current = columnViews
   const [colHeaderMenu, setColHeaderMenu] = useState<ColumnHeaderMenuTarget | null>(null)
   const [resizingCol, setResizingCol] = useState<string | null>(null)
   const [cellPop, setCellPop] = useState<(TableCellCursor & { seed?: string }) | null>(null)
@@ -610,12 +625,14 @@ export function CollectionBrowser({
   const actionHoverIndexRef = useRef(0)
   const cellRepickRef = useRef(false)
   const cellAnchorRef = useRef<HTMLElement | null>(null)
+  const [cellAnchorEl, setCellAnchorEl] = useState<HTMLElement | null>(null)
   const cellPopPtrRef = useRef<{ x: number; y: number; dragged: boolean } | null>(null)
   const tableDragScrollStopRef = useRef<(() => void) | null>(null)
   const tableNavLiveRef = useRef<(event: KeyboardEvent) => void>(() => {})
   const tablePaneHotkeyLiveRef = useRef<(event: KeyboardEvent) => void>(() => {})
   const tablePaneFocusLiveRef = useRef<(event?: Event) => void>(() => {})
   const tableAutoLandLiveRef = useRef<() => void>(() => {})
+  const noopAutoLandRef = useRef<() => void>(() => {})
   const tableAutoLandedRef = useRef('')
   const crumbBackLiveRef = useRef<(event: KeyboardEvent) => void>(() => {})
   const tableCellClaimLiveRef = useRef<(event: Event) => void>(() => {})
@@ -679,7 +696,6 @@ export function CollectionBrowser({
   const activeView = views.find((view) => view.id === activeViewId)
   const [routeViewReady, setRouteViewReady] = useState(() => !routeViewNeedsFetch(collectionPath, routeViewId))
   const routeViewReadyRef = useRef(routeViewReady)
-  routeViewReadyRef.current = routeViewReady
   const viewerIdentity = useViewerIdentity(!sheet && !localData)
   const viewerAccountId = viewerIdentity.accountId
   const catalogLocks = useMemo(() => {
@@ -692,7 +708,6 @@ export function CollectionBrowser({
   )
   const queryFiltersKey = JSON.stringify(queryFilters)
   const queryFiltersRef = useRef(queryFilters)
-  queryFiltersRef.current = queryFilters
   const lockedFilterKeys = Object.keys(catalogLocks)
   useEffect(() => {
     if (catalogLocks.$scope === 'workspace') setCreateScope('workspace')
@@ -855,7 +870,6 @@ export function CollectionBrowser({
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
   const [treeKidsByParent, setTreeKidsByParent] = useState<Record<string, DbRecord[]>>({})
   const treeKidsByParentRef = useRef(treeKidsByParent)
-  treeKidsByParentRef.current = treeKidsByParent
   const treeKidsInflight = useRef(new Set<string>())
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() =>
     loadCollapsedGroups(collectionPath, initialView?.id ?? routeViewId ?? '', initialView?.groupBy ?? ''),
@@ -881,62 +895,24 @@ export function CollectionBrowser({
   const releaseHoldOnPaintRef = useRef(false)
   const [, setHoldNav] = useState(0)
   const collectionPathRef = useRef(collectionPath)
-  collectionPathRef.current = collectionPath
   const dataPathRef = useRef(dataPath)
-  dataPathRef.current = dataPath
   const pendingPathQueryRef = useRef<PendingPathQuery | null>(null)
   const adoptListCacheForViewRef = useRef<(path: string, view: SavedView | null | undefined) => void>(() => undefined)
-  adoptListCacheForViewRef.current = (path, view) => {
-    const cached = view ? peekBrowserCache(path, view.id, normalizePageSize(view.pageSize)) : undefined
-    if (cached) {
-      const snap = listHoldFromCache(cached, view ?? null, path)
-      tableHoldRef.current = snap
-      releaseHoldOnPaintRef.current = snap.nodes !== EMPTY_HOLD_NODES
-      pendingPathQueryRef.current = null
-      setItems(cached.items)
-      setStat(cached.stat)
-      setTotal(cached.total)
-      setGroupBuckets(cached.groupBuckets ?? [])
-      setGroupPages({})
-      setGroupFillKeys([])
-      setCollapsedGroups(loadCollapsedGroups(path, view?.id ?? '', view?.groupBy ?? ''))
-      setPage(0)
-      return
-    }
-    if (path === collectionPathRef.current) {
-      tableHoldRef.current = null
-      releaseHoldOnPaintRef.current = false
-      return
-    }
-    tableHoldRef.current = tablePaintSnapshotRef.current ?? emptyListHold(tablePaintSnapshotRef.current, view ?? null, path)
-    releaseHoldOnPaintRef.current = false
-  }
-  const activeViewIdRef = useRef<string | null>(null)
+  const activeViewIdRef = useRef<string | null>(activeViewId)
   const holdNavRef = useRef<(path: string, viewId?: string) => void>(() => undefined)
-  holdNavRef.current = (path, viewId) => {
-    if (!path) return
-    const sameCollection = path === collectionPathRef.current
-    if (sameCollection && (!viewId || viewId === activeViewIdRef.current)) return
-    const listed = paintListedViews(path)
-    const view = pickViewForRoute(listed, path, viewId) || viewForPath(path, viewId)
-    if (sameCollection) {
-      adoptListCacheForViewRef.current(path, view)
-      return
-    }
-    const cached = peekBrowserCache(path, view?.id, normalizePageSize(view?.pageSize))
-    if (cached) {
-      tableHoldRef.current = listHoldFromCache(cached, view, path)
-      return
-    }
-    tableHoldRef.current = emptyListHold(tablePaintSnapshotRef.current, view, path)
-  }
   const pathSwitchHandledRef = useRef(false)
   const layoutPathRef = useRef<string | null>(null)
   const prevSchemaDefaultSig = useRef('')
+  const [pathSwitchTransition, setPathSwitchTransition] = useState<{
+    path: string
+    nextView: SavedView | null
+    useEmptyHold: boolean
+    holdSnap: TableHoldSnap | null
+    pendingQuery: PendingPathQuery | null
+    clearTreeKidsInflight: boolean
+  } | null>(null)
   if (paintedPath !== dataPath) {
     setPaintedPath(dataPath)
-    pathSwitchHandledRef.current = true
-    prevSchemaDefaultSig.current = ''
     const stored = viewForPath(collectionPath, routeViewId)
     const listed = paintListedViews(collectionPath)
     const rawNext = stored || listed[0] ? pickViewForRoute(listed, collectionPath, routeViewId) || stored || listed[0] : null
@@ -964,9 +940,14 @@ export function CollectionBrowser({
     }
     if (cached) {
       const snap = listHoldFromCache(cached, next, dataPath)
-      tableHoldRef.current = snap
-      releaseHoldOnPaintRef.current = snap.nodes !== EMPTY_HOLD_NODES
-      pendingPathQueryRef.current = null
+      setPathSwitchTransition({
+        path: dataPath,
+        nextView: next,
+        useEmptyHold: false,
+        holdSnap: snap.nodes !== EMPTY_HOLD_NODES ? null : snap,
+        pendingQuery: null,
+        clearTreeKidsInflight: true,
+      })
       setItems(cached.items)
       setStat(cached.stat)
       setTotal(cached.total)
@@ -976,7 +957,6 @@ export function CollectionBrowser({
       setCollapsedGroups(loadCollapsedGroups(dataPath, next?.id ?? '', next?.groupBy ?? ''))
       setCollapsed({})
       setTreeKidsByParent({})
-      treeKidsInflight.current = new Set()
       setError('')
       setPage(0)
       adoptView(next, cached.stat?.schema)
@@ -986,42 +966,43 @@ export function CollectionBrowser({
       setGroupBy(next?.groupBy ?? '')
       setGroupConfig(normalizeGroupConfig(next?.groupConfig))
       setGroupBuckets([])
-      releaseHoldOnPaintRef.current = false
-      tableHoldRef.current = emptyListHold(tablePaintSnapshotRef.current, next, dataPath)
-      pendingPathQueryRef.current = next
-        ? {
-            listed,
-            view: next,
-            fetchQuery: next.query ?? '',
-            sortField: next.sortField,
-            sortDir: next.sortDir,
-            sorts: normalizeSorts(next.sorts, next.sortField, next.sortDir),
-            queryFilters: encodeListFilter(
-              { ...catalogLockFilters(next.id, listed), ...lockedFilters },
-              resolveViewFilterTree(next),
-            ),
-            groupBy: next.groupBy ?? '',
-            pageSize: normalizePageSize(next.pageSize),
-            wrapCells: !!next.wrap,
-            tree: Boolean(next.tree),
-            listColumns: listProjectionKeys({
-              schema: undefined,
-              columns: next.columns.length ? next.columns : LIST_SEED_COLUMNS,
+      setPathSwitchTransition({
+        path: dataPath,
+        nextView: next,
+        useEmptyHold: true,
+        holdSnap: emptyListHold(null, next, dataPath),
+        pendingQuery: next
+          ? {
+              listed,
+              view: next,
+              fetchQuery: next.query ?? '',
+              sortField: next.sortField,
+              sortDir: next.sortDir,
+              sorts: normalizeSorts(next.sorts, next.sortField, next.sortDir),
+              queryFilters: encodeListFilter(
+                { ...catalogLockFilters(next.id, listed), ...lockedFilters },
+                resolveViewFilterTree(next),
+              ),
               groupBy: next.groupBy ?? '',
-            }),
-            activeViewId: next.id,
-          }
-        : null
+              pageSize: normalizePageSize(next.pageSize),
+              wrapCells: !!next.wrap,
+              tree: Boolean(next.tree),
+              listColumns: listProjectionKeys({
+                schema: undefined,
+                columns: next.columns.length ? next.columns : LIST_SEED_COLUMNS,
+                groupBy: next.groupBy ?? '',
+              }),
+              activeViewId: next.id,
+            }
+          : null,
+        clearTreeKidsInflight: false,
+      })
     }
   }
   const groupPagesRef = useRef(groupPages)
-  groupPagesRef.current = groupPages
   const groupBucketsRef = useRef(groupBuckets)
-  groupBucketsRef.current = groupBuckets
   const tagCatalogRef = useRef(tagCatalog)
-  tagCatalogRef.current = tagCatalog
   const groupByRef = useRef(groupBy)
-  groupByRef.current = groupBy
   const loadedIdentityRef = useRef('')
   const loadedColumnsRef = useRef<Set<string> | null | undefined>(undefined)
   const prevNonColumnReloadKeyRef = useRef('')
@@ -1073,9 +1054,11 @@ export function CollectionBrowser({
   const pendingQueryDraftRef = useRef<{ viewId: string; query: string } | null>(null)
   const flushPendingQueryRef = useRef<() => void>(() => {})
   const routeViewIdRef = useRef<string | undefined>(routeViewId)
-  routeViewIdRef.current = routeViewId
   const viewSyncRef = useRef<ViewSyncController | null>(null)
-  if (!viewSyncRef.current) viewSyncRef.current = new ViewSyncController()
+  const getViewSync = () => {
+    if (!viewSyncRef.current) viewSyncRef.current = new ViewSyncController()
+    return viewSyncRef.current
+  }
   const syncViewsRef = useRef<() => Promise<void>>(async () => {})
   const adoptViewRef = useRef<(view: SavedView) => void>(() => undefined)
   const hydratedDetail = useRef('')
@@ -1163,29 +1146,104 @@ export function CollectionBrowser({
   }, [pickedIds.length, setBulkMenuOpen])
 
   const schemaRef = useRef(stat?.schema)
-  schemaRef.current = stat?.schema
   const statHoldRef = useRef(stat)
-  statHoldRef.current = stat
   const skipColumnReload = useRef(false)
   const itemsRef = useRef(items)
-  itemsRef.current = items
   const filterValueOptions = useCallback((item: { kind: FieldType; key: string; field: FieldSpec }) => {
     return filterFieldValueOptions(itemsRef.current, item.key, item.field, loadTags())
   }, [])
   const totalRef = useRef(total)
-  totalRef.current = total
   const treeParentKey = parentFieldKey(stat?.schema)
   const listIdentityKey = `${dataPath}\0${pageSize}\0${fetchQuery}\0${sortField}\0${sortDir}\0${sortsStateKey(sorts)}\0${JSON.stringify(queryFilters)}\0${activeViewId ?? ''}\0${customView ? 'full' : 'proj'}\0${groupBy}\0tree:${showTree && treeParentKey && dataPath !== DATA_COLLECTION_PATH ? treeParentKey : ''}`
   const nonColumnReloadKey = `${listIdentityKey}\0${groupBy ? JSON.stringify(groupPages) : page}\0${groupFillKeys.join('\0')}`
   const reloadKey = `${nonColumnReloadKey}\0${listColumnsKey}`
-  if (releaseHoldOnPaintRef.current && paintedPath === dataPath && tableHoldRef.current?.nodes !== EMPTY_HOLD_NODES) {
-    releaseHoldOnPaintRef.current = false
-    tableHoldRef.current = null
-  }
-  const detailIdRef = useRef<string | null>(null)
-  detailIdRef.current = detailId
+  const detailIdRef = useRef<string | null>(detailId)
   const detailRowRef = useRef(detailRow)
-  detailRowRef.current = detailRow
+  useLayoutEffect(() => {
+    tableEditHistoryRef.current = tableEditHistory
+    staticSourceRef.current = staticSource
+    detailConflictRef.current = detailConflict
+    externalViewsOnChangeRef.current = externalViews?.onChange
+    columnSummariesRef.current = columnSummaries
+    columnViewsRef.current = columnViews
+    routeViewReadyRef.current = routeViewReady
+    queryFiltersRef.current = queryFilters
+    treeKidsByParentRef.current = treeKidsByParent
+    collectionPathRef.current = collectionPath
+    dataPathRef.current = dataPath
+    groupPagesRef.current = groupPages
+    groupBucketsRef.current = groupBuckets
+    tagCatalogRef.current = tagCatalog
+    groupByRef.current = groupBy
+    routeViewIdRef.current = routeViewId
+    schemaRef.current = stat?.schema
+    statHoldRef.current = stat
+    itemsRef.current = items
+    totalRef.current = total
+    detailIdRef.current = detailId
+    detailRowRef.current = detailRow
+    adoptListCacheForViewRef.current = (path, view) => {
+      const cached = view ? peekBrowserCache(path, view.id, normalizePageSize(view.pageSize)) : undefined
+      if (cached) {
+        const snap = listHoldFromCache(cached, view ?? null, path)
+        tableHoldRef.current = snap
+        releaseHoldOnPaintRef.current = snap.nodes !== EMPTY_HOLD_NODES
+        pendingPathQueryRef.current = null
+        setItems(cached.items)
+        setStat(cached.stat)
+        setTotal(cached.total)
+        setGroupBuckets(cached.groupBuckets ?? [])
+        setGroupPages({})
+        setGroupFillKeys([])
+        setCollapsedGroups(loadCollapsedGroups(path, view?.id ?? '', view?.groupBy ?? ''))
+        setPage(0)
+        return
+      }
+      if (path === collectionPathRef.current) {
+        tableHoldRef.current = null
+        releaseHoldOnPaintRef.current = false
+        return
+      }
+      tableHoldRef.current = tablePaintSnapshotRef.current ?? emptyListHold(tablePaintSnapshotRef.current, view ?? null, path)
+      releaseHoldOnPaintRef.current = false
+    }
+    holdNavRef.current = (path, viewId) => {
+      if (!path) return
+      const sameCollection = path === collectionPathRef.current
+      if (sameCollection && (!viewId || viewId === activeViewIdRef.current)) return
+      const listed = paintListedViews(path)
+      const view = pickViewForRoute(listed, path, viewId) || viewForPath(path, viewId)
+      if (sameCollection) {
+        adoptListCacheForViewRef.current(path, view)
+        return
+      }
+      const cached = peekBrowserCache(path, view?.id, normalizePageSize(view?.pageSize))
+      if (cached) {
+        tableHoldRef.current = listHoldFromCache(cached, view, path)
+        return
+      }
+      tableHoldRef.current = emptyListHold(tablePaintSnapshotRef.current, view, path)
+    }
+  })
+  useLayoutEffect(() => {
+    if (!pathSwitchTransition) return
+    pathSwitchHandledRef.current = true
+    prevSchemaDefaultSig.current = ''
+    tableHoldRef.current = pathSwitchTransition.useEmptyHold
+      ? emptyListHold(tablePaintSnapshotRef.current, pathSwitchTransition.nextView, pathSwitchTransition.path)
+      : pathSwitchTransition.holdSnap
+    releaseHoldOnPaintRef.current = false
+    pendingPathQueryRef.current = pathSwitchTransition.pendingQuery
+    if (pathSwitchTransition.clearTreeKidsInflight) treeKidsInflight.current = new Set()
+    setPathSwitchTransition(null)
+  }, [pathSwitchTransition])
+  useLayoutEffect(() => {
+    if (releaseHoldOnPaintRef.current && paintedPath === dataPath && tableHoldRef.current?.nodes !== EMPTY_HOLD_NODES) {
+      releaseHoldOnPaintRef.current = false
+      tableHoldRef.current = null
+      setHoldNav((n) => n + 1)
+    }
+  })
   const mapListedRecordsRef = useRef<(map: (row: DbRecord) => DbRecord) => void>(() => {})
   const {
     pendingFieldTrackerRef,
@@ -1332,7 +1390,7 @@ export function CollectionBrowser({
       setSorts(normalizeSorts(undefined, 'title', 'asc'))
     }
     if (!pathChanged && !pathHandled) {
-      if (viewSyncRef.current!.shouldSkipRouteAdopt(collectionPath, routeViewId, false)) return
+      if (getViewSync().shouldSkipRouteAdopt(collectionPath, routeViewId, false)) return
       // 同集合内通过 URL / 侧边栏切换视图前，先刷盘未落盘的搜索词防抖改动
       if (activeViewIdRef.current && routeViewId && routeViewId !== activeViewIdRef.current) {
         flushPendingQueryRef.current()
@@ -1342,7 +1400,7 @@ export function CollectionBrowser({
     }
     // 切换集合前先刷盘旧集合未落盘的搜索词防抖改动
     if (pathChanged) flushPendingQueryRef.current()
-    viewSyncRef.current!.clear()
+    getViewSync().clear()
     hydratePath.current = ''
     loadedIdentityRef.current = ''
     loadedColumnsRef.current = undefined
@@ -1681,7 +1739,7 @@ export function CollectionBrowser({
         return null
       })
       .filter(Boolean) as typeof allColumns
-  }, [allColumnKeys, allColumns, columnKeys, rowActionColumn, schema, schemaDefaultKeys, sheet, sheetPack, tagCatalog])
+  }, [allColumnKeys, allColumns, columnKeys, hasExternalViews, rowActionColumn, schema, schemaDefaultKeys, sheet, sheetPack, tagCatalog])
   const tableColumns = useMemo(
     () =>
       showRowNumbers
@@ -1850,67 +1908,66 @@ export function CollectionBrowser({
     },
     [collapsed, parentKey, treeKidsByParent, treeOn],
   )
-  const loadTreeKids = useCallback(
-    async (parentId: string, force = false) => {
-      const key = String(parentId ?? '').trim()
-      const field = String(parentKey ?? '').trim()
-      if (!key || !field || !treeOn) return
-      if (
-        (!force && Object.prototype.hasOwnProperty.call(treeKidsByParentRef.current, key)) ||
-        treeKidsInflight.current.has(key)
-      ) {
-        return
-      }
-      treeKidsInflight.current.add(key)
-      await runBrowserAsyncFinally(
-        async () => {
-          let childBaseFilters: Record<string, unknown> | undefined = queryFiltersRef.current
-          const activeGroupBy = groupByRef.current
-          if (activeGroupBy) {
-            const ownerBucket = groupBucketsRef.current.find((bucket) =>
-              rowsWithTreeKids(bucket.rows, treeKidsByParentRef.current).some(
-                (row) => String(row.id) === key || String(row.sourceId ?? '') === key,
-              ),
+  const loadTreeKids = async (parentId: string, force = false) => {
+    const key = String(parentId ?? '').trim()
+    const field = String(parentKey ?? '').trim()
+    if (!key || !field || !treeOn) return
+    if (
+      (!force && Object.prototype.hasOwnProperty.call(treeKidsByParentRef.current, key)) ||
+      treeKidsInflight.current.has(key)
+    ) {
+      return
+    }
+    treeKidsInflight.current.add(key)
+    await runBrowserAsyncFinally(
+      async () => {
+        let childBaseFilters: Record<string, unknown> | undefined = queryFiltersRef.current
+        const activeGroupBy = groupByRef.current
+        if (activeGroupBy) {
+          const ownerBucket = groupBucketsRef.current.find((bucket) =>
+            rowsWithTreeKids(bucket.rows, treeKidsByParentRef.current).some(
+              (row) => String(row.id) === key || String(row.sourceId ?? '') === key,
+            ),
+          )
+          if (ownerBucket) {
+            const merged = mergeListFilters(
+              childBaseFilters ?? {},
+              groupListFilter(activeGroupBy, ownerBucket.key, schemaRef.current, tagCatalogRef.current),
             )
-            if (ownerBucket) {
-              const merged = mergeListFilters(
-                childBaseFilters ?? {},
-                groupListFilter(activeGroupBy, ownerBucket.key, schemaRef.current, tagCatalogRef.current),
-              )
-              childBaseFilters = merged ?? undefined
-            }
+            childBaseFilters = merged ?? undefined
           }
-          const kidSorts = withManualOrderSorts(sorts, schemaRef.current?.labelField ?? 'title')
-          const listed = await listTreeChildren({
-            path: dataPath,
-            parentKey: field,
-            parentId: key,
-            query: fetchQuery,
-            sortField: kidSorts[0]?.field ?? sortField,
-            sortDir: kidSorts[0]?.dir ?? sortDir,
-            sorts: kidSorts,
-            filters: childBaseFilters,
-            columns: listColumns,
-            list: (input) => listCollection({ ...input, fresh: true }),
-          })
-          setTreeKidsByParent((prev) => {
-            const incoming = listed.items
-            if (!force && Object.prototype.hasOwnProperty.call(prev, key)) return prev
-            const incomingIds = new Set(incoming.map((row) => String(row.id)))
-            const kept = (prev[key] ?? []).filter(
-              (row) => confirmedCreates.current.has(String(row.id)) && !incomingIds.has(String(row.id)),
-            )
-            return { ...prev, [key]: kept.length ? [...kept, ...incoming] : incoming }
-          })
-        },
-        () => {
-          treeKidsInflight.current.delete(key)
-        },
-      )
-    },
-    [dataPath, fetchQuery, listColumns, parentKey, sortDir, sortField, sorts, treeOn],
-  )
-  loadTreeKidsRef.current = loadTreeKids
+        }
+        const kidSorts = withManualOrderSorts(sorts, schemaRef.current?.labelField ?? 'title')
+        const listed = await listTreeChildren({
+          path: dataPath,
+          parentKey: field,
+          parentId: key,
+          query: fetchQuery,
+          sortField: kidSorts[0]?.field ?? sortField,
+          sortDir: kidSorts[0]?.dir ?? sortDir,
+          sorts: kidSorts,
+          filters: childBaseFilters,
+          columns: listColumns,
+          list: (input) => listCollection({ ...input, fresh: true }),
+        })
+        setTreeKidsByParent((prev) => {
+          const incoming = listed.items
+          if (!force && Object.prototype.hasOwnProperty.call(prev, key)) return prev
+          const incomingIds = new Set(incoming.map((row) => String(row.id)))
+          const kept = (prev[key] ?? []).filter(
+            (row) => confirmedCreates.current.has(String(row.id)) && !incomingIds.has(String(row.id)),
+          )
+          return { ...prev, [key]: kept.length ? [...kept, ...incoming] : incoming }
+        })
+      },
+      () => {
+        treeKidsInflight.current.delete(key)
+      },
+    )
+  }
+  useLayoutEffect(() => {
+    loadTreeKidsRef.current = loadTreeKids
+  }, [loadTreeKids])
   const pickableIds = useMemo(() => {
     const rows = grouping ? grouped.flatMap((group) => group.rows) : visible
     return flattenRows(rows).map((item) => item.row.id)
@@ -2022,7 +2079,7 @@ export function CollectionBrowser({
       })
     }
     return nodes
-  }, [collapsed, collapsedGroups, columnSummaries, columns, flattenRows, groupPages, grouped, grouping, pageSize, sheet, total, treeOn, visible])
+  }, [collapsed, collapsedGroups, columnSummaries, columns, flattenRows, groupPages, grouped, grouping, page, pageSize, total, treeOn, visible])
   const selectionModel = useMemo<TableSelectionModel>(() => ({
     rowIds: tablePaintNodes.flatMap((node) => node.kind === 'row' && node.row.id ? [node.row.id] : []),
     rowKeys: tablePaintNodes.flatMap((node) => node.kind === 'row' && node.row.id ? [node.key] : []),
@@ -2030,10 +2087,16 @@ export function CollectionBrowser({
     writable: new Set(columns.filter((col) => cellFieldWritable(col.field)).map((col) => col.key)),
   }), [tablePaintNodes, columns])
   const selectionModelRef = useRef(selectionModel)
-  selectionModelRef.current = selectionModel
   const liveSelectionRef = useRef<LiveTableCellSelection | null>(null)
-  if (!liveSelectionRef.current) liveSelectionRef.current = new LiveTableCellSelection(() => selectionModelRef.current, {
-    focus: cellPickRef, range: cellRangeRef, members: cellRangeSetRef,
+  useLayoutEffect(() => {
+    selectionModelRef.current = selectionModel
+    if (!liveSelectionRef.current) {
+      liveSelectionRef.current = new LiveTableCellSelection(() => selectionModelRef.current, {
+        focus: cellPickRef,
+        range: cellRangeRef,
+        members: cellRangeSetRef,
+      })
+    }
   })
   const tablePaintRef = useRef<TablePaintBag>({ colSpan: 1, error: '', renderNode: () => null })
   const tableRef = useRef<HTMLTableElement>(null)
@@ -2313,8 +2376,8 @@ export function CollectionBrowser({
     ? null
     : (routeScope ?? (activeDomain === 'all' ? null : activeDomain))
   const domainViews = views
-  const sandboxViews = useMemo(() => normalizeTableSandboxViews(activeView?.sandboxViews) ?? [], [activeView?.sandboxViews])
-  const activeSandboxView = useMemo(() => sandboxViews.find((item) => item.id === mode), [mode, sandboxViews])
+  const sandboxViews = normalizeTableSandboxViews(activeView?.sandboxViews) ?? EMPTY_SANDBOX_VIEWS
+  const activeSandboxView = sandboxViews.find((item) => item.id === mode)
   const sortCustom = isCustomSorts(
     sorts,
     schema?.labelField ?? 'title',
@@ -2551,45 +2614,45 @@ export function CollectionBrowser({
     applyViewRef.current = applyView
     viewsRef.current = views
     activeViewIdRef.current = activeViewId
-  })
-  adoptViewRef.current = (view: SavedView) => {
-    if (sheet) return
-    const painted = paintListedViews(collectionPath)
-    const current = painted.find((item) => item.id === view.id) ?? viewsRef.current.find((item) => item.id === view.id)
-    if (current && (current.revision ?? 0) > (view.revision ?? 0)) return
-    const incoming = normalizeSavedView(view)
-    upsertSavedView(collectionPath, incoming)
-    const listed = applyUserViewOrder(collectionPath, rankListedViews(paintListedViews(collectionPath), viewsRef.current))
-    viewsRef.current = listed
-    setViews(listed)
-    if (view.id === activeViewIdRef.current) {
-      applyView(incoming)
+    adoptViewRef.current = (view: SavedView) => {
+      if (sheet) return
+      const painted = paintListedViews(collectionPath)
+      const current = painted.find((item) => item.id === view.id) ?? viewsRef.current.find((item) => item.id === view.id)
+      if (current && (current.revision ?? 0) > (view.revision ?? 0)) return
+      const incoming = normalizeSavedView(view)
+      upsertSavedView(collectionPath, incoming)
+      const listed = applyUserViewOrder(collectionPath, rankListedViews(paintListedViews(collectionPath), viewsRef.current))
+      viewsRef.current = listed
+      setViews(listed)
+      if (view.id === activeViewIdRef.current) {
+        applyView(incoming)
+      }
     }
-  }
-  syncViewsRef.current = async () => {
-    if (sheet) return
-    const targetPath = collectionPath
-    await pullSavedViews([targetPath], { force: true })
-    if (dataPathRef.current !== dataPath) return
-    const listed = applyUserViewOrder(targetPath, rankListedViews(paintListedViews(targetPath), viewsRef.current))
-    const prev = viewsRef.current
-    const activeId = viewSyncRef.current!.resolveSyncedViewId(targetPath, activeViewIdRef.current, routeViewIdRef.current)
-    viewsRef.current = listed
-    setViews((prevViews) => (sameSavedViews(prevViews, listed) ? prevViews : listed))
-    const nextView =
-      pickViewForRoute(listed, targetPath, activeId) ?? listed[0]
-    const prevView = activeId ? prev.find((item) => item.id === activeId) : undefined
-    if (!nextView) return
-    // 用户正在输入搜索词尚未刷盘时，保留当前输入的草稿搜索词不被后台拉取冲掉
-    const typingQuery =
-      pendingQueryDraftRef.current?.viewId === nextView.id ? pendingQueryDraftRef.current.query : undefined
-    const effectiveNext = typingQuery !== undefined ? { ...nextView, query: typingQuery } : nextView
-    if (prevView && viewStateKey(normalizeSavedView(prevView)) === viewStateKey(normalizeSavedView(effectiveNext))) return
-    applyView(effectiveNext)
-  }
+    syncViewsRef.current = async () => {
+      if (sheet) return
+      const targetPath = collectionPath
+      await pullSavedViews([targetPath], { force: true })
+      if (dataPathRef.current !== dataPath) return
+      const listed = applyUserViewOrder(targetPath, rankListedViews(paintListedViews(targetPath), viewsRef.current))
+      const prev = viewsRef.current
+      const activeId = getViewSync().resolveSyncedViewId(targetPath, activeViewIdRef.current, routeViewIdRef.current)
+      viewsRef.current = listed
+      setViews((prevViews) => (sameSavedViews(prevViews, listed) ? prevViews : listed))
+      const nextView =
+        pickViewForRoute(listed, targetPath, activeId) ?? listed[0]
+      const prevView = activeId ? prev.find((item) => item.id === activeId) : undefined
+      if (!nextView) return
+      // 用户正在输入搜索词尚未刷盘时，保留当前输入的草稿搜索词不被后台拉取冲掉
+      const typingQuery =
+        pendingQueryDraftRef.current?.viewId === nextView.id ? pendingQueryDraftRef.current.query : undefined
+      const effectiveNext = typingQuery !== undefined ? { ...nextView, query: typingQuery } : nextView
+      if (prevView && viewStateKey(normalizeSavedView(prevView)) === viewStateKey(normalizeSavedView(effectiveNext))) return
+      applyView(effectiveNext)
+    }
+  })
 
   function selectView(view: SavedView) {
-    viewSyncRef.current!.markSelect(collectionPath, view.id, routeViewId, Boolean(onOpenView))
+    getViewSync().markSelect(collectionPath, view.id, routeViewId, Boolean(onOpenView))
     flushPendingQueryRef.current()
     const target = viewsRef.current.find((item) => item.id === view.id) ?? view
     if (target.id !== activeViewIdRef.current) {
@@ -2683,7 +2746,7 @@ export function CollectionBrowser({
     toggleViewLock,
     commitViewName,
     deleteView,
-  } = createBrowserViewCrud({
+  } = useBrowserViewCrud({
     sheet,
     collectionPath,
     title,
@@ -2895,7 +2958,7 @@ export function CollectionBrowser({
     writeOne,
     writeCellValue,
     writeBatchCellValues,
-  } = createBrowserMutations({
+  } = useBrowserMutations({
     collectionPath,
     dataPath,
     dataPathRef,
@@ -2970,8 +3033,10 @@ export function CollectionBrowser({
     landCreatedTitleCell: (rowId) => landCreatedTitleCellRef.current(rowId),
     onCloseRecord,
   })
-  createChildRecordRef.current = createChildRecord
-  executeActionRef.current = executeAction
+  useLayoutEffect(() => {
+    createChildRecordRef.current = createChildRecord
+    executeActionRef.current = executeAction
+  })
 
   const {
     paintCellRangeClasses,
@@ -2997,11 +3062,14 @@ export function CollectionBrowser({
     cellAnchorRef,
     tableDragScrollStopRef,
     tableAutoLandedRef,
-    tableAutoLandLiveRef,
+    tableAutoLandLiveRef: noopAutoLandRef,
     cellPopActive: Boolean(cellPop),
     setCellPop,
     setCellPickEpoch,
   })
+  useLayoutEffect(() => {
+    setCellAnchorEl(cellAnchorRef.current)
+  }, [cellPop, cellPickEpoch])
 
   const labelOf = (row: DbRecord) => crumbRecordLabel(row, schema?.labelField)
   const crumbs = useMemo(() => {
@@ -3109,7 +3177,7 @@ export function CollectionBrowser({
         columns={columns}
         items={items}
         collectionPath={collectionPath}
-        anchor={cellAnchorRef.current}
+        anchor={cellAnchorEl}
         findPaintedRow={findPaintedRow}
         onClose={() => setCellPop(null)}
         onSubmit={(row, key, field, next) => submitCellPopValue(row, key, field, next)}
@@ -3163,7 +3231,7 @@ export function CollectionBrowser({
     onTablePaste,
     submitCellPopValue,
     onTableKeyDown,
-  } = createBrowserTableNav({
+  } = useBrowserTableNav({
     sheet,
     embed,
     collectionPath,
@@ -3221,7 +3289,6 @@ export function CollectionBrowser({
     writeBatchCellValues,
     flashNotice,
   })
-  landCreatedTitleCellRef.current = landCreatedTitleCell
   function pickCrumbTarget(target: CrumbTarget) {
     if (target.kind === 'view' && target.collection === collectionPath) {
       const view = views.find((item) => item.id === target.viewId)
@@ -3230,102 +3297,107 @@ export function CollectionBrowser({
     }
     onCrumbTarget?.(target)
   }
-  tableNavLiveRef.current = (event) => onTableKeyDown(event)
-  tablePasteLiveRef.current = (event) => {
-    onTablePaste(event)
-  }
-  tableCellClaimLiveRef.current = (event) => {
-    if (sheet) return
-    const owner = tablePaneFromEvent(event)
-    if (!owner) return
-    if (tablePaneOwnsFocus(owner)) return
-    rememberThisPaneRest()
-    clearTableCellPick()
-  }
-  tablePaneFocusInLiveRef.current = (event) => {
-    if (sheet) return
-    const hit = event.target instanceof Element ? event.target : null
-    const page = pageRef.current
-    if (!hit || !page?.contains(hit)) return
-    if (hit.closest('dialog, [role="dialog"], [role="menu"], [role="listbox"]')) return
-    if (
-      !hit.closest(
-        '.fsdb-detail-title-input, .tiptap, .page-editor, .tasks-table, td.is-cell-on, [data-testid="page-editor"]',
-      ) &&
-      hit !== tableRef.current
-    ) {
-      return
+  useLayoutEffect(() => {
+    landCreatedTitleCellRef.current = landCreatedTitleCell
+    tableNavLiveRef.current = (event) => onTableKeyDown(event)
+    tablePasteLiveRef.current = (event) => {
+      onTablePaste(event)
     }
-    claimThisTableCell()
-  }
-  crumbBackLiveRef.current = (event) => {
-    if (sheet || nested) return
-    if (!crumbParentHotkey(event)) return
-    if (crumbHotkeyPane(event.target) !== 'main') return
-    const parent = parentCrumbTarget(crumbs)
-    if (!parent) return
-    event.preventDefault()
-    event.stopPropagation()
-    pickCrumbTarget(parent)
-  }
-  tablePaneFocusLiveRef.current = (event) => {
-    const pane = event ? tablePaneFromEvent(event) : embed ? 'inspector' : 'main'
-    if (!tablePaneOwnsFocus(pane)) return
-    if (landPaneSurface()) consumePendingTablePane(pane ?? (embed ? 'inspector' : 'main'))
-  }
-  tableAutoLandLiveRef.current = () => {
-    if (sheet || embed || mode !== 'table' || detailId) return
-    if (peekPendingTablePane('inspector')) return
-    if (tableHoldRef.current || pendingPathQueryRef.current) return
-    const pick = cellPickRef.current
-    if (pick) {
-      if (tableNavRowIds().includes(pick.id) && tableNavKeys(columns).includes(pick.key)) {
-        // Virtual rows may be unmounted. Restore paint without setting state or
-        // scrolling back to the cursor on every commit (which can loop forever).
-        const td = findPaintedCellTd(pick.id, pick.key, pick.rowKey)
-        if (td && !td.classList.contains('is-cell-on')) paintCellRangeClasses()
+    tableCellClaimLiveRef.current = (event) => {
+      if (sheet) return
+      const owner = tablePaneFromEvent(event)
+      if (!owner) return
+      if (tablePaneOwnsFocus(owner)) return
+      rememberThisPaneRest()
+      clearTableCellPick()
+    }
+    tablePaneFocusInLiveRef.current = (event) => {
+      if (sheet) return
+      const hit = event.target instanceof Element ? event.target : null
+      const page = pageRef.current
+      if (!hit || !page?.contains(hit)) return
+      if (hit.closest('dialog, [role="dialog"], [role="menu"], [role="listbox"]')) return
+      if (
+        !hit.closest(
+          '.fsdb-detail-title-input, .tiptap, .page-editor, .tasks-table, td.is-cell-on, [data-testid="page-editor"]',
+        ) &&
+        hit !== tableRef.current
+      ) {
         return
       }
-      clearTableCellPick()
-      tableAutoLandedRef.current = ''
+      claimThisTableCell()
     }
-    const stamp = `${collectionPath}\0${activeViewId ?? ''}\0${dataPath}`
-    if (tableAutoLandedRef.current === stamp) return
-    const live = typeof document !== 'undefined' ? document.activeElement : null
-    if (
-      live instanceof HTMLElement &&
-      tableKeyFromEditingTarget(live) &&
-      !tableRef.current?.contains(live) &&
-      !live.closest('.fsdb-cell-pop')
-    ) {
-      return
+    crumbBackLiveRef.current = (event) => {
+      if (sheet || nested) return
+      if (!crumbParentHotkey(event)) return
+      if (crumbHotkeyPane(event.target) !== 'main') return
+      const parent = parentCrumbTarget(crumbs)
+      if (!parent) return
+      event.preventDefault()
+      event.stopPropagation()
+      pickCrumbTarget(parent)
     }
-    const next = firstTableTitleCell(tableNavRowIds(), tableNavKeys(columns), schema?.labelField, selectionModelRef.current.rowKeys)
-    if (!next) return
-    if (!landFirstTableCell(false)) return
-    if (!findPaintedCellTd(next.id, next.key, next.rowKey)) return
-    tableAutoLandedRef.current = stamp
-  }
-  tablePaneHotkeyLiveRef.current = (event) => {
-    if (sheet) return
-    if (!tablePaneHotkey(event)) return
-    const hit = event.target instanceof Element ? event.target : null
-    if (hit?.closest('dialog, [role="dialog"], [role="menu"], [role="listbox"], .fsdb-headless-pop')) return
-    const from = crumbHotkeyPane(event.target) === 'inspector' ? 'inspector' : 'main'
-    const pane = tablePaneOther(from)
-    if (from === (embed ? 'inspector' : 'main')) rememberThisPaneRest()
-    event.preventDefault()
-    event.stopPropagation()
-    requestTablePaneFocus(pane)
-    if (tablePaneOwnsFocus(pane) && landPaneSurface()) consumePendingTablePane(pane)
-  }
+    tablePaneFocusLiveRef.current = (event) => {
+      const pane = event ? tablePaneFromEvent(event) : embed ? 'inspector' : 'main'
+      if (!tablePaneOwnsFocus(pane)) return
+      if (landPaneSurface()) consumePendingTablePane(pane ?? (embed ? 'inspector' : 'main'))
+    }
+    tableAutoLandLiveRef.current = () => {
+      if (sheet || embed || mode !== 'table' || detailId) return
+      if (peekPendingTablePane('inspector')) return
+      if (tableHoldRef.current || pendingPathQueryRef.current) return
+      const pick = cellPickRef.current
+      if (pick) {
+        if (tableNavRowIds().includes(pick.id) && tableNavKeys(columns).includes(pick.key)) {
+          // Virtual rows may be unmounted. Restore paint without setting state or
+          // scrolling back to the cursor on every commit (which can loop forever).
+          const td = findPaintedCellTd(pick.id, pick.key, pick.rowKey)
+          if (td && !td.classList.contains('is-cell-on')) paintCellRangeClasses()
+          return
+        }
+        clearTableCellPick()
+        tableAutoLandedRef.current = ''
+      }
+      const stamp = `${collectionPath}\0${activeViewId ?? ''}\0${dataPath}`
+      if (tableAutoLandedRef.current === stamp) return
+      const live = typeof document !== 'undefined' ? document.activeElement : null
+      if (
+        live instanceof HTMLElement &&
+        tableKeyFromEditingTarget(live) &&
+        !tableRef.current?.contains(live) &&
+        !live.closest('.fsdb-cell-pop')
+      ) {
+        return
+      }
+      const next = firstTableTitleCell(tableNavRowIds(), tableNavKeys(columns), schema?.labelField, selectionModelRef.current.rowKeys)
+      if (!next) return
+      if (!landFirstTableCell(false)) return
+      if (!findPaintedCellTd(next.id, next.key, next.rowKey)) return
+      tableAutoLandedRef.current = stamp
+    }
+    tablePaneHotkeyLiveRef.current = (event) => {
+      if (sheet) return
+      if (!tablePaneHotkey(event)) return
+      const hit = event.target instanceof Element ? event.target : null
+      if (hit?.closest('dialog, [role="dialog"], [role="menu"], [role="listbox"], .fsdb-headless-pop')) return
+      const from = crumbHotkeyPane(event.target) === 'inspector' ? 'inspector' : 'main'
+      const pane = tablePaneOther(from)
+      if (from === (embed ? 'inspector' : 'main')) rememberThisPaneRest()
+      event.preventDefault()
+      event.stopPropagation()
+      requestTablePaneFocus(pane)
+      if (tablePaneOwnsFocus(pane) && landPaneSurface()) consumePendingTablePane(pane)
+    }
+    tableAutoLandLiveRef.current()
+  })
 
   const columnsByKey = useMemo(() => new Map(tableColumns.map((item) => [item.key, item])), [tableColumns])
+  const chromeCells = chrome?.cells
   const compositeCellKeys = useMemo(() => {
     const keys = new Set<string>()
-    if (chrome?.cells) for (const key of Object.keys(chrome.cells)) keys.add(key)
+    if (chromeCells) for (const key of Object.keys(chromeCells)) keys.add(key)
     return keys
-  }, [chrome?.cells])
+  }, [chromeCells])
 
   const {
     renderGroupHead,
@@ -3336,7 +3408,7 @@ export function CollectionBrowser({
     renderPaintCell,
     renderPaintRow,
     renderPaintNode,
-  } = createBrowserTablePaint({
+  } = useBrowserTablePaint({
     collectionPath,
     activeViewId,
     routeViewId,
@@ -3399,8 +3471,6 @@ export function CollectionBrowser({
     loadTreeKids,
     flattenRows,
   })
-
-  viewsRef.current = views
 
   useEffect(() => {
     if (!schema || !collectionPath) {
@@ -3493,10 +3563,10 @@ export function CollectionBrowser({
     Number(bulkMenuOpen),
     `${bulkMenuBox.top},${bulkMenuBox.left}`,
   ].join('\0')
-  const listChrome = useMemo(
-    () => (
-      <BrowserListChrome
-        sheet={sheet}
+  const listChrome = (
+    <LockedListChrome
+      lock={listChromeLock}
+      sheet={sheet}
         collectionPath={collectionPath}
         title={title}
         activeViewId={activeViewId}
@@ -3618,11 +3688,9 @@ export function CollectionBrowser({
         setCreateScopeOpen={setCreateScopeOpen}
         createScope={createScope}
         setCreateScope={setCreateScope}
-        localData={localData}
-        hasExternalViews={hasExternalViews}
-      />
-    ),
-    [listChromeLock],
+      localData={localData}
+      hasExternalViews={hasExternalViews}
+    />
   )
 
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -3654,11 +3722,10 @@ export function CollectionBrowser({
     crumbs.map((crumb) => `${crumb.kind}:${crumb.id}:${crumb.label}:${crumb.avatar ?? ''}:${crumb.avatarSeed ?? ''}`).join('\n'),
     views.map((view) => view.id).join(','),
   ].join('\0')
-  const listHeader = useMemo(
-    () =>
-      nested ? null : (
-        <BrowserHeader
-          sidebarGone={sidebarGone}
+  const listHeader = nested ? null : (
+    <LockedListHeader
+      lock={listHeaderLock}
+      sidebarGone={sidebarGone}
           crumbs={crumbs}
           canCreate={canCreate}
           collectionPath={collectionPath}
@@ -3685,19 +3752,23 @@ export function CollectionBrowser({
           onAddEmptyView={() => addEmptyView()}
           onSelectView={selectView}
           onCrumbTarget={onCrumbTarget}
-          onToggleLayout={() => toggleMenu('layout')}
-          onCloseLayout={() => setLayoutOpen(false)}
-        />
-      ),
-    [listHeaderLock],
+      onToggleLayout={() => toggleMenu('layout')}
+      onCloseLayout={() => setLayoutOpen(false)}
+    />
   )
 
-  const holdingRows = Boolean(tableHoldRef.current) && tableHoldRef.current?.nodes !== EMPTY_HOLD_NODES
-  if (!holdingRows) {
-    tablePaintRef.current = {
-      ...tablePaintRef.current,
-      colSpan: tablePaintRef.current.colSpan,
-      error: tableHoldRef.current ? '' : error,
+  const refHeld = useSyncExternalStore(
+    NOOP_STORE_SUBSCRIBE,
+    () => tableHoldRef.current,
+    () => tableHoldRef.current,
+  )
+  const held = pathSwitchTransition ? pathSwitchTransition.holdSnap : refHeld
+  const holdingRows = Boolean(held) && held?.nodes !== EMPTY_HOLD_NODES
+  useSyncTablePaintBag(
+    tablePaintRef,
+    {
+      fallbackColSpan: Math.max(tableColumns.length + 1, 1),
+      error: held ? '' : error,
       renderNode: renderPaintNode,
       renderCell: renderPaintCell,
       renderRow: renderPaintRow,
@@ -3717,10 +3788,12 @@ export function CollectionBrowser({
         return pinPart || viewPart ? `${viewPart}\0${pinPart}` : ''
       },
       paintSelection: paintCellRangeClasses,
-    }
-  }
-  if (!tableHoldRef.current) {
-    tableChromeRef.current = {
+    },
+    !holdingRows,
+  )
+  useSyncTableChromeBag(
+    tableChromeRef,
+    {
       paintHeadTh: (col) => paintHeadTh(col as (typeof columns)[number]),
       onPointerDown: onTablePointerDown,
       onPointerMove: onTablePointerMove,
@@ -3734,20 +3807,26 @@ export function CollectionBrowser({
         if (tr.closest('thead')) paintCheckHover('head')
         else paintCheckHover(tr.dataset.recordId ?? null)
       },
+    },
+    !held,
+  )
+  useLayoutEffect(() => {
+    if (!tableHoldRef.current) {
+      tablePaintSnapshotRef.current = {
+        columns: tableColumns,
+        columnWidths,
+        columnPinCount,
+        wrapCells,
+        truncateCells,
+        freezeTitle,
+        nodes: tablePaintNodes,
+        resetKey: tableResetKey,
+        checkLayoutExtra,
+      }
     }
-    tablePaintSnapshotRef.current = {
-      columns: tableColumns,
-      columnWidths,
-      columnPinCount,
-      wrapCells,
-      truncateCells,
-      freezeTitle,
-      nodes: tablePaintNodes,
-      resetKey: tableResetKey,
-      checkLayoutExtra,
-    }
-  }
-  const held = tableHoldRef.current
+  })
+
+  const colHeaderLabelField = schema?.labelField ?? 'title'
 
   return (
     <div
@@ -3915,8 +3994,8 @@ export function CollectionBrowser({
         activeViewId={activeViewId}
         activeViewName={activeView?.name}
         tagCatalog={tagCatalog}
-        isTitleCol={colHeaderMenu?.col.key === (schema?.labelField ?? 'title')}
-        canHideCol={colHeaderMenu?.col.key !== (schema?.labelField ?? 'title') && colHeaderMenu?.col.key !== 'actions'}
+        isTitleCol={colHeaderMenu?.col.key === colHeaderLabelField}
+        canHideCol={colHeaderMenu?.col.key !== colHeaderLabelField && colHeaderMenu?.col.key !== 'actions'}
         canSortCol={Boolean(colHeaderMenu && sortFields.some((item) => item.key === colHeaderMenu.col.key))}
         canFilterCol={Boolean(colHeaderMenu && filterFields.some((item) => item.key === colHeaderMenu.col.key))}
         canGroupCol={Boolean(colHeaderMenu && groupFields.some((item) => item.key === colHeaderMenu.col.key))}

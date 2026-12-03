@@ -32,8 +32,8 @@ const HOT_PATH_FILES = [
   'packages/core-editor/src/web/record-editor.tsx',
 ]
 
-// Stage 5 budget: tracked by failed functions (not raw per-line error count)
-const MAX_FAILED_FNS = Number(process.env.BIU_MAX_COMPILER_FAILED_FNS ?? 6)
+// Stage 5 budget: tracked by failed functions (only 2 third-party library bailouts remain)
+const MAX_FAILED_FNS = Number(process.env.BIU_MAX_COMPILER_FAILED_FNS ?? 2)
 const verbose = process.argv.includes('--verbose')
 
 let totalCompiled = 0
