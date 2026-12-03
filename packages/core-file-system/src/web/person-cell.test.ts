@@ -1,11 +1,18 @@
-import { test } from 'vitest'
+/** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
+import { afterEach, test, vi } from 'vitest'
+import { cleanup, render, waitFor } from '@testing-library/react'
 import { getInspectorDbPath, resetInspectorDbPathMemory } from './inspector-db-route.ts'
-import { PersonFace, personInspectTarget } from './person-cell.tsx'
+import { PersonFace, PersonPickPanel, personInspectTarget } from './person-cell.tsx'
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
 
 test('person inspect target opens agents on sessions and users on members', () => {
   assert.deepEqual(personInspectTarget({ kind: 'agent', name: '甲', sessionId: 'sess-a' }), {
@@ -29,36 +36,85 @@ test('person pick list caps at ten visible rows', () => {
   assert.match(css, /\.fsdb-person-avatar\{[^}]*color:var\(--biu-color-icon-fixed\)/)
 })
 
-test('person pick panel searches members and sessions', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './person-cell.tsx'), 'utf8')
-  const pick = src.slice(src.indexOf('export function PersonPickPanel'))
-  assert.match(src, /AGENTS_TTL_MS = 8000/)
-  assert.match(src, /MEMBERS_TTL_MS = 8000/)
-  assert.match(src, /path: WORKSPACE_MEMBERS_COLLECTION_PATH/)
-  assert.match(src, /if \(agentsListed && Date\.now\(\) - agentsListedAt < AGENTS_TTL_MS\) return agentsListed/)
-  assert.match(pick, /loadMembers\(\)/)
-  assert.match(pick, /loadAgents\(\)/)
-  assert.match(pick, /搜索成员或代理/)
-  assert.doesNotMatch(pick, /name: '系统'/)
-  assert.doesNotMatch(pick, /name: '用户'/)
+test('person pick panel searches workspace members and agents without synthetic system/user entries', async () => {
+  const fetched: string[] = []
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input)
+    fetched.push(url)
+    if (url.includes('workspace-members')) {
+      return new Response(
+        JSON.stringify({ items: [{ id: 'acc-1', title: 'Ada', email: 'ada@example.com' }], total: 1 }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if (url.includes('agents')) {
+      return new Response(
+        JSON.stringify({ items: [{ id: 'sess-1', title: '策划助手' }], total: 1 }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({ items: [], total: 0 }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+
+  const view = render(
+    createElement(PersonPickPanel, {
+      value: null,
+      onChange: () => undefined,
+    }),
+  )
+  const searchInput = view.container.querySelector<HTMLInputElement>('input[placeholder="搜索成员或代理"]')
+  assert.ok(searchInput, 'expected search input for members and agents')
+
+  await waitFor(() => {
+    assert.match(view.container.textContent ?? '', /Ada/)
+    assert.match(view.container.textContent ?? '', /策划助手/)
+  })
+  assert.equal(fetched.some((u) => u.includes('workspace-members')), true)
+  assert.equal(fetched.some((u) => u.includes('agents')), true)
+
+  const optionTexts = Array.from(view.container.querySelectorAll('.fsdb-person-option')).map((el) => el.textContent?.trim())
+  assert.equal(optionTexts.includes('系统'), false)
+  assert.equal(optionTexts.includes('用户'), false)
+
+  // Second mount within TTL reuses cached member & agent lists without refetching
+  const countAfterFirst = fetched.length
+  cleanup()
+  const second = render(
+    createElement(PersonPickPanel, {
+      value: null,
+      onChange: () => undefined,
+    }),
+  )
+  await waitFor(() => {
+    assert.match(second.container.textContent ?? '', /策划助手/)
+  })
+  assert.equal(fetched.length, countAfterFirst)
 })
 
 test('table person cells render stamped name and mascot without fetching sessions', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './person-cell.tsx'), 'utf8')
-  const personFace = src.slice(src.indexOf('export function PersonFace'), src.indexOf('export function PersonPickPanel'))
-  assert.doesNotMatch(personFace, /loadAgents|listCollection|useEffect|useState/)
-  // 表格格子里的吉祥物走 SidebarMascot：空闲静态、busy/入场窗口才有动画。
-  assert.match(personFace, /SidebarMascot/)
-  assert.doesNotMatch(personFace, /GrokCharacter|loadGrokBot|loadGrokGeo/)
-  assert.doesNotMatch(personFace, /fsdb-person-dot|busy/)
-  assert.match(personFace, /person\.name/)
-  assert.match(personFace, /person\.mascot/)
-  assert.match(personFace, /personInspectTarget/)
-  assert.match(personFace, /openPersonInInspector/)
-  assert.match(personFace, /在右侧打开/)
-  assert.match(src, /showRecordInInspector/)
+  const fetchSpy = vi.spyOn(globalThis, 'fetch')
+  const view = render(
+    createElement(PersonFace, {
+      value: {
+        kind: 'agent',
+        name: '小助手',
+        sessionId: 'sess-stamped',
+        mascot: { shape: 'blob', color: 'blue', eye: 0 },
+      },
+    }),
+  )
+  assert.equal(fetchSpy.mock.calls.length, 0)
+  const btn = view.container.querySelector<HTMLButtonElement>('button.fsdb-person')
+  assert.ok(btn)
+  assert.match(btn.getAttribute('title') ?? '', /在右侧打开/)
+  assert.match(btn.textContent ?? '', /小助手/)
+  assert.ok(view.container.querySelector('.sidebar-mascot'))
+  assert.equal(view.container.querySelector('.fsdb-person-dot'), null)
+  assert.equal(view.container.querySelector('.sidebar-mascot-status'), null)
 })
-
 
 test('clicking a member opens its record in the right inspector before any external profile link', async () => {
   localStorage.clear()

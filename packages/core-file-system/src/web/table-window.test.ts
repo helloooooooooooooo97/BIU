@@ -1,8 +1,17 @@
-import { test } from 'vitest'
+/** @vitest-environment jsdom */
+import { createElement, useRef } from 'react'
+import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { cleanup, render } from '@testing-library/react'
+import { VIEWPORT_IDLE_OVERSCAN, extractDirectionalRange, useTableViewport } from './table-viewport.ts'
 import { TABLE_ROW_PX, TABLE_WRAP_ROW_PX, TABLE_WINDOW_OVERSCAN, TABLE_VIEWPORT_OVERSCAN, TABLE_WINDOW_VIEWPORT_FALLBACK, TABLE_COL_PX, TABLE_COL_PIN_PX, TABLE_COL_ACTIONS_PX, TABLE_COL_VIEWPORT_FALLBACK, GROUPED_FULL_FETCH_ALL_MAX, groupedFullFetchCount, medianPaintedRowPx, rememberedTableWrap, rememberTableWrap, resetRememberedTableWrap, settlePaintedRowPx, tableColumnUnchanged, tableColumnSlice, tableColumnWidth, tablePinColClass, tablePinColOffsets, tablePinCount, tableRowFallbackPx, tableWindowSlice, tableWindowUnchanged, tableWrapScroll } from './table-window.ts'
+import { WindowedTable, type TableChromeBag, type TablePaintBag, type TablePaintNode } from './windowed-table.tsx'
+
+afterEach(() => {
+  cleanup()
+})
 
 test('table window keeps overscan around the viewport', () => {
   const slice = tableWindowSlice(200, 0, TABLE_ROW_PX * 10)
@@ -187,16 +196,136 @@ test('unmeasured wide tables start with a bounded horizontal window', () => {
 
 test('virtual table anti-flicker guards stay intact', () => {
   assert.ok(TABLE_VIEWPORT_OVERSCAN >= 8)
+  assert.ok(VIEWPORT_IDLE_OVERSCAN >= TABLE_VIEWPORT_OVERSCAN)
+  const dirIndices = extractDirectionalRange({ startIndex: 20, endIndex: 30, count: 100 }, 'forward')
+  assert.ok(dirIndices[0]! <= 20 - 8)
+  assert.ok(dirIndices[dirIndices.length - 1]! >= 30 + 20)
+
+  const prevRO = globalThis.ResizeObserver
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver
+
+  try {
+    // useTableViewport configures scroll-position adjustment guard for fixed vs wrapped rows
+    let capturedVirtualizer: ReturnType<typeof useTableViewport>['virtualizer'] | null = null
+    function ViewportProbe({ wrapCells }: { wrapCells: boolean }) {
+      const tableRef = useRef<HTMLTableElement>(null)
+      const wrapRef = useRef<HTMLDivElement>(null)
+      const vp = useTableViewport({
+        nodes: [{ key: 'r1', kind: 'row', row: { id: 'r1' } }],
+        wrapCells,
+        resetKey: 'k1',
+        layoutKey: 'l1',
+        tableRef,
+        wrapRef,
+      })
+      capturedVirtualizer = vp.virtualizer
+      return createElement('div', { ref: wrapRef }, createElement('table', { ref: tableRef }))
+    }
+
+    const fixedProbe = render(createElement(ViewportProbe, { wrapCells: false }))
+    assert.equal(capturedVirtualizer!.options.overscan, TABLE_VIEWPORT_OVERSCAN)
+    assert.equal(
+      capturedVirtualizer!.shouldAdjustScrollPositionOnItemSizeChange?.(
+        { start: 0 } as never,
+        10,
+        { scrollOffset: 100, options: { scrollMargin: 0 } } as never,
+      ),
+      false,
+    )
+    fixedProbe.rerender(createElement(ViewportProbe, { wrapCells: true }))
+    assert.equal(
+      capturedVirtualizer!.shouldAdjustScrollPositionOnItemSizeChange?.(
+        { start: 0 } as never,
+        1,
+        { scrollOffset: 100, options: { scrollMargin: 0 } } as never,
+      ),
+      false,
+    )
+    assert.equal(
+      capturedVirtualizer!.shouldAdjustScrollPositionOnItemSizeChange?.(
+        { start: 0 } as never,
+        12,
+        { scrollOffset: 100, options: { scrollMargin: 0 } } as never,
+      ),
+      true,
+    )
+    cleanup()
+
+    // WindowedTable paints virtual rows with compositor translate3d(0, top, 0)
+    const nodes: TablePaintNode[] = [
+      { kind: 'row', key: 'r1', keyPrefix: '', row: { id: 'r1', title: '行1' }, depth: 0, hasKids: false, kidCount: 0 },
+      { kind: 'row', key: 'r2', keyPrefix: '', row: { id: 'r2', title: '行2' }, depth: 0, hasKids: false, kidCount: 0 },
+    ]
+    function TableHarness() {
+      const tableRef = useRef<HTMLTableElement>(null)
+      const wrapRef = useRef<HTMLDivElement>(null)
+      const stageRef = useRef<HTMLDivElement>(null)
+      const checkStackRef = useRef<HTMLDivElement>(null)
+      const checkHoverRef = useRef<string | 'head' | null>(null)
+      const colWindowRef = useRef({ pin: 0, start: 0, end: 1, padLeft: 0, padRight: 0 })
+      const paintRef = useRef<TablePaintBag>({
+        colSpan: 1,
+        error: '',
+        renderNode: (node) =>
+          createElement('tr', { 'data-record-id': node.kind === 'row' ? node.row.id : '' },
+            createElement('td', null, node.kind === 'row' ? String(node.row.title) : ''),
+          ),
+      })
+      const chromeRef = useRef<TableChromeBag>({
+        paintHeadTh: (col) => createElement('th', { key: col.key }, col.key),
+        onPointerDown: undefined,
+        onPointerMove: undefined,
+        onClick: () => undefined,
+        onMouseOver: undefined,
+      })
+      return createElement(
+        'div',
+        { className: 'fsdb-right-body' },
+        createElement(WindowedTable, {
+          columns: [{ key: 'title' }],
+          columnWidths: { title: 200 },
+          columnPinCount: 0,
+          wrapCells: false,
+          truncateCells: true,
+          resizingCol: null,
+          nodes,
+          error: '',
+          pickMode: false,
+          resetKey: 'rk',
+          forceLiveChecks: false,
+          checkLayoutExtra: '',
+          paintRef,
+          chromeRef,
+          colWindowRef,
+          tableRef,
+          wrapRef,
+          stageRef,
+          checkStackRef,
+          checkHoverRef,
+          paintCheckHover: () => undefined,
+          renderCheckHead: () => null,
+          renderCheckRow: () => null,
+          activeRowId: null,
+        }),
+      )
+    }
+
+    const tableView = render(createElement(TableHarness))
+    const rows = tableView.container.querySelectorAll<HTMLTableRowElement>('tbody.fsdb-grid-body > tr')
+    assert.ok(rows.length >= 2)
+    assert.match(rows[0]!.style.transform, /^translate3d\(0(?:px)?, \d+px, 0(?:px)?\)$/)
+  } finally {
+    globalThis.ResizeObserver = prevRO
+  }
+
   const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
-  const tableSrc = readFileSync(resolve(import.meta.dirname, './windowed-table.tsx'), 'utf8')
-  const viewportSrc = readFileSync(resolve(import.meta.dirname, './table-viewport.ts'), 'utf8')
   assert.match(css, /\.fsdb-right-body:has\(\.tasks-table-wrap\)\{overflow-anchor:none\}/)
   assert.match(css, /\.fsdb-page \.tasks-table\.is-grid tbody\.fsdb-grid-body > tr\{[^}]*position:absolute/)
   assert.match(css, /\.fsdb-page \.tasks-table\.is-grid tbody\.fsdb-grid-body > tr\{[^}]*contain:layout style/)
-  assert.match(tableSrc, /translate3d\(0, \$\{top\}px, 0\)/)
-  assert.match(tableSrc, /if \(isScrolling\) return/)
-  assert.match(viewportSrc, /overscan: TABLE_VIEWPORT_OVERSCAN/)
-  assert.match(viewportSrc, /shouldAdjustScrollPositionOnItemSizeChange/)
 })
 
 test('freezeUntil pins any column prefix with cumulative left offsets', () => {

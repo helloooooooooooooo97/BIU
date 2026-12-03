@@ -1,7 +1,5 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { REQUIRED_RECORD_FIELDS, type CollectionSchema } from '@biu/type-file-system'
 import { listGroupedCollection } from './group-list.ts'
 import type { ListPage } from './db-client.ts'
@@ -160,22 +158,37 @@ test('shareScope groups query $scope, not shareScope equality', async () => {
   assert.deepEqual(scopes, ['personal', 'workspace', 'shared'])
 })
 
-test('grouped table fetch no longer uses a mixed 200-row page', () => {
-  const browser = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
-  const grouped = readFileSync(resolve(import.meta.dirname, './group-list.ts'), 'utf8')
-  assert.doesNotMatch(browser, /groupBy \? 200/)
-  assert.match(browser, /listGroupedCollection\(/)
-  assert.match(browser, /group.key === 'table' \|\| group.key === 'tablePath'/)
-  assert.match(browser, /listTreeCollection\(/)
-  assert.match(browser, /listTreeCollection\(\{\s*\n\s*\.\.\.input,\s*\n\s*tree: reqTree && Boolean\(reqParentKey\)/)
-  assert.match(browser, /wrap: reqWrap/)
-  assert.match(browser, /fillKeys: switching \|\| opts\?\.force \? \[\] : groupFillKeys/)
-  assert.match(browser, /!opts\?\.force && !switching && loadedIdentityRef/)
-  assert.match(browser, /JSON\.stringify\(groupPages\)/)
-  assert.match(browser, /count = group\.total \?\? group\.rows\.length/)
-  assert.match(browser, /group\.total != null \? group\.rows/)
-  assert.match(grouped, /limit: pageSize/)
-  assert.match(grouped, /rows: listed.items/)
+test('grouped table fetch uses per-group pageSize limits instead of a mixed 200-row page', async () => {
+  const schema: CollectionSchema = {
+    labelField: 'title',
+    fields: {
+      ...REQUIRED_RECORD_FIELDS,
+      title: { type: 'string' },
+      status: { type: 'string', enum: ['todo', 'done'] },
+    },
+  }
+  const seenLimits: number[] = []
+  const page = await listGroupedCollection({
+    path: '/tasks',
+    groupBy: 'status',
+    schema,
+    pageSize: 20,
+    list: async (input) => {
+      if (input.limit != null) seenLimits.push(input.limit)
+      const val = input.filters?.status
+      return {
+        items: [{ id: `row-${String(val)}`, title: String(val), status: val }],
+        total: 42,
+        schema,
+      }
+    },
+  })
+  assert.ok(page)
+  assert.equal(seenLimits.includes(200), false, 'must not issue legacy 200-row mixed fetch')
+  assert.equal(seenLimits.every((n) => n === 20), true)
+  const todo = page!.buckets.find((b) => b.key === 'todo')
+  assert.equal(todo?.rows.length, 1)
+  assert.equal(todo?.total, 42)
 })
 
 test('ref group headers resolve record titles instead of ids', async () => {

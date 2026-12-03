@@ -1,12 +1,17 @@
-import { test } from 'vitest'
+/** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { createElement } from 'react'
+import { afterEach, test } from 'vitest'
+import { cleanup, fireEvent, render } from '@testing-library/react'
 import { Context } from 'cordis'
 import * as slots from '@biu/web-slots'
 import * as pickUi from './index.tsx'
 
-test('places overlay and a header pick toggle, not a dock tile', async () => {
+afterEach(() => {
+  cleanup()
+})
+
+test('places overlay and a header pick toggle that toggles active state, not a dock tile', async () => {
   const ctx = new Context()
   await ctx.plugin(slots)
   ctx.slots.fill('root', () => null, {
@@ -17,9 +22,25 @@ test('places overlay and a header pick toggle, not a dock tile', async () => {
   })
   await ctx.plugin(pickUi)
   assert.ok(ctx.pick)
-  assert.equal(ctx.slots.list('header-tools').some((item) => item.id === 'pick-toggle'), true)
+
+  const headerTools = ctx.slots.list('header-tools')
+  const toggleItem = headerTools.find((item) => item.id === 'pick-toggle')
+  assert.ok(toggleItem)
   assert.equal(ctx.slots.list('root-overlays').some((item) => item.id === 'pick-overlay'), true)
-  const src = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-  assert.match(src, /project-chip-pick-toggle/)
-  assert.match(src, /is-active/)
+
+  const view = render(createElement(toggleItem.Component as never, { ctx } as never))
+  const btn = view.getByTestId('pick-toggle')
+  assert.equal(btn.classList.contains('project-chip-pick-toggle'), true)
+  assert.equal(btn.classList.contains('is-active'), false)
+  assert.equal(btn.getAttribute('aria-pressed'), 'false')
+
+  fireEvent.click(btn)
+  assert.equal(ctx.pick.picking, true)
+  assert.equal(btn.classList.contains('is-active'), true)
+  assert.equal(btn.getAttribute('aria-pressed'), 'true')
+
+  fireEvent.click(btn)
+  assert.equal(ctx.pick.picking, false)
+  assert.equal(btn.classList.contains('is-active'), false)
+  assert.equal(btn.getAttribute('aria-pressed'), 'false')
 })

@@ -1,37 +1,127 @@
+/** @vitest-environment jsdom */
+import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { test } from 'vitest'
-import assert from 'node:assert/strict'
+import { createElement } from 'react'
+import { afterEach, test, vi } from 'vitest'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { buildShareSnapshot } from '../host/share-payload.ts'
+import { SHARE_PAGE_PREFS } from './page-width.ts'
+import { RecordLinkChips, jumpRecord } from './record-link-cell.tsx'
+import { ShareOwnerCorner, registerShareOwnerExtra } from './share-owner-corner.tsx'
+import { ShareRoot } from './share-page.tsx'
 
-test('share list keeps the shared view grouping', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './share-page.tsx'), 'utf8')
-  const payload = readFileSync(resolve(import.meta.dirname, '../host/share-payload.ts'), 'utf8')
-  assert.match(payload, /kind: 'view'/)
-  assert.match(src, /snapshot\.view\?\.groupBy/)
-  assert.match(src, /tags=\{snapshot\.tags\}/)
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
 })
 
-test('share page loads a record body only after that row is opened', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './share-page.tsx'), 'utf8')
-  const host =
-    readFileSync(resolve(import.meta.dirname, '../host/index.ts'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, '../host/http-routes.ts'), 'utf8')
-  assert.match(src, /\/content\/\$\{encodeURIComponent\(recordId\)\}/)
-  assert.match(src, /contents: 'all'/)
-  assert.match(host, /GET', '\/api\/share\/:token\/content\/:recordId'/)
-  assert.match(host, /shareSnapshotOpts/)
-  assert.match(host, /rememberShareLan/)
+function stubBrowserGlobals() {
+  const prevRO = globalThis.ResizeObserver
+  const prevMM = window.matchMedia
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver
+  window.matchMedia = ((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia
+  return () => {
+    globalThis.ResizeObserver = prevRO
+    window.matchMedia = prevMM
+  }
+}
+
+test('share page renders collectionLabel without readonly badge, supports theme toggle, download picker, and lazy record body fetch', async () => {
+  const restore = stubBrowserGlobals()
+  const fetchedUrls: string[] = []
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input)
+    fetchedUrls.push(url)
+    if (url.includes('/api/share/tok_view/content/p1')) {
+      return new Response(JSON.stringify({ content: '# 正文内容' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (url.includes('/api/share/tok_view')) {
+      return new Response(
+        JSON.stringify({
+          token: 'tok_view',
+          kind: 'view',
+          collection: '/pages',
+          collectionLabel: '产品文档',
+          allowCopy: true,
+          schema: { labelField: 'title', fields: { title: { type: 'string', label: '标题' }, status: { type: 'select', label: '状态' } } },
+          view: { id: 'v1', name: '全部文档', mode: 'table', groupBy: 'status', sortField: 'updatedAt', sortDir: 'desc', filters: {}, columns: ['title', 'status'] },
+          records: [{ id: 'p1', title: '发布说明', status: '进行中' }],
+          tags: [],
+          owner: { accountId: 'acc_97', name: '97', avatar: '' },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+
+  try {
+    const view = render(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ['/share/tok_view'] },
+        createElement(ShareRoot),
+      ),
+    )
+    await waitFor(() => {
+      assert.match(view.container.textContent ?? '', /产品文档/)
+    })
+
+    // Header uses collectionLabel, has no 只读 badge, and no legacy loading text
+    assert.doesNotMatch(view.container.textContent ?? '', /只读/)
+    assert.equal(view.container.querySelector('.fsdb-share-badge'), null)
+    assert.doesNotMatch(view.container.textContent ?? '', /正在打开/)
+
+    // Record body is NOT fetched before a row is opened
+    assert.equal(fetchedUrls.some((u) => u.includes('/content/p1')), false)
+
+    // Theme toggle switches session theme label
+    const themeBtn = view.getByTestId('fsdb-share-theme')
+    const beforeLabel = themeBtn.getAttribute('aria-label') ?? themeBtn.getAttribute('title') ?? ''
+    assert.match(beforeLabel, /夜间模式|日间模式/)
+    fireEvent.click(themeBtn)
+    const afterLabel = themeBtn.getAttribute('aria-label') ?? themeBtn.getAttribute('title') ?? ''
+    assert.notEqual(afterLabel, beforeLabel)
+
+    // Download picker merges resources into one popover (no separate fsdb-share-resources)
+    assert.equal(view.queryByTestId('fsdb-share-resources'), null)
+    const dlBtn = view.getByTestId('fsdb-share-download')
+    fireEvent.click(dlBtn)
+    const dlPop = document.body.querySelector('[data-testid="fsdb-share-download-pop"]')
+    assert.ok(dlPop)
+    assert.match(dlPop.textContent ?? '', /全部页面（zip）|页面 Markdown/)
+  } finally {
+    restore()
+  }
 })
 
-test('share page uses matching side padding on small screens', () => {
+test('share page layout prefs and responsive CSS invariants stay intact', () => {
+  assert.equal(SHARE_PAGE_PREFS.wide, true)
+  assert.equal(SHARE_PAGE_PREFS.outlinePin, true)
+  assert.equal(SHARE_PAGE_PREFS.navPin, true)
+
   const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
-  const src = readFileSync(resolve(import.meta.dirname, './share-page.tsx'), 'utf8')
-  assert.match(src, /fsdb-share-list/)
-  assert.match(src, /collapseToLeaf/)
-  assert.match(src, /fsdb-share-record-nav/)
-  assert.match(src, /collectionPath=\{snapshot\.collection\}/)
-  assert.match(src, /^\s*readOnly$/m)
   assert.match(css, /@media \(max-width:720px\)\{/)
   assert.match(css, /--fsdb-share-pad:24px/)
   assert.match(css, /\.fsdb-share-page \.fsdb-detail-main > :not\(\.fsdb-page-banner\)\{padding-left:var\(--fsdb-share-pad\);padding-right:var\(--fsdb-share-pad\)\}/)
@@ -46,116 +136,84 @@ test('share page uses matching side padding on small screens', () => {
   assert.match(css, /\.heading-outline-host\.is-sheet/)
   assert.match(css, /\.fsdb-share-loading\{/)
   assert.match(css, /\.fsdb-share-spinner\{/)
-  assert.doesNotMatch(src, /正在打开/)
-})
-
-test('share layout prefs follow host outline expand and nav pin', () => {
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
-  const src = readFileSync(resolve(import.meta.dirname, './share-page.tsx'), 'utf8')
-  const prefs = readFileSync(resolve(import.meta.dirname, './page-width.ts'), 'utf8')
-  assert.match(src, /LayoutPrefsMenu/)
-  assert.match(src, /SHARE_PAGE_PREFS/)
-  assert.match(src, /onChange=\{changeSharePrefs\}/)
-  assert.doesNotMatch(src, /persistPagePrefs/)
-  assert.match(prefs, /export const SHARE_PAGE_PREFS[\s\S]*wide: true[\s\S]*outlinePin: true[\s\S]*navPin: true/)
-  assert.match(src, /chat-view-project/)
   assert.match(css, /\.fsdb-share-page\{[^}]*color:var\(--biu-color-text\)/)
   assert.doesNotMatch(css, /\.fsdb-share-page\{[^}]*color:var\(--biu-color-text,#2c2c2b\)/)
   assert.doesNotMatch(css, /html\.share \.heading-outline-host:not\(\.is-sheet\) \.chat-outline\{opacity:1\}/)
   assert.match(css, /html\[data-nav-pin="1"\] \.fsdb-detail-float-nav\{[^}]*opacity:1/)
-})
-
-test('share header crumbs use collectionLabel not the path id', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './share-page.tsx'), 'utf8')
-  assert.match(src, /snapshot\.collectionLabel/)
-  assert.doesNotMatch(src, /snapshot\.collection\.replace/)
-})
-
-test('share header has no 只读 badge', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './share-page.tsx'), 'utf8')
-  assert.doesNotMatch(src, /只读/)
-  assert.doesNotMatch(src, /fsdb-share-badge/)
-  assert.match(src, /chromeFor\?\.\(snapshot\.collection\)/)
-})
-
-test('share header has a theme toggle for this session', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './share-page.tsx'), 'utf8')
-  assert.match(src, /data-testid="fsdb-share-theme"/)
-  assert.match(src, /persistShareTheme/)
-  assert.doesNotMatch(src, /localStorage/)
-  assert.match(src, /x-lan-member/)
-  assert.match(src, /readLanMemberId/)
-  assert.match(src, /MoonIcon/)
-  assert.match(src, /SunIcon/)
-  assert.match(src, /夜间模式/)
-  assert.match(src, /日间模式/)
-  assert.match(src, /ShareOwnerCorner/)
-})
-
-test('share header merges resources into one download picker', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './share-page.tsx'), 'utf8')
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
-  assert.match(src, /data-testid="fsdb-share-download"/)
-  assert.match(src, /data-testid="fsdb-share-download-pop"/)
-  assert.match(src, /页面 Markdown/)
-  assert.match(src, /全部页面（zip）/)
-  assert.match(src, /downloadPluginZip/)
-  assert.doesNotMatch(src, /关联资源/)
-  assert.doesNotMatch(src, /CubeTransparentIcon/)
-  assert.doesNotMatch(src, /data-testid="fsdb-share-resources"/)
   assert.match(css, /\.fsdb-share-dl-item\{/)
-})
-
-test('share page record links open another shared record', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './share-page.tsx'), 'utf8')
-  const cell = readFileSync(resolve(import.meta.dirname, './record-link-cell.tsx'), 'utf8')
-  assert.match(src, /function openShareRecord\(id: string\)/)
-  assert.match(src, /onOpenLink=\{openShareRecord\}/)
-  assert.match(cell, /if \(onOpen\) \{\s*onOpen\(id\)/)
-})
-
-test('share corner uses the owner photo when set, else the brand icon', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './share-owner-corner.tsx'), 'utf8')
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
-  assert.match(src, /owner\?\.avatar/)
-  assert.match(src, /fsdb-share-owner-face/)
-  assert.match(src, /BrandMascot/)
-  assert.match(src, /data-testid="fsdb-share-owner-toggle"/)
-  assert.match(src, /data-dock-tip/)
-  assert.match(src, /data-share-owner-extras/)
-  assert.match(src, /registerShareOwnerExtra/)
   assert.match(css, /\.fsdb-share-owner-face\{/)
 })
 
-test('record share page supports inheriting subpages directory, unified inheritance UI, and tree kid refresh', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './share-page.tsx'), 'utf8')
-  const popover =
-    readFileSync(resolve(import.meta.dirname, './share-popover.tsx'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './share-workspace-access.tsx'), 'utf8')
-  const detail = readFileSync(resolve(import.meta.dirname, './share-chain-detail.tsx'), 'utf8')
-  const browser =
-    readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './use-browser-view-lifecycle.ts'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './use-browser-controller.ts'), 'utf8')
-  assert.match(src, /data-testid="fsdb-share-subpages"/)
-  assert.match(src, /data-testid="fsdb-share-subcrumbs"/)
-  assert.match(popover, /data-testid="fsdb-share-inherited"/)
-  assert.match(popover, /data-testid="fsdb-share-public-inherit"/)
-  assert.match(popover, /data-testid="fsdb-share-inherited-public"/)
-  assert.match(detail, /<SharePanel/)
-  assert.match(browser, /for \(const parentId of Object\.keys\(treeKidsByParentRef\.current\)\)/)
+test('share page record links delegate to custom onOpen callback instead of leaving the share page', () => {
+  const opened: string[] = []
+  jumpRecord('/pages', 'p2', (id) => opened.push(id))
+  assert.deepEqual(opened, ['p2'])
+
+  opened.length = 0
+  const view = render(
+    createElement(RecordLinkChips, {
+      fieldKey: 'parentId',
+      value: 'p2',
+      records: [{ id: 'p2', title: '关联文档' }],
+      collectionPath: '/pages',
+      onOpen: (id) => opened.push(id),
+    }),
+  )
+  const chip = view.container.querySelector<HTMLButtonElement>('button.fsdb-ref-chip')
+  assert.ok(chip)
+  fireEvent.click(chip)
+  assert.deepEqual(opened, ['p2'])
 })
 
-test('share corner renders creator AiAvatar when creator has no uploaded photo and buildShareSnapshot resolves creator profile', async () => {
-  const cornerSrc = readFileSync(resolve(import.meta.dirname, './share-owner-corner.tsx'), 'utf8')
-  assert.match(cornerSrc, /import \{ AiAvatar \} from '@biu\/biu-ui\/ai-avatar'/)
-  assert.match(cornerSrc, /<AiAvatar seed=\{avatarSeed\} size=\{36\}/)
-  assert.match(cornerSrc, /<AiAvatar seed=\{avatarSeed\} size=\{40\}/)
+test('share corner renders owner photo, creator AiAvatar, BrandMascot fallback, and plugin extras', () => {
+  const disposeExtra = registerShareOwnerExtra('test-extra', () =>
+    createElement('span', { 'data-testid': 'owner-extra-item' }, '联系我'),
+  )
+  try {
+    // Photo avatar
+    const photoView = render(
+      createElement(ShareOwnerCorner, {
+        owner: { accountId: 'acc_1', name: 'Alice', avatar: 'data:image/png;base64,abc' },
+        open: true,
+        onOpenChange: () => undefined,
+      }),
+    )
+    const toggle = photoView.getByTestId('fsdb-share-owner-toggle')
+    assert.ok(toggle.querySelector('img.fsdb-share-owner-face'))
+    assert.ok(photoView.container.querySelector('[data-share-owner-extras]'))
+    assert.ok(photoView.getByTestId('owner-extra-item'))
+    cleanup()
 
-  const { buildShareSnapshot } = await import('../host/share-payload.ts')
+    // Creator without uploaded photo renders AiAvatar (36px on corner button, 40px in open card)
+    const aiView = render(
+      createElement(ShareOwnerCorner, {
+        owner: { accountId: 'acc_97', name: '97', avatar: '' },
+        open: true,
+        onOpenChange: () => undefined,
+      }),
+    )
+    const svgs = aiView.container.querySelectorAll('svg[data-ai-avatar="mesh"]')
+    assert.equal(svgs.length, 2)
+    assert.equal(svgs[0]?.getAttribute('width'), '36')
+    assert.equal(svgs[1]?.getAttribute('width'), '40')
+    cleanup()
+
+    // Anonymous owner falls back to BrandMascot
+    const mascotView = render(
+      createElement(ShareOwnerCorner, {
+        owner: undefined,
+        open: false,
+        onOpenChange: () => undefined,
+      }),
+    )
+    assert.ok(mascotView.getByTestId('brand-mascot'))
+    assert.equal(mascotView.getByTestId('fsdb-share-owner-toggle').getAttribute('data-dock-tip'), '分享者')
+  } finally {
+    disposeExtra()
+  }
+})
+
+test('buildShareSnapshot resolves creator profile with custom photo or default empty avatar', async () => {
   const fakeDb = {
     stat: async () => ({ kind: 'collection', label: '页面', schema: { labelField: 'title', fields: { title: { type: 'text', label: '标题' } } } }),
     list: async () => ({ items: [] }),

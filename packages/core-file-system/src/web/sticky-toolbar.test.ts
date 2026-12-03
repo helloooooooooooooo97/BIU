@@ -1,9 +1,41 @@
-import { describe, expect, it, test } from 'vitest'
+/** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { createElement, useRef } from 'react'
+import { afterEach, describe, expect, it, test, vi } from 'vitest'
+import { act, cleanup, render } from '@testing-library/react'
+import { useStickyToolbar as useEditorStickyToolbar } from '../../../core-editor/src/web/sticky-toolbar.ts'
 import { supportsScrollDrivenProgress } from './page-read.ts'
-import { stickyHeadOffset } from './sticky-toolbar.ts'
+import { stickyHeadOffset, useStickyToolbar } from './sticky-toolbar.ts'
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+function installFakeIntersectionObserver() {
+  const callbacks: Array<(entries: Array<{ isIntersecting: boolean }>) => void> = []
+  class FakeIO {
+    cb: (entries: Array<{ isIntersecting: boolean }>) => void
+    constructor(cb: (entries: Array<{ isIntersecting: boolean }>) => void) {
+      this.cb = cb
+      callbacks.push(cb)
+    }
+    observe() {}
+    disconnect() {}
+  }
+  const prev = globalThis.IntersectionObserver
+  globalThis.IntersectionObserver = FakeIO as unknown as typeof IntersectionObserver
+  return {
+    trigger(isIntersecting: boolean) {
+      for (const cb of callbacks) cb([{ isIntersecting }])
+    },
+    restore() {
+      globalThis.IntersectionObserver = prev
+    },
+  }
+}
 
 test('sticky head offset is whole pixels and ignores sub-pixel chatter', () => {
   assert.equal(stickyHeadOffset(120.4, 40.2, 800, 32), 80)
@@ -11,19 +43,41 @@ test('sticky head offset is whole pixels and ignores sub-pixel chatter', () => {
   assert.equal(stickyHeadOffset(120, 120.2, 800, 32), 0)
 })
 
-test('toolbar scrolling leaves the header position to the anchored portal', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './sticky-toolbar.ts'), 'utf8')
-  assert.doesNotMatch(src, /translateY|writePin|pinCollectionHead/)
-  assert.match(src, /requestAnimationFrame/)
-  assert.doesNotMatch(src, /querySelector\('\.fsdb-bulk-slot'\)/)
-  assert.doesNotMatch(src, /--fsdb-bulk-shift/)
+test('toolbar scrolling toggles stuck class via IntersectionObserver without translating or mutating bulk shift', () => {
+  const io = installFakeIntersectionObserver()
+  try {
+    function Harness() {
+      const ref = useRef<HTMLDivElement>(null)
+      useStickyToolbar(ref)
+      return createElement(
+        'div',
+        { className: 'fsdb-right-body' },
+        createElement('div', { ref, className: 'tasks-toolbar', 'data-testid': 'bar' },
+          createElement('div', { className: 'fsdb-bulk-slot' }),
+        ),
+      )
+    }
+
+    const view = render(createElement(Harness))
+    const bar = view.getByTestId('bar')
+    assert.ok(view.container.querySelector('i[data-fsdb-stick-mark]'))
+    assert.equal(bar.classList.contains('is-stuck'), false)
+
+    act(() => io.trigger(false))
+    assert.equal(bar.classList.contains('is-stuck'), true)
+    assert.equal(bar.style.transform, '')
+    assert.equal(bar.style.getPropertyValue('--fsdb-bulk-shift'), '')
+
+    act(() => io.trigger(true))
+    assert.equal(bar.classList.contains('is-stuck'), false)
+  } finally {
+    io.restore()
+  }
 })
 
 describe('sticky toolbar reading progress bar', () => {
   it('uses GPU transform scaleX and native CSS Scroll-Driven Animation with JS fallback guarded by supportsScrollDrivenProgress', () => {
     const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
-    const fsSticky = readFileSync(resolve(import.meta.dirname, './sticky-toolbar.ts'), 'utf8')
-    const edSticky = readFileSync(resolve(import.meta.dirname, '../../../core-editor/src/web/sticky-toolbar.ts'), 'utf8')
 
     // Uses compositor-only transform: scaleX instead of background-size linear-gradient repaint
     expect(css).toContain('@keyframes fsdb-page-read{from{transform:scaleX(0)}to{transform:scaleX(1)}}')
@@ -34,10 +88,40 @@ describe('sticky toolbar reading progress bar', () => {
     expect(css).toContain('@supports (animation-timeline:scroll())')
     expect(css).toContain('scroll-timeline-name:--fsdb-page-read')
     expect(css).toContain('animation-timeline:--fsdb-page-read')
-
-    // Both sticky-toolbar hooks skip JS scroll/ResizeObserver/MutationObserver when native CSS is supported
-    expect(fsSticky).toContain('supportsScrollDrivenProgress()')
-    expect(edSticky).toContain('supportsScrollDrivenProgress()')
     expect(typeof supportsScrollDrivenProgress()).toBe('boolean')
+
+    // When native CSS scroll-driven animation is supported, both hooks skip JS scroll listeners
+    const io = installFakeIntersectionObserver()
+    const prevCss = globalThis.CSS
+    globalThis.CSS = { supports: () => true } as unknown as typeof CSS
+    const addSpy = vi.spyOn(HTMLElement.prototype, 'addEventListener')
+    try {
+      expect(supportsScrollDrivenProgress()).toBe(true)
+
+      function FsHarness() {
+        const ref = useRef<HTMLDivElement>(null)
+        useStickyToolbar(ref)
+        return createElement('div', { className: 'fsdb-right-body' }, createElement('div', { ref }))
+      }
+      function EditorHarness() {
+        const ref = useRef<HTMLDivElement>(null)
+        useEditorStickyToolbar(ref)
+        return createElement('div', { className: 'fsdb-right-body' }, createElement('div', { ref }))
+      }
+
+      const fsView = render(createElement(FsHarness))
+      const edView = render(createElement(EditorHarness))
+      const scrollers = new Set([
+        fsView.container.querySelector('.fsdb-right-body'),
+        edView.container.querySelector('.fsdb-right-body'),
+      ])
+      const scrollListeners = addSpy.mock.calls.filter(
+        ([type], idx) => type === 'scroll' && scrollers.has(addSpy.mock.instances[idx] as Element),
+      )
+      expect(scrollListeners.length).toBe(0)
+    } finally {
+      globalThis.CSS = prevCss
+      io.restore()
+    }
   })
 })

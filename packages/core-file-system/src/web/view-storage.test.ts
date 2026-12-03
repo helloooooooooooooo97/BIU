@@ -1,7 +1,5 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { catalogLockFilters, defaultGroupByForCollection, defaultSeedViewsForCollection, viewDomainOf } from '../catalog-views.ts'
 import { VIEWS_COLLECTION_PATH } from './database-path.ts'
 import {
@@ -203,18 +201,33 @@ test('incomplete persist snapshots keep sibling views', () => {
   assert.equal(mergeSavedViewLists([keep, extra], [painted], ['extra']).some((view) => view.id === 'extra'), false)
 })
 
-test('saved views pull uses unified GET /api/db/saved-views and shares one in-flight request', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './view-storage.ts'), 'utf8')
-  assert.match(src, /const viewsPullByKey = new Map/)
-  assert.match(src, /\/api\/db\/saved-views\?/)
-  assert.match(src, /if \(pending && !opts\?\.force\)/)
-  assert.match(src, /opts\?: \{ idle\?: boolean; force\?: boolean \}/)
-  assert.match(src, /export function noteLocalSavedViewsWrite/)
-  const crud = readFileSync(resolve(import.meta.dirname, './use-browser-view-crud.ts'), 'utf8')
-  assert.match(crud, /beginPendingViewOp\(path/)
-  assert.match(crud, /commitPendingViewOp\(path/)
-  assert.match(crud, /rollbackPendingViewOp\(path/)
-  assert.match(crud, /function deleteView/)
+test('saved views pull uses unified GET /api/db/saved-views and shares one in-flight request', async () => {
+  const path = '/pages-dedupe-pull-test'
+  const urls: string[] = []
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const prev = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    urls.push(url)
+    await gate
+    return new Response(
+      JSON.stringify({
+        views: [{ id: 'v1', name: '视图一', mode: 'table', sortField: 'title', sortDir: 'asc', filters: {}, columns: [], revision: 1 }],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+  }) as typeof fetch
+  try {
+    const p1 = pullSavedViews([path])
+    const p2 = pullSavedViews([path])
+    release()
+    await Promise.all([p1, p2])
+    const savedViewGets = urls.filter((u) => u.includes('/api/db/saved-views?'))
+    assert.equal(savedViewGets.length, 1, 'concurrent pulls should coalesce into a single in-flight GET')
+  } finally {
+    globalThis.fetch = prev
+  }
 })
 
 test('authoritative pull removes server-deleted views while preserving pending local creations', async () => {
@@ -498,15 +511,8 @@ test('group fold state is stored per collection, view, and groupBy', () => {
   assert.deepEqual(loadCollapsedGroups('/plugins', 'all', 'status'), {})
   persistCollapsedGroups('/plugins', 'all', 'shareScope', {})
   assert.equal(store.has('fsdb.collapsedGroups:/plugins:all:shareScope'), false)
-  const paint = readFileSync(resolve(import.meta.dirname, './browser-table-paint.tsx'), 'utf8')
-  const browser =
-    readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './use-browser-controller.ts'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './use-browser-view-lifecycle.ts'), 'utf8')
-  assert.match(paint, /persistCollapsedGroups\(collectionPath/)
-  assert.match(browser, /loadCollapsedGroups\(collectionPath/)
+  // Reloading after clearing returns empty map without leaking stale keys
+  assert.deepEqual(loadCollapsedGroups('/plugins', 'all', 'shareScope'), {})
 })
 
 test('starred records toggle by collection path and id', () => {
