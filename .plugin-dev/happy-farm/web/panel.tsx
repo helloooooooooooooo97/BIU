@@ -127,7 +127,7 @@ const WORLD_STYLES = `
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  background: radial-gradient(ellipse at 50% 0%, #171f4d 0%, #0d1230 52%, #060919 100%);
+  background: radial-gradient(ellipse at 50% 0%, #182548 0%, #0d1528 52%, #070b18 100%);
   color: #e2e8f0;
   font-size: 13px;
   user-select: none;
@@ -351,11 +351,11 @@ const WORLD_STYLES = `
   align-items: center;
   gap: 9px;
   padding: 6px 12px;
-  border-radius: 10px;
-  background: rgba(11, 17, 30, 0.84);
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
-  backdrop-filter: blur(10px);
+  border-radius: 12px;
+  background: rgba(14, 22, 38, 0.66);
+  border: 1px solid rgba(148, 210, 255, 0.22);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(16px);
   cursor: pointer;
   color: #f1f5f9;
   transition: border-color .14s, background .14s;
@@ -741,11 +741,11 @@ const WORLD_STYLES = `
   align-items: center;
   gap: 4px;
   padding: 4px 6px;
-  border-radius: 12px;
-  background: rgba(10, 15, 28, 0.9);
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
-  backdrop-filter: blur(10px);
+  border-radius: 999px;
+  background: rgba(14, 22, 38, 0.66);
+  border: 1px solid rgba(148, 210, 255, 0.22);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(16px);
 }
 .hf-district-btn {
   display: inline-flex;
@@ -777,22 +777,208 @@ const WORLD_STYLES = `
   color: #e2e8f0;
 }
 
-/* 选中地块悬浮操作卡 */
+/* 左侧可折叠 4 阶段工作流 Pipeline 磨砂卡（Concept C） */
+.hf-pipeline-card {
+  position: absolute;
+  left: 14px;
+  top: 66px;
+  z-index: 16;
+  width: 224px;
+  max-height: calc(100% - 210px);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px;
+  border-radius: 14px;
+  background: rgba(14, 22, 38, 0.66);
+  border: 1px solid rgba(148, 210, 255, 0.22);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(16px);
+  color: #e2e8f0;
+}
+.hf-pipeline-pill {
+  position: absolute;
+  left: 14px;
+  top: 66px;
+  z-index: 16;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: rgba(14, 22, 38, 0.68);
+  border: 1px solid rgba(148, 210, 255, 0.24);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(16px);
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.hf-pipeline-pill:hover { border-color: rgba(56, 189, 248, 0.6); color: #fff; }
+.hf-pipeline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.hf-pipeline-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .04em;
+  color: #cbd5e1;
+}
+.hf-pipeline-stages {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 4px;
+}
+.hf-stage-tab {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 4px 7px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(255, 255, 255, 0.04);
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color .14s, background .14s;
+}
+.hf-stage-tab:hover { background: rgba(255, 255, 255, 0.09); color: #fff; }
+.hf-stage-tab.is-active {
+  background: rgba(34, 211, 238, 0.16);
+  border-color: rgba(34, 211, 238, 0.48);
+  color: #ecfeff;
+}
+.hf-stage-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.hf-stage-dot.is-todo { background: #fb7185; box-shadow: 0 0 8px rgba(251, 113, 133, 0.85); }
+.hf-stage-dot.is-active { background: #fbbf24; box-shadow: 0 0 8px rgba(251, 191, 36, 0.85); }
+.hf-stage-dot.is-verifying { background: #38bdf8; box-shadow: 0 0 8px rgba(56, 189, 248, 0.85); }
+.hf-stage-dot.is-done { background: #34d399; box-shadow: 0 0 8px rgba(52, 211, 153, 0.85); }
+.hf-pipeline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+  max-height: 220px;
+}
+.hf-pipeline-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.04);
+  color: #e2e8f0;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+  transition: background .12s, border-color .12s;
+}
+.hf-pipeline-item:hover { background: rgba(56, 189, 248, 0.12); border-color: rgba(56, 189, 248, 0.34); }
+.hf-pipeline-item.is-selected {
+  background: rgba(34, 211, 238, 0.18);
+  border-color: rgba(34, 211, 238, 0.56);
+  color: #fff;
+}
+.hf-pipeline-item-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+  min-width: 0;
+}
+.hf-pipeline-item-tag {
+  flex: none;
+  font-size: 9px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.18);
+  color: #cbd5e1;
+}
+.hf-pipeline-item-tag.is-p0 { background: rgba(244, 63, 94, 0.32); color: #fda4af; }
+.hf-pipeline-item-tag.is-busy { background: rgba(34, 211, 238, 0.26); color: #67e8f9; }
+
+/* 选中地块悬浮操作卡（Concept C 暗夜磨砂 + 发光主 CTA） */
 .hf-inspector-card {
   position: absolute;
   right: 14px;
   bottom: 162px;
   z-index: 26;
-  width: min(344px, calc(100% - 28px));
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: rgba(11, 17, 30, 0.94);
-  border: 1px solid rgba(52, 211, 153, 0.5);
-  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.58);
-  backdrop-filter: blur(12px);
+  width: min(352px, calc(100% - 28px));
+  padding: 13px 14px;
+  border-radius: 14px;
+  background: rgba(14, 22, 38, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  backdrop-filter: blur(18px);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
+}
+.hf-inspector-progress {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+}
+.hf-inspector-progress > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #22d3ee, #34d399, #fde047);
+  box-shadow: 0 0 10px rgba(34, 211, 238, 0.65);
+  transition: width .24s ease;
+}
+.hf-cta-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(103, 232, 249, 0.68);
+  background: linear-gradient(135deg, rgba(6, 182, 212, 0.88), rgba(16, 185, 129, 0.88));
+  color: #04131c;
+  font-size: 12px;
+  font-weight: 900;
+  cursor: pointer;
+  box-shadow: 0 0 18px rgba(34, 211, 238, 0.36);
+  transition: transform .12s, filter .14s, box-shadow .14s;
+}
+.hf-cta-primary:hover:not(:disabled) {
+  filter: brightness(1.1);
+  transform: translateY(-1px);
+  box-shadow: 0 0 22px rgba(34, 211, 238, 0.55);
+}
+.hf-cta-primary:disabled { opacity: .55; cursor: not-allowed; }
+.hf-cta-primary.is-danger {
+  border-color: rgba(253, 164, 175, 0.72);
+  background: linear-gradient(135deg, rgba(244, 63, 94, 0.9), rgba(249, 115, 22, 0.9));
+  color: #fff;
+  box-shadow: 0 0 18px rgba(244, 63, 94, 0.38);
+}
+.hf-cta-primary.is-gold {
+  border-color: rgba(254, 240, 138, 0.78);
+  background: linear-gradient(135deg, rgba(250, 204, 21, 0.94), rgba(245, 158, 11, 0.92));
+  color: #1c1917;
+  box-shadow: 0 0 18px rgba(250, 204, 21, 0.4);
 }
 .hf-inspector-top {
   display: flex;
@@ -1117,6 +1303,8 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
   const [configOpen, setConfigOpen] = useState(false)
   const [logOpen, setLogOpen] = useState(false)
   const [shedOpen, setShedOpen] = useState(false)
+  const [pipelineOpen, setPipelineOpen] = useState(true)
+  const [pipelineStage, setPipelineStage] = useState<'todo' | 'active' | 'verifying' | 'done'>('todo')
   const [pixelMode, setPixelMode] = useState(false)
   const [xrayMode, setXrayMode] = useState(false)
   const [followRole, setFollowRole] = useState<FarmerRole | null>(null)
@@ -1752,6 +1940,45 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
     },
     [runAction, spawnPop],
   )
+
+  /** 选中并平滑将 3D 镜头飞越聚焦到指定地块或压测水井 */
+  const focusItemIn3D = useCallback((item: FarmItem) => {
+    legoAudio.playBrickClick()
+    setFollowRole(null)
+    setSelectedPaths([])
+    setSelectedPath(item.path)
+    const anchor = anchorMapRef.current.get(item.path)
+    if (anchor) {
+      targetCamRef.current = {
+        ...targetCamRef.current,
+        targetX: anchor[0],
+        targetY: Math.max(0.4, anchor[1] * 0.25),
+        targetZ: anchor[2],
+        distance: 44,
+        pitch: 0.62,
+      }
+    }
+  }, [])
+
+  /** ⚡ 一键智能推进：按优先级挑出最需要处理的任务（熔断 > 压测告警 > P0 虫 > 待处理 > 待验收 > 可收获）并直接聚焦派单 */
+  const handleQuickAdvance = useCallback(async () => {
+    if (!state) return
+    const all = [...state.bugs, ...state.issues, ...state.perfs]
+    const next =
+      state.bugs.find((b) => b.fused) ??
+      state.perfs.find((p) => p.perf?.passed === false && Boolean(p.perf?.command)) ??
+      state.bugs.find((b) => b.stage === 'todo' && b.severity === 'P0') ??
+      all.find((i) => i.kind !== 'perf' && i.stage === 'todo') ??
+      all.find((i) => i.kind !== 'perf' && i.stage === 'verifying') ??
+      all.find((i) => i.kind !== 'perf' && i.stage === 'done') ??
+      state.perfs.find((p) => Boolean(p.perf?.command))
+    if (!next) {
+      spawnPop('hud', '当前没有待推进的任务，点 + 新建或拼装预设吧！', 'info')
+      return
+    }
+    focusItemIn3D(next)
+    await smartDispatchItem(next)
+  }, [state, focusItemIn3D, smartDispatchItem, spawnPop])
 
   /** 拖拽乐高小人空降到目标地块/水井直接派单 */
   const handleMinifigDropDispatch = useCallback(
@@ -2496,6 +2723,120 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
           </div>
         ))}
 
+      {/* 左侧可折叠 4 阶段工作流 Pipeline 磨砂卡（Concept C：点任意条目直接飞越聚焦 3D 地块） */}
+      {!isEmptyFarm ? (() => {
+        const allItems = [...state.bugs, ...state.issues, ...state.perfs]
+        const stageBuckets: Record<'todo' | 'active' | 'verifying' | 'done', FarmItem[]> = {
+          todo: allItems.filter((i) => (i.kind !== 'perf' && (i.stage === 'todo' || i.fused))),
+          active: allItems.filter((i) => (i.kind !== 'perf' && i.stage === 'active' && !i.fused) || i.busy || activeTaskByPath.has(i.path)),
+          verifying: allItems.filter((i) => (i.kind !== 'perf' && i.stage === 'verifying') || (i.kind === 'perf' && i.perf?.passed === false)),
+          done: allItems.filter((i) => i.kind !== 'perf' && i.stage === 'done'),
+        }
+        const stageMeta: Array<{ key: 'todo' | 'active' | 'verifying' | 'done'; label: string }> = [
+          { key: 'todo', label: '待处理' },
+          { key: 'active', label: '干活中' },
+          { key: 'verifying', label: '待验收' },
+          { key: 'done', label: '可收获' },
+        ]
+        const activeList = stageBuckets[pipelineStage]
+        const totalPending = stageBuckets.todo.length + stageBuckets.verifying.length + stageBuckets.done.length
+        return pipelineOpen ? (
+          <aside className="hf-pipeline-card" aria-label="4 阶段任务流水线">
+            <div className="hf-pipeline-head">
+              <span className="hf-pipeline-title">📋 流水线 · {allItems.length}</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <button
+                  type="button"
+                  className="hf-btn is-sm is-info"
+                  style={{ padding: '2px 7px', fontSize: 10 }}
+                  title="自动挑出最高优任务并聚焦派单"
+                  disabled={Boolean(busyKey)}
+                  onClick={() => void handleQuickAdvance()}
+                >
+                  ⚡ 推进
+                </button>
+                <button
+                  type="button"
+                  className="hf-icon-btn"
+                  title="折叠流水线"
+                  onClick={() => {
+                    legoAudio.playBrickClick()
+                    setPipelineOpen(false)
+                  }}
+                >
+                  −
+                </button>
+              </div>
+            </div>
+
+            <div className="hf-pipeline-stages">
+              {stageMeta.map((s) => (
+                <button
+                  key={s.key}
+                  type="button"
+                  className={`hf-stage-tab${pipelineStage === s.key ? ' is-active' : ''}`}
+                  onClick={() => {
+                    legoAudio.playBrickClick()
+                    setPipelineStage(s.key)
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <i className={`hf-stage-dot is-${s.key}`} aria-hidden="true" />
+                    <span>{s.label}</span>
+                  </span>
+                  <span style={{ fontSize: 10, opacity: 0.85 }}>{stageBuckets[s.key].length}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="hf-pipeline-list">
+              {activeList.length === 0 ? (
+                <div className="hf-muted" style={{ padding: '8px 4px', textAlign: 'center' }}>
+                  该阶段暂无条目
+                </div>
+              ) : (
+                activeList.slice(0, 12).map((item) => {
+                  const isBusy = item.busy || activeTaskByPath.has(item.path)
+                  const isSel = selectedPath === item.path
+                  return (
+                    <button
+                      key={item.stampId}
+                      type="button"
+                      className={`hf-pipeline-item${isSel ? ' is-selected' : ''}`}
+                      onClick={() => focusItemIn3D(item)}
+                    >
+                      <span className="hf-pipeline-item-title">
+                        {item.kind === 'bug' ? '🐛 ' : item.kind === 'perf' ? '💧 ' : '🧱 '}
+                        {item.title}
+                      </span>
+                      <span
+                        className={`hf-pipeline-item-tag${
+                          item.fused || item.severity === 'P0' ? ' is-p0' : isBusy ? ' is-busy' : ''
+                        }`}
+                      >
+                        {item.fused ? '熔断' : isBusy ? '干活中' : item.severity || item.status}
+                      </span>
+                    </button>
+                  )
+                })
+              )}
+            </div>
+          </aside>
+        ) : (
+          <button
+            type="button"
+            className="hf-pipeline-pill"
+            onClick={() => {
+              legoAudio.playBrickClick()
+              setPipelineOpen(true)
+            }}
+          >
+            <span>📋 流水线</span>
+            <span className="hf-district-count">{totalPending}</span>
+          </button>
+        )
+      })() : null}
+
       {/* 开局空沙盘引导牌 */}
       {isEmptyFarm ? (
         <div className="hf-welcome-board">
@@ -2997,10 +3338,22 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
             </div>
           ) : null}
 
+          {typeof selectedItem.progress === 'number' ? (
+            <div className="hf-inspector-progress" title={`当前进度 ${Math.round(selectedItem.progress * 100)}%`}>
+              <i style={{ width: `${Math.max(8, Math.round(selectedItem.progress * 100))}%` }} />
+            </div>
+          ) : null}
+
           <div className="hf-inspector-actions">
             <button
               type="button"
-              className="hf-btn is-sm is-primary"
+              className={`hf-cta-primary${
+                selectedItem.fused
+                  ? ' is-danger'
+                  : selectedItem.stage === 'done'
+                    ? ' is-gold'
+                    : ''
+              }`}
               disabled={busyKey === selectedItem.path}
               onClick={() => void smartDispatchItem(selectedItem)}
             >
@@ -3011,8 +3364,8 @@ export function FarmPanel({ active = true }: { active?: boolean }) {
                   : selectedItem.stage === 'verifying'
                     ? '💧 派小人验收'
                     : selectedItem.stage === 'done'
-                      ? '🌾 收获复盘'
-                      : '🪓 派小人处理'}
+                      ? '🌾 一键收获复盘'
+                      : '⚡ 派小人处理'}
             </button>
 
             <button
