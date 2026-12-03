@@ -62,6 +62,16 @@ import {
   type ChannelTypingUser,
 } from './channel-state-helpers.ts'
 import { bindChannelRealtimeWithStore } from './channel-ws-sync.ts'
+import {
+  clearSeededChannelDetail,
+  clearSeededChannelsList,
+  consumeSeededChannelDetail,
+  consumeSeededChannelsList,
+  resetChannelSeed,
+  seedChannelFetches,
+} from './channel-seed.ts'
+
+export { seedChannelFetches }
 
 export type { ChannelTypingUser, ChannelStoreState } from './channel-state-helpers.ts'
 export type { BatchAddChannelMembersResult } from './channel-http-api.ts'
@@ -124,6 +134,7 @@ export function resetChannelStore() {
   lastSentReadSeqByChannel.clear()
   channelsListSingleflight.clear()
   channelDetailSingleflight.clear()
+  resetChannelSeed()
   resetWorkspaceMembersCache()
   state = createEmptyChannelStoreState()
   emit()
@@ -144,12 +155,16 @@ function upsertChannelMessage(message: ChannelMessageView, isUpdateOrSelf = fals
 }
 
 export async function loadChannels(opts?: { refresh?: boolean }): Promise<ChannelSummary[]> {
-  if (opts?.refresh) channelsListSingleflight.delete('list')
+  if (opts?.refresh) {
+    channelsListSingleflight.delete('list')
+    clearSeededChannelsList()
+  }
   return channelsListSingleflight.run(
     'list',
     async () => {
       try {
-        const rawChannels = await fetchChannelsListApi()
+        const seeded = opts?.refresh ? null : consumeSeededChannelsList()
+        const rawChannels = (seeded ? await seeded : null) ?? (await fetchChannelsListApi())
         if (!rawChannels) return state.channels
         setState((prev) => {
           const channels = rawChannels.map((ch) => {
@@ -175,12 +190,16 @@ export async function loadChannelDetail(
   opts?: { refresh?: boolean },
 ): Promise<ChannelDetailPayload | null> {
   if (!channelId) return null
-  if (opts?.refresh) channelDetailSingleflight.delete(channelId)
+  if (opts?.refresh) {
+    channelDetailSingleflight.delete(channelId)
+    clearSeededChannelDetail(channelId)
+  }
   return channelDetailSingleflight.run(
     channelId,
     async () => {
       try {
-        const detail = await fetchChannelDetailApi(channelId)
+        const seeded = opts?.refresh ? null : consumeSeededChannelDetail(channelId)
+        const detail = (seeded ? await seeded : null) ?? (await fetchChannelDetailApi(channelId))
         if (!detail) return null
         const derivedThreads =
           detail.channel.threads !== undefined
@@ -211,22 +230,6 @@ export async function loadChannelDetail(
     },
     { holdMs: 300, shouldHold: (val) => val !== null },
   )
-}
-
-/** 入口在插件图加载前提前发起频道列表与目标频道详情请求，消除冷启动串行瀑布。 */
-export function seedChannelFetches(pathname?: string) {
-  if (typeof window === 'undefined') return
-  void loadChannels()
-  const path = pathname ?? window.location?.pathname ?? ''
-  const match = /^\/channels\/([^/?#]+)/.exec(path)
-  if (match?.[1]) {
-    try {
-      const id = decodeURIComponent(match[1]).trim()
-      if (id) void loadChannelDetail(id)
-    } catch {
-      /* ignore malformed uri */
-    }
-  }
 }
 
 export async function createChannel(input: {
