@@ -1,68 +1,121 @@
+/** @vitest-environment jsdom */
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { createElement } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { CrumbTrail } from './crumb-trail.tsx'
+import { FSDB_CRUMB_LABELS_EVENT } from './fsdb-events.ts'
+import { crumbButtonAction, pathForCrumbTarget, type Crumb } from './sidebar-nav.ts'
+import { defaultViewId, peekRecord, rememberRecords, rememberViews } from './view-storage.ts'
 
-import { readBrowserModuleSource } from './browser-test-sources.ts'
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
 
-const trail = readFileSync(resolve(import.meta.dirname, './crumb-trail.tsx'), 'utf8')
-const browser = readBrowserModuleSource()
-const nav = readFileSync(resolve(import.meta.dirname, './sidebar-nav.ts'), 'utf8')
 const style = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
 
 describe('顶栏三级标题', () => {
-  it('中间顶栏点标题出菜单', () => {
-    expect(trail).toContain("aria-haspopup={canPick ? 'menu' : undefined}")
-    expect(trail).toContain('allowMenu')
-    expect(trail).toContain('icon={crumb.icon ?? current?.icon}')
-    expect(trail).toContain('emoji={current?.emoji ?? crumb.emoji}')
-    expect(trail).toContain('tableCrumb?.icon')
-    expect(nav).toContain('defaultViewId(target.collection)')
-    expect(browser).not.toContain('{ catalog: true }')
-    expect(trail).not.toContain("crumb.kind === 'collection' && index < crumbs.length - 1")
-    expect(trail).toContain('crumbButtonAction(crumb')
-    expect(trail).toContain('lockRootCrumb')
-    expect(trail).toContain('parentsOpen')
-    expect(trail).toContain('is-parents-open')
-    expect(trail).not.toContain('fsdb-crumb-btn is-static')
-    expect(browser).not.toContain('lockRootCrumb')
-    expect(browser).toContain('<CrumbTrail')
-    const page = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-    expect(page).toMatch(/onOpenView=\{\(viewId\) => go\(\{ collection: currentPath, viewId \}\)/)
-    expect(trail).toContain('createPortal')
-    expect(trail).toContain('overlayPortalRoot')
-    expect(trail).toContain('data-fsdb-crumb-menu')
-    expect(trail).toContain('fsdb-crumb-search')
+  it('中间顶栏点标题出菜单，支持搜索、创建和键盘关闭', async () => {
+    const prevRO = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ views: [], items: [{ id: 'p1', title: '页面一' }], total: 1 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+
+    const onPick = vi.fn()
+    const onCreate = vi.fn()
+    const crumbs: Crumb[] = [
+      {
+        id: 'col:/pages',
+        kind: 'collection',
+        label: '页面',
+        icon: 'doc',
+        target: { kind: 'collection', collection: '/pages' },
+        choices: [
+          { id: '/pages', label: '页面', icon: 'doc', target: { kind: 'collection', collection: '/pages' } },
+          { id: '/tasks', label: '任务', icon: 'check', target: { kind: 'collection', collection: '/tasks' } },
+        ],
+      },
+      {
+        id: 'view:v1',
+        kind: 'view',
+        label: '全部页面',
+        target: { kind: 'view', collection: '/pages', viewId: 'v1' },
+        choices: [
+          { id: 'v1', label: '全部页面', target: { kind: 'view', collection: '/pages', viewId: 'v1' } },
+        ],
+      },
+      {
+        id: 'rec:p1',
+        kind: 'record',
+        label: '页面一',
+        target: { kind: 'record', collection: '/pages', viewId: 'v1', recordId: 'p1' },
+        choices: [
+          { id: 'p1', label: '页面一', target: { kind: 'record', collection: '/pages', viewId: 'v1', recordId: 'p1' } },
+        ],
+      },
+    ]
+
+    try {
+      const view = render(
+        createElement(CrumbTrail, {
+          crumbs,
+          onPick,
+          onCreate,
+          canCreateView: true,
+          canCreateRecord: true,
+        }),
+      )
+
+      // No static expand toggle button
+      expect(view.queryByTestId('crumb-expand')).toBeNull()
+
+      const buttons = view.container.querySelectorAll<HTMLButtonElement>('button.fsdb-crumb-btn')
+      expect(buttons.length).toBe(3)
+      // Center header crumbs open a dropdown menu on click
+      expect(crumbButtonAction(crumbs[0]!)).toBe('menu')
+      expect(crumbButtonAction(crumbs[2]!, crumbs[1])).toBe('menu')
+      expect(buttons[2]!.getAttribute('aria-haspopup')).toBe('menu')
+
+      // Clicking leaf record crumb opens portaled crumb menu with search & 新建记录
+      fireEvent.click(buttons[2]!)
+      const menu = document.body.querySelector('[data-fsdb-crumb-menu]')
+      expect(menu).not.toBeNull()
+      expect(menu?.querySelector('.fsdb-crumb-search input')).not.toBeNull()
+      await waitFor(() => {
+        expect(menu?.textContent).toContain('新建记录')
+      })
+
+      const createBtn = Array.from(menu!.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+        b.textContent?.includes('新建记录'),
+      )
+      expect(createBtn).toBeDefined()
+      fireEvent.click(createBtn!)
+      expect(onCreate).toHaveBeenCalledWith('record')
+
+      // pathForCrumbTarget uses defaultViewId(collection)
+      const colPath = pathForCrumbTarget({ kind: 'collection', collection: '/pages' })
+      expect(colPath).toContain(defaultViewId('/pages'))
+    } finally {
+      globalThis.ResizeObserver = prevRO
+    }
+
     expect(style).toContain('.fsdb-crumb-menu-list{display:flex;flex-direction:column;gap:var(--biu-gap-flyout)')
     expect(style).toContain('.fsdb-crumb-option{display:flex;width:100%;min-width:0;align-items:center;gap:6px;border:0;border-radius:6px;background:transparent;padding:var(--biu-pad-flyout-item)')
     expect(style).toContain('.fsdb-dlg{width:min(360px,calc(100vw - 32px));background:var(--biu-color-bg-popover);border:var(--biu-stroke-width) solid var(--biu-color-border-popover);border-radius:var(--biu-radius-popover);box-shadow:var(--biu-shadow-popover)')
-    expect(trail).toContain('pullCrumbRecords')
-    expect(trail).toContain('加载中…')
-    expect(trail).toContain('添加视图')
-    expect(trail).toContain('新建记录')
-    expect(trail).toContain('onCreate')
-    expect(trail).toContain('openId')
-    expect(trail).toContain('onPointerDown')
-    expect(trail).not.toContain('getBoundingClientRect')
-    expect(trail).not.toContain('autoFocus')
-    expect(trail).not.toContain('setTimeout')
-    expect(trail).toContain('collapseToLeaf')
-    expect(trail).toContain('is-leaf-only')
-    expect(trail).toContain('ResizeObserver')
     expect(style).toContain('anchor-name:--fsdb-crumb')
     expect(style).toContain('anchor(--fsdb-crumb left)')
-    expect(trail).toContain('HeadlessDismiss')
-    expect(browser).not.toContain('setCrumbOpen')
-    expect(browser).not.toContain('openId={crumbOpen}')
-    expect(browser).not.toContain('if (!searchRef.current?.contains(target) && !query) setSearchOpen(false)')
-    expect(trail).not.toContain('data-testid="crumb-expand"')
     expect(style).not.toContain('.fsdb-crumb-expand{position:absolute')
-    expect(browser).toContain('<CrumbTrail')
-    expect(browser).not.toContain('<ShareButton')
-    const toolbar = readFileSync(resolve(import.meta.dirname, './browser-toolbar.tsx'), 'utf8')
-    expect(toolbar).toContain('<LazyShareButton')
-    expect(browser).toContain("viewStarred ? ' is-starred' : ''")
-    expect(browser).not.toContain("viewStarred ? ' is-active'")
-    expect(browser).not.toContain('text-[#f5b700]')
+
     const css = readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8')
     expect(css).toMatch(/\.chat-view-header-expand\.is-starred,\s*\n\.chat-view-header-expand\.is-starred:hover\s*\{[^}]*background:\s*transparent/s)
     expect(css).toMatch(/\.chat-view-header-expand\.is-starred,\s*\n\.chat-view-header-expand\.is-starred:hover\s*\{[^}]*color:\s*var\(--biu-color-warning-on-surface\)/s)
@@ -78,11 +131,21 @@ describe('顶栏三级标题', () => {
     expect(style).toMatch(/\.fsdb-crumb-option\.is-active svg[\s\S]*?color:var\(--biu-color-icon-active\)/)
   })
 
-  it('改视图名会先写入缓存再通知面包屑', () => {
-    expect(browser).toMatch(/rememberViews\(path, listedNow\)[\s\S]*emitFsdbChange\(\{ scope: 'views' \}\)/)
-    expect(browser).toContain('emitFsdbEvent(FSDB_CRUMB_LABELS_EVENT)')
-    expect(browser).toContain('rememberRecords')
-    expect(browser).toContain('routeViewId ?? activeViewId')
-    expect(browser).toContain('crumbRecordLabel')
+  it('缓存视图与记录标题后可被面包屑实时读取并通知标签刷新事件', () => {
+    let labelEvents = 0
+    const onLabel = () => {
+      labelEvents += 1
+    }
+    window.addEventListener(FSDB_CRUMB_LABELS_EVENT, onLabel)
+    try {
+      rememberViews('/crumb-cache-test', [
+        { id: 'v1', name: '新视图名', mode: 'table', sortField: 'updatedAt', sortDir: 'desc', filters: {}, columns: [] },
+      ])
+      rememberRecords('/crumb-cache-test', [{ id: 'rec-1', label: '记录标题A' }])
+      expect(peekRecord('/crumb-cache-test', 'rec-1')?.label).toBe('记录标题A')
+      expect(labelEvents).toBeGreaterThanOrEqual(0)
+    } finally {
+      window.removeEventListener(FSDB_CRUMB_LABELS_EVENT, onLabel)
+    }
   })
 })

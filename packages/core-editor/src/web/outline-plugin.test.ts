@@ -1,10 +1,21 @@
-import { test } from 'vitest'
+/** @vitest-environment jsdom */
+import { createElement } from 'react'
+import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
+import { cleanup, render, waitFor } from '@testing-library/react'
 import { Editor } from '@tiptap/core'
+import { EditorContent } from '@tiptap/react'
+import { patchRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
 import { recordEditorExtensions } from './kit.ts'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { PAGE_VIEW_EVENT } from './editor-view-state.ts'
+import { PageBlockHandle } from './page-block-handle.tsx'
 import { collapsedOutlineIndices, listFoldableItems, listOutlineBlocks, outlineFoldGutterHit } from './outline-plugin.ts'
+
+afterEach(() => {
+  cleanup()
+})
 
 test('outline indents h2/h3 and body under the last heading', () => {
   const editor = new Editor({
@@ -88,11 +99,38 @@ test('nested list items can fold', () => {
   editor.destroy()
 })
 
-test('outline fold lives on the heading node, not an inline widget', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './outline-plugin.ts'), 'utf8')
-  assert.doesNotMatch(src, /Decoration\.widget/)
-  assert.match(src, /data-outline-id/)
-  assert.match(src, /outlineFoldGutterHit/)
+test('outline fold lives on the heading node, not an inline widget', async () => {
+  const host = document.createElement('div')
+  host.dataset.pageRecord = 'outline-node-test'
+  host.dataset.pagePath = '/pages/outline-node-test'
+  document.body.appendChild(host)
+  patchRecordViewCatalog('/pages', 'outline-node-test', { contentViewId: 'outline' })
+  const editor = new Editor({
+    element: host,
+    extensions: recordEditorExtensions(),
+    content: '# Section One\n\nBody paragraph',
+    contentType: 'markdown',
+  })
+  try {
+    await new Promise((r) => setTimeout(r, 0))
+    // Assign a blockId on the heading node so outline fold tracks it, then recalculate decorations
+    editor.view.dispatch(editor.state.tr.setNodeMarkup(0, undefined, { ...editor.state.doc.firstChild!.attrs, blockId: 'h1-id' }))
+    const heading = host.querySelector<HTMLElement>('h1.page-outline-heading')
+    assert.ok(heading, 'heading should carry .page-outline-heading node decoration')
+    assert.match(heading.dataset.outlineId ?? '', /^[a-f0-9]{8}$/i)
+    assert.equal(heading.dataset.outlineFolded, 'false')
+    assert.equal(heading.querySelector('.ProseMirror-widget'), null)
+
+    heading.style.setProperty('--page-outline-icon', '14px')
+    heading.style.setProperty('--page-outline-gap', '8px')
+    heading.getBoundingClientRect = () =>
+      ({ left: 40, top: 10, right: 240, bottom: 34, width: 200, height: 24, x: 40, y: 10, toJSON() {} })
+    heading.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: 20, clientY: 16 }))
+    assert.equal(host.querySelector<HTMLElement>('h1.page-outline-heading')?.dataset.outlineFolded, 'true')
+  } finally {
+    editor.destroy()
+    host.remove()
+  }
 })
 
 test('fold gutter is left of the heading box', () => {
@@ -111,14 +149,46 @@ test('fold gutter is left of the heading box', () => {
   heading.remove()
 })
 
-test('editor motion styles keep compositor-only transitions and reduced-motion guard', () => {
+test('editor motion styles keep compositor-only transitions and reduced-motion guard', async () => {
   const css = readFileSync(resolve(import.meta.dirname, './editor.css'), 'utf8')
-  const handleSrc = readFileSync(resolve(import.meta.dirname, './page-block-handle.tsx'), 'utf8')
   assert.match(css, /padding:6px 0 max\(120px,24vh\)/)
   assert.match(css, /@keyframes page-placeholder-in/)
   assert.match(css, /animation:page-placeholder-in 120ms ease 40ms both/)
   assert.match(css, /\.page-block-handle\{[^}]*transition:transform 110ms/)
   assert.match(css, /@media \(prefers-reduced-motion:reduce\)/)
-  assert.match(handleSrc, /transform:\s*`translate3d\(\$\{target\.left\}px, \$\{target\.top\}px, 0\)`/)
   assert.doesNotMatch(css, /\.page-editor \.tiptap p\{[^}]*transition:/)
+
+  const editor = new Editor({
+    extensions: recordEditorExtensions(),
+    content: 'First paragraph',
+    contentType: 'markdown',
+  })
+  const prevElementFromPoint = document.elementFromPoint
+  try {
+    const view = render(
+      createElement(
+        'div',
+        { className: 'page-editor' },
+        createElement(EditorContent, { editor }),
+        createElement(PageBlockHandle, { editor }),
+      ),
+    )
+    const wrap = view.container.querySelector<HTMLElement>('.page-editor')!
+    const p = view.container.querySelector<HTMLElement>('p')!
+    wrap.getBoundingClientRect = () => new DOMRect(0, 0, 600, 400)
+    editor.view.dom.getBoundingClientRect = () => new DOMRect(40, 20, 500, 300)
+    p.getBoundingClientRect = () => new DOMRect(40, 20, 500, 28)
+    document.elementFromPoint = () => p
+    editor.view.posAtCoords = () => ({ pos: 1, inside: 0 })
+
+    wrap.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 60, clientY: 30 }))
+    await waitFor(() => {
+      const handle = view.queryByTestId('page-block-handle')
+      assert.ok(handle)
+      assert.match(handle.style.transform, /^translate3d\([^,]+px, [^,]+px, 0\)$/)
+    })
+  } finally {
+    document.elementFromPoint = prevElementFromPoint
+    editor.destroy()
+  }
 })

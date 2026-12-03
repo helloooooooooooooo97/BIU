@@ -1,16 +1,18 @@
-import { test } from 'vitest'
+/** @vitest-environment jsdom */
+import { createElement } from 'react'
+import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { cleanup, fireEvent, render } from '@testing-library/react'
 import { Editor } from '@tiptap/core'
-import {
-  collectClipboardImages,
-  insertClipboardImages,
-  pageImageMarkdown,
-  stripPastedDataImages,
-  uploadPageImage,
-} from './editor-image.ts'
+import { EditorContent } from '@tiptap/react'
+import { collectClipboardImages, insertClipboardImages, pageImageMarkdown, stripPastedDataImages, uploadPageImage } from './editor-image.ts'
 import { recordEditorExtensions } from './kit.ts'
+
+afterEach(() => {
+  cleanup()
+})
 
 test('uploadPageImage PUTs to hash storage and returns the asset href', async () => {
   const calls: Array<{ url: string; method: string; headers?: HeadersInit }> = []
@@ -100,11 +102,27 @@ test('image size and align persist through markdown', () => {
 })
 
 test('image chrome uses the same top slide bar as html and slide', () => {
-  const view = readFileSync(resolve(import.meta.dirname, './editor-image-view.tsx'), 'utf8')
+  const editor = new Editor({
+    extensions: recordEditorExtensions(),
+    content: '![封面](/api/db/file/cover.png)',
+    contentType: 'markdown',
+  })
+  try {
+    const { container } = render(createElement(EditorContent, { editor }))
+    const slideBar = container.querySelector('.page-image .page-slide-bar')
+    assert.ok(slideBar, 'expected image node view to render .page-slide-bar')
+    assert.equal(container.querySelector('.page-image-bar'), null)
+    const zoomBtn = slideBar.querySelector('button[aria-label="放大"]')
+    assert.ok(zoomBtn, 'expected expand/zoom icon button in .page-slide-bar')
+    assert.ok(zoomBtn.querySelector('svg.page-slide-ico'))
+
+    fireEvent.click(zoomBtn)
+    assert.ok(document.body.querySelector('.page-image-lightbox[role="dialog"]'))
+    assert.ok(slideBar.querySelector('button[aria-label="退出放大"]'))
+  } finally {
+    editor.destroy()
+  }
   const css = readFileSync(resolve(import.meta.dirname, './editor.css'), 'utf8')
-  assert.match(view, /className="page-slide-bar"/)
-  assert.match(view, /ArrowsPointingOutIcon/)
-  assert.doesNotMatch(view, /page-image-bar/)
   assert.match(css, /\.page-editor \.tiptap \.page-image \.page-slide-bar\{top:8px;right:8px;left:auto\}/)
 })
 

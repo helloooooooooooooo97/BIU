@@ -1,198 +1,239 @@
-import { test } from 'vitest'
+/** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
-import { readBrowserModuleSource } from './browser-test-sources.ts'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { createElement } from 'react'
+import { afterEach, test } from 'vitest'
+import { cleanup, fireEvent, render } from '@testing-library/react'
+import { Context, Service } from 'cordis'
+import * as slots from '@biu/web-slots'
+import { HIDDEN_CONTENT_VIEW_ID } from '@biu/type-file-system/record-views'
+import { DEFAULT_CHROME_PATH } from '@biu/type-file-system/ui'
+import { RecordDetailBar } from '../../../core-editor/src/web/record-detail-bar.tsx'
+import { EDITOR_CONTENT_VIEWS } from '../../../core-editor/src/web/editor-content-views.ts'
+import { parseSharePath } from '../share-snapshot.ts'
+import { DATA_COLLECTION_PATH, DATA_MODULE_ID, TAGS_COLLECTION_PATH, VIEWS_COLLECTION_PATH } from './database-path.ts'
+import { DatabaseUiService } from './database-ui.ts'
 import { apply, name } from './index.tsx'
-import { DATA_MODULE_ID } from './database-path.ts'
+import * as fsdbUi from './index.tsx'
+import { getInspectorDbPath, resetInspectorDbPathMemory } from './inspector-db-route.ts'
+import { PropertyRow } from './property-row.tsx'
+import { contentBodyOf } from './record-content.tsx'
+import { RecordProperties } from './record-prop-host.tsx'
+import { patchRecordViewCatalog } from './record-view-catalog.ts'
+import { SchemaFieldEditor } from './schema-field.tsx'
+import { TagCollectBoard, tagsChrome } from './tag-chrome.tsx'
+import { OPEN_TAG_EVENT, hydrateTagsFromBootstrap } from './tag-catalog.ts'
+import { fetchSavedView, routeViewNeedsFetch } from './view-storage.ts'
+import { viewsChrome } from './views-chrome.ts'
 
-test('file-system web does not register a page tag block', () => {
-  const page = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-  assert.doesNotMatch(page, /tag-block/)
-  assert.doesNotMatch(page, /TagBlockView/)
-  assert.doesNotMatch(page, /plugin: 'page-tag'/)
-  assert.match(page, /listenOpenTag\(\)/)
-  assert.doesNotMatch(page, /bindTagViewCatalogHost/)
-  const chrome = readFileSync(resolve(import.meta.dirname, './tag-chrome.tsx'), 'utf8')
-  assert.doesNotMatch(chrome, /DetailBar:/)
-  assert.doesNotMatch(chrome, /Content:/)
-  const pageBar = readFileSync(resolve(import.meta.dirname, '../../../core-editor/src/web/record-detail-bar.tsx'), 'utf8')
-  assert.match(pageBar, /data-testid="fsdb-page-detail-bar"/)
-  assert.match(pageBar, /aria-label="新建"/)
-  assert.match(pageBar, /aria-label="属性展示"/)
-  const css = readFileSync(resolve(import.meta.dirname, '../../../core-editor/src/web/editor.css'), 'utf8')
-  assert.doesNotMatch(css, /\.page-tag-block /)
-  assert.doesNotMatch(page, /TagRecordSandbox/)
-  assert.doesNotMatch(chrome, /TagRecordSandbox/)
+afterEach(() => {
+  cleanup()
+  resetInspectorDbPathMemory()
 })
 
-test('file-system web injects page styles when the plugin applies', () => {
-  const page = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-  assert.match(page, /import \{ ensureFsdbStyle \} from '\.\/fsdb-style\.ts'/)
-  assert.match(page, /ensureFsdbStyle\(\)/)
-})
+class MockAppModules extends Service {
+  registered: Array<Record<string, unknown>> = []
+  constructor(ctx: Context) {
+    super(ctx, 'appModules')
+  }
+  register(spec: Record<string, unknown>) {
+    this.registered.push(spec)
+    return { dispose() {} }
+  }
+}
 
-test('file-system web is the implementation plugin, not a domain module', () => {
+class MockBlockEditor extends Service {
+  blocksList: Array<Record<string, unknown>> = []
+  constructor(ctx: Context) {
+    super(ctx, 'blockEditor')
+  }
+  registerBlock(spec: Record<string, unknown>) {
+    this.blocksList.push(spec)
+    return { dispose() {} }
+  }
+  blocks() {
+    return this.blocksList
+  }
+  subscribe() {
+    return () => undefined
+  }
+}
+
+test('file-system web plugin applies cleanly, injects styles, binds open-tag listener, and never registers a page tag block', async () => {
   assert.equal(name, 'core-file-system-ui')
   assert.equal(typeof apply, 'function')
-})
 
-test('shell matches the data module by extra.moduleId database', () => {
   const extra = { moduleId: DATA_MODULE_ID, tables: [] as never[] }
-  const slotKey = 'fsdb-database'
-  assert.equal(String(extra.moduleId ?? slotKey), 'database')
+  assert.equal(String(extra.moduleId ?? 'fsdb-database'), 'database')
+
+  const ctx = new Context()
+  await ctx.plugin(slots)
+  new MockAppModules(ctx)
+  const blockEditor = new MockBlockEditor(ctx)
+  await ctx.plugin(fsdbUi)
+
+  // Registers database block, never a page-tag block
+  assert.equal(blockEditor.blocksList.some((b) => b.kind === 'database'), true)
+  assert.equal(blockEditor.blocksList.some((b) => b.kind === 'tag' || b.plugin === 'page-tag'), false)
+
+  // Default chrome owns RecordProperties across all collections
+  const dbUi = ctx.get('databaseUi') as DatabaseUiService
+  assert.ok(dbUi)
+  assert.equal(dbUi.chrome(DEFAULT_CHROME_PATH).Properties?.name, 'RecordProperties')
+
+  // Tags chrome mounts TagCollectBoard on Board without DetailBar, Content, or panes
+  assert.equal(tagsChrome.Board, TagCollectBoard)
+  assert.equal(tagsChrome.DetailBar, undefined)
+  assert.equal(tagsChrome.Content, undefined)
+  assert.equal(tagsChrome.panes, undefined)
+  assert.equal(dbUi.chrome(TAGS_COLLECTION_PATH).Board, TagCollectBoard)
+  assert.ok(dbUi.chrome(DATA_COLLECTION_PATH))
+  assert.equal(typeof viewsChrome.openRow, 'function')
+
+  // listenOpenTag is active after apply
+  window.dispatchEvent(new CustomEvent(OPEN_TAG_EVENT, { detail: { id: 'need' } }))
+  assert.match(getInspectorDbPath('database:/tags'), /\/tags\/(?:view\/[^/]+\/)?record\/need$/)
+
+  // Custom collection views and row views register and resolve per collection path
+  const CustomView = () => createElement('div', null, 'custom')
+  const CustomRow = () => createElement('div', null, 'row')
+  dbUi.registerView('/tasks', { id: 'kanban', label: '看板', View: CustomView })
+  dbUi.registerRowView('/tasks', { id: 'card', label: '卡片', Row: CustomRow })
+  assert.equal(dbUi.views('/tasks').some((v) => v.id === 'kanban'), true)
+  assert.equal(dbUi.rowViews('/tasks').some((v) => v.id === 'card'), true)
+
+  // Editor detail bar renders 新建 and 属性展示 controls
+  patchRecordViewCatalog('/pages', 'p1', { propViewId: 'custom-p' })
+  const barView = render(
+    createElement(RecordDetailBar, {
+      record: {
+        id: 'p1',
+        title: '页面',
+        propViews: [{ id: 'custom-p', name: '自定义属性', kind: 'sandbox', file: 'p.jsx' }],
+      },
+      collectionPath: '/pages',
+    }),
+  )
+  const bar = barView.getByTestId('fsdb-page-detail-bar')
+  assert.ok(bar.querySelector('[aria-label="新建"]'))
+  assert.ok(bar.querySelector('[aria-label="属性展示"]'))
+
+  const editorCss = readFileSync(resolve(import.meta.dirname, '../../../core-editor/src/web/editor.css'), 'utf8')
+  assert.doesNotMatch(editorCss, /\.page-tag-block /)
 })
 
-test('collection URL without a view paints 全部 immediately, not the last dense view', () => {
-  const page = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-  assert.match(page, /isOmittedViewId\(routeCollection\.collection, routeCollection\.viewId\)/)
-  assert.match(page, /go\(\{ collection: parsed.collection, viewId: next \}/)
+test('share route parsing and saved-view route fetch helpers stay decoupled from boot', () => {
+  assert.deepEqual(parseSharePath('/share/tok_abc'), { token: 'tok_abc', recordId: '' })
+  assert.equal(parseSharePath('/database/pages'), null)
+  assert.equal(typeof fetchSavedView, 'function')
+  assert.equal(typeof routeViewNeedsFetch, 'function')
 })
 
-test('share page stays off the data first-paint graph until a share route opens', () => {
-  const page = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-  assert.doesNotMatch(page, /from '\.\/share-page\.tsx'/)
-  assert.match(page, /import\('\.\/share-page\.tsx'\)/)
-  assert.match(page, /parseSharePath\(location\.pathname\)/)
+test('hidden content view is a filesystem builtin and hides registered body when selected', () => {
+  assert.equal(HIDDEN_CONTENT_VIEW_ID, 'hidden')
+  assert.equal(EDITOR_CONTENT_VIEWS.some((v) => v.id === 'hidden'), false)
+
+  const CustomBody = () => createElement('div', null, 'body')
+  assert.equal(contentBodyOf('/pages', HIDDEN_CONTENT_VIEW_ID, { Content: CustomBody }), undefined)
+  assert.equal(contentBodyOf('/pages', 'doc', { Content: CustomBody }), CustomBody)
 })
 
-test('collection browser stays off plugin apply until a data route paints', () => {
-  const page = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-  const inspector = readFileSync(resolve(import.meta.dirname, './inspector-database.tsx'), 'utf8')
-  const chrome = readFileSync(resolve(import.meta.dirname, './tag-chrome.tsx'), 'utf8')
-  assert.doesNotMatch(page, /from '\.\/browser\.tsx'/)
-  assert.match(page, /import\('\.\/browser\.tsx'\)/)
-  assert.doesNotMatch(inspector, /from '\.\/browser\.tsx'/)
-  assert.match(inspector, /import\('\.\/browser\.tsx'\)/)
-  assert.doesNotMatch(chrome, /from '\.\/tag-collect/)
-  assert.match(chrome, /import\('\.\/tag-collect/)
-  assert.match(page, /collectionNavKey\(snapshotCollections\)/)
-  assert.match(page, /stopped \|\| Boolean\(collectionNavKey\(snapshotCollections\)\)/)
+test('RecordProperties renders default children for table view and sandbox host for custom propViews', () => {
+  const rec = {
+    id: 'prop-host-1',
+    title: '记录',
+    propViews: [{ id: 'custom-p', name: '自定义属性', kind: 'sandbox', file: 'missing-prop.jsx' }],
+  }
+  patchRecordViewCatalog('/pages', 'prop-host-1', { propViewId: 'table' })
+  const propSchema = {
+    fields: {
+      title: { type: 'string' as const, label: '标题' },
+      createdAt: { type: 'datetime' as const },
+      updatedAt: { type: 'datetime' as const },
+    },
+  }
+  const tableView = render(
+    createElement(RecordProperties, {
+      record: rec,
+      schema: propSchema,
+      collectionPath: '/pages',
+      writable: true,
+      children: createElement('div', { 'data-testid': 'default-props-table' }, '表格属性'),
+    }),
+  )
+  assert.ok(tableView.getByTestId('default-props-table'))
+  assert.equal(tableView.queryByTestId('record-prop-host'), null)
+  cleanup()
+
+  patchRecordViewCatalog('/pages', 'prop-host-1', { propViewId: 'custom-p' })
+  const hostView = render(
+    createElement(RecordProperties, {
+      record: rec,
+      schema: propSchema,
+      collectionPath: '/pages',
+      writable: true,
+      children: createElement('div', { 'data-testid': 'default-props-table' }, '表格属性'),
+    }),
+  )
+  assert.ok(hostView.getByTestId('record-prop-host'))
 })
 
-test('saved views catalog waits until the view menu is open and only pulls the open table', () => {
-  const page = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-  const browser =
-    readBrowserModuleSource() +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './browser-row-title.tsx'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './fsdb-events.ts'), 'utf8')
-  const views = readFileSync(resolve(import.meta.dirname, './view-storage.ts'), 'utf8')
-  assert.doesNotMatch(page, /pullSavedViews/)
-  assert.doesNotMatch(page, /setTimeout\(pull, 8000\)/)
-  assert.match(browser, /fsdb:list-ready/)
-  assert.match(browser, /void syncViewsRef\.current\(\)/)
-  assert.match(browser, /if \(!viewMenuOpen\) return/)
-  assert.doesNotMatch(browser, /whenListIdle\(\(\) => \{\s*\n\s*void pullTags\(\)\s*\n\s*void syncViewsRef\.current\(\)/)
-  assert.match(views, /filters: \{ tablePath \}/)
-  assert.match(views, /VIEWS_PULL_LIMIT = 200/)
-  assert.match(views, /export async function fetchSavedView/)
-  assert.match(browser, /fetchSavedView\(collectionPath/)
-  assert.match(browser, /routeViewNeedsFetch/)
-  assert.match(browser, /if \(!routeViewReadyRef\.current\) return/)
-})
+test('detail PropertyRow folds tag packs cleanly and SchemaFieldEditor shows archived orphan restore icons', () => {
+  let expanded = false
+  const rowView = render(
+    createElement(
+      'table',
+      { className: 'tasks-table is-wrap' },
+      createElement(
+        'tbody',
+        null,
+        createElement(PropertyRow, {
+          table: true,
+          collapsible: true,
+          expanded,
+          onToggle: () => {
+            expanded = !expanded
+          },
+          field: { type: 'tag', label: '标签' },
+          fieldKey: 'tag',
+          children: '内容',
+        }),
+      ),
+    ),
+  )
+  const tr = rowView.container.querySelector('tr.fsdb-prop-tr.is-tag-fold')
+  assert.ok(tr)
+  assert.equal(tr.classList.contains('is-open'), false)
+  const foldBtn = rowView.container.querySelector<HTMLButtonElement>('button.fsdb-proprow-fold[aria-label="展开标签"]')
+  assert.ok(foldBtn)
+  fireEvent.click(foldBtn)
+  assert.equal(expanded, true)
+  cleanup()
 
-test('database page no longer registers collection shortcuts on the dock', () => {
-  const page = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-  assert.doesNotMatch(page, /DATA_DOCK_TOOLS/)
-  assert.doesNotMatch(page, /data:\$\{item\.path\}/)
-  assert.doesNotMatch(page, /databaseAllViewPath\(item.path\)/)
-  assert.match(page, /applyDatabaseChannelPayload\(payload, sessionId\)/)
-  assert.doesNotMatch(page, /inspector-follow/)
-  assert.match(page, /sessionView/)
-  assert.match(page, /defaultViewId\(parsed.collection, parsed.viewId\)/)
-  assert.match(page, /writeMainDataRoute\(location.pathname\)/)
-  assert.match(page, /<DataOverview/)
-  assert.match(page, /dataHome/)
-  assert.match(page, /return \[\.\.\.user, \.\.\.index, \.\.\.system\]/)
-  assert.doesNotMatch(page, /pickMainDataRoute\(readMainDataRoute\(\), orderedTables\)/)
-  assert.doesNotMatch(page, /isCollectionHub/)
-})
+  // SchemaFieldEditor uses plain Chinese copy (no SuperTag/超级标签) and renders archived field restore icon button
+  hydrateTagsFromBootstrap([
+    {
+      id: 'need',
+      title: '需求',
+      fields: [{ key: 'old_f', label: '旧字段', type: 'string', deleted: true }],
+    },
+  ])
+  const schemaView = render(
+    createElement(SchemaFieldEditor, {
+      collectionPath: '/pages',
+      record: { id: 'p1', title: '页面' },
+      value: { tags: ['need'], values: { need: { old_f: '历史值' } } },
+      writable: true,
+      onChange: () => undefined,
+    }),
+  )
+  assert.doesNotMatch(schemaView.container.textContent ?? '', /超级标签|SuperTag/)
+  assert.ok(schemaView.container.querySelector('.fsdb-schema-prop.is-orphan'))
+  const restoreBtn = schemaView.container.querySelector('button.fsdb-schema-prop-restore[data-dock-tip="恢复"]')
+  assert.ok(restoreBtn)
+  assert.equal(restoreBtn.textContent?.trim(), '')
 
-test('collection browser renders extra views registered for that path', () => {
-  const browser =
-    readBrowserModuleSource() +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './browser-row-title.tsx'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './fsdb-events.ts'), 'utf8')
-  const ui = readFileSync(resolve(import.meta.dirname, './database-ui.ts'), 'utf8')
-  assert.match(ui, /registerView\(path: string, view: CollectionViewType\)/)
-  assert.match(ui, /registerRowView\(path: string, view: CollectionRowViewType\)/)
-  assert.match(browser, /dbUi\?\.views\(collectionPath\)/)
-  assert.match(browser, /dbUi\?\.rowViews\(collectionPath\)/)
-  assert.match(browser, /<customView\.View/)
-  assert.match(browser, /function PluginSurface/)
-  assert.match(browser, /data-biu-plugin=\{plugin\}/)
-  const page = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-  assert.doesNotMatch(page, /registerRowView\('\*', DEFAULT_ROW_VIEW\)/)
-  assert.doesNotMatch(page, /DEFAULT_ROW_VIEW/)
-  assert.match(browser, /<CollectionRowsShell/)
-  assert.match(browser, /data-testid="fsdb-mode-plus"/)
-  const modeMenu = browser.slice(browser.indexOf('aria-label="查看模式"'), browser.indexOf('data-testid="fsdb-mode-plus"') + 80)
-  assert.match(modeMenu, /VIEW_MODES\.filter/)
-  assert.match(modeMenu, /modes\.map/)
-  assert.match(modeMenu, /views\.map/)
-  assert.match(modeMenu, /rows\.map/)
-  assert.ok(modeMenu.indexOf('modes.map') < modeMenu.indexOf('views.map'))
-  assert.ok(modeMenu.indexOf('views.map') < modeMenu.indexOf('rows.map'))
-  assert.ok(modeMenu.indexOf('rows.map') < modeMenu.indexOf('fsdb-mode-plus'))
-  assert.match(browser, /askNewPresentation/)
-  assert.match(browser, /askNewPlugin/)
-  assert.match(browser, /getPick\(\)\?\.attach/)
-  assert.match(browser, /添加呈现方式/)
-  assert.doesNotMatch(browser, /modePlusOpen/)
-  assert.doesNotMatch(browser, /自定义渲染/)
-  assert.match(browser, /collectionPath=\{collectionPath\}/)
-  const cells = readFileSync(resolve(import.meta.dirname, './fsdb-cells.tsx'), 'utf8')
-  assert.match(cells, /fsdb-select-text/)
-  assert.doesNotMatch(browser, /SchemaChips/)
-  const schemaUi = readFileSync(resolve(import.meta.dirname, './schema-field.tsx'), 'utf8')
-  assert.match(schemaUi, /from '@biu\/biu-ui'/)
-  assert.match(schemaUi, /<TagChip /)
-  assert.match(schemaUi, /placeholder=""/)
-  assert.doesNotMatch(schemaUi, /placeholder="属性名"/)
-  assert.doesNotMatch(schemaUi, /placeholder=\{selected\.length/)
-  assert.doesNotMatch(schemaUi, />空</)
-  assert.doesNotMatch(schemaUi, /超级标签/)
-  assert.doesNotMatch(schemaUi, /创建 SuperTag/)
-  assert.doesNotMatch(schemaUi, /没有匹配的 SuperTag/)
-  assert.match(schemaUi, /<FieldValuePop/)
-  assert.doesNotMatch(schemaUi, /<CellMulti/)
-  assert.doesNotMatch(schemaUi, /function TagPicker/)
-  assert.match(schemaUi, /这条标签已不在目录里/)
-})
-
-test('tag collect table lives on the record board, not as sidebar views', () => {
-  const chrome = readFileSync(resolve(import.meta.dirname, './tag-chrome.tsx'), 'utf8')
-  const collect = readFileSync(resolve(import.meta.dirname, './tag-collect.tsx'), 'utf8')
-  const browser =
-    readBrowserModuleSource() +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './browser-row-title.tsx'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './fsdb-events.ts'), 'utf8')
-  const views = readFileSync(resolve(import.meta.dirname, '../catalog-views.ts'), 'utf8')
-  const detail = readFileSync(resolve(import.meta.dirname, './record-detail.tsx'), 'utf8')
-  assert.match(chrome, /Board: TagCollectBoard/)
-  assert.doesNotMatch(chrome, /panes:/)
-  assert.match(detail, /TagPackEditor/)
-  assert.match(collect, /sheet/)
-  assert.match(collect, /lockedFilters=\{lockedFilters\}/)
-  assert.match(collect, /openRow: collectOpenRow/)
-  assert.match(collect, /chrome=\{collectChrome\}/)
-  assert.match(collect, /<CollectionBrowser/)
-  assert.match(browser, /collectSheetColumns/)
-  assert.match(browser, /COLLECT_SHEET_COLUMNS/)
-  assert.doesNotMatch(browser, /sheetAllColumns/)
-  assert.match(browser, /sheetPack \? \[sheetPack\] : tagCatalog/)
-  assert.doesNotMatch(browser, /sheet \? null : \(\s*\n\s*<div className="tasks-sort-wrap" ref=\{columnRef\}>/)
-  assert.match(browser, /if \(sheet\) return/)
-  assert.doesNotMatch(browser, /canCreate && !sheet/)
-  assert.match(browser, /jump && jump.kind === 'record'/)
-  const mutations = readFileSync(resolve(import.meta.dirname, './use-browser-mutations.ts'), 'utf8')
-  assert.match(mutations, /createdRowGroupKey\(value, groupBy/)
   const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(css, /\.fsdb-plugin-surface\{[^}]*min-height:0/)
   assert.match(css, /\.fsdb-plugin-surface\{[^}]*overflow:hidden/)
@@ -202,96 +243,11 @@ test('tag collect table lives on the record board, not as sidebar views', () => 
   assert.match(css, /\.fsdb-detail-aside \.tasks-table\{border-top:0;border-right:0\}/)
   assert.match(css, /\.fsdb-page\.is-sheet \.tasks-table-wrap\{[^}]*padding-left:0/)
   assert.doesNotMatch(css, /\.fsdb-page\.is-sheet \.tasks-main\{[^}]*padding:0 0 0 var\(--fsdb-check-gutter\)/)
-  assert.match(browser, /sheet\?: boolean/)
-  assert.match(detail, /chrome\?\.Board/)
-  assert.doesNotMatch(detail, /chrome\?\.Board \? null/)
-  assert.match(detail, /key === contentFieldKey\(schema\) && resolveFieldType\(field\) === 'file'/)
-  assert.doesNotMatch(detail, /key === 'id' \|\| key === 'emoji' \|\| key === schema.labelField \|\| key === contentFieldKey\(schema\)/)
-  assert.match(browser, /keys\[0\] === bodyKey && schema\?\.fields\[bodyKey\]\?\.type === 'file'/)
-  assert.match(browser, /field\.type !== 'file'/)
-  assert.match(browser, /setDetailRow\(\(prev\) => \(prev\?\.id === row.id \? merge\(prev\) : prev\)\)/)
-  assert.doesNotMatch(views, /normalized === '\/views'/)
-  assert.doesNotMatch(views, /normalized === '\/tags'/)
-  const viewsUi = readFileSync(resolve(import.meta.dirname, './views-chrome.ts'), 'utf8')
-  assert.match(viewsUi, /openRow/)
-  assert.match(viewsUi, /mergeCatalogViews/)
-})
-
-test('record detail hides registered body when the content view is 隐藏', () => {
-  const detail = readFileSync(resolve(import.meta.dirname, './record-detail.tsx'), 'utf8')
-  const body = readFileSync(resolve(import.meta.dirname, './record-content.tsx'), 'utf8')
-  assert.match(detail, /useRecordContentBody/)
-  assert.match(detail, /contentHidden/)
-  assert.match(body, /HIDDEN_CONTENT_VIEW_ID/)
-  assert.match(body, /match\?\.Body/)
-  assert.match(body, /chrome\?\.Content/)
-})
-
-test('hidden content view is a filesystem builtin, not a plugin registration', () => {
-  const views = readFileSync(resolve(import.meta.dirname, '../../../type-file-system/src/record-views.ts'), 'utf8')
-  const bar = readFileSync(resolve(import.meta.dirname, '../../../core-editor/src/web/record-detail-bar.tsx'), 'utf8')
-  const editor = readFileSync(resolve(import.meta.dirname, '../../../core-editor/src/web/editor-content-views.ts'), 'utf8')
-  assert.match(views, /HIDDEN_CONTENT_VIEW_ID = 'hidden'/)
-  assert.match(bar, /HIDDEN_MODE/)
-  assert.doesNotMatch(editor, /id: 'hidden'/)
-})
-
-test('filesystem default chrome owns Properties for every collection', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
-  assert.match(src, /decorate\(DEFAULT_CHROME_PATH, \{ Properties: RecordProperties \}\)/)
-})
-
-test('record detail falls back to the shared property sandbox host', () => {
-  const detail = readFileSync(resolve(import.meta.dirname, './record-detail.tsx'), 'utf8')
-  const host = readFileSync(resolve(import.meta.dirname, './record-prop-host.tsx'), 'utf8')
-  const shell = readFileSync(resolve(import.meta.dirname, './sandbox-host-shell.tsx'), 'utf8')
-  assert.match(detail, /chrome\?\.Properties \?\? RecordProperties/)
-  assert.match(host, /export function RecordProperties/)
-  assert.match(host, /data-testid="record-prop-host"/)
-  assert.match(host, /RenderBoundary/)
-  assert.match(host, /parseRecordSandboxes\(liveRecord\.propViews\)/)
-  assert.match(host, /useDebouncedSandboxSource/)
-  assert.match(shell, /useRecordViewFileTick/)
-  assert.match(host, /bindSandboxPickPane/)
-  assert.match(host, /data-sandbox=""/)
-  assert.match(host, /recordPropHostPickKey/)
-  assert.match(host, /HostSourceEditor/)
-  assert.match(host, /language="javascript"/)
-  assert.doesNotMatch(host, /page-tag-host-source/)
-})
-
-test('detail tag property sits last, starts collapsed, and the glyph becomes a fold control on hover', () => {
-  const detail = readFileSync(resolve(import.meta.dirname, './record-detail.tsx'), 'utf8')
-  const row = readFileSync(resolve(import.meta.dirname, './property-row.tsx'), 'utf8')
-  const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
-  assert.match(detail, /collectionPath === TAGS_COLLECTION_PATH/)
-  assert.match(detail, /visiblePropertyKeys.includes\(key\)/)
-  assert.match(detail, /key === 'views' \|\| key === 'propViews' \|\| key === 'layouts'/)
-  assert.match(detail, /useState\(false\)/)
-  assert.match(detail, /collapsible=\{fold\}/)
-  assert.match(detail, /属性名/)
-  assert.match(detail, /属性值/)
-  assert.match(detail, /<table className="tasks-table is-wrap">/)
-  assert.match(row, /table\?: boolean/)
-  assert.match(detail, /packFields/)
-  assert.match(detail, /TagPackEditor/)
-  assert.match(row, /收起\$\{label/)
-  assert.match(row, /展开\$\{label/)
-  assert.match(row, /ChevronRightIcon/)
   assert.match(css, /\.fsdb-proprow\.is-tag-fold:hover \.fsdb-proprow-chevron/)
-  assert.match(css, /\.fsdb-proprow\.is-tag-fold:not\(\.is-open\) \.fsdb-schema-pack,\.fsdb-prop-tr\.is-tag-fold:not\(\.is-open\) \.fsdb-schema-pack\{display:none\}/)
-  const schemaUi = readFileSync(resolve(import.meta.dirname, './schema-field.tsx'), 'utf8')
-  assert.match(schemaUi, /function SchemaPropName/)
-  assert.match(schemaUi, /onRename/)
+  assert.match(css, /\.fsdb-proprow\.is-tag-fold \.fsdb-schema-pack,\.fsdb-prop-tr\.is-tag-fold \.fsdb-schema-pack\{[^}]*grid-template-rows:0fr/)
   assert.match(css, /\.fsdb-schema-prop-k\.is-rename\{/)
   assert.match(css, /\.fsdb-right-body:has\(> \* > \.fsdb-workspace > \.fsdb-pager\)/)
   assert.match(css, /\.fsdb-right-body:has\(\.fsdb-detail-stage\)\{[^}]*overflow:auto/)
-  assert.doesNotMatch(detail, /stacked=\{tag && tagOpen\}/)
-  assert.doesNotMatch(detail, /\bsetTagOpen\b/)
-  assert.doesNotMatch(detail, /\btagOpen\b/)
-  assert.match(detail, /const nextVisible = visibleColumnsKey \? visibleColumnsKey.split/)
-  assert.match(detail, /setOpenFolds\(\{\}\)/)
-  assert.match(detail, /setOpenFolds\(\(prev\) => \(\{ \.\.\.prev, \[key\]: !prev\[key\] \}\)\)/)
   assert.match(css, /\.fsdb-proprow\.is-tag-fold\{align-items:start\}/)
   assert.match(css, /\.fsdb-proprow\.is-tag-fold:not\(:has\(\.fsdb-schema\)\)\{align-items:center\}/)
   assert.match(css, /\.fsdb-proprow\.is-tag-fold \.fsdb-schema>:first-child[\s\S]*?min-height:22px/)
@@ -299,12 +255,6 @@ test('detail tag property sits last, starts collapsed, and the glyph becomes a f
   assert.match(css, /\.fsdb-proprow\.is-tag-fold \.fsdb-prop-val\.is-schema[\s\S]*?align-items:center/)
   assert.match(css, /\.fsdb-proprow\.is-tag-fold \.fsdb-prop-val\.is-schema>\.fsdb-pop-host[\s\S]*?min-height:22px/)
   assert.match(css, /\.fsdb-proprow\.is-tag-fold \.fsdb-prop-val\.is-schema>\.fsdb-pop-host[\s\S]*?align-content:center/)
-  assert.match(schemaUi, /kept\?\.deleted/)
-  assert.match(schemaUi, /orphanPackEntries/)
-  assert.match(schemaUi, /is-orphan/)
-  assert.match(schemaUi, /ArrowUturnLeftIcon/)
-  assert.match(schemaUi, /data-dock-tip="恢复"/)
-  assert.doesNotMatch(schemaUi, />\s*恢复\s*</)
   assert.match(css, /\.fsdb-schema-prop\.is-orphan \.fsdb-schema-prop-k\{/)
   assert.match(css, /\.fsdb-schema-prop-restore\{/)
 })

@@ -1,9 +1,9 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import hljs from 'highlight.js'
 import { Editor } from '@tiptap/core'
+import { ensureEditorLowlight } from './editor-lowlight.ts'
+import { uploadPageImage } from './editor-image.ts'
 import { recordEditorExtensions } from './kit.ts'
 import {
   applyStoredBlockIds,
@@ -14,13 +14,26 @@ import {
 } from './block-id.ts'
 import { filterSlashItems, SLASH_ITEMS } from './slash.ts'
 
-test('slash filter matches chinese labels and aliases', () => {
+test('slash filter matches chinese labels and aliases', async () => {
   assert.ok(filterSlashItems('标题').some((item) => item.id === 'h1'))
   assert.ok(filterSlashItems('code').some((item) => item.id === 'code'))
   assert.ok(filterSlashItems('图片').some((item) => item.id === 'image'))
-  const slashSrc = readFileSync(resolve(import.meta.dirname, './editor-image.ts'), 'utf8')
-  assert.match(slashSrc, /\/api\/db\/file\/hash\//)
-  assert.doesNotMatch(slashSrc, /readAsDataURL/)
+  const urls: string[] = []
+  const prevFetch = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    urls.push(String(input))
+    return new Response(JSON.stringify({ href: '/api/db/file/hash-img.png' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }) as typeof fetch
+  try {
+    const href = await uploadPageImage(new File([new Uint8Array([0x89, 0x50])], 'a.png', { type: 'image/png' }))
+    assert.match(urls[0] ?? '', /\/api\/db\/file\/hash\//)
+    assert.doesNotMatch(href, /^data:/)
+  } finally {
+    globalThis.fetch = prevFetch
+  }
   assert.ok(filterSlashItems('表格').some((item) => item.id === 'table'))
   assert.ok(filterSlashItems('公式').some((item) => item.id === 'math'))
   assert.ok(filterSlashItems('latex').some((item) => item.id === 'math'))
@@ -349,7 +362,8 @@ test('slash command turns the current block into a heading', () => {
   editor.destroy()
 })
 
-test('fenced code keeps language on the block and highlights tokens', () => {
+test('fenced code keeps language on the block and highlights tokens', async () => {
+  await ensureEditorLowlight()
   const host = document.createElement('div')
   document.body.appendChild(host)
   const editor = new Editor({
@@ -366,7 +380,8 @@ test('fenced code keeps language on the block and highlights tokens', () => {
   host.remove()
 })
 
-test('code fence without language still auto-highlights', () => {
+test('code fence without language still auto-highlights', async () => {
+  await ensureEditorLowlight()
   const host = document.createElement('div')
   document.body.appendChild(host)
   const editor = new Editor({

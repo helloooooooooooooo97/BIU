@@ -1,15 +1,28 @@
+/** @vitest-environment jsdom */
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { test } from 'vitest'
+import { createElement } from 'react'
+import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
+import { cleanup, render } from '@testing-library/react'
+import { ensureTagChipStyle } from '@biu/biu-ui'
+import { VisibleColumnsFlyout } from './column-order-menu.tsx'
+import { colWidthStyle } from './saved-view.ts'
+import { startTableColumnResize } from './table-col-resize.ts'
+import { tablePinColClass, tablePinCount } from './table-window.ts'
+import { measureTableCheckSlots } from './windowed-table.tsx'
+
+afterEach(() => {
+  cleanup()
+})
 
 const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
 
 test('list and detail share the chat column max width with side padding', () => {
   assert.match(css, /\.fsdb-main > :not\(\.fsdb-page-banner\)\{[^}]*max-width:var\(--biu-chat-max-width\)/)
   assert.match(css, /\.fsdb-main > :not\(\.fsdb-page-banner\)\{[^}]*margin-inline:auto/)
-  assert.match(css, /\.fsdb-main > :not\(\.fsdb-page-banner\)\{[^}]*padding-left:calc\(var\(--biu-pad-page\) - var\(--fsdb-check-gutter\)\)/)
-  assert.match(css, /\.fsdb-page:not\(\.is-sheet\) \.fsdb-main > \.fsdb-detail-title-row,\.fsdb-page:not\(\.is-sheet\) \.fsdb-main > \.fsdb-detail-icon-slot,\.fsdb-page:not\(\.is-sheet\) \.fsdb-main > \.tasks-toolbar\{[^}]*padding-left:var\(--biu-pad-page\)/)
+  assert.match(css, /\.fsdb-main > :not\(\.fsdb-page-banner\)\{[^}]*padding-left:var\(--biu-pad-page\)/)
+  assert.match(css, /\.fsdb-main > :not\(\.fsdb-page-banner\)\{[^}]*padding-right:var\(--biu-pad-page\)/)
   assert.match(css, /\.fsdb-page \.tasks-search-wrap\{[^}]*color:var\(--biu-color-icon\)/)
   assert.match(css, /\.fsdb-page \.tasks-search-wrap\{[^}]*height:var\(--biu-size-control-md\)/)
   assert.match(css, /\.fsdb-page \.tasks-toolbar\{[^}]*height:var\(--biu-size-control-md\)/)
@@ -107,8 +120,8 @@ test('list and detail share the chat column max width with side padding', () => 
   assert.match(css, /\.fsdb-page\.is-full-width \.fsdb-main > :not\(\.fsdb-page-banner\),\.fsdb-page\.is-full-width \.fsdb-detail-main > :not\(\.fsdb-page-banner\)\{[^}]*max-width:none/)
   assert.doesNotMatch(css, /\.fsdb-page\.is-full-width[^{]*\{[^}]*padding:[^}]*24px/)
   assert.doesNotMatch(css, /flex:0 0 36%/)
-  assert.match(css, /\.fsdb-page\{[^}]*--fsdb-check-gutter:26px/)
-  assert.match(css, /\.fsdb-page \.tasks-table tbody tr:last-child:not\(\.fsdb-table-pad\) td/)
+  assert.match(css, /\.fsdb-page\{[^}]*--fsdb-check-gutter:48px/)
+  assert.match(css, /\.fsdb-page \.tasks-table:not\(\.is-grid\) tbody tr:last-child:not\(\.fsdb-table-pad\) td/)
   assert.match(css, /\.fsdb-page \.tasks-table th\.is-pin-col,\.fsdb-page \.tasks-table td\.is-pin-col\{[^}]*position:sticky/)
   assert.doesNotMatch(css, /\.fsdb-page \.tasks-table td:has\(\.fsdb-title-host\)\{[^}]*padding-right:var\(--fsdb-row-tools-w\)/)
   assert.match(css, /\.fsdb-page \.tasks-title-aside\{[^}]*display:inline-flex/)
@@ -146,7 +159,7 @@ test('list and detail share the chat column max width with side padding', () => 
   assert.match(css, /\.fsdb-page \.tasks-table\.is-wrap\.is-truncate \.fsdb-cell\{[^}]*max-height:2\.8em/)
   assert.doesNotMatch(css, /\.tasks-table\.is-wrap\.is-truncate \.fsdb-cell\{[^}]*display:-webkit-box/)
   assert.doesNotMatch(css, /max-width:min\(42%,22rem\)/)
-  assert.doesNotMatch(css, /\.fsdb-page \.tasks-group-fold:hover \.sidebar-group-fold-face[\s\S]*display:grid/)
+  assert.doesNotMatch(css, /\.fsdb-page \.tasks-group-fold:hover \.sidebar-group-fold-face\{[^}]*display:grid/)
   assert.match(css, /\.fsdb-crumb-menu\{[^}]*background:var\(--biu-color-bg-popover\)/)
   assert.match(css, /\.fsdb-crumb-menu\{[^}]*border:var\(--biu-stroke-width\) solid var\(--biu-color-border-popover\)/)
   assert.match(css, /\.fsdb-page \.tasks-queue-ghead\{[^}]*width:100%/)
@@ -157,15 +170,15 @@ test('list and detail share the chat column max width with side padding', () => 
   assert.match(css, /\.fsdb-page \.tasks-queue-count\{[^}]*border-radius:4px/)
   assert.doesNotMatch(css, /\.fsdb-page \.tasks-queue-count\{[^}]*border-radius:8px/)
   assert.doesNotMatch(css, /\.fsdb-page \.tasks-queue-count\{[^}]*margin-left:auto/)
-  assert.match(css, /\.fsdb-page \.tasks-table tr\.fsdb-group-row td\{[^}]*padding:6px 0 4px/)
+  assert.match(css, /\.fsdb-page \.tasks-table tr\.fsdb-group-row td\{[^}]*padding:6px 0/)
   assert.match(css, /\.fsdb-page \.tasks-table tr\.fsdb-group-row \.tasks-queue-ghead\{[^}]*padding:0 6px/)
-  assert.match(css, /\.fsdb-page \.tasks-table tr\.fsdb-group-row \.tasks-queue-ghead\{[^}]*gap:5px/)
-  assert.match(css, /\.fsdb-page \.tasks-group-fold\{[^}]*width:14px/)
-  assert.match(css, /\.fsdb-page \.tasks-table tr\.fsdb-group-pager \.fsdb-pager\{[^}]*padding:4px 6px 0/)
+  assert.match(css, /\.fsdb-page \.tasks-table tr\.fsdb-group-row \.tasks-queue-ghead\{[^}]*gap:6px/)
+  assert.match(css, /\.fsdb-page \.tasks-group-fold\{[^}]*width:16px/)
+  assert.match(css, /\.fsdb-page \.tasks-table tr\.fsdb-group-pager \.fsdb-pager\{[^}]*padding:0 6px/)
   assert.match(css, /\.fsdb-page \.tasks-table tr\.fsdb-group-pager \.fsdb-pager-meta\{[^}]*color:var\(--biu-color-text\)/)
   assert.match(css, /\.fsdb-page \.tasks-table-wrap\{[^}]*container-type:inline-size/)
   assert.match(css, /\.fsdb-page \.tasks-table tr\.fsdb-group-row \.tasks-queue-ghead,\.fsdb-page \.tasks-table tr\.fsdb-group-pager \.fsdb-pager\{[^}]*position:sticky/)
-  assert.match(css, /\.fsdb-page \.tasks-table tr\.fsdb-group-row \.tasks-queue-ghead,\.fsdb-page \.tasks-table tr\.fsdb-group-pager \.fsdb-pager\{[^}]*left:var\(--fsdb-check-gutter\)/)
+  assert.match(css, /\.fsdb-page \.tasks-table tr\.fsdb-group-row \.tasks-queue-ghead,\.fsdb-page \.tasks-table tr\.fsdb-group-pager \.fsdb-pager\{[^}]*left:0/)
   assert.match(css, /\.fsdb-page \.tasks-table tr\.fsdb-group-row \.tasks-queue-ghead,\.fsdb-page \.tasks-table tr\.fsdb-group-pager \.fsdb-pager\{[^}]*100cqw/)
   assert.match(css, /\.fsdb-page \.tasks-row-tools-slot\{[^}]*width:auto/)
   assert.match(css, /\.fsdb-page \.fsdb-title-host\{[^}]*overflow:hidden/)
@@ -327,16 +340,22 @@ test('share and role chips match tag chip height', () => {
   assert.match(css, /\.fsdb-scope-tag\{[^}]*height:var\(--biu-space-5\)/)
   assert.match(css, /\.fsdb-scope-tag\{[^}]*line-height:var\(--biu-space-5\)/)
   assert.match(css, /\.fsdb-scope-tag\{[^}]*gap:var\(--biu-space-1\)/)
-  const tag = readFileSync(resolve(import.meta.dirname, '../../../biu-ui/src/tag-chip.tsx'), 'utf8')
-  assert.match(tag, /\.biu-tag\{[^}]*height:var\(--biu-space-5\)/)
+  ensureTagChipStyle()
+  const tagCss = Array.from(document.head.querySelectorAll('style'))
+    .map((el) => el.textContent ?? '')
+    .join('\n')
+  assert.match(tagCss, /\.biu-tag\{[^}]*height:var\(--biu-space-5\)/)
 })
 
 test('detail share role and tag chips use table cell ink; leftover 13px/400 is biu-ui .biu-tag', () => {
-  const tag = readFileSync(resolve(import.meta.dirname, '../../../biu-ui/src/tag-chip.tsx'), 'utf8')
-  assert.match(tag, /\.biu-tag\{[^}]*padding:0 var\(--biu-pad-chip-x\)/)
+  ensureTagChipStyle()
+  const tagCss = Array.from(document.head.querySelectorAll('style'))
+    .map((el) => el.textContent ?? '')
+    .join('\n')
+  assert.match(tagCss, /\.biu-tag\{[^}]*padding:0 var\(--biu-pad-chip-x\)/)
   assert.match(css, /\.fsdb-scope-tag\{[^}]*padding:0 var\(--biu-pad-chip-x\)/)
-  assert.match(tag, /\.biu-tag\{[\s\S]*?font-size:var\(--biu-chat-chip-font-size,var\(--biu-font-size-3\)\)/)
-  assert.match(tag, /\.biu-tag\{[^}]*font-weight:var\(--biu-font-weight-medium\)/)
+  assert.match(tagCss, /\.biu-tag\{[\s\S]*?font-size:var\(--biu-chat-chip-font-size,var\(--biu-font-size-3\)\)/)
+  assert.match(tagCss, /\.biu-tag\{[^}]*font-weight:var\(--biu-font-weight-medium\)/)
   assert.match(css, /\.fsdb-page \.fsdb-proprow-v,[\s\S]*?color:var\(--biu-color-text\)/)
   assert.doesNotMatch(css, /\.fsdb-page \.fsdb-proprow-v[\s\S]{0,180}--biu-color-text:var\(--biu-color-text\)/)
   assert.match(css, /\.fsdb-page \.fsdb-proprow-v \.fsdb-scope-tag,[\s\S]*?\.fsdb-page \.fsdb-proprow-v \.fsdb-scope-tag\.is-read,[\s\S]*?color:var\(--biu-tag\)/)
@@ -351,15 +370,19 @@ test('usage figures in collection cells match the table font size', () => {
 })
 
 test('visible column menu scrolls inside a max height', () => {
-  const browser =
-    readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './browser-detail-stage.tsx'), 'utf8')
-  const columns = readFileSync(resolve(import.meta.dirname, './column-order-menu.tsx'), 'utf8')
-  assert.match(columns, /className="tasks-sort-menu fsdb-col-menu"/)
-  assert.match(columns, /className="fsdb-col-menu-list"/)
-  assert.match(browser, /<VisibleColumnsFlyout/)
-  assert.match(browser, /columnMenu=\{renderVisibleColumnsFlyout\(\)\}/)
+  const cols = [{ key: 'title', kind: 'string' as const, field: { type: 'string' as const, label: '标题' } }]
+  const view = render(
+    createElement(VisibleColumnsFlyout, {
+      columns: cols,
+      allColumns: cols,
+      labelField: 'title',
+      tagCatalog: [],
+      onToggle: () => undefined,
+      onReorder: () => undefined,
+    }),
+  )
+  assert.ok(view.container.querySelector('.tasks-sort-menu.fsdb-col-menu'))
+  assert.ok(view.container.querySelector('.fsdb-col-menu-list'))
   assert.match(css, /\.fsdb-page \.fsdb-col-menu\{[^}]*max-height:min\(72vh,520px/)
   assert.match(css, /\.fsdb-tool-flyout\.fsdb-col-menu\{[^}]*max-height:min\(72vh,520px/)
   assert.match(css, /\.fsdb-tool-flyout\.tasks-sort-menu\{[^}]*max-height:min\(72vh,520px/)
@@ -380,33 +403,14 @@ test('detail tag value host fills the cell so a click beside the tag opens the p
 test('table stage does not take width 100% beside the check rail', () => {
   assert.match(css, /\.fsdb-page \.tasks-table-stage\{[^}]*width:max-content/)
   assert.match(css, /\.fsdb-page \.tasks-table-stage\{[^}]*min-width:100%/)
-  assert.match(css, /\.fsdb-page \.tasks-table-stage > \.tasks-table\{[^}]*min-width:calc\(100cqw - var\(--fsdb-check-gutter\)\)/)
+  assert.match(css, /\.fsdb-page \.tasks-table-stage > \.tasks-table\{[^}]*min-width:100cqw/)
   assert.match(css, /\.fsdb-page \.tasks-table-stage > \.tasks-table\{[^}]*width:auto/)
   assert.match(css, /\.fsdb-page \.tasks-table-stage > \.tasks-table\.is-cols-fixed\{[^}]*table-layout:fixed/)
-  assert.match(css, /\.fsdb-page \.tasks-table-stage > \.tasks-table\.is-cols-fixed\{[^}]*width:max\(var\(--fsdb-table-px,0px\),calc\(100cqw - var\(--fsdb-check-gutter\)\)\)/)
-  const browser = [
-    readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8'),
-    readFileSync(resolve(import.meta.dirname, './windowed-table.tsx'), 'utf8'),
-  ].join('\n')
-  assert.doesNotMatch(browser, /style=\{\{\s*width: '100%',\s*minWidth: `\$\{paintedTablePx\}px`/)
-  assert.match(browser, /minWidth: `\$\{paintedTablePx\}px`/)
-  assert.match(browser, /'--fsdb-table-px' as string\]: `\$\{paintedTablePx\}px`/)
-  assert.doesNotMatch(browser, /width: `\$\{paintedTablePx\}px`/)
+  assert.match(css, /\.fsdb-page \.tasks-table-stage > \.tasks-table\.is-cols-fixed\{[^}]*width:max\(var\(--fsdb-table-px,0px\),100cqw\)/)
 })
 
 test('table columns resize with a Super Tag blue highlight on the divider', () => {
-  const browser = [
-    readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8'),
-    readFileSync(resolve(import.meta.dirname, './windowed-table.tsx'), 'utf8'),
-  ].join('\n')
-  assert.match(browser, /data-testid="fsdb-col-resizer"/)
-  assert.match(browser, /startColResize/)
-  assert.match(browser, /columnWidths/)
-  assert.match(browser, /persistViews/)
-  assert.match(browser, /colWidthStyle/)
-  assert.match(browser, /paintedTablePx/)
-  assert.match(browser, /is-cols-fixed/)
-  assert.doesNotMatch(browser, /width: columnWidths\[col\.key\]/)
+  assert.deepEqual(colWidthStyle(240), { width: '240px', minWidth: '240px', maxWidth: '240px' })
   assert.match(css, /\.fsdb-page \.tasks-table\.is-cols-fixed\{[^}]*table-layout:fixed/)
   assert.match(css, /\.fsdb-page \.tasks-table\.is-cols-fixed\{[^}]*min-width:0/)
   assert.match(css, /\.fsdb-page \.tasks-table:not\(\.is-wrap\) \.fsdb-ref-chip,\.fsdb-page \.tasks-table:not\(\.is-wrap\) \.biu-tag,\.fsdb-page \.tasks-table:not\(\.is-wrap\) \.fsdb-person\{[^}]*min-width:0/)
@@ -494,14 +498,11 @@ test('selected table cells use Super Tag blue when writable and gray when locked
 
 test('title column stays pinned when the table scrolls sideways', () => {
   assert.match(css, /\.fsdb-page \.tasks-table th\.is-pin-col,\.fsdb-page \.tasks-table td\.is-pin-col\{[^}]*position:sticky/)
-  assert.match(css, /\.fsdb-page \.tasks-table th\.is-pin-col,\.fsdb-page \.tasks-table td\.is-pin-col\{[^}]*left:var\(--fsdb-check-gutter\)/)
-  const browser =
-    readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './browser-detail-stage.tsx'), 'utf8')
-  assert.match(browser, /tablePinColClass\(col\.key, schema\?\.labelField,/)
-  assert.match(browser, /tablePinCount\(/)
-  assert.match(css, /\.fsdb-page \.tasks-table th\.is-pin-col\+\.is-pin-col,\.fsdb-page \.tasks-table td\.is-pin-col\+\.is-pin-col\{[^}]*--fsdb-pin-title/)
+  assert.match(css, /\.fsdb-page \.tasks-table th\.is-pin-col,\.fsdb-page \.tasks-table td\.is-pin-col\{[^}]*left:var\(--fsdb-pin-left,0px\)/)
+  assert.equal(tablePinColClass('title', 'title', true), 'is-pin-col')
+  assert.equal(tablePinColClass('status', 'title', true), '')
+  assert.equal(tablePinCount(['title', 'actions', 'status'], 'title', true), 1)
+  assert.match(css, /\.fsdb-page \.tasks-table th\.is-pin-col,\.fsdb-page \.tasks-table td\.is-pin-col\{[^}]*left:var\(--fsdb-pin-left,0px\)/)
   assert.doesNotMatch(css, /\.fsdb-page \.tasks-table tr:hover td\{[^}]*background/)
   assert.doesNotMatch(css, /\.fsdb-page \.tasks-table tr\.is-link:hover\{[^}]*background/)
 })
@@ -527,8 +528,7 @@ test('share page portals sit above the share overlay', () => {
   assert.doesNotMatch(css, /\.fsdb-share-page \.tasks-table\{width/)
 })
 
-test('measureTableCheckSlots aligns grouped rows directly from tr.offsetTop and skips group headers/pagers', async () => {
-  const { measureTableCheckSlots } = await import('./windowed-table.tsx')
+test('measureTableCheckSlots aligns grouped rows directly from tr.offsetTop and skips group headers/pagers', () => {
   const table = document.createElement('table')
   const thead = document.createElement('thead')
   const headTr = document.createElement('tr')
@@ -569,8 +569,7 @@ test('measureTableCheckSlots aligns grouped rows directly from tr.offsetTop and 
   assert.match(css, /\.fsdb-page \.tasks-table tbody tr\[data-record-id\]\{height:32px\}/)
 })
 
-test('dragging a pinned header resize handle updates both pinned header and main table columns immediately', async () => {
-  const { startTableColumnResize } = await import('./table-col-resize.ts')
+test('dragging a pinned header resize handle updates both pinned header and main table columns immediately', () => {
   const mainTable = document.createElement('table')
   mainTable.style.setProperty('--fsdb-table-px', '360px')
   const mainColGroup = document.createElement('colgroup')
@@ -640,5 +639,5 @@ test('dragging a pinned header resize handle updates both pinned header and main
 })
 
 test('table group headers keep a consistent 20px min-height even in non-creatable tables like /plugins', () => {
-  assert.match(css, /\.fsdb-page \.tasks-table tr\.fsdb-group-row \.tasks-queue-ghead\{min-height:20px;padding:0 6px;gap:5px\}/)
+  assert.match(css, /\.fsdb-page \.tasks-table tr\.fsdb-group-row \.tasks-queue-ghead\{min-height:20px;padding:0 6px;gap:6px/)
 })

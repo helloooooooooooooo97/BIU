@@ -1,22 +1,23 @@
-import { afterEach, test } from 'vitest'
+/** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
-import { readBrowserModuleSource } from './browser-test-sources.ts'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { createElement } from 'react'
+import { afterEach, test } from 'vitest'
+import { cleanup, fireEvent, render } from '@testing-library/react'
 import { Context } from 'cordis'
-import {
-  canCopyViewCatalogItem,
-  deleteViewCatalog,
-  isViewCatalogField,
-  listViewCatalogOptions,
-  registerViewCatalogHost,
-  selectedViewCatalogOption,
-  selectViewCatalog,
-  selectedViewCatalogId,
-} from './view-catalog.ts'
-import { getRecordViewCatalog, patchRecordViewCatalog } from './record-view-catalog.ts'
-import { DEFAULT_RECORD_LAYOUT_ID, DEFAULT_RECORD_PROP_VIEW_ID } from './record-layouts.ts'
 import { DatabaseUiService } from './database-ui.ts'
+import { FieldValuePop } from './field-value-pop.tsx'
+import { DEFAULT_RECORD_LAYOUT_ID, DEFAULT_RECORD_PROP_VIEW_ID } from './record-layouts.ts'
+import { getRecordViewCatalog, patchRecordViewCatalog } from './record-view-catalog.ts'
+import { ViewCatalogGlyph } from './view-catalog-glyph.tsx'
+import { ViewCatalogPickPanel } from './view-catalog-pick.tsx'
+import { canCopyViewCatalogItem, deleteViewCatalog, isViewCatalogField, listViewCatalogOptions, registerViewCatalogHost, selectedViewCatalogId, selectedViewCatalogOption, selectViewCatalog } from './view-catalog.ts'
+
+afterEach(() => {
+  cleanup()
+  Reflect.deleteProperty(globalThis, 'fetch')
+})
 
 test('catalog fields are views, propViews, and layouts', () => {
   assert.equal(isViewCatalogField('views'), true)
@@ -58,29 +59,41 @@ test('layout catalog starts on 默认视图', () => {
   assert.equal(selectedViewCatalogOption('/tasks', record, 'layouts')?.name, '默认视图')
 })
 
-test('property flyout uses the view switcher instead of a string textarea', () => {
-  const draft = readFileSync(resolve(import.meta.dirname, './cell-pop-draft.tsx'), 'utf8')
-  const cells = readFileSync(resolve(import.meta.dirname, './fsdb-cells.tsx'), 'utf8')
-  const pop = readFileSync(resolve(import.meta.dirname, './field-value-pop.tsx'), 'utf8')
-  assert.match(draft, /<ViewCatalogPickPanel/)
-  assert.match(cells, /selectedViewCatalogOption/)
-  assert.match(cells, /<TagChip/)
-  assert.match(cells, /tone=\{option\.icon === 'sandbox' \? TAG_TONE_PURPLE : undefined\}/)
-  assert.match(cells, /<ViewCatalogGlyph icon=\{option\.icon\} Icon=\{option\.Icon\}/)
-  const browser = readBrowserModuleSource()
-  assert.match(browser, /isViewCatalogField\(key\)/)
-  assert.match(browser, /selectedViewCatalogOption\(collectionPath, row, key\)/)
-  assert.match(pop, /isViewCatalogField\(fieldKey\) \? ' is-select is-view-catalog'/)
-  const pick = readFileSync(resolve(import.meta.dirname, './view-catalog-pick.tsx'), 'utf8')
-  assert.match(pick, /ViewCatalogGlyph/)
-  assert.match(pick, /canCopyViewCatalogItem/)
-  assert.match(pick, /copyViewCatalog/)
-  assert.match(pick, /deleteViewCatalog/)
-  assert.match(pick, /tasks-viewdd-act is-danger/)
-  assert.match(pick, /fsdb-viewcat-pick-row/)
-  assert.match(pick, /ensureDbSearchStyle/)
-  assert.match(pick, /useOptionCursor/)
-  assert.match(pick, /onKeyDown=\{\(event\) => onKeyDown\(event\)\}/)
+test('property flyout uses ViewCatalogPickPanel instead of a string textarea', () => {
+  const record = {
+    id: 'pop-rec-1',
+    propViews: [{ id: 'wide', name: '宽表', kind: 'sandbox', file: 'a.jsx' }],
+  }
+  selectViewCatalog('/tasks', record, 'propViews', 'wide')
+
+  const view = render(
+    createElement(FieldValuePop, {
+      record,
+      fieldKey: 'propViews',
+      field: { type: 'string', label: '属性视图', writable: true },
+      value: record.propViews,
+      collectionPath: '/tasks',
+      onSubmit: () => undefined,
+    }),
+  )
+
+  // Cell displays the selected view chip with TagChip
+  const chip = view.container.querySelector('.biu-tag')
+  assert.ok(chip)
+  assert.match(chip.textContent ?? '', /宽表/)
+
+  // Clicking the host opens the view catalog switcher (not a string textarea)
+  const host = view.container.querySelector<HTMLElement>('.fsdb-pop-host')
+  assert.ok(host)
+  fireEvent.click(host)
+  const pop = document.body.querySelector('.fsdb-cell-pop.is-select.is-view-catalog')
+  assert.ok(pop, 'expected .is-select.is-view-catalog popover')
+  assert.equal(pop.querySelector('textarea'), null)
+  assert.ok(pop.querySelector('.fsdb-viewcat-pick'))
+  const rows = pop.querySelectorAll('.fsdb-viewcat-pick-row')
+  assert.ok(rows.length >= 4)
+  assert.ok(pop.querySelector('button.tasks-viewdd-act[title="拷贝视图"]'))
+  assert.ok(pop.querySelector('button.tasks-viewdd-act.is-danger[title="删除"]'))
 })
 
 test('hidden content view chip uses 隐藏, not the id', () => {
@@ -96,8 +109,7 @@ test('hidden content view chip uses 隐藏, not the id', () => {
 
 test('content catalog uses the Icon from registerContentView', () => {
   function ChatIcon({ className }: { className?: string }) {
-    void className
-    return null
+    return createElement('svg', { className, 'data-testid': 'custom-chat-icon' })
   }
   const ui = new DatabaseUiService(new Context())
   ui.registerContentView('/agents', { id: 'chat', label: '聊天', Icon: ChatIcon })
@@ -108,11 +120,20 @@ test('content catalog uses the Icon from registerContentView', () => {
   assert.equal(options.find((item) => item.id === 'hidden')?.name, '隐藏')
   selectViewCatalog('/agents', record, 'views', 'chat')
   assert.equal(selectedViewCatalogOption('/agents', record, 'views')?.Icon, ChatIcon)
-  const glyph = readFileSync(resolve(import.meta.dirname, './view-catalog-glyph.tsx'), 'utf8')
-  assert.match(glyph, /if \(Icon\) return <Icon/)
-  assert.doesNotMatch(glyph, /ChatBubbleLeftRightIcon/)
-  const pick = readFileSync(resolve(import.meta.dirname, './view-catalog-pick.tsx'), 'utf8')
-  assert.match(pick, /Icon=\{item\.Icon\}/)
+
+  // ViewCatalogGlyph and ViewCatalogPickPanel render the registered Icon component
+  const glyphView = render(createElement(ViewCatalogGlyph, { icon: 'table', Icon: ChatIcon }))
+  assert.ok(glyphView.getByTestId('custom-chat-icon'))
+  cleanup()
+
+  const pickView = render(
+    createElement(ViewCatalogPickPanel, {
+      record,
+      fieldKey: 'views',
+      collectionPath: '/agents',
+    }),
+  )
+  assert.ok(pickView.getByTestId('custom-chat-icon'))
 })
 
 test('content catalog chips keep Chinese labels even when the stored name is the id', () => {
@@ -135,9 +156,19 @@ test('only custom content and property views can be copied', () => {
   assert.equal(canCopyViewCatalogItem('layouts', { id: 'need', builtin: false }), false)
   assert.equal(canCopyViewCatalogItem('views', { id: 'sandbox-1' }), true)
   assert.equal(canCopyViewCatalogItem('propViews', { id: 'wide' }), true)
-  const pick = readFileSync(resolve(import.meta.dirname, './view-catalog-pick.tsx'), 'utf8')
-  assert.match(pick, /const canCopy = canCopyViewCatalogItem\(fieldKey, item\)/)
-  assert.match(pick, /flexDirection: 'row'/)
+
+  const view = render(
+    createElement(ViewCatalogPickPanel, {
+      record: { id: 'copy-check-1', propViews: [{ id: 'wide', name: '宽表', kind: 'sandbox', file: 'a.jsx' }] },
+      fieldKey: 'propViews',
+      collectionPath: '/tasks',
+    }),
+  )
+  // Only the 1 custom view ('wide') renders a copy button; builtins do not
+  assert.equal(view.container.querySelectorAll('button[title="拷贝视图"]').length, 1)
+  const firstRow = view.container.querySelector<HTMLElement>('.fsdb-viewcat-pick-row')
+  assert.equal(firstRow?.style.flexDirection, 'row')
+
   const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(css, /\.fsdb-viewcat-pick-row\{[^}]*flex-direction:row/)
   assert.match(css, /\.fsdb-viewcat-pick \.db-search-field[\s\S]*?border:0/)
@@ -147,11 +178,6 @@ test('only custom content and property views can be copied', () => {
 })
 
 test('registered hosts win over the default adapter', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './view-catalog.ts'), 'utf8')
-  assert.doesNotMatch(src, /TAGS_COLLECTION_PATH/)
-  assert.doesNotMatch(src, /PAGES_COLLECTION_PATH/)
-  assert.doesNotMatch(src, /AGENTS_COLLECTION_PATH/)
-  assert.doesNotMatch(src, /copyTagSandboxView/)
   const off = registerViewCatalogHost('/tasks', {
     options: () => [{ id: 'hosted', name: '托管' }],
     selectedId: () => 'hosted',
@@ -184,10 +210,6 @@ test('mcp page tag skill and task share the same builtin catalog ids', () => {
   }
 })
 
-afterEach(() => {
-  Reflect.deleteProperty(globalThis, 'fetch')
-})
-
 test('deleting one live property view does not persist an empty stale record list', async () => {
   const bodies: string[] = []
   globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -210,4 +232,3 @@ test('deleting one live property view does not persist an empty stale record lis
     ['a'],
   )
 })
-

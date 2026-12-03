@@ -1,8 +1,16 @@
-import { test } from 'vitest'
+/** @vitest-environment jsdom */
+import { createElement } from 'react'
+import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { cleanup, fireEvent, render } from '@testing-library/react'
 import { blockElBySnippet, headingsFromRoot } from './heading-outline.ts'
+import { HeadingOutline } from './heading-outline.tsx'
+
+afterEach(() => {
+  cleanup()
+})
 
 test('headingsFromRoot extracts h1–h3 and skips chrome titles', () => {
   const root = document.createElement('div')
@@ -103,14 +111,55 @@ test('blockElBySnippet prefers the rendered heading like the outline', () => {
 })
 
 test('share phone outline is a tap button, not a side rail', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './heading-outline.tsx'), 'utf8')
+  const prevMatchMedia = window.matchMedia
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes('max-width:720px'),
+    media: query,
+    onchange: null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia
+
+  try {
+    const view = render(
+      createElement(
+        'div',
+        { className: 'fsdb-share-page' },
+        createElement(
+          'div',
+          { className: 'fsdb-detail-stage' },
+          createElement(
+            'div',
+            { className: 'fsdb-detail-main' },
+            createElement('div', { className: 'page-editor' }, createElement('h1', null, '章节一'), createElement('h2', null, '章节二')),
+          ),
+          createElement(HeadingOutline, { enabled: true }),
+        ),
+      ),
+    )
+
+    const host = view.container.querySelector('.heading-outline-host.is-sheet')
+    assert.ok(host, 'share phone should render .heading-outline-host.is-sheet')
+    const toggle = view.getByTestId('heading-outline-toggle')
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+    assert.equal(view.container.querySelector('.chat-outline-panel'), null)
+
+    fireEvent.click(toggle)
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+    const panel = view.container.querySelector('nav.chat-outline-panel')
+    assert.ok(panel)
+    const items = panel.querySelectorAll('.chat-outline-item')
+    assert.equal(items.length, 2)
+    assert.equal(items[0]?.textContent, '章节一')
+    assert.equal(panel.querySelector('.fsdb-share-outline-item'), null)
+  } finally {
+    window.matchMedia = prevMatchMedia
+  }
+
   const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
-  assert.match(src, /heading-outline-toggle/)
-  assert.match(src, /is-sheet/)
-  assert.match(src, /useSharePhone/)
-  assert.match(src, /chat-outline-panel/)
-  assert.match(src, /chat-outline-item/)
-  assert.doesNotMatch(src, /fsdb-share-outline-item/)
   assert.doesNotMatch(css, /html\.share \.fsdb-detail-float-nav,html\.share \.heading-outline-host/)
 })
 
