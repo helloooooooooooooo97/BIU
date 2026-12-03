@@ -285,14 +285,45 @@ export function statInputComposition(events: SessionEvent[]): InputComposition {
 
 /** 粗略估算一段文本的 token 数（英文 ~1/4 字符，中日韩 ~1/1.5 字符）。 */
 export function estimateTokens(text: string): number {
+  const len = text.length
+  if (len === 0) return 0
   let ascii = 0
   let cjk = 0
-  for (const ch of text) {
-    const c = ch.charCodeAt(0)
-    if ((c >= 0x2e80 && c <= 0x9fff) || c >= 0x20000) cjk++
-    else ascii++
+  for (let i = 0; i < len; i += 1) {
+    const c = text.charCodeAt(i)
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < len) {
+      const cp = text.codePointAt(i)!
+      if (cp >= 0x20000) cjk += 1
+      else ascii += 1
+      i += 1
+    } else if (c >= 0x2e80 && c <= 0x9fff) {
+      cjk += 1
+    } else {
+      ascii += 1
+    }
   }
   return Math.ceil(ascii / 4 + cjk / 1.5)
+}
+
+/**
+ * O(1) 严格上界：任意 UTF-16 字符最多贡献 1/1.5 token（CJK 最高 1/1.5，ASCII 1/4，代理对 2 码元 <= 1/1.5）。
+ * 只要所有消息上界之和 <= budgetTokens，就一定不超过预算，无需逐码点扫描整段文本。
+ */
+function msgTokensUpperBound(m: LlmMessage): number {
+  const toolOverhead = typeof m.tool_calls?.length === 'number' ? m.tool_calls.length * 6 : 0
+  if (Array.isArray(m.content)) {
+    let n = 0
+    for (const part of m.content) {
+      if (part.type === 'text') n += Math.ceil(part.text.length / 1.5)
+      else n += 1200
+    }
+    return n + toolOverhead
+  }
+  if (typeof m.content === 'string') {
+    return Math.ceil(m.content.length / 1.5) + toolOverhead
+  }
+  const content = m.content == null ? '' : JSON.stringify(m.content)
+  return Math.ceil(content.length / 1.5) + toolOverhead
 }
 
 function msgTokens(m: LlmMessage): number {
@@ -314,6 +345,12 @@ function msgTokens(m: LlmMessage): number {
  */
 export function applyContextBudget(messages: LlmMessage[], budgetTokens: number, keepRecent = 14): LlmMessage[] {
   if (budgetTokens <= 0 || messages.length === 0) return messages
+  let upperBound = 0
+  for (let i = 0; i < messages.length; i += 1) {
+    upperBound += msgTokensUpperBound(messages[i]!)
+    if (upperBound > budgetTokens) break
+  }
+  if (upperBound <= budgetTokens) return messages
   const total = messages.reduce((s, m) => s + msgTokens(m), 0)
   if (total <= budgetTokens) return messages
   const head = Math.max(1, messages[0]?.role === 'system' ? 1 : 0)
@@ -370,8 +407,112 @@ export function hasDefaultSessionTitle(
   return false
 }
 
-const MAX_SESSION_CACHE = 64
+const DEFAULT_MAX_SESSION_CACHE = 64
+const DEFAULT_MAX_SESSION_CACHE_BYTES = 64 * 1024 * 1024
 const STREAM_PERSIST_MS = process.env.VITEST ? 80 : 400
+const SESSION_DIRTY_SEQS = Symbol.for('biu.session.dirtySeqs')
+const DEFAULT_VIEW_ACCESS = (_id: string, _record?: { id?: unknown }) => false
+
+function sessionCacheMaxEntries(): number {
+  const raw = Number(process.env.BIU_SESSION_CACHE_MAX)
+  return Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_MAX_SESSION_CACHE
+}
+
+function sessionCacheMaxBytes(): number {
+  const raw = Number(process.env.BIU_SESSION_CACHE_MAX_BYTES)
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : DEFAULT_MAX_SESSION_CACHE_BYTES
+}
+
+function markDirtySeq(record: SessionRecord, seq: number) {
+  if (seq < 0) return
+  const carrier = record as SessionRecord & { [SESSION_DIRTY_SEQS]?: Set<number> }
+  let set = carrier[SESSION_DIRTY_SEQS]
+  if (!set) {
+    set = new Set<number>()
+    carrier[SESSION_DIRTY_SEQS] = set
+  }
+  set.add(seq)
+}
+
+function estimateEventBytes(event: SessionEvent): number {
+  let bytes = 64
+  switch (event.type) {
+    case 'system/prompt':
+    case 'system/compact':
+    case 'assistant/chunk':
+      bytes += event.text.length * 2
+      break
+    case 'user/message':
+      bytes += event.text.length * 2
+      if (event.images?.length) {
+        for (const img of event.images) {
+          bytes += (img.url?.length ?? 0) * 2 + (img.path?.length ?? 0) * 2 + 64
+        }
+      }
+      break
+    case 'assistant/message':
+      bytes += event.text.length * 2
+      if (event.tool_calls?.length) {
+        for (const call of event.tool_calls) {
+          bytes += (call.name.length + call.arguments.length + call.id.length) * 2 + 48
+        }
+      }
+      break
+    case 'tool/call':
+      bytes += (event.name.length + event.arguments.length + event.id.length) * 2
+      break
+    case 'tool/result':
+      bytes += (event.name.length + event.detail.length + event.id.length) * 2
+      break
+    case 'content/edits':
+      bytes += event.files.length * 160
+      break
+  }
+  return bytes
+}
+
+function estimateRecordBytes(record: SessionRecord): number {
+  let bytes = 256
+  for (let i = 0; i < record.events.length; i += 1) {
+    bytes += estimateEventBytes(record.events[i]!)
+  }
+  return bytes
+}
+
+function nextPersistedSeq(events: SessionEvent[]): number {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const seq = events[i]!.seq
+    if (seq >= 0) return seq + 1
+  }
+  return 0
+}
+
+function dropTrailingTransientTextChunks(record: SessionRecord): number {
+  let droppedBytes = 0
+  while (record.events.length > 0) {
+    const tail = record.events[record.events.length - 1]!
+    if (tail.seq < 0 && tail.type === 'assistant/chunk' && tail.channel !== 'reasoning') {
+      droppedBytes += estimateEventBytes(tail)
+      record.events.pop()
+      continue
+    }
+    break
+  }
+  return droppedBytes
+}
+
+function promoteTrailingTransientChunks(record: SessionRecord) {
+  let firstNeg = record.events.length
+  while (firstNeg > 0 && record.events[firstNeg - 1]!.seq < 0) {
+    firstNeg -= 1
+  }
+  if (firstNeg >= record.events.length) return
+  let nextSeq = firstNeg > 0 ? Math.max(0, record.events[firstNeg - 1]!.seq + 1) : 0
+  for (let i = firstNeg; i < record.events.length; i += 1) {
+    record.events[i]!.seq = nextSeq
+    nextSeq += 1
+  }
+}
 
 function findLastBeforeEnd<T>(items: T[], predicate: (item: T) => boolean): T | undefined {
   for (let i = items.length - 2; i >= 0; i -= 1) {
@@ -383,24 +524,67 @@ function findLastBeforeEnd<T>(items: T[], predicate: (item: T) => boolean): T | 
 
 export class SessionsService extends Service {
   private cache = new Map<string, SessionRecord>()
+  private cacheBytes = new Map<string, number>()
+  private totalCacheBytes = 0
+  private transientSeq = -1_000_000
   private defaultSessionPromise: Promise<string> | null = null
   private autoRenaming = new Set<string>()
   private agents?: { isBusy(id: string): boolean; inboxPending(id: string): number }
   /** 视图授权能不能看见这条会话。由数据库在启动时接上。 */
-  viewAccess: (id: string, record?: { id?: unknown }) => boolean = () => false
+  viewAccess: (id: string, record?: { id?: unknown }) => boolean = DEFAULT_VIEW_ACCESS
 
-  private setCache(id: string, record: SessionRecord) {
-    if (this.cache.has(id)) {
+  private nextTransientSeq(): number {
+    this.transientSeq -= 1
+    return this.transientSeq
+  }
+
+  private deleteCache(id: string) {
+    if (!this.cache.has(id)) return
+    this.cache.delete(id)
+    const prev = this.cacheBytes.get(id) ?? 0
+    this.cacheBytes.delete(id)
+    this.totalCacheBytes = Math.max(0, this.totalCacheBytes - prev)
+  }
+
+  private updateCacheBytes(id: string, bytes: number) {
+    const prev = this.cacheBytes.get(id) ?? 0
+    this.cacheBytes.set(id, bytes)
+    this.totalCacheBytes = Math.max(0, this.totalCacheBytes - prev + bytes)
+  }
+
+  private adjustCacheBytes(id: string, delta: number) {
+    if (!this.cache.has(id) || delta === 0) return
+    const prev = this.cacheBytes.get(id) ?? 0
+    const next = Math.max(256, prev + delta)
+    this.cacheBytes.set(id, next)
+    this.totalCacheBytes = Math.max(0, this.totalCacheBytes - prev + next)
+  }
+
+  private evictCache(protectedId?: string) {
+    const maxEntries = sessionCacheMaxEntries()
+    const maxBytes = sessionCacheMaxBytes()
+    if (this.cache.size <= maxEntries && this.totalCacheBytes <= maxBytes) return
+    for (const candidate of this.cache.keys()) {
+      if (candidate === protectedId) continue
+      if (this.persistTimers.has(candidate)) continue
+      if (this.agents?.isBusy?.(candidate)) continue
+      this.deleteCache(candidate)
+      if (this.cache.size <= maxEntries && this.totalCacheBytes <= maxBytes) break
+    }
+  }
+
+  private setCache(id: string, record: SessionRecord, knownBytes?: number) {
+    const isHit = this.cache.has(id)
+    if (isHit) {
       this.cache.delete(id)
-    } else if (this.cache.size >= MAX_SESSION_CACHE) {
-      for (const candidate of this.cache.keys()) {
-        if (this.persistTimers.has(candidate)) continue
-        if (this.agents?.isBusy?.(candidate)) continue
-        this.cache.delete(candidate)
-        if (this.cache.size < MAX_SESSION_CACHE) break
-      }
     }
     this.cache.set(id, record)
+    if (knownBytes !== undefined) {
+      this.updateCacheBytes(id, knownBytes)
+    } else if (!isHit || !this.cacheBytes.has(id)) {
+      this.updateCacheBytes(id, estimateRecordBytes(record))
+    }
+    this.evictCache(id)
   }
 
   constructor(ctx: Context) {
@@ -412,13 +596,21 @@ export class SessionsService extends Service {
         if (this.agents === next) this.agents = undefined
       }
     })
-    ctx.effect(() => () => {
-      for (const [id, timer] of this.persistTimers) {
-        clearTimeout(timer)
-        const record = this.cache.get(id)
-        if (record) void this.ctx.sessionStore.save(record).catch(() => undefined)
+    ctx.effect(() => {
+      const offStatus = ctx.on('agent/status', (payload) => {
+        if (payload?.status === 'idle') {
+          this.evictCache(payload.sessionId)
+        }
+      })
+      return () => {
+        offStatus()
+        for (const [id, timer] of this.persistTimers) {
+          clearTimeout(timer)
+          const record = this.cache.get(id)
+          if (record) void this.saveRecord(record).catch(() => undefined)
+        }
+        this.persistTimers.clear()
       }
-      this.persistTimers.clear()
     }, 'sessions.persist-timers')
     ctx.inject(['database'], (inner) => {
       inner.database.register(
@@ -519,7 +711,8 @@ export class SessionsService extends Service {
   /** 用来自受信任同步端的完整记录替换本地缓存与持久化副本。 */
   async replace(record: SessionRecord) {
     this.clearPersistTimer(record.id)
-    await this.persist(record)
+    this.setCache(record.id, record, estimateRecordBytes(record))
+    await this.saveRecord(record)
     this.attachSession(record.id)
     await getDatabasePort(this.ctx)?.touchActor?.('/agents', record.id)
     return record
@@ -545,7 +738,7 @@ export class SessionsService extends Service {
         // 启动修复不应把全库历史会话常驻堆内存，未处于活跃态的会话立即释放
         if (!wasCached && !this.persistTimers.has(id)) {
           const busy = Boolean(this.agents?.isBusy?.(id))
-          if (!busy) this.cache.delete(id)
+          if (!busy) this.deleteCache(id)
         }
       }
     }
@@ -709,18 +902,68 @@ export class SessionsService extends Service {
 
   async append(id: string, body: SessionEventBody) {
     const record = await this.require(id)
-    const event: SessionEvent = { ...body, seq: record.events.length, ts: Date.now() }
-    record.events.push(event)
-    this.setCache(id, record)
-    // chunk / 进行中的 tool/call：先内存追加并广播，落盘合并到下一帧，避免把事件循环卡死
+    const now = Date.now()
+
+    // 流式 assistant/chunk 仅驻留内存并走 WS 推送，绝不每 400ms 触发跨库同步 SQLite 写入；
+    // 同通道连续 chunk 在内存中原地合并，正文的瞬态 chunk 在 assistant/message 落盘时自动回收。
     if (body.type === 'assistant/chunk') {
-      this.schedulePersist(id)
-    } else if (body.type === 'content/edits') {
+      const last = record.events.at(-1)
+      if (body.channel === 'reasoning') {
+        if (last?.type === 'assistant/chunk' && last.channel === 'reasoning') {
+          last.text += body.text
+          last.ts = now
+          markDirtySeq(record, last.seq)
+          this.adjustCacheBytes(id, body.text.length * 2)
+          this.setCache(id, record)
+          const wireEvent: SessionEvent = { ...body, seq: this.nextTransientSeq(), ts: now }
+          this.ctx.emit('session/event', { sessionId: id, event: wireEvent })
+          return last
+        }
+        const event: SessionEvent = { ...body, seq: nextPersistedSeq(record.events), ts: now }
+        record.events.push(event)
+        this.adjustCacheBytes(id, estimateEventBytes(event))
+        this.setCache(id, record)
+        this.ctx.emit('session/event', { sessionId: id, event })
+        return event
+      }
+      if (last?.type === 'assistant/chunk' && last.channel !== 'reasoning' && last.seq < 0) {
+        last.text += body.text
+        last.ts = now
+        this.adjustCacheBytes(id, body.text.length * 2)
+        this.setCache(id, record)
+        const wireEvent: SessionEvent = { ...body, seq: this.nextTransientSeq(), ts: now }
+        this.ctx.emit('session/event', { sessionId: id, event: wireEvent })
+        return last
+      }
+      const event: SessionEvent = { ...body, seq: this.nextTransientSeq(), ts: now }
+      record.events.push(event)
+      this.adjustCacheBytes(id, estimateEventBytes(event))
+      this.setCache(id, record)
+      this.ctx.emit('session/event', { sessionId: id, event })
+      return event
+    }
+
+    if (body.type === 'assistant/message') {
+      const dropped = dropTrailingTransientTextChunks(record)
+      if (dropped > 0) this.adjustCacheBytes(id, -dropped)
+    } else {
+      promoteTrailingTransientChunks(record)
+    }
+
+    const event: SessionEvent = { ...body, seq: nextPersistedSeq(record.events), ts: now }
+    record.events.push(event)
+    this.adjustCacheBytes(id, estimateEventBytes(event))
+    this.setCache(id, record)
+
+    if (body.type === 'content/edits') {
       const existing = findLastBeforeEnd(record.events, (item) => item.type === 'content/edits' && item.turn === body.turn)
       if (existing && existing.type === 'content/edits') {
+        const beforeBytes = estimateEventBytes(existing)
         existing.files = mergeContentEditFiles(existing.files, body.files)
         existing.ts = event.ts
         record.events.pop()
+        markDirtySeq(record, existing.seq)
+        this.adjustCacheBytes(id, estimateEventBytes(existing) - beforeBytes - estimateEventBytes(event))
         this.schedulePersist(id)
         this.ctx.emit('session/event', { sessionId: id, event: existing })
         return existing
@@ -730,12 +973,15 @@ export class SessionsService extends Service {
       const existing = findLastBeforeEnd(record.events, (item) => item.type === 'tool/call' && item.id === body.id)
       if (existing && existing.type === 'tool/call') {
         const prevArgs = existing.arguments
+        const beforeBytes = estimateEventBytes(existing)
         existing.name = body.name || existing.name
         existing.arguments = body.arguments
         existing.ts = event.ts
         if (body.partial) existing.partial = true
         else delete existing.partial
         record.events.pop()
+        markDirtySeq(record, existing.seq)
+        this.adjustCacheBytes(id, estimateEventBytes(existing) - beforeBytes - estimateEventBytes(event))
         this.schedulePersist(id)
         const wireEvent: SessionEvent =
           body.partial && prevArgs.length > 0 && body.arguments.startsWith(prevArgs)
@@ -749,6 +995,7 @@ export class SessionsService extends Service {
       const existing = findLastBeforeEnd(record.events, (item) => item.type === 'tool/result' && item.id === body.id)
       if (existing && existing.type === 'tool/result') {
         const prevDetail = existing.detail
+        const beforeBytes = estimateEventBytes(existing)
         existing.name = body.name || existing.name
         existing.ok = body.ok
         existing.detail = body.detail
@@ -756,6 +1003,8 @@ export class SessionsService extends Service {
         if (body.partial) existing.partial = true
         else delete existing.partial
         record.events.pop()
+        markDirtySeq(record, existing.seq)
+        this.adjustCacheBytes(id, estimateEventBytes(existing) - beforeBytes - estimateEventBytes(event))
         if (body.partial) this.schedulePersist(id)
         else {
           this.clearPersistTimer(id)
@@ -809,10 +1058,14 @@ export class SessionsService extends Service {
     for (const event of record.events) {
       if (event.type === 'user/message' && event.images?.length) {
         delete event.images
+        markDirtySeq(record, event.seq)
         dropped += 1
       }
     }
-    if (dropped) await this.persist(record)
+    if (dropped) {
+      this.setCache(id, record, estimateRecordBytes(record))
+      await this.persist(record)
+    }
     return dropped
   }
 
@@ -846,7 +1099,8 @@ export class SessionsService extends Service {
     const rebuilt = rebuildHealedEvents(record.events)
     if (!rebuilt) return false
     record.events = rebuilt
-    await this.persist(record)
+    this.setCache(id, record, estimateRecordBytes(record))
+    await this.saveRecord(record)
     return true
   }
 
@@ -976,8 +1230,23 @@ export class SessionsService extends Service {
     return this.ctx.sessionStore.peekSummary?.(id) ?? null
   }
 
+  private workspaceSummaryFilter(): { workspaceId?: string; includeUnclaimed?: boolean } | undefined {
+    const authorization = this.authorization()
+    const actor = authorization?.currentActor()
+    if (authorization && actor?.workspaceId) {
+      return { workspaceId: actor.workspaceId, includeUnclaimed: false }
+    }
+    const store = this.collabStore()
+    const workspaceId = store?.activeWorkspaceId?.()
+    if (!workspaceId) return undefined
+    const membership = store?.membership?.()
+    const includeUnclaimed = Boolean(membership && !membership.strict && membership.active === membership.home)
+    return { workspaceId, includeUnclaimed }
+  }
+
   async listSummaries() {
-    const items = (await this.ctx.sessionStore.listSummaries()).filter((item) => this.inWorkspace(item.id, item))
+    const filter = this.viewAccess === DEFAULT_VIEW_ACCESS ? this.workspaceSummaryFilter() : undefined
+    const items = (await this.ctx.sessionStore.listSummaries(filter)).filter((item) => this.inWorkspace(item.id, item))
     const out = []
     for (const item of items) {
       let next = item
@@ -1013,7 +1282,7 @@ export class SessionsService extends Service {
   }
 
   private async collectUsedMascots(): Promise<AssignedMascot[]> {
-    const items = await this.ctx.sessionStore.listSummaries()
+    const items = await this.ctx.sessionStore.listSummaries(this.workspaceSummaryFilter())
     const used: AssignedMascot[] = []
     for (const item of items) {
       if (item.mascot && isSessionMascot(item.mascot)) used.push(item.mascot)
@@ -1023,7 +1292,7 @@ export class SessionsService extends Service {
 
   async delete(id: string) {
     this.clearPersistTimer(id)
-    this.cache.delete(id)
+    this.deleteCache(id)
     return this.ctx.sessionStore.delete(id)
   }
 
@@ -1063,9 +1332,21 @@ export class SessionsService extends Service {
     this.persistTimers.delete(id)
   }
 
+  private saveRecord(record: SessionRecord) {
+    const hasTransient = record.events.some((event) => event.seq < 0)
+    if (!hasTransient) return this.ctx.sessionStore.save(record)
+    const clean: SessionRecord & { [SESSION_DIRTY_SEQS]?: Set<number> } = {
+      ...record,
+      events: record.events.filter((event) => event.seq >= 0),
+    }
+    const dirty = (record as SessionRecord & { [SESSION_DIRTY_SEQS]?: Set<number> })[SESSION_DIRTY_SEQS]
+    if (dirty) clean[SESSION_DIRTY_SEQS] = dirty
+    return this.ctx.sessionStore.save(clean)
+  }
+
   private async persist(record: SessionRecord) {
     this.setCache(record.id, record)
-    await this.ctx.sessionStore.save(record)
+    await this.saveRecord(record)
   }
 }
 

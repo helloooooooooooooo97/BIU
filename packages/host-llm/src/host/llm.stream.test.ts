@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { consumeChatCompletionSse, attachProviderOptions } from '@biu/host-llm'
+import { Context } from 'cordis'
+import * as llmPlugin from './index.ts'
+import { classifyLlmError, consumeChatCompletionSse, attachProviderOptions } from '@biu/host-llm'
 
 function sseBody(chunks: string[]): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder()
@@ -118,4 +120,81 @@ test('attachProviderOptions sends enabled thinking plus Max effort', () => {
   }, 'openai-compat')
   assert.deepEqual(body.thinking, { type: 'enabled' })
   assert.equal(body.reasoning_effort, 'max')
+})
+
+test('consumeChatCompletionSse fails cleanly on stream idle timeout (not classified as user cancel)', async () => {
+  const hung = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'))
+      // Never sends next chunk or closes
+    },
+  })
+  let caught: unknown
+  try {
+    await consumeChatCompletionSse(hung, { idleTimeoutMs: 40 })
+  } catch (err) {
+    caught = err
+  }
+  assert.ok(caught instanceof Error)
+  assert.match(caught.message, /stream idle timeout/i)
+  assert.equal(classifyLlmError(caught), 'fatal')
+})
+
+test('OpenAiCompatLlm and AnthropicLlm enforce first-byte request timeout without freezing', async () => {
+  const origFetch = globalThis.fetch
+  globalThis.fetch = ((_url: unknown, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener(
+        'abort',
+        () => reject(init.signal?.reason ?? new Error('aborted')),
+        { once: true },
+      )
+    })) as typeof fetch
+
+  try {
+    const ctx = new Context()
+    await ctx.plugin(llmPlugin)
+
+    const openai = ctx.llm.forConfig({ provider: 'openai', apiKey: 'sk-test', model: 'gpt-4o-mini' })
+    await assert.rejects(
+      () => openai.chat([{ role: 'user', content: 'hi' }], [], undefined, { firstByteTimeoutMs: 40 }),
+      /llm request timeout after 40ms/i,
+    )
+
+    const anthropic = ctx.llm.forConfig({ provider: 'anthropic', apiKey: 'sk-ant', model: 'claude-3-5-haiku' })
+    await assert.rejects(
+      () => anthropic.chat([{ role: 'user', content: 'hi' }], [], undefined, { firstByteTimeoutMs: 40 }),
+      /llm request timeout after 40ms/i,
+    )
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+test('AnthropicLlm enforces stream idle timeout when upstream stalls mid-stream', async () => {
+  const origFetch = globalThis.fetch
+  globalThis.fetch = (async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          new TextEncoder().encode(
+            'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}\n\n',
+          ),
+        )
+      },
+    })
+    return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }) as typeof fetch
+
+  try {
+    const ctx = new Context()
+    await ctx.plugin(llmPlugin)
+    const anthropic = ctx.llm.forConfig({ provider: 'anthropic', apiKey: 'sk-ant', model: 'claude-3-5-haiku' })
+    await assert.rejects(
+      () => anthropic.chat([{ role: 'user', content: 'hi' }], [], undefined, { idleTimeoutMs: 40 }),
+      /llm stream idle timeout after 40ms/i,
+    )
+  } finally {
+    globalThis.fetch = origFetch
+  }
 })

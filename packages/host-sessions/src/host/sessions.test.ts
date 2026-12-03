@@ -998,3 +998,149 @@ test('append persists system/prompt without broadcasting full text over session/
   assert.equal(fetched?.type === 'system/prompt' && fetched.text, promptText)
 })
 
+test('assistant/chunk streaming skips SQLite writes, coalesces in memory, and compacts once assistant/message persists', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'cordis-stream-storm-'))
+  const path = join(dir, 'biu.sqlite')
+  const eventsPath = join(dir, 'events.sqlite')
+  const ctx = new Context()
+  await ctx.plugin(sessionStore, { driver: 'sqlite', path, eventsPath })
+  await ctx.plugin(sessions)
+
+  const record = await ctx.sessions.create('stream-1')
+  let saves = 0
+  const origSave = ctx.sessionStore.save.bind(ctx.sessionStore)
+  ctx.sessionStore.save = async (rec) => {
+    saves += 1
+    return origSave(rec)
+  }
+
+  const emitted: SessionEvent[] = []
+  ctx.on('session/event', (payload) => {
+    emitted.push(payload.event)
+  })
+
+  // Stream reasoning + text chunks: ZERO SQLite writes during streaming
+  await ctx.sessions.append(record.id, { type: 'assistant/chunk', text: '先', channel: 'reasoning' })
+  await ctx.sessions.append(record.id, { type: 'assistant/chunk', text: '想', channel: 'reasoning' })
+  await ctx.sessions.append(record.id, { type: 'assistant/chunk', text: '你' })
+  await ctx.sessions.append(record.id, { type: 'assistant/chunk', text: '好' })
+  await new Promise((r) => setTimeout(r, 120))
+  assert.equal(saves, 0)
+
+  // WS emitted each delta with distinct seqs so frontend upsertEvent never drops deltas
+  assert.equal(emitted.length, 4)
+  assert.equal(new Set(emitted.map((e) => e.seq)).size, 4)
+
+  // In-memory events coalesced into 1 reasoning chunk + 1 transient text chunk
+  const midStream = (await ctx.sessions.get(record.id))!.events
+  const midChunks = midStream.filter((e) => e.type === 'assistant/chunk')
+  assert.equal(midChunks.length, 2)
+  assert.equal(midChunks[0]?.type === 'assistant/chunk' && midChunks[0].text, '先想')
+  assert.equal(midChunks[1]?.type === 'assistant/chunk' && midChunks[1].text, '你好')
+
+  // Persisting assistant/message triggers ONE save, compacts transient text chunk, preserves reasoning chunk
+  const msg = await ctx.sessions.append(record.id, { type: 'assistant/message', text: '你好' })
+  assert.equal(saves, 1)
+  assert.ok(msg.seq >= 0)
+  const finalEvents = (await ctx.sessions.get(record.id))!.events
+  assert.equal(finalEvents.some((e) => e.type === 'assistant/chunk' && e.channel !== 'reasoning'), false)
+  const reasoningChunks = finalEvents.filter((e) => e.type === 'assistant/chunk' && e.channel === 'reasoning')
+  assert.equal(reasoningChunks.length, 1)
+  assert.equal(reasoningChunks[0]?.type === 'assistant/chunk' && reasoningChunks[0].text, '先想')
+
+  // Reopen from SQLite: exact same compacted log with sequential non-negative seqs
+  const ctx2 = new Context()
+  await ctx2.plugin(sessionStore, { driver: 'sqlite', path, eventsPath })
+  await ctx2.plugin(sessions)
+  const reloaded = (await ctx2.sessions.get(record.id))!.events
+  assert.deepEqual(
+    reloaded.map((e) => e.type),
+    ['session/open', 'assistant/chunk', 'assistant/message'],
+  )
+  assert.deepEqual(
+    reloaded.map((e) => e.seq),
+    [0, 1, 2],
+  )
+})
+
+test('tool/result partial persisted then finalized in-place rewrites SQLite cleanly', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'cordis-partial-res-'))
+  const path = join(dir, 'biu.sqlite')
+  const eventsPath = join(dir, 'events.sqlite')
+  const ctx = new Context()
+  await ctx.plugin(sessionStore, { driver: 'sqlite', path, eventsPath })
+  await ctx.plugin(sessions)
+
+  const record = await ctx.sessions.create('tool-res-1')
+  await ctx.sessions.append(record.id, {
+    type: 'assistant/message',
+    text: '',
+    tool_calls: [{ id: 'tc1', name: 'bash', arguments: '{}' }],
+  })
+  await ctx.sessions.append(record.id, {
+    type: 'tool/result',
+    id: 'tc1',
+    name: 'bash',
+    ok: true,
+    detail: 'running...',
+    partial: true,
+  })
+  // Wait for scheduled persist of partial tool/result
+  await new Promise((r) => setTimeout(r, 120))
+  // Finalize in-place (same eventCount & seq)
+  await ctx.sessions.append(record.id, {
+    type: 'tool/result',
+    id: 'tc1',
+    name: 'bash',
+    ok: true,
+    detail: 'done!',
+  })
+
+  const ctx2 = new Context()
+  await ctx2.plugin(sessionStore, { driver: 'sqlite', path, eventsPath })
+  await ctx2.plugin(sessions)
+  const loaded = await ctx2.sessions.get(record.id)
+  const res = loaded?.events.find((e) => e.type === 'tool/result')
+  assert.equal(res?.type, 'tool/result')
+  if (res?.type === 'tool/result') {
+    assert.equal(res.detail, 'done!')
+    assert.equal(res.partial, undefined)
+  }
+})
+
+test('SessionsService.cache evicts idle heavy sessions under byte budget', async () => {
+  const prevBytes = process.env.BIU_SESSION_CACHE_MAX_BYTES
+  process.env.BIU_SESSION_CACHE_MAX_BYTES = '4096'
+  try {
+    const ctx = new Context()
+    await ctx.plugin(sessionStore, { driver: 'memory' })
+    await ctx.plugin(sessions)
+
+    const s1 = await ctx.sessions.create('heavy-1')
+    await ctx.sessions.append(s1.id, {
+      type: 'user/message',
+      text: 'img',
+      kind: 'wake',
+      images: [{ name: 'a.png', mime: 'image/png', url: `data:image/png;base64,${'A'.repeat(3000)}` }],
+    })
+    assert.ok(ctx.sessions.peek(s1.id))
+
+    const s2 = await ctx.sessions.create('heavy-2')
+    await ctx.sessions.append(s2.id, {
+      type: 'user/message',
+      text: 'img2',
+      kind: 'wake',
+      images: [{ name: 'b.png', mime: 'image/png', url: `data:image/png;base64,${'B'.repeat(3000)}` }],
+    })
+    // s1 should be evicted to keep total cache bytes within 4096 while s2 remains cached
+    assert.equal(ctx.sessions.peek(s1.id), undefined)
+    assert.ok(ctx.sessions.peek(s2.id))
+    // Reloading s1 from store still works seamlessly
+    const reloaded = await ctx.sessions.get(s1.id)
+    assert.equal(reloaded?.id, s1.id)
+  } finally {
+    if (prevBytes === undefined) delete process.env.BIU_SESSION_CACHE_MAX_BYTES
+    else process.env.BIU_SESSION_CACHE_MAX_BYTES = prevBytes
+  }
+})
+

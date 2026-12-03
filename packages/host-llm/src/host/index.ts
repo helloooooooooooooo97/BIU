@@ -75,6 +75,61 @@ export function resolveModelsListUrl(baseUrl: string | undefined, provider: Chat
   return provider === 'deepseek' ? 'https://api.deepseek.com/models' : 'https://api.openai.com/v1/models'
 }
 
+export const DEFAULT_LLM_FIRST_BYTE_TIMEOUT_MS = 120_000
+export const DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS = 90_000
+export const DEFAULT_LLM_PROBE_TIMEOUT_MS = 15_000
+
+function resolveTimeoutMs(override: number | undefined, envKey: string, fallback: number): number {
+  if (override !== undefined) {
+    if (Number.isFinite(override) && override >= 0) return Math.floor(override)
+    return fallback
+  }
+  const raw = process.env[envKey]
+  if (raw !== undefined && raw.trim() !== '') {
+    const parsed = Number(raw)
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.floor(parsed)
+  }
+  return fallback
+}
+
+function createTimeoutGuard(signal: AbortSignal | undefined, timeoutMs: number) {
+  const controller = new AbortController()
+  let timedOut = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+
+  const onAbort = () => {
+    if (!controller.signal.aborted) controller.abort(signal?.reason)
+  }
+
+  if (signal?.aborted) {
+    controller.abort(signal.reason)
+  } else {
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timer = null
+        timedOut = true
+        if (!controller.signal.aborted) controller.abort(new Error(`llm timeout after ${timeoutMs}ms`))
+      }, timeoutMs)
+      timer.unref?.()
+    }
+  }
+
+  const cleanup = () => {
+    if (timer != null) {
+      clearTimeout(timer)
+      timer = null
+    }
+    signal?.removeEventListener('abort', onAbort)
+  }
+
+  return {
+    signal: controller.signal,
+    isTimedOut: () => timedOut,
+    cleanup,
+  }
+}
+
 export type LlmProbeResult =
   | { ok: true; latencyMs: number; detail: string }
   | { ok: false; latencyMs: number; detail: string }
@@ -85,13 +140,16 @@ export type LlmProbeResult =
  */
 export async function probeLlmConnection(
   config: LlmConfig,
-  opts?: { signal?: AbortSignal },
+  opts?: { signal?: AbortSignal; timeoutMs?: number },
 ): Promise<LlmProbeResult> {
   const started = Date.now()
   const apiKey = config.apiKey?.trim() || ''
   if (!apiKey) {
     return { ok: false, latencyMs: 0, detail: '未配置 API Key' }
   }
+
+  const timeoutMs = resolveTimeoutMs(opts?.timeoutMs, 'BIU_LLM_PROBE_TIMEOUT_MS', DEFAULT_LLM_PROBE_TIMEOUT_MS)
+  const guard = createTimeoutGuard(opts?.signal, timeoutMs)
 
   try {
     if (config.provider === 'anthropic') {
@@ -108,7 +166,7 @@ export async function probeLlmConnection(
           max_tokens: 1,
           messages: [{ role: 'user', content: 'ping' }],
         }),
-        signal: opts?.signal,
+        signal: guard.signal,
       })
       const latencyMs = Date.now() - started
       if (!res.ok) {
@@ -129,7 +187,7 @@ export async function probeLlmConnection(
     const listRes = await fetch(modelsUrl, {
       method: 'GET',
       headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' },
-      signal: opts?.signal,
+      signal: guard.signal,
     })
     if (listRes.ok) {
       const latencyMs = Date.now() - started
@@ -161,7 +219,7 @@ export async function probeLlmConnection(
         max_tokens: 1,
         stream: false,
       }),
-      signal: opts?.signal,
+      signal: guard.signal,
     })
     const latencyMs = Date.now() - started
     if (!chatRes.ok) {
@@ -178,11 +236,21 @@ export async function probeLlmConnection(
     }
     return { ok: true, latencyMs, detail: `chat/completions · ${latencyMs}ms` }
   } catch (error) {
+    const latencyMs = Date.now() - started
+    if (guard.isTimedOut()) {
+      return {
+        ok: false,
+        latencyMs,
+        detail: `probe timeout after ${timeoutMs}ms`,
+      }
+    }
     return {
       ok: false,
-      latencyMs: Date.now() - started,
+      latencyMs,
       detail: error instanceof Error ? error.message : String(error),
     }
+  } finally {
+    guard.cleanup()
   }
 }
 
@@ -475,6 +543,10 @@ export interface ChatOptions {
   onReasoningDelta?: (text: string) => void | Promise<void>
   /** 工具调用增量（name 出现后就开始推，长参数不必等整段生成完）。 */
   onToolDelta?: (call: { id: string; name: string; arguments: string }) => void | Promise<void>
+  /** 首包响应超时（ms，默认读 `BIU_LLM_FIRST_BYTE_TIMEOUT_MS` 或 120000；0 禁用）。 */
+  firstByteTimeoutMs?: number
+  /** 流式相邻分片空闲超时（ms，默认读 `BIU_LLM_STREAM_IDLE_TIMEOUT_MS` 或 90000；0 禁用）。 */
+  idleTimeoutMs?: number
 }
 
 export interface LlmClient {
@@ -522,6 +594,7 @@ export async function consumeChatCompletionSse(
     onReasoningDelta?: (text: string) => void | Promise<void>
     onToolDelta?: (call: { id: string; name: string; arguments: string }) => void | Promise<void>
     signal?: AbortSignal
+    idleTimeoutMs?: number
   } = {},
 ): Promise<AssistantReply> {
   const reader = stream.getReader()
@@ -531,8 +604,39 @@ export async function consumeChatCompletionSse(
   let usage: LlmUsage | undefined
   const tools = new Map<number, StreamToolAcc>()
   let sawDone = false
+  const idleTimeoutMs = resolveTimeoutMs(
+    options.idleTimeoutMs,
+    'BIU_LLM_STREAM_IDLE_TIMEOUT_MS',
+    DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS,
+  )
+  let idleTimedOut = false
+  let idleTimer: ReturnType<typeof setTimeout> | null = null
+
+  const clearIdleTimer = () => {
+    if (idleTimer != null) {
+      clearTimeout(idleTimer)
+      idleTimer = null
+    }
+  }
+
+  const readNext = async () => {
+    if (idleTimeoutMs <= 0) return reader.read()
+    clearIdleTimer()
+    idleTimer = setTimeout(() => {
+      idleTimer = null
+      idleTimedOut = true
+      void reader.cancel().catch(() => undefined)
+    }, idleTimeoutMs)
+    idleTimer.unref?.()
+    try {
+      return await reader.read()
+    } finally {
+      clearIdleTimer()
+    }
+  }
 
   const onAbort = () => {
+    clearIdleTimer()
     void reader.cancel().catch(() => undefined)
   }
   options.signal?.addEventListener('abort', onAbort, { once: true })
@@ -540,7 +644,8 @@ export async function consumeChatCompletionSse(
   try {
     while (true) {
       if (options.signal?.aborted) throw new Error('cancelled')
-      const { done, value } = await reader.read()
+      const { done, value } = await readNext()
+      if (idleTimedOut) throw new Error(`llm stream idle timeout after ${idleTimeoutMs}ms`)
       if (done) break
       buffer += decoder.decode(value, { stream: true })
       const lines = buffer.split(/\r?\n/)
@@ -599,11 +704,16 @@ export async function consumeChatCompletionSse(
       }
       if (sawDone) break
     }
+  } catch (error) {
+    if (idleTimedOut) throw new Error(`llm stream idle timeout after ${idleTimeoutMs}ms`)
+    throw error
   } finally {
+    clearIdleTimer()
     options.signal?.removeEventListener('abort', onAbort)
     reader.releaseLock()
   }
 
+  if (idleTimedOut) throw new Error(`llm stream idle timeout after ${idleTimeoutMs}ms`)
   if (options.signal?.aborted) throw new Error('cancelled')
 
   const toolCalls: ToolCall[] = [...tools.entries()]
@@ -655,28 +765,49 @@ class OpenAiCompatLlm implements LlmClient {
       body.tool_choice = 'auto'
     }
     attachProviderOptions(body, this.config, 'openai-compat')
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${this.config.apiKey}`,
-        'content-type': 'application/json',
-        accept: 'text/event-stream',
-      },
-      body: JSON.stringify(body),
-      signal,
-    })
-    if (!res.ok) {
-      let detail = `llm http ${res.status}`
-      try {
-        const err = (await res.json()) as { error?: { message?: string } }
-        if (err.error?.message) detail = err.error.message
-      } catch {
-        /* ignore */
+    const firstByteTimeoutMs = resolveTimeoutMs(
+      options?.firstByteTimeoutMs,
+      'BIU_LLM_FIRST_BYTE_TIMEOUT_MS',
+      DEFAULT_LLM_FIRST_BYTE_TIMEOUT_MS,
+    )
+    const guard = createTimeoutGuard(signal, firstByteTimeoutMs)
+    let res: Response
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${this.config.apiKey}`,
+          'content-type': 'application/json',
+          accept: 'text/event-stream',
+        },
+        body: JSON.stringify(body),
+        signal: guard.signal,
+      })
+      if (!res.ok) {
+        let detail = `llm http ${res.status}`
+        try {
+          const err = (await res.json()) as { error?: { message?: string } }
+          if (err.error?.message) detail = err.error.message
+        } catch {
+          /* ignore */
+        }
+        throw new Error(detail)
       }
-      throw new Error(detail)
+    } catch (error) {
+      if (guard.isTimedOut()) throw new Error(`llm request timeout after ${firstByteTimeoutMs}ms`)
+      if (signal?.aborted) throw new Error('cancelled')
+      throw error
+    } finally {
+      guard.cleanup()
     }
     if (!res.body) throw new Error('llm stream missing body')
-    return consumeChatCompletionSse(res.body, { onDelta: options?.onDelta, onReasoningDelta: options?.onReasoningDelta, onToolDelta: options?.onToolDelta, signal })
+    return consumeChatCompletionSse(res.body, {
+      onDelta: options?.onDelta,
+      onReasoningDelta: options?.onReasoningDelta,
+      onToolDelta: options?.onToolDelta,
+      signal,
+      idleTimeoutMs: options?.idleTimeoutMs,
+    })
   }
 }
 
@@ -737,29 +868,50 @@ class AnthropicLlm implements LlmClient {
       })
     }
     attachProviderOptions(body, this.config, 'anthropic')
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'x-api-key': this.config.apiKey,
-        'anthropic-version': '2023-06-01',
-        'content-type': 'application/json',
-        accept: 'text/event-stream',
-      },
-      body: JSON.stringify(body),
-      signal,
-    })
-    if (!res.ok) {
-      let detail = `llm http ${res.status}`
-      try {
-        const err = (await res.json()) as { error?: { message?: string } }
-        if (err.error?.message) detail = err.error.message
-      } catch {
-        /* ignore */
+    const firstByteTimeoutMs = resolveTimeoutMs(
+      options?.firstByteTimeoutMs,
+      'BIU_LLM_FIRST_BYTE_TIMEOUT_MS',
+      DEFAULT_LLM_FIRST_BYTE_TIMEOUT_MS,
+    )
+    const guard = createTimeoutGuard(signal, firstByteTimeoutMs)
+    let res: Response
+    try {
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'x-api-key': this.config.apiKey,
+          'anthropic-version': '2023-06-01',
+          'content-type': 'application/json',
+          accept: 'text/event-stream',
+        },
+        body: JSON.stringify(body),
+        signal: guard.signal,
+      })
+      if (!res.ok) {
+        let detail = `llm http ${res.status}`
+        try {
+          const err = (await res.json()) as { error?: { message?: string } }
+          if (err.error?.message) detail = err.error.message
+        } catch {
+          /* ignore */
+        }
+        throw new Error(detail)
       }
-      throw new Error(detail)
+    } catch (error) {
+      if (guard.isTimedOut()) throw new Error(`llm request timeout after ${firstByteTimeoutMs}ms`)
+      if (signal?.aborted) throw new Error('cancelled')
+      throw error
+    } finally {
+      guard.cleanup()
     }
     if (!res.body) throw new Error('llm stream missing body')
-    return consumeMessagesSse(res.body, { onDelta: options?.onDelta, onReasoningDelta: options?.onReasoningDelta, onToolDelta: options?.onToolDelta, signal })
+    return consumeMessagesSse(res.body, {
+      onDelta: options?.onDelta,
+      onReasoningDelta: options?.onReasoningDelta,
+      onToolDelta: options?.onToolDelta,
+      signal,
+      idleTimeoutMs: options?.idleTimeoutMs,
+    })
   }
 }
 
@@ -775,7 +927,13 @@ function parseToolJson(text: string): unknown {
 /** 解析 Anthropic Messages SSE：text（text_delta）+ 工具参数（input_json_delta）累积。 */
 async function consumeMessagesSse(
   stream: ReadableStream<Uint8Array>,
-  options: { onDelta?: (text: string) => void | Promise<void>; onReasoningDelta?: (text: string) => void | Promise<void>; onToolDelta?: (call: { id: string; name: string; arguments: string }) => void | Promise<void>; signal?: AbortSignal } = {},
+  options: {
+    onDelta?: (text: string) => void | Promise<void>
+    onReasoningDelta?: (text: string) => void | Promise<void>
+    onToolDelta?: (call: { id: string; name: string; arguments: string }) => void | Promise<void>
+    signal?: AbortSignal
+    idleTimeoutMs?: number
+  } = {},
 ): Promise<AssistantReply> {
   const reader = stream.getReader()
   const decoder = new TextDecoder()
@@ -784,14 +942,48 @@ async function consumeMessagesSse(
   let usage: LlmUsage | undefined
   const toolBlocks: Array<{ id?: string; name?: string; input: string }> = []
   let sawStop = false
+  const idleTimeoutMs = resolveTimeoutMs(
+    options.idleTimeoutMs,
+    'BIU_LLM_STREAM_IDLE_TIMEOUT_MS',
+    DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS,
+  )
+  let idleTimedOut = false
+  let idleTimer: ReturnType<typeof setTimeout> | null = null
 
-  const onAbort = () => void reader.cancel().catch(() => undefined)
+  const clearIdleTimer = () => {
+    if (idleTimer != null) {
+      clearTimeout(idleTimer)
+      idleTimer = null
+    }
+  }
+
+  const readNext = async () => {
+    if (idleTimeoutMs <= 0) return reader.read()
+    clearIdleTimer()
+    idleTimer = setTimeout(() => {
+      idleTimer = null
+      idleTimedOut = true
+      void reader.cancel().catch(() => undefined)
+    }, idleTimeoutMs)
+    idleTimer.unref?.()
+    try {
+      return await reader.read()
+    } finally {
+      clearIdleTimer()
+    }
+  }
+
+  const onAbort = () => {
+    clearIdleTimer()
+    void reader.cancel().catch(() => undefined)
+  }
   options.signal?.addEventListener('abort', onAbort, { once: true })
 
   try {
     while (true) {
       if (options.signal?.aborted) throw new Error('cancelled')
-      const { done, value } = await reader.read()
+      const { done, value } = await readNext()
+      if (idleTimedOut) throw new Error(`llm stream idle timeout after ${idleTimeoutMs}ms`)
       if (done) break
       buffer += decoder.decode(value, { stream: true })
       const lines = buffer.split(/\r?\n/)
@@ -854,11 +1046,16 @@ async function consumeMessagesSse(
       }
       if (sawStop) break
     }
+  } catch (error) {
+    if (idleTimedOut) throw new Error(`llm stream idle timeout after ${idleTimeoutMs}ms`)
+    throw error
   } finally {
+    clearIdleTimer()
     options.signal?.removeEventListener('abort', onAbort)
     reader.releaseLock()
   }
 
+  if (idleTimedOut) throw new Error(`llm stream idle timeout after ${idleTimeoutMs}ms`)
   if (options.signal?.aborted) throw new Error('cancelled')
 
   const toolCalls: ToolCall[] = toolBlocks
@@ -897,6 +1094,8 @@ export class LlmService extends Service {
           },
           onReasoningDelta: options?.onReasoningDelta,
           onToolDelta: options?.onToolDelta,
+          ...(options?.firstByteTimeoutMs !== undefined ? { firstByteTimeoutMs: options.firstByteTimeoutMs } : {}),
+          ...(options?.idleTimeoutMs !== undefined ? { idleTimeoutMs: options.idleTimeoutMs } : {}),
         })
         return reply
       },

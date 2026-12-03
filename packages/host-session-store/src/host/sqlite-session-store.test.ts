@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, test } from 'vitest'
-import { SESSION_FORMAT_VERSION } from '@biu/type-session'
-import { ensureSqliteSessionStore } from './sqlite-session-store.ts'
+import { SESSION_FORMAT_VERSION, type SessionRecord } from '@biu/type-session'
+import { ensureSqliteSessionStore, SESSION_DIRTY_SEQS } from './sqlite-session-store.ts'
+
+const require = createRequire(import.meta.url)
+const { DatabaseSync } = require('node:sqlite') as typeof import('node:sqlite')
 
 const dirs: string[] = []
 
@@ -32,6 +36,132 @@ test('SqliteSessionStore.loadEvent fetches a single event by (sessionId, seq)', 
 
     assert.equal(await store.loadEvent('sess-1', 99), undefined)
     assert.equal(await store.loadEvent('missing-session', 1), undefined)
+  } finally {
+    store.close()
+  }
+})
+
+test('SqliteSessionStore.save rewrites in-place mutated trailing and dirty events keeping same count and seq', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-session-mutate-'))
+  dirs.push(dir)
+  const biuPath = join(dir, 'biu.sqlite')
+  const eventsPath = join(dir, 'events.sqlite')
+  const store = await ensureSqliteSessionStore(biuPath, eventsPath)
+  try {
+    const record: SessionRecord & { [SESSION_DIRTY_SEQS]?: Set<number> } = {
+      id: 'sess-mut',
+      version: SESSION_FORMAT_VERSION,
+      events: [
+        { seq: 0, ts: 1000, type: 'session/open', version: SESSION_FORMAT_VERSION },
+        { seq: 1, ts: 1001, type: 'tool/result', id: 't1', name: 'bash', ok: true, detail: 'part-1', partial: true },
+        { seq: 2, ts: 1002, type: 'tool/result', id: 't2', name: 'bash', ok: true, detail: 'part-2', partial: true },
+      ],
+    }
+    await store.save(record)
+
+    // Mutate trailing event (seq=2) in-place (same count, same last seq) WITHOUT dirty hint
+    const last = record.events[2]!
+    if (last.type === 'tool/result') {
+      last.detail = 'final-2'
+      last.ts = 2002
+      delete last.partial
+    }
+    await store.save(record)
+
+    const loaded1 = await store.load('sess-mut')
+    const ev2 = loaded1?.events[2]
+    assert.equal(ev2?.type, 'tool/result')
+    if (ev2?.type === 'tool/result') {
+      assert.equal(ev2.detail, 'final-2')
+      assert.equal(ev2.partial, undefined)
+    }
+
+    // Mutate non-trailing event (seq=1) in-place with dirty hint AND append a new event
+    const mid = record.events[1]!
+    if (mid.type === 'tool/result') {
+      mid.detail = 'final-1'
+      mid.ts = 2001
+      delete mid.partial
+    }
+    record[SESSION_DIRTY_SEQS] = new Set([1])
+    record.events.push({ seq: 3, ts: 2003, type: 'step/end', turn: 1, step: 0 })
+    await store.save(record)
+
+    const loaded2 = await store.load('sess-mut')
+    const ev1 = loaded2?.events[1]
+    assert.equal(ev1?.type, 'tool/result')
+    if (ev1?.type === 'tool/result') {
+      assert.equal(ev1.detail, 'final-1')
+      assert.equal(ev1.partial, undefined)
+    }
+    assert.equal(loaded2?.events.length, 4)
+    assert.equal(record[SESSION_DIRTY_SEQS]?.size, 0)
+  } finally {
+    store.close()
+  }
+})
+
+test('SqliteSessionStore.listSummaries pushes workspace_id filtering down into SQL via resource_policies', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-session-ws-sql-'))
+  dirs.push(dir)
+  const biuPath = join(dir, 'biu.sqlite')
+  const eventsPath = join(dir, 'events.sqlite')
+  const store = await ensureSqliteSessionStore(biuPath, eventsPath)
+  try {
+    await store.save({
+      id: 'sess-a',
+      version: SESSION_FORMAT_VERSION,
+      events: [{ seq: 0, ts: 1000, type: 'session/open', version: SESSION_FORMAT_VERSION }],
+    })
+    await store.save({
+      id: 'sess-b',
+      version: SESSION_FORMAT_VERSION,
+      events: [{ seq: 0, ts: 2000, type: 'session/open', version: SESSION_FORMAT_VERSION }],
+    })
+    await store.save({
+      id: 'sess-legacy',
+      version: SESSION_FORMAT_VERSION,
+      events: [{ seq: 0, ts: 3000, type: 'session/open', version: SESSION_FORMAT_VERSION }],
+    })
+
+    const db = new DatabaseSync(biuPath)
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS resource_policies (
+          workspace_id TEXT NOT NULL,
+          collection TEXT NOT NULL,
+          record_id TEXT NOT NULL,
+          owner_account_id TEXT NOT NULL,
+          access_mode TEXT NOT NULL,
+          member_default_role TEXT NOT NULL DEFAULT 'viewer',
+          parent_collection TEXT NOT NULL DEFAULT '',
+          parent_record_id TEXT NOT NULL DEFAULT '',
+          created_by TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          PRIMARY KEY (workspace_id, collection, record_id)
+        );
+      `)
+      const ins = db.prepare(
+        `INSERT INTO resource_policies (workspace_id, collection, record_id, owner_account_id, access_mode, created_by, created_at)
+         VALUES (?, '/agents', ?, 'acc-1', 'workspace', 'acc-1', 1000)`,
+      )
+      ins.run('ws-a', 'sess-a')
+      ins.run('ws-b', 'sess-b')
+    } finally {
+      db.close()
+    }
+
+    // Backward-compatible: no filter returns all
+    const all = await store.listSummaries()
+    assert.deepEqual(new Set(all.map((s) => s.id)), new Set(['sess-a', 'sess-b', 'sess-legacy']))
+
+    // Workspace-scoped SQL filter excludes other tenants and unclaimed legacy
+    const wsA = await store.listSummaries({ workspaceId: 'ws-a', includeUnclaimed: false })
+    assert.deepEqual(wsA.map((s) => s.id), ['sess-a'])
+
+    // Home workspace with includeUnclaimed includes unclaimed legacy but still excludes ws-b
+    const wsAWithLegacy = await store.listSummaries({ workspaceId: 'ws-a', includeUnclaimed: true })
+    assert.deepEqual(new Set(wsAWithLegacy.map((s) => s.id)), new Set(['sess-a', 'sess-legacy']))
   } finally {
     store.close()
   }

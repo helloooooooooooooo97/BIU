@@ -19,6 +19,26 @@ import { isSessionMascot, parseSessionMascot } from '@biu/host-sessions/mascot'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
+/**
+ * 可选的按工作区下推过滤条件（向后兼容：不传参数时返回全量摘要）。
+ * 配合 `resource_policies(workspace_id, collection, record_id)` 复合主键避免跨租户全表扫与 3x JSON.parse。
+ */
+export interface SessionSummaryFilter {
+  workspaceId?: string
+  /** 为 true 时额外包含未被任何工作区认领的旧会话（仅本机 home 非 strict 模式）。 */
+  includeUnclaimed?: boolean
+}
+
+/**
+ * `SessionsService` 原地修改既有事件（如 tool/result、tool/call、content/edits、dropUserImages）时
+ * 可在 record 上标记待重写的 seq 集合，由 `SqliteSessionStore.save()` 精准 upsert 后清除。
+ */
+export const SESSION_DIRTY_SEQS = Symbol.for('biu.session.dirtySeqs')
+
+type RecordWithDirtySeqs = SessionRecord & {
+  [SESSION_DIRTY_SEQS]?: Set<number>
+}
+
 type SessionRow = {
   id: string
   version: number
@@ -63,6 +83,7 @@ function parseConfig(raw: string | null): SessionConfig | undefined {
 class SqliteSessionStore implements SessionStore {
   private sessions!: DatabaseSync
   private splitEvents = false
+  private hasResourcePolicies = false
 
   constructor(
     private path: string,
@@ -71,6 +92,18 @@ class SqliteSessionStore implements SessionStore {
 
   private eventsTable() {
     return this.splitEvents ? 'eventsdb.events' : 'events'
+  }
+
+  private resourcePoliciesAvailable(): boolean {
+    if (this.hasResourcePolicies) return true
+    const row = this.sessions
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'resource_policies' LIMIT 1")
+      .get() as { ok?: number } | undefined
+    if (row?.ok === 1) {
+      this.hasResourcePolicies = true
+      return true
+    }
+    return false
   }
 
   /** 懒打开，便于 apply() 里先 mkdir 再 init。 */
@@ -89,7 +122,12 @@ class SqliteSessionStore implements SessionStore {
     `)
     this.splitEvents = Boolean(this.eventsPath && this.eventsPath !== this.path)
     if (this.splitEvents) {
-      this.sessions.exec(`ATTACH DATABASE ${quoteSqlitePath(this.eventsPath!)} AS eventsdb`)
+      const attached = (this.sessions.prepare('PRAGMA database_list').all() as Array<{ name?: string }>).some(
+        (row) => row.name === 'eventsdb',
+      )
+      if (!attached) {
+        this.sessions.exec(`ATTACH DATABASE ${quoteSqlitePath(this.eventsPath!)} AS eventsdb`)
+      }
       configureSqlite(this.sessions, { schema: 'eventsdb' })
       migrateEvents(this.sessions, { schema: 'eventsdb' })
       try {
@@ -232,6 +270,9 @@ class SqliteSessionStore implements SessionStore {
     const insertEvent = this.sessions.prepare(
       `INSERT INTO ${eventsTable} (session_id, seq, ts, type, event_json) VALUES (?, ?, ?, ?, ?)`,
     )
+    const upsertEvent = this.sessions.prepare(
+      `INSERT OR REPLACE INTO ${eventsTable} (session_id, seq, ts, type, event_json) VALUES (?, ?, ?, ?, ?)`,
+    )
     const upsertSession = this.sessions.prepare(`
       INSERT INTO agents (id, version, project_json, mascot_json, config_json, event_count, title, updated_at, last_message_at, first_event_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -288,6 +329,23 @@ class SqliteSessionStore implements SessionStore {
       }
     }
 
+    const dirtySeqs = (record as RecordWithDirtySeqs)[SESSION_DIRTY_SEQS]
+    const flushDirtySeqs = (beforeIndex: number) => {
+      if (!dirtySeqs?.size) return
+      // Fast-path: seq normally matches array index; fallback to scan if compacted/shifted.
+      for (const seq of dirtySeqs) {
+        const candidate = record.events[seq]
+        const target =
+          candidate && candidate.seq === seq
+            ? candidate
+            : record.events.find((item) => item.seq === seq)
+        if (!target) continue
+        // Events at index >= beforeIndex will be written by appendTail anyway.
+        if (candidate === target && seq >= beforeIndex) continue
+        upsertEvent.run(record.id, target.seq, target.ts, target.type, JSON.stringify(target))
+      }
+    }
+
     this.sessions.exec('BEGIN IMMEDIATE')
     try {
       upsertSession.run(
@@ -308,23 +366,39 @@ class SqliteSessionStore implements SessionStore {
       } else if (eventCount < storedCount) {
         replaceAll()
       } else if (eventCount === storedCount) {
-        const last = this.sessions
-          .prepare(`SELECT seq FROM ${eventsTable} WHERE session_id = ? ORDER BY seq DESC LIMIT 1`)
-          .get(record.id) as { seq: number } | undefined
-        const expected = record.events.at(-1)?.seq
-        if (last && expected != null && last.seq !== expected) replaceAll()
+        if (eventCount > 0) {
+          const last = this.sessions
+            .prepare(`SELECT seq, event_json FROM ${eventsTable} WHERE session_id = ? ORDER BY seq DESC LIMIT 1`)
+            .get(record.id) as { seq: number; event_json: string } | undefined
+          const expected = record.events.at(-1)
+          if (!last || !expected || last.seq !== expected.seq) {
+            replaceAll()
+          } else {
+            const expectedJson = JSON.stringify(expected)
+            if (last.event_json !== expectedJson) {
+              upsertEvent.run(record.id, expected.seq, expected.ts, expected.type, expectedJson)
+            }
+            flushDirtySeqs(eventCount)
+          }
+        }
       } else {
         const last = this.sessions
-          .prepare(`SELECT seq FROM ${eventsTable} WHERE session_id = ? ORDER BY seq DESC LIMIT 1`)
-          .get(record.id) as { seq: number } | undefined
+          .prepare(`SELECT seq, event_json FROM ${eventsTable} WHERE session_id = ? ORDER BY seq DESC LIMIT 1`)
+          .get(record.id) as { seq: number; event_json: string } | undefined
         const prev = record.events[storedCount - 1]
         if (!last || !prev || last.seq !== prev.seq) {
           replaceAll()
         } else {
+          const prevJson = JSON.stringify(prev)
+          if (last.event_json !== prevJson) {
+            upsertEvent.run(record.id, prev.seq, prev.ts, prev.type, prevJson)
+          }
+          flushDirtySeqs(storedCount)
           appendTail(storedCount)
         }
       }
       this.sessions.exec('COMMIT')
+      dirtySeqs?.clear()
     } catch (error) {
       try {
         this.sessions.exec('ROLLBACK')
@@ -340,7 +414,35 @@ class SqliteSessionStore implements SessionStore {
     return rows.map((row) => row.id)
   }
 
-  async listSummaries(): Promise<SessionSummary[]> {
+  async listSummaries(filter?: SessionSummaryFilter): Promise<SessionSummary[]> {
+    const workspaceId = filter?.workspaceId?.trim()
+    if (workspaceId && this.resourcePoliciesAvailable()) {
+      const rows = filter?.includeUnclaimed
+        ? (this.sessions
+            .prepare(
+              `SELECT a.id, a.version, a.project_json, a.mascot_json, a.config_json, a.event_count, a.title, a.updated_at, a.last_message_at, a.first_event_at
+               FROM agents a
+               WHERE EXISTS (
+                 SELECT 1 FROM resource_policies rp
+                 WHERE rp.workspace_id = ? AND rp.collection = '/agents' AND rp.record_id = a.id
+               ) OR NOT EXISTS (
+                 SELECT 1 FROM resource_policies rp2
+                 WHERE rp2.collection = '/agents' AND rp2.record_id = a.id
+               )
+               ORDER BY a.updated_at DESC`,
+            )
+            .all(workspaceId) as SessionRow[])
+        : (this.sessions
+            .prepare(
+              `SELECT a.id, a.version, a.project_json, a.mascot_json, a.config_json, a.event_count, a.title, a.updated_at, a.last_message_at, a.first_event_at
+               FROM agents a
+               INNER JOIN resource_policies rp
+                 ON rp.workspace_id = ? AND rp.collection = '/agents' AND rp.record_id = a.id
+               ORDER BY a.updated_at DESC`,
+            )
+            .all(workspaceId) as SessionRow[])
+      return rows.map(toSessionSummary)
+    }
     const rows = this.sessions
       .prepare(
         'SELECT id, version, project_json, mascot_json, config_json, event_count, title, updated_at, last_message_at, first_event_at FROM agents ORDER BY updated_at DESC',

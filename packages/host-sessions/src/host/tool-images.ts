@@ -3,11 +3,102 @@ import { basename, isAbsolute, resolve } from 'node:path'
 import { assetsRootPath, dataHome, dataPath, hashedAssetRel, isHashedAssetName } from '@biu/host-plugin-loader/data-dir'
 import type { BlobStorePort } from '@biu/host-plugin-loader/ports'
 import { messageEventSeqs, stampMessageSeqs, type LlmContentPart, type LlmMessage } from '@biu/host-llm'
-import { artifactMime, isVisionImagePath, parseArtifactUrl, readArtifactFile } from './artifacts.ts'
+import { artifactMime, isVisionImagePath, parseArtifactUrl, readArtifactFile, resolveArtifactFile } from './artifacts.ts'
 
 /** 与用户贴图同一档：单次最多 6 张、单张 8MB。svg 视觉模型普遍不认。 */
 export const MAX_TOOL_IMAGES = 6
 const MAX_TOOL_IMAGE_BYTES = 8 * 1024 * 1024
+const IMAGE_CACHE_MAX_ENTRIES = 64
+const IMAGE_CACHE_MAX_BYTES = 32 * 1024 * 1024
+
+interface CachedImageEntry {
+  url: string
+  size: number
+  mtimeMs: number
+  bytes: number
+}
+
+const imageDataUrlCache = new Map<string, CachedImageEntry>()
+let imageCacheBytes = 0
+let imageCacheHits = 0
+let imageCacheMisses = 0
+
+function deleteCachedImage(key: string) {
+  const existing = imageDataUrlCache.get(key)
+  if (!existing) return
+  imageDataUrlCache.delete(key)
+  imageCacheBytes = Math.max(0, imageCacheBytes - existing.bytes)
+}
+
+function putCachedImage(key: string, entry: CachedImageEntry) {
+  if (entry.bytes > IMAGE_CACHE_MAX_BYTES) return
+  deleteCachedImage(key)
+  imageDataUrlCache.set(key, entry)
+  imageCacheBytes += entry.bytes
+  while (imageDataUrlCache.size > IMAGE_CACHE_MAX_ENTRIES || imageCacheBytes > IMAGE_CACHE_MAX_BYTES) {
+    const oldest = imageDataUrlCache.keys().next().value
+    if (oldest === undefined || oldest === key) break
+    deleteCachedImage(oldest)
+  }
+}
+
+export function clearToolImageCache() {
+  imageDataUrlCache.clear()
+  imageCacheBytes = 0
+  imageCacheHits = 0
+  imageCacheMisses = 0
+}
+
+export function toolImageCacheStats() {
+  return {
+    entries: imageDataUrlCache.size,
+    bytes: imageCacheBytes,
+    hits: imageCacheHits,
+    misses: imageCacheMisses,
+  }
+}
+
+/** 按文件路径 + (mtimeMs, size) 缓存已 base64 编码的 data URL，避免多步 agent 循环每步重复读盘与编码。 */
+async function readCachedFileDataUrl(fullPath: string): Promise<string | null> {
+  let info
+  try {
+    info = await stat(fullPath)
+  } catch {
+    deleteCachedImage(fullPath)
+    return null
+  }
+  if (!info.isFile() || info.size === 0 || info.size > MAX_TOOL_IMAGE_BYTES) {
+    deleteCachedImage(fullPath)
+    return null
+  }
+  const hit = imageDataUrlCache.get(fullPath)
+  if (hit && hit.mtimeMs === info.mtimeMs && hit.size === info.size) {
+    imageDataUrlCache.delete(fullPath)
+    imageDataUrlCache.set(fullPath, hit)
+    imageCacheHits += 1
+    return hit.url
+  }
+  imageCacheMisses += 1
+  let data: Buffer
+  try {
+    data = await readFile(fullPath)
+  } catch {
+    deleteCachedImage(fullPath)
+    return null
+  }
+  const encoded = dataUrl('', data)
+  if (!encoded) {
+    deleteCachedImage(fullPath)
+    return null
+  }
+  putCachedImage(fullPath, {
+    url: encoded,
+    size: info.size,
+    mtimeMs: info.mtimeMs,
+    bytes: encoded.length,
+  })
+  return encoded
+}
 
 const VISION_MIME = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/gif', 'image/webp'])
 
@@ -119,12 +210,12 @@ function collectImageRefs(detail: string): ImageRef[] {
   return out
 }
 
-async function readChannelUploadImage(
+async function readChannelUploadDataUrl(
   channelId: string,
   fileId: string,
   baseDir?: string,
   blob?: BlobStorePort,
-): Promise<Buffer | null> {
+): Promise<string | null> {
   const safeChannel = channelId.replace(/[^a-zA-Z0-9_-]/g, '_')
   const safeFile = basename(fileId)
   if (!safeChannel || !safeFile || safeFile.includes('..') || safeFile.endsWith('.meta.json')) return null
@@ -134,22 +225,16 @@ async function readChannelUploadImage(
         rootDir: dataPath(baseDir ?? dataHome(), 'channel-uploads'),
       })
       if (!data || data.length > MAX_TOOL_IMAGE_BYTES) return null
-      return data
+      return dataUrl(artifactMime(fileId), data)
     } catch {
       return null
     }
   }
   const full = dataPath(baseDir ?? dataHome(), 'channel-uploads', safeChannel, safeFile)
-  try {
-    const info = await stat(full)
-    if (!info.isFile() || info.size > MAX_TOOL_IMAGE_BYTES) return null
-    return await readFile(full)
-  } catch {
-    return null
-  }
+  return readCachedFileDataUrl(full)
 }
 
-async function readDbAsset(name: string, baseDir?: string, blob?: BlobStorePort): Promise<Buffer | null> {
+async function readDbAssetDataUrl(name: string, baseDir?: string, blob?: BlobStorePort): Promise<string | null> {
   const file = basename(name)
   if (!file || file.includes('..')) return null
   const root = assetsRootPath(baseDir)
@@ -157,13 +242,14 @@ async function readDbAsset(name: string, baseDir?: string, blob?: BlobStorePort)
     if (isHashedAssetName(file)) {
       try {
         const hashed = await blob.getCas(file, { rootDir: resolve(root, 'hash') })
-        if (hashed) return hashed
+        if (hashed) return dataUrl(artifactMime(file), hashed)
       } catch {
         /* try doc layout */
       }
     }
     try {
-      return await blob.get(`name/${file}`, { rootDir: root })
+      const data = await blob.get(`name/${file}`, { rootDir: root })
+      return data ? dataUrl(artifactMime(file), data) : null
     } catch {
       return null
     }
@@ -177,28 +263,31 @@ async function readDbAsset(name: string, baseDir?: string, blob?: BlobStorePort)
     }
   }
   for (const path of candidates) {
-    try {
-      return await readFile(path)
-    } catch {
-      /* try next layout */
-    }
+    const encoded = await readCachedFileDataUrl(path)
+    if (encoded) return encoded
   }
   return null
 }
 
-async function readPathImage(path: string): Promise<{ mime: string; data: Buffer } | null> {
+async function readPathImageDataUrl(path: string): Promise<string | null> {
   if (!isVisionImagePath(path) || path.includes('\0')) return null
   const full = isAbsolute(path) ? resolve(path) : resolve(process.cwd(), path)
-  try {
-    const info = await stat(full)
-    if (!info.isFile() || info.size > MAX_TOOL_IMAGE_BYTES) return null
-    const data = await readFile(full)
-    const mime = sniffVisionMime(data)
-    if (!mime) return null
-    return { mime, data }
-  } catch {
-    return null
+  return readCachedFileDataUrl(full)
+}
+
+async function readArtifactDataUrl(
+  sessionId: string,
+  name: string,
+  baseDir?: string,
+  blob?: BlobStorePort,
+): Promise<string | null> {
+  if (blob) {
+    const file = await readArtifactFile(sessionId, name, baseDir, blob)
+    return file ? dataUrl(file.mime, file.data) : null
   }
+  const full = resolveArtifactFile(sessionId, name, baseDir)
+  if (!full) return null
+  return readCachedFileDataUrl(full)
 }
 
 async function resolveRef(
@@ -208,19 +297,15 @@ async function resolveRef(
   blob?: BlobStorePort,
 ): Promise<string | null> {
   if (ref.kind === 'artifact') {
-    const file = await readArtifactFile(sessionId, ref.name, baseDir, blob)
-    return file ? dataUrl(file.mime, file.data) : null
+    return readArtifactDataUrl(sessionId, ref.name, baseDir, blob)
   }
   if (ref.kind === 'db') {
-    const data = await readDbAsset(ref.name, baseDir, blob)
-    return data ? dataUrl(artifactMime(ref.name), data) : null
+    return readDbAssetDataUrl(ref.name, baseDir, blob)
   }
   if (ref.kind === 'channel') {
-    const data = await readChannelUploadImage(ref.channelId, ref.fileId, baseDir, blob)
-    return data ? dataUrl(artifactMime(ref.fileId), data) : null
+    return readChannelUploadDataUrl(ref.channelId, ref.fileId, baseDir, blob)
   }
-  const local = await readPathImage(ref.path)
-  return local ? dataUrl(local.mime, local.data) : null
+  return readPathImageDataUrl(ref.path)
 }
 
 /**
@@ -254,8 +339,7 @@ export async function liftToolImages(
         }
         changed = true
         if (isSkipped) continue
-        const file = await readArtifactFile(parsed.sessionId, parsed.name, baseDir)
-        const hydrated = file ? dataUrl(file.mime, file.data) : null
+        const hydrated = await readArtifactDataUrl(parsed.sessionId, parsed.name, baseDir, blob)
         if (hydrated) {
           nextParts.push({ type: 'image_url', image_url: { url: hydrated } })
         }
