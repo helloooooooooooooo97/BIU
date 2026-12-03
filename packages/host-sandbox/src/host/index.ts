@@ -17,6 +17,26 @@ export interface WrappedSpawn extends SpawnRequest {
   driver: SandboxDriver
 }
 
+export interface SandboxResourceLimits {
+  enabled: boolean
+  /** Max virtual/address-space memory in MiB (`RLIMIT_AS`). 0 disables this limit. */
+  maxMemMb: number
+  /** Max user processes (`RLIMIT_NPROC`). 0 disables this limit. */
+  maxProcs: number
+  /** Max open file descriptors (`RLIMIT_NOFILE`). 0 disables this limit. */
+  maxNofile: number
+  /** Max CPU time in seconds (`RLIMIT_CPU`). 0 disables this limit. */
+  maxCpuSec: number
+}
+
+export const DEFAULT_SANDBOX_LIMITS: Readonly<SandboxResourceLimits> = {
+  enabled: true,
+  maxMemMb: 1024,
+  maxProcs: 128,
+  maxNofile: 256,
+  maxCpuSec: 300,
+}
+
 export interface SandboxBuildOptions {
   root: string
   cwd: string
@@ -25,6 +45,7 @@ export interface SandboxBuildOptions {
   allowNetwork?: boolean
   dataRoot?: string
   tmpfsSizeBytes?: number
+  limits?: Partial<SandboxResourceLimits>
 }
 
 const VIRTUAL_WORKSPACE = '/workspace'
@@ -46,8 +67,31 @@ const BWRAP_NET_RO_BINDS = ['/etc/resolv.conf', '/etc/hosts']
 
 let cachedBwrapBin: string | null | undefined
 let cachedSeatbeltBin: string | null | undefined
+let cachedPrlimitBin: string | null | undefined
 const roBindExistsCache = new Map<string, boolean>()
 const realpathCache = new Map<string, string | null>()
+
+function parseNonNegativeInt(raw: string | number | undefined, fallback: number): number {
+  if (raw === undefined || raw === '') return fallback
+  const num = typeof raw === 'number' ? raw : Number(String(raw).trim())
+  if (!Number.isFinite(num) || num < 0) return fallback
+  return Math.floor(num)
+}
+
+export function resolveSandboxResourceLimits(
+  env: NodeJS.ProcessEnv = process.env,
+  override?: Partial<SandboxResourceLimits>,
+): SandboxResourceLimits {
+  const rawEnabled = String(env.BIU_SANDBOX_LIMITS ?? '').trim().toLowerCase()
+  const envEnabled = !(rawEnabled === '0' || rawEnabled === 'false' || rawEnabled === 'off')
+  return {
+    enabled: override?.enabled ?? envEnabled,
+    maxMemMb: parseNonNegativeInt(override?.maxMemMb ?? env.BIU_SANDBOX_MAX_MEM_MB, DEFAULT_SANDBOX_LIMITS.maxMemMb),
+    maxProcs: parseNonNegativeInt(override?.maxProcs ?? env.BIU_SANDBOX_MAX_PROCS, DEFAULT_SANDBOX_LIMITS.maxProcs),
+    maxNofile: parseNonNegativeInt(override?.maxNofile ?? env.BIU_SANDBOX_MAX_NOFILE, DEFAULT_SANDBOX_LIMITS.maxNofile),
+    maxCpuSec: parseNonNegativeInt(override?.maxCpuSec ?? env.BIU_SANDBOX_MAX_CPU_SEC, DEFAULT_SANDBOX_LIMITS.maxCpuSec),
+  }
+}
 
 export function parseTmpfsSizeBytes(raw: string | number | undefined): number {
   if (typeof raw === 'number') {
@@ -81,6 +125,7 @@ function resolveTmpfsSizeBytes(override?: number): number {
 export function clearSandboxProbeCache() {
   cachedBwrapBin = undefined
   cachedSeatbeltBin = undefined
+  cachedPrlimitBin = undefined
   roBindExistsCache.clear()
   realpathCache.clear()
 }
@@ -146,6 +191,59 @@ function seatbeltBinary(): string | null {
   return cachedSeatbeltBin
 }
 
+function prlimitBinary(): string | null {
+  if (cachedPrlimitBin === undefined) {
+    cachedPrlimitBin = process.platform === 'linux' ? findBinary('prlimit', ['/usr/bin/prlimit', '/bin/prlimit']) : null
+  }
+  return cachedPrlimitBin
+}
+
+/**
+ * Wrap a sandboxed command with OS-level hard resource quotas (`RLIMIT_AS`, `RLIMIT_NPROC`,
+ * `RLIMIT_NOFILE`, `RLIMIT_CPU`) so runaway memory allocations or fork bombs cannot starve the host.
+ * Uses `prlimit` on Linux when available, falling back to POSIX `/bin/sh -c 'ulimit ...; exec "$@"'`.
+ */
+export function wrapArgvWithResourceLimits(
+  argv: string[],
+  opts: {
+    platform: 'linux' | 'darwin'
+    limits?: SandboxResourceLimits
+    prlimitBin?: string | null
+  },
+): string[] {
+  if (argv.length === 0) return argv
+  const limits = opts.limits ?? resolveSandboxResourceLimits()
+  if (!limits.enabled) return argv
+
+  if (opts.platform === 'linux') {
+    if (opts.prlimitBin) {
+      const flags: string[] = []
+      if (limits.maxMemMb > 0) flags.push(`--as=${limits.maxMemMb * 1024 * 1024}`)
+      if (limits.maxProcs > 0) flags.push(`--nproc=${limits.maxProcs}`)
+      if (limits.maxNofile > 0) flags.push(`--nofile=${limits.maxNofile}`)
+      if (limits.maxCpuSec > 0) flags.push(`--cpu=${limits.maxCpuSec}`)
+      if (flags.length === 0) return argv
+      return [opts.prlimitBin, ...flags, '--', ...argv]
+    }
+    const clauses: string[] = []
+    if (limits.maxMemMb > 0) clauses.push(`ulimit -v ${limits.maxMemMb * 1024} 2>/dev/null || true`)
+    if (limits.maxProcs > 0) clauses.push(`ulimit -u ${limits.maxProcs} 2>/dev/null || true`)
+    if (limits.maxNofile > 0) clauses.push(`ulimit -n ${limits.maxNofile} 2>/dev/null || true`)
+    if (limits.maxCpuSec > 0) clauses.push(`ulimit -t ${limits.maxCpuSec} 2>/dev/null || true`)
+    if (clauses.length === 0) return argv
+    return ['/bin/sh', '-c', `${clauses.join('; ')}; exec "$@"`, '--', ...argv]
+  }
+
+  // macOS (`sandbox-exec`) lacks PID/user namespaces (so per-UID RLIMIT_NPROC counts all host desktop
+  // processes) and XNU rejects RLIMIT_AS/RLIMIT_DATA with EINVAL. Enforce the macOS-safe hard quotas
+  // (open files & CPU time) gracefully via POSIX ulimit.
+  const clauses: string[] = []
+  if (limits.maxNofile > 0) clauses.push(`ulimit -n ${limits.maxNofile} 2>/dev/null || true`)
+  if (limits.maxCpuSec > 0) clauses.push(`ulimit -t ${limits.maxCpuSec} 2>/dev/null || true`)
+  if (clauses.length === 0) return argv
+  return ['/bin/sh', '-c', `${clauses.join('; ')}; exec "$@"`, '--', ...argv]
+}
+
 export interface SandboxPluginConfig {
   /** 显式指定沙箱驱动（优先于 `BIU_SANDBOX_DRIVER` 环境变量）。 */
   driver?: SandboxDriver
@@ -204,6 +302,7 @@ export function sanitizeSandboxEnv(
 export function buildBwrapArgv(
   opts: SandboxBuildOptions,
   roBindExists: (p: string) => boolean = (p) => cachedRoBindExists(p),
+  prlimitBin: string | null | undefined = prlimitBinary(),
 ): string[] {
   const root = resolve(opts.root)
   const cwd = resolve(opts.cwd)
@@ -234,7 +333,13 @@ export function buildBwrapArgv(
   for (const [k, v] of Object.entries(env)) {
     if (v !== undefined) args.push('--setenv', k, v)
   }
-  args.push('--', ...opts.argv)
+  const limits = resolveSandboxResourceLimits(process.env, opts.limits)
+  const boundedArgv = wrapArgvWithResourceLimits(opts.argv, {
+    platform: 'linux',
+    limits,
+    prlimitBin: prlimitBin ?? null,
+  })
+  args.push('--', ...boundedArgv)
   return args
 }
 
@@ -313,6 +418,19 @@ export function buildSeatbeltProfile(
   return lines.join('\n')
 }
 
+export function buildSeatbeltArgv(
+  opts: SandboxBuildOptions,
+  realpathFn?: (p: string) => string,
+): string[] {
+  const profile = buildSeatbeltProfile(opts, realpathFn)
+  const limits = resolveSandboxResourceLimits(process.env, opts.limits)
+  const boundedArgv = wrapArgvWithResourceLimits(opts.argv, {
+    platform: 'darwin',
+    limits,
+  })
+  return ['-p', profile, '--', ...boundedArgv]
+}
+
 export class SandboxService extends Service {
   readonly config: SandboxPluginConfig
 
@@ -360,7 +478,7 @@ export class SandboxService extends Service {
 
     if (driver === 'sandbox-exec') {
       const bin = seatbeltBinary()!
-      const profile = buildSeatbeltProfile({
+      const seatbeltArgv = buildSeatbeltArgv({
         root,
         cwd,
         argv: req.argv,
@@ -370,7 +488,7 @@ export class SandboxService extends Service {
       })
       const env = sanitizeSandboxEnv(root, req.env)
       this.ctx.emit('sandbox/wrap', { argv: req.argv, cwd })
-      return { ...req, argv: [bin, '-p', profile, '--', ...req.argv], cwd, env, driver }
+      return { ...req, argv: [bin, ...seatbeltArgv], cwd, env, driver }
     }
 
     if (driver === 'env-only') {

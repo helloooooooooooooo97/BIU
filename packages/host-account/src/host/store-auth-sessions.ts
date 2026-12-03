@@ -146,7 +146,7 @@ export class AuthSessionStore {
     }
     this.db
       .prepare('INSERT INTO accounts (id, name, token, password_hash, created_at, email, password_recall, avatar) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(account.id, account.name, account.token, passwordHash, account.createdAt, normalized || null, secret, '')
+      .run(account.id, account.name, account.token, passwordHash, account.createdAt, normalized || null, '', '')
     return account
   }
 
@@ -177,8 +177,8 @@ export class AuthSessionStore {
     this.db.exec('BEGIN IMMEDIATE')
     try {
       session = this.openSession(row.id, deviceName.slice(0, 120))
-      if ((row.password_recall ?? '') !== password) {
-        this.rememberPassword(row.id, password)
+      if (row.password_recall) {
+        this.rememberPassword(row.id, '')
       }
       this.db.exec('COMMIT')
     } catch (error) {
@@ -223,7 +223,7 @@ export class AuthSessionStore {
     }
     this.db
       .prepare('INSERT INTO accounts (id, name, token, password_hash, created_at, email, password_recall, avatar) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(account.id, account.name, account.token, secret ? hashPassword(secret) : '', account.createdAt, normalized || null, secret, '')
+      .run(account.id, account.name, account.token, secret ? hashPassword(secret) : '', account.createdAt, normalized || null, '', '')
     return account
   }
 
@@ -254,8 +254,8 @@ export class AuthSessionStore {
     this.db.exec('BEGIN IMMEDIATE')
     try {
       session = this.openSession(row.id, deviceName.slice(0, 120))
-      if ((row.password_recall ?? '') !== password) {
-        this.rememberPassword(row.id, password)
+      if (row.password_recall) {
+        this.rememberPassword(row.id, '')
       }
       this.db.exec('COMMIT')
     } catch (error) {
@@ -318,15 +318,12 @@ export class AuthSessionStore {
     }
   }
 
-  rememberPassword(accountId: string, password: string) {
-    this.db.prepare('UPDATE accounts SET password_recall = ? WHERE id = ?').run(password, accountId)
+  rememberPassword(accountId: string, _password = '') {
+    this.db.prepare('UPDATE accounts SET password_recall = ? WHERE id = ?').run('', accountId)
   }
 
-  recalledPassword(accountId: string) {
-    const row = this.db.prepare('SELECT password_recall FROM accounts WHERE id = ?').get(accountId) as
-      | { password_recall?: string }
-      | undefined
-    return row?.password_recall || ''
+  recalledPassword(_accountId: string) {
+    return ''
   }
 
   assertPassword(accountId: string, password: string) {
@@ -359,7 +356,7 @@ export class AuthSessionStore {
     try {
       this.db
         .prepare('UPDATE accounts SET password_hash = ?, must_change_password = 0, password_recall = ? WHERE id = ?')
-        .run(nextHash, next, accountId)
+        .run(nextHash, '', accountId)
       this.db
         .prepare('UPDATE auth_sessions SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL AND token_hash != ?')
         .run(now, accountId, keepHash)
@@ -392,7 +389,7 @@ export class AuthSessionStore {
     try {
       this.db
         .prepare('UPDATE accounts SET password_hash = ?, must_change_password = 0, password_recall = ? WHERE id = ?')
-        .run(nextHash, next, accountId)
+        .run(nextHash, '', accountId)
       this.db
         .prepare('UPDATE auth_sessions SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL AND token_hash != ?')
         .run(now, accountId, keepHash)
