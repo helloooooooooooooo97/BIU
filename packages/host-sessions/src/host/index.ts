@@ -57,6 +57,15 @@ function pushDerived(messages: LlmMessage[], message: LlmMessage, seq: number) {
 }
 
 export function deriveMessages(events: SessionEvent[], omitImageSeqs?: Iterable<number>): LlmMessage[] {
+  const { system, body } = deriveMessagesInternal(events, omitImageSeqs)
+  if (!system) return body
+  return [stampMessageSeqs({ role: 'system', content: system }, [0]), ...body]
+}
+
+function deriveMessagesInternal(
+  events: SessionEvent[],
+  omitImageSeqs?: Iterable<number>,
+): { system: string; body: LlmMessage[]; cleanTail: boolean } {
   const omit = new Set(omitImageSeqs)
   let system = ''
   const messages: LlmMessage[] = []
@@ -165,9 +174,9 @@ export function deriveMessages(events: SessionEvent[], omitImageSeqs?: Iterable<
       emitReadyTools()
     }
   }
+  const cleanTail = pendingOrder.length === 0
   flushOrphanTools()
-  if (!system) return messages
-  return [stampMessageSeqs({ role: 'system', content: system }, [0]), ...messages]
+  return { system, body: messages, cleanTail }
 }
 
 export interface InputComposition {
@@ -225,14 +234,8 @@ export function statInputComposition(events: SessionEvent[]): InputComposition {
     byTurn.set(key, (byTurn.get(key) ?? 0) + n)
   }
 
-  for (const event of events) {
-    if (isCompact(event)) {
-      // 压缩点：从点之后重算，丢弃点前历史（与 deriveMessages 一致）
-      openTurn = null
-      systemChars = 0
-      byTurn.clear()
-      continue
-    }
+  for (let i = lastCompactIdx >= 0 ? lastCompactIdx + 1 : 0; i < events.length; i += 1) {
+    const event = events[i]!
     if (event.type === 'turn/start') {
       openTurn = event.turn
       continue
@@ -524,6 +527,23 @@ function findLastBeforeEnd<T>(items: T[], predicate: (item: T) => boolean): T | 
 
 export class SessionsService extends Service {
   private cache = new Map<string, SessionRecord>()
+  private derivedCache = new Map<
+    string,
+    {
+      eventsRef: SessionEvent[]
+      len: number
+      lastSeq: number
+      lastTs: number
+      omitKey: string
+      system: string
+      body: LlmMessage[]
+      cleanTail: boolean
+    }
+  >()
+  private compCache = new Map<
+    string,
+    { eventsRef: SessionEvent[]; len: number; lastSeq: number; lastTs: number; value: InputComposition }
+  >()
   private cacheBytes = new Map<string, number>()
   private totalCacheBytes = 0
   private transientSeq = -1_000_000
@@ -538,7 +558,13 @@ export class SessionsService extends Service {
     return this.transientSeq
   }
 
+  private evictDerivedCaches(id: string) {
+    this.derivedCache.delete(id)
+    this.compCache.delete(id)
+  }
+
   private deleteCache(id: string) {
+    this.evictDerivedCaches(id)
     if (!this.cache.has(id)) return
     this.cache.delete(id)
     const prev = this.cacheBytes.get(id) ?? 0
@@ -792,6 +818,7 @@ export class SessionsService extends Service {
     const rebuilt = rebuildHealedEvents(record.events)
     if (!rebuilt) return record
     record.events = rebuilt
+    this.evictDerivedCaches(record.id)
     await this.persist(record)
     this.ctx.logger('sessions').info(
       `healed interrupted session log session=${record.id} events=${rebuilt.length}`,
@@ -986,7 +1013,10 @@ export class SessionsService extends Service {
 
     if (body.type === 'assistant/message') {
       const dropped = dropTrailingTransientTextChunks(record)
-      if (dropped > 0) this.adjustCacheBytes(id, -dropped)
+      if (dropped > 0) {
+        this.adjustCacheBytes(id, -dropped)
+        this.evictDerivedCaches(id)
+      }
     } else {
       promoteTrailingTransientChunks(record)
     }
@@ -1004,6 +1034,7 @@ export class SessionsService extends Service {
         existing.ts = event.ts
         record.events.pop()
         markDirtySeq(record, existing.seq)
+        this.compCache.delete(id)
         this.adjustCacheBytes(id, estimateEventBytes(existing) - beforeBytes - estimateEventBytes(event))
         this.schedulePersist(id)
         this.ctx.emit('session/event', { sessionId: id, event: existing })
@@ -1022,6 +1053,7 @@ export class SessionsService extends Service {
         else delete existing.partial
         record.events.pop()
         markDirtySeq(record, existing.seq)
+        this.compCache.delete(id)
         this.adjustCacheBytes(id, estimateEventBytes(existing) - beforeBytes - estimateEventBytes(event))
         this.schedulePersist(id)
         const wireEvent: SessionEvent =
@@ -1045,6 +1077,7 @@ export class SessionsService extends Service {
         else delete existing.partial
         record.events.pop()
         markDirtySeq(record, existing.seq)
+        this.evictDerivedCaches(id)
         this.adjustCacheBytes(id, estimateEventBytes(existing) - beforeBytes - estimateEventBytes(event))
         if (body.partial) this.schedulePersist(id)
         else {
@@ -1084,12 +1117,69 @@ export class SessionsService extends Service {
   deriveMessages(id: string) {
     const record = this.cache.get(id)
     if (!record) throw new Error(`unknown session: ${id}`)
-    const omit = record.config?.omitImageSeqs
-    if (record.config?.skipLlmImages) {
-      const all = record.events.map((event) => event.seq)
-      return deriveMessages(record.events, all)
+    const events = record.events
+    const skipAll = record.config?.skipLlmImages === true
+    const omit = skipAll ? events.map((event) => event.seq) : record.config?.omitImageSeqs
+    const omitKey = skipAll ? '*' : omit?.length ? omit.join(',') : ''
+    const last = events[events.length - 1]
+    const lastSeq = last?.seq ?? -1
+    const lastTs = last?.ts ?? 0
+    const cached = this.derivedCache.get(id)
+
+    const buildOutput = (system: string, body: LlmMessage[]) =>
+      system ? [stampMessageSeqs({ role: 'system', content: system }, [0]), ...body] : [...body]
+
+    if (
+      cached &&
+      cached.eventsRef === events &&
+      cached.len === events.length &&
+      cached.lastSeq === lastSeq &&
+      cached.lastTs === lastTs &&
+      cached.omitKey === omitKey
+    ) {
+      return buildOutput(cached.system, cached.body)
     }
-    return deriveMessages(record.events, omit)
+
+    // 增量投影快路径：仅当尾部追加新事件且无 compact / system/prompt、且上一缓存点无未配对 tool_calls 时，只派生增量切片（O(delta)）
+    if (
+      cached &&
+      cached.eventsRef === events &&
+      cached.cleanTail &&
+      cached.omitKey === omitKey &&
+      events.length > cached.len &&
+      !skipAll
+    ) {
+      const delta = events.slice(cached.len)
+      const needsFull = delta.some((e) => isSessionCompactPoint(e) || e.type === 'system/prompt')
+      if (!needsFull) {
+        const deltaDerived = deriveMessagesInternal(delta, omit)
+        const nextBody = [...cached.body, ...deltaDerived.body]
+        this.derivedCache.set(id, {
+          eventsRef: events,
+          len: events.length,
+          lastSeq,
+          lastTs,
+          omitKey,
+          system: cached.system,
+          body: nextBody,
+          cleanTail: deltaDerived.cleanTail,
+        })
+        return buildOutput(cached.system, nextBody)
+      }
+    }
+
+    const full = deriveMessagesInternal(events, omit)
+    this.derivedCache.set(id, {
+      eventsRef: events,
+      len: events.length,
+      lastSeq,
+      lastTs,
+      omitKey,
+      system: full.system,
+      body: full.body,
+      cleanTail: full.cleanTail,
+    })
+    return buildOutput(full.system, full.body)
   }
 
   /** 供应商拒图后：从日志拿掉已贴图，下一轮 derive 不再带上，会话能继续打字。 */
@@ -1104,6 +1194,7 @@ export class SessionsService extends Service {
       }
     }
     if (dropped) {
+      this.evictDerivedCaches(id)
       this.setCache(id, record, estimateRecordBytes(record))
       await this.persist(record)
     }
@@ -1140,6 +1231,7 @@ export class SessionsService extends Service {
     const rebuilt = rebuildHealedEvents(record.events)
     if (!rebuilt) return false
     record.events = rebuilt
+    this.evictDerivedCaches(id)
     this.setCache(id, record, estimateRecordBytes(record))
     await this.saveRecord(record)
     return true
@@ -1149,7 +1241,23 @@ export class SessionsService extends Service {
   statInputComposition(id: string) {
     const record = this.cache.get(id)
     if (!record) throw new Error(`unknown session: ${id}`)
-    return statInputComposition(record.events)
+    const events = record.events
+    const last = events[events.length - 1]
+    const lastSeq = last?.seq ?? -1
+    const lastTs = last?.ts ?? 0
+    const cached = this.compCache.get(id)
+    if (
+      cached &&
+      cached.eventsRef === events &&
+      cached.len === events.length &&
+      cached.lastSeq === lastSeq &&
+      cached.lastTs === lastTs
+    ) {
+      return cached.value
+    }
+    const value = statInputComposition(events)
+    this.compCache.set(id, { eventsRef: events, len: events.length, lastSeq, lastTs, value })
+    return value
   }
 
   async fork(

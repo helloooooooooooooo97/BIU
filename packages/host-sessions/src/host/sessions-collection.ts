@@ -13,6 +13,26 @@ import { COMPACT_GUIDE, lastUsageBeforeCompact, retrieveHistory } from './sessio
 import { projectTrajectoryRows } from './trajectory-index.ts'
 import { GROK_COLORS, GROK_SHAPES, ensureSessionMascot, isSessionMascot, mascotFromSessionId } from './session-mascot.ts'
 import { currentSessionId } from './session-scope.ts'
+import {
+  currentAgentCallChain,
+  runWithAgentCallChain,
+  type AgentCallChain,
+} from '@biu/host-plugin-loader/data-dir'
+
+const DEFAULT_AGENT_MAX_HOPS = 6
+const DEFAULT_AGENT_SEND_TIMEOUT_MS = 120_000
+
+function agentMaxHops(): number {
+  const raw = Number(process.env.BIU_AGENT_MAX_HOPS)
+  return Number.isInteger(raw) && raw > 0 ? Math.min(raw, 32) : DEFAULT_AGENT_MAX_HOPS
+}
+
+function agentSendTimeoutMs(): number {
+  const raw = process.env.BIU_AGENT_SEND_TIMEOUT_MS
+  if (raw === undefined || raw === '') return DEFAULT_AGENT_SEND_TIMEOUT_MS
+  const n = Number(raw)
+  return Number.isFinite(n) && n >= 0 ? n : DEFAULT_AGENT_SEND_TIMEOUT_MS
+}
 
 type SessionRecordLike = {
   id: string
@@ -377,13 +397,47 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
           if (callerId && callerId === id) {
             throw new Error('cannot send message to self')
           }
+          const outerChain = currentAgentCallChain()
+          const baseChain = outerChain?.chain?.length
+            ? [...outerChain.chain]
+            : callerId
+              ? [callerId]
+              : []
+          if (baseChain.includes(id)) {
+            throw new Error(`检测到代理互发死循环（调用链：${[...baseChain, id].join(' → ')}），已拒绝发送`)
+          }
+          const maxHops = agentMaxHops()
+          if (baseChain.length > maxHops) {
+            throw new Error(`代理互发链长度已达上限（最多 ${maxHops} 跳），已拒绝继续转发`)
+          }
           await sessions.require?.(id)
           const wait = args?.wait !== false
           const sender: MessageSender | undefined = callerId ? { type: 'session', sessionId: callerId } : undefined
-          const turn = await sessions.sendMessage(id, text, { wait, ...(sender ? { sender } : {}) })
+          const nextChain: AgentCallChain = { chain: [...baseChain, id] }
+          const invoke = () =>
+            runWithAgentCallChain(nextChain, () =>
+              sessions.sendMessage!(id, text, { wait, ...(sender ? { sender } : {}) }),
+            )
           if (!wait) {
+            await invoke()
             return { ok: true, sessionId: id, queued: true, wait: false }
           }
+          const timeoutMs = agentSendTimeoutMs()
+          let timer: ReturnType<typeof setTimeout> | null = null
+          const turn =
+            timeoutMs > 0
+              ? await Promise.race([
+                  invoke().finally(() => {
+                    if (timer) clearTimeout(timer)
+                  }),
+                  new Promise<never>((_resolve, reject) => {
+                    timer = setTimeout(
+                      () => reject(new Error(`等待代理 ${id} 回复超时（>${Math.round(timeoutMs / 1000)}s），已中断等待`)),
+                      timeoutMs,
+                    )
+                  }),
+                ])
+              : await invoke()
           const rawText = String(turn?.text ?? '')
           const replyText = rawText.length > 4000 ? `${rawText.slice(0, 4000)}…` : rawText
           return {

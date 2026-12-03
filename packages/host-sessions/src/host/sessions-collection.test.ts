@@ -3,6 +3,11 @@ import assert from 'node:assert/strict'
 import type { SessionEvent } from '@biu/type-session'
 import { formatUserMessagesForTitle, lastUserMessages, sanitizeGeneratedTitle, sessionsCollection } from './sessions-collection.ts'
 import { runWithSession } from './session-scope.ts'
+import { runWithAgentCallChain } from '@biu/host-plugin-loader/data-dir'
+import { Context } from 'cordis'
+import * as sessionStore from '@biu/host-session-store'
+import * as sessionsPlugin from './index.ts'
+import { deriveMessages } from './index.ts'
 
 test('sessionsCollection maps summaries and writes title/tag without exposing shared pinned field', async () => {
   const calls: unknown[] = []
@@ -316,5 +321,123 @@ test('fork action clones an agent and only requires resource:read permission', a
   }
   assert.deepEqual(res, { ok: true, sessionId: 's1-copy', parentId: 's1', title: '代理的副本' })
   assert.deepEqual(forked, ['s1'])
+})
+
+test('send action detects A->B->A cycles, enforces hop limit, and times out stalled sends', async () => {
+  const prevHops = process.env.BIU_AGENT_MAX_HOPS
+  const prevTimeout = process.env.BIU_AGENT_SEND_TIMEOUT_MS
+  process.env.BIU_AGENT_MAX_HOPS = '2'
+  process.env.BIU_AGENT_SEND_TIMEOUT_MS = '40'
+  try {
+    let hangSend = false
+    const spec = sessionsCollection({
+      listSummaries: async () => [],
+      rename: async () => undefined,
+      patchConfig: async () => undefined,
+      delete: async () => true,
+      sendMessage: async () => {
+        if (hangSend) {
+          await new Promise(() => undefined)
+        }
+        return { text: 'ok', steps: [] }
+      },
+    })
+    const send = spec.actions?.find((item) => item.id === 'send')
+    assert.ok(send)
+
+    // Cycle A -> B -> A rejected
+    await assert.rejects(
+      async () =>
+        runWithSession('agent-b', () =>
+          runWithAgentCallChain({ chain: ['agent-a', 'agent-b'] }, () =>
+            send.run!('agent-a', { id: 'agent-a' }, { text: 'ping back' }),
+          ),
+        ),
+      /死循环/,
+    )
+
+    // Hop limit (BIU_AGENT_MAX_HOPS=2: chain already has 3 entries = 2 hops)
+    await assert.rejects(
+      async () =>
+        runWithSession('agent-c', () =>
+          runWithAgentCallChain({ chain: ['agent-a', 'agent-b', 'agent-c'] }, () =>
+            send.run!('agent-d', { id: 'agent-d' }, { text: 'too deep' }),
+          ),
+        ),
+      /上限/,
+    )
+
+    // Timeout on hanging wait:true send
+    hangSend = true
+    await assert.rejects(
+      async () =>
+        runWithSession('agent-a', () => send.run!('agent-b', { id: 'agent-b' }, { text: 'slow' })),
+      /超时/,
+    )
+  } finally {
+    if (prevHops === undefined) delete process.env.BIU_AGENT_MAX_HOPS
+    else process.env.BIU_AGENT_MAX_HOPS = prevHops
+    if (prevTimeout === undefined) delete process.env.BIU_AGENT_SEND_TIMEOUT_MS
+    else process.env.BIU_AGENT_SEND_TIMEOUT_MS = prevTimeout
+  }
+})
+
+test('SessionsService.deriveMessages incremental cache matches full deriveMessages across tool calls, partials, compact, and image drops', async () => {
+  const ctx = new Context()
+  await ctx.plugin(sessionStore, { driver: 'memory' })
+  await ctx.plugin(sessionsPlugin)
+  const created = await ctx.sessions.create()
+  const id = created.id
+
+  const checkEq = async () => {
+    const rec = await ctx.sessions.require(id)
+    const omit = rec.config?.skipLlmImages ? rec.events.map((e) => e.seq) : rec.config?.omitImageSeqs
+    assert.deepEqual(ctx.sessions.deriveMessages(id), deriveMessages(rec.events, omit))
+  }
+
+  await ctx.sessions.append(id, { type: 'system/prompt', text: 'sys-1' })
+  await checkEq()
+
+  await ctx.sessions.append(id, {
+    type: 'user/message',
+    text: 'hello',
+    kind: 'wake',
+    images: [{ url: 'data:image/png;base64,AAAA', name: 'a.png', mime: 'image/png' }],
+  })
+  await checkEq()
+
+  // Assistant with pending tool_calls (unclean tail)
+  await ctx.sessions.append(id, {
+    type: 'assistant/message',
+    text: 'calling tool',
+    tool_calls: [{ id: 'c1', name: 'echo', arguments: '{"x":1}' }],
+  })
+  await checkEq()
+
+  // Partial tool result, then final in-place merged tool result
+  await ctx.sessions.append(id, { type: 'tool/result', id: 'c1', name: 'echo', ok: true, detail: 'part', partial: true })
+  await checkEq()
+  await ctx.sessions.append(id, { type: 'tool/result', id: 'c1', name: 'echo', ok: true, detail: 'part-final' })
+  await checkEq()
+
+  // Next clean-tail incremental append (including transient assistant/chunk drop before assistant/message)
+  await ctx.sessions.append(id, { type: 'assistant/chunk', text: 'do' })
+  await ctx.sessions.append(id, { type: 'assistant/message', text: 'done' })
+  await checkEq()
+
+  // Drop user images invalidates cache cleanly
+  await ctx.sessions.dropUserImages(id)
+  await checkEq()
+
+  // Compact point invalidates incremental tail cleanly
+  await ctx.sessions.append(id, {
+    type: 'tool/call',
+    id: 'c2',
+    name: 'session_compact',
+    arguments: JSON.stringify({ summary: 'compacted summary' }),
+  })
+  await checkEq()
+  await ctx.sessions.append(id, { type: 'user/message', text: 'after compact', kind: 'wake' })
+  await checkEq()
 })
 

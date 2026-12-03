@@ -3,7 +3,13 @@ import type { LlmConfig } from '@biu/host-llm'
 import type { AgentHandle, AgentSendOptions, AgentTurn, ClaimedInput } from '@biu/types/agent-loop'
 import type { SessionGoal } from '@biu/type-session'
 import { currentSessionId } from '@biu/host-sessions/scope'
-import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
+import {
+  currentAccountId,
+  currentAgentCallChain,
+  currentRequestWorkspaceId,
+  runWithAgentCallChain,
+  type AgentCallChain,
+} from '@biu/host-plugin-loader/data-dir'
 import { getAccountPort, getChatPort, getObservabilityPort, type ObservabilityPort } from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import {
@@ -23,9 +29,11 @@ export type InboxRow = {
   text: string
 }
 
+type QueuedInput = ClaimedInput & { callChain?: AgentCallChain }
+
 interface LiveAgent {
   handle: AgentHandle
-  inbox: ClaimedInput[]
+  inbox: QueuedInput[]
   running?: Promise<void>
   abort: AbortController
   /** 上一回合还在收尾时又 resume / 入队：结束后立刻再 kick，避免 wake 停在 inbox 没人领 */
@@ -56,7 +64,7 @@ function maxLiveAgents(): number {
   return Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_MAX_LIVE_AGENTS
 }
 
-function pushInboxItem(live: LiveAgent, item: ClaimedInput) {
+function pushInboxItem(live: LiveAgent, item: QueuedInput) {
   const limit = maxInboxSize()
   if (live.inbox.length >= limit) {
     throw new Error(`agent inbox queue full (max ${limit})`)
@@ -311,7 +319,22 @@ export class AgentsService extends Service {
           continue
         }
         try {
-          last = await this.ctx.agentLoop.create(this.resolveLlm(id), id, live.abort.signal).run(claimed)
+          const inheritedChain =
+            (
+              [...claimed].reverse().find((item) => Boolean((item as QueuedInput).callChain)) as
+                | QueuedInput
+                | undefined
+            )?.callChain ?? null
+          const activeChain: AgentCallChain = inheritedChain
+            ? {
+                chain: inheritedChain.chain.includes(id)
+                  ? inheritedChain.chain
+                  : [...inheritedChain.chain, id],
+              }
+            : { chain: [id] }
+          last = await runWithAgentCallChain(activeChain, () =>
+            this.ctx.agentLoop.create(this.resolveLlm(id), id, live.abort.signal).run(claimed),
+          )
         } catch (error) {
           if (/cancelled|AbortError|aborted/i.test(String(error))) break
           throw error
@@ -382,6 +405,7 @@ export class AgentsService extends Service {
         }
         const extraTools = sanitizeExtraTools(opts?.extraTools)
         const wait = opts?.wait !== false
+        const activeCallChain = currentAgentCallChain()
         const entry = {
           text: trimmed || '（图片）',
           id: nextInboxId(),
@@ -389,6 +413,7 @@ export class AgentsService extends Service {
           ...(opts?.sender ? { sender: opts.sender } : {}),
           ...(images ? { images } : {}),
           ...(opts?.liveContext ? { liveContext: opts.liveContext } : {}),
+          ...(activeCallChain ? { callChain: activeCallChain } : {}),
         }
 
         // Cursor 同款：忙碌且已有 wake 排队时，再发送 → inject（并入该 wake 的下一回合）

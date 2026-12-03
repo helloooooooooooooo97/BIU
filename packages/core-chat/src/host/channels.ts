@@ -37,7 +37,7 @@ import {
 } from '../shared/channel-types.ts'
 import { channelsCollection } from './channels-collection.ts'
 import { ChannelAccessHelper } from './channel-access.ts'
-import { ChannelAgentRunner } from './channel-agent-runner.ts'
+import { ChannelAgentRunner, currentChannelRunContext } from './channel-agent-runner.ts'
 import { ChannelAttachmentStore } from './channel-attachments.ts'
 import { ChannelDbHandle, runInImmediateTransaction } from './channel-db.ts'
 import { createChannelLlmResolver, registerChannelHttpRoutes } from './channel-http-routes.ts'
@@ -45,6 +45,7 @@ import { ChannelMembersRepo } from './channel-members-repo.ts'
 import { ChannelMessagesRepo } from './channel-messages-repo.ts'
 import { ChannelSummariesRepo } from './channel-summaries-repo.ts'
 import {
+  MAX_CHANNEL_HANDOFF_HOPS,
   deriveForumPostTitle,
   isWorkspaceDefaultRow,
   normalizeAgentContextMode,
@@ -1305,11 +1306,15 @@ export class ChannelService {
 
     this.messages.notifyMentionedHumans(channel, message, mentions, channelHumans)
 
+    const activeRun = currentChannelRunContext()
+    const nextHopCount = activeRun ? activeRun.hopCount + 1 : 0
+    const nextVisited = activeRun ? new Set([...activeRun.visitedAgents, activeRun.agentId]) : new Set<string>()
     const triggeredRunIds: string[] = []
-    if (!input.suppressAgentTrigger) {
+    if (!input.suppressAgentTrigger && nextHopCount <= MAX_CHANNEL_HANDOFF_HOPS) {
       const effectiveThreadRootId = threadRootId || (channelKind === 'forum' ? message.id : '')
       for (const agentId of agentIds) {
         if (viaAgentId && agentId === viaAgentId) continue
+        if (nextVisited.has(agentId)) continue
         const runId = this.runner.enqueueAgentRun({
           channelId,
           workspaceId: channel.workspace_id,
@@ -1319,8 +1324,8 @@ export class ChannelService {
           ...(effectiveThreadRootId ? { threadRootId: effectiveThreadRootId } : {}),
           senderName: message.senderName,
           text: text || cleanPostTitle || attachments.map((a) => `[附件: ${a.name}]`).join(' '),
-          hopCount: 0,
-          visitedAgents: new Set(),
+          hopCount: nextHopCount,
+          visitedAgents: nextVisited,
         })
         if (runId) triggeredRunIds.push(runId)
       }
