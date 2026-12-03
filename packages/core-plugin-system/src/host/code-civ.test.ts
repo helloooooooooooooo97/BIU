@@ -934,18 +934,21 @@ test('5. Starter Preset (POST /api/code-civ/preset) & Lightweight Simplified Civ
     assert.ok(presetSnapshot.graph.edges.some((e) => e.kind === 'blocks'), 'expected blocking edge in starter preset')
     assert.ok(presetSnapshot.graph.nodes.some((n) => n.stage === 'blocked'), 'expected blocked work_item in starter preset')
 
-    // Place a real native BIU Agent unit at (0, 0) (auto-promoting (0,0) to land!)
+    // Place a real native BIU Agent unit at (0, 0) with personaId 'linus-torvalds' (auto-promoting (0,0) to land!)
     const unitRes = await callRoute(env.routes, 'POST /api/code-civ/units', {
       workspaceId: wsId,
-      body: { role: 'builder', coord: { q: 0, r: 0 } },
+      body: { role: 'builder', coord: { q: 0, r: 0 }, personaId: 'linus-torvalds' },
     })
     assert.equal(unitRes.status, 200)
     assert.equal(unitRes.body.ok, true)
     const createdAgentId = String(unitRes.body.agentId)
     assert.ok(createdAgentId, 'expected native BIU agentId')
+    const createdAgentRow = env.agents.rows.find((r) => r.id === createdAgentId)
+    assert.equal(createdAgentRow?.title, 'Linus Torvalds', 'expected native /agents record titled Linus Torvalds')
     const snapshot = unitRes.body.state as CivWorldSnapshot
     assert.equal(snapshot.units.length, 1, 'expected 1 placed native Agent unit')
     assert.equal(snapshot.units[0]?.agentId, createdAgentId)
+    assert.equal(snapshot.units[0]?.personaId, 'linus-torvalds')
     assert.deepEqual(snapshot.units[0]?.coord, { q: 0, r: 0 })
 
     // Build Simplified Civ VI 3D scene in Node without throwing

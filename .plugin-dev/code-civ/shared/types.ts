@@ -400,6 +400,8 @@ export type CivPlacedUnit = {
   agentId: string
   role: CivUnitRole
   coord: HexCoord
+  /** 可选：关联的 25 位伟人造型与 Prompt 基因 ID（如 'steve-jobs' / 'linus-torvalds'） */
+  personaId?: string
 }
 
 /** 1:1 职业 ↔ 建筑样式视觉母题映射 */
@@ -420,11 +422,11 @@ export const BUILDING_STYLE_ROLE: Record<BuildingStyleKey, CivUnitRole> = {
 }
 
 export const ROLE_MOTIF_COLOR: Record<CivUnitRole, { primary: string; light: string; glow: string }> = {
-  builder: { primary: '#2E629C', light: '#5B94D4', glow: '#78B0F0' },
-  fixer: { primary: '#A52D2A', light: '#D6504A', glow: '#F0706A' },
-  qa: { primary: '#C4963A', light: '#E8C466', glow: '#F5D882' },
-  scout: { primary: '#2F7A5B', light: '#4DA680', glow: '#6CC49D' },
-  chronicler: { primary: '#684592', light: '#936BC4', glow: '#B28AE3' },
+  builder: { primary: '#2E629C', light: '#3B82F6', glow: '#78B0F0' },
+  fixer: { primary: '#E06D53', light: '#EE866E', glow: '#F7A994' },
+  qa: { primary: '#2C557E', light: '#3BA676', glow: '#6CE0A4' },
+  scout: { primary: '#D7DDE2', light: '#E5BE5C', glow: '#F6DE8D' },
+  chronicler: { primary: '#684592', light: '#8B5CF6', glow: '#B28AE3' },
 }
 
 export type CivUnitBinding = {
@@ -598,6 +600,7 @@ export type CivUnit = {
   unitId: string
   role: CivUnitRole
   agentId?: string
+  personaId?: string
   title: string
   coord: HexCoord
   path: HexCoord[]
@@ -714,6 +717,7 @@ export type CivDeleteNodeRequest = {
 
 export type CivCreateUnitRequest = {
   role: CivUnitRole
+  personaId?: string
   title?: string
   coord: HexCoord
   /** 可选：复用已有 BIU Agent ID 而非新建 */

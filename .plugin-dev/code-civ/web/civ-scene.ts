@@ -8,6 +8,10 @@
  */
 
 import {
+  resolveGreatPerson,
+  type GreatPersonPropKind,
+} from '../shared/great-people.ts'
+import {
   BUILDING_STYLE_ROLE,
   CIV_UNIT_ROLE_META,
   DISTRICT_PALETTE,
@@ -671,68 +675,210 @@ function addBlockedMarker(batch: HexBatch, wx: number, y: number, wz: number, ti
   batch.box(wx + 0.08, py + 0.09, wz + 0.03, 0.09, 0.26, 0.10, '#F5EFE2')
 }
 
+function addRotatingGear(
+  batch: HexBatch,
+  cx: number,
+  cy: number,
+  cz: number,
+  radius: number,
+  angle: number,
+  color: string,
+): void {
+  batch.cyl(cx, cy, cz, radius * 0.78, 0.06, color, { shade: 0.35 })
+  batch.cyl(cx, cy + 0.05, cz, radius * 0.24, 0.05, '#594C3B', { shade: 0.3 })
+  for (let i = 0; i < 8; i++) {
+    const a = angle + (i * Math.PI) / 4
+    batch.box(
+      cx + Math.cos(a) * radius * 0.88,
+      cy + 0.008,
+      cz + Math.sin(a) * radius * 0.88,
+      radius * 0.28,
+      0.045,
+      radius * 0.22,
+      color,
+      { ry: -a, shade: 0.35 },
+    )
+  }
+}
+
+function addCourtyardTree(batch: HexBatch, x: number, y: number, z: number, scale = 1): void {
+  batch.cyl(x, y, z, 0.032 * scale, 0.14 * scale, '#6E4E35')
+  batch.sphere(x, y + 0.10 * scale, z, 0.11 * scale, '#4F7442')
+}
+
 function addCustomBuildingLandmark(
   batch: HexBatch,
   wx: number,
   wz: number,
   style: BuildingStyleKey,
   node: RdNode,
-  tile: CivHexTile,
+  _tile: CivHexTile,
   time: number,
 ): number {
-  const pal = DISTRICT_PALETTE[tile.districtColor ?? 'cobalt']
-  const styleRole = BUILDING_STYLE_ROLE[style]
-  const styleMotif = ROLE_MOTIF_COLOR[styleRole]
-  const roofMain =
-    node.kind === 'incident' && node.stage !== 'done'
-      ? '#B94038'
-      : node.kind === 'quality_gate' && node.gate?.passed === false
-        ? '#B94038'
-        : tile.districtColor
-          ? pal.roof
-          : styleMotif.primary
-  const roofSecondary = '#C36B46'
-  const isGold = node.stage === 'done'
-  let topY = 1.65
+  const isAlert =
+    (node.kind === 'incident' && node.stage !== 'done') ||
+    (node.kind === 'quality_gate' && node.gate?.passed === false) ||
+    node.stage === 'blocked'
+  // Lv.1 (backlog) -> Lv.2 (active/verifying) -> Lv.3 (done or progress >= 0.85)
+  const level =
+    node.stage === 'done' || node.progress >= 0.85
+      ? 3
+      : node.stage === 'active' || node.stage === 'verifying' || node.progress >= 0.25
+        ? 2
+        : 1
+  let topY = 1.85
 
-  if (style === 'workshop') {
-    // Timber & brick workshop with twin gabled sheds and tall kiln chimney
-    batch.box(wx, 0.0, wz, 1.56, 0.10, 1.24, '#CFC5B3')
-    batch.box(wx - 0.16, 0.10, wz + 0.04, 1.02, 0.56, 0.78, '#D7B996')
-    batch.gable(wx - 0.16, 0.66, wz + 0.04, 1.10, 0.38, 0.86, roofSecondary)
-    batch.box(wx + 0.44, 0.10, wz + 0.18, 0.46, 0.40, 0.50, '#E4D8C5')
-    batch.gable(wx + 0.44, 0.50, wz + 0.18, 0.52, 0.26, 0.56, roofMain)
-    // Tall brick chimney + brass cap
-    batch.cyl(wx + 0.42, 0.10, wz - 0.34, 0.14, 1.38, '#9A543E')
-    batch.cyl(wx + 0.42, 1.48, wz - 0.34, 0.17, 0.10, '#C89B49', { shade: 0.35 })
-    topY = 1.72
-  } else if (style === 'tower') {
-    // Tall stone observatory / spire tower with conical roof
-    batch.cyl(wx, 0.0, wz, 0.74, 0.14, '#CFC8BA')
-    batch.cyl(wx, 0.14, wz, 0.48, 1.26, '#EAE3D6')
-    batch.cyl(wx, 0.78, wz, 0.52, 0.10, '#D4CCB9')
-    batch.cyl(wx, 1.40, wz, 0.56, 0.14, '#DDD5C5')
-    batch.cone(wx, 1.54, wz, 0.54, 0.68, roofMain, { shade: 0.2 })
-    batch.cyl(wx, 2.20, wz, 0.045, 0.20, isGold ? '#E2BD5A' : '#CFA84E', { shade: 0.35 })
-    topY = 2.45
-  } else if (style === 'dome') {
-    // Classical rotunda pavilion with colonnade & layered dome
-    batch.cyl(wx, 0.0, wz, 0.92, 0.14, '#D2CBB9')
-    batch.cyl(wx, 0.14, wz, 0.72, 0.56, '#EFE9DD')
+  if (style === 'dome') {
+    // ── 1. 产品 · 灵感穹顶（Apple Park 飞船剧场） ───────────────────────────────
+    // 双层阶梯圆形白石广场 + 3 簇低模圆形绿植
+    batch.cyl(wx, 0.0, wz, 0.96, 0.09, '#DFD9CC')
+    batch.cyl(wx, 0.09, wz, 0.84, 0.08, '#ECE7DC')
+    for (let i = 0; i < 3; i++) {
+      const a = i * ((Math.PI * 2) / 3) + 0.55
+      addCourtyardTree(batch, wx + Math.cos(a) * 0.86, 0.09, wz + Math.sin(a) * 0.86, 0.85)
+    }
+    // 通透暖金玻璃中庭（0.4 Hz 轻柔呼吸）
+    const glowBreath = 0.20 + 0.08 * Math.sin(time * 0.4 * Math.PI * 2)
+    batch.cyl(wx, 0.17, wz, 0.48, level >= 2 ? 0.54 : 0.40, '#F5D98E', {
+      shade: 0.3,
+      emissive: glowBreath,
+    })
+    // 6 根极简银白承重立柱
     for (let i = 0; i < 6; i++) {
       const a = (i * Math.PI) / 3
-      batch.cyl(wx + Math.cos(a) * 0.76, 0.14, wz + Math.sin(a) * 0.76, 0.075, 0.56, '#F5F0E6')
+      batch.cyl(wx + Math.cos(a) * 0.68, 0.17, wz + Math.sin(a) * 0.68, 0.042, level >= 2 ? 0.56 : 0.42, '#D7DDE2', {
+        shade: 0.35,
+      })
     }
-    batch.cyl(wx, 0.70, wz, 0.80, 0.12, '#DFD7C8')
-    // Stepped dome approximation
-    batch.cyl(wx, 0.82, wz, 0.62, 0.24, roofMain, { shade: 0.25 })
-    batch.cyl(wx, 1.06, wz, 0.46, 0.20, roofMain, { shade: 0.25 })
-    batch.cone(wx, 1.26, wz, 0.32, 0.28, isGold ? '#E2BD5A' : '#D5AF54', { shade: 0.35 })
-    topY = 1.70
+    // 外挑银白环形屋檐 + 内圈发光灯槽
+    const roofY = level >= 2 ? 0.72 : 0.58
+    batch.cyl(wx, roofY, wz, 0.82, 0.10, '#E8ECEF', { shade: 0.36 })
+    batch.cyl(wx, roofY + 0.09, wz, 0.58, 0.05, '#F5DF9B', { shade: 0.3, emissive: 0.24 })
+    if (level >= 2) {
+      batch.cyl(wx, roofY + 0.13, wz, 0.68, 0.07, '#D7DDE2', { shade: 0.38 })
+    }
+    // 顶部悬浮金色八面灵感棱晶（上下漂浮 + 缓慢自转）
+    const prismBob = Math.sin(time * 1.8) * 0.08
+    const prismY = roofY + 0.44 + prismBob
+    const prismSpin = time * 0.85
+    batch.cone(wx, prismY, wz, 0.18, 0.26, '#E5BE5C', { ry: prismSpin, shade: 0.38, emissive: 0.28 })
+    batch.cone(wx, prismY, wz, 0.18, 0.26, '#CFA340', {
+      ry: prismSpin,
+      rx: Math.PI,
+      shade: 0.38,
+      emissive: 0.20,
+    })
+    topY = prismY + 0.36
   } else if (style === 'fortress') {
-    // Crenellated stone keep with 4 corner turrets
-    batch.box(wx, 0.0, wz, 1.44, 0.14, 1.44, '#C5BEB1')
-    batch.box(wx, 0.14, wz, 1.06, 0.72, 1.06, '#DDD6C9')
+    // ── 2. 设计 · 美学圣殿（卢浮宫水晶画室） ───────────────────────────────────
+    // 宽大浅灰石砌露台
+    batch.box(wx, 0.0, wz, 1.66, 0.10, 1.46, '#CFCBC2')
+    // 错层叠加纯白包豪斯悬挑主楼 + 偏置副楼 + 暖白落地窗带
+    batch.box(wx - 0.18, 0.10, wz - 0.16, 1.06, 0.54, 0.72, '#F5F2EB')
+    batch.box(wx - 0.18, 0.26, wz + 0.21, 0.88, 0.22, 0.04, '#FFF2CC', { emissive: 0.24 })
+    if (level >= 2) {
+      batch.box(wx + 0.18, 0.58, wz - 0.06, 0.92, 0.38, 0.56, '#FAF8F3')
+      batch.box(wx + 0.18, 0.68, wz + 0.23, 0.74, 0.16, 0.04, '#FFF2CC', { emissive: 0.26 })
+    }
+    // 庭院前广场发光斜角水晶金字塔（4 面 cone, ry=PI/4）
+    const crystalGlow = 0.24 + 0.08 * Math.sin(time * 1.6)
+    batch.cone(wx - 0.34, 0.10, wz + 0.38, 0.34, 0.46, '#D9EEF7', {
+      ry: Math.PI / 4,
+      shade: 0.38,
+      emissive: crystalGlow,
+    })
+    // 右前角红/黄/蓝三原色动态艺术风车雕塑
+    const scX = wx + 0.56
+    const scZ = wz + 0.42
+    batch.cyl(scX, 0.10, scZ, 0.032, 0.78, '#7A7E85', { shade: 0.35 })
+    const spin = time * 1.15
+    const primaries = ['#D94E45', '#E9C24A', '#3772B8'] as const
+    for (let i = 0; i < 3; i++) {
+      const a = spin + (i * Math.PI * 2) / 3
+      const bx = scX + Math.cos(a) * 0.17
+      const bz = scZ + Math.sin(a) * 0.17
+      batch.box(bx, 0.76 + (i - 1) * 0.06, bz, 0.20, 0.09, 0.05, primaries[i], {
+        ry: -a,
+        shade: 0.3,
+        emissive: 0.12,
+      })
+    }
+    topY = level >= 2 ? 1.38 : 1.12
+  } else if (style === 'workshop') {
+    // ── 3. 开发 · 黑客工坊（硅谷锻造厂） ───────────────────────────────────────
+    batch.box(wx, 0.0, wz, 1.64, 0.10, 1.36, '#B9B3A8')
+    // 陶红砖墙双坡主厂房
+    batch.box(wx - 0.14, 0.10, wz + 0.06, 1.06, 0.62, 0.84, '#B35C44')
+    batch.gable(wx - 0.14, 0.72, wz + 0.06, 1.14, 0.38, 0.92, '#454C56', { shade: 0.2 })
+    // 暖光厂房窗格
+    batch.box(wx - 0.14, 0.34, wz + 0.49, 0.72, 0.18, 0.04, '#F5CE7A', { emissive: 0.28 })
+    // 侧墙深岩灰散热机柜阵列 + 6 颗交替微亮青绿/琥珀状态指示灯
+    batch.box(wx + 0.50, 0.10, wz + 0.14, 0.38, 0.66, 0.68, '#3B424C', { shade: 0.25 })
+    for (let i = 0; i < 6; i++) {
+      const col = i % 2
+      const row = Math.floor(i / 2)
+      const blink = Math.sin(time * 3.8 + i * 1.15) > -0.15
+      batch.box(
+        wx + 0.70,
+        0.22 + row * 0.17,
+        wz - 0.04 + col * 0.26,
+        0.04,
+        0.065,
+        0.10,
+        i % 3 === 0 ? '#F2B84B' : '#42D392',
+        { emissive: blink ? 0.44 : 0.08 },
+      )
+    }
+    // 屋顶双咬合黄铜旋转齿轮（反向旋转）
+    if (level >= 2) {
+      addRotatingGear(batch, wx - 0.34, 0.94, wz - 0.10, 0.24, time * 1.35, '#D8AE4E')
+      addRotatingGear(batch, wx + 0.02, 0.94, wz + 0.08, 0.17, -time * 1.9 + 0.3, '#C79B3E')
+    }
+    // 高耸砖砌烟囱 + 3 颗缓慢上升消散白蒸汽球
+    const chX = wx + 0.46
+    const chZ = wz - 0.40
+    batch.cyl(chX, 0.10, chZ, 0.13, 1.38, '#9A543E')
+    batch.cyl(chX, 1.48, chZ, 0.16, 0.09, '#D8AE4E', { shade: 0.35 })
+    for (let i = 0; i < 3; i++) {
+      const life = (time * 0.48 + i / 3) % 1
+      const r = Math.sin(life * Math.PI) * 0.115
+      if (r > 0.02) {
+        batch.sphere(chX + Math.sin(life * 3 + i) * 0.08, 1.56 + life * 0.65, chZ - life * 0.10, r, '#F2EFE8')
+      }
+    }
+    topY = 1.92
+  } else if (style === 'tower') {
+    // ── 4. 测试 · 守望灯塔（阿波罗测控塔） ────────────────────────────────────
+    batch.hex(wx, 0.0, wz, 0.86, 0.16, '#C8C2B6')
+    batch.cyl(wx, 0.16, wz, 0.52, 0.66, '#E6E0D4')
+    batch.cyl(wx, 0.82, wz, 0.44, 0.64, '#2E5882', { shade: 0.25 })
+    // 正面垂直三色质量状态灯柱（通过翠绿 / 待检琥珀 / 告警红闪）
+    const statusColor = isAlert ? '#C83E35' : node.stage === 'done' || node.gate?.passed === true ? '#3BA676' : '#E5BE5C'
+    const statusPulse = isAlert ? 0.28 + 0.24 * Math.abs(Math.sin(time * 5.2)) : 0.34
+    batch.box(wx, 0.26, wz + 0.48, 0.11, 1.06, 0.08, statusColor, { emissive: statusPulse })
+    // 塔顶暖白玻璃观测舱
+    batch.cyl(wx, 1.46, wz, 0.54, 0.10, '#D7D1C4')
+    batch.cyl(wx, 1.56, wz, 0.36, 0.28, '#FFF0C4', { emissive: 0.30 })
+    batch.cyl(wx, 1.84, wz, 0.46, 0.08, '#2E5882', { shade: 0.3 })
+    // 360° 匀速巡扫双臂雷达天线 + 金色发光探头
+    const radarAng = time * 1.45
+    const rdx = Math.cos(radarAng)
+    const rdz = Math.sin(radarAng)
+    const radarRy = angleXZ(rdx, rdz)
+    batch.cyl(wx, 1.92, wz, 0.05, 0.22, '#D8DEE6', { shade: 0.35 })
+    batch.box(wx, 2.08, wz, 0.68, 0.06, 0.06, '#E2E7EE', { ry: radarRy, shade: 0.35 })
+    batch.box(wx + rdx * 0.28, 2.04, wz + rdz * 0.28, 0.08, 0.22, 0.34, '#E8EDF2', {
+      ry: radarRy,
+      rz: 0.22,
+      shade: 0.35,
+    })
+    batch.sphere(wx - rdx * 0.30, 2.07, wz - rdz * 0.30, 0.055, '#E5BE5C', { emissive: 0.44 })
+    topY = 2.42
+  } else {
+    // ── 5. 项目 · 战略指挥塔（编年史要塞） ────────────────────────────────────
+    batch.hex(wx, 0.0, wz, 0.94, 0.12, '#CFC8B9')
+    batch.box(wx, 0.12, wz, 1.02, 0.68, 1.02, '#EAE3D5')
+    // 四角对称皇紫尖顶角楼
     const corners: Array<[number, number]> = [
       [-0.50, -0.50],
       [0.50, -0.50],
@@ -740,22 +886,51 @@ function addCustomBuildingLandmark(
       [-0.50, 0.50],
     ]
     for (const [cx, cz] of corners) {
-      batch.cyl(wx + cx, 0.14, wz + cz, 0.21, 0.96, '#E6DFD2')
-      batch.cone(wx + cx, 1.10, wz + cz, 0.24, 0.32, roofMain)
+      batch.cyl(wx + cx, 0.12, wz + cz, 0.18, 0.88, '#E3DCD0')
+      batch.cone(wx + cx, 1.00, wz + cz, 0.22, 0.34, '#684592', { shade: 0.2 })
     }
-    // Central banner mast
-    batch.cyl(wx, 0.86, wz, 0.04, 0.74, '#6A4C32')
-    batch.box(wx + 0.22, 1.36, wz, 0.44, 0.24, 0.04, roofMain, { emissive: 0.12 })
-    topY = 1.76
-  } else {
-    // 'academy': Multi-hall classical academy cluster
-    batch.box(wx, 0.0, wz, 1.58, 0.10, 1.34, '#D8D1C2', { ry: 0.15 })
-    addClassicalHall(batch, wx - 0.30, 0.10, wz - 0.24, 0.86, 0.56, 0.58, roofMain, 0.22)
-    addClassicalHall(batch, wx + 0.38, 0.10, wz - 0.06, 0.72, 0.48, 0.52, roofSecondary, -0.42)
-    addClassicalHall(batch, wx - 0.04, 0.10, wz + 0.38, 0.68, 0.42, 0.46, roofMain, 0.08)
-    batch.cyl(wx + 0.06, 0.10, wz + 0.02, 0.07, 0.46, '#E8E2D6')
-    batch.cone(wx + 0.06, 0.56, wz + 0.02, 0.11, 0.20, '#D8B150', { shade: 0.35 })
-    topY = 1.72
+    // 殿前微缩发光全息沙盘桌
+    batch.box(wx, 0.12, wz + 0.66, 0.46, 0.16, 0.34, '#D6CFC1')
+    batch.hex(wx, 0.28, wz + 0.66, 0.16, 0.05, '#7DD3FC', {
+      emissive: 0.30 + 0.10 * Math.sin(time * 2.2),
+    })
+    // 顶层钟楼露台 + 双环交错金色天体浑天仪（缓慢交错自转）
+    batch.cyl(wx, 0.80, wz, 0.42, 0.28, '#EFE9DD')
+    const armY = 1.38
+    const a1 = time * 0.75
+    const a2 = -time * 1.05
+    for (let i = 0; i < 8; i++) {
+      const ang = a1 + (i * Math.PI) / 4
+      batch.box(
+        wx + Math.cos(ang) * 0.28,
+        armY + Math.sin(ang) * 0.22,
+        wz + Math.sin(ang) * 0.12,
+        0.13,
+        0.042,
+        0.042,
+        '#DFB958',
+        { ry: -ang, rz: 0.45, shade: 0.38, emissive: 0.14 },
+      )
+      const ang2 = a2 + (i * Math.PI) / 4
+      batch.box(
+        wx + Math.sin(ang2) * 0.14,
+        armY + Math.cos(ang2) * 0.22,
+        wz + Math.cos(ang2) * 0.26,
+        0.042,
+        0.042,
+        0.12,
+        '#F0CE6E',
+        { rx: ang2, shade: 0.38, emissive: 0.14 },
+      )
+    }
+    batch.sphere(wx, armY - 0.05, wz, 0.08, '#7DD3FC', { shade: 0.35, emissive: 0.34 })
+    // 侧塔紫金迎风大旗
+    batch.cyl(wx + 0.50, 1.32, wz - 0.50, 0.025, 0.46, '#8B6538')
+    batch.box(wx + 0.66, 1.56, wz - 0.50, 0.32, 0.18, 0.032, '#8B5CF6', {
+      ry: Math.sin(time * 3.2) * 0.14,
+      emissive: 0.16,
+    })
+    topY = 1.92
   }
 
   if (node.stage === 'blocked' || node.fused) {
@@ -1095,64 +1270,712 @@ function addWhiteDottedPath(batch: HexBatch, path: HexCoord[]): void {
   }
 }
 
-// ─── Sleek Civ-Style Tabletop Figurines (Tapered Organic Silhouette) ───────────
+// ─── Sleek Sculpted Great People Figurines & 25 Signature Props ────────────────
 
-type CharacterPalette = {
-  robe: string
-  tunic: string
-  trim: string
-  boots: string
-  hat: string
-  hatAccent: string
-  cape: string
+type GreatPersonPropContext = {
+  toWorld: (lx: number, ly: number, lz: number) => Vec3
+  leftHand: Vec3
+  rightHand: Vec3
+  yaw: number
+  rightArmSwing: number
+  toolPitch: number
+  accentColor: string
+  time: number
+  state: 'idle' | 'moving' | 'working'
 }
 
-const ROLE_PALETTES: Record<keyof typeof CIV_UNIT_ROLE_META, CharacterPalette> = {
-  builder: {
-    robe: '#274F7D',
-    tunic: '#356BA6',
-    trim: '#DFB658',
-    boots: '#463324',
-    hat: '#294E78',
-    hatAccent: '#E8C468',
-    cape: '#1E3E63',
-  },
-  fixer: {
-    robe: '#842220',
-    tunic: '#B2332F',
-    trim: '#DFB658',
-    boots: '#3B2820',
-    hat: '#76808C',
-    hatAccent: '#D93B34',
-    cape: '#7A1C1A',
-  },
-  qa: {
-    robe: '#9C7324',
-    tunic: '#C4963A',
-    trim: '#2D5985',
-    boots: '#463324',
-    hat: '#2B547E',
-    hatAccent: '#ECC86A',
-    cape: '#26496C',
-  },
-  scout: {
-    robe: '#256149',
-    tunic: '#328261',
-    trim: '#D3A852',
-    boots: '#473424',
-    hat: '#1E543E',
-    hatAccent: '#E7BF62',
-    cape: '#1F5640',
-  },
-  chronicler: {
-    robe: '#533577',
-    tunic: '#714A9E',
-    trim: '#E3BC5E',
-    boots: '#463327',
-    hat: '#462C66',
-    hatAccent: '#E8C366',
-    cape: '#482D69',
-  },
+function addGreatPersonProp(
+  batch: HexBatch,
+  prop: GreatPersonPropKind,
+  ctx: GreatPersonPropContext,
+): void {
+  const { toWorld, leftHand, rightHand, yaw, rightArmSwing, toolPitch, accentColor, time, state } = ctx
+  const sinY = Math.sin(yaw)
+  const cosY = Math.cos(yaw)
+  const activeEmissive = state === 'working' ? 0.38 : 0.24
+  const floatBob = Math.sin(time * 2.6) * 0.025
+
+  // Helper to offset along the angled right-hand tool axis
+  const alongTool = (dist: number): Vec3 => [
+    rightHand[0] + Math.sin(toolPitch) * dist * sinY,
+    rightHand[1] + Math.cos(toolPitch) * dist,
+    rightHand[2] + Math.sin(toolPitch) * dist * cosY,
+  ]
+
+  switch (prop) {
+    // ── 1. 产品 (Product) ─────────────────────────────────────────────────────
+    case 'iphone': {
+      // Sleek metallic初代 touch-phone prototype with glowing sky-blue screen
+      const p = alongTool(0.06)
+      batch.box(p[0], p[1] - 0.06, p[2], 0.092, 0.165, 0.022, '#D2D8DF', {
+        ry: yaw,
+        rx: toolPitch - Math.PI * 0.42,
+        shade: 0.36,
+      })
+      batch.box(p[0] + sinY * 0.012, p[1] - 0.052, p[2] + cosY * 0.012, 0.074, 0.128, 0.014, '#7CD4FF', {
+        ry: yaw,
+        rx: toolPitch - Math.PI * 0.42,
+        emissive: activeEmissive + 0.12,
+      })
+      batch.sphere(p[0] + sinY * 0.014, p[1] - 0.055, p[2] + cosY * 0.014, 0.010, '#22262C')
+      break
+    }
+
+    case 'wechat-bubbles': {
+      // Twin emerald & crisp white chat bubbles hovering gracefully by right hand
+      const b1 = toWorld(0.26, 0.64 + floatBob, 0.14)
+      const b2 = toWorld(0.36, 0.54 - floatBob * 0.6, 0.22)
+      batch.ellipsoid(b1[0], b1[1], b1[2], 0.115, 0.165, 0.065, '#3FB973', {
+        ry: yaw,
+        emissive: 0.24,
+      })
+      batch.cone(b1[0] - cosY * 0.06, b1[1] - 0.03, b1[2] + sinY * 0.06, 0.032, 0.06, '#3FB973', {
+        ry: yaw,
+        rx: Math.PI,
+        rz: 0.4,
+      })
+      // Two tiny white dots on main bubble
+      const d1 = toWorld(0.22, 0.71 + floatBob, 0.205)
+      const d2 = toWorld(0.30, 0.71 + floatBob, 0.205)
+      batch.sphere(d1[0], d1[1], d1[2], 0.016, '#F4FBF6', { emissive: 0.2 })
+      batch.sphere(d2[0], d2[1], d2[2], 0.016, '#F4FBF6', { emissive: 0.2 })
+      // Secondary pale-mint bubble
+      batch.ellipsoid(b2[0], b2[1], b2[2], 0.088, 0.128, 0.052, '#E6F7EC', {
+        ry: yaw,
+        emissive: 0.16,
+      })
+      break
+    }
+
+    case 'yc-badge': {
+      // Bright orange YC square badge with crisp white 'Y' monogram
+      const p = alongTool(0.14)
+      batch.cyl(rightHand[0], rightHand[1] - 0.04, rightHand[2], 0.014, 0.16, '#5A4A3A', {
+        ry: yaw,
+        rx: toolPitch * 0.35,
+      })
+      batch.box(p[0], p[1] - 0.02, p[2], 0.18, 0.18, 0.028, '#F26522', {
+        ry: yaw,
+        emissive: 0.24,
+      })
+      const front = (dx: number, dy: number): Vec3 => [
+        p[0] + dx * cosY + 0.016 * sinY,
+        p[1] + dy,
+        p[2] - dx * sinY + 0.016 * cosY,
+      ]
+      const stem = front(0, 0.018)
+      const leftArm = front(-0.028, 0.088)
+      const rightArm = front(0.028, 0.088)
+      batch.box(stem[0], stem[1], stem[2], 0.024, 0.072, 0.012, '#FFFFFF', { ry: yaw, emissive: 0.2 })
+      batch.box(leftArm[0], leftArm[1], leftArm[2], 0.022, 0.068, 0.012, '#FFFFFF', {
+        ry: yaw,
+        rz: 0.52,
+        emissive: 0.2,
+      })
+      batch.box(rightArm[0], rightArm[1], rightArm[2], 0.022, 0.068, 0.012, '#FFFFFF', {
+        ry: yaw,
+        rz: -0.52,
+        emissive: 0.2,
+      })
+      break
+    }
+
+    case 'risk-compass': {
+      // 4-dimensional Product Risk Compass (Value/Usability/Feasibility/Viability)
+      const c = toWorld(0.22, 0.52, 0.16)
+      batch.cyl(c[0], c[1], c[2], 0.125, 0.032, '#E5BE5C', { ry: yaw, shade: 0.36 })
+      batch.cyl(c[0], c[1] + 0.024, c[2], 0.102, 0.016, '#232B36', { ry: yaw })
+      const pipColors = ['#E5BE5C', '#4FC3F7', '#3BA676', '#E85C54'] as const
+      for (let i = 0; i < 4; i++) {
+        const a = (i * Math.PI) / 2
+        const px = c[0] + Math.cos(a) * 0.076
+        const pz = c[2] + Math.sin(a) * 0.076
+        batch.sphere(px, c[1] + 0.034, pz, 0.015, pipColors[i], { emissive: 0.3 })
+      }
+      const needleAng = yaw + Math.sin(time * 1.8) * 0.75
+      batch.box(c[0], c[1] + 0.042, c[2], 0.15, 0.012, 0.022, '#E85C54', {
+        ry: needleAng,
+        emissive: 0.26,
+      })
+      break
+    }
+
+    case 'airbnb-house': {
+      // Miniature coral-roofed cozy homestay cottage held on palm
+      const h = toWorld(0.24, 0.48, 0.15)
+      batch.box(h[0], h[1], h[2], 0.18, 0.024, 0.16, '#D9D2C5', { ry: yaw })
+      batch.box(h[0], h[1] + 0.024, h[2], 0.145, 0.115, 0.125, '#FAF6EE', { ry: yaw })
+      batch.gable(h[0], h[1] + 0.139, h[2], 0.17, 0.095, 0.145, '#FF5A5F', {
+        ry: yaw,
+        emissive: 0.18,
+      })
+      batch.box(h[0] + sinY * 0.064, h[1] + 0.055, h[2] + cosY * 0.064, 0.048, 0.048, 0.014, '#FFE28A', {
+        ry: yaw,
+        emissive: 0.36,
+      })
+      batch.box(h[0] + cosY * 0.045, h[1] + 0.17, h[2] - sinY * 0.045, 0.028, 0.065, 0.028, '#D94B50', {
+        ry: yaw,
+      })
+      break
+    }
+
+    // ── 2. 设计 (Design) ──────────────────────────────────────────────────────
+    case 'metal-tablet': {
+      // Anodized silver aluminum tablet in left hand + white precision stylus in right
+      batch.box(leftHand[0], leftHand[1] - 0.02, leftHand[2], 0.20, 0.15, 0.016, '#DCE2E8', {
+        ry: yaw + 0.22,
+        rx: 0.35,
+        shade: 0.38,
+      })
+      batch.box(leftHand[0] + sinY * 0.010, leftHand[1] - 0.008, leftHand[2] + cosY * 0.010, 0.172, 0.124, 0.012, '#F7FAFC', {
+        ry: yaw + 0.22,
+        rx: 0.35,
+        emissive: 0.18,
+      })
+      batch.cyl(rightHand[0], rightHand[1] - 0.02, rightHand[2], 0.011, 0.24, '#FFFFFF', {
+        ry: yaw,
+        rx: toolPitch,
+        shade: 0.3,
+        emissive: 0.12,
+      })
+      break
+    }
+
+    case 'braun-grid': {
+      // Dieter Rams minimalist Braun dial board (3 iconic colored knobs) + grid ruler
+      batch.box(leftHand[0], leftHand[1] - 0.04, leftHand[2], 0.17, 0.21, 0.032, '#EAE6DC', {
+        ry: yaw + 0.15,
+      })
+      const knobs: Array<[number, number, string]> = [
+        [-0.042, 0.08, '#D9534F'],
+        [0.0, 0.08, '#E6B84C'],
+        [0.042, 0.08, '#2C3036'],
+      ]
+      for (const [kx, ky, kcol] of knobs) {
+        const kp: Vec3 = [
+          leftHand[0] + kx * cosY + 0.022 * sinY,
+          leftHand[1] + ky,
+          leftHand[2] - kx * sinY + 0.022 * cosY,
+        ]
+        batch.sphere(kp[0], kp[1], kp[2], 0.017, kcol, { shade: 0.3 })
+      }
+      // Minimalist metallic T-square grid ruler in right hand
+      batch.box(rightHand[0], rightHand[1] - 0.04, rightHand[2], 0.034, 0.28, 0.014, '#C8CDD4', {
+        ry: yaw,
+        rx: toolPitch * 0.28,
+        shade: 0.36,
+      })
+      batch.box(rightHand[0], rightHand[1] + 0.22, rightHand[2], 0.14, 0.026, 0.018, '#B2B8C0', {
+        ry: yaw,
+        shade: 0.36,
+      })
+      break
+    }
+
+    case 'norman-door': {
+      // Miniature Norman Door beside feet + classic magnifying glass in right hand
+      const dBase = toWorld(-0.33, 0.03, 0.08)
+      batch.box(dBase[0], dBase[1], dBase[2], 0.24, 0.03, 0.12, '#CFC8BC', { ry: yaw })
+      batch.box(dBase[0], dBase[1] + 0.03, dBase[2], 0.21, 0.42, 0.04, '#E8E3D8', { ry: yaw })
+      batch.box(dBase[0], dBase[1] + 0.05, dBase[2], 0.15, 0.36, 0.052, '#3B79C4', { ry: yaw })
+      // Brass pull handle on right side of door
+      const handle = toWorld(-0.28, 0.20, 0.115)
+      batch.box(handle[0], handle[1], handle[2], 0.018, 0.095, 0.028, '#E5BE5C', { ry: yaw, shade: 0.35 })
+      // Magnifying glass in right hand
+      batch.cyl(rightHand[0], rightHand[1] - 0.02, rightHand[2], 0.014, 0.16, '#4B3626', {
+        ry: yaw,
+        rx: toolPitch,
+      })
+      const lens = alongTool(0.20)
+      batch.cyl(lens[0], lens[1] - 0.01, lens[2], 0.072, 0.022, '#E5BE5C', {
+        ry: yaw,
+        rx: toolPitch - Math.PI / 2,
+        shade: 0.36,
+      })
+      batch.sphere(lens[0], lens[1] - 0.025, lens[2], 0.054, '#BCE6FA', { emissive: 0.26 })
+      break
+    }
+
+    case 'figma-blocks': {
+      // 5-color Figma geometric emblem + multiplayer cursor pennant
+      const fColors = ['#F24E1E', '#FF7262', '#A259FF', '#1ABCFE', '#0ACF83'] as const
+      const fOffsets: Array<[number, number]> = [
+        [-0.032, 0.11],
+        [0.032, 0.11],
+        [-0.032, 0.055],
+        [0.032, 0.055],
+        [-0.032, 0.0],
+      ]
+      for (let i = 0; i < 5; i++) {
+        const [ox, oy] = fOffsets[i]!
+        const p = toWorld(-0.24 + ox, 0.54 + oy + floatBob, 0.16)
+        batch.sphere(p[0], p[1], p[2], 0.030, fColors[i]!, { emissive: 0.24 })
+      }
+      // Multiplayer collaboration cursor pointer in right hand
+      batch.cyl(rightHand[0], rightHand[1] - 0.06, rightHand[2], 0.013, 0.28, '#4A505C', {
+        ry: yaw,
+        rx: rightArmSwing * 0.25,
+      })
+      batch.cone(rightHand[0], rightHand[1] + 0.18, rightHand[2], 0.062, 0.145, '#A259FF', {
+        ry: yaw,
+        rz: -0.35,
+        emissive: 0.28,
+      })
+      break
+    }
+
+    case 'origami-cube': {
+      // Floating pure-white origami cube + minimalist black negative-space frame
+      const frame = toWorld(-0.23, 0.46, 0.14)
+      batch.box(frame[0], frame[1], frame[2], 0.21, 0.25, 0.022, '#1D1F23', { ry: yaw + 0.18 })
+      batch.box(frame[0] + sinY * 0.008, frame[1] + 0.024, frame[2] + cosY * 0.008, 0.165, 0.20, 0.020, '#FAF8F3', {
+        ry: yaw + 0.18,
+        emissive: 0.14,
+      })
+      const cube = toWorld(0.24, 0.62 + floatBob, 0.15)
+      batch.box(cube[0], cube[1], cube[2], 0.125, 0.125, 0.125, '#FAF8F4', {
+        ry: time * 0.85,
+        rx: 0.62,
+        rz: 0.55,
+        emissive: 0.16,
+      })
+      break
+    }
+
+    // ── 3. 开发 (Dev) ─────────────────────────────────────────────────────────
+    case 'tux-git': {
+      // Cute black-and-white Tux penguin beside Linus + red-gold Git branch fork in hand!
+      const waddle = Math.sin(time * 2.4) * 0.07
+      const tuxBase = toWorld(-0.35, 0.03, 0.10)
+      // Orange webbed feet
+      const lf = toWorld(-0.39, 0.03, 0.14)
+      const rf = toWorld(-0.31, 0.03, 0.14)
+      batch.ellipsoid(lf[0], lf[1], lf[2], 0.038, 0.032, 0.056, '#F28C28', { ry: yaw })
+      batch.ellipsoid(rf[0], rf[1], rf[2], 0.038, 0.032, 0.056, '#F28C28', { ry: yaw })
+      // Plump black penguin body + snowy-white belly
+      batch.ellipsoid(tuxBase[0], tuxBase[1] + 0.025, tuxBase[2], 0.115, 0.28, 0.108, '#1B1F26', {
+        ry: yaw,
+        rz: waddle,
+      })
+      const belly = toWorld(-0.35, 0.06, 0.142)
+      batch.ellipsoid(belly[0], belly[1], belly[2], 0.084, 0.21, 0.078, '#F8F9FA', {
+        ry: yaw,
+        rz: waddle,
+      })
+      // Cute black flippers
+      const lw = toWorld(-0.46, 0.12, 0.10)
+      const rw = toWorld(-0.24, 0.12, 0.10)
+      batch.ellipsoid(lw[0], lw[1], lw[2], 0.028, 0.14, 0.048, '#1B1F26', { ry: yaw, rz: 0.36 + waddle })
+      batch.ellipsoid(rw[0], rw[1], rw[2], 0.028, 0.14, 0.048, '#1B1F26', { ry: yaw, rz: -0.36 + waddle })
+      // Round black head + eyes + bright orange beak
+      const head = toWorld(-0.35, 0.275, 0.10)
+      batch.sphere(head[0], head[1], head[2], 0.086, '#1B1F26')
+      const eL = toWorld(-0.382, 0.355, 0.172)
+      const eR = toWorld(-0.318, 0.355, 0.172)
+      batch.sphere(eL[0], eL[1], eL[2], 0.021, '#FFFFFF')
+      batch.sphere(eR[0], eR[1], eR[2], 0.021, '#FFFFFF')
+      const pL = toWorld(-0.382, 0.360, 0.188)
+      const pR = toWorld(-0.318, 0.360, 0.188)
+      batch.sphere(pL[0], pL[1], pL[2], 0.010, '#14161A')
+      batch.sphere(pR[0], pR[1], pR[2], 0.010, '#14161A')
+      const beak = toWorld(-0.35, 0.335, 0.176)
+      batch.cone(beak[0], beak[1], beak[2], 0.032, 0.068, '#F28C28', {
+        ry: yaw,
+        rx: Math.PI / 2,
+      })
+
+      // Red-gold Git branch fork held in Linus's right hand
+      batch.cyl(rightHand[0], rightHand[1] - 0.06, rightHand[2], 0.018, 0.44, '#E5BE5C', {
+        ry: yaw,
+        rx: rightArmSwing * 0.24,
+        shade: 0.36,
+      })
+      // Main branch commit node + bottom root node
+      batch.sphere(rightHand[0], rightHand[1] + 0.02, rightHand[2], 0.038, '#F05032', { emissive: 0.34 })
+      batch.sphere(rightHand[0], rightHand[1] + 0.36, rightHand[2], 0.042, '#F05032', { emissive: 0.36 })
+      // Angled feature branch + golden-red tip node
+      const branchRoot: Vec3 = [rightHand[0], rightHand[1] + 0.14, rightHand[2]]
+      batch.cyl(branchRoot[0], branchRoot[1], branchRoot[2], 0.016, 0.24, '#F05032', {
+        ry: yaw,
+        rz: -0.58,
+        emissive: 0.22,
+      })
+      const branchTip: Vec3 = [
+        branchRoot[0] + Math.sin(0.58) * 0.23 * cosY,
+        branchRoot[1] + Math.cos(0.58) * 0.23,
+        branchRoot[2] - Math.sin(0.58) * 0.23 * sinY,
+      ]
+      batch.sphere(branchTip[0], branchTip[1] - 0.02, branchTip[2], 0.040, '#FFD466', {
+        shade: 0.35,
+        emissive: 0.38,
+      })
+      break
+    }
+
+    case 'cluster-cube': {
+      // Glowing 2x2x2 blue distributed cluster cube array hovering over palm
+      const c = toWorld(0.26, 0.62 + floatBob, 0.16)
+      const spin = time * 1.05
+      const step = 0.068
+      for (let ix = -1; ix <= 1; ix += 2) {
+        for (let iy = 0; iy <= 1; iy++) {
+          for (let iz = -1; iz <= 1; iz += 2) {
+            const rx = ix * step * 0.5
+            const rz = iz * step * 0.5
+            const wx = c[0] + rx * Math.cos(spin) - rz * Math.sin(spin)
+            const wz = c[2] + rx * Math.sin(spin) + rz * Math.cos(spin)
+            const lit = (ix + iy + iz + 4) % 2 === 0
+            batch.box(wx, c[1] + iy * step, wz, 0.052, 0.052, 0.052, lit ? '#5CC8FF' : '#2C62A4', {
+              ry: spin,
+              emissive: lit ? 0.36 : 0.16,
+            })
+          }
+        }
+      }
+      break
+    }
+
+    case 'unix-gopher': {
+      // Silver Unix pipe in right hand + cute sky-blue Go Gopher beside Ken
+      batch.cyl(rightHand[0], rightHand[1] - 0.08, rightHand[2], 0.032, 0.42, '#C8D0D9', {
+        ry: yaw,
+        rx: toolPitch * 0.35,
+        shade: 0.38,
+      })
+      batch.cyl(rightHand[0], rightHand[1] + 0.30, rightHand[2], 0.048, 0.038, '#E0E6ED', {
+        ry: yaw,
+        shade: 0.38,
+      })
+      batch.cyl(rightHand[0], rightHand[1] - 0.08, rightHand[2], 0.048, 0.038, '#E0E6ED', {
+        ry: yaw,
+        shade: 0.38,
+      })
+
+      // Cute Go Gopher companion
+      const g = toWorld(-0.34, 0.03, 0.11)
+      batch.ellipsoid(g[0], g[1], g[2], 0.105, 0.30, 0.098, '#4FC3F7', { ry: yaw })
+      // Cute round ears
+      const earL = toWorld(-0.42, 0.27, 0.10)
+      const earR = toWorld(-0.26, 0.27, 0.10)
+      batch.sphere(earL[0], earL[1], earL[2], 0.028, '#4FC3F7')
+      batch.sphere(earR[0], earR[1], earR[2], 0.028, '#4FC3F7')
+      // Big friendly white eyes + dark pupils
+      const geL = toWorld(-0.38, 0.22, 0.185)
+      const geR = toWorld(-0.30, 0.22, 0.185)
+      batch.sphere(geL[0], geL[1], geL[2], 0.028, '#FFFFFF')
+      batch.sphere(geR[0], geR[1], geR[2], 0.028, '#FFFFFF')
+      const gpL = toWorld(-0.38, 0.23, 0.208)
+      const gpR = toWorld(-0.30, 0.23, 0.208)
+      batch.sphere(gpL[0], gpL[1], gpL[2], 0.012, '#1A1E24')
+      batch.sphere(gpR[0], gpR[1], gpR[2], 0.012, '#1A1E24')
+      // Snout & tiny white buck teeth
+      const snout = toWorld(-0.34, 0.155, 0.196)
+      batch.ellipsoid(snout[0], snout[1], snout[2], 0.044, 0.044, 0.036, '#EFE2C8', { ry: yaw })
+      const teeth = toWorld(-0.34, 0.125, 0.204)
+      batch.box(teeth[0], teeth[1], teeth[2], 0.034, 0.032, 0.014, '#FFFFFF', { ry: yaw })
+      break
+    }
+
+    case 'vr-prism': {
+      // Hovering luminous 3D emerald wireframe-style octahedron prism
+      const p = toWorld(0.25, 0.64 + floatBob, 0.16)
+      const spin = time * 1.4
+      batch.cone(p[0], p[1], p[2], 0.105, 0.145, '#42D392', {
+        ry: spin,
+        shade: 0.35,
+        emissive: 0.36,
+      })
+      batch.cone(p[0], p[1], p[2], 0.105, 0.145, '#2CA872', {
+        ry: spin,
+        rx: Math.PI,
+        shade: 0.35,
+        emissive: 0.26,
+      })
+      batch.cyl(p[0], p[1] - 0.008, p[2], 0.125, 0.016, '#E5BE5C', {
+        ry: -spin,
+        shade: 0.38,
+        emissive: 0.28,
+      })
+      break
+    }
+
+    case 'neural-orb': {
+      // Luminous sapphire neural core orbited by glowing synaptic nodes
+      const c = toWorld(0.25, 0.64 + floatBob, 0.16)
+      batch.sphere(c[0], c[1] - 0.065, c[2], 0.072, '#78B0F0', { emissive: 0.36 })
+      for (let i = 0; i < 5; i++) {
+        const a = time * 1.35 + (i * Math.PI * 2) / 5
+        const ox = Math.cos(a) * 0.135
+        const oy = Math.sin(a * 1.5 + i) * 0.075
+        const oz = Math.sin(a) * 0.135
+        batch.sphere(c[0] + ox, c[1] + oy - 0.018, c[2] + oz, 0.022, i % 2 === 0 ? '#C4E4FF' : '#E5BE5C', {
+          emissive: 0.44,
+        })
+      }
+      break
+    }
+
+    // ── 4. 测试 (QA) ──────────────────────────────────────────────────────────
+    case 'tdd-light': {
+      // Red-Green-Blue TDD signal baton in right hand + green-check shield in left
+      const p = toWorld(0.24, 0.44, 0.14)
+      batch.box(p[0], p[1], p[2], 0.088, 0.26, 0.062, '#2B313B', { ry: yaw })
+      const phase = Math.floor(time * 1.4) % 3
+      const lights: Array<[number, string]> = [
+        [0.19, '#E04F47'],
+        [0.11, '#3BA676'],
+        [0.03, '#4B9CE2'],
+      ]
+      lights.forEach(([ly, col], idx) => {
+        batch.sphere(p[0] + sinY * 0.032, p[1] + ly, p[2] + cosY * 0.032, 0.026, col, {
+          emissive: phase === idx ? 0.52 : 0.18,
+        })
+      })
+      // Verification shield with emerald checkmark accent in left hand
+      batch.ellipsoid(leftHand[0], leftHand[1] - 0.11, leftHand[2], 0.095, 0.22, 0.032, '#2E5580', {
+        ry: yaw,
+      })
+      batch.box(leftHand[0] + sinY * 0.028, leftHand[1] - 0.02, leftHand[2] + cosY * 0.028, 0.095, 0.028, 0.018, '#3BA676', {
+        ry: yaw,
+        rz: 0.55,
+        emissive: 0.34,
+      })
+      break
+    }
+
+    case 'testing-octopus': {
+      // Cute red Testing Library Octopus companion beside Kent
+      const bob = Math.sin(time * 2.8) * 0.025
+      const o = toWorld(-0.34, 0.05 + bob, 0.12)
+      batch.ellipsoid(o[0], o[1] + 0.06, o[2], 0.125, 0.21, 0.125, '#E85C54', {
+        ry: yaw,
+        emissive: 0.16,
+      })
+      for (let i = 0; i < 6; i++) {
+        const a = yaw + (i * Math.PI) / 3
+        const tx = o[0] + Math.cos(a) * 0.115
+        const tz = o[2] + Math.sin(a) * 0.115
+        batch.ellipsoid(tx, o[1] + 0.01, tz, 0.036, 0.085, 0.048, '#D14740', {
+          ry: -a,
+          rz: 0.45,
+        })
+      }
+      const oeL = toWorld(-0.385, 0.18 + bob, 0.228)
+      const oeR = toWorld(-0.295, 0.18 + bob, 0.228)
+      batch.sphere(oeL[0], oeL[1], oeL[2], 0.025, '#FFFFFF')
+      batch.sphere(oeR[0], oeR[1], oeR[2], 0.025, '#FFFFFF')
+      const opL = toWorld(-0.385, 0.185 + bob, 0.248)
+      const opR = toWorld(-0.295, 0.185 + bob, 0.248)
+      batch.sphere(opL[0], opL[1], opL[2], 0.011, '#1A1C20')
+      batch.sphere(opR[0], opR[1], opR[2], 0.011, '#1A1C20')
+      break
+    }
+
+    case 'flamegraph': {
+      // Luminous orange-red stepped Flamegraph lightboard
+      const b = toWorld(0.24, 0.48, 0.15)
+      batch.box(b[0], b[1], b[2], 0.24, 0.22, 0.024, '#242930', { ry: yaw })
+      const tiers: Array<[number, number, string]> = [
+        [0.025, 0.20, '#D94436'],
+        [0.072, 0.16, '#F07832'],
+        [0.118, 0.115, '#F4B042'],
+        [0.164, 0.068, '#FFE07A'],
+      ]
+      for (const [ty, tw, col] of tiers) {
+        batch.box(b[0] + sinY * 0.014, b[1] + ty, b[2] + cosY * 0.014, tw, 0.038, 0.014, col, {
+          ry: yaw,
+          emissive: 0.34,
+        })
+      }
+      break
+    }
+
+    case 'honeycomb-probe': {
+      // Golden hexagonal honeycomb observability probe
+      batch.cyl(rightHand[0], rightHand[1] - 0.08, rightHand[2], 0.016, 0.40, '#4B3E5E', {
+        ry: yaw,
+        rx: rightArmSwing * 0.22,
+      })
+      const top: Vec3 = [rightHand[0], rightHand[1] + 0.32, rightHand[2]]
+      const pulse = 0.26 + 0.14 * Math.sin(time * 2.8)
+      batch.hex(top[0], top[1], top[2], 0.075, 0.045, '#E5BE5C', { ry: yaw, shade: 0.36, emissive: pulse })
+      batch.hex(top[0] + cosY * 0.085, top[1] + 0.055, top[2] - sinY * 0.085, 0.058, 0.040, '#F5D678', {
+        ry: yaw,
+        shade: 0.36,
+        emissive: pulse,
+      })
+      batch.hex(top[0] - cosY * 0.078, top[1] + 0.062, top[2] + sinY * 0.078, 0.054, 0.040, '#CFA340', {
+        ry: yaw,
+        shade: 0.36,
+        emissive: pulse,
+      })
+      break
+    }
+
+    case 'apollo-stack': {
+      // Iconic waist-high white Apollo code stack beside Margaret + gold Lunar Lander!
+      const st = toWorld(-0.34, 0.03, 0.06)
+      const stackTiers = 5
+      for (let i = 0; i < stackTiers; i++) {
+        const jitterX = (i % 2 === 0 ? 1 : -1) * 0.012
+        const jitterRy = yaw + (i % 2 === 0 ? 0.08 : -0.07)
+        const ty = st[1] + i * 0.13
+        batch.box(st[0] + jitterX * cosY, ty, st[2] - jitterX * sinY, 0.19, 0.115, 0.15, i % 2 === 0 ? '#F5F2EA' : '#EBE6DA', {
+          ry: jitterRy,
+        })
+        // Thin dark binder spine stripe
+        batch.box(st[0] + jitterX * cosY, ty + 0.045, st[2] - jitterX * sinY, 0.196, 0.018, 0.154, '#4B5B70', {
+          ry: jitterRy,
+        })
+      }
+
+      // Miniature gold Lunar Lander hovering gracefully above right hand
+      const lm = toWorld(0.26, 0.62 + floatBob, 0.14)
+      // Gold foil octagonal descent stage
+      batch.hex(lm[0], lm[1], lm[2], 0.095, 0.068, '#E5BE5C', { ry: time * 0.5, shade: 0.38, emissive: 0.24 })
+      // Silver-white ascent cabin
+      batch.box(lm[0], lm[1] + 0.068, lm[2], 0.105, 0.078, 0.095, '#E2E7EE', { ry: time * 0.5, shade: 0.35 })
+      // Tiny dark cockpit window
+      batch.box(lm[0] + sinY * 0.048, lm[1] + 0.095, lm[2] + cosY * 0.048, 0.045, 0.028, 0.014, '#243242', {
+        ry: yaw,
+      })
+      // 4 angled gold landing legs
+      for (let i = 0; i < 4; i++) {
+        const a = time * 0.5 + (i * Math.PI) / 2 + Math.PI / 4
+        batch.cyl(lm[0] + Math.cos(a) * 0.095, lm[1] - 0.055, lm[2] + Math.sin(a) * 0.095, 0.010, 0.095, '#CFA340', {
+          rx: Math.sin(a) * 0.42,
+          rz: -Math.cos(a) * 0.42,
+          shade: 0.35,
+        })
+      }
+      break
+    }
+
+    // ── 5. 项目 (Project) ─────────────────────────────────────────────────────
+    case 'kanban-timer': {
+      // 3-column colorful Kanban board in left hand + brass sprint timer in right
+      const kb = toWorld(-0.23, 0.46, 0.15)
+      batch.box(kb[0], kb[1], kb[2], 0.24, 0.20, 0.022, '#F2EFE6', { ry: yaw + 0.16 })
+      const colColors = ['#5B8EC9', '#E5BE5C', '#3BA676'] as const
+      for (let c = 0; c < 3; c++) {
+        const cx = (c - 1) * 0.068
+        for (let r = 0; r < 2; r++) {
+          const card: Vec3 = [
+            kb[0] + cx * cosY + 0.014 * sinY,
+            kb[1] + 0.045 + r * 0.072,
+            kb[2] - cx * sinY + 0.014 * cosY,
+          ]
+          batch.box(card[0], card[1], card[2], 0.048, 0.048, 0.012, colColors[c]!, {
+            ry: yaw + 0.16,
+            emissive: 0.16,
+          })
+        }
+      }
+      // Brass Sprint stopwatch in right hand
+      const tm = toWorld(0.24, 0.52, 0.15)
+      batch.cyl(tm[0], tm[1], tm[2], 0.088, 0.032, '#DFB958', { ry: yaw, rx: Math.PI / 2, shade: 0.36 })
+      batch.cyl(tm[0] + sinY * 0.016, tm[1], tm[2] + cosY * 0.016, 0.068, 0.022, '#FAF7EF', {
+        ry: yaw,
+        rx: Math.PI / 2,
+      })
+      batch.box(tm[0] + sinY * 0.028, tm[1], tm[2] + cosY * 0.028, 0.056, 0.014, 0.014, '#C83E35', {
+        ry: yaw,
+        rz: -time * 2.2,
+      })
+      break
+    }
+
+    case 'wip-valve': {
+      // Industrial pull-card slot board in left hand + red-gold WIP flow valve in right
+      const sb = toWorld(-0.23, 0.46, 0.15)
+      batch.box(sb[0], sb[1], sb[2], 0.20, 0.21, 0.024, '#324254', { ry: yaw + 0.16 })
+      for (let i = 0; i < 3; i++) {
+        batch.box(sb[0] + sinY * 0.014, sb[1] + 0.032 + i * 0.056, sb[2] + cosY * 0.014, 0.15, 0.032, 0.014, i === 1 ? '#E5BE5C' : '#F4EFE2', {
+          ry: yaw + 0.16,
+        })
+      }
+      // Circular red-gold WIP flow handwheel valve
+      const v = toWorld(0.25, 0.54, 0.16)
+      const spin = time * 1.1
+      batch.cyl(v[0], v[1], v[2], 0.095, 0.024, '#D9534F', { ry: yaw, rx: Math.PI / 2, shade: 0.3 })
+      batch.cyl(v[0], v[1], v[2], 0.032, 0.042, '#E5BE5C', { ry: yaw, rx: Math.PI / 2, shade: 0.36 })
+      batch.box(v[0], v[1], v[2], 0.165, 0.020, 0.026, '#E5BE5C', { ry: yaw, rz: spin, shade: 0.35 })
+      batch.box(v[0], v[1], v[2], 0.165, 0.020, 0.026, '#E5BE5C', {
+        ry: yaw,
+        rz: spin + Math.PI / 2,
+        shade: 0.35,
+      })
+      break
+    }
+
+    case 'hourglass-book': {
+      // Classical brass hourglass in right hand + crimson 'Mythical Man-Month' book in left
+      const hg = toWorld(0.24, 0.46, 0.15)
+      batch.cyl(hg[0], hg[1], hg[2], 0.072, 0.020, '#C89E48', { shade: 0.36 })
+      batch.cyl(hg[0], hg[1] + 0.21, hg[2], 0.072, 0.020, '#C89E48', { shade: 0.36 })
+      batch.cone(hg[0], hg[1] + 0.02, hg[2], 0.054, 0.098, '#F2D694', { emissive: 0.16 })
+      batch.cone(hg[0], hg[1] + 0.21, hg[2], 0.054, 0.098, '#E6C275', { rx: Math.PI, emissive: 0.16 })
+      // Crimson hardcover book in left hand
+      batch.box(leftHand[0], leftHand[1] - 0.028, leftHand[2], 0.17, 0.046, 0.135, '#B83A32', { ry: yaw })
+      batch.box(leftHand[0], leftHand[1] - 0.008, leftHand[2], 0.15, 0.024, 0.115, '#F5ECD6', { ry: yaw })
+      batch.box(leftHand[0] - cosY * 0.082, leftHand[1] - 0.028, leftHand[2] + sinY * 0.082, 0.016, 0.048, 0.138, '#E5BE5C', {
+        ry: yaw,
+        shade: 0.35,
+      })
+      break
+    }
+
+    case 'velocity-dial': {
+      // Engineering velocity dial in right hand + glowing node-topology plate in left
+      const d = toWorld(0.24, 0.52, 0.15)
+      batch.cyl(d[0], d[1], d[2], 0.105, 0.028, '#223044', { ry: yaw, rx: Math.PI / 2 })
+      batch.cyl(d[0] + sinY * 0.012, d[1], d[2] + cosY * 0.012, 0.084, 0.020, '#7DD3FC', {
+        ry: yaw,
+        rx: Math.PI / 2,
+        emissive: 0.28,
+      })
+      const sweep = -0.6 + Math.sin(time * 1.9) * 0.85
+      batch.box(d[0] + sinY * 0.026, d[1], d[2] + cosY * 0.026, 0.078, 0.016, 0.014, '#E5BE5C', {
+        ry: yaw,
+        rz: sweep,
+        emissive: 0.34,
+      })
+      // Mini topology plate in left hand
+      batch.box(leftHand[0], leftHand[1] - 0.02, leftHand[2], 0.16, 0.026, 0.13, '#2B3A4E', { ry: yaw })
+      batch.sphere(leftHand[0] - cosY * 0.04, leftHand[1] + 0.004, leftHand[2] + sinY * 0.04, 0.018, '#7DD3FC', {
+        emissive: 0.36,
+      })
+      batch.sphere(leftHand[0] + cosY * 0.04, leftHand[1] + 0.004, leftHand[2] - sinY * 0.04, 0.018, '#E5BE5C', {
+        emissive: 0.36,
+      })
+      break
+    }
+
+    case 'chronicle-quill': {
+      // Ivory-and-gold calligraphy quill in right hand + forest-green chronicle notebook & wax seal in left
+      batch.cone(rightHand[0], rightHand[1], rightHand[2], 0.026, 0.28, '#F7F3E8', {
+        ry: yaw,
+        rx: toolPitch,
+      })
+      batch.cone(rightHand[0], rightHand[1] - 0.03, rightHand[2], 0.014, 0.06, '#E5BE5C', {
+        ry: yaw,
+        rx: toolPitch + Math.PI,
+        shade: 0.36,
+      })
+      batch.box(leftHand[0], leftHand[1] - 0.028, leftHand[2], 0.18, 0.044, 0.14, '#2F644C', { ry: yaw })
+      batch.box(leftHand[0], leftHand[1] - 0.006, leftHand[2], 0.158, 0.022, 0.118, '#F5ECD6', { ry: yaw })
+      batch.cyl(leftHand[0] + cosY * 0.04, leftHand[1] + 0.014, leftHand[2] - sinY * 0.04, 0.024, 0.016, accentColor, {
+        shade: 0.35,
+      })
+      break
+    }
+
+    default: {
+      const _exhaustive: never = prop
+      void _exhaustive
+      break
+    }
+  }
 }
 
 function addAgentCharacter(
@@ -1167,9 +1990,11 @@ function addAgentCharacter(
     yaw: number
     time: number
     phaseOffset: number
+    personaId?: string
   },
 ): void {
-  const pal = ROLE_PALETTES[role]
+  const persona = resolveGreatPerson(opts.personaId, role)
+  const vis = persona.visual
   const cosY = Math.cos(opts.yaw)
   const sinY = Math.sin(opts.yaw)
 
@@ -1195,104 +2020,186 @@ function addAgentCharacter(
         : 0
   const bodyY = walkBounce + idleBreath
 
-  // 1. Thin antique-bronze figurine base + warm gold selection ring
+  // 1. Sleek tabletop plinth + accent ring + warm gold selection halo
   if (opts.selected) {
     batch.cyl(x, y + 0.008, z, 0.40, 0.026, '#ECC96E', { shade: 0.35, emissive: 0.36 })
   }
-  batch.cyl(x, y, z, 0.25, 0.028, '#5C4B3B', { shade: 0.25 })
-  batch.cyl(x, y + 0.024, z, 0.22, 0.012, '#8F785B', { shade: 0.3 })
+  batch.cyl(x, y, z, 0.25, 0.028, '#4E4337', { shade: 0.25 })
+  batch.cyl(x, y + 0.024, z, 0.22, 0.014, vis.accentColor, { shade: 0.34 })
 
-  // 2. Slender Striding Feet peeking beneath the flowing coat/robe
-  const drawFoot = (side: -1 | 1, swing: number) => {
-    const fz = Math.sin(swing) * 0.14
+  // 2. Sculpted Tapered Legs & Shoes (smooth non-LEGO organic silhouette)
+  const drawLeg = (side: -1 | 1, swing: number) => {
+    const hip = toWorld(side * 0.062, 0.41 + bodyY, 0)
+    const legLen = 0.35
+    const legPitch = Math.PI - swing * 0.62
+    batch.cyl(hip[0], hip[1], hip[2], 0.050, legLen, vis.pantsColor, {
+      ry: opts.yaw,
+      rx: legPitch,
+    })
+    const fz = Math.sin(swing * 0.62) * 0.16
     const fy = Math.max(0.032, 0.036 + Math.max(0, Math.sin(swing)) * 0.035)
-    const fp = toWorld(side * 0.062, fy, fz)
-    batch.ellipsoid(fp[0], fp[1], fp[2], 0.044, 0.072, 0.068, pal.boots, { ry: opts.yaw })
+    const fp = toWorld(side * 0.062, fy, fz + 0.018)
+    batch.ellipsoid(fp[0], fp[1], fp[2], 0.046, 0.064, 0.072, '#2B2725', { ry: opts.yaw })
   }
-  drawFoot(-1, stride)
-  drawFoot(1, -stride)
+  drawLeg(-1, stride)
+  drawLeg(1, -stride)
 
-  // 3. Sculpted Tapered Coat / Robe Silhouette (Monument Valley / Civ VI aesthetic — NO boxy LEGO torso!)
-  const skirtPos = toWorld(0, 0.06 + bodyY, 0)
-  // Flowing lower coat cone tapering gracefully up to the waist
-  batch.cone(skirtPos[0], skirtPos[1], skirtPos[2], 0.20, 0.56, pal.robe, {
+  // Smooth pelvis blend between legs & waist
+  const hipBlend = toWorld(0, 0.35 + bodyY, 0)
+  batch.ellipsoid(hipBlend[0], hipBlend[1], hipBlend[2], 0.122, 0.135, 0.096, vis.pantsColor, {
     ry: opts.yaw,
-    rx: torsoLean * 0.25,
-  })
-  // Soft contoured upper tunic (ellipsoid torso, not a flat cube!)
-  const chestPos = toWorld(0, 0.35 + bodyY, torsoLean * 0.04)
-  batch.ellipsoid(chestPos[0], chestPos[1], chestPos[2], 0.148, 0.39, 0.118, pal.tunic, {
-    ry: opts.yaw,
-    rx: torsoLean,
-  })
-  // Subtle woven waist sash & collar mantle
-  const sashPos = toWorld(0, 0.41 + bodyY, torsoLean * 0.03)
-  batch.cyl(sashPos[0], sashPos[1], sashPos[2], 0.128, 0.045, pal.trim, {
-    ry: opts.yaw,
-    rx: torsoLean,
-    shade: 0.3,
-  })
-  const mantlePos = toWorld(0, 0.64 + bodyY, torsoLean * 0.07)
-  batch.cone(mantlePos[0], mantlePos[1], mantlePos[2], 0.175, 0.15, pal.cape, {
-    ry: opts.yaw,
-    rx: torsoLean,
-  })
-  // Flowing back cloak draped gently behind shoulders
-  const cloakSway = opts.state === 'moving' ? 0.24 + Math.sin(walkCycle) * 0.06 : 0.12
-  const cloakTop = toWorld(0, 0.70 + bodyY, -0.065 + torsoLean * 0.06)
-  batch.cone(cloakTop[0], cloakTop[1], cloakTop[2], 0.14, 0.50, pal.cape, {
-    ry: opts.yaw,
-    rx: Math.PI + cloakSway,
   })
 
-  // 4. Sculpted Oval Head + Refined Classical Civ Headgear
-  const headBaseY = 0.75 + bodyY
+  // 3. Sculpted Tapered Upper Torso (ellipsoid silhouette — zero boxy LEGO chest!)
+  const chestPos = toWorld(0, 0.41 + bodyY, torsoLean * 0.04)
+  batch.ellipsoid(chestPos[0], chestPos[1], chestPos[2], 0.146, 0.41, 0.114, vis.topColor, {
+    ry: opts.yaw,
+    rx: torsoLean,
+  })
+  // Subtle waist belt + accent clasp
+  const beltPos = toWorld(0, 0.43 + bodyY, torsoLean * 0.03)
+  batch.cyl(beltPos[0], beltPos[1], beltPos[2], 0.120, 0.032, '#282522', {
+    ry: opts.yaw,
+    rx: torsoLean,
+  })
+  const claspPos = toWorld(0, 0.436 + bodyY, 0.114 + torsoLean * 0.03)
+  batch.box(claspPos[0], claspPos[1], claspPos[2], 0.046, 0.024, 0.016, vis.accentColor, {
+    ry: opts.yaw,
+    shade: 0.35,
+  })
+  // Refined collar & subtle chest accent badge
+  const collarPos = toWorld(0, 0.77 + bodyY, torsoLean * 0.08)
+  batch.cyl(collarPos[0], collarPos[1], collarPos[2], 0.066, 0.052, vis.topColor, {
+    ry: opts.yaw,
+    rx: torsoLean,
+  })
+  const lapelPos = toWorld(-0.056, 0.66 + bodyY, 0.108 + torsoLean * 0.07)
+  batch.sphere(lapelPos[0], lapelPos[1], lapelPos[2], 0.018, vis.accentColor, {
+    shade: 0.35,
+    emissive: 0.16,
+  })
+
+  // Hoodie draped back collar & drawstrings when hairStyle === 'hood'
+  if (vis.hairStyle === 'hood') {
+    const hoodBack = toWorld(0, 0.72 + bodyY, -0.075 + torsoLean * 0.08)
+    batch.ellipsoid(hoodBack[0], hoodBack[1], hoodBack[2], 0.145, 0.14, 0.115, vis.topColor, {
+      ry: opts.yaw,
+      rx: torsoLean,
+    })
+    for (const side of [-1, 1] as const) {
+      const ds = toWorld(side * 0.036, 0.63 + bodyY, 0.112 + torsoLean * 0.07)
+      batch.cyl(ds[0], ds[1], ds[2], 0.008, 0.12, '#ECE8DF', { ry: opts.yaw, rx: torsoLean })
+    }
+  }
+
+  // 4. Sculpted Oval Head, Hair, Glasses, Beard & Headgear (~1.26–1.30 total height)
+  const neckPos = toWorld(0, 0.79 + bodyY, torsoLean * 0.09)
+  batch.cyl(neckPos[0], neckPos[1], neckPos[2], 0.044, 0.065, '#E9C49E')
+
+  const headBaseY = 0.83 + bodyY
   const headPos = toWorld(0, headBaseY, torsoLean * 0.10)
-  batch.ellipsoid(headPos[0], headPos[1], headPos[2], 0.132, 0.28, 0.132, '#F0CCA8')
+  batch.ellipsoid(headPos[0], headPos[1], headPos[2], 0.126, 0.275, 0.126, '#F0CCA8')
 
-  // Subtle dark eyes (small, refined — not cartoonish)
-  for (const side of [-1, 1] as const) {
-    const eye = toWorld(side * 0.044, headBaseY + 0.135, 0.116 + torsoLean * 0.10)
-    batch.sphere(eye[0], eye[1], eye[2], 0.017, '#2A221D')
+  // Subtle dark eyes (skipped when covered by VR headset visor)
+  if (vis.hairStyle !== 'vr') {
+    for (const side of [-1, 1] as const) {
+      const eye = toWorld(side * 0.042, headBaseY + 0.135, 0.112 + torsoLean * 0.10)
+      batch.sphere(eye[0], eye[1], eye[2], 0.015, '#2A221D')
+    }
   }
 
-  // Classical Civilization Headgear per role (sleek & cohesive with the tabletop map)
-  const hatBaseY = headBaseY + 0.20
-  const hatPos = toWorld(0, hatBaseY, torsoLean * 0.10)
-  if (role === 'builder') {
-    // Master Architect's Renaissance velvet beret + antique-gold headband & plume
-    batch.cyl(hatPos[0], hatPos[1] - 0.005, hatPos[2], 0.145, 0.028, pal.trim, { shade: 0.35 })
-    batch.ellipsoid(hatPos[0], hatPos[1] + 0.012, hatPos[2], 0.178, 0.115, 0.168, pal.hat)
-    const pin = toWorld(0.11, hatBaseY + 0.055, 0.04 + torsoLean * 0.10)
-    batch.cone(pin[0], pin[1], pin[2], 0.028, 0.13, pal.hatAccent, { ry: opts.yaw, rz: -0.45, shade: 0.35 })
-  } else if (role === 'fixer') {
-    // Sleek steel-bronze crested legion helm + flowing crimson plume
-    batch.ellipsoid(hatPos[0], hatPos[1] - 0.015, hatPos[2], 0.148, 0.175, 0.152, pal.hat, { shade: 0.35 })
-    batch.cyl(hatPos[0], hatPos[1] + 0.01, hatPos[2], 0.152, 0.026, pal.trim, { shade: 0.35 })
-    const crest = toWorld(0, hatBaseY + 0.13, -0.02 + torsoLean * 0.10)
-    batch.ellipsoid(crest[0], crest[1], crest[2], 0.032, 0.12, 0.145, pal.hatAccent, { ry: opts.yaw })
-  } else if (role === 'qa') {
-    // Scholar-Inspector's navy peaked cap + golden laurel emblem
-    batch.ellipsoid(hatPos[0], hatPos[1], hatPos[2], 0.162, 0.11, 0.165, pal.hat)
-    const brim = toWorld(0, hatBaseY + 0.005, 0.08 + torsoLean * 0.10)
-    batch.ellipsoid(brim[0], brim[1], brim[2], 0.13, 0.026, 0.09, '#1C2A3A', { ry: opts.yaw })
-    const emblem = toWorld(0, hatBaseY + 0.042, 0.145 + torsoLean * 0.10)
-    batch.sphere(emblem[0], emblem[1], emblem[2], 0.022, pal.hatAccent, { shade: 0.35 })
-  } else if (role === 'scout') {
-    // Forest Ranger's tapered conical hood & brim + golden quill feather
-    batch.cyl(hatPos[0], hatPos[1], hatPos[2], 0.195, 0.024, pal.hat)
-    batch.cone(hatPos[0], hatPos[1] + 0.018, hatPos[2], 0.135, 0.25, pal.hat, { rx: -0.18, ry: opts.yaw })
-    const feather = toWorld(0.115, hatBaseY + 0.04, 0.02 + torsoLean * 0.10)
-    batch.cone(feather[0], feather[1], feather[2], 0.022, 0.16, pal.hatAccent, { ry: opts.yaw, rz: -0.42 })
-  } else {
-    // Chronicler's draped scholar hood & golden circlet
-    batch.ellipsoid(hatPos[0], hatPos[1] - 0.01, hatPos[2], 0.155, 0.15, 0.162, pal.hat)
-    batch.cyl(hatPos[0], hatPos[1] + 0.02, hatPos[2], 0.156, 0.024, pal.hatAccent, { shade: 0.35 })
-    const tail = toWorld(0, hatBaseY + 0.06, -0.11 + torsoLean * 0.10)
-    batch.cone(tail[0], tail[1], tail[2], 0.085, 0.16, pal.hat, { ry: opts.yaw, rx: -0.95 })
+  // Optional refined glasses
+  if (vis.glasses && vis.hairStyle !== 'vr') {
+    for (const side of [-1, 1] as const) {
+      const rim = toWorld(side * 0.046, headBaseY + 0.135, 0.120 + torsoLean * 0.10)
+      batch.cyl(rim[0], rim[1], rim[2], 0.030, 0.014, '#24272E', {
+        ry: opts.yaw,
+        rx: Math.PI / 2,
+        shade: 0.35,
+      })
+      const lens = toWorld(side * 0.046, headBaseY + 0.135, 0.124 + torsoLean * 0.10)
+      batch.cyl(lens[0], lens[1], lens[2], 0.022, 0.008, '#DCEBF7', {
+        ry: opts.yaw,
+        rx: Math.PI / 2,
+        emissive: 0.14,
+      })
+    }
+    const bridge = toWorld(0, headBaseY + 0.146, 0.122 + torsoLean * 0.10)
+    batch.box(bridge[0], bridge[1], bridge[2], 0.036, 0.010, 0.010, '#24272E', { ry: opts.yaw })
   }
 
-  // 5. Slender Tapered Arms + Elegant Handheld Role Instruments
+  // Optional sculpted beard (e.g. Ken Thompson)
+  if (vis.beard) {
+    const beard = toWorld(0, headBaseY - 0.012, 0.050 + torsoLean * 0.10)
+    batch.ellipsoid(beard[0], beard[1], beard[2], 0.112, 0.132, 0.095, vis.hairColor, {
+      ry: opts.yaw,
+    })
+    const stache = toWorld(0, headBaseY + 0.088, 0.116 + torsoLean * 0.10)
+    batch.ellipsoid(stache[0], stache[1], stache[2], 0.056, 0.028, 0.028, vis.hairColor, {
+      ry: opts.yaw,
+    })
+  }
+
+  // Sculpted hair / headgear per persona visual.hairStyle
+  const crownY = headBaseY + 0.148
+  if (vis.hairStyle === 'bald') {
+    // Sleek sculpted dome (Jony Ive) — subtle soft side shadow contour
+    const sideBack = toWorld(0, headBaseY + 0.12, -0.028 + torsoLean * 0.10)
+    batch.ellipsoid(sideBack[0], sideBack[1], sideBack[2], 0.124, 0.115, 0.108, '#E6C09A', {
+      ry: opts.yaw,
+    })
+  } else if (vis.hairStyle === 'short' || vis.hairStyle === 'hood') {
+    const hairCrown = toWorld(0, crownY, -0.016 + torsoLean * 0.10)
+    batch.ellipsoid(hairCrown[0], hairCrown[1], hairCrown[2], 0.132, 0.142, 0.132, vis.hairColor, {
+      ry: opts.yaw,
+    })
+    const hairBack = toWorld(0, headBaseY + 0.095, -0.048 + torsoLean * 0.10)
+    batch.ellipsoid(hairBack[0], hairBack[1], hairBack[2], 0.126, 0.145, 0.095, vis.hairColor, {
+      ry: opts.yaw,
+    })
+  } else if (vis.hairStyle === 'silver') {
+    // Distinguished swept-back silver hair
+    const hairCrown = toWorld(0, crownY - 0.004, -0.018 + torsoLean * 0.10)
+    batch.ellipsoid(hairCrown[0], hairCrown[1], hairCrown[2], 0.136, 0.152, 0.138, vis.hairColor, {
+      ry: opts.yaw,
+      shade: 0.15,
+    })
+    const hairBack = toWorld(0, headBaseY + 0.092, -0.052 + torsoLean * 0.10)
+    batch.ellipsoid(hairBack[0], hairBack[1], hairBack[2], 0.130, 0.150, 0.100, vis.hairColor, {
+      ry: opts.yaw,
+      shade: 0.15,
+    })
+  } else if (vis.hairStyle === 'cap') {
+    // Lean industrial workshop cap with visor brim & accent badge
+    const capDome = toWorld(0, headBaseY + 0.185, -0.006 + torsoLean * 0.10)
+    batch.ellipsoid(capDome[0], capDome[1], capDome[2], 0.142, 0.118, 0.145, vis.topColor, {
+      ry: opts.yaw,
+    })
+    const brim = toWorld(0, headBaseY + 0.195, 0.088 + torsoLean * 0.10)
+    batch.ellipsoid(brim[0], brim[1], brim[2], 0.122, 0.026, 0.092, '#1E2D40', { ry: opts.yaw })
+    const badge = toWorld(0, headBaseY + 0.228, 0.132 + torsoLean * 0.10)
+    batch.sphere(badge[0], badge[1], badge[2], 0.020, vis.accentColor, { shade: 0.35 })
+  } else if (vis.hairStyle === 'vr') {
+    // Short hair + futuristic VR headset visor with glowing accent strip
+    const hairCrown = toWorld(0, crownY, -0.016 + torsoLean * 0.10)
+    batch.ellipsoid(hairCrown[0], hairCrown[1], hairCrown[2], 0.132, 0.142, 0.132, vis.hairColor, {
+      ry: opts.yaw,
+    })
+    const strap = toWorld(0, headBaseY + 0.142, torsoLean * 0.10)
+    batch.cyl(strap[0], strap[1], strap[2], 0.134, 0.044, '#242830', { ry: opts.yaw })
+    const visor = toWorld(0, headBaseY + 0.122, 0.098 + torsoLean * 0.10)
+    batch.box(visor[0], visor[1], visor[2], 0.195, 0.088, 0.092, '#1E222A', {
+      ry: opts.yaw,
+      shade: 0.3,
+    })
+    const strip = toWorld(0, headBaseY + 0.152, 0.146 + torsoLean * 0.10)
+    batch.box(strip[0], strip[1], strip[2], 0.156, 0.024, 0.014, vis.accentColor, {
+      ry: opts.yaw,
+      emissive: 0.42,
+    })
+  }
+
+  // 5. Slender Tapered Arms + Signature Great Person Prop
   const rightArmSwing =
     opts.state === 'working'
       ? strike.armSwing
@@ -1307,85 +2214,32 @@ function addAgentCharacter(
         : -Math.sin(opts.time * 1.8 + opts.phaseOffset * 3) * 0.05
 
   const drawSlenderArm = (side: -1 | 1, swing: number): Vec3 => {
-    const sh = toWorld(side * 0.145, 0.66 + bodyY, torsoLean * 0.07)
-    const armLen = 0.24
+    const sh = toWorld(side * 0.144, 0.73 + bodyY, torsoLean * 0.07)
+    const armLen = 0.25
     const rx = Math.PI - swing
-    batch.cyl(sh[0], sh[1], sh[2], 0.036, armLen, pal.tunic, { ry: opts.yaw, rx })
+    batch.cyl(sh[0], sh[1], sh[2], 0.034, armLen, vis.topColor, { ry: opts.yaw, rx })
     const dy = -Math.cos(swing) * armLen
     const dz = Math.sin(swing) * armLen
     const handPos: Vec3 = [sh[0] + dz * sinY, sh[1] + dy, sh[2] + dz * cosY]
-    batch.sphere(handPos[0], handPos[1] - 0.034, handPos[2], 0.035, '#F0CCA8')
+    batch.sphere(handPos[0], handPos[1] - 0.032, handPos[2], 0.033, '#F0CCA8')
     return handPos
   }
 
   const leftHand = drawSlenderArm(-1, leftArmSwing)
   const rightHand = drawSlenderArm(1, rightArmSwing)
-
-  // Right-hand instrument (rotates smoothly with rightArmSwing)
   const toolPitch = Math.PI * 0.5 - rightArmSwing
-  if (role === 'builder') {
-    // Sleek brass-headed mason's mallet + parchment scroll in left hand
-    batch.cyl(rightHand[0], rightHand[1], rightHand[2], 0.018, 0.32, '#7A502C', { ry: opts.yaw, rx: toolPitch })
-    const headDist = 0.30
-    const hx = rightHand[0] + Math.sin(toolPitch) * headDist * sinY
-    const hy = rightHand[1] + Math.cos(toolPitch) * headDist
-    const hz = rightHand[2] + Math.sin(toolPitch) * headDist * cosY
-    batch.cyl(hx, hy - 0.04, hz, 0.048, 0.16, '#C8A04A', {
-      ry: opts.yaw,
-      rx: toolPitch - Math.PI / 2,
-      shade: 0.35,
-    })
-    batch.cyl(leftHand[0], leftHand[1] - 0.02, leftHand[2], 0.028, 0.21, '#EFE5CC', {
-      ry: opts.yaw,
-      rx: Math.PI / 3,
-      rz: 0.28,
-    })
-  } else if (role === 'fixer') {
-    // Tapered silver-steel sword
-    batch.cyl(rightHand[0], rightHand[1], rightHand[2], 0.016, 0.10, '#5C3B22', { ry: opts.yaw, rx: toolPitch })
-    const bladeDist = 0.10
-    const bx = rightHand[0] + Math.sin(toolPitch) * bladeDist * sinY
-    const by = rightHand[1] + Math.cos(toolPitch) * bladeDist
-    const bz = rightHand[2] + Math.sin(toolPitch) * bladeDist * cosY
-    batch.cone(bx, by, bz, 0.042, 0.40, '#CCD4DD', {
-      ry: opts.yaw,
-      rx: toolPitch,
-      shade: 0.4,
-      emissive: opts.state === 'working' ? 0.14 : 0.04,
-    })
-  } else if (role === 'qa') {
-    // Golden compass-staff + curved emblem shield
-    batch.cyl(rightHand[0], rightHand[1], rightHand[2], 0.016, 0.36, '#CFA348', {
-      ry: opts.yaw,
-      rx: toolPitch,
-      shade: 0.35,
-    })
-    const tipDist = 0.36
-    const tx = rightHand[0] + Math.sin(toolPitch) * tipDist * sinY
-    const ty = rightHand[1] + Math.cos(toolPitch) * tipDist
-    const tz = rightHand[2] + Math.sin(toolPitch) * tipDist * cosY
-    batch.sphere(tx, ty - 0.032, tz, 0.052, '#9AD4E8', { emissive: 0.24 })
-    batch.ellipsoid(leftHand[0], leftHand[1] - 0.10, leftHand[2], 0.09, 0.22, 0.032, '#2B547E', { ry: opts.yaw })
-    batch.ellipsoid(leftHand[0], leftHand[1] - 0.05, leftHand[2], 0.045, 0.11, 0.042, '#E8C466', {
-      ry: opts.yaw,
-      shade: 0.35,
-    })
-  } else if (role === 'scout') {
-    // Tall ranger staff with glowing warm amber lantern
-    batch.cyl(rightHand[0], rightHand[1] - 0.12, rightHand[2], 0.018, 0.62, '#6E4B2B', {
-      ry: opts.yaw,
-      rx: rightArmSwing * 0.22,
-    })
-    batch.sphere(rightHand[0], rightHand[1] + 0.46, rightHand[2], 0.052, '#F7D26B', { emissive: 0.45 })
-  } else {
-    // Chronicler: white quill + leather-bound chronicle
-    batch.cone(rightHand[0], rightHand[1], rightHand[2], 0.022, 0.24, '#F5F0E4', {
-      ry: opts.yaw,
-      rx: toolPitch,
-    })
-    batch.box(leftHand[0], leftHand[1] - 0.025, leftHand[2], 0.18, 0.038, 0.14, '#6E4226', { ry: opts.yaw })
-    batch.box(leftHand[0], leftHand[1] + 0.008, leftHand[2], 0.155, 0.02, 0.115, '#F5ECD6', { ry: opts.yaw })
-  }
+
+  addGreatPersonProp(batch, vis.prop, {
+    toWorld,
+    leftHand,
+    rightHand,
+    yaw: opts.yaw,
+    rightArmSwing,
+    toolPitch,
+    accentColor: vis.accentColor,
+    time: opts.time,
+    state: opts.state,
+  })
 }
 
 // ─── Dynamic Scene Builder ─────────────────────────────────────────────────────
@@ -1753,6 +2607,7 @@ export function buildCivDynamicScene(
       yaw,
       time: opts.time,
       phaseOffset: idx * 0.19,
+      personaId: unit.personaId,
     })
 
     const anchor: Vec3 = [ux, 1.56, uz]
