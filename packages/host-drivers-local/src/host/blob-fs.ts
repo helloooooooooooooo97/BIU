@@ -5,7 +5,6 @@ import { Service, type Context } from 'cordis'
 import {
   assetsRootPath,
   contentAddressHash,
-  hashedAssetName,
   hashedAssetRel,
   isHashedAssetName,
 } from '@biu/host-plugin-loader'
@@ -13,6 +12,21 @@ import type { BlobObjectMeta, BlobSignedTicket, BlobStorePort } from '@biu/host-
 
 const DEFAULT_ASSET_TICKET_TTL_MS = 15 * 60 * 1000
 const MAX_ASSET_TICKET_TTL_MS = 60 * 60 * 1000
+
+function toBufferView(data: Buffer | Uint8Array | string): Buffer {
+  if (typeof data === 'string') return Buffer.from(data, 'utf8')
+  if (Buffer.isBuffer(data)) return data
+  return Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+}
+
+function casAssetExtension(hint: string): string {
+  const file = basename(hint.replace(/\\/g, '/'))
+  const dot = file.lastIndexOf('.')
+  if (dot <= 0) return ''
+  const ext = file.slice(dot).toLowerCase()
+  if (!/^\.[a-z0-9]{1,12}$/.test(ext)) throw new Error('invalid asset')
+  return ext
+}
 
 function normalizeRelKey(key: string): string {
   const cleaned = String(key ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
@@ -59,15 +73,9 @@ export class LocalFsBlobDriver extends Service implements BlobStorePort {
       .digest('base64url')
   }
 
-  async put(
-    key: string,
-    data: Buffer | Uint8Array | string,
-    opts?: { contentType?: string; rootDir?: string },
-  ): Promise<BlobObjectMeta> {
-    const target = resolveInsideRoot(this.root(opts?.rootDir), key)
+  private async writeAtomic(target: string, buf: Buffer): Promise<void> {
     await mkdir(dirname(target), { recursive: true })
-    const buf = typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.from(data)
-    const tmp = `${target}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`
+    const tmp = `${target}.biu-tmp-${process.pid}-${randomBytes(6).toString('hex')}`
     try {
       await writeFile(tmp, buf)
       await rename(tmp, target)
@@ -75,6 +83,16 @@ export class LocalFsBlobDriver extends Service implements BlobStorePort {
       await unlink(tmp).catch(() => undefined)
       throw error
     }
+  }
+
+  async put(
+    key: string,
+    data: Buffer | Uint8Array | string,
+    opts?: { contentType?: string; rootDir?: string },
+  ): Promise<BlobObjectMeta> {
+    const target = resolveInsideRoot(this.root(opts?.rootDir), key)
+    const buf = toBufferView(data)
+    await this.writeAtomic(target, buf)
     return {
       key: normalizeRelKey(key),
       size: buf.length,
@@ -138,6 +156,7 @@ export class LocalFsBlobDriver extends Service implements BlobStorePort {
         if (entry.isDirectory()) {
           await walk(full)
         } else if (entry.isFile()) {
+          if (entry.name.includes('.biu-tmp-')) continue
           const rel = relative(base, full).replace(/\\/g, '/')
           if (!normalizedPrefix || rel.startsWith(normalizedPrefix)) {
             results.push(rel)
@@ -154,7 +173,7 @@ export class LocalFsBlobDriver extends Service implements BlobStorePort {
     data: Buffer | Uint8Array,
     opts?: { ext?: string; hint?: string; rootDir?: string },
   ): Promise<{ hash: string; name: string; size: number }> {
-    const buf = Buffer.from(data)
+    const buf = toBufferView(data)
     const hash = contentAddressHash(buf)
     let hint: string
     if (opts?.hint) {
@@ -165,11 +184,12 @@ export class LocalFsBlobDriver extends Service implements BlobStorePort {
     } else {
       hint = 'blob'
     }
-    const name = hashedAssetName(buf, hint)
+    const name = `${hash}${casAssetExtension(hint)}`
     const relKey = hashedAssetRel(name).replace(/\\/g, '/')
     const existing = await this.head(relKey, { rootDir: opts?.rootDir })
     if (!existing) {
-      await this.put(relKey, buf, { rootDir: opts?.rootDir })
+      const target = resolveInsideRoot(this.root(opts?.rootDir), relKey)
+      await this.writeAtomic(target, buf)
     }
     return { hash, name, size: buf.length }
   }
