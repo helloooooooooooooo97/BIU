@@ -296,6 +296,34 @@ export function forgetListCache(path: string) {
   forgetDerivedOverviewCache(path)
 }
 
+export function clearListCache() {
+  listCache.clear()
+  idbDeletePrefix('list', '/')
+}
+
+export function peekListCacheRecord(collectionPath: string, recordId: string): DbRecord | undefined {
+  const prefix = `${collectionPath}\0`
+  for (const [key, snap] of listCache.entries()) {
+    if (key !== collectionPath && !key.startsWith(prefix)) continue
+    const hit = snap.items.find((row) => String(row.id) === recordId)
+    if (hit) return hit
+    if (snap.groupBuckets?.length) {
+      for (const bucket of snap.groupBuckets) {
+        const groupedHit = bucket.rows.find((row) => String(row.id) === recordId)
+        if (groupedHit) return groupedHit
+      }
+    }
+  }
+  return undefined
+}
+
+function patchChangesRow(row: DbRecord, patch: Record<string, unknown>): boolean {
+  for (const [k, v] of Object.entries(patch)) {
+    if (!Object.is(row[k], v)) return true
+  }
+  return false
+}
+
 /**
  * 收到服务端 SSE 增量补丁时，直接原地更新内存与 IndexedDB 列表快照，避免整表缓存被粗暴清空。
  * 若某个缓存快照按改动字段分组（如改了 status 而该视图按 status 分组），则精准失效该单条视图缓存。
@@ -309,11 +337,13 @@ export function applyDeltaToListCache(delta: FsdbRecordDelta): boolean {
       if (snap.groupBy && delta.patch && Object.prototype.hasOwnProperty.call(delta.patch, snap.groupBy)) {
         listCache.delete(key)
         idbDeletePrefix('list', key)
+        touched = true
         continue
       }
       let snapChanged = false
       const nextItems = snap.items.map((row) => {
         if (String(row.id) !== delta.recordId) return row
+        if (!patchChangesRow(row, delta.patch)) return row
         snapChanged = true
         return { ...row, ...delta.patch }
       })
@@ -324,6 +354,7 @@ export function applyDeltaToListCache(delta: FsdbRecordDelta): boolean {
           let rowChanged = false
           const rows = bucket.rows.map((row) => {
             if (String(row.id) !== delta.recordId) return row
+            if (!patchChangesRow(row, delta.patch)) return row
             rowChanged = true
             return { ...row, ...delta.patch }
           })

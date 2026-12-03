@@ -12,7 +12,8 @@ export type EntityStoreState = {
 function normalizePath(path: string): string {
   const trimmed = String(path ?? '').trim()
   if (!trimmed) return ''
-  return trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+  const withSlash = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+  return withSlash.replace(/\/+$/, '')
 }
 
 export function entityKey(collectionPath: string, recordId: string): string {
@@ -125,6 +126,31 @@ export function removeEntity(path: string) {
   useEntityStore.setState({
     byPath: nextByPath,
     order: prev.order.filter((item) => item !== key),
+  })
+}
+
+export function removeEntities(paths: string[]) {
+  if (!paths.length) return
+  const gone = new Set<string>()
+  for (const path of paths) {
+    const key = normalizePath(path)
+    if (key) gone.add(key)
+  }
+  if (!gone.size) return
+  const prev = useEntityStore.getState()
+  let changed = false
+  for (const key of gone) {
+    if (key in prev.byPath) {
+      changed = true
+      break
+    }
+  }
+  if (!changed) return
+  const nextByPath = { ...prev.byPath }
+  for (const key of gone) delete nextByPath[key]
+  useEntityStore.setState({
+    byPath: nextByPath,
+    order: prev.order.filter((item) => !gone.has(item)),
   })
 }
 

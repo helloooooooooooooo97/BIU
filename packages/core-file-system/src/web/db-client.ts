@@ -93,8 +93,14 @@ export function peekStatCache<T>(path: string): T | null {
 export function invalidateStatCache(path?: string) {
   statCacheGen += 1
   if (path) {
+    const trimmed = path.trim()
+    const normalized = trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed
     statCache.delete(path)
     statInflight.delete(path)
+    if (normalized && normalized !== path) {
+      statCache.delete(normalized)
+      statInflight.delete(normalized)
+    }
   } else {
     statCache.clear()
     statInflight.clear()

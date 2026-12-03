@@ -21,7 +21,6 @@ import {
 import { matchListFilterRecord, seedRecordFromViewFilters, type FilterGroup } from '../query-logic.ts'
 import type { BrowserDialogState } from './browser-dialogs.tsx'
 import {
-  forgetListCache,
   overlayListedRow,
   publishDeletedRowsToTrash,
   publishListedMutation,
@@ -30,8 +29,8 @@ import {
 import { createdRowGroupKey, placeCreatedRow } from './group-insert.ts'
 import { setViaDataCrumbs } from './data-chrome.ts'
 import { PAGES_COLLECTION_PATH, TRASH_COLLECTION_PATH } from './database-path.ts'
-import { HttpError, invalidateListReads, readJson } from './db-client.ts'
-import { invalidatePrefetchedRecord, patchPrefetchedRecord } from './record-prefetch.ts'
+import { HttpError, readJson } from './db-client.ts'
+import { invalidateCollection, patchRecord, removeRecords, upsertRecords } from './record-repository.ts'
 import {
   parentFieldKey,
   parseTagFlatColumnKey,
@@ -313,7 +312,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
             const mergeTime = (item: DbRecord) => (item.id === row.id ? { ...item, updatedAt: stamp } : item)
             mapListedRecords(mergeTime)
             setDetailRow((prev) => (prev?.id === row.id ? mergeTime(prev) : prev))
-            publishListedMutation({ path: dataPath, op: 'patch', row: { id: row.id, updatedAt: stamp }, groupBy })
+            patchRecord(`${dataPath}/${row.id}`, { updatedAt: stamp }, { groupBy, publish: true })
             announceListChange(true, path)
           } catch (error) {
             if (!(error instanceof HttpError) || error.status !== 409) throw error
@@ -401,7 +400,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
             async () => initialRow,
             async (patch) => {
               if (dataPathRef.current === dataPath) {
-                patchPrefetchedRecord(path, patch)
+                patchRecord(path, patch, { groupBy: groupByRef.current, invalidateReads: false })
                 mapListedRecords((item) => (item.id === row.id ? overlayListedRow(item, { ...item, ...patch }) : item))
                 setDetailRow((prev) => (prev?.id === row.id ? overlayListedRow(prev, { ...prev, ...patch }) : prev))
               }
@@ -412,7 +411,6 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
               })
               const next = data.value
               if (!next) throw new Error('保存失败：服务端没有返回记录')
-              patchPrefetchedRecord(path, next)
               if (dataPathRef.current === dataPath) {
                 const displayed = next.id === row.id ? next : overlayListedRow(row, { ...next, id: row.id })
                 const merge = (item: DbRecord) => (item.id === row.id ? overlayListedRow(item, displayed) : item)
@@ -426,12 +424,11 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
                 releasePending()
                 const protectedDisplay = applyPendingDetailPatches(displayed)
                 setDetailRow((prev) => (prev?.id === row.id ? overlayListedRow(prev, protectedDisplay) : prev))
-                publishListedMutation({ path: dataPath, op: 'patch', row: displayed, groupBy: groupByRef.current })
+                patchRecord(path, displayed, { groupBy: groupByRef.current, publish: true })
                 announceListChange(stillMatches, path)
                 quietUntil.current = Date.now() + 800
               } else {
-                forgetListCache(dataPath)
-                invalidateListReads()
+                invalidateCollection(dataPath)
               }
               return next
             },
@@ -444,6 +441,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
       if (dataPathRef.current !== dataPath) return
       if (beforeRow) {
         const revert = beforeRow
+        patchRecord(`${dataPath}/${row.id}`, revert, { groupBy: groupByRef.current })
         mapListedRecords((item) => (item.id === row.id ? revert : item))
         setDetailRow((prev) => (prev?.id === row.id ? revert : prev))
       }
@@ -524,6 +522,8 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
         }))
         void loadTreeKids(parentId, true)
       }
+      upsertRecords(dataPath, [value])
+      if (targetPath !== dataPath) upsertRecords(targetPath, [created])
       publishListedMutation({
         path: dataPath,
         op: 'create',
@@ -643,8 +643,10 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
     // 0ms 乐观删除：点击删除立即关闭详情并移出当前行，失败时自动回滚刷新
     if (!embed) onCloseRecord?.()
     dropListedRecords([String(row.id)])
-    invalidatePrefetchedRecord(`${target.path}/${target.id}`)
-    invalidatePrefetchedRecord(`${dataPath}/${row.id}`)
+    removeRecords(dataPath, [String(row.id)])
+    if (target.path !== dataPath || target.id !== String(row.id)) {
+      removeRecords(target.path, [target.id])
+    }
     try {
       let res: { path?: string; ids?: string[] } | undefined
       if (dataPath === TRASH_COLLECTION_PATH) {
@@ -671,13 +673,12 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
         ]),
       ]
       if (dropIds.length > 1) dropListedRecords(dropIds)
-      publishListedMutation({
-        path: dataPath,
-        op: 'remove',
-        ids: dropIds,
+      removeRecords(dataPath, dropIds, {
+        publish: true,
         viewId: activeViewIdRef.current,
         total: totalRef.current,
       })
+      if (returnedPath !== dataPath) removeRecords(returnedPath, returnedSourceIds)
       if (dataPath !== TRASH_COLLECTION_PATH) {
         const deletedRows = returnedSourceIds.map((id) => {
           const hit = rowsById.get(dataPath === target.path ? id : trashRecordId(target.path, id))
@@ -703,7 +704,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
     if (!embed && detailId && initialGone.has(String(detailId))) onCloseRecord?.()
     setPickedIds([])
     dropListedRecords(ids)
-    for (const id of ids) invalidatePrefetchedRecord(`${dataPath}/${id}`)
+    removeRecords(dataPath, ids)
     try {
       const extraDropIds = new Set<string>(ids.map(String))
       const deletedByTable = new Map<string, Set<string>>()
@@ -726,10 +727,12 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
         for (const id of ids) {
           const row = rowsById.get(String(id))
           const target = sourceDeleteTarget(row ?? { id })
-          invalidatePrefetchedRecord(`${target.path}/${target.id}`)
           const bucket = groupedTargets.get(target.path) ?? []
           bucket.push(target.id)
           groupedTargets.set(target.path, bucket)
+        }
+        for (const [path, sourceIds] of groupedTargets) {
+          if (path !== dataPath) removeRecords(path, sourceIds)
         }
         const results = await Promise.all(
           [...groupedTargets].map(async ([path, sourceIds]) => ({
@@ -760,13 +763,14 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
         ...initialDeletedRows,
         ...itemsRef.current.filter((row) => !initialGone.has(String(row.id)) && gone.has(String(row.id))),
       ]
-      publishListedMutation({
-        path: dataPath,
-        op: 'remove',
-        ids: allDropIds,
+      removeRecords(dataPath, allDropIds, {
+        publish: true,
         viewId: activeViewIdRef.current,
         total: totalRef.current,
       })
+      for (const [path, sourceIds] of deletedByTable) {
+        if (path !== dataPath) removeRecords(path, [...sourceIds])
+      }
       if (dataPath !== TRASH_COLLECTION_PATH) {
         const byTable = new Map<string, DbRecord[]>()
         for (const row of deletedRows) {
@@ -925,6 +929,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
             read: async () => itemsRef.current.find((item) => item.id === row.id) ?? beforeRow,
             write: async (patch) => {
               if (dataPathRef.current === dataPath) {
+                patchRecord(path, patch, { groupBy: groupByRef.current, invalidateReads: false })
                 setDetailRow((prev) => (prev?.id === row.id ? overlayListedRow(prev, { ...prev, ...patch }) : prev))
               }
               const data = await readJson<{ value?: DbRecord }>('/api/db/update', {
@@ -946,12 +951,11 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
                 }
                 const protectedDisplay = applyPendingDetailPatches(displayed)
                 setDetailRow((prev) => (prev?.id === row.id ? overlayListedRow(prev, protectedDisplay) : prev))
-                publishListedMutation({ path: dataPath, op: 'patch', row: displayed, groupBy: groupByRef.current })
+                patchRecord(path, displayed, { groupBy: groupByRef.current, publish: true })
                 announceListChange(stillMatches, path)
                 quietUntil.current = Date.now() + 800
               } else {
-                forgetListCache(dataPath)
-                invalidateListReads()
+                invalidateCollection(dataPath)
               }
               return next
             },
