@@ -21,6 +21,19 @@ export type DistrictColorKey = 'cobalt' | 'emerald' | 'ochre' | 'plum'
 
 export type WonderStyleKey = 'obelisk' | 'temple' | 'lighthouse'
 
+export type BuildingStyleKey = 'academy' | 'workshop' | 'tower' | 'dome' | 'fortress'
+
+export type TileColorKey =
+  | 'default'
+  | 'grass'
+  | 'wheat'
+  | 'forest'
+  | 'sand'
+  | 'slate'
+  | 'terracotta'
+  | 'snow'
+  | 'obsidian'
+
 export type CivEraId = 'pioneer' | 'classical' | 'industrial' | 'automation' | 'cybernetic'
 
 export type HexBiome =
@@ -116,6 +129,64 @@ export const WONDER_STYLE_BY_LABEL: Record<string, WonderStyleKey> = {
   lighthouse: 'lighthouse',
 }
 
+export const BUILDING_STYLE_META: Record<BuildingStyleKey, { label: string }> = {
+  academy: { label: '学院' },
+  workshop: { label: '工坊' },
+  tower: { label: '塔楼' },
+  dome: { label: '穹顶' },
+  fortress: { label: '堡垒' },
+}
+
+export const BUILDING_STYLE_LABELS = ['学院', '工坊', '塔楼', '穹顶', '堡垒'] as const
+
+export const BUILDING_STYLE_BY_LABEL: Record<string, BuildingStyleKey> = {
+  学院: 'academy',
+  工坊: 'workshop',
+  塔楼: 'tower',
+  穹顶: 'dome',
+  堡垒: 'fortress',
+  academy: 'academy',
+  workshop: 'workshop',
+  tower: 'tower',
+  dome: 'dome',
+  fortress: 'fortress',
+}
+
+export const TILE_COLOR_PALETTE: Record<TileColorKey, { label: string; hex: string }> = {
+  default: { label: '默认', hex: '' },
+  grass: { label: '青草', hex: '#94A856' },
+  wheat: { label: '麦金', hex: '#D8B65A' },
+  forest: { label: '森林', hex: '#6E8845' },
+  sand: { label: '沙丘', hex: '#DEC493' },
+  slate: { label: '石青', hex: '#6E8EA3' },
+  terracotta: { label: '赭岩', hex: '#B97856' },
+  snow: { label: '雪原', hex: '#DCE1E4' },
+  obsidian: { label: '熔岩', hex: '#6F6158' },
+}
+
+export const TILE_COLOR_LABELS = ['默认', '青草', '麦金', '森林', '沙丘', '石青', '赭岩', '雪原', '熔岩'] as const
+
+export const TILE_COLOR_BY_LABEL: Record<string, TileColorKey> = {
+  默认: 'default',
+  青草: 'grass',
+  麦金: 'wheat',
+  森林: 'forest',
+  沙丘: 'sand',
+  石青: 'slate',
+  赭岩: 'terracotta',
+  雪原: 'snow',
+  熔岩: 'obsidian',
+  default: 'default',
+  grass: 'grass',
+  wheat: 'wheat',
+  forest: 'forest',
+  sand: 'sand',
+  slate: 'slate',
+  terracotta: 'terracotta',
+  snow: 'snow',
+  obsidian: 'obsidian',
+}
+
 export const CIV_TAG_IDS = {
   domain: 'civ-domain',
   milestone: 'civ-milestone',
@@ -172,6 +243,8 @@ export const CIV_TAG_TEMPLATES: CivTagTemplate[] = [
     fields: [
       { key: '代码目录', type: 'string', example: 'packages/core-renderer' },
       { key: '城区色系', label: '模块色系', type: 'select', enum: ['钴蓝', '翠绿', '赭金', '紫岩'], example: '钴蓝' },
+      { key: '建筑样式', type: 'select', enum: ['学院', '工坊', '塔楼', '穹顶', '堡垒'], example: '学院' },
+      { key: '地块颜色', type: 'select', enum: ['默认', '青草', '麦金', '森林', '沙丘', '石青', '赭岩', '雪原', '熔岩'], example: '默认' },
       { key: '负责人', type: 'person' },
     ],
   },
@@ -184,6 +257,7 @@ export const CIV_TAG_TEMPLATES: CivTagTemplate[] = [
       { key: '状态', type: 'select', enum: ['规划中', '进行中', '已完成'], example: '进行中' },
       { key: '目标日期', type: 'datetime' },
       { key: '奇观形态', label: '地标样式', type: 'select', enum: ['尖碑', '圣殿', '灯塔'], example: '尖碑' },
+      { key: '地块颜色', type: 'select', enum: ['默认', '青草', '麦金', '森林', '沙丘', '石青', '赭岩', '雪原', '熔岩'], example: '默认' },
     ],
   },
   {
@@ -201,6 +275,8 @@ export const CIV_TAG_TEMPLATES: CivTagTemplate[] = [
       { key: '负责单位', label: '负责人', type: 'person' },
       { key: '关联会话', type: 'string' },
       { key: '进度', type: 'number', example: 0 },
+      { key: '建筑样式', type: 'select', enum: ['学院', '工坊', '塔楼', '穹顶', '堡垒'], example: '学院' },
+      { key: '地块颜色', type: 'select', enum: ['默认', '青草', '麦金', '森林', '沙丘', '石青', '赭岩', '雪原', '熔岩'], example: '默认' },
     ],
   },
   {
@@ -219,6 +295,8 @@ export const CIV_TAG_TEMPLATES: CivTagTemplate[] = [
       { key: '关联会话', type: 'string' },
       { key: '重试次数', type: 'number', example: 0 },
       { key: '失败摘要', type: 'string' },
+      { key: '建筑样式', type: 'select', enum: ['学院', '工坊', '塔楼', '穹顶', '堡垒'], example: '堡垒' },
+      { key: '地块颜色', type: 'select', enum: ['默认', '青草', '麦金', '森林', '沙丘', '石青', '赭岩', '雪原', '熔岩'], example: '默认' },
     ],
   },
   {
@@ -235,6 +313,8 @@ export const CIV_TAG_TEMPLATES: CivTagTemplate[] = [
       { key: '阈值', type: 'number', example: 1500 },
       { key: '是否达标', type: 'boolean', example: true },
       { key: '上次运行', type: 'datetime' },
+      { key: '建筑样式', type: 'select', enum: ['学院', '工坊', '塔楼', '穹顶', '堡垒'], example: '塔楼' },
+      { key: '地块颜色', type: 'select', enum: ['默认', '青草', '麦金', '森林', '沙丘', '石青', '赭岩', '雪原', '熔岩'], example: '默认' },
     ],
   },
 ]
@@ -423,6 +503,9 @@ export type RdNode = {
   /** 仅 milestone 节点 */
   wonderStyle?: WonderStyleKey
   targetDate?: string
+  /** 可选：自定义建筑样式与地块颜色（同步至超标签属性） */
+  buildingStyle?: BuildingStyleKey
+  tileColor?: TileColorKey
   /** 关系冗余索引（recordId 或 nodeId，由 graph.ts 统一归一化为 nodeId） */
   domainId?: string
   milestoneId?: string

@@ -11,7 +11,7 @@
 
 import type { HexCoord } from '../shared/types.ts'
 
-export const HEX_RADIUS = 2.0
+export const HEX_RADIUS = 2.5
 
 export type Vec3 = [number, number, number]
 
