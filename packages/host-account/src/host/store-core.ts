@@ -1,0 +1,621 @@
+import { createHash, randomBytes } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+import {
+  currentAccountId,
+  currentRequestWorkspaceId,
+  superAdminEmail,
+  superAdminPassword,
+  wrapPreparedStmtCache,
+} from '@biu/host-plugin-loader/data-dir'
+import { ResourceActivationStore } from '@biu/host-plugin-loader/activation'
+import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { AuthorizationService, type ResourceRole, type WorkspaceRole } from './authorization.ts'
+import {
+  agentShareRoleCeiling,
+  defaultWorkspacePermissionPolicy,
+  isPolicyAgentEditShareAllowed,
+  isPolicyExternalShareAllowed,
+  normalizeWorkspacePermissionPolicy,
+  type WorkspacePermissionPolicy,
+} from './workspace-permissions.ts'
+import {
+  CollabError,
+  PRESENCE_STALE_MS,
+  hashPassword,
+  id,
+  type Account,
+  type PresenceRow,
+} from './store-types.ts'
+
+export type PresenceEntry = {
+  accountId: string
+  collection: string
+  recordId: string
+  seenAt: number
+}
+
+export type CachedTokenAuth = {
+  account: Account
+  kind: 'auth' | 'guest'
+  sessionId?: string
+  expiresAt: number | null
+  lastSeenAt: number
+  cachedAt: number
+  authzMode: string
+}
+
+export const HOT_CACHE_MAX_ENTRIES = 4096
+export const TOKEN_AUTH_CACHE_MAX_ENTRIES = 2048
+export const TOKEN_AUTH_CACHE_TTL_MS = 5_000
+
+export function setBounded<K, V>(map: Map<K, V>, key: K, value: V, max: number) {
+  if (map.has(key)) map.delete(key)
+  else if (map.size >= max) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+  map.set(key, value)
+}
+
+export class StoreCore {
+  readonly db: DatabaseSync
+  readonly authorization: AuthorizationService
+  readonly activations: ResourceActivationStore
+  lastActiveAccount: { accountId: string; at: number } | null = null
+  readonly permissionPolicyCache = new Map<string, WorkspacePermissionPolicy>()
+  readonly presenceByWorkspace = new Map<string, Map<string, PresenceEntry>>()
+  readonly memberRoleCache = new Map<string, WorkspaceRole | null>()
+  readonly memberDisplayCache = new Map<string, { name: string; avatar: string }>()
+  readonly accountBasicCache = new Map<string, { id: string; name: string; createdAt: number }>()
+  readonly tokenAuthCache = new Map<string, CachedTokenAuth>()
+
+  constructor(rawDb: DatabaseSync) {
+    // 复用高频 SQLite prepared statement，避免 200+ 处鉴权/成员查询每次重复编译 SQL。
+    this.db = wrapPreparedStmtCache(rawDb, 512)
+    this.activations = new ResourceActivationStore(this.db)
+    this.authorization = new AuthorizationService(this.db, (accountId) => {
+      const requested = currentRequestWorkspaceId()
+      if (requested && this.isMember(accountId, requested)) return requested
+      return this.accountActiveWorkspace(accountId)
+    })
+    this.ensureBuiltInRoot()
+    this.ensureActivityTable()
+    this.ensureWorkspaceAvatarColumn()
+    this.ensureWorkspacePermissionPolicyTable()
+    this.authorization.setWorkspaceAgentShareCap((wsId) => agentShareRoleCeiling(this.workspacePermissionPolicy(wsId)))
+  }
+
+  private ensureWorkspacePermissionPolicyTable() {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS workspace_permission_policies (
+        workspace_id TEXT PRIMARY KEY,
+        policy_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    `)
+  }
+
+  private ensureWorkspaceAvatarColumn() {
+    const wsCols = (this.db.prepare('PRAGMA table_info(workspaces)').all() as Array<{ name: string }>).map((c) => c.name)
+    if (wsCols.length > 0 && !wsCols.includes('avatar')) {
+      this.db.exec(`ALTER TABLE workspaces ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`)
+    }
+  }
+
+  private ensureActivityTable() {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS workspace_activity_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace_id TEXT NOT NULL,
+        actor_id TEXT NOT NULL,
+        via TEXT NOT NULL DEFAULT 'user',
+        category TEXT NOT NULL,
+        action TEXT NOT NULL,
+        collection TEXT NOT NULL DEFAULT '',
+        record_id TEXT NOT NULL DEFAULT '',
+        record_title TEXT NOT NULL DEFAULT '',
+        detail TEXT NOT NULL DEFAULT '',
+        count INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_activity_actor
+        ON workspace_activity_log(workspace_id, actor_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_activity_actor_record
+        ON workspace_activity_log(workspace_id, actor_id, collection, record_id, updated_at DESC);
+    `)
+  }
+
+  private ensureBuiltInRoot(now = Date.now()) {
+    if (getRuntimePolicy().hostMode !== 'cloud') return false
+    const email = superAdminEmail()
+    const existing = this.db
+      .prepare(`SELECT id FROM accounts WHERE lower(email) = ? LIMIT 1`)
+      .get(email) as { id?: string } | undefined
+    const reserved = 'acc_super'
+    const accountId =
+      existing?.id ??
+      (this.db.prepare(`SELECT 1 AS ok FROM accounts WHERE id = ?`).get(reserved) ? id('acc') : reserved)
+    const name = email.split('@')[0] || 'BIU'
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      if (!existing) {
+        this.db
+          .prepare(
+            `INSERT INTO accounts
+              (id, name, token, password_hash, created_at, email, active_workspace_id, must_change_password)
+             VALUES (?, ?, ?, ?, ?, ?, '', 0)`,
+          )
+          .run(accountId, name, randomBytes(24).toString('hex'), hashPassword(superAdminPassword()), now, email)
+      } else {
+        this.db.prepare('UPDATE accounts SET must_change_password = 0 WHERE id = ?').run(accountId)
+      }
+      this.db.exec('COMMIT')
+      return !existing
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  workspacePermissionPolicy(workspaceId: string): WorkspacePermissionPolicy {
+    const wsId = String(workspaceId ?? '').trim()
+    if (!wsId) return defaultWorkspacePermissionPolicy()
+    const cached = this.permissionPolicyCache.get(wsId)
+    if (cached) return cached
+    const row = this.db
+      .prepare('SELECT policy_json FROM workspace_permission_policies WHERE workspace_id = ?')
+      .get(wsId) as { policy_json?: string } | undefined
+    let parsed: unknown = null
+    if (row?.policy_json) {
+      try {
+        parsed = JSON.parse(row.policy_json)
+      } catch {
+        parsed = null
+      }
+    }
+    const policy = normalizeWorkspacePermissionPolicy(parsed)
+    this.permissionPolicyCache.set(wsId, policy)
+    return policy
+  }
+
+  isExternalShareAllowed(workspaceId: string, collection: string): boolean {
+    if (!workspaceId) return true
+    return isPolicyExternalShareAllowed(this.workspacePermissionPolicy(workspaceId), collection)
+  }
+
+  assertExternalShareAllowed(workspaceId: string, collection: string) {
+    if (!this.isExternalShareAllowed(workspaceId, collection)) {
+      throw new CollabError('当前空间已关闭该数据类型的外部分享，请联系管理员在设置 → 工作区 → 权限中开启', 403)
+    }
+  }
+
+  validateAgentShareRole(
+    workspaceId: string,
+    role: ResourceRole,
+    collaboratorKind: 'internal' | 'external' | 'guest',
+  ): ResourceRole {
+    if (collaboratorKind === 'guest') return 'viewer'
+    if (role === 'manager' || role === 'owner') {
+      throw new CollabError('代理不支持授予「可管理」权限，仅创建者本人可直接对话与操作；他人可通过「可查看（可 Fork）」或「可编辑」协作', 403)
+    }
+    const policy = this.workspacePermissionPolicy(workspaceId)
+    if (role === 'editor') {
+      if (!isPolicyAgentEditShareAllowed(policy)) {
+        throw new CollabError('当前空间已关闭代理的「可编辑」分享权限', 403)
+      }
+      return 'editor'
+    }
+    return 'viewer'
+  }
+
+  getWorkspacePermissions(actorId: string, workspaceId: string) {
+    this.requireMember(actorId, workspaceId)
+    const role = this.memberRole(actorId, workspaceId)
+    return {
+      workspaceId,
+      policy: this.workspacePermissionPolicy(workspaceId),
+      canEdit: role === 'owner' || role === 'admin',
+    }
+  }
+
+  updateWorkspacePermissions(actorId: string, workspaceId: string, patch: unknown, now = Date.now()) {
+    this.requireMember(actorId, workspaceId)
+    const role = this.memberRole(actorId, workspaceId)
+    if (role !== 'owner' && role !== 'admin') {
+      throw new CollabError('只有空间所有者或管理员可以修改空间权限设置', 403)
+    }
+    const prev = this.workspacePermissionPolicy(workspaceId)
+    const next = normalizeWorkspacePermissionPolicy(patch, prev)
+    this.db
+      .prepare(
+        `INSERT INTO workspace_permission_policies (workspace_id, policy_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(workspace_id) DO UPDATE SET policy_json = excluded.policy_json, updated_at = excluded.updated_at`,
+      )
+      .run(workspaceId, JSON.stringify(next), now)
+    this.permissionPolicyCache.set(workspaceId, next)
+    this.authorization.invalidate(workspaceId, '/agents')
+    this.recordActivity({
+      workspaceId,
+      actorId,
+      category: 'access',
+      action: 'workspace.permissions.update',
+      detail: `更新空间权限设置（外部分享：${next.allowExternalShare ? '开' : '关'}，代理可编辑：${isPolicyAgentEditShareAllowed(next) ? '开' : '关'}）`,
+    })
+    return {
+      workspaceId,
+      policy: next,
+      canEdit: true,
+    }
+  }
+
+  isSuperAdmin(accountId?: string | null) {
+    const accId = accountId || currentAccountId()
+    if (!accId) return false
+    const row = this.db.prepare('SELECT email FROM accounts WHERE id = ?').get(accId) as { email?: string } | undefined
+    return String(row?.email ?? '').trim().toLowerCase() === superAdminEmail()
+  }
+
+  noteActiveAccount(accountId: string, now = Date.now()) {
+    const accId = String(accountId ?? '').trim()
+    if (!accId) return
+    this.lastActiveAccount = { accountId: accId, at: now }
+  }
+
+  digestToken(token: string) {
+    return createHash('sha256').update(token).digest('hex')
+  }
+
+  stateValue(key: string) {
+    const row = this.db.prepare('SELECT value FROM collab_state WHERE key = ?').get(key) as { value?: string } | undefined
+    return row?.value || null
+  }
+
+  writeState(key: string, value: string) {
+    this.db
+      .prepare(`INSERT INTO collab_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
+      .run(key, value)
+  }
+
+  homeWorkspaceId() {
+    return this.stateValue('home')
+  }
+
+  activeWorkspaceId() {
+    const requested = currentRequestWorkspaceId()
+    const caller = currentAccountId()
+    if (requested) {
+      if (caller && !this.isMember(caller, requested)) return null
+      return requested
+    }
+    if (!getRuntimePolicy().allowImplicitActiveWorkspace) return caller ? this.accountActiveWorkspace(caller) : null
+    if (caller) return this.accountActiveWorkspace(caller)
+    return this.stateValue('active')
+  }
+
+  setActive(actorId: string, workspaceId: string) {
+    this.requireMember(actorId, workspaceId)
+    this.rememberActive(actorId, workspaceId)
+    return workspaceId
+  }
+
+  accountActiveWorkspace(accountId: string) {
+    const row = this.db.prepare('SELECT active_workspace_id FROM accounts WHERE id = ?').get(accountId) as
+      | { active_workspace_id?: string }
+      | undefined
+    return row?.active_workspace_id || null
+  }
+
+  rememberActive(accountId: string, workspaceId: string) {
+    this.db.prepare('UPDATE accounts SET active_workspace_id = ? WHERE id = ?').run(workspaceId, accountId)
+    const caller = currentAccountId()
+    if (!caller || caller === accountId) this.writeState('active', workspaceId)
+  }
+
+  membership() {
+    const active = this.activeWorkspaceId()
+    const home = this.homeWorkspaceId()
+    const rows = this.db
+      .prepare('SELECT workspace_id, collection, record_id FROM resource_policies')
+      .all() as Array<{ workspace_id: string; collection: string; record_id: string }>
+    const mine = new Set<string>()
+    const any = new Set<string>()
+    for (const row of rows) {
+      const key = `${row.collection}\t${row.record_id}`
+      any.add(key)
+      if (row.workspace_id === active) mine.add(key)
+    }
+    return { active, home, mine, any, strict: Boolean(currentAccountId()) }
+  }
+
+  invalidateMemberCache(workspaceId: string, accountId: string) {
+    const key = `${workspaceId}\0${accountId}`
+    this.memberRoleCache.delete(key)
+    this.memberDisplayCache.delete(key)
+  }
+
+  invalidateWorkspaceCaches(workspaceId: string) {
+    this.permissionPolicyCache.delete(workspaceId)
+    this.presenceByWorkspace.delete(workspaceId)
+    const prefix = `${workspaceId}\0`
+    for (const key of this.memberRoleCache.keys()) {
+      if (key.startsWith(prefix)) this.memberRoleCache.delete(key)
+    }
+    for (const key of this.memberDisplayCache.keys()) {
+      if (key.startsWith(prefix)) this.memberDisplayCache.delete(key)
+    }
+    for (const [tok, entry] of this.tokenAuthCache) {
+      if (entry.kind === 'guest') this.tokenAuthCache.delete(tok)
+    }
+  }
+
+  invalidateAccountCaches(accountId: string) {
+    this.accountBasicCache.delete(accountId)
+    const suffix = `\0${accountId}`
+    for (const key of this.memberDisplayCache.keys()) {
+      if (key.endsWith(suffix)) this.memberDisplayCache.delete(key)
+    }
+    this.invalidateTokensForAccount(accountId)
+  }
+
+  invalidateTokensForAccount(accountId: string, keepToken = '') {
+    for (const [tok, entry] of this.tokenAuthCache) {
+      if (entry.account.id === accountId && (!keepToken || tok !== keepToken)) {
+        this.tokenAuthCache.delete(tok)
+      }
+    }
+  }
+
+  invalidateTokenForSession(sessionId: string) {
+    for (const [tok, entry] of this.tokenAuthCache) {
+      if (entry.sessionId === sessionId) this.tokenAuthCache.delete(tok)
+    }
+  }
+
+  clearMemberPresence(workspaceId: string, accountId: string) {
+    this.presenceByWorkspace.get(workspaceId)?.delete(accountId)
+  }
+
+  resolveMemberDisplay(workspaceId: string, accountId: string): { name: string; avatar: string } {
+    const key = `${workspaceId}\0${accountId}`
+    const cached = this.memberDisplayCache.get(key)
+    if (cached) return cached
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(NULLIF(m.display_name, ''), NULLIF(a.name, ''), NULLIF(a.email, ''), '未设置') AS name,
+                COALESCE(NULLIF(m.avatar, ''), NULLIF(a.avatar, ''), '') AS avatar
+         FROM accounts a
+         LEFT JOIN workspace_members m ON m.workspace_id = ? AND m.account_id = a.id
+         WHERE a.id = ?`,
+      )
+      .get(workspaceId, accountId) as { name?: string; avatar?: string } | undefined
+    const resolved = {
+      name: row?.name || '未设置',
+      avatar: row?.avatar || '',
+    }
+    setBounded(this.memberDisplayCache, key, resolved, HOT_CACHE_MAX_ENTRIES)
+    return resolved
+  }
+
+  isMember(accountId: string, workspaceId: string) {
+    return this.memberRole(accountId, workspaceId) !== null
+  }
+
+  memberRole(accountId: string, workspaceId: string): WorkspaceRole | null {
+    const key = `${workspaceId}\0${accountId}`
+    if (this.memberRoleCache.has(key)) {
+      return this.memberRoleCache.get(key) ?? null
+    }
+    const row = this.db
+      .prepare('SELECT role FROM workspace_members WHERE workspace_id = ? AND account_id = ?')
+      .get(workspaceId, accountId) as { role?: string } | undefined
+    const role: WorkspaceRole | null =
+      row?.role === 'owner' || row?.role === 'admin' || row?.role === 'member' || row?.role === 'viewer'
+        ? row.role
+        : null
+    setBounded(this.memberRoleCache, key, role, HOT_CACHE_MAX_ENTRIES)
+    return role
+  }
+
+  /** 按主键单行查询成员资料（O(1)），用于锁定成员视图匹配，避免全员表扫描。 */
+  memberById(workspaceId: string, accountId: string) {
+    const row = this.db
+      .prepare(
+        `SELECT a.id, COALESCE(NULLIF(m.display_name, ''), NULLIF(a.name, ''), NULLIF(a.email, ''), '未设置') AS name,
+                COALESCE(m.display_name, '') AS display_name,
+                COALESCE(m.avatar, '') AS avatar,
+                COALESCE(a.email, '') AS email,
+                m.role, m.member_kind, m.created_at
+         FROM workspace_members m
+         JOIN accounts a ON a.id = m.account_id
+         WHERE m.workspace_id = ? AND m.account_id = ?`,
+      )
+      .get(workspaceId, accountId) as
+      | {
+          id: string
+          name: string
+          display_name: string
+          avatar: string
+          email: string
+          role: WorkspaceRole
+          member_kind: 'member' | 'external' | 'guest'
+          created_at: number
+        }
+      | undefined
+    return row ?? null
+  }
+
+  requireAccount(accountId: string) {
+    const cached = this.accountBasicCache.get(accountId)
+    if (cached) return cached
+    const row = this.db.prepare('SELECT id, name, created_at FROM accounts WHERE id = ?').get(accountId) as
+      | { id: string; name: string; created_at: number }
+      | undefined
+    if (!row) throw new CollabError('账号不存在', 404)
+    const entry = { id: row.id, name: row.name, createdAt: row.created_at }
+    setBounded(this.accountBasicCache, accountId, entry, HOT_CACHE_MAX_ENTRIES)
+    return entry
+  }
+
+  requireMember(accountId: string, workspaceId: string) {
+    const role = this.memberRole(accountId, workspaceId)
+    if (!role) throw new CollabError('不是这个工作区的成员', 403)
+    return role
+  }
+
+  requireInternalMember(accountId: string, workspaceId: string) {
+    const row = this.db
+      .prepare('SELECT role, member_kind FROM workspace_members WHERE workspace_id = ? AND account_id = ?')
+      .get(workspaceId, accountId) as { role: string; member_kind?: string } | undefined
+    if (!row) throw new CollabError('不是这个工作区的成员', 403)
+    if (row.member_kind === 'external' || row.member_kind === 'guest') {
+      throw new CollabError('外部协作者无权访问此空间级接口', 403)
+    }
+    return row.role
+  }
+
+  requireRole(accountId: string, workspaceId: string, role: string) {
+    const actual = this.requireMember(accountId, workspaceId)
+    if (actual !== role) throw new CollabError('只有所有者可以这样做', 403)
+  }
+
+  requireManager(accountId: string, workspaceId: string) {
+    const actual = this.requireMember(accountId, workspaceId)
+    if (actual !== 'owner' && actual !== 'admin') throw new CollabError('只有所有者或管理员可以这样做', 403)
+    return actual
+  }
+
+  recordKey(collection: string, recordId: string) {
+    const normalized = collection.trim()
+    const idPart = recordId.trim()
+    if (!normalized.startsWith('/') || normalized.includes('..') || !idPart || idPart.includes('/')) {
+      throw new CollabError('记录路径不合法', 400)
+    }
+    return { collection: normalized, recordId: idPart }
+  }
+
+  resolveRecordTarget(collection: string, recordId: string): { collection: string; recordId: string } {
+    const col = collection.trim()
+    const idPart = recordId.trim()
+    if ((col === '/data' || col === '/trash') && idPart.includes('::')) {
+      const sep = idPart.indexOf('::')
+      const table = idPart.slice(0, sep).trim().replace(/^\/+/, '')
+      const source = idPart.slice(sep + 2).trim()
+      if (table && source) return { collection: `/${table}`, recordId: source }
+    }
+    return { collection: col, recordId: idPart }
+  }
+
+  recordActivity(input: {
+    workspaceId?: string
+    actorId?: string
+    via?: 'user' | 'agent' | 'mcp'
+    category: 'data' | 'access' | 'member' | 'session' | 'automation'
+    action: string
+    collection?: string
+    recordId?: string
+    recordTitle?: string
+    detail?: string
+    now?: number
+  }) {
+    const workspaceId = input.workspaceId || this.activeWorkspaceId() || ''
+    const actorId = input.actorId || currentAccountId() || ''
+    if (!workspaceId || !actorId) return
+    const now = input.now ?? Date.now()
+    const via = input.via ?? 'user'
+    const collection = input.collection ?? ''
+    const recordId = input.recordId ?? ''
+    const recordTitle = (input.recordTitle ?? '').slice(0, 120)
+    const detail = (input.detail ?? '').slice(0, 240)
+    // 同一成员 5 分钟内连续编辑同一条记录，自动合并计数防止刷屏
+    if (input.action === 'record.update' && collection && recordId) {
+      const recent = this.db
+        .prepare(
+          `SELECT id, updated_at FROM workspace_activity_log
+           WHERE workspace_id = ? AND actor_id = ? AND via = ? AND action = 'record.update'
+             AND collection = ? AND record_id = ?
+           ORDER BY updated_at DESC LIMIT 1`,
+        )
+        .get(workspaceId, actorId, via, collection, recordId) as { id: number; updated_at: number } | undefined
+      if (recent && now - recent.updated_at <= 5 * 60 * 1000) {
+        this.db
+          .prepare(
+            `UPDATE workspace_activity_log
+             SET count = count + 1, updated_at = ?,
+                 record_title = CASE WHEN ? != '' THEN ? ELSE record_title END,
+                 detail = CASE WHEN ? != '' THEN ? ELSE detail END
+             WHERE id = ?`,
+          )
+          .run(now, recordTitle, recordTitle, detail, detail, recent.id)
+        return
+      }
+    }
+    this.db
+      .prepare(
+        `INSERT INTO workspace_activity_log
+         (workspace_id, actor_id, via, category, action, collection, record_id, record_title, detail, count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      )
+      .run(workspaceId, actorId, via, input.category, input.action, collection, recordId, recordTitle, detail, now, now)
+  }
+
+  pulse(
+    actorId: string,
+    workspaceId: string,
+    collection = '',
+    recordId = '',
+    now = Date.now(),
+  ): PresenceRow {
+    this.requireMember(actorId, workspaceId)
+    this.requireAccount(actorId)
+    let wsPresence = this.presenceByWorkspace.get(workspaceId)
+    if (!wsPresence) {
+      wsPresence = new Map()
+      this.presenceByWorkspace.set(workspaceId, wsPresence)
+    }
+    wsPresence.set(actorId, {
+      accountId: actorId,
+      collection,
+      recordId,
+      seenAt: now,
+    })
+    const display = this.resolveMemberDisplay(workspaceId, actorId)
+    return {
+      workspaceId,
+      accountId: actorId,
+      name: display.name,
+      avatar: display.avatar,
+      collection,
+      recordId,
+      seenAt: now,
+    }
+  }
+
+  presence(actorId: string, workspaceId: string, now = Date.now()): PresenceRow[] {
+    this.requireMember(actorId, workspaceId)
+    const wsPresence = this.presenceByWorkspace.get(workspaceId)
+    if (!wsPresence || wsPresence.size === 0) return []
+    const cutoff = now - PRESENCE_STALE_MS
+    const rows: PresenceRow[] = []
+    for (const [accountId, entry] of wsPresence) {
+      if (entry.seenAt < cutoff) {
+        wsPresence.delete(accountId)
+        continue
+      }
+      const display = this.resolveMemberDisplay(workspaceId, accountId)
+      rows.push({
+        workspaceId,
+        accountId,
+        name: display.name,
+        avatar: display.avatar,
+        collection: entry.collection,
+        recordId: entry.recordId,
+        seenAt: entry.seenAt,
+      })
+    }
+    if (wsPresence.size === 0) this.presenceByWorkspace.delete(workspaceId)
+    rows.sort((a, b) => b.seenAt - a.seenAt)
+    return rows
+  }
+}

@@ -10,7 +10,7 @@ describe('access realtime broadcast wiring', () => {
     'utf8',
   )
   const dbRoutesSrc = readFileSync(
-    resolve(import.meta.dirname, '../../../core-file-system/src/host/http-routes.ts'),
+    resolve(import.meta.dirname, '../../../core-file-system/src/host/http-routes-views-access.ts'),
     'utf8',
   )
 
@@ -44,7 +44,7 @@ describe('access realtime broadcast wiring', () => {
   it('POST /api/db/saved-views broadcasts views database channel event', () => {
     const savedViewsBlock = dbRoutesSrc.slice(
       dbRoutesSrc.indexOf("ctx.http.route('POST', '/api/db/saved-views'"),
-      dbRoutesSrc.indexOf('const shareSnapshotOpts'),
+      dbRoutesSrc.indexOf("ctx.http.route('GET', '/api/db/access-explain'"),
     )
     assert.match(
       savedViewsBlock,

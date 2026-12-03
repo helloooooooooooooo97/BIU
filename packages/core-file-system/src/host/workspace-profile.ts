@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { profilePath } from '@biu/host-plugin-loader/data-dir'
 
@@ -88,8 +89,19 @@ export function readWorkspaceProfile(): WorkspaceProfile {
   }
 }
 
-export function writeWorkspaceProfile(next: Partial<Omit<WorkspaceProfile, 'pagePrefs'>> & { pagePrefs?: unknown }): WorkspaceProfile {
-  const current = readWorkspaceProfile()
+export async function readWorkspaceProfileAsync(): Promise<WorkspaceProfile> {
+  try {
+    const raw = JSON.parse(await readFile(workspaceProfilePath(), 'utf8')) as Record<string, unknown>
+    return parseWorkspaceProfileRaw(raw)
+  } catch {
+    return { ...EMPTY }
+  }
+}
+
+function buildNextWorkspaceProfile(
+  current: WorkspaceProfile,
+  next: Partial<Omit<WorkspaceProfile, 'pagePrefs'>> & { pagePrefs?: unknown },
+): WorkspaceProfile {
   const saved: WorkspaceProfile = {
     name: String(next.name ?? current.name).trim().slice(0, 40),
     avatar: String(next.avatar ?? current.avatar).trim(),
@@ -99,14 +111,40 @@ export function writeWorkspaceProfile(next: Partial<Omit<WorkspaceProfile, 'page
   }
   if (saved.avatar && !saved.avatar.startsWith('data:image/')) saved.avatar = ''
   if (saved.avatar.length > 240_000) throw new Error('avatar too large')
+  return saved
+}
+
+export function writeWorkspaceProfile(next: Partial<Omit<WorkspaceProfile, 'pagePrefs'>> & { pagePrefs?: unknown }): WorkspaceProfile {
+  const saved = buildNextWorkspaceProfile(readWorkspaceProfile(), next)
   const file = workspaceProfilePath()
   mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file, `${JSON.stringify(saved, null, 2)}\n`)
   return saved
 }
 
+export async function writeWorkspaceProfileAsync(
+  next: Partial<Omit<WorkspaceProfile, 'pagePrefs'>> & { pagePrefs?: unknown },
+): Promise<WorkspaceProfile> {
+  const saved = buildNextWorkspaceProfile(await readWorkspaceProfileAsync(), next)
+  const file = workspaceProfilePath()
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, `${JSON.stringify(saved, null, 2)}\n`)
+  return saved
+}
+
 export function profileExists() {
   return existsSync(workspaceProfilePath())
+}
+
+function toPublicProfilePayload(current: WorkspaceProfile, pagePrefs: unknown) {
+  return {
+    name: current.name,
+    avatar: current.avatar,
+    theme: current.theme,
+    accent: current.accent,
+    pagePrefs,
+    displayName: current.name || '用户',
+  }
 }
 
 export function asPublicProfile(profile?: WorkspaceProfile) {
@@ -128,12 +166,21 @@ export function asPublicProfile(profile?: WorkspaceProfile) {
       pagePrefs = current.pagePrefs
     }
   }
-  return {
-    name: current.name,
-    avatar: current.avatar,
-    theme: current.theme,
-    accent: current.accent,
-    pagePrefs,
-    displayName: current.name || '用户',
+  return toPublicProfilePayload(current, pagePrefs)
+}
+
+export async function asPublicProfileAsync(profile?: WorkspaceProfile) {
+  if (profile) return toPublicProfilePayload(profile, profile.pagePrefs)
+  try {
+    const raw = JSON.parse(await readFile(workspaceProfilePath(), 'utf8')) as Record<string, unknown>
+    const current = parseWorkspaceProfileRaw(raw)
+    const pagePrefs =
+      raw.pagePrefs && typeof raw.pagePrefs === 'object' && !Array.isArray(raw.pagePrefs)
+        ? raw.pagePrefs
+        : current.pagePrefs
+    return toPublicProfilePayload(current, pagePrefs)
+  } catch {
+    const current = { ...EMPTY }
+    return toPublicProfilePayload(current, current.pagePrefs)
   }
 }

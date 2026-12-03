@@ -3666,14 +3666,19 @@ test('db_content points agents at plugin intros for pageBlock fences', () => {
 })
 
 test('collection list preloads authorization scans and releases them', () => {
-  const host =
-    readFileSync(resolve(import.meta.dirname, './index.ts'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './access-policy.ts'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './share-payload.ts'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './doc-asset-edit.ts'), 'utf8')
+  const host = [
+    './index.ts',
+    './db-query-helpers.ts',
+    './db-query-engine.ts',
+    './db-mutation-engine.ts',
+    './db-content-revisions.ts',
+    './access-policy.ts',
+    './share-payload.ts',
+    './doc-asset-edit.ts',
+    './http-routes-shares-assets.ts',
+  ]
+    .map((rel) => readFileSync(resolve(import.meta.dirname, rel), 'utf8'))
+    .join('\n')
   assert.match(host, /auth\.preloadCollection\(actor\.workspaceId, spec\.path, actor\.accountId\)/)
   assert.match(host, /private inflightMatches/)
   assert.match(host, /private inflightScans/)

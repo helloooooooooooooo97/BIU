@@ -12,7 +12,10 @@ test('tag schema writes mark the pack and leave record bags for read-time prune'
   assert.match(source, /FROM tag_stamps s/)
   assert.doesNotMatch(source, /this\.pruneRecordBags\(pack\.id/)
   const host = readFileSync(resolve(import.meta.dirname, './index.ts'), 'utf8')
-  const routes = readFileSync(resolve(import.meta.dirname, './http-routes.ts'), 'utf8')
+  const routes =
+    readFileSync(resolve(import.meta.dirname, './http-routes.ts'), 'utf8') +
+    '\n' +
+    readFileSync(resolve(import.meta.dirname, './http-routes-views-access.ts'), 'utf8')
   assert.match(host, /notifyTagCatalog\(\)/)
   assert.match(host, /targetPath === TAGS_COLLECTION_PATH[\s\S]*databaseChannelPayload\('tags'\)/)
   assert.match(routes, /if \(route\.query\.get\('filled'\)\)/)
