@@ -2,7 +2,7 @@ import { unwrapSqliteHandle } from './sqlite-pool.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
-export const LATEST_BIU_SCHEMA = 73
+export const LATEST_BIU_SCHEMA = 74
 
 export const CREATE_CORE_SQL = `
 CREATE TABLE IF NOT EXISTS pages (
@@ -736,7 +736,34 @@ CREATE INDEX IF NOT EXISTS plugin_public_releases_plugin
   ON plugin_public_releases(plugin_id, approved_at DESC);
 `
 
-const CREATE_LATEST_SQL = `${CREATE_CORE_SQL}\n${CREATE_EDITOR_SQL}\n${CREATE_EDITOR_V2_SQL}\n${CREATE_CHANNELS_SQL}\n${CREATE_ACCESS_REQUESTS_SQL}\n${CREATE_PAGE_REVISIONS_SQL}\n${CREATE_RESOURCE_ACTIVATIONS_SQL}\n${CREATE_PLUGIN_VERSION_STATE_SQL}\n${CREATE_PLUGIN_PUBLIC_SQL}`
+export const CREATE_NOTICES_AND_CONTENT_TURNS_SQL = `
+CREATE TABLE IF NOT EXISTS notices (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL DEFAULT '',
+  workspace_id TEXT NOT NULL DEFAULT '',
+  source_key TEXT NOT NULL DEFAULT '',
+  read INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  payload_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notices_account_created ON notices(account_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notices_source ON notices(source_key);
+CREATE INDEX IF NOT EXISTS idx_notices_workspace ON notices(workspace_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS content_turns (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL DEFAULT '',
+  target_path TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  payload_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_content_turns_session ON content_turns(session_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_content_turns_path ON content_turns(target_path, created_at DESC);
+`
+
+const CREATE_LATEST_SQL = `${CREATE_CORE_SQL}\n${CREATE_EDITOR_SQL}\n${CREATE_EDITOR_V2_SQL}\n${CREATE_CHANNELS_SQL}\n${CREATE_ACCESS_REQUESTS_SQL}\n${CREATE_PAGE_REVISIONS_SQL}\n${CREATE_RESOURCE_ACTIVATIONS_SQL}\n${CREATE_PLUGIN_VERSION_STATE_SQL}\n${CREATE_PLUGIN_PUBLIC_SQL}\n${CREATE_NOTICES_AND_CONTENT_TURNS_SQL}`
 
 function hasTable(db: DatabaseSync, name: string) {
   return tableNames(db).includes(name)

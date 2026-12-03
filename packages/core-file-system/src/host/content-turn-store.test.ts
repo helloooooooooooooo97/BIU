@@ -94,3 +94,126 @@ test('ContentTurnStore retains 200+ concurrent user sessions and persists atomic
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('ContentTurnStore SQLite backing auto-imports legacy content-turns.json once and persists across reopen', async () => {
+  const { writeFileSync } = await import('node:fs')
+  const dir = mkdtempSync(join(tmpdir(), 'biu-content-turns-sql-'))
+  const sqliteFile = join(dir, 'biu.sqlite')
+  const legacyFile = join(dir, 'content-turns.json')
+  try {
+    writeFileSync(
+      legacyFile,
+      JSON.stringify({
+        sessions: {
+          'sess-legacy': {
+            '1': {
+              files: {
+                '/pages/intro': {
+                  path: '/pages/intro',
+                  title: '简介',
+                  before: 'old\n',
+                  after: 'old\nnew\n',
+                },
+              },
+              ops: [{ op: 'create', path: '/pages/intro', title: '简介' }],
+            },
+          },
+          'sess-v0': {
+            '2': {
+              '/pages/v0': {
+                path: '/pages/v0',
+                title: '旧格式',
+                before: '',
+                after: 'hello\n',
+              },
+            },
+          },
+        },
+      }),
+      'utf8',
+    )
+
+    const store = new ContentTurnStore().open(sqliteFile)
+    const snap = store.snapshot('sess-legacy', 1, '/pages/intro')
+    assert.deepEqual(snap, { path: '/pages/intro', title: '简介', before: 'old\n', after: 'old\nnew\n' })
+    assert.deepEqual(store.listOps('sess-legacy', 1), [{ op: 'create', path: '/pages/intro', title: '简介' }])
+    assert.equal(store.snapshot('sess-v0', 2, '/pages/v0')?.after, 'hello\n')
+
+    // Subsequent edit in the same turn keeps original before and updates after
+    store.record({
+      sessionId: 'sess-legacy',
+      turn: 1,
+      path: '/pages/intro',
+      title: '简介（更新）',
+      before: 'old\nnew\n',
+      after: 'old\nnew\nmore\n',
+    })
+    store.dispose()
+
+    // Reopen from disk — persisted edits survive
+    const reopened = new ContentTurnStore().open(sqliteFile)
+    const afterReopen = reopened.snapshot('sess-legacy', 1, '/pages/intro')
+    assert.equal(afterReopen?.before, 'old\n')
+    assert.equal(afterReopen?.after, 'old\nnew\nmore\n')
+    assert.equal(afterReopen?.title, '简介（更新）')
+    const sum = reopened.summaries('sess-legacy', 1)
+    assert.equal(sum.length, 1)
+    assert.equal(sum[0]?.added, 2)
+    assert.equal(sum[0]?.removed, 0)
+    reopened.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('ContentTurnStore SQLite mode has no 40-session ceiling, enforces per-session 32-turn cap, and supports bounded retention', async () => {
+  const { openAndMigrateBiu } = await import('@biu/host-plugin-loader/data-dir')
+  const { MAX_CONTENT_TURNS_PER_SESSION } = await import('./content-turn-store.ts')
+  const db = openAndMigrateBiu(':memory:', { foreignKeys: false })
+  const store = new ContentTurnStore().open(db)
+
+  // 250 concurrent user sessions all survive without cross-user eviction
+  for (let i = 0; i < 250; i += 1) {
+    store.record({
+      sessionId: `user-sess-${i}`,
+      turn: 1,
+      path: `/pages/doc-${i}`,
+      title: `Doc ${i}`,
+      before: 'v1\n',
+      after: `v1\nv2-${i}\n`,
+    })
+  }
+  assert.equal(store.snapshot('user-sess-0', 1, '/pages/doc-0')?.after, 'v1\nv2-0\n')
+  assert.equal(store.snapshot('user-sess-125', 1, '/pages/doc-125')?.after, 'v1\nv2-125\n')
+  assert.equal(store.snapshot('user-sess-249', 1, '/pages/doc-249')?.after, 'v1\nv2-249\n')
+
+  // Single session retains only the latest MAX_CONTENT_TURNS_PER_SESSION (32) turns
+  for (let t = 1; t <= MAX_CONTENT_TURNS_PER_SESSION + 5; t += 1) {
+    store.record({
+      sessionId: 'heavy-session',
+      turn: t,
+      path: '/pages/heavy',
+      title: 'Heavy',
+      before: `t${t - 1}\n`,
+      after: `t${t}\n`,
+    })
+  }
+  assert.equal(store.snapshot('heavy-session', 1, '/pages/heavy'), null)
+  assert.equal(store.snapshot('heavy-session', 5, '/pages/heavy'), null)
+  assert.equal(store.snapshot('heavy-session', 6, '/pages/heavy')?.after, 't6\n')
+  assert.equal(store.snapshot('heavy-session', MAX_CONTENT_TURNS_PER_SESSION + 5, '/pages/heavy')?.after, `t${MAX_CONTENT_TURNS_PER_SESSION + 5}\n`)
+
+  // Age/count retention bounds work when triggered
+  const boundedStore = new ContentTurnStore().open(db, { maxRows: 100, maxAgeMs: 60_000 })
+  const removed = boundedStore.pruneRetention()
+  assert.ok(removed > 0)
+  const remaining = db.prepare('SELECT COUNT(*) AS cnt FROM content_turns').get() as { cnt: number }
+  assert.equal(remaining.cnt, 100)
+
+  // Disposing injected DB does not close caller's DatabaseSync
+  boundedStore.dispose()
+  store.dispose()
+  const stillOpen = db.prepare('SELECT 1 AS ok').get() as { ok: number }
+  assert.equal(stillOpen.ok, 1)
+  db.close()
+})

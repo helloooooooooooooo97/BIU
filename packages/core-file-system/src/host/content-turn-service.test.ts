@@ -55,3 +55,50 @@ test('publishChain is sharded per session so a slow session does not block other
   await slowPromise
   assert.deepEqual(completionOrder, ['sess-fast', 'sess-slow'])
 })
+
+test('ContentTurnService.open upgrades legacy content-turns.json path to sibling biu.sqlite with auto-import', async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { openAndMigrateBiu } = await import('@biu/host-plugin-loader/data-dir')
+
+  const dir = mkdtempSync(join(tmpdir(), 'biu-cts-upgrade-'))
+  const sqliteFile = join(dir, 'biu.sqlite')
+  const legacyFile = join(dir, 'content-turns.json')
+  try {
+    // Seed sibling biu.sqlite and legacy content-turns.json (mirrors host workspace layout)
+    const seedDb = openAndMigrateBiu(sqliteFile, { foreignKeys: false })
+    seedDb.close()
+    writeFileSync(
+      legacyFile,
+      JSON.stringify({
+        sessions: {
+          'sess-upgrade': {
+            '1': {
+              files: {
+                '/pages/a': { path: '/pages/a', title: 'A', before: 'old\n', after: 'new\n' },
+              },
+              ops: [],
+            },
+          },
+        },
+      }),
+      'utf8',
+    )
+
+    const ctx = new Context()
+    const service = new ContentTurnService(ctx).open(legacyFile)
+    assert.equal(service.snapshot('sess-upgrade', 1, '/pages/a')?.after, 'new\n')
+
+    // Confirm row lives in biu.sqlite
+    const verifyDb = openAndMigrateBiu(sqliteFile, { foreignKeys: false })
+    const row = verifyDb
+      .prepare('SELECT session_id, target_path FROM content_turns WHERE session_id = ?')
+      .get('sess-upgrade') as { session_id: string; target_path: string } | undefined
+    assert.deepEqual({ ...row }, { session_id: 'sess-upgrade', target_path: '/pages/a' })
+    verifyDb.close()
+    service.store.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

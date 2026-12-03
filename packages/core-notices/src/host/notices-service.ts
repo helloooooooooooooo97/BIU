@@ -1,8 +1,10 @@
 import { Service, type Context } from 'cordis'
-import { currentTenantScope, dataHome, dataPath } from '@biu/host-plugin-loader/data-dir'
+import { biuSqlitePath, currentTenantScope, dataHome, dataPath } from '@biu/host-plugin-loader/data-dir'
 import { getHttpPort } from '@biu/host-plugin-loader/ports'
 import { noticesCollection } from './notices-collection.ts'
-import { NoticesStore, type NoticeInput } from './notices-store.ts'
+import { NoticesStore, type NoticeInput, type NoticesStoreOpenOptions } from './notices-store.ts'
+
+type DatabaseSync = import('node:sqlite').DatabaseSync
 
 export class NoticesService extends Service {
   store = new NoticesStore()
@@ -25,8 +27,8 @@ export class NoticesService extends Service {
     })
   }
 
-  open(path: string) {
-    this.store.open(path)
+  open(target?: string | DatabaseSync, options?: NoticesStoreOpenOptions) {
+    this.store.open(target, options)
     return this
   }
 
@@ -88,7 +90,10 @@ export class NoticesService extends Service {
 export const name = 'core-notices'
 
 export function apply(ctx: Context) {
-  new NoticesService(ctx).open(process.env.VITEST ? ':memory:' : dataPath(dataHome(), 'notices.json'))
+  new NoticesService(ctx).open(
+    process.env.VITEST ? ':memory:' : biuSqlitePath(),
+    process.env.VITEST ? undefined : { legacyJsonPath: dataPath(dataHome(), 'notices.json') },
+  )
 }
 
 declare module 'cordis' {
