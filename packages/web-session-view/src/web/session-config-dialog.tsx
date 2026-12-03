@@ -2,6 +2,7 @@ import { apiFetch } from '@biu/biu-ui/api-client'
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { WrenchScrewdriverIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { CellMulti } from '@biu/biu-ui/db-ui'
+import { slugTagId } from '@biu/biu-ui/ui-utils'
 import { normalizeSchemaValue, type CollectionSchemaPack, type SchemaFieldValue } from '@biu/type-file-system'
 import {
   bindSessionView,
@@ -52,24 +53,6 @@ interface InspectorPayload {
   tools: InspectorTool[]
   contextWindow?: '200k' | '1m'
   contextWindowTokens?: number
-}
-
-function slugTagId(label: string, used: Set<string>) {
-  const base =
-    label
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 24) || 'tag'
-  let id = /^[a-z]/.test(base) ? base : `f-${base}`
-  let n = 2
-  while (used.has(id) || !/^[a-z][a-z0-9-]{0,31}$/.test(id)) {
-    id = `${base.slice(0, 20)}-${n}`
-    if (!/^[a-z]/.test(id)) id = `f-${id}`
-    n += 1
-  }
-  return id
 }
 
 function SessionTagPicker({

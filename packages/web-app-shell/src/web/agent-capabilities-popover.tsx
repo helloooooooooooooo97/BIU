@@ -1,6 +1,7 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
+import { ensureStyleTag } from '@biu/biu-ui/style-tag'
 import {
   AcademicCapIcon,
   ArrowTopRightOnSquareIcon,
@@ -84,14 +85,7 @@ const STYLE_CSS = `
 `
 
 function ensureStyle() {
-  if (typeof document === 'undefined') return
-  let style = document.getElementById(STYLE_ID) as HTMLStyleElement | null
-  if (!style) {
-    style = document.createElement('style')
-    style.id = STYLE_ID
-    document.head.appendChild(style)
-  }
-  if (style.textContent !== STYLE_CSS) style.textContent = STYLE_CSS
+  ensureStyleTag(STYLE_ID, STYLE_CSS)
 }
 
 async function fetchAgentCapabilities(

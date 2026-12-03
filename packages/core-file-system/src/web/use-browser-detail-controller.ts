@@ -8,6 +8,7 @@ import {
   type RefObject,
   type SetStateAction,
 } from 'react'
+import { runWithFinally as runAsyncFinally } from '@biu/biu-ui/async-utils'
 import type { CollectionInfo, CollectionSchema, DbRecord } from '@biu/type-file-system'
 import type { EditorContentConflictState, EditorDoc } from '@biu/type-file-system/editor-doc'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
@@ -41,14 +42,6 @@ import { rememberRecords, viewForPath } from './view-storage.ts'
 
 const preloadRecordDetail = () => {
   void import('./browser-detail-stage.tsx')
-}
-
-async function runAsyncFinally(task: () => Promise<void>, onFinally: () => void) {
-  try {
-    await task()
-  } finally {
-    onFinally()
-  }
 }
 
 export type OriginViewNav = {

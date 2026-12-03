@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { LockClosedIcon } from '@heroicons/react/16/solid'
+import { runWithFinally } from '@biu/biu-ui/async-utils'
 import {
   cancelAccessRequest,
   createAccessRequest,
@@ -22,14 +23,6 @@ export function accessRequestRoleOptions(collection: string): Array<{ value: Acc
     { value: 'commenter', label: '可评论' },
     { value: 'editor', label: '可编辑' },
   ]
-}
-
-async function runWithFinally(task: () => Promise<void>, onFinally: () => void) {
-  try {
-    await task()
-  } finally {
-    onFinally()
-  }
 }
 
 export function AccessRequestGate({

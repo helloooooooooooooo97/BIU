@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
+import { ensureStyleTag } from '@biu/biu-ui/style-tag'
 import type { FsCellProps } from '@biu/type-file-system/ui'
 
 interface ReleaseDto {
@@ -55,12 +56,7 @@ interface PluginVersionsResponse {
 }
 
 const STYLE_ID = 'biu-plugin-version-style'
-
-function ensureStyle() {
-  if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return
-  const style = document.createElement('style')
-  style.id = STYLE_ID
-  style.textContent = `
+const STYLE_CSS = `
 .biu-pver-pill{display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:2px 8px;border-radius:999px;border:var(--biu-stroke-width) solid var(--biu-color-border);background:transparent;color:var(--biu-color-text-muted);font:inherit;font-size:11.5px;line-height:1.4;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .12s ease,border-color .12s ease,color .12s ease}
 .biu-pver-pill:hover{background:var(--biu-color-bg-hover);color:var(--biu-color-text)}
 .biu-pver-pill.is-update{border-color:var(--biu-color-emphasis-border);background:var(--biu-color-emphasis-muted);color:var(--biu-color-emphasis)}
@@ -94,7 +90,9 @@ function ensureStyle() {
 .biu-pver-hint{margin:0;font-size:11px;color:var(--biu-color-text-subtle);line-height:1.45}
 .biu-pver-error{margin:0;font-size:11px;color:var(--biu-color-danger)}
 `
-  document.head.appendChild(style)
+
+function ensureStyle() {
+  ensureStyleTag(STYLE_ID, STYLE_CSS)
 }
 
 function formatBytes(bytes: number) {

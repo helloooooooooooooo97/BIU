@@ -8,6 +8,7 @@ import { AnchorMenu } from '@biu/biu-ui/anchor-menu'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { hydrateWorkspaceProfile, resetWorkspaceProfileHydrate } from '@biu/biu-ui/workspace-profile'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
+import { formatRelativeTime as formatNoticeTime } from '@biu/biu-ui/time-format'
 import { chromeIcon } from './chrome-icon.ts'
 import { applyNoticeClick, isActionableApprovalNotice, markAllNoticesRead, noticeIdOf } from './notice-open.ts'
 import { NoticeApprovalModal } from './notice-approval-modal.tsx'
@@ -96,30 +97,6 @@ function noticeIsForActiveRoute(row: NoticeRow, pathname: string) {
     return true
   }
   return false
-}
-
-function formatNoticeTime(ts?: number, now = Date.now()) {
-  if (!ts || !Number.isFinite(ts) || ts <= 0) return ''
-  const d = new Date(ts)
-  const cur = new Date(now)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  if (
-    d.getFullYear() === cur.getFullYear() &&
-    d.getMonth() === cur.getMonth() &&
-    d.getDate() === cur.getDate()
-  ) {
-    return `${pad(d.getHours())}:${pad(d.getMinutes())}`
-  }
-  const yest = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() - 1)
-  if (
-    d.getFullYear() === yest.getFullYear() &&
-    d.getMonth() === yest.getMonth() &&
-    d.getDate() === yest.getDate()
-  ) {
-    return '昨天'
-  }
-  if (d.getFullYear() === cur.getFullYear()) return `${pad(d.getMonth() + 1)}/${pad(d.getDate())}`
-  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`
 }
 
 function NoticeBody({ body }: { body: string }) {

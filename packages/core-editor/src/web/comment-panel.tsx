@@ -8,6 +8,7 @@ import {
 } from '@heroicons/react/16/solid'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { runWithFinally } from '@biu/biu-ui/async-utils'
 import { useMemberDirectory } from '@biu/core-file-system/person-cell'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import type { CommentAnchor } from './comment-anchor.ts'
@@ -118,14 +119,6 @@ function formatTime(ms: number) {
 }
 
 const DRAFT_KEY = '__draft__'
-
-async function runWithFinally(task: () => Promise<void>, onFinally: () => void) {
-  try {
-    await task()
-  } finally {
-    onFinally()
-  }
-}
 
 export function CommentPanel({
   threads,

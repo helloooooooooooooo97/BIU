@@ -9,6 +9,8 @@ import {
   XMarkIcon,
 } from '@heroicons/react/16/solid'
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { runWithFinally } from '@biu/biu-ui/async-utils'
+import { ensureStyleTag } from '@biu/biu-ui/style-tag'
 import { collapseDiffContext, computeLineDiff } from '../shared/text-diff.ts'
 
 export type PageRevisionFieldChange = {
@@ -110,16 +112,7 @@ const STYLE_CSS = `
 `
 
 function ensureHistoryStyle() {
-  if (typeof document === 'undefined') return
-  const existing = document.getElementById(STYLE_ID)
-  if (existing) {
-    if (existing.textContent !== STYLE_CSS) existing.textContent = STYLE_CSS
-    return
-  }
-  const style = document.createElement('style')
-  style.id = STYLE_ID
-  style.textContent = STYLE_CSS
-  document.head.appendChild(style)
+  ensureStyleTag(STYLE_ID, STYLE_CSS)
 }
 
 function formatRevisionTime(ts: number, now = Date.now()) {
@@ -174,14 +167,6 @@ async function restorePageRevision(recordId: string, revisionId: number) {
   const data = (await res.json().catch(() => ({}))) as { error?: string; revision?: PageRevisionSummary }
   if (!res.ok) throw new Error(data.error || '恢复失败')
   return data
-}
-
-async function runWithFinally(task: () => Promise<void>, onFinally: () => void) {
-  try {
-    await task()
-  } finally {
-    onFinally()
-  }
 }
 
 export function PageHistoryDialog({

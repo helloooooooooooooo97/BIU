@@ -1,4 +1,10 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
+import {
+  collectClipboardFiles,
+  collectClipboardImages as collectClipboardImagesBase,
+  exactFileFingerprint,
+  uniqueFiles,
+} from '@biu/biu-ui/clipboard-files'
 import { DocumentIcon, PaperClipIcon, XMarkIcon, ArrowDownTrayIcon, ArrowTopRightOnSquareIcon } from '@heroicons/react/16/solid'
 
 function safeFileName(name: string) {
@@ -96,44 +102,13 @@ export function commitImages(list: string[], onCommit: (next: unknown) => void) 
   else onCommit(list)
 }
 
-function uniqueImageFiles(files: Array<File | null | undefined>): File[] {
-  const seen = new Set<string>()
-  const out: File[] = []
-  for (const file of files) {
-    if (!file || !file.type.startsWith('image/')) continue
-    const key = `${file.name}\0${file.size}\0${file.lastModified}\0${file.type}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(file)
-  }
-  return out
-}
-
-export function uniqueFiles(files: Array<File | null | undefined>): File[] {
-  const seen = new Set<string>()
-  const out: File[] = []
-  for (const file of files) {
-    if (!file) continue
-    const key = `${file.name}\0${file.size}\0${file.lastModified}\0${file.type}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(file)
-  }
-  return out
-}
+export { collectClipboardFiles, uniqueFiles }
 
 export function collectClipboardImages(clipboard: DataTransfer | null | undefined): File[] {
-  if (!clipboard) return []
-  const fromFiles = uniqueImageFiles(Array.from(clipboard.files ?? []))
-  if (fromFiles.length) return fromFiles
-  return uniqueImageFiles(Array.from(clipboard.items ?? []).map((item) => (item.kind === 'file' ? item.getAsFile() : null)))
-}
-
-export function collectClipboardFiles(clipboard: DataTransfer | null | undefined): File[] {
-  if (!clipboard) return []
-  const fromFiles = uniqueFiles(Array.from(clipboard.files ?? []))
-  if (fromFiles.length) return fromFiles
-  return uniqueFiles(Array.from(clipboard.items ?? []).map((item) => (item.kind === 'file' ? item.getAsFile() : null)))
+  return collectClipboardImagesBase(clipboard, {
+    accept: (file) => file.type.startsWith('image/'),
+    fingerprint: exactFileFingerprint,
+  })
 }
 
 export function pasteTargetIsField(target: EventTarget | null) {

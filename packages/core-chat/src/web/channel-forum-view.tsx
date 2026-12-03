@@ -13,6 +13,7 @@ import {
 } from '@heroicons/react/16/solid'
 import { Button } from '@biu/biu-ui'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
+import { formatShortDateTime as formatShortTime } from '@biu/biu-ui/time-format'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import {
   DEFAULT_FORUM_TAGS,
@@ -81,21 +82,6 @@ export function ForumStatusBadge({
       <span>{info.label}</span>
     </span>
   )
-}
-
-function formatShortTime(ts?: number): string {
-  if (!ts) return ''
-  const date = new Date(ts)
-  if (Number.isNaN(date.getTime())) return ''
-  const now = new Date()
-  const sameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate()
-  const time = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
-  if (sameDay) return time
-  const day = date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
-  return `${day} ${time}`
 }
 
 export const ChannelForumBoard = memo(function ChannelForumBoard({

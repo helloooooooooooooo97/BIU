@@ -9,6 +9,7 @@ import {
   type RefObject,
   type SetStateAction,
 } from 'react'
+import { runWithFinally as runAsyncFinally } from '@biu/biu-ui/async-utils'
 import type { CollectionSchema, CollectionSchemaPack, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
 import type { CollectionChrome, CollectionViewType } from '@biu/type-file-system/ui'
 import { collectQueryFields, type FilterGroup, type SortRule } from '../query-logic.ts'
@@ -61,14 +62,6 @@ import { cellFieldWritable } from './use-browser-cell-selection.ts'
 import { withManualOrderSorts } from './use-browser-list-loader.ts'
 import { loadCollapsedGroups } from './view-storage.ts'
 import type { TablePaintNode } from './windowed-table.tsx'
-
-async function runAsyncFinally(task: () => Promise<void>, onFinally: () => void) {
-  try {
-    await task()
-  } finally {
-    onFinally()
-  }
-}
 
 export interface UseBrowserTableModelOptions {
   collectionPath: string

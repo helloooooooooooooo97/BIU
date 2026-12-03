@@ -104,29 +104,7 @@ export function useCloudSessionCreators(isCloud: boolean) {
   return { myAccountId, membersById }
 }
 
-export function formatSessionTime(ts?: number, now = Date.now()): string {
-  if (!ts || !Number.isFinite(ts) || ts <= 0) return ''
-  const d = new Date(ts)
-  const cur = new Date(now)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  if (
-    d.getFullYear() === cur.getFullYear() &&
-    d.getMonth() === cur.getMonth() &&
-    d.getDate() === cur.getDate()
-  ) {
-    return `${pad(d.getHours())}:${pad(d.getMinutes())}`
-  }
-  const yest = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() - 1)
-  if (
-    d.getFullYear() === yest.getFullYear() &&
-    d.getMonth() === yest.getMonth() &&
-    d.getDate() === yest.getDate()
-  ) {
-    return '昨天'
-  }
-  if (d.getFullYear() === cur.getFullYear()) return `${pad(d.getMonth() + 1)}/${pad(d.getDate())}`
-  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`
-}
+export { formatRelativeTime as formatSessionTime } from '@biu/biu-ui/time-format'
 
 export function filterSessionsByPrefs(
   sessions: SessionListItem[],

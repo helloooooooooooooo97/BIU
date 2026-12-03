@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, type CSSProperties, type ReactNode } from 'react'
+import { ensureStyleTag } from './style-tag.ts'
 
 const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 
@@ -124,19 +125,8 @@ export function actionTone(id: string, tone?: string): string {
   return TAG_TONE_GRAY
 }
 
-let installedStyleEl: HTMLStyleElement | null = null
-
 export function ensureTagChipStyle() {
-  if (typeof document === 'undefined') return
-  if (installedStyleEl?.isConnected) return
-  let style = document.getElementById(STYLE_ID) as HTMLStyleElement | null
-  if (!style) {
-    style = document.createElement('style')
-    style.id = STYLE_ID
-    style.textContent = CSS
-    document.head.appendChild(style)
-  }
-  installedStyleEl = style
+  ensureStyleTag(STYLE_ID, CSS)
 }
 
 export function TagChipCloseMark() {

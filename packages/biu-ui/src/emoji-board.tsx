@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent
 const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 import { createPortal } from 'react-dom'
 import { apiFetch } from './api-client.ts'
+import { ensureStyleTag } from './style-tag.ts'
 import { useFloatingPosition } from './floating-position.ts'
 import { HeadlessDismiss } from './headless-dismiss.tsx'
 import { OVERLAY_Z, overlayPortalRoot, overlayZ } from './overlay-portal.ts'
@@ -232,19 +233,8 @@ const CSS = `
 .biu-icon-board-err{font-size:11.5px;color:#dc2626}
 `
 
-let installedStyleEl: HTMLStyleElement | null = null
-
 function ensureEmojiBoardStyle() {
-  if (typeof document === 'undefined') return
-  if (installedStyleEl?.isConnected) return
-  let style = document.getElementById(STYLE_ID) as HTMLStyleElement | null
-  if (!style) {
-    style = document.createElement('style')
-    style.id = STYLE_ID
-    style.textContent = CSS
-    document.head.appendChild(style)
-  }
-  installedStyleEl = style
+  ensureStyleTag(STYLE_ID, CSS)
 }
 
 function sanitizeImageFileName(file: File, prefix = 'avatar'): string {

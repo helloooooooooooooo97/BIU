@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { ensureStyleTag } from '@biu/biu-ui/style-tag'
 
 export interface PublicSubmissionDto {
   id: string
@@ -40,12 +41,7 @@ interface AdminPublicPluginsResponse {
 }
 
 const STYLE_ID = 'biu-settings-public-plugins-style'
-
-function ensureStyle() {
-  if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return
-  const style = document.createElement('style')
-  style.id = STYLE_ID
-  style.textContent = `
+const STYLE_CSS = `
 .biu-pub-root{display:flex;flex-direction:column;gap:14px;color:var(--biu-color-text);font-size:12.5px}
 .biu-pub-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .biu-pub-tabs{display:inline-flex;gap:6px;flex-wrap:wrap}
@@ -72,7 +68,9 @@ function ensureStyle() {
 .biu-pub-error{margin:0;color:var(--biu-color-danger);font-size:12px}
 .biu-pub-msg{margin:0;color:var(--biu-color-emphasis);font-size:12px}
 `
-  document.head.appendChild(style)
+
+function ensureStyle() {
+  ensureStyleTag(STYLE_ID, STYLE_CSS)
 }
 
 function formatTime(ts: number) {

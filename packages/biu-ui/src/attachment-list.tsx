@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, type ReactNode } from 'react'
+import { ensureStyleTag } from './style-tag.ts'
 
 const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 
@@ -17,19 +18,8 @@ const CSS = `
 .biu-attachment-btn.is-danger:hover{color:var(--biu-color-ink-red)}
 `
 
-let installedStyleEl: HTMLStyleElement | null = null
-
 export function ensureAttachmentListStyle() {
-  if (typeof document === 'undefined') return
-  if (installedStyleEl?.isConnected) return
-  let style = document.getElementById(STYLE_ID) as HTMLStyleElement | null
-  if (!style) {
-    style = document.createElement('style')
-    style.id = STYLE_ID
-    document.head.appendChild(style)
-  }
-  if (style.textContent !== CSS) style.textContent = CSS
-  installedStyleEl = style
+  ensureStyleTag(STYLE_ID, CSS)
 }
 
 export function PaperClipMark() {
