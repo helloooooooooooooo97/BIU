@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowPathIcon, CpuChipIcon, UserIcon } from '@heroicons/react/16/solid'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
+import { BiuOfficialAvatar } from '@biu/biu-ui/workspace-avatar'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { onAppEvents } from '@biu/biu-ui/app-events'
 import { resolveSessionMascot, SidebarMascot } from '@biu/public-mascot'
@@ -210,6 +211,12 @@ export async function loadMembers(): Promise<MemberPerson[]> {
   return request
 }
 
+function isBiuOfficialPerson(person: PersonValue): boolean {
+  if (person.kind !== 'user' || person.accountId) return false
+  const name = person.name.trim()
+  return name === 'BIU官方' || name === 'BIU 团队' || name === 'BIU团队' || name === 'BIU Team'
+}
+
 export function PersonFace({ value, empty = '' }: { value: unknown; empty?: string }) {
   const profile = useWorkspaceProfile()
   const people = asPersonList(value)
@@ -228,9 +235,13 @@ export function PersonFace({ value, empty = '' }: { value: unknown; empty?: stri
   return (
     <span className="fsdb-person-list">
       {people.map((person) => {
+        const isOfficial = isBiuOfficialPerson(person)
         const member = person.kind === 'user' && person.accountId ? membersById.get(person.accountId) : undefined
         const isCurrentProfile = Boolean(person.kind === 'user' && profile.accountId && person.accountId === profile.accountId)
-        const liveUser = person.kind === 'user' && (isCurrentProfile || person.name === '用户' || (profile.name && person.name === profile.name))
+        const liveUser =
+          !isOfficial &&
+          person.kind === 'user' &&
+          (isCurrentProfile || person.name === '用户' || (profile.name && person.name === profile.name))
         const label =
           (isCurrentProfile ? (profile.name || profile.fallbackName) : '') ||
           member?.name ||
@@ -259,6 +270,8 @@ export function PersonFace({ value, empty = '' }: { value: unknown; empty?: stri
               </span>
             ) : personAvatar ? (
               <img className="fsdb-person-photo" src={personAvatar} alt="" />
+            ) : isOfficial ? (
+              <BiuOfficialAvatar size={18} className="fsdb-person-photo" />
             ) : (
               <AiAvatar
                 seed={person.accountId || label || person.name || 'biu-ai'}

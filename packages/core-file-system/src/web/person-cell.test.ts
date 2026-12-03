@@ -105,6 +105,18 @@ test('user person cells render AiAvatar mesh instead of silhouette icon when no 
       root.render(createElement(PersonFace, { value: { kind: 'system', name: '系统' } }))
     })
     assert.ok(container.querySelector('.fsdb-person-avatar'), 'system keeps system chip avatar')
+
+    await act(async () => {
+      root.render(
+        createElement(PersonFace, {
+          value: { kind: 'user', name: 'BIU官方', url: 'https://github.com/helloooooooooooooo97/biu' },
+        }),
+      )
+    })
+    const officialAvatar = container.querySelector('svg[data-biu-official-avatar="brand-mark"]')
+    assert.ok(officialAvatar, 'BIU官方 renders the official BIU team brand mark avatar')
+    assert.equal(container.querySelector('svg[data-ai-avatar="mesh"]'), null)
+    assert.ok(officialAvatar.querySelector('circle[fill="#ffffff"]'), 'official avatar keeps white circle backdrop matching blog byline')
   } finally {
     await act(async () => root.unmount())
     container.remove()
