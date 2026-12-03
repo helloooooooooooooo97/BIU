@@ -1,0 +1,23 @@
+{
+  "id": "code-civ",
+  "name": "文明：代码",
+  "blurb": "简化版《文明 6》画风研发战略沙盘：基于 BIU 原生 Page 与 5 张关联超标签（#模块 / #里程碑 / #需求 / #缺陷 / #门禁），以低模六边形领土、双色国界线、战争迷雾与「下一回合」引擎驱动真实研发闭环与 Agent 调度。",
+  "tags": [
+    "game",
+    "civ",
+    "hex",
+    "3d",
+    "rd-graph",
+    "agent-loop",
+    "tags",
+    "qa"
+  ],
+  "author": "BIU官方",
+  "authorUrl": "https://github.com/helloooooooooooooo97/BIU",
+  "createdAt": 1796266800000,
+  "headless": false,
+  "builtin": true,
+  "contributes": {
+    "tab": true
+  }
+}

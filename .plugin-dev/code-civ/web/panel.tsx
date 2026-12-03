@@ -1,0 +1,3234 @@
+/** 《文明：代码》简化版《文明 6》深海蓝与古铜金 HUD + 超轻量 WebGL2 六边形战略沙盘。 */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  CIV_UNIT_ROLE_META,
+  DEFAULT_INCIDENT_STATES,
+  DEFAULT_MILESTONE_STATES,
+  DEFAULT_WORK_STATES,
+  DISTRICT_PALETTE,
+  hexKey,
+  type CivDispatchRequest,
+  type CivHexTile,
+  type CivTurnAction,
+  type CivUnit,
+  type CivWorldSnapshot,
+  type HexCoord,
+  type RdNode,
+  type RdNodeKind,
+} from '../shared/types.ts'
+import {
+  applyCivStarterPreset,
+  dispatchCivAction,
+  fetchCivState,
+  openAgentSession,
+  revealRecordInWorkbench,
+  updateCivNode,
+} from './api.ts'
+import {
+  buildCivDynamicScene,
+  buildCivStaticScene,
+  type SceneLabel,
+} from './civ-scene.ts'
+import {
+  HexBatch,
+  HexRenderer,
+  axialToWorld,
+  type CameraState,
+} from './hex-engine.ts'
+import { ConfigDrawer } from './modals/ConfigDrawer.tsx'
+import { CreateNodeModal } from './modals/CreateNodeModal.tsx'
+
+const DEFAULT_CAMERA: CameraState = {
+  yaw: 0.44,
+  pitch: 0.78,
+  distance: 28,
+  targetX: 0,
+  targetY: 0,
+  targetZ: 0,
+}
+
+const KIND_LABEL: Record<RdNodeKind, string> = {
+  domain: '模块城区',
+  milestone: '里程碑奇观',
+  work_item: '需求',
+  incident: '缺陷',
+  quality_gate: '质量门禁',
+}
+
+const STAGE_LABEL: Record<RdNode['stage'], string> = {
+  backlog: '待启动',
+  active: '进行中',
+  verifying: '待验收',
+  done: '已完成',
+  blocked: '已阻塞',
+}
+
+const TURN_CATEGORY_ICON: Record<CivTurnAction['category'], string> = {
+  unblock: '⚔️',
+  defend_gate: '🛡️',
+  reset_fuse: '🔓',
+  fix_incident: '⚔️',
+  verify: '🛡️',
+  build: '🏗️',
+  complete_wonder: '📜',
+  scout: '🔭',
+}
+
+type ToastState = {
+  id: number
+  tone: 'info' | 'good' | 'warn' | 'bad'
+  text: string
+  sessionId?: string
+}
+
+type PrimaryCta = {
+  label: string
+  tone: 'terracotta' | 'gold' | 'cobalt' | 'emerald'
+  request: CivDispatchRequest
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v))
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el) return false
+  const tag = el.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable
+}
+
+function formatTimer(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec))
+  const mm = Math.floor(safe / 60)
+  const ss = safe % 60
+  return `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`
+}
+
+function getPrimaryCta(node: RdNode): PrimaryCta {
+  if (node.fused) {
+    return {
+      label: '🔓 解除熔断',
+      tone: 'terracotta',
+      request: { action: 'reset-fuse', targetNodeId: node.id },
+    }
+  }
+  if (node.kind === 'quality_gate') {
+    return {
+      label: '🛡️ 运行门禁',
+      tone: node.gate?.passed === false ? 'terracotta' : 'gold',
+      request: { action: 'run-gate', targetNodeId: node.id, spawnIncidentOnFail: true },
+    }
+  }
+  if (node.kind === 'incident') {
+    if (node.stage === 'verifying') {
+      return {
+        label: '🛡️ 派质检官验收',
+        tone: 'gold',
+        request: { action: 'verify', targetNodeId: node.id, role: 'qa' },
+      }
+    }
+    if (node.stage === 'done') {
+      return {
+        label: '📜 史官复盘',
+        tone: 'cobalt',
+        request: { action: 'chronicle', targetNodeId: node.id, role: 'chronicler' },
+      }
+    }
+    return {
+      label: node.blockingIds.length > 0 ? '⚔️ 派消防官解阻' : '⚔️ 派消防官修复',
+      tone: 'terracotta',
+      request: { action: 'fix', targetNodeId: node.id, role: 'fixer' },
+    }
+  }
+  if (node.kind === 'work_item') {
+    if (node.stage === 'verifying') {
+      return {
+        label: '🛡️ 派质检官验收',
+        tone: 'gold',
+        request: { action: 'verify', targetNodeId: node.id, role: 'qa' },
+      }
+    }
+    if (node.stage === 'done') {
+      return {
+        label: '📜 史官复盘',
+        tone: 'cobalt',
+        request: { action: 'chronicle', targetNodeId: node.id, role: 'chronicler' },
+      }
+    }
+    return {
+      label: '🏗️ 派建造者构建',
+      tone: 'gold',
+      request: { action: 'build', targetNodeId: node.id, role: 'builder' },
+    }
+  }
+  if (node.kind === 'milestone') {
+    if (node.stage === 'done' || node.progress >= 1) {
+      return {
+        label: '📜 史官复盘',
+        tone: 'gold',
+        request: { action: 'chronicle', targetNodeId: node.id, role: 'chronicler' },
+      }
+    }
+    return {
+      label: '🔭 斥候巡检奇观',
+      tone: 'cobalt',
+      request: { action: 'scout', targetNodeId: node.id, role: 'scout' },
+    }
+  }
+  return {
+    label: '🔭 斥候巡检城区',
+    tone: 'cobalt',
+    request: { action: 'scout', targetNodeId: node.id, role: 'scout' },
+  }
+}
+
+function getQuickStatusChoices(node: RdNode): string[] {
+  if (node.kind === 'work_item') {
+    return [
+      DEFAULT_WORK_STATES.backlog,
+      DEFAULT_WORK_STATES.active,
+      DEFAULT_WORK_STATES.verifying,
+      DEFAULT_WORK_STATES.done,
+    ]
+  }
+  if (node.kind === 'incident') {
+    return [
+      DEFAULT_INCIDENT_STATES.backlog,
+      DEFAULT_INCIDENT_STATES.active,
+      DEFAULT_INCIDENT_STATES.verifying,
+      DEFAULT_INCIDENT_STATES.done,
+    ]
+  }
+  if (node.kind === 'milestone') {
+    return [
+      DEFAULT_MILESTONE_STATES.backlog,
+      DEFAULT_MILESTONE_STATES.active,
+      DEFAULT_MILESTONE_STATES.done,
+    ]
+  }
+  return []
+}
+
+function GateSparkline({
+  history,
+  threshold,
+  passed,
+}: {
+  history: number[]
+  threshold: number | null
+  passed: boolean | null
+}) {
+  if (history.length < 2) return null
+  const w = 128
+  const h = 28
+  const pad = 3
+  const vals = threshold !== null ? [...history, threshold] : history
+  const minV = Math.min(...vals)
+  const maxV = Math.max(...vals)
+  const span = Math.max(1e-6, maxV - minV)
+
+  const points = history
+    .map((v, idx) => {
+      const x = pad + (idx / Math.max(1, history.length - 1)) * (w - pad * 2)
+      const y = h - pad - ((v - minV) / span) * (h - pad * 2)
+      return `${x.toFixed(1)},${y.toFixed(1)}`
+    })
+    .join(' ')
+
+  const threshY =
+    threshold !== null
+      ? h - pad - ((threshold - minV) / span) * (h - pad * 2)
+      : null
+
+  const stroke = passed === false ? '#d2624a' : '#c7a65c'
+
+  return (
+    <svg className="civ-sparkline" width={w} height={h} viewBox={`0 0 ${w} ${h}`} aria-label="门禁趋势">
+      {threshY !== null ? (
+        <line
+          x1={pad}
+          y1={threshY}
+          x2={w - pad}
+          y2={threshY}
+          stroke="rgba(210, 98, 74, 0.55)"
+          strokeDasharray="3 2"
+          strokeWidth="1"
+        />
+      ) : null}
+      <polyline fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" points={points} />
+    </svg>
+  )
+}
+
+function CivEmblem() {
+  return (
+    <svg className="civ-emblem" width="24" height="24" viewBox="0 0 28 28" aria-hidden="true">
+      <circle cx="14" cy="14" r="12.2" fill="#101b2e" stroke="#c7a65c" strokeWidth="1.4" />
+      <circle cx="14" cy="14" r="9.6" fill="none" stroke="rgba(199,166,92,0.45)" strokeWidth="0.8" />
+      <path
+        d="M9.5 18.5c-2.2-1.8-2.8-5.3-1.2-8.2M18.5 18.5c2.2-1.8 2.8-5.3 1.2-8.2M11 20h6M12 10v8M16 10v8M14 8.5v9.5"
+        fill="none"
+        stroke="#dec27e"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+      />
+    </svg>
+  )
+}
+
+export function CivPanel() {
+  const [snapshot, setSnapshot] = useState<CivWorldSnapshot | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [webglUnavailable, setWebglUnavailable] = useState(false)
+
+  const [selectedHexKey, setSelectedHexKey] = useState<string>('')
+  const [hoveredHexKey, setHoveredHexKey] = useState<string>('')
+  const [showRelations, setShowRelations] = useState<boolean>(true)
+  const [leftCollapsed, setLeftCollapsed] = useState<boolean>(false)
+
+  const [createModalKind, setCreateModalKind] = useState<RdNodeKind | null>(null)
+  const [configOpen, setConfigOpen] = useState<boolean>(false)
+
+  const [busyAction, setBusyAction] = useState<string>('')
+  const [toast, setToast] = useState<ToastState | null>(null)
+  const [nowTick, setNowTick] = useState<number>(() => Date.now())
+
+  // Projected label state (metadata only; positions updated via DOM refs in RAF)
+  const [sceneLabels, setSceneLabels] = useState<SceneLabel[]>([])
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const viewportRef = useRef<HTMLDivElement | null>(null)
+  const rendererRef = useRef<HexRenderer | null>(null)
+  const staticBatchRef = useRef<HexBatch>(new HexBatch())
+  const dynamicBatchRef = useRef<HexBatch>(new HexBatch())
+  const labelElsRef = useRef<Map<string, HTMLDivElement>>(new Map())
+  const latestLabelsRef = useRef<SceneLabel[]>([])
+
+  const snapshotRef = useRef<CivWorldSnapshot | null>(null)
+  const selectedHexRef = useRef<string>('')
+  const hoveredHexRef = useRef<string>('')
+  const showRelationsRef = useRef<boolean>(true)
+  const dirtyRef = useRef<boolean>(true)
+
+  const curCamRef = useRef<CameraState>({ ...DEFAULT_CAMERA })
+  const targetCamRef = useRef<CameraState>({ ...DEFAULT_CAMERA })
+
+  const dragRef = useRef<{
+    active: boolean
+    mode: 'orbit' | 'pan'
+    button: number
+    startX: number
+    startY: number
+    lastX: number
+    lastY: number
+    moved: boolean
+  }>({
+    active: false,
+    mode: 'orbit',
+    button: 0,
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    lastY: 0,
+    moved: false,
+  })
+
+  const showToast = useCallback(
+    (text: string, tone: ToastState['tone'] = 'info', sessionId?: string) => {
+      const id = Date.now()
+      setToast({ id, tone, text, sessionId })
+      window.setTimeout(() => {
+        setToast((cur) => (cur?.id === id ? null : cur))
+      }, 4200)
+    },
+    [],
+  )
+
+  const refreshState = useCallback(async (bootstrap = false) => {
+    try {
+      const next = await fetchCivState(bootstrap)
+      setSnapshot(next)
+      setLoadError('')
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  // Initial load with bootstrap=1
+  useEffect(() => {
+    void refreshState(true)
+  }, [refreshState])
+
+  // Smart background refresh (faster when units are active, pauses when tab hidden)
+  const hasActiveUnits = useMemo(
+    () => Boolean(snapshot?.units.some((u) => u.state !== 'idle')),
+    [snapshot],
+  )
+
+  useEffect(() => {
+    const intervalMs = hasActiveUnits ? 4000 : 12000
+    const timer = window.setInterval(() => {
+      if (document.hidden) return
+      void refreshState(false)
+    }, intervalMs)
+    return () => window.clearInterval(timer)
+  }, [hasActiveUnits, refreshState])
+
+  // Ticking elapsed clock only when an agent unit is actively working
+  useEffect(() => {
+    if (!hasActiveUnits) return
+    const timer = window.setInterval(() => setNowTick(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [hasActiveUnits])
+
+  // Indexed lookups from snapshot
+  const nodeById = useMemo(() => {
+    const map = new Map<string, RdNode>()
+    if (snapshot) {
+      for (const n of snapshot.graph.nodes) map.set(n.id, n)
+    }
+    return map
+  }, [snapshot])
+
+  const tileByKey = useMemo(() => {
+    const map = new Map<string, CivHexTile>()
+    if (snapshot) {
+      for (const t of snapshot.tiles) map.set(hexKey(t.coord), t)
+    }
+    return map
+  }, [snapshot])
+
+  const tileByNodeId = useMemo(() => {
+    const map = new Map<string, CivHexTile>()
+    if (snapshot) {
+      for (const t of snapshot.tiles) {
+        if (t.nodeId) map.set(t.nodeId, t)
+      }
+    }
+    return map
+  }, [snapshot])
+
+  const selectedTile = selectedHexKey ? tileByKey.get(selectedHexKey) : undefined
+  const selectedNode = selectedTile?.nodeId ? nodeById.get(selectedTile.nodeId) : undefined
+
+  const activeUnitOnSelected = useMemo<CivUnit | undefined>(() => {
+    if (!snapshot || !selectedNode) return undefined
+    return snapshot.units.find(
+      (u) => u.targetNodeId === selectedNode.id && u.state !== 'idle',
+    )
+  }, [snapshot, selectedNode])
+
+  // Sync refs for RAF loop
+  useEffect(() => {
+    snapshotRef.current = snapshot
+    dirtyRef.current = true
+  }, [snapshot])
+
+  useEffect(() => {
+    selectedHexRef.current = selectedHexKey
+    dirtyRef.current = true
+  }, [selectedHexKey])
+
+  useEffect(() => {
+    hoveredHexRef.current = hoveredHexKey
+    dirtyRef.current = true
+  }, [hoveredHexKey])
+
+  useEffect(() => {
+    showRelationsRef.current = showRelations
+    dirtyRef.current = true
+  }, [showRelations])
+
+  // Fly camera smoothly to a hex coordinate
+  const flyToCoord = useCallback((coord: HexCoord, zoomDistance?: number) => {
+    const [wx, wz] = axialToWorld(coord)
+    targetCamRef.current = {
+      ...targetCamRef.current,
+      targetX: wx,
+      targetZ: wz,
+      distance: zoomDistance ?? clamp(targetCamRef.current.distance, 15, 28),
+    }
+    dirtyRef.current = true
+  }, [])
+
+  const selectAndFlyToNode = useCallback(
+    (nodeId: string) => {
+      const tile = tileByNodeId.get(nodeId)
+      if (tile) {
+        setSelectedHexKey(hexKey(tile.coord))
+        flyToCoord(tile.coord, 21)
+      }
+    },
+    [tileByNodeId, flyToCoord],
+  )
+
+  const selectAndFlyToCoord = useCallback(
+    (coord: HexCoord, nodeId?: string) => {
+      if (nodeId) {
+        const nodeTile = tileByNodeId.get(nodeId)
+        if (nodeTile) {
+          setSelectedHexKey(hexKey(nodeTile.coord))
+          flyToCoord(nodeTile.coord, 21)
+          return
+        }
+      }
+      setSelectedHexKey(hexKey(coord))
+      flyToCoord(coord, 22)
+    },
+    [tileByNodeId, flyToCoord],
+  )
+
+  // Rebuild static scene batch only when snapshot changes
+  useEffect(() => {
+    const renderer = rendererRef.current
+    if (!renderer || !snapshot) return
+    const batch = staticBatchRef.current
+    batch.clear()
+    buildCivStaticScene(batch, snapshot)
+    renderer.setStaticBatch(batch)
+    dirtyRef.current = true
+  }, [snapshot])
+
+  // Initialize WebGL2 renderer & dirty-frame RAF loop
+  useEffect(() => {
+    const canvas = canvasRef.current
+    const container = viewportRef.current
+    if (!canvas || !container) return
+
+    let renderer: HexRenderer
+    try {
+      renderer = new HexRenderer(canvas)
+    } catch {
+      setWebglUnavailable(true)
+      return
+    }
+    rendererRef.current = renderer
+    setWebglUnavailable(false)
+
+    const syncSize = () => {
+      const rect = container.getBoundingClientRect()
+      if (rect.width > 0 && rect.height > 0) {
+        renderer.resize(rect.width, rect.height)
+        dirtyRef.current = true
+      }
+    }
+    syncSize()
+
+    const ro = new ResizeObserver(syncSize)
+    ro.observe(container)
+
+    if (snapshotRef.current) {
+      const batch = staticBatchRef.current
+      batch.clear()
+      buildCivStaticScene(batch, snapshotRef.current)
+      renderer.setStaticBatch(batch)
+      dirtyRef.current = true
+    }
+
+    let rafId = 0
+    let lastLabelSig = ''
+
+    const frame = (nowMs: number) => {
+      rafId = window.requestAnimationFrame(frame)
+      const snap = snapshotRef.current
+      if (!snap) return
+
+      const cur = curCamRef.current
+      const tgt = targetCamRef.current
+
+      const dYaw = tgt.yaw - cur.yaw
+      const dPitch = tgt.pitch - cur.pitch
+      const dDist = tgt.distance - cur.distance
+      const dX = tgt.targetX - cur.targetX
+      const dY = tgt.targetY - cur.targetY
+      const dZ = tgt.targetZ - cur.targetZ
+
+      const isLerping =
+        Math.abs(dYaw) > 0.002 ||
+        Math.abs(dPitch) > 0.002 ||
+        Math.abs(dDist) > 0.002 ||
+        Math.abs(dX) > 0.002 ||
+        Math.abs(dY) > 0.002 ||
+        Math.abs(dZ) > 0.002
+
+      const unitsActive = snap.units.some((u) => u.state !== 'idle')
+
+      // Dirty-Frame Idle Sleep: skip WebGL draw completely when idle (~0% GPU)
+      if (!dirtyRef.current && !isLerping && !unitsActive) {
+        return
+      }
+
+      if (isLerping) {
+        const k = 0.16
+        cur.yaw += dYaw * k
+        cur.pitch += dPitch * k
+        cur.distance += dDist * k
+        cur.targetX += dX * k
+        cur.targetY += dY * k
+        cur.targetZ += dZ * k
+      } else {
+        cur.yaw = tgt.yaw
+        cur.pitch = tgt.pitch
+        cur.distance = tgt.distance
+        cur.targetX = tgt.targetX
+        cur.targetY = tgt.targetY
+        cur.targetZ = tgt.targetZ
+      }
+
+      const dyn = dynamicBatchRef.current
+      dyn.clear()
+      const sceneRes = buildCivDynamicScene(dyn, snap, {
+        selectedHexKey: selectedHexRef.current,
+        hoveredHexKey: hoveredHexRef.current,
+        showRelations: showRelationsRef.current,
+        time: nowMs * 0.001,
+      })
+
+      renderer.render(dyn, cur)
+      dirtyRef.current = false
+
+      // Sync label metadata list only when label identities/titles change
+      latestLabelsRef.current = sceneRes.labels
+      const sig = sceneRes.labels.map((l) => `${l.id}:${l.title}:${l.badge ?? ''}:${l.busy ? 1 : 0}`).join('|')
+      if (sig !== lastLabelSig) {
+        lastLabelSig = sig
+        setSceneLabels(sceneRes.labels)
+      }
+
+      // Project label positions directly onto DOM nodes (zero React re-renders per frame)
+      const zoomDist = cur.distance
+      for (const lbl of sceneRes.labels) {
+        const el = labelElsRef.current.get(lbl.id)
+        if (!el) continue
+        const hideByZoom =
+          lbl.priority === 'low' && zoomDist > 33 && hexKey(lbl.coord) !== selectedHexRef.current
+        if (hideByZoom) {
+          el.style.opacity = '0'
+          el.style.pointerEvents = 'none'
+          continue
+        }
+        const p = renderer.project(lbl.anchor)
+        if (!p.visible) {
+          el.style.opacity = '0'
+          el.style.pointerEvents = 'none'
+        } else {
+          el.style.opacity = '1'
+          el.style.pointerEvents = 'auto'
+          el.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0) translate(-50%, -100%)`
+        }
+      }
+    }
+
+    rafId = window.requestAnimationFrame(frame)
+
+    return () => {
+      window.cancelAnimationFrame(rafId)
+      ro.disconnect()
+      renderer.dispose()
+      rendererRef.current = null
+    }
+  }, [])
+
+  // Keyboard shortcuts (Esc to close / deselect, R to reset camera to Capital)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isEditableTarget(e.target)) return
+      if (e.key === 'Escape') {
+        if (createModalKind) setCreateModalKind(null)
+        else if (configOpen) setConfigOpen(false)
+        else setSelectedHexKey('')
+      } else if (e.key === 'r' || e.key === 'R') {
+        targetCamRef.current = { ...DEFAULT_CAMERA }
+        dirtyRef.current = true
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [createModalKind, configOpen])
+
+  // Dispatch helper
+  const runDispatch = useCallback(
+    async (req: CivDispatchRequest, label: string, flyCoord?: HexCoord) => {
+      setBusyAction(label)
+      try {
+        const res = await dispatchCivAction(req)
+        if (res.state) {
+          setSnapshot(res.state)
+        } else {
+          await refreshState(false)
+        }
+        const targetCoord = res.action?.coord ?? flyCoord
+        if (targetCoord) {
+          selectAndFlyToCoord(targetCoord, res.action?.nodeId ?? req.targetNodeId)
+        }
+        const tone: ToastState['tone'] =
+          res.ok === false || res.gatePassed === false ? 'warn' : 'good'
+        showToast(res.message || `${label}已执行`, tone, res.sessionId)
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), 'bad')
+      } finally {
+        setBusyAction('')
+      }
+    },
+    [refreshState, selectAndFlyToCoord, showToast],
+  )
+
+  const handleNextTurn = useCallback(() => {
+    const topAction = snapshot?.turnQueue[0]
+    void runDispatch(
+      { action: 'next-turn' },
+      '下一回合',
+      topAction?.coord,
+    )
+  }, [snapshot, runDispatch])
+
+  const handleApplyPreset = useCallback(async () => {
+    setBusyAction('生成体验文明')
+    try {
+      const res = await applyCivStarterPreset()
+      if (res.state) {
+        setSnapshot(res.state)
+      } else {
+        await refreshState(false)
+      }
+      targetCamRef.current = { ...DEFAULT_CAMERA }
+      dirtyRef.current = true
+      showToast(`已建立体验文明（创建 ${res.created?.length ?? 0} 个原生 BIU Page 节点）`, 'good')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 'bad')
+    } finally {
+      setBusyAction('')
+    }
+  }, [refreshState, showToast])
+
+  const handleQuickStatus = useCallback(
+    async (node: RdNode, nextStatus: string) => {
+      setBusyAction('更新状态')
+      try {
+        const values: Record<string, unknown> = { 状态: nextStatus }
+        if (node.kind === 'work_item') {
+          if (nextStatus === DEFAULT_WORK_STATES.done) values['进度'] = 1
+          else if (nextStatus === DEFAULT_WORK_STATES.verifying) values['进度'] = 0.85
+          else if (nextStatus === DEFAULT_WORK_STATES.active) values['进度'] = Math.max(0.25, node.progress)
+          else values['进度'] = 0
+        }
+        const res = await updateCivNode({ nodeId: node.id, values })
+        if (res.state) setSnapshot(res.state)
+        else await refreshState(false)
+        showToast(`「${node.title}」状态已更新为「${nextStatus}」`, 'good')
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), 'bad')
+      } finally {
+        setBusyAction('')
+      }
+    },
+    [refreshState, showToast],
+  )
+
+  // Canvas pointer & wheel interactions
+  const pickTileFromEvent = useCallback(
+    (clientX: number, clientY: number): { coord: HexCoord; tile?: CivHexTile } | null => {
+      const renderer = rendererRef.current
+      const canvas = canvasRef.current
+      if (!renderer || !canvas) return null
+      const rect = canvas.getBoundingClientRect()
+      const coord = renderer.pickHex(clientX - rect.left, clientY - rect.top)
+      if (!coord) return null
+      return { coord, tile: tileByKey.get(hexKey(coord)) }
+    },
+    [tileByKey],
+  )
+
+  const handlePointerDown = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
+    const mode: 'orbit' | 'pan' = e.button === 2 || e.button === 1 ? 'pan' : 'orbit'
+    dragRef.current = {
+      active: true,
+      mode,
+      button: e.button,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      moved: false,
+    }
+    e.currentTarget.setPointerCapture(e.pointerId)
+  }, [])
+
+  const handlePointerMove = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      const d = dragRef.current
+      if (!d.active) {
+        const picked = pickTileFromEvent(e.clientX, e.clientY)
+        const nextHover =
+          picked?.tile && picked.tile.biome !== 'ocean' && picked.tile.biome !== 'fog'
+            ? hexKey(picked.coord)
+            : ''
+        if (nextHover !== hoveredHexRef.current) {
+          setHoveredHexKey(nextHover)
+        }
+        return
+      }
+
+      const dx = e.clientX - d.lastX
+      const dy = e.clientY - d.lastY
+      d.lastX = e.clientX
+      d.lastY = e.clientY
+
+      if (!d.moved && Math.hypot(e.clientX - d.startX, e.clientY - d.startY) > 5) {
+        d.moved = true
+      }
+
+      if (d.mode === 'orbit') {
+        targetCamRef.current = {
+          ...targetCamRef.current,
+          yaw: targetCamRef.current.yaw - dx * 0.0075,
+          pitch: clamp(targetCamRef.current.pitch + dy * 0.0065, 0.34, 1.36),
+        }
+      } else {
+        const yaw = curCamRef.current.yaw
+        const scale = curCamRef.current.distance * 0.0018
+        const rightX = Math.cos(yaw)
+        const rightZ = -Math.sin(yaw)
+        const fwdX = -Math.sin(yaw)
+        const fwdZ = -Math.cos(yaw)
+        targetCamRef.current = {
+          ...targetCamRef.current,
+          targetX: clamp(targetCamRef.current.targetX - (dx * rightX - dy * fwdX) * scale, -48, 48),
+          targetZ: clamp(targetCamRef.current.targetZ - (dx * rightZ - dy * fwdZ) * scale, -48, 48),
+        }
+      }
+      dirtyRef.current = true
+    },
+    [pickTileFromEvent],
+  )
+
+  const handlePointerUp = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
+      const d = dragRef.current
+      if (!d.active) return
+      d.active = false
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId)
+      }
+
+      if (d.moved) return
+
+      const picked = pickTileFromEvent(e.clientX, e.clientY)
+      if (!picked?.tile || picked.tile.biome === 'ocean' || picked.tile.biome === 'fog') {
+        if (d.button === 0) setSelectedHexKey('')
+        return
+      }
+
+      const key = hexKey(picked.coord)
+      if (d.button === 0) {
+        setSelectedHexKey(key)
+      } else if (d.button === 2) {
+        // Right-click without dragging -> smart-dispatch that hex immediately!
+        setSelectedHexKey(key)
+        const node = picked.tile.nodeId ? nodeById.get(picked.tile.nodeId) : undefined
+        if (node) {
+          const cta = getPrimaryCta(node)
+          void runDispatch(cta.request, cta.label, picked.coord)
+        }
+      }
+    },
+    [pickTileFromEvent, nodeById, runDispatch],
+  )
+
+  const handleDoubleClick = useCallback(
+    (e: React.MouseEvent<HTMLCanvasElement>) => {
+      const picked = pickTileFromEvent(e.clientX, e.clientY)
+      const node = picked?.tile?.nodeId ? nodeById.get(picked.tile.nodeId) : undefined
+      if (node) {
+        revealRecordInWorkbench(node.collection, node.recordId)
+      }
+    },
+    [pickTileFromEvent, nodeById],
+  )
+
+  const handleWheel = useCallback((e: React.WheelEvent<HTMLCanvasElement>) => {
+    e.preventDefault()
+    const factor = e.deltaY > 0 ? 1.09 : 0.92
+    targetCamRef.current = {
+      ...targetCamRef.current,
+      distance: clamp(targetCamRef.current.distance * factor, 10, 56),
+    }
+    dirtyRef.current = true
+  }, [])
+
+  const metrics = snapshot?.metrics
+  const topTurnAction = snapshot?.turnQueue[0]
+  const wonderPct = metrics?.activeWonder ? Math.round(metrics.activeWonder.progress * 100) : 0
+  const selectedCta = selectedNode ? getPrimaryCta(selectedNode) : null
+  const selectedDomainRecordId =
+    selectedNode?.kind === 'domain'
+      ? selectedNode.recordId
+      : selectedNode?.domainId
+        ? nodeById.get(selectedNode.domainId)?.recordId ?? ''
+        : ''
+
+  // Build relation rows for the right floating Page context card
+  const relationRows = useMemo(() => {
+    if (!selectedNode) return []
+    const rows: Array<{ label: string; tone: 'neutral' | 'gold' | 'red' | 'blue'; nodes: RdNode[] }> = []
+
+    const pushSingle = (label: string, id: string | undefined, tone: 'neutral' | 'gold' | 'red' | 'blue') => {
+      if (!id) return
+      const target = nodeById.get(id)
+      if (target) rows.push({ label, tone, nodes: [target] })
+    }
+    const pushMany = (label: string, ids: string[], tone: 'neutral' | 'gold' | 'red' | 'blue') => {
+      const list = ids.map((id) => nodeById.get(id)).filter((n): n is RdNode => Boolean(n))
+      if (list.length > 0) rows.push({ label, tone, nodes: list })
+    }
+
+    pushSingle('所属城区', selectedNode.domainId, 'neutral')
+    pushSingle('关联奇观', selectedNode.milestoneId, 'gold')
+    pushSingle('触发来源', selectedNode.triggeredById, 'blue')
+    pushMany('前置阻塞', selectedNode.blockedByIds, 'red')
+    pushMany('阻塞目标', selectedNode.blockingIds, 'red')
+    pushMany('验收门禁', selectedNode.gateIds, 'blue')
+
+    return rows
+  }, [selectedNode, nodeById])
+
+  const selectedUnitElapsed = useMemo(() => {
+    const startedAt = activeUnitOnSelected?.telemetry?.startedAt
+    if (!startedAt) return activeUnitOnSelected?.telemetry?.elapsedSec ?? 0
+    return Math.max(0, Math.floor((nowTick - startedAt) / 1000))
+  }, [activeUnitOnSelected, nowTick])
+
+  const isEmptyWorld = Boolean(snapshot && snapshot.graph.nodes.length === 0)
+
+  return (
+    <div className="civ-root">
+      <style>{CIV_STYLES}</style>
+
+      {/* Slim Classic Civ VI Deep-Navy & Antique-Gold Top Bar */}
+      <header className="civ-topbar">
+        <div className="civ-brand">
+          <CivEmblem />
+          <span className="civ-brand-title">文明：代码</span>
+          {snapshot?.config.project.name ? (
+            <span className="civ-brand-project">{snapshot.config.project.name}</span>
+          ) : null}
+        </div>
+
+        <div className="civ-yields" aria-label="帝国产出">
+          <div className="civ-yield-pill" title="科技：已完成需求 + 已落成奇观 × 3">
+            <span className="civ-yield-ico">🔬</span>
+            <span className="civ-yield-label">科技</span>
+            <strong className="civ-yield-val">{metrics?.science ?? 0}</strong>
+          </div>
+          <div className="civ-yield-pill" title="产能：并发效率与阻塞衰减">
+            <span className="civ-yield-ico">⚙️</span>
+            <span className="civ-yield-label">产能</span>
+            <strong className="civ-yield-val">{metrics?.production ?? 0}%</strong>
+          </div>
+          <div
+            className={`civ-yield-pill ${metrics?.goldenAge ? 'is-golden' : ''}`}
+            title={metrics?.goldenAge ? '黄金时代：系统稳定度高且持续交付' : '稳定度：受活跃缺陷与失败门禁影响'}
+          >
+            <span className="civ-yield-ico">🛡️</span>
+            <span className="civ-yield-label">稳定</span>
+            <strong className="civ-yield-val">{metrics?.stability ?? 100}</strong>
+          </div>
+          <button
+            type="button"
+            className="civ-yield-pill is-clickable"
+            title={
+              metrics?.activeWonder
+                ? `${metrics.activeWonder.title}（${metrics.activeWonder.doneCount}/${metrics.activeWonder.totalCount}）— 点击飞往奇观`
+                : '奇观进度'
+            }
+            onClick={() => {
+              if (metrics?.activeWonder) {
+                selectAndFlyToNode(metrics.activeWonder.milestoneId)
+              }
+            }}
+          >
+            <span className="civ-yield-ico">🏛️</span>
+            <span className="civ-yield-label">奇观</span>
+            <strong className="civ-yield-val">{wonderPct}%</strong>
+          </button>
+        </div>
+
+        <div className="civ-top-right">
+          <div className="civ-era-badge" title="点击重置镜头至首都 (0, 0)" onClick={() => {
+            targetCamRef.current = { ...DEFAULT_CAMERA }
+            dirtyRef.current = true
+          }}>
+            <span>{metrics?.eraLabel ?? '开荒时代'}</span>
+            <span className="civ-era-dot">·</span>
+            <span>第 {metrics?.turn ?? 1} 回合</span>
+          </div>
+
+          <div className="civ-top-actions">
+            <button
+              type="button"
+              className="civ-tool-btn"
+              disabled={Boolean(busyAction)}
+              onClick={() => void runDispatch({ action: 'scout', role: 'scout' }, '斥候探图')}
+              title="派斥候巡检代码库与未闭环 Page"
+            >
+              🔭 探图
+            </button>
+            <button
+              type="button"
+              className={`civ-tool-btn ${showRelations ? 'is-active' : ''}`}
+              onClick={() => setShowRelations((v) => !v)}
+              title="切换显示 ref / multi-ref 关系连线"
+            >
+              🔗 关系
+            </button>
+            <button
+              type="button"
+              className="civ-tool-btn is-gold"
+              onClick={() => setCreateModalKind('work_item')}
+              title="新建原生 BIU Page 节点"
+            >
+              + 新建
+            </button>
+            <button
+              type="button"
+              className="civ-tool-btn"
+              onClick={() => setConfigOpen(true)}
+              title="配置项目绑定、Agent 岗位与安全阀门"
+            >
+              ⚙️ 规则
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main 3D Hex Map Viewport (or Clean 2D Fallback) */}
+      <main className="civ-viewport" ref={viewportRef}>
+        {webglUnavailable ? (
+          <div className="civ-fallback-wrap">
+            <div className="civ-fallback-banner">
+              当前环境未启用 WebGL2，已自动切换为《文明：代码》2D 战略沙盘视图（全部研发图谱与派单功能完整可用）。
+            </div>
+            <div className="civ-fallback-grid">
+              {(snapshot?.graph.nodes ?? []).map((node) => {
+                const tile = tileByNodeId.get(node.id)
+                const key = tile ? hexKey(tile.coord) : node.id
+                const isSelected = selectedHexKey === key
+                return (
+                  <button
+                    key={node.id}
+                    type="button"
+                    className={`civ-fallback-card ${isSelected ? 'is-selected' : ''} is-kind-${node.kind}`}
+                    onClick={() => {
+                      if (tile) setSelectedHexKey(hexKey(tile.coord))
+                    }}
+                    onDoubleClick={() => revealRecordInWorkbench(node.collection, node.recordId)}
+                  >
+                    <div className="civ-fallback-head">
+                      <span className="civ-pill">{KIND_LABEL[node.kind]}</span>
+                      <span className={`civ-stage-dot is-stage-${node.stage}`}>{node.statusText || STAGE_LABEL[node.stage]}</span>
+                    </div>
+                    <div className="civ-fallback-title">{node.title}</div>
+                    <div className="civ-fallback-meta">
+                      <span>{node.priority}</span>
+                      {node.blockingIds.length > 0 ? <span className="is-red">阻塞 {node.blockingIds.length} 项</span> : null}
+                      {node.blockedByIds.length > 0 ? <span className="is-red">被 {node.blockedByIds.length} 项阻塞</span> : null}
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        ) : (
+          <>
+            <canvas
+              ref={canvasRef}
+              className="civ-canvas"
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
+              onDoubleClick={handleDoubleClick}
+              onWheel={handleWheel}
+              onContextMenu={(e) => e.preventDefault()}
+            />
+
+            {/* Projected crisp HTML anchors synced directly in RAF */}
+            <div className="civ-label-layer" aria-hidden="true">
+              {sceneLabels.map((lbl) => {
+                const key = hexKey(lbl.coord)
+                const isSelected = key === selectedHexKey
+                return (
+                  <div
+                    key={lbl.id}
+                    ref={(el) => {
+                      if (el) labelElsRef.current.set(lbl.id, el)
+                      else labelElsRef.current.delete(lbl.id)
+                    }}
+                    className={`civ-map-label is-kind-${lbl.kind} is-tone-${lbl.tone ?? 'neutral'} ${isSelected ? 'is-selected' : ''}`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setSelectedHexKey(key)
+                      flyToCoord(lbl.coord, 21)
+                    }}
+                  >
+                    {lbl.busy ? <span className="civ-label-pulse" /> : null}
+                    <span className="civ-map-label-title">{lbl.title}</span>
+                    {lbl.badge ? <span className="civ-map-label-badge">{lbl.badge}</span> : null}
+                  </div>
+                )
+              })}
+            </div>
+          </>
+        )}
+
+        {/* Loading / Error Banner */}
+        {loading ? (
+          <div className="civ-center-overlay">
+            <div className="civ-welcome-card is-compact">
+              <div className="civ-welcome-title">正在勘测代码大陆…</div>
+            </div>
+          </div>
+        ) : loadError ? (
+          <div className="civ-center-overlay">
+            <div className="civ-welcome-card is-compact">
+              <div className="civ-welcome-title">无法加载文明快照</div>
+              <p className="civ-welcome-desc">{loadError}</p>
+              <button type="button" className="civ-btn civ-btn-gold" onClick={() => void refreshState(true)}>
+                重新连接
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Empty State Welcome Card */}
+        {!loading && !loadError && isEmptyWorld ? (
+          <div className="civ-center-overlay">
+            <div className="civ-welcome-card">
+              <div className="civ-welcome-emblem">
+                <CivEmblem />
+              </div>
+              <h2 className="civ-welcome-title">建立你的代码文明</h2>
+              <p className="civ-welcome-desc">
+                基于 BIU 原生 Page 与 5 张关联超标签（#模块 / #里程碑 / #需求 / #缺陷 / #门禁），将研发图谱映射为六边形战略沙盘，并通过「下一回合」驱动真实 Agent 闭环。
+              </p>
+              <div className="civ-welcome-actions">
+                <button
+                  type="button"
+                  className="civ-btn civ-btn-gold"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => void handleApplyPreset()}
+                >
+                  {busyAction === '生成体验文明' ? '正在开疆拓土…' : '✨ 一键生成体验文明'}
+                </button>
+                <button
+                  type="button"
+                  className="civ-btn civ-btn-ghost"
+                  onClick={() => setCreateModalKind('domain')}
+                >
+                  + 新建节点
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Left Collapsible Card: 城区总览 / 回合队列 */}
+        {snapshot && !isEmptyWorld ? (
+          leftCollapsed ? (
+            <button
+              type="button"
+              className="civ-left-pill"
+              onClick={() => setLeftCollapsed(false)}
+              title="展开城区总览与回合队列"
+            >
+              <span>🏛️ 城区 ({snapshot.districts.length})</span>
+              <span className="civ-era-dot">·</span>
+              <span>队列 ({snapshot.turnQueue.length})</span>
+              <span className="civ-chevron">▾</span>
+            </button>
+          ) : (
+            <aside className="civ-card civ-left-card" aria-label="城区总览与回合队列">
+              <div className="civ-card-head">
+                <span className="civ-card-title">城区总览</span>
+                <button
+                  type="button"
+                  className="civ-icon-btn"
+                  onClick={() => setLeftCollapsed(true)}
+                  aria-label="收起左侧面板"
+                  title="收起以获得完整地图视野"
+                >
+                  ▴
+                </button>
+              </div>
+
+              <div className="civ-district-list">
+                {snapshot.districts.length === 0 ? (
+                  <div className="civ-muted-empty">尚无 #模块 城区</div>
+                ) : (
+                  snapshot.districts.map((dist) => {
+                    const pal = DISTRICT_PALETTE[dist.color] ?? DISTRICT_PALETTE.cobalt
+                    const active = selectedNode?.id === dist.id || selectedNode?.domainId === dist.id
+                    return (
+                      <button
+                        key={dist.id}
+                        type="button"
+                        className={`civ-district-item ${active ? 'is-active' : ''}`}
+                        onClick={() => selectAndFlyToCoord(dist.center, dist.id)}
+                      >
+                        <span className="civ-district-left">
+                          <span className="civ-color-dot" style={{ background: pal.badge }} />
+                          <span className="civ-district-name">{dist.title}</span>
+                          {dist.shielded ? (
+                            <span className="civ-shield-mark" title="有已达标质量门禁守护">
+                              🛡️
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className="civ-district-counts">
+                          {dist.activeIncidents > 0 ? (
+                            <span className="civ-inc-badge" title={`${dist.activeIncidents} 个活跃缺陷`}>
+                              !{dist.activeIncidents}
+                            </span>
+                          ) : null}
+                          <span className="civ-count-num">{dist.nodeCount}</span>
+                        </span>
+                      </button>
+                    )
+                  })
+                )}
+              </div>
+
+              <div className="civ-divider" />
+
+              <div className="civ-subhead">
+                <span>回合队列</span>
+                <span className="civ-subhead-meta">Top {Math.min(5, snapshot.turnQueue.length)}</span>
+              </div>
+
+              <div className="civ-queue-list">
+                {snapshot.turnQueue.slice(0, 5).map((act, idx) => {
+                  const key = hexKey(act.coord)
+                  const isSel = selectedHexKey === key || (act.nodeId && selectedNode?.id === act.nodeId)
+                  return (
+                    <button
+                      key={act.id}
+                      type="button"
+                      className={`civ-queue-item ${isSel ? 'is-active' : ''}`}
+                      onClick={() => selectAndFlyToCoord(act.coord, act.nodeId)}
+                    >
+                      <div className="civ-queue-row1">
+                        <span className="civ-queue-rank">{idx + 1}</span>
+                        <span className="civ-queue-ico">{TURN_CATEGORY_ICON[act.category]}</span>
+                        <span className="civ-queue-title">{act.title}</span>
+                      </div>
+                      <div className="civ-queue-reason">{act.reason}</div>
+                    </button>
+                  )
+                })}
+              </div>
+            </aside>
+          )
+        ) : null}
+
+        {/* Right Floating Page Context Card */}
+        {selectedNode ? (
+          <aside className="civ-card civ-right-card" aria-label="Page 上下文卡">
+            <div className="civ-right-head">
+              <div className="civ-right-title-wrap">
+                <h3 className="civ-right-title">{selectedNode.title}</h3>
+                <button
+                  type="button"
+                  className="civ-icon-btn"
+                  onClick={() => setSelectedHexKey('')}
+                  aria-label="关闭上下文卡"
+                >
+                  ✕
+                </button>
+              </div>
+              <div className="civ-right-badges-row">
+                <div className="civ-right-pills">
+                  <span
+                    className={`civ-status-pill is-kind-${selectedNode.kind} is-stage-${selectedNode.stage}`}
+                  >
+                    {selectedNode.kind === 'incident' || selectedNode.kind === 'work_item'
+                      ? `${selectedNode.priority} `
+                      : ''}
+                    {KIND_LABEL[selectedNode.kind]}
+                    {selectedNode.blockingIds.length > 0
+                      ? ` · 阻塞 ${selectedNode.blockingIds.length} 项`
+                      : ` · ${selectedNode.statusText || STAGE_LABEL[selectedNode.stage]}`}
+                  </span>
+                  {selectedNode.fused ? <span className="civ-status-pill is-fused">已熔断</span> : null}
+                </div>
+                <button
+                  type="button"
+                  className="civ-open-page-btn"
+                  onClick={() => revealRecordInWorkbench(selectedNode.collection, selectedNode.recordId)}
+                >
+                  📄 打开源 Page
+                </button>
+              </div>
+            </div>
+
+            {/* Native BIU ref / multi-ref Relation Pills */}
+            {relationRows.length > 0 ? (
+              <div className="civ-relations">
+                {relationRows.map((row) => (
+                  <div key={row.label} className="civ-rel-row">
+                    <span className="civ-rel-label">{row.label}</span>
+                    <span className="civ-rel-colon">:</span>
+                    <div className="civ-rel-pills">
+                      {row.nodes.map((target) => (
+                        <button
+                          key={target.id}
+                          type="button"
+                          className={`civ-rel-pill is-tone-${row.tone}`}
+                          onClick={() => selectAndFlyToNode(target.id)}
+                          title={`点击飞往「${target.title}」`}
+                        >
+                          {target.title}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            {/* Domain details */}
+            {selectedNode.kind === 'domain' && selectedNode.codeDir ? (
+              <div className="civ-meta-box">
+                <span className="civ-meta-key">代码目录</span>
+                <code className="civ-code-inline">{selectedNode.codeDir}</code>
+              </div>
+            ) : null}
+
+            {/* Milestone Wonder progress */}
+            {selectedNode.kind === 'milestone' ? (
+              <div className="civ-meta-box">
+                <div className="civ-progress-head">
+                  <span>奇观建设进度</span>
+                  <strong>{Math.round(selectedNode.progress * 100)}%</strong>
+                </div>
+                <div className="civ-progress-track">
+                  <div
+                    className="civ-progress-fill"
+                    style={{ width: `${clamp(Math.round(selectedNode.progress * 100), 0, 100)}%` }}
+                  />
+                </div>
+                {selectedNode.targetDate ? (
+                  <div className="civ-meta-sub">目标日期：{selectedNode.targetDate}</div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {/* Quality Gate telemetry + mini sparkline */}
+            {selectedNode.kind === 'quality_gate' && selectedNode.gate ? (
+              <div className="civ-gate-box">
+                <div className="civ-gate-top">
+                  <div>
+                    <div className="civ-gate-metric">{selectedNode.gate.metric || '质量指标'}</div>
+                    <div className="civ-gate-vals">
+                      <strong>{selectedNode.gate.latest ?? '—'}</strong>
+                      <span className="civ-gate-sep">/</span>
+                      <span>阈值 {selectedNode.gate.threshold ?? '—'}</span>
+                    </div>
+                  </div>
+                  <span
+                    className={`civ-gate-status ${
+                      selectedNode.gate.passed === true
+                        ? 'is-pass'
+                        : selectedNode.gate.passed === false
+                          ? 'is-fail'
+                          : ''
+                    }`}
+                  >
+                    {selectedNode.gate.passed === true
+                      ? '已达标'
+                      : selectedNode.gate.passed === false
+                        ? '未达标'
+                        : '未运行'}
+                  </span>
+                </div>
+                {selectedNode.gate.history.length >= 2 ? (
+                  <GateSparkline
+                    history={selectedNode.gate.history}
+                    threshold={selectedNode.gate.threshold}
+                    passed={selectedNode.gate.passed}
+                  />
+                ) : null}
+                {selectedNode.gate.command ? (
+                  <code className="civ-code-block">{selectedNode.gate.command}</code>
+                ) : null}
+              </div>
+            ) : null}
+
+            {/* Failure summary */}
+            {selectedNode.failureSummary ? (
+              <div className="civ-failure-box">{selectedNode.failureSummary}</div>
+            ) : null}
+
+            {/* Active Agent Telemetry Strip */}
+            {activeUnitOnSelected || selectedNode.busy || selectedNode.sessionId ? (
+              <div className="civ-telemetry-strip">
+                <div className="civ-telemetry-left">
+                  <span className={`civ-telemetry-dot ${activeUnitOnSelected || selectedNode.busy ? 'is-live' : ''}`} />
+                  <span className="civ-telemetry-text">
+                    {activeUnitOnSelected
+                      ? `${CIV_UNIT_ROLE_META[activeUnitOnSelected.role].label} ${
+                          activeUnitOnSelected.telemetry?.stepSummary ||
+                          activeUnitOnSelected.telemetry?.toolName ||
+                          '正在执行'
+                        } · ${formatTimer(selectedUnitElapsed)}`
+                      : selectedNode.busy
+                        ? '单位 Agent 正在执行中…'
+                        : '已关联 Agent 会话'}
+                  </span>
+                </div>
+                {selectedNode.sessionId ? (
+                  <button
+                    type="button"
+                    className="civ-session-btn"
+                    onClick={() => openAgentSession(selectedNode.sessionId || '')}
+                  >
+                    💬 会话
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+
+            {/* Primary Dignified CTA Button */}
+            {selectedCta ? (
+              <button
+                type="button"
+                className={`civ-cta-btn is-tone-${selectedCta.tone}`}
+                disabled={Boolean(busyAction)}
+                onClick={() =>
+                  void runDispatch(
+                    selectedCta.request,
+                    selectedCta.label,
+                    selectedTile?.coord,
+                  )
+                }
+              >
+                {busyAction === selectedCta.label ? '正在派遣单位…' : selectedCta.label}
+              </button>
+            ) : null}
+
+            {/* Quick Manual Status Advance */}
+            {getQuickStatusChoices(selectedNode).length > 0 ? (
+              <div className="civ-quick-status">
+                <span className="civ-quick-label">快捷推进</span>
+                <div className="civ-quick-pills">
+                  {getQuickStatusChoices(selectedNode).map((st) => {
+                    const isCurrent = selectedNode.statusText === st
+                    return (
+                      <button
+                        key={st}
+                        type="button"
+                        className={`civ-quick-pill ${isCurrent ? 'is-current' : ''}`}
+                        disabled={isCurrent || Boolean(busyAction)}
+                        onClick={() => void handleQuickStatus(selectedNode, st)}
+                      >
+                        {st}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : null}
+          </aside>
+        ) : null}
+
+        {/* Iconic Bottom-Right Circular «下一回合» Button + Recommendation Pill */}
+        {snapshot && !isEmptyWorld ? (
+          <div className="civ-turn-dock">
+            {topTurnAction ? (
+              <button
+                type="button"
+                className="civ-turn-hint"
+                onClick={() => selectAndFlyToCoord(topTurnAction.coord, topTurnAction.nodeId)}
+                title="点击定位至建议行动六边形"
+              >
+                <span className="civ-turn-hint-tag">
+                  建议行动 1/{snapshot.turnQueue.length}
+                </span>
+                <span className="civ-turn-hint-text">{topTurnAction.reason || topTurnAction.title}</span>
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              className={`civ-next-turn-btn ${busyAction === '下一回合' ? 'is-busy' : ''}`}
+              disabled={Boolean(busyAction)}
+              onClick={handleNextTurn}
+              title={topTurnAction ? `下一回合：${topTurnAction.ctaLabel}（${topTurnAction.title}）` : '下一回合'}
+            >
+              <span className="civ-next-turn-inner">
+                <svg className="civ-turn-chevrons" width="22" height="16" viewBox="0 0 24 18" aria-hidden="true">
+                  <path d="M3 2.5L11 9L3 15.5V2.5ZM13 2.5L21 9L13 15.5V2.5Z" fill="currentColor" />
+                </svg>
+                <span className="civ-next-turn-label">
+                  {busyAction === '下一回合' ? '推进中' : '下一回合'}
+                </span>
+              </span>
+            </button>
+          </div>
+        ) : null}
+
+        {/* Subtle Bottom-Left Controls Hint */}
+        {!webglUnavailable && !isEmptyWorld ? (
+          <div className="civ-controls-hint">
+            左键拖拽旋转 · 右键拖拽平移 · 滚轮缩放 · 右键点地块直派 · 双击开源 Page · R 复位
+          </div>
+        ) : null}
+
+        {/* Clean Civ VI Toast */}
+        {toast ? (
+          <div className={`civ-toast is-tone-${toast.tone}`} role="status">
+            <span>{toast.text}</span>
+            {toast.sessionId ? (
+              <button
+                type="button"
+                className="civ-toast-link"
+                onClick={() => openAgentSession(toast.sessionId || '')}
+              >
+                查看会话
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </main>
+
+      {/* Modals */}
+      {createModalKind && snapshot ? (
+        <CreateNodeModal
+          initialKind={createModalKind}
+          defaultCollection={snapshot.config.project.defaultCollection}
+          collections={snapshot.collections}
+          existingNodes={snapshot.graph.nodes}
+          defaultDomainRecordId={selectedDomainRecordId}
+          onClose={() => setCreateModalKind(null)}
+          onCreated={(msg, res) => {
+            if (res.state) setSnapshot(res.state)
+            else void refreshState(false)
+            showToast(msg, 'good')
+          }}
+        />
+      ) : null}
+
+      {configOpen && snapshot ? (
+        <ConfigDrawer
+          config={snapshot.config}
+          agents={snapshot.agents}
+          collections={snapshot.collections}
+          onClose={() => setConfigOpen(false)}
+          onSaved={(msg) => {
+            void refreshState(false)
+            showToast(msg, 'good')
+          }}
+        />
+      ) : null}
+    </div>
+  )
+}
+
+const CIV_STYLES = `
+.civ-root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 520px;
+  background: #101b2e;
+  color: #f3ead8;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  overflow: hidden;
+  user-select: none;
+}
+
+.civ-root * {
+  box-sizing: border-box;
+}
+
+/* Top Bar */
+.civ-topbar {
+  position: relative;
+  z-index: 20;
+  height: 50px;
+  flex: 0 0 50px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 16px;
+  background: linear-gradient(180deg, #172742 0%, #111e34 100%);
+  border-bottom: 1px solid rgba(199, 166, 92, 0.58);
+  box-shadow: 0 2px 10px rgba(6, 11, 20, 0.45);
+}
+
+.civ-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.civ-emblem {
+  flex: 0 0 auto;
+}
+
+.civ-brand-title {
+  font-family: "Songti SC", "STSong", "Noto Serif SC", Georgia, serif;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #e2c57e;
+  white-space: nowrap;
+}
+
+.civ-brand-project {
+  font-size: 11px;
+  color: #b7ad9a;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(199, 166, 92, 0.32);
+  background: rgba(16, 27, 46, 0.72);
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.civ-yields {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.civ-yield-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(13, 22, 38, 0.85);
+  border: 1px solid rgba(199, 166, 92, 0.35);
+  color: #f3ead8;
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.civ-yield-pill.is-clickable {
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.civ-yield-pill.is-clickable:hover {
+  border-color: rgba(226, 197, 126, 0.78);
+  background: rgba(26, 42, 68, 0.92);
+}
+
+.civ-yield-pill.is-golden {
+  border-color: rgba(226, 197, 126, 0.85);
+  background: linear-gradient(180deg, rgba(199, 166, 92, 0.22), rgba(19, 32, 54, 0.92));
+}
+
+.civ-yield-ico {
+  font-size: 12px;
+}
+
+.civ-yield-label {
+  color: #c8beab;
+  font-size: 11px;
+}
+
+.civ-yield-val {
+  color: #f6eedf;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.civ-top-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.civ-era-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(14, 24, 42, 0.92);
+  border: 1px solid rgba(199, 166, 92, 0.58);
+  color: #e4c985;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.civ-era-badge:hover {
+  border-color: #dec27e;
+  background: #1a2d4c;
+}
+
+.civ-era-dot {
+  opacity: 0.55;
+}
+
+.civ-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.civ-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(199, 166, 92, 0.42);
+  background: rgba(19, 32, 54, 0.88);
+  color: #efe5d1;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.civ-tool-btn:hover:not(:disabled) {
+  background: #1d3152;
+  border-color: rgba(226, 197, 126, 0.78);
+}
+
+.civ-tool-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.civ-tool-btn.is-active {
+  background: rgba(199, 166, 92, 0.22);
+  border-color: #dec27e;
+  color: #f6e7be;
+}
+
+.civ-tool-btn.is-gold {
+  background: linear-gradient(180deg, #b8944a 0%, #8f6e30 100%);
+  border-color: #e2c57e;
+  color: #121c2d;
+  font-weight: 600;
+}
+
+.civ-tool-btn.is-gold:hover:not(:disabled) {
+  background: linear-gradient(180deg, #c9a559 0%, #9f7c37 100%);
+}
+
+/* Viewport & Canvas */
+.civ-viewport {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #d9c295;
+}
+
+.civ-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+.civ-canvas:active {
+  cursor: grabbing;
+}
+
+/* Projected Map Labels */
+.civ-label-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 5;
+}
+
+.civ-map-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: rgba(19, 32, 54, 0.88);
+  border: 1px solid rgba(199, 166, 92, 0.52);
+  color: #f3ead8;
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(8, 14, 24, 0.42);
+  cursor: pointer;
+  will-change: transform;
+  transition: border-color 0.15s ease;
+}
+
+.civ-map-label.is-kind-capital {
+  border-color: #dec27e;
+  background: rgba(24, 38, 63, 0.94);
+  font-weight: 600;
+  color: #f3d893;
+}
+
+.civ-map-label.is-tone-red {
+  border-color: rgba(208, 92, 68, 0.8);
+}
+
+.civ-map-label.is-tone-gold {
+  border-color: rgba(222, 194, 126, 0.8);
+}
+
+.civ-map-label.is-tone-green {
+  border-color: rgba(74, 164, 114, 0.72);
+}
+
+.civ-map-label.is-selected {
+  border-color: #f0d793;
+  background: #1a2d4c;
+  z-index: 8;
+}
+
+.civ-map-label-title {
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.civ-map-label-badge {
+  font-size: 10px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(199, 166, 92, 0.2);
+  color: #e4c985;
+}
+
+.civ-label-pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #e2b857;
+}
+
+/* Shared Floating Deep-Navy & Antique-Gold Card */
+.civ-card {
+  position: absolute;
+  z-index: 15;
+  background: rgba(19, 32, 54, 0.93);
+  border: 1px solid rgba(199, 166, 92, 0.58);
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(7, 13, 24, 0.52), inset 0 0 0 1px rgba(243, 234, 216, 0.05);
+  color: #f3ead8;
+  backdrop-filter: blur(8px);
+}
+
+/* Left Collapsible Card */
+.civ-left-card {
+  top: 16px;
+  left: 16px;
+  width: 244px;
+  max-height: calc(100% - 70px);
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  overflow: hidden;
+}
+
+.civ-left-pill {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  background: rgba(19, 32, 54, 0.93);
+  border: 1px solid rgba(199, 166, 92, 0.58);
+  color: #f3ead8;
+  font-size: 12px;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(7, 13, 24, 0.45);
+}
+
+.civ-left-pill:hover {
+  border-color: #dec27e;
+  background: #1a2d4c;
+}
+
+.civ-chevron {
+  color: #c7a65c;
+}
+
+.civ-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.civ-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: #e4c985;
+}
+
+.civ-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #c8beab;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.civ-icon-btn:hover {
+  color: #f3ead8;
+  border-color: rgba(199, 166, 92, 0.4);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.civ-district-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 170px;
+  overflow-y: auto;
+}
+
+.civ-district-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: rgba(13, 23, 40, 0.55);
+  color: #efe5d1;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.civ-district-item:hover {
+  background: rgba(30, 48, 79, 0.78);
+  border-color: rgba(199, 166, 92, 0.35);
+}
+
+.civ-district-item.is-active {
+  background: rgba(199, 166, 92, 0.16);
+  border-color: rgba(199, 166, 92, 0.65);
+}
+
+.civ-district-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.civ-color-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+}
+
+.civ-district-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.civ-shield-mark {
+  font-size: 11px;
+}
+
+.civ-district-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+
+.civ-inc-badge {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(185, 64, 56, 0.28);
+  border: 1px solid rgba(210, 98, 74, 0.58);
+  color: #f3b2a6;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.civ-count-num {
+  color: #c8beab;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+
+.civ-divider {
+  height: 1px;
+  margin: 10px 0;
+  background: rgba(199, 166, 92, 0.28);
+}
+
+.civ-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: #e4c985;
+  margin-bottom: 7px;
+}
+
+.civ-subhead-meta {
+  font-size: 11px;
+  font-weight: 400;
+  color: #a99f8c;
+}
+
+.civ-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+}
+
+.civ-queue-item {
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(199, 166, 92, 0.22);
+  background: rgba(13, 23, 40, 0.62);
+  color: #f3ead8;
+  text-align: left;
+  cursor: pointer;
+}
+
+.civ-queue-item:hover {
+  border-color: rgba(199, 166, 92, 0.55);
+  background: rgba(28, 46, 76, 0.8);
+}
+
+.civ-queue-item.is-active {
+  border-color: #dec27e;
+  background: rgba(199, 166, 92, 0.16);
+}
+
+.civ-queue-row1 {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.civ-queue-rank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: rgba(199, 166, 92, 0.2);
+  color: #e4c985;
+  font-size: 10px;
+  flex: 0 0 auto;
+}
+
+.civ-queue-ico {
+  font-size: 11px;
+  flex: 0 0 auto;
+}
+
+.civ-queue-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.civ-queue-reason {
+  margin-top: 3px;
+  font-size: 11px;
+  color: #b7ad9a;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.civ-muted-empty {
+  font-size: 12px;
+  color: #9e9584;
+  padding: 6px 2px;
+}
+
+/* Right Floating Page Context Card */
+.civ-right-card {
+  top: 16px;
+  right: 16px;
+  width: 336px;
+  max-height: calc(100% - 148px);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 15px;
+  overflow-y: auto;
+}
+
+.civ-right-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.civ-right-title-wrap {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.civ-right-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: #f7f0e2;
+  word-break: break-word;
+}
+
+.civ-right-badges-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.civ-right-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.civ-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: rgba(199, 166, 92, 0.16);
+  border: 1px solid rgba(199, 166, 92, 0.45);
+  color: #ead39c;
+}
+
+.civ-status-pill.is-kind-incident,
+.civ-status-pill.is-stage-blocked,
+.civ-status-pill.is-fused {
+  background: rgba(168, 56, 48, 0.34);
+  border-color: rgba(214, 102, 86, 0.62);
+  color: #f5c3ba;
+}
+
+.civ-status-pill.is-stage-done {
+  background: rgba(45, 114, 78, 0.32);
+  border-color: rgba(88, 178, 130, 0.58);
+  color: #c2ebd4;
+}
+
+.civ-open-page-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(199, 166, 92, 0.45);
+  background: rgba(12, 22, 38, 0.8);
+  color: #efe5d1;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.civ-open-page-btn:hover {
+  border-color: #dec27e;
+  background: #1d3152;
+}
+
+/* Native BIU ref / multi-ref Relation Pills */
+.civ-relations {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 0;
+  border-top: 1px solid rgba(199, 166, 92, 0.25);
+  border-bottom: 1px solid rgba(199, 166, 92, 0.25);
+}
+
+.civ-rel-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.civ-rel-label {
+  flex: 0 0 54px;
+  color: #b7ad9a;
+  line-height: 22px;
+}
+
+.civ-rel-colon {
+  color: #8b816f;
+  line-height: 22px;
+}
+
+.civ-rel-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  flex: 1 1 auto;
+}
+
+.civ-rel-pill {
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(199, 166, 92, 0.36);
+  background: rgba(25, 42, 70, 0.85);
+  color: #f3ead8;
+  font-size: 11px;
+  line-height: 18px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.civ-rel-pill:hover {
+  border-color: #e2c57e;
+  background: rgba(42, 66, 106, 0.92);
+}
+
+.civ-rel-pill.is-tone-red {
+  border-color: rgba(210, 98, 74, 0.5);
+  background: rgba(120, 42, 36, 0.34);
+}
+
+.civ-rel-pill.is-tone-gold {
+  border-color: rgba(222, 194, 126, 0.56);
+  background: rgba(132, 102, 38, 0.26);
+}
+
+/* Metadata & Gate Telemetry Boxes */
+.civ-meta-box,
+.civ-gate-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 7px;
+  background: rgba(12, 22, 38, 0.72);
+  border: 1px solid rgba(199, 166, 92, 0.28);
+  font-size: 12px;
+}
+
+.civ-meta-key,
+.civ-meta-sub {
+  font-size: 11px;
+  color: #b7ad9a;
+}
+
+.civ-progress-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #e4c985;
+}
+
+.civ-progress-track {
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(243, 234, 216, 0.12);
+  overflow: hidden;
+}
+
+.civ-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #b08b3e, #e2c57e);
+  border-radius: 999px;
+}
+
+.civ-gate-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.civ-gate-metric {
+  font-size: 11px;
+  color: #b7ad9a;
+}
+
+.civ-gate-vals {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.civ-gate-sep {
+  color: #8b816f;
+}
+
+.civ-gate-status {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  border: 1px solid rgba(199, 166, 92, 0.4);
+  color: #dfd3bd;
+}
+
+.civ-gate-status.is-pass {
+  border-color: rgba(74, 164, 114, 0.65);
+  background: rgba(45, 114, 78, 0.28);
+  color: #bfe8d1;
+}
+
+.civ-gate-status.is-fail {
+  border-color: rgba(210, 98, 74, 0.65);
+  background: rgba(168, 56, 48, 0.3);
+  color: #f5c3ba;
+}
+
+.civ-sparkline {
+  display: block;
+  margin-top: 2px;
+}
+
+.civ-code-inline,
+.civ-code-block {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  color: #e2cfa1;
+  background: rgba(8, 14, 26, 0.72);
+  border: 1px solid rgba(199, 166, 92, 0.22);
+  border-radius: 5px;
+  padding: 4px 7px;
+  word-break: break-all;
+}
+
+.civ-failure-box {
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: rgba(145, 48, 42, 0.24);
+  border: 1px solid rgba(210, 98, 74, 0.45);
+  color: #f3cbc2;
+  font-size: 12px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+/* Agent Telemetry Strip */
+.civ-telemetry-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: rgba(14, 24, 42, 0.86);
+  border: 1px solid rgba(199, 166, 92, 0.34);
+}
+
+.civ-telemetry-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.civ-telemetry-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #8f846e;
+  flex: 0 0 auto;
+}
+
+.civ-telemetry-dot.is-live {
+  background: #e2b857;
+}
+
+.civ-telemetry-text {
+  font-size: 12px;
+  color: #e6dac2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.civ-session-btn {
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(199, 166, 92, 0.45);
+  background: rgba(28, 46, 76, 0.85);
+  color: #f3ead8;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.civ-session-btn:hover {
+  border-color: #dec27e;
+}
+
+/* Dignified Primary CTA Button */
+.civ-cta-btn {
+  width: 100%;
+  height: 38px;
+  border-radius: 7px;
+  border: 1px solid rgba(226, 197, 126, 0.65);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  transition: filter 0.15s ease, transform 0.1s ease;
+}
+
+.civ-cta-btn:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
+
+.civ-cta-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.civ-cta-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.civ-cta-btn.is-tone-terracotta {
+  background: linear-gradient(180deg, #cb6534 0%, #a54822 100%);
+  border-color: #e09c6e;
+  color: #fcf5ea;
+}
+
+.civ-cta-btn.is-tone-gold {
+  background: linear-gradient(180deg, #c6a151 0%, #98752f 100%);
+  border-color: #ead08c;
+  color: #131f33;
+}
+
+.civ-cta-btn.is-tone-cobalt {
+  background: linear-gradient(180deg, #325a92 0%, #22406c 100%);
+  border-color: #8ab0e0;
+  color: #f3ead8;
+}
+
+.civ-cta-btn.is-tone-emerald {
+  background: linear-gradient(180deg, #327a56 0%, #23583d 100%);
+  border-color: #82c8a3;
+  color: #f3ead8;
+}
+
+/* Quick Manual Status Advance */
+.civ-quick-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.civ-quick-label {
+  font-size: 11px;
+  color: #a99f8c;
+  flex: 0 0 auto;
+}
+
+.civ-quick-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-content: flex-end;
+}
+
+.civ-quick-pill {
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(199, 166, 92, 0.3);
+  background: rgba(13, 23, 40, 0.72);
+  color: #cfc5b2;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.civ-quick-pill:hover:not(:disabled) {
+  border-color: #dec27e;
+  color: #f3ead8;
+}
+
+.civ-quick-pill.is-current {
+  background: rgba(199, 166, 92, 0.22);
+  border-color: #dec27e;
+  color: #f2da9a;
+  cursor: default;
+}
+
+/* Iconic Bottom-Right Circular «下一回合» Button */
+.civ-turn-dock {
+  position: absolute;
+  right: 18px;
+  bottom: 18px;
+  z-index: 16;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 9px;
+}
+
+.civ-turn-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 310px;
+  padding: 6px 11px;
+  border-radius: 7px;
+  background: rgba(19, 32, 54, 0.94);
+  border: 1px solid rgba(199, 166, 92, 0.58);
+  color: #f3ead8;
+  font-size: 12px;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(7, 13, 24, 0.45);
+}
+
+.civ-turn-hint:hover {
+  border-color: #e6ca83;
+  background: #1b2f50;
+}
+
+.civ-turn-hint-tag {
+  color: #e2c57e;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.civ-turn-hint-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #e7decb;
+}
+
+.civ-next-turn-btn {
+  width: 68px;
+  height: 68px;
+  padding: 4px;
+  border-radius: 999px;
+  border: 2px solid #dec27e;
+  background: linear-gradient(145deg, #d7b86e 0%, #8b6a2c 52%, #c9a75c 100%);
+  box-shadow: 0 8px 22px rgba(6, 11, 20, 0.62);
+  cursor: pointer;
+  transition: transform 0.14s ease, filter 0.14s ease;
+}
+
+.civ-next-turn-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+  transform: scale(1.03);
+}
+
+.civ-next-turn-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.civ-next-turn-btn:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+
+.civ-next-turn-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: radial-gradient(circle at 35% 30%, #22385e 0%, #111e34 75%);
+  border: 1px solid rgba(235, 208, 140, 0.72);
+  color: #f0d793;
+}
+
+.civ-turn-chevrons {
+  color: #e2c57e;
+}
+
+.civ-next-turn-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: #f3ead8;
+}
+
+/* Controls Hint & Toast */
+.civ-controls-hint {
+  position: absolute;
+  left: 16px;
+  bottom: 14px;
+  z-index: 12;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: rgba(19, 32, 54, 0.78);
+  border: 1px solid rgba(199, 166, 92, 0.3);
+  color: #c8beab;
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.civ-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: rgba(19, 32, 54, 0.96);
+  border: 1px solid rgba(199, 166, 92, 0.65);
+  color: #f3ead8;
+  font-size: 12px;
+  box-shadow: 0 8px 24px rgba(6, 11, 20, 0.55);
+}
+
+.civ-toast.is-tone-good {
+  border-color: rgba(102, 184, 136, 0.75);
+}
+
+.civ-toast.is-tone-warn {
+  border-color: rgba(214, 162, 74, 0.8);
+}
+
+.civ-toast.is-tone-bad {
+  border-color: rgba(210, 98, 74, 0.82);
+}
+
+.civ-toast-link {
+  border: 1px solid rgba(199, 166, 92, 0.55);
+  background: rgba(199, 166, 92, 0.18);
+  color: #ebd08c;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+/* Welcome / Empty State Card */
+.civ-center-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 18;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(12, 20, 34, 0.36);
+}
+
+.civ-welcome-card {
+  width: 100%;
+  max-width: 440px;
+  padding: 26px 28px;
+  border-radius: 12px;
+  background: rgba(19, 32, 54, 0.96);
+  border: 1px solid rgba(199, 166, 92, 0.68);
+  box-shadow: 0 18px 42px rgba(6, 11, 20, 0.62);
+  text-align: center;
+}
+
+.civ-welcome-card.is-compact {
+  max-width: 320px;
+  padding: 20px;
+}
+
+.civ-welcome-emblem {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 10px;
+}
+
+.civ-welcome-title {
+  margin: 0 0 8px;
+  font-family: "Songti SC", "STSong", "Noto Serif SC", Georgia, serif;
+  font-size: 20px;
+  color: #e4c985;
+}
+
+.civ-welcome-desc {
+  margin: 0 0 18px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #d0c6b2;
+}
+
+.civ-welcome-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+/* 2D Fallback Grid */
+.civ-fallback-wrap {
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  padding: 18px 20px 100px 276px;
+  background: #132036;
+}
+
+.civ-fallback-banner {
+  margin-bottom: 14px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(199, 166, 92, 0.45);
+  background: rgba(199, 166, 92, 0.12);
+  color: #ead39c;
+  font-size: 12px;
+}
+
+.civ-fallback-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 12px;
+}
+
+.civ-fallback-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(199, 166, 92, 0.4);
+  background: rgba(14, 24, 42, 0.9);
+  color: #f3ead8;
+  text-align: left;
+  cursor: pointer;
+}
+
+.civ-fallback-card:hover,
+.civ-fallback-card.is-selected {
+  border-color: #e2c57e;
+  background: #1a2d4c;
+}
+
+.civ-fallback-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+}
+
+.civ-pill {
+  color: #e2c57e;
+}
+
+.civ-stage-dot {
+  color: #c8beab;
+}
+
+.civ-fallback-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.civ-fallback-meta {
+  display: flex;
+  gap: 8px;
+  font-size: 11px;
+  color: #b7ad9a;
+}
+
+.civ-fallback-meta .is-red {
+  color: #e89688;
+}
+
+/* Shared Modal & Drawer Styles (CreateNodeModal + ConfigDrawer) */
+.civ-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(7, 12, 22, 0.68);
+  backdrop-filter: blur(4px);
+}
+
+.civ-modal-backdrop.is-drawer {
+  justify-content: flex-end;
+  padding: 0;
+}
+
+.civ-modal {
+  width: 100%;
+  max-width: 600px;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  background: #132036;
+  border: 1px solid rgba(199, 166, 92, 0.62);
+  box-shadow: 0 20px 50px rgba(4, 8, 16, 0.72);
+  color: #f3ead8;
+  overflow: hidden;
+}
+
+.civ-drawer {
+  width: 100%;
+  max-width: 520px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: #132036;
+  border-left: 1px solid rgba(199, 166, 92, 0.62);
+  box-shadow: -14px 0 36px rgba(4, 8, 16, 0.62);
+  color: #f3ead8;
+}
+
+.civ-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 15px 18px;
+  background: linear-gradient(180deg, #182946 0%, #132036 100%);
+  border-bottom: 1px solid rgba(199, 166, 92, 0.35);
+}
+
+.civ-modal-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #e4c985;
+}
+
+.civ-modal-subtitle {
+  margin-top: 3px;
+  font-size: 12px;
+  color: #b7ad9a;
+}
+
+.civ-kind-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 10px 18px;
+  background: rgba(12, 21, 37, 0.85);
+  border-bottom: 1px solid rgba(199, 166, 92, 0.25);
+  overflow-x: auto;
+}
+
+.civ-kind-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 6px;
+  border: 1px solid rgba(199, 166, 92, 0.3);
+  background: rgba(19, 32, 54, 0.85);
+  color: #d6cbb7;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.civ-kind-tab.is-active {
+  background: rgba(199, 166, 92, 0.22);
+  border-color: #dec27e;
+  color: #f4de9f;
+  font-weight: 600;
+}
+
+.civ-modal-body,
+.civ-drawer-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.civ-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 13px 18px;
+  background: rgba(12, 21, 37, 0.9);
+  border-top: 1px solid rgba(199, 166, 92, 0.32);
+}
+
+.civ-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.civ-grid-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.civ-span-2 {
+  grid-column: span 2;
+}
+
+.civ-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: #d9cfb9;
+}
+
+.civ-field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.civ-field-hint {
+  font-size: 11px;
+  color: #9e9584;
+}
+
+.civ-field input,
+.civ-field select,
+.civ-field textarea,
+.civ-unit-controls select,
+.civ-unit-prompt {
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(199, 166, 92, 0.38);
+  background: #0d182b;
+  color: #f3ead8;
+  font-size: 12px;
+  outline: none;
+  font-family: inherit;
+}
+
+.civ-field input:focus,
+.civ-field select:focus,
+.civ-field textarea:focus,
+.civ-unit-controls select:focus,
+.civ-unit-prompt:focus {
+  border-color: #e2c57e;
+}
+
+.civ-chip-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 112px;
+  overflow-y: auto;
+  padding: 7px;
+  border-radius: 7px;
+  border: 1px solid rgba(199, 166, 92, 0.28);
+  background: #0d182b;
+}
+
+.civ-pick-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(199, 166, 92, 0.3);
+  background: rgba(24, 39, 66, 0.85);
+  color: #dfd5c1;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.civ-pick-chip.is-selected {
+  border-color: #dec27e;
+  background: rgba(199, 166, 92, 0.24);
+  color: #f7e3a8;
+}
+
+.civ-pick-check {
+  color: #c7a65c;
+  font-weight: 700;
+}
+
+.civ-pick-meta {
+  font-size: 10px;
+  color: #e89688;
+}
+
+.civ-empty-picker {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px dashed rgba(199, 166, 92, 0.25);
+  color: #9e9584;
+  font-size: 11px;
+}
+
+.civ-cfg-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid rgba(199, 166, 92, 0.22);
+}
+
+.civ-cfg-section:last-of-type {
+  border-bottom: none;
+}
+
+.civ-cfg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.civ-cfg-head h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #e4c985;
+}
+
+.civ-cfg-hint {
+  margin: 0;
+  font-size: 11px;
+  color: #a99f8c;
+}
+
+.civ-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.civ-mode-card {
+  padding: 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(199, 166, 92, 0.3);
+  background: #0d182b;
+  color: #f3ead8;
+  text-align: left;
+  cursor: pointer;
+}
+
+.civ-mode-card.is-active {
+  border-color: #dec27e;
+  background: rgba(199, 166, 92, 0.16);
+}
+
+.civ-mode-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #ead39c;
+}
+
+.civ-mode-desc {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #b7ad9a;
+}
+
+.civ-unit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.civ-unit-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(199, 166, 92, 0.28);
+  background: #0d182b;
+}
+
+.civ-unit-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.civ-unit-identity {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.civ-unit-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+}
+
+.civ-unit-name {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.civ-unit-short {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(199, 166, 92, 0.16);
+  color: #e2c57e;
+}
+
+.civ-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: #c8beab;
+  cursor: pointer;
+}
+
+.civ-unit-blurb {
+  font-size: 11px;
+  color: #a99f8c;
+  line-height: 1.4;
+}
+
+.civ-unit-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.civ-unit-prompt {
+  margin-top: 2px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.civ-inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.civ-tag-pills-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.civ-tag-pills-row span {
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(199, 166, 92, 0.3);
+  background: #0d182b;
+  color: #d9cfb9;
+}
+
+.civ-error-banner {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(168, 56, 48, 0.28);
+  border: 1px solid rgba(210, 98, 74, 0.58);
+  color: #f5c3ba;
+  font-size: 12px;
+}
+
+.civ-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.civ-btn:disabled {
+  opacity: 0.58;
+  cursor: default;
+}
+
+.civ-btn-xs {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11px;
+}
+
+.civ-btn-ghost {
+  border: 1px solid rgba(199, 166, 92, 0.42);
+  background: rgba(19, 32, 54, 0.85);
+  color: #f3ead8;
+}
+
+.civ-btn-ghost:hover:not(:disabled) {
+  border-color: #dec27e;
+  background: #1d3152;
+}
+
+.civ-btn-gold {
+  border: 1px solid #ead08c;
+  background: linear-gradient(180deg, #c6a151 0%, #98752f 100%);
+  color: #131f33;
+  font-weight: 600;
+}
+
+.civ-btn-gold:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
+`
