@@ -396,6 +396,37 @@ export const CIV_UNIT_ROLE_META: Record<
 
 export const CIV_ROLES: readonly CivUnitRole[] = ['scout', 'builder', 'fixer', 'qa', 'chronicler'] as const
 
+export type CivPlacedUnit = {
+  agentId: string
+  role: CivUnitRole
+  coord: HexCoord
+}
+
+/** 1:1 职业 ↔ 建筑样式视觉母题映射 */
+export const ROLE_BUILDING_STYLE: Record<CivUnitRole, BuildingStyleKey> = {
+  builder: 'workshop',
+  fixer: 'fortress',
+  qa: 'tower',
+  scout: 'dome',
+  chronicler: 'academy',
+}
+
+export const BUILDING_STYLE_ROLE: Record<BuildingStyleKey, CivUnitRole> = {
+  workshop: 'builder',
+  fortress: 'fixer',
+  tower: 'qa',
+  dome: 'scout',
+  academy: 'chronicler',
+}
+
+export const ROLE_MOTIF_COLOR: Record<CivUnitRole, { primary: string; light: string; glow: string }> = {
+  builder: { primary: '#2E629C', light: '#5B94D4', glow: '#78B0F0' },
+  fixer: { primary: '#A52D2A', light: '#D6504A', glow: '#F0706A' },
+  qa: { primary: '#C4963A', light: '#E8C466', glow: '#F5D882' },
+  scout: { primary: '#2F7A5B', light: '#4DA680', glow: '#6CC49D' },
+  chronicler: { primary: '#684592', light: '#936BC4', glow: '#B28AE3' },
+}
+
 export type CivUnitBinding = {
   role: CivUnitRole
   agentId: string
@@ -426,6 +457,8 @@ export type CivConfig = {
   }
   /** 可选：持久化节点坐标覆盖（确保刷新与手动微调后布局稳定） */
   pinnedCoords?: Record<string, HexCoord>
+  /** 已放置在沙盘上的真实 BIU Agent 单位（初始为空，完全自由创建与放置） */
+  placedUnits?: CivPlacedUnit[]
 }
 
 export function createDefaultCivConfig(): CivConfig {
@@ -462,6 +495,7 @@ export function createDefaultCivConfig(): CivConfig {
       maxConcurrent: 2,
     },
     pinnedCoords: {},
+    placedUnits: [],
   }
 }
 
@@ -676,4 +710,40 @@ export type CivUpdateNodeRequest = {
 
 export type CivDeleteNodeRequest = {
   nodeId: string
+}
+
+export type CivCreateUnitRequest = {
+  role: CivUnitRole
+  title?: string
+  coord: HexCoord
+  /** 可选：复用已有 BIU Agent ID 而非新建 */
+  agentId?: string
+}
+
+export type CivMoveUnitRequest = {
+  unitId?: string
+  agentId?: string
+  coord: HexCoord
+}
+
+export type CivDeleteUnitRequest = {
+  unitId?: string
+  agentId?: string
+  /** 默认 true：同步删除对应原生 BIU Agent（等价于删源记录） */
+  deleteAgent?: boolean
+}
+
+export type CivAttachPageRequest = {
+  recordId: string
+  collection?: string
+  kind?: RdNodeKind
+  buildingStyle?: BuildingStyleKey
+  coord: HexCoord
+}
+
+export type CivPickablePage = {
+  id: string
+  recordId: string
+  collection: string
+  title: string
 }

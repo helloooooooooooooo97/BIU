@@ -1,6 +1,7 @@
 /** 《文明：代码》多租户编排器：5 张原生超标签初始化、持久化配置、门禁命令执行、内部 Agent 自动孵化与回合调度。 */
 import { exec } from 'node:child_process'
 import {
+  BUILDING_STYLE_META,
   CIV_ROLES,
   CIV_TAG_TEMPLATES,
   CIV_UNIT_ROLE_META,
@@ -11,10 +12,16 @@ import {
   HEX_DIRECTIONS,
   type AutomationMode,
   type CivAgentSummary,
+  type CivAttachPageRequest,
   type CivConfig,
   type CivCreateNodeRequest,
+  type CivCreateUnitRequest,
+  type CivDeleteUnitRequest,
   type CivDispatchRequest,
   type CivLogEntry,
+  type CivMoveUnitRequest,
+  type CivPickablePage,
+  type CivPlacedUnit,
   type CivTagFieldSpec,
   type CivTagTemplate,
   type CivTurnAction,
@@ -229,6 +236,35 @@ export function normalizeCivConfig(raw: unknown): CivConfig {
     }
   }
 
+  const placedUnits: CivPlacedUnit[] = []
+  const seenAgentIds = new Set<string>()
+  if (Array.isArray(input.placedUnits)) {
+    for (const entry of input.placedUnits) {
+      if (!entry || typeof entry !== 'object') continue
+      const agentId = typeof entry.agentId === 'string' ? entry.agentId.trim() : ''
+      const role = entry.role
+      const coord = entry.coord
+      if (
+        !agentId ||
+        seenAgentIds.has(agentId) ||
+        !CIV_ROLES.includes(role) ||
+        !coord ||
+        typeof coord.q !== 'number' ||
+        typeof coord.r !== 'number' ||
+        !Number.isFinite(coord.q) ||
+        !Number.isFinite(coord.r)
+      ) {
+        continue
+      }
+      seenAgentIds.add(agentId)
+      placedUnits.push({
+        agentId,
+        role,
+        coord: { q: Math.round(coord.q), r: Math.round(coord.r) },
+      })
+    }
+  }
+
   return {
     v: 1,
     mode: asMode(input.mode, base.mode),
@@ -251,6 +287,7 @@ export function normalizeCivConfig(raw: unknown): CivConfig {
       maxConcurrent: clampInt(safetyIn.maxConcurrent, base.safety.maxConcurrent, 1, 8),
     },
     pinnedCoords,
+    placedUnits,
   }
 }
 
@@ -1003,16 +1040,35 @@ export class CodeCivOrchestrator {
     nodeCoords: Map<string, HexCoord>,
     now = Date.now(),
   ): Promise<CivUnit[]> {
+    const lockByAgent = new Map<string, { nodeId: string; lock: ActiveLockEntry }>()
     const lockByRole = new Map<CivUnitRole, { nodeId: string; lock: ActiveLockEntry }>()
     for (const [nodeId, lock] of rt.activeLocks.entries()) {
+      if (lock.agentId && !lockByAgent.has(lock.agentId)) {
+        lockByAgent.set(lock.agentId, { nodeId, lock })
+      }
       if (!lockByRole.has(lock.role)) {
         lockByRole.set(lock.role, { nodeId, lock })
       }
     }
 
+    const agentById = new Map(agents.map((a) => [a.id, a]))
+    const placedList: CivPlacedUnit[] = [...(config.placedUnits ?? [])]
+    const seenIds = new Set(placedList.map((p) => p.agentId))
+
+    // Also surface any actively locked real agent (e.g. auto-spawned by dispatch/next-turn)
+    for (const { nodeId, lock } of lockByRole.values()) {
+      if (!lock.agentId || lock.agentId === 'gate-runner' || seenIds.has(lock.agentId)) continue
+      seenIds.add(lock.agentId)
+      placedList.push({
+        agentId: lock.agentId,
+        role: lock.role,
+        coord: nodeCoords.get(nodeId) ?? ROLE_HOME_COORD[lock.role],
+      })
+    }
+
     const probeIds = [
       ...new Set(
-        [...lockByRole.values()]
+        [...lockByAgent.values()]
           .map((e) => e.lock.agentId)
           .filter((id) => Boolean(id) && id !== 'gate-runner' && busyAgents.has(id)),
       ),
@@ -1027,59 +1083,61 @@ export class CodeCivOrchestrator {
       }
     }
 
-    return CIV_ROLES.map((role) => {
-      const binding = config.units[role]
-      const meta = CIV_UNIT_ROLE_META[role]
-      const active = lockByRole.get(role)
-      const motion = rt.unitMotion.get(role)
-      const agentId = active?.lock.agentId || binding.agentId || undefined
-      const agentRow = agentId ? agents.find((a) => a.id === agentId) : undefined
+    const out: CivUnit[] = []
+    for (const placed of placedList) {
+      const agentRow = agentById.get(placed.agentId)
+      // If /agents returned records and this agent was deleted from BIU, omit it from the board
+      if (agents.length > 0 && !agentRow) continue
 
-      let coord = motion?.coord ?? ROLE_HOME_COORD[role]
-      let path = motion?.path ?? [coord]
-      let targetNodeId = active?.nodeId ?? motion?.targetNodeId
+      const role = placed.role
+      const meta = CIV_UNIT_ROLE_META[role]
+      const active = lockByAgent.get(placed.agentId)
+      const motion = rt.unitMotion.get(role)
+
+      let coord = placed.coord
+      let path: HexCoord[] = [coord]
+      let targetNodeId = active?.nodeId
       let state: CivUnit['state'] = 'idle'
       let telemetry: CivUnit['telemetry']
 
       if (active) {
-        const targetCoord = nodeCoords.get(active.nodeId) ?? { q: 0, r: 0 }
+        const targetCoord = nodeCoords.get(active.nodeId) ?? placed.coord
         const elapsedMs = Math.max(0, now - active.lock.startedAt)
         const elapsedSec = Math.floor(elapsedMs / 1000)
         coord = targetCoord
         path =
           motion?.targetNodeId === active.nodeId && motion.path.length > 0
             ? motion.path
-            : findHexPath(ROLE_HOME_COORD[role], targetCoord, tiles)
+            : findHexPath(placed.coord, targetCoord, tiles)
         state = elapsedMs < 2000 && path.length > 1 ? 'moving' : 'working'
         const probed = telemetryByAgent.get(active.lock.agentId)
         telemetry = {
           startedAt: active.lock.startedAt,
           elapsedSec,
-          ...(active.lock.agentId === 'gate-runner'
-            ? { toolName: 'civ_run_gate', stepSummary: '正在执行门禁校验' }
-            : {
-                ...(probed?.toolName ? { toolName: probed.toolName } : {}),
-                ...(probed?.stepSummary ? { stepSummary: probed.stepSummary } : {}),
-              }),
+          ...(probed?.toolName ? { toolName: probed.toolName } : {}),
+          ...(probed?.stepSummary ? { stepSummary: probed.stepSummary } : {}),
         }
       } else if (agentRow?.busy) {
         state = 'working'
-      } else if (motion && now - motion.updatedAt < 4000 && motion.path.length > 1) {
+      } else if (motion && motion.targetNodeId === `unit:${placed.agentId}` && now - motion.updatedAt < 2500 && motion.path.length > 1) {
+        path = motion.path
         state = 'moving'
       }
 
-      return {
-        unitId: `unit:${role}`,
+      out.push({
+        unitId: `unit:${placed.agentId}`,
         role,
-        ...(agentId && agentId !== 'gate-runner' ? { agentId } : {}),
-        title: agentRow?.title || `${meta.label}`,
+        agentId: placed.agentId,
+        title: agentRow?.title || meta.label,
         coord,
         path,
         ...(targetNodeId ? { targetNodeId } : {}),
         state,
         ...(telemetry ? { telemetry } : {}),
-      }
-    })
+      })
+    }
+
+    return out
   }
 
   async readState(
@@ -1264,7 +1322,7 @@ export class CodeCivOrchestrator {
       setTimeout(() => this.mutatingKeys.delete(nodeId), 300)
     }
 
-    // 若用户指定了落地地块（排除 (0,0) 主仓库中心），则持久化固定坐标
+    // 若用户指定了落地地块（含 (0,0) 任意自由坐标），则持久化固定坐标并自动开拓为陆地
     if (
       req.coord &&
       typeof req.coord.q === 'number' &&
@@ -1274,9 +1332,7 @@ export class CodeCivOrchestrator {
     ) {
       const cq = Math.round(req.coord.q)
       const cr = Math.round(req.coord.r)
-      if (!(cq === 0 && cr === 0)) {
-        await this.pinCoord(ctx, nodeId, { q: cq, r: cr }, wsId)
-      }
+      await this.pinCoord(ctx, nodeId, { q: cq, r: cr }, wsId)
     }
 
     const kindEmoji: Record<RdNodeKind, string> = {
@@ -1405,6 +1461,248 @@ export class CodeCivOrchestrator {
     } finally {
       setTimeout(() => this.mutatingKeys.delete(cleanNodeId), 300)
     }
+  }
+
+  /** 将已有 BIU Page 贴上文明标签并放置到目标 (q, r) 地块。 */
+  async attachPage(
+    ctx: CivHostContext,
+    req: CivAttachPageRequest,
+    wsIdArg?: string,
+  ): Promise<{ ok: true; nodeId: string; title: string }> {
+    const wsId = this.workspaceIdOf(wsIdArg)
+    const persisted = await this.loadWorkspaceState(ctx.database, wsId)
+    const collection = normalizeCollectionPath(req.collection, persisted.config.project.defaultCollection || '/pages')
+    const recordId = asString(req.recordId)
+    if (!recordId) throw new Error('缺少 recordId')
+    const nodeId = `${collection}/${recordId}`
+    const kind: RdNodeKind = req.kind ?? 'work_item'
+    const tagId =
+      kind === 'domain'
+        ? persisted.config.tags.domainTagId
+        : kind === 'milestone'
+          ? persisted.config.tags.milestoneTagId
+          : kind === 'incident'
+            ? persisted.config.tags.incidentTagId
+            : kind === 'quality_gate'
+              ? persisted.config.tags.gateTagId
+              : persisted.config.tags.workTagId
+
+    const values: Record<string, unknown> =
+      kind === 'work_item' ? { 状态: DEFAULT_WORK_STATES.backlog, 优先级: 'P1', 进度: 0 } : {}
+    if (req.buildingStyle && BUILDING_STYLE_META[req.buildingStyle]) {
+      values['建筑样式'] = BUILDING_STYLE_META[req.buildingStyle].label
+    }
+
+    this.mutatingKeys.add(nodeId)
+    let title = recordId
+    try {
+      const updated = await mergeRecordTag(ctx.database, nodeId, tagId, values)
+      title = asString(updated?.title) || recordId
+    } finally {
+      setTimeout(() => this.mutatingKeys.delete(nodeId), 300)
+    }
+
+    await this.pinCoord(ctx, nodeId, { q: Math.round(req.coord.q), r: Math.round(req.coord.r) }, wsId)
+    this.pushLog(wsId, {
+      tone: 'good',
+      text: `📄 已将现有 Page「${title}」放置到 (${Math.round(req.coord.q)}, ${Math.round(req.coord.r)})`,
+    })
+    ctx.http.broadcast?.('code-civ:state-changed', { wsId, reason: 'attach-page', nodeId })
+    return { ok: true, nodeId, title }
+  }
+
+  /** 创建或放置原生 BIU Agent 小人到任意 (q, r) 地块（自动升格为陆地并持久化）。 */
+  async createUnit(
+    ctx: CivHostContext,
+    req: CivCreateUnitRequest,
+    wsIdArg?: string,
+  ): Promise<{ ok: true; unitId: string; agentId: string; title: string; role: CivUnitRole }> {
+    const wsId = this.workspaceIdOf(wsIdArg)
+    if (!CIV_ROLES.includes(req.role)) throw new Error('无效的角色类型 role')
+    const coord: HexCoord = {
+      q: Math.round(Number(req.coord?.q ?? 0)),
+      r: Math.round(Number(req.coord?.r ?? 0)),
+    }
+
+    const persisted = await this.loadWorkspaceState(ctx.database, wsId)
+    const config = persisted.config
+    const meta = CIV_UNIT_ROLE_META[req.role]
+    let agentId = asString(req.agentId)
+    let title = asString(req.title) || INTERNAL_UNIT_PRESET[req.role].title
+
+    if (agentId) {
+      // 复用已有原生 BIU Agent
+      try {
+        const read = await ctx.database.read(`/agents/${agentId}`)
+        const existingTitle = asString(read.value?.title) || asString(read.value?.name)
+        if (existingTitle) title = existingTitle
+      } catch {
+        /* use fallback title */
+      }
+    } else {
+      // 直接调用原生 /agents 创建真实 BIU Agent（严格匹配 /agents schema 字段）
+      const preset = INTERNAL_UNIT_PRESET[req.role]
+      const record: Record<string, unknown> = {
+        title,
+        emoji: preset.emoji,
+        systemPrompt: config.units[req.role].prompt || meta.defaultPrompt,
+      }
+      if (config.project.cwd) {
+        record.projectPath = config.project.cwd
+      }
+      const created = await ctx.database.create('/agents', [record])
+      agentId = extractCreatedId(created)
+      if (!agentId) {
+        throw new Error('创建原生 BIU Agent 失败')
+      }
+    }
+
+    const prevPlaced = config.placedUnits ?? []
+    const nextPlaced: CivPlacedUnit[] = [
+      ...prevPlaced.filter((p) => p.agentId !== agentId),
+      { agentId, role: req.role, coord },
+    ]
+    const nextUnits = { ...config.units }
+    if (!nextUnits[req.role].agentId) {
+      nextUnits[req.role] = { ...nextUnits[req.role], agentId }
+    }
+    const nextConfig: CivConfig = {
+      ...config,
+      units: nextUnits,
+      placedUnits: nextPlaced,
+    }
+    await this.saveWorkspaceState(ctx.database, wsId, nextConfig)
+
+    this.pushLog(wsId, {
+      tone: 'good',
+      text: `${INTERNAL_UNIT_PRESET[req.role].emoji} 已在 (${coord.q}, ${coord.r}) 放置 Agent「${title}」`,
+    })
+    ctx.http.broadcast?.('code-civ:state-changed', { wsId, reason: 'create-unit', agentId })
+    return { ok: true, unitId: `unit:${agentId}`, agentId, title, role: req.role }
+  }
+
+  /** 将已放置的小人自由搬家到任意 (q, r) 地块（自动升格陆地）。 */
+  async moveUnit(
+    ctx: CivHostContext,
+    req: CivMoveUnitRequest,
+    wsIdArg?: string,
+  ): Promise<{ ok: true; agentId: string; coord: HexCoord }> {
+    const wsId = this.workspaceIdOf(wsIdArg)
+    const rawId = asString(req.agentId) || asString(req.unitId).replace(/^unit:/, '')
+    if (!rawId) throw new Error('缺少 agentId 或 unitId')
+    const coord: HexCoord = {
+      q: Math.round(Number(req.coord?.q ?? 0)),
+      r: Math.round(Number(req.coord?.r ?? 0)),
+    }
+
+    const persisted = await this.loadWorkspaceState(ctx.database, wsId)
+    const prevPlaced = persisted.config.placedUnits ?? []
+    const existing = prevPlaced.find((p) => p.agentId === rawId)
+    if (!existing) {
+      throw new Error(`未找到已放置的 Agent：${rawId}`)
+    }
+
+    const rt = this.runtimeOf(wsId)
+    const snapshot = await this.readState(ctx, { autoBootstrap: false, wsId })
+    const path = findHexPath(existing.coord, coord, snapshot.tiles)
+    rt.unitMotion.set(existing.role, {
+      coord,
+      path,
+      targetNodeId: `unit:${rawId}`,
+      updatedAt: Date.now(),
+    })
+
+    const nextPlaced = prevPlaced.map((p) => (p.agentId === rawId ? { ...p, coord } : p))
+    await this.saveWorkspaceState(ctx.database, wsId, {
+      ...persisted.config,
+      placedUnits: nextPlaced,
+    })
+
+    this.pushLog(wsId, {
+      tone: 'info',
+      text: `📍 已迁移 Agent 至 (${coord.q}, ${coord.r})`,
+    })
+    ctx.http.broadcast?.('code-civ:state-changed', { wsId, reason: 'move-unit', agentId: rawId })
+    return { ok: true, agentId: rawId, coord }
+  }
+
+  /** 删除小人（默认同步删除原生 BIU Agent，与删除建筑等价删源 Page 保持一致）。 */
+  async deleteUnit(
+    ctx: CivHostContext,
+    req: CivDeleteUnitRequest,
+    wsIdArg?: string,
+  ): Promise<{ ok: true; deletedAgentId: string }> {
+    const wsId = this.workspaceIdOf(wsIdArg)
+    const agentId = asString(req.agentId) || asString(req.unitId).replace(/^unit:/, '')
+    if (!agentId) throw new Error('缺少 agentId 或 unitId')
+
+    const persisted = await this.loadWorkspaceState(ctx.database, wsId)
+    const prevPlaced = persisted.config.placedUnits ?? []
+    const nextPlaced = prevPlaced.filter((p) => p.agentId !== agentId)
+    const nextUnits = { ...persisted.config.units }
+    for (const role of CIV_ROLES) {
+      if (nextUnits[role].agentId === agentId) {
+        nextUnits[role] = { ...nextUnits[role], agentId: '' }
+      }
+    }
+
+    const rt = this.runtimeOf(wsId)
+    for (const [nodeId, lock] of rt.activeLocks.entries()) {
+      if (lock.agentId === agentId) rt.activeLocks.delete(nodeId)
+    }
+
+    await this.saveWorkspaceState(ctx.database, wsId, {
+      ...persisted.config,
+      units: nextUnits,
+      placedUnits: nextPlaced,
+    })
+
+    if (req.deleteAgent !== false && typeof ctx.database.remove === 'function') {
+      await ctx.database.remove('/agents', { ids: [agentId] }).catch(() => undefined)
+    }
+
+    this.pushLog(wsId, {
+      tone: 'warn',
+      text: `🗑️ 已删除 Agent（${agentId}）`,
+    })
+    ctx.http.broadcast?.('code-civ:state-changed', { wsId, reason: 'delete-unit', agentId })
+    return { ok: true, deletedAgentId: agentId }
+  }
+
+  /** 列出尚未放置在沙盘上的已有 BIU Pages 与已有 BIU Agents，供底部 Dock 快速放置。 */
+  async listPickables(
+    ctx: CivHostContext,
+    wsIdArg?: string,
+  ): Promise<{ pages: CivPickablePage[]; agents: CivAgentSummary[] }> {
+    const wsId = this.workspaceIdOf(wsIdArg)
+    const snapshot = await this.readState(ctx, { autoBootstrap: false, wsId })
+    const onMapNodeIds = new Set(snapshot.graph.nodes.map((n) => n.id))
+    const onMapAgentIds = new Set((snapshot.config.placedUnits ?? []).map((u) => u.agentId))
+
+    const collection = snapshot.config.project.defaultCollection || '/pages'
+    let pages: CivPickablePage[] = []
+    try {
+      const res = await ctx.database.list(collection, undefined, { limit: 60, offset: 0 })
+      const items = Array.isArray(res.items) ? res.items : []
+      pages = items
+        .map((row) => {
+          const recordId = String(row.id ?? '').trim()
+          const id = `${collection}/${recordId}`
+          return {
+            id,
+            recordId,
+            collection,
+            title: asString(row.title) || asString(row.name) || recordId,
+          }
+        })
+        .filter((p) => Boolean(p.recordId) && !onMapNodeIds.has(p.id))
+        .slice(0, 30)
+    } catch {
+      pages = []
+    }
+
+    const agents = snapshot.agents.filter((a) => !onMapAgentIds.has(a.id))
+    return { pages, agents }
   }
 
   async runGate(

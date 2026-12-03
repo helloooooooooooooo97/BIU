@@ -8,13 +8,16 @@
  */
 
 import {
+  BUILDING_STYLE_ROLE,
   CIV_UNIT_ROLE_META,
   DISTRICT_PALETTE,
   HEX_DIRECTIONS,
+  ROLE_MOTIF_COLOR,
   TILE_COLOR_PALETTE,
   hexKey,
   type BuildingStyleKey,
   type CivHexTile,
+  type CivUnitRole,
   type CivWorldSnapshot,
   type HexCoord,
   type RdNode,
@@ -441,13 +444,22 @@ function renovationStrikeBeat(time: number, phaseOffset = 0): {
   return { cycle, armSwing, impact }
 }
 
+function parseHexKeyCoord(key: string): HexCoord | null {
+  if (!key) return null
+  const parts = key.split(',')
+  if (parts.length !== 2) return null
+  const q = Number(parts[0])
+  const r = Number(parts[1])
+  if (!Number.isFinite(q) || !Number.isFinite(r)) return null
+  return { q, r }
+}
+
 /**
  * In-place building renovation & active construction animation:
- * - Timber scaffolding with diagonal braces
+ * - Timber scaffolding with diagonal braces + role-colored pennant flag
  * - Rotating wooden jib crane hoisting stone/timber blocks up and down
- * - Billowing cartoon/Civ dust clouds rising around the footprint
- * - Hammer-synced golden sparks & wood chips
- * - Pulsing warm amber construction-zone ground ring
+ * - Subtle warm rising motes & role-accented hammer sparks
+ * - Pulsing role-colored construction-zone ground ring
  */
 function addBuildingRenovationEffects(
   batch: HexBatch,
@@ -458,23 +470,34 @@ function addBuildingRenovationEffects(
   time: number,
   phaseOffset = 0,
   includeScaffolding = true,
+  accentRole?: CivUnitRole,
 ): void {
   const { impact } = renovationStrikeBeat(time, phaseOffset)
   const scaffH = Math.max(1.05, Math.min(1.85, buildingHeight * 0.88))
+  const motif = accentRole ? ROLE_MOTIF_COLOR[accentRole] : { primary: '#C89B42', light: '#E4B34C', glow: '#FFD466' }
 
-  // 1. Timber scaffolding wrapping the building in place
+  // 1. Timber scaffolding wrapping the building in place + role-colored pennant flag
   if (includeScaffolding) {
     addScaffoldingFrame(batch, wx, wz, footprintRadius, scaffH)
+    // Role-colored banner flag fluttering on front-left scaffolding post
+    const flagX = wx - footprintRadius
+    const flagZ = wz + footprintRadius
+    batch.cyl(flagX, scaffH, flagZ, 0.024, 0.42, '#6A4728')
+    const flutter = Math.sin(time * 3.8 + phaseOffset * 5) * 0.12
+    batch.box(flagX + 0.16, scaffH + 0.24, flagZ, 0.30, 0.16, 0.032, motif.light, {
+      ry: flutter,
+      emissive: 0.18,
+    })
   }
 
-  // 2. Pulsing warm amber construction-zone ground ring (8 dashed segments)
+  // 2. Pulsing role-colored construction-zone ground ring (8 dashed segments)
   const ringR = footprintRadius + 0.30
-  const ringPulse = 0.16 + 0.16 * (0.5 + 0.5 * Math.sin(time * 3.4 + phaseOffset * 6))
+  const ringPulse = 0.18 + 0.18 * (0.5 + 0.5 * Math.sin(time * 3.4 + phaseOffset * 6))
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2 + time * 0.25
     const sx = wx + Math.cos(a) * ringR
     const sz = wz + Math.sin(a) * ringR
-    batch.box(sx, 0.045, sz, 0.28, 0.022, 0.068, '#E4B34C', {
+    batch.box(sx, 0.045, sz, 0.28, 0.022, 0.068, motif.light, {
       ry: angleXZ(-Math.sin(a), Math.cos(a)),
       shade: 0.35,
       emissive: ringPulse,
@@ -486,15 +509,15 @@ function addBuildingRenovationEffects(
   const craneZ = wz - footprintRadius * 0.82
   const mastH = scaffH + 0.72
   batch.cyl(craneX, 0.0, craneZ, 0.055, mastH, '#6E4625')
-  // Crane swivel collar
-  batch.cyl(craneX, mastH - 0.12, craneZ, 0.088, 0.12, '#B68942', { shade: 0.35 })
+  // Crane swivel collar + glowing role lantern beacon on mast top
+  batch.cyl(craneX, mastH - 0.12, craneZ, 0.088, 0.12, motif.light, { shade: 0.35 })
+  batch.sphere(craneX, mastH + 0.20, craneZ, 0.055, motif.glow, { emissive: 0.42 })
 
   const boomAngle = Math.PI * 0.85 + Math.sin(time * 0.85 + phaseOffset * 4) * 0.48
   const boomLen = 1.05
   const dirX = Math.cos(boomAngle)
   const dirZ = Math.sin(boomAngle)
   const boomRy = angleXZ(dirX, dirZ)
-  // Horizontal jib beam + rear counterweight
   batch.box(
     craneX + dirX * (boomLen * 0.35),
     mastH - 0.06,
@@ -515,26 +538,22 @@ function addBuildingRenovationEffects(
     '#7E776C',
     { ry: boomRy },
   )
-  // Diagonal guy-wire strut from mast top to boom tip
   const tipX = craneX + dirX * (boomLen * 0.80)
   const tipZ = craneZ + dirZ * (boomLen * 0.80)
-  batch.cyl(craneX, mastH, craneZ, 0.032, 0.24, '#6E4625')
+  batch.cyl(craneX, mastH, craneZ, 0.032, 0.22, '#6E4625')
 
-  // Hoist rope smoothly lifting and lowering a stone/timber block
   const liftWave = 0.5 + 0.5 * Math.sin(time * 1.45 + phaseOffset * 5)
   const ropeLen = 0.28 + (1 - liftWave) * 0.56
   const ropeBottomY = Math.max(0.24, mastH - 0.06 - ropeLen)
   batch.cyl(tipX, ropeBottomY, tipZ, 0.016, Math.max(0.12, mastH - 0.06 - ropeBottomY), '#D8C7A4')
-  // Hanging cargo crate / dressed stone block
   batch.box(tipX, Math.max(0.10, ropeBottomY - 0.18), tipZ, 0.22, 0.18, 0.22, '#DFD2BC', {
     ry: boomRy + Math.sin(time * 2.2) * 0.15,
   })
-  batch.box(tipX, Math.max(0.14, ropeBottomY - 0.12), tipZ, 0.24, 0.03, 0.24, '#9B6C3E', {
+  batch.box(tipX, Math.max(0.14, ropeBottomY - 0.12), tipZ, 0.24, 0.03, 0.24, motif.primary, {
     ry: boomRy + Math.sin(time * 2.2) * 0.15,
   })
 
-  // 4. Subtle warm rising sandstone motes & golden hammer sparks (no bulky opaque white balls!)
-  const moteColors = ['#EBD49E', '#DFC07D', '#F2DFB4', '#D6B16A'] as const
+  // 4. Subtle role-tinted ascending construction motes
   const moteCount = 6
   for (let i = 0; i < moteCount; i++) {
     const life = (time * 0.95 + i / moteCount + phaseOffset) % 1
@@ -545,16 +564,16 @@ function addBuildingRenovationEffects(
     const py = 0.14 + life * (scaffH * 0.78)
     const size = Math.sin(life * Math.PI) * 0.052
     if (size > 0.012) {
-      batch.box(px, py, pz, size, size * 0.7, size, moteColors[i % moteColors.length], {
+      batch.box(px, py, pz, size, size * 0.7, size, i % 2 === 0 ? motif.glow : '#EBD49E', {
         ry: baseAng + life * 2.2,
         rz: life * 1.4,
         shade: 0.25,
-        emissive: 0.18 * Math.sin(life * Math.PI),
+        emissive: 0.24 * Math.sin(life * Math.PI),
       })
     }
   }
 
-  // 5. Hammer-synced golden sparks & wood chips popping cleanly from the renovation site
+  // 5. Hammer-synced role-accented sparks popping cleanly from the renovation site
   if (impact > 0.05) {
     const burstProgress = 1 - impact
     for (let i = 0; i < 5; i++) {
@@ -571,7 +590,7 @@ function addBuildingRenovationEffects(
         szSpark,
         szSpark,
         szSpark,
-        i % 2 === 0 ? '#FFD466' : '#F3A847',
+        i % 2 === 0 ? '#FFD466' : motif.glow,
         {
           rx: burstProgress * 2.4,
           ry: a,
@@ -579,6 +598,51 @@ function addBuildingRenovationEffects(
           emissive: 0.48 * impact,
         },
       )
+    }
+  }
+}
+
+/** Completion celebration VFX: expanding golden ring + 12 rising starlight sparkles (duration ~2.4s) */
+function addCompletionCelebrationVfx(
+  batch: HexBatch,
+  wx: number,
+  wz: number,
+  ageSec: number,
+  topY: number,
+): void {
+  const duration = 2.4
+  if (ageSec < 0 || ageSec > duration) return
+  const t = ageSec / duration
+  const fade = Math.pow(1 - t, 1.4)
+
+  // Expanding golden ground halo
+  const ringR = 0.55 + t * 1.45
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2 + t * 0.8
+    const sx = wx + Math.cos(a) * ringR
+    const sz = wz + Math.sin(a) * ringR
+    batch.box(sx, 0.06, sz, 0.22 * fade, 0.025, 0.065 * fade, '#FFE07A', {
+      ry: angleXZ(-Math.sin(a), Math.cos(a)),
+      shade: 0.35,
+      emissive: 0.55 * fade,
+    })
+  }
+
+  // 12 rising golden starlight sparkles
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2 + 0.25
+    const spread = 0.28 + t * (0.85 + (i % 3) * 0.22)
+    const sx = wx + Math.cos(a) * spread
+    const sz = wz + Math.sin(a) * spread
+    const sy = topY * 0.45 + Math.sin(t * Math.PI * 0.9) * (1.25 + (i % 4) * 0.22)
+    const szStar = (0.048 + (i % 2) * 0.022) * fade
+    if (szStar > 0.01) {
+      batch.box(sx, sy, sz, szStar, szStar, szStar, i % 3 === 0 ? '#FFF4C2' : '#F4C64E', {
+        rx: t * 5 + i,
+        ry: a + t * 4,
+        shade: 0.35,
+        emissive: 0.65 * fade,
+      })
     }
   }
 }
@@ -617,12 +681,16 @@ function addCustomBuildingLandmark(
   time: number,
 ): number {
   const pal = DISTRICT_PALETTE[tile.districtColor ?? 'cobalt']
+  const styleRole = BUILDING_STYLE_ROLE[style]
+  const styleMotif = ROLE_MOTIF_COLOR[styleRole]
   const roofMain =
     node.kind === 'incident' && node.stage !== 'done'
       ? '#B94038'
       : node.kind === 'quality_gate' && node.gate?.passed === false
         ? '#B94038'
-        : pal.roof
+        : tile.districtColor
+          ? pal.roof
+          : styleMotif.primary
   const roofSecondary = '#C36B46'
   const isGold = node.stage === 'done'
   let topY = 1.65
@@ -1329,6 +1397,9 @@ export function buildCivDynamicScene(
     selectedHexKey: string
     hoveredHexKey: string
     selectedUnitId?: string
+    dragPreviewHexKey?: string
+    dispatchPreviewPath?: HexCoord[]
+    celebrations?: ReadonlyMap<string, number>
     showRelations: boolean
     time: number
   },
@@ -1342,13 +1413,13 @@ export function buildCivDynamicScene(
   const labels: SceneLabel[] = []
 
   // Track which nodes & tiles currently have an active unit working/dispatched to them
-  const activeUnitNodeIds = new Set<string>()
-  const activeUnitTileKeys = new Set<string>()
+  const activeUnitNodeRole = new Map<string, CivUnitRole>()
+  const activeUnitTileRole = new Map<string, CivUnitRole>()
   const renovatingTileKeys = new Set<string>()
   for (const unit of snapshot.units) {
     if (unit.state === 'working' || unit.state === 'moving') {
-      if (unit.targetNodeId) activeUnitNodeIds.add(unit.targetNodeId)
-      activeUnitTileKeys.add(hexKey(unit.coord))
+      if (unit.targetNodeId) activeUnitNodeRole.set(unit.targetNodeId, unit.role)
+      activeUnitTileRole.set(hexKey(unit.coord), unit.role)
     }
   }
 
@@ -1364,28 +1435,11 @@ export function buildCivDynamicScene(
     }
   }
 
-  // 1. Capital & Node Landmarks
+  // 1. Node Landmarks (No forced Capital keep — pure freeform pioneering!)
   for (const tile of snapshot.tiles) {
     if (!isLandTile(tile)) continue
     const key = hexKey(tile.coord)
     const [wx, wz] = axialToWorld(tile.coord)
-
-    if (tile.biome === 'capital' && tile.coord.q === 0 && tile.coord.r === 0) {
-      addCapitalKeep(batch, wx, wz, snapshot.metrics.goldenAge)
-      const anchor: Vec3 = [wx, 2.30, wz]
-      anchorMap.set('capital', anchor)
-      anchorMap.set(key, anchor)
-      labels.push({
-        id: 'capital',
-        kind: 'capital',
-        coord: tile.coord,
-        anchor,
-        title: snapshot.config.project.name || '主仓库',
-        badge: snapshot.metrics.eraLabel,
-        tone: snapshot.metrics.goldenAge ? 'gold' : 'neutral',
-        priority: 'high',
-      })
-    }
 
     if (!tile.nodeId) continue
     const node = nodeById.get(tile.nodeId)
@@ -1410,11 +1464,14 @@ export function buildCivDynamicScene(
     }
 
     // In-place building renovation & construction VFX while task is active / being worked on until done
-    // (Idle barbarian incident tents stay clean until an Agent is actually dispatched/busy on them)
+    const workingRole =
+      activeUnitNodeRole.get(node.id) ??
+      activeUnitTileRole.get(key) ??
+      (node.buildingStyle ? BUILDING_STYLE_ROLE[node.buildingStyle] : undefined)
     const isRenovating =
       node.stage !== 'done' &&
-      (activeUnitNodeIds.has(node.id) ||
-        activeUnitTileKeys.has(key) ||
+      (activeUnitNodeRole.has(node.id) ||
+        activeUnitTileRole.has(key) ||
         Boolean(node.busy) ||
         (node.kind === 'work_item' && node.stage === 'active'))
 
@@ -1435,8 +1492,18 @@ export function buildCivDynamicScene(
         opts.time,
         hashCoord(tile.coord),
         node.kind !== 'milestone',
+        workingRole,
       )
       topY = Math.max(topY, 1.65)
+    }
+
+    // Completion celebration sparkles when a node just finished!
+    const celebStart = opts.celebrations?.get(node.id)
+    if (celebStart !== undefined) {
+      const age = opts.time - celebStart
+      if (age >= 0 && age <= 2.4) {
+        addCompletionCelebrationVfx(batch, wx, wz, age, topY)
+      }
     }
 
     const anchor: Vec3 = [wx, topY + 0.24, wz]
@@ -1521,20 +1588,36 @@ export function buildCivDynamicScene(
     })
   }
 
-  // 2. Selected & Hovered Hex Golden Highlight Frames
-  if (opts.hoveredHexKey && opts.hoveredHexKey !== opts.selectedHexKey) {
-    const hovTile = tileByKey.get(opts.hoveredHexKey)
-    if (hovTile && isLandTile(hovTile)) {
-      const [hx, hz] = axialToWorld(hovTile.coord)
-      addHexHighlightRing(batch, hx, hz, 0.052, '#EFE2B6', 0.075, 0.14, 0.25)
+  // 2. Freeform Selected, Hovered & Drag-Preview Hex Highlight Frames (ANY (q, r), including ocean/fog!)
+  if (opts.hoveredHexKey && opts.hoveredHexKey !== opts.selectedHexKey && opts.hoveredHexKey !== opts.dragPreviewHexKey) {
+    const hovCoord = parseHexKeyCoord(opts.hoveredHexKey)
+    if (hovCoord) {
+      const [hx, hz] = axialToWorld(hovCoord)
+      const hovTile = tileByKey.get(opts.hoveredHexKey)
+      const ringY = hovTile && isLandTile(hovTile) ? 0.052 : -0.10
+      addHexHighlightRing(batch, hx, hz, ringY, '#EFE2B6', 0.075, 0.16, 0.25)
     }
   }
   if (opts.selectedHexKey) {
-    const selTile = tileByKey.get(opts.selectedHexKey)
-    if (selTile && isLandTile(selTile)) {
-      const [sx, sz] = axialToWorld(selTile.coord)
-      addHexHighlightRing(batch, sx, sz, 0.060, '#E8C45E', 0.105, 0.24, 0.35)
+    const selCoord = parseHexKeyCoord(opts.selectedHexKey)
+    if (selCoord) {
+      const [sx, sz] = axialToWorld(selCoord)
+      const selTile = tileByKey.get(opts.selectedHexKey)
+      const ringY = selTile && isLandTile(selTile) ? 0.060 : -0.09
+      addHexHighlightRing(batch, sx, sz, ringY, '#E8C45E', 0.105, 0.26, 0.35)
     }
+  }
+  if (opts.dragPreviewHexKey) {
+    const dragCoord = parseHexKeyCoord(opts.dragPreviewHexKey)
+    if (dragCoord) {
+      const [dx, dz] = axialToWorld(dragCoord)
+      const dragTile = tileByKey.get(opts.dragPreviewHexKey)
+      const ringY = dragTile && isLandTile(dragTile) ? 0.068 : -0.08
+      addHexHighlightRing(batch, dx, dz, ringY, '#6CE0A4', 0.125, 0.36, 0.35)
+    }
+  }
+  if (opts.dispatchPreviewPath && opts.dispatchPreviewPath.length >= 2) {
+    addWhiteDottedPath(batch, opts.dispatchPreviewPath)
   }
 
   // 3. Dashed Relation Arcs (blocks crimson arrows, contributes_to golden arcs, verified_by cyan links)

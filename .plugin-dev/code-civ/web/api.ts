@@ -1,8 +1,14 @@
 /** 《文明：代码》前端 API 客户端与 BIU 原生工作台分屏联动工具。 */
 import type {
+  CivAgentSummary,
+  CivAttachPageRequest,
   CivConfig,
   CivCreateNodeRequest,
+  CivCreateUnitRequest,
+  CivDeleteUnitRequest,
   CivDispatchRequest,
+  CivMoveUnitRequest,
+  CivPickablePage,
   CivTurnAction,
   CivUpdateNodeRequest,
   CivWorldSnapshot,
@@ -99,6 +105,55 @@ export async function deleteCivNode(
     body: JSON.stringify({ nodeId }),
   })
   return readJson<{ ok?: boolean; deletedId?: string; title?: string; state?: CivWorldSnapshot }>(res)
+}
+
+export async function attachCivPage(
+  payload: CivAttachPageRequest,
+): Promise<{ ok?: boolean; nodeId?: string; title?: string; state?: CivWorldSnapshot }> {
+  const res = await fetch('/api/code-civ/nodes/attach', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return readJson<{ ok?: boolean; nodeId?: string; title?: string; state?: CivWorldSnapshot }>(res)
+}
+
+export async function createCivUnit(
+  payload: CivCreateUnitRequest,
+): Promise<{ ok?: boolean; unitId?: string; agentId?: string; title?: string; state?: CivWorldSnapshot }> {
+  const res = await fetch('/api/code-civ/units', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return readJson<{ ok?: boolean; unitId?: string; agentId?: string; title?: string; state?: CivWorldSnapshot }>(res)
+}
+
+export async function moveCivUnit(
+  payload: CivMoveUnitRequest,
+): Promise<{ ok?: boolean; agentId?: string; coord?: HexCoord; state?: CivWorldSnapshot }> {
+  const res = await fetch('/api/code-civ/units/move', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return readJson<{ ok?: boolean; agentId?: string; coord?: HexCoord; state?: CivWorldSnapshot }>(res)
+}
+
+export async function deleteCivUnit(
+  payload: CivDeleteUnitRequest,
+): Promise<{ ok?: boolean; deletedAgentId?: string; state?: CivWorldSnapshot }> {
+  const res = await fetch('/api/code-civ/units/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return readJson<{ ok?: boolean; deletedAgentId?: string; state?: CivWorldSnapshot }>(res)
+}
+
+export async function fetchCivPickables(): Promise<{ pages: CivPickablePage[]; agents: CivAgentSummary[] }> {
+  const res = await fetch('/api/code-civ/pickables')
+  return readJson<{ pages: CivPickablePage[]; agents: CivAgentSummary[] }>(res)
 }
 
 export async function dispatchCivAction(payload: CivDispatchRequest): Promise<CivDispatchResponse> {
