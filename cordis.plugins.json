@@ -92,7 +92,7 @@
       "layer": "core",
       "blurb": "记录正文 Markdown 编辑器，不自己落盘；各表经 File System 的 content 字段持久化。会话对话不用它。",
       "package": "@biu/core-editor/host",
-      "web": "@biu/core-editor/web",
+      "web": "@biu/core-editor/web-plugin",
       "togglable": false,
       "enabled": true
     },

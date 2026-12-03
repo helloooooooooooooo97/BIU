@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict'
+import { afterEach, beforeEach, describe, it } from 'vitest'
+import { cleanup, fireEvent, render } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
+import { LazyChatComposerShell } from './composer-lazy-shell.tsx'
+
+function makeSessionFixture(overrides: Partial<{ pending: boolean; sessionId: string | null }> = {}) {
+  const state = {
+    sessionId: overrides.sessionId ?? 's-lazy-1',
+    sessions: [{ id: 's-lazy-1', title: 'Test', eventCount: 0, updatedAt: 1 }],
+    events: [],
+    nodes: [],
+    trajectory: [],
+    view: 'chat' as const,
+    agentStatus: 'idle' as const,
+    pending: overrides.pending ?? false,
+    inbox: [],
+    busySessions: {},
+    approvalMode: 'auto' as const,
+    approvals: [],
+    hasMoreOlder: false,
+    loadingOlder: false,
+    trajectoryHasMore: false,
+    trajectoryLoading: false,
+    totalTurns: 0,
+    switchingSession: false,
+    inspectorReady: false,
+  }
+  const source = {
+    subscribe: () => () => {},
+    get: () => state,
+    send: async () => {},
+    cancel: () => {},
+    flushInbox: () => {},
+    dropInboxItem: () => {},
+    controlGoal: () => {},
+    ensureSession: async () => 's-lazy-1',
+  } as unknown as SessionViewService
+  return { source, useSessionView: bindSessionView(source) }
+}
+
+describe('LazyChatComposerShell', () => {
+  beforeEach(() => {
+    localStorage.clear()
+  })
+
+  afterEach(() => {
+    cleanup()
+    localStorage.clear()
+  })
+
+  it('renders lightweight composer shell without hydrating Tiptap on idle cold boot', () => {
+    const { source, useSessionView } = makeSessionFixture()
+    const view = render(
+      <MemoryRouter>
+        <LazyChatComposerShell sessionView={source} useSessionView={useSessionView} renderSlot={() => null} />
+      </MemoryRouter>,
+    )
+    const shell = view.getByTestId('composer-lazy-shell')
+    assert.ok(shell)
+    assert.ok(view.getByLabelText('输入消息'))
+  })
+
+  it('triggers hydration when user focuses or clicks the shell, or on biu:composer-focus event', () => {
+    const { source, useSessionView } = makeSessionFixture()
+    const view = render(
+      <MemoryRouter>
+        <LazyChatComposerShell sessionView={source} useSessionView={useSessionView} renderSlot={() => null} />
+      </MemoryRouter>,
+    )
+    const input = view.getByLabelText('输入消息')
+    fireEvent.focus(input)
+    // Emitting focus event is also safe after hydration starts
+    emitAppEvent('biu:composer-focus', undefined)
+    assert.ok(view.container.querySelector('.composer-stack'))
+  })
+})

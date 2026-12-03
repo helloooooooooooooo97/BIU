@@ -11,7 +11,8 @@ import {
 } from '@heroicons/react/16/solid'
 import type { DbRecord } from '@biu/type-file-system'
 import type { CollectionViewType, FsContentProps, FsViewProps } from '@biu/type-file-system/ui'
-import { PageBlockStage, getBlockEditor, useBlockEditorVersion } from '@biu/core-editor/web'
+import { PageBlockStage } from '@biu/core-editor/page-blocks-stage'
+import { getBlockEditor, useBlockEditorVersion } from '@biu/core-editor/service'
 import { getPick, rememberPickClipboard, type PickRef } from '@biu/core-pick/web'
 
 export const PAGE_BLOCKS_VIEW_ID = 'blocks'

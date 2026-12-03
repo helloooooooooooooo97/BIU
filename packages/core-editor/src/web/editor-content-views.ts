@@ -1,6 +1,6 @@
 import { CodeBracketIcon, DocumentTextIcon, ListBulletIcon, TableCellsIcon } from '@heroicons/react/16/solid'
 import type { FsDetailTools, FsRecordContentView } from '@biu/type-file-system/ui'
-import { kindLabel } from './block-id.ts'
+import { kindLabel } from './block-kind-label.ts'
 import { EditorDetailSearch } from './editor-detail-search.tsx'
 
 export const EDITOR_CONTENT_VIEWS: FsRecordContentView[] = [

@@ -1,0 +1,50 @@
+import { lazy, Suspense } from 'react'
+import type { Context } from 'cordis'
+import { DEFAULT_CHROME_PATH, type FsContentProps } from '@biu/type-file-system/ui'
+import { BlockEditorService } from './service.ts'
+import './editor.css'
+import { RecordDetailBar } from './record-detail-bar.tsx'
+import { registerSandboxBlockLazy } from './sandbox/register.tsx'
+import { EDITOR_CONTENT_VIEWS, EDITOR_DETAIL_TOOLS } from './editor-content-views.ts'
+import { bindInlineEditSessionView } from './inline-edit-popover.tsx'
+
+const LazyRecordEditorImpl = lazy(() =>
+  import('./record-editor.tsx').then((m) => ({ default: m.RecordEditor })),
+)
+
+function LazyRecordEditor(props: FsContentProps) {
+  return (
+    <Suspense fallback={<div className="page-editor-loading" aria-busy="true" />}>
+      <LazyRecordEditorImpl {...props} />
+    </Suspense>
+  )
+}
+
+export const name = 'core-editor-ui'
+export const inject = ['databaseUi']
+
+/**
+ * 轻量 Cordis 前端插件入口：启动时注册 BlockEditorService 与按需加载的 RecordEditor，
+ * 不在冷启动阶段静态引入 616 KB Tiptap/ProseMirror 分包。
+ */
+export function apply(ctx: Context) {
+  ctx.effect(() => {
+    bindInlineEditSessionView(ctx)
+    return () => bindInlineEditSessionView(null)
+  }, 'core-editor.inline-edit-session')
+  new BlockEditorService(ctx)
+  registerSandboxBlockLazy(ctx.blockEditor)
+  const ui = ctx.databaseUi
+  // 凡是有 file 正文的表都走 Markdown；没有 contentField 的表不会用到这份 chrome。
+  ctx.effect(() => ui.decorate(DEFAULT_CHROME_PATH, { Content: LazyRecordEditor, DetailBar: RecordDetailBar }).dispose)
+  ctx.effect(() => {
+    const views = EDITOR_CONTENT_VIEWS.map((view) =>
+      ui.registerContentView(DEFAULT_CHROME_PATH, { ...view, Body: LazyRecordEditor }),
+    )
+    const tools = ui.registerDetailTools(DEFAULT_CHROME_PATH, EDITOR_DETAIL_TOOLS)
+    return () => {
+      for (const item of views) item.dispose()
+      tools.dispose()
+    }
+  })
+}
