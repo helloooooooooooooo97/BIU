@@ -1,3 +1,4 @@
+import './chat-dock.css'
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChatBubbleLeftRightIcon } from '@heroicons/react/16/solid'

@@ -116,7 +116,9 @@ test('share phone outline is a tap button, not a side rail', () => {
 
 test('page outline hot zone is a 12px edge strip, not a 64px gutter', () => {
   const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
-  const global = readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8')
+  const global =
+    readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8') +
+    readFileSync(resolve(import.meta.dirname, '../../../biu-ui/src/outline-nav.css'), 'utf8')
   assert.match(css, /\.heading-outline-host\{[^}]*width:12px/)
   assert.match(css, /scroll-margin-top:calc\(var\(--biu-size-control-md\) \+ 20px\)/)
   assert.match(css, /\.heading-outline-host \.chat-outline::before\{[^}]*width:12px/)

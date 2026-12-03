@@ -12,7 +12,9 @@ test('chat selection bubble attaches a text pick', () => {
   assert.match(src, /ChatBubbleLeftRightIcon/)
   assert.match(src, /chat-select-bubble-key/)
   assert.match(src, /⌘L/)
-  const css = readFileSync(resolve(dir, '../../../../web/style.css'), 'utf8')
+  const css =
+    readFileSync(resolve(dir, '../../../../web/style.css'), 'utf8') +
+    readFileSync(resolve(dir, './chat-dock.css'), 'utf8')
   assert.match(css, /\.chat-select-bubble\s*\{[^}]*height:\s*28px/s)
   assert.match(css, /\.chat-select-bubble\s*\{[^}]*gap:\s*4px/s)
   assert.match(css, /\.chat-select-bubble\s*\{[^}]*padding:\s*0 8px/s)

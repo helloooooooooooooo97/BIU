@@ -30,7 +30,9 @@ test('deriveChatOutline can hide robot-initiated user nodes', () => {
 })
 
 test('message outline is a left rail of ticks with a hover menu', () => {
-  const css = readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8')
+  const css =
+    readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8') +
+    readFileSync(resolve(import.meta.dirname, '../../../biu-ui/src/outline-nav.css'), 'utf8')
   const outline = readFileSync(resolve(import.meta.dirname, '../../../biu-ui/src/outline-nav.tsx'), 'utf8')
   const bound = readFileSync(resolve(import.meta.dirname, '../../../core-chat/src/web/message-outline.tsx'), 'utf8')
   const shell = readFileSync(resolve(import.meta.dirname, '../../../web-app-shell/src/web/index.tsx'), 'utf8')

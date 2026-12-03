@@ -990,3 +990,28 @@ html:not(.dark) .inspector-add-row .fsdb-record-emoji,
 .inspector-add-close:hover svg {
   color: var(--biu-color-icon-fixed);
 }
+
+html:not(.dark) .inspector-tab:hover,
+html:not(.dark) .inspector-tab.is-active,
+html:not(.dark) .inspector-tab.is-active:hover,
+html:not(.dark) .inspector-tab:hover .fsdb-crumb-btn,
+html:not(.dark) .inspector-tab.is-active .fsdb-crumb-btn,
+html:not(.dark) .inspector-tab.is-active .fsdb-crumb-btn:hover {
+  color: var(--biu-color-text);
+}
+
+html:not(.dark) .inspector-add-menu,
+html:not(.dark) .inspector-add-owner,
+html:not(.dark) .inspector-add-row,
+html:not(.dark) .inspector-add-row-main,
+html:not(.dark) .inspector-add-row.is-active .inspector-add-row-main,
+html:not(.dark) .inspector-add-menu .inspector-catalog-item,
+html:not(.dark) .inspector-add-menu .inspector-catalog-item:hover,
+html:not(.dark) .inspector-add-menu .inspector-catalog-item.is-active {
+  color: var(--biu-color-text-muted);
+}
+
+html:not(.dark) .inspector-add-menu .inspector-catalog-item svg,
+html:not(.dark) .inspector-add-menu .inspector-catalog-item:hover svg {
+  color: var(--biu-color-icon);
+}

@@ -1,3 +1,4 @@
+import './chat-dock.css'
 import { useEffect, useState } from 'react'
 import { onAppEvent } from '@biu/biu-ui/app-events'
 import type { SlotProps } from '@biu/web-slots'

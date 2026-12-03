@@ -1,3 +1,35 @@
+/* Debug log — compact event ledger (full bleed, no outer card) */
+.traj-root {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  background: var(--biu-color-bg-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.25;
+}
+
+.traj-root-split {
+  flex-direction: row;
+}
+
+/* 右侧检查器内：详情改上下堆叠，避免过窄 */
+[data-testid='inspector-trajectory'] .traj-root-split {
+  flex-direction: column;
+}
+
+[data-testid='inspector-trajectory'] .traj-detail {
+  width: 100%;
+  min-width: 0;
+  max-height: 42%;
+  border-left: 0;
+  border-top: var(--biu-stroke-width) solid var(--biu-color-border);
+}
+
 /* 点击 Step/Turn 弹出的轨迹详情 Modal */
 .usage-modal-mask {
   position: fixed;

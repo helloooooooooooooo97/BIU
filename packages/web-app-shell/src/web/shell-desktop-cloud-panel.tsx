@@ -1,3 +1,4 @@
+import './shell-workspace-create.css'
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { emitAppEvent } from '@biu/biu-ui/app-events'

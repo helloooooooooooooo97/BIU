@@ -1,0 +1,102 @@
+/* Confirmation dialog modal styles (loaded with confirm-dialog.tsx) */
+@layer components {
+.biu-confirm-overlay {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: color-mix(in srgb, #000 55%, transparent);
+  backdrop-filter: blur(3px);
+}
+
+.biu-confirm-dialog {
+  display: grid;
+  width: min(400px, calc(100vw - 32px));
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: 12px;
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  border-radius: 12px;
+  padding: 18px;
+  background: var(--biu-color-surface);
+  color: var(--biu-color-text);
+  box-shadow: var(--biu-shadow-md);
+}
+
+.biu-confirm-mark {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--biu-color-bg-hover);
+  color: var(--biu-color-text);
+  font-size: 16px;
+  font-weight: var(--biu-font-weight-bold);
+}
+
+.biu-confirm-mark.is-danger {
+  background: color-mix(in srgb, var(--biu-color-danger) 14%, transparent);
+  color: var(--biu-color-danger);
+}
+
+.biu-confirm-copy {
+  min-width: 0;
+}
+
+.biu-confirm-copy h2 {
+  margin: 1px 0 6px;
+  font-size: 15px;
+  font-weight: var(--biu-font-weight-bold);
+  letter-spacing: -0.01em;
+}
+
+.biu-confirm-copy>div {
+  overflow-wrap: anywhere;
+  color: var(--biu-color-text-subtle);
+  font-size: var(--biu-font-size-3);
+  line-height: 1.55;
+}
+
+.biu-confirm-actions {
+  display: flex;
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.biu-confirm-actions button {
+  height: 32px;
+  border: 0;
+  border-radius: 7px;
+  padding: 0 13px;
+  font: inherit;
+  font-size: var(--biu-font-size-3);
+  font-weight: var(--biu-font-weight-semibold);
+  cursor: pointer;
+}
+
+.biu-confirm-cancel {
+  background: var(--biu-color-bg-hover);
+  color: var(--biu-color-text);
+}
+
+.biu-confirm-submit {
+  background: var(--biu-color-emphasis);
+  color: var(--biu-color-on-emphasis);
+}
+
+.biu-confirm-submit.is-danger {
+  background: var(--biu-color-danger);
+}
+
+.biu-confirm-actions button:hover {
+  filter: brightness(1.06);
+}
+
+.biu-confirm-actions button:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--biu-color-emphasis) 55%, transparent);
+  outline-offset: 2px;
+}
+}

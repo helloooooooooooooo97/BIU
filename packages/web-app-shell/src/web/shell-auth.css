@@ -1,0 +1,121 @@
+/* Auth gate & login/register form styles (loaded with shell-auth-gate.tsx) */
+@layer components {
+.auth-gate {
+  --biu-color-on-emphasis: #ffffff;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  background: #000;
+  color: #fff;
+  font-family: "SF Pro Display", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.auth-gate .auth-panel,
+.auth-gate .auth-status {
+  position: relative;
+  z-index: 1;
+}
+
+.auth-panel {
+  width: min(320px, calc(100% - 48px));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.auth-panel h2 {
+  margin: 0 0 8px;
+  font-size: 28px;
+  font-weight: var(--biu-font-weight-semibold);
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+}
+
+.auth-lead,
+.auth-status {
+  margin: 0;
+  color: #b5b5b5;
+  font-size: var(--biu-font-size-4);
+  line-height: 1.5;
+}
+
+.auth-status {
+  text-align: center;
+}
+
+.auth-label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: #fff;
+  font-size: var(--biu-font-size-3);
+  font-weight: var(--biu-font-weight-medium);
+}
+
+.auth-field {
+  width: 100%;
+  box-sizing: border-box;
+  border: var(--biu-stroke-width) solid #e6e6e6;
+  border-radius: 8px;
+  background: #fff;
+  color: #0d0d0d;
+  padding: 10px 12px;
+  font: inherit;
+  font-size: var(--biu-font-size-4);
+  outline: none;
+}
+
+.auth-field:focus {
+  border-color: #0d0d0d;
+}
+
+.auth-field::placeholder {
+  color: #9a9a9a;
+}
+
+.auth-go {
+  height: 40px;
+  margin-top: 4px;
+  border: 0;
+  border-radius: 8px;
+  background: #fff;
+  color: #000;
+  font: inherit;
+  font-size: var(--biu-font-size-4);
+  font-weight: var(--biu-font-weight-medium);
+  cursor: pointer;
+}
+
+.auth-go:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
+.auth-panel-footer {
+  margin: 0;
+  text-align: center;
+}
+
+.auth-switch,
+.auth-back {
+  border: 0;
+  background: transparent;
+  color: #b5b5b5;
+  padding: 0;
+  font: inherit;
+  font-size: var(--biu-font-size-3);
+  cursor: pointer;
+}
+
+.auth-switch:hover,
+.auth-back:hover {
+  color: #fff;
+}
+
+.auth-error {
+  margin: 0;
+  color: #b42318;
+  font-size: var(--biu-font-size-3);
+}
+}

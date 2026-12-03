@@ -295,7 +295,10 @@ test('account settings are global and workspace switcher lives in the sidebar he
   assert.match(menuText, /访客/)
   assert.doesNotMatch(menuText, /切换空间|本机空间|云端空间|仅保存在这台设备/)
   assert.equal(screen.getByRole('menuitemradio', { checked: true }).querySelectorAll('svg').length, 1)
-  const css = readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8')
+  const css =
+    readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8') +
+    readFileSync(resolve(import.meta.dirname, './shell-workspace.css'), 'utf8') +
+    readFileSync(resolve(import.meta.dirname, './shell-workspace-create.css'), 'utf8')
   assert.match(css, /\.shell-workspace-menu-item\s*\{[^}]*align-items:\s*center/s)
   assert.match(css, /\.shell-workspace-menu-role\s*\{[^}]*font-size:\s*var\(--biu-font-size-3\)/s)
   assert.match(css, /\.shell-workspace-menu\s*\{[^}]*display:\s*flex/s)
@@ -510,7 +513,10 @@ test('workspace creation uses centered local and online cards with default names
   fireEvent.click(screen.getByRole('button', { name: /创建云端空间/ }))
   await waitFor(() => assert.deepEqual(createBodies[1], { name: '云端空间', location: 'cloud' }))
 
-  const css = readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8')
+  const css =
+    readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8') +
+    readFileSync(resolve(import.meta.dirname, './shell-workspace.css'), 'utf8') +
+    readFileSync(resolve(import.meta.dirname, './shell-workspace-create.css'), 'utf8')
   assert.match(css, /\.shell-workspace-switcher\s*\{[^}]*font-size:\s*var\(--biu-font-size-4\);[^}]*font-weight:\s*500;/s)
   assert.match(css, /\.shell-workspace-create-overlay\s*\{[^}]*position:\s*fixed;[^}]*place-items:\s*center;/s)
   assert.match(css, /\.shell-workspace-switch-icon,\s*\n\.shell-workspace-menu-icon\s*\{[^}]*color:\s*var\(--biu-color-icon-fixed\)/s)

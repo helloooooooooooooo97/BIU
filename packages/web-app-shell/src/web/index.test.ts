@@ -72,7 +72,8 @@ test('center stage keeps modules mounted without a page fade', () => {
     readFileSync(resolve(cssDir, 'style.css'), 'utf8') +
     readFileSync(resolve(cssDir, 'sidebar.css'), 'utf8') +
     readFileSync(resolve(import.meta.dirname, './shell-settings.css'), 'utf8') +
-    readFileSync(resolve(import.meta.dirname, './shell-settings-panes.css'), 'utf8')
+    readFileSync(resolve(import.meta.dirname, './shell-settings-panes.css'), 'utf8') +
+    readFileSync(resolve(import.meta.dirname, './shell-search.css'), 'utf8')
   assert.match(shell, /className="app-stage"/)
   assert.match(shell, /app-stage-pane/)
   assert.match(shell, /is-window-resizing/)
@@ -123,7 +124,8 @@ test('left sidebar keeps chat and database lists mounted and folds smoothly', ()
     readFileSync(resolve(cssDir, 'style.css'), 'utf8') +
     readFileSync(resolve(cssDir, 'sidebar.css'), 'utf8') +
     readFileSync(resolve(import.meta.dirname, './shell-settings.css'), 'utf8') +
-    readFileSync(resolve(import.meta.dirname, './shell-settings-panes.css'), 'utf8')
+    readFileSync(resolve(import.meta.dirname, './shell-settings-panes.css'), 'utf8') +
+    readFileSync(resolve(import.meta.dirname, './shell-search.css'), 'utf8')
   assert.match(shell, /ShellSidebarFrame/)
   assert.doesNotMatch(shell, /id="shell-module-sidebar"/)
   assert.match(shell, /renderSlot\('module-sidebar'\)/)
@@ -159,7 +161,8 @@ test('settings and session config floats match search chrome', () => {
     readFileSync(resolve(cssDir, 'style.css'), 'utf8') +
     readFileSync(resolve(cssDir, 'sidebar.css'), 'utf8') +
     readFileSync(resolve(import.meta.dirname, './shell-settings.css'), 'utf8') +
-    readFileSync(resolve(import.meta.dirname, './shell-settings-panes.css'), 'utf8')
+    readFileSync(resolve(import.meta.dirname, './shell-settings-panes.css'), 'utf8') +
+    readFileSync(resolve(import.meta.dirname, './shell-search.css'), 'utf8')
   // 浮层底色 token 必须存在并有值，具体色值交给主题决定。
   assert.match(css, /--biu-color-bg-elevated:\s*[^;]+;/)
   assert.match(css, /\.biu-float-close/)
@@ -192,7 +195,8 @@ test('settings appearance toggles day and night themes', () => {
     readFileSync(resolve(cssDir, 'style.css'), 'utf8') +
     readFileSync(resolve(cssDir, 'sidebar.css'), 'utf8') +
     readFileSync(resolve(import.meta.dirname, './shell-settings.css'), 'utf8') +
-    readFileSync(resolve(import.meta.dirname, './shell-settings-panes.css'), 'utf8')
+    readFileSync(resolve(import.meta.dirname, './shell-settings-panes.css'), 'utf8') +
+    readFileSync(resolve(import.meta.dirname, './shell-search.css'), 'utf8')
   const html = readFileSync(resolve(import.meta.dirname, '../../../../index.html'), 'utf8')
   assert.match(shell, /key: 'account'/)
   assert.match(shell, /key: 'workspace'/)
@@ -306,7 +310,8 @@ test('settings lists an MCP pane for host token and clients', () => {
     readFileSync(resolve(cssDir, 'style.css'), 'utf8') +
     readFileSync(resolve(cssDir, 'sidebar.css'), 'utf8') +
     readFileSync(resolve(import.meta.dirname, './shell-settings.css'), 'utf8') +
-    readFileSync(resolve(import.meta.dirname, './shell-settings-panes.css'), 'utf8')
+    readFileSync(resolve(import.meta.dirname, './shell-settings-panes.css'), 'utf8') +
+    readFileSync(resolve(import.meta.dirname, './shell-search.css'), 'utf8')
   assert.match(shell, /key: 'mcp'/)
   assert.match(shell, /label: 'MCP'/)
   assert.match(shell, /ShellSettingsMcp/)
@@ -366,7 +371,8 @@ test('chip horizontal padding is a global token shared with tags', () => {
     readFileSync(resolve(cssDir, 'style.css'), 'utf8') +
     readFileSync(resolve(cssDir, 'sidebar.css'), 'utf8') +
     readFileSync(resolve(import.meta.dirname, './shell-settings.css'), 'utf8') +
-    readFileSync(resolve(import.meta.dirname, './shell-settings-panes.css'), 'utf8')
+    readFileSync(resolve(import.meta.dirname, './shell-settings-panes.css'), 'utf8') +
+    readFileSync(resolve(import.meta.dirname, './shell-search.css'), 'utf8')
   assert.match(css, /--biu-pad-chip-x: var\(--biu-space-2\)/)
 })
 
@@ -376,7 +382,8 @@ test('flyout item spacing is a global token', () => {
     readFileSync(resolve(cssDir, 'style.css'), 'utf8') +
     readFileSync(resolve(cssDir, 'sidebar.css'), 'utf8') +
     readFileSync(resolve(import.meta.dirname, './shell-settings.css'), 'utf8') +
-    readFileSync(resolve(import.meta.dirname, './shell-settings-panes.css'), 'utf8')
+    readFileSync(resolve(import.meta.dirname, './shell-settings-panes.css'), 'utf8') +
+    readFileSync(resolve(import.meta.dirname, './shell-search.css'), 'utf8')
   assert.match(css, /--biu-pad-flyout: var\(--biu-space-2\)/)
   assert.match(css, /--biu-gap-flyout: var\(--biu-space-1\)/)
   assert.match(css, /--biu-pad-flyout-item: 6px var\(--biu-space-2\)/)

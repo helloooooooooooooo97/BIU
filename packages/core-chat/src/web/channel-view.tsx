@@ -1,3 +1,4 @@
+import './chat-dock.css'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ChevronDoubleLeftIcon, ChevronDoubleRightIcon, MegaphoneIcon } from '@heroicons/react/16/solid'

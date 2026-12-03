@@ -1,0 +1,172 @@
+/* Desktop create-workspace modal styles (loaded lazily with shell-desktop-cloud-panel.tsx) */
+@layer components {
+.shell-workspace-create-overlay {
+  position: fixed;
+  z-index: 1000;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: color-mix(in srgb, #050505 52%, transparent);
+  backdrop-filter: blur(3px);
+}
+
+.shell-workspace-create-dialog {
+  width: min(620px, 100%);
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  border-radius: 14px;
+  padding: 22px;
+  background: var(--biu-color-surface);
+  box-shadow: var(--biu-shadow-md);
+  color: var(--biu-color-text);
+  font: inherit;
+}
+
+.shell-workspace-create-dialog>header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  margin-bottom: 18px;
+}
+
+.shell-workspace-create-dialog h2,
+.shell-workspace-create-dialog p {
+  margin: 0;
+}
+
+.shell-workspace-create-dialog h2 {
+  font-size: 18px;
+  font-weight: var(--biu-font-weight-semibold);
+}
+
+.shell-workspace-create-dialog header p {
+  margin-top: 5px;
+  color: var(--biu-color-text-subtle);
+  font-size: var(--biu-font-size-2);
+}
+
+.shell-workspace-create-dialog header>button {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--biu-color-text-muted);
+  cursor: pointer;
+}
+
+.shell-workspace-create-dialog header>button:hover {
+  background: var(--biu-color-bg-hover);
+  color: var(--biu-color-text);
+}
+
+.shell-workspace-create-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.shell-workspace-create-card {
+  display: flex;
+  min-height: 220px;
+  flex-direction: column;
+  align-items: flex-start;
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  border-radius: 12px;
+  padding: 20px;
+  background: transparent;
+  color: var(--biu-color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, transform 120ms ease;
+}
+
+.shell-workspace-create-card:hover {
+  border-color: var(--biu-color-text-subtle);
+  background: var(--biu-color-bg-hover);
+  transform: translateY(-1px);
+}
+
+.shell-workspace-create-card:focus-visible {
+  outline: 2px solid var(--biu-color-emphasis);
+  outline-offset: 2px;
+}
+
+.shell-workspace-create-card:disabled,
+.shell-workspace-create-dialog header>button:disabled {
+  opacity: 0.55;
+  cursor: default;
+  transform: none;
+}
+
+.shell-workspace-create-card-icon {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  margin-bottom: 26px;
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  border-radius: 10px;
+  background: var(--biu-color-surface);
+}
+
+.shell-workspace-create-card-icon svg {
+  width: 21px;
+  height: 21px;
+  color: var(--biu-color-icon-fixed);
+}
+
+.shell-workspace-create-card strong {
+  font-size: 15px;
+  font-weight: var(--biu-font-weight-semibold);
+}
+
+.shell-workspace-create-card small {
+  margin-top: 7px;
+  color: var(--biu-color-text-subtle);
+  font-size: var(--biu-font-size-2);
+  line-height: 1.55;
+}
+
+.shell-workspace-create-card em {
+  margin-top: auto;
+  padding-top: 22px;
+  color: var(--biu-color-text-muted);
+  font-size: var(--biu-font-size-2);
+  font-style: normal;
+  font-weight: var(--biu-font-weight-semibold);
+}
+
+.shell-workspace-create-error {
+  margin-top: 12px !important;
+  color: var(--biu-color-danger);
+  font-size: var(--biu-font-size-2);
+}
+
+@media (max-width: 620px) {
+  .shell-workspace-create-overlay {
+    padding: 14px;
+  }
+
+  .shell-workspace-create-dialog {
+    padding: 18px;
+  }
+
+  .shell-workspace-create-cards {
+    grid-template-columns: 1fr;
+  }
+
+  .shell-workspace-create-card {
+    min-height: 170px;
+  }
+
+  .shell-workspace-create-card-icon {
+    margin-bottom: 18px;
+  }
+}
+}

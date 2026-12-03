@@ -11,7 +11,10 @@ const cssDir = resolve(import.meta.dirname, '../../../../web')
 const css =
   readFileSync(resolve(cssDir, 'style.css'), 'utf8') +
   readFileSync(resolve(cssDir, 'sidebar.css'), 'utf8') +
-  readFileSync(resolve(import.meta.dirname, './workbench.css'), 'utf8')
+  readFileSync(resolve(import.meta.dirname, './workbench.css'), 'utf8') +
+  readFileSync(resolve(import.meta.dirname, './overlay-chat.css'), 'utf8') +
+  readFileSync(resolve(import.meta.dirname, '../../../public-mascot/src/web/brand-corner.css'), 'utf8') +
+  readFileSync(resolve(import.meta.dirname, '../../../core-chat/src/web/chat-dock.css'), 'utf8')
 
 test('brand mascot lives at the corner; sidebar head is title plus collapse', () => {
   assert.match(shell, /--sidebar-flyout-width/)

@@ -897,3 +897,33 @@ html:not(.dark) .chat-reply-details .chat-md pre code,
 html:not(.dark) .chat-reply-details .chat-md a {
   color: var(--biu-color-text-muted);
 }
+
+html.dark .tool-call-chevron.is-ok,
+html.dark .tool-call-status.is-ok {
+  color: var(--biu-color-ok);
+}
+
+html.dark .tool-call-chevron.is-fail,
+html.dark .tool-call-status.is-fail {
+  color: var(--biu-color-danger);
+}
+
+/* 日间：工具图标固定 var(--biu-color-icon)；数据改动/文件名/工具名用 var(--biu-color-text-muted) */
+html:not(.dark) .tool-call-chevron:not(.is-ok):not(.is-fail),
+html:not(.dark) .tool-call-chevron:not(.is-ok):not(.is-fail) svg,
+html:not(.dark) .chat-code-copy,
+html:not(.dark) .chat-code-copy:hover,
+html:not(.dark) .chat-code-copy svg,
+html:not(.dark) .tool-call-status.is-running,
+html:not(.dark) [data-testid="content-edits-table"] .content-edits-icon,
+html:not(.dark) [data-testid="content-edits-table"] .content-edits-icon svg {
+  color: var(--biu-color-icon);
+}
+
+html:not(.dark) [data-testid="content-edits-table"] .content-edits-ink,
+html:not(.dark) .tool-call-toggle,
+html:not(.dark) .tool-call-title,
+html:not(.dark) .tool-call-head:hover .tool-call-title,
+html:not(.dark) .tool-call-toggle:hover .tool-call-title {
+  color: var(--biu-color-text-muted);
+}

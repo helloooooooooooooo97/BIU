@@ -1,3 +1,4 @@
+import './brand-corner.css'
 import { memo, useEffect, useId, useMemo, useState } from 'react'
 import { loadGrokGeo } from './grok-bot-loader.ts'
 import type { GrokColor, GrokShape, SessionMascotIdentity } from './grok-bot-types.ts'
