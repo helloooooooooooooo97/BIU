@@ -1,5 +1,23 @@
-import { useVirtualizer } from '@tanstack/react-virtual'
-import { forwardRef, memo, useImperativeHandle, useMemo, type ReactNode, type RefObject } from 'react'
+import {
+  Virtualizer,
+  elementScroll,
+  observeElementOffset,
+  observeElementRect,
+  type VirtualItem,
+} from '@tanstack/react-virtual'
+import {
+  forwardRef,
+  memo,
+  useCallback,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from 'react'
+import { flushSync } from 'react-dom'
 import type { SlotsService } from '@biu/web-slots'
 import type { ChannelKind, ChannelMemberView, ChannelMessageView } from '../shared/channel-types.ts'
 import { ChannelMessageItem, type ChannelMessageItemProps } from './channel-message-item.tsx'
@@ -98,9 +116,32 @@ export function computeChannelMessageMeta(
   return out
 }
 
+type VirtualSnapshot = {
+  items: VirtualItem[]
+  totalSize: number
+}
+
+function sameVirtualSnapshot(a: VirtualSnapshot, b: VirtualSnapshot): boolean {
+  if (a.totalSize !== b.totalSize || a.items.length !== b.items.length) return false
+  for (let i = 0; i < a.items.length; i += 1) {
+    const x = a.items[i]!
+    const y = b.items[i]!
+    if (x.key !== y.key || x.index !== y.index || x.start !== y.start || x.size !== y.size) return false
+  }
+  return true
+}
+
+function runWithFlag(flagRef: { current: boolean }, fn: () => void) {
+  flagRef.current = true
+  try {
+    fn()
+  } finally {
+    flagRef.current = false
+  }
+}
+
 const ChannelMessageListInner = forwardRef<ChannelMessageListHandle, ChannelMessageListProps>(
   function ChannelMessageListInner(props, ref) {
-    'use no memo'
     const {
       messages,
       scrollRef,
@@ -153,20 +194,91 @@ const ChannelMessageListInner = forwardRef<ChannelMessageListHandle, ChannelMess
       [messages, unreadDividerSeq, myAccountId, calendarDayKey, formatDayDivider],
     )
 
-    const hasViewport = Boolean(
-      forceVirtualize || (scrollRef.current && scrollRef.current.clientHeight > 0),
-    )
+    const [hasMeasuredViewport, setHasMeasuredViewport] = useState(Boolean(forceVirtualize))
+    useLayoutEffect(() => {
+      if (forceVirtualize) {
+        setHasMeasuredViewport(true)
+        return
+      }
+      const el = scrollRef.current
+      const check = () => setHasMeasuredViewport(Boolean(el && el.clientHeight > 0))
+      check()
+      if (!el || typeof ResizeObserver === 'undefined') return
+      const ro = new ResizeObserver(check)
+      ro.observe(el)
+      return () => ro.disconnect()
+    }, [forceVirtualize, scrollRef, messages.length])
+
+    const hasViewport = Boolean(forceVirtualize) || hasMeasuredViewport
     const virtualize = !embed && hasViewport && messages.length >= CHANNEL_VIRTUAL_THRESHOLD
     const liveTailStart = Math.max(0, messages.length - 8)
 
-    const virtualizer = useVirtualizer({
-      count: virtualize ? messages.length : 0,
-      getScrollElement: () => scrollRef.current,
-      getItemKey: (index) => messages[index]?.id ?? index,
-      estimateSize: () => 92,
-      overscan: 8,
-      enabled: virtualize,
-    })
+    const virtualizerRef = useRef<Virtualizer<HTMLDivElement, Element> | null>(null)
+    const inEffectOrMeasureRef = useRef(false)
+    const [virtualSnapshot, setVirtualSnapshot] = useState<VirtualSnapshot>({ items: [], totalSize: 0 })
+
+    const syncSnapshot = useCallback((instance: Virtualizer<HTMLDivElement, Element>, sync: boolean) => {
+      const next: VirtualSnapshot = {
+        items: instance.getVirtualItems(),
+        totalSize: instance.getTotalSize(),
+      }
+      const apply = () => setVirtualSnapshot((prev) => (sameVirtualSnapshot(prev, next) ? prev : next))
+      if (sync && !inEffectOrMeasureRef.current) {
+        flushSync(apply)
+      } else {
+        apply()
+      }
+    }, [])
+
+    useLayoutEffect(() => {
+      const instance = new Virtualizer<HTMLDivElement, Element>({
+        count: 0,
+        getScrollElement: () => null,
+        estimateSize: () => 92,
+        overscan: 8,
+        enabled: false,
+        observeElementRect,
+        observeElementOffset,
+        scrollToFn: elementScroll,
+        onChange: (inst, sync) => syncSnapshot(inst, sync),
+      })
+      virtualizerRef.current = instance
+      const unmount = instance._didMount()
+      return () => {
+        unmount()
+        virtualizerRef.current = null
+      }
+    }, [syncSnapshot])
+
+    useLayoutEffect(() => {
+      const instance = virtualizerRef.current
+      if (!instance) return
+      runWithFlag(inEffectOrMeasureRef, () => {
+        instance.setOptions({
+          ...instance.options,
+          count: virtualize ? messages.length : 0,
+          getScrollElement: () => scrollRef.current,
+          getItemKey: (index) => messages[index]?.id ?? index,
+          estimateSize: () => 92,
+          overscan: 8,
+          enabled: virtualize,
+          observeElementRect,
+          observeElementOffset,
+          scrollToFn: elementScroll,
+          onChange: (inst, sync) => syncSnapshot(inst, sync),
+        })
+        instance._willUpdate()
+        syncSnapshot(instance, false)
+      })
+    }, [messages, scrollRef, syncSnapshot, virtualize])
+
+    const measureElement = useCallback((el: Element | null) => {
+      const instance = virtualizerRef.current
+      if (!instance) return
+      runWithFlag(inEffectOrMeasureRef, () => {
+        instance.measureElement(el)
+      })
+    }, [])
 
     useImperativeHandle(
       ref,
@@ -175,11 +287,11 @@ const ChannelMessageListInner = forwardRef<ChannelMessageListHandle, ChannelMess
           if (!virtualize) return false
           const idx = messages.findIndex((item) => item.id === msgId)
           if (idx < 0) return false
-          virtualizer.scrollToIndex(idx, { align: 'center' })
+          virtualizerRef.current?.scrollToIndex(idx, { align: 'center' })
           return true
         },
       }),
-      [messages, virtualize, virtualizer],
+      [messages, virtualize],
     )
 
     const renderRow = (msg: ChannelMessageView, idx: number): ReactNode => {
@@ -251,14 +363,14 @@ const ChannelMessageListInner = forwardRef<ChannelMessageListHandle, ChannelMess
       return <>{messages.map((msg, idx) => renderRow(msg, idx))}</>
     }
 
-    const vItems = virtualizer.getVirtualItems()
+    const vItems = virtualSnapshot.items
     return (
       <div
         data-testid="channel-virtual-list"
         style={{
           position: 'relative',
           width: '100%',
-          height: `${virtualizer.getTotalSize()}px`,
+          height: `${virtualSnapshot.totalSize}px`,
         }}
       >
         {vItems.map((virtualRow) => {
@@ -268,7 +380,7 @@ const ChannelMessageListInner = forwardRef<ChannelMessageListHandle, ChannelMess
             <div
               key={virtualRow.key}
               data-index={virtualRow.index}
-              ref={virtualizer.measureElement}
+              ref={measureElement}
               style={{
                 position: 'absolute',
                 top: 0,

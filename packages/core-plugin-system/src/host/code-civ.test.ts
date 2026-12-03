@@ -353,7 +353,7 @@ test('1. Pack & Sandbox Mount + 5 Native Super-Tags Bootstrap', async () => {
     assert.equal(byId.size, 5)
 
     const fieldsOf = (id: string) => {
-      const raw = byId.get(id)?.fields
+      const raw = (byId.get(id) as Record<string, unknown> | undefined)?.fields
       if (Array.isArray(raw)) return raw as Array<{ key: string; type: string }>
       if (typeof raw === 'string') return JSON.parse(raw) as Array<{ key: string; type: string }>
       return []

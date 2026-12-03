@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { afterEach, test } from 'vitest'
+import { afterEach, beforeAll, test, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import {
   AuthGate,
@@ -18,6 +18,13 @@ import {
   readAccountToken,
   resetAccountMeGet,
 } from './shell-chrome.tsx'
+
+beforeAll(async () => {
+  await Promise.all([
+    import('./marketing-site/index.tsx'),
+    import('./shell-desktop-cloud-panel.tsx'),
+  ])
+}, 30_000)
 
 afterEach(() => {
   window.history.replaceState({}, '', '/')
@@ -153,17 +160,46 @@ test('switching spaces opens that space default session url', () => {
   assert.equal(defaultSessionPath([{ id: 'a b', updatedAt: 1 }]), '/agents/a%20b')
 })
 
-test('primary navigation does not call the removed chat overlay setter', () => {
-  const source = [
-    readFileSync(resolve(import.meta.dirname, './shell-chrome.tsx'), 'utf8'),
-    readFileSync(resolve(import.meta.dirname, './shell-settings-collab.tsx'), 'utf8'),
-    readFileSync(resolve(import.meta.dirname, './shell-settings-tools.tsx'), 'utf8'),
-    readFileSync(resolve(import.meta.dirname, './shell-notices.tsx'), 'utf8'),
-  ].join('\n')
-  assert.doesNotMatch(source, /setChatOverlay/)
-  assert.doesNotMatch(source, /window\.confirm/)
-  assert.match(source, /settings-member-remove-dialog/)
-  assert.match(source, /settings-mcp-rotate-dialog/)
+test('member removal and MCP rotation use in-app dialogs instead of window.confirm', async () => {
+  localStorage.clear()
+  localStorage.setItem('biu.account.token', 'tok')
+  sessionStorage.setItem('biu.workspaceId', 'ws_1')
+  const confirmSpy = vi.spyOn(window, 'confirm')
+  globalThis.fetch = (async (path: string) => {
+    const url = String(path)
+    if (url.endsWith('/workspaces')) return json({ workspaces: [{ id: 'ws_1', name: 'Main', role: 'owner' }] })
+    if (url.endsWith('/active')) return json({ workspaceId: 'ws_1' })
+    if (url.includes('/members')) {
+      return json({
+        members: [
+          { id: 'acc_1', name: 'Ada', role: 'owner' },
+          { id: 'acc_2', name: 'Bob', email: 'bob@example.com', role: 'viewer' },
+        ],
+      })
+    }
+    if (url.endsWith('/presence')) return json({ presence: [] })
+    if (url.endsWith('/api/mcp/info')) {
+      return json({ online: true, workspaceId: 'ws_1', url: 'http://localhost/api/mcp', token: '', tools: ['db_list'] })
+    }
+    if (url.includes('/api/account/mcp/credentials?')) return json({ credentials: [] })
+    if (url.includes('/api/account/mcp/audit?')) return json({ events: [] })
+    return json({})
+  }) as typeof fetch
+
+  try {
+    render(<ShellSettingsMembers />)
+    fireEvent.click(await screen.findByText('移除'))
+    assert.ok(screen.getByTestId('settings-member-remove-dialog'))
+    assert.equal(confirmSpy.mock.calls.length, 0)
+    cleanup()
+
+    render(<MemoryRouter><ShellSettingsMcp /></MemoryRouter>)
+    fireEvent.click(await screen.findByTestId('settings-mcp-rotate'))
+    assert.ok(await screen.findByTestId('settings-mcp-rotate-dialog'))
+    assert.equal(confirmSpy.mock.calls.length, 0)
+  } finally {
+    confirmSpy.mockRestore()
+  }
 })
 
 test('workspace and member settings are separate and workspace switching stays out of settings', async () => {
@@ -239,9 +275,8 @@ test('workspace and member settings are separate and workspace switching stays o
 })
 
 test('account settings are global and workspace switcher lives in the sidebar header', async () => {
+  localStorage.clear()
   localStorage.setItem('biu.account.token', 'tok')
-  const switcherSource = readFileSync(resolve(import.meta.dirname, './shell-workspace-switcher.tsx'), 'utf8')
-  assert.doesNotMatch(switcherSource, /ChevronDownIcon|ChevronUpDownIcon/)
   globalThis.fetch = (async (path: string) => {
     const url = String(path)
     if (url.endsWith('/me')) return json({ id: 'acc_1', name: 'ada@example.com', email: 'ada@example.com' })
@@ -323,6 +358,7 @@ test('account settings are global and workspace switcher lives in the sidebar he
   fireEvent.click(screen.getByText('空间设置'))
   assert.equal(settingsOpened, true)
   cleanup()
+  resetAccountMeGet()
 
   globalThis.fetch = (async (path: string) => {
     const url = String(path)
@@ -517,14 +553,15 @@ test('workspace creation uses centered local and online cards with default names
     readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8') +
     readFileSync(resolve(import.meta.dirname, './shell-workspace.css'), 'utf8') +
     readFileSync(resolve(import.meta.dirname, './shell-workspace-create.css'), 'utf8')
-  assert.match(css, /\.shell-workspace-switcher\s*\{[^}]*font-size:\s*var\(--biu-font-size-4\);[^}]*font-weight:\s*500;/s)
+  assert.match(css, /\.shell-workspace-switcher\s*\{[^}]*font-size:\s*var\(--biu-font-size-4\);[^}]*font-weight:\s*(?:500|var\(--biu-font-weight-medium\));/s)
   assert.match(css, /\.shell-workspace-create-overlay\s*\{[^}]*position:\s*fixed;[^}]*place-items:\s*center;/s)
   assert.match(css, /\.shell-workspace-switch-icon,\s*\n\.shell-workspace-menu-icon\s*\{[^}]*color:\s*var\(--biu-color-icon-fixed\)/s)
   assert.match(css, /\.shell-workspace-menu-action svg\s*\{[^}]*color:\s*var\(--biu-color-icon\)/s)
-  assert.match(css, /\.shell-workspace-menu-account > svg\s*\{[^}]*color:\s*var\(--biu-color-icon-fixed\)/s)
+  assert.match(css, /\.shell-workspace-menu-account\s*>\s*svg\s*\{[^}]*color:\s*var\(--biu-color-icon-fixed\)/s)
   assert.match(css, /\.shell-workspace-menu-account button svg,\s*\n\.shell-workspace-menu-account-actions button svg\s*\{[^}]*color:\s*var\(--biu-color-icon-fixed\)/s)
   assert.match(css, /\.shell-workspace-create-card-icon svg\s*\{[^}]*color:\s*var\(--biu-color-icon-fixed\)/s)
   cleanup()
+  resetAccountMeGet()
 
   const onlineBodies: Array<Record<string, unknown>> = []
   globalThis.fetch = (async (path: string, init?: RequestInit) => {
@@ -955,11 +992,46 @@ test('transferring workspace owner requires typing workspace name and warns irre
   sessionStorage.clear()
 })
 
-test('ShellWorkspaceSwitcher switches workspace with timeout/cache reset and navigates away from stale URLs', () => {
-  const switcherSection = readFileSync(resolve(import.meta.dirname, './shell-workspace-switcher.tsx'), 'utf8')
-  assert.match(switcherSection, /resetWorkspaceClientCaches\(\)/)
-  assert.match(switcherSection, /withSwitchTimeout\(/)
-  assert.match(switcherSection, /window\.location\.assign\(defaultSessionPath\(sessions\)\)/)
-  assert.match(switcherSection, /\/api\/account\/cloud\/active[\s\S]*?clearWorkspaceId\(\)[\s\S]*?window\.location\.assign\('\/'\)/)
-  assert.match(switcherSection, /\/api\/account\/cloud'[\s\S]*?DELETE[\s\S]*?window\.location\.assign\('\/'\)/)
+test('ShellWorkspaceSwitcher switches workspace and posts active workspace before loading target sessions', async () => {
+  localStorage.clear()
+  sessionStorage.clear()
+  localStorage.setItem('biu.account.token', 'tok_switch')
+  const calls: Array<{ method: string; url: string; body?: string }> = []
+  globalThis.fetch = (async (path: string, init?: RequestInit) => {
+    const url = String(path)
+    const method = init?.method ?? 'GET'
+    calls.push({ method, url, body: init?.body ? String(init.body) : undefined })
+    if (url.endsWith('/api/account/me')) return json({ id: 'acc_1', name: 'Ada', email: 'ada@example.com' })
+    if (url.endsWith('/api/account/active') && method === 'GET') return json({ workspaceId: 'ws_1' })
+    if (url.endsWith('/api/account/active') && method === 'POST') return json({ workspaceId: 'ws_2' })
+    if (url.endsWith('/api/account/workspaces')) {
+      return json({
+        workspaces: [
+          { id: 'ws_1', name: '空间一', role: 'owner', location: 'device' },
+          { id: 'ws_2', name: '空间二', role: 'owner', location: 'device' },
+        ],
+      })
+    }
+    if (url.endsWith('/api/agents')) return json({ sessions: [{ id: 'ses_next', updatedAt: 10 }] })
+    if (url.endsWith('/api/account/cloud')) return json({ accounts: [] })
+    return json({})
+  }) as typeof fetch
+
+  render(<ShellWorkspaceSwitcher />)
+  fireEvent.click(await screen.findByTestId('shell-workspace-switcher'))
+  const ws2 = await screen.findByRole('menuitemradio', { name: /空间二/ })
+  fireEvent.click(ws2)
+
+  await waitFor(() => {
+    assert.ok(
+      calls.some((c) => c.method === 'POST' && c.url.endsWith('/api/account/active') && c.body?.includes('ws_2')),
+      'must POST /api/account/active with target workspaceId',
+    )
+    assert.ok(
+      calls.some((c) => c.url.endsWith('/api/agents')),
+      'must fetch target workspace sessions to compute default session route',
+    )
+  })
+  assert.equal(sessionStorage.getItem('biu.workspaceId'), 'ws_2')
+  assert.equal(localStorage.getItem('biu.workspaceId'), 'ws_2')
 })

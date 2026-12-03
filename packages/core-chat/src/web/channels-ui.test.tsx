@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
-import { afterEach, beforeEach, test, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { ChannelSidebarSections } from './channel-sidebar.tsx'
@@ -8,6 +8,10 @@ import { ChannelStage } from './channel-view.tsx'
 import { MemberDmAction, MemberIcon, membersChrome } from './members-chrome.tsx'
 import { resetChannelStore } from './channel-store.ts'
 import type { ChannelMessageView } from '../shared/channel-types.ts'
+
+beforeAll(async () => {
+  await import('./channel-composer.tsx')
+})
 
 beforeEach(() => {
   resetChannelStore()
@@ -288,12 +292,23 @@ test('iconRail always shows create-channel entry and MemberDmAction renders visi
   assert.equal(btn.textContent?.includes('会话'), true)
 })
 
-test('web-app-shell declares chat-sidebar-channels and channel-stage slots in root children', async () => {
-  const { readFileSync } = await import('node:fs')
-  const { resolve } = await import('node:path')
-  const shell = readFileSync(resolve(import.meta.dirname, '../../../web-app-shell/src/web/index.tsx'), 'utf8')
-  assert.match(shell, /'chat-sidebar-channels':\s*\{\s*kind:\s*'list'\s*\}/)
-  assert.match(shell, /'channel-stage':\s*\{\s*kind:\s*'list'\s*\}/)
+test('chat-ui plugin places chat-sidebar-channels and channel-stage slots', async () => {
+  const { apply } = await import('./index.ts')
+  const placed: string[] = []
+  const fakeCtx = {
+    sessionView: { get: () => ({}), subscribe: () => () => {} },
+    projectView: { get: () => ({}), subscribe: () => () => {} },
+    slots: {
+      place: (slot: string) => {
+        placed.push(slot)
+      },
+    },
+    inject: () => {},
+    get: () => undefined,
+  }
+  apply(fakeCtx as never)
+  assert.ok(placed.includes('chat-sidebar-channels'))
+  assert.ok(placed.includes('channel-stage'))
 })
 
 test('ChannelStage reuses 1v1 chat card/composer/float styles and syncs workspace avatars identically', async () => {
@@ -1055,6 +1070,9 @@ test('ChannelSidebarSections displays unread badges and online dot, and ChannelS
     assert.ok(recalledEl.textContent?.includes('你撤回了一条消息'))
     assert.ok(stage.getByTestId('channel-msg-reedit-m-2'))
   })
+  await waitFor(() => {
+    assert.ok(stage.queryByTestId('channel-composer-input'))
+  })
   fireEvent.click(stage.getByTestId('channel-msg-reedit-m-2'))
   await waitFor(() => {
     const composer = stage.container.querySelector('.ProseMirror')
@@ -1403,7 +1421,8 @@ test('ChannelStage supports Breadcrumb Threads, sidebar expandable sub-threads, 
   })
 
   // 复用主 Tiptap ChannelComposer 插入 @97 并发送，自动带上 threadRootId
-  fireEvent.click(stage.getByTestId('channel-mention-btn'))
+  const mentionBtn = await waitFor(() => stage.getByTestId('channel-mention-btn'))
+  fireEvent.click(mentionBtn)
   const menu = await waitFor(() => stage.getByTestId('channel-mention-menu'))
   const opt97 = [...menu.querySelectorAll('[role="option"]')].find((el) => el.textContent?.includes('@97'))
   assert.ok(opt97)

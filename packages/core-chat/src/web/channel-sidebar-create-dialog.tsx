@@ -44,7 +44,7 @@ export function CreateChannelDialog({
   onClose,
   onCreated,
 }: CreateChannelDialogProps) {
-  const boundSessions = useSessionViewValue(useSessionView, (s) => s.sessions)
+  const boundSessions = useSessionViewValue(useSessionView?.source, (s) => s.sessions)
   const allSessions = useMemo(
     () => (useSessionView && !useSessionView.source ? readSessionViewStubSessions(useSessionView) : boundSessions),
     [boundSessions, useSessionView],
