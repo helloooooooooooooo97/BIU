@@ -15,8 +15,8 @@ const DIST_DIR = resolve(process.cwd(), 'dist')
 const ASSETS_DIR = resolve(DIST_DIR, 'assets')
 const INDEX_HTML = resolve(DIST_DIR, 'index.html')
 
-const ENTRY_RAW_LIMIT_KB = 120
-const ENTRY_GZIP_LIMIT_KB = 40
+const ENTRY_RAW_LIMIT_KB = 90
+const ENTRY_GZIP_LIMIT_KB = 30
 const ENTRY_CSS_RAW_LIMIT_KB = 185
 const ENTRY_CSS_GZIP_LIMIT_KB = 32
 const MAX_NON_EDITOR_JS_CHUNK_KB = 350
@@ -173,6 +173,32 @@ for (const file of protectedFiles) {
       if (!visited.has(imported)) {
         visited.add(imported)
         queue.push({ chunk: imported, chain: [...current.chain, imported] })
+      }
+    }
+  }
+}
+
+// Check Tiptap core vs heavy document-editor extension split
+const hasTiptapCore = jsFiles.some((f) => f.startsWith('tiptap-core-'))
+const hasTiptapEditorExt = jsFiles.some((f) => f.startsWith('tiptap-editor-ext-'))
+if (!hasTiptapCore || !hasTiptapEditorExt) {
+  failures.push('Expected separate tiptap-core-* and tiptap-editor-ext-* chunks in dist/assets')
+}
+const COMPOSER_PREFIXES = ['composer-', 'composer-tiptap-', 'channel-composer-', 'mention-']
+for (const file of jsFiles) {
+  if (!COMPOSER_PREFIXES.some((prefix) => file.startsWith(prefix))) continue
+  const visited = new Set([file])
+  const queue = [file]
+  while (queue.length > 0) {
+    const chunk = queue.shift()
+    for (const imported of staticImportsByFile.get(chunk) ?? []) {
+      if (imported.startsWith('tiptap-editor-ext-')) {
+        failures.push(`Chat composer chunk "${file}" statically imports heavy "${imported}"`)
+        continue
+      }
+      if (!visited.has(imported)) {
+        visited.add(imported)
+        queue.push(imported)
       }
     }
   }

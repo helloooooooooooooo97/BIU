@@ -1,4 +1,4 @@
-日间展开态用 var(--biu-color-text-muted)，不要落到正文 --biu-color-text（var(--biu-color-text)）。 */
+/* 日间展开态用 var(--biu-color-text-muted)，不要落到正文 --biu-color-text（var(--biu-color-text)）。 */
 .chat-reply-details {
   display: flex;
   flex-direction: column;
