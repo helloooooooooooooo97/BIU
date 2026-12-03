@@ -1,6 +1,8 @@
 import type { CollectionInfo, CollectionSchema, DbRecord } from '@biu/type-file-system'
 import { ApiHttpError, apiJson, invalidateApiInflight } from '@biu/biu-ui/api-client'
+import { callApi } from '@biu/biu-ui/typed-api'
 import { registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { FSDB_CONTRACTS, type ContractBody, type ContractResponse } from '@biu/types/api-contracts'
 
 /** Unified HTTP error alias so callers checking `instanceof HttpError` share `@biu/biu-ui/api-client`. */
 export { ApiHttpError as HttpError }
@@ -124,9 +126,12 @@ export function loadRootCollections(): Promise<CollectionInfo[]> {
   if (cachedRootCollections) return Promise.resolve(cachedRootCollections)
   if (rootCollectionsInflight) return rootCollectionsInflight
   const startGen = rootCollectionsGen
-  const req = readJson<{ collections?: CollectionInfo[] }>('/api/db/stat?path=/')
+  const req = callApi(FSDB_CONTRACTS.stat, {
+    query: { path: '/' },
+    dedupe: { dedupeHoldMs: GET_INFLIGHT_HOLD_MS },
+  })
     .then((body) => {
-      const next = body.collections ?? []
+      const next = ((body as { collections?: CollectionInfo[] }).collections ?? [])
       if (rootCollectionsGen === startGen) cachedRootCollections = next
       return next
     })
@@ -180,16 +185,16 @@ export function statCollection<T>(path: string, opts?: { fresh?: boolean; signal
     if (inflight) return withAbortSignal(inflight as Promise<T>, opts?.signal)
   }
   const startGen = statCacheGen
-  const req = readJson<T>(
-    `/api/db/stat?path=${encodeURIComponent(path)}`,
-    opts?.signal ? { signal: opts.signal } : undefined,
-    { fresh: opts?.fresh },
-  )
+  const req = callApi(FSDB_CONTRACTS.stat, {
+    query: { path },
+    signal: opts?.signal,
+    dedupe: { fresh: opts?.fresh, dedupeHoldMs: GET_INFLIGHT_HOLD_MS },
+  })
     .then((res) => {
       if (statCacheGen === startGen && res != null) {
         seedStatCache(path, res)
       }
-      return res
+      return res as unknown as T
     })
     .finally(() => {
       if (statInflight.get(path) === req) statInflight.delete(path)
@@ -252,35 +257,34 @@ export async function listCollection(opts: {
     delete rest.$treeRoot
     wireFilters = rest
   }
-  const params = new URLSearchParams({
-    path: opts.path,
-    limit: String(Math.max(1, opts.limit)),
-    offset: String(Math.max(0, opts.offset ?? 0)),
-    q: opts.query ?? '',
-    sort: opts.sortField || 'title',
-    dir: opts.sortDir === 'desc' ? 'desc' : 'asc',
-    filter: JSON.stringify(wireFilters),
-  })
-  if (treeRoot) params.set('treeRoot', treeRoot)
-  if (opts.sorts?.length) {
-    params.set('sorts', JSON.stringify(opts.sorts.map((item) => ({ field: item.field, dir: item.dir }))))
-  }
-  if (opts.columns?.length) params.set('columns', opts.columns.join(','))
-  if (opts.includeSchema === false) params.set('includeSchema', '0')
-  const body = await apiJson<ListPage & { items?: DbRecord[]; total?: number; schema?: CollectionSchema }>(
-    `/api/db/list?${params}`,
-    opts.signal ? { signal: opts.signal } : undefined,
-    {
+  const body = await callApi(FSDB_CONTRACTS.list, {
+    query: {
+      path: opts.path,
+      limit: Math.max(1, opts.limit),
+      offset: Math.max(0, opts.offset ?? 0),
+      q: opts.query ?? '',
+      sort: opts.sortField || 'title',
+      dir: opts.sortDir === 'desc' ? 'desc' : 'asc',
+      filter: JSON.stringify(wireFilters),
+      ...(treeRoot ? { treeRoot } : {}),
+      ...(opts.sorts?.length
+        ? { sorts: JSON.stringify(opts.sorts.map((item) => ({ field: item.field, dir: item.dir }))) }
+        : {}),
+      ...(opts.columns?.length ? { columns: opts.columns.join(',') } : {}),
+      ...(opts.includeSchema === false ? { includeSchema: false } : {}),
+    },
+    signal: opts.signal,
+    dedupe: {
       fresh: opts.fresh,
       dedupeHoldMs: GET_INFLIGHT_HOLD_MS,
       shareInflightWhenFresh: true,
     },
-  )
-  const items = Array.isArray(body.items) ? body.items : []
+  })
+  const items = Array.isArray(body.items) ? (body.items as Array<DbRecord & { path?: string }>) : []
   return {
     items,
     total: typeof body.total === 'number' ? body.total : items.length,
-    schema: body.schema,
+    schema: body.schema as CollectionSchema | undefined,
   } satisfies ListPage
 }
 
@@ -302,7 +306,7 @@ export async function listGroupedCollectionBatch(opts: {
   }>
 }): Promise<GroupedBatchResult> {
   if (opts.signal?.aborted) throw createAbortError(opts.signal)
-  const payloadStr = JSON.stringify({
+  const payload: ContractBody<typeof FSDB_CONTRACTS.groupedList> = {
     path: opts.path,
     q: opts.query ?? '',
     sort: opts.sortField || 'title',
@@ -316,7 +320,8 @@ export async function listGroupedCollectionBatch(opts: {
       limit: Math.max(1, g.limit),
       offset: Math.max(0, g.offset),
     })),
-  })
+  }
+  const payloadStr = JSON.stringify(payload)
 
   if (!opts.fresh) {
     const cached = groupedBatchCache.get(payloadStr)
@@ -329,21 +334,16 @@ export async function listGroupedCollectionBatch(opts: {
   if (inflight) return withAbortSignal(inflight, opts.signal)
 
   const startGen = groupedBatchGen
-  const req = readJson<{
-    schema?: CollectionSchema
-    buckets?: Array<{ key: string; items?: Array<DbRecord & { path?: string }>; total?: number }>
-  }>('/api/db/grouped-list', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: payloadStr,
-    ...(opts.signal ? { signal: opts.signal } : {}),
+  const req = callApi(FSDB_CONTRACTS.groupedList, {
+    body: payload,
+    signal: opts.signal,
   })
     .then((body): GroupedBatchResult => {
       const normalized: GroupedBatchResult = {
-        schema: body.schema,
+        schema: body.schema as CollectionSchema | undefined,
         buckets: (Array.isArray(body.buckets) ? body.buckets : []).map((b) => ({
           key: String(b.key ?? ''),
-          items: Array.isArray(b.items) ? b.items : [],
+          items: Array.isArray(b.items) ? (b.items as Array<DbRecord & { path?: string }>) : [],
           total: typeof b.total === 'number' ? b.total : Array.isArray(b.items) ? b.items.length : 0,
         })),
       }
@@ -439,34 +439,23 @@ export async function bootstrapCollectionView(opts: {
     }
   }
 
-  const payloadStr = JSON.stringify({
+  const payload: ContractBody<typeof FSDB_CONTRACTS.viewBootstrap> = {
     path: opts.path,
     includeSavedViews: Boolean(opts.includeSavedViews),
     includeTags: Boolean(opts.includeTags),
     ...(listWire ? { list: listWire } : {}),
     ...(groupedWire ? { grouped: groupedWire } : {}),
-  })
+  }
+  const payloadStr = JSON.stringify(payload)
 
   if (opts.signal?.aborted) throw createAbortError(opts.signal)
   const inflight = bootstrapInflight.get(payloadStr)
   if (inflight) return withAbortSignal(inflight, opts.signal)
 
   const startGen = statCacheGen
-  const req = readJson<{
-    path?: string
-    stat?: unknown
-    savedViews?: unknown[]
-    tags?: unknown[]
-    list?: { items?: Array<DbRecord & { path?: string }>; total?: number; schema?: CollectionSchema }
-    grouped?: {
-      schema?: CollectionSchema
-      buckets?: Array<{ key: string; items?: Array<DbRecord & { path?: string }>; total?: number }>
-    }
-  }>('/api/db/view-bootstrap', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: payloadStr,
-    ...(opts.signal ? { signal: opts.signal } : {}),
+  const req = callApi(FSDB_CONTRACTS.viewBootstrap, {
+    body: payload,
+    signal: opts.signal,
   })
     .then((body): ViewBootstrapPayload => {
       if (statCacheGen === startGen && body.stat != null) {
@@ -480,24 +469,26 @@ export async function bootstrapCollectionView(opts: {
         ...(body.list
           ? {
               list: {
-                items: Array.isArray(body.list.items) ? body.list.items : [],
+                items: Array.isArray(body.list.items)
+                  ? (body.list.items as Array<DbRecord & { path?: string }>)
+                  : [],
                 total:
                   typeof body.list.total === 'number'
                     ? body.list.total
                     : Array.isArray(body.list.items)
                       ? body.list.items.length
                       : 0,
-                schema: body.list.schema,
+                schema: body.list.schema as CollectionSchema | undefined,
               },
             }
           : {}),
         ...(body.grouped
           ? {
               grouped: {
-                schema: body.grouped.schema,
+                schema: body.grouped.schema as CollectionSchema | undefined,
                 buckets: (Array.isArray(body.grouped.buckets) ? body.grouped.buckets : []).map((b) => ({
                   key: String(b.key ?? ''),
-                  items: Array.isArray(b.items) ? b.items : [],
+                  items: Array.isArray(b.items) ? (b.items as Array<DbRecord & { path?: string }>) : [],
                   total: typeof b.total === 'number' ? b.total : Array.isArray(b.items) ? b.items.length : 0,
                 })),
               },
@@ -517,4 +508,121 @@ export async function bootstrapCollectionView(opts: {
 
   bootstrapInflight.set(payloadStr, req)
   return req
+}
+
+// ---------------------------------------------------------------------------
+// Typed FSDB contract helpers (client tab header preserved on all writes)
+// ---------------------------------------------------------------------------
+
+export function readDbRecordApi(
+  path: string,
+  opts?: { fresh?: boolean; signal?: AbortSignal },
+): Promise<ContractResponse<typeof FSDB_CONTRACTS.read>> {
+  return callApi(FSDB_CONTRACTS.read, {
+    query: { path },
+    signal: opts?.signal,
+    dedupe: { fresh: opts?.fresh, dedupeHoldMs: GET_INFLIGHT_HOLD_MS },
+  })
+}
+
+export function createDbRecordsApi(
+  body: ContractBody<typeof FSDB_CONTRACTS.create>,
+  opts?: { signal?: AbortSignal },
+): Promise<ContractResponse<typeof FSDB_CONTRACTS.create>> {
+  return callApi(FSDB_CONTRACTS.create, {
+    body,
+    headers: withClientTabHeaders(),
+    signal: opts?.signal,
+  })
+}
+
+export function updateDbRecordApi(
+  body: ContractBody<typeof FSDB_CONTRACTS.update>,
+  opts?: { signal?: AbortSignal },
+): Promise<ContractResponse<typeof FSDB_CONTRACTS.update>> {
+  return callApi(FSDB_CONTRACTS.update, {
+    body,
+    headers: withClientTabHeaders(),
+    signal: opts?.signal,
+  })
+}
+
+export function deleteDbRecordsApi(
+  body: ContractBody<typeof FSDB_CONTRACTS.delete>,
+  opts?: { signal?: AbortSignal },
+): Promise<ContractResponse<typeof FSDB_CONTRACTS.delete>> {
+  return callApi(FSDB_CONTRACTS.delete, {
+    body,
+    headers: withClientTabHeaders(),
+    signal: opts?.signal,
+  })
+}
+
+export function restoreDbRecordsApi(
+  body: ContractBody<typeof FSDB_CONTRACTS.restore>,
+  opts?: { signal?: AbortSignal },
+): Promise<ContractResponse<typeof FSDB_CONTRACTS.restore>> {
+  return callApi(FSDB_CONTRACTS.restore, {
+    body,
+    headers: withClientTabHeaders(),
+    signal: opts?.signal,
+  })
+}
+
+export function duplicateDbRecordApi(
+  body: ContractBody<typeof FSDB_CONTRACTS.duplicate>,
+  opts?: { signal?: AbortSignal },
+): Promise<ContractResponse<typeof FSDB_CONTRACTS.duplicate>> {
+  return callApi(FSDB_CONTRACTS.duplicate, {
+    body,
+    headers: withClientTabHeaders(),
+    signal: opts?.signal,
+  })
+}
+
+export function batchUpdateDbRecordsApi(
+  body: ContractBody<typeof FSDB_CONTRACTS.batchUpdate>,
+  opts?: { signal?: AbortSignal },
+): Promise<ContractResponse<typeof FSDB_CONTRACTS.batchUpdate>> {
+  return callApi(FSDB_CONTRACTS.batchUpdate, {
+    body,
+    headers: withClientTabHeaders(),
+    signal: opts?.signal,
+  })
+}
+
+export function readDbContentApi(
+  path: string,
+  opts?: { includeBody?: boolean; fresh?: boolean; signal?: AbortSignal },
+): Promise<ContractResponse<typeof FSDB_CONTRACTS.readContent>> {
+  return callApi(FSDB_CONTRACTS.readContent, {
+    query: {
+      path,
+      ...(opts?.includeBody !== undefined ? { includeBody: opts.includeBody } : {}),
+    },
+    signal: opts?.signal,
+    dedupe: { fresh: opts?.fresh, dedupeHoldMs: GET_INFLIGHT_HOLD_MS },
+  })
+}
+
+export function writeDbContentApi(
+  body: ContractBody<typeof FSDB_CONTRACTS.writeContent>,
+  opts?: { signal?: AbortSignal },
+): Promise<ContractResponse<typeof FSDB_CONTRACTS.writeContent>> {
+  return callApi(FSDB_CONTRACTS.writeContent, {
+    body,
+    headers: withClientTabHeaders(),
+    signal: opts?.signal,
+  })
+}
+
+export function runDbActionApi(
+  body: ContractBody<typeof FSDB_CONTRACTS.action>,
+  opts?: { signal?: AbortSignal },
+): Promise<ContractResponse<typeof FSDB_CONTRACTS.action>> {
+  return callApi(FSDB_CONTRACTS.action, {
+    body,
+    headers: withClientTabHeaders(),
+    signal: opts?.signal,
+  })
 }

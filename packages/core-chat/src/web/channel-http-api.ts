@@ -1,4 +1,5 @@
-import { apiFetch } from '@biu/biu-ui/api-client'
+import { callApiResult } from '@biu/biu-ui/typed-api'
+import { CHANNEL_CONTRACTS, FSDB_CONTRACTS, SESSION_CONTRACTS } from '@biu/types/api-contracts'
 import type {
   ChannelAccessMode,
   ChannelAgentContextMode,
@@ -26,39 +27,41 @@ export type BatchAddChannelMembersResult = {
   skippedForbiddenIds: string[]
 }
 
+function channelErrorMessage(body: Record<string, unknown>, fallback: string): string {
+  return typeof body.error === 'string' && body.error ? body.error : fallback
+}
+
 export async function fetchChannelsListApi(): Promise<ChannelSummary[] | null> {
-  const res = await apiFetch('/api/channels')
+  const res = await callApiResult(CHANNEL_CONTRACTS.list)
   if (!res.ok) return null
-  const body = (await res.json()) as { channels?: ChannelSummary[] }
-  return Array.isArray(body.channels) ? body.channels : []
+  return Array.isArray(res.data.channels) ? (res.data.channels as unknown as ChannelSummary[]) : []
 }
 
 export async function fetchChannelDetailApi(channelId: string): Promise<ChannelDetailPayload | null> {
-  const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}`)
+  const res = await callApiResult(CHANNEL_CONTRACTS.detail, { params: { id: channelId } })
   if (!res.ok) return null
-  return (await res.json()) as ChannelDetailPayload
+  return res.data as unknown as ChannelDetailPayload
 }
 
 export async function loadChannelWebhooks(channelId: string): Promise<ChannelWebhookView[]> {
   if (!channelId) return []
-  const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}/webhooks`)
-  const body = (await res.json()) as { webhooks?: ChannelWebhookView[]; error?: string }
-  if (!res.ok) throw new Error(body.error || '加载 Webhook 失败')
-  return Array.isArray(body.webhooks) ? body.webhooks : []
+  const res = await callApiResult(CHANNEL_CONTRACTS.listWebhooks, { params: { id: channelId } })
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, '加载 Webhook 失败'))
+  return Array.isArray(res.data.webhooks) ? (res.data.webhooks as unknown as ChannelWebhookView[]) : []
 }
 
 export async function createChannelWebhook(
   channelId: string,
   input: { name: string; autoTriggerAgentId?: string },
 ): Promise<ChannelWebhookView> {
-  const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}/webhooks`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(input),
+  const res = await callApiResult(CHANNEL_CONTRACTS.createWebhook, {
+    params: { id: channelId },
+    body: input,
   })
-  const body = (await res.json()) as { webhook?: ChannelWebhookView; error?: string }
-  if (!res.ok || !body.webhook) throw new Error(body.error || '创建 Webhook 失败')
-  return body.webhook
+  if (!res.ok || !res.data.webhook) {
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '创建 Webhook 失败'))
+  }
+  return res.data.webhook as unknown as ChannelWebhookView
 }
 
 export async function updateChannelWebhook(
@@ -66,52 +69,51 @@ export async function updateChannelWebhook(
   webhookId: string,
   patch: { name?: string; enabled?: boolean; autoTriggerAgentId?: string },
 ): Promise<ChannelWebhookView> {
-  const res = await apiFetch(
-    `/api/channels/${encodeURIComponent(channelId)}/webhooks/${encodeURIComponent(webhookId)}`,
-    {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(patch),
-    },
-  )
-  const body = (await res.json()) as { webhook?: ChannelWebhookView; error?: string }
-  if (!res.ok || !body.webhook) throw new Error(body.error || '更新 Webhook 失败')
-  return body.webhook
+  const res = await callApiResult(CHANNEL_CONTRACTS.updateWebhook, {
+    params: { id: channelId, webhookId },
+    body: patch,
+  })
+  if (!res.ok || !res.data.webhook) {
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '更新 Webhook 失败'))
+  }
+  return res.data.webhook as unknown as ChannelWebhookView
 }
 
 export async function rotateChannelWebhook(
   channelId: string,
   webhookId: string,
 ): Promise<ChannelWebhookView> {
-  const res = await apiFetch(
-    `/api/channels/${encodeURIComponent(channelId)}/webhooks/${encodeURIComponent(webhookId)}/rotate`,
-    { method: 'POST' },
-  )
-  const body = (await res.json()) as { webhook?: ChannelWebhookView; error?: string }
-  if (!res.ok || !body.webhook) throw new Error(body.error || '重置密钥失败')
-  return body.webhook
+  const res = await callApiResult(CHANNEL_CONTRACTS.rotateWebhook, {
+    params: { id: channelId, webhookId },
+  })
+  if (!res.ok || !res.data.webhook) {
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '重置密钥失败'))
+  }
+  return res.data.webhook as unknown as ChannelWebhookView
 }
 
 export async function testChannelWebhook(
   channelId: string,
   webhookId: string,
 ): Promise<{ message: ChannelMessageView; triggeredRunIds: string[] }> {
-  const res = await apiFetch(
-    `/api/channels/${encodeURIComponent(channelId)}/webhooks/${encodeURIComponent(webhookId)}/test`,
-    { method: 'POST' },
-  )
-  const body = (await res.json()) as { message?: ChannelMessageView; triggeredRunIds?: string[]; error?: string }
-  if (!res.ok || !body.message) throw new Error(body.error || '发送测试消息失败')
-  return { message: body.message, triggeredRunIds: body.triggeredRunIds ?? [] }
+  const res = await callApiResult(CHANNEL_CONTRACTS.testWebhook, {
+    params: { id: channelId, webhookId },
+  })
+  if (!res.ok || !res.data.message) {
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '发送测试消息失败'))
+  }
+  return {
+    message: res.data.message as unknown as ChannelMessageView,
+    triggeredRunIds: res.data.triggeredRunIds ?? [],
+  }
 }
 
 export async function deleteChannelWebhook(channelId: string, webhookId: string): Promise<void> {
-  const res = await apiFetch(
-    `/api/channels/${encodeURIComponent(channelId)}/webhooks/${encodeURIComponent(webhookId)}`,
-    { method: 'DELETE' },
-  )
-  const body = (await res.json().catch(() => ({}))) as { error?: string }
-  if (!res.ok) throw new Error(body.error || '删除 Webhook 失败')
+  const res = await callApiResult(CHANNEL_CONTRACTS.deleteWebhook, {
+    params: { id: channelId, webhookId },
+    allowEmptyResponse: true,
+  })
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, '删除 Webhook 失败'))
 }
 
 export async function postCreateChannelApi(input: {
@@ -124,14 +126,9 @@ export async function postCreateChannelApi(input: {
   agentIds?: string[]
   agentContextMode?: ChannelAgentContextMode
 }): Promise<ChannelDetailPayload> {
-  const res = await apiFetch('/api/channels', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(input),
-  })
-  const body = (await res.json()) as ChannelDetailPayload & { error?: string }
-  if (!res.ok) throw new Error(body.error || '创建聊天失败')
-  return body
+  const res = await callApiResult(CHANNEL_CONTRACTS.create, { body: input })
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, '创建聊天失败'))
+  return res.data as unknown as ChannelDetailPayload
 }
 
 export async function patchChannelApi(
@@ -144,42 +141,40 @@ export async function patchChannelApi(
     forumTags?: string[]
   },
 ): Promise<ChannelSummary> {
-  const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(patch),
+  const res = await callApiResult(CHANNEL_CONTRACTS.update, {
+    params: { id: channelId },
+    body: patch,
   })
-  const body = (await res.json()) as { channel?: ChannelSummary; error?: string }
-  if (!res.ok || !body.channel) throw new Error(body.error || '更新频道设置失败')
-  return body.channel
+  if (!res.ok || !res.data.channel) {
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '更新频道设置失败'))
+  }
+  return res.data.channel as unknown as ChannelSummary
 }
 
 export async function postAutoNameChannelApi(channelId: string): Promise<ChannelSummary> {
-  const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}/auto-name`, {
-    method: 'POST',
+  const res = await callApiResult(CHANNEL_CONTRACTS.autoName, {
+    params: { id: channelId },
   })
-  const body = (await res.json()) as { channel?: ChannelSummary; error?: string }
-  if (!res.ok || !body.channel) throw new Error(body.error || '自动命名失败')
-  return body.channel
+  if (!res.ok || !res.data.channel) {
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '自动命名失败'))
+  }
+  return res.data.channel as unknown as ChannelSummary
 }
 
 export async function postOpenOrCreateDmApi(targetAccountId: string): Promise<ChannelDetailPayload> {
-  const res = await apiFetch('/api/channels/dm', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ targetAccountId }),
+  const res = await callApiResult(CHANNEL_CONTRACTS.openOrCreateDm, {
+    body: { targetAccountId },
   })
-  const body = (await res.json()) as ChannelDetailPayload & { error?: string }
-  if (!res.ok) throw new Error(body.error || '发起私聊失败')
-  return body
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, '发起私聊失败'))
+  return res.data as unknown as ChannelDetailPayload
 }
 
 export async function deleteChannelApi(channelId: string): Promise<void> {
-  const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}`, { method: 'DELETE' })
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string }
-    throw new Error(body.error || '解散群聊失败')
-  }
+  const res = await callApiResult(CHANNEL_CONTRACTS.remove, {
+    params: { id: channelId },
+    allowEmptyResponse: true,
+  })
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, '解散群聊失败'))
 }
 
 export async function postAddChannelMemberApi(
@@ -188,14 +183,12 @@ export async function postAddChannelMemberApi(
   memberId: string,
   contextMode?: ChannelAgentContextMode,
 ): Promise<ChannelMemberView[]> {
-  const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}/members`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ memberType, memberId, ...(contextMode ? { contextMode } : {}) }),
+  const res = await callApiResult(CHANNEL_CONTRACTS.addMembers, {
+    params: { id: channelId },
+    body: { memberType, memberId, ...(contextMode ? { contextMode } : {}) },
   })
-  const body = (await res.json()) as { members?: ChannelMemberView[]; error?: string }
-  if (!res.ok) throw new Error(body.error || '添加失败')
-  return body.members ?? []
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, '添加失败'))
+  return (res.data.members ?? []) as unknown as ChannelMemberView[]
 }
 
 export async function postAddChannelMembersApi(
@@ -204,18 +197,16 @@ export async function postAddChannelMembersApi(
   memberIds: string[],
   contextMode?: ChannelAgentContextMode,
 ): Promise<BatchAddChannelMembersResult> {
-  const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}/members`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ memberType, memberIds, ...(contextMode ? { contextMode } : {}) }),
+  const res = await callApiResult(CHANNEL_CONTRACTS.addMembers, {
+    params: { id: channelId },
+    body: { memberType, memberIds, ...(contextMode ? { contextMode } : {}) },
   })
-  const body = (await res.json()) as Partial<BatchAddChannelMembersResult> & { error?: string }
-  if (!res.ok) throw new Error(body.error || '批量导入失败')
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, '批量导入失败'))
   return {
-    members: body.members ?? [],
-    addedIds: body.addedIds ?? [],
-    skippedExistingIds: body.skippedExistingIds ?? [],
-    skippedForbiddenIds: body.skippedForbiddenIds ?? [],
+    members: (res.data.members ?? []) as unknown as ChannelMemberView[],
+    addedIds: res.data.addedIds ?? [],
+    skippedExistingIds: res.data.skippedExistingIds ?? [],
+    skippedForbiddenIds: res.data.skippedForbiddenIds ?? [],
   }
 }
 
@@ -224,17 +215,12 @@ export async function patchChannelAgentContextModeApi(
   agentId: string,
   contextMode: ChannelAgentContextMode,
 ): Promise<ChannelMemberView[]> {
-  const res = await apiFetch(
-    `/api/channels/${encodeURIComponent(channelId)}/members/agent/${encodeURIComponent(agentId)}`,
-    {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ contextMode }),
-    },
-  )
-  const body = (await res.json()) as { members?: ChannelMemberView[]; error?: string }
-  if (!res.ok) throw new Error(body.error || '更新上下文模式失败')
-  return body.members ?? []
+  const res = await callApiResult(CHANNEL_CONTRACTS.updateAgentContextMode, {
+    params: { id: channelId, agentId },
+    body: { contextMode },
+  })
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, '更新上下文模式失败'))
+  return (res.data.members ?? []) as unknown as ChannelMemberView[]
 }
 
 export async function syncChannelToAgent(
@@ -242,14 +228,14 @@ export async function syncChannelToAgent(
   agentId: string,
   messageId?: string,
 ): Promise<{ ok: true; agentId: string; syncedText: string }> {
-  const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}/sync-to-agent`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ agentId, ...(messageId ? { messageId } : {}) }),
+  const res = await callApiResult(CHANNEL_CONTRACTS.syncToAgent, {
+    params: { id: channelId },
+    body: { agentId, ...(messageId ? { messageId } : {}) },
   })
-  const body = (await res.json()) as { ok?: true; agentId?: string; syncedText?: string; error?: string }
-  if (!res.ok || !body.ok) throw new Error(body.error || '同步到代理失败')
-  return { ok: true, agentId: body.agentId ?? agentId, syncedText: body.syncedText ?? '' }
+  if (!res.ok || !res.data.ok) {
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '同步到代理失败'))
+  }
+  return { ok: true, agentId: res.data.agentId ?? agentId, syncedText: res.data.syncedText ?? '' }
 }
 
 export async function deleteChannelMemberApi(
@@ -257,13 +243,11 @@ export async function deleteChannelMemberApi(
   memberType: ChannelMemberType,
   memberId: string,
 ): Promise<ChannelMemberView[]> {
-  const res = await apiFetch(
-    `/api/channels/${encodeURIComponent(channelId)}/members/${memberType}/${encodeURIComponent(memberId)}`,
-    { method: 'DELETE' },
-  )
-  const body = (await res.json()) as { members?: ChannelMemberView[]; error?: string }
-  if (!res.ok) throw new Error(body.error || '移除失败')
-  return body.members ?? []
+  const res = await callApiResult(CHANNEL_CONTRACTS.removeMember, {
+    params: { id: channelId, type: memberType, memberId },
+  })
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, '移除失败'))
+  return (res.data.members ?? []) as unknown as ChannelMemberView[]
 }
 
 export async function postChannelMessageApi(
@@ -279,25 +263,28 @@ export async function postChannelMessageApi(
     postStatus?: ForumPostStatus
   },
 ): Promise<{ message: ChannelMessageView; triggeredRunIds: string[] }> {
-  const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}/messages`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(input),
+  const res = await callApiResult(CHANNEL_CONTRACTS.sendMessage, {
+    params: { id: channelId },
+    body: input,
   })
-  const body = (await res.json()) as { message?: ChannelMessageView; triggeredRunIds?: string[]; error?: string }
-  if (!res.ok || !body.message) throw new Error(body.error || '发送失败')
-  return { message: body.message, triggeredRunIds: body.triggeredRunIds ?? [] }
+  if (!res.ok || !res.data.message) {
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '发送失败'))
+  }
+  return {
+    message: res.data.message as unknown as ChannelMessageView,
+    triggeredRunIds: res.data.triggeredRunIds ?? [],
+  }
 }
 
 export async function fetchChannelThreadApi(
   channelId: string,
   rootMsgId: string,
 ): Promise<ChannelThreadPayload | null> {
-  const res = await apiFetch(
-    `/api/channels/${encodeURIComponent(channelId)}/threads/${encodeURIComponent(rootMsgId)}`,
-  )
+  const res = await callApiResult(CHANNEL_CONTRACTS.getThread, {
+    params: { id: channelId, rootMsgId },
+  })
   if (!res.ok) return null
-  const payload = (await res.json()) as ChannelThreadPayload
+  const payload = res.data as unknown as ChannelThreadPayload
   return payload?.root?.id ? payload : null
 }
 
@@ -306,27 +293,16 @@ export async function postChannelThreadFollowApi(
   rootMsgId: string,
   follow: boolean,
 ): Promise<{ rootId: string; following: boolean; channel?: ChannelSummary }> {
-  const res = await apiFetch(
-    `/api/channels/${encodeURIComponent(channelId)}/threads/${encodeURIComponent(rootMsgId)}/follow`,
-    {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ follow }),
-    },
-  )
-  const body = (await res.json().catch(() => ({}))) as {
-    ok?: true
-    channelId?: string
-    rootId?: string
-    following?: boolean
-    channel?: ChannelSummary
-    error?: string
-  }
-  if (!res.ok) throw new Error(body.error || (follow ? '关注讨论串失败' : '取消关注失败'))
+  const res = await callApiResult(CHANNEL_CONTRACTS.followThread, {
+    params: { id: channelId, rootMsgId },
+    body: { follow },
+    allowEmptyResponse: true,
+  })
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, follow ? '关注讨论串失败' : '取消关注失败'))
   return {
-    rootId: body.rootId || rootMsgId,
-    following: typeof body.following === 'boolean' ? body.following : follow,
-    ...(body.channel ? { channel: body.channel } : {}),
+    rootId: res.data.rootId || rootMsgId,
+    following: typeof res.data.following === 'boolean' ? res.data.following : follow,
+    ...(res.data.channel ? { channel: res.data.channel as unknown as ChannelSummary } : {}),
   }
 }
 
@@ -334,17 +310,15 @@ export async function summarizeChannel(
   channelId: string,
   unreadOnly = false,
 ): Promise<{ summary: string; messageCount: number; scopeLabel: string }> {
-  const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}/summarize`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ unreadOnly }),
+  const res = await callApiResult(CHANNEL_CONTRACTS.summarize, {
+    params: { id: channelId },
+    body: { unreadOnly },
   })
-  const body = (await res.json()) as { summary?: string; messageCount?: number; scopeLabel?: string; error?: string }
-  if (!res.ok) throw new Error(body.error || '总结聊天失败')
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, '总结聊天失败'))
   return {
-    summary: body.summary ?? '',
-    messageCount: Number(body.messageCount ?? 0),
-    scopeLabel: body.scopeLabel ?? '近期消息',
+    summary: res.data.summary ?? '',
+    messageCount: Number(res.data.messageCount ?? 0),
+    scopeLabel: res.data.scopeLabel ?? '近期消息',
   }
 }
 
@@ -353,22 +327,19 @@ export async function saveChannelContentAsPage(
   content: string,
 ): Promise<{ id: string; title: string }> {
   const cleanTitle = title.trim().slice(0, 80) || '聊天记录沉淀'
-  const res = await apiFetch('/api/db/create', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
+  const res = await callApiResult(FSDB_CONTRACTS.create, {
+    body: {
       path: '/pages',
       records: [{ title: cleanTitle, content }],
       scope: 'workspace',
-    }),
+    },
   })
-  const body = (await res.json().catch(() => ({}))) as {
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, '保存为页面失败'))
+  const data = res.data as {
     ids?: string[]
     items?: Array<{ id?: string; value?: { id?: string } }>
-    error?: string
   }
-  if (!res.ok) throw new Error(body.error || '保存为页面失败')
-  const id = String(body.ids?.[0] ?? body.items?.[0]?.id ?? body.items?.[0]?.value?.id ?? '').trim()
+  const id = String(data.ids?.[0] ?? data.items?.[0]?.id ?? data.items?.[0]?.value?.id ?? '').trim()
   if (!id) throw new Error('保存为页面失败：未返回页面 ID')
   return { id, title: cleanTitle }
 }
@@ -386,15 +357,16 @@ function defaultUploadName(file: File): string {
 }
 
 export async function uploadChannelAttachment(channelId: string, file: File): Promise<ChannelAttachment> {
-  const name = encodeURIComponent(defaultUploadName(file))
-  const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}/uploads?name=${name}`, {
-    method: 'POST',
+  const res = await callApiResult(CHANNEL_CONTRACTS.uploadAttachment, {
+    params: { id: channelId },
+    query: { name: defaultUploadName(file) },
     headers: { 'content-type': file.type || 'application/octet-stream' },
     body: file,
   })
-  const body = (await res.json().catch(() => ({}))) as { attachment?: ChannelAttachment; error?: string }
-  if (!res.ok || !body.attachment) throw new Error(body.error || '上传附件失败')
-  return body.attachment
+  if (!res.ok || !res.data.attachment) {
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '上传附件失败'))
+  }
+  return res.data.attachment as unknown as ChannelAttachment
 }
 
 export async function patchChannelMessageApi(
@@ -403,34 +375,31 @@ export async function patchChannelMessageApi(
   patch: Record<string, unknown>,
   fallbackError: string,
 ): Promise<ChannelMessageView> {
-  const res = await apiFetch(
-    `/api/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
-    {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(patch),
-    },
-  )
-  const body = (await res.json()) as { message?: ChannelMessageView; error?: string }
-  if (!res.ok || !body.message) throw new Error(body.error || fallbackError)
-  return body.message
+  const res = await callApiResult(CHANNEL_CONTRACTS.updateMessage, {
+    params: { id: channelId, msgId: messageId },
+    body: patch,
+  })
+  if (!res.ok || !res.data.message) {
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, fallbackError))
+  }
+  return res.data.message as unknown as ChannelMessageView
 }
 
 export async function deleteChannelMessageApi(channelId: string, messageId: string): Promise<ChannelMessageView> {
-  const res = await apiFetch(
-    `/api/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
-    { method: 'DELETE' },
-  )
-  const body = (await res.json()) as { message?: ChannelMessageView; error?: string }
-  if (!res.ok || !body.message) throw new Error(body.error || '撤回消息失败')
-  return body.message
+  const res = await callApiResult(CHANNEL_CONTRACTS.deleteMessage, {
+    params: { id: channelId, msgId: messageId },
+  })
+  if (!res.ok || !res.data.message) {
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '撤回消息失败'))
+  }
+  return res.data.message as unknown as ChannelMessageView
 }
 
 export async function postChannelReadApi(channelId: string, seq?: number): Promise<void> {
-  await apiFetch(`/api/channels/${encodeURIComponent(channelId)}/read`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(typeof seq === 'number' ? { seq } : {}),
+  await callApiResult(CHANNEL_CONTRACTS.markRead, {
+    params: { id: channelId },
+    body: typeof seq === 'number' ? { seq } : {},
+    allowEmptyResponse: true,
   })
 }
 
@@ -438,12 +407,22 @@ export async function fetchChannelMessagesPageApi(
   channelId: string,
   query: string,
 ): Promise<{ messages: ChannelMessageView[]; hasMore: boolean } | null> {
-  const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}/messages?${query}`)
+  const sp = new URLSearchParams(query)
+  const limitRaw = sp.get('limit')
+  const beforeSeqRaw = sp.get('beforeSeq')
+  const aroundMsgId = sp.get('aroundMsgId') ?? undefined
+  const res = await callApiResult(CHANNEL_CONTRACTS.listMessages, {
+    params: { id: channelId },
+    query: {
+      ...(limitRaw !== null && limitRaw !== '' ? { limit: Number(limitRaw) } : {}),
+      ...(beforeSeqRaw !== null && beforeSeqRaw !== '' ? { beforeSeq: Number(beforeSeqRaw) } : {}),
+      ...(aroundMsgId ? { aroundMsgId } : {}),
+    },
+  })
   if (!res.ok) return null
-  const body = (await res.json()) as { messages?: ChannelMessageView[]; hasMore?: boolean }
   return {
-    messages: Array.isArray(body.messages) ? body.messages : [],
-    hasMore: Boolean(body.hasMore),
+    messages: Array.isArray(res.data.messages) ? (res.data.messages as unknown as ChannelMessageView[]) : [],
+    hasMore: Boolean(res.data.hasMore),
   }
 }
 
@@ -452,51 +431,44 @@ export async function postChannelReactionApi(
   messageId: string,
   emoji: string,
 ): Promise<ChannelReactionSummary[]> {
-  const res = await apiFetch(
-    `/api/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/reactions`,
-    {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ emoji }),
-    },
-  )
-  const body = (await res.json()) as { reactions?: ChannelReactionSummary[]; error?: string }
-  if (!res.ok) throw new Error(body.error || '操作表情失败')
-  return Array.isArray(body.reactions) ? body.reactions : []
+  const res = await callApiResult(CHANNEL_CONTRACTS.toggleReaction, {
+    params: { id: channelId, msgId: messageId },
+    body: { emoji },
+  })
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, '操作表情失败'))
+  return Array.isArray(res.data.reactions) ? (res.data.reactions as unknown as ChannelReactionSummary[]) : []
 }
 
 export async function postChannelPinMessageApi(channelId: string, messageId: string): Promise<ChannelMessageView> {
-  const res = await apiFetch(
-    `/api/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/pin`,
-    { method: 'POST' },
-  )
-  const body = (await res.json()) as { message?: ChannelMessageView; error?: string }
-  if (!res.ok || !body.message) throw new Error(body.error || '置顶操作失败')
-  return body.message
+  const res = await callApiResult(CHANNEL_CONTRACTS.togglePin, {
+    params: { id: channelId, msgId: messageId },
+  })
+  if (!res.ok || !res.data.message) {
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '置顶操作失败'))
+  }
+  return res.data.message as unknown as ChannelMessageView
 }
 
 export async function loadChannelPins(channelId: string): Promise<ChannelMessageView[]> {
-  const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}/pins`)
+  const res = await callApiResult(CHANNEL_CONTRACTS.listPins, {
+    params: { id: channelId },
+  })
   if (!res.ok) return []
-  const body = (await res.json()) as { messages?: ChannelMessageView[] }
-  return Array.isArray(body.messages) ? body.messages : []
+  return Array.isArray(res.data.messages) ? (res.data.messages as unknown as ChannelMessageView[]) : []
 }
 
 export async function postChannelSaveMessageApi(channelId: string, messageId: string): Promise<boolean> {
-  const res = await apiFetch(
-    `/api/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/save`,
-    { method: 'POST' },
-  )
-  const body = (await res.json()) as { saved?: boolean; messageId?: string; error?: string }
-  if (!res.ok) throw new Error(body.error || '收藏操作失败')
-  return Boolean(body.saved)
+  const res = await callApiResult(CHANNEL_CONTRACTS.toggleSave, {
+    params: { id: channelId, msgId: messageId },
+  })
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, '收藏操作失败'))
+  return Boolean(res.data.saved)
 }
 
 export async function loadSavedChannelMessages(): Promise<ChannelSavedMessageView[]> {
-  const res = await apiFetch('/api/channels/saved')
+  const res = await callApiResult(CHANNEL_CONTRACTS.listSaved)
   if (!res.ok) return []
-  const body = (await res.json()) as { items?: ChannelSavedMessageView[] }
-  return Array.isArray(body.items) ? body.items : []
+  return Array.isArray(res.data.items) ? (res.data.items as unknown as ChannelSavedMessageView[]) : []
 }
 
 export async function searchChannelMessages(opts: {
@@ -507,73 +479,73 @@ export async function searchChannelMessages(opts: {
 }): Promise<ChannelSearchHit[]> {
   const q = opts.q.trim()
   if (!q) return []
-  const params = new URLSearchParams({ q })
-  if (opts.channelId) params.set('channelId', opts.channelId)
-  if (opts.senderId) params.set('senderId', opts.senderId)
-  if (opts.limit) params.set('limit', String(opts.limit))
-  const res = await apiFetch(`/api/channels/search?${params.toString()}`)
+  const res = await callApiResult(CHANNEL_CONTRACTS.search, {
+    query: {
+      q,
+      ...(opts.channelId ? { channelId: opts.channelId } : {}),
+      ...(opts.senderId ? { senderId: opts.senderId } : {}),
+      ...(opts.limit ? { limit: opts.limit } : {}),
+    },
+  })
   if (!res.ok) return []
-  const body = (await res.json()) as { hits?: ChannelSearchHit[] }
-  return Array.isArray(body.hits) ? body.hits : []
+  return Array.isArray(res.data.hits) ? (res.data.hits as unknown as ChannelSearchHit[]) : []
 }
 
 export async function patchChannelPreferencesApi(
   channelId: string,
   patch: { muted?: boolean; pinned?: boolean; hidden?: boolean },
 ): Promise<ChannelSummary> {
-  const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}/preferences`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(patch),
+  const res = await callApiResult(CHANNEL_CONTRACTS.updatePreferences, {
+    params: { id: channelId },
+    body: patch,
   })
-  const body = (await res.json()) as { channel?: ChannelSummary; error?: string }
-  if (!res.ok || !body.channel) throw new Error(body.error || '更新偏好失败')
-  return body.channel
+  if (!res.ok || !res.data.channel) {
+    throw new Error(channelErrorMessage(res.ok ? res.data : res.body, '更新偏好失败'))
+  }
+  return res.data.channel as unknown as ChannelSummary
 }
 
 export async function postLeaveChannelApi(channelId: string): Promise<void> {
-  const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}/leave`, { method: 'POST' })
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string }
-    throw new Error(body.error || '退出聊天失败')
-  }
+  const res = await callApiResult(CHANNEL_CONTRACTS.leave, {
+    params: { id: channelId },
+    allowEmptyResponse: true,
+  })
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, '退出聊天失败'))
 }
 
 export async function notifyChannelTyping(channelId: string): Promise<void> {
   if (!channelId) return
   try {
-    await apiFetch(`/api/channels/${encodeURIComponent(channelId)}/typing`, { method: 'POST' })
+    await callApiResult(CHANNEL_CONTRACTS.typing, {
+      params: { id: channelId },
+      allowEmptyResponse: true,
+    })
   } catch {
     /* ignore */
   }
 }
 
 export async function fetchChannelRunApi(channelId: string, runId: string): Promise<ChannelRunDetail | null> {
-  const res = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}/runs/${encodeURIComponent(runId)}`)
+  const res = await callApiResult(CHANNEL_CONTRACTS.getRun, {
+    params: { id: channelId, runId },
+  })
   if (!res.ok) return null
-  const body = (await res.json()) as { run?: ChannelRunDetail }
-  return body.run ?? null
+  return (res.data.run as unknown as ChannelRunDetail | undefined) ?? null
 }
 
 export async function cancelChannelRun(channelId: string, runId: string): Promise<void> {
-  const res = await apiFetch(
-    `/api/channels/${encodeURIComponent(channelId)}/runs/${encodeURIComponent(runId)}/cancel`,
-    { method: 'POST' },
-  )
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string }
-    throw new Error(body.error || '取消失败')
-  }
+  const res = await callApiResult(CHANNEL_CONTRACTS.cancelRun, {
+    params: { id: channelId, runId },
+    allowEmptyResponse: true,
+  })
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, '取消失败'))
 }
 
 export async function decideChannelApproval(approvalId: string, allow: boolean): Promise<void> {
-  const res = await apiFetch(`/api/approvals/${encodeURIComponent(approvalId)}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ allow }),
+  const res = await callApiResult(SESSION_CONTRACTS.decideApproval, {
+    params: { id: approvalId },
+    body: { allow },
+    allowEmptyResponse: true,
   })
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string }
-    throw new Error(body.error || '审批操作失败')
-  }
+  if (!res.ok) throw new Error(channelErrorMessage(res.body, '审批操作失败'))
 }
