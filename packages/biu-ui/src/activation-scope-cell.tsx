@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react'
 
 const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 import { emitAppEvent } from './app-events.ts'
@@ -139,6 +139,179 @@ function UsersGlyph() {
   return <UsersIcon aria-hidden width={13} height={13} />
 }
 
+async function fetchBatchGrantTargets(
+  kind: ActivationResourceKind,
+  resourceId: string,
+): Promise<
+  | {
+      ok: true
+      channels?: BatchChannelOption[]
+      memberViews?: BatchMemberViewOption[]
+      canManageWorkspace?: boolean
+      agents?: Array<{ id: string; title: string }>
+      agentViews?: BatchAgentViewOption[]
+    }
+  | { ok: false; error: string }
+> {
+  try {
+    const [mvRes, actRes, avRes] = await Promise.all([
+      apiFetch('/api/db/member-views').catch(() => null),
+      apiFetch(
+        `/api/activations/resource?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(resourceId)}`,
+      ).catch(() => null),
+      kind !== 'plugin'
+        ? apiFetch('/api/db/saved-views?path=%2Fagents').catch(() => null)
+        : Promise.resolve(null),
+    ])
+    let channels: BatchChannelOption[] | undefined
+    let memberViews: BatchMemberViewOption[] | undefined
+    let canManageWorkspace: boolean | undefined
+    let agents: Array<{ id: string; title: string }> | undefined
+    let agentViews: BatchAgentViewOption[] | undefined
+    if (mvRes?.ok) {
+      const mvBody = (await mvRes.json().catch(() => ({}))) as {
+        views?: Array<{ id?: string; name?: string; memberCount?: number }>
+        channels?: Array<{ id?: string; name?: string; memberCount?: number; accessMode?: 'private' | 'workspace' }>
+      }
+      channels = (mvBody.channels ?? [])
+        .map((c) => ({
+          id: String(c.id ?? ''),
+          name: String(c.name || c.id || ''),
+          memberCount: Number(c.memberCount ?? 0),
+          accessMode: c.accessMode,
+        }))
+        .filter((c) => c.id)
+      memberViews = (mvBody.views ?? [])
+        .map((v) => ({
+          id: String(v.id ?? ''),
+          name: String(v.name || v.id || ''),
+          memberCount: Number(v.memberCount ?? 0),
+        }))
+        .filter((v) => v.id)
+    }
+    if (actRes?.ok) {
+      const actBody = (await actRes.json().catch(() => ({}))) as ResourceActivationDetail
+      canManageWorkspace = Boolean(actBody.canManageWorkspace)
+      agents = Array.isArray(actBody.agents) ? actBody.agents : []
+    }
+    if (avRes?.ok) {
+      const avBody = (await avRes.json().catch(() => ({}))) as {
+        views?: Array<{ id?: string; name?: string }>
+      }
+      agentViews = (avBody.views ?? [])
+        .map((v) => ({
+          id: String(v.id ?? ''),
+          name: String(v.name || v.id || ''),
+        }))
+        .filter((v) => v.id)
+    }
+    return { ok: true, channels, memberViews, canManageWorkspace, agents, agentViews }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function postBatchActivation(params: {
+  kind: ActivationResourceKind
+  resourceId: string
+  enabled: boolean
+  pickedChannels: string[]
+  pickedMemberViews: string[]
+  pickedAgentViews: string[]
+  pickedAgents: string[]
+}): Promise<{ ok: true; updatedAccounts?: number; updatedAgents?: number } | { ok: false; error: string }> {
+  try {
+    const accountIds = new Set<string>()
+    const agentIds = new Set<string>(params.pickedAgents)
+
+    if (params.pickedMemberViews.length > 0) {
+      const resolved = await Promise.all(
+        params.pickedMemberViews.map(async (viewId) => {
+          const res = await apiFetch(`/api/db/member-views/${encodeURIComponent(viewId)}/resolve`)
+          if (!res.ok) return [] as string[]
+          const body = (await res.json().catch(() => ({}))) as { members?: Array<{ id?: string }> }
+          return (body.members ?? []).map((m) => String(m.id ?? '')).filter(Boolean)
+        }),
+      )
+      for (const group of resolved) for (const id of group) accountIds.add(id)
+    }
+
+    if (params.kind !== 'plugin' && params.pickedAgentViews.length > 0) {
+      const resolved = await Promise.all(
+        params.pickedAgentViews.map(async (viewId) => {
+          const res = await apiFetch(`/api/db/list?path=%2Fagents&view_id=${encodeURIComponent(viewId)}&limit=200`)
+          if (!res.ok) return [] as string[]
+          const body = (await res.json().catch(() => ({}))) as { items?: Array<{ id?: string }> }
+          return (body.items ?? []).map((item) => String(item.id ?? '')).filter(Boolean)
+        }),
+      )
+      for (const group of resolved) for (const id of group) agentIds.add(id)
+    }
+
+    const res = await apiFetch('/api/activations/batch', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        resourceKind: params.kind,
+        resourceId: params.resourceId,
+        enabled: params.enabled,
+        channelIds: params.pickedChannels,
+        accountIds: [...accountIds],
+        agentIds: [...agentIds],
+      }),
+    })
+    const body = (await res.json().catch(() => ({}))) as {
+      ok?: boolean
+      error?: string
+      updatedAccounts?: number
+      updatedAgents?: number
+    }
+    if (!res.ok) return { ok: false, error: body.error || `HTTP ${res.status}` }
+    return { ok: true, updatedAccounts: body.updatedAccounts, updatedAgents: body.updatedAgents }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function fetchResourceActivationDetail(
+  kind: ActivationResourceKind,
+  resourceId: string,
+): Promise<{ ok: true; data: ResourceActivationDetail } | { ok: false; error: string }> {
+  try {
+    const res = await apiFetch(
+      `/api/activations/resource?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(resourceId)}`,
+    )
+    const body = (await res.json().catch(() => ({}))) as ResourceActivationDetail & { error?: string }
+    if (!res.ok) return { ok: false, error: body.error || `HTTP ${res.status}` }
+    return { ok: true, data: body }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function postResourceActivation(
+  kind: ActivationResourceKind,
+  resourceId: string,
+  payload: Record<string, unknown>,
+): Promise<{ ok: true; effective?: ResourceActivationDetail['effective'] } | { ok: false; error: string }> {
+  try {
+    const res = await apiFetch('/api/activations/set', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ resourceKind: kind, resourceId, ...payload }),
+    })
+    const body = (await res.json().catch(() => ({}))) as {
+      ok?: boolean
+      error?: string
+      effective?: ResourceActivationDetail['effective']
+    }
+    if (!res.ok) return { ok: false, error: body.error || `HTTP ${res.status}` }
+    return { ok: true, effective: body.effective }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
 function BatchGrantPopover({
   kind,
   resourceId,
@@ -193,67 +366,19 @@ function BatchGrantPopover({
     let cancelled = false
     setLoading(true)
     setError('')
-    void (async () => {
-      try {
-        const [mvRes, actRes, avRes] = await Promise.all([
-          apiFetch('/api/db/member-views').catch(() => null),
-          apiFetch(
-            `/api/activations/resource?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(resourceId)}`,
-          ).catch(() => null),
-          kind !== 'plugin'
-            ? apiFetch('/api/db/saved-views?path=%2Fagents').catch(() => null)
-            : Promise.resolve(null),
-        ])
-        if (cancelled) return
-        if (mvRes?.ok) {
-          const mvBody = (await mvRes.json().catch(() => ({}))) as {
-            views?: Array<{ id?: string; name?: string; memberCount?: number }>
-            channels?: Array<{ id?: string; name?: string; memberCount?: number; accessMode?: 'private' | 'workspace' }>
-          }
-          setChannels(
-            (mvBody.channels ?? [])
-              .map((c) => ({
-                id: String(c.id ?? ''),
-                name: String(c.name || c.id || ''),
-                memberCount: Number(c.memberCount ?? 0),
-                accessMode: c.accessMode,
-              }))
-              .filter((c) => c.id),
-          )
-          setMemberViews(
-            (mvBody.views ?? [])
-              .map((v) => ({
-                id: String(v.id ?? ''),
-                name: String(v.name || v.id || ''),
-                memberCount: Number(v.memberCount ?? 0),
-              }))
-              .filter((v) => v.id),
-          )
-        }
-        if (actRes?.ok) {
-          const actBody = (await actRes.json().catch(() => ({}))) as ResourceActivationDetail
-          setCanManageWorkspace(Boolean(actBody.canManageWorkspace))
-          setAgents(Array.isArray(actBody.agents) ? actBody.agents : [])
-        }
-        if (avRes?.ok) {
-          const avBody = (await avRes.json().catch(() => ({}))) as {
-            views?: Array<{ id?: string; name?: string }>
-          }
-          setAgentViews(
-            (avBody.views ?? [])
-              .map((v) => ({
-                id: String(v.id ?? ''),
-                name: String(v.name || v.id || ''),
-              }))
-              .filter((v) => v.id),
-          )
-        }
-      } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err))
-      } finally {
-        if (!cancelled) setLoading(false)
+    void fetchBatchGrantTargets(kind, resourceId).then((result) => {
+      if (cancelled) return
+      if (result.ok) {
+        if (result.channels) setChannels(result.channels)
+        if (result.memberViews) setMemberViews(result.memberViews)
+        if (result.canManageWorkspace !== undefined) setCanManageWorkspace(result.canManageWorkspace)
+        if (result.agents) setAgents(result.agents)
+        if (result.agentViews) setAgentViews(result.agentViews)
+      } else {
+        setError(result.error)
       }
-    })()
+      setLoading(false)
+    })
     return () => {
       cancelled = true
     }
@@ -286,57 +411,19 @@ function BatchGrantPopover({
     setRunningMode(enabled ? 'on' : 'off')
     setFeedback('')
     setError('')
-    try {
-      const accountIds = new Set<string>()
-      const agentIds = new Set<string>(pickedAgents)
-
-      if (pickedMemberViews.length > 0) {
-        const resolved = await Promise.all(
-          pickedMemberViews.map(async (viewId) => {
-            const res = await apiFetch(`/api/db/member-views/${encodeURIComponent(viewId)}/resolve`)
-            if (!res.ok) return [] as string[]
-            const body = (await res.json().catch(() => ({}))) as { members?: Array<{ id?: string }> }
-            return (body.members ?? []).map((m) => String(m.id ?? '')).filter(Boolean)
-          }),
-        )
-        for (const group of resolved) for (const id of group) accountIds.add(id)
-      }
-
-      if (kind !== 'plugin' && pickedAgentViews.length > 0) {
-        const resolved = await Promise.all(
-          pickedAgentViews.map(async (viewId) => {
-            const res = await apiFetch(`/api/db/list?path=%2Fagents&view_id=${encodeURIComponent(viewId)}&limit=200`)
-            if (!res.ok) return [] as string[]
-            const body = (await res.json().catch(() => ({}))) as { items?: Array<{ id?: string }> }
-            return (body.items ?? []).map((item) => String(item.id ?? '')).filter(Boolean)
-          }),
-        )
-        for (const group of resolved) for (const id of group) agentIds.add(id)
-      }
-
-      const res = await apiFetch('/api/activations/batch', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          resourceKind: kind,
-          resourceId,
-          enabled,
-          channelIds: pickedChannels,
-          accountIds: [...accountIds],
-          agentIds: [...agentIds],
-        }),
-      })
-      const body = (await res.json().catch(() => ({}))) as {
-        ok?: boolean
-        error?: string
-        updatedAccounts?: number
-        updatedAgents?: number
-      }
-      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
-
+    const result = await postBatchActivation({
+      kind,
+      resourceId,
+      enabled,
+      pickedChannels,
+      pickedMemberViews,
+      pickedAgentViews,
+      pickedAgents,
+    })
+    if (result.ok) {
       const parts: string[] = []
-      if (body.updatedAccounts) parts.push(`${body.updatedAccounts} 位成员`)
-      if (body.updatedAgents) parts.push(`${body.updatedAgents} 个代理`)
+      if (result.updatedAccounts) parts.push(`${result.updatedAccounts} 位成员`)
+      if (result.updatedAgents) parts.push(`${result.updatedAgents} 个代理`)
       const verb = enabled ? '开启' : '关闭'
       setFeedback(parts.length ? `已为 ${parts.join('、')}${verb}` : `已批量${verb}`)
 
@@ -348,11 +435,10 @@ function BatchGrantPopover({
         closeTimerRef.current = null
         setOpen(false)
       }, 650)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setRunningMode(null)
+    } else {
+      setError(result.error)
     }
+    setRunningMode(null)
   }
 
   const hasAnyOptions =
@@ -374,7 +460,7 @@ function BatchGrantPopover({
         <button
           type="button"
           className="fsdb-action-btn fsdb-action-split-shield"
-          style={tone ? { ['--biu-tag' as string]: tone } : undefined}
+          style={tone ? ({ '--biu-tag': tone } as CSSProperties) : undefined}
           aria-label="批量授权"
           aria-haspopup="dialog"
           aria-expanded={open}
@@ -636,19 +722,14 @@ function ActivationScopeCellInner({
     if (!resourceId) return
     if (!silent) setLoading(true)
     setError('')
-    try {
-      const res = await apiFetch(
-        `/api/activations/resource?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(resourceId)}`,
-      )
-      const body = (await res.json().catch(() => ({}))) as ResourceActivationDetail & { error?: string }
-      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
-      setDetail(body)
-      setDisplaySummary(body.effective.summary)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      if (!silent) setLoading(false)
+    const result = await fetchResourceActivationDetail(kind, resourceId)
+    if (result.ok) {
+      setDetail(result.data)
+      setDisplaySummary(result.data.effective.summary)
+    } else {
+      setError(result.error)
     }
+    if (!silent) setLoading(false)
   }
 
   useEffect(() => {
@@ -664,21 +745,16 @@ function ActivationScopeCellInner({
     setSavingKey(key)
     setFeedback('')
     setError('')
-    try {
-      const res = await apiFetch('/api/activations/set', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ resourceKind: kind, resourceId, ...payload }),
-      })
-      const body = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; effective?: ResourceActivationDetail['effective'] }
-      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
-      if (body.effective) {
-        setDisplaySummary(body.effective.summary)
-        setDetail((prev) => (prev ? { ...prev, effective: body.effective! } : prev))
+    const result = await postResourceActivation(kind, resourceId, payload)
+    if (result.ok) {
+      if (result.effective) {
+        const eff = result.effective
+        setDisplaySummary(eff.summary)
+        setDetail((prev) => (prev ? { ...prev, effective: eff } : prev))
       }
       const nextFeedback = opts?.feedbackLabel || '已更新'
       setFeedback(nextFeedback)
-      if (kind === 'plugin' && body.effective?.enabled) {
+      if (kind === 'plugin' && result.effective?.enabled) {
         emitAppEvent('biu:enable-page-block-plugin', { plugin: resourceId })
       }
       emitAppEvent('fsdb:change')
@@ -694,11 +770,10 @@ function ActivationScopeCellInner({
           setFeedback('')
         }, 1800)
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setSavingKey(null)
+    } else {
+      setError(result.error)
     }
+    setSavingKey(null)
   }
 
   const filteredAgents = useMemo(() => {
@@ -733,7 +808,7 @@ function ActivationScopeCellInner({
       <button
         type="button"
         className="fsdb-action-btn fsdb-action-split-caret"
-        style={tone ? { ['--biu-tag' as string]: tone } : undefined}
+        style={tone ? ({ '--biu-tag': tone } as CSSProperties) : undefined}
         aria-label="配置启用范围"
         aria-haspopup="dialog"
         aria-expanded={open}

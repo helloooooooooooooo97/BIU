@@ -92,6 +92,45 @@ export function parseAccessRequestNotice(value: unknown): AccessRequestNoticePay
   }
 }
 
+async function postNoticeAccessDecision(
+  requestId: string,
+  decision: 'approve' | 'reject',
+  role: 'viewer' | 'commenter' | 'editor' | 'manager',
+): Promise<
+  | {
+      ok: true
+      request?: {
+        status?: 'approved' | 'rejected'
+        grantedRole?: 'viewer' | 'commenter' | 'editor' | 'manager'
+        handledByName?: string
+      }
+    }
+  | { ok: false; error: string }
+> {
+  try {
+    const res = await apiFetch(`/api/account/access-requests/${encodeURIComponent(requestId)}/decide`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        decision,
+        ...(decision === 'approve' ? { grantedRole: role } : {}),
+      }),
+    })
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string
+      request?: {
+        status?: 'approved' | 'rejected'
+        grantedRole?: 'viewer' | 'commenter' | 'editor' | 'manager'
+        handledByName?: string
+      }
+    }
+    if (!res.ok) return { ok: false, error: data.error || '审批失败' }
+    return { ok: true, request: data.request }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '审批失败' }
+  }
+}
+
 function AccessRequestNoticeCard({ payload }: { payload: AccessRequestNoticePayload }) {
   const [role, setRole] = useState<'viewer' | 'commenter' | 'editor' | 'manager'>(payload.requestedRole)
   const [status, setStatus] = useState(payload.status)
@@ -106,34 +145,17 @@ function AccessRequestNoticeCard({ payload }: { payload: AccessRequestNoticePayl
     if (busy) return
     setBusy(true)
     setError('')
-    try {
-      const res = await apiFetch(`/api/account/access-requests/${encodeURIComponent(payload.requestId)}/decide`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          decision,
-          ...(decision === 'approve' ? { grantedRole: role } : {}),
-        }),
-      })
-      const data = (await res.json().catch(() => ({}))) as {
-        error?: string
-        request?: {
-          status?: 'approved' | 'rejected'
-          grantedRole?: 'viewer' | 'commenter' | 'editor' | 'manager'
-          handledByName?: string
-        }
-      }
-      if (!res.ok) throw new Error(data.error || '审批失败')
-      setStatus(data.request?.status ?? (decision === 'approve' ? 'approved' : 'rejected'))
-      if (data.request?.grantedRole) setGrantedRole(data.request.grantedRole)
-      if (data.request?.handledByName) setHandledByName(data.request.handledByName)
+    const result = await postNoticeAccessDecision(payload.requestId, decision, role)
+    if (result.ok) {
+      setStatus(result.request?.status ?? (decision === 'approve' ? 'approved' : 'rejected'))
+      if (result.request?.grantedRole) setGrantedRole(result.request.grantedRole)
+      if (result.request?.handledByName) setHandledByName(result.request.handledByName)
       emitAppEvent('fsdb:change')
       emitAppEvent('biu:notices-change')
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '审批失败')
-    } finally {
-      setBusy(false)
+    } else {
+      setError(result.error)
     }
+    setBusy(false)
   }
 
   return (

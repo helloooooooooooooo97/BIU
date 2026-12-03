@@ -1241,11 +1241,13 @@ export function useSessionViewValue<S>(
 ): S {
   const source = typeof sourceOrHook === 'function' ? sourceOrHook.source : sourceOrHook
   const subscribe = source?.subscribe ?? NOOP_SESSION_VIEW_SUBSCRIBE
-  return useSyncExternalStore(
-    subscribe,
-    () => (source ? sel(source.get()) : sel(EMPTY_SESSION_VIEW_STATE)),
-    () => (source ? sel(source.get()) : sel(EMPTY_SESSION_VIEW_STATE)),
-  )
+  const getSnapshot = () =>
+    source
+      ? sel(source.get())
+      : typeof sourceOrHook === 'function'
+        ? sourceOrHook(sel)
+        : sel(EMPTY_SESSION_VIEW_STATE)
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
 export const name = 'session-view'

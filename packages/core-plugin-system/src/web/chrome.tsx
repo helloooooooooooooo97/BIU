@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react'
 import { ArrowTopRightOnSquareIcon } from '@heroicons/react/16/solid'
 import { ActivationScopeCell } from '@biu/biu-ui/activation-scope-cell'
 import { actionTone } from '@biu/biu-ui/tag-chip'
@@ -92,7 +93,7 @@ function PluginActivationAction({ action, record, busy, renderDefault }: FsActio
           <button
             type="button"
             className="fsdb-action-btn"
-            style={{ ['--biu-tag' as string]: actionTone('start') }}
+            style={{ '--biu-tag': actionTone('start') } as CSSProperties}
             disabled={busy}
             data-testid={`plugin-open-tab-${String(record.id ?? '')}`}
             onClick={(event) => {

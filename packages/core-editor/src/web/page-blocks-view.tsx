@@ -87,14 +87,16 @@ export function PageBlockStage({
     return parsed
   })
   const dataRef = useRef(data)
-  dataRef.current = data
+  const onChangeRef = useRef(onChange)
+  useEffect(() => {
+    dataRef.current = data
+    onChangeRef.current = onChange
+  }, [data, onChange])
   useEffect(() => {
     const parsed = parsePageBlockRowData(source)
     if (recordTitle) parsed.title = recordTitle
     setData((prev) => (blockDataUnchanged(prev, parsed) ? prev : parsed))
   }, [packed, recordTitle])
-  const onChangeRef = useRef(onChange)
-  onChangeRef.current = onChange
   const rowId = String(row.id)
   const writeQ = useRef(Promise.resolve())
   const update = useCallback((patch: Record<string, unknown>, opts?: { replace?: boolean }) => {

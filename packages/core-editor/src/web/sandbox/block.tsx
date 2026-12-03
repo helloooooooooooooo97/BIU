@@ -48,6 +48,22 @@ function legacySource(data: Record<string, unknown>) {
   return ''
 }
 
+async function readSandboxJsonFile(
+  current: string,
+  dataEtagRef: { current: string },
+): Promise<unknown> {
+  if (!current) return null
+  if ((isFreshSandboxAsset(current) || isAbsentSandboxAsset(current)) && !dataEtagRef.current) return null
+  try {
+    const loaded = await loadTextAsset(current, 'null', { createOnMiss: false })
+    dataEtagRef.current = loaded.etag
+    if (!loaded.text.trim() || loaded.text.trim() === 'null') return null
+    return JSON.parse(loaded.text) as unknown
+  } catch {
+    return null
+  }
+}
+
 function useSandboxSource(
   data: Record<string, unknown>,
   update: (patch: Record<string, unknown>) => void,
@@ -64,9 +80,11 @@ function useSandboxSource(
   const fileRef = useRef(file)
   const dataFileRef = useRef(dataFile)
   const quietUntil = useRef(0)
-  sourceRef.current = source
-  fileRef.current = file
-  dataFileRef.current = dataFile
+  useEffect(() => {
+    sourceRef.current = source
+    fileRef.current = file
+    dataFileRef.current = dataFile
+  }, [source, file, dataFile])
   useEffect(() => {
     const moduleOk = sandboxModuleFile(file)
     if (file && dataFile && moduleOk) return
@@ -132,19 +150,7 @@ function useSandboxSource(
       etagRef.current = etag
     })
   }
-  const readData = async () => {
-    const current = dataFileRef.current
-    if (!current) return null
-    if ((isFreshSandboxAsset(current) || isAbsentSandboxAsset(current)) && !dataEtagRef.current) return null
-    try {
-      const loaded = await loadTextAsset(current, 'null', { createOnMiss: false })
-      dataEtagRef.current = loaded.etag
-      if (!loaded.text.trim() || loaded.text.trim() === 'null') return null
-      return JSON.parse(loaded.text) as unknown
-    } catch {
-      return null
-    }
-  }
+  const readData = async () => readSandboxJsonFile(dataFileRef.current, dataEtagRef)
   const writeData = async (value: unknown) => {
     const current = dataFileRef.current
     if (!current) return
@@ -177,6 +183,66 @@ function isPickModeActive() {
   return document.documentElement.classList.contains('pick-mode') || document.documentElement.hasAttribute('data-pick-mode')
 }
 
+function mountSandboxPreviewWithPick(
+  root: ShadowRoot,
+  source: string,
+  io: {
+    read: () => Promise<unknown>
+    write: (value: unknown) => Promise<void>
+    record: () => { path: string; collection: string; id: string }
+    patch: (values: unknown) => Promise<unknown>
+  },
+  onStampRef: { current?: (root: ShadowRoot) => void },
+): { error: string; cleanup: () => void } {
+  let mo: MutationObserver | undefined
+  let rafId = 0
+  let stopPickMode: (() => void) | undefined
+  const scheduleStamp = () => {
+    if (rafId) return
+    rafId = requestAnimationFrame(() => {
+      rafId = 0
+      if (isPickModeActive()) onStampRef.current?.(root)
+    })
+  }
+  const syncPickObserver = (active: boolean) => {
+    const target = root.querySelector('[data-sandbox-root]')
+    if (!active || !target || !onStampRef.current) {
+      if (rafId) {
+        cancelAnimationFrame(rafId)
+        rafId = 0
+      }
+      mo?.disconnect()
+      mo = undefined
+      return
+    }
+    onStampRef.current(root)
+    if (!mo) {
+      mo = new MutationObserver(() => scheduleStamp())
+      mo.observe(target, { childList: true, subtree: true })
+    }
+  }
+  let error = ''
+  try {
+    mountSandbox(root, source, io)
+    syncPickObserver(isPickModeActive())
+    stopPickMode = onAppEvent('biu:pick-mode', (detail) => {
+      const picking = Boolean((detail as { picking?: boolean } | undefined)?.picking ?? isPickModeActive())
+      syncPickObserver(picking)
+    })
+  } catch (err) {
+    error = err instanceof Error ? err.message : String(err)
+  }
+  return {
+    error,
+    cleanup: () => {
+      stopPickMode?.()
+      if (rafId) cancelAnimationFrame(rafId)
+      mo?.disconnect()
+      unmountSandbox(root)
+    },
+  }
+}
+
 function SandboxPreview({
   source,
   onStamp,
@@ -194,56 +260,22 @@ function SandboxPreview({
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const onStampRef = useRef(onStamp)
-  onStampRef.current = onStamp
+  useEffect(() => {
+    onStampRef.current = onStamp
+  }, [onStamp])
   const [error, setError] = useState('')
   useLayoutEffect(() => {
     const host = hostRef.current
     if (!host) return
     const root = host.shadowRoot ?? host.attachShadow({ mode: 'open' })
-    let mo: MutationObserver | undefined
-    let rafId = 0
-    let stopPickMode: (() => void) | undefined
-    const scheduleStamp = () => {
-      if (rafId) return
-      rafId = requestAnimationFrame(() => {
-        rafId = 0
-        if (isPickModeActive()) onStampRef.current?.(root)
-      })
-    }
-    const syncPickObserver = (active: boolean) => {
-      const target = root.querySelector('[data-sandbox-root]')
-      if (!active || !target || !onStampRef.current) {
-        if (rafId) {
-          cancelAnimationFrame(rafId)
-          rafId = 0
-        }
-        mo?.disconnect()
-        mo = undefined
-        return
-      }
-      onStampRef.current(root)
-      if (!mo) {
-        mo = new MutationObserver(() => scheduleStamp())
-        mo.observe(target, { childList: true, subtree: true })
-      }
-    }
-    try {
-      mountSandbox(root, source, { read: readData, write: writeData, record, patch: patchData })
-      setError('')
-      syncPickObserver(isPickModeActive())
-      stopPickMode = onAppEvent('biu:pick-mode', (detail) => {
-        const picking = Boolean((detail as { picking?: boolean } | undefined)?.picking ?? isPickModeActive())
-        syncPickObserver(picking)
-      })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    }
-    return () => {
-      stopPickMode?.()
-      if (rafId) cancelAnimationFrame(rafId)
-      mo?.disconnect()
-      unmountSandbox(root)
-    }
+    const mounted = mountSandboxPreviewWithPick(
+      root,
+      source,
+      { read: readData, write: writeData, record, patch: patchData },
+      onStampRef,
+    )
+    setError(mounted.error)
+    return mounted.cleanup
   }, [source])
   return (
     <>
@@ -373,8 +405,10 @@ function HeightGrip({
   onHeight: (height: number) => void
 }) {
   const onHeightRef = useRef(onHeight)
-  onHeightRef.current = onHeight
   const cleanupRef = useRef<(() => void) | null>(null)
+  useEffect(() => {
+    onHeightRef.current = onHeight
+  }, [onHeight])
   useEffect(() => () => cleanupRef.current?.(), [])
   return (
     <button
@@ -541,7 +575,9 @@ export function SandboxCard({ data, update, writable, selected: nodeSelected }: 
     record: live.record,
     patch: live.patchData,
   })
-  ioRef.current = { read: live.readData, write: live.writeData, record: live.record, patch: live.patchData }
+  useEffect(() => {
+    ioRef.current = { read: live.readData, write: live.writeData, record: live.record, patch: live.patchData }
+  }, [live.readData, live.writeData, live.record, live.patchData])
   const width = data.width
   const height = data.height == null || data.height === '' ? SANDBOX_DEFAULT_HEIGHT : data.height
   const fill = sandboxLooksFillLayout(source)

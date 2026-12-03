@@ -87,7 +87,9 @@ export function useCordisEvent<TArgs extends unknown[] = unknown[]>(
 ) {
   const ctx = useContext(CordisReactContext)
   const handlerRef = useRef(handler)
-  handlerRef.current = handler
+  useEffect(() => {
+    handlerRef.current = handler
+  }, [handler])
 
   useEffect(() => {
     if (!ctx) return

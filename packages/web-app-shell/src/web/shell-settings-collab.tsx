@@ -54,13 +54,13 @@ function SettingsSelect<T extends string>({
   onChange: (next: T) => void
 }) {
   const [open, setOpen] = useState(false)
-  const triggerRef = useRef<HTMLButtonElement>(null)
+  const [triggerEl, setTriggerEl] = useState<HTMLButtonElement | null>(null)
   const selected = options.find((item) => item.value === value) ?? options[0]
 
   return (
     <>
       <button
-        ref={triggerRef}
+        ref={setTriggerEl}
         type="button"
         role="combobox"
         aria-label={ariaLabel}
@@ -75,7 +75,7 @@ function SettingsSelect<T extends string>({
       </button>
       {open ? (
         <AnchorMenu
-          anchor={triggerRef.current}
+          anchor={triggerEl}
           onClose={() => setOpen(false)}
           className="settings-select-menu"
           role="listbox"
@@ -124,6 +124,26 @@ const INVITE_ROLE_OPTIONS: ReadonlyArray<SettingsSelectOption<'viewer' | 'member
 ]
 
 
+async function fetchCollabWorkspaces(token: string): Promise<
+  | { ok: true; rows: CollabWorkspace[]; nextWorkspaceId: string; nextWorkspaceName: string }
+  | { ok: false; authFailure: boolean; error: string }
+> {
+  try {
+    const listed = (await accountFetch(token, '/api/account/workspaces')) as { workspaces?: CollabWorkspace[] }
+    const active = (await accountFetch(token, '/api/account/active')) as { workspaceId?: string }
+    const rows = listed.workspaces ?? []
+    const nextWorkspaceId = String(active.workspaceId || rows[0]?.id || '')
+    const nextWorkspaceName = rows.find((row) => row.id === nextWorkspaceId)?.name ?? ''
+    return { ok: true, rows, nextWorkspaceId, nextWorkspaceName }
+  } catch (err) {
+    return {
+      ok: false,
+      authFailure: isAuthFailure(err),
+      error: err instanceof Error ? err.message : '无法读取账号',
+    }
+  }
+}
+
 export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace' | 'members' }) {
   const [token, setToken] = useState(() => readStorageString(ACCOUNT_KEY) ?? '')
   const [workspaces, setWorkspaces] = useState<CollabWorkspace[]>([])
@@ -167,24 +187,19 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
       return
     }
     let gone = false
-    void (async () => {
-      try {
-        const listed = (await accountFetch(token, '/api/account/workspaces')) as { workspaces?: CollabWorkspace[] }
-        const active = (await accountFetch(token, '/api/account/active')) as { workspaceId?: string }
-        if (gone) return
-        const rows = listed.workspaces ?? []
-        const nextWorkspaceId = String(active.workspaceId || rows[0]?.id || '')
-        setWorkspaces(rows)
-        setWorkspaceId(nextWorkspaceId)
-        setWorkspaceName(rows.find((row) => row.id === nextWorkspaceId)?.name ?? '')
+    void fetchCollabWorkspaces(token).then((result) => {
+      if (gone) return
+      if (result.ok) {
+        setWorkspaces(result.rows)
+        setWorkspaceId(result.nextWorkspaceId)
+        setWorkspaceName(result.nextWorkspaceName)
         setDeleteName('')
         setError('')
-      } catch (err) {
-        if (gone) return
-        if (isAuthFailure(err)) remember('')
-        setError(err instanceof Error ? err.message : '无法读取账号')
+      } else {
+        if (result.authFailure) remember('')
+        setError(result.error)
       }
-    })()
+    })
     return () => {
       gone = true
     }
@@ -779,6 +794,63 @@ function defaultClientWorkspacePolicy(): WorkspacePermissionPolicyState {
   }
 }
 
+async function fetchWorkspacePermissionsData(token: string): Promise<
+  | {
+      ok: true
+      activeId: string
+      workspaceName: string
+      workspaceLocation: 'device' | 'cloud'
+      policy?: WorkspacePermissionPolicyState
+      canEdit: boolean
+    }
+  | { ok: false; error: string }
+> {
+  try {
+    const [listed, active] = await Promise.all([
+      accountFetch(token, '/api/account/workspaces') as Promise<{ workspaces?: CollabWorkspace[] }>,
+      accountFetch(token, '/api/account/active') as Promise<{ workspaceId?: string }>,
+    ])
+    const rows = listed.workspaces ?? []
+    const activeId = String(active.workspaceId || rows[0]?.id || '')
+    const current = rows.find((item) => item.id === activeId)
+    const workspaceName = current?.name ?? ''
+    const workspaceLocation: 'device' | 'cloud' = current?.location === 'cloud' ? 'cloud' : 'device'
+    if (!activeId) {
+      return { ok: true, activeId: '', workspaceName, workspaceLocation, canEdit: false }
+    }
+    const res = (await accountFetch(token, `/api/account/workspaces/${encodeURIComponent(activeId)}/permissions`)) as {
+      policy?: WorkspacePermissionPolicyState
+      canEdit?: boolean
+    }
+    return {
+      ok: true,
+      activeId,
+      workspaceName,
+      workspaceLocation,
+      policy: res.policy,
+      canEdit: Boolean(res.canEdit),
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '读取空间权限设置失败' }
+  }
+}
+
+async function patchWorkspacePermissionsData(
+  token: string,
+  workspaceId: string,
+  patch: Record<string, unknown>,
+): Promise<{ ok: true; policy?: WorkspacePermissionPolicyState } | { ok: false; error: string }> {
+  try {
+    const res = (await accountFetch(token, `/api/account/workspaces/${encodeURIComponent(workspaceId)}/permissions`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    })) as { policy?: WorkspacePermissionPolicyState; canEdit?: boolean }
+    return { ok: true, policy: res.policy }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '更新权限设置失败' }
+  }
+}
+
 export function ShellSettingsPermissions() {
   const [token] = useState(() => readStorageString(ACCOUNT_KEY) ?? '')
   const [workspaceId, setWorkspaceId] = useState('')
@@ -798,38 +870,20 @@ export function ShellSettingsPermissions() {
     }
     let gone = false
     setLoading(true)
-    void (async () => {
-      try {
-        const [listed, active] = await Promise.all([
-          accountFetch(token, '/api/account/workspaces') as Promise<{ workspaces?: CollabWorkspace[] }>,
-          accountFetch(token, '/api/account/active') as Promise<{ workspaceId?: string }>,
-        ])
-        if (gone) return
-        const rows = listed.workspaces ?? []
-        const activeId = String(active.workspaceId || rows[0]?.id || '')
-        const current = rows.find((item) => item.id === activeId)
-        setWorkspaceId(activeId)
-        setWorkspaceName(current?.name ?? '')
-        const loc = current?.location === 'cloud' ? 'cloud' : 'device'
-        setWorkspaceLocation(loc)
-        if (!activeId) {
-          setLoading(false)
-          return
-        }
-        const res = (await accountFetch(token, `/api/account/workspaces/${encodeURIComponent(activeId)}/permissions`)) as {
-          policy?: WorkspacePermissionPolicyState
-          canEdit?: boolean
-        }
-        if (gone) return
-        if (res.policy) setPolicy(res.policy)
-        setCanEdit(Boolean(res.canEdit))
+    void fetchWorkspacePermissionsData(token).then((result) => {
+      if (gone) return
+      if (result.ok) {
+        setWorkspaceId(result.activeId)
+        setWorkspaceName(result.workspaceName)
+        setWorkspaceLocation(result.workspaceLocation)
+        if (result.policy) setPolicy(result.policy)
+        setCanEdit(result.canEdit)
         setError('')
-      } catch (err) {
-        if (!gone) setError(err instanceof Error ? err.message : '读取空间权限设置失败')
-      } finally {
-        if (!gone) setLoading(false)
+      } else {
+        setError(result.error)
       }
-    })()
+      setLoading(false)
+    })
     return () => {
       gone = true
     }
@@ -840,18 +894,14 @@ export function ShellSettingsPermissions() {
     setSaving(true)
     setError('')
     setNotice('')
-    try {
-      const res = (await accountFetch(token, `/api/account/workspaces/${encodeURIComponent(workspaceId)}/permissions`, {
-        method: 'PATCH',
-        body: JSON.stringify(patch),
-      })) as { policy?: WorkspacePermissionPolicyState; canEdit?: boolean }
-      if (res.policy) setPolicy(res.policy)
+    const result = await patchWorkspacePermissionsData(token, workspaceId, patch)
+    if (result.ok) {
+      if (result.policy) setPolicy(result.policy)
       setNotice(message)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '更新权限设置失败')
-    } finally {
-      setSaving(false)
+    } else {
+      setError(result.error)
     }
+    setSaving(false)
   }
 
   const renderSwitch = (

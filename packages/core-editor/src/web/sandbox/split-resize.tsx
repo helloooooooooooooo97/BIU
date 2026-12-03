@@ -12,7 +12,9 @@ export function SplitResize({
 }) {
   const drag = useRef<{ x: number; w: number } | null>(null)
   const onWidthRef = useRef(onWidth)
-  onWidthRef.current = onWidth
+  useEffect(() => {
+    onWidthRef.current = onWidth
+  }, [onWidth])
   useEffect(() => {
     const move = (event: PointerEvent) => {
       const start = drag.current

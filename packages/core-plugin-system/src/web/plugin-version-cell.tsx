@@ -118,6 +118,95 @@ function formatTime(ts: number) {
   }
 }
 
+async function fetchPluginVersionsData(
+  pluginId: string,
+): Promise<{ ok: true; data: PluginVersionsResponse } | { ok: false; error: string }> {
+  try {
+    const res = await apiFetch(`/api/plugin-store/${encodeURIComponent(pluginId)}/versions`)
+    const body = (await res.json().catch(() => ({}))) as PluginVersionsResponse & { error?: string }
+    if (!res.ok) return { ok: false, error: body.error || `HTTP ${res.status}` }
+    return { ok: true, data: body }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function postPluginVersionAction(
+  url: string,
+  payload?: Record<string, unknown>,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const res = await apiFetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload ?? {}),
+    })
+    const body = (await res.json().catch(() => ({}))) as { error?: string }
+    if (!res.ok) return { ok: false, error: body.error || `HTTP ${res.status}` }
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function uploadPluginVersionZipFile(
+  pluginId: string,
+  file: File,
+): Promise<{ ok: true; versionLabel?: string } | { ok: false; error: string }> {
+  try {
+    const base64 = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => {
+        const str = String(reader.result ?? '')
+        const comma = str.indexOf(',')
+        resolve(comma >= 0 ? str.slice(comma + 1) : str)
+      }
+      reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'))
+      reader.readAsDataURL(file)
+    })
+    const res = await apiFetch('/api/plugin-store/upload-zip', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ base64, pluginId }),
+    })
+    const body = (await res.json().catch(() => ({}))) as { versionLabel?: string; error?: string }
+    if (!res.ok) return { ok: false, error: body.error || `HTTP ${res.status}` }
+    return { ok: true, versionLabel: body.versionLabel }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function downloadPluginReleaseZip(
+  pluginId: string,
+  release: ReleaseDto,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const res = await apiFetch(
+      `/api/plugin-store/${encodeURIComponent(pluginId)}/download?v=${encodeURIComponent(release.codeHash)}`,
+    )
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string }
+      return { ok: false, error: body.error || `HTTP ${res.status}` }
+    }
+    const blob = await res.blob()
+    const objectUrl = URL.createObjectURL(blob)
+    try {
+      const a = document.createElement('a')
+      a.href = objectUrl
+      a.download = `${pluginId}-${release.label}-${release.codeHash}.zip`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+    } finally {
+      URL.revokeObjectURL(objectUrl)
+    }
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
 export function PluginVersionCell({ value, record }: FsCellProps) {
   ensureStyle()
   const pluginId = String(record?.id ?? '').trim()
@@ -148,17 +237,14 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
     if (!pluginId) return
     setLoading(true)
     setError('')
-    try {
-      const res = await apiFetch(`/api/plugin-store/${encodeURIComponent(pluginId)}/versions`)
-      const body = (await res.json().catch(() => ({}))) as PluginVersionsResponse & { error?: string }
-      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
-      setData(body)
-      if (body.releases.length === 0 && body.sources.length > 0) setTab('sources')
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setLoading(false)
+    const result = await fetchPluginVersionsData(pluginId)
+    if (result.ok) {
+      setData(result.data)
+      if (result.data.releases.length === 0 && result.data.sources.length > 0) setTab('sources')
+    } else {
+      setError(result.error)
     }
+    setLoading(false)
   }
 
   useEffect(() => {
@@ -191,21 +277,14 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
     setBusyKey(key)
     setError('')
     setNotice('')
-    try {
-      const res = await apiFetch(url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload ?? {}),
-      })
-      const body = (await res.json().catch(() => ({}))) as { error?: string }
-      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
+    const result = await postPluginVersionAction(url, payload)
+    if (result.ok) {
       if (okMsg) setNotice(okMsg)
       await loadVersions()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyKey('')
+    } else {
+      setError(result.error)
     }
+    setBusyKey('')
   }
 
   const uploadZip = async (file: File | undefined) => {
@@ -213,63 +292,24 @@ export function PluginVersionCell({ value, record }: FsCellProps) {
     setBusyKey('upload-zip')
     setError('')
     setNotice('')
-    try {
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onload = () => {
-          const str = String(reader.result ?? '')
-          const comma = str.indexOf(',')
-          resolve(comma >= 0 ? str.slice(comma + 1) : str)
-        }
-        reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'))
-        reader.readAsDataURL(file)
-      })
-      const res = await apiFetch('/api/plugin-store/upload-zip', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ base64, pluginId }),
-      })
-      const body = (await res.json().catch(() => ({}))) as { versionLabel?: string; error?: string }
-      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
-      setNotice(`已上传导入 ${body.versionLabel || ''}`)
+    const result = await uploadPluginVersionZipFile(pluginId, file)
+    if (result.ok) {
+      setNotice(`已上传导入 ${result.versionLabel || ''}`)
       await loadVersions()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyKey('')
-      if (uploadInputRef.current) uploadInputRef.current.value = ''
+    } else {
+      setError(result.error)
     }
+    setBusyKey('')
+    if (uploadInputRef.current) uploadInputRef.current.value = ''
   }
 
   const downloadVersion = async (release: ReleaseDto) => {
     const key = `dl:${release.codeHash}`
     setBusyKey(key)
     setError('')
-    try {
-      const res = await apiFetch(
-        `/api/plugin-store/${encodeURIComponent(pluginId)}/download?v=${encodeURIComponent(release.codeHash)}`,
-      )
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string }
-        throw new Error(body.error || `HTTP ${res.status}`)
-      }
-      const blob = await res.blob()
-      const objectUrl = URL.createObjectURL(blob)
-      try {
-        const a = document.createElement('a')
-        a.href = objectUrl
-        a.download = `${pluginId}-${release.label}-${release.codeHash}.zip`
-        document.body.appendChild(a)
-        a.click()
-        a.remove()
-      } finally {
-        URL.revokeObjectURL(objectUrl)
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyKey('')
-    }
+    const result = await downloadPluginReleaseZip(pluginId, release)
+    if (!result.ok) setError(result.error)
+    setBusyKey('')
   }
 
   const trigger = (

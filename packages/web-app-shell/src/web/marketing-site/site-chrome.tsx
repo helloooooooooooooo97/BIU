@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { useReveal } from './use-reveal.ts'
 import { BRAND_PRINT_TILE, BrandMark, BrandPrint, useBrandConfig } from './brand-mark.tsx'
 import { Link, NavLink } from 'react-router-dom'
@@ -396,7 +396,7 @@ export function SiteChrome({ children, onLogin, onStart }: SiteChromeProps) {
         aria-hidden
         data-testid="site-print"
         ref={printRef}
-        style={{ ['--print-tile' as string]: `${BRAND_PRINT_TILE}px` }}
+        style={{ '--print-tile': `${BRAND_PRINT_TILE}px` } as CSSProperties}
       >
         <BrandPrint config={brand} tone="mono" layer="base" />
         <div className="site-print-spot" data-testid="site-print-spot">

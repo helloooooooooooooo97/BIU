@@ -118,6 +118,14 @@ const ICONS = {
   ),
 }
 
+function tableBtnClassName(opts: { on?: boolean; danger?: boolean; confirm?: boolean }): string | undefined {
+  const parts: string[] = []
+  if (opts.on) parts.push('is-on')
+  if (opts.danger) parts.push('is-danger')
+  if (opts.confirm) parts.push('is-confirm')
+  return parts.length > 0 ? parts.join(' ') : undefined
+}
+
 export function PageTableBar({ editor }: { editor: Editor }) {
   const [bgOpen, setBgOpen] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -161,9 +169,7 @@ export function PageTableBar({ editor }: { editor: Editor }) {
   }) => (
     <button
       type="button"
-      className={[opts.on ? 'is-on' : '', opts.danger ? 'is-danger' : '', opts.confirm ? 'is-confirm' : '']
-        .filter(Boolean)
-        .join(' ') || undefined}
+      className={tableBtnClassName(opts)}
       title={opts.label}
       aria-label={opts.label}
       data-testid={opts.testId}

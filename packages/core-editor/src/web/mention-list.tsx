@@ -26,7 +26,9 @@ export const MentionList = forwardRef(function MentionList(
   const activeRef = useRef(0)
   const listRef = useRef<HTMLDivElement>(null)
   const keyNav = useRef(false)
-  activeRef.current = active
+  useEffect(() => {
+    activeRef.current = active
+  }, [active])
 
   useEffect(() => {
     setActive(0)

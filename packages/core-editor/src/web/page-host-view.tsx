@@ -231,8 +231,8 @@ export function PageHostView({
 
   const liveRef = useRef(live)
   const recordListenersRef = useRef(new Set<() => void>())
-  liveRef.current = live
   useEffect(() => {
+    liveRef.current = live
     for (const fn of recordListenersRef.current) fn()
   }, [live])
   const subscribeRecord = useCallback((fn: () => void) => {
@@ -278,7 +278,7 @@ export function PageHostView({
         getLiveRecord,
         onToast: showToast,
         extra: {
-          page: () => ({ id: pageId, title: String(liveRef.current.title ?? record.title ?? '').trim() }),
+          page: () => ({ id: pageId, title: String(live.title ?? record.title ?? '').trim() }),
           blocks: () => blocks.map((item) => ({ ...item })),
           kinds: () => getBlockEditor()?.blocks().map((item) => ({ kind: item.kind, plugin: item.plugin, label: item.label })) ?? [],
           update: (id: string, patch: Record<string, unknown>) => writePageHostBlock(pageId, id, patch, path),
@@ -315,7 +315,9 @@ export function PageHostView({
   useScopedSandboxStyles(previewRef, showPreview)
 
   const envRef = useRef({ Block, Field, biu })
-  envRef.current = { Block, Field, biu }
+  useEffect(() => {
+    envRef.current = { Block, Field, biu }
+  }, [Block, Field, biu])
 
   useLayoutEffect(() => {
     if (!showPreview) return

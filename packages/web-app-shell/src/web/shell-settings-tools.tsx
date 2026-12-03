@@ -190,6 +190,56 @@ function mcpSnippet(info: McpHostInfo) {
   return JSON.stringify({ mcpServers: { biu: { url: info.url, headers } } }, null, 2)
 }
 
+async function rotateMcpHostToken(
+  info: McpHostInfo,
+  allowedTools: string[],
+): Promise<{ ok: true; nextInfo: McpHostInfo; online: boolean } | { ok: false; error: string }> {
+  try {
+    if (info.online) {
+      const token = readAccountToken()
+      if (info.credentialId) {
+        const q = info.workspaceId ? `?workspaceId=${encodeURIComponent(info.workspaceId)}` : ''
+        await accountFetch(token, `/api/account/mcp/credentials/${encodeURIComponent(info.credentialId)}${q}`, { method: 'DELETE' })
+      }
+      const created = await accountFetch(token, '/api/account/mcp/credentials', {
+        method: 'POST',
+        body: JSON.stringify({ workspaceId: info.workspaceId, expiresInHours: 24 * 90, allowedTools }),
+      })
+      return {
+        ok: true,
+        online: true,
+        nextInfo: {
+          ...info,
+          token: String(created.token ?? ''),
+          credentialId: String(created.id ?? ''),
+        },
+      }
+    }
+    const res = await apiFetch('/api/mcp/rotate', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${info.token}` },
+    })
+    const data = (await res.json()) as McpHostInfo & { error?: string }
+    if (!res.ok) return { ok: false, error: data.error || '无法轮换 token' }
+    return {
+      ok: true,
+      online: false,
+      nextInfo: {
+        url: data.url,
+        localUrl: data.localUrl ?? info.localUrl,
+        bind: data.bind,
+        token: data.token,
+        tools: info.tools,
+        clients: data.clients,
+        note: info.note,
+        workspaceId: data.workspaceId ?? info.workspaceId,
+      },
+    }
+  } catch (err) {
+    return { ok: false, error: String(err instanceof Error ? err.message : err) }
+  }
+}
+
 export function ShellSettingsMcp(_props?: { onLeave?: () => void }) {
   const [info, setInfo] = useState<McpHostInfo | null>(null)
   const [error, setError] = useState('')
@@ -256,49 +306,18 @@ export function ShellSettingsMcp(_props?: { onLeave?: () => void }) {
     if (!info || rotating) return
     setConfirmRotate(false)
     setRotating(true)
-    try {
-      if (info.online) {
-        const token = readAccountToken()
-        if (info.credentialId) {
-          const q = info.workspaceId ? `?workspaceId=${encodeURIComponent(info.workspaceId)}` : ''
-          await accountFetch(token, `/api/account/mcp/credentials/${encodeURIComponent(info.credentialId)}${q}`, { method: 'DELETE' })
-        }
-        const created = await accountFetch(token, '/api/account/mcp/credentials', {
-          method: 'POST',
-          body: JSON.stringify({ workspaceId: info.workspaceId, expiresInHours: 24 * 90, allowedTools }),
-        })
-        setInfo({
-          ...info,
-          token: String(created.token ?? ''),
-          credentialId: String(created.id ?? ''),
-        })
+    const result = await rotateMcpHostToken(info, allowedTools)
+    if (result.ok) {
+      setInfo(result.nextInfo)
+      if (result.online) {
         setReveal(true)
         loadCredentialData(String(info.workspaceId ?? ''))
-        setError('')
-        return
       }
-      const res = await apiFetch('/api/mcp/rotate', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${info.token}` },
-      })
-      const data = (await res.json()) as McpHostInfo & { error?: string }
-      if (!res.ok) throw new Error(data.error || '无法轮换 token')
-      setInfo({
-        url: data.url,
-        localUrl: data.localUrl ?? info.localUrl,
-        bind: data.bind,
-        token: data.token,
-        tools: info.tools,
-        clients: data.clients,
-        note: info.note,
-        workspaceId: data.workspaceId ?? info.workspaceId,
-      })
       setError('')
-    } catch (err) {
-      setError(String(err instanceof Error ? err.message : err))
-    } finally {
-      setRotating(false)
+    } else {
+      setError(result.error)
     }
+    setRotating(false)
   }
 
   const tokenShown = info ? (reveal ? info.token : '•'.repeat(Math.min(28, info.token.length))) : ''

@@ -68,31 +68,38 @@ export function timeBucketForTimestamp(ts?: number, now = Date.now()): TimeBucke
 type WidenPref<V> = V extends boolean ? boolean : V extends string ? string : V
 type WidenedPrefs<T extends Record<string, string | boolean>> = { [K in keyof T]: WidenPref<T[K]> }
 
+function readInitialSidebarPrefs<T extends Record<string, string | boolean>>(
+  storageKey: string,
+  defaults: T,
+): WidenedPrefs<T> {
+  try {
+    const raw = readStorageString(storageKey)
+    if (!raw) return defaults as WidenedPrefs<T>
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object') return defaults as WidenedPrefs<T>
+    const merged = { ...(defaults as WidenedPrefs<T>) }
+    for (const key of Object.keys(defaults) as Array<keyof T>) {
+      const val = parsed[key as string]
+      if (typeof val === typeof defaults[key]) {
+        merged[key] = val as WidenedPrefs<T>[keyof T]
+      }
+    }
+    return merged
+  } catch {
+    return defaults as WidenedPrefs<T>
+  }
+}
+
 export function useSidebarViewPrefs<T extends Record<string, string | boolean>>(
   storageKey: string,
   defaults: T,
 ): [WidenedPrefs<T>, (patch: Partial<WidenedPrefs<T>>) => void, () => void] {
   const defaultsRef = useRef<WidenedPrefs<T>>(defaults as WidenedPrefs<T>)
-  defaultsRef.current = defaults as WidenedPrefs<T>
+  useEffect(() => {
+    defaultsRef.current = defaults as WidenedPrefs<T>
+  }, [defaults])
 
-  const [prefs, setPrefs] = useState<WidenedPrefs<T>>(() => {
-    try {
-      const raw = readStorageString(storageKey)
-      if (!raw) return defaults as WidenedPrefs<T>
-      const parsed = JSON.parse(raw) as Record<string, unknown>
-      if (!parsed || typeof parsed !== 'object') return defaults as WidenedPrefs<T>
-      const merged = { ...(defaults as WidenedPrefs<T>) }
-      for (const key of Object.keys(defaults) as Array<keyof T>) {
-        const val = parsed[key as string]
-        if (typeof val === typeof defaults[key]) {
-          merged[key] = val as WidenedPrefs<T>[keyof T]
-        }
-      }
-      return merged
-    } catch {
-      return defaults as WidenedPrefs<T>
-    }
-  })
+  const [prefs, setPrefs] = useState<WidenedPrefs<T>>(() => readInitialSidebarPrefs(storageKey, defaults))
 
   const patchPrefs = useCallback(
     (patch: Partial<WidenedPrefs<T>>) => {
@@ -196,7 +203,7 @@ export function SidebarFilterMenu({
   const [open, setOpen] = useState(false)
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
-  const btnRef = useRef<HTMLButtonElement>(null)
+  const [btnEl, setBtnEl] = useState<HTMLButtonElement | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
 
   const computedFilterActive =
@@ -214,7 +221,7 @@ export function SidebarFilterMenu({
     }
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
-      if (menuRef.current?.contains(target) || btnRef.current?.contains(target)) return
+      if (menuRef.current?.contains(target) || btnEl?.contains(target)) return
       setOpen(false)
     }
     const onKeyDown = (event: KeyboardEvent) => {
@@ -226,16 +233,15 @@ export function SidebarFilterMenu({
       document.removeEventListener('pointerdown', onPointerDown, true)
       window.removeEventListener('keydown', onKeyDown, true)
     }
-  }, [open])
+  }, [open, btnEl])
 
   useLayoutEffect(() => {
-    if (!open || !btnRef.current) {
+    if (!open || !btnEl) {
       setPos(null)
       return
     }
     const update = () => {
-      if (!btnRef.current) return
-      const rect = btnRef.current.getBoundingClientRect()
+      const rect = btnEl.getBoundingClientRect()
       const menuRect = menuRef.current?.getBoundingClientRect()
       const placed = computeFloatingPosition({
         anchor: {
@@ -263,7 +269,7 @@ export function SidebarFilterMenu({
       window.removeEventListener('resize', update)
       window.removeEventListener('scroll', update, true)
     }
-  }, [open, expandedId])
+  }, [open, expandedId, btnEl])
 
   const renderSelectSection = (row: SidebarFilterSelectRow, showDot = false) => {
     const isExpanded = expandedId === row.id
@@ -326,7 +332,7 @@ export function SidebarFilterMenu({
   return (
     <>
       <button
-        ref={btnRef}
+        ref={setBtnEl}
         type="button"
         data-testid={`${testId}-trigger`}
         data-active={hasNonDefaultView ? 'true' : 'false'}
@@ -360,7 +366,7 @@ export function SidebarFilterMenu({
                 position: 'fixed',
                 left: pos?.left ?? -9999,
                 top: pos?.top ?? -9999,
-                zIndex: overlayZ(240, btnRef.current),
+                zIndex: overlayZ(240, btnEl),
                 visibility: pos ? 'visible' : 'hidden',
               }}
               onClick={(event) => event.stopPropagation()}
@@ -455,7 +461,7 @@ export function SidebarFilterMenu({
                 </>
               ) : null}
             </div>,
-            overlayPortalRoot(btnRef.current) ?? document.body,
+            overlayPortalRoot(btnEl) ?? document.body,
           )
         : null}
     </>

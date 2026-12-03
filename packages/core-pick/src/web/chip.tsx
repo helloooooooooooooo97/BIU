@@ -24,7 +24,7 @@ import {
   PhotoIcon,
   PaperClipIcon,
 } from '@heroicons/react/16/solid'
-import { useState, type ComponentType } from 'react'
+import { useState, type ComponentType, type CSSProperties } from 'react'
 import { ensureTagChipStyle, HeadlessPopover, TagChipCloseMark, overlayZ, tagTone } from '@biu/biu-ui'
 import type { PickRef } from './types.ts'
 import { chipCaption, chipLabel } from './types.ts'
@@ -336,7 +336,7 @@ function PickChipData({ pick }: { pick: PickRef }) {
       aria-label={card.title}
       style={{ zIndex: overlayZ(500) }}
     >
-      <p className="pick-chip-data-head" style={{ ['--biu-tag' as string]: pickKindTone(pick.kind) }}>
+      <p className="pick-chip-data-head" style={{ '--biu-tag': pickKindTone(pick.kind) } as CSSProperties}>
         <PickKindGlyph kind={pick.kind} hint={pick.path || pick.id} type={pick.type} />
         <span>{card.kind}</span>
       </p>
@@ -394,7 +394,7 @@ export function PickChip({
       data-testid="user-pick-chip"
       data-pick-kind={pick.kind}
       title={pick.kind === 'file' && pick.path ? pick.path : `${pick.kind} · ${label}`}
-      style={{ ['--biu-tag' as string]: pickKindTone(pick.kind), cursor: inspect ? 'pointer' : undefined }}
+      style={{ '--biu-tag': pickKindTone(pick.kind), cursor: inspect ? 'pointer' : undefined } as CSSProperties}
       contentEditable={false}
       onMouseDown={(event) => {
         if (!inspect) return

@@ -8,6 +8,7 @@ import {
   Squares2X2Icon,
 } from '@heroicons/react/16/solid'
 import { useCallback, useEffect, useState } from 'react'
+import { useSessionViewValue, type BoundSessionViewHook } from '@biu/web-session-view'
 
 interface AgentMcpCapability {
   id: string
@@ -93,6 +94,45 @@ function ensureStyle() {
   if (style.textContent !== STYLE_CSS) style.textContent = STYLE_CSS
 }
 
+async function fetchAgentCapabilities(
+  sessionId: string,
+): Promise<{ ok: true; data: AgentCapabilitiesPayload } | { ok: false; error: string }> {
+  try {
+    const res = await apiFetch(`/api/activations/agent/${encodeURIComponent(sessionId)}`)
+    const body = (await res.json().catch(() => ({}))) as AgentCapabilitiesPayload & { error?: string }
+    if (!res.ok) return { ok: false, error: body.error || `HTTP ${res.status}` }
+    return { ok: true, data: body }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function postAgentCapabilityToggle(payload: {
+  resourceKind: 'mcp' | 'skill'
+  resourceId: string
+  agentId: string
+  enabled: boolean
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const res = await apiFetch('/api/activations/set', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        resourceKind: payload.resourceKind,
+        resourceId: payload.resourceId,
+        scopeKind: 'agent',
+        agentId: payload.agentId,
+        enabled: payload.enabled,
+      }),
+    })
+    const body = (await res.json().catch(() => ({}))) as { error?: string }
+    if (!res.ok) return { ok: false, error: body.error || `HTTP ${res.status}` }
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
 export function AgentCapabilitiesPanel({
   sessionId,
   active = true,
@@ -115,16 +155,10 @@ export function AgentCapabilitiesPanel({
     if (!sessionId) return
     setLoading(true)
     setError('')
-    try {
-      const res = await apiFetch(`/api/activations/agent/${encodeURIComponent(sessionId)}`)
-      const body = (await res.json().catch(() => ({}))) as AgentCapabilitiesPayload & { error?: string }
-      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
-      setData(body)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setLoading(false)
-    }
+    const result = await fetchAgentCapabilities(sessionId)
+    if (result.ok) setData(result.data)
+    else setError(result.error)
+    setLoading(false)
   }, [sessionId])
 
   useEffect(() => {
@@ -146,27 +180,19 @@ export function AgentCapabilitiesPanel({
     const key = `${resourceKind}:${resourceId}`
     setBusyKey(key)
     setError('')
-    try {
-      const res = await apiFetch('/api/activations/set', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          resourceKind,
-          resourceId,
-          scopeKind: 'agent',
-          agentId: sessionId,
-          enabled,
-        }),
-      })
-      const body = (await res.json().catch(() => ({}))) as { error?: string }
-      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
+    const result = await postAgentCapabilityToggle({
+      resourceKind,
+      resourceId,
+      agentId: sessionId,
+      enabled,
+    })
+    if (result.ok) {
       await load()
       emitAppEvent('fsdb:change')
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyKey('')
+    } else {
+      setError(result.error)
     }
+    setBusyKey('')
   }
 
   const activeMcpCount = (data?.mcps ?? []).filter((m) => m.active).length
@@ -332,7 +358,7 @@ export function AgentCapabilitiesPopover({
   useSessionView: <S>(sel: (state: { sessionId: string | null }) => S) => S
 }) {
   ensureStyle()
-  const sessionId = useSessionView((state) => state.sessionId)
+  const sessionId = useSessionViewValue(useSessionView as BoundSessionViewHook, (state) => state.sessionId)
   const [open, setOpen] = useState(false)
 
   if (!sessionId) return null

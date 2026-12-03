@@ -2,21 +2,55 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, 
 import { loadRecordLayouts, useActiveRecordLayout } from '@biu/core-file-system/record-layouts'
 import { hydrateRecordViewCatalog, useRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
 import { recordContentFallback } from '@biu/core-file-system/database-ui'
-import { HeadlessPopover } from '@biu/biu-ui'
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import type { SourceEditorHandle } from './source-editor.tsx'
 const SourceEditor = lazy(() => import('./source-editor.tsx').then((m) => ({ default: m.SourceEditor })))
 import { restorePageScroll } from './editor-scroll-pin.ts'
+import { EditorContent, useEditor } from '@tiptap/react'
+import type { Editor } from '@tiptap/core'
+import { EditorState, Selection } from '@tiptap/pm/state'
+import type { FsContentProps } from '@biu/type-file-system/ui'
+import {
+  isEditorDoc,
+  makeEditorContentPayload,
+  normalizeEditorDoc,
+  stableNodeJson,
+  type EditorDoc,
+} from '@biu/type-file-system/editor-doc'
+import { recordEditorExtensions } from './kit.ts'
+import { PageBlockHandle } from './page-block-handle.tsx'
+import { editorHostIsLive } from './editor-live.ts'
+import { FOCUS_RECORD_CONTENT, FOCUS_RECORD_TITLE, enterContentFromTitle, handleContentTitleNav, shouldLeaveContentForTitle, focusRecordTitleNear, isDocStartSelection, atFirstVisibleLine, type FocusRecordContentDetail } from './title-content-nav.ts'
+import { tryContentJump, contentJumpForRecord } from './content-jump.ts'
+import { CONTENT_JUMP_EVENT } from '@biu/type-file-system'
+import { bindEditorTextHost, getPick } from '@biu/core-pick/web'
+import { markdownLocusFromElement, markdownLocusFromSelection } from './markdown-locus.ts'
+import { isFindHotkey } from './find-bar.tsx'
+import { applyEditorFind } from './find-plugin.ts'
+import { applyStoredBlockIds, encodeBlankParagraphsForParse, markdownWithBlockIds, restoreBlankParagraphs, stripBlockIdStamps } from './block-id.ts'
+import { getLivePageEditor, setLivePageEditor } from './editor-live-instance.ts'
+import { PAGE_FIND_OPEN_EVENT, getPageFind, patchEditorCommentsUi, patchPageFind, usePageFind } from './editor-view-state.ts'
+import { collectDriftedCommentAnchors } from './comment-plugin.ts'
+import { useRecordComments } from './comment-store.ts'
+import { CommentInlinePopover, CommentPanel } from './comment-panel.tsx'
+import { InlineEditPopover, isInlineEditHotkey, type InlineEditTarget } from './inline-edit-popover.tsx'
+import { PageBlocksTable } from './page-blocks-table.tsx'
+import { isLastColorHotkey, readLastEditorColor } from './color-swatches.ts'
+import { isSendChatHotkey, pickFromEditor, pickFromLocus } from './editor-ask.ts'
+import {
+  Bubble,
+  PageHostShell,
+  RecordEditorFailed,
+  RecordEditorLoading,
+  TableBar,
+  asMarkdown,
+  collectionOf,
+  pageTextBubbleOpen,
+  recordTitle,
+} from './record-editor-chrome.tsx'
+import { useRecordEditorComments } from './use-record-editor-comments.ts'
 
-function scrollEditorPosIntoView(editor: Editor, pos: number) {
-  try {
-    const hit = editor.view.domAtPos(pos)
-    const el = hit.node instanceof Element ? hit.node : hit.node.parentElement
-    el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-  } catch {
-    /* ignore scroll failure */
-  }
-}
+export { pageTextBubbleOpen }
 
 function resolveSelectionPopoverCoords(editor: Editor, from: number, to: number): { top: number; left: number } {
   try {
@@ -30,73 +64,6 @@ function resolveSelectionPopoverCoords(editor: Editor, from: number, to: number)
     return { top: 120, left: 120 }
   }
 }
-
-function measurePosTopOffset(editor: Editor, pos: number, baseTop: number): number | null {
-  try {
-    const coords = editor.view.coordsAtPos(pos)
-    return Number.isFinite(coords.top) ? Math.max(0, Math.round(coords.top - baseTop)) : null
-  } catch {
-    return null
-  }
-}
-
-function collectCommentIdsAtElement(editor: Editor | null, target: HTMLElement | null, initialId: string): string[] {
-  const ids = [initialId]
-  if (!editor || editor.isDestroyed || !target) return ids
-  try {
-    const pos = editor.view.posAtDOM(target, 0)
-    for (const id of getCommentIdsAtPos(editor, pos)) {
-      if (!ids.includes(id)) ids.push(id)
-    }
-  } catch {
-    /* ignore pos lookup failure */
-  }
-  return ids
-}
-const PageHostView = lazy(() => import('./page-host-view.tsx').then((m) => ({ default: m.PageHostView })))
-import { ArrowPathIcon, ChatBubbleBottomCenterTextIcon, ChatBubbleLeftRightIcon, SparklesIcon } from '@heroicons/react/16/solid'
-import { EditorContent, useEditor } from '@tiptap/react'
-import { BubbleMenu } from '@tiptap/react/menus'
-import type { Editor } from '@tiptap/core'
-import { EditorState, NodeSelection, Selection } from '@tiptap/pm/state'
-import type { FsContentProps } from '@biu/type-file-system/ui'
-import {
-  isEditorDoc,
-  makeEditorContentPayload,
-  normalizeEditorDoc,
-  stableNodeJson,
-  type EditorDoc,
-} from '@biu/type-file-system/editor-doc'
-import { recordEditorExtensions } from './kit.ts'
-import { PageBlockHandle } from './page-block-handle.tsx'
-import { PageTableBar } from './editor-table-bar.tsx'
-import { editorHostIsLive } from './editor-live.ts'
-import { FOCUS_RECORD_CONTENT, FOCUS_RECORD_TITLE, enterContentFromTitle, handleContentTitleNav, shouldLeaveContentForTitle, focusRecordTitleNear, isDocStartSelection, atFirstVisibleLine, type FocusRecordContentDetail } from './title-content-nav.ts'
-import { tryContentJump, contentJumpForRecord } from './content-jump.ts'
-import { CONTENT_JUMP_EVENT } from '@biu/type-file-system'
-import { bindEditorTextHost, getPick, pickIdFromText, pickPreview, withPickLocus } from '@biu/core-pick/web'
-import { markdownLocusFromElement, markdownLocusFromRange, markdownLocusFromSelection } from './markdown-locus.ts'
-import { isFindHotkey } from './find-bar.tsx'
-import { applyEditorFind } from './find-plugin.ts'
-import { applyStoredBlockIds, encodeBlankParagraphsForParse, markdownWithBlockIds, restoreBlankParagraphs, stripBlockIdStamps } from './block-id.ts'
-import { getLivePageEditor, setLivePageEditor } from './editor-live-instance.ts'
-import { PAGE_FIND_OPEN_EVENT, getPageFind, patchEditorCommentsUi, patchPageFind, useEditorCommentsUi, usePageFind } from './editor-view-state.ts'
-import { captureCommentAnchor, resolveCommentAnchor } from './comment-anchor.ts'
-import { collectDriftedCommentAnchors, getCommentIdsAtPos, getCommentRange, setActiveEditorComment, setEditorComments, setEditorPendingSelection } from './comment-plugin.ts'
-import { sortCommentThreadsByPosition, useRecordComments, type CommentThread } from './comment-store.ts'
-import { CommentInlinePopover, CommentPanel, type InlineCommentPopoverTarget } from './comment-panel.tsx'
-import { InlineEditPopover, isInlineEditHotkey, type InlineEditTarget } from './inline-edit-popover.tsx'
-import { PageBlocksTable } from './page-blocks-table.tsx'
-import {
-  INK_TONES,
-  WASH_TONES,
-  isLastColorHotkey,
-  lastColorSwatch,
-  readLastEditorColor,
-  writeLastEditorColor,
-  type LastEditorColor,
-} from './color-swatches.ts'
-import { isSendChatHotkey, pickFromEditor, pickFromLocus } from './editor-ask.ts'
 
 const LOCAL_EDIT_MS = 600
 
@@ -163,19 +130,6 @@ function hydrateEditorContent(editor: Editor, rawMarkdown: string, structuredDoc
   hydrateEditorMarkdown(editor, rawMarkdown)
 }
 
-function asMarkdown(value: unknown) {
-  if (value == null) return ''
-  if (typeof value === 'string') return value
-  if (typeof value === 'object' && !Array.isArray(value) && typeof (value as { body?: unknown }).body === 'string') {
-    return String((value as { body: string }).body)
-  }
-  return String(value)
-}
-
-function recordTitle(record: { title?: unknown; name?: unknown; id?: unknown }) {
-  return String(record.title ?? record.name ?? '').trim()
-}
-
 function stampLiveEditor(
   root: HTMLElement | null,
   next: { path?: string; title?: string; line?: number; insert?: number },
@@ -190,321 +144,6 @@ function stampLiveEditor(
   if (next.insert != null) root.dataset.liveInsert = String(next.insert)
   else delete root.dataset.liveInsert
   root.dataset.liveAt = String(Date.now())
-}
-
-function holdSelection(event: MouseEvent) {
-  event.preventDefault()
-}
-
-function ColorMenus({
-  editor,
-  open,
-  onOpen,
-}: {
-  editor: Editor
-  open: 'text' | 'mark' | null
-  onOpen: (next: 'text' | 'mark' | null) => void
-}) {
-  const color = String(editor.getAttributes('textStyle').color ?? '')
-  const highlight = String(editor.getAttributes('highlight').color ?? '')
-
-  const applyColor = (next: LastEditorColor | null) => {
-    if (!next) {
-      editor.chain().focus().unsetColor().unsetHighlight().run()
-      onOpen(null)
-      return
-    }
-    writeLastEditorColor(next)
-    if (next.kind === 'text') editor.chain().focus().setColor(next.value).run()
-    else editor.chain().focus().setHighlight({ color: next.value }).run()
-    onOpen(null)
-  }
-
-  const last = readLastEditorColor()
-  const lastSwatch = lastColorSwatch(last)
-
-  const flyout = () => (
-      <div className="page-color-menu" role="menu" aria-label="颜色" onMouseDown={holdSelection}>
-        <div className="page-color-recent-h">
-          <span>上次使用颜色</span>
-          <span className="page-color-kbd">⌘+Shift+H</span>
-        </div>
-        <div className="page-color-recent">
-          {last ? (
-            <button
-              type="button"
-              role="menuitem"
-              aria-label="上次使用颜色"
-              data-testid="page-color-last"
-              className={last.kind === 'mark' ? 'page-color-wash' : undefined}
-              style={{ background: lastSwatch }}
-              onMouseDown={holdSelection}
-              onClick={() => applyColor(last)}
-            />
-          ) : null}
-        </div>
-        <div className="page-color-menu-h">Text Colorful</div>
-        <div className="page-color-grid">
-          <button
-            type="button"
-            role="menuitemradio"
-            className={!color ? 'page-color-none is-on' : 'page-color-none'}
-            aria-checked={!color}
-            aria-label="默认文字色"
-            data-testid="page-color-none"
-            onMouseDown={holdSelection}
-            onClick={() => {
-              editor.chain().focus().unsetColor().run()
-              onOpen(null)
-            }}
-          />
-          {INK_TONES.map((tone) => {
-            const on = color === tone.value
-            return (
-              <button
-                key={tone.id}
-                type="button"
-                role="menuitemradio"
-                className={on ? 'is-on' : undefined}
-                aria-checked={on}
-                aria-label={tone.label}
-                data-testid={`page-color-${tone.id}`}
-                style={{ color: tone.value }}
-                onMouseDown={holdSelection}
-                onClick={() => applyColor({ kind: 'text', value: tone.value })}
-              >
-                A
-              </button>
-            )
-          })}
-        </div>
-        <div className="page-color-menu-h">Background Colorful</div>
-        <div className="page-color-grid">
-          <button
-            type="button"
-            role="menuitemradio"
-            className={!highlight ? 'page-color-none is-on' : 'page-color-none'}
-            aria-checked={!highlight}
-            aria-label="无背景色"
-            data-testid="page-highlight-none"
-            onMouseDown={holdSelection}
-            onClick={() => {
-              editor.chain().focus().unsetHighlight().run()
-              onOpen(null)
-            }}
-          />
-          {WASH_TONES.map((tone) => {
-            const on = highlight === tone.value
-            return (
-              <button
-                key={tone.id}
-                type="button"
-                role="menuitemradio"
-                className={on ? 'page-color-wash is-on' : 'page-color-wash'}
-                aria-checked={on}
-                aria-label={tone.label}
-                data-testid={`page-highlight-${tone.id}`}
-                style={{ background: tone.swatch ?? tone.value }}
-                onMouseDown={holdSelection}
-                onClick={() => applyColor({ kind: 'mark', value: tone.value })}
-              />
-            )
-          })}
-        </div>
-      </div>
-    )
-
-  return (
-    <>
-      <HeadlessPopover
-        open={open === 'text'}
-        onOpenChange={(next) => onOpen(next ? 'text' : null)}
-        side="bottom"
-        align="start"
-        trigger={
-          <button
-            type="button"
-            className={color || open === 'text' ? 'is-on' : undefined}
-            title="文字颜色"
-            aria-label="文字颜色"
-            aria-haspopup="menu"
-            aria-expanded={open === 'text'}
-            onMouseDown={holdSelection}
-          >
-            <span className="page-bubble-letter" style={{ color: color || undefined }}>
-              A
-            </span>
-          </button>
-        }
-      >
-        {flyout()}
-      </HeadlessPopover>
-    </>
-  )
-}
-
-/** 节点选中（sandbox 等 pageBlock）或多格 CellSelection 不是文字选区，不要出加粗/斜体条；表格单元格内选中文字正常弹出。 */
-export function pageTextBubbleOpen(editor: Editor, from: number, to: number, colorOpen = false) {
-  if (editor.isActive('editorBlock')) return false
-  if (editor.state.selection instanceof NodeSelection) return false
-  const sel = editor.state.selection as unknown as { $anchorCell?: unknown; $headCell?: unknown }
-  if (sel && sel.$anchorCell && sel.$headCell) return false
-  if (colorOpen) return true
-  return from !== to
-}
-
-function Bubble({
-  editor,
-  onSendChat,
-  onAddComment,
-  onInlineEdit,
-  hidden = false,
-}: {
-  editor: Editor
-  onSendChat: () => void
-  onAddComment?: () => void
-  onInlineEdit?: () => void
-  hidden?: boolean
-}) {
-  const [colorOpen, setColorOpen] = useState<'text' | 'mark' | null>(null)
-  const inTable = editor.isActive('table')
-  const btn = (label: string, on: boolean, run: () => void) => (
-    <button
-      type="button"
-      className={on ? 'is-on' : undefined}
-      onMouseDown={(event: MouseEvent) => {
-        event.preventDefault()
-        run()
-      }}
-    >
-      {label}
-    </button>
-  )
-
-  return (
-    <BubbleMenu
-      editor={editor}
-      className={hidden ? 'page-bubble is-hidden' : 'page-bubble'}
-      aria-label="文字样式"
-      shouldShow={({ editor: current, from, to }) => !hidden && pageTextBubbleOpen(current, from, to, Boolean(colorOpen))}
-    >
-      {btn('B', editor.isActive('bold'), () => editor.chain().focus().toggleBold().run())}
-      {btn('I', editor.isActive('italic'), () => editor.chain().focus().toggleItalic().run())}
-      {btn('S', editor.isActive('strike'), () => editor.chain().focus().toggleStrike().run())}
-      {btn('</>', editor.isActive('code'), () => editor.chain().focus().toggleCode().run())}
-      {!inTable ? btn('H1', editor.isActive('heading', { level: 1 }), () => editor.chain().focus().toggleHeading({ level: 1 }).run()) : null}
-      {!inTable ? btn('H2', editor.isActive('heading', { level: 2 }), () => editor.chain().focus().toggleHeading({ level: 2 }).run()) : null}
-      <ColorMenus editor={editor} open={colorOpen} onOpen={setColorOpen} />
-      {onAddComment ? (
-        <button
-          type="button"
-          className="page-bubble-chat"
-          title="添加批注 (⌘M)"
-          aria-label="添加批注"
-          onMouseDown={(event: MouseEvent) => {
-            event.preventDefault()
-            onAddComment()
-          }}
-        >
-          <ChatBubbleBottomCenterTextIcon className="page-bubble-chat-icon" aria-hidden />
-          批注
-        </button>
-      ) : null}
-      {onInlineEdit ? (
-        <button
-          type="button"
-          className="page-bubble-chat"
-          title="原地修改 (⌘K)"
-          aria-label="原地修改"
-          onMouseDown={(event: MouseEvent) => {
-            event.preventDefault()
-            onInlineEdit()
-          }}
-        >
-          <SparklesIcon className="page-bubble-chat-icon" aria-hidden />
-          ⌘K
-        </button>
-      ) : null}
-      <button
-        type="button"
-        className="page-bubble-chat"
-        title="送到会话"
-        aria-label="送到会话"
-        onMouseDown={(event: MouseEvent) => {
-          event.preventDefault()
-          onSendChat()
-        }}
-      >
-        <ChatBubbleLeftRightIcon className="page-bubble-chat-icon" aria-hidden />
-        ⌘L
-      </button>
-    </BubbleMenu>
-  )
-}
-
-function TableBar({ editor }: { editor: Editor }) {
-  return <PageTableBar editor={editor} />
-}
-
-function RecordEditorLoading() {
-  return (
-    <div className="page-editor page-editor-loading" data-testid="page-editor-loading" aria-busy="true" aria-live="polite">
-      <ArrowPathIcon className="page-editor-loading-icon" width={22} height={22} aria-hidden />
-      <span className="sr-only">正在加载正文</span>
-    </div>
-  )
-}
-
-function RecordEditorFailed({ onRetry }: { onRetry?: () => void }) {
-  return (
-    <div className="page-editor page-editor-failed" data-testid="page-editor-failed" role="alert">
-      <p>正文加载失败</p>
-      {onRetry ? (
-        <button type="button" className="page-editor-retry" onClick={onRetry}>
-          重试
-        </button>
-      ) : null}
-    </div>
-  )
-}
-
-function PageHostShell({
-  record,
-  value,
-  writable,
-  path,
-  viewId,
-  schema,
-}: FsContentProps & { viewId: string }) {
-  return (
-    <div
-      className="page-editor is-host"
-      data-testid="page-editor-host"
-      data-page-record={record.id}
-      data-page-path={path || ''}
-      tabIndex={-1}
-    >
-      <Suspense fallback={null}>
-        <PageHostView
-          record={record}
-          viewId={viewId}
-          markdown={asMarkdown(value)}
-          schema={schema}
-          writable={writable !== false}
-          collectionPath={collectionOf(path)}
-        />
-      </Suspense>
-    </div>
-  )
-}
-
-function collectionOf(path?: string) {
-  const raw = String(path ?? '').trim()
-  if (!raw) return ''
-  const rest = raw.replace(/^\/+/, '').replace(/\/+$/, '')
-  const slash = rest.indexOf('/')
-  const name = slash < 0 ? rest : rest.slice(0, slash)
-  return name ? `/${name}` : ''
 }
 
 export function RecordEditor(props: FsContentProps) {
@@ -591,7 +230,6 @@ function PageDocEditor({
   const writableRef = useRef(writable)
   const titleRef = useRef(recordTitle(record))
   const find = usePageFind(record.id)
-  const commentsUi = useEditorCommentsUi(record.id)
   const comments = useRecordComments(path || '')
   const commentThreadsRef = useRef(comments.threads)
   const updateAnchorRef = useRef(comments.updateThreadAnchor)
@@ -938,141 +576,36 @@ function PageDocEditor({
     if (ref) getPick()?.attach([ref])
   }
 
-  useEffect(() => {
-    if (!comments.loaded) return
-    const openCount = comments.threads.filter((t) => t.root.status === 'open').length
-    const resolvedCount = comments.threads.length - openCount
-    if (commentsUi.openCount !== openCount || commentsUi.resolvedCount !== resolvedCount) {
-      patchEditorCommentsUi(record.id, { openCount, resolvedCount })
-    }
-  }, [comments.loaded, comments.threads, commentsUi.openCount, commentsUi.resolvedCount, record.id])
-
-  useEffect(() => {
-    if (!editor || editor.isDestroyed || source) return
-    const payload = comments.threads.map((t) => ({
-      id: t.root.id,
-      status: t.root.status,
-      anchor: t.root.anchor,
-    }))
-    setEditorComments(editor, payload, commentsUi.activeId)
-  }, [editor, source, comments.threads, commentsUi.activeId, value])
-
-  useEffect(() => {
-    if (!editor || editor.isDestroyed || source) return
-    setActiveEditorComment(editor, commentsUi.activeId)
-  }, [editor, source, commentsUi.activeId])
-
-  const startCommentFromSelection = () => {
-    if (source || !editor || editor.isDestroyed || !path) return
-    const { from, to } = editor.state.selection
-    const anchor = from !== to ? captureCommentAnchor(editor.state.doc, from, to) : null
-    if (!anchor) return
-    let rect = { top: 120, bottom: 144, left: 120, right: 240 }
-    try {
-      const startCoords = editor.view.coordsAtPos(from)
-      const endCoords = editor.view.coordsAtPos(to)
-      rect = {
-        top: Math.min(startCoords.top, endCoords.top),
-        bottom: Math.max(startCoords.bottom, endCoords.bottom),
-        left: startCoords.left,
-        right: Math.max(startCoords.right, endCoords.right),
-      }
-    } catch {
-      /* fallback coordinates */
-    }
-    setInlineEditTarget(null)
-    setInlineComment({ kind: 'compose', from, to, anchor, rect })
-  }
-
-  const selectCommentThread = (threadId: string) => {
-    patchEditorCommentsUi(record.id, { open: true, activeId: threadId })
-    if (!editor || editor.isDestroyed || source) return
-    const range = getCommentRange(editor, threadId)
-    if (!range) return
-    scrollEditorPosIntoView(editor, range.from)
-  }
-
-  const askAiForComment = (thread: CommentThread) => {
-    const quote = thread.root.anchor?.quote || thread.root.anchor?.originalQuote || ''
-    const lines = [
-      quote ? `批注原文：「${quote}」` : '',
-      `批注内容：${thread.root.body}`,
-      ...thread.replies.map((r) => `回复（${r.author}）：${r.body}`),
-    ].filter(Boolean)
-    const fullText = lines.join('\n')
-    const label = pickPreview(`批注：${thread.root.body}`, 80) || '批注'
-    const route = typeof window === 'undefined' ? '' : window.location.pathname
-    const baseRef = {
-      kind: 'text' as const,
-      id: pickIdFromText(`comment:${thread.root.id}:${fullText}`),
-      label,
-      selection: fullText,
-      text: fullText,
-      route,
-      ...(path ? { path } : {}),
-      ...(recordTitle(record) ? { title: recordTitle(record) } : {}),
-    }
-    const range = editor && !editor.isDestroyed && !source ? getCommentRange(editor, thread.root.id) : null
-    const locus = range && editor ? markdownLocusFromRange(editor, range.from, range.to) : null
-    const ref = locus
-      ? withPickLocus(baseRef, { ...locus, selection: fullText, text: fullText })
-      : baseRef
-    getPick()?.attach([ref])
-  }
-
-  const { detachedCommentIds, orderedCommentThreads } = useMemo(() => {
-    const commentPositions = new Map<string, { from: number; to: number }>()
-    const detached = new Set<string>()
-    if (editor && !editor.isDestroyed && !source) {
-      for (const thread of comments.threads) {
-        if (!thread.root.anchor) continue
-        const live = thread.root.status === 'open' ? getCommentRange(editor, thread.root.id) : null
-        const hit = live ?? resolveCommentAnchor(editor.state.doc, thread.root.anchor)
-        if (hit && hit.to > hit.from) {
-          commentPositions.set(thread.root.id, { from: hit.from, to: hit.to })
-        } else if (thread.root.status === 'open') {
-          detached.add(thread.root.id)
-        }
-      }
-    }
-    return {
-      commentPositions,
-      detachedCommentIds: detached,
-      orderedCommentThreads: sortCommentThreadsByPosition(comments.threads, commentPositions),
-    }
-  }, [editor, source, comments.threads, value, doc])
-  const [commentAnchorTops, setCommentAnchorTops] = useState<Map<string, number>>(() => new Map())
-  const [draftCommentTop, setDraftCommentTop] = useState<number | null>(null)
   const [inlineEditTarget, setInlineEditTarget] = useState<InlineEditTarget | null>(null)
-  const [inlineComment, setInlineComment] = useState<InlineCommentPopoverTarget | null>(null)
-  const hasVisibleComments = Boolean(
-    commentsUi.draftAnchor ||
-      orderedCommentThreads.some((t) => commentsUi.filter === 'all' || t.root.status === commentsUi.filter),
-  )
-  const commentsOpen = Boolean(commentsUi.open && path && hasVisibleComments)
-
   useEffect(() => {
     setInlineEditTarget(null)
-    setInlineComment(null)
   }, [record.id])
 
-  useEffect(() => {
-    if (commentsUi.open) setInlineComment(null)
-  }, [commentsUi.open])
-
-  useEffect(() => {
-    if (!editor || editor.isDestroyed || source) return
-    const range =
-      inlineEditTarget && inlineEditTarget.to > inlineEditTarget.from
-        ? { from: inlineEditTarget.from, to: inlineEditTarget.to }
-        : inlineComment?.kind === 'compose' && inlineComment.to > inlineComment.from
-          ? { from: inlineComment.from, to: inlineComment.to }
-          : null
-    setEditorPendingSelection(editor, range)
-    return () => {
-      if (!editor.isDestroyed) setEditorPendingSelection(editor, null)
-    }
-  }, [editor, source, inlineEditTarget, inlineComment])
+  const {
+    commentsUi,
+    commentsOpen,
+    detachedCommentIds,
+    orderedCommentThreads,
+    commentAnchorTops,
+    draftCommentTop,
+    inlineComment,
+    setInlineComment,
+    startCommentFromSelection,
+    selectCommentThread,
+    askAiForComment,
+    onDocCommentClick,
+  } = useRecordEditorComments({
+    editor,
+    hostRef,
+    record,
+    path,
+    source,
+    value,
+    doc,
+    comments,
+    inlineEditTarget,
+    setInlineEditTarget,
+  })
 
   const startInlineEditFromSelection = () => {
     if (source || writable === false || !editor || editor.isDestroyed) return
@@ -1093,85 +626,6 @@ function PageDocEditor({
     const to = Math.max(from, Math.min(target.to, maxPos))
     editor.chain().focus().insertContentAt({ from, to }, text).run()
   }
-
-  useLayoutEffect(() => {
-    if (!commentsOpen || !editor || editor.isDestroyed || source || !hostRef.current) {
-      setCommentAnchorTops((prev) => (prev.size ? new Map() : prev))
-      setDraftCommentTop(null)
-      return
-    }
-    const measure = () => {
-      const host = hostRef.current
-      if (!host || editor.isDestroyed) return
-      const rail = host.querySelector<HTMLElement>('.editor-comment-rail')
-      const baseTop = (rail ?? host).getBoundingClientRect().top
-      const next = new Map<string, number>()
-      for (const thread of comments.threads) {
-        if (!thread.root.anchor) continue
-        let measuredTop: number | null = null
-        if (thread.root.status === 'open') {
-          const escId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(thread.root.id) : thread.root.id.replace(/["\\]/g, '\\$&')
-          const markEl = host.querySelector<HTMLElement>(`.editor-comment-mark[data-comment-id="${escId}"]`)
-          const visualEl = markEl?.closest('code') ?? markEl
-          const firstRect = visualEl?.getClientRects?.()[0] ?? visualEl?.getBoundingClientRect?.()
-          if (firstRect && firstRect.height > 0 && Number.isFinite(firstRect.top)) {
-            measuredTop = firstRect.top
-          }
-        }
-        if (measuredTop == null) {
-          const live = thread.root.status === 'open' ? getCommentRange(editor, thread.root.id) : null
-          const hit = live ?? resolveCommentAnchor(editor.state.doc, thread.root.anchor)
-          if (!hit || hit.to <= hit.from) continue
-          try {
-            const coords = editor.view.coordsAtPos(hit.from)
-            if (Number.isFinite(coords.top)) measuredTop = coords.top
-          } catch {
-            /* ignore unmeasured pos */
-          }
-        }
-        if (measuredTop != null) {
-          next.set(thread.root.id, Math.max(0, Math.round(measuredTop - baseTop)))
-        }
-      }
-      setCommentAnchorTops((prev) => {
-        if (prev.size === next.size) {
-          let same = true
-          for (const [k, v] of next) {
-            if (prev.get(k) !== v) {
-              same = false
-              break
-            }
-          }
-          if (same) return prev
-        }
-        return next
-      })
-      if (commentsUi.draftAnchor) {
-        const hit = resolveCommentAnchor(editor.state.doc, commentsUi.draftAnchor)
-        setDraftCommentTop(hit ? measurePosTopOffset(editor, hit.from, baseTop) : null)
-      } else {
-        setDraftCommentTop(null)
-      }
-    }
-    let rafId: number | null = null
-    const scheduleMeasure = () => {
-      if (rafId != null) return
-      rafId = requestAnimationFrame(() => {
-        rafId = null
-        measure()
-      })
-    }
-    measure()
-    scheduleMeasure()
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleMeasure) : null
-    if (ro && hostRef.current) ro.observe(hostRef.current)
-    window.addEventListener('resize', scheduleMeasure)
-    return () => {
-      if (rafId != null) cancelAnimationFrame(rafId)
-      ro?.disconnect()
-      window.removeEventListener('resize', scheduleMeasure)
-    }
-  }, [commentsOpen, commentsUi.filter, editor, source, comments.threads, commentsUi.draftAnchor, value])
 
   const onEditorHotkey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === ' ' && event.target === event.currentTarget) {
@@ -1348,23 +802,7 @@ function PageDocEditor({
           <div
             className="page-editor-doc"
             hidden={present === 'table'}
-            onClick={(event) => {
-              const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-comment-id]') : null
-              const commentId = target?.getAttribute('data-comment-id')
-              if (!commentId) return
-              if (commentsOpen) {
-                patchEditorCommentsUi(record.id, { activeId: commentId })
-                return
-              }
-              const ids = collectCommentIdsAtElement(editor, target, commentId)
-              const box = target?.getBoundingClientRect()
-              const rect = box
-                ? { top: box.top, bottom: box.bottom, left: box.left, right: box.right }
-                : { top: event.clientY - 12, bottom: event.clientY + 12, left: event.clientX, right: event.clientX }
-              setInlineEditTarget(null)
-              setInlineComment({ kind: 'view', threadIds: ids, rect })
-              patchEditorCommentsUi(record.id, { activeId: commentId })
-            }}
+            onClick={onDocCommentClick}
           >
             <EditorContent editor={editor} />
           </div>

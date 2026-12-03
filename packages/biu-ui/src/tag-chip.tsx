@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, type CSSProperties, type ReactNode } from 'react'
 
 const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 
@@ -171,7 +171,7 @@ export function TagChip({
     <span
       className={`biu-tag${active ? ' is-on' : ''}${onClick ? ' is-btn' : ''}`}
       data-tag-id={id}
-      style={{ ['--biu-tag' as string]: tone || tagTone(id) }}
+      style={{ '--biu-tag': tone || tagTone(id) } as CSSProperties}
       title={label}
     >
       {icon ? <span className="biu-tag-icon">{icon}</span> : null}

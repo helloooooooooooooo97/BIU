@@ -7,7 +7,7 @@ import {
   WrenchScrewdriverIcon,
 } from '@heroicons/react/16/solid'
 import type { SlotProps } from '@biu/web-slots'
-import { bindSessionView } from '@biu/web-session-view'
+import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
 import { UsageInline } from './usage-inline.tsx'
 import { MarkdownBody } from './markdown.tsx'
 import { splitReplyForDisplay } from './reply-display.ts'
@@ -98,7 +98,7 @@ function useNow(active: boolean) {
 }
 
 export function ChatLiveMetrics(props: { useSessionView: ReturnType<typeof bindSessionView> }) {
-  const nodes = props.useSessionView((state) => state.nodes)
+  const nodes = useSessionViewValue(props.useSessionView, (state) => state.nodes)
   const live = liveStreamingReply(nodes)
   const now = useNow(Boolean(live))
   if (!live) return null
@@ -116,9 +116,11 @@ export function ChatLiveMetrics(props: { useSessionView: ReturnType<typeof bindS
 }
 
 export const ChatLiveHud = memo(function ChatLiveHud(props: SlotProps) {
-  const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
-  const nodes = useSessionView((state) => state.nodes)
-  const agentStep = useSessionView((state) => state.agentStep)
+  const sessionSource =
+    (props.sessionView as SessionViewService | undefined) ??
+    (props.useSessionView as ReturnType<typeof bindSessionView> | undefined)
+  const nodes = useSessionViewValue(sessionSource, (state) => state.nodes)
+  const agentStep = useSessionViewValue(sessionSource, (state) => state.agentStep)
   const replyId = useSyncExternalStore(subscribeHudReplyId, getHudReplyId, () => null)
   const hud = extractLiveHud(nodes, agentStep, replyId)
   const replies = listReplyNodes(nodes)

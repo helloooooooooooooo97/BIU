@@ -34,7 +34,10 @@ export function OverlayChatWindow({
   const cardRef = useRef<HTMLDivElement>(null)
   const resizeRef = useRef<(OverlayWinGeom & ResizeEdge & { px: number; py: number }) | null>(null)
   const geomRef = useRef(geom)
-  geomRef.current = geom
+
+  useEffect(() => {
+    geomRef.current = geom
+  }, [geom])
 
   const bringFront = useCallback(() => {
     overlayZ = clampChatOverlayZ(overlayZ + 1)

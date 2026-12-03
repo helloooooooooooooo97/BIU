@@ -343,6 +343,22 @@ function UploadCloudIcon() {
   )
 }
 
+async function resolveUploadedAvatar(
+  file: File,
+  avatarShape: 'rounded' | 'circle',
+  onUploadImage?: (file: File) => Promise<string>,
+  resourcePath?: string,
+): Promise<{ ok: true; uploadedUrl: string; encoded: string } | { ok: false; error: string }> {
+  try {
+    const uploadedUrl = onUploadImage ? await onUploadImage(file) : await uploadAvatarFile(file, resourcePath)
+    const encoded = formatRecordImageIcon(uploadedUrl, avatarShape)
+    if (!encoded) return { ok: false, error: '上传后的图片地址无效' }
+    return { ok: true, uploadedUrl, encoded }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '上传图片失败' }
+  }
+}
+
 export function RecordEmojiBoard({
   anchor,
   value,
@@ -439,20 +455,14 @@ export function RecordEmojiBoard({
     }
     setError('')
     setUploading(true)
-    try {
-      const uploadedUrl = onUploadImage ? await onUploadImage(file) : await uploadAvatarFile(file, resourcePath)
-      const encoded = formatRecordImageIcon(uploadedUrl, avatarShape)
-      if (!encoded) {
-        setError('上传后的图片地址无效')
-        return
-      }
-      setAvatarUrl(uploadedUrl)
-      onPick(encoded)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '上传图片失败')
-    } finally {
-      setUploading(false)
+    const result = await resolveUploadedAvatar(file, avatarShape, onUploadImage, resourcePath)
+    if (result.ok) {
+      setAvatarUrl(result.uploadedUrl)
+      onPick(result.encoded)
+    } else {
+      setError(result.error)
     }
+    setUploading(false)
   }
 
   const onFileChange = (event: ChangeEvent<HTMLInputElement>) => {

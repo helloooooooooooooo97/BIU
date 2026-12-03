@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { TagChip, TagChips } from './index.ts'
 import { DbMenu, PickOption, PickPanel, ensureDbSearchStyle } from './search-menu.tsx'
 
@@ -26,7 +26,7 @@ export function CellMulti({
   ensureDbSearchStyle()
   const [open, setOpen] = useState(autoOpen)
   const [query, setQuery] = useState('')
-  const boxRef = useRef<HTMLDivElement>(null)
+  const [boxEl, setBoxEl] = useState<HTMLDivElement | null>(null)
   const q = query.trim().toLowerCase()
   const byValue = new Map(options.map((item) => [item.value, item]))
   const available = options.filter(
@@ -55,7 +55,7 @@ export function CellMulti({
   return (
     <div
       className={`db-cell-multi fsdb-tokens${empty ? ' is-empty' : ''}`}
-      ref={boxRef}
+      ref={setBoxEl}
       onClick={(event) => event.stopPropagation()}
       onMouseDown={(event) => event.stopPropagation()}
     >
@@ -88,7 +88,7 @@ export function CellMulti({
         </TagChips>
       </div>
       {open ? (
-        <DbMenu anchor={boxRef.current} onClose={close}>
+        <DbMenu anchor={boxEl} onClose={close}>
           <PickPanel
             query={query}
             placeholder={placeholder ?? '添加标签'}

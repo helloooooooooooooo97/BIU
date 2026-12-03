@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { TagChip } from './index.ts'
 import { DbSearchMenu, DbSearchOption, ensureDbSearchStyle } from './search-menu.tsx'
 
@@ -46,7 +46,7 @@ export function CellSelect({
   ensureDbSearchStyle()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
-  const triggerRef = useRef<HTMLButtonElement>(null)
+  const [triggerEl, setTriggerEl] = useState<HTMLButtonElement | null>(null)
   const current = options.find((item) => item.value === value)
   const q = query.trim().toLowerCase()
   const filtered = options.filter(
@@ -75,7 +75,7 @@ export function CellSelect({
       onMouseDown={(event) => event.stopPropagation()}
     >
       <button
-        ref={triggerRef}
+        ref={setTriggerEl}
         type="button"
         className={`db-cell-select-trigger fsdb-cellselect-trigger${current ? '' : ' is-empty'}${chips && current?.value ? ' is-chip' : ''}${triggerClassName ? ` ${triggerClassName}` : ''}`}
         data-open={open || undefined}
@@ -98,7 +98,7 @@ export function CellSelect({
       </button>
       {open ? (
         <DbSearchMenu
-          anchor={triggerRef.current}
+          anchor={triggerEl}
           onClose={close}
           query={query}
           onQuery={setQuery}
