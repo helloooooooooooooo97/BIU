@@ -146,3 +146,78 @@ test('resolveArtifactFile rejects path traversal', () => {
   assert.equal(resolveArtifactFile('s1', 'a/b.png'), null)
   assert.equal(resolveArtifactFile('s1', 'ok.png')?.endsWith('ok.png'), true)
 })
+
+test('ingestSessionImages, persistPastedImages, persistDroppedFile, and readArtifactFile route through BlobStorePort when supplied', async () => {
+  const baseDir = await mkdtemp(join(tmpdir(), 'biu-art-blob-'))
+  const workspace = join(baseDir, 'ws')
+  await mkdir(join(workspace, 'shots'), { recursive: true })
+  await writeFile(join(workspace, 'shots', 'demo.png'), TINY_PNG)
+
+  const stored = new Map<string, { data: Buffer; contentType?: string }>()
+  const blob: import('@biu/host-plugin-loader/ports').BlobStorePort = {
+    driver: 'mock-blob',
+    async put(key, data, opts) {
+      const fullKey = `${opts?.rootDir ?? ''}::${key}`
+      const buf = typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.from(data)
+      stored.set(fullKey, { data: buf, contentType: opts?.contentType })
+      return { key, size: buf.length, contentType: opts?.contentType }
+    },
+    async get(key, opts) {
+      return stored.get(`${opts?.rootDir ?? ''}::${key}`)?.data ?? null
+    },
+    async head(key, opts) {
+      const hit = stored.get(`${opts?.rootDir ?? ''}::${key}`)
+      return hit ? { key, size: hit.data.length, contentType: hit.contentType } : null
+    },
+    async delete(key, opts) {
+      return stored.delete(`${opts?.rootDir ?? ''}::${key}`)
+    },
+    async list(_prefix, opts) {
+      const prefix = `${opts?.rootDir ?? ''}::`
+      return [...stored.keys()].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length))
+    },
+    async putCas(data) {
+      const buf = Buffer.from(data)
+      return { hash: 'h', name: 'h.png', size: buf.length }
+    },
+    async getCas() {
+      return null
+    },
+    signAssetTicket: () => ({ uid: 'u', ws: 'w', exp: 0, sig: 's' }),
+    verifyAssetTicket: () => null,
+    resolveDownloadUrl: (name) => `/api/db/file/${name}`,
+  }
+
+  const artifacts = await ingestSessionImages({
+    sessionId: 'sess-blob',
+    candidates: ['shots/demo.png'],
+    workspaceRoot: workspace,
+    baseDir,
+    blob,
+  })
+  assert.equal(artifacts.length, 1)
+  assert.equal(artifacts[0]?.name, 'demo.png')
+  // Read back via blob succeeds, while direct disk read finds nothing
+  assert.equal(await readArtifactFile('sess-blob', 'demo.png', baseDir), null)
+  const fromBlob = await readArtifactFile('sess-blob', 'demo.png', baseDir, blob)
+  assert.deepEqual(fromBlob?.data, TINY_PNG)
+
+  const png = TINY_PNG.toString('base64')
+  const pasted = await persistPastedImages(
+    'sess-blob',
+    [{ name: 'demo.png', mime: 'image/png', url: `data:image/png;base64,${png}` }],
+    baseDir,
+    blob,
+  )
+  assert.equal(pasted[0]?.name, 'demo-1.png')
+  assert.deepEqual((await readArtifactFile('sess-blob', 'demo-1.png', baseDir, blob))?.data, TINY_PNG)
+
+  const dropped = await persistDroppedFile(
+    'sess-blob',
+    { name: 'note.pdf', mime: 'application/pdf', data: Buffer.from('pdf-bytes') },
+    baseDir,
+    blob,
+  )
+  assert.equal(dropped.name, 'note.pdf')
+  assert.equal((await readArtifactFile('sess-blob', 'note.pdf', baseDir, blob))?.data.toString('utf8'), 'pdf-bytes')
+})

@@ -1,11 +1,14 @@
 import { lstat, mkdir, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import {
   assetsRootPath,
   copyReferencedEditorAssets,
   currentAccountId,
   currentRequestWorkspaceId,
+  isHashedAssetName,
 } from '@biu/host-plugin-loader/data-dir'
+import { getBlobPort, type BlobStorePort } from '@biu/host-plugin-loader/ports'
+import { assetNamesFromMarkdown } from '@biu/type-file-system/asset-ref'
 import {
   bundleAndVerifyWebEntry,
   bundleStoreEntry,
@@ -36,8 +39,77 @@ import {
   type PluginStoreInternals,
 } from './plugin-store-types.ts'
 
+function rewritePackedAssetName(body: string, name: string, dest: string) {
+  const patterns = [
+    `/api/db/file/${name}`,
+    `/api/page/file/${name}`,
+    `/api/doc/file/${name}`,
+    `assets/${name}`,
+    `.page/assets/${name}`,
+  ]
+  let next = body
+  for (const from of patterns) next = next.split(from).join(dest)
+  return next
+}
+
+/** 写入打包产物文件：提供 BlobStorePort 时走 blob.put，未提供时回退到本地 fs.writeFile。 */
+export async function writePluginPackAsset(
+  stagingDir: string,
+  relKey: string,
+  data: string | Buffer | Uint8Array,
+  opts?: { contentType?: string; blob?: BlobStorePort },
+): Promise<void> {
+  if (opts?.blob) {
+    await opts.blob.put(relKey, data, { contentType: opts.contentType, rootDir: stagingDir })
+    return
+  }
+  const dest = join(stagingDir, relKey)
+  await mkdir(dirname(dest), { recursive: true })
+  await writeFile(dest, data)
+}
+
+/** 复制 README 引用的编辑器附件到插件包：提供 BlobStorePort 时走 blob 读写，未提供时回退本地 fs。 */
+export async function copyReferencedPluginAssets(opts: {
+  body: string
+  assetsDir: string
+  destDir: string
+  blob?: BlobStorePort
+}): Promise<string> {
+  if (!opts.blob) {
+    return copyReferencedEditorAssets({
+      body: opts.body,
+      assetsDir: opts.assetsDir,
+      destDir: opts.destDir,
+    })
+  }
+  const blob = opts.blob
+  const names = [...assetNamesFromMarkdown(opts.body)]
+  let next = opts.body
+  for (const name of names) {
+    let bytes: Buffer | null = null
+    if (isHashedAssetName(name)) {
+      bytes = await blob.getCas(name, { rootDir: join(opts.assetsDir, 'hash') })
+    }
+    if (!bytes) {
+      bytes = await blob.get(`name/${name}`, { rootDir: opts.assetsDir })
+    }
+    if (!bytes) {
+      bytes = await blob.get(name, { rootDir: opts.assetsDir })
+    }
+    if (!bytes) throw new Error(`pack missing asset: ${name}`)
+    await blob.put(`assets/${name}`, bytes, { rootDir: opts.destDir })
+    next = rewritePackedAssetName(next, name, `assets/${name}`)
+  }
+  return next
+}
+
 /** 把沙箱 bundle 进 .plugin/<id>/（调用方持有按 pluginId 串行化的锁）。 */
-export async function packLockedOp(store: PluginStoreInternals, id: string): Promise<PackPluginResult> {
+export async function packLockedOp(
+  store: PluginStoreInternals,
+  id: string,
+  opts?: { blob?: BlobStorePort },
+): Promise<PackPluginResult> {
+  const blob = opts?.blob ?? getBlobPort(store.ctx)
   if (rbacEnforced()) {
     store.requireBuiltinManager(id)
     store.assertNotTakenByOtherWorkspace(id)
@@ -70,7 +142,12 @@ export async function packLockedOp(store: PluginStoreInternals, id: string): Pro
   let webReport: WebContractReport | undefined
   let packedManifest = manifest
   try {
-    if (hostEntry) await writeFile(join(staging, 'host.js'), await bundleStoreEntry(hostEntry, 'host'))
+    if (hostEntry) {
+      await writePluginPackAsset(staging, 'host.js', await bundleStoreEntry(hostEntry, 'host'), {
+        contentType: 'text/javascript; charset=utf-8',
+        blob,
+      })
+    }
     if (webEntry) {
       const bundled = await bundleAndVerifyWebEntry(webEntry, { id: manifest.id, headless: manifest.headless })
       webReport = bundled.report
@@ -86,18 +163,28 @@ export async function packLockedOp(store: PluginStoreInternals, id: string): Pro
           },
         }
       }
-      await writeFile(join(staging, 'web.js'), bundled.code)
+      await writePluginPackAsset(staging, 'web.js', bundled.code, {
+        contentType: 'text/javascript; charset=utf-8',
+        blob,
+      })
     }
-    await writeFile(join(staging, 'manifest.json'), `${JSON.stringify(packedManifest, null, 2)}\n`)
+    await writePluginPackAsset(staging, 'manifest.json', `${JSON.stringify(packedManifest, null, 2)}\n`, {
+      contentType: 'application/json; charset=utf-8',
+      blob,
+    })
     if (hostEntry) await copyPluginRuntimeDependenciesAsync(sandbox, staging)
     let readme = await store.readReadme(id)
     if (!readme.trim()) readme = `# ${packedManifest.name}\n\n${packedManifest.blurb.trim()}\n`
-    const packed = copyReferencedEditorAssets({
+    const packed = await copyReferencedPluginAssets({
       body: readme,
       assetsDir: assetsRootPath(),
       destDir: staging,
+      blob,
     })
-    await writeFile(join(staging, README_FILE), packed)
+    await writePluginPackAsset(staging, README_FILE, packed, {
+      contentType: 'text/markdown; charset=utf-8',
+      blob,
+    })
     await copyPackedMedia(sandbox, staging)
   } catch (error) {
     await rm(staging, { recursive: true, force: true })

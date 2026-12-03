@@ -1,6 +1,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { basename, isAbsolute, resolve } from 'node:path'
 import { assetsRootPath, dataHome, dataPath, hashedAssetRel, isHashedAssetName } from '@biu/host-plugin-loader/data-dir'
+import type { BlobStorePort } from '@biu/host-plugin-loader/ports'
 import { messageEventSeqs, stampMessageSeqs, type LlmContentPart, type LlmMessage } from '@biu/host-llm'
 import { artifactMime, isVisionImagePath, readArtifactFile } from './artifacts.ts'
 
@@ -118,10 +119,26 @@ function collectImageRefs(detail: string): ImageRef[] {
   return out
 }
 
-async function readChannelUploadImage(channelId: string, fileId: string, baseDir?: string): Promise<Buffer | null> {
+async function readChannelUploadImage(
+  channelId: string,
+  fileId: string,
+  baseDir?: string,
+  blob?: BlobStorePort,
+): Promise<Buffer | null> {
   const safeChannel = channelId.replace(/[^a-zA-Z0-9_-]/g, '_')
   const safeFile = basename(fileId)
   if (!safeChannel || !safeFile || safeFile.includes('..') || safeFile.endsWith('.meta.json')) return null
+  if (blob) {
+    try {
+      const data = await blob.get(`${safeChannel}/${safeFile}`, {
+        rootDir: dataPath(baseDir ?? dataHome(), 'channel-uploads'),
+      })
+      if (!data || data.length > MAX_TOOL_IMAGE_BYTES) return null
+      return data
+    } catch {
+      return null
+    }
+  }
   const full = dataPath(baseDir ?? dataHome(), 'channel-uploads', safeChannel, safeFile)
   try {
     const info = await stat(full)
@@ -132,10 +149,25 @@ async function readChannelUploadImage(channelId: string, fileId: string, baseDir
   }
 }
 
-async function readDbAsset(name: string, baseDir?: string): Promise<Buffer | null> {
+async function readDbAsset(name: string, baseDir?: string, blob?: BlobStorePort): Promise<Buffer | null> {
   const file = basename(name)
   if (!file || file.includes('..')) return null
   const root = assetsRootPath(baseDir)
+  if (blob) {
+    if (isHashedAssetName(file)) {
+      try {
+        const hashed = await blob.getCas(file, { rootDir: resolve(root, 'hash') })
+        if (hashed) return hashed
+      } catch {
+        /* try doc layout */
+      }
+    }
+    try {
+      return await blob.get(`name/${file}`, { rootDir: root })
+    } catch {
+      return null
+    }
+  }
   const candidates = [resolve(root, 'name', file)]
   if (isHashedAssetName(file)) {
     try {
@@ -169,17 +201,22 @@ async function readPathImage(path: string): Promise<{ mime: string; data: Buffer
   }
 }
 
-async function resolveRef(ref: ImageRef, sessionId: string, baseDir?: string): Promise<string | null> {
+async function resolveRef(
+  ref: ImageRef,
+  sessionId: string,
+  baseDir?: string,
+  blob?: BlobStorePort,
+): Promise<string | null> {
   if (ref.kind === 'artifact') {
-    const file = await readArtifactFile(sessionId, ref.name, baseDir)
+    const file = await readArtifactFile(sessionId, ref.name, baseDir, blob)
     return file ? dataUrl(file.mime, file.data) : null
   }
   if (ref.kind === 'db') {
-    const data = await readDbAsset(ref.name, baseDir)
+    const data = await readDbAsset(ref.name, baseDir, blob)
     return data ? dataUrl(artifactMime(ref.name), data) : null
   }
   if (ref.kind === 'channel') {
-    const data = await readChannelUploadImage(ref.channelId, ref.fileId, baseDir)
+    const data = await readChannelUploadImage(ref.channelId, ref.fileId, baseDir, blob)
     return data ? dataUrl(artifactMime(ref.fileId), data) : null
   }
   const local = await readPathImage(ref.path)
@@ -193,11 +230,12 @@ async function resolveRef(ref: ImageRef, sessionId: string, baseDir?: string): P
 export async function liftToolImages(
   messages: LlmMessage[],
   sessionId: string,
-  options?: { baseDir?: string; skip?: boolean; skipSeqs?: Iterable<number> },
+  options?: { baseDir?: string; skip?: boolean; skipSeqs?: Iterable<number>; blob?: BlobStorePort },
 ): Promise<LlmMessage[]> {
   if (!sessionId || options?.skip) return messages
   const skipSeqs = new Set(options?.skipSeqs)
   const baseDir = options?.baseDir ?? dataHome()
+  const blob = options?.blob
   const out: LlmMessage[] = []
   for (const message of messages) {
     if (skipSeqs.size && messageEventSeqs(message).some((seq) => skipSeqs.has(seq))) {
@@ -216,7 +254,7 @@ export async function liftToolImages(
     const images: LlmContentPart[] = []
     for (const ref of refs) {
       if (images.length >= MAX_TOOL_IMAGES) break
-      const url = await resolveRef(ref, sessionId, baseDir)
+      const url = await resolveRef(ref, sessionId, baseDir, blob)
       if (url) images.push({ type: 'image_url', image_url: { url } })
     }
     if (!images.length) {

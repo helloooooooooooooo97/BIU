@@ -7,6 +7,7 @@ import {
   dataHome,
   hashedAssetRel,
   isHashedAssetName,
+  parseIfMatch,
   readContentAddressed,
   readDocument,
   writeContentAddressed,
@@ -110,11 +111,12 @@ export class FileSystemAssets {
   async write(name: string, content: string | Buffer | Uint8Array) {
     const file = basename(name)
     if (!file || file !== name.replace(/\\/g, '/') || !isAssetFileName(file)) throw new Error('invalid asset')
-    if (this.blob && this.blob.driver !== 'local-fs') {
+    if (this.blob) {
       const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : Buffer.from(content)
-      const ext = file.includes('.') ? file.slice(file.lastIndexOf('.')) : ''
+      const dot = file.lastIndexOf('.')
+      const ext = dot > 0 ? file.slice(dot) : ''
       const stored = await this.blob.putCas(buf, { ext, rootDir: this.casRoot() })
-      return { name: stored.name, href: assetHref(stored.name), etag: stored.hash, bytes: stored.size, storage: 'hash' as const }
+      return { name: stored.name, href: assetHref(stored.name), etag: stored.name, bytes: stored.size, storage: 'hash' as const }
     }
     const written = await writeContentAddressed(this.casRoot(), file, content)
     return { name: written.name, href: assetHref(written.name), etag: written.etag, bytes: written.bytes.length, storage: 'hash' as const }
@@ -123,16 +125,20 @@ export class FileSystemAssets {
   async writeDoc(name: string, content: string | Buffer | Uint8Array, opts?: { etag?: string }) {
     const file = basename(name)
     if (!file || file !== name.replace(/\\/g, '/') || !isAssetFileName(file)) throw new Error('invalid asset')
-    if (this.blob && this.blob.driver !== 'local-fs') {
+    if (this.blob) {
       const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : Buffer.from(content)
-      if (opts?.etag) {
-        const existing = await this.blob.get(`name/${file}`, { rootDir: this.dir })
-        const currentEtag = existing ? contentAddressHash(existing) : ''
-        if (currentEtag && currentEtag !== opts.etag) {
+      const expected = parseIfMatch(opts?.etag)
+      const existing = await this.blob.get(`name/${file}`, { rootDir: this.dir })
+      const currentEtag = existing ? contentAddressHash(existing) : ''
+      if (currentEtag) {
+        if (!expected || expected !== currentEtag) {
           throw new AssetConflictError(currentEtag)
         }
+      } else if (expected) {
+        throw new AssetConflictError('')
       }
       const meta = await this.blob.put(`name/${file}`, buf, { contentType: mimeOfAsset(file), rootDir: this.dir })
+      this.docEtagCache.delete(join(this.docRoot(), file))
       return { name: file, href: assetHref(file), etag: meta.etag ?? contentAddressHash(buf), bytes: meta.size, storage: 'name' as const }
     }
     const written = await writeDocument(this.docRoot(), file, content, opts)
@@ -143,7 +149,8 @@ export class FileSystemAssets {
   async read(name: string) {
     const file = basename(name)
     if (!file || file !== name.replace(/\\/g, '/')) throw new Error('invalid asset')
-    if (this.blob && this.blob.driver !== 'local-fs') {
+    if (this.blob) {
+      if (!isHashedAssetName(file)) throw new Error(`not found: ${file}`)
       const bytes = await this.blob.getCas(file, { rootDir: this.casRoot() })
       if (!bytes) throw new Error(`ENOENT: asset not found: ${file}`)
       return { bytes, type: mimeOfAsset(file), etag: file, storage: 'hash' as const }
@@ -155,7 +162,7 @@ export class FileSystemAssets {
   async readDoc(name: string) {
     const file = basename(name)
     if (!file || file !== name.replace(/\\/g, '/')) throw new Error('invalid asset')
-    if (this.blob && this.blob.driver !== 'local-fs') {
+    if (this.blob) {
       const bytes = await this.blob.get(`name/${file}`, { rootDir: this.dir })
       if (!bytes) throw new Error(`ENOENT: doc asset not found: ${file}`)
       return { bytes, type: mimeOfAsset(file), etag: contentAddressHash(bytes), storage: 'name' as const }
@@ -230,7 +237,7 @@ export class FileSystemAssets {
   async openAny(name: string): Promise<OpenedAsset> {
     const file = basename(name)
     if (!file || file !== name.replace(/\\/g, '/')) throw new Error('invalid asset')
-    if (this.blob && this.blob.driver !== 'local-fs') {
+    if (this.blob) {
       const loaded = await this.readAny(file)
       return {
         kind: 'buffer',

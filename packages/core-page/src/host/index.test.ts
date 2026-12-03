@@ -673,3 +673,71 @@ test('page plugin reactively binds host-fs when fs mounts after core-page and fa
   await Promise.resolve()
   assert.equal(customReads, 0)
 })
+
+test('PagesStore routes asset reads/writes through BlobStorePort and enforces ETag conflicts', async () => {
+  const ctx = new Context()
+  await ctx.plugin(tools)
+  const root = await mkdtemp(join(tmpdir(), 'page-blob-store-'))
+  await ctx.plugin(fsPlugin, { root })
+
+  const objects = new Map<string, Buffer>()
+  const ops: string[] = []
+  const memoryBlob: import('@biu/host-plugin-loader/ports').BlobStorePort = {
+    driver: 'mock-s3',
+    async put(key, data) {
+      ops.push(`put:${key}`)
+      const buf = typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.from(data)
+      objects.set(key, buf)
+      return { key, size: buf.length }
+    },
+    async get(key) {
+      ops.push(`get:${key}`)
+      return objects.get(key) ?? null
+    },
+    async head(key) {
+      const buf = objects.get(key)
+      return buf ? { key, size: buf.length } : null
+    },
+    async delete(key) {
+      return objects.delete(key)
+    },
+    async list() {
+      return [...objects.keys()]
+    },
+    async putCas(data) {
+      const buf = Buffer.from(data)
+      return { hash: 'h', name: 'h.bin', size: buf.length }
+    },
+    async getCas() {
+      return null
+    },
+    signAssetTicket: () => ({ uid: 'u', ws: 'w', exp: 0, sig: 's' }),
+    verifyAssetTicket: () => null,
+    resolveDownloadUrl: (name) => `/api/db/file/${name}`,
+  }
+
+  const assetsDir = join(root, '.biu/assets')
+  const store = new PagesStore(ctx.fs.workspace as never, assetsDir, memoryBlob)
+  assert.equal(store.blobStore(), memoryBlob)
+
+  const first = await store.writeAsset('diagram.json', '{"nodes":1}')
+  assert.equal(first.name, 'diagram.json')
+  assert.ok(ops.includes('put:name/diagram.json'))
+  // Written only to BlobStorePort, not directly to local disk
+  assert.equal(existsSync(join(assetsDir, 'name', 'diagram.json')), false)
+
+  const loaded = await store.readAsset('diagram.json')
+  assert.equal(loaded.bytes.toString('utf8'), '{"nodes":1}')
+  assert.equal(loaded.etag, first.etag)
+  assert.ok(ops.includes('get:name/diagram.json'))
+
+  await assert.rejects(() => store.writeAsset('diagram.json', '{"nodes":2}'), (err) => err instanceof PageAssetConflictError)
+  await assert.rejects(
+    () => store.writeAsset('diagram.json', '{"nodes":2}', { etag: 'wrong' }),
+    (err) => err instanceof PageAssetConflictError,
+  )
+  const second = await store.writeAsset('diagram.json', '{"nodes":2}', { etag: first.etag })
+  assert.notEqual(second.etag, first.etag)
+  assert.equal((await store.readAsset('diagram.json')).bytes.toString('utf8'), '{"nodes":2}')
+  await assert.rejects(() => store.readAsset('missing.json'), /not found/)
+})

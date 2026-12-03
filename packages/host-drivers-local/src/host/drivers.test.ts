@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, test } from 'vitest'
 import { Context } from 'cordis'
+import { hashedAssetName, hashedAssetRel } from '@biu/host-plugin-loader'
 import { getBlobPort, getRealtimePort } from '@biu/host-plugin-loader/ports'
 import * as realtimePlugin from './realtime-memory.ts'
 import * as blobPlugin from './blob-fs.ts'
@@ -95,4 +96,43 @@ test('LocalFsBlobDriver supports CRUD, CAS dedup, path traversal guard, and sign
 
   assert.equal(await blob.delete('docs/hello.txt'), true)
   assert.equal(await blob.head('docs/hello.txt'), null)
+})
+
+test('LocalFsBlobDriver CAS sharding, hint/extension parity, and named doc storage match asset-cas layout', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-blob-cas-layout-'))
+  dirs.push(dir)
+  const ctx = new Context()
+  await ctx.plugin(blobPlugin, { rootDir: dir })
+  const driver = getBlobPort(ctx) as unknown as blobPlugin.LocalFsBlobDriver
+  assert.ok(driver)
+
+  const hashRoot = join(dir, 'hash')
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const stored = await driver.putCas(pngBytes, { ext: '.png', rootDir: hashRoot })
+  assert.equal(stored.name, hashedAssetName(pngBytes, 'shot.png'))
+  assert.deepEqual(readFileSync(join(hashRoot, hashedAssetRel(stored.name))), pngBytes)
+  assert.deepEqual(await driver.getCas(stored.name, { rootDir: hashRoot }), pngBytes)
+
+  // Extensionless hint produces raw sha256 filename (matching writeContentAddressed)
+  const plainBytes = Buffer.from('plain-content')
+  const noExt = await driver.putCas(plainBytes, { hint: 'README', rootDir: hashRoot })
+  assert.equal(noExt.name, hashedAssetName(plainBytes, 'README'))
+  assert.equal(noExt.name.includes('.'), false)
+  assert.deepEqual(await driver.getCas(noExt.name, { rootDir: hashRoot }), plainBytes)
+
+  // Invalid / traversal CAS names return null
+  assert.equal(await driver.getCas('../escape.png', { rootDir: hashRoot }), null)
+  assert.equal(await driver.getCas('not-a-hash.png', { rootDir: hashRoot }), null)
+
+  // Named doc storage under name/ with atomic overwrite and no leftover temp files
+  const first = await driver.put('name/画板-ab.json', '{"v":1}', { contentType: 'application/json', rootDir: dir })
+  assert.equal(first.key, 'name/画板-ab.json')
+  assert.equal(readFileSync(join(dir, 'name', '画板-ab.json'), 'utf8'), '{"v":1}')
+  const second = await driver.put('name/画板-ab.json', '{"v":2}', { contentType: 'application/json', rootDir: dir })
+  assert.notEqual(second.etag, first.etag)
+  assert.equal((await driver.get('name/画板-ab.json', { rootDir: dir }))?.toString('utf8'), '{"v":2}')
+  assert.ok(await driver.head('name/画板-ab.json', { rootDir: dir }))
+  assert.deepEqual(readdirSync(join(dir, 'name')), ['画板-ab.json'])
+  assert.equal(await driver.delete('name/画板-ab.json', { rootDir: dir }), true)
+  assert.equal(await driver.get('name/画板-ab.json', { rootDir: dir }), null)
 })
