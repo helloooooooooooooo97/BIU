@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { AnchorMenu } from './index.ts'
+import { ensureStyleTag } from './style-tag.ts'
 
 const STYLE_ID = 'biu-database-ui-search'
 const CSS = `
@@ -46,19 +47,8 @@ const CSS = `
 
 const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 
-let installedStyleEl: HTMLStyleElement | null = null
-
 export function ensureDbSearchStyle() {
-  if (typeof document === 'undefined') return
-  if (installedStyleEl?.isConnected) return
-  let style = document.getElementById(STYLE_ID) as HTMLStyleElement | null
-  if (!style) {
-    style = document.createElement('style')
-    style.id = STYLE_ID
-    document.head.appendChild(style)
-  }
-  if (style.textContent !== CSS) style.textContent = CSS
-  installedStyleEl = style
+  ensureStyleTag(STYLE_ID, CSS)
 }
 
 const OPTION_SEL = [

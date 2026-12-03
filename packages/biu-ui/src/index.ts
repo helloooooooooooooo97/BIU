@@ -1,5 +1,20 @@
 export { RenderBoundary, isChunkLoadError, reloadForChunkError } from './render-boundary.tsx'
 export { copyTextToClipboard } from './clipboard.ts'
+export { runWithFinally } from './async-utils.ts'
+export { ensureStyleTag } from './style-tag.ts'
+export { formatRelativeTime, formatShortDateTime } from './time-format.ts'
+export {
+  IMAGE_MIMES,
+  imageFileFingerprint,
+  exactFileFingerprint,
+  uniqueFiles,
+  uniqueImageFiles,
+  collectImageFiles,
+  collectClipboardFiles,
+  collectClipboardImages,
+  type UniqueFileOptions,
+} from './clipboard-files.ts'
+export { slugTagId, isDocStartSelection, shouldLeaveContentForTitle } from './ui-utils.ts'
 export { SidebarFold } from './sidebar-fold.tsx'
 export {
   SidebarFilterMenu,

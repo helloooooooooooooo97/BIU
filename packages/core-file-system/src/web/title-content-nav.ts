@@ -64,24 +64,7 @@ export function isTextareaAtLastVisualLine(el: HTMLTextAreaElement): boolean {
   }
 }
 
-export function isDocStartSelection(from: number, empty: boolean, docStart: number) {
-  return empty && from === docStart
-}
-
-export function shouldLeaveContentForTitle(
-  key: string,
-  flags: { shiftKey: boolean; altKey?: boolean; metaKey?: boolean; ctrlKey?: boolean; isComposing?: boolean },
-  from: number,
-  empty: boolean,
-  docStart: number,
-  nested = false,
-) {
-  if (flags.isComposing) return false
-  if (flags.shiftKey || flags.altKey || flags.metaKey || flags.ctrlKey) return false
-  if (key !== 'ArrowUp' && key !== 'Backspace') return false
-  if (nested && key === 'Backspace') return false
-  return isDocStartSelection(from, empty, docStart)
-}
+export { isDocStartSelection, shouldLeaveContentForTitle } from '@biu/biu-ui/ui-utils'
 
 function titleInputNear(from: Element | null | undefined) {
   const root =

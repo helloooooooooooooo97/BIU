@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useState, type CSSProperties, type ReactNode } from 'react'
+import { ensureStyleTag } from './style-tag.ts'
 
 const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 
@@ -428,19 +429,8 @@ const CSS = `
 .biu-record-icon-broken{width:100%;height:100%;display:inline-flex;align-items:center;justify-content:center;color:var(--biu-color-muted,#71717a);opacity:.72}
 `
 
-let installedStyleEl: HTMLStyleElement | null = null
-
 export function ensureRecordIconStyle() {
-  if (typeof document === 'undefined') return
-  if (installedStyleEl?.isConnected) return
-  let style = document.getElementById(STYLE_ID) as HTMLStyleElement | null
-  if (!style) {
-    style = document.createElement('style')
-    style.id = STYLE_ID
-    style.textContent = CSS
-    document.head.appendChild(style)
-  }
-  installedStyleEl = style
+  ensureStyleTag(STYLE_ID, CSS)
 }
 
 export function RecordSvgGlyph({ def, color = 'currentColor', size = '1em' }: { def: RecordIconDef; color?: string; size?: number | string }) {

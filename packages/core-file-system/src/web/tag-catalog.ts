@@ -206,23 +206,7 @@ export async function pullTags(_collectionPath?: string, opts?: { filled?: boole
   return task
 }
 
-export function slugTagId(label: string, used: Set<string>) {
-  const base =
-    label
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 24) || 'tag'
-  let id = /^[a-z]/.test(base) ? base : `f-${base}`
-  let n = 2
-  while (used.has(id) || !/^[a-z][a-z0-9-]{0,31}$/.test(id)) {
-    id = `${base.slice(0, 20)}-${n}`
-    if (!/^[a-z]/.test(id)) id = `f-${id}`
-    n += 1
-  }
-  return id
-}
+export { slugTagId } from '@biu/biu-ui/ui-utils'
 
 export function randomTagFieldKey(used: Set<string>) {
   const blocked = new Set([...used, ...Object.keys(BUILTIN_FIELDS)])

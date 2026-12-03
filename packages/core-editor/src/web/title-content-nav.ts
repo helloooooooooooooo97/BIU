@@ -1,4 +1,5 @@
 import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { isDocStartSelection, shouldLeaveContentForTitle } from '@biu/biu-ui/ui-utils'
 import type { Editor } from '@tiptap/core'
 import { Selection } from '@tiptap/pm/state'
 import type { Node as PmNode, ResolvedPos } from '@tiptap/pm/model'
@@ -19,25 +20,7 @@ export type FocusRecordTitleDetail = {
   rejected?: boolean
 }
 
-export function isDocStartSelection(from: number, empty: boolean, docStart: number) {
-  return empty && from === docStart
-}
-
-/** 正文最开头空选区：上方向键或 Backspace 回到标题末尾。Delete 保留正常向后删字；嵌套块/标题块退格先降级，不直接跳标题。 */
-export function shouldLeaveContentForTitle(
-  key: string,
-  flags: { shiftKey: boolean; altKey?: boolean; metaKey?: boolean; ctrlKey?: boolean; isComposing?: boolean },
-  from: number,
-  empty: boolean,
-  docStart: number,
-  nested = false,
-) {
-  if (flags.isComposing) return false
-  if (flags.shiftKey || flags.altKey || flags.metaKey || flags.ctrlKey) return false
-  if (key !== 'ArrowUp' && key !== 'Backspace') return false
-  if (nested && key === 'Backspace') return false
-  return isDocStartSelection(from, empty, docStart)
-}
+export { isDocStartSelection, shouldLeaveContentForTitle }
 
 /** 从标题进入正文：ArrowDown 纯移光标；Enter 在首行非空时头部插空段，或在标题中间回车时把后半段拆成新首段。 */
 export function enterContentFromTitle(editor: Editor, detail?: FocusRecordContentDetail) {

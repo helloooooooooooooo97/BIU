@@ -61,7 +61,7 @@ function languageSupport(language: HostSourceLanguage): Promise<Extension> {
   return pending
 }
 
-function locusFromView(view: EditorView | null): EditorTextLocus | null {
+export function locusFromView(view: EditorView | null): EditorTextLocus | null {
   if (!view) return null
   const sel = view.state.selection.main
   const from = Math.min(sel.from, sel.to)
@@ -79,7 +79,7 @@ function locusFromView(view: EditorView | null): EditorTextLocus | null {
   return { start_line, end_line, text: view.state.doc.sliceString(start.from, end.to), selection }
 }
 
-function locusFromViewElement(view: EditorView | null, node: Element): EditorTextLocus | null {
+export function locusFromViewElement(view: EditorView | null, node: Element): EditorTextLocus | null {
   if (!view) return null
   const lineEl = node.closest('.cm-line')
   if (lineEl) {

@@ -11,6 +11,7 @@ import {
 } from '@heroicons/react/16/solid'
 import { apiFetch } from './api-client.ts'
 import { HeadlessPopover } from './headless-popover.tsx'
+import { ensureStyleTag } from './style-tag.ts'
 
 export type ActivationResourceKind = 'plugin' | 'mcp' | 'skill'
 type ActivationTargetMode = 'all' | 'selected' | 'manual'
@@ -104,19 +105,8 @@ const STYLE_CSS = `
 .biu-act-error{margin:0;font-size:11px;color:var(--biu-color-danger)}
 `
 
-let installedStyleEl: HTMLStyleElement | null = null
-
 function ensureStyle() {
-  if (typeof document === 'undefined') return
-  if (installedStyleEl?.isConnected) return
-  let style = document.getElementById(STYLE_ID) as HTMLStyleElement | null
-  if (!style) {
-    style = document.createElement('style')
-    style.id = STYLE_ID
-    document.head.appendChild(style)
-  }
-  if (style.textContent !== STYLE_CSS) style.textContent = STYLE_CSS
-  installedStyleEl = style
+  ensureStyleTag(STYLE_ID, STYLE_CSS)
 }
 
 function ActionSpinner() {

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { runWithFinally } from '@biu/biu-ui/async-utils'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { ChatBubbleLeftRightIcon, LinkIcon, LockClosedIcon, UserGroupIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import {
@@ -69,14 +70,6 @@ type InheritedAncestor = {
   people?: Array<Omit<AccessPerson, 'canEdit' | 'canRevoke'>>
   memberViews?: Array<Omit<AccessMemberView, 'canEdit' | 'canRevoke'>>
   channels?: Array<Omit<AccessChannel, 'canEdit' | 'canRevoke'>>
-}
-
-async function runWithFinally(task: () => Promise<void>, onFinally: () => void) {
-  try {
-    await task()
-  } finally {
-    onFinally()
-  }
 }
 
 export function WorkspaceAccess({

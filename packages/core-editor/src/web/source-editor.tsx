@@ -6,6 +6,7 @@ import { Decoration, EditorView, drawSelection, highlightActiveLine, highlightAc
 import { tags } from '@lezer/highlight'
 import { CONTENT_JUMP_EVENT, parseContentJump } from '@biu/type-file-system'
 import { bindEditorTextHost } from '@biu/core-pick/web'
+import { locusFromView, locusFromViewElement } from '@biu/core-file-system/host-source-editor'
 import { peekContentJump } from './content-jump.ts'
 import { restorePageScroll } from './editor-scroll-pin.ts'
 import { findRanges, wrapFindIndex } from './find-ranges.ts'
@@ -75,44 +76,7 @@ export type SourceEditorHandle = {
   flush: () => void
 }
 
-function locusFromView(view: EditorView | null): SourceLocus | null {
-  if (!view) return null
-  const sel = view.state.selection.main
-  const from = Math.min(sel.from, sel.to)
-  const to = Math.max(sel.from, sel.to)
-  if (sel.empty || from === to) {
-    const line = view.state.doc.lineAt(from)
-    return { start_line: line.number, end_line: line.number, text: line.text, insert: from - line.from }
-  }
-  const selection = view.state.doc.sliceString(from, to).trim()
-  if (!selection) return null
-  const start_line = view.state.doc.lineAt(from).number
-  const end_line = view.state.doc.lineAt(Math.max(from, to - 1)).number
-  const start = view.state.doc.line(start_line)
-  const end = view.state.doc.line(end_line)
-  return { start_line, end_line, text: view.state.doc.sliceString(start.from, end.to), selection }
-}
-
-export function locusFromViewElement(view: EditorView | null, node: Element): SourceLocus | null {
-  if (!view) return null
-  const lineEl = node.closest('.cm-line')
-  if (lineEl) {
-    try {
-      const pos = view.posAtDOM(lineEl, 0)
-      const line = view.state.doc.lineAt(pos)
-      const sel = view.state.selection.main
-      if (!sel.empty) {
-        const from = Math.min(sel.from, sel.to)
-        const to = Math.max(sel.from, sel.to)
-        if (from < line.to && to > line.from) return locusFromView(view)
-      }
-      return { start_line: line.number, end_line: line.number, text: line.text }
-    } catch {
-      /* jsdom / detached */
-    }
-  }
-  return locusFromView(view)
-}
+export { locusFromViewElement }
 
 const mdHighlight = HighlightStyle.define([
   { tag: tags.heading, color: 'var(--biu-color-text)', fontWeight: '700' },
