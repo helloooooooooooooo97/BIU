@@ -271,22 +271,52 @@ function parseFieldsJson(raw: unknown): CivTagFieldSpec[] {
   return []
 }
 
+function sameStringArray(a?: readonly string[], b?: readonly string[]): boolean {
+  if (!a && !b) return true
+  if (!a || !b || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
 function mergeTagFields(
   existing: CivTagFieldSpec[],
   required: CivTagFieldSpec[],
 ): { fields: CivTagFieldSpec[]; changed: boolean } {
-  const byKey = new Map<string, CivTagFieldSpec>()
-  for (const field of existing) {
+  const indexByKey = new Map<string, number>()
+  const next = existing.map((field, idx) => {
     const key = String(field.key ?? '').trim()
-    if (key) byKey.set(key, field)
-  }
+    if (key) indexByKey.set(key, idx)
+    return { ...field }
+  })
   let changed = false
-  const next = [...existing]
   for (const req of required) {
-    if (!byKey.has(req.key)) {
+    const existingIdx = indexByKey.get(req.key)
+    if (existingIdx === undefined) {
+      indexByKey.set(req.key, next.length)
       next.push(req)
-      byKey.set(req.key, req)
       changed = true
+    } else {
+      const cur = next[existingIdx]!
+      let fieldChanged = false
+      const patched: CivTagFieldSpec = { ...cur }
+      if (req.label && cur.label !== req.label) {
+        patched.label = req.label
+        fieldChanged = true
+      }
+      if (req.enum && !sameStringArray(cur.enum, req.enum)) {
+        patched.enum = [...req.enum]
+        fieldChanged = true
+      }
+      if (req.description && cur.description !== req.description) {
+        patched.description = req.description
+        fieldChanged = true
+      }
+      if (fieldChanged) {
+        next[existingIdx] = patched
+        changed = true
+      }
     }
   }
   return { fields: next, changed }
@@ -1013,14 +1043,14 @@ export class CodeCivOrchestrator {
     let config = persisted.config
     let existingTags = await listWorkspaceTags(ctx.database)
 
-    const hasAllTags =
-      existingTags.some((t) => t.id === config.tags.domainTagId) &&
-      existingTags.some((t) => t.id === config.tags.milestoneTagId) &&
-      existingTags.some((t) => t.id === config.tags.workTagId) &&
-      existingTags.some((t) => t.id === config.tags.incidentTagId) &&
-      existingTags.some((t) => t.id === config.tags.gateTagId)
+    const needsTagSync = CIV_TAG_TEMPLATES.some((tpl) => {
+      const configuredId = this.tagIdForSlot(config.tags, tpl.slot)
+      const found = this.matchTagTemplate(existingTags, configuredId, tpl)
+      if (!found) return true
+      return mergeTagFields(found.fields, tpl.fields).changed
+    })
 
-    if (!hasAllTags && options?.autoBootstrap !== false) {
+    if (needsTagSync && options?.autoBootstrap !== false) {
       try {
         const boot = await this.bootstrap(ctx, wsId)
         config = boot.config

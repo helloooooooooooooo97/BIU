@@ -368,6 +368,24 @@ test('1. Pack & Sandbox Mount + 5 Native Super-Tags Bootstrap', async () => {
     assert.ok(workFields.some((f) => f.key === '前置阻塞' && f.type === 'multi-ref'))
     assert.ok(workFields.some((f) => f.key === '验收门禁' && f.type === 'multi-ref'))
     assert.ok(workFields.some((f) => f.key === '负责单位' && f.type === 'person'))
+    assert.ok(workFields.some((f) => f.key === '建筑样式' && f.type === 'select'))
+    assert.ok(workFields.some((f) => f.key === '地块颜色' && f.type === 'select'))
+
+    // Simulate legacy tag missing new fields & with outdated enum -> GET state?bootstrap=1 must auto-upgrade it!
+    await env.db.update(`/tags/${CIV_TAG_IDS.work_item}`, {
+      fields: workFields.filter((f) => f.key !== '建筑样式' && f.key !== '地块颜色'),
+    })
+    await callRoute(env.routes, 'GET /api/code-civ/state', {
+      query: 'bootstrap=1',
+      workspaceId: 'ws-boot',
+    })
+    const upgradedList = await env.db.list('/tags', undefined, { limit: 50, offset: 0 })
+    const upgradedWorkRow = (upgradedList.items ?? []).find((t) => String(t.id) === CIV_TAG_IDS.work_item)
+    const upgradedWorkFields = Array.isArray(upgradedWorkRow?.fields)
+      ? (upgradedWorkRow.fields as Array<{ key: string; type: string }>)
+      : (JSON.parse(String(upgradedWorkRow?.fields ?? '[]')) as Array<{ key: string; type: string }>)
+    assert.ok(upgradedWorkFields.some((f) => f.key === '建筑样式' && f.type === 'select'))
+    assert.ok(upgradedWorkFields.some((f) => f.key === '地块颜色' && f.type === 'select'))
 
     const incidentFields = fieldsOf(CIV_TAG_IDS.incident)
     assert.ok(incidentFields.some((f) => f.key === '触发来源' && f.type === 'ref'))
