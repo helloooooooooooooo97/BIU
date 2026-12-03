@@ -362,7 +362,7 @@ export function channelsCollection(service: ChannelService): CollectionSpec {
           if (!uploaded) throw new Error('未找到该聊天附件或无权访问')
           const visionMime = sniffChannelVisionMime(uploaded.data)
           if (visionMime) {
-            const diskPath = service.uploadFilePath(id, fileId)
+            const diskPath = await service.uploadFilePathAsync(id, fileId)
             return {
               ok: true,
               channelId: id,

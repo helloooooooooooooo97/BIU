@@ -1,0 +1,482 @@
+import { lstat, mkdir, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import {
+  assetsRootPath,
+  copyReferencedEditorAssets,
+  currentAccountId,
+  currentRequestWorkspaceId,
+} from '@biu/host-plugin-loader/data-dir'
+import {
+  bundleAndVerifyWebEntry,
+  bundleStoreEntry,
+  copyPluginRuntimeDependenciesAsync,
+  findEntryAsync,
+  HOST_ENTRIES,
+  persistStoreManifestCreatedAt,
+  WEB_ENTRIES,
+} from './plugin-create.ts'
+import type { ReleaseSnapshotEntry } from './version-store.ts'
+import type { WebContractReport } from './web-verify.ts'
+import {
+  copyPackedMedia,
+  hashInstalledPluginCode,
+  isPathInside,
+  linkActiveReleaseAsync,
+  pathExists,
+  readManifest,
+} from './plugin-manifest-io.ts'
+import {
+  CLOUD_HOST_PLUGIN_ERROR,
+  hostPluginCodeAllowed,
+  isSafeId,
+  rbacEnforced,
+  README_FILE,
+  type InstallVersionResult,
+  type PackPluginResult,
+  type PluginStoreInternals,
+} from './plugin-store-types.ts'
+
+/** 把沙箱 bundle 进 .plugin/<id>/（调用方持有按 pluginId 串行化的锁）。 */
+export async function packLockedOp(store: PluginStoreInternals, id: string): Promise<PackPluginResult> {
+  if (rbacEnforced()) {
+    store.requireBuiltinManager(id)
+    store.assertNotTakenByOtherWorkspace(id)
+  }
+  store.assertNotTakenDown(id)
+  const sandbox = store.sandboxPath(id)
+  if (!(await pathExists(join(sandbox, 'manifest.json')))) throw new Error(`sandbox not found: ${sandbox}`)
+  const sourceSnap = await store.versionStore
+    .captureSourceSnapshot(id, sandbox, { actorId: currentAccountId() || undefined, note: 'pack' })
+    .catch(() => null)
+  const manifest = await persistStoreManifestCreatedAt(sandbox)
+  const [hostEntry, webEntry] = await Promise.all([
+    findEntryAsync(sandbox, HOST_ENTRIES),
+    findEntryAsync(sandbox, WEB_ENTRIES),
+  ])
+  const isBuiltinTarget = manifest.builtin === true || store.isBuiltin(id)
+  if (!hostPluginCodeAllowed() && !isBuiltinTarget) {
+    if (hostEntry) throw new Error(CLOUD_HOST_PLUGIN_ERROR)
+    if (!webEntry) throw new Error('云端空间插件必须提供纯前端 web/index.tsx 入口')
+  }
+  if (!hostEntry && !webEntry) throw new Error('sandbox needs host/index.ts or web/index.tsx')
+  store.invalidateList()
+  const dest = store.pluginPath(manifest.id)
+  const staging = join(
+    store.pluginDir,
+    `.packing-${manifest.id}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+  )
+  await rm(staging, { recursive: true, force: true })
+  await mkdir(staging, { recursive: true })
+  let webReport: WebContractReport | undefined
+  let packedManifest = manifest
+  try {
+    if (hostEntry) await writeFile(join(staging, 'host.js'), await bundleStoreEntry(hostEntry, 'host'))
+    if (webEntry) {
+      const bundled = await bundleAndVerifyWebEntry(webEntry, { id: manifest.id, headless: manifest.headless })
+      webReport = bundled.report
+      if (webReport.blocks.length > 0 && !packedManifest.tags.some((t) => t.toLowerCase() === 'page')) {
+        packedManifest = { ...packedManifest, tags: [...packedManifest.tags, 'page'] }
+      }
+      if (!packedManifest.contributes && (webReport.blocks.length > 0 || !packedManifest.headless)) {
+        packedManifest = {
+          ...packedManifest,
+          contributes: {
+            ...(webReport.blocks.length > 0 ? { blocks: webReport.blocks } : {}),
+            ...(!packedManifest.headless ? { tab: true } : {}),
+          },
+        }
+      }
+      await writeFile(join(staging, 'web.js'), bundled.code)
+    }
+    await writeFile(join(staging, 'manifest.json'), `${JSON.stringify(packedManifest, null, 2)}\n`)
+    if (hostEntry) await copyPluginRuntimeDependenciesAsync(sandbox, staging)
+    let readme = await store.readReadme(id)
+    if (!readme.trim()) readme = `# ${packedManifest.name}\n\n${packedManifest.blurb.trim()}\n`
+    const packed = copyReferencedEditorAssets({
+      body: readme,
+      assetsDir: assetsRootPath(),
+      destDir: staging,
+    })
+    await writeFile(join(staging, README_FILE), packed)
+    await copyPackedMedia(sandbox, staging)
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true })
+    throw error
+  }
+  const codeVersion = (await hashInstalledPluginCode(staging)) ?? 'empty'
+  let releaseSnap: { created: boolean; entry: ReleaseSnapshotEntry; dir: string }
+  try {
+    releaseSnap = await store.versionStore.captureReleaseSnapshot(packedManifest.id, staging, codeVersion, {
+      manifest: packedManifest,
+      sourceHash: sourceSnap?.entry.sourceHash,
+      actorId: currentAccountId() || undefined,
+      moveSource: true,
+    })
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true })
+    throw error
+  }
+  await linkActiveReleaseAsync(store.pluginDir, packedManifest.id, releaseSnap.dir)
+  // 若当前打包人自己已安装该插件，热更新其个人锁定版本到新产物；其他用户仍保持各自锁定版本不变。
+  const actorAccountId = currentAccountId()
+  const actorWorkspaceId = currentRequestWorkspaceId()
+  const account = store.accountStore()
+  if (
+    actorAccountId &&
+    actorWorkspaceId &&
+    account?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, manifest.id)
+  ) {
+    const prev = account.getUserPluginInstall?.(actorAccountId, actorWorkspaceId, manifest.id)
+    account.setUserPluginInstall?.(actorAccountId, actorWorkspaceId, manifest.id, {
+      versionHash: codeVersion,
+      versionLabel: releaseSnap.entry.label,
+      manifest: packedManifest,
+      enabled: prev?.enabled !== false,
+    })
+  } else if (!rbacEnforced() && store.getState().pinnedVersions[manifest.id]) {
+    await store.setLocalPinnedVersion(manifest.id, codeVersion)
+  }
+  // 运行中才重新挂载（兼顾本地 store.json 与 SQLite 激活态 / hub 当前挂载态）；挂载失败不能留在运行中。
+  const active =
+    store.isEnabled(manifest.id) ||
+    Boolean(store.hub()?.snapshot?.()?.plugins?.some((row) => row.id === manifest.id)) ||
+    (rbacEnforced() && Boolean(store.accountStore()?.loadedPluginIds?.().includes(manifest.id)))
+  if (active) {
+    try {
+      await store.mountFromDisk(packedManifest, releaseSnap.dir)
+    } catch (error) {
+      await store.hub().drop(manifest.id).catch(() => undefined)
+      store.invalidateList()
+      throw error
+    }
+  }
+  return {
+    id: manifest.id,
+    sandboxPath: sandbox,
+    pluginPath: dest,
+    codeVersion,
+    versionLabel: releaseSnap.entry.label,
+    versionCreated: releaseSnap.created,
+    ...(sourceSnap ? { sourceHash: sourceSnap.entry.sourceHash, sourceLabel: sourceSnap.entry.label } : {}),
+    ...(webReport ? { verified: webReport } : {}),
+  }
+}
+
+/** 安装并锁定到指定版本（支持版本号如 "v1"、内容哈希或 "latest"），不影响其他用户。 */
+export async function installVersionOp(
+  store: PluginStoreInternals,
+  id: string,
+  versionOrHash?: string,
+): Promise<InstallVersionResult> {
+  if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
+  store.assertNotTakenDown(id)
+  const accountId = currentAccountId()
+  const workspaceId = currentRequestWorkspaceId()
+  const account = store.accountStore()
+  const hasAccountMember = Boolean(accountId && workspaceId && account?.isMember?.(accountId, workspaceId))
+  const existingInstall = hasAccountMember
+    ? account?.getUserPluginInstall?.(accountId, workspaceId, id) ?? null
+    : null
+
+  await store.ensureLegacyReleaseCaptured(id)
+  const publicHashes = store.approvedPublicHashesFor(id)
+  const canReadSource = store.viewerCanReadSourceRecord(id)
+  const isPublicOnly = rbacEnforced() && !canReadSource && publicHashes.size > 0
+
+  let targetRef = versionOrHash
+  if (isPublicOnly && (!targetRef || targetRef.trim() === '' || targetRef.trim() === 'latest')) {
+    const idx = store.versionStore.readIndex(id)
+    const approvedRels = idx.releases.filter((r) => publicHashes.has(r.codeHash))
+    const latestApproved = approvedRels[approvedRels.length - 1]
+    if (latestApproved) targetRef = latestApproved.codeHash
+  }
+
+  let resolved = store.versionStore.resolveRelease(id, targetRef)
+  if (!resolved) {
+    const hit = await store.ensurePacked(id)
+    if (hit) {
+      await store.ensureLegacyReleaseCaptured(id)
+      resolved = store.versionStore.resolveRelease(id, targetRef)
+    }
+  }
+  if (!resolved) throw new Error(`未找到插件版本：${id}@${targetRef || 'latest'}`)
+
+  if (rbacEnforced()) {
+    store.requireWorkspaceMember()
+    const reinstallingOwnPin = Boolean(existingInstall && existingInstall.versionHash === resolved.entry.codeHash)
+    const isApprovedPublicRelease = publicHashes.has(resolved.entry.codeHash)
+    if (!reinstallingOwnPin && !isApprovedPublicRelease) {
+      if (!canReadSource && publicHashes.size > 0) {
+        throw new Error('该版本尚未通过公共插件审核，仅可安装已审核公开的版本')
+      }
+      store.assertNotTakenByOtherWorkspace(id)
+      if (!canReadSource) {
+        throw new Error('无权安装该插件的新版本，仅可继续运行已安装的锁定版本')
+      }
+    }
+  }
+
+  const isBuiltinTarget = resolved.entry.manifest.builtin === true || store.isBuiltin(id)
+  if (resolved.entry.hasHost && !hostPluginCodeAllowed() && !isBuiltinTarget) {
+    throw new Error(CLOUD_HOST_PLUGIN_ERROR)
+  }
+
+  if (hasAccountMember) {
+    // 若宿主 hub 尚未挂载，则从 .plugin/<id>/ 或当前不可变快照挂载；已挂载且为纯前端插件则保持 hub 在线，各浏览器按各自 ?v=pinnedVersion 拉取
+    const currentHub = store.hub()?.snapshot?.()?.plugins?.find((row) => row.id === id)
+    const mountDir = (await store.findPluginDir(id)) ?? resolved.dir
+    try {
+      if (!currentHub || resolved.entry.hasHost) {
+        await store.mountFromDisk(resolved.entry.manifest, resolved.entry.hasHost ? resolved.dir : mountDir)
+      }
+    } catch (error) {
+      account?.setPluginLoad?.(accountId, workspaceId, id, false)
+      store.invalidateList()
+      throw error
+    }
+    account?.setUserPluginInstall?.(accountId, workspaceId, id, {
+      versionHash: resolved.entry.codeHash,
+      versionLabel: resolved.entry.label,
+      manifest: resolved.entry.manifest,
+      enabled: true,
+    })
+    account?.setPluginLoad?.(accountId, workspaceId, id, true)
+    store.invalidateList()
+    store.broadcastPluginUpdate()
+    return {
+      id,
+      codeVersion: resolved.entry.codeHash,
+      versionLabel: resolved.entry.label,
+      listing: (await store.list()).find((item) => item.id === id),
+    }
+  }
+
+  try {
+    await store.mountFromDisk(resolved.entry.manifest, resolved.dir)
+  } catch (error) {
+    await store.setEnabled(id, false)
+    await store.hub().drop(id).catch(() => undefined)
+    store.invalidateList()
+    throw error
+  }
+  await store.setLocalPinnedVersion(id, resolved.entry.codeHash)
+  await store.setEnabled(id, true)
+  await store.touchLastRun(id)
+  store.invalidateList()
+  store.broadcastPluginUpdate()
+  return {
+    id,
+    codeVersion: resolved.entry.codeHash,
+    versionLabel: resolved.entry.label,
+    listing: (await store.list()).find((item) => item.id === id),
+  }
+}
+
+export async function openPluginOp(store: PluginStoreInternals, id: string, opts?: { version?: string }) {
+  if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
+  store.assertNotTakenDown(id)
+  if (opts?.version && opts.version.trim()) {
+    const installed = await store.installVersion(id, opts.version)
+    return installed.listing
+  }
+  const accountId = currentAccountId()
+  const workspaceId = currentRequestWorkspaceId()
+  const account = store.accountStore()
+  const hasAccountMember = Boolean(accountId && workspaceId && account?.isMember?.(accountId, workspaceId))
+  const existingInstall = hasAccountMember
+    ? account?.getUserPluginInstall?.(accountId, workspaceId, id) ?? null
+    : null
+
+  if (!existingInstall && !store.isPublicPlugin(id)) {
+    store.assertNotTakenByOtherWorkspace(id)
+  }
+
+  if (hasAccountMember) {
+    // 用户已锁定版本且不可变快照仍在：直接启动其锁定版本（开发者改版/卸载/收回权限均不受影响）
+    if (existingInstall) {
+      const pinnedRel = store.versionStore.resolveRelease(id, existingInstall.versionHash)
+      if (pinnedRel) {
+        const installed = await store.installVersion(id, existingInstall.versionHash)
+        return installed.listing
+      }
+    }
+    // 跨空间访问已审核公共插件：直接安装最新已审核通过的公共版本（不越权安装未审核版本）
+    if (rbacEnforced() && !store.viewerCanReadSourceRecord(id) && store.isPublicPlugin(id)) {
+      const installed = await store.installVersion(id)
+      return installed.listing
+    }
+    await store.ensurePacked(id)
+    const captured = await store.ensureLegacyReleaseCaptured(id)
+    try {
+      await store.mountInstalled(id)
+    } catch (error) {
+      account?.setPluginLoad?.(accountId, workspaceId, id, false)
+      await store.hub().drop(id).catch(() => undefined)
+      store.invalidateList()
+      throw error
+    }
+    if (captured) {
+      account?.setUserPluginInstall?.(accountId, workspaceId, id, {
+        versionHash: captured.codeHash,
+        versionLabel: captured.label,
+        manifest: captured.manifest,
+        enabled: true,
+      })
+    }
+    account?.setPluginLoad?.(accountId, workspaceId, id, true)
+    store.invalidateList()
+    store.broadcastPluginUpdate()
+    return (await store.list()).find((item) => item.id === id)
+  }
+
+  const localPin = store.getState().pinnedVersions[id]
+  if (localPin) {
+    const pinnedRel = store.versionStore.resolveRelease(id, localPin)
+    if (pinnedRel) {
+      const installed = await store.installVersion(id, localPin)
+      return installed.listing
+    }
+  }
+
+  const hit = await store.ensurePacked(id)
+  if (!hit) throw new Error(`unknown store plugin: ${id}`)
+  const captured = await store.ensureLegacyReleaseCaptured(id)
+  const manifest = await readManifest(hit)
+  try {
+    await store.mountFromDisk(manifest, hit)
+  } catch (error) {
+    await store.setEnabled(manifest.id, false)
+    await store.hub().drop(manifest.id).catch(() => undefined)
+    store.invalidateList()
+    throw error
+  }
+  if (captured) await store.setLocalPinnedVersion(manifest.id, captured.codeHash)
+  await store.setEnabled(manifest.id, true)
+  await store.touchLastRun(manifest.id)
+  store.invalidateList()
+  return (await store.list()).find((item) => item.id === manifest.id)
+}
+
+/** 移除当前用户自己锁定的插件副本，不影响开发者发布或同空间其他成员。 */
+export async function uninstallMyInstallOp(store: PluginStoreInternals, id: string) {
+  if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
+  const accountId = currentAccountId()
+  const workspaceId = currentRequestWorkspaceId()
+  const account = store.accountStore()
+  if (accountId && workspaceId && account?.isMember?.(accountId, workspaceId)) {
+    account.removeUserPluginInstall?.(accountId, workspaceId, id)
+    const still = account.loadedPluginIds?.().includes(id)
+    if (!still) {
+      await store.hub().drop(id)
+      await store.setEnabled(id, false)
+    }
+    store.invalidateList()
+    store.broadcastPluginUpdate()
+    return { id, removed: true }
+  }
+  await store.setLocalPinnedVersion(id, null)
+  await store.hub().drop(id)
+  await store.setEnabled(id, false)
+  store.invalidateList()
+  store.broadcastPluginUpdate()
+  return { id, removed: true }
+}
+
+/** 关闭：停运行，保留用户的锁定版本记录（不断开独立快照）。线上只停当前这个人。 */
+export async function closePluginOp(store: PluginStoreInternals, id: string) {
+  if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
+  if (!store.viewerHasOwnInstall(id)) store.assertNotTakenByOtherWorkspace(id)
+  const accountId = currentAccountId()
+  const workspaceId = currentRequestWorkspaceId()
+  const account = store.accountStore()
+  if (accountId && workspaceId && account?.isMember?.(accountId, workspaceId)) {
+    account.setPluginLoad?.(accountId, workspaceId, id, false)
+    const still = account.loadedPluginIds?.().includes(id)
+    if (!still) {
+      await store.hub().drop(id)
+      await store.setEnabled(id, false)
+    }
+    store.invalidateList()
+    store.broadcastPluginUpdate()
+    return
+  }
+  await store.hub().drop(id)
+  await store.setEnabled(id, false)
+  store.invalidateList()
+  store.broadcastPluginUpdate()
+}
+
+/**
+ * 卸载发布槽位：删掉 .plugin/<id>/，不动 .plugin-dev。
+ * 已在 plugin_user_installs 锁定独立版本的其他用户不受影响，其不可变快照与运行态继续保留。
+ */
+export async function uninstallPluginOp(store: PluginStoreInternals, id: string) {
+  if (rbacEnforced()) {
+    store.requireBuiltinManager(id)
+    store.assertNotTakenByOtherWorkspace(id)
+  }
+  if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
+  const account = store.accountStore()
+  const actorAccountId = currentAccountId()
+  const actorWorkspaceId = currentRequestWorkspaceId() || String(account?.activeWorkspaceId?.() ?? '').trim()
+  // 开发者卸载自己维护的发布槽位时，移除调用者本人的锁定副本（避免自己卸载后反而残留为 detached 幽灵行），
+  // 同时保留其他已锁定独立版本的用户不受影响。
+  await store.ensureLegacyReleaseCaptured(id)
+  if (
+    actorAccountId &&
+    actorWorkspaceId &&
+    account?.isMember?.(actorAccountId, actorWorkspaceId) &&
+    account?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
+  ) {
+    account.removeUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
+  }
+  account?.forgetPluginLoads?.(id)
+  const dest = store.pluginPath(id)
+  if (isPathInside(store.pluginDir, dest) && !isPathInside(store.sandboxDir, dest)) {
+    let hasDest = false
+    try {
+      await lstat(dest)
+      hasDest = true
+    } catch {
+      hasDest = false
+    }
+    if (hasDest) await rm(dest, { recursive: true, force: true })
+  }
+  // 若当前没有其他活跃的锁定用户，则卸载 hub；否则保持从不可变版本仓挂载，不中断已安装用户
+  const activeUserVer = account?.anyActiveUserPluginVersion?.(id)
+  const stillActive = Boolean(activeUserVer && store.versionStore.resolveRelease(id, activeUserVer))
+  if (stillActive) {
+    const resolved = store.versionStore.resolveRelease(id, activeUserVer!)!
+    const currentHub = store.hub()?.snapshot?.()?.plugins?.find((row) => row.id === id)
+    if (!currentHub) {
+      await store.mountFromDisk(resolved.entry.manifest, resolved.dir).catch(() => undefined)
+    }
+  } else {
+    await store.hub().drop(id)
+    await store.setEnabled(id, false)
+  }
+  await store.setLocalPinnedVersion(id, null)
+  store.invalidateList()
+  await store.updateState((prev) => {
+    const lastRunAt = { ...prev.lastRunAt }
+    delete lastRunAt[id]
+    return { ...prev, lastRunAt }
+  })
+  if (!account?.hasAnyUserPluginInstall?.(id, false)) {
+    account?.removePluginPackage?.(currentAccountId(), id)
+  }
+  store.broadcastPluginUpdate()
+}
+
+/** 彻底删除：删掉发布产物与沙箱源码；若有用户已锁定独立版本，不可变发布快照仍保留在 .plugin-versions/。 */
+export async function destroyPluginOp(store: PluginStoreInternals, id: string) {
+  if (!isSafeId(id)) throw new Error(`invalid plugin id: ${id}`)
+  if (store.isBuiltin(id)) throw new Error(`cannot delete built-in plugin: ${id}`)
+  await store.uninstall(id)
+  const sandbox = store.sandboxPath(id)
+  if (isPathInside(store.sandboxDir, sandbox) && (await pathExists(sandbox))) {
+    await rm(sandbox, { recursive: true, force: true })
+  }
+  store.invalidateList()
+  store.broadcastPluginUpdate()
+}

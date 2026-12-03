@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { findRepoRoot } from '@biu/host-plugin-loader'
 import { hostPluginRegistryUrl } from '@biu/host-plugin-loader/env'
@@ -455,16 +456,16 @@ export async function fetchGitHubPluginRegistry(opts?: {
     return parsed
   } catch (remoteErr) {
     const localPath = opts?.localFallbackPath ?? join(findRepoRoot(), 'plugins-registry.json')
-    if (localPath && existsSync(localPath)) {
+    if (localPath) {
       try {
-        const localRaw = JSON.parse(readFileSync(localPath, 'utf8'))
+        const localRaw = JSON.parse(await readFile(localPath, 'utf8'))
         const fallbackDoc = parseRegistryDocument(localRaw, url, 'local-fallback')
         if (!opts?.fetcher) {
           registryCache = { url, fetchedAt: now, doc: fallbackDoc }
         }
         return fallbackDoc
       } catch {
-        /* ignore corrupted local fallback */
+        /* ignore missing or corrupted local fallback */
       }
     }
     throw remoteErr
