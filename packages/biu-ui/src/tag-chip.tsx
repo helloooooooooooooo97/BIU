@@ -1,4 +1,6 @@
-import type { ReactNode } from 'react'
+import { useEffect, useLayoutEffect, type ReactNode } from 'react'
+
+const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 
 const STYLE_ID = 'biu-public-ui-tag-chip'
 const CSS = `
@@ -122,13 +124,19 @@ export function actionTone(id: string, tone?: string): string {
   return TAG_TONE_GRAY
 }
 
+let installedStyleEl: HTMLStyleElement | null = null
+
 export function ensureTagChipStyle() {
   if (typeof document === 'undefined') return
-  if (document.getElementById(STYLE_ID)) return
-  const style = document.createElement('style')
-  style.id = STYLE_ID
-  style.textContent = CSS
-  document.head.appendChild(style)
+  if (installedStyleEl?.isConnected) return
+  let style = document.getElementById(STYLE_ID) as HTMLStyleElement | null
+  if (!style) {
+    style = document.createElement('style')
+    style.id = STYLE_ID
+    style.textContent = CSS
+    document.head.appendChild(style)
+  }
+  installedStyleEl = style
 }
 
 export function TagChipCloseMark() {
@@ -156,7 +164,9 @@ export function TagChip({
   icon?: ReactNode
   tone?: string
 }) {
-  ensureTagChipStyle()
+  useIsomorphicLayoutEffect(() => {
+    ensureTagChipStyle()
+  }, [])
   const chip = (
     <span
       className={`biu-tag${active ? ' is-on' : ''}${onClick ? ' is-btn' : ''}`}
@@ -198,6 +208,8 @@ export function TagChip({
 }
 
 export function TagChips({ children }: { children: ReactNode }) {
-  ensureTagChipStyle()
+  useIsomorphicLayoutEffect(() => {
+    ensureTagChipStyle()
+  }, [])
   return <span className="biu-tags">{children}</span>
 }

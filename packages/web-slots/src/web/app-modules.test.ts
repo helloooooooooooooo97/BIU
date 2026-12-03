@@ -30,3 +30,21 @@ test('plugins register routes; shell does not hardcode them', async () => {
   svc.markNavReady()
   assert.equal(svc.isNavReady(), true)
 })
+
+test('plugins() and list() return stable array references until version bumps', async () => {
+  const ctx = new Context()
+  await ctx.plugin(appModules)
+  const svc = ctx.appModules as AppModulesService
+  const list0 = svc.list()
+  const plugins0 = svc.plugins()
+  assert.equal(svc.list(), list0)
+  assert.equal(svc.plugins(), plugins0)
+
+  svc.register({ id: 'tasks', label: 'Tasks', path: '/tasks', order: 20 })
+  const list1 = svc.list()
+  const plugins1 = svc.plugins()
+  assert.notEqual(list1, list0)
+  assert.notEqual(plugins1, plugins0)
+  assert.equal(svc.list(), list1)
+  assert.equal(svc.plugins(), plugins1)
+})

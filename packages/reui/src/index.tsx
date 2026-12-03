@@ -140,8 +140,14 @@ function cx(...parts: Array<string | false | null | undefined>) {
   return parts.filter(Boolean).join(' ')
 }
 
+const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? React.useLayoutEffect : React.useEffect
+
+let installedStyleEl: HTMLStyleElement | null = null
+let stylesInstalled = false
+
 export function installReUIStyles() {
   if (typeof document === 'undefined') return
+  if (stylesInstalled && installedStyleEl?.isConnected) return
   let el = document.querySelector('style[data-reui]') as HTMLStyleElement | null
   if (!el) {
     el = document.createElement('style')
@@ -149,10 +155,14 @@ export function installReUIStyles() {
     document.head.appendChild(el)
   }
   if (el.textContent !== CSS) el.textContent = CSS
+  installedStyleEl = el
+  stylesInstalled = true
 }
 
 export function ReUI({ children, className }: { children?: unknown; className?: string }) {
-  installReUIStyles()
+  useIsomorphicLayoutEffect(() => {
+    installReUIStyles()
+  }, [])
   return <div className={cx('rui-root', className)}>{children as never}</div>
 }
 
@@ -333,8 +343,12 @@ export function Tree({
   children,
   ...rest
 }: Record<string, unknown> & { indent?: number }) {
+  const ctxValue = React.useMemo(
+    () => ({ indent, currentItem: null as TreeNodeItem | null, onToggle: undefined }),
+    [indent],
+  )
   return (
-    <TreeCtx.Provider value={{ indent, currentItem: null, onToggle: undefined }}>
+    <TreeCtx.Provider value={ctxValue}>
       <div
         data-slot="tree"
         role="tree"
@@ -358,8 +372,12 @@ export function TreeItem({
   const level = item.getItemMeta().level
   const folder = item.isFolder()
   const extra = item.getProps?.() ?? {}
+  const ctxValue = React.useMemo(
+    () => ({ ...parent, currentItem: item }),
+    [parent, item],
+  )
   return (
-    <TreeCtx.Provider value={{ ...parent, currentItem: item }}>
+    <TreeCtx.Provider value={ctxValue}>
       <button
         type="button"
         role="treeitem"

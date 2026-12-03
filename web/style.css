@@ -481,23 +481,24 @@ body {
 /*
  * 全局细滚动条：与聊天页 .chat-stage 同一套（固定窄轨 + 内边距让 thumb 更细）。
  * 上下（纵向）width:10px；横向一并变细，避免侧栏/弹层仍用系统粗条。
+ * scrollbar-color 通过 :root 继承到所有后代，避免通配符 * 在每个 DOM 节点上重复匹配与求值 color-mix()。
  */
-* {
+:root {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--biu-color-text-subtle) 55%, transparent) transparent;
 }
 
-*::-webkit-scrollbar {
+::-webkit-scrollbar {
   width: 10px;
   height: 10px;
 }
 
-*::-webkit-scrollbar-track {
+::-webkit-scrollbar-track {
   background: transparent;
   border-radius: var(--biu-radius-full);
 }
 
-*::-webkit-scrollbar-thumb {
+::-webkit-scrollbar-thumb {
   background: color-mix(in srgb, var(--biu-color-text-subtle) 55%, transparent);
   border-radius: var(--biu-radius-full);
   border: 2px solid transparent;
@@ -505,7 +506,7 @@ body {
   min-height: 32px;
 }
 
-*::-webkit-scrollbar-thumb:hover {
+::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--biu-color-text-muted) 70%, transparent);
   background-clip: padding-box;
 }

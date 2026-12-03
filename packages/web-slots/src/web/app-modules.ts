@@ -37,6 +37,10 @@ export class AppModulesService extends Service {
   private listeners = new Set<() => void>()
   private seq = 0
   private navReady = false
+  private cachedPluginsSeq = -1
+  private cachedPlugins: AppModule[] = []
+  private cachedListSeq = -1
+  private cachedList: AppModule[] = []
 
   constructor(ctx: Context) {
     super(ctx, 'appModules')
@@ -50,13 +54,21 @@ export class AppModulesService extends Service {
   version = () => this.seq
 
   plugins(): AppModule[] {
-    return [...this.extras.values()].sort(
-      (a, b) => (a.order ?? 50) - (b.order ?? 50) || a.id.localeCompare(b.id),
-    )
+    if (this.cachedPluginsSeq !== this.seq) {
+      this.cachedPlugins = [...this.extras.values()].sort(
+        (a, b) => (a.order ?? 50) - (b.order ?? 50) || a.id.localeCompare(b.id),
+      )
+      this.cachedPluginsSeq = this.seq
+    }
+    return this.cachedPlugins
   }
 
   list(): AppModule[] {
-    return [AGENT, ...this.plugins()]
+    if (this.cachedListSeq !== this.seq) {
+      this.cachedList = [AGENT, ...this.plugins()]
+      this.cachedListSeq = this.seq
+    }
+    return this.cachedList
   }
 
   isNavReady() {
@@ -112,6 +124,7 @@ export function bindAppModulesNavReady(source: AppModulesService): BoundAppModul
 }
 
 const NOOP_APP_MODULES_SUBSCRIBE = () => () => {}
+const ZERO_APP_MODULES_VERSION = () => 0
 const EMPTY_APP_MODULES: AppModule[] = []
 
 export function useAppModulesValue(
@@ -120,8 +133,8 @@ export function useAppModulesValue(
   const source = typeof sourceOrHook === 'function' ? sourceOrHook.source : sourceOrHook
   const version = useSyncExternalStore(
     source ? source.subscribe : NOOP_APP_MODULES_SUBSCRIBE,
-    source ? source.version : () => 0,
-    source ? source.version : () => 0,
+    source ? source.version : ZERO_APP_MODULES_VERSION,
+    source ? source.version : ZERO_APP_MODULES_VERSION,
   )
   return source && version >= 0 ? source.list() : EMPTY_APP_MODULES
 }
@@ -132,8 +145,8 @@ export function useAppModulesNavReadyValue(
   const source = typeof sourceOrHook === 'function' ? sourceOrHook.source : sourceOrHook
   const version = useSyncExternalStore(
     source ? source.subscribe : NOOP_APP_MODULES_SUBSCRIBE,
-    source ? source.version : () => 0,
-    source ? source.version : () => 0,
+    source ? source.version : ZERO_APP_MODULES_VERSION,
+    source ? source.version : ZERO_APP_MODULES_VERSION,
   )
   return source && version >= 0 ? source.isNavReady() : true
 }

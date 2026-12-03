@@ -1,4 +1,6 @@
-import type { ReactNode } from 'react'
+import { useEffect, useLayoutEffect, type ReactNode } from 'react'
+
+const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
 
 const STYLE_ID = 'biu-public-ui-attachment-list'
 const CSS = `
@@ -15,8 +17,11 @@ const CSS = `
 .biu-attachment-btn.is-danger:hover{color:var(--biu-color-ink-red)}
 `
 
+let installedStyleEl: HTMLStyleElement | null = null
+
 export function ensureAttachmentListStyle() {
   if (typeof document === 'undefined') return
+  if (installedStyleEl?.isConnected) return
   let style = document.getElementById(STYLE_ID) as HTMLStyleElement | null
   if (!style) {
     style = document.createElement('style')
@@ -24,6 +29,7 @@ export function ensureAttachmentListStyle() {
     document.head.appendChild(style)
   }
   if (style.textContent !== CSS) style.textContent = CSS
+  installedStyleEl = style
 }
 
 export function PaperClipMark() {
@@ -54,7 +60,9 @@ export function AttachmentMark({ href, name, path, onRemove }: {
   path?: string
   onRemove?: () => void
 }) {
-  ensureAttachmentListStyle()
+  useIsomorphicLayoutEffect(() => {
+    ensureAttachmentListStyle()
+  }, [])
   return (
     <span className="biu-attachment">
       <span className="biu-attachment-icon">
@@ -100,7 +108,9 @@ export function AttachmentList({ items, children }: {
   items: { name: string; href: string; path?: string; onRemove?: () => void }[]
   children?: ReactNode
 }) {
-  ensureAttachmentListStyle()
+  useIsomorphicLayoutEffect(() => {
+    ensureAttachmentListStyle()
+  }, [])
   if (!items.length && !children) return null
   return (
     <span className="biu-attachments">
