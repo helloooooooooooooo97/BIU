@@ -567,19 +567,10 @@ export class TagStore {
     if (this.basePath !== ':memory:' && wsId && isWorkspaceShardingEnabled()) {
       return this.shardDbs.getOrCreate(wsId, () => {
         const shardDb = openWorkspaceBiuForBase(this.basePath, wsId)
-        // Temporarily bind during metaStore.ensureTables()
         if (!this.initializedDbs.has(shardDb)) {
           this.ensureCreatedAtColumn(shardDb)
           this.ensureGroupIndexTables(shardDb)
-          shardDb.exec(`
-            CREATE TABLE IF NOT EXISTS record_meta (
-              collection TEXT NOT NULL, record_id TEXT NOT NULL,
-              created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0,
-              created_by_json TEXT NOT NULL DEFAULT '', updated_by_json TEXT NOT NULL DEFAULT '[]',
-              deleted_at INTEGER NOT NULL DEFAULT 0,
-              PRIMARY KEY (collection, record_id)
-            )
-          `)
+          this.metaStore.ensureTables(shardDb)
           this.removeCollectedRowIndexes(shardDb)
           this.initializedDbs.add(shardDb)
         }

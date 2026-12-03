@@ -36,14 +36,14 @@ export type RecordMetaSnapshot = {
 export class RecordMetaStore {
   constructor(private readonly ensureDb: () => DatabaseSync) {}
 
-  ensureTables() {
-    this.ensurePersonMetaColumns()
-    this.ensureDeletedAtColumn()
-    this.ensureBannerTable()
+  ensureTables(dbOverride?: DatabaseSync) {
+    const db = dbOverride ?? this.ensureDb()
+    this.ensurePersonMetaColumns(db)
+    this.ensureDeletedAtColumn(db)
+    this.ensureBannerTable(db)
   }
 
-  private ensurePersonMetaColumns() {
-    const db = this.ensureDb()
+  private ensurePersonMetaColumns(db: DatabaseSync = this.ensureDb()) {
     const cols = db.prepare('PRAGMA table_info(record_meta)').all() as Array<{ name: string }>
     const names = new Set(cols.map((col) => col.name))
     if (!names.has('created_by_json')) db.exec(`ALTER TABLE record_meta ADD COLUMN created_by_json TEXT`)
@@ -52,8 +52,7 @@ export class RecordMetaStore {
     if (!names.has('sort_order')) db.exec(`ALTER TABLE record_meta ADD COLUMN sort_order TEXT`)
   }
 
-  private ensureDeletedAtColumn() {
-    const db = this.ensureDb()
+  private ensureDeletedAtColumn(db: DatabaseSync = this.ensureDb()) {
     const cols = db.prepare('PRAGMA table_info(record_meta)').all() as Array<{ name: string }>
     if (!cols.some((col) => col.name === 'deleted_at')) {
       db.exec(`ALTER TABLE record_meta ADD COLUMN deleted_at INTEGER`)
@@ -61,8 +60,7 @@ export class RecordMetaStore {
     db.exec('CREATE INDEX IF NOT EXISTS record_meta_deleted ON record_meta(collection, deleted_at)')
   }
 
-  private ensureBannerTable() {
-    const db = this.ensureDb()
+  private ensureBannerTable(db: DatabaseSync = this.ensureDb()) {
     const cols = db.prepare('PRAGMA table_info(record_meta)').all() as Array<{ name: string }>
     if (!cols.some((col) => col.name === 'banner_json')) return
     const rows = db
