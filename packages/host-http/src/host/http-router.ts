@@ -41,6 +41,8 @@ function compile(pattern: string) {
 
 const DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024
 const UPLOAD_MAX_BODY_BYTES = 50 * 1024 * 1024
+const PLUGIN_ACCESS_CACHE_TTL_MS = 10_000
+const PLUGIN_ACCESS_CACHE_MAX_ENTRIES = 8_192
 
 export class PayloadTooLargeError extends Error {
   readonly status = 413
@@ -58,18 +60,26 @@ export function maxBodyBytesForPath(pathname: string): number {
 }
 
 export function readBody(req: IncomingMessage, maxBytes = DEFAULT_MAX_BODY_BYTES): Promise<Buffer> {
+  if (maxBytes > 0) {
+    const rawLength = req.headers?.['content-length']
+    const declared = Number(Array.isArray(rawLength) ? rawLength[0] : rawLength)
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      req.resume?.()
+      return Promise.reject(new PayloadTooLargeError(maxBytes))
+    }
+  }
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     let total = 0
     let exceeded = false
     req.on('data', (chunk) => {
       if (exceeded) return
-      const buf = Buffer.from(chunk)
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
       total += buf.length
       if (maxBytes > 0 && total > maxBytes) {
         exceeded = true
         chunks.length = 0
-        req.resume()
+        req.resume?.()
         reject(new PayloadTooLargeError(maxBytes))
         return
       }
@@ -77,7 +87,7 @@ export function readBody(req: IncomingMessage, maxBytes = DEFAULT_MAX_BODY_BYTES
     })
     req.on('end', () => {
       if (exceeded) return
-      const raw = Buffer.concat(chunks)
+      const raw = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total)
       const ce = req.headers?.['content-encoding']
       if (!ce) {
         resolve(raw)
@@ -202,6 +212,55 @@ function isAccountControlRoute(pathname: string) {
 
 export class HttpRouter {
   private routes: Route[] = []
+  private pluginAccessCache = new Map<string, { allowed: boolean; expiresAt: number }>()
+  private lastPluginAccessStore: object | null = null
+
+  invalidatePluginAccessCache(predicate?: (meta: { accountId?: string; workspaceId?: string }) => boolean) {
+    if (!predicate) {
+      this.pluginAccessCache.clear()
+      return
+    }
+    for (const key of this.pluginAccessCache.keys()) {
+      const firstSep = key.indexOf('\0')
+      const lastSep = key.lastIndexOf('\0')
+      if (firstSep < 0 || lastSep <= firstSep) {
+        this.pluginAccessCache.delete(key)
+        continue
+      }
+      const accountId = key.slice(0, firstSep)
+      const workspaceId = key.slice(firstSep + 1, lastSep)
+      if (predicate({ accountId, workspaceId })) {
+        this.pluginAccessCache.delete(key)
+      }
+    }
+  }
+
+  private checkPluginAccess(
+    accountStore: { canAccessPlugin?: (accountId: string, workspaceId: string, pluginId: string) => boolean } | undefined,
+    accountId: string,
+    workspaceId: string,
+    pluginId: string,
+  ): boolean {
+    if (!accountStore?.canAccessPlugin) return false
+    if (this.lastPluginAccessStore !== accountStore) {
+      this.pluginAccessCache.clear()
+      this.lastPluginAccessStore = accountStore
+    }
+    const key = `${accountId}\0${workspaceId}\0${pluginId}`
+    const now = Date.now()
+    const cached = this.pluginAccessCache.get(key)
+    if (cached && cached.expiresAt > now) {
+      return cached.allowed
+    }
+    const allowed = Boolean(accountStore.canAccessPlugin(accountId, workspaceId, pluginId))
+    this.pluginAccessCache.delete(key)
+    if (this.pluginAccessCache.size >= PLUGIN_ACCESS_CACHE_MAX_ENTRIES) {
+      const oldest = this.pluginAccessCache.keys().next().value
+      if (oldest !== undefined) this.pluginAccessCache.delete(oldest)
+    }
+    this.pluginAccessCache.set(key, { allowed, expiresAt: now + PLUGIN_ACCESS_CACHE_TTL_MS })
+    return allowed
+  }
 
   addRoute(ctx: Context, method: Method, pattern: string, handler: RouteHandler, options?: RouteOptions) {
     const pluginId = currentPluginId()
@@ -438,7 +497,7 @@ export class HttpRouter {
         effectiveWorkspace = ''
       }
       if (getRuntimePolicy().authzMode === 'rbac' && match.pluginId && match.scope !== 'public') {
-        const allowed = accountStore?.canAccessPlugin?.(accountId, effectiveWorkspace, match.pluginId)
+        const allowed = this.checkPluginAccess(accountStore, accountId, effectiveWorkspace, match.pluginId)
         if (!allowed) {
           context.send(404, { error: 'not found' })
           return

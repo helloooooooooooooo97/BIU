@@ -20,6 +20,7 @@ export const COMPRESS_MIN_BYTES = 1024
 const MAX_STATIC_COMPRESS_CACHE = 96
 
 const staticCompressCache = new Map<string, Buffer>()
+const inFlightCompress = new Map<string, Promise<Buffer>>()
 
 /** 解析 Accept-Encoding，优先 br，其次 gzip；显式 q=0 的编码跳过。 */
 export function negotiateEncoding(header: string | string[] | undefined): HttpEncoding | null {
@@ -97,6 +98,7 @@ export function getCachedCompressedPayload(cacheKey: string, encoding: HttpEncod
 
 export function clearStaticCompressCacheForTest() {
   staticCompressCache.clear()
+  inFlightCompress.clear()
 }
 
 export function compressPayload(
@@ -155,37 +157,57 @@ export function encodeHttpPayload(
 /**
  * Non-blocking compression on Node's libuv worker pool so large dynamic API JSON
  * responses never stall the single-threaded event loop or WebSocket delivery.
+ * When `cacheKey` is supplied, concurrent cold-start requests coalesce onto a
+ * single in-flight Promise (singleflight) so libuv's 4-thread pool is not saturated.
  */
 export async function compressPayloadAsync(
   data: Buffer,
   encoding: HttpEncoding,
   opts: { cacheKey?: string; quality?: number } = {},
 ): Promise<Buffer> {
-  if (opts.cacheKey) {
-    const cached = staticCompressCache.get(opts.cacheKey)
+  const cacheKey = opts.cacheKey
+  if (cacheKey) {
+    const cached = staticCompressCache.get(cacheKey)
     if (cached) {
-      staticCompressCache.delete(opts.cacheKey)
-      staticCompressCache.set(opts.cacheKey, cached)
+      staticCompressCache.delete(cacheKey)
+      staticCompressCache.set(cacheKey, cached)
       return cached
     }
+    const existing = inFlightCompress.get(cacheKey)
+    if (existing) return existing
   }
-  const compressed =
-    encoding === 'br'
-      ? await brotliCompressAsync(data, {
-          params: {
-            [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
-            [zlibConstants.BROTLI_PARAM_QUALITY]: opts.quality ?? 3,
-          },
-        })
-      : await gzipAsync(data, { level: 5 })
-  if (opts.cacheKey && compressed.length < data.length) {
-    if (staticCompressCache.size >= MAX_STATIC_COMPRESS_CACHE) {
-      const oldest = staticCompressCache.keys().next().value
-      if (oldest !== undefined) staticCompressCache.delete(oldest)
+  const runCompress = async (): Promise<Buffer> => {
+    const compressed =
+      encoding === 'br'
+        ? await brotliCompressAsync(data, {
+            params: {
+              [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+              [zlibConstants.BROTLI_PARAM_QUALITY]: opts.quality ?? 3,
+            },
+          })
+        : await gzipAsync(data, { level: 5 })
+    if (cacheKey && compressed.length < data.length) {
+      if (staticCompressCache.size >= MAX_STATIC_COMPRESS_CACHE) {
+        const oldest = staticCompressCache.keys().next().value
+        if (oldest !== undefined) staticCompressCache.delete(oldest)
+      }
+      staticCompressCache.set(cacheKey, compressed)
     }
-    staticCompressCache.set(opts.cacheKey, compressed)
+    return compressed
   }
-  return compressed
+  if (!cacheKey) return runCompress()
+  let job!: Promise<Buffer>
+  job = (async () => {
+    try {
+      return await runCompress()
+    } finally {
+      if (inFlightCompress.get(cacheKey) === job) {
+        inFlightCompress.delete(cacheKey)
+      }
+    }
+  })()
+  inFlightCompress.set(cacheKey, job)
+  return job
 }
 
 export async function encodeHttpPayloadAsync(

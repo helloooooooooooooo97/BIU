@@ -11,6 +11,11 @@ const DEFAULT_WS_TICKET_TTL_MS = 30_000
 const MAX_WS_TICKET_TTL_MS = 2 * 60_000
 const MAX_PENDING_WS_TICKETS = 4096
 const RATE_LIMIT_PRUNE_THRESHOLD = 2000
+const RATE_PRUNE_MIN_INTERVAL_MS = 10_000
+const DEFAULT_MAX_RATE_BUCKETS = 16_384
+const DEFAULT_MAX_EPHEMERAL_ENTRIES = 16_384
+const DEFAULT_MAX_LOCK_ENTRIES = 16_384
+const DEFAULT_CLEANUP_INTERVAL_MS = 60_000
 
 interface EphemeralEntry {
   value: string
@@ -22,6 +27,20 @@ interface LockEntry {
   exp: number
 }
 
+interface RateBucketEntry {
+  timestamps: number[]
+  windowMs: number
+  expiresAt: number
+}
+
+export interface MemoryRealtimeConfig {
+  nodeId?: string
+  maxRateBuckets?: number
+  maxEphemeralEntries?: number
+  maxLockEntries?: number
+  cleanupIntervalMs?: number
+}
+
 export class MemoryRealtimeDriver extends Service implements RealtimeBusPort {
   readonly driver = 'memory'
   readonly isDistributed = false
@@ -29,13 +48,31 @@ export class MemoryRealtimeDriver extends Service implements RealtimeBusPort {
 
   private subscribers = new Map<string, Set<(message: RealtimeMessage<unknown>) => void>>()
   private tickets = new Map<string, WsTicketRecord>()
-  private rateBuckets = new Map<string, number[]>()
+  private rateBuckets = new Map<string, RateBucketEntry>()
   private ephemeral = new Map<string, EphemeralEntry>()
   private locks = new Map<string, LockEntry>()
+  private readonly maxRateBuckets: number
+  private readonly maxEphemeralEntries: number
+  private readonly maxLockEntries: number
+  private lastRatePruneAt = 0
+  private rateOpsSincePrune = 0
 
-  constructor(ctx: Context, config?: { nodeId?: string }) {
+  constructor(ctx: Context, config?: MemoryRealtimeConfig) {
     super(ctx, 'realtime')
     this.nodeId = config?.nodeId?.trim() || `node_${randomBytes(6).toString('hex')}`
+    this.maxRateBuckets = Math.max(1, config?.maxRateBuckets ?? DEFAULT_MAX_RATE_BUCKETS)
+    this.maxEphemeralEntries = Math.max(1, config?.maxEphemeralEntries ?? DEFAULT_MAX_EPHEMERAL_ENTRIES)
+    this.maxLockEntries = Math.max(1, config?.maxLockEntries ?? DEFAULT_MAX_LOCK_ENTRIES)
+    const cleanupMs = Math.max(1_000, config?.cleanupIntervalMs ?? DEFAULT_CLEANUP_INTERVAL_MS)
+    ctx.effect(() => {
+      const timer = setInterval(() => {
+        this.pruneExpired(Date.now())
+      }, cleanupMs)
+      timer.unref?.()
+      return () => {
+        clearInterval(timer)
+      }
+    }, 'driver-realtime-memory.cleanup')
   }
 
   publish<T = unknown>(channel: string, payload: T): void {
@@ -124,32 +161,53 @@ export class MemoryRealtimeDriver extends Service implements RealtimeBusPort {
       return { allowed: true, remaining: Number.POSITIVE_INFINITY, retryAfterSec: 0 }
     }
     const now = opts.now ?? Date.now()
-    const cutoff = now - opts.windowMs
+    const windowMs = Math.max(1, opts.windowMs)
+    const cutoff = now - windowMs
     const prev = this.rateBuckets.get(key)
-    const active = prev ? prev.filter((ts) => ts > cutoff) : []
+    const active = prev ? prev.timestamps.filter((ts) => ts > cutoff) : []
+    this.rateOpsSincePrune += 1
     if (active.length >= limit) {
-      this.rateBuckets.set(key, active)
+      this.rateBuckets.delete(key)
+      this.rateBuckets.set(key, {
+        timestamps: active,
+        windowMs,
+        expiresAt: (active[active.length - 1] ?? now) + windowMs,
+      })
       const oldest = active[0] ?? now
-      const retryAfterSec = Math.max(1, Math.ceil((oldest + opts.windowMs - now) / 1000))
+      const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000))
+      this.maybePruneRateBuckets(now)
       return { allowed: false, remaining: 0, retryAfterSec }
     }
     active.push(now)
-    this.rateBuckets.set(key, active)
-    if (this.rateBuckets.size > RATE_LIMIT_PRUNE_THRESHOLD) {
-      this.pruneRateBuckets(cutoff)
-    }
+    this.rateBuckets.delete(key)
+    this.rateBuckets.set(key, {
+      timestamps: active,
+      windowMs,
+      expiresAt: now + windowMs,
+    })
+    this.maybePruneRateBuckets(now)
     return { allowed: true, remaining: Math.max(0, limit - active.length), retryAfterSec: 0 }
   }
 
-  setEphemeral(key: string, value: string, ttlMs: number): void {
-    const exp = Date.now() + Math.max(1, ttlMs)
+  setEphemeral(key: string, value: string, ttlMs: number, now = Date.now()): void {
+    const exp = now + Math.max(1, ttlMs)
+    if (this.ephemeral.has(key)) {
+      this.ephemeral.delete(key)
+    } else if (this.ephemeral.size >= this.maxEphemeralEntries) {
+      this.pruneEphemeral(now)
+      while (this.ephemeral.size >= this.maxEphemeralEntries) {
+        const oldest = this.ephemeral.keys().next().value
+        if (oldest === undefined) break
+        this.ephemeral.delete(oldest)
+      }
+    }
     this.ephemeral.set(key, { value, exp })
   }
 
-  getEphemeral(key: string): string | null {
+  getEphemeral(key: string, now = Date.now()): string | null {
     const entry = this.ephemeral.get(key)
     if (!entry) return null
-    if (entry.exp <= Date.now()) {
+    if (entry.exp <= now) {
       this.ephemeral.delete(key)
       return null
     }
@@ -160,12 +218,18 @@ export class MemoryRealtimeDriver extends Service implements RealtimeBusPort {
     this.ephemeral.delete(key)
   }
 
-  acquireLock(key: string, owner: string, ttlMs: number): boolean {
-    const now = Date.now()
+  acquireLock(key: string, owner: string, ttlMs: number, now = Date.now()): boolean {
     const existing = this.locks.get(key)
     if (existing && existing.exp > now && existing.owner !== owner) {
       return false
     }
+    if (!existing && this.locks.size >= this.maxLockEntries) {
+      this.pruneLocks(now)
+      if (this.locks.size >= this.maxLockEntries) {
+        return false
+      }
+    }
+    this.locks.delete(key)
     this.locks.set(key, { owner, exp: now + Math.max(1, ttlMs) })
     return true
   }
@@ -176,6 +240,13 @@ export class MemoryRealtimeDriver extends Service implements RealtimeBusPort {
     if (existing.owner !== owner) return false
     this.locks.delete(key)
     return true
+  }
+
+  pruneExpired(now = Date.now()) {
+    this.pruneTickets(now)
+    this.pruneEphemeral(now)
+    this.pruneLocks(now)
+    this.pruneRateBuckets(now)
   }
 
   private pruneTickets(now: number) {
@@ -189,11 +260,49 @@ export class MemoryRealtimeDriver extends Service implements RealtimeBusPort {
     }
   }
 
-  private pruneRateBuckets(cutoff: number) {
-    for (const [key, list] of this.rateBuckets) {
-      const kept = list.filter((ts) => ts > cutoff)
-      if (kept.length === 0) this.rateBuckets.delete(key)
-      else this.rateBuckets.set(key, kept)
+  private pruneEphemeral(now: number) {
+    for (const [key, entry] of this.ephemeral) {
+      if (entry.exp <= now) this.ephemeral.delete(key)
+    }
+  }
+
+  private pruneLocks(now: number) {
+    for (const [key, entry] of this.locks) {
+      if (entry.exp <= now) this.locks.delete(key)
+    }
+  }
+
+  private maybePruneRateBuckets(now: number) {
+    const overCap = this.rateBuckets.size > this.maxRateBuckets
+    const shouldPeriodicPrune =
+      this.rateBuckets.size > RATE_LIMIT_PRUNE_THRESHOLD &&
+      (Math.abs(now - this.lastRatePruneAt) >= RATE_PRUNE_MIN_INTERVAL_MS ||
+        this.rateOpsSincePrune >= RATE_LIMIT_PRUNE_THRESHOLD)
+    if (!overCap && !shouldPeriodicPrune) return
+    this.pruneRateBuckets(now)
+    this.lastRatePruneAt = now
+    this.rateOpsSincePrune = 0
+    while (this.rateBuckets.size > this.maxRateBuckets) {
+      const oldest = this.rateBuckets.keys().next().value
+      if (oldest === undefined) break
+      this.rateBuckets.delete(oldest)
+    }
+  }
+
+  private pruneRateBuckets(now: number) {
+    for (const [key, entry] of this.rateBuckets) {
+      if (entry.expiresAt <= now) {
+        this.rateBuckets.delete(key)
+        continue
+      }
+      const entryCutoff = now - entry.windowMs
+      const kept = entry.timestamps.filter((ts) => ts > entryCutoff)
+      if (kept.length === 0) {
+        this.rateBuckets.delete(key)
+      } else if (kept.length !== entry.timestamps.length) {
+        entry.timestamps = kept
+        entry.expiresAt = kept[kept.length - 1]! + entry.windowMs
+      }
     }
   }
 }
@@ -201,6 +310,6 @@ export class MemoryRealtimeDriver extends Service implements RealtimeBusPort {
 export const name = 'driver-realtime-memory'
 export const inject = [] as const
 
-export function apply(ctx: Context, config?: { nodeId?: string }) {
+export function apply(ctx: Context, config?: MemoryRealtimeConfig) {
   new MemoryRealtimeDriver(ctx, config)
 }

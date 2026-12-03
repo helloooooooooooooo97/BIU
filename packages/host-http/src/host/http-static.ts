@@ -6,11 +6,14 @@ import { hostShareProxyUi } from '@biu/host-plugin-loader/env'
 import { profilePath } from '@biu/host-plugin-loader/data-dir'
 import {
   COMPRESS_MIN_BYTES,
+  type HttpEncoding,
   encodeHttpPayloadAsync,
   getCachedCompressedPayload,
   isCompressibleContentType,
   negotiateEncoding,
 } from './compress.ts'
+
+const inFlightHashedAssets = new Map<string, Promise<{ body: Buffer; encoding: HttpEncoding | null }>>()
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -124,11 +127,27 @@ export async function serveStatic(
         outBuf = cached
         encoding = preferred
       } else {
-        const data = await readFile(fullPath)
-        const encoded = await encodeHttpPayloadAsync(data, type, acceptEncoding, {
-          cacheKey,
-          staticQuality: 6,
-        })
+        const flightKey = `${cacheKey}\0${preferred ?? 'raw'}`
+        let pending = inFlightHashedAssets.get(flightKey)
+        if (!pending) {
+          let job!: Promise<{ body: Buffer; encoding: HttpEncoding | null }>
+          job = (async () => {
+            try {
+              const data = await readFile(fullPath)
+              return await encodeHttpPayloadAsync(data, type, acceptEncoding, {
+                cacheKey,
+                staticQuality: 6,
+              })
+            } finally {
+              if (inFlightHashedAssets.get(flightKey) === job) {
+                inFlightHashedAssets.delete(flightKey)
+              }
+            }
+          })()
+          inFlightHashedAssets.set(flightKey, job)
+          pending = job
+        }
+        const encoded = await pending
         outBuf = encoded.body
         encoding = encoded.encoding
       }

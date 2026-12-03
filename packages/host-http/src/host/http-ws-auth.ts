@@ -86,7 +86,23 @@ export function safeSocketSend(socket: WebSocket, data: string, droppable = fals
     return
   }
   if (droppable && buffered > WS_BACKPRESSURE_DROP_BYTES) return
-  socket.send(data)
+  try {
+    socket.send(data, (err) => {
+      if (err) {
+        try {
+          socket.terminate()
+        } catch {
+          /* ignore */
+        }
+      }
+    })
+  } catch {
+    try {
+      socket.terminate()
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
 export async function authenticateSocket(ctx: Context, request: IncomingMessage) {

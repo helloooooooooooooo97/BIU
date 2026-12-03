@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { Service, type Context } from 'cordis'
 import type { WebSocket } from 'ws'
 import { hostPort, hostSharePort } from '@biu/host-plugin-loader/env'
-import type { Method, RouteHandler, RouteOptions } from '@biu/types/http'
+import { HUB_CHANGE, type Method, type RouteHandler, type RouteOptions } from '@biu/types/http'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import { getAccountPort, getBlobPort, getCloudBridgePort, getRealtimePort } from '@biu/host-plugin-loader/ports'
@@ -30,6 +30,33 @@ import {
   mergeVaryHeader,
   negotiateEncoding,
 } from './compress.ts'
+
+export const HTTP_KEEP_ALIVE_TIMEOUT_MS = 65_000
+export const HTTP_HEADERS_TIMEOUT_MS = 70_000
+export const HTTP_REQUEST_TIMEOUT_MS = 120_000
+
+function parsePositiveIntEnv(name: string, fallback: number): number {
+  const parsed = Number(process.env[name])
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback
+}
+
+/**
+ * 配置 Node HTTP 服务器超时：
+ * - keepAliveTimeout (默认 65s) 高于常见反代/LB 的 60s 空闲阈值，避免 502；
+ * - headersTimeout 严格大于 keepAliveTimeout，防止 Keep-Alive 复用竞态；
+ * - requestTimeout (默认 120s) 限制慢速客户端无限占用连接。
+ */
+export function applyServerTimeouts(server: Server) {
+  const keepAliveTimeout = parsePositiveIntEnv('BIU_HTTP_KEEP_ALIVE_TIMEOUT_MS', HTTP_KEEP_ALIVE_TIMEOUT_MS)
+  const headersTimeout = Math.max(
+    keepAliveTimeout + 5_000,
+    parsePositiveIntEnv('BIU_HTTP_HEADERS_TIMEOUT_MS', HTTP_HEADERS_TIMEOUT_MS),
+  )
+  const requestTimeout = parsePositiveIntEnv('BIU_HTTP_REQUEST_TIMEOUT_MS', HTTP_REQUEST_TIMEOUT_MS)
+  server.keepAliveTimeout = keepAliveTimeout
+  server.headersTimeout = headersTimeout
+  server.requestTimeout = requestTimeout
+}
 
 export {
   PayloadTooLargeError,
@@ -125,8 +152,10 @@ export class HttpService extends Service {
     },
   ) {
     super(ctx, 'http')
-    this.wsHub = new HttpWsHub(ctx, (type, payload, workspaceId, accountId) =>
-      this.broadcast(type, payload, workspaceId, accountId),
+    this.wsHub = new HttpWsHub(
+      ctx,
+      (type, payload, workspaceId, accountId) => this.broadcast(type, payload, workspaceId, accountId),
+      (predicate) => this.router.invalidatePluginAccessCache(predicate),
     )
     this.registerBuiltinRoutes()
     this.startServer(ctx, config)
@@ -218,11 +247,13 @@ export class HttpService extends Service {
       const server = createServer((req, res) => {
         void this.router.dispatch(this.ctx, req, res, false, this.config.publicDir)
       })
+      applyServerTimeouts(server)
       this.server = server
       const detachWs = this.wsHub.attach(server)
       ctx.on('session/event', (payload) => this.enqueueSessionEvent(payload))
       ctx.on('agent/status', (payload) => this.broadcast('agent', payload))
       ctx.on('agent/inbox', (payload) => this.broadcast('inbox', payload))
+      ctx.on(HUB_CHANGE, () => this.router.invalidatePluginAccessCache())
       ctx.on('tenant/revoked', (payload) => {
         this.disconnectTenantSockets(
           (meta) =>
@@ -286,8 +317,8 @@ export class HttpService extends Service {
     this.wsHub.registerSocket(socket, meta)
   }
 
-  private sweepSockets() {
-    this.wsHub.sweepSockets()
+  private sweepSockets(now?: number) {
+    this.wsHub.sweepSockets(now)
   }
 
   /** 租户吊销或工作区删除时立即踢出匹配的 WebSocket 长连接并局部失效权限缓存。 */

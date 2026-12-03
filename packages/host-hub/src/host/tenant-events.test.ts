@@ -6,7 +6,12 @@ import { join } from 'node:path'
 import { test } from 'vitest'
 import { Context } from 'cordis'
 import * as http from '@biu/host-http'
-import { runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
+import {
+  currentAccountId,
+  currentRequestWorkspaceId,
+  runWithAccount,
+  runWithRequestWorkspace,
+} from '@biu/host-plugin-loader/data-dir'
 import { HubService, registerSnapshotRoute } from './index.ts'
 
 async function rawGet(
@@ -223,5 +228,142 @@ test('GET /api/snapshot returns CORS-safe 304 and preserves Vary on compressed 2
     else process.env.BIU_CORS_ORIGINS = prevCors
     await httpFiber.dispose()
     await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('snapshotFor and GET /api/snapshot batch store plugin lookups instead of N+1 queries', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'hub-snapshot-batch-'))
+  const ctx = new Context()
+  const ready = new Promise<number>((resolve) => ctx.on('http/ready', ({ port }) => resolve(port)))
+  let listInstallsCalls = 0
+  let bundlesForKindCalls = 0
+  let canAccessCalls = 0
+  let pinnedCalls = 0
+  ctx.provide('account')
+  ctx.set('account', {
+    store: {
+      accountByToken: (tok: string) => (tok === 'tok-1' ? { id: 'acc-1' } : null),
+      activeWorkspaceId: () => 'ws-1',
+      isMember: () => true,
+      listUserPluginInstalls: () => {
+        listInstallsCalls += 1
+        return [
+          { pluginId: 'plug-1', versionHash: 'hash-1', enabled: true },
+          { pluginId: 'plug-2', versionHash: 'hash-2', enabled: false },
+        ]
+      },
+      activations: {
+        bundlesForKind: () => {
+          bundlesForKindCalls += 1
+          return new Map([
+            ['plug-3', { personalRule: { enabled: true } }],
+            ['plug-2', { personalRule: { enabled: false } }],
+          ])
+        },
+      },
+      isPluginTakenDown: () => false,
+      canAccessPlugin: () => {
+        canAccessCalls += 1
+        return true
+      },
+      pinnedPluginVersion: () => {
+        pinnedCalls += 1
+        return 'should-not-be-called'
+      },
+    },
+  } as never)
+
+  const catalog = Array.from({ length: 20 }, (_, i) => ({
+    id: `plug-${i}`,
+    name: `Plugin ${i}`,
+    layer: 'capability' as const,
+    blurb: `Store plugin ${i}`,
+    packageName: `store:plug-${i}`,
+    web: `/api/plugin-store/files/plug-${i}/web.js`,
+    togglable: true,
+    enabled: false,
+    plugin: { name: `plug-${i}`, apply: () => {} },
+  }))
+
+  const httpFiber = await ctx.plugin(http, { port: 0, host: '127.0.0.1', publicDir: base, sharePort: 0 })
+  try {
+    const port = await ready
+    new HubService(ctx, catalog)
+    registerSnapshotRoute(ctx)
+
+    const res = await rawGet(port, '/api/snapshot', {
+      authorization: 'Bearer tok-1',
+      'x-biu-workspace-id': 'ws-1',
+    })
+    assert.equal(res.status, 200)
+    const body = JSON.parse(res.body.toString('utf8')) as { plugins: Array<{ id: string; web?: string }> }
+    const storePlugins = body.plugins.filter((p) => p.id.startsWith('plug-'))
+    assert.deepEqual(
+      storePlugins.map((p) => p.id).sort(),
+      ['plug-1', 'plug-3'],
+    )
+    assert.equal(
+      storePlugins.find((p) => p.id === 'plug-1')?.web,
+      '/api/plugin-store/files/plug-1/web.js?v=hash-1&workspaceId=ws-1',
+    )
+    assert.equal(listInstallsCalls, 1, 'GET /api/snapshot must query listUserPluginInstalls once (shared by ETag & body)')
+    assert.equal(bundlesForKindCalls, 1, 'GET /api/snapshot must query bundlesForKind once (shared by ETag & body)')
+    assert.equal(canAccessCalls, 0, 'batch path must not fall back to per-plugin canAccessPlugin')
+    assert.equal(pinnedCalls, 0, 'batch path must not fall back to per-plugin pinnedPluginVersion')
+  } finally {
+    await httpFiber.dispose()
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('global plugins/changed flush does not inherit AsyncLocalStorage workspace from an earlier scoped change', async () => {
+  const calls: Array<{ type: string; workspaceId: string; accountId: string }> = []
+  const ctx = new Context()
+  ctx.provide('http')
+  ctx.set('http', {
+    broadcast: (type: string, _payload: unknown, wsId?: string, acctId?: string) => {
+      calls.push({
+        type,
+        workspaceId: wsId || currentRequestWorkspaceId(),
+        accountId: acctId || currentAccountId(),
+      })
+    },
+  } as never)
+
+  const hub = new HubService(ctx, [])
+  try {
+    // First trigger starts the 40ms timer inside ws-a / acc-1 AsyncLocalStorage
+    await runWithAccount('acc-1', () =>
+      runWithRequestWorkspace('ws-a', () =>
+        hub.adopt({
+          id: 'scoped-first',
+          name: 'Scoped First',
+          layer: 'capability',
+          blurb: 'Scoped',
+          packageName: 'store:scoped-first',
+          togglable: true,
+          enabled: false,
+          plugin: { name: 'scoped-first', apply: () => {} },
+        }),
+      ),
+    )
+    // Before 40ms elapses, an unscoped global change arrives
+    await hub.adopt({
+      id: 'global-second',
+      name: 'Global Second',
+      layer: 'capability',
+      blurb: 'Global',
+      packageName: 'store:global-second',
+      togglable: true,
+      enabled: false,
+      plugin: { name: 'global-second', apply: () => {} },
+    })
+    await new Promise((r) => setTimeout(r, 80))
+    const changed = calls.filter((c) => c.type === 'plugins/changed')
+    assert.equal(changed.length, 1)
+    assert.equal(changed[0]?.workspaceId, '', 'global plugins/changed must not leak earlier workspaceId')
+    assert.equal(changed[0]?.accountId, '', 'global plugins/changed must not leak earlier accountId')
+  } finally {
+    await ctx.fiber.dispose()
   }
 })
