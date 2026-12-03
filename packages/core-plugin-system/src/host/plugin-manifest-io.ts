@@ -1,0 +1,332 @@
+import { hostPluginDevDir, hostPluginDir, hostPluginVersionsDir } from '@biu/host-plugin-loader/env'
+import { existsSync, readFileSync } from 'node:fs'
+import { access, cp, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { dirname, join, relative, resolve, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { persistStoreManifestCreatedAt } from './plugin-create.ts'
+import {
+  CLOUD_HOST_PLUGIN_ERROR,
+  FORBIDDEN_SANDBOX_DIRS,
+  PACKED_MEDIA,
+  PLUGIN_CODE_FILES,
+  type StoreListing,
+  type StoreManifest,
+  type StoreState,
+} from './plugin-store-types.ts'
+
+export function isNotFound(error: unknown) {
+  return Boolean(error && typeof error === 'object' && 'code' in error && (error as { code?: string }).code === 'ENOENT')
+}
+
+export async function pathExists(target: string): Promise<boolean> {
+  try {
+    await access(target)
+    return true
+  } catch (error) {
+    if (isNotFound(error)) return false
+    return false
+  }
+}
+
+export function normalizeSandboxRelPath(raw: string): string {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\.\/+/, '')
+    .replace(/\/+/g, '/')
+  if (!cleaned || cleaned.includes('\0') || cleaned.startsWith('/') || cleaned.endsWith('/')) {
+    throw new Error(`invalid sandbox file path: ${raw}`)
+  }
+  if (/^[a-zA-Z]:/.test(cleaned)) {
+    throw new Error(`invalid sandbox file path: ${raw}`)
+  }
+  const parts = cleaned.split('/')
+  if (parts.some((p) => !p || p === '.' || p === '..' || FORBIDDEN_SANDBOX_DIRS.has(p))) {
+    throw new Error(`invalid sandbox file path: ${raw}`)
+  }
+  return parts.join('/')
+}
+
+export async function resolveSafeSandboxFileAsync(
+  sandboxDir: string,
+  rawRel: string,
+  opts: { allowHostWrite: boolean; isWrite: boolean },
+): Promise<{ rel: string; full: string }> {
+  const rel = normalizeSandboxRelPath(rawRel)
+  const lower = rel.toLowerCase()
+  if (opts.isWrite && !opts.allowHostWrite && (lower === 'host' || lower.startsWith('host/'))) {
+    throw new Error(CLOUD_HOST_PLUGIN_ERROR)
+  }
+  const rootAbs = resolve(sandboxDir)
+  const full = resolve(rootAbs, rel)
+  if (full !== rootAbs && !full.startsWith(`${rootAbs}${sep}`)) {
+    throw new Error(`invalid sandbox file path: ${rawRel}`)
+  }
+  if (await pathExists(rootAbs)) {
+    const realRoot = await realpath(rootAbs)
+    let probe = (await pathExists(full)) ? full : dirname(full)
+    while (probe && probe !== dirname(probe) && !(await pathExists(probe))) {
+      probe = dirname(probe)
+    }
+    if (await pathExists(probe)) {
+      const realProbe = await realpath(probe)
+      if (realProbe !== realRoot && !realProbe.startsWith(`${realRoot}${sep}`)) {
+        throw new Error(`invalid sandbox file path: ${rawRel}`)
+      }
+    }
+  }
+  return { rel, full }
+}
+
+export function validateJsonIfNeeded(
+  rel: string,
+  content: string,
+  manifestGuard?: { pluginId: string; allowBuiltinMutation: boolean },
+) {
+  const lower = rel.toLowerCase()
+  if (lower !== 'manifest.json' && lower !== 'package.json') return
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(content)
+  } catch (err) {
+    throw new Error(`${rel} 必须是合法 JSON：${err instanceof Error ? err.message : String(err)}`)
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${rel} 必须是 JSON 对象`)
+  }
+  if (lower === 'manifest.json' && manifestGuard) {
+    const obj = parsed as Record<string, unknown>
+    const declaredId = String(obj.id ?? '').trim()
+    if (declaredId !== manifestGuard.pluginId) {
+      throw new Error(`manifest.json 中的 id 必须与插件 ID 一致：${manifestGuard.pluginId}`)
+    }
+    if (obj.builtin !== undefined && typeof obj.builtin !== 'boolean') {
+      throw new Error('manifest.json 中的 builtin 必须是布尔值')
+    }
+    if (obj.builtin === true && !manifestGuard.allowBuiltinMutation) {
+      throw new Error('只有超级管理员可以更改内置插件')
+    }
+  }
+}
+
+export function packedMediaName(name: string) {
+  if (!/^[A-Za-z0-9._-]+\.(mp3|wav|ogg|m4a)$/i.test(name)) return ''
+  return name.replace(/\.[^.]+$/, (ext) => ext.toLowerCase())
+}
+
+export async function copyPackedMedia(sandbox: string, dest: string) {
+  const assetsDest = join(dest, 'assets')
+  await mkdir(assetsDest, { recursive: true })
+  const fromDirs = [sandbox, join(sandbox, 'assets')]
+  for (const fromDir of fromDirs) {
+    if (!(await pathExists(fromDir))) continue
+    const names = await readdir(fromDir)
+    for (const name of names) {
+      if (!PACKED_MEDIA.test(name)) continue
+      const destName = packedMediaName(name)
+      if (!destName) continue
+      const from = join(fromDir, name)
+      if (!(await stat(from)).isFile()) continue
+      await writeFile(join(assetsDest, destName), await readFile(from))
+    }
+  }
+}
+
+/** 已安装插件代码短版本：host.js 与 web.js 按文件名顺序一起 SHA-1，取前 12 位。 */
+export async function hashInstalledPluginCode(dir: string): Promise<string | undefined> {
+  const hash = createHash('sha1')
+  let any = false
+  for (const name of PLUGIN_CODE_FILES) {
+    const file = join(dir, name)
+    let buf: Buffer
+    try {
+      buf = await readFile(file)
+    } catch (error) {
+      if (isNotFound(error)) continue
+      throw error
+    }
+    hash.update(name)
+    hash.update('\0')
+    hash.update(buf)
+    any = true
+  }
+  return any ? hash.digest('hex').slice(0, 12) : undefined
+}
+
+export function storeWebUrl(id: string, version?: string | number) {
+  const base = `/api/plugin-store/files/${encodeURIComponent(id)}/web.js`
+  // 带上整包代码短哈希（host + web），让前端的「挂载键」随每次重打包变化，
+  // 从而触发真正的卸载 + 重新 import；否则前端会一直用最早加载的模块实例。
+  return version === undefined ? base : `${base}?v=${encodeURIComponent(String(version))}`
+}
+
+/** URL 带合法内容哈希时允许私有短缓存并强制再验证（避免共享代理缓存租户代码，且保障合规下架及时生效）；非哈希或无版本号仍 no-store。 */
+export function storeFileCacheControl(version?: string | null) {
+  const clean = String(version ?? '').trim()
+  return /^[0-9a-f]{6,64}$/i.test(clean) ? 'private, max-age=60, must-revalidate' : 'no-store'
+}
+
+export function defaultPluginDir() {
+  return hostPluginDir()
+}
+
+export function defaultSandboxDir() {
+  return hostPluginDevDir()
+}
+
+export function defaultVersionsDir() {
+  return hostPluginVersionsDir()
+}
+
+export function defaultStatePath() {
+  return process.env.BIU_PLUGIN_STATE || join(defaultPluginDir(), 'store.json')
+}
+
+/** 用分隔符判断，避免 `.plugin` 误匹配 `.plugin-dev`。 */
+export function isPathInside(root: string, dir: string) {
+  const base = resolve(root)
+  const target = resolve(dir)
+  return target === base || target.startsWith(`${base}${sep}`)
+}
+
+/** 目录在 readdir 之后可能被卸载删掉，ENOENT 当不存在，不要把 host 打崩。 */
+export async function isDirectory(path: string) {
+  try {
+    return (await stat(path)).isDirectory()
+  } catch (error) {
+    if (isNotFound(error)) return false
+    throw error
+  }
+}
+
+export function importHostModule(code: string) {
+  return import(`data:text/javascript;charset=utf-8,${encodeURIComponent(code)}`)
+}
+
+export async function importHostFile(hostFile: string) {
+  try {
+    return await import(`${pathToFileURL(hostFile).href}?t=${Date.now()}`)
+  } catch (error) {
+    // data: URL 没有文件目录，无法解析插件自带的原生 node_modules。
+    // 原生插件应保留原始 file:// 错误，避免回退后错误地查找宿主依赖。
+    if (await pathExists(join(dirname(hostFile), 'node_modules'))) throw error
+    return importHostModule(await readFile(hostFile, 'utf8'))
+  }
+}
+
+export async function pluginDirStats(dir: string): Promise<Pick<StoreListing, 'bytes' | 'updatedAt' | 'hasHost' | 'hasWeb'>> {
+  let names: string[]
+  try {
+    names = await readdir(dir)
+  } catch (error) {
+    if (isNotFound(error)) return { bytes: 0, updatedAt: 0, hasHost: false, hasWeb: false }
+    throw error
+  }
+  let bytes = 0
+  let updatedAt = 0
+  for (const name of names) {
+    const file = join(dir, name)
+    let st
+    try {
+      st = await stat(file)
+    } catch (error) {
+      if (isNotFound(error)) continue
+      throw error
+    }
+    if (!st.isFile()) continue
+    bytes += st.size
+    const modified = Math.floor(st.mtimeMs)
+    if (modified > updatedAt) updatedAt = modified
+  }
+  const [hasHost, hasWeb] = await Promise.all([
+    pathExists(join(dir, 'host.js')),
+    pathExists(join(dir, 'web.js')),
+  ])
+  return { bytes, updatedAt, hasHost, hasWeb }
+}
+
+export async function readManifest(dir: string): Promise<StoreManifest> {
+  try {
+    return await persistStoreManifestCreatedAt(dir)
+  } catch (error) {
+    if (isNotFound(error)) throw error
+    throw new Error(`invalid plugin manifest in ${dir}`)
+  }
+}
+
+export async function hasBundleAsync(dir: string | null): Promise<boolean> {
+  if (!dir) return false
+  try {
+    const hostCode = await readFile(join(dir, 'host.js'), 'utf8')
+    if (hostCode.trim()) return true
+  } catch (error) {
+    if (!isNotFound(error)) throw error
+  }
+  return pathExists(join(dir, 'web.js'))
+}
+
+/** 将 .plugin/<id> 指向不可变版本仓 releases/<hash>（软链零副本，不支持软链时回退拷贝）。 */
+export async function linkActiveReleaseAsync(pluginDir: string, id: string, releaseDir: string): Promise<string> {
+  const dest = join(pluginDir, id)
+  await mkdir(pluginDir, { recursive: true })
+  const relTarget = relative(pluginDir, releaseDir)
+  const tmpLink = join(pluginDir, `.link-${id}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`)
+  try {
+    await symlink(relTarget, tmpLink, 'dir')
+    await rm(dest, { recursive: true, force: true })
+    await rename(tmpLink, dest)
+  } catch {
+    await rm(tmpLink, { recursive: true, force: true })
+    await rm(dest, { recursive: true, force: true })
+    await cp(releaseDir, dest, { recursive: true })
+  }
+  return dest
+}
+
+export function emptyState(): StoreState {
+  return { enabled: [], lastRunAt: {}, pinnedVersions: {} }
+}
+
+export function parseState(raw: unknown): StoreState {
+  if (!raw || typeof raw !== 'object') return emptyState()
+  const enabled = (raw as { enabled?: unknown }).enabled
+  const lastRaw = (raw as { lastRunAt?: unknown }).lastRunAt
+  const pinnedRaw = (raw as { pinnedVersions?: unknown }).pinnedVersions
+  const lastRunAt: Record<string, number> = {}
+  if (lastRaw && typeof lastRaw === 'object') {
+    for (const [id, ts] of Object.entries(lastRaw as Record<string, unknown>)) {
+      const n = Number(ts)
+      if (/^[a-z][a-z0-9-]{1,40}$/.test(id) && Number.isFinite(n) && n > 0) lastRunAt[id] = Math.floor(n)
+    }
+  }
+  const pinnedVersions: Record<string, string> = {}
+  if (pinnedRaw && typeof pinnedRaw === 'object') {
+    for (const [id, hash] of Object.entries(pinnedRaw as Record<string, unknown>)) {
+      const clean = String(hash ?? '').trim().toLowerCase()
+      if (/^[a-z][a-z0-9-]{1,40}$/.test(id) && /^[0-9a-f]{6,64}$/.test(clean)) pinnedVersions[id] = clean
+    }
+  }
+  if (!Array.isArray(enabled)) return { enabled: [], lastRunAt, pinnedVersions }
+  return {
+    enabled: [...new Set(enabled.map((id) => String(id)).filter((id) => /^[a-z][a-z0-9-]{1,40}$/.test(id)))].sort(),
+    lastRunAt,
+    pinnedVersions,
+  }
+}
+
+export function readStateSync(statePath: string): StoreState {
+  if (!existsSync(statePath)) return emptyState()
+  try {
+    return parseState(JSON.parse(readFileSync(statePath, 'utf8')))
+  } catch {
+    return emptyState()
+  }
+}
+
+export async function writeStateAsync(statePath: string, state: StoreState): Promise<void> {
+  await mkdir(dirname(statePath), { recursive: true })
+  const tmp = `${statePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+  await writeFile(tmp, `${JSON.stringify(state, null, 2)}\n`)
+  await rename(tmp, statePath)
+}

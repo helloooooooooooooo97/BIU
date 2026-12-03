@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { cp, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { access, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import type { StoreManifestFields } from './plugin-create.ts'
 import { buildZipArchiveAsync, type ZipEntry } from './zip.ts'
@@ -69,11 +69,20 @@ function isSafeHash(hash: string) {
   return /^[0-9a-f]{6,64}$/.test(hash)
 }
 
+async function pathExists(target: string): Promise<boolean> {
+  try {
+    await access(target)
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function collectFiles(
   rootDir: string,
   skipNames: Set<string>,
 ): Promise<Array<{ rel: string; full: string; bytes: number }>> {
-  if (!existsSync(rootDir)) return []
+  if (!(await pathExists(rootDir))) return []
   const out: Array<{ rel: string; full: string; bytes: number }> = []
   const walk = async (dir: string, prefix: string) => {
     const entries = await readdir(dir, { withFileTypes: true })
@@ -177,22 +186,31 @@ export class PluginVersionStore {
     renameSync(tmp, file)
   }
 
+  private async writeIndexAsync(index: PluginVersionIndex) {
+    const file = this.indexPath(index.pluginId)
+    await mkdir(dirname(file), { recursive: true })
+    const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+    await writeFile(tmp, `${JSON.stringify(index, null, 2)}\n`)
+    await rename(tmp, file)
+  }
+
   /** 按源码内容哈希检测变更：哈希未变则直接复用已有快照，不产生重复记录。 */
   async captureSourceSnapshot(
     pluginId: string,
     sandboxDir: string,
     opts?: { actorId?: string; note?: string; now?: number },
   ): Promise<{ created: boolean; entry: SourceSnapshotEntry } | null> {
-    if (!isSafePluginId(pluginId) || !existsSync(sandboxDir)) return null
+    if (!isSafePluginId(pluginId) || !(await pathExists(sandboxDir))) return null
     const { sourceHash, files, totalBytes } = await computeSourceTreeHash(sandboxDir)
     if (files.length === 0) return null
     const index = this.readIndex(pluginId)
     const dest = this.sourceDir(pluginId, sourceHash)
     const existing = index.sources.find((item) => item.sourceHash === sourceHash)
-    if (existing && existsSync(dest)) {
+    const destExists = await pathExists(dest)
+    if (existing && destExists) {
       return { created: false, entry: existing }
     }
-    if (!existsSync(dest)) {
+    if (!destExists) {
       const staging = `${dest}.tmp-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
       await mkdir(staging, { recursive: true })
       try {
@@ -225,7 +243,7 @@ export class PluginVersionStore {
     }
     index.nextSourceSeq = seq + 1
     index.sources.push(entry)
-    this.writeIndex(index)
+    await this.writeIndexAsync(index)
     return { created: true, entry }
   }
 
@@ -246,37 +264,37 @@ export class PluginVersionStore {
   ): Promise<{ created: boolean; entry: ReleaseSnapshotEntry; dir: string }> {
     if (!isSafePluginId(pluginId)) throw new Error(`invalid plugin id: ${pluginId}`)
     if (!isSafeHash(codeHash)) throw new Error(`invalid release hash: ${codeHash}`)
-    if (!existsSync(packedDir)) throw new Error(`packed dir not found: ${packedDir}`)
+    if (!(await pathExists(packedDir))) throw new Error(`packed dir not found: ${packedDir}`)
 
     const index = this.readIndex(pluginId)
     const dest = this.releaseDir(pluginId, codeHash)
     const existing = index.releases.find((item) => item.codeHash === codeHash)
     const destHealthy =
       !opts.moveSource &&
-      existsSync(dest) &&
-      existsSync(join(dest, 'manifest.json')) &&
-      (existsSync(join(dest, 'web.js')) || existsSync(join(dest, 'host.js')))
+      (await pathExists(dest)) &&
+      (await pathExists(join(dest, 'manifest.json'))) &&
+      ((await pathExists(join(dest, 'web.js'))) || (await pathExists(join(dest, 'host.js'))))
 
     if (!destHealthy) {
       await mkdir(dirname(dest), { recursive: true })
       await rm(dest, { recursive: true, force: true })
       if (opts.moveSource) {
         try {
-          renameSync(packedDir, dest)
+          await rename(packedDir, dest)
         } catch (err) {
           if ((err as NodeJS.ErrnoException)?.code !== 'EXDEV') throw err
-          cpSync(packedDir, dest, { recursive: true })
+          await cp(packedDir, dest, { recursive: true })
           await rm(packedDir, { recursive: true, force: true })
         }
       } else {
         const staging = `${dest}.tmp-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
         await mkdir(staging, { recursive: true })
         try {
-          for (const name of readdirSync(packedDir)) {
+          for (const name of await readdir(packedDir)) {
             if (SKIP_RELEASE_NAMES.has(name)) continue
-            cpSync(join(packedDir, name), join(staging, name), { recursive: true })
+            await cp(join(packedDir, name), join(staging, name), { recursive: true })
           }
-          renameSync(staging, dest)
+          await rename(staging, dest)
         } catch (error) {
           await rm(staging, { recursive: true, force: true })
           throw error
@@ -288,7 +306,11 @@ export class PluginVersionStore {
     if (existing) {
       return { created: false, entry: existing, dir: dest }
     }
-    const files = await collectFiles(dest, SKIP_DIRS)
+    const [files, hasWeb, hasHost] = await Promise.all([
+      collectFiles(dest, SKIP_DIRS),
+      pathExists(join(dest, 'web.js')),
+      pathExists(join(dest, 'host.js')),
+    ])
     const bytes = files.reduce((sum, f) => sum + f.bytes, 0)
     const seq = index.nextReleaseSeq
     const entry: ReleaseSnapshotEntry = {
@@ -298,15 +320,15 @@ export class PluginVersionStore {
       ...(opts.sourceHash ? { sourceHash: opts.sourceHash } : {}),
       createdAt: opts.now ?? Date.now(),
       ...(opts.actorId ? { actorId: opts.actorId } : {}),
-      hasWeb: existsSync(join(dest, 'web.js')),
-      hasHost: existsSync(join(dest, 'host.js')),
+      hasWeb,
+      hasHost,
       bytes,
       manifest: opts.manifest,
       ...(opts.note ? { note: opts.note } : {}),
     }
     index.nextReleaseSeq = seq + 1
     index.releases.push(entry)
-    this.writeIndex(index)
+    await this.writeIndexAsync(index)
     return { created: true, entry, dir: dest }
   }
 
@@ -398,7 +420,7 @@ export class PluginVersionStore {
     // 作者/超管下载且关联了不可变源码快照时，一并附带 source/ 目录便于离线查看与二次开发
     if (opts?.includeSource && resolved.entry.sourceHash) {
       const srcDir = this.sourceDir(pluginId, resolved.entry.sourceHash)
-      if (existsSync(srcDir)) {
+      if (await pathExists(srcDir)) {
         const srcFiles = await collectFiles(srcDir, SKIP_DIRS)
         for (const item of srcFiles) {
           zipEntries.push({
@@ -425,8 +447,14 @@ export class PluginVersionStore {
     const rootAbs = resolve(dir)
     const full = resolve(rootAbs, file)
     if (full !== rootAbs && !full.startsWith(`${rootAbs}${sep}`)) return null
-    if (!existsSync(full) || !statSync(full).isFile()) return null
-    return readFile(full, 'utf8')
+    try {
+      const info = await stat(full)
+      if (!info.isFile()) return null
+      return await readFile(full, 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+      throw error
+    }
   }
 
   getTakedown(pluginId: string): TakedownRecord | null {

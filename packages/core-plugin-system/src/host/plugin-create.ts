@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
-import { readFile, writeFile } from 'node:fs/promises'
+import { access, chmod, cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { dirname, extname, join, resolve } from 'node:path'
@@ -166,8 +166,25 @@ const HOST_ENTRIES = ['host/index.ts', 'host/index.tsx', 'host/index.js']
 const WEB_ENTRIES = ['web/index.tsx', 'web/index.ts', 'web/index.js']
 const NATIVE_PLUGIN_DEPENDENCIES = new Set(['node-pty'])
 
+async function pathExists(target: string): Promise<boolean> {
+  try {
+    await access(target)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function findEntry(dir: string, names: string[]) {
   return names.map((name) => join(dir, name)).find((path) => existsSync(path)) ?? null
+}
+
+export async function findEntryAsync(dir: string, names: string[]): Promise<string | null> {
+  for (const name of names) {
+    const candidate = join(dir, name)
+    if (await pathExists(candidate)) return candidate
+  }
+  return null
 }
 
 /** 入口可以在 host/ 或 web/ 里，包根目录仍是带 manifest.json 的那一层。 */
@@ -193,15 +210,33 @@ function mimeForAsset(file: string) {
   return 'application/octet-stream'
 }
 
-function inlineCssUrls(css: string, cssFile: string) {
-  return css.replace(/url\((['"]?)(\.[^'")]+)\1\)/g, (all, _q: string, rel: string) => {
+async function inlineCssUrlsAsync(css: string, cssFile: string): Promise<string> {
+  const regex = /url\((['"]?)(\.[^'")]+)\1\)/g
+  const matches = [...css.matchAll(regex)]
+  if (!matches.length) return css
+  let out = ''
+  let lastIndex = 0
+  for (const m of matches) {
+    const idx = m.index ?? 0
+    out += css.slice(lastIndex, idx)
+    const all = m[0]
+    const rel = m[2] ?? ''
     const cleanRel = rel.split(/[?#]/, 1)[0] ?? ''
-    if (!cleanRel) return all
-    const file = resolve(dirname(cssFile), cleanRel)
-    if (!existsSync(file)) return all
-    const buf = readFileSync(file)
-    return `url(data:${mimeForAsset(file)};base64,${buf.toString('base64')})`
-  })
+    if (!cleanRel) {
+      out += all
+    } else {
+      const file = resolve(dirname(cssFile), cleanRel)
+      try {
+        const buf = await readFile(file)
+        out += `url(data:${mimeForAsset(file)};base64,${buf.toString('base64')})`
+      } catch {
+        out += all
+      }
+    }
+    lastIndex = idx + all.length
+  }
+  out += css.slice(lastIndex)
+  return out
 }
 
 function namedFrom(globalExpr: string, names: string[]) {
@@ -465,8 +500,8 @@ function storeBundlePlugins(kind: 'host' | 'web'): EsbuildPlugin[] {
   plugins.push({
     name: 'store-css',
     setup(build) {
-      build.onLoad({ filter: /\.css$/ }, (args) => {
-        const css = inlineCssUrls(readFileSync(args.path, 'utf8'), args.path)
+      build.onLoad({ filter: /\.css$/ }, async (args) => {
+        const css = await inlineCssUrlsAsync(await readFile(args.path, 'utf8'), args.path)
         // 必须用整路径哈希：base64 截断 24 只覆盖到 `/Users/…/Document`，
         // page-excalidraw 与 page-terminal 等会撞同一个 style id，后加载的 CSS 被跳过。
         const id = `store-css-${createHash('sha256').update(args.path).digest('base64url').slice(0, 16)}`
@@ -496,7 +531,7 @@ export function sandboxPackageJson(id: string) {
 /** 每个沙箱都有 package.json，即便暂时没有 npm 依赖。已有文件不覆盖。 */
 export async function ensureSandboxPackageJson(dest: string, id: string) {
   const pkgFile = join(dest, 'package.json')
-  if (existsSync(pkgFile)) return
+  if (await pathExists(pkgFile)) return
   await writeFile(pkgFile, sandboxPackageJson(id))
 }
 
@@ -534,10 +569,16 @@ export async function ensureSandboxNpm(
   opts?: { kind?: 'host' | 'web'; allowHostCode?: boolean },
 ) {
   const pkgFile = join(sandbox, 'package.json')
-  if (!existsSync(pkgFile)) return
+  let pkgRaw: string
+  try {
+    pkgRaw = await readFile(pkgFile, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return
+    throw error
+  }
   let pkg: { dependencies?: Record<string, string> }
   try {
-    pkg = JSON.parse(readFileSync(pkgFile, 'utf8')) as { dependencies?: Record<string, string> }
+    pkg = JSON.parse(pkgRaw) as { dependencies?: Record<string, string> }
   } catch {
     throw new Error(`invalid package.json: ${pkgFile}`)
   }
@@ -545,7 +586,7 @@ export async function ensureSandboxNpm(
   const names = Object.keys(deps)
   if (!names.length) return
   const allowHostCode = opts?.allowHostCode ?? getRuntimePolicy().allowHostPluginCode
-  const hasHostEntry = Boolean(findEntry(sandbox, HOST_ENTRIES))
+  const hasHostEntry = Boolean(await findEntryAsync(sandbox, HOST_ENTRIES))
   const allowNativeInManifest = allowHostCode && (opts?.kind === 'host' || hasHostEntry)
   const shouldRebuildNative = allowHostCode && opts?.kind !== 'web'
   for (const [name, spec] of Object.entries(deps)) {
@@ -559,11 +600,21 @@ export async function ensureSandboxNpm(
   }
   const depsHash = computeDependenciesHash(deps)
   const stampFile = join(sandbox, 'node_modules', DEPS_HASH_FILE)
-  const stamped = existsSync(stampFile) ? readFileSync(stampFile, 'utf8').trim() : ''
-  const dependencyReady = (name: string) =>
-    existsSync(join(sandbox, 'node_modules', name, 'package.json')) &&
-    (!shouldRebuildNative || !NATIVE_PLUGIN_DEPENDENCIES.has(name) || nativeModuleReady(sandbox, name))
-  if (stamped === depsHash && names.every(dependencyReady)) return
+  const stamped = (await readFile(stampFile, 'utf8').catch(() => '')).trim()
+  if (stamped === depsHash) {
+    let allReady = true
+    for (const name of names) {
+      const hasPkg = await pathExists(join(sandbox, 'node_modules', name, 'package.json'))
+      if (
+        !hasPkg ||
+        (shouldRebuildNative && NATIVE_PLUGIN_DEPENDENCIES.has(name) && !(await nativeModuleReadyAsync(sandbox, name)))
+      ) {
+        allReady = false
+        break
+      }
+    }
+    if (allReady) return
+  }
   const options = {
     cwd: sandbox,
     encoding: 'utf8' as const,
@@ -579,16 +630,16 @@ export async function ensureSandboxNpm(
       120_000,
     )
     if (shouldRebuildNative) {
-      for (const name of pluginExternalDependencies(sandbox)) {
-        if (!nativeModuleReady(sandbox, name)) {
+      for (const name of await pluginExternalDependenciesAsync(sandbox)) {
+        if (!(await nativeModuleReadyAsync(sandbox, name))) {
           await runNpm(['rebuild', name, '--no-audit', '--no-fund'], 180_000)
         }
-        if (!nativeModuleReady(sandbox, name)) {
+        if (!(await nativeModuleReadyAsync(sandbox, name))) {
           throw new Error(`native plugin dependency is not runnable: ${name}`)
         }
       }
     }
-    mkdirSync(join(sandbox, 'node_modules'), { recursive: true })
+    await mkdir(join(sandbox, 'node_modules'), { recursive: true })
     await writeFile(stampFile, `${depsHash}\n`)
   } catch (error) {
     const detail = error instanceof Error && 'stderr' in error ? String((error as { stderr?: string }).stderr || error.message) : String(error)
@@ -596,13 +647,28 @@ export async function ensureSandboxNpm(
   }
 }
 
-function nativeModuleReady(sandbox: string, name: string) {
+async function nativeModuleReadyAsync(sandbox: string, name: string): Promise<boolean> {
   if (name !== 'node-pty') return true
   const dir = join(sandbox, 'node_modules', name)
   return (
-    existsSync(join(dir, 'prebuilds', `${process.platform}-${process.arch}`, 'pty.node')) ||
-    existsSync(join(dir, 'build', 'Release', 'pty.node'))
+    (await pathExists(join(dir, 'prebuilds', `${process.platform}-${process.arch}`, 'pty.node'))) ||
+    (await pathExists(join(dir, 'build', 'Release', 'pty.node')))
   )
+}
+
+async function sandboxDependenciesAsync(sandbox: string): Promise<Record<string, string>> {
+  const pkgFile = join(sandbox, 'package.json')
+  try {
+    const pkg = JSON.parse(await readFile(pkgFile, 'utf8')) as { dependencies?: Record<string, string> }
+    return pkg.dependencies ?? {}
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return {}
+    throw error
+  }
+}
+
+async function pluginExternalDependenciesAsync(sandbox: string) {
+  return Object.keys(await sandboxDependenciesAsync(sandbox)).filter((name) => NATIVE_PLUGIN_DEPENDENCIES.has(name))
 }
 
 function sandboxDependencies(sandbox: string): Record<string, string> {
@@ -614,6 +680,78 @@ function sandboxDependencies(sandbox: string): Record<string, string> {
 
 function pluginExternalDependencies(sandbox: string) {
   return Object.keys(sandboxDependencies(sandbox)).filter((name) => NATIVE_PLUGIN_DEPENDENCIES.has(name))
+}
+
+async function copyDependencyClosureAsync(
+  name: string,
+  sourceModules: string,
+  destModules: string,
+  copied: Set<string>,
+) {
+  if (copied.has(name)) return
+  const source = join(sourceModules, ...name.split('/'))
+  const pkgPath = join(source, 'package.json')
+  if (!(await pathExists(pkgPath))) throw new Error(`plugin runtime dependency missing: ${name}`)
+  copied.add(name)
+  const dest = join(destModules, ...name.split('/'))
+  await mkdir(dirname(dest), { recursive: true })
+  await cp(source, dest, { recursive: true })
+  const pkg = JSON.parse(await readFile(pkgPath, 'utf8')) as {
+    dependencies?: Record<string, string>
+    optionalDependencies?: Record<string, string>
+  }
+  for (const child of Object.keys({ ...(pkg.dependencies ?? {}), ...(pkg.optionalDependencies ?? {}) })) {
+    const nested = join(source, 'node_modules')
+    const hasNested = await pathExists(join(nested, ...child.split('/')))
+    await copyDependencyClosureAsync(child, hasNested ? nested : sourceModules, destModules, copied)
+  }
+}
+
+async function prunePluginRuntimeAsync(dir: string) {
+  if (!(await pathExists(dir))) return
+  for (const name of await readdir(dir)) {
+    const path = join(dir, name)
+    const st = await stat(path)
+    if (st.isDirectory()) {
+      if (['test', 'tests', '__tests__'].includes(name)) {
+        await rm(path, { recursive: true, force: true })
+      } else {
+        await prunePluginRuntimeAsync(path)
+      }
+    } else if (/\.(?:d\.ts|map|md|pdb)$/i.test(name)) {
+      await rm(path, { force: true })
+    }
+  }
+}
+
+/** 异步复制原生 external 运行时依赖，供 pack 等异步热路径使用。 */
+export async function copyPluginRuntimeDependenciesAsync(sandbox: string, dest: string) {
+  const external = await pluginExternalDependenciesAsync(sandbox)
+  const destModules = join(dest, 'node_modules')
+  await rm(destModules, { recursive: true, force: true })
+  if (!external.length) return []
+  const sourceModules = join(sandbox, 'node_modules')
+  for (const name of external) await copyDependencyClosureAsync(name, sourceModules, destModules, new Set())
+  await prunePluginRuntimeAsync(destModules)
+
+  const pty = join(destModules, 'node-pty')
+  for (const name of ['binding.gyp', 'deps', 'scripts', 'src', 'third_party', 'typings']) {
+    await rm(join(pty, name), { recursive: true, force: true })
+  }
+  const prebuilds = join(pty, 'prebuilds')
+  if (await pathExists(prebuilds)) {
+    const keep = `${process.platform}-${process.arch}`
+    for (const name of await readdir(prebuilds)) {
+      if (name !== keep) await rm(join(prebuilds, name), { recursive: true, force: true })
+    }
+    const helper = join(prebuilds, keep, 'spawn-helper')
+    if (process.platform !== 'win32' && (await pathExists(helper))) await chmod(helper, 0o755)
+    if (!(await readdir(prebuilds)).length) await rm(prebuilds, { recursive: true, force: true })
+  }
+  await rm(join(pty, 'build', 'Debug'), { recursive: true, force: true })
+  const builtHelper = join(pty, 'build', 'Release', 'spawn-helper')
+  if (process.platform !== 'win32' && (await pathExists(builtHelper))) await chmod(builtHelper, 0o755)
+  return external
 }
 
 function copyDependencyClosure(name: string, sourceModules: string, destModules: string, copied: Set<string>) {
@@ -730,7 +868,7 @@ async function bundleStoreEntryDetailed(entryFile: string, kind: 'host' | 'web')
     conditions: ['production', 'import', 'module', 'browser', 'default'],
     plugins: storeBundlePlugins(kind),
     // 原生模块不能打进 host.js，由插件 pack 到自己的 node_modules。
-    external: kind === 'host' ? pluginExternalDependencies(sandbox) : [],
+    external: kind === 'host' ? await pluginExternalDependenciesAsync(sandbox) : [],
   })
   const text = result.outputFiles?.[0]?.text
   if (!text?.trim()) throw new Error(`${kind} bundle is empty`)
@@ -744,11 +882,19 @@ async function bundleStoreEntryDetailed(entryFile: string, kind: 'host' | 'web')
       const abs = resolve(sandbox, inputPath)
       if (!abs.startsWith(`${rootResolved}/`) && abs !== rootResolved) continue
       if (!/\.(?:tsx?|jsx?|mjs|cjs)$/i.test(abs)) continue
-      if (!existsSync(abs)) continue
-      sources.push({ path: inputPath, code: readFileSync(abs, 'utf8') })
+      try {
+        sources.push({ path: inputPath, code: await readFile(abs, 'utf8') })
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue
+        throw error
+      }
     }
-    if (sources.length === 0 && existsSync(entryFile)) {
-      sources.push({ path: entryFile, code: readFileSync(entryFile, 'utf8') })
+    if (sources.length === 0) {
+      try {
+        sources.push({ path: entryFile, code: await readFile(entryFile, 'utf8') })
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error
+      }
     }
   }
   return { code: finishBundle(text, kind), exports, sources }
