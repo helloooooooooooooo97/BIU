@@ -673,3 +673,7 @@ export type CivUpdateNodeRequest = {
   nodeId: string
   values: Record<string, unknown>
 }
+
+export type CivDeleteNodeRequest = {
+  nodeId: string
+}

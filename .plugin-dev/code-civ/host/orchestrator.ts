@@ -937,6 +937,47 @@ export class CodeCivOrchestrator {
     }
   }
 
+  private async filterLiveRecords(
+    db: DatabaseLike,
+    rows: RawTaggedRecord[],
+  ): Promise<RawTaggedRecord[]> {
+    if (rows.length === 0) return rows
+    const idsByCollection = new Map<string, Set<string>>()
+    for (const row of rows) {
+      let set = idsByCollection.get(row.collection)
+      if (!set) {
+        set = new Set<string>()
+        idsByCollection.set(row.collection, set)
+      }
+      set.add(row.recordId)
+    }
+
+    const liveByCollection = new Map<string, Set<string>>()
+    await Promise.all(
+      [...idsByCollection.entries()].map(async ([collection, idSet]) => {
+        try {
+          const res = await db.list(collection, undefined, {
+            limit: Math.max(idSet.size + 100, 500),
+            offset: 0,
+          })
+          const live = new Set<string>()
+          for (const item of Array.isArray(res.items) ? res.items : []) {
+            const id = String(item.id ?? '').trim()
+            if (id) live.add(id)
+          }
+          liveByCollection.set(collection, live)
+        } catch {
+          // If a collection cannot be queried, preserve its rows conservatively
+        }
+      }),
+    )
+
+    return rows.filter((row) => {
+      const live = liveByCollection.get(row.collection)
+      return !live || live.has(row.recordId)
+    })
+  }
+
   private async collectTagRecords(
     db: DatabaseLike,
     tagId: string,
@@ -1082,7 +1123,13 @@ export class CodeCivOrchestrator {
       this.collectTagRecords(ctx.database, config.tags.gateTagId, 'quality_gate'),
     ])
 
-    const allRaw = [...domainRows, ...milestoneRows, ...workRows, ...incidentRows, ...gateRows]
+    const allRaw = await this.filterLiveRecords(ctx.database, [
+      ...domainRows,
+      ...milestoneRows,
+      ...workRows,
+      ...incidentRows,
+      ...gateRows,
+    ])
     const busyNodePaths = new Set(rt.activeLocks.keys())
     const graph = compileRdGraph(allRaw, {
       config,
@@ -1285,6 +1332,76 @@ export class CodeCivOrchestrator {
         text: `📝 已更新「${asString(updated?.title) || cleanNodeId}」的 #${tagId} 属性`,
       })
       return { ok: true, nodeId: cleanNodeId, tagId, record: updated }
+    } finally {
+      setTimeout(() => this.mutatingKeys.delete(cleanNodeId), 300)
+    }
+  }
+
+  /** 删除节点，等价于将对应的 BIU 源 Page 移入回收站，并清理棋盘固定坐标与活动锁。 */
+  async deleteNode(
+    ctx: CivHostContext,
+    nodeIdArg: string,
+    wsIdArg?: string,
+  ): Promise<{ ok: true; deletedId: string; title: string }> {
+    const wsId = this.workspaceIdOf(wsIdArg)
+    const raw = asString(nodeIdArg)
+    if (!raw) throw new Error('缺少节点 ID')
+    const cleanNodeId = raw.startsWith('/') ? raw : `/${raw}`
+    const segments = cleanNodeId.split('/').filter(Boolean)
+    if (segments.length < 2) {
+      throw new Error(`无效的节点路径：${cleanNodeId}`)
+    }
+    const collection = `/${segments[0]}`
+    const recordId = segments.slice(1).join('/')
+
+    if (typeof ctx.database.remove !== 'function') {
+      throw new Error('当前环境不支持删除页面记录')
+    }
+
+    let title = cleanNodeId
+    try {
+      const read = await ctx.database.read(cleanNodeId)
+      const recTitle = asString(read.value?.title)
+      if (recTitle) title = recTitle
+    } catch {
+      /* ignore read failure before delete */
+    }
+
+    this.mutatingKeys.add(cleanNodeId)
+    try {
+      await ctx.database.remove(collection, { ids: [recordId] })
+
+      const rt = this.runtimeOf(wsId)
+      rt.activeLocks.delete(cleanNodeId)
+      rt.cooldowns.delete(cleanNodeId)
+      rt.chronicledIds.delete(cleanNodeId)
+      rt.gateHistory.delete(cleanNodeId)
+      for (const [role, motion] of rt.unitMotion.entries()) {
+        if (motion.targetNodeId === cleanNodeId) {
+          rt.unitMotion.set(role, {
+            coord: ROLE_HOME_COORD[role],
+            path: [ROLE_HOME_COORD[role]],
+            updatedAt: Date.now(),
+          })
+        }
+      }
+
+      const persisted = await this.loadWorkspaceState(ctx.database, wsId)
+      if (persisted.config.pinnedCoords?.[cleanNodeId]) {
+        const nextPinned = { ...persisted.config.pinnedCoords }
+        delete nextPinned[cleanNodeId]
+        await this.saveWorkspaceState(ctx.database, wsId, {
+          ...persisted.config,
+          pinnedCoords: nextPinned,
+        }).catch(() => undefined)
+      }
+
+      this.pushLog(wsId, {
+        tone: 'warn',
+        text: `🗑️ 已删除「${title}」（源 Page 已移入回收站）`,
+      })
+      ctx.http.broadcast?.('code-civ:state-changed', { wsId, reason: 'delete-node', nodeId: cleanNodeId })
+      return { ok: true, deletedId: cleanNodeId, title }
     } finally {
       setTimeout(() => this.mutatingKeys.delete(cleanNodeId), 300)
     }

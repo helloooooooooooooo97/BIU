@@ -2,6 +2,7 @@
 import type {
   CivConfig,
   CivCreateNodeRequest,
+  CivDeleteNodeRequest,
   CivDispatchRequest,
   CivUpdateNodeRequest,
   HexCoord,
@@ -85,6 +86,22 @@ export function apply(ctx: CivHostContext) {
       const updated = await orchestrator.updateNode(ctx, body, wsId)
       const state = await orchestrator.readState(ctx, { autoBootstrap: false, wsId })
       route.send(200, { ...updated, state })
+    } catch (error) {
+      route.send(400, { error: String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/code-civ/nodes/delete', async (route) => {
+    try {
+      const wsId = workspaceIdFromRoute(route)
+      const body = await route.json<CivDeleteNodeRequest>()
+      if (!body?.nodeId) {
+        route.send(400, { error: '缺少 nodeId' })
+        return
+      }
+      const deleted = await orchestrator.deleteNode(ctx, body.nodeId, wsId)
+      const state = await orchestrator.readState(ctx, { autoBootstrap: false, wsId })
+      route.send(200, { ...deleted, state })
     } catch (error) {
       route.send(400, { error: String(error) })
     }

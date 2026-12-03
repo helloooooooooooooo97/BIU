@@ -24,7 +24,7 @@ export type CameraState = {
   targetZ: number
 }
 
-export type MeshKind = 'hex' | 'box' | 'cyl' | 'cone' | 'gable'
+export type MeshKind = 'hex' | 'box' | 'cyl' | 'cone' | 'gable' | 'sphere'
 
 export type PrimitiveOpts = {
   rx?: number
@@ -54,7 +54,7 @@ export type PrimitiveInstance = {
 }
 
 const SQRT3 = Math.sqrt(3)
-const MESH_KINDS: readonly MeshKind[] = ['hex', 'box', 'cyl', 'cone', 'gable'] as const
+const MESH_KINDS: readonly MeshKind[] = ['hex', 'box', 'cyl', 'cone', 'gable', 'sphere'] as const
 const FLOATS_PER_INSTANCE = 16 // 4 x vec4: (x,y,z,shade), (sx,sy,sz,emissive), (rx,ry,rz,0), (r,g,b,1)
 
 /** Pointy-top 轴坐标 -> 世界坐标 (x, z) */
@@ -108,6 +108,7 @@ export class HexBatch {
     cyl: [],
     cone: [],
     gable: [],
+    sphere: [],
   }
 
   clear(): void {
@@ -116,6 +117,7 @@ export class HexBatch {
     this.instances.cyl.length = 0
     this.instances.cone.length = 0
     this.instances.gable.length = 0
+    this.instances.sphere.length = 0
   }
 
   get totalCount(): number {
@@ -124,7 +126,8 @@ export class HexBatch {
       this.instances.box.length +
       this.instances.cyl.length +
       this.instances.cone.length +
-      this.instances.gable.length
+      this.instances.gable.length +
+      this.instances.sphere.length
     )
   }
 
@@ -218,6 +221,32 @@ export class HexBatch {
     opts?: PrimitiveOpts,
   ): void {
     this.push('gable', x, y, z, w, h, d, colorHex, opts)
+  }
+
+  /** Low-poly sphere resting with bottom at y and top at y + 2*radius */
+  sphere(
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+    colorHex: string,
+    opts?: PrimitiveOpts,
+  ): void {
+    this.push('sphere', x, y, z, radius, radius * 2, radius, colorHex, opts)
+  }
+
+  /** Low-poly ellipsoid resting with bottom at y, height h, horizontal radii rx/rz */
+  ellipsoid(
+    x: number,
+    y: number,
+    z: number,
+    rx: number,
+    h: number,
+    rz: number,
+    colorHex: string,
+    opts?: PrimitiveOpts,
+  ): void {
+    this.push('sphere', x, y, z, rx, h, rz, colorHex, opts)
   }
 }
 
@@ -383,6 +412,39 @@ function buildGableMesh(): MeshData {
   pushTri(out, fr, br, rr)
   // Bottom cap
   pushQuad(out, bl, br, fr, fl)
+
+  return { vertices: new Float32Array(out), vertexCount: out.length / 6 }
+}
+
+function buildSphereMesh(lonSegs = 10, latSegs = 6): MeshData {
+  // Low-poly faceted sphere: base at y=0, top at y=1, horizontal radius=1 (center at (0, 0.5, 0))
+  const out: number[] = []
+  const ringPt = (latIdx: number, lonIdx: number): Vec3 => {
+    const phi = (latIdx / latSegs) * Math.PI // 0 (top) .. PI (bottom)
+    const theta = (lonIdx / lonSegs) * Math.PI * 2
+    const sinPhi = Math.sin(phi)
+    const cosPhi = Math.cos(phi)
+    return [sinPhi * Math.cos(theta), 0.5 + 0.5 * cosPhi, sinPhi * Math.sin(theta)]
+  }
+
+  for (let lat = 0; lat < latSegs; lat++) {
+    for (let lon = 0; lon < lonSegs; lon++) {
+      const nextLon = (lon + 1) % lonSegs
+      const p00 = ringPt(lat, lon)
+      const p01 = ringPt(lat, nextLon)
+      const p10 = ringPt(lat + 1, lon)
+      const p11 = ringPt(lat + 1, nextLon)
+      if (lat === 0) {
+        // Top cap triangles (CCW from outside)
+        pushTri(out, p00, p11, p10)
+      } else if (lat === latSegs - 1) {
+        // Bottom cap triangles (CCW from outside)
+        pushTri(out, p00, p01, p10)
+      } else {
+        pushQuad(out, p00, p01, p11, p10)
+      }
+    }
+  }
 
   return { vertices: new Float32Array(out), vertexCount: out.length / 6 }
 }
@@ -958,6 +1020,7 @@ export class HexRenderer {
       cyl: this.createMeshSet(buildCylMesh(12)),
       cone: this.createMeshSet(buildConeMesh(8)),
       gable: this.createMeshSet(buildGableMesh()),
+      sphere: this.createMeshSet(buildSphereMesh(10, 6)),
     }
 
     gl.enable(gl.DEPTH_TEST)

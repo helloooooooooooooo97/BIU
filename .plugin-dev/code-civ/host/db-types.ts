@@ -31,6 +31,7 @@ export type DatabaseLike = {
     options?: { scope?: 'personal' | 'workspace' | 'shared' | 'local' },
   ) => Promise<{ kind?: string; items?: DbCreatedEntry[]; created?: DbCreatedEntry[] }>
   update: (path: string, patch: Record<string, unknown>) => Promise<{ kind?: string; path?: string; value?: DbRecordLike }>
+  remove?: (path: string, query?: { ids?: string[]; purge?: boolean }) => Promise<unknown>
   action?: (path: string, actionId: string, args?: Record<string, unknown>) => Promise<unknown>
   content?: (path: string) => Promise<{ value?: unknown }>
   writeContent?: (path: string, content: string) => Promise<unknown>
