@@ -1,4 +1,4 @@
-/** 乐高农场像素积木风轻量 SVG 图标（用于详情卡、弹窗与无 WebGL2 回退视图）。 */
+/** 乐高研发星球像素积木风轻量 SVG 图标（用于详情卡、弹窗与无 WebGL2 回退视图）。 */
 import type { FarmerRole } from '../shared/types.ts'
 
 export function CropSprite({ stage }: { stage: 'todo' | 'active' | 'verifying' | 'done' }) {

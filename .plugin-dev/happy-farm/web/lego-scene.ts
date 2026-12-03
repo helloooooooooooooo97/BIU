@@ -108,20 +108,20 @@ const ROLES: FarmerRole[] = ['scout', 'fixer', 'verifier', 'harvester']
 
 /** 暗夜乐高星球色卡：未受光区域自然沉入夜色，点光源与自发光营造浓郁立体戏剧光池 */
 const PLANET = {
-  // 行星地壳与晶核
+  // 行星地壳与晶核（深邃星海靛蓝岩层，透过顶层半透明星晶底板隐约映出层次感）
   crustAbyss: '#0f1326',
-  crustDeep: '#171c36',
-  crustBasalt: '#222845',
-  regolithDark: '#3c2920',
-  regolithWarm: '#523728',
+  crustDeep: '#151c38',
+  crustBasalt: '#1c264a',
+  regolithDark: '#1b2442',
+  regolithWarm: '#243159',
   crystalCyan: '#22e6f5',
   crystalViolet: '#9d5cff',
 
-  // 夜间地形与建筑底色
-  nightPineA: '#16382b',
-  nightPineB: '#1d4736',
-  terracePineA: '#1e4f3b',
-  terracePineB: '#265e47',
+  // 夜间半透明星晶果冻底板与建筑底色（彻底告别旧版暗绿农场草皮，统一星海果冻磨砂质感）
+  nightPineA: '#3b649c',
+  nightPineB: '#4c7cb8',
+  terracePineA: '#3e8c9e',
+  terracePineB: '#52a6b8',
   slateDark: '#1f2638',
   slateMid: '#2c3548',
   slateLight: '#3c4861',
@@ -626,31 +626,66 @@ function buildLegoStreetLampStatic(
   })
 }
 
-/** 搭建 1 棵暗夜异星松树 / 发光果树（全凸点乐高树冠） */
+/** 搭建 1 棵半透明果冻星晶树 / 发光果树（全凸点半透明冰青/极光薄荷乐高树冠） */
 function buildAlienPineTree(batch: LegoBatch, cx: number, y: number, cz: number, variant: number, xray: boolean) {
   const pine = variant % 2 === 0
   const trunkH = pine ? 2.2 : 1.7
-  batch.cylinder(cx, y, cz, 0.4, trunkH, dimColor(PLANET.darkWood, xray, 'dark'))
+  const canopyAlpha = xray ? 0.92 : 0.78
+  const canopyEm = dimEmissive(0.14, xray)
+  batch.cylinder(cx, y, cz, 0.38, trunkH, dimColor(PLANET.slateLight, xray, 'dark'))
   const y0 = y + trunkH
   if (pine) {
-    batch.brick(cx, y0, cz, 2.9, 0.74, 2.9, dimColor('#133b2a', xray, 'dark'), { studs: true, studStep: 1.35 })
-    batch.brick(cx, y0 + 0.74, cz, 2.2, 0.7, 2.2, dimColor('#1a4f38', xray, 'mid'), { studs: true, studStep: 1.05 })
-    batch.brick(cx, y0 + 1.44, cz, 1.4, 0.64, 1.4, dimColor('#226348', xray, 'mid'), { studs: true, studStep: 0.7 })
-    batch.brick(cx, y0 + 2.08, cz, 0.72, 0.5, 0.72, dimColor('#2e7d5c', xray, 'light'), { studs: true, studStep: 0.68 })
-    // 顶部星光松果点缀
-    batch.brick(cx, y0 + 2.58, cz, 0.34, 0.34, 0.34, dimColor(PLANET.crystalCyan, xray, 'light'), {
-      emissive: dimEmissive(0.75, xray),
+    batch.brick(cx, y0, cz, 2.9, 0.74, 2.9, dimColor('#2a8f7e', xray, 'dark'), {
+      studs: true,
+      studStep: 1.35,
+      alpha: canopyAlpha,
+      emissive: canopyEm,
     })
-  } else {
-    batch.brick(cx, y0, cz, 2.6, 1.35, 2.6, dimColor('#174532', xray, 'dark'), { studs: true, studStep: 1.2 })
-    batch.brick(cx, y0 + 1.35, cz, 1.9, 0.56, 1.9, dimColor('#215d44', xray, 'mid'), { studs: true, studStep: 0.9 })
-    // 微弱荧光果子
-    const fruitCol = variant % 3 === 1 ? PLANET.amberGlow : PLANET.crystalCyan
-    batch.brick(cx + 1.28, y0 + 0.62, cz + 0.42, 0.32, 0.32, 0.32, dimColor(fruitCol, xray, 'light'), {
+    batch.brick(cx, y0 + 0.74, cz, 2.2, 0.7, 2.2, dimColor('#38ab98', xray, 'mid'), {
+      studs: true,
+      studStep: 1.05,
+      alpha: canopyAlpha,
+      emissive: canopyEm,
+    })
+    batch.brick(cx, y0 + 1.44, cz, 1.4, 0.64, 1.4, dimColor('#4ec7b3', xray, 'mid'), {
+      studs: true,
+      studStep: 0.7,
+      alpha: canopyAlpha,
+      emissive: canopyEm,
+    })
+    batch.brick(cx, y0 + 2.08, cz, 0.72, 0.5, 0.72, dimColor('#72e3d0', xray, 'light'), {
+      studs: true,
+      studStep: 0.68,
+      alpha: canopyAlpha,
+      emissive: dimEmissive(0.22, xray),
+    })
+    // 顶部星光晶芽点缀
+    batch.brick(cx, y0 + 2.58, cz, 0.34, 0.34, 0.34, dimColor(PLANET.crystalCyan, xray, 'light'), {
+      alpha: 0.84,
       emissive: dimEmissive(0.85, xray),
     })
+  } else {
+    batch.brick(cx, y0, cz, 2.6, 1.35, 2.6, dimColor('#328fa8', xray, 'dark'), {
+      studs: true,
+      studStep: 1.2,
+      alpha: canopyAlpha,
+      emissive: canopyEm,
+    })
+    batch.brick(cx, y0 + 1.35, cz, 1.9, 0.56, 1.9, dimColor('#4cb6cf', xray, 'mid'), {
+      studs: true,
+      studStep: 0.9,
+      alpha: canopyAlpha,
+      emissive: dimEmissive(0.18, xray),
+    })
+    // 荧光果冻果子
+    const fruitCol = variant % 3 === 1 ? PLANET.amberGlow : PLANET.crystalCyan
+    batch.brick(cx + 1.28, y0 + 0.62, cz + 0.42, 0.32, 0.32, 0.32, dimColor(fruitCol, xray, 'light'), {
+      alpha: 0.82,
+      emissive: dimEmissive(0.88, xray),
+    })
     batch.brick(cx - 1.28, y0 + 0.45, cz - 0.5, 0.32, 0.32, 0.32, dimColor(PLANET.crystalViolet, xray, 'light'), {
-      emissive: dimEmissive(0.8, xray),
+      alpha: 0.82,
+      emissive: dimEmissive(0.85, xray),
     })
   }
 }
@@ -723,22 +758,21 @@ function appendPlanetStatic(batch: LegoBatch, L: PlanetLayout, xray: boolean) {
   buildOctagonalPlate(batch, islandCX, -3.0, islandCZ, islandW - 9.5, 1.4, islandD - 9.5, 10.5, dimColor(PLANET.regolithDark, xray, 'dark'))
   buildOctagonalPlate(batch, islandCX, -1.6, islandCZ, islandW - 3.6, 1.15, islandD - 3.6, 11, dimColor(PLANET.regolithWarm, xray, 'dark'))
 
-  // 顶层 100% 经典乐高凸点暗夜松绿底板（精准挖空东北下沉星光能量湾，真正形成立体下沉海湾！）
+  // 顶层 100% 经典乐高凸点半透明星晶磨砂底板（精准挖空东北下沉星光能量湾，透出下方深空地壳与晶核脉络！）
   const topPine = dimColor(PLANET.nightPineA, xray, 'dark')
+  const deckOpts = {
+    studs: true,
+    studStep: 1.75,
+    studHeight: 0.10,
+    alpha: xray ? 0.92 : 0.72,
+    emissive: dimEmissive(0.06, xray),
+  }
   const topChamfer = 11.5
   // 1) 南半部主陆地（z: bayMaxZ .. islandMaxZ），带西南/东南八边形切角
   const southD = islandMaxZ - L.bayMaxZ
   const southCZ = (L.bayMaxZ + islandMaxZ) * 0.5
-  batch.brick(islandCX, -0.45, southCZ - topChamfer * 0.5, islandW, 0.45, Math.max(4, southD - topChamfer), topPine, {
-    studs: true,
-    studStep: 1.75,
-    studHeight: 0.10,
-  })
-  batch.brick(islandCX, -0.45, islandMaxZ - topChamfer * 0.5, islandW - topChamfer * 2, 0.45, topChamfer, topPine, {
-    studs: true,
-    studStep: 1.75,
-    studHeight: 0.10,
-  })
+  batch.brick(islandCX, -0.45, southCZ - topChamfer * 0.5, islandW, 0.45, Math.max(4, southD - topChamfer), topPine, deckOpts)
+  batch.brick(islandCX, -0.45, islandMaxZ - topChamfer * 0.5, islandW - topChamfer * 2, 0.45, topChamfer, topPine, deckOpts)
   for (const sx of [-1, 1]) {
     const cw = topChamfer * 0.58
     batch.brick(
@@ -749,7 +783,7 @@ function appendPlanetStatic(batch: LegoBatch, L: PlanetLayout, xray: boolean) {
       0.45,
       cw,
       topPine,
-      { studs: true, studStep: 1.75, studHeight: 0.10 },
+      deckOpts,
     )
   }
   // 2) 西北半部陆地（x: islandMinX .. bayMinX, z: islandMinZ .. bayMaxZ），承载 BIU 指挥高台，带西北八边形切角
@@ -757,45 +791,25 @@ function appendPlanetStatic(batch: LegoBatch, L: PlanetLayout, xray: boolean) {
   const nwD = L.bayMaxZ - islandMinZ
   const nwCX = (islandMinX + L.bayMinX) * 0.5
   const nwCZ = (islandMinZ + L.bayMaxZ) * 0.5
-  batch.brick(nwCX, -0.45, nwCZ + topChamfer * 0.5, nwW, 0.45, Math.max(4, nwD - topChamfer), topPine, {
-    studs: true,
-    studStep: 1.75,
-    studHeight: 0.10,
-  })
-  batch.brick(nwCX + topChamfer * 0.5, -0.45, islandMinZ + topChamfer * 0.5, Math.max(4, nwW - topChamfer), 0.45, topChamfer, topPine, {
-    studs: true,
-    studStep: 1.75,
-    studHeight: 0.10,
-  })
+  batch.brick(nwCX, -0.45, nwCZ + topChamfer * 0.5, nwW, 0.45, Math.max(4, nwD - topChamfer), topPine, deckOpts)
+  batch.brick(nwCX + topChamfer * 0.5, -0.45, islandMinZ + topChamfer * 0.5, Math.max(4, nwW - topChamfer), 0.45, topChamfer, topPine, deckOpts)
   {
     const cw = topChamfer * 0.58
-    batch.brick(islandMinX + topChamfer - cw * 0.48, -0.45, islandMinZ + topChamfer - cw * 0.48, cw, 0.45, cw, topPine, {
-      studs: true,
-      studStep: 1.75,
-      studHeight: 0.10,
-    })
+    batch.brick(islandMinX + topChamfer - cw * 0.48, -0.45, islandMinZ + topChamfer - cw * 0.48, cw, 0.45, cw, topPine, deckOpts)
   }
   // 3) 东北能量湾外缘岬角窄边（北/东外沿，与八边形崖底严密衔接）
   if (L.bayMinZ > islandMinZ + 0.5) {
     const northRimD = L.bayMinZ - islandMinZ
     const northRimW = Math.max(4, islandMaxX - topChamfer - L.bayMinX)
-    batch.brick(L.bayMinX + northRimW * 0.5, -0.45, islandMinZ + northRimD * 0.5, northRimW, 0.45, northRimD, topPine, {
-      studs: true,
-      studStep: 1.75,
-      studHeight: 0.10,
-    })
+    batch.brick(L.bayMinX + northRimW * 0.5, -0.45, islandMinZ + northRimD * 0.5, northRimW, 0.45, northRimD, topPine, deckOpts)
   }
   if (islandMaxX > L.bayMaxX + 0.5) {
     const eastRimW = islandMaxX - L.bayMaxX
     const eastRimD = Math.max(4, L.bayMaxZ - (islandMinZ + topChamfer))
-    batch.brick(L.bayMaxX + eastRimW * 0.5, -0.45, islandMinZ + topChamfer + eastRimD * 0.5, eastRimW, 0.45, eastRimD, topPine, {
-      studs: true,
-      studStep: 1.75,
-      studHeight: 0.10,
-    })
+    batch.brick(L.bayMaxX + eastRimW * 0.5, -0.45, islandMinZ + topChamfer + eastRimD * 0.5, eastRimW, 0.45, eastRimD, topPine, deckOpts)
   }
 
-  // 双色棋盘深松绿凸点草皮板块（避开道路与海湾走廊，杜绝任何共面 Z-fighting 闪烁）
+  // 双色棋盘半透明星晶凸点甲板板块（避开道路与海湾走廊，杜绝任何共面 Z-fighting 闪烁）
   const patchStep = 10.0
   for (let gx = islandMinX + 12; gx < islandMaxX - 10; gx += patchStep) {
     for (let gz = islandMinZ + 12; gz < islandMaxZ - 10; gz += patchStep) {
@@ -803,10 +817,12 @@ function appendPlanetStatic(batch: LegoBatch, L: PlanetLayout, xray: boolean) {
       if (gx > L.bayMinX - 4 && gz < L.bayMaxZ + 4) continue
       if (Math.abs(gz - -7.2) < 6.4 || Math.abs(gx) < 6.6) continue
       if ((Math.round(gx / patchStep) + Math.round(gz / patchStep)) % 2 === 0) {
-        batch.brick(gx, 0.0, gz, patchStep - 0.8, 0.12, patchStep - 0.8, dimColor(PLANET.nightPineB, xray, 'mid'), {
+        batch.brick(gx, 0.02, gz, patchStep - 0.8, 0.1, patchStep - 0.8, dimColor(PLANET.nightPineB, xray, 'mid'), {
           studs: true,
           studStep: 1.75,
           studHeight: 0.09,
+          alpha: xray ? 0.92 : 0.74,
+          emissive: dimEmissive(0.08, xray),
         })
       }
     }
@@ -844,7 +860,13 @@ function appendPlanetStatic(batch: LegoBatch, L: PlanetLayout, xray: boolean) {
   for (const [ix, iy, iz, iw, id, crystalCol] of islets) {
     batch.brick(ix, iy - 3.0, iz, iw * 0.45, 1.5, id * 0.45, dimColor(PLANET.crustAbyss, xray, 'dark'))
     batch.brick(ix, iy - 1.5, iz, iw * 0.78, 1.5, id * 0.78, dimColor(PLANET.crustBasalt, xray, 'dark'))
-    batch.brick(ix, iy, iz, iw, 0.5, id, dimColor(PLANET.nightPineB, xray, 'mid'), { studs: true, studStep: 1.6, studHeight: 0.11 })
+    batch.brick(ix, iy, iz, iw, 0.5, id, dimColor(PLANET.nightPineB, xray, 'mid'), {
+      studs: true,
+      studStep: 1.6,
+      studHeight: 0.11,
+      alpha: xray ? 0.92 : 0.76,
+      emissive: dimEmissive(0.08, xray),
+    })
     // 伴星果冻水晶簇
     batch.brick(ix, iy + 0.5, iz, 0.85, 1.8, 0.85, dimColor(crystalCol, xray, 'light'), {
       rotY: 0.4,
@@ -1216,23 +1238,27 @@ function appendPlanetStatic(batch: LegoBatch, L: PlanetLayout, xray: boolean) {
     batch.brick(sx, 4.65, sz, 1.0, 0.28, 1.0, dimColor(PLANET.slateLight, xray, 'mid'))
   }
 
-  // 6. 🏗️ BIU 建设村落（东翼双层凸点夜松梯田 y=0 & y=+1.4 + 中央数据喷泉广场静体）
+  // 6. 🏗️ BIU 建设村落（东翼双层半透明海晶果冻梯田 y=0 & y=+1.4 + 中央数据喷泉广场静体）
   const { issueCenterX, issueGridW, frontPadD, frontPadCZ, terraceSplitRow, terraceY, backRows } = L
-  batch.brick(issueCenterX, 0.0, frontPadCZ, issueGridW + 4.4, 0.28, frontPadD, dimColor(PLANET.nightPineB, xray, 'dark'), {
+  batch.brick(issueCenterX, 0.0, frontPadCZ, issueGridW + 4.4, 0.28, frontPadD, dimColor(PLANET.terracePineA, xray, 'dark'), {
     studs: true,
     studStep: 1.55,
     studHeight: 0.10,
+    alpha: xray ? 0.92 : 0.74,
+    emissive: dimEmissive(0.08, xray),
   })
 
   if (backRows > 0) {
     const backStartZ = districtStartZ + terraceSplitRow * L.pitch
     const backPadD = backRows * L.pitch + 2.2
     const backPadCZ = backStartZ + (backRows * L.pitch - L.plotGap - L.plotSize) * 0.5
-    batch.brick(issueCenterX, 0.0, backPadCZ, issueGridW + 4.8, terraceY, backPadD, dimColor(PLANET.regolithWarm, xray, 'dark'))
-    batch.brick(issueCenterX, terraceY, backPadCZ, issueGridW + 4.8, 0.28, backPadD, dimColor(PLANET.terracePineA, xray, 'mid'), {
+    batch.brick(issueCenterX, 0.0, backPadCZ, issueGridW + 4.8, terraceY, backPadD, dimColor(PLANET.slateMid, xray, 'dark'))
+    batch.brick(issueCenterX, terraceY, backPadCZ, issueGridW + 4.8, 0.28, backPadD, dimColor(PLANET.terracePineB, xray, 'mid'), {
       studs: true,
       studStep: 1.55,
       studHeight: 0.10,
+      alpha: xray ? 0.92 : 0.76,
+      emissive: dimEmissive(0.09, xray),
     })
     // 连接前村与后村梯田的乐高石阶
     buildLegoStairs(
@@ -2671,10 +2697,12 @@ function appendPlanetDynamic(batch: LegoBatch, L: PlanetLayout, opts: BuildScene
       }
 
       const liftY = isHovered || isDrop ? 0.32 : 0
-      const padColor = dimColor(row >= L.terraceSplitRow ? PLANET.terracePineB : PLANET.nightPineA, xray && !isBusy, 'dark')
+      const padColor = dimColor(row >= L.terraceSplitRow ? PLANET.terracePineB : PLANET.terracePineA, xray && !isBusy, 'mid')
       batch.brick(px, baseY + liftY, pz, L.plotSize, 0.28, L.plotSize, padColor, {
         studs: true,
         studStep: 1.2,
+        alpha: xray && !isBusy ? 0.92 : 0.78,
+        emissive: dimEmissive(0.08, xray && !isBusy),
       })
 
       const topY = baseY + 0.28 + liftY
@@ -2739,9 +2767,11 @@ function appendPlanetDynamic(batch: LegoBatch, L: PlanetLayout, opts: BuildScene
       const eid = `empty-issue:${i}`
       const isHovered = hoveredId === eid
       const liftY = isHovered ? 0.22 : 0
-      batch.brick(px, baseY + liftY, pz, L.plotSize - 0.18, 0.2, L.plotSize - 0.18, dimColor(PLANET.nightPineA, xray, 'dark'), {
+      batch.brick(px, baseY + liftY, pz, L.plotSize - 0.18, 0.2, L.plotSize - 0.18, dimColor(PLANET.nightPineB, xray, 'mid'), {
         studs: true,
         studStep: 1.2,
+        alpha: xray ? 0.92 : 0.76,
+        emissive: dimEmissive(0.07, xray),
       })
       batch.brick(px, baseY + 0.22 + liftY, pz, 1.05, 0.14, 0.28, PLANET.amberGlow, {
         emissive: isHovered ? 1.0 : dimEmissive(0.36, xray),

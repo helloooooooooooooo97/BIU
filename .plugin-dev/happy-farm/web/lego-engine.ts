@@ -643,14 +643,14 @@ void main() {
   float specMask = mix(1.0, 0.16, isLargeGround);
   float ndoth = max(dot(N, H), 0.0);
   float spec = pow(ndoth, specPow) * shadow * (0.22 + 0.15 * uIsStud) * specMask;
-  float jellyClearCoat = pow(ndoth, 84.0) * (0.55 + 0.35 * shadow) * isJelly;
+  float jellyClearCoat = pow(ndoth, 84.0) * (0.55 + 0.35 * shadow) * mix(1.0, 0.45, isLargeGround) * isJelly;
 
   // 柔和月蓝轮廓边缘光 + 果冻亚克力 Fresnel 透光边缘折射
   float ndotv = max(dot(N, V), 0.0);
   float fresnel = pow(1.0 - ndotv, 2.15);
   float rim = pow(1.0 - ndotv, 3.4) * 0.16 * mix(1.0, 0.22, isLargeGround);
   vec3 rimColor = vec3(0.36, 0.54, 0.98) * rim;
-  vec3 jellyRim = mix(baseLinear, vec3(0.95, 0.99, 1.0), 0.42) * fresnel * 0.86 * isJelly;
+  vec3 jellyRim = mix(baseLinear, vec3(0.95, 0.99, 1.0), 0.42) * fresnel * 0.86 * mix(1.0, 0.58, isLargeGround) * isJelly;
 
   // 果冻亚克力次表面散射（Fake SSS：内部透亮果冻柔光，背光与侧光均晶莹通透）
   float backlight = pow(clamp(dot(V, -L), 0.0, 1.0), 2.0) * 0.55 + 0.45;
@@ -1350,27 +1350,26 @@ export class LegoRenderer {
       gl.enable(gl.BLEND)
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
       gl.depthMask(false)
-      if (this.staticTransBoxCount > 0 || transCount > 0) {
+      // 先绘静态半透明底板与静态半透明凸点，再绘动态半透明建筑/水体/光环，避免底板凸点盖住上层果冻件
+      if (this.staticTransBoxCount > 0) {
         gl.uniform1f(this.mainLocs.uIsStud, 0)
-        if (this.staticTransBoxCount > 0) {
-          gl.bindVertexArray(this.staticBoxTransVao)
-          gl.drawArraysInstanced(gl.TRIANGLES, 0, this.boxVertCount, this.staticTransBoxCount)
-        }
-        if (transCount > 0) {
-          gl.bindVertexArray(this.boxTransVao)
-          gl.drawArraysInstanced(gl.TRIANGLES, 0, this.boxVertCount, transCount)
-        }
+        gl.bindVertexArray(this.staticBoxTransVao)
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, this.boxVertCount, this.staticTransBoxCount)
       }
-      if (this.staticTransStudCount > 0 || transStudCount > 0) {
+      if (this.staticTransStudCount > 0) {
         gl.uniform1f(this.mainLocs.uIsStud, 1)
-        if (this.staticTransStudCount > 0) {
-          gl.bindVertexArray(this.staticStudTransVao)
-          gl.drawArraysInstanced(gl.TRIANGLES, 0, this.studVertCount, this.staticTransStudCount)
-        }
-        if (transStudCount > 0) {
-          gl.bindVertexArray(this.studTransVao)
-          gl.drawArraysInstanced(gl.TRIANGLES, 0, this.studVertCount, transStudCount)
-        }
+        gl.bindVertexArray(this.staticStudTransVao)
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, this.studVertCount, this.staticTransStudCount)
+      }
+      if (transCount > 0) {
+        gl.uniform1f(this.mainLocs.uIsStud, 0)
+        gl.bindVertexArray(this.boxTransVao)
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, this.boxVertCount, transCount)
+      }
+      if (transStudCount > 0) {
+        gl.uniform1f(this.mainLocs.uIsStud, 1)
+        gl.bindVertexArray(this.studTransVao)
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, this.studVertCount, transStudCount)
       }
       gl.depthMask(true)
       gl.disable(gl.BLEND)

@@ -170,7 +170,7 @@ test('happy-farm packs cleanly, mounts inside real StoreCapability sandbox, hand
     const packed = await store.pack('happy-farm')
     assert.equal(packed.id, 'happy-farm')
     const packedManifest = JSON.parse(await readFile(join(pluginDir, 'happy-farm', 'manifest.json'), 'utf8')) as { name: string }
-    assert.equal(packedManifest.name, '乐高农场')
+    assert.equal(packedManifest.name, '乐高研发星球')
 
     // 2. 加载打包后的真实 host.js，并用生产环境同一套 wrapStorePlugin 沙箱挂载（严格拦截 account/agents 等内核服务）
     const hostFile = join(pluginDir, 'happy-farm', 'host.js')
@@ -322,7 +322,7 @@ test('lego-scene builds 3D LEGO bricks, studs, hitBoxes, and projected anchors f
     recordId: 'p-issue',
     path: '/pages/p-issue',
     table: '页面',
-    title: '上线 3D 乐高农场',
+    title: '上线 3D 乐高研发星球',
     kind: 'issue',
     tagId: 'issue',
     values: {},
@@ -1037,11 +1037,17 @@ test('lego-scene emits translucent jelly bricks/studs and eliminates road-vs-bas
   const staticBatch = new LegoBatch()
   buildLegoPlanetStatic(staticBatch, { state: mockState, fieldItems: [bugItem, issueItem], xrayMode: false })
 
-  // 1. 静态层防 Z-fighting 断言：底板 y=0 凸点（非管道/树干圆柱）顶面最高 <= 0.12，而所有 y=0 路面顶面 >= 0.25，彻底消除共面闪烁
+  // 1. 静态层防 Z-fighting 与半透明星晶底板断言：底板 y=0 凸点顶面最高 <= 0.12，路面顶面 >= 0.25，且主底板与凸点采用半透明果冻材质 (alpha < 0.985)
   const baseplateStuds = staticBatch.studs.filter((s) => s.height <= 0.3 && Math.abs(s.y - s.height * 0.5) < 0.01)
   assert.ok(baseplateStuds.length > 0, 'expected baseplate studs at y=0')
   const maxBaseStudTop = Math.max(...baseplateStuds.map((s) => s.y + s.height * 0.5))
   assert.ok(maxBaseStudTop <= 0.12, `expected baseplate stud top <= 0.12, got ${maxBaseStudTop}`)
+  const jellyBaseStuds = baseplateStuds.filter((s) => (s.alpha ?? 1) < 0.985)
+  assert.ok(jellyBaseStuds.length === baseplateStuds.length, 'expected all baseplate studs to use translucent jelly alpha')
+  const jellyBasePlates = staticBatch.bricks.filter(
+    (b) => Math.abs(b.y + b.h * 0.5) < 0.02 && b.h >= 0.4 && b.h <= 0.5 && (b.alpha ?? 1) < 0.985,
+  )
+  assert.ok(jellyBasePlates.length >= 4, `expected translucent jelly baseplate bricks >= 4, got ${jellyBasePlates.length}`)
 
   const groundRoads = staticBatch.bricks.filter((b) => Math.abs(b.y - b.h * 0.5) < 0.01 && b.w > 15 && b.d >= 3.5 && b.d <= 5.0)
   assert.ok(groundRoads.length >= 1, 'expected east-west main road brick at y=0')
