@@ -1,4 +1,5 @@
-import { currentAccountId } from '@biu/host-plugin-loader/data-dir'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
+import { getAccountPort, getAgentDispatchPort } from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import { TenantStateMap } from '@biu/host-plugin-loader/tenant-state'
 import { Service, type Context } from 'cordis'
@@ -217,9 +218,24 @@ export class ChatService extends Service {
   }
 
   async complete(messages: ChatMessage[], sessionId?: string) {
+    const last = messages.filter((item) => item.role === 'user').at(-1)?.content?.trim() ?? ''
+    const dispatch = getAgentDispatchPort(this.ctx)
+    if (dispatch?.isDistributed === true) {
+      const targetSessionId = sessionId?.trim() || (await this.ctx.sessions.create()).id
+      const accountId = currentAccountId().trim() || undefined
+      const workspaceId =
+        currentRequestWorkspaceId().trim() ||
+        getAccountPort(this.ctx)?.store?.activeWorkspaceId?.()?.trim() ||
+        undefined
+      return dispatch.dispatchSessionTurn({
+        sessionId: targetSessionId,
+        prompt: last,
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(accountId ? { accountId } : {}),
+      })
+    }
     this.syncLlm()
     this.syncToolsMode()
-    const last = messages.filter((item) => item.role === 'user').at(-1)?.content?.trim() ?? ''
     const agent = await this.ctx.agents.create(sessionId)
     const effective = this.resolveEffective(agent.sessionId).effective
     const result = await runWithToolPolicy(

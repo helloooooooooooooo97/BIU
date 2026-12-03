@@ -4,7 +4,7 @@ import type { Context } from 'cordis'
 import { HUB_CHANGE, type Method, type RouteContext, type RouteHandler, type RouteOptions, type RouteScope } from '@biu/types/http'
 import { currentPluginId, runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
-import { getAccountPort, getBlobPort, getObservabilityPort } from '@biu/host-plugin-loader/ports'
+import { getAccountPort, getBlobPort, getDatabasePort, getObservabilityPort } from '@biu/host-plugin-loader/ports'
 import { isShareApiPath, isSharePublicPath } from './share-gate.ts'
 import { isAssetTicketEligiblePath, verifyAssetTicket } from './asset-ticket.ts'
 import { resolveCorsOrigin } from './ws-ticket.ts'
@@ -220,6 +220,74 @@ function isAccountControlRoute(pathname: string) {
 
 function isOpsRoute(pathname: string) {
   return pathname === '/api/ops' || pathname.startsWith('/api/ops/')
+}
+
+function isPresignRedirectAssetPattern(pattern: string): boolean {
+  return (
+    pattern === '/api/db/file/:name' ||
+    pattern === '/api/page/file/:name' ||
+    pattern === '/api/doc/file/:name'
+  )
+}
+
+interface AssetAuthzDatabaseLike {
+  requireAsset?: (name: string, action: 'resource:read' | 'resource:update') => unknown
+  requireAssetForPath?: (name: string, path: string, action: 'resource:read' | 'resource:update') => unknown
+}
+
+function isSafePresignAssetName(name: string): boolean {
+  if (!name || name === '.' || name === '..') return false
+  if (name.includes('..') || name.includes('/') || name.includes('\\') || name.includes('\0')) return false
+  return true
+}
+
+async function tryPresignAssetRedirect(
+  ctx: Context,
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  corsHeaders: Record<string, string>,
+  name: string,
+  accountId: string,
+  workspaceId: string,
+): Promise<boolean> {
+  if (!isSafePresignAssetName(name)) return false
+  const blob = getBlobPort(ctx)
+  if (!blob || typeof blob.resolveDownloadUrl !== 'function') return false
+  const db = getDatabasePort(ctx) as AssetAuthzDatabaseLike | undefined
+  if (db) {
+    const resourcePath = url.searchParams.get('path') || String(req.headers['x-biu-resource-path'] ?? '')
+    try {
+      if (resourcePath && typeof db.requireAssetForPath === 'function') {
+        await db.requireAssetForPath(name, resourcePath, 'resource:read')
+      } else if (typeof db.requireAsset === 'function') {
+        await db.requireAsset(name, 'resource:read')
+      }
+    } catch {
+      return false
+    }
+  }
+  try {
+    const ticket =
+      accountId && workspaceId && typeof blob.signAssetTicket === 'function'
+        ? blob.signAssetTicket({ accountId, workspaceId })
+        : undefined
+    const resolved = await blob.resolveDownloadUrl(name, ticket)
+    if (typeof resolved !== 'string' || !/^https?:\/\//i.test(resolved) || /[\r\n]/.test(resolved)) {
+      return false
+    }
+    if (res.writableEnded || res.destroyed) return true
+    res.writeHead(302, {
+      ...corsHeaders,
+      Location: resolved,
+      'Cache-Control': 'private, no-store',
+    })
+    res.end()
+    return true
+  } catch (err) {
+    ctx.logger?.('http')?.warn(`s3 presign redirect fallback (${name}): ${String(err)}`)
+    return false
+  }
 }
 
 export class HttpRouter {
@@ -602,7 +670,32 @@ export class HttpRouter {
         }
         if (effectiveWorkspace) obs?.setTraceWorkspace(effectiveWorkspace)
         recordAuthOnce()
-        await runWithAccount(accountId, () => runWithRequestWorkspace(effectiveWorkspace, () => match.handler(context)))
+        await runWithAccount(accountId, () =>
+          runWithRequestWorkspace(effectiveWorkspace, async () => {
+            if (
+              process.env.BIU_S3_PRESIGN_REDIRECT === '1' &&
+              method === 'GET' &&
+              params.name &&
+              isPresignRedirectAssetPattern(match.pattern)
+            ) {
+              const redirected = await tryPresignAssetRedirect(
+                ctx,
+                req,
+                res,
+                url,
+                corsHeaders,
+                params.name,
+                accountId,
+                effectiveWorkspace,
+              )
+              if (redirected) {
+                sentStatus = 302
+                return
+              }
+            }
+            await match.handler(context)
+          }),
+        )
         if (pendingSend) await pendingSend
       } catch (error) {
         recordAuthOnce()

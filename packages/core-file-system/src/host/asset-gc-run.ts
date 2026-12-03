@@ -1,4 +1,5 @@
 import { dirname, extname } from 'node:path'
+import * as gcMod from '@biu/host-plugin-loader/data-dir'
 import {
   adoptCasAssets,
   ASSET_GC_CANDIDATE_MS,
@@ -7,7 +8,20 @@ import {
   previewGcCasAssets,
   workspaceFromSqlite,
 } from '@biu/host-plugin-loader/data-dir'
+import type { BlobStorePort } from '@biu/host-plugin-loader/ports'
 type DatabaseSync = import('node:sqlite').DatabaseSync
+
+export type GcCasAssetsOpts = Parameters<typeof gcCasAssets>[0] & {
+  blob?: BlobStorePort
+}
+
+export type GcCasAssetsResult = Awaited<ReturnType<typeof gcCasAssets>>
+
+export type AssetGcModuleLike = {
+  gcCasAssets: (opts: GcCasAssetsOpts) => Promise<GcCasAssetsResult>
+  gcCasAssetsAsync?: (opts: GcCasAssetsOpts) => Promise<GcCasAssetsResult>
+  previewGcCasAssets?: (opts: GcCasAssetsOpts) => ReturnType<typeof previewGcCasAssets>
+}
 
 export type NoticeFileCard = {
   name: string
@@ -31,13 +45,15 @@ export type AssetGcHooks = {
   assetsDir: string
   sqlitePath: string
   notices?: AssetGcNoticeSink
+  blob?: BlobStorePort
 }
 
-function assetGcContext(hooks: AssetGcHooks) {
+function assetGcContext(hooks: AssetGcHooks): GcCasAssetsOpts {
   return {
     db: hooks.db,
     assetsDir: hooks.assetsDir,
     ...workspaceFromSqlite(hooks.sqlitePath),
+    ...(hooks.blob ? { blob: hooks.blob } : {}),
   }
 }
 
@@ -89,10 +105,17 @@ function adoptIfDurable(hooks: AssetGcHooks) {
   adoptCasAssets(dirname(hooks.sqlitePath))
 }
 
-export async function runWorkspaceAssetGc(hooks: AssetGcHooks, opts?: { now?: number }) {
+export async function runWorkspaceAssetGc(
+  hooks: AssetGcHooks,
+  opts?: { now?: number; gcModule?: AssetGcModuleLike },
+) {
   adoptIfDurable(hooks)
-  const ctx = assetGcContext(hooks)
-  const result = await gcCasAssets({ ...ctx, now: opts?.now })
+  const gcInput: GcCasAssetsOpts = { ...assetGcContext(hooks), now: opts?.now }
+  const mod = (opts?.gcModule ?? (gcMod as unknown as AssetGcModuleLike))
+  const result =
+    typeof mod.gcCasAssetsAsync === 'function'
+      ? await mod.gcCasAssetsAsync(gcInput)
+      : await mod.gcCasAssets(gcInput)
   const candidates = listGcCandidates(hooks.db)
   if (result.fused) {
     notify(
@@ -126,7 +149,8 @@ export async function runWorkspaceAssetGc(hooks: AssetGcHooks, opts?: { now?: nu
 
 export function previewWorkspaceAssetGc(hooks: AssetGcHooks, opts?: { now?: number }) {
   adoptIfDurable(hooks)
-  return previewGcCasAssets({ ...assetGcContext(hooks), now: opts?.now })
+  const gcInput: GcCasAssetsOpts = { ...assetGcContext(hooks), now: opts?.now }
+  return (previewGcCasAssets as (input: GcCasAssetsOpts) => ReturnType<typeof previewGcCasAssets>)(gcInput)
 }
 
 export function listWorkspaceGcCandidates(hooks: AssetGcHooks) {
