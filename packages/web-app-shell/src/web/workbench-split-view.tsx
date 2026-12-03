@@ -3,6 +3,7 @@ import {
   ArrowsPointingInIcon,
   BookmarkIcon,
   BookmarkSlashIcon,
+  ChatBubbleLeftRightIcon,
   EllipsisHorizontalIcon,
   Square2StackIcon,
   ViewColumnsIcon,
@@ -35,6 +36,7 @@ export function WorkbenchPaneMoreMenu({
   leafId,
   isSplit,
   compact = false,
+  onExpandChat,
   onSplitRight,
   onSplitDown,
   onCloseLeaf,
@@ -43,6 +45,7 @@ export function WorkbenchPaneMoreMenu({
   leafId: string
   isSplit: boolean
   compact?: boolean
+  onExpandChat?: () => void
   onSplitRight: () => void
   onSplitDown: () => void
   onCloseLeaf?: () => void
@@ -87,7 +90,7 @@ export function WorkbenchPaneMoreMenu({
       const vh = typeof window !== 'undefined' ? window.innerHeight : 800
       setAnchor({
         right: Math.max(8, vw - rect.right),
-        top: Math.max(8, Math.min(rect.bottom + 6, vh - 190)),
+        top: Math.max(8, Math.min(rect.bottom + 6, vh - 230)),
       })
     }
     setOpen(true)
@@ -99,7 +102,7 @@ export function WorkbenchPaneMoreMenu({
         ref={btnRef}
         type="button"
         className={`chat-view-header-expand inspector-split-btn${open ? ' is-active' : ''}`}
-        title="更多操作（分栏）"
+        title="更多操作"
         aria-label="更多操作"
         aria-haspopup="menu"
         aria-expanded={open}
@@ -118,6 +121,24 @@ export function WorkbenchPaneMoreMenu({
           style={anchor ? { right: anchor.right, top: anchor.top } : { right: 8, top: 44 }}
           onClick={(event) => event.stopPropagation()}
         >
+          {onExpandChat ? (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className="inspector-tab-context-item"
+                data-testid="chat-pane-expand"
+                onClick={() => {
+                  setOpen(false)
+                  onExpandChat()
+                }}
+              >
+                <ChatBubbleLeftRightIcon aria-hidden className="size-3.5" />
+                <span>打开会话区</span>
+              </button>
+              <div className="inspector-tab-context-sep" />
+            </>
+          ) : null}
           <button
             type="button"
             role="menuitem"
