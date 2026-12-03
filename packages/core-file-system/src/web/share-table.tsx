@@ -1,4 +1,4 @@
-import { Fragment } from 'react'
+import { Fragment, type CSSProperties } from 'react'
 import type { CollectionSchema, CollectionSchemaPack, DbRecord, FieldSpec } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import { ensureTagChipStyle, tagTone as schemaTagTone } from '@biu/biu-ui/tag-chip'
@@ -16,7 +16,7 @@ import {
   tagColumnTagTip,
 } from './fields.ts'
 import { DefaultCell, FieldGlyph } from './fsdb-cells.tsx'
-import { SchemaChips } from './schema-field.tsx'
+import { SchemaChips } from './tag-chip-helpers.tsx'
 import { loadTags } from './tag-catalog.ts'
 import { RecordMark } from './record-mark.tsx'
 import { TitleMetaIcons } from './browser-row-title.tsx'
@@ -165,7 +165,7 @@ export function ShareListTable({
                 <th
                   key={col.key}
                   className={tone ? 'is-tag-col' : undefined}
-                  style={tone ? { ['--biu-tag' as string]: tone } : undefined}
+                  style={tone ? ({ '--biu-tag': tone } as CSSProperties) : undefined}
                 >
                   <span
                     className={`tasks-th${queryFields?.has(col.key) ? ' is-on' : ''}`}

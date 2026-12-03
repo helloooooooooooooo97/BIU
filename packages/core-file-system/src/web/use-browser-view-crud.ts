@@ -151,7 +151,7 @@ export function createBrowserViewCrud(opts: BrowserViewCrudOptions) {
 
     const opId = beginPendingViewOp(path, { upsert, remove })
     syncPaintedState(path)
-    if (mutation.emitCrumb) window.dispatchEvent(new Event(FSDB_CRUMB_LABELS_EVENT))
+    if (mutation.emitCrumb) emitFsdbEvent(FSDB_CRUMB_LABELS_EVENT)
 
     const gen = ++viewsWriteGenRef.current
     return viewWriteQueue.enqueue(path, async (queueGen) => {
@@ -167,7 +167,7 @@ export function createBrowserViewCrud(opts: BrowserViewCrudOptions) {
       if (remove.length) removeStarredViews(path, remove)
       commitPendingViewOp(path, opId, outcome.views)
       syncPaintedState(path)
-      if (mutation.emitCrumb) window.dispatchEvent(new Event(FSDB_CRUMB_LABELS_EVENT))
+      if (mutation.emitCrumb) emitFsdbEvent(FSDB_CRUMB_LABELS_EVENT)
       if (viewWriteQueue.isLatest(path, queueGen)) setViewsSaveError('')
       return true
     })
@@ -478,7 +478,7 @@ export function createBrowserViewCrud(opts: BrowserViewCrudOptions) {
       await pullSavedViews([path], { force: true })
       syncPaintedState(path)
       emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
-      window.dispatchEvent(new Event(FSDB_CRUMB_LABELS_EVENT))
+      emitFsdbEvent(FSDB_CRUMB_LABELS_EVENT)
       return 'done'
     } catch {
       return 'none'

@@ -1,6 +1,7 @@
 import { useEffect, type Dispatch, type RefObject, type SetStateAction } from 'react'
 import { emitFsdbChange, type CollectionActionInfo, type CollectionSchema, type CollectionSchemaPack, type DbRecord } from '@biu/type-file-system'
-import { pinActionColumn, type GroupBucket, type ViewMode } from './fields.ts'
+import type { FilterGroup, SortRule } from '../query-logic.ts'
+import type { TableSandboxItem } from '../shared/table-sandbox-model.ts'
 import {
   dropTreeKidsRecords,
   forgetListCache,
@@ -9,14 +10,24 @@ import {
   remapTreeKidsRecords,
   type TableHoldSnap,
 } from './browser-list-cache.ts'
-import { normalizeGroupConfig, normalizePageSize, type GroupConfig, type SavedView } from './saved-view.ts'
-import { createTableSandboxItem, type TableSandboxItem } from '../shared/table-sandbox-model.ts'
-import { PLUGINS_COLLECTION_PATH } from './database-path.ts'
-import { OPEN_SESSION_EVENT } from './fsdb-events.ts'
 import { invalidateListReads } from './db-client.ts'
-import { countFilterRules, type FilterGroup, type SortRule } from '../query-logic.ts'
-import type { PendingPathQuery } from './use-browser-list-loader.ts'
+import type { GroupBucket, ViewMode } from './fields.ts'
+import type { GroupConfig, SavedView } from './saved-view.ts'
 import type { TableEditHistory } from './table-edit-history.ts'
+import type { PendingPathQuery } from './use-browser-list-loader.ts'
+
+type ViewActionsOpsMod = typeof import('./browser-view-actions-ops.ts')
+let cachedOpsMod: ViewActionsOpsMod | null = null
+let pendingOpsMod: Promise<ViewActionsOpsMod> | null = null
+function loadOpsMod(): Promise<ViewActionsOpsMod> {
+  if (!pendingOpsMod) {
+    pendingOpsMod = import('./browser-view-actions-ops.ts').then((mod) => {
+      cachedOpsMod = mod
+      return mod
+    })
+  }
+  return pendingOpsMod
+}
 
 export interface UseBrowserViewActionsOptions {
   collectionPath: string
@@ -84,27 +95,11 @@ export interface UseBrowserViewActionsOptions {
   executeAction: (row: DbRecord, action: CollectionActionInfo) => Promise<void>
 }
 
-/**
- * 无头视图配置变更与列表记录变更动作控制器：
- * 集中管理列显隐、分页/换行/截断/行号/分组/树形/冻结列、排序、筛选、防抖搜索提交、
- * 行动作分发以及本地列表数据的原地映射/删除与变更广播。
- */
 export function useBrowserViewActions(opts: UseBrowserViewActionsOptions) {
   const {
-    collectionPath,
     dataPath,
-    title,
-    schema,
-    rowActionColumn,
     sheet,
     hasExternalViews,
-    activeViewId,
-    activeView,
-    columnKeys,
-    columns,
-    pageSize,
-    groupBy,
-    sandboxViews,
     collectionPathRef,
     dataPathRef,
     schemaRef,
@@ -125,167 +120,23 @@ export function useBrowserViewActions(opts: UseBrowserViewActionsOptions) {
     flushPendingQueryRef,
     mapListedRecordsRef,
     patchActiveView,
-    setColumnKeys,
-    setPageSize,
-    setPage,
-    setWrapCells,
-    setTruncateCells,
-    setShowRowNumbers,
-    setMode,
-    setGroupBy,
-    setGroupConfig,
-    setShowTree,
-    setFreezeTitle,
-    setFreezeUntil,
-    setSorts,
-    setSortField,
-    setSortDir,
-    setFilterTree,
-    setFilters,
     setQuery,
     setItems,
     setTotal,
     setGroupBuckets,
     setTreeKidsByParent,
-    setDlg,
-    createChildRecord,
-    executeAction,
   } = opts
 
-  function setVisibleColumns(next: string[]) {
-    const pinned = pinActionColumn(schema, next, rowActionColumn)
-    if (!pinned.length) return
-    setColumnKeys(pinned)
-    if ((sheet && !hasExternalViews) || !activeViewId) return
-    patchActiveView({ columns: pinned })
-  }
-
-  function toggleColumn(key: string) {
-    if (key === schema?.labelField || key === 'actions') return
-    const current = columnKeys.length ? columnKeys : columns.map((col) => col.key)
-    const next = current.includes(key) ? current.filter((item) => item !== key) : [...current, key]
-    if (!next.length) return
-    setVisibleColumns(next)
-  }
-
-  function toggleManyColumns(keys: string[], show: boolean) {
-    const lockedKey = schema?.labelField
-    const targets = keys.filter((key) => key !== lockedKey && key !== 'actions')
-    if (!targets.length) return
-    const current = columnKeys.length ? columnKeys : columns.map((col) => col.key)
-    const targetSet = new Set(targets)
-    const next = show
-      ? [...current, ...targets.filter((key) => !current.includes(key))]
-      : current.filter((key) => !targetSet.has(key))
-    if (!next.length) return
-    setVisibleColumns(next)
-  }
-
-  function changePageSize(next: number) {
-    const size = normalizePageSize(next)
-    if (size === pageSize) return
-    if (pendingPathQueryRef.current) pendingPathQueryRef.current = { ...pendingPathQueryRef.current, pageSize: size }
-    setPageSize(size)
-    setPage(0)
-    patchActiveView({ pageSize: size })
-  }
-
-  function setWrap(next: boolean) {
-    setWrapCells(next)
-    patchActiveView({ wrap: next })
-  }
-
-  function setTruncate(next: boolean) {
-    setTruncateCells(next)
-    patchActiveView({ truncate: next })
-  }
-
-  function setRowNumbers(next: boolean) {
-    setShowRowNumbers(next)
-    patchActiveView({ rowNumbers: next })
-  }
-
-  function createSandboxView() {
-    const item = createTableSandboxItem(sandboxViews, activeView?.name || title)
-    const next = [...sandboxViews, item]
-    setMode(item.id as ViewMode)
-    patchActiveView({ sandboxViews: next, mode: item.id as ViewMode })
-  }
-
-  function patchSandboxView(updated: TableSandboxItem) {
-    const next = sandboxViews.map((item) => (item.id === updated.id ? updated : item))
-    patchActiveView({ sandboxViews: next })
-  }
-
-  function setGroupKey(next: string) {
-    setGroupBy(next)
-    if (next !== groupBy) {
-      setGroupConfig(undefined)
-      patchActiveView({ groupBy: next, groupConfig: undefined })
-    } else {
-      patchActiveView({ groupBy: next })
+  const runOp = <K extends keyof ReturnType<ViewActionsOpsMod['createBrowserViewActionOps']>>(
+    key: K,
+    ...args: Parameters<ReturnType<ViewActionsOpsMod['createBrowserViewActionOps']>[K]>
+  ) => {
+    if (cachedOpsMod) {
+      return (cachedOpsMod.createBrowserViewActionOps(opts)[key] as (...a: unknown[]) => unknown)(...args)
     }
-  }
-
-  function setGroupSettings(next: GroupConfig | undefined) {
-    const norm = normalizeGroupConfig(next)
-    setGroupConfig(norm)
-    patchActiveView({ groupConfig: norm })
-  }
-
-  function setTree(next: boolean) {
-    setShowTree(next)
-    patchActiveView({ tree: next })
-  }
-
-  function setFreezeTitleCol(next: boolean) {
-    const until = next ? (schema?.labelField ?? 'title') : ''
-    setFreezeTitle(next)
-    setFreezeUntil(until)
-    patchActiveView({ freezeTitle: next, freezeUntil: until || undefined })
-  }
-
-  function setFreezeUntilCol(colKey: string) {
-    const next = colKey.trim()
-    setFreezeUntil(next)
-    setFreezeTitle(Boolean(next))
-    patchActiveView({ freezeUntil: next || undefined, freezeTitle: Boolean(next) })
-  }
-
-  async function runAction(row: DbRecord, action: CollectionActionInfo) {
-    if (action.id === 'add-child') {
-      await createChildRecord(row)
-      return
-    }
-    if (action.id === 'delete' || action.id === 'trash' || action.id === 'remove') {
-      if (collectionPath === PLUGINS_COLLECTION_PATH && row.builtin === true) return
-      setDlg({ kind: 'delete-record', row })
-      return
-    }
-    if (action.id === 'chat') {
-      const sessionId = String(row.sourceId ?? row.id ?? '').trim()
-      if (sessionId) {
-        window.dispatchEvent(new CustomEvent(OPEN_SESSION_EVENT, { detail: { sessionId } }))
-      }
-      return
-    }
-    if (action.id === 'pack' && (row.installed === true || row.installed === 'true')) {
-      setDlg({
-        kind: 'action',
-        row,
-        action: {
-          ...action,
-          label: '再次安装',
-          confirm: '已经存在已安装的插件，要再安装一次吗？',
-        },
-      })
-      return
-    }
-    if (action.confirm) {
-      setDlg({ kind: 'action', row, action })
-      return
-    }
-    await executeAction(row, action)
+    return loadOpsMod().then((mod) =>
+      (mod.createBrowserViewActionOps(opts)[key] as (...a: unknown[]) => unknown)(...args),
+    )
   }
 
   function findListedRecord(id: string): DbRecord | undefined {
@@ -318,32 +169,37 @@ export function useBrowserViewActions(opts: UseBrowserViewActionsOptions) {
   }
   mapListedRecordsRef.current = mapListedRecords
 
-  function dropListedRecords(ids: string[], dropOpts?: { keepHistory?: boolean }) {
+  function dropListedRecords(ids: string[], optsArg?: { keepHistory?: boolean }) {
     const gone = new Set(ids.filter(Boolean).map(String))
     if (!gone.size) return
     for (const id of gone) {
       confirmedCreates.current.delete(id)
-      if (!dropOpts?.keepHistory) void tableEditHistoryRef.current.forget(`${collectionPathRef.current}/${id}`)
+      if (!optsArg?.keepHistory) void tableEditHistoryRef.current.forget(`${collectionPathRef.current}/${id}`)
     }
-    const prev = itemsRef.current
-    const next = prev.filter((item) => !gone.has(String(item.id)))
-    const removed = prev.length - next.length
-    if (removed) {
-      itemsRef.current = next
-      totalRef.current = Math.max(0, totalRef.current - removed)
-      setItems(next)
-      setTotal(totalRef.current)
+    let droppedRoot = 0
+    setItems((prev) => {
+      const next = prev.filter((item) => !gone.has(item.id))
+      droppedRoot = prev.length - next.length
+      if (droppedRoot) itemsRef.current = next
+      return droppedRoot ? next : prev
+    })
+    if (droppedRoot) {
+      setTotal((prev) => {
+        const next = Math.max(0, prev - droppedRoot)
+        totalRef.current = next
+        return next
+      })
     }
-    setGroupBuckets((groups) =>
-      groups
+    setGroupBuckets((prev) =>
+      prev
         .map((group) => {
-          const rows = group.rows.filter((row) => !gone.has(String(row.id)))
-          const dropped = group.rows.length - rows.length
-          if (!dropped) return group
+          const rows = group.rows.filter((item) => !gone.has(item.id))
+          if (rows.length === group.rows.length) return group
+          const removed = group.rows.length - rows.length
           return {
             ...group,
             rows,
-            total: group.total != null ? Math.max(0, group.total - dropped) : undefined,
+            total: Math.max(rows.length, (group.total ?? group.rows.length) - removed),
           }
         })
         .filter((group) => group.rows.length > 0 || (group.total ?? 0) > 0 || group.key === ''),
@@ -361,29 +217,6 @@ export function useBrowserViewActions(opts: UseBrowserViewActionsOptions) {
     if (!keepCache) forgetListCache(dataPath)
     invalidateListReads()
     emitFsdbChange({ scope: 'records', path: noticePath })
-  }
-
-  function applySorts(next: SortRule[]) {
-    const sortFieldNext = next[0]?.field ?? 'title'
-    const sortDirNext = next[0]?.dir ?? 'asc'
-    setSorts(next)
-    setSortField(sortFieldNext)
-    setSortDir(sortDirNext)
-    if ((!sheet || hasExternalViews) && activeViewIdRef.current) {
-      patchActiveView({ sorts: next, sortField: sortFieldNext, sortDir: sortDirNext })
-    }
-  }
-
-  function applyFilterTree(next: FilterGroup) {
-    setFilterTree(next)
-    if (!countFilterRules(next)) setFilters({})
-    // Preserve $scope lock when writing user filterTree edits.
-    if ((!sheet || hasExternalViews) && activeViewId) {
-      const current = viewsRef.current.find((view) => view.id === activeViewId)
-      const preservedLocks: Record<string, string> = {}
-      if (current?.filters?.$scope) preservedLocks.$scope = current.filters.$scope
-      patchActiveView({ filterTree: next, filters: preservedLocks })
-    }
   }
 
   function flushPendingQuery() {
@@ -424,27 +257,60 @@ export function useBrowserViewActions(opts: UseBrowserViewActionsOptions) {
   }, [flushPendingQueryRef])
 
   return {
-    setVisibleColumns,
-    toggleColumn,
-    toggleManyColumns,
-    changePageSize,
-    setWrap,
-    setTruncate,
-    setRowNumbers,
-    createSandboxView,
-    patchSandboxView,
-    setGroupKey,
-    setGroupSettings,
-    setTree,
-    setFreezeTitleCol,
-    setFreezeUntilCol,
-    runAction,
+    setVisibleColumns: (next: string[]) => {
+      void runOp('setVisibleColumns', next)
+    },
+    toggleColumn: (key: string) => {
+      void runOp('toggleColumn', key)
+    },
+    toggleManyColumns: (keys: string[], show: boolean) => {
+      void runOp('toggleManyColumns', keys, show)
+    },
+    changePageSize: (next: number) => {
+      void runOp('changePageSize', next)
+    },
+    setWrap: (next: boolean) => {
+      void runOp('setWrap', next)
+    },
+    setTruncate: (next: boolean) => {
+      void runOp('setTruncate', next)
+    },
+    setRowNumbers: (next: boolean) => {
+      void runOp('setRowNumbers', next)
+    },
+    createSandboxView: () => {
+      void runOp('createSandboxView')
+    },
+    patchSandboxView: (updated: TableSandboxItem) => {
+      void runOp('patchSandboxView', updated)
+    },
+    setGroupKey: (next: string) => {
+      void runOp('setGroupKey', next)
+    },
+    setGroupSettings: (next: GroupConfig | undefined) => {
+      void runOp('setGroupSettings', next)
+    },
+    setTree: (next: boolean) => {
+      void runOp('setTree', next)
+    },
+    setFreezeTitleCol: (next: boolean) => {
+      void runOp('setFreezeTitleCol', next)
+    },
+    setFreezeUntilCol: (colKey: string) => {
+      void runOp('setFreezeUntilCol', colKey)
+    },
+    runAction: (row: DbRecord, action: CollectionActionInfo) =>
+      Promise.resolve(runOp('runAction', row, action)) as Promise<void>,
     findListedRecord,
     mapListedRecords,
     dropListedRecords,
     announceListChange,
-    applySorts,
-    applyFilterTree,
+    applySorts: (next: SortRule[]) => {
+      void runOp('applySorts', next)
+    },
+    applyFilterTree: (next: FilterGroup) => {
+      void runOp('applyFilterTree', next)
+    },
     flushPendingQuery,
     changeQuery,
   }

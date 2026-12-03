@@ -24,6 +24,14 @@ export function accessRequestRoleOptions(collection: string): Array<{ value: Acc
   ]
 }
 
+async function runWithFinally(task: () => Promise<void>, onFinally: () => void) {
+  try {
+    await task()
+  } finally {
+    onFinally()
+  }
+}
+
 export function AccessRequestGate({
   collection,
   recordId,
@@ -65,33 +73,39 @@ export function AccessRequestGate({
     if (busy) return
     setBusy(true)
     setError('')
-    try {
-      const res = await createAccessRequest({ collection, recordId, requestedRole: role, note })
-      if (res.request) {
-        setPending(res.request)
-        setSubmittedSilent(false)
-      } else {
-        setSubmittedSilent(true)
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '申请发送失败')
-    } finally {
-      setBusy(false)
-    }
+    await runWithFinally(
+      async () => {
+        try {
+          const res = await createAccessRequest({ collection, recordId, requestedRole: role, note })
+          if (res.request) {
+            setPending(res.request)
+            setSubmittedSilent(false)
+          } else {
+            setSubmittedSilent(true)
+          }
+        } catch (err) {
+          setError(err instanceof Error ? err.message : '申请发送失败')
+        }
+      },
+      () => setBusy(false),
+    )
   }
 
   async function cancel() {
     if (!pending || busy) return
     setBusy(true)
     setError('')
-    try {
-      await cancelAccessRequest(pending.id)
-      setPending(null)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '撤回失败')
-    } finally {
-      setBusy(false)
-    }
+    await runWithFinally(
+      async () => {
+        try {
+          await cancelAccessRequest(pending.id)
+          setPending(null)
+        } catch (err) {
+          setError(err instanceof Error ? err.message : '撤回失败')
+        }
+      },
+      () => setBusy(false),
+    )
   }
 
   return (
@@ -345,29 +359,35 @@ export function AccessUpgradeBar({
     if (busy) return
     setBusy(true)
     setError('')
-    try {
-      const res = await createAccessRequest({ collection, recordId, requestedRole: 'editor', note })
-      if (res.request) setPending(res.request)
-      setExpanded(false)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '申请失败')
-    } finally {
-      setBusy(false)
-    }
+    await runWithFinally(
+      async () => {
+        try {
+          const res = await createAccessRequest({ collection, recordId, requestedRole: 'editor', note })
+          if (res.request) setPending(res.request)
+          setExpanded(false)
+        } catch (err) {
+          setError(err instanceof Error ? err.message : '申请失败')
+        }
+      },
+      () => setBusy(false),
+    )
   }
 
   async function cancel() {
     if (!pending || busy) return
     setBusy(true)
     setError('')
-    try {
-      await cancelAccessRequest(pending.id)
-      setPending(null)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '撤回失败')
-    } finally {
-      setBusy(false)
-    }
+    await runWithFinally(
+      async () => {
+        try {
+          await cancelAccessRequest(pending.id)
+          setPending(null)
+        } catch (err) {
+          setError(err instanceof Error ? err.message : '撤回失败')
+        }
+      },
+      () => setBusy(false),
+    )
   }
 
   return (

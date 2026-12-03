@@ -83,10 +83,14 @@ export const FOCUS_SHELL_TABLE = 'biu:focus-shell-table' as const
 export const CLEAR_SHELL_TABLE_CELL = 'biu:clear-shell-table-cell' as const
 
 export type FsdbEventMap = {
+  [FSDB_CHANGE_EVENT]: Record<string, unknown> | void
   [FSDB_SHARES_CHANGE_EVENT]: void
+  [FSDB_OPEN_VIEW_SHARE_EVENT]: { recordId?: string } | void
   [FSDB_CRUMB_LABELS_EVENT]: void
   [FSDB_LIST_READY_EVENT]: { path?: string } | void
-  [FSDB_DETAIL_REFRESH_EVENT]: { path?: string; recordId?: string } | void
+  [FSDB_DETAIL_REFRESH_EVENT]: { path?: string; id?: string; recordId?: string } | void
+  [LISTED_MUTATION_EVENT]: unknown
+  [SAVED_VIEW_EVENT]: { collection?: string; view?: unknown } | void
   [INSPECTOR_PANE_CLOSED_EVENT]: void
   [INSPECTOR_CLOSE_EVENT]: void
   [INSPECTOR_TOGGLE_EVENT]: void
@@ -102,7 +106,9 @@ export type FsdbEventMap = {
 /** 类型安全的事件派发：在无 window（如单测/SSR）环境下安全空操作，兼容原生 EventTarget 监听。 */
 export function emitFsdbEvent<K extends keyof FsdbEventMap>(
   name: K,
-  ...args: FsdbEventMap[K] extends void ? [] : [detail: FsdbEventMap[K]]
+  ...args: void extends FsdbEventMap[K]
+    ? [detail?: Exclude<FsdbEventMap[K], void>]
+    : [detail: FsdbEventMap[K]]
 ) {
   if (typeof window === 'undefined') return
   const detail = args[0]

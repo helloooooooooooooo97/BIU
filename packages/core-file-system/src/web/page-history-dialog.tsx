@@ -153,6 +153,37 @@ function formatFieldVal(val: unknown): string {
   return String(val)
 }
 
+async function fetchPageRevisions(recordId: string, offset: number) {
+  const res = await apiFetch(
+    `/api/db/pages/${encodeURIComponent(recordId)}/revisions?limit=40&offset=${offset}`,
+  )
+  const data = (await res.json().catch(() => ({}))) as {
+    items?: PageRevisionSummary[]
+    total?: number
+    error?: string
+  }
+  if (!res.ok) throw new Error(data.error || '加载历史记录失败')
+  return data
+}
+
+async function restorePageRevision(recordId: string, revisionId: number) {
+  const res = await apiFetch(
+    `/api/db/pages/${encodeURIComponent(recordId)}/revisions/${revisionId}/restore`,
+    { method: 'POST' },
+  )
+  const data = (await res.json().catch(() => ({}))) as { error?: string; revision?: PageRevisionSummary }
+  if (!res.ok) throw new Error(data.error || '恢复失败')
+  return data
+}
+
+async function runWithFinally(task: () => Promise<void>, onFinally: () => void) {
+  try {
+    await task()
+  } finally {
+    onFinally()
+  }
+}
+
 export function PageHistoryDialog({
   recordId,
   pageTitle,
@@ -184,30 +215,25 @@ export function PageHistoryDialog({
     async (offset = 0, append = false) => {
       setLoadingList(true)
       setError('')
-      try {
-        const res = await apiFetch(
-          `/api/db/pages/${encodeURIComponent(recordId)}/revisions?limit=40&offset=${offset}`,
-        )
-        const data = (await res.json().catch(() => ({}))) as {
-          items?: PageRevisionSummary[]
-          total?: number
-          error?: string
-        }
-        if (!res.ok) throw new Error(data.error || '加载历史记录失败')
-        const nextItems = Array.isArray(data.items) ? data.items : []
-        setItems((prev) => (append ? [...prev, ...nextItems] : nextItems))
-        setTotal(Number(data.total ?? nextItems.length))
-        if (!append) {
-          setSelectedId((prev) => {
-            if (prev && nextItems.some((item) => item.id === prev)) return prev
-            return nextItems[0]?.id ?? null
-          })
-        }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : '加载历史记录失败')
-      } finally {
-        setLoadingList(false)
-      }
+      await runWithFinally(
+        () =>
+          fetchPageRevisions(recordId, offset)
+            .then((data) => {
+              const nextItems = Array.isArray(data.items) ? data.items : []
+              setItems((prev) => (append ? [...prev, ...nextItems] : nextItems))
+              setTotal(Number(data.total ?? nextItems.length))
+              if (!append) {
+                setSelectedId((prev) => {
+                  if (prev && nextItems.some((item) => item.id === prev)) return prev
+                  return nextItems[0]?.id ?? null
+                })
+              }
+            })
+            .catch((err) => {
+              setError(err instanceof Error ? err.message : '加载历史记录失败')
+            }),
+        () => setLoadingList(false),
+      )
     },
     [recordId],
   )
@@ -276,22 +302,20 @@ export function PageHistoryDialog({
     if (!detail || restoring || readOnly) return
     setRestoring(true)
     setError('')
-    try {
-      const res = await apiFetch(
-        `/api/db/pages/${encodeURIComponent(recordId)}/revisions/${detail.id}/restore`,
-        { method: 'POST' },
-      )
-      const data = (await res.json().catch(() => ({}))) as { error?: string; revision?: PageRevisionSummary }
-      if (!res.ok) throw new Error(data.error || '恢复失败')
-      setConfirmRestore(false)
-      onRestored?.()
-      await loadList(0, false)
-      if (data.revision?.id) setSelectedId(data.revision.id)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '恢复失败')
-    } finally {
-      setRestoring(false)
-    }
+    await runWithFinally(
+      () =>
+        restorePageRevision(recordId, detail.id)
+          .then(async (data) => {
+            setConfirmRestore(false)
+            onRestored?.()
+            await loadList(0, false)
+            if (data.revision?.id) setSelectedId(data.revision.id)
+          })
+          .catch((err) => {
+            setError(err instanceof Error ? err.message : '恢复失败')
+          }),
+      () => setRestoring(false),
+    )
   }
 
   function copyBody() {

@@ -1,9 +1,11 @@
 import type { ReactNode, RefObject } from 'react'
 import type { VirtualItem } from '@tanstack/react-virtual'
+import { seedRecordFromViewFilters } from '../query-logic.ts'
 import { createBrowserTablePaint } from './browser-table-paint.tsx'
-import { createBrowserMutations } from './use-browser-mutations.ts'
+import { seedGroupRecord } from './group-create.ts'
+import type { BrowserMutationsOptions, createBrowserMutations } from './use-browser-mutations.ts'
 import { createBrowserTableNav } from './use-browser-table-nav.ts'
-import { createBrowserViewCrud } from './use-browser-view-crud.ts'
+import type { BrowserViewCrudOptions, createBrowserViewCrud } from './use-browser-view-crud.ts'
 import {
   evictCellCache,
   isCellStampSame,
@@ -18,13 +20,135 @@ import type { TableChromeBag, TablePaintBag, TablePaintNode } from './windowed-t
 
 export const NOOP_STORE_SUBSCRIBE = () => () => {}
 
+export function assignRef<T>(ref: { current: T }, value: T): void {
+  ref.current = value
+}
+
+export function useSyncRef<T>(ref: { current: T }, value: T): void {
+  ref.current = value
+}
+
+type ViewCrudMod = typeof import('./use-browser-view-crud.ts')
+let cachedViewCrudMod: ViewCrudMod | null = null
+let pendingViewCrudMod: Promise<ViewCrudMod> | null = null
+function loadViewCrudMod(): Promise<ViewCrudMod> {
+  if (!pendingViewCrudMod) {
+    pendingViewCrudMod = import('./use-browser-view-crud.ts').then((mod) => {
+      cachedViewCrudMod = mod
+      return mod
+    })
+  }
+  return pendingViewCrudMod
+}
+
+type MutationsMod = typeof import('./use-browser-mutations.ts')
+let cachedMutationsMod: MutationsMod | null = null
+let pendingMutationsMod: Promise<MutationsMod> | null = null
+function loadMutationsMod(): Promise<MutationsMod> {
+  if (!pendingMutationsMod) {
+    pendingMutationsMod = import('./use-browser-mutations.ts').then((mod) => {
+      cachedMutationsMod = mod
+      return mod
+    })
+  }
+  return pendingMutationsMod
+}
+
 /**
  * Custom hook aliases for pure browser closure factories that capture stable React refs
  * solely for event handlers, effects, and table render callbacks (never reading `.current`
- * synchronously during render).
+ * synchronously during render). View CRUD and record mutations are code-split lazily on
+ * first user action to keep the initial browser chunk lean.
  */
-export const useBrowserViewCrud = createBrowserViewCrud
-export const useBrowserMutations = createBrowserMutations
+export function useBrowserViewCrud(opts: BrowserViewCrudOptions): ReturnType<typeof createBrowserViewCrud> {
+  const call = <K extends keyof ReturnType<typeof createBrowserViewCrud>>(
+    key: K,
+    ...args: Parameters<ReturnType<typeof createBrowserViewCrud>[K]>
+  ) => {
+    if (cachedViewCrudMod) {
+      return (cachedViewCrudMod.createBrowserViewCrud(opts)[key] as (...a: unknown[]) => unknown)(...args)
+    }
+    return loadViewCrudMod().then((mod) =>
+      (mod.createBrowserViewCrud(opts)[key] as (...a: unknown[]) => unknown)(...args),
+    )
+  }
+  return {
+    persistViewOrder: (ids) => {
+      void call('persistViewOrder', ids)
+    },
+    commitView: (view, path) => Promise.resolve(call('commitView', view, path)) as Promise<void>,
+    addEmptyView: (path, scope) => {
+      void call('addEmptyView', path, scope)
+    },
+    copyView: (source, overrides) => {
+      void call('copyView', source, overrides)
+    },
+    patchActiveView: (patch) => {
+      void call('patchActiveView', patch)
+    },
+    toggleViewLock: (view) => {
+      void call('toggleViewLock', view)
+    },
+    commitViewName: (viewId, raw) => {
+      void call('commitViewName', viewId, raw)
+    },
+    renameView: (view) => {
+      void call('renameView', view)
+    },
+    deleteView: (view, path) => {
+      void call('deleteView', view, path)
+    },
+  }
+}
+
+export function useBrowserMutations(opts: BrowserMutationsOptions): ReturnType<typeof createBrowserMutations> {
+  const call = <K extends keyof ReturnType<typeof createBrowserMutations>>(
+    key: K,
+    ...args: Parameters<ReturnType<typeof createBrowserMutations>[K]>
+  ) => {
+    if (cachedMutationsMod) {
+      return (cachedMutationsMod.createBrowserMutations(opts)[key] as (...a: unknown[]) => unknown)(...args)
+    }
+    return loadMutationsMod().then((mod) =>
+      (mod.createBrowserMutations(opts)[key] as (...a: unknown[]) => unknown)(...args),
+    )
+  }
+  return {
+    groupCreateSeed(groupKey: string) {
+      const bucket = opts.grouped.find((item) => (item.key || 'unset') === groupKey)
+      if (!bucket) return null
+      const base = seedRecordFromViewFilters(opts.catalogLocks, opts.filterTree, opts.schema)
+      if (opts.groupBy === 'shareScope' && ['私人', '空间', '共享'].includes(bucket.key)) return base
+      if (opts.isDataOverview && (opts.groupBy === 'table' || opts.groupBy === 'tablePath')) {
+        return opts.overviewCreateTables.some((table) =>
+          opts.groupBy === 'tablePath' ? table.path === bucket.key : (table.view?.title ?? table.label) === bucket.key,
+        )
+          ? base
+          : null
+      }
+      return seedGroupRecord(base, opts.groupBy, bucket.key, opts.schema, opts.tagCatalog, bucket.rows[0])
+    },
+    executeAction: (row, action) => Promise.resolve(call('executeAction', row, action)) as Promise<void>,
+    writePatch: (row, content) => Promise.resolve(call('writePatch', row, content)) as Promise<void>,
+    resolveContentConflict: (strategy) => Promise.resolve(call('resolveContentConflict', strategy)) as Promise<void>,
+    insertCreatedRecord: (targetPath, fields, targetTable) =>
+      Promise.resolve(call('insertCreatedRecord', targetPath, fields, targetTable)) as Promise<
+        ReturnType<typeof createBrowserMutations>['insertCreatedRecord'] extends (...args: never[]) => infer R ? Awaited<R> : never
+      >,
+    createChildRecord: (parent) => Promise.resolve(call('createChildRecord', parent)) as Promise<void>,
+    createInGroup: (groupKey) => Promise.resolve(call('createInGroup', groupKey)) as Promise<void>,
+    createRecord: () => Promise.resolve(call('createRecord')) as Promise<void>,
+    executeDeleteRecord: (row) => Promise.resolve(call('executeDeleteRecord', row)) as Promise<void>,
+    executeDeleteRecords: (ids) => Promise.resolve(call('executeDeleteRecords', ids)) as Promise<void>,
+    exportPicked: () => Promise.resolve(call('exportPicked')) as Promise<void>,
+    executeBulkEdit: (ids, key, raw) => Promise.resolve(call('executeBulkEdit', ids, key, raw)) as Promise<void>,
+    executeBulkTag: (ids, addTags) => Promise.resolve(call('executeBulkTag', ids, addTags)) as Promise<void>,
+    writeOne: (row, key, field, raw) => Promise.resolve(call('writeOne', row, key, field, raw)) as Promise<void>,
+    writeCellValue: (row, key, field, next) => Promise.resolve(call('writeCellValue', row, key, field, next)) as Promise<void>,
+    writeBatchCellValues: (mutations) => Promise.resolve(call('writeBatchCellValues', mutations)) as Promise<void>,
+  }
+}
+
 export const useBrowserTableNav = createBrowserTableNav
 export const useBrowserTablePaint = createBrowserTablePaint
 

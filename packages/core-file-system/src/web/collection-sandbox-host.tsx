@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { createPortal } from 'react-dom'
 import { RenderBoundary } from '@biu/biu-ui'
 import { apiFetch } from '@biu/biu-ui/api-client'
@@ -74,9 +74,7 @@ export function CollectionSandboxHost({
   const compileTimerRef = useRef<number | null>(null)
   const saveTimerRef = useRef<number | null>(null)
   const viewRef = useRef(view)
-  viewRef.current = view
   const rowsRef = useRef(rows)
-  rowsRef.current = rows
   const { toast, showToast } = useSandboxToast()
 
   useEffect(() => {
@@ -125,8 +123,16 @@ export function CollectionSandboxHost({
     return rowOrId
   }, [])
 
-  const biuBagRef = useRef<{ biu: Record<string, unknown> }>({ biu: {} })
-  const biuProxy = useMemo(() => createBiuProxy(biuBagRef), [])
+  const [biuHolder] = useState(() => {
+    const bag: { biu: Record<string, unknown> } = { biu: {} }
+    return {
+      setBiu(next: Record<string, unknown>) {
+        bag.biu = next
+      },
+      proxy: createBiuProxy({ current: bag }),
+    }
+  })
+  const biuProxy = biuHolder.proxy
 
   const biuRaw = useMemo(() => {
     const colInfo = columns.map((col) => ({
@@ -199,7 +205,11 @@ export function CollectionSandboxHost({
     title,
     total,
   ])
-  biuBagRef.current.biu = biuRaw
+  useLayoutEffect(() => {
+    viewRef.current = view
+    rowsRef.current = rows
+    biuHolder.setBiu(biuRaw)
+  })
 
   const revision = useMemo(
     () => `${rows.length}:${total}:${rows.map((r) => `${r.id}:${String(r.updatedAt ?? '')}:${String(r.title ?? '')}`).join('|')}:${JSON.stringify(dataState)}`,

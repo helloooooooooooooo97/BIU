@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import type { DbRecord, FieldSpec } from '@biu/type-file-system'
 import { CellDateTime } from '@biu/biu-ui/db-ui'
 import { CellPop, cellUsesPop } from './cell-pop.tsx'
@@ -32,7 +32,7 @@ export function FieldValuePop({
   labelField?: string
   onSubmit: (raw: unknown) => void
 }) {
-  const hostRef = useRef<HTMLSpanElement>(null)
+  const [hostEl, setHostEl] = useState<HTMLSpanElement | null>(null)
   const [open, setOpen] = useState(false)
   const draftOptions = open ? (options.length ? options : getOptions?.() ?? []) : options
   const kind = resolveFieldType(field)
@@ -101,7 +101,7 @@ export function FieldValuePop({
   return (
     <>
       <span
-        ref={hostRef}
+        ref={setHostEl}
         className="fsdb-pop-host"
         onClick={(event) => {
           if ((event.target as HTMLElement).closest(POP_HOST_IGNORE)) return
@@ -113,7 +113,7 @@ export function FieldValuePop({
       {open ? (
         <CellPop
           open
-          anchor={hostRef.current}
+          anchor={hostEl}
           className={`is-${kind}${isRecordLinkField(field, fieldKey) ? ' is-record-link' : ''}${isViewCatalogField(fieldKey) ? ' is-select is-view-catalog' : ''}`}
           onClose={() => setOpen(false)}
         >

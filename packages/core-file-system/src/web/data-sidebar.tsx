@@ -1,5 +1,5 @@
 import { writeStorageString } from '@biu/biu-ui/client-storage'
-import { onAppEvent, onAppEvents } from '@biu/biu-ui/app-events'
+import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/biu-ui/app-events'
 import { invalidateViewerIdentityCache, loadViewerIdentity } from './authz-api.ts'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
@@ -478,7 +478,7 @@ function ViewRecordPreview({
         setState((prev) => ({ ...prev, items }))
         setPickerId(null)
         setPickerAnchor(null)
-        window.dispatchEvent(new Event(FSDB_CHANGE_EVENT))
+        emitAppEvent(FSDB_CHANGE_EVENT)
       },
       (err: unknown) => {
         const errorText = String(err)
@@ -526,7 +526,7 @@ function ViewRecordPreview({
         rememberPreviewTotal(key, total)
         setState((prev) => ({ ...prev, items, total }))
         setOpenKids((prev) => ({ ...prev, [row.id]: true }))
-        window.dispatchEvent(new Event(FSDB_CHANGE_EVENT))
+        emitAppEvent(FSDB_CHANGE_EVENT)
         if (created?.id) onOpenRecord?.(created.id, created)
       },
       (err: unknown) => {
@@ -1309,7 +1309,7 @@ export const DataSidebar = memo(function DataSidebar({
                                       for (const key of [...previewCache.keys()]) {
                                         if (key.startsWith(`${table.path}\0`)) previewCache.delete(key)
                                       }
-                                      window.dispatchEvent(new Event(FSDB_CHANGE_EVENT))
+                                      emitAppEvent(FSDB_CHANGE_EVENT)
                                       if (expandedViewKey !== previewKey) toggleViewPreview(previewKey)
                                       if (created.id && view) openRecord(table.path, view, created.id, created)
                                     })()

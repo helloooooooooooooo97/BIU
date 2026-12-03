@@ -188,32 +188,38 @@ export function LocalText({
   onKeyDown?: (event: ReactKeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) => void
 }) {
   const [draft, setDraft] = useState(value)
-  const [prevValue, setPrevValue] = useState(value)
   const draftRef = useRef(draft)
   const boxRef = useRef<HTMLTextAreaElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const valueRef = useRef(value)
-  if (prevValue !== value) {
-    setPrevValue(value)
-    // 若用户正在输入框内连续打字/退格且本地已有未提交改动，不被后台慢请求回声覆盖；非聚焦态立即同步外部新值。
-    const activeEl = as === 'textarea' ? boxRef.current : inputRef.current
-    const activelyEditingDirty =
-      typeof document !== 'undefined' && activeEl != null && document.activeElement === activeEl && draftRef.current !== prevValue
-    if (!activelyEditingDirty) {
-      setDraft(value)
-      draftRef.current = value
-    }
-  }
-  valueRef.current = value
+  const prevValueRef = useRef(value)
   const onCommitRef = useRef(onCommit)
-  onCommitRef.current = onCommit
+  useLayoutEffect(() => {
+    const prevValue = prevValueRef.current
+    if (prevValue !== value) {
+      prevValueRef.current = value
+      // 若用户正在输入框内连续打字/退格且本地已有未提交改动，不被后台慢请求回声覆盖；非聚焦态立即同步外部新值。
+      const activeEl = as === 'textarea' ? boxRef.current : inputRef.current
+      const activelyEditingDirty =
+        typeof document !== 'undefined' &&
+        activeEl != null &&
+        document.activeElement === activeEl &&
+        draftRef.current !== prevValue
+      if (!activelyEditingDirty) {
+        draftRef.current = value
+        setDraft(value)
+      }
+    }
+    valueRef.current = value
+    onCommitRef.current = onCommit
+  }, [as, onCommit, value])
   useImperativeHandle(
     controlRef,
     () => ({
       syncValue(next: string, caretPos?: number) {
         draftRef.current = next
         valueRef.current = next
-        setPrevValue(next)
+        prevValueRef.current = next
         setDraft(next)
         const el = as === 'textarea' ? boxRef.current : inputRef.current
         if (!el) return

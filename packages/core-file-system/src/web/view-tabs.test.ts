@@ -3,8 +3,10 @@ import { resolve } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 
+import { readBrowserModuleSource } from './browser-test-sources.ts'
+
 test('active view tab opens the view menu; the more button is gone', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
+  const src = readBrowserModuleSource()
   assert.match(src, /onClick=\{\(\) => toggleMenu\('view'\)\}/)
   assert.doesNotMatch(src, /else selectView\(view\)/)
   assert.doesNotMatch(src, /data-testid="fsdb-view-more"/)
@@ -26,14 +28,14 @@ test('active view tab opens the view menu; the more button is gone', () => {
 })
 
 test('catalog table lock does not add a duplicate source chip next to the view tab', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
+  const src = readBrowserModuleSource()
   assert.match(src, /const lockedSource = catalogLocks\.tablePath/)
   assert.doesNotMatch(src, /lockedSource \? \(/)
   assert.doesNotMatch(src, /title="按当前数据类型筛选，不可更改"/)
 })
 
 test('toolbar shows only the current view, not a switcher strip', () => {
-  const src = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
+  const src = readBrowserModuleSource()
   const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.doesNotMatch(src, /function ViewTabFit/)
   assert.doesNotMatch(src, /splitVisibleViews/)

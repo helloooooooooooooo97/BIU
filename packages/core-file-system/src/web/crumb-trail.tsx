@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent, type Ref, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type Ref, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { MagnifyingGlassIcon, PlusIcon } from '@heroicons/react/16/solid'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
@@ -43,7 +43,9 @@ function CrumbMenu({
   const [remote, setRemote] = useState<CrumbChoice[] | null>(null)
   const [loading, setLoading] = useState(crumb.kind === 'record' || crumb.kind === 'view')
   const crumbRef = useRef(crumb)
-  crumbRef.current = crumb
+  useLayoutEffect(() => {
+    crumbRef.current = crumb
+  })
   const q = query.trim().toLowerCase()
   const source = remote ?? crumb.choices
   const filtered = useMemo(
@@ -199,6 +201,11 @@ function CrumbMenu({
   )
 }
 
+function assignNavRef(navRef: Ref<HTMLElement> | undefined, node: HTMLElement | null) {
+  if (typeof navRef === 'function') navRef(node)
+  else if (navRef && typeof navRef === 'object') (navRef as { current: HTMLElement | null }).current = node
+}
+
 export function CrumbTrail({
   crumbs,
   onPick,
@@ -277,8 +284,7 @@ export function CrumbTrail({
       aria-label={label ?? '位置'}
       ref={(node) => {
         trailRef.current = node
-        if (typeof navRef === 'function') navRef(node)
-        else if (navRef) navRef.current = node
+        assignNavRef(navRef, node)
       }}
     >
       {crumbs.map((crumb, index) => {

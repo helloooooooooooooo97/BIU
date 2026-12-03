@@ -23,7 +23,7 @@ import { DndGrip } from './dnd-grip.tsx'
 import { FlyoutEmpty, SearchableFlyout, flyoutQueryMatch } from './flyout-search.tsx'
 import { tagFlatColumnKey, parseTagFlatColumnKey, resolveFieldType, tagColumnTitle } from './fields.ts'
 import { FieldGlyph } from './fsdb-cells.tsx'
-import { tagChipIcon } from './schema-field.tsx'
+import { tagChipIcon } from './tag-chip-helpers.tsx'
 import { pullTags, subscribeTagChrome, tagCatalogRevision } from './tag-catalog.ts'
 
 function TagColumnPackRow({
@@ -69,11 +69,11 @@ function TagColumnPackRow({
   }
 
   const trigger = (
-    <div className="fsdb-col-pack-head" style={{ ['--biu-tag' as string]: tone }}>
+    <div className="fsdb-col-pack-head" style={{ '--biu-tag': tone } as CSSProperties}>
       <button
         type="button"
         className={`fsdb-checkrow fsdb-tool-row fsdb-col-pack-trigger${anyOn || expanded ? ' is-on' : ''}`}
-        style={{ ['--biu-tag' as string]: tone }}
+        style={{ '--biu-tag': tone } as CSSProperties}
         data-fsdb-col-tag-trigger
         aria-expanded={expanded}
         aria-label={`${pack.label}属性`}
@@ -115,9 +115,9 @@ function TagColumnPackRow({
   )
 
   return (
-    <div className="fsdb-col-pack-group" style={{ ['--biu-tag' as string]: tone }}>
+    <div className="fsdb-col-pack-group" style={{ '--biu-tag': tone } as CSSProperties}>
       {grip ? (
-        <ColumnRowShell className="is-tag" style={{ ['--biu-tag' as string]: tone }} grip={grip}>
+        <ColumnRowShell className="is-tag" style={{ '--biu-tag': tone } as CSSProperties} grip={grip}>
           {trigger}
         </ColumnRowShell>
       ) : (

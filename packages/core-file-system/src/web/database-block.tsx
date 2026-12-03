@@ -1,5 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CollectionInfo, DbRecord } from '@biu/type-file-system'
 import { stampRowOpenTarget } from '../catalog-views.ts'
 import { normalizeCollectionPath } from '../paths.ts'
@@ -198,7 +198,9 @@ export function DatabaseBlockView({ data, update, writable, selected }: Database
   const etagRef = useRef('')
   const saveQueueRef = useRef(Promise.resolve())
   const fileRef = useRef(file)
-  fileRef.current = file
+  useLayoutEffect(() => {
+    fileRef.current = file
+  })
   const migratingRef = useRef(false)
   const migratedFileRef = useRef('')
 
@@ -344,7 +346,7 @@ export function DatabaseBlockView({ data, update, writable, selected }: Database
       data-testid="fsdb-page-db-block"
       data-database-selected={selected ? '' : undefined}
     >
-      {externalViews ? (
+      {loadedViews ? (
         <CollectionBrowser
           key={`${collectionPath}:${file || 'inline'}`}
           embed

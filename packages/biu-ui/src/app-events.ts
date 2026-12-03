@@ -88,6 +88,11 @@ export interface BiuEventMap {
   'fsdb:change': Record<string, unknown> | undefined
   'fsdb:detail-refresh': { path?: string; id?: string; recordId?: string } | undefined
   'fsdb:saved-view': { collection?: string; view?: unknown } | Record<string, unknown> | undefined
+  'fsdb:shares-change': undefined
+  'fsdb:open-view-share': { recordId?: string } | undefined
+  'fsdb:crumb-labels': undefined
+  'fsdb:list-ready': { path?: string } | undefined
+  'fsdb:list-mutation': { path: string; op: string; [key: string]: unknown } | Record<string, unknown> | undefined
 }
 
 export type BiuEventName = keyof BiuEventMap

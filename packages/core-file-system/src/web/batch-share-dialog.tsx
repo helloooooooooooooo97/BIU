@@ -81,6 +81,14 @@ registerWorkspaceCache('batch-share-dialog', () => {
   cachedBatchChannels = null
 })
 
+async function runWithFinally(task: () => Promise<void>, onFinally: () => void) {
+  try {
+    await task()
+  } finally {
+    onFinally()
+  }
+}
+
 export function BatchShareDialog({
   open,
   target,
@@ -255,28 +263,31 @@ export function BatchShareDialog({
   const expandUnlockedView = async (v: MemberViewOption) => {
     setExpandingViewId(v.id)
     setError('')
-    try {
-      const data = await resolveMemberView<MemberOption>(v.id)
-      const resolved = Array.isArray(data.members) ? data.members : []
-      if (!resolved.length) {
-        setError(`「${v.name}」当前没有匹配的成员`)
-        return
-      }
-      setSelected((prev) => {
-        const existing = new Set(prev.map((s) => `${s.type}:${s.id}`))
-        const added: SelectedSubject[] = []
-        for (const m of resolved) {
-          if (!m.id || existing.has(`account:${m.id}`)) continue
-          existing.add(`account:${m.id}`)
-          added.push({ type: 'account', id: m.id, label: m.name || m.email || m.id, avatar: m.avatar })
-        }
-        return [...prev, ...added]
-      })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setExpandingViewId(null)
-    }
+    await runWithFinally(
+      () =>
+        resolveMemberView<MemberOption>(v.id)
+          .then((data) => {
+            const resolved = Array.isArray(data.members) ? data.members : []
+            if (!resolved.length) {
+              setError(`「${v.name}」当前没有匹配的成员`)
+              return
+            }
+            setSelected((prev) => {
+              const existing = new Set(prev.map((s) => `${s.type}:${s.id}`))
+              const added: SelectedSubject[] = []
+              for (const m of resolved) {
+                if (!m.id || existing.has(`account:${m.id}`)) continue
+                existing.add(`account:${m.id}`)
+                added.push({ type: 'account', id: m.id, label: m.name || m.email || m.id, avatar: m.avatar })
+              }
+              return [...prev, ...added]
+            })
+          })
+          .catch((err) => {
+            setError(err instanceof Error ? err.message : String(err))
+          }),
+      () => setExpandingViewId(null),
+    )
   }
 
   const canSubmit = useMemo(() => {
@@ -290,33 +301,36 @@ export function BatchShareDialog({
     setSubmitting(true)
     setError('')
     setDoneNotice('')
-    try {
-      const payload = {
-        ...scopePayload,
-        mode,
-        ...(mode === 'access_mode'
-          ? { accessMode, ...(accessMode === 'members' ? { memberDefaultRole } : {}) }
-          : {
-              subjects: selected.map((s) => ({ type: s.type, id: s.id })),
-              ...(mode === 'grant' ? { role } : {}),
-            }),
-      }
-      const data = await applyBatchPermissions(payload)
-      const updatedCount = Number(data.updatedCount ?? 0)
-      const skippedCount = Number(data.skippedCount ?? 0)
-      setDoneNotice(
-        skippedCount > 0
-          ? `已批量更新 ${updatedCount} 条记录，跳过 ${skippedCount} 条无管理权限记录`
-          : `已成功批量更新 ${updatedCount} 条记录`,
-      )
-      emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
-      emitFsdbChange({ scope: 'records', path: target.collectionPath })
-      onApplied?.({ updatedCount, skippedCount })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setSubmitting(false)
+    const payload = {
+      ...scopePayload,
+      mode,
+      ...(mode === 'access_mode'
+        ? { accessMode, ...(accessMode === 'members' ? { memberDefaultRole } : {}) }
+        : {
+            subjects: selected.map((s) => ({ type: s.type, id: s.id })),
+            ...(mode === 'grant' ? { role } : {}),
+          }),
     }
+    await runWithFinally(
+      () =>
+        applyBatchPermissions(payload)
+          .then((data) => {
+            const updatedCount = Number(data.updatedCount ?? 0)
+            const skippedCount = Number(data.skippedCount ?? 0)
+            setDoneNotice(
+              skippedCount > 0
+                ? `已批量更新 ${updatedCount} 条记录，跳过 ${skippedCount} 条无管理权限记录`
+                : `已成功批量更新 ${updatedCount} 条记录`,
+            )
+            emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
+            emitFsdbChange({ scope: 'records', path: target.collectionPath })
+            onApplied?.({ updatedCount, skippedCount })
+          })
+          .catch((err) => {
+            setError(err instanceof Error ? err.message : String(err))
+          }),
+      () => setSubmitting(false),
+    )
   }
 
   if (!open) return null

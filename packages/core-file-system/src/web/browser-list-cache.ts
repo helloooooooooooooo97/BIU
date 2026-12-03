@@ -38,6 +38,7 @@ import {
   applyListedCrumbMutation,
   defaultViewId,
 } from './view-storage.ts'
+import { emitFsdbEvent } from './fsdb-events.ts'
 import type { TablePaintNode } from './windowed-table.tsx'
 
 export type StatResult = { schema?: CollectionSchema }
@@ -761,8 +762,7 @@ export function publishListedMutation(mutation: ListedMutation) {
     })
   }
   applyPreviewTotalMutation(mutation)
-  if (typeof window === 'undefined') return
-  window.dispatchEvent(new CustomEvent(LISTED_MUTATION_EVENT, { detail: mutation }))
+  emitFsdbEvent(LISTED_MUTATION_EVENT, mutation)
 }
 
 export function listHoldResetKey(view: SavedView | null, path: string) {

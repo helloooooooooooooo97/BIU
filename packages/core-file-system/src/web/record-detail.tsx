@@ -385,7 +385,9 @@ export function RecordDetail({
   const mainRef = useRef<HTMLDivElement>(null)
   const titleControlRef = useRef<LocalTextHandle | null>(null)
   const draftRef = useRef(draft)
-  draftRef.current = draft
+  useLayoutEffect(() => {
+    draftRef.current = draft
+  })
   useEffect(() => {
     return onAppEvent(FOCUS_RECORD_TITLE, (rawDetail) => {
       const detail = rawDetail as FocusRecordTitleDetail | undefined
@@ -537,13 +539,14 @@ export function RecordDetail({
                           const end = el.selectionEnd ?? el.value.length
                           const before = el.value.slice(0, start)
                           const after = el.value.slice(end)
-                          if (after.length > 0 && schema.labelField) {
+                          const labelKey = schema.labelField
+                          if (after.length > 0 && labelKey) {
                             const nextTitle = before.trim()
                             // 在聚焦切到正文编辑器触发 blur 之前，先同步锁死 LocalText 为拆分后的前半段，防止 onBlur 把旧完整标题写回。
                             titleControlRef.current?.syncValue(before)
-                            setDraft((prev) => ({ ...prev, [schema.labelField!]: before }))
+                            setDraft((prev) => ({ ...prev, [labelKey]: before }))
                             if (nextTitle) {
-                              void writeOne(selected, schema.labelField, schema.fields[schema.labelField]!, nextTitle)
+                              void writeOne(selected, labelKey, schema.fields[labelKey]!, nextTitle)
                             }
                           }
                           const detail: FocusRecordContentDetail = {
@@ -561,10 +564,12 @@ export function RecordDetail({
                         emitAppEvent(FOCUS_RECORD_CONTENT, detail)
                       }}
                       onCommit={(raw) => {
+                        const labelKey = schema.labelField
+                        if (!labelKey) return
                         const next = raw.trim()
-                        setDraft((prev) => ({ ...prev, [schema.labelField!]: next }))
-                        if (next && next !== String(selected[schema.labelField!] ?? '')) {
-                          void writeOne(selected, schema.labelField!, schema.fields[schema.labelField!]!, next)
+                        setDraft((prev) => ({ ...prev, [labelKey]: next }))
+                        if (next && next !== String(selected[labelKey] ?? '')) {
+                          void writeOne(selected, labelKey, schema.fields[labelKey]!, next)
                         }
                       }}
                     />

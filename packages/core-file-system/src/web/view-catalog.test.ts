@@ -1,5 +1,6 @@
 import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
+import { readBrowserModuleSource } from './browser-test-sources.ts'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { Context } from 'cordis'
@@ -66,7 +67,7 @@ test('property flyout uses the view switcher instead of a string textarea', () =
   assert.match(cells, /<TagChip/)
   assert.match(cells, /tone=\{option\.icon === 'sandbox' \? TAG_TONE_PURPLE : undefined\}/)
   assert.match(cells, /<ViewCatalogGlyph icon=\{option\.icon\} Icon=\{option\.Icon\}/)
-  const browser = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
+  const browser = readBrowserModuleSource()
   assert.match(browser, /isViewCatalogField\(key\)/)
   assert.match(browser, /selectedViewCatalogOption\(collectionPath, row, key\)/)
   assert.match(pop, /isViewCatalogField\(fieldKey\) \? ' is-select is-view-catalog'/)

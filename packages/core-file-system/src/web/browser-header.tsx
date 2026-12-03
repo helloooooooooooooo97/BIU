@@ -1,5 +1,6 @@
 import { lazy, memo, Suspense, type RefObject } from 'react'
 import { EllipsisHorizontalIcon } from '@heroicons/react/16/solid'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import type { CollectionSchema, DbRecord } from '@biu/type-file-system'
 import { CrumbTrail } from './crumb-trail.tsx'
@@ -83,7 +84,7 @@ export const BrowserHeader = memo(function BrowserHeader({
             title="展开左侧边栏"
             aria-label="展开左侧边栏"
             data-testid="header-sidebar-expand"
-            onClick={() => window.dispatchEvent(new Event(EXPAND_SHELL_SIDEBAR_EVENT))}
+            onClick={() => emitAppEvent(EXPAND_SHELL_SIDEBAR_EVENT)}
           >
             <UiGlyph icon="chevron-double-right" />
           </button>
@@ -136,7 +137,7 @@ export const BrowserHeader = memo(function BrowserHeader({
           aria-label={inspectorOpen ? '收起检查器' : '打开检查器'}
           aria-pressed={inspectorOpen}
           data-testid="fsdb-inspector-toggle"
-          onClick={() => window.dispatchEvent(new Event(INSPECTOR_TOGGLE_EVENT))}
+          onClick={() => emitAppEvent(INSPECTOR_TOGGLE_EVENT)}
         >
           <UiGlyph icon={inspectorOpen ? 'chevron-double-right' : 'chevron-double-left'} />
         </button>

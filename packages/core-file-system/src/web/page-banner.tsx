@@ -23,6 +23,14 @@ import {
 } from '../page-banner.ts'
 import { readJson } from './db-client.ts'
 
+async function runBannerWithFinally(task: () => Promise<void>, onFinally: () => void) {
+  try {
+    await task()
+  } finally {
+    onFinally()
+  }
+}
+
 type GalleryTab = 'gallery' | 'stock' | 'upload' | 'link'
 
 type StockSearchItem = {
@@ -607,20 +615,23 @@ function BannerGallery({
     }
     setUploadError('')
     setUploading(true)
-    try {
-      const url = await uploadBannerImage(file, path)
-      onPick({
-        kind: 'image',
-        url,
-        positionY: 50,
-        credit: '本地上传',
-        fallbackBg: 'linear-gradient(135deg, #cbd5e1 0%, #94a3b8 100%)',
-      })
-    } catch (err) {
-      setUploadError(err instanceof Error ? err.message : '上传封面失败')
-    } finally {
-      setUploading(false)
-    }
+    await runBannerWithFinally(
+      async () => {
+        try {
+          const url = await uploadBannerImage(file, path)
+          onPick({
+            kind: 'image',
+            url,
+            positionY: 50,
+            credit: '本地上传',
+            fallbackBg: 'linear-gradient(135deg, #cbd5e1 0%, #94a3b8 100%)',
+          })
+        } catch (err) {
+          setUploadError(err instanceof Error ? err.message : '上传封面失败')
+        }
+      },
+      () => setUploading(false),
+    )
   }
 
   const onUploadChange = (event: ChangeEvent<HTMLInputElement>) => {

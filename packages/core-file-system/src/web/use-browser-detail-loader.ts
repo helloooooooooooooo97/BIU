@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from 'react'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import type { DbRecord } from '@biu/type-file-system'
 import {
   isEditorDoc,
@@ -192,7 +193,7 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
     pullDetailRecord()
     const id = detailIdRef.current
     if (id) {
-      window.dispatchEvent(new CustomEvent(FSDB_DETAIL_REFRESH_EVENT, { detail: { path: dataPath, id } }))
+      emitAppEvent(FSDB_DETAIL_REFRESH_EVENT, { path: dataPath, id })
     }
   }, [dataPath, detailIdRef, pullDetailBody, pullDetailRecord])
 

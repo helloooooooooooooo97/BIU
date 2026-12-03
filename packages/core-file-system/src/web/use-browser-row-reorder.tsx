@@ -16,14 +16,20 @@ import { DndGrip } from './dnd-grip.tsx'
 import type { GroupBucket, ViewMode } from './fields.ts'
 import { RowCheck } from './browser-row-controls.tsx'
 import type { TableEditHistory } from './table-edit-history.ts'
-import {
-  computeRowReorderPlan,
-  startTableRowDrag,
-  type FlatRowEntry,
-  type RowDropTarget,
-} from './table-row-reorder.ts'
+import { assignRef } from './table-ref-helpers.ts'
+import type { FlatRowEntry, RowDropTarget } from './table-row-reorder.ts'
 import { TREE_HAS_KIDS } from './tree-list.ts'
 import type { TableCheckStore, TablePaintNode } from './windowed-table.tsx'
+
+type RowReorderMod = typeof import('./table-row-reorder.ts')
+let cachedRowReorderMod: RowReorderMod | null = null
+const loadRowReorder = (): Promise<RowReorderMod> =>
+  cachedRowReorderMod
+    ? Promise.resolve(cachedRowReorderMod)
+    : import('./table-row-reorder.ts').then((mod) => {
+        cachedRowReorderMod = mod
+        return mod
+      })
 
 export interface UseBrowserRowReorderOptions {
   dataPath: string
@@ -107,7 +113,7 @@ export function useBrowserRowReorder(opts: UseBrowserRowReorderOptions) {
           el.classList.toggle('is-hover', key != null && el.getAttribute('data-check') === key)
         }
       }
-      checkHoverRef.current = next
+      assignRef(checkHoverRef, next)
     },
     [checkHoverRef, checkStackRef],
   )
@@ -172,7 +178,6 @@ export function useBrowserRowReorder(opts: UseBrowserRowReorderOptions) {
   }, [grouping, parentKey, tablePaintNodes])
 
   const flatRowEntriesRef = useRef(flatRowEntries)
-  flatRowEntriesRef.current = flatRowEntries
 
   const applyRowReorder = useCallback(
     async (draggedId: string, drop: RowDropTarget) => {
@@ -185,6 +190,7 @@ export function useBrowserRowReorder(opts: UseBrowserRowReorderOptions) {
       ) {
         await loadTreeKidsRef.current(drop.targetId)
       }
+      const { computeRowReorderPlan } = await loadRowReorder()
       const entries = flatRowEntriesRef.current
       const draggedEntry = entries.find((item) => item.id === draggedId)
       if (!draggedEntry) return
@@ -319,7 +325,7 @@ export function useBrowserRowReorder(opts: UseBrowserRowReorderOptions) {
       applyLocalPatches(patchById, plan.nextParentId, oldParentId, plan.parentChanged)
 
       try {
-        quietUntilRef.current = Date.now() + 800
+        assignRef(quietUntilRef, Date.now() + 800)
         await tableEditHistoryRef.current.editBatch(
           plan.patches.map((item) => ({
             key: `${dataPath}/${item.id}`,
@@ -367,14 +373,13 @@ export function useBrowserRowReorder(opts: UseBrowserRowReorderOptions) {
     ],
   )
   const applyRowReorderRef = useRef(applyRowReorder)
-  applyRowReorderRef.current = applyRowReorder
 
   const startRowDrag = useCallback(
     (event: ReactPointerEvent<HTMLElement>, rowId: string) => {
-      if (!canDragRows) return
+      if (!canDragRows || event.button !== 0) return
       const entry = flatRowEntriesRef.current.find((item) => item.id === rowId)
       const label = String(entry?.row[labelFieldKey] ?? entry?.row.title ?? rowId).trim() || rowId
-      startTableRowDrag(event, {
+      const dragOptions = {
         rowId,
         label,
         treeOn,
@@ -382,13 +387,29 @@ export function useBrowserRowReorder(opts: UseBrowserRowReorderOptions) {
         getTable: () => tableWrapRef.current?.querySelector('table') ?? null,
         getShell: () => (tableWrapRef.current?.closest('.tasks-table-shell') as HTMLElement | null) ?? null,
         getEntries: () => flatRowEntriesRef.current,
-        onAutoExpand: (targetId) => {
+        onAutoExpand: (targetId: string) => {
           setCollapsed((prev) => (prev[targetId] === false ? prev : { ...prev, [targetId]: false }))
           void loadTreeKidsRef.current(targetId)
         },
-        onCommit: (drop) => {
+        onCommit: (drop: RowDropTarget) => {
           void applyRowReorderRef.current(rowId, drop)
         },
+      }
+      if (cachedRowReorderMod) {
+        cachedRowReorderMod.startTableRowDrag(event, dragOptions)
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      const snapshot = {
+        button: event.button,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        preventDefault: () => {},
+        stopPropagation: () => {},
+      } as ReactPointerEvent<HTMLElement>
+      void loadRowReorder().then((mod) => {
+        mod.startTableRowDrag(snapshot, dragOptions)
       })
     },
     [canDragRows, canReparentRows, labelFieldKey, loadTreeKidsRef, setCollapsed, tableWrapRef, treeOn],
@@ -403,6 +424,9 @@ export function useBrowserRowReorder(opts: UseBrowserRowReorderOptions) {
             className="fsdb-row-drag"
             aria-label={canReparentRows ? '拖拽调整顺序或层级' : '拖拽调整顺序'}
             title={canReparentRows ? '拖拽调整顺序或层级' : '拖拽调整顺序'}
+            onPointerEnter={() => {
+              void loadRowReorder()
+            }}
             onPointerDown={(event) => startRowDrag(event, id)}
           >
             <DndGrip />
@@ -419,11 +443,15 @@ export function useBrowserRowReorder(opts: UseBrowserRowReorderOptions) {
     renderRow: (id: string) => renderRowGutter(id),
     hasPicked: () => pickedIds.length > 0,
   })
-  checkDrawRef.current.renderHead = () => (
-    <RowCheck ids={pickableIds} pickedIdSet={pickedIdSet} onTogglePicked={togglePicked} />
-  )
-  checkDrawRef.current.renderRow = (id: string) => renderRowGutter(id)
-  checkDrawRef.current.hasPicked = () => pickedIds.length > 0
+  useLayoutEffect(() => {
+    flatRowEntriesRef.current = flatRowEntries
+    applyRowReorderRef.current = applyRowReorder
+    checkDrawRef.current.renderHead = () => (
+      <RowCheck ids={pickableIds} pickedIdSet={pickedIdSet} onTogglePicked={togglePicked} />
+    )
+    checkDrawRef.current.renderRow = (id: string) => renderRowGutter(id)
+    checkDrawRef.current.hasPicked = () => pickedIds.length > 0
+  })
 
   const checkListenersRef = useRef(new Set<() => void>())
   const checkVersionRef = useRef(0)

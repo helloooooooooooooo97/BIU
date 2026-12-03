@@ -20,7 +20,10 @@ test('tag chips jump to the tag record like parent and depend chips', () => {
     readFileSync(resolve(import.meta.dirname, './tag-catalog.ts'), 'utf8') +
     '\n' +
     readFileSync(resolve(import.meta.dirname, './fsdb-events.ts'), 'utf8')
-  const schemaUi = readFileSync(resolve(import.meta.dirname, './schema-field.tsx'), 'utf8')
+  const schemaUi =
+    readFileSync(resolve(import.meta.dirname, './schema-field.tsx'), 'utf8') +
+    '\n' +
+    readFileSync(resolve(import.meta.dirname, './tag-chip-helpers.tsx'), 'utf8')
   const cells = readFileSync(resolve(import.meta.dirname, './fsdb-cells.tsx'), 'utf8')
   const pop = readFileSync(resolve(import.meta.dirname, './field-value-pop.tsx'), 'utf8')
   assert.match(catalog, /showRecordInInspector\(TAGS_COLLECTION_PATH, resolved\)/)
@@ -35,7 +38,10 @@ test('tag chips jump to the tag record like parent and depend chips', () => {
 })
 
 test('detail tag cell opens FieldValuePop unless the click is on a tag', () => {
-  const schemaUi = readFileSync(resolve(import.meta.dirname, './schema-field.tsx'), 'utf8')
+  const schemaUi =
+    readFileSync(resolve(import.meta.dirname, './schema-field.tsx'), 'utf8') +
+    '\n' +
+    readFileSync(resolve(import.meta.dirname, './tag-chip-helpers.tsx'), 'utf8')
   const pop = readFileSync(resolve(import.meta.dirname, './field-value-pop.tsx'), 'utf8')
   const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   assert.match(schemaUi, /const tagPop =/)
@@ -45,7 +51,10 @@ test('detail tag cell opens FieldValuePop unless the click is on a tag', () => {
 })
 
 test('tag pack editor hard-deletes a property without a restore row', () => {
-  const schemaUi = readFileSync(resolve(import.meta.dirname, './schema-field.tsx'), 'utf8')
+  const schemaUi =
+    readFileSync(resolve(import.meta.dirname, './schema-field.tsx'), 'utf8') +
+    '\n' +
+    readFileSync(resolve(import.meta.dirname, './tag-chip-helpers.tsx'), 'utf8')
   assert.match(schemaUi, /persistTags\(\[pack\]\)/)
   assert.match(schemaUi, /fields: pack\.fields\.filter\(\(row\) => row\.key !== key\)/)
   assert.match(schemaUi, /fields: tag\.fields\.filter\(\(item\) => item\.key !== key\)/)
@@ -54,7 +63,10 @@ test('tag pack editor hard-deletes a property without a restore row', () => {
 })
 
 test('tag pack property chips use the field glyph instead of the tag icon', () => {
-  const schemaUi = readFileSync(resolve(import.meta.dirname, './schema-field.tsx'), 'utf8')
+  const schemaUi =
+    readFileSync(resolve(import.meta.dirname, './schema-field.tsx'), 'utf8') +
+    '\n' +
+    readFileSync(resolve(import.meta.dirname, './tag-chip-helpers.tsx'), 'utf8')
   assert.match(schemaUi, /icon=\{icon \?\? tagChipIcon\(id\)\}/)
   assert.match(schemaUi, /icon=\{<FieldGlyph kind=\{field\.type\} \/>\}/)
   assert.match(schemaUi, /data-testid="fsdb-tag-fields"/)

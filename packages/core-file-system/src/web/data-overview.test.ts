@@ -54,6 +54,14 @@ test('data overview reuses CollectionBrowser and opens source records', () => {
     '\n' +
     readFileSync(resolve(import.meta.dirname, './use-browser-mutations.ts'), 'utf8') +
     '\n' +
+    readFileSync(resolve(import.meta.dirname, './use-browser-controller.ts'), 'utf8') +
+    '\n' +
+    readFileSync(resolve(import.meta.dirname, './browser-controller-helpers.ts'), 'utf8') +
+    '\n' +
+    readFileSync(resolve(import.meta.dirname, './use-browser-detail-controller.ts'), 'utf8') +
+    '\n' +
+    readFileSync(resolve(import.meta.dirname, './use-browser-shell-chrome.ts'), 'utf8') +
+    '\n' +
     readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
   const host =
     readFileSync(resolve(import.meta.dirname, '../host/index.ts'), 'utf8') +

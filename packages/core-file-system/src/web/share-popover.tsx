@@ -87,6 +87,46 @@ function rememberPin(token: string, pin: string) {
   }
 }
 
+async function runWithFinally<T>(task: () => Promise<T>, onFinally: () => void): Promise<T> {
+  try {
+    return await task()
+  } finally {
+    onFinally()
+  }
+}
+
+async function checkHasActiveShare(
+  target: ShareTarget,
+  localOnly: boolean,
+): Promise<boolean> {
+  const shareData = await fetchRecordShare<SharePayload>(target.collection, target.recordId).catch(() => ({
+    share: null,
+    inheritedShare: null,
+  }))
+  if (shareData.share || shareData.inheritedShare) return true
+  if (!localOnly && target.recordId) {
+    const accessData = await fetchRecordAccess<{
+      scope?: string
+      ownerId?: string
+      people?: Array<{ id?: string; role?: string }>
+      memberViews?: unknown[]
+      channels?: unknown[]
+    }>(target.collection, target.recordId).catch(() => null)
+    const nonOwnerPeople = (accessData?.people ?? []).filter(
+      (p) => p.role !== 'owner' && (!accessData?.ownerId || p.id !== accessData.ownerId),
+    )
+    if (
+      nonOwnerPeople.length > 0 ||
+      (accessData?.memberViews?.length ?? 0) > 0 ||
+      (accessData?.channels?.length ?? 0) > 0 ||
+      (accessData?.scope && accessData.scope !== 'personal')
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
 export function ShareButton({
   target,
   buttonClassName = 'chat-view-header-expand',
@@ -97,12 +137,17 @@ export function ShareButton({
   localOnly?: boolean
 }) {
   const wrapRef = useRef<HTMLDivElement>(null)
-  const buttonRef = useRef<HTMLButtonElement>(null)
+  const buttonRef = useRef<HTMLButtonElement | null>(null)
+  const [buttonEl, setButtonEl] = useState<HTMLButtonElement | null>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const overlayIdRef = useRef(Symbol('fsdb-share-button'))
   const [open, setOpen] = useState(false)
   const [hasActiveShare, setHasActiveShare] = useState(false)
-  const anchorEl = open ? buttonRef.current : null
+  const anchorEl = open ? buttonEl : null
+  const setButtonNode = (node: HTMLButtonElement | null) => {
+    buttonRef.current = node
+    setButtonEl(node)
+  }
   const panelPos = useFloatingPosition(anchorEl, panelRef, {
     placement: 'bottom-end',
     offset: 8,
@@ -133,43 +178,14 @@ export function ShareButton({
       return
     }
     let gone = false
-    const check = async () => {
-      try {
-        const shareData = await fetchRecordShare<SharePayload>(target.collection, target.recordId).catch(() => ({
-          share: null,
-          inheritedShare: null,
-        }))
-        if (gone) return
-        if (shareData.share || shareData.inheritedShare) {
-          setHasActiveShare(true)
-          return
-        }
-        if (!localOnly && target.recordId) {
-          const accessData = await fetchRecordAccess<{
-            scope?: string
-            ownerId?: string
-            people?: Array<{ id?: string; role?: string }>
-            memberViews?: unknown[]
-            channels?: unknown[]
-          }>(target.collection, target.recordId).catch(() => null)
-          if (gone) return
-          const nonOwnerPeople = (accessData?.people ?? []).filter(
-            (p) => p.role !== 'owner' && (!accessData?.ownerId || p.id !== accessData.ownerId),
-          )
-          if (
-            nonOwnerPeople.length > 0 ||
-            (accessData?.memberViews?.length ?? 0) > 0 ||
-            (accessData?.channels?.length ?? 0) > 0 ||
-            (accessData?.scope && accessData.scope !== 'personal')
-          ) {
-            setHasActiveShare(true)
-            return
-          }
-        }
-        if (!gone) setHasActiveShare(false)
-      } catch {
-        if (!gone) setHasActiveShare(false)
-      }
+    const check = () => {
+      void checkHasActiveShare(target, localOnly)
+        .then((active) => {
+          if (!gone) setHasActiveShare(active)
+        })
+        .catch(() => {
+          if (!gone) setHasActiveShare(false)
+        })
     }
     void check()
     const onChange = () => void check()
@@ -196,7 +212,7 @@ export function ShareButton({
   return (
     <div className="fsdb-share-wrap" ref={wrapRef}>
       <button
-        ref={buttonRef}
+        ref={setButtonNode}
         type="button"
         className={`${buttonClassName}${open || hasActiveShare ? ' is-active' : ''}`}
         style={hasActiveShare ? { color: 'var(--biu-color-emphasis)' } : undefined}
@@ -268,6 +284,28 @@ export function SharePanel({
     if (localOnly && tab !== 'public') setTab('public')
   }, [localOnly, tab])
 
+  function applyPayload(data: SharePayload, nextPin?: string, flagsOnly = false) {
+    if (data.share === undefined) return
+    if (!data.share) {
+      setShare(null)
+      setUsePassword(false)
+      setPin('')
+      return
+    }
+    setShare(data.share)
+    if (flagsOnly) return
+    const locked = Boolean(data.share.hasPassword)
+    setUsePassword(locked)
+    if (locked) {
+      const remembered = nextPin ?? rememberedPin(data.share.token)
+      setPin(remembered)
+      if (nextPin) rememberPin(data.share.token, nextPin)
+    } else {
+      setPin('')
+      rememberPin(data.share.token, '')
+    }
+  }
+
   async function refreshPublicShare() {
     const data = await fetchRecordShare<SharePayload & { allowExternalShare?: boolean }>(target.collection, target.recordId, { fresh: true })
     applyPayload(data)
@@ -304,20 +342,23 @@ export function SharePanel({
     if (!target.recordId || localOnly) return
     setError('')
     setPublicInheritBusy(true)
-    try {
-      await patchRecordAccess({
-        collection: target.collection,
-        recordId: target.recordId,
-        inheritanceMode: on ? 'inherit' : 'custom',
-      })
-      emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
-      notifyViewShareChanged(target.collection, target.recordId)
-      await refreshPublicShare()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '无法切换继承模式')
-    } finally {
-      setPublicInheritBusy(false)
-    }
+    await runWithFinally(
+      () =>
+        patchRecordAccess({
+          collection: target.collection,
+          recordId: target.recordId,
+          inheritanceMode: on ? 'inherit' : 'custom',
+        })
+          .then(async () => {
+            emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
+            notifyViewShareChanged(target.collection, target.recordId)
+            await refreshPublicShare()
+          })
+          .catch((err) => {
+            setError(err instanceof Error ? err.message : '无法切换继承模式')
+          }),
+      () => setPublicInheritBusy(false),
+    )
   }
 
   async function copyInheritedShare() {
@@ -329,28 +370,6 @@ export function SharePanel({
       window.setTimeout(() => setInheritedCopied(false), 1600)
     } else {
       setError('无法复制，请重试')
-    }
-  }
-
-  function applyPayload(data: SharePayload, nextPin?: string, flagsOnly = false) {
-    if (data.share === undefined) return
-    if (!data.share) {
-      setShare(null)
-      setUsePassword(false)
-      setPin('')
-      return
-    }
-    setShare(data.share)
-    if (flagsOnly) return
-    const locked = Boolean(data.share.hasPassword)
-    setUsePassword(locked)
-    if (locked) {
-      const remembered = nextPin ?? rememberedPin(data.share.token)
-      setPin(remembered)
-      if (nextPin) rememberPin(data.share.token, nextPin)
-    } else {
-      setPin('')
-      rememberPin(data.share.token, '')
     }
   }
 
@@ -367,23 +386,28 @@ export function SharePanel({
       setBusy(true)
       setError('')
     }
-    try {
-      const data = await saveRecordShare<SharePayload>({
-        collection: target.collection,
-        recordId: target.recordId,
-        ...patch,
-      })
-      applyPayload(data, opts.pin, opts.flagsOnly)
-      if (patch.enabled === false && data.share == null && share) rememberPin(share.token, '')
-      emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
-      notifyViewShareChanged(target.collection, target.recordId)
-      return data.share
-    } catch (err) {
-      setError(String(err instanceof Error ? err.message : err))
-      return null
-    } finally {
-      if (!opts.quiet) setBusy(false)
-    }
+    return runWithFinally(
+      () =>
+        saveRecordShare<SharePayload>({
+          collection: target.collection,
+          recordId: target.recordId,
+          ...patch,
+        })
+          .then((data) => {
+            applyPayload(data, opts.pin, opts.flagsOnly)
+            if (patch.enabled === false && data.share == null && share) rememberPin(share.token, '')
+            emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
+            notifyViewShareChanged(target.collection, target.recordId)
+            return data.share
+          })
+          .catch((err) => {
+            setError(String(err instanceof Error ? err.message : err))
+            return null
+          }),
+      () => {
+        if (!opts.quiet) setBusy(false)
+      },
+    )
   }
 
   async function copyShare() {

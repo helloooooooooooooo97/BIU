@@ -3,7 +3,6 @@ import { GlobeAltIcon } from '@heroicons/react/16/solid'
 import { TagChip, TagChips } from '@biu/biu-ui/tag-chip'
 import { normalizeSchemaValue, type CollectionActionInfo, type CollectionInfo, type CollectionSchema, type DbRecord, type FieldSpec, type PersonValue } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
-import { CellPop } from './cell-pop.tsx'
 import { stampRowOpenTarget } from '../catalog-views.ts'
 import { DATA_COLLECTION_PATH, PLUGINS_COLLECTION_PATH, TAGS_COLLECTION_PATH, isShareableCollection } from './database-path.ts'
 import { normalizeCollectionPath } from '../paths.ts'
@@ -18,11 +17,12 @@ import {
 } from './fields.ts'
 import { ActionCell, BoolCell, DefaultCell, fieldActionId } from './fsdb-cells.tsx'
 import { PersonFace } from './person-cell.tsx'
-import { tagChipIcon, tagChipLabel } from './schema-field.tsx'
+import { tagChipIcon, tagChipLabel } from './tag-chip-helpers.tsx'
 import { ShareRoleLabel, ShareScopeLabel } from './share-scope-label.tsx'
 import { SourceTableCell } from './source-table-cell.tsx'
 import { loadTags } from './tag-catalog.ts'
 
+const LazyCellPop = lazy(() => import('./cell-pop.tsx').then((m) => ({ default: m.CellPop })))
 const SchemaFieldEditor = lazy(() => import('./schema-field.tsx').then((m) => ({ default: m.SchemaFieldEditor })))
 const FieldValuePop = lazy(() => import('./field-value-pop.tsx').then((m) => ({ default: m.FieldValuePop })))
 const CellPopDraft = lazy(() => import('./cell-pop-draft.tsx').then((m) => ({ default: m.CellPopDraft })))
@@ -358,14 +358,14 @@ export function BrowserCellPopOverlay({
       )
     : uniqueValues(items, key, field)
   return (
-    <CellPop
-      key={`${cellPop.id}:${cellPop.key}`}
-      open
-      className={`is-${resolveFieldType(field)}${key === 'fields' && collectionPath === TAGS_COLLECTION_PATH ? ' is-json' : ''}${isRecordLinkField(field, key) ? ' is-record-link' : ''}`}
-      anchor={anchor}
-      onClose={onClose}
-    >
-      <Suspense fallback={null}>
+    <Suspense fallback={null}>
+      <LazyCellPop
+        key={`${cellPop.id}:${cellPop.key}`}
+        open
+        className={`is-${resolveFieldType(field)}${key === 'fields' && collectionPath === TAGS_COLLECTION_PATH ? ' is-json' : ''}${isRecordLinkField(field, key) ? ' is-record-link' : ''}`}
+        anchor={anchor}
+        onClose={onClose}
+      >
         <CellPopDraft
           record={row}
           fieldKey={key}
@@ -379,7 +379,7 @@ export function BrowserCellPopOverlay({
           onClose={onClose}
           onSubmit={(raw) => onSubmit(row, key, field, raw)}
         />
-      </Suspense>
-    </CellPop>
+      </LazyCellPop>
+    </Suspense>
   )
 }

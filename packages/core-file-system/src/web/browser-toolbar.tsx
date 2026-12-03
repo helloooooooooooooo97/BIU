@@ -1,20 +1,12 @@
 import { lazy, memo, Suspense, useEffect, useRef, useState, type ReactElement, type RefObject } from 'react'
-import { createPortal } from 'react-dom'
 import {
-  ArrowDownTrayIcon,
-  ChatBubbleLeftRightIcon,
   CheckCircleIcon,
   Cog6ToothIcon,
-  EllipsisHorizontalIcon,
-  ShieldCheckIcon,
-  TagIcon,
-  TrashIcon,
   UserGroupIcon,
   UserIcon,
 } from '@heroicons/react/16/solid'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { HEADLESS_DISMISS_IGNORE, HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
-import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { RecordIconView, isRecordImageIcon } from '@biu/biu-ui/record-icon'
 import { emitFsdbChange, type CollectionInfo, type CollectionSchema, type DbRecord, type FieldSpec } from '@biu/type-file-system'
 import type { CollectionRowViewType, CollectionViewType } from '@biu/type-file-system/ui'
@@ -40,7 +32,7 @@ import { ViewStatusBadge } from './view-status-badge.tsx'
 import { canEditSavedView, canManageSavedView, viewStateKey, type GroupConfig, type SavedView } from './saved-view.ts'
 import type { TableSandboxItem } from '../shared/table-sandbox-model.ts'
 import { SandboxKindIcon } from './sandbox-kind-icon.tsx'
-import { FSDB_OPEN_VIEW_SHARE_EVENT } from './fsdb-events.ts'
+import { FSDB_OPEN_VIEW_SHARE_EVENT, emitFsdbEvent } from './fsdb-events.ts'
 import { normalizeRecordEmoji } from './sidebar-preview.ts'
 import { rememberViewEmoji } from './view-storage.ts'
 
@@ -50,7 +42,9 @@ const LazyPageBanner = lazy(() => import('./page-banner.tsx').then((m) => ({ def
 const ViewOrderMenu = lazy(() => import('./view-order-menu.tsx').then((m) => ({ default: m.ViewOrderMenu })))
 const QueryFlyout = lazy(() => import('./query-menus.tsx').then((m) => ({ default: m.QueryFlyout })))
 const ViewSettingsMenu = lazy(() => import('./view-settings-menu.tsx').then((m) => ({ default: m.ViewSettingsMenu })))
-const BatchShareDialog = lazy(() => import('./batch-share-dialog.tsx').then((m) => ({ default: m.BatchShareDialog })))
+const LazyBrowserToolbarBulkBar = lazy(() =>
+  import('./browser-toolbar-bulk.tsx').then((m) => ({ default: m.BrowserToolbarBulkBar })),
+)
 const TableCollaboratorsButton = lazy(() =>
   import('./table-collaborators-button.tsx').then((m) => ({ default: m.TableCollaboratorsButton })),
 )
@@ -316,21 +310,22 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
 
   const [settingsTab, setSettingsTab] = useState<ViewSettingsTab>('view')
   const [batchShareOpen, setBatchShareOpen] = useState(false)
-  const savedBaselineRef = useRef<Map<string, SavedView>>(new Map())
+  const [savedBaselines, setSavedBaselines] = useState<Record<string, SavedView>>({})
 
   // 记录只读视图初次载入/服务端更新时的基准快照，用于识别前端会话临时修改（重置 / 另存为个人视图）。
   useEffect(() => {
     if (!activeView || canEditSavedView(activeView)) return
     const key = `${collectionPath}::${activeView.id}`
-    const prev = savedBaselineRef.current.get(key)
-    if (!prev || prev.updatedAt !== activeView.updatedAt) {
-      savedBaselineRef.current.set(key, activeView)
-    }
+    setSavedBaselines((prev) => {
+      const existing = prev[key]
+      if (existing && existing.updatedAt === activeView.updatedAt) return prev
+      return { ...prev, [key]: activeView }
+    })
   }, [collectionPath, activeView?.id, activeView?.updatedAt])
 
   const readOnlyBaseline =
     activeView && !canEditSavedView(activeView)
-      ? savedBaselineRef.current.get(`${collectionPath}::${activeView.id}`) ?? null
+      ? savedBaselines[`${collectionPath}::${activeView.id}`] ?? null
       : null
   const hasReadOnlyDraftChanges = Boolean(
     activeView &&
@@ -346,7 +341,7 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
     if (view.id !== activeViewId) selectView(view)
     const recId = `${normalizeCollectionPath(collectionPath).replace(/^\/+/, '')}::${view.id}`
     window.setTimeout(() => {
-      window.dispatchEvent(new CustomEvent(FSDB_OPEN_VIEW_SHARE_EVENT, { detail: { recordId: recId } }))
+      emitFsdbEvent(FSDB_OPEN_VIEW_SHARE_EVENT, { recordId: recId })
     }, 0)
   }
 
@@ -593,130 +588,30 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
             </div>
           )}
           {pickedIds.length ? (
-            <div className="fsdb-bulk-slot">
-              <div className="fsdb-bulk" data-testid="fsdb-bulk-bar">
-                <span
-                  className="fsdb-bulk-count"
-                  role="button"
-                  tabIndex={0}
-                  title="取消选择"
-                  onClick={() => setPickedIds([])}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault()
-                      setPickedIds([])
-                    }
-                  }}
-                >
-                  {pickedIds.length} 已选
-                </span>
-                <button
-                  type="button"
-                  className="tasks-icon-btn"
-                  data-testid="fsdb-bulk-chat"
-                  aria-label="送到会话"
-                  title="送到会话 ⌘L"
-                  onClick={() => sendPickedRowsToChat()}
-                >
-                  <ChatBubbleLeftRightIcon aria-hidden className="size-[14px]" />
-                </button>
-                {canBulkPermissions ? (
-                  <button
-                    type="button"
-                    className="tasks-icon-btn"
-                    data-testid="fsdb-bulk-permissions"
-                    aria-label="批量权限"
-                    title={`对选中的 ${pickedIds.length} 条记录批量设置权限`}
-                    onClick={() => setBatchShareOpen(true)}
-                  >
-                    <ShieldCheckIcon aria-hidden className="size-[14px]" />
-                  </button>
-                ) : null}
-                {canBulkDelete && pickedIds.some((id) => !(collectionPath === PLUGINS_COLLECTION_PATH && items.find((row) => row.id === id)?.builtin === true)) ? (
-                  <button
-                    type="button"
-                    className="tasks-icon-btn is-danger"
-                    data-testid="fsdb-bulk-delete"
-                    aria-label={inTrash ? '彻底删除选中' : '删除选中'}
-                    title={`${inTrash ? '彻底删除' : '删除'}选中的 ${pickedIds.length} 条`}
-                    onClick={() =>
-                      setDlg({
-                        kind: 'delete-records',
-                        ids: pickedIds.filter((id) => !(collectionPath === PLUGINS_COLLECTION_PATH && items.find((row) => row.id === id)?.builtin === true)),
-                      })
-                    }
-                  >
-                    <TrashIcon aria-hidden className="size-[14px]" />
-                  </button>
-                ) : null}
-                <div className="fsdb-bulk-more" ref={bulkRef}>
-                  <button
-                    type="button"
-                    className={`tasks-icon-btn${bulkMenuOpen ? ' is-active' : ''}`}
-                    data-testid="fsdb-bulk-more"
-                    aria-label="更多操作"
-                    aria-expanded={bulkMenuOpen}
-                    title="更多"
-                    onClick={() => setBulkMenuOpen((open) => !open)}
-                  >
-                    <EllipsisHorizontalIcon aria-hidden className="size-[14px]" />
-                  </button>
-                  {bulkMenuOpen
-                    ? createPortal(
-                        <HeadlessDismiss
-                          onDismiss={() => setBulkMenuOpen(false)}
-                          inside={(node) =>
-                            Boolean(
-                              node instanceof Node &&
-                                (bulkRef.current?.contains(node) || bulkMenuRef.current?.contains(node)),
-                            )
-                          }
-                        >
-                          <div
-                            ref={bulkMenuRef}
-                            className="fsdb-tool-flyout fsdb-bulk-menu is-fixed"
-                            role="menu"
-                            style={{ top: bulkMenuBox.top, left: bulkMenuBox.left, zIndex: overlayZ(200) }}
-                          >
-                            {canTag ? (
-                              <button
-                                type="button"
-                                className="tasks-sort-item fsdb-tool-row"
-                                data-testid="fsdb-bulk-tag"
-                                onClick={() => {
-                                  setBulkTagIds([])
-                                  setDlg({ kind: 'bulk-tag', ids: pickedIds })
-                                  setBulkMenuOpen(false)
-                                }}
-                              >
-                                <span className="tasks-sort-item-label">
-                                  <TagIcon aria-hidden className="size-[14px]" />
-                                  标签
-                                </span>
-                              </button>
-                            ) : null}
-                            <button
-                              type="button"
-                              className="tasks-sort-item fsdb-tool-row"
-                              data-testid="fsdb-bulk-export"
-                              onClick={() => {
-                                void exportPicked()
-                                setBulkMenuOpen(false)
-                              }}
-                            >
-                              <span className="tasks-sort-item-label">
-                                <ArrowDownTrayIcon aria-hidden className="size-[14px]" />
-                                导出
-                              </span>
-                            </button>
-                          </div>
-                        </HeadlessDismiss>,
-                        overlayPortalRoot() ?? document.body,
-                      )
-                    : null}
-                </div>
-              </div>
-            </div>
+            <Suspense fallback={null}>
+              <LazyBrowserToolbarBulkBar
+                collectionPath={collectionPath}
+                title={title}
+                pickedIds={pickedIds}
+                setPickedIds={setPickedIds}
+                sendPickedRowsToChat={sendPickedRowsToChat}
+                canBulkPermissions={canBulkPermissions}
+                canBulkDelete={canBulkDelete}
+                inTrash={inTrash}
+                items={items}
+                setDlg={setDlg}
+                bulkRef={bulkRef}
+                bulkMenuRef={bulkMenuRef}
+                bulkMenuOpen={bulkMenuOpen}
+                setBulkMenuOpen={setBulkMenuOpen}
+                bulkMenuBox={bulkMenuBox}
+                canTag={canTag}
+                setBulkTagIds={setBulkTagIds}
+                exportPicked={exportPicked}
+                batchShareOpen={batchShareOpen}
+                setBatchShareOpen={setBatchShareOpen}
+              />
+            </Suspense>
           ) : null}
           {lockedKind ? (
             <span className="fsdb-locked-filter" data-testid="fsdb-locked-kind" title="按组件类型筛选，不可更改">
@@ -1092,19 +987,6 @@ export const BrowserListChrome = memo(function BrowserListChrome(props: BrowserL
           ) : null}
         </div>
       </div>
-      {batchShareOpen && pickedIds.length > 0 ? (
-        <Suspense fallback={null}>
-          <BatchShareDialog
-            open={batchShareOpen}
-            target={{
-              collectionPath,
-              collectionLabel: title,
-              recordIds: pickedIds,
-            }}
-            onClose={() => setBatchShareOpen(false)}
-          />
-        </Suspense>
-      ) : null}
     </>
   )
 })

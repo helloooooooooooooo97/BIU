@@ -1,4 +1,5 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import {
   normalizeSchemaValue,
   type CollectionActionInfo,
@@ -222,7 +223,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
         }),
       })
       if (action.id === 'start') {
-        window.dispatchEvent(new CustomEvent(ENABLE_PAGE_BLOCK_PLUGIN_EVENT, { detail: { plugin: sourceId || String(row.id) } }))
+        emitAppEvent(ENABLE_PAGE_BLOCK_PLUGIN_EVENT, { plugin: sourceId || String(row.id) })
       }
       announceListChange()
       quietUntil.current = 0
@@ -231,7 +232,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
       if (action.id === 'fork') {
         const forkedSessionId = String(actionRes?.result?.sessionId ?? actionRes?.sessionId ?? '').trim()
         if (forkedSessionId) {
-          window.dispatchEvent(new CustomEvent(OPEN_SESSION_EVENT, { detail: { sessionId: forkedSessionId } }))
+          emitAppEvent(OPEN_SESSION_EVENT, { sessionId: forkedSessionId })
         }
       }
     } catch (err) {

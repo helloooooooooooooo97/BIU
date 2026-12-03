@@ -3,11 +3,10 @@ import { resolve } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 
+import { readBrowserModuleSource } from './browser-test-sources.ts'
+
 test('table list and previews pass view columns to /api/db/list', () => {
-  const browser =
-    readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './browser-list-cache.ts'), 'utf8')
+  const browser = readBrowserModuleSource()
   const client = readFileSync(resolve(import.meta.dirname, './db-client.ts'), 'utf8')
   const host =
     readFileSync(resolve(import.meta.dirname, '../host/index.ts'), 'utf8') +

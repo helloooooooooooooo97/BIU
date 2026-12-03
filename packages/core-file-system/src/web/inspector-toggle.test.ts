@@ -3,20 +3,18 @@ import { resolve } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 
+import { readBrowserModuleSource } from './browser-test-sources.ts'
+
 const browser =
-  readFileSync(resolve(import.meta.dirname, './browser-list-cache.ts'), 'utf8') +
+  readBrowserModuleSource() +
   '\n' +
   readFileSync(resolve(import.meta.dirname, './browser-row-title.tsx'), 'utf8') +
-  '\n' +
-  readFileSync(resolve(import.meta.dirname, './browser-dialogs.tsx'), 'utf8') +
   '\n' +
   readFileSync(resolve(import.meta.dirname, './windowed-table.tsx'), 'utf8') +
   '\n' +
   readFileSync(resolve(import.meta.dirname, './history-nav.ts'), 'utf8') +
   '\n' +
-  readFileSync(resolve(import.meta.dirname, './fsdb-events.ts'), 'utf8') +
-  '\n' +
-  readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
+  readFileSync(resolve(import.meta.dirname, './fsdb-events.ts'), 'utf8')
 const detail =
   readFileSync(resolve(import.meta.dirname, './record-detail.tsx'), 'utf8') +
   '\n' +

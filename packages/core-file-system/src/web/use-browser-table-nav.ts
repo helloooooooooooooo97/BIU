@@ -6,12 +6,10 @@ import type {
   RefObject,
   SetStateAction,
 } from 'react'
-import type { CollectionSchema, DbRecord, FieldSpec } from '@biu/type-file-system'
+import type { CollectionSchema, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
 import type { CellPopState } from './browser-cell-renderer.tsx'
-import { cellUsesPop } from './cell-pop.tsx'
-import { rememberPickClipboard } from '@biu/core-pick/web'
-import { parseTagFlatColumnKey, readTagFlatValue, resolveFieldType, tagSourceKey } from './fields.ts'
-import { buildTableSelectionPicks } from './table-pick.ts'
+import { isViewCatalogField } from './view-catalog.ts'
+import { resolveFieldType } from './fields.ts'
 import { tableCursorFromCell, type TableSelectionModel } from './table-cell-selection.ts'
 import { bindTableDragScroll, tableVertScroller } from './table-drag-scroll.ts'
 import {
@@ -41,21 +39,39 @@ import {
   tableTitleOpenWhere,
   tableTreeArrowAction,
   tableTypeToEditChar,
-  writeClipboardText,
   type TableCellCursor,
 } from './table-keys.ts'
-import {
-  buildTableClipboardPayload,
-  buildTablePastePlan,
-  formatTablePasteNotice,
-  isPasteColumnWritable,
-  parseClipboardMatrix,
-  rememberTableClipboard,
-  tableFillDownHotkey,
-  type TableClipboardCell,
-} from './table-paste.ts'
+import { isPasteColumnWritable } from './table-paste.ts'
 import { focusRecordTitleNear } from './title-content-nav.ts'
 import type { TablePaintBag, TablePaintNode } from './windowed-table.tsx'
+
+type TableNavClipboardMod = typeof import('./table-nav-clipboard.ts')
+let cachedClipboardMod: TableNavClipboardMod | null = null
+const loadClipboardMod = (): Promise<TableNavClipboardMod> =>
+  cachedClipboardMod
+    ? Promise.resolve(cachedClipboardMod)
+    : import('./table-nav-clipboard.ts').then((mod) => {
+        cachedClipboardMod = mod
+        return mod
+      })
+
+function cellUsesPop(kind: FieldType, writable?: boolean) {
+  if (!writable) return false
+  return kind !== 'action' && kind !== 'file' && kind !== 'boolean'
+}
+
+function tableFillDownHotkey(event: {
+  key: string
+  metaKey: boolean
+  ctrlKey: boolean
+  altKey: boolean
+  shiftKey: boolean
+  isComposing?: boolean
+}) {
+  if (event.isComposing) return false
+  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return false
+  return event.key === 'd' || event.key === 'D'
+}
 
 /** 与选区拖选同一阈值：位移超过这个距离只当拖，不当点击。 */
 export const CELL_POP_DRAG_PX = 6
@@ -573,6 +589,33 @@ export function createBrowserTableNav(opts: BrowserTableNavOptions) {
     })
   }
 
+  function clipboardCtx() {
+    return {
+      collectionPath,
+      collectionLabel,
+      detailId,
+      cellPop,
+      schema,
+      schemaRef,
+      columns,
+      pickedIds,
+      recordKind,
+      pageRef,
+      selectionModelRef,
+      cellPickRef,
+      cellRangeRef,
+      cellFieldWritable,
+      tableNavRowIds,
+      findPaintedRow,
+      cellValueText,
+      recordPathOf,
+      labelOf,
+      applyCellRange,
+      writeBatchCellValues,
+      flashNotice,
+    }
+  }
+
   function sendSelectedCellToChat() {
     const live = typeof document !== 'undefined' ? document.activeElement : null
     if (
@@ -581,104 +624,24 @@ export function createBrowserTableNav(opts: BrowserTableNavOptions) {
     ) {
       return false
     }
-    const range = cellRangeRef.current
-    const cursors = range
-      ? tableCellRange(
-          tableNavRowIds(),
-          tableNavKeys(columns),
-          range.anchor,
-          range.focus,
-          selectionModelRef.current.rowKeys,
-        )
-      : cellPop || cellPickRef.current
-        ? [cellPop ?? cellPickRef.current!]
-        : []
-    const picks = buildTableSelectionPicks({
-      cursors,
-      recordKind,
-      collectionPath,
-      collectionLabel,
-      route: typeof window === 'undefined' ? '' : window.location.pathname,
-      readCell: (cursor) => {
-        const row = findPaintedRow(cursor.id)
-        const col = columns.find((item) => item.key === cursor.key)
-        if (!row || !col) return null
-        const stored = cellValueText(row, cursor.key, col.field)
-        const isFocus =
-          cellPickRef.current?.id === cursor.id &&
-          cellPickRef.current.key === cursor.key &&
-          (!cursor.rowKey || cellPickRef.current.rowKey === cursor.rowKey)
-        const draft =
-          isFocus && (live instanceof HTMLInputElement || live instanceof HTMLTextAreaElement)
-            ? live.value
-            : isFocus && live instanceof HTMLElement && live.isContentEditable
-              ? live.innerText
-              : ''
-        const sel = typeof window !== 'undefined' ? window.getSelection() : null
-        const selected = isFocus && sel && !sel.isCollapsed ? sel.toString().trim() : ''
-        const inCell = Boolean(
-          live instanceof Element && live.closest('.fsdb-cell-pop, td.is-cell-on, .tasks-table'),
-        )
-        const text = (isFocus && inCell ? draft.trim() : '') || stored
-        return {
-          id: row.id,
-          path: recordPathOf(row),
-          title: labelOf(row),
-          field: cursor.key,
-          label: col.field.label ?? cursor.key,
-          type: resolveFieldType(col.field),
-          text,
-          ...(inCell && selected ? { selection: selected } : {}),
-        }
-      },
-    })
-    if (!picks.length) return false
-    void import('@biu/core-pick/web').then((mod) => {
-      mod.getPick()?.attach(picks)
-    })
+    if (!cellRangeRef.current && !cellPop && !cellPickRef.current) return false
+    const ctx = clipboardCtx()
+    if (cachedClipboardMod) return cachedClipboardMod.sendSelectedCellToChatOp(ctx)
+    void loadClipboardMod().then((mod) => mod.sendSelectedCellToChatOp(ctx))
     return true
   }
 
   function sendPickedRowsToChat() {
-    const picks = pickedIds.flatMap((id) => {
-      const row = findPaintedRow(id)
-      if (!row) return []
-      const path = recordPathOf(row)
-      const title = labelOf(row)
-      return [
-        {
-          kind: recordKind,
-          id: row.id,
-          label: title || recordKind,
-          route: typeof window === 'undefined' ? '' : window.location.pathname,
-          ...(path ? { path } : {}),
-          ...(title ? { title } : {}),
-        },
-      ]
-    })
-    if (!picks.length) return false
-    void import('@biu/core-pick/web').then((mod) => {
-      mod.getPick()?.attach(picks)
-    })
+    if (!pickedIds.length) return false
+    const ctx = clipboardCtx()
+    if (cachedClipboardMod) return cachedClipboardMod.sendPickedRowsToChatOp(ctx)
+    void loadClipboardMod().then((mod) => mod.sendPickedRowsToChatOp(ctx))
     return true
   }
 
   function sendTableSelectionToChat() {
     if (pickedIds.length) return sendPickedRowsToChat()
     return sendSelectedCellToChat()
-  }
-
-  function readCellRawValue(row: DbRecord, key: string) {
-    if (parseTagFlatColumnKey(key)) {
-      return readTagFlatValue(row, key, tagSourceKey(schemaRef.current ?? schema))
-    }
-    return row[key]
-  }
-
-  function navPasteColumns() {
-    const keys = tableNavKeys(columns)
-    const byKey = new Map(columns.map((col) => [col.key, col]))
-    return keys.map((key) => byKey.get(key)).filter((col): col is { key: string; field: FieldSpec } => Boolean(col))
   }
 
   function currentSelectionRange(): { anchor: TableCellCursor; focus: TableCellCursor } | null {
@@ -714,77 +677,10 @@ export function createBrowserTableNav(opts: BrowserTableNavOptions) {
         ? [cellPickRef.current]
         : []
     if (!cursors.length) return false
-    const payload = buildTableClipboardPayload(cursors, (cursor) => {
-      const row = findPaintedRow(cursor.id)
-      const col = columns.find((item) => item.key === cursor.key)
-      if (!row || !col) return null
-      const readonly = !isPasteColumnWritable(col, cellFieldWritable)
-      if (cursor.key === 'actions') {
-        return { text: '', raw: undefined, fieldType: 'action', fieldKey: cursor.key, readonly: true, empty: true }
-      }
-      const text = cellValueText(row, cursor.key, col.field)
-      const raw = readCellRawValue(row, cursor.key)
-      const kind = resolveFieldType(col.field)
-      const empty =
-        raw === null ||
-        raw === undefined ||
-        raw === '' ||
-        (Array.isArray(raw) && raw.length === 0) ||
-        (kind !== 'boolean' && text.trim() === '')
-      return { text, raw, fieldType: kind, fieldKey: cursor.key, readonly, empty }
-    })
-    if (!payload) return false
-    const copiedPicks = buildTableSelectionPicks({
-      cursors,
-      recordKind,
-      collectionPath,
-      collectionLabel,
-      route: typeof window === 'undefined' ? '' : window.location.pathname,
-      readCell: (cursor) => {
-        const row = findPaintedRow(cursor.id)
-        const col = columns.find((item) => item.key === cursor.key)
-        if (!row || !col) return null
-        return {
-          id: row.id,
-          path: recordPathOf(row),
-          title: labelOf(row),
-          field: cursor.key,
-          label: col.field.label ?? cursor.key,
-          type: resolveFieldType(col.field),
-          text: cellValueText(row, cursor.key, col.field),
-        }
-      },
-    })
-    rememberTableClipboard(payload)
-    rememberPickClipboard(payload.plain, copiedPicks)
-    writeClipboardText(payload.plain)
+    const ctx = clipboardCtx()
+    if (cachedClipboardMod) return cachedClipboardMod.copySelectedTableCellsOp(ctx, cursors)
+    void loadClipboardMod().then((mod) => mod.copySelectedTableCellsOp(ctx, cursors))
     return true
-  }
-
-  function applySourceMatrixToSelection(
-    sourceMatrix: TableClipboardCell[][],
-    selection: { anchor: TableCellCursor; focus: TableCellCursor },
-    verb: '粘贴' | '填充' | '清空',
-  ) {
-    const plan = buildTablePastePlan({
-      sourceMatrix,
-      rowIds: tableNavRowIds(),
-      rowKeys: selectionModelRef.current.rowKeys,
-      columns: navPasteColumns(),
-      selection,
-      findRow: findPaintedRow,
-      readCurrentValue: (row, key) => readCellRawValue(row, key),
-      cellFieldWritable,
-    })
-    if (plan.appliedRange) {
-      applyCellRange(plan.appliedRange.anchor, plan.appliedRange.focus)
-    }
-    if (plan.mutations.length) {
-      void writeBatchCellValues(plan.mutations)
-    }
-    const msg = formatTablePasteNotice(plan.stats, verb)
-    if (msg) flashNotice?.(msg)
-    return plan.stats.totalTargetCells > 0
   }
 
   function onTablePaste(event: ClipboardEvent) {
@@ -806,81 +702,32 @@ export function createBrowserTableNav(opts: BrowserTableNavOptions) {
     if (!selection) return false
     const plain = event.clipboardData?.getData('text/plain') ?? ''
     const html = event.clipboardData?.getData('text/html') ?? ''
-    const matrix = parseClipboardMatrix({ plain, html })
-    if (!matrix.length) return false
+    if (!plain && !html) return false
+    const ctx = clipboardCtx()
+    if (cachedClipboardMod) {
+      event.preventDefault()
+      return cachedClipboardMod.pasteClipboardMatrixOp(ctx, plain, html, selection)
+    }
     event.preventDefault()
-    return applySourceMatrixToSelection(matrix, selection, '粘贴')
+    void loadClipboardMod().then((mod) => mod.pasteClipboardMatrixOp(ctx, plain, html, selection))
+    return true
   }
 
   function fillDownSelectedTableCells() {
     if (detailId || cellPop) return false
-    const selection = currentSelectionRange()
-    if (!selection) return false
-    const rowIds = tableNavRowIds()
-    const rowKeys = selectionModelRef.current.rowKeys
-    const cols = navPasteColumns()
-    const colKeys = cols.map((col) => col.key)
-    const locateRow = (cursor: TableCellCursor) =>
-      rowKeys && cursor.rowKey ? rowKeys.indexOf(cursor.rowKey) : rowIds.indexOf(cursor.id)
-    const r1 = locateRow(selection.anchor)
-    const r2 = locateRow(selection.focus)
-    const c1 = colKeys.indexOf(selection.anchor.key)
-    const c2 = colKeys.indexOf(selection.focus.key)
-    if (r1 < 0 || r2 < 0 || c1 < 0 || c2 < 0) return false
-
-    const rMin = Math.min(r1, r2)
-    const rMax = Math.max(r1, r2)
-    const cMin = Math.min(c1, c2)
-    const cMax = Math.max(c1, c2)
-
-    const sourceRowIdx = rMin === rMax ? rMin - 1 : rMin
-    const targetRStart = rMin === rMax ? rMin : rMin + 1
-    if (sourceRowIdx < 0 || targetRStart > rMax) return false
-    const sourceRowId = rowIds[sourceRowIdx]
-    const sourceRow = sourceRowId ? findPaintedRow(sourceRowId) : undefined
-    if (!sourceRow) return false
-
-    const sourceRowCells: TableClipboardCell[] = []
-    for (let c = cMin; c <= cMax; c += 1) {
-      const col = cols[c]!
-      const readonly = !isPasteColumnWritable(col, cellFieldWritable)
-      if (col.key === 'actions') {
-        sourceRowCells.push({ text: '', raw: undefined, fieldType: 'action', fieldKey: col.key, readonly: true, empty: true, fromInternal: true })
-        continue
-      }
-      const text = cellValueText(sourceRow, col.key, col.field)
-      const raw = readCellRawValue(sourceRow, col.key)
-      const kind = resolveFieldType(col.field)
-      const empty =
-        raw === null ||
-        raw === undefined ||
-        raw === '' ||
-        (Array.isArray(raw) && raw.length === 0) ||
-        (kind !== 'boolean' && text.trim() === '')
-      sourceRowCells.push({ text, raw, fieldType: kind, fieldKey: col.key, readonly, empty, fromInternal: true })
-    }
-
-    const makeCursor = (r: number, c: number): TableCellCursor => ({
-      id: rowIds[r]!,
-      key: colKeys[c]!,
-      ...(rowKeys?.[r] ? { rowKey: rowKeys[r] } : {}),
-    })
-
-    return applySourceMatrixToSelection(
-      [sourceRowCells],
-      { anchor: makeCursor(targetRStart, cMin), focus: makeCursor(rMax, cMax) },
-      '填充',
-    )
+    if (!currentSelectionRange()) return false
+    const ctx = clipboardCtx()
+    if (cachedClipboardMod) return cachedClipboardMod.fillDownSelectedTableCellsOp(ctx)
+    void loadClipboardMod().then((mod) => mod.fillDownSelectedTableCellsOp(ctx))
+    return true
   }
 
   function clearSelectedTableCells() {
-    const selection = currentSelectionRange()
-    if (!selection) return false
-    return applySourceMatrixToSelection(
-      [[{ text: '', raw: null, empty: true, fromInternal: false }]],
-      selection,
-      '清空',
-    )
+    if (!currentSelectionRange()) return false
+    const ctx = clipboardCtx()
+    if (cachedClipboardMod) return cachedClipboardMod.clearSelectedTableCellsOp(ctx)
+    void loadClipboardMod().then((mod) => mod.clearSelectedTableCellsOp(ctx))
+    return true
   }
 
   function submitCellPopValue(row: DbRecord, key: string, field: FieldSpec, next: unknown) {

@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, type ComponentProps, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from 'react'
+import { lazy, memo, Suspense, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from 'react'
 import { HashtagIcon } from '@heroicons/react/16/solid'
 import type { CollectionInfo, CollectionSchema, DbRecord, FieldSpec } from '@biu/type-file-system'
 import type { EditorContentConflictState, EditorDoc } from '@biu/type-file-system/editor-doc'
@@ -8,28 +8,15 @@ import type { TableHoldSnap } from './browser-list-cache.ts'
 import type { BrowserTableColumn } from './browser-table-paint.tsx'
 import { PluginSurface } from './browser-row-title.tsx'
 import { UiGlyph } from './nav-glyphs.tsx'
-import { PLUGINS_COLLECTION_PATH, isAccessRequestableCollection, isShareableCollection } from './database-path.ts'
-import { getDatabaseUi } from './database-ui.ts'
 import { PageContentLoading } from './page-content-status.tsx'
 import type { TableColumnSlice } from './table-window.ts'
-import { normalizeAuthzRole } from '../shared/authz-labels.ts'
 import type { TableSandboxItem } from '../shared/table-sandbox-model.ts'
 
-const AccessRequestGate = lazy(() => import('./access-request-gate.tsx').then((m) => ({ default: m.AccessRequestGate })))
-const AccessUpgradeBar = lazy(() => import('./access-request-gate.tsx').then((m) => ({ default: m.AccessUpgradeBar })))
-
-const RecordDetail = lazy(() => import('./record-detail.tsx').then((m) => ({ default: m.RecordDetail })))
-const LazySharePanel = lazy(() => import('./share-popover.tsx').then((m) => ({ default: m.SharePanel })))
+const LazyBrowserDetailStage = lazy(() =>
+  import('./browser-detail-stage.tsx').then((m) => ({ default: m.BrowserDetailStage })),
+)
 const CollectionRowsShell = lazy(() => import('./rows-view.tsx').then((m) => ({ default: m.CollectionRowsShell })))
 const CollectionSandboxHost = lazy(() => import('./collection-sandbox-host.tsx').then((m) => ({ default: m.CollectionSandboxHost })))
-
-function SharePanel(props: ComponentProps<typeof LazySharePanel>) {
-  return (
-    <Suspense fallback={null}>
-      <LazySharePanel {...props} />
-    </Suspense>
-  )
-}
 
 export type BrowserRecordStageProps = {
   detailId: string | null
@@ -337,45 +324,16 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
     )
   }
 
-  if (detailId && detailAccessDenied && !selected) {
-    return (
-      <Suspense fallback={<PageContentLoading />}>
-        <AccessRequestGate
-          collection={collectionPath}
-          recordId={detailId}
-          onRetry={refreshOpenDetail}
-          onBack={onCloseAccessDenied}
-        />
-      </Suspense>
-    )
-  }
-
-  if (!selected || !schema) return null
-
-  const isViewerUpgradeable =
-    !localData &&
-    isAccessRequestableCollection(collectionPath) &&
-    normalizeAuthzRole(selected.shareRole) === 'viewer' &&
-    !(collectionPath === PLUGINS_COLLECTION_PATH && selected.builtin === true)
-
   return (
     <Suspense fallback={<PageContentLoading />}>
-      {isViewerUpgradeable ? <AccessUpgradeBar collection={collectionPath} recordId={selected.id} /> : null}
-      <RecordDetail
+      <LazyBrowserDetailStage
+        detailId={detailId}
+        detailAccessDenied={detailAccessDenied}
+        onCloseAccessDenied={onCloseAccessDenied}
         selected={selected}
         schema={schema}
-        chrome={
-          isDataOverview
-            ? {
-                ...chrome,
-                ...getDatabaseUi()?.chrome(String(selected.tablePath ?? '')),
-                openRow: chrome?.openRow,
-                listViews: chrome?.listViews,
-                cells: chrome?.cells,
-                Actions: chrome?.Actions,
-              }
-            : chrome
-        }
+        isDataOverview={isDataOverview}
+        chrome={chrome}
         draft={draft}
         detailBody={detailBody}
         detailDoc={detailDoc}
@@ -383,54 +341,32 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
         onResolveConflict={onResolveConflict}
         detailBodyStatus={detailBodyStatus}
         detailBodyError={detailBodyError}
-        onRetryBody={refreshOpenDetail}
+        refreshOpenDetail={refreshOpenDetail}
         labelOf={labelOf}
         renderCell={renderCell}
         setDraft={setDraft}
         writeOne={writeOne}
         writePatch={writePatch}
-        tableIcon={currentTable?.view?.icon}
-        readOnly={
-          (collectionPath === PLUGINS_COLLECTION_PATH && selected.builtin === true && selected.canManagePackage !== true) ||
-          (normalizeAuthzRole(selected.shareRole) === 'viewer' &&
-            !localData &&
-            !(collectionPath === PLUGINS_COLLECTION_PATH && selected.builtin === true && selected.canManagePackage === true))
-        }
-        actionProperty={rowActionColumn ? renderRecordActions(selected) : null}
-        share={
-          detailId &&
-          isShareableCollection(collectionPath, schema) &&
-          !(collectionPath === PLUGINS_COLLECTION_PATH && detailRow?.builtin === true) ? (
-            <SharePanel
-              embedded
-              localOnly={localData}
-              target={{
-                kind: 'record',
-                collection: collectionPath,
-                recordId: detailId,
-                title: String(detailRow?.title ?? title),
-              }}
-            />
-          ) : undefined
-        }
-        onDelete={
-          canDelete && !(collectionPath === PLUGINS_COLLECTION_PATH && selected.builtin === true)
-            ? () => onRequestDeleteRecord(selected)
-            : undefined
-        }
-        onHistory={onOpenHistory}
-        onOpenRecord={(recordId, collection) => onOpenRecord?.(recordId, activeViewId, collection)}
-        onPrev={() => void stepViewRecord(-1)}
-        onNext={() => void stepViewRecord(1)}
-        canPrev={canStepPrev}
-        canNext={canStepNext}
+        currentTable={currentTable}
         collectionPath={collectionPath}
-        localOnly={localData}
+        localData={localData}
+        rowActionColumn={rowActionColumn}
+        renderRecordActions={renderRecordActions}
+        activeViewId={activeViewId}
+        detailRow={detailRow}
+        title={title}
+        canDelete={canDelete}
+        onRequestDeleteRecord={onRequestDeleteRecord}
+        onOpenRecord={onOpenRecord}
+        stepViewRecord={stepViewRecord}
+        canStepPrev={canStepPrev}
+        canStepNext={canStepNext}
         recordKind={recordKind}
         inspectorPaneId={inspectorPaneId}
         visibleColumns={visibleColumns}
-        onVisibleColumns={setVisibleColumns}
-        columnMenu={renderVisibleColumnsFlyout()}
+        setVisibleColumns={setVisibleColumns}
+        renderVisibleColumnsFlyout={renderVisibleColumnsFlyout}
+        onOpenHistory={onOpenHistory}
       />
     </Suspense>
   )

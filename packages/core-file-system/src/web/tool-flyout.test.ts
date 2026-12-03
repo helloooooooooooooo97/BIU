@@ -36,7 +36,8 @@ test('toolbar flyouts share one fsdb-tool-flyout shell', () => {
 
   const browser =
     readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
-    readFileSync(resolve(import.meta.dirname, './browser-toolbar.tsx'), 'utf8')
+    readFileSync(resolve(import.meta.dirname, './browser-toolbar.tsx'), 'utf8') +
+    readFileSync(resolve(import.meta.dirname, './browser-toolbar-bulk.tsx'), 'utf8')
   const views = readFileSync(resolve(import.meta.dirname, './view-order-menu.tsx'), 'utf8')
   const menus = readFileSync(resolve(import.meta.dirname, './query-menus.tsx'), 'utf8')
   const columns = readFileSync(resolve(import.meta.dirname, './column-order-menu.tsx'), 'utf8')
