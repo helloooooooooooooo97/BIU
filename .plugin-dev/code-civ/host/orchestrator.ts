@@ -797,8 +797,17 @@ export class CodeCivOrchestrator {
       } else {
         resolved[tpl.slot] = found.id
         const merged = mergeTagFields(found.fields, tpl.fields)
+        const existingNotes = await this.readTagNotes(ctx.database, found.id, found.notes)
+        const hasLegacyCivNotes = existingNotes.includes('文明：代码空间超标签')
         if (merged.changed) {
           await ctx.database.update(`/tags/${found.id}`, { fields: merged.fields })
+        }
+        if (hasLegacyCivNotes) {
+          const markerIdx = existingNotes.indexOf('<!-- code-civ:state:')
+          const preservedTail = markerIdx >= 0 ? `\n\n${existingNotes.slice(markerIdx).trim()}` : ''
+          await this.writeTagNotes(ctx.database, found.id, `${tpl.description}${preservedTail}`)
+        }
+        if (merged.changed || hasLegacyCivNotes) {
           updated.push(found.id)
         }
         ctx.database.rememberScope?.('/tags', found.id, 'workspace')
