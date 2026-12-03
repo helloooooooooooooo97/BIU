@@ -33,11 +33,11 @@ export function adjacentSlideCellPos($from: ResolvedPos, dir: 1 | -1) {
   return dir > 0 ? pos + 2 : pos + cell.nodeSize - 2
 }
 
-export function firstCellCaret(slidePos: number) {
+function firstCellCaret(slidePos: number) {
   return slidePos + 3
 }
 
-export function lastCellCaret(slidePos: number, slide: PmNode) {
+function lastCellCaret(slidePos: number, slide: PmNode) {
   return slidePos + slide.nodeSize - 3
 }
 
@@ -90,7 +90,7 @@ export function moveSlideCellSelection(state: EditorState, dir: 1 | -1): Transac
   return state.tr.setSelection(textCaret(state, pos))
 }
 
-export function slidePosForElement(view: EditorView, el: Element) {
+function slidePosForElement(view: EditorView, el: Element) {
   const root = el.closest('[data-slide], .react-renderer.node-slide')
   if (!(root instanceof HTMLElement) || !view.dom.contains(root)) return -1
   let found = -1
@@ -104,7 +104,7 @@ export function slidePosForElement(view: EditorView, el: Element) {
   return found
 }
 
-export function cellIndexFromPoint(root: Element, x: number, y: number) {
+function cellIndexFromPoint(root: Element, x: number, y: number) {
   const cells = [...root.querySelectorAll('[data-slide-cell]')]
   if (!cells.length) return 0
   const hit = cells.findIndex((cell) => {
@@ -127,7 +127,7 @@ export function cellIndexFromPoint(root: Element, x: number, y: number) {
   return best
 }
 
-export function caretInSlideCell(state: EditorState, slidePos: number, index: number) {
+function caretInSlideCell(state: EditorState, slidePos: number, index: number) {
   const slide = state.doc.nodeAt(slidePos)
   if (!slide || slide.type.name !== 'slide') return null
   const i = Math.max(0, Math.min(index, slide.childCount - 1))

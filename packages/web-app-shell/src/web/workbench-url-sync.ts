@@ -8,7 +8,7 @@ import {
 import { slotTabId } from './inspector-panels.ts'
 import { DEFAULT_CUSTOM_WORKBENCH_ID, type InspectorFollowMode } from './workbench-store.ts'
 
-export function normalizeSyncPath(pathname: string): string {
+function normalizeSyncPath(pathname: string): string {
   return pathname.replace(/\/+$/, '') || '/'
 }
 
@@ -43,7 +43,7 @@ export function buildWorkbenchSyncKey(params: {
   return `${params.inspectorMode}|${params.activeWorkbenchId}|${params.sessionId ?? ''}|${params.tab}|${contentKey}`
 }
 
-export type UrlToWorkbenchIntent =
+type UrlToWorkbenchIntent =
   | { kind: 'noop'; syncedPath?: string }
   | {
       kind: 'switch-workbench'
@@ -70,7 +70,7 @@ export type UrlToWorkbenchIntent =
       syncedPath: string
     }
 
-export interface UrlToWorkbenchInput {
+interface UrlToWorkbenchInput {
   pathname: string
   lastSyncedUrl: string | null
   didInit: boolean
@@ -163,11 +163,11 @@ export function resolveUrlToWorkbenchIntent(input: UrlToWorkbenchInput): UrlToWo
   return { kind: 'noop' }
 }
 
-export type WorkbenchToUrlAction =
+type WorkbenchToUrlAction =
   | { kind: 'noop'; nextWorkbenchKey?: string; syncedPath?: string }
   | { kind: 'navigate'; path: string; url: string; replace: boolean; nextWorkbenchKey: string }
 
-export interface WorkbenchToUrlInput {
+interface WorkbenchToUrlInput {
   open: boolean
   hydrating: boolean
   urlHydrating: boolean

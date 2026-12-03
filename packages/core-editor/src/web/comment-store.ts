@@ -48,7 +48,7 @@ function parseAnchor(raw: unknown): CommentAnchor | null {
   }
 }
 
-export function commentItemFromRecord(row: Record<string, unknown>): CommentItem | null {
+function commentItemFromRecord(row: Record<string, unknown>): CommentItem | null {
   const id = String(row.id ?? '').trim()
   if (!id) return null
   const parentId = String(row.parentId ?? '').trim()
@@ -75,7 +75,7 @@ export function commentItemFromRecord(row: Record<string, unknown>): CommentItem
   }
 }
 
-export function groupCommentThreads(items: CommentItem[]): CommentThread[] {
+function groupCommentThreads(items: CommentItem[]): CommentThread[] {
   const roots = new Map<string, CommentItem>()
   const repliesByThread = new Map<string, CommentItem[]>()
   for (const item of items) {
@@ -158,7 +158,7 @@ export async function fetchComments(
     .filter((item): item is CommentItem => Boolean(item && item.targetPath === targetPath))
 }
 
-export async function apiCreateComment(input: {
+async function apiCreateComment(input: {
   body: string
   targetPath: string
   threadId?: string
@@ -207,7 +207,7 @@ export async function apiUpdateComment(
   return true
 }
 
-export async function apiDeleteComment(id: string): Promise<boolean> {
+async function apiDeleteComment(id: string): Promise<boolean> {
   const res = await apiFetch('/api/db/delete', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

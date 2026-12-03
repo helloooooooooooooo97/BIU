@@ -31,7 +31,7 @@ import {
 import type { TabContextMenuState } from './workbench-split-view.tsx'
 
 export const WORKBENCH_CATALOG_TAB_ID = 'catalog'
-export const LOCAL_WORKBENCH_BIND_KEY = 'biu.inspector.bind'
+const LOCAL_WORKBENCH_BIND_KEY = 'biu.inspector.bind'
 const SPLIT_TREE_STORAGE_PREFIX = 'biu.inspector.splitTree.'
 
 export function readLocalWorkbenchBind(key = LOCAL_WORKBENCH_BIND_KEY): SessionInspectorBind | undefined {
@@ -98,7 +98,7 @@ export function paintLiveSplitLayout(stage: HTMLElement | null, tree: SplitNode)
   }
 }
 
-export function normalizeTreePins(tree: SplitNode, rawPinned: readonly string[]) {
+function normalizeTreePins(tree: SplitNode, rawPinned: readonly string[]) {
   const pinnedSet = new Set(rawPinned)
   let nextTree = tree
   for (const leaf of listLeaves(tree)) {
@@ -112,13 +112,13 @@ export function normalizeTreePins(tree: SplitNode, rawPinned: readonly string[])
   return { tree: nextTree, opened: nextOpened, pinned: nextPinned }
 }
 
-export interface WorkbenchTabDropIndicator {
+interface WorkbenchTabDropIndicator {
   leafId: string
   id: string
   position: 'before' | 'after'
 }
 
-export interface WorkbenchStageDropTarget {
+interface WorkbenchStageDropTarget {
   leafId: string
   zone: PaneDropZone
 }
@@ -136,9 +136,9 @@ export interface WorkbenchCommitMeta {
   persist: boolean
 }
 
-export type WorkbenchCommitListener = (snapshot: WorkbenchCommitSnapshot, meta: WorkbenchCommitMeta) => void
+type WorkbenchCommitListener = (snapshot: WorkbenchCommitSnapshot, meta: WorkbenchCommitMeta) => void
 
-export interface WorkbenchLayoutState {
+interface WorkbenchLayoutState {
   splitTree: SplitNode
   focusedLeafId: string
   pinned: string[]

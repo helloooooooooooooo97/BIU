@@ -1,7 +1,7 @@
 import { createExternalStore } from '@biu/biu-ui/external-store'
 
 /** 全局彩蛋：所有 session 的 mascot 一起跳舞。 */
-export const MASCOT_DANCE_DEFAULT_MS = 8000
+const MASCOT_DANCE_DEFAULT_MS = 8000
 
 export type MascotDanceShape = 'heart' | 'circle' | 'square' | 'row' | 'biu'
 
@@ -57,12 +57,4 @@ export function isMascotDancing(): boolean {
 
 export function subscribeMascotDance(fn: () => void): () => void {
   return danceStore.subscribe(fn)
-}
-
-export function useMascotDancing(): boolean {
-  return danceStore.useSnapshot((state) => state.until > Date.now())
-}
-
-export function useMascotDanceShape(): MascotDanceShape {
-  return danceStore.useSnapshot((state) => state.shape)
 }

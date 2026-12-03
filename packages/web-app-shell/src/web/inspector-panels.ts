@@ -1,6 +1,6 @@
 import type { InspectorCenterKind } from '@biu/web-session-view'
 
-export type InspectorPanelExtra = {
+type InspectorPanelExtra = {
   centerKinds?: unknown
   requiresSession?: unknown
   common?: unknown
@@ -72,11 +72,6 @@ export function inspectorTabCollectionPath(tabId: string) {
   return slot.startsWith('database:') ? slot.slice('database:'.length) : null
 }
 
-export function inspectorTabPluginId(tabId: string) {
-  const slot = slotTabId(tabId)
-  return slot.startsWith('plugin:') ? slot.slice('plugin:'.length) : null
-}
-
 const INSPECTOR_HOME_PATHS = [
   '/data',
   '/channels',
@@ -94,10 +89,10 @@ const INSPECTOR_HOME_PATHS = [
   '/trash',
 ] as const
 
-export type InspectorCollectionGroup = '总览' | '核心数据' | '公共数据' | '系统数据' | '扩展数据'
-export type InspectorCollectionGroupTone = 'overview' | 'core' | 'public' | 'system' | 'custom'
+type InspectorCollectionGroup = '总览' | '核心数据' | '公共数据' | '系统数据' | '扩展数据'
+type InspectorCollectionGroupTone = 'overview' | 'core' | 'public' | 'system' | 'custom'
 
-export type InspectorCollectionMeta = {
+type InspectorCollectionMeta = {
   path: string
   group: InspectorCollectionGroup
   groupTone: InspectorCollectionGroupTone

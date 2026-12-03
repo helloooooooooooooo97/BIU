@@ -1,7 +1,7 @@
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { createExternalStore } from '@biu/biu-ui/external-store'
 
-export type InspectorCaption = {
+type InspectorCaption = {
   label: string
   kind?: string
   mode?: string
@@ -56,14 +56,6 @@ export function subscribeInspectorCaptions(fn: () => void) {
 
 export function getInspectorCaptionVersion() {
   return captionsStore.getVersion()
-}
-
-export function getInspectorCaptionSnapshot(): ReadonlyMap<string, InspectorCaption> {
-  return captionsStore.getSnapshot()
-}
-
-export function useInspectorCaptions(): ReadonlyMap<string, InspectorCaption> {
-  return captionsStore.useSnapshot()
 }
 
 export function getInspectorCaption(id: string) {

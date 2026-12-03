@@ -260,8 +260,6 @@ export function watchRunningWindowPlugins() {
   }
 }
 
-export const watchRunningTabPlugins = watchRunningWindowPlugins
-
 export function watchInstalledPageBlocks() {
   void refreshInstalledPageBlocks()
   const offChange = onAppEvent('fsdb:change', (detail) => {

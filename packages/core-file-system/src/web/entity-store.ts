@@ -4,7 +4,7 @@ import { registerWorkspaceCache } from './workspace-client-store.ts'
 
 const MAX_ENTITIES = 2000
 
-export type EntityStoreState = {
+type EntityStoreState = {
   byPath: Record<string, DbRecord>
   order: string[]
 }
@@ -36,7 +36,7 @@ function shallowEqualRecord(a: DbRecord | undefined, b: DbRecord): boolean {
   return true
 }
 
-export const useEntityStore = create<EntityStoreState>(() => ({
+const useEntityStore = create<EntityStoreState>(() => ({
   byPath: {},
   order: [],
 }))
@@ -183,12 +183,6 @@ export function clearEntityStore() {
   const prev = useEntityStore.getState()
   if (!prev.order.length && !Object.keys(prev.byPath).length) return
   useEntityStore.setState({ byPath: {}, order: [] })
-}
-
-/** 细粒度单记录订阅：仅当该条记录发生实质字段变化时才触发对应组件重渲染。 */
-export function useEntity(path: string): DbRecord | undefined {
-  const key = normalizePath(path)
-  return useEntityStore((state) => (key ? state.byPath[key] : undefined))
 }
 
 /** 非 React 精确订阅：用于跨分屏面板 0ms 同步同一条记录的变更。 */

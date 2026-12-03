@@ -20,12 +20,12 @@ import {
 import { retainArchivedSchemaValue } from '../shared/tag-value-compat.ts'
 import { parsePageBanner, type PageBanner } from '../page-banner.ts'
 
-export const UPDATE_CONTENT_EXAMPLE =
+const UPDATE_CONTENT_EXAMPLE =
   'Example: { "path": "/pages/<id>", "fields": { "title": "...", "tag": { "values": { ... } } } }'
-export const CREATE_RECORDS_EXAMPLE =
+const CREATE_RECORDS_EXAMPLE =
   'Example: { "path": "/pages", "records": [{ "title": "...", "content": "..." }] }'
 
-export function coerceList(value: unknown) {
+function coerceList(value: unknown) {
   if (Array.isArray(value)) return value.map(String)
   if (typeof value === 'string') {
     const text = value.trim()
@@ -51,7 +51,7 @@ export function coerceList(value: unknown) {
   throw new Error('expected string list')
 }
 
-export function coerceUrl(value: unknown) {
+function coerceUrl(value: unknown) {
   const text = String(value ?? '').trim()
   if (!text) return ''
   const direct = asHttpHref(text)
@@ -136,7 +136,7 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
-export function findPackField(
+function findPackField(
   pack: CollectionSchemaPack | null | undefined,
   name: string,
 ): SchemaPackField | undefined {
@@ -149,7 +149,7 @@ export function findPackField(
   return undefined
 }
 
-export function packFieldKey(pack: CollectionSchemaPack | null | undefined, name: string) {
+function packFieldKey(pack: CollectionSchemaPack | null | undefined, name: string) {
   const want = String(name ?? '').trim()
   if (!pack || !want) return want
   for (const field of pack.fields) {
@@ -158,7 +158,7 @@ export function packFieldKey(pack: CollectionSchemaPack | null | undefined, name
   return want
 }
 
-export function tagBagValueEmpty(value: unknown) {
+function tagBagValueEmpty(value: unknown) {
   return value == null || (typeof value === 'string' && !value.trim())
 }
 
@@ -170,7 +170,7 @@ function describeReceivedValue(value: unknown): string {
   return `${typeof value} ${JSON.stringify(value)}`
 }
 
-export function coerceTagFieldValue(field: SchemaPackField, value: unknown): unknown {
+function coerceTagFieldValue(field: SchemaPackField, value: unknown): unknown {
   const label = String(field.label ?? field.key).trim() || field.key
   const kind = field.type
   if (kind === 'datetime') {
@@ -277,7 +277,7 @@ export function coerceTagFieldValue(field: SchemaPackField, value: unknown): unk
   return String(value ?? '')
 }
 
-export function remapTagBag(pack: CollectionSchemaPack | null | undefined, bag: Record<string, unknown>) {
+function remapTagBag(pack: CollectionSchemaPack | null | undefined, bag: Record<string, unknown>) {
   const out: Record<string, unknown> = {}
   const removed = new Set<string>()
   const liveFields = pack ? pack.fields.filter((field) => !field.deleted) : []
@@ -319,7 +319,7 @@ export function applyTagBagPatch(
   return next
 }
 
-export function pruneTagBags(
+function pruneTagBags(
   value: SchemaFieldValue,
   resolvePack: (idOrLabel: string) => CollectionSchemaPack | null,
 ) {
@@ -412,7 +412,7 @@ export function coerceTagPatch(
   return pruneTagBags(bindSchemaValue(tags, bags), resolvePack)
 }
 
-export function writableFieldKeys(schema: CollectionSchema) {
+function writableFieldKeys(schema: CollectionSchema) {
   return Object.entries(schema.fields)
     .filter(([, field]) => field.writable && !field.computed)
     .map(([key]) => key)

@@ -1,18 +1,5 @@
 const pins: { el: HTMLElement; top: number }[] = []
 
-function isYScroll(el: Element | null): el is HTMLElement {
-  if (!(el instanceof HTMLElement)) return false
-  const overflow = getComputedStyle(el).overflowY
-  return overflow === 'auto' || overflow === 'scroll'
-}
-
-export function nearestYScroll(el: Element | null) {
-  for (let node: Element | null = el instanceof HTMLElement ? el : el?.parentElement ?? null; node; node = node.parentElement) {
-    if (isYScroll(node)) return node
-  }
-  return null
-}
-
 export function capturePageScroll(from?: Element | null) {
   pins.length = 0
   const seen = new Set<HTMLElement>()

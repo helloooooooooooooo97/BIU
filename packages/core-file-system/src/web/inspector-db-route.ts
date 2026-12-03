@@ -1,7 +1,7 @@
 /** 检查器里每个数据库 Tab 有自己的路径，不改中间主界面。 */
 
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
-import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
+import { readStorageString } from '@biu/biu-ui/client-storage'
 import { registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { CONTENT_JUMP_EVENT, parseContentJump } from '@biu/type-file-system'
 import { parseAppPath } from '@biu/web-session-view'
@@ -213,7 +213,7 @@ export function isInspectorPaneAbandoned(paneId: string) {
   return abandonedPanes.has(paneId)
 }
 
-export function inspectorCollectionTabId(collection: string) {
+function inspectorCollectionTabId(collection: string) {
   return `database:${collection}`
 }
 
@@ -242,24 +242,6 @@ function paneWithPageKey(href: string) {
   return undefined
 }
 
-function pickCanonicalPane(ids: string[], prefer?: string) {
-  if (prefer && ids.includes(prefer)) return prefer
-  const base = ids.find((id) => !id.includes('::'))
-  if (base) return base
-  return ids.slice().sort()[0]!
-}
-
-function emitInspectorPanesClosed(ids: string[]) {
-  for (const id of ids) {
-    emitAppEvent(INSPECTOR_PANE_CLOSED_EVENT, id)
-  }
-}
-
-/** 工作台不去重，保留兼容导出。 */
-export function mergeDuplicateInspectorPanes(_prefer?: string): string[] {
-  return []
-}
-
 function inspectorPathIsRecord(href: string) {
   return inspectorPageKey(href).includes('/record/')
 }
@@ -269,9 +251,9 @@ export function reuseInspectorOfferPane(_tabId: string, _opened: string[]): stri
   return undefined
 }
 
-export type InspectorSplitSide = 'right' | 'left' | 'down' | 'up'
+type InspectorSplitSide = 'right' | 'left' | 'down' | 'up'
 
-export type ShowInInspectorOptions = {
+type ShowInInspectorOptions = {
   unique?: boolean
   newTab?: boolean
   split?: InspectorSplitSide

@@ -23,8 +23,8 @@ const HIT = new Set([
 const SHORT_LABEL_TAGS = new Set(['DIV', 'SPAN', 'H1', 'H2', 'H3', 'H4', 'P', 'BUTTON', 'A'])
 const MAX_LABEL_LEN = 80
 
-export const SANDBOX_PICK_KIND = 'sandbox'
-export const SANDBOX_PICK_MARK = 'data-sandbox-pick'
+const SANDBOX_PICK_KIND = 'sandbox'
+const SANDBOX_PICK_MARK = 'data-sandbox-pick'
 
 const stampedByRoot = new WeakMap<HTMLElement, Set<HTMLElement>>()
 
@@ -69,19 +69,6 @@ export function sandboxBlockKey(host: Element | null, source: string) {
   const blocks = scope?.querySelectorAll('[data-page-block="sandbox"]')
   const index = host && blocks ? [...blocks].indexOf(host as Element) : 0
   return `${Math.max(0, index)}-${hashText(source)}`
-}
-
-export function clearSandboxPickSurfaces(root: ParentNode) {
-  if (root instanceof HTMLElement) {
-    const prev = stampedByRoot.get(root)
-    if (prev) {
-      for (const el of prev) clearElementAttrs(el)
-      stampedByRoot.delete(root)
-    }
-  }
-  const nodes = 'querySelectorAll' in root ? [...root.querySelectorAll(`[${SANDBOX_PICK_MARK}]`)] : []
-  if (root instanceof Element && root.hasAttribute(SANDBOX_PICK_MARK)) nodes.push(root)
-  for (const el of nodes) clearElementAttrs(el)
 }
 
 export function stampSandboxPickSurfaces(root: HTMLElement, blockKey: string, opts?: { includeRoot?: boolean; plugin?: string }) {

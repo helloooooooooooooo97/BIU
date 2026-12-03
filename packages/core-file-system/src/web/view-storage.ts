@@ -94,7 +94,7 @@ export function defaultSeedViewId(collectionPath: string): string {
 // 单一权威 ViewStore：serverViews（服务端权威快照） + pendingOps（本端在途增量）
 // ---------------------------------------------------------------------------
 
-export type PendingViewOp = {
+type PendingViewOp = {
   opId: number
   workspaceGen: number
   upsert?: SavedViewFieldPatch[]
@@ -342,9 +342,9 @@ async function fetchSavedViewNow(collectionPath: string, viewId: string): Promis
   return listed ? normalizeSavedView(listed) : null
 }
 
-export type SavedViewsPatch = { upsert?: SavedViewFieldPatch[]; remove?: string[] }
+type SavedViewsPatch = { upsert?: SavedViewFieldPatch[]; remove?: string[] }
 
-export function viewPatchKey(view: SavedView) {
+function viewPatchKey(view: SavedView) {
   return JSON.stringify(normalizeSavedView(view))
 }
 
@@ -361,9 +361,9 @@ function patchWirePayload(patch: SavedViewFieldPatch) {
   return out
 }
 
-export type SavedViewsWriteResult = 'skipped' | 'ok' | 'failed'
+type SavedViewsWriteResult = 'skipped' | 'ok' | 'failed'
 
-export type SavedViewsMutationOutcome = {
+type SavedViewsMutationOutcome = {
   status: SavedViewsWriteResult
   views?: SavedView[]
   error?: string
@@ -637,11 +637,11 @@ export function upsertSavedView(collectionPath: string, view: SavedView) {
   emitViewsStoreChange()
 }
 
-export function localColumnWidthsKey(collectionPath: string, viewId: string) {
+function localColumnWidthsKey(collectionPath: string, viewId: string) {
   return `fsdb.columnWidths:${workspaceStoragePrefix()}${collectionPath}:${viewId}`
 }
 
-export function loadLocalColumnWidths(collectionPath: string, viewId: string): Record<string, number> {
+function loadLocalColumnWidths(collectionPath: string, viewId: string): Record<string, number> {
   if (!collectionPath || !viewId) return {}
   try {
     const raw = readStorageString(localColumnWidthsKey(collectionPath, viewId))
