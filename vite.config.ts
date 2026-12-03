@@ -87,7 +87,26 @@ export default defineConfig({
           }
           if (id.includes('node_modules/@floating-ui/')) return 'floating-ui'
           if (id.includes('node_modules/@heroicons/react')) return 'heroicons'
-          if (id.includes('node_modules/@tiptap') || id.includes('node_modules/prosemirror')) return 'tiptap'
+          // Document-editor-only Tiptap extensions (table, markdown+marked, code-block-lowlight,
+          // highlight, text-style, bubble/floating menus, math) split out so chat composers
+          // only load lean `tiptap-core` without statically pulling `tiptap-editor-ext` or `hljs-core`.
+          if (
+            id.includes('node_modules/@tiptap/extension-table') ||
+            id.includes('node_modules/@tiptap/pm/dist/tables') ||
+            id.includes('node_modules/@tiptap/pm/tables') ||
+            id.includes('node_modules/prosemirror-tables') ||
+            id.includes('node_modules/@tiptap/markdown') ||
+            id.includes('node_modules/@tiptap/extension-code-block-lowlight') ||
+            id.includes('node_modules/@tiptap/extension-highlight') ||
+            id.includes('node_modules/@tiptap/extension-text-style') ||
+            id.includes('node_modules/@tiptap/extension-bubble-menu') ||
+            id.includes('node_modules/@tiptap/extension-floating-menu') ||
+            id.includes('node_modules/@tiptap/react/dist/menus') ||
+            id.includes('node_modules/@tiptap/extension-mathematics')
+          ) {
+            return 'tiptap-editor-ext'
+          }
+          if (id.includes('node_modules/@tiptap') || id.includes('node_modules/prosemirror')) return 'tiptap-core'
           if (id.includes('node_modules/katex')) return 'katex'
           if (id.includes('highlight.js/lib/core') || id.includes('highlight.js/es/core')) return 'hljs-core'
           if (id.includes('node_modules/lowlight') || id.includes('node_modules/highlight.js')) return 'highlight'

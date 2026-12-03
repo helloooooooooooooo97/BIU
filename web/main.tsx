@@ -4,21 +4,45 @@ import './style.css'
 import { installGlobalWorkspaceTransport, syncWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
 import { isChunkLoadError, reloadForChunkError } from '@biu/biu-ui/render-boundary'
 import { markPerfEnd, markPerfStart, startPerfRum } from '@biu/biu-ui/perf-rum'
+import { readStorageString } from '@biu/biu-ui/client-storage'
 import { applyStoredTheme } from '@biu/web-app-shell/theme'
 import { parseSharePath } from '../packages/core-file-system/src/share-snapshot.ts'
-import { applyPagePrefs } from '../packages/core-file-system/src/web/page-width.ts'
-import { seedHomeSessionFetches } from '../packages/web-session-view/src/web/sessions-list.ts'
-import { seedChannelFetches } from '../packages/core-chat/src/web/channel-store.ts'
+import { DEFAULT_PAGE_PREFS, parsePagePrefs } from '../packages/core-file-system/src/shared/page-prefs.ts'
+import { seedHomeSessionFetches } from '../packages/web-session-view/src/web/session-seed.ts'
+import { seedChannelFetches } from '../packages/core-chat/src/web/channel-seed.ts'
 import { webRuntimeLoaders } from 'virtual:cordis-web-runtime'
 
 function isShareHref(pathname = window.location.pathname) {
   return Boolean(parseSharePath(pathname))
 }
 
+function applyCachedPagePrefs() {
+  if (typeof document === 'undefined') return
+  let next = { ...DEFAULT_PAGE_PREFS }
+  try {
+    const raw = readStorageString('fsdb.pagePrefs', { scope: 'workspace' }) ?? readStorageString('fsdb.pagePrefs')
+    if (raw) {
+      next = parsePagePrefs(JSON.parse(raw) as unknown)
+    } else {
+      const legacy = readStorageString('fsdb.pageWidth', { scope: 'workspace' }) ?? readStorageString('fsdb.pageWidth')
+      next = { ...DEFAULT_PAGE_PREFS, wide: legacy === 'full' }
+    }
+  } catch {
+    next = { ...DEFAULT_PAGE_PREFS }
+  }
+  const root = document.documentElement
+  root.dataset.widePage = next.wide ? '1' : '0'
+  root.dataset.outlineExpand = '1'
+  root.dataset.outlinePin = next.outlinePin ? '1' : '0'
+  root.dataset.navPin = next.navPin ? '1' : '0'
+  root.dataset.bodySize = next.bodySize
+  root.dataset.bodyGap = next.bodyGap
+}
+
 startPerfRum()
 markPerfStart('cold-boot')
 applyStoredTheme()
-applyPagePrefs()
+applyCachedPagePrefs()
 if (typeof window !== 'undefined') {
   window.addEventListener('vite:preloadError', (event) => {
     event.preventDefault()
