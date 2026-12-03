@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { dataHome } from '@biu/host-plugin-loader/data-dir'
 import { searchCuratedPhotoPresets, type BannerPreset } from '../banner-presets.ts'
@@ -69,12 +69,11 @@ function defaultCacheFilePath(): string | null {
   }
 }
 
-function hydrateDiskCache(filePath: string | null, now: number) {
+async function hydrateDiskCache(filePath: string | null, now: number) {
   if (!filePath || diskCacheLoadedPath === filePath) return
   diskCacheLoadedPath = filePath
   try {
-    if (!existsSync(filePath)) return
-    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Record<string, CacheEntry>
+    const parsed = JSON.parse(await readFile(filePath, 'utf8')) as Record<string, CacheEntry>
     if (!parsed || typeof parsed !== 'object') return
     for (const [key, entry] of Object.entries(parsed)) {
       if (!entry || typeof entry.expiresAt !== 'number' || entry.expiresAt <= now) continue
@@ -82,11 +81,11 @@ function hydrateDiskCache(filePath: string | null, now: number) {
       searchCache.set(key, entry)
     }
   } catch {
-    /* ignore malformed cache file */
+    /* ignore missing or malformed cache file */
   }
 }
 
-function persistDiskCache(filePath: string | null, now: number) {
+async function persistDiskCache(filePath: string | null, now: number) {
   if (!filePath) return
   try {
     const out: Record<string, CacheEntry> = {}
@@ -95,10 +94,10 @@ function persistDiskCache(filePath: string | null, now: number) {
         out[key] = entry
       }
     }
-    mkdirSync(dirname(filePath), { recursive: true })
-    const tmp = `${filePath}.${process.pid}.tmp`
-    writeFileSync(tmp, JSON.stringify(out), 'utf8')
-    renameSync(tmp, filePath)
+    await mkdir(dirname(filePath), { recursive: true })
+    const tmp = `${filePath}.${process.pid}.${now}.tmp`
+    await writeFile(tmp, JSON.stringify(out), 'utf8')
+    await rename(tmp, filePath)
   } catch {
     /* ignore disk cache persistence failure */
   }
@@ -399,7 +398,7 @@ export async function searchPublicBannerPhotos(
   const cacheKey = query.toLowerCase()
   const now = Date.now()
   if (!options.skipCache) {
-    hydrateDiskCache(cacheFile, now)
+    await hydrateDiskCache(cacheFile, now)
     const hit = searchCache.get(cacheKey)
     if (hit && hit.expiresAt > now) return hit.value
   }
@@ -456,7 +455,7 @@ export async function searchPublicBannerPhotos(
       if (oldest !== undefined) searchCache.delete(oldest)
     }
     searchCache.set(cacheKey, { expiresAt: now + CACHE_TTL_MS, value: response })
-    persistDiskCache(cacheFile, now)
+    await persistDiskCache(cacheFile, now)
   }
   return response
 }

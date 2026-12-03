@@ -1,0 +1,1202 @@
+import {
+  currentAccountId,
+  currentRequestWorkspaceId,
+  deleteEditorContent,
+  readEditorContent,
+} from '@biu/host-plugin-loader/data-dir'
+import { getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-plugin-loader/runtime'
+import type { AccountService } from '@biu/host-account'
+import type { Action as PermissionAction, AuthorizationService } from '@biu/host-account/authorization'
+import type { Context } from 'cordis'
+import {
+  emptySchemaValue,
+  hasCollectionDeleteQuery,
+  isAssignableRecordId,
+  normalizeSchemaValue,
+  sanitizeTagValuesPatch,
+  type CollectionListQuery,
+  type CollectionSpec,
+  type DbRecord,
+  type FsdbRecordDelta,
+  type ListPage,
+  type PersonValue,
+} from '@biu/type-file-system'
+import type { PageBanner } from '../page-banner.ts'
+import {
+  AGENTS_COLLECTION_PATH,
+  COMMENTS_COLLECTION_PATH,
+  DATA_COLLECTION_PATH,
+  PAGES_COLLECTION_PATH,
+  PLUGINS_COLLECTION_PATH,
+  SKILLS_COLLECTION_PATH,
+  MCP_COLLECTION_PATH,
+  TAGS_COLLECTION_PATH,
+  TRASH_COLLECTION_PATH,
+  VIEWS_COLLECTION_PATH,
+  WORKSPACE_MEMBERS_COLLECTION_PATH,
+  isPersonalOnlyCollection,
+  normalizeCollectionPath,
+  splitResourcePath,
+} from '../paths.ts'
+import { matchActionWhen } from '../shared/fields.ts'
+import {
+  type DatabaseAccessPolicy,
+  isBuiltinPluginRecord,
+  isBuiltinPluginRow,
+  isRecordInWorkspace,
+} from './access-policy.ts'
+import { overviewRecord } from './data-collection.ts'
+import type { DatabaseContentRevisions } from './db-content-revisions.ts'
+import type { DatabaseQueryEngine } from './db-query-engine.ts'
+import {
+  HARD_DELETE_PATHS,
+  collectCascadeDescendants,
+  isEditorContentSpec,
+  rowIdOfView,
+  schemaFor,
+  splitPath,
+  viewRowKeys,
+  withoutContent,
+} from './db-query-helpers.ts'
+import type { PageRevisionStore } from './page-revisions-store.ts'
+import {
+  assertSameTableLinks,
+  coerce,
+  coerceTagPatch,
+  isPlainObject,
+  parseContent,
+  parseRecords,
+  pickWritablePatch,
+  takeBannerPatch,
+  takeRequestedRecordId,
+  unusedRecordId,
+} from './schema-coerce.ts'
+import type { SharesStore } from './shares-store.ts'
+import { parseStampRecordId } from './tags-collection.ts'
+import type { TagStore } from './tags-store.ts'
+
+export type DatabaseMutationHost = {
+  ctx: Context
+  tags: TagStore
+  shares: SharesStore
+  revisions: PageRevisionStore
+  access: DatabaseAccessPolicy
+  query: DatabaseQueryEngine
+  contentService: DatabaseContentRevisions
+  getViewCatalog: () => { remove?(id: string, accountId?: string): unknown } | undefined
+  getRecycleAssets: () => (() => void) | undefined
+  collection: (pathOrId: string) => CollectionSpec | undefined
+  collections: () => Iterable<CollectionSpec>
+  collabStore: () => AccountService['store'] | undefined
+  authorization: () => AuthorizationService | undefined
+  deviceWorkspace: () => boolean
+  markDeviceRecord: (collection: string, id: string) => void
+  rememberScope: (collection: string, recordId: string, scope: 'personal' | 'workspace' | 'shared') => void
+  markPublicView: (collection: string, recordId: string) => void
+  attachWorkspaceRecord: (
+    collection: string,
+    recordId: string,
+    policy?: {
+      accessMode?: 'inherit' | 'private' | 'members'
+      memberDefaultRole?: 'viewer' | 'editor'
+      parentCollection?: string
+      parentRecordId?: string
+    },
+  ) => void
+  stampPluginCreateScope: (recordId: string, args?: Record<string, unknown>) => void
+  rewriteOverviewRecordPath: (path: string) => string
+  requirePath: (path: string, action: PermissionAction) => Promise<void>
+  visibleRecords: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
+    collection: string,
+    rows: T[],
+    action?: PermissionAction,
+  ) => T[]
+  assertLiveRecord: (spec: CollectionSpec, id: string, action?: PermissionAction, record?: { id?: unknown }) => void
+  collectionCanUpdate: (spec: CollectionSpec) => boolean
+  decorateRecord: (spec: CollectionSpec, row: DbRecord) => DbRecord
+  withBanner: (spec: CollectionSpec, row: DbRecord) => DbRecord
+  stampActor: (collection: string, recordId: string) => Promise<void>
+  persistRecordTag: (spec: CollectionSpec, recordId: string, tag: unknown, record: DbRecord) => unknown
+  indexTagRecord: (spec: CollectionSpec, record: DbRecord) => void
+  refreshContentRefs: (spec: CollectionSpec, record: DbRecord, refreshBody?: boolean) => void
+  disposeSessionAgents: (ids: string[]) => void
+  notifyContent: (path: string) => void
+  notifyViewCatalog: (path?: string) => void
+  deltaBroadcastVisibility: (collectionPath: string, recordId: string, row?: DbRecord) => 'workspace' | 'private' | 'fallback'
+  bump: (path?: string, delta?: FsdbRecordDelta, opts?: { privateDelta?: boolean }) => void
+  withBatchBump: <T>(run: () => Promise<T>) => Promise<T>
+  list: (path: string, filter?: Record<string, unknown>, page?: ListPage) => ReturnType<DatabaseQueryEngine['list']>
+  logMemberActivity: (input: {
+    action: string
+    collection: string
+    recordId?: string
+    recordTitle?: string
+    detail?: string
+  }) => void
+}
+
+export class DatabaseMutationEngine {
+  constructor(private readonly host: DatabaseMutationHost) {}
+
+  private notifyContent(path: string) {
+    this.host.notifyContent(path)
+  }
+
+  private notifyViewCatalog(path?: string) {
+    this.host.notifyViewCatalog(path)
+  }
+
+  /** 当前账号能读到的记录，带上正文与创建人/编辑人/分享范围等元数据，给本机和集中部署对拷。 */
+  async syncedRecords() {
+    const out: Array<{ path: string; records: DbRecord[] }> = []
+    for (const spec of this.host.collections()) {
+      if (!spec.list || !spec.get || spec.path === '/views') continue
+      try {
+        const listed = await this.host.list(spec.path)
+        if (listed.kind !== 'collection') continue
+        const records: DbRecord[] = []
+        for (const item of listed.items) {
+          const full = await spec.get(String(item.id))
+          records.push(full ? ({ ...item, ...(full as DbRecord) } as DbRecord) : item)
+        }
+        out.push({ path: spec.path, records })
+      } catch {
+        /* 这张表读不了就跳过，不挡住别的表 */
+      }
+    }
+    return out
+  }
+
+  /** 按 id 写入。cache/云端权威拉取传 force=true，同步正文、创建人/编辑人/标签/分享范围。 */
+  async applySynced(path: string, records: DbRecord[], options?: { force?: boolean }): Promise<boolean> {
+    const spec = this.host.collection(path)
+    if (!spec?.get || !spec.create || !spec.update) return false
+    const force = options?.force === true
+    let changed = false
+    for (const record of records) {
+      const id = String(record?.id ?? '')
+      if (!id) continue
+      try {
+        const existing = (await spec.get(id)) as DbRecord | null
+        const incomingAt = Number(record.updatedAt) || 0
+        const existingAt = Number(existing?.updatedAt) || 0
+        if (!force && existing && existingAt >= incomingAt) continue
+        if (!existing) {
+          await spec.create([{ ...record, id }])
+          changed = true
+        } else if (!force || JSON.stringify(existing) !== JSON.stringify({ ...existing, ...record })) {
+          await spec.update(id, record)
+          changed = true
+        }
+        // 同步创建人、编辑人、图标、标签等记录元数据
+        const rec = record as Record<string, unknown>
+        const metaPatch: {
+          emoji?: string
+          tags?: string[]
+          createdBy?: PersonValue | null
+          updatedBy?: PersonValue[] | PersonValue | null
+        } = {}
+        if (typeof rec.emoji === 'string') metaPatch.emoji = rec.emoji
+        if (Array.isArray(rec.tag)) metaPatch.tags = rec.tag.map((item) => String(item).trim()).filter(Boolean)
+        if (rec.createdBy && typeof rec.createdBy === 'object') metaPatch.createdBy = rec.createdBy as PersonValue
+        if (Array.isArray(rec.updatedBy)) metaPatch.updatedBy = rec.updatedBy as PersonValue[]
+        else if (rec.updatedBy && typeof rec.updatedBy === 'object') metaPatch.updatedBy = [rec.updatedBy as PersonValue]
+        if (Object.keys(metaPatch).length) {
+          const prevMeta = this.host.tags.recordMeta(spec.path, id)
+          this.host.tags.writeRecordMeta(spec.path, id, metaPatch)
+          const nextMeta = this.host.tags.recordMeta(spec.path, id)
+          if (JSON.stringify(prevMeta) !== JSON.stringify(nextMeta)) changed = true
+        }
+        // 同步分享范围（personal / workspace / shared）
+        const shareScope = String(rec.shareScope ?? '').trim()
+        if (shareScope === 'shared') {
+          this.host.markPublicView(spec.path, id)
+        } else if (shareScope === 'workspace' || shareScope === 'personal') {
+          this.host.rememberScope(spec.path, id, shareScope)
+        }
+      } catch (error) {
+        console.warn('[replica] skip', path, id, error)
+      }
+    }
+    return changed
+  }
+
+  async batchUpdate(
+    collectionPath: string,
+    options: {
+      ids?: string[]
+      viewId?: string
+      filter?: Record<string, unknown>
+      q?: string
+      fields?: Record<string, unknown>
+      updates?: Array<{ id: string; fields: Record<string, unknown> }>
+      dryRun?: boolean
+      maxRecords?: number
+    },
+  ) {
+    const parts = splitPath(collectionPath)
+    if (parts.length !== 1) throw new Error(`batchUpdate requires a collection path like /pages, got: ${collectionPath}`)
+    const colPath = `/${parts[0]}`
+    const spec = this.host.collection(colPath)
+    if (!spec) throw new Error(`unknown collection: ${colPath}`)
+
+    const maxRecords = Math.max(1, Math.min(500, Math.floor(Number(options.maxRecords) || 200)))
+    const dryRun = options.dryRun === true
+
+    const hasUpdates = Array.isArray(options.updates) && options.updates.length > 0
+    const hasFields = Boolean(options.fields && typeof options.fields === 'object' && !Array.isArray(options.fields) && Object.keys(options.fields).length > 0)
+    if (!hasUpdates && !hasFields) {
+      throw new Error('batchUpdate requires non-empty fields or updates')
+    }
+
+    let targets: Array<{ id: string; fields: Record<string, unknown> }> = []
+    let matched = 0
+
+    if (hasUpdates) {
+      const list = options.updates!.slice(0, maxRecords)
+      matched = options.updates!.length
+      for (const item of list) {
+        const id = String(item?.id ?? '').trim()
+        if (!id) throw new Error('each item in updates must include a non-empty id')
+        if (!item.fields || typeof item.fields !== 'object' || Array.isArray(item.fields) || !Object.keys(item.fields).length) {
+          throw new Error(`updates item ${id} must include non-empty fields`)
+        }
+        targets.push({ id, fields: item.fields })
+      }
+    } else {
+      const explicitIds = Array.isArray(options.ids)
+        ? [...new Set(options.ids.map((item) => String(item ?? '').trim()).filter(Boolean))]
+        : []
+      const hasView = typeof options.viewId === 'string' && options.viewId.trim().length > 0
+      const hasFilter = Boolean(options.filter && Object.keys(options.filter).length > 0)
+      const hasQ = typeof options.q === 'string' && options.q.trim().length > 0
+
+      if (!explicitIds.length && !hasView && !hasFilter && !hasQ) {
+        throw new Error('batchUpdate requires at least one selector: view_id, ids, filter, or q')
+      }
+
+      if (explicitIds.length) {
+        matched = explicitIds.length
+        targets = explicitIds.slice(0, maxRecords).map((id) => ({ id, fields: options.fields! }))
+      } else {
+        const viewResolved = hasView ? this.host.query.resolveViewFilter(colPath, options.viewId!) : null
+        const mergedFilter: Record<string, unknown> = {
+          ...(viewResolved?.filter ?? {}),
+          ...(options.filter ?? {}),
+        }
+        const q = hasQ ? options.q!.trim() : (viewResolved?.q ?? '')
+        const listed = (await this.host.list(
+          colPath,
+          Object.keys(mergedFilter).length ? mergedFilter : undefined,
+          { q, limit: maxRecords, offset: 0, columns: ['id'] },
+        )) as { total?: number; items?: Array<{ id?: unknown }> }
+        const foundIds = (listed.items ?? []).map((item) => String(item?.id ?? '').trim()).filter(Boolean)
+        matched = typeof listed.total === 'number' ? listed.total : foundIds.length
+        targets = foundIds.map((id) => ({ id, fields: options.fields! }))
+      }
+    }
+
+    if (dryRun) {
+      return {
+        ok: true,
+        kind: 'batch_updated' as const,
+        path: colPath,
+        dryRun: true,
+        matched,
+        targetCount: targets.length,
+        truncated: matched > targets.length,
+        sampleIds: targets.slice(0, 10).map((item) => item.id),
+      }
+    }
+
+    const updatedIds: string[] = []
+    const failed: Array<{ id: string; error: string }> = []
+    await this.host.withBatchBump(async () => {
+      for (const target of targets) {
+        try {
+          await this.update(`${colPath}/${target.id}`, structuredClone(target.fields))
+          updatedIds.push(target.id)
+        } catch (error) {
+          failed.push({ id: target.id, error: error instanceof Error ? error.message : String(error) })
+        }
+      }
+    })
+    if (updatedIds.length > 0) this.host.bump(colPath)
+
+    return {
+      ok: failed.length === 0,
+      kind: 'batch_updated' as const,
+      path: colPath,
+      matched,
+      updated: updatedIds.length,
+      truncated: matched > targets.length,
+      ids: updatedIds,
+      ...(failed.length ? { failed } : {}),
+    }
+  }
+
+  async update(path: string, content: unknown): Promise<{ kind: 'record'; path: string; value: DbRecord }> {
+    const parts = splitPath(path)
+    if (parts.length === 2 && parts[0] === 'data') {
+      const stamp = parseStampRecordId(parts[1]!)
+      if (stamp && stamp.collection !== DATA_COLLECTION_PATH) {
+        const written = await this.update(`${stamp.collection}/${stamp.recordId}`, content)
+        if (written.kind !== 'record') return written
+        const source = this.host.collection(stamp.collection)
+        return {
+          ...written,
+          path: `${DATA_COLLECTION_PATH}/${parts[1]}`,
+          value: source
+            ? overviewRecord(source, written.value as DbRecord)
+            : { ...(written.value as DbRecord), id: parts[1]! },
+        }
+      }
+    }
+    if (parts.length !== 2) throw new Error(`cannot update: ${normalizeCollectionPath(path)}`)
+    const spec = this.host.collection(`/${parts[0]}`)
+    if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
+    const schema = schemaFor(spec)
+    const raw = parseContent(content)
+    const current = await spec.get(parts[1]!)
+    if (!current) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
+    const rawKeys = Object.keys(raw)
+    const personalEnableOnly =
+      (spec.path === SKILLS_COLLECTION_PATH || spec.path === MCP_COLLECTION_PATH) &&
+      rawKeys.length > 0 &&
+      rawKeys.every((key) => key === 'enabled')
+    this.host.assertLiveRecord(spec, current.id, personalEnableOnly ? 'resource:read' : 'resource:update', current)
+    const bannerPatch = takeBannerPatch(raw)
+    if ('tag' in raw && schema.fields.tag) {
+      if (!schema.fields.tag.writable || schema.fields.tag.computed) throw new Error(`field not writable: tag`)
+      raw.tag = coerceTagPatch(
+        raw.tag,
+        normalizeSchemaValue(this.host.tags.recordTag(spec.path, current.id) ?? this.host.decorateRecord(spec, current).tag),
+        (tagId) => this.host.tags.get(tagId),
+      )
+    }
+    if (!this.host.collectionCanUpdate(spec)) {
+      const keys = Object.keys(raw)
+      const overlayKeys = new Set(['tag', 'emoji', 'sortOrder'])
+      if ((keys.length && keys.some((key) => !overlayKeys.has(key))) || (!keys.length && !bannerPatch.present)) {
+        throw new Error(`collection cannot update: ${spec.path}`)
+      }
+      let next: DbRecord = { ...this.host.decorateRecord(spec, current) }
+      if ('tag' in raw) {
+        if (!schema.fields.tag?.writable || schema.fields.tag.computed) {
+          throw new Error(`field not writable: tag`)
+        }
+        const nextSchema = coerce(schema.fields.tag, raw.tag)
+        next = { ...next, tag: this.host.persistRecordTag(spec, current.id, nextSchema, next) }
+      }
+      if ('emoji' in raw) {
+        if (!schema.fields.emoji?.writable || schema.fields.emoji.computed) {
+          throw new Error(`field not writable: emoji`)
+        }
+        const meta = this.host.tags.writeRecordMeta(spec.path, current.id, {
+          emoji: String(coerce(schema.fields.emoji!, raw.emoji) ?? ''),
+        })
+        next = {
+          ...next,
+          ...(meta.emoji !== null ? { emoji: meta.emoji } : {}),
+        }
+      }
+      if ('sortOrder' in raw) {
+        if (!schema.fields.sortOrder?.writable || schema.fields.sortOrder.computed) {
+          throw new Error(`field not writable: sortOrder`)
+        }
+        const meta = this.host.tags.writeRecordMeta(spec.path, current.id, {
+          sortOrder: String(coerce(schema.fields.sortOrder!, raw.sortOrder) ?? ''),
+        })
+        next = {
+          ...next,
+          ...(meta.sortOrder !== null ? { sortOrder: meta.sortOrder } : {}),
+        }
+      }
+      if (bannerPatch.present) {
+        this.host.tags.writeRecordBanner(spec.path, current.id, bannerPatch.value)
+        next = this.host.withBanner(spec, next)
+        this.notifyContent(`${spec.path}/${current.id}`)
+      }
+      this.host.refreshContentRefs(spec, next)
+      await this.host.stampActor(spec.path, current.id)
+      const fastAfterPatch: Record<string, unknown> = {}
+      for (const key of Object.keys(raw)) fastAfterPatch[key] = next[key] ?? null
+      if (next.updatedAt !== undefined) fastAfterPatch.updatedAt = next.updatedAt
+      const fastVis = this.host.deltaBroadcastVisibility(spec.path, current.id, next)
+      if (fastVis !== 'fallback') {
+        this.host.bump(
+          spec.path,
+          { op: 'update', collection: spec.path, recordId: current.id, patch: fastAfterPatch, rev: Date.now() },
+          { privateDelta: fastVis === 'private' },
+        )
+      } else {
+        this.host.bump(spec.path)
+      }
+      const beforeRow = this.host.decorateRecord(spec, current)
+      const beforeSnap: Record<string, unknown> = {}
+      const afterSnap: Record<string, unknown> = {}
+      for (const key of Object.keys(raw)) {
+        beforeSnap[key] = beforeRow[key] ?? null
+        afterSnap[key] = next[key] ?? null
+      }
+      const title = String(next.title ?? next.name ?? current.id).trim() || current.id
+      if (Object.keys(beforeSnap).length) {
+        await this.host.ctx.get('contentTurns')?.recordUpdate(`${spec.path}/${current.id}`, title, beforeSnap, afterSnap)
+      }
+      return {
+        kind: 'record' as const,
+        path: `${spec.path}/${current.id}`,
+        value: withoutContent(spec, this.host.withBanner(spec, next)),
+      }
+    }
+    const patch = pickWritablePatch(schema, raw)
+    await assertSameTableLinks(spec, patch, parts[1])
+    const authorization = this.host.authorization()
+    const actor = authorization?.currentActor()
+    const parentField = spec.schema.parentField
+    const moving = Boolean(parentField && parentField in patch && authorization && actor)
+    const parentRecordId = moving ? String(patch[parentField!] ?? '').trim() : ''
+    const resource = actor
+      ? { type: 'record' as const, workspaceId: actor.workspaceId, collection: spec.path, recordId: current.id }
+      : null
+    const parent = actor && parentRecordId
+      ? { type: 'record' as const, workspaceId: actor.workspaceId, collection: spec.path, recordId: parentRecordId }
+      : null
+    if (moving && resource) authorization!.validateMove(actor!, resource, parent)
+    const beforePageFields = spec.path === PAGES_COLLECTION_PATH ? this.host.contentService.snapshotPageFields(spec, current) : null
+    let record = Object.keys(patch).length && spec.update ? await spec.update(parts[1]!, patch) : current
+    if (moving && resource) authorization!.move(actor!, resource, parent)
+    const viewOnly =
+      !bannerPatch.present &&
+      Object.keys(patch).length > 0 &&
+      Object.keys(patch).every((key) => ['views', 'propViews', 'layouts'].includes(key))
+    const skipSharedMeta = viewOnly || personalEnableOnly
+    if (!skipSharedMeta) await this.host.stampActor(spec.path, record.id)
+    if ('emoji' in patch) {
+      const meta = this.host.tags.writeRecordMeta(spec.path, record.id, {
+        emoji: String(patch.emoji ?? ''),
+      })
+      record = {
+        ...record,
+        ...(meta.emoji !== null ? { emoji: meta.emoji } : {}),
+      }
+    }
+    if ('sortOrder' in patch) {
+      const meta = this.host.tags.writeRecordMeta(spec.path, record.id, {
+        sortOrder: String(patch.sortOrder ?? ''),
+      })
+      record = {
+        ...record,
+        ...(meta.sortOrder !== null ? { sortOrder: meta.sortOrder } : {}),
+      }
+    }
+    if (schema.fields.tag && 'tag' in patch) {
+      record = { ...record, tag: this.host.persistRecordTag(spec, record.id, patch.tag, record) }
+    }
+    if (bannerPatch.present) {
+      this.host.tags.writeRecordBanner(spec.path, record.id, bannerPatch.value)
+      this.notifyContent(`${spec.path}/${record.id}`)
+    }
+    if (!skipSharedMeta) this.host.indexTagRecord(spec, this.host.decorateRecord(spec, record))
+    this.host.refreshContentRefs(spec, this.host.withBanner(spec, record), !skipSharedMeta)
+    if (viewOnly) this.notifyViewCatalog(`${spec.path}/${record.id}`)
+    else {
+      const deltaPatch: Record<string, unknown> = {}
+      for (const key of Object.keys(patch)) deltaPatch[key] = record[key] ?? null
+      if (record.updatedAt !== undefined) deltaPatch.updatedAt = record.updatedAt
+      const vis = !moving && !personalEnableOnly ? this.host.deltaBroadcastVisibility(spec.path, record.id, record) : 'fallback'
+      if (vis !== 'fallback' && Object.keys(deltaPatch).length > 0) {
+        this.host.bump(
+          spec.path,
+          { op: 'update', collection: spec.path, recordId: record.id, patch: deltaPatch, rev: Date.now() },
+          { privateDelta: vis === 'private' },
+        )
+      } else {
+        this.host.bump(spec.path)
+      }
+    }
+    const beforeSnap: Record<string, unknown> = {}
+    const afterSnap: Record<string, unknown> = {}
+    for (const key of Object.keys(patch)) {
+      beforeSnap[key] = current[key] ?? null
+      afterSnap[key] = record[key] ?? null
+    }
+    const title = String(record.title ?? record.name ?? record.id).trim() || record.id
+    if (!skipSharedMeta && Object.keys(patch).length) {
+      await this.host.ctx.get('contentTurns')?.recordUpdate(`${spec.path}/${record.id}`, title, beforeSnap, afterSnap)
+      this.host.logMemberActivity({
+        action: 'record.update',
+        collection: spec.path,
+        recordId: record.id,
+        recordTitle: title,
+      })
+      if (spec.path === PAGES_COLLECTION_PATH && beforePageFields) {
+        const afterPageFields = this.host.contentService.snapshotPageFields(spec, record)
+        const changes = this.host.contentService.diffPageFields(beforePageFields, afterPageFields)
+        if (changes.length) {
+          const body = readEditorContent(this.host.tags.ensure(), PAGES_COLLECTION_PATH, record.id)
+          await this.host.contentService.recordPageRevisionSafe({
+            recordId: record.id,
+            op: 'fields',
+            title: String(afterPageFields.title ?? title),
+            body,
+            fields: afterPageFields,
+            changes,
+          })
+        }
+      }
+    }
+    return {
+      kind: 'record' as const,
+      path: `${spec.path}/${record.id}`,
+      value: withoutContent(spec, this.host.withBanner(spec, this.host.decorateRecord(spec, record))),
+    }
+  }
+
+  /** Sandbox may write only this record's values for one tag, through the normal update channel. */
+  async patchTagSandbox(path: string, tagId: string, values: unknown) {
+    if (!isPlainObject(values)) throw new Error('patch values must be an object')
+    const parts = splitPath(path)
+    if (parts.length !== 2) throw new Error('sandbox can only patch the current record')
+    const spec = this.host.collection(`/${parts[0]}`)
+    if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
+    await this.host.requirePath(`${spec.path}/${parts[1]}`, 'resource:update')
+    if (spec.path === TAGS_COLLECTION_PATH) throw new Error('tag catalog has no instance property values')
+    const schema = schemaFor(spec)
+    if (!schema.fields.tag) throw new Error('record has no tag field')
+    const current = await spec.get(parts[1]!)
+    if (!current) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
+    this.host.assertLiveRecord(spec, current.id, 'resource:update', current)
+    const overlay = normalizeSchemaValue(this.host.decorateRecord(spec, current).tag)
+    let id = String(tagId ?? '').trim()
+    if (!id) {
+      if (overlay.tags.length !== 1) throw new Error('sandbox patch needs a tag id')
+      id = overlay.tags[0]!
+    }
+    const pack = this.host.tags.get(id)
+    if (!pack) throw new Error(`unknown tag: ${id}`)
+    const nextValues = sanitizeTagValuesPatch(pack, values)
+    const tags = overlay.tags.includes(id) ? overlay.tags : [...overlay.tags, id]
+    return this.update(`${spec.path}/${current.id}`, {
+      tag: { tags, values: { [id]: nextValues } },
+    })
+  }
+
+  private async withCreateRecordId(spec: CollectionSpec, patch: Record<string, unknown>, requested: string) {
+    if (spec.records?.allocateId === false) {
+      return isAssignableRecordId(requested) ? { ...patch, id: requested } : patch
+    }
+    return { ...patch, id: await unusedRecordId(spec, requested) }
+  }
+
+  async create(
+    path: string,
+    content?: unknown,
+    options: { scope?: 'personal' | 'workspace' | 'shared' | 'local' } = {},
+  ) {
+    const parts = splitPath(path)
+    if (parts.length !== 1) throw new Error(`cannot create: ${normalizeCollectionPath(path)}`)
+    const spec = this.host.collection(`/${parts[0]}`)
+    if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
+    if (!spec.records?.create || !spec.create) throw new Error(`collection cannot create: ${spec.path}`)
+    const authorization = this.host.authorization()
+    const actor = authorization?.currentActor()
+    if (spec.path === COMMENTS_COLLECTION_PATH) {
+      if (authorization && !actor && getRuntimePolicy().authzMode === 'rbac') {
+        throw new Error('permission denied: UNAUTHENTICATED')
+      }
+    } else if (authorization && actor) {
+      authorization.requireCurrent('resource:create', {
+        type: 'collection',
+        workspaceId: actor.workspaceId,
+        collection: spec.path,
+      })
+    }
+    const schema = schemaFor(spec)
+    const bodyKey = spec.schema.contentField
+    const rows = parseRecords(content)
+    if (rows.length > 500) {
+      throw new Error(`cannot create more than 500 records in one request (got ${rows.length})`)
+    }
+    const records: Record<string, unknown>[] = []
+    const banners: Array<PageBanner | null | undefined> = []
+    const requestedIds: string[] = []
+    const initialBodies: Array<string | undefined> = []
+    for (const row of rows) {
+      const bannerPatch = takeBannerPatch(row)
+      banners.push(bannerPatch.present ? bannerPatch.value : undefined)
+      requestedIds.push(takeRequestedRecordId(row))
+      const rawBody =
+        bodyKey && spec.path !== TAGS_COLLECTION_PATH
+          ? typeof row[bodyKey] === 'string'
+            ? (row[bodyKey] as string)
+            : bodyKey !== 'content' && typeof row.content === 'string'
+              ? (row.content as string)
+              : undefined
+          : undefined
+      initialBodies.push(rawBody)
+      if (rawBody !== undefined) {
+        if (bodyKey && bodyKey in row && schema.fields[bodyKey]?.type === 'file') delete row[bodyKey]
+        if (bodyKey !== 'content' && 'content' in row && !schema.fields.content) delete row.content
+      }
+      if ('tag' in row && schema.fields.tag) {
+        row.tag = coerceTagPatch(row.tag, emptySchemaValue(), (id) => this.host.tags.get(id))
+      }
+      const patch = pickWritablePatch(schema, row)
+      await assertSameTableLinks(spec, patch)
+      records.push(patch)
+    }
+    const meaningful = records
+      .map((record, index) => ({ record, index }))
+      .filter((item) => Object.keys(item.record).length > 0 || initialBodies[item.index] !== undefined)
+    const selected = meaningful.length ? meaningful : records.slice(0, 1).map((record, index) => ({ record, index }))
+    const payloads: Record<string, unknown>[] = []
+    for (const item of selected) {
+      const requested = requestedIds[item.index] ?? ''
+      payloads.push(await this.withCreateRecordId(spec, item.record, requested))
+    }
+    if (spec.path === COMMENTS_COLLECTION_PATH && authorization && actor) {
+      for (const payload of payloads) {
+        const targetPath = String(payload.targetPath ?? '').trim()
+        const parsed = targetPath ? splitResourcePath(targetPath) : null
+        if (!parsed?.collection || !parsed.recordId || parsed.collection === COMMENTS_COLLECTION_PATH) {
+          throw new Error('permission denied: INVALID_COMMENT_TARGET')
+        }
+        await this.host.requirePath(`${parsed.collection}/${parsed.recordId}`, 'resource:comment')
+      }
+    }
+    const created = await spec.create(payloads)
+    for (const [index, record] of created.entries()) {
+      const parentField = spec.schema.parentField
+      const parentRecordId = parentField ? String(record[parentField] ?? '').trim() : ''
+      if (spec.path !== WORKSPACE_MEMBERS_COLLECTION_PATH && spec.path !== COMMENTS_COLLECTION_PATH) {
+        const device = this.host.deviceWorkspace()
+        const personalOnly = isPersonalOnlyCollection(spec.path)
+        const workspaceOwned = !personalOnly && options.scope === 'workspace' && !device
+        const shared = !personalOnly && options.scope === 'shared' && !parentRecordId
+        const local = options.scope === 'local' && !parentRecordId
+        this.host.attachWorkspaceRecord(spec.path, record.id, {
+          accessMode: personalOnly ? 'private' : parentRecordId ? 'inherit' : workspaceOwned ? 'members' : 'private',
+          ...(workspaceOwned ? { memberDefaultRole: 'editor' as const } : {}),
+          ...(!personalOnly && parentRecordId ? { parentCollection: spec.path, parentRecordId } : {}),
+        })
+        if (shared) this.host.markPublicView(spec.path, record.id)
+        if (local || device) this.host.markDeviceRecord(spec.path, record.id)
+      }
+      await this.host.stampActor(spec.path, record.id)
+      const sourceIndex = selected[index]?.index ?? index
+      const banner = banners[sourceIndex]
+      if (banner !== undefined) this.host.tags.writeRecordBanner(spec.path, record.id, banner)
+      const input = payloads[index] ?? records[sourceIndex] ?? record
+      const writeEmoji = Boolean(schema.fields.emoji && 'emoji' in input)
+      const writeSortOrder = Boolean(schema.fields.sortOrder && 'sortOrder' in input)
+      if (writeEmoji || writeSortOrder) {
+        this.host.tags.writeRecordMeta(spec.path, record.id, {
+          ...(writeEmoji ? { emoji: String(input.emoji ?? '') } : {}),
+          ...(writeSortOrder ? { sortOrder: String(input.sortOrder ?? '') } : {}),
+        })
+      }
+      if (schema.fields.tag) {
+        this.host.persistRecordTag(spec, record.id, input.tag ?? record.tag, record)
+      }
+      const initialBody = initialBodies[sourceIndex]
+      if (initialBody !== undefined && bodyKey) {
+        await this.host.contentService.writeContent(`${spec.path}/${record.id}`, initialBody, undefined, { skipRevision: true })
+      }
+      this.host.indexTagRecord(spec, this.host.decorateRecord(spec, record))
+      this.host.refreshContentRefs(spec, this.host.withBanner(spec, record))
+      if (spec.path === PAGES_COLLECTION_PATH) {
+        const fields = this.host.contentService.snapshotPageFields(spec, record)
+        const body = readEditorContent(this.host.tags.ensure(), PAGES_COLLECTION_PATH, record.id)
+        await this.host.contentService.recordPageRevisionSafe({
+          recordId: record.id,
+          op: 'create',
+          title: String(fields.title ?? record.title ?? ''),
+          body,
+          fields,
+        })
+      }
+    }
+    this.host.bump(spec.path)
+    const items = created.map((record) => ({
+      kind: 'record' as const,
+      path: `${spec.path}/${record.id}`,
+      value: withoutContent(spec, this.host.withBanner(spec, this.host.decorateRecord(spec, record))),
+    }))
+    for (const item of items) {
+      const title = String(item.value.title ?? item.value.name ?? '').trim() || item.path
+      await this.host.ctx.get('contentTurns')?.recordCreate(item.path, title, item.value)
+      this.host.logMemberActivity({
+        action: 'record.create',
+        collection: spec.path,
+        recordId: String(item.value.id ?? ''),
+        recordTitle: title,
+      })
+    }
+    return {
+      kind: 'created' as const,
+      path: spec.path,
+      items,
+    }
+  }
+
+  /**
+   * 复制单条记录到指定归属域（默认复制到当前用户的个人表 'personal'，也可复制到 'workspace'）。
+   * 严格遵循源记录的行级与列级可读权限，绝不泄露当前用户无权查看的字段或正文；
+   * 源记录、协作者、链接与评论完全不受影响。
+   */
+  async duplicate(
+    path: string,
+    options: { scope?: 'personal' | 'workspace' | 'local'; title?: string } = {},
+  ): Promise<{
+    kind: 'duplicated'
+    sourcePath: string
+    path: string
+    scope: 'personal' | 'workspace' | 'local'
+    value: DbRecord
+  }> {
+    const rewritten = this.host.rewriteOverviewRecordPath(path)
+    if (rewritten) return this.duplicate(rewritten, options)
+    const parts = splitPath(path)
+    if (parts.length !== 2) throw new Error(`cannot duplicate: ${normalizeCollectionPath(path)}`)
+    const spec = this.host.collection(`/${parts[0]}`)
+    if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
+    if (!spec.records?.create || !spec.create) throw new Error(`collection cannot create: ${spec.path}`)
+    const raw = await spec.get(parts[1]!)
+    if (!raw) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
+    this.host.assertLiveRecord(spec, raw.id, 'resource:read', raw)
+
+    const schema = schemaFor(spec)
+    const visible = withoutContent(spec, this.host.withBanner(spec, this.host.decorateRecord(spec, raw))) as Record<string, unknown>
+    const payload: Record<string, unknown> = {}
+    const parentField = spec.schema.parentField
+    for (const [key, value] of Object.entries(visible)) {
+      if (key === 'id' || key === parentField) continue
+      if (key === 'shareScope' || key === 'shareRole' || key === 'hasExternal' || key === 'createdBy' || key === 'updatedBy') {
+        continue
+      }
+      if (value === undefined) continue
+      if (key === 'banner' || key === 'emoji' || schema.fields[key]) {
+        payload[key] = value
+      }
+    }
+
+    const titleField = schema.fields.title ? 'title' : schema.fields.name ? 'name' : ''
+    if (titleField) {
+      const explicitTitle = typeof options.title === 'string' ? options.title.trim() : ''
+      const baseTitle = typeof payload[titleField] === 'string' ? (payload[titleField] as string).trim() : ''
+      payload[titleField] = explicitTitle || (baseTitle ? `${baseTitle}（副本）` : '未命名副本')
+    }
+
+    const bodyKey = spec.schema.contentField
+    if (bodyKey && spec.path !== TAGS_COLLECTION_PATH && schema.fields[bodyKey]) {
+      try {
+        const bodyRes = await this.host.contentService.content(`${spec.path}/${raw.id}`)
+        if (typeof bodyRes.value === 'string') {
+          payload[bodyKey] = bodyRes.value
+        }
+      } catch {
+        // 若当前用户对正文列无读取权或无正文内容，跳过正文复制，绝不越权拷贝
+      }
+    }
+
+    const targetScope = options.scope === 'workspace' ? 'workspace' : options.scope === 'local' ? 'local' : 'personal'
+    const created = await this.create(spec.path, [payload], { scope: targetScope })
+    const first = created.items[0]
+    if (!first) throw new Error('duplicate failed: no record created')
+    return {
+      kind: 'duplicated' as const,
+      sourcePath: `${spec.path}/${raw.id}`,
+      path: first.path,
+      scope: targetScope,
+      value: first.value,
+    }
+  }
+
+  async remove(path: string, query: CollectionListQuery = {}) {
+    const parts = splitPath(path)
+    if (parts.length !== 1) throw new Error(`cannot delete: ${normalizeCollectionPath(path)}`)
+    const spec = this.host.collection(`/${parts[0]}`)
+    if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
+    if (spec.path === DATA_COLLECTION_PATH) {
+      const ids = (query.ids ?? []).map(String).filter(Boolean)
+      const deleted: string[] = []
+      for (const id of ids) {
+        const stamp = parseStampRecordId(id)
+        if (!stamp || stamp.collection === DATA_COLLECTION_PATH) continue
+        await this.remove(stamp.collection, { ids: [stamp.recordId], purge: query.purge })
+        deleted.push(id)
+      }
+      return { kind: 'deleted' as const, path: spec.path, ids: deleted }
+    }
+    if (!spec.records?.delete || !spec.remove) throw new Error(`collection cannot delete: ${spec.path}`)
+    if (!hasCollectionDeleteQuery(query)) throw new Error('delete requires ids, q, or filter')
+    const schema = schemaFor(spec)
+    const q = query.q ?? ''
+    const filter = query.filter
+    const listQuery: CollectionListQuery = { q, filter, ids: query.ids }
+    const schemaFilter = typeof filter?.tag === 'string' && filter.tag !== '' ? filter.tag : ''
+    if (schemaFilter && schema.fields.tag && spec.path !== TAGS_COLLECTION_PATH) {
+      const stamped = this.host.tags.stampedIds(spec.path, schemaFilter)
+      if (!stamped.size) return { kind: 'deleted' as const, path: spec.path, ids: [] as string[] }
+      listQuery.ids = query.ids?.length ? query.ids.filter((id) => stamped.has(id)) : [...stamped]
+    }
+    const matchedTrash = await this.host.query.matchCollectionRows(spec, { ...listQuery, trash: true }, filter, q)
+    const matchedLive = await this.host.query.matchCollectionRows(spec, { ...listQuery, trash: false }, filter, q)
+    const direct = this.host.visibleRecords(
+      spec.path,
+      query.purge ? (matchedTrash.length ? matchedTrash : matchedLive) : matchedLive,
+      'resource:delete',
+    )
+    let matched = direct
+    const parentKey = spec.schema.parentField || (schema.fields.parentId ? 'parentId' : '')
+    if (parentKey && direct.length) {
+      const livePool = await this.host.query.loadCollectionRows(spec, { trash: false })
+      let pool = livePool
+      if (query.purge) {
+        const trashPool = await this.host.query.loadCollectionRows(spec, { trash: true })
+        const seenPool = new Set(trashPool.map((row) => String(row.id)))
+        pool = [...trashPool, ...livePool.filter((row) => !seenPool.has(String(row.id)))]
+      }
+      const allowedIds = new Set(
+        this.host.visibleRecords(spec.path, pool, 'resource:delete').map((row) => String(row.id)),
+      )
+      const descendants = collectCascadeDescendants(
+        pool,
+        direct.map((row) => String(row.id)),
+        parentKey,
+        (row) => allowedIds.has(String(row.id)),
+      )
+      if (descendants.length) matched = [...direct, ...descendants]
+    }
+    const ids = [...new Set(matched.map((row) => row.id))]
+    if (!ids.length) return { kind: 'deleted' as const, path: spec.path, ids }
+    const hard = Boolean(query.purge) || HARD_DELETE_PATHS.has(spec.path)
+    if (spec.path === AGENTS_COLLECTION_PATH) this.host.disposeSessionAgents(ids)
+    for (const row of matched) {
+      const rec = withoutContent(spec, this.host.withBanner(spec, this.host.decorateRecord(spec, row)))
+      const title = String(rec.title ?? rec.name ?? row.id).trim() || row.id
+      await this.host.ctx.get('contentTurns')?.recordDelete(`${spec.path}/${row.id}`, title, rec)
+    }
+    if (!hard) {
+      const at = Date.now()
+      const collab = spec.path === PLUGINS_COLLECTION_PATH ? this.host.collabStore() : undefined
+      const actor = spec.path === PLUGINS_COLLECTION_PATH ? this.host.authorization()?.currentActor() : null
+      const actorAccountId = actor?.accountId || currentAccountId()
+      const actorWorkspaceId =
+        actor?.workspaceId || currentRequestWorkspaceId() || String(collab?.activeWorkspaceId?.() ?? '').trim()
+      for (const id of ids) {
+        this.host.tags.markDeleted(spec.path, id, at)
+        this.host.shares.revokeRecord(spec.path, id)
+        // 移入回收站时移除删除者本人的插件锁定安装记录，避免被 keepUserInstalledPlugin 立即复活；
+        // 其他成员已锁定的独立版本不受影响。
+        if (
+          spec.path === PLUGINS_COLLECTION_PATH &&
+          actorAccountId &&
+          actorWorkspaceId &&
+          collab?.isMember?.(actorAccountId, actorWorkspaceId) &&
+          collab?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
+        ) {
+          collab.removeUserPluginInstall?.(actorAccountId, actorWorkspaceId, id)
+        }
+      }
+      if (ids.length >= 1 && ids.length <= 4) {
+        const rev = Date.now()
+        for (const row of matched) {
+          const id = String(row.id ?? '')
+          if (!id) continue
+          const vis = this.host.deltaBroadcastVisibility(spec.path, id, row)
+          if (vis !== 'fallback') {
+            this.host.bump(
+              spec.path,
+              { op: 'delete', collection: spec.path, recordId: id, rev },
+              { privateDelta: vis === 'private' },
+            )
+          } else {
+            this.host.bump(spec.path)
+          }
+        }
+      } else {
+        this.host.bump(spec.path)
+      }
+      for (const row of matched) {
+        const title = String(row.title ?? row.name ?? row.id ?? '').trim()
+        this.host.logMemberActivity({
+          action: 'record.delete',
+          collection: spec.path,
+          recordId: String(row.id ?? ''),
+          recordTitle: title,
+          detail: '移入回收站',
+        })
+      }
+      return { kind: 'deleted' as const, path: spec.path, ids, trash: true }
+    }
+    await spec.remove({ ids })
+    if (isEditorContentSpec(spec)) {
+      const db = this.host.tags.ensure()
+      for (const id of ids) deleteEditorContent(db, spec.path, String(id))
+    }
+    // 彻底删除父记录后，系统级解绑所有因权限不足等原因幸存的子记录（清空 parentId 与 parent_record_id），杜绝死链接。
+    if (parentKey && ids.length) {
+      const authorization = this.host.authorization()
+      const workspaceId = authorization?.currentActor()?.workspaceId || resolveScopedWorkspaceId(this.host.ctx)
+      if (authorization && workspaceId) {
+        authorization.detachPurgedParents(workspaceId, spec.path, ids)
+      }
+      if (spec.update) {
+        const purgedSet = new Set(ids.map(String))
+        try {
+          const remaining = await spec.list({})
+          for (const row of remaining) {
+            const rowId = String(row.id ?? '')
+            if (!rowId || purgedSet.has(rowId)) continue
+            const rowParent = String(row[parentKey] ?? '').trim()
+            if (!rowParent || !purgedSet.has(rowParent)) continue
+            await spec.update(rowId, { [parentKey]: '' })
+          }
+        } catch {
+          /* 部分只读/特殊集合不支持 update 时跳过 */
+        }
+      }
+    }
+    // 视图是硬删除：/views 只是 savedViews 现生成的一层行，删行必须连视图本体一起删，
+    // 否则下一次列表/侧边栏拉取会把它原样吐回来（表现为「删掉的视图自己弹出来」）。
+    if (spec.path === VIEWS_COLLECTION_PATH) {
+      for (const key of viewRowKeys(matched)) {
+        try {
+          this.host.getViewCatalog()?.remove?.(rowIdOfView(key.collection, key.viewId), currentAccountId())
+        } catch {
+          /* 视图本体已不在（前端删视图时先走 /api/db/saved-views 整份覆盖） */
+        }
+      }
+    }
+    for (const id of ids) {
+      this.host.tags.removeRecord(spec.path, id)
+      this.host.shares.revokeRecord(spec.path, id)
+      if (spec.path === PAGES_COLLECTION_PATH) {
+        try {
+          this.host.revisions.deleteForRecord(this.host.tags.ensure(), id)
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    if (ids.length >= 1 && ids.length <= 4 && !parentKey && spec.path !== VIEWS_COLLECTION_PATH) {
+      const rev = Date.now()
+      for (const row of matched) {
+        const id = String(row.id ?? '')
+        if (!id) continue
+        const vis = this.host.deltaBroadcastVisibility(spec.path, id, row)
+        if (vis !== 'fallback') {
+          this.host.bump(
+            spec.path,
+            { op: 'delete', collection: spec.path, recordId: id, rev },
+            { privateDelta: vis === 'private' },
+          )
+        } else {
+          this.host.bump(spec.path)
+        }
+      }
+    } else {
+      this.host.bump(spec.path)
+    }
+    this.host.getRecycleAssets()?.()
+    return { kind: 'deleted' as const, path: spec.path, ids }
+  }
+
+  async restore(path: string, query: CollectionListQuery = {}) {
+    const parts = splitPath(path)
+    if (parts.length !== 1) throw new Error(`cannot restore: ${normalizeCollectionPath(path)}`)
+    const spec = this.host.collection(`/${parts[0]}`)
+    if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
+    if (!hasCollectionDeleteQuery(query)) throw new Error('restore requires ids, q, or filter')
+    const direct = this.host.visibleRecords(
+      spec.path,
+      await this.host.query.matchCollectionRows(
+        spec,
+        { q: query.q ?? '', filter: query.filter, ids: query.ids, trash: true },
+        query.filter,
+        query.q ?? '',
+      ),
+      'resource:restore',
+    )
+    let matched = direct
+    const schema = schemaFor(spec)
+    const parentKey = spec.schema.parentField || (schema.fields.parentId ? 'parentId' : '')
+    if (parentKey && direct.length) {
+      const trashPool = await this.host.query.loadCollectionRows(spec, { trash: true })
+      const allowedIds = new Set(
+        this.host.visibleRecords(spec.path, trashPool, 'resource:restore').map((row) => String(row.id)),
+      )
+      const deletedAtOf = (id: string) => this.host.tags.recordMeta(spec.path, id)?.deletedAt ?? null
+      const batchDeletedAt = new Map<string, number>()
+      for (const row of direct) {
+        const at = deletedAtOf(String(row.id))
+        if (at != null) batchDeletedAt.set(String(row.id), at)
+      }
+      const descendants = collectCascadeDescendants(
+        trashPool,
+        direct.map((row) => String(row.id)),
+        parentKey,
+        (row, parentId) => {
+          const childId = String(row.id)
+          if (!allowedIds.has(childId)) return false
+          const parentAt = batchDeletedAt.get(parentId)
+          const childAt = deletedAtOf(childId)
+          if (parentAt == null || childAt == null || childAt !== parentAt) return false
+          batchDeletedAt.set(childId, childAt)
+          return true
+        },
+      )
+      if (descendants.length) matched = [...direct, ...descendants]
+    }
+    const ids = [...new Set(matched.map((row) => row.id))]
+    for (const id of ids) this.host.tags.restoreDeleted(spec.path, id)
+    this.host.bump(spec.path)
+    return { kind: 'restored' as const, path: spec.path, ids }
+  }
+
+  async listTrash() {
+    const items = []
+    for (const row of this.host.tags.listDeleted()) {
+      const spec = this.host.collection(row.collection)
+      if (!spec) continue
+      const record = await spec.get(row.record_id)
+      if (!record) continue
+      if (isBuiltinPluginRow(row.collection, record as { builtin?: unknown })) continue
+      const authorization = this.host.authorization()
+      const actor = authorization?.currentActor()
+      if (authorization && actor) {
+        const pluginTrash =
+          row.collection === PLUGINS_COLLECTION_PATH &&
+          Boolean(this.host.collabStore()?.isMember?.(actor.accountId, actor.workspaceId))
+        if (
+          !pluginTrash &&
+          !authorization.authorize(actor, 'resource:read', {
+            type: 'record',
+            workspaceId: actor.workspaceId,
+            collection: row.collection,
+            recordId: row.record_id,
+          }).allowed
+        ) {
+          continue
+        }
+      } else {
+        const membership = this.host.access.workspaceMembership()
+        if (membership && !isRecordInWorkspace(membership, row.collection, row.record_id)) continue
+      }
+      const decorated = this.host.decorateRecord(spec, record)
+      const title = String(decorated.title ?? decorated.name ?? record.id).trim() || record.id
+      items.push({
+        id: record.id,
+        path: `${spec.path}/${record.id}`,
+        collection: spec.path,
+        collectionLabel: spec.label ?? spec.id,
+        title,
+        deletedAt: row.deleted_at,
+      })
+    }
+    return { kind: 'trash' as const, items }
+  }
+
+  async action(
+    path: string,
+    actionId: string,
+    args?: Record<string, unknown>,
+  ): Promise<
+    | { kind: 'record'; path: string; value: DbRecord; result?: unknown }
+    | { kind: 'deleted'; path: string; ids: string[]; trash?: boolean }
+  > {
+    const rewritten = this.host.rewriteOverviewRecordPath(path)
+    if (rewritten) return this.action(rewritten, actionId, args)
+    const parts = splitPath(path)
+    if (parts.length !== 2) throw new Error(`cannot action: ${normalizeCollectionPath(path)}`)
+    const spec = this.host.collection(`/${parts[0]}`)
+    if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
+    const action = spec.actions?.find((item) => item.id === actionId)
+    if (!action) throw new Error(`unknown action: ${actionId}`)
+    const loaded = await spec.get(parts[1]!)
+    const record = loaded ?? (action.allowMissing ? { id: parts[1]! } : null)
+    if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
+    const personalLoad =
+      spec.path === PLUGINS_COLLECTION_PATH &&
+      (actionId === 'start' ||
+        actionId === 'stop' ||
+        actionId === 'install_version' ||
+        actionId === 'uninstall_mine' ||
+        actionId === 'versions')
+    const pluginTakedown =
+      spec.path === PLUGINS_COLLECTION_PATH && (actionId === 'takedown' || actionId === 'lift_takedown')
+    const pluginAuthor =
+      spec.path === PLUGINS_COLLECTION_PATH &&
+      (actionId === 'sandbox' ||
+        actionId === 'pack' ||
+        actionId === 'repack' ||
+        actionId === 'write_file' ||
+        actionId === 'rollback_source' ||
+        actionId === 'submit_public')
+    const builtinPlugin = isBuiltinPluginRecord(spec, parts[1]!, record)
+    if (pluginTakedown) {
+      if (!this.host.deviceWorkspace() && !this.host.collabStore()?.isSuperAdmin?.(currentAccountId())) {
+        throw new Error('只有超级管理员可以执行合规下架操作')
+      }
+    } else if (pluginAuthor) {
+      await this.host.requirePath(spec.path, 'resource:read')
+      if (!builtinPlugin && this.host.access.isRecordTakenByOtherWorkspace(spec.path, record.id)) {
+        throw new Error(`unknown record: ${spec.path}/${record.id}`)
+      }
+      if (loaded && !builtinPlugin) {
+        const owner = this.host.access.recordOwner(spec.path, record.id)
+        if (!owner) this.host.stampPluginCreateScope(record.id, args)
+        else this.host.assertLiveRecord(spec, record.id, 'resource:update', record)
+      } else if (loaded && builtinPlugin) {
+        this.host.assertLiveRecord(spec, record.id, 'resource:update', record)
+      }
+    } else if (personalLoad) {
+      this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
+    } else if (loaded || !action.allowMissing) {
+      this.host.assertLiveRecord(spec, record.id, (action.requiredAction ?? 'resource:update') as PermissionAction, record)
+    } else {
+      await this.host.requirePath(spec.path, (action.requiredAction ?? 'resource:update') as PermissionAction)
+    }
+    if (!matchActionWhen(record, action.when)) throw new Error(`action not available: ${actionId}`)
+    if ((actionId === 'delete' || actionId === 'trash') && spec.path !== TRASH_COLLECTION_PATH) {
+      return this.remove(spec.path, { ids: [parts[1]!] })
+    }
+    if (!action.run) throw new Error(`action has no handler: ${actionId}`)
+    const result = await action.run(parts[1]!, record, args)
+    if (actionId === 'add-child' && result && typeof result === 'object' && 'id' in result) {
+      const childId = String((result as { id?: unknown }).id ?? '').trim()
+      if (childId && spec.path !== WORKSPACE_MEMBERS_COLLECTION_PATH) {
+        await this.host.stampActor(spec.path, childId)
+        this.host.attachWorkspaceRecord(spec.path, childId, {
+          accessMode: 'inherit',
+          parentCollection: spec.path,
+          parentRecordId: parts[1]!,
+        })
+      }
+    }
+    const afterRun =
+      spec.path === PLUGINS_COLLECTION_PATH ? ((await spec.get(parts[1]!)) ?? record) : null
+    const isNowBuiltin = builtinPlugin || (afterRun != null && isBuiltinPluginRecord(spec, parts[1]!, afterRun))
+    if (spec.path === PLUGINS_COLLECTION_PATH && actionId === 'sandbox' && !isNowBuiltin && !this.host.access.recordOwner(spec.path, parts[1]!)) {
+      this.host.stampPluginCreateScope(parts[1]!, args)
+    }
+    if (
+      spec.path === PLUGINS_COLLECTION_PATH &&
+      !isNowBuiltin &&
+      (actionId === 'sandbox' || actionId === 'pack' || actionId === 'repack' || actionId === 'write_file')
+    ) {
+      await this.host.stampActor(spec.path, parts[1]!)
+    }
+    const next = afterRun ?? (await spec.get(parts[1]!)) ?? record
+    this.host.indexTagRecord(spec, next)
+    this.host.bump()
+    return {
+      kind: 'record' as const,
+      path: `${spec.path}/${next.id}`,
+      value: withoutContent(spec, next),
+      ...(result !== undefined ? { result } : {}),
+    }
+  }
+}

@@ -1,0 +1,928 @@
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
+import { resolveScopedWorkspaceId } from '@biu/host-plugin-loader/runtime'
+import type { Action as PermissionAction, AuthorizationService } from '@biu/host-account/authorization'
+import type { AccountService } from '@biu/host-account'
+import { BoundedMap } from '@biu/biu-ui/cache'
+import type { Context } from 'cordis'
+import {
+  normalizeSchemaValue,
+  type CollectionActionInfo,
+  type CollectionInfo,
+  type CollectionListQuery,
+  type CollectionSchema,
+  type CollectionSchemaPack,
+  type CollectionSpec,
+  type DbRecord,
+  type ListPage,
+} from '@biu/type-file-system'
+import {
+  CHANNELS_COLLECTION_PATH,
+  COMMENTS_COLLECTION_PATH,
+  DATA_COLLECTION_PATH,
+  EDITOR_BLOCKS_COLLECTION_PATH,
+  MCP_COLLECTION_PATH,
+  NOTICES_COLLECTION_PATH,
+  PAGES_COLLECTION_PATH,
+  PLUGINS_COLLECTION_PATH,
+  SKILLS_COLLECTION_PATH,
+  TAGS_COLLECTION_PATH,
+  TRASH_COLLECTION_PATH,
+  VIEWS_COLLECTION_PATH,
+  WORKSPACE_MEMBERS_COLLECTION_PATH,
+  normalizeCollectionPath,
+} from '../paths.ts'
+import { normalizeSorts, parseTagFlatColumnKey } from '../query-logic.ts'
+import type { SharedViewDef } from '../share-view-match.ts'
+import {
+  type DatabaseAccessPolicy,
+  isBuiltinPluginRow,
+  isRecordInWorkspace,
+  resolveScopeTarget,
+} from './access-policy.ts'
+import { applyRecordPersonOverlay, type ActorOverlayHost } from './actor-overlay.ts'
+import { isDataOverviewSource, overviewRecord } from './data-collection.ts'
+import type { SavedViewsStore } from './saved-views.ts'
+import { asIds } from './schema-coerce.ts'
+import type { TagStore } from './tags-store.ts'
+import {
+  STAMP_FIELD_BLOCKLIST,
+  clampPage,
+  collectionCaps,
+  listDecorateNeed,
+  listNeedsMatchOverlay,
+  listedColumnKeys,
+  matchListFilter,
+  matchQuery,
+  pickListedFields,
+  schemaFor,
+  schemaWithTagPack,
+  selectTreeRootRows,
+  shareInflight,
+  sortRecords,
+  specListQuery,
+  splitPath,
+  withoutContent,
+  type ListDecorateNeed,
+  type VisibleSortedPack,
+} from './db-query-helpers.ts'
+
+export type DatabaseQueryHost = {
+  ctx: Context
+  tags: TagStore
+  access: DatabaseAccessPolicy
+  getSavedViews: () => SavedViewsStore | undefined
+  getViewCatalog: () =>
+    | { viewsFor(collectionPath: string, accountId?: string): SharedViewDef[]; remove?(id: string, accountId?: string): unknown }
+    | undefined
+  collection: (pathOrId: string) => CollectionSpec | undefined
+  collectionsList: () => CollectionSpec[]
+  publishCollection: (item: CollectionSpec) => CollectionInfo
+  collabStore: () => AccountService['store'] | undefined
+  authorization: () => AuthorizationService | undefined
+  deviceWorkspace: () => boolean
+  overviewRowActions: () => CollectionActionInfo[]
+  schemaForCurrent: (spec: CollectionSpec, schema?: CollectionSchema) => CollectionSchema
+  visibleRecords: <T extends { id?: unknown; pageId?: unknown; collection?: unknown; sessionId?: unknown; sourceId?: unknown; tablePath?: unknown }>(
+    collection: string,
+    rows: T[],
+    action?: PermissionAction,
+  ) => T[]
+  assertLiveRecord: (spec: CollectionSpec, id: string, action?: PermissionAction, record?: { id?: unknown }) => void
+  decorateRecord: (spec: CollectionSpec, row: DbRecord, need?: ListDecorateNeed | null, packs?: ReturnType<TagStore['list']>) => DbRecord
+  withBanner: (spec: CollectionSpec, row: DbRecord) => DbRecord
+  applyTagOverlay: (spec: CollectionSpec, row: DbRecord, packs?: ReturnType<TagStore['list']>) => DbRecord
+  applyMetaOverlay: (spec: CollectionSpec, row: DbRecord) => DbRecord
+  actorHost: () => ActorOverlayHost
+}
+
+export type PreviewStatusHost = {
+  collection: (pathOrId: string) => CollectionSpec | undefined
+  tags: Pick<TagStore, 'isDeleted'>
+  access: Pick<DatabaseAccessPolicy, 'workspaceMembership'>
+  authorization: () => AuthorizationService | undefined
+}
+
+export async function computePreviewStatus(
+  host: PreviewStatusHost,
+  path: string,
+): Promise<{
+  status: 'accessible' | 'forbidden' | 'deleted'
+  canRequest?: boolean
+  sourcePageStatus?: 'accessible' | 'forbidden' | 'deleted'
+}> {
+  const parts = splitPath(path)
+  if (parts.length !== 2) return { status: 'deleted' }
+  const collection = `/${parts[0]}`
+  const recordId = parts[1]!
+  if (collection !== PAGES_COLLECTION_PATH && collection !== EDITOR_BLOCKS_COLLECTION_PATH) {
+    return { status: 'deleted' }
+  }
+  const authorization = host.authorization()
+  const actor = authorization?.currentActor()
+  if (authorization && !actor) {
+    throw new Error('permission denied: UNAUTHENTICATED')
+  }
+  const membership = host.access.workspaceMembership()
+
+  const checkRecord = async (
+    col: string,
+    id: string,
+  ): Promise<'accessible' | 'forbidden' | 'deleted'> => {
+    const spec = host.collection(col)
+    if (!spec) return 'deleted'
+    const rec = await spec.get(id)
+    if (!rec || host.tags.isDeleted(col, id)) return 'deleted'
+    if (membership && !isRecordInWorkspace(membership, col, id)) return 'deleted'
+    if (authorization && actor) {
+      const decision = authorization.authorize(actor, 'resource:read', {
+        type: 'record',
+        workspaceId: actor.workspaceId,
+        collection: col,
+        recordId: id,
+        record: rec as Record<string, unknown>,
+      })
+      if (!decision.allowed) return 'forbidden'
+    }
+    return 'accessible'
+  }
+
+  if (collection === PAGES_COLLECTION_PATH) {
+    const status = await checkRecord(PAGES_COLLECTION_PATH, recordId)
+    return { status, ...(status === 'forbidden' ? { canRequest: true } : {}) }
+  }
+
+  const parent = resolveScopeTarget(EDITOR_BLOCKS_COLLECTION_PATH, recordId)
+  if (parent.collection === EDITOR_BLOCKS_COLLECTION_PATH || !parent.id) {
+    return { status: 'deleted', sourcePageStatus: 'deleted' }
+  }
+  const parentStatus = await checkRecord(parent.collection, parent.id)
+  if (parentStatus === 'deleted') {
+    return { status: 'deleted', sourcePageStatus: 'deleted' }
+  }
+  if (parentStatus === 'forbidden') {
+    return {
+      status: 'forbidden',
+      canRequest: parent.collection === PAGES_COLLECTION_PATH,
+      sourcePageStatus: 'forbidden',
+    }
+  }
+
+  const blockSpec = host.collection(EDITOR_BLOCKS_COLLECTION_PATH)
+  const block = blockSpec ? await blockSpec.get(recordId) : null
+  const hasPayload = Boolean(
+    block &&
+      (String(block.blockKind ?? block.kind ?? '').trim() ||
+        String(block.plugin ?? '').trim() ||
+        (block.data != null &&
+          (typeof block.data === 'string'
+            ? block.data.trim().length > 0
+            : Object.keys(block.data as Record<string, unknown>).length > 0))),
+  )
+  return {
+    status: hasPayload ? 'accessible' : 'deleted',
+    sourcePageStatus: 'accessible',
+  }
+}
+
+export class DatabaseQueryEngine {
+  private inflightMatches = new Map<string, Promise<DbRecord[]>>()
+  private inflightScans = new Map<string, Promise<DbRecord[]>>()
+  private inflightVisible = new Map<string, Promise<VisibleSortedPack>>()
+  private visibleCache = new BoundedMap<string, VisibleSortedPack>(512)
+  private visibleGen = 0
+
+  constructor(private readonly host: DatabaseQueryHost) {}
+
+  cacheGeneration() {
+    return this.visibleGen
+  }
+
+  clearVisibleCaches(targetPath?: string) {
+    this.visibleGen += 1
+    this.host.access.clearCaches()
+    const clean = String(targetPath ?? '').trim()
+    if (!clean) {
+      this.inflightMatches.clear()
+      this.inflightScans.clear()
+      this.inflightVisible.clear()
+      this.visibleCache.clear()
+      return
+    }
+    const collection = normalizeCollectionPath(clean)
+    if (!collection || collection === TAGS_COLLECTION_PATH) {
+      this.inflightMatches.clear()
+      this.inflightScans.clear()
+      this.inflightVisible.clear()
+      this.visibleCache.clear()
+      return
+    }
+    const matchKey = (key: string) =>
+      key.startsWith(`${collection}\t`) ||
+      key.startsWith(`${DATA_COLLECTION_PATH}\t`) ||
+      key.startsWith(`${TAGS_COLLECTION_PATH}\t`)
+    for (const key of [...this.inflightMatches.keys()]) {
+      if (matchKey(key)) this.inflightMatches.delete(key)
+    }
+    for (const key of [...this.inflightScans.keys()]) {
+      if (matchKey(key)) this.inflightScans.delete(key)
+    }
+    for (const key of [...this.inflightVisible.keys()]) {
+      if (matchKey(key)) this.inflightVisible.delete(key)
+    }
+    for (const key of [...this.visibleCache.keys()]) {
+      if (matchKey(key)) this.visibleCache.delete(key)
+    }
+  }
+
+  async loadCollectionRows(spec: CollectionSpec, query: CollectionListQuery) {
+    const rows = await spec.list(query)
+    const idSet = query.ids?.length ? new Set(query.ids) : null
+    const listed = idSet ? rows.filter((row) => idSet.has(row.id)) : rows
+    const hidden = this.host.tags.deletedIds(spec.path)
+    const builtinPlugin = (row: Record<string, unknown>) => isBuiltinPluginRow(spec.path, row)
+    const actorAccountId = currentAccountId()
+    const collab = this.host.collabStore()
+    const actorWorkspaceId = currentRequestWorkspaceId() || String(collab?.activeWorkspaceId?.() ?? '').trim()
+    const keepUserInstalledPlugin = (row: Record<string, unknown>) =>
+      spec.path === PLUGINS_COLLECTION_PATH &&
+      Boolean(
+        row.detached === true ||
+          row.publicPlugin === true ||
+          collab?.isPublicPlugin?.(String(row.id ?? '')) ||
+          (actorAccountId &&
+            actorWorkspaceId &&
+            collab?.hasUserPluginInstall?.(actorAccountId, actorWorkspaceId, String(row.id ?? ''))),
+      )
+    return query.trash
+      ? listed.filter((row) => hidden.has(row.id) && !builtinPlugin(row))
+      : listed.filter((row) => !hidden.has(row.id) || builtinPlugin(row) || keepUserInstalledPlugin(row))
+  }
+
+  private decorateSlice(spec: CollectionSpec, rows: DbRecord[], wanted?: string[] | null) {
+    if (!rows.length) return []
+    this.host.access.clearCaches()
+    const need = listDecorateNeed(wanted)
+    const packs = !need || need.tag || need.shareScope ? this.host.tags.list() : undefined
+    return rows.map((row) => this.host.decorateRecord(spec, row, need, packs))
+  }
+
+  async matchCollectionRows(
+    spec: CollectionSpec,
+    query: CollectionListQuery,
+    filter: Record<string, unknown> | undefined,
+    q: string,
+    overlay = true,
+  ) {
+    const actorSuffix =
+      spec.path === SKILLS_COLLECTION_PATH ||
+      spec.path === MCP_COLLECTION_PATH ||
+      spec.path === WORKSPACE_MEMBERS_COLLECTION_PATH ||
+      spec.path === CHANNELS_COLLECTION_PATH
+        ? `\t${resolveScopedWorkspaceId(this.host.ctx)}\t${currentAccountId()}`
+        : ''
+    const key = `${spec.path}\t${query.trash ? 1 : 0}\t${q}\t${overlay ? 1 : 0}\t${JSON.stringify(query.filter ?? {})}\t${(query.ids ?? []).join(',')}${actorSuffix}`
+    return shareInflight(this.inflightMatches, key, () => this.matchCollectionRowsNow(spec, query, filter, q, overlay))
+  }
+
+  private scanCollectionRows(spec: CollectionSpec, query: CollectionListQuery, overlay: boolean) {
+    const load = specListQuery(query)
+    const actorSuffix =
+      spec.path === SKILLS_COLLECTION_PATH ||
+      spec.path === MCP_COLLECTION_PATH ||
+      spec.path === WORKSPACE_MEMBERS_COLLECTION_PATH ||
+      spec.path === CHANNELS_COLLECTION_PATH
+        ? `\t${resolveScopedWorkspaceId(this.host.ctx)}\t${currentAccountId()}`
+        : ''
+    const key = `${spec.path}\t${load.trash ? 1 : 0}\t${load.q ?? ''}\t${overlay ? 1 : 0}\t${JSON.stringify(load.filter ?? {})}\t${(load.ids ?? []).join(',')}${actorSuffix}`
+    return shareInflight(this.inflightScans, key, () => this.scanCollectionRowsNow(spec, load, overlay))
+  }
+
+  private listRemapsRecords(path: string) {
+    return (
+      path === TRASH_COLLECTION_PATH ||
+      path === TAGS_COLLECTION_PATH ||
+      path === EDITOR_BLOCKS_COLLECTION_PATH ||
+      path === COMMENTS_COLLECTION_PATH
+    )
+  }
+
+  private preloadRelatedCollections(
+    specPath: string,
+    rows: DbRecord[],
+    auth: AuthorizationService,
+    actor: { workspaceId?: string; accountId?: string },
+  ) {
+    const extraScans: string[] = []
+    const workspaceId = String(actor.workspaceId ?? '')
+    const accountId = String(actor.accountId ?? '')
+    if (!workspaceId || !this.listRemapsRecords(specPath)) return extraScans
+    const seen = new Set([specPath])
+    for (const row of rows) {
+      const target = resolveScopeTarget(specPath, String(row.id ?? ''), row)
+      if (!target.collection || seen.has(target.collection)) continue
+      seen.add(target.collection)
+      extraScans.push(target.collection)
+      auth.preloadCollection(workspaceId, target.collection, accountId)
+    }
+    return extraScans
+  }
+
+  /** 并发的分组页共用一次授权和排序。组筛选、$scope 在内存里切。 */
+  private visibleSortedCollectionRows(
+    spec: CollectionSpec,
+    query: CollectionListQuery,
+    sortField: string,
+    sortDir: 'asc' | 'desc',
+    sorts: Array<{ field: string; dir: 'asc' | 'desc' }> | undefined,
+    overlay: boolean,
+  ) {
+    const load = specListQuery(query)
+    // /views、/channels、/notices 均在各自实时存储内变动，不走 visibleCache 避免脏读
+    if (
+      spec.path === VIEWS_COLLECTION_PATH ||
+      spec.path === CHANNELS_COLLECTION_PATH ||
+      spec.path === NOTICES_COLLECTION_PATH
+    ) {
+      return this.visibleSortedCollectionRowsNow(spec, query, sortField, sortDir, sorts, overlay)
+    }
+    const actor = this.host.authorization()?.currentActor()
+    const actorKey = actor
+      ? `${actor.workspaceId}\t${actor.accountId}`
+      : `${resolveScopedWorkspaceId(this.host.ctx)}\t${currentAccountId()}`
+    const rules = normalizeSorts(sorts, sortField, sortDir)
+    const key = `${spec.path}\t${load.trash ? 1 : 0}\t${load.q ?? ''}\t${overlay ? 1 : 0}\t${JSON.stringify(load.filter ?? {})}\t${(load.ids ?? []).join(',')}\t${JSON.stringify(rules)}\t${actorKey}`
+    const cached = this.visibleCache.get(key)
+    if (cached) return cached
+    return shareInflight(this.inflightVisible, key, async () => {
+      const gen = this.visibleGen
+      const pack = await this.visibleSortedCollectionRowsNow(spec, query, sortField, sortDir, sorts, overlay)
+      if (gen === this.visibleGen) this.visibleCache.set(key, pack)
+      return pack
+    })
+  }
+
+  private async visibleSortedCollectionRowsNow(
+    spec: CollectionSpec,
+    query: CollectionListQuery,
+    sortField: string,
+    sortDir: 'asc' | 'desc',
+    sorts: Array<{ field: string; dir: 'asc' | 'desc' }> | undefined,
+    overlay: boolean,
+  ) {
+    const tagFilter = spec.path === TAGS_COLLECTION_PATH ? String(query.filter?.tagId ?? '').trim() : ''
+    const rows = await this.scanCollectionRows(spec, query, Boolean(tagFilter || overlay))
+    if (tagFilter) await this.hydrateTagStamps(rows, this.host.tags.get(tagFilter))
+    const auth = this.host.authorization()
+    const actor = auth?.currentActor()
+    const extraScans = auth && actor ? this.preloadRelatedCollections(spec.path, rows, auth, actor) : []
+    try {
+      const visible = sortRecords(this.host.visibleRecords(spec.path, rows), sortField, sortDir, sorts)
+      return this.partitionVisibleRows(spec.path, visible)
+    } finally {
+      if (auth && actor) {
+        for (const collection of extraScans) {
+          auth.releaseCollection(actor.workspaceId, collection, actor.accountId)
+        }
+      }
+    }
+  }
+
+  private partitionVisibleRows(collection: string, rows: DbRecord[]): VisibleSortedPack {
+    const authorization = this.host.authorization()
+    const actor = authorization?.currentActor()
+    if (!authorization || !actor) {
+      return { rows, personal: rows, workspace: rows, shared: rows }
+    }
+    const personal: DbRecord[] = []
+    const workspace: DbRecord[] = []
+    const shared: DbRecord[] = []
+    const isExternal = this.host.access.isCurrentActorExternal()
+    for (const row of rows) {
+      const bucket = this.host.access.scopeBucketFor(collection, row, isExternal)
+      if (bucket.workspace) workspace.push(row)
+      if (bucket.personal) personal.push(row)
+      if (bucket.shared) shared.push(row)
+    }
+    return { rows, personal, workspace, shared }
+  }
+
+  private async scanCollectionRowsNow(spec: CollectionSpec, query: CollectionListQuery, overlay: boolean) {
+    const rows = await this.loadCollectionRows(spec, query)
+    if (!overlay) return rows
+    const packs = schemaFor(spec).fields.tag ? this.host.tags.list() : undefined
+    const baseHost = this.host.actorHost()
+    const personCache = new Map<string, ReturnType<ActorOverlayHost['workspacePerson']>>()
+    const cachedActorHost: ActorOverlayHost = {
+      ...baseHost,
+      workspacePerson: (accountId) => {
+        if (personCache.has(accountId)) return personCache.get(accountId)
+        const resolved = baseHost.workspacePerson(accountId)
+        personCache.set(accountId, resolved)
+        return resolved
+      },
+    }
+    return rows.map((row) =>
+      this.host.applyMetaOverlay(
+        spec,
+        applyRecordPersonOverlay(cachedActorHost, spec, this.host.applyTagOverlay(spec, row, packs)),
+      ),
+    )
+  }
+
+  private async matchCollectionRowsNow(
+    spec: CollectionSpec,
+    query: CollectionListQuery,
+    filter: Record<string, unknown> | undefined,
+    q: string,
+    overlay = true,
+  ) {
+    let schema = schemaFor(spec)
+    const packs = this.host.tags.list()
+    const tagFilter = spec.path === TAGS_COLLECTION_PATH ? String(filter?.tagId ?? '').trim() : ''
+    const tagPack = tagFilter ? this.host.tags.get(tagFilter) : null
+    const rows = await this.scanCollectionRows(spec, query, Boolean(tagFilter || overlay))
+    if (tagFilter) {
+      schema = schemaWithTagPack(schema, tagPack)
+      await this.hydrateTagStamps(rows, tagPack)
+    }
+    return rows.filter((row) => matchListFilter(row, filter, schema, packs) && matchQuery(row, q, packs))
+  }
+
+  private async hydrateTagStamps(rows: DbRecord[], pack: CollectionSchemaPack | null) {
+    if (!pack?.fields.length) return
+    const wanted = pack.fields.filter((field) => !field.deleted && !STAMP_FIELD_BLOCKLIST.has(field.key))
+    if (!wanted.length) return
+    for (const row of rows) {
+      // stampRows already reads canonical tag values from the source index.
+      // Re-reading every source record here turns each detail refresh into N reads.
+      const bag = normalizeSchemaValue(row.tag).values[pack.id] ?? {}
+      for (const field of wanted) {
+        if (bag[field.key] !== undefined) row[field.key] = bag[field.key]
+      }
+    }
+  }
+
+  private effectiveScopeFilter(filter?: Record<string, unknown>): 'personal' | 'workspace' | 'shared' | '' {
+    const raw =
+      filter?.$scope === 'workspace' || filter?.$scope === 'personal' || filter?.$scope === 'shared'
+        ? filter.$scope
+        : ''
+    if (raw === 'workspace' && this.host.deviceWorkspace()) return ''
+    return raw
+  }
+
+  private async listDataOverview(spec: CollectionSpec, filter?: Record<string, unknown>, page?: ListPage) {
+    const schema = { ...schemaFor(spec), actions: this.host.overviewRowActions() }
+    const { limit, offset } = clampPage(page?.limit, page?.offset)
+    const q = page?.q ?? ''
+    const sortField = page?.sortField?.trim() || 'title'
+    const sortDir = page?.sortDir === 'desc' ? 'desc' : 'asc'
+    const scopeFilter = this.effectiveScopeFilter(filter)
+    const columnKeys = listedColumnKeys(page?.columns, schema.labelField ?? 'title', schema)
+    const liveFilter = filter ? { ...filter } : undefined
+    if (liveFilter) {
+      delete liveFilter.deleted
+      delete liveFilter.trash
+      delete liveFilter.$scope
+      delete liveFilter.$treeRoot
+    }
+    const tableFilter = normalizeCollectionPath(String(liveFilter?.tablePath ?? ''))
+    const tableNameFilter = String(liveFilter?.table ?? '').trim()
+    if (liveFilter) {
+      delete liveFilter.tablePath
+      delete liveFilter.table
+    }
+    const overlay = listNeedsMatchOverlay(liveFilter, q, sortField, page?.sorts)
+    const needsPreDecorate = (() => {
+      if (q.trim()) return true
+      const decorateFields = new Set(['createdBy', 'updatedBy', 'shareScope', 'shareRole', 'hasExternal', 'actionIds'])
+      if (decorateFields.has(sortField)) return true
+      for (const rule of page?.sorts ?? []) {
+        if (decorateFields.has(rule.field)) return true
+      }
+      if (!liveFilter) return false
+      if (liveFilter.$tree && typeof liveFilter.$tree === 'object') return true
+      for (const [key, expected] of Object.entries(liveFilter)) {
+        if (key.startsWith('$') || expected == null || expected === '') continue
+        if (decorateFields.has(key)) return true
+      }
+      return false
+    })()
+    const query: CollectionListQuery = { q: '', trash: false }
+    const auth = this.host.authorization()
+    const actor = auth?.currentActor()
+    const gathered: DbRecord[] = []
+    const rawByOverviewId = new Map<string, { source: CollectionSpec; row: DbRecord }>()
+    for (const source of this.host.collectionsList()) {
+      if (!isDataOverviewSource(source.path)) continue
+      if (tableFilter && tableFilter !== '/' && source.path !== tableFilter) continue
+      if (tableNameFilter) {
+        const title = String(source.view?.title ?? source.label ?? source.id).trim() || source.path
+        if (title !== tableNameFilter) continue
+      }
+      if (auth && actor) auth.preloadCollection(actor.workspaceId, source.path, actor.accountId)
+      try {
+        const pack = await this.visibleSortedCollectionRows(source, query, sortField, sortDir, page?.sorts, overlay)
+        const visible = scopeFilter ? pack[scopeFilter] : pack.rows
+        if (needsPreDecorate) {
+          const decorated = this.decorateSlice(source, visible, null)
+          for (const row of decorated) gathered.push(overviewRecord(source, row))
+        } else {
+          for (const row of visible) {
+            const candidate = overviewRecord(source, row)
+            rawByOverviewId.set(String(candidate.id), { source, row })
+            gathered.push(candidate)
+          }
+        }
+      } finally {
+        if (auth && actor) auth.releaseCollection(actor.workspaceId, source.path, actor.accountId)
+      }
+    }
+    const packs = this.host.tags.list()
+    const sorted = sortRecords(
+      gathered.filter((row) => matchListFilter(row, liveFilter, schema, packs) && matchQuery(row, q, packs)),
+      sortField,
+      sortDir,
+      page?.sorts,
+    )
+    const total = sorted.length
+    const sliced = sorted.slice(offset, offset + limit)
+    let slice = sliced
+    if (!needsPreDecorate && sliced.length > 0) {
+      const grouped = new Map<string, { source: CollectionSpec; entries: Array<{ idx: number; row: DbRecord }> }>()
+      for (let idx = 0; idx < sliced.length; idx += 1) {
+        const ref = rawByOverviewId.get(String(sliced[idx]!.id))
+        if (!ref) continue
+        let bucket = grouped.get(ref.source.path)
+        if (!bucket) {
+          bucket = { source: ref.source, entries: [] }
+          grouped.set(ref.source.path, bucket)
+        }
+        bucket.entries.push({ idx, row: ref.row })
+      }
+      const decoratedSlice = [...sliced]
+      for (const { source, entries } of grouped.values()) {
+        if (auth && actor) auth.preloadCollection(actor.workspaceId, source.path, actor.accountId)
+        try {
+          const decoratedRows = this.decorateSlice(
+            source,
+            entries.map((entry) => entry.row),
+            columnKeys,
+          )
+          for (let i = 0; i < entries.length; i += 1) {
+            decoratedSlice[entries[i]!.idx] = overviewRecord(source, decoratedRows[i]!)
+          }
+        } finally {
+          if (auth && actor) auth.releaseCollection(actor.workspaceId, source.path, actor.accountId)
+        }
+      }
+      slice = decoratedSlice
+    }
+    return {
+      kind: 'collection' as const,
+      path: spec.path,
+      id: spec.id,
+      label: spec.label ?? spec.id,
+      view: spec.view ?? null,
+      schema: this.host.schemaForCurrent(spec, schema),
+      total,
+      offset,
+      limit,
+      items: slice.map((row): DbRecord & { path: string; kind: 'record' } => {
+        const value = withoutContent(spec, row)
+        const picked = columnKeys ? pickListedFields(value, columnKeys) : value
+        return {
+          ...picked,
+          path: `${spec.path}/${row.id}`,
+          kind: 'record',
+        }
+      }),
+    }
+  }
+
+  async attributeGroups(path: string, field: string, filter?: Record<string, unknown>, q = '') {
+    const parsed = parseTagFlatColumnKey(field)
+    const spec = this.host.collection(normalizeCollectionPath(path))
+    if (!spec || spec.path === DATA_COLLECTION_PATH || !parsed) return { groups: null }
+    const liveFilter = { ...filter }
+    const scope = this.effectiveScopeFilter(liveFilter)
+    const ids = asIds(liveFilter.$ids)
+    const trash = liveFilter.deleted === true || liveFilter.trash === true
+    delete liveFilter.$scope
+    delete liveFilter.$ids
+    delete liveFilter.$treeRoot
+    delete liveFilter.deleted
+    delete liveFilter.trash
+    const query: CollectionListQuery = { q, filter: liveFilter, trash }
+    if (ids?.length) query.ids = ids
+    const auth = this.host.authorization()
+    const actor = auth?.currentActor()
+    const tagId = typeof liveFilter.tag === 'string' && liveFilter.tag !== '' ? liveFilter.tag : undefined
+    if (spec.groupPage && !scope && (!auth || !actor)) {
+      const pushed = await spec.groupPage({
+        field,
+        ids: ids?.length ? ids : undefined,
+        q,
+        filter: liveFilter,
+        trash,
+        tagId,
+      })
+      if (pushed) {
+        return {
+          groups: pushed.map((item) => ({ key: item.key, count: item.count })),
+        }
+      }
+    }
+    if (auth && actor) auth.preloadCollection(actor.workspaceId, spec.path, actor.accountId)
+    try {
+      const pack = await this.visibleSortedCollectionRows(spec, query, 'id', 'asc', undefined, true)
+      const visible = scope === 'personal' || scope === 'workspace' || scope === 'shared' ? pack[scope] : pack.rows
+      const schema = schemaFor(spec)
+      const packs = this.host.tags.list()
+      const matching = visible.filter((row) => matchListFilter(row, liveFilter, schema, packs) && matchQuery(row, q, packs))
+      return { groups: this.host.tags.attributeGroups(spec.path, field, matching.map((row) => row.id)) }
+    } finally {
+      if (auth && actor) auth.releaseCollection(actor.workspaceId, spec.path, actor.accountId)
+    }
+  }
+
+  async list(path: string, filter?: Record<string, unknown>, page?: ListPage) {
+    const parts = splitPath(path)
+    if (parts.length === 0) {
+      return {
+        kind: 'root' as const,
+        path: '/',
+        items: this.host.collectionsList().map((item) => this.host.publishCollection(item)),
+      }
+    }
+    if (parts.length !== 1) throw new Error(`cannot list: ${normalizeCollectionPath(path)}`)
+    const spec = this.host.collection(`/${parts[0]}`)
+    if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
+    if (spec.path === DATA_COLLECTION_PATH) return this.listDataOverview(spec, filter, page)
+    let schema = schemaFor(spec)
+    const { limit, offset } = clampPage(page?.limit, page?.offset)
+    const q = page?.q ?? ''
+    const sortField = page?.sortField?.trim() || 'title'
+    const sortDir = page?.sortDir === 'desc' ? 'desc' : 'asc'
+    const schemaFilter = typeof filter?.tag === 'string' && filter.tag !== '' ? filter.tag : ''
+    const scopeFilter = this.effectiveScopeFilter(filter)
+    const columnKeys = listedColumnKeys(page?.columns, schema.labelField ?? 'title', schema)
+    const trash = filter?.deleted === true || filter?.trash === true
+    const liveFilter = filter ? { ...filter } : undefined
+    const treeRootField = typeof liveFilter?.$treeRoot === 'string' ? liveFilter.$treeRoot.trim() : ''
+    const idFilter = asIds(liveFilter?.$ids)
+    if (liveFilter) {
+      delete liveFilter.deleted
+      delete liveFilter.trash
+      delete liveFilter.$scope
+      delete liveFilter.$ids
+      delete liveFilter.$treeRoot
+    }
+    const query: CollectionListQuery = { q, filter: liveFilter, trash }
+    if (idFilter?.length) query.ids = idFilter
+    if (schemaFilter && schema.fields.tag && spec.path !== TAGS_COLLECTION_PATH) {
+      const stamped = this.host.tags.stampedIds(spec.path, schemaFilter)
+      if (!stamped.size) {
+        return {
+          kind: 'collection' as const,
+          path: spec.path,
+          id: spec.id,
+          label: spec.label ?? spec.id,
+          view: spec.view ?? null,
+          schema: this.host.schemaForCurrent(spec, schema),
+          total: 0,
+          offset,
+          limit,
+          items: [],
+        }
+      }
+      query.ids = [...stamped]
+    }
+    const auth = this.host.authorization()
+    const actor = auth?.currentActor()
+    if (spec.listPage && !scopeFilter && !treeRootField && spec.path !== TAGS_COLLECTION_PATH) {
+      let pushdownIds: string[] | undefined = idFilter?.length ? idFilter : undefined
+      let canPushdown = !auth || !actor
+      if (!canPushdown) {
+        const rbacIds = this.host.access.resolvePushdownAllowedIds(spec.path)
+        if (rbacIds !== null) {
+          canPushdown = true
+          if (pushdownIds) {
+            const allowSet = new Set(rbacIds)
+            pushdownIds = pushdownIds.filter((id) => allowSet.has(id))
+          } else {
+            pushdownIds = rbacIds
+          }
+          if (pushdownIds.length === 0) {
+            return {
+              kind: 'collection' as const,
+              path: spec.path,
+              id: spec.id,
+              label: spec.label ?? spec.id,
+              view: spec.view ?? null,
+              schema: this.host.schemaForCurrent(spec, schema),
+              total: 0,
+              offset,
+              limit,
+              items: [],
+            }
+          }
+        }
+      }
+      if (canPushdown) {
+        const pushed = await spec.listPage({
+          ids: pushdownIds,
+          q,
+          filter: liveFilter,
+          trash,
+          tagId: schemaFilter || undefined,
+          sortField,
+          sortDir,
+          sorts: page?.sorts,
+          limit,
+          offset,
+        })
+        if (pushed) {
+          const slice = this.decorateSlice(spec, pushed.rows, columnKeys)
+          return {
+            kind: 'collection' as const,
+            path: spec.path,
+            id: spec.id,
+            label: spec.label ?? spec.id,
+            view: spec.view ?? null,
+            schema: this.host.schemaForCurrent(spec, schema),
+            total: pushed.total,
+            offset,
+            limit,
+            items: slice.map((row): DbRecord & { path: string; kind: unknown } => {
+              const value = withoutContent(spec, row)
+              const picked = columnKeys ? pickListedFields(value, columnKeys, schema) : value
+              return {
+                kind: 'record',
+                ...picked,
+                path: `${spec.path}/${row.id}`,
+              }
+            }),
+          }
+        }
+      }
+    }
+    if (auth && actor) auth.preloadCollection(actor.workspaceId, spec.path, actor.accountId)
+    try {
+      const overlay = listNeedsMatchOverlay(liveFilter, q, sortField, page?.sorts)
+      const pack = await this.visibleSortedCollectionRows(spec, query, sortField, sortDir, page?.sorts, overlay)
+      const visible = scopeFilter ? pack[scopeFilter] : pack.rows
+      const tagFilter = spec.path === TAGS_COLLECTION_PATH ? String(filter?.tagId ?? '').trim() : ''
+      if (tagFilter) schema = schemaWithTagPack(schema, this.host.tags.get(tagFilter))
+      const packs = this.host.tags.list()
+      const matched = visible.filter((row) => matchListFilter(row, liveFilter, schema, packs) && matchQuery(row, q, packs))
+      const sorted = treeRootField ? selectTreeRootRows(matched, treeRootField) : matched
+      const total = sorted.length
+      const slice = this.decorateSlice(spec, sorted.slice(offset, offset + limit), columnKeys)
+      return {
+        kind: 'collection' as const,
+        path: spec.path,
+        id: spec.id,
+        label: spec.label ?? spec.id,
+        view: spec.view ?? null,
+        schema: this.host.schemaForCurrent(spec, schema),
+        total,
+        offset,
+        limit,
+        items: slice.map((row): DbRecord & { path: string; kind: unknown } => {
+          const value = withoutContent(spec, row)
+          const picked = columnKeys ? pickListedFields(value, columnKeys, schema) : value
+          return {
+            kind: 'record',
+            ...picked,
+            path: `${spec.path}/${row.id}`,
+          }
+        }),
+      }
+    } finally {
+      if (auth && actor) {
+        auth.releaseCollection(actor.workspaceId, spec.path, actor.accountId)
+      }
+    }
+  }
+
+  async stat(path: string) {
+    const parts = splitPath(path)
+    if (parts.length === 0) {
+      return {
+        kind: 'root' as const,
+        path: '/',
+        collections: this.host.collectionsList().map((item) => this.host.publishCollection(item)),
+      }
+    }
+    const spec = this.host.collection(`/${parts[0]}`)
+    if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
+    const caps = collectionCaps(spec)
+    if (parts.length === 1) {
+      return {
+        kind: 'collection' as const,
+        path: spec.path,
+        id: spec.id,
+        label: spec.label ?? spec.id,
+        view: spec.view ?? null,
+        schema: this.host.schemaForCurrent(spec),
+        caps,
+      }
+    }
+    if (parts.length === 2) {
+      const record = await spec.get(parts[1]!)
+      if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
+      this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
+      return {
+        kind: 'record' as const,
+        path: `${spec.path}/${record.id}`,
+        id: spec.id,
+        label: spec.label ?? spec.id,
+        schema: this.host.schemaForCurrent(spec),
+        caps,
+        value: withoutContent(spec, this.host.withBanner(spec, this.host.decorateRecord(spec, record))),
+      }
+    }
+    throw new Error(`path too deep: ${normalizeCollectionPath(path)}`)
+  }
+
+  async read(path: string) {
+    const parts = splitPath(path)
+    if (parts.length === 0) return this.stat('/')
+    if (parts.length === 1) return this.list(`/${parts[0]}`)
+    if (parts.length !== 2) throw new Error(`cannot read: ${normalizeCollectionPath(path)}`)
+    const spec = this.host.collection(`/${parts[0]}`)
+    if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
+    const record = await spec.get(parts[1]!)
+    if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
+    this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
+    const decorated = withoutContent(spec, this.host.withBanner(spec, this.host.decorateRecord(spec, record)))
+    return {
+      kind: 'record' as const,
+      path: `${spec.path}/${record.id}`,
+      schema: this.host.schemaForCurrent(spec),
+      value: decorated,
+    }
+  }
+
+  async collectTag(id: string) {
+    const found = this.host.tags.collect(id)
+    const labels = new Map(this.host.collectionsList().map((spec) => [spec.path, spec.label ?? spec.id]))
+    return {
+      tag: found.tag,
+      items: found.items
+        .filter((item) => !this.host.tags.isDeleted(item.collection, item.id))
+        .filter((item) => this.host.visibleRecords(item.collection, [{ id: item.id }]).length > 0)
+        .map((item) => ({
+          ...item,
+          collectionLabel: labels.get(item.collection) ?? item.collection,
+        })),
+    }
+  }
+
+  /**
+   * 为聊天室预览卡片精准区分「有权限」「无权限」与「已删除/已移除」，不返回标题、正文或拥有者等任何私密信息。
+   * 仅作用于当前登录账号所在工作区内的 `/pages/<id>` 与 `/editor-blocks/<id>`。
+   */
+  previewStatus(path: string) {
+    return computePreviewStatus(this.host, path)
+  }
+
+  resolveViewFilter(collectionPath: string, viewId: string): {
+    viewId: string
+    viewName: string
+    filter: Record<string, unknown>
+    q?: string
+    sortField?: string
+    sortDir?: 'asc' | 'desc'
+  } {
+    const colPath = normalizeCollectionPath(collectionPath)
+    const rawId = viewId.trim()
+    if (!rawId) throw new Error('view_id must be a non-empty string')
+    const spec = this.host.collection(colPath)
+    this.host.getSavedViews()?.ensureSeedViews(
+      colPath,
+      spec ? { path: colPath, label: spec.label, view: spec.view } : { path: colPath },
+    )
+    const saved = (this.host.getViewCatalog()?.viewsFor(colPath, currentAccountId()) ?? []) as Array<
+      SharedViewDef & { query?: string; sortField?: string; sortDir?: 'asc' | 'desc' }
+    >
+    const hit = saved.find((item) => item.id === rawId || (item.name && item.name === rawId))
+    if (!hit) {
+      const choices = saved.map((item) => `${item.id}${item.name ? `(${item.name})` : ''}`).join(', ')
+      throw new Error(`unknown view: ${rawId} in ${colPath}${choices ? ` (available: ${choices})` : ''}`)
+    }
+    const filter: Record<string, unknown> = {
+      ...(hit.filters && typeof hit.filters === 'object' ? hit.filters : {}),
+      ...(hit.filterTree ? { $tree: hit.filterTree } : {}),
+    }
+    return {
+      viewId: hit.id,
+      viewName: hit.name ?? hit.id,
+      filter,
+      ...(typeof hit.query === 'string' && hit.query ? { q: hit.query } : {}),
+      ...(typeof hit.sortField === 'string' && hit.sortField ? { sortField: hit.sortField } : {}),
+      ...(hit.sortDir === 'desc' || hit.sortDir === 'asc' ? { sortDir: hit.sortDir } : {}),
+    }
+  }
+}

@@ -1,0 +1,547 @@
+import {
+  currentAccountId,
+  listEditorBlocks,
+  mutateEditorBlock,
+  patchEditorBlock,
+  readEditorDocRecord,
+  writeEditorContent,
+} from '@biu/host-plugin-loader/data-dir'
+import {
+  isEditorContentPayload,
+  isEditorDoc,
+  isEditorDocPatch,
+  parseMarkdownBlocks,
+  type EditorBlockRow,
+  type EditorDoc,
+} from '@biu/type-file-system/editor-doc'
+import type { Action as PermissionAction } from '@biu/host-account/authorization'
+import {
+  normalizeSchemaValue,
+  pruneSchemaValue,
+  type CollectionSpec,
+  type DbRecord,
+} from '@biu/type-file-system'
+import { stripMentionLabels } from '../mention-markup.ts'
+import { PAGES_COLLECTION_PATH, normalizeCollectionPath } from '../paths.ts'
+import { resolveCurrentPerson, type ActorOverlayHost } from './actor-overlay.ts'
+import {
+  PageRevisionStore,
+  type PageRevisionActor,
+  type PageRevisionFieldChange,
+  type PageRevisionOp,
+} from './page-revisions-store.ts'
+import { pickWritablePatch } from './schema-coerce.ts'
+import type { TagStore } from './tags-store.ts'
+import { isEditorContentSpec, schemaFor, splitPath, withoutContent } from './db-query-helpers.ts'
+
+export type DatabaseContentHost = {
+  tags: TagStore
+  revisions: PageRevisionStore
+  collection: (pathOrId: string) => CollectionSpec | undefined
+  rewriteOverviewRecordPath: (path: string) => string
+  assertLiveRecord: (spec: CollectionSpec, id: string, action?: PermissionAction, record?: { id?: unknown }) => void
+  collectionCanUpdate: (spec: CollectionSpec) => boolean
+  decorateRecord: (spec: CollectionSpec, row: DbRecord) => DbRecord
+  withBanner: (spec: CollectionSpec, row: DbRecord) => DbRecord
+  stampActor: (collection: string, recordId: string) => Promise<void>
+  persistRecordTag: (spec: CollectionSpec, recordId: string, tag: unknown, record: DbRecord) => unknown
+  indexTagRecord: (spec: CollectionSpec, record: DbRecord) => void
+  refreshContentRefs: (spec: CollectionSpec, record: DbRecord, refreshBody?: boolean) => void
+  notifyContent: (path: string) => void
+  bump: (path?: string) => void
+  actorHost: () => ActorOverlayHost
+  logMemberActivity: (input: {
+    action: string
+    collection: string
+    recordId?: string
+    recordTitle?: string
+    detail?: string
+  }) => void
+}
+
+export class DatabaseContentRevisions {
+  private contentWrites = new Map<string, Promise<void>>()
+
+  constructor(private readonly host: DatabaseContentHost) {}
+
+  private async serializeContentWrite<T>(path: string, run: () => Promise<T>): Promise<T> {
+    const previous = this.contentWrites.get(path) ?? Promise.resolve()
+    let release = () => {}
+    const current = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const queued = previous.then(() => current)
+    this.contentWrites.set(path, queued)
+    await previous
+    try {
+      return await run()
+    } finally {
+      release()
+      if (this.contentWrites.get(path) === queued) this.contentWrites.delete(path)
+    }
+  }
+
+  async content(path: string): Promise<{
+    kind: 'content'
+    path: string
+    field: string
+    value: unknown
+    version?: number
+    doc?: EditorDoc | null
+    format?: 'doc-v1' | 'markdown'
+  }> {
+    const rewritten = this.host.rewriteOverviewRecordPath(path)
+    if (rewritten) return this.content(rewritten)
+    const parts = splitPath(path)
+    if (parts.length !== 2) throw new Error(`cannot content: ${normalizeCollectionPath(path)}`)
+    const spec = this.host.collection(`/${parts[0]}`)
+    if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
+    const schema = schemaFor(spec)
+    const field = schema.contentField ?? 'content'
+    const record = await spec.get(parts[1]!)
+    if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
+    this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
+    if (!schema.fields[field]) throw new Error(`no content field: ${field}`)
+    const editorContent = isEditorContentSpec(spec)
+      ? readEditorDocRecord(this.host.tags.ensure(), spec.path, record.id)
+      : null
+    const value = editorContent ? editorContent.body : (record[field] ?? null)
+    return {
+      kind: 'content' as const,
+      path: `${spec.path}/${record.id}`,
+      field,
+      value,
+      ...(editorContent
+        ? {
+            version: editorContent.version,
+            format: editorContent.format,
+            ...(editorContent.doc ? { doc: editorContent.doc } : {}),
+          }
+        : {}),
+    }
+  }
+
+  async writeContent(
+    path: string,
+    value: unknown,
+    expectedVersion?: number,
+    opts?: { skipRevision?: boolean; doc?: unknown; baseDoc?: unknown; patch?: unknown; force?: boolean; compact?: boolean },
+  ) {
+    const normalized = normalizeCollectionPath(path)
+    return this.serializeContentWrite(normalized, () => this.writeContentNow(path, value, expectedVersion, opts))
+  }
+
+  private async writeContentNow(
+    path: string,
+    value: unknown,
+    expectedVersion?: number,
+    opts?: { skipRevision?: boolean; doc?: unknown; baseDoc?: unknown; patch?: unknown; force?: boolean; compact?: boolean },
+  ): Promise<{
+    kind: 'content'
+    path: string
+    field: string
+    value?: unknown
+    updatedAt: number
+    version?: number
+    doc?: EditorDoc | null
+    format?: 'doc-v1' | 'markdown'
+    merged?: boolean
+  }> {
+    const rewritten = this.host.rewriteOverviewRecordPath(path)
+    if (rewritten) return this.writeContentNow(rewritten, value, expectedVersion, opts)
+    const parts = splitPath(path)
+    if (parts.length !== 2) throw new Error(`cannot write content: ${normalizeCollectionPath(path)}`)
+    const spec = this.host.collection(`/${parts[0]}`)
+    if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
+    if (!spec.update) throw new Error(`collection cannot update: ${spec.path}`)
+    const schema = schemaFor(spec)
+    const field = schema.contentField ?? 'content'
+    const existing = await spec.get(parts[1]!)
+    if (!existing) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
+    this.host.assertLiveRecord(spec, existing.id, 'resource:update', existing)
+    if (!schema.fields[field]) throw new Error(`no content field: ${field}`)
+    const payload = isEditorContentPayload(value) ? value : null
+    const rawValue = payload ? payload.body : value
+    const rawDoc = payload ? payload.doc : opts?.doc
+    const rawBaseDoc = payload ? payload.baseDoc : opts?.baseDoc
+    const force = Boolean(payload?.force || opts?.force)
+    const doc = isEditorDoc(rawDoc) ? rawDoc : null
+    const baseDoc = isEditorDoc(rawBaseDoc) ? rawBaseDoc : null
+    const docPatch = isEditorDocPatch(opts?.patch) ? opts.patch : null
+    const persisted = typeof rawValue === 'string' ? stripMentionLabels(rawValue) : rawValue
+    let merged = false
+    let editorContent: { body: string; version: number; doc?: EditorDoc | null; format: 'doc-v1' | 'markdown' } | null = null
+    if (isEditorContentSpec(spec)) {
+      const written = writeEditorContent(this.host.tags.ensure(), spec.path, parts[1]!, String(persisted ?? ''), {
+        expectedVersion: force ? undefined : expectedVersion,
+        doc,
+        baseDoc,
+        patch: docPatch,
+        skipMerge: force,
+      })
+      merged = Boolean(written.merged)
+      editorContent = {
+        body: written.body,
+        version: written.version,
+        ...(written.doc ? { doc: written.doc } : {}),
+        format: written.format ?? 'markdown',
+      }
+    }
+    const patch = this.host.collectionCanUpdate(spec)
+      ? pickWritablePatch(schema, { [field]: persisted })
+      : { [field]: persisted }
+    const record = await spec.update(parts[1]!, patch, isEditorContentSpec(spec) ? { persistContent: false } : undefined)
+    await this.host.stampActor(spec.path, record.id)
+    this.host.refreshContentRefs(spec, this.host.withBanner(spec, record))
+    this.host.notifyContent(`${spec.path}/${record.id}`)
+    if (spec.path === PAGES_COLLECTION_PATH && !opts?.skipRevision) {
+      const fields = this.snapshotPageFields(spec, record)
+      const nextBody = editorContent ? editorContent.body : String(record[field] ?? '')
+      await this.recordPageRevisionSafe({
+        recordId: record.id,
+        op: 'content',
+        title: String(fields.title ?? record.title ?? ''),
+        body: nextBody,
+        docJson: editorContent?.doc ? JSON.stringify(editorContent.doc) : '',
+        fields,
+      })
+    }
+    const compactEcho = opts?.compact === true && !merged && Boolean(editorContent)
+    return {
+      kind: 'content' as const,
+      path: `${spec.path}/${record.id}`,
+      field,
+      ...(compactEcho ? {} : { value: editorContent ? editorContent.body : (record[field] ?? null) }),
+      updatedAt: Math.max(Number(record.updatedAt) || 0, Date.now()),
+      ...(editorContent
+        ? {
+            version: editorContent.version,
+            format: editorContent.format,
+            ...(!compactEcho && editorContent.doc ? { doc: editorContent.doc } : {}),
+          }
+        : {}),
+      ...(merged ? { merged: true } : {}),
+    }
+  }
+
+  async listContentBlocks(path: string): Promise<EditorBlockRow[]> {
+    const rewritten = this.host.rewriteOverviewRecordPath(path)
+    if (rewritten) return this.listContentBlocks(rewritten)
+    const parts = splitPath(path)
+    if (parts.length !== 2) throw new Error(`cannot list blocks: ${normalizeCollectionPath(path)}`)
+    const spec = this.host.collection(`/${parts[0]}`)
+    if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
+    const record = await spec.get(parts[1]!)
+    if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
+    this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
+    const db = this.host.tags.ensure()
+    const rows = listEditorBlocks(db, spec.path, record.id)
+    if (rows.length > 0) return rows
+    const stored = readEditorDocRecord(db, spec.path, record.id)
+    if (!stored.body) return []
+    const parsed = parseMarkdownBlocks(stored.body)
+    return parsed.doc.content.map((node, rank) => ({
+      blockId: String(node.attrs?.blockId ?? node.attrs?.id ?? ''),
+      parentId: '',
+      rank,
+      type: node.type,
+      kind: node.type === 'editorBlock' ? String(node.attrs?.kind ?? 'card') : '',
+      plugin: node.type === 'editorBlock' ? String(node.attrs?.plugin ?? '') : '',
+      attrs: node.attrs ?? {},
+      content: node.content ?? [],
+      textPlain: (node.content ?? []).map((c) => c.text ?? '').join(''),
+      markdown: parsed.rawBlocks.get(String(node.attrs?.blockId ?? '')) ?? '',
+    }))
+  }
+
+  async mutateContentBlock(
+    path: string,
+    input: {
+      op: 'replace_block' | 'insert_block' | 'delete_block' | 'patch_block'
+      blockId?: string
+      afterBlockId?: string
+      markdown?: string
+      plugin?: string
+      data?: Record<string, unknown>
+      replace?: boolean
+    },
+    expectedVersion?: number,
+  ) {
+    const normalized = normalizeCollectionPath(path)
+    return this.serializeContentWrite(normalized, async () => {
+      const rewritten = this.host.rewriteOverviewRecordPath(path)
+      const target = rewritten || path
+      const parts = splitPath(target)
+      if (parts.length !== 2) throw new Error(`cannot mutate block: ${normalizeCollectionPath(target)}`)
+      const spec = this.host.collection(`/${parts[0]}`)
+      if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
+      if (!spec.update) throw new Error(`collection cannot update: ${spec.path}`)
+      const existing = await spec.get(parts[1]!)
+      if (!existing) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
+      this.host.assertLiveRecord(spec, existing.id, 'resource:update', existing)
+      const db = this.host.tags.ensure()
+      let blockId = input.blockId ?? ''
+      let rank: number | undefined
+      let version: number | undefined
+      if (input.op === 'patch_block') {
+        if (!input.blockId) throw new Error('block_id is required for patch_block')
+        const res = patchEditorBlock(
+          db,
+          spec.path,
+          existing.id,
+          input.blockId,
+          { plugin: input.plugin, data: input.data, replace: input.replace },
+          { expectedVersion },
+        )
+        version = res.version
+      } else {
+        const res = mutateEditorBlock(
+          db,
+          spec.path,
+          existing.id,
+          input.op === 'delete_block'
+            ? { op: 'delete_block', blockId: String(input.blockId ?? '') }
+            : input.op === 'replace_block'
+              ? { op: 'replace_block', blockId: String(input.blockId ?? ''), markdown: input.markdown }
+              : { op: 'insert_block', afterBlockId: input.afterBlockId, markdown: input.markdown },
+          { expectedVersion },
+        )
+        blockId = res.blockId
+        rank = res.rank
+        version = res.version
+      }
+      const latest = readEditorDocRecord(db, spec.path, existing.id)
+      const schema = schemaFor(spec)
+      const field = schema.contentField ?? 'content'
+      const record = await spec.update(existing.id, { [field]: latest.body }, { persistContent: false })
+      await this.host.stampActor(spec.path, record.id)
+      this.host.refreshContentRefs(spec, this.host.withBanner(spec, record))
+      this.host.notifyContent(`${spec.path}/${record.id}`)
+      if (spec.path === PAGES_COLLECTION_PATH) {
+        const fields = this.snapshotPageFields(spec, record)
+        await this.recordPageRevisionSafe({
+          recordId: record.id,
+          op: 'content',
+          title: String(fields.title ?? record.title ?? ''),
+          body: latest.body,
+          docJson: latest.doc ? JSON.stringify(latest.doc) : '',
+          fields,
+        })
+      }
+      return { blockId, rank, version, value: latest.body, ...(latest.doc ? { doc: latest.doc } : {}) }
+    })
+  }
+
+  snapshotPageFields(spec: CollectionSpec, row: DbRecord): Record<string, unknown> {
+    const decorated = this.host.decorateRecord(spec, row)
+    const tag = normalizeSchemaValue(decorated.tag)
+    return {
+      title: String(decorated.title ?? ''),
+      emoji: String(decorated.emoji ?? ''),
+      parentId: String(decorated.parentId ?? ''),
+      dependsOn: Array.isArray(decorated.dependsOn) ? decorated.dependsOn.map(String) : [],
+      tag,
+    }
+  }
+
+  diffPageFields(before: Record<string, unknown>, after: Record<string, unknown>): PageRevisionFieldChange[] {
+    const out: PageRevisionFieldChange[] = []
+    const basic: Array<[string, string]> = [
+      ['title', '标题'],
+      ['emoji', '图标'],
+      ['parentId', '父级'],
+      ['dependsOn', '依赖'],
+    ]
+    for (const [key, label] of basic) {
+      if (JSON.stringify(before[key] ?? null) !== JSON.stringify(after[key] ?? null)) {
+        out.push({ field: key, label, before: before[key] ?? null, after: after[key] ?? null })
+      }
+    }
+    const beforeTag = normalizeSchemaValue(before.tag)
+    const afterTag = normalizeSchemaValue(after.tag)
+    const tagLabelOf = (tagId: string) => this.host.tags.get(tagId)?.label?.trim() || tagId
+    if (JSON.stringify(beforeTag.tags) !== JSON.stringify(afterTag.tags)) {
+      out.push({
+        field: 'tag',
+        label: '标签',
+        before: beforeTag.tags.map(tagLabelOf),
+        after: afterTag.tags.map(tagLabelOf),
+      })
+    }
+    const allTagIds = new Set([...Object.keys(beforeTag.values), ...Object.keys(afterTag.values)])
+    for (const tagId of allTagIds) {
+      const pack = this.host.tags.get(tagId)
+      const prevVals = (beforeTag.values[tagId] ?? {}) as Record<string, unknown>
+      const nextVals = (afterTag.values[tagId] ?? {}) as Record<string, unknown>
+      const propKeys = new Set([...Object.keys(prevVals), ...Object.keys(nextVals)])
+      for (const propKey of propKeys) {
+        const bv = prevVals[propKey] ?? null
+        const av = nextVals[propKey] ?? null
+        if (JSON.stringify(bv) === JSON.stringify(av)) continue
+        const propSpec = pack?.fields.find((item) => item.key === propKey)
+        out.push({
+          field: `tag::${tagId}::${propKey}`,
+          label: propSpec?.label?.trim() || propKey,
+          before: bv,
+          after: av,
+        })
+      }
+    }
+    return out
+  }
+
+  private async currentRevisionActor(): Promise<PageRevisionActor> {
+    try {
+      const person = await resolveCurrentPerson(this.host.actorHost())
+      if (person.kind === 'agent') {
+        return {
+          kind: 'agent',
+          id: person.sessionId ?? '',
+          name: person.name || 'Agent',
+          sessionId: person.sessionId ?? '',
+        }
+      }
+      return {
+        kind: 'user',
+        id: person.accountId ?? '',
+        name: person.name || '用户',
+      }
+    } catch {
+      return { kind: 'user', id: currentAccountId(), name: '用户' }
+    }
+  }
+
+  async recordPageRevisionSafe(input: {
+    recordId: string
+    op: PageRevisionOp
+    title: string
+    body: string
+    docJson?: string
+    fields: Record<string, unknown>
+    changes?: PageRevisionFieldChange[]
+    restoreFromVersion?: number
+  }) {
+    try {
+      const actor = await this.currentRevisionActor()
+      return this.host.revisions.record(this.host.tags.ensure(), { ...input, actor })
+    } catch {
+      /* 历史记录失败不影响主写入流程 */
+      return null
+    }
+  }
+
+  async listPageRevisions(recordId: string, opts?: { limit?: number; offset?: number }) {
+    const spec = this.host.collection(PAGES_COLLECTION_PATH)
+    if (!spec) throw new Error(`unknown collection: ${PAGES_COLLECTION_PATH}`)
+    const current = await spec.get(recordId)
+    if (!current) throw new Error(`unknown record: ${PAGES_COLLECTION_PATH}/${recordId}`)
+    this.host.assertLiveRecord(spec, current.id, 'resource:read', current)
+    return this.host.revisions.list(this.host.tags.ensure(), current.id, opts)
+  }
+
+  async getPageRevision(recordId: string, revisionId: number) {
+    const spec = this.host.collection(PAGES_COLLECTION_PATH)
+    if (!spec) throw new Error(`unknown collection: ${PAGES_COLLECTION_PATH}`)
+    const current = await spec.get(recordId)
+    if (!current) throw new Error(`unknown record: ${PAGES_COLLECTION_PATH}/${recordId}`)
+    this.host.assertLiveRecord(spec, current.id, 'resource:read', current)
+    const rev = this.host.revisions.get(this.host.tags.ensure(), current.id, revisionId)
+    if (!rev) throw new Error(`unknown record: revision/${revisionId}`)
+    return rev
+  }
+
+  async restorePageRevision(recordId: string, revisionId: number) {
+    const spec = this.host.collection(PAGES_COLLECTION_PATH)
+    if (!spec || !spec.update) throw new Error(`unknown collection: ${PAGES_COLLECTION_PATH}`)
+    const current = await spec.get(recordId)
+    if (!current) throw new Error(`unknown record: ${PAGES_COLLECTION_PATH}/${recordId}`)
+    this.host.assertLiveRecord(spec, current.id, 'resource:update', current)
+    const rev = this.host.revisions.get(this.host.tags.ensure(), current.id, revisionId)
+    if (!rev) throw new Error(`unknown record: revision/${revisionId}`)
+
+    const beforeFields = this.snapshotPageFields(spec, current)
+    const restoredFields = rev.fields ?? {}
+    const updatePatch: Record<string, unknown> = {}
+    if (typeof restoredFields.title === 'string' && restoredFields.title.trim()) {
+      updatePatch.title = restoredFields.title
+    } else if (rev.title) {
+      updatePatch.title = rev.title
+    }
+    if (typeof restoredFields.parentId === 'string') {
+      const nextParent = restoredFields.parentId.trim()
+      if (!nextParent || (nextParent !== current.id && (await spec.get(nextParent)))) {
+        updatePatch.parentId = nextParent
+      }
+    }
+    if (Array.isArray(restoredFields.dependsOn)) {
+      const validDeps: string[] = []
+      for (const dep of restoredFields.dependsOn.map(String)) {
+        if (dep && dep !== current.id && (await spec.get(dep))) validDeps.push(dep)
+      }
+      updatePatch.dependsOn = validDeps
+    }
+
+    let record = Object.keys(updatePatch).length ? await spec.update(current.id, updatePatch) : current
+    if (typeof restoredFields.emoji === 'string') {
+      const meta = this.host.tags.writeRecordMeta(spec.path, record.id, { emoji: restoredFields.emoji })
+      record = { ...record, ...(meta.emoji !== null ? { emoji: meta.emoji } : {}) }
+    }
+    if (restoredFields.tag !== undefined) {
+      const pruned = pruneSchemaValue(normalizeSchemaValue(restoredFields.tag), this.host.tags.list())
+      record = { ...record, tag: this.host.persistRecordTag(spec, record.id, pruned, record) }
+    }
+
+    let restoredDoc: EditorDoc | null = null
+    if (rev.docJson) {
+      try {
+        const parsed = JSON.parse(rev.docJson) as unknown
+        if (isEditorDoc(parsed)) restoredDoc = parsed
+      } catch {
+        /* ignore */
+      }
+    }
+    await this.writeContent(`${PAGES_COLLECTION_PATH}/${current.id}`, rev.body, undefined, {
+      skipRevision: true,
+      doc: restoredDoc,
+      force: true,
+    })
+    await this.host.stampActor(spec.path, record.id)
+    this.host.indexTagRecord(spec, this.host.decorateRecord(spec, record))
+    this.host.refreshContentRefs(spec, this.host.withBanner(spec, record))
+    this.host.bump(spec.path)
+
+    const afterFields = this.snapshotPageFields(spec, record)
+    const changes = this.diffPageFields(beforeFields, afterFields)
+    const createdRev = await this.recordPageRevisionSafe({
+      recordId: record.id,
+      op: 'restore',
+      title: String(afterFields.title ?? record.title ?? ''),
+      body: rev.body,
+      fields: afterFields,
+      changes,
+      restoreFromVersion: rev.version,
+    })
+    this.host.logMemberActivity({
+      action: 'record.update',
+      collection: spec.path,
+      recordId: record.id,
+      recordTitle: String(afterFields.title ?? record.title ?? record.id),
+      detail: `恢复到版本 #${rev.version}`,
+    })
+    return {
+      ok: true,
+      revision: createdRev,
+      value: withoutContent(spec, this.host.withBanner(spec, this.host.decorateRecord(spec, record))),
+      body: rev.body,
+    }
+  }
+
+  async contentTitle(path: string) {
+    const parts = splitPath(path)
+    if (parts.length !== 2) return path
+    const spec = this.host.collection(`/${parts[0]}`)
+    const record = spec ? await spec.get(parts[1]!) : null
+    const title = String(record?.title ?? record?.name ?? '').trim()
+    return title || parts[1] || path
+  }
+}

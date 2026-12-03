@@ -1,0 +1,1245 @@
+import { currentAccountId } from '@biu/host-plugin-loader/data-dir'
+import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { ROLE_RANK, type ResourcePolicyInput, type ResourceRole } from './authorization.ts'
+import type { StoreCore } from './store-core.ts'
+import {
+  CollabError,
+  isRegisteredBuiltinPlugin,
+  type BatchPermissionApplyInput,
+  type BatchPermissionApplyResult,
+  type BatchPermissionPreviewResult,
+  type BatchPermissionSubject,
+} from './store-types.ts'
+import { isPolicyAgentEditShareAllowed, isPolicyExternalShareAllowed } from './workspace-permissions.ts'
+
+export type RecordAccessDeps = {
+  cleanupExternalMembership: (workspaceId: string, accountId: string) => void
+}
+
+export class RecordAccessStore {
+  constructor(
+    private readonly core: StoreCore,
+    private readonly deps: RecordAccessDeps,
+  ) {}
+
+  private get db() {
+    return this.core.db
+  }
+
+  recordIds(workspaceId: string, collection: string) {
+    const rows = this.db
+      .prepare('SELECT record_id FROM resource_policies WHERE workspace_id = ? AND collection = ?')
+      .all(workspaceId, collection) as Array<{ record_id: string }>
+    return new Set(rows.map((row) => row.record_id))
+  }
+
+  isRecordTakenByOtherWorkspace(workspaceId: string, collection: string, recordId: string): boolean {
+    if (!workspaceId || !collection || !recordId) return false
+    const elsewhere = this.db
+      .prepare(
+        `SELECT 1 FROM resource_policies
+         WHERE collection = ? AND record_id = ? AND workspace_id != ? LIMIT 1`,
+      )
+      .get(collection, recordId, workspaceId)
+    return Boolean(elsewhere)
+  }
+
+  attach(
+    workspaceId: string,
+    collection: string,
+    recordId: string,
+    now = Date.now(),
+    policy: ResourcePolicyInput = {},
+  ) {
+    const owner = this.db.prepare('SELECT owner_id FROM workspaces WHERE id = ?').get(workspaceId) as
+      | { owner_id: string }
+      | undefined
+    if (!owner) throw new CollabError('工作区不存在', 404)
+    if (collection === '/plugins' && isRegisteredBuiltinPlugin(recordId)) return
+    const caller = currentAccountId()
+    const recordOwner = caller || owner.owner_id
+    if (this.isRecordTakenByOtherWorkspace(workspaceId, collection, recordId)) {
+      throw new CollabError('这条记录已经属于另一个空间', 409)
+    }
+    this.core.authorization.attach(
+      { type: 'account', accountId: recordOwner, workspaceId },
+      { type: 'record', workspaceId, collection, recordId },
+      policy,
+      now,
+    )
+  }
+
+  /** 以显式 owner 挂载记录归属与策略（用于 /views 视图创建与默认种子视图懒初始化）。 */
+  attachAs(
+    workspaceId: string,
+    collection: string,
+    recordId: string,
+    ownerAccountId: string,
+    policy: ResourcePolicyInput = {},
+    now = Date.now(),
+  ) {
+    if (!workspaceId || !collection || !recordId) return
+    const ownerRow = this.db.prepare('SELECT owner_id FROM workspaces WHERE id = ?').get(workspaceId) as
+      | { owner_id: string }
+      | undefined
+    if (!ownerRow) return
+    const recordOwner = ownerAccountId.trim() || ownerRow.owner_id
+    if (!recordOwner) return
+    this.core.authorization.attach(
+      { type: 'account', accountId: recordOwner, workspaceId },
+      { type: 'record', workspaceId, collection, recordId },
+      policy,
+      now,
+    )
+  }
+
+  /** 移除记录在工作区内的归属、策略与定向授权（用于删除视图等硬删场景）。 */
+  detachRecord(workspaceId: string, collection: string, recordId: string) {
+    if (!workspaceId || !collection || !recordId) return
+    this.db
+      .prepare('DELETE FROM record_grants WHERE workspace_id = ? AND collection = ? AND record_id = ?')
+      .run(workspaceId, collection, recordId)
+    this.db
+      .prepare('DELETE FROM access_requests WHERE workspace_id = ? AND collection = ? AND record_id = ?')
+      .run(workspaceId, collection, recordId)
+    this.db
+      .prepare('DELETE FROM resource_policies WHERE workspace_id = ? AND collection = ? AND record_id = ?')
+      .run(workspaceId, collection, recordId)
+    this.core.authorization.invalidate(workspaceId, collection)
+  }
+
+  canReadRecord(collection: string, recordId: string, record?: Record<string, unknown>, actorId?: string) {
+    const caller = actorId || currentAccountId()
+    const workspaceId = this.core.activeWorkspaceId()
+    if (getRuntimePolicy().authzMode === 'rbac' && (!caller || !workspaceId)) return false
+    if (!caller || !workspaceId) return true
+    return this.core.authorization.authorize(
+      { type: 'account', accountId: caller, workspaceId },
+      'resource:read',
+      { type: 'record', workspaceId, collection, recordId, ...(record ? { record } : {}) },
+    ).allowed
+  }
+
+  recordAccess(actorId: string, collection: string, recordId: string, record?: Record<string, unknown>) {
+    const workspaceId = this.core.activeWorkspaceId()
+    if (!workspaceId) throw new CollabError('没有工作区', 400)
+    this.core.requireMember(actorId, workspaceId)
+    const target = this.core.resolveRecordTarget(collection, recordId)
+    if (!this.canReadRecord(target.collection, target.recordId, record, actorId)) {
+      throw new CollabError('没有权限', 403)
+    }
+    const resource = {
+      type: 'record' as const,
+      workspaceId,
+      collection: target.collection,
+      recordId: target.recordId,
+      ...(record ? { record } : {}),
+    }
+    const actorObj = { type: 'account' as const, accountId: actorId, workspaceId }
+    const canManage = this.core.authorization.authorize(actorObj, 'resource:manage-permissions', resource).allowed
+    const readDecision = this.core.authorization.authorize(actorObj, 'resource:read', resource)
+    const effectiveRole = readDecision.allowed ? readDecision.effectiveRole : undefined
+    const inheritance = this.core.authorization.inheritanceInfo(resource)
+    const base = this.accessRows(workspaceId, target.collection, target.recordId)
+    const ancestors = inheritance.ancestors.map((ancestor) => ({
+      ...ancestor,
+      ...this.accessRows(workspaceId, ancestor.collection, ancestor.recordId),
+    }))
+    let effectiveScope = base.scope
+    let effectiveHasExternalCollaborator = base.hasExternalCollaborator
+    if (inheritance.mode === 'inherit' && ancestors.length > 0) {
+      if (effectiveScope !== 'workspace' && ancestors.some((a) => a.scope === 'workspace')) {
+        effectiveScope = 'workspace'
+      } else if (
+        effectiveScope === 'personal' &&
+        ancestors.some(
+          (a) =>
+            a.scope === 'shared' ||
+            a.people.some((p) => p.id !== a.ownerId) ||
+            a.memberViews.length > 0 ||
+            a.channels.length > 0,
+        )
+      ) {
+        effectiveScope = 'shared'
+      }
+      if (!effectiveHasExternalCollaborator && ancestors.some((a) => a.hasExternalCollaborator)) {
+        effectiveHasExternalCollaborator = true
+      }
+    }
+    return {
+      ...base,
+      private: effectiveScope === 'personal',
+      scope: effectiveScope,
+      hasExternalCollaborator: effectiveHasExternalCollaborator,
+      canManage,
+      ...(effectiveRole ? { effectiveRole } : {}),
+      people: base.people.map((row) => {
+        const editable = Boolean(canManage && row.role !== 'owner' && row.id !== base.ownerId && row.id !== actorId)
+        return { ...row, canEdit: editable, canRevoke: editable }
+      }),
+      memberViews: base.memberViews.map((row) => ({
+        ...row,
+        canEdit: canManage,
+        canRevoke: canManage,
+      })),
+      channels: base.channels.map((row) => ({
+        ...row,
+        canEdit: canManage,
+        canRevoke: canManage,
+      })),
+      currentAccountId: actorId,
+      roleChain: this.core.authorization.roleChain(actorId, resource),
+      policy: (() => {
+        const wsPolicy = this.core.workspacePermissionPolicy(workspaceId)
+        return {
+          allowExternalShare: isPolicyExternalShareAllowed(wsPolicy, target.collection),
+          allowAgentEditShare: isPolicyAgentEditShareAllowed(wsPolicy),
+        }
+      })(),
+      inheritance: {
+        mode: inheritance.mode,
+        hasParent: inheritance.hasParent,
+        parent: inheritance.parent,
+        ancestors,
+      },
+    }
+  }
+
+  setRecordInheritance(
+    actorId: string,
+    collection: string,
+    recordId: string,
+    mode: 'inherit' | 'custom',
+  ) {
+    const workspaceId = this.core.activeWorkspaceId()
+    if (!workspaceId) throw new CollabError('没有工作区', 400)
+    this.core.requireMember(actorId, workspaceId)
+    const target = this.core.resolveRecordTarget(collection, recordId)
+    const resource = { type: 'record' as const, workspaceId, collection: target.collection, recordId: target.recordId }
+    try {
+      this.core.authorization.setInheritanceMode({ type: 'account', accountId: actorId, workspaceId }, resource, mode)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (message.includes('permission denied')) throw new CollabError('没有权限', 403)
+      throw new CollabError(message, 400)
+    }
+    this.core.recordActivity({
+      workspaceId,
+      actorId,
+      category: 'access',
+      action: 'access.inherit',
+      collection: target.collection,
+      recordId: target.recordId,
+      detail: mode === 'inherit' ? '开启继承上级权限' : '断开上级继承，改为独立权限',
+    })
+    return this.recordAccess(actorId, target.collection, target.recordId)
+  }
+
+  /**
+   * 校验将某个 `/views` 视图从空间全员（members）切回仅受邀（private）时，
+   * 该表在 `saved_views` 中仍至少保留 1 个有效的空间视图（忽略已删除旧视图残留的幽灵策略行）。
+   */
+  private assertWorkspaceViewRemainsForPrivatize(workspaceId: string, recordId: string) {
+    const sep = recordId.indexOf('::')
+    if (sep <= 0) return
+    const tableName = recordId.slice(0, sep)
+    const tablePrefix = `${tableName}::`
+    const collectionPath = `/${tableName}`
+    const current = this.db
+      .prepare(
+        `SELECT access_mode FROM resource_policies
+         WHERE workspace_id = ? AND collection = '/views' AND record_id = ?`,
+      )
+      .get(workspaceId, recordId) as { access_mode?: string } | undefined
+    if (current?.access_mode !== 'members') return
+
+    let hasSavedViewsForTable = false
+    try {
+      hasSavedViewsForTable = Boolean(
+        this.db
+          .prepare(
+            `SELECT 1 AS ok FROM saved_views
+             WHERE (workspace_id = ? OR workspace_id = '') AND collection = ?
+             LIMIT 1`,
+          )
+          .get(workspaceId, collectionPath),
+      )
+    } catch {
+      hasSavedViewsForTable = false
+    }
+
+    const row = hasSavedViewsForTable
+      ? (this.db
+          .prepare(
+            `SELECT COUNT(DISTINCT p.record_id) AS cnt
+             FROM resource_policies p
+             JOIN saved_views v
+               ON (v.workspace_id = p.workspace_id OR v.workspace_id = '')
+              AND v.collection = ?
+              AND substr(p.record_id, ?) = v.view_id
+             WHERE p.workspace_id = ?
+               AND p.collection = '/views'
+               AND substr(p.record_id, 1, ?) = ?
+               AND p.access_mode = 'members'`,
+          )
+          .get(collectionPath, tablePrefix.length + 1, workspaceId, tablePrefix.length, tablePrefix) as
+          | { cnt?: number }
+          | undefined)
+      : (this.db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM resource_policies
+             WHERE workspace_id = ? AND collection = '/views'
+               AND substr(record_id, 1, ?) = ?
+               AND access_mode = 'members'`,
+          )
+          .get(workspaceId, tablePrefix.length, tablePrefix) as { cnt?: number } | undefined)
+
+    if (Number(row?.cnt ?? 0) <= 1) {
+      throw new CollabError('至少保留一个空间视图', 400)
+    }
+  }
+
+  setRecordAccessMode(
+    actorId: string,
+    collection: string,
+    recordId: string,
+    accessMode: 'private' | 'members',
+    memberDefaultRole?: 'viewer' | 'editor',
+  ) {
+    const workspaceId = this.core.activeWorkspaceId()
+    if (!workspaceId) throw new CollabError('没有工作区', 400)
+    this.core.requireMember(actorId, workspaceId)
+    const target = this.core.resolveRecordTarget(collection, recordId)
+    if (target.collection === '/notices') {
+      throw new CollabError('该数据类型仅自己可见，不支持分享', 400)
+    }
+    if (target.collection === '/comments' || target.collection === '/editor-blocks') {
+      throw new CollabError('该衍生数据类型权限跟随源记录，不支持独立分享', 400)
+    }
+    let effectiveDefaultRole: 'viewer' | 'editor' | undefined = memberDefaultRole
+    if (target.collection === '/agents' && accessMode === 'members') {
+      if (memberDefaultRole === 'editor') {
+        const validated = this.core.validateAgentShareRole(workspaceId, 'editor', 'internal')
+        effectiveDefaultRole = validated === 'editor' ? 'editor' : 'viewer'
+      } else {
+        effectiveDefaultRole = 'viewer'
+      }
+    }
+    if (target.collection === '/views' && accessMode === 'private') {
+      this.assertWorkspaceViewRemainsForPrivatize(workspaceId, target.recordId)
+    }
+    const resource = { type: 'record' as const, workspaceId, collection: target.collection, recordId: target.recordId }
+    try {
+      this.core.authorization.setAccessMode(
+        { type: 'account', accountId: actorId, workspaceId },
+        resource,
+        accessMode,
+        effectiveDefaultRole,
+      )
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (message.includes('permission denied')) throw new CollabError('没有权限', 403)
+      throw new CollabError(message, 400)
+    }
+    this.core.recordActivity({
+      workspaceId,
+      actorId,
+      category: 'access',
+      action: 'access.mode',
+      collection: target.collection,
+      recordId: target.recordId,
+      detail: accessMode === 'private' ? '切换为仅受邀人员可见' : '切换为空间全员可见',
+    })
+    return this.recordAccess(actorId, collection, recordId)
+  }
+
+  shareWithEmail(
+    actorId: string,
+    collection: string,
+    recordId: string,
+    email: string,
+    role: ResourceRole = 'editor',
+    collaboratorKind: 'internal' | 'external' = 'external',
+    now = Date.now(),
+  ) {
+    const workspaceId = this.core.activeWorkspaceId()
+    if (!workspaceId) throw new CollabError('没有工作区', 400)
+    this.core.requireMember(actorId, workspaceId)
+    const target = this.core.resolveRecordTarget(collection, recordId)
+    if (target.collection === '/notices') {
+      throw new CollabError('该数据类型仅自己可见，不支持分享', 400)
+    }
+    if (target.collection === '/comments' || target.collection === '/editor-blocks') {
+      throw new CollabError('该衍生数据类型权限跟随源记录，不支持独立分享', 400)
+    }
+    if (collaboratorKind === 'external') {
+      this.core.assertExternalShareAllowed(workspaceId, target.collection)
+    }
+    const effectiveRole: ResourceRole =
+      target.collection === '/agents' ? this.core.validateAgentShareRole(workspaceId, role, collaboratorKind) : role
+    const owned = this.db
+      .prepare('SELECT 1 AS ok FROM resource_policies WHERE workspace_id = ? AND collection = ? AND record_id = ?')
+      .get(workspaceId, target.collection, target.recordId) as { ok: number } | undefined
+    if (!owned) throw new CollabError('记录不在这个工作区', 404)
+    const normalized = email.trim().toLowerCase()
+    if (!normalized) throw new CollabError('邮箱不能为空', 400)
+    const account = this.db.prepare('SELECT id FROM accounts WHERE email = ?').get(normalized) as { id: string } | undefined
+    if (!account) throw new CollabError('没有这个邮箱，对方需要先注册', 404)
+    const resource = { type: 'record' as const, workspaceId, collection: target.collection, recordId: target.recordId }
+    const decision = this.core.authorization.authorize(
+      { type: 'account', accountId: actorId, workspaceId },
+      'resource:share',
+      resource,
+    )
+    if (!decision.allowed) throw new CollabError('没有权限', 403)
+    const membership = this.db
+      .prepare('SELECT member_kind FROM workspace_members WHERE workspace_id = ? AND account_id = ?')
+      .get(workspaceId, account.id) as { member_kind: string } | undefined
+    if (collaboratorKind === 'internal') {
+      if (membership?.member_kind !== 'member') {
+        throw new CollabError('内部协作者必须先加入当前空间', 409)
+      }
+    } else {
+      if (membership?.member_kind === 'member') {
+        throw new CollabError('这个账号已经是内部空间成员', 409)
+      }
+      if (membership?.member_kind === 'guest') {
+        throw new CollabError('临时访客不能转为外部协作者', 409)
+      }
+      this.db
+        .prepare(
+          `INSERT INTO workspace_members (workspace_id, account_id, role, member_kind, created_at)
+           VALUES (?, ?, 'member', 'external', ?)
+           ON CONFLICT(workspace_id, account_id) DO NOTHING`,
+        )
+        .run(workspaceId, account.id, now)
+      this.core.invalidateMemberCache(workspaceId, account.id)
+    }
+    this.core.authorization.grant(actorId, resource, 'account', account.id, effectiveRole, now)
+    this.core.recordActivity({
+      workspaceId,
+      actorId,
+      category: 'access',
+      action: 'access.grant',
+      collection: target.collection,
+      recordId: target.recordId,
+      detail: `授权给 ${normalized}（${effectiveRole}）`,
+      now,
+    })
+    return this.accessRows(workspaceId, target.collection, target.recordId)
+  }
+
+  /** 按账号 ID 直接授权给当前空间内成员（用于 1v1 私聊内一键授权给对方）。 */
+  shareWithAccount(
+    actorId: string,
+    collection: string,
+    recordId: string,
+    targetAccountId: string,
+    role: ResourceRole = 'editor',
+    now = Date.now(),
+  ) {
+    const workspaceId = this.core.activeWorkspaceId()
+    if (!workspaceId) throw new CollabError('没有工作区', 400)
+    this.core.requireMember(actorId, workspaceId)
+    const normalizedId = targetAccountId.trim()
+    if (!normalizedId) throw new CollabError('目标账号不能为空', 400)
+    if (normalizedId === actorId) throw new CollabError('无需给自己重复授权', 400)
+    const target = this.core.resolveRecordTarget(collection, recordId)
+    if (target.collection === '/notices') {
+      throw new CollabError('该数据类型仅自己可见，不支持分享', 400)
+    }
+    if (target.collection === '/comments' || target.collection === '/editor-blocks') {
+      throw new CollabError('该衍生数据类型权限跟随源记录，不支持独立分享', 400)
+    }
+    const owned = this.db
+      .prepare('SELECT 1 AS ok FROM resource_policies WHERE workspace_id = ? AND collection = ? AND record_id = ?')
+      .get(workspaceId, target.collection, target.recordId) as { ok: number } | undefined
+    if (!owned) throw new CollabError('记录不在这个工作区', 404)
+    const account = this.db
+      .prepare('SELECT id, email, name FROM accounts WHERE id = ?')
+      .get(normalizedId) as { id: string; email?: string; name?: string } | undefined
+    if (!account) throw new CollabError('目标账号不存在', 404)
+    const membership = this.db
+      .prepare('SELECT member_kind FROM workspace_members WHERE workspace_id = ? AND account_id = ?')
+      .get(workspaceId, account.id) as { member_kind: string } | undefined
+    if (!membership || membership.member_kind === 'guest') {
+      throw new CollabError('对方不是当前空间的成员或外部协作者', 409)
+    }
+    const collabKind: 'internal' | 'external' = membership.member_kind === 'member' ? 'internal' : 'external'
+    const effectiveRole: ResourceRole =
+      target.collection === '/agents' ? this.core.validateAgentShareRole(workspaceId, role, collabKind) : role
+    const resource = { type: 'record' as const, workspaceId, collection: target.collection, recordId: target.recordId }
+    const decision = this.core.authorization.authorize(
+      { type: 'account', accountId: actorId, workspaceId },
+      'resource:share',
+      resource,
+    )
+    if (!decision.allowed) throw new CollabError('没有权限', 403)
+    this.core.authorization.grant(actorId, resource, 'account', account.id, effectiveRole, now)
+    this.core.recordActivity({
+      workspaceId,
+      actorId,
+      category: 'access',
+      action: 'access.grant',
+      collection: target.collection,
+      recordId: target.recordId,
+      detail: `授权给 ${account.name || account.email || account.id}（${effectiveRole}）`,
+      now,
+    })
+    return this.accessRows(workspaceId, target.collection, target.recordId)
+  }
+
+  revokeRecordGrant(
+    actorId: string,
+    collection: string,
+    recordId: string,
+    subjectType: 'account' | 'member_view' | 'channel',
+    subjectId: string,
+  ) {
+    const workspaceId = this.core.activeWorkspaceId()
+    if (!workspaceId) throw new CollabError('没有工作区', 400)
+    const target = this.core.resolveRecordTarget(collection, recordId)
+    const resource = { type: 'record' as const, workspaceId, collection: target.collection, recordId: target.recordId }
+    const decision = this.core.authorization.authorize(
+      { type: 'account', accountId: actorId, workspaceId },
+      'resource:manage-permissions',
+      resource,
+    )
+    if (!decision.allowed) throw new CollabError('没有权限', 403)
+    const policy = this.db
+      .prepare(
+        `SELECT owner_account_id FROM resource_policies
+         WHERE workspace_id = ? AND collection = ? AND record_id = ?`,
+      )
+      .get(workspaceId, target.collection, target.recordId) as { owner_account_id?: string } | undefined
+    if (subjectType === 'account' && subjectId === policy?.owner_account_id) {
+      throw new CollabError('不能移除数据创建者', 400)
+    }
+    if (subjectType === 'account' && subjectId === actorId) {
+      throw new CollabError('不能移除自己的权限', 400)
+    }
+    const removed = this.db
+      .prepare(
+        `DELETE FROM record_grants
+         WHERE workspace_id = ? AND collection = ? AND record_id = ?
+           AND subject_type = ? AND subject_id = ?`,
+      )
+      .run(workspaceId, target.collection, target.recordId, subjectType, subjectId)
+    if (!removed.changes) throw new CollabError('协作者不存在', 404)
+    if (subjectType === 'account') this.deps.cleanupExternalMembership(workspaceId, subjectId)
+    this.core.authorization.invalidate(workspaceId, target.collection)
+    this.core.recordActivity({
+      workspaceId,
+      actorId,
+      category: 'access',
+      action: 'access.revoke',
+      collection: target.collection,
+      recordId: target.recordId,
+      detail: `移除了协作者权限（${subjectType}）`,
+    })
+    return this.accessRows(workspaceId, target.collection, target.recordId)
+  }
+
+  /** 将单条记录动态授权给聊天组（成员入群自动生效、退群/被移出/群解散自动失效）。 */
+  grantChannel(
+    actorId: string,
+    collection: string,
+    recordId: string,
+    channelId: string,
+    role: ResourceRole,
+    now = Date.now(),
+  ) {
+    const workspaceId = this.core.activeWorkspaceId()
+    if (!workspaceId) throw new CollabError('没有工作区', 400)
+    this.core.requireMember(actorId, workspaceId)
+    const normalizedChannelId = channelId.trim()
+    if (!normalizedChannelId) throw new CollabError('聊天组不能为空', 400)
+    const target = this.core.resolveRecordTarget(collection, recordId)
+    if (target.collection === '/notices') {
+      throw new CollabError('该数据类型仅自己可见，不支持分享', 400)
+    }
+    if (target.collection === '/comments' || target.collection === '/editor-blocks') {
+      throw new CollabError('该衍生数据类型权限跟随源记录，不支持独立分享', 400)
+    }
+    const effectiveRole: ResourceRole =
+      target.collection === '/agents' ? this.core.validateAgentShareRole(workspaceId, role, 'internal') : role
+    const owned = this.db
+      .prepare('SELECT 1 AS ok FROM resource_policies WHERE workspace_id = ? AND collection = ? AND record_id = ?')
+      .get(workspaceId, target.collection, target.recordId) as { ok: number } | undefined
+    if (!owned) throw new CollabError('记录不在这个工作区', 404)
+    try {
+      this.core.authorization.grant(
+        actorId,
+        { type: 'record', workspaceId, collection: target.collection, recordId: target.recordId },
+        'channel',
+        normalizedChannelId,
+        effectiveRole,
+        now,
+      )
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      if (msg.includes('INVALID_CHANNEL_SUBJECT')) {
+        throw new CollabError('仅支持授权给当前空间内可见的群聊', 400)
+      }
+      if (msg.includes('permission denied')) throw new CollabError('没有权限', 403)
+      throw new CollabError(msg, 400)
+    }
+    const chName = this.channelName(workspaceId, normalizedChannelId)
+    this.core.recordActivity({
+      workspaceId,
+      actorId,
+      category: 'access',
+      action: 'access.grant',
+      collection: target.collection,
+      recordId: target.recordId,
+      detail: `授权给聊天组「${chName}」（${effectiveRole}）`,
+      now,
+    })
+    return this.accessRows(workspaceId, target.collection, target.recordId)
+  }
+
+  /** 列出当前用户在工作区内可用于动态授权的群聊（排除 1v1 私聊）。 */
+  listGrantableChannels(
+    actorId: string,
+    workspaceId: string,
+  ): Array<{ id: string; name: string; memberCount: number; accessMode: 'private' | 'workspace'; grantCount: number }> {
+    if (!workspaceId || !actorId) return []
+    try {
+      const memberRow = this.db
+        .prepare(`SELECT role FROM workspace_members WHERE workspace_id = ? AND account_id = ? LIMIT 1`)
+        .get(workspaceId, actorId) as { role?: string } | undefined
+      const isWsAdmin = memberRow?.role === 'owner' || memberRow?.role === 'admin'
+      const rows = this.db
+        .prepare(
+          `SELECT c.id, c.name, c.access_mode,
+                  (SELECT COUNT(*) FROM channel_members cm
+                   JOIN workspace_members wm
+                     ON wm.workspace_id = c.workspace_id AND wm.account_id = cm.member_id
+                   WHERE cm.channel_id = c.id AND cm.member_type = 'account') AS member_count,
+                  (SELECT COUNT(*) FROM record_grants g
+                   WHERE g.workspace_id = c.workspace_id AND g.subject_type = 'channel' AND g.subject_id = c.id) AS grant_count
+           FROM channels c
+           WHERE c.workspace_id = ?
+             AND COALESCE(c.kind, 'channel') != 'dm'
+             AND (
+               ? = 1
+               OR c.access_mode = 'workspace'
+               OR EXISTS (
+                 SELECT 1 FROM channel_members cm2
+                 WHERE cm2.channel_id = c.id AND cm2.member_type = 'account' AND cm2.member_id = ?
+               )
+             )
+           ORDER BY c.updated_at DESC, c.created_at DESC
+           LIMIT 200`,
+        )
+        .all(workspaceId, isWsAdmin ? 1 : 0, actorId) as Array<{
+        id: string
+        name: string
+        access_mode: string
+        member_count: number
+        grant_count: number
+      }>
+      return rows.map((r) => ({
+        id: r.id,
+        name: String(r.name || r.id).trim(),
+        memberCount: Number(r.member_count ?? 0),
+        accessMode: r.access_mode === 'workspace' ? 'workspace' : 'private',
+        grantCount: Number(r.grant_count ?? 0),
+      }))
+    } catch {
+      return []
+    }
+  }
+
+  /** 解析指定群聊当前命中的成员账号与 Agent 列表（用于一次性批量启停，非动态继承）。 */
+  channelBatchParticipants(
+    workspaceId: string,
+    channelId: string,
+  ): { accountIds: string[]; agentIds: string[] } {
+    if (!workspaceId || !channelId) return { accountIds: [], agentIds: [] }
+    try {
+      const channel = this.db
+        .prepare(`SELECT id, access_mode FROM channels WHERE id = ? AND workspace_id = ? LIMIT 1`)
+        .get(channelId, workspaceId) as { id: string; access_mode?: string } | undefined
+      if (!channel) return { accountIds: [], agentIds: [] }
+      const rows = this.db
+        .prepare(`SELECT member_type, member_id FROM channel_members WHERE channel_id = ?`)
+        .all(channelId) as Array<{ member_type: string; member_id: string }>
+      const accountIds = new Set<string>()
+      const agentIds = new Set<string>()
+      for (const row of rows) {
+        const cleanId = String(row.member_id ?? '').trim()
+        if (!cleanId) continue
+        if (row.member_type === 'agent') agentIds.add(cleanId)
+        else if (row.member_type === 'account' && this.core.isMember(cleanId, workspaceId)) accountIds.add(cleanId)
+      }
+      if (channel.access_mode === 'workspace') {
+        const internal = this.db
+          .prepare(
+            `SELECT account_id FROM workspace_members
+             WHERE workspace_id = ? AND COALESCE(member_kind, 'member') = 'member'`,
+          )
+          .all(workspaceId) as Array<{ account_id: string }>
+        for (const row of internal) {
+          const cleanId = String(row.account_id ?? '').trim()
+          if (cleanId) accountIds.add(cleanId)
+        }
+      }
+      return { accountIds: [...accountIds], agentIds: [...agentIds] }
+    } catch {
+      return { accountIds: [], agentIds: [] }
+    }
+  }
+
+  /** 群聊解散时清理所有绑定该聊天组的动态授权记录，并立即失效权限缓存。 */
+  cleanupChannelGrants(workspaceId: string, channelId: string): number {
+    if (!channelId) return 0
+    const removed = workspaceId
+      ? this.db
+          .prepare(
+            `DELETE FROM record_grants
+             WHERE workspace_id = ? AND subject_type = 'channel' AND subject_id = ?`,
+          )
+          .run(workspaceId, channelId)
+      : this.db
+          .prepare(
+            `DELETE FROM record_grants
+             WHERE subject_type = 'channel' AND subject_id = ?`,
+          )
+          .run(channelId)
+    this.core.authorization.invalidateAll()
+    return Number(removed.changes ?? 0)
+  }
+
+  /** 将单条记录授权给 `/workspace-members` 管理员锁定视图（动态成员组）。 */
+  grantMemberView(
+    actorId: string,
+    collection: string,
+    recordId: string,
+    viewId: string,
+    role: ResourceRole,
+    now = Date.now(),
+  ) {
+    const workspaceId = this.core.activeWorkspaceId()
+    if (!workspaceId) throw new CollabError('没有工作区', 400)
+    this.core.requireMember(actorId, workspaceId)
+    const normalizedViewId = viewId.trim()
+    if (!normalizedViewId) throw new CollabError('成员视图不能为空', 400)
+    const target = this.core.resolveRecordTarget(collection, recordId)
+    if (target.collection === '/notices') {
+      throw new CollabError('该数据类型仅自己可见，不支持分享', 400)
+    }
+    if (target.collection === '/comments' || target.collection === '/editor-blocks') {
+      throw new CollabError('该衍生数据类型权限跟随源记录，不支持独立分享', 400)
+    }
+    const effectiveRole: ResourceRole =
+      target.collection === '/agents' ? this.core.validateAgentShareRole(workspaceId, role, 'internal') : role
+    const owned = this.db
+      .prepare('SELECT 1 AS ok FROM resource_policies WHERE workspace_id = ? AND collection = ? AND record_id = ?')
+      .get(workspaceId, target.collection, target.recordId) as { ok: number } | undefined
+    if (!owned) throw new CollabError('记录不在这个工作区', 404)
+    try {
+      this.core.authorization.grant(
+        actorId,
+        { type: 'record', workspaceId, collection: target.collection, recordId: target.recordId },
+        'member_view',
+        normalizedViewId,
+        effectiveRole,
+        now,
+      )
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      if (msg.includes('LOCKED_MEMBER_VIEW_REQUIRED')) {
+        throw new CollabError('只有管理员锁定的成员视图可以作为动态组授权', 400)
+      }
+      if (msg.includes('permission denied')) throw new CollabError('没有权限', 403)
+      throw new CollabError(msg, 400)
+    }
+    this.core.recordActivity({
+      workspaceId,
+      actorId,
+      category: 'access',
+      action: 'access.grant',
+      collection: target.collection,
+      recordId: target.recordId,
+      detail: `授权给锁定成员视图 ${normalizedViewId}（${role}）`,
+      now,
+    })
+    return this.accessRows(workspaceId, target.collection, target.recordId)
+  }
+
+  /** 统计指定 `/workspace-members` 锁定视图当前被多少条记录动态引用。 */
+  memberViewGrantCount(workspaceId: string, viewId: string): number {
+    if (!workspaceId || !viewId) return 0
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM record_grants
+         WHERE workspace_id = ? AND subject_type = 'member_view' AND subject_id = ?`,
+      )
+      .get(workspaceId, viewId) as { cnt?: number } | undefined
+    return Number(row?.cnt ?? 0)
+  }
+
+  /**
+   * 解锁或删除已被引用的 `/workspace-members` 锁定视图前，将动态引用固化为此刻命中的成员个人授权快照。
+   * 仅 space owner / admin 可执行。
+   */
+  freezeMemberViewGrants(
+    actorId: string,
+    workspaceId: string,
+    viewId: string,
+    memberIds: string[],
+    now = Date.now(),
+  ) {
+    this.core.requireManager(actorId, workspaceId)
+    const normalizedViewId = viewId.trim()
+    if (!normalizedViewId) return { frozenRecords: 0, expandedGrants: 0 }
+    const refs = this.db
+      .prepare(
+        `SELECT collection, record_id, role, granted_by
+         FROM record_grants
+         WHERE workspace_id = ? AND subject_type = 'member_view' AND subject_id = ?`,
+      )
+      .all(workspaceId, normalizedViewId) as Array<{
+      collection: string
+      record_id: string
+      role: ResourceRole
+      granted_by: string
+    }>
+    if (!refs.length) return { frozenRecords: 0, expandedGrants: 0 }
+    const uniqueMembers = [...new Set(memberIds.map((m) => m.trim()).filter(Boolean))]
+    let expandedGrants = 0
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const ref of refs) {
+        const ownerRow = this.db
+          .prepare(
+            `SELECT owner_account_id FROM resource_policies
+             WHERE workspace_id = ? AND collection = ? AND record_id = ?`,
+          )
+          .get(workspaceId, ref.collection, ref.record_id) as { owner_account_id?: string } | undefined
+        for (const memberId of uniqueMembers) {
+          if (ownerRow?.owner_account_id && memberId === ownerRow.owner_account_id) continue
+          const existing = this.db
+            .prepare(
+              `SELECT role FROM record_grants
+               WHERE workspace_id = ? AND collection = ? AND record_id = ? AND subject_type = 'account' AND subject_id = ?`,
+            )
+            .get(workspaceId, ref.collection, ref.record_id, memberId) as { role: string } | undefined
+          if (!existing) {
+            this.db
+              .prepare(
+                `INSERT INTO record_grants
+                  (workspace_id, collection, record_id, subject_type, subject_id, role, granted_by, created_at)
+                 VALUES (?, ?, ?, 'account', ?, ?, ?, ?)`,
+              )
+              .run(workspaceId, ref.collection, ref.record_id, memberId, ref.role, actorId, now)
+            expandedGrants += 1
+          } else if ((ROLE_RANK[ref.role] ?? 0) > (ROLE_RANK[existing.role as ResourceRole] ?? 0)) {
+            this.db
+              .prepare(
+                `UPDATE record_grants SET role = ?, granted_by = ?, created_at = ?
+                 WHERE workspace_id = ? AND collection = ? AND record_id = ? AND subject_type = 'account' AND subject_id = ?`,
+              )
+              .run(ref.role, actorId, now, workspaceId, ref.collection, ref.record_id, memberId)
+            expandedGrants += 1
+          }
+        }
+      }
+      this.db
+        .prepare(
+          `DELETE FROM record_grants
+           WHERE workspace_id = ? AND subject_type = 'member_view' AND subject_id = ?`,
+        )
+        .run(workspaceId, normalizedViewId)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+    this.core.authorization.invalidateAll()
+    return { frozenRecords: refs.length, expandedGrants }
+  }
+
+  /** 解锁或删除已被引用的 `/workspace-members` 锁定视图时，直接撤销其全部动态授权引用。 */
+  revokeAllMemberViewGrants(actorId: string, workspaceId: string, viewId: string) {
+    this.core.requireManager(actorId, workspaceId)
+    const normalizedViewId = viewId.trim()
+    if (!normalizedViewId) return { revokedRecords: 0 }
+    const res = this.db
+      .prepare(
+        `DELETE FROM record_grants
+         WHERE workspace_id = ? AND subject_type = 'member_view' AND subject_id = ?`,
+      )
+      .run(workspaceId, normalizedViewId)
+    this.core.authorization.invalidateAll()
+    return { revokedRecords: Number(res.changes) }
+  }
+
+  /** 预览批量静态授权：统计总目标数、当前用户可管理记录数与将跳过的无权记录数。 */
+  previewBatchRecordPermissions(
+    actorId: string,
+    collection: string,
+    recordIds: string[],
+  ): BatchPermissionPreviewResult {
+    const workspaceId = this.core.activeWorkspaceId()
+    if (!workspaceId) throw new CollabError('没有工作区', 400)
+    this.core.requireMember(actorId, workspaceId)
+    const normalizedCol = collection.trim()
+    if (!normalizedCol.startsWith('/')) throw new CollabError('集合路径不合法', 400)
+    const uniqueIds = [...new Set(recordIds.map((item) => String(item ?? '').trim()).filter(Boolean))]
+    if (!uniqueIds.length) {
+      return { collection: normalizedCol, totalCount: 0, manageableCount: 0, skippedCount: 0, manageableIds: [] }
+    }
+    const actor = { type: 'account' as const, accountId: actorId, workspaceId }
+    this.core.authorization.preloadCollection(workspaceId, normalizedCol, actorId)
+    try {
+      const manageableIds: string[] = []
+      for (const rawId of uniqueIds) {
+        const target = this.core.resolveRecordTarget(normalizedCol, rawId)
+        const allowed = this.core.authorization.authorize(actor, 'resource:manage-permissions', {
+          type: 'record',
+          workspaceId,
+          collection: target.collection,
+          recordId: target.recordId,
+        }).allowed
+        if (allowed) manageableIds.push(rawId)
+      }
+      return {
+        collection: normalizedCol,
+        totalCount: uniqueIds.length,
+        manageableCount: manageableIds.length,
+        skippedCount: uniqueIds.length - manageableIds.length,
+        manageableIds,
+      }
+    } finally {
+      this.core.authorization.releaseCollection(workspaceId, normalizedCol, actorId)
+    }
+  }
+
+  /**
+   * 单事务批量静态授权：仅对当前操作者具备 resource:manage-permissions 的记录生效，其余自动跳过。
+   * 支持增量叠加协作者（不覆写原协作者）、批量移除协作者、批量切换通用访问（private / members）。
+   */
+  batchUpdateRecordPermissions(
+    actorId: string,
+    input: BatchPermissionApplyInput,
+    now = Date.now(),
+  ): BatchPermissionApplyResult {
+    const workspaceId = this.core.activeWorkspaceId()
+    if (!workspaceId) throw new CollabError('没有工作区', 400)
+    this.core.requireMember(actorId, workspaceId)
+    const normalizedCol = input.collection.trim()
+    if (!normalizedCol.startsWith('/')) throw new CollabError('集合路径不合法', 400)
+    if (normalizedCol === '/notices') {
+      throw new CollabError('该数据类型仅自己可见，不支持分享', 400)
+    }
+    if (normalizedCol === '/comments' || normalizedCol === '/editor-blocks') {
+      throw new CollabError('该衍生数据类型权限跟随源记录，不支持独立分享', 400)
+    }
+    if (normalizedCol === '/agents') {
+      if (input.mode === 'grant' && input.role) {
+        const validated = this.core.validateAgentShareRole(workspaceId, input.role, 'internal')
+        input = { ...input, role: validated }
+      }
+      if (input.mode === 'access_mode' && input.accessMode === 'members') {
+        if (input.memberDefaultRole === 'editor') {
+          const validated = this.core.validateAgentShareRole(workspaceId, 'editor', 'internal')
+          input = { ...input, memberDefaultRole: validated === 'editor' ? 'editor' : 'viewer' }
+        } else {
+          input = { ...input, memberDefaultRole: 'viewer' }
+        }
+      }
+    }
+    const uniqueIds = [...new Set((input.recordIds ?? []).map((item) => String(item ?? '').trim()).filter(Boolean))]
+    if (!uniqueIds.length) {
+      return { collection: normalizedCol, totalCount: 0, updatedCount: 0, skippedCount: 0, updatedIds: [] }
+    }
+    const actor = { type: 'account' as const, accountId: actorId, workspaceId }
+    const subjects: BatchPermissionSubject[] = (input.subjects ?? [])
+      .map((s) => ({ subjectType: s.subjectType, subjectId: String(s.subjectId ?? '').trim() }))
+      .filter(
+        (s): s is BatchPermissionSubject =>
+          (s.subjectType === 'account' || s.subjectType === 'member_view' || s.subjectType === 'channel') &&
+          Boolean(s.subjectId),
+      )
+
+    if (input.mode === 'grant') {
+      if (!subjects.length) throw new CollabError('请至少选择一个协作者、成员视图或聊天组', 400)
+      if (!input.role || !['viewer', 'commenter', 'editor', 'manager'].includes(input.role)) {
+        throw new CollabError('不支持的权限角色', 400)
+      }
+      for (const s of subjects) {
+        if (s.subjectType === 'member_view' && !this.core.authorization.isLockedMemberView(workspaceId, s.subjectId)) {
+          throw new CollabError('只有管理员锁定的成员视图可以作为动态组授权', 400)
+        }
+        if (s.subjectType === 'channel' && !this.core.authorization.isGrantableChannel(workspaceId, s.subjectId, actorId)) {
+          throw new CollabError('仅支持授权给当前空间内可见的群聊', 400)
+        }
+      }
+    } else if (input.mode === 'revoke') {
+      if (!subjects.length) throw new CollabError('请至少选择一个要移除的协作者、成员视图或聊天组', 400)
+    } else if (input.mode === 'access_mode') {
+      if (input.accessMode !== 'private' && input.accessMode !== 'members') {
+        throw new CollabError('不支持的访问模式', 400)
+      }
+    } else {
+      throw new CollabError('不支持的批量授权动作', 400)
+    }
+
+    const touchedCollections = new Set<string>([normalizedCol])
+    const updatedIds: string[] = []
+    const revokedAccountIds = new Set<string>()
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const rawId of uniqueIds) {
+        const target = this.core.resolveRecordTarget(normalizedCol, rawId)
+        const resource = {
+          type: 'record' as const,
+          workspaceId,
+          collection: target.collection,
+          recordId: target.recordId,
+        }
+        const decision = this.core.authorization.authorize(actor, 'resource:manage-permissions', resource)
+        if (!decision.allowed) continue
+
+        if (input.mode === 'access_mode') {
+          try {
+            if (target.collection === '/views' && input.accessMode === 'private') {
+              this.assertWorkspaceViewRemainsForPrivatize(workspaceId, target.recordId)
+            }
+            this.core.authorization.setAccessMode(
+              actor,
+              resource,
+              input.accessMode!,
+              input.memberDefaultRole,
+              { skipInvalidate: true },
+            )
+            touchedCollections.add(target.collection)
+            updatedIds.push(rawId)
+          } catch {
+            continue
+          }
+          continue
+        }
+
+        const policyRow = this.db
+          .prepare(
+            `SELECT owner_account_id FROM resource_policies
+             WHERE workspace_id = ? AND collection = ? AND record_id = ?`,
+          )
+          .get(workspaceId, target.collection, target.recordId) as { owner_account_id?: string } | undefined
+        const ownerId = policyRow?.owner_account_id ?? ''
+        let recordChanged = false
+
+        for (const subject of subjects) {
+          if (subject.subjectType === 'account' && (subject.subjectId === ownerId || subject.subjectId === actorId)) {
+            continue
+          }
+          if (input.mode === 'grant') {
+            try {
+              this.core.authorization.grant(
+                actorId,
+                resource,
+                subject.subjectType,
+                subject.subjectId,
+                input.role!,
+                now,
+                { skipInvalidate: true },
+              )
+              recordChanged = true
+            } catch {
+              /* 跳过违反防自锁或防角色放大的单项 */
+            }
+          } else {
+            const removed = this.db
+              .prepare(
+                `DELETE FROM record_grants
+                 WHERE workspace_id = ? AND collection = ? AND record_id = ?
+                   AND subject_type = ? AND subject_id = ?`,
+              )
+              .run(workspaceId, target.collection, target.recordId, subject.subjectType, subject.subjectId)
+            if (Number(removed.changes) > 0) {
+              recordChanged = true
+              if (subject.subjectType === 'account') revokedAccountIds.add(subject.subjectId)
+            }
+          }
+        }
+        if (recordChanged) {
+          touchedCollections.add(target.collection)
+          updatedIds.push(rawId)
+        }
+      }
+      for (const accountId of revokedAccountIds) {
+        this.deps.cleanupExternalMembership(workspaceId, accountId)
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+
+    for (const col of touchedCollections) {
+      this.core.authorization.invalidate(workspaceId, col)
+    }
+    if (updatedIds.length > 0) {
+      const detail =
+        input.mode === 'access_mode'
+          ? `批量修改 ${updatedIds.length} 条记录为${input.accessMode === 'members' ? '空间全员可见' : '仅受邀人员可见'}`
+          : input.mode === 'grant'
+            ? `批量授权 ${updatedIds.length} 条记录（${input.role}）`
+            : `批量移除 ${updatedIds.length} 条记录的协作者`
+      this.core.recordActivity({
+        workspaceId,
+        actorId,
+        category: 'access',
+        action: 'access.batch',
+        collection: normalizedCol,
+        detail,
+        now,
+      })
+    }
+    return {
+      collection: normalizedCol,
+      totalCount: uniqueIds.length,
+      updatedCount: updatedIds.length,
+      skippedCount: uniqueIds.length - updatedIds.length,
+      updatedIds,
+    }
+  }
+
+  private channelName(workspaceId: string, channelId: string): string {
+    try {
+      const row = this.db
+        .prepare(`SELECT name FROM channels WHERE id = ? AND workspace_id = ? LIMIT 1`)
+        .get(channelId, workspaceId) as { name?: string } | undefined
+      if (row?.name && row.name.trim()) return row.name.trim()
+    } catch {
+      /* ignore */
+    }
+    return channelId
+  }
+
+  private channelMemberCount(channelId: string): number {
+    try {
+      const row = this.db
+        .prepare(`SELECT COUNT(*) AS cnt FROM channel_members WHERE channel_id = ? AND member_type = 'account'`)
+        .get(channelId) as { cnt?: number } | undefined
+      return Number(row?.cnt ?? 0)
+    } catch {
+      return 0
+    }
+  }
+
+  private memberViewName(workspaceId: string, viewId: string): string {
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT payload_json FROM saved_views
+           WHERE (workspace_id = ? OR workspace_id = '') AND collection = '/workspace-members' AND view_id = ?
+           ORDER BY CASE WHEN workspace_id = ? THEN 0 ELSE 1 END
+           LIMIT 1`,
+        )
+        .get(workspaceId, viewId, workspaceId) as { payload_json?: string } | undefined
+      if (row?.payload_json) {
+        const parsed = JSON.parse(row.payload_json) as { name?: unknown }
+        if (typeof parsed.name === 'string' && parsed.name.trim()) return parsed.name.trim()
+      }
+    } catch {
+      /* ignore */
+    }
+    return viewId
+  }
+
+  private accessRows(workspaceId: string, collection: string, recordId: string) {
+    const rows = this.db
+      .prepare(
+        `SELECT a.id, COALESCE(NULLIF(m.display_name, ''), NULLIF(a.name, ''), NULLIF(a.email, ''), '未设置') AS name,
+                COALESCE(m.avatar, '') AS avatar,
+                COALESCE(a.email, '') AS email, g.role, m.member_kind
+         FROM record_grants g
+         JOIN accounts a ON g.subject_type = 'account' AND a.id = g.subject_id
+         LEFT JOIN workspace_members m ON m.workspace_id = g.workspace_id AND m.account_id = g.subject_id
+         WHERE g.workspace_id = ? AND g.collection = ? AND g.record_id = ? AND g.subject_type = 'account'
+         ORDER BY g.created_at`,
+      )
+      .all(workspaceId, collection, recordId) as Array<{
+      id: string
+      name: string
+      avatar: string
+      email: string
+      role: string
+      member_kind: 'member' | 'external' | 'guest'
+    }>
+    const memberViewRows = this.db
+      .prepare(
+        `SELECT subject_id AS id, role
+         FROM record_grants
+         WHERE workspace_id = ? AND collection = ? AND record_id = ? AND subject_type = 'member_view'
+         ORDER BY created_at`,
+      )
+      .all(workspaceId, collection, recordId) as Array<{ id: string; role: string }>
+    const memberViews = memberViewRows.map((row) => ({
+      id: row.id,
+      name: this.memberViewName(workspaceId, row.id),
+      role: row.role,
+    }))
+    const channelRows = this.db
+      .prepare(
+        `SELECT subject_id AS id, role
+         FROM record_grants
+         WHERE workspace_id = ? AND collection = ? AND record_id = ? AND subject_type = 'channel'
+         ORDER BY created_at`,
+      )
+      .all(workspaceId, collection, recordId) as Array<{ id: string; role: string }>
+    const channels = channelRows.map((row) => ({
+      id: row.id,
+      name: this.channelName(workspaceId, row.id),
+      role: row.role,
+      memberCount: this.channelMemberCount(row.id),
+    }))
+    const policy = this.db
+      .prepare(
+        `SELECT access_mode, member_default_role, owner_account_id FROM resource_policies
+         WHERE workspace_id = ? AND collection = ? AND record_id = ?`,
+      )
+      .get(workspaceId, collection, recordId) as
+      | { access_mode: string; member_default_role: 'viewer' | 'editor'; owner_account_id: string }
+      | undefined
+    const ownerId = policy?.owner_account_id || ''
+    const collaboratorCount = rows.filter((row) => row.id !== ownerId).length + memberViews.length + channels.length
+    const hasExternalCollaborator = rows.some(
+      (row) => row.id !== ownerId && (row.member_kind === 'external' || row.member_kind === 'guest'),
+    )
+    const effectiveMode = this.core.authorization.effectiveAccessMode({
+      type: 'record',
+      workspaceId,
+      collection,
+      recordId,
+    })
+    // Notion 对齐三态内部域（外部协作者/外链改为正交标记，不覆盖内部状态）
+    const scope =
+      effectiveMode === 'members'
+        ? ('workspace' as const)
+        : collaboratorCount > 0
+          ? ('shared' as const)
+          : ('personal' as const)
+    const rawMode = policy?.access_mode
+    const accessMode = (rawMode === 'members' || rawMode === 'inherit' ? rawMode : 'private') as
+      | 'inherit'
+      | 'private'
+      | 'members'
+    const memberDefaultRole: 'viewer' | 'editor' = policy?.member_default_role === 'editor' ? 'editor' : 'viewer'
+    return {
+      private: effectiveMode === 'private' && collaboratorCount === 0,
+      scope,
+      hasExternalCollaborator,
+      accessMode,
+      memberDefaultRole,
+      ownerId,
+      people: rows.map(({ member_kind, ...row }) => ({ ...row, memberKind: member_kind })),
+      memberViews,
+      channels,
+    }
+  }
+}
