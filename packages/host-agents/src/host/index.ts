@@ -4,7 +4,7 @@ import type { AgentHandle, AgentSendOptions, AgentTurn, ClaimedInput } from '@bi
 import type { SessionGoal } from '@biu/type-session'
 import { currentSessionId } from '@biu/host-sessions/scope'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
-import { getAccountPort, getChatPort } from '@biu/host-plugin-loader/ports'
+import { getAccountPort, getChatPort, getObservabilityPort, type ObservabilityPort } from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import {
   continuationPrompt,
@@ -93,6 +93,57 @@ export class AgentsService extends Service {
         offDeleted()
       }
     }, 'agents.idle-sweep')
+
+    let attachedObs: ObservabilityPort | undefined
+    let detachObs: (() => void) | undefined
+    const bindObs = (obs: ObservabilityPort | undefined) => {
+      if (!obs || obs === attachedObs) return
+      detachObs?.()
+      attachedObs = obs
+      const disposers = [
+        obs.registerGauge('agents', () => this.getAgentGaugeStats()),
+        obs.registerCacheStat('agents.livePool', () => ({ size: this.lives.size, maxSize: maxLiveAgents() })),
+      ]
+      detachObs = () => {
+        for (const dispose of disposers) dispose()
+      }
+    }
+    ctx.effect(() => {
+      bindObs(getObservabilityPort(ctx))
+      return () => {
+        detachObs?.()
+        detachObs = undefined
+        attachedObs = undefined
+      }
+    }, 'agents.observability')
+    ctx.inject(['observability'], (obsCtx) => {
+      const obs = getObservabilityPort(obsCtx)
+      bindObs(obs)
+      return () => {
+        if (attachedObs === obs) {
+          detachObs?.()
+          detachObs = undefined
+          attachedObs = undefined
+        }
+      }
+    })
+  }
+
+  getAgentGaugeStats(): { activeAgents: number; activeSubagents: number; queuedInbox: number } {
+    let activeAgents = 0
+    let queuedInbox = 0
+    for (const live of this.lives.values()) {
+      if (live.running) activeAgents += 1
+      queuedInbox += live.inbox.length
+    }
+    let activeSubagents = 0
+    try {
+      const subagents = this.ctx.get('subagents' as never) as { activeCount?: () => number } | undefined
+      activeSubagents = subagents?.activeCount?.() ?? 0
+    } catch {
+      activeSubagents = 0
+    }
+    return { activeAgents, activeSubagents, queuedInbox }
   }
 
   private resolveAgentTenant(sessionId: string, live: LiveAgent): { accountId?: string; workspaceId?: string } {

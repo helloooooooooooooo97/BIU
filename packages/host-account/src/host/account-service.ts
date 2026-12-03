@@ -3,8 +3,10 @@ import { biuSqlitePath, openAndMigrateBiu } from '@biu/host-plugin-loader/data-d
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import {
   getCloudBridgePort,
+  getObservabilityPort,
   type AccountServicePort,
   type CloudConnectionPort,
+  type ObservabilityPort,
 } from '@biu/host-plugin-loader/ports'
 import { emitTenantRevoked } from '@biu/host-plugin-loader/tenant-state'
 import { CollabError, CollabStore } from './store.ts'
@@ -74,6 +76,41 @@ export class AccountService extends Service implements AccountServicePort {
       },
       'host-account.db',
     )
+
+    let attachedObs: ObservabilityPort | undefined
+    let detachObs: (() => void) | undefined
+    const bindObs = (obs: ObservabilityPort | undefined) => {
+      if (!obs || obs === attachedObs) return
+      detachObs?.()
+      attachedObs = obs
+      const disposers = [
+        obs.registerCacheStat('account.tokenAuthCache', () => this.store.getTokenAuthCacheStats()),
+        obs.registerCacheStat('account.memberRoleCache', () => this.store.getMemberRoleCacheStats()),
+        obs.registerCacheStat('account.accountBasicCache', () => this.store.getAccountBasicCacheStats()),
+      ]
+      detachObs = () => {
+        for (const dispose of disposers) dispose()
+      }
+    }
+    ctx.effect(() => {
+      bindObs(getObservabilityPort(ctx))
+      return () => {
+        detachObs?.()
+        detachObs = undefined
+        attachedObs = undefined
+      }
+    }, 'host-account.observability')
+    ctx.inject(['observability'], (obsCtx) => {
+      const obs = getObservabilityPort(obsCtx)
+      bindObs(obs)
+      return () => {
+        if (attachedObs === obs) {
+          detachObs?.()
+          detachObs = undefined
+          attachedObs = undefined
+        }
+      }
+    })
   }
 
   /** Exposed for desktop-only plugins (e.g. DesktopCloudBridgeService) sharing the same SQLite handle. */

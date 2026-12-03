@@ -102,6 +102,10 @@ export function clearStaticCompressCacheForTest() {
   inFlightCompress.clear()
 }
 
+export function getStaticCompressCacheStats(): { size: number; maxSize: number } {
+  return { size: staticCompressCache.size, maxSize: MAX_STATIC_COMPRESS_CACHE }
+}
+
 export function compressPayload(
   data: Buffer,
   encoding: HttpEncoding,

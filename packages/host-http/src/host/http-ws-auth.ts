@@ -74,8 +74,10 @@ export function isAccountScopedDatabaseEvent(payload: unknown): boolean {
   return rec.private === true || rec.scope === 'notices'
 }
 
-export function safeSocketSend(socket: WebSocket, data: string, droppable = false) {
-  if (socket.readyState !== socket.OPEN) return
+export type SocketSendOutcome = 'sent' | 'dropped' | 'kicked' | 'closed'
+
+export function safeSocketSend(socket: WebSocket, data: string, droppable = false): SocketSendOutcome {
+  if (socket.readyState !== socket.OPEN) return 'closed'
   const buffered = socket.bufferedAmount
   if (buffered > WS_BACKPRESSURE_KILL_BYTES) {
     try {
@@ -83,9 +85,9 @@ export function safeSocketSend(socket: WebSocket, data: string, droppable = fals
     } catch {
       /* ignore */
     }
-    return
+    return 'kicked'
   }
-  if (droppable && buffered > WS_BACKPRESSURE_DROP_BYTES) return
+  if (droppable && buffered > WS_BACKPRESSURE_DROP_BYTES) return 'dropped'
   try {
     socket.send(data, (err) => {
       if (err) {
@@ -96,12 +98,14 @@ export function safeSocketSend(socket: WebSocket, data: string, droppable = fals
         }
       }
     })
+    return 'sent'
   } catch {
     try {
       socket.terminate()
     } catch {
       /* ignore */
     }
+    return 'closed'
   }
 }
 

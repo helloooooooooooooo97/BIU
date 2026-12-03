@@ -1073,6 +1073,18 @@ async function consumeMessagesSse(
   }
 }
 
+interface LlmObservabilityPort {
+  recordLlmMetric?(info: { ttftMs?: number; totalMs?: number; error?: boolean; timeout?: boolean }): void
+}
+
+function getLlmObservabilityPort(ctx: Context): LlmObservabilityPort | undefined {
+  try {
+    return ctx.get('observability' as never) as LlmObservabilityPort | undefined
+  } catch {
+    return undefined
+  }
+}
+
 export class LlmService extends Service {
   constructor(ctx: Context) {
     super(ctx, 'llm')
@@ -1086,18 +1098,55 @@ export class LlmService extends Service {
         : new OpenAiCompatLlm(config)
     return {
       chat: async (messages, tools = [], signal, options) => {
+        const started = performance.now()
+        let ttftMs: number | undefined
+        const markFirstToken = () => {
+          if (ttftMs === undefined) ttftMs = performance.now() - started
+        }
         ctx.emit('llm/request', { model: config.model, provider: config.provider })
-        const reply = await client.chat(messages, tools, signal, {
-          onDelta: async (text) => {
-            ctx.emit('llm/stream', { text })
-            await options?.onDelta?.(text)
-          },
-          onReasoningDelta: options?.onReasoningDelta,
-          onToolDelta: options?.onToolDelta,
-          ...(options?.firstByteTimeoutMs !== undefined ? { firstByteTimeoutMs: options.firstByteTimeoutMs } : {}),
-          ...(options?.idleTimeoutMs !== undefined ? { idleTimeoutMs: options.idleTimeoutMs } : {}),
-        })
-        return reply
+        try {
+          const reply = await client.chat(messages, tools, signal, {
+            onDelta: async (text) => {
+              markFirstToken()
+              ctx.emit('llm/stream', { text })
+              await options?.onDelta?.(text)
+            },
+            onReasoningDelta: options?.onReasoningDelta
+              ? async (text) => {
+                  markFirstToken()
+                  await options.onReasoningDelta?.(text)
+                }
+              : () => {
+                  markFirstToken()
+                },
+            onToolDelta: options?.onToolDelta
+              ? async (call) => {
+                  markFirstToken()
+                  await options.onToolDelta?.(call)
+                }
+              : () => {
+                  markFirstToken()
+                },
+            ...(options?.firstByteTimeoutMs !== undefined ? { firstByteTimeoutMs: options.firstByteTimeoutMs } : {}),
+            ...(options?.idleTimeoutMs !== undefined ? { idleTimeoutMs: options.idleTimeoutMs } : {}),
+          })
+          getLlmObservabilityPort(ctx)?.recordLlmMetric?.({
+            ...(ttftMs !== undefined ? { ttftMs } : {}),
+            totalMs: performance.now() - started,
+          })
+          return reply
+        } catch (error) {
+          const msg = String(error instanceof Error ? error.message : error)
+          const isTimeout = /timeout/i.test(msg)
+          const isCancelled = !isTimeout && (/cancelled|AbortError|aborted/i.test(msg) || Boolean(signal?.aborted))
+          getLlmObservabilityPort(ctx)?.recordLlmMetric?.({
+            ...(ttftMs !== undefined ? { ttftMs } : {}),
+            totalMs: performance.now() - started,
+            ...(isCancelled ? {} : { error: true }),
+            ...(isTimeout ? { timeout: true } : {}),
+          })
+          throw error
+        }
       },
     }
   }

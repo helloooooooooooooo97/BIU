@@ -1,6 +1,7 @@
 import { Service, type Context } from 'cordis'
 import { posixShellArgv } from '@biu/host-subprocess'
 import { currentTenantScope } from '@biu/host-plugin-loader/data-dir'
+import { getObservabilityPort, type ObservabilityPort } from '@biu/host-plugin-loader/ports'
 import '@biu/host-plugin-loader/tenant-state'
 
 export const DEFAULT_JOB_HISTORY_TTL_MS = 10 * 60_000
@@ -88,6 +89,42 @@ export class JobsService extends Service {
         }
       }
     }, 'jobs.tenant-lifecycle')
+
+    let attachedObs: ObservabilityPort | undefined
+    let detachObs: (() => void) | undefined
+    const bindObs = (obs: ObservabilityPort | undefined) => {
+      if (!obs || obs === attachedObs) return
+      detachObs?.()
+      attachedObs = obs
+      detachObs = obs.registerGauge('jobs', () => this.getGaugeStats())
+    }
+    ctx.effect(() => {
+      bindObs(getObservabilityPort(ctx))
+      return () => {
+        detachObs?.()
+        detachObs = undefined
+        attachedObs = undefined
+      }
+    }, 'jobs.observability')
+    ctx.inject(['observability'], (obsCtx) => {
+      const obs = getObservabilityPort(obsCtx)
+      bindObs(obs)
+      return () => {
+        if (attachedObs === obs) {
+          detachObs?.()
+          detachObs = undefined
+          attachedObs = undefined
+        }
+      }
+    })
+  }
+
+  getGaugeStats(): { active: number; retained: number } {
+    let active = 0
+    for (const job of this.jobs.values()) {
+      if (job.status === 'running') active += 1
+    }
+    return { active, retained: this.jobs.size }
   }
 
   pruneFinished(now = Date.now()) {

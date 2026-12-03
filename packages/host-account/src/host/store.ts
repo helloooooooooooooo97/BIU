@@ -29,7 +29,7 @@ import {
   type SyncOp,
   type Workspace,
 } from './store-types.ts'
-import { StoreCore } from './store-core.ts'
+import { HOT_CACHE_MAX_ENTRIES, StoreCore, TOKEN_AUTH_CACHE_MAX_ENTRIES } from './store-core.ts'
 import { AuthSessionStore } from './store-auth-sessions.ts'
 import { WorkspaceMemberStore } from './store-workspaces-members.ts'
 import { PluginStore } from './store-plugins.ts'
@@ -99,6 +99,18 @@ export class CollabStore {
     })
     this.policyGraph = new RecordPolicyGraphStore(this.core)
     this.accessRequests = new AccessRequestStore(this.core)
+  }
+
+  getTokenAuthCacheStats(): { size: number; maxSize: number } {
+    return { size: this.core.tokenAuthCache.size, maxSize: TOKEN_AUTH_CACHE_MAX_ENTRIES }
+  }
+
+  getMemberRoleCacheStats(): { size: number; maxSize: number } {
+    return { size: this.core.memberRoleCache.size, maxSize: HOT_CACHE_MAX_ENTRIES }
+  }
+
+  getAccountBasicCacheStats(): { size: number; maxSize: number } {
+    return { size: this.core.accountBasicCache.size, maxSize: HOT_CACHE_MAX_ENTRIES }
   }
 
   // ---------------------------------------------------------------------------
