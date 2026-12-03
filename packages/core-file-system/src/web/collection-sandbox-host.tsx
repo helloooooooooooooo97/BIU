@@ -4,6 +4,7 @@ import { RenderBoundary } from '@biu/biu-ui'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { emitFsdbChange, type CollectionSchema, type DbRecord, type FieldSpec, type FieldType } from '@biu/type-file-system'
 import { defaultTableSandboxCode, type TableSandboxItem } from '../shared/table-sandbox-model.ts'
+import { withClientTabHeaders } from './db-client.ts'
 import { createBiuProxy } from './sandbox-biu.ts'
 import { loadSandboxComponent, SandboxPreview } from './sandbox-compile.ts'
 import { useCompiledHostSource } from './sandbox-compile-worker-client.ts'
@@ -167,7 +168,7 @@ export function CollectionSandboxHost({
         const targetPath = `${collectionPath.replace(/\/+$/, '')}/${id}`
         const res = await apiFetch('/api/db/update', {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: withClientTabHeaders({ 'content-type': 'application/json' }),
           body: JSON.stringify({ path: targetPath, content: patch }),
         })
         if (!res.ok) throw new Error(`update failed (${res.status})`)

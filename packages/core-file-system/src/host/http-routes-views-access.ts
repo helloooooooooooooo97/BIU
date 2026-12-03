@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
 import { getAccountService, type AccountService } from '@biu/host-account'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
@@ -15,7 +16,26 @@ import {
 import { matchListFilterRecord } from '../query-logic.ts'
 import { resolveScopeTarget } from './access-policy.ts'
 import type { StoredView } from './saved-views.ts'
-import { databaseHttpFailure, type DatabaseHttpRouteContext } from './http-routes-shared.ts'
+import {
+  databaseHttpFailure,
+  extractOriginClientId,
+  runWithOriginClientId,
+  type DatabaseHttpRouteContext,
+} from './http-routes-shared.ts'
+
+const BASE64_AVATAR_RE = /^data:(image\/(?:png|jpeg|jpg|webp|gif|avif|svg\+xml));base64,([A-Za-z0-9+/=\s]+)$/i
+const INLINE_AVATAR_URL_THRESHOLD = 256
+
+function toAccountAvatarUrl(rawAvatar: string, accountId: string, workspaceId?: string): string {
+  const trimmed = String(rawAvatar ?? '').trim()
+  const id = String(accountId ?? '').trim()
+  if (!trimmed || !id || trimmed.length <= INLINE_AVATAR_URL_THRESHOLD) return trimmed
+  if (!BASE64_AVATAR_RE.test(trimmed)) return trimmed
+  const hash = createHash('sha256').update(trimmed).digest('hex').slice(0, 12)
+  const ws = String(workspaceId ?? '').trim()
+  const qs = ws ? `ws=${encodeURIComponent(ws)}&v=${hash}` : `v=${hash}`
+  return `/api/account/avatar/${encodeURIComponent(id)}?${qs}`
+}
 
 export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteContext) {
   const { ctx, db, savedViews, shares, tags, activeDataLocation, ensureSeedsForPath, requireSavedViewsPath } = routeCtx
@@ -53,43 +73,45 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
   })
 
   ctx.http.route('POST', '/api/db/saved-views', async (route) => {
-    try {
-      /**
-       * 默认是字段级增量写：upsert 只合并传入字段并由服务端单调递增 revision，remove 只删指定 id。
-       * 需要整份同步的老调用方显式传 replace: true。
-       */
-      const body = (await route.json()) as {
-        path?: string
-        views?: StoredView[]
-        upsert?: StoredView[]
-        remove?: string[]
-        replace?: boolean
+    await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
+      try {
+        /**
+         * 默认是字段级增量写：upsert 只合并传入字段并由服务端单调递增 revision，remove 只删指定 id。
+         * 需要整份同步的老调用方显式传 replace: true。
+         */
+        const body = (await route.json()) as {
+          path?: string
+          views?: StoredView[]
+          upsert?: StoredView[]
+          remove?: string[]
+          replace?: boolean
+        }
+        const path = normalizeCollectionPath(String(body?.path ?? ''))
+        const accountId = currentAccountId()
+        await requireSavedViewsPath(path)
+        ensureSeedsForPath(path)
+        const removals = (body.remove ?? []).map(String).filter(Boolean)
+        let views: StoredView[] = []
+        if (body.replace === true || (body.upsert === undefined && body.remove === undefined)) {
+          const next = Array.isArray(body.views) ? body.views : []
+          savedViews.replace(path, next, accountId)
+          views = savedViews.clientViewsFor(path, accountId)
+        } else {
+          const result = savedViews.applyPatch(path, { upsert: body.upsert ?? [], remove: removals }, accountId)
+          views = result.views
+        }
+        db.notifyViewCatalog(path)
+        route.send(200, { ok: true, views })
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        const status = msg.includes('MEMBER_VIEW_REFERENCED')
+          ? 409
+          : msg.includes('permission denied')
+            ? 403
+            : 400
+        route.send(status, { error: msg })
       }
-      const path = normalizeCollectionPath(String(body?.path ?? ''))
-      const accountId = currentAccountId()
-      await requireSavedViewsPath(path)
-      ensureSeedsForPath(path)
-      const removals = (body.remove ?? []).map(String).filter(Boolean)
-      let views: StoredView[] = []
-      if (body.replace === true || (body.upsert === undefined && body.remove === undefined)) {
-        const next = Array.isArray(body.views) ? body.views : []
-        savedViews.replace(path, next, accountId)
-        views = savedViews.clientViewsFor(path, accountId)
-      } else {
-        const result = savedViews.applyPatch(path, { upsert: body.upsert ?? [], remove: removals }, accountId)
-        views = result.views
-      }
-      db.notifyViewCatalog(path)
-      route.send(200, { ok: true, views })
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error)
-      const status = msg.includes('MEMBER_VIEW_REFERENCED')
-        ? 409
-        : msg.includes('permission denied')
-          ? 403
-          : 400
-      route.send(status, { error: msg })
-    }
+    })
   })
 
   ctx.http.route('GET', '/api/db/access-explain', async (route) => {
@@ -220,31 +242,33 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
   })
 
   ctx.http.route('POST', '/api/db/tags', async (route) => {
-    try {
-      const body = (await route.json()) as { tags?: unknown[] }
-      await db.requirePath(TAGS_COLLECTION_PATH, 'resource:update')
-      const listed = Array.isArray(body.tags) ? body.tags : []
-      const rbac = getRuntimePolicy().authzMode === 'rbac'
-      for (const item of listed) {
-        const pack = normalizeSchemaPack(item)
-        if (!pack) continue
-        if (rbac && tags.get(pack.id) && !db.visibleTagIds([pack.id], 'resource:update').has(pack.id)) {
-          route.send(403, { error: `无权修改标签定义: ${pack.id}` })
-          return
+    await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
+      try {
+        const body = (await route.json()) as { tags?: unknown[] }
+        await db.requirePath(TAGS_COLLECTION_PATH, 'resource:update')
+        const listed = Array.isArray(body.tags) ? body.tags : []
+        const rbac = getRuntimePolicy().authzMode === 'rbac'
+        for (const item of listed) {
+          const pack = normalizeSchemaPack(item)
+          if (!pack) continue
+          if (rbac && tags.get(pack.id) && !db.visibleTagIds([pack.id], 'resource:update').has(pack.id)) {
+            route.send(403, { error: `无权修改标签定义: ${pack.id}` })
+            return
+          }
+          tags.upsert(pack)
+          db.recordTagOwnership(pack.id)
         }
-        tags.upsert(pack)
-        db.recordTagOwnership(pack.id)
+        db.notifyTagCatalog()
+        const allTags = tags.list()
+        const allowedIds = db.visibleTagIds(
+          allTags.map((item) => item.id),
+          'resource:read',
+        )
+        route.send(200, { ok: true, tags: allTags.filter((item) => allowedIds.has(item.id)) })
+      } catch (error) {
+        route.send(400, { error: String(error) })
       }
-      db.notifyTagCatalog()
-      const allTags = tags.list()
-      const allowedIds = db.visibleTagIds(
-        allTags.map((item) => item.id),
-        'resource:read',
-      )
-      route.send(200, { ok: true, tags: allTags.filter((item) => allowedIds.has(item.id)) })
-    } catch (error) {
-      route.send(400, { error: String(error) })
-    }
+    })
   })
 
   const resolveWorkspaceContext = (account: AccountService | undefined) => {
@@ -286,11 +310,12 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
         const hay = `${member.name} ${member.email} ${member.role}`.toLowerCase()
         if (!hay.includes(q)) continue
       }
+      const avatar = member.avatar ? toAccountAvatarUrl(member.avatar, member.id, workspaceId) : ''
       matched.push({
         id: member.id,
         name: member.name || member.email,
         email: member.email,
-        ...(member.avatar ? { avatar: member.avatar } : {}),
+        ...(avatar ? { avatar } : {}),
         memberKind: member.member_kind,
       })
     }
@@ -360,69 +385,71 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
 
   // 解除或删除被引用的管理员锁定成员视图：显式选择「固化为当前名单 (freeze)」或「取消关联授权 (revoke)」
   ctx.http.route('POST', '/api/db/member-views/:viewId/release', async (route) => {
-    try {
-      const viewId = String(route.params.viewId ?? '').trim()
-      if (!viewId) {
-        route.send(400, { error: 'viewId required' })
-        return
+    await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
+      try {
+        const viewId = String(route.params.viewId ?? '').trim()
+        if (!viewId) {
+          route.send(400, { error: 'viewId required' })
+          return
+        }
+        const body = (await route.json()) as {
+          action?: 'unlock' | 'delete'
+          mode?: 'freeze' | 'revoke'
+        }
+        const action = body?.action === 'delete' ? 'delete' : 'unlock'
+        const mode = body?.mode === 'revoke' ? 'revoke' : body?.mode === 'freeze' ? 'freeze' : null
+        if (!mode) {
+          route.send(400, { error: 'mode must be freeze or revoke' })
+          return
+        }
+        const account = getAccountService(ctx)
+        const { actorId, workspaceId } = resolveWorkspaceContext(account)
+        if (!actorId || !workspaceId || !account?.store) {
+          route.send(403, { error: 'permission denied' })
+          return
+        }
+        const role = account.store.memberRole?.(actorId, workspaceId)
+        if (role !== 'owner' && role !== 'admin') {
+          route.send(403, { error: 'permission denied: MEMBER_LOCKED_VIEW_ADMIN_ONLY' })
+          return
+        }
+        const view = savedViews.getMemberView(workspaceId, viewId)
+        if (!view) {
+          route.send(404, { error: 'member view not found' })
+          return
+        }
+        let transition: Record<string, unknown> = {}
+        if (mode === 'freeze') {
+          const matched = resolveMemberViewMatches(account, actorId, workspaceId, view)
+          transition =
+            account.store.freezeMemberViewGrants?.(
+              actorId,
+              workspaceId,
+              viewId,
+              matched.map((m) => m.id),
+            ) ?? {}
+        } else {
+          transition = account.store.revokeAllMemberViewGrants?.(actorId, workspaceId, viewId) ?? {}
+        }
+        savedViews.applyPatch(
+          WORKSPACE_MEMBERS_COLLECTION_PATH,
+          {
+            upsert: [{ id: viewId, locked: false }],
+          },
+          actorId,
+          workspaceId,
+        )
+        if (action === 'delete') {
+          savedViews.remove(`${WORKSPACE_MEMBERS_COLLECTION_PATH}::${viewId}`, actorId, [], workspaceId)
+        }
+        db.notifyViewCatalog(WORKSPACE_MEMBERS_COLLECTION_PATH)
+        db.notifyShareChange()
+        route.send(200, { ok: true, action, mode, ...transition })
+      } catch (error) {
+        const failure = databaseHttpFailure(error)
+        route.send(failure.status, failure.body)
       }
-      const body = (await route.json()) as {
-        action?: 'unlock' | 'delete'
-        mode?: 'freeze' | 'revoke'
-      }
-      const action = body?.action === 'delete' ? 'delete' : 'unlock'
-      const mode = body?.mode === 'revoke' ? 'revoke' : body?.mode === 'freeze' ? 'freeze' : null
-      if (!mode) {
-        route.send(400, { error: 'mode must be freeze or revoke' })
-        return
-      }
-      const account = getAccountService(ctx)
-      const { actorId, workspaceId } = resolveWorkspaceContext(account)
-      if (!actorId || !workspaceId || !account?.store) {
-        route.send(403, { error: 'permission denied' })
-        return
-      }
-      const role = account.store.memberRole?.(actorId, workspaceId)
-      if (role !== 'owner' && role !== 'admin') {
-        route.send(403, { error: 'permission denied: MEMBER_LOCKED_VIEW_ADMIN_ONLY' })
-        return
-      }
-      const view = savedViews.getMemberView(workspaceId, viewId)
-      if (!view) {
-        route.send(404, { error: 'member view not found' })
-        return
-      }
-      let transition: Record<string, unknown> = {}
-      if (mode === 'freeze') {
-        const matched = resolveMemberViewMatches(account, actorId, workspaceId, view)
-        transition =
-          account.store.freezeMemberViewGrants?.(
-            actorId,
-            workspaceId,
-            viewId,
-            matched.map((m) => m.id),
-          ) ?? {}
-      } else {
-        transition = account.store.revokeAllMemberViewGrants?.(actorId, workspaceId, viewId) ?? {}
-      }
-      savedViews.applyPatch(
-        WORKSPACE_MEMBERS_COLLECTION_PATH,
-        {
-          upsert: [{ id: viewId, locked: false }],
-        },
-        actorId,
-        workspaceId,
-      )
-      if (action === 'delete') {
-        savedViews.remove(`${WORKSPACE_MEMBERS_COLLECTION_PATH}::${viewId}`, actorId, [], workspaceId)
-      }
-      db.notifyViewCatalog(WORKSPACE_MEMBERS_COLLECTION_PATH)
-      db.notifyShareChange()
-      route.send(200, { ok: true, action, mode, ...transition })
-    } catch (error) {
-      const failure = databaseHttpFailure(error)
-      route.send(failure.status, failure.body)
-    }
+    })
   })
 
   const resolveBatchTargetIds = async (body: {
@@ -507,71 +534,73 @@ export function registerDatabaseViewAndAccessRoutes(routeCtx: DatabaseHttpRouteC
 
   // 批量静态权限落库：单事务执行增量授权 / 回收 / 通用访问切换，自动跳过无管理权限记录
   ctx.http.route('POST', '/api/db/batch-permissions/apply', async (route) => {
-    try {
-      const body = (await route.json()) as {
-        collection?: string
-        recordIds?: unknown
-        viewId?: string
-        filter?: Record<string, unknown>
-        q?: string
-        mode?: 'grant' | 'revoke' | 'access_mode'
-        subjects?: Array<{ type?: string; id?: string; subjectType?: string; subjectId?: string }>
-        role?: 'viewer' | 'commenter' | 'editor' | 'manager'
-        accessMode?: 'private' | 'members'
-        memberDefaultRole?: 'viewer' | 'editor'
+    await runWithOriginClientId(extractOriginClientId(route.req?.headers), async () => {
+      try {
+        const body = (await route.json()) as {
+          collection?: string
+          recordIds?: unknown
+          viewId?: string
+          filter?: Record<string, unknown>
+          q?: string
+          mode?: 'grant' | 'revoke' | 'access_mode'
+          subjects?: Array<{ type?: string; id?: string; subjectType?: string; subjectId?: string }>
+          role?: 'viewer' | 'commenter' | 'editor' | 'manager'
+          accessMode?: 'private' | 'members'
+          memberDefaultRole?: 'viewer' | 'editor'
+        }
+        const mode = body?.mode === 'grant' || body?.mode === 'revoke' || body?.mode === 'access_mode' ? body.mode : null
+        if (!mode) {
+          route.send(400, { error: 'mode must be grant, revoke, or access_mode' })
+          return
+        }
+        const { collection, recordIds } = await resolveBatchTargetIds(body)
+        if (isPersonalOnlyCollection(collection)) {
+          route.send(400, { error: '该数据类型仅自己可见，不支持分享' })
+          return
+        }
+        if (isIndexCollection(collection)) {
+          route.send(400, { error: '该衍生数据类型权限跟随源记录，不支持独立分享' })
+          return
+        }
+        if (!db.collectionBatchPermissionsAllowed(collection)) {
+          route.send(400, { error: '该数据类型不支持批量授权' })
+          return
+        }
+        const account = getAccountService(ctx)
+        const { actorId } = resolveWorkspaceContext(account)
+        if (!actorId || !account?.store?.batchUpdateRecordPermissions) {
+          route.send(403, { error: 'permission denied' })
+          return
+        }
+        const subjects = Array.isArray(body.subjects)
+          ? body.subjects
+              .map((s) => {
+                const subjectType = s?.subjectType ?? s?.type
+                const subjectId = String(s?.subjectId ?? s?.id ?? '').trim()
+                return subjectType === 'account' || subjectType === 'member_view' || subjectType === 'channel'
+                  ? { subjectType, subjectId }
+                  : null
+              })
+              .filter(
+                (s): s is { subjectType: 'account' | 'member_view' | 'channel'; subjectId: string } =>
+                  Boolean(s && s.subjectId),
+              )
+          : undefined
+        const result = account.store.batchUpdateRecordPermissions(actorId, {
+          collection,
+          recordIds,
+          mode,
+          ...(subjects ? { subjects } : {}),
+          ...(body.role ? { role: body.role } : {}),
+          ...(body.accessMode ? { accessMode: body.accessMode } : {}),
+          ...(body.memberDefaultRole ? { memberDefaultRole: body.memberDefaultRole } : {}),
+        })
+        if (result.updatedCount > 0) db.notifyShareChange()
+        route.send(200, result)
+      } catch (error) {
+        const failure = databaseHttpFailure(error)
+        route.send(failure.status, failure.body)
       }
-      const mode = body?.mode === 'grant' || body?.mode === 'revoke' || body?.mode === 'access_mode' ? body.mode : null
-      if (!mode) {
-        route.send(400, { error: 'mode must be grant, revoke, or access_mode' })
-        return
-      }
-      const { collection, recordIds } = await resolveBatchTargetIds(body)
-      if (isPersonalOnlyCollection(collection)) {
-        route.send(400, { error: '该数据类型仅自己可见，不支持分享' })
-        return
-      }
-      if (isIndexCollection(collection)) {
-        route.send(400, { error: '该衍生数据类型权限跟随源记录，不支持独立分享' })
-        return
-      }
-      if (!db.collectionBatchPermissionsAllowed(collection)) {
-        route.send(400, { error: '该数据类型不支持批量授权' })
-        return
-      }
-      const account = getAccountService(ctx)
-      const { actorId } = resolveWorkspaceContext(account)
-      if (!actorId || !account?.store?.batchUpdateRecordPermissions) {
-        route.send(403, { error: 'permission denied' })
-        return
-      }
-      const subjects = Array.isArray(body.subjects)
-        ? body.subjects
-            .map((s) => {
-              const subjectType = s?.subjectType ?? s?.type
-              const subjectId = String(s?.subjectId ?? s?.id ?? '').trim()
-              return subjectType === 'account' || subjectType === 'member_view' || subjectType === 'channel'
-                ? { subjectType, subjectId }
-                : null
-            })
-            .filter(
-              (s): s is { subjectType: 'account' | 'member_view' | 'channel'; subjectId: string } =>
-                Boolean(s && s.subjectId),
-            )
-        : undefined
-      const result = account.store.batchUpdateRecordPermissions(actorId, {
-        collection,
-        recordIds,
-        mode,
-        ...(subjects ? { subjects } : {}),
-        ...(body.role ? { role: body.role } : {}),
-        ...(body.accessMode ? { accessMode: body.accessMode } : {}),
-        ...(body.memberDefaultRole ? { memberDefaultRole: body.memberDefaultRole } : {}),
-      })
-      if (result.updatedCount > 0) db.notifyShareChange()
-      route.send(200, result)
-    } catch (error) {
-      const failure = databaseHttpFailure(error)
-      route.send(failure.status, failure.body)
-    }
+    })
   })
 }

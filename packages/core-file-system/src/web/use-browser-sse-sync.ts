@@ -1,10 +1,12 @@
 import { useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from 'react'
 import { fsdbRecordChangeReloadsList, parseFsdbChange, type DbRecord } from '@biu/type-file-system'
 import type { SortRule } from '../query-logic.ts'
+import { CLIENT_TAB_ID } from './db-client.ts'
 import { canApplyDeltaInPlace, patchRecordsWithDelta } from './delta-sync.ts'
 import type { GroupBucket } from './fields.ts'
-import { FSDB_CHANGE_EVENT, FSDB_SHARES_CHANGE_EVENT } from './fsdb-events.ts'
+import { FSDB_CHANGE_EVENT, FSDB_SHARES_CHANGE_EVENT, parseFsdbChangeMeta } from './fsdb-events.ts'
 import { isElementInInactivePane, observePaneActive } from './inspector-pane-cost.ts'
+import { peekPrefetchedContent } from './record-prefetch.ts'
 import { applyRecordDelta, invalidateCollection } from './record-repository.ts'
 import { pullTags } from './tag-catalog.ts'
 
@@ -14,6 +16,7 @@ export interface UseBrowserSseSyncOptions {
   dataPath: string
   dataPathRef: RefObject<string>
   detailIdRef: RefObject<string | null>
+  contentVersionsRef?: RefObject<Map<string, number>>
   pageRef: RefObject<HTMLDivElement | null>
   itemsRef: RefObject<DbRecord[]>
   totalRef: RefObject<number>
@@ -55,6 +58,7 @@ export function useBrowserSseSync(opts: UseBrowserSseSyncOptions) {
     dataPath,
     dataPathRef,
     detailIdRef,
+    contentVersionsRef,
     pageRef,
     itemsRef,
     totalRef,
@@ -104,11 +108,14 @@ export function useBrowserSseSync(opts: UseBrowserSseSyncOptions) {
       if (dataTouched) {
         if (tagsTouched || dataPathRef.current === '/tags') void pullTags()
         if (detailIdRef.current) {
-          refreshOpenDetail()
           if (sharesTouched) {
+            refreshOpenDetail()
             for (const parentId of Object.keys(treeKidsByParentRef.current)) {
               void loadTreeKidsRef.current(parentId, true)
             }
+          } else if (Date.now() >= quietUntilRef.current) {
+            // Pure field-only record updates only refresh record metadata, never re-downloading document body.
+            pullDetailRecord()
           }
         } else if (!sharesTouched && Date.now() < quietUntilRef.current) {
           // 刚创建的子行还在本地树里；立刻 force 顶层列表会把子节点从分组里冲掉。
@@ -128,10 +135,20 @@ export function useBrowserSseSync(opts: UseBrowserSseSyncOptions) {
         pendingData = true
       } else {
         const change = parseFsdbChange(event)
+        const meta = parseFsdbChangeMeta(event)
         if (change.scope === 'content') {
           const path = String(change.path ?? '')
           const id = detailIdRef.current
           if (id && path.endsWith(`/${id}`)) {
+            if (meta.originClientId === CLIENT_TAB_ID) return
+            const localKnownVersion = contentVersionsRef?.current.get(path) ?? peekPrefetchedContent(path)?.version
+            if (
+              typeof meta.version === 'number' &&
+              typeof localKnownVersion === 'number' &&
+              meta.version <= localKnownVersion
+            ) {
+              return
+            }
             if (isElementInInactivePane(pageRef.current)) {
               pendingContent = true
             } else {
@@ -191,6 +208,9 @@ export function useBrowserSseSync(opts: UseBrowserSseSyncOptions) {
             return
           }
         }
+        if (change.scope === 'records' && meta.originClientId === CLIENT_TAB_ID && detailIdRef.current) {
+          return
+        }
         if (change.scope === 'views') pendingViews = true
         else if (change.scope === 'tags') pendingTags = true
         else pendingData = true
@@ -224,6 +244,7 @@ export function useBrowserSseSync(opts: UseBrowserSseSyncOptions) {
     dataPath,
     dataPathRef,
     detailIdRef,
+    contentVersionsRef,
     groupByRef,
     hasStaticSource,
     itemsRef,

@@ -47,7 +47,7 @@ export type DatabaseContentHost = {
   persistRecordTag: (spec: CollectionSpec, recordId: string, tag: unknown, record: DbRecord) => unknown
   indexTagRecord: (spec: CollectionSpec, record: DbRecord) => void
   refreshContentRefs: (spec: CollectionSpec, record: DbRecord, refreshBody?: boolean) => void
-  notifyContent: (path: string) => void
+  notifyContent: (path: string, version?: number) => void
   bump: (path?: string) => void
   actorHost: () => ActorOverlayHost
   logMemberActivity: (input: {
@@ -193,7 +193,7 @@ export class DatabaseContentRevisions {
     const record = await spec.update(parts[1]!, patch, isEditorContentSpec(spec) ? { persistContent: false } : undefined)
     await this.host.stampActor(spec.path, record.id)
     this.host.refreshContentRefs(spec, this.host.withBanner(spec, record))
-    this.host.notifyContent(`${spec.path}/${record.id}`)
+    this.host.notifyContent(`${spec.path}/${record.id}`, editorContent?.version)
     if (spec.path === PAGES_COLLECTION_PATH && !opts?.skipRevision) {
       const fields = this.snapshotPageFields(spec, record)
       const nextBody = editorContent ? editorContent.body : String(record[field] ?? '')
@@ -316,7 +316,7 @@ export class DatabaseContentRevisions {
       const record = await spec.update(existing.id, { [field]: latest.body }, { persistContent: false })
       await this.host.stampActor(spec.path, record.id)
       this.host.refreshContentRefs(spec, this.host.withBanner(spec, record))
-      this.host.notifyContent(`${spec.path}/${record.id}`)
+      this.host.notifyContent(`${spec.path}/${record.id}`, version ?? latest.version)
       if (spec.path === PAGES_COLLECTION_PATH) {
         const fields = this.snapshotPageFields(spec, record)
         await this.recordPageRevisionSafe({

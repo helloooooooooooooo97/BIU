@@ -5,6 +5,35 @@ import { registerWorkspaceCache } from '@biu/biu-ui/cache'
 /** Unified HTTP error alias so callers checking `instanceof HttpError` share `@biu/biu-ui/api-client`. */
 export { ApiHttpError as HttpError }
 
+export const BIU_CLIENT_ID_HEADER = 'X-Biu-Client-Id' as const
+
+export const CLIENT_TAB_ID: string =
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+
+export function withClientTabHeaders(headers?: HeadersInit): HeadersInit {
+  if (!headers) return { [BIU_CLIENT_ID_HEADER]: CLIENT_TAB_ID }
+  if (headers instanceof Headers) {
+    const next = new Headers(headers)
+    if (!next.has(BIU_CLIENT_ID_HEADER)) next.set(BIU_CLIENT_ID_HEADER, CLIENT_TAB_ID)
+    return next
+  }
+  if (Array.isArray(headers)) {
+    const has = headers.some(([k]) => k.toLowerCase() === BIU_CLIENT_ID_HEADER.toLowerCase())
+    return has ? headers : [...headers, [BIU_CLIENT_ID_HEADER, CLIENT_TAB_ID]]
+  }
+  const has = Object.keys(headers).some((k) => k.toLowerCase() === BIU_CLIENT_ID_HEADER.toLowerCase())
+  return has ? headers : { ...headers, [BIU_CLIENT_ID_HEADER]: CLIENT_TAB_ID }
+}
+
+function isDbWriteRequest(path: string, method?: string): boolean {
+  const upper = String(method ?? 'GET').toUpperCase()
+  if (upper === 'GET' || upper === 'HEAD' || upper === 'OPTIONS') return false
+  if (path.startsWith('/api/db/grouped-list') || path.startsWith('/api/db/view-bootstrap')) return false
+  return path.startsWith('/api/db/') || path.startsWith('/api/page/')
+}
+
 export function isAbortError(error: unknown): boolean {
   if (!error) return false
   if (error instanceof DOMException && error.name === 'AbortError') return true
@@ -175,7 +204,10 @@ export async function readJson<T>(
   opts?: { fresh?: boolean; signal?: AbortSignal },
 ): Promise<T> {
   const signal = init?.signal ?? opts?.signal
-  const finalInit = signal && !init?.signal ? { ...init, signal } : init
+  let finalInit = signal && !init?.signal ? { ...init, signal } : init
+  if (finalInit && isDbWriteRequest(path, finalInit.method)) {
+    finalInit = { ...finalInit, headers: withClientTabHeaders(finalInit.headers) }
+  }
   return apiJson<T>(path, finalInit, {
     fresh: opts?.fresh,
     dedupeHoldMs: GET_INFLIGHT_HOLD_MS,

@@ -21,6 +21,7 @@ import {
 import { RenderBoundary } from '@biu/biu-ui'
 import { SidebarFold } from '@biu/biu-ui/sidebar-fold'
 import type { FsPropertiesProps } from '@biu/type-file-system/ui'
+import { withClientTabHeaders } from './db-client.ts'
 import { FieldValuePop } from './field-value-pop.tsx'
 import { loadTags } from './tag-catalog.ts'
 import { recordResourcePath } from './cell-media.tsx'
@@ -161,7 +162,7 @@ export function RecordPropHostView({
         const patch = sanitizeRecordPatch(schema, bag)
         const res = await apiFetch('/api/db/update', {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: withClientTabHeaders({ 'content-type': 'application/json' }),
           body: JSON.stringify({ path: `${collectionPath}/${recordId}`, content: patch }),
         })
         if (!res.ok) {

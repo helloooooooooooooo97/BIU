@@ -30,6 +30,7 @@ import { createdRowGroupKey, placeCreatedRow } from './group-insert.ts'
 import { setViaDataCrumbs } from './data-chrome.ts'
 import { PAGES_COLLECTION_PATH, TRASH_COLLECTION_PATH } from './database-path.ts'
 import { HttpError, readJson } from './db-client.ts'
+import { rememberPrefetchedContent } from './record-prefetch.ts'
 import { invalidateCollection, patchRecord, removeRecords, upsertRecords } from './record-repository.ts'
 import {
   parentFieldKey,
@@ -295,11 +296,18 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
               ),
             })
             if (Number.isInteger(data.version)) contentVersions.current.set(path, data.version!)
+            const nextValue = data.value ?? value
+            const nextDoc = isEditorDoc(data.doc) ? data.doc : doc
+            rememberPrefetchedContent(path, {
+              value: nextValue,
+              doc: nextDoc,
+              version: data.version ?? contentVersions.current.get(path),
+            })
             setDetailConflict?.(null)
             if (detailIdRef.current === row.id && queue.isLatest(path, gen)) {
-              setDetailBody(data.value ?? value)
+              setDetailBody(nextValue)
               if (setDetailDoc) {
-                setDetailDoc(isEditorDoc(data.doc) ? data.doc : doc)
+                setDetailDoc(nextDoc)
               }
               setDetailBodyStatus('ready')
               setDetailBodyError('')

@@ -1,6 +1,7 @@
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { useSyncExternalStore } from 'react'
+import { withClientTabHeaders } from './db-client.ts'
 import { emitViewCatalogChange, getRecordViewCatalog, patchRecordViewCatalog, subscribeRecordViewCatalog } from './record-view-catalog.ts'
 import { registerWorkspaceCache } from './workspace-client-store.ts'
 import {
@@ -158,7 +159,7 @@ export async function saveRecordLayouts(collectionPath: string, recordId: string
       : next
   const res = await apiFetch('/api/db/update', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: withClientTabHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify({ path: `${path}/${id}`, content: { layouts: JSON.stringify(payload) } }),
   })
   if (!res.ok) return false

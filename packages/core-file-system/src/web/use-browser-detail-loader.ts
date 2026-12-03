@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from 'react'
 import type { DbRecord } from '@biu/type-file-system'
-import { isEditorDoc, type EditorContentConflictState, type EditorDoc } from '@biu/type-file-system/editor-doc'
+import {
+  isEditorDoc,
+  serializeDocFallbackMarkdown,
+  type EditorContentConflictState,
+  type EditorDoc,
+} from '@biu/type-file-system/editor-doc'
 import { overlayListedRow, patchListCacheRecords } from './browser-list-cache.ts'
 import { DATA_COLLECTION_PATH } from './database-path.ts'
 import { invalidateListReads, isAbortError, readJson } from './db-client.ts'
@@ -91,7 +96,7 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
     [dataPath],
   )
 
-  const pullDetailBody = useCallback(() => {
+  const pullDetailBody = useCallback((pullOpts?: { fresh?: boolean }) => {
     bodyAbortRef.current?.abort()
     bodyAbortRef.current = null
     const id = detailIdRef.current
@@ -108,17 +113,20 @@ export function useBrowserDetailLoader(opts: UseBrowserDetailLoaderOptions) {
     const controller = new AbortController()
     bodyAbortRef.current = controller
     void readJson<{ value?: unknown; doc?: unknown; version?: number }>(
-      `/api/db/content?path=${encodeURIComponent(path)}`,
+      `/api/db/content?path=${encodeURIComponent(path)}&includeBody=0`,
       { signal: controller.signal },
-      { fresh: true },
+      { fresh: pullOpts?.fresh !== false },
     )
       .then((data) => {
         if (controller.signal.aborted || gen !== contentGen.current || contentWriteQueueRef.current!.hasPending(path)) return
-        rememberPrefetchedContent(path, data)
+        const parsedDoc = isEditorDoc(data.doc) ? data.doc : null
+        const resolvedValue =
+          data.value !== undefined ? data.value : parsedDoc ? serializeDocFallbackMarkdown(parsedDoc) : null
+        rememberPrefetchedContent(path, { ...data, value: resolvedValue, doc: parsedDoc })
         if (Number.isInteger(data.version)) contentVersions.current.set(path, data.version!)
         else contentVersions.current.delete(path)
-        setDetailBody(data.value ?? null)
-        setDetailDoc(isEditorDoc(data.doc) ? data.doc : null)
+        setDetailBody(resolvedValue)
+        setDetailDoc(parsedDoc)
         setDetailConflict(null)
         setDetailBodyStatus('ready')
         setDetailBodyError('')

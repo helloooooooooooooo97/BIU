@@ -1,5 +1,5 @@
 import type { DbRecord, FsdbChangeDetail, FsdbRecordDelta } from '@biu/type-file-system'
-import { isEditorDoc, type EditorDoc } from '@biu/type-file-system/editor-doc'
+import { isEditorDoc, serializeDocFallbackMarkdown, type EditorDoc } from '@biu/type-file-system/editor-doc'
 import { BoundedMap } from './bounded-map.ts'
 import { readJson } from './db-client.ts'
 import { invalidateEntityPrefix, patchEntity, removeEntity, upsertEntity } from './entity-store.ts'
@@ -65,9 +65,12 @@ export function rememberPrefetchedContent(
 ) {
   const key = normalizeRecordPath(path)
   if (!key) return
+  const parsedDoc = isEditorDoc(payload.doc) ? payload.doc : null
+  const resolvedValue =
+    payload.value !== undefined ? payload.value : parsedDoc ? serializeDocFallbackMarkdown(parsedDoc) : null
   const entry: PrefetchedContentEntry = {
-    value: payload.value ?? null,
-    doc: isEditorDoc(payload.doc) ? payload.doc : null,
+    value: resolvedValue,
+    doc: parsedDoc,
     ...(Number.isInteger(payload.version) ? { version: payload.version } : {}),
     fetchedAt: Date.now(),
   }
@@ -87,7 +90,8 @@ export async function hydrateRecordFromIdb(path: string): Promise<DbRecord | nul
   const row = await idbGet<DbRecord>('record', key)
   if (!row?.id) return null
   if (!recordCache.has(key)) {
-    recordCache.set(key, { row, fetchedAt: Date.now() })
+    // IDB entries are optimistic warm-paint snapshots, not network-fresh prefetches.
+    recordCache.set(key, { row, fetchedAt: 0 })
     upsertEntity(key, row)
   }
   return recordCache.get(key)?.row ?? row
@@ -100,11 +104,15 @@ export async function hydrateContentFromIdb(path: string): Promise<PrefetchedCon
   if (mem) return mem
   const raw = await idbGet<{ value?: unknown; doc?: unknown; version?: number }>('content', key)
   if (!raw) return null
+  const parsedDoc = isEditorDoc(raw.doc) ? raw.doc : null
+  const resolvedValue =
+    raw.value !== undefined ? raw.value : parsedDoc ? serializeDocFallbackMarkdown(parsedDoc) : null
   const entry: PrefetchedContentEntry = {
-    value: raw.value ?? null,
-    doc: isEditorDoc(raw.doc) ? raw.doc : null,
+    value: resolvedValue,
+    doc: parsedDoc,
     ...(Number.isInteger(raw.version) ? { version: raw.version } : {}),
-    fetchedAt: Date.now(),
+    // IDB entries are optimistic warm-paint snapshots, not network-fresh prefetches.
+    fetchedAt: 0,
   }
   if (!contentCache.has(key)) contentCache.set(key, entry)
   return contentCache.get(key) ?? entry
@@ -252,7 +260,7 @@ export function prefetchRecordNow(
     const bodyHit = contentCache.get(key)
     if ((!bodyHit || !isFresh(bodyHit.fetchedAt)) && !inflightContent.has(key)) {
       const req = readJson<{ value?: unknown; doc?: unknown; version?: number }>(
-        `/api/db/content?path=${encodeURIComponent(key)}`,
+        `/api/db/content?path=${encodeURIComponent(key)}&includeBody=0`,
       )
         .then((data) => {
           if (cacheGen !== startGen) return null

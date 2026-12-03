@@ -44,7 +44,8 @@ import { applyDatabaseChannelPayload } from './inspector-db-route.ts'
 import { DatabaseUiService, getDatabaseUi } from './database-ui.ts'
 import { emitAppEventCoalesced } from '@biu/biu-ui/app-events'
 import { applyDeltaToListCache, invalidateListCacheForFsdbChange } from './browser-list-cache.ts'
-import { invalidateListReads } from './db-client.ts'
+import { CLIENT_TAB_ID, invalidateListReads } from './db-client.ts'
+import { emitFsdbChangeWithMeta } from './fsdb-events.ts'
 import { applyDeltaToPrefetched, invalidatePrefetchedForFsdbChange } from './record-prefetch.ts'
 import { invalidatePreviewTotalsForFsdbChange } from './sidebar-preview.ts'
 import {
@@ -579,16 +580,28 @@ export function apply(ctx: Context) {
       if (!parsed) return
       const change = fsdbChangeDetail(parsed)
       if (change) {
-        invalidateListReads()
-        if (change.scope === 'records' && change.delta) {
-          applyDeltaToListCache(change.delta)
-          applyDeltaToPrefetched(change.delta)
-        } else {
-          invalidateListCacheForFsdbChange(change)
-          invalidatePrefetchedForFsdbChange(change)
+        const rawRec = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null
+        const originClientId =
+          typeof rawRec?.originClientId === 'string' && rawRec.originClientId ? rawRec.originClientId : undefined
+        const version =
+          typeof rawRec?.version === 'number' && Number.isInteger(rawRec.version) ? rawRec.version : undefined
+        const isSelfContentEcho = change.scope === 'content' && originClientId === CLIENT_TAB_ID
+        if (!isSelfContentEcho) {
+          invalidateListReads()
+          if (change.scope === 'records' && change.delta) {
+            applyDeltaToListCache(change.delta)
+            applyDeltaToPrefetched(change.delta)
+          } else {
+            invalidateListCacheForFsdbChange(change)
+            invalidatePrefetchedForFsdbChange(change)
+          }
+          invalidatePreviewTotalsForFsdbChange(change)
         }
-        invalidatePreviewTotalsForFsdbChange(change)
-        emitFsdbChange(change)
+        if (originClientId || version !== undefined) {
+          emitFsdbChangeWithMeta(change, { originClientId, version })
+        } else {
+          emitFsdbChange(change)
+        }
       }
       if (!channelNeedsCollectionSync(parsed)) return
       window.clearTimeout(debounce)
