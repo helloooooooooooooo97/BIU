@@ -28,6 +28,9 @@ export interface SpawnResult {
 const KILL_GRACE_MS = 800
 const DEFAULT_CLOUD_MAX_CONCURRENCY = 20
 const DEFAULT_TENANT_MAX_CONCURRENCY = 6
+export const DEFAULT_SANDBOX_MAX_QUEUE = 64
+export const DEFAULT_SANDBOX_QUEUE_TIMEOUT_MS = 30_000
+const MAX_TENANT_LIMITERS = 256
 const MAX_OUTPUT_CHARS = 4 * 1024 * 1024
 
 function sandboxMaxConcurrency(): number {
@@ -42,12 +45,29 @@ function tenantMaxConcurrency(): number {
   return getRuntimePolicy().enforceTenantQuotas ? DEFAULT_TENANT_MAX_CONCURRENCY : 0
 }
 
+function sandboxMaxQueue(): number {
+  const raw = Number(process.env.BIU_SANDBOX_MAX_QUEUE)
+  if (Number.isInteger(raw) && raw > 0) return raw
+  return DEFAULT_SANDBOX_MAX_QUEUE
+}
+
+function sandboxQueueTimeoutMs(): number {
+  const raw = Number(process.env.BIU_SANDBOX_QUEUE_TIMEOUT_MS)
+  if (Number.isInteger(raw) && raw > 0) return raw
+  return DEFAULT_SANDBOX_QUEUE_TIMEOUT_MS
+}
+
 function appendCapped(current: string, chunk: string, truncated: { value: boolean }): string {
   if (truncated.value) return current
   if (current.length + chunk.length <= MAX_OUTPUT_CHARS) return current + chunk
   truncated.value = true
   const remaining = Math.max(0, MAX_OUTPUT_CHARS - current.length)
   return `${current}${chunk.slice(0, remaining)}\n...[output truncated at ${MAX_OUTPUT_CHARS} chars]`
+}
+
+export interface ConcurrencyAcquireOptions {
+  maxQueue?: number
+  queueTimeoutMs?: number
 }
 
 export class ConcurrencyLimiter {
@@ -57,27 +77,66 @@ export class ConcurrencyLimiter {
     reject: (error: Error) => void
     signal?: AbortSignal
     onAbort?: () => void
+    timer?: ReturnType<typeof setTimeout>
   }> = []
 
-  acquire(limit: number, signal?: AbortSignal): Promise<() => void> {
+  get activeCount(): number {
+    return this.active
+  }
+
+  get pendingCount(): number {
+    return this.queue.length
+  }
+
+  get isIdle(): boolean {
+    return this.active === 0 && this.queue.length === 0
+  }
+
+  acquire(limit: number, signal?: AbortSignal, options?: ConcurrencyAcquireOptions): Promise<() => void> {
     if (limit <= 0) return Promise.resolve(() => {})
     if (signal?.aborted) return Promise.reject(new Error('aborted while waiting for sandbox slot'))
     if (this.active < limit) {
       this.active += 1
       return Promise.resolve(this.makeRelease(limit))
     }
+    const maxQueue = options?.maxQueue ?? sandboxMaxQueue()
+    if (maxQueue > 0 && this.queue.length >= maxQueue) {
+      return Promise.reject(new Error(`sandbox queue full (max ${maxQueue})`))
+    }
+    const queueTimeoutMs = options?.queueTimeoutMs ?? sandboxQueueTimeoutMs()
     return new Promise((resolve, reject) => {
       const entry: (typeof this.queue)[number] = { resolve, reject, signal }
+      const removeEntry = () => {
+        const idx = this.queue.indexOf(entry)
+        if (idx >= 0) this.queue.splice(idx, 1)
+        if (entry.timer) clearTimeout(entry.timer)
+        if (entry.signal && entry.onAbort) entry.signal.removeEventListener('abort', entry.onAbort)
+      }
       if (signal) {
         entry.onAbort = () => {
-          const idx = this.queue.indexOf(entry)
-          if (idx >= 0) this.queue.splice(idx, 1)
+          removeEntry()
           reject(new Error('aborted while waiting for sandbox slot'))
         }
         signal.addEventListener('abort', entry.onAbort, { once: true })
       }
+      if (queueTimeoutMs > 0) {
+        entry.timer = setTimeout(() => {
+          removeEntry()
+          reject(new Error(`timed out waiting for sandbox slot (${queueTimeoutMs}ms)`))
+        }, queueTimeoutMs)
+        entry.timer.unref?.()
+      }
       this.queue.push(entry)
     })
+  }
+
+  dispose(reason = 'subprocess service disposed') {
+    const waiting = this.queue.splice(0, this.queue.length)
+    for (const entry of waiting) {
+      if (entry.timer) clearTimeout(entry.timer)
+      if (entry.signal && entry.onAbort) entry.signal.removeEventListener('abort', entry.onAbort)
+      entry.reject(new Error(reason))
+    }
   }
 
   private makeRelease(limit: number) {
@@ -88,6 +147,7 @@ export class ConcurrencyLimiter {
       this.active = Math.max(0, this.active - 1)
       while (this.active < limit && this.queue.length > 0) {
         const next = this.queue.shift()!
+        if (next.timer) clearTimeout(next.timer)
         if (next.signal && next.onAbort) next.signal.removeEventListener('abort', next.onAbort)
         if (next.signal?.aborted) continue
         this.active += 1
@@ -101,42 +161,82 @@ export class ConcurrencyLimiter {
 export class SubprocessService extends Service {
   private limiter = new ConcurrencyLimiter()
   private tenantLimiters = new Map<string, ConcurrencyLimiter>()
+  private activeStops = new Set<() => void>()
+  private disposed = false
 
   constructor(ctx: Context) {
     super(ctx, 'subprocess')
+    ctx.effect(() => () => {
+      this.disposeAll()
+    }, 'subprocess.dispose')
   }
 
-  private getTenantLimiter(tenantKey: string): ConcurrencyLimiter {
-    let limiter = this.tenantLimiters.get(tenantKey)
-    if (!limiter) {
-      if (this.tenantLimiters.size >= 256) {
-        const oldest = this.tenantLimiters.keys().next().value
-        if (oldest !== undefined) this.tenantLimiters.delete(oldest)
-      }
-      limiter = new ConcurrencyLimiter()
-      this.tenantLimiters.set(tenantKey, limiter)
+  private disposeAll() {
+    this.disposed = true
+    this.limiter.dispose()
+    for (const limiter of this.tenantLimiters.values()) {
+      limiter.dispose()
     }
+    this.tenantLimiters.clear()
+    for (const stop of [...this.activeStops]) {
+      stop()
+    }
+    this.activeStops.clear()
+  }
+
+  private evictIdleTenantLimiters(maxSize = MAX_TENANT_LIMITERS) {
+    if (this.tenantLimiters.size < maxSize) return
+    for (const [key, limiter] of this.tenantLimiters) {
+      if (this.tenantLimiters.size < maxSize) break
+      if (limiter.isIdle) this.tenantLimiters.delete(key)
+    }
+  }
+
+  getTenantLimiter(tenantKey: string, maxLimiters = MAX_TENANT_LIMITERS): ConcurrencyLimiter {
+    let limiter = this.tenantLimiters.get(tenantKey)
+    if (limiter) {
+      // Refresh LRU position without recreating or evicting active limiters.
+      this.tenantLimiters.delete(tenantKey)
+      this.tenantLimiters.set(tenantKey, limiter)
+      return limiter
+    }
+    this.evictIdleTenantLimiters(maxLimiters)
+    limiter = new ConcurrencyLimiter()
+    this.tenantLimiters.set(tenantKey, limiter)
     return limiter
   }
 
+  tenantLimiterCount(): number {
+    return this.tenantLimiters.size
+  }
+
   async run(req: SpawnRequest, signal?: AbortSignal): Promise<SpawnResult> {
+    if (this.disposed) throw new Error('subprocess service disposed')
     const wrapped = this.ctx.sandbox.wrap(req)
     const tenantLimit = tenantMaxConcurrency()
     const tenantKey = currentTenantScope().key
-    const releaseTenant =
-      tenantLimit > 0 && tenantKey !== '\0'
-        ? await this.getTenantLimiter(tenantKey).acquire(tenantLimit, signal)
-        : () => {}
+    const tenantLimiter = tenantLimit > 0 && tenantKey !== '\0' ? this.getTenantLimiter(tenantKey) : null
+    const releaseTenant = tenantLimiter ? await tenantLimiter.acquire(tenantLimit, signal) : () => {}
     let releaseGlobal: () => void
     try {
       releaseGlobal = await this.limiter.acquire(sandboxMaxConcurrency(), signal)
     } catch (error) {
       releaseTenant()
+      if (tenantLimiter && this.tenantLimiters.size > MAX_TENANT_LIMITERS && tenantLimiter.isIdle) {
+        this.tenantLimiters.delete(tenantKey)
+      }
       throw error
     }
     const release = () => {
       releaseGlobal()
       releaseTenant()
+      if (tenantLimiter && this.tenantLimiters.size > MAX_TENANT_LIMITERS && tenantLimiter.isIdle) {
+        this.tenantLimiters.delete(tenantKey)
+      }
+    }
+    if (this.disposed) {
+      release()
+      throw new Error('subprocess service disposed')
     }
     return new Promise((resolve, reject) => {
       // Unix：独立进程组，超时才能杀管道子进程。否则只 SIGTERM shell，
@@ -153,6 +253,7 @@ export class SubprocessService extends Service {
       const stdoutTrunc = { value: false }
       const stderrTrunc = { value: false }
       let settled = false
+      let stopping = false
       let killTimer: ReturnType<typeof setTimeout> | undefined
       let forceTimer: ReturnType<typeof setTimeout> | undefined
       child.stdout?.on('data', (chunk) => {
@@ -169,6 +270,7 @@ export class SubprocessService extends Service {
       })
 
       const cleanup = () => {
+        this.activeStops.delete(stop)
         if (timer) clearTimeout(timer)
         if (killTimer) clearTimeout(killTimer)
         if (forceTimer) clearTimeout(forceTimer)
@@ -182,17 +284,22 @@ export class SubprocessService extends Service {
         fn()
       }
       const stop = () => {
+        if (stopping || settled) return
+        stopping = true
         killTree(child, 'SIGTERM')
         killTimer = setTimeout(() => {
           killTree(child, 'SIGKILL')
           child.stdout?.destroy()
           child.stderr?.destroy()
         }, KILL_GRACE_MS)
+        killTimer.unref?.()
         forceTimer = setTimeout(() => {
           settle(() => resolve({ code: null, stdout, stderr }))
         }, KILL_GRACE_MS + 500)
+        forceTimer.unref?.()
       }
 
+      this.activeStops.add(stop)
       const timer = wrapped.timeoutMs ? setTimeout(stop, wrapped.timeoutMs) : undefined
       const onAbort = () => stop()
       if (signal?.aborted) stop()

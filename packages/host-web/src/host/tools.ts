@@ -4,6 +4,8 @@ import type { WebSearchResult } from './types.ts'
 
 export { hostnameOf, presentFetch, presentSearch }
 
+export const MAX_SEARCH_QUERIES = 5
+
 export function registerWebTools(ctx: Context) {
   ctx.systemPrompt.register(
     'web.access',
@@ -13,14 +15,14 @@ export function registerWebTools(ctx: Context) {
   ctx.tools.register({
     name: 'web_search',
     description:
-      '在网上搜索当前信息。不知道 URL 时用这个：传 queries 数组（可单条或多条批量搜），返回去重后的标题、链接和摘要。需要读正文再对链接调用 web_fetch。',
+      '在网上搜索当前信息。不知道 URL 时用这个：传 queries 数组（可单条或多条批量搜，单次最多 5 条），返回去重后的标题、链接和摘要。需要读正文再对链接调用 web_fetch。',
     parameters: {
       type: 'object',
       properties: {
         queries: {
           type: 'array',
           items: { type: 'string' },
-          description: '搜索词数组（至少一条非空字符串）',
+          description: `搜索词数组（至少一条非空字符串，最多 ${MAX_SEARCH_QUERIES} 条）`,
         },
       },
       required: ['queries'],
@@ -92,6 +94,7 @@ function collectQueries(raw: unknown) {
     if (!text || seen.has(text)) continue
     seen.add(text)
     out.push(text)
+    if (out.length >= MAX_SEARCH_QUERIES) break
   }
   return out
 }

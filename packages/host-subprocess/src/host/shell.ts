@@ -16,6 +16,22 @@ export type ShellRunOptions = {
   timeoutMs?: number
 }
 
+export const DEFAULT_SHELL_TIMEOUT_MS = 15_000
+export const DEFAULT_MAX_SHELL_TIMEOUT_MS = 10 * 60_000
+
+export function maxShellTimeoutMs(): number {
+  const raw = Number(process.env.BIU_SHELL_MAX_TIMEOUT_MS)
+  return Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_MAX_SHELL_TIMEOUT_MS
+}
+
+export function clampShellTimeoutMs(raw?: number): number {
+  const cap = maxShellTimeoutMs()
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return Math.min(DEFAULT_SHELL_TIMEOUT_MS, cap)
+  }
+  return Math.min(Math.max(1, Math.round(raw)), cap)
+}
+
 /** Capability seam 定义：换沙箱/远程 shell 只换 runner，不改 tool 名与 loop。 */
 export type ShellRunner = (command: string, signal?: AbortSignal, options?: ShellRunOptions) => Promise<SpawnResult>
 
@@ -37,7 +53,7 @@ export class ShellService extends Service {
         {
           argv: posixShellArgv(command),
           ...(options?.cwd ? { cwd: options.cwd } : {}),
-          timeoutMs: options?.timeoutMs ?? 15_000,
+          timeoutMs: clampShellTimeoutMs(options?.timeoutMs),
           onStdout: (_chunk, acc) => ctx.tools.report({ code: null, stdout: acc.stdout, stderr: acc.stderr }),
           onStderr: (_chunk, acc) => ctx.tools.report({ code: null, stdout: acc.stdout, stderr: acc.stderr }),
         },
@@ -50,7 +66,14 @@ export class ShellService extends Service {
   }
 
   run(command: string, signal?: AbortSignal, options?: ShellRunOptions) {
-    return this.runner(command, signal, options)
+    const normalizedOptions =
+      options && (options.cwd !== undefined || options.timeoutMs !== undefined)
+        ? {
+            ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+            ...(options.timeoutMs !== undefined ? { timeoutMs: clampShellTimeoutMs(options.timeoutMs) } : {}),
+          }
+        : options
+    return this.runner(command, signal, normalizedOptions)
   }
 }
 
@@ -70,7 +93,7 @@ export function apply(ctx: Context) {
       properties: {
         command: { type: 'string' },
         cwd: { type: 'string', description: '可选：命令执行目录（相对工作区或绝对路径）' },
-        timeout_ms: { type: 'integer', description: '可选：超时毫秒数，默认 15000' },
+        timeout_ms: { type: 'integer', description: '可选：超时毫秒数，默认 15000，上限 600000（10 分钟）' },
         max_output_chars: {
           type: 'integer',
           description: '可选：stdout/stderr 最大返回字符数，超长时保留头尾并折叠中间部分以省 token',
@@ -81,7 +104,10 @@ export function apply(ctx: Context) {
     execute: async (args, signal) => {
       const command = String(args.command)
       const cwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : undefined
-      const timeoutMs = typeof args.timeout_ms === 'number' && args.timeout_ms > 0 ? args.timeout_ms : undefined
+      const timeoutMs =
+        typeof args.timeout_ms === 'number' && Number.isFinite(args.timeout_ms) && args.timeout_ms > 0
+          ? clampShellTimeoutMs(args.timeout_ms)
+          : undefined
       const maxChars = typeof args.max_output_chars === 'number' && args.max_output_chars > 0 ? args.max_output_chars : 0
       const startedAt = Date.now() - 1500
       const result = await shell.run(command, signal, cwd || timeoutMs ? { cwd, timeoutMs } : undefined)

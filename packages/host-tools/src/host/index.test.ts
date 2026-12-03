@@ -355,3 +355,49 @@ test('isReadOnly decouples security annotations from executionMode and validateT
     nested: { id: 'ok' },
   })
 })
+
+test('invoke skips JSON.stringify when no post-execute listener exists and bounds huge outputs when listening', async () => {
+  const ctx = new Context()
+  await ctx.plugin(tools)
+  let toJsonCalls = 0
+  const hugePayload = {
+    code: 0,
+    stdout: 'A'.repeat(4 * 1024 * 1024),
+    stderr: '',
+    marker: {
+      toJSON() {
+        toJsonCalls += 1
+        return 'serialized'
+      },
+    },
+  }
+  ctx.tools.register({
+    name: 'huge_out',
+    description: 'huge output',
+    parameters: { type: 'object', properties: {} },
+    execute: () => {
+      ctx.tools.report(hugePayload)
+      return hugePayload
+    },
+  })
+
+  // Without post-execute or progress listeners, neither invoke nor report should serialize the payload.
+  const res = await ctx.tools.invoke('huge_out')
+  assert.equal(res, hugePayload)
+  assert.equal(toJsonCalls, 0)
+
+  // With listeners active, outputs are bounded before full JSON.stringify.
+  const postEvents: Array<{ name: string; ok: boolean; detail: string }> = []
+  const progressEvents: string[] = []
+  const off = ctx.on('tools/post-execute', (payload) => postEvents.push(payload))
+  try {
+    await runWithToolProgress((detail) => progressEvents.push(detail), () => ctx.tools.invoke('huge_out'))
+    assert.equal(postEvents.length, 1)
+    assert.equal(progressEvents.length, 1)
+    assert.ok(postEvents[0]!.detail.length <= tools.MAX_TOOL_DETAIL_CHARS + 64)
+    assert.ok(progressEvents[0]!.length <= tools.MAX_TOOL_DETAIL_CHARS + 64)
+    assert.match(postEvents[0]!.detail, /chars clipped/)
+  } finally {
+    off()
+  }
+})

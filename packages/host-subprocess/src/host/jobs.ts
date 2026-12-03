@@ -3,7 +3,41 @@ import { posixShellArgv } from '@biu/host-subprocess'
 import { currentTenantScope } from '@biu/host-plugin-loader/data-dir'
 import '@biu/host-plugin-loader/tenant-state'
 
-const JOB_HISTORY_TTL_MS = 10 * 60_000
+export const DEFAULT_JOB_HISTORY_TTL_MS = 10 * 60_000
+export const DEFAULT_JOB_PRUNE_INTERVAL_MS = 60_000
+export const DEFAULT_MAX_TENANT_RUNNING_JOBS = 4
+export const DEFAULT_MAX_GLOBAL_RUNNING_JOBS = 32
+export const DEFAULT_MAX_TENANT_RETAINED_JOBS = 20
+export const DEFAULT_MAX_GLOBAL_RETAINED_JOBS = 200
+
+function positiveIntEnv(name: string, fallback: number): number {
+  const raw = Number(process.env[name])
+  return Number.isInteger(raw) && raw > 0 ? raw : fallback
+}
+
+function jobHistoryTtlMs(): number {
+  return positiveIntEnv('BIU_JOBS_HISTORY_TTL_MS', DEFAULT_JOB_HISTORY_TTL_MS)
+}
+
+function jobPruneIntervalMs(): number {
+  return positiveIntEnv('BIU_JOBS_PRUNE_INTERVAL_MS', DEFAULT_JOB_PRUNE_INTERVAL_MS)
+}
+
+function maxTenantRunningJobs(): number {
+  return positiveIntEnv('BIU_JOBS_MAX_TENANT_RUNNING', DEFAULT_MAX_TENANT_RUNNING_JOBS)
+}
+
+function maxGlobalRunningJobs(): number {
+  return positiveIntEnv('BIU_JOBS_MAX_GLOBAL_RUNNING', DEFAULT_MAX_GLOBAL_RUNNING_JOBS)
+}
+
+function maxTenantRetainedJobs(): number {
+  return positiveIntEnv('BIU_JOBS_MAX_TENANT_RETAINED', DEFAULT_MAX_TENANT_RETAINED_JOBS)
+}
+
+function maxGlobalRetainedJobs(): number {
+  return positiveIntEnv('BIU_JOBS_MAX_GLOBAL_RETAINED', DEFAULT_MAX_GLOBAL_RETAINED_JOBS)
+}
 
 interface Job {
   id: string
@@ -40,19 +74,46 @@ export class JobsService extends Service {
       const offDeleted = ctx.on('workspace/deleted', (payload) => {
         disposeMatching((job) => job.workspaceId === payload.workspaceId)
       })
+      const pruneTimer = setInterval(() => {
+        this.pruneFinished()
+      }, jobPruneIntervalMs())
+      pruneTimer.unref?.()
       return () => {
+        clearInterval(pruneTimer)
         offRevoked()
         offDeleted()
+        for (const [id, job] of [...this.jobs]) {
+          job.abort.abort()
+          this.jobs.delete(id)
+        }
       }
     }, 'jobs.tenant-lifecycle')
   }
 
-  private pruneFinished(now = Date.now()) {
+  pruneFinished(now = Date.now()) {
+    const ttlMs = jobHistoryTtlMs()
     for (const [id, job] of this.jobs) {
-      if (job.status !== 'running' && job.finishedAt && now - job.finishedAt >= JOB_HISTORY_TTL_MS) {
+      if (job.status !== 'running' && job.finishedAt && now - job.finishedAt >= ttlMs) {
         this.jobs.delete(id)
       }
     }
+  }
+
+  private evictOldestFinished(tenantKey?: string): boolean {
+    let oldestId: string | undefined
+    let oldestFinishedAt = Infinity
+    for (const [id, job] of this.jobs) {
+      if (job.status === 'running') continue
+      if (tenantKey !== undefined && job.tenantKey !== tenantKey) continue
+      const ts = job.finishedAt ?? 0
+      if (ts < oldestFinishedAt) {
+        oldestFinishedAt = ts
+        oldestId = id
+      }
+    }
+    if (!oldestId) return false
+    this.jobs.delete(oldestId)
+    return true
   }
 
   private ownedJob(id: string): Job | undefined {
@@ -63,20 +124,67 @@ export class JobsService extends Service {
 
   async start(argv: string[]) {
     this.pruneFinished()
+    const { accountId, workspaceId, key } = currentTenantScope()
+    let tenantRunning = 0
+    let globalRunning = 0
+    let tenantTotal = 0
+    for (const existing of this.jobs.values()) {
+      if (existing.status === 'running') {
+        globalRunning += 1
+        if (existing.tenantKey === key) tenantRunning += 1
+      }
+      if (existing.tenantKey === key) tenantTotal += 1
+    }
+    const maxTenantRun = maxTenantRunningJobs()
+    if (tenantRunning >= maxTenantRun) {
+      throw new Error(`too many running background jobs for tenant (max ${maxTenantRun})`)
+    }
+    const maxGlobalRun = maxGlobalRunningJobs()
+    if (globalRunning >= maxGlobalRun) {
+      throw new Error(`too many running background jobs globally (max ${maxGlobalRun})`)
+    }
+    const maxTenantRetained = maxTenantRetainedJobs()
+    while (tenantTotal >= maxTenantRetained) {
+      if (!this.evictOldestFinished(key)) {
+        throw new Error(`too many retained background jobs for tenant (max ${maxTenantRetained})`)
+      }
+      tenantTotal -= 1
+    }
+    const maxGlobalRetained = maxGlobalRetainedJobs()
+    while (this.jobs.size >= maxGlobalRetained) {
+      if (!this.evictOldestFinished()) {
+        throw new Error(`too many retained background jobs globally (max ${maxGlobalRetained})`)
+      }
+    }
+
     const id = crypto.randomUUID().slice(0, 8)
     const abort = new AbortController()
-    const { accountId, workspaceId, key } = currentTenantScope()
     const job: Job = { id, tenantKey: key, accountId, workspaceId, argv, status: 'running', abort }
     this.jobs.set(id, job)
-    void this.ctx.subprocess.run({ argv, timeoutMs: 60_000 }, abort.signal).then((result) => {
-      job.status = 'done'
-      job.result = result
-      job.finishedAt = Date.now()
-    }).catch((error) => {
-      job.status = 'done'
-      job.result = { code: 1, stdout: '', stderr: String(error) }
-      job.finishedAt = Date.now()
-    })
+    void this.ctx.subprocess
+      .run({ argv, timeoutMs: 60_000 }, abort.signal)
+      .then((result) => {
+        if (job.status === 'cancelled' || abort.signal.aborted) {
+          job.status = 'cancelled'
+          job.result ??= result
+          job.finishedAt ??= Date.now()
+          return
+        }
+        job.status = 'done'
+        job.result = result
+        job.finishedAt = Date.now()
+      })
+      .catch((error) => {
+        if (job.status === 'cancelled' || abort.signal.aborted) {
+          job.status = 'cancelled'
+          job.result ??= { code: null, stdout: '', stderr: String(error) }
+          job.finishedAt ??= Date.now()
+          return
+        }
+        job.status = 'done'
+        job.result = { code: 1, stdout: '', stderr: String(error) }
+        job.finishedAt = Date.now()
+      })
     return { id, status: job.status }
   }
 
@@ -97,9 +205,11 @@ export class JobsService extends Service {
   cancel(id: string) {
     const job = this.ownedJob(id)
     if (!job) throw new Error(`unknown job: ${id}`)
-    job.abort.abort()
-    job.status = 'cancelled'
-    job.finishedAt = Date.now()
+    if (job.status === 'running') {
+      job.status = 'cancelled'
+      job.finishedAt = Date.now()
+      job.abort.abort()
+    }
     return { id, status: job.status }
   }
 }
