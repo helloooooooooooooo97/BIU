@@ -145,27 +145,64 @@ export function migrateLegacyPageDir(fromRoot: string, toRoot = fromRoot) {
 }
 
 // Resolving a runtime path must not rescan assets or rewrite the SQLite ledger.
-const initializedDataDirs = new Map<string, string>()
+type InitializedDataDirEntry = {
+  identity: string
+  parentSig: string
+  destSig: string
+  checkedAt: number
+}
+
+const DEFAULT_DATA_DIR_REVALIDATE_MS = 5_000
+const initializedDataDirs = new Map<string, InitializedDataDirEntry>()
 const LEGACY_SQLITE_NAMES = ['pages.sqlite', 'tasks.sqlite', 'sessions.sqlite', 'file-system.sqlite']
 
-function dataDirIdentity(dir: string): string | undefined {
+function dataDirRevalidateMs(): number {
+  const raw = process.env.BIU_DATA_DIR_REVALIDATE_MS
+  if (raw !== undefined && raw !== '') {
+    const parsed = Number(raw)
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed
+  }
+  if (process.env.VITEST) return 0
+  return DEFAULT_DATA_DIR_REVALIDATE_MS
+}
+
+export function invalidateDataDirCache(parent?: string) {
+  if (parent === undefined) {
+    initializedDataDirs.clear()
+    return
+  }
+  initializedDataDirs.delete(resolve(parent))
+}
+
+function dataDirSnapshot(
+  parent: string,
+  dir: string,
+): { identity: string; parentSig: string; destSig: string } | undefined {
   try {
-    const folder = statSync(dir)
-    const sqlite = statSync(join(dir, 'biu.sqlite'))
-    if (!folder.isDirectory() || !sqlite.isFile()) return undefined
-    return [folder.dev, folder.ino, folder.birthtimeMs, sqlite.dev, sqlite.ino, sqlite.birthtimeMs].join(':')
+    const parentStat = statSync(parent, { bigint: true })
+    const folder = statSync(dir, { bigint: true })
+    const sqlite = statSync(join(dir, 'biu.sqlite'), { bigint: true })
+    if (!parentStat.isDirectory() || !folder.isDirectory() || !sqlite.isFile()) return undefined
+    return {
+      identity: `${folder.dev}:${folder.ino}:${folder.birthtimeNs}:${sqlite.dev}:${sqlite.ino}:${sqlite.birthtimeNs}`,
+      parentSig: `${parentStat.dev}:${parentStat.ino}:${parentStat.nlink}:${parentStat.mtimeNs}:${parentStat.ctimeNs}`,
+      destSig: `${folder.dev}:${folder.ino}:${folder.nlink}:${folder.mtimeNs}:${folder.ctimeNs}`,
+    }
   } catch {
     return undefined
   }
 }
 
 function rememberInitializedDataDir(parent: string, dir: string) {
-  const identity = dataDirIdentity(dir)
-  if (identity === undefined) return
+  const snap = dataDirSnapshot(parent, dir)
+  if (snap === undefined) return
   const key = resolve(parent)
   initializedDataDirs.delete(key)
   if (initializedDataDirs.size >= 256) initializedDataDirs.delete(initializedDataDirs.keys().next().value!)
-  initializedDataDirs.set(key, identity)
+  initializedDataDirs.set(key, {
+    ...snap,
+    checkedAt: Date.now(),
+  })
 }
 
 function hasLegacyData(parent: string, dir: string) {
@@ -333,8 +370,24 @@ export function dataHome(): string {
 
 export function dataDir(parent = dataHome()): string {
   const dest = join(parent, DATA_DIR_NAME)
-  const initialized = initializedDataDirs.get(resolve(parent))
-  if (initialized !== undefined && initialized === dataDirIdentity(dest) && !hasLegacyData(parent, dest)) return dest
+  const key = resolve(parent)
+  const entry = initializedDataDirs.get(key)
+  if (entry !== undefined) {
+    const now = Date.now()
+    const ttl = dataDirRevalidateMs()
+    if (ttl > 0 && now - entry.checkedAt < ttl) return dest
+    const snap = dataDirSnapshot(parent, dest)
+    if (snap !== undefined && snap.identity === entry.identity) {
+      const dirsUnchanged = snap.parentSig === entry.parentSig && snap.destSig === entry.destSig
+      const coarseGuard = process.platform !== 'darwin' && now - entry.checkedAt < 50
+      if ((dirsUnchanged && !coarseGuard) || !hasLegacyData(parent, dest)) {
+        entry.checkedAt = now
+        entry.parentSig = snap.parentSig
+        entry.destSig = snap.destSig
+        return dest
+      }
+    }
+  }
   return migrateDataDir(parent)
 }
 

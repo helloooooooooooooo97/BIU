@@ -134,3 +134,78 @@ test('ResourceActivationStore & resolvers apply independent personal and per-age
     db.close()
   }
 })
+
+test('ResourceActivationStore caches DDL per handle via WeakSet and filters bundlesForKind by account_id in SQL', () => {
+  const rawDb = new DatabaseSync(':memory:')
+  const execCalls: string[] = []
+  const querySqls: string[] = []
+  const trackedDb = new Proxy(rawDb, {
+    get(target, prop, receiver) {
+      if (prop === 'exec') {
+        return (sql: string) => {
+          execCalls.push(sql)
+          return target.exec(sql)
+        }
+      }
+      if (prop === 'prepare') {
+        return (sql: string) => {
+          querySqls.push(sql)
+          return target.prepare(sql)
+        }
+      }
+      const val = Reflect.get(target, prop, receiver)
+      return typeof val === 'function' ? val.bind(target) : val
+    },
+  })
+  try {
+    const store = new ResourceActivationStore(trackedDb)
+    store.setRule({
+      workspaceId: 'ws-1',
+      resourceKind: 'plugin',
+      resourceId: 'p-alice',
+      scopeKind: 'account',
+      accountId: 'alice',
+      enabled: true,
+    })
+    store.setRule({
+      workspaceId: 'ws-1',
+      resourceKind: 'plugin',
+      resourceId: 'p-bob',
+      scopeKind: 'account',
+      accountId: 'bob',
+      enabled: true,
+    })
+    store.setRule({
+      workspaceId: 'ws-1',
+      resourceKind: 'plugin',
+      resourceId: 'p-shared',
+      scopeKind: 'agent',
+      accountId: 'bob',
+      agentId: 'ag-bob',
+      enabled: false,
+    })
+
+    // DDL executed only once across multiple writes & reads
+    assert.equal(execCalls.length, 1)
+
+    querySqls.length = 0
+    const aliceBundles = store.bundlesForKind({ workspaceId: 'ws-1', resourceKind: 'plugin', accountId: 'alice' })
+    assert.equal(execCalls.length, 1, 'reads must not re-run DDL')
+    assert.equal(aliceBundles.has('p-alice'), true)
+    assert.equal(aliceBundles.has('p-bob'), false, 'other accounts rows must be filtered out in SQL')
+    assert.match(querySqls[0] ?? '', /account_id\s*=\s*\?/)
+
+    // When agentOwnerAccountId differs, SQL uses IN (?, ?) and includes agent owner's agent override
+    querySqls.length = 0
+    const crossBundles = store.bundlesForKind({
+      workspaceId: 'ws-1',
+      resourceKind: 'plugin',
+      accountId: 'alice',
+      agentOwnerAccountId: 'bob',
+    })
+    assert.match(querySqls[0] ?? '', /account_id\s+IN\s*\(\?,\s*\?\)/i)
+    assert.equal(crossBundles.get('p-shared')?.agentRules.get('ag-bob'), false)
+  } finally {
+    rawDb.close()
+  }
+})

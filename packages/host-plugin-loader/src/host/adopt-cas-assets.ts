@@ -16,22 +16,45 @@ function isCasShardRoot(name: string) {
   return isHex2(name)
 }
 
-export function listCasAssetFiles(root: string): Array<{ name: string; path: string; mtimeMs: number }> {
-  const out: Array<{ name: string; path: string; mtimeMs: number }> = []
+export function listCasAssetFiles(root: string): Array<{ name: string; path: string; mtimeMs: number; size: number }> {
+  const out: Array<{ name: string; path: string; mtimeMs: number; size: number }> = []
   if (!existsSync(root)) return out
-  for (const ab of readdirSync(root)) {
+  for (const abEntry of readdirSync(root, { withFileTypes: true })) {
+    const ab = abEntry.name
     if (!isHex2(ab)) continue
     const abDir = join(root, ab)
-    if (!statSync(abDir).isDirectory()) continue
-    for (const cd of readdirSync(abDir)) {
+    if (!abEntry.isDirectory()) {
+      if (!abEntry.isSymbolicLink()) continue
+      try {
+        if (!statSync(abDir).isDirectory()) continue
+      } catch {
+        continue
+      }
+    }
+    for (const cdEntry of readdirSync(abDir, { withFileTypes: true })) {
+      const cd = cdEntry.name
       if (!isHex2(cd)) continue
       const cdDir = join(abDir, cd)
-      if (!statSync(cdDir).isDirectory()) continue
-      for (const name of readdirSync(cdDir)) {
+      if (!cdEntry.isDirectory()) {
+        if (!cdEntry.isSymbolicLink()) continue
+        try {
+          if (!statSync(cdDir).isDirectory()) continue
+        } catch {
+          continue
+        }
+      }
+      for (const fileEntry of readdirSync(cdDir, { withFileTypes: true })) {
+        const name = fileEntry.name
         if (!isHashedAssetName(name)) continue
+        if (!fileEntry.isFile() && !fileEntry.isSymbolicLink()) continue
         const path = join(cdDir, name)
-        if (!statSync(path).isFile()) continue
-        out.push({ name, path, mtimeMs: statSync(path).mtimeMs })
+        try {
+          const stat = statSync(path)
+          if (!stat.isFile()) continue
+          out.push({ name, path, mtimeMs: stat.mtimeMs, size: stat.size })
+        } catch {
+          /* removed concurrently */
+        }
       }
     }
   }
@@ -201,8 +224,9 @@ export function replacePageBlockRefs(
   collection: string,
   pageId: string,
   blocks: Array<{ blockId: string; names: Iterable<string> }>,
+  opts?: { skipEnsureSchema?: boolean },
 ) {
-  ensureRefTables(db)
+  if (!opts?.skipEnsureSchema) ensureRefTables(db)
   db.prepare(`DELETE FROM block_refs WHERE collection = ? AND record_id = ?`).run(collection, pageId)
   const insert = db.prepare(
     'INSERT INTO block_refs (collection, record_id, block_id, name, source) VALUES (?, ?, ?, ?, ?)',
@@ -216,7 +240,10 @@ export function replacePageBlockRefs(
       core.add(name)
     }
   }
-  for (const name of core) db.prepare(`UPDATE attachments SET kind = 'core' WHERE name = ?`).run(name)
+  if (core.size > 0) {
+    const markCore = db.prepare(`UPDATE attachments SET kind = 'core' WHERE name = ?`)
+    for (const name of core) markCore.run(name)
+  }
 }
 
 function ledgerFromDisk(biuDir: string) {
@@ -238,7 +265,7 @@ function ledgerFromDisk(biuDir: string) {
       name: file.name,
       etag: file.name,
       mime: mimeGuess(file.name),
-      bytes: statSync(file.path).size,
+      bytes: file.size,
     }))
     const nameFiles = listDocAssetFiles(join(biuDir, 'assets', 'name')).map((file) => {
       const buf = readFileSync(file.path)
@@ -444,14 +471,26 @@ function nestCasShards(assetsDir: string) {
   }
 }
 
-export function listDocAssetFiles(root: string): Array<{ name: string; path: string; mtimeMs: number }> {
-  const out: Array<{ name: string; path: string; mtimeMs: number }> = []
-  if (!existsSync(root) || !statSync(root).isDirectory()) return out
-  for (const name of readdirSync(root)) {
+export function listDocAssetFiles(root: string): Array<{ name: string; path: string; mtimeMs: number; size: number }> {
+  const out: Array<{ name: string; path: string; mtimeMs: number; size: number }> = []
+  if (!existsSync(root)) return out
+  try {
+    if (!statSync(root).isDirectory()) return out
+  } catch {
+    return out
+  }
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    const name = entry.name
     if (name === '.gitkeep') continue
+    if (!entry.isFile() && !entry.isSymbolicLink()) continue
     const path = join(root, name)
-    if (!statSync(path).isFile()) continue
-    out.push({ name, path, mtimeMs: statSync(path).mtimeMs })
+    try {
+      const stat = statSync(path)
+      if (!stat.isFile()) continue
+      out.push({ name, path, mtimeMs: stat.mtimeMs, size: stat.size })
+    } catch {
+      /* removed concurrently */
+    }
   }
   return out
 }

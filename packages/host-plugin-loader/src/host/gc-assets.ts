@@ -6,8 +6,16 @@ import { collectBlockDataAssetNames, extractDocAssets, isEditorDoc } from '@biu/
 import { listCasAssetFiles, listDocAssetFiles } from './adopt-cas-assets.ts'
 import { hasEditorContent } from './editor-content.ts'
 import { tableColumnNames, tableNames } from './biu-schema.ts'
+import { unwrapSqliteHandle } from './sqlite-pool.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
+
+const ensuredCandidatesDbs = new WeakSet<DatabaseSync>()
+const BLOCK_ASSET_KEY_RE = /"(?:file|dataFile|src|href|bgm|poster|cover|url|audio|video|image|script|tracks)"/
+
+function mayContainAssetUrl(text: string): boolean {
+  return text.includes('assets/') || text.includes('/api/')
+}
 
 export const ASSET_GC_GRACE_MS = 24 * 60 * 60 * 1000
 export const ASSET_GC_CANDIDATE_MS = 30 * 24 * 60 * 60 * 1000
@@ -54,19 +62,18 @@ function scanPluginReadmes(workspace: string | undefined, live: Set<string>) {
 function scanBodies(db: DatabaseSync, live: Set<string>) {
   const tables = new Set(tableNames(db))
   if (tables.has('content_refs')) {
-    for (const row of db.prepare('SELECT name FROM content_refs').all() as Array<{ name: string }>) {
+    for (const row of db.prepare('SELECT name FROM content_refs').iterate() as Iterable<{ name: string }>) {
       live.add(row.name)
     }
   }
   if (hasEditorContent(db)) {
     const cols = tableColumnNames(db, 'editor_content')
     if (cols.includes('doc_json')) {
-      for (const row of db.prepare('SELECT body, doc_json FROM editor_content').all() as Array<{
-        body?: string
-        doc_json?: string
-      }>) {
-        addPrecise(live, row.body ?? '')
-        if (row.doc_json) {
+      for (const row of db
+        .prepare(`SELECT body, doc_json FROM editor_content WHERE length(body) > 0 OR length(doc_json) > 0`)
+        .iterate() as Iterable<{ body?: string; doc_json?: string }>) {
+        if (row.body && mayContainAssetUrl(row.body)) addPrecise(live, row.body)
+        if (row.doc_json && (mayContainAssetUrl(row.doc_json) || row.doc_json.includes('"editorBlock"'))) {
           try {
             const parsed = JSON.parse(row.doc_json) as unknown
             if (isEditorDoc(parsed)) {
@@ -78,16 +85,25 @@ function scanBodies(db: DatabaseSync, live: Set<string>) {
         }
       }
     } else {
-      for (const row of db.prepare('SELECT body FROM editor_content').all() as Array<{ body?: string }>) {
-        addPrecise(live, row.body ?? '')
+      for (const row of db
+        .prepare(`SELECT body FROM editor_content WHERE length(body) > 0`)
+        .iterate() as Iterable<{ body?: string }>) {
+        if (row.body && mayContainAssetUrl(row.body)) addPrecise(live, row.body)
       }
     }
   }
   if (tables.has('editor_blocks')) {
     for (const row of db
-      .prepare('SELECT kind, plugin, attrs_json, content_json FROM editor_blocks')
-      .all() as Array<{ kind?: string; plugin?: string; attrs_json?: string; content_json?: string }>) {
-      if (row.attrs_json) {
+      .prepare(
+        `SELECT kind, plugin, attrs_json, content_json FROM editor_blocks
+         WHERE attrs_json NOT IN ('', '{}') OR content_json NOT IN ('', '[]')`,
+      )
+      .iterate() as Iterable<{ kind?: string; plugin?: string; attrs_json?: string; content_json?: string }>) {
+      if (
+        row.attrs_json &&
+        row.attrs_json !== '{}' &&
+        (Boolean(row.kind) || Boolean(row.plugin) || mayContainAssetUrl(row.attrs_json) || BLOCK_ASSET_KEY_RE.test(row.attrs_json))
+      ) {
         try {
           const attrs = JSON.parse(row.attrs_json) as Record<string, unknown>
           for (const name of collectBlockDataAssetNames(row.kind ?? '', row.plugin ?? '', attrs.data ?? attrs)) {
@@ -97,7 +113,7 @@ function scanBodies(db: DatabaseSync, live: Set<string>) {
           /* ignore */
         }
       }
-      if (row.content_json) {
+      if (row.content_json && mayContainAssetUrl(row.content_json)) {
         for (const name of collectAssetNames(row.content_json)) live.add(name)
       }
     }
@@ -105,11 +121,11 @@ function scanBodies(db: DatabaseSync, live: Set<string>) {
   if (tables.has('page_revisions')) {
     const revCols = tableColumnNames(db, 'page_revisions')
     const sql = revCols.includes('doc_json')
-      ? 'SELECT body, doc_json FROM page_revisions'
-      : 'SELECT body FROM page_revisions'
-    for (const row of db.prepare(sql).all() as Array<{ body?: string; doc_json?: string }>) {
-      addPrecise(live, row.body ?? '')
-      if (row.doc_json) {
+      ? `SELECT body, doc_json FROM page_revisions WHERE length(body) > 0 OR length(doc_json) > 0`
+      : `SELECT body FROM page_revisions WHERE length(body) > 0`
+    for (const row of db.prepare(sql).iterate() as Iterable<{ body?: string; doc_json?: string }>) {
+      if (row.body && mayContainAssetUrl(row.body)) addPrecise(live, row.body)
+      if (row.doc_json && (mayContainAssetUrl(row.doc_json) || row.doc_json.includes('"editorBlock"'))) {
         try {
           const parsed = JSON.parse(row.doc_json) as unknown
           if (isEditorDoc(parsed)) {
@@ -122,23 +138,31 @@ function scanBodies(db: DatabaseSync, live: Set<string>) {
     }
   }
   if (tables.has('record_banners')) {
-    for (const row of db.prepare('SELECT html FROM record_banners').all() as Array<{ html?: string }>) {
-      for (const name of assetNamesFromHtml(row.html ?? '')) live.add(name)
+    for (const row of db
+      .prepare(`SELECT html FROM record_banners WHERE length(html) > 0`)
+      .iterate() as Iterable<{ html?: string }>) {
+      if (row.html && mayContainAssetUrl(row.html)) {
+        for (const name of assetNamesFromHtml(row.html)) live.add(name)
+      }
     }
   }
   if (tables.has('block_refs')) {
-    for (const row of db.prepare('SELECT name FROM block_refs').all() as Array<{ name: string }>) live.add(row.name)
+    for (const row of db.prepare('SELECT name FROM block_refs').iterate() as Iterable<{ name: string }>) {
+      live.add(row.name)
+    }
   }
   if (tables.has('attachments')) {
-    for (const row of db.prepare(`SELECT name FROM attachments WHERE kind = 'core'`).all() as Array<{ name: string }>) {
+    for (const row of db.prepare(`SELECT name FROM attachments WHERE kind = 'core'`).iterate() as Iterable<{ name: string }>) {
       live.add(row.name)
     }
   }
   if (tables.has('record_views')) {
-    for (const row of db.prepare('SELECT views_json, prop_views_json FROM record_views').all() as Array<{
-      views_json?: string
-      prop_views_json?: string
-    }>) {
+    for (const row of db
+      .prepare(
+        `SELECT views_json, prop_views_json FROM record_views
+         WHERE views_json NOT IN ('', '[]') OR prop_views_json NOT IN ('', '[]')`,
+      )
+      .iterate() as Iterable<{ views_json?: string; prop_views_json?: string }>) {
       for (const name of collectAssetNames({ views: row.views_json, propViews: row.prop_views_json })) live.add(name)
     }
   }
@@ -153,6 +177,8 @@ export function liveAssetNames(db: DatabaseSync, opts?: { dataDir?: string; work
 }
 
 function ensureCandidates(db: DatabaseSync) {
+  const raw = unwrapSqliteHandle(db)
+  if (ensuredCandidatesDbs.has(db) || (raw !== db && ensuredCandidatesDbs.has(raw))) return
   db.exec(`
     CREATE TABLE IF NOT EXISTS gc_candidates (
       name TEXT PRIMARY KEY,
@@ -160,6 +186,8 @@ function ensureCandidates(db: DatabaseSync) {
       last_seen INTEGER NOT NULL
     )
   `)
+  ensuredCandidatesDbs.add(db)
+  if (raw !== db) ensuredCandidatesDbs.add(raw)
 }
 
 export function listGcCandidates(db: DatabaseSync) {
@@ -178,6 +206,8 @@ type GcPlan = {
   files: ListedFile[]
   pending: ListedFile[]
   doomed: ListedFile[]
+  toDrop: string[]
+  toUpsert: Array<{ name: string; firstSeen: number }>
   fused: boolean
 }
 
@@ -199,18 +229,30 @@ function planGc(opts: {
   const now = opts.now ?? Date.now()
   const live = liveAssetNames(opts.db, { dataDir: opts.dataDir, workspace: opts.workspace })
   ensureCandidates(opts.db)
-  const get = opts.db.prepare('SELECT first_seen FROM gc_candidates WHERE name = ?')
+  const existingCandidates = new Map<string, number>()
+  for (const row of opts.db.prepare('SELECT name, first_seen FROM gc_candidates').all() as Array<{
+    name: string
+    first_seen: number
+  }>) {
+    existingCandidates.set(row.name, Number(row.first_seen))
+  }
   const files: ListedFile[] = [
     ...listCasAssetFiles(join(opts.assetsDir, 'hash')).map((file) => ({ ...file, graceMs: 0 })),
     ...listDocAssetFiles(join(opts.assetsDir, 'name')).map((file) => ({ ...file, graceMs })),
   ]
   const pending: ListedFile[] = []
   const doomed: ListedFile[] = []
+  const toDrop: string[] = []
+  const toUpsert: Array<{ name: string; firstSeen: number }> = []
   for (const file of files) {
-    if (live.has(file.name)) continue
-    const row = get.get(file.name) as { first_seen?: number } | undefined
-    const first = Number(row?.first_seen) || Math.max(now, file.mtimeMs + file.graceMs)
+    if (live.has(file.name)) {
+      if (existingCandidates.has(file.name)) toDrop.push(file.name)
+      continue
+    }
+    const existingFirst = existingCandidates.get(file.name)
+    const first = existingFirst || Math.max(now, file.mtimeMs + file.graceMs)
     if (first > now) continue
+    toUpsert.push({ name: file.name, firstSeen: first })
     if (now - first < candidateMs) {
       pending.push({ ...file, mtimeMs: first })
       continue
@@ -218,7 +260,7 @@ function planGc(opts: {
     doomed.push(file)
   }
   const fused = doomed.length > 0 && files.length >= fuseMin && doomed.length / files.length > fuseRatio
-  return { live, files, pending, doomed, fused }
+  return { live, files, pending, doomed, toDrop, toUpsert, fused }
 }
 
 export function previewGcCasAssets(opts: Parameters<typeof gcCasAssets>[0]) {
@@ -245,21 +287,25 @@ export async function gcCasAssets(opts: {
 }) {
   const now = opts.now ?? Date.now()
   const plan = planGc(opts)
-  const drop = opts.db.prepare('DELETE FROM gc_candidates WHERE name = ?')
-  const upsert = opts.db.prepare(
-    `INSERT INTO gc_candidates(name, first_seen, last_seen) VALUES(?, ?, ?)
-     ON CONFLICT(name) DO UPDATE SET last_seen = excluded.last_seen`,
-  )
-  const get = opts.db.prepare('SELECT first_seen FROM gc_candidates WHERE name = ?')
-  for (const file of plan.files) {
-    if (plan.live.has(file.name)) {
-      drop.run(file.name)
-      continue
+  if (plan.toDrop.length > 0 || plan.toUpsert.length > 0) {
+    const drop = opts.db.prepare('DELETE FROM gc_candidates WHERE name = ?')
+    const upsert = opts.db.prepare(
+      `INSERT INTO gc_candidates(name, first_seen, last_seen) VALUES(?, ?, ?)
+       ON CONFLICT(name) DO UPDATE SET last_seen = excluded.last_seen`,
+    )
+    opts.db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const name of plan.toDrop) drop.run(name)
+      for (const item of plan.toUpsert) upsert.run(item.name, item.firstSeen, now)
+      opts.db.exec('COMMIT')
+    } catch (error) {
+      try {
+        opts.db.exec('ROLLBACK')
+      } catch {
+        /* ignore */
+      }
+      throw error
     }
-    const row = get.get(file.name) as { first_seen?: number } | undefined
-    const first = Number(row?.first_seen) || Math.max(now, file.mtimeMs + file.graceMs)
-    if (first > now) continue
-    upsert.run(file.name, first, now)
   }
   if (plan.fused) {
     console.warn(
@@ -271,11 +317,25 @@ export async function gcCasAssets(opts: {
   for (const file of plan.doomed) {
     try {
       await unlink(file.path)
-      drop.run(file.name)
       deleted.push(file.name)
       console.info(`[asset-gc] deleted ${file.name} path=${file.path}`)
     } catch {
       /* gone */
+    }
+  }
+  if (deleted.length > 0) {
+    const drop = opts.db.prepare('DELETE FROM gc_candidates WHERE name = ?')
+    opts.db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const name of deleted) drop.run(name)
+      opts.db.exec('COMMIT')
+    } catch (error) {
+      try {
+        opts.db.exec('ROLLBACK')
+      } catch {
+        /* ignore */
+      }
+      throw error
     }
   }
   return { deleted, fused: false, pending: plan.pending.map((file) => file.name) }

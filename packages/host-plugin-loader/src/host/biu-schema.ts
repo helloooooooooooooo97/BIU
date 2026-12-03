@@ -1,6 +1,8 @@
+import { unwrapSqliteHandle } from './sqlite-pool.ts'
+
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
-export const LATEST_BIU_SCHEMA = 72
+export const LATEST_BIU_SCHEMA = 73
 
 export const CREATE_CORE_SQL = `
 CREATE TABLE IF NOT EXISTS pages (
@@ -314,6 +316,8 @@ CREATE TABLE IF NOT EXISTS resource_policies (
 );
 CREATE INDEX IF NOT EXISTS resource_policies_parent
   ON resource_policies(workspace_id, parent_collection, parent_record_id);
+CREATE INDEX IF NOT EXISTS resource_policies_owner
+  ON resource_policies(workspace_id, owner_account_id);
 CREATE TABLE IF NOT EXISTS record_grants (
   workspace_id TEXT NOT NULL,
   collection TEXT NOT NULL,
@@ -613,6 +617,8 @@ CREATE INDEX IF NOT EXISTS access_requests_target
   ON access_requests(workspace_id, collection, record_id, status);
 CREATE INDEX IF NOT EXISTS access_requests_requester
   ON access_requests(workspace_id, requester_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS access_requests_workspace_status
+  ON access_requests(workspace_id, status, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS access_requests_pending_uniq
   ON access_requests(workspace_id, collection, record_id, requester_id)
   WHERE status = 'pending';
@@ -664,6 +670,8 @@ CREATE INDEX IF NOT EXISTS resource_activations_lookup
   ON resource_activations(workspace_id, resource_kind, resource_id);
 CREATE INDEX IF NOT EXISTS resource_activations_agent
   ON resource_activations(workspace_id, agent_id, resource_kind);
+CREATE INDEX IF NOT EXISTS resource_activations_account
+  ON resource_activations(workspace_id, resource_kind, account_id);
 `
 
 export const CREATE_PLUGIN_VERSION_STATE_SQL = `
@@ -898,11 +906,24 @@ export function ensureChannelsSchema(db: DatabaseSync) {
 
 /** 幂等补齐多用户并发场景高频查询所需二级索引。 */
 export function ensureConcurrencyPerfIndexes(db: DatabaseSync) {
+  if (hasTable(db, 'attachments')) {
+    const cols = tableColumnNames(db, 'attachments')
+    if (cols.includes('storage')) {
+      db.exec(`CREATE INDEX IF NOT EXISTS attachments_storage ON attachments(storage);`)
+    }
+  }
+  if (hasTable(db, 'access_requests')) {
+    db.exec(`CREATE INDEX IF NOT EXISTS access_requests_workspace_status ON access_requests(workspace_id, status, created_at DESC);`)
+  }
   if (hasTable(db, 'resource_policies')) {
     db.exec(`
       CREATE INDEX IF NOT EXISTS resource_policies_lookup ON resource_policies(collection, record_id);
       CREATE INDEX IF NOT EXISTS resource_policies_parent_record ON resource_policies(workspace_id, parent_record_id);
+      CREATE INDEX IF NOT EXISTS resource_policies_owner ON resource_policies(workspace_id, owner_account_id);
     `)
+  }
+  if (hasTable(db, 'resource_activations')) {
+    db.exec(`CREATE INDEX IF NOT EXISTS resource_activations_account ON resource_activations(workspace_id, resource_kind, account_id);`)
   }
   if (hasTable(db, 'content_refs')) {
     db.exec(`CREATE INDEX IF NOT EXISTS content_refs_name ON content_refs(name);`)
@@ -949,9 +970,34 @@ function applyLatestSchemaPatches(db: DatabaseSync) {
   ensureEditorBlockStorageSchema(db)
 }
 
+const ensuredAssetSchemaDbs = new WeakSet<DatabaseSync>()
+const REQUIRED_ASSET_TABLES = ['attachments', 'banner_gallery', 'block_refs', 'content_refs', 'record_banners'] as const
+
+export function markBiuAssetSchemaReady(db: DatabaseSync) {
+  ensuredAssetSchemaDbs.add(db)
+  const raw = unwrapSqliteHandle(db)
+  if (raw !== db) ensuredAssetSchemaDbs.add(raw)
+}
+
+function isBiuAssetSchemaReady(db: DatabaseSync): boolean {
+  if (ensuredAssetSchemaDbs.has(db)) return true
+  const raw = unwrapSqliteHandle(db)
+  return raw !== db && ensuredAssetSchemaDbs.has(raw)
+}
+
+export function hasRequiredAssetTables(db: DatabaseSync): boolean {
+  const rows = db
+    .prepare(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('attachments', 'banner_gallery', 'block_refs', 'content_refs', 'record_banners')`,
+    )
+    .all() as Array<{ name: string }>
+  return rows.length === REQUIRED_ASSET_TABLES.length
+}
+
 export function createLatestSchema(db: DatabaseSync) {
   db.exec(CREATE_LATEST_SQL)
   applyLatestSchemaPatches(db)
+  markBiuAssetSchemaReady(db)
 }
 
 export function tableNames(db: DatabaseSync) {
@@ -968,14 +1014,24 @@ export function tableColumnNames(db: DatabaseSync, table: string) {
 
 /** Shared tables used by assets. Prefer migrateBiu(); kept for adopt paths that only need refs. */
 export function ensureBiuAssetSchema(db: DatabaseSync) {
-  db.exec(CREATE_LATEST_SQL)
+  if (isBiuAssetSchemaReady(db)) return
+  if (!hasRequiredAssetTables(db)) {
+    db.exec(CREATE_LATEST_SQL)
+  }
   try {
     const cols = tableColumnNames(db, 'attachments')
     if (!cols.includes('storage')) {
       db.exec(`ALTER TABLE attachments ADD COLUMN storage TEXT NOT NULL DEFAULT 'hash'`)
     }
-    db.exec(`UPDATE attachments SET storage = 'hash' WHERE storage IN ('cas', '')`)
-    db.exec(`UPDATE attachments SET storage = 'name' WHERE storage = 'doc'`)
+    db.exec(`CREATE INDEX IF NOT EXISTS attachments_storage ON attachments(storage)`)
+    const legacy = db
+      .prepare(`SELECT 1 AS ok FROM attachments WHERE storage IN ('cas', '', 'doc') LIMIT 1`)
+      .get() as { ok?: number } | undefined
+    if (legacy) {
+      db.exec(`UPDATE attachments SET storage = 'hash' WHERE storage IN ('cas', '')`)
+      db.exec(`UPDATE attachments SET storage = 'name' WHERE storage = 'doc'`)
+    }
+    markBiuAssetSchemaReady(db)
   } catch {
     /* dummy sqlite */
   }

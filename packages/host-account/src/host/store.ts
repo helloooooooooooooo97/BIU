@@ -84,6 +84,7 @@ export class CollabStore {
     this.activations = this.core.activations
     this.workspaces = new WorkspaceMemberStore(this.core, {
       revokeMcpForMember: (accountId, workspaceId, now) => this.auth.revokeMcpForMember(accountId, workspaceId, now),
+      flushLastSeenUpdates: () => this.auth.flushLastSeenUpdates(),
     })
     this.auth = new AuthSessionStore(this.core, {
       listWorkspaces: (accountId) => this.workspaces.listWorkspaces(accountId),
@@ -167,6 +168,14 @@ export class CollabStore {
 
   membership() {
     return this.core.membership()
+  }
+
+  clearCaches() {
+    this.core.clearAllCaches()
+  }
+
+  flushLastSeenUpdates() {
+    return this.auth.flushLastSeenUpdates()
   }
 
   setActive(actorId: string, workspaceId: string) {

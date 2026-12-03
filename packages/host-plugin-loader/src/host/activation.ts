@@ -6,7 +6,11 @@
  * - 批量启停（群聊 / 成员视图 / Agent 视图）通过一次性写入对应 account / agent 独立开关完成。
  */
 
+import { unwrapSqliteHandle } from './sqlite-pool.ts'
+
 type DatabaseSync = import('node:sqlite').DatabaseSync
+
+const ensuredActivationDbs = new WeakSet<DatabaseSync>()
 
 export type ActivationResourceKind = 'plugin' | 'mcp' | 'skill'
 export type ActivationScopeKind = 'account' | 'agent'
@@ -230,6 +234,8 @@ export class ResourceActivationStore {
   constructor(private readonly db: DatabaseSync) {}
 
   private ensureTable() {
+    const raw = unwrapSqliteHandle(this.db)
+    if (ensuredActivationDbs.has(this.db) || (raw !== this.db && ensuredActivationDbs.has(raw))) return
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS resource_activations (
         workspace_id TEXT NOT NULL,
@@ -249,7 +255,11 @@ export class ResourceActivationStore {
         ON resource_activations(workspace_id, resource_kind, resource_id);
       CREATE INDEX IF NOT EXISTS resource_activations_agent
         ON resource_activations(workspace_id, agent_id, resource_kind);
+      CREATE INDEX IF NOT EXISTS resource_activations_account
+        ON resource_activations(workspace_id, resource_kind, account_id);
     `)
+    ensuredActivationDbs.add(this.db)
+    if (raw !== this.db) ensuredActivationDbs.add(raw)
   }
 
   private toRow(raw: Record<string, unknown>): ResourceActivationRow {
@@ -386,12 +396,23 @@ export class ResourceActivationStore {
     const workspaceId = input.workspaceId.trim() || 'default'
     const accountId = (input.accountId ?? '').trim() || 'local'
     const agentAccountId = (input.agentOwnerAccountId ?? '').trim() || accountId
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM resource_activations
-         WHERE workspace_id = ? AND resource_kind = ? AND resource_id = ?`,
-      )
-      .all(workspaceId, input.resourceKind, input.resourceId.trim()) as Array<Record<string, unknown>>
+    const resourceId = input.resourceId.trim()
+    const rows =
+      agentAccountId === accountId
+        ? (this.db
+            .prepare(
+              `SELECT * FROM resource_activations
+               WHERE workspace_id = ? AND resource_kind = ? AND resource_id = ? AND account_id = ?`,
+            )
+            .all(workspaceId, input.resourceKind, resourceId, accountId) as Array<Record<string, unknown>>)
+        : (this.db
+            .prepare(
+              `SELECT * FROM resource_activations
+               WHERE workspace_id = ? AND resource_kind = ? AND resource_id = ? AND account_id IN (?, ?)`,
+            )
+            .all(workspaceId, input.resourceKind, resourceId, accountId, agentAccountId) as Array<
+            Record<string, unknown>
+          >)
     return this.buildBundle(rows.map((r) => this.toRow(r)), accountId, agentAccountId)
   }
 
@@ -405,12 +426,20 @@ export class ResourceActivationStore {
     const workspaceId = input.workspaceId.trim() || 'default'
     const accountId = (input.accountId ?? '').trim() || 'local'
     const agentAccountId = (input.agentOwnerAccountId ?? '').trim() || accountId
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM resource_activations
-         WHERE workspace_id = ? AND resource_kind = ?`,
-      )
-      .all(workspaceId, input.resourceKind) as Array<Record<string, unknown>>
+    const rows =
+      agentAccountId === accountId
+        ? (this.db
+            .prepare(
+              `SELECT * FROM resource_activations
+               WHERE workspace_id = ? AND resource_kind = ? AND account_id = ?`,
+            )
+            .all(workspaceId, input.resourceKind, accountId) as Array<Record<string, unknown>>)
+        : (this.db
+            .prepare(
+              `SELECT * FROM resource_activations
+               WHERE workspace_id = ? AND resource_kind = ? AND account_id IN (?, ?)`,
+            )
+            .all(workspaceId, input.resourceKind, accountId, agentAccountId) as Array<Record<string, unknown>>)
     const grouped = new Map<string, ResourceActivationRow[]>()
     for (const raw of rows) {
       const row = this.toRow(raw)

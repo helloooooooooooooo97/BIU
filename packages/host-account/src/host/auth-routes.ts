@@ -6,7 +6,7 @@ import { buildCorsHeaders, matchesIfNoneMatch, sendNotModified } from '@biu/host
 import type { RouteContext } from '@biu/types/http'
 import { CollabError } from './store.ts'
 import type { AccountService } from './account-service.ts'
-import { authRateLimitMax, checkDistributedRateLimit, clientIp, SlidingWindowLimiter } from './rate-limit.ts'
+import { authRateLimitMax, checkAuthRateLimit, clientIp, SlidingWindowLimiter } from './rate-limit.ts'
 import { decodeBase64AvatarDataUrl, toAccountAvatarUrl } from './avatar-url.ts'
 import { bearer, fail } from './route-helpers.ts'
 import { rememberLogin, type AccountRouteKit } from './route-kit.ts'
@@ -61,16 +61,20 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
   )
 
   const authLimiter = new SlidingWindowLimiter()
-  const enforceAuthRateLimit = async (route: RouteContext, action: 'login' | 'register' | 'password') => {
+  const enforceAuthRateLimit = async (
+    route: RouteContext,
+    action: 'login' | 'register' | 'password',
+    identifier?: string,
+  ) => {
     const limit = authRateLimitMax()
     if (limit <= 0) return true
-    const key = `auth:${action}:${clientIp(route.req)}`
-    const result = await checkDistributedRateLimit(
-      getRealtimePort(ctx),
-      authLimiter,
-      key,
-      { windowMs: 60_000, maxAttempts: limit },
-    )
+    const result = await checkAuthRateLimit(getRealtimePort(ctx), authLimiter, {
+      action,
+      ip: clientIp(route.req),
+      identifier,
+      windowMs: 60_000,
+      accountMaxAttempts: limit,
+    })
     if (result.allowed) return true
     route.res.setHeader('retry-after', String(result.retryAfterSec))
     route.send(429, { error: '操作过于频繁，请稍后再试', retryAfterSec: result.retryAfterSec })
@@ -81,11 +85,11 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
     'POST',
     '/api/account/register',
     async (route) => {
-      if (!(await enforceAuthRateLimit(route, 'register'))) return
       try {
         const body = (await route.json()) as { email?: string; password?: string; name?: string }
-        const password = String(body.password ?? '')
         const email = String(body.email ?? '')
+        if (!(await enforceAuthRateLimit(route, 'register', email))) return
+        const password = String(body.password ?? '')
         const name = String(body.name ?? '')
         if (!password.trim()) throw new CollabError('密码不能为空', 400)
         if (!email.trim()) throw new CollabError('邮箱不能为空', 400)
@@ -113,11 +117,12 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
     'POST',
     '/api/account/login',
     async (route) => {
-      if (!(await enforceAuthRateLimit(route, 'login'))) return
       try {
         const body = (await route.json()) as { email?: string; password?: string }
+        const email = String(body.email ?? '')
+        if (!(await enforceAuthRateLimit(route, 'login', email))) return
         const found = await account.store.loginAsync(
-          String(body.email ?? ''),
+          email,
           String(body.password ?? ''),
           String(route.req.headers['user-agent'] ?? '浏览器'),
         )
@@ -164,7 +169,7 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
     'POST',
     '/api/account/password',
     async (route, me) => {
-      if (!(await enforceAuthRateLimit(route, 'password'))) return
+      if (!(await enforceAuthRateLimit(route, 'password', me.id))) return
       const body = (await route.json()) as { currentPassword?: string; nextPassword?: string }
       const changed = await account.store.changePasswordAsync(
         me.id,
