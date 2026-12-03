@@ -833,14 +833,18 @@ export class ChannelAgentRunner {
   }
 
   broadcastActivities(channelId: string, workspaceId: string) {
-    const http = this.access.ctx.http
-    if (!http) return
+    if (!this.access.hasBroadcastSink()) return
     const db = this.dbHandle.db()
     const ch = db.prepare(`SELECT * FROM channels WHERE id = ?`).get(channelId) as ChannelRow | undefined
     const accounts = this.access.channelHumanAccountIds(channelId, workspaceId, ch?.access_mode === 'workspace')
     const hasRealAccounts = accounts.some((id) => id && id !== 'local')
     if (!hasRealAccounts) {
-      http.broadcast('channel/agent-status', { channelId, activities: this.listActivities(channelId, 'local') }, workspaceId, '')
+      this.access.broadcastWorkspace(
+        'channel/agent-status',
+        { channelId, activities: this.listActivities(channelId, 'local') },
+        workspaceId,
+        '',
+      )
       return
     }
     const reachable = this.access.filterReachableRealAccounts(accounts)

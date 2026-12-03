@@ -832,15 +832,14 @@ export class ChannelSummariesRepo {
   }
 
   broadcastChannelSummaryPerViewer(ch: ChannelRow, accountIds?: string[]) {
-    const http = this.access.ctx.http
-    if (!http) return
+    if (!this.access.hasBroadcastSink()) return
     const targets =
       accountIds ??
       this.access.channelHumanAccountIds(ch.id, ch.workspace_id, ch.access_mode === 'workspace')
     const hasRealAccounts = targets.some((id) => id && id !== 'local')
     if (!hasRealAccounts) {
       const summary = this.toSummary(ch, 'local')
-      http.broadcast('channel/updated', { channel: summary }, ch.workspace_id, '')
+      this.access.broadcastWorkspace('channel/updated', { channel: summary }, ch.workspace_id, '')
       return
     }
     const reachable = this.access.filterReachableRealAccounts(targets)
@@ -849,7 +848,7 @@ export class ChannelSummariesRepo {
     for (const accId of reachable) {
       const summary = summaries.get(accId)
       if (!summary) continue
-      http.broadcastAccount(accId, 'channel/updated', { channel: summary })
+      this.access.broadcastAccount(accId, 'channel/updated', { channel: summary })
     }
   }
 }

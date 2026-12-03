@@ -1119,6 +1119,8 @@ export function registerChannelRoutes(ctx: Context, resolveLlm: (sessionId?: str
     const db = inner.database as { register: (spec: CollectionSpec) => void }
     db.register(channelsCollection(service))
   })
-  registerChannelHttpRoutes(ctx, service)
+  ctx.inject(['http'], (httpCtx) => {
+    registerChannelHttpRoutes(httpCtx, service)
+  })
   return service
 }

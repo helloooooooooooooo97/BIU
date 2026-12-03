@@ -240,7 +240,7 @@ export class ChatService extends Service {
 }
 
 export const name = 'chat'
-export const inject = ['http', 'hub', 'agents', 'sessions', 'systemPrompt', 'tools', 'llm']
+export const inject = ['hub', 'agents', 'sessions', 'systemPrompt', 'tools', 'llm']
 
 declare module 'cordis' {
   interface Context {
@@ -250,7 +250,9 @@ declare module 'cordis' {
 
 export function apply(ctx: Context) {
   const chat = new ChatService(ctx)
-  const { visibleSession } = registerChatHttpRoutes(ctx, chat)
-  registerChatInspectorRoutes(ctx, visibleSession)
   registerChannelRoutes(ctx, (sessionId) => chat.resolveLlm(sessionId))
+  ctx.inject(['http'], (httpCtx) => {
+    const { visibleSession } = registerChatHttpRoutes(httpCtx, chat)
+    registerChatInspectorRoutes(httpCtx, visibleSession)
+  })
 }

@@ -643,7 +643,7 @@ export class SkillsService extends Service {
 }
 
 export const name = 'skills'
-export const inject = ['tools', 'database', 'http']
+export const inject = ['tools', 'database']
 
 export function apply(ctx: Context) {
   const skills = new SkillsService(ctx)
@@ -678,58 +678,60 @@ export function apply(ctx: Context) {
     execute: async (args) => skills.readAsync(String(args.id)),
   })
 
-  ctx.http.route('POST', '/api/skills/import', async (route) => {
-    if (getRuntimePolicy().authzMode === 'rbac' && !currentRequestWorkspaceId().trim()) {
-      route.send(403, { error: '云端模式缺少工作区上下文，拒绝导入技能' })
-      return
-    }
-    try {
-      const body = (await route.json()) as Partial<SkillImportInput>
-      if (!Array.isArray(body.files) || !body.files.length) {
-        route.send(400, { error: 'files are required' })
+  ctx.inject(['http'], (httpCtx) => {
+    httpCtx.http.route('POST', '/api/skills/import', async (route) => {
+      if (getRuntimePolicy().authzMode === 'rbac' && !currentRequestWorkspaceId().trim()) {
+        route.send(403, { error: '云端模式缺少工作区上下文，拒绝导入技能' })
         return
       }
-      const created = await skills.importAsync({
-        id: body.id,
-        name: body.name,
-        description: body.description,
-        source: body.source,
-        tags: body.tags,
-        emoji: body.emoji,
-        enabled: body.enabled,
-        files: body.files,
-      })
-      route.send(201, { ok: true, id: created.id })
-    } catch (error) {
-      route.send(400, { error: String(error instanceof Error ? error.message : error) })
-    }
-  })
+      try {
+        const body = (await route.json()) as Partial<SkillImportInput>
+        if (!Array.isArray(body.files) || !body.files.length) {
+          route.send(400, { error: 'files are required' })
+          return
+        }
+        const created = await skills.importAsync({
+          id: body.id,
+          name: body.name,
+          description: body.description,
+          source: body.source,
+          tags: body.tags,
+          emoji: body.emoji,
+          enabled: body.enabled,
+          files: body.files,
+        })
+        route.send(201, { ok: true, id: created.id })
+      } catch (error) {
+        route.send(400, { error: String(error instanceof Error ? error.message : error) })
+      }
+    })
 
-  // 技能目录里的文件下载。浏览器拿不到磁盘，只能走 HTTP。
-  // 路径走 query（路由编译器只支持 :name，不吃斜杠），安全性由 store.readFile 的相对路径校验兜住。
-  ctx.http.route('GET', '/api/skills/file', async (route) => {
-    if (getRuntimePolicy().authzMode === 'rbac' && !currentRequestWorkspaceId().trim()) {
-      route.send(403, { error: '云端模式缺少工作区上下文，拒绝读取技能文件' })
-      return
-    }
-    try {
-      const id = String(route.query?.get('id') ?? '').trim()
-      const path = String(route.query?.get('path') ?? '').trim()
-      if (!id || !path) {
-        route.send(400, { error: 'id and path are required' })
+    // 技能目录里的文件下载。浏览器拿不到磁盘，只能走 HTTP。
+    // 路径走 query（路由编译器只支持 :name，不吃斜杠），安全性由 store.readFile 的相对路径校验兜住。
+    httpCtx.http.route('GET', '/api/skills/file', async (route) => {
+      if (getRuntimePolicy().authzMode === 'rbac' && !currentRequestWorkspaceId().trim()) {
+        route.send(403, { error: '云端模式缺少工作区上下文，拒绝读取技能文件' })
         return
       }
-      const file = await skills.fileTextAsync(id, path)
-      const name = path.split('/').pop() ?? path
-      route.res.writeHead(200, {
-        'content-type': skillFileMime(name),
-        'content-disposition': `attachment; filename="${encodeURIComponent(name)}"`,
-        'cache-control': 'no-store',
-      })
-      route.res.end(file)
-    } catch (error) {
-      route.send(404, { error: String(error instanceof Error ? error.message : error) })
-    }
+      try {
+        const id = String(route.query?.get('id') ?? '').trim()
+        const path = String(route.query?.get('path') ?? '').trim()
+        if (!id || !path) {
+          route.send(400, { error: 'id and path are required' })
+          return
+        }
+        const file = await skills.fileTextAsync(id, path)
+        const name = path.split('/').pop() ?? path
+        route.res.writeHead(200, {
+          'content-type': skillFileMime(name),
+          'content-disposition': `attachment; filename="${encodeURIComponent(name)}"`,
+          'cache-control': 'no-store',
+        })
+        route.res.end(file)
+      } catch (error) {
+        route.send(404, { error: String(error instanceof Error ? error.message : error) })
+      }
+    })
   })
 
   const migrationTimer = setTimeout(() => {

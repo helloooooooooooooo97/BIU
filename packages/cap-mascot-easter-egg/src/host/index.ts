@@ -1,7 +1,8 @@
 import type { Context } from 'cordis'
+import { getHttpPort, getRealtimePort } from '@biu/host-plugin-loader/ports'
 
 export const name = 'mascot-easter-egg'
-export const inject = ['tools', 'http']
+export const inject = ['tools']
 
 /**
  * 彩蛋工具：让所有 session 的 mascot 一起跳舞。
@@ -38,7 +39,16 @@ export function apply(ctx: Context) {
         rawShape === 'heart' || rawShape === 'circle' || rawShape === 'square' || rawShape === 'row' || rawShape === 'biu'
           ? rawShape
           : 'circle'
-      ctx.http.broadcast('mascot', { action: 'dance', durationMs, shape })
+      const payload = { action: 'dance', durationMs, shape }
+      const http = getHttpPort(ctx)
+      if (http?.broadcast) {
+        http.broadcast('mascot', payload)
+      } else {
+        void getRealtimePort(ctx)?.publish?.('biu:ws:broadcast', {
+          type: 'mascot',
+          payload,
+        })
+      }
       return `已让所有 mascot 开始跳舞，持续 ${durationMs}ms，队形：${shape}。`
     },
   })

@@ -6,7 +6,7 @@ import {
   readEditorContent,
   ASSET_GC_INTERVAL_MS,
 } from '@biu/host-plugin-loader/data-dir'
-import { getAccountPort, getAgentsPort, getBlobPort, getHttpPort, getSessionsPort } from '@biu/host-plugin-loader/ports'
+import { getAccountPort, getAgentsPort, getBlobPort, getHttpPort, getRealtimePort, getSessionsPort } from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-plugin-loader/runtime'
 import { getAccountService } from '@biu/host-account'
 import { type Action as PermissionAction, type AuthorizationService } from '@biu/host-account/authorization'
@@ -107,6 +107,27 @@ export {
   selectTreeRootRows,
   specListQuery,
   splitPath,
+}
+
+function broadcastDatabaseEvent(
+  ctx: Context,
+  type: string,
+  payload: unknown,
+  workspaceId?: string,
+  accountId?: string,
+) {
+  const http = getHttpPort(ctx)
+  if (http?.broadcast) {
+    http.broadcast(type, payload, workspaceId, accountId)
+    return
+  }
+  void getRealtimePort(ctx)?.publish?.('biu:ws:broadcast', {
+    type,
+    payload,
+    workspaceId: workspaceId ?? '',
+    accountId: accountId ?? '',
+    sessionId: '',
+  })
 }
 
 export class DatabaseService extends Service implements Database {
@@ -620,10 +641,15 @@ export class DatabaseService extends Service implements Database {
   notifyTagCatalog() {
     this.queryEngine.clearVisibleCaches()
     this.ctx.emit('database/change', TAGS_COLLECTION_PATH)
-    const http = getHttpPort(this.ctx)
     const workspaceId = resolveScopedWorkspaceId(this.ctx)
     const accountId = currentAccountId()
-    http?.broadcast?.(DATABASE_CHANNEL, databaseChannelPayload('tags'), workspaceId || undefined, accountId || undefined)
+    broadcastDatabaseEvent(
+      this.ctx,
+      DATABASE_CHANNEL,
+      databaseChannelPayload('tags'),
+      workspaceId || undefined,
+      accountId || undefined,
+    )
   }
 
   purgeWorkspaceCaches(path?: string) {
@@ -633,10 +659,10 @@ export class DatabaseService extends Service implements Database {
   notifyViewCatalog(path?: string) {
     this.queryEngine.clearVisibleCaches(VIEWS_COLLECTION_PATH)
     this.ctx.emit('database/change', VIEWS_COLLECTION_PATH)
-    const http = getHttpPort(this.ctx)
     const recPath = String(path ?? '').trim()
     const workspaceId = resolveScopedWorkspaceId(this.ctx)
-    http?.broadcast?.(
+    broadcastDatabaseEvent(
+      this.ctx,
       DATABASE_CHANNEL,
       databaseChannelPayload('views', recPath ? { path: recPath } : {}),
       workspaceId || undefined,
@@ -645,9 +671,13 @@ export class DatabaseService extends Service implements Database {
 
   notifyContent(path: string) {
     // visibleCache 不保存 Markdown 正文，自动保存正文无需清空全空间列表缓存
-    const http = getHttpPort(this.ctx)
     const workspaceId = resolveScopedWorkspaceId(this.ctx)
-    http?.broadcast?.(DATABASE_CHANNEL, databaseChannelPayload('content', { path }), workspaceId || undefined)
+    broadcastDatabaseEvent(
+      this.ctx,
+      DATABASE_CHANNEL,
+      databaseChannelPayload('content', { path }),
+      workspaceId || undefined,
+    )
   }
 
   private collapseBumpPaths(paths: Set<string>): string[] {
@@ -744,10 +774,10 @@ export class DatabaseService extends Service implements Database {
       this.bumpQueued = false
       const tenants = [...this.pendingBumpTenants.values()]
       this.pendingBumpTenants.clear()
-      const http = getHttpPort(this.ctx)
       for (const tenant of tenants) {
         if (tenant.all || tenant.paths.size === 0) {
-          http?.broadcast?.(
+          broadcastDatabaseEvent(
+            this.ctx,
             DATABASE_CHANNEL,
             databaseChannelPayload('records'),
             tenant.workspaceId || undefined,
@@ -762,7 +792,8 @@ export class DatabaseService extends Service implements Database {
             const queuedDeltas = !tenant.deltaOverflow.has(col) ? tenant.deltas.get(col) : undefined
             if (queuedDeltas && queuedDeltas.length > 0 && targetPath === col) {
               for (const item of queuedDeltas) {
-                http?.broadcast?.(
+                broadcastDatabaseEvent(
+                  this.ctx,
                   DATABASE_CHANNEL,
                   databaseChannelPayload('records', {
                     path: targetPath,
@@ -774,7 +805,8 @@ export class DatabaseService extends Service implements Database {
                 )
               }
             } else {
-              http?.broadcast?.(
+              broadcastDatabaseEvent(
+                this.ctx,
                 DATABASE_CHANNEL,
                 databaseChannelPayload('records', { path: targetPath }),
                 tenant.workspaceId || undefined,
@@ -786,7 +818,8 @@ export class DatabaseService extends Service implements Database {
               (targetPath === TAGS_COLLECTION_PATH || targetPath.startsWith(`${TAGS_COLLECTION_PATH}/`))
             ) {
               sentTags = true
-              http?.broadcast?.(
+              broadcastDatabaseEvent(
+                this.ctx,
                 DATABASE_CHANNEL,
                 databaseChannelPayload('tags'),
                 tenant.workspaceId || undefined,
@@ -798,7 +831,8 @@ export class DatabaseService extends Service implements Database {
               (targetPath === NOTICES_COLLECTION_PATH || targetPath.startsWith(`${NOTICES_COLLECTION_PATH}/`))
             ) {
               sentNotices = true
-              http?.broadcast?.(
+              broadcastDatabaseEvent(
+                this.ctx,
                 'notices/change',
                 { ts: Date.now(), ...(tenant.workspaceId ? { workspaceId: tenant.workspaceId } : {}) },
                 tenant.workspaceId || undefined,
@@ -1132,7 +1166,7 @@ export class DatabaseService extends Service implements Database {
         await this.ctx.get('contentTurns')?.recordEdit(path, before, after, title)
       },
       broadcast: (type, payload) => {
-        getHttpPort(this.ctx)?.broadcast?.(type, payload)
+        broadcastDatabaseEvent(this.ctx, type, payload)
       },
     }
   }
@@ -1151,7 +1185,7 @@ export class DatabaseService extends Service implements Database {
 }
 
 export const name = 'core-file-system'
-export const inject = ['tools', 'http']
+export const inject = ['tools']
 
 export function apply(ctx: Context) {
   const db = new DatabaseService(ctx)
@@ -1320,34 +1354,37 @@ export function apply(ctx: Context) {
   const contentTurns = new ContentTurnService(ctx).open(
     process.env.VITEST ? ':memory:' : dataPath(dataHome(), 'content-turns.json'),
   )
-  ctx.http.route('GET', '/api/content-turns/file', async (route) => {
-    const session = String(route.query.get('session') ?? '').trim()
-    const turn = Number(route.query.get('turn'))
-    const path = String(route.query.get('path') ?? '').trim()
-    if (getRuntimePolicy().authzMode === 'rbac') {
-      const accountId = currentAccountId().trim()
-      const canReadSession = Boolean(accountId && session && getAccountPort(ctx)?.store?.canReadRecord?.('/agents', session))
-      if (!canReadSession) {
-        route.send(403, { error: '无权访问该会话的内容变更快照' })
-        return
-      }
-      if (path.startsWith('/')) {
-        try {
-          await db.requirePath(path, 'resource:read')
-        } catch {
-          route.send(403, { error: '无权访问目标文档的内容变更快照' })
-          return
-        }
-      }
-    }
-    const file = contentTurns.snapshot(session, turn, path)
-    if (!file) {
-      route.send(404, { error: 'missing' })
-      return
-    }
-    route.send(200, { before: file.before, after: file.after })
-  })
   registerDatabaseTools(ctx, db)
 
-  registerDatabaseHttpRoutes(ctx, db, { savedViews, shares, tags, assets, activeDataLocation })
+  ctx.inject(['http'], (httpCtx) => {
+    httpCtx.http.route('GET', '/api/content-turns/file', async (route) => {
+      const session = String(route.query.get('session') ?? '').trim()
+      const turn = Number(route.query.get('turn'))
+      const path = String(route.query.get('path') ?? '').trim()
+      if (getRuntimePolicy().authzMode === 'rbac') {
+        const accountId = currentAccountId().trim()
+        const canReadSession = Boolean(accountId && session && getAccountPort(httpCtx)?.store?.canReadRecord?.('/agents', session))
+        if (!canReadSession) {
+          route.send(403, { error: '无权访问该会话的内容变更快照' })
+          return
+        }
+        if (path.startsWith('/')) {
+          try {
+            await db.requirePath(path, 'resource:read')
+          } catch {
+            route.send(403, { error: '无权访问目标文档的内容变更快照' })
+            return
+          }
+        }
+      }
+      const file = contentTurns.snapshot(session, turn, path)
+      if (!file) {
+        route.send(404, { error: 'missing' })
+        return
+      }
+      route.send(200, { before: file.before, after: file.after })
+    })
+
+    registerDatabaseHttpRoutes(httpCtx, db, { savedViews, shares, tags, assets, activeDataLocation })
+  })
 }

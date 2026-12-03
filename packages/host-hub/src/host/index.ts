@@ -8,7 +8,7 @@ import { resolveCatalog } from './resolve-catalog.ts'
 import { HUB_CHANGE } from '@biu/types/http'
 import { runWithToolOrigin } from '@biu/host-tools'
 import { currentAccountId, currentRequestWorkspaceId, runWithPlugin } from '@biu/host-plugin-loader/data-dir'
-import { getAccountPort } from '@biu/host-plugin-loader/ports'
+import { getAccountPort, getHttpPort, getRealtimePort } from '@biu/host-plugin-loader/ports'
 import { wrapStorePlugin } from './store-context.ts'
 
 export { HUB_CHANGE }
@@ -26,6 +26,19 @@ export {
 } from './store-context.ts'
 
 const STATE = ['pending', 'loading', 'active', 'failed', 'disposed', 'unloading']
+
+function broadcastPluginsChanged(ctx: Context) {
+  const payload = { ts: Date.now() }
+  const http = getHttpPort(ctx)
+  if (http?.broadcast) {
+    http.broadcast('plugins/changed', payload)
+    return
+  }
+  void getRealtimePort(ctx)?.publish?.('biu:ws:broadcast', {
+    type: 'plugins/changed',
+    payload,
+  })
+}
 
 interface ForkRecord {
   entry: CatalogEntry
@@ -53,7 +66,7 @@ export class HubService extends Service {
         snapTimer = null
         // Snapshot contains an account-specific plugin manifest. Push only an
         // invalidation signal; every browser pulls its own filtered snapshot.
-        ctx.http.broadcast('plugins/changed', { ts: Date.now() })
+        broadcastPluginsChanged(ctx)
       }, 40)
     }
     ctx.effect(() => () => {
@@ -245,30 +258,32 @@ function isStorePackage(packageName?: string) {
 export type { CatalogEntry } from './catalog.ts'
 
 export const name = 'hub'
-export const inject = ['http']
+export const inject = [] as const
 
 export async function apply(ctx: Context) {
   const catalog = await resolveCatalog()
   const hub = new HubService(ctx, catalog)
   await hub.mountEnabled()
-  ctx.http.route('GET', '/api/snapshot', (route) => {
-    const accountId = currentAccountId()
-    const workspaceId = currentRequestWorkspaceId()
-    const etag = ctx.hub.snapshotEtag(accountId, workspaceId)
-    route.res.setHeader('cache-control', 'private, no-cache')
-    route.res.setHeader('etag', etag)
-    route.res.setHeader('vary', 'Authorization, Cookie, X-Biu-Workspace-Id')
-    const inm = String(route.req.headers['if-none-match'] ?? '').trim()
-    if (inm && (inm === '*' || inm.split(',').some((t) => t.trim().replace(/^W\//i, '') === etag.replace(/^W\//i, '')))) {
-      route.res.writeHead(304, {
-        'cache-control': 'private, no-cache',
-        etag,
-        vary: 'Authorization, Cookie, X-Biu-Workspace-Id',
-      })
-      route.res.end()
-      return
-    }
-    route.send(200, ctx.hub.snapshotFor(accountId, workspaceId))
+  ctx.inject(['http'], (httpCtx) => {
+    httpCtx.http.route('GET', '/api/snapshot', (route) => {
+      const accountId = currentAccountId()
+      const workspaceId = currentRequestWorkspaceId()
+      const etag = hub.snapshotEtag(accountId, workspaceId)
+      route.res.setHeader('cache-control', 'private, no-cache')
+      route.res.setHeader('etag', etag)
+      route.res.setHeader('vary', 'Authorization, Cookie, X-Biu-Workspace-Id')
+      const inm = String(route.req.headers['if-none-match'] ?? '').trim()
+      if (inm && (inm === '*' || inm.split(',').some((t) => t.trim().replace(/^W\//i, '') === etag.replace(/^W\//i, '')))) {
+        route.res.writeHead(304, {
+          'cache-control': 'private, no-cache',
+          etag,
+          vary: 'Authorization, Cookie, X-Biu-Workspace-Id',
+        })
+        route.res.end()
+        return
+      }
+      route.send(200, hub.snapshotFor(accountId, workspaceId))
+    })
   })
-  ctx.http.broadcast('plugins/changed', { ts: Date.now() })
+  broadcastPluginsChanged(ctx)
 }
