@@ -1,0 +1,781 @@
+import type { Context } from 'cordis'
+import { CLOUD_VIRTUAL_ROOT, createCloudFolder, listCloudFolders } from '@biu/host-plugin-loader/cloud-folders'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
+import { getAccountPort } from '@biu/host-plugin-loader/ports'
+import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { estimateTokens, liftToolImages } from '@biu/host-sessions'
+import { persistDroppedFile, persistPastedImages, readArtifactFile, withPastedImagePicks } from '@biu/host-sessions/artifacts'
+import {
+  DEFAULT_TRAJECTORY_TURNS,
+  buildRequestMessages,
+  buildTrajectoryBefore,
+  buildTrajectoryWindow,
+  findEvent,
+} from '@biu/host-sessions/trajectory'
+import { DEFAULT_TAIL_TURNS, sliceBeforeTurns } from '@biu/host-sessions/window'
+import { isAgentToolMode, type AgentToolMode } from '@biu/host-tools'
+import { allocateRecordId, isAssignableRecordId } from '@biu/type-file-system'
+import { isSessionCompactPoint, sanitizeLiveUiContext, type SessionConfig, type SessionRecord } from '@biu/type-session'
+import type { ChatConfigPatch } from './chat-config.ts'
+import { computeTurnStats, databaseOf, liveSessionItems, openSessionHttpPayload, type TurnStat } from './chat-runtime.ts'
+import type { ChatMessage } from './chat-types.ts'
+import type { ChatService } from './index.ts'
+
+export function createSessionAccessHelpers(ctx: Context) {
+  const visibleSession = async (id: string): Promise<SessionRecord | null> => {
+    const record = await ctx.sessions.get(id)
+    return record && ctx.sessions.inWorkspace(id) ? record : null
+  }
+
+  const checkSessionAction = (id: string, action: 'resource:update' | 'resource:manage-permissions') => {
+    const account = getAccountPort(ctx) as
+      | (ReturnType<typeof getAccountPort> & {
+          authorization?: {
+            currentActor?: () => { accountId: string; workspaceId: string } | null
+            authorize?: (
+              actor: { accountId: string; workspaceId: string },
+              action: string,
+              resource: { type: 'record'; workspaceId: string; collection: string; recordId: string },
+            ) => { allowed: boolean }
+          }
+        })
+      | undefined
+    const auth = account?.authorization
+    const actor = auth?.currentActor?.()
+    if (!auth?.authorize || !actor) return true
+    return auth.authorize(actor, action, {
+      type: 'record',
+      workspaceId: actor.workspaceId,
+      collection: '/agents',
+      recordId: id,
+    }).allowed
+  }
+
+  const canWriteSession = (id: string) => checkSessionAction(id, 'resource:update')
+  const canManageSession = (id: string) => checkSessionAction(id, 'resource:manage-permissions')
+
+  const requireWritableSession = async (id: string, route: { send: (status: number, body: unknown) => void }) => {
+    const record = await visibleSession(id)
+    if (!record) {
+      route.send(404, { error: 'unknown session' })
+      return null
+    }
+    if (!canWriteSession(id)) {
+      route.send(403, { error: '需要「可编辑」或更高权限才能修改代理名称与配置' })
+      return null
+    }
+    return record
+  }
+
+  const requireManageableSession = async (id: string, route: { send: (status: number, body: unknown) => void }) => {
+    const record = await visibleSession(id)
+    if (!record) {
+      route.send(404, { error: 'unknown session' })
+      return null
+    }
+    if (!canManageSession(id)) {
+      route.send(403, { error: '只有代理创建者本人可直接对话或操作此代理；可点击 Fork 复制为自己的代理' })
+      return null
+    }
+    return record
+  }
+
+  return { visibleSession, requireWritableSession, requireManageableSession }
+}
+
+function registerConfigRoutes(ctx: Context, chat: ChatService) {
+  ctx.http.route('GET', '/api/chat/config', async (route) => {
+    await chat.activateAccount()
+    route.send(200, chat.publicView())
+  })
+  ctx.http.route('POST', '/api/chat/config', async (route) => {
+    await chat.activateAccount()
+    const payload = (await route.json()) as ChatConfigPatch
+    const includesSecret =
+      typeof payload.apiKey === 'string' ||
+      Boolean(payload.setApiKey && Object.values(payload.setApiKey).some((value) => typeof value === 'string' && value.length > 0))
+    if (getRuntimePolicy().hostMode === 'cloud' && includesSecret && !currentAccountId()) {
+      route.send(401, { error: '请先登录后再配置云端 AI API Token' })
+      return
+    }
+    route.send(200, await chat.patch(payload ?? {}))
+  })
+  ctx.http.route('POST', '/api/chat/config/test', async (route) => {
+    await chat.activateAccount()
+    const payload = ((await route.json().catch(() => null)) ?? {}) as {
+      endpointId?: string
+      apiKey?: string
+      baseUrl?: string
+      model?: string
+    }
+    try {
+      if (getRuntimePolicy().hostMode === 'cloud' && typeof payload.apiKey === 'string' && payload.apiKey.trim() && !currentAccountId()) {
+        route.send(401, { ok: false, detail: '请先登录后再测试云端 AI API Token' })
+        return
+      }
+      const result = await chat.testConnection(payload)
+      if (result.ok) {
+        const config = await chat.markEndpointReachable(result.endpointId, {
+          ...(typeof payload.apiKey === 'string' && payload.apiKey.trim()
+            ? { apiKey: payload.apiKey.trim() }
+            : {}),
+          ...(typeof payload.baseUrl === 'string' && payload.baseUrl.trim()
+            ? { baseUrl: payload.baseUrl.trim() }
+            : {}),
+        })
+        route.send(200, { ...result, config })
+        return
+      }
+      const config = await chat.invalidateEndpoint(result.endpointId)
+      route.send(400, { ...result, config })
+    } catch (error) {
+      route.send(500, { ok: false, detail: String(error) })
+    }
+  })
+}
+
+function registerWorkspaceFolderRoutes(ctx: Context) {
+  const requireCloudFolderTenant = (route: { send: (status: number, body: unknown) => void }) => {
+    const accountId = currentAccountId().trim()
+    const workspaceId = currentRequestWorkspaceId().trim()
+    if (!accountId) {
+      route.send(401, { error: '需要登录才能访问个人云端文件夹' })
+      return null
+    }
+    if (!workspaceId) {
+      route.send(400, { error: '需要选择工作空间' })
+      return null
+    }
+    if (getRuntimePolicy().authzMode === 'rbac') {
+      const account = getAccountPort(ctx)
+      if (!account?.store?.isMember?.(accountId, workspaceId)) {
+        route.send(403, { error: '无权访问当前空间的个人文件夹' })
+        return null
+      }
+    }
+    return { accountId, workspaceId }
+  }
+  ctx.http.route('GET', '/api/workspace/folders', async (route) => {
+    const tenant = requireCloudFolderTenant(route)
+    if (!tenant) return
+    try {
+      const parentPath = String(route.query.get('path') ?? '').trim() || CLOUD_VIRTUAL_ROOT
+      const listing = await listCloudFolders(tenant.workspaceId, tenant.accountId, parentPath)
+      route.send(200, {
+        ...listing,
+        mode: getRuntimePolicy().allowHostPathBinding ? 'host' : 'cloud',
+      })
+    } catch (error) {
+      route.send(400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  })
+  ctx.http.route('POST', '/api/workspace/folders', async (route) => {
+    const tenant = requireCloudFolderTenant(route)
+    if (!tenant) return
+    try {
+      const payload = ((await route.json().catch(() => null)) ?? {}) as { parentPath?: unknown; name?: unknown }
+      const parentPath = String(payload.parentPath ?? '').trim() || CLOUD_VIRTUAL_ROOT
+      const name = String(payload.name ?? '')
+      const folder = await createCloudFolder(tenant.workspaceId, tenant.accountId, parentPath, name)
+      route.send(201, { ok: true, folder })
+    } catch (error) {
+      route.send(400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  })
+}
+
+export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
+  const { visibleSession, requireWritableSession, requireManageableSession } = createSessionAccessHelpers(ctx)
+
+  registerConfigRoutes(ctx, chat)
+
+  ctx.http.route('POST', '/api/agents', async (route) => {
+    const payload = ((await route.json().catch(() => null)) ?? {}) as {
+      title?: string
+      id?: string
+      projectPath?: string
+      createProject?: boolean
+    }
+    const requestedId = typeof payload.id === 'string' ? payload.id.trim() : ''
+    const sessionId = isAssignableRecordId(requestedId) ? requestedId : allocateRecordId()
+    const rawProjectPath = typeof payload.projectPath === 'string' ? payload.projectPath.trim() : ''
+    const record = await ctx.sessions.create(sessionId, {
+      ...(typeof payload.title === 'string' ? { title: payload.title } : {}),
+    })
+    if (rawProjectPath) {
+      try {
+        await ctx.sessions.setProject(record.id, {
+          path: rawProjectPath,
+          create: payload.createProject === true,
+        })
+      } catch (error) {
+        await ctx.sessions.delete(record.id).catch(() => undefined)
+        const account = getAccountPort(ctx) as
+          | (ReturnType<typeof getAccountPort> & {
+              store?: {
+                activeWorkspaceId?: () => string | null
+                detachRecord?: (workspaceId: string, collection: string, recordId: string) => void
+              }
+            })
+          | undefined
+        const wsId = currentRequestWorkspaceId().trim() || account?.store?.activeWorkspaceId?.() || ''
+        if (wsId) account?.store?.detachRecord?.(wsId, '/agents', record.id)
+        return route.send(400, { error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    route.send(201, {
+      id: record.id,
+      version: record.version,
+      title: record.config?.title,
+      ...(record.project ? { project: record.project } : {}),
+      ...(record.mascot ? { mascot: record.mascot } : {}),
+      ...(record.config ? { config: record.config } : {}),
+    })
+  })
+
+  ctx.http.route('PATCH', '/api/agents/:id/config', async (route) => {
+    if (!(await requireWritableSession(route.params.id, route))) return
+    try {
+      await chat.activateAccount()
+      const payload = ((await route.json().catch(() => null)) ?? {}) as Record<string, unknown>
+      const patch: {
+        title?: string | null
+        model?: string
+        provider?: SessionConfig['provider']
+        systemPrompt?: string | null
+        agentMode?: AgentToolMode
+        extraTools?: string[]
+        tag?: SessionConfig['tag']
+        tags?: string[]
+        pinned?: boolean
+        autoCompactInputTokens?: number | null
+        inspector?: SessionConfig['inspector'] | null
+      } = {}
+      if (typeof payload.title === 'string' || payload.title === null) patch.title = payload.title as string | null
+      if (typeof payload.model === 'string') patch.model = payload.model
+      if (payload.provider === 'deepseek' || payload.provider === 'openai' || payload.provider === 'anthropic') {
+        patch.provider = payload.provider
+      }
+      if (typeof payload.systemPrompt === 'string' || payload.systemPrompt === null) {
+        patch.systemPrompt = payload.systemPrompt as string | null
+      }
+      if (isAgentToolMode(payload.agentMode)) patch.agentMode = payload.agentMode
+      if (Array.isArray(payload.extraTools)) patch.extraTools = payload.extraTools.map((name) => String(name))
+      if (payload.tag && typeof payload.tag === 'object' && !Array.isArray(payload.tag)) {
+        patch.tag = payload.tag as SessionConfig['tag']
+      }
+      if (Array.isArray(payload.tags)) patch.tags = payload.tags.map((name) => String(name))
+      if (typeof payload.pinned === 'boolean') patch.pinned = payload.pinned
+      if (typeof payload.autoCompactInputTokens === 'number') {
+        const cap = chat.contextWindowFor(route.params.id) === '1m' ? 1_000_000 : 200_000
+        patch.autoCompactInputTokens = Math.min(Math.max(1, Math.floor(payload.autoCompactInputTokens)), cap)
+      }
+      if (payload.inspector === null) patch.inspector = null
+      else if (payload.inspector && typeof payload.inspector === 'object' && !Array.isArray(payload.inspector)) {
+        patch.inspector = payload.inspector as SessionConfig['inspector']
+      }
+      const record = await ctx.sessions.patchConfig(
+        route.params.id,
+        patch as SessionConfig & { title?: string | null; systemPrompt?: string | null; inspector?: SessionConfig['inspector'] | null },
+      )
+      const resolved = chat.resolveEffective(record.id)
+      route.send(200, {
+        id: record.id,
+        config: record.config ?? null,
+        defaults: resolved.defaults,
+        effective: resolved.effective,
+      })
+    } catch (error) {
+      route.send(400, { error: String(error) })
+    }
+  })
+
+  ctx.http.route('GET', '/api/agents', async (route) => {
+    await ctx.sessions.ensureDefaultSession()
+    let items = liveSessionItems(ctx, await ctx.sessions.listSummaries())
+    let pinnedSet: Set<string> | null = null
+    let ownerMap: Map<string, string> | null = null
+    let accountId = ''
+    try {
+      accountId = currentAccountId()
+      const store = getAccountPort(ctx)?.store
+      if (accountId && store?.workspacePrefs) {
+        pinnedSet = new Set(store.workspacePrefs(accountId).pinnedAgents)
+      }
+      const workspaceId = currentRequestWorkspaceId() || store?.activeWorkspaceId?.() || ''
+      if (workspaceId && store?.collectionRecordOwners) {
+        ownerMap = store.collectionRecordOwners(workspaceId, '/agents')
+      }
+    } catch {
+      pinnedSet = null
+    }
+    // 会话页仅展示当前账号自己的会话；他人分享给我的会话在数据模块/分享链接中只读查看聊天记录
+    if (accountId && ownerMap) {
+      items = items.filter((item) => {
+        const owner = ownerMap!.get(item.id)
+        return !owner || owner === accountId
+      })
+    }
+    if (!items.length) {
+      await ctx.sessions.create()
+      items = liveSessionItems(ctx, await ctx.sessions.listSummaries())
+      if (accountId && ownerMap) {
+        try {
+          const store = getAccountPort(ctx)?.store
+          const workspaceId = currentRequestWorkspaceId() || store?.activeWorkspaceId?.() || ''
+          if (workspaceId && store?.collectionRecordOwners) {
+            ownerMap = store.collectionRecordOwners(workspaceId, '/agents')
+          }
+        } catch {
+          /* ignore */
+        }
+        items = items.filter((item) => {
+          const owner = ownerMap!.get(item.id)
+          return !owner || owner === accountId
+        })
+      }
+    }
+    route.send(200, {
+      sessions: items.map((item) => {
+        const createdBy = ownerMap?.get(item.id)
+        return {
+          id: item.id,
+          version: item.version,
+          eventCount: item.eventCount,
+          title: item.title,
+          updatedAt: item.updatedAt,
+          ...(item.lastMessageAt ? { lastMessageAt: item.lastMessageAt } : {}),
+          busy: ctx.agents.isBusy(item.id),
+          ...(item.project ? { project: item.project } : {}),
+          ...(item.mascot ? { mascot: item.mascot } : {}),
+          ...(item.config?.tag ? { tag: item.config.tag } : {}),
+          pinned: pinnedSet ? pinnedSet.has(item.id) : Boolean(item.config?.pinned),
+          ...(createdBy ? { createdBy } : {}),
+          ...(item.config?.inspector ? { inspector: item.config.inspector } : {}),
+          ...(item.config?.goal ? { goal: item.config.goal } : {}),
+        }
+      }),
+    })
+  })
+
+  ctx.http.route('GET', '/api/agents/:id', async (route) => {
+    const turnsRaw = route.query.get('turns')
+    const limitTurns =
+      turnsRaw == null || turnsRaw === ''
+        ? DEFAULT_TAIL_TURNS
+        : turnsRaw === 'all'
+          ? 0
+          : Math.max(0, Number(turnsRaw) || DEFAULT_TAIL_TURNS)
+    const result = await openSessionHttpPayload(ctx, route.params.id, limitTurns)
+    route.send(result.status, result.body)
+  })
+
+  ctx.http.route('GET', '/api/agents/:id/events', async (route) => {
+    const record = await visibleSession(route.params.id)
+    if (!record) return route.send(404, { error: 'unknown session' })
+    const beforeSeq = Number(route.query.get('beforeSeq'))
+    if (!Number.isFinite(beforeSeq)) return route.send(400, { error: 'beforeSeq required' })
+    const turnsRaw = route.query.get('turns')
+    const limitTurns =
+      turnsRaw == null || turnsRaw === ''
+        ? DEFAULT_TAIL_TURNS
+        : Math.max(1, Number(turnsRaw) || DEFAULT_TAIL_TURNS)
+    const window = sliceBeforeTurns(record.events, beforeSeq, limitTurns)
+    route.send(200, {
+      id: record.id,
+      events: window.events,
+      hasMore: window.hasMore,
+      totalTurns: window.totalTurns,
+      totalEvents: window.totalEvents,
+      oldestSeq: window.oldestSeq,
+      newestSeq: window.newestSeq,
+    })
+  })
+
+  ctx.http.route('GET', '/api/agents/:id/trajectory', async (route) => {
+    const record = await visibleSession(route.params.id)
+    if (!record) return route.send(404, { error: 'unknown session' })
+    const beforeSeqRaw = route.query.get('beforeSeq')
+    const turnsRaw = route.query.get('turns')
+    const limitTurns =
+      turnsRaw == null || turnsRaw === ''
+        ? DEFAULT_TRAJECTORY_TURNS
+        : turnsRaw === 'all'
+          ? 0
+          : Math.max(0, Number(turnsRaw) || DEFAULT_TRAJECTORY_TURNS)
+    const window =
+      beforeSeqRaw != null && beforeSeqRaw !== ''
+        ? buildTrajectoryBefore(record.events, Number(beforeSeqRaw), limitTurns || DEFAULT_TRAJECTORY_TURNS)
+        : buildTrajectoryWindow(record.events, limitTurns)
+    route.send(200, {
+      id: record.id,
+      rows: window.rows,
+      hasMore: window.hasMore,
+      totalTurns: window.totalTurns,
+      totalEvents: window.totalEvents,
+      oldestSeq: window.oldestSeq,
+      newestSeq: window.newestSeq,
+    })
+  })
+
+  // 全量 usage 趋势：提取本会话所有 step（assistant/message 带 usage）的 input/output/cacheRead，供前端折线图。
+  ctx.http.route('GET', '/api/agents/:id/usage-trend', async (route) => {
+    const record = await visibleSession(route.params.id)
+    if (!record) return route.send(404, { error: 'unknown session' })
+    const points: Array<{ seq: number; turn: number; input: number; output: number; cache: number }> = []
+    const compactions: number[] = []
+    let turn = 0
+    for (const event of record.events) {
+      if (event.type === 'step/start') turn = event.turn
+      if (isSessionCompactPoint(event)) {
+        compactions.push(event.seq)
+        continue
+      }
+      if (event.type !== 'assistant/message' || !event.usage) continue
+      points.push({
+        seq: event.seq,
+        turn,
+        input: event.usage.inputTokens || 0,
+        output: event.usage.outputTokens || 0,
+        cache: event.usage.cacheReadTokens || 0,
+      })
+    }
+    route.send(200, { points, compactions })
+  })
+
+  // 按 turn 取跨 session 统计：给定某 turn，返回 step 数 / 起止 / 耗时 / token 与额度消耗。
+  // 供轨迹/统计面板定位指定 session 的单个 turn 运行统计。
+  ctx.http.route('GET', '/api/agents/:id/turn-stats', async (route) => {
+    const record = await visibleSession(route.params.id)
+    if (!record) return route.send(404, { error: 'unknown session' })
+    const turnsRaw = route.query.get('turn')
+    const targetTurn =
+      turnsRaw != null && turnsRaw !== '' && Number.isFinite(Number(turnsRaw)) ? Number(turnsRaw) : undefined
+    const result = computeTurnStats(record.events, targetTurn)
+    if (targetTurn != null) {
+      if (!result) return route.send(404, { error: 'unknown turn' })
+      return route.send(200, result)
+    }
+    route.send(200, { turns: result as Record<string, TurnStat> })
+  })
+
+  ctx.http.route('POST', '/api/agents/:id/artifacts', async (route) => {
+    const record = await requireWritableSession(route.params.id, route)
+    if (!record) return
+    try {
+      const saved = await persistDroppedFile(route.params.id, {
+        name: String(route.query.get('name') ?? '').trim(),
+        mime: String(route.req.headers['content-type'] ?? ''),
+        data: await route.bytes(),
+      })
+      route.send(200, saved)
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      route.send(msg === 'file too large' ? 413 : 400, { error: msg === 'file too large' ? '文件太大' : msg })
+    }
+  })
+
+  ctx.http.route('GET', '/api/agents/:id/artifacts/:name', async (route) => {
+    const record = await visibleSession(route.params.id)
+    if (!record) return route.send(404, { error: 'unknown session' })
+    const file = await readArtifactFile(route.params.id, route.params.name)
+    if (!file) return route.send(404, { error: 'unknown artifact' })
+    if (route.res.headersSent) return
+    route.res.writeHead(200, {
+      'content-type': file.mime,
+      'cache-control': 'private, max-age=3600',
+      'content-length': file.data.byteLength,
+    })
+    route.res.end(file.data)
+  })
+
+  ctx.http.route('GET', '/api/agents/:id/events/:seq', async (route) => {
+    const seq = Number(route.params.seq)
+    if (!Number.isFinite(seq)) return route.send(400, { error: 'invalid seq' })
+    const summary = ctx.sessions.peekSummary?.(route.params.id)
+    if (summary !== undefined) {
+      if (!ctx.sessions.inWorkspace(route.params.id)) return route.send(404, { error: 'unknown session' })
+      const event = await ctx.sessions.getEvent(route.params.id, seq)
+      if (!event) return route.send(404, { error: 'unknown event' })
+      route.send(200, { id: route.params.id, event })
+      return
+    }
+    const record = await visibleSession(route.params.id)
+    if (!record) return route.send(404, { error: 'unknown session' })
+    const event = findEvent(record.events, seq)
+    if (!event) return route.send(404, { error: 'unknown event' })
+    route.send(200, { id: record.id, event })
+  })
+
+  ctx.http.route('GET', '/api/agents/:id/events/:seq/request', async (route) => {
+    const record = await visibleSession(route.params.id)
+    if (!record) return route.send(404, { error: 'unknown session' })
+    const seq = Number(route.params.seq)
+    if (!Number.isFinite(seq)) return route.send(400, { error: 'invalid seq' })
+    const event = findEvent(record.events, seq)
+    if (!event) return route.send(404, { error: 'unknown event' })
+    if (event.type !== 'assistant/message') {
+      return route.send(400, { error: 'request derivation only for assistant/message' })
+    }
+    // 工具定义 token 估算：当前可见工具集合 schema 序列化后的估算值（轨迹回放时各 step 近似恒定）。
+    // 与 agent-loop 实际传给 LLM 的 ctx.tools.schemas() 对齐，作为第 4 类「工具定义」占比基线。
+    const toolsSchemaTokens = estimateTokens(JSON.stringify(ctx.tools.schemas()))
+    route.send(200, {
+      id: record.id,
+      seq,
+      messages: await liftToolImages(buildRequestMessages(record.events, seq), record.id),
+      toolsTokens: toolsSchemaTokens,
+    })
+  })
+
+  registerWorkspaceFolderRoutes(ctx)
+
+  ctx.http.route('PUT', '/api/agents/:id/project', async (route) => {
+    if (!(await requireWritableSession(route.params.id, route))) return
+    const payload = (await route.json()) as { path?: string | null; name?: string | null; create?: boolean }
+    try {
+      // path 优先；兼容旧客户端误传 name=null 解绑
+      const rawPath = payload.path !== undefined ? payload.path : payload.name
+      if (rawPath == null || rawPath === '') {
+        await ctx.sessions.setProject(route.params.id, null)
+        return route.send(200, { ok: true, project: null })
+      }
+      const project = await ctx.sessions.setProject(route.params.id, {
+        path: String(rawPath),
+        create: payload.create === true,
+      })
+      route.send(200, { ok: true, project })
+    } catch (error) {
+      route.send(400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/agents/:id/project/pick', async (route) => {
+    if (!getRuntimePolicy().allowHostPathBinding) {
+      return route.send(403, {
+        error: '云端空间不支持选择宿主机目录，请使用云端项目文件夹选择器',
+        code: 'CLOUD_FOLDER_PICKER_REQUIRED',
+      })
+    }
+    try {
+      const record = await requireWritableSession(route.params.id, route)
+      if (!record) return
+      const { pickHostDirectory } = await import('@biu/host-fs/workspace-pick')
+      const current = record.project?.path
+      const path = await pickHostDirectory(current)
+      const project = await ctx.sessions.setProject(route.params.id, { path })
+      route.send(200, { ok: true, project })
+    } catch (error) {
+      const name = error instanceof Error ? error.name : ''
+      if (name === 'DirectoryPickCancelled') return route.send(200, { ok: false, cancelled: true })
+      if (name === 'DirectoryPickUnavailable') return route.send(501, { error: String(error) })
+      route.send(400, { error: String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/agents/:id/fork', async (route) => {
+    try {
+      if (!(await visibleSession(route.params.id))) return route.send(404, { error: 'unknown session' })
+      const body = (await route.json().catch(() => ({}))) as { upToSeq?: unknown } | null
+      const rawUpTo = body?.upToSeq
+      const upToSeq =
+        typeof rawUpTo === 'number' && Number.isFinite(rawUpTo) && rawUpTo >= 0
+          ? Math.floor(rawUpTo)
+          : undefined
+      const child = await ctx.sessions.fork(
+        route.params.id,
+        undefined,
+        upToSeq != null ? { upToSeq } : undefined,
+      )
+      route.send(201, {
+        id: child.id,
+        ...(child.config?.title ? { title: child.config.title } : {}),
+        version: child.version,
+        parentId: route.params.id,
+        ...(child.mascot ? { mascot: child.mascot } : {}),
+      })
+    } catch (error) {
+      route.send(400, { error: String(error) })
+    }
+  })
+
+  ctx.http.route('DELETE', '/api/agents/:id', async (route) => {
+    const id = route.params.id
+    const record = await requireManageableSession(id, route)
+    if (!record) return
+    const db = databaseOf(ctx)
+    if (db?.tags.isDeleted('/agents', id)) return route.send(404, { error: 'unknown session' })
+    ctx.agents.get(id)?.dispose()
+    if (db?.remove) {
+      await db.remove('/agents', { ids: [id] })
+      route.send(200, { ok: true, id, trash: true })
+      return
+    }
+    const ok = await ctx.sessions.delete(id)
+    if (!ok) return route.send(404, { error: 'unknown session' })
+    route.send(200, { ok: true, id })
+  })
+
+  ctx.http.route('POST', '/api/agents/:id/messages', async (route) => {
+    await chat.activateAccount()
+    const payload = (await route.json()) as {
+      text?: string
+      kind?: 'wake' | 'inject'
+      wait?: boolean
+      extraTools?: string[]
+      images?: Array<{ name?: string; mime?: string; url?: string }>
+      liveContext?: unknown
+    }
+    if (!(await requireManageableSession(route.params.id, route))) {
+      return
+    }
+    const agent = await ctx.agents.create(route.params.id)
+    // re-sync in-memory LLM without rewriting disk
+    await chat.patch({}, { persist: false })
+    const extraTools = Array.isArray(payload.extraTools)
+      ? [...new Set(payload.extraTools.map((name) => String(name).trim()).filter(Boolean))]
+      : []
+    const incomingImages = Array.isArray(payload.images)
+      ? payload.images
+          .map((img) => ({
+            name: String(img.name ?? '').trim(),
+            mime: String(img.mime ?? '').trim(),
+            url: String(img.url ?? '').trim(),
+          }))
+          .filter((img) => img.name && img.mime && img.url)
+      : []
+    let images = incomingImages
+    let text = payload.text ?? ''
+    if (incomingImages.length) {
+      try {
+        images = await persistPastedImages(route.params.id, incomingImages)
+        text = withPastedImagePicks(text, images)
+      } catch {
+        return route.send(400, { error: '粘贴的图片未能保存到本地，请重试' })
+      }
+    }
+    const liveContext = sanitizeLiveUiContext(payload.liveContext)
+    const sendOpts = {
+      ...(extraTools.length ? { extraTools } : {}),
+      // 默认不等待整回合：聊天要靠 WS 推 chunk。显式 wait:true 才阻塞 HTTP。
+      wait: payload.wait === true,
+      ...(images.length ? { images } : {}),
+      ...(liveContext ? { liveContext } : {}),
+    }
+    if (payload.kind === 'inject') {
+      agent.inject(text, sendOpts)
+      return route.send(200, {
+        sessionId: agent.sessionId,
+        queued: true,
+        inbox: ctx.agents.listInbox(agent.sessionId),
+      })
+    }
+    try {
+      const turn = await agent.send(text, sendOpts)
+      const busy = ctx.agents.isBusy(agent.sessionId)
+      route.send(200, {
+        sessionId: agent.sessionId,
+        text: turn.text,
+        steps: turn.steps,
+        busy,
+        queued: Boolean(sendOpts.wait === false || busy),
+        inbox: ctx.agents.listInbox(agent.sessionId),
+      })
+    } catch (error) {
+      route.send(500, { error: String(error) })
+    }
+  })
+
+  ctx.http.route('GET', '/api/agents/:id/inbox', async (route) => {
+    const id = route.params.id
+    if (!(await visibleSession(id))) return route.send(404, { error: 'unknown session' })
+    await ctx.agents.create(id)
+    route.send(200, { sessionId: id, inbox: ctx.agents.listInbox(id) })
+  })
+
+  ctx.http.route('POST', '/api/agents/:id/inbox/drop', async (route) => {
+    const id = route.params.id
+    if (!(await requireManageableSession(id, route))) return
+    await ctx.agents.create(id)
+    const payload = ((await route.json().catch(() => null)) ?? {}) as { id?: string }
+    const itemId = typeof payload.id === 'string' ? payload.id : ''
+    if (!ctx.agents.dropInbox(id, itemId)) {
+      return route.send(404, { error: 'unknown inbox item', sessionId: id, inbox: ctx.agents.listInbox(id) })
+    }
+    route.send(200, { ok: true, sessionId: id, inbox: ctx.agents.listInbox(id) })
+  })
+
+  ctx.http.route('POST', '/api/agents/:id/inbox/patch', async (route) => {
+    const id = route.params.id
+    if (!(await requireManageableSession(id, route))) return
+    await ctx.agents.create(id)
+    const payload = ((await route.json().catch(() => null)) ?? {}) as { id?: string; text?: string }
+    const itemId = typeof payload.id === 'string' ? payload.id : ''
+    const text = typeof payload.text === 'string' ? payload.text : ''
+    if (!ctx.agents.patchInbox(id, itemId, text)) {
+      return route.send(404, { error: 'unknown inbox item', sessionId: id, inbox: ctx.agents.listInbox(id) })
+    }
+    route.send(200, { ok: true, sessionId: id, inbox: ctx.agents.listInbox(id) })
+  })
+
+  ctx.http.route('POST', '/api/agents/:id/goal', async (route) => {
+    const id = route.params.id
+    if (!(await requireWritableSession(id, route))) return
+    const payload = ((await route.json().catch(() => null)) ?? {}) as { action?: string }
+    const action = payload.action
+    if (action !== 'pause' && action !== 'resume' && action !== 'clear') {
+      return route.send(400, { error: 'action must be pause, resume, or clear' })
+    }
+    try {
+      const result = await ctx.agents.controlGoal(id, action)
+      route.send(200, result)
+    } catch (error) {
+      route.send(400, { error: String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/agents/:id/cancel', async (route) => {
+    const id = route.params.id
+    if (!(await requireWritableSession(id, route))) return
+    const agent = await ctx.agents.create(id)
+    agent.cancel()
+    route.send(200, { ok: true })
+  })
+
+  ctx.http.route('POST', '/api/agents/:id/inbox/flush', async (route) => {
+    const id = route.params.id
+    if (!(await requireWritableSession(id, route))) {
+      return
+    }
+    const agent = await ctx.agents.create(id)
+    await chat.patch({}, { persist: false })
+    try {
+      const result = await agent.flush({ wait: false })
+      route.send(200, {
+        sessionId: id,
+        flushed: result.flushed,
+        inbox: ctx.agents.listInbox(id),
+      })
+    } catch (error) {
+      route.send(500, { error: String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/chat', async (route) => {
+    await chat.activateAccount()
+    const payload = (await route.json()) as { messages?: ChatMessage[]; sessionId?: string; text?: string }
+    if (payload?.sessionId && !(await requireManageableSession(payload.sessionId, route))) {
+      return
+    }
+    const messages = Array.isArray(payload?.messages)
+      ? payload.messages
+      : [{ role: 'user' as const, content: payload.text ?? '' }]
+    try {
+      route.send(200, await chat.complete(messages, payload.sessionId))
+    } catch (error) {
+      route.send(500, { error: String(error) })
+    }
+  })
+
+  return { visibleSession }
+}

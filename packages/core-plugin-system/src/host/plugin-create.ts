@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { access, chmod, cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -175,10 +174,6 @@ async function pathExists(target: string): Promise<boolean> {
   }
 }
 
-export function findEntry(dir: string, names: string[]) {
-  return names.map((name) => join(dir, name)).find((path) => existsSync(path)) ?? null
-}
-
 export async function findEntryAsync(dir: string, names: string[]): Promise<string | null> {
   for (const name of names) {
     const candidate = join(dir, name)
@@ -188,10 +183,10 @@ export async function findEntryAsync(dir: string, names: string[]): Promise<stri
 }
 
 /** 入口可以在 host/ 或 web/ 里，包根目录仍是带 manifest.json 的那一层。 */
-export function pluginRoot(dir: string) {
+export async function pluginRootAsync(dir: string): Promise<string> {
   let current = dir
   while (current && current !== dirname(current)) {
-    if (existsSync(join(current, 'manifest.json'))) return current
+    if (await pathExists(join(current, 'manifest.json'))) return current
     current = dirname(current)
   }
   return dir
@@ -671,17 +666,6 @@ async function pluginExternalDependenciesAsync(sandbox: string) {
   return Object.keys(await sandboxDependenciesAsync(sandbox)).filter((name) => NATIVE_PLUGIN_DEPENDENCIES.has(name))
 }
 
-function sandboxDependencies(sandbox: string): Record<string, string> {
-  const pkgFile = join(sandbox, 'package.json')
-  if (!existsSync(pkgFile)) return {}
-  const pkg = JSON.parse(readFileSync(pkgFile, 'utf8')) as { dependencies?: Record<string, string> }
-  return pkg.dependencies ?? {}
-}
-
-function pluginExternalDependencies(sandbox: string) {
-  return Object.keys(sandboxDependencies(sandbox)).filter((name) => NATIVE_PLUGIN_DEPENDENCIES.has(name))
-}
-
 async function copyDependencyClosureAsync(
   name: string,
   sourceModules: string,
@@ -754,71 +738,6 @@ export async function copyPluginRuntimeDependenciesAsync(sandbox: string, dest: 
   return external
 }
 
-function copyDependencyClosure(name: string, sourceModules: string, destModules: string, copied: Set<string>) {
-  if (copied.has(name)) return
-  const source = join(sourceModules, ...name.split('/'))
-  if (!existsSync(join(source, 'package.json'))) throw new Error(`plugin runtime dependency missing: ${name}`)
-  copied.add(name)
-  const dest = join(destModules, ...name.split('/'))
-  mkdirSync(dirname(dest), { recursive: true })
-  cpSync(source, dest, { recursive: true })
-  const pkg = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8')) as {
-    dependencies?: Record<string, string>
-    optionalDependencies?: Record<string, string>
-  }
-  for (const child of Object.keys({ ...(pkg.dependencies ?? {}), ...(pkg.optionalDependencies ?? {}) })) {
-    const nested = join(source, 'node_modules')
-    copyDependencyClosure(child, existsSync(join(nested, ...child.split('/'))) ? nested : sourceModules, destModules, copied)
-  }
-}
-
-function prunePluginRuntime(dir: string) {
-  if (!existsSync(dir)) return
-  for (const name of readdirSync(dir)) {
-    const path = join(dir, name)
-    const stat = statSync(path)
-    if (stat.isDirectory()) {
-      if (['test', 'tests', '__tests__'].includes(name)) {
-        rmSync(path, { recursive: true, force: true })
-      } else {
-        prunePluginRuntime(path)
-      }
-    } else if (/\.(?:d\.ts|map|md|pdb)$/i.test(name)) {
-      rmSync(path, { force: true })
-    }
-  }
-}
-
-/** 原生 external 由插件自己携带；不再要求桌面宿主提供。 */
-export function copyPluginRuntimeDependencies(sandbox: string, dest: string) {
-  const external = pluginExternalDependencies(sandbox)
-  const destModules = join(dest, 'node_modules')
-  rmSync(destModules, { recursive: true, force: true })
-  if (!external.length) return []
-  const sourceModules = join(sandbox, 'node_modules')
-  for (const name of external) copyDependencyClosure(name, sourceModules, destModules, new Set())
-  prunePluginRuntime(destModules)
-
-  const pty = join(destModules, 'node-pty')
-  for (const name of ['binding.gyp', 'deps', 'scripts', 'src', 'third_party', 'typings']) {
-    rmSync(join(pty, name), { recursive: true, force: true })
-  }
-  const prebuilds = join(pty, 'prebuilds')
-  if (existsSync(prebuilds)) {
-    const keep = `${process.platform}-${process.arch}`
-    for (const name of readdirSync(prebuilds)) {
-      if (name !== keep) rmSync(join(prebuilds, name), { recursive: true, force: true })
-    }
-    const helper = join(prebuilds, keep, 'spawn-helper')
-    if (process.platform !== 'win32' && existsSync(helper)) chmodSync(helper, 0o755)
-    if (!readdirSync(prebuilds).length) rmSync(prebuilds, { recursive: true, force: true })
-  }
-  rmSync(join(pty, 'build', 'Debug'), { recursive: true, force: true })
-  const builtHelper = join(pty, 'build', 'Release', 'spawn-helper')
-  if (process.platform !== 'win32' && existsSync(builtHelper)) chmodSync(builtHelper, 0o755)
-  return external
-}
-
 /** 沙箱入口打包：相对 import + 沙箱 npm（react / @biu/* 除外；web 的 @biu/biu-ui 与 @biu/reui 映射到宿主）。 */
 export async function bundleStoreEntry(entryFile: string, kind: 'host' | 'web') {
   return withPluginPackLock(async () => (await bundleStoreEntryDetailed(entryFile, kind)).code)
@@ -842,7 +761,7 @@ export async function bundleAndVerifyWebEntry(
 }
 
 async function bundleStoreEntryDetailed(entryFile: string, kind: 'host' | 'web') {
-  const sandbox = pluginRoot(dirname(entryFile))
+  const sandbox = await pluginRootAsync(dirname(entryFile))
   await ensureSandboxNpm(sandbox, { kind })
   const { build } = await import('esbuild')
   const result = await build({

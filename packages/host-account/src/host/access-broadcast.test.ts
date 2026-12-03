@@ -5,6 +5,7 @@ import { describe, it } from 'vitest'
 
 describe('access realtime broadcast wiring', () => {
   const accountHostSrc = readFileSync(resolve(import.meta.dirname, './index.ts'), 'utf8')
+  const authRoutesSrc = readFileSync(resolve(import.meta.dirname, './auth-routes.ts'), 'utf8')
   const sidebarSrc = readFileSync(
     resolve(import.meta.dirname, '../../../core-file-system/src/web/data-sidebar.tsx'),
     'utf8',
@@ -53,9 +54,9 @@ describe('access realtime broadcast wiring', () => {
   })
 
   it('POST /api/account/active does not broadcast unscoped database events across tabs/browsers', () => {
-    const activePostBlock = accountHostSrc.slice(
-      accountHostSrc.indexOf("authedRoute('POST', '/api/account/active'"),
-      accountHostSrc.indexOf('const authLimiter'),
+    const activePostBlock = authRoutesSrc.slice(
+      authRoutesSrc.indexOf("authedRoute('POST', '/api/account/active'"),
+      authRoutesSrc.indexOf('const authLimiter'),
     )
     assert.doesNotMatch(activePostBlock, /broadcast\(\s*'database'/)
   })

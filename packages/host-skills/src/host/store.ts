@@ -1,7 +1,7 @@
 import type { CollectionUpdateOptions } from '@biu/type-file-system'
 import { randomBytes } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { access, copyFile, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, posix, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { biuSqlitePath, dataHome, dataPath, openAndMigrateBiu, readEditorContent, writeEditorContent } from '@biu/host-plugin-loader/data-dir'
@@ -108,7 +108,13 @@ export function assertSkillSourcePath(raw: string, cwd = process.cwd()) {
   const wanted = String(raw ?? '').trim()
   if (!wanted) throw new Error('from path is empty')
   const file = isAbsolute(wanted) ? resolve(wanted) : resolve(cwd, wanted)
-  if (!existsSync(file) || !statSync(file).isFile()) throw new Error(`cannot read from: ${raw}`)
+  let isFile = false
+  try {
+    isFile = statSync(file).isFile()
+  } catch {
+    isFile = false
+  }
+  if (!isFile) throw new Error(`cannot read from: ${raw}`)
   const real = realpathSync(file)
   const roots = [resolve(cwd), resolve('/tmp'), tmpdir()]
   const allowed = roots.flatMap((root) => {
@@ -118,6 +124,37 @@ export function assertSkillSourcePath(raw: string, cwd = process.cwd()) {
       return [resolve(root)]
     }
   })
+  if (!allowed.some((root) => isInside(root, real))) {
+    throw new Error('from path must be inside the workspace or /tmp')
+  }
+  return real
+}
+
+export async function assertSkillSourcePathAsync(raw: string, cwd = process.cwd()): Promise<string> {
+  if (getRuntimePolicy().isolateWorkspaceDirs) {
+    throw new Error('云端模式不允许通过宿主机路径导入技能文件，请直接传 content')
+  }
+  const wanted = String(raw ?? '').trim()
+  if (!wanted) throw new Error('from path is empty')
+  const file = isAbsolute(wanted) ? resolve(wanted) : resolve(cwd, wanted)
+  let isFile = false
+  try {
+    isFile = (await stat(file)).isFile()
+  } catch {
+    isFile = false
+  }
+  if (!isFile) throw new Error(`cannot read from: ${raw}`)
+  const real = await realpath(file)
+  const roots = [resolve(cwd), resolve('/tmp'), tmpdir()]
+  const allowed = await Promise.all(
+    roots.map(async (root) => {
+      try {
+        return await realpath(root)
+      } catch {
+        return resolve(root)
+      }
+    }),
+  )
   if (!allowed.some((root) => isInside(root, real))) {
     throw new Error('from path must be inside the workspace or /tmp')
   }
@@ -219,14 +256,18 @@ function stripSharedRoot(paths: string[]) {
 }
 
 function walkFiles(dir: string, prefix = ''): string[] {
-  if (!existsSync(dir) || !statSync(dir).isDirectory()) return []
+  let entries
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return []
+  }
   const out: string[] = []
-  for (const name of readdirSync(dir)) {
-    if (SKIP_DIR.has(name) || name === LEGACY_MIGRATED) continue
-    const full = join(dir, name)
-    const rel = prefix ? posix.join(prefix, name) : name
-    if (statSync(full).isDirectory()) {
-      out.push(...walkFiles(full, rel))
+  for (const entry of entries) {
+    if (SKIP_DIR.has(entry.name) || entry.name === LEGACY_MIGRATED) continue
+    const rel = prefix ? posix.join(prefix, entry.name) : entry.name
+    if (entry.isDirectory()) {
+      out.push(...walkFiles(join(dir, entry.name), rel))
       continue
     }
     out.push(rel)
@@ -234,25 +275,27 @@ function walkFiles(dir: string, prefix = ''): string[] {
   return out.sort()
 }
 
-export function packSkillImport(files: SkillImportFile[]) {
-  if (!Array.isArray(files) || !files.length) throw new Error('skill import requires files')
-  if (files.length > MAX_FILES) throw new Error(`skill import has too many files (max ${MAX_FILES})`)
-  let total = 0
-  const raw = files.map((file) => {
-    const from = String(file.from ?? '').trim()
-    const content = file.content == null ? undefined : String(file.content)
-    if (!from && content == null) throw new Error(`skill import file needs content or from: ${file.path}`)
-    return { path: normalizeImportPath(file.path), content, from: from || undefined }
-  })
-  const stripped = stripSharedRoot(raw.map((file) => file.path))
-  const normalized = raw.map((file, index) => {
-    const path = assertSkillRelPath(stripped[index] || posix.basename(file.path))
-    const from = file.from ? assertSkillSourcePath(file.from) : undefined
-    const size = from ? statSync(from).size : String(file.content ?? '').length
-    total += path.length + size
-    const content = from && file.content == null ? readFileSync(from, 'utf8') : String(file.content ?? '')
-    return { path, content, from }
-  })
+async function walkFilesAsync(dir: string, prefix = ''): Promise<string[]> {
+  let entries
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const out: string[] = []
+  for (const entry of entries) {
+    if (SKIP_DIR.has(entry.name) || entry.name === LEGACY_MIGRATED) continue
+    const rel = prefix ? posix.join(prefix, entry.name) : entry.name
+    if (entry.isDirectory()) {
+      out.push(...(await walkFilesAsync(join(dir, entry.name), rel)))
+      continue
+    }
+    out.push(rel)
+  }
+  return out.sort()
+}
+
+function finalizeSkillImport(normalized: Array<{ path: string; content: string; from?: string }>, total: number) {
   if (total > MAX_TOTAL_CHARS) throw new Error('skill import is too large')
   const entry =
     normalized.find((file) => /(^|\/)skill\.md$/i.test(file.path)) ??
@@ -264,6 +307,49 @@ export function packSkillImport(files: SkillImportFile[]) {
     notes: parsed.body,
     files: normalized.filter((file) => file.path !== entry.path),
   }
+}
+
+function prepareSkillImportFiles(files: SkillImportFile[]) {
+  if (!Array.isArray(files) || !files.length) throw new Error('skill import requires files')
+  if (files.length > MAX_FILES) throw new Error(`skill import has too many files (max ${MAX_FILES})`)
+  const raw = files.map((file) => {
+    const from = String(file.from ?? '').trim()
+    const content = file.content == null ? undefined : String(file.content)
+    if (!from && content == null) throw new Error(`skill import file needs content or from: ${file.path}`)
+    return { path: normalizeImportPath(file.path), content, from: from || undefined }
+  })
+  const stripped = stripSharedRoot(raw.map((file) => file.path))
+  return { raw, stripped }
+}
+
+export function packSkillImport(files: SkillImportFile[]) {
+  const { raw, stripped } = prepareSkillImportFiles(files)
+  let total = 0
+  const normalized = raw.map((file, index) => {
+    const path = assertSkillRelPath(stripped[index] || posix.basename(file.path))
+    const from = file.from ? assertSkillSourcePath(file.from) : undefined
+    const size = from ? statSync(from).size : String(file.content ?? '').length
+    total += path.length + size
+    const content = from && file.content == null ? readFileSync(from, 'utf8') : String(file.content ?? '')
+    return { path, content, from }
+  })
+  return finalizeSkillImport(normalized, total)
+}
+
+export async function packSkillImportAsync(files: SkillImportFile[]) {
+  const { raw, stripped } = prepareSkillImportFiles(files)
+  let total = 0
+  const normalized: Array<{ path: string; content: string; from?: string }> = []
+  for (let index = 0; index < raw.length; index++) {
+    const file = raw[index]!
+    const path = assertSkillRelPath(stripped[index] || posix.basename(file.path))
+    const from = file.from ? await assertSkillSourcePathAsync(file.from) : undefined
+    const size = from ? (await stat(from)).size : String(file.content ?? '').length
+    total += path.length + size
+    const content = from && file.content == null ? await readFile(from, 'utf8') : String(file.content ?? '')
+    normalized.push({ path, content, from })
+  }
+  return finalizeSkillImport(normalized, total)
 }
 
 export type SkillsStoreOptions = {
@@ -299,8 +385,17 @@ export class SkillsStore {
     return this.root
   }
 
+  private async ensureRootAsync() {
+    await mkdir(this.root, { recursive: true })
+    return this.root
+  }
+
   filesDir(id: string) {
     return join(this.ensureRoot(), assertSkillId(id))
+  }
+
+  async filesDirAsync(id: string) {
+    return join(await this.ensureRootAsync(), assertSkillId(id))
   }
 
   listFiles(id: string) {
@@ -308,18 +403,27 @@ export class SkillsStore {
     return walkFiles(this.filesDir(id))
   }
 
+  async listFilesAsync(id: string) {
+    await this.requireAsync(id)
+    return walkFilesAsync(await this.filesDirAsync(id))
+  }
+
   readFile(id: string, rel: string) {
     this.require(id)
     const safe = assertSkillRelPath(rel)
     const full = join(this.filesDir(id), ...safe.split('/'))
-    if (!existsSync(full) || !statSync(full).isFile()) throw new Error(`unknown skill file: ${id}/${safe}`)
-    return { path: safe, text: readFileSync(full, 'utf8') }
+    try {
+      if (!statSync(full).isFile()) throw new Error('not a file')
+      return { path: safe, text: readFileSync(full, 'utf8') }
+    } catch {
+      throw new Error(`unknown skill file: ${id}/${safe}`)
+    }
   }
 
   async readFileAsync(id: string, rel: string) {
-    this.require(id)
+    await this.requireAsync(id)
     const safe = assertSkillRelPath(rel)
-    const full = join(this.filesDir(id), ...safe.split('/'))
+    const full = join(await this.filesDirAsync(id), ...safe.split('/'))
     try {
       const st = await stat(full)
       if (!st.isFile()) throw new Error(`unknown skill file: ${id}/${safe}`)
@@ -330,13 +434,13 @@ export class SkillsStore {
   }
 
   async writeFileAsync(id: string, rel: string, input: string | { content?: string; from?: string }) {
-    this.require(id)
+    await this.requireAsync(id)
     const safe = assertSkillRelPath(rel)
-    const dest = join(this.filesDir(id), ...safe.split('/'))
+    const dest = join(await this.filesDirAsync(id), ...safe.split('/'))
     await mkdir(join(dest, '..'), { recursive: true })
     const from = typeof input === 'object' ? String(input.from ?? '').trim() : ''
     if (from) {
-      await copyFile(assertSkillSourcePath(from), dest)
+      await copyFile(await assertSkillSourcePathAsync(from), dest)
       return { path: safe, from }
     }
     const content = typeof input === 'string' ? input : String(input.content ?? '')
@@ -345,10 +449,10 @@ export class SkillsStore {
   }
 
   async replaceFilesAsync(id: string, files: SkillImportFile[]) {
-    const dir = this.filesDir(id)
+    const dir = await this.filesDirAsync(id)
     await rm(dir, { recursive: true, force: true })
     for (const file of files) await this.writeFileAsync(id, file.path, file)
-    return this.listFiles(id)
+    return this.listFilesAsync(id)
   }
 
   writeFile(id: string, rel: string, input: string | { content?: string; from?: string }) {
@@ -368,14 +472,31 @@ export class SkillsStore {
 
   replaceFiles(id: string, files: SkillImportFile[]) {
     const dir = this.filesDir(id)
-    if (existsSync(dir)) rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true })
     for (const file of files) this.writeFile(id, file.path, file)
     return this.listFiles(id)
   }
 
   private require(id: string) {
     const file = skillFile(this.root, id)
-    if (!existsSync(file) || !statSync(file).isFile()) throw new Error(`unknown skill: ${id}`)
+    let isFile = false
+    try {
+      isFile = statSync(file).isFile()
+    } catch {
+      isFile = false
+    }
+    if (!isFile) throw new Error(`unknown skill: ${id}`)
+  }
+
+  private async requireAsync(id: string) {
+    const file = skillFile(this.root, id)
+    let isFile = false
+    try {
+      isFile = (await stat(file)).isFile()
+    } catch {
+      isFile = false
+    }
+    if (!isFile) throw new Error(`unknown skill: ${id}`)
   }
 
   private invalidateList() {
@@ -384,31 +505,21 @@ export class SkillsStore {
 
   private readFileRecord(id: string): SkillRecord | null {
     try {
-      const file = skillFile(this.root, id)
-      if (!existsSync(file) || !statSync(file).isFile()) return null
-      return loadSkill(id, readFileSync(file, 'utf8'))
+      return loadSkill(id, readFileSync(skillFile(this.root, id), 'utf8'))
     } catch {
       return null
     }
   }
 
-  list(): SkillRecord[] {
-    if (this.listed) return this.listed
-    if (!existsSync(this.root) || !statSync(this.root).isDirectory()) {
-      this.listed = []
-      return this.listed
+  private async readFileRecordAsync(id: string): Promise<SkillRecord | null> {
+    try {
+      return loadSkill(id, await readFile(skillFile(this.root, id), 'utf8'))
+    } catch {
+      return null
     }
-    this.listed = readdirSync(this.root)
-      .filter((name) => name.endsWith('.md'))
-      .map((name) => this.readFileRecord(name.slice(0, -3)))
-      .filter((item): item is SkillRecord => Boolean(item))
-      .sort((a, b) => a.name.localeCompare(b.name, 'zh') || a.id.localeCompare(b.id))
-    return this.listed
   }
 
-  get(id: string) {
-    const loaded = this.readFileRecord(id)
-    if (!loaded) return null
+  private hydrateEditorContent(loaded: SkillRecord): SkillRecord {
     try {
       const db = openAndMigrateBiu(biuSqlitePath())
       try {
@@ -423,9 +534,8 @@ export class SkillsStore {
     return loaded
   }
 
-  put(record: SkillRecord, options?: CollectionUpdateOptions) {
-    this.invalidateList()
-    const next = {
+  private normalizePutRecord(record: SkillRecord): SkillRecord {
+    return {
       ...record,
       id: assertSkillId(record.id),
       name: record.name.trim() || record.id,
@@ -437,7 +547,9 @@ export class SkillsStore {
       updatedAt: Date.now(),
       createdAt: record.createdAt || Date.now(),
     }
-    writeFileSync(skillFile(this.ensureRoot(), next.id), dumpSkill(next))
+  }
+
+  private persistEditorContent(next: SkillRecord, options?: CollectionUpdateOptions) {
     if (options?.persistContent !== false) {
       try {
         const db = openAndMigrateBiu(biuSqlitePath())
@@ -450,11 +562,73 @@ export class SkillsStore {
         console.warn('[skills] failed to persist editor content to sqlite', next.id, error)
       }
     }
+  }
+
+  list(): SkillRecord[] {
+    if (this.listed) return this.listed
+    let names: string[]
+    try {
+      names = readdirSync(this.root)
+    } catch {
+      this.listed = []
+      return this.listed
+    }
+    this.listed = names
+      .filter((name) => name.endsWith('.md'))
+      .map((name) => this.readFileRecord(name.slice(0, -3)))
+      .filter((item): item is SkillRecord => Boolean(item))
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh') || a.id.localeCompare(b.id))
+    return this.listed
+  }
+
+  get(id: string) {
+    const loaded = this.readFileRecord(id)
+    if (!loaded) return null
+    return this.hydrateEditorContent(loaded)
+  }
+
+  async listAsync(): Promise<SkillRecord[]> {
+    if (this.listed) return this.listed
+    let names: string[]
+    try {
+      names = await readdir(this.root)
+    } catch {
+      this.listed = []
+      return this.listed
+    }
+    const records = await Promise.all(
+      names.filter((name) => name.endsWith('.md')).map((name) => this.readFileRecordAsync(name.slice(0, -3))),
+    )
+    this.listed = records
+      .filter((item): item is SkillRecord => Boolean(item))
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh') || a.id.localeCompare(b.id))
+    return this.listed
+  }
+
+  async getAsync(id: string): Promise<SkillRecord | null> {
+    const loaded = await this.readFileRecordAsync(id)
+    if (!loaded) return null
+    return this.hydrateEditorContent(loaded)
+  }
+
+  put(record: SkillRecord, options?: CollectionUpdateOptions) {
+    this.invalidateList()
+    const next = this.normalizePutRecord(record)
+    writeFileSync(skillFile(this.ensureRoot(), next.id), dumpSkill(next))
+    this.persistEditorContent(next, options)
     return next
   }
 
-  private allocateId(base: string) {
-    const existingIds = new Set(this.list().map((item) => item.id))
+  async putAsync(record: SkillRecord, options?: CollectionUpdateOptions) {
+    this.invalidateList()
+    const next = this.normalizePutRecord(record)
+    await writeFile(skillFile(await this.ensureRootAsync(), next.id), dumpSkill(next))
+    this.persistEditorContent(next, options)
+    return next
+  }
+
+  private allocateIdFromList(base: string, items: SkillRecord[]) {
+    const existingIds = new Set(items.map((item) => item.id))
     const taken = (id: string) => existingIds.has(id) || this.isExternallyTaken(id)
     const root = trySkillId(base) || 'new-skill'
     if (this.workspaceId) {
@@ -476,12 +650,29 @@ export class SkillsStore {
     throw new Error('could not allocate skill id')
   }
 
+  private allocateId(base: string) {
+    return this.allocateIdFromList(base, this.list())
+  }
+
+  private async allocateIdAsync(base: string) {
+    return this.allocateIdFromList(base, await this.listAsync())
+  }
+
   private blankDraft() {
     return this.list().find((item) => {
       if (item.name !== '新技能' || item.description.trim() || item.notes.trim()) return false
       if (!this.canReuseBlankDraft(item.id)) return false
       return this.listFiles(item.id).length === 0
     })
+  }
+
+  private async blankDraftAsync() {
+    for (const item of await this.listAsync()) {
+      if (item.name !== '新技能' || item.description.trim() || item.notes.trim()) continue
+      if (!this.canReuseBlankDraft(item.id)) continue
+      if ((await this.listFilesAsync(item.id)).length === 0) return item
+    }
+    return undefined
   }
 
   create(input: {
@@ -528,6 +719,50 @@ export class SkillsStore {
     return created
   }
 
+  async createAsync(input: {
+    id?: string
+    name?: string
+    description?: string
+    source?: string
+    enabled?: boolean
+    notes?: string
+    tags?: unknown
+    emoji?: unknown
+    draft?: boolean
+    files?: SkillImportFile[]
+  }) {
+    const name = String(input.name ?? '').trim() || '新技能'
+    const description = String(input.description ?? '').trim()
+    const notes = String(input.notes ?? '')
+    const requested = trySkillId(String(input.id ?? '').trim())
+    const blank = !description && !notes.trim() && !input.files?.length && name === '新技能'
+    if (!requested && blank) {
+      const existing = await this.blankDraftAsync()
+      if (existing) return existing
+    }
+    const id = requested
+      ? this.isExternallyTaken(requested) && !(await this.getAsync(requested))
+        ? await this.allocateIdAsync(requested)
+        : requested
+      : await this.allocateIdAsync(slugify(name) || 'new-skill')
+    if (await this.getAsync(id)) throw new Error(`skill already exists: ${id}`)
+    const now = Date.now()
+    const created = await this.putAsync({
+      id,
+      name,
+      description,
+      source: String(input.source ?? '').trim(),
+      tags: asStringList(input.tags),
+      emoji: String(input.emoji ?? '').trim(),
+      enabled: input.draft || !description ? false : input.enabled !== false,
+      notes: notes,
+      createdAt: now,
+      updatedAt: now,
+    })
+    if (input.files?.length) await this.replaceFilesAsync(id, input.files)
+    return created
+  }
+
   import(input: SkillImportInput) {
     const packed = packSkillImport(input.files ?? [])
     const description = String(input.description || packed.parsed.meta.description || '').trim()
@@ -547,9 +782,9 @@ export class SkillsStore {
   }
 
   async importAsync(input: SkillImportInput) {
-    const packed = packSkillImport(input.files ?? [])
+    const packed = await packSkillImportAsync(input.files ?? [])
     const description = String(input.description || packed.parsed.meta.description || '').trim()
-    const created = this.create({
+    const created = await this.createAsync({
       id: trySkillId(String(input.id ?? '')) || trySkillId(packed.parsed.meta.name || '') || undefined,
       name: input.name || packed.parsed.meta.name,
       description,
@@ -564,10 +799,11 @@ export class SkillsStore {
     return created
   }
 
-  patch(id: string, patch: { name?: unknown; description?: unknown; source?: unknown; enabled?: unknown; notes?: unknown; tags?: unknown; emoji?: unknown }, options?: CollectionUpdateOptions) {
-    const current = this.get(id)
-    if (!current) throw new Error(`unknown skill: ${id}`)
-    return this.put({
+  private applyPatch(
+    current: SkillRecord,
+    patch: { name?: unknown; description?: unknown; source?: unknown; enabled?: unknown; notes?: unknown; tags?: unknown; emoji?: unknown },
+  ): SkillRecord {
+    return {
       ...current,
       ...(patch.name !== undefined ? { name: String(patch.name) } : {}),
       ...(patch.description !== undefined ? { description: String(patch.description) } : {}),
@@ -576,7 +812,19 @@ export class SkillsStore {
       ...(patch.notes !== undefined ? { notes: String(patch.notes ?? '') } : {}),
       ...(patch.tags !== undefined ? { tags: asStringList(patch.tags) } : {}),
       ...(patch.emoji !== undefined ? { emoji: String(patch.emoji ?? '').trim() } : {}),
-    }, options)
+    }
+  }
+
+  patch(id: string, patch: { name?: unknown; description?: unknown; source?: unknown; enabled?: unknown; notes?: unknown; tags?: unknown; emoji?: unknown }, options?: CollectionUpdateOptions) {
+    const current = this.get(id)
+    if (!current) throw new Error(`unknown skill: ${id}`)
+    return this.put(this.applyPatch(current, patch), options)
+  }
+
+  async patchAsync(id: string, patch: { name?: unknown; description?: unknown; source?: unknown; enabled?: unknown; notes?: unknown; tags?: unknown; emoji?: unknown }, options?: CollectionUpdateOptions) {
+    const current = await this.getAsync(id)
+    if (!current) throw new Error(`unknown skill: ${id}`)
+    return this.putAsync(this.applyPatch(current, patch), options)
   }
 
   remove(id: string) {
@@ -584,30 +832,68 @@ export class SkillsStore {
     const file = skillFile(this.root, id)
     const dir = join(this.root, assertSkillId(id))
     let removed = false
-    if (existsSync(file)) {
+    try {
       rmSync(file)
       removed = true
+    } catch {
+      /* absent */
     }
-    if (existsSync(dir)) {
-      rmSync(dir, { recursive: true, force: true })
+    try {
+      rmSync(dir, { recursive: true })
       removed = true
+    } catch {
+      /* absent */
+    }
+    return removed
+  }
+
+  async removeAsync(id: string) {
+    this.invalidateList()
+    const file = skillFile(this.root, id)
+    const dir = join(this.root, assertSkillId(id))
+    let removed = false
+    try {
+      await rm(file)
+      removed = true
+    } catch {
+      /* absent */
+    }
+    try {
+      await rm(dir, { recursive: true })
+      removed = true
+    } catch {
+      /* absent */
     }
     return removed
   }
 }
 
-function walkImportFiles(dir: string, prefix = ''): SkillImportFile[] {
-  if (!existsSync(dir) || !statSync(dir).isDirectory()) return []
+async function pathExistsAsync(target: string): Promise<boolean> {
+  try {
+    await access(target)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function walkImportFilesAsync(dir: string, prefix = ''): Promise<SkillImportFile[]> {
+  let entries
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch {
+    return []
+  }
   const out: SkillImportFile[] = []
-  for (const name of readdirSync(dir)) {
-    if (SKIP_DIR.has(name) || name === LEGACY_MIGRATED) continue
-    const full = join(dir, name)
-    const rel = posix.join(prefix, name)
-    if (statSync(full).isDirectory()) {
-      out.push(...walkImportFiles(full, rel))
+  for (const entry of entries) {
+    if (SKIP_DIR.has(entry.name) || entry.name === LEGACY_MIGRATED) continue
+    const full = join(dir, entry.name)
+    const rel = posix.join(prefix, entry.name)
+    if (entry.isDirectory()) {
+      out.push(...(await walkImportFilesAsync(full, rel)))
       continue
     }
-    out.push({ path: rel, content: readFileSync(full, 'utf8') })
+    out.push({ path: rel, content: await readFile(full, 'utf8') })
   }
   return out
 }
@@ -617,17 +903,22 @@ export type LegacySkillImport = {
   input: SkillImportInput | null
 }
 
-export function legacySkillImports(cwd = process.cwd()): LegacySkillImport[] {
+export async function legacySkillImportsAsync(cwd = process.cwd()): Promise<LegacySkillImport[]> {
   const root = skillsDir(cwd)
-  if (!existsSync(root) || !statSync(root).isDirectory()) return []
+  let entries
+  try {
+    entries = await readdir(root, { withFileTypes: true })
+  } catch {
+    return []
+  }
   const out: LegacySkillImport[] = []
-  for (const name of readdirSync(root)) {
-    const folder = join(root, name)
-    if (!statSync(folder).isDirectory()) continue
-    if (existsSync(join(folder, LEGACY_MIGRATED))) continue
-    const files = walkImportFiles(folder)
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    const folder = join(root, entry.name)
+    if (await pathExistsAsync(join(folder, LEGACY_MIGRATED))) continue
+    const files = await walkImportFilesAsync(folder)
     if (!files.some((file) => /(^|\/)skill\.md$/i.test(file.path))) continue
-    const packed = packSkillImport(files)
+    const packed = await packSkillImportAsync(files)
     const description = String(packed.parsed.meta.description || '').trim()
     const notes = packed.notes.trim()
     // 空占位（只有空白 SKILL.md）不要在每次启动时再灌进技能表。
@@ -638,7 +929,7 @@ export function legacySkillImports(cwd = process.cwd()): LegacySkillImport[] {
     out.push({
       folder,
       input: {
-        id: trySkillId(name) || trySkillId(packed.parsed.meta.name || '') || undefined,
+        id: trySkillId(entry.name) || trySkillId(packed.parsed.meta.name || '') || undefined,
         files,
         draft: false,
       },

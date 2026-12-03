@@ -1,0 +1,315 @@
+import type { Context } from 'cordis'
+import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { getRealtimePort } from '@biu/host-plugin-loader/ports'
+import { emitTenantRevoked } from '@biu/host-plugin-loader/tenant-state'
+import type { RouteContext } from '@biu/types/http'
+import { CollabError } from './store.ts'
+import type { AccountService } from './account-service.ts'
+import { authRateLimitMax, clientIp, SlidingWindowLimiter } from './rate-limit.ts'
+import { decodeBase64AvatarDataUrl } from './avatar-url.ts'
+import { bearer, fail } from './route-helpers.ts'
+import { rememberLogin, type AccountRouteKit } from './route-kit.ts'
+
+export function registerAuthRoutes(ctx: Context, account: AccountService, kit: AccountRouteKit) {
+  const { actor, handledRoute, authedRoute } = kit
+
+  // 云端模式不加载 @biu/host-account/desktop-cloud-link，仅保留只读探测端点告知前端无需云端桥接。
+  if (!getRuntimePolicy().allowCloudLinking) {
+    ctx.http.route(
+      'GET',
+      '/api/account/cloud/endpoint',
+      (route) => {
+        const requested = String(route.query.get('workspaceId') ?? '').trim()
+        route.send(200, { mode: 'local', workspaceId: requested || account.store.activeWorkspaceId() || '' })
+      },
+      { scope: 'host' },
+    )
+    handledRoute('GET', '/api/account/cloud', (route) => {
+      route.send(200, { available: false, connected: false, configuredOrigin: '' })
+    })
+  }
+
+  handledRoute('GET', '/api/account/active', async (route) => {
+    actor(route)
+    const workspaceId = account.store.activeWorkspaceId()
+    route.send(200, {
+      workspaceId,
+      ...(workspaceId ? { location: account.workspaceLocation(workspaceId) } : {}),
+    })
+  })
+
+  authedRoute('POST', '/api/account/active', async (route, me) => {
+    const body = (await route.json()) as { workspaceId?: string }
+    const workspaceId = account.store.setActive(me.id, String(body.workspaceId ?? ''))
+    route.send(200, { workspaceId, location: account.workspaceLocation(workspaceId) })
+  })
+
+  const authLimiter = new SlidingWindowLimiter()
+  const enforceAuthRateLimit = async (route: RouteContext, action: 'login' | 'register' | 'password') => {
+    const limit = authRateLimitMax()
+    if (limit <= 0) return true
+    const key = `auth:${action}:${clientIp(route.req)}`
+    const realtime = getRealtimePort(ctx)
+    const result = realtime
+      ? await realtime.checkRateLimit(key, { windowMs: 60_000, maxAttempts: limit, now: Date.now() })
+      : authLimiter.check(`${action}:${clientIp(route.req)}`, Date.now(), limit)
+    if (result.allowed) return true
+    route.res.setHeader('retry-after', String(result.retryAfterSec))
+    route.send(429, { error: '操作过于频繁，请稍后再试', retryAfterSec: result.retryAfterSec })
+    return false
+  }
+
+  ctx.http.route('POST', '/api/account/register', async (route) => {
+    if (!(await enforceAuthRateLimit(route, 'register'))) return
+    try {
+      const body = (await route.json()) as { email?: string; password?: string; name?: string }
+      const password = String(body.password ?? '')
+      const email = String(body.email ?? '')
+      const name = String(body.name ?? '')
+      if (!password.trim()) throw new CollabError('密码不能为空', 400)
+      if (!email.trim()) throw new CollabError('邮箱不能为空', 400)
+      const created = await account.store.registerAsync(name, Date.now(), password, email)
+      const workspaceId = account.store.enter(created.id)
+      const session = account.store.openSession(created.id, String(route.req.headers['user-agent'] ?? '浏览器').slice(0, 120))
+      rememberLogin(route, session.token)
+      ctx.http.broadcast('database', { ts: Date.now(), scope: 'records', path: '/workspace-members' }, workspaceId, created.id)
+      route.send(201, {
+        id: created.id,
+        name: created.name,
+        avatar: created.avatar ?? '',
+        createdAt: created.createdAt,
+        token: session.token,
+        workspaceId,
+      })
+    } catch (error) {
+      fail(route, error)
+    }
+  })
+
+  ctx.http.route('POST', '/api/account/login', async (route) => {
+    if (!(await enforceAuthRateLimit(route, 'login'))) return
+    try {
+      const body = (await route.json()) as { email?: string; password?: string }
+      const found = await account.store.loginAsync(
+        String(body.email ?? ''),
+        String(body.password ?? ''),
+        String(route.req.headers['user-agent'] ?? '浏览器'),
+      )
+      const workspaceId = account.store.enter(found.id)
+      rememberLogin(route, found.token)
+      ctx.http.broadcast('database', { ts: Date.now(), scope: 'records', path: '/workspace-members' }, workspaceId, found.id)
+      route.send(200, {
+        id: found.id,
+        name: found.name,
+        avatar: found.avatar ?? '',
+        createdAt: found.createdAt,
+        token: found.token,
+        workspaceId,
+        mustChangePassword: found.mustChangePassword === true,
+      })
+    } catch (error) {
+      fail(route, error)
+    }
+  })
+
+  ctx.http.route('POST', '/api/account/logout', async (route) => {
+    const token = bearer(route)
+    const found = token ? account.store.accountByToken(token) : null
+    account.store.revokeSession(token)
+    if (found) {
+      ctx.http.disconnectRevokedSessions(found.id)
+      emitTenantRevoked(ctx, { accountId: found.id })
+    }
+    route.res.setHeader('set-cookie', [
+      'biu_account=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0',
+      'biu_legacy_account=; Path=/; SameSite=Strict; Max-Age=0',
+    ])
+    route.send(200, { ok: true })
+  })
+
+  authedRoute('POST', '/api/account/password', async (route, me) => {
+    if (!(await enforceAuthRateLimit(route, 'password'))) return
+    const body = (await route.json()) as { currentPassword?: string; nextPassword?: string }
+    const changed = await account.store.changePasswordAsync(
+      me.id,
+      String(body.currentPassword ?? ''),
+      String(body.nextPassword ?? ''),
+      bearer(route),
+    )
+    ctx.http.disconnectRevokedSessions(me.id)
+    emitTenantRevoked(ctx, { accountId: me.id })
+    route.send(200, changed)
+  })
+
+  authedRoute('GET', '/api/account/agents', async (route, me) => {
+    const agents = account.store.listSessions(me.id)
+    route.send(200, { agents, sessions: agents })
+  })
+
+  authedRoute('DELETE', '/api/account/agents/:id', async (route, me) => {
+    const revoked = account.store.revokeSessionById(me.id, String(route.params.id ?? ''))
+    ctx.http.disconnectRevokedSessions(me.id)
+    emitTenantRevoked(ctx, { accountId: me.id })
+    route.send(200, revoked)
+  })
+
+  authedRoute('POST', '/api/account/mcp/credentials', async (route, me) => {
+    const body = (await route.json()) as { workspaceId?: string; allowedTools?: unknown; expiresInHours?: unknown }
+    const workspaceId = String(body.workspaceId ?? '').trim()
+    if (!workspaceId) throw new CollabError('需要空间', 400)
+    const hours = Math.min(24 * 365, Math.max(1, Number(body.expiresInHours ?? 24 * 90)))
+    const allowedTools = Array.isArray(body.allowedTools) ? body.allowedTools.map(String) : []
+    route.send(
+      201,
+      account.store.issueMcpCredential(me.id, workspaceId, {
+        allowedTools,
+        expiresAt: Date.now() + hours * 60 * 60 * 1000,
+      }),
+    )
+  })
+
+  authedRoute('GET', '/api/account/mcp/credentials', async (route, me) => {
+    const workspaceId = String(route.query.get('workspaceId') ?? '').trim()
+    if (!workspaceId) throw new CollabError('需要空间', 400)
+    route.send(200, { credentials: account.store.listMcpCredentials(me.id, workspaceId) })
+  })
+
+  authedRoute('DELETE', '/api/account/mcp/credentials/:id', async (route, me) => {
+    const credentialId = String(route.params.id ?? '')
+    route.send(200, account.store.revokeMcpCredential(me.id, credentialId))
+  })
+
+  authedRoute('GET', '/api/account/mcp/audit', async (route, me) => {
+    const workspaceId = String(route.query.get('workspaceId') ?? '').trim()
+    if (!workspaceId) throw new CollabError('需要空间', 400)
+    const limit = Number(route.query.get('limit') ?? 100)
+    route.send(200, {
+      events: account.store.listMcpAudit(me.id, workspaceId, limit),
+    })
+  })
+
+  // 公开只读头像图片端点：把数据库内联 Base64 头像转为可长期缓存的二进制图片，消除聊天/成员列表 JSON 的重复 Base64 膨胀
+  ctx.http.route(
+    'GET',
+    '/api/account/avatar/:accountId',
+    (route) => {
+      const accountId = String(route.params.accountId ?? '').trim()
+      const workspaceId = String(route.query.get('ws') ?? '').trim()
+      const version = String(route.query.get('v') ?? '').trim()
+      if (!accountId) {
+        route.send(404, { error: 'avatar not found' })
+        return
+      }
+      let rawAvatar = ''
+      if (workspaceId) {
+        rawAvatar = account.store.publicMemberProfile(workspaceId, accountId)?.avatar?.trim() ?? ''
+      }
+      if (!rawAvatar) {
+        rawAvatar = account.store.publicMemberProfile('', accountId)?.avatar?.trim() ?? ''
+      }
+      const decoded = decodeBase64AvatarDataUrl(rawAvatar)
+      if (!decoded) {
+        route.send(404, { error: 'avatar not found' })
+        return
+      }
+      const etag = `"${decoded.hash}"`
+      const cacheControl =
+        version && version === decoded.hash ? 'public, max-age=31536000, immutable' : 'public, max-age=300'
+      if (String(route.req.headers['if-none-match'] ?? '').trim() === etag) {
+        route.res.writeHead(304, { etag, 'cache-control': cacheControl })
+        route.res.end()
+        return
+      }
+      route.res.writeHead(200, {
+        'content-type': decoded.contentType,
+        'content-length': String(decoded.body.length),
+        etag,
+        'cache-control': cacheControl,
+        'x-content-type-options': 'nosniff',
+      })
+      route.res.end(decoded.body)
+    },
+    { scope: 'public' },
+  )
+
+  authedRoute('GET', '/api/account/me', async (route, me) => {
+    let wp: { name: string; fallbackName?: string; avatar: string } | null = null
+    try {
+      wp = account.store.workspaceProfile(me.id)
+    } catch {
+      /* 无活跃空间时回退全局账号 */
+    }
+    route.send(200, {
+      ...me,
+      name: wp ? (wp.name || wp.fallbackName || me.name) : me.name,
+      avatar: wp ? wp.avatar : me.avatar,
+      online: getRuntimePolicy().hostMode === 'cloud',
+      isSuperAdmin: account.store.isSuperAdmin(me.id),
+    })
+  })
+
+  authedRoute('POST', '/api/account/profile', async (route, me) => {
+    const body = (await route.json()) as { name?: unknown; avatar?: unknown }
+    const updated = account.store.saveAccountProfile(me.id, {
+      ...(typeof body.name === 'string' ? { name: body.name } : {}),
+      ...(typeof body.avatar === 'string' ? { avatar: body.avatar } : {}),
+    })
+    route.send(200, {
+      ...updated,
+      online: getRuntimePolicy().hostMode === 'cloud',
+      isSuperAdmin: account.store.isSuperAdmin(me.id),
+    })
+  })
+
+  authedRoute('GET', '/api/account/workspace-profile', async (route, me) => {
+    route.send(200, account.store.workspaceProfile(me.id))
+  })
+
+  authedRoute('POST', '/api/account/workspace-profile', async (route, me) => {
+    const body = (await route.json()) as { name?: unknown; avatar?: unknown }
+    const saved = account.store.saveWorkspaceProfile(me.id, {
+      ...(typeof body.name === 'string' ? { name: body.name } : {}),
+      ...(typeof body.avatar === 'string' ? { avatar: body.avatar } : {}),
+    })
+    ctx.http.broadcast('database', { ts: Date.now(), scope: 'records', path: '/workspace-members' }, saved.workspaceId)
+    route.send(200, saved)
+  })
+
+  authedRoute('GET', '/api/account/starred', async (route, me) => {
+    const prefs = account.store.workspacePrefs(me.id)
+    route.send(200, {
+      workspaceId: prefs.workspaceId,
+      starredViews: prefs.starredViews,
+      starredRecords: prefs.starredRecords,
+      pinnedAgents: prefs.pinnedAgents,
+      viewOrder: prefs.viewOrder,
+    })
+  })
+
+  authedRoute('POST', '/api/account/starred', async (route, me) => {
+    const body = (await route.json()) as {
+      starredViews?: unknown
+      starredRecords?: unknown
+      pinnedAgents?: unknown
+      viewOrder?: unknown
+    }
+    const saved = account.store.saveWorkspacePrefs(me.id, body)
+    route.send(200, {
+      workspaceId: saved.workspaceId,
+      starredViews: saved.starredViews,
+      starredRecords: saved.starredRecords,
+      pinnedAgents: saved.pinnedAgents,
+      viewOrder: saved.viewOrder,
+    })
+  })
+
+  authedRoute('POST', '/api/agents/:id/pin', async (route, me) => {
+    const body = (await route.json()) as { pinned?: unknown }
+    const saved = account.store.setAgentPinned(me.id, String(route.params.id ?? ''), Boolean(body.pinned))
+    route.send(200, {
+      id: String(route.params.id ?? ''),
+      pinned: saved.pinnedAgents.includes(String(route.params.id ?? '')),
+      pinnedAgents: saved.pinnedAgents,
+    })
+  })
+}

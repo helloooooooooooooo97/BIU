@@ -168,10 +168,10 @@ describe('channelsCollection (/channels)', () => {
       const attachmentAction = collection.actions?.find((a) => a.id === 'attachment')
       assert.ok(attachmentAction && 'run' in attachmentAction && attachmentAction.run)
       const tinyPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d])
-      const imgAtt = asUser(bob.id, () =>
+      const imgAtt = await asUser(bob.id, () =>
         service.saveUpload(created.channel.id, { name: 'screenshot.png', mime: 'image/png', data: tinyPng }),
       )
-      const txtAtt = asUser(bob.id, () =>
+      const txtAtt = await asUser(bob.id, () =>
         service.saveUpload(created.channel.id, {
           name: 'error.log',
           mime: 'text/plain',

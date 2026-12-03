@@ -1,0 +1,425 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Context } from 'cordis'
+import { HUB_CHANGE, type Method, type RouteContext, type RouteHandler, type RouteOptions, type RouteScope } from '@biu/types/http'
+import { currentPluginId, runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
+import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { getAccountPort, getBlobPort } from '@biu/host-plugin-loader/ports'
+import { isShareApiPath, isSharePublicPath } from './share-gate.ts'
+import { isAssetTicketEligiblePath, verifyAssetTicket } from './asset-ticket.ts'
+import { resolveCorsOrigin } from './ws-ticket.ts'
+import {
+  COMPRESS_MIN_BYTES,
+  decompressHttpBody,
+  encodeHttpPayloadAsync,
+  matchesIfNoneMatch,
+  mergeVaryHeader,
+} from './compress.ts'
+import { proxyShareUi, serveStatic } from './http-static.ts'
+
+export interface Route {
+  method: Method
+  pattern: string
+  keys: string[]
+  regexp: RegExp
+  handler: RouteHandler
+  pluginId?: string
+  scope?: RouteScope
+}
+
+function compile(pattern: string) {
+  const keys: string[] = []
+  const regexp = new RegExp(
+    '^' +
+    pattern.replace(/:([A-Za-z0-9_]+)/g, (_, key) => {
+      keys.push(key)
+      return '([^/]+)'
+    }) +
+    '$',
+  )
+  return { keys, regexp }
+}
+
+const DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024
+const UPLOAD_MAX_BODY_BYTES = 50 * 1024 * 1024
+
+export class PayloadTooLargeError extends Error {
+  readonly status = 413
+  constructor(public readonly maxBytes: number) {
+    super(`payload exceeds limit of ${maxBytes} bytes`)
+    this.name = 'PayloadTooLargeError'
+  }
+}
+
+export function maxBodyBytesForPath(pathname: string): number {
+  const configured = Number(process.env.BIU_HTTP_MAX_BODY_BYTES)
+  if (Number.isInteger(configured) && configured > 0) return configured
+  if (/\/(artifacts|assets|files|uploads?(?:-[a-z0-9]+)?|import)(\/|$)/.test(pathname)) return UPLOAD_MAX_BODY_BYTES
+  return DEFAULT_MAX_BODY_BYTES
+}
+
+export function readBody(req: IncomingMessage, maxBytes = DEFAULT_MAX_BODY_BYTES): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let total = 0
+    let exceeded = false
+    req.on('data', (chunk) => {
+      if (exceeded) return
+      const buf = Buffer.from(chunk)
+      total += buf.length
+      if (maxBytes > 0 && total > maxBytes) {
+        exceeded = true
+        chunks.length = 0
+        req.resume()
+        reject(new PayloadTooLargeError(maxBytes))
+        return
+      }
+      chunks.push(buf)
+    })
+    req.on('end', () => {
+      if (exceeded) return
+      const raw = Buffer.concat(chunks)
+      const ce = req.headers?.['content-encoding']
+      if (!ce) {
+        resolve(raw)
+        return
+      }
+      decompressHttpBody(raw, ce, maxBytes).then(resolve, (err: NodeJS.ErrnoException) => {
+        if (err?.code === 'ERR_BUFFER_TOO_LARGE') {
+          reject(new PayloadTooLargeError(maxBytes))
+          return
+        }
+        reject(err)
+      })
+    })
+    req.on('error', (err) => {
+      if (!exceeded) reject(err)
+    })
+  })
+}
+
+function parseJson(raw: Buffer): unknown {
+  if (!raw.length) return null
+  try {
+    return JSON.parse(raw.toString('utf8'))
+  } catch {
+    throw new Error('invalid json')
+  }
+}
+
+/** 旧路径：/api/sessions 与 /api/account/sessions → /agents。 */
+export function rewriteLegacyAgentApi(pathname: string) {
+  const accountLegacy = '/api/account/' + 'sessions'
+  if (pathname === accountLegacy || pathname.startsWith(accountLegacy + '/')) {
+    return '/api/account/agents' + pathname.slice(accountLegacy.length)
+  }
+  const legacy = '/api/' + 'sessions'
+  if (pathname === legacy || pathname.startsWith(legacy + '/')) {
+    return '/api/agents' + pathname.slice(legacy.length)
+  }
+  return pathname
+}
+
+export function extractRequestTokens(req: IncomingMessage) {
+  const authHeader = String(req.headers.authorization ?? '')
+  const bearerToken = /^Bearer\s+(\S+)$/i.exec(authHeader)?.[1] ?? ''
+  const parts = String(req.headers.cookie ?? '')
+    .split(';')
+    .map((part) => part.trim())
+  const encoded = parts.find((part) => part.startsWith('biu_account='))
+  const legacyEncoded = parts.find((part) => part.startsWith('biu_legacy_account='))
+  const accountToken = encoded ? decodeURIComponent(encoded.slice('biu_account='.length)) : ''
+  const legacyToken = legacyEncoded ? decodeURIComponent(legacyEncoded.slice('biu_legacy_account='.length)) : ''
+  const cookieToken = accountToken || legacyToken
+  const token = bearerToken || cookieToken
+  return { bearerToken, accountToken, legacyToken, cookieToken, token }
+}
+
+function buildCorsHeaders(origin: string | undefined): Record<string, string> {
+  const cors = resolveCorsOrigin(origin)
+  return {
+    ...(cors.allowOrigin ? { 'Access-Control-Allow-Origin': cors.allowOrigin } : {}),
+    ...(cors.varyOrigin ? { Vary: 'Origin' } : {}),
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers':
+      'Content-Type, Content-Encoding, Authorization, X-Biu-Workspace-Id, X-Biu-Resource-Path, X-Share-Password, If-Match, If-None-Match, Range, mcp-session-id, mcp-protocol-version, Last-Event-ID',
+    'Access-Control-Expose-Headers':
+      'ETag, Content-Disposition, Last-Modified, Accept-Ranges, Content-Range, mcp-session-id, mcp-protocol-version',
+    'Access-Control-Max-Age': '86400',
+  }
+}
+
+function isPublicApiRoute(match: Route, method: Method, pathname: string) {
+  return (
+    match.scope === 'public' ||
+    pathname === '/api/runtime' ||
+    pathname.startsWith('/api/account/') ||
+    pathname.startsWith('/api/share/') ||
+    pathname.startsWith('/api/webhooks/') ||
+    pathname === '/api/mcp' ||
+    pathname.startsWith('/api/mcp/') ||
+    (method === 'GET' && pathname.startsWith('/api/plugin-store/files/'))
+  )
+}
+
+function isAccountControlRoute(pathname: string) {
+  return (
+    pathname === '/api/runtime' ||
+    pathname === '/api/account/me' ||
+    pathname === '/api/account/active' ||
+    pathname === '/api/account/workspaces' ||
+    pathname === '/api/account/logout' ||
+    pathname === '/api/account/cloud' ||
+    pathname === '/api/account/cloud/endpoint' ||
+    pathname.startsWith('/api/account/invites/')
+  )
+}
+
+export class HttpRouter {
+  private routes: Route[] = []
+
+  addRoute(ctx: Context, method: Method, pattern: string, handler: RouteHandler, options?: RouteOptions) {
+    const pluginId = currentPluginId()
+    const scope = options?.scope
+    return ctx.effect(() => {
+      const { keys, regexp } = compile(pattern)
+      const item: Route = {
+        method,
+        pattern,
+        keys,
+        regexp,
+        handler,
+        ...(pluginId ? { pluginId } : {}),
+        ...(scope ? { scope } : {}),
+      }
+      this.routes.push(item)
+      ctx.emit(HUB_CHANGE)
+      return () => {
+        const i = this.routes.indexOf(item)
+        if (i >= 0) this.routes.splice(i, 1)
+        ctx.emit(HUB_CHANGE)
+      }
+    }, `http.route ${method} ${pattern}`)
+  }
+
+  listRoutes() {
+    return this.routes.map(({ method, pattern }) => ({ method, pattern }))
+  }
+
+  match(method: Method, pathname: string, shareOnly: boolean): Route | undefined {
+    // 静态段优先于 :param，避免 `/api/approvals/mode` 被 `/api/approvals/:id` 吃掉
+    return this.routes
+      .filter((route) => route.method === method && route.regexp.test(pathname))
+      .filter((route) => !shareOnly || isShareApiPath(pathname))
+      .sort((a, b) => a.keys.length - b.keys.length || b.pattern.length - a.pattern.length)[0]
+  }
+
+  async dispatch(ctx: Context, req: IncomingMessage, res: ServerResponse, shareOnly: boolean, publicDir: string) {
+    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`)
+    url.pathname = rewriteLegacyAgentApi(url.pathname)
+    const method = (req.method ?? 'GET').toUpperCase() as Method
+    const corsHeaders = buildCorsHeaders(req.headers.origin)
+
+    // CORS 预检：跨内网机器的浏览器请求，先给 OPTIONS 放行
+    if ((req.method ?? '').toUpperCase() === 'OPTIONS') {
+      if (shareOnly && !isSharePublicPath(url.pathname)) {
+        res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', ...corsHeaders })
+        res.end(JSON.stringify({ error: 'share-only listener' }))
+        return
+      }
+      res.writeHead(204, corsHeaders)
+      res.end()
+      return
+    }
+    if (shareOnly && !isSharePublicPath(url.pathname)) {
+      res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', ...corsHeaders })
+      res.end(JSON.stringify({ error: 'share-only listener — workstation stays on localhost' }))
+      return
+    }
+
+    const match = this.match(method, url.pathname, shareOnly)
+    if (match) {
+      await this.dispatchMatchedRoute(ctx, req, res, url, method, match, corsHeaders)
+      return
+    }
+
+    if (method === 'GET') {
+      if (shareOnly && isShareApiPath(url.pathname)) {
+        res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', ...corsHeaders })
+        res.end(JSON.stringify({ error: 'not found' }))
+        return
+      }
+      // 未匹配的 /api/* 绝不能走 proxyShareUi（dev 模式下会反打回 Vite，再被 Vite 代理回 host 形成死循环直到连接池耗尽）
+      if (url.pathname.startsWith('/api/')) {
+        res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', ...corsHeaders })
+        res.end(JSON.stringify({ error: 'not found — 对应插件可能已卸载' }))
+        return
+      }
+      const proxied = await proxyShareUi(url.pathname, res)
+      if (proxied) return
+      await serveStatic(publicDir, req, url.pathname, res, shareOnly)
+      return
+    }
+
+    res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', ...corsHeaders })
+    res.end(JSON.stringify({ error: 'not found' }))
+  }
+
+  private async dispatchMatchedRoute(
+    ctx: Context,
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    method: Method,
+    match: Route,
+    corsHeaders: Record<string, string>,
+  ) {
+    const result = url.pathname.match(match.regexp)
+    const params: Record<string, string> = {}
+    match.keys.forEach((key, i) => {
+      params[key] = decodeURIComponent(result?.[i + 1] ?? '')
+    })
+    let rawBody: Promise<Buffer> | null = null
+    const maxBytes = maxBodyBytesForPath(url.pathname)
+    const body = () => {
+      if (!rawBody) rawBody = readBody(req, maxBytes)
+      return rawBody
+    }
+    let pendingSend: Promise<void> | null = null
+    const context: RouteContext = {
+      req,
+      res,
+      params,
+      query: url.searchParams,
+      json: async <T = unknown>() => parseJson(await body()) as T,
+      bytes: () => body(),
+      send: (status, payload) => {
+        const existingEtag = res.getHeader('etag')
+        if (
+          method === 'GET' &&
+          status === 200 &&
+          existingEtag &&
+          matchesIfNoneMatch(req.headers['if-none-match'], String(existingEtag))
+        ) {
+          res.writeHead(304, { ...corsHeaders })
+          res.end()
+          return
+        }
+        let jsonText: string
+        try {
+          jsonText = JSON.stringify(payload) ?? 'null'
+        } catch (error) {
+          jsonText = JSON.stringify({ error: String(error) })
+        }
+        const rawBuf = Buffer.from(jsonText, 'utf8')
+        const contentType = 'application/json; charset=utf-8'
+        const writeNow = (outBuf: Buffer, encoding: string | null) => {
+          if (res.writableEnded || res.destroyed) return
+          const headers: Record<string, string> = {
+            'content-type': contentType,
+            ...corsHeaders,
+            'content-length': String(outBuf.length),
+          }
+          if (encoding) {
+            headers['content-encoding'] = encoding
+            headers.Vary = mergeVaryHeader(headers.Vary, 'Accept-Encoding')
+          }
+          res.writeHead(status, headers)
+          res.end(outBuf)
+        }
+        if (rawBuf.length < COMPRESS_MIN_BYTES || !req.headers['accept-encoding']) {
+          writeNow(rawBuf, null)
+          return
+        }
+        pendingSend = encodeHttpPayloadAsync(rawBuf, contentType, req.headers['accept-encoding'])
+          .then(({ body: outBuf, encoding }) => writeNow(outBuf, encoding))
+          .catch(() => writeNow(rawBuf, null))
+      },
+    }
+
+    const started = Date.now()
+    try {
+      const { accountToken, legacyToken, token } = extractRequestTokens(req)
+      let accountId = ''
+      let ticketWorkspace = ''
+      const accountStore = getAccountPort(ctx)?.store
+      if (token) {
+        try {
+          accountId = accountStore?.accountByToken?.(token)?.id ?? ''
+        } catch {
+          accountId = ''
+        }
+      }
+      if (!accountId && isAssetTicketEligiblePath(method, url.pathname)) {
+        const blob = getBlobPort(ctx)
+        const verified = blob ? blob.verifyAssetTicket(url.searchParams) : verifyAssetTicket(url.searchParams)
+        if (verified) {
+          accountId = verified.accountId
+          ticketWorkspace = verified.workspaceId
+        }
+      }
+      if (accountId && legacyToken && !accountToken) {
+        res.setHeader('set-cookie', [
+          `biu_account=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict`,
+          'biu_legacy_account=; Path=/; SameSite=Strict; Max-Age=0',
+        ])
+      }
+      const hasAccountSystem = Boolean(accountStore?.accountByToken)
+      const publicApi = isPublicApiRoute(match, method, url.pathname)
+      if (hasAccountSystem && url.pathname.startsWith('/api/') && !publicApi && !accountId) {
+        context.send(401, { error: '需要登录' })
+        return
+      }
+      const headerWorkspace = ticketWorkspace || String(req.headers['x-biu-workspace-id'] ?? '').trim()
+      const requestedWorkspace = await runWithAccount(accountId, async () => {
+        if (headerWorkspace) return headerWorkspace
+        if (!accountId) return ''
+        return String(accountStore?.activeWorkspaceId?.() ?? '').trim()
+      })
+      if (
+        hasAccountSystem &&
+        accountId &&
+        url.pathname.startsWith('/api/') &&
+        !publicApi &&
+        !requestedWorkspace
+      ) {
+        context.send(400, { error: '需要空间' })
+        return
+      }
+      if (accountId && token) ctx.emit('account/request', { accountId, token })
+      let effectiveWorkspace = requestedWorkspace
+      if (
+        accountId &&
+        effectiveWorkspace &&
+        accountStore?.isMember &&
+        !accountStore.isMember(accountId, effectiveWorkspace)
+      ) {
+        if (!isAccountControlRoute(url.pathname)) {
+          context.send(403, { error: '不在这个空间' })
+          return
+        }
+        effectiveWorkspace = ''
+      }
+      if (getRuntimePolicy().authzMode === 'rbac' && match.pluginId && match.scope !== 'public') {
+        const allowed = accountStore?.canAccessPlugin?.(accountId, effectiveWorkspace, match.pluginId)
+        if (!allowed) {
+          context.send(404, { error: 'not found' })
+          return
+        }
+      }
+      await runWithAccount(accountId, () => runWithRequestWorkspace(effectiveWorkspace, () => match.handler(context)))
+      if (pendingSend) await pendingSend
+    } catch (error) {
+      if (error instanceof PayloadTooLargeError) {
+        if (!pendingSend && !res.headersSent) context.send(413, { error: error.message, maxBytes: error.maxBytes })
+      } else {
+        ctx.logger('http').error(error)
+        if (!pendingSend && !res.headersSent) context.send(500, { error: String(error) })
+      }
+      if (pendingSend) await pendingSend
+    }
+    const ms = Date.now() - started
+    if (ms >= 8 || url.pathname.startsWith('/api/db')) {
+      ctx.logger('http').info(`${method} ${url.pathname}${url.search} ${ms}ms`)
+    }
+  }
+}

@@ -292,9 +292,9 @@ test('legacy empty placeholder directories are not imported on boot', async () =
   writeFileSync(join(empty, 'SKILL.md'), '---\nname: 新技能\ndescription: ""\n---\n\n')
 
   const { ctx } = await boot()
-  await new Promise((resolve) => setTimeout(resolve, 10))
+  await new Promise((resolve) => setTimeout(resolve, 25))
   assert.equal(new SkillsStore().list().length, 0)
-  assert.equal(ctx.skills.migrateLegacyDirectories(), 0)
+  assert.equal(await ctx.skills.migrateLegacyDirectories(), 0)
   assert.equal(new SkillsStore().list().length, 0)
 })
 
@@ -308,7 +308,7 @@ test('startup migrates legacy .biu/skills directories once', async () => {
   writeFileSync(join(legacy, 'cap/one.md'), '能力正文')
 
   const first = await boot()
-  await new Promise((resolve) => setTimeout(resolve, 10))
+  await new Promise((resolve) => setTimeout(resolve, 50))
   const record = new SkillsStore().get('abc')
   assert.ok(record)
   assert.match(record.notes, /读取能力/)
@@ -317,12 +317,12 @@ test('startup migrates legacy .biu/skills directories once', async () => {
   assert.deepEqual(store.listFiles('abc'), ['cap/one.md'])
   assert.match(store.readFile('abc', 'cap/one.md').text, /能力正文/)
 
-  assert.equal(first.ctx.skills.migrateLegacyDirectories(), 0)
+  assert.equal(await first.ctx.skills.migrateLegacyDirectories(), 0)
 })
 
 test('legacy skill directories are migrated, and skill HTTP routes are exposed', async () => {
   const { ctx, http } = await boot()
-  await new Promise((resolve) => setTimeout(resolve, 10))
+  await new Promise((resolve) => setTimeout(resolve, 25))
   assert.deepEqual([...http.routes.keys()], ['POST /api/skills/import', 'GET /api/skills/file'])
 
   const legacy = join(process.env.BIU_SKILLS_DIR!, 'late-skill')
@@ -332,7 +332,7 @@ test('legacy skill directories are migrated, and skill HTTP routes are exposed',
     '---\nname: Late Skill\ndescription: 运行期间新增\n---\n\n新增正文',
   )
 
-  assert.equal(ctx.skills.migrateLegacyDirectories(), 1)
+  assert.equal(await ctx.skills.migrateLegacyDirectories(), 1)
   assert.equal(new SkillsStore().get('late-skill')?.name, 'Late Skill')
 })
 

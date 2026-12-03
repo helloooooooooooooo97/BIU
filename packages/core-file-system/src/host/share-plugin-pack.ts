@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { access, readdir, readFile, stat } from 'node:fs/promises'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { access, readdir, readFile } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import { isSharePluginId } from '../share-resources.ts'
 import { zipByteFiles } from '../shared/zip.ts'
@@ -32,7 +32,6 @@ function readVersionIndex(versionsDir: string, id: string): {
 } | null {
   const indexFile = resolve(join(versionsDir, id, 'index.json'))
   if (!indexFile.startsWith(versionsDir + sep) && indexFile !== versionsDir) return null
-  if (!existsSync(indexFile)) return null
   try {
     return JSON.parse(readFileSync(indexFile, 'utf8')) as {
       takedown?: { active?: boolean }
@@ -77,17 +76,16 @@ function walkFiles(
   out: Array<{ name: string; data: Uint8Array }>,
   includeHost: boolean,
 ) {
-  for (const name of readdirSync(dir)) {
-    if (SKIP.has(name)) continue
-    const full = join(dir, name)
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (SKIP.has(entry.name)) continue
+    const full = join(dir, entry.name)
     const rel = relative(root, full).split(sep).join('/')
     if (!rel || rel.startsWith('..')) continue
     const lower = rel.toLowerCase()
     if (!includeHost && (lower === 'host' || lower.startsWith('host/') || lower === 'host.js')) {
       continue
     }
-    const st = statSync(full)
-    if (st.isDirectory()) {
+    if (entry.isDirectory()) {
       walkFiles(root, full, out, includeHost)
       continue
     }
@@ -109,8 +107,11 @@ export function readSharePluginWebJs(cwd: string, id: string, opts?: SharePlugin
   }
   for (const { root, file } of candidates) {
     if (!file.startsWith(root + sep) && file !== root) continue
-    if (!existsSync(file)) continue
-    return readFileSync(file, 'utf8')
+    try {
+      return readFileSync(file, 'utf8')
+    } catch {
+      continue
+    }
   }
   return null
 }
@@ -132,18 +133,17 @@ async function walkFilesAsync(
   out: Array<{ name: string; data: Uint8Array }>,
   includeHost: boolean,
 ) {
-  const entries = await readdir(dir)
-  for (const name of entries) {
-    if (SKIP.has(name)) continue
-    const full = join(dir, name)
+  const entries = await readdir(dir, { withFileTypes: true })
+  for (const entry of entries) {
+    if (SKIP.has(entry.name)) continue
+    const full = join(dir, entry.name)
     const rel = relative(root, full).split(sep).join('/')
     if (!rel || rel.startsWith('..')) continue
     const lower = rel.toLowerCase()
     if (!includeHost && (lower === 'host' || lower.startsWith('host/') || lower === 'host.js')) {
       continue
     }
-    const st = await stat(full)
-    if (st.isDirectory()) {
+    if (entry.isDirectory()) {
       await walkFilesAsync(root, full, out, includeHost)
       continue
     }
