@@ -56,6 +56,7 @@ function createPagesCollection() {
         fields: {
           ...REQUIRED_RECORD_FIELDS,
           title: { type: 'string' as const, label: '标题', writable: true },
+          parentId: { type: 'string' as const, label: '父页面', writable: true },
         },
       },
       records: { create: true, update: true, delete: true },
@@ -352,10 +353,16 @@ test('1. Pack & Sandbox Mount + 5 Native Super-Tags Bootstrap', async () => {
       assert.ok(scopedIds.has(tagId), `expected workspace scope for tag ${tagId}`)
     }
 
-    // Inspect /tags records and assert native ref / multi-ref / person field specs
+    // Inspect /tags records and assert the 5 new super-tag titles (产品/设计/开发/测试/项目) + native field specs
     const tagList = await env.db.list('/tags', undefined, { limit: 50, offset: 0 })
     const byId = new Map((tagList.items ?? []).map((t) => [String(t.id), t]))
     assert.equal(byId.size, 5)
+
+    assert.equal(byId.get(CIV_TAG_IDS.domain)?.title, '产品')
+    assert.equal(byId.get(CIV_TAG_IDS.incident)?.title, '设计')
+    assert.equal(byId.get(CIV_TAG_IDS.work_item)?.title, '开发')
+    assert.equal(byId.get(CIV_TAG_IDS.quality_gate)?.title, '测试')
+    assert.equal(byId.get(CIV_TAG_IDS.milestone)?.title, '项目')
 
     const fieldsOf = (id: string) => {
       const raw = (byId.get(id) as Record<string, unknown> | undefined)?.fields
@@ -364,21 +371,48 @@ test('1. Pack & Sandbox Mount + 5 Native Super-Tags Bootstrap', async () => {
       return []
     }
 
-    const domainFields = fieldsOf(CIV_TAG_IDS.domain)
-    assert.ok(domainFields.some((f) => f.key === '负责人' && f.type === 'person'))
+    // All 5 super-tags share common fields: 状态 / 优先级 / 负责小人 / 关联会话 / 地块颜色 / 前置依赖 / 建筑样式
+    for (const tagId of Object.values(CIV_TAG_IDS)) {
+      const fields = fieldsOf(tagId)
+      assert.ok(fields.some((f) => f.key === '状态' && f.type === 'select'), `${tagId} missing 状态`)
+      assert.ok(fields.some((f) => f.key === '优先级' && f.type === 'select'), `${tagId} missing 优先级`)
+      assert.ok(fields.some((f) => f.key === '负责小人' && f.type === 'person'), `${tagId} missing 负责小人`)
+      assert.ok(fields.some((f) => f.key === '关联会话' && f.type === 'string'), `${tagId} missing 关联会话`)
+      assert.ok(fields.some((f) => f.key === '地块颜色' && f.type === 'select'), `${tagId} missing 地块颜色`)
+      assert.ok(fields.some((f) => f.key === '前置依赖' && f.type === 'multi-ref'), `${tagId} missing 前置依赖`)
+      assert.ok(fields.some((f) => f.key === '建筑样式' && f.type === 'select'), `${tagId} missing 建筑样式`)
+    }
 
-    const workFields = fieldsOf(CIV_TAG_IDS.work_item)
-    assert.ok(workFields.some((f) => f.key === '所属模块' && f.type === 'ref'))
-    assert.ok(workFields.some((f) => f.key === '关联里程碑' && f.type === 'ref'))
-    assert.ok(workFields.some((f) => f.key === '前置阻塞' && f.type === 'multi-ref'))
-    assert.ok(workFields.some((f) => f.key === '验收门禁' && f.type === 'multi-ref'))
-    assert.ok(workFields.some((f) => f.key === '负责单位' && f.type === 'person'))
-    assert.ok(workFields.some((f) => f.key === '建筑样式' && f.type === 'select'))
-    assert.ok(workFields.some((f) => f.key === '地块颜色' && f.type === 'select'))
+    const productFields = fieldsOf(CIV_TAG_IDS.domain)
+    assert.ok(productFields.some((f) => f.key === '交付类型' && f.type === 'select'))
+    assert.ok(productFields.some((f) => f.key === '所属项目' && f.type === 'ref'))
 
-    // Simulate legacy tag missing new fields & with outdated enum -> GET state?bootstrap=1 must auto-upgrade it!
+    const designFields = fieldsOf(CIV_TAG_IDS.incident)
+    assert.ok(designFields.some((f) => f.key === '设计类型' && f.type === 'select'))
+    assert.ok(designFields.some((f) => f.key === '评审状态' && f.type === 'select'))
+    assert.ok(designFields.some((f) => f.key === '关联产品' && f.type === 'ref'))
+
+    const devFields = fieldsOf(CIV_TAG_IDS.work_item)
+    assert.ok(devFields.some((f) => f.key === '任务类型' && f.type === 'select'))
+    assert.ok(devFields.some((f) => f.key === '代码目录' && f.type === 'string'))
+    assert.ok(devFields.some((f) => f.key === 'PR链接' && f.type === 'url'))
+    assert.ok(devFields.some((f) => f.key === '关联上游' && f.type === 'multi-ref'))
+
+    const qaFields = fieldsOf(CIV_TAG_IDS.quality_gate)
+    assert.ok(qaFields.some((f) => f.key === '校验命令' && f.type === 'string'))
+    assert.ok(qaFields.some((f) => f.key === '指标阈值' && f.type === 'number'))
+    assert.ok(qaFields.some((f) => f.key === '最新结果' && f.type === 'select'))
+    assert.ok(qaFields.some((f) => f.key === '验证对象' && f.type === 'multi-ref'))
+
+    const projectFields = fieldsOf(CIV_TAG_IDS.milestone)
+    assert.ok(projectFields.some((f) => f.key === '记录类型' && f.type === 'select'))
+    assert.ok(projectFields.some((f) => f.key === '目标日期' && f.type === 'datetime'))
+    assert.ok(projectFields.some((f) => f.key === '完成进度' && f.type === 'number'))
+    assert.ok(projectFields.some((f) => f.key === '统筹范围' && f.type === 'multi-ref'))
+
+    // Simulate legacy tag missing new fields -> GET state?bootstrap=1 must auto-upgrade it!
     await env.db.update(`/tags/${CIV_TAG_IDS.work_item}`, {
-      fields: workFields.filter((f) => f.key !== '建筑样式' && f.key !== '地块颜色'),
+      fields: devFields.filter((f) => f.key !== '建筑样式' && f.key !== '地块颜色'),
     })
     await callRoute(env.routes, 'GET /api/code-civ/state', {
       query: 'bootstrap=1',
@@ -391,14 +425,6 @@ test('1. Pack & Sandbox Mount + 5 Native Super-Tags Bootstrap', async () => {
       : (JSON.parse(String(upgradedWorkRow?.fields ?? '[]')) as Array<{ key: string; type: string }>)
     assert.ok(upgradedWorkFields.some((f) => f.key === '建筑样式' && f.type === 'select'))
     assert.ok(upgradedWorkFields.some((f) => f.key === '地块颜色' && f.type === 'select'))
-
-    const incidentFields = fieldsOf(CIV_TAG_IDS.incident)
-    assert.ok(incidentFields.some((f) => f.key === '触发来源' && f.type === 'ref'))
-    assert.ok(incidentFields.some((f) => f.key === '阻塞目标' && f.type === 'multi-ref'))
-    assert.ok(incidentFields.some((f) => f.key === '负责单位' && f.type === 'person'))
-
-    const gateFields = fieldsOf(CIV_TAG_IDS.quality_gate)
-    assert.ok(gateFields.some((f) => f.key === '所属模块' && f.type === 'ref'))
 
     // Verify /settings persistence record created cleanly for ws-boot without duplicates on update
     assert.ok(env.settings.rows.has('code-civ.state.ws-boot'))
@@ -428,45 +454,30 @@ test('2. R&D Knowledge Graph Compilation, ref/multi-ref Edges & Blocking Propaga
     const wsId = 'ws-graph'
     await callRoute(env.routes, 'GET /api/code-civ/state', { query: 'bootstrap=1', workspaceId: wsId })
 
-    // Create 1 #模块
+    // Create 1 #产品 (domain)
     const domRes = await callRoute(env.routes, 'POST /api/code-civ/nodes', {
       workspaceId: wsId,
       body: {
         kind: 'domain',
         title: '核心引擎',
-        values: { 代码目录: 'packages/core-engine', 城区色系: '钴蓝' },
+        values: { 状态: '进行中', 交付类型: 'PRD', 目标用户: '研发团队' },
       },
     })
     assert.equal(domRes.status, 200)
     const domRecordId = String(domRes.body.recordId)
     const domNodeId = String(domRes.body.nodeId)
 
-    // Create 1 #里程碑
-    const msRes = await callRoute(env.routes, 'POST /api/code-civ/nodes', {
-      workspaceId: wsId,
-      body: {
-        kind: 'milestone',
-        title: 'v1.0 内核里程碑',
-        values: { 状态: '进行中', 奇观形态: '尖碑' },
-      },
-    })
-    assert.equal(msRes.status, 200)
-    const msRecordId = String(msRes.body.recordId)
-    const msNodeId = String(msRes.body.nodeId)
-
-    // Create 1 #门禁
+    // Create 1 #测试 (quality_gate)
     const gateRes = await callRoute(env.routes, 'POST /api/code-civ/nodes', {
       workspaceId: wsId,
       body: {
         kind: 'quality_gate',
         title: '核心单测门禁',
         values: {
-          所属模块: domRecordId,
-          指标名: '耗时(ms)',
-          执行命令: `node -e "console.log('CIV_METRIC=50')"`,
-          阈值: 200,
-          最新值: 50,
-          是否达标: true,
+          状态: '已完成',
+          校验命令: `node -e "console.log('CIV_METRIC=50')"`,
+          指标阈值: 200,
+          最新结果: '通过',
         },
       },
     })
@@ -474,23 +485,39 @@ test('2. R&D Knowledge Graph Compilation, ref/multi-ref Edges & Blocking Propaga
     const gateRecordId = String(gateRes.body.recordId)
     const gateNodeId = String(gateRes.body.nodeId)
 
-    // Create 2 #需求 (work1 = done, work2 = active)
+    // Create 1 P0 #设计/缺陷 (incident) triggered by gate via 前置依赖
+    const incRes = await callRoute(env.routes, 'POST /api/code-civ/nodes', {
+      workspaceId: wsId,
+      body: {
+        kind: 'incident',
+        title: '死锁阻塞主线',
+        values: {
+          状态: '待开始',
+          优先级: 'P0',
+          关联产品: domRecordId,
+          前置依赖: [gateRecordId],
+        },
+      },
+    })
+    assert.equal(incRes.status, 200)
+    const incRecordId = String(incRes.body.recordId)
+    const incNodeId = String(incRes.body.nodeId)
+
+    // Create 2 #开发 (work1 = done, work2 = active & blocked by inc via 前置依赖)
     const work1Res = await callRoute(env.routes, 'POST /api/code-civ/nodes', {
       workspaceId: wsId,
       body: {
         kind: 'work_item',
         title: '完成基础架构',
         values: {
-          状态: '已交付',
+          状态: '已完成',
           优先级: 'P1',
-          所属模块: domRecordId,
-          关联里程碑: msRecordId,
-          验收门禁: [gateRecordId],
-          进度: 1,
+          关联上游: [domRecordId],
         },
       },
     })
     assert.equal(work1Res.status, 200)
+    const work1RecordId = String(work1Res.body.recordId)
 
     const work2Res = await callRoute(env.routes, 'POST /api/code-civ/nodes', {
       workspaceId: wsId,
@@ -498,12 +525,10 @@ test('2. R&D Knowledge Graph Compilation, ref/multi-ref Edges & Blocking Propaga
         kind: 'work_item',
         title: '实现增量调度器',
         values: {
-          状态: '开发中',
+          状态: '进行中',
           优先级: 'P0',
-          所属模块: domRecordId,
-          关联里程碑: msRecordId,
-          验收门禁: [gateRecordId],
-          进度: 0.4,
+          关联上游: [domRecordId],
+          前置依赖: [incRecordId],
         },
       },
     })
@@ -511,25 +536,23 @@ test('2. R&D Knowledge Graph Compilation, ref/multi-ref Edges & Blocking Propaga
     const work2RecordId = String(work2Res.body.recordId)
     const work2NodeId = String(work2Res.body.nodeId)
 
-    // Create 1 P0 #缺陷 with 阻塞目标: [work2.recordId] & 触发来源: gate.recordId
-    const incRes = await callRoute(env.routes, 'POST /api/code-civ/nodes', {
+    // Link gate -> verifies work1 & work2 via 验证对象
+    await callRoute(env.routes, 'POST /api/code-civ/nodes/update', {
+      workspaceId: wsId,
+      body: { nodeId: gateNodeId, values: { 验证对象: [work1RecordId, work2RecordId] } },
+    })
+
+    // Create 1 #项目 (milestone) scoping work1 & work2 via 统筹范围
+    const msRes = await callRoute(env.routes, 'POST /api/code-civ/nodes', {
       workspaceId: wsId,
       body: {
-        kind: 'incident',
-        title: '死锁阻塞主线',
-        values: {
-          状态: '待排查',
-          严重度: 'P0',
-          所属模块: domRecordId,
-          触发来源: gateRecordId,
-          阻塞目标: [work2RecordId],
-          验收门禁: [gateRecordId],
-          失败摘要: '并发写锁未释放',
-        },
+        kind: 'milestone',
+        title: 'v1.0 内核里程碑',
+        values: { 状态: '进行中', 记录类型: '版本里程碑', 统筹范围: [work1RecordId, work2RecordId] },
       },
     })
-    assert.equal(incRes.status, 200)
-    const incNodeId = String(incRes.body.nodeId)
+    assert.equal(msRes.status, 200)
+    const msNodeId = String(msRes.body.nodeId)
 
     const stateRes = await callRoute(env.routes, 'GET /api/code-civ/state', { workspaceId: wsId })
     assert.equal(stateRes.status, 200)
@@ -821,12 +844,11 @@ test('4. Quality Gate Execution (civ_run_gate) -> Auto-Spawn Linked Incident + A
         kind: 'quality_gate',
         title: '延迟压测门禁',
         values: {
-          所属模块: domRecordId,
-          指标名: 'P99延迟(ms)',
-          执行命令: `node -e "console.log('CIV_METRIC=640')"`,
-          基线值: 120,
-          阈值: 200,
-          是否达标: true,
+          状态: '进行中',
+          前置依赖: [domRecordId],
+          校验命令: `node -e "console.log('CIV_METRIC=640')"`,
+          指标阈值: 200,
+          最新结果: '通过',
         },
       },
     })
@@ -863,12 +885,21 @@ test('4. Quality Gate Execution (civ_run_gate) -> Auto-Spawn Linked Incident + A
       'expected triggered_by edge from spawned incident to gate',
     )
 
+    // Link spawned incident to #产品 domain via 关联产品 so next-turn prompt carries full product + gate context
+    await callRoute(env.routes, 'POST /api/code-civ/nodes/update', {
+      workspaceId: wsId,
+      body: {
+        nodeId: spawnedIncidentId,
+        values: { 关联产品: domRecordId },
+      },
+    })
+
     // Now make the gate pass via civ_run_gate tool directly so next-turn prioritizes fixing the spawned incident!
     await callRoute(env.routes, 'POST /api/code-civ/nodes/update', {
       workspaceId: wsId,
       body: {
         nodeId: failGateNodeId,
-        values: { 执行命令: `node -e "console.log('CIV_METRIC=95')"` },
+        values: { 校验命令: `node -e "console.log('CIV_METRIC=95')"` },
       },
     })
     const tool = env.registeredTools.get('civ_run_gate')!
@@ -1021,6 +1052,152 @@ test('5. Starter Preset (POST /api/code-civ/preset) & Lightweight Simplified Civ
     assert.equal(delUnitRes.status, 200)
     const afterDelUnitSnap = delUnitRes.body.state as CivWorldSnapshot
     assert.equal(afterDelUnitSnap.units.length, 0, 'deleted native Agent unit should be removed from board')
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('6. Child Page Container Aggregation, Unpin (Keep Source Page), Snapshot Archive & 3D View Filters', async () => {
+  const env = await mountPackedCodeCiv()
+  try {
+    const wsId = 'ws-master-plan'
+    const presetRes = await callRoute(env.routes, 'POST /api/code-civ/preset', {
+      workspaceId: wsId,
+    })
+    assert.equal(presetRes.status, 200)
+
+    // 1. Create a container node at a pinned coordinate
+    const containerCoord: HexCoord = { q: -3, r: 2 }
+    const containerRes = await callRoute(env.routes, 'POST /api/code-civ/nodes', {
+      workspaceId: wsId,
+      body: {
+        kind: 'work_item',
+        title: '夜间硅谷沙盘核心容器',
+        coord: containerCoord,
+        values: { 状态: '进行中', 优先级: 'P0', 任务类型: '功能开发', 建筑样式: '工坊' },
+      },
+    })
+    assert.equal(containerRes.status, 200)
+    const containerNodeId = String(containerRes.body.nodeId)
+    const containerRecordId = String(containerRes.body.recordId)
+
+    // 2. Create 2 child Pages under the container via POST /api/code-civ/nodes/child
+    const child1Res = await callRoute(env.routes, 'POST /api/code-civ/nodes/child', {
+      workspaceId: wsId,
+      body: {
+        parentNodeId: containerNodeId,
+        title: '子任务：零重渲染拖拽重构',
+        content: '# 零重渲染拖拽重构\n\n使用 DOM ref 直接更新位置。',
+      },
+    })
+    assert.equal(child1Res.status, 200)
+    assert.equal(child1Res.body.ok, true)
+    const child1RecordId = String(child1Res.body.recordId)
+    assert.ok(child1RecordId)
+
+    const child2Res = await callRoute(env.routes, 'POST /api/code-civ/nodes/child', {
+      workspaceId: wsId,
+      body: {
+        parentNodeId: containerNodeId,
+        title: '子任务：30fps 节能限频',
+      },
+    })
+    assert.equal(child2Res.status, 200)
+    assert.equal(child2Res.body.ok, true)
+    const child2RecordId = String(child2Res.body.recordId)
+
+    const afterChildrenSnap = child2Res.body.state as CivWorldSnapshot
+    const containerNode = afterChildrenSnap.graph.nodes.find((n) => n.id === containerNodeId)
+    assert.ok(containerNode, 'container node should exist in snapshot')
+    assert.equal(containerNode.childCount, 2, 'expected childCount === 2')
+    assert.equal(containerNode.doneChildCount, 0, 'expected doneChildCount === 0 initially')
+    assert.equal(containerNode.children?.length, 2, 'expected 2 child entries aggregated')
+    assert.ok(containerNode.children?.some((c) => c.recordId === child1RecordId && c.title === '子任务：零重渲染拖拽重构'))
+    assert.ok(containerNode.children?.some((c) => c.recordId === child2RecordId && c.title === '子任务：30fps 节能限频'))
+
+    // 3. Archive a stage snapshot via POST /api/code-civ/snapshot -> creates #项目 Page & populates snapshotHistory
+    const snapRes = await callRoute(env.routes, 'POST /api/code-civ/snapshot', {
+      workspaceId: wsId,
+      body: { title: '阶段快照：Master Plan 验收' },
+    })
+    assert.equal(snapRes.status, 200)
+    assert.equal(snapRes.body.ok, true)
+    const snapshotPageNodeId = String(snapRes.body.nodeId)
+    const snapshotRecordId = snapshotPageNodeId.replace(/^\/pages\//, '')
+    assert.ok(snapshotPageNodeId.startsWith('/pages/'), `expected /pages/* snapshot nodeId, got ${snapshotPageNodeId}`)
+
+    // Verify the generated #项目 snapshot Page exists in /pages with 记录类型=阶段快照
+    const snapPageRead = await env.db.read(snapshotPageNodeId)
+    assert.ok(snapPageRead.value, 'snapshot Page should exist in /pages')
+    assert.equal(snapPageRead.value?.title, '阶段快照：Master Plan 验收')
+    const snapPageTag = snapPageRead.value?.tag as { tags?: string[]; values?: Record<string, Record<string, unknown>> } | undefined
+    assert.ok(snapPageTag?.tags?.includes(CIV_TAG_IDS.milestone), 'snapshot Page should carry #项目 tag')
+    assert.equal(snapPageTag?.values?.[CIV_TAG_IDS.milestone]?.['记录类型'], '阶段快照')
+
+    const afterSnapState = snapRes.body.state as CivWorldSnapshot
+    assert.ok(Array.isArray(afterSnapState.snapshotHistory) && afterSnapState.snapshotHistory.length >= 1)
+    const latestEntry = afterSnapState.snapshotHistory![0]!
+    assert.equal(latestEntry.nodeId, snapshotPageNodeId)
+    assert.equal(latestEntry.title, '阶段快照：Master Plan 验收')
+    assert.ok(latestEntry.totalNodes >= 10)
+    assert.ok(latestEntry.gatePassRate >= 0 && latestEntry.gatePassRate <= 1)
+
+    // 4. Unpin the container node via POST /api/code-civ/nodes/unpin -> removed from board, source Page stays alive
+    const unpinRes = await callRoute(env.routes, 'POST /api/code-civ/nodes/unpin', {
+      workspaceId: wsId,
+      body: { nodeId: containerNodeId },
+    })
+    assert.equal(unpinRes.status, 200)
+    assert.equal(unpinRes.body.ok, true)
+    assert.equal(unpinRes.body.nodeId, containerNodeId)
+
+    const afterUnpinSnap = unpinRes.body.state as CivWorldSnapshot
+    assert.equal(
+      afterUnpinSnap.graph.nodes.some((n) => n.id === containerNodeId),
+      false,
+      'unpinned node should be removed from board graph',
+    )
+    assert.equal(
+      afterUnpinSnap.config.pinnedCoords?.[containerNodeId],
+      undefined,
+      'unpinned node pinnedCoord should be cleared',
+    )
+    const livePagesAfterUnpin = await env.db.list('/pages', undefined, { limit: 200, offset: 0 })
+    assert.ok(
+      livePagesAfterUnpin.items.some((p) => String(p.id) === containerRecordId),
+      'source BIU Page MUST remain alive in /pages after unpinning',
+    )
+    assert.ok(
+      livePagesAfterUnpin.items.some((p) => String(p.id) === snapshotRecordId),
+      'archived snapshot Page should remain alive in /pages',
+    )
+
+    // 5. Place a unit and verify buildCivDynamicScene with viewFilter: 'pipeline' / 'alerts' / 'load' (< 1,500 budget)
+    const unitRes = await callRoute(env.routes, 'POST /api/code-civ/units', {
+      workspaceId: wsId,
+      body: { role: 'builder', coord: { q: 0, r: 0 }, personaId: 'linus-torvalds' },
+    })
+    assert.equal(unitRes.status, 200)
+    const sceneSnap = unitRes.body.state as CivWorldSnapshot
+
+    const staticBatch = new HexBatch()
+    buildCivStaticScene(staticBatch, sceneSnap)
+
+    for (const viewFilter of ['default', 'pipeline', 'alerts', 'load'] as const) {
+      const dynamicBatch = new HexBatch()
+      const res = buildCivDynamicScene(dynamicBatch, sceneSnap, {
+        showRelations: true,
+        viewFilter,
+        time: 1.5,
+      })
+      const totalInstances = staticBatch.totalCount + dynamicBatch.totalCount
+      assert.ok(totalInstances > 50, `expected meaningful primitives for viewFilter=${viewFilter}, got ${totalInstances}`)
+      assert.ok(
+        totalInstances < 1500,
+        `expected total instances < 1,500 for viewFilter=${viewFilter}, got ${totalInstances}`,
+      )
+      assert.ok(res.labels.length > 0, `expected labels populated for viewFilter=${viewFilter}`)
+    }
   } finally {
     await env.cleanup()
   }

@@ -1,13 +1,16 @@
 /** 《文明：代码》Host 入口：严格遵守 StoreCapability 白名单（http / database / tools），挂载 /api/code-civ/* 路由与 civ_run_gate 工具。 */
 import type {
+  CivArchiveSnapshotRequest,
   CivAttachPageRequest,
   CivConfig,
+  CivCreateChildPageRequest,
   CivCreateNodeRequest,
   CivCreateUnitRequest,
   CivDeleteNodeRequest,
   CivDeleteUnitRequest,
   CivDispatchRequest,
   CivMoveUnitRequest,
+  CivUnpinNodeRequest,
   CivUpdateNodeRequest,
   HexCoord,
 } from '../shared/types.ts'
@@ -122,6 +125,50 @@ export function apply(ctx: CivHostContext) {
       const attached = await orchestrator.attachPage(ctx, body, wsId)
       const state = await orchestrator.readState(ctx, { autoBootstrap: false, wsId })
       route.send(200, { ...attached, state })
+    } catch (error) {
+      route.send(400, { error: String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/code-civ/nodes/child', async (route) => {
+    try {
+      const wsId = workspaceIdFromRoute(route)
+      const body = await route.json<CivCreateChildPageRequest>()
+      if (!body?.parentNodeId || !body?.title) {
+        route.send(400, { error: '缺少 parentNodeId 或 title' })
+        return
+      }
+      const created = await orchestrator.createChildPage(ctx, body, wsId)
+      const state = await orchestrator.readState(ctx, { autoBootstrap: false, wsId })
+      route.send(200, { ...created, state })
+    } catch (error) {
+      route.send(400, { error: String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/code-civ/nodes/unpin', async (route) => {
+    try {
+      const wsId = workspaceIdFromRoute(route)
+      const body = await route.json<CivUnpinNodeRequest>()
+      if (!body?.nodeId) {
+        route.send(400, { error: '缺少 nodeId' })
+        return
+      }
+      const unpinned = await orchestrator.unpinNode(ctx, body, wsId)
+      const state = await orchestrator.readState(ctx, { autoBootstrap: false, wsId })
+      route.send(200, { ...unpinned, state })
+    } catch (error) {
+      route.send(400, { error: String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/code-civ/snapshot', async (route) => {
+    try {
+      const wsId = workspaceIdFromRoute(route)
+      const body = await route.json<CivArchiveSnapshotRequest>().catch(() => ({} as CivArchiveSnapshotRequest))
+      const archived = await orchestrator.archiveSnapshot(ctx, body, wsId)
+      const state = await orchestrator.readState(ctx, { autoBootstrap: false, wsId })
+      route.send(200, { ...archived, state })
     } catch (error) {
       route.send(400, { error: String(error) })
     }
