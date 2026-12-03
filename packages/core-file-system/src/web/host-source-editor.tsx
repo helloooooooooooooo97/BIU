@@ -1,9 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { javascript } from '@codemirror/lang-javascript'
-import { json } from '@codemirror/lang-json'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
-import { EditorSelection, EditorState } from '@codemirror/state'
+import { Compartment, EditorSelection, EditorState, type Extension } from '@codemirror/state'
 import { EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import { bindEditorTextHost } from '@biu/core-pick/web'
@@ -48,9 +46,19 @@ const theme = EditorView.theme({
   },
 })
 
-function languageSupport(language: HostSourceLanguage) {
-  if (language === 'json') return json()
-  return javascript({ jsx: true, typescript: true })
+const hostLanguageCache = new Map<HostSourceLanguage, Promise<Extension>>()
+
+function languageSupport(language: HostSourceLanguage): Promise<Extension> {
+  const cached = hostLanguageCache.get(language)
+  if (cached) return cached
+  const pending: Promise<Extension> =
+    language === 'json'
+      ? import('@codemirror/lang-json').then(({ json }) => json())
+      : import('@codemirror/lang-javascript').then(({ javascript }) =>
+          javascript({ jsx: true, typescript: true }),
+        )
+  hostLanguageCache.set(language, pending)
+  return pending
 }
 
 function locusFromView(view: EditorView | null): EditorTextLocus | null {
@@ -110,12 +118,16 @@ export function HostSourceEditor({
   const host = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
   const onChangeRef = useRef(onChange)
-  onChangeRef.current = onChange
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    onChangeRef.current = onChange
+  }, [onChange])
 
   useEffect(() => {
     const el = host.current
     if (!el) return
+    const languageCompartment = new Compartment()
     const view = new EditorView({
       parent: el,
       state: EditorState.create({
@@ -127,7 +139,7 @@ export function HostSourceEditor({
           highlightActiveLine(),
           highlightActiveLineGutter(),
           keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
-          languageSupport(language),
+          languageCompartment.of([]),
           syntaxHighlighting(highlight),
           EditorView.lineWrapping,
           theme,
@@ -144,7 +156,13 @@ export function HostSourceEditor({
       }),
     })
     viewRef.current = view
+    let cancelled = false
+    void languageSupport(language).then((ext) => {
+      if (cancelled || viewRef.current !== view) return
+      view.dispatch({ effects: languageCompartment.reconfigure(ext) })
+    })
     return () => {
+      cancelled = true
       if (timer.current) {
         clearTimeout(timer.current)
         timer.current = null

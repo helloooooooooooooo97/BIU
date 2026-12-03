@@ -92,7 +92,35 @@ export default defineConfig({
           if (id.includes('highlight.js/lib/core') || id.includes('highlight.js/es/core')) return 'hljs-core'
           if (id.includes('node_modules/lowlight') || id.includes('node_modules/highlight.js')) return 'highlight'
           if (id.includes('node_modules/sucrase')) return 'sandbox-compiler'
-          if (id.includes('node_modules/@codemirror') || id.includes('node_modules/@lezer')) return 'codemirror'
+          if (
+            id.includes('node_modules/@codemirror/lang-javascript') ||
+            id.includes('node_modules/@lezer/javascript')
+          ) {
+            return 'codemirror-lang-javascript'
+          }
+          if (
+            id.includes('node_modules/@codemirror/lang-markdown') ||
+            id.includes('node_modules/@lezer/markdown')
+          ) {
+            return 'codemirror-lang-markdown'
+          }
+          if (
+            id.includes('node_modules/@codemirror/lang-json') ||
+            id.includes('node_modules/@lezer/json')
+          ) {
+            return 'codemirror-lang-json'
+          }
+          if (
+            id.includes('node_modules/@codemirror/view') ||
+            id.includes('node_modules/@codemirror/state') ||
+            id.includes('node_modules/@codemirror/commands') ||
+            id.includes('node_modules/@codemirror/language/') ||
+            id.includes('node_modules/@lezer/common') ||
+            id.includes('node_modules/@lezer/highlight') ||
+            id.includes('node_modules/@lezer/lr')
+          ) {
+            return 'codemirror'
+          }
         },
       },
     },

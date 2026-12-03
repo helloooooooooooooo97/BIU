@@ -1,6 +1,6 @@
 import { abortApiScope, apiFetch } from './api-client.ts'
 import { resetWorkspaceClientCaches } from './cache.ts'
-import { readStorageString } from './client-storage.ts'
+import { readAccountToken, readActiveWorkspaceId } from './storage.ts'
 
 export type AssetTicket = {
   uid: string
@@ -195,6 +195,36 @@ export async function mintWsTicket(ep: WorkspaceEndpoint = activeEndpoint): Prom
 }
 
 /**
+ * Resolve a WebSocket URL asynchronously for the active workspace endpoint:
+ * - When `preview` is true (`?landingPreview=1`), always keeps the connection on the same-origin local host.
+ * - In cloud mode, automatically mints a single-use `wsTicket` via `POST /api/ws-ticket` before building the `wss://` URL.
+ * - In local mode, resolves against `window.location` with the active `workspaceId` attached.
+ *
+ * Architecture note: `workspace-transport` does NOT open its own background WebSocket connection;
+ * it provides the shared URL/ticket/interception layer while `@biu/web-snapshot`'s `SnapshotService`
+ * owns the single multiplexed `/ws` connection for the client.
+ */
+export async function resolveWorkspaceWsUrl(
+  path = '/ws',
+  opts?: { preview?: boolean; endpoint?: WorkspaceEndpoint },
+): Promise<string> {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`
+  if (opts?.preview) {
+    if (typeof window !== 'undefined' && window.location) {
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+      return `${proto}//${window.location.host}${normalizedPath}`
+    }
+    return normalizedPath
+  }
+  const ep = opts?.endpoint ?? activeEndpoint
+  if (ep.mode === 'cloud' && ep.origin) {
+    const wsTicket = await mintWsTicket(ep)
+    return resolveWsUrl(normalizedPath, { wsTicket })
+  }
+  return resolveWsUrl(normalizedPath)
+}
+
+/**
  * Resolve a WebSocket path (`/ws` or any custom `ctx.http.ws(path)`) to the active endpoint.
  * In cloud mode, prefers a single-use `wsTicket` when provided (keeping long-lived Bearer
  * tokens out of URL query strings); falls back to `token` only when no ticket is supplied.
@@ -382,14 +412,15 @@ export function installGlobalWorkspaceTransport(): () => void {
     const WrappedWebSocket = function (this: unknown, url: string | URL, protocols?: string | string[]) {
       const raw = typeof url === 'string' ? url : url.toString()
       let target = raw
-      if (typeof window !== 'undefined' && window.location) {
+      const isLandingPreviewWs = raw.includes('landingPreview=1')
+      if (!isLandingPreviewWs && typeof window !== 'undefined' && window.location) {
         const localWsPrefix = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`
         if (raw.startsWith('/ws')) {
           target = resolveWsUrl(raw)
         } else if (raw.startsWith(`${localWsPrefix}/ws`)) {
           target = resolveWsUrl(raw.slice(localWsPrefix.length))
         }
-      } else if (raw.startsWith('/ws')) {
+      } else if (!isLandingPreviewWs && raw.startsWith('/ws')) {
         target = resolveWsUrl(raw)
       }
       return protocols !== undefined ? new OrigWebSocket(target, protocols) : new OrigWebSocket(target)
@@ -444,9 +475,9 @@ async function waitForWorkspaceEndpointReady(): Promise<WorkspaceEndpoint> {
 
 function localControlHeaders(): Record<string, string> {
   const headers: Record<string, string> = {}
-  const token = readStorageString('biu.account.token')
+  const token = readAccountToken()
   if (token) headers.Authorization = `Bearer ${token}`
-  const ws = readStorageString('biu.workspaceId', 'session') || readStorageString('biu.workspaceId')
+  const ws = readActiveWorkspaceId()
   if (ws) headers['X-Biu-Workspace-Id'] = ws
   return headers
 }
@@ -460,12 +491,8 @@ export async function syncWorkspaceEndpoint(
   workspaceId = '',
   opts?: { force?: boolean },
 ): Promise<WorkspaceEndpoint> {
-  const effectiveWorkspaceId =
-    workspaceId.trim() ||
-    readStorageString('biu.workspaceId', 'session') ||
-    readStorageString('biu.workspaceId') ||
-    ''
-  const token = readStorageString('biu.account.token') || ''
+  const effectiveWorkspaceId = workspaceId.trim() || readActiveWorkspaceId()
+  const token = readAccountToken()
   const flightKey = `${effectiveWorkspaceId}\0${token}`
   if (!opts?.force && endpointSyncPromise && endpointSyncKey === flightKey) {
     return endpointSyncPromise

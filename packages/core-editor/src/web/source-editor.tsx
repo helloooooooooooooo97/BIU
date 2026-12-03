@@ -1,10 +1,7 @@
 import { useEffect, useImperativeHandle, useRef, forwardRef } from 'react'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { javascript } from '@codemirror/lang-javascript'
-import { json } from '@codemirror/lang-json'
-import { markdown } from '@codemirror/lang-markdown'
 import { HighlightStyle, LanguageDescription, syntaxHighlighting } from '@codemirror/language'
-import { EditorSelection, EditorState, StateEffect, StateField } from '@codemirror/state'
+import { Compartment, EditorSelection, EditorState, StateEffect, StateField, type Extension } from '@codemirror/state'
 import { Decoration, EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import { CONTENT_JUMP_EVENT, parseContentJump } from '@biu/type-file-system'
@@ -145,42 +142,55 @@ const markdownCodeLanguages: readonly LanguageDescription[] = [
     name: 'JavaScript',
     alias: ['ecmascript', 'js', 'node'],
     extensions: ['js', 'mjs', 'cjs'],
-    load: () => Promise.resolve(javascript()),
+    load: () => import('@codemirror/lang-javascript').then((m) => m.javascript()),
   }),
   LanguageDescription.of({
     name: 'JSX',
     extensions: ['jsx'],
-    load: () => Promise.resolve(javascript({ jsx: true })),
+    load: () => import('@codemirror/lang-javascript').then((m) => m.javascript({ jsx: true })),
   }),
   LanguageDescription.of({
     name: 'TypeScript',
     alias: ['ts'],
     extensions: ['ts', 'mts', 'cts'],
-    load: () => Promise.resolve(javascript({ typescript: true })),
+    load: () => import('@codemirror/lang-javascript').then((m) => m.javascript({ typescript: true })),
   }),
   LanguageDescription.of({
     name: 'TSX',
     extensions: ['tsx'],
-    load: () => Promise.resolve(javascript({ jsx: true, typescript: true })),
+    load: () => import('@codemirror/lang-javascript').then((m) => m.javascript({ jsx: true, typescript: true })),
   }),
   LanguageDescription.of({
     name: 'JSON',
     alias: ['json5', 'jsonc'],
     extensions: ['json'],
-    load: () => Promise.resolve(json()),
+    load: () => import('@codemirror/lang-json').then((m) => m.json()),
   }),
   LanguageDescription.of({
     name: 'Markdown',
     alias: ['md', 'mkd'],
     extensions: ['md', 'markdown', 'mkd'],
-    load: () => Promise.resolve(markdown()),
+    load: () => import('@codemirror/lang-markdown').then((m) => m.markdown()),
   }),
 ]
 
-function languageSupport(language: SourceLanguage) {
-  if (language === 'json') return json()
-  if (language === 'javascript') return javascript({ jsx: true, typescript: true })
-  return markdown({ codeLanguages: markdownCodeLanguages })
+const languageExtensionCache = new Map<SourceLanguage, Promise<Extension>>()
+
+function languageSupport(language: SourceLanguage): Promise<Extension> {
+  const cached = languageExtensionCache.get(language)
+  if (cached) return cached
+  const pending: Promise<Extension> =
+    language === 'json'
+      ? import('@codemirror/lang-json').then(({ json }) => json())
+      : language === 'javascript'
+        ? import('@codemirror/lang-javascript').then(({ javascript }) =>
+            javascript({ jsx: true, typescript: true }),
+          )
+        : import('@codemirror/lang-markdown').then(({ markdown }) =>
+            markdown({ codeLanguages: markdownCodeLanguages }),
+          )
+  languageExtensionCache.set(language, pending)
+  return pending
 }
 
 const compactTheme = EditorView.theme({
@@ -223,12 +233,16 @@ export const SourceEditor = forwardRef<SourceEditorHandle, {
   const host = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
   const onChangeRef = useRef(onChange)
-  onChangeRef.current = onChange
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    onChangeRef.current = onChange
+  }, [onChange])
 
   useEffect(() => {
     const el = host.current
     if (!el) return
+    const languageCompartment = new Compartment()
     const view = new EditorView({
       parent: el,
       state: EditorState.create({
@@ -242,7 +256,7 @@ export const SourceEditor = forwardRef<SourceEditorHandle, {
           highlightActiveLine(),
           highlightActiveLineGutter(),
           keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
-          languageSupport(language),
+          languageCompartment.of([]),
           syntaxHighlighting(mdHighlight),
           EditorView.lineWrapping,
           theme,
@@ -261,12 +275,18 @@ export const SourceEditor = forwardRef<SourceEditorHandle, {
       }),
     })
     viewRef.current = view
+    let cancelled = false
+    void languageSupport(language).then((ext) => {
+      if (cancelled || viewRef.current !== view) return
+      view.dispatch({ effects: languageCompartment.reconfigure(ext) })
+    })
     restorePageScroll()
     requestAnimationFrame(() => {
       restorePageScroll()
       requestAnimationFrame(restorePageScroll)
     })
     return () => {
+      cancelled = true
       if (timer.current) {
         clearTimeout(timer.current)
         timer.current = null
