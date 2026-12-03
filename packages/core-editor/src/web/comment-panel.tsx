@@ -119,6 +119,14 @@ function formatTime(ms: number) {
 
 const DRAFT_KEY = '__draft__'
 
+async function runWithFinally(task: () => Promise<void>, onFinally: () => void) {
+  try {
+    await task()
+  } finally {
+    onFinally()
+  }
+}
+
 export function CommentPanel({
   threads,
   filter = 'open',
@@ -230,25 +238,27 @@ export function CommentPanel({
     const text = draftBody.trim()
     if (!text || submitting) return
     setSubmitting(true)
-    try {
-      await onCreateThread(text, draftAnchor)
-      setDraftBody('')
-      onCancelDraft()
-    } finally {
-      setSubmitting(false)
-    }
+    await runWithFinally(
+      async () => {
+        await onCreateThread(text, draftAnchor)
+        setDraftBody('')
+        onCancelDraft()
+      },
+      () => setSubmitting(false),
+    )
   }
 
   const submitReply = async (threadId: string) => {
     const text = (replyDrafts[threadId] ?? '').trim()
     if (!text || submitting) return
     setSubmitting(true)
-    try {
-      await onReplyThread(threadId, text)
-      setReplyDrafts((prev) => ({ ...prev, [threadId]: '' }))
-    } finally {
-      setSubmitting(false)
-    }
+    await runWithFinally(
+      async () => {
+        await onReplyThread(threadId, text)
+        setReplyDrafts((prev) => ({ ...prev, [threadId]: '' }))
+      },
+      () => setSubmitting(false),
+    )
   }
 
   if (visible.length === 0 && !draftAnchor) return null
@@ -548,25 +558,27 @@ export function CommentInlinePopover({
     const text = draftBody.trim()
     if (!text || submitting) return
     setSubmitting(true)
-    try {
-      await onCreateThread(text, target.anchor)
-      setDraftBody('')
-      onClose()
-    } finally {
-      setSubmitting(false)
-    }
+    await runWithFinally(
+      async () => {
+        await onCreateThread(text, target.anchor)
+        setDraftBody('')
+        onClose()
+      },
+      () => setSubmitting(false),
+    )
   }
 
   const submitReply = async (threadId: string) => {
     const text = (replyDrafts[threadId] ?? '').trim()
     if (!text || submitting) return
     setSubmitting(true)
-    try {
-      await onReplyThread(threadId, text)
-      setReplyDrafts((prev) => ({ ...prev, [threadId]: '' }))
-    } finally {
-      setSubmitting(false)
-    }
+    await runWithFinally(
+      async () => {
+        await onReplyThread(threadId, text)
+        setReplyDrafts((prev) => ({ ...prev, [threadId]: '' }))
+      },
+      () => setSubmitting(false),
+    )
   }
 
   return (

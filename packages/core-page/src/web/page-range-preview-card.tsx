@@ -146,6 +146,30 @@ async function loadPageRangeRows(recordIds: string[]): Promise<Record<string, Pa
   return results
 }
 
+async function executeBatchPageGrant(
+  manageableIds: string[],
+  grantTarget: { kind: 'account' | 'channel'; id: string },
+  role: GrantRole,
+): Promise<{ okCount: number; failCount: number; firstError: string }> {
+  let okCount = 0
+  let failCount = 0
+  let firstError = ''
+  for (const id of manageableIds) {
+    try {
+      const payload =
+        grantTarget.kind === 'account'
+          ? { collection: '/pages', recordId: id, role, accountId: grantTarget.id }
+          : { collection: '/pages', recordId: id, role, channelId: grantTarget.id }
+      await grantRecordFromChat(payload)
+      okCount += 1
+    } catch (err) {
+      failCount += 1
+      if (!firstError) firstError = err instanceof Error ? err.message : '授权失败'
+    }
+  }
+  return { okCount, failCount, firstError }
+}
+
 /** 聊天流中的多选页面聚合清单/迷你表卡片（按观看者实时批量鉴权、绝不泄露 cells 快照、支持一键批量授权与批量申请访问）。 */
 export const PageRangePreviewCard = memo(function PageRangePreviewCard({
   pick,
@@ -264,23 +288,7 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
     setGrantError('')
     setGrantSummary('')
     const skippedNotManageable = range.recordIds.length - manageableIds.length
-    void (async () => {
-      let okCount = 0
-      let failCount = 0
-      let firstError = ''
-      for (const id of manageableIds) {
-        try {
-          const payload =
-            grantTarget.kind === 'account'
-              ? { collection: '/pages', recordId: id, role, accountId: grantTarget.id }
-              : { collection: '/pages', recordId: id, role, channelId: grantTarget.id }
-          await grantRecordFromChat(payload)
-          okCount += 1
-        } catch (err) {
-          failCount += 1
-          if (!firstError) firstError = err instanceof Error ? err.message : '授权失败'
-        }
-      }
+    void executeBatchPageGrant(manageableIds, grantTarget, role).then(({ okCount, failCount, firstError }) => {
       if (okCount > 0) {
         const skipped = skippedNotManageable + failCount
         const roleText = grantRoleLabel(role)
@@ -295,7 +303,7 @@ export const PageRangePreviewCard = memo(function PageRangePreviewCard({
         setGrantPhase('error')
         setGrantError(firstError || '批量授权失败')
       }
-    })()
+    })
   }
 
   const requestOne = (id: string) => {

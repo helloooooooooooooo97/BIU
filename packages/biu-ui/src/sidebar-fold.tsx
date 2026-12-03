@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type TransitionEvent } from 'react'
+import { useEffect, useState, type ReactNode, type TransitionEvent } from 'react'
 
 export function SidebarFold({
   open,
@@ -12,15 +12,13 @@ export function SidebarFold({
   animate?: boolean
 }) {
   const [animating, setAnimating] = useState(false)
-  const openRef = useRef(open)
-  // 首帧切换 open 时立即带上 is-animating，避免 useLayoutEffect 二次提交才加 transition 导致漏帧或跳变。
-  const isAnimating = animating || (animate && openRef.current !== open)
-
-  useLayoutEffect(() => {
-    if (openRef.current === open) return
-    openRef.current = open
+  const [prevOpen, setPrevOpen] = useState(open)
+  // 首帧切换 open 时立即带上 is-animating，避免二次提交才加 transition 导致漏帧或跳变。
+  if (prevOpen !== open) {
+    setPrevOpen(open)
     setAnimating(animate)
-  }, [animate, open])
+  }
+  const isAnimating = animating || (animate && prevOpen !== open)
 
   // 兜底清理：prefers-reduced-motion 或隐藏容器未触发 transitionend 时，不长期残留 is-animating。
   useEffect(() => {

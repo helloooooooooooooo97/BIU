@@ -1,5 +1,5 @@
 import * as Popover from '@radix-ui/react-popover'
-import { useCallback, useEffect, useRef, useState, type ReactElement, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type RefObject } from 'react'
 import { HEADLESS_DISMISS_IGNORE } from './headless-dismiss.tsx'
 import { claimOverlayOpen, overlayPortalRoot, overlayZ, releaseOverlayOpen } from './overlay-portal.ts'
 
@@ -54,13 +54,20 @@ export function HeadlessPopover({
 }) {
   const [innerOpen, setInnerOpen] = useState(Boolean(defaultOpen))
   const isOpen = open ?? innerOpen
-  const triggerRef = useRef<HTMLButtonElement>(null)
+  const [triggerEl, setTriggerEl] = useState<HTMLButtonElement | null>(null)
+  const [resolvedAnchorEl, setResolvedAnchorEl] = useState<HTMLElement | null>(null)
   const contentRef = useRef<HTMLDivElement>(null)
-  const idRef = useRef<symbol | null>(null)
-  if (!idRef.current) idRef.current = Symbol('headless-popover')
+  const [overlayId] = useState(() => Symbol('headless-popover'))
 
   const onOpenChangeRef = useRef(onOpenChange)
-  onOpenChangeRef.current = onOpenChange
+  useEffect(() => {
+    onOpenChangeRef.current = onOpenChange
+  }, [onOpenChange])
+
+  useLayoutEffect(() => {
+    const next = anchorRef?.current ?? triggerEl
+    setResolvedAnchorEl((prev) => (prev === next ? prev : next))
+  }, [anchorRef, triggerEl, isOpen])
 
   const setOpenState = useCallback(
     (next: boolean) => {
@@ -71,36 +78,36 @@ export function HeadlessPopover({
   )
 
   useEffect(() => {
-    const id = idRef.current!
     if (!isOpen || exclusiveGroup === false) {
-      releaseOverlayOpen(id)
+      releaseOverlayOpen(overlayId)
       return
     }
-    const triggerEl = anchorRef?.current ?? triggerRef.current
+    const anchorEl = anchorRef?.current ?? triggerEl
     claimOverlayOpen(
       {
-        id,
+        id: overlayId,
         group: exclusiveGroup,
         close: () => setOpenState(false),
         contentEl: () => contentRef.current,
       },
-      triggerEl,
+      anchorEl,
     )
-    return () => releaseOverlayOpen(id)
-  }, [anchorRef, exclusiveGroup, isOpen, setOpenState])
+    return () => releaseOverlayOpen(overlayId)
+  }, [anchorRef, exclusiveGroup, isOpen, overlayId, setOpenState, triggerEl])
 
-  const resolvedZ = overlayZ(zIndex, anchorRef?.current ?? triggerRef.current)
+  const effectiveAnchor = resolvedAnchorEl ?? triggerEl
+  const resolvedZ = overlayZ(zIndex, effectiveAnchor)
   const liftTier = resolvedZ >= 500 ? '500' : resolvedZ >= 360 ? '360' : undefined
 
   return (
     <Popover.Root open={isOpen} onOpenChange={setOpenState} modal={modal}>
       {anchorRef ? <Popover.Anchor virtualRef={anchorRef as RefObject<HTMLElement>} /> : null}
       {trigger ? (
-        <Popover.Trigger asChild ref={triggerRef}>
+        <Popover.Trigger asChild ref={setTriggerEl}>
           {trigger}
         </Popover.Trigger>
       ) : null}
-      <Popover.Portal container={container ?? overlayPortalRoot(anchorRef?.current ?? triggerRef.current) ?? undefined}>
+      <Popover.Portal container={container ?? overlayPortalRoot(effectiveAnchor) ?? undefined}>
         <Popover.Content
           ref={contentRef}
           className="biu-headless-pop"

@@ -84,6 +84,27 @@ function Row({
 
 type DetailSettingsTab = 'view' | 'columns' | 'filter' | 'sort'
 
+async function runSettled(task: () => Promise<unknown>, onSettled: () => void) {
+  try {
+    await task()
+  } catch {
+    /* ignore */
+  } finally {
+    onSettled()
+  }
+}
+
+async function runWithMinDuration(task: () => Promise<unknown>, minMs: number, onSettled: () => void) {
+  const started = Date.now()
+  try {
+    await task()
+  } finally {
+    const wait = Math.max(0, minMs - (Date.now() - started))
+    if (wait) await new Promise((resolve) => window.setTimeout(resolve, wait))
+    onSettled()
+  }
+}
+
 export function RecordDetailBar({
   record,
   schema,
@@ -188,13 +209,10 @@ export function RecordDetailBar({
     setCreateOpen(false)
     if (creatingAny) return
     setCreatingAny(true)
-    try {
-      await Promise.resolve(createViewCatalog(path, record, kind === 'prop' ? 'propViews' : 'views'))
-    } catch {
-      /* ignore */
-    } finally {
-      setCreatingAny(false)
-    }
+    await runSettled(
+      () => Promise.resolve(createViewCatalog(path, record, kind === 'prop' ? 'propViews' : 'views')),
+      () => setCreatingAny(false),
+    )
   }
 
   useEffect(() => {
@@ -240,14 +258,11 @@ export function RecordDetailBar({
   const refreshNow = async () => {
     if (refreshing) return
     setRefreshing(true)
-    const started = Date.now()
-    try {
-      await Promise.resolve(onRetry?.())
-    } finally {
-      const wait = Math.max(0, 480 - (Date.now() - started))
-      if (wait) await new Promise((resolve) => window.setTimeout(resolve, wait))
-      setRefreshing(false)
-    }
+    await runWithMinDuration(
+      () => Promise.resolve(onRetry?.()),
+      480,
+      () => setRefreshing(false),
+    )
   }
 
   return (

@@ -111,6 +111,63 @@ function normalizeRecord(raw: Record<string, unknown>): StoreRecordItem | null {
   return { id, title, description, status, enabled, builtin }
 }
 
+async function fetchMarketplaceCatalog(refresh: boolean): Promise<
+  | { ok: true; items: MarketplacePluginItem[]; source: 'remote' | 'local-fallback' | 'unavailable'; registryError?: string }
+  | { ok: false; error: string }
+> {
+  try {
+    const res = await apiFetch(`/api/plugin-store/marketplace${refresh ? '?refresh=1' : ''}`)
+    const body = (await res.json().catch(() => ({}))) as MarketplaceResponse
+    if (!res.ok) return { ok: false, error: body.error || '无法读取公共插件商店' }
+    return {
+      ok: true,
+      items: Array.isArray(body.items) ? body.items : [],
+      source: body.registrySource ?? 'unavailable',
+      registryError: body.registryError,
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function postInstallRegistryPlugin(
+  id: string,
+): Promise<{ ok: true; versionLabel?: string } | { ok: false; error: string }> {
+  try {
+    const res = await apiFetch('/api/plugin-store/install-registry', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id, autoStart: true }),
+    })
+    const body = (await res.json().catch(() => ({}))) as { error?: string; versionLabel?: string }
+    if (!res.ok) return { ok: false, error: body.error || `安装失败 (HTTP ${res.status})` }
+    return { ok: true, versionLabel: body.versionLabel }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function postImportStoreGitHubPlugin(
+  url: string,
+): Promise<{ ok: true; id?: string; versionLabel?: string } | { ok: false; error: string }> {
+  try {
+    const res = await apiFetch('/api/plugin-store/import-github', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url, autoStart: true }),
+    })
+    const body = (await res.json().catch(() => ({}))) as {
+      id?: string
+      versionLabel?: string
+      error?: string
+    }
+    if (!res.ok) return { ok: false, error: body.error || `导入失败 (HTTP ${res.status})` }
+    return { ok: true, id: body.id, versionLabel: body.versionLabel }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
 export function ShellStoreDialog({
   open,
   tab,
@@ -145,21 +202,18 @@ export function ShellStoreDialog({
   const loadMarketplace = async (refresh = false) => {
     setMarketLoading(true)
     setMarketError('')
-    try {
-      const res = await apiFetch(`/api/plugin-store/marketplace${refresh ? '?refresh=1' : ''}`)
-      const body = (await res.json().catch(() => ({}))) as MarketplaceResponse
-      if (!res.ok) throw new Error(body.error || '无法读取公共插件商店')
-      setMarketItems(Array.isArray(body.items) ? body.items : [])
-      setMarketSource(body.registrySource ?? 'unavailable')
-      if (body.registryError && (!body.items || body.items.length === 0)) {
-        setMarketError(body.registryError)
+    const result = await fetchMarketplaceCatalog(refresh)
+    if (result.ok) {
+      setMarketItems(result.items)
+      setMarketSource(result.source)
+      if (result.registryError && result.items.length === 0) {
+        setMarketError(result.registryError)
       }
-    } catch (err) {
+    } else {
       setMarketItems([])
-      setMarketError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setMarketLoading(false)
+      setMarketError(result.error)
     }
+    setMarketLoading(false)
   }
 
   useEffect(() => {
@@ -171,21 +225,14 @@ export function ShellStoreDialog({
     setBusyPluginId(item.id)
     setMarketError('')
     setMarketNotice('')
-    try {
-      const res = await apiFetch('/api/plugin-store/install-registry', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id: item.id, autoStart: true }),
-      })
-      const body = (await res.json().catch(() => ({}))) as { error?: string; versionLabel?: string }
-      if (!res.ok) throw new Error(body.error || `安装失败 (HTTP ${res.status})`)
-      setMarketNotice(`已安装并启用 ${item.name}${body.versionLabel ? ` (${body.versionLabel})` : ''}`)
+    const result = await postInstallRegistryPlugin(item.id)
+    if (result.ok) {
+      setMarketNotice(`已安装并启用 ${item.name}${result.versionLabel ? ` (${result.versionLabel})` : ''}`)
       await loadMarketplace(false)
-    } catch (err) {
-      setMarketError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyPluginId('')
+    } else {
+      setMarketError(result.error)
     }
+    setBusyPluginId('')
   }
 
   const importFromGitHub = async () => {
@@ -194,26 +241,15 @@ export function ShellStoreDialog({
     setGithubImporting(true)
     setMarketError('')
     setMarketNotice('')
-    try {
-      const res = await apiFetch('/api/plugin-store/import-github', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ url: raw, autoStart: true }),
-      })
-      const body = (await res.json().catch(() => ({}))) as {
-        id?: string
-        versionLabel?: string
-        error?: string
-      }
-      if (!res.ok) throw new Error(body.error || `导入失败 (HTTP ${res.status})`)
+    const result = await postImportStoreGitHubPlugin(raw)
+    if (result.ok) {
       setGithubUrl('')
-      setMarketNotice(`已从 GitHub 导入并启用 ${body.id ?? ''}${body.versionLabel ? ` (${body.versionLabel})` : ''}`)
+      setMarketNotice(`已从 GitHub 导入并启用 ${result.id ?? ''}${result.versionLabel ? ` (${result.versionLabel})` : ''}`)
       await loadMarketplace(false)
-    } catch (err) {
-      setMarketError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setGithubImporting(false)
+    } else {
+      setMarketError(result.error)
     }
+    setGithubImporting(false)
   }
 
   useEffect(() => {

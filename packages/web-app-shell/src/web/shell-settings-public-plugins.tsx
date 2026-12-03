@@ -110,6 +110,133 @@ function fileToBase64(file: File): Promise<string> {
   })
 }
 
+async function fetchAdminPublicPluginsData(): Promise<
+  { ok: true; data: AdminPublicPluginsResponse } | { ok: false; error: string }
+> {
+  try {
+    const res = await apiFetch('/api/plugin-store/admin/public-plugins')
+    const body = (await res.json().catch(() => ({}))) as AdminPublicPluginsResponse & { error?: string }
+    if (!res.ok) return { ok: false, error: body.error || `HTTP ${res.status}` }
+    return {
+      ok: true,
+      data: {
+        submissions: Array.isArray(body.submissions) ? body.submissions : [],
+        publicPlugins: Array.isArray(body.publicPlugins) ? body.publicPlugins : [],
+      },
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function postPublicSubmissionReview(
+  subId: string,
+  opts: { approve: boolean; promoteBuiltin?: boolean; reviewNote?: string },
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const res = await apiFetch(`/api/plugin-store/admin/public-submissions/${encodeURIComponent(subId)}/review`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(opts),
+    })
+    const body = (await res.json().catch(() => ({}))) as { error?: string }
+    if (!res.ok) return { ok: false, error: body.error || `HTTP ${res.status}` }
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function postRevokePublicPlugin(
+  pluginId: string,
+  versionHash?: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const res = await apiFetch(`/api/plugin-store/admin/public-plugins/${encodeURIComponent(pluginId)}/revoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(versionHash ? { version: versionHash } : {}),
+    })
+    const body = (await res.json().catch(() => ({}))) as { error?: string }
+    if (!res.ok) return { ok: false, error: body.error || `HTTP ${res.status}` }
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function downloadPublicPluginZipFile(
+  pluginId: string,
+  versionHash: string,
+  versionLabel: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const res = await apiFetch(
+      `/api/plugin-store/${encodeURIComponent(pluginId)}/download?v=${encodeURIComponent(versionHash)}`,
+    )
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string }
+      return { ok: false, error: body.error || `HTTP ${res.status}` }
+    }
+    const blob = await res.blob()
+    const objectUrl = URL.createObjectURL(blob)
+    try {
+      const a = document.createElement('a')
+      a.href = objectUrl
+      a.download = `${pluginId}-${versionLabel || 'pkg'}-${versionHash}.zip`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+    } finally {
+      URL.revokeObjectURL(objectUrl)
+    }
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function uploadPublicPluginZipFile(
+  file: File,
+): Promise<{ ok: true; id?: string; versionLabel?: string } | { ok: false; error: string }> {
+  try {
+    const base64 = await fileToBase64(file)
+    const res = await apiFetch('/api/plugin-store/upload-zip', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ base64, submitPublic: true, note: `离线上传：${file.name}` }),
+    })
+    const body = (await res.json().catch(() => ({}))) as { id?: string; versionLabel?: string; error?: string }
+    if (!res.ok) return { ok: false, error: body.error || `HTTP ${res.status}` }
+    return { ok: true, id: body.id, versionLabel: body.versionLabel }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function importPublicPluginGitHub(
+  rawUrl: string,
+  sha256: string,
+): Promise<{ ok: true; id?: string; versionLabel?: string } | { ok: false; error: string }> {
+  try {
+    const res = await apiFetch('/api/plugin-store/import-github', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        url: rawUrl,
+        ...(sha256 ? { sha256 } : {}),
+        submitPublic: true,
+        note: `GitHub 导入：${rawUrl}`,
+      }),
+    })
+    const body = (await res.json().catch(() => ({}))) as { id?: string; versionLabel?: string; error?: string }
+    if (!res.ok) return { ok: false, error: body.error || `HTTP ${res.status}` }
+    return { ok: true, id: body.id, versionLabel: body.versionLabel }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
 export function ShellSettingsPublicPlugins() {
   ensureStyle()
   const [tab, setTab] = useState<'pending' | 'public' | 'all'>('pending')
@@ -128,19 +255,10 @@ export function ShellSettingsPublicPlugins() {
   const reload = async () => {
     setLoading(true)
     setError('')
-    try {
-      const res = await apiFetch('/api/plugin-store/admin/public-plugins')
-      const body = (await res.json().catch(() => ({}))) as AdminPublicPluginsResponse & { error?: string }
-      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
-      setData({
-        submissions: Array.isArray(body.submissions) ? body.submissions : [],
-        publicPlugins: Array.isArray(body.publicPlugins) ? body.publicPlugins : [],
-      })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setLoading(false)
-    }
+    const result = await fetchAdminPublicPluginsData()
+    if (result.ok) setData(result.data)
+    else setError(result.error)
+    setLoading(false)
   }
 
   useEffect(() => {
@@ -152,14 +270,8 @@ export function ShellSettingsPublicPlugins() {
     setBusyKey(key)
     setError('')
     setMessage('')
-    try {
-      const res = await apiFetch(`/api/plugin-store/admin/public-submissions/${encodeURIComponent(sub.id)}/review`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(opts),
-      })
-      const body = (await res.json().catch(() => ({}))) as { error?: string }
-      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
+    const result = await postPublicSubmissionReview(sub.id, opts)
+    if (result.ok) {
       setRejectingId('')
       setRejectNote('')
       setMessage(
@@ -170,11 +282,10 @@ export function ShellSettingsPublicPlugins() {
           : `已驳回 ${sub.pluginId}@${sub.versionLabel || sub.versionHash}`,
       )
       await reload()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyKey('')
+    } else {
+      setError(result.error)
     }
+    setBusyKey('')
   }
 
   const revoke = async (pluginId: string, versionHash?: string) => {
@@ -182,52 +293,23 @@ export function ShellSettingsPublicPlugins() {
     setBusyKey(key)
     setError('')
     setMessage('')
-    try {
-      const res = await apiFetch(`/api/plugin-store/admin/public-plugins/${encodeURIComponent(pluginId)}/revoke`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(versionHash ? { version: versionHash } : {}),
-      })
-      const body = (await res.json().catch(() => ({}))) as { error?: string }
-      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
+    const result = await postRevokePublicPlugin(pluginId, versionHash)
+    if (result.ok) {
       setMessage(`已撤销 ${pluginId}${versionHash ? `@${versionHash}` : ''} 的公共上架状态（不影响已安装用户的独立快照）`)
       await reload()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyKey('')
+    } else {
+      setError(result.error)
     }
+    setBusyKey('')
   }
 
   const downloadZip = async (pluginId: string, versionHash: string, versionLabel: string) => {
     const key = `dl:${pluginId}:${versionHash}`
     setBusyKey(key)
     setError('')
-    try {
-      const res = await apiFetch(
-        `/api/plugin-store/${encodeURIComponent(pluginId)}/download?v=${encodeURIComponent(versionHash)}`,
-      )
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string }
-        throw new Error(body.error || `HTTP ${res.status}`)
-      }
-      const blob = await res.blob()
-      const objectUrl = URL.createObjectURL(blob)
-      try {
-        const a = document.createElement('a')
-        a.href = objectUrl
-        a.download = `${pluginId}-${versionLabel || 'pkg'}-${versionHash}.zip`
-        document.body.appendChild(a)
-        a.click()
-        a.remove()
-      } finally {
-        URL.revokeObjectURL(objectUrl)
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyKey('')
-    }
+    const result = await downloadPublicPluginZipFile(pluginId, versionHash, versionLabel)
+    if (!result.ok) setError(result.error)
+    setBusyKey('')
   }
 
   const onUploadZip = async (file: File | undefined) => {
@@ -235,24 +317,16 @@ export function ShellSettingsPublicPlugins() {
     setBusyKey('upload')
     setError('')
     setMessage('')
-    try {
-      const base64 = await fileToBase64(file)
-      const res = await apiFetch('/api/plugin-store/upload-zip', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ base64, submitPublic: true, note: `离线上传：${file.name}` }),
-      })
-      const body = (await res.json().catch(() => ({}))) as { id?: string; versionLabel?: string; error?: string }
-      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
-      setMessage(`已导入 ${body.id}@${body.versionLabel || ''} 并加入公共插件待审核列表`)
+    const result = await uploadPublicPluginZipFile(file)
+    if (result.ok) {
+      setMessage(`已导入 ${result.id}@${result.versionLabel || ''} 并加入公共插件待审核列表`)
       setTab('pending')
       await reload()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyKey('')
-      if (fileInputRef.current) fileInputRef.current.value = ''
+    } else {
+      setError(result.error)
     }
+    setBusyKey('')
+    if (fileInputRef.current) fileInputRef.current.value = ''
   }
 
   const onImportGitHub = async () => {
@@ -261,30 +335,18 @@ export function ShellSettingsPublicPlugins() {
     setBusyKey('github')
     setError('')
     setMessage('')
-    try {
-      const res = await apiFetch('/api/plugin-store/import-github', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          url: raw,
-          ...(githubSha256.trim() ? { sha256: githubSha256.trim() } : {}),
-          submitPublic: true,
-          note: `GitHub 导入：${raw}`,
-        }),
-      })
-      const body = (await res.json().catch(() => ({}))) as { id?: string; versionLabel?: string; error?: string }
-      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
+    const result = await importPublicPluginGitHub(raw, githubSha256.trim())
+    if (result.ok) {
       setGithubUrl('')
       setGithubSha256('')
       setGithubOpen(false)
-      setMessage(`已从 GitHub 导入 ${body.id}@${body.versionLabel || ''} 并加入公共插件待审核列表`)
+      setMessage(`已从 GitHub 导入 ${result.id}@${result.versionLabel || ''} 并加入公共插件待审核列表`)
       setTab('pending')
       await reload()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyKey('')
+    } else {
+      setError(result.error)
     }
+    setBusyKey('')
   }
 
   const pendingList = data.submissions.filter((s) => s.status === 'pending')

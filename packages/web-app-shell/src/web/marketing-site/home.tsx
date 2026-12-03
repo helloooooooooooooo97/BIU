@@ -62,10 +62,10 @@ type HomeCopy = {
   cloudSpaceTitle: string
   cloudSpaceBody: string
   cloudSpaceMeta: string
-  useCasesAria: string
-  useCasesLabel: string
-  useCasesHeading: string
-  useCasesLead: string
+  casesAria: string
+  casesLabel: string
+  casesHeading: string
+  casesLead: string
   allUseCasesLink: string
   comparesAria: string
   comparesLabel: string
@@ -220,10 +220,10 @@ const HOME_COPY: Record<SiteLocale, HomeCopy> = {
     cloudSpaceTitle: 'Cloud Space',
     cloudSpaceBody: 'Built for multi-device sync and team collaboration with member permissions. Official cloud hosting is coming soon—you can self-host today.',
     cloudSpaceMeta: 'Multi-device · Permissions · Online collaboration · Coming soon',
-    useCasesAria: 'Use cases',
-    useCasesLabel: 'Industries & Workflows',
-    useCasesHeading: 'Real workflows across industries',
-    useCasesLead: 'Each industry includes interactive page previews for multiple roles along with custom plugin setups.',
+    casesAria: 'Use cases',
+    casesLabel: 'Industries & Workflows',
+    casesHeading: 'Real workflows across industries',
+    casesLead: 'Each industry includes interactive page previews for multiple roles along with custom plugin setups.',
     allUseCasesLink: 'All industries & use cases →',
     comparesAria: 'Comparisons',
     comparesLabel: 'Why BIU',
@@ -407,10 +407,10 @@ const HOME_COPY: Record<SiteLocale, HomeCopy> = {
     cloudSpaceTitle: '云端空间',
     cloudSpaceBody: '需要多设备同步、和团队一起协作时使用。成员、权限和在线协作都在空间里管理。官方云端即将上线，现在可以先部署在自己的服务器上。',
     cloudSpaceMeta: '多设备 · 成员权限 · 在线协作 · 即将上线',
-    useCasesAria: '用例',
-    useCasesLabel: '行业与用例',
-    useCasesHeading: '覆盖不同行业的真实工作流',
-    useCasesLead: '每个行业均包含细分角色的仿真页面示例与定制插件方案，点击查看详情。',
+    casesAria: '用例',
+    casesLabel: '行业与用例',
+    casesHeading: '覆盖不同行业的真实工作流',
+    casesLead: '每个行业均包含细分角色的仿真页面示例与定制插件方案，点击查看详情。',
     allUseCasesLink: '全部行业与用例 →',
     comparesAria: '差异',
     comparesLabel: '差异',
@@ -482,7 +482,7 @@ function usePrefersReducedMotion() {
 export function MarketingHome({ onLogin, onStart }: { onLogin: SiteAction; onStart: SiteAction }) {
   const { locale } = useSiteLocale()
   const copy = HOME_COPY[locale]
-  const useCases = HOME_USE_CASES[locale]
+  const cases = HOME_USE_CASES[locale]
   const comparePages = HOME_COMPARE_SUMMARIES[locale]
   const homePosts = HOME_TOP_POSTS[locale]
   const homeCompares = copy.compareSpecs.flatMap((spec) => {
@@ -499,7 +499,7 @@ export function MarketingHome({ onLogin, onStart }: { onLogin: SiteAction; onSta
   const [activeVerb, setActiveVerb] = useState(0)
   const [activeRole, setActiveRole] = useState(0)
   const surface = copy.surfaces[activeSurface]!
-  const roleScene = useCases[activeRole]!
+  const roleScene = cases[activeRole]!
   const reducedMotion = usePrefersReducedMotion()
   const brand = useBrandConfig()
 
@@ -612,7 +612,7 @@ export function MarketingHome({ onLogin, onStart }: { onLogin: SiteAction; onSta
             <h2>{copy.roleHeading}</h2>
             <p>{copy.roleLead}</p>
             <div className="site-demo-tabs" role="tablist" aria-label={copy.chooseIndustryAria}>
-              {useCases.map((item, index) => (
+              {cases.map((item, index) => (
                 <button
                   type="button"
                   role="tab"
@@ -724,23 +724,23 @@ export function MarketingHome({ onLogin, onStart }: { onLogin: SiteAction; onSta
           </div>
         </section>
 
-        <section className="site-home-entry" aria-label={copy.useCasesAria}>
+        <section className="site-home-entry" aria-label={copy.casesAria}>
           <div className="site-home-entry-heading" data-reveal>
-            <p className="site-section-label">{copy.useCasesLabel}</p>
-            <h2>{copy.useCasesHeading}</h2>
-            <p>{copy.useCasesLead}</p>
+            <p className="site-section-label">{copy.casesLabel}</p>
+            <h2>{copy.casesHeading}</h2>
+            <p>{copy.casesLead}</p>
           </div>
           <div className="site-scene-grid">
-            {useCases.map((useCase) => (
-              <Link key={useCase.slug} className="site-scene-row" to={`/use-cases/${useCase.slug}`} data-reveal>
-                <span className="site-scene-index">{useCase.index}</span>
+            {cases.map((industry) => (
+              <Link key={industry.slug} className="site-scene-row" to={`/use-cases/${industry.slug}`} data-reveal>
+                <span className="site-scene-index">{industry.index}</span>
                 <span className="site-scene-copy">
                   <span className="site-scene-title">
-                    <h3>{useCase.title}</h3>
+                    <h3>{industry.title}</h3>
                     <span aria-hidden>→</span>
                   </span>
-                  <p>{useCase.summary}</p>
-                  <small>{useCase.roleLabels.join(' · ')}</small>
+                  <p>{industry.summary}</p>
+                  <small>{industry.roleLabels.join(' · ')}</small>
                 </span>
               </Link>
             ))}

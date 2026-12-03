@@ -1,6 +1,6 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
-import { startTransition, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { startTransition, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   ArchiveBoxArrowDownIcon,
@@ -309,6 +309,22 @@ function HitRecordTags({ tags }: { tags?: string[] }) {
   )
 }
 
+async function postSearchHitAction(hit: SearchHit, action: SearchAction): Promise<boolean> {
+  const cornerSessionId = String(
+    document.querySelector('[data-testid="brand-corner-mascot"]')?.getAttribute('data-session-id') ?? '',
+  ).trim()
+  const res = await apiFetch('/api/db/action', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      path: `${searchCollection(hit.kind)}/${hit.id}`,
+      action: action.id,
+      ...(action.id === 'deliver' && cornerSessionId ? { args: { sessionId: cornerSessionId, wait: false } } : {}),
+    }),
+  })
+  return res.ok
+}
+
 function HitActions({ hit }: { hit: SearchHit }) {
   const [record, setRecord] = useState(hit.record ?? { id: hit.id })
   const [pendingAction, setPendingAction] = useState<SearchAction | null>(null)
@@ -319,34 +335,23 @@ function HitActions({ hit }: { hit: SearchHit }) {
   useEffect(() => {
     setRecord(hit.record ?? { id: hit.id })
   }, [hit.id, hit.record])
-  const execute = async (action: SearchAction) => {
+  const execute = (action: SearchAction) => {
     if (acting.current) return
     acting.current = true
-    try {
-      const cornerSessionId = String(
-        document.querySelector('[data-testid="brand-corner-mascot"]')?.getAttribute('data-session-id') ?? '',
-      ).trim()
-      const res = await apiFetch('/api/db/action', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          path: `${searchCollection(hit.kind)}/${hit.id}`,
-          action: action.id,
-          ...(action.id === 'deliver' && cornerSessionId ? { args: { sessionId: cornerSessionId, wait: false } } : {}),
-        }),
+    void postSearchHitAction(hit, action)
+      .then((ok) => {
+        if (ok) emitAppEvent('fsdb:change')
       })
-      if (!res.ok) return
-      emitAppEvent('fsdb:change')
-    } finally {
-      acting.current = false
-    }
+      .finally(() => {
+        acting.current = false
+      })
   }
   const run = (action: SearchAction) => {
     if (action.confirm) {
       setPendingAction(action)
       return
     }
-    void execute(action)
+    execute(action)
   }
   let controls = null
   if (Actions) {
@@ -369,7 +374,7 @@ function HitActions({ hit }: { hit: SearchHit }) {
             key={action.id}
             type="button"
             className={`shell-search-hit-action${action.tone === 'danger' ? ' is-danger' : ''}`}
-            style={{ ['--biu-tag' as string]: actionTone(action.id, action.tone) }}
+            style={{ '--biu-tag': actionTone(action.id, action.tone) } as CSSProperties}
             aria-label={action.label}
             onClick={(event) => {
               event.preventDefault()
@@ -398,7 +403,7 @@ function HitActions({ hit }: { hit: SearchHit }) {
           onConfirm={() => {
             const action = pendingAction
             setPendingAction(null)
-            void execute(action)
+            execute(action)
           }}
         />
       ) : null}
@@ -433,6 +438,45 @@ function HitMark({ hit }: { hit: SearchHit }) {
   return <KindGlyph kind={hit.kind} />
 }
 
+async function fetchRemoteSearchKindHits(
+  item: { id: SearchKind; path: string },
+  needle: string,
+  signal: AbortSignal,
+  onSessionActions: (actions: SearchAction[]) => void,
+): Promise<SearchHit[]> {
+  try {
+    if (item.id === 'message') {
+      const res = await apiFetch(
+        `/api/channels/search?q=${encodeURIComponent(needle)}&limit=${PER_KIND}`,
+        { signal },
+      )
+      if (!res.ok) return []
+      const body = (await res.json()) as {
+        hits?: Array<{
+          id: string
+          channelId: string
+          channelName: string
+          senderName: string
+          text: string
+          createdAt: number
+        }>
+      }
+      return (Array.isArray(body.hits) ? body.hits : []).map((h) => ({
+        kind: 'message' as const,
+        id: h.id,
+        title: `${h.senderName} · #${h.channelName}: ${h.text.slice(0, 80)}`,
+        updatedAt: h.createdAt,
+        record: h as unknown as Record<string, unknown>,
+      }))
+    }
+    const listedKind = await listKind(item.path, needle, signal)
+    if (item.id === 'session') onSessionActions(listedKind.actions)
+    return listedKind.items.map((row) => hitFromRow(item.id, row, listedKind.actions))
+  } catch {
+    return []
+  }
+}
+
 export function ShellSearchPanel({
   sessions,
   onClose,
@@ -455,6 +499,7 @@ export function ShellSearchPanel({
   const cacheRef = useRef(new Map<string, SearchHit[]>())
   const schemaActionsRef = useRef(new Map<SearchKind, SearchAction[]>())
   const hasLocalSessions = sessions.length > 0
+  const [sessionActions, setSessionActions] = useState<SearchAction[] | undefined>(undefined)
 
   useLayoutEffect(() => {
     const node = inputRef.current
@@ -470,7 +515,6 @@ export function ShellSearchPanel({
   const needle = deferredQuery.trim().toLowerCase()
 
   const localSessions = useMemo(() => {
-    const sessionActions = schemaActionsRef.current.get('session')
     const matched = sessions
       .filter((item) => matchLocal(item.title, item.id, needle))
       .map((item) => ({
@@ -492,7 +536,7 @@ export function ShellSearchPanel({
         actions: sessionActions,
       }))
     return pickRecentHits(matched)
-  }, [needle, sessions, hits, reloadSeq])
+  }, [needle, sessions, sessionActions])
 
   useEffect(() => {
     const keyOf = (kind: SearchKind) => `${kind}\0${needle}`
@@ -527,39 +571,7 @@ export function ShellSearchPanel({
     const timer = window.setTimeout(() => {
       setBusy(true)
       void Promise.all(
-        missing.map(async (item) => {
-          try {
-            if (item.id === 'message') {
-              const res = await apiFetch(
-                `/api/channels/search?q=${encodeURIComponent(needle)}&limit=${PER_KIND}`,
-                { signal: ac.signal },
-              )
-              if (!res.ok) return [] as SearchHit[]
-              const body = (await res.json()) as {
-                hits?: Array<{
-                  id: string
-                  channelId: string
-                  channelName: string
-                  senderName: string
-                  text: string
-                  createdAt: number
-                }>
-              }
-              return (Array.isArray(body.hits) ? body.hits : []).map((h) => ({
-                kind: 'message' as const,
-                id: h.id,
-                title: `${h.senderName} · #${h.channelName}: ${h.text.slice(0, 80)}`,
-                updatedAt: h.createdAt,
-                record: h as unknown as Record<string, unknown>,
-              }))
-            }
-            const listedKind = await listKind(item.path, needle, ac.signal)
-            schemaActionsRef.current.set(item.id, listedKind.actions)
-            return listedKind.items.map((row) => hitFromRow(item.id, row, listedKind.actions))
-          } catch {
-            return [] as SearchHit[]
-          }
-        }),
+        missing.map((item) => fetchRemoteSearchKindHits(item, needle, ac.signal, setSessionActions)),
       ).then((groups) => {
         if (ac.signal.aborted) return
         groups.forEach((rows, index) => {

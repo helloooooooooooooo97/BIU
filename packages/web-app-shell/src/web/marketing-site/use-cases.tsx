@@ -1109,12 +1109,12 @@ function BlockChips({ blocks, ariaLabel }: { blocks: string[]; ariaLabel: string
 export function MarketingUseCases({ onLogin, onStart }: { onLogin: SiteAction; onStart: SiteAction }) {
   const { locale } = useSiteLocale()
   const copy = USE_CASES_COPY[locale]
-  const useCases = locale === 'zh' ? ZH_USE_CASES : USE_CASES
+  const cases = locale === 'zh' ? ZH_USE_CASES : USE_CASES
   const industryExtra = locale === 'zh' ? INDUSTRY_EXTRA_ZH : INDUSTRY_EXTRA_EN
-  const extendedUseCases = locale === 'zh' ? EXTENDED_USE_CASES_ZH : EXTENDED_USE_CASES_EN
+  const extendedCases = locale === 'zh' ? EXTENDED_USE_CASES_ZH : EXTENDED_USE_CASES_EN
   const overviewFaq = locale === 'zh' ? USE_CASES_OVERVIEW_FAQ_ZH : USE_CASES_OVERVIEW_FAQ_EN
 
-  const [demoSlug, setDemoSlug] = useState(useCases[0]!.slug)
+  const [demoSlug, setDemoSlug] = useState(cases[0]!.slug)
   const [roleFilter, setRoleFilter] = useState<string>('all')
 
   usePageMeta({
@@ -1123,12 +1123,12 @@ export function MarketingUseCases({ onLogin, onStart }: { onLogin: SiteAction; o
     path: '/use-cases',
   })
 
-  const allRoleEntries = useCases.flatMap((useCase) =>
-    useCase.roles.map((role) => ({ useCase, role })),
+  const allRoleEntries = cases.flatMap((industry) =>
+    industry.roles.map((role) => ({ industry, role })),
   )
   const visibleRoles = roleFilter === 'all'
     ? allRoleEntries
-    : allRoleEntries.filter((entry) => entry.useCase.slug === roleFilter)
+    : allRoleEntries.filter((entry) => entry.industry.slug === roleFilter)
 
   return (
     <SiteChrome onLogin={onLogin} onStart={onStart}>
@@ -1149,7 +1149,7 @@ export function MarketingUseCases({ onLogin, onStart }: { onLogin: SiteAction; o
           <p className="site-section-label">{copy.demoLabel}</p>
           <h2>{copy.demoHeading}</h2>
           <div className="site-demo-tabs" role="tablist" aria-label={copy.demoTabsAria}>
-            {useCases.map((item) => (
+            {cases.map((item) => (
               <button
                 key={item.slug}
                 type="button"
@@ -1172,16 +1172,16 @@ export function MarketingUseCases({ onLogin, onStart }: { onLogin: SiteAction; o
           <h2>{copy.industriesHeading}</h2>
         </div>
         <div className="site-usecase-grid" aria-label={copy.gridAria}>
-          {useCases.map((useCase) => {
-            const extra = industryExtra[useCase.slug]
+          {cases.map((industry) => {
+            const extra = industryExtra[industry.slug]
             return (
-              <Link key={useCase.slug} to={`/use-cases/${useCase.slug}`} className="site-usecase-card">
-                <span className="site-solution-index">{useCase.index} · {useCase.roleLabels.slice(0, 2).join(' · ')}</span>
-                <h2>{useCase.title}</h2>
+              <Link key={industry.slug} to={`/use-cases/${industry.slug}`} className="site-usecase-card">
+                <span className="site-solution-index">{industry.index} · {industry.roleLabels.slice(0, 2).join(' · ')}</span>
+                <h2>{industry.title}</h2>
                 {extra ? <p className="site-usecase-card-replaces">{extra.replaces}</p> : null}
-                <p>{extra ? extra.oneLiner : useCase.summary}</p>
+                <p>{extra ? extra.oneLiner : industry.summary}</p>
                 <div className="site-usecase-card-blocks">
-                  <BlockChips blocks={extra ? extra.signatureSlices : useCase.blocks} ariaLabel={copy.blockChipsAriaLabel} />
+                  <BlockChips blocks={extra ? extra.signatureSlices : industry.blocks} ariaLabel={copy.blockChipsAriaLabel} />
                 </div>
                 <span className="site-usecase-card-go">{copy.cardExplore}</span>
               </Link>
@@ -1204,7 +1204,7 @@ export function MarketingUseCases({ onLogin, onStart }: { onLogin: SiteAction; o
             >
               {copy.allRolesLabel(allRoleEntries.length)}
             </button>
-            {useCases.map((item) => (
+            {cases.map((item) => (
               <button
                 key={item.slug}
                 type="button"
@@ -1219,10 +1219,10 @@ export function MarketingUseCases({ onLogin, onStart }: { onLogin: SiteAction; o
           </div>
         </div>
         <div className="site-usecase-role-catalog">
-          {visibleRoles.map(({ useCase, role }) => (
-            <article key={`${useCase.slug}-${role.id}`} className="site-usecase-role-card">
+          {visibleRoles.map(({ industry, role }) => (
+            <article key={`${industry.slug}-${role.id}`} className="site-usecase-role-card">
               <div className="site-usecase-role-card-head">
-                <span className="site-solution-index">{useCase.title} · {role.role}</span>
+                <span className="site-solution-index">{industry.title} · {role.role}</span>
                 <h3>{role.pageTitle}</h3>
               </div>
               <p>{role.summary}</p>
@@ -1236,8 +1236,8 @@ export function MarketingUseCases({ onLogin, onStart }: { onLogin: SiteAction; o
                   ))}
                 </div>
               </div>
-              <Link className="site-usecase-card-go" to={`/use-cases/${useCase.slug}`}>
-                {copy.openIndustry(useCase.title)}
+              <Link className="site-usecase-card-go" to={`/use-cases/${industry.slug}`}>
+                {copy.openIndustry(industry.title)}
               </Link>
             </article>
           ))}
@@ -1250,7 +1250,7 @@ export function MarketingUseCases({ onLogin, onStart }: { onLogin: SiteAction; o
           <h2>{copy.extendedHeading}</h2>
         </div>
         <div className="site-usecase-ext-grid">
-          {extendedUseCases.map((item) => (
+          {extendedCases.map((item) => (
             <article key={item.tag} className="site-usecase-ext-card">
               <span className="site-solution-index">{item.tag}</span>
               <h3>{item.title}</h3>
@@ -1272,11 +1272,11 @@ export function MarketingUseCases({ onLogin, onStart }: { onLogin: SiteAction; o
 export function MarketingUseCaseDetail({ onLogin, onStart }: { onLogin: SiteAction; onStart: SiteAction }) {
   const { locale } = useSiteLocale()
   const copy = USE_CASES_COPY[locale]
-  const useCases = locale === 'zh' ? ZH_USE_CASES : USE_CASES
+  const cases = locale === 'zh' ? ZH_USE_CASES : USE_CASES
   const industryExtra = locale === 'zh' ? INDUSTRY_EXTRA_ZH : INDUSTRY_EXTRA_EN
 
   const { slug } = useParams<{ slug: string }>()
-  const useCase = useCases.find((item) => item.slug === slug)
+  const currentCase = cases.find((item) => item.slug === slug)
   const [activeRoleIdx, setActiveRoleIdx] = useState(0)
 
   useEffect(() => {
@@ -1284,12 +1284,12 @@ export function MarketingUseCaseDetail({ onLogin, onStart }: { onLogin: SiteActi
   }, [slug])
 
   usePageMeta({
-    title: useCase ? `${useCase.title}${copy.detailTitleSuffix}` : copy.metaTitle,
-    description: useCase ? useCase.summary : copy.detailFallbackDescription,
+    title: currentCase ? `${currentCase.title}${copy.detailTitleSuffix}` : copy.metaTitle,
+    description: currentCase ? currentCase.summary : copy.detailFallbackDescription,
     path: `/use-cases/${slug ?? ''}`,
   })
 
-  if (!useCase) {
+  if (!currentCase) {
     return (
       <SiteChrome onLogin={onLogin} onStart={onStart}>
         <section className="site-page-hero">
@@ -1301,19 +1301,19 @@ export function MarketingUseCaseDetail({ onLogin, onStart }: { onLogin: SiteActi
     )
   }
 
-  const activeRole = useCase.roles[activeRoleIdx] ?? useCase.roles[0]!
-  const others = useCases.filter((item) => item.slug !== useCase.slug)
-  const extra = industryExtra[useCase.slug]
+  const activeRole = currentCase.roles[activeRoleIdx] ?? currentCase.roles[0]!
+  const others = cases.filter((item) => item.slug !== currentCase.slug)
+  const extra = industryExtra[currentCase.slug]
 
   return (
     <SiteChrome onLogin={onLogin} onStart={onStart}>
       <section className="site-page-hero" data-reveal>
-        <p className="site-section-label">{copy.detailLabelPrefix}{useCase.index}</p>
-        <h1>{useCase.title}</h1>
-        <p className="site-page-lead">{useCase.summary}</p>
+        <p className="site-section-label">{copy.detailLabelPrefix}{currentCase.index}</p>
+        <h1>{currentCase.title}</h1>
+        <p className="site-page-lead">{currentCase.summary}</p>
         {extra ? <p className="site-usecase-card-replaces">{extra.replaces}</p> : null}
-        <p className="site-usecase-output">{copy.deliverablesPrefix}{useCase.output}</p>
-        <p className="site-usecase-note">{copy.rolesPrefix}{useCase.roleLabels.join(' · ')}</p>
+        <p className="site-usecase-output">{copy.deliverablesPrefix}{currentCase.output}</p>
+        <p className="site-usecase-note">{copy.rolesPrefix}{currentCase.roleLabels.join(' · ')}</p>
       </section>
 
       <section className="site-usecase-demo-section" aria-label={copy.detailDemoAria} data-reveal>
@@ -1322,7 +1322,7 @@ export function MarketingUseCaseDetail({ onLogin, onStart }: { onLogin: SiteActi
           <h2>{copy.detailDemoHeading}</h2>
         </div>
 
-        <IndustryInteractiveDemo key={`${useCase.slug}-${locale}`} slug={useCase.slug} locale={locale} />
+        <IndustryInteractiveDemo key={`${currentCase.slug}-${locale}`} slug={currentCase.slug} locale={locale} />
       </section>
 
       {extra ? (
@@ -1346,7 +1346,7 @@ export function MarketingUseCaseDetail({ onLogin, onStart }: { onLogin: SiteActi
       <section className="site-usecase-blocks" data-reveal>
         <h2>{copy.roleSectionHeading}</h2>
         <div className="site-demo-tabs" role="tablist" aria-label={copy.roleTabsAria}>
-          {useCase.roles.map((role, index) => (
+          {currentCase.roles.map((role, index) => (
             <button
               type="button"
               role="tab"
@@ -1363,7 +1363,7 @@ export function MarketingUseCaseDetail({ onLogin, onStart }: { onLogin: SiteActi
         <p className="site-usecase-note">{copy.deliveryPrefix}{activeRole.deliverTo}</p>
         <BlockChips blocks={activeRole.blocks} ariaLabel={copy.blockChipsAriaLabel} />
         <div className="site-usecase-role-demo-wrap">
-          <ScenePageDemo key={`${useCase.slug}-${activeRole.id}-${locale}`} spec={activeRole.demo} labels={DEMO_LABELS[locale]} />
+          <ScenePageDemo key={`${currentCase.slug}-${activeRole.id}-${locale}`} spec={activeRole.demo} labels={DEMO_LABELS[locale]} />
         </div>
         <h3 className="site-usecase-custom-heading">{copy.customPluginsHeading(activeRole.role)}</h3>
         <div className="site-usecase-custom-grid">
@@ -1379,14 +1379,14 @@ export function MarketingUseCaseDetail({ onLogin, onStart }: { onLogin: SiteActi
       <section className="site-usecase-pain" data-reveal>
         <h2>{copy.painHeading}</h2>
         <ul>
-          {useCase.pain.map((item) => <li key={item}>{item}</li>)}
+          {currentCase.pain.map((item) => <li key={item}>{item}</li>)}
         </ul>
       </section>
 
       <section className="site-usecase-how">
         <h2 data-reveal>{copy.howHeading}</h2>
         <div className="site-usecase-how-grid">
-          {useCase.how.map((item) => (
+          {currentCase.how.map((item) => (
             <article key={item.title} data-reveal>
               <h3>{item.title}</h3>
               <p>{item.body}</p>
@@ -1395,7 +1395,7 @@ export function MarketingUseCaseDetail({ onLogin, onStart }: { onLogin: SiteActi
         </div>
       </section>
 
-      <SiteFaq title={copy.detailFaqTitle} items={useCase.faq} />
+      <SiteFaq title={copy.detailFaqTitle} items={currentCase.faq} />
 
       <section className="site-usecase-more" data-reveal>
         <h2>{copy.moreHeading}</h2>

@@ -121,6 +121,20 @@ export async function requestInlineEdit(
   return data.text
 }
 
+async function executeInlineEdit(
+  params: Parameters<typeof requestInlineEdit>[0],
+  signal: AbortSignal,
+): Promise<{ status: 'ok'; text: string } | { status: 'aborted' } | { status: 'error'; error: string }> {
+  try {
+    const next = await requestInlineEdit(params, signal)
+    if (signal.aborted) return { status: 'aborted' }
+    return { status: 'ok', text: next }
+  } catch (err) {
+    if (signal.aborted) return { status: 'aborted' }
+    return { status: 'error', error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
 export function InlineEditPopover({
   target,
   title,
@@ -164,27 +178,21 @@ export function InlineEditPopover({
     setError('')
     const ctrl = new AbortController()
     abortRef.current = ctrl
-    try {
-      const next = await requestInlineEdit(
-        {
-          instruction: prompt,
-          selection: target.selection,
-          before: target.before,
-          after: target.after,
-          title,
-          ...(agent?.sessionId ? { sessionId: agent.sessionId } : {}),
-        },
-        ctrl.signal,
-      )
-      if (ctrl.signal.aborted) return
-      onApply(next, target)
-    } catch (err) {
-      if (ctrl.signal.aborted) return
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      if (abortRef.current === ctrl) abortRef.current = null
-      setBusy(false)
-    }
+    const result = await executeInlineEdit(
+      {
+        instruction: prompt,
+        selection: target.selection,
+        before: target.before,
+        after: target.after,
+        title,
+        ...(agent?.sessionId ? { sessionId: agent.sessionId } : {}),
+      },
+      ctrl.signal,
+    )
+    if (result.status === 'ok') onApply(result.text, target)
+    else if (result.status === 'error') setError(result.error)
+    if (abortRef.current === ctrl) abortRef.current = null
+    setBusy(false)
   }
 
   const cancel = () => {

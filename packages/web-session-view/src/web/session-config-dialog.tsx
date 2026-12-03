@@ -5,6 +5,7 @@ import { CellMulti } from '@biu/biu-ui/db-ui'
 import { normalizeSchemaValue, type CollectionSchemaPack, type SchemaFieldValue } from '@biu/type-file-system'
 import {
   bindSessionView,
+  useSessionViewValue,
   type SessionViewService,
 } from './index.ts'
 import { ChatOutlineFilterFields } from './chat-outline-fields.tsx'
@@ -163,6 +164,36 @@ export type SessionConfigDialogProps = {
   capabilitiesSection?: ReactNode
 }
 
+async function fetchSessionInspectorPayload(
+  sessionId: string,
+): Promise<{ ok: true; body: InspectorPayload } | { ok: false; error: string }> {
+  try {
+    const res = await apiFetch(`/api/agents/${sessionId}/inspector`)
+    if (!res.ok) return { ok: false, error: `Error: HTTP ${res.status}` }
+    const body = (await res.json()) as InspectorPayload
+    return { ok: true, body }
+  } catch (err) {
+    return { ok: false, error: String(err) }
+  }
+}
+
+async function patchSessionConfigRequest(
+  sessionId: string,
+  patch: Record<string, unknown>,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const res = await apiFetch(`/api/agents/${sessionId}/config`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(patch),
+    })
+    if (!res.ok) return { ok: false, error: `Error: 保存失败 HTTP ${res.status}` }
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: String(err) }
+  }
+}
+
 export const SessionConfigDialog = memo(function SessionConfigDialog({
   open,
   onClose,
@@ -170,7 +201,7 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
   sessionView,
   capabilitiesSection,
 }: SessionConfigDialogProps) {
-  const sessionId = useSessionView((state) => state.sessionId)
+  const sessionId = useSessionViewValue(sessionView ?? useSessionView, (state) => state.sessionId)
   const [data, setData] = useState<InspectorPayload | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -187,10 +218,9 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     if (refreshInFlightRef.current) return
     refreshInFlightRef.current = true
-    try {
-      const res = await apiFetch(`/api/agents/${sessionId}/inspector`)
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const body = (await res.json()) as InspectorPayload
+    const result = await fetchSessionInspectorPayload(sessionId)
+    if (result.ok) {
+      const body = result.body
       setData(body)
       if (!titleFocusedRef.current) setTitleDraft(body.config?.title ?? '')
       if (!promptFocusedRef.current) {
@@ -206,11 +236,10 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
         setCompactDraft(String(tokens && tokens > 0 ? Math.min(tokens, cap) : cap))
       }
       setError('')
-    } catch (err) {
-      setError(String(err))
-    } finally {
-      refreshInFlightRef.current = false
+    } else {
+      setError(result.error)
     }
+    refreshInFlightRef.current = false
   }, [sessionId, open])
 
   // 打开时刷新一次，并在打开期间轮询保持同步（隐藏页签暂停，避免多用户并发轮询放大）
@@ -234,20 +263,14 @@ export const SessionConfigDialog = memo(function SessionConfigDialog({
     if (!sessionId) return
     setBusy(true)
     setError('')
-    try {
-      const res = await apiFetch(`/api/agents/${sessionId}/config`, {
-        method: 'PATCH',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(patch),
-      })
-      if (!res.ok) throw new Error(`保存失败 HTTP ${res.status}`)
+    const result = await patchSessionConfigRequest(sessionId, patch)
+    if (result.ok) {
       await refresh()
       void sessionView.refreshSessions({ refresh: true })
-    } catch (err) {
-      setError(String(err))
-    } finally {
-      setBusy(false)
+    } else {
+      setError(result.error)
     }
+    setBusy(false)
   }
 
   function toggleExtra(name: string, checked: boolean) {

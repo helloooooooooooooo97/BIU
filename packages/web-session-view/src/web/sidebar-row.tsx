@@ -72,7 +72,7 @@ export function SidebarRow({
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
-  const btnRef = useRef<HTMLButtonElement>(null)
+  const [btnEl, setBtnEl] = useState<HTMLButtonElement | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
 
   const items: SidebarRowMenuItem[] = [
@@ -95,7 +95,7 @@ export function SidebarRow({
     if (!menuOpen) return
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
-      if (menuRef.current?.contains(target) || btnRef.current?.contains(target)) return
+      if (menuRef.current?.contains(target) || btnEl?.contains(target)) return
       setMenuOpen(false)
     }
     const onKeyDown = (event: KeyboardEvent) => {
@@ -110,14 +110,14 @@ export function SidebarRow({
       window.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('scroll', onScroll, true)
     }
-  }, [menuOpen])
+  }, [menuOpen, btnEl])
 
   useLayoutEffect(() => {
-    if (!menuOpen || !btnRef.current) {
+    if (!menuOpen || !btnEl) {
       setPos(null)
       return
     }
-    const rect = btnRef.current.getBoundingClientRect()
+    const rect = btnEl.getBoundingClientRect()
     const el = menuRef.current
     const placed = computeFloatingPosition({
       anchor: {
@@ -134,11 +134,11 @@ export function SidebarRow({
       padding: 8,
     })
     setPos({ left: placed.left, top: placed.top })
-  }, [menuOpen])
+  }, [menuOpen, btnEl])
 
   const portalRoot =
-    menuOpen && btnRef.current && typeof document !== 'undefined'
-      ? (overlayPortalRoot(btnRef.current) ?? document.body)
+    menuOpen && btnEl && typeof document !== 'undefined'
+      ? (overlayPortalRoot(btnEl) ?? document.body)
       : null
 
   return (
@@ -167,7 +167,7 @@ export function SidebarRow({
       ) : null}
       {hasMenu ? (
         <button
-          ref={btnRef}
+          ref={setBtnEl}
           type="button"
           className={`chat-session-row-delete chat-session-row-more${menuOpen ? ' is-open' : ''}`}
           title="更多操作"
@@ -194,7 +194,7 @@ export function SidebarRow({
               style={{
                 left: pos?.left ?? -9999,
                 top: pos?.top ?? -9999,
-                zIndex: overlayZ(220, btnRef.current),
+                zIndex: overlayZ(220, btnEl),
               }}
               onClick={(event) => event.stopPropagation()}
             >

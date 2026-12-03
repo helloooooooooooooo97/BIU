@@ -1,12 +1,19 @@
 #!/usr/bin/env node
 /**
  * React 19 Compiler 编译覆盖率与 Bailout 门禁（React Compiler Audit & Guardrail）
- * 扫描核心前端热路径组件，按函数粒度统计 babel-plugin-react-compiler 成功编译数、
- * 显式 `'use no memo'` 跳过数（如 TanStack Virtual 隔离叶组件）与异常 bailout 函数数。
+ *
+ * 默认模式：扫描核心前端热路径组件（HOT_PATH_FILES），按函数粒度统计编译成功数与 bailout 函数数。
+ * 全仓模式（--all）：扫描 packages 下所有 .tsx 源码（排除测试文件），同时校验：
+ *   1. 全仓 bailout 函数总数 <= MAX_REPO_FAILED_FNS
+ *   2. 已清零包（ZERO_BAILOUT_PACKAGES）保持 0 bailout，防止回归
+ *
+ * 用法：
+ *   node scripts/check-react-compiler.mjs [--verbose]
+ *   node scripts/check-react-compiler.mjs --all [--verbose]
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 
 const require = createRequire(import.meta.url)
 const babel = require('@babel/core')
@@ -30,22 +37,77 @@ const HOT_PATH_FILES = [
   'packages/core-chat/src/web/composer.tsx',
   'packages/core-chat/src/web/composer-lazy-shell.tsx',
   'packages/core-editor/src/web/record-editor.tsx',
+  'packages/core-editor/src/web/record-editor-chrome.tsx',
 ]
 
-// Stage 5 budget: tracked by failed functions (only 2 third-party library bailouts remain)
+// Packages enforced at strictly 0 compiler bailouts in --all mode
+const ZERO_BAILOUT_PACKAGES = new Set([
+  'biu-ui',
+  'reui',
+  'core-pick',
+  'core-page',
+  'core-plugin-system',
+  'core-notices',
+  'web-slots',
+  'web-session-view',
+  'web-ui-hub',
+  'public-mascot',
+])
+
+// Hot-path budget: tracked by failed functions (only 2 third-party library bailouts remain)
 const MAX_FAILED_FNS = Number(process.env.BIU_MAX_COMPILER_FAILED_FNS ?? 2)
+// Full-repo ceiling for --all mode (tight ceiling preventing regressions anywhere in packages/**/*.tsx)
+const MAX_REPO_FAILED_FNS = Number(process.env.BIU_MAX_REPO_COMPILER_FAILED_FNS ?? 55)
+
+const scanAll = process.argv.includes('--all')
 const verbose = process.argv.includes('--verbose')
+
+function walkTsxFiles(dir, out = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name.startsWith('.')) continue
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      walkTsxFiles(full, out)
+    } else if (
+      entry.name.endsWith('.tsx') &&
+      !entry.name.endsWith('.test.tsx') &&
+      !entry.name.endsWith('.spec.tsx')
+    ) {
+      out.push(full)
+    }
+  }
+  return out
+}
+
+function packageNameOf(rel) {
+  const parts = rel.split('/')
+  return parts[0] === 'packages' && parts[1] ? parts[1] : '<root>'
+}
+
+const cwd = process.cwd()
+const targetFiles = scanAll
+  ? walkTsxFiles(resolve(cwd, 'packages'))
+      .map((abs) => relative(cwd, abs).replace(/\\/g, '/'))
+      .sort()
+  : HOT_PATH_FILES
+
+const budget = scanAll ? MAX_REPO_FAILED_FNS : MAX_FAILED_FNS
 
 let totalCompiled = 0
 let totalSkipped = 0
 let totalFailedFns = 0
 let totalErrors = 0
 const missingFiles = []
+const byPackage = new Map()
 
-console.log('=== BIU React 19 Compiler Audit ===')
+console.log(
+  scanAll
+    ? `=== BIU React 19 Compiler Full-Repo Audit (${targetFiles.length} files) ===`
+    : '=== BIU React 19 Compiler Audit ===',
+)
 
-for (const rel of HOT_PATH_FILES) {
-  const abs = resolve(process.cwd(), rel)
+for (const rel of targetFiles) {
+  const abs = resolve(cwd, rel)
   if (!existsSync(abs)) {
     missingFiles.push(rel)
     continue
@@ -99,9 +161,20 @@ for (const rel of HOT_PATH_FILES) {
   totalFailedFns += failedFnCount
   totalErrors += fileErrors
 
-  const status = failedFnCount === 0 ? '✅' : '⚠️'
-  const skipNote = skipped.length > 0 ? `, opted-out=${skipped.length}` : ''
-  console.log(`  ${status} ${rel}: compiled=${compiled.length}, bailed_fns=${failedFnCount}${skipNote}`)
+  const pkg = packageNameOf(rel)
+  const pkgStats = byPackage.get(pkg) ?? { files: 0, compiled: 0, bailed: 0, skipped: 0 }
+  pkgStats.files += 1
+  pkgStats.compiled += compiled.length
+  pkgStats.bailed += failedFnCount
+  pkgStats.skipped += skipped.length
+  byPackage.set(pkg, pkgStats)
+
+  const shouldPrintFile = !scanAll || failedFnCount > 0 || verbose
+  if (shouldPrintFile) {
+    const status = failedFnCount === 0 ? '✅' : '⚠️'
+    const skipNote = skipped.length > 0 ? `, opted-out=${skipped.length}` : ''
+    console.log(`  ${status} ${rel}: compiled=${compiled.length}, bailed_fns=${failedFnCount}${skipNote}`)
+  }
   if (verbose && failedFnCount > 0) {
     for (const [fnKey, items] of failedByFn.entries()) {
       const unique = []
@@ -122,10 +195,23 @@ for (const rel of HOT_PATH_FILES) {
   }
 }
 
+if (scanAll) {
+  console.log('\nPer-package breakdown:')
+  for (const [pkg, stats] of [...byPackage.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const elig = stats.compiled + stats.bailed
+    const pct = elig > 0 ? ((stats.compiled / elig) * 100).toFixed(1) : '100.0'
+    const icon = stats.bailed === 0 ? '✅' : '⚠️'
+    const guard = ZERO_BAILOUT_PACKAGES.has(pkg) ? ' [zero-bailout guard]' : ''
+    console.log(
+      `  ${icon} packages/${pkg}: compiled=${stats.compiled}/${elig} (${pct}%), bailed_fns=${stats.bailed}${guard}`,
+    )
+  }
+}
+
 const totalEligible = totalCompiled + totalFailedFns
 const coverage = totalEligible > 0 ? ((totalCompiled / totalEligible) * 100).toFixed(1) : '100.0'
 console.log(
-  `\nSummary: compiled_fns=${totalCompiled}/${totalEligible} (${coverage}%), bailed_fns=${totalFailedFns} (diagnostics=${totalErrors}), opted_out=${totalSkipped}, budget=${MAX_FAILED_FNS}`,
+  `\nSummary: compiled_fns=${totalCompiled}/${totalEligible} (${coverage}%), bailed_fns=${totalFailedFns} (diagnostics=${totalErrors}), opted_out=${totalSkipped}, budget=${budget}`,
 )
 
 if (missingFiles.length > 0) {
@@ -134,9 +220,20 @@ if (missingFiles.length > 0) {
   process.exit(1)
 }
 
-if (totalFailedFns > MAX_FAILED_FNS) {
+if (scanAll) {
+  const regressedPackages = [...ZERO_BAILOUT_PACKAGES].filter((pkg) => (byPackage.get(pkg)?.bailed ?? 0) > 0)
+  if (regressedPackages.length > 0) {
+    console.error('\n❌ Zero-bailout packages regressed:')
+    for (const pkg of regressedPackages) {
+      console.error(`  - packages/${pkg}: bailed_fns=${byPackage.get(pkg).bailed}`)
+    }
+    process.exit(1)
+  }
+}
+
+if (totalFailedFns > budget) {
   console.error(
-    `\n❌ React 19 Compiler bailed functions (${totalFailedFns}) exceeds budget (${MAX_FAILED_FNS}). Run with --verbose to inspect.`,
+    `\n❌ React 19 Compiler bailed functions (${totalFailedFns}) exceeds budget (${budget}). Run with --verbose to inspect.`,
   )
   process.exit(1)
 }

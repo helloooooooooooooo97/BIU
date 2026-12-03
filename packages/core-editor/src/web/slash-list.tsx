@@ -118,7 +118,9 @@ export const SlashList = forwardRef(function SlashList(
   const keyNav = useRef(false)
   const groups = useMemo(() => slashGroups(resolved), [resolved])
   const flat = useMemo(() => groups.flatMap((group) => group.items.map((item) => ({ group: group.id, item }))), [groups])
-  activeRef.current = active
+  useEffect(() => {
+    activeRef.current = active
+  }, [active])
 
   useEffect(() => {
     setActive(0)

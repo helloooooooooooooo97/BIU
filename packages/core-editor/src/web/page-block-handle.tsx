@@ -105,6 +105,10 @@ function readTarget(editor: Editor, host: HTMLElement, clientX: number, clientY:
   }
 }
 
+function clearEditorDragging(editor: Editor) {
+  editor.view.dragging = null
+}
+
 export function PageBlockHandle({ editor }: { editor: Editor }) {
   const [target, setTarget] = useState<HandleTarget | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -208,7 +212,7 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
   }
 
   const onDragEnd = () => {
-    editor.view.dragging = null
+    clearEditorDragging(editor)
   }
 
   const onGripClick = (event: ReactMouseEvent) => {

@@ -104,6 +104,50 @@ async function markNoticeRead(noticeId: string) {
   }
 }
 
+async function postAccessRequestDecision(params: {
+  requestId: string
+  decision: 'approve' | 'reject'
+  role: ApprovalRole
+  decisionNote: string
+}): Promise<
+  | {
+      ok: true
+      request?: {
+        status?: ApprovalStatus
+        grantedRole?: ApprovalRole
+        handledByName?: string
+      }
+    }
+  | { ok: false; error: string }
+> {
+  try {
+    const res = await apiFetch(
+      `/api/account/access-requests/${encodeURIComponent(params.requestId)}/decide`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          decision: params.decision,
+          ...(params.decision === 'approve' ? { grantedRole: params.role } : {}),
+          ...(params.decisionNote.trim() ? { decisionNote: params.decisionNote.trim() } : {}),
+        }),
+      },
+    )
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string
+      request?: {
+        status?: ApprovalStatus
+        grantedRole?: ApprovalRole
+        handledByName?: string
+      }
+    }
+    if (!res.ok) return { ok: false, error: data.error || '审批提交失败' }
+    return { ok: true, request: data.request }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '审批提交失败' }
+  }
+}
+
 export function NoticeApprovalModal({
   noticeId,
   noticeTitle,
@@ -188,42 +232,26 @@ export function NoticeApprovalModal({
     if (!payload || busy) return
     setBusy(true)
     setError('')
-    try {
-      const res = await apiFetch(
-        `/api/account/access-requests/${encodeURIComponent(payload.requestId)}/decide`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            decision,
-            ...(decision === 'approve' ? { grantedRole: role } : {}),
-            ...(decisionNote.trim() ? { decisionNote: decisionNote.trim() } : {}),
-          }),
-        },
-      )
-      const data = (await res.json().catch(() => ({}))) as {
-        error?: string
-        request?: {
-          status?: ApprovalStatus
-          grantedRole?: ApprovalRole
-          handledByName?: string
-        }
-      }
-      if (!res.ok) throw new Error(data.error || '审批提交失败')
+    const result = await postAccessRequestDecision({
+      requestId: payload.requestId,
+      decision,
+      role,
+      decisionNote,
+    })
+    if (result.ok) {
       const nextStatus: ApprovalStatus =
-        data.request?.status ?? (decision === 'approve' ? 'approved' : 'rejected')
+        result.request?.status ?? (decision === 'approve' ? 'approved' : 'rejected')
       setStatus(nextStatus)
-      setGrantedRole(data.request?.grantedRole ?? (decision === 'approve' ? role : undefined))
-      if (data.request?.handledByName) setHandledByName(data.request.handledByName)
+      setGrantedRole(result.request?.grantedRole ?? (decision === 'approve' ? role : undefined))
+      if (result.request?.handledByName) setHandledByName(result.request.handledByName)
       await markNoticeRead(noticeId)
       emitAppEvent('fsdb:change')
       emitAppEvent('biu:notices-change')
       onResolved?.()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '审批提交失败')
-    } finally {
-      setBusy(false)
+    } else {
+      setError(result.error)
     }
+    setBusy(false)
   }
 
   const content = (

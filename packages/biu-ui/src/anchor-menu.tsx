@@ -1,4 +1,4 @@
-import { useEffect, useRef, type HTMLAttributes, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useFloatingPosition, type FloatingPlacement } from './floating-position.ts'
 import { HeadlessDismiss } from './headless-dismiss.tsx'
@@ -30,28 +30,29 @@ export function AnchorMenu({
   exclusiveGroup?: string | false
 } & Omit<HTMLAttributes<HTMLDivElement>, 'role' | 'className' | 'children'>) {
   const menuRef = useRef<HTMLDivElement>(null)
-  const idRef = useRef<symbol | null>(null)
-  if (!idRef.current) idRef.current = Symbol('anchor-menu')
+  const [overlayId] = useState(() => Symbol('anchor-menu'))
   const onCloseRef = useRef(onClose)
-  onCloseRef.current = onClose
 
   useEffect(() => {
-    const id = idRef.current!
+    onCloseRef.current = onClose
+  }, [onClose])
+
+  useEffect(() => {
     if (!anchor || exclusiveGroup === false) {
-      releaseOverlayOpen(id)
+      releaseOverlayOpen(overlayId)
       return
     }
     claimOverlayOpen(
       {
-        id,
+        id: overlayId,
         group: exclusiveGroup,
         close: () => onCloseRef.current(),
         contentEl: () => menuRef.current,
       },
       anchor,
     )
-    return () => releaseOverlayOpen(id)
-  }, [anchor, exclusiveGroup])
+    return () => releaseOverlayOpen(overlayId)
+  }, [anchor, exclusiveGroup, overlayId])
   const resolvedPlacement: FloatingPlacement =
     placement === 'right' ? 'right-start' : placement === 'left' ? 'left-start' : 'bottom-start'
 

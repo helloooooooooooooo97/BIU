@@ -64,9 +64,11 @@ export const PageBlockView = memo(function PageBlockView({ node, updateAttribute
   const { spec, View, phase } = usePagePluginResolve(kind, plugin)
   const hostRef = useBindPagePlugin(plugin)
   const dataRef = useRef(data)
-  dataRef.current = data
   const updateAttributesRef = useRef(updateAttributes)
-  updateAttributesRef.current = updateAttributes
+  useEffect(() => {
+    dataRef.current = data
+    updateAttributesRef.current = updateAttributes
+  }, [data, updateAttributes])
   const update = useCallback((patch: Record<string, unknown>, opts?: { replace?: boolean }) => {
     const current = dataRef.current
     const next = opts?.replace ? { ...patch } : { ...current, ...patch }

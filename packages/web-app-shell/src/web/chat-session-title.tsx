@@ -1,8 +1,36 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { memo, useEffect, useRef, useState } from 'react'
 import { SparklesIcon } from '@heroicons/react/16/solid'
-import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
+import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
 import { ShareButton } from './data-bridge.ts'
+
+async function requestModelSessionRename(
+  sessionId: string,
+  sessionView: SessionViewService,
+  onNamed: (next: string) => void,
+  onSettled: () => void,
+) {
+  try {
+    const res = await apiFetch('/api/db/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: `/agents/${sessionId}`, action: 'rename' }),
+    })
+    const body = (await res.json().catch(() => ({}))) as { title?: string; error?: string }
+    if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
+    const next = String(body.title ?? '').trim()
+    if (next) {
+      onNamed(next)
+      await sessionView.setSessionTitle(sessionId, next)
+    } else {
+      await sessionView.refreshSessions({ refresh: true })
+    }
+  } catch {
+    await sessionView.refreshSessions({ refresh: true }).catch(() => undefined)
+  } finally {
+    onSettled()
+  }
+}
 
 export const ChatSessionTitle = memo(function ChatSessionTitle({
   useSessionView,
@@ -11,8 +39,9 @@ export const ChatSessionTitle = memo(function ChatSessionTitle({
   useSessionView: ReturnType<typeof bindSessionView>
   sessionView: SessionViewService
 }) {
-  const sessionId = useSessionView((state) => state.sessionId)
-  const title = useSessionView((state) => {
+  const sessionSource = sessionView ?? useSessionView
+  const sessionId = useSessionViewValue(sessionSource, (state) => state.sessionId)
+  const title = useSessionViewValue(sessionSource, (state) => {
     const id = state.sessionId
     if (!id) return ''
     return state.sessions.find((item) => item.id === id)?.title ?? ''
@@ -42,27 +71,15 @@ export const ChatSessionTitle = memo(function ChatSessionTitle({
   async function nameWithModel() {
     if (!sessionId || naming) return
     setNaming(true)
-    try {
-      const res = await apiFetch('/api/db/action', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ path: `/agents/${sessionId}`, action: 'rename' }),
-      })
-      const body = (await res.json().catch(() => ({}))) as { title?: string; error?: string }
-      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`)
-      const next = String(body.title ?? '').trim()
-      if (next) {
+    await requestModelSessionRename(
+      sessionId,
+      sessionView,
+      (next) => {
         setDraft(next)
         setEditing(false)
-        await sessionView.setSessionTitle(sessionId, next)
-      } else {
-        await sessionView.refreshSessions({ refresh: true })
-      }
-    } catch {
-      await sessionView.refreshSessions({ refresh: true }).catch(() => undefined)
-    } finally {
-      setNaming(false)
-    }
+      },
+      () => setNaming(false),
+    )
   }
 
   if (!sessionId) return null
@@ -119,8 +136,8 @@ export const ChatSessionShare = memo(function ChatSessionShare({
   useSessionView: ReturnType<typeof bindSessionView>
   localOnly: boolean
 }) {
-  const sessionId = useSessionView((state) => state.sessionId)
-  const title = useSessionView((state) => {
+  const sessionId = useSessionViewValue(useSessionView, (state) => state.sessionId)
+  const title = useSessionViewValue(useSessionView, (state) => {
     const id = state.sessionId
     if (!id) return ''
     return state.sessions.find((item) => item.id === id)?.title ?? ''

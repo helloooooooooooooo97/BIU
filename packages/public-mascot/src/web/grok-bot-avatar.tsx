@@ -78,11 +78,18 @@ export const GrokBotAvatar = memo(function GrokBotAvatar({
   const busyRef = useRef(busy)
   const introRef = useRef(introActive)
   const danceRef = useRef(dancing)
-  shapeRef.current = shape
-  colorRef.current = color
-  busyRef.current = busy
-  introRef.current = introActive
-  danceRef.current = dancing
+  const pausedRef = useRef(paused)
+  const visibleRef = useRef(visible)
+
+  useEffect(() => {
+    shapeRef.current = shape
+    colorRef.current = color
+    busyRef.current = busy
+    introRef.current = introActive
+    danceRef.current = dancing
+    pausedRef.current = paused
+    visibleRef.current = visible
+  }, [shape, color, busy, introActive, dancing, paused, visible])
 
   const shouldAnimate = busy || introActive || dancing
 
@@ -145,7 +152,7 @@ export const GrokBotAvatar = memo(function GrokBotAvatar({
       applySidebarMood(bot, mood)
       attachSharedTicker(bot)
       const animate = busyRef.current || introRef.current || danceRef.current
-      bot.setPaused(paused || !visible || !animate)
+      bot.setPaused(pausedRef.current || !visibleRef.current || !animate)
       botRef.current = bot
       setReady(true)
     })
@@ -157,8 +164,6 @@ export const GrokBotAvatar = memo(function GrokBotAvatar({
         botRef.current = null
       }
     }
-    // Recreate only when size / pointer policy changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [size, followPointer])
 
   useEffect(() => {

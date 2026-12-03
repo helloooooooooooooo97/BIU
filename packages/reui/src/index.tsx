@@ -353,7 +353,7 @@ export function Tree({
         data-slot="tree"
         role="tree"
         className={cx('rui-tree', className as string)}
-        style={{ ['--tree-indent' as string]: `${indent}px` }}
+        style={{ '--tree-indent': `${indent}px` } as React.CSSProperties}
         {...rest}
       >
         {children as never}
@@ -386,7 +386,7 @@ export function TreeItem({
         data-level={level}
         aria-expanded={folder ? item.isExpanded() : undefined}
         className={cx('rui-tree-item', className as string)}
-        style={{ ['--tree-padding' as string]: `${level * parent.indent}px` }}
+        style={{ '--tree-padding': `${level * parent.indent}px` } as React.CSSProperties}
         {...extra}
         {...rest}
       >
