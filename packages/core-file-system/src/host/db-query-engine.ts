@@ -547,42 +547,117 @@ export class DatabaseQueryEngine {
     const query: CollectionListQuery = { q: '', trash: false }
     const auth = this.host.authorization()
     const actor = auth?.currentActor()
-    const gathered: DbRecord[] = []
-    const rawByOverviewId = new Map<string, { source: CollectionSpec; row: DbRecord }>()
-    for (const source of this.host.collectionsList()) {
-      if (!isDataOverviewSource(source.path)) continue
-      if (tableFilter && tableFilter !== '/' && source.path !== tableFilter) continue
+    const sources = this.host.collectionsList().filter((source) => {
+      if (!isDataOverviewSource(source.path)) return false
+      if (tableFilter && tableFilter !== '/' && source.path !== tableFilter) return false
       if (tableNameFilter) {
         const title = String(source.view?.title ?? source.label ?? source.id).trim() || source.path
-        if (title !== tableNameFilter) continue
+        if (title !== tableNameFilter) return false
       }
+      return true
+    })
+
+    const overviewSortPushable =
+      !needsPreDecorate &&
+      (!page?.sorts || page.sorts.length <= 1) &&
+      (sortField === 'title' || sortField === 'updatedAt' || sortField === 'createdAt')
+    const overviewTagFilter = typeof liveFilter?.tag === 'string' && liveFilter.tag !== '' ? liveFilter.tag : ''
+    const overviewTagId = overviewTagFilter ? (this.host.tags.get(overviewTagFilter)?.id ?? overviewTagFilter) : undefined
+    const pushdownFilter = liveFilter ? { ...liveFilter } : undefined
+    if (pushdownFilter && overviewTagFilter) delete pushdownFilter.tag
+
+    const packs = this.host.tags.list()
+    const gathered: DbRecord[] = []
+    const rawByOverviewId = new Map<string, { source: CollectionSpec; row: DbRecord }>()
+    let pushedTotal = 0
+    let usedAnyPushdown = false
+    const singleSourceDirect = sources.length === 1 && overviewSortPushable
+
+    for (const source of sources) {
+      if (overviewSortPushable && source.listPage) {
+        let pushdownIds: string[] | undefined
+        let canPushdown = !auth || !actor
+        if (!canPushdown) {
+          const rbacIds = this.host.access.resolvePushdownAllowedIds(source.path, scopeFilter, false)
+          if (rbacIds !== null) {
+            canPushdown = true
+            pushdownIds = rbacIds
+          }
+        }
+        if (canPushdown) {
+          if (pushdownIds && pushdownIds.length === 0) {
+            usedAnyPushdown = true
+            continue
+          }
+          const sourceSortField = sortField === 'title' ? source.schema?.labelField?.trim() || 'title' : sortField
+          const sourceSorts = page?.sorts?.map((rule) =>
+            rule.field === 'title' ? { ...rule, field: source.schema?.labelField?.trim() || 'title' } : rule,
+          )
+          const pushed = await source.listPage({
+            ids: pushdownIds,
+            q: '',
+            filter: pushdownFilter,
+            trash: false,
+            tagId: overviewTagId,
+            sortField: sourceSortField,
+            sortDir,
+            sorts: sourceSorts,
+            limit: singleSourceDirect ? limit : offset + limit,
+            offset: singleSourceDirect ? offset : 0,
+          })
+          if (pushed) {
+            usedAnyPushdown = true
+            pushedTotal += pushed.total
+            for (const row of pushed.rows) {
+              const candidate = overviewRecord(source, row)
+              rawByOverviewId.set(String(candidate.id), { source, row })
+              gathered.push(candidate)
+            }
+            continue
+          }
+        }
+      }
+
       if (auth && actor) auth.preloadCollection(actor.workspaceId, source.path, actor.accountId)
       try {
         const pack = await this.visibleSortedCollectionRows(source, query, sortField, sortDir, page?.sorts, overlay)
         const visible = scopeFilter ? pack[scopeFilter] : pack.rows
         if (needsPreDecorate) {
           const decorated = this.decorateSlice(source, visible, null)
-          for (const row of decorated) gathered.push(overviewRecord(source, row))
+          for (const row of decorated) {
+            const candidate = overviewRecord(source, row)
+            if (matchListFilter(candidate, liveFilter, schema, packs) && matchQuery(candidate, q, packs)) {
+              pushedTotal += 1
+              gathered.push(candidate)
+            }
+          }
         } else {
+          const matchedSource: DbRecord[] = []
           for (const row of visible) {
             const candidate = overviewRecord(source, row)
-            rawByOverviewId.set(String(candidate.id), { source, row })
-            gathered.push(candidate)
+            if (matchListFilter(candidate, liveFilter, schema, packs) && matchQuery(candidate, q, packs)) {
+              rawByOverviewId.set(String(candidate.id), { source, row })
+              matchedSource.push(candidate)
+            }
+          }
+          pushedTotal += matchedSource.length
+          if (overviewSortPushable) {
+            const topK = sortRecords(matchedSource, sortField, sortDir, page?.sorts).slice(0, offset + limit)
+            for (const item of topK) gathered.push(item)
+          } else {
+            for (const item of matchedSource) gathered.push(item)
           }
         }
       } finally {
         if (auth && actor) auth.releaseCollection(actor.workspaceId, source.path, actor.accountId)
       }
     }
-    const packs = this.host.tags.list()
-    const sorted = sortRecords(
-      gathered.filter((row) => matchListFilter(row, liveFilter, schema, packs) && matchQuery(row, q, packs)),
-      sortField,
-      sortDir,
-      page?.sorts,
-    )
-    const total = sorted.length
-    const sliced = sorted.slice(offset, offset + limit)
+
+    const sorted = singleSourceDirect && usedAnyPushdown
+      ? gathered
+      : sortRecords(gathered, sortField, sortDir, page?.sorts)
+    const total = pushedTotal
+    const sliced = singleSourceDirect && usedAnyPushdown ? sorted : sorted.slice(offset, offset + limit)
     let slice = sliced
     if (!needsPreDecorate && sliced.length > 0) {
       const grouped = new Map<string, { source: CollectionSpec; entries: Array<{ idx: number; row: DbRecord }> }>()
@@ -654,18 +729,37 @@ export class DatabaseQueryEngine {
     const auth = this.host.authorization()
     const actor = auth?.currentActor()
     const tagId = typeof liveFilter.tag === 'string' && liveFilter.tag !== '' ? liveFilter.tag : undefined
-    if (spec.groupPage && !scope && (!auth || !actor)) {
-      const pushed = await spec.groupPage({
-        field,
-        ids: ids?.length ? ids : undefined,
-        q,
-        filter: liveFilter,
-        trash,
-        tagId,
-      })
-      if (pushed) {
-        return {
-          groups: pushed.map((item) => ({ key: item.key, count: item.count })),
+    if (spec.groupPage) {
+      let groupIds: string[] | undefined = ids?.length ? ids : undefined
+      let canPushdown = !auth || !actor
+      if (!canPushdown) {
+        const rbacIds = this.host.access.resolvePushdownAllowedIds(spec.path, scope, trash)
+        if (rbacIds !== null) {
+          canPushdown = true
+          if (groupIds) {
+            const allowSet = new Set(rbacIds)
+            groupIds = groupIds.filter((id) => allowSet.has(id))
+          } else {
+            groupIds = rbacIds
+          }
+          if (groupIds.length === 0) {
+            return { groups: [] }
+          }
+        }
+      }
+      if (canPushdown) {
+        const pushed = await spec.groupPage({
+          field,
+          ids: groupIds,
+          q,
+          filter: liveFilter,
+          trash,
+          tagId,
+        })
+        if (pushed) {
+          return {
+            groups: pushed.map((item) => ({ key: item.key, count: item.count })),
+          }
         }
       }
     }
@@ -736,11 +830,11 @@ export class DatabaseQueryEngine {
     }
     const auth = this.host.authorization()
     const actor = auth?.currentActor()
-    if (spec.listPage && !scopeFilter && !treeRootField && spec.path !== TAGS_COLLECTION_PATH) {
+    if (spec.listPage && !treeRootField && spec.path !== TAGS_COLLECTION_PATH) {
       let pushdownIds: string[] | undefined = idFilter?.length ? idFilter : undefined
       let canPushdown = !auth || !actor
       if (!canPushdown) {
-        const rbacIds = this.host.access.resolvePushdownAllowedIds(spec.path)
+        const rbacIds = this.host.access.resolvePushdownAllowedIds(spec.path, scopeFilter, trash)
         if (rbacIds !== null) {
           canPushdown = true
           if (pushdownIds) {

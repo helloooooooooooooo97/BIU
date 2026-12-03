@@ -254,10 +254,14 @@ export class DatabaseAccessPolicy {
   }
 
   /**
-   * 100% 静态元数据预计算当前用户可见的 ID 集合（支持锁定成员视图动态组，不读任何业务行内容），
-   * 使云端 RBAC 模式全场景走 spec.listPage SQL 下推快路径。
+   * 100% 静态元数据预计算当前用户可见的 ID 集合（支持锁定成员视图动态组与 `$scope` / 回收站过滤，不读任何业务行内容），
+   * 使云端 RBAC 与 `$scope` 场景全量走 spec.listPage / spec.groupPage SQL 下推快路径。
    */
-  resolvePushdownAllowedIds(collection: string): string[] | null {
+  resolvePushdownAllowedIds(
+    collection: string,
+    scope: 'personal' | 'workspace' | 'shared' | '' = '',
+    trash = false,
+  ): string[] | null {
     const store = this.host.collabStore()
     const authorization = this.host.authorization()
     const actor = authorization?.currentActor()
@@ -269,16 +273,20 @@ export class DatabaseAccessPolicy {
     try {
       const deleted =
         typeof this.host.tags.deletedIds === 'function' ? this.host.tags.deletedIds(collection) : null
+      const isExternal = scope ? this.isCurrentActorExternal() : false
       const allowed: string[] = []
       for (const id of candidateMap.keys()) {
-        if (deleted ? deleted.has(id) : this.host.tags.isDeleted(collection, id)) continue
+        const isDel = deleted ? deleted.has(id) : this.host.tags.isDeleted(collection, id)
+        if (trash ? !isDel : isDel) continue
         const decision = authorization.authorize(actor, 'resource:read', {
           type: 'record',
           workspaceId: actor.workspaceId,
           collection,
           recordId: id,
         })
-        if (decision.allowed) allowed.push(id)
+        if (!decision.allowed) continue
+        if (scope && !this.scopeBucketFor(collection, { id }, isExternal)[scope]) continue
+        allowed.push(id)
       }
       return allowed
     } finally {

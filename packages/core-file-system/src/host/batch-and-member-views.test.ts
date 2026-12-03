@@ -4,7 +4,13 @@ import { Context, Service } from 'cordis'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { openAndMigrateBiu, runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
+import {
+  closeAllSharedBiuConnections,
+  openAndMigrateBiu,
+  openWorkspaceBiuForBase,
+  runWithAccount,
+  runWithRequestWorkspace,
+} from '@biu/host-plugin-loader/data-dir'
 import { CollabStore } from '@biu/host-account/store'
 import { workspaceMembersCollection } from '@biu/host-account/workspace-members-collection'
 import { REQUIRED_RECORD_FIELDS, type CollectionSpec, type DbRecord } from '@biu/type-file-system'
@@ -14,6 +20,7 @@ import { registerDatabaseHttpRoutes } from './http-routes.ts'
 
 const dirs: string[] = []
 afterEach(() => {
+  closeAllSharedBiuConnections()
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
@@ -213,7 +220,7 @@ async function setupHttpEnv(dataLocation: 'cloud' | 'device' = 'cloud') {
   const asUser = <T>(accId: string, fn: () => Promise<T> | T) =>
     runWithRequestWorkspace(ws.id, () => runWithAccount(accId, fn))
 
-  return { db, collab, savedViews, http, sqlite, ws, ada, bob, cara, asUser }
+  return { db, collab, savedViews, http, sqlite, dbPath, ws, ada, bob, cara, asUser }
 }
 
 test('member views API supports locked dynamic groups, unlocked snapshot resolve, and freeze/revoke release', async () => {
@@ -576,7 +583,7 @@ test('local device workspace LAN view share exposes all rows matching the view w
 })
 
 test('dynamic chat group (channel) batch authorization grants live access to members and revokes immediately upon leaving', async () => {
-  const { db, collab, http, sqlite, ada, bob, cara, asUser } = await setupHttpEnv()
+  const { db, collab, http, sqlite, dbPath, ada, bob, cara, asUser } = await setupHttpEnv()
   const wsId = collab.activeWorkspaceId()!
   const now = Date.now()
 
@@ -686,13 +693,14 @@ test('dynamic chat group (channel) batch authorization grants live access to mem
   assert.match(bobAccess.roleChain[0]?.detail ?? '', /聊天组/)
 
   // 4. Cara joins ch-dev -> immediately gains access; Bob leaves ch-dev -> immediately loses access!
-  sqlite
+  const chDb = openWorkspaceBiuForBase(dbPath, wsId)
+  chDb
     .prepare(
       `INSERT INTO channel_members (channel_id, member_type, member_id, role, added_by, added_at)
        VALUES ('ch-dev', 'account', ?, 'member', ?, ?)`,
     )
     .run(cara.id, ada.id, now + 10)
-  sqlite
+  chDb
     .prepare(`DELETE FROM channel_members WHERE channel_id = 'ch-dev' AND member_type = 'account' AND member_id = ?`)
     .run(bob.id)
   collab.authorization.invalidateAll()

@@ -10,7 +10,7 @@ import type { PageRow } from './store.ts'
 
 const ID_RE = /^[A-Za-z0-9._-]+$/
 const TAG_FLAT_PREFIX = 'tag::'
-const MAX_SQL_IN_IDS = 5000
+const INLINE_SQL_IN_IDS = 500
 
 export type SqlPageRow = {
   id: string
@@ -137,13 +137,17 @@ function buildPagesWherePlan(
     joinParams.push(opts.tagId)
   }
 
-  // 3. 显式 ID 过滤
+  // 3. 显式 ID 过滤（>500 条走 json_each 单参数子查询，突破变量上限且避免污染 prepared statement 缓存）
   if (opts.ids?.length) {
     const valid = opts.ids.filter((id) => ID_RE.test(id))
     if (!valid.length) return { joins: [], joinParams: [], where: ['1 = 0'], whereParams: [] }
-    if (valid.length > MAX_SQL_IN_IDS) return null
-    where.push(`p.id IN (${valid.map(() => '?').join(', ')})`)
-    whereParams.push(...valid)
+    if (valid.length <= INLINE_SQL_IN_IDS) {
+      where.push(`p.id IN (${valid.map(() => '?').join(', ')})`)
+      whereParams.push(...valid)
+    } else {
+      where.push(`p.id IN (SELECT value FROM json_each(?))`)
+      whereParams.push(JSON.stringify(valid))
+    }
   }
 
   // 4. 全文搜索 q（优先走 FTS5 倒排索引）
