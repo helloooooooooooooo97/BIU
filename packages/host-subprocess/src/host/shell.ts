@@ -4,6 +4,7 @@ import { posixShellArgv, describeHostRuntime, hostShellKind } from '@biu/host-su
 import { currentSessionId } from '@biu/host-sessions/scope'
 import { resolveExecutionRoot } from '@biu/host-plugin-loader/cloud-folders'
 import { dataHome } from '@biu/host-plugin-loader/data-dir'
+import { getBlobPort } from '@biu/host-plugin-loader/ports'
 import {
   extractImagePathCandidates,
   findRecentImageFiles,
@@ -113,6 +114,7 @@ export function apply(ctx: Context) {
           candidates,
           workspaceRoot,
           baseDir: dataHome(),
+          blob: getBlobPort(ctx),
         })
         if (artifacts.length === 0) return base
         return { ...base, artifacts }

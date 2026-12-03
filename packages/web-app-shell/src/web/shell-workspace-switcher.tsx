@@ -1,17 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
-import { apiFetch } from '@biu/biu-ui/api-client'
 import { resetWorkspaceClientCaches } from '@biu/biu-ui/cache'
 import { syncWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
-import { ArrowRightStartOnRectangleIcon, CheckIcon, ChevronRightIcon, CloudIcon, Cog6ToothIcon, ComputerDesktopIcon, PlusIcon, XMarkIcon } from '@heroicons/react/16/solid'
+import { ArrowRightStartOnRectangleIcon, ChevronRightIcon, CloudIcon, Cog6ToothIcon, ComputerDesktopIcon, PlusIcon } from '@heroicons/react/16/solid'
 import { AnchorMenu } from '@biu/biu-ui/anchor-menu'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { TagChip } from '@biu/biu-ui/tag-chip'
-import { WorkspaceAvatar } from '@biu/biu-ui/workspace-avatar'
-import { resetWorkspaceProfileHydrate } from '@biu/biu-ui/workspace-profile'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
-import { chromeIcon } from './chrome-icon.ts'
 import { clearWorkspaceId, writeSessionWorkspaceId, writeWorkspaceId } from './tenant-fetch.ts'
 import {
   accountFetch,
@@ -23,6 +18,10 @@ import {
   writeAccountToken,
   type CollabWorkspace,
 } from './shell-account-api.ts'
+
+const ShellDesktopCreateWorkspaceDialog = lazy(() =>
+  import('./shell-desktop-cloud-panel.tsx').then((m) => ({ default: m.ShellDesktopCreateWorkspaceDialog })),
+)
 
 async function fetchWorkspaceSwitcherState(token: string) {
   try {
@@ -434,57 +433,15 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
           )) : <p className="shell-workspace-cloud-empty">暂无在线账号</p>}
         </AnchorMenu>
       ) : null}
-      {creating && typeof document !== 'undefined' ? createPortal(
-        <div
-          className="shell-workspace-create-overlay"
-          role="presentation"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !creatingLocation) setCreating(false)
-          }}
-        >
-          <section className="shell-workspace-create-dialog" role="dialog" aria-modal="true" aria-label="创建新空间">
-            <header>
-              <div>
-                <h2>创建新空间</h2>
-                <p>选择数据保存的位置，创建后也可以继续添加其他空间。</p>
-              </div>
-              <button
-                type="button"
-                aria-label="关闭"
-                disabled={Boolean(creatingLocation)}
-                onClick={() => setCreating(false)}
-              >
-                <XMarkIcon className="size-4" />
-              </button>
-            </header>
-            <div className="shell-workspace-create-cards">
-              <button
-                type="button"
-                className="shell-workspace-create-card"
-                disabled={Boolean(creatingLocation)}
-                onClick={() => createWorkspace('device')}
-              >
-                <span className="shell-workspace-create-card-icon"><ComputerDesktopIcon aria-hidden /></span>
-                <strong>本机空间</strong>
-                <small>数据只保存在当前设备，不上传云端。可通过局域网链接临时分享。</small>
-                <em>{creatingLocation === 'device' ? '正在创建…' : '创建本机空间'}</em>
-              </button>
-              <button
-                type="button"
-                className="shell-workspace-create-card"
-                disabled={Boolean(creatingLocation)}
-                onClick={() => createWorkspace('cloud')}
-              >
-                <span className="shell-workspace-create-card-icon"><CloudIcon aria-hidden /></span>
-                <strong>云端空间</strong>
-                <small>数据保存在云端，可使用成员、权限和在线协作功能。</small>
-                <em>{creatingLocation === 'cloud' ? '正在创建…' : '创建云端空间'}</em>
-              </button>
-            </div>
-            {createError ? <p className="shell-workspace-create-error" role="alert">{createError}</p> : null}
-          </section>
-        </div>,
-        document.body,
+      {creating && !hostOnline && typeof document !== 'undefined' ? (
+        <Suspense fallback={null}>
+          <ShellDesktopCreateWorkspaceDialog
+            creatingLocation={creatingLocation}
+            createError={createError}
+            onClose={() => setCreating(false)}
+            onCreate={createWorkspace}
+          />
+        </Suspense>
       ) : null}
     </div>
   )

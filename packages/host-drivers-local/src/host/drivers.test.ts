@@ -5,9 +5,17 @@ import { join } from 'node:path'
 import { afterEach, test } from 'vitest'
 import { Context } from 'cordis'
 import { hashedAssetName, hashedAssetRel } from '@biu/host-plugin-loader'
-import { getBlobPort, getRealtimePort } from '@biu/host-plugin-loader/ports'
+import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
+import {
+  getAgentDispatchPort,
+  getBlobPort,
+  getRealtimePort,
+  toAsyncAccountStore,
+  type AccountStorePort,
+} from '@biu/host-plugin-loader/ports'
 import * as realtimePlugin from './realtime-memory.ts'
 import * as blobPlugin from './blob-fs.ts'
+import * as agentDispatchPlugin from './agent-dispatch-local.ts'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -135,4 +143,83 @@ test('LocalFsBlobDriver CAS sharding, hint/extension parity, and named doc stora
   assert.deepEqual(readdirSync(join(dir, 'name')), ['画板-ab.json'])
   assert.equal(await driver.delete('name/画板-ab.json', { rootDir: dir }), true)
   assert.equal(await driver.get('name/画板-ab.json', { rootDir: dir }), null)
+})
+
+test('LocalAgentDispatchDriver dispatches turns via agents port with tenant scope and supports cancel', async () => {
+  const ctx = new Context()
+  await ctx.plugin(agentDispatchPlugin)
+  const dispatch = getAgentDispatchPort(ctx)
+  assert.ok(dispatch)
+  assert.equal(dispatch.driver, 'in-process')
+  assert.equal(dispatch.isDistributed, false)
+
+  // Missing agents service fails cleanly
+  await assert.rejects(
+    () => dispatch.dispatchSessionTurn({ sessionId: 'sess-1', prompt: 'hello' }),
+    /agents service is not available/,
+  )
+  assert.equal(dispatch.cancelSessionTurn?.('sess-1'), false)
+
+  // Provide a lightweight mock agents service
+  const seen: Array<{ sessionId: string; prompt: string; accountId: string; workspaceId: string }> = []
+  let cancelledCount = 0
+  const handles = new Map<string, {
+    sessionId: string
+    send: (text: string) => Promise<{ text: string; steps: unknown[] }>
+    cancel: () => void
+  }>()
+
+  ctx.provide('agents' as never, {
+    get: (id: string) => handles.get(id),
+    create: async (id = 'sess-auto') => {
+      const handle = {
+        sessionId: id,
+        send: async (prompt: string) => {
+          seen.push({
+            sessionId: id,
+            prompt,
+            accountId: currentAccountId(),
+            workspaceId: currentRequestWorkspaceId(),
+          })
+          return { text: `echo:${prompt}`, steps: [{ step: 1 }, { step: 2 }] }
+        },
+        cancel: () => {
+          cancelledCount += 1
+        },
+      }
+      handles.set(id, handle)
+      return handle
+    },
+  } as never)
+
+  const res = await dispatch.dispatchSessionTurn({
+    sessionId: 'sess-42',
+    prompt: 'ping',
+    accountId: 'acc-9',
+    workspaceId: 'ws-7',
+  })
+  assert.deepEqual(res, { text: 'echo:ping', sessionId: 'sess-42', steps: 2 })
+  assert.deepEqual(seen, [{ sessionId: 'sess-42', prompt: 'ping', accountId: 'acc-9', workspaceId: 'ws-7' }])
+
+  assert.equal(dispatch.cancelSessionTurn?.('sess-42'), true)
+  assert.equal(cancelledCount, 1)
+  assert.equal(dispatch.cancelSessionTurn?.('sess-missing'), false)
+  assert.equal(dispatch.cancelSessionTurn?.('   '), false)
+})
+
+test('toAsyncAccountStore wraps sync AccountStorePort methods into Promises while preserving properties', async () => {
+  class SyncStore implements AccountStorePort {
+    private prefix = 'ws'
+    isMember(accountId: string, workspaceId: string): boolean {
+      return accountId === 'u1' && workspaceId === `${this.prefix}-1`
+    }
+    activeWorkspaceId(): string | null {
+      return `${this.prefix}-1`
+    }
+  }
+  const asyncStore = toAsyncAccountStore(new SyncStore())
+  assert.equal(await asyncStore.isMember?.('u1', 'ws-1'), true)
+  assert.equal(await asyncStore.isMember?.('u1', 'ws-2'), false)
+  assert.equal(await asyncStore.activeWorkspaceId?.(), 'ws-1')
+  assert.equal(asyncStore.isSuperAdmin, undefined)
 })

@@ -4,11 +4,32 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
 import { loadAndRegisterHostPlugins } from './boot-plugins.ts'
+import { shouldAdoptPackedUserData } from './index.ts'
 
 test('production boot prints a BIU mark and clickable Local URL', () => {
   const src = readFileSync(resolve(import.meta.dirname, './index.ts'), 'utf8')
   assert.match(src, /printReadyBanner/)
   assert.match(src, /SHARE_PROXY_UI/)
+})
+
+test('shouldAdoptPackedUserData enables migration only for desktop or offline all profiles', () => {
+  const prevOnline = process.env.BIU_ONLINE
+  try {
+    process.env.BIU_ONLINE = '1'
+    assert.equal(shouldAdoptPackedUserData('desktop'), true)
+    assert.equal(shouldAdoptPackedUserData('cloud-api'), false)
+    assert.equal(shouldAdoptPackedUserData('cloud-worker'), false)
+    assert.equal(shouldAdoptPackedUserData('all'), false)
+
+    process.env.BIU_ONLINE = '0'
+    assert.equal(shouldAdoptPackedUserData('desktop'), true)
+    assert.equal(shouldAdoptPackedUserData('cloud-api'), false)
+    assert.equal(shouldAdoptPackedUserData('cloud-worker'), false)
+    assert.equal(shouldAdoptPackedUserData('all'), true)
+  } finally {
+    if (prevOnline === undefined) delete process.env.BIU_ONLINE
+    else process.env.BIU_ONLINE = prevOnline
+  }
 })
 
 test('loadAndRegisterHostPlugins imports enabled packages concurrently and registers in manifest order', async () => {

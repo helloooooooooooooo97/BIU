@@ -1,9 +1,10 @@
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
+import { runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
 import * as tools from '@biu/host-tools'
 import * as sessionStore from '@biu/host-session-store'
 import * as sessions from '@biu/host-sessions'
@@ -75,4 +76,75 @@ test('fs_read and fs_list guard context window with default truncation limits', 
   assert.equal(listed.truncated, true)
   assert.equal(listed.items.length, 3)
   assert.ok(listed.total >= 6)
+})
+
+test('cloud runtime enforces fail-closed tenant workspace isolation and blocks host path binding & symlink escape', async () => {
+  const prevProfile = process.env.BIU_PROFILE
+  const prevHome = process.env.BIU_HOME
+  const cloudHome = await mkdtemp(join(tmpdir(), 'cordis-cloud-home-'))
+  const hostSecretDir = await mkdtemp(join(tmpdir(), 'cordis-host-secret-'))
+  const defaultRoot = await mkdtemp(join(tmpdir(), 'cordis-default-root-'))
+
+  try {
+    process.env.BIU_HOME = cloudHome
+    await writeFile(join(hostSecretDir, 'secret.txt'), 'top-secret', 'utf8')
+
+    const ctx = new Context()
+    await ctx.plugin(tools)
+    await ctx.plugin(sessionStore, { driver: 'memory' })
+    await ctx.plugin(sessions)
+    await ctx.plugin(systemPrompt)
+    await ctx.plugin(fs, { root: defaultRoot })
+
+    // Create a session with a pre-existing raw host path before enabling cloud mode
+    process.env.BIU_PROFILE = 'desktop'
+    const rawHostSession = await ctx.sessions.create()
+    await ctx.sessions.setProject(rawHostSession.id, { path: hostSecretDir })
+
+    process.env.BIU_PROFILE = 'cloud-api'
+
+    // 1. Fail-closed without tenant scope
+    assert.throws(() => ctx.fs.effectiveRoot(), /workspace scope is required in cloud runtime/)
+
+    // 2. Session with raw host path must NOT expose host path in cloud mode
+    await runWithRequestWorkspace('ws-cloud-1', () =>
+      runWithAccount('acc-user-1', async () => {
+        await runWithSession(rawHostSession.id, async () => {
+          assert.equal(ctx.fs.sessionProjectRoot(), null)
+          const effective = await realpath(ctx.fs.effectiveRoot())
+          const expectedUserRoot = await realpath(join(cloudHome, 'workspaces', 'ws-cloud-1', 'users', 'acc-user-1', 'work'))
+          assert.equal(effective, expectedUserRoot)
+
+          // Writes stay inside tenant work root
+          await ctx.fs.write('hello.txt', 'isolated-ok')
+          assert.equal(await ctx.fs.read('/workspace/hello.txt'), 'isolated-ok')
+
+          // Symlink pointing outside tenant root is rejected
+          const escapeLink = join(expectedUserRoot, 'escape-link')
+          await symlink(hostSecretDir, escapeLink)
+          await assert.rejects(() => ctx.fs.read('escape-link/secret.txt'), /escapes workspace/)
+
+          // Valid cloud subfolder binding resolves inside tenant work root
+          const projDir = join(expectedUserRoot, 'my-proj')
+          await mkdir(projDir, { recursive: true })
+          await writeFile(join(projDir, 'readme.md'), 'cloud-proj', 'utf8')
+          const cloudProjSession = await ctx.sessions.create()
+          await ctx.sessions.setProject(cloudProjSession.id, { path: '/workspace/my-proj' })
+          await runWithSession(cloudProjSession.id, async () => {
+            assert.equal(ctx.fs.sessionProjectRoot(), null)
+            assert.equal(await realpath(ctx.fs.effectiveRoot()), await realpath(projDir))
+            assert.equal(await ctx.fs.read('readme.md'), 'cloud-proj')
+          })
+        })
+      }),
+    )
+  } finally {
+    if (prevProfile === undefined) delete process.env.BIU_PROFILE
+    else process.env.BIU_PROFILE = prevProfile
+    if (prevHome === undefined) delete process.env.BIU_HOME
+    else process.env.BIU_HOME = prevHome
+    await rm(cloudHome, { recursive: true, force: true })
+    await rm(hostSecretDir, { recursive: true, force: true })
+    await rm(defaultRoot, { recursive: true, force: true })
+  }
 })

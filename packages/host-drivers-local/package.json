@@ -4,11 +4,12 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "单机默认后端驱动组（Memory Realtime / Local FS Blob）",
+  "description": "单机默认后端驱动组（Memory Realtime / Local FS Blob / In-Process Agent Dispatch）",
   "exports": {
     ".": "./src/host/index.ts",
     "./realtime": "./src/host/realtime-memory.ts",
-    "./blob": "./src/host/blob-fs.ts"
+    "./blob": "./src/host/blob-fs.ts",
+    "./agent-dispatch": "./src/host/agent-dispatch-local.ts"
   },
   "peerDependencies": {
     "cordis": "4.0.0-rc.8"

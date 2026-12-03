@@ -7,7 +7,7 @@ import { hostPort, hostSharePort } from '@biu/host-plugin-loader/env'
 import type { Method, RouteHandler, RouteOptions } from '@biu/types/http'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
-import { getAccountPort, getBlobPort, getRealtimePort } from '@biu/host-plugin-loader/ports'
+import { getAccountPort, getBlobPort, getCloudBridgePort, getRealtimePort } from '@biu/host-plugin-loader/ports'
 import { signAssetTicket } from './asset-ticket.ts'
 import { issueWsTicket } from './ws-ticket.ts'
 import {
@@ -162,7 +162,12 @@ export class HttpService extends Service {
           wsId = String(account?.store?.activeWorkspaceId?.() ?? '').trim()
         }
         if (wsId) {
-          location = policy.hostMode === 'cloud' ? 'cloud' : (account?.workspaceLocation?.(wsId) ?? 'device')
+          location =
+            policy.hostMode === 'cloud'
+              ? 'cloud'
+              : (getCloudBridgePort(this.ctx)?.workspaceLocation?.(wsId) ??
+                account?.workspaceLocation?.(wsId) ??
+                'device')
         }
         route.send(200, {
           ...policy,

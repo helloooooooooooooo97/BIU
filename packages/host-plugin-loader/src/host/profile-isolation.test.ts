@@ -11,8 +11,8 @@ import {
   type HostProfile,
 } from './index.ts'
 
-const DESKTOP_ONLY_IDS = ['update', 'fs', 'terminal', 'lsp', 'desktop-cloud-link']
-const REQUIRED_DRIVER_IDS = ['driver-realtime', 'driver-blob']
+const DESKTOP_ONLY_IDS = ['update', 'terminal', 'lsp', 'desktop-cloud-link']
+const REQUIRED_DRIVER_IDS = ['driver-realtime', 'driver-blob', 'driver-agent-dispatch']
 
 export interface ProfileInjectIssue {
   pluginId: string
@@ -260,13 +260,15 @@ test('desktop, cloud-api, and cloud-worker profiles satisfy full static inject c
   const desktopReport = verifyProfileInjectClosure('desktop')
   assert.ok(desktopReport.checkedPlugins > 0)
   assert.ok(desktopReport.provided.includes('fs'))
+  assert.ok(desktopReport.provided.includes('agentDispatch'))
   assert.ok(desktopReport.provided.includes('sandbox'))
   assert.ok(desktopReport.provided.includes('shell'))
   assert.ok(desktopReport.provided.includes('cloudBridge'))
 
   const cloudApiReport = verifyProfileInjectClosure('cloud-api')
   assert.ok(cloudApiReport.checkedPlugins > 0)
-  assert.ok(!cloudApiReport.provided.includes('fs'))
+  assert.ok(cloudApiReport.provided.includes('fs'))
+  assert.ok(cloudApiReport.provided.includes('agentDispatch'))
   assert.ok(!cloudApiReport.provided.includes('cloudBridge'))
   assert.ok(cloudApiReport.provided.includes('sandbox'))
   assert.ok(cloudApiReport.provided.includes('subprocess'))
@@ -276,7 +278,8 @@ test('desktop, cloud-api, and cloud-worker profiles satisfy full static inject c
   const cloudWorkerReport = verifyProfileInjectClosure('cloud-worker')
   assert.ok(cloudWorkerReport.checkedPlugins > 0)
   assert.ok(!cloudWorkerReport.provided.includes('http'))
-  assert.ok(!cloudWorkerReport.provided.includes('fs'))
+  assert.ok(cloudWorkerReport.provided.includes('fs'))
+  assert.ok(cloudWorkerReport.provided.includes('agentDispatch'))
   assert.ok(!cloudWorkerReport.provided.includes('cloudBridge'))
   assert.ok(cloudWorkerReport.provided.includes('account'))
   assert.ok(cloudWorkerReport.provided.includes('database'))

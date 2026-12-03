@@ -74,6 +74,7 @@ export class FsService extends Service {
   }
 
   sessionProjectRoot() {
+    if (!getRuntimePolicy().allowHostPathBinding) return null
     const path = this.sessionProjectRawPath()
     return path ? resolve(path) : null
   }

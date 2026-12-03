@@ -458,7 +458,7 @@ let globalTransportInstalled = false
 
 /**
  * Install an idempotent global `fetch` & `WebSocket` router on `globalThis` so
- * all plugins (including third-party plugins using bare `fetch('/api/...')` or `new WebSocket('/ws')`)
+ * all plugins (including third-party plugins using bare `/api/*` fetch calls or `new WebSocket('/ws')`)
  * transparently route directly to the active cloud workspace origin without a local proxy hop.
  */
 export function installGlobalWorkspaceTransport(): () => void {

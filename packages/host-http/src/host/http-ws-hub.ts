@@ -560,7 +560,7 @@ export class HttpWsHub {
     if (!clean) return
     const realtime = getRealtimePort(this.ctx)
     if (realtime) {
-      if (realtime.driver === 'memory') {
+      if (!realtime.isDistributed) {
         const bucket = this.socketsByWorkspace.get(clean)
         if ((!bucket || bucket.size === 0) && this.unboundSockets.size === 0) return
       }

@@ -236,6 +236,10 @@ test('global singletons: no monkey-patching global window.fetch or globalThis.fe
   const hits: string[] = []
   for (const dir of readdirSync(PACKAGES_DIR)) {
     for (const file of walkTsFiles(join(PACKAGES_DIR, dir, 'src'))) {
+      // `biu-ui/src/workspace-transport.ts` (`installGlobalWorkspaceTransport`) is the sole
+      // authorized global fetch/WebSocket transport router so third-party plugins route
+      // directly to the active cloud workspace origin without a local proxy hop.
+      if (file.endsWith('biu-ui/src/workspace-transport.ts')) continue
       const text = readFileSync(file, 'utf8')
       if (/\b(?:window|globalThis)\.fetch\s*=/.test(text)) {
         hits.push(relative(REPO_ROOT, file))

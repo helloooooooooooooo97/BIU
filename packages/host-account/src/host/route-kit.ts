@@ -26,6 +26,25 @@ export function requestPublicOrigin(route: RouteContext): string {
   return `${proto}://${host}`
 }
 
+type WorkspaceProxyCloudBridge = NonNullable<ReturnType<typeof getCloudBridgePort>> & {
+  proxyWorkspaceJson?: (
+    localAccountId: string,
+    path: string,
+    opts?: { method?: string; body?: unknown },
+  ) => Promise<{ status: number; ok: boolean; payload: Record<string, unknown> }>
+}
+
+export async function proxyCloudWorkspaceJson(
+  ctx: Context,
+  localAccountId: string,
+  path: string,
+  opts?: { method?: string; body?: unknown },
+): Promise<{ status: number; ok: boolean; payload: Record<string, unknown> }> {
+  const bridge = getCloudBridgePort(ctx) as WorkspaceProxyCloudBridge | undefined
+  if (!bridge?.proxyWorkspaceJson) throw new CollabError('请先登录云端账号', 401)
+  return bridge.proxyWorkspaceJson(localAccountId, path, opts)
+}
+
 export async function relayAccount(
   ctx: Context,
   route: RouteContext,

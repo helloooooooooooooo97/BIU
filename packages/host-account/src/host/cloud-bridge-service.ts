@@ -313,6 +313,32 @@ export class DesktopCloudBridgeService extends Service implements CloudBridgePor
       .run(workspaceId)
   }
 
+  async proxyWorkspaceJson(
+    localAccountId: string,
+    path: string,
+    opts?: { method?: string; body?: unknown },
+  ): Promise<{ status: number; ok: boolean; payload: Record<string, unknown> }> {
+    const connection = this.cloudConnection(localAccountId)
+    if (!connection) throw new CollabError('请先登录云端账号', 401)
+    const method = (opts?.method ?? 'GET').toUpperCase()
+    const hasBody = method !== 'GET' && method !== 'HEAD' && opts !== undefined && 'body' in opts
+    let response: Response
+    try {
+      response = await fetch(`${connection.origin.replace(/\/+$/, '')}${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${connection.token}`,
+          ...(hasBody ? { 'content-type': 'application/json' } : {}),
+        },
+        ...(hasBody ? { body: JSON.stringify(opts.body ?? {}) } : {}),
+      })
+    } catch {
+      throw new CollabError('云端暂时连不上', 503)
+    }
+    const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>
+    return { status: response.status, ok: response.ok, payload }
+  }
+
   async relayAccount(
     route: unknown,
     localAccountId: string,

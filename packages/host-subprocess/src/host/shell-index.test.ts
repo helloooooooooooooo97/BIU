@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { Context } from 'cordis'
+import { Context, Service } from 'cordis'
+import type { BlobStorePort } from '@biu/host-plugin-loader/ports'
 import * as tools from '@biu/host-tools'
 import * as fs from '@biu/host-fs'
 import * as sandbox from '@biu/host-sandbox'
@@ -124,5 +125,62 @@ test('shell and jobs mount cleanly without fs service and use CORDIS_WORKSPACE f
   } finally {
     if (prevWs === undefined) delete process.env.CORDIS_WORKSPACE
     else process.env.CORDIS_WORKSPACE = prevWs
+  }
+})
+
+test('bash routes ingested session images through mounted BlobStorePort without local artifact leaks', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'cordis-sh-blob-'))
+  const prev = process.cwd()
+  process.chdir(base)
+  try {
+    const { ctx, workspace } = await runtime(join(base, 'ws'))
+    const puts: Array<{ key: string; data: Buffer; contentType?: string; rootDir?: string }> = []
+    class MemoryBlob extends Service implements BlobStorePort {
+      readonly driver = 'memory-test'
+      constructor(c: Context) {
+        super(c, 'blob')
+      }
+      async put(key: string, data: Buffer | Uint8Array | string, opts?: { contentType?: string; rootDir?: string }) {
+        const buf = typeof data === 'string' ? Buffer.from(data) : Buffer.from(data)
+        puts.push({ key, data: buf, contentType: opts?.contentType, rootDir: opts?.rootDir })
+        return { key, size: buf.byteLength, contentType: opts?.contentType }
+      }
+      async get() { return null }
+      async head() { return null }
+      async delete() { return false }
+      async list() { return [] }
+      async putCas() { return { hash: '', name: '', size: 0 } }
+      async getCas() { return null }
+      signAssetTicket() { return { uid: '', ws: '', exp: 0, sig: '' } }
+      verifyAssetTicket() { return null }
+      resolveDownloadUrl(name: string) { return name }
+    }
+    new MemoryBlob(ctx)
+
+    await mkdir(workspace, { recursive: true })
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    await writeFile(join(workspace, 'blob-shot.png'), png)
+    const result = await runWithSession('sess-blob', () =>
+      ctx.tools.invoke('bash', { command: 'printf "%s\\n" blob-shot.png' }),
+    )
+    const bash = result as {
+      code: number | null
+      artifacts?: Array<{ name: string; url: string; mime: string }>
+    }
+    assert.equal(bash.code, 0)
+    assert.equal(bash.artifacts?.length, 1)
+    assert.equal(bash.artifacts?.[0]?.name, 'blob-shot.png')
+    assert.equal(puts.length, 1)
+    assert.equal(puts[0]?.key, 'blob-shot.png')
+    assert.equal(puts[0]?.contentType, 'image/png')
+    assert.deepEqual(puts[0]?.data, png)
+    // Local disk artifact directory must remain untouched when BlobStorePort is mounted.
+    const onDisk = await readArtifactFile('sess-blob', 'blob-shot.png', base)
+    assert.equal(onDisk, null)
+  } finally {
+    process.chdir(prev)
   }
 })

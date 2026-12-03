@@ -2,6 +2,16 @@ import type { Context } from 'cordis'
 import type { McpTenant } from './data-dir.ts'
 import type { ResourceActivationStore } from './activation.ts'
 
+export type MaybePromise<T> = T | Promise<T>
+
+export type AsyncifyPort<T> = {
+  [K in keyof T]: NonNullable<T[K]> extends (...args: infer A) => infer R
+    ? undefined extends T[K]
+      ? ((...args: A) => MaybePromise<R>) | undefined
+      : (...args: A) => MaybePromise<R>
+    : T[K]
+}
+
 export interface RemoteCloudTargetPort {
   origin: string
   token: string
@@ -54,6 +64,33 @@ export interface AccountAuthorizationPort {
   ): { allowed: boolean; reason?: string }
 }
 
+/**
+ * Async-ready account store contract for future distributed/async DB drivers (e.g. Postgres).
+ * Keeps sync `AccountStorePort` intact for zero breakage at existing synchronous call sites.
+ */
+export type AsyncAccountStorePort = AsyncifyPort<AccountStorePort>
+
+/**
+ * Async-ready authorization contract matching `AccountAuthorizationPort` with `MaybePromise<T>` returns.
+ */
+export type AsyncAuthorizationPort = AsyncifyPort<AccountAuthorizationPort>
+
+/**
+ * Wraps a synchronous (or already async) `AccountStorePort` into an `AsyncAccountStorePort`
+ * whose method calls return Promises while preserving `this` binding and non-function properties.
+ */
+export function toAsyncAccountStore(store: AccountStorePort | AsyncAccountStorePort): AsyncAccountStorePort {
+  return new Proxy(store as AsyncAccountStorePort, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target)
+      if (typeof value === 'function') {
+        return (...args: unknown[]) => Promise.resolve(value.apply(target, args))
+      }
+      return value
+    },
+  })
+}
+
 export interface CloudConnectionPort {
   localAccountId: string
   origin: string
@@ -84,6 +121,11 @@ export interface CloudBridgePort {
     path: string,
     opts?: { body?: unknown; workspaceId?: string },
   ): Promise<{ status: number; payload: Record<string, unknown> } | null>
+  proxyWorkspaceJson?(
+    localAccountId: string,
+    path: string,
+    opts?: { method?: string; body?: unknown },
+  ): Promise<{ status: number; ok: boolean; payload: Record<string, unknown> }>
   purgeWorkspaceCache?(workspaceId: string): void
 }
 
@@ -228,7 +270,18 @@ export interface ToolsInvokePort {
 }
 
 export interface AgentsPort {
-  get?(id: string): { dispose?: () => void } | undefined
+  create?(sessionId?: string): Promise<{
+    sessionId: string
+    send: (text: string, opts?: unknown) => Promise<{ text: string; steps?: unknown[] }>
+    cancel?: () => void
+    dispose?: () => void
+  }>
+  get?(id: string): {
+    sessionId?: string
+    send?: (text: string, opts?: unknown) => Promise<{ text: string; steps?: unknown[] }>
+    cancel?: () => void
+    dispose?: () => void
+  } | undefined
 }
 
 // ============================================================================
@@ -310,6 +363,18 @@ export interface BlobStorePort {
   resolveDownloadUrl(name: string, ticket?: BlobSignedTicket): string
 }
 
+export interface AgentDispatchPort {
+  readonly driver: string
+  readonly isDistributed?: boolean
+  dispatchSessionTurn(input: {
+    sessionId: string
+    prompt: string
+    workspaceId?: string
+    accountId?: string
+  }): Promise<{ text: string; sessionId: string; steps?: number }>
+  cancelSessionTurn?(sessionId: string): Promise<boolean> | boolean
+}
+
 function safeGet<T>(ctx: Context, name: string): T | undefined {
   try {
     return ctx.get(name as never) as T | undefined
@@ -368,6 +433,10 @@ export function getRealtimePort(ctx: Context): RealtimeBusPort | undefined {
 
 export function getBlobPort(ctx: Context): BlobStorePort | undefined {
   return safeGet<BlobStorePort>(ctx, 'blob')
+}
+
+export function getAgentDispatchPort(ctx: Context): AgentDispatchPort | undefined {
+  return safeGet<AgentDispatchPort>(ctx, 'agentDispatch')
 }
 
 export function getPluginStorePort(ctx: Context): PluginStorePort | undefined {
