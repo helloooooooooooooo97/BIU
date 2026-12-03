@@ -6,7 +6,8 @@
   "type": "module",
   "description": "HTTP / WS 内核",
   "exports": {
-    ".": "./src/host/index.ts"
+    ".": "./src/host/index.ts",
+    "./compress": "./src/host/compress.ts"
   },
   "peerDependencies": {
     "cordis": "4.0.0-rc.8",

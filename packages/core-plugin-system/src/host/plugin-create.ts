@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
-import { access, chmod, cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { dirname, extname, join, resolve } from 'node:path'
 import type { Plugin as EsbuildPlugin } from 'esbuild'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { pathExists } from './plugin-manifest-io.ts'
 import { verifyWebPluginContract, type WebContractReport, type WebContractSource } from './web-verify.ts'
 
 export type StoreManifestContributes = {
@@ -164,15 +165,6 @@ export async function persistStoreManifestCreatedAt(dir: string, now = Date.now(
 const HOST_ENTRIES = ['host/index.ts', 'host/index.tsx', 'host/index.js']
 const WEB_ENTRIES = ['web/index.tsx', 'web/index.ts', 'web/index.js']
 const NATIVE_PLUGIN_DEPENDENCIES = new Set(['node-pty'])
-
-async function pathExists(target: string): Promise<boolean> {
-  try {
-    await access(target)
-    return true
-  } catch {
-    return false
-  }
-}
 
 export async function findEntryAsync(dir: string, names: string[]): Promise<string | null> {
   for (const name of names) {

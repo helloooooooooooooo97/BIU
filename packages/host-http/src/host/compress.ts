@@ -58,6 +58,7 @@ export function isCompressibleContentType(contentType: string): boolean {
     mime === 'application/json' ||
     mime === 'application/javascript' ||
     mime === 'application/xml' ||
+    mime === 'application/xhtml+xml' ||
     mime === 'image/svg+xml'
   )
 }

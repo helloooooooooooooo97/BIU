@@ -1,16 +1,19 @@
 import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { promisify } from 'node:util'
-import { brotliCompress, constants as zlibConstants, gzip } from 'node:zlib'
-
-const brotliCompressAsync = promisify(brotliCompress)
-const gzipAsync = promisify(gzip)
-
-const COMPRESS_MIN_BYTES = 1024
+import {
+  COMPRESS_MIN_BYTES,
+  compressPayloadAsync,
+  isCompressibleContentType,
+  matchesIfNoneMatch,
+  negotiateEncoding,
+  type HttpEncoding,
+} from '@biu/host-http/compress'
 
 export const IMMUTABLE_PRIVATE_CACHE_CONTROL = 'private, max-age=31536000, immutable'
 
-export type BinaryEncoding = 'br' | 'gzip'
+export type BinaryEncoding = HttpEncoding
+
+export { isCompressibleContentType, matchesIfNoneMatch, negotiateEncoding }
 
 export interface BinaryResponseInput {
   data: Buffer | Uint8Array
@@ -19,58 +22,6 @@ export interface BinaryResponseInput {
   contentDisposition?: string
   etag?: string
   extraHeaders?: Record<string, string>
-}
-
-export function isCompressibleContentType(contentType: string): boolean {
-  const mime = contentType.split(';')[0]?.trim().toLowerCase() ?? ''
-  if (!mime || mime === 'text/event-stream') return false
-  if (mime.startsWith('text/')) return true
-  return (
-    mime === 'application/json' ||
-    mime === 'application/javascript' ||
-    mime === 'application/xml' ||
-    mime === 'application/xhtml+xml' ||
-    mime === 'image/svg+xml'
-  )
-}
-
-export function negotiateEncoding(header: string | string[] | undefined): BinaryEncoding | null {
-  const raw = Array.isArray(header) ? header.join(',') : String(header ?? '')
-  if (!raw) return null
-  let brQ = 0
-  let gzipQ = 0
-  for (const part of raw.split(',')) {
-    const [rawToken, ...params] = part.trim().toLowerCase().split(';')
-    const token = rawToken?.trim()
-    if (token !== 'br' && token !== 'gzip') continue
-    let q = 1
-    for (const p of params) {
-      const m = /^q\s*=\s*([0-9.]+)$/.exec(p.trim())
-      if (m) {
-        const parsed = Number(m[1])
-        if (Number.isFinite(parsed)) q = parsed
-      }
-    }
-    if (token === 'br' && q > brQ) brQ = q
-    if (token === 'gzip' && q > gzipQ) gzipQ = q
-  }
-  if (brQ > 0 && brQ >= gzipQ) return 'br'
-  if (gzipQ > 0) return 'gzip'
-  if (brQ > 0) return 'br'
-  return null
-}
-
-export function matchesIfNoneMatch(header: string | string[] | undefined, etag: string): boolean {
-  const raw = (Array.isArray(header) ? header.join(',') : String(header ?? '')).trim()
-  if (!raw || !etag) return false
-  if (raw === '*') return true
-  const stripWeak = (token: string) => token.trim().replace(/^W\//i, '').replace(/^"(.*)"$/, '$1')
-  const target = stripWeak(etag)
-  if (!target) return false
-  return raw.split(',').some((part) => {
-    const t = part.trim()
-    return t === '*' || stripWeak(t) === target
-  })
 }
 
 export function parseByteRange(
@@ -106,18 +57,6 @@ function formatQuotedEtag(raw: string): string {
   if (trimmed.startsWith('"') && trimmed.endsWith('"')) return trimmed
   if (/^W\/".*"$/i.test(trimmed)) return trimmed
   return `"${trimmed.replace(/"/g, '')}"`
-}
-
-async function compressPayloadAsync(data: Buffer, encoding: BinaryEncoding): Promise<Buffer> {
-  if (encoding === 'br') {
-    return await brotliCompressAsync(data, {
-      params: {
-        [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
-        [zlibConstants.BROTLI_PARAM_QUALITY]: 3,
-      },
-    })
-  }
-  return await gzipAsync(data, { level: 5 })
 }
 
 /**

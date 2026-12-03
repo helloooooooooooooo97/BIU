@@ -23,8 +23,7 @@ export async function pathExists(target: string): Promise<boolean> {
   try {
     await access(target)
     return true
-  } catch (error) {
-    if (isNotFound(error)) return false
+  } catch {
     return false
   }
 }
