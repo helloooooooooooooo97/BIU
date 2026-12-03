@@ -24,10 +24,14 @@ export interface SandboxBuildOptions {
   env?: NodeJS.ProcessEnv
   allowNetwork?: boolean
   dataRoot?: string
+  tmpfsSizeBytes?: number
 }
 
 const VIRTUAL_WORKSPACE = '/workspace'
 const DEFAULT_SAFE_PATH = '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'
+export const DEFAULT_BWRAP_TMPFS_SIZE_BYTES = 256 * 1024 * 1024
+const MIN_BWRAP_TMPFS_SIZE_BYTES = 1024 * 1024
+const REALPATH_CACHE_MAX = 512
 const BWRAP_RO_BINDS = [
   '/usr',
   '/bin',
@@ -42,6 +46,78 @@ const BWRAP_NET_RO_BINDS = ['/etc/resolv.conf', '/etc/hosts']
 
 let cachedBwrapBin: string | null | undefined
 let cachedSeatbeltBin: string | null | undefined
+const roBindExistsCache = new Map<string, boolean>()
+const realpathCache = new Map<string, string | null>()
+
+export function parseTmpfsSizeBytes(raw: string | number | undefined): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0
+      ? Math.max(MIN_BWRAP_TMPFS_SIZE_BYTES, Math.floor(raw))
+      : DEFAULT_BWRAP_TMPFS_SIZE_BYTES
+  }
+  const text = String(raw ?? '').trim().toLowerCase()
+  if (!text) return DEFAULT_BWRAP_TMPFS_SIZE_BYTES
+  const match = /^(\d+(?:\.\d+)?)\s*(b|k|kb|kib|m|mb|mib|g|gb|gib)?$/i.exec(text)
+  if (!match) return DEFAULT_BWRAP_TMPFS_SIZE_BYTES
+  const value = Number(match[1])
+  if (!Number.isFinite(value) || value <= 0) return DEFAULT_BWRAP_TMPFS_SIZE_BYTES
+  const unit = match[2] ?? 'b'
+  const mult =
+    unit === 'g' || unit === 'gb' || unit === 'gib'
+      ? 1024 * 1024 * 1024
+      : unit === 'm' || unit === 'mb' || unit === 'mib'
+        ? 1024 * 1024
+        : unit === 'k' || unit === 'kb' || unit === 'kib'
+          ? 1024
+          : 1
+  return Math.max(MIN_BWRAP_TMPFS_SIZE_BYTES, Math.floor(value * mult))
+}
+
+function resolveTmpfsSizeBytes(override?: number): number {
+  if (override !== undefined) return parseTmpfsSizeBytes(override)
+  return parseTmpfsSizeBytes(process.env.BIU_SANDBOX_TMPFS_SIZE)
+}
+
+export function clearSandboxProbeCache() {
+  cachedBwrapBin = undefined
+  cachedSeatbeltBin = undefined
+  roBindExistsCache.clear()
+  realpathCache.clear()
+}
+
+function cachedRoBindExists(p: string, probe: (path: string) => boolean = existsSync): boolean {
+  const hit = roBindExistsCache.get(p)
+  if (hit !== undefined) return hit
+  const exists = probe(p)
+  roBindExistsCache.set(p, exists)
+  return exists
+}
+
+function cachedRealpath(
+  abs: string,
+  cacheMissing: boolean,
+  probe: (path: string) => string = realpathSync,
+): string | null {
+  if (realpathCache.has(abs)) return realpathCache.get(abs) ?? null
+  try {
+    const resolved = probe(abs)
+    if (realpathCache.size >= REALPATH_CACHE_MAX) {
+      const oldest = realpathCache.keys().next().value
+      if (oldest !== undefined) realpathCache.delete(oldest)
+    }
+    realpathCache.set(abs, resolved)
+    return resolved
+  } catch {
+    if (cacheMissing) {
+      if (realpathCache.size >= REALPATH_CACHE_MAX) {
+        const oldest = realpathCache.keys().next().value
+        if (oldest !== undefined) realpathCache.delete(oldest)
+      }
+      realpathCache.set(abs, null)
+    }
+    return null
+  }
+}
 
 function findBinary(name: string, candidates: string[]): string | null {
   for (const p of candidates) {
@@ -125,11 +201,15 @@ export function sanitizeSandboxEnv(
   return base
 }
 
-export function buildBwrapArgv(opts: SandboxBuildOptions, roBindExists: (p: string) => boolean = existsSync): string[] {
+export function buildBwrapArgv(
+  opts: SandboxBuildOptions,
+  roBindExists: (p: string) => boolean = (p) => cachedRoBindExists(p),
+): string[] {
   const root = resolve(opts.root)
   const cwd = resolve(opts.cwd)
   const rel = relative(root, cwd)
   const virtualCwd = rel && rel !== '.' ? `${VIRTUAL_WORKSPACE}/${rel.split('\\').join('/')}` : VIRTUAL_WORKSPACE
+  const tmpfsSize = resolveTmpfsSizeBytes(opts.tmpfsSizeBytes)
   const args: string[] = [
     '--unshare-pid',
     '--unshare-ipc',
@@ -147,7 +227,7 @@ export function buildBwrapArgv(opts: SandboxBuildOptions, roBindExists: (p: stri
       if (roBindExists(file)) args.push('--ro-bind', file, file)
     }
   }
-  args.push('--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp')
+  args.push('--proc', '/proc', '--dev', '/dev', '--size', String(tmpfsSize), '--tmpfs', '/tmp')
   args.push('--bind', root, VIRTUAL_WORKSPACE)
   args.push('--chdir', virtualCwd)
   const env = sanitizeSandboxEnv(root, opts.env, { virtualWorkspace: true })
@@ -162,33 +242,39 @@ function escapeSeatbeltPath(p: string) {
   return p.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
 }
 
-function uniqueRealPaths(paths: string[]): string[] {
+function uniqueRealPaths(
+  paths: string[],
+  opts?: { cacheMissing?: boolean; realpathFn?: (p: string) => string },
+): string[] {
   const set = new Set<string>()
+  const cacheMissing = opts?.cacheMissing ?? false
+  const probe = opts?.realpathFn
   for (const p of paths) {
     if (!p) continue
     const abs = resolve(p)
     set.add(abs)
-    try {
-      set.add(realpathSync(abs))
-    } catch {
-      /* path may not exist yet */
-    }
+    const real = cachedRealpath(abs, cacheMissing, probe)
+    if (real) set.add(real)
   }
   return [...set]
 }
 
 /** macOS Seatbelt 轻量化沙箱：仅允许写入当前工作区与临时目录，禁止读取宿主机敏感数据与其他空间。 */
-export function buildSeatbeltProfile(opts: SandboxBuildOptions): string {
-  const rootPaths = uniqueRealPaths([opts.root])
-  const dataRootPaths = uniqueRealPaths(opts.dataRoot ? [opts.dataRoot] : [dataHome()])
-  const cwdRepoPaths = uniqueRealPaths([process.cwd()])
+export function buildSeatbeltProfile(
+  opts: SandboxBuildOptions,
+  realpathFn?: (p: string) => string,
+): string {
+  const rootPaths = uniqueRealPaths([opts.root], { cacheMissing: false, realpathFn })
+  const dataRootPaths = uniqueRealPaths(opts.dataRoot ? [opts.dataRoot] : [dataHome()], {
+    cacheMissing: true,
+    realpathFn,
+  })
+  const cwdRepoPaths = uniqueRealPaths([process.cwd()], { cacheMissing: true, realpathFn })
   const home = homedir()
-  const sensitiveHomeDirs = uniqueRealPaths([
-    join(home, '.ssh'),
-    join(home, '.aws'),
-    join(home, '.gnupg'),
-    join(home, '.kube'),
-  ])
+  const sensitiveHomeDirs = uniqueRealPaths(
+    [join(home, '.ssh'), join(home, '.aws'), join(home, '.gnupg'), join(home, '.kube')],
+    { cacheMissing: true, realpathFn },
+  )
 
   const lines: string[] = [
     '(version 1)',

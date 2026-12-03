@@ -126,3 +126,60 @@ test('shell and jobs mount cleanly without fs service and use CORDIS_WORKSPACE f
     else process.env.CORDIS_WORKSPACE = prevWs
   }
 })
+
+test('bash tool and ShellService clamp timeout_ms to hard upper bound', async () => {
+  const prevMax = process.env.BIU_SHELL_MAX_TIMEOUT_MS
+  process.env.BIU_SHELL_MAX_TIMEOUT_MS = '60000'
+  try {
+    const { ctx } = await runtime()
+    let seenTimeout: number | undefined
+    ctx.shell.setRunner(async (_cmd, _sig, opts) => {
+      seenTimeout = opts?.timeoutMs
+      return { code: 0, stdout: 'ok', stderr: '' }
+    })
+    await ctx.tools.invoke('bash', { command: 'echo hi', timeout_ms: 86_400_000 })
+    assert.equal(seenTimeout, 60_000)
+    assert.equal(shell.clampShellTimeoutMs(86_400_000), 60_000)
+    assert.equal(shell.clampShellTimeoutMs(5000), 5000)
+    assert.equal(shell.clampShellTimeoutMs(undefined), 15_000)
+  } finally {
+    if (prevMax === undefined) delete process.env.BIU_SHELL_MAX_TIMEOUT_MS
+    else process.env.BIU_SHELL_MAX_TIMEOUT_MS = prevMax
+  }
+})
+
+test.skipIf(process.platform === 'win32')('jobs cancel preserves cancelled status and enforces concurrency & retention caps', async () => {
+  const prevRun = process.env.BIU_JOBS_MAX_TENANT_RUNNING
+  const prevRet = process.env.BIU_JOBS_MAX_TENANT_RETAINED
+  const prevTtl = process.env.BIU_JOBS_HISTORY_TTL_MS
+  process.env.BIU_JOBS_MAX_TENANT_RUNNING = '2'
+  process.env.BIU_JOBS_MAX_TENANT_RETAINED = '3'
+  process.env.BIU_JOBS_HISTORY_TTL_MS = '50'
+  try {
+    const { ctx } = await runtime()
+    const j1 = (await ctx.tools.invoke('job_start', { argv: subprocess.posixShellArgv('sleep 10') })) as { id: string }
+    const j2 = (await ctx.tools.invoke('job_start', { argv: subprocess.posixShellArgv('sleep 10') })) as { id: string }
+    await assert.rejects(
+      () => ctx.tools.invoke('job_start', { argv: subprocess.posixShellArgv('echo third') }),
+      /too many running background jobs/,
+    )
+    const cancelled = (await ctx.tools.invoke('job_cancel', { id: j1.id })) as { status: string }
+    assert.equal(cancelled.status, 'cancelled')
+    await ctx.tools.invoke('job_cancel', { id: j2.id })
+    // Wait for aborted subprocesses to settle; status must remain 'cancelled' (not overwritten to 'done').
+    await new Promise((r) => setTimeout(r, 300))
+    const c1 = (await ctx.tools.invoke('job_collect', { id: j1.id })) as { status: string }
+    assert.equal(c1.status, 'cancelled')
+
+    // TTL pruning removes expired finished jobs
+    ctx.jobs.pruneFinished(Date.now() + 100)
+    assert.deepEqual(ctx.jobs.list(), [])
+  } finally {
+    if (prevRun === undefined) delete process.env.BIU_JOBS_MAX_TENANT_RUNNING
+    else process.env.BIU_JOBS_MAX_TENANT_RUNNING = prevRun
+    if (prevRet === undefined) delete process.env.BIU_JOBS_MAX_TENANT_RETAINED
+    else process.env.BIU_JOBS_MAX_TENANT_RETAINED = prevRet
+    if (prevTtl === undefined) delete process.env.BIU_JOBS_HISTORY_TTL_MS
+    else process.env.BIU_JOBS_HISTORY_TTL_MS = prevTtl
+  }
+})

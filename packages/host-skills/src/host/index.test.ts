@@ -308,8 +308,12 @@ test('startup migrates legacy .biu/skills directories once', async () => {
   writeFileSync(join(legacy, 'cap/one.md'), '能力正文')
 
   const first = await boot()
-  await new Promise((resolve) => setTimeout(resolve, 50))
-  const record = new SkillsStore().get('abc')
+  const deadline = Date.now() + 2000
+  let record = new SkillsStore().get('abc')
+  while (!record && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    record = new SkillsStore().get('abc')
+  }
   assert.ok(record)
   assert.match(record.notes, /读取能力/)
   assert.doesNotMatch(record.notes, /能力正文/)
@@ -423,4 +427,23 @@ test('db_content can update Skill notes without touching pages', async () => {
   const updated = await spec.update!('abc', { notes: '新正文' })
   assert.equal(updated.notes, '新正文')
   assert.equal(new SkillsStore().get('abc')?.notes, '新正文')
+})
+
+test('SkillsStore updates cached list in place on put/remove and deduplicates concurrent listAsync', async () => {
+  const store = new SkillsStore()
+  // Warm cache asynchronously
+  const [a, b] = await Promise.all([store.listAsync(), store.listAsync()])
+  assert.equal(a, b)
+  assert.equal(a.length, 0)
+
+  // Mutations update the cached list in-place so subsequent list() calls stay warm
+  await store.createAsync({ name: 'Zeta', description: 'z desc', notes: 'z body' })
+  await store.createAsync({ name: 'Alpha', description: 'a desc', notes: 'a body' })
+  assert.deepEqual(store.list().map((item) => item.id), ['alpha', 'zeta'])
+
+  await store.patchAsync('zeta', { description: 'z updated' })
+  assert.equal(store.list().find((item) => item.id === 'zeta')?.description, 'z updated')
+
+  await store.removeAsync('alpha')
+  assert.deepEqual(store.list().map((item) => item.id), ['zeta'])
 })

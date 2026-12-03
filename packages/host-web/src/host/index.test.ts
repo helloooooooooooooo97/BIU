@@ -1,3 +1,6 @@
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import type { ChildProcess } from 'node:child_process'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
@@ -6,6 +9,8 @@ import { runWithToolProgress } from '@biu/host-tools'
 import * as systemPrompt from '@biu/host-agents/system-prompt'
 import * as web from './index.ts'
 import { extractPageImages, parseBingHtml, parseDuckDuckGoHtml, stripTags, unwrapBingHref, unwrapDuckHref, WebError, WebService } from './index.ts'
+import { loadRaw, loadText, runCurl, WebConcurrencyLimiter } from './http.ts'
+import { MAX_SEARCH_QUERIES } from './tools.ts'
 
 const SAMPLE = `
 <html><body>
@@ -182,4 +187,144 @@ test('ctx.web selects a single provider and errors when ambiguous', async () => 
   })
   const result = await one.search({ query: 'x', maxResults: 1 })
   assert.equal(result.sources[0]?.url, 'https://b.example')
+})
+
+test('WebConcurrencyLimiter caps concurrency, queue size, timeout, and abort', async () => {
+  const limiter = new WebConcurrencyLimiter()
+  let active = 0
+  let peak = 0
+  await Promise.all(
+    Array.from({ length: 6 }, async () => {
+      const release = await limiter.acquire(2, undefined, { maxQueue: 10, queueTimeoutMs: 5000 })
+      active += 1
+      peak = Math.max(peak, active)
+      await new Promise((r) => setTimeout(r, 15))
+      active -= 1
+      release()
+    }),
+  )
+  assert.equal(peak, 2)
+  assert.equal(limiter.activeCount, 0)
+
+  const hold = await limiter.acquire(1)
+  const queued = limiter.acquire(1, undefined, { maxQueue: 1, queueTimeoutMs: 5000 })
+  await assert.rejects(() => limiter.acquire(1, undefined, { maxQueue: 1, queueTimeoutMs: 5000 }), /queue full/)
+  hold()
+  const releaseQueued = await queued
+  await assert.rejects(() => limiter.acquire(1, undefined, { maxQueue: 4, queueTimeoutMs: 30 }), /timed out/)
+
+  const ac = new AbortController()
+  const abortedWait = limiter.acquire(1, ac.signal, { maxQueue: 4, queueTimeoutMs: 5000 })
+  ac.abort()
+  await assert.rejects(() => abortedWait, /aborted/)
+  releaseQueued()
+})
+
+test('loadText and loadRaw enforce strict response size cap for Content-Length and streaming bodies', async () => {
+  const original = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('declared-huge')) {
+      return new Response('small', { status: 200, headers: { 'content-length': '999999' } })
+    }
+    if (url.includes('stream-huge')) {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(600))
+          controller.enqueue(new Uint8Array(600))
+          controller.close()
+        },
+      })
+      return new Response(stream, { status: 200, headers: { 'content-type': 'text/plain' } })
+    }
+    return new Response('ok', { status: 200 })
+  }) as typeof fetch
+
+  try {
+    await assert.rejects(() => loadText('https://example.com/declared-huge', { maxBytes: 1024 }), /response too large/)
+    await assert.rejects(() => loadRaw('https://example.com/stream-huge', { maxBytes: 1024 }), /response too large/)
+    const ok = await loadText('https://example.com/ok', { maxBytes: 1024 })
+    assert.equal(ok, 'ok')
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test('runCurl escalates SIGTERM to SIGKILL on abort and enforces stdout byte cap', async () => {
+  const signals: string[] = []
+  const makeFakeChild = () => {
+    const child = new EventEmitter() as unknown as ChildProcess & {
+      stdout: PassThrough
+      stderr: PassThrough
+    }
+    child.stdout = new PassThrough()
+    child.stderr = new PassThrough()
+    child.kill = ((sig?: NodeJS.Signals | number) => {
+      signals.push(String(sig ?? 'SIGTERM'))
+      if (sig === 'SIGKILL') {
+        setTimeout(() => child.emit('close', null), 5)
+      }
+      return true
+    }) as ChildProcess['kill']
+    return child
+  }
+
+  const ac = new AbortController()
+  let spawned = false
+  const pending = runCurl(['https://example.com'], ac.signal, {
+    killGraceMs: 25,
+    spawnFn: () => {
+      spawned = true
+      return makeFakeChild()
+    },
+  })
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(spawned, true)
+  ac.abort()
+  await assert.rejects(() => pending, /curl aborted/)
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL'])
+
+  const capSignals: string[] = []
+  const capped = runCurl(['https://example.com'], undefined, {
+    maxStdoutBytes: 100,
+    killGraceMs: 20,
+    spawnFn: () => {
+      const child = new EventEmitter() as unknown as ChildProcess & {
+        stdout: PassThrough
+        stderr: PassThrough
+      }
+      child.stdout = new PassThrough()
+      child.stderr = new PassThrough()
+      child.kill = ((sig?: NodeJS.Signals | number) => {
+        capSignals.push(String(sig ?? 'SIGTERM'))
+        setTimeout(() => child.emit('close', null), 5)
+        return true
+      }) as ChildProcess['kill']
+      setTimeout(() => child.stdout.write(Buffer.alloc(150, 65)), 5)
+      return child
+    },
+  })
+  await assert.rejects(() => capped, /response too large/)
+  assert.ok(capSignals.includes('SIGTERM'))
+})
+
+test('web_search caps queries array length to MAX_SEARCH_QUERIES', async () => {
+  const ctx = new Context()
+  await ctx.plugin(tools)
+  await ctx.plugin(systemPrompt)
+  await ctx.plugin(web)
+  const seenQueries: string[] = []
+  ctx.web.config.searchProvider = 'stub'
+  ctx.web.registerSearchProvider({
+    id: 'stub',
+    available: () => true,
+    search: async (req) => {
+      seenQueries.push(req.query)
+      return { sources: [{ url: `https://example.com/${req.query}`, title: req.query }], truncated: false }
+    },
+  })
+  const many = Array.from({ length: 12 }, (_, i) => `q-${i + 1}`)
+  await ctx.tools.invoke('web_search', { queries: many })
+  assert.equal(seenQueries.length, MAX_SEARCH_QUERIES)
+  assert.deepEqual(seenQueries, many.slice(0, MAX_SEARCH_QUERIES))
 })

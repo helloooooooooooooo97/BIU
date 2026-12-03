@@ -325,7 +325,16 @@ export class ToolsService extends Service {
 
   /** 工具执行中把当前结果推到 UI；无 listener 时为空操作。 */
   report(detail: unknown) {
-    toolProgressStorage.getStore()?.(stringify(detail))
+    const listener = toolProgressStorage.getStore()
+    if (!listener) return
+    listener(stringifyBounded(detail))
+  }
+
+  private hasPostExecuteListeners(): boolean {
+    const hooks = (this.ctx.events as unknown as { _hooks?: Record<string, unknown[]> })?._hooks
+    if (!hooks) return true
+    const list = hooks['tools/post-execute']
+    return Array.isArray(list) && list.length > 0
   }
 
   async invoke(name: string, args: Record<string, unknown> = {}, signal: AbortSignal = new AbortController().signal) {
@@ -342,7 +351,9 @@ export class ToolsService extends Service {
     for (const guard of this.guards) req = await raceAbort(signal, Promise.resolve(guard(req)))
     req = this.ctx.waterfall('tools/pre-execute', req, () => req)
     if (req.deny) {
-      this.ctx.emit('tools/post-execute', { name: resolved, ok: false, detail: req.deny })
+      if (this.hasPostExecuteListeners()) {
+        this.ctx.emit('tools/post-execute', { name: resolved, ok: false, detail: req.deny })
+      }
       throw new Error(req.deny)
     }
     const tool = this.tools.get(resolved)
@@ -350,10 +361,14 @@ export class ToolsService extends Service {
     try {
       validateToolArgs(resolved, tool.parameters, req.args)
       const result = await raceAbort(signal, Promise.resolve(tool.execute(req.args, signal)))
-      this.ctx.emit('tools/post-execute', { name: resolved, ok: true, detail: stringify(result) })
+      if (this.hasPostExecuteListeners()) {
+        this.ctx.emit('tools/post-execute', { name: resolved, ok: true, detail: stringifyBounded(result) })
+      }
       return result
     } catch (error) {
-      this.ctx.emit('tools/post-execute', { name: resolved, ok: false, detail: String(error) })
+      if (this.hasPostExecuteListeners()) {
+        this.ctx.emit('tools/post-execute', { name: resolved, ok: false, detail: clipMiddle(String(error), MAX_TOOL_DETAIL_CHARS) })
+      }
       throw error
     }
   }
@@ -487,12 +502,86 @@ function raceAbort<T>(signal: AbortSignal, work: Promise<T>): Promise<T> {
   })
 }
 
-function stringify(value: unknown) {
-  if (typeof value === 'string') return value
+export const MAX_TOOL_DETAIL_CHARS = 32_768
+const MAX_BOUNDED_DEPTH = 6
+
+function clipMiddle(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  const half = maxChars >> 1
+  return `${text.slice(0, half)}…[${text.length - maxChars} chars clipped]…${text.slice(-half)}`
+}
+
+function boundForStringify(
+  value: unknown,
+  maxStringChars: number,
+  budget: { remaining: number },
+  seen: WeakSet<object>,
+  depth: number,
+): unknown {
+  if (typeof value === 'string') {
+    const clipped = value.length > maxStringChars ? clipMiddle(value, maxStringChars) : value
+    budget.remaining -= clipped.length
+    return clipped
+  }
+  if (value == null || typeof value !== 'object') {
+    budget.remaining -= 8
+    return value
+  }
+  if (seen.has(value)) return '[Circular]'
+  if (depth >= MAX_BOUNDED_DEPTH) return Array.isArray(value) ? `[Array(${value.length})]` : '[Object]'
+  seen.add(value)
   try {
-    return JSON.stringify(value)
+    if (Array.isArray(value)) {
+      let changed = false
+      const out: unknown[] = []
+      for (let i = 0; i < value.length; i += 1) {
+        if (budget.remaining <= 0) {
+          out.push(`…[${value.length - i} more items]`)
+          changed = true
+          break
+        }
+        const item = value[i]
+        const next = boundForStringify(item, maxStringChars, budget, seen, depth + 1)
+        if (next !== item) changed = true
+        out.push(next)
+      }
+      return changed ? out : value
+    }
+    if (value instanceof Uint8Array) {
+      budget.remaining -= 32
+      return `[Uint8Array(${value.byteLength})]`
+    }
+    const entries = Object.entries(value as Record<string, unknown>)
+    let changed = false
+    const out: Record<string, unknown> = {}
+    for (let i = 0; i < entries.length; i += 1) {
+      const [k, v] = entries[i]!
+      if (budget.remaining <= 0) {
+        out.__truncated__ = `${entries.length - i} more keys`
+        changed = true
+        break
+      }
+      budget.remaining -= k.length + 4
+      const next = boundForStringify(v, maxStringChars, budget, seen, depth + 1)
+      if (next !== v) changed = true
+      out[k] = next
+    }
+    return changed ? out : value
+  } finally {
+    seen.delete(value)
+  }
+}
+
+export function stringifyBounded(value: unknown, maxChars = MAX_TOOL_DETAIL_CHARS): string {
+  if (typeof value === 'string') return clipMiddle(value, maxChars)
+  try {
+    const budget = { remaining: maxChars * 2 }
+    const bounded = boundForStringify(value, maxChars, budget, new WeakSet<object>(), 0)
+    const serialized = JSON.stringify(bounded)
+    if (serialized === undefined) return String(value)
+    return clipMiddle(serialized, maxChars)
   } catch {
-    return String(value)
+    return clipMiddle(String(value), maxChars)
   }
 }
 

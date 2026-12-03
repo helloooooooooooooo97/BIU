@@ -1,6 +1,7 @@
 import type { CollectionUpdateOptions } from '@biu/type-file-system'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Service, type Context } from 'cordis'
 import {
@@ -31,8 +32,46 @@ export type SkillSummary = {
   source: string
 }
 
+const MAX_WORKSPACE_STORES_CACHE = 256
+const MAX_USER_ENABLED_CACHE = 512
+
 function sanitizeAccountSegment(id: string): string {
   return id.trim().replace(/[^a-zA-Z0-9_-]/g, '')
+}
+
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number) {
+  if (map.has(key)) map.delete(key)
+  else if (map.size >= maxSize) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+  map.set(key, value)
+}
+
+function writeFileAtomicSync(path: string, content: string) {
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  try {
+    writeFileSync(tmp, content, 'utf8')
+    renameSync(tmp, path)
+  } catch (error) {
+    try {
+      rmSync(tmp, { force: true })
+    } catch {
+      /* ignore */
+    }
+    throw error
+  }
+}
+
+async function writeFileAtomicAsync(path: string, content: string) {
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  try {
+    await writeFile(tmp, content, 'utf8')
+    await rename(tmp, path)
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => undefined)
+    throw error
+  }
 }
 
 export class SkillsService extends Service {
@@ -98,13 +137,15 @@ export class SkillsService extends Service {
     if (!rawWorkspaceId) return null
     const safe = sanitizeSkillWorkspaceId(rawWorkspaceId)
     let store = this.workspaceStores.get(safe)
-    if (!store) {
-      store = new SkillsStore(workspaceSkillRoot(safe), safe, {
-        isIdTaken: (id) => this.isIdTakenByOtherWorkspace(id, rawWorkspaceId),
-        canReuseDraft: (id) => this.canReuseSkillDraft(id, rawWorkspaceId),
-      })
-      this.workspaceStores.set(safe, store)
+    if (store) {
+      setBoundedMap(this.workspaceStores, safe, store, MAX_WORKSPACE_STORES_CACHE)
+      return store
     }
+    store = new SkillsStore(workspaceSkillRoot(safe), safe, {
+      isIdTaken: (id) => this.isIdTakenByOtherWorkspace(id, rawWorkspaceId),
+      canReuseDraft: (id) => this.canReuseSkillDraft(id, rawWorkspaceId),
+    })
+    setBoundedMap(this.workspaceStores, safe, store, MAX_WORKSPACE_STORES_CACHE)
     return store
   }
 
@@ -169,28 +210,34 @@ export class SkillsService extends Service {
   private loadUserEnabledMap(wsId: string, accountId: string): Map<string, boolean> {
     const key = `${wsId}\0${accountId}`
     const hit = this.userEnabledCache.get(key)
-    if (hit) return hit
+    if (hit) {
+      setBoundedMap(this.userEnabledCache, key, hit, MAX_USER_ENABLED_CACHE)
+      return hit
+    }
     let map = new Map<string, boolean>()
     try {
       map = this.parseUserEnabledJson(readFileSync(this.userEnabledFilePath(wsId, accountId), 'utf8'))
     } catch {
       /* 忽略损坏或尚未初始化的个人开关文件 */
     }
-    this.userEnabledCache.set(key, map)
+    setBoundedMap(this.userEnabledCache, key, map, MAX_USER_ENABLED_CACHE)
     return map
   }
 
   private async loadUserEnabledMapAsync(wsId: string, accountId: string): Promise<Map<string, boolean>> {
     const key = `${wsId}\0${accountId}`
     const hit = this.userEnabledCache.get(key)
-    if (hit) return hit
+    if (hit) {
+      setBoundedMap(this.userEnabledCache, key, hit, MAX_USER_ENABLED_CACHE)
+      return hit
+    }
     let map = new Map<string, boolean>()
     try {
       map = this.parseUserEnabledJson(await readFile(this.userEnabledFilePath(wsId, accountId), 'utf8'))
     } catch {
       /* 忽略损坏或尚未初始化的个人开关文件 */
     }
-    this.userEnabledCache.set(key, map)
+    setBoundedMap(this.userEnabledCache, key, map, MAX_USER_ENABLED_CACHE)
     return map
   }
 
@@ -199,7 +246,7 @@ export class SkillsService extends Service {
     map.set(skillId, enabled)
     const dir = join(workspaceSkillRoot(wsId), '.user-enabled')
     mkdirSync(dir, { recursive: true })
-    writeFileSync(this.userEnabledFilePath(wsId, accountId), JSON.stringify(Object.fromEntries(map), null, 2), 'utf8')
+    writeFileAtomicSync(this.userEnabledFilePath(wsId, accountId), JSON.stringify(Object.fromEntries(map), null, 2))
   }
 
   private async writeUserEnabledAsync(wsId: string, accountId: string, skillId: string, enabled: boolean) {
@@ -207,7 +254,7 @@ export class SkillsService extends Service {
     map.set(skillId, enabled)
     const dir = join(workspaceSkillRoot(wsId), '.user-enabled')
     await mkdir(dir, { recursive: true })
-    await writeFile(this.userEnabledFilePath(wsId, accountId), JSON.stringify(Object.fromEntries(map), null, 2), 'utf8')
+    await writeFileAtomicAsync(this.userEnabledFilePath(wsId, accountId), JSON.stringify(Object.fromEntries(map), null, 2))
   }
 
   private isSkillOwner(id: string, workspaceId: string, accountId: string): boolean {
@@ -327,15 +374,6 @@ export class SkillsService extends Service {
         return this.resolveSkillViewerActivation(skill).enabled
       })
       .map((skill) => this.withAccountEnabled(skill))
-  }
-
-  private listManualForSession(sessionId: string) {
-    const raw = this.activeStore()?.list() ?? []
-    return raw.filter((skill) => {
-      if (!skill.description.trim() || !this.canReadSkill(skill.id)) return false
-      const act = this.resolveSkillAgentActivation(skill, sessionId)
-      return act.active && !act.autoInject
-    })
   }
 
   summaries(): SkillSummary[] {
@@ -620,13 +658,24 @@ export class SkillsService extends Service {
       '纯正文只写 notes。额外文件用 bash 直接读写技能目录 .biu/skill/<id>/；已落盘的文件见记录的 fileList 字段。',
       'source 写上游 URL（仓库或具体 md），版权可追溯。',
     ]
-    const skills = this.listEnabled()
+    const sessionId = currentSessionId()
+    const raw = this.activeStore()?.list() ?? []
+    const skills: SkillRecord[] = []
+    const manual: SkillRecord[] = []
+    for (const skill of raw) {
+      if (!skill.description.trim() || !this.canReadSkill(skill.id)) continue
+      if (sessionId) {
+        const act = this.resolveSkillAgentActivation(skill, sessionId)
+        if (act.autoInject) skills.push(skill)
+        else if (act.active) manual.push(skill)
+      } else if (this.resolveSkillViewerActivation(skill).enabled) {
+        skills.push(skill)
+      }
+    }
     const lines = skills.map((skill) => {
       const src = skill.source ? ` 来源 ${skill.source}` : ''
       return `- ${skill.id}（${skill.name}）：${skill.description}${src}`
     })
-    const sessionId = currentSessionId()
-    const manual = sessionId ? this.listManualForSession(sessionId) : []
     const manualLine = manual.length
       ? [`仅手动触发技能（被用户明确点名时才用 skill_read 读取）：${manual.map((s) => `${s.id}（${s.name}）`).join('、')}`]
       : []
@@ -739,6 +788,7 @@ export function apply(ctx: Context) {
       .migrateLegacyDirectories()
       .then((migrated) => {
         if (migrated) ctx.logger('skills').info(`migrated ${migrated} legacy skill directories`)
+        if (getRuntimePolicy().authzMode !== 'rbac') return skills.listAsync().then(() => undefined)
       })
       .catch((error) => {
         ctx.logger('skills').error(error)

@@ -7,6 +7,10 @@ import { loadAndRegisterHostPlugins } from './boot-plugins.ts'
 import './types.ts'
 
 loadBiuEnv()
+// Default libuv threadpool size before any async FS/crypto/zlib/DNS work initializes the pool.
+if (!process.env.UV_THREADPOOL_SIZE) {
+  process.env.UV_THREADPOOL_SIZE = '16'
+}
 process.env.BIU_ONLINE = process.env.BIU_ONLINE || '1'
 
 const rootDir = findRepoRoot()

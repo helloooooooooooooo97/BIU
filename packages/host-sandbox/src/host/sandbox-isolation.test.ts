@@ -48,7 +48,11 @@ test('buildBwrapArgv isolates workspace, pid, network, and maps subdirectory cwd
   assert.ok(argv.includes('--unshare-net'))
   assert.ok(argv.includes('--die-with-parent'))
   assert.ok(argv.includes('--clearenv'))
-  assert.ok(argv.includes('--tmpfs'))
+  const tmpfsIdx = argv.indexOf('--tmpfs')
+  assert.ok(tmpfsIdx >= 2)
+  assert.equal(argv[tmpfsIdx + 1], '/tmp')
+  assert.equal(argv[tmpfsIdx - 2], '--size')
+  assert.equal(argv[tmpfsIdx - 1], String(sandbox.DEFAULT_BWRAP_TMPFS_SIZE_BYTES))
   const bindIdx = argv.indexOf('--bind')
   assert.equal(argv[bindIdx + 1], '/srv/biu/workspaces/ws-1/work')
   assert.equal(argv[bindIdx + 2], '/workspace')
@@ -293,5 +297,50 @@ test('sandbox, subprocess, and shell boot and run in cloud-api/cloud-worker with
     if (prevUnsafe === undefined) delete process.env.BIU_ALLOW_UNSAFE_SANDBOX
     else process.env.BIU_ALLOW_UNSAFE_SANDBOX = prevUnsafe
     rmSync(tempHome, { recursive: true, force: true })
+  }
+})
+
+test('bwrap tmpfs --size honors BIU_SANDBOX_TMPFS_SIZE and human units, and static probes are cached', () => {
+  const prevSize = process.env.BIU_SANDBOX_TMPFS_SIZE
+  try {
+    assert.equal(sandbox.parseTmpfsSizeBytes('256m'), 256 * 1024 * 1024)
+    assert.equal(sandbox.parseTmpfsSizeBytes('1g'), 1024 * 1024 * 1024)
+    assert.equal(sandbox.parseTmpfsSizeBytes('2048k'), 2048 * 1024)
+    assert.equal(sandbox.parseTmpfsSizeBytes('invalid'), sandbox.DEFAULT_BWRAP_TMPFS_SIZE_BYTES)
+
+    process.env.BIU_SANDBOX_TMPFS_SIZE = '128m'
+    const argv = sandbox.buildBwrapArgv(
+      {
+        root: '/srv/biu/ws',
+        cwd: '/srv/biu/ws',
+        argv: ['/bin/sh', '-lc', 'true'],
+      },
+      () => false,
+    )
+    const tmpfsIdx = argv.indexOf('--tmpfs')
+    assert.equal(argv[tmpfsIdx - 2], '--size')
+    assert.equal(argv[tmpfsIdx - 1], String(128 * 1024 * 1024))
+
+    sandbox.clearSandboxProbeCache()
+    let realpathCalls = 0
+    const fakeRealpath = (p: string) => {
+      realpathCalls += 1
+      return p
+    }
+    const opts = {
+      root: '/srv/biu/ws-cache-test',
+      cwd: '/srv/biu/ws-cache-test',
+      argv: ['/bin/sh', '-lc', 'true'],
+      dataRoot: '/srv/biu',
+    }
+    sandbox.buildSeatbeltProfile(opts, fakeRealpath)
+    const firstCalls = realpathCalls
+    assert.ok(firstCalls >= 5)
+    sandbox.buildSeatbeltProfile(opts, fakeRealpath)
+    assert.equal(realpathCalls, firstCalls, 'second buildSeatbeltProfile call should hit probe cache')
+  } finally {
+    sandbox.clearSandboxProbeCache()
+    if (prevSize === undefined) delete process.env.BIU_SANDBOX_TMPFS_SIZE
+    else process.env.BIU_SANDBOX_TMPFS_SIZE = prevSize
   }
 })
