@@ -14,6 +14,7 @@
     "./pack-editor-assets": "./src/host/pack-editor-assets.ts",
     "./ports": "./src/host/ports.ts",
     "./runtime": "./src/host/runtime.ts",
+    "./sql-driver": "./src/host/sql-driver.ts",
     "./tenant-state": "./src/host/tenant-state.ts"
   },
   "dependencies": {

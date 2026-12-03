@@ -1,11 +1,13 @@
 import { unlink } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { assetNamesFromHtml, assetNamesFromMarkdown, collectAssetNames } from '@biu/type-file-system/asset-ref'
 import { collectBlockDataAssetNames, extractDocAssets, isEditorDoc } from '@biu/type-file-system/editor-doc'
 import { listCasAssetFiles, listDocAssetFiles } from './adopt-cas-assets.ts'
+import { isHashedAssetName } from './asset-cas.ts'
 import { hasEditorContent } from './editor-content.ts'
 import { tableColumnNames, tableNames } from './biu-schema.ts'
+import type { BlobStorePort } from './ports.ts'
 import { unwrapSqliteHandle } from './sqlite-pool.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
@@ -199,7 +201,29 @@ export function listGcCandidates(db: DatabaseSync) {
   }>
 }
 
-type ListedFile = { name: string; path: string; mtimeMs: number; graceMs: number }
+export interface GcAssetsOptions {
+  db: DatabaseSync
+  assetsDir?: string
+  /** Optional BlobStorePort (e.g. S3/object storage) used instead of local filesystem scanning/deletion. */
+  blob?: BlobStorePort
+  /** Optional rootDir override forwarded to `blob.list/head/delete`. */
+  blobRootDir?: string
+  dataDir?: string
+  workspace?: string
+  graceMs?: number
+  now?: number
+  candidateMs?: number
+  fuseRatio?: number
+  fuseMin?: number
+}
+
+type ListedFile = {
+  name: string
+  path: string
+  mtimeMs: number
+  graceMs: number
+  blobKey?: string
+}
 
 type GcPlan = {
   live: Set<string>
@@ -211,35 +235,82 @@ type GcPlan = {
   fused: boolean
 }
 
-function planGc(opts: {
-  db: DatabaseSync
-  assetsDir: string
-  dataDir?: string
-  workspace?: string
-  graceMs?: number
-  now?: number
-  candidateMs?: number
-  fuseRatio?: number
-  fuseMin?: number
-}): GcPlan {
-  const graceMs = opts.graceMs ?? ASSET_GC_GRACE_MS
-  const candidateMs = opts.candidateMs ?? ASSET_GC_CANDIDATE_MS
-  const fuseRatio = opts.fuseRatio ?? ASSET_GC_FUSE_RATIO
-  const fuseMin = opts.fuseMin ?? ASSET_GC_FUSE_MIN
-  const now = opts.now ?? Date.now()
-  const live = liveAssetNames(opts.db, { dataDir: opts.dataDir, workspace: opts.workspace })
-  ensureCandidates(opts.db)
+function loadExistingCandidates(db: DatabaseSync): Map<string, number> {
+  ensureCandidates(db)
   const existingCandidates = new Map<string, number>()
-  for (const row of opts.db.prepare('SELECT name, first_seen FROM gc_candidates').all() as Array<{
+  for (const row of db.prepare('SELECT name, first_seen FROM gc_candidates').all() as Array<{
     name: string
     first_seen: number
   }>) {
     existingCandidates.set(row.name, Number(row.first_seen))
   }
-  const files: ListedFile[] = [
-    ...listCasAssetFiles(join(opts.assetsDir, 'hash')).map((file) => ({ ...file, graceMs: 0 })),
-    ...listDocAssetFiles(join(opts.assetsDir, 'name')).map((file) => ({ ...file, graceMs })),
+  return existingCandidates
+}
+
+function listLocalAssetFiles(assetsDir: string | undefined, graceMs: number): ListedFile[] {
+  if (!assetsDir) return []
+  return [
+    ...listCasAssetFiles(join(assetsDir, 'hash')).map((file) => ({ ...file, graceMs: 0 })),
+    ...listDocAssetFiles(join(assetsDir, 'name')).map((file) => ({ ...file, graceMs })),
   ]
+}
+
+async function listBlobAssetFiles(
+  blob: BlobStorePort,
+  opts: {
+    rootDir?: string
+    graceMs: number
+    now: number
+    live: Set<string>
+    existingCandidates: Map<string, number>
+  },
+): Promise<ListedFile[]> {
+  const blobOpts = opts.rootDir ? { rootDir: opts.rootDir } : undefined
+  const keys = await blob.list('', blobOpts)
+  const files: ListedFile[] = []
+  for (const rawKey of keys) {
+    const key = String(rawKey ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
+    if (!key || key.endsWith('/')) continue
+    const name = basename(key)
+    if (!name || name === '.gitkeep' || name.includes('.biu-tmp-')) continue
+    if (isHashedAssetName(name)) {
+      files.push({
+        name,
+        path: key,
+        mtimeMs: 0,
+        graceMs: 0,
+        blobKey: key,
+      })
+      continue
+    }
+    let mtimeMs = opts.now
+    if (!opts.live.has(name) && !opts.existingCandidates.has(name)) {
+      try {
+        const meta = await blob.head(key, blobOpts)
+        if (meta?.updatedAt !== undefined && Number.isFinite(meta.updatedAt) && meta.updatedAt > 0) {
+          mtimeMs = meta.updatedAt
+        }
+      } catch {
+        /* keep conservative default mtimeMs = now */
+      }
+    }
+    files.push({
+      name,
+      path: key,
+      mtimeMs,
+      graceMs: opts.graceMs,
+      blobKey: key,
+    })
+  }
+  return files
+}
+
+function buildGcPlanFromFiles(
+  files: ListedFile[],
+  live: Set<string>,
+  existingCandidates: Map<string, number>,
+  opts: { now: number; candidateMs: number; fuseRatio: number; fuseMin: number },
+): GcPlan {
   const pending: ListedFile[] = []
   const doomed: ListedFile[] = []
   const toDrop: string[] = []
@@ -250,20 +321,52 @@ function planGc(opts: {
       continue
     }
     const existingFirst = existingCandidates.get(file.name)
-    const first = existingFirst || Math.max(now, file.mtimeMs + file.graceMs)
-    if (first > now) continue
+    const first = existingFirst || Math.max(opts.now, file.mtimeMs + file.graceMs)
+    if (first > opts.now) continue
     toUpsert.push({ name: file.name, firstSeen: first })
-    if (now - first < candidateMs) {
+    if (opts.now - first < opts.candidateMs) {
       pending.push({ ...file, mtimeMs: first })
       continue
     }
     doomed.push(file)
   }
-  const fused = doomed.length > 0 && files.length >= fuseMin && doomed.length / files.length > fuseRatio
+  const fused = doomed.length > 0 && files.length >= opts.fuseMin && doomed.length / files.length > opts.fuseRatio
   return { live, files, pending, doomed, toDrop, toUpsert, fused }
 }
 
-export function previewGcCasAssets(opts: Parameters<typeof gcCasAssets>[0]) {
+function planGc(opts: GcAssetsOptions): GcPlan {
+  const graceMs = opts.graceMs ?? ASSET_GC_GRACE_MS
+  const candidateMs = opts.candidateMs ?? ASSET_GC_CANDIDATE_MS
+  const fuseRatio = opts.fuseRatio ?? ASSET_GC_FUSE_RATIO
+  const fuseMin = opts.fuseMin ?? ASSET_GC_FUSE_MIN
+  const now = opts.now ?? Date.now()
+  const live = liveAssetNames(opts.db, { dataDir: opts.dataDir, workspace: opts.workspace })
+  const existingCandidates = loadExistingCandidates(opts.db)
+  const files = listLocalAssetFiles(opts.assetsDir, graceMs)
+  return buildGcPlanFromFiles(files, live, existingCandidates, { now, candidateMs, fuseRatio, fuseMin })
+}
+
+async function planGcAsync(opts: GcAssetsOptions): Promise<GcPlan> {
+  const graceMs = opts.graceMs ?? ASSET_GC_GRACE_MS
+  const candidateMs = opts.candidateMs ?? ASSET_GC_CANDIDATE_MS
+  const fuseRatio = opts.fuseRatio ?? ASSET_GC_FUSE_RATIO
+  const fuseMin = opts.fuseMin ?? ASSET_GC_FUSE_MIN
+  const now = opts.now ?? Date.now()
+  const live = liveAssetNames(opts.db, { dataDir: opts.dataDir, workspace: opts.workspace })
+  const existingCandidates = loadExistingCandidates(opts.db)
+  const files = opts.blob
+    ? await listBlobAssetFiles(opts.blob, {
+        rootDir: opts.blobRootDir ?? opts.assetsDir,
+        graceMs,
+        now,
+        live,
+        existingCandidates,
+      })
+    : listLocalAssetFiles(opts.assetsDir, graceMs)
+  return buildGcPlanFromFiles(files, live, existingCandidates, { now, candidateMs, fuseRatio, fuseMin })
+}
+
+export function previewGcCasAssets(opts: GcAssetsOptions) {
   const plan = planGc(opts)
   return {
     live: [...plan.live].sort(),
@@ -274,19 +377,20 @@ export function previewGcCasAssets(opts: Parameters<typeof gcCasAssets>[0]) {
   }
 }
 
-export async function gcCasAssets(opts: {
-  db: DatabaseSync
-  assetsDir: string
-  dataDir?: string
-  workspace?: string
-  graceMs?: number
-  now?: number
-  candidateMs?: number
-  fuseRatio?: number
-  fuseMin?: number
-}) {
+export async function previewGcCasAssetsAsync(opts: GcAssetsOptions) {
+  const plan = await planGcAsync(opts)
+  return {
+    live: [...plan.live].sort(),
+    pending: plan.pending.map((file) => file.name).sort(),
+    doomed: plan.doomed.map((file) => file.name).sort(),
+    fused: plan.fused,
+    files: plan.files.length,
+  }
+}
+
+export async function gcCasAssetsAsync(opts: GcAssetsOptions) {
   const now = opts.now ?? Date.now()
-  const plan = planGc(opts)
+  const plan = await planGcAsync(opts)
   if (plan.toDrop.length > 0 || plan.toUpsert.length > 0) {
     const drop = opts.db.prepare('DELETE FROM gc_candidates WHERE name = ?')
     const upsert = opts.db.prepare(
@@ -314,11 +418,20 @@ export async function gcCasAssets(opts: {
     return { deleted: [] as string[], fused: true, pending: plan.pending.map((file) => file.name) }
   }
   const deleted: string[] = []
+  const blobOpts = (opts.blobRootDir ?? opts.assetsDir) ? { rootDir: opts.blobRootDir ?? opts.assetsDir } : undefined
   for (const file of plan.doomed) {
     try {
-      await unlink(file.path)
-      deleted.push(file.name)
-      console.info(`[asset-gc] deleted ${file.name} path=${file.path}`)
+      if (opts.blob && file.blobKey !== undefined) {
+        const removed = await opts.blob.delete(file.blobKey, blobOpts)
+        if (removed) {
+          deleted.push(file.name)
+          console.info(`[asset-gc] deleted ${file.name} blobKey=${file.blobKey}`)
+        }
+      } else {
+        await unlink(file.path)
+        deleted.push(file.name)
+        console.info(`[asset-gc] deleted ${file.name} path=${file.path}`)
+      }
     } catch {
       /* gone */
     }
@@ -339,6 +452,10 @@ export async function gcCasAssets(opts: {
     }
   }
   return { deleted, fused: false, pending: plan.pending.map((file) => file.name) }
+}
+
+export async function gcCasAssets(opts: GcAssetsOptions) {
+  return gcCasAssetsAsync(opts)
 }
 
 export function workspaceFromSqlite(path: string) {
