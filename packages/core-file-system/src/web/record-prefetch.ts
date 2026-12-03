@@ -43,7 +43,8 @@ registerWorkspaceCache('record-prefetch-cache', () => {
 function normalizeRecordPath(path: string): string {
   const trimmed = String(path ?? '').trim()
   if (!trimmed) return ''
-  return trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+  const withSlash = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+  return withSlash.replace(/\/+$/, '')
 }
 
 function isFresh(fetchedAt: number, now = Date.now()): boolean {
@@ -127,49 +128,61 @@ export function peekPrefetchedContent(path: string, maxAgeMs = PREFETCH_FRESH_MS
   return hit
 }
 
+/** Mirror updated fields into prefetch cache only when already warm (never pollutes LRU with cold rows). */
+export function syncWarmPrefetchedRecord(path: string, patch: Record<string, unknown>): boolean {
+  const key = normalizeRecordPath(path)
+  if (!key) return false
+  const hit = recordCache.get(key)
+  if (!hit) return false
+  let dirty = false
+  for (const [k, v] of Object.entries(patch)) {
+    if (!Object.is(hit.row[k], v)) {
+      dirty = true
+      break
+    }
+  }
+  if (!dirty) return false
+  const nextRow = { ...hit.row, ...patch } as DbRecord
+  recordCache.set(key, { row: nextRow, fetchedAt: Date.now() })
+  idbPut('record', key, nextRow)
+  return true
+}
+
 export function patchPrefetchedRecord(path: string, patch: Record<string, unknown>) {
   const key = normalizeRecordPath(path)
   if (!key) return
   patchEntity(key, patch)
-  const hit = recordCache.get(key)
-  if (!hit) return
-  const nextRow = { ...hit.row, ...patch }
-  recordCache.set(key, { row: nextRow, fetchedAt: Date.now() })
-  idbPut('record', key, nextRow)
+  syncWarmPrefetchedRecord(key, patch)
+}
+
+export function dropPrefetchedRecords(paths: string[]): number {
+  let dropped = 0
+  for (const path of paths) {
+    const key = normalizeRecordPath(path)
+    if (!key) continue
+    const hadRecord = recordCache.delete(key)
+    const hadContent = contentCache.delete(key)
+    if (hadRecord || hadContent) dropped += 1
+    idbDelete('record', key)
+    idbDelete('content', key)
+  }
+  return dropped
 }
 
 export function invalidatePrefetchedRecord(path: string) {
   const key = normalizeRecordPath(path)
   if (!key) return
-  recordCache.delete(key)
-  contentCache.delete(key)
+  dropPrefetchedRecords([key])
   removeEntity(key)
-  idbDelete('record', key)
-  idbDelete('content', key)
 }
 
-export function invalidatePrefetchedForFsdbChange(change?: FsdbChangeDetail | null) {
-  const rawPath = change && 'path' in change && typeof change.path === 'string' ? change.path : ''
-  const target = normalizeRecordPath(rawPath)
+export function invalidatePrefetchedCollection(path?: string) {
+  const target = normalizeRecordPath(path ?? '')
   if (!target) {
     recordCache.clear()
     contentCache.clear()
-    invalidateEntityPrefix('')
     idbDeletePrefix('record', '/')
     idbDeletePrefix('content', '/')
-    return
-  }
-  const parts = target.split('/').filter(Boolean)
-  if (parts.length >= 2) {
-    if (change?.scope === 'content') {
-      contentCache.delete(target)
-      idbDelete('content', target)
-      return
-    }
-    recordCache.delete(target)
-    contentCache.delete(target)
-    idbDelete('record', target)
-    idbDelete('content', target)
     return
   }
   const prefix = `${target}/`
@@ -181,6 +194,28 @@ export function invalidatePrefetchedForFsdbChange(change?: FsdbChangeDetail | nu
   }
   idbDeletePrefix('record', prefix)
   idbDeletePrefix('content', prefix)
+}
+
+export function invalidatePrefetchedForFsdbChange(change?: FsdbChangeDetail | null) {
+  const rawPath = change && 'path' in change && typeof change.path === 'string' ? change.path : ''
+  const target = normalizeRecordPath(rawPath)
+  if (!target) {
+    invalidatePrefetchedCollection()
+    invalidateEntityPrefix('')
+    return
+  }
+  const parts = target.split('/').filter(Boolean)
+  if (parts.length >= 2) {
+    if (change?.scope === 'content') {
+      contentCache.delete(target)
+      idbDelete('content', target)
+      return
+    }
+    invalidatePrefetchedRecord(target)
+    return
+  }
+  invalidatePrefetchedCollection(target)
+  invalidateEntityPrefix(target)
 }
 
 export function prefetchRecordNow(
@@ -267,21 +302,12 @@ export function applyDeltaToPrefetched(delta: FsdbRecordDelta): boolean {
   const key = normalizeRecordPath(`${delta.collection}/${delta.recordId}`)
   if (!key) return false
   if (delta.op === 'delete') {
-    const had = recordCache.has(key) || contentCache.has(key)
-    recordCache.delete(key)
-    contentCache.delete(key)
+    const had = dropPrefetchedRecords([key]) > 0
     removeEntity(key)
-    idbDelete('record', key)
-    idbDelete('content', key)
     return had
   }
   patchEntity(key, delta.patch)
-  const hit = recordCache.get(key)
-  if (!hit) return false
-  const nextRow = { ...hit.row, ...delta.patch } as DbRecord
-  recordCache.set(key, { row: nextRow, fetchedAt: Date.now() })
-  idbPut('record', key, nextRow)
-  return true
+  return syncWarmPrefetchedRecord(key, delta.patch)
 }
 
 export function clearRecordPrefetchCache() {

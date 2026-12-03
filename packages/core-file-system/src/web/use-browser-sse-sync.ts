@@ -1,12 +1,11 @@
 import { useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from 'react'
 import { fsdbRecordChangeReloadsList, parseFsdbChange, type DbRecord } from '@biu/type-file-system'
 import type { SortRule } from '../query-logic.ts'
-import { listCache } from './browser-list-cache.ts'
-import { invalidateListReads } from './db-client.ts'
 import { canApplyDeltaInPlace, patchRecordsWithDelta } from './delta-sync.ts'
 import type { GroupBucket } from './fields.ts'
 import { FSDB_CHANGE_EVENT, FSDB_SHARES_CHANGE_EVENT } from './fsdb-events.ts'
 import { isElementInInactivePane, observePaneActive } from './inspector-pane-cost.ts'
+import { applyRecordDelta, invalidateCollection } from './record-repository.ts'
 import { pullTags } from './tag-catalog.ts'
 
 export interface UseBrowserSseSyncOptions {
@@ -124,8 +123,7 @@ export function useBrowserSseSync(opts: UseBrowserSseSyncOptions) {
 
     const onChange = (event: Event) => {
       if (event.type === FSDB_SHARES_CHANGE_EVENT) {
-        listCache.clear()
-        invalidateListReads()
+        invalidateCollection()
         pendingShares = true
         pendingData = true
       } else {
@@ -143,6 +141,9 @@ export function useBrowserSseSync(opts: UseBrowserSseSyncOptions) {
           return
         }
         if (change.scope === 'records' && !fsdbRecordChangeReloadsList(change, dataPathRef.current)) return
+        if (change.scope === 'records' && change.delta) {
+          applyRecordDelta(change.delta)
+        }
         if (change.scope === 'records' && change.delta && change.delta.collection === dataPathRef.current) {
           const delta = change.delta
           if (delta.op === 'update' && detailIdRef.current && detailIdRef.current === delta.recordId) {
