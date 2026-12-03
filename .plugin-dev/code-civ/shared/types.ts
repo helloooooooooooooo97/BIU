@@ -158,13 +158,13 @@ export const TILE_COLOR_PALETTE: Record<TileColorKey, { label: string; hex: stri
   wheat: { label: '麦金', hex: '#D8B65A' },
   forest: { label: '森林', hex: '#6E8845' },
   sand: { label: '沙丘', hex: '#DEC493' },
-  slate: { label: '石青', hex: '#6E8EA3' },
-  terracotta: { label: '赭岩', hex: '#B97856' },
-  snow: { label: '雪原', hex: '#DCE1E4' },
-  obsidian: { label: '熔岩', hex: '#6F6158' },
+  slate: { label: '岩灰', hex: '#6E8EA3' },
+  terracotta: { label: '陶红', hex: '#B97856' },
+  snow: { label: '雪白', hex: '#DCE1E4' },
+  obsidian: { label: '黑曜', hex: '#6F6158' },
 }
 
-export const TILE_COLOR_LABELS = ['默认', '青草', '麦金', '森林', '沙丘', '石青', '赭岩', '雪原', '熔岩'] as const
+export const TILE_COLOR_LABELS = ['默认', '青草', '麦金', '森林', '沙丘', '岩灰', '陶红', '雪白', '黑曜'] as const
 
 export const TILE_COLOR_BY_LABEL: Record<string, TileColorKey> = {
   默认: 'default',
@@ -172,6 +172,11 @@ export const TILE_COLOR_BY_LABEL: Record<string, TileColorKey> = {
   麦金: 'wheat',
   森林: 'forest',
   沙丘: 'sand',
+  岩灰: 'slate',
+  陶红: 'terracotta',
+  雪白: 'snow',
+  黑曜: 'obsidian',
+  // Legacy tile color labels kept for backward compatibility
   石青: 'slate',
   赭岩: 'terracotta',
   雪原: 'snow',
@@ -210,7 +215,19 @@ export type CivTagTemplate = {
   id: string
   title: string
   description: string
+  defaultBuildingStyle: BuildingStyleKey
   fields: CivTagFieldSpec[]
+}
+
+export const CIV_COMMON_STATUS_ENUM = ['待开始', '进行中', '待验收', '已完成', '阻塞'] as const
+export const CIV_PRIORITY_ENUM = ['P0', 'P1', 'P2'] as const
+
+export const CIV_DEFAULT_BUILDING_STYLE_BY_KIND: Record<RdNodeKind, BuildingStyleKey> = {
+  domain: 'dome',
+  incident: 'fortress',
+  work_item: 'workshop',
+  quality_gate: 'tower',
+  milestone: 'academy',
 }
 
 export const DEFAULT_WORK_STATES = {
@@ -233,88 +250,87 @@ export const DEFAULT_MILESTONE_STATES = {
   done: '已完成',
 } as const
 
-/** 5 张 BIU 原生超标签模板（完全基于原生 Page + ref / multi-ref / person 建图） */
+function makeCommonTagFields(defaultStyleLabel: (typeof BUILDING_STYLE_LABELS)[number]): CivTagFieldSpec[] {
+  return [
+    { key: '状态', type: 'select', enum: [...CIV_COMMON_STATUS_ENUM], example: '待开始' },
+    { key: '优先级', type: 'select', enum: [...CIV_PRIORITY_ENUM], example: 'P1' },
+    { key: '负责小人', type: 'person', description: '当前指派的 BIU Agent 名称 / ID' },
+    { key: '关联会话', type: 'string', description: 'Agent 执行会话 ID（一键跳转围观）' },
+    { key: '地块颜色', type: 'select', enum: [...TILE_COLOR_LABELS], example: '默认' },
+    { key: '前置依赖', type: 'multi-ref', collection: '/pages', description: '依赖的前置 Page（沙盘自动绘出依赖连线）' },
+    { key: '建筑样式', type: 'select', enum: [...BUILDING_STYLE_LABELS], example: defaultStyleLabel },
+  ]
+}
+
+/** 5 张全新 BIU 原生超标签模板（#产品 · #设计 · #开发 · #测试 · #项目，完全基于原生 Page + ref / multi-ref / person 建图） */
 export const CIV_TAG_TEMPLATES: CivTagTemplate[] = [
   {
     slot: 'domain',
     id: CIV_TAG_IDS.domain,
-    title: '模块',
-    description: '研发图谱超标签 — 业务模块/子系统，在六边形地图上聚合成独立区域。',
+    title: '产品',
+    description: '硅谷沙盘超标签 — #产品（灵感穹顶）：PRD、场景方案、原型思路与用户调研，支持挂载子 Page 容器。',
+    defaultBuildingStyle: 'dome',
     fields: [
-      { key: '代码目录', type: 'string', example: 'packages/core-renderer' },
-      { key: '城区色系', label: '模块色系', type: 'select', enum: ['钴蓝', '翠绿', '赭金', '紫岩'], example: '钴蓝' },
-      { key: '建筑样式', type: 'select', enum: ['学院', '工坊', '塔楼', '穹顶', '堡垒'], example: '学院' },
-      { key: '地块颜色', type: 'select', enum: ['默认', '青草', '麦金', '森林', '沙丘', '石青', '赭岩', '雪原', '熔岩'], example: '默认' },
-      { key: '负责人', type: 'person' },
-    ],
-  },
-  {
-    slot: 'milestone',
-    id: CIV_TAG_IDS.milestone,
-    title: '里程碑',
-    description: '研发图谱超标签 — 版本目标与里程碑，自动聚合关联需求的交付进度。',
-    fields: [
-      { key: '状态', type: 'select', enum: ['规划中', '进行中', '已完成'], example: '进行中' },
-      { key: '目标日期', type: 'datetime' },
-      { key: '奇观形态', label: '地标样式', type: 'select', enum: ['尖碑', '圣殿', '灯塔'], example: '尖碑' },
-      { key: '地块颜色', type: 'select', enum: ['默认', '青草', '麦金', '森林', '沙丘', '石青', '赭岩', '雪原', '熔岩'], example: '默认' },
-    ],
-  },
-  {
-    slot: 'work_item',
-    id: CIV_TAG_IDS.work_item,
-    title: '需求',
-    description: '研发图谱超标签 — 研发需求与任务，跟踪规划、开发、验收与交付状态。',
-    fields: [
-      { key: '状态', type: 'select', enum: ['待规划', '开发中', '待验收', '已交付'], example: '待规划' },
-      { key: '优先级', type: 'select', enum: ['P0', 'P1', 'P2'], example: 'P1' },
-      { key: '所属模块', type: 'ref', collection: '/pages', description: '关联 #模块 Page recordId' },
-      { key: '关联里程碑', type: 'ref', collection: '/pages', description: '关联 #里程碑 Page recordId' },
-      { key: '前置阻塞', type: 'multi-ref', collection: '/pages', description: '阻塞本需求的前置 #缺陷 或 #需求 recordId 列表' },
-      { key: '验收门禁', type: 'multi-ref', collection: '/pages', description: '交付前需通过的 #门禁 recordId 列表' },
-      { key: '负责单位', label: '负责人', type: 'person' },
-      { key: '关联会话', type: 'string' },
-      { key: '进度', type: 'number', example: 0 },
-      { key: '建筑样式', type: 'select', enum: ['学院', '工坊', '塔楼', '穹顶', '堡垒'], example: '学院' },
-      { key: '地块颜色', type: 'select', enum: ['默认', '青草', '麦金', '森林', '沙丘', '石青', '赭岩', '雪原', '熔岩'], example: '默认' },
+      ...makeCommonTagFields('穹顶'),
+      { key: '交付类型', type: 'select', enum: ['PRD', '场景方案', '原型思路', '用户调研'], example: 'PRD' },
+      { key: '目标用户', type: 'string', example: '研发团队 / 终端用户' },
+      { key: '核心价值', type: 'string', example: '提升协作效率与可视化观测能力' },
+      { key: '所属项目', type: 'ref', collection: '/pages', description: '关联 #项目 Page recordId' },
     ],
   },
   {
     slot: 'incident',
     id: CIV_TAG_IDS.incident,
-    title: '缺陷',
-    description: '研发图谱超标签 — 线上/测试缺陷与故障，可关联触发门禁与被阻塞的下游需求。',
+    title: '设计',
+    description: '硅谷沙盘超标签 — #设计（美学圣殿）：交互方案、视觉规范、组件系统与 3D 动效，支持挂载子 Page 容器。',
+    defaultBuildingStyle: 'fortress',
     fields: [
-      { key: '状态', type: 'select', enum: ['待排查', '修复中', '待验收', '已解决'], example: '待排查' },
-      { key: '严重度', type: 'select', enum: ['P0', 'P1', 'P2'], example: 'P1' },
-      { key: '所属模块', type: 'ref', collection: '/pages', description: '关联 #模块 Page recordId' },
-      { key: '触发来源', type: 'ref', collection: '/pages', description: '触发该缺陷的 #门禁 或 #需求 recordId' },
-      { key: '阻塞目标', type: 'multi-ref', collection: '/pages', description: '被本缺陷阻塞的 #需求 或 #里程碑 recordId 列表' },
-      { key: '验收门禁', type: 'multi-ref', collection: '/pages', description: '修复后需复测的 #门禁 recordId 列表' },
-      { key: '负责单位', label: '负责人', type: 'person' },
-      { key: '关联会话', type: 'string' },
-      { key: '重试次数', type: 'number', example: 0 },
-      { key: '失败摘要', type: 'string' },
-      { key: '建筑样式', type: 'select', enum: ['学院', '工坊', '塔楼', '穹顶', '堡垒'], example: '堡垒' },
-      { key: '地块颜色', type: 'select', enum: ['默认', '青草', '麦金', '森林', '沙丘', '石青', '赭岩', '雪原', '熔岩'], example: '默认' },
+      ...makeCommonTagFields('堡垒'),
+      { key: '设计类型', type: 'select', enum: ['交互方案', '视觉规范', '组件系统', '3D动效'], example: '交互方案' },
+      { key: '评审状态', type: 'select', enum: ['待评审', '需调整', '已定稿'], example: '待评审' },
+      { key: '关联产品', type: 'ref', collection: '/pages', description: '关联 #产品 Page recordId' },
+    ],
+  },
+  {
+    slot: 'work_item',
+    id: CIV_TAG_IDS.work_item,
+    title: '开发',
+    description: '硅谷沙盘超标签 — #开发（黑客工坊）：功能开发、缺陷修复、性能优化与架构重构，支持挂载子 Page 容器。',
+    defaultBuildingStyle: 'workshop',
+    fields: [
+      ...makeCommonTagFields('工坊'),
+      { key: '任务类型', type: 'select', enum: ['功能开发', '缺陷修复', '性能优化', '架构重构'], example: '功能开发' },
+      { key: '代码目录', type: 'string', example: 'packages/core-renderer' },
+      { key: 'PR链接', type: 'url' },
+      { key: '关联上游', type: 'multi-ref', collection: '/pages', description: '关联上游 #产品 或 #设计 Page recordId' },
     ],
   },
   {
     slot: 'quality_gate',
     id: CIV_TAG_IDS.quality_gate,
-    title: '门禁',
-    description: '研发图谱超标签 — 单测、类型检查或性能压测门禁，自动采集指标并守护模块质量。',
+    title: '测试',
+    description: '硅谷沙盘超标签 — #测试（守望灯塔）：自动化校验命令、门禁阈值与质量守护，支持 civ_run_gate 一键执行。',
+    defaultBuildingStyle: 'tower',
     fields: [
-      { key: '所属模块', type: 'ref', collection: '/pages', description: '守护的 #模块 Page recordId' },
-      { key: '指标名', type: 'string', example: '耗时(ms)' },
-      { key: '执行命令', type: 'string', example: 'npm test' },
-      { key: '基线值', type: 'number', example: 1000 },
-      { key: '最新值', type: 'number', example: 0 },
-      { key: '阈值', type: 'number', example: 1500 },
-      { key: '是否达标', type: 'boolean', example: true },
-      { key: '上次运行', type: 'datetime' },
-      { key: '建筑样式', type: 'select', enum: ['学院', '工坊', '塔楼', '穹顶', '堡垒'], example: '塔楼' },
-      { key: '地块颜色', type: 'select', enum: ['默认', '青草', '麦金', '森林', '沙丘', '石青', '赭岩', '雪原', '熔岩'], example: '默认' },
+      ...makeCommonTagFields('塔楼'),
+      { key: '校验命令', type: 'string', example: 'npm test', description: '支持 civ_run_gate 一键执行' },
+      { key: '指标阈值', type: 'number', example: 1500 },
+      { key: '最新结果', type: 'select', enum: ['未运行', '通过', '失败'], example: '未运行' },
+      { key: '验证对象', type: 'multi-ref', collection: '/pages', description: '验证的 #开发 Page recordId 列表' },
+    ],
+  },
+  {
+    slot: 'milestone',
+    id: CIV_TAG_IDS.milestone,
+    title: '项目',
+    description: '硅谷沙盘超标签 — #项目（战略指挥塔）：版本里程碑、阶段快照与复盘战报，统筹全链路交付进度。',
+    defaultBuildingStyle: 'academy',
+    fields: [
+      ...makeCommonTagFields('学院'),
+      { key: '记录类型', type: 'select', enum: ['版本里程碑', '阶段快照', '复盘战报'], example: '版本里程碑' },
+      { key: '目标日期', type: 'datetime' },
+      { key: '完成进度', type: 'number', example: 0 },
+      { key: '统筹范围', type: 'multi-ref', collection: '/pages', description: '统筹关联的 #产品/#设计/#开发/#测试 Page recordId 列表' },
     ],
   },
 ]
@@ -459,6 +475,8 @@ export type CivConfig = {
   }
   /** 可选：持久化节点坐标覆盖（确保刷新与手动微调后布局稳定） */
   pinnedCoords?: Record<string, HexCoord>
+  /** 已移出沙盘（但保留源 BIU Page）的节点 ID 列表；重新放置后自动清除 */
+  hiddenNodeIds?: string[]
   /** 已放置在沙盘上的真实 BIU Agent 单位（初始为空，完全自由创建与放置） */
   placedUnits?: CivPlacedUnit[]
 }
@@ -497,6 +515,7 @@ export function createDefaultCivConfig(): CivConfig {
       maxConcurrent: 2,
     },
     pinnedCoords: {},
+    hiddenNodeIds: [],
     placedUnits: [],
   }
 }
@@ -513,6 +532,29 @@ export type QualityGateTelemetry = {
   lastRunAt: number | null
   history: number[]
   trend: GateTrend
+}
+
+export type RdChildPage = {
+  id: string
+  recordId: string
+  title: string
+  done: boolean
+  statusText?: string
+}
+
+export type CivViewFilter = 'default' | 'alerts' | 'load' | 'pipeline'
+
+export type CivSnapshotEntry = {
+  id: string
+  nodeId: string
+  title: string
+  at: number
+  totalNodes: number
+  doneNodes: number
+  activeNodes: number
+  blockedNodes: number
+  gatePassRate: number
+  activeAgents: number
 }
 
 export type RdNode = {
@@ -533,7 +575,7 @@ export type RdNode = {
   assignee?: string
   sessionId?: string
   failureSummary?: string
-  /** 仅 domain 节点 */
+  /** 仅 domain / work_item 节点 */
   codeDir?: string
   districtColor?: DistrictColorKey
   /** 仅 milestone 节点 */
@@ -542,6 +584,11 @@ export type RdNode = {
   /** 可选：自定义建筑样式与地块颜色（同步至超标签属性） */
   buildingStyle?: BuildingStyleKey
   tileColor?: TileColorKey
+  /** 原生 BIU /pages 父子容器聚合 */
+  parentId?: string
+  childCount?: number
+  doneChildCount?: number
+  children?: RdChildPage[]
   /** 关系冗余索引（recordId 或 nodeId，由 graph.ts 统一归一化为 nodeId） */
   domainId?: string
   milestoneId?: string
@@ -676,6 +723,7 @@ export type CivWorldSnapshot = {
   agents: CivAgentSummary[]
   collections: string[]
   logs: CivLogEntry[]
+  snapshotHistory?: CivSnapshotEntry[]
 }
 
 export type CivDispatchAction =
@@ -750,4 +798,18 @@ export type CivPickablePage = {
   recordId: string
   collection: string
   title: string
+}
+
+export type CivCreateChildPageRequest = {
+  parentNodeId: string
+  title: string
+  content?: string
+}
+
+export type CivUnpinNodeRequest = {
+  nodeId: string
+}
+
+export type CivArchiveSnapshotRequest = {
+  title?: string
 }

@@ -2,6 +2,7 @@
 import { exec } from 'node:child_process'
 import {
   BUILDING_STYLE_META,
+  CIV_DEFAULT_BUILDING_STYLE_BY_KIND,
   CIV_ROLES,
   CIV_TAG_TEMPLATES,
   CIV_UNIT_ROLE_META,
@@ -12,8 +13,10 @@ import {
   HEX_DIRECTIONS,
   type AutomationMode,
   type CivAgentSummary,
+  type CivArchiveSnapshotRequest,
   type CivAttachPageRequest,
   type CivConfig,
+  type CivCreateChildPageRequest,
   type CivCreateNodeRequest,
   type CivCreateUnitRequest,
   type CivDeleteUnitRequest,
@@ -22,11 +25,13 @@ import {
   type CivMoveUnitRequest,
   type CivPickablePage,
   type CivPlacedUnit,
+  type CivSnapshotEntry,
   type CivTagFieldSpec,
   type CivTagTemplate,
   type CivTurnAction,
   type CivUnit,
   type CivUnitRole,
+  type CivUnpinNodeRequest,
   type CivUpdateNodeRequest,
   type CivWorldSnapshot,
   type HexCoord,
@@ -36,6 +41,7 @@ import {
 import { GREAT_PERSON_BY_ID, resolveGreatPerson } from '../shared/great-people.ts'
 import type { CivHostContext, DatabaseLike, DbCreatedEntry, DbRecordLike } from './db-types.ts'
 import {
+  aggregateContainerChildren,
   appendGateHistory,
   asNumber,
   asString,
@@ -91,6 +97,7 @@ type PersistedWorkspaceState = {
   config: CivConfig
   turn: number
   gateHistory: Record<string, number[]>
+  snapshotHistory?: CivSnapshotEntry[]
 }
 
 type ActiveLockEntry = {
@@ -111,6 +118,7 @@ type WorkspaceRuntime = {
   configCache: CivConfig | null
   turn: number
   gateHistory: Map<string, number[]>
+  snapshotHistory: CivSnapshotEntry[]
   activeLocks: Map<string, ActiveLockEntry>
   unitMotion: Map<CivUnitRole, UnitMotionState>
   cooldowns: Map<string, number>
@@ -271,6 +279,20 @@ export function normalizeCivConfig(raw: unknown): CivConfig {
     }
   }
 
+  const hiddenNodeIds: string[] = []
+  if (Array.isArray(input.hiddenNodeIds)) {
+    const seenHidden = new Set<string>()
+    for (const rawId of input.hiddenNodeIds) {
+      const text = typeof rawId === 'string' ? rawId.trim() : ''
+      if (!text) continue
+      const clean = text.startsWith('/') ? text : `/${text}`
+      if (!seenHidden.has(clean)) {
+        seenHidden.add(clean)
+        hiddenNodeIds.push(clean)
+      }
+    }
+  }
+
   return {
     v: 1,
     mode: asMode(input.mode, base.mode),
@@ -293,6 +315,7 @@ export function normalizeCivConfig(raw: unknown): CivConfig {
       maxConcurrent: clampInt(safetyIn.maxConcurrent, base.safety.maxConcurrent, 1, 8),
     },
     pinnedCoords,
+    hiddenNodeIds,
     placedUnits,
   }
 }
@@ -384,6 +407,81 @@ async function listWorkspaceTags(db: DatabaseLike): Promise<ExistingTagRow[]> {
   }
 }
 
+const LEGACY_STATUS_MAP: Record<string, string> = {
+  待规划: '待开始',
+  待排查: '待开始',
+  规划中: '待开始',
+  开发中: '进行中',
+  修复中: '进行中',
+  已交付: '已完成',
+  已解决: '已完成',
+  已落成: '已完成',
+  已关闭: '已完成',
+}
+
+const LEGACY_TILE_COLOR_MAP: Record<string, string> = {
+  石青: '岩灰',
+  赭岩: '陶红',
+  雪原: '雪白',
+  熔岩: '黑曜',
+}
+
+const CIV_TEMPLATE_BY_ID = new Map<string, CivTagTemplate>(CIV_TAG_TEMPLATES.map((t) => [t.id, t]))
+
+function sanitizeTagPatchForTemplate(
+  tagId: string,
+  fieldPatch: Record<string, unknown>,
+): Record<string, unknown> {
+  const tpl = CIV_TEMPLATE_BY_ID.get(tagId)
+  if (!tpl) return fieldPatch
+  const fieldByKey = new Map(tpl.fields.map((f) => [f.key, f]))
+  const remapped: Record<string, unknown> = { ...fieldPatch }
+
+  // Map common legacy field names onto new 5-tag schema fields when target key is missing
+  const remapKey = (legacyKey: string, nextKey: string, wrapArray = false) => {
+    if (legacyKey in remapped && !(nextKey in remapped) && fieldByKey.has(nextKey)) {
+      const val = remapped[legacyKey]
+      if (val !== undefined) {
+        remapped[nextKey] = wrapArray && !Array.isArray(val) ? [val] : val
+      }
+    }
+  }
+  remapKey('执行命令', '校验命令')
+  remapKey('阈值', '指标阈值')
+  remapKey('严重度', '优先级')
+  remapKey('负责单位', '负责小人')
+  remapKey('负责人', '负责小人')
+  remapKey('进度', '完成进度')
+  remapKey('前置阻塞', '前置依赖', true)
+  remapKey('触发来源', '前置依赖', true)
+  remapKey('所属模块', '关联产品')
+  remapKey('所属模块', '关联上游', true)
+  remapKey('关联里程碑', '所属项目')
+
+  if ('是否达标' in remapped && !('最新结果' in remapped) && fieldByKey.has('最新结果')) {
+    remapped['最新结果'] = remapped['是否达标'] ? '通过' : '失败'
+  }
+
+  const out: Record<string, unknown> = {}
+  for (const [key, rawVal] of Object.entries(remapped)) {
+    if (rawVal === undefined) continue
+    const spec = fieldByKey.get(key)
+    if (!spec) continue
+    let val = rawVal
+    if (key === '状态' && typeof val === 'string' && LEGACY_STATUS_MAP[val]) {
+      val = LEGACY_STATUS_MAP[val]
+    }
+    if (key === '地块颜色' && typeof val === 'string' && LEGACY_TILE_COLOR_MAP[val]) {
+      val = LEGACY_TILE_COLOR_MAP[val]
+    }
+    if (spec.type === 'select' && spec.enum && typeof val === 'string' && !spec.enum.includes(val)) {
+      continue
+    }
+    out[key] = val
+  }
+  return out
+}
+
 async function mergeRecordTag(
   db: DatabaseLike,
   recordPath: string,
@@ -399,8 +497,9 @@ async function mergeRecordTag(
     /* newly created record without tag yet */
   }
   const tags = current.tags.includes(tagId) ? current.tags : [...current.tags, tagId]
+  const safePatch = sanitizeTagPatchForTemplate(tagId, fieldPatch)
   const nextTagValues: Record<string, unknown> = { ...(current.values[tagId] ?? {}) }
-  for (const [key, val] of Object.entries(fieldPatch)) {
+  for (const [key, val] of Object.entries(safePatch)) {
     if (val !== undefined) nextTagValues[key] = val
   }
   const nextPayload: RecordTagPayload = {
@@ -454,9 +553,35 @@ function embedPersistedInNotes(existingNotes: string, wsId: string, state: Persi
   return trimmed ? `${trimmed}\n\n${block}` : block
 }
 
+function normalizeSnapshotHistory(raw: unknown): CivSnapshotEntry[] {
+  if (!Array.isArray(raw)) return []
+  const out: CivSnapshotEntry[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const e = item as Partial<CivSnapshotEntry>
+    const id = typeof e.id === 'string' ? e.id.trim() : ''
+    const nodeId = typeof e.nodeId === 'string' ? e.nodeId.trim() : ''
+    const title = typeof e.title === 'string' ? e.title.trim() : ''
+    if (!id || !nodeId || !title) continue
+    out.push({
+      id,
+      nodeId,
+      title,
+      at: Number.isFinite(Number(e.at)) ? Number(e.at) : Date.now(),
+      totalNodes: Math.max(0, Math.round(Number(e.totalNodes) || 0)),
+      doneNodes: Math.max(0, Math.round(Number(e.doneNodes) || 0)),
+      activeNodes: Math.max(0, Math.round(Number(e.activeNodes) || 0)),
+      blockedNodes: Math.max(0, Math.round(Number(e.blockedNodes) || 0)),
+      gatePassRate: Math.max(0, Math.min(1, Number(e.gatePassRate) || 0)),
+      activeAgents: Math.max(0, Math.round(Number(e.activeAgents) || 0)),
+    })
+  }
+  return out.slice(0, 50)
+}
+
 function normalizePersistedState(raw: unknown): PersistedWorkspaceState {
   if (!raw || typeof raw !== 'object') {
-    return { v: 1, config: createDefaultCivConfig(), turn: 1, gateHistory: {} }
+    return { v: 1, config: createDefaultCivConfig(), turn: 1, gateHistory: {}, snapshotHistory: [] }
   }
   const obj = raw as Partial<PersistedWorkspaceState>
   const gateHistory: Record<string, number[]> = {}
@@ -473,6 +598,7 @@ function normalizePersistedState(raw: unknown): PersistedWorkspaceState {
     config: normalizeCivConfig(obj.config),
     turn: Math.max(1, Math.round(Number(obj.turn) || 1)),
     gateHistory,
+    snapshotHistory: normalizeSnapshotHistory(obj.snapshotHistory),
   }
 }
 
@@ -550,6 +676,7 @@ export class CodeCivOrchestrator {
         configCache: null,
         turn: 1,
         gateHistory: new Map(),
+        snapshotHistory: [],
         activeLocks: new Map(),
         unitMotion: new Map(),
         cooldowns: new Map(),
@@ -687,6 +814,7 @@ export class CodeCivOrchestrator {
       config: rt.configCache ? normalizeCivConfig(rt.configCache) : createDefaultCivConfig(),
       turn: rt.turn,
       gateHistory: Object.fromEntries(rt.gateHistory.entries()),
+      snapshotHistory: [...rt.snapshotHistory],
     }
     this.hydrateRuntime(rt, fallback)
     return fallback
@@ -700,6 +828,9 @@ export class CodeCivOrchestrator {
         rt.gateHistory.set(k, [...hist])
       }
     }
+    if (Array.isArray(state.snapshotHistory) && state.snapshotHistory.length >= rt.snapshotHistory.length) {
+      rt.snapshotHistory = [...state.snapshotHistory]
+    }
     rt.hydrated = true
   }
 
@@ -712,6 +843,7 @@ export class CodeCivOrchestrator {
       config: normalizedConfig,
       turn: rt.turn,
       gateHistory: Object.fromEntries(rt.gateHistory.entries()),
+      snapshotHistory: rt.snapshotHistory.slice(0, 50),
     }
 
     if (this.hasSettingsCollection(db)) {
@@ -842,15 +974,20 @@ export class CodeCivOrchestrator {
         const merged = mergeTagFields(found.fields, tpl.fields)
         const existingNotes = await this.readTagNotes(ctx.database, found.id, found.notes)
         const hasLegacyCivNotes = existingNotes.includes('文明：代码空间超标签')
-        if (merged.changed) {
-          await ctx.database.update(`/tags/${found.id}`, { fields: merged.fields })
+        const LEGACY_TAG_TITLES = new Set(['模块', '里程碑', '需求', '缺陷', '门禁'])
+        const needsTitleUpgrade = found.id === tpl.id && LEGACY_TAG_TITLES.has(found.title) && found.title !== tpl.title
+        if (merged.changed || needsTitleUpgrade) {
+          const patch: Record<string, unknown> = {}
+          if (merged.changed) patch.fields = merged.fields
+          if (needsTitleUpgrade) patch.title = tpl.title
+          await ctx.database.update(`/tags/${found.id}`, patch)
         }
         if (hasLegacyCivNotes) {
           const markerIdx = existingNotes.indexOf('<!-- code-civ:state:')
           const preservedTail = markerIdx >= 0 ? `\n\n${existingNotes.slice(markerIdx).trim()}` : ''
           await this.writeTagNotes(ctx.database, found.id, `${tpl.description}${preservedTail}`)
         }
-        if (merged.changed || hasLegacyCivNotes) {
+        if (merged.changed || hasLegacyCivNotes || needsTitleUpgrade) {
           updated.push(found.id)
         }
         ctx.database.rememberScope?.('/tags', found.id, 'workspace')
@@ -983,8 +1120,9 @@ export class CodeCivOrchestrator {
   private async filterLiveRecords(
     db: DatabaseLike,
     rows: RawTaggedRecord[],
-  ): Promise<RawTaggedRecord[]> {
-    if (rows.length === 0) return rows
+  ): Promise<{ liveRows: RawTaggedRecord[]; liveItemsByCollection: Map<string, DbRecordLike[]> }> {
+    const liveItemsByCollection = new Map<string, DbRecordLike[]>()
+    if (rows.length === 0) return { liveRows: rows, liveItemsByCollection }
     const idsByCollection = new Map<string, Set<string>>()
     for (const row of rows) {
       let set = idsByCollection.get(row.collection)
@@ -1003,8 +1141,10 @@ export class CodeCivOrchestrator {
             limit: Math.max(idSet.size + 100, 500),
             offset: 0,
           })
+          const items = Array.isArray(res.items) ? res.items : []
+          liveItemsByCollection.set(collection, items)
           const live = new Set<string>()
-          for (const item of Array.isArray(res.items) ? res.items : []) {
+          for (const item of items) {
             const id = String(item.id ?? '').trim()
             if (id) live.add(id)
           }
@@ -1015,10 +1155,11 @@ export class CodeCivOrchestrator {
       }),
     )
 
-    return rows.filter((row) => {
+    const liveRows = rows.filter((row) => {
       const live = liveByCollection.get(row.collection)
       return !live || live.has(row.recordId)
     })
+    return { liveRows, liveItemsByCollection }
   }
 
   private async collectTagRecords(
@@ -1188,20 +1329,37 @@ export class CodeCivOrchestrator {
       this.collectTagRecords(ctx.database, config.tags.gateTagId, 'quality_gate'),
     ])
 
-    const allRaw = await this.filterLiveRecords(ctx.database, [
+    const { liveRows, liveItemsByCollection } = await this.filterLiveRecords(ctx.database, [
       ...domainRows,
       ...milestoneRows,
       ...workRows,
       ...incidentRows,
       ...gateRows,
     ])
+    const hiddenSet = new Set(config.hiddenNodeIds ?? [])
+    const visibleRaw = hiddenSet.size > 0 ? liveRows.filter((r) => !hiddenSet.has(r.id)) : liveRows
     const busyNodePaths = new Set(rt.activeLocks.keys())
-    const graph = compileRdGraph(allRaw, {
+    const graph = compileRdGraph(visibleRaw, {
       config,
       busyNodePaths,
       busyAgentIds: busyAgents,
       gateHistory: rt.gateHistory,
     })
+
+    // Aggregate parent-child container Pages from live /pages records (reusing already-fetched items)
+    const defaultCol = config.project.defaultCollection || '/pages'
+    let livePages = liveItemsByCollection.get(defaultCol) ?? liveItemsByCollection.get('/pages')
+    if (!livePages && graph.nodes.length > 0) {
+      try {
+        const pageRes = await ctx.database.list(defaultCol, undefined, { limit: 500, offset: 0 })
+        livePages = Array.isArray(pageRes.items) ? pageRes.items : []
+      } catch {
+        livePages = []
+      }
+    }
+    if (livePages && livePages.length > 0) {
+      aggregateContainerChildren(graph.nodes, livePages, defaultCol)
+    }
 
     const { tiles, districts, nodeCoords } = buildCivHexLayout(graph, config)
     const units = await this.buildUnits(ctx, config, rt, agents, busyAgents, tiles, nodeCoords, now)
@@ -1225,6 +1383,7 @@ export class CodeCivOrchestrator {
       agents,
       collections: this.listPlantableCollections(ctx.database),
       logs: rt.logs,
+      snapshotHistory: [...rt.snapshotHistory],
     }
   }
 
@@ -1252,6 +1411,7 @@ export class CodeCivOrchestrator {
       units: mergedUnits,
       safety: { ...current.safety, ...(patch.safety ?? {}) },
       pinnedCoords: patch.pinnedCoords !== undefined ? patch.pinnedCoords : current.pinnedCoords,
+      hiddenNodeIds: patch.hiddenNodeIds !== undefined ? patch.hiddenNodeIds : current.hiddenNodeIds,
     })
     const saved = await this.saveWorkspaceState(ctx.database, wsId, merged)
     this.pushLog(wsId, {
@@ -1271,12 +1431,14 @@ export class CodeCivOrchestrator {
     const cleanId = nodeId.startsWith('/') ? nodeId : `/${nodeId}`
     const persisted = await this.loadWorkspaceState(ctx.database, wsId)
     const nextPinned: Record<string, HexCoord> = { ...(persisted.config.pinnedCoords ?? {}) }
+    let nextHidden = persisted.config.hiddenNodeIds ?? []
     if (coord && Number.isFinite(coord.q) && Number.isFinite(coord.r)) {
       nextPinned[cleanId] = { q: Math.round(coord.q), r: Math.round(coord.r) }
+      nextHidden = nextHidden.filter((id) => id !== cleanId)
     } else {
       delete nextPinned[cleanId]
     }
-    return this.updateConfig(ctx, { pinnedCoords: nextPinned }, wsId)
+    return this.updateConfig(ctx, { pinnedCoords: nextPinned, hiddenNodeIds: nextHidden }, wsId)
   }
 
   async createNode(
@@ -1291,24 +1453,33 @@ export class CodeCivOrchestrator {
     const collection = normalizeCollectionPath(req.collection || config.project.defaultCollection, '/pages')
 
     const defaultTitleByKind: Record<RdNodeKind, string> = {
-      domain: '未命名模块',
-      milestone: '未命名里程碑',
-      work_item: '未命名需求',
-      incident: '未命名缺陷',
-      quality_gate: '未命名门禁',
+      domain: '未命名产品',
+      milestone: '未命名项目',
+      work_item: '未命名开发任务',
+      incident: '未命名设计',
+      quality_gate: '未命名测试',
     }
     const title = asString(req.title) || defaultTitleByKind[req.kind]
+    const defaultStyleLabel = BUILDING_STYLE_META[CIV_DEFAULT_BUILDING_STYLE_BY_KIND[req.kind]].label
 
+    const hasLegacyThreshold = req.values && req.values['阈值'] !== undefined
     const defaults: Record<string, unknown> =
       req.kind === 'domain'
-        ? { 城区色系: '钴蓝' }
+        ? { 状态: '进行中', 优先级: 'P1', 交付类型: 'PRD', 建筑样式: defaultStyleLabel }
         : req.kind === 'milestone'
-          ? { 状态: DEFAULT_MILESTONE_STATES.active, 奇观形态: '尖碑' }
+          ? { 状态: '进行中', 优先级: 'P0', 记录类型: '版本里程碑', 完成进度: 0, 建筑样式: defaultStyleLabel }
           : req.kind === 'work_item'
-            ? { 状态: DEFAULT_WORK_STATES.backlog, 优先级: 'P1', 进度: 0 }
+            ? { 状态: '待开始', 优先级: 'P1', 任务类型: '功能开发', 建筑样式: defaultStyleLabel }
             : req.kind === 'incident'
-              ? { 状态: DEFAULT_INCIDENT_STATES.backlog, 严重度: 'P1', 重试次数: 0 }
-              : { 指标名: '耗时(ms)', 执行命令: '', 基线值: 0, 阈值: 1000, 是否达标: true }
+              ? { 状态: '待开始', 优先级: 'P1', 设计类型: '交互方案', 评审状态: '待评审', 建筑样式: defaultStyleLabel }
+              : {
+                  状态: '待开始',
+                  优先级: 'P1',
+                  校验命令: '',
+                  ...(hasLegacyThreshold ? {} : { 指标阈值: 1000 }),
+                  最新结果: '未运行',
+                  建筑样式: defaultStyleLabel,
+                }
 
     const mergedValues = { ...defaults, ...(req.values ?? {}) }
 
@@ -1450,12 +1621,16 @@ export class CodeCivOrchestrator {
       }
 
       const persisted = await this.loadWorkspaceState(ctx.database, wsId)
-      if (persisted.config.pinnedCoords?.[cleanNodeId]) {
-        const nextPinned = { ...persisted.config.pinnedCoords }
+      const hadPinned = Boolean(persisted.config.pinnedCoords?.[cleanNodeId])
+      const hadHidden = Boolean(persisted.config.hiddenNodeIds?.includes(cleanNodeId))
+      if (hadPinned || hadHidden) {
+        const nextPinned = { ...(persisted.config.pinnedCoords ?? {}) }
         delete nextPinned[cleanNodeId]
+        const nextHidden = (persisted.config.hiddenNodeIds ?? []).filter((id) => id !== cleanNodeId)
         await this.saveWorkspaceState(ctx.database, wsId, {
           ...persisted.config,
           pinnedCoords: nextPinned,
+          hiddenNodeIds: nextHidden,
         }).catch(() => undefined)
       }
 
@@ -1494,8 +1669,7 @@ export class CodeCivOrchestrator {
               ? persisted.config.tags.gateTagId
               : persisted.config.tags.workTagId
 
-    const values: Record<string, unknown> =
-      kind === 'work_item' ? { 状态: DEFAULT_WORK_STATES.backlog, 优先级: 'P1', 进度: 0 } : {}
+    const values: Record<string, unknown> = { 状态: '待开始', 优先级: 'P1' }
     if (req.buildingStyle && BUILDING_STYLE_META[req.buildingStyle]) {
       values['建筑样式'] = BUILDING_STYLE_META[req.buildingStyle].label
     }
@@ -1516,6 +1690,191 @@ export class CodeCivOrchestrator {
     })
     ctx.http.broadcast?.('code-civ:state-changed', { wsId, reason: 'attach-page', nodeId })
     return { ok: true, nodeId, title }
+  }
+
+  /** 在指定父级容器建筑下创建原生子 BIU Page（写入 parentId）。 */
+  async createChildPage(
+    ctx: CivHostContext,
+    req: CivCreateChildPageRequest,
+    wsIdArg?: string,
+  ): Promise<{ ok: true; id: string; recordId: string; title: string }> {
+    const wsId = this.workspaceIdOf(wsIdArg)
+    const rawParent = asString(req.parentNodeId)
+    if (!rawParent) throw new Error('缺少 parentNodeId')
+    const title = asString(req.title)
+    if (!title) throw new Error('缺少子 Page 标题 title')
+
+    const cleanParentPath = rawParent.startsWith('/') ? rawParent : `/${rawParent}`
+    const segments = cleanParentPath.split('/').filter(Boolean)
+    const collection = segments.length >= 2 ? `/${segments[0]}` : '/pages'
+    const parentRecordId = segments.length >= 2 ? segments.slice(1).join('/') : rawParent
+
+    const created = await ctx.database.create(collection, [
+      {
+        title,
+        parentId: parentRecordId,
+      },
+    ])
+    const recordId = extractCreatedId(created)
+    if (!recordId) {
+      throw new Error(`在 ${collection} 创建子 Page 失败`)
+    }
+    const id = `${collection}/${recordId}`
+    if (req.content && ctx.database.writeContent) {
+      await ctx.database.writeContent(id, req.content).catch(() => undefined)
+    }
+
+    this.pushLog(wsId, {
+      tone: 'good',
+      text: `📎 已在容器下新增子 Page「${title}」`,
+    })
+    ctx.http.broadcast?.('code-civ:state-changed', { wsId, reason: 'create-child-page', parentNodeId: cleanParentPath, id })
+    return { ok: true, id, recordId, title }
+  }
+
+  /** 将建筑移出 3D 沙盘（从 pinnedCoords 移除并加入 hiddenNodeIds），但保留源 BIU Page 完好无损。 */
+  async unpinNode(
+    ctx: CivHostContext,
+    req: CivUnpinNodeRequest,
+    wsIdArg?: string,
+  ): Promise<{ ok: true; nodeId: string }> {
+    const wsId = this.workspaceIdOf(wsIdArg)
+    const raw = asString(req.nodeId)
+    if (!raw) throw new Error('缺少 nodeId')
+    const cleanNodeId = raw.startsWith('/') ? raw : `/${raw}`
+
+    const persisted = await this.loadWorkspaceState(ctx.database, wsId)
+    const nextPinned = { ...(persisted.config.pinnedCoords ?? {}) }
+    delete nextPinned[cleanNodeId]
+    const prevHidden = persisted.config.hiddenNodeIds ?? []
+    const nextHidden = prevHidden.includes(cleanNodeId) ? prevHidden : [...prevHidden, cleanNodeId]
+
+    const rt = this.runtimeOf(wsId)
+    rt.activeLocks.delete(cleanNodeId)
+    for (const [role, motion] of rt.unitMotion.entries()) {
+      if (motion.targetNodeId === cleanNodeId) {
+        rt.unitMotion.set(role, {
+          coord: ROLE_HOME_COORD[role],
+          path: [ROLE_HOME_COORD[role]],
+          updatedAt: Date.now(),
+        })
+      }
+    }
+
+    await this.saveWorkspaceState(ctx.database, wsId, {
+      ...persisted.config,
+      pinnedCoords: nextPinned,
+      hiddenNodeIds: nextHidden,
+    })
+
+    this.pushLog(wsId, {
+      tone: 'info',
+      text: `📤 已将建筑「${cleanNodeId}」移出沙盘（源 BIU Page 已保留）`,
+    })
+    ctx.http.broadcast?.('code-civ:state-changed', { wsId, reason: 'unpin-node', nodeId: cleanNodeId })
+    return { ok: true, nodeId: cleanNodeId }
+  }
+
+  /** 归档本轮阶段快照：冻结此刻核心指标，生成一篇 `#项目`（记录类型=阶段快照）BIU Page 并记录到 snapshotHistory。 */
+  async archiveSnapshot(
+    ctx: CivHostContext,
+    req?: CivArchiveSnapshotRequest,
+    wsIdArg?: string,
+  ): Promise<{ ok: true; nodeId: string; title: string; entry: CivSnapshotEntry }> {
+    const wsId = this.workspaceIdOf(wsIdArg)
+    const rt = this.runtimeOf(wsId)
+    const snapshot = await this.readState(ctx, { autoBootstrap: true, wsId })
+    const { config, graph, units } = snapshot
+
+    const nodes = graph.nodes
+    const totalNodes = nodes.length
+    const doneNodes = nodes.filter((n) => n.stage === 'done').length
+    const blockedNodes = nodes.filter((n) => n.stage === 'blocked' || (n.kind === 'quality_gate' && n.gate?.passed === false)).length
+    const activeNodes = nodes.filter((n) => n.stage === 'active' || n.stage === 'verifying').length
+    const gates = nodes.filter((n) => n.kind === 'quality_gate')
+    const passedGates = gates.filter((g) => g.gate?.passed === true).length
+    const gatePassRate = gates.length > 0 ? Number((passedGates / gates.length).toFixed(4)) : 1
+    const activeAgents = units.filter((u) => u.state === 'working' || u.state === 'moving').length
+
+    const at = Date.now()
+    const isoDate = new Date(at).toISOString().slice(0, 16).replace('T', ' ')
+    const title = asString(req?.title) || `阶段快照 #${rt.turn}（${isoDate}）`
+    const progressPct = totalNodes > 0 ? Math.round((doneNodes / totalNodes) * 100) : 0
+
+    const collection = normalizeCollectionPath(config.project.defaultCollection, '/pages')
+    const created = await ctx.database.create(collection, [{ title }])
+    const recordId = extractCreatedId(created)
+    if (!recordId) {
+      throw new Error(`在 ${collection} 创建阶段快照 Page 失败`)
+    }
+    const nodeId = `${collection}/${recordId}`
+
+    const markdown = [
+      `# ${title}`,
+      '',
+      `- 归档时间：${new Date(at).toISOString()}`,
+      `- 所属项目：${config.project.name || '当前工作区'}`,
+      `- 节点总计：${totalNodes}（已完成 ${doneNodes} / 进行中 ${activeNodes} / 阻塞告警 ${blockedNodes}）`,
+      `- 整体完成度：${progressPct}%`,
+      `- 测试通过率：${Math.round(gatePassRate * 100)}%（${passedGates}/${gates.length}）`,
+      `- 在场并发 Agent：${activeAgents}/${units.length}`,
+      '',
+      '## 沙盘节点清单',
+      ...(nodes.length > 0
+        ? nodes.map(
+            (n) =>
+              `- [${n.stage === 'done' ? 'x' : ' '}] **${n.title}**（${n.statusText}，${Math.round(n.progress * 100)}%${
+                n.childCount ? `，子页 ${n.doneChildCount ?? 0}/${n.childCount}` : ''
+              }）`,
+          )
+        : ['- （当前沙盘暂无节点）']),
+    ].join('\n')
+
+    if (ctx.database.writeContent) {
+      await ctx.database.writeContent(nodeId, markdown).catch(() => undefined)
+    }
+
+    this.mutatingKeys.add(nodeId)
+    try {
+      await mergeRecordTag(ctx.database, nodeId, config.tags.milestoneTagId, {
+        状态: '已完成',
+        优先级: 'P1',
+        记录类型: '阶段快照',
+        完成进度: progressPct,
+        建筑样式: BUILDING_STYLE_META[CIV_DEFAULT_BUILDING_STYLE_BY_KIND.milestone].label,
+      })
+    } finally {
+      setTimeout(() => this.mutatingKeys.delete(nodeId), 300)
+    }
+
+    const entry: CivSnapshotEntry = {
+      id: `snap-${at}-${recordId}`,
+      nodeId,
+      title,
+      at,
+      totalNodes,
+      doneNodes,
+      activeNodes,
+      blockedNodes,
+      gatePassRate,
+      activeAgents,
+    }
+
+    rt.turn += 1
+    rt.snapshotHistory = [entry, ...rt.snapshotHistory].slice(0, 50)
+    const prevHidden = config.hiddenNodeIds ?? []
+    const nextHidden = prevHidden.includes(nodeId) ? prevHidden : [...prevHidden, nodeId]
+    await this.saveWorkspaceState(ctx.database, wsId, {
+      ...config,
+      hiddenNodeIds: nextHidden,
+    })
+
+    this.pushLog(wsId, {
+      tone: 'good',
+      text: `📸 已归档「${title}」（已完成 ${doneNodes}/${totalNodes}，测试通过率 ${Math.round(gatePassRate * 100)}%）`,
+    })
+    ctx.http.broadcast?.('code-civ:state-changed', { wsId, reason: 'archive-snapshot', nodeId })
+    return { ok: true, nodeId, title, entry }
   }
 
   /** 创建或放置原生 BIU Agent 小人到任意 (q, r) 地块（自动升格为陆地并持久化）。 */
@@ -1762,32 +2121,24 @@ export class CodeCivOrchestrator {
 
       this.mutatingKeys.add(gateNode.id)
       await mergeRecordTag(ctx.database, gateNode.id, gateNode.tagId, {
-        最新值: run.metricValue,
-        是否达标: passed,
-        上次运行: Date.now(),
+        状态: passed ? '已完成' : '阻塞',
+        最新结果: passed ? '通过' : '失败',
       })
       await this.saveWorkspaceState(ctx.database, wsId, snapshot.config).catch(() => undefined)
 
       let spawnedIncidentId: string | undefined
       if (!passed && options?.spawnIncidentOnFail !== false) {
-        const reason = run.timedOut
-          ? `门禁命令超时（${run.durationMs}ms）`
-          : !run.ok
-            ? `退出码 ${run.exitCode}：${(run.stderr || run.stdout || '执行失败').slice(0, 240)}`
-            : `指标 ${run.metricValue} 超出阈值 ${threshold}`
         const domainNode = gateNode.domainId
           ? snapshot.graph.nodes.find((n) => n.id === gateNode.domainId)
           : undefined
         const incidentValues: Record<string, unknown> = {
-          状态: DEFAULT_INCIDENT_STATES.backlog,
-          严重度: !run.ok || run.timedOut ? 'P0' : 'P1',
-          触发来源: gateNode.recordId,
-          验收门禁: [gateNode.recordId],
-          重试次数: 0,
-          失败摘要: reason,
+          状态: '待开始',
+          优先级: !run.ok || run.timedOut ? 'P0' : 'P1',
+          评审状态: '需调整',
+          前置依赖: [gateNode.recordId],
         }
         if (domainNode) {
-          incidentValues['所属模块'] = domainNode.recordId
+          incidentValues['关联产品'] = domainNode.recordId
         }
         const createdInc = await this.createNode(
           ctx,
@@ -1979,24 +2330,9 @@ export class CodeCivOrchestrator {
     const domainNode = target.domainId ? byId.get(target.domainId) : undefined
     const milestoneNode = target.milestoneId ? byId.get(target.milestoneId) : undefined
 
-    const nextStatus =
-      target.kind === 'incident'
-        ? DEFAULT_INCIDENT_STATES.verifying
-        : target.kind === 'work_item'
-          ? DEFAULT_WORK_STATES.verifying
-          : DEFAULT_MILESTONE_STATES.done
-    const passStatus =
-      target.kind === 'incident'
-        ? DEFAULT_INCIDENT_STATES.done
-        : target.kind === 'work_item'
-          ? DEFAULT_WORK_STATES.done
-          : DEFAULT_MILESTONE_STATES.done
-    const failStatus =
-      target.kind === 'incident'
-        ? DEFAULT_INCIDENT_STATES.backlog
-        : target.kind === 'work_item'
-          ? DEFAULT_WORK_STATES.backlog
-          : DEFAULT_MILESTONE_STATES.active
+    const nextStatus = target.kind === 'milestone' ? '已完成' : '待验收'
+    const passStatus = '已完成'
+    const failStatus = target.kind === 'milestone' ? '进行中' : '待开始'
 
     return renderTemplate(config.units[role].prompt, {
       projectName: config.project.name || '当前工作区',
@@ -2016,7 +2352,7 @@ export class CodeCivOrchestrator {
       passStatus,
       failStatus,
       incidentTagId: config.tags.incidentTagId,
-      incidentBacklog: DEFAULT_INCIDENT_STATES.backlog,
+      incidentBacklog: '待开始',
     })
   }
 
@@ -2079,14 +2415,12 @@ export class CodeCivOrchestrator {
       const cleanId = req.targetNodeId.startsWith('/') ? req.targetNodeId : `/${req.targetNodeId}`
       const target = snapshot.graph.nodes.find((n) => n.id === cleanId || n.recordId === req.targetNodeId)
       if (!target) throw new Error(`未找到目标节点：${req.targetNodeId}`)
-      const resetStatus =
-        target.kind === 'incident' ? DEFAULT_INCIDENT_STATES.backlog : DEFAULT_WORK_STATES.backlog
       await this.updateNode(
         ctx,
         {
           nodeId: target.id,
           tagId: target.tagId,
-          values: { 状态: resetStatus, 重试次数: 0 },
+          values: { 状态: '待开始' },
         },
         wsId,
       )
@@ -2266,12 +2600,10 @@ export class CodeCivOrchestrator {
 
     try {
       if (role === 'builder' || role === 'fixer') {
-        const activeStatus =
-          target.kind === 'incident' ? DEFAULT_INCIDENT_STATES.active : DEFAULT_WORK_STATES.active
         this.mutatingKeys.add(target.id)
         await mergeRecordTag(ctx.database, target.id, target.tagId, {
-          状态: activeStatus,
-          负责单位: ensured.title,
+          状态: '进行中',
+          负责小人: ensured.title,
           关联会话: ensured.id,
         })
         setTimeout(() => this.mutatingKeys.delete(target.id), 300)
@@ -2324,132 +2656,45 @@ export class CodeCivOrchestrator {
       return { nodeId: res.nodeId, recordId: res.recordId }
     }
 
-    // 1. 3 Domains (#模块)
+    // 1. 1 Project Milestone (#项目)
+    const milestone = await ensureNode({
+      kind: 'milestone',
+      title: 'v1.0 文明沙盘发布',
+      content: '# v1.0 文明沙盘发布\n\n完成《文明：代码》硅谷研发沙盘核心闭环！',
+      values: { 状态: '进行中', 优先级: 'P0', 记录类型: '版本里程碑', 完成进度: 25 },
+    })
+
+    // 2. 3 Products (#产品)
     const domRender = await ensureNode({
       kind: 'domain',
       title: '渲染引擎',
-      content: '# 渲染引擎\n\n负责六边形沙盘 WebGL2 实例化渲染、双色国界线与羊皮纸战争迷雾。',
-      values: { 代码目录: 'packages/core-renderer', 城区色系: '钴蓝' },
+      content: '# 渲染引擎\n\n负责六边形沙盘 WebGL2 实例化渲染、夜间微缩硅谷景观与建筑辉光。',
+      values: { 状态: '进行中', 优先级: 'P0', 交付类型: 'PRD', 所属项目: milestone.recordId },
     })
     const domHost = await ensureNode({
       kind: 'domain',
       title: '插件宿主',
-      content: '# 插件宿主\n\n负责 StoreCapability 沙箱隔离、超标签引导、回合调度与内部 Agent 编排。',
-      values: { 代码目录: 'packages/core-plugin-system', 城区色系: '翠绿' },
+      content: '# 插件宿主\n\n负责 StoreCapability 沙箱隔离、五维超标签引导与原生 Agent 编排。',
+      values: { 状态: '进行中', 优先级: 'P0', 交付类型: '场景方案', 所属项目: milestone.recordId },
     })
     const domStorage = await ensureNode({
       kind: 'domain',
       title: '数据存储',
-      content: '# 数据存储\n\n负责跨表 ref / multi-ref 知识图谱索引与工作区持久化配置。',
-      values: { 代码目录: 'packages/core-file-system', 城区色系: '赭金' },
+      content: '# 数据存储\n\n负责跨表 ref / multi-ref 知识图谱索引、父子容器聚合与阶段快照持久化。',
+      values: { 状态: '进行中', 优先级: 'P1', 交付类型: '原型思路', 所属项目: milestone.recordId },
     })
 
-    // 2. 1 Milestone (#里程碑)
-    const milestone = await ensureNode({
-      kind: 'milestone',
-      title: 'v1.0 文明沙盘发布',
-      content: '# v1.0 文明沙盘发布\n\n完成《文明：代码》六边形研发战略沙盘核心闭环，达成黄金时代！',
-      values: { 状态: DEFAULT_MILESTONE_STATES.active, 奇观形态: '尖碑' },
-    })
-
-    // 3. 2 Quality Gates (#门禁)
-    const gateRender = await ensureNode({
-      kind: 'quality_gate',
-      title: '沙盘帧率与实例化门禁',
-      content: '# 沙盘帧率与实例化门禁\n\n确保静态与动态场景总实例数轻量化、帧耗时低于阈值。',
-      values: {
-        所属模块: domRender.recordId,
-        指标名: '帧耗时(ms)',
-        执行命令: `node -e "console.log('CIV_METRIC=38')"`,
-        基线值: 42,
-        最新值: 38,
-        阈值: 60,
-        是否达标: true,
-        上次运行: Date.now(),
-      },
-    })
-    const gateHost = await ensureNode({
-      kind: 'quality_gate',
-      title: '沙箱权限与类型安全门禁',
-      content: '# 沙箱权限与类型安全门禁\n\n确保商店插件严格遵守白名单能力并通过类型校验。',
-      values: {
-        所属模块: domHost.recordId,
-        指标名: '检查耗时(ms)',
-        执行命令: `node -e "console.log('CIV_METRIC=38')"`,
-        基线值: 45,
-        最新值: 38,
-        阈值: 80,
-        是否达标: true,
-        上次运行: Date.now(),
-      },
-    })
-
-    // 4. 4 Work Items (#需求: 已交付 / 待验收 / 开发中 / 待规划)
-    await ensureNode({
-      kind: 'work_item',
-      title: '六边形轴坐标拾取与低模渲染',
-      content: '# 六边形轴坐标拾取与低模渲染\n\n已完成 $O(1)$ 轴坐标拾取与金辉低模建筑渲染管线。',
-      values: {
-        状态: DEFAULT_WORK_STATES.done,
-        优先级: 'P0',
-        所属模块: domRender.recordId,
-        关联里程碑: milestone.recordId,
-        验收门禁: [gateRender.recordId],
-        进度: 1,
-      },
-    })
-    await ensureNode({
-      kind: 'work_item',
-      title: '双色国界线与战争迷雾边缘着色',
-      content: '# 双色国界线与战争迷雾边缘着色\n\n已完成城区外围双色国界线与羊皮纸迷雾环，待质检官验收。',
-      values: {
-        状态: DEFAULT_WORK_STATES.verifying,
-        优先级: 'P1',
-        所属模块: domRender.recordId,
-        关联里程碑: milestone.recordId,
-        验收门禁: [gateRender.recordId],
-        进度: 0.85,
-      },
-    })
-    const workHost = await ensureNode({
-      kind: 'work_item',
-      title: '回合调度引擎与 Agent 自动孵化',
-      content: '# 回合调度引擎与 Agent 自动孵化\n\n实现「下一回合」战略推荐队列与零配置内部单位招募。',
-      values: {
-        状态: DEFAULT_WORK_STATES.active,
-        优先级: 'P0',
-        所属模块: domHost.recordId,
-        关联里程碑: milestone.recordId,
-        验收门禁: [gateHost.recordId],
-        进度: 0.55,
-      },
-    })
-    await ensureNode({
-      kind: 'work_item',
-      title: '跨表 ref 知识图谱增量索引',
-      content: '# 跨表 ref 知识图谱增量索引\n\n计划支持大规模工作区下的增量图谱编译与坐标持久化。',
-      values: {
-        状态: DEFAULT_WORK_STATES.backlog,
-        优先级: 'P1',
-        所属模块: domStorage.recordId,
-        关联里程碑: milestone.recordId,
-        进度: 0.1,
-      },
-    })
-
-    // 5. 2 Incidents (#缺陷: 1 P0 阻塞 workHost + 1 P1)
-    await ensureNode({
+    // 3. 2 Designs (#设计: 1 P0 阻塞 workHost + 1 P1)
+    const designLock = await ensureNode({
       kind: 'incident',
       title: '沙箱事件循环并发锁竞争',
       content: '# 沙箱事件循环并发锁竞争\n\n高频 `database/change` 通知下出现短时并发调度竞争，正阻塞回合调度主线。',
       values: {
-        状态: DEFAULT_INCIDENT_STATES.backlog,
-        严重度: 'P0',
-        所属模块: domHost.recordId,
-        阻塞目标: [workHost.recordId],
-        验收门禁: [gateHost.recordId],
-        重试次数: 0,
-        失败摘要: '高频变更事件下并发锁未及时去重，阻塞下游需求推进',
+        状态: '待开始',
+        优先级: 'P0',
+        设计类型: '交互方案',
+        评审状态: '需调整',
+        关联产品: domHost.recordId,
       },
     })
     await ensureNode({
@@ -2457,13 +2702,104 @@ export class CodeCivOrchestrator {
       title: '高分屏下海岸线锯齿抖动',
       content: '# 高分屏下海岸线锯齿抖动\n\n2x 缩放比下低模海岸边缘偶发轻微深度抖动，需微调近裁剪面与坡度。',
       values: {
-        状态: DEFAULT_INCIDENT_STATES.backlog,
-        严重度: 'P1',
-        所属模块: domStorage.recordId,
-        重试次数: 0,
-        失败摘要: '海岸浅滩边缘在斜视角下存在轻微像素闪烁',
+        状态: '待开始',
+        优先级: 'P1',
+        设计类型: '3D动效',
+        评审状态: '待评审',
+        关联产品: domStorage.recordId,
       },
     })
+
+    // 4. 4 Dev Tasks (#开发: 已完成 / 待验收 / 进行中(被阻塞) / 待开始)
+    const work1 = await ensureNode({
+      kind: 'work_item',
+      title: '六边形轴坐标拾取与低模渲染',
+      content: '# 六边形轴坐标拾取与低模渲染\n\n已完成 $O(1)$ 轴坐标拾取与夜间硅谷低模建筑渲染管线。',
+      values: {
+        状态: '已完成',
+        优先级: 'P0',
+        任务类型: '功能开发',
+        代码目录: 'packages/core-renderer',
+        关联上游: [domRender.recordId],
+      },
+    })
+    const work2 = await ensureNode({
+      kind: 'work_item',
+      title: '双色国界线与战争迷雾边缘着色',
+      content: '# 双色国界线与战争迷雾边缘着色\n\n已完成夜间五标签发光边框与视图滤镜，待验收。',
+      values: {
+        状态: '待验收',
+        优先级: 'P1',
+        任务类型: '性能优化',
+        代码目录: 'packages/core-renderer',
+        关联上游: [domRender.recordId],
+      },
+    })
+    const workHost = await ensureNode({
+      kind: 'work_item',
+      title: '回合调度引擎与 Agent 自动孵化',
+      content: '# 回合调度引擎与 Agent 自动孵化\n\n实现阶段快照归档与原生 Agent 专家调度。',
+      values: {
+        状态: '进行中',
+        优先级: 'P0',
+        任务类型: '架构重构',
+        代码目录: 'packages/core-plugin-system',
+        关联上游: [domHost.recordId],
+        前置依赖: [designLock.recordId],
+      },
+    })
+    const work4 = await ensureNode({
+      kind: 'work_item',
+      title: '跨表 ref 知识图谱增量索引',
+      content: '# 跨表 ref 知识图谱增量索引\n\n计划支持大规模工作区下的增量图谱编译与坐标持久化。',
+      values: {
+        状态: '待开始',
+        优先级: 'P1',
+        任务类型: '功能开发',
+        代码目录: 'packages/core-file-system',
+        关联上游: [domStorage.recordId],
+      },
+    })
+
+    // 5. 2 Tests (#测试)
+    await ensureNode({
+      kind: 'quality_gate',
+      title: '沙盘帧率与实例化门禁',
+      content: '# 沙盘帧率与实例化门禁\n\n确保静态与动态场景总实例数轻量化、帧耗时低于阈值。',
+      values: {
+        状态: '已完成',
+        优先级: 'P1',
+        校验命令: `node -e "console.log('CIV_METRIC=38')"`,
+        指标阈值: 60,
+        最新结果: '通过',
+        验证对象: [work1.recordId, work2.recordId],
+      },
+    })
+    await ensureNode({
+      kind: 'quality_gate',
+      title: '沙箱权限与类型安全门禁',
+      content: '# 沙箱权限与类型安全门禁\n\n确保商店插件严格遵守白名单能力并通过类型校验。',
+      values: {
+        状态: '已完成',
+        优先级: 'P1',
+        校验命令: `node -e "console.log('CIV_METRIC=38')"`,
+        指标阈值: 80,
+        最新结果: '通过',
+        验证对象: [workHost.recordId],
+      },
+    })
+
+    // Link all 4 dev tasks into #项目 统筹范围
+    await this.updateNode(
+      ctx,
+      {
+        nodeId: milestone.nodeId,
+        values: {
+          统筹范围: [work1.recordId, work2.recordId, workHost.recordId, work4.recordId],
+        },
+      },
+      wsId,
+    ).catch(() => undefined)
 
     this.pushLog(wsId, {
       tone: 'good',

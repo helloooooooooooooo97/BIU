@@ -4,6 +4,7 @@ import {
   BUILDING_STYLE_LABELS,
   BUILDING_STYLE_META,
   BUILDING_STYLE_ROLE,
+  CIV_COMMON_STATUS_ENUM,
   CIV_ROLES,
   CIV_UNIT_ROLE_META,
   DEFAULT_INCIDENT_STATES,
@@ -19,9 +20,11 @@ import {
   type CivDispatchRequest,
   type CivHexTile,
   type CivPickablePage,
+  type CivSnapshotEntry,
   type CivTurnAction,
   type CivUnit,
   type CivUnitRole,
+  type CivViewFilter,
   type CivWorldSnapshot,
   type DistrictColorKey,
   type HexCoord,
@@ -38,7 +41,9 @@ import {
 } from '../shared/great-people.ts'
 import {
   applyCivStarterPreset,
+  archiveCivSnapshot,
   attachCivPage,
+  createCivChildPage,
   createCivNode,
   createCivUnit,
   deleteCivNode,
@@ -50,6 +55,7 @@ import {
   openAgentSession,
   pinCivNodeCoord,
   revealRecordInWorkbench,
+  unpinCivNode,
   updateCivNode,
 } from './api.ts'
 import {
@@ -76,30 +82,46 @@ const DEFAULT_CAMERA: CameraState = {
 }
 
 const KIND_LABEL: Record<RdNodeKind, string> = {
-  domain: '模块',
-  milestone: '里程碑',
-  work_item: '需求',
-  incident: '缺陷',
-  quality_gate: '质量门禁',
+  domain: '产品',
+  incident: '设计',
+  work_item: '开发',
+  quality_gate: '测试',
+  milestone: '项目',
 }
 
+/** 5 大超标签与奇观建筑夜间主题色（严格对齐 3D 沙盘地块与发光边框色） */
+const TAG_COLOR_BY_KIND: Record<RdNodeKind, string> = {
+  domain: '#E5BE5C', // #产品
+  incident: '#E06D53', // #设计
+  work_item: '#3B82F6', // #开发
+  quality_gate: '#3BA676', // #测试
+  milestone: '#8B5CF6', // #项目
+}
+
+const VIEW_FILTER_ITEMS: ReadonlyArray<{ id: CivViewFilter; label: string; icon: string; accent: string }> = [
+  { id: 'default', label: '默认视图', icon: '🗺️', accent: '#E5BE5C' },
+  { id: 'alerts', label: '阻塞与告警', icon: '🚨', accent: '#E06D53' },
+  { id: 'load', label: '并发负载', icon: '⚡', accent: '#3B82F6' },
+  { id: 'pipeline', label: '研发链路', icon: '🔗', accent: '#8B5CF6' },
+]
+
 const BIOME_LABEL: Record<CivHexTile['biome'], string> = {
-  capital: '主仓库中心',
-  plains: '平原空地',
+  capital: '硅谷中心',
+  plains: '园区草坪',
   hills: '丘陵空地',
-  forest: '林地空地',
-  coast: '海岸扩展地',
-  ocean: '深海',
-  fog: '未探索区域',
+  forest: '红杉林地',
+  coast: '湾区岸线',
+  ocean: '午夜海湾',
+  fog: '蓝图网格',
   volcanic: '告警地带',
 }
 
 const STAGE_LABEL: Record<RdNode['stage'], string> = {
-  backlog: '待启动',
+  backlog: '待开始',
   active: '进行中',
   verifying: '待验收',
   done: '已完成',
-  blocked: '已阻塞',
+  blocked: '阻塞',
 }
 
 const TURN_CATEGORY_ICON: Record<CivTurnAction['category'], string> = {
@@ -118,7 +140,21 @@ type ToastState = {
   tone: 'info' | 'good' | 'warn' | 'bad'
   text: string
   sessionId?: string
+  recordLink?: { collection: string; recordId: string; label?: string }
 }
+
+type EventAlertItem = {
+  id: string
+  tone: 'good' | 'bad' | 'info'
+  icon: string
+  title: string
+  sub: string
+  nodeId?: string
+  unitId?: string
+  coord?: HexCoord
+}
+
+type MonitorTab = 'tasks' | 'agents' | 'snapshots'
 
 type PrimaryCta = {
   label: string
@@ -222,31 +258,60 @@ function getPrimaryCta(node: RdNode): PrimaryCta {
   }
 }
 
-function getQuickStatusChoices(node: RdNode): string[] {
-  if (node.kind === 'work_item') {
-    return [
-      DEFAULT_WORK_STATES.backlog,
-      DEFAULT_WORK_STATES.active,
-      DEFAULT_WORK_STATES.verifying,
-      DEFAULT_WORK_STATES.done,
-    ]
-  }
-  if (node.kind === 'incident') {
-    return [
-      DEFAULT_INCIDENT_STATES.backlog,
-      DEFAULT_INCIDENT_STATES.active,
-      DEFAULT_INCIDENT_STATES.verifying,
-      DEFAULT_INCIDENT_STATES.done,
-    ]
-  }
-  if (node.kind === 'milestone') {
-    return [
-      DEFAULT_MILESTONE_STATES.backlog,
-      DEFAULT_MILESTONE_STATES.active,
-      DEFAULT_MILESTONE_STATES.done,
-    ]
-  }
-  return []
+function getQuickStatusChoices(_node: RdNode): string[] {
+  return [...CIV_COMMON_STATUS_ENUM]
+}
+
+function formatSnapshotTime(ts: number): string {
+  const d = new Date(ts)
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mi = String(d.getMinutes()).padStart(2, '0')
+  return `${mm}-${dd} ${hh}:${mi}`
+}
+
+function SnapshotTrendSparkline({ history }: { history: CivSnapshotEntry[] }) {
+  if (history.length < 2) return null
+  // Chronological order (oldest -> newest)
+  const ordered = [...history].sort((a, b) => a.at - b.at).slice(-14)
+  const w = 320
+  const h = 64
+  const padX = 8
+  const padY = 8
+
+  const passPoints = ordered
+    .map((entry, idx) => {
+      const x = padX + (idx / Math.max(1, ordered.length - 1)) * (w - padX * 2)
+      const pct = clamp(entry.gatePassRate, 0, 100)
+      const y = h - padY - (pct / 100) * (h - padY * 2)
+      return `${x.toFixed(1)},${y.toFixed(1)}`
+    })
+    .join(' ')
+
+  const maxDone = Math.max(1, ...ordered.map((e) => e.totalNodes || e.doneNodes || 1))
+  const donePoints = ordered
+    .map((entry, idx) => {
+      const x = padX + (idx / Math.max(1, ordered.length - 1)) * (w - padX * 2)
+      const ratio = clamp(entry.doneNodes / maxDone, 0, 1)
+      const y = h - padY - ratio * (h - padY * 2)
+      return `${x.toFixed(1)},${y.toFixed(1)}`
+    })
+    .join(' ')
+
+  return (
+    <div className="civ-monitor-spark-wrap">
+      <div className="civ-monitor-spark-legend">
+        <span><i style={{ background: '#3BA676' }} /> 测试通过率 %</span>
+        <span><i style={{ background: '#E5BE5C' }} /> 完工占比</span>
+      </div>
+      <svg className="civ-monitor-spark" width={w} height={h} viewBox={`0 0 ${w} ${h}`} aria-label="阶段快照趋势折线">
+        <line x1={padX} y1={h / 2} x2={w - padX} y2={h / 2} stroke="rgba(148,163,184,0.18)" strokeDasharray="3 3" />
+        <polyline fill="none" stroke="#3BA676" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" points={passPoints} />
+        <polyline fill="none" stroke="#E5BE5C" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" points={donePoints} />
+      </svg>
+    </div>
+  )
 }
 
 function GateSparkline({
@@ -326,12 +391,18 @@ export function CivPanel() {
   const [selectedUnitId, setSelectedUnitId] = useState<string>('')
   const [hoveredHexKey, setHoveredHexKey] = useState<string>('')
   const [showRelations, setShowRelations] = useState<boolean>(true)
+  const [viewFilter, setViewFilter] = useState<CivViewFilter>('default')
   const [leftCollapsed, setLeftCollapsed] = useState<boolean>(false)
 
   const [createModalKind, setCreateModalKind] = useState<RdNodeKind | null>(null)
   const [createCoord, setCreateCoord] = useState<HexCoord | null>(null)
   const [pickingTileForCreate, setPickingTileForCreate] = useState<boolean>(false)
   const [configOpen, setConfigOpen] = useState<boolean>(false)
+  const [monitorOpen, setMonitorOpen] = useState<boolean>(false)
+  const [monitorTab, setMonitorTab] = useState<MonitorTab>('tasks')
+  const [monitorStatusFilter, setMonitorStatusFilter] = useState<string>('all')
+  const [dismissedAlertIds, setDismissedAlertIds] = useState<Record<string, true>>({})
+  const [newChildTitle, setNewChildTitle] = useState<string>('')
 
   // Freeform Dock placement, drag-to-map, relocation & pickables state
   type DockPlacePayload =
@@ -352,16 +423,38 @@ export function CivPanel() {
     pages: [],
     agents: [],
   })
-  const [dockDrag, setDockDrag] = useState<{
-    payload: DockPlacePayload
+  // Zero-re-render Dock drag: state only toggles active payload on pointerdown/pointerup;
+  // live (x, y) & ghost DOM transform are driven purely via refs on pointermove.
+  const [dockDrag, setDockDrag] = useState<{ payload: DockPlacePayload } | null>(null)
+  const dockDragPosRef = useRef<{
     x: number
     y: number
     startX: number
     startY: number
     moved: boolean
     coord: HexCoord | null
-  } | null>(null)
+  }>({ x: 0, y: 0, startX: 0, startY: 0, moved: false, coord: null })
+  const dragGhostElRef = useRef<HTMLDivElement | null>(null)
+  const dragGhostCoordElRef = useRef<HTMLSpanElement | null>(null)
+  const rosterPopoverElRef = useRef<HTMLDivElement | null>(null)
   const [confirmDeleteUnitId, setConfirmDeleteUnitId] = useState<string>('')
+
+  const startDockDrag = useCallback(
+    (payload: DockPlacePayload, e: React.PointerEvent<HTMLElement>) => {
+      if (e.button !== 0) return
+      e.preventDefault()
+      dockDragPosRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        startX: e.clientX,
+        startY: e.clientY,
+        moved: false,
+        coord: null,
+      }
+      setDockDrag({ payload })
+    },
+    [],
+  )
 
   const openCreateModal = useCallback((kind: RdNodeKind, coord?: HexCoord | null) => {
     setCreateCoord(coord ?? null)
@@ -387,11 +480,13 @@ export function CivPanel() {
   const latestLabelsRef = useRef<SceneLabel[]>([])
 
   const snapshotRef = useRef<CivWorldSnapshot | null>(null)
+  const tileByKeyRef = useRef<Map<string, CivHexTile>>(new Map())
   const selectedHexRef = useRef<string>('')
   const selectedUnitIdRef = useRef<string>('')
   const hoveredHexRef = useRef<string>('')
   const dragPreviewHexRef = useRef<string>('')
   const showRelationsRef = useRef<boolean>(true)
+  const viewFilterRef = useRef<CivViewFilter>('default')
   const dirtyRef = useRef<boolean>(true)
   const prevNodeStagesRef = useRef<Map<string, string>>(new Map())
   const celebrationsRef = useRef<Map<string, number>>(new Map())
@@ -420,12 +515,17 @@ export function CivPanel() {
   })
 
   const showToast = useCallback(
-    (text: string, tone: ToastState['tone'] = 'info', sessionId?: string) => {
+    (
+      text: string,
+      tone: ToastState['tone'] = 'info',
+      sessionId?: string,
+      recordLink?: ToastState['recordLink'],
+    ) => {
       const id = Date.now()
-      setToast({ id, tone, text, sessionId })
+      setToast({ id, tone, text, sessionId, recordLink })
       window.setTimeout(() => {
         setToast((cur) => (cur?.id === id ? null : cur))
-      }, 4200)
+      }, 4800)
     },
     [],
   )
@@ -517,6 +617,10 @@ export function CivPanel() {
   }, [snapshot])
 
   useEffect(() => {
+    tileByKeyRef.current = tileByKey
+  }, [tileByKey])
+
+  useEffect(() => {
     selectedHexRef.current = selectedHexKey
     dirtyRef.current = true
   }, [selectedHexKey])
@@ -535,6 +639,11 @@ export function CivPanel() {
     showRelationsRef.current = showRelations
     dirtyRef.current = true
   }, [showRelations])
+
+  useEffect(() => {
+    viewFilterRef.current = viewFilter
+    dirtyRef.current = true
+  }, [viewFilter])
 
   // Fly camera smoothly to a hex coordinate
   const flyToCoord = useCallback((coord: HexCoord, zoomDistance?: number) => {
@@ -588,7 +697,7 @@ export function CivPanel() {
     dirtyRef.current = true
   }, [snapshot])
 
-  // Initialize WebGL2 renderer & dirty-frame RAF loop
+  // Initialize WebGL2 renderer & dirty-frame RAF loop (with visibility pause + 30fps idle throttle)
   useEffect(() => {
     const canvas = canvasRef.current
     const container = viewportRef.current
@@ -626,8 +735,13 @@ export function CivPanel() {
 
     let rafId = 0
     let lastLabelSig = ''
+    let lastRenderMs = 0
 
     const frame = (nowMs: number) => {
+      if (document.hidden) {
+        rafId = 0
+        return
+      }
       rafId = window.requestAnimationFrame(frame)
       const snap = snapshotRef.current
       if (!snap) return
@@ -651,7 +765,7 @@ export function CivPanel() {
         Math.abs(dZ) > 0.002
 
       const nowSec = nowMs * 0.001
-      // Prune expired completion celebrations (> 2.4s)
+      // Prune expired completion celebrations (> 2.45s)
       for (const [id, startedAt] of celebrationsRef.current.entries()) {
         if (nowSec - startedAt > 2.45) celebrationsRef.current.delete(id)
       }
@@ -665,17 +779,23 @@ export function CivPanel() {
       )
       const hasCelebration = celebrationsRef.current.size > 0
 
-      // Dirty-Frame Idle Sleep: skip WebGL draw completely when idle (~0% GPU)
-      if (
+      const idleOnlyWonders =
         !dirtyRef.current &&
         !isLerping &&
         !unitsActive &&
         !hasRenovatingNode &&
-        !hasAnimatedWonder &&
         !hasCelebration
-      ) {
+
+      // Dirty-Frame Idle Sleep: skip WebGL draw completely when idle (~0% GPU)
+      if (idleOnlyWonders && !hasAnimatedWonder) {
         return
       }
+
+      // Throttle idle permanent Wonder micro-animations to ~30fps
+      if (idleOnlyWonders && hasAnimatedWonder && nowMs - lastRenderMs < 33) {
+        return
+      }
+      lastRenderMs = nowMs
 
       if (isLerping) {
         const k = 0.16
@@ -694,11 +814,11 @@ export function CivPanel() {
         cur.targetZ = tgt.targetZ
       }
 
-      // Live dispatch preview path when a unit is selected and hovering over a building tile
+      // Live dispatch preview path when a unit is selected and hovering over a building tile (O(1) lookup)
       let dispatchPreviewPath: HexCoord[] | undefined
       if (selectedUnitIdRef.current && hoveredHexRef.current) {
         const selUnit = snap.units.find((u) => u.unitId === selectedUnitIdRef.current)
-        const hovTile = snap.tiles.find((t) => hexKey(t.coord) === hoveredHexRef.current)
+        const hovTile = tileByKeyRef.current.get(hoveredHexRef.current)
         if (selUnit && hovTile?.nodeId && hexKey(selUnit.coord) !== hoveredHexRef.current) {
           dispatchPreviewPath = [selUnit.coord, hovTile.coord]
         }
@@ -714,6 +834,7 @@ export function CivPanel() {
         dispatchPreviewPath,
         celebrations: celebrationsRef.current,
         showRelations: showRelationsRef.current,
+        viewFilter: viewFilterRef.current,
         time: nowSec,
       })
 
@@ -728,8 +849,11 @@ export function CivPanel() {
         setSceneLabels(sceneRes.labels)
       }
 
-      // Project label positions + screen-space collision avoidance (prevents overlapping labels!)
+      // Project label positions + bidirectional screen-space collision avoidance & canvas clamping
       const zoomDist = cur.distance
+      const cw = canvas.clientWidth || container.clientWidth || 1200
+      const ch = canvas.clientHeight || container.clientHeight || 720
+      const pad = 24
       const projected: Array<{
         lbl: SceneLabel
         el: HTMLDivElement
@@ -765,10 +889,13 @@ export function CivPanel() {
                 ? 1
                 : 0
         const estW = Math.min(200, Math.max(88, lbl.title.length * 11 + (lbl.badge ? 46 : 22)))
-        projected.push({ lbl, el, x: p.x, y: p.y, w: estW, h: 28, rank })
+        const estH = 28
+        const clampedX = clamp(p.x, pad + estW * 0.5, Math.max(pad + estW * 0.5, cw - pad - estW * 0.5))
+        const clampedY = clamp(p.y, pad + estH, Math.max(pad + estH, ch - pad))
+        projected.push({ lbl, el, x: clampedX, y: clampedY, w: estW, h: estH, rank })
       }
 
-      // Sort highest priority first so important labels stay anchored and lower ones nudge cleanly upward
+      // Sort highest priority first so important labels stay anchored and lower ones nudge bidirectionally
       projected.sort((a, b) => b.rank - a.rank)
       for (let pass = 0; pass < 3; pass++) {
         for (let i = 0; i < projected.length; i++) {
@@ -778,8 +905,17 @@ export function CivPanel() {
             const overlapX = (a.w + b.w) * 0.5 + 8 - Math.abs(a.x - b.x)
             const overlapY = (a.h + b.h) * 0.5 + 4 - Math.abs(a.y - b.y)
             if (overlapX > 0 && overlapY > 0) {
-              // Nudge lower-priority label upward (or downward if already high)
-              b.y -= overlapY + 2
+              const step = overlapY + 2
+              const minY = pad + b.h
+              const maxY = Math.max(minY, ch - pad)
+              const preferDown = b.y >= a.y || b.y - step < minY
+              if (preferDown && b.y + step <= maxY) {
+                b.y += step
+              } else if (b.y - step >= minY) {
+                b.y -= step
+              } else {
+                b.y = clamp(preferDown ? b.y + step : b.y - step, minY, maxY)
+              }
             }
           }
         }
@@ -792,10 +928,30 @@ export function CivPanel() {
       }
     }
 
-    rafId = window.requestAnimationFrame(frame)
+    const startLoop = () => {
+      if (!document.hidden && rafId === 0) {
+        dirtyRef.current = true
+        rafId = window.requestAnimationFrame(frame)
+      }
+    }
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (rafId !== 0) {
+          window.cancelAnimationFrame(rafId)
+          rafId = 0
+        }
+      } else {
+        startLoop()
+      }
+    }
+
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    startLoop()
 
     return () => {
-      window.cancelAnimationFrame(rafId)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      if (rafId !== 0) window.cancelAnimationFrame(rafId)
       ro.disconnect()
       renderer.dispose()
       rendererRef.current = null
@@ -812,6 +968,7 @@ export function CivPanel() {
         else if (dockPopover) setDockPopover(null)
         else if (dockRosterRole) setDockRosterRole(null)
         else if (pickingTileForCreate) setPickingTileForCreate(false)
+        else if (monitorOpen) setMonitorOpen(false)
         else if (createModalKind) {
           setCreateModalKind(null)
           setCreateCoord(null)
@@ -827,7 +984,7 @@ export function CivPanel() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [pendingPlace, relocating, dockPopover, dockRosterRole, pickingTileForCreate, createModalKind, configOpen])
+  }, [pendingPlace, relocating, dockPopover, dockRosterRole, pickingTileForCreate, monitorOpen, createModalKind, configOpen])
 
   // Dispatch helper
   const runDispatch = useCallback(
@@ -856,14 +1013,76 @@ export function CivPanel() {
     [refreshState, selectAndFlyToCoord, showToast],
   )
 
-  const handleNextTurn = useCallback(() => {
-    const topAction = snapshot?.turnQueue[0]
-    void runDispatch(
-      { action: 'next-turn' },
-      '执行下一步',
-      topAction?.coord,
-    )
-  }, [snapshot, runDispatch])
+  const handleArchiveSnapshot = useCallback(async () => {
+    setBusyAction('归档快照')
+    try {
+      const res = await archiveCivSnapshot()
+      if (res.state) {
+        setSnapshot(res.state)
+      } else {
+        await refreshState(false)
+      }
+      const createdNodeId = res.nodeId || res.entry?.nodeId || ''
+      const recordId = createdNodeId.includes(':') ? createdNodeId.split(':').slice(1).join(':') : createdNodeId
+      showToast(
+        `已归档本轮阶段快照「${res.title || '阶段总结快照'}」`,
+        'good',
+        undefined,
+        recordId ? { collection: '/pages', recordId, label: '打开快照 Page' } : undefined,
+      )
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 'bad')
+    } finally {
+      setBusyAction('')
+    }
+  }, [refreshState, showToast])
+
+  const handleUnpinNode = useCallback(
+    async (node: RdNode) => {
+      setBusyAction('移出沙盘')
+      try {
+        const res = await unpinCivNode(node.id)
+        if (res.state) setSnapshot(res.state)
+        else await refreshState(false)
+        setConfirmDeleteNodeId('')
+        setSelectedHexKey('')
+        showToast(`已将「${node.title}」移出沙盘（源 BIU Page 已完整保留）`, 'info')
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), 'bad')
+      } finally {
+        setBusyAction('')
+      }
+    },
+    [refreshState, showToast],
+  )
+
+  const handleCreateChildPage = useCallback(
+    async (parentNode: RdNode) => {
+      const title = newChildTitle.trim()
+      if (!title) return
+      setBusyAction('新建子Page')
+      try {
+        const res = await createCivChildPage({
+          parentNodeId: parentNode.id,
+          title,
+        })
+        if (res.state) setSnapshot(res.state)
+        else await refreshState(false)
+        setNewChildTitle('')
+        showToast(
+          `已在「${parentNode.title}」下新建子 Page「${res.title || title}」`,
+          'good',
+          undefined,
+          res.recordId ? { collection: '/pages', recordId: res.recordId, label: '打开子 Page' } : undefined,
+        )
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), 'bad')
+      } finally {
+        setBusyAction('')
+      }
+    },
+    [newChildTitle, refreshState, showToast],
+  )
 
   const handleApplyPreset = useCallback(async () => {
     setBusyAction('生成示例项目')
@@ -889,11 +1108,11 @@ export function CivPanel() {
       setBusyAction('更新状态')
       try {
         const values: Record<string, unknown> = { 状态: nextStatus }
-        if (node.kind === 'work_item') {
-          if (nextStatus === DEFAULT_WORK_STATES.done) values['进度'] = 1
-          else if (nextStatus === DEFAULT_WORK_STATES.verifying) values['进度'] = 0.85
-          else if (nextStatus === DEFAULT_WORK_STATES.active) values['进度'] = Math.max(0.25, node.progress)
-          else values['进度'] = 0
+        if (node.kind === 'work_item' || node.kind === 'milestone') {
+          if (nextStatus === '已完成' || nextStatus === DEFAULT_WORK_STATES.done) values['完成进度'] = 100
+          else if (nextStatus === '待验收' || nextStatus === DEFAULT_WORK_STATES.verifying) values['完成进度'] = 85
+          else if (nextStatus === '进行中' || nextStatus === DEFAULT_WORK_STATES.active) values['完成进度'] = Math.max(25, Math.round(node.progress * 100))
+          else if (nextStatus === '待开始') values['完成进度'] = 0
         }
         const res = await updateCivNode({ nodeId: node.id, values })
         if (res.state) setSnapshot(res.state)
@@ -1034,13 +1253,20 @@ export function CivPanel() {
           const styleLabel = BUILDING_STYLE_META[payload.style].label
           const wonderMeta = WONDER_BUILDING_META[payload.style]
           const role = BUILDING_STYLE_ROLE[payload.style]
+          const kindByStyle: Record<BuildingStyleKey, RdNodeKind> = {
+            dome: 'domain',
+            fortress: 'incident',
+            workshop: 'work_item',
+            tower: 'quality_gate',
+            academy: 'milestone',
+          }
           const res = await createCivNode({
-            kind: 'work_item',
+            kind: kindByStyle[payload.style],
             title: `${wonderMeta.wonderName} (${coord.q},${coord.r})`,
             coord,
             values: {
               建筑样式: styleLabel,
-              状态: DEFAULT_WORK_STATES.backlog,
+              状态: '待开始',
               优先级: 'P1',
             },
           })
@@ -1048,7 +1274,7 @@ export function CivPanel() {
           else await refreshState(false)
           setSelectedUnitId('')
           setSelectedHexKey(targetKey)
-          showToast(`已在 (${coord.q}, ${coord.r}) 落成「${wonderMeta.wonderName}」（关联${CIV_UNIT_ROLE_META[role].shortLabel}）`, 'good')
+          showToast(`已在 (${coord.q}, ${coord.r}) 落成「${wonderMeta.wonderName}」（#${KIND_LABEL[kindByStyle[payload.style]]} · ${CIV_UNIT_ROLE_META[role].shortLabel}）`, 'good')
         } else if (payload.kind === 'existing_page') {
           if (existingNode) {
             showToast(`地块 (${coord.q}, ${coord.r}) 已有建筑占用`, 'warn')
@@ -1143,32 +1369,66 @@ export function CivPanel() {
     [tileByKey],
   )
 
-  // Global pointer tracking for Dock drag-to-3D-map
+  // Global pointer tracking for Zero-Re-Render Dock drag-to-3D-map + cancel-safe drop
   useEffect(() => {
     if (!dockDrag) return
+    const payload = dockDrag.payload
+
+    const clearDrag = () => {
+      dragPreviewHexRef.current = ''
+      dirtyRef.current = true
+      if (rosterPopoverElRef.current) {
+        rosterPopoverElRef.current.style.opacity = ''
+        rosterPopoverElRef.current.style.pointerEvents = ''
+      }
+      setDockDrag(null)
+    }
+
     const onMove = (e: PointerEvent) => {
-      const moved = dockDrag.moved || Math.hypot(e.clientX - dockDrag.startX, e.clientY - dockDrag.startY) > 6
-      const picked = pickTileFromEvent(e.clientX, e.clientY)
+      const pos = dockDragPosRef.current
+      const moved = pos.moved || Math.hypot(e.clientX - pos.startX, e.clientY - pos.startY) > 6
+      const overCanvas = e.target === canvasRef.current
+      const picked = moved && overCanvas ? pickTileFromEvent(e.clientX, e.clientY) : null
+      pos.x = e.clientX
+      pos.y = e.clientY
+      pos.moved = moved
+      pos.coord = picked?.coord ?? null
+
       const nextKey = moved && picked ? hexKey(picked.coord) : ''
       if (nextKey !== dragPreviewHexRef.current) {
         dragPreviewHexRef.current = nextKey
         dirtyRef.current = true
       }
-      setDockDrag((cur) =>
-        cur ? { ...cur, x: e.clientX, y: e.clientY, moved, coord: picked?.coord ?? null } : null,
-      )
-    }
-    const onUp = (e: PointerEvent) => {
-      const moved = dockDrag.moved || Math.hypot(e.clientX - dockDrag.startX, e.clientY - dockDrag.startY) > 6
-      const picked = pickTileFromEvent(e.clientX, e.clientY)
-      dragPreviewHexRef.current = ''
-      dirtyRef.current = true
-      const payload = dockDrag.payload
-      setDockDrag(null)
 
-      if (moved && picked) {
-        void executeDockPlace(payload, picked.coord)
-      } else if (!moved) {
+      // Direct DOM mutation — ZERO React setState on pointermove!
+      const ghost = dragGhostElRef.current
+      if (ghost) {
+        ghost.style.opacity = moved ? '1' : '0'
+        ghost.style.transform = `translate3d(${e.clientX}px, ${e.clientY}px, 0) translate(-50%, -135%)`
+      }
+      const coordEl = dragGhostCoordElRef.current
+      if (coordEl) {
+        coordEl.textContent = picked ? `(${picked.coord.q}, ${picked.coord.r})` : overCanvas ? '' : '松手取消'
+      }
+      if (moved && rosterPopoverElRef.current) {
+        rosterPopoverElRef.current.style.opacity = '0.2'
+        rosterPopoverElRef.current.style.pointerEvents = 'none'
+      }
+    }
+
+    const onUp = (e: PointerEvent) => {
+      const pos = dockDragPosRef.current
+      const moved = pos.moved || Math.hypot(e.clientX - pos.startX, e.clientY - pos.startY) > 6
+      const droppedOnCanvas = e.target === canvasRef.current
+      const picked = droppedOnCanvas ? pickTileFromEvent(e.clientX, e.clientY) : null
+      clearDrag()
+
+      if (moved) {
+        if (droppedOnCanvas && picked) {
+          void executeDockPlace(payload, picked.coord)
+        }
+        // Releasing over Dock, side panels, or outside canvas cleanly cancels!
+      } else {
         // Click (no drag) -> enter click-to-place mode
         setPendingPlace((cur) => (cur && cur.kind === payload.kind && cur.label === payload.label ? null : payload))
         setRelocating(null)
@@ -1176,11 +1436,16 @@ export function CivPanel() {
         setDockRosterRole(null)
       }
     }
+
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', clearDrag)
+    window.addEventListener('blur', clearDrag)
     return () => {
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', clearDrag)
+      window.removeEventListener('blur', clearDrag)
     }
   }, [dockDrag, executeDockPlace, pickTileFromEvent])
 
@@ -1418,7 +1683,6 @@ export function CivPanel() {
   }, [])
 
   const metrics = snapshot?.metrics
-  const topTurnAction = snapshot?.turnQueue[0]
   const wonderPct = metrics?.activeWonder ? Math.round(metrics.activeWonder.progress * 100) : 0
   const selectedCta = selectedNode ? getPrimaryCta(selectedNode) : null
   const selectedDomainRecordId =
@@ -1429,6 +1693,95 @@ export function CivPanel() {
         : selectedTile?.domainId
           ? nodeById.get(selectedTile.domainId)?.recordId ?? ''
           : ''
+
+  // Real-time R&D Observability Metrics for Top Bar
+  const hudStats = useMemo(() => {
+    const nodes = snapshot?.graph.nodes ?? []
+    const units = snapshot?.units ?? []
+    const totalNodes = nodes.length
+    const activeNodes = nodes.filter((n) => n.stage === 'active' || n.stage === 'verifying' || n.busy).length
+    const doneNodes = nodes.filter((n) => n.stage === 'done').length
+    const gates = nodes.filter((n) => n.kind === 'quality_gate')
+    const passedGates = gates.filter((g) => g.gate?.passed === true || g.stage === 'done').length
+    const failedGates = gates.filter((g) => g.gate?.passed === false).length
+    const gatePassRate = gates.length > 0 ? Math.round((passedGates / gates.length) * 100) : 100
+    const blockedNodes = nodes.filter(
+      (n) => n.stage === 'blocked' || n.fused || n.blockedByIds.length > 0 || n.gate?.passed === false,
+    ).length
+    const activeUnits = units.filter((u) => u.state !== 'idle').length
+    const totalUnits = units.length
+    const stageProgressPct =
+      metrics?.activeWonder
+        ? Math.round(metrics.activeWonder.progress * 100)
+        : totalNodes > 0
+          ? Math.round((doneNodes / totalNodes) * 100)
+          : 0
+    return {
+      totalNodes,
+      activeNodes,
+      doneNodes,
+      gatesCount: gates.length,
+      failedGates,
+      gatePassRate,
+      blockedNodes,
+      activeUnits,
+      totalUnits,
+      stageProgressPct,
+    }
+  }, [snapshot, metrics])
+
+  // Compact Right-Side Event Alert Bubbles (🎉 完工 / 🚨 阻塞或测试失败 / ⚡ 待命)
+  const eventAlerts = useMemo<EventAlertItem[]>(() => {
+    if (!snapshot) return []
+    const list: EventAlertItem[] = []
+    for (const node of snapshot.graph.nodes) {
+      if (node.stage === 'blocked' || node.fused || node.gate?.passed === false) {
+        const id = `alert:block:${node.id}:${node.stage}:${node.gate?.passed ?? ''}`
+        if (!dismissedAlertIds[id]) {
+          list.push({
+            id,
+            tone: 'bad',
+            icon: '🚨',
+            title: node.title,
+            sub: node.gate?.passed === false ? '测试未通过' : node.fused ? '节点已熔断' : '阻塞告警',
+            nodeId: node.id,
+          })
+        }
+      }
+    }
+    for (const node of snapshot.graph.nodes) {
+      if (node.stage === 'done') {
+        const id = `alert:done:${node.id}`
+        if (!dismissedAlertIds[id]) {
+          list.push({
+            id,
+            tone: 'good',
+            icon: '🎉',
+            title: node.title,
+            sub: `${KIND_LABEL[node.kind]} 已完工`,
+            nodeId: node.id,
+          })
+        }
+      }
+    }
+    for (const unit of snapshot.units) {
+      if (unit.state === 'idle') {
+        const id = `alert:idle:${unit.unitId}`
+        if (!dismissedAlertIds[id]) {
+          list.push({
+            id,
+            tone: 'info',
+            icon: '⚡',
+            title: unit.title,
+            sub: `${CIV_UNIT_ROLE_META[unit.role].shortLabel} 待命`,
+            unitId: unit.unitId,
+            coord: unit.coord,
+          })
+        }
+      }
+    }
+    return list.slice(0, 6)
+  }, [snapshot, dismissedAlertIds])
 
   // Build relation rows for the right floating Page context card
   const relationRows = useMemo(() => {
@@ -1445,12 +1798,12 @@ export function CivPanel() {
       if (list.length > 0) rows.push({ label, tone, nodes: list })
     }
 
-    pushSingle('所属模块', selectedNode.domainId, 'neutral')
-    pushSingle('关联里程碑', selectedNode.milestoneId, 'gold')
+    pushSingle('关联上游', selectedNode.domainId, 'neutral')
+    pushSingle('所属项目', selectedNode.milestoneId, 'gold')
     pushSingle('触发来源', selectedNode.triggeredById, 'blue')
     pushMany('前置阻塞', selectedNode.blockedByIds, 'red')
     pushMany('阻塞目标', selectedNode.blockingIds, 'red')
-    pushMany('验收门禁', selectedNode.gateIds, 'blue')
+    pushMany('验证门禁', selectedNode.gateIds, 'blue')
 
     return rows
   }, [selectedNode, nodeById])
@@ -1469,7 +1822,7 @@ export function CivPanel() {
     <div className="civ-root">
       <style>{CIV_STYLES}</style>
 
-      {/* Slim Classic Civ VI Deep-Navy & Antique-Gold Top Bar */}
+      {/* Low-Glare Night Mode Silicon Valley Top Observability Bar */}
       <header className="civ-topbar">
         <div className="civ-brand">
           <CivEmblem />
@@ -1479,64 +1832,112 @@ export function CivPanel() {
           ) : null}
         </div>
 
-        <div className="civ-yields" aria-label="研发指标">
-          <div className="civ-yield-pill" title="已交付：已完成需求 + 已完成里程碑 × 3">
-            <span className="civ-yield-ico">🔬</span>
-            <span className="civ-yield-label">已交付</span>
-            <strong className="civ-yield-val">{metrics?.science ?? 0}</strong>
-          </div>
-          <div className="civ-yield-pill" title="并行效率：并发推进度与阻塞衰减">
-            <span className="civ-yield-ico">⚙️</span>
-            <span className="civ-yield-label">效率</span>
-            <strong className="civ-yield-val">{metrics?.production ?? 0}%</strong>
-          </div>
-          <div
-            className={`civ-yield-pill ${metrics?.goldenAge ? 'is-golden' : ''}`}
-            title={metrics?.goldenAge ? '健康交付中：系统健康度高且持续交付' : '健康度：受活跃缺陷与失败门禁影响'}
-          >
-            <span className="civ-yield-ico">🛡️</span>
-            <span className="civ-yield-label">健康度</span>
-            <strong className="civ-yield-val">{metrics?.stability ?? 100}</strong>
-          </div>
+        {/* 5 Clickable Real-Time Engineering Metrics */}
+        <div className="civ-yields" aria-label="研发可观测指标">
           <button
             type="button"
-            className="civ-yield-pill is-clickable"
+            className="civ-yield-pill is-clickable is-tag-dev"
+            title="进行中 / 已完成建筑任务 — 点击打开任务与建筑总览"
+            onClick={() => {
+              setMonitorTab('tasks')
+              setMonitorOpen(true)
+            }}
+          >
+            <span className="civ-yield-dot" style={{ background: '#3B82F6' }} />
+            <span className="civ-yield-label">进行/完工</span>
+            <strong className="civ-yield-val">
+              {hudStats.activeNodes}/{hudStats.doneNodes}
+            </strong>
+          </button>
+
+          <button
+            type="button"
+            className={`civ-yield-pill is-clickable is-tag-qa ${hudStats.failedGates > 0 ? 'is-alert' : ''}`}
+            title={`测试通过率（共 ${hudStats.gatesCount} 个 #测试 节点）— 点击查看阶段快照趋势`}
+            onClick={() => {
+              if (hudStats.failedGates > 0) {
+                setViewFilter((cur) => (cur === 'alerts' ? 'default' : 'alerts'))
+              } else {
+                setMonitorTab('snapshots')
+                setMonitorOpen(true)
+              }
+            }}
+          >
+            <span className="civ-yield-dot" style={{ background: hudStats.failedGates > 0 ? '#E06D53' : '#3BA676' }} />
+            <span className="civ-yield-label">测试通过率</span>
+            <strong className="civ-yield-val">{hudStats.gatePassRate}%</strong>
+          </button>
+
+          <button
+            type="button"
+            className={`civ-yield-pill is-clickable is-tag-design ${
+              hudStats.blockedNodes > 0 || viewFilter === 'alerts' ? 'is-alert' : ''
+            }`}
+            title="阻塞、熔断或测试失败告警 — 点击切换「阻塞与告警」3D 滤镜"
+            onClick={() => setViewFilter((cur) => (cur === 'alerts' ? 'default' : 'alerts'))}
+          >
+            <span className="civ-yield-dot" style={{ background: '#E06D53' }} />
+            <span className="civ-yield-label">阻塞告警</span>
+            <strong className="civ-yield-val">{hudStats.blockedNodes}</strong>
+          </button>
+
+          <button
+            type="button"
+            className="civ-yield-pill is-clickable is-tag-product"
+            title="当前在场 Agent 并发负载 — 点击打开 Agent 运行监控"
+            onClick={() => {
+              setMonitorTab('agents')
+              setMonitorOpen(true)
+            }}
+          >
+            <span className="civ-yield-dot" style={{ background: '#E5BE5C' }} />
+            <span className="civ-yield-label">Agent 负载</span>
+            <strong className="civ-yield-val">
+              {hudStats.activeUnits}/{hudStats.totalUnits}
+            </strong>
+          </button>
+
+          <button
+            type="button"
+            className="civ-yield-pill is-clickable is-tag-project"
             title={
               metrics?.activeWonder
-                ? `${metrics.activeWonder.title}（${metrics.activeWonder.doneCount}/${metrics.activeWonder.totalCount}）— 点击定位里程碑`
-                : '里程碑进度'
+                ? `${metrics.activeWonder.title}（${metrics.activeWonder.doneCount}/${metrics.activeWonder.totalCount}）— 点击定位项目`
+                : `当前阶段完成进度 ${hudStats.stageProgressPct}% — 点击查看阶段快照趋势`
             }
             onClick={() => {
               if (metrics?.activeWonder) {
                 selectAndFlyToNode(metrics.activeWonder.milestoneId)
+              } else {
+                setMonitorTab('snapshots')
+                setMonitorOpen(true)
               }
             }}
           >
-            <span className="civ-yield-ico">🏛️</span>
-            <span className="civ-yield-label">里程碑</span>
-            <strong className="civ-yield-val">{wonderPct}%</strong>
+            <span className="civ-yield-dot" style={{ background: '#8B5CF6' }} />
+            <span className="civ-yield-label">阶段进度</span>
+            <strong className="civ-yield-val">{hudStats.stageProgressPct || wonderPct}%</strong>
           </button>
         </div>
 
         <div className="civ-top-right">
-          <div className="civ-era-badge" title="点击复位镜头至主仓库 (0, 0)" onClick={() => {
+          <div className="civ-era-badge" title="点击复位镜头至湾区中心 (0, 0)" onClick={() => {
             targetCamRef.current = { ...DEFAULT_CAMERA }
             dirtyRef.current = true
           }}>
-            <span>{metrics?.eraLabel ?? '启动期'}</span>
+            <span>{metrics?.eraLabel ?? '夜间沙盘'}</span>
             <span className="civ-era-dot">·</span>
-            <span>第 {metrics?.turn ?? 1} 轮</span>
+            <span>快照 {snapshot?.snapshotHistory?.length ?? 0}</span>
           </div>
 
           <div className="civ-top-actions">
             <button
               type="button"
-              className="civ-tool-btn"
-              disabled={Boolean(busyAction)}
-              onClick={() => void runDispatch({ action: 'scout', role: 'scout' }, '仓库巡检')}
-              title="派巡检 Agent 扫描代码库与未闭环 Page"
+              className={`civ-tool-btn ${monitorOpen ? 'is-active' : ''}`}
+              onClick={() => setMonitorOpen((v) => !v)}
+              title="打开全局监控面板（任务总览 / Agent 监控 / 阶段快照趋势）"
             >
-              🔭 巡检
+              📊 全局监控
             </button>
             <button
               type="button"
@@ -2367,19 +2768,84 @@ export function CivPanel() {
               ) : null}
             </div>
 
-            {/* Relocate & Delete Node (Equivalent to BIU Page Delete -> Move to Trash) */}
-            <div className="civ-danger-row">
-              <button
-                type="button"
-                className="civ-quick-pill"
-                disabled={Boolean(busyAction)}
-                onClick={() => {
-                  setRelocating({ kind: 'node', nodeId: selectedNode.id, title: selectedNode.title })
-                  setPendingPlace(null)
+            {/* Child Pages Container (原生 parentId 子 Page 树) */}
+            <div className="civ-children-box">
+              <div className="civ-children-head">
+                <span>📦 子 Page 容器</span>
+                <span className="civ-children-count">
+                  {selectedNode.doneChildCount ?? 0}/{selectedNode.childCount ?? 0}
+                </span>
+              </div>
+              {selectedNode.children && selectedNode.children.length > 0 ? (
+                <div className="civ-children-list">
+                  {selectedNode.children.map((child) => (
+                    <button
+                      key={child.id}
+                      type="button"
+                      className={`civ-child-item ${child.done ? 'is-done' : ''}`}
+                      onClick={() => revealRecordInWorkbench('/pages', child.recordId)}
+                      title={`打开子 Page「${child.title}」`}
+                    >
+                      <span className="civ-child-check">{child.done ? '✅' : '○'}</span>
+                      <span className="civ-child-title">{child.title}</span>
+                      {child.statusText ? (
+                        <span className="civ-child-status">{child.statusText}</span>
+                      ) : null}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="civ-children-empty">暂无子 Page，可在下方直接新建挂载</div>
+              )}
+              <form
+                className="civ-child-form"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  void handleCreateChildPage(selectedNode)
                 }}
               >
-                📍 搬家（迁移到其他地块）
-              </button>
+                <input
+                  type="text"
+                  className="civ-child-input"
+                  placeholder="+ 新建子 Page 标题…"
+                  value={newChildTitle}
+                  disabled={Boolean(busyAction)}
+                  onChange={(e) => setNewChildTitle(e.target.value)}
+                />
+                <button
+                  type="submit"
+                  className="civ-child-add-btn"
+                  disabled={!newChildTitle.trim() || Boolean(busyAction)}
+                >
+                  {busyAction === '新建子Page' ? '…' : '+ 添加'}
+                </button>
+              </form>
+            </div>
+
+            {/* Relocate, Unpin (Keep Source Page) & Delete Node (Move Source Page to Trash) */}
+            <div className="civ-danger-row">
+              <div className="civ-danger-actions-row">
+                <button
+                  type="button"
+                  className="civ-quick-pill"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => {
+                    setRelocating({ kind: 'node', nodeId: selectedNode.id, title: selectedNode.title })
+                    setPendingPlace(null)
+                  }}
+                >
+                  📍 搬家
+                </button>
+                <button
+                  type="button"
+                  className="civ-unpin-btn"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => void handleUnpinNode(selectedNode)}
+                  title="仅从 3D 沙盘移出腾出地块，保留源 BIU Page"
+                >
+                  {busyAction === '移出沙盘' ? '移出中…' : '📤 移出沙盘（保留源 Page）'}
+                </button>
+              </div>
               {confirmDeleteNodeId === selectedNode.id ? (
                 <div className="civ-delete-confirm">
                   <span className="civ-delete-confirm-text">
@@ -2410,9 +2876,9 @@ export function CivPanel() {
                   className="civ-delete-btn"
                   disabled={Boolean(busyAction)}
                   onClick={() => setConfirmDeleteNodeId(selectedNode.id)}
-                  title="删除该节点并同步将源 BIU Page 移入回收站"
+                  title="删除该建筑并同步将源 BIU Page 移入回收站"
                 >
-                  🗑️ 删除节点（删除源 Page）
+                  🗑️ 删除建筑（删除源 Page）
                 </button>
               )}
             </div>
@@ -2438,7 +2904,7 @@ export function CivPanel() {
               </div>
               <div className="civ-right-pills">
                 <span className="civ-status-pill">
-                  {selectedTile ? BIOME_LABEL[selectedTile.biome] : '未开拓海域'}
+                  {selectedTile ? BIOME_LABEL[selectedTile.biome] : '蓝图空地'}
                 </span>
                 {selectedTile?.domainId && nodeById.get(selectedTile.domainId) ? (
                   <span className="civ-status-pill">
@@ -2449,7 +2915,7 @@ export function CivPanel() {
             </div>
 
             <div className="civ-empty-tile-desc">
-              落位建筑或原生 Agent 后，该坐标将自动升格为陆地地块并持久化。
+              落位建筑或原生 Agent 后，该坐标将自动开垦为夜间硅谷园区地块并持久化。
             </div>
 
             <button
@@ -2463,17 +2929,18 @@ export function CivPanel() {
             <div className="civ-empty-tile-quick">
               {(
                 [
-                  ['work_item', '#需求'],
-                  ['incident', '#缺陷'],
-                  ['domain', '#模块'],
-                  ['milestone', '#里程碑'],
-                  ['quality_gate', '#门禁'],
+                  ['domain', '#产品', '#E5BE5C'],
+                  ['incident', '#设计', '#E06D53'],
+                  ['work_item', '#开发', '#3B82F6'],
+                  ['quality_gate', '#测试', '#3BA676'],
+                  ['milestone', '#项目', '#8B5CF6'],
                 ] as const
-              ).map(([k, lbl]) => (
+              ).map(([k, lbl, col]) => (
                 <button
                   key={k}
                   type="button"
                   className="civ-quick-pill"
+                  style={{ borderColor: `${col}88` }}
                   onClick={() => openCreateModal(k, selCoord)}
                 >
                   + {lbl}
@@ -2556,12 +3023,12 @@ export function CivPanel() {
               const rosterPeople: GreatPersonSpec[] = getGreatPeopleByRole(dockRosterRole)
               return (
                 <div
+                  ref={rosterPopoverElRef}
                   className="civ-dock-popover civ-dock-roster-popover"
-                  style={dockDrag?.moved ? { opacity: 0.25, pointerEvents: 'none' } : undefined}
                 >
                   <div className="civ-dock-popover-head">
                     <span>
-                      {roleMeta.emoji} {wonderMeta.professionLabel} · {wonderMeta.wonderName}（选择伟人）
+                      {roleMeta.emoji} {wonderMeta.professionLabel} · {wonderMeta.wonderName}（选择专家）
                     </span>
                     <button type="button" className="civ-icon-btn" onClick={() => setDockRosterRole(null)}>
                       ✕
@@ -2586,19 +3053,7 @@ export function CivPanel() {
                           type="button"
                           className={`civ-dock-popover-item civ-dock-roster-item ${isActive ? 'is-active' : ''}`}
                           title={`拖拽或点击放置「${gp.name}」（${gp.propLabel}）`}
-                          onPointerDown={(e) => {
-                            if (e.button !== 0) return
-                            e.preventDefault()
-                            setDockDrag({
-                              payload,
-                              x: e.clientX,
-                              y: e.clientY,
-                              startX: e.clientX,
-                              startY: e.clientY,
-                              moved: false,
-                              coord: null,
-                            })
-                          }}
+                          onPointerDown={(e) => startDockDrag(payload, e)}
                         >
                           <div className="civ-dock-roster-top">
                             <span className="civ-dock-roster-name-wrap">
@@ -2647,19 +3102,7 @@ export function CivPanel() {
                       type="button"
                       className={`civ-dock-item ${isActive ? 'is-active' : ''}`}
                       title={`拖拽或点击放置「${wonderMeta.wonderName} · ${wonderMeta.subtitle}」（1:1 关联${wonderMeta.professionLabel}）`}
-                      onPointerDown={(e) => {
-                        if (e.button !== 0) return
-                        e.preventDefault()
-                        setDockDrag({
-                          payload,
-                          x: e.clientX,
-                          y: e.clientY,
-                          startX: e.clientX,
-                          startY: e.clientY,
-                          moved: false,
-                          coord: null,
-                        })
-                      }}
+                      onPointerDown={(e) => startDockDrag(payload, e)}
                     >
                       <span
                         className="civ-dock-prof-pill"
@@ -2687,7 +3130,7 @@ export function CivPanel() {
               <div className="civ-dock-divider" />
 
               <div className="civ-dock-group">
-                <span className="civ-dock-group-label">伟人</span>
+                <span className="civ-dock-group-label">专家</span>
                 {CIV_ROLES.map((role) => {
                   const roleMeta = CIV_UNIT_ROLE_META[role]
                   const wonderMeta = WONDER_BUILDING_META[ROLE_BUILDING_STYLE[role]]
@@ -2713,19 +3156,7 @@ export function CivPanel() {
                         type="button"
                         className={`civ-dock-item civ-dock-split-main ${isActive ? 'is-active' : ''}`}
                         title={`拖拽或点击放置「${flagship.name}」（${flagship.professionLabel} · ${flagship.tagline}）；拖到建筑上立即开工`}
-                        onPointerDown={(e) => {
-                          if (e.button !== 0) return
-                          e.preventDefault()
-                          setDockDrag({
-                            payload,
-                            x: e.clientX,
-                            y: e.clientY,
-                            startX: e.clientX,
-                            startY: e.clientY,
-                            moved: false,
-                            coord: null,
-                          })
-                        }}
+                        onPointerDown={(e) => startDockDrag(payload, e)}
                       >
                         <span
                           className="civ-dock-prof-pill"
@@ -2741,8 +3172,8 @@ export function CivPanel() {
                       <button
                         type="button"
                         className={`civ-dock-caret ${isRosterOpen ? 'is-active' : ''}`}
-                        aria-label={`展开${flagship.professionLabel}伟人图鉴`}
-                        title={`展开全部 5 位${flagship.professionLabel}伟人`}
+                        aria-label={`展开${flagship.professionLabel}专家库`}
+                        title={`展开全部 5 位${flagship.professionLabel}专家`}
                         onClick={() => {
                           setDockPopover(null)
                           setDockRosterRole((cur) => (cur === role ? null : role))
@@ -2766,73 +3197,116 @@ export function CivPanel() {
           </div>
         ) : null}
 
-        {/* Floating Ghost Pill while dragging from Dock onto 3D Hex Map */}
-        {dockDrag && dockDrag.moved ? (
+        {/* Zero-Re-Render Floating Ghost Pill (driven directly via DOM ref on pointermove) */}
+        {dockDrag ? (
           <div
+            ref={dragGhostElRef}
             className="civ-drag-ghost"
             style={{
-              left: dockDrag.x,
-              top: dockDrag.y,
+              left: 0,
+              top: 0,
+              opacity: 0,
               borderColor: dockDrag.payload.accent,
+              transform: `translate3d(${dockDragPosRef.current.x}px, ${dockDragPosRef.current.y}px, 0) translate(-50%, -135%)`,
             }}
           >
             <span>{dockDrag.payload.emoji}</span>
             <span>{dockDrag.payload.label}</span>
-            {dockDrag.coord ? (
-              <span className="civ-drag-ghost-coord">
-                ({dockDrag.coord.q}, {dockDrag.coord.r})
-              </span>
-            ) : null}
+            <span ref={dragGhostCoordElRef} className="civ-drag-ghost-coord" />
           </div>
         ) : null}
 
-        {/* Iconic Bottom-Right Circular «执行下一步» Button + Recommendation Pill */}
-        {snapshot && !isEmptyWorld ? (
-          <div className="civ-turn-dock">
-            {topTurnAction ? (
+        {/* Right-Side Compact Event Alert Bubbles (Left-click fly, Right-click dismiss) */}
+        {!webglUnavailable && eventAlerts.length > 0 && !selectedNode && !selectedUnit && !selectedHexKey ? (
+          <div className="civ-alert-stack" aria-label="实时事件提醒">
+            {eventAlerts.map((alert) => (
               <button
+                key={alert.id}
                 type="button"
-                className="civ-turn-hint"
-                onClick={() => selectAndFlyToCoord(topTurnAction.coord, topTurnAction.nodeId)}
-                title="点击定位至推荐节点"
+                className={`civ-alert-bubble is-tone-${alert.tone}`}
+                title="左键直达现场 · 右键标记已读"
+                onClick={() => {
+                  if (alert.nodeId) {
+                    selectAndFlyToNode(alert.nodeId)
+                  } else if (alert.unitId && alert.coord) {
+                    setSelectedUnitId(alert.unitId)
+                    setSelectedHexKey(hexKey(alert.coord))
+                    flyToCoord(alert.coord, 15)
+                  }
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault()
+                  setDismissedAlertIds((prev) => ({ ...prev, [alert.id]: true }))
+                }}
               >
-                <span className="civ-turn-hint-tag">
-                  推荐下一步 1/{snapshot.turnQueue.length}
+                <span className="civ-alert-ico">{alert.icon}</span>
+                <span className="civ-alert-body">
+                  <span className="civ-alert-title">{alert.title}</span>
+                  <span className="civ-alert-sub">{alert.sub}</span>
                 </span>
-                <span className="civ-turn-hint-text">{topTurnAction.reason || topTurnAction.title}</span>
               </button>
-            ) : null}
+            ))}
+          </div>
+        ) : null}
 
+        {/* Bottom-Left 3D View Filter Bar (默认视图 / 阻塞与告警 / 并发负载 / 研发链路) */}
+        {snapshot && !webglUnavailable ? (
+          <div className="civ-filter-bar" role="group" aria-label="3D 视图滤镜">
+            {VIEW_FILTER_ITEMS.map((item) => {
+              const active = viewFilter === item.id
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`civ-filter-pill ${active ? 'is-active' : ''}`}
+                  style={
+                    active
+                      ? { borderColor: item.accent, background: `${item.accent}28`, color: '#f8fafc' }
+                      : undefined
+                  }
+                  onClick={() => setViewFilter(item.id)}
+                >
+                  <span>{item.icon}</span>
+                  <span>{item.label}</span>
+                </button>
+              )
+            })}
+          </div>
+        ) : null}
+
+        {/* Bottom-Right Stage Snapshot Archive Button («📸 归档本轮快照») */}
+        {snapshot ? (
+          <div className="civ-turn-dock">
             <button
               type="button"
-              className={`civ-next-turn-btn ${busyAction === '执行下一步' ? 'is-busy' : ''}`}
+              className={`civ-snapshot-btn ${busyAction === '归档快照' ? 'is-busy' : ''}`}
               disabled={Boolean(busyAction)}
-              onClick={handleNextTurn}
-              title={topTurnAction ? `执行下一步：${topTurnAction.ctaLabel}（${topTurnAction.title}）` : '执行下一步'}
+              onClick={() => void handleArchiveSnapshot()}
+              title="冻结当前沙盘指标，自动生成一篇 #项目 阶段总结快照 Page"
             >
-              <span className="civ-next-turn-inner">
-                <svg className="civ-turn-chevrons" width="22" height="16" viewBox="0 0 24 18" aria-hidden="true">
-                  <path d="M3 2.5L11 9L3 15.5V2.5ZM13 2.5L21 9L13 15.5V2.5Z" fill="currentColor" />
-                </svg>
-                <span className="civ-next-turn-label">
-                  {busyAction === '执行下一步' ? '执行中' : '下一步'}
-                </span>
+              <span className="civ-snapshot-ico">📸</span>
+              <span className="civ-snapshot-text">
+                {busyAction === '归档快照' ? '正在归档快照…' : '归档本轮快照'}
               </span>
             </button>
           </div>
         ) : null}
 
-        {/* Subtle Bottom-Left Controls Hint */}
-        {!webglUnavailable && !isEmptyWorld ? (
-          <div className="civ-controls-hint">
-            左键拖拽旋转 · 右键拖拽平移 · 滚轮缩放 · 点空地块可直接新建 · 右键点节点直派 · 双击开源 Page · R 复位
-          </div>
-        ) : null}
-
-        {/* Clean Civ VI Toast */}
+        {/* Night Mode Toast with Optional Session / Snapshot Page Link */}
         {toast ? (
           <div className={`civ-toast is-tone-${toast.tone}`} role="status">
             <span>{toast.text}</span>
+            {toast.recordLink ? (
+              <button
+                type="button"
+                className="civ-toast-link"
+                onClick={() =>
+                  revealRecordInWorkbench(toast.recordLink!.collection, toast.recordLink!.recordId)
+                }
+              >
+                {toast.recordLink.label || '打开 Page'}
+              </button>
+            ) : null}
             {toast.sessionId ? (
               <button
                 type="button"
@@ -2842,6 +3316,244 @@ export function CivPanel() {
                 查看会话
               </button>
             ) : null}
+          </div>
+        ) : null}
+
+        {/* Global Monitor Modal/Drawer (3 Tabs: 任务与建筑总览 / Agent 运行监控 / 阶段快照趋势) */}
+        {monitorOpen && snapshot ? (
+          <div className="civ-modal-backdrop" onClick={() => setMonitorOpen(false)}>
+            <div
+              className="civ-monitor-modal"
+              role="dialog"
+              aria-label="全局研发监控面板"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="civ-monitor-head">
+                <div className="civ-monitor-title-row">
+                  <h3>📊 全局监控面板</h3>
+                  <div className="civ-monitor-tabs" role="tablist">
+                    {(
+                      [
+                        ['tasks', `任务与建筑总览 (${snapshot.graph.nodes.length})`],
+                        ['agents', `Agent 运行监控 (${snapshot.units.length})`],
+                        ['snapshots', `阶段快照趋势 (${snapshot.snapshotHistory?.length ?? 0})`],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        role="tab"
+                        aria-selected={monitorTab === id}
+                        className={`civ-monitor-tab ${monitorTab === id ? 'is-active' : ''}`}
+                        onClick={() => setMonitorTab(id)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="civ-icon-btn"
+                  onClick={() => setMonitorOpen(false)}
+                  aria-label="关闭全局监控"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="civ-monitor-body">
+                {monitorTab === 'tasks' ? (() => {
+                  const statusChoices = ['all', 'active', 'verifying', 'blocked', 'done', 'backlog'] as const
+                  const statusLabels: Record<(typeof statusChoices)[number], string> = {
+                    all: '全部',
+                    active: '进行中',
+                    verifying: '待验收',
+                    blocked: '阻塞',
+                    done: '已完成',
+                    backlog: '待开始',
+                  }
+                  const filteredNodes = snapshot.graph.nodes.filter((n) =>
+                    monitorStatusFilter === 'all' ? true : n.stage === monitorStatusFilter,
+                  )
+                  return (
+                    <div className="civ-monitor-pane">
+                      <div className="civ-monitor-filter-row">
+                        {statusChoices.map((st) => (
+                          <button
+                            key={st}
+                            type="button"
+                            className={`civ-quick-pill ${monitorStatusFilter === st ? 'is-current' : ''}`}
+                            onClick={() => setMonitorStatusFilter(st)}
+                          >
+                            {statusLabels[st]}
+                          </button>
+                        ))}
+                      </div>
+                      {filteredNodes.length === 0 ? (
+                        <div className="civ-monitor-empty">当前筛选条件下暂无沙盘建筑</div>
+                      ) : (
+                        <div className="civ-monitor-list">
+                          {filteredNodes.map((node) => {
+                            const tagColor = TAG_COLOR_BY_KIND[node.kind]
+                            const assignedUnit = snapshot.units.find((u) => u.targetNodeId === node.id)
+                            return (
+                              <button
+                                key={node.id}
+                                type="button"
+                                className="civ-monitor-row"
+                                onClick={() => {
+                                  selectAndFlyToNode(node.id)
+                                  setMonitorOpen(false)
+                                }}
+                              >
+                                <span
+                                  className="civ-monitor-badge"
+                                  style={{ borderColor: `${tagColor}aa`, background: `${tagColor}28`, color: tagColor }}
+                                >
+                                  #{KIND_LABEL[node.kind]}
+                                </span>
+                                <span className="civ-monitor-row-title">{node.title}</span>
+                                {(node.childCount ?? 0) > 0 ? (
+                                  <span className="civ-monitor-chip">
+                                    子页 {node.doneChildCount ?? 0}/{node.childCount}
+                                  </span>
+                                ) : null}
+                                {assignedUnit ? (
+                                  <span className="civ-monitor-chip is-agent">
+                                    {CIV_UNIT_ROLE_META[assignedUnit.role].emoji} {assignedUnit.title}
+                                  </span>
+                                ) : null}
+                                <span className={`civ-status-pill is-stage-${node.stage}`}>
+                                  {node.statusText || STAGE_LABEL[node.stage]}
+                                </span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })() : monitorTab === 'agents' ? (
+                  <div className="civ-monitor-pane">
+                    {snapshot.units.length === 0 ? (
+                      <div className="civ-monitor-empty">沙盘暂无在场 Agent，可从底部 Dock 拖入专家</div>
+                    ) : (
+                      <div className="civ-monitor-list">
+                        {snapshot.units.map((unit) => {
+                          const persona = resolveGreatPerson(unit.personaId, unit.role)
+                          const wonderMeta = WONDER_BUILDING_META[ROLE_BUILDING_STYLE[unit.role]]
+                          const elapsed = unit.telemetry?.startedAt
+                            ? Math.max(0, Math.floor((nowTick - unit.telemetry.startedAt) / 1000))
+                            : unit.telemetry?.elapsedSec ?? 0
+                          const target = unit.targetNodeId ? nodeById.get(unit.targetNodeId) : undefined
+                          return (
+                            <div key={unit.unitId} className="civ-monitor-agent-row">
+                              <button
+                                type="button"
+                                className="civ-monitor-agent-main"
+                                onClick={() => {
+                                  setSelectedUnitId(unit.unitId)
+                                  setSelectedHexKey(hexKey(unit.coord))
+                                  flyToCoord(unit.coord, 15)
+                                  setMonitorOpen(false)
+                                }}
+                              >
+                                <span
+                                  className="civ-monitor-badge"
+                                  style={{
+                                    borderColor: `${wonderMeta.flagColor}aa`,
+                                    background: `${wonderMeta.flagColor}28`,
+                                    color: wonderMeta.flagColor,
+                                  }}
+                                >
+                                  {persona.professionLabel}
+                                </span>
+                                <span className="civ-monitor-row-title">{unit.title}</span>
+                                <span className="civ-monitor-chip">
+                                  {unit.state === 'idle'
+                                    ? '待命中'
+                                    : `${unit.telemetry?.stepSummary || unit.telemetry?.toolName || '执行中'} · ${formatTimer(elapsed)}`}
+                                </span>
+                                {target ? (
+                                  <span className="civ-monitor-chip">→ {target.title}</span>
+                                ) : null}
+                              </button>
+                              {unit.agentId ? (
+                                <button
+                                  type="button"
+                                  className="civ-session-btn"
+                                  onClick={() => openAgentSession(unit.agentId || '')}
+                                >
+                                  💬 会话
+                                </button>
+                              ) : null}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                ) : (() => {
+                  const history = [...(snapshot.snapshotHistory ?? [])].sort((a, b) => b.at - a.at)
+                  return (
+                    <div className="civ-monitor-pane">
+                      <div className="civ-monitor-snap-top">
+                        <SnapshotTrendSparkline history={history} />
+                        <button
+                          type="button"
+                          className="civ-tool-btn is-gold"
+                          disabled={Boolean(busyAction)}
+                          onClick={() => void handleArchiveSnapshot()}
+                        >
+                          📸 立即归档快照
+                        </button>
+                      </div>
+                      {history.length === 0 ? (
+                        <div className="civ-monitor-empty">尚无阶段快照记录，点击右下角「📸 归档本轮快照」生成首份阶段总结</div>
+                      ) : (
+                        <div className="civ-monitor-list">
+                          {history.map((entry) => {
+                            const recId = entry.nodeId.includes(':')
+                              ? entry.nodeId.split(':').slice(1).join(':')
+                              : entry.nodeId
+                            return (
+                              <div key={entry.id} className="civ-monitor-agent-row">
+                                <div className="civ-monitor-snap-info">
+                                  <div className="civ-monitor-snap-title">
+                                    <span className="civ-monitor-badge" style={{ borderColor: '#8B5CF6aa', background: '#8B5CF628', color: '#c4b5fd' }}>
+                                      #项目
+                                    </span>
+                                    <span>{entry.title}</span>
+                                    <span className="civ-monitor-snap-time">{formatSnapshotTime(entry.at)}</span>
+                                  </div>
+                                  <div className="civ-monitor-snap-metrics">
+                                    <span>完工 {entry.doneNodes}/{entry.totalNodes}</span>
+                                    <span>进行中 {entry.activeNodes}</span>
+                                    <span>阻塞 {entry.blockedNodes}</span>
+                                    <span>测试通过率 {entry.gatePassRate}%</span>
+                                    <span>活跃 Agent {entry.activeAgents}</span>
+                                  </div>
+                                </div>
+                                {recId ? (
+                                  <button
+                                    type="button"
+                                    className="civ-open-page-btn"
+                                    onClick={() => revealRecordInWorkbench('/pages', recId)}
+                                  >
+                                    📄 打开
+                                  </button>
+                                ) : null}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })()}
+              </div>
+            </div>
           </div>
         ) : null}
       </main>
@@ -5133,7 +5845,7 @@ const CIV_STYLES = `
 
 .civ-drag-ghost {
   position: fixed;
-  transform: translate(-50%, -135%);
+  will-change: transform, opacity;
   z-index: 90;
   pointer-events: none;
   display: inline-flex;
@@ -5141,17 +5853,587 @@ const CIV_STYLES = `
   gap: 6px;
   padding: 6px 12px;
   border-radius: 999px;
-  border: 1.5px solid #e8c45e;
-  background: rgba(13, 24, 42, 0.92);
-  color: #f7ebd0;
+  border: 1.5px solid #E5BE5C;
+  background: rgba(13, 21, 36, 0.94);
+  color: #f8fafc;
   font-size: 12px;
   font-weight: 500;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
 }
 
 .civ-drag-ghost-coord {
   font-size: 10.5px;
-  color: #7ee3b0;
+  color: #3BA676;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* ─── Cohesive Night Mode Dark Surfaces (#0B111C / #0D1524 / #131E31) + 5 Tag Accents ─── */
+.civ-root {
+  background: #0B111C;
+  color: #e2e8f0;
+}
+
+.civ-topbar {
+  background: linear-gradient(180deg, #131E31 0%, #0D1524 100%);
+  border-bottom: 1px solid rgba(229, 190, 92, 0.34);
+  box-shadow: 0 4px 16px rgba(3, 7, 15, 0.65);
+}
+
+.civ-card,
+.civ-dock-bar,
+.civ-dock-popover {
+  background: rgba(13, 21, 36, 0.94);
+  border-color: rgba(148, 163, 184, 0.24);
+  box-shadow: 0 14px 36px rgba(2, 6, 16, 0.65);
+}
+
+.civ-yield-pill {
+  background: rgba(19, 30, 49, 0.88);
+  border-color: rgba(148, 163, 184, 0.25);
+  color: #e2e8f0;
+}
+
+.civ-yield-pill.is-tag-product:hover { border-color: #E5BE5C; }
+.civ-yield-pill.is-tag-design:hover { border-color: #E06D53; }
+.civ-yield-pill.is-tag-dev:hover { border-color: #3B82F6; }
+.civ-yield-pill.is-tag-qa:hover { border-color: #3BA676; }
+.civ-yield-pill.is-tag-project:hover { border-color: #8B5CF6; }
+
+.civ-yield-pill.is-alert {
+  border-color: rgba(224, 109, 83, 0.85);
+  background: rgba(224, 109, 83, 0.16);
+  color: #fecaca;
+}
+
+.civ-yield-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+}
+
+/* Bottom-Left 3D View Filter Bar */
+.civ-filter-bar {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  z-index: 16;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 6px;
+  border-radius: 11px;
+  background: rgba(13, 21, 36, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 10px 28px rgba(2, 6, 16, 0.55);
+}
+
+.civ-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: rgba(19, 30, 49, 0.72);
+  color: #cbd5e1;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.civ-filter-pill:hover {
+  border-color: rgba(229, 190, 92, 0.45);
+  color: #f8fafc;
+}
+
+/* Right-Side Event Alert Bubbles */
+.civ-alert-stack {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: 248px;
+  pointer-events: none;
+}
+
+.civ-alert-bubble {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  background: rgba(13, 21, 36, 0.92);
+  backdrop-filter: blur(10px);
+  color: #f1f5f9;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 8px 22px rgba(2, 6, 16, 0.52);
+  transition: transform 0.14s ease, border-color 0.14s ease;
+}
+
+.civ-alert-bubble:hover {
+  transform: translateX(-2px);
+}
+
+.civ-alert-bubble.is-tone-bad {
+  border-color: rgba(224, 109, 83, 0.72);
+  background: linear-gradient(90deg, rgba(224, 109, 83, 0.2), rgba(13, 21, 36, 0.94));
+}
+
+.civ-alert-bubble.is-tone-good {
+  border-color: rgba(59, 166, 118, 0.68);
+  background: linear-gradient(90deg, rgba(59, 166, 118, 0.18), rgba(13, 21, 36, 0.94));
+}
+
+.civ-alert-bubble.is-tone-info {
+  border-color: rgba(59, 130, 246, 0.6);
+  background: linear-gradient(90deg, rgba(59, 130, 246, 0.16), rgba(13, 21, 36, 0.94));
+}
+
+.civ-alert-ico {
+  font-size: 14px;
+  flex: 0 0 auto;
+}
+
+.civ-alert-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.civ-alert-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.civ-alert-sub {
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+/* Bottom-Right Stage Snapshot Archive Button */
+.civ-snapshot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(139, 92, 246, 0.78);
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.34), rgba(19, 30, 49, 0.96));
+  color: #f8fafc;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 10px 28px rgba(2, 6, 16, 0.62), 0 0 16px rgba(139, 92, 246, 0.25);
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.civ-snapshot-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: #E5BE5C;
+  box-shadow: 0 12px 30px rgba(2, 6, 16, 0.72), 0 0 20px rgba(229, 190, 92, 0.32);
+}
+
+.civ-snapshot-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.civ-snapshot-ico {
+  font-size: 15px;
+}
+
+/* Right Inspector: Child Pages Container & Unpin Button */
+.civ-children-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: rgba(19, 30, 49, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.civ-children-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #e2e8f0;
+}
+
+.civ-children-count {
+  font-size: 11px;
+  color: #E5BE5C;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.civ-children-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 132px;
+  overflow-y: auto;
+}
+
+.civ-child-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(13, 21, 36, 0.72);
+  color: #e2e8f0;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.civ-child-item:hover {
+  border-color: rgba(59, 130, 246, 0.55);
+  background: rgba(30, 48, 78, 0.72);
+}
+
+.civ-child-item.is-done .civ-child-title {
+  color: #94a3b8;
+  text-decoration: line-through;
+}
+
+.civ-child-check {
+  flex: 0 0 auto;
+  font-size: 11px;
+}
+
+.civ-child-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.civ-child-status {
+  flex: 0 0 auto;
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.civ-children-empty {
+  font-size: 11px;
+  color: #64748b;
+  padding: 2px 0;
+}
+
+.civ-child-form {
+  display: flex;
+  gap: 6px;
+}
+
+.civ-child-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: #0B111C;
+  color: #f8fafc;
+  font-size: 11.5px;
+  outline: none;
+}
+
+.civ-child-input:focus {
+  border-color: #3B82F6;
+}
+
+.civ-child-add-btn {
+  flex: 0 0 auto;
+  padding: 5px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(59, 130, 246, 0.65);
+  background: rgba(59, 130, 246, 0.24);
+  color: #dbeafe;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.civ-child-add-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.civ-danger-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.civ-unpin-btn {
+  flex: 1 1 auto;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(229, 190, 92, 0.45);
+  background: rgba(229, 190, 92, 0.12);
+  color: #fde68a;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.civ-unpin-btn:hover:not(:disabled) {
+  background: rgba(229, 190, 92, 0.22);
+  border-color: #E5BE5C;
+}
+
+/* Global Monitor Modal (3 Tabs) */
+.civ-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(5, 9, 18, 0.68);
+  backdrop-filter: blur(4px);
+  padding: 20px;
+}
+
+.civ-monitor-modal {
+  width: min(760px, 94vw);
+  max-height: min(600px, 84vh);
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  border: 1px solid rgba(229, 190, 92, 0.42);
+  background: #0D1524;
+  color: #f1f5f9;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
+  overflow: hidden;
+}
+
+.civ-monitor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  background: #131E31;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.civ-monitor-title-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.civ-monitor-title-row h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #E5BE5C;
+}
+
+.civ-monitor-tabs {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.civ-monitor-tab {
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(13, 21, 36, 0.8);
+  color: #cbd5e1;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.civ-monitor-tab.is-active {
+  border-color: #3B82F6;
+  background: rgba(59, 130, 246, 0.24);
+  color: #f8fafc;
+  font-weight: 600;
+}
+
+.civ-monitor-body {
+  padding: 14px 16px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+}
+
+.civ-monitor-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.civ-monitor-filter-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.civ-monitor-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.civ-monitor-row,
+.civ-monitor-agent-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(19, 30, 49, 0.72);
+  color: #f1f5f9;
+  font-size: 12px;
+  text-align: left;
+}
+
+.civ-monitor-row {
+  cursor: pointer;
+}
+
+.civ-monitor-row:hover,
+.civ-monitor-agent-row:hover {
+  border-color: rgba(229, 190, 92, 0.45);
+  background: rgba(26, 40, 66, 0.86);
+}
+
+.civ-monitor-agent-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  padding: 0;
+}
+
+.civ-monitor-badge {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.civ-monitor-row-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.civ-monitor-chip {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(11, 17, 28, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: #cbd5e1;
+  font-size: 11px;
+}
+
+.civ-monitor-chip.is-agent {
+  border-color: rgba(59, 130, 246, 0.4);
+  color: #93c5fd;
+}
+
+.civ-monitor-empty {
+  padding: 28px 12px;
+  text-align: center;
+  color: #64748b;
+  font-size: 12.5px;
+}
+
+.civ-monitor-snap-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.civ-monitor-spark-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(19, 30, 49, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.civ-monitor-spark-legend {
+  display: flex;
+  gap: 12px;
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+.civ-monitor-spark-legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+.civ-monitor-snap-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.civ-monitor-snap-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.civ-monitor-snap-time {
+  font-size: 11px;
+  color: #94a3b8;
+  font-weight: 400;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.civ-monitor-snap-metrics {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: #94a3b8;
 }
 `

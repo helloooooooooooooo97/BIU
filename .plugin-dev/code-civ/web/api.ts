@@ -1,15 +1,19 @@
 /** 《文明：代码》前端 API 客户端与 BIU 原生工作台分屏联动工具。 */
 import type {
   CivAgentSummary,
+  CivArchiveSnapshotRequest,
   CivAttachPageRequest,
   CivConfig,
+  CivCreateChildPageRequest,
   CivCreateNodeRequest,
   CivCreateUnitRequest,
   CivDeleteUnitRequest,
   CivDispatchRequest,
   CivMoveUnitRequest,
   CivPickablePage,
+  CivSnapshotEntry,
   CivTurnAction,
+  CivUnpinNodeRequest,
   CivUpdateNodeRequest,
   CivWorldSnapshot,
   HexCoord,
@@ -116,6 +120,46 @@ export async function attachCivPage(
     body: JSON.stringify(payload),
   })
   return readJson<{ ok?: boolean; nodeId?: string; title?: string; state?: CivWorldSnapshot }>(res)
+}
+
+export async function createCivChildPage(
+  payload: CivCreateChildPageRequest,
+): Promise<{ ok?: boolean; id?: string; recordId?: string; title?: string; state?: CivWorldSnapshot }> {
+  const res = await fetch('/api/code-civ/nodes/child', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return readJson<{ ok?: boolean; id?: string; recordId?: string; title?: string; state?: CivWorldSnapshot }>(res)
+}
+
+export async function unpinCivNode(
+  payload: CivUnpinNodeRequest | string,
+): Promise<{ ok?: boolean; nodeId?: string; state?: CivWorldSnapshot }> {
+  const body: CivUnpinNodeRequest = typeof payload === 'string' ? { nodeId: payload } : payload
+  const res = await fetch('/api/code-civ/nodes/unpin', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  return readJson<{ ok?: boolean; nodeId?: string; state?: CivWorldSnapshot }>(res)
+}
+
+export async function archiveCivSnapshot(
+  payload?: CivArchiveSnapshotRequest,
+): Promise<{ ok?: boolean; nodeId?: string; title?: string; entry?: CivSnapshotEntry; state?: CivWorldSnapshot }> {
+  const res = await fetch('/api/code-civ/snapshot', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload ?? {}),
+  })
+  return readJson<{
+    ok?: boolean
+    nodeId?: string
+    title?: string
+    entry?: CivSnapshotEntry
+    state?: CivWorldSnapshot
+  }>(res)
 }
 
 export async function createCivUnit(

@@ -1,11 +1,11 @@
 /**
- * 《文明：代码》硅谷湾区建筑微缩沙盘（Architectural Maquette）3D 场景构建器
+ * 《文明：代码》低眩光夜间硅谷湾区微缩沙盘（Nighttime Architectural Maquette）3D 场景构建器
  *
- * - buildCivStaticScene: 硅谷蓝图未开拓地块、加州晴朗校园草坪与浅砂岩广场、东/南旧金山湾碧水与金色沙滩、
- *   西/北圣克鲁兹金色丘陵与红杉棕榈林、远景朱红金门大桥、帆船与太阳能板阵列、
- *   双色城区边界线（y=0.032 / 0.044，仅外边界）、现代广场花坛护栏（GPU STATIC_DRAW 一次上传）
- * - buildCivDynamicScene: 5 大职业微缩奇观建筑、蛮族缺陷营地与红色虚线阻塞箭头、
- *   门禁瞭望塔、奇观脚手架与金色贡献弧线、选中/悬停金框、25 位科技伟人棋子与显式 5 职业标签
+ * - buildCivStaticScene: 午夜暗蓝硅谷蓝图未开拓地块、夜色深松绿校园草坪与深炭岩广场、东/南午夜旧金山湾与微光帆船、
+ *   西/北夜色圣克鲁兹丘陵与暗红杉棕榈林、带暖琥珀航标灯与桥面路灯的夜间金门大桥、月光太阳能板阵列、
+ *   双色城区边界线（y=0.032 / 0.044，仅外边界）、现代夜色广场花坛护栏（GPU STATIC_DRAW 一次上传）
+ * - buildCivDynamicScene: 5 大职业微缩奇观建筑（含容器进度发光映射）、缺陷营地与阻塞箭头、
+ *   3D 视图滤镜（default / alerts / load / pipeline）、选中/悬停/拖拽光框、25 位科技专家棋子
  */
 
 import {
@@ -42,6 +42,8 @@ export type SceneLabel = {
   busy?: boolean
   priority: 'high' | 'normal' | 'low'
 }
+
+export type CivViewFilter = 'default' | 'alerts' | 'load' | 'pipeline'
 
 export type BuildCivSceneResult = {
   labels: SceneLabel[]
@@ -127,7 +129,7 @@ function addHexHighlightRing(
   }
 }
 
-/** Sleek modern architectural plaza planter bench & brushed-metal railing (replaces medieval crenellated wall) */
+/** Sleek modern nighttime architectural plaza planter bench & brushed-metal railing */
 function addModernPlazaPlanterEdge(batch: HexBatch, wx: number, wz: number, dirIdx: number): void {
   const dirAng = -(dirIdx * Math.PI) / 3
   const nx = Math.cos(dirAng)
@@ -139,32 +141,32 @@ function addModernPlazaPlanterEdge(batch: HexBatch, wx: number, wz: number, dirI
   const cz = wz + nz * dist
   const ry = angleXZ(tx, tz)
 
-  // Clean light-gray architectural concrete planter base & crisp white coping trim
-  batch.box(cx, 0.0, cz, HEX_RADIUS * 0.78, 0.16, 0.18, '#DDE3E8', { ry })
-  batch.box(cx, 0.16, cz, HEX_RADIUS * 0.80, 0.035, 0.21, '#F4F7FA', { ry })
+  // Charcoal-slate architectural concrete planter base & crisp subtle slate-white coping trim
+  batch.box(cx, 0.0, cz, HEX_RADIUS * 0.78, 0.16, 0.18, '#333D4D', { ry })
+  batch.box(cx, 0.16, cz, HEX_RADIUS * 0.80, 0.035, 0.21, '#7B8CA0', { ry })
   // Brushed aluminum/glass architectural safety railing along outer lip
-  batch.box(cx + nx * 0.06, 0.26, cz + nz * 0.06, HEX_RADIUS * 0.74, 0.03, 0.03, '#9FB4C7', {
+  batch.box(cx + nx * 0.06, 0.26, cz + nz * 0.06, HEX_RADIUS * 0.74, 0.03, 0.03, '#64748B', {
     ry,
-    shade: 0.35,
+    shade: 0.38,
   })
-  // 3 manicured California campus boxwood shrubs tucked cleanly inside the planter
+  // 3 manicured nighttime deep-pine campus boxwood shrubs tucked cleanly inside the planter
   for (const offset of [-0.46, 0.0, 0.46]) {
-    batch.box(cx + tx * offset, 0.19, cz + tz * offset, 0.28, 0.11, 0.11, offset === 0 ? '#5F8E4E' : '#4D7A42', {
+    batch.box(cx + tx * offset, 0.19, cz + tz * offset, 0.28, 0.11, 0.11, offset === 0 ? '#2E563B' : '#244730', {
       ry,
     })
   }
 }
 
-// ─── Silicon Valley Biome & Scenic Props (Static) ──────────────────────────────
+// ─── Nighttime Silicon Valley Biome & Scenic Props (Static) ────────────────────
 
 function addPineTree(batch: HexBatch, x: number, z: number, scale: number, tint: string): void {
-  batch.cyl(x, 0.0, z, 0.06 * scale, 0.24 * scale, '#7A4B34')
+  batch.cyl(x, 0.0, z, 0.06 * scale, 0.24 * scale, '#4A3326')
   batch.cone(x, 0.20 * scale, z, 0.26 * scale, 0.68 * scale, tint, { ry: scale * 2.1 })
 }
 
 function addPalmTree(batch: HexBatch, x: number, y: number, z: number, scale = 1.0, tiltYaw = 0): void {
   const trunkH = 0.78 * scale
-  batch.cyl(x, y, z, 0.042 * scale, trunkH, '#B89872', { ry: tiltYaw, rx: 0.07 })
+  batch.cyl(x, y, z, 0.042 * scale, trunkH, '#5C4D3C', { ry: tiltYaw, rx: 0.07 })
   const topY = y + trunkH - 0.04 * scale
   const topX = x + Math.sin(tiltYaw) * 0.05 * scale
   const topZ = z + Math.cos(tiltYaw) * 0.05 * scale
@@ -172,7 +174,7 @@ function addPalmTree(batch: HexBatch, x: number, y: number, z: number, scale = 1
     const a = tiltYaw + (i * Math.PI) / 2 + 0.35
     const fx = topX + Math.cos(a) * 0.19 * scale
     const fz = topZ + Math.sin(a) * 0.19 * scale
-    batch.box(fx, topY, fz, 0.36 * scale, 0.04 * scale, 0.11 * scale, i % 2 === 0 ? '#5F8E4E' : '#4D7A42', {
+    batch.box(fx, topY, fz, 0.36 * scale, 0.04 * scale, 0.11 * scale, i % 2 === 0 ? '#244530' : '#1D3A28', {
       ry: angleXZ(Math.cos(a), Math.sin(a)),
       rz: -0.26,
     })
@@ -180,9 +182,9 @@ function addPalmTree(batch: HexBatch, x: number, y: number, z: number, scale = 1
 }
 
 function addForestGrove(batch: HexBatch, wx: number, wz: number, h: number, hasNode: boolean): void {
-  const greens = ['#4D7A42', '#5F8E4E', '#548548'] as const
+  const greens = ['#1F3B2B', '#274833', '#22402E'] as const
   if (hasNode) {
-    // Tuck 2 compact redwoods behind the landmark so silhouette stays clean
+    // Tuck 2 compact dark redwoods behind the landmark so silhouette stays clean
     const offsets: Array<[number, number, number]> = [
       [-0.86, -0.78, 0.82],
       [0.84, -0.82, 0.78],
@@ -209,49 +211,53 @@ function addForestGrove(batch: HexBatch, wx: number, wz: number, h: number, hasN
 
 function addSantaCruzHills(batch: HexBatch, wx: number, wz: number, h: number, hasNode: boolean): void {
   if (hasNode) {
-    // Subtle raised warm California sandstone terrace beneath landmark
-    batch.hex(wx, 0.0, wz, 1.24, 0.055, '#E6DFD2')
+    // Subtle raised dark charcoal-slate terrace beneath landmark
+    batch.hex(wx, 0.0, wz, 1.24, 0.055, '#333C4B')
     return
   }
-  // Iconic California golden low-poly rolling hills
-  batch.cone(wx - 0.08, 0.0, wz - 0.04, 1.26, 0.56, '#DFC06A', { ry: h * Math.PI })
-  batch.cone(wx + 0.48, 0.0, wz + 0.34, 0.68, 0.34, '#D2B059', { ry: h * Math.PI + 0.6 })
+  // Nighttime Santa Cruz Mountains dark rolling low-poly hills
+  batch.cone(wx - 0.08, 0.0, wz - 0.04, 1.26, 0.56, '#2E352B', { ry: h * Math.PI })
+  batch.cone(wx + 0.48, 0.0, wz + 0.34, 0.68, 0.34, '#383D2E', { ry: h * Math.PI + 0.6 })
 }
 
 function addVolcanicCrags(batch: HexBatch, wx: number, wz: number, h: number, hasNode: boolean): void {
   if (hasNode) return
-  batch.cone(wx - 0.25, 0.0, wz - 0.12, 0.58, 0.56, '#504741', { ry: h * 2.5 })
-  batch.cone(wx + 0.44, 0.0, wz + 0.28, 0.42, 0.38, '#62564E', { ry: h * 4.1 })
+  batch.cone(wx - 0.25, 0.0, wz - 0.12, 0.58, 0.56, '#36302E', { ry: h * 2.5 })
+  batch.cone(wx + 0.44, 0.0, wz + 0.28, 0.42, 0.38, '#463E3A', { ry: h * 4.1 })
 }
 
 function addBaySailboat(batch: HexBatch, x: number, y: number, z: number, yaw: number): void {
   const cos = Math.cos(yaw)
   const sin = Math.sin(yaw)
-  // Crisp white yacht hull + subtle navy waterline trim
-  batch.box(x, y, z, 0.52, 0.10, 0.18, '#F8FAFC', { ry: yaw })
-  batch.box(x, y - 0.02, z, 0.54, 0.04, 0.19, '#2C5278', { ry: yaw })
-  // Mast + crisp triangular white sail
-  batch.cyl(x + cos * 0.03, y + 0.10, z - sin * 0.03, 0.016, 0.52, '#DCE4EC')
-  batch.cone(x + cos * 0.06, y + 0.14, z - sin * 0.06, 0.15, 0.46, '#FFFFFF', {
+  // Moonlit sailboat hull + deep navy waterline trim
+  batch.box(x, y, z, 0.52, 0.10, 0.18, '#CBD5E1', { ry: yaw })
+  batch.box(x, y - 0.02, z, 0.54, 0.04, 0.19, '#1B3654', { ry: yaw })
+  // Mast + soft moonlit triangular sail
+  batch.cyl(x + cos * 0.03, y + 0.10, z - sin * 0.03, 0.016, 0.52, '#94A3B8')
+  batch.cone(x + cos * 0.06, y + 0.14, z - sin * 0.06, 0.15, 0.46, '#DCE6F2', {
     ry: yaw,
-    emissive: 0.06,
+    emissive: 0.14,
+  })
+  // Warm glowing cabin/mast navigation lantern twinkling on the midnight bay
+  batch.sphere(x - cos * 0.14, y + 0.12, z + sin * 0.14, 0.045, '#FFD27A', {
+    emissive: 0.72,
   })
 }
 
 function addSolarPanelArray(batch: HexBatch, x: number, y: number, z: number, yaw: number): void {
   const cos = Math.cos(yaw)
   const sin = Math.sin(yaw)
-  // 2 brushed-aluminum support stanchions
-  batch.cyl(x - cos * 0.32, y, z + sin * 0.32, 0.032, 0.24, '#94A3B8', { shade: 0.35 })
-  batch.cyl(x + cos * 0.32, y, z - sin * 0.32, 0.032, 0.24, '#94A3B8', { shade: 0.35 })
-  // Sleek tilted blue-gray photovoltaic panel with metallic sheen
-  batch.box(x, y + 0.22, z, 0.96, 0.045, 0.54, '#3B526B', { ry: yaw, rx: 0.36, shade: 0.35 })
-  batch.box(x, y + 0.20, z, 1.00, 0.025, 0.58, '#CBD5E1', { ry: yaw, rx: 0.36, shade: 0.35 })
+  // 2 dark brushed-aluminum support stanchions
+  batch.cyl(x - cos * 0.32, y, z + sin * 0.32, 0.032, 0.24, '#475569', { shade: 0.38 })
+  batch.cyl(x + cos * 0.32, y, z - sin * 0.32, 0.032, 0.24, '#475569', { shade: 0.38 })
+  // Tilted dark photovoltaic panel with subtle moonlight specular (shade: 0.38)
+  batch.box(x, y + 0.22, z, 0.96, 0.045, 0.54, '#182A3F', { ry: yaw, rx: 0.36, shade: 0.38 })
+  batch.box(x, y + 0.20, z, 1.00, 0.025, 0.58, '#64748B', { ry: yaw, rx: 0.36, shade: 0.38 })
 }
 
 /**
- * Sleek low-poly vermilion Golden Gate Bridge spanning the distant East/South San Francisco Bay horizon.
- * Positioned safely outside the active playfield (~26 primitives total).
+ * Nighttime low-poly vermilion Golden Gate Bridge spanning the distant East/South San Francisco Bay horizon.
+ * Features warm glowing amber aviation beacons atop both towers and tiny warm deck streetlights along the span.
  */
 function addGoldenGateBridge(batch: HexBatch, cx: number, cz: number, yaw: number): void {
   const cos = Math.cos(yaw)
@@ -267,26 +273,37 @@ function addGoldenGateBridge(batch: HexBatch, cx: number, cz: number, yaw: numbe
   const spanHalf = 7.4
   const towerOffset = 3.2
   const towerH = 3.15
-  const vermilion = '#C8442F'
-  const vermilionDark = '#B43925'
+  const vermilion = '#A83828'
+  const vermilionDark = '#8E2D1F'
 
-  // Long clean vermilion bridge deck girder + light-gray roadway surface
+  // Long vermilion bridge deck girder + dark night roadway surface
   const deckPos = toW(0, deckY, 0)
   batch.box(deckPos[0], deckPos[1], deckPos[2], spanHalf * 2, 0.16, 0.76, vermilion, { ry: yaw })
   const roadPos = toW(0, deckY + 0.15, 0)
-  batch.box(roadPos[0], roadPos[1], roadPos[2], spanHalf * 2, 0.04, 0.56, '#CBD5E1', { ry: yaw })
+  batch.box(roadPos[0], roadPos[1], roadPos[2], spanHalf * 2, 0.04, 0.56, '#2B3442', { ry: yaw })
 
-  // Twin art-deco towers (North & South towers)
+  // Tiny warm golden-amber deck streetlights glowing along the span
+  for (let i = -3; i <= 3; i++) {
+    const lamp = toW(i * 2.05, deckY + 0.24, 0)
+    batch.box(lamp[0], lamp[1], lamp[2], 0.14, 0.09, 0.14, '#FFD27A', {
+      ry: yaw,
+      emissive: 0.78,
+    })
+  }
+
+  // Twin art-deco towers (North & South towers) + glowing warm amber aviation beacons
   for (const side of [-1, 1] as const) {
     const tx = side * towerOffset
     // Concrete bay pier footing
     const pier = toW(tx, -0.26, 0)
-    batch.box(pier[0], pier[1], pier[2], 0.56, 0.44, 1.18, '#D5DBE0', { ry: yaw })
+    batch.box(pier[0], pier[1], pier[2], 0.56, 0.44, 1.18, '#465160', { ry: yaw })
 
-    // Left & right vertical art-deco tower legs
+    // Left & right vertical art-deco tower legs + glowing warm amber aviation beacons at tops
     for (const legZ of [-0.36, 0.36] as const) {
       const leg = toW(tx, 0.16, legZ)
       batch.box(leg[0], leg[1], leg[2], 0.22, towerH, 0.20, vermilion, { ry: yaw })
+      const beacon = toW(tx, 0.16 + towerH + 0.04, legZ)
+      batch.sphere(beacon[0], beacon[1], beacon[2], 0.095, '#FFB347', { emissive: 0.90 })
     }
 
     // 3 stepped horizontal art-deco cross-braces
@@ -304,7 +321,7 @@ function addGoldenGateBridge(batch: HexBatch, cx: number, cz: number, yaw: numbe
     const pitch = Math.atan2(y1 - y0, a1 - a0)
     for (const across of [-0.36, 0.36] as const) {
       const p = toW(midA, midY, across)
-      batch.box(p[0], p[1], p[2], len, 0.055, 0.055, '#D44F39', { ry: yaw, rz: pitch })
+      batch.box(p[0], p[1], p[2], len, 0.055, 0.055, '#B84230', { ry: yaw, rz: pitch })
     }
   }
 
@@ -327,13 +344,62 @@ function addGoldenGateBridge(batch: HexBatch, cx: number, cz: number, yaw: numbe
 
 // ─── Static Scene Builder (GPU STATIC_DRAW) ────────────────────────────────────
 
-const PLAINS_COLORS = ['#8FB35B', '#95B860', '#8AB056', '#98BB64'] as const
-const PLAZA_COLORS = ['#E6DFD2', '#EAE3D6', '#E1D9CB'] as const
-const FOREST_COLORS = ['#84A953', '#7DA34D', '#8BB059'] as const
-const HILLS_COLORS = ['#DFC06A', '#D2B059', '#E4C774'] as const
-const BLUEPRINT_COLORS = ['#DCE5EC', '#D3DFE8', '#D8E2EA'] as const
-const BAY_OCEAN_COLORS = ['#3A7CA5', '#4083AC', '#36759D'] as const
-const BAY_COAST_COLORS = ['#478BB5', '#4D91BB', '#4185AF'] as const
+const PLAINS_COLORS = ['#22382B', '#274031', '#1F3327', '#253C2E'] as const
+const PLAZA_COLORS = ['#232B38', '#27303E', '#1F2733'] as const
+const FOREST_COLORS = ['#1C3124', '#21392A', '#192C20'] as const
+const HILLS_COLORS = ['#262C25', '#2E342A', '#222822'] as const
+const BLUEPRINT_COLORS = ['#152033', '#19263B', '#172337'] as const
+const BAY_OCEAN_COLORS = ['#0C1D30', '#10263D', '#0A192A'] as const
+const BAY_COAST_COLORS = ['#10263D', '#132D47', '#0E2236'] as const
+
+type TagNightPalette = {
+  /** Subtle dark night-mode hex surface fill tinted toward the tag hue */
+  fill: string
+  /** Dark outer framing stroke */
+  borderOuter: string
+  /** Crisp luminous super-tag accent color */
+  accent: string
+}
+
+/** Resolve Night Mode hex fill + luminous 5-super-tag accent for a node/building */
+function resolveNodeTagNightPalette(node: RdNode): TagNightPalette {
+  const isAlert =
+    node.stage === 'blocked' ||
+    Boolean(node.fused) ||
+    node.gate?.passed === false ||
+    (node.kind === 'incident' && node.stage !== 'done')
+
+  const style = node.buildingStyle
+  const tid = (node.tagId || '').toLowerCase()
+
+  // #测试 (QA / tower / quality_gate)
+  if (style === 'tower' || node.kind === 'quality_gate' || tid.includes('qa') || tid.includes('gate') || tid.includes('test')) {
+    if (isAlert) {
+      return { fill: '#2E1C20', borderOuter: '#6E1E1B', accent: '#C83E35' }
+    }
+    return { fill: '#1B2E28', borderOuter: '#1C543D', accent: '#3BA676' }
+  }
+  // #产品 (Product / dome)
+  if (style === 'dome' || tid.includes('product')) {
+    return { fill: '#2B261E', borderOuter: '#6D5723', accent: '#E5BE5C' }
+  }
+  // #设计 (Design / fortress)
+  if (style === 'fortress' || tid.includes('design')) {
+    return { fill: '#2D2022', borderOuter: '#6E3226', accent: '#E06D53' }
+  }
+  // #项目 (Project / academy / milestone)
+  if (style === 'academy' || node.kind === 'milestone' || tid.includes('project') || tid.includes('milestone')) {
+    return { fill: '#241F36', borderOuter: '#472E7A', accent: '#8B5CF6' }
+  }
+  // #开发 (Dev / workshop / work_item)
+  if (style === 'workshop' || node.kind === 'work_item' || tid.includes('dev') || tid.includes('work')) {
+    return { fill: '#1A273B', borderOuter: '#1D417B', accent: '#3B82F6' }
+  }
+  if (isAlert) {
+    return { fill: '#2E1C20', borderOuter: '#6E1E1B', accent: '#C83E35' }
+  }
+  return { fill: '#232B38', borderOuter: '#334155', accent: '#E5BE5C' }
+}
 
 /** East/South half -> San Francisco Bay; West/North half -> Santa Cruz Mountains */
 function isEastSouthBay(wx: number, wz: number): boolean {
@@ -406,16 +472,16 @@ export function buildCivStaticScene(batch: HexBatch, snapshot: CivWorldSnapshot)
           shade: 0.05,
         })
       } else {
-        // West/North outer tiles -> Santa Cruz Mountains golden rolling foothills + redwoods & palms
+        // West/North outer tiles -> Nighttime Santa Cruz Mountains dark rolling foothills + redwoods & palms
         batch.hex(wx, -0.26, wz, HEX_RADIUS * 0.996, 0.26, pickPaletteColor(HILLS_COLORS, h))
         if (h < 0.55) {
-          batch.cone(wx - 0.12, 0.0, wz - 0.06, 1.18, 0.52 + h * 0.25, '#DFC06A', { ry: h * Math.PI })
-          addPineTree(batch, wx + 0.55, wz + 0.28, 0.85, '#4D7A42')
+          batch.cone(wx - 0.12, 0.0, wz - 0.06, 1.18, 0.52 + h * 0.25, '#2E352B', { ry: h * Math.PI })
+          addPineTree(batch, wx + 0.55, wz + 0.28, 0.85, '#1F3B2B')
         } else if (h < 0.82) {
-          addPineTree(batch, wx - 0.42, wz - 0.22, 0.96, '#4D7A42')
-          addPineTree(batch, wx + 0.36, wz + 0.26, 0.84, '#5F8E4E')
+          addPineTree(batch, wx - 0.42, wz - 0.22, 0.96, '#1F3B2B')
+          addPineTree(batch, wx + 0.36, wz + 0.26, 0.84, '#274833')
         } else {
-          batch.cone(wx + 0.15, 0.0, wz - 0.12, 0.95, 0.42, '#D2B059', { ry: h * 3.1 })
+          batch.cone(wx + 0.15, 0.0, wz - 0.12, 0.95, 0.42, '#383D2E', { ry: h * 3.1 })
           addPalmTree(batch, wx - 0.48, 0.0, wz + 0.32, 0.88, h * Math.PI * 2)
         }
       }
@@ -442,29 +508,26 @@ export function buildCivStaticScene(batch: HexBatch, snapshot: CivWorldSnapshot)
       }
     }
     if (touchesBayWater) {
-      // Warm golden California shoreline sand along San Francisco Bay
-      batch.hex(wx, -0.26, wz, HEX_RADIUS * 1.045, 0.21, '#E8D0A0')
+      // Muted night shoreline sand along midnight San Francisco Bay
+      batch.hex(wx, -0.26, wz, HEX_RADIUS * 1.045, 0.21, '#4F4738')
     } else if (touchesOuterEdge) {
-      // Clean modern light-gray/white architectural walkway curb along inland campus rim
-      batch.hex(wx, -0.25, wz, HEX_RADIUS * 1.032, 0.21, '#E4E8EC')
+      // Crisp modern subtle slate-white walkway trim along inland campus rim
+      batch.hex(wx, -0.25, wz, HEX_RADIUS * 1.032, 0.21, '#64748B')
     }
 
     // Playable claimed land hex top flush at y = 0.0 (zero Z-fighting with borders at 0.032/0.044)
     const tileNode = tile.nodeId ? nodeById.get(tile.nodeId) : undefined
     let landColor = pickPaletteColor(PLAINS_COLORS, h)
-    if (tile.biome === 'capital') {
-      landColor = '#E6DFD2'
+    if (tileNode) {
+      landColor = resolveNodeTagNightPalette(tileNode).fill
+    } else if (tile.biome === 'capital') {
+      landColor = '#232B38'
     } else if (tile.biome === 'hills') {
       landColor = pickPaletteColor(HILLS_COLORS, h)
     } else if (tile.biome === 'forest') {
       landColor = pickPaletteColor(FOREST_COLORS, h)
     } else if (tile.biome === 'volcanic') {
-      landColor = '#786A5D'
-    } else if (
-      tileNode &&
-      (tileNode.kind === 'domain' || tileNode.kind === 'milestone' || tileNode.kind === 'quality_gate')
-    ) {
-      landColor = pickPaletteColor(PLAZA_COLORS, h)
+      landColor = '#342E2C'
     }
 
     if (tileNode?.tileColor && TILE_COLOR_PALETTE[tileNode.tileColor]?.hex) {
@@ -491,21 +554,26 @@ export function buildCivStaticScene(batch: HexBatch, snapshot: CivWorldSnapshot)
 
     let borderOuter = ''
     let borderInner = ''
-    let mode: 'domain' | 'capital' | 'incident' | null = null
+    let borderEmissive = 0.14
+    let mode: 'tag' | 'domain' | 'capital' | 'incident' | null = null
 
-    if (tile.domainId) {
+    if (node) {
+      const tagPal = resolveNodeTagNightPalette(node)
+      borderOuter = tagPal.borderOuter
+      borderInner = tagPal.accent
+      borderEmissive = 0.34
+      mode = 'tag'
+    } else if (tile.domainId) {
       const pal = DISTRICT_PALETTE[tile.districtColor ?? 'cobalt']
       borderOuter = pal.borderOuter
       borderInner = pal.borderInner
+      borderEmissive = 0.20
       mode = 'domain'
     } else if (tile.biome === 'capital') {
-      borderOuter = '#64748B'
-      borderInner = '#F8FAFC'
+      borderOuter = '#334155'
+      borderInner = '#94A3B8'
+      borderEmissive = 0.18
       mode = 'capital'
-    } else if (node && node.kind === 'incident' && node.stage !== 'done') {
-      borderOuter = '#5E1A18'
-      borderInner = '#B94038'
-      mode = 'incident'
     }
 
     if (!mode) continue
@@ -515,7 +583,9 @@ export function buildCivStaticScene(batch: HexBatch, snapshot: CivWorldSnapshot)
       const nb = tileByKey.get(hexKey({ q: tile.coord.q + d.q, r: tile.coord.r + d.r }))
 
       let isOuterEdge = false
-      if (mode === 'domain') {
+      if (mode === 'tag') {
+        isOuterEdge = true
+      } else if (mode === 'domain') {
         isOuterEdge = !nb || nb.domainId !== tile.domainId
       } else if (mode === 'capital') {
         isOuterEdge = !nb || nb.biome !== 'capital'
@@ -525,9 +595,12 @@ export function buildCivStaticScene(batch: HexBatch, snapshot: CivWorldSnapshot)
 
       if (!isOuterEdge) continue
 
-      // Outer dark line at y=0.032, inner district saturated line at y=0.044
+      // Outer dark framing line at y=0.032, inner luminous super-tag / district border inlay at y=0.044
       addEdgeBar(batch, wx, wz, dirIdx, 0.055, 0.032, HEX_RADIUS * 1.00, 0.018, 0.068, borderOuter)
-      addEdgeBar(batch, wx, wz, dirIdx, 0.132, 0.044, HEX_RADIUS * 0.91, 0.018, 0.078, borderInner)
+      addEdgeBar(batch, wx, wz, dirIdx, 0.132, 0.044, HEX_RADIUS * 0.91, 0.018, 0.078, borderInner, {
+        shade: 0.35,
+        emissive: borderEmissive,
+      })
     }
 
     // 3. Sleek modern architectural plaza planters & railings along outer edges of quality_gate tiles
@@ -957,13 +1030,15 @@ function addCustomBuildingLandmark(
 ): number {
   const isAlert =
     (node.kind === 'incident' && node.stage !== 'done') ||
-    (node.kind === 'quality_gate' && node.gate?.passed === false) ||
+    node.gate?.passed === false ||
     node.stage === 'blocked'
+  const progress = Math.max(0, Math.min(1, node.stage === 'done' ? 1 : (node.progress ?? 0)))
+  const isComplete = node.stage === 'done' || progress >= 0.99
   // Lv.1 (backlog) -> Lv.2 (active/verifying) -> Lv.3 (done or progress >= 0.85)
   const level =
-    node.stage === 'done' || node.progress >= 0.85
+    node.stage === 'done' || progress >= 0.85
       ? 3
-      : node.stage === 'active' || node.stage === 'verifying' || node.progress >= 0.25
+      : node.stage === 'active' || node.stage === 'verifying' || progress >= 0.25
         ? 2
         : 1
   let topY = 1.85
@@ -977,8 +1052,8 @@ function addCustomBuildingLandmark(
       const a = i * ((Math.PI * 2) / 3) + 0.55
       addCourtyardTree(batch, wx + Math.cos(a) * 0.86, 0.09, wz + Math.sin(a) * 0.86, 0.85)
     }
-    // 通透暖金玻璃中庭（0.4 Hz 轻柔呼吸）
-    const glowBreath = 0.20 + 0.08 * Math.sin(time * 0.4 * Math.PI * 2)
+    // 通透暖金玻璃中庭（辉光随进度 0..1 线性增强 + 0.4 Hz 轻柔呼吸）
+    const glowBreath = 0.14 + 0.24 * progress + 0.06 * Math.sin(time * 0.4 * Math.PI * 2)
     batch.cyl(wx, 0.17, wz, 0.48, level >= 2 ? 0.54 : 0.40, '#F5D98E', {
       shade: 0.3,
       emissive: glowBreath,
@@ -993,35 +1068,48 @@ function addCustomBuildingLandmark(
     // 外挑银白环形屋檐 + 内圈发光灯槽
     const roofY = level >= 2 ? 0.72 : 0.58
     batch.cyl(wx, roofY, wz, 0.82, 0.10, '#E8ECEF', { shade: 0.36 })
-    batch.cyl(wx, roofY + 0.09, wz, 0.58, 0.05, '#F5DF9B', { shade: 0.3, emissive: 0.24 })
+    batch.cyl(wx, roofY + 0.09, wz, 0.58, 0.05, '#F5DF9B', {
+      shade: 0.3,
+      emissive: 0.16 + 0.26 * progress,
+    })
     if (level >= 2) {
       batch.cyl(wx, roofY + 0.13, wz, 0.68, 0.07, '#D7DDE2', { shade: 0.38 })
     }
-    // 顶部悬浮金色八面灵感棱晶（上下漂浮 + 缓慢自转）
+    // 顶部悬浮金色八面灵感棱晶（全完工点亮满额辉光）
     const prismBob = Math.sin(time * 1.8) * 0.08
     const prismY = roofY + 0.44 + prismBob
     const prismSpin = time * 0.85
-    batch.cone(wx, prismY, wz, 0.18, 0.26, '#E5BE5C', { ry: prismSpin, shade: 0.38, emissive: 0.28 })
-    batch.cone(wx, prismY, wz, 0.18, 0.26, '#CFA340', {
+    const prismTopEmissive = isComplete ? 0.68 : 0.20 + 0.26 * progress
+    const prismBotEmissive = isComplete ? 0.54 : 0.14 + 0.22 * progress
+    batch.cone(wx, prismY, wz, 0.18, 0.26, isComplete ? '#FFE07A' : '#E5BE5C', {
+      ry: prismSpin,
+      shade: 0.38,
+      emissive: prismTopEmissive,
+    })
+    batch.cone(wx, prismY, wz, 0.18, 0.26, isComplete ? '#F2C652' : '#CFA340', {
       ry: prismSpin,
       rx: Math.PI,
       shade: 0.38,
-      emissive: 0.20,
+      emissive: prismBotEmissive,
     })
     topY = prismY + 0.36
   } else if (style === 'fortress') {
     // ── 2. 设计 · 美学圣殿（卢浮宫水晶画室） ───────────────────────────────────
     // 宽大浅灰石砌露台
     batch.box(wx, 0.0, wz, 1.66, 0.10, 1.46, '#CFCBC2')
-    // 错层叠加纯白包豪斯悬挑主楼 + 偏置副楼 + 暖白落地窗带
+    // 错层叠加纯白包豪斯悬挑主楼 + 偏置副楼 + 暖白落地窗带（亮度随进度增强）
     batch.box(wx - 0.18, 0.10, wz - 0.16, 1.06, 0.54, 0.72, '#F5F2EB')
-    batch.box(wx - 0.18, 0.26, wz + 0.21, 0.88, 0.22, 0.04, '#FFF2CC', { emissive: 0.24 })
+    batch.box(wx - 0.18, 0.26, wz + 0.21, 0.88, 0.22, 0.04, '#FFF2CC', {
+      emissive: 0.14 + 0.38 * progress,
+    })
     if (level >= 2) {
       batch.box(wx + 0.18, 0.58, wz - 0.06, 0.92, 0.38, 0.56, '#FAF8F3')
-      batch.box(wx + 0.18, 0.68, wz + 0.23, 0.74, 0.16, 0.04, '#FFF2CC', { emissive: 0.26 })
+      batch.box(wx + 0.18, 0.68, wz + 0.23, 0.74, 0.16, 0.04, '#FFF2CC', {
+        emissive: 0.18 + 0.40 * progress,
+      })
     }
-    // 庭院前广场发光斜角水晶金字塔（4 面 cone, ry=PI/4）
-    const crystalGlow = 0.24 + 0.08 * Math.sin(time * 1.6)
+    // 庭院前广场发光斜角水晶金字塔（辉光随进度增强）
+    const crystalGlow = 0.16 + 0.36 * progress + 0.06 * Math.sin(time * 1.6)
     batch.cone(wx - 0.34, 0.10, wz + 0.38, 0.34, 0.46, '#D9EEF7', {
       ry: Math.PI / 4,
       shade: 0.38,
@@ -1040,7 +1128,7 @@ function addCustomBuildingLandmark(
       batch.box(bx, 0.76 + (i - 1) * 0.06, bz, 0.20, 0.09, 0.05, primaries[i], {
         ry: -a,
         shade: 0.3,
-        emissive: 0.12,
+        emissive: 0.16 + 0.16 * progress,
       })
     }
     topY = level >= 2 ? 1.38 : 1.12
@@ -1051,13 +1139,27 @@ function addCustomBuildingLandmark(
     batch.box(wx - 0.14, 0.10, wz + 0.06, 1.06, 0.62, 0.84, '#B35C44')
     batch.gable(wx - 0.14, 0.72, wz + 0.06, 1.14, 0.38, 0.92, '#454C56', { shade: 0.2 })
     // 暖光厂房窗格
-    batch.box(wx - 0.14, 0.34, wz + 0.49, 0.72, 0.18, 0.04, '#F5CE7A', { emissive: 0.28 })
-    // 侧墙深岩灰散热机柜阵列 + 6 颗交替微亮青绿/琥珀状态指示灯
+    batch.box(wx - 0.14, 0.34, wz + 0.49, 0.72, 0.18, 0.04, '#F5CE7A', {
+      emissive: 0.24 + 0.26 * progress,
+    })
+    // 侧墙深岩灰散热机柜阵列 + 6 颗状态灯按 Math.round(progress * 6) 逐颗亮绿
     batch.box(wx + 0.50, 0.10, wz + 0.14, 0.38, 0.66, 0.68, '#3B424C', { shade: 0.25 })
+    const litGreenCount = Math.round(progress * 6)
+    const isWorking = Boolean(node.busy) || node.stage === 'active'
     for (let i = 0; i < 6; i++) {
       const col = i % 2
       const row = Math.floor(i / 2)
-      const blink = Math.sin(time * 3.8 + i * 1.15) > -0.15
+      const isLitGreen = i < litGreenCount
+      const isActiveSlot = !isLitGreen && isWorking && i === litGreenCount
+      const blink = Math.sin(time * 4.2 + i * 1.15) > -0.15
+      const ledColor = isLitGreen ? '#42D392' : isActiveSlot ? '#F2B84B' : '#334155'
+      const ledEmissive = isLitGreen
+        ? 0.58 + 0.10 * Math.sin(time * 3.0 + i)
+        : isActiveSlot
+          ? blink
+            ? 0.48
+            : 0.12
+          : 0.05
       batch.box(
         wx + 0.70,
         0.22 + row * 0.17,
@@ -1065,14 +1167,15 @@ function addCustomBuildingLandmark(
         0.04,
         0.065,
         0.10,
-        i % 3 === 0 ? '#F2B84B' : '#42D392',
-        { emissive: blink ? 0.44 : 0.08 },
+        ledColor,
+        { emissive: ledEmissive },
       )
     }
-    // 屋顶双咬合黄铜旋转齿轮（反向旋转）
+    // 屋顶双咬合黄铜旋转齿轮（施工时加速反向旋转）
     if (level >= 2) {
-      addRotatingGear(batch, wx - 0.34, 0.94, wz - 0.10, 0.24, time * 1.35, '#D8AE4E')
-      addRotatingGear(batch, wx + 0.02, 0.94, wz + 0.08, 0.17, -time * 1.9 + 0.3, '#C79B3E')
+      const gearMul = isWorking ? 1.8 : 1.0
+      addRotatingGear(batch, wx - 0.34, 0.94, wz - 0.10, 0.24, time * 1.35 * gearMul, '#D8AE4E')
+      addRotatingGear(batch, wx + 0.02, 0.94, wz + 0.08, 0.17, -time * 1.9 * gearMul + 0.3, '#C79B3E')
     }
     // 高耸砖砌烟囱 + 3 颗缓慢上升消散白蒸汽球
     const chX = wx + 0.46
@@ -1083,7 +1186,7 @@ function addCustomBuildingLandmark(
       const life = (time * 0.48 + i / 3) % 1
       const r = Math.sin(life * Math.PI) * 0.115
       if (r > 0.02) {
-        batch.sphere(chX + Math.sin(life * 3 + i) * 0.08, 1.56 + life * 0.65, chZ - life * 0.10, r, '#F2EFE8')
+        batch.sphere(chX + Math.sin(life * 3 + i) * 0.08, 1.56 + life * 0.65, chZ - life * 0.10, r, '#CBD5E1')
       }
     }
     topY = 1.92
@@ -1093,12 +1196,19 @@ function addCustomBuildingLandmark(
     batch.cyl(wx, 0.16, wz, 0.52, 0.66, '#E6E0D4')
     batch.cyl(wx, 0.82, wz, 0.44, 0.64, '#2E5882', { shade: 0.25 })
     // 正面垂直三色质量状态灯柱（通过翠绿 / 待检琥珀 / 告警红闪）
-    const statusColor = isAlert ? '#C83E35' : node.stage === 'done' || node.gate?.passed === true ? '#3BA676' : '#E5BE5C'
-    const statusPulse = isAlert ? 0.28 + 0.24 * Math.abs(Math.sin(time * 5.2)) : 0.34
+    const isPassed = !isAlert && (node.gate?.passed === true || node.stage === 'done')
+    const statusColor = isAlert ? '#E0453C' : isPassed ? '#3BA676' : '#E5BE5C'
+    const statusPulse = isAlert
+      ? 0.36 + 0.42 * Math.abs(Math.sin(time * 5.2))
+      : isPassed
+        ? 0.56
+        : 0.40 + 0.08 * Math.sin(time * 2.4)
     batch.box(wx, 0.26, wz + 0.48, 0.11, 1.06, 0.08, statusColor, { emissive: statusPulse })
-    // 塔顶暖白玻璃观测舱
+    // 塔顶暖白/青金玻璃观测舱
     batch.cyl(wx, 1.46, wz, 0.54, 0.10, '#D7D1C4')
-    batch.cyl(wx, 1.56, wz, 0.36, 0.28, '#FFF0C4', { emissive: 0.30 })
+    batch.cyl(wx, 1.56, wz, 0.36, 0.28, isAlert ? '#FCA5A5' : isPassed ? '#A7F3D0' : '#FFF0C4', {
+      emissive: isAlert ? statusPulse * 0.8 : 0.44,
+    })
     batch.cyl(wx, 1.84, wz, 0.46, 0.08, '#2E5882', { shade: 0.3 })
     // 360° 匀速巡扫双臂雷达天线 + 金色发光探头
     const radarAng = time * 1.45
@@ -1112,7 +1222,9 @@ function addCustomBuildingLandmark(
       rz: 0.22,
       shade: 0.35,
     })
-    batch.sphere(wx - rdx * 0.30, 2.07, wz - rdz * 0.30, 0.055, '#E5BE5C', { emissive: 0.44 })
+    batch.sphere(wx - rdx * 0.30, 2.07, wz - rdz * 0.30, 0.055, isAlert ? '#E0453C' : '#E5BE5C', {
+      emissive: 0.58,
+    })
     topY = 2.42
   } else {
     // ── 5. 项目 · 战略指挥塔（编年史要塞） ────────────────────────────────────
@@ -1129,16 +1241,17 @@ function addCustomBuildingLandmark(
       batch.cyl(wx + cx, 0.12, wz + cz, 0.18, 0.88, '#E3DCD0')
       batch.cone(wx + cx, 1.00, wz + cz, 0.22, 0.34, '#684592', { shade: 0.2 })
     }
-    // 殿前微缩发光全息沙盘桌
+    // 殿前微缩发光全息沙盘桌（亮度随整体进度渐亮）
     batch.box(wx, 0.12, wz + 0.66, 0.46, 0.16, 0.34, '#D6CFC1')
     batch.hex(wx, 0.28, wz + 0.66, 0.16, 0.05, '#7DD3FC', {
-      emissive: 0.30 + 0.10 * Math.sin(time * 2.2),
+      emissive: 0.18 + 0.48 * progress + 0.08 * Math.sin(time * 2.2),
     })
     // 顶层钟楼露台 + 双环交错金色天体浑天仪（缓慢交错自转）
     batch.cyl(wx, 0.80, wz, 0.42, 0.28, '#EFE9DD')
     const armY = 1.38
     const a1 = time * 0.75
     const a2 = -time * 1.05
+    const armRingEmissive = 0.16 + 0.20 * progress
     for (let i = 0; i < 8; i++) {
       const ang = a1 + (i * Math.PI) / 4
       batch.box(
@@ -1149,7 +1262,7 @@ function addCustomBuildingLandmark(
         0.042,
         0.042,
         '#DFB958',
-        { ry: -ang, rz: 0.45, shade: 0.38, emissive: 0.14 },
+        { ry: -ang, rz: 0.45, shade: 0.38, emissive: armRingEmissive },
       )
       const ang2 = a2 + (i * Math.PI) / 4
       batch.box(
@@ -1160,15 +1273,18 @@ function addCustomBuildingLandmark(
         0.042,
         0.12,
         '#F0CE6E',
-        { rx: ang2, shade: 0.38, emissive: 0.14 },
+        { rx: ang2, shade: 0.38, emissive: armRingEmissive },
       )
     }
-    batch.sphere(wx, armY - 0.05, wz, 0.08, '#7DD3FC', { shade: 0.35, emissive: 0.34 })
+    batch.sphere(wx, armY - 0.05, wz, 0.08, '#7DD3FC', {
+      shade: 0.35,
+      emissive: 0.28 + 0.32 * progress,
+    })
     // 侧塔紫金迎风大旗
     batch.cyl(wx + 0.50, 1.32, wz - 0.50, 0.025, 0.46, '#8B6538')
     batch.box(wx + 0.66, 1.56, wz - 0.50, 0.32, 0.18, 0.032, '#8B5CF6', {
       ry: Math.sin(time * 3.2) * 0.14,
-      emissive: 0.16,
+      emissive: 0.24,
     })
     topY = 1.92
   }
@@ -2484,6 +2600,9 @@ function addAgentCharacter(
 
 // ─── Dynamic Scene Builder ─────────────────────────────────────────────────────
 
+/** Tracks one-shot walk start time per unit+path so moving Agents walk once and stop cleanly at destination. */
+const unitWalkTracker = new Map<string, { pathKey: string; startTime: number }>()
+
 export function buildCivDynamicScene(
   batch: HexBatch,
   snapshot: CivWorldSnapshot,
@@ -2495,11 +2614,13 @@ export function buildCivDynamicScene(
     dispatchPreviewPath?: HexCoord[]
     celebrations?: ReadonlyMap<string, number>
     showRelations: boolean
+    viewFilter?: CivViewFilter
     time: number
   },
 ): BuildCivSceneResult {
   batch.clear()
 
+  const viewFilter: CivViewFilter = opts.viewFilter ?? 'default'
   const tileByKey = new Map<string, CivHexTile>()
   const tileByNodeId = new Map<string, CivHexTile>()
   const nodeById = new Map<string, RdNode>()
@@ -2510,10 +2631,13 @@ export function buildCivDynamicScene(
   const activeUnitNodeRole = new Map<string, CivUnitRole>()
   const activeUnitTileRole = new Map<string, CivUnitRole>()
   const renovatingTileKeys = new Set<string>()
+  const loadHighlightKeys = new Set<string>()
   for (const unit of snapshot.units) {
     if (unit.state === 'working' || unit.state === 'moving') {
+      const uKey = hexKey(unit.coord)
       if (unit.targetNodeId) activeUnitNodeRole.set(unit.targetNodeId, unit.role)
-      activeUnitTileRole.set(hexKey(unit.coord), unit.role)
+      activeUnitTileRole.set(uKey, unit.role)
+      loadHighlightKeys.add(uKey)
     }
   }
 
@@ -2591,6 +2715,23 @@ export function buildCivDynamicScene(
       topY = Math.max(topY, 1.65)
     }
 
+    // 3D View Filter: 'alerts' highlights blocked / failed / alert tiles with crimson pulse rings
+    const isNodeAlert =
+      node.stage === 'blocked' ||
+      Boolean(node.fused) ||
+      (node.kind === 'incident' && node.stage !== 'done') ||
+      node.gate?.passed === false
+    if (viewFilter === 'alerts' && isNodeAlert) {
+      const alertPulse = 0.42 + 0.30 * Math.abs(Math.sin(opts.time * 4.2 + hashCoord(tile.coord) * 4))
+      addHexHighlightRing(batch, wx, wz, 0.064, '#E0453C', 0.115, alertPulse, 0.35)
+    }
+    if (
+      viewFilter === 'load' &&
+      (node.busy || node.stage === 'active' || activeUnitNodeRole.has(node.id) || activeUnitTileRole.has(key))
+    ) {
+      loadHighlightKeys.add(key)
+    }
+
     // Completion celebration sparkles when a node just finished!
     const celebStart = opts.celebrations?.get(node.id)
     if (celebStart !== undefined) {
@@ -2640,6 +2781,8 @@ export function buildCivDynamicScene(
     }
 
     if (isSelected) priority = 'high'
+    if (viewFilter === 'alerts' && isNodeAlert) priority = 'high'
+    if (viewFilter === 'load' && loadHighlightKeys.has(key)) priority = 'high'
 
     // Explicit 5-profession prefix on building labels (preserving exact '阻塞' badge when blocked)
     if (node.buildingStyle && node.stage !== 'blocked') {
@@ -2690,14 +2833,28 @@ export function buildCivDynamicScene(
     })
   }
 
-  // 2. Freeform Selected, Hovered & Drag-Preview Hex Highlight Frames (ANY (q, r), including ocean/fog!)
+  // 2a. 3D View Filter 'load': bright cyan-gold activity rings for active running Agents & busy/active buildings
+  if (viewFilter === 'load' && loadHighlightKeys.size > 0) {
+    const loadPulse = 0.44 + 0.22 * (0.5 + 0.5 * Math.sin(opts.time * 3.6))
+    for (const lKey of loadHighlightKeys) {
+      const lCoord = tileByKey.get(lKey)?.coord ?? parseHexKeyCoord(lKey)
+      if (!lCoord) continue
+      const [lx, lz] = axialToWorld(lCoord)
+      const lTile = tileByKey.get(lKey)
+      const ringY = lTile && isLandTile(lTile) ? 0.064 : -0.085
+      const ringColor = activeUnitTileRole.has(lKey) ? '#FCD34D' : '#67E8F9'
+      addHexHighlightRing(batch, lx, lz, ringY, ringColor, 0.115, loadPulse, 0.35)
+    }
+  }
+
+  // 2. Freeform Selected, Hovered & Drag-Preview Hex Highlight Frames (Night Mode theme + 5-tag accents!)
   if (opts.hoveredHexKey && opts.hoveredHexKey !== opts.selectedHexKey && opts.hoveredHexKey !== opts.dragPreviewHexKey) {
     const hovCoord = parseHexKeyCoord(opts.hoveredHexKey)
     if (hovCoord) {
       const [hx, hz] = axialToWorld(hovCoord)
       const hovTile = tileByKey.get(opts.hoveredHexKey)
       const ringY = hovTile && isLandTile(hovTile) ? 0.052 : -0.10
-      addHexHighlightRing(batch, hx, hz, ringY, '#EFE2B6', 0.075, 0.16, 0.25)
+      addHexHighlightRing(batch, hx, hz, ringY, '#60A5FA', 0.082, 0.36, 0.35)
     }
   }
   if (opts.selectedHexKey) {
@@ -2705,8 +2862,10 @@ export function buildCivDynamicScene(
     if (selCoord) {
       const [sx, sz] = axialToWorld(selCoord)
       const selTile = tileByKey.get(opts.selectedHexKey)
+      const selNode = selTile?.nodeId ? nodeById.get(selTile.nodeId) : undefined
+      const selColor = selNode ? resolveNodeTagNightPalette(selNode).accent : '#E5BE5C'
       const ringY = selTile && isLandTile(selTile) ? 0.060 : -0.09
-      addHexHighlightRing(batch, sx, sz, ringY, '#E8C45E', 0.105, 0.26, 0.35)
+      addHexHighlightRing(batch, sx, sz, ringY, selColor, 0.108, 0.48, 0.35)
     }
   }
   if (opts.dragPreviewHexKey) {
@@ -2726,6 +2885,8 @@ export function buildCivDynamicScene(
   const selectedTile = opts.selectedHexKey ? tileByKey.get(opts.selectedHexKey) : undefined
   const selectedNodeId = selectedTile?.nodeId
   const activeWonderId = snapshot.metrics.activeWonder?.milestoneId
+  const isPipelineFilter = viewFilter === 'pipeline'
+  const isAlertsFilter = viewFilter === 'alerts'
 
   for (const edge of snapshot.graph.edges) {
     if (edge.kind === 'belongs_to') continue
@@ -2742,91 +2903,120 @@ export function buildCivDynamicScene(
 
     if (edge.kind === 'blocks') {
       const unresolved = !fromNode || fromNode.stage !== 'done'
-      if (!unresolved && !opts.showRelations && !touchesSelected) continue
-      addDashedArc(batch, fromXZ, toXZ, '#C83E35', {
+      if (!isAlertsFilter && !isPipelineFilter && !unresolved && !opts.showRelations && !touchesSelected) continue
+      addDashedArc(batch, fromXZ, toXZ, '#E0453C', {
         peakY: 0.56,
         startY: 0.36,
         endY: 0.34,
         segments: 7,
         dashLen: 0.34,
-        thickness: 0.072,
+        thickness: isAlertsFilter || isPipelineFilter ? 0.082 : 0.072,
         arrow: true,
-        emissive: 0.14,
+        emissive: isAlertsFilter || isPipelineFilter ? 0.58 : 0.26,
       })
     } else if (edge.kind === 'contributes_to') {
       const isWonderFeed = Boolean(activeWonderId && edge.toId === activeWonderId)
-      if (!opts.showRelations && !touchesSelected && !isWonderFeed) continue
-      addDashedArc(batch, fromXZ, toXZ, '#D8AF4E', {
+      if (!isPipelineFilter && !opts.showRelations && !touchesSelected && !isWonderFeed) continue
+      addDashedArc(batch, fromXZ, toXZ, '#F2C652', {
         peakY: 1.05,
         startY: 0.45,
         endY: 0.65,
         segments: 8,
         dashLen: 0.24,
-        thickness: 0.052,
-        arrow: false,
+        thickness: isPipelineFilter ? 0.064 : 0.052,
+        arrow: isPipelineFilter,
         shade: 0.35,
-        emissive: touchesSelected ? 0.20 : 0.08,
+        emissive: isPipelineFilter ? 0.54 : touchesSelected ? 0.30 : 0.16,
       })
     } else if (edge.kind === 'verified_by') {
-      if (!opts.showRelations && !touchesSelected) continue
-      addDashedArc(batch, fromXZ, toXZ, '#4AA4B6', {
+      if (!isPipelineFilter && !opts.showRelations && !touchesSelected) continue
+      addDashedArc(batch, fromXZ, toXZ, '#38BDF8', {
         peakY: 0.88,
         startY: 0.42,
         endY: 0.52,
         segments: 7,
         dashLen: 0.24,
-        thickness: 0.052,
-        arrow: false,
-        emissive: 0.12,
+        thickness: isPipelineFilter ? 0.062 : 0.052,
+        arrow: isPipelineFilter,
+        emissive: isPipelineFilter ? 0.52 : 0.22,
       })
     } else if (edge.kind === 'triggered_by') {
-      if (!opts.showRelations && !touchesSelected) continue
-      addDashedArc(batch, fromXZ, toXZ, '#D27A3E', {
+      if (!isPipelineFilter && !isAlertsFilter && !opts.showRelations && !touchesSelected) continue
+      addDashedArc(batch, fromXZ, toXZ, '#F59E0B', {
         peakY: 0.72,
         startY: 0.42,
         endY: 0.42,
         segments: 6,
         dashLen: 0.24,
-        thickness: 0.054,
+        thickness: isPipelineFilter || isAlertsFilter ? 0.062 : 0.054,
         arrow: true,
-        emissive: 0.10,
+        emissive: isPipelineFilter || isAlertsFilter ? 0.50 : 0.20,
       })
     }
   }
 
-  // 4. Stylized Articulated Agent Characters + Dotted Paths (only while moving or selected)
+  // 4. Stylized Articulated Agent Characters + Dotted Paths (walk ONCE smoothly to destination & stop!)
   const tileUnitCounts = new Map<string, number>()
+  const activeUnitIds = new Set<string>()
 
   snapshot.units.forEach((unit, idx) => {
+    activeUnitIds.add(unit.unitId)
     const isUnitSelected = Boolean(opts.selectedUnitId && opts.selectedUnitId === unit.unitId)
-    if (unit.path.length >= 2 && (unit.state === 'moving' || isUnitSelected)) {
-      addWhiteDottedPath(batch, unit.path)
-    }
 
     let ux: number
     let uz: number
     let yaw = Math.PI * 0.12 + Math.sin(opts.time * 0.7 + idx * 1.9) * 0.14
+    let isActivelyWalking = false
+    let walkDestCoord = unit.coord
 
     if (unit.state === 'moving' && unit.path.length >= 2) {
-      // Smooth tabletop march interpolation along unit.path, facing forward along segment
+      const pathKey = unit.path.map(hexKey).join('>')
+      let tracked = unitWalkTracker.get(unit.unitId)
+      if (!tracked || tracked.pathKey !== pathKey || opts.time < tracked.startTime) {
+        tracked = { pathKey, startTime: opts.time }
+        unitWalkTracker.set(unit.unitId, tracked)
+      }
       const totalSegs = unit.path.length - 1
-      const cycle = ((opts.time * 0.65 + idx * 0.23) % 1) * totalSegs
-      const segIdx = Math.min(totalSegs - 1, Math.floor(cycle))
-      const frac = cycle - segIdx
-      const [x0, z0] = axialToWorld(unit.path[segIdx])
-      const [x1, z1] = axialToWorld(unit.path[segIdx + 1])
-      ux = x0 + (x1 - x0) * frac
-      uz = z0 + (z1 - z0) * frac
-      yaw = Math.atan2(x1 - x0, z1 - z0)
-    } else {
-      const [bx, bz] = axialToWorld(unit.coord)
-      const uKey = hexKey(unit.coord)
-      const slot = tileUnitCounts.get(uKey) ?? 0
-      tileUnitCounts.set(uKey, slot + 1)
+      const duration = Math.max(0.75, totalSegs * 0.55)
+      const progress = Math.min(1, Math.max(0, (opts.time - tracked.startTime) / duration))
+      walkDestCoord = unit.path[totalSegs]
 
-      const uTile = tileByKey.get(uKey)
+      if (progress < 1) {
+        isActivelyWalking = true
+        const t = progress * progress * (3 - 2 * progress)
+        const scaled = t * totalSegs
+        const segIdx = Math.min(totalSegs - 1, Math.floor(scaled))
+        const frac = scaled - segIdx
+        const [x0, z0] = axialToWorld(unit.path[segIdx])
+        const [x1, z1] = axialToWorld(unit.path[segIdx + 1])
+        ux = x0 + (x1 - x0) * frac
+        uz = z0 + (z1 - z0) * frac
+        yaw = Math.atan2(x1 - x0, z1 - z0)
+      } else {
+        ux = 0
+        uz = 0
+      }
+    } else {
+      unitWalkTracker.delete(unit.unitId)
+      ux = 0
+      uz = 0
+    }
+
+    if (unit.path.length >= 2 && (isActivelyWalking || isUnitSelected)) {
+      addWhiteDottedPath(batch, unit.path)
+    }
+
+    const standCoord = unit.state === 'moving' && unit.path.length >= 2 ? walkDestCoord : unit.coord
+    const standKey = hexKey(standCoord)
+
+    if (!isActivelyWalking) {
+      const [bx, bz] = axialToWorld(standCoord)
+      const slot = tileUnitCounts.get(standKey) ?? 0
+      tileUnitCounts.set(standKey, slot + 1)
+
+      const uTile = tileByKey.get(standKey)
       const crowded = Boolean(uTile?.nodeId) || uTile?.biome === 'capital'
-      const workingOnSite = unit.state === 'working' || (crowded && renovatingTileKeys.has(uKey))
+      const workingOnSite = unit.state === 'working' || (crowded && renovatingTileKeys.has(standKey))
       if (crowded || slot > 0) {
         const angle = slot * 1.35 + 0.78
         const rad = crowded ? (workingOnSite ? 1.04 : 0.96) : 0.46
@@ -2842,12 +3032,11 @@ export function buildCivDynamicScene(
       }
     }
 
-    const effectiveUnitState: 'idle' | 'moving' | 'working' =
-      unit.state === 'moving'
-        ? 'moving'
-        : unit.state === 'working' || renovatingTileKeys.has(hexKey(unit.coord))
-          ? 'working'
-          : 'idle'
+    const effectiveUnitState: 'idle' | 'moving' | 'working' = isActivelyWalking
+      ? 'moving'
+      : unit.state === 'working' || renovatingTileKeys.has(standKey)
+        ? 'working'
+        : 'idle'
 
     addAgentCharacter(batch, ux, 0, uz, unit.role, {
       selected: isUnitSelected,
@@ -2864,7 +3053,7 @@ export function buildCivDynamicScene(
     labels.push({
       id: unit.unitId,
       kind: 'unit',
-      coord: unit.coord,
+      coord: standCoord,
       anchor,
       title: unit.title,
       badge: person.professionLabel,
@@ -2880,6 +3069,12 @@ export function buildCivDynamicScene(
       priority: unit.state !== 'idle' || isUnitSelected ? 'high' : 'normal',
     })
   })
+
+  for (const trackedId of unitWalkTracker.keys()) {
+    if (!activeUnitIds.has(trackedId)) {
+      unitWalkTracker.delete(trackedId)
+    }
+  }
 
   return { labels, anchorMap, tileByKey }
 }

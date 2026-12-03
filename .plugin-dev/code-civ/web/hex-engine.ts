@@ -1,12 +1,12 @@
 /**
- * 《文明：代码》超轻量 WebGL2 硅谷建筑微缩沙盘（Architectural Maquette）渲染引擎
+ * 《文明：代码》超轻量 WebGL2 夜间硅谷湾区微缩沙盘（Nighttime Architectural Maquette）渲染引擎
  *
  * 特性：
  * - Pointy-top 六边形轴坐标 O(1) 世界投影与精确立方体取整拾取
  * - 6 种低模硬边基础几何体（hex / box / cyl / cone / gable / sphere）实例化合批
  * - 静态层（STATIC_DRAW）与动态层（DYNAMIC_DRAW）分离上传
- * - 加州晴空日光主光（sunDir=[0.58,0.78,0.42]）+ 2048x2048 PCF 软阴影 + 晴空半球环境光
- * - 现代建筑等高线蓝图底板 + 浅蓝灰制图网格（零发黄羊皮纸、零霓虹、零 Z-fighting）
+ * - 加州暮夜柔和月光主光（sunDir=[0.58,0.78,0.42]）+ 2048x2048 PCF 软阴影 + 午夜藏青半球环境光
+ * - 低眩光午夜硅谷建筑等高线蓝图底板（#0E1726 / #131E30）+ 柔和青灰制图网格，凸显暖金窗格与状态灯效
  */
 
 import type { HexCoord } from '../shared/types.ts'
@@ -718,70 +718,70 @@ void main() {
 
   vec3 base = v_color;
 
-  // Material 0.05: Clean light-blue-gray tech blueprint tile with crisp subtle drafting grid
+  // Material 0.05: Low-glare midnight dark-blue tech blueprint tile with soft cyan-slate drafting grid
   if (v_shade > 0.02 && v_shade < 0.12) {
     float bp = blueprintPattern(v_worldPos.xz);
-    base = mix(base, vec3(0.56, 0.67, 0.77), bp * 0.20);
+    base = mix(base, vec3(0.24, 0.42, 0.56), bp * 0.26);
   }
 
-  // Material 0.95: Outer architectural blueprint perimeter with topographic contours
+  // Material 0.95: Outer midnight architectural blueprint perimeter with topographic contours
   if (v_shade > 0.85) {
     float bp = blueprintPattern(v_worldPos.xz);
-    base = mix(base, vec3(0.52, 0.64, 0.76), bp * 0.28);
+    base = mix(base, vec3(0.26, 0.46, 0.62), bp * 0.30);
   }
 
-  // Material 0.65: Bright California azure San Francisco Bay water with gentle wave shimmer
+  // Material 0.65: Deep midnight San Francisco Bay water with gentle moonlit wave shimmer
   if (v_shade > 0.55 && v_shade < 0.80) {
     float wave = sin(v_worldPos.x * 0.55 + v_worldPos.z * 0.35) * cos(v_worldPos.z * 0.48 - v_worldPos.x * 0.22);
-    base *= (0.965 + 0.035 * wave);
+    base *= (0.94 + 0.06 * wave);
   }
 
   float ndotl = max(dot(N, L), 0.0);
   float shadow = (ndotl > 0.01 && v_shade < 0.85) ? sampleShadow(v_lightClip, ndotl) : 1.0;
 
-  // Bright California clear-sky (#DFF0FA) and clean cool slate shadow (#5D6B7A) hemisphere ambient
-  vec3 skyCol = vec3(0.875, 0.935, 0.985);
-  vec3 gndCol = vec3(0.365, 0.420, 0.480);
+  // Low-glare California twilight / midnight dark-navy hemisphere ambient
+  vec3 skyCol = vec3(0.24, 0.34, 0.48);
+  vec3 gndCol = vec3(0.09, 0.13, 0.20);
   float hemi = N.y * 0.5 + 0.5;
-  vec3 ambient = mix(gndCol, skyCol, hemi) * 0.64;
+  vec3 ambient = mix(gndCol, skyCol, hemi) * 0.72;
 
-  // Crisp sunny California daylight directional sun
-  vec3 sunCol = vec3(1.0, 0.985, 0.945);
-  float litFactor = mix(0.26, 1.0, shadow);
-  vec3 diffuse = sunCol * (ndotl * 0.86 * litFactor);
+  // Cool-balanced soft moonlight directional key
+  vec3 moonCol = vec3(0.76, 0.84, 0.96);
+  float litFactor = mix(0.28, 1.0, shadow);
+  vec3 diffuse = moonCol * (ndotl * 0.62 * litFactor);
 
-  // Clean sky fill bounce from opposite azimuth so shadowed low-poly facets stay crisp & airy
+  // Subtle cool-indigo fill bounce from opposite azimuth so dark low-poly facets stay crisp & legible
   vec3 fillDir = normalize(vec3(-L.x, 0.38, -L.z));
-  float fill = max(dot(N, fillDir), 0.0) * 0.16;
-  vec3 fillLight = vec3(0.76, 0.85, 0.94) * fill;
+  float fill = max(dot(N, fillDir), 0.0) * 0.18;
+  vec3 fillLight = vec3(0.28, 0.38, 0.54) * fill;
 
   vec3 color = base * (ambient + diffuse + fillLight);
 
-  // Subtle brushed aluminum / solar glass highlight (shade ~ 0.35) or bright bay sheen (shade ~ 0.65)
+  // Subtle moonlight brushed aluminum / solar panel sheen (shade ~ 0.35..0.38) or midnight bay reflection (shade ~ 0.65)
   vec3 H = normalize(L + V);
   if (v_shade > 0.20 && v_shade < 0.50) {
-    float spec = pow(max(dot(N, H), 0.0), 30.0) * 0.34 * shadow;
-    color += vec3(0.96, 0.98, 1.0) * spec;
+    float spec = pow(max(dot(N, H), 0.0), 32.0) * 0.38 * shadow;
+    color += vec3(0.70, 0.82, 0.96) * spec;
   } else if (v_shade > 0.55 && v_shade < 0.80) {
     float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-    float spec = pow(max(dot(N, H), 0.0), 46.0) * 0.22 * shadow;
-    color += vec3(0.84, 0.93, 0.99) * (fresnel * 0.16 + spec);
+    float spec = pow(max(dot(N, H), 0.0), 48.0) * 0.26 * shadow;
+    color += vec3(0.45, 0.62, 0.80) * (fresnel * 0.20 + spec);
   } else {
-    // Gentle matte bevel rim so low-poly maquette edges read crisply without shine
-    float rim = pow(1.0 - max(dot(N, V), 0.0), 4.0) * 0.06 * max(N.y, 0.0);
+    // Crisp cool moonlight rim catch so nighttime maquette silhouettes read cleanly
+    float rim = pow(1.0 - max(dot(N, V), 0.0), 3.6) * 0.14 * max(N.y, 0.0);
     color += skyCol * rim;
   }
 
-  // Controlled emissive lift (used sparingly for selected ring / active wonder gleam)
-  color += base * v_emissive * 0.42;
+  // Vivid warm emissive pop (building windows, status LEDs, amber bridge beacons, glowing prisms)
+  color += base * v_emissive * 0.92;
 
-  // Gentle California clear-sky horizon blend (#D8E4EE)
+  // Deep midnight Silicon Valley horizon blend (#0B111C)
   float dist = length(v_worldPos.xz - u_eyePos.xz * 0.15);
-  float fogAmt = smoothstep(56.0, 132.0, dist) * 0.44;
-  color = mix(color, vec3(0.847, 0.894, 0.933), fogAmt);
+  float fogAmt = smoothstep(56.0, 134.0, dist) * 0.56;
+  color = mix(color, vec3(0.043, 0.067, 0.110), fogAmt);
 
-  // Clean gentle highlight rolloff (preserves bright architectural maquette palette)
-  color = color / (vec3(1.0) + max(color - vec3(0.85), vec3(0.0)) * 0.34);
+  // Clean gentle highlight rolloff (keeps warm emissives luminous without harsh glare)
+  color = color / (vec3(1.0) + max(color - vec3(0.88), vec3(0.0)) * 0.38);
 
   fragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
 }
@@ -808,35 +808,36 @@ out vec4 fragColor;
 
 void main() {
   float r = length(v_worldXZ);
-  // Bright California clear-sky architectural blueprint baseplate (#E3EDF5 center -> #D8E4EE outer)
-  vec3 innerB = vec3(0.890, 0.929, 0.961);
-  vec3 outerB = vec3(0.847, 0.894, 0.933);
+  // Low-glare midnight Silicon Valley architectural blueprint baseplate (#101929 center -> #0B111C outer)
+  vec3 innerB = vec3(0.063, 0.098, 0.161);
+  vec3 outerB = vec3(0.043, 0.067, 0.110);
   vec3 col = mix(innerB, outerB, smoothstep(10.0, 56.0, r));
 
-  // Subtle architectural topographic contour rings (organic Bay Area terrain elevation lines)
+  // Soft luminous cyan-slate topographic contour rings (organic Bay Area elevation lines)
   float warp = sin(v_worldXZ.x * 0.11 + 0.4) * cos(v_worldXZ.y * 0.10 - 0.6) * 2.2
              + sin((v_worldXZ.x - v_worldXZ.y) * 0.06) * 1.4;
   float topoVal = r + warp;
   float contourMajor = smoothstep(0.095, 0.0, abs(fract(topoVal / 10.0) - 0.5) * 10.0);
   float contourMinor = smoothstep(0.055, 0.0, abs(fract(topoVal / 5.0) - 0.5) * 5.0);
 
-  // Crisp light-blue/slate architectural drafting grid lines
+  // Crisp subtle midnight architectural drafting grid lines
   vec2 gMajor = abs(fract(v_worldXZ / 8.0 + 0.5) - 0.5) * 8.0;
   float gridMajor = smoothstep(0.065, 0.0, min(gMajor.x, gMajor.y));
   vec2 gMinor = abs(fract(v_worldXZ / 2.0 + 0.5) - 0.5) * 2.0;
   float gridMinor = smoothstep(0.030, 0.0, min(gMinor.x, gMinor.y));
 
-  // Subtle architectural datum ring around campus center
-  float datumRing = smoothstep(0.07, 0.0, abs(r - 24.0)) * 0.55;
+  // Subtle luminous datum ring around campus center
+  float datumRing = smoothstep(0.075, 0.0, abs(r - 24.0)) * 0.65;
 
-  // Fade drafting lines gently in the far distance so horizon stays airy and clean
-  float fade = 1.0 - smoothstep(42.0, 120.0, r) * 0.72;
+  // Fade drafting lines gently in the far distance so horizon melts smoothly into #0E1726
+  float fade = 1.0 - smoothstep(42.0, 122.0, r) * 0.78;
   float ink = clamp(
-    (contourMajor * 0.34 + contourMinor * 0.14 + gridMajor * 0.36 + gridMinor * 0.14 + datumRing * 0.30) * fade,
+    (contourMajor * 0.42 + contourMinor * 0.16 + gridMajor * 0.34 + gridMinor * 0.14) * fade,
     0.0,
     1.0
   );
-  col = mix(col, vec3(0.565, 0.678, 0.784), ink * 0.42);
+  col = mix(col, vec3(0.24, 0.42, 0.56), ink * 0.38);
+  col = mix(col, vec3(0.32, 0.56, 0.72), datumRing * fade * 0.36);
 
   fragColor = vec4(col, 1.0);
 }
@@ -1226,10 +1227,10 @@ export class HexRenderer {
     gl.colorMask(true, true, true, true)
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
 
-    // ── Pass 2: Main California Clear-Sky Maquette Render ──
+    // ── Pass 2: Low-Glare Nighttime Silicon Valley Maquette Render ──
     gl.viewport(0, 0, this.canvas.width, this.canvas.height)
-    // Bright California clear-sky / architectural blueprint clear (#D8E4EE)
-    gl.clearColor(0.847, 0.894, 0.933, 1.0)
+    // Low-glare midnight Silicon Valley blueprint clear (#0B111C)
+    gl.clearColor(0.043, 0.067, 0.110, 1.0)
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
 
     // Draw modern architectural contour-line blueprint baseplate

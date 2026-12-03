@@ -1,4 +1,4 @@
-/** 研发知识图谱引擎：解析 5 张 BIU 原生超标签（模块 / 里程碑 / 需求 / 缺陷 / 门禁），归一化 ref / multi-ref 关系边并传播阻塞状态与奇观进度。 */
+/** 研发知识图谱引擎：解析 5 张 BIU 原生超标签（#产品 / #设计 / #开发 / #测试 / #项目，兼容旧版标签），归一化 ref / multi-ref 关系边、传播阻塞状态并聚合父子容器子 Page。 */
 import {
   BUILDING_STYLE_BY_LABEL,
   DEFAULT_INCIDENT_STATES,
@@ -12,6 +12,7 @@ import {
   type DistrictColorKey,
   type GateTrend,
   type QualityGateTelemetry,
+  type RdChildPage,
   type RdEdge,
   type RdEdgeKind,
   type RdNode,
@@ -228,16 +229,19 @@ function clampProgress(raw: number | null, fallback: number): number {
 
 function parseWorkStage(status: string, progressRaw: number | null): { stage: RdStage; progress: number } {
   const s = status.trim()
-  if (s === DEFAULT_WORK_STATES.done || s.toLowerCase() === 'done' || s === '已完成') {
+  if (s === '阻塞' || s.toLowerCase() === 'blocked') {
+    return { stage: 'blocked', progress: clampProgress(progressRaw, 0.35) }
+  }
+  if (s === DEFAULT_WORK_STATES.done || s.toLowerCase() === 'done' || s === '已完成' || s === '已解决') {
     return { stage: 'done', progress: 1 }
   }
   if (s === DEFAULT_WORK_STATES.verifying || s.toLowerCase() === 'verifying') {
     return { stage: 'verifying', progress: clampProgress(progressRaw, 0.85) }
   }
-  if (s === DEFAULT_WORK_STATES.active || s.toLowerCase() === 'active' || s === '进行中') {
+  if (s === DEFAULT_WORK_STATES.active || s.toLowerCase() === 'active' || s === '进行中' || s === '修复中') {
     return { stage: 'active', progress: clampProgress(progressRaw, 0.5) }
   }
-  if (!s || s === DEFAULT_WORK_STATES.backlog || s.toLowerCase() === 'backlog') {
+  if (!s || s === DEFAULT_WORK_STATES.backlog || s === '待开始' || s.toLowerCase() === 'backlog') {
     return { stage: 'backlog', progress: clampProgress(progressRaw, 0.1) }
   }
   return { stage: 'active', progress: clampProgress(progressRaw, 0.4) }
@@ -245,52 +249,67 @@ function parseWorkStage(status: string, progressRaw: number | null): { stage: Rd
 
 function parseIncidentStage(status: string): { stage: RdStage; progress: number } {
   const s = status.trim()
-  if (s === DEFAULT_INCIDENT_STATES.done || s.toLowerCase() === 'done' || s === '已关闭') {
+  if (s === '阻塞' || s.toLowerCase() === 'blocked') {
+    return { stage: 'blocked', progress: 0.35 }
+  }
+  if (s === DEFAULT_INCIDENT_STATES.done || s.toLowerCase() === 'done' || s === '已完成' || s === '已关闭') {
     return { stage: 'done', progress: 1 }
   }
   if (s === DEFAULT_INCIDENT_STATES.verifying || s.toLowerCase() === 'verifying') {
     return { stage: 'verifying', progress: 0.85 }
   }
-  if (s === DEFAULT_INCIDENT_STATES.active || s.toLowerCase() === 'active') {
+  if (s === DEFAULT_INCIDENT_STATES.active || s.toLowerCase() === 'active' || s === '进行中') {
     return { stage: 'active', progress: 0.5 }
   }
-  if (!s || s === DEFAULT_INCIDENT_STATES.backlog || s.toLowerCase() === 'backlog') {
+  if (!s || s === DEFAULT_INCIDENT_STATES.backlog || s === '待开始' || s.toLowerCase() === 'backlog') {
     return { stage: 'backlog', progress: 0.15 }
   }
   return { stage: 'active', progress: 0.4 }
 }
 
-function parseMilestoneStage(status: string): { stage: RdStage; progress: number } {
+function parseMilestoneStage(status: string, progressRaw: number | null): { stage: RdStage; progress: number } {
   const s = status.trim()
+  if (s === '阻塞' || s.toLowerCase() === 'blocked') {
+    return { stage: 'blocked', progress: clampProgress(progressRaw, 0.35) }
+  }
   if (s === DEFAULT_MILESTONE_STATES.done || s.toLowerCase() === 'done' || s === '已完成' || s === '已落成') {
     return { stage: 'done', progress: 1 }
   }
-  if (s === DEFAULT_MILESTONE_STATES.backlog || s.toLowerCase() === 'backlog') {
-    return { stage: 'backlog', progress: 0 }
+  if (s === '待验收' || s.toLowerCase() === 'verifying') {
+    return { stage: 'verifying', progress: clampProgress(progressRaw, 0.85) }
   }
-  return { stage: 'active', progress: 0 }
+  if (s === DEFAULT_MILESTONE_STATES.backlog || s === '待开始' || s.toLowerCase() === 'backlog') {
+    return { stage: 'backlog', progress: clampProgress(progressRaw, 0) }
+  }
+  return { stage: 'active', progress: clampProgress(progressRaw, 0) }
 }
 
 function readGateTelemetry(values: Record<string, unknown>, history?: readonly number[]): QualityGateTelemetry {
   const baseline = asNumber(values['基线值'])
-  const latest = asNumber(values['最新值'])
-  const threshold = asNumber(values['阈值'])
+  const latestFromVal = asNumber(values['最新值'])
+  const threshold = asNumber(values['指标阈值']) ?? asNumber(values['阈值'])
   const explicitPassed = asBoolean(values['是否达标'])
-  const passed =
-    explicitPassed !== null
-      ? explicitPassed
-      : latest !== null && threshold !== null && threshold > 0
-        ? latest <= threshold
-        : null
+  const latestResult = asString(values['最新结果'])
   const readings =
     Array.isArray(history) && history.length > 0
       ? [...history]
-      : latest !== null
-        ? [latest]
+      : latestFromVal !== null
+        ? [latestFromVal]
         : []
+  const latest = latestFromVal ?? (readings.length > 0 ? readings[readings.length - 1]! : null)
+  const passed =
+    explicitPassed !== null
+      ? explicitPassed
+      : latestResult === '通过'
+        ? true
+        : latestResult === '失败'
+          ? false
+          : latest !== null && threshold !== null && threshold > 0
+            ? latest <= threshold
+            : null
   return {
     metric: asString(values['指标名']) || '耗时(ms)',
-    command: asString(values['执行命令']),
+    command: asString(values['校验命令']) || asString(values['执行命令']),
     baseline,
     latest,
     threshold,
@@ -404,6 +423,10 @@ export function compileRdGraph(
         DISTRICT_COLOR_BY_LABEL[colorLabel] ??
         FALLBACK_DISTRICT_COLORS[domainIndex % FALLBACK_DISTRICT_COLORS.length]!
       domainIndex += 1
+      const rawStatus = asString(values['状态'])
+      const parsedDomainStage = rawStatus
+        ? parseWorkStage(rawStatus, asNumber(values['完成进度']) ?? asNumber(values['进度']))
+        : { stage: 'active' as RdStage, progress: 1 }
       node = {
         id,
         recordId,
@@ -411,14 +434,15 @@ export function compileRdGraph(
         tagId,
         kind,
         title,
-        stage: 'active',
-        statusText: '活跃',
-        priority: 'P1',
-        progress: 1,
+        stage: parsedDomainStage.stage,
+        statusText: rawStatus || '活跃',
+        priority: parsePriority(values['优先级'], 'P1'),
+        progress: parsedDomainStage.progress,
         retries: 0,
         fused: false,
         busy,
-        assignee: extractPersonValue(values['负责人']),
+        assignee: extractPersonValue(values['负责小人'] ?? values['负责人']),
+        sessionId,
         codeDir: asString(values['代码目录']) || undefined,
         districtColor,
         blockedByIds: [],
@@ -427,7 +451,10 @@ export function compileRdGraph(
       }
     } else if (kind === 'milestone') {
       const statusText = asString(values['状态']) || DEFAULT_MILESTONE_STATES.active
-      const { stage, progress } = parseMilestoneStage(statusText)
+      const { stage, progress } = parseMilestoneStage(
+        statusText,
+        asNumber(values['完成进度']) ?? asNumber(values['进度']),
+      )
       const wonderLabel = asString(values['奇观形态'])
       const wonderStyle: WonderStyleKey = WONDER_STYLE_BY_LABEL[wonderLabel] ?? 'obelisk'
       node = {
@@ -439,11 +466,13 @@ export function compileRdGraph(
         title,
         stage,
         statusText,
-        priority: 'P0',
+        priority: parsePriority(values['优先级'], 'P0'),
         progress,
         retries: 0,
         fused: false,
         busy,
+        assignee: extractPersonValue(values['负责小人'] ?? values['负责人']),
+        sessionId,
         wonderStyle,
         targetDate: formatDateField(values['目标日期']),
         blockedByIds: [],
@@ -452,7 +481,10 @@ export function compileRdGraph(
       }
     } else if (kind === 'work_item') {
       const statusText = asString(values['状态']) || DEFAULT_WORK_STATES.backlog
-      const { stage, progress } = parseWorkStage(statusText, asNumber(values['进度']))
+      const { stage, progress } = parseWorkStage(
+        statusText,
+        asNumber(values['完成进度']) ?? asNumber(values['进度']),
+      )
       const retries = Math.max(0, Math.round(asNumber(values['重试次数']) ?? 0))
       node = {
         id,
@@ -468,8 +500,9 @@ export function compileRdGraph(
         retries,
         fused: retries >= maxRetries,
         busy,
-        assignee: extractPersonValue(values['负责单位']),
+        assignee: extractPersonValue(values['负责小人'] ?? values['负责单位']),
         sessionId,
+        codeDir: asString(values['代码目录']) || undefined,
         failureSummary: asString(values['失败摘要']) || undefined,
         blockedByIds: [],
         blockingIds: [],
@@ -488,12 +521,12 @@ export function compileRdGraph(
         title,
         stage,
         statusText,
-        priority: parsePriority(values['严重度'], 'P1'),
+        priority: parsePriority(values['优先级'] ?? values['严重度'], 'P1'),
         progress,
         retries,
         fused: retries >= maxRetries,
         busy,
-        assignee: extractPersonValue(values['负责单位']),
+        assignee: extractPersonValue(values['负责小人'] ?? values['负责单位']),
         sessionId,
         failureSummary: asString(values['失败摘要']) || undefined,
         blockedByIds: [],
@@ -502,9 +535,24 @@ export function compileRdGraph(
       }
     } else {
       const gate = readGateTelemetry(values, options.gateHistory?.get(id))
-      const stage: RdStage =
-        gate.passed === true ? 'done' : gate.passed === false ? 'backlog' : 'active'
-      const statusText = gate.passed === true ? '达标' : gate.passed === false ? '告警' : '未测'
+      const rawStatus = asString(values['状态'])
+      const isBlockedStatus = rawStatus === '阻塞' || rawStatus.toLowerCase() === 'blocked'
+      const stage: RdStage = isBlockedStatus
+        ? 'blocked'
+        : gate.passed === true
+          ? 'done'
+          : gate.passed === false
+            ? 'backlog'
+            : rawStatus
+              ? parseWorkStage(rawStatus, null).stage
+              : 'active'
+      const statusText = isBlockedStatus
+        ? '阻塞'
+        : gate.passed === true
+          ? '达标'
+          : gate.passed === false
+            ? '告警'
+            : rawStatus || '未测'
       const progress = gate.passed === true ? 1 : gate.passed === false ? 0.25 : 0.5
       node = {
         id,
@@ -515,11 +563,13 @@ export function compileRdGraph(
         title,
         stage,
         statusText,
-        priority: gate.passed === false ? 'P0' : 'P1',
+        priority: gate.passed === false ? 'P0' : parsePriority(values['优先级'], 'P1'),
         progress,
         retries: 0,
         fused: false,
         busy,
+        assignee: extractPersonValue(values['负责小人'] ?? values['负责单位']),
+        sessionId,
         blockedByIds: [],
         blockingIds: [],
         gateIds: [],
@@ -598,21 +648,39 @@ export function compileRdGraph(
   for (const node of nodes) {
     const values = rawValuesById.get(node.id) ?? {}
 
-    // 1. belongs_to (所属模块)
-    const domainTarget = resolveSingleRef(values['所属模块'])
+    // 1. belongs_to (所属模块 / 关联产品 / 关联上游)
+    const domainTarget = resolveSingleRef(values['所属模块']) ?? resolveSingleRef(values['关联产品'])
     if (domainTarget && domainTarget.id !== node.id) {
       node.domainId = domainTarget.id
       addEdge('belongs_to', node.id, domainTarget.id)
     }
+    const upstreamTargets = resolveMultiRef(values['关联上游'])
+    for (const upstream of upstreamTargets) {
+      if (upstream.id === node.id) continue
+      if (!node.domainId && upstream.kind === 'domain') {
+        node.domainId = upstream.id
+      }
+      addEdge('belongs_to', node.id, upstream.id)
+    }
 
-    // 2. contributes_to (关联里程碑)
-    const milestoneTarget = resolveSingleRef(values['关联里程碑'])
+    // 2. contributes_to (关联里程碑 / 所属项目 / 统筹范围)
+    const milestoneTarget = resolveSingleRef(values['关联里程碑']) ?? resolveSingleRef(values['所属项目'])
     if (milestoneTarget && milestoneTarget.id !== node.id) {
       node.milestoneId = milestoneTarget.id
       addEdge('contributes_to', node.id, milestoneTarget.id)
     }
+    const scopeTargets = resolveMultiRef(values['统筹范围'])
+    for (const scoped of scopeTargets) {
+      if (scoped.id === node.id) continue
+      if (!scoped.milestoneId) scoped.milestoneId = node.id
+      addEdge('contributes_to', scoped.id, node.id)
+    }
 
-    // 3. blocks (merged from work_item's 前置阻塞 and incident's 阻塞目标)
+    // 3. blocks (common 前置依赖 + legacy 前置阻塞 / 阻塞目标)
+    const commonDeps = resolveMultiRef(values['前置依赖'])
+    for (const dep of commonDeps) {
+      addEdge('blocks', dep.id, node.id)
+    }
     if (node.kind === 'work_item') {
       const blockers = resolveMultiRef(values['前置阻塞'])
       for (const blocker of blockers) {
@@ -626,29 +694,40 @@ export function compileRdGraph(
       }
     }
 
-    // 4. triggered_by (触发来源)
+    // 4. triggered_by (触发来源 or #设计 前置依赖 pointing to a #测试 quality_gate)
     if (node.kind === 'incident') {
-      const triggerTarget = resolveSingleRef(values['触发来源'])
+      const triggerTarget =
+        resolveSingleRef(values['触发来源']) ??
+        commonDeps.find((dep) => dep.kind === 'quality_gate')
       if (triggerTarget && triggerTarget.id !== node.id) {
         node.triggeredById = triggerTarget.id
         addEdge('triggered_by', node.id, triggerTarget.id)
+        if (triggerTarget.kind === 'quality_gate' && !node.gateIds.includes(triggerTarget.id)) {
+          node.gateIds.push(triggerTarget.id)
+        }
       }
     }
 
-    // 5. verified_by (验收门禁)
+    // 5. verified_by (验收门禁 + #测试 验证对象)
     if (node.kind === 'work_item' || node.kind === 'incident') {
       const gates = resolveMultiRef(values['验收门禁'])
-      const gateIds: string[] = []
       for (const gate of gates) {
         if (gate.id === node.id) continue
-        gateIds.push(gate.id)
+        if (!node.gateIds.includes(gate.id)) node.gateIds.push(gate.id)
         addEdge('verified_by', node.id, gate.id)
       }
-      node.gateIds = gateIds
+    }
+    if (node.kind === 'quality_gate') {
+      const verifiedTargets = resolveMultiRef(values['验证对象'])
+      for (const target of verifiedTargets) {
+        if (target.id === node.id) continue
+        if (!target.gateIds.includes(node.id)) target.gateIds.push(node.id)
+        addEdge('verified_by', target.id, node.id)
+      }
     }
   }
 
-  // Propagate unresolved blocks edges -> blockedByIds / blockingIds and work_item.stage = 'blocked'
+  // Propagate unresolved blocks edges -> blockedByIds / blockingIds and mark non-done targets blocked
   for (const edge of edges) {
     if (edge.kind !== 'blocks') continue
     const blocker = nodeById.get(edge.fromId)
@@ -665,7 +744,7 @@ export function compileRdGraph(
   }
 
   for (const node of nodes) {
-    if (node.kind === 'work_item' && node.stage !== 'done' && node.blockedByIds.length > 0) {
+    if (node.stage !== 'done' && node.blockedByIds.length > 0) {
       node.stage = 'blocked'
     }
   }
@@ -695,4 +774,85 @@ export function compileRdGraph(
   }
 
   return { nodes, edges }
+}
+
+const CHILD_DONE_STATUSES = new Set(['已完成', '已交付', '已解决', '已落成', '已关闭', 'done', '通过'])
+
+function extractChildStatus(row: DbRecordLike): { done: boolean; statusText?: string } {
+  const payload = normalizeRecordTag(row.tag)
+  for (const values of Object.values(payload.values)) {
+    const raw = asString(values['状态'])
+    if (raw) {
+      return {
+        done: CHILD_DONE_STATUSES.has(raw) || CHILD_DONE_STATUSES.has(raw.toLowerCase()),
+        statusText: raw,
+      }
+    }
+    const latestResult = asString(values['最新结果'])
+    if (latestResult) {
+      return { done: latestResult === '通过', statusText: latestResult }
+    }
+  }
+  const directStatus = asString(row.status)
+  if (directStatus) {
+    return {
+      done: CHILD_DONE_STATUSES.has(directStatus) || CHILD_DONE_STATUSES.has(directStatus.toLowerCase()),
+      statusText: directStatus,
+    }
+  }
+  return { done: Boolean(row.done) }
+}
+
+/** 按 BIU 原生 /pages `parentId` 聚合父子容器子 Page，并将子页完成率融合到未完工容器的进度中。 */
+export function aggregateContainerChildren(
+  nodes: readonly RdNode[],
+  livePages: readonly DbRecordLike[],
+  collection = '/pages',
+): void {
+  if (nodes.length === 0 || livePages.length === 0) return
+  const cleanCollection = collection.startsWith('/') ? collection : `/${collection}`
+  const parentByRecordId = new Map<string, string>()
+  const childrenByParentKey = new Map<string, RdChildPage[]>()
+
+  for (const row of livePages) {
+    const recordId = asString(row.id)
+    if (!recordId) continue
+    const rawParent = asString(row.parentId)
+    if (!rawParent) continue
+    parentByRecordId.set(recordId, rawParent)
+    const { done, statusText } = extractChildStatus(row)
+    const child: RdChildPage = {
+      id: `${cleanCollection}/${recordId}`,
+      recordId,
+      title: asString(row.title) || asString(row.name) || recordId,
+      done,
+      ...(statusText ? { statusText } : {}),
+    }
+    const list = childrenByParentKey.get(rawParent) ?? []
+    list.push(child)
+    childrenByParentKey.set(rawParent, list)
+  }
+
+  for (const node of nodes) {
+    const ownParent = parentByRecordId.get(node.recordId)
+    if (ownParent) {
+      node.parentId = ownParent
+    }
+    const byRec = childrenByParentKey.get(node.recordId) ?? []
+    const byPath = childrenByParentKey.get(node.id) ?? []
+    const mergedMap = new Map<string, RdChildPage>()
+    for (const c of [...byRec, ...byPath]) {
+      mergedMap.set(c.recordId, c)
+    }
+    const children = [...mergedMap.values()]
+    if (children.length === 0) continue
+    const doneChildCount = children.filter((c) => c.done).length
+    node.children = children
+    node.childCount = children.length
+    node.doneChildCount = doneChildCount
+    if (node.stage !== 'done') {
+      const childRatio = doneChildCount / children.length
+      node.progress = Number(((node.progress + childRatio) / 2).toFixed(4))
+    }
+  }
 }
