@@ -2238,4 +2238,84 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('sendMessage inside an active channel agent run propagates hopCount and stops A->B->A loops', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'biu-channels-hop-'))
+    const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
+    const store = new CollabStore(db)
+    const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
+    const ws = store.createWorkspace(alice.id, 'Hop WS')
+    const asAlice = <T>(fn: () => T) => runWithAccount(alice.id, () => runWithRequestWorkspace(ws.id, fn))
+    asAlice(() => {
+      store.attach(ws.id, '/agents', 'ag-a', Date.now(), { accessMode: 'private' })
+      store.attach(ws.id, '/agents', 'ag-b', Date.now(), { accessMode: 'private' })
+    })
+
+    let svc!: ChannelService
+    let channelId = ''
+    let agentRunCount = 0
+    const fakeCtx = {
+      get: (key: string) => (key === 'account' ? { store } : undefined),
+      account: { store },
+      sessions: {
+        peekSummary: (id: string) =>
+          id === 'ag-a'
+            ? { id, title: 'AgentA', config: {} }
+            : id === 'ag-b'
+              ? { id, title: 'AgentB', config: {} }
+              : null,
+        require: async (id: string) => ({ id, title: id === 'ag-a' ? 'AgentA' : 'AgentB', events: [] }),
+      },
+      tools: {
+        schemas: () => [
+          {
+            type: 'function',
+            function: {
+              name: 'bounce_channel',
+              description: 'bounce',
+              parameters: { type: 'object', properties: { text: { type: 'string' } } },
+            },
+          },
+        ],
+        invoke: async (_name: string, args: Record<string, unknown>) => {
+          svc.sendMessage(channelId, { text: String(args.text ?? '') })
+          return { ok: true }
+        },
+      },
+      http: { broadcast: () => undefined, broadcastAccount: () => undefined },
+      effect: () => undefined,
+    } as unknown as Context
+
+    let stepCalls = 0
+    svc = new ChannelService(
+      fakeCtx,
+      () => ({
+        chat: async (messages) => {
+          const hasToolResult = messages.some((m) => m.role === 'tool')
+          if (hasToolResult) return { content: 'forwarded', toolCalls: [] }
+          agentRunCount += 1
+          stepCalls += 1
+          const target = agentRunCount % 2 === 1 ? '@AgentB bounce' : '@AgentA bounce'
+          return {
+            content: '',
+            toolCalls: [{ id: `tc-${stepCalls}`, name: 'bounce_channel', arguments: JSON.stringify({ text: target }) }],
+          }
+        },
+      }),
+      { db },
+    )
+
+    try {
+      const ch = asAlice(() => svc.createChannel({ name: '互跳群', agentIds: ['ag-a', 'ag-b'] }))
+      channelId = ch.channel.id
+      asAlice(() => svc.sendMessage(channelId, { text: '@AgentA start' }))
+      await waitFor(() => agentRunCount >= 2, 2000)
+      await new Promise((r) => setTimeout(r, 150))
+      assert.equal(agentRunCount, 2)
+    } finally {
+      svc.dispose()
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

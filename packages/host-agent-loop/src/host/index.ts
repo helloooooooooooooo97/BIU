@@ -24,6 +24,34 @@ export interface AgentLoopPluginConfig {
   ctxBudget?: number
   /** 单回合最大工具循环步数上限（默认读 `BIU_AGENT_MAX_STEPS` 或 64），防止失控工具死循环。 */
   maxSteps?: number
+  /** 连续重复触发相同工具失败的熔断阈值（默认读 `BIU_AGENT_MAX_REPEAT_FAILURES` 或 5，设 0 关闭）。 */
+  maxRepeatFailures?: number
+}
+
+const DEFAULT_MAX_REPEAT_FAILURES = 5
+
+function resolveMaxRepeatFailures(override?: number): number {
+  if (override !== undefined) {
+    return Number.isInteger(override) && override >= 0 ? override : DEFAULT_MAX_REPEAT_FAILURES
+  }
+  const raw = process.env.BIU_AGENT_MAX_REPEAT_FAILURES
+  if (raw === undefined || raw === '') return DEFAULT_MAX_REPEAT_FAILURES
+  const n = Number(raw)
+  return Number.isInteger(n) && n >= 0 ? n : DEFAULT_MAX_REPEAT_FAILURES
+}
+
+function failureBatchSignature(
+  calls: readonly ReplyToolCall[],
+  outcomes: readonly ToolOutcome[],
+): string | null {
+  if (!outcomes.length || outcomes.some((item) => item.ok)) return null
+  return outcomes
+    .map((item, idx) => {
+      const args = calls[idx]?.arguments ?? ''
+      const errHead = item.detail.replace(/\s+/g, ' ').trim().slice(0, 160)
+      return `${item.name}|${args.slice(0, 200)}|${errHead}`
+    })
+    .join('\n')
 }
 
 function toolConcurrency(override?: number) {
@@ -363,6 +391,9 @@ export class AgentLoop implements AgentRunner {
     }
 
     const maxSteps = resolveMaxSteps(this.options.maxSteps)
+    const maxRepeatFailures = resolveMaxRepeatFailures(this.options.maxRepeatFailures)
+    let lastFailureSig = ''
+    let repeatFailureStreak = 0
     try {
       for (let step = 0; ; step++) {
         if (this.signal.aborted) {
@@ -546,7 +577,9 @@ export class AgentLoop implements AgentRunner {
           return { name: call.name, ok, detail, cancelled: this.signal.aborted }
         }
 
+        const stepOutcomes: ToolOutcome[] = []
         const recordOutcomes = async (outcomes: ToolOutcome[]) => {
+          stepOutcomes.push(...outcomes)
           steps.push(...outcomes.map(({ name, ok, detail }) => ({ name, ok, detail })))
           if (outcomes.some((item) => item.cancelled) || this.signal.aborted) {
             await enqueueAppend({ type: 'turn/end', turn, reason: 'cancelled' })
@@ -581,6 +614,28 @@ export class AgentLoop implements AgentRunner {
         await this.writeAutoCompact(usage?.inputTokens, reply.toolCalls)
         await enqueueAppend({ type: 'step/end', turn, step })
         final = steps.at(-1)?.detail ?? final
+
+        // 连续重复失败熔断：同一批工具调用与报错连续出现 N 次，自动中止回合防止原地死循环空转。
+        const failSig = failureBatchSignature(reply.toolCalls, stepOutcomes)
+        if (failSig) {
+          if (failSig === lastFailureSig) repeatFailureStreak += 1
+          else {
+            lastFailureSig = failSig
+            repeatFailureStreak = 1
+          }
+          if (maxRepeatFailures > 0 && repeatFailureStreak >= maxRepeatFailures) {
+            const toolNames = [...new Set(stepOutcomes.map((o) => o.name))].join(', ')
+            const notice = `检测到连续 ${repeatFailureStreak} 步重复触发相同的工具失败（${toolNames}），为避免原地打转已自动熔断。`
+            await enqueueAppend({ type: 'assistant/message', text: notice })
+            await enqueueAppend({ type: 'turn/end', turn, reason: 'tool-loop-detected' })
+            this.ctx.emit('session/finished', { sessionId: this.sessionId, text: notice })
+            this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle', step })
+            return { text: notice, steps, halt: true }
+          }
+        } else {
+          lastFailureSig = ''
+          repeatFailureStreak = 0
+        }
       }
     } finally {
       clearToolPreviews()

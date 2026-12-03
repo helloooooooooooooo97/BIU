@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   classifyLlmError,
   messagesHaveImages,
@@ -50,6 +51,19 @@ import {
   type RunRow,
 } from './channel-types.ts'
 import type { EnqueueAgentRunInput } from './channel-webhooks-repo.ts'
+
+export type ActiveChannelRunContext = {
+  channelId: string
+  agentId: string
+  hopCount: number
+  visitedAgents: ReadonlySet<string>
+}
+
+const channelRunScope = new AsyncLocalStorage<ActiveChannelRunContext>()
+
+export function currentChannelRunContext(): ActiveChannelRunContext | null {
+  return channelRunScope.getStore() ?? null
+}
 
 export type ChannelAgentRunnerCallbacks = {
   insertMessage: (input: InsertMessageInput) => ChannelMessageView
@@ -464,10 +478,19 @@ export class ChannelAgentRunner {
     const llm = this.resolveLlmClient(job.agentId, runAccount, runInvoker)
     const executeScoped = <T>(fn: () => T): T => {
       const inner = () =>
-        runWithSession(job.agentId, () =>
-          runWithToolPolicy({ mode: toolMode, extras: extraTools }, () =>
-            runWithActorContext(actorCtx, fn),
-          ),
+        channelRunScope.run(
+          {
+            channelId: job.channelId,
+            agentId: job.agentId,
+            hopCount: job.hopCount,
+            visitedAgents: job.visitedAgents,
+          },
+          () =>
+            runWithSession(job.agentId, () =>
+              runWithToolPolicy({ mode: toolMode, extras: extraTools }, () =>
+                runWithActorContext(actorCtx, fn),
+              ),
+            ),
         )
       const withWs = job.workspaceId ? () => runWithRequestWorkspace(job.workspaceId, inner) : inner
       return runAccount ? runWithAccount(runAccount, withWs) : withWs()

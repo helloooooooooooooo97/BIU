@@ -298,6 +298,22 @@ const mcpTenantScope = new AsyncLocalStorage<McpTenant>()
 const actorContextScope = new AsyncLocalStorage<DelegatedActorContext>()
 const sessionIdScope = new AsyncLocalStorage<string>()
 
+export type AgentCallChain = {
+  /** 代理互发调用链（有序去重前的完整路径，用于检测 A→B→A 死循环与限制最大跳数）。 */
+  chain: readonly string[]
+}
+
+const agentCallChainScope = new AsyncLocalStorage<AgentCallChain>()
+
+export function currentAgentCallChain(): AgentCallChain | null {
+  return agentCallChainScope.getStore() ?? null
+}
+
+export function runWithAgentCallChain<T>(chain: AgentCallChain | null | undefined, fn: () => T): T {
+  if (!chain) return fn()
+  return agentCallChainScope.run(chain, fn)
+}
+
 export function currentSessionId(): string | undefined {
   return sessionIdScope.getStore()
 }
