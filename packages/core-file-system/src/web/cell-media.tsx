@@ -54,18 +54,18 @@ export async function uploadDbDocument(file: File, resourcePath: string, logical
     'content-type': file.type || 'application/octet-stream',
     'x-biu-resource-path': path,
   }
-  const prev = await fetch(url)
+  const prev = await apiFetch(url)
   if (prev.ok) {
     const etag = String(prev.headers.get('etag') ?? '').replace(/^W\//, '').replaceAll('"', '')
     if (etag) headers['if-match'] = `"${etag}"`
   }
-  let res = await fetch(url, { method: 'PUT', headers, body: file })
+  let res = await apiFetch(url, { method: 'PUT', headers, body: file })
   if (res.status === 409) {
     const body = (await res.json().catch(() => ({}))) as { etag?: string }
     const next = String(body.etag ?? res.headers.get('etag') ?? '').replace(/^W\//, '').replaceAll('"', '')
     if (next) {
       headers['if-match'] = `"${next}"`
-      res = await fetch(url, { method: 'PUT', headers, body: file })
+      res = await apiFetch(url, { method: 'PUT', headers, body: file })
     }
   }
   const data = (await res.json().catch(() => ({}))) as { error?: string; href?: string; name?: string }

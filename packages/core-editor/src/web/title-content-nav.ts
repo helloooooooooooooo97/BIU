@@ -1,3 +1,4 @@
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import type { Editor } from '@tiptap/core'
 import { Selection } from '@tiptap/pm/state'
 import type { Node as PmNode, ResolvedPos } from '@tiptap/pm/model'
@@ -202,7 +203,7 @@ export function handleContentTitleNav(view: EditorView, event: KeyboardEvent) {
             appendText: slice.text,
             rejected: false,
           }
-          window.dispatchEvent(new CustomEvent(FOCUS_RECORD_TITLE, { detail }))
+          emitAppEvent(FOCUS_RECORD_TITLE, detail)
           if (!detail.rejected) {
             if (!slice.wholeParagraph) {
               view.dispatch(view.state.tr.delete(slice.deleteFrom, slice.deleteTo))
@@ -223,7 +224,7 @@ export function handleContentTitleNav(view: EditorView, event: KeyboardEvent) {
   }
   if (!focusRecordTitleNear(view.dom)) {
     const detail: FocusRecordTitleDetail = recordId ? { recordId } : {}
-    window.dispatchEvent(new CustomEvent(FOCUS_RECORD_TITLE, { detail }))
+    emitAppEvent(FOCUS_RECORD_TITLE, detail)
   }
   return true
 }

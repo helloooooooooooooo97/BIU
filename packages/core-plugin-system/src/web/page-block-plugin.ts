@@ -170,8 +170,8 @@ export function pluginWorkbenchTabId(pluginId: string) {
 
 export function requestOpenPluginTab(pluginId: string) {
   const id = String(pluginId ?? '').trim()
-  if (!id || typeof window === 'undefined') return
-  window.dispatchEvent(new CustomEvent(PLUGIN_TAB_OPEN_EVENT, { detail: { plugin: id } }))
+  if (!id) return
+  emitAppEvent(PLUGIN_TAB_OPEN_EVENT, { plugin: id })
 }
 
 export function isTabPluginRow(row: Record<string, unknown>) {
@@ -213,7 +213,7 @@ export function watchRunningWindowPlugins() {
         if (isTabPluginRow(item)) nextRunningTabs.add(id)
         if (requested.has(id)) continue
         requested.add(id)
-        window.dispatchEvent(new CustomEvent(ENABLE_PAGE_BLOCK_PLUGIN, { detail: { plugin: id } }))
+        emitAppEvent(ENABLE_PAGE_BLOCK_PLUGIN, { plugin: id })
       }
       if (initialized) {
         for (const id of nextRunningTabs) {

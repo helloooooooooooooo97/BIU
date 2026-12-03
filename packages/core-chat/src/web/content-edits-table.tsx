@@ -1,4 +1,5 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { memo, useEffect, useState } from 'react'
 import { ChevronDownIcon, ChevronRightIcon, CircleStackIcon } from '@heroicons/react/16/solid'
 import { CONTENT_JUMP_EVENT } from '@biu/type-file-system'
@@ -58,24 +59,20 @@ export function revealContentEdit(
 ) {
   const parts = recordParts(path)
   if (parts) {
-    window.dispatchEvent(
-      new CustomEvent(INSPECTOR_REVEAL_EVENT, {
-        detail: { collection: parts.collection, recordId: parts.recordId, unique: true },
-      }),
-    )
+    emitAppEvent(INSPECTOR_REVEAL_EVENT, {
+      collection: parts.collection,
+      recordId: parts.recordId,
+      unique: true,
+    })
   }
   const fire = (extra?: { start_line?: number; end_line?: number; text?: string }) => {
-    window.dispatchEvent(
-      new CustomEvent(CONTENT_JUMP_EVENT, {
-        detail: {
-          path,
-          start_line: extra?.start_line ?? jumpLine,
-          end_line: extra?.end_line ?? extra?.start_line ?? jumpLine,
-          navigate: true,
-          ...(extra?.text ? { text: extra.text } : {}),
-        },
-      }),
-    )
+    emitAppEvent(CONTENT_JUMP_EVENT, {
+      path,
+      start_line: extra?.start_line ?? jumpLine,
+      end_line: extra?.end_line ?? extra?.start_line ?? jumpLine,
+      navigate: true,
+      ...(extra?.text ? { text: extra.text } : {}),
+    })
   }
   const sessionId = scope?.sessionId?.trim()
   const turn = scope?.turn

@@ -1,3 +1,5 @@
+import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
+
 const SELECTED = 'data-sandbox-selected'
 const LIVE = 'data-sandbox-live'
 const CHANGE = 'biu:sandbox-active'
@@ -6,14 +8,11 @@ let selectedCard: HTMLElement | null = null
 let livePreview: HTMLElement | null = null
 
 function emit() {
-  if (typeof window === 'undefined') return
-  window.dispatchEvent(new CustomEvent(CHANGE))
+  emitAppEvent(CHANGE)
 }
 
 export function onSandboxActiveChange(fn: () => void) {
-  if (typeof window === 'undefined') return () => {}
-  window.addEventListener(CHANGE, fn)
-  return () => window.removeEventListener(CHANGE, fn)
+  return onAppEvent(CHANGE, () => fn())
 }
 
 export function selectSandbox(card: HTMLElement | null) {

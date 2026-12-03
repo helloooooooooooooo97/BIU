@@ -108,7 +108,7 @@ export async function putRecordViewFile(
   const headers: Record<string, string> = { 'content-type': type, 'x-biu-resource-path': path }
   if (cached?.etag) headers['if-match'] = `"${cached.etag}"`
   const url = recordViewFileUrl(collectionPath, recordId, key)
-  let res = await fetch(url, { method: 'PUT', headers, body })
+  let res = await apiFetch(url, { method: 'PUT', headers, body })
   if (res.status === 409) {
     const next = assetEtag(String(res.headers.get('etag') ?? ''))
     if (opts?.onConflict === 'throw') {
@@ -117,7 +117,7 @@ export async function putRecordViewFile(
     }
     if (next) {
       headers['if-match'] = `"${next}"`
-      res = await fetch(url, { method: 'PUT', headers, body })
+      res = await apiFetch(url, { method: 'PUT', headers, body })
     }
   }
   if (!res.ok) {
@@ -145,7 +145,7 @@ export async function readRecordViewFile(
   const path = `${normalizeCollectionPath(collectionPath)}/${recordId}`
   const url = recordViewFileUrl(collectionPath, recordId, key)
   try {
-    const res = await fetch(url, { headers: { 'x-biu-resource-path': path } })
+    const res = await apiFetch(url, { headers: { 'x-biu-resource-path': path } })
     if (!res.ok) return fallback
     const text = await res.text()
     rememberRecordViewFile(collectionPath, recordId, key, text, String(res.headers.get('etag') ?? ''))

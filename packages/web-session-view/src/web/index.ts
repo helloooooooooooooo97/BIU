@@ -1,25 +1,63 @@
-import { readStorageString } from '@biu/biu-ui/client-storage'
-import { apiFetch } from '@biu/biu-ui/api-client'
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { useSyncExternalStore } from 'react'
 import { Service, type Context } from 'cordis'
-import { mergeInspectorBind, mergeContentEditFiles, type SessionInspectorBind, type SessionGoal } from '@biu/type-session'
+import { mergeInspectorBind, type SessionInspectorBind, type SessionGoal } from '@biu/type-session'
 import { captureLiveUiContext } from './live-ui-context.ts'
 import {
   compactSessionEvents,
   projectNodes,
   reuseStableNodes,
-  type ChatNode,
   type DerivedMessage,
   type SessionEvent,
-  type TrajectoryRow,
-  type TrajectoryUsage,
 } from './session-project.ts'
 import type { AppRoute } from './session-route.ts'
 import { mostRecentSessionId } from './session-groups.ts'
 import { markSidebarMascotFresh } from './session-mascot-fresh.ts'
 import { getSessionTurns, getSessionsList, hasAccountToken } from './sessions-list.ts'
+import {
+  deleteSessionApi,
+  fetchApprovalsApi,
+  fetchOlderSessionEventsApi,
+  fetchSessionEventDetailApi,
+  fetchSessionEventRequestApi,
+  fetchSessionInboxApi,
+  fetchSessionTrajectoryApi,
+  fetchSessionUsageTrendApi,
+  patchSessionConfigApi,
+  postApprovalDecisionApi,
+  postApprovalModeApi,
+  postCancelSessionApi,
+  postControlGoalApi,
+  postCreateSessionApi,
+  postDropInboxItemApi,
+  postFlushInboxApi,
+  postForkSessionApi,
+  postPatchInboxItemApi,
+  postPinSessionApi,
+  postSessionMessageApi,
+} from './session-http-api.ts'
+import {
+  EMPTY_SESSION_VIEW_STATE,
+  SESSION_CACHE_MAX,
+  SESSION_TAIL_TURNS,
+  TRAJECTORY_TAIL_TURNS,
+  emptyThreadResetPatch,
+  isSameProjectMeta,
+  pendingInspectorPatch,
+  reconcileInboxWithLocals,
+  sessionsEqual,
+  type ApprovalItem,
+  type ApprovalMode,
+  type ConversationView,
+  type InboxQueueItem,
+  type SessionCacheEntry,
+  type SessionListItem,
+  type SessionPayload,
+  type SessionViewState,
+  type UsageTrend,
+} from './session-state-helpers.ts'
+import { SessionRealtimeController, bindSessionFsdbRefresh } from './session-ws-sync.ts'
 
 export type { AppRoute, RouteView, InspectorCenterKind, WorkbenchContentRoute } from './session-route.ts'
 export {
@@ -93,189 +131,25 @@ export {
   clearSidebarMascotFresh,
 } from './session-mascot-fresh.ts'
 export { SESSION_LOAD_TURNS, resetSessionsListGet } from './sessions-list.ts'
-
-export interface ApprovalItem {
-  id: string
-  name: string
-  args: Record<string, unknown>
-}
-
-export interface SessionListItem {
-  id: string
-  title: string
-  eventCount: number
-  updatedAt: number
-  /** 最近一次用户发消息的时间；没有消息时缺省，排序回退到 updatedAt */
-  lastMessageAt?: number
-  /** host 列表快照：该 session 的 agent 是否在跑 */
-  busy?: boolean
-  project?: { name: string; path?: string; boundAt: number }
-  mascot?: { shape: string; color: string; eye?: number }
-  tag?: { tags: string[]; values?: Record<string, Record<string, unknown>> }
-  pinned?: boolean
-  /** 创建者账号 ID（云端协作空间中用于展示其他创建人头像）。 */
-  createdBy?: string
-  /** 云端记录。本机只留缓存，改动走云端接口。 */
-  remote?: boolean
-  inspector?: SessionInspectorBind
-  goal?: SessionGoal
-}
-
-export type ConversationView = 'chat' | 'debug'
-export type ApprovalMode = 'auto' | 'hold'
-
-/** 当前 session agent inbox 中尚未 claim 的排队消息 */
-export type InboxQueueItem = {
-  id: string
-  kind: 'wake' | 'inject'
-  text: string
-}
-
-/** 打开会话与上翻分页都只拉最近 / 更早的 100 轮，不再一次全量。 */
-export const SESSION_TAIL_TURNS = 100
-export const TRAJECTORY_TAIL_TURNS = 48
-
-export interface UsageTrendPoint {
-  seq: number
-  turn: number
-  input: number
-  output: number
-  cache: number
-}
-
-export interface UsageTrend {
-  points: UsageTrendPoint[]
-  /** 压缩点 seq：上下文在此重置的位置 */
-  compactions: number[]
-}
-
-export interface SessionViewState {
-  sessionId: string | null
-  events: SessionEvent[]
-  nodes: ChatNode[]
-  trajectory: TrajectoryRow[]
-  sessions: SessionListItem[]
-  view: ConversationView
-  focusCallId?: string
-  agentStatus: 'idle' | 'running'
-  agentStep?: number
-  pending: boolean
-  /** 忙碌时已入队、尚未开始的 wake/inject */
-  inbox: InboxQueueItem[]
-  /** 任意 session 的 busy（含 Live 派工的 worker）；侧栏 mascot 用 */
-  busySessions: Record<string, true>
-  approvalMode: ApprovalMode
-  approvals: ApprovalItem[]
-  project?: { name: string; path?: string; boundAt: number }
-  /** Chat 是否还有更早 turn */
-  hasMoreOlder: boolean
-  loadingOlder: boolean
-  /** Trajectory 索引是否还有更早 turn */
-  trajectoryHasMore: boolean
-  trajectoryLoading: boolean
-  totalTurns: number
-  /** 切会话且无缓存：保留上一段画面直到新数据到齐，避免先闪 EmptyHero */
-  switchingSession: boolean
-  /** 当前 session 的检查器绑定，只来自 GET /api/agents/:id */
-  sessionInspector?: SessionInspectorBind
-  inspectorReady: boolean
-  error?: string
-}
-
-const empty: SessionViewState = {
-  sessionId: null,
-  events: [],
-  nodes: [],
-  trajectory: [],
-  sessions: [],
-  view: 'chat',
-  agentStatus: 'idle',
-  pending: false,
-  inbox: [],
-  busySessions: {},
-  approvalMode: 'auto',
-  approvals: [],
-  hasMoreOlder: false,
-  loadingOlder: false,
-  trajectoryHasMore: false,
-  trajectoryLoading: false,
-  totalTurns: 0,
-  switchingSession: false,
-  inspectorReady: false,
-}
-
-type SessionPayload = {
-  id: string
-  busy?: boolean
-  events: SessionEvent[]
-  hasMore?: boolean
-  totalTurns?: number
-  totalEvents?: number
-  project?: { name: string; path?: string; boundAt: number }
-  config?: { inspector?: SessionInspectorBind; goal?: SessionGoal }
-  inspector?: SessionInspectorBind
-}
-
-type TrajectoryPayload = {
-  id: string
-  rows?: TrajectoryRow[]
-  hasMore?: boolean
-  totalTurns?: number
-}
-
-type SessionCacheEntry = {
-  events: SessionEvent[]
-  nodes: ChatNode[]
-  project?: { name: string; path?: string; boundAt: number }
-  hasMoreOlder: boolean
-  totalTurns: number
-}
-
-const SESSION_CACHE_MAX = 16
-
-function sessionsEqual(a: SessionListItem[], b: SessionListItem[]): boolean {
-  if (a === b) return true
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    const left = a[i]!
-    const right = b[i]!
-    if (
-      left.id !== right.id ||
-      left.title !== right.title ||
-      left.eventCount !== right.eventCount ||
-      left.updatedAt !== right.updatedAt ||
-      (left.lastMessageAt ?? 0) !== (right.lastMessageAt ?? 0) ||
-      left.project?.path !== right.project?.path ||
-      left.project?.name !== right.project?.name ||
-      left.mascot?.shape !== right.mascot?.shape ||
-      left.mascot?.color !== right.mascot?.color ||
-      left.mascot?.eye !== right.mascot?.eye ||
-      Boolean(left.busy) !== Boolean(right.busy) ||
-      Boolean(left.pinned) !== Boolean(right.pinned) ||
-      (left.tag?.tags ?? []).join('\0') !== (right.tag?.tags ?? []).join('\0') ||
-      JSON.stringify(left.inspector ?? null) !== JSON.stringify(right.inspector ?? null) ||
-      JSON.stringify(left.goal ?? null) !== JSON.stringify(right.goal ?? null)
-    ) {
-      return false
-    }
-  }
-  return true
-}
-
-/** send 乐观 busy 后，列表短暂仍可能 busy:false；超过此时长以列表为准。 */
-export const BUSY_HOLD_MS = 1500
-
-export function turnInProgress(events: { type: string }[]) {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const type = events[i]?.type
-    if (type === 'turn/end') return false
-    if (type === 'turn/start') return true
-  }
-  return false
-}
+export {
+  SESSION_TAIL_TURNS,
+  TRAJECTORY_TAIL_TURNS,
+  BUSY_HOLD_MS,
+  turnInProgress,
+  hydrateSessionDeltaEvent,
+  applySessionEvent,
+  type ApprovalItem,
+  type SessionListItem,
+  type ConversationView,
+  type ApprovalMode,
+  type InboxQueueItem,
+  type UsageTrendPoint,
+  type UsageTrend,
+  type SessionViewState,
+} from './session-state-helpers.ts'
 
 export class SessionViewService extends Service {
-  private value: SessionViewState = empty
+  private value: SessionViewState = EMPTY_SESSION_VIEW_STATE
   private listeners = new Set<() => void>()
   /** 切会话瞬时缓存：避免每次都等网络才卸掉旧 Chat DOM */
   private cache = new BoundedMap<string, SessionCacheEntry>(SESSION_CACHE_MAX)
@@ -285,18 +159,33 @@ export class SessionViewService extends Service {
   private trajGen = 0
   private trajFetchSessionId: string | null = null
   private trajInflight: Promise<void> | null = null
-  private busyHoldUntil = 0
-  /** 本机已观察到该 session 结束；在再次看到 start/running 前，列表 busy:true 视为过期快照。 */
-  private locallyIdle = new Set<string>()
-  /** 切会话时画面还是上一段：ingest 不能往旧 events 上叠新 session */
-  private holdPreviousThread = false
-  private sessionsRefreshTimer: ReturnType<typeof setTimeout> | null = null
-  private sessionsRefreshForce = false
-  private recordDetailTimer: ReturnType<typeof setTimeout> | null = null
-  private busyReconcileTimer: ReturnType<typeof setTimeout> | null = null
+  private inspectorPatchChain = new Map<string, Promise<void>>()
+  private readonly realtime: SessionRealtimeController
+
+  private get busyHoldUntil() {
+    return this.realtime.busyHoldUntil
+  }
+
+  private set busyHoldUntil(value: number) {
+    this.realtime.busyHoldUntil = value
+  }
 
   constructor(ctx: Context) {
     super(ctx, 'sessionView')
+    this.realtime = new SessionRealtimeController({
+      getState: () => this.value,
+      setStateSilent: (next) => {
+        this.value = next
+      },
+      replace: (patch) => this.replace(patch),
+      notifyListeners: () => this.notifyListeners(),
+      buildNodes: (events) => this.buildNodes(events),
+      stashCurrent: () => this.stashCurrent(),
+      wantsTrajectory: () => this.wantsTrajectory(),
+      refreshTrajectoryIndex: () => this.refreshTrajectoryIndex(),
+      refreshSessions: (opts) => this.refreshSessions(opts),
+    })
+
     const start = () => {
       void this.refreshSessions()
       void this.refreshApprovals()
@@ -312,40 +201,37 @@ export class SessionViewService extends Service {
       })
       this.ctx.effect(() => off)
     }
+
     this.ctx.effect(() => () => {
-      if (this.sessionsRefreshTimer != null) clearTimeout(this.sessionsRefreshTimer)
-      if (this.recordDetailTimer != null) clearTimeout(this.recordDetailTimer)
-      if (this.busyReconcileTimer != null) clearTimeout(this.busyReconcileTimer)
+      this.realtime.dispose()
     })
+
     const unregisterCache = registerWorkspaceCache('web-session-view-service', () => {
       this.cache.clear()
-      this.locallyIdle.clear()
-      this.busyHoldUntil = 0
-      if (this.busyReconcileTimer != null) {
-        clearTimeout(this.busyReconcileTimer)
-        this.busyReconcileTimer = null
-      }
+      this.realtime.resetWorkspace()
       this.loadGen += 1
       this.trajGen += 1
     })
     this.ctx.effect(() => unregisterCache)
-    if (typeof window !== 'undefined') {
-      const onLibrary = (event: Event) => {
-        const detail = (event as CustomEvent<{ scope?: string; path?: string } | undefined>).detail
-        if (detail && typeof detail === 'object') {
-          if (detail.scope && detail.scope !== 'records') return
-          const path = typeof detail.path === 'string' ? detail.path.trim() : ''
-          if (path && path !== '/agents' && !path.startsWith('/agents/')) return
-        }
-        this.scheduleRefreshSessions({ refresh: true })
-      }
-      const offLibrary = onAppEvent('fsdb:change', (_detail, event) => onLibrary(event))
-      this.ctx.effect(() => offLibrary)
-    }
+
+    const offLibrary = bindSessionFsdbRefresh(() => {
+      if (typeof window !== 'undefined' && !hasAccountToken()) return
+      this.realtime.scheduleRefreshSessions({ refresh: true })
+    })
+    this.ctx.effect(() => offLibrary)
   }
 
   private buildNodes(events: SessionEvent[]) {
     return reuseStableNodes(this.value.nodes, projectNodes(events))
+  }
+
+  private notifyListeners() {
+    for (const fn of this.listeners) fn()
+  }
+
+  private replace(patch: Partial<SessionViewState>) {
+    this.value = { ...this.value, ...patch }
+    this.notifyListeners()
   }
 
   subscribe = (listener: () => void) => {
@@ -387,17 +273,7 @@ export class SessionViewService extends Service {
           this.replace({
             error: String(error),
             sessionId: null,
-            events: [],
-            nodes: [],
-            trajectory: [],
-            view: 'chat',
-            focusCallId: undefined,
-            hasMoreOlder: false,
-            loadingOlder: false,
-            trajectoryHasMore: false,
-            trajectoryLoading: false,
-            totalTurns: 0,
-            switchingSession: false,
+            ...emptyThreadResetPatch(),
           })
           throw error
         }
@@ -427,18 +303,9 @@ export class SessionViewService extends Service {
     const listedProject = this.value.sessions.find((item) => item.id === latest)?.project
     this.replace({
       sessionId: latest,
-      events: [],
-      nodes: [],
-      trajectory: [],
       project: listedProject,
-      view: 'chat',
       error: undefined,
-      hasMoreOlder: false,
-      loadingOlder: false,
-      trajectoryHasMore: false,
-      trajectoryLoading: false,
-      totalTurns: 0,
-      switchingSession: false,
+      ...emptyThreadResetPatch(),
     })
   }
 
@@ -463,8 +330,7 @@ export class SessionViewService extends Service {
   /** 路由指向已删除/不存在的会话：不报 404，回首页并打开最近一条。 */
   private async leaveMissingSession(sessionId: string) {
     this.cache.delete(sessionId)
-    this.busyHoldUntil = 0
-    this.clearBusyReconcileTimer()
+    this.realtime.clearBusyHold()
     const busySessions = { ...this.value.busySessions }
     delete busySessions[sessionId]
     this.replace({
@@ -473,18 +339,8 @@ export class SessionViewService extends Service {
       busySessions,
       pending: false,
       agentStatus: 'idle',
-      events: [],
-      nodes: [],
-      trajectory: [],
-      view: 'chat',
-      focusCallId: undefined,
-      hasMoreOlder: false,
-      loadingOlder: false,
-      trajectoryHasMore: false,
-      trajectoryLoading: false,
-      totalTurns: 0,
-      switchingSession: false,
-      ...this.pendingInspector(),
+      ...emptyThreadResetPatch(),
+      ...pendingInspectorPatch(),
     })
     if (typeof window !== 'undefined') {
       emitAppEvent('biu:session-missing', { sessionId })
@@ -499,424 +355,12 @@ export class SessionViewService extends Service {
     void this.revalidate(this.value.sessionId, this.value.view)
   }
 
-  private hydrateDeltaEvent(sessionId: string, event: SessionEvent): SessionEvent {
-    const existingList = this.value.sessionId === sessionId ? this.value.events : []
-    if (event.type === 'tool/call' && typeof event.argumentsDelta === 'string') {
-      const prev =
-        existingList.find((item) => item.seq === event.seq && item.type === 'tool/call') ??
-        [...existingList].reverse().find((item) => item.type === 'tool/call' && item.id === event.id)
-      const prevArgs = prev && prev.type === 'tool/call' ? prev.arguments : ''
-      const { argumentsDelta, ...rest } = event
-      return { ...rest, arguments: prevArgs + argumentsDelta }
-    }
-    if (event.type === 'tool/result' && typeof event.detailDelta === 'string') {
-      const prev =
-        existingList.find((item) => item.seq === event.seq && item.type === 'tool/result') ??
-        [...existingList].reverse().find((item) => item.type === 'tool/result' && item.id === event.id)
-      const prevDetail = prev && prev.type === 'tool/result' ? prev.detail : ''
-      const { detailDelta, ...rest } = event
-      return { ...rest, detail: prevDetail + detailDelta }
-    }
-    return event
-  }
-
   ingest(sessionId: string, rawEvent: SessionEvent) {
-    const event = this.hydrateDeltaEvent(sessionId, rawEvent)
-    if (event.type === 'turn/end' || event.type === 'turn/start') {
-      this.applyTurnBusy(sessionId, event.type)
-    }
-    if (this.value.sessionId && this.value.sessionId !== sessionId) {
-      // 其他会话的流式 token / tool 预览不触发全量 GET /api/agents，避免多用户流式输出形成惊群
-      if (event.type === 'assistant/chunk' || (event.type === 'tool/call' && event.partial)) return
-      this.scheduleRefreshSessions()
-      return
-    }
-    // 切会话过渡期仍挂着上一段 nodes，勿把新 session 的流式事件混进去。
-    // 空壳（还没套上旧画面）可以立刻吃本 session 的事件，否则发送后要等 revalidate 才出现用户气泡。
-    if (this.value.switchingSession) {
-      void this.refreshSessions()
-      if (this.value.sessionId !== sessionId) return
-      if (this.holdPreviousThread) return
-    }
-    if (event.type === 'assistant/chunk') {
-      this.ingestChunk(sessionId, event)
-      return
-    }
-    if (event.type === 'tool/call' && event.partial) {
-      this.ingestToolPreview(sessionId, event)
-      return
-    }
-    this.flushChunkFrame()
-    const base = this.value.sessionId === sessionId ? this.value.events : []
-    const dropPartialTools =
-      event.type === 'step/end' ||
-      event.type === 'turn/end' ||
-      (event.type === 'assistant/message' && !event.tool_calls?.length)
-    const cleaned = dropPartialTools
-      ? base.filter((item) => !(item.type === 'tool/call' && item.partial))
-      : base
-    const withoutOptimistic =
-      event.type === 'user/message'
-        ? cleaned.filter(
-            (item) => !(item.type === 'user/message' && item.seq < 0 && item.text === event.text),
-          )
-        : cleaned
-    const events = upsertEvent(withoutOptimistic, event)
-    this.replace({
-      sessionId,
-      events,
-      nodes: this.buildNodes(events),
-      error: undefined,
-    })
-    this.stashCurrent()
-    if (event.type === 'user/message' || event.type === 'turn/end') this.scheduleRecordDetailBump(sessionId)
-    // 检查器打开后 trajectoryLive=true：即使 URL 仍是 chat 也要刷新右侧轨迹
-    if (this.wantsTrajectory()) void this.refreshTrajectoryIndex()
-    this.scheduleRefreshSessions()
-  }
-
-  private ingestToolPreview(sessionId: string, event: Extract<SessionEvent, { type: 'tool/call' }>) {
-    const events = upsertEvent(this.value.sessionId === sessionId ? this.value.events : [], event)
-    const nodes = patchStreamingToolCall(this.value.nodes, event) ?? this.buildNodes(events)
-    this.value = {
-      ...this.value,
-      sessionId,
-      events,
-      nodes,
-      error: undefined,
-    }
-    this.scheduleChunkNotify()
-  }
-
-  private ingestChunk(sessionId: string, event: Extract<SessionEvent, { type: 'assistant/chunk' }>) {
-    const events = upsertEvent(this.value.sessionId === sessionId ? this.value.events : [], event)
-    const chunk = events.at(-1)
-    const nodes =
-      chunk?.type === 'assistant/chunk'
-        ? patchStreamingNodes(this.value.nodes, chunk)
-        : this.buildNodes(events)
-    this.value = {
-      ...this.value,
-      sessionId,
-      events,
-      nodes,
-      error: undefined,
-    }
-    this.scheduleChunkNotify()
-  }
-
-  private chunkRaf: number | null = null
-
-  private scheduleChunkNotify() {
-    if (this.chunkRaf != null) return
-    const schedule =
-      typeof requestAnimationFrame === 'function'
-        ? requestAnimationFrame
-        : (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0) as unknown as number
-    this.chunkRaf = schedule(() => {
-      this.chunkRaf = null
-      for (const fn of this.listeners) fn()
-    }) as number
-  }
-
-  private flushChunkFrame() {
-    if (this.chunkRaf == null) return
-    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.chunkRaf)
-    else clearTimeout(this.chunkRaf)
-    this.chunkRaf = null
-    for (const fn of this.listeners) fn()
+    this.realtime.ingest(sessionId, rawEvent)
   }
 
   setAgentStatus(status: 'idle' | 'running', step?: number, sessionId?: string) {
-    const id = sessionId ?? this.value.sessionId
-    const isOther = Boolean(sessionId && this.value.sessionId && sessionId !== this.value.sessionId)
-
-    if (status === 'running') {
-      const holdOpen = Date.now() < this.busyHoldUntil && (!id || id === this.value.sessionId)
-      const locallyIdle = Boolean(id && this.locallyIdle.has(id))
-      const currentEnded =
-        !isOther &&
-        !turnInProgress(this.value.events) &&
-        this.value.events.some((item) => item.type === 'turn/end')
-      if (!holdOpen && (locallyIdle || currentEnded)) return
-      this.markLocalRun(id)
-      if (!isOther && !holdOpen) this.markBusyHold()
-      const alreadyBusy = Boolean(id && this.value.busySessions[id])
-      const sessions = this.patchSessionBusy(id, true)
-      if (isOther) {
-        // worker 步进会连发 running：busy 集合没变就别 notify，避免侧栏跟着抖
-        if ((alreadyBusy || !id) && !sessions) return
-        this.replace({
-          ...(alreadyBusy || !id ? {} : { busySessions: { ...this.value.busySessions, [id]: true } }),
-          ...(sessions ? { sessions } : {}),
-        })
-        return
-      }
-      const busySessions =
-        alreadyBusy || !id
-          ? this.value.busySessions
-          : { ...this.value.busySessions, [id]: true as const }
-      if (
-        this.value.agentStatus === 'running' &&
-        this.value.pending &&
-        this.value.agentStep === step &&
-        busySessions === this.value.busySessions &&
-        !sessions
-      ) {
-        return
-      }
-      this.replace({
-        ...(busySessions === this.value.busySessions ? {} : { busySessions }),
-        ...(sessions ? { sessions } : {}),
-        agentStatus: 'running',
-        agentStep: step,
-        pending: true,
-      })
-      return
-    }
-
-    // idle
-    this.markLocalIdle(id)
-    if (!isOther) {
-      this.busyHoldUntil = 0
-      this.clearBusyReconcileTimer()
-    }
-    const nextBusy = { ...this.value.busySessions }
-    if (id && nextBusy[id]) delete nextBusy[id]
-    const busyChanged = Boolean(id && this.value.busySessions[id])
-    const sessions = this.patchSessionBusy(id, false)
-    if (isOther) {
-      if (!busyChanged && !sessions) return
-      this.replace({
-        ...(busyChanged ? { busySessions: nextBusy } : {}),
-        ...(sessions ? { sessions } : {}),
-      })
-      return
-    }
-    if (
-      this.value.agentStatus === 'idle' &&
-      !this.value.pending &&
-      this.value.agentStep === step &&
-      !busyChanged &&
-      !sessions
-    ) {
-      return
-    }
-    this.replace({
-      ...(busyChanged ? { busySessions: nextBusy } : {}),
-      ...(sessions ? { sessions } : {}),
-      agentStatus: 'idle',
-      agentStep: step,
-      pending: false,
-    })
-  }
-
-  /** 切会话时按 busySessions 恢复当前栏 pending/agentStatus */
-  private busyFlagsFor(sessionId: string | null | undefined) {
-    const running = Boolean(sessionId && this.value.busySessions[sessionId])
-    return {
-      pending: running,
-      agentStatus: (running ? 'running' : 'idle') as 'idle' | 'running',
-    }
-  }
-
-  private markBusyHold() {
-    this.busyHoldUntil = Date.now() + BUSY_HOLD_MS
-  }
-
-  private clearBusyReconcileTimer() {
-    if (this.busyReconcileTimer != null) {
-      clearTimeout(this.busyReconcileTimer)
-      this.busyReconcileTimer = null
-    }
-  }
-
-  /**
-   * 乐观 busy 保护期内若服务端已返回 not-busy，先暂缓清除，并在保护期结束后自动复核一次；
-   * 避免保护期挡掉唯一一次 idle 快照后，小人永远停在呼吸态。
-   */
-  private scheduleBusyHoldReconcile() {
-    if (this.busyReconcileTimer != null) return
-    const delay = Math.max(80, this.busyHoldUntil - Date.now() + 60)
-    this.busyReconcileTimer = setTimeout(() => {
-      this.busyReconcileTimer = null
-      const currentId = this.value.sessionId
-      if (!currentId || !this.value.busySessions[currentId]) return
-      void this.refreshSessions({ refresh: true })
-    }, delay)
-  }
-
-  private markLocalRun(sessionId?: string | null) {
-    if (sessionId) this.locallyIdle.delete(sessionId)
-  }
-
-  private markLocalIdle(sessionId?: string | null) {
-    if (sessionId) this.locallyIdle.add(sessionId)
-  }
-
-  /** 侧栏呼吸看 busySessions；检查器/列表项仍读 session.busy，两边必须一起改。 */
-  private patchSessionBusy(sessionId: string | null | undefined, busy: boolean) {
-    if (!sessionId) return undefined
-    let changed = false
-    const sessions = this.value.sessions.map((item) => {
-      if (item.id !== sessionId || Boolean(item.busy) === busy) return item
-      changed = true
-      return { ...item, busy }
-    })
-    return changed ? sessions : undefined
-  }
-
-  private forgetStaleListBusy(sessions: SessionListItem[]) {
-    if (!this.locallyIdle.size) return sessions
-    let changed = false
-    const next = sessions.map((item) => {
-      if (!item.busy || !this.locallyIdle.has(item.id)) return item
-      changed = true
-      return { ...item, busy: false }
-    })
-    return changed ? next : sessions
-  }
-
-  private applyTurnBusy(sessionId: string, type: 'turn/start' | 'turn/end') {
-    const busySessions = { ...this.value.busySessions }
-    if (type === 'turn/start') {
-      this.markLocalRun(sessionId)
-      busySessions[sessionId] = true
-      this.markBusyHold()
-    } else {
-      this.markLocalIdle(sessionId)
-      delete busySessions[sessionId]
-      if (sessionId === this.value.sessionId) {
-        this.busyHoldUntil = 0
-        this.clearBusyReconcileTimer()
-      }
-    }
-    const current = sessionId === this.value.sessionId
-    const running = Boolean(busySessions[sessionId])
-    const sessions = this.patchSessionBusy(sessionId, type === 'turn/start')
-    this.replace({
-      busySessions,
-      ...(sessions ? { sessions } : {}),
-      ...(current ? { pending: running, agentStatus: running ? 'running' : 'idle' } : {}),
-    })
-  }
-
-  private syncBusyFromSessions(sessions: SessionListItem[]) {
-    const busySessions = { ...this.value.busySessions }
-    let changed = false
-    const currentId = this.value.sessionId
-    const holdOpen = Date.now() < this.busyHoldUntil
-    const presentIds = new Set<string>()
-    for (const item of sessions) {
-      presentIds.add(item.id)
-      if (item.busy) {
-        if (this.locallyIdle.has(item.id)) {
-          if (busySessions[item.id]) {
-            delete busySessions[item.id]
-            changed = true
-          }
-          continue
-        }
-        if (!busySessions[item.id]) {
-          busySessions[item.id] = true
-          changed = true
-        }
-      } else if (busySessions[item.id]) {
-        if (item.id === currentId && holdOpen) {
-          this.scheduleBusyHoldReconcile()
-          continue
-        }
-        delete busySessions[item.id]
-        changed = true
-      }
-    }
-    // 清理已被删除或已不在当前工作区列表中的过期 busySessions 键
-    for (const id of Object.keys(busySessions)) {
-      if (presentIds.has(id)) continue
-      if (id === currentId && holdOpen) {
-        this.scheduleBusyHoldReconcile()
-        continue
-      }
-      delete busySessions[id]
-      changed = true
-    }
-    for (const id of [...this.locallyIdle]) {
-      if (!presentIds.has(id)) this.locallyIdle.delete(id)
-    }
-    return changed ? busySessions : null
-  }
-
-  /** 按 GET /api/agents/:id 的服务端权威 busy（或已结束的 turn/end 尾事件）校正当前会话呼吸态。 */
-  private reconcileBusyFromDetail(
-    sessionId: string,
-    body: SessionPayload,
-    events: SessionEvent[],
-  ): Partial<SessionViewState> {
-    const holdOpen = Date.now() < this.busyHoldUntil && sessionId === this.value.sessionId
-    const isCurrentBusy = Boolean(
-      this.value.busySessions[sessionId] ||
-        (sessionId === this.value.sessionId && (this.value.pending || this.value.agentStatus === 'running')),
-    )
-    if (typeof body.busy === 'boolean') {
-      if (!body.busy) {
-        if (holdOpen) {
-          if (isCurrentBusy) this.scheduleBusyHoldReconcile()
-          return {}
-        }
-        if (!isCurrentBusy) return {}
-        this.markLocalIdle(sessionId)
-        this.busyHoldUntil = 0
-        this.clearBusyReconcileTimer()
-        const busySessions = { ...this.value.busySessions }
-        delete busySessions[sessionId]
-        const sessions = this.patchSessionBusy(sessionId, false)
-        return {
-          busySessions,
-          ...(sessions ? { sessions } : {}),
-          pending: false,
-          agentStatus: 'idle',
-        }
-      }
-      if (this.locallyIdle.has(sessionId)) return {}
-      if (
-        this.value.busySessions[sessionId] &&
-        this.value.pending &&
-        this.value.agentStatus === 'running'
-      ) {
-        return {}
-      }
-      const busySessions = this.value.busySessions[sessionId]
-        ? this.value.busySessions
-        : { ...this.value.busySessions, [sessionId]: true as const }
-      const sessions = this.patchSessionBusy(sessionId, true)
-      return {
-        ...(busySessions === this.value.busySessions ? {} : { busySessions }),
-        ...(sessions ? { sessions } : {}),
-        pending: true,
-        agentStatus: 'running',
-      }
-    }
-    // 兼容未返回 body.busy 的旧接口/桩：若保护期已过且事件尾明确停在 turn/end，清掉过期呼吸态
-    if (
-      !holdOpen &&
-      isCurrentBusy &&
-      !turnInProgress(events) &&
-      events.some((item) => item.type === 'turn/end')
-    ) {
-      this.markLocalIdle(sessionId)
-      this.busyHoldUntil = 0
-      this.clearBusyReconcileTimer()
-      const busySessions = { ...this.value.busySessions }
-      delete busySessions[sessionId]
-      const sessions = this.patchSessionBusy(sessionId, false)
-      return {
-        busySessions,
-        ...(sessions ? { sessions } : {}),
-        pending: false,
-        agentStatus: 'idle',
-      }
-    }
-    return {}
+    this.realtime.setAgentStatus(status, step, sessionId)
   }
 
   upsertApproval(item: ApprovalItem) {
@@ -928,33 +372,12 @@ export class SessionViewService extends Service {
     this.replace({ approvals: this.value.approvals.filter((row) => row.id !== id) })
   }
 
-  private scheduleRecordDetailBump(sessionId: string) {
-    if (typeof window === 'undefined' || !sessionId) return
-    if (this.recordDetailTimer != null) clearTimeout(this.recordDetailTimer)
-    this.recordDetailTimer = setTimeout(() => {
-      this.recordDetailTimer = null
-      emitAppEvent('fsdb:detail-refresh', { path: '/agents', id: sessionId })
-      emitAppEvent('fsdb:change', { scope: 'records', path: '/agents' })
-    }, 80)
-  }
-
-  private scheduleRefreshSessions(opts?: { refresh?: boolean }) {
-    if (opts?.refresh) this.sessionsRefreshForce = true
-    if (this.sessionsRefreshTimer != null) return
-    this.sessionsRefreshTimer = setTimeout(() => {
-      this.sessionsRefreshTimer = null
-      const refresh = this.sessionsRefreshForce
-      this.sessionsRefreshForce = false
-      void this.refreshSessions(refresh ? { refresh: true } : undefined)
-    }, 200)
-  }
-
   async refreshSessions(opts?: { refresh?: boolean }) {
     try {
       const fetched = await getSessionsList<SessionListItem>(opts)
       if (!fetched) return
-      const next = this.forgetStaleListBusy(fetched)
-      const busySessions = this.syncBusyFromSessions(next)
+      const next = this.realtime.forgetStaleListBusy(fetched)
+      const busySessions = this.realtime.syncBusyFromSessions(next)
       const sessionsChanged = !sessionsEqual(this.value.sessions, next)
       if (!sessionsChanged && !busySessions) return
       const patch: Partial<SessionViewState> = {}
@@ -985,14 +408,9 @@ export class SessionViewService extends Service {
 
   async refreshApprovals() {
     try {
-      const res = await apiFetch('/api/approvals')
-      if (!res.ok) return
-      const body = (await res.json()) as {
-        mode?: ApprovalMode
-        pending?: ApprovalItem[]
-      }
-      const approvalMode = body.mode === 'hold' ? 'hold' : 'auto'
-      const approvals = Array.isArray(body.pending) ? body.pending : []
+      const got = await fetchApprovalsApi()
+      if (!got) return
+      const { approvalMode, approvals } = got
       if (
         this.value.approvalMode === approvalMode &&
         this.value.approvals.length === approvals.length &&
@@ -1007,75 +425,35 @@ export class SessionViewService extends Service {
   }
 
   async setApprovalMode(mode: ApprovalMode) {
-    const res = await apiFetch('/api/approvals/mode', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ mode }),
-    })
-    const body = (await res.json()) as { mode?: ApprovalMode }
-    if (!res.ok) throw new Error('failed to set approval mode')
-    this.replace({ approvalMode: body.mode === 'hold' ? 'hold' : 'auto' })
+    const approvalMode = await postApprovalModeApi(mode)
+    this.replace({ approvalMode })
   }
 
   async newSession(opts: { projectPath?: string; createProject?: boolean } = {}) {
-    const projectPath = opts.projectPath?.trim()
-    const createProject = opts.createProject !== false
-    const res = await apiFetch('/api/agents', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(projectPath ? { projectPath, createProject } : {}),
-    })
-    const body = (await res.json().catch(() => ({}))) as {
-      id?: string
-      project?: { name: string; path?: string; boundAt: number }
-      error?: string
-    }
-    if (!res.ok || !body.id) throw new Error(body.error || '无法创建 session')
-    let boundProject = body.project
-    if (projectPath && !boundProject?.path) {
-      // 兼容旧版未在 POST /api/agents 中绑定项目的服务端；绑定失败时回滚删除刚建的空会话，避免落入「未分组」。
-      const bind = await apiFetch(`/api/agents/${body.id}/project`, {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ path: projectPath, create: createProject }),
-      })
-      const bindBody = (await bind.json().catch(() => ({}))) as {
-        project?: { name: string; path?: string; boundAt: number }
-        error?: string
-      }
-      if (!bind.ok) {
-        await apiFetch(`/api/agents/${body.id}`, { method: 'DELETE' }).catch(() => undefined)
-        throw new Error(bindBody.error || `绑定项目失败：${bind.status}`)
-      }
-      boundProject = bindBody.project
-    }
-    markSidebarMascotFresh(body.id)
+    const { id, project: boundProject } = await postCreateSessionApi(opts)
+    markSidebarMascotFresh(id)
     // 先刷新列表再 load，确保 load() 读取到已绑定的 listedProject，避免 project=undefined 触发 projectView 回写把新会话清空进「未分组」。
     await this.refreshSessions({ refresh: true })
     if (boundProject?.path) {
-      const listed = this.value.sessions.find((item) => item.id === body.id)
+      const listed = this.value.sessions.find((item) => item.id === id)
       if (listed && listed.project?.path !== boundProject.path) {
         this.replace({
           sessions: this.value.sessions.map((item) =>
-            item.id === body.id ? { ...item, project: boundProject } : item,
+            item.id === id ? { ...item, project: boundProject } : item,
           ),
         })
       }
     }
-    await this.load(body.id, { view: 'chat' })
-    if (boundProject?.path && this.value.sessionId === body.id && !this.value.project?.path) {
+    await this.load(id, { view: 'chat' })
+    if (boundProject?.path && this.value.sessionId === id && !this.value.project?.path) {
       this.setProjectMeta(boundProject)
     }
-    return body.id
+    return id
   }
 
   async ensureSession() {
     if (this.value.sessionId) return this.value.sessionId
     return this.newSession()
-  }
-
-  private pendingInspector(): Pick<SessionViewState, 'sessionInspector' | 'inspectorReady'> {
-    return { sessionInspector: undefined, inspectorReady: false }
   }
 
   private inspectorFromPayload(body: SessionPayload) {
@@ -1089,6 +467,30 @@ export class SessionViewService extends Service {
   ) {
     const sessions = this.value.sessions.map((item) => (item.id === sessionId ? { ...item, inspector, goal } : item))
     return { sessionInspector: inspector, inspectorReady: true as const, sessions }
+  }
+
+  private swapToUncachedSession(
+    sessionId: string,
+    view: ConversationView,
+    listedProject: SessionListItem['project'],
+  ) {
+    const hasPrevious = Boolean(this.value.sessionId && (this.value.nodes.length > 0 || this.value.events.length > 0))
+    this.realtime.setHoldPreviousThread(hasPrevious)
+    this.replace({
+      sessionId,
+      ...(hasPrevious ? {} : { events: [], nodes: [], hasMoreOlder: false, totalTurns: 0 }),
+      trajectory: [],
+      project: listedProject,
+      view,
+      focusCallId: view === 'chat' ? undefined : this.value.focusCallId,
+      error: undefined,
+      ...this.realtime.busyFlagsFor(sessionId),
+      loadingOlder: false,
+      trajectoryHasMore: false,
+      trajectoryLoading: false,
+      switchingSession: true,
+      ...pendingInspectorPatch(),
+    })
   }
 
   async load(sessionId: string, options: { view?: ConversationView; wait?: boolean } = {}) {
@@ -1116,44 +518,7 @@ export class SessionViewService extends Service {
       if (needSwap) {
         this.loadGen += 1
         this.trajGen += 1
-        // 有上一段内容时先保留画面，只换 sessionId；无缓存清空会闪 EmptyHero
-        if (this.value.sessionId && (this.value.nodes.length > 0 || this.value.events.length > 0)) {
-          this.holdPreviousThread = true
-          this.replace({
-            sessionId,
-            trajectory: [],
-            project: listedProject,
-            view,
-            focusCallId: view === 'chat' ? undefined : this.value.focusCallId,
-            error: undefined,
-            ...this.busyFlagsFor(sessionId),
-            loadingOlder: false,
-            trajectoryHasMore: false,
-            trajectoryLoading: false,
-            switchingSession: true,
-            ...this.pendingInspector(),
-          })
-        } else {
-          this.holdPreviousThread = false
-          this.replace({
-            sessionId,
-            events: [],
-            nodes: [],
-            trajectory: [],
-            project: listedProject,
-            view,
-            focusCallId: view === 'chat' ? undefined : this.value.focusCallId,
-            error: undefined,
-            ...this.busyFlagsFor(sessionId),
-            hasMoreOlder: false,
-            loadingOlder: false,
-            trajectoryHasMore: false,
-            trajectoryLoading: false,
-            totalTurns: 0,
-            switchingSession: true,
-            ...this.pendingInspector(),
-          })
-        }
+        this.swapToUncachedSession(sessionId, view, listedProject)
         if (this.wantsTrajectory(view)) void this.ensureTrajectory()
         void this.revalidate(sessionId, view)
         return
@@ -1162,47 +527,13 @@ export class SessionViewService extends Service {
 
     // wait：发送后等同会话刷新，必须等网络；切会话时也先换目标再 await
     this.loadGen += 1
-    if (needSwap) this.trajGen += 1
     if (needSwap) {
+      this.trajGen += 1
       if (cacheReady && cached) {
         this.touchCache(sessionId)
         this.applyCached(sessionId, cached, view)
-      } else if (this.value.sessionId && (this.value.nodes.length > 0 || this.value.events.length > 0)) {
-        this.holdPreviousThread = true
-        this.replace({
-          sessionId,
-          trajectory: [],
-          project: listedProject,
-          view,
-          focusCallId: view === 'chat' ? undefined : this.value.focusCallId,
-          error: undefined,
-          ...this.busyFlagsFor(sessionId),
-          loadingOlder: false,
-          trajectoryHasMore: false,
-          trajectoryLoading: false,
-          switchingSession: true,
-          ...this.pendingInspector(),
-        })
       } else {
-        this.holdPreviousThread = false
-        this.replace({
-          sessionId,
-          events: [],
-          nodes: [],
-          trajectory: [],
-          project: listedProject,
-          view,
-          focusCallId: view === 'chat' ? undefined : this.value.focusCallId,
-          error: undefined,
-          ...this.busyFlagsFor(sessionId),
-          hasMoreOlder: false,
-          loadingOlder: false,
-          trajectoryHasMore: false,
-          trajectoryLoading: false,
-          totalTurns: 0,
-          switchingSession: true,
-          ...this.pendingInspector(),
-        })
+        this.swapToUncachedSession(sessionId, view, listedProject)
       }
     }
     await this.revalidate(sessionId, view)
@@ -1238,7 +569,7 @@ export class SessionViewService extends Service {
         hasMoreOlder,
         totalTurns,
       })
-      const busyPatch = this.reconcileBusyFromDetail(sessionId, body, events)
+      const busyPatch = this.realtime.reconcileBusyFromDetail(sessionId, body, events)
       // 切会话 hold 期间即使 tail「碰巧相同」也必须落地，否则会一直停在上一段画面
       if (
         !this.value.switchingSession &&
@@ -1267,7 +598,7 @@ export class SessionViewService extends Service {
         ...busyPatch,
         ...this.rememberSessionInspector(sessionId, this.inspectorFromPayload(body), body.config?.goal),
       })
-      this.holdPreviousThread = false
+      this.realtime.setHoldPreviousThread(false)
       if (this.wantsTrajectory(view)) void this.ensureTrajectory()
       void this.refreshInbox(sessionId)
     } catch {
@@ -1276,7 +607,7 @@ export class SessionViewService extends Service {
   }
 
   private applyCached(sessionId: string, cached: SessionCacheEntry, view: ConversationView) {
-    this.holdPreviousThread = false
+    this.realtime.setHoldPreviousThread(false)
     this.replace({
       sessionId,
       events: cached.events,
@@ -1287,22 +618,21 @@ export class SessionViewService extends Service {
       focusCallId: view === 'chat' ? undefined : this.value.focusCallId,
       error: undefined,
       inbox: sessionId === this.value.sessionId ? this.value.inbox : [],
-      ...this.busyFlagsFor(sessionId),
+      ...this.realtime.busyFlagsFor(sessionId),
       hasMoreOlder: cached.hasMoreOlder,
       loadingOlder: false,
       trajectoryHasMore: false,
       trajectoryLoading: false,
       totalTurns: cached.totalTurns,
       switchingSession: false,
-      ...this.pendingInspector(),
+      ...pendingInspectorPatch(),
     })
     void this.refreshInbox(sessionId)
   }
 
   private stashCurrent() {
     const id = this.value.sessionId
-    if (!id) return
-    if (!this.value.nodes.length) return
+    if (!id || !this.value.nodes.length) return
     this.putCache(id, {
       events: this.value.events,
       nodes: this.value.nodes,
@@ -1332,10 +662,7 @@ export class SessionViewService extends Service {
     if (beforeSeq == null) return false
     this.replace({ loadingOlder: true })
     try {
-      const res = await apiFetch(`/api/agents/${sessionId}/events?beforeSeq=${beforeSeq}&turns=${SESSION_TAIL_TURNS}`,
-      )
-      if (!res.ok) throw new Error(`加载更早事件失败：${res.status}`)
-      const body = (await res.json()) as SessionPayload
+      const body = await fetchOlderSessionEventsApi(sessionId, beforeSeq, SESSION_TAIL_TURNS)
       const older = compactSessionEvents(Array.isArray(body.events) ? body.events : [])
       if (!older.length) {
         this.replace({ hasMoreOlder: false, loadingOlder: false })
@@ -1369,16 +696,14 @@ export class SessionViewService extends Service {
     this.trajFetchSessionId = sessionId
     this.replace({ trajectoryLoading: true })
     try {
-      const res = await apiFetch(`/api/agents/${sessionId}/trajectory?turns=${TRAJECTORY_TAIL_TURNS}`,
-      )
+      const got = await fetchSessionTrajectoryApi(sessionId, { turns: TRAJECTORY_TAIL_TURNS })
       if (gen !== this.trajGen || this.value.sessionId !== sessionId) return
-      if (!res.ok) throw new Error(`加载 trajectory 失败：${res.status}`)
-      const body = (await res.json()) as TrajectoryPayload
+      if (!got.ok || !got.body) throw new Error(`加载 trajectory 失败：${got.status}`)
       this.replace({
-        trajectory: Array.isArray(body.rows) ? body.rows : [],
-        trajectoryHasMore: Boolean(body.hasMore),
+        trajectory: Array.isArray(got.body.rows) ? got.body.rows : [],
+        trajectoryHasMore: Boolean(got.body.hasMore),
         trajectoryLoading: false,
-        totalTurns: typeof body.totalTurns === 'number' ? body.totalTurns : this.value.totalTurns,
+        totalTurns: typeof got.body.totalTurns === 'number' ? got.body.totalTurns : this.value.totalTurns,
       })
     } catch (error) {
       if (gen !== this.trajGen || this.value.sessionId !== sessionId) return
@@ -1414,14 +739,12 @@ export class SessionViewService extends Service {
   private async pullTrajectoryIndex(sessionId: string) {
     const gen = this.trajGen
     try {
-      const res = await apiFetch(`/api/agents/${sessionId}/trajectory?turns=${TRAJECTORY_TAIL_TURNS}`,
-      )
+      const got = await fetchSessionTrajectoryApi(sessionId, { turns: TRAJECTORY_TAIL_TURNS })
       if (gen !== this.trajGen || this.value.sessionId !== sessionId || !this.wantsTrajectory()) return
-      if (!res.ok) return
-      const body = (await res.json()) as TrajectoryPayload
-      const trajectory = Array.isArray(body.rows) ? body.rows : []
-      const trajectoryHasMore = Boolean(body.hasMore)
-      const totalTurns = typeof body.totalTurns === 'number' ? body.totalTurns : this.value.totalTurns
+      if (!got.ok || !got.body) return
+      const trajectory = Array.isArray(got.body.rows) ? got.body.rows : []
+      const trajectoryHasMore = Boolean(got.body.hasMore)
+      const totalTurns = typeof got.body.totalTurns === 'number' ? got.body.totalTurns : this.value.totalTurns
       const prev = this.value.trajectory
       const sameRows =
         prev.length === trajectory.length &&
@@ -1440,11 +763,9 @@ export class SessionViewService extends Service {
     if (beforeSeq == null) return false
     this.replace({ trajectoryLoading: true })
     try {
-      const res = await apiFetch(`/api/agents/${sessionId}/trajectory?beforeSeq=${beforeSeq}&turns=${TRAJECTORY_TAIL_TURNS}`,
-      )
-      if (!res.ok) throw new Error(`加载更早 trajectory 失败：${res.status}`)
-      const body = (await res.json()) as TrajectoryPayload
-      const older = Array.isArray(body.rows) ? body.rows : []
+      const got = await fetchSessionTrajectoryApi(sessionId, { beforeSeq, turns: TRAJECTORY_TAIL_TURNS })
+      if (!got.ok || !got.body) throw new Error(`加载更早 trajectory 失败：${got.status}`)
+      const older = Array.isArray(got.body.rows) ? got.body.rows : []
       if (!older.length) {
         this.replace({ trajectoryHasMore: false, trajectoryLoading: false })
         return false
@@ -1455,9 +776,9 @@ export class SessionViewService extends Service {
       )
       this.replace({
         trajectory: merged,
-        trajectoryHasMore: Boolean(body.hasMore),
+        trajectoryHasMore: Boolean(got.body.hasMore),
         trajectoryLoading: false,
-        totalTurns: typeof body.totalTurns === 'number' ? body.totalTurns : this.value.totalTurns,
+        totalTurns: typeof got.body.totalTurns === 'number' ? got.body.totalTurns : this.value.totalTurns,
       })
       return true
     } catch (error) {
@@ -1470,66 +791,32 @@ export class SessionViewService extends Service {
   async fetchEventDetail(seq: number): Promise<SessionEvent | null> {
     const sessionId = this.value.sessionId
     if (!sessionId) return null
-    const res = await apiFetch(`/api/agents/${sessionId}/events/${seq}`)
-    if (!res.ok) throw new Error(`加载事件失败：${res.status}`)
-    const body = (await res.json()) as { event?: SessionEvent }
-    return body.event ?? null
+    return fetchSessionEventDetailApi(sessionId, seq)
   }
 
-  /** 详情懒加载：assistant/message 的 derived request（含工具 schema 估算 token，供 4 类占比展示） */
   /** 拉取全量 usage 趋势（所有 step 的 input/output/cacheRead + 压缩点 seq），供用量面板折线图使用。 */
   async fetchUsageTrend(): Promise<UsageTrend> {
     const sessionId = this.value.sessionId
     if (!sessionId) return { points: [], compactions: [] }
-    const res = await apiFetch(`/api/agents/${sessionId}/usage-trend`)
-    if (!res.ok) throw new Error(`加载 usage 趋势失败：${res.status}`)
-    const body = (await res.json()) as { points?: UsageTrendPoint[]; compactions?: number[] }
-    return {
-      points: Array.isArray(body.points) ? body.points : [],
-      compactions: Array.isArray(body.compactions) ? body.compactions : [],
-    }
+    return fetchSessionUsageTrendApi(sessionId)
   }
 
   async fetchEventRequest(seq: number): Promise<{ messages: DerivedMessage[]; toolsTokens: number }> {
     const sessionId = this.value.sessionId
     if (!sessionId) return { messages: [], toolsTokens: 0 }
-    const res = await apiFetch(`/api/agents/${sessionId}/events/${seq}/request`)
-    if (!res.ok) throw new Error(`加载 request 失败：${res.status}`)
-    const body = (await res.json()) as { messages?: DerivedMessage[]; toolsTokens?: number }
-    return {
-      messages: Array.isArray(body.messages) ? body.messages : [],
-      toolsTokens: typeof body.toolsTokens === 'number' ? body.toolsTokens : 0,
-    }
+    return fetchSessionEventRequestApi(sessionId, seq)
   }
 
   setProjectMeta(project?: { name: string; path?: string; boundAt: number }) {
-    const current = this.value.project
-    const sameProject =
-      current === project ||
-      (Boolean(current) === Boolean(project) &&
-        current?.name === project?.name &&
-        current?.path === project?.path &&
-        current?.boundAt === project?.boundAt)
+    const sameProject = isSameProjectMeta(this.value.project, project)
     const sessionId = this.value.sessionId
     const sessionsUnchanged =
       !sessionId ||
-      this.value.sessions.every((item) => {
-        if (item.id !== sessionId) return true
-        const p = item.project
-        return (
-          p === project ||
-          (Boolean(p) === Boolean(project) &&
-            p?.name === project?.name &&
-            p?.path === project?.path &&
-            p?.boundAt === project?.boundAt)
-        )
-      })
+      this.value.sessions.every((item) => item.id !== sessionId || isSameProjectMeta(item.project, project))
     if (sameProject && sessionsUnchanged) return
 
     const sessions = sessionId
-      ? this.value.sessions.map((item) =>
-          item.id === sessionId ? { ...item, project } : item,
-        )
+      ? this.value.sessions.map((item) => (item.id === sessionId ? { ...item, project } : item))
       : this.value.sessions
     this.replace({ project, sessions })
   }
@@ -1541,23 +828,7 @@ export class SessionViewService extends Service {
       typeof opts?.upToSeq === 'number' && Number.isFinite(opts.upToSeq) && opts.upToSeq >= 0
         ? Math.floor(opts.upToSeq)
         : undefined
-    const res = await apiFetch(
-      `/api/agents/${sessionId}/fork`,
-      upToSeq != null
-        ? {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ upToSeq }),
-          }
-        : { method: 'POST' },
-    )
-    const body = (await res.json()) as {
-      id?: string
-      title?: string
-      error?: string
-      mascot?: SessionListItem['mascot']
-    }
-    if (!res.ok || !body.id) throw new Error(body.error || 'fork failed')
+    const body = await postForkSessionApi(sessionId, upToSeq)
     markSidebarMascotFresh(body.id)
     const parent = this.value.sessions.find((item) => item.id === sessionId)
     if (parent && !this.value.sessions.some((item) => item.id === body.id)) {
@@ -1588,12 +859,7 @@ export class SessionViewService extends Service {
       sessions: prev.map((item) => (item.id === id ? { ...item, pinned } : item)),
     })
     try {
-      const res = await apiFetch(`/api/agents/${id}/pin`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ pinned }),
-      })
-      if (!res.ok) throw new Error(`pin failed HTTP ${res.status}`)
+      await postPinSessionApi(id, pinned)
     } catch (error) {
       this.replace({ sessions: prev, error: String(error) })
       throw error
@@ -1610,20 +876,13 @@ export class SessionViewService extends Service {
       })
     }
     try {
-      const res = await apiFetch(`/api/agents/${id}/config`, {
-        method: 'PATCH',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ title: next || null }),
-      })
-      if (!res.ok) throw new Error(`rename failed HTTP ${res.status}`)
+      await patchSessionConfigApi(id, { title: next || null }, 'rename failed')
     } catch (error) {
       this.replace({ sessions: prev, error: String(error) })
       throw error
     }
     void this.refreshSessions({ refresh: true })
   }
-
-  private inspectorPatchChain = new Map<string, Promise<void>>()
 
   async patchInspector(id: string, inspector: SessionInspectorBind) {
     const prev = this.value.sessions
@@ -1639,14 +898,7 @@ export class SessionViewService extends Service {
     const prevChain = this.inspectorPatchChain.get(id) ?? Promise.resolve()
     const run = prevChain
       .catch(() => undefined)
-      .then(async () => {
-        const res = await apiFetch(`/api/agents/${id}/config`, {
-          method: 'PATCH',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ inspector: nextBind ?? null }),
-        })
-        if (!res.ok) throw new Error(`inspector bind failed HTTP ${res.status}`)
-      })
+      .then(() => patchSessionConfigApi(id, { inspector: nextBind ?? null }, 'inspector bind failed'))
     this.inspectorPatchChain.set(id, run)
     try {
       await run
@@ -1677,27 +929,17 @@ export class SessionViewService extends Service {
       ...(wasActive
         ? {
             sessionId: null,
-            events: [],
-            nodes: [],
-            trajectory: [],
             pending: false,
             agentStatus: 'idle' as const,
             project: undefined,
-            hasMoreOlder: false,
-            loadingOlder: false,
-            trajectoryHasMore: false,
-            trajectoryLoading: false,
-            totalTurns: 0,
-            switchingSession: false,
             error: undefined,
+            ...emptyThreadResetPatch(),
           }
         : {}),
     })
 
     try {
-      const res = await apiFetch(`/api/agents/${id}`, { method: 'DELETE' })
-      const body = (await res.json()) as { ok?: boolean; error?: string }
-      if (!res.ok) throw new Error(body.error || `删除失败：${res.status}`)
+      await deleteSessionApi(id)
     } catch (error) {
       this.replace({ sessions: prevSessions, error: String(error) })
       throw error
@@ -1713,23 +955,13 @@ export class SessionViewService extends Service {
     this.loadGen += 1
     this.replace({
       sessionId: null,
-      events: [],
-      nodes: [],
-      trajectory: [],
       approvals: [],
       pending: false,
       agentStatus: 'idle',
       inbox: [],
-      view: 'chat',
-      focusCallId: undefined,
       project: undefined,
-      hasMoreOlder: false,
-      loadingOlder: false,
-      trajectoryHasMore: false,
-      trajectoryLoading: false,
-      totalTurns: 0,
-      switchingSession: false,
       error: undefined,
+      ...emptyThreadResetPatch(),
     })
   }
 
@@ -1770,16 +1002,11 @@ export class SessionViewService extends Service {
 
     if (effectiveKind === 'inject') {
       try {
-        const res = await apiFetch(`/api/agents/${sessionId}/messages`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(body),
-        })
-        const data = (await res.json()) as { error?: string; inbox?: InboxQueueItem[] }
+        const { ok, status, data } = await postSessionMessageApi(sessionId, body)
         if (localId) this.removeLocalInbox(localId)
-        if (!res.ok) {
-          this.replace({ error: data.error || `注入失败：${res.status}` })
-          throw new Error(data.error || `注入失败：${res.status}`)
+        if (!ok) {
+          this.replace({ error: data.error || `注入失败：${status}` })
+          throw new Error(data.error || `注入失败：${status}`)
         }
         if (Array.isArray(data.inbox)) this.setInbox(data.inbox, sessionId)
       } catch (error) {
@@ -1789,26 +1016,14 @@ export class SessionViewService extends Service {
       return
     }
 
-    this.markBusyHold()
+    this.realtime.markBusyHold()
     this.setAgentStatus('running', undefined, sessionId)
     this.replace({ error: undefined })
-    if (!busy) this.paintOutgoingUser(sessionId, content || '（图片）', pics)
+    if (!busy) this.realtime.paintOutgoingUser(sessionId, content || '（图片）', pics)
     try {
-      const res = await apiFetch(`/api/agents/${sessionId}/messages`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-      const data = (await res.json()) as {
-        error?: string
-        sessionId?: string
-        text?: string
-        busy?: boolean
-        queued?: boolean
-        inbox?: InboxQueueItem[]
-      }
+      const { ok, status, data } = await postSessionMessageApi(sessionId, body)
       if (localId) this.removeLocalInbox(localId)
-      if (!res.ok) throw new Error(data.error || `发送失败：${res.status}`)
+      if (!ok) throw new Error(data.error || `发送失败：${status}`)
       if (Array.isArray(data.inbox)) this.setInbox(data.inbox, data.sessionId ?? sessionId)
       // 服务端同步执行完（如 /goal 斜杠命令或瞬间结束）且明确回报 busy:false 时，立即结束乐观呼吸态
       if (data.busy === false) {
@@ -1834,8 +1049,7 @@ export class SessionViewService extends Service {
 
   private enqueueLocalInbox(kind: 'wake' | 'inject', text: string) {
     const id = `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
-    const item = { id, kind, text }
-    this.replace({ inbox: [...this.value.inbox, item] })
+    this.replace({ inbox: [...this.value.inbox, { id, kind, text }] })
     return id
   }
 
@@ -1844,43 +1058,10 @@ export class SessionViewService extends Service {
     this.replace({ inbox: this.value.inbox.filter((item) => item.id !== localId) })
   }
 
-  private paintOutgoingUser(
-    sessionId: string,
-    text: string,
-    images: Array<{ name: string; mime: string; url: string }>,
-  ) {
-    if (this.value.sessionId !== sessionId) return
-    if (this.holdPreviousThread) return
-    const exists = this.value.events.some(
-      (item) => item.type === 'user/message' && item.text === text && item.ts > Date.now() - 8000,
-    )
-    if (exists) return
-    this.ingest(sessionId, {
-      type: 'user/message',
-      text,
-      kind: 'wake',
-      seq: -Date.now(),
-      ts: Date.now(),
-      ...(images.length ? { images } : {}),
-    })
-  }
-
   setInbox(inbox: InboxQueueItem[], sessionId?: string) {
     const id = sessionId ?? this.value.sessionId
     if (id && this.value.sessionId && id !== this.value.sessionId) return
-    const server = Array.isArray(inbox) ? inbox : []
-    const used = new Set<string>()
-    const locals = this.value.inbox.filter((item) => item.id.startsWith('local-'))
-    const keep = locals.filter((local) => {
-      // Match by text even if server promoted/demoted kind between wake and inject.
-      const hit = server.find((item) => item.text === local.text && !used.has(item.id))
-      if (hit) {
-        used.add(hit.id)
-        return false
-      }
-      return true
-    })
-    const next = keep.length ? [...server, ...keep] : server
+    const next = reconcileInboxWithLocals(this.value.inbox, inbox)
     if (JSON.stringify(next) === JSON.stringify(this.value.inbox)) return
     this.replace({ inbox: next })
   }
@@ -1893,15 +1074,10 @@ export class SessionViewService extends Service {
       return true
     }
     try {
-      const res = await apiFetch(`/api/agents/${sessionId}/inbox/drop`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id: itemId }),
-      })
-      const data = (await res.json().catch(() => ({}))) as { error?: string; inbox?: InboxQueueItem[] }
-      if (!res.ok) {
+      const { ok, status, data } = await postDropInboxItemApi(sessionId, itemId)
+      if (!ok) {
         // 404 (unknown inbox item): item was already claimed or dropped on the server — resync silently.
-        if (res.status === 404 || data.error === 'unknown inbox item') {
+        if (status === 404 || data.error === 'unknown inbox item') {
           if (Array.isArray(data.inbox)) this.setInbox(data.inbox, sessionId)
           else {
             this.replace({ inbox: this.value.inbox.filter((item) => item.id !== itemId) })
@@ -1910,7 +1086,7 @@ export class SessionViewService extends Service {
           if (this.value.error === 'unknown inbox item') this.replace({ error: undefined })
           return false
         }
-        this.replace({ error: data.error || `删除排队失败：${res.status}` })
+        this.replace({ error: data.error || `删除排队失败：${status}` })
         return false
       }
       if (Array.isArray(data.inbox)) this.setInbox(data.inbox, sessionId)
@@ -1933,20 +1109,15 @@ export class SessionViewService extends Service {
       return true
     }
     try {
-      const res = await apiFetch(`/api/agents/${sessionId}/inbox/patch`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id: itemId, text }),
-      })
-      const data = (await res.json().catch(() => ({}))) as { error?: string; inbox?: InboxQueueItem[] }
-      if (!res.ok) {
-        if (res.status === 404 || data.error === 'unknown inbox item') {
+      const { ok, status, data } = await postPatchInboxItemApi(sessionId, itemId, text)
+      if (!ok) {
+        if (status === 404 || data.error === 'unknown inbox item') {
           if (Array.isArray(data.inbox)) this.setInbox(data.inbox, sessionId)
           else void this.refreshInbox(sessionId)
           if (this.value.error === 'unknown inbox item') this.replace({ error: undefined })
           return false
         }
-        this.replace({ error: data.error || `修改排队失败：${res.status}` })
+        this.replace({ error: data.error || `修改排队失败：${status}` })
         return false
       }
       if (Array.isArray(data.inbox)) this.setInbox(data.inbox, sessionId)
@@ -1963,10 +1134,9 @@ export class SessionViewService extends Service {
       return
     }
     try {
-      const res = await apiFetch(`/api/agents/${sessionId}/inbox`)
-      if (!res.ok || this.value.sessionId !== sessionId) return
-      const body = (await res.json()) as { inbox?: InboxQueueItem[] }
-      this.setInbox(Array.isArray(body.inbox) ? body.inbox : [], sessionId)
+      const inbox = await fetchSessionInboxApi(sessionId)
+      if (!inbox || this.value.sessionId !== sessionId) return
+      this.setInbox(inbox, sessionId)
     } catch {
       /* 静默 */
     }
@@ -1976,7 +1146,7 @@ export class SessionViewService extends Service {
     const sessionId = this.value.sessionId
     if (!sessionId) return
     const goal = this.value.sessions.find((item) => item.id === sessionId)?.goal
-    const aborting = apiFetch(`/api/agents/${sessionId}/cancel`, { method: 'POST' }).catch(() => undefined)
+    const aborting = postCancelSessionApi(sessionId)
     if (goal?.status === 'pursuing') void this.controlGoal('pause')
     await aborting
     this.setAgentStatus('idle', undefined, sessionId)
@@ -1985,24 +1155,19 @@ export class SessionViewService extends Service {
   async controlGoal(action: 'pause' | 'resume' | 'clear') {
     const sessionId = this.value.sessionId
     if (!sessionId) return
-    const res = await apiFetch(`/api/agents/${sessionId}/goal`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action }),
-    })
-    const data = (await res.json().catch(() => ({}))) as { error?: string; goal?: SessionGoal | null }
-    if (!res.ok) {
+    const { ok, data } = await postControlGoalApi(sessionId, action)
+    if (!ok) {
       this.replace({ error: data.error || `Goal ${action} 失败` })
       return
     }
     const goal = data.goal ?? undefined
     const busySessions = { ...this.value.busySessions }
     if (action === 'resume') {
-      this.markLocalRun(sessionId)
+      this.realtime.markLocalRun(sessionId)
       busySessions[sessionId] = true
-      this.markBusyHold()
+      this.realtime.markBusyHold()
     } else {
-      this.markLocalIdle(sessionId)
+      this.realtime.markLocalIdle(sessionId)
       delete busySessions[sessionId]
     }
     const sessions = this.value.sessions.map((item) =>
@@ -2022,17 +1187,12 @@ export class SessionViewService extends Service {
     const sessionId = this.value.sessionId
     if (!sessionId) return false
     if (!this.value.inbox.some((item) => item.kind === 'wake')) return false
-    this.markBusyHold()
+    this.realtime.markBusyHold()
     this.setAgentStatus('running', undefined, sessionId)
     try {
-      const res = await apiFetch(`/api/agents/${sessionId}/inbox/flush`, { method: 'POST' })
-      const data = (await res.json()) as {
-        error?: string
-        flushed?: boolean
-        inbox?: InboxQueueItem[]
-      }
-      if (!res.ok) {
-        this.replace({ error: data.error || `冲刷队列失败：${res.status}` })
+      const { ok, status, data } = await postFlushInboxApi(sessionId)
+      if (!ok) {
+        this.replace({ error: data.error || `冲刷队列失败：${status}` })
         return false
       }
       if (Array.isArray(data.inbox)) this.setInbox(data.inbox, sessionId)
@@ -2044,254 +1204,9 @@ export class SessionViewService extends Service {
   }
 
   async decideApproval(id: string, allow: boolean) {
-    await apiFetch(`/api/approvals/${id}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ allow }),
-    })
+    await postApprovalDecisionApi(id, allow)
     this.removeApproval(id)
   }
-
-  private replace(patch: Partial<SessionViewState>) {
-    this.value = { ...this.value, ...patch }
-    for (const fn of this.listeners) fn()
-  }
-}
-
-export function hydrateSessionDeltaEvent(existingList: SessionEvent[], event: SessionEvent): SessionEvent {
-  if (event.type === 'tool/call' && typeof event.argumentsDelta === 'string') {
-    const prev =
-      existingList.find((item) => item.seq === event.seq && item.type === 'tool/call') ??
-      [...existingList].reverse().find((item) => item.type === 'tool/call' && item.id === event.id)
-    const prevArgs = prev && prev.type === 'tool/call' ? prev.arguments : ''
-    const { argumentsDelta, ...rest } = event
-    return { ...rest, arguments: prevArgs + argumentsDelta }
-  }
-  if (event.type === 'tool/result' && typeof event.detailDelta === 'string') {
-    const prev =
-      existingList.find((item) => item.seq === event.seq && item.type === 'tool/result') ??
-      [...existingList].reverse().find((item) => item.type === 'tool/result' && item.id === event.id)
-    const prevDetail = prev && prev.type === 'tool/result' ? prev.detail : ''
-    const { detailDelta, ...rest } = event
-    return { ...rest, detail: prevDetail + detailDelta }
-  }
-  return event
-}
-
-/** 将单条实时 SessionEvent（含增量 chunk / tool delta / 乐观消息替换）纯函数式并入事件列表。 */
-export function applySessionEvent(base: SessionEvent[], rawEvent: SessionEvent): SessionEvent[] {
-  const event = hydrateSessionDeltaEvent(base, rawEvent)
-  const dropPartialTools =
-    event.type === 'step/end' ||
-    event.type === 'turn/end' ||
-    (event.type === 'assistant/message' && !event.tool_calls?.length)
-  const cleaned = dropPartialTools
-    ? base.filter((item) => !(item.type === 'tool/call' && item.partial))
-    : base
-  const withoutOptimistic =
-    event.type === 'user/message'
-      ? cleaned.filter(
-          (item) => !(item.type === 'user/message' && item.seq < 0 && item.text === event.text),
-        )
-      : cleaned
-  return upsertEvent(withoutOptimistic, event)
-}
-
-function upsertEvent(events: SessionEvent[], event: SessionEvent) {
-  if (event.type === 'content/edits') {
-    const idx = events.findLastIndex((item) => item.type === 'content/edits' && item.turn === event.turn)
-    if (idx >= 0) {
-      const prev = events[idx]
-      if (prev?.type === 'content/edits') {
-        const next = [...events]
-        next[idx] = {
-          ...prev,
-          files: mergeContentEditFiles(prev.files, event.files),
-          ts: event.ts,
-        }
-        return next
-      }
-    }
-  }
-  if (event.type === 'tool/call') {
-    const idx = events.findLastIndex((item) => item.type === 'tool/call' && item.id === event.id)
-    if (idx >= 0) {
-      const prev = events[idx]
-      if (prev?.type === 'tool/call') {
-        const promoted = (prev.seq < 0 || Boolean(prev.partial)) && event.seq >= 0 && !event.partial
-        const next = [...events]
-        next[idx] = {
-          ...prev,
-          name: event.name || prev.name,
-          arguments: event.arguments,
-          ts: event.ts,
-          seq: promoted ? event.seq : prev.seq,
-          ...(event.partial && !promoted ? { partial: true } : { partial: undefined }),
-        }
-        return promoted ? next.sort(compareSessionEvents) : next
-      }
-    }
-  }
-  if (event.type === 'tool/result') {
-    const idx = events.findLastIndex((item) => item.type === 'tool/result' && item.id === event.id)
-    if (idx >= 0) {
-      const prev = events[idx]
-      if (prev?.type === 'tool/result') {
-        const next = [...events]
-        next[idx] = {
-          ...prev,
-          name: event.name || prev.name,
-          ok: event.ok,
-          detail: event.detail,
-          ts: event.ts,
-          seq: prev.seq,
-          ...(event.partial ? { partial: true } : { partial: undefined }),
-        }
-        return next
-      }
-    }
-  }
-  if (events.some((item) => item.seq === event.seq)) {
-    if (event.type === 'content/edits') {
-      return events.map((item) =>
-        item.seq === event.seq && item.type === 'content/edits'
-          ? { ...item, files: mergeContentEditFiles(item.files, event.files), ts: event.ts }
-          : item,
-      )
-    }
-    if (event.type === 'tool/call') {
-      return events.map((item) =>
-        item.seq === event.seq && item.type === 'tool/call'
-          ? { ...item, name: event.name || item.name, arguments: event.arguments, ts: event.ts }
-          : item,
-      )
-    }
-    if (event.type === 'tool/result') {
-      return events.map((item) =>
-        item.seq === event.seq && item.type === 'tool/result'
-          ? {
-              ...item,
-              name: event.name || item.name,
-              ok: event.ok,
-              detail: event.detail,
-              ts: event.ts,
-              ...(event.partial ? { partial: true } : { partial: undefined }),
-            }
-          : item,
-      )
-    }
-    return events
-  }
-  if (event.type === 'assistant/chunk') {
-    const last = events.at(-1)
-    if (last?.type === 'assistant/chunk' && (last.channel === 'reasoning') === (event.channel === 'reasoning')) {
-      return [
-        ...events.slice(0, -1),
-        { ...last, text: last.text + event.text, ts: event.ts },
-      ]
-    }
-  }
-  if (event.type === 'assistant/message') {
-    const last = events.at(-1)
-    if (last?.type === 'assistant/chunk' && last.channel !== 'reasoning') {
-      return [...events.slice(0, -1), event]
-    }
-  }
-  return [...events, event].sort(compareSessionEvents)
-}
-
-function compareSessionEvents(a: SessionEvent, b: SessionEvent) {
-  const aOpt = a.seq < 0
-  const bOpt = b.seq < 0
-  if (aOpt !== bOpt) return aOpt ? 1 : -1
-  if (aOpt && bOpt) return a.ts - b.ts || b.seq - a.seq
-  return a.seq - b.seq
-}
-
-function patchStreamingNodes(
-  nodes: ChatNode[],
-  chunk: Extract<SessionEvent, { type: 'assistant/chunk' }>,
-): ChatNode[] {
-  const last = nodes.at(-1)
-  if (last?.kind === 'reply') {
-    const parts = [...last.parts]
-    const lastPart = parts.at(-1)
-    const isThink = chunk.channel === 'reasoning'
-    if (lastPart?.kind === (isThink ? 'think' : 'assistant') && lastPart.streaming) {
-      if (lastPart.text === chunk.text) return nodes
-      parts[parts.length - 1] = { ...lastPart, text: chunk.text, streaming: true }
-    } else {
-      if (isThink) {
-        parts.push({ id: `think-${chunk.seq}`, kind: 'think', text: chunk.text, streaming: true })
-      } else {
-        if (lastPart?.kind === 'think' && lastPart.streaming) {
-          parts[parts.length - 1] = { ...lastPart, streaming: false }
-        }
-        parts.push({ id: `a-${chunk.seq}`, kind: 'assistant', text: chunk.text, streaming: true })
-      }
-    }
-    const copyText = parts
-      .filter((part) => part.kind === 'assistant')
-      .map((part) => (part.kind === 'assistant' ? part.text.trim() : ''))
-      .filter(Boolean)
-      .join('\n\n')
-    return [...nodes.slice(0, -1), { ...last, parts, copyText, streaming: true, finished: false }]
-  }
-  return [
-    ...nodes,
-    {
-      id: `r-${chunk.seq}`,
-      kind: 'reply',
-      parts: [{ id: `a-${chunk.seq}`, kind: chunk.channel === 'reasoning' ? 'think' : 'assistant', text: chunk.text, streaming: true }],
-      copyText: chunk.channel === 'reasoning' ? '' : chunk.text,
-      streaming: true,
-      finished: false,
-    },
-  ]
-}
-
-function patchStreamingToolCall(
-  nodes: ChatNode[],
-  call: Extract<SessionEvent, { type: 'tool/call' }>,
-): ChatNode[] | null {
-  const last = nodes.at(-1)
-  if (last?.kind !== 'reply' || last.finished) return null
-  const parts = [...last.parts]
-  const existingIdx = parts.findIndex((part) => part.kind === 'tool' && part.callId === call.id)
-  if (existingIdx >= 0) {
-    const prev = parts[existingIdx]!
-    if (prev.kind !== 'tool') return null
-    const nextName = call.name || prev.name
-    const nextArgs = call.arguments || prev.arguments
-    if (prev.name === nextName && prev.arguments === nextArgs && Boolean(prev.streaming) === Boolean(call.partial)) {
-      return nodes
-    }
-    parts[existingIdx] = {
-      ...prev,
-      name: nextName,
-      arguments: nextArgs,
-      ...(call.partial ? { streaming: true } : { streaming: false }),
-    }
-    return [...nodes.slice(0, -1), { ...last, parts, streaming: true, finished: false }]
-  }
-  // 首次在当前 reply 挂载该工具预览：顺手关闭前一个流式气泡光标
-  for (let i = parts.length - 1; i >= 0; i -= 1) {
-    const p = parts[i]!
-    if ((p.kind === 'assistant' || p.kind === 'think') && p.streaming) {
-      parts[i] = { ...p, streaming: false }
-    }
-  }
-  const activeStep = last.steps?.at(-1)?.step
-  parts.push({
-    id: `t-${call.id}`,
-    kind: 'tool',
-    callId: call.id,
-    name: call.name,
-    arguments: call.arguments,
-    ...(call.partial ? { streaming: true } : {}),
-    ...(activeStep != null ? { step: activeStep } : {}),
-  })
-  return [...nodes.slice(0, -1), { ...last, parts, streaming: true, finished: false }]
 }
 
 export type BoundSessionViewHook = (<S>(sel: (state: SessionViewState) => S) => S) & {
@@ -2321,13 +1236,12 @@ export function useSessionViewValue<S>(
     | undefined,
   sel: (state: SessionViewState) => S,
 ): S {
-  const source =
-    typeof sourceOrHook === 'function' ? sourceOrHook.source : sourceOrHook
+  const source = typeof sourceOrHook === 'function' ? sourceOrHook.source : sourceOrHook
   const subscribe = source?.subscribe ?? NOOP_SESSION_VIEW_SUBSCRIBE
   return useSyncExternalStore(
     subscribe,
-    () => (source ? sel(source.get()) : sel(empty)),
-    () => (source ? sel(source.get()) : sel(empty)),
+    () => (source ? sel(source.get()) : sel(EMPTY_SESSION_VIEW_STATE)),
+    () => (source ? sel(source.get()) : sel(EMPTY_SESSION_VIEW_STATE)),
   )
 }
 

@@ -268,7 +268,7 @@ export function revealInspectPath(path: string) {
   const detail = inspectPathTarget(path)
   if (!detail || typeof window === 'undefined') return detail
   emitAppEvent('biu:inspector-open')
-  window.dispatchEvent(new CustomEvent(INSPECTOR_REVEAL, { detail }))
+  emitAppEvent(INSPECTOR_REVEAL, detail)
   return detail
 }
 

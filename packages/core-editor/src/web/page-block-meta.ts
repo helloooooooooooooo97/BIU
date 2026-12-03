@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { clientLog } from '@biu/biu-ui/event-log'
 import {
@@ -97,8 +98,7 @@ export function usePageBlockPluginPhase(plugin: string) {
 }
 
 if (typeof window !== 'undefined') {
-  window.addEventListener(PAGE_BLOCK_PLUGIN_PHASE, (event) => {
-    const detail = (event as CustomEvent<{ plugin?: unknown; phase?: unknown }>).detail
+  onAppEvent(PAGE_BLOCK_PLUGIN_PHASE, (detail) => {
     const plugin = typeof detail?.plugin === 'string' ? detail.plugin.trim() : ''
     const phase = detail?.phase
     if (
@@ -163,5 +163,5 @@ export function requestEnablePageBlockPlugin(plugin: string, kind: string, opts?
   if (!opts?.force && pageBlockPluginPhase(id) === 'deferred') return
   pendingPageBlockEnables().set(id, kind || '')
   clientLog('info', 'page-block', `${kind || 'unknown'}（${id}）还没有视图，请求启用`)
-  window.dispatchEvent(new CustomEvent(ENABLE_PAGE_BLOCK_PLUGIN, { detail: { plugin: id, kind, force: Boolean(opts?.force) } }))
+  emitAppEvent(ENABLE_PAGE_BLOCK_PLUGIN, { plugin: id, kind, force: Boolean(opts?.force) })
 }

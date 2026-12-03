@@ -1,3 +1,4 @@
+import { apiFetch } from '@biu/biu-ui/api-client'
 import { registerWorkspaceCache } from '@biu/biu-ui/cache'
 
 export function assetName(file: string) {
@@ -83,7 +84,7 @@ export async function seedTextAsset(file: string, text: string, opts?: { json?: 
   const path = String(opts?.path ?? pageResourcePath()).trim()
   const job = (async () => {
     const url = pageFileUrl(name, { path })
-    const res = await fetch(url, {
+    const res = await apiFetch(url, {
       method: 'PUT',
       headers: pageFileHeaders(
         {
@@ -94,7 +95,7 @@ export async function seedTextAsset(file: string, text: string, opts?: { json?: 
       body: text,
     })
     if (res.status === 409) {
-      const current = await fetch(url)
+      const current = await apiFetch(url)
       if (current.ok) {
         fresh.delete(name)
         absent.delete(absentKey(name, path))
@@ -130,7 +131,7 @@ export async function loadTextAsset(
   const createOnMiss = opts?.createOnMiss !== false
   if (!opts?.bust && fresh.has(name) && createOnMiss) return seedTextAsset(file, fallback, { json: opts?.json, path })
   if (!createOnMiss && absent.has(key)) return { text: fallback, etag: '' }
-  const res = await fetch(pageFileUrl(name, { bust: opts?.bust, path }))
+  const res = await apiFetch(pageFileUrl(name, { bust: opts?.bust, path }))
   if (res.ok) {
     fresh.delete(name)
     absent.delete(key)
@@ -164,13 +165,13 @@ export async function saveTextAsset(
       path,
     )
     if (match) headers['If-Match'] = match
-    return fetch(url, { method: 'PUT', headers, body: text })
+    return apiFetch(url, { method: 'PUT', headers, body: text })
   }
   let res = await put(etag)
   if (res.status === 409) {
     let next = await responseEtag(res)
     if (!next) {
-      const current = await fetch(url)
+      const current = await apiFetch(url)
       next = assetEtag(String(current.headers.get('etag') ?? ''))
     }
     if (next) res = await put(next)
