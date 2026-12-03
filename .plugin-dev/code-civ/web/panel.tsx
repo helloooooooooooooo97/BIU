@@ -594,9 +594,12 @@ export function CivPanel() {
         Math.abs(dZ) > 0.002
 
       const unitsActive = snap.units.some((u) => u.state !== 'idle')
+      const hasRenovatingNode = snap.graph.nodes.some(
+        (n) => n.stage !== 'done' && (Boolean(n.busy) || (n.kind === 'work_item' && n.stage === 'active')),
+      )
 
       // Dirty-Frame Idle Sleep: skip WebGL draw completely when idle (~0% GPU)
-      if (!dirtyRef.current && !isLerping && !unitsActive) {
+      if (!dirtyRef.current && !isLerping && !unitsActive && !hasRenovatingNode) {
         return
       }
 
