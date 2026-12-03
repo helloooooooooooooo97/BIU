@@ -24,15 +24,17 @@ import type { DbRecord } from '@biu/type-file-system'
 import { colWidthStyle } from './saved-view.ts'
 import { usePinnedTableHead } from './pinned-table-head.ts'
 import { useTableColumnViewport } from './table-column-viewport.ts'
-import { directionalRowDelayMs, useTableViewport, type ViewportScrollDirection } from './table-viewport.ts'
+import { useTableViewport, type ViewportScrollDirection } from './table-viewport.ts'
 import {
-  evictCellCache,
-  isCellStampSame,
-  makeCellStampEntry,
-  reuseRowStamp,
-  type CellStampEntry,
-  type RowStampEntry,
-} from './table-paint-cache.ts'
+  NOOP_STORE_SUBSCRIBE,
+  prepareNativeTableWindow,
+  prepareTableBodyWindow,
+  resolveNativePortalCell,
+  resolveTableBodyRow,
+  rowPaintStamp,
+  useSyncWindowedLayoutRefs,
+} from './table-ref-helpers.ts'
+export { rowPaintStamp } from './table-ref-helpers.ts'
 import {
   TABLE_ROW_PX,
   TABLE_VIEWPORT_OVERSCAN,
@@ -342,28 +344,6 @@ type TableBodyProps = {
   scrollDirection?: ViewportScrollDirection
 }
 
-function rowMetaStamp(node: Extract<TablePaintNode, { kind: 'row' }>, pickMode: boolean) {
-  const row = node.row as Record<string, unknown>
-  return `${pickMode ? 1 : 0}\0${node.depth}\0${node.hasKids ? 1 : 0}\0${node.kidCount}\0${node.fold ? 1 : 0}\0${node.treeOn ? 1 : 0}\0${String(row.emoji ?? '')}\0${String(row.icon ?? '')}\0${String(row.mascot ?? '')}\0${String(row.avatar ?? '')}\0${String(row.status ?? '')}`
-}
-
-export function rowPaintStamp(node: TablePaintNode, stamps: Map<string, RowStampEntry>) {
-  if (node.kind === 'summary') {
-    return `summary\0${node.key}\0${node.stamp}`
-  }
-  if (node.kind !== 'row') {
-    const label = node.kind === 'group-head' ? node.label : ''
-    const count = node.kind === 'group-head' || node.kind === 'group-pager' ? node.count : ''
-    const page = node.kind === 'group-pager' ? `${node.pageIndex}:${node.pageSize ?? ''}` : ''
-    const folded = node.kind === 'group-head' && node.folded ? 1 : 0
-    return `${node.kind}\0${node.key}\0${label}\0${count}\0${page}\0${folded}`
-  }
-  const body = node.row && typeof node.row === 'object'
-    ? reuseRowStamp(stamps, node.key, node.row as Record<string, unknown>).body
-    : JSON.stringify(node.row)
-  return `${node.key}\0${node.depth}\0${node.hasKids ? 1 : 0}\0${node.kidCount}\0${node.fold ? 1 : 0}\0${node.treeOn ? 1 : 0}\0${body}`
-}
-
 export function columnLayout(colKeys: string) {
   const split = colKeys.split('\0')
   const meta = split[0]?.split(':') ?? []
@@ -398,52 +378,23 @@ export function padColumnRules(widths: number[]) {
   return layers.join(',')
 }
 
-const TableBody = memo(function TableBody({ nodes, items, margin, totalSize, measureRow, colSpan, colKeys, pickMode, activeRowId, cellViewStamp = '', actionStamp = '', scrollDirection = 'idle' }: TableBodyProps) {
+const TableBody = memo(function TableBody({ nodes, items, margin, totalSize, measureRow, colSpan: _colSpan, colKeys, pickMode, activeRowId, cellViewStamp = '', actionStamp = '', scrollDirection = 'idle' }: TableBodyProps) {
   const paintRef = useContext(TablePaintCtx)
-  const bag = paintRef.current
+  const bag = useSyncExternalStore(NOOP_STORE_SUBSCRIBE, () => paintRef.current, () => paintRef.current)
   const tagRev = useSyncExternalStore(subscribeTagCatalog, tagCatalogRevision, tagCatalogRevision)
   // 同一行数据保持同一份元素。列表刷新会换成新对象，但内容没变就不再画。
   // 单元格按字段值粒度缓存：改一个单元格只重画该格，横滚只创建新进入窗口的列。
-  const rowCache = useRef(new Map<string, { node: TablePaintNode; stamp: string; colKeys: string; pickMode: boolean; activeRowId: string | null; tagRev: number; cellViewStamp: string; actionStamp: string; element: ReactNode }>())
-  const cellCache = useRef(new Map<string, CellStampEntry<ReactNode>>())
-  const stampCache = useRef(new Map<string, RowStampEntry>())
-  const mountedRowKeys = useRef(new Set<string>())
+  const [cacheToken] = useState(() => ({}))
   const paintedWindow = useRef('')
-  const keptCols = useRef<[Set<string>, Set<string>]>([new Set(), new Set()])
   const layout = columnLayout(colKeys)
-  const liveRows = new Set<string>()
-  const enteringRows: string[] = []
-  const hadMounted = mountedRowKeys.current.size > 0
-  for (const item of items) {
-    const node = nodes[item.index]
-    const key = node?.key
-    if (!key) continue
-    liveRows.add(key)
-    if (hadMounted && node.kind === 'row' && !mountedRowKeys.current.has(key)) {
-      enteringRows.push(key)
-    }
-  }
-  const enterDelay = new Map<string, number>()
-  if (enteringRows.length > 1 && scrollDirection !== 'idle') {
-    for (let i = 0; i < enteringRows.length; i += 1) {
-      const ms = directionalRowDelayMs(i, enteringRows.length, scrollDirection)
-      if (ms > 0) enterDelay.set(enteringRows[i]!, ms)
-    }
-  }
-  mountedRowKeys.current = liveRows
-  if (rowCache.current.size > liveRows.size + 8) {
-    for (const key of rowCache.current.keys()) if (!liveRows.has(key)) rowCache.current.delete(key)
-    for (const key of stampCache.current.keys()) if (!liveRows.has(key)) stampCache.current.delete(key)
-  }
-  if (layout && layout.keys.length) {
-    const [older, prev] = keptCols.current
-    const cols = new Set(older)
-    for (const key of prev) cols.add(key)
-    for (const key of layout.keys) cols.add(key)
-    evictCellCache(cellCache.current, liveRows, cols)
-    keptCols.current = [prev, new Set(layout.keys)]
-  }
-  const windowKey = `${colKeys}\0${[...liveRows].join('\0')}`
+  const { enterDelay, windowKey } = prepareTableBodyWindow(
+    cacheToken,
+    items,
+    nodes,
+    colKeys,
+    layout?.keys ?? null,
+    scrollDirection,
+  )
   useLayoutEffect(() => {
     if (paintedWindow.current === windowKey) return
     paintedWindow.current = windowKey
@@ -452,45 +403,26 @@ const TableBody = memo(function TableBody({ nodes, items, margin, totalSize, mea
   const padRow = items.find((item) => item.size > 1)?.size ?? TABLE_ROW_PX
   const emptyOnly = nodes.length === 1 && nodes[0]?.kind === 'empty'
   const layoutNow = layout
-  const compositeCells = bag.compositeCells
   const children: ReactNode[] = []
   for (let idx = 0; idx < items.length; idx += 1) {
     const item = items[idx]!
     const node = nodes[item.index]
     if (!node) continue
     const top = Math.max(0, Math.round(item.start - margin))
-    const stamp = rowPaintStamp(node, stampCache.current)
-    const hit = rowCache.current.get(node.key)
-    let element: ReactNode
-    if (hit && hit.stamp === stamp && hit.colKeys === colKeys && hit.pickMode === pickMode && hit.activeRowId === activeRowId && hit.tagRev === tagRev && hit.cellViewStamp === cellViewStamp && hit.actionStamp === actionStamp) {
-      element = hit.element
-    } else if (node.kind === 'row' && bag.renderCell && bag.renderRow && layoutNow) {
-      const cells: ReactNode[] = []
-      const rowObj = (node.row && typeof node.row === 'object' ? node.row : {}) as Record<string, unknown>
-      const meta = `${rowMetaStamp(node, pickMode)}\0pin:${layoutNow.pin}`
-      const paint = (key: string) => {
-        const id = `${node.key}\0${key}`
-        const isTagCol = key === 'tag' || key === 'tags' || key.startsWith('tag:')
-        const composite = key === 'actions' || isTagCol || Boolean(compositeCells?.has(key)) || !(key in rowObj)
-        const viewStamp = bag.columnViewStamp?.(key) ?? ''
-        const actPart = key === 'actions' && actionStamp ? `\0act:${actionStamp}` : ''
-        const cellMeta = `${meta}${isTagCol ? `\0tag:${tagRev}` : ''}${viewStamp ? `\0view:${viewStamp}` : ''}${actPart}`
-        const cached = cellCache.current.get(id)
-        if (isCellStampSame(cached, rowObj, key, cellMeta, stamp, composite)) return cached!.element
-        const next = bag.renderCell!(node, key)
-        cellCache.current.set(id, makeCellStampEntry(rowObj, key, cellMeta, stamp, composite, next))
-        return next
-      }
-      for (let i = 0; i < layoutNow.pin && i < layoutNow.keys.length; i += 1) cells.push(paint(layoutNow.keys[i]!))
-      if (layoutNow.padLeft > 0) cells.push(<td key="pad-left" className="fsdb-col-pad" aria-hidden style={padColBox(layoutNow.padLeft)} />)
-      for (let i = layoutNow.pin; i < layoutNow.keys.length; i += 1) cells.push(paint(layoutNow.keys[i]!))
-      if (layoutNow.padRight > 0) cells.push(<td key="pad-right" className="fsdb-col-pad" aria-hidden style={padColBox(layoutNow.padRight)} />)
-      cells.push(<td key="fill" className="fsdb-col-fill" aria-hidden />)
-      element = bag.renderRow(node, cells)
-    } else {
-      element = bag.renderNode(node)
-    }
-    rowCache.current.set(node.key, { node, stamp, colKeys, pickMode, activeRowId, tagRev, cellViewStamp, actionStamp, element })
+    const element = resolveTableBodyRow(cacheToken, {
+      node,
+      colKeys,
+      pickMode,
+      activeRowId,
+      tagRev,
+      cellViewStamp,
+      actionStamp,
+      layoutNow,
+      bag,
+      makePadLeft: (px) => <td key="pad-left" className="fsdb-col-pad" aria-hidden style={padColBox(px)} />,
+      makePadRight: (px) => <td key="pad-right" className="fsdb-col-pad" aria-hidden style={padColBox(px)} />,
+      makeFill: () => <td key="fill" className="fsdb-col-fill" aria-hidden />,
+    })
     const delayMs = enterDelay.get(node.key) ?? 0
     children.push(isValidElement(element) ? cloneElement(element as ReactElement<ComponentProps<'tr'>>, {
       key: node.key,
@@ -555,70 +487,42 @@ const NativeTableBody = memo(function NativeTableBody({
   scrollDirection = 'idle',
 }: TableBodyProps) {
   const paintRef = useContext(TablePaintCtx)
-  const bag = paintRef.current
+  const bag = useSyncExternalStore(NOOP_STORE_SUBSCRIBE, () => paintRef.current, () => paintRef.current)
   const tagRev = useSyncExternalStore(subscribeTagCatalog, tagCatalogRevision, tagCatalogRevision)
 
   const poolBodyRef = useRef<HTMLTableSectionElement | null>(null)
   const overlayBodyRef = useRef<HTMLTableSectionElement | null>(null)
   const poolRef = useRef<NativeRowPool | null>(null)
-  const stampCache = useRef(new Map<string, RowStampEntry>())
-  const portalCache = useRef(new Map<string, { stamp: string; element: ReactNode }>())
-  const mountedRowKeys = useRef(new Set<string>())
+  const [cacheToken] = useState(() => ({}))
   const paintedWindow = useRef('')
   const prevPortalsRef = useRef<PortalCellMount[]>([])
   const [portals, setPortals] = useState<PortalCellMount[]>([])
 
   const layout = columnLayout(colKeys)
-  const liveRows = new Set<string>()
-  const enteringRows: string[] = []
-  const hadMounted = mountedRowKeys.current.size > 0
-  const rowNodesByKey = new Map<string, Extract<TablePaintNode, { kind: 'row' }>>()
+  const { rowNodesByKey, structuralItems, enterDelay, windowKey } = prepareNativeTableWindow(
+    cacheToken,
+    items,
+    nodes,
+    colKeys,
+    scrollDirection,
+  )
   const structuralRows: ReactNode[] = []
-
-  for (const item of items) {
-    const node = nodes[item.index]
-    if (!node) continue
-    liveRows.add(node.key)
-    if (node.kind === 'row') {
-      rowNodesByKey.set(node.key, node)
-      if (hadMounted && !mountedRowKeys.current.has(node.key)) {
-        enteringRows.push(node.key)
-      }
-    } else {
-      const top = Math.max(0, Math.round(item.start - margin))
-      const element = bag.renderNode(node)
-      if (isValidElement(element)) {
-        structuralRows.push(
-          cloneElement(element as ReactElement<ComponentProps<'tr'>>, {
-            key: node.key,
-            'data-index': item.index,
-            'data-row-top': String(top),
-            style: {
-              ...(element.props as ComponentProps<'tr'>).style,
-              transform: `translate3d(0, ${top}px, 0)`,
-            },
-          } as ComponentProps<'tr'>),
-        )
-      }
-    }
-  }
-
-  const enterDelay = new Map<string, number>()
-  if (enteringRows.length > 1 && scrollDirection !== 'idle') {
-    for (let i = 0; i < enteringRows.length; i += 1) {
-      const ms = directionalRowDelayMs(i, enteringRows.length, scrollDirection)
-      if (ms > 0) enterDelay.set(enteringRows[i]!, ms)
-    }
-  }
-  mountedRowKeys.current = liveRows
-  if (stampCache.current.size > liveRows.size + 16) {
-    for (const key of stampCache.current.keys()) if (!liveRows.has(key)) stampCache.current.delete(key)
-  }
-  if (portalCache.current.size > liveRows.size * 4 + 32) {
-    for (const cacheKey of portalCache.current.keys()) {
-      const sep = cacheKey.indexOf('\0')
-      const rowKey = sep >= 0 ? cacheKey.slice(0, sep) : cacheKey
-      if (!liveRows.has(rowKey)) portalCache.current.delete(cacheKey)
+  for (let i = 0; i < structuralItems.length; i += 1) {
+    const { item, node } = structuralItems[i]!
+    const top = Math.max(0, Math.round(item.start - margin))
+    const element = bag.renderNode(node)
+    if (isValidElement(element)) {
+      structuralRows.push(
+        cloneElement(element as ReactElement<ComponentProps<'tr'>>, {
+          key: node.key,
+          'data-index': item.index,
+          'data-row-top': String(top),
+          style: {
+            ...(element.props as ComponentProps<'tr'>).style,
+            transform: `translate3d(0, ${top}px, 0)`,
+          },
+        } as ComponentProps<'tr'>),
+      )
     }
   }
 
@@ -660,8 +564,6 @@ const NativeTableBody = memo(function NativeTableBody({
       })
     }
   }
-
-  const windowKey = `${colKeys}\0${[...liveRows].join('\0')}`
 
   useLayoutEffect(() => {
     const tbody = poolBodyRef.current
@@ -729,18 +631,18 @@ const NativeTableBody = memo(function NativeTableBody({
           ? portals.map((mount) => {
               const node = rowNodesByKey.get(mount.rowKey)
               if (!node) return null
-              const rowStamp = rowPaintStamp(node, stampCache.current)
-              const viewStamp = bag.columnViewStamp?.(mount.colKey) ?? ''
-              const actPart = mount.colKey === 'actions' ? actionStamp : ''
-              const portalStamp = `${rowStamp}\0${rowMetaStamp(node, pickMode)}\0${activeRowId === String(node.row.id) ? 1 : 0}\0${tagRev}\0${cellViewStamp}\0${viewStamp}\0${actPart}`
-              const hit = portalCache.current.get(mount.id)
-              let content: ReactNode
-              if (hit && hit.stamp === portalStamp) {
-                content = hit.element
-              } else {
-                content = renderPortal(node, mount.colKey)
-                portalCache.current.set(mount.id, { stamp: portalStamp, element: content })
-              }
+              const content = resolveNativePortalCell(cacheToken, {
+                mountId: mount.id,
+                colKey: mount.colKey,
+                node,
+                pickMode,
+                activeRowId,
+                tagRev,
+                cellViewStamp,
+                actionStamp,
+                columnViewStamp: bag.columnViewStamp,
+                renderPortal,
+              })
               return createPortal(content, mount.host, mount.id)
             })
           : null}
@@ -836,7 +738,6 @@ export const WindowedTable = memo(function WindowedTable({
     retainedRowKey,
     preserveMountedRows,
   })
-  paintRef.current.revealRow = revealRow
   const columnPx = useMemo(
     () => columns.map((col, index) => tableColumnWidth(col.key, columnWidths[col.key], index < columnPinCount)),
     [columnPinCount, columnWidths, columns],
@@ -846,13 +747,16 @@ export const WindowedTable = memo(function WindowedTable({
     keys: columnKeys, widths: columnPx, pinCount: columnPinCount, resetKey, wrapCells,
     tableRef, wrapRef, retainedKey: retainedColumnKey, resizingKey: resizingCol, preserveMounted: preserveMountedRows,
   })
-  paintRef.current.revealColumn = revealColumn
-  colWindowRef.current = colWindow
   const windowedColumns = useMemo(() => windowedColumnsOf(columns, colWindow), [colWindow, columns])
   const tableColSpan = Math.max(
     windowedColumns.length + (colWindow.padLeft > 0 ? 1 : 0) + (colWindow.padRight > 0 ? 1 : 0) + 1,
     1,
   )
+  useSyncWindowedLayoutRefs(paintRef, colWindowRef, tableColSpan, colWindow)
+  useLayoutEffect(() => {
+    paintRef.current.revealRow = revealRow
+    paintRef.current.revealColumn = revealColumn
+  }, [paintRef, revealColumn, revealRow])
   const paintedTablePx = useMemo(() => {
     let sum = Math.max(0, colWindow.padLeft) + Math.max(0, colWindow.padRight)
     for (let i = 0; i < colWindow.pin; i += 1) sum += columnPx[i] || 0
@@ -867,12 +771,12 @@ export const WindowedTable = memo(function WindowedTable({
     if (colWindow.padRight > 0) widths.push(colWindow.padRight)
     return padColumnRules(widths)
   }, [colWindow.end, colWindow.padLeft, colWindow.padRight, colWindow.pin, colWindow.start, columnPx])
-  paintRef.current.colSpan = tableColSpan
   const rangeStart = virtualizer.range?.startIndex ?? 0
   const rangeEnd = virtualizer.range ? Math.min(nodes.length, virtualizer.range.endIndex + TABLE_VIEWPORT_OVERSCAN + 1) : 0
   useEffect(() => { onVisibleRange?.(rangeStart, rangeEnd) }, [onVisibleRange, rangeStart, rangeEnd])
   const measureRow = useCallback((node: HTMLTableRowElement | null) => virtualizer.measureElement(node), [virtualizer])
-  const chrome = chromeRef.current
+  const paintBag = useSyncExternalStore(NOOP_STORE_SUBSCRIBE, () => paintRef.current, () => paintRef.current)
+  const chrome = useSyncExternalStore(NOOP_STORE_SUBSCRIBE, () => chromeRef.current, () => chromeRef.current)
   const paintedColStyle = (index: number) => colWidthStyle(columnPx[index]) ?? padColBox(columnPx[index] || 72)
   const colWidthVars = useMemo(() => {
     const vars: Record<string, string> = {}
@@ -955,7 +859,7 @@ export const WindowedTable = memo(function WindowedTable({
         onPointerMove={(event) => chromeRef.current.onPointerMove?.(event)}
         onClick={(event) => chromeRef.current.onClick?.(event)}
         onKeyDown={(event) => chromeRef.current.onKeyDown?.(event)}
-        onMouseOver={chrome.onMouseOver}
+        onMouseOver={(event) => chromeRef.current.onMouseOver?.(event)}
         onContextMenu={(event) => chromeRef.current.onContextMenu?.(event)}
       >
         <colgroup>
@@ -979,8 +883,8 @@ export const WindowedTable = memo(function WindowedTable({
           </tr>
         </thead>
         <TablePaintCtx.Provider value={paintRef}>
-          {paintRef.current.describeNativeCell &&
-          paintRef.current.renderPortalCellContent &&
+          {paintBag.describeNativeCell &&
+          paintBag.renderPortalCellContent &&
           !wrapCells &&
           !(nodes.length === 1 && nodes[0]?.kind === 'empty') ? (
             <NativeTableBody
