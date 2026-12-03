@@ -208,9 +208,11 @@ describe('TraceStore & TenantHotspotTracker', () => {
     assert.equal(found.topSql[0]!.durationMs, 12)
   })
 
-  test('tracks top workspaces across sliding window', () => {
+  test('tracks top workspaces across sliding window including full 60m retention', () => {
     const tracker = new TenantHotspotTracker()
     const now = Date.now()
+    // Activity 45m ago should still be retained in 60m window (and excluded from 5m window)
+    tracker.recordHttp('ws-old', now - 45 * 60_000)
     tracker.recordHttp('ws-a', now)
     tracker.recordHttp('ws-b', now)
     tracker.recordHttp('ws-b', now)
@@ -218,12 +220,16 @@ describe('TraceStore & TenantHotspotTracker', () => {
     tracker.recordWsBroadcast('ws-b', 4, now)
     tracker.setWorkspaceAgents({ 'ws-a': 1, 'ws-b': 3 }, now)
 
-    const top = tracker.getTopWorkspaces(20, 5, now)
-    assert.equal(top[0]!.workspaceId, 'ws-b')
-    assert.equal(top[0]!.httpRequests, 2)
-    assert.equal(top[0]!.sqlCount, 1)
-    assert.equal(top[0]!.wsBroadcasts, 4)
-    assert.equal(top[0]!.activeAgents, 3)
+    const top5m = tracker.getTopWorkspaces(20, 5, now)
+    assert.equal(top5m[0]!.workspaceId, 'ws-b')
+    assert.equal(top5m[0]!.httpRequests, 2)
+    assert.equal(top5m[0]!.sqlCount, 1)
+    assert.equal(top5m[0]!.wsBroadcasts, 4)
+    assert.equal(top5m[0]!.activeAgents, 3)
+    assert.equal(top5m.some((w) => w.workspaceId === 'ws-old'), false)
+
+    const top60m = tracker.getTopWorkspaces(20, 60, now)
+    assert.equal(top60m.some((w) => w.workspaceId === 'ws-old' && w.httpRequests === 1), true)
   })
 })
 
@@ -412,6 +418,32 @@ describe('ObservabilityService & HTTP routes', () => {
     assert.ok(prom.includes('biu_ws_connections 7'))
     assert.ok(prom.includes('biu_cache_entries{cache="test-cache"} 10'))
 
+    // Deduplicate event-loop monitor stalls within a single 5s monitor window
+    const collectorAny = obs.runtimeCollector as unknown as {
+      elMonitor: { count: number; max: number; percentile: (p: number) => number; reset: () => void } | null
+      checkEventLoopStall: () => void
+    }
+    const origMonitor = collectorAny.elMonitor
+    let resetCalls = 0
+    collectorAny.elMonitor = {
+      count: 10,
+      max: 250_000_000, // 250ms in ns
+      percentile: () => 20_000_000,
+      reset: () => {
+        resetCalls += 1
+      },
+    }
+    const beforeCount = obs.runtimeCollector.getStallSnapshots().length
+    collectorAny.checkEventLoopStall()
+    collectorAny.checkEventLoopStall()
+    obs.runtimeCollector.sampleTimeseries()
+    assert.equal(obs.runtimeCollector.getStallSnapshots().length, beforeCount + 1)
+    assert.equal(resetCalls, 1)
+    // Next window after reset can capture again
+    collectorAny.checkEventLoopStall()
+    assert.equal(obs.runtimeCollector.getStallSnapshots().length, beforeCount + 2)
+    collectorAny.elMonitor = origMonitor
+
     unsubGauge()
     unsubAgents()
     unsubCache()
@@ -440,6 +472,12 @@ describe('ObservabilityService & HTTP routes', () => {
 
       // /metrics: anonymous denied
       let res = await mock.invoke('GET', '/metrics')
+      assert.equal(res.status, 401)
+
+      // /metrics & /api/ops/diagnostics: malformed percent-encoded cookie returns 401 instead of 500 URIError
+      res = await mock.invoke('GET', '/metrics', { headers: { cookie: 'biu_account=%E0%A4%A' } })
+      assert.equal(res.status, 401)
+      res = await mock.invoke('GET', '/api/ops/diagnostics', { headers: { cookie: 'biu_account=%E0%A4%A' } })
       assert.equal(res.status, 401)
 
       // /metrics: wrong bearer denied

@@ -74,6 +74,7 @@ export class RuntimeCollector {
   private started = false
 
   private lastEventLoop = { p50Ms: 0, p95Ms: 0, p99Ms: 0, maxMs: 0 }
+  private stallCapturedInWindow = false
   private readonly libuvSamples = new RingBuffer<number>(LIBUV_SAMPLE_CAPACITY)
   private libuvMax = 0
   private readonly timeseries = new RingBuffer<TimeseriesPoint>(TIMESERIES_CAPACITY)
@@ -224,10 +225,12 @@ export class RuntimeCollector {
   }
 
   private checkEventLoopStall(): void {
+    if (this.stallCapturedInWindow) return
     const m = this.elMonitor
     if (!m || m.count === 0) return
     const maxMs = Number.isFinite(m.max) && m.max > 0 ? m.max / 1e6 : 0
     if (maxMs > this.stallThresholdMs()) {
+      this.stallCapturedInWindow = true
       this.captureStall(maxMs)
     }
   }
@@ -278,12 +281,11 @@ export class RuntimeCollector {
   sampleTimeseries(now = Date.now()): TimeseriesPoint {
     const el = this.readEventLoopHistogram()
     this.lastEventLoop = el
-    if (el.maxMs > this.stallThresholdMs()) {
-      const latestStall = this.stalls.latest()
-      if (!latestStall || now - latestStall.ts >= LIBUV_PROBE_INTERVAL_MS) {
-        this.captureStall(el.maxMs)
-      }
+    if (el.maxMs > this.stallThresholdMs() && !this.stallCapturedInWindow) {
+      this.stallCapturedInWindow = true
+      this.captureStall(el.maxMs)
     }
+    this.stallCapturedInWindow = false
     try {
       this.elMonitor?.reset()
     } catch {
@@ -385,6 +387,7 @@ export class RuntimeCollector {
     this.gcMaxPauseMs = 0
     this.gcByKind.clear()
     this.lastEventLoop = { p50Ms: 0, p95Ms: 0, p99Ms: 0, maxMs: 0 }
+    this.stallCapturedInWindow = false
     try {
       this.elMonitor?.reset()
     } catch {

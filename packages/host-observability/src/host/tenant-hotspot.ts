@@ -4,7 +4,7 @@ import { round2 } from './metrics-registry.ts'
 
 const MAX_WORKSPACES = 500
 const BUCKET_MS = 60_000
-const WINDOW_BUCKETS = 15
+const WINDOW_BUCKETS = 60
 
 interface MinuteBucket {
   minute: number

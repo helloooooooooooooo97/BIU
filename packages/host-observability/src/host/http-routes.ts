@@ -27,14 +27,22 @@ function extractBearerToken(route: RouteContext): string {
   return /^Bearer\s+(\S+)$/i.exec(header)?.[1] ?? ''
 }
 
+function safeDecodeCookieValue(raw: string): string {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return ''
+  }
+}
+
 function extractCookieToken(route: RouteContext): string {
   const parts = String(route.req.headers.cookie ?? '')
     .split(';')
     .map((part) => part.trim())
   const primary = parts.find((part) => part.startsWith('biu_account='))
-  if (primary) return decodeURIComponent(primary.slice('biu_account='.length))
+  if (primary) return safeDecodeCookieValue(primary.slice('biu_account='.length))
   const legacy = parts.find((part) => part.startsWith('biu_legacy_account='))
-  return legacy ? decodeURIComponent(legacy.slice('biu_legacy_account='.length)) : ''
+  return legacy ? safeDecodeCookieValue(legacy.slice('biu_legacy_account='.length)) : ''
 }
 
 function constantTimeEquals(a: string, b: string): boolean {
