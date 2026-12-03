@@ -94,12 +94,7 @@ export class AccountService extends Service implements AccountServicePort {
   /** @deprecated Prefer `getCloudBridgePort(ctx)` (registered only by `@biu/host-account/desktop-cloud-link`). */
   workspaceLocation(workspaceId: string): 'device' | 'cloud' {
     if (getRuntimePolicy().hostMode === 'cloud') return 'cloud'
-    const bridge = getCloudBridgePort(this.ctx)
-    if (bridge) return bridge.workspaceLocation(workspaceId)
-    const row = this.db.prepare('SELECT place FROM workspace_place WHERE workspace_id = ?').get(workspaceId) as
-      | { place?: string }
-      | undefined
-    return row?.place === 'cloud' ? 'cloud' : 'device'
+    return getCloudBridgePort(this.ctx)?.workspaceLocation(workspaceId) ?? 'device'
   }
 
   /** @deprecated Prefer `getCloudBridgePort(ctx)?.configuredCloudOrigin()`. */
@@ -131,28 +126,11 @@ export class AccountService extends Service implements AccountServicePort {
 
   /** @deprecated Prefer `getCloudBridgePort(ctx)?.markCloudWorkspace()`. */
   markCloudWorkspace(workspaceId: string) {
-    const bridge = getCloudBridgePort(this.ctx)
-    if (bridge) {
-      bridge.markCloudWorkspace(workspaceId)
-      return
-    }
-    this.db
-      .prepare(
-        `INSERT INTO workspace_place (workspace_id, place) VALUES (?, 'cloud')
-         ON CONFLICT(workspace_id) DO UPDATE SET place = 'cloud'`,
-      )
-      .run(workspaceId)
+    getCloudBridgePort(this.ctx)?.markCloudWorkspace(workspaceId)
   }
 
   /** @deprecated Prefer `getCloudBridgePort(ctx)?.purgeWorkspaceCache()`. */
   purgeWorkspaceCache(workspaceId: string) {
-    const bridge = getCloudBridgePort(this.ctx)
-    if (bridge?.purgeWorkspaceCache) {
-      bridge.purgeWorkspaceCache(workspaceId)
-      return
-    }
-    this.db.prepare('DELETE FROM workspace_place WHERE workspace_id = ?').run(workspaceId)
-    this.db.prepare('DELETE FROM memberships WHERE workspace_id = ?').run(workspaceId)
-    this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(workspaceId)
+    getCloudBridgePort(this.ctx)?.purgeWorkspaceCache?.(workspaceId)
   }
 }

@@ -6,6 +6,7 @@ import { CollabError } from './store.ts'
 import type { AccountService } from './account-service.ts'
 import { cacheWorkspaceList } from './route-helpers.ts'
 import {
+  proxyCloudWorkspaceJson,
   purgeSessionEvents,
   relayAccount,
   rememberLogin,
@@ -78,19 +79,11 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
       }
       if (body.location === 'cloud') {
         const bridge = getCloudBridgePort(ctx)
-        const connection = bridge?.cloudConnection(me.id) ?? null
-        if (!connection) throw new CollabError('请先登录云端账号', 401)
-        let response: Response
-        try {
-          response = await fetch(`${connection.origin}/api/account/workspaces`, {
-            method: 'POST',
-            headers: { authorization: `Bearer ${connection.token}`, 'content-type': 'application/json' },
-            body: JSON.stringify({ name, location: 'cloud' }),
-          })
-        } catch {
-          throw new CollabError('云端暂时连不上', 503)
-        }
-        const payload = (await response.json().catch(() => ({}))) as {
+        const proxied = await proxyCloudWorkspaceJson(ctx, me.id, '/api/account/workspaces', {
+          method: 'POST',
+          body: { name, location: 'cloud' },
+        })
+        const payload = proxied.payload as {
           id?: string
           name?: string
           ownerId?: string
@@ -98,7 +91,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
           createdAt?: number
           error?: string
         }
-        if (!response.ok || !payload.id) throw new CollabError(payload.error || '创建云端空间失败', response.status)
+        if (!proxied.ok || !payload.id) throw new CollabError(payload.error || '创建云端空间失败', proxied.status)
         account.store.upsertPulledWorkspace({
           accountId: me.id,
           id: payload.id,
@@ -121,19 +114,13 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
   authedRoute('PATCH', '/api/account/workspaces/:id', async (route, me) => {
     const body = (await route.json()) as { name?: string; avatar?: string }
     if (getRuntimePolicy().allowCloudLinking && account.workspaceLocation(route.params.id!) === 'cloud') {
-      const connection = getCloudBridgePort(ctx)?.cloudConnection(me.id) ?? null
-      if (!connection) throw new CollabError('请先登录云端账号', 401)
-      let response: Response
-      try {
-        response = await fetch(`${connection.origin}/api/account/workspaces/${encodeURIComponent(route.params.id!)}`, {
-          method: 'PATCH',
-          headers: { authorization: `Bearer ${connection.token}`, 'content-type': 'application/json' },
-          body: JSON.stringify(body),
-        })
-      } catch {
-        throw new CollabError('云端暂时连不上', 503)
-      }
-      const payload = (await response.json().catch(() => ({}))) as {
+      const proxied = await proxyCloudWorkspaceJson(
+        ctx,
+        me.id,
+        `/api/account/workspaces/${encodeURIComponent(route.params.id!)}`,
+        { method: 'PATCH', body },
+      )
+      const payload = proxied.payload as {
         id?: string
         name?: string
         avatar?: string
@@ -142,7 +129,7 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
         createdAt?: number
         error?: string
       }
-      if (!response.ok || !payload.id) throw new CollabError(payload.error || '更新云端空间失败', response.status)
+      if (!proxied.ok || !payload.id) throw new CollabError(payload.error || '更新云端空间失败', proxied.status)
       account.store.upsertPulledWorkspace({
         accountId: me.id,
         id: payload.id,
@@ -167,19 +154,13 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
   authedRoute('GET', '/api/account/workspaces/:id/permissions', async (route, me) => {
     const workspaceId = route.params.id!
     if (getRuntimePolicy().allowCloudLinking && account.workspaceLocation(workspaceId) === 'cloud') {
-      const connection = getCloudBridgePort(ctx)?.cloudConnection(me.id) ?? null
-      if (!connection) throw new CollabError('请先登录云端账号', 401)
-      let response: Response
-      try {
-        response = await fetch(`${connection.origin}/api/account/workspaces/${encodeURIComponent(workspaceId)}/permissions`, {
-          headers: { authorization: `Bearer ${connection.token}` },
-        })
-      } catch {
-        throw new CollabError('云端暂时连不上', 503)
-      }
-      const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>
-      if (!response.ok) throw new CollabError(String(payload.error || '读取空间权限设置失败'), response.status)
-      route.send(200, payload)
+      const proxied = await proxyCloudWorkspaceJson(
+        ctx,
+        me.id,
+        `/api/account/workspaces/${encodeURIComponent(workspaceId)}/permissions`,
+      )
+      if (!proxied.ok) throw new CollabError(String(proxied.payload.error || '读取空间权限设置失败'), proxied.status)
+      route.send(200, proxied.payload)
       return
     }
     route.send(200, account.store.getWorkspacePermissions(me.id, workspaceId))
@@ -189,22 +170,15 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
     const workspaceId = route.params.id!
     const body = (await route.json().catch(() => ({}))) as Record<string, unknown>
     if (getRuntimePolicy().allowCloudLinking && account.workspaceLocation(workspaceId) === 'cloud') {
-      const connection = getCloudBridgePort(ctx)?.cloudConnection(me.id) ?? null
-      if (!connection) throw new CollabError('请先登录云端账号', 401)
-      let response: Response
-      try {
-        response = await fetch(`${connection.origin}/api/account/workspaces/${encodeURIComponent(workspaceId)}/permissions`, {
-          method: 'PATCH',
-          headers: { authorization: `Bearer ${connection.token}`, 'content-type': 'application/json' },
-          body: JSON.stringify(body),
-        })
-      } catch {
-        throw new CollabError('云端暂时连不上', 503)
-      }
-      const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>
-      if (!response.ok) throw new CollabError(String(payload.error || '更新空间权限设置失败'), response.status)
+      const proxied = await proxyCloudWorkspaceJson(
+        ctx,
+        me.id,
+        `/api/account/workspaces/${encodeURIComponent(workspaceId)}/permissions`,
+        { method: 'PATCH', body },
+      )
+      if (!proxied.ok) throw new CollabError(String(proxied.payload.error || '更新空间权限设置失败'), proxied.status)
       broadcastAccessChange(workspaceId, 'records')
-      route.send(200, payload)
+      route.send(200, proxied.payload)
       return
     }
     const result = account.store.updateWorkspacePermissions(me.id, workspaceId, body)
@@ -218,20 +192,14 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
     const workspaceId = route.params.id!
     if (getRuntimePolicy().allowCloudLinking && account.workspaceLocation(workspaceId) === 'cloud') {
       const bridge = getCloudBridgePort(ctx)
-      const connection = bridge?.cloudConnection(me.id) ?? null
-      if (!connection) throw new CollabError('请先登录云端账号', 401)
-      let response: Response
-      try {
-        response = await fetch(`${connection.origin}/api/account/workspaces/${encodeURIComponent(workspaceId)}`, {
-          method: 'DELETE',
-          headers: { authorization: `Bearer ${connection.token}`, 'content-type': 'application/json' },
-          body: JSON.stringify({ name: confirmName }),
-        })
-      } catch {
-        throw new CollabError('云端暂时连不上', 503)
-      }
-      const payload = (await response.json().catch(() => ({}))) as { error?: string; activeWorkspaceId?: string }
-      if (!response.ok) throw new CollabError(payload.error || '删除云端空间失败', response.status)
+      const proxied = await proxyCloudWorkspaceJson(
+        ctx,
+        me.id,
+        `/api/account/workspaces/${encodeURIComponent(workspaceId)}`,
+        { method: 'DELETE', body: { name: confirmName } },
+      )
+      const payload = proxied.payload as { error?: string; activeWorkspaceId?: string }
+      if (!proxied.ok) throw new CollabError(payload.error || '删除云端空间失败', proxied.status)
       try {
         const deleted = account.store.deleteWorkspace(me.id, workspaceId, confirmName)
         emitWorkspaceDeleted(ctx, workspaceId)
@@ -287,11 +255,8 @@ export function registerWorkspaceRoutes(ctx: Context, account: AccountService, k
         if (!relayed) throw new CollabError('请先登录云端账号', 401)
         if (relayed.status < 300) {
           try {
-            const listed = await fetch(`${connection.origin}/api/account/workspaces`, {
-              headers: { authorization: `Bearer ${connection.token}` },
-            })
-            const payload = (await listed.json().catch(() => ({}))) as Record<string, unknown>
-            if (listed.ok) cacheWorkspaceList(account, me.id, payload, bridge)
+            const listed = await proxyCloudWorkspaceJson(ctx, me.id, '/api/account/workspaces')
+            if (listed.ok) cacheWorkspaceList(account, me.id, listed.payload, bridge)
           } catch {
             /* 接受已经成功，空间列表稍后刷新 */
           }
