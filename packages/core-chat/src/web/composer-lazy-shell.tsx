@@ -1,6 +1,6 @@
 import { lazy, memo, Suspense, useEffect, useState } from 'react'
 import './composer.css'
-import { ArrowUpIcon } from '@heroicons/react/16/solid'
+import { ArrowUpIcon, PlusIcon } from '@heroicons/react/16/solid'
 import { readStorageString } from '@biu/biu-ui/client-storage'
 import { onAppEvent } from '@biu/biu-ui/app-events'
 import type { SlotProps } from '@biu/web-slots'
@@ -86,28 +86,42 @@ export const LazyChatComposerShell = memo(function LazyChatComposerShell(props: 
   const shellFallback = (
     <div className="composer-stack" data-biu-ignore>
       <div
-        className="composer-pill is-compact"
+        className="composer-pill"
         data-testid="composer-lazy-shell"
         onPointerDown={() => activate(true)}
         onDragEnter={() => activate(false)}
       >
-        <div className="composer-row">
-          <input
-            type="text"
-            readOnly
-            className="composer-editor w-full bg-transparent text-sm outline-none"
-            placeholder="Add a follow up"
-            aria-label="输入消息"
-            onFocus={() => activate(true)}
-          />
+        <div className="composer-pill-row">
           <button
             type="button"
-            className="composer-send"
-            disabled
-            aria-label="发送"
+            className="composer-plus"
+            title="添加工具 (/)"
+            aria-label="添加工具"
+            onClick={() => activate(true)}
           >
-            <ArrowUpIcon className="size-4" aria-hidden />
+            <PlusIcon className="size-4" aria-hidden />
           </button>
+          <div className="composer-editor">
+            <input
+              type="text"
+              readOnly
+              className="composer-tiptap composer-lazy-input"
+              placeholder="Add a follow up"
+              aria-label="输入消息"
+              onFocus={() => activate(true)}
+            />
+          </div>
+          <div className="composer-pill-right">
+            <button
+              type="button"
+              className="composer-send"
+              disabled
+              aria-label="发送"
+              title="发送"
+            >
+              <ArrowUpIcon className="size-3.5" aria-hidden />
+            </button>
+          </div>
         </div>
       </div>
     </div>
