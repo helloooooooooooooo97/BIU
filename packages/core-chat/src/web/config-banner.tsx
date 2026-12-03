@@ -4,6 +4,15 @@ import type { SlotProps } from '@biu/web-slots'
 import { getChatConfig } from './chat-config.ts'
 import { ModelConfigDialog } from './model-config-dialog.tsx'
 
+async function fetchChatConfigured(): Promise<boolean | null> {
+  try {
+    const data = await getChatConfig<{ configured?: boolean }>()
+    return data == null ? null : Boolean(data.configured)
+  } catch {
+    return null
+  }
+}
+
 /** 未配置 API Key 时在对话区提示，避免用户以为模型「没响应」。 */
 export function ChatConfigBanner(_props: SlotProps) {
   const [configured, setConfigured] = useState<boolean | null>(null)
@@ -12,12 +21,8 @@ export function ChatConfigBanner(_props: SlotProps) {
   useEffect(() => {
     let cancelled = false
     async function load() {
-      try {
-        const data = await getChatConfig<{ configured?: boolean }>()
-        if (!cancelled) setConfigured(data == null ? null : Boolean(data.configured))
-      } catch {
-        if (!cancelled) setConfigured(null)
-      }
+      const next = await fetchChatConfigured()
+      if (!cancelled) setConfigured(next)
     }
     void load()
     const off = onAppEvent('biu:chat-config-changed', load)

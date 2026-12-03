@@ -10,6 +10,7 @@ import {
 } from '@heroicons/react/16/solid'
 import { Button, Input, overlayPortalRoot, overlayZ } from '@biu/biu-ui'
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { runWithFinally } from '@biu/biu-ui/async-utils'
 import type { ProjectViewService } from '@biu/web-slots/project-view'
 
 type CloudFolderItem = {
@@ -55,6 +56,51 @@ function initialBrowsePath(boundPath?: string): string {
   return idx > CLOUD_ROOT.length ? boundPath.slice(0, idx) : CLOUD_ROOT
 }
 
+async function fetchCloudFolders(
+  targetPath: string,
+): Promise<{ ok: true; current: string; parent: string | null; folders: CloudFolderItem[] } | { ok: false; error: string }> {
+  try {
+    const qs = new URLSearchParams({ path: targetPath })
+    const res = await apiFetch(`/api/workspace/folders?${qs.toString()}`)
+    const body = (await res.json().catch(() => ({}))) as Partial<CloudFolderListing> & { error?: string }
+    if (!res.ok) return { ok: false, error: body.error || `加载目录失败：${res.status}` }
+    return {
+      ok: true,
+      current: String(body.current || CLOUD_ROOT),
+      parent: body.parent ?? null,
+      folders: Array.isArray(body.folders) ? body.folders : [],
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function createCloudFolder(
+  parentPath: string,
+  name: string,
+): Promise<{ ok: true; folder: CloudFolderItem } | { ok: false; error: string }> {
+  try {
+    const res = await apiFetch('/api/workspace/folders', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ parentPath, name }),
+    })
+    const body = (await res.json().catch(() => ({}))) as { folder?: CloudFolderItem; error?: string }
+    if (!res.ok || !body.folder) return { ok: false, error: body.error || `新建文件夹失败：${res.status}` }
+    return { ok: true, folder: body.folder }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function runProjectFolderAction(action: () => Promise<unknown>, onError: (msg: string) => void) {
+  try {
+    await action()
+  } catch (err) {
+    onError(err instanceof Error ? err.message : String(err))
+  }
+}
+
 export function CloudFolderPickerDialog({
   sessionId,
   currentProjectPath,
@@ -82,21 +128,20 @@ export function CloudFolderPickerDialog({
   const loadFolders = useCallback(async (targetPath: string, selectAfter?: string | null) => {
     setLoading(true)
     setError('')
-    try {
-      const qs = new URLSearchParams({ path: targetPath })
-      const res = await apiFetch(`/api/workspace/folders?${qs.toString()}`)
-      const body = (await res.json().catch(() => ({}))) as Partial<CloudFolderListing> & { error?: string }
-      if (!res.ok) throw new Error(body.error || `加载目录失败：${res.status}`)
-      const nextCurrent = String(body.current || CLOUD_ROOT)
-      setCurrentPath(nextCurrent)
-      setParentPath(body.parent ?? null)
-      setFolders(Array.isArray(body.folders) ? body.folders : [])
-      if (selectAfter !== undefined) setSelectedPath(selectAfter)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setLoading(false)
-    }
+    await runWithFinally(
+      async () => {
+        const result = await fetchCloudFolders(targetPath)
+        if (!result.ok) {
+          setError(result.error)
+          return
+        }
+        setCurrentPath(result.current)
+        setParentPath(result.parent)
+        setFolders(result.folders)
+        if (selectAfter !== undefined) setSelectedPath(selectAfter)
+      },
+      () => setLoading(false),
+    )
   }, [])
 
   useEffect(() => {
@@ -121,39 +166,28 @@ export function CloudFolderPickerDialog({
     if (!trimmed || creating) return
     setCreating(true)
     setError('')
-    try {
-      const res = await apiFetch('/api/workspace/folders', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ parentPath: currentPath, name: trimmed }),
-      })
-      const body = (await res.json().catch(() => ({}))) as { folder?: CloudFolderItem; error?: string }
-      if (!res.ok || !body.folder) throw new Error(body.error || `新建文件夹失败：${res.status}`)
-      setNewName('')
-      await loadFolders(currentPath, body.folder.path)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setCreating(false)
-    }
+    await runWithFinally(
+      async () => {
+        const result = await createCloudFolder(currentPath, trimmed)
+        if (!result.ok) {
+          setError(result.error)
+          return
+        }
+        setNewName('')
+        await loadFolders(currentPath, result.folder.path)
+      },
+      () => setCreating(false),
+    )
   }
 
   const handleBind = async () => {
     setError('')
-    try {
-      await projectView.bindFolderForSession(sessionId, bindTarget)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    }
+    await runProjectFolderAction(() => projectView.bindFolderForSession(sessionId, bindTarget), setError)
   }
 
   const handleUnbind = async () => {
     setError('')
-    try {
-      await projectView.unbindFolder()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    }
+    await runProjectFolderAction(() => projectView.unbindFolder(), setError)
   }
 
   if (typeof document === 'undefined') return null

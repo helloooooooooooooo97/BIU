@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { ChevronRightIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
@@ -80,7 +80,7 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   const [pane, setPane] = useState<Pane>('root')
   const [query, setQuery] = useState('')
   const [flyBox, setFlyBox] = useState({ left: 0, bottom: 0 })
-  const panelRef = useRef<HTMLDivElement>(null)
+  const [panelEl, setPanelEl] = useState<HTMLDivElement | null>(null)
   const knobs = modelKnobs(capabilities)
   const openChoice = choiceKnob(capabilities, pane)
   const flyoutOpen = pane === 'model' || Boolean(openChoice)
@@ -103,11 +103,9 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   }, [models, query, endpointLabels])
 
   useLayoutEffect(() => {
-    if (!flyoutOpen) return
+    if (!flyoutOpen || !panelEl) return
     const place = () => {
-      const el = panelRef.current
-      if (!el) return
-      const rect = el.getBoundingClientRect()
+      const rect = panelEl.getBoundingClientRect()
       const menuWidth = pane === 'model' ? FLYOUT_WIDTH : FLYOUT_COMPACT_WIDTH
       setFlyBox(placeComposerModelFlyout(rect, menuWidth, window.innerWidth, window.innerHeight))
     }
@@ -118,9 +116,9 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
     }
-  }, [flyoutOpen, pane])
+  }, [flyoutOpen, pane, panelEl])
 
-  const flyoutStyle = { left: flyBox.left, bottom: flyBox.bottom, zIndex: overlayZ(FLYOUT_Z, panelRef.current) }
+  const flyoutStyle = { left: flyBox.left, bottom: flyBox.bottom, zIndex: overlayZ(FLYOUT_Z, panelEl) }
   const flyout =
     pane === 'model' ? (
       <div
@@ -205,9 +203,9 @@ export function ComposerModelMenu<T extends ComposerModelOption = ComposerModelO
   return (
     <div className="composer-model-pop" data-testid="composer-model-menu">
       {flyout && typeof document !== 'undefined'
-        ? createPortal(flyout, overlayPortalRoot(panelRef.current) ?? document.body)
+        ? createPortal(flyout, overlayPortalRoot(panelEl) ?? document.body)
         : flyout}
-      <div className="composer-model-panel" ref={panelRef} data-testid="composer-model-panel">
+      <div className="composer-model-panel" ref={setPanelEl} data-testid="composer-model-panel">
         {knobs.map((knob) => {
           if (knob.kind === 'toggle') {
             const on = toggleOn(knob, mode)

@@ -13,6 +13,7 @@ import {
 } from '@heroicons/react/16/solid'
 import { Button } from '@biu/biu-ui'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
+import { runWithFinally } from '@biu/biu-ui/async-utils'
 import { formatShortDateTime as formatShortTime } from '@biu/biu-ui/time-format'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import {
@@ -82,6 +83,33 @@ export function ForumStatusBadge({
       <span>{info.label}</span>
     </span>
   )
+}
+
+async function createForumPostSafe(
+  channelId: string,
+  payload: Parameters<typeof sendChannelMessage>[1],
+  onSuccess: () => void,
+  onError: (msg: string) => void,
+) {
+  try {
+    await sendChannelMessage(channelId, payload)
+    onSuccess()
+  } catch (err) {
+    onError(err instanceof Error ? err.message : String(err))
+  }
+}
+
+async function updateForumStatusSafe(
+  channelId: string,
+  postId: string,
+  postStatus: ForumPostStatus,
+  onError: (msg: string) => void,
+) {
+  try {
+    await updateForumPost(channelId, postId, { postStatus })
+  } catch (err) {
+    onError(err instanceof Error ? err.message : String(err))
+  }
 }
 
 export const ChannelForumBoard = memo(function ChannelForumBoard({
@@ -198,36 +226,37 @@ export const ChannelForumBoard = memo(function ChannelForumBoard({
     if (!cleanTitle || submitting) return
     setSubmitting(true)
     onError('')
-    try {
-      await sendChannelMessage(channelId, {
-        text: cleanBody || cleanTitle,
-        postTitle: cleanTitle,
-        ...(selectedTags.length > 0 ? { postTags: selectedTags } : {}),
-        postStatus: 'open',
-      })
-      setTitleDraft('')
-      setBodyDraft('')
-      setSelectedTags([])
-      setCustomTag('')
-      setComposerOpen(false)
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setSubmitting(false)
-    }
+    await runWithFinally(
+      () =>
+        createForumPostSafe(
+          channelId,
+          {
+            text: cleanBody || cleanTitle,
+            postTitle: cleanTitle,
+            ...(selectedTags.length > 0 ? { postTags: selectedTags } : {}),
+            postStatus: 'open',
+          },
+          () => {
+            setTitleDraft('')
+            setBodyDraft('')
+            setSelectedTags([])
+            setCustomTag('')
+            setComposerOpen(false)
+          },
+          onError,
+        ),
+      () => setSubmitting(false),
+    )
   }
 
   const handleQuickStatus = async (post: ChannelMessageView, nextStatus: ForumPostStatus) => {
     if (busyPostId) return
     setBusyPostId(post.id)
     onError('')
-    try {
-      await updateForumPost(channelId, post.id, { postStatus: nextStatus })
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyPostId(null)
-    }
+    await runWithFinally(
+      () => updateForumStatusSafe(channelId, post.id, nextStatus, onError),
+      () => setBusyPostId(null),
+    )
   }
 
   return (

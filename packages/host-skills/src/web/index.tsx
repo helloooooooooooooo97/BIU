@@ -1,5 +1,6 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { runWithFinally } from '@biu/biu-ui/async-utils'
 import { ActivationScopeCell } from '@biu/biu-ui/activation-scope-cell'
 import { actionTone } from '@biu/biu-ui/tag-chip'
 import { useRef, useState, type ChangeEvent } from 'react'
@@ -74,6 +75,29 @@ export const skillsChrome: CollectionChrome = {
   },
 }
 
+async function importSkillDirectoryFiles(
+  selected: File[],
+): Promise<{ ok: true; id?: string } | { ok: false; error: string }> {
+  try {
+    const files = await Promise.all(
+      selected.map(async (file) => ({
+        path: file.webkitRelativePath || file.name,
+        content: await file.text(),
+      })),
+    )
+    const response = await apiFetch('/api/skills/import', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ files }),
+    })
+    const body = (await response.json()) as { ok?: boolean; id?: string; error?: string }
+    if (!response.ok || !body.ok) return { ok: false, error: body.error || `HTTP ${response.status}` }
+    return { ok: true, id: body.id }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
 function SkillLibraryView({ rows, onOpen }: FsViewProps) {
   const inputRef = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
@@ -92,27 +116,18 @@ function SkillLibraryView({ rows, onOpen }: FsViewProps) {
     if (!selected.length) return
     setBusy(true)
     setMessage('')
-    try {
-      const files = await Promise.all(
-        selected.map(async (file) => ({
-          path: file.webkitRelativePath || file.name,
-          content: await file.text(),
-        })),
-      )
-      const response = await apiFetch('/api/skills/import', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ files }),
-      })
-      const body = await response.json() as { ok?: boolean; id?: string; error?: string }
-      if (!response.ok || !body.ok) throw new Error(body.error || `HTTP ${response.status}`)
-      setMessage(`已导入 ${body.id || 'Skill'}`)
-      emitAppEvent('fsdb:change')
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error))
-    } finally {
-      setBusy(false)
-    }
+    await runWithFinally(
+      async () => {
+        const result = await importSkillDirectoryFiles(selected)
+        if (!result.ok) {
+          setMessage(result.error)
+          return
+        }
+        setMessage(`已导入 ${result.id || 'Skill'}`)
+        emitAppEvent('fsdb:change')
+      },
+      () => setBusy(false),
+    )
   }
 
   return (

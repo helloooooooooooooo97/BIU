@@ -43,8 +43,10 @@ const HOT_PATH_FILES = [
 // Packages enforced at strictly 0 compiler bailouts in --all mode
 const ZERO_BAILOUT_PACKAGES = new Set([
   'biu-ui',
+  'core-editor',
   'core-file-system',
   'host-mcp',
+  'host-skills',
   'reui',
   'core-pick',
   'core-page',
@@ -58,8 +60,8 @@ const ZERO_BAILOUT_PACKAGES = new Set([
 
 // Hot-path budget: tracked by failed functions (only 2 third-party library bailouts remain)
 const MAX_FAILED_FNS = Number(process.env.BIU_MAX_COMPILER_FAILED_FNS ?? 2)
-// Full-repo ceiling for --all mode (tight ceiling preventing regressions anywhere in packages/**/*.tsx)
-const MAX_REPO_FAILED_FNS = Number(process.env.BIU_MAX_REPO_COMPILER_FAILED_FNS ?? 16)
+// Full-repo ceiling for --all mode (only the 2 third-party @tanstack/react-virtual useVirtualizer calls remain)
+const MAX_REPO_FAILED_FNS = Number(process.env.BIU_MAX_REPO_COMPILER_FAILED_FNS ?? 2)
 
 const scanAll = process.argv.includes('--all')
 const verbose = process.argv.includes('--verbose')

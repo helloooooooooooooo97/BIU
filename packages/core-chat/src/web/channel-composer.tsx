@@ -1,10 +1,12 @@
 import { onAppEvent } from '@biu/biu-ui/app-events'
+import { runWithFinally } from '@biu/biu-ui/async-utils'
 import {
   forwardRef,
   memo,
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -162,6 +164,67 @@ function collectClipboardFiles(clipboard: DataTransfer | null | undefined): File
   return files
 }
 
+function createChannelComposerBundle(initialPlaceholder: string) {
+  let current = initialPlaceholder
+  return {
+    setPlaceholder(next: string) {
+      current = next
+    },
+    extensions: channelComposerExtensions(() => current),
+  }
+}
+
+function revokeObjectUrlSafe(url: string) {
+  try {
+    URL.revokeObjectURL(url)
+  } catch {
+    /* ignore in environments without revokeObjectURL */
+  }
+}
+
+function runWithRefFlag(flagRef: { current: boolean }, fn: () => void) {
+  flagRef.current = true
+  try {
+    fn()
+  } finally {
+    flagRef.current = false
+  }
+}
+
+async function uploadChannelFileList(
+  channelId: string,
+  files: File[],
+  onUploaded: (uploaded: ChannelAttachment, blobUrl?: string) => void,
+  onError: (message: string) => void,
+) {
+  for (const file of files) {
+    try {
+      const uploaded = await uploadChannelAttachment(channelId, file)
+      const blobUrl =
+        uploaded.kind === 'image' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+          ? URL.createObjectURL(file)
+          : undefined
+      onUploaded(uploaded, blobUrl)
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err))
+    }
+  }
+}
+
+async function sendChannelMessageSafe(
+  channelId: string,
+  payload: Parameters<typeof sendChannelMessage>[1],
+  onSent: () => void,
+  onError: (message: string) => void,
+) {
+  try {
+    await sendChannelMessage(channelId, payload)
+    onSent()
+  } catch (err) {
+    onError(err instanceof Error ? err.message : String(err))
+  }
+}
+
 export const ChannelComposer = memo(
   forwardRef<ChannelComposerHandle, ChannelComposerProps>(function ChannelComposer(
     { channelId, threadRootId, isDm, channelKind, members, resolveAvatar, replyTo, onClearReplyTo, onError, pick, embed = false },
@@ -179,27 +242,27 @@ export const ChannelComposer = memo(
     const canSubmitRef = useRef(false)
     const pickKeysRef = useRef(new Set<string>())
     const previewUrlsRef = useRef(new Map<string, string>())
+    const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({})
 
     const revokePreviewUrl = useCallback((id: string) => {
       const url = previewUrlsRef.current.get(id)
       if (!url) return
       previewUrlsRef.current.delete(id)
-      try {
-        URL.revokeObjectURL(url)
-      } catch {
-        /* ignore in environments without revokeObjectURL */
-      }
+      setPreviewUrls((prev) => {
+        if (!(id in prev)) return prev
+        const next = { ...prev }
+        delete next[id]
+        return next
+      })
+      revokeObjectUrlSafe(url)
     }, [])
 
-    const revokeAllPreviewUrls = useCallback(() => {
+    const revokeAllPreviewUrls = useCallback((resetState = true) => {
       for (const url of previewUrlsRef.current.values()) {
-        try {
-          URL.revokeObjectURL(url)
-        } catch {
-          /* ignore */
-        }
+        revokeObjectUrlSafe(url)
       }
       previewUrlsRef.current.clear()
+      if (resetState) setPreviewUrls({})
     }, [])
 
     const [canSubmit, setCanSubmit] = useState(false)
@@ -238,8 +301,12 @@ export const ChannelComposer = memo(
         ? '发送消息… 输入 @ 提及成员、Agent 或引用页面'
         : '发送消息… 输入 @ 提及成员或引用页面'
     }, [channelKind, isDm, members, threadRootId])
-    const placeholderRef = useRef(placeholderText)
-    placeholderRef.current = placeholderText
+    const [editorBundle] = useState(() => createChannelComposerBundle(placeholderText))
+    useLayoutEffect(() => {
+      editorBundle.setPlaceholder(placeholderText)
+    }, [editorBundle, placeholderText])
+
+    const mentionQuery = mentionTrigger?.query ?? ''
 
     const memberOptions = useMemo<MemberMentionOption[]>(() => {
       const agents = members.filter((m) => m.memberType === 'agent')
@@ -274,12 +341,12 @@ export const ChannelComposer = memo(
           avatar: resolveAvatar(h.memberId, h.avatar),
         })
       }
-      if (!mentionTrigger?.query) return base
-      const q = mentionTrigger.query.toLowerCase()
+      if (!mentionQuery) return base
+      const q = mentionQuery.toLowerCase()
       return base.filter(
         (opt) => opt.label.toLowerCase().includes(q) || (opt.sub?.toLowerCase().includes(q) ?? false),
       )
-    }, [members, mentionTrigger?.query, resolveAvatar])
+    }, [members, mentionQuery, resolveAvatar])
 
     // 异步拉取工作区页面/记录以合并进统一 @ 弹层
     useEffect(() => {
@@ -395,21 +462,24 @@ export const ChannelComposer = memo(
         if (list.length === 0) return
         onError('')
         setUploadingFiles((c) => c + list.length)
-        try {
-          for (const file of list) {
-            try {
-              const uploaded = await uploadChannelAttachment(channelId, file)
-              if (uploaded.kind === 'image' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-                previewUrlsRef.current.set(uploaded.id, URL.createObjectURL(file))
-              }
-              setAttachments((prev) => [...prev, uploaded].slice(0, MAX_CHANNEL_ATTACHMENTS))
-            } catch (err) {
-              onError(err instanceof Error ? err.message : String(err))
-            }
-          }
-        } finally {
-          setUploadingFiles((c) => Math.max(0, c - list.length))
-        }
+        await runWithFinally(
+          () =>
+            uploadChannelFileList(
+              channelId,
+              list,
+              (uploaded, blobUrl) => {
+                if (blobUrl) {
+                  previewUrlsRef.current.set(uploaded.id, blobUrl)
+                  setPreviewUrls((prev) => ({ ...prev, [uploaded.id]: blobUrl }))
+                }
+                setAttachments((prev) => [...prev, uploaded].slice(0, MAX_CHANNEL_ATTACHMENTS))
+              },
+              onError,
+            ),
+          () => {
+            setUploadingFiles((c) => Math.max(0, c - list.length))
+          },
+        )
       },
       [channelId, onError],
     )
@@ -420,6 +490,7 @@ export const ChannelComposer = memo(
       channelId,
       route: location.pathname,
       pick,
+      embed,
       attachments,
       uploadingFiles,
       sending,
@@ -429,30 +500,28 @@ export const ChannelComposer = memo(
       mentionIdx,
       uploadFiles,
     })
-    live.current = {
-      channelId,
-      route: location.pathname,
-      pick,
-      attachments,
-      uploadingFiles,
-      sending,
-      hasExternalChips,
-      mentionTrigger,
-      allMentionOptions,
-      mentionIdx,
-      uploadFiles,
-    }
+    useLayoutEffect(() => {
+      live.current = {
+        channelId,
+        route: location.pathname,
+        pick,
+        embed,
+        attachments,
+        uploadingFiles,
+        sending,
+        hasExternalChips,
+        mentionTrigger,
+        allMentionOptions,
+        mentionIdx,
+        uploadFiles,
+      }
+    })
 
     const pickOptionRef = useRef<(opt: UnifiedMentionOption) => void>(() => {})
 
-    const extensions = useMemo(
-      () => channelComposerExtensions(() => placeholderRef.current),
-      [],
-    )
-
     const editor = useEditor({
       immediatelyRender: false,
-      extensions,
+      extensions: editorBundle.extensions,
       editorProps: {
         attributes: {
           class: 'composer-tiptap',
@@ -611,7 +680,9 @@ export const ChannelComposer = memo(
     })
 
     const editorRef = useRef(editor)
-    editorRef.current = editor
+    useLayoutEffect(() => {
+      editorRef.current = editor
+    }, [editor])
 
     const pickOption = useCallback(
       (opt: UnifiedMentionOption) => {
@@ -638,7 +709,9 @@ export const ChannelComposer = memo(
       },
       [],
     )
-    pickOptionRef.current = pickOption
+    useLayoutEffect(() => {
+      pickOptionRef.current = pickOption
+    }, [pickOption])
 
     const insertMention = useCallback((mention: ChannelMention) => {
       const ed = editorRef.current
@@ -712,7 +785,7 @@ export const ChannelComposer = memo(
       () => () => {
         if (debounceRef.current != null) clearTimeout(debounceRef.current)
         if (draftTimerRef.current != null) clearTimeout(draftTimerRef.current)
-        revokeAllPreviewUrls()
+        revokeAllPreviewUrls(false)
       },
       [revokeAllPreviewUrls],
     )
@@ -750,10 +823,10 @@ export const ChannelComposer = memo(
       if (!draftKey) return
 
       const draft = readChannelDraft(draftKey)
-      const keep = !switching ? (pick?.refs.slice() ?? []) : []
-      restoringDraftRef.current = true
-      try {
-        if (!pick?.picking) pick?.clear()
+      const currentPick = live.current.pick
+      const keep = !switching ? (currentPick?.refs.slice() ?? []) : []
+      runWithRefFlag(restoringDraftRef, () => {
+        if (!currentPick?.picking) currentPick?.clear()
         pickKeysRef.current = new Set()
         if (switching) {
           revokeAllPreviewUrls()
@@ -764,25 +837,22 @@ export const ChannelComposer = memo(
         if (draft) {
           runComposerCommands(editor, (ed) => ed.commands.setContent(draft))
           const { refs } = serializeChannelComposer(editor)
-          if (refs.length) pick?.addMany(refs)
+          if (refs.length) currentPick?.addMany(refs)
         } else {
           runComposerCommands(editor, (ed) => ed.commands.clearContent())
         }
-        if (keep.length && !pick?.picking) pick?.addMany(keep)
+        if (keep.length && !currentPick?.picking) currentPick?.addMany(keep)
         pickKeysRef.current = collectPickKeys(editor)
-      } finally {
-        restoringDraftRef.current = false
-      }
+      })
 
       const restored = serializeChannelComposer(editor)
       setEditorHasChips(restored.hasChips)
       scheduleCanSubmit(Boolean(restored.plain.trim()) || restored.hasChips, switching ? 0 : live.current.attachments.length, true)
       setExpanded(restored.plain.includes('\n') || restored.hasChips)
-      if (!embed && isComposerFocusPending()) {
+      if (!live.current.embed && isComposerFocusPending()) {
         focusComposerEditor(editor as unknown as Parameters<typeof focusComposerEditor>[0])
       }
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [draftKey, editor])
+    }, [draftKey, editor, flushDraftTimer, revokeAllPreviewUrls, scheduleCanSubmit])
 
     // 同步全局 ⌘L Pick 拾取芯片进入编辑器
     useEffect(() => {
@@ -854,20 +924,22 @@ export const ChannelComposer = memo(
       if (!body && attachments.length === 0) return
       setSending(true)
       onError('')
-      try {
-        await sendChannelMessage(channelId, {
-          text: body,
-          ...(replyTo ? { replyToId: replyTo.id } : {}),
-          ...(threadRootId ? { threadRootId } : {}),
-          mentions: packed.mentions,
-          ...(attachments.length > 0 ? { attachments } : {}),
-        })
-        clearInput()
-      } catch (err) {
-        onError(err instanceof Error ? err.message : String(err))
-      } finally {
-        setSending(false)
-      }
+      await runWithFinally(
+        () =>
+          sendChannelMessageSafe(
+            channelId,
+            {
+              text: body,
+              ...(replyTo ? { replyToId: replyTo.id } : {}),
+              ...(threadRootId ? { threadRootId } : {}),
+              mentions: packed.mentions,
+              ...(attachments.length > 0 ? { attachments } : {}),
+            },
+            clearInput,
+            onError,
+          ),
+        () => setSending(false),
+      )
     }, [attachments, channelId, clearInput, onError, replyTo, sending, threadRootId, uploadingFiles])
 
     const onFormSubmit = (event: FormEvent) => {
@@ -1073,7 +1145,7 @@ export const ChannelComposer = memo(
             images={imageAttachments.map((att) => ({
               name: att.name,
               mime: att.mime,
-              url: previewUrlsRef.current.get(att.id) || resolveAssetUrl(att.url),
+              url: previewUrls[att.id] || resolveAssetUrl(att.url),
             }))}
             onRemove={(index) => {
               const target = imageAttachments[index]

@@ -1,5 +1,6 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
+import { runWithFinally } from '@biu/biu-ui/async-utils'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import {
   BoltIcon,
   CommandLineIcon,
@@ -10,7 +11,7 @@ import {
   Squares2X2Icon,
 } from '@heroicons/react/16/solid'
 import type { SlotProps } from '@biu/web-slots'
-import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
+import { bindSessionView, useSessionViewValue, type SessionViewService } from '@biu/web-session-view'
 import { BrandCornerMascot } from '@biu/public-mascot'
 import { HeadlessDismiss } from '@biu/biu-ui'
 import { ChatSidebar } from '@biu/web-app-shell/chat-sidebar'
@@ -111,18 +112,40 @@ function DockIconMenu<T extends string>({
   )
 }
 
+async function fetchAgentModeSafe(): Promise<AgentMode | null> {
+  try {
+    const data = await getChatConfig<{ agentMode?: string }>()
+    return data ? parseAgentMode(data.agentMode) : null
+  } catch {
+    /* host 未就绪 */
+    return null
+  }
+}
+
+async function postAgentMode(next: AgentMode): Promise<AgentMode | null> {
+  const res = await apiFetch('/api/chat/config', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ agentMode: next }),
+  })
+  if (!res.ok) return null
+  const data = (await res.json()) as { agentMode?: string }
+  return parseAgentMode(data.agentMode)
+}
+
 export function ApprovalsRail(props: SlotProps) {
   const useSessionView = props.useSessionView as ReturnType<typeof bindSessionView>
   const sessionView = props.sessionView as SessionViewService
-  const sessionId = useSessionView((state) => state.sessionId)
-  const sessions = useSessionView((state) => state.sessions)
-  const sessionBusy = useSessionView((state) => {
+  const sessionSource = sessionView ?? useSessionView
+  const sessionId = useSessionViewValue(sessionSource, (state) => state.sessionId)
+  const sessions = useSessionViewValue(sessionSource, (state) => state.sessions)
+  const sessionBusy = useSessionViewValue(sessionSource, (state) => {
     const id = state.sessionId
     if (!id) return false
     return Boolean(state.busySessions[id])
   })
-  const approvals = useSessionView((state) => state.approvals)
-  const approvalMode = useSessionView((state) => state.approvalMode)
+  const approvals = useSessionViewValue(sessionSource, (state) => state.approvals)
+  const approvalMode = useSessionViewValue(sessionSource, (state) => state.approvalMode)
   const overlayOpen = useSyncExternalStore(subscribeChatOverlay, getChatOverlay, () => false)
   const overlayThread = useSyncExternalStore(subscribeOverlayThread, getOverlayThread, () => false)
   const [agentMode, setAgentMode] = useState<AgentMode>('standard')
@@ -133,13 +156,8 @@ export function ApprovalsRail(props: SlotProps) {
   const approvalMenuRef = useRef<HTMLDivElement>(null)
 
   const refreshAgentMode = useCallback(async () => {
-    try {
-      const data = await getChatConfig<{ agentMode?: string }>()
-      if (!data) return
-      setAgentMode(parseAgentMode(data.agentMode))
-    } catch {
-      /* host 未就绪 */
-    }
+    const next = await fetchAgentModeSafe()
+    if (next) setAgentMode(next)
   }, [])
 
   useEffect(() => {
@@ -149,18 +167,13 @@ export function ApprovalsRail(props: SlotProps) {
   async function setMode(next: AgentMode) {
     if (next === agentMode || modeBusy) return
     setModeBusy(true)
-    try {
-      const res = await apiFetch('/api/chat/config', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ agentMode: next }),
-      })
-      if (!res.ok) return
-      const data = (await res.json()) as { agentMode?: string }
-      setAgentMode(parseAgentMode(data.agentMode))
-    } finally {
-      setModeBusy(false)
-    }
+    await runWithFinally(
+      async () => {
+        const updated = await postAgentMode(next)
+        if (updated) setAgentMode(updated)
+      },
+      () => setModeBusy(false),
+    )
   }
 
   return (
