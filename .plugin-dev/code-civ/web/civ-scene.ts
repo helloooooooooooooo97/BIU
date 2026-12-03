@@ -11,7 +11,9 @@ import {
   CIV_UNIT_ROLE_META,
   DISTRICT_PALETTE,
   HEX_DIRECTIONS,
+  TILE_COLOR_PALETTE,
   hexKey,
+  type BuildingStyleKey,
   type CivHexTile,
   type CivWorldSnapshot,
   type HexCoord,
@@ -257,6 +259,11 @@ export function buildCivStaticScene(batch: HexBatch, snapshot: CivWorldSnapshot)
     else if (tile.biome === 'forest') landColor = pickPaletteColor(FOREST_COLORS, h)
     else if (tile.biome === 'volcanic') landColor = '#786A5D'
 
+    const tileNode = tile.nodeId ? nodeById.get(tile.nodeId) : undefined
+    if (tileNode?.tileColor && TILE_COLOR_PALETTE[tileNode.tileColor]?.hex) {
+      landColor = TILE_COLOR_PALETTE[tileNode.tileColor].hex
+    }
+
     batch.hex(wx, -0.22, wz, HEX_RADIUS * 0.986, 0.22, landColor)
 
     const hasNode = Boolean(tile.nodeId) || tile.biome === 'capital'
@@ -416,6 +423,97 @@ function addBlockedMarker(batch: HexBatch, wx: number, y: number, wz: number, ti
   batch.box(wx, py, wz, 0.44, 0.44, 0.12, '#B93830', { emissive: 0.15 })
   batch.box(wx - 0.08, py + 0.09, wz + 0.03, 0.09, 0.26, 0.10, '#F5EFE2')
   batch.box(wx + 0.08, py + 0.09, wz + 0.03, 0.09, 0.26, 0.10, '#F5EFE2')
+}
+
+function addCustomBuildingLandmark(
+  batch: HexBatch,
+  wx: number,
+  wz: number,
+  style: BuildingStyleKey,
+  node: RdNode,
+  tile: CivHexTile,
+  time: number,
+): number {
+  const pal = DISTRICT_PALETTE[tile.districtColor ?? 'cobalt']
+  const roofMain =
+    node.kind === 'incident' && node.stage !== 'done'
+      ? '#B94038'
+      : node.kind === 'quality_gate' && node.gate?.passed === false
+        ? '#B94038'
+        : pal.roof
+  const roofSecondary = '#C36B46'
+  const isGold = node.stage === 'done'
+  let topY = 1.65
+
+  if (style === 'workshop') {
+    // Timber & brick workshop with twin gabled sheds and tall kiln chimney
+    batch.box(wx, 0.0, wz, 1.56, 0.10, 1.24, '#CFC5B3')
+    batch.box(wx - 0.16, 0.10, wz + 0.04, 1.02, 0.56, 0.78, '#D7B996')
+    batch.gable(wx - 0.16, 0.66, wz + 0.04, 1.10, 0.38, 0.86, roofSecondary)
+    batch.box(wx + 0.44, 0.10, wz + 0.18, 0.46, 0.40, 0.50, '#E4D8C5')
+    batch.gable(wx + 0.44, 0.50, wz + 0.18, 0.52, 0.26, 0.56, roofMain)
+    // Tall brick chimney + brass cap
+    batch.cyl(wx + 0.42, 0.10, wz - 0.34, 0.14, 1.38, '#9A543E')
+    batch.cyl(wx + 0.42, 1.48, wz - 0.34, 0.17, 0.10, '#C89B49', { shade: 0.35 })
+    topY = 1.72
+  } else if (style === 'tower') {
+    // Tall stone observatory / spire tower with conical roof
+    batch.cyl(wx, 0.0, wz, 0.74, 0.14, '#CFC8BA')
+    batch.cyl(wx, 0.14, wz, 0.48, 1.26, '#EAE3D6')
+    batch.cyl(wx, 0.78, wz, 0.52, 0.10, '#D4CCB9')
+    batch.cyl(wx, 1.40, wz, 0.56, 0.14, '#DDD5C5')
+    batch.cone(wx, 1.54, wz, 0.54, 0.68, roofMain, { shade: 0.2 })
+    batch.cyl(wx, 2.20, wz, 0.045, 0.20, isGold ? '#E2BD5A' : '#CFA84E', { shade: 0.35 })
+    topY = 2.45
+  } else if (style === 'dome') {
+    // Classical rotunda pavilion with colonnade & layered dome
+    batch.cyl(wx, 0.0, wz, 0.92, 0.14, '#D2CBB9')
+    batch.cyl(wx, 0.14, wz, 0.72, 0.56, '#EFE9DD')
+    for (let i = 0; i < 6; i++) {
+      const a = (i * Math.PI) / 3
+      batch.cyl(wx + Math.cos(a) * 0.76, 0.14, wz + Math.sin(a) * 0.76, 0.075, 0.56, '#F5F0E6')
+    }
+    batch.cyl(wx, 0.70, wz, 0.80, 0.12, '#DFD7C8')
+    // Stepped dome approximation
+    batch.cyl(wx, 0.82, wz, 0.62, 0.24, roofMain, { shade: 0.25 })
+    batch.cyl(wx, 1.06, wz, 0.46, 0.20, roofMain, { shade: 0.25 })
+    batch.cone(wx, 1.26, wz, 0.32, 0.28, isGold ? '#E2BD5A' : '#D5AF54', { shade: 0.35 })
+    topY = 1.70
+  } else if (style === 'fortress') {
+    // Crenellated stone keep with 4 corner turrets
+    batch.box(wx, 0.0, wz, 1.44, 0.14, 1.44, '#C5BEB1')
+    batch.box(wx, 0.14, wz, 1.06, 0.72, 1.06, '#DDD6C9')
+    const corners: Array<[number, number]> = [
+      [-0.50, -0.50],
+      [0.50, -0.50],
+      [0.50, 0.50],
+      [-0.50, 0.50],
+    ]
+    for (const [cx, cz] of corners) {
+      batch.cyl(wx + cx, 0.14, wz + cz, 0.21, 0.96, '#E6DFD2')
+      batch.cone(wx + cx, 1.10, wz + cz, 0.24, 0.32, roofMain)
+    }
+    // Central banner mast
+    batch.cyl(wx, 0.86, wz, 0.04, 0.74, '#6A4C32')
+    batch.box(wx + 0.22, 1.36, wz, 0.44, 0.24, 0.04, roofMain, { emissive: 0.12 })
+    topY = 1.76
+  } else {
+    // 'academy': Multi-hall classical academy cluster
+    batch.box(wx, 0.0, wz, 1.58, 0.10, 1.34, '#D8D1C2', { ry: 0.15 })
+    addClassicalHall(batch, wx - 0.30, 0.10, wz - 0.24, 0.86, 0.56, 0.58, roofMain, 0.22)
+    addClassicalHall(batch, wx + 0.38, 0.10, wz - 0.06, 0.72, 0.48, 0.52, roofSecondary, -0.42)
+    addClassicalHall(batch, wx - 0.04, 0.10, wz + 0.38, 0.68, 0.42, 0.46, roofMain, 0.08)
+    batch.cyl(wx + 0.06, 0.10, wz + 0.02, 0.07, 0.46, '#E8E2D6')
+    batch.cone(wx + 0.06, 0.56, wz + 0.02, 0.11, 0.20, '#D8B150', { shade: 0.35 })
+    topY = 1.72
+  }
+
+  if (node.stage === 'blocked' || node.fused) {
+    addBlockedMarker(batch, wx, topY + 0.06, wz, time)
+    topY += 0.56
+  }
+
+  return topY
 }
 
 function addWorkItemLandmark(
@@ -840,14 +938,16 @@ export function buildCivDynamicScene(
     if (!node) continue
 
     let topY = 1.4
-    if (node.kind === 'work_item') {
+    if (node.kind === 'milestone') {
+      topY = addMilestoneWonder(batch, wx, wz, node)
+    } else if (node.buildingStyle) {
+      topY = addCustomBuildingLandmark(batch, wx, wz, node.buildingStyle, node, tile, opts.time)
+    } else if (node.kind === 'work_item') {
       topY = addWorkItemLandmark(batch, wx, wz, node, tile, opts.time)
     } else if (node.kind === 'incident') {
       topY = addIncidentCamp(batch, wx, wz, node, opts.time)
     } else if (node.kind === 'quality_gate') {
       topY = addQualityGateTower(batch, wx, wz, node)
-    } else if (node.kind === 'milestone') {
-      topY = addMilestoneWonder(batch, wx, wz, node)
     } else {
       // domain marker stone obelisk if a domain itself occupies a tile
       batch.cyl(wx, 0.0, wz, 0.34, 0.14, '#D6CFC0')

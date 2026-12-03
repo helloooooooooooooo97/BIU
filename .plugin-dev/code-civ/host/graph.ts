@@ -1,10 +1,13 @@
 /** 研发知识图谱引擎：解析 5 张 BIU 原生超标签（模块 / 里程碑 / 需求 / 缺陷 / 门禁），归一化 ref / multi-ref 关系边并传播阻塞状态与奇观进度。 */
 import {
+  BUILDING_STYLE_BY_LABEL,
   DEFAULT_INCIDENT_STATES,
   DEFAULT_MILESTONE_STATES,
   DEFAULT_WORK_STATES,
   DISTRICT_COLOR_BY_LABEL,
+  TILE_COLOR_BY_LABEL,
   WONDER_STYLE_BY_LABEL,
+  type BuildingStyleKey,
   type CivConfig,
   type DistrictColorKey,
   type GateTrend,
@@ -15,6 +18,7 @@ import {
   type RdNodeKind,
   type RdPriority,
   type RdStage,
+  type TileColorKey,
   type WonderStyleKey,
 } from '../shared/types.ts'
 import type { DbRecordLike } from './db-types.ts'
@@ -382,6 +386,16 @@ export function compileRdGraph(
     const busy = Boolean(
       options.busyNodePaths?.has(id) || (sessionId && options.busyAgentIds?.has(sessionId)),
     )
+    const rawBuildingStyle = asString(values['建筑样式'])
+    const buildingStyle: BuildingStyleKey | undefined = rawBuildingStyle
+      ? BUILDING_STYLE_BY_LABEL[rawBuildingStyle]
+      : undefined
+    const rawTileColor = asString(values['地块颜色'])
+    const parsedTileColor: TileColorKey | undefined = rawTileColor
+      ? TILE_COLOR_BY_LABEL[rawTileColor]
+      : undefined
+    const tileColor: TileColorKey | undefined =
+      parsedTileColor && parsedTileColor !== 'default' ? parsedTileColor : undefined
 
     let node: RdNode
     if (kind === 'domain') {
@@ -512,6 +526,9 @@ export function compileRdGraph(
         gate,
       }
     }
+
+    if (buildingStyle) node.buildingStyle = buildingStyle
+    if (tileColor) node.tileColor = tileColor
 
     nodes.push(node)
     nodeById.set(id, node)

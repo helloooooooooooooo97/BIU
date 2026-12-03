@@ -1,15 +1,19 @@
 /** 《文明：代码》新建原生 BIU Page 节点弹窗：支持 5 类超标签与 ref / multi-ref 关系直连。 */
 import { useEffect, useMemo, useState } from 'react'
 import {
+  BUILDING_STYLE_LABELS,
   DEFAULT_INCIDENT_STATES,
   DEFAULT_MILESTONE_STATES,
   DEFAULT_WORK_STATES,
   DISTRICT_PALETTE,
+  TILE_COLOR_LABELS,
+  TILE_COLOR_PALETTE,
   type DistrictColorKey,
   type HexCoord,
   type RdNode,
   type RdNodeKind,
   type RdPriority,
+  type TileColorKey,
 } from '../../shared/types.ts'
 import { createCivNode, type CivCreateNodeResponse } from '../api.ts'
 
@@ -132,6 +136,10 @@ export function CreateNodeModal({
   const [baseline, setBaseline] = useState('1000')
   const [threshold, setThreshold] = useState('1500')
 
+  // Appearance fields (synced to BIU super-tag)
+  const [buildingStyleLabel, setBuildingStyleLabel] = useState<string>('')
+  const [tileColorLabel, setTileColorLabel] = useState<string>('默认')
+
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
 
@@ -208,6 +216,13 @@ export function CreateNodeModal({
       const tNum = Number(threshold)
       if (Number.isFinite(bNum)) values['基线值'] = bNum
       if (Number.isFinite(tNum)) values['阈值'] = tNum
+    }
+
+    if (kind !== 'milestone' && buildingStyleLabel) {
+      values['建筑样式'] = buildingStyleLabel
+    }
+    if (tileColorLabel && tileColorLabel !== '默认') {
+      values['地块颜色'] = tileColorLabel
     }
 
     setSubmitting(true)
@@ -550,6 +565,48 @@ export function CreateNodeModal({
                 </label>
               </>
             ) : null}
+
+            {kind !== 'milestone' ? (
+              <label className="civ-field">
+                <span>建筑样式（同步至标签）</span>
+                <select value={buildingStyleLabel} onChange={(e) => setBuildingStyleLabel(e.target.value)}>
+                  <option value="">默认样式</option>
+                  {BUILDING_STYLE_LABELS.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+
+            <div className="civ-field civ-span-2">
+              <div className="civ-field-label-row">
+                <span>地块颜色（同步至标签）</span>
+                <span className="civ-field-hint">{tileColorLabel}</span>
+              </div>
+              <div className="civ-color-swatch-row">
+                {(Object.keys(TILE_COLOR_PALETTE) as TileColorKey[]).map((key) => {
+                  const item = TILE_COLOR_PALETTE[key]
+                  const active = tileColorLabel === item.label
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`civ-color-swatch ${active ? 'is-active' : ''}`}
+                      onClick={() => setTileColorLabel(item.label)}
+                      title={item.label}
+                    >
+                      <span
+                        className="civ-color-swatch-dot"
+                        style={{ background: item.hex || 'linear-gradient(135deg, #94a856 50%, #d8b65a 50%)' }}
+                      />
+                      <span>{item.label}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
 
             <label className="civ-field civ-span-2">
               <span>正文说明（可选）</span>

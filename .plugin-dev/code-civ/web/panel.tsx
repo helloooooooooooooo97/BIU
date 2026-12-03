@@ -1,20 +1,25 @@
 /** 《文明：代码》简化版《文明 6》深海蓝与古铜金 HUD + 超轻量 WebGL2 六边形战略沙盘。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  BUILDING_STYLE_LABELS,
+  BUILDING_STYLE_META,
   CIV_UNIT_ROLE_META,
   DEFAULT_INCIDENT_STATES,
   DEFAULT_MILESTONE_STATES,
   DEFAULT_WORK_STATES,
   DISTRICT_PALETTE,
+  TILE_COLOR_PALETTE,
   hexKey,
   type CivDispatchRequest,
   type CivHexTile,
   type CivTurnAction,
   type CivUnit,
   type CivWorldSnapshot,
+  type DistrictColorKey,
   type HexCoord,
   type RdNode,
   type RdNodeKind,
+  type TileColorKey,
 } from '../shared/types.ts'
 import {
   applyCivStarterPreset,
@@ -759,6 +764,23 @@ export function CivPanel() {
         if (res.state) setSnapshot(res.state)
         else await refreshState(false)
         showToast(`「${node.title}」状态已更新为「${nextStatus}」`, 'good')
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), 'bad')
+      } finally {
+        setBusyAction('')
+      }
+    },
+    [refreshState, showToast],
+  )
+
+  const handleAppearanceUpdate = useCallback(
+    async (node: RdNode, values: Record<string, unknown>, label: string) => {
+      setBusyAction('更新外观')
+      try {
+        const res = await updateCivNode({ nodeId: node.id, values })
+        if (res.state) setSnapshot(res.state)
+        else await refreshState(false)
+        showToast(`已同步「${node.title}」的${label}至超标签`, 'good')
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), 'bad')
       } finally {
@@ -1685,6 +1707,117 @@ export function CivPanel() {
                 </div>
               </div>
             ) : null}
+
+            {/* Appearance Customization (Building Style & Tile Color -> Synced to BIU Super-Tag) */}
+            <div className="civ-appearance-box">
+              <div className="civ-appearance-row">
+                <span className="civ-quick-label">
+                  {selectedNode.kind === 'milestone' ? '地标样式' : '建筑样式'}
+                </span>
+                <div className="civ-quick-pills">
+                  {selectedNode.kind === 'milestone'
+                    ? (
+                        [
+                          ['obelisk', '尖碑'],
+                          ['temple', '圣殿'],
+                          ['lighthouse', '灯塔'],
+                        ] as const
+                      ).map(([key, label]) => {
+                        const isCur = (selectedNode.wonderStyle ?? 'obelisk') === key
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            className={`civ-quick-pill ${isCur ? 'is-current' : ''}`}
+                            disabled={isCur || Boolean(busyAction)}
+                            onClick={() =>
+                              void handleAppearanceUpdate(selectedNode, { 奇观形态: label }, `地标样式（${label}）`)
+                            }
+                          >
+                            {label}
+                          </button>
+                        )
+                      })
+                    : BUILDING_STYLE_LABELS.map((label) => {
+                        const curLabel = selectedNode.buildingStyle
+                          ? BUILDING_STYLE_META[selectedNode.buildingStyle].label
+                          : ''
+                        const isCur = curLabel === label
+                        return (
+                          <button
+                            key={label}
+                            type="button"
+                            className={`civ-quick-pill ${isCur ? 'is-current' : ''}`}
+                            disabled={isCur || Boolean(busyAction)}
+                            onClick={() =>
+                              void handleAppearanceUpdate(selectedNode, { 建筑样式: label }, `建筑样式（${label}）`)
+                            }
+                          >
+                            {label}
+                          </button>
+                        )
+                      })}
+                </div>
+              </div>
+
+              <div className="civ-appearance-row">
+                <span className="civ-quick-label">地块颜色</span>
+                <div className="civ-color-swatch-row">
+                  {(Object.keys(TILE_COLOR_PALETTE) as TileColorKey[]).map((key) => {
+                    const item = TILE_COLOR_PALETTE[key]
+                    const curKey: TileColorKey = selectedNode.tileColor ?? 'default'
+                    const isCur = curKey === key
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        className={`civ-color-swatch ${isCur ? 'is-active' : ''}`}
+                        disabled={isCur || Boolean(busyAction)}
+                        title={item.label}
+                        onClick={() =>
+                          void handleAppearanceUpdate(selectedNode, { 地块颜色: item.label }, `地块颜色（${item.label}）`)
+                        }
+                      >
+                        <span
+                          className="civ-color-swatch-dot"
+                          style={{
+                            background:
+                              item.hex || 'linear-gradient(135deg, #94a856 50%, #d8b65a 50%)',
+                          }}
+                        />
+                        <span>{item.label}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              {selectedNode.kind === 'domain' ? (
+                <div className="civ-appearance-row">
+                  <span className="civ-quick-label">模块色系</span>
+                  <div className="civ-color-swatch-row">
+                    {(Object.keys(DISTRICT_PALETTE) as DistrictColorKey[]).map((key) => {
+                      const pal = DISTRICT_PALETTE[key]
+                      const isCur = (selectedNode.districtColor ?? 'cobalt') === key
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          className={`civ-color-swatch ${isCur ? 'is-active' : ''}`}
+                          disabled={isCur || Boolean(busyAction)}
+                          onClick={() =>
+                            void handleAppearanceUpdate(selectedNode, { 城区色系: pal.label }, `模块色系（${pal.label}）`)
+                          }
+                        >
+                          <span className="civ-color-swatch-dot" style={{ background: pal.badge }} />
+                          <span>{pal.label}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              ) : null}
+            </div>
           </aside>
         ) : selectedTile &&
           !(selectedTile.coord.q === 0 && selectedTile.coord.r === 0) &&
@@ -3632,5 +3765,59 @@ const CIV_STYLES = `
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.civ-appearance-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 9px;
+  border-top: 1px solid rgba(199, 166, 92, 0.22);
+}
+
+.civ-appearance-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.civ-color-swatch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.civ-color-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(199, 166, 92, 0.28);
+  background: rgba(13, 23, 40, 0.72);
+  color: #dfd3bd;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.civ-color-swatch:hover:not(:disabled) {
+  border-color: rgba(226, 197, 126, 0.72);
+  background: rgba(28, 46, 76, 0.85);
+}
+
+.civ-color-swatch.is-active {
+  border-color: #e2c57e;
+  background: rgba(199, 166, 92, 0.22);
+  color: #f6e7be;
+  font-weight: 500;
+  cursor: default;
+}
+
+.civ-color-swatch-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  flex: 0 0 auto;
 }
 `

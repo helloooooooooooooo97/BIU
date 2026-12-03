@@ -552,7 +552,7 @@ test('2. R&D Knowledge Graph Compilation, ref/multi-ref Edges & Blocking Propaga
     assert.equal(snap.turnQueue[0]?.category, 'unblock')
     assert.equal(snap.turnQueue[0]?.nodeId, incNodeId)
 
-    // Create a node at a user-picked hex coordinate and verify it lands there
+    // Create a node at a user-picked hex coordinate with custom building style & tile color
     const pickedCoord: HexCoord = { q: -2, r: 1 }
     const pinnedRes = await callRoute(env.routes, 'POST /api/code-civ/nodes', {
       workspaceId: wsId,
@@ -560,7 +560,7 @@ test('2. R&D Knowledge Graph Compilation, ref/multi-ref Edges & Blocking Propaga
         kind: 'work_item',
         title: '自选地块需求',
         coord: pickedCoord,
-        values: { 状态: '待规划', 优先级: 'P1', 所属模块: domRecordId },
+        values: { 状态: '待规划', 优先级: 'P1', 所属模块: domRecordId, 建筑样式: '穹顶', 地块颜色: '石青' },
       },
     })
     assert.equal(pinnedRes.status, 200)
@@ -569,6 +569,20 @@ test('2. R&D Knowledge Graph Compilation, ref/multi-ref Edges & Blocking Propaga
     assert.deepEqual(pinnedSnap.config.pinnedCoords?.[pinnedNodeId], pickedCoord)
     const landedTile = pinnedSnap.tiles.find((t) => t.nodeId === pinnedNodeId)
     assert.deepEqual(landedTile?.coord, pickedCoord)
+    const pinnedNode = pinnedSnap.graph.nodes.find((n) => n.id === pinnedNodeId)
+    assert.equal(pinnedNode?.buildingStyle, 'dome')
+    assert.equal(pinnedNode?.tileColor, 'slate')
+
+    // Update building style & tile color via /api/code-civ/nodes/update and verify tag sync
+    const styleUpdRes = await callRoute(env.routes, 'POST /api/code-civ/nodes/update', {
+      workspaceId: wsId,
+      body: { nodeId: pinnedNodeId, values: { 建筑样式: '堡垒', 地块颜色: '雪原' } },
+    })
+    assert.equal(styleUpdRes.status, 200)
+    const updatedSnap = styleUpdRes.body.state as CivWorldSnapshot
+    const updatedNode = updatedSnap.graph.nodes.find((n) => n.id === pinnedNodeId)
+    assert.equal(updatedNode?.buildingStyle, 'fortress')
+    assert.equal(updatedNode?.tileColor, 'snow')
   } finally {
     await env.cleanup()
   }
