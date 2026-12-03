@@ -77,17 +77,17 @@ export function useBrowserCellSelection(opts: UseBrowserCellSelectionOptions) {
 
   function paintCellRangeClasses() {
     if (tableHoldRef.current) return
-    liveSelectionRef.current!.paint(tableRef.current)
+    liveSelectionRef.current?.paint(tableRef.current)
   }
 
   function applyCellRange(anchor: TableCellCursor, focus: TableCellCursor, commit = true) {
-    liveSelectionRef.current!.apply(anchor, focus, tableRef.current)
+    liveSelectionRef.current?.apply(anchor, focus, tableRef.current)
     if (commit) setCellPickEpoch((n) => n + 1)
   }
 
   useLayoutEffect(() => {
     if (tableHoldRef.current) return
-    liveSelectionRef.current!.reconcile(tableRef.current)
+    liveSelectionRef.current?.reconcile(tableRef.current)
   }, [liveSelectionRef, selectionModel, tableHoldRef, tableRef])
 
   function tableCellFromPoint(x: number, y: number) {
