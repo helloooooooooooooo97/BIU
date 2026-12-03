@@ -1,6 +1,7 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { overlayPortalRoot } from '@biu/biu-ui/overlay-portal'
+import { isElementInResizingSplit, subscribeSplitResizeEnd } from './inspector-pane-cost.ts'
 
 export function CheckRow({
   label,
@@ -255,10 +256,26 @@ export function LocalText({
     }
     fit()
     if (typeof ResizeObserver === 'undefined') return
+    let deferredByResize = false
+    const onResize = () => {
+      if (isElementInResizingSplit(el)) {
+        deferredByResize = true
+        return
+      }
+      fit()
+    }
     const host = el.parentElement ?? el
-    const ro = new ResizeObserver(fit)
+    const ro = new ResizeObserver(onResize)
     ro.observe(host)
-    return () => ro.disconnect()
+    const stopResizeEnd = subscribeSplitResizeEnd(() => {
+      if (!deferredByResize) return
+      deferredByResize = false
+      fit()
+    })
+    return () => {
+      ro.disconnect()
+      stopResizeEnd()
+    }
   }, [autoSize, draft])
   const shared = {
     className,

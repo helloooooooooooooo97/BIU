@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { isElementInInactivePane, observePaneActive } from './inspector-pane-cost.ts'
+import {
+  isElementInInactivePane,
+  isElementInResizingSplit,
+  observePaneActive,
+  subscribeSplitResizeEnd,
+} from './inspector-pane-cost.ts'
 import { TABLE_COL_VIEWPORT_FALLBACK, tableColumnSlice } from './table-window.ts'
 
 export function useTableColumnViewport(options: {
@@ -25,9 +30,14 @@ export function useTableColumnViewport(options: {
     let width = 0
     let readRaf = 0
     let cachedGutter: number | null = null
+    let deferredByResize = false
     const read = () => {
       readRaf = 0
       if (isElementInInactivePane(wrap)) return
+      if (isElementInResizingSplit(wrap)) {
+        deferredByResize = true
+        return
+      }
       if (cachedGutter === null) {
         cachedGutter = parseFloat(getComputedStyle(wrap).getPropertyValue('--fsdb-check-gutter')) || 0
       }
@@ -36,6 +46,10 @@ export function useTableColumnViewport(options: {
     }
     const scheduleRead = () => {
       if (isElementInInactivePane(wrap)) return
+      if (isElementInResizingSplit(wrap)) {
+        deferredByResize = true
+        return
+      }
       if (typeof requestAnimationFrame !== 'function') {
         read()
         return
@@ -68,13 +82,18 @@ export function useTableColumnViewport(options: {
       cachedGutter = null
       scheduleRead()
     })
+    const stopResizeEnd = subscribeSplitResizeEnd(() => {
+      if (!deferredByResize) return
+      deferredByResize = false
+      scheduleRead()
+    })
     wrap.addEventListener('scroll', scroll, { passive: true })
     table.addEventListener('pointerdown', retain, true)
     table.addEventListener('focusin', retain)
     read()
     return () => {
       if (readRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(readRaf)
-      observer.disconnect(); stopPaneActive(); wrap.removeEventListener('scroll', scroll)
+      observer.disconnect(); stopPaneActive(); stopResizeEnd(); wrap.removeEventListener('scroll', scroll)
       table.removeEventListener('pointerdown', retain, true); table.removeEventListener('focusin', retain)
     }
   }, [options.tableRef, options.wrapRef])

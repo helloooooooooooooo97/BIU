@@ -304,11 +304,11 @@ export const TableCheckRail = memo(function TableCheckRail({
 
   const drawHead = checkStore ? checkStore.renderHead : renderHead
   const drawRow = checkStore ? checkStore.renderRow : renderRow
-
-  return (
-    <div className="fsdb-check-rail" data-testid="fsdb-check-rail">
-      <div className="fsdb-check-stack" ref={stackRef}>
-        {checkSlots.map((slot, index) => (
+  // 显式把 checkVersion 绑定进 slot 渲染表达式，防止 React 19 Compiler 按稳定引用
+  // [checkSlots, drawHead, drawRow] 缓存整棵勾选栏 JSX 而忽略外部 checkStore 变更。
+  const renderedSlots =
+    checkVersion >= 0
+      ? checkSlots.map((slot, index) => (
           <div
             key={slot.kind === 'row' ? `${slot.id}-${index}` : `${slot.kind}-${index}`}
             className={`fsdb-check-slot${slot.kind === 'head' ? ' is-head' : ''}`}
@@ -322,8 +322,34 @@ export const TableCheckRail = memo(function TableCheckRail({
             {slot.kind === 'head' ? drawHead() : null}
             {slot.kind === 'row' && slot.id ? drawRow(slot.id) : null}
           </div>
-        ))}
+        ))
+      : null
+
+  return (
+    <div className="fsdb-check-rail" data-testid="fsdb-check-rail">
+      <div className="fsdb-check-stack" ref={stackRef} data-check-version={checkVersion}>
+        {renderedSlots}
       </div>
+    </div>
+  )
+})
+
+const PinnedCheckHead = memo(function PinnedCheckHead({
+  checkStore,
+  renderHead,
+}: {
+  checkStore?: TableCheckStore
+  renderHead: () => ReactNode
+}) {
+  const checkVersion = useSyncExternalStore(
+    checkStore ? checkStore.subscribe : NOOP_SUBSCRIBE,
+    checkStore ? checkStore.getVersion : ZERO_VERSION,
+    ZERO_VERSION,
+  )
+  const content = checkVersion >= 0 ? (checkStore ? checkStore.renderHead() : renderHead()) : null
+  return (
+    <div className="fsdb-pinned-head-check" data-check-version={checkVersion}>
+      {content}
     </div>
   )
 })
@@ -576,9 +602,25 @@ const NativeTableBody = memo(function NativeTableBody({
     syncOverlayTop()
     const thead = tbody.parentElement?.querySelector('thead')
     if (!thead || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(syncOverlayTop)
+    let deferredByResize = false
+    const onResize = () => {
+      if (isElementInResizingSplit(thead)) {
+        deferredByResize = true
+        return
+      }
+      syncOverlayTop()
+    }
+    const observer = new ResizeObserver(onResize)
     observer.observe(thead)
-    return () => observer.disconnect()
+    const stopResizeEnd = subscribeSplitResizeEnd(() => {
+      if (!deferredByResize) return
+      deferredByResize = false
+      syncOverlayTop()
+    })
+    return () => {
+      observer.disconnect()
+      stopResizeEnd()
+    }
   }, [])
 
   useLayoutEffect(() => {
@@ -831,7 +873,7 @@ export const WindowedTable = memo(function WindowedTable({
     <div className="tasks-table-stage" ref={stageRef} onMouseLeave={checkRailHost ? undefined : () => paintCheckHover(null)}>
       {pinnedHead ? createPortal(
         <div className="fsdb-pinned-head-shell" style={{ width: pinnedHead.width }}>
-          <div className="fsdb-pinned-head-check">{checkStore ? checkStore.renderHead() : renderCheckHead()}</div>
+          <PinnedCheckHead checkStore={checkStore} renderHead={renderCheckHead} />
           <div className="fsdb-pinned-head-viewport" ref={dockedViewportRef} style={{ width: pinnedHead.width }}
             onScroll={(event) => { if (wrapRef.current) wrapRef.current.scrollLeft = event.currentTarget.scrollLeft }}
             onWheel={(event) => { if (event.deltaX && wrapRef.current) wrapRef.current.scrollLeft += event.deltaX }}>
