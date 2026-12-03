@@ -3,6 +3,7 @@ import {
   CloudIcon,
   CommandLineIcon,
   CircleStackIcon,
+  CpuChipIcon,
   GlobeAltIcon,
   LinkIcon,
   LockClosedIcon,
@@ -46,6 +47,9 @@ export const ShellSettingsShortcuts = lazy(() =>
 export const ShellSettingsPublicPlugins = lazy(() =>
   import('./shell-settings-public-plugins.tsx').then((m) => ({ default: m.ShellSettingsPublicPlugins })),
 )
+export const ShellSettingsDiagnostics = lazy(() =>
+  import('./diagnostics/index.tsx').then((m) => ({ default: m.ShellSettingsDiagnostics })),
+)
 
 export function useShellSettings() {
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -84,7 +88,9 @@ export function useShellSettings() {
           const nextAdmin = Boolean(me.isSuperAdmin || me.online === false)
           setIsSuperAdmin(nextAdmin)
           if (!nextAdmin) {
-            setSettingsTab((current) => (current === 'public-plugins' ? 'account' : current))
+            setSettingsTab((current) =>
+              current === 'public-plugins' || current === 'diagnostics' ? 'account' : current,
+            )
           }
         })
         .catch(() => undefined)
@@ -163,7 +169,15 @@ export function ShellSettingsNav({
       ],
     },
     ...(isSuperAdmin
-      ? [{ group: '平台管理', items: [{ key: 'public-plugins', label: '公共插件', Icon: GlobeAltIcon }] }]
+      ? [
+          {
+            group: '平台管理',
+            items: [
+              { key: 'public-plugins', label: '公共插件', Icon: GlobeAltIcon },
+              { key: 'diagnostics', label: '系统诊断', Icon: CpuChipIcon },
+            ],
+          },
+        ]
       : []),
   ]
   return (
@@ -210,6 +224,7 @@ export function ShellSettingsOtherPane({
       {settingsTab === 'style' ? <ShellSettingsAppearance /> : null}
       {settingsTab === 'permissions' ? <ShellSettingsPermissions /> : null}
       {settingsTab === 'public-plugins' && isSuperAdmin ? <ShellSettingsPublicPlugins /> : null}
+      {settingsTab === 'diagnostics' && isSuperAdmin ? <ShellSettingsDiagnostics /> : null}
     </>
   )
 }
