@@ -526,7 +526,7 @@ function Shell(props: SlotProps) {
   })
   const closeLeftDrawer = useCallback(() => {
     setLeftDrawerOpen(false)
-  }, [])
+  }, [setLeftDrawerOpen])
   const persistSidebar = useCallback((width: number, collapsed: boolean) => {
     if (collapsed) {
       paintLiveLayoutRef.current({ sidebarCollapsed: true })
@@ -547,7 +547,7 @@ function Shell(props: SlotProps) {
     if (next >= SIDEBAR_LABEL_AT) lastWideSidebar.current = next
     setSidebarPersist(SIDEBAR_PERSIST.width, String(next))
     setSidebarPersist(SIDEBAR_PERSIST.collapsed, '0')
-  }, [])
+  }, [setSidebarCollapsed])
   const collapseSidebar = useCallback(() => {
     if (leftDrawerOpenRef.current) {
       setLeftDrawerOpen(false)
@@ -556,7 +556,7 @@ function Shell(props: SlotProps) {
     paintLiveLayoutRef.current({ sidebarCollapsed: true })
     setSidebarCollapsed(true)
     setSidebarPersist(SIDEBAR_PERSIST.collapsed, '1')
-  }, [])
+  }, [setLeftDrawerOpen, setSidebarCollapsed])
   const expandSidebar = useCallback(() => {
     if (!leftCanDockRef.current) {
       if (inspectorOverlayRef.current) {
@@ -568,7 +568,7 @@ function Shell(props: SlotProps) {
     }
     setLeftDrawerOpen(false)
     persistSidebar(Math.max(SIDEBAR_LABEL_AT, lastWideSidebar.current, sidebarWidthRef.current), false)
-  }, [persistSidebar])
+  }, [persistSidebar, setLeftDrawerOpen])
   const onSidebarWidthChange = useCallback(
     (width: number) => {
       endColumnResizeRef.current({ sidebar: width })
@@ -578,7 +578,7 @@ function Shell(props: SlotProps) {
   const openSettings = useCallback((tab?: string) => {
     if (tab) setSettingsTab(tab)
     setSettingsOpen(true)
-  }, [])
+  }, [setSettingsOpen, setSettingsTab])
   useEffect(() => {
     void hydrateWorkspaceProfile()
     const onLibrary = (event: Event) => {
@@ -662,7 +662,7 @@ function Shell(props: SlotProps) {
     paintLiveLayoutRef.current({ inspectorOpen: next })
     setInspectorOpen(next)
     setSidebarPersist(SIDEBAR_PERSIST.inspectorOpen, next ? '1' : '0')
-  }, [applyChatCollapsed])
+  }, [applyChatCollapsed, setLeftDrawerOpen])
   useLayoutEffect(() => {
     applyInspectorRef.current = applyInspector
   })
@@ -862,7 +862,7 @@ function Shell(props: SlotProps) {
       }
     }
     return paintedCols.current
-  }, [])
+  }, [setSidebarCollapsed])
   const flushColumnDrag = useCallback((patch?: { sidebar?: number; inspector?: number }) => {
     if (dragPaintRaf.current) {
       window.cancelAnimationFrame(dragPaintRaf.current)
@@ -887,7 +887,7 @@ function Shell(props: SlotProps) {
     shellRef.current?.classList.remove('is-resizing')
     setColumnResizing(false)
     emitAppEvent('biu:split-resize-end')
-  }, [flushColumnDrag, persistInspectorWidth, persistSidebar])
+  }, [flushColumnDrag, persistInspectorWidth, persistSidebar, setColumnResizing])
   useLayoutEffect(() => {
     endColumnResizeRef.current = endColumnResize
   })

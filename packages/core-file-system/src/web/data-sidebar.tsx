@@ -394,36 +394,41 @@ function ViewRecordPreview({
     }
   }, [crumbTick, key, open, path, seedKey, skipFetch, totalsVersion, view.id, view.query, view.sortField, view.sortDir, view.filters, view.groupBy])
 
-  async function loadMore() {
+  function loadMore() {
     const more = nextPreviewLimit(state.items.length, state.total)
     if (!more || state.loading) return
     setState((prev) => ({ ...prev, loading: true, error: '' }))
-    try {
-      const page = await fetchViewPreview(path, view, state.items.length, more)
-      const items = [...state.items, ...page.items]
-      const total = page.total
-      const schema = page.schema ?? state.schema
-      previewCache.set(key, { items, total, schema })
-      rememberPreviewTotal(key, total)
-      setState({ items, total, schema, loading: false, error: '' })
-    } catch (err) {
-      const errorText = String(err)
-      setState((prev) => ({ ...prev, loading: false, error: errorText }))
-    }
+    void fetchViewPreview(path, view, state.items.length, more).then(
+      (page) => {
+        const items = [...state.items, ...page.items]
+        const total = page.total
+        const schema = page.schema ?? state.schema
+        previewCache.set(key, { items, total, schema })
+        rememberPreviewTotal(key, total)
+        setState({ items, total, schema, loading: false, error: '' })
+      },
+      (err: unknown) => {
+        const errorText = String(err)
+        setState((prev) => ({ ...prev, loading: false, error: errorText }))
+      },
+    )
   }
 
-  async function saveEmoji(row: DbRecord, next: string) {
-    try {
-      const emoji = await writeRecordEmoji(path, row.id, next)
-      const items = state.items.map((item) => (item.id === row.id ? { ...item, emoji } : item))
-      previewCache.set(key, { items, total: state.total, schema: state.schema })
-      setState((prev) => ({ ...prev, items }))
-      setPickerId(null)
-      setPickerAnchor(null)
-      window.dispatchEvent(new Event(FSDB_CHANGE_EVENT))
-    } catch (err) {
-      setState((prev) => ({ ...prev, error: String(err) }))
-    }
+  function saveEmoji(row: DbRecord, next: string) {
+    void writeRecordEmoji(path, row.id, next).then(
+      (emoji) => {
+        const items = state.items.map((item) => (item.id === row.id ? { ...item, emoji } : item))
+        previewCache.set(key, { items, total: state.total, schema: state.schema })
+        setState((prev) => ({ ...prev, items }))
+        setPickerId(null)
+        setPickerAnchor(null)
+        window.dispatchEvent(new Event(FSDB_CHANGE_EVENT))
+      },
+      (err: unknown) => {
+        const errorText = String(err)
+        setState((prev) => ({ ...prev, error: errorText }))
+      },
+    )
   }
 
   const remaining = Math.max(0, state.total - state.items.length)
@@ -446,26 +451,29 @@ function ViewRecordPreview({
     persistStarredRecords(toggleStarredRecord(getStarredRecords(), path, row.id, { label, emoji }))
   }
 
-  async function createChild(row: DbRecord) {
+  function createChild(row: DbRecord) {
     if (!parentKey) return
-    try {
-      const data = await readJson<{ items?: Array<{ value?: DbRecord }> }>('/api/db/create', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ path, records: [{ [parentKey]: row.id }] }),
-      })
-      const created = data.items?.[0]?.value
-      const items = created ? [...state.items, created] : state.items
-      const total = state.total + (created ? 1 : 0)
-      previewCache.set(key, { items, total, schema: state.schema })
-      rememberPreviewTotal(key, total)
-      setState((prev) => ({ ...prev, items, total }))
-      setOpenKids((prev) => ({ ...prev, [row.id]: true }))
-      window.dispatchEvent(new Event(FSDB_CHANGE_EVENT))
-      if (created?.id) onOpenRecord?.(created.id, created)
-    } catch (err) {
-      setState((prev) => ({ ...prev, error: String(err) }))
-    }
+    void readJson<{ items?: Array<{ value?: DbRecord }> }>('/api/db/create', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path, records: [{ [parentKey]: row.id }] }),
+    }).then(
+      (data) => {
+        const created = data.items?.[0]?.value
+        const items = created ? [...state.items, created] : state.items
+        const total = state.total + (created ? 1 : 0)
+        previewCache.set(key, { items, total, schema: state.schema })
+        rememberPreviewTotal(key, total)
+        setState((prev) => ({ ...prev, items, total }))
+        setOpenKids((prev) => ({ ...prev, [row.id]: true }))
+        window.dispatchEvent(new Event(FSDB_CHANGE_EVENT))
+        if (created?.id) onOpenRecord?.(created.id, created)
+      },
+      (err: unknown) => {
+        const errorText = String(err)
+        setState((prev) => ({ ...prev, error: errorText }))
+      },
+    )
   }
 
   function recordFace(row: DbRecord) {
