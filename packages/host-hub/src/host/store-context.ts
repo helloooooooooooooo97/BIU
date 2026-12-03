@@ -41,6 +41,7 @@ export const STORE_BLOCKED_SERVICES = new Set<string>([
   'blob',
   'taskDispatch',
   'storage',
+  'observability',
 ])
 
 /** 禁止商店插件抢占或劫持的核心 HTTP 路由前缀。 */
@@ -62,6 +63,8 @@ export const STORE_RESERVED_ROUTE_PREFIXES = [
   '/api/channels',
   '/api/notices',
   '/api/share',
+  '/api/ops',
+  '/metrics',
   '/healthz',
   '/readyz',
 ] as const

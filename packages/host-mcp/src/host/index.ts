@@ -17,7 +17,7 @@ import {
   dataHome,
   dataPath,
 } from '@biu/host-plugin-loader/data-dir'
-import { getAccountPort } from '@biu/host-plugin-loader/ports'
+import { getAccountPort, getObservabilityPort, type ObservabilityPort } from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import { TenantStateMap } from '@biu/host-plugin-loader/tenant-state'
 import { mcpCollection } from './collection.ts'
@@ -209,6 +209,49 @@ export class McpService extends Service {
     }, 'mcp.dispose-all')
     ctx.inject(['database'], (inner) => {
       inner.database.register(mcpCollection(this))
+    })
+
+    let attachedObs: ObservabilityPort | undefined
+    let detachObs: (() => void) | undefined
+    const bindObs = (obs: ObservabilityPort | undefined) => {
+      if (!obs || obs === attachedObs) return
+      detachObs?.()
+      attachedObs = obs
+      const disposers = [
+        obs.registerGauge('mcp', () => ({
+          connections: this.countActiveConnections(this.allBuckets),
+        })),
+        obs.registerCacheStat('mcp.workspaceConfigs', () => ({
+          size: this.workspaceConfigs.size,
+          maxSize: this.workspaceConfigs.maxSize,
+        })),
+        obs.registerCacheStat('mcp.userEnabledCache', () => ({
+          size: this.userEnabledCache.size,
+          maxSize: this.userEnabledCache.maxSize,
+        })),
+      ]
+      detachObs = () => {
+        for (const dispose of disposers) dispose()
+      }
+    }
+    ctx.effect(() => {
+      bindObs(getObservabilityPort(ctx))
+      return () => {
+        detachObs?.()
+        detachObs = undefined
+        attachedObs = undefined
+      }
+    }, 'mcp.observability')
+    ctx.inject(['observability'], (obsCtx) => {
+      const obs = getObservabilityPort(obsCtx)
+      bindObs(obs)
+      return () => {
+        if (attachedObs === obs) {
+          detachObs?.()
+          detachObs = undefined
+          attachedObs = undefined
+        }
+      }
     })
   }
 
@@ -1056,42 +1099,52 @@ export class McpService extends Service {
   }
 
   async call(serverId: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) {
-    if (signal?.aborted) throw new Error('cancelled')
-    const state = this.require(serverId)
-    if (state.builtin) {
-      if (name !== 'mcp_echo') throw new Error(`unknown mcp tool: ${name}`)
-      return { text: String(args.text ?? '') }
-    }
-    if (!this.canReadServer(serverId)) {
-      throw new Error(`permission denied: mcp server is private (${serverId})`)
-    }
-    // 工具选择是硬约束：被排除的工具即使 Agent 猜到名字也调不动。
-    if (!toolAllowed(state.config.tools, name)) {
-      throw new Error(`mcp tool disabled by server config: ${serverId}/${name}`)
-    }
-    const sessionId = currentSessionId()
-    if (sessionId) {
-      const act = this.resolveServerAgentActivation(serverId, state.config, sessionId)
-      if (!act.active) {
-        throw new Error(`mcp server disabled for current agent (${act.sourceLabel}): ${serverId}`)
+    const obs = getObservabilityPort(this.ctx)
+    try {
+      if (signal?.aborted) throw new Error('cancelled')
+      const state = this.require(serverId)
+      if (state.builtin) {
+        if (name !== 'mcp_echo') throw new Error(`unknown mcp tool: ${name}`)
+        const result = { text: String(args.text ?? '') }
+        obs?.recordMcpCall({ error: false })
+        return result
       }
-      if (!state.connection && !incompleteReason(state.config)) {
+      if (!this.canReadServer(serverId)) {
+        throw new Error(`permission denied: mcp server is private (${serverId})`)
+      }
+      // 工具选择是硬约束：被排除的工具即使 Agent 猜到名字也调不动。
+      if (!toolAllowed(state.config.tools, name)) {
+        throw new Error(`mcp tool disabled by server config: ${serverId}/${name}`)
+      }
+      const sessionId = currentSessionId()
+      if (sessionId) {
+        const act = this.resolveServerAgentActivation(serverId, state.config, sessionId)
+        if (!act.active) {
+          throw new Error(`mcp server disabled for current agent (${act.sourceLabel}): ${serverId}`)
+        }
+        if (!state.connection && !incompleteReason(state.config)) {
+          await this.connect(serverId).catch(() => undefined)
+        }
+      } else if (!this.resolveEnabled(serverId, state.config)) {
+        throw new Error(`mcp server not connected (disabled for current account): ${serverId}`)
+      } else if (!state.connection && state.idleDisconnected && !incompleteReason(state.config)) {
         await this.connect(serverId).catch(() => undefined)
       }
-    } else if (!this.resolveEnabled(serverId, state.config)) {
-      throw new Error(`mcp server not connected (disabled for current account): ${serverId}`)
-    } else if (!state.connection && state.idleDisconnected && !incompleteReason(state.config)) {
-      await this.connect(serverId).catch(() => undefined)
-    }
-    if (signal?.aborted) throw new Error('cancelled')
-    if (!state.connection) throw new Error(`mcp server not connected: ${serverId} (${state.error || state.status})`)
-    state.lastUsedAt = Date.now()
-    state.inFlightCalls += 1
-    try {
-      return await state.connection.callTool(name, args, signal)
-    } finally {
-      state.inFlightCalls = Math.max(0, state.inFlightCalls - 1)
+      if (signal?.aborted) throw new Error('cancelled')
+      if (!state.connection) throw new Error(`mcp server not connected: ${serverId} (${state.error || state.status})`)
       state.lastUsedAt = Date.now()
+      state.inFlightCalls += 1
+      try {
+        const result = await state.connection.callTool(name, args, signal)
+        obs?.recordMcpCall({ error: false })
+        return result
+      } finally {
+        state.inFlightCalls = Math.max(0, state.inFlightCalls - 1)
+        state.lastUsedAt = Date.now()
+      }
+    } catch (error) {
+      obs?.recordMcpCall({ error: true })
+      throw error
     }
   }
 

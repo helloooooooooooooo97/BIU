@@ -1,0 +1,413 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, test } from 'vitest'
+import { Context, Service } from 'cordis'
+import type { WebSocket } from 'ws'
+import * as observabilityPlugin from '@biu/host-observability'
+import type { DiagnosticsSnapshot, ObservabilityPort } from '@biu/host-plugin-loader/ports'
+import { openAndMigrateBiu } from '@biu/host-plugin-loader/data-dir'
+import { getObservabilityPort } from '@biu/host-plugin-loader/ports'
+import * as llmPlugin from '@biu/host-llm'
+import * as toolsPlugin from '@biu/host-tools'
+import * as mcpPlugin from '@biu/host-mcp'
+import * as subprocessPlugin from '@biu/host-subprocess'
+import * as jobsPlugin from '@biu/host-subprocess/jobs'
+import * as webPlugin from '@biu/host-web'
+import { AccountService } from '@biu/host-account'
+import { DatabaseService } from '@biu/core-file-system/host'
+import { HttpService, apply as applyHttp } from './index.ts'
+
+const cleanupFns: Array<() => Promise<void> | void> = []
+
+afterEach(async () => {
+  while (cleanupFns.length > 0) {
+    const fn = cleanupFns.pop()!
+    await fn()
+  }
+})
+
+async function bootHttpWithObs(ctx: Context): Promise<{
+  port: number
+  http: HttpService
+  obs: ObservabilityPort
+}> {
+  const ready = new Promise<number>((resolve) => {
+    ctx.on('http/ready', ({ port }) => resolve(port))
+  })
+  await ctx.plugin(observabilityPlugin)
+  await ctx.plugin({ name: 'http', apply: applyHttp }, { port: 0, host: '127.0.0.1', sharePort: 0 })
+  const port = await ready
+  // Let Cordis inject callbacks flush
+  await new Promise((r) => setTimeout(r, 20))
+  const http = ctx.get('http' as never) as unknown as HttpService
+  const obs = getObservabilityPort(ctx)!
+  assert.ok(obs, 'observability port should be mounted')
+  return { port, http, obs }
+}
+
+test('E2E: HTTP + pooled SQLite + X-Trace-Id + /api/ops/diagnostics + /api/ops/traces/:id + /metrics', async () => {
+  const prevSlowSql = process.env.BIU_OBS_SLOW_SQL_MS
+  process.env.BIU_OBS_SLOW_SQL_MS = '0'
+  const dir = mkdtempSync(join(tmpdir(), 'biu-obs-e2e-'))
+  const dbPath = join(dir, 'biu.sqlite')
+  const ctx = new Context()
+  cleanupFns.push(async () => {
+    if (prevSlowSql === undefined) delete process.env.BIU_OBS_SLOW_SQL_MS
+    else process.env.BIU_OBS_SLOW_SQL_MS = prevSlowSql
+    await ctx.fiber.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const { port, http } = await bootHttpWithObs(ctx)
+  const db = openAndMigrateBiu(dbPath)
+  cleanupFns.push(() => db.close())
+  db.exec('CREATE TABLE IF NOT EXISTS obs_test_items (id TEXT PRIMARY KEY, label TEXT)')
+  db.prepare('INSERT OR REPLACE INTO obs_test_items (id, label) VALUES (?, ?)').run('101', 'alpha')
+  db.prepare('INSERT OR REPLACE INTO obs_test_items (id, label) VALUES (?, ?)').run('202', 'beta')
+
+  http.route(
+    'GET',
+    '/api/items/:id',
+    (route) => {
+      const row = db.prepare('SELECT id, label FROM obs_test_items WHERE id = ?').get(route.params.id)
+      // Return >1KB payload to exercise compression timing hook
+      route.send(200, { item: row ?? null, padding: 'x'.repeat(2048) })
+    },
+    { scope: 'public' },
+  )
+
+  http.route(
+    'GET',
+    '/api/slow-error',
+    (route) => {
+      db.prepare('SELECT id, label FROM obs_test_items WHERE id = ?').get('101')
+      route.send(500, { error: 'boom' })
+    },
+    { scope: 'public' },
+  )
+
+  const res1 = await fetch(`http://127.0.0.1:${port}/api/items/101`, {
+    headers: { 'accept-encoding': 'gzip', origin: 'http://localhost:5173' },
+  })
+  assert.equal(res1.status, 200)
+  const trace1 = res1.headers.get('x-trace-id')
+  assert.ok(trace1 && trace1.length >= 8, 'expected X-Trace-Id header')
+  assert.match(res1.headers.get('access-control-expose-headers') ?? '', /X-Trace-Id/i)
+
+  const res2 = await fetch(`http://127.0.0.1:${port}/api/items/202`, {
+    headers: { 'accept-encoding': 'gzip' },
+  })
+  assert.equal(res2.status, 200)
+  assert.ok(res2.headers.get('x-trace-id'))
+
+  const errRes = await fetch(`http://127.0.0.1:${port}/api/slow-error`)
+  assert.equal(errRes.status, 500)
+  const errTraceId = errRes.headers.get('x-trace-id')
+  assert.ok(errTraceId, '500 response must carry X-Trace-Id')
+
+  // Verify /api/ops/diagnostics
+  const diagRes = await fetch(`http://127.0.0.1:${port}/api/ops/diagnostics?window=15m`)
+  assert.equal(diagRes.status, 200)
+  const diag = (await diagRes.json()) as DiagnosticsSnapshot
+
+  // Route must be grouped by pattern, never raw pathname
+  const itemRoute = diag.http.routes.find((r) => r.method === 'GET' && r.pattern === '/api/items/:id')
+  assert.ok(itemRoute, 'expected /api/items/:id route entry')
+  assert.equal(itemRoute.count, 2)
+  assert.equal(
+    diag.http.routes.some((r) => r.pattern.includes('101') || r.pattern.includes('202')),
+    false,
+    'raw path params must never leak into route labels',
+  )
+  assert.ok(diag.http.error5xx >= 1)
+
+  // SQL metrics and normalized fingerprint captured via pooled SQLite hook
+  assert.ok(diag.sqlite.totalQueries >= 3, `expected >= 3 sqlite queries, got ${diag.sqlite.totalQueries}`)
+  assert.ok(
+    diag.sqlite.topSlowSql.some((q) => q.fingerprint.toLowerCase().includes('obs_test_items')),
+    'expected normalized obs_test_items query fingerprint',
+  )
+
+  // HTTP & WS caches registered
+  const cacheNames = new Set(diag.caches.map((c) => c.name))
+  assert.ok(cacheNames.has('http.canAccessPluginCache'))
+  assert.ok(cacheNames.has('http.staticCompressCache'))
+  assert.ok(cacheNames.has('ws.sessionReadCache'))
+
+  // Verify /api/ops/traces/:traceId for the 500 trace
+  const traceRes = await fetch(`http://127.0.0.1:${port}/api/ops/traces/${errTraceId}`)
+  assert.equal(traceRes.status, 200)
+  const tracePayload = (await traceRes.json()) as {
+    trace: { traceId: string; pattern: string; status: number; sqlCount: number; topSql: Array<{ fingerprint: string }> }
+  }
+  assert.equal(tracePayload.trace.traceId, errTraceId)
+  assert.equal(tracePayload.trace.pattern, '/api/slow-error')
+  assert.equal(tracePayload.trace.status, 500)
+  assert.ok(tracePayload.trace.sqlCount >= 1)
+  assert.ok(tracePayload.trace.topSql.length >= 1)
+
+  // Verify /metrics Prometheus exposition format
+  const metricsRes = await fetch(`http://127.0.0.1:${port}/metrics`)
+  assert.equal(metricsRes.status, 200)
+  assert.match(metricsRes.headers.get('content-type') ?? '', /text\/plain/)
+  const promText = await metricsRes.text()
+  assert.match(promText, /biu_http_requests_total\{[^}]*route="\/api\/items\/:id"/)
+  assert.match(promText, /biu_sqlite_queries_total/)
+  assert.match(promText, /biu_ws_connections/)
+  assert.match(promText, /biu_cache_entries\{cache="http\.canAccessPluginCache"\}/)
+})
+
+test('E2E: /api/ops/* bypasses workspace checks for SuperAdmin without active workspace under RBAC', async () => {
+  const prevProfile = process.env.BIU_PROFILE
+  process.env.BIU_PROFILE = 'cloud-api'
+  const ctx = new Context()
+  cleanupFns.push(async () => {
+    if (prevProfile === undefined) delete process.env.BIU_PROFILE
+    else process.env.BIU_PROFILE = prevProfile
+    await ctx.fiber.dispose()
+  })
+
+  class FakeAccountService extends Service {
+    store = {
+      accountByToken: (token: string) => {
+        if (token === 'admin-tok') return { id: 'admin-1' }
+        if (token === 'user-tok') return { id: 'user-1' }
+        return null
+      },
+      isSuperAdmin: (id: string) => id === 'admin-1',
+      activeWorkspaceId: () => '',
+      isMember: () => false,
+    }
+    constructor(c: Context) {
+      super(c, 'account')
+    }
+  }
+  new FakeAccountService(ctx)
+
+  const { port } = await bootHttpWithObs(ctx)
+
+  // Unauthenticated -> 401
+  const unauth = await fetch(`http://127.0.0.1:${port}/api/ops/diagnostics`)
+  assert.equal(unauth.status, 401)
+
+  // Non-admin -> 403
+  const nonAdmin = await fetch(`http://127.0.0.1:${port}/api/ops/diagnostics`, {
+    headers: { authorization: 'Bearer user-tok' },
+  })
+  assert.equal(nonAdmin.status, 403)
+
+  // SuperAdmin with NO active workspace -> 200 (must NOT fail with 400 需要空间)
+  const adminNoWs = await fetch(`http://127.0.0.1:${port}/api/ops/diagnostics`, {
+    headers: { authorization: 'Bearer admin-tok' },
+  })
+  assert.equal(adminNoWs.status, 200)
+
+  // SuperAdmin sending a non-member X-Biu-Workspace-Id -> 200 (must NOT fail with 403 不在这个空间)
+  const adminForeignWs = await fetch(`http://127.0.0.1:${port}/api/ops/diagnostics`, {
+    headers: { authorization: 'Bearer admin-tok', 'x-biu-workspace-id': 'ws-other' },
+  })
+  assert.equal(adminForeignWs.status, 200)
+})
+
+test('E2E: WS gauge, broadcast/drop/kick counters, and sweep duration are recorded', async () => {
+  const ctx = new Context()
+  cleanupFns.push(() => ctx.fiber.dispose())
+  const { http, obs } = await bootHttpWithObs(ctx)
+
+  const sentPayloads: string[] = []
+  let terminated = 0
+  const makeFakeSocket = (bufferedAmount: number): WebSocket =>
+    ({
+      OPEN: 1,
+      readyState: 1,
+      bufferedAmount,
+      send: (data: string, cb?: (err?: Error) => void) => {
+        sentPayloads.push(data)
+        cb?.()
+      },
+      ping: (_d?: unknown, _m?: unknown, cb?: (err?: Error) => void) => {
+        cb?.()
+      },
+      terminate: () => {
+        terminated += 1
+      },
+      close: () => {},
+    }) as unknown as WebSocket
+
+  const normalSock = makeFakeSocket(128)
+  const slowDropSock = makeFakeSocket(2 * 1024 * 1024) // > 1MB drop threshold
+  const slowKillSock = makeFakeSocket(9 * 1024 * 1024) // > 8MB kick threshold
+
+  const internals = http as unknown as {
+    registerSocket: (s: WebSocket, m: { accountId: string; workspaceId: string; token: string }) => void
+    sweepSockets: (now?: number) => void
+  }
+  internals.registerSocket(normalSock, { accountId: 'a1', workspaceId: 'ws-1', token: 't1' })
+  internals.registerSocket(slowDropSock, { accountId: 'a2', workspaceId: 'ws-1', token: 't2' })
+  internals.registerSocket(slowKillSock, { accountId: 'a3', workspaceId: 'ws-1', token: 't3' })
+
+  const before = obs.getDiagnostics('15m')
+  assert.equal(before.ws.connections, 3)
+  assert.equal(before.ws.maxBufferedBytes, 9 * 1024 * 1024)
+
+  // Droppable stream event ('clock' is global & droppable): 1 sent, 1 dropped, 1 kicked
+  http.broadcast('clock', { tick: 1 }, 'ws-1')
+  internals.sweepSockets()
+
+  const after = obs.getDiagnostics('15m')
+  assert.equal(after.ws.broadcastFrames, 1)
+  assert.equal(after.ws.droppedFrames, 1)
+  assert.equal(after.ws.kickedSlowClients, 1)
+  assert.equal(terminated, 1)
+  assert.ok(after.ws.lastSweepMs >= 0)
+  assert.equal(sentPayloads.length, 1)
+})
+
+test('E2E: LLM, Subprocess, Jobs, Web, MCP hooks + late attach and dispose cleanup', async () => {
+  const ctx = new Context()
+  cleanupFns.push(() => ctx.fiber.dispose())
+
+  // Mount services BEFORE ObservabilityService to verify late-attach works!
+  class FakeSandbox extends Service {
+    constructor(c: Context) {
+      super(c, 'sandbox')
+    }
+    wrap<T>(req: T): T {
+      return req
+    }
+  }
+  class FakeSystemPrompt extends Service {
+    constructor(c: Context) {
+      super(c, 'systemPrompt')
+    }
+    register() {
+      return () => {}
+    }
+  }
+  new FakeSandbox(ctx)
+  new FakeSystemPrompt(ctx)
+  await ctx.plugin(toolsPlugin)
+  await ctx.plugin(llmPlugin)
+  await ctx.plugin(subprocessPlugin)
+  await ctx.plugin(jobsPlugin)
+  await ctx.plugin(mcpPlugin)
+  await ctx.plugin(webPlugin)
+
+  // Now late-attach observability
+  const obsFiber = ctx.plugin(observabilityPlugin)
+  await obsFiber
+  await new Promise((r) => setTimeout(r, 20))
+  const obs = getObservabilityPort(ctx)!
+  assert.ok(obs)
+
+  // 1. MCP calls (success + error)
+  const mcp = ctx.get('mcp' as never) as unknown as {
+    call: (serverId: string, name: string, args: Record<string, unknown>) => Promise<unknown>
+  }
+  const echoRes = await mcp.call('echo', 'mcp_echo', { text: 'hi' })
+  assert.deepEqual(echoRes, { text: 'hi' })
+  await assert.rejects(() => mcp.call('echo', 'nonexistent_tool', {}))
+
+  // 2. LLM metric recording (TTFT + success + error) via stubbed fetch
+  const origFetch = globalThis.fetch
+  cleanupFns.push(() => {
+    globalThis.fetch = origFetch
+  })
+  globalThis.fetch = (async () => {
+    const encoder = new TextEncoder()
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"hello"}}]}\n\n'))
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+        controller.close()
+      },
+    })
+    return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }) as typeof fetch
+
+  const llm = ctx.get('llm' as never) as unknown as {
+    forConfig: (c: { provider: 'openai'; apiKey: string; model: string }) => {
+      chat: (m: Array<{ role: string; content: string }>) => Promise<{ content: string | null }>
+    }
+  }
+  const client = llm.forConfig({ provider: 'openai', apiKey: 'test-key', model: 'gpt-4o-mini' })
+  const reply = await client.chat([{ role: 'user', content: 'ping' }])
+  assert.equal(reply.content, 'hello')
+
+  // Simulate LLM timeout error
+  globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
+    return await new Promise<Response>((_res, rej) => {
+      init?.signal?.addEventListener('abort', () => rej(new Error('aborted')))
+    })
+  }) as typeof fetch
+  await assert.rejects(() =>
+    (client.chat as (m: unknown, t?: unknown, s?: unknown, o?: unknown) => Promise<unknown>)(
+      [{ role: 'user', content: 'slow' }],
+      [],
+      undefined,
+      { firstByteTimeoutMs: 15 },
+    ),
+  )
+
+  // 3. Subprocess queue wait + Jobs gauge
+  const prevLimit = process.env.BIU_SANDBOX_MAX_CONCURRENCY
+  process.env.BIU_SANDBOX_MAX_CONCURRENCY = '1'
+  cleanupFns.push(() => {
+    if (prevLimit === undefined) delete process.env.BIU_SANDBOX_MAX_CONCURRENCY
+    else process.env.BIU_SANDBOX_MAX_CONCURRENCY = prevLimit
+  })
+  const subprocess = ctx.get('subprocess' as never) as unknown as {
+    run: (req: { argv: string[] }) => Promise<{ code: number | null }>
+  }
+  const [r1, r2] = await Promise.all([
+    subprocess.run({ argv: [process.execPath, '-e', 'setTimeout(() => {}, 30)'] }),
+    subprocess.run({ argv: [process.execPath, '-e', 'process.exit(0)'] }),
+  ])
+  assert.equal(r1.code, 0)
+  assert.equal(r2.code, 0)
+
+  // 4. Web timeout recording via fetch throwing TimeoutError (real WebService -> httpFetchProvider -> loadRaw)
+  globalThis.fetch = (async () => {
+    throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+  }) as typeof fetch
+  const web = ctx.get('web' as never) as unknown as { fetch: (req: { url: string }) => Promise<unknown> }
+  await assert.rejects(() => web.fetch({ url: 'https://example.com/slow' }))
+
+  // 5. AccountService + DatabaseService cache stat registrations + dispose cleanup
+  const dir = mkdtempSync(join(tmpdir(), 'biu-obs-caches-'))
+  cleanupFns.push(() => rmSync(dir, { recursive: true, force: true }))
+  const acctFiber = ctx.plugin((inner) => {
+    new AccountService(inner, { sqlitePath: join(dir, 'biu.sqlite') })
+  })
+  const dbFiber = ctx.plugin((inner) => {
+    new DatabaseService(inner)
+  })
+  await acctFiber
+  await dbFiber
+  await new Promise((r) => setTimeout(r, 20))
+
+  const diag = obs.getDiagnostics('15m')
+  assert.equal(diag.agentAndRuntime.mcp.calls, 2)
+  assert.equal(diag.agentAndRuntime.mcp.errors, 1)
+  assert.equal(diag.agentAndRuntime.llm.requests, 2)
+  assert.equal(diag.agentAndRuntime.llm.timeouts, 1)
+  assert.equal(diag.agentAndRuntime.llm.errors, 1)
+  assert.ok(diag.agentAndRuntime.llm.ttftP50Ms >= 0)
+  assert.equal(diag.agentAndRuntime.subprocess.limit, 1)
+  assert.ok(diag.agentAndRuntime.subprocess.queueWaitP95Ms > 0)
+  assert.equal(diag.agentAndRuntime.webCurl.timeouts, 1)
+
+  const cacheNames = new Set(diag.caches.map((c) => c.name))
+  assert.ok(cacheNames.has('account.tokenAuthCache'), 'expected account.tokenAuthCache registered')
+  assert.ok(cacheNames.has('fsdb.visibleCache'), 'expected fsdb.visibleCache registered')
+
+  // Disposing services must cleanly unregister their cache stats without leaking
+  await acctFiber.dispose()
+  await dbFiber.dispose()
+  const afterDispose = obs.getDiagnostics('15m')
+  const afterNames = new Set(afterDispose.caches.map((c) => c.name))
+  assert.equal(afterNames.has('account.tokenAuthCache'), false, 'account.tokenAuthCache must unregister on dispose')
+  assert.equal(afterNames.has('fsdb.visibleCache'), false, 'fsdb.visibleCache must unregister on dispose')
+})

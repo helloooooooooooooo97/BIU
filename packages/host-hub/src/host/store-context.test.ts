@@ -125,8 +125,10 @@ test('store plugin declaring forbidden kernel services in inject is rejected bef
   for (const injectSpec of [
     ['account'],
     ['http', 'fs'],
+    ['observability'],
     { required: ['shell'] },
     { optional: ['subprocess'] },
+    { optional: ['observability'] },
     { llm: true },
   ]) {
     let executed = false
@@ -165,14 +167,19 @@ test('restricted store context blocks runtime service access, root/parent escape
       apply(inner: Context) {
         const attempts: Array<[string, () => unknown]> = [
           ['direct property', () => (inner as unknown as Record<string, unknown>).account],
+          ['direct observability', () => (inner as unknown as Record<string, unknown>).observability],
           ['ctx.get(account)', () => inner.get('account')],
+          ['ctx.get(observability)', () => inner.get('observability' as never)],
           ['ctx.get(fs)', () => inner.get('fs')],
           ['ctx.root.account', () => (inner.root as unknown as Record<string, unknown>).account],
           ['ctx.root.get(account)', () => inner.root.get('account')],
+          ['ctx.root.get(observability)', () => inner.root.get('observability' as never)],
           ['ctx.parent.get(account)', () => (inner as unknown as { parent: Context }).parent.get('account')],
           ['ctx.inject(account)', () => inner.inject(['account' as never], () => {})],
+          ['ctx.inject(observability)', () => inner.inject(['observability' as never], () => {})],
           ['nested ctx.plugin(account)', () => (inner.plugin as (p: unknown) => unknown)({ inject: ['account'], apply() {} })],
           ['ctx.provide(account)', () => (inner as unknown as { provide: (k: string, v: unknown) => void }).provide('account', {})],
+          ['ctx.provide(observability)', () => (inner as unknown as { provide: (k: string, v: unknown) => void }).provide('observability', {})],
           ['ctx.provide(http)', () => (inner as unknown as { provide: (k: string, v: unknown) => void }).provide('http', {})],
           ['ctx.emit(tenant/revoked)', () => inner.emit('tenant/revoked', { accountId: 'a1' })],
           ['ctx.emit(workspace/deleted)', () => inner.emit('workspace/deleted', { workspaceId: 'w1' })],
@@ -193,7 +200,7 @@ test('restricted store context blocks runtime service access, root/parent escape
   const fiber = ctx.plugin(wrapped)
   await fiber
 
-  assert.equal(errors.length, 12)
+  assert.equal(errors.length, 17)
   for (const { label, error } of errors) {
     assert.ok(
       error instanceof StoreCapabilityError,
@@ -219,6 +226,11 @@ test('restricted http proxy blocks kernel route prefixes, kernel ws paths, and a
           ['GET /api/plugin-store/marketplace', () => inner.http.route('GET', '/api/plugin-store/marketplace', () => {})],
           ['GET /api/agents/1', () => inner.http.route('GET', '/api/agents/1', () => {})],
           ['GET /api/snapshot', () => inner.http.route('GET', '/api/snapshot', () => {})],
+          ['GET /metrics', () => inner.http.route('GET', '/metrics', () => {})],
+          ['GET /metrics/custom', () => inner.http.route('GET', '/metrics/custom', () => {})],
+          ['GET /api/ops', () => inner.http.route('GET', '/api/ops', () => {})],
+          ['GET /api/ops/diagnostics', () => inner.http.route('GET', '/api/ops/diagnostics', () => {})],
+          ['POST /api/ops/reset', () => inner.http.route('POST', '/api/ops/reset', () => {})],
           ['GET /healthz', () => inner.http.route('GET', '/healthz', () => {})],
           ['GET /', () => inner.http.route('GET', '/', () => {})],
           ['WS /ws', () => inner.http.ws('/ws', () => {})],

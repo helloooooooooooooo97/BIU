@@ -3,7 +3,7 @@ import type { Context } from 'cordis'
 import { HUB_CHANGE, type Method, type RouteContext, type RouteHandler, type RouteOptions, type RouteScope } from '@biu/types/http'
 import { currentPluginId, runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
-import { getAccountPort, getBlobPort } from '@biu/host-plugin-loader/ports'
+import { getAccountPort, getBlobPort, getObservabilityPort } from '@biu/host-plugin-loader/ports'
 import { isShareApiPath, isSharePublicPath } from './share-gate.ts'
 import { isAssetTicketEligiblePath, verifyAssetTicket } from './asset-ticket.ts'
 import { resolveCorsOrigin } from './ws-ticket.ts'
@@ -153,7 +153,7 @@ export function buildCorsHeaders(origin: string | undefined): Record<string, str
     'Access-Control-Allow-Headers':
       'Content-Type, Content-Encoding, Authorization, X-Biu-Workspace-Id, X-Biu-Resource-Path, X-Share-Password, If-Match, If-None-Match, Range, mcp-session-id, mcp-protocol-version, Last-Event-ID',
     'Access-Control-Expose-Headers':
-      'ETag, Content-Disposition, Last-Modified, Accept-Ranges, Content-Range, mcp-session-id, mcp-protocol-version',
+      'ETag, Content-Disposition, Last-Modified, Accept-Ranges, Content-Range, X-Trace-Id, mcp-session-id, mcp-protocol-version',
     'Access-Control-Max-Age': '86400',
   }
 }
@@ -210,10 +210,18 @@ function isAccountControlRoute(pathname: string) {
   )
 }
 
+function isOpsRoute(pathname: string) {
+  return pathname === '/api/ops' || pathname.startsWith('/api/ops/')
+}
+
 export class HttpRouter {
   private routes: Route[] = []
   private pluginAccessCache = new Map<string, { allowed: boolean; expiresAt: number }>()
   private lastPluginAccessStore: object | null = null
+
+  getPluginAccessCacheStats(): { size: number; maxSize: number } {
+    return { size: this.pluginAccessCache.size, maxSize: PLUGIN_ACCESS_CACHE_MAX_ENTRIES }
+  }
 
   invalidatePluginAccessCache(predicate?: (meta: { accountId?: string; workspaceId?: string }) => boolean) {
     if (!predicate) {
@@ -358,165 +366,222 @@ export class HttpRouter {
     match: Route,
     corsHeaders: Record<string, string>,
   ) {
-    const result = url.pathname.match(match.regexp)
-    const params: Record<string, string> = {}
-    match.keys.forEach((key, i) => {
-      params[key] = decodeURIComponent(result?.[i + 1] ?? '')
-    })
-    let rawBody: Promise<Buffer> | null = null
-    const maxBytes = maxBodyBytesForPath(url.pathname)
-    const body = () => {
-      if (!rawBody) rawBody = readBody(req, maxBytes)
-      return rawBody
-    }
-    let pendingSend: Promise<void> | null = null
-    const context: RouteContext = {
-      req,
-      res,
-      params,
-      query: url.searchParams,
-      json: async <T = unknown>() => parseJson(await body()) as T,
-      bytes: () => body(),
-      send: (status, payload) => {
-        if (status === 304) {
-          sendNotModified(req, res)
+    const obs = getObservabilityPort(ctx)
+    const runMatched = async () => {
+      const traceId = obs?.currentTrace()?.traceId
+      if (traceId && !res.headersSent) {
+        res.setHeader('X-Trace-Id', traceId)
+      }
+      const result = url.pathname.match(match.regexp)
+      const params: Record<string, string> = {}
+      match.keys.forEach((key, i) => {
+        params[key] = decodeURIComponent(result?.[i + 1] ?? '')
+      })
+      let rawBody: Promise<Buffer> | null = null
+      const maxBytes = maxBodyBytesForPath(url.pathname)
+      const body = () => {
+        if (!rawBody) rawBody = readBody(req, maxBytes)
+        return rawBody
+      }
+      let pendingSend: Promise<void> | null = null
+      let sentStatus = 0
+      const context: RouteContext = {
+        req,
+        res,
+        params,
+        query: url.searchParams,
+        json: async <T = unknown>() => parseJson(await body()) as T,
+        bytes: () => body(),
+        send: (status, payload) => {
+          if (status === 304) {
+            sentStatus = 304
+            sendNotModified(req, res)
+            return
+          }
+          const existingEtag = res.getHeader('etag')
+          if (
+            method === 'GET' &&
+            status === 200 &&
+            existingEtag &&
+            matchesIfNoneMatch(req.headers['if-none-match'], String(existingEtag))
+          ) {
+            sentStatus = 304
+            sendNotModified(req, res)
+            return
+          }
+          sentStatus = status
+          let jsonText: string
+          try {
+            jsonText = JSON.stringify(payload) ?? 'null'
+          } catch (error) {
+            jsonText = JSON.stringify({ error: String(error) })
+          }
+          const rawBuf = Buffer.from(jsonText, 'utf8')
+          const contentType = 'application/json; charset=utf-8'
+          const writeNow = (outBuf: Buffer, encoding: string | null) => {
+            if (res.writableEnded || res.destroyed) return
+            const headers: Record<string, string> = {
+              'content-type': contentType,
+              ...corsHeaders,
+              'content-length': String(outBuf.length),
+            }
+            const mergedVary = mergeVaryHeader(
+              res.getHeader('vary'),
+              headers.Vary,
+              encoding ? 'Accept-Encoding' : undefined,
+            )
+            if (encoding) {
+              headers['content-encoding'] = encoding
+            }
+            if (mergedVary) {
+              headers.Vary = mergedVary
+            } else {
+              delete headers.Vary
+            }
+            res.writeHead(status, headers)
+            res.end(outBuf)
+          }
+          if (rawBuf.length < COMPRESS_MIN_BYTES || !req.headers['accept-encoding']) {
+            writeNow(rawBuf, null)
+            return
+          }
+          const compressStarted = obs ? performance.now() : 0
+          pendingSend = encodeHttpPayloadAsync(rawBuf, contentType, req.headers['accept-encoding'])
+            .then(({ body: outBuf, encoding }) => {
+              if (obs) obs.recordCompressMs(performance.now() - compressStarted)
+              writeNow(outBuf, encoding)
+            })
+            .catch(() => {
+              if (obs) obs.recordCompressMs(performance.now() - compressStarted)
+              writeNow(rawBuf, null)
+            })
+        },
+      }
+
+      const started = Date.now()
+      const startedPerf = obs ? performance.now() : 0
+      let effectiveWorkspace = ''
+      let authRecorded = false
+      const recordAuthOnce = () => {
+        if (obs && !authRecorded) {
+          authRecorded = true
+          obs.recordAuthMs(performance.now() - startedPerf)
+        }
+      }
+      try {
+        const { accountToken, legacyToken, token } = extractRequestTokens(req)
+        let accountId = ''
+        let ticketWorkspace = ''
+        const accountStore = getAccountPort(ctx)?.store
+        if (token) {
+          try {
+            accountId = accountStore?.accountByToken?.(token)?.id ?? ''
+          } catch {
+            accountId = ''
+          }
+        }
+        if (!accountId && isAssetTicketEligiblePath(method, url.pathname)) {
+          const blob = getBlobPort(ctx)
+          const verified = blob ? blob.verifyAssetTicket(url.searchParams) : verifyAssetTicket(url.searchParams)
+          if (verified) {
+            accountId = verified.accountId
+            ticketWorkspace = verified.workspaceId
+          }
+        }
+        if (accountId && legacyToken && !accountToken) {
+          res.setHeader('set-cookie', [
+            `biu_account=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict`,
+            'biu_legacy_account=; Path=/; SameSite=Strict; Max-Age=0',
+          ])
+        }
+        const hasAccountSystem = Boolean(accountStore?.accountByToken)
+        const publicApi = isPublicApiRoute(match, method, url.pathname)
+        const hostScopedRoute = match.scope === 'host' || isAccountControlRoute(url.pathname) || isOpsRoute(url.pathname)
+        if (hasAccountSystem && url.pathname.startsWith('/api/') && !publicApi && !accountId) {
+          recordAuthOnce()
+          context.send(401, { error: '需要登录' })
+          if (pendingSend) await pendingSend
           return
         }
-        const existingEtag = res.getHeader('etag')
+        const headerWorkspace = ticketWorkspace || String(req.headers['x-biu-workspace-id'] ?? '').trim()
+        const requestedWorkspace = await runWithAccount(accountId, async () => {
+          if (headerWorkspace) return headerWorkspace
+          if (!accountId) return ''
+          return String(accountStore?.activeWorkspaceId?.() ?? '').trim()
+        })
         if (
-          method === 'GET' &&
-          status === 200 &&
-          existingEtag &&
-          matchesIfNoneMatch(req.headers['if-none-match'], String(existingEtag))
+          hasAccountSystem &&
+          accountId &&
+          url.pathname.startsWith('/api/') &&
+          !publicApi &&
+          !hostScopedRoute &&
+          !requestedWorkspace
         ) {
-          sendNotModified(req, res)
+          recordAuthOnce()
+          context.send(400, { error: '需要空间' })
+          if (pendingSend) await pendingSend
           return
         }
-        let jsonText: string
-        try {
-          jsonText = JSON.stringify(payload) ?? 'null'
-        } catch (error) {
-          jsonText = JSON.stringify({ error: String(error) })
-        }
-        const rawBuf = Buffer.from(jsonText, 'utf8')
-        const contentType = 'application/json; charset=utf-8'
-        const writeNow = (outBuf: Buffer, encoding: string | null) => {
-          if (res.writableEnded || res.destroyed) return
-          const headers: Record<string, string> = {
-            'content-type': contentType,
-            ...corsHeaders,
-            'content-length': String(outBuf.length),
+        if (accountId && token) ctx.emit('account/request', { accountId, token })
+        effectiveWorkspace = requestedWorkspace
+        if (
+          accountId &&
+          effectiveWorkspace &&
+          accountStore?.isMember &&
+          !accountStore.isMember(accountId, effectiveWorkspace)
+        ) {
+          if (!hostScopedRoute) {
+            recordAuthOnce()
+            context.send(403, { error: '不在这个空间' })
+            if (pendingSend) await pendingSend
+            return
           }
-          const mergedVary = mergeVaryHeader(
-            res.getHeader('vary'),
-            headers.Vary,
-            encoding ? 'Accept-Encoding' : undefined,
-          )
-          if (encoding) {
-            headers['content-encoding'] = encoding
-          }
-          if (mergedVary) {
-            headers.Vary = mergedVary
-          } else {
-            delete headers.Vary
-          }
-          res.writeHead(status, headers)
-          res.end(outBuf)
+          effectiveWorkspace = ''
         }
-        if (rawBuf.length < COMPRESS_MIN_BYTES || !req.headers['accept-encoding']) {
-          writeNow(rawBuf, null)
-          return
+        if (getRuntimePolicy().authzMode === 'rbac' && match.pluginId && match.scope !== 'public') {
+          const allowed = this.checkPluginAccess(accountStore, accountId, effectiveWorkspace, match.pluginId)
+          if (!allowed) {
+            recordAuthOnce()
+            context.send(404, { error: 'not found' })
+            if (pendingSend) await pendingSend
+            return
+          }
         }
-        pendingSend = encodeHttpPayloadAsync(rawBuf, contentType, req.headers['accept-encoding'])
-          .then(({ body: outBuf, encoding }) => writeNow(outBuf, encoding))
-          .catch(() => writeNow(rawBuf, null))
-      },
+        if (effectiveWorkspace) obs?.setTraceWorkspace(effectiveWorkspace)
+        recordAuthOnce()
+        await runWithAccount(accountId, () => runWithRequestWorkspace(effectiveWorkspace, () => match.handler(context)))
+        if (pendingSend) await pendingSend
+      } catch (error) {
+        recordAuthOnce()
+        if (error instanceof PayloadTooLargeError) {
+          if (!pendingSend && !res.headersSent) context.send(413, { error: error.message, maxBytes: error.maxBytes })
+        } else {
+          ctx.logger('http').error(error)
+          if (!pendingSend && !res.headersSent) context.send(500, { error: String(error) })
+        }
+        if (pendingSend) await pendingSend
+      } finally {
+        if (obs) {
+          const finalStatus = sentStatus || res.statusCode || 200
+          obs.recordHttpFinish({
+            method,
+            pattern: match.pattern,
+            status: finalStatus,
+            totalMs: performance.now() - startedPerf,
+            ...(effectiveWorkspace ? { workspaceId: effectiveWorkspace } : {}),
+          })
+        }
+      }
+      const ms = Date.now() - started
+      if (ms >= 8 || url.pathname.startsWith('/api/db')) {
+        ctx.logger('http').info(`${method} ${url.pathname}${url.search} ${ms}ms`)
+      }
     }
 
-    const started = Date.now()
-    try {
-      const { accountToken, legacyToken, token } = extractRequestTokens(req)
-      let accountId = ''
-      let ticketWorkspace = ''
-      const accountStore = getAccountPort(ctx)?.store
-      if (token) {
-        try {
-          accountId = accountStore?.accountByToken?.(token)?.id ?? ''
-        } catch {
-          accountId = ''
-        }
-      }
-      if (!accountId && isAssetTicketEligiblePath(method, url.pathname)) {
-        const blob = getBlobPort(ctx)
-        const verified = blob ? blob.verifyAssetTicket(url.searchParams) : verifyAssetTicket(url.searchParams)
-        if (verified) {
-          accountId = verified.accountId
-          ticketWorkspace = verified.workspaceId
-        }
-      }
-      if (accountId && legacyToken && !accountToken) {
-        res.setHeader('set-cookie', [
-          `biu_account=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict`,
-          'biu_legacy_account=; Path=/; SameSite=Strict; Max-Age=0',
-        ])
-      }
-      const hasAccountSystem = Boolean(accountStore?.accountByToken)
-      const publicApi = isPublicApiRoute(match, method, url.pathname)
-      if (hasAccountSystem && url.pathname.startsWith('/api/') && !publicApi && !accountId) {
-        context.send(401, { error: '需要登录' })
-        return
-      }
-      const headerWorkspace = ticketWorkspace || String(req.headers['x-biu-workspace-id'] ?? '').trim()
-      const requestedWorkspace = await runWithAccount(accountId, async () => {
-        if (headerWorkspace) return headerWorkspace
-        if (!accountId) return ''
-        return String(accountStore?.activeWorkspaceId?.() ?? '').trim()
-      })
-      if (
-        hasAccountSystem &&
-        accountId &&
-        url.pathname.startsWith('/api/') &&
-        !publicApi &&
-        !requestedWorkspace
-      ) {
-        context.send(400, { error: '需要空间' })
-        return
-      }
-      if (accountId && token) ctx.emit('account/request', { accountId, token })
-      let effectiveWorkspace = requestedWorkspace
-      if (
-        accountId &&
-        effectiveWorkspace &&
-        accountStore?.isMember &&
-        !accountStore.isMember(accountId, effectiveWorkspace)
-      ) {
-        if (!isAccountControlRoute(url.pathname)) {
-          context.send(403, { error: '不在这个空间' })
-          return
-        }
-        effectiveWorkspace = ''
-      }
-      if (getRuntimePolicy().authzMode === 'rbac' && match.pluginId && match.scope !== 'public') {
-        const allowed = this.checkPluginAccess(accountStore, accountId, effectiveWorkspace, match.pluginId)
-        if (!allowed) {
-          context.send(404, { error: 'not found' })
-          return
-        }
-      }
-      await runWithAccount(accountId, () => runWithRequestWorkspace(effectiveWorkspace, () => match.handler(context)))
-      if (pendingSend) await pendingSend
-    } catch (error) {
-      if (error instanceof PayloadTooLargeError) {
-        if (!pendingSend && !res.headersSent) context.send(413, { error: error.message, maxBytes: error.maxBytes })
-      } else {
-        ctx.logger('http').error(error)
-        if (!pendingSend && !res.headersSent) context.send(500, { error: String(error) })
-      }
-      if (pendingSend) await pendingSend
-    }
-    const ms = Date.now() - started
-    if (ms >= 8 || url.pathname.startsWith('/api/db')) {
-      ctx.logger('http').info(`${method} ${url.pathname}${url.search} ${ms}ms`)
+    if (obs) {
+      await obs.runWithTrace({ method, pattern: match.pattern }, runMatched)
+    } else {
+      await runMatched()
     }
   }
 }

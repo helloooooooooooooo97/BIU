@@ -6,7 +6,16 @@ import {
   readEditorContent,
   ASSET_GC_INTERVAL_MS,
 } from '@biu/host-plugin-loader/data-dir'
-import { getAccountPort, getAgentsPort, getBlobPort, getHttpPort, getRealtimePort, getSessionsPort } from '@biu/host-plugin-loader/ports'
+import {
+  getAccountPort,
+  getAgentsPort,
+  getBlobPort,
+  getHttpPort,
+  getObservabilityPort,
+  getRealtimePort,
+  getSessionsPort,
+  type ObservabilityPort,
+} from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-plugin-loader/runtime'
 import { getAccountService } from '@biu/host-account'
 import { type Action as PermissionAction, type AuthorizationService } from '@biu/host-account/authorization'
@@ -293,6 +302,34 @@ export class DatabaseService extends Service implements Database {
       },
       list: (path, filter, page) => this.list(path, filter, page),
       logMemberActivity: (input) => this.logMemberActivity(input),
+    })
+
+    let attachedObs: ObservabilityPort | undefined
+    let detachObs: (() => void) | undefined
+    const bindObs = (obs: ObservabilityPort | undefined) => {
+      if (!obs || obs === attachedObs) return
+      detachObs?.()
+      attachedObs = obs
+      detachObs = obs.registerCacheStat('fsdb.visibleCache', () => this.queryEngine.getVisibleCacheStats())
+    }
+    ctx.effect(() => {
+      bindObs(getObservabilityPort(ctx))
+      return () => {
+        detachObs?.()
+        detachObs = undefined
+        attachedObs = undefined
+      }
+    }, 'fsdb.observability')
+    ctx.inject(['observability'], (obsCtx) => {
+      const obs = getObservabilityPort(obsCtx)
+      bindObs(obs)
+      return () => {
+        if (attachedObs === obs) {
+          detachObs?.()
+          detachObs = undefined
+          attachedObs = undefined
+        }
+      }
     })
   }
 

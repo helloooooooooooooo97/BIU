@@ -7,7 +7,14 @@ import { hostPort, hostSharePort } from '@biu/host-plugin-loader/env'
 import { HUB_CHANGE, type Method, type RouteHandler, type RouteOptions } from '@biu/types/http'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
-import { getAccountPort, getBlobPort, getCloudBridgePort, getRealtimePort } from '@biu/host-plugin-loader/ports'
+import {
+  getAccountPort,
+  getBlobPort,
+  getCloudBridgePort,
+  getObservabilityPort,
+  getRealtimePort,
+  type ObservabilityPort,
+} from '@biu/host-plugin-loader/ports'
 import { signAssetTicket } from './asset-ticket.ts'
 import { issueWsTicket } from './ws-ticket.ts'
 import {
@@ -26,6 +33,7 @@ import { paintDocumentTheme } from './http-static.ts'
 import {
   encodeHttpPayload,
   encodeHttpPayloadAsync,
+  getStaticCompressCacheStats,
   matchesIfNoneMatch,
   mergeVaryHeader,
   negotiateEncoding,
@@ -158,7 +166,46 @@ export class HttpService extends Service {
       (predicate) => this.router.invalidatePluginAccessCache(predicate),
     )
     this.registerBuiltinRoutes()
+    this.registerObservabilityHooks(ctx)
     this.startServer(ctx, config)
+  }
+
+  private registerObservabilityHooks(ctx: Context) {
+    let attachedObs: ObservabilityPort | undefined
+    let detachObs: (() => void) | undefined
+    const bindObs = (obs: ObservabilityPort | undefined) => {
+      if (!obs || obs === attachedObs) return
+      detachObs?.()
+      attachedObs = obs
+      const disposers = [
+        obs.registerGauge('ws', () => this.wsHub.getWsGaugeStats()),
+        obs.registerCacheStat('http.canAccessPluginCache', () => this.router.getPluginAccessCacheStats()),
+        obs.registerCacheStat('http.staticCompressCache', () => getStaticCompressCacheStats()),
+        obs.registerCacheStat('ws.sessionReadCache', () => this.wsHub.getSessionReadCacheStats()),
+      ]
+      detachObs = () => {
+        for (const dispose of disposers) dispose()
+      }
+    }
+    ctx.effect(() => {
+      bindObs(getObservabilityPort(ctx))
+      return () => {
+        detachObs?.()
+        detachObs = undefined
+        attachedObs = undefined
+      }
+    }, 'http.observability')
+    ctx.inject(['observability'], (obsCtx) => {
+      const obs = getObservabilityPort(obsCtx)
+      bindObs(obs)
+      return () => {
+        if (attachedObs === obs) {
+          detachObs?.()
+          detachObs = undefined
+          attachedObs = undefined
+        }
+      }
+    })
   }
 
   private registerBuiltinRoutes() {

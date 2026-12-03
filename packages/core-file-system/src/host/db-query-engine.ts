@@ -201,6 +201,10 @@ export class DatabaseQueryEngine {
     return this.visibleGen
   }
 
+  getVisibleCacheStats(): { size: number; maxSize: number } {
+    return { size: this.visibleCache.size, maxSize: this.visibleCache.maxSize }
+  }
+
   private workspaceGen(workspaceId: string) {
     return workspaceId ? (this.visibleGenByWorkspace.get(workspaceId) ?? 0) : 0
   }

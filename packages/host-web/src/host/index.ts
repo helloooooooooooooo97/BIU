@@ -1,5 +1,7 @@
 import type { Context } from 'cordis'
+import { getObservabilityPort, type ObservabilityPort } from '@biu/host-plugin-loader/ports'
 import { duckDuckGoSearchProvider } from './ddg.ts'
+import { getWebHttpGaugeStats, onWebTimeout } from './http.ts'
 import { httpFetchProvider } from './http-fetch.ts'
 import { WebService } from './service.ts'
 import { registerWebTools } from './tools.ts'
@@ -25,4 +27,38 @@ export function apply(ctx: Context, config?: WebConfig) {
   web.registerSearchProvider(duckDuckGoSearchProvider())
   web.registerFetchProvider(httpFetchProvider())
   registerWebTools(ctx)
+
+  let attachedObs: ObservabilityPort | undefined
+  let detachObs: (() => void) | undefined
+  const bindObs = (obs: ObservabilityPort | undefined) => {
+    if (!obs || obs === attachedObs) return
+    detachObs?.()
+    attachedObs = obs
+    const disposers = [
+      obs.registerGauge('web', () => getWebHttpGaugeStats()),
+      onWebTimeout(() => obs.recordWebEvent('timeout')),
+    ]
+    detachObs = () => {
+      for (const dispose of disposers) dispose()
+    }
+  }
+  ctx.effect(() => {
+    bindObs(getObservabilityPort(ctx))
+    return () => {
+      detachObs?.()
+      detachObs = undefined
+      attachedObs = undefined
+    }
+  }, 'web.observability')
+  ctx.inject(['observability'], (obsCtx) => {
+    const obs = getObservabilityPort(obsCtx)
+    bindObs(obs)
+    return () => {
+      if (attachedObs === obs) {
+        detachObs?.()
+        detachObs = undefined
+        attachedObs = undefined
+      }
+    }
+  })
 }
