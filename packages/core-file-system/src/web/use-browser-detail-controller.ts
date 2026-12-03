@@ -103,7 +103,7 @@ export interface UseBrowserDetailControllerOptions {
   bumpContentGen: () => number
   sourceRecordPath: (row: DbRecord | null, id: string) => string
   applyPendingDetailPatches: (row: DbRecord) => DbRecord
-  pullDetailBody: () => void
+  pullDetailBody: (pullOpts?: { fresh?: boolean }) => void
   setOpenDetailId: Dispatch<SetStateAction<string | null>>
   setDetailRow: Dispatch<SetStateAction<DbRecord | null>>
   setOriginNav: Dispatch<SetStateAction<OriginViewNav | null>>
