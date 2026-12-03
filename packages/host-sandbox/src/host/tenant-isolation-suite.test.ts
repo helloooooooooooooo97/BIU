@@ -10,7 +10,6 @@ import * as tools from '@biu/host-tools'
 import * as fs from '@biu/host-fs'
 import * as sandbox from './index.ts'
 import * as subprocess from '@biu/host-subprocess'
-import * as terminal from '@biu/host-terminal'
 import * as jobs from '@biu/host-subprocess/jobs'
 import * as approvals from '@biu/host-approvals'
 import * as lsp from '@biu/host-lsp'
@@ -19,46 +18,6 @@ import * as mcp from '@biu/host-mcp'
 function withTenant<T>(accountId: string, workspaceId: string, fn: () => T): T {
   return runWithAccount(accountId, () => runWithRequestWorkspace(workspaceId, fn))
 }
-
-test('TerminalService isolates named/anonymous terminals across tenants', async () => {
-  const ctx = new Context()
-  const root = mkdtempSync(join(tmpdir(), 'biu-term-mt-'))
-  try {
-    await ctx.plugin(tools)
-    await ctx.plugin(fs, { root })
-    await ctx.plugin(sandbox)
-    await ctx.plugin(terminal)
-
-    const a = withTenant('acct-a', 'ws-1', () => ctx.terminals.open('shared'))
-    const b = withTenant('acct-b', 'ws-1', () => ctx.terminals.open('shared'))
-    assert.notEqual(a.id, b.id)
-    assert.equal(a.reused, false)
-    assert.equal(b.reused, false)
-
-    // Same tenant reuses its own named terminal
-    const aAgain = withTenant('acct-a', 'ws-1', () => ctx.terminals.open('shared'))
-    assert.equal(aAgain.id, a.id)
-    assert.equal(aAgain.reused, true)
-
-    // Cross-tenant read/write/close/get are all rejected
-    assert.throws(() => withTenant('acct-b', 'ws-1', () => ctx.terminals.read(a.id)), /unknown terminal/)
-    assert.throws(() => withTenant('acct-b', 'ws-1', () => ctx.terminals.write(a.id, 'echo x\n')), /unknown terminal/)
-    assert.throws(() => withTenant('acct-b', 'ws-1', () => ctx.terminals.close(a.id)), /unknown terminal/)
-    assert.equal(withTenant('acct-b', 'ws-1', () => ctx.terminals.get(a.id)), null)
-
-    // list() only shows current tenant terminals
-    const listA = withTenant('acct-a', 'ws-1', () => ctx.terminals.list().terms.map((t) => t.id))
-    const listB = withTenant('acct-b', 'ws-1', () => ctx.terminals.list().terms.map((t) => t.id))
-    assert.deepEqual(listA, [a.id])
-    assert.deepEqual(listB, [b.id])
-
-    withTenant('acct-a', 'ws-1', () => ctx.terminals.close(a.id))
-    withTenant('acct-b', 'ws-1', () => ctx.terminals.close(b.id))
-  } finally {
-    await new Promise((r) => setTimeout(r, 50))
-    rmSync(root, { recursive: true, force: true })
-  }
-})
 
 test('JobsService isolates job_list, job_collect, and job_cancel per tenant', async () => {
   const ctx = new Context()
@@ -162,7 +121,7 @@ test('LspService and McpService block host process execution (lsp_start / stdio 
   }
 })
 
-test('emitTenantRevoked automatically tears down terminals, jobs, pending approvals, and tool mode', async () => {
+test('emitTenantRevoked automatically tears down jobs, pending approvals, and tool mode', async () => {
   const ctx = new Context()
   const root = mkdtempSync(join(tmpdir(), 'biu-revoke-cascade-'))
   try {
@@ -170,7 +129,6 @@ test('emitTenantRevoked automatically tears down terminals, jobs, pending approv
     await ctx.plugin(fs, { root })
     await ctx.plugin(sandbox)
     await ctx.plugin(subprocess)
-    await ctx.plugin(terminal)
     await ctx.plugin(jobs)
     await ctx.plugin(approvals)
 
@@ -181,10 +139,9 @@ test('emitTenantRevoked automatically tears down terminals, jobs, pending approv
       execute: async () => 'ran',
     })
 
-    // Alice sets up terminal, job, approval hold, and minimal tool mode
-    const termA = withTenant('acct-a', 'ws-1', () => ctx.terminals.open('work'))
-    const termB = withTenant('acct-b', 'ws-1', () => ctx.terminals.open('work'))
+    // Alice sets up job, approval hold, and minimal tool mode; Bob runs an independent job
     await withTenant('acct-a', 'ws-1', () => ctx.jobs.start(subprocess.posixShellArgv('sleep 5')))
+    const jobB = await withTenant('acct-b', 'ws-1', () => ctx.jobs.start(subprocess.posixShellArgv('sleep 5')))
     withTenant('acct-a', 'ws-1', () => {
       ctx.approvals.mode = 'hold'
       ctx.tools.setMode('minimal')
@@ -193,20 +150,18 @@ test('emitTenantRevoked automatically tears down terminals, jobs, pending approv
     await new Promise((r) => setTimeout(r, 20))
     assert.equal(withTenant('acct-a', 'ws-1', () => ctx.approvals.list().length), 1)
 
-    // Revoking acct-a in ws-1 tears down terminal, job, and pending approval; Bob is untouched
+    // Revoking acct-a in ws-1 tears down job and pending approval; Bob is untouched
     emitTenantRevoked(ctx, { accountId: 'acct-a', workspaceId: 'ws-1' })
     await assert.rejects(() => pendingCall, /denied: bash/)
-    assert.equal(withTenant('acct-a', 'ws-1', () => ctx.terminals.list().terms.length), 0)
     assert.equal(withTenant('acct-a', 'ws-1', () => ctx.jobs.list().length), 0)
     assert.equal(withTenant('acct-a', 'ws-1', () => ctx.approvals.list().length), 0)
-    assert.equal(withTenant('acct-b', 'ws-1', () => ctx.terminals.list().terms[0]?.id), termB.id)
-    assert.notEqual(termA.id, termB.id)
+    assert.equal(withTenant('acct-b', 'ws-1', () => ctx.jobs.list()[0]?.id), jobB.id)
 
     // Full account revoke resets Alice's tool mode back to standard
     emitTenantRevoked(ctx, { accountId: 'acct-a' })
     assert.equal(withTenant('acct-a', 'ws-1', () => ctx.tools.getMode()), 'standard')
 
-    withTenant('acct-b', 'ws-1', () => ctx.terminals.close(termB.id))
+    withTenant('acct-b', 'ws-1', () => ctx.jobs.cancel(jobB.id))
   } finally {
     await new Promise((r) => setTimeout(r, 50))
     rmSync(root, { recursive: true, force: true })

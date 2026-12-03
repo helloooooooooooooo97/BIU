@@ -34,7 +34,6 @@ describe('WorkspaceTransport direct cloud routing', () => {
     // Host-shell paths stay relative (local 3151)
     for (const hostPath of [
       '/api/runtime',
-      '/api/update',
       '/api/account/me',
       '/api/account/active',
       '/api/account/cloud',
@@ -438,7 +437,7 @@ describe('WorkspaceTransport direct cloud routing', () => {
 
   it('covers every backend { scope: "host" } route via HOST_CONTROL_ROUTE_PATTERNS and never intercepts workspace data-plane routes', () => {
     // 1. Every declared pattern in HOST_CONTROL_ROUTE_PATTERNS matches isHostControlPath
-    assert.ok(HOST_CONTROL_ROUTE_PATTERNS.length >= 12)
+    assert.ok(HOST_CONTROL_ROUTE_PATTERNS.length >= 11)
     for (const entry of HOST_CONTROL_ROUTE_PATTERNS) {
       const sample = entry.match === 'prefix' && entry.pattern.endsWith('/') ? `${entry.pattern}tok_123/accept` : entry.pattern
       assert.equal(isHostControlPath(sample), true, `expected ${sample} to match isHostControlPath`)

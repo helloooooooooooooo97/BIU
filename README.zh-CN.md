@@ -750,7 +750,6 @@ biu
     ├── host-shell/
     ├── host-jobs/
     ├── host-mcp/
-    ├── host-terminal/
     ├── host-lsp/
     ├── host-context/
     ├── host-approvals/

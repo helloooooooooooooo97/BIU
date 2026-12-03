@@ -192,7 +192,7 @@ function needsApproval(req: ToolRequest, mode: 'auto' | 'hold', delegatedGroupCa
 }
 
 function sensitive(name: string) {
-  return /^(fs_write|str_replace_editor|bash|job_start|terminal_write|lsp_start|subagent_spawn|mcp_add_stdio)$/.test(name)
+  return /^(fs_write|str_replace_editor|bash|job_start|lsp_start|subagent_spawn|mcp_add_stdio)$/.test(name)
 }
 
 export const name = 'approvals'
