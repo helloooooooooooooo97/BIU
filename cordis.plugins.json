@@ -2,6 +2,7 @@
   "host": [
     { "id": "driver-realtime", "package": "@biu/host-drivers-local/realtime", "togglable": false, "enabled": true },
     { "id": "driver-blob", "package": "@biu/host-drivers-local/blob", "togglable": false, "enabled": true },
+    { "id": "driver-agent-dispatch", "package": "@biu/host-drivers-local/agent-dispatch", "togglable": false, "enabled": true },
     { "id": "http", "package": "@biu/host-http", "togglable": false, "enabled": true, "profiles": ["desktop", "cloud-api"] },
     { "id": "update", "package": "@biu/host-update", "togglable": false, "enabled": true, "profiles": ["desktop"] },
     { "id": "session-store", "package": "@biu/host-session-store", "togglable": false, "enabled": true },
@@ -9,7 +10,7 @@
     { "id": "tools", "package": "@biu/host-tools", "togglable": false, "enabled": true },
     { "id": "system-prompt", "package": "@biu/host-agents/system-prompt", "togglable": false, "enabled": true },
     { "id": "llm", "package": "@biu/host-llm", "togglable": false, "enabled": true },
-    { "id": "fs", "package": "@biu/host-fs", "togglable": false, "enabled": true, "profiles": ["desktop"] },
+    { "id": "fs", "package": "@biu/host-fs", "togglable": false, "enabled": true },
     { "id": "sandbox", "package": "@biu/host-sandbox", "togglable": false, "enabled": true },
     { "id": "subprocess", "package": "@biu/host-subprocess", "togglable": false, "enabled": true },
     { "id": "shell", "package": "@biu/host-subprocess/shell", "togglable": false, "enabled": true },
