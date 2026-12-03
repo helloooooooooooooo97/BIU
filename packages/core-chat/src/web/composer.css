@@ -98,6 +98,22 @@ html:not(.dark) .composer-plus {
   word-break: break-word;
 }
 
+.composer-lazy-input {
+  display: block;
+  width: 100%;
+  height: 28px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-overflow: ellipsis;
+}
+
+.composer-lazy-input::placeholder {
+  color: var(--biu-color-text-placeholder);
+  opacity: 1;
+}
+
 .composer-tiptap p {
   margin: 0;
 }
@@ -469,6 +485,10 @@ html:not(.dark) .composer-plus {
     padding: 2px 0;
   }
 
+  .composer-lazy-input {
+    height: auto;
+  }
+
   .composer-pill-right {
     min-width: 0;
     max-width: 100%;
@@ -771,4 +791,11 @@ html:not(.dark) .composer-plus {
   font-family: var(--font-mono);
   font-size: var(--biu-chat-ui-font-size);
   cursor: pointer;
+}
+
+@media (max-width: 460px) {
+  .composer-pill,
+  .chat-overlay-panel .composer-pill {
+    min-width: 0;
+  }
 }

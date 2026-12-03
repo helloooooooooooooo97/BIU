@@ -61,6 +61,23 @@ describe('LazyChatComposerShell', () => {
     const shell = view.getByTestId('composer-lazy-shell')
     assert.ok(shell)
     assert.ok(view.getByLabelText('输入消息'))
+    const row = shell.querySelector('.composer-pill-row')
+    assert.ok(row, 'lazy shell must use .composer-pill-row grid container to match full ChatComposer')
+    assert.equal(shell.querySelector('.composer-row'), null)
+    const plus = row.querySelector('.composer-plus')
+    assert.equal(plus?.parentElement, row, 'lazy shell must reserve the left plus grid area')
+    const editor = row.querySelector('.composer-editor')
+    assert.equal(editor?.parentElement, row)
+    assert.ok(
+      editor?.querySelector('input.composer-tiptap.composer-lazy-input'),
+      'lazy shell input must sit inside .composer-editor with .composer-tiptap typography',
+    )
+    const right = row.querySelector('.composer-pill-right')
+    assert.equal(right?.parentElement, row)
+    assert.ok(
+      right?.querySelector('.composer-send'),
+      'lazy shell send button must sit inside .composer-pill-right grid area',
+    )
   })
 
   it('triggers hydration when user focuses or clicks the shell, or on biu:composer-focus event', () => {
