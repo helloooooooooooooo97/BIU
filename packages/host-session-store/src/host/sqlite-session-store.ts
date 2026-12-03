@@ -1,6 +1,20 @@
+import { mkdirSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { configureSqlite, migrateEvents, openAndMigrateBiu, quoteSqlitePath, renameSessionsTableToAgents } from '@biu/host-plugin-loader/data-dir'
+import {
+  WorkspaceShardLruCache,
+  configureSqlite,
+  currentRequestWorkspaceId,
+  ensureWorkspaceEventsSeeded,
+  ensureWorkspaceShardSeeded,
+  isWorkspaceShardingEnabled,
+  migrateEvents,
+  openAndMigrateBiu,
+  quoteSqlitePath,
+  renameSessionsTableToAgents,
+  workspaceEventsPathForBase,
+  workspaceShardPathForBase,
+} from '@biu/host-plugin-loader/data-dir'
 import {
   SESSION_FORMAT_VERSION,
   type SessionEvent,
@@ -79,22 +93,24 @@ function parseConfig(raw: string | null): SessionConfig | undefined {
   }
 }
 
-/** SQLite session store：事件分行增量写入，避免整包 JSON 反复落盘。 */
-class SqliteSessionStore implements SessionStore {
-  private sessions!: DatabaseSync
-  private splitEvents = false
+/** 单个 SQLite 文件对（biu.sqlite + 可选 events.sqlite）的会话存储连接。 */
+class SqliteSessionConn {
+  sessions!: DatabaseSync
+  splitEvents = false
   private hasResourcePolicies = false
 
   constructor(
-    private path: string,
-    private eventsPath?: string,
+    readonly path: string,
+    readonly eventsPath?: string,
+    readonly sharded = false,
   ) {}
 
-  private eventsTable() {
+  eventsTable() {
     return this.splitEvents ? 'eventsdb.events' : 'events'
   }
 
-  private resourcePoliciesAvailable(): boolean {
+  resourcePoliciesAvailable(): boolean {
+    if (this.sharded) return false
     if (this.hasResourcePolicies) return true
     const row = this.sessions
       .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'resource_policies' LIMIT 1")
@@ -106,9 +122,16 @@ class SqliteSessionStore implements SessionStore {
     return false
   }
 
-  /** 懒打开，便于 apply() 里先 mkdir 再 init。 */
-  open() {
+  open(seed?: { workspaceId: string; legacyBiuPath: string; legacyEventsPath?: string }) {
+    if (this.path !== ':memory:') mkdirSync(dirname(this.path), { recursive: true })
+    if (this.eventsPath && this.eventsPath !== ':memory:') mkdirSync(dirname(this.eventsPath), { recursive: true })
     this.sessions = openAndMigrateBiu(this.path)
+    if (seed) {
+      ensureWorkspaceShardSeeded(this.sessions, seed.workspaceId, this.path, seed.legacyBiuPath)
+      if (this.eventsPath && seed.legacyEventsPath) {
+        ensureWorkspaceEventsSeeded(seed.workspaceId, this.eventsPath, seed.legacyEventsPath, seed.legacyBiuPath)
+      }
+    }
     renameSessionsTableToAgents(this.sessions)
     this.sessions.exec(`
       CREATE TABLE IF NOT EXISTS agents (
@@ -216,9 +239,59 @@ class SqliteSessionStore implements SessionStore {
     }
   }
 
+  close() {
+    if (this.splitEvents) {
+      try {
+        this.sessions.exec('DETACH DATABASE eventsdb')
+      } catch {
+        /* already closed */
+      }
+    }
+    this.sessions.close()
+  }
+}
+
+/** SQLite session store：事件分行增量写入，并按当前 workspaceId 自动分库路由。 */
+class SqliteSessionStore implements SessionStore {
+  private baseConn!: SqliteSessionConn
+  private shardConns = new WorkspaceShardLruCache<SqliteSessionConn>((conn) => {
+    try {
+      conn.close()
+    } catch {
+      /* ignore */
+    }
+  })
+
+  constructor(
+    private path: string,
+    private eventsPath?: string,
+  ) {}
+
+  open() {
+    this.baseConn = new SqliteSessionConn(this.path, this.eventsPath, false).open()
+    return this
+  }
+
+  private conn(explicitWorkspaceId?: string): SqliteSessionConn {
+    const wsId = (explicitWorkspaceId ?? currentRequestWorkspaceId()).trim()
+    if (wsId && this.path !== ':memory:' && isWorkspaceShardingEnabled()) {
+      return this.shardConns.getOrCreate(wsId, () => {
+        const shardPath = workspaceShardPathForBase(this.path, wsId)
+        const shardEventsPath = this.eventsPath ? workspaceEventsPathForBase(this.eventsPath, wsId) : undefined
+        return new SqliteSessionConn(shardPath, shardEventsPath, true).open({
+          workspaceId: wsId,
+          legacyBiuPath: this.path,
+          legacyEventsPath: this.eventsPath,
+        })
+      })
+    }
+    return this.baseConn
+  }
+
   async loadEvent(id: string, seq: number): Promise<SessionEvent | undefined> {
-    const row = this.sessions
-      .prepare(`SELECT event_json FROM ${this.eventsTable()} WHERE session_id = ? AND seq = ? LIMIT 1`)
+    const c = this.conn()
+    const row = c.sessions
+      .prepare(`SELECT event_json FROM ${c.eventsTable()} WHERE session_id = ? AND seq = ? LIMIT 1`)
       .get(id, seq) as { event_json?: string } | undefined
     if (!row?.event_json) return undefined
     try {
@@ -229,15 +302,16 @@ class SqliteSessionStore implements SessionStore {
   }
 
   async load(id: string): Promise<SessionRecord | undefined> {
-    const row = this.sessions
+    const c = this.conn()
+    const row = c.sessions
       .prepare('SELECT id, version, project_json, mascot_json, config_json FROM agents WHERE id = ?')
       .get(id) as Pick<SessionRow, 'id' | 'version' | 'project_json' | 'mascot_json' | 'config_json'> | undefined
     if (!row) return undefined
     if (row.version !== SESSION_FORMAT_VERSION) {
       throw new Error(`unsupported session version ${row.version}`)
     }
-    const eventRows = this.sessions
-      .prepare(`SELECT event_json FROM ${this.eventsTable()} WHERE session_id = ? ORDER BY seq ASC`)
+    const eventRows = c.sessions
+      .prepare(`SELECT event_json FROM ${c.eventsTable()} WHERE session_id = ? ORDER BY seq ASC`)
       .all(id) as Array<{ event_json: string }>
     const events = eventRows.map((item) => JSON.parse(item.event_json) as SessionEvent)
     const project = parseProject(row.project_json)
@@ -257,23 +331,24 @@ class SqliteSessionStore implements SessionStore {
     if (record.version !== SESSION_FORMAT_VERSION) {
       throw new Error(`unsupported session version ${record.version}`)
     }
+    const c = this.conn()
     const title = sessionDisplayTitle(record)
     const stamped = Number((record as { updatedAt?: number }).updatedAt)
     const updatedAt = Number.isFinite(stamped) && stamped > 0 ? stamped : Date.now()
     const projectJson = record.project ? JSON.stringify(record.project) : null
     const mascotJson = record.mascot ? JSON.stringify(record.mascot) : null
     const eventCount = record.events.length
-    const eventsTable = this.eventsTable()
+    const eventsTable = c.eventsTable()
     const lastMessageAt = lastSpokenAt(record.events)
     const firstEventAt = record.events[0]?.ts ?? 0
 
-    const insertEvent = this.sessions.prepare(
+    const insertEvent = c.sessions.prepare(
       `INSERT INTO ${eventsTable} (session_id, seq, ts, type, event_json) VALUES (?, ?, ?, ?, ?)`,
     )
-    const upsertEvent = this.sessions.prepare(
+    const upsertEvent = c.sessions.prepare(
       `INSERT OR REPLACE INTO ${eventsTable} (session_id, seq, ts, type, event_json) VALUES (?, ?, ?, ?, ?)`,
     )
-    const upsertSession = this.sessions.prepare(`
+    const upsertSession = c.sessions.prepare(`
       INSERT INTO agents (id, version, project_json, mascot_json, config_json, event_count, title, updated_at, last_message_at, first_event_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
@@ -287,7 +362,7 @@ class SqliteSessionStore implements SessionStore {
         last_message_at = excluded.last_message_at,
         first_event_at = excluded.first_event_at
     `)
-    const existing = this.sessions
+    const existing = c.sessions
       .prepare('SELECT event_count, config_json, updated_at, first_event_at FROM agents WHERE id = ?')
       .get(record.id) as
       | { event_count: number; config_json: string | null; updated_at: number; first_event_at: number }
@@ -316,7 +391,7 @@ class SqliteSessionStore implements SessionStore {
     const configJson = persistedConfig ? JSON.stringify(persistedConfig) : null
 
     const replaceAll = () => {
-      this.sessions.prepare(`DELETE FROM ${eventsTable} WHERE session_id = ?`).run(record.id)
+      c.sessions.prepare(`DELETE FROM ${eventsTable} WHERE session_id = ?`).run(record.id)
       for (const event of record.events) {
         insertEvent.run(record.id, event.seq, event.ts, event.type, JSON.stringify(event))
       }
@@ -345,7 +420,7 @@ class SqliteSessionStore implements SessionStore {
       }
     }
 
-    this.sessions.exec('BEGIN IMMEDIATE')
+    c.sessions.exec('BEGIN IMMEDIATE')
     try {
       upsertSession.run(
         record.id,
@@ -366,7 +441,7 @@ class SqliteSessionStore implements SessionStore {
         replaceAll()
       } else if (eventCount === storedCount) {
         if (eventCount > 0) {
-          const last = this.sessions
+          const last = c.sessions
             .prepare(`SELECT seq, event_json FROM ${eventsTable} WHERE session_id = ? ORDER BY seq DESC LIMIT 1`)
             .get(record.id) as { seq: number; event_json: string } | undefined
           const expected = record.events.at(-1)
@@ -381,7 +456,7 @@ class SqliteSessionStore implements SessionStore {
           }
         }
       } else {
-        const last = this.sessions
+        const last = c.sessions
           .prepare(`SELECT seq, event_json FROM ${eventsTable} WHERE session_id = ? ORDER BY seq DESC LIMIT 1`)
           .get(record.id) as { seq: number; event_json: string } | undefined
         const prev = record.events[storedCount - 1]
@@ -396,11 +471,11 @@ class SqliteSessionStore implements SessionStore {
           appendTail(storedCount)
         }
       }
-      this.sessions.exec('COMMIT')
+      c.sessions.exec('COMMIT')
       dirtySeqs?.clear()
     } catch (error) {
       try {
-        this.sessions.exec('ROLLBACK')
+        c.sessions.exec('ROLLBACK')
       } catch {
         /* ignore */
       }
@@ -409,15 +484,18 @@ class SqliteSessionStore implements SessionStore {
   }
 
   async list(): Promise<string[]> {
-    const rows = this.sessions.prepare('SELECT id FROM agents ORDER BY updated_at DESC').all() as Array<{ id: string }>
+    const c = this.conn()
+    const rows = c.sessions.prepare('SELECT id FROM agents ORDER BY updated_at DESC').all() as Array<{ id: string }>
     return rows.map((row) => row.id)
   }
 
   async listSummaries(filter?: SessionSummaryFilter): Promise<SessionSummary[]> {
     const workspaceId = filter?.workspaceId?.trim()
-    if (workspaceId && this.resourcePoliciesAvailable()) {
+    const c = this.conn(workspaceId)
+    // 分库模式下，空间分片内的 agents 表已天然物理隔离，无需跨库 JOIN resource_policies
+    if (!c.sharded && workspaceId && c.resourcePoliciesAvailable()) {
       const rows = filter?.includeUnclaimed
-        ? (this.sessions
+        ? (c.sessions
             .prepare(
               `SELECT a.id, a.version, a.project_json, a.mascot_json, a.config_json, a.event_count, a.title, a.updated_at, a.last_message_at, a.first_event_at
                FROM agents a
@@ -431,7 +509,7 @@ class SqliteSessionStore implements SessionStore {
                ORDER BY a.updated_at DESC`,
             )
             .all(workspaceId) as SessionRow[])
-        : (this.sessions
+        : (c.sessions
             .prepare(
               `SELECT a.id, a.version, a.project_json, a.mascot_json, a.config_json, a.event_count, a.title, a.updated_at, a.last_message_at, a.first_event_at
                FROM agents a
@@ -442,11 +520,33 @@ class SqliteSessionStore implements SessionStore {
             .all(workspaceId) as SessionRow[])
       return rows.map(toSessionSummary)
     }
-    const rows = this.sessions
+    const rows = c.sessions
       .prepare(
         'SELECT id, version, project_json, mascot_json, config_json, event_count, title, updated_at, last_message_at, first_event_at FROM agents ORDER BY updated_at DESC',
       )
       .all() as SessionRow[]
+    // 本地 home 空间开启 includeUnclaimed 时，兼容合并旧单库中未被任何空间认领的历史会话
+    if (c.sharded && filter?.includeUnclaimed && this.baseConn.resourcePoliciesAvailable()) {
+      const seen = new Set(rows.map((r) => r.id))
+      const unclaimed = this.baseConn.sessions
+        .prepare(
+          `SELECT a.id, a.version, a.project_json, a.mascot_json, a.config_json, a.event_count, a.title, a.updated_at, a.last_message_at, a.first_event_at
+           FROM agents a
+           WHERE NOT EXISTS (
+             SELECT 1 FROM resource_policies rp2
+             WHERE rp2.collection = '/agents' AND rp2.record_id = a.id
+           )
+           ORDER BY a.updated_at DESC`,
+        )
+        .all() as SessionRow[]
+      for (const item of unclaimed) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id)
+          rows.push(item)
+        }
+      }
+      rows.sort((a, b) => b.updated_at - a.updated_at)
+    }
     return rows.map(toSessionSummary)
   }
 
@@ -455,7 +555,8 @@ class SqliteSessionStore implements SessionStore {
    * 页面表格的创建人列只需要 title + mascot，别为它把整个会话日志读进内存。
    */
   peekSummary(id: string): SessionSummary | undefined {
-    const row = this.sessions
+    const c = this.conn()
+    const row = c.sessions
       .prepare(
         'SELECT id, version, project_json, mascot_json, config_json, event_count, title, updated_at, first_event_at FROM agents WHERE id = ?',
       )
@@ -464,15 +565,16 @@ class SqliteSessionStore implements SessionStore {
   }
 
   async delete(id: string): Promise<boolean> {
-    this.sessions.exec('BEGIN IMMEDIATE')
+    const c = this.conn()
+    c.sessions.exec('BEGIN IMMEDIATE')
     try {
-      this.sessions.prepare(`DELETE FROM ${this.eventsTable()} WHERE session_id = ?`).run(id)
-      const result = this.sessions.prepare('DELETE FROM agents WHERE id = ?').run(id)
-      this.sessions.exec('COMMIT')
+      c.sessions.prepare(`DELETE FROM ${c.eventsTable()} WHERE session_id = ?`).run(id)
+      const result = c.sessions.prepare('DELETE FROM agents WHERE id = ?').run(id)
+      c.sessions.exec('COMMIT')
       return Number(result.changes) > 0
     } catch (error) {
       try {
-        this.sessions.exec('ROLLBACK')
+        c.sessions.exec('ROLLBACK')
       } catch {
         /* ignore */
       }
@@ -481,14 +583,8 @@ class SqliteSessionStore implements SessionStore {
   }
 
   close() {
-    if (this.splitEvents) {
-      try {
-        this.sessions.exec('DETACH DATABASE eventsdb')
-      } catch {
-        /* already closed */
-      }
-    }
-    this.sessions.close()
+    this.shardConns.clear()
+    this.baseConn.close()
   }
 }
 

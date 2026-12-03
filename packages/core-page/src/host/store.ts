@@ -13,12 +13,16 @@ import { allocateRecordId, emptySchemaValue, isAssetFileName, isAssignableRecord
 import { queryPagesGroupPage, queryPagesListPage, rowFromSql, type SqlPageRow } from './sql-query.ts'
 import {
   DATA_DIR_NAME,
+  WorkspaceShardLruCache,
   adoptCasAssets,
   assetsRootPath,
   contentAddressHash,
+  currentRequestWorkspaceId,
   dataHome,
+  isWorkspaceShardingEnabled,
   migrateLegacyPageDir,
   openAndMigrateBiu,
+  openWorkspaceBiuForBase,
   PAGE_DB,
   PAGE_ROOT,
   parseIfMatch,
@@ -172,13 +176,32 @@ export class PagesStore {
 
   private db: import('node:sqlite').DatabaseSync | null = null
   private initPromise: Promise<import('node:sqlite').DatabaseSync> | null = null
+  private baseDirsReady = false
+  private shardDbs = new WorkspaceShardLruCache<import('node:sqlite').DatabaseSync>((db) => {
+    try {
+      db.close()
+    } catch {
+      /* ignore */
+    }
+  })
 
   private async ensureDirs() {
+    if (this.baseDirsReady) return
     migrateLegacyPageDir(this.fs.resolve('.'))
     await mkdir(this.assetsDir, { recursive: true })
+    this.baseDirsReady = true
   }
 
   private async openDb(): Promise<import('node:sqlite').DatabaseSync> {
+    const wsId = currentRequestWorkspaceId().trim()
+    if (wsId && isWorkspaceShardingEnabled()) {
+      const hit = this.shardDbs.get(wsId)
+      if (hit) return hit
+      await this.ensureDirs()
+      return this.shardDbs.getOrCreate(wsId, () =>
+        openWorkspaceBiuForBase(this.fs.resolve(PAGE_DB), wsId, { foreignKeys: false }),
+      )
+    }
     if (this.db) return this.db
     if (this.initPromise) return this.initPromise
     const pending = (async () => {
@@ -204,6 +227,11 @@ export class PagesStore {
     } finally {
       if (this.initPromise === pending) this.initPromise = null
     }
+  }
+
+  closeWorkspace(workspaceId: string) {
+    const ws = workspaceId.trim()
+    if (ws) this.shardDbs.delete(ws)
   }
 
   async sqlite() {

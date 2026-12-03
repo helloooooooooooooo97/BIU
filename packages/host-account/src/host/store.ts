@@ -828,4 +828,8 @@ export class CollabStore {
   cancelAccessRequest(actorId: string, requestId: string, now = Date.now()): AccessRequestRecord {
     return this.accessRequests.cancelAccessRequest(actorId, requestId, now)
   }
+
+  closeWorkspaceShards(): void {
+    this.core.closeWorkspaceShards()
+  }
 }

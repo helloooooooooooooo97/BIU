@@ -253,46 +253,47 @@ export class RecordAccessStore {
       .get(workspaceId, recordId) as { access_mode?: string } | undefined
     if (current?.access_mode !== 'members') return
 
-    let hasSavedViewsForTable = false
+    const wsDb = this.core.workspaceDataDb(workspaceId)
+    let savedViewIds: Set<string> | null = null
     try {
-      hasSavedViewsForTable = Boolean(
-        this.db
-          .prepare(
-            `SELECT 1 AS ok FROM saved_views
-             WHERE (workspace_id = ? OR workspace_id = '') AND collection = ?
-             LIMIT 1`,
-          )
-          .get(workspaceId, collectionPath),
-      )
+      const svRows = wsDb
+        .prepare(
+          `SELECT view_id FROM saved_views
+           WHERE (workspace_id = ? OR workspace_id = '') AND collection = ?`,
+        )
+        .all(workspaceId, collectionPath) as Array<{ view_id: string }>
+      if (svRows.length > 0) {
+        savedViewIds = new Set(svRows.map((r) => String(r.view_id)))
+      }
     } catch {
-      hasSavedViewsForTable = false
+      savedViewIds = null
     }
 
-    const row = hasSavedViewsForTable
-      ? (this.db
-          .prepare(
-            `SELECT COUNT(DISTINCT p.record_id) AS cnt
-             FROM resource_policies p
-             JOIN saved_views v
-               ON (v.workspace_id = p.workspace_id OR v.workspace_id = '')
-              AND v.collection = ?
-              AND substr(p.record_id, ?) = v.view_id
-             WHERE p.workspace_id = ?
-               AND p.collection = '/views'
-               AND substr(p.record_id, 1, ?) = ?
-               AND p.access_mode = 'members'`,
-          )
-          .get(collectionPath, tablePrefix.length + 1, workspaceId, tablePrefix.length, tablePrefix) as
-          | { cnt?: number }
-          | undefined)
-      : (this.db
-          .prepare(
-            `SELECT COUNT(*) AS cnt FROM resource_policies
-             WHERE workspace_id = ? AND collection = '/views'
-               AND substr(record_id, 1, ?) = ?
-               AND access_mode = 'members'`,
-          )
-          .get(workspaceId, tablePrefix.length, tablePrefix) as { cnt?: number } | undefined)
+    let row: { cnt?: number } | undefined
+    if (savedViewIds) {
+      const policyRows = this.db
+        .prepare(
+          `SELECT record_id FROM resource_policies
+           WHERE workspace_id = ? AND collection = '/views'
+             AND substr(record_id, 1, ?) = ?
+             AND access_mode = 'members'`,
+        )
+        .all(workspaceId, tablePrefix.length, tablePrefix) as Array<{ record_id: string }>
+      let count = 0
+      for (const p of policyRows) {
+        if (savedViewIds.has(p.record_id.slice(tablePrefix.length))) count += 1
+      }
+      row = { cnt: count }
+    } else {
+      row = this.db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM resource_policies
+           WHERE workspace_id = ? AND collection = '/views'
+             AND substr(record_id, 1, ?) = ?
+             AND access_mode = 'members'`,
+        )
+        .get(workspaceId, tablePrefix.length, tablePrefix) as { cnt?: number } | undefined
+    }
 
     if (Number(row?.cnt ?? 0) <= 1) {
       throw new CollabError('至少保留一个空间视图', 400)
@@ -605,19 +606,31 @@ export class RecordAccessStore {
   ): Array<{ id: string; name: string; memberCount: number; accessMode: 'private' | 'workspace'; grantCount: number }> {
     if (!workspaceId || !actorId) return []
     try {
+      const wsDb = this.core.workspaceDataDb(workspaceId)
       const memberRow = this.db
         .prepare(`SELECT role FROM workspace_members WHERE workspace_id = ? AND account_id = ? LIMIT 1`)
         .get(workspaceId, actorId) as { role?: string } | undefined
       const isWsAdmin = memberRow?.role === 'owner' || memberRow?.role === 'admin'
-      const rows = this.db
+      const wsMemberIds = new Set(
+        (
+          this.db
+            .prepare(`SELECT account_id FROM workspace_members WHERE workspace_id = ?`)
+            .all(workspaceId) as Array<{ account_id: string }>
+        ).map((r) => r.account_id),
+      )
+      const grantCounts = new Map<string, number>()
+      const grantRows = this.db
         .prepare(
-          `SELECT c.id, c.name, c.access_mode,
-                  (SELECT COUNT(*) FROM channel_members cm
-                   JOIN workspace_members wm
-                     ON wm.workspace_id = c.workspace_id AND wm.account_id = cm.member_id
-                   WHERE cm.channel_id = c.id AND cm.member_type = 'account') AS member_count,
-                  (SELECT COUNT(*) FROM record_grants g
-                   WHERE g.workspace_id = c.workspace_id AND g.subject_type = 'channel' AND g.subject_id = c.id) AS grant_count
+          `SELECT subject_id, COUNT(*) AS cnt FROM record_grants
+           WHERE workspace_id = ? AND subject_type = 'channel'
+           GROUP BY subject_id`,
+        )
+        .all(workspaceId) as Array<{ subject_id: string; cnt: number }>
+      for (const g of grantRows) grantCounts.set(g.subject_id, Number(g.cnt ?? 0))
+
+      const rows = wsDb
+        .prepare(
+          `SELECT c.id, c.name, c.access_mode
            FROM channels c
            WHERE c.workspace_id = ?
              AND COALESCE(c.kind, 'channel') != 'dm'
@@ -636,16 +649,24 @@ export class RecordAccessStore {
         id: string
         name: string
         access_mode: string
-        member_count: number
-        grant_count: number
       }>
-      return rows.map((r) => ({
-        id: r.id,
-        name: String(r.name || r.id).trim(),
-        memberCount: Number(r.member_count ?? 0),
-        accessMode: r.access_mode === 'workspace' ? 'workspace' : 'private',
-        grantCount: Number(r.grant_count ?? 0),
-      }))
+      const memberRowsStmt = wsDb.prepare(
+        `SELECT member_id FROM channel_members WHERE channel_id = ? AND member_type = 'account'`,
+      )
+      return rows.map((r) => {
+        const cmRows = memberRowsStmt.all(r.id) as Array<{ member_id: string }>
+        let memberCount = 0
+        for (const cm of cmRows) {
+          if (wsMemberIds.has(cm.member_id)) memberCount += 1
+        }
+        return {
+          id: r.id,
+          name: String(r.name || r.id).trim(),
+          memberCount,
+          accessMode: r.access_mode === 'workspace' ? 'workspace' : 'private',
+          grantCount: grantCounts.get(r.id) ?? 0,
+        }
+      })
     } catch {
       return []
     }
@@ -658,11 +679,12 @@ export class RecordAccessStore {
   ): { accountIds: string[]; agentIds: string[] } {
     if (!workspaceId || !channelId) return { accountIds: [], agentIds: [] }
     try {
-      const channel = this.db
+      const wsDb = this.core.workspaceDataDb(workspaceId)
+      const channel = wsDb
         .prepare(`SELECT id, access_mode FROM channels WHERE id = ? AND workspace_id = ? LIMIT 1`)
         .get(channelId, workspaceId) as { id: string; access_mode?: string } | undefined
       if (!channel) return { accountIds: [], agentIds: [] }
-      const rows = this.db
+      const rows = wsDb
         .prepare(`SELECT member_type, member_id FROM channel_members WHERE channel_id = ?`)
         .all(channelId) as Array<{ member_type: string; member_id: string }>
       const accountIds = new Set<string>()

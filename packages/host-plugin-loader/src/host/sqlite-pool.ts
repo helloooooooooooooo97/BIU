@@ -1,5 +1,5 @@
 import { statSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { resolve, sep } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { openSqlite } from './sqlite-open.ts'
 import type { SqlMetricEvent } from './ports.ts'
@@ -258,8 +258,40 @@ function wrapSharedHandle(entry: SharedPoolEntry): DatabaseSync {
 
 export function sharedSqlitePoolStats() {
   let totalRefs = 0
-  for (const entry of sharedPool.values()) totalRefs += entry.refCount
+  for (const entry of sharedPool.values()) {
+    totalRefs += entry.refCount
+  }
   return { connections: sharedPool.size, totalRefs }
+}
+
+/** Counts pooled SQLite connections currently open under `.../workspaces/...` shards. */
+export function sharedWorkspaceShardCount(): number {
+  let count = 0
+  const marker = `${sep}workspaces${sep}`
+  for (const entry of sharedPool.values()) {
+    if (entry.resolvedPath.includes(marker)) count += 1
+  }
+  return count
+}
+
+/** Closes all pooled SQLite connections located at or under `prefixPath` (e.g. when deleting a workspace shard). */
+export function closeSharedSqliteConnectionsByPrefix(prefixPath: string): number {
+  const normalized = resolve(prefixPath)
+  const dirPrefix = normalized.endsWith(sep) ? normalized : `${normalized}${sep}`
+  let closedCount = 0
+  for (const [key, entry] of [...sharedPool.entries()]) {
+    if (entry.resolvedPath !== normalized && !entry.resolvedPath.startsWith(dirPrefix)) continue
+    sharedPool.delete(key)
+    migratedInodes.delete(entry.resolvedPath)
+    entry.stmtCache.clear()
+    try {
+      entry.raw.close()
+    } catch {
+      /* ignore */
+    }
+    closedCount += 1
+  }
+  return closedCount
 }
 
 export function closeAllSharedSqliteConnections() {

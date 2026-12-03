@@ -72,6 +72,7 @@ export class AccountService extends Service implements AccountServicePort {
     ctx.effect(
       () => () => {
         this.store.flushLastSeenUpdates()
+        this.store.closeWorkspaceShards?.()
         db.close()
       },
       'host-account.db',

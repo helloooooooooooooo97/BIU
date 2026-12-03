@@ -30,16 +30,25 @@ export function readMemberRow(db: DatabaseSync, accountId: string, workspaceId: 
 }
 
 /** 动态校验账号当前是否仍在指定群聊中（退群/被移出/群解散或移出空间后立即返回 false）。 */
-export function matchesChannelRow(db: DatabaseSync, workspaceId: string, channelId: string, accountId: string): boolean {
+export function matchesChannelRow(
+  db: DatabaseSync,
+  workspaceId: string,
+  channelId: string,
+  accountId: string,
+  channelDb: DatabaseSync = db,
+): boolean {
   if (!workspaceId || !channelId || !accountId) return false
   try {
-    const row = db
+    // 先校验空间成员资格（控制面 DB），再校验群聊成员资格（空间分片 DB 或同库）
+    const wsMember = db
+      .prepare('SELECT 1 AS ok FROM workspace_members WHERE workspace_id = ? AND account_id = ? LIMIT 1')
+      .get(workspaceId, accountId) as { ok?: number } | undefined
+    if (!wsMember?.ok) return false
+    const row = channelDb
       .prepare(
         `SELECT 1 AS ok
          FROM channels c
          JOIN channel_members cm ON cm.channel_id = c.id
-         JOIN workspace_members wm
-           ON wm.workspace_id = c.workspace_id AND wm.account_id = cm.member_id
          WHERE c.id = ?
            AND c.workspace_id = ?
            AND COALESCE(c.kind, 'channel') != 'dm'
@@ -61,10 +70,11 @@ export function isGrantableChannelRow(
   channelId: string,
   actorId: string,
   membershipOf: (accountId: string, workspaceId: string) => WorkspaceRole | null,
+  channelDb: DatabaseSync = db,
 ): boolean {
   if (!workspaceId || !channelId || !actorId) return false
   try {
-    const ch = db
+    const ch = channelDb
       .prepare(
         `SELECT id, access_mode, kind FROM channels
          WHERE id = ? AND workspace_id = ? LIMIT 1`,
@@ -74,7 +84,7 @@ export function isGrantableChannelRow(
     if (ch.access_mode === 'workspace') return true
     const wsRole = membershipOf(actorId, workspaceId)
     if (wsRole === 'owner' || wsRole === 'admin') return true
-    return matchesChannelRow(db, workspaceId, channelId, actorId)
+    return matchesChannelRow(db, workspaceId, channelId, actorId, channelDb)
   } catch {
     return false
   }

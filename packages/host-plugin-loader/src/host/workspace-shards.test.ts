@@ -1,0 +1,308 @@
+/** @vitest-environment node */
+import { test } from 'vitest'
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  WorkspaceShardLruCache,
+  biuSqlitePath,
+  closeAllSharedBiuConnections,
+  currentRequestWorkspaceId,
+  deleteWorkspaceShard,
+  eventsSqlitePath,
+  openAndMigrateBiu,
+  openAndMigrateEvents,
+  openWorkspaceBiu,
+  resetWorkspaceShardSeedCache,
+  runWithAccount,
+  runWithRequestWorkspace,
+  runWithWorkspace,
+  safeWorkspaceDirName,
+  scopedBiuSqlitePath,
+  scopedEventsSqlitePath,
+  sharedWorkspaceShardCount,
+  workspaceBiuSqlitePath,
+  workspaceDataDir,
+  workspaceEventsSqlitePath,
+  writeEditorContent,
+  readEditorContent,
+} from './data-dir.ts'
+import { CollabStore } from '../../../host-account/src/host/store.ts'
+import { ensureSqliteSessionStore } from '../../../host-session-store/src/host/sqlite-session-store.ts'
+import { TagStore } from '../../../core-file-system/src/host/tags-store.ts'
+import { SavedViewsStore } from '../../../core-file-system/src/host/saved-views.ts'
+import { NoticesStore } from '../../../core-notices/src/host/notices-store.ts'
+
+function withTempHome<T>(fn: (root: string) => Promise<T> | T): Promise<T> {
+  const root = mkdtempSync(join(tmpdir(), 'biu-ws-shard-'))
+  resetWorkspaceShardSeedCache()
+  return Promise.resolve()
+    .then(() => runWithWorkspace({ id: 'test-home', root }, () => fn(root)))
+    .finally(() => {
+      closeAllSharedBiuConnections()
+      resetWorkspaceShardSeedCache()
+      rmSync(root, { recursive: true, force: true })
+    })
+}
+
+test('safeWorkspaceDirName prevents traversal and avoids collisions', () => {
+  assert.equal(safeWorkspaceDirName('ws_alpha-1'), 'ws_alpha-1')
+  const a = safeWorkspaceDirName('../escape/a')
+  const b = safeWorkspaceDirName('../escape/b')
+  assert.equal(a.includes('/') || a.includes('..'), false)
+  assert.equal(b.includes('/') || b.includes('..'), false)
+  assert.notEqual(a, b)
+})
+
+test('both local (BIU_ONLINE=0) and cloud (BIU_ONLINE=1) isolate workspaces into separate SQLite shards', async () => {
+  for (const mode of ['0', '1'] as const) {
+    const prevOnline = process.env.BIU_ONLINE
+    process.env.BIU_ONLINE = mode
+    try {
+      await withTempHome(async (root) => {
+        const globalPath = biuSqlitePath(root)
+        const globalEvents = eventsSqlitePath(root)
+
+        // Two workspaces resolve to distinct physical SQLite files
+        const alphaPath = workspaceBiuSqlitePath('ws-alpha', root)
+        const betaPath = workspaceBiuSqlitePath('ws-beta', root)
+        const alphaEvents = workspaceEventsSqlitePath('ws-alpha', root)
+        const betaEvents = workspaceEventsSqlitePath('ws-beta', root)
+        assert.notEqual(alphaPath, globalPath)
+        assert.notEqual(betaPath, globalPath)
+        assert.notEqual(alphaPath, betaPath)
+        assert.notEqual(alphaEvents, betaEvents)
+        assert.equal(runWithRequestWorkspace('ws-alpha', () => scopedBiuSqlitePath()), alphaPath)
+        assert.equal(runWithRequestWorkspace('ws-beta', () => scopedEventsSqlitePath()), betaEvents)
+
+        // TagStore + SavedViewsStore + NoticesStore + SqliteSessionStore all physically isolate by workspace
+        const tags = new TagStore().open(globalPath)
+        const views = new SavedViewsStore().open(globalPath)
+        views.setWorkspaceResolver(() => currentRequestWorkspaceId())
+        const notices = new NoticesStore().open(globalPath)
+        const sessions = await ensureSqliteSessionStore(globalPath, globalEvents)
+
+        try {
+          await runWithRequestWorkspace('ws-alpha', async () => {
+            tags.upsert({ id: 'tag-a', label: 'AlphaTag', fields: [] })
+            views.replace('/pages', [{ id: 'v-a', name: 'AlphaView', mode: 'table' }], 'u1')
+            notices.push({ kind: 'system', title: 'AlphaNotice', sourceKey: 'src-a', accountId: 'u1', workspaceId: 'ws-alpha' })
+            await sessions.save({
+              id: 'sess-alpha',
+              version: 1,
+              events: [{ type: 'user/message', seq: 0, ts: 1000, text: 'hello alpha', kind: 'wake' }],
+            })
+          })
+
+          await runWithRequestWorkspace('ws-beta', async () => {
+            tags.upsert({ id: 'tag-b', label: 'BetaTag', fields: [] })
+            views.replace('/pages', [{ id: 'v-b', name: 'BetaView', mode: 'table' }], 'u1')
+            notices.push({ kind: 'system', title: 'BetaNotice', sourceKey: 'src-b', accountId: 'u1', workspaceId: 'ws-beta' })
+            await sessions.save({
+              id: 'sess-beta',
+              version: 1,
+              events: [{ type: 'user/message', seq: 0, ts: 2000, text: 'hello beta', kind: 'wake' }],
+            })
+          })
+
+          // Physical files exist on disk under .biu/workspaces/<wsId>/
+          assert.equal(existsSync(alphaPath), true)
+          assert.equal(existsSync(betaPath), true)
+          assert.equal(existsSync(alphaEvents), true)
+          assert.equal(existsSync(betaEvents), true)
+
+          // Verify strict physical isolation inside each SQLite file
+          const rawAlpha = openAndMigrateBiu(alphaPath)
+          const rawBeta = openAndMigrateBiu(betaPath)
+          try {
+            const alphaTagIds = (rawAlpha.prepare('SELECT id FROM tags').all() as Array<{ id: string }>).map((r) => r.id)
+            const betaTagIds = (rawBeta.prepare('SELECT id FROM tags').all() as Array<{ id: string }>).map((r) => r.id)
+            assert.deepEqual(alphaTagIds, ['tag-a'])
+            assert.deepEqual(betaTagIds, ['tag-b'])
+
+            const alphaAgentIds = (rawAlpha.prepare('SELECT id FROM agents').all() as Array<{ id: string }>).map((r) => r.id)
+            const betaAgentIds = (rawBeta.prepare('SELECT id FROM agents').all() as Array<{ id: string }>).map((r) => r.id)
+            assert.deepEqual(alphaAgentIds, ['sess-alpha'])
+            assert.deepEqual(betaAgentIds, ['sess-beta'])
+          } finally {
+            rawAlpha.close()
+            rawBeta.close()
+          }
+
+          // Store reads under each workspace scope only see their own shard
+          assert.deepEqual(
+            runWithRequestWorkspace('ws-alpha', () => tags.list().map((t) => t.id)),
+            ['tag-a'],
+          )
+          assert.deepEqual(
+            runWithRequestWorkspace('ws-beta', () => tags.list().map((t) => t.id)),
+            ['tag-b'],
+          )
+          assert.deepEqual(
+            (await sessions.listSummaries({ workspaceId: 'ws-alpha' })).map((s) => s.id),
+            ['sess-alpha'],
+          )
+          assert.deepEqual(
+            (await sessions.listSummaries({ workspaceId: 'ws-beta' })).map((s) => s.id),
+            ['sess-beta'],
+          )
+          assert.equal(
+            runWithAccount('u1', () => runWithRequestWorkspace('ws-alpha', () => notices.list().length)),
+            1,
+          )
+          assert.equal(
+            runWithAccount('u1', () => runWithRequestWorkspace('ws-alpha', () => notices.list()[0]?.title)),
+            'AlphaNotice',
+          )
+        } finally {
+          sessions.close()
+          notices.dispose()
+        }
+      })
+    } finally {
+      if (prevOnline === undefined) delete process.env.BIU_ONLINE
+      else process.env.BIU_ONLINE = prevOnline
+    }
+  }
+})
+
+test('automatically migrates legacy single-DB workspace rows losslessly into per-workspace shards', async () => {
+  await withTempHome(async (root) => {
+    const legacyPath = biuSqlitePath(root)
+    const legacyEventsPath = eventsSqlitePath(root)
+    mkdirSync(join(root, '.biu'), { recursive: true })
+
+    // Seed legacy single-DB with 2 workspaces
+    const legacyDb = openAndMigrateBiu(legacyPath, { foreignKeys: false })
+    const legacyEventsDb = openAndMigrateEvents(legacyEventsPath)
+    try {
+      const store = new CollabStore(legacyDb)
+      const alice = store.register('Alice', Date.now(), 'pass123456', 'alice@example.com')
+      const wsA = store.createWorkspace(alice.id, 'Legacy A')
+      const wsB = store.createWorkspace(alice.id, 'Legacy B')
+
+      // Pages + editor content
+      legacyDb
+        .prepare('INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run('p-a', 'Page A', null, '[]', '', 100, 100)
+      legacyDb
+        .prepare('INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run('p-b', 'Page B', null, '[]', '', 200, 200)
+      writeEditorContent(legacyDb, '/pages', 'p-a', 'Body of A')
+      writeEditorContent(legacyDb, '/pages', 'p-b', 'Body of B')
+      store.attachAs(wsA.id, '/pages', 'p-a', alice.id)
+      store.attachAs(wsB.id, '/pages', 'p-b', alice.id)
+
+      // Agents + events
+      legacyDb
+        .prepare('INSERT INTO agents (id, version, event_count, title, updated_at) VALUES (?, ?, ?, ?, ?)')
+        .run('ag-a', 1, 1, 'Agent A', 100)
+      legacyDb
+        .prepare('INSERT INTO agents (id, version, event_count, title, updated_at) VALUES (?, ?, ?, ?, ?)')
+        .run('ag-b', 1, 1, 'Agent B', 200)
+      store.attachAs(wsA.id, '/agents', 'ag-a', alice.id)
+      store.attachAs(wsB.id, '/agents', 'ag-b', alice.id)
+      legacyEventsDb
+        .prepare('INSERT INTO events (session_id, seq, ts, type, event_json) VALUES (?, ?, ?, ?, ?)')
+        .run('ag-a', 0, 100, 'user/message', JSON.stringify({ type: 'user/message', seq: 0, ts: 100, text: 'hi A', kind: 'wake' }))
+      legacyEventsDb
+        .prepare('INSERT INTO events (session_id, seq, ts, type, event_json) VALUES (?, ?, ?, ?, ?)')
+        .run('ag-b', 0, 200, 'user/message', JSON.stringify({ type: 'user/message', seq: 0, ts: 200, text: 'hi B', kind: 'wake' }))
+
+      // Channels
+      legacyDb
+        .prepare(
+          `INSERT INTO channels (id, workspace_id, name, kind, access_mode, created_by, created_at, updated_at)
+           VALUES (?, ?, ?, 'channel', 'workspace', ?, 100, 100)`,
+        )
+        .run('ch-a', wsA.id, 'Chan A', alice.id)
+      legacyDb
+        .prepare(
+          `INSERT INTO channel_members (channel_id, member_type, member_id, role, added_at)
+           VALUES (?, 'account', ?, 'owner', 100)`,
+        )
+        .run('ch-a', alice.id)
+
+      // Open workspace A shard -> triggers lossless legacy migration for wsA only
+      const shardA = openWorkspaceBiu(wsA.id, { parent: root, foreignKeys: false })
+      try {
+        const pagesA = (shardA.prepare('SELECT id, title FROM pages').all() as Array<{ id: string; title: string }>).map(
+          (r) => ({ ...r }),
+        )
+        assert.deepEqual(pagesA, [{ id: 'p-a', title: 'Page A' }])
+        assert.equal(readEditorContent(shardA, '/pages', 'p-a'), 'Body of A')
+        assert.equal(readEditorContent(shardA, '/pages', 'p-b'), '')
+
+        const chsA = (shardA.prepare('SELECT id FROM channels').all() as Array<{ id: string }>).map((r) => r.id)
+        assert.deepEqual(chsA, ['ch-a'])
+      } finally {
+        shardA.close()
+      }
+
+      // Open sessions via SqliteSessionStore -> triggers legacy events migration too
+      const sessions = await ensureSqliteSessionStore(legacyPath, legacyEventsPath)
+      try {
+        const recA = await runWithRequestWorkspace(wsA.id, () => sessions.load('ag-a'))
+        const recBInA = await runWithRequestWorkspace(wsA.id, () => sessions.load('ag-b'))
+        assert.equal(recA?.events.length, 1)
+        assert.equal(recA?.events[0]?.type === 'user/message' ? recA.events[0].text : '', 'hi A')
+        assert.equal(recBInA, undefined)
+
+        const recB = await runWithRequestWorkspace(wsB.id, () => sessions.load('ag-b'))
+        assert.equal(recB?.events.length, 1)
+        assert.equal(recB?.events[0]?.type === 'user/message' ? recB.events[0].text : '', 'hi B')
+      } finally {
+        sessions.close()
+      }
+
+      // CollabStore channel authorization reads from workspace shard seamlessly
+      assert.equal(store.authorization.matchesChannel(wsA.id, 'ch-a', alice.id), true)
+      assert.equal(store.listGrantableChannels(alice.id, wsA.id).some((c) => c.id === 'ch-a'), true)
+
+      // Deleting workspace physically removes its shard directory
+      const wsBDir = workspaceDataDir(wsB.id, root)
+      assert.equal(existsSync(wsBDir), true)
+      store.deleteWorkspace(alice.id, wsB.id, 'Legacy B')
+      assert.equal(existsSync(wsBDir), false)
+    } finally {
+      legacyEventsDb.close()
+      legacyDb.close()
+    }
+  })
+})
+
+test('WorkspaceShardLruCache evicts oldest shards and BIU_WORKSPACE_SHARDING=0 falls back cleanly', async () => {
+  await withTempHome(async (root) => {
+    const evicted: string[] = []
+    const cache = new WorkspaceShardLruCache<{ close: () => void }>(
+      (val, key) => {
+        evicted.push(key)
+        val.close()
+      },
+      () => 2,
+    )
+    const open = (ws: string) => cache.getOrCreate(ws, () => openWorkspaceBiu(ws, { parent: root }))
+    open('ws-1')
+    open('ws-2')
+    open('ws-1') // touch ws-1 so ws-2 becomes LRU
+    open('ws-3') // evicts ws-2
+    assert.deepEqual(evicted, ['ws-2'])
+    assert.equal(cache.size, 2)
+    assert.equal(sharedWorkspaceShardCount(), 2)
+    cache.clear()
+    assert.equal(sharedWorkspaceShardCount(), 0)
+    assert.equal(deleteWorkspaceShard('ws-1', root), true)
+    assert.equal(existsSync(workspaceDataDir('ws-1', root)), false)
+
+    // Rollback toggle BIU_WORKSPACE_SHARDING=0
+    const prev = process.env.BIU_WORKSPACE_SHARDING
+    process.env.BIU_WORKSPACE_SHARDING = '0'
+    try {
+      assert.equal(runWithRequestWorkspace('ws-1', () => scopedBiuSqlitePath()), biuSqlitePath(root))
+    } finally {
+      if (prev === undefined) delete process.env.BIU_WORKSPACE_SHARDING
+      else process.env.BIU_WORKSPACE_SHARDING = prev
+    }
+  })
+})

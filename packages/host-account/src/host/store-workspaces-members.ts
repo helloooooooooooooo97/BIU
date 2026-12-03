@@ -155,6 +155,7 @@ export class WorkspaceMemberStore {
       throw error
     }
     this.core.invalidateWorkspaceCaches(workspaceId)
+    this.core.deleteWorkspaceDataShard(workspaceId)
     const next = this.listWorkspaces(actorId)[0]
     if (next) this.core.setActive(actorId, next.id)
     return { id: workspaceId, deleted: true as const, sessionIds, activeWorkspaceId: next?.id ?? '' }
@@ -1023,7 +1024,8 @@ export class WorkspaceMemberStore {
    */
   private cleanupMemberChannels(workspaceId: string, accountId: string, transferTo?: string): string[] {
     if (!workspaceId || !accountId) return []
-    const tableCount = this.db
+    const wsDb = this.core.workspaceDataDb(workspaceId)
+    const tableCount = wsDb
       .prepare(
         `SELECT COUNT(*) AS cnt FROM sqlite_master
          WHERE type = 'table' AND name IN ('channels', 'channel_members')`,
@@ -1032,12 +1034,12 @@ export class WorkspaceMemberStore {
     if (Number(tableCount?.cnt ?? 0) < 2) return []
 
     const hasFollows = Boolean(
-      this.db
+      wsDb
         .prepare(`SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'channel_thread_follows' LIMIT 1`)
         .get(),
     )
 
-    const affected = this.db
+    const affected = wsDb
       .prepare(
         `SELECT DISTINCT c.id, c.created_by
          FROM channels c
@@ -1050,20 +1052,20 @@ export class WorkspaceMemberStore {
       .all(accountId, workspaceId, accountId) as Array<{ id: string; created_by?: string }>
     if (!affected.length) return []
 
-    const delMember = this.db.prepare(
+    const delMember = wsDb.prepare(
       `DELETE FROM channel_members WHERE channel_id = ? AND member_type = 'account' AND member_id = ?`,
     )
     const delFollow = hasFollows
-      ? this.db.prepare(`DELETE FROM channel_thread_follows WHERE channel_id = ? AND account_id = ?`)
+      ? wsDb.prepare(`DELETE FROM channel_thread_follows WHERE channel_id = ? AND account_id = ?`)
       : null
-    const nextOwnerStmt = this.db.prepare(
+    const nextOwnerStmt = wsDb.prepare(
       `SELECT member_id FROM channel_members
        WHERE channel_id = ? AND member_type = 'account' AND member_id != ?
        ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END ASC, added_at ASC, rowid ASC
        LIMIT 1`,
     )
-    const updateCreator = this.db.prepare(`UPDATE channels SET created_by = ? WHERE id = ?`)
-    const promoteOwner = this.db.prepare(
+    const updateCreator = wsDb.prepare(`UPDATE channels SET created_by = ? WHERE id = ?`)
+    const promoteOwner = wsDb.prepare(
       `UPDATE channel_members SET role = 'owner' WHERE channel_id = ? AND member_type = 'account' AND member_id = ?`,
     )
 

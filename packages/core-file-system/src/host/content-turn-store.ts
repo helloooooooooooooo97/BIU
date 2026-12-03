@@ -1,7 +1,14 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { biuSqlitePath, currentTenantScope, openAndMigrateBiu } from '@biu/host-plugin-loader/data-dir'
+import {
+  WorkspaceShardLruCache,
+  biuSqlitePath,
+  currentTenantScope,
+  isWorkspaceShardingEnabled,
+  openAndMigrateBiu,
+  openWorkspaceBiuForBase,
+} from '@biu/host-plugin-loader/data-dir'
 import { diffLineStats } from './line-diff.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
@@ -278,6 +285,14 @@ function importLegacyContentTurnsJson(db: DatabaseSync, legacyJsonPath: string) 
 export class ContentTurnStore {
   private file = ''
   private db: DatabaseSync | null = null
+  private baseSqlitePath = ''
+  private shardDbs = new WorkspaceShardLruCache<DatabaseSync>((db) => {
+    try {
+      db.close()
+    } catch {
+      /* ignore */
+    }
+  })
   private ownsDb = false
   private maxRows = MAX_CONTENT_TURN_ROWS
   private maxAgeMs = MAX_CONTENT_TURN_AGE_MS
@@ -289,6 +304,8 @@ export class ContentTurnStore {
   private flushSeq = 0
 
   private closeDb() {
+    this.shardDbs.clear()
+    this.baseSqlitePath = ''
     if (this.db && this.ownsDb) {
       try {
         this.db.close()
@@ -298,6 +315,19 @@ export class ContentTurnStore {
     }
     this.db = null
     this.ownsDb = false
+  }
+
+  private dbFor(workspaceId?: string): DatabaseSync | null {
+    if (!this.db) return null
+    const ws = String(workspaceId ?? currentTenantScope().workspaceId ?? '').trim()
+    if (this.baseSqlitePath && this.baseSqlitePath !== ':memory:' && ws && isWorkspaceShardingEnabled()) {
+      return this.shardDbs.getOrCreate(ws, () => {
+        const shardDb = openWorkspaceBiuForBase(this.baseSqlitePath, ws, { foreignKeys: false })
+        shardDb.exec(ENSURE_CONTENT_TURNS_SQL)
+        return shardDb
+      })
+    }
+    return this.db
   }
 
   open(target?: string | DatabaseSync, options?: ContentTurnStoreOpenOptions) {
@@ -354,6 +384,7 @@ export class ContentTurnStore {
     const db = openAndMigrateBiu(sqliteTarget, { foreignKeys: false })
     db.exec(ENSURE_CONTENT_TURNS_SQL)
     this.db = db
+    this.baseSqlitePath = sqliteTarget
     this.ownsDb = true
     this.file = ''
     const legacyPath =
@@ -386,8 +417,8 @@ export class ContentTurnStore {
     const path = input.path.trim()
     if (!sid || !Number.isInteger(input.turn) || input.turn < 1 || !path) return
 
-    if (this.db) {
-      const db = this.db
+    const db = this.dbFor()
+    if (db) {
       const id = fileRowId(sid, input.turn, path)
       const existing = db.prepare(`SELECT payload_json FROM content_turns WHERE id = ?`).get(id) as
         | { payload_json: string }
@@ -435,8 +466,8 @@ export class ContentTurnStore {
     const path = op.path.trim()
     if (!sid || !Number.isInteger(turn) || turn < 1 || !path) return
 
-    if (this.db) {
-      const db = this.db
+    const db = this.dbFor()
+    if (db) {
       const id = opRowId(sid, turn, op.op, path)
       const workspaceId = currentTenantScope().workspaceId.trim()
       const now = Date.now()
@@ -490,9 +521,10 @@ export class ContentTurnStore {
   listFiles(sessionId: string, turn: number): ContentTurnFile[] {
     const sid = sessionId.trim()
     if (!sid || !Number.isInteger(turn) || turn < 1) return []
-    if (this.db) {
+    const db = this.dbFor()
+    if (db) {
       const prefix = fileTurnPrefix(sid, turn)
-      const rows = this.db
+      const rows = db
         .prepare(
           `SELECT payload_json FROM content_turns
            WHERE session_id = ? AND substr(id, 1, ?) = ?
@@ -513,9 +545,10 @@ export class ContentTurnStore {
   listOps(sessionId: string, turn: number): TurnOp[] {
     const sid = sessionId.trim()
     if (!sid || !Number.isInteger(turn) || turn < 1) return []
-    if (this.db) {
+    const db = this.dbFor()
+    if (db) {
       const prefix = opTurnPrefix(sid, turn)
-      const rows = this.db
+      const rows = db
         .prepare(
           `SELECT payload_json FROM content_turns
            WHERE session_id = ? AND substr(id, 1, ?) = ?
@@ -538,8 +571,9 @@ export class ContentTurnStore {
     const sid = sessionId.trim()
     const targetPath = path.trim()
     if (!sid || !Number.isInteger(turn) || turn < 1 || !targetPath) return null
-    if (this.db) {
-      const row = this.db
+    const db = this.dbFor()
+    if (db) {
+      const row = db
         .prepare(`SELECT payload_json FROM content_turns WHERE id = ?`)
         .get(fileRowId(sid, turn, targetPath)) as { payload_json: string } | undefined
       return row ? parseFilePayload(row.payload_json) : null
@@ -550,8 +584,9 @@ export class ContentTurnStore {
 
   /** Prune expired / excess SQLite rows according to configured age & total-row retention bounds. */
   pruneRetention(now = Date.now()) {
-    if (!this.db) return 0
-    return this.pruneRetentionSql(this.db, now)
+    const db = this.dbFor()
+    if (!db) return 0
+    return this.pruneRetentionSql(db, now)
   }
 
   private trimSessionSql(db: DatabaseSync, sessionId: string) {
