@@ -734,7 +734,7 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
     dataPath,
     dataPathRef,
     detailIdRef,
-    contentVersionsRef: contentVersions,
+    contentVersionsRef: detailLoader.contentVersions,
     pageRef,
     itemsRef,
     totalRef,
