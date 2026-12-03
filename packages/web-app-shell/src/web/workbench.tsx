@@ -16,7 +16,6 @@ import {
   LinkSlashIcon,
   Squares2X2Icon,
   XMarkIcon,
-  ChevronDoubleLeftIcon,
   ChevronDoubleRightIcon,
 } from '@heroicons/react/16/solid'
 import { chromeIcon } from './chrome-icon.ts'
@@ -76,7 +75,6 @@ import {
   findLeaf,
   findLeafByTab,
   findTopLeftLeafId,
-  findTopRightLeafId,
   collectTopEdgeLeafIds,
   isSplitTree,
   listLeaves,
@@ -1130,7 +1128,6 @@ export const Workbench = memo(function Workbench({
   const pinnedSet = useMemo(() => new Set(pinned), [pinned])
 
   const topLeftLeafId = splitActive ? findTopLeftLeafId(splitTree) : focusedLeaf.id
-  const topRightLeafId = splitActive ? findTopRightLeafId(splitTree) : focusedLeaf.id
   const topEdgeLeafIds = splitActive ? collectTopEdgeLeafIds(splitTree) : null
 
   const topLeftControls = (
@@ -1182,19 +1179,7 @@ export const Workbench = memo(function Workbench({
   )
 
   const closeWorkbenchAction = onCloseWorkbench ?? onCloseOverlay
-  const expandChatControl =
-    chatCollapsed && onExpandChat ? (
-      <button
-        type="button"
-        className="chat-view-header-expand"
-        title="展开聊天"
-        aria-label="展开聊天"
-        data-testid="chat-pane-expand"
-        onClick={onExpandChat}
-      >
-        <ChevronDoubleLeftIcon {...chromeIcon} />
-      </button>
-    ) : null
+  const expandChatAction = chatCollapsed && onExpandChat ? onExpandChat : undefined
 
   return (
     <>
@@ -1281,6 +1266,7 @@ export const Workbench = memo(function Workbench({
                       <WorkbenchPaneMoreMenu
                         leafId={leaf.id}
                         isSplit={false}
+                        onExpandChat={expandChatAction}
                         onSplitRight={() => splitLeafDuplicate(leaf.id, 'row')}
                         onSplitDown={() => splitLeafDuplicate(leaf.id, 'column')}
                       />
@@ -1296,7 +1282,6 @@ export const Workbench = memo(function Workbench({
                           <XMarkIcon {...chromeIcon} />
                         </button>
                       ) : null}
-                      {expandChatControl}
                     </WorkbenchPaneMenuSlot>
                   </div>
                 ) : (
@@ -1308,6 +1293,7 @@ export const Workbench = memo(function Workbench({
                         leafId={leaf.id}
                         isSplit
                         compact={!isTopEdge}
+                        onExpandChat={expandChatAction}
                         onSplitRight={() => splitLeafDuplicate(leaf.id, 'row')}
                         onSplitDown={() => splitLeafDuplicate(leaf.id, 'column')}
                         onCloseLeaf={() => closeSplitLeaf(leaf.id)}
@@ -1326,7 +1312,6 @@ export const Workbench = memo(function Workbench({
                       >
                         <XMarkIcon aria-hidden className={isTopEdge ? 'size-4' : 'size-3.5'} />
                       </button>
-                      {leaf.id === topRightLeafId ? expandChatControl : null}
                     </WorkbenchPaneMenuSlot>
                   </div>
                 )}

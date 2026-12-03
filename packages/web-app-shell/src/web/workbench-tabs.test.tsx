@@ -237,7 +237,7 @@ test('Workbench sinks drag, context-menu, caption, and pane-menu updates without
   expect(paneRenders).toBe(paneRendersBefore)
 })
 
-test('Workbench places expand-chat button to the right of close button in both single and split headers', async () => {
+test('Workbench moves expand-chat action into the pane more (...) menu in both single and split headers', async () => {
   const ctx = new Context()
   await ctx.plugin(slots)
   ctx.slots.fill('root', () => null, {
@@ -249,13 +249,16 @@ test('Workbench places expand-chat button to the right of close button in both s
   const slotSvc = (ctx as unknown as { slots: SlotsService }).slots
   const { useSessionView, sessionView } = makeFakeSessionView(null)
   setWorkbenchMode('independent')
+  let expandCalls = 0
 
   const view = render(
     <Workbench
       open
       width={800}
       chatCollapsed
-      onExpandChat={() => undefined}
+      onExpandChat={() => {
+        expandCalls += 1
+      }}
       onCloseWorkbench={() => undefined}
       onWidthChange={() => undefined}
       useSessionView={useSessionView as never}
@@ -265,20 +268,30 @@ test('Workbench places expand-chat button to the right of close button in both s
     />,
   )
 
-  const singleClose = view.getByTestId('workbench-close')
-  const singleExpand = view.getByTestId('chat-pane-expand')
-  expect(Boolean(singleClose.compareDocumentPosition(singleExpand) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+  expect(view.getByTestId('workbench-close')).toBeTruthy()
+  expect(view.queryByTestId('chat-pane-expand')).toBeNull()
 
-  // Split right -> top-right pane must also place chat-pane-expand after its close button
+  fireEvent.click(view.getByTestId('inspector-pane-more'))
+  const singleExpand = view.getByTestId('chat-pane-expand')
+  expect(singleExpand.textContent).toContain('打开会话区')
+  fireEvent.click(singleExpand)
+  expect(expandCalls).toBe(1)
+  expect(view.queryByTestId('inspector-pane-more-menu')).toBeNull()
+
+  // Split right -> top-right pane header still has no standalone expand button, and its ... menu offers 打开会话区
   fireEvent.click(view.getByTestId('inspector-pane-more'))
   fireEvent.click(view.getByTestId('inspector-split-right'))
 
   await waitFor(() => {
-    const splitExpand = view.getByTestId('chat-pane-expand')
-    const paneTools = splitExpand.closest('.inspector-pane-tools')
-    expect(paneTools).toBeTruthy()
-    const paneClose = paneTools!.querySelector('[data-testid^="workbench-pane-close-"]')
-    expect(paneClose).toBeTruthy()
-    expect(Boolean(paneClose!.compareDocumentPosition(splitExpand) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+    expect(view.queryByTestId('chat-pane-expand')).toBeNull()
+    const splitMoreButtons = view.container.querySelectorAll('[data-testid^="inspector-pane-more-"]')
+    expect(splitMoreButtons.length).toBeGreaterThanOrEqual(2)
   })
+
+  const splitMoreButtons = view.container.querySelectorAll<HTMLButtonElement>('[data-testid^="inspector-pane-more-"]')
+  fireEvent.click(splitMoreButtons[splitMoreButtons.length - 1]!)
+  const splitExpand = view.getByTestId('chat-pane-expand')
+  expect(splitExpand.textContent).toContain('打开会话区')
+  fireEvent.click(splitExpand)
+  expect(expandCalls).toBe(2)
 })
