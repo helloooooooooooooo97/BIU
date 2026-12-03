@@ -8,13 +8,15 @@ import type { TableHoldSnap } from './browser-list-cache.ts'
 import type { BrowserTableColumn } from './browser-table-paint.tsx'
 import { PluginSurface } from './browser-row-title.tsx'
 import { UiGlyph } from './nav-glyphs.tsx'
-import { PLUGINS_COLLECTION_PATH, isShareableCollection } from './database-path.ts'
+import { PLUGINS_COLLECTION_PATH, isAccessRequestableCollection, isShareableCollection } from './database-path.ts'
 import { getDatabaseUi } from './database-ui.ts'
 import { PageContentLoading } from './page-content-status.tsx'
 import type { TableColumnSlice } from './table-window.ts'
 import { normalizeAuthzRole } from '../shared/authz-labels.ts'
 import type { TableSandboxItem } from '../shared/table-sandbox-model.ts'
-import { AccessRequestGate, AccessUpgradeBar, isAccessRequestableCollection } from './access-request-gate.tsx'
+
+const AccessRequestGate = lazy(() => import('./access-request-gate.tsx').then((m) => ({ default: m.AccessRequestGate })))
+const AccessUpgradeBar = lazy(() => import('./access-request-gate.tsx').then((m) => ({ default: m.AccessUpgradeBar })))
 
 const RecordDetail = lazy(() => import('./record-detail.tsx').then((m) => ({ default: m.RecordDetail })))
 const LazySharePanel = lazy(() => import('./share-popover.tsx').then((m) => ({ default: m.SharePanel })))
@@ -337,12 +339,14 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
 
   if (detailId && detailAccessDenied && !selected) {
     return (
-      <AccessRequestGate
-        collection={collectionPath}
-        recordId={detailId}
-        onRetry={refreshOpenDetail}
-        onBack={onCloseAccessDenied}
-      />
+      <Suspense fallback={<PageContentLoading />}>
+        <AccessRequestGate
+          collection={collectionPath}
+          recordId={detailId}
+          onRetry={refreshOpenDetail}
+          onBack={onCloseAccessDenied}
+        />
+      </Suspense>
     )
   }
 

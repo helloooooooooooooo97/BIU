@@ -169,7 +169,6 @@ import {
   useSyncTablePaintBag,
 } from './table-ref-helpers.ts'
 import { BrowserRecordStage } from './browser-record-stage.tsx'
-import { isAccessRequestableCollection } from './access-request-gate.tsx'
 import { listStaticAttributeGroups, type StaticCollectionSource } from './static-collection.ts'
 import { queryStaticCollectionAsync } from './table-compute-worker-client.ts'
 import { normalizeColumnSummaries } from './column-summary.ts'
@@ -189,6 +188,7 @@ import {
   PLUGINS_COLLECTION_PATH,
   TRASH_COLLECTION_PATH,
   VIEWS_COLLECTION_PATH,
+  isAccessRequestableCollection,
   isIndexCollection,
   isOverviewCreatableCollection,
   isShareableCollection,
