@@ -7,6 +7,7 @@ dist/
 .cordis/
 # 已安装插件是本地产物，整目录不入库
 .plugin/
+.plugin-versions/
 .workspace/
 *.log
 .DS_Store
