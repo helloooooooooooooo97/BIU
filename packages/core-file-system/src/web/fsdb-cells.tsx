@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react'
+import { useSyncExternalStore, type CSSProperties } from 'react'
 import { BoolBox } from '@biu/biu-ui/bool-box'
 import { actionTone, TAG_TONE_PURPLE, TagChip, TagChips } from '@biu/biu-ui/tag-chip'
 import {
@@ -45,7 +45,7 @@ import { ViewCatalogGlyph } from './view-catalog-glyph.tsx'
 import { AttachmentFile, UrlHref } from './cell-media.tsx'
 import { PersonFace } from './person-cell.tsx'
 import { RecordLinkChips } from './record-link-cell.tsx'
-import { tagChipIcon, tagChipLabel } from './schema-field.tsx'
+import { tagChipIcon, tagChipLabel } from './tag-chip-helpers.tsx'
 import { jumpTag, tagsById } from './tag-catalog.ts'
 
 export function actionIcon(id: string, opts?: { fallback?: boolean; className?: string }) {
@@ -512,7 +512,7 @@ export function ActionCell({
     <button
       type="button"
       className="fsdb-action-btn"
-      style={{ ['--biu-tag' as string]: actionTone(actionId) }}
+      style={{ '--biu-tag': actionTone(actionId) } as CSSProperties}
       aria-label={label}
       onClick={(event) => {
         event.stopPropagation()

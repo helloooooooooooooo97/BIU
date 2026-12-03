@@ -16,7 +16,10 @@ test('core-file-system registers a database page block that persists views in an
   assert.match(blockSrc, /saveJsonAsset/)
   assert.match(blockSrc, /loadJsonAsset/)
 
-  const browserSrc = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
+  const browserSrc =
+    readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
+    '\n' +
+    readFileSync(resolve(import.meta.dirname, './use-browser-controller.ts'), 'utf8')
   assert.match(browserSrc, /hasExternalViews/)
 
   const cssSrc = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')

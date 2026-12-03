@@ -134,7 +134,12 @@ test('record share page supports inheriting subpages directory, unified inherita
     '\n' +
     readFileSync(resolve(import.meta.dirname, './share-workspace-access.tsx'), 'utf8')
   const detail = readFileSync(resolve(import.meta.dirname, './share-chain-detail.tsx'), 'utf8')
-  const browser = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
+  const browser =
+    readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
+    '\n' +
+    readFileSync(resolve(import.meta.dirname, './use-browser-view-lifecycle.ts'), 'utf8') +
+    '\n' +
+    readFileSync(resolve(import.meta.dirname, './use-browser-controller.ts'), 'utf8')
   assert.match(src, /data-testid="fsdb-share-subpages"/)
   assert.match(src, /data-testid="fsdb-share-subcrumbs"/)
   assert.match(popover, /data-testid="fsdb-share-inherited"/)

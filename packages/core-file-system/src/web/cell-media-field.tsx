@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Image } from '@biu/biu-ui'
 import { ArrowUpTrayIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { asAttachmentList, asHttpHref, asImageSrcList, commitAttachments } from '@biu/type-file-system'
@@ -18,6 +18,31 @@ import {
 
 function isFileListKind(kind: 'image' | 'attachment' | 'url' | 'document') {
   return kind === 'attachment' || kind === 'document'
+}
+
+async function uploadPickedMedia(
+  kind: 'image' | 'attachment' | 'document',
+  nextPicked: File[],
+  collectionPath: string | undefined,
+  recordId: string | undefined,
+  fieldKey: string | undefined,
+  existingFiles: ReturnType<typeof asAttachmentList>,
+): Promise<{ addedImages: string[]; addedFiles: Array<{ name: string; href: string; bytes?: number }> }> {
+  const addedImages: string[] = []
+  const addedFiles: Array<{ name: string; href: string; bytes?: number }> = []
+  const path = recordResourcePath(collectionPath, recordId)
+  for (const item of nextPicked) {
+    if (kind === 'document') {
+      const logical = documentLogicalName(recordId ?? '', fieldKey ?? 'doc', item.name, existingFiles)
+      const written = await uploadDbDocument(item, path, logical)
+      addedFiles.push({ name: item.name || written.name, href: written.href, bytes: item.size })
+    } else {
+      const written = await uploadDbAsset(item, path)
+      if (kind === 'image') addedImages.push(written.href)
+      else addedFiles.push({ name: item.name || written.name, href: written.href, bytes: item.size })
+    }
+  }
+  return { addedImages, addedFiles }
 }
 
 export function MediaField({
@@ -43,49 +68,45 @@ export function MediaField({
   const [dragOver, setDragOver] = useState(false)
   const images = kind === 'image' ? asImageSrcList(value) : []
   const imagesRef = useRef(images)
-  imagesRef.current = images
   const files = isFileListKind(kind) ? asAttachmentList(value) : []
   const filesRef = useRef(files)
-  filesRef.current = files
   const href = kind === 'url' ? asHttpHref(value) : ''
 
   async function takeFiles(picked: File[]) {
     setError('')
-    try {
-      if (kind === 'url') return
-      const files = kind === 'image' ? picked.filter((item) => item.type.startsWith('image/')) : picked
-      if (kind === 'image' && !files.length) throw new Error('请选择图片')
-      if (isFileListKind(kind) && !files.length) throw new Error('请选择文件')
-      const addedImages: string[] = []
-      const addedFiles: Array<{ name: string; href: string; bytes?: number }> = []
-      const path = recordResourcePath(collectionPath, recordId)
-      for (const item of files) {
-        if (kind === 'document') {
-          const logical = documentLogicalName(recordId ?? '', fieldKey ?? 'doc', item.name, filesRef.current)
-          const written = await uploadDbDocument(item, path, logical)
-          addedFiles.push({ name: item.name || written.name, href: written.href, bytes: item.size })
-        } else {
-          const written = await uploadDbAsset(item, path)
-          if (kind === 'image') addedImages.push(written.href)
-          else addedFiles.push({ name: item.name || written.name, href: written.href, bytes: item.size })
-        }
-      }
-      if (kind === 'image') commitImages([...imagesRef.current, ...addedImages], onCommit)
-      else {
-        const next = [...filesRef.current]
-        for (const file of addedFiles) {
-          const at = next.findIndex((item) => item.name === file.name)
-          if (at >= 0) next[at] = file
-          else next.push(file)
-        }
-        onCommit(commitAttachments(next))
-      }
-    } catch (err) {
-      setError(String(err instanceof Error ? err.message : err))
+    if (kind === 'url') return
+    const nextPicked = kind === 'image' ? picked.filter((item) => item.type.startsWith('image/')) : picked
+    if (kind === 'image' && !nextPicked.length) {
+      setError('请选择图片')
+      return
     }
+    if (isFileListKind(kind) && !nextPicked.length) {
+      setError('请选择文件')
+      return
+    }
+    uploadPickedMedia(kind, nextPicked, collectionPath, recordId, fieldKey, filesRef.current)
+      .then(({ addedImages, addedFiles }) => {
+        if (kind === 'image') commitImages([...imagesRef.current, ...addedImages], onCommit)
+        else {
+          const next = [...filesRef.current]
+          for (const file of addedFiles) {
+            const at = next.findIndex((item) => item.name === file.name)
+            if (at >= 0) next[at] = file
+            else next.push(file)
+          }
+          onCommit(commitAttachments(next))
+        }
+      })
+      .catch((err) => {
+        setError(String(err instanceof Error ? err.message : err))
+      })
   }
 
-  takeFilesRef.current = takeFiles
+  useLayoutEffect(() => {
+    imagesRef.current = images
+    filesRef.current = files
+    takeFilesRef.current = takeFiles
+  })
 
   useEffect(() => {
     if (kind !== 'image' && !isFileListKind(kind)) return

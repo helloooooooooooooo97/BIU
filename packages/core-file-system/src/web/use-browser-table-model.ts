@@ -1,0 +1,996 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  type Dispatch,
+  type PointerEvent as ReactPointerEvent,
+  type RefObject,
+  type SetStateAction,
+} from 'react'
+import type { CollectionSchema, CollectionSchemaPack, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
+import type { CollectionChrome, CollectionViewType } from '@biu/type-file-system/ui'
+import { collectQueryFields, type FilterGroup, type SortRule } from '../query-logic.ts'
+import { flatMapKey } from './browser-chrome-locks.ts'
+import {
+  LIST_SEED_COLUMNS,
+  collectSheetColumns,
+  isListColumn,
+  recordsFingerprint,
+  retainSavedColumn,
+  rowsWithTreeKids,
+  type StatResult,
+} from './browser-list-cache.ts'
+import type { ColumnViewConfig } from './column-sandbox-model.ts'
+import type { ColumnSummaryOp } from './column-summary.ts'
+import { DATA_COLLECTION_PATH } from './database-path.ts'
+import { listCollection } from './db-client.ts'
+import {
+  contentFieldKey,
+  defaultColumnKeys,
+  fieldEntries,
+  filterFieldValueOptions,
+  flattenTagColumns,
+  flattenTree,
+  groupField,
+  groupListFilter,
+  groupRecords,
+  groupableFields,
+  listProjectionKeys,
+  mergeListFilters,
+  parentFieldKey,
+  parseTagFlatColumnKey,
+  pinActionColumn,
+  resolveFieldType,
+  tagColumnTitle,
+  type GroupBucket,
+} from './fields.ts'
+import { hasRowActionColumn } from './fsdb-cells.tsx'
+import { COL_WIDTH_MAX, COL_WIDTH_MIN, applyGroupConfig, type GroupConfig, type SavedView } from './saved-view.ts'
+import { LiveTableCellSelection, type TableSelectionModel } from './table-cell-selection.ts'
+import { captureTableFoldSnapshot as captureFoldSnapshot, playTableFoldFlip } from './table-fold-flip.ts'
+
+const loadTableColResize = () => import('./table-col-resize.ts')
+import { tableNavKeys, type TableCellCursor } from './table-keys.ts'
+import { assignRef } from './table-ref-helpers.ts'
+import { TABLE_WINDOW_OVERSCAN, tableColumnWidth, tablePinColOffsets, tablePinCount } from './table-window.ts'
+import { loadTags } from './tag-catalog.ts'
+import { TREE_HAS_KIDS, listTreeChildren } from './tree-list.ts'
+import { cellFieldWritable } from './use-browser-cell-selection.ts'
+import { withManualOrderSorts } from './use-browser-list-loader.ts'
+import { loadCollapsedGroups } from './view-storage.ts'
+import type { TablePaintNode } from './windowed-table.tsx'
+
+async function runAsyncFinally(task: () => Promise<void>, onFinally: () => void) {
+  try {
+    await task()
+  } finally {
+    onFinally()
+  }
+}
+
+export interface UseBrowserTableModelOptions {
+  collectionPath: string
+  dataPath: string
+  activeViewId: string | null
+  routeViewId?: string
+  detailId: string | null
+  sheet: boolean
+  hasExternalViews: boolean
+  sheetPack?: CollectionSchemaPack
+  chrome?: CollectionChrome
+  customView?: CollectionViewType
+  stat: StatResult | null
+  items: DbRecord[]
+  total: number
+  page: number
+  pageSize: number
+  fetchQuery: string
+  query: string
+  sortField: string
+  sortDir: 'asc' | 'desc'
+  sorts: SortRule[]
+  filterTree: FilterGroup
+  lockedFilterKeys: string[]
+  columnKeys: string[]
+  columnWidths: Record<string, number>
+  columnSummaries: Record<string, ColumnSummaryOp>
+  columnViews: Record<string, ColumnViewConfig>
+  showRowNumbers: boolean
+  freezeTitle: boolean
+  freezeUntil: string
+  groupBy: string
+  groupConfig: GroupConfig
+  groupBuckets: GroupBucket[]
+  groupPages: Record<string, number>
+  showTree: boolean
+  collapsed: Record<string, boolean>
+  collapsedGroups: Record<string, boolean>
+  treeKidsByParent: Record<string, DbRecord[]>
+  pickedIds: string[]
+  tagCatalog: CollectionSchemaPack[]
+  tableRef: RefObject<HTMLTableElement | null>
+  itemsRef: RefObject<DbRecord[]>
+  schemaRef: RefObject<CollectionSchema | undefined>
+  viewsRef: RefObject<SavedView[]>
+  activeViewIdRef: RefObject<string | null>
+  prevSchemaDefaultSig: RefObject<string>
+  queryFiltersRef: RefObject<Record<string, unknown> | undefined>
+  groupByRef: RefObject<string>
+  groupBucketsRef: RefObject<GroupBucket[]>
+  tagCatalogRef: RefObject<CollectionSchemaPack[]>
+  treeKidsByParentRef: RefObject<Record<string, DbRecord[]>>
+  treeKidsInflight: RefObject<Set<string>>
+  confirmedCreates: RefObject<Set<string>>
+  loadTreeKidsRef: RefObject<(parentId: string, force?: boolean) => Promise<void>>
+  cellPickRef: RefObject<TableCellCursor | null>
+  cellRangeRef: RefObject<{ anchor: TableCellCursor; focus: TableCellCursor } | null>
+  cellRangeSetRef: RefObject<Set<string>>
+  setColumnKeys: Dispatch<SetStateAction<string[]>>
+  setColumnWidths: Dispatch<SetStateAction<Record<string, number>>>
+  setResizingCol: Dispatch<SetStateAction<string | null>>
+  setSortField: Dispatch<SetStateAction<string>>
+  setSortDir: Dispatch<SetStateAction<'asc' | 'desc'>>
+  setTreeKidsByParent: Dispatch<SetStateAction<Record<string, DbRecord[]>>>
+  setCollapsedGroups: Dispatch<SetStateAction<Record<string, boolean>>>
+  setGroupFillKeys: Dispatch<SetStateAction<string[]>>
+  patchActiveViewRef: RefObject<(patch: Partial<SavedView>) => void>
+}
+
+function deriveSchemaColumnsMeta(params: {
+  collectionPath: string
+  chrome?: CollectionChrome
+  stat: StatResult | null
+  lockedFilterKeys: string[]
+  groupBy: string
+  tagCatalog: CollectionSchemaPack[]
+}) {
+  const { collectionPath, chrome, stat, lockedFilterKeys, groupBy, tagCatalog } = params
+  const schema = stat?.schema
+  const bodyKey = contentFieldKey(schema)
+  const entries = fieldEntries(schema)
+  const rowActionColumn = hasRowActionColumn(collectionPath, schema)
+
+  const bulkFields = entries.filter(({ key, field }) => {
+    if (!field.writable || field.computed) return false
+    if (key === 'id' || key === 'createdAt' || key === 'updatedAt' || key === 'createdBy' || key === 'updatedBy') {
+      return false
+    }
+    const kind = resolveFieldType(field)
+    return kind !== 'file' && kind !== 'action' && kind !== 'image' && kind !== 'attachment' && kind !== 'tag'
+  })
+
+  const allColumns = [
+    ...entries.filter(
+      (item) => isListColumn(item.key) && item.key !== bodyKey && resolveFieldType(item.field) !== 'file',
+    ),
+    ...(rowActionColumn
+      ? [{ key: 'actions', kind: 'action' as const, field: { type: 'action' as const, label: '动作' } }]
+      : []),
+    ...flattenTagColumns(tagCatalog),
+  ]
+  const allColumnKeys = allColumns.map((item) => item.key)
+  const schemaDefaultKeys = pinActionColumn(
+    schema,
+    defaultColumnKeys(
+      schema,
+      allColumnKeys.filter((key) => key !== 'actions'),
+    ),
+    rowActionColumn,
+  )
+  const schemaDefaultSig = schemaDefaultKeys.join('\0')
+  const compositeCellKeys = new Set<string>()
+  if (chrome?.cells) for (const key of Object.keys(chrome.cells)) compositeCellKeys.add(key)
+
+  const groupFields = groupableFields(schema, tagCatalog)
+  const activeGroup = groupField(schema, groupBy, tagCatalog)
+  const grouping = Boolean(activeGroup)
+  const filterFields = [
+    ...entries,
+    ...flattenTagColumns(tagCatalog).map((item) => ({
+      key: item.key,
+      kind: item.kind,
+      field: { ...item.field, label: tagColumnTitle(item) },
+    })),
+  ].filter(
+    (item) =>
+      item.key !== bodyKey &&
+      resolveFieldType(item.field) !== 'file' &&
+      item.key !== 'shareScope' &&
+      !lockedFilterKeys.includes(item.key),
+  )
+  const sortFields = filterFields.filter((item) => item.field.sortable !== false)
+
+  return {
+    schema,
+    bodyKey,
+    entries,
+    rowActionColumn,
+    bulkFields,
+    allColumns,
+    allColumnKeys,
+    schemaDefaultKeys,
+    schemaDefaultSig,
+    compositeCellKeys,
+    groupFields,
+    activeGroup,
+    grouping,
+    filterFields,
+    sortFields,
+  }
+}
+
+function deriveViewColumnsMeta(params: {
+  schemaMeta: ReturnType<typeof deriveSchemaColumnsMeta>
+  sheet: boolean
+  hasExternalViews: boolean
+  sheetPack?: CollectionSchemaPack
+  chrome?: CollectionChrome
+  customView?: CollectionViewType
+  sorts: SortRule[]
+  filterTree: FilterGroup
+  columnKeys: string[]
+  showRowNumbers: boolean
+  groupBy: string
+  tagCatalog: CollectionSchemaPack[]
+}) {
+  const {
+    schemaMeta,
+    sheet,
+    hasExternalViews,
+    sheetPack,
+    chrome,
+    customView,
+    sorts,
+    filterTree,
+    columnKeys,
+    showRowNumbers,
+    groupBy,
+    tagCatalog,
+  } = params
+  const { schema, rowActionColumn, allColumns, allColumnKeys, schemaDefaultKeys } = schemaMeta
+
+  let listColumns: string[] | undefined
+  if (!customView) {
+    const cellKeys = chrome?.cells ? Object.keys(chrome.cells) : []
+    const fieldKeys = schema
+      ? Object.keys(schema.fields).filter(
+          (key) => isListColumn(key) && resolveFieldType(schema.fields[key]!) !== 'file',
+        )
+      : []
+    const tagKeys = flattenTagColumns(tagCatalog).map((item) => item.key)
+    const allowed = new Set([...fieldKeys, ...tagKeys, ...cellKeys])
+    const requested = [
+      ...(columnKeys.length
+        ? columnKeys
+        : schema
+          ? defaultColumnKeys(schema, [...allowed])
+          : LIST_SEED_COLUMNS),
+      ...cellKeys,
+    ]
+    const visibleCols = requested.filter(
+      (key) =>
+        !schema ||
+        allowed.has(key) ||
+        Boolean(parseTagFlatColumnKey(key)) ||
+        key === 'shareScope' ||
+        key === 'shareRole' ||
+        cellKeys.includes(key),
+    )
+    const cols = visibleCols.length ? visibleCols : [...(columnKeys.length ? columnKeys : ['title']), ...cellKeys]
+    if (cols.length) {
+      const queryKeys = [...collectQueryFields(sorts, filterTree, schema?.labelField ?? 'title')]
+      listColumns = listProjectionKeys({ schema, columns: [...cols, ...queryKeys], groupBy })
+    }
+  }
+  const listColumnsKey = listColumns?.join('\0') ?? ''
+
+  const requestedCols = columnKeys.length
+    ? columnKeys
+    : sheet && !hasExternalViews
+      ? collectSheetColumns(sheetPack)
+      : schemaDefaultKeys
+  const order = pinActionColumn(
+    schema,
+    requestedCols.filter((key) => retainSavedColumn(key, schema, allColumnKeys)),
+    rowActionColumn,
+  )
+  const columns = order
+    .map((key) => {
+      const hit = allColumns.find((item) => item.key === key)
+      if (hit) return hit
+      if (key === 'actions') {
+        return { key, kind: 'action' as const, field: { type: 'action' as const, label: '动作' } }
+      }
+      if (key === 'shareScope') {
+        return { key, kind: 'select' as const, field: { type: 'select' as const, label: '分享' } }
+      }
+      if (key === 'shareRole') {
+        return { key, kind: 'select' as const, field: { type: 'select' as const, label: '权限' } }
+      }
+      const tag = parseTagFlatColumnKey(key)
+      if (tag) {
+        const pack = tagCatalog.find((entry) => entry.id === tag.packId)
+        return {
+          key,
+          kind: 'select' as const,
+          field: { type: 'select' as const, label: tag.fieldKey },
+          packId: tag.packId,
+          packLabel: pack?.label,
+        }
+      }
+      return null
+    })
+    .filter(Boolean) as typeof allColumns
+
+  const tableColumns = showRowNumbers
+    ? ([
+        { key: '__rowNumber', kind: 'number' as const, field: { type: 'number' as const, label: '#' } },
+        ...columns,
+      ] as typeof columns)
+    : columns
+  const columnsByKey = new Map(tableColumns.map((item) => [item.key, item]))
+
+  return {
+    listColumns,
+    listColumnsKey,
+    columns,
+    tableColumns,
+    columnsByKey,
+  }
+}
+
+/**
+ * 无头表格模型控制器：
+ * 统一派生列集合、分组桶、树展开/子行加载、TablePaintNode 扁平列表、选区模型、
+ * 固定列偏移、列宽拖拽、折叠 FLIP 动画与分组按需补页。
+ */
+export function useBrowserTableModel(opts: UseBrowserTableModelOptions) {
+  const {
+    collectionPath,
+    dataPath,
+    activeViewId,
+    routeViewId,
+    detailId,
+    sheet,
+    hasExternalViews,
+    sheetPack,
+    chrome,
+    customView,
+    stat,
+    items,
+    total,
+    page,
+    pageSize,
+    fetchQuery,
+    query,
+    sortField,
+    sortDir,
+    sorts,
+    filterTree,
+    lockedFilterKeys,
+    columnKeys,
+    columnWidths,
+    columnSummaries,
+    columnViews,
+    showRowNumbers,
+    freezeTitle,
+    freezeUntil,
+    groupBy,
+    groupConfig,
+    groupBuckets,
+    groupPages,
+    showTree,
+    collapsed,
+    collapsedGroups,
+    treeKidsByParent,
+    pickedIds,
+    tagCatalog,
+    tableRef,
+    itemsRef,
+    schemaRef,
+    viewsRef,
+    activeViewIdRef,
+    prevSchemaDefaultSig,
+    queryFiltersRef,
+    groupByRef,
+    groupBucketsRef,
+    tagCatalogRef,
+    treeKidsByParentRef,
+    treeKidsInflight,
+    confirmedCreates,
+    loadTreeKidsRef,
+    cellPickRef,
+    cellRangeRef,
+    cellRangeSetRef,
+    setColumnKeys,
+    setColumnWidths,
+    setResizingCol,
+    setSortField,
+    setSortDir,
+    setTreeKidsByParent,
+    setCollapsedGroups,
+    setGroupFillKeys,
+    patchActiveViewRef,
+  } = opts
+
+  const schemaMeta = useMemo(
+    () =>
+      deriveSchemaColumnsMeta({
+        collectionPath,
+        chrome,
+        stat,
+        lockedFilterKeys,
+        groupBy,
+        tagCatalog,
+      }),
+    [chrome, collectionPath, groupBy, lockedFilterKeys, stat, tagCatalog],
+  )
+  const viewMeta = useMemo(
+    () =>
+      deriveViewColumnsMeta({
+        schemaMeta,
+        sheet,
+        hasExternalViews,
+        sheetPack,
+        chrome,
+        customView,
+        sorts,
+        filterTree,
+        columnKeys,
+        showRowNumbers,
+        groupBy,
+        tagCatalog,
+      }),
+    [
+      chrome,
+      columnKeys,
+      customView,
+      filterTree,
+      groupBy,
+      hasExternalViews,
+      schemaMeta,
+      sheet,
+      sheetPack,
+      showRowNumbers,
+      sorts,
+      tagCatalog,
+    ],
+  )
+  const {
+    schema,
+    bodyKey,
+    entries,
+    rowActionColumn,
+    bulkFields,
+    allColumns,
+    allColumnKeys,
+    schemaDefaultKeys,
+    schemaDefaultSig,
+    compositeCellKeys,
+    groupFields,
+    activeGroup,
+    grouping,
+    filterFields,
+    sortFields,
+  } = schemaMeta
+  const { listColumns, listColumnsKey, columns, tableColumns, columnsByKey } = viewMeta
+
+  const tableFoldFlipRef = useRef<Map<string, number> | null>(null)
+  function captureTableFoldSnapshot() {
+    tableFoldFlipRef.current = captureFoldSnapshot(tableRef.current?.tBodies[0]?.rows)
+  }
+  useLayoutEffect(() => {
+    const prev = tableFoldFlipRef.current
+    if (!prev) return
+    tableFoldFlipRef.current = null
+    playTableFoldFlip(tableRef.current?.tBodies[0]?.rows, prev)
+  }, [collapsedGroups, collapsed, tableRef])
+  useEffect(() => {
+    setCollapsedGroups(loadCollapsedGroups(collectionPath, activeViewId ?? routeViewId ?? '', groupBy))
+  }, [activeViewId, collectionPath, groupBy, routeViewId, setCollapsedGroups])
+
+  const filterValueOptions = useCallback(
+    (item: { kind: FieldType; key: string; field: FieldSpec }) => {
+      return filterFieldValueOptions(itemsRef.current, item.key, item.field, loadTags())
+    },
+    [itemsRef],
+  )
+
+  function startColResize(event: ReactPointerEvent<HTMLSpanElement>, colKey: string) {
+    if (event.button !== 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    const handle = event.currentTarget
+    const sourceTable = handle.closest('table')
+    const mainTable = tableRef.current ?? sourceTable
+    if (!mainTable) return
+    const heads = Array.from(
+      (sourceTable ?? mainTable).querySelectorAll<HTMLElement>('thead th[data-col-key]:not(.fsdb-rownum-th)'),
+    )
+    const startX = event.clientX
+    const snapshot: Record<string, number> = {}
+    for (const th of heads) {
+      const key = th.dataset.colKey
+      if (!key || key === '__rowNumber') continue
+      snapshot[key] = Math.round(th.getBoundingClientRect().width || 120)
+    }
+    for (const col of columns) {
+      if (snapshot[col.key] == null) {
+        snapshot[col.key] = tableColumnWidth(col.key, columnWidths[col.key], col.key === schema?.labelField)
+      }
+    }
+    const pointerId = event.pointerId
+    void loadTableColResize().then(({ startTableColumnResize }) => {
+      startTableColumnResize({
+        handle,
+        table: mainTable,
+        pinnedTable: sourceTable && sourceTable !== mainTable ? sourceTable : null,
+        colKey,
+        startX,
+        pointerId,
+        snapshot,
+        isPinnedFirst: colKey === schema?.labelField,
+        minWidth: COL_WIDTH_MIN,
+        maxWidth: COL_WIDTH_MAX,
+        onStart: () => setResizingCol(colKey),
+        onCommit: (nextWidths) => {
+          setColumnWidths(nextWidths)
+          setResizingCol(null)
+          if ((!sheet || hasExternalViews) && activeViewIdRef.current) {
+            patchActiveViewRef.current({ columnWidths: nextWidths })
+          }
+        },
+      })
+    })
+  }
+
+  useEffect(() => {
+    if (!sheet || hasExternalViews) return
+    const defaults = pinActionColumn(schema, collectSheetColumns(sheetPack), rowActionColumn)
+    setColumnKeys((prev) => {
+      const packKeys = defaults.filter((key) => key !== 'title' && key !== 'actions' && key !== 'table')
+      const base = prev.length ? prev : defaults
+      const added = packKeys.filter((key) => !base.includes(key))
+      const next = pinActionColumn(schema, [...base, ...added], rowActionColumn)
+      if (next.length === prev.length && next.every((key, index) => key === prev[index])) return prev
+      return next
+    })
+  }, [hasExternalViews, rowActionColumn, schema, setColumnKeys, sheet, sheetPack])
+
+  useEffect(() => {
+    if (sheet && !hasExternalViews) return
+    if (!schemaDefaultKeys.length) return
+    const prevDefaults = prevSchemaDefaultSig.current ? prevSchemaDefaultSig.current.split('\0').filter(Boolean) : []
+    assignRef(prevSchemaDefaultSig, schemaDefaultSig)
+    const saved = viewsRef.current.find((view) => view.id === activeViewIdRef.current)?.columns ?? []
+    setColumnKeys((prev) => {
+      const source = prev.length ? prev : saved
+      const grown =
+        prev.length && prevDefaults.length ? schemaDefaultKeys.filter((key) => !prevDefaults.includes(key)) : []
+      const kept = pinActionColumn(
+        schema,
+        [
+          ...source.filter((key) => retainSavedColumn(key, schema, allColumnKeys)),
+          ...grown.filter((key) => retainSavedColumn(key, schema, allColumnKeys) && !source.includes(key)),
+        ],
+        rowActionColumn,
+      )
+      if (source.length) {
+        if (!kept.length) return prev.length ? prev : pinActionColumn(schema, source, rowActionColumn)
+        if (kept.length === prev.length && kept.every((key, index) => key === prev[index])) return prev
+        return kept
+      }
+      if (
+        schemaDefaultKeys.length === prev.length &&
+        schemaDefaultKeys.every((key, index) => key === prev[index])
+      ) {
+        return prev
+      }
+      return schemaDefaultKeys
+    })
+  }, [
+    activeViewIdRef,
+    allColumnKeys,
+    hasExternalViews,
+    prevSchemaDefaultSig,
+    rowActionColumn,
+    schema,
+    schemaDefaultKeys,
+    schemaDefaultSig,
+    setColumnKeys,
+    sheet,
+    viewsRef,
+  ])
+
+  useEffect(() => {
+    if (!schema || sortFields.some((item) => item.key === sortField)) return
+    const fallback =
+      sortFields.find((item) => item.key === 'updatedAt') ??
+      sortFields.find((item) => item.key === 'title') ??
+      sortFields[0]
+    if (fallback) {
+      setSortField(fallback.key)
+      setSortDir(fallback.key === 'updatedAt' ? 'desc' : 'asc')
+    }
+  }, [schema, setSortDir, setSortField, sortField, sortFields])
+
+  const visible = items
+
+  const rawGrouped = useMemo(() => {
+    if (!grouping) return groupRecords(visible, schema, groupBy, tagCatalog)
+    if (groupBuckets.length) return groupBuckets
+    // 分享列是计算属性。用行上的 shareScope 再分组，会把「分享出去的私人记录」先画进共享，等 $scope 组桶到了再跳。
+    if (groupBy === 'shareScope') return []
+    return groupRecords(visible, schema, groupBy, tagCatalog)
+  }, [tagCatalog, groupBuckets, groupBy, grouping, schema, visible])
+
+  const panelGroups = useMemo(
+    () => (grouping ? applyGroupConfig(rawGrouped, groupConfig, { includeHidden: true }) : []),
+    [groupConfig, grouping, rawGrouped],
+  )
+  const grouped = useMemo(
+    () => (grouping ? applyGroupConfig(rawGrouped, groupConfig) : rawGrouped),
+    [groupConfig, grouping, rawGrouped],
+  )
+  const parentKey = useMemo(() => parentFieldKey(schema, items), [items, schema])
+  const treeOn = Boolean(parentKey) && showTree && dataPath !== DATA_COLLECTION_PATH
+
+  const flattenRows = useCallback(
+    (rows: DbRecord[]) => {
+      if (!parentKey || !treeOn) return rows.map((row) => ({ row, depth: 0, hasKids: false, kidCount: 0 }))
+      return flattenTree(rowsWithTreeKids(rows, treeKidsByParent), parentKey, collapsed).map((item) => {
+        const loaded = treeKidsByParent[item.row.id] ?? treeKidsByParent[String(item.row.sourceId ?? '')]
+        const hasKids = loaded ? loaded.length > 0 : Boolean(item.row[TREE_HAS_KIDS]) || item.hasKids
+        return {
+          ...item,
+          hasKids,
+          kidCount: loaded ? loaded.length : item.kidCount,
+        }
+      })
+    },
+    [collapsed, parentKey, treeKidsByParent, treeOn],
+  )
+
+  const loadTreeKids = async (parentId: string, force = false) => {
+    const key = String(parentId ?? '').trim()
+    const field = String(parentKey ?? '').trim()
+    if (!key || !field || !treeOn) return
+    if (
+      (!force && Object.prototype.hasOwnProperty.call(treeKidsByParentRef.current, key)) ||
+      treeKidsInflight.current.has(key)
+    ) {
+      return
+    }
+    treeKidsInflight.current.add(key)
+    await runAsyncFinally(
+      async () => {
+        let childBaseFilters: Record<string, unknown> | undefined = queryFiltersRef.current
+        const activeGroupBy = groupByRef.current
+        if (activeGroupBy) {
+          const ownerBucket = groupBucketsRef.current.find((bucket) =>
+            rowsWithTreeKids(bucket.rows, treeKidsByParentRef.current).some(
+              (row) => String(row.id) === key || String(row.sourceId ?? '') === key,
+            ),
+          )
+          if (ownerBucket) {
+            const merged = mergeListFilters(
+              childBaseFilters ?? {},
+              groupListFilter(activeGroupBy, ownerBucket.key, schemaRef.current, tagCatalogRef.current),
+            )
+            childBaseFilters = merged ?? undefined
+          }
+        }
+        const kidSorts = withManualOrderSorts(sorts, schemaRef.current?.labelField ?? 'title')
+        const listed = await listTreeChildren({
+          path: dataPath,
+          parentKey: field,
+          parentId: key,
+          query: fetchQuery,
+          sortField: kidSorts[0]?.field ?? sortField,
+          sortDir: kidSorts[0]?.dir ?? sortDir,
+          sorts: kidSorts,
+          filters: childBaseFilters,
+          columns: listColumns,
+          list: (input) => listCollection({ ...input, fresh: true }),
+        })
+        setTreeKidsByParent((prev) => {
+          const incoming = listed.items
+          if (!force && Object.prototype.hasOwnProperty.call(prev, key)) return prev
+          const incomingIds = new Set(incoming.map((row) => String(row.id)))
+          const kept = (prev[key] ?? []).filter(
+            (row) => confirmedCreates.current.has(String(row.id)) && !incomingIds.has(String(row.id)),
+          )
+          return { ...prev, [key]: kept.length ? [...kept, ...incoming] : incoming }
+        })
+      },
+      () => {
+        treeKidsInflight.current.delete(key)
+      },
+    )
+  }
+
+  useLayoutEffect(() => {
+    assignRef(loadTreeKidsRef, loadTreeKids)
+  }, [loadTreeKids, loadTreeKidsRef])
+
+  const pickableIds = useMemo(() => {
+    const rows = grouping ? grouped.flatMap((group) => group.rows) : visible
+    return flattenRows(rows).map((item) => item.row.id)
+  }, [flattenRows, grouped, grouping, visible])
+
+  const tablePaintNodes = useMemo(() => {
+    const nodes: TablePaintNode[] = []
+    if (grouping) {
+      if (!grouped.length) {
+        nodes.push({ kind: 'empty', key: 'empty' })
+        return nodes
+      }
+      for (const group of grouped) {
+        const groupKey = group.key || 'unset'
+        const count = group.total ?? group.rows.length
+        const folded = Boolean(collapsedGroups[groupKey])
+        nodes.push({
+          kind: 'group-head',
+          key: `gh:${groupKey}`,
+          groupKey,
+          label: group.label,
+          count,
+          folded,
+        })
+        if (folded) continue
+        const pages = Math.max(1, Math.ceil(count / pageSize))
+        const pageIndex = Math.min(groupPages[groupKey] ?? 0, pages - 1)
+        const paged =
+          group.total != null ? group.rows : group.rows.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize)
+        const listed = flattenRows(paged)
+        for (let idx = 0; idx < listed.length; idx += 1) {
+          const item = listed[idx]!
+          nodes.push({
+            kind: 'row',
+            key: `${groupKey}:${item.row.id}`,
+            keyPrefix: `${group.key}:`,
+            row: item.row,
+            depth: item.depth,
+            hasKids: item.hasKids,
+            kidCount: item.kidCount,
+            rowNumber: pageIndex * pageSize + idx + 1,
+            fold: collapsed[item.row.id] !== false,
+            treeOn,
+          })
+        }
+        if (
+          listed.length &&
+          columns.some((col) => {
+            if (col.key === 'actions') return false
+            const op = columnSummaries[col.key]
+            return Boolean(op && op !== 'none')
+          })
+        ) {
+          const groupRows = listed.map((item) => item.row)
+          nodes.push({
+            kind: 'summary',
+            key: `gs:${groupKey}`,
+            rows: groupRows,
+            stamp: `${JSON.stringify(columnSummaries)}\0${recordsFingerprint(groupRows)}\0${count}`,
+            partial: count > paged.length,
+          })
+        }
+        if (count > pageSize) {
+          nodes.push({
+            kind: 'group-pager',
+            key: `gp:${groupKey}`,
+            groupKey,
+            count,
+            pageIndex,
+            pageSize,
+          })
+        }
+      }
+      return nodes
+    }
+    const listed = flattenRows(visible)
+    if (!listed.length) {
+      nodes.push({ kind: 'empty', key: 'empty' })
+      return nodes
+    }
+    for (let idx = 0; idx < listed.length; idx += 1) {
+      const item = listed[idx]!
+      nodes.push({
+        kind: 'row',
+        key: item.row.id,
+        keyPrefix: '',
+        row: item.row,
+        depth: item.depth,
+        hasKids: item.hasKids,
+        kidCount: item.kidCount,
+        rowNumber: page * pageSize + idx + 1,
+        fold: collapsed[item.row.id] !== false,
+        treeOn,
+      })
+    }
+    if (
+      listed.length &&
+      columns.some((col) => {
+        if (col.key === 'actions') return false
+        const op = columnSummaries[col.key]
+        return Boolean(op && op !== 'none')
+      })
+    ) {
+      const allRows = listed.map((item) => item.row)
+      nodes.push({
+        kind: 'summary',
+        key: 'summary:all',
+        rows: allRows,
+        stamp: `${JSON.stringify(columnSummaries)}\0${recordsFingerprint(allRows)}\0${total}`,
+        partial: total > visible.length,
+      })
+    }
+    return nodes
+  }, [
+    collapsed,
+    collapsedGroups,
+    columnSummaries,
+    columns,
+    flattenRows,
+    groupPages,
+    grouped,
+    grouping,
+    page,
+    pageSize,
+    total,
+    treeOn,
+    visible,
+  ])
+
+  const selectionModel = useMemo<TableSelectionModel>(
+    () => ({
+      rowIds: tablePaintNodes.flatMap((node) => (node.kind === 'row' && node.row.id ? [node.row.id] : [])),
+      rowKeys: tablePaintNodes.flatMap((node) => (node.kind === 'row' && node.row.id ? [node.key] : [])),
+      keys: tableNavKeys(columns),
+      writable: new Set(columns.filter((col) => cellFieldWritable(col.field)).map((col) => col.key)),
+    }),
+    [tablePaintNodes, columns],
+  )
+  const selectionModelRef = useRef(selectionModel)
+  const liveSelectionRef = useRef<LiveTableCellSelection | null>(null)
+  useLayoutEffect(() => {
+    selectionModelRef.current = selectionModel
+    if (!liveSelectionRef.current) {
+      liveSelectionRef.current = new LiveTableCellSelection(() => selectionModelRef.current, {
+        focus: cellPickRef,
+        range: cellRangeRef,
+        members: cellRangeSetRef,
+      })
+    }
+  })
+
+  const effectiveFreezeUntil = freezeUntil || (freezeTitle ? (schema?.labelField ?? 'title') : '')
+  const columnPinCount = tablePinCount(
+    tableColumns.map((col) => col.key),
+    schema?.labelField,
+    freezeTitle,
+    freezeUntil,
+  )
+  const pinOffsets = useMemo(
+    () => tablePinColOffsets(tableColumns.map((col) => col.key), columnWidths, columnPinCount, schema?.labelField),
+    [columnPinCount, columnWidths, tableColumns, schema?.labelField],
+  )
+  const pinStamp = useMemo(
+    () => [...(pinOffsets?.entries() ?? [])].map(([k, v]) => `${k}:${v.left}:${v.isEdge ? 1 : 0}`).join(','),
+    [pinOffsets],
+  )
+  const tableResetKey = `${activeViewId ?? ''}\0${collectionPath}\0${groupBy}\0${page}\0${pageSize}\0${query}`
+  const tagViewsStamp = useMemo(
+    () =>
+      tagCatalog
+        .flatMap((pack) =>
+          pack.fields.flatMap((field) =>
+            field.views?.length ? [`${pack.id}:${field.key}:${JSON.stringify(field.views)}`] : [],
+          ),
+        )
+        .join('\0'),
+    [tagCatalog],
+  )
+  const columnViewsStamp = useMemo(
+    () => `${JSON.stringify(columnViews)}\0${tagViewsStamp}\0${pinStamp}`,
+    [columnViews, tagViewsStamp, pinStamp],
+  )
+  const checkLayoutExtra = useMemo(
+    () =>
+      [
+        grouping ? 1 : 0,
+        page,
+        pageSize,
+        detailId ?? '',
+        pickedIds.join(','),
+        items.map((row) => row.id).join(','),
+        grouped.map((group) => `${group.key}:${group.rows.length}`).join(','),
+        flatMapKey(collapsed),
+        flatMapKey(collapsedGroups),
+        flatMapKey(columnWidths),
+      ].join('\0'),
+    [collapsed, collapsedGroups, columnWidths, detailId, grouped, grouping, items, page, pageSize, pickedIds],
+  )
+
+  const onVisibleRange = useCallback(
+    (start: number, end: number) => {
+      if (!grouping) return
+      const until = Math.min(tablePaintNodes.length, end + TABLE_WINDOW_OVERSCAN)
+      const needed = new Set<string>()
+      for (let i = start; i < until; i += 1) {
+        const node = tablePaintNodes[i]
+        if (!node) continue
+        if (node.kind === 'group-head' || node.kind === 'group-pager') needed.add(node.groupKey)
+        else if (node.kind === 'row' && node.keyPrefix) needed.add(node.keyPrefix.replace(/:$/, ''))
+      }
+      const extra: string[] = []
+      for (const key of needed) {
+        const group = grouped.find((item) => (item.key || 'unset') === key)
+        if (!group) continue
+        const groupTotal = group.total ?? group.rows.length
+        const pageIndex = Math.max(0, groupPages[key] ?? 0)
+        const expected = Math.min(pageSize, Math.max(0, groupTotal - pageIndex * pageSize))
+        if (expected > group.rows.length) extra.push(key)
+      }
+      if (!extra.length) return
+      setGroupFillKeys((prev) => {
+        let changed = false
+        const next = [...prev]
+        for (const key of extra) {
+          if (next.includes(key)) continue
+          next.push(key)
+          changed = true
+        }
+        return changed ? next : prev
+      })
+    },
+    [grouped, grouping, groupPages, pageSize, setGroupFillKeys, tablePaintNodes],
+  )
+
+  return {
+    schema,
+    bodyKey,
+    entries,
+    rowActionColumn,
+    listColumns,
+    listColumnsKey,
+    bulkFields,
+    allColumns,
+    allColumnKeys,
+    schemaDefaultKeys,
+    columns,
+    tableColumns,
+    columnsByKey,
+    compositeCellKeys,
+    groupFields,
+    activeGroup,
+    grouping,
+    filterFields,
+    sortFields,
+    filterValueOptions,
+    visible,
+    rawGrouped,
+    panelGroups,
+    grouped,
+    parentKey,
+    treeOn,
+    flattenRows,
+    loadTreeKids,
+    pickableIds,
+    tablePaintNodes,
+    selectionModel,
+    selectionModelRef,
+    liveSelectionRef,
+    effectiveFreezeUntil,
+    columnPinCount,
+    pinOffsets,
+    tableResetKey,
+    columnViewsStamp,
+    checkLayoutExtra,
+    onVisibleRange,
+    startColResize,
+    captureTableFoldSnapshot,
+  }
+}

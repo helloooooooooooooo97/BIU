@@ -25,6 +25,7 @@ import { withClientTabHeaders } from './db-client.ts'
 import { FieldValuePop } from './field-value-pop.tsx'
 import { loadTags } from './tag-catalog.ts'
 import { recordResourcePath } from './cell-media.tsx'
+import { useSyncRef } from './table-ref-helpers.ts'
 import { bindSandboxPickPane, recordPropHostPickKey } from './sandbox-pick-pane.ts'
 import { loadSandboxComponent, SandboxPreview } from './sandbox-compile.ts'
 import { useCompiledHostSource } from './sandbox-compile-worker-client.ts'
@@ -106,6 +107,26 @@ export function SandboxHostField({
   )
 }
 
+async function postSanitizedRecordPatch(
+  collectionPath: string,
+  recordId: string,
+  schema: CollectionSchema | undefined,
+  bag: Record<string, unknown>,
+) {
+  if (!schema) throw new Error('missing collection schema')
+  const patch = sanitizeRecordPatch(schema, bag)
+  const res = await apiFetch('/api/db/update', {
+    method: 'POST',
+    headers: withClientTabHeaders({ 'content-type': 'application/json' }),
+    body: JSON.stringify({ path: `${collectionPath}/${recordId}`, content: patch }),
+  })
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string }
+    throw new Error(data.error || res.statusText)
+  }
+  return patch
+}
+
 export function RecordPropHostView({
   record,
   view,
@@ -141,34 +162,38 @@ export function RecordPropHostView({
   const previewRef = useRef<HTMLDivElement | null>(null)
   const fields = useMemo(() => recordSandboxFields(schema), [schema])
 
-  const liveRef = useRef(live)
-  const recordListenersRef = useRef(new Set<() => void>())
-  liveRef.current = live
-  useEffect(() => {
-    for (const fn of recordListenersRef.current) fn()
-  }, [live])
-  const subscribeRecord = useCallback((fn: () => void) => {
-    recordListenersRef.current.add(fn)
-    return () => {
-      recordListenersRef.current.delete(fn)
+  const [recordStore] = useState(() => {
+    let current = live
+    const listeners = new Set<() => void>()
+    return {
+      sync(next: DbRecord) {
+        current = next
+      },
+      notify() {
+        for (const fn of listeners) fn()
+      },
+      subscribe(fn: () => void) {
+        listeners.add(fn)
+        return () => {
+          listeners.delete(fn)
+        }
+      },
+      get() {
+        return current
+      },
     }
-  }, [])
-  const getLiveRecord = useCallback(() => liveRef.current, [])
+  })
+  recordStore.sync(live)
+  useEffect(() => {
+    recordStore.notify()
+  }, [live, recordStore])
+  const subscribeRecord = useCallback((fn: () => void) => recordStore.subscribe(fn), [recordStore])
+  const getLiveRecord = useCallback(() => recordStore.get(), [recordStore])
 
   const writeRecord = useCallback(
     async (bag: Record<string, unknown>) => {
       try {
-        if (!schema) throw new Error('missing collection schema')
-        const patch = sanitizeRecordPatch(schema, bag)
-        const res = await apiFetch('/api/db/update', {
-          method: 'POST',
-          headers: withClientTabHeaders({ 'content-type': 'application/json' }),
-          body: JSON.stringify({ path: `${collectionPath}/${recordId}`, content: patch }),
-        })
-        if (!res.ok) {
-          const data = (await res.json().catch(() => ({}))) as { error?: string }
-          throw new Error(data.error || res.statusText)
-        }
+        const patch = await postSanitizedRecordPatch(collectionPath, recordId, schema, bag)
         setLive((prev) => ({ ...prev, ...patch }))
         setPatchError('')
         emitFsdbChange({ scope: 'content', path: `${collectionPath}/${recordId}` })
@@ -218,7 +243,7 @@ export function RecordPropHostView({
   useScopedSandboxStyles(previewRef, showPreview)
 
   const envRef = useRef({ Field, biu })
-  envRef.current = { Field, biu }
+  useSyncRef(envRef, { Field, biu })
 
   useLayoutEffect(() => {
     if (!showPreview) return

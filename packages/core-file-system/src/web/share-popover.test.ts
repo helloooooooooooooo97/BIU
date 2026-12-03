@@ -79,6 +79,8 @@ test('permission and share columns unify on the top-right SharePanel popover', (
   const browser =
     readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
     '\n' +
+    readFileSync(resolve(import.meta.dirname, './browser-detail-stage.tsx'), 'utf8') +
+    '\n' +
     readFileSync(resolve(import.meta.dirname, './browser-cell-renderer.tsx'), 'utf8')
   const detailSrc = readFileSync(resolve(import.meta.dirname, './share-chain-detail.tsx'), 'utf8')
   assert.match(detailSrc, /<SharePanel/)
@@ -161,6 +163,8 @@ test('device workspace keeps LAN links but hides collaboration and cloud publish
   const browser =
     readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
     '\n' +
+    readFileSync(resolve(import.meta.dirname, './browser-detail-stage.tsx'), 'utf8') +
+    '\n' +
     readFileSync(resolve(import.meta.dirname, './browser-cell-renderer.tsx'), 'utf8')
   const databaseHost =
     readFileSync(resolve(import.meta.dirname, '../host/index.ts'), 'utf8') +
@@ -189,6 +193,8 @@ test('list permission column uses the same capsule and opens unified SharePanel 
   const browser =
     readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
     '\n' +
+    readFileSync(resolve(import.meta.dirname, './browser-detail-stage.tsx'), 'utf8') +
+    '\n' +
     readFileSync(resolve(import.meta.dirname, './browser-cell-renderer.tsx'), 'utf8')
   assert.match(detailSrc, /testId="fsdb-role-tag"/)
   assert.match(labelSrc, /className=\{`fsdb-scope-tag is-\$\{accessTone\(label\)\}`\}/)
@@ -215,6 +221,8 @@ test('builtin plugins render non-interactive scope/role capsules without share p
   const browser =
     readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
     '\n' +
+    readFileSync(resolve(import.meta.dirname, './browser-detail-stage.tsx'), 'utf8') +
+    '\n' +
     readFileSync(resolve(import.meta.dirname, './browser-cell-renderer.tsx'), 'utf8')
   const detail = detailSrc.slice(detailSrc.indexOf('export function ShareScopeDetail'), detailSrc.indexOf('export function ShareRoleDetail'))
   assert.match(detail, /builtin = false/)
@@ -232,6 +240,8 @@ test('list share column uses the same capsule and opens unified SharePanel on cl
   const css = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
   const browser =
     readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
+    '\n' +
+    readFileSync(resolve(import.meta.dirname, './browser-detail-stage.tsx'), 'utf8') +
     '\n' +
     readFileSync(resolve(import.meta.dirname, './browser-cell-renderer.tsx'), 'utf8')
   assert.match(detailSrc, /testId="fsdb-scope-tag"/)
@@ -346,7 +356,10 @@ test('commenter role maps consistently, ShareButton checks inheritedShare & memb
 
 test('share panel shows explicit collaboration role hints for plugins, mcp, and skills, and keeps non-builtin viewer detail readOnly', () => {
   const src = readShareUiSource()
-  const stage = readFileSync(resolve(import.meta.dirname, './browser-record-stage.tsx'), 'utf8')
+  const stage =
+    readFileSync(resolve(import.meta.dirname, './browser-record-stage.tsx'), 'utf8') +
+    '\n' +
+    readFileSync(resolve(import.meta.dirname, './browser-detail-stage.tsx'), 'utf8')
   assert.match(src, /data-testid="fsdb-share-plugin-roles-hint"/)
   assert.match(src, /插件权限：<strong>可查看<\/strong>可在自己账号下独立运行或停止（不影响他人）/)
   assert.match(src, /重装会影响所有运行中的成员/)

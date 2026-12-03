@@ -28,6 +28,10 @@ test('recycle bin is a registered /trash table with restore and delete actions',
   const browser =
     readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
     '\n' +
+    readFileSync(resolve(import.meta.dirname, './browser-controller-helpers.ts'), 'utf8') +
+    '\n' +
+    readFileSync(resolve(import.meta.dirname, './use-browser-mutations.ts'), 'utf8') +
+    '\n' +
     readFileSync(resolve(import.meta.dirname, './browser-list-cache.ts'), 'utf8') +
     '\n' +
     readFileSync(resolve(import.meta.dirname, './browser-dialogs.tsx'), 'utf8')

@@ -15,7 +15,7 @@ import { createTag, jumpTag, loadTags, subscribeTags } from './tag-catalog.ts'
 import { tagChipIcon, tagChipLabel, TagPackEditor } from './schema-field.tsx'
 import { subscribeCrumbs } from './view-storage.ts'
 import { PersonPickPanel } from './person-cell.tsx'
-import { RecordPickPanel } from './record-link-cell.tsx'
+import { RecordPickPanel } from './record-pick-panel.tsx'
 import { asStringList, enumDisplayLabel, isRecordLinkField, isSingleRefField, parseTagFlatColumnKey, resolveFieldType } from './fields.ts'
 import { isViewCatalogField } from './view-catalog.ts'
 const LazyHostSourceEditor = lazy(() =>
@@ -229,6 +229,14 @@ function sameDraft(left: unknown, right: unknown) {
   }
 }
 
+function prettyTagFieldsJson(text: string): string {
+  try {
+    return JSON.stringify(JSON.parse(text || '[]'), null, 2)
+  } catch {
+    return text
+  }
+}
+
 export function CellPopDraft({
   record,
   fieldKey,
@@ -266,7 +274,9 @@ export function CellPopDraft({
   })
   const rawRef = useRef<unknown>(typeChar ? `${fieldDraftValue(field, initial)}${typeChar}` : initial)
   const onSubmitRef = useRef(onSubmit)
-  onSubmitRef.current = onSubmit
+  useLayoutEffect(() => {
+    onSubmitRef.current = onSubmit
+  })
   const live =
     kind === 'select' ||
     kind === 'multi-select' ||
@@ -380,13 +390,7 @@ export function CellPopDraft({
     if (tagId) {
       return <TagPackEditor tagId={tagId} />
     }
-    const pretty = (() => {
-      try {
-        return JSON.stringify(JSON.parse(text || '[]'), null, 2)
-      } catch {
-        return text
-      }
-    })()
+    const pretty = prettyTagFieldsJson(text)
     return (
       <Suspense fallback={null}>
         <LazyHostSourceEditor

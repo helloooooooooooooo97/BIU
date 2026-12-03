@@ -1,5 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
+import { readBrowserModuleSource } from './browser-test-sources.ts'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { apply, name } from './index.tsx'
@@ -72,9 +73,7 @@ test('collection browser stays off plugin apply until a data route paints', () =
 test('saved views catalog waits until the view menu is open and only pulls the open table', () => {
   const page = readFileSync(resolve(import.meta.dirname, './index.tsx'), 'utf8')
   const browser =
-    readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './browser-list-cache.ts'), 'utf8') +
+    readBrowserModuleSource() +
     '\n' +
     readFileSync(resolve(import.meta.dirname, './browser-row-title.tsx'), 'utf8') +
     '\n' +
@@ -113,9 +112,7 @@ test('database page no longer registers collection shortcuts on the dock', () =>
 
 test('collection browser renders extra views registered for that path', () => {
   const browser =
-    readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './browser-list-cache.ts'), 'utf8') +
+    readBrowserModuleSource() +
     '\n' +
     readFileSync(resolve(import.meta.dirname, './browser-row-title.tsx'), 'utf8') +
     '\n' +
@@ -171,9 +168,7 @@ test('tag collect table lives on the record board, not as sidebar views', () => 
   const chrome = readFileSync(resolve(import.meta.dirname, './tag-chrome.tsx'), 'utf8')
   const collect = readFileSync(resolve(import.meta.dirname, './tag-collect.tsx'), 'utf8')
   const browser =
-    readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
-    '\n' +
-    readFileSync(resolve(import.meta.dirname, './browser-list-cache.ts'), 'utf8') +
+    readBrowserModuleSource() +
     '\n' +
     readFileSync(resolve(import.meta.dirname, './browser-row-title.tsx'), 'utf8') +
     '\n' +

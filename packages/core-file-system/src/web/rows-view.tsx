@@ -1,7 +1,7 @@
-import { useVirtualizer } from '@tanstack/react-virtual'
 import { useEffect, useRef, useState } from 'react'
 import type { CollectionSchema, DbRecord, FieldSpec } from '@biu/type-file-system'
 import type { CollectionRowViewType } from '@biu/type-file-system/ui'
+import { useRowsVirtualizer } from './rows-view-virtual.ts'
 
 export const ROWS_VIEW_VIRTUAL_THRESHOLD = 60
 
@@ -66,13 +66,11 @@ export function CollectionRowsShell({
   const hasViewport = Boolean(forceVirtualize || (scrollEl && scrollEl.clientHeight > 0))
   const virtualize = hasViewport && rows.length >= ROWS_VIEW_VIRTUAL_THRESHOLD
 
-  const virtualizer = useVirtualizer({
-    count: virtualize ? rows.length : 0,
-    getScrollElement: () => scrollEl ?? hostRef.current,
-    getItemKey: (index) => rows[index]?.id ?? index,
-    estimateSize: () => 72,
-    overscan: 8,
-    enabled: virtualize,
+  const virtualizer = useRowsVirtualizer({
+    rows,
+    virtualize,
+    scrollEl,
+    hostRef,
   })
 
   if (!rows.length) return <p className="fsdb-empty">暂无记录</p>

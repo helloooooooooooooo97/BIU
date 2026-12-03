@@ -7,7 +7,7 @@ import { OVERLAY_Z, overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-port
 import type { CollectionActionInfo, DbRecord, FieldSpec } from '@biu/type-file-system'
 import { AppDialog, CheckRow } from './controls.tsx'
 import { TRASH_COLLECTION_PATH } from './database-path.ts'
-import { tagChipLabel } from './schema-field.tsx'
+import { tagChipLabel } from './tag-chip-helpers.tsx'
 import { loadTags } from './tag-catalog.ts'
 
 export type BrowserDialogState =
@@ -36,21 +36,26 @@ function BulkFieldSelect({
   onChange: (next: string) => void
 }) {
   const [open, setOpen] = useState(false)
-  const triggerRef = useRef<HTMLButtonElement>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const [triggerEl, setTriggerEl] = useState<HTMLButtonElement | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const current = fields.find((item) => item.key === value) ?? fields[0]
-  const pos = useFloatingPosition(open ? triggerRef.current : null, menuRef, {
+  const pos = useFloatingPosition(open ? triggerEl : null, menuRef, {
     enabled: open,
     placement: 'bottom-start',
     offset: 4,
     fallbackWidth: 220,
     fallbackHeight: Math.min(fields.length * 36 + 10, 260),
   })
+  const setTriggerNode = (node: HTMLButtonElement | null) => {
+    triggerRef.current = node
+    setTriggerEl(node)
+  }
   const portalRoot = typeof document !== 'undefined' ? overlayPortalRoot() : null
   return (
     <>
       <button
-        ref={triggerRef}
+        ref={setTriggerNode}
         type="button"
         className={`fsdb-share-select-trigger${open ? ' is-open' : ''}`}
         aria-label="选择字段"

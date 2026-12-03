@@ -3,7 +3,7 @@ import { PlusIcon } from '@heroicons/react/16/solid'
 import type { CollectionInfo, CollectionSchema, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import { tagTone as schemaTagTone } from '@biu/biu-ui/tag-chip'
-import { TagFieldChips } from './schema-field.tsx'
+import { TagFieldChips } from './tag-chip-helpers.tsx'
 import { computeColumnSummary, type ColumnSummaryOp, type ColumnSummaryResult } from './column-summary.ts'
 import {
   activeColumnSandboxItem,
@@ -40,9 +40,18 @@ import { TableGlyph, UiGlyph } from './nav-glyphs.tsx'
 import { TAGS_COLLECTION_PATH } from './database-path.ts'
 import { persistCollapsedGroups } from './view-storage.ts'
 import { tableColWidthVar, tablePinColOffsets, type PinnedColOffset, type TableColumnSlice } from './table-window.ts'
-import { startTableColumnDrag } from './table-col-reorder.ts'
 import { tableCellRangeKey, tableNavKeys, type TableCellCursor } from './table-keys.ts'
 import { isViewCatalogField } from './view-catalog.ts'
+
+type ColReorderMod = typeof import('./table-col-reorder.ts')
+let cachedColReorderMod: ColReorderMod | null = null
+const loadColReorder = (): Promise<ColReorderMod> =>
+  cachedColReorderMod
+    ? Promise.resolve(cachedColReorderMod)
+    : import('./table-col-reorder.ts').then((mod) => {
+        cachedColReorderMod = mod
+        return mod
+      })
 
 export type BrowserTableColumn = {
   key: string
@@ -377,14 +386,35 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
           menuOpen ? 'is-col-menu-open' : '',
         ].filter(Boolean).join(' ') || undefined}
         style={thStyle}
+        onPointerEnter={draggableCol ? () => { void loadColReorder() } : undefined}
         onPointerDown={
           draggableCol
-            ? (event) =>
-                startTableColumnDrag(event, {
+            ? (event) => {
+                const dragOpts = {
                   colKey: col.key,
                   getColumnKeys: () => columns.map((item) => item.key),
                   onReorder: onReorderColumns!,
+                }
+                if (cachedColReorderMod) {
+                  cachedColReorderMod.startTableColumnDrag(event, dragOpts)
+                  return
+                }
+                if (event.button !== 0) return
+                const currentTarget = event.currentTarget
+                const target = event.target
+                const snapshot = {
+                  button: event.button,
+                  clientX: event.clientX,
+                  clientY: event.clientY,
+                  currentTarget,
+                  target,
+                  preventDefault: () => {},
+                  stopPropagation: () => {},
+                } as unknown as ReactPointerEvent<HTMLTableCellElement>
+                void loadColReorder().then((mod) => {
+                  mod.startTableColumnDrag(snapshot, dragOpts)
                 })
+              }
             : undefined
         }
         onClick={

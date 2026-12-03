@@ -164,6 +164,14 @@ function downloadShareFile(blob: Blob, name: string) {
   URL.revokeObjectURL(href)
 }
 
+function readStoredSharePassword(token: string) {
+  try {
+    return readStorageString(passwordKey(token), 'session') ?? ''
+  } catch {
+    return ''
+  }
+}
+
 function SharePage({
   token,
   recordId,
@@ -179,13 +187,7 @@ function SharePage({
 }) {
   ensureFsdbStyle()
   const navigate = useNavigate()
-  const [password, setPassword] = useState(() => {
-    try {
-      return readStorageString(passwordKey(token), 'session') ?? ''
-    } catch {
-      return ''
-    }
-  })
+  const [password, setPassword] = useState(() => readStoredSharePassword(token))
   const [draft, setDraft] = useState('')
   const [locked, setLocked] = useState(false)
   const [error, setError] = useState('')

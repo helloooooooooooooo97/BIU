@@ -107,23 +107,28 @@ export function ShareSelect<T extends string = string>({
   onChange: (value: T) => void
 }) {
   const [open, setOpen] = useState(false)
-  const triggerRef = useRef<HTMLButtonElement>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const [triggerEl, setTriggerEl] = useState<HTMLButtonElement | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const current = options.find((opt) => opt.value === value)
-  const pos = useFloatingPosition(open ? triggerRef.current : null, menuRef, {
+  const pos = useFloatingPosition(open ? triggerEl : null, menuRef, {
     enabled: open,
     placement,
     offset: 4,
     fallbackWidth: minMenuWidth,
     fallbackHeight: options.length * 40 + 12,
   })
+  const setTriggerNode = (node: HTMLButtonElement | null) => {
+    triggerRef.current = node
+    setTriggerEl(node)
+  }
 
   const portalRoot = typeof document !== 'undefined' ? overlayPortalRoot() : null
 
   const content = (
     <>
       <button
-        ref={triggerRef}
+        ref={setTriggerNode}
         type="button"
         className={`fsdb-share-select-trigger${inline ? ' is-inline' : ''}${open ? ' is-open' : ''}`}
         aria-label={ariaLabel}

@@ -499,7 +499,12 @@ test('group fold state is stored per collection, view, and groupBy', () => {
   persistCollapsedGroups('/plugins', 'all', 'shareScope', {})
   assert.equal(store.has('fsdb.collapsedGroups:/plugins:all:shareScope'), false)
   const paint = readFileSync(resolve(import.meta.dirname, './browser-table-paint.tsx'), 'utf8')
-  const browser = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
+  const browser =
+    readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
+    '\n' +
+    readFileSync(resolve(import.meta.dirname, './use-browser-controller.ts'), 'utf8') +
+    '\n' +
+    readFileSync(resolve(import.meta.dirname, './use-browser-view-lifecycle.ts'), 'utf8')
   assert.match(paint, /persistCollapsedGroups\(collectionPath/)
   assert.match(browser, /loadCollapsedGroups\(collectionPath/)
 })

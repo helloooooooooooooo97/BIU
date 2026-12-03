@@ -102,6 +102,51 @@ function ViewerAvatar({ avatar, seed, size }: { avatar?: string; seed: string; s
   return <AiAvatar seed={seed || 'biu-user'} size={size} className="shrink-0 rounded-full" />
 }
 
+async function fetchPresenceViewers(
+  token: string,
+  normalizedCollection: string,
+  recordId: string,
+  isCancelled: () => boolean,
+): Promise<RecordViewer[] | null> {
+  const workspaceId = await resolvePresenceWorkspaceId(token)
+  if (isCancelled()) return null
+  const payload: Record<string, string> = {
+    collection: normalizedCollection,
+    recordId,
+  }
+  if (workspaceId) payload.workspaceId = workspaceId
+  const res = await apiFetch('/api/account/presence', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  })
+  if (isCancelled()) return null
+  if (!res.ok) return []
+  const data = (await res.json().catch(() => null)) as { presence?: RecordViewer[] } | null
+  const rows = Array.isArray(data?.presence) ? data.presence : []
+  const seen = new Set<string>()
+  const matched: RecordViewer[] = []
+  for (const row of rows) {
+    const id = String(row?.accountId ?? '').trim()
+    if (!id || seen.has(id)) continue
+    const rowCol = row.collection ? normalizeCollectionPath(String(row.collection)) : ''
+    if (rowCol !== normalizedCollection || String(row.recordId ?? '') !== recordId) continue
+    seen.add(id)
+    matched.push({
+      accountId: id,
+      name: String(row.name ?? '').trim() || '成员',
+      avatar: typeof row.avatar === 'string' ? row.avatar.trim() : '',
+      collection: rowCol,
+      recordId: String(row.recordId ?? ''),
+      seenAt: Number(row.seenAt ?? 0),
+    })
+  }
+  return matched
+}
+
 export const RecordViewersRail = memo(function RecordViewersRail({
   collectionPath,
   recordId,
@@ -176,49 +221,13 @@ export const RecordViewersRail = memo(function RecordViewersRail({
         if (!cancelled) setViewers([])
         return
       }
-      try {
-        const workspaceId = await resolvePresenceWorkspaceId(curToken)
-        if (cancelled) return
-        const res = await apiFetch('/api/account/presence', {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            authorization: `Bearer ${curToken}`,
-          },
-          body: JSON.stringify({
-            ...(workspaceId ? { workspaceId } : {}),
-            collection: normalizedCollection,
-            recordId,
-          }),
+      await fetchPresenceViewers(curToken, normalizedCollection, recordId, () => cancelled)
+        .then((matched) => {
+          if (!cancelled && matched !== null) setViewers(matched)
         })
-        if (!res.ok) {
+        .catch(() => {
           if (!cancelled) setViewers([])
-          return
-        }
-        const data = (await res.json().catch(() => null)) as { presence?: RecordViewer[] } | null
-        if (cancelled) return
-        const rows = Array.isArray(data?.presence) ? data.presence : []
-        const seen = new Set<string>()
-        const matched: RecordViewer[] = []
-        for (const row of rows) {
-          const id = String(row?.accountId ?? '').trim()
-          if (!id || seen.has(id)) continue
-          const rowCol = row.collection ? normalizeCollectionPath(String(row.collection)) : ''
-          if (rowCol !== normalizedCollection || String(row.recordId ?? '') !== recordId) continue
-          seen.add(id)
-          matched.push({
-            accountId: id,
-            name: String(row.name ?? '').trim() || '成员',
-            avatar: typeof row.avatar === 'string' ? row.avatar.trim() : '',
-            collection: rowCol,
-            recordId: String(row.recordId ?? ''),
-            seenAt: Number(row.seenAt ?? 0),
-          })
-        }
-        setViewers(matched)
-      } catch {
-        if (!cancelled) setViewers([])
-      }
+        })
     }
 
     void pulse()

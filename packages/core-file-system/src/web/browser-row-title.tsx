@@ -58,9 +58,7 @@ function releaseDockTipOwner(id: symbol) {
 }
 
 export function DockHoverTip() {
-  const ownerIdRef = useRef<symbol | null>(null)
-  if (!ownerIdRef.current) ownerIdRef.current = Symbol('dock-hover-tip')
-  const ownerId = ownerIdRef.current
+  const [ownerId] = useState(() => Symbol('dock-hover-tip'))
 
   useEffect(() => {
     claimDockTipOwner(ownerId)

@@ -3,8 +3,10 @@ import { resolve } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 
+import { readBrowserModuleSource } from './browser-test-sources.ts'
+
 const pager = readFileSync(resolve(import.meta.dirname, './pager-size.tsx'), 'utf8')
-const browser = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
+const browser = readBrowserModuleSource()
 
 test('page-size menu is a local control, not CollectionBrowser state', () => {
   assert.match(browser, /<PagerSizeControl/)

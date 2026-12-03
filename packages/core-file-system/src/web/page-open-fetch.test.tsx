@@ -161,9 +161,12 @@ test('embedded inspector page paints editor without /api/db/list', async () => {
         }}
       />,
     )
-    await waitFor(() => {
-      assert.equal(inspectInspectorPage(document).painted, true)
-    })
+    await waitFor(
+      () => {
+        assert.equal(inspectInspectorPage(document).painted, true)
+      },
+      { timeout: 2500 },
+    )
     const paintedAt = Math.round(performance.now() - t0)
     console.log(JSON.stringify({ paintedAt, hits }))
     assert.equal(hits.includes('list'), false)

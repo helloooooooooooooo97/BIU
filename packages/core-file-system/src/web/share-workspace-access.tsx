@@ -71,6 +71,14 @@ type InheritedAncestor = {
   channels?: Array<Omit<AccessChannel, 'canEdit' | 'canRevoke'>>
 }
 
+async function runWithFinally(task: () => Promise<void>, onFinally: () => void) {
+  try {
+    await task()
+  } finally {
+    onFinally()
+  }
+}
+
 export function WorkspaceAccess({
   collection,
   recordId,
@@ -337,50 +345,52 @@ export function WorkspaceAccess({
   async function grantUnlockedMemberViewSnapshot(viewId: string, viewName: string) {
     setError('')
     setStatusNotice('')
-    try {
-      const resolved = await resolveMemberView<{ id: string; name?: string }>(viewId)
-      const matched = (resolved.members ?? []).filter(
-        (m) => m.id && m.id !== ownerId && m.id !== currentAccountId,
-      )
-      if (!matched.length) {
-        setError(`「${viewName}」当前没有可添加的其他成员`)
-        return
-      }
-      await applyBatchPermissions({
-        collection,
-        recordIds: [recordId],
-        mode: 'grant',
-        role,
-        subjects: matched.map((m) => ({ type: 'account', id: m.id })),
+    await resolveMemberView<{ id: string; name?: string }>(viewId)
+      .then(async (resolved) => {
+        const matched = (resolved.members ?? []).filter(
+          (m) => m.id && m.id !== ownerId && m.id !== currentAccountId,
+        )
+        if (!matched.length) {
+          setError(`「${viewName}」当前没有可添加的其他成员`)
+          return
+        }
+        await applyBatchPermissions({
+          collection,
+          recordIds: [recordId],
+          mode: 'grant',
+          role,
+          subjects: matched.map((m) => ({ type: 'account', id: m.id })),
+        })
+        setMemberQuery('')
+        setSelectedTarget(null)
+        setMemberPickerOpen(false)
+        setStatusNotice(`已按「${viewName}」一次性展开添加 ${matched.length} 位成员`)
+        emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
+        notifyViewShareChanged(collection, recordId)
+        await load()
       })
-      setMemberQuery('')
-      setSelectedTarget(null)
-      setMemberPickerOpen(false)
-      setStatusNotice(`已按「${viewName}」一次性展开添加 ${matched.length} 位成员`)
-      emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
-      notifyViewShareChanged(collection, recordId)
-      await load()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '无法展开添加成员')
-    }
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : '无法展开添加成员')
+      })
   }
 
   async function revoke(subjectType: 'account' | 'member_view' | 'channel', subjectId: string) {
     setError('')
     setStatusNotice('')
-    try {
-      await revokeRecordAccess({
-        collection,
-        recordId,
-        subjectType,
-        subjectId,
+    await revokeRecordAccess({
+      collection,
+      recordId,
+      subjectType,
+      subjectId,
+    })
+      .then(async () => {
+        emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
+        notifyViewShareChanged(collection, recordId)
+        await load()
       })
-      emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
-      notifyViewShareChanged(collection, recordId)
-      await load()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '无法移除协作者')
-    }
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : '无法移除协作者')
+      })
   }
 
   async function updateGeneralAccess(nextAccessMode: 'private' | 'members', nextMemberDefaultRole?: 'viewer' | 'editor') {
@@ -389,66 +399,73 @@ export function WorkspaceAccess({
     setError('')
     setStatusNotice('')
     setInheritanceBusy(true)
-    try {
-      await patchRecordAccess({
-        collection,
-        recordId,
-        accessMode: nextAccessMode,
-        ...(nextAccessMode === 'members' ? { memberDefaultRole: nextMemberDefaultRole ?? memberDefaultRole } : {}),
-      })
-      if (wasInheriting) {
-        setStatusNotice('已切换为独立通用访问，已自动关闭「继承上级权限」')
-      }
-      emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
-      notifyViewShareChanged(collection, recordId)
-      await load()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '无法更新通用访问设置')
-    } finally {
-      setInheritanceBusy(false)
-    }
+    await runWithFinally(
+      () =>
+        patchRecordAccess({
+          collection,
+          recordId,
+          accessMode: nextAccessMode,
+          ...(nextAccessMode === 'members' ? { memberDefaultRole: nextMemberDefaultRole ?? memberDefaultRole } : {}),
+        })
+          .then(async () => {
+            if (wasInheriting) {
+              setStatusNotice('已切换为独立通用访问，已自动关闭「继承上级权限」')
+            }
+            emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
+            notifyViewShareChanged(collection, recordId)
+            await load()
+          })
+          .catch((err) => {
+            setError(err instanceof Error ? err.message : '无法更新通用访问设置')
+          }),
+      () => setInheritanceBusy(false),
+    )
   }
 
   async function toggleInheritance(on: boolean) {
     if (!recordId) return
     setError('')
     setInheritanceBusy(true)
-    try {
-      await patchRecordAccess({
-        collection,
-        recordId,
-        inheritanceMode: on ? 'inherit' : 'custom',
-      })
-      emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
-      notifyViewShareChanged(collection, recordId)
-      await load()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '无法切换继承模式')
-    } finally {
-      setInheritanceBusy(false)
-    }
+    await runWithFinally(
+      () =>
+        patchRecordAccess({
+          collection,
+          recordId,
+          inheritanceMode: on ? 'inherit' : 'custom',
+        })
+          .then(async () => {
+            emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
+            notifyViewShareChanged(collection, recordId)
+            await load()
+          })
+          .catch((err) => {
+            setError(err instanceof Error ? err.message : '无法切换继承模式')
+          }),
+      () => setInheritanceBusy(false),
+    )
   }
 
   async function createGuestLink() {
     setError('')
-    try {
-      const data = await createGuestInvite({
-        collection,
-        recordId,
-        role: role === 'editor' ? 'editor' : 'viewer',
-        expiresInHours: 24,
+    await createGuestInvite({
+      collection,
+      recordId,
+      role: role === 'editor' ? 'editor' : 'viewer',
+      expiresInHours: 24,
+    })
+      .then(async (data) => {
+        const url = data.url ? String(data.url) : new URL(data.path, window.location.origin).toString()
+        setGuestUrl(url)
+        const ok = await copyTextToClipboard(url)
+        if (ok) {
+          setGuestCopied(true)
+          window.setTimeout(() => setGuestCopied(false), 1600)
+        }
+        emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
       })
-      const url = data.url ? String(data.url) : new URL(data.path, window.location.origin).toString()
-      setGuestUrl(url)
-      const ok = await copyTextToClipboard(url)
-      if (ok) {
-        setGuestCopied(true)
-        window.setTimeout(() => setGuestCopied(false), 1600)
-      }
-      emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '无法生成临时访客链接')
-    }
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : '无法生成临时访客链接')
+      })
   }
 
   const internalPeople = people.filter((row) => row.memberKind === 'member')
@@ -681,17 +698,20 @@ export function WorkspaceAccess({
                       onClick={async () => {
                         setRequestBusyId(req.id)
                         setError('')
-                        try {
-                          await decideAccessRequest(req.id, { decision: 'approve', grantedRole: chosenRole })
-                          setPendingRequests((prev) => prev.filter((item) => item.id !== req.id))
-                          setStatusNotice(`已同意 ${req.requesterName} 的权限申请`)
-                          emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
-                          await load()
-                        } catch (err) {
-                          setError(err instanceof Error ? err.message : '审批失败')
-                        } finally {
-                          setRequestBusyId('')
-                        }
+                        await runWithFinally(
+                          async () => {
+                            try {
+                              await decideAccessRequest(req.id, { decision: 'approve', grantedRole: chosenRole })
+                              setPendingRequests((prev) => prev.filter((item) => item.id !== req.id))
+                              setStatusNotice(`已同意 ${req.requesterName} 的权限申请`)
+                              emitFsdbEvent(FSDB_SHARES_CHANGE_EVENT)
+                              await load()
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : '审批失败')
+                            }
+                          },
+                          () => setRequestBusyId(''),
+                        )
                       }}
                       style={{
                         height: 24,
@@ -713,15 +733,18 @@ export function WorkspaceAccess({
                       onClick={async () => {
                         setRequestBusyId(req.id)
                         setError('')
-                        try {
-                          await decideAccessRequest(req.id, { decision: 'reject' })
-                          setPendingRequests((prev) => prev.filter((item) => item.id !== req.id))
-                          setStatusNotice(`已拒绝 ${req.requesterName} 的权限申请`)
-                        } catch (err) {
-                          setError(err instanceof Error ? err.message : '审批失败')
-                        } finally {
-                          setRequestBusyId('')
-                        }
+                        await runWithFinally(
+                          async () => {
+                            try {
+                              await decideAccessRequest(req.id, { decision: 'reject' })
+                              setPendingRequests((prev) => prev.filter((item) => item.id !== req.id))
+                              setStatusNotice(`已拒绝 ${req.requesterName} 的权限申请`)
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : '审批失败')
+                            }
+                          },
+                          () => setRequestBusyId(''),
+                        )
                       }}
                       style={{
                         height: 24,

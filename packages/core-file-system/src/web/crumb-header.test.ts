@@ -2,8 +2,10 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
+import { readBrowserModuleSource } from './browser-test-sources.ts'
+
 const trail = readFileSync(resolve(import.meta.dirname, './crumb-trail.tsx'), 'utf8')
-const browser = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
+const browser = readBrowserModuleSource()
 const nav = readFileSync(resolve(import.meta.dirname, './sidebar-nav.ts'), 'utf8')
 const style = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
 
@@ -78,7 +80,7 @@ describe('顶栏三级标题', () => {
 
   it('改视图名会先写入缓存再通知面包屑', () => {
     expect(browser).toMatch(/rememberViews\(path, listedNow\)[\s\S]*emitFsdbChange\(\{ scope: 'views' \}\)/)
-    expect(browser).toContain('window.dispatchEvent(new Event(FSDB_CRUMB_LABELS_EVENT))')
+    expect(browser).toContain('emitFsdbEvent(FSDB_CRUMB_LABELS_EVENT)')
     expect(browser).toContain('rememberRecords')
     expect(browser).toContain('routeViewId ?? activeViewId')
     expect(browser).toContain('crumbRecordLabel')

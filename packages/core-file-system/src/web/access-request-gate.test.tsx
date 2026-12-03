@@ -29,11 +29,11 @@ test('accessRequestRoleOptions omits commenter for /agents and includes viewer/c
 })
 
 test('browser 404 on cloud requestable collections renders AccessRequestGate and viewer detail shows AccessUpgradeBar', () => {
-  const browser = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
-  const stage = readFileSync(resolve(import.meta.dirname, './browser-record-stage.tsx'), 'utf8')
+  const detailCtrl = readFileSync(resolve(import.meta.dirname, './use-browser-detail-controller.ts'), 'utf8')
+  const stage = readFileSync(resolve(import.meta.dirname, './browser-detail-stage.tsx'), 'utf8')
   const gate = readFileSync(resolve(import.meta.dirname, './access-request-gate.tsx'), 'utf8')
-  assert.match(browser, /!localData && isAccessRequestableCollection\(collectionPath\)/)
-  assert.match(browser, /setDetailAccessDenied\(true\)/)
+  assert.match(detailCtrl, /!localData && isAccessRequestableCollection\(collectionPath\)/)
+  assert.match(detailCtrl, /setDetailAccessDenied\(true\)/)
   assert.match(stage, /<AccessRequestGate/)
   assert.match(stage, /<AccessUpgradeBar/)
   assert.match(gate, /暂无访问权限或内容不存在/)

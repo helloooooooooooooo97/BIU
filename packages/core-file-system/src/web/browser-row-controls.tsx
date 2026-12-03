@@ -1,4 +1,4 @@
-import { Fragment, Suspense, lazy, memo, useState, type MouseEventHandler, type ReactNode } from 'react'
+import { Fragment, Suspense, lazy, memo, useState, type CSSProperties, type MouseEventHandler, type ReactNode } from 'react'
 import { CheckIcon, ShareIcon } from '@heroicons/react/16/solid'
 import { BoolBox } from '@biu/biu-ui/bool-box'
 import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
@@ -36,7 +36,7 @@ function RowShareAction({
         <button
           type="button"
           className="fsdb-action-btn"
-          style={{ ['--biu-tag' as string]: actionTone('share') }}
+          style={{ '--biu-tag': actionTone('share') } as CSSProperties}
           aria-label={`分享 ${title}`}
           aria-haspopup="dialog"
           aria-expanded={open}
@@ -208,7 +208,7 @@ export const RecordActions = memo(function RecordActions({
       <button
         type="button"
         className={`fsdb-action-btn${action.tone === 'danger' ? ' is-danger' : ''}${isLoading ? ' is-loading' : ''}`}
-        style={{ ['--biu-tag' as string]: actionTone(action.id, action.tone) }}
+        style={{ '--biu-tag': actionTone(action.id, action.tone) } as CSSProperties}
         aria-label={`${displayLabel} ${labelOf(row)}`}
         aria-busy={isLoading || undefined}
         disabled={busy}

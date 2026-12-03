@@ -1,5 +1,6 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type ComponentType } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ComponentType } from 'react'
 import { CircleStackIcon, XMarkIcon } from '@heroicons/react/16/solid'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { RecordIconView } from '@biu/biu-ui/record-icon'
 import type { SlotProps } from '@biu/types/slots'
 import { FSDB_CHANGE_EVENT, fsdbChangeHitsPane, parseFsdbChange, type CollectionInfo, type DbRecord } from '@biu/type-file-system'
@@ -309,6 +310,11 @@ function goInspector(paneId: string, target: CrumbTarget) {
   setInspectorDbPath(paneId, hrefForInspectorCrumb(target))
 }
 
+const preloadInspectorBrowserChunks = () => {
+  void import('./browser.tsx')
+  void import('./data-overview.tsx')
+}
+
 export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
   active,
   pinned = false,
@@ -379,7 +385,9 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
   const leafChoice = leaf?.choices.find((item) => item.id === leaf.id)
   const rootChoice = crumbs[0]?.choices.find((item) => item.id === crumbs[0].id)
   const crumbsRef = useRef(crumbs)
-  crumbsRef.current = crumbs
+  useLayoutEffect(() => {
+    crumbsRef.current = crumbs
+  })
   useEffect(() => {
     if (!active) return
     const onCrumbBack = (event: KeyboardEvent) => {
@@ -396,18 +404,14 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
     return () => window.removeEventListener('keydown', onCrumbBack, true)
   }, [active, id, onActivate])
   useEffect(() => {
-    window.dispatchEvent(
-      new CustomEvent(INSPECTOR_CAPTION_EVENT, {
-        detail: {
-          id,
-          label: leaf?.label ?? '数据',
-          kind: leaf?.kind,
-          mode: leafChoice?.mode,
-          icon: leafChoice?.icon ?? leaf?.icon,
-          emoji: leafChoice?.emoji ?? leaf?.emoji,
-        },
-      }),
-    )
+    emitAppEvent(INSPECTOR_CAPTION_EVENT, {
+      id,
+      label: leaf?.label ?? '数据',
+      kind: leaf?.kind,
+      mode: leafChoice?.mode,
+      icon: leafChoice?.icon ?? leaf?.icon,
+      emoji: leafChoice?.emoji ?? leaf?.emoji,
+    })
   }, [id, leaf?.emoji, leaf?.icon, leaf?.id, leaf?.kind, leaf?.label, leafChoice?.emoji, leafChoice?.icon, leafChoice?.mode])
 
   if (pinned) {
@@ -530,8 +534,7 @@ export function DatabaseInspectorBrowse(props: SlotProps) {
   const liveWorking = useInspectorAgentWorking(currentPath)
   useEffect(() => {
     ensureFsdbStyle()
-    void import('./browser.tsx')
-    void import('./data-overview.tsx')
+    preloadInspectorBrowserChunks()
   }, [])
 
   if (!currentPath) {

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowsUpDownIcon,
   CalculatorIcon,
@@ -32,6 +32,8 @@ import {
 import { parseTagFlatColumnKey, tagColumnHeadLabel } from './fields.ts'
 import { FieldGlyph } from './fsdb-cells.tsx'
 import { persistTags, tagFieldLabelOk } from './tag-catalog.ts'
+
+const loadColumnSandboxView = () => import('./column-sandbox-view.tsx')
 
 const HostSourceEditor = lazy(() =>
   import('./host-source-editor.tsx').then((m) => ({ default: m.HostSourceEditor })),
@@ -195,10 +197,12 @@ export function ColumnHeaderMenu({
   }
 
   const dismissRef = useRef<() => void>(() => undefined)
-  dismissRef.current = () => {
-    commitTagMeta()
-    onClose()
-  }
+  useLayoutEffect(() => {
+    dismissRef.current = () => {
+      commitTagMeta()
+      onClose()
+    }
+  })
 
   const summaryOptions = summaryOpsForKind(col.kind)
   const showInfoButton = editableTagField || Boolean(initialDesc)
@@ -215,7 +219,7 @@ export function ColumnHeaderMenu({
       return
     }
     let cancelled = false
-    void import('./column-sandbox-view.tsx').then((mod) => {
+    void loadColumnSandboxView().then((mod) => {
       if (cancelled) return
       const res = mod.compileColumnSandbox(codeDraft)
       setCompileCheck(res.ok ? { ok: true } : { ok: false, error: res.error })
@@ -621,7 +625,7 @@ export function ColumnHeaderMenu({
                                     aria-label={`让 Agent 修改 ${item.name}`}
                                     data-dock-tip="让 Agent 修改"
                                     onClick={() => {
-                                      void import('./column-sandbox-view.tsx').then((mod) => {
+                                      void loadColumnSandboxView().then((mod) => {
                                         mod.askAgentEditColumnSandbox({
                                           collectionPath,
                                           viewId: activeViewId,

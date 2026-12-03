@@ -31,8 +31,10 @@ import {
   type StatResult,
   type TableHoldSnap,
 } from './browser-list-cache.ts'
-import { listStaticAttributeGroups, type StaticCollectionSource } from './static-collection.ts'
-import { queryStaticCollectionAsync } from './table-compute-worker-client.ts'
+import type { StaticCollectionSource } from './static-collection.ts'
+
+const loadStaticCollection = () => import('./static-collection.ts')
+const loadTableComputeWorker = () => import('./table-compute-worker-client.ts')
 import { hasRowActionColumn } from './fsdb-cells.tsx'
 import { DATA_COLLECTION_PATH } from './database-path.ts'
 import {
@@ -355,7 +357,7 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
             columns?: string[]
           }) =>
             localStatic
-              ? queryStaticCollectionAsync(localStatic, input)
+              ? loadTableComputeWorker().then((m) => m.queryStaticCollectionAsync(localStatic, input))
               : listTreeCollection({
                   ...input,
                   tree: reqTree && Boolean(reqParentKey),
@@ -392,8 +394,8 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
               groupBy: reqGroupBy,
               groupValues: () =>
                 localStatic
-                  ? Promise.resolve(
-                      listStaticAttributeGroups(localStatic, {
+                  ? loadStaticCollection().then((m) =>
+                      m.listStaticAttributeGroups(localStatic, {
                         groupBy: reqGroupBy,
                         query: reqQuery,
                         filters: reqFilters,
@@ -441,7 +443,7 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
                   : undefined,
               list: (input) =>
                 localStatic
-                  ? queryStaticCollectionAsync(localStatic, input)
+                  ? loadTableComputeWorker().then((m) => m.queryStaticCollectionAsync(localStatic, input))
                   : listTreeCollection({
                       ...input,
                       tree: reqTree && Boolean(reqParentKey),

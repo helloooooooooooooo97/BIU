@@ -101,13 +101,15 @@ describe('workbench table UX fixes', () => {
 
     // Table drag button uses the editor grip dimensions and hover surface, and is hidden when unavailable
     const browserSrc = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
+    const rowReorderSrc = readFileSync(resolve(import.meta.dirname, './use-browser-row-reorder.tsx'), 'utf8')
     expect(fsdbCss).toContain('.fsdb-dnd-grip-dots{display:block;width:10px;height:16px')
     expect(fsdbCss).toMatch(/\.fsdb-row-drag\{[^}]*width:22px;height:var\(--biu-size-control-md\)[^}]*border-radius:6px/)
     expect(fsdbCss).toMatch(/\.fsdb-row-drag:hover,\.fsdb-row-drag:focus-visible\{background:var\(--biu-color-bg-hover\);color:var\(--biu-color-icon-active\)\}/)
     expect(fsdbCss).not.toContain('.fsdb-row-drag.is-disabled')
     expect(browserSrc).not.toContain('fsdb-row-drag is-disabled')
-    expect(browserSrc).toContain('!staticSource')
-    expect(browserSrc).toContain('schema?.records?.update !== false')
+    expect(rowReorderSrc).not.toContain('fsdb-row-drag is-disabled')
+    expect(rowReorderSrc).toContain('!hasStaticSource')
+    expect(rowReorderSrc).toContain('schema?.records?.update !== false')
 
     // View favorite star button removed from frontend toolbar and menu
     expect(toolbarSrc).not.toContain('ViewPaneMenu')

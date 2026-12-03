@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo } from 'react'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { REQUIRED_RECORD_FIELDS, type CollectionSchema, type DbRecord } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
 import type { ShellInspectorCatalogProps } from '@biu/web-app-shell/data-bridge'
@@ -79,15 +80,11 @@ export function InspectorFileCatalog({ items, onPick }: ShellInspectorCatalogPro
   )
 
   const handleViewCaptionChange = useCallback((caption: { label: string; emoji?: string }) => {
-    window.dispatchEvent(
-      new CustomEvent(INSPECTOR_CAPTION_EVENT, {
-        detail: {
-          id: 'catalog',
-          label: caption.label || '数据目录',
-          emoji: caption.emoji || undefined,
-        },
-      }),
-    )
+    emitAppEvent(INSPECTOR_CAPTION_EVENT, {
+      id: 'catalog',
+      label: caption.label || '数据目录',
+      emoji: caption.emoji || undefined,
+    })
   }, [])
 
   return (

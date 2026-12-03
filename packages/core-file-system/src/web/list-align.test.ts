@@ -351,7 +351,10 @@ test('usage figures in collection cells match the table font size', () => {
 })
 
 test('visible column menu scrolls inside a max height', () => {
-  const browser = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
+  const browser =
+    readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
+    '\n' +
+    readFileSync(resolve(import.meta.dirname, './browser-detail-stage.tsx'), 'utf8')
   const columns = readFileSync(resolve(import.meta.dirname, './column-order-menu.tsx'), 'utf8')
   assert.match(columns, /className="tasks-sort-menu fsdb-col-menu"/)
   assert.match(columns, /className="fsdb-col-menu-list"/)
@@ -492,7 +495,10 @@ test('selected table cells use Super Tag blue when writable and gray when locked
 test('title column stays pinned when the table scrolls sideways', () => {
   assert.match(css, /\.fsdb-page \.tasks-table th\.is-pin-col,\.fsdb-page \.tasks-table td\.is-pin-col\{[^}]*position:sticky/)
   assert.match(css, /\.fsdb-page \.tasks-table th\.is-pin-col,\.fsdb-page \.tasks-table td\.is-pin-col\{[^}]*left:var\(--fsdb-check-gutter\)/)
-  const browser = readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8')
+  const browser =
+    readFileSync(resolve(import.meta.dirname, './browser.tsx'), 'utf8') +
+    '\n' +
+    readFileSync(resolve(import.meta.dirname, './browser-detail-stage.tsx'), 'utf8')
   assert.match(browser, /tablePinColClass\(col\.key, schema\?\.labelField,/)
   assert.match(browser, /tablePinCount\(/)
   assert.match(css, /\.fsdb-page \.tasks-table th\.is-pin-col\+\.is-pin-col,\.fsdb-page \.tasks-table td\.is-pin-col\+\.is-pin-col\{[^}]*--fsdb-pin-title/)
