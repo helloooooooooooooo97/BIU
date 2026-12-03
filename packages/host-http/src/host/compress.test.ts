@@ -49,9 +49,17 @@ describe('host-http response compression', () => {
     assert.deepEqual(gunzipSync(gzipRes.body), sampleJson)
   })
 
-  it('merges Vary header without duplicating Accept-Encoding', () => {
+  it('merges Vary header without duplicating Accept-Encoding or wiping multi-token headers', () => {
     assert.equal(mergeVaryHeader(undefined, 'Accept-Encoding'), 'Accept-Encoding')
     assert.equal(mergeVaryHeader('Origin', 'Accept-Encoding'), 'Origin, Accept-Encoding')
     assert.equal(mergeVaryHeader('Origin, Accept-Encoding', 'Accept-Encoding'), 'Origin, Accept-Encoding')
+    assert.equal(
+      mergeVaryHeader('Authorization, Cookie, X-Biu-Workspace-Id', 'Origin', 'Accept-Encoding'),
+      'Authorization, Cookie, X-Biu-Workspace-Id, Origin, Accept-Encoding',
+    )
+    assert.equal(
+      mergeVaryHeader(['Authorization, Cookie', 'X-Biu-Workspace-Id'], 'cookie, Accept-Encoding'),
+      'Authorization, Cookie, X-Biu-Workspace-Id, Accept-Encoding',
+    )
   })
 })

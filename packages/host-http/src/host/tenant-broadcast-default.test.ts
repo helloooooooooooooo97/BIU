@@ -15,4 +15,12 @@ test('deliverTenantEvent isolates arbitrary plugin events by default and only br
   // Explicit global invalidation / clock events still deliver globally
   assert.equal(deliverTenantEvent(tenantA, 'plugins/changed'), true)
   assert.equal(deliverTenantEvent(tenantA, 'clock', { workspaceId: 'ws-b' }), true)
+
+  // Tenant-scoped plugins/changed must stay within the targeted workspace/account
+  assert.equal(deliverTenantEvent(tenantA, 'plugins/changed', { workspaceId: 'ws-a' }), true)
+  assert.equal(deliverTenantEvent(tenantA, 'plugins/changed', { workspaceId: 'ws-b' }), false)
+  assert.equal(deliverTenantEvent(tenantA, 'plugins/changed', { workspaceId: 'ws-a', accountId: 'acc-a' }), true)
+  assert.equal(deliverTenantEvent(tenantA, 'plugins/changed', { workspaceId: 'ws-a', accountId: 'acc-b' }), false)
+  assert.equal(deliverTenantEvent(tenantA, 'plugins/changed', { accountId: 'acc-a' }), true)
+  assert.equal(deliverTenantEvent(tenantA, 'plugins/changed', { accountId: 'acc-b' }), false)
 })

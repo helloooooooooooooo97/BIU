@@ -152,8 +152,13 @@ export class CollabStore {
     return this.core.pulse(actorId, workspaceId, collection, recordId, now)
   }
 
-  presence(actorId: string, workspaceId: string, now = Date.now()): PresenceRow[] {
-    return this.core.presence(actorId, workspaceId, now)
+  presence(
+    actorId: string,
+    workspaceId: string,
+    now = Date.now(),
+    filter?: { collection?: string; recordId?: string },
+  ): PresenceRow[] {
+    return this.core.presence(actorId, workspaceId, now, filter)
   }
 
   homeWorkspaceId() {

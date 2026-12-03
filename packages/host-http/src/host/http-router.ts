@@ -134,7 +134,7 @@ export function extractRequestTokens(req: IncomingMessage) {
   return { bearerToken, accountToken, legacyToken, cookieToken, token }
 }
 
-function buildCorsHeaders(origin: string | undefined): Record<string, string> {
+export function buildCorsHeaders(origin: string | undefined): Record<string, string> {
   const cors = resolveCorsOrigin(origin)
   return {
     ...(cors.allowOrigin ? { 'Access-Control-Allow-Origin': cors.allowOrigin } : {}),
@@ -146,6 +146,32 @@ function buildCorsHeaders(origin: string | undefined): Record<string, string> {
       'ETag, Content-Disposition, Last-Modified, Accept-Ranges, Content-Range, mcp-session-id, mcp-protocol-version',
     'Access-Control-Max-Age': '86400',
   }
+}
+
+export function sendNotModified(
+  req: IncomingMessage,
+  res: ServerResponse,
+  extraHeaders: Record<string, string> = {},
+): void {
+  if (res.writableEnded || res.destroyed) return
+  const corsHeaders = buildCorsHeaders(req.headers.origin)
+  const headers: Record<string, string> = { ...corsHeaders }
+  let extraVary: string | undefined
+  for (const [key, value] of Object.entries(extraHeaders)) {
+    if (key.toLowerCase() === 'vary') {
+      extraVary = mergeVaryHeader(extraVary, value)
+      continue
+    }
+    headers[key] = value
+  }
+  const mergedVary = mergeVaryHeader(res.getHeader('vary'), corsHeaders.Vary, extraVary)
+  if (mergedVary) {
+    headers.Vary = mergedVary
+  } else {
+    delete headers.Vary
+  }
+  res.writeHead(304, headers)
+  res.end()
 }
 
 function isPublicApiRoute(match: Route, method: Method, pathname: string) {
@@ -293,6 +319,10 @@ export class HttpRouter {
       json: async <T = unknown>() => parseJson(await body()) as T,
       bytes: () => body(),
       send: (status, payload) => {
+        if (status === 304) {
+          sendNotModified(req, res)
+          return
+        }
         const existingEtag = res.getHeader('etag')
         if (
           method === 'GET' &&
@@ -300,8 +330,7 @@ export class HttpRouter {
           existingEtag &&
           matchesIfNoneMatch(req.headers['if-none-match'], String(existingEtag))
         ) {
-          res.writeHead(304, { ...corsHeaders })
-          res.end()
+          sendNotModified(req, res)
           return
         }
         let jsonText: string
@@ -319,9 +348,18 @@ export class HttpRouter {
             ...corsHeaders,
             'content-length': String(outBuf.length),
           }
+          const mergedVary = mergeVaryHeader(
+            res.getHeader('vary'),
+            headers.Vary,
+            encoding ? 'Accept-Encoding' : undefined,
+          )
           if (encoding) {
             headers['content-encoding'] = encoding
-            headers.Vary = mergeVaryHeader(headers.Vary, 'Accept-Encoding')
+          }
+          if (mergedVary) {
+            headers.Vary = mergedVary
+          } else {
+            delete headers.Vary
           }
           res.writeHead(status, headers)
           res.end(outBuf)

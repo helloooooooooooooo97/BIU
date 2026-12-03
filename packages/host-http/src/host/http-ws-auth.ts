@@ -19,7 +19,14 @@ export function deliverTenantEvent(
   type: string,
   event: { workspaceId?: string; accountId?: string } = {},
 ) {
-  if (!socket.workspaceId || GLOBAL_BROADCAST_EVENTS.has(type)) return true
+  if (!socket.workspaceId) return true
+  if (type === 'plugins/changed') {
+    if (!event.workspaceId && !event.accountId) return true
+    if (event.workspaceId && event.workspaceId !== socket.workspaceId) return false
+    if (event.accountId && event.accountId !== socket.accountId) return false
+    return true
+  }
+  if (GLOBAL_BROADCAST_EVENTS.has(type)) return true
   if (!event.workspaceId || event.workspaceId !== socket.workspaceId) return false
   if (type !== 'database' && event.accountId && event.accountId !== socket.accountId) return false
   return true
@@ -54,8 +61,9 @@ export function upgradePath(req: IncomingMessage) {
 export function isDroppableStreamEvent(type: string, payload: unknown): boolean {
   if (type === 'channel/run-event' || type === 'channel/typing' || type === 'event' || type === 'clock') return true
   if (type === 'session' && payload && typeof payload === 'object') {
-    const ev = (payload as { event?: { type?: string } }).event
+    const ev = (payload as { event?: { type?: string; partial?: unknown } }).event
     if (ev?.type === 'assistant/chunk') return true
+    if ((ev?.type === 'tool/call' || ev?.type === 'tool/result') && ev.partial === true) return true
   }
   return false
 }

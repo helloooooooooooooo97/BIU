@@ -31,6 +31,13 @@ const SESSION_TENANT_CACHE_TTL_MS = 30_000
 const SESSION_READ_CACHE_TTL_MS = 30_000
 const SESSION_CACHE_MAX_ENTRIES = 16_384
 
+export const WS_PER_MESSAGE_DEFLATE = {
+  threshold: 1024,
+  serverNoContextTakeover: true,
+  clientNoContextTakeover: true,
+  zlibDeflateOptions: { level: 3 },
+} as const
+
 export class HttpWsHub {
   private sockets = new Set<WebSocket>()
   private socketsByWorkspace = new Map<string, Set<WebSocket>>()
@@ -68,7 +75,11 @@ export class HttpWsHub {
   }
 
   attach(server: Server): () => void {
-    const hub = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD_BYTES })
+    const hub = new WebSocketServer({
+      noServer: true,
+      maxPayload: WS_MAX_PAYLOAD_BYTES,
+      perMessageDeflate: WS_PER_MESSAGE_DEFLATE,
+    })
     this.wsServers.set('/ws', hub)
     const realtime = getRealtimePort(this.ctx)
     const unsubBroadcast = realtime?.subscribe<{
@@ -144,7 +155,11 @@ export class HttpWsHub {
   registerWsPath(path: string, handler: (socket: WebSocket, request: IncomingMessage) => void) {
     const pluginId = currentPluginId()
     return this.ctx.effect(() => {
-      const wss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD_BYTES })
+      const wss = new WebSocketServer({
+        noServer: true,
+        maxPayload: WS_MAX_PAYLOAD_BYTES,
+        perMessageDeflate: WS_PER_MESSAGE_DEFLATE,
+      })
       wss.on('connection', async (socket, request) => {
         const auth = await authenticateSocket(this.ctx, request)
         if (getRuntimePolicy().authzMode === 'rbac') {
@@ -489,7 +504,9 @@ export class HttpWsHub {
       if (accountScopedDb && meta?.accountId && meta.accountId !== accountId) return
       safeSocketSend(socket, getData(), droppable)
     }
-    if (!GLOBAL_BROADCAST_EVENTS.has(type)) {
+    const isGlobal =
+      GLOBAL_BROADCAST_EVENTS.has(type) && !(type === 'plugins/changed' && (workspaceId || accountId))
+    if (!isGlobal) {
       if (workspaceId) {
         if (type !== 'database' && sessionId && getAccountPort(this.ctx)?.store?.canReadRecord) {
           const wsSockets = this.socketsByWorkspace.get(workspaceId)
@@ -524,6 +541,11 @@ export class HttpWsHub {
             for (const socket of wsSockets) sendIfEligible(socket)
           }
         }
+      } else if (accountId) {
+        const acctSockets = this.socketsByAccount.get(accountId)
+        if (acctSockets && acctSockets.size > 0) {
+          for (const socket of acctSockets) sendIfEligible(socket)
+        }
       }
       if (this.unboundSockets.size > 0) {
         for (const socket of this.unboundSockets) sendIfEligible(socket)
@@ -531,6 +553,21 @@ export class HttpWsHub {
       return
     }
     for (const socket of this.sockets) sendIfEligible(socket)
+  }
+
+  broadcastWorkspace(workspaceId: string, type: string, payload: unknown) {
+    const clean = String(workspaceId ?? '').trim()
+    if (!clean) return
+    const realtime = getRealtimePort(this.ctx)
+    if (realtime) {
+      if (realtime.driver === 'memory') {
+        const bucket = this.socketsByWorkspace.get(clean)
+        if ((!bucket || bucket.size === 0) && this.unboundSockets.size === 0) return
+      }
+      void realtime.publish('biu:ws:broadcast', { type, payload, workspaceId: clean, accountId: '', sessionId: '' })
+      return
+    }
+    this.deliverLocalBroadcast(type, payload, clean, '', '')
   }
 
   broadcastAccount(accountId: string, type: string, payload: unknown) {

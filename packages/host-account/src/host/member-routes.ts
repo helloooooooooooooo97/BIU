@@ -5,42 +5,53 @@ import { emitTenantRevoked } from '@biu/host-plugin-loader/tenant-state'
 import { CollabError } from './store.ts'
 import type { ResourceRole } from './authorization.ts'
 import type { AccountService } from './account-service.ts'
+import { toAccountAvatarUrl } from './avatar-url.ts'
 import type { AccountRouteKit } from './route-kit.ts'
+
+function withMemberAvatarUrls<T extends { id: string; avatar?: string }>(members: T[], workspaceId: string): T[] {
+  return members.map((member) => ({
+    ...member,
+    avatar: toAccountAvatarUrl(member.avatar ?? '', member.id, workspaceId),
+  }))
+}
 
 export function registerMemberRoutes(ctx: Context, account: AccountService, kit: AccountRouteKit) {
   const { authedRoute, requireCollaborativeWorkspace } = kit
 
   authedRoute('GET', '/api/account/workspaces/:id/members', async (route, me) => {
-    requireCollaborativeWorkspace(route.params.id!)
-    route.send(200, { members: account.store.members(me.id, route.params.id!) })
+    const workspaceId = route.params.id!
+    requireCollaborativeWorkspace(workspaceId)
+    route.send(200, { members: withMemberAvatarUrls(account.store.members(me.id, workspaceId), workspaceId) })
   })
 
   authedRoute('POST', '/api/account/workspaces/:id/members', async (route, me) => {
-    requireCollaborativeWorkspace(route.params.id!)
+    const workspaceId = route.params.id!
+    requireCollaborativeWorkspace(workspaceId)
     const body = (await route.json()) as { accountId?: string; email?: string }
     const email = String(body.email ?? '').trim()
     const members = email
-      ? account.store.addMemberByEmail(me.id, route.params.id!, email)
-      : account.store.addMember(me.id, route.params.id!, String(body.accountId ?? ''))
-    route.send(200, { members })
+      ? account.store.addMemberByEmail(me.id, workspaceId, email)
+      : account.store.addMember(me.id, workspaceId, String(body.accountId ?? ''))
+    route.send(200, { members: withMemberAvatarUrls(members, workspaceId) })
   })
 
   authedRoute('DELETE', '/api/account/workspaces/:id/members/:accountId', async (route, me) => {
-    requireCollaborativeWorkspace(route.params.id!)
+    const workspaceId = route.params.id!
+    requireCollaborativeWorkspace(workspaceId)
     const queryTransfer = String(route.query.get('transferToAccountId') ?? '').trim()
     const body = (await route.json().catch(() => ({}))) as { transferToAccountId?: string }
     const transferToAccountId = queryTransfer || String(body?.transferToAccountId ?? '').trim() || undefined
-    const removed = account.store.removeMember(me.id, route.params.id!, route.params.accountId!, {
+    const removed = account.store.removeMember(me.id, workspaceId, route.params.accountId!, {
       ...(transferToAccountId ? { transferToAccountId } : {}),
     })
-    ctx.http.disconnectTenant(route.params.accountId!, route.params.id!)
+    ctx.http.disconnectTenant(route.params.accountId!, workspaceId)
     emitTenantRevoked(ctx, {
       accountId: route.params.accountId!,
-      workspaceId: route.params.id!,
+      workspaceId,
       ...(removed.removedChannelIds.length > 0 ? { affectedChannelIds: removed.removedChannelIds } : {}),
     })
     route.send(200, {
-      members: account.store.members(me.id, route.params.id!),
+      members: withMemberAvatarUrls(account.store.members(me.id, workspaceId), workspaceId),
       transfer: removed,
     })
   })
@@ -102,14 +113,15 @@ export function registerMemberRoutes(ctx: Context, account: AccountService, kit:
   })
 
   authedRoute('PATCH', '/api/account/workspaces/:id/members/:accountId', async (route, me) => {
-    requireCollaborativeWorkspace(route.params.id!)
+    const workspaceId = route.params.id!
+    requireCollaborativeWorkspace(workspaceId)
     const body = (await route.json()) as { role?: string }
     const role = String(body.role ?? '')
     if (role !== 'owner' && role !== 'admin' && role !== 'member' && role !== 'viewer') {
       throw new CollabError('角色只能是 owner、admin、member 或 viewer', 400)
     }
-    account.store.updateMemberRole(me.id, route.params.id!, route.params.accountId!, role)
-    route.send(200, { members: account.store.members(me.id, route.params.id!) })
+    account.store.updateMemberRole(me.id, workspaceId, route.params.accountId!, role)
+    route.send(200, { members: withMemberAvatarUrls(account.store.members(me.id, workspaceId), workspaceId) })
   })
 
   authedRoute('GET', '/api/account/member-activity', async (route, me) => {
@@ -210,7 +222,14 @@ export function registerMemberRoutes(ctx: Context, account: AccountService, kit:
     const body = (await route.json()) as { workspaceId?: string; collection?: string; recordId?: string }
     const workspaceId = String(body.workspaceId ?? '').trim() || (resolveScopedWorkspaceId(ctx) ?? '')
     requireCollaborativeWorkspace(workspaceId)
-    account.store.pulse(me.id, workspaceId, String(body.collection ?? ''), String(body.recordId ?? ''))
-    route.send(200, { presence: account.store.presence(me.id, workspaceId) })
+    const collection = String(body.collection ?? '').trim()
+    const recordId = String(body.recordId ?? '').trim()
+    account.store.pulse(me.id, workspaceId, collection, recordId)
+    const filter = collection ? { collection, ...(recordId ? { recordId } : {}) } : undefined
+    const presence = account.store.presence(me.id, workspaceId, Date.now(), filter).map((row) => ({
+      ...row,
+      avatar: toAccountAvatarUrl(row.avatar ?? '', row.accountId, row.workspaceId),
+    }))
+    route.send(200, { presence })
   })
 }

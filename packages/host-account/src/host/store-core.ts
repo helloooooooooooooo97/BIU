@@ -592,16 +592,27 @@ export class StoreCore {
     }
   }
 
-  presence(actorId: string, workspaceId: string, now = Date.now()): PresenceRow[] {
+  presence(
+    actorId: string,
+    workspaceId: string,
+    now = Date.now(),
+    filter?: { collection?: string; recordId?: string },
+  ): PresenceRow[] {
     this.requireMember(actorId, workspaceId)
     const wsPresence = this.presenceByWorkspace.get(workspaceId)
     if (!wsPresence || wsPresence.size === 0) return []
     const cutoff = now - PRESENCE_STALE_MS
+    const filterCollection = filter?.collection?.trim() ?? ''
+    const filterRecordId = filter?.recordId?.trim() ?? ''
     const rows: PresenceRow[] = []
     for (const [accountId, entry] of wsPresence) {
       if (entry.seenAt < cutoff) {
         wsPresence.delete(accountId)
         continue
+      }
+      if (filterCollection) {
+        if (entry.collection !== filterCollection) continue
+        if (filterRecordId && entry.recordId !== filterRecordId) continue
       }
       const display = this.resolveMemberDisplay(workspaceId, accountId)
       rows.push({

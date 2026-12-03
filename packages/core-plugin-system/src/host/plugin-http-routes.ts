@@ -1,5 +1,13 @@
+import { createHash } from 'node:crypto'
 import type { Context } from 'cordis'
 import { getAccountService } from '@biu/host-account'
+import {
+  buildCorsHeaders,
+  encodeHttpPayloadAsync,
+  matchesIfNoneMatch,
+  mergeVaryHeader,
+  sendNotModified,
+} from '@biu/host-http'
 import {
   currentAccountId,
   currentRequestWorkspaceId,
@@ -28,12 +36,49 @@ export function registerPluginStoreRoutes(ctx: Context, store: PluginStoreServic
       const mime = route.params.file.endsWith('.js')
         ? 'text/javascript; charset=utf-8'
         : 'application/json; charset=utf-8'
-      route.res.writeHead(200, {
+      const rawBuf = Buffer.from(body, 'utf8')
+      const contentHash = createHash('sha256').update(rawBuf).digest('hex').slice(0, 16)
+      const etag = `"${contentHash}"`
+      const cacheControl = storeFileCacheControl(requestedVersion)
+      if (matchesIfNoneMatch(route.req.headers['if-none-match'], etag)) {
+        sendNotModified(route.req, route.res, {
+          etag,
+          'cache-control': cacheControl,
+        })
+        return
+      }
+      const { body: outBuf, encoding } = await encodeHttpPayloadAsync(
+        rawBuf,
+        mime,
+        route.req.headers['accept-encoding'],
+        {
+          cacheKey: `plugin-store:${route.params.id}:${route.params.file}:${contentHash}`,
+          staticQuality: 5,
+        },
+      )
+      const corsHeaders = buildCorsHeaders(route.req.headers.origin)
+      const headers: Record<string, string> = {
+        ...corsHeaders,
         'content-type': mime,
-        'Access-Control-Allow-Origin': '*',
-        'Cache-Control': storeFileCacheControl(requestedVersion),
-      })
-      route.res.end(body)
+        'content-length': String(outBuf.length),
+        etag,
+        'cache-control': cacheControl,
+      }
+      if (encoding) {
+        headers['content-encoding'] = encoding
+      }
+      const mergedVary = mergeVaryHeader(
+        route.res.getHeader('vary'),
+        corsHeaders.Vary,
+        encoding ? 'Accept-Encoding' : undefined,
+      )
+      if (mergedVary) {
+        headers.Vary = mergedVary
+      } else {
+        delete headers.Vary
+      }
+      route.res.writeHead(200, headers)
+      route.res.end(outBuf)
     } catch {
       route.send(404, { error: 'not found' })
     }

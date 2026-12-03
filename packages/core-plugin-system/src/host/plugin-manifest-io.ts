@@ -161,10 +161,10 @@ export function storeWebUrl(id: string, version?: string | number) {
   return version === undefined ? base : `${base}?v=${encodeURIComponent(String(version))}`
 }
 
-/** URL 带合法内容哈希时允许私有短缓存并强制再验证（避免共享代理缓存租户代码，且保障合规下架及时生效）；非哈希或无版本号仍 no-store。 */
+/** URL 带合法内容哈希时启用私有长期不可变缓存（内容哈希变更即换 URL，且 private 避免共享代理跨租户缓存）；非哈希或无版本号仍 no-store。 */
 export function storeFileCacheControl(version?: string | null) {
   const clean = String(version ?? '').trim()
-  return /^[0-9a-f]{6,64}$/i.test(clean) ? 'private, max-age=60, must-revalidate' : 'no-store'
+  return /^[0-9a-f]{6,64}$/i.test(clean) ? 'private, max-age=31536000, immutable' : 'no-store'
 }
 
 export function defaultPluginDir() {
