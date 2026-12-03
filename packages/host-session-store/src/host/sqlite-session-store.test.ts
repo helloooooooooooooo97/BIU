@@ -96,6 +96,25 @@ test('SqliteSessionStore.save rewrites in-place mutated trailing and dirty event
     }
     assert.equal(loaded2?.events.length, 4)
     assert.equal(record[SESSION_DIRTY_SEQS]?.size, 0)
+
+    // Shifted seqs (seq !== array index): dirty seq sitting in the appendTail slice must NOT collide with INSERT INTO
+    const shifted: SessionRecord & { [SESSION_DIRTY_SEQS]?: Set<number> } = {
+      id: 'sess-shifted',
+      version: SESSION_FORMAT_VERSION,
+      events: [
+        { seq: 10, ts: 1000, type: 'user/message', text: 'a', kind: 'wake' },
+        { seq: 20, ts: 1001, type: 'assistant/message', text: 'b' },
+      ],
+    }
+    await store.save(shifted)
+    shifted.events.push({ seq: 30, ts: 1002, type: 'tool/result', id: 't3', name: 'bash', ok: true, detail: 'ok' })
+    shifted[SESSION_DIRTY_SEQS] = new Set([30])
+    await store.save(shifted)
+    const loadedShifted = await store.load('sess-shifted')
+    assert.deepEqual(
+      loadedShifted?.events.map((e) => e.seq),
+      [10, 20, 30],
+    )
   } finally {
     store.close()
   }

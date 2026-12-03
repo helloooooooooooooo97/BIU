@@ -334,14 +334,13 @@ class SqliteSessionStore implements SessionStore {
       if (!dirtySeqs?.size) return
       // Fast-path: seq normally matches array index; fallback to scan if compacted/shifted.
       for (const seq of dirtySeqs) {
-        const candidate = record.events[seq]
-        const target =
-          candidate && candidate.seq === seq
-            ? candidate
-            : record.events.find((item) => item.seq === seq)
-        if (!target) continue
+        const targetIndex =
+          record.events[seq]?.seq === seq
+            ? seq
+            : record.events.findIndex((item) => item.seq === seq)
         // Events at index >= beforeIndex will be written by appendTail anyway.
-        if (candidate === target && seq >= beforeIndex) continue
+        if (targetIndex < 0 || targetIndex >= beforeIndex) continue
+        const target = record.events[targetIndex]!
         upsertEvent.run(record.id, target.seq, target.ts, target.type, JSON.stringify(target))
       }
     }

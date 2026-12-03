@@ -919,6 +919,7 @@ export class SessionsService extends Service {
           this.ctx.emit('session/event', { sessionId: id, event: wireEvent })
           return last
         }
+        promoteTrailingTransientChunks(record)
         const event: SessionEvent = { ...body, seq: nextPersistedSeq(record.events), ts: now }
         record.events.push(event)
         this.adjustCacheBytes(id, estimateEventBytes(event))

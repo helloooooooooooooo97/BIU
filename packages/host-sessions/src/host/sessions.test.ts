@@ -1061,6 +1061,20 @@ test('assistant/chunk streaming skips SQLite writes, coalesces in memory, and co
     reloaded.map((e) => e.seq),
     [0, 1, 2],
   )
+
+  // Interleaved text chunk followed by reasoning chunk must promote the earlier text chunk
+  // so no negative seq is ever trapped in the middle of record.events
+  const r2 = await ctx.sessions.create('stream-interleaved')
+  await ctx.sessions.append(r2.id, { type: 'assistant/chunk', text: 'draft' })
+  await ctx.sessions.append(r2.id, { type: 'assistant/chunk', text: 'rethink', channel: 'reasoning' })
+  await ctx.sessions.append(r2.id, { type: 'assistant/chunk', text: 'final' })
+  await ctx.sessions.append(r2.id, { type: 'assistant/message', text: 'final' })
+  const interleavedEvents = (await ctx.sessions.get(r2.id))!.events
+  assert.equal(interleavedEvents.every((e) => e.seq >= 0), true)
+  assert.deepEqual(
+    interleavedEvents.map((e) => e.seq),
+    [0, 1, 2, 3],
+  )
 })
 
 test('tool/result partial persisted then finalized in-place rewrites SQLite cleanly', async () => {
