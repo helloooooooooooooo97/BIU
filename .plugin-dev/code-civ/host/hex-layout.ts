@@ -79,9 +79,6 @@ function axialDot(a: HexCoord, b: HexCoord): number {
 }
 
 function pickTerrainBiome(coord: HexCoord, node?: RdNode): { biome: HexBiome; elevation: number } {
-  if (coord.q === 0 && coord.r === 0) {
-    return { biome: 'capital', elevation: 0.28 }
-  }
   if (node) {
     if (node.kind === 'incident') {
       if (node.stage !== 'done' && (node.priority === 'P0' || node.fused)) {
@@ -100,8 +97,8 @@ function pickTerrainBiome(coord: HexCoord, node?: RdNode): { biome: HexBiome; el
     }
   }
   const h = hashCoord(coord.q, coord.r) % 100
-  if (h < 58) return { biome: 'plains', elevation: 0.16 }
-  if (h < 80) return { biome: 'hills', elevation: 0.25 }
+  if (h < 68) return { biome: 'plains', elevation: 0.16 }
+  if (h < 86) return { biome: 'hills', elevation: 0.25 }
   return { biome: 'forest', elevation: 0.19 }
 }
 
@@ -206,9 +203,6 @@ export function buildCivHexLayout(
   const coordToNodeId = new Map<string, string>()
   const landCoords = new Map<string, { coord: HexCoord; domainId?: string }>()
 
-  // 1. Capital is always (0, 0)
-  landCoords.set(CAPITAL_KEY, { coord: CAPITAL_COORD })
-
   const claimHex = (coord: HexCoord, nodeId?: string, domainId?: string): HexCoord => {
     const clean = normalizeCoord(coord)
     const key = hexKey(clean)
@@ -226,10 +220,17 @@ export function buildCivHexLayout(
 
   const isNodeSlotFree = (coord: HexCoord): boolean => {
     const key = hexKey(coord)
-    return key !== CAPITAL_KEY && !coordToNodeId.has(key)
+    return !coordToNodeId.has(key)
   }
 
-  // 2. Apply user pinnedCoords first (excluding Capital)
+  // 1. Claim land tiles for any user-placed native Agents first (auto-promoting ocean/fog -> land)
+  for (const placed of config.placedUnits ?? []) {
+    if (isValidCoord(placed?.coord)) {
+      claimHex(placed.coord)
+    }
+  }
+
+  // 2. Apply user pinnedCoords first (including (0, 0) — fully freeform!)
   const pinned = config.pinnedCoords ?? {}
   for (const [nodeId, rawCoord] of Object.entries(pinned)) {
     const node = nodeById.get(nodeId)
@@ -451,41 +452,51 @@ export function buildCivHexLayout(
     claimHex(chosen, ms.id, ms.domainId)
   }
 
-  // 6. Ensure a cohesive starting heartland around Capital (ring 1) so empty/small worlds still form a handsome island
-  for (const nb of hexNeighbors(CAPITAL_COORD)) {
-    const nk = hexKey(nb)
-    if (!landCoords.has(nk)) {
-      landCoords.set(nk, { coord: nb })
-    }
-  }
-
-  // 7. Surround land with Ring 1 coast, Ring 2 ocean, and Ring 3 parchment Fog of War
+  // 6. Surround claimed land with Ring 1 coast, Ring 2 ocean, Ring 3 fog.
+  //    When the world is completely blank (zero nodes & zero placed units), generate an open blank sea/canvas
+  //    grid so users can hover, click, or drag-drop onto any (q, r) to pioneer their very first land tile!
   const coastSet = new Map<string, HexCoord>()
-  for (const entry of landCoords.values()) {
-    for (const nb of hexNeighbors(entry.coord)) {
-      const nk = hexKey(nb)
-      if (!landCoords.has(nk) && !coastSet.has(nk)) {
-        coastSet.set(nk, nb)
-      }
-    }
-  }
-
   const oceanSet = new Map<string, HexCoord>()
-  for (const coord of coastSet.values()) {
-    for (const nb of hexNeighbors(coord)) {
-      const nk = hexKey(nb)
-      if (!landCoords.has(nk) && !coastSet.has(nk) && !oceanSet.has(nk)) {
-        oceanSet.set(nk, nb)
+  const fogSet = new Map<string, HexCoord>()
+
+  if (landCoords.size === 0) {
+    coastSet.set(CAPITAL_KEY, CAPITAL_COORD)
+    for (const c of hexSpiral(2)) {
+      coastSet.set(hexKey(c), c)
+    }
+    for (const c of hexSpiral(4)) {
+      const k = hexKey(c)
+      if (!coastSet.has(k)) oceanSet.set(k, c)
+    }
+    for (const c of hexSpiral(5)) {
+      const k = hexKey(c)
+      if (!coastSet.has(k) && !oceanSet.has(k)) fogSet.set(k, c)
+    }
+  } else {
+    for (const entry of landCoords.values()) {
+      for (const nb of hexNeighbors(entry.coord)) {
+        const nk = hexKey(nb)
+        if (!landCoords.has(nk) && !coastSet.has(nk)) {
+          coastSet.set(nk, nb)
+        }
       }
     }
-  }
 
-  const fogSet = new Map<string, HexCoord>()
-  for (const coord of oceanSet.values()) {
-    for (const nb of hexNeighbors(coord)) {
-      const nk = hexKey(nb)
-      if (!landCoords.has(nk) && !coastSet.has(nk) && !oceanSet.has(nk) && !fogSet.has(nk)) {
-        fogSet.set(nk, nb)
+    for (const coord of coastSet.values()) {
+      for (const nb of hexNeighbors(coord)) {
+        const nk = hexKey(nb)
+        if (!landCoords.has(nk) && !coastSet.has(nk) && !oceanSet.has(nk)) {
+          oceanSet.set(nk, nb)
+        }
+      }
+    }
+
+    for (const coord of oceanSet.values()) {
+      for (const nb of hexNeighbors(coord)) {
+        const nk = hexKey(nb)
+        if (!landCoords.has(nk) && !coastSet.has(nk) && !oceanSet.has(nk) && !fogSet.has(nk)) {
+          fogSet.set(nk, nb)
+        }
       }
     }
   }

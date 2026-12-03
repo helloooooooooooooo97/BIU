@@ -1,9 +1,13 @@
 /** 《文明：代码》Host 入口：严格遵守 StoreCapability 白名单（http / database / tools），挂载 /api/code-civ/* 路由与 civ_run_gate 工具。 */
 import type {
+  CivAttachPageRequest,
   CivConfig,
   CivCreateNodeRequest,
+  CivCreateUnitRequest,
   CivDeleteNodeRequest,
+  CivDeleteUnitRequest,
   CivDispatchRequest,
+  CivMoveUnitRequest,
   CivUpdateNodeRequest,
   HexCoord,
 } from '../shared/types.ts'
@@ -104,6 +108,80 @@ export function apply(ctx: CivHostContext) {
       route.send(200, { ...deleted, state })
     } catch (error) {
       route.send(400, { error: String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/code-civ/nodes/attach', async (route) => {
+    try {
+      const wsId = workspaceIdFromRoute(route)
+      const body = await route.json<CivAttachPageRequest>()
+      if (!body?.recordId || !body?.coord) {
+        route.send(400, { error: '缺少 recordId 或 coord' })
+        return
+      }
+      const attached = await orchestrator.attachPage(ctx, body, wsId)
+      const state = await orchestrator.readState(ctx, { autoBootstrap: false, wsId })
+      route.send(200, { ...attached, state })
+    } catch (error) {
+      route.send(400, { error: String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/code-civ/units', async (route) => {
+    try {
+      const wsId = workspaceIdFromRoute(route)
+      const body = await route.json<CivCreateUnitRequest>()
+      if (!body?.role || !body?.coord) {
+        route.send(400, { error: '缺少 role 或 coord' })
+        return
+      }
+      const created = await orchestrator.createUnit(ctx, body, wsId)
+      const state = await orchestrator.readState(ctx, { autoBootstrap: false, wsId })
+      route.send(200, { ...created, state })
+    } catch (error) {
+      route.send(400, { error: String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/code-civ/units/move', async (route) => {
+    try {
+      const wsId = workspaceIdFromRoute(route)
+      const body = await route.json<CivMoveUnitRequest>()
+      if (!body?.coord || (!body?.agentId && !body?.unitId)) {
+        route.send(400, { error: '缺少 unitId/agentId 或 coord' })
+        return
+      }
+      const moved = await orchestrator.moveUnit(ctx, body, wsId)
+      const state = await orchestrator.readState(ctx, { autoBootstrap: false, wsId })
+      route.send(200, { ...moved, state })
+    } catch (error) {
+      route.send(400, { error: String(error) })
+    }
+  })
+
+  ctx.http.route('POST', '/api/code-civ/units/delete', async (route) => {
+    try {
+      const wsId = workspaceIdFromRoute(route)
+      const body = await route.json<CivDeleteUnitRequest>()
+      if (!body?.agentId && !body?.unitId) {
+        route.send(400, { error: '缺少 unitId 或 agentId' })
+        return
+      }
+      const deleted = await orchestrator.deleteUnit(ctx, body, wsId)
+      const state = await orchestrator.readState(ctx, { autoBootstrap: false, wsId })
+      route.send(200, { ...deleted, state })
+    } catch (error) {
+      route.send(400, { error: String(error) })
+    }
+  })
+
+  ctx.http.route('GET', '/api/code-civ/pickables', async (route) => {
+    try {
+      const wsId = workspaceIdFromRoute(route)
+      const data = await orchestrator.listPickables(ctx, wsId)
+      route.send(200, data)
+    } catch (error) {
+      route.send(500, { error: String(error) })
     }
   })
 

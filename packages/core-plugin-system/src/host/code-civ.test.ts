@@ -726,11 +726,14 @@ test('3. Deterministic Hex Layout, District Clustering & O(1) Axial Picking Prec
     layout2.tiles.map((t) => `${hexKey(t.coord)}:${t.biome}:${t.nodeId ?? ''}`),
   )
 
-  // (0,0) is Capital with visible fog
-  const capitalTile = layout1.tiles.find((t) => t.coord.q === 0 && t.coord.r === 0)
-  assert.ok(capitalTile, 'expected Capital tile at (0,0)')
-  assert.equal(capitalTile.biome, 'capital')
-  assert.equal(capitalTile.fog, 'visible')
+  // Freeform map: (0,0) is no longer forced to be a Capital tile; empty world starts completely blank
+  const blankLayout = buildCivHexLayout({ nodes: [], edges: [] }, cfg)
+  assert.equal(
+    blankLayout.tiles.some((t) => t.biome === 'capital' || Boolean(t.nodeId)),
+    false,
+    'blank world should have no forced capital or default buildings',
+  )
+  assert.ok(blankLayout.tiles.length > 0, 'blank world should render open explorable hex canvas')
 
   // Nodes in the same Domain cluster tightly around their domain anchor
   const anchorA = layout1.nodeCoords.get(domA.id)!
@@ -921,14 +924,29 @@ test('5. Starter Preset (POST /api/code-civ/preset) & Lightweight Simplified Civ
     assert.equal(presetRes.status, 200)
     assert.ok(Number(presetRes.body.count) >= 10, `expected >=10 preset nodes, got ${presetRes.body.count}`)
 
-    const snapshot = presetRes.body.state as CivWorldSnapshot
-    assert.equal(snapshot.districts.length, 3, 'expected 3 districts in starter preset')
-    assert.ok(snapshot.graph.nodes.some((n) => n.kind === 'milestone'))
-    assert.ok(snapshot.graph.nodes.filter((n) => n.kind === 'work_item').length >= 4)
-    assert.ok(snapshot.graph.nodes.filter((n) => n.kind === 'incident').length >= 2)
-    assert.ok(snapshot.graph.nodes.filter((n) => n.kind === 'quality_gate').length >= 2)
-    assert.ok(snapshot.graph.edges.some((e) => e.kind === 'blocks'), 'expected blocking edge in starter preset')
-    assert.ok(snapshot.graph.nodes.some((n) => n.stage === 'blocked'), 'expected blocked work_item in starter preset')
+    const presetSnapshot = presetRes.body.state as CivWorldSnapshot
+    assert.equal(presetSnapshot.districts.length, 3, 'expected 3 districts in starter preset')
+    assert.equal(presetSnapshot.units.length, 0, 'no fake placeholder units before placing native Agents')
+    assert.ok(presetSnapshot.graph.nodes.some((n) => n.kind === 'milestone'))
+    assert.ok(presetSnapshot.graph.nodes.filter((n) => n.kind === 'work_item').length >= 4)
+    assert.ok(presetSnapshot.graph.nodes.filter((n) => n.kind === 'incident').length >= 2)
+    assert.ok(presetSnapshot.graph.nodes.filter((n) => n.kind === 'quality_gate').length >= 2)
+    assert.ok(presetSnapshot.graph.edges.some((e) => e.kind === 'blocks'), 'expected blocking edge in starter preset')
+    assert.ok(presetSnapshot.graph.nodes.some((n) => n.stage === 'blocked'), 'expected blocked work_item in starter preset')
+
+    // Place a real native BIU Agent unit at (0, 0) (auto-promoting (0,0) to land!)
+    const unitRes = await callRoute(env.routes, 'POST /api/code-civ/units', {
+      workspaceId: wsId,
+      body: { role: 'builder', coord: { q: 0, r: 0 } },
+    })
+    assert.equal(unitRes.status, 200)
+    assert.equal(unitRes.body.ok, true)
+    const createdAgentId = String(unitRes.body.agentId)
+    assert.ok(createdAgentId, 'expected native BIU agentId')
+    const snapshot = unitRes.body.state as CivWorldSnapshot
+    assert.equal(snapshot.units.length, 1, 'expected 1 placed native Agent unit')
+    assert.equal(snapshot.units[0]?.agentId, createdAgentId)
+    assert.deepEqual(snapshot.units[0]?.coord, { q: 0, r: 0 })
 
     // Build Simplified Civ VI 3D scene in Node without throwing
     const staticBatch = new HexBatch()
@@ -941,6 +959,7 @@ test('5. Starter Preset (POST /api/code-civ/preset) & Lightweight Simplified Civ
     const sceneRes = buildCivDynamicScene(dynamicBatch, snapshot, {
       selectedHexKey: hexKey(blockedTile.coord),
       hoveredHexKey: '0,0',
+      dragPreviewHexKey: '3,-1',
       showRelations: true,
       time: 1.25,
     })
@@ -958,12 +977,12 @@ test('5. Starter Preset (POST /api/code-civ/preset) & Lightweight Simplified Civ
     assert.ok(hasOuterBorder, 'expected outer territory border bars at y=0.032')
     assert.ok(hasInnerBorder, 'expected inner territory border bars at y=0.044')
 
-    // Verify landmarks, articulated Agent characters & renovation spheres generated across batches
+    // Verify landmarks, sleek Civ Agent figurines & renovation effects generated across batches
     assert.ok(staticBatch.instances.hex.length >= snapshot.tiles.length)
-    assert.ok(dynamicBatch.instances.cyl.length > 0, 'expected Capital / tower / character cylinders')
-    assert.ok(dynamicBatch.instances.cone.length > 0, 'expected roofs / tents / arrow tips')
+    assert.ok(dynamicBatch.instances.cyl.length > 0, 'expected tower / character cylinders')
+    assert.ok(dynamicBatch.instances.cone.length > 0, 'expected roofs / tents / robes / arrow tips')
     assert.ok(dynamicBatch.instances.gable.length > 0, 'expected classical pitched roofs')
-    assert.ok(dynamicBatch.instances.sphere.length > 0, 'expected rounded character heads & renovation dust spheres')
+    assert.ok(dynamicBatch.instances.sphere.length > 0, 'expected rounded character heads & beacons')
 
     // Verify dashed crimson blocking arrows (#C83E35 -> r ≈ 0.784, g ≈ 0.243, b ≈ 0.208)
     const crimsonDashes = dynamicBatch.instances.box.filter(
@@ -971,13 +990,34 @@ test('5. Starter Preset (POST /api/code-civ/preset) & Lightweight Simplified Civ
     )
     assert.ok(crimsonDashes.length >= 5, `expected dashed crimson blocking arrows, got ${crimsonDashes.length}`)
 
-    // Verify labels & anchorMap populated for Capital, districts, nodes, and units
-    assert.ok(sceneRes.labels.some((l) => l.kind === 'capital'))
+    // Verify labels & anchorMap populated for districts, nodes, and placed native Agent units
     assert.equal(sceneRes.labels.filter((l) => l.kind === 'district').length, 3)
+    assert.ok(sceneRes.labels.some((l) => l.kind === 'unit' && l.id === `unit:${createdAgentId}`))
     assert.ok(sceneRes.labels.some((l) => l.kind === 'node' && l.id === blockedNode.id && l.badge === '阻塞'))
-    assert.ok(sceneRes.anchorMap.has('0,0'))
     assert.ok(sceneRes.anchorMap.has(blockedNode.id))
     assert.equal(sceneRes.tileByKey.size, snapshot.tiles.length)
+
+    // Relocate unit to arbitrary ocean coordinate (4, -2) -> auto-promotes to land!
+    const moveRes = await callRoute(env.routes, 'POST /api/code-civ/units/move', {
+      workspaceId: wsId,
+      body: { agentId: createdAgentId, coord: { q: 4, r: -2 } },
+    })
+    assert.equal(moveRes.status, 200)
+    const movedSnap = moveRes.body.state as CivWorldSnapshot
+    assert.deepEqual(movedSnap.units[0]?.coord, { q: 4, r: -2 })
+    assert.ok(
+      movedSnap.tiles.some((t) => t.coord.q === 4 && t.coord.r === -2 && t.biome !== 'ocean' && t.biome !== 'fog'),
+      'moving a unit onto ocean/fog should auto-promote that tile to land',
+    )
+
+    // Delete native Agent unit -> removed from board
+    const delUnitRes = await callRoute(env.routes, 'POST /api/code-civ/units/delete', {
+      workspaceId: wsId,
+      body: { agentId: createdAgentId, deleteAgent: true },
+    })
+    assert.equal(delUnitRes.status, 200)
+    const afterDelUnitSnap = delUnitRes.body.state as CivWorldSnapshot
+    assert.equal(afterDelUnitSnap.units.length, 0, 'deleted native Agent unit should be removed from board')
   } finally {
     await env.cleanup()
   }
