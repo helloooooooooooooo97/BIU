@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'vitest'
 import { apiFetch, registerApiRequestInterceptor } from './api-client.ts'
 import {
+  installGlobalWorkspaceTransport,
   isHostControlPath,
   resetWorkspaceEndpoint,
   resolveApiRequest,
@@ -325,6 +326,109 @@ describe('WorkspaceTransport direct cloud routing', () => {
     } finally {
       unregister()
       globalThis.fetch = prevFetch
+    }
+  })
+
+  it('coalesces concurrent syncWorkspaceEndpoint calls for the same workspace and allows force refresh', async () => {
+    let endpointCalls = 0
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    const prevFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('/api/account/cloud/endpoint')) {
+        endpointCalls += 1
+        if (endpointCalls === 1) await firstGate
+        return new Response(
+          JSON.stringify({ mode: 'local', origin: '', workspaceId: 'ws_same' }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }) as typeof globalThis.fetch
+    try {
+      const p1 = syncWorkspaceEndpoint('ws_same')
+      const p2 = syncWorkspaceEndpoint('ws_same')
+      assert.equal(endpointCalls, 1)
+      releaseFirst()
+      const [r1, r2] = await Promise.all([p1, p2])
+      assert.equal(endpointCalls, 1)
+      assert.equal(r1.workspaceId, 'ws_same')
+      assert.equal(r2.workspaceId, 'ws_same')
+
+      // Force option starts a fresh sync
+      await syncWorkspaceEndpoint('ws_same', { force: true })
+      assert.equal(endpointCalls, 2)
+    } finally {
+      globalThis.fetch = prevFetch
+    }
+  })
+
+  it('only observes DOM mutations for asset URLs in cloud mode and early-returns in local mode', () => {
+    let queryCalls = 0
+    resetWorkspaceEndpoint()
+    rewriteElementAssetUrls({
+      querySelectorAll: () => {
+        queryCalls += 1
+        return []
+      },
+    })
+    assert.equal(queryCalls, 0)
+
+    let observeCount = 0
+    let disconnectCount = 0
+    const prevDocument = (globalThis as { document?: unknown }).document
+    const prevObserver = (globalThis as { MutationObserver?: unknown }).MutationObserver
+    class FakeMutationObserver {
+      observe() {
+        observeCount += 1
+      }
+      disconnect() {
+        disconnectCount += 1
+      }
+    }
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: { documentElement: {}, querySelectorAll: () => [] },
+    })
+    Object.defineProperty(globalThis, 'MutationObserver', {
+      configurable: true,
+      value: FakeMutationObserver,
+    })
+    const stop = installGlobalWorkspaceTransport()
+    try {
+      // Local mode: never starts observing
+      assert.equal(observeCount, 0)
+      assert.equal(disconnectCount, 0)
+
+      // Switching to cloud mode connects observer
+      setWorkspaceEndpoint({
+        mode: 'cloud',
+        origin: 'https://cloud.biu.example',
+        workspaceId: 'ws_obs',
+        token: 'tok',
+      })
+      assert.equal(observeCount, 1)
+      assert.equal(disconnectCount, 0)
+
+      // Switching back to local mode disconnects observer
+      resetWorkspaceEndpoint()
+      assert.equal(observeCount, 1)
+      assert.equal(disconnectCount, 1)
+    } finally {
+      stop()
+      if (prevDocument === undefined) {
+        delete (globalThis as { document?: unknown }).document
+      } else {
+        Object.defineProperty(globalThis, 'document', { configurable: true, value: prevDocument })
+      }
+      if (prevObserver === undefined) {
+        delete (globalThis as { MutationObserver?: unknown }).MutationObserver
+      } else {
+        Object.defineProperty(globalThis, 'MutationObserver', { configurable: true, value: prevObserver })
+      }
     }
   })
 })

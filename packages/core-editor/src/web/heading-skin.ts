@@ -4,7 +4,7 @@ import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { getBlockEditor } from './service.ts'
 
-const key = new PluginKey('heading-skin')
+const key = new PluginKey<DecorationSet>('heading-skin')
 
 function headingDecorations(doc: Node) {
   const svc = getBlockEditor()
@@ -45,8 +45,15 @@ export const headingSkin = Extension.create({
     return [
       new Plugin({
         key,
+        state: {
+          init: (_config, state) => headingDecorations(state.doc),
+          apply(tr, old, _oldState, newState) {
+            if (!tr.docChanged && !tr.getMeta(key)) return old
+            return headingDecorations(newState.doc)
+          },
+        },
         props: {
-          decorations: (state) => headingDecorations(state.doc),
+          decorations: (state) => key.getState(state) ?? DecorationSet.empty,
         },
       }),
     ]

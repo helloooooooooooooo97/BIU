@@ -208,48 +208,83 @@ function onSidebarRowClick(event: MouseEvent<HTMLElement>) {
   event.currentTarget.querySelector<HTMLButtonElement>('button.min-w-0.flex-1')?.click()
 }
 
+type CloudCreatorContext = {
+  isCloud: boolean
+  myAccountId: string
+  myName: string
+  myAvatar: string
+  workspaceAvatar: string
+  isExternal: boolean
+}
+
+const DEFAULT_CLOUD_CREATOR_CONTEXT: CloudCreatorContext = {
+  isCloud: false,
+  myAccountId: '',
+  myName: '',
+  myAvatar: '',
+  workspaceAvatar: '',
+  isExternal: false,
+}
+
+let cloudCreatorCache: CloudCreatorContext | null = null
+let cloudCreatorInflight: Promise<CloudCreatorContext> | null = null
+let cloudCreatorGen = 0
+
+registerWorkspaceCache('data-sidebar-cloud-creator', () => {
+  cloudCreatorGen += 1
+  cloudCreatorCache = null
+  cloudCreatorInflight = null
+})
+
+function loadCloudCreatorContext(fresh = false): Promise<CloudCreatorContext> {
+  if (!fresh) {
+    if (cloudCreatorCache) return Promise.resolve(cloudCreatorCache)
+    if (cloudCreatorInflight) return cloudCreatorInflight
+  } else {
+    cloudCreatorGen += 1
+    cloudCreatorCache = null
+  }
+  const startGen = cloudCreatorGen
+  const req = Promise.all([
+    loadViewerIdentity({ fresh }),
+    apiFetch('/api/account/active').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    apiFetch('/api/account/workspaces').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+  ])
+    .then(([viewer, active, listed]): CloudCreatorContext => {
+      const activeId = String((active as { workspaceId?: string } | null)?.workspaceId ?? '').trim()
+      const workspaces = Array.isArray((listed as { workspaces?: unknown[] } | null)?.workspaces)
+        ? ((listed as { workspaces: Array<{ id?: string; avatar?: string; location?: string; memberKind?: string }> }).workspaces)
+        : []
+      const current = workspaces.find((w) => w.id === activeId)
+      const isCloud = viewer.hostOnline || current?.location === 'cloud'
+      const isExternal = current?.memberKind === 'external' || current?.memberKind === 'guest'
+      const workspaceAvatar = String(current?.avatar ?? '').trim()
+      const next: CloudCreatorContext = {
+        isCloud,
+        myAccountId: viewer.accountId,
+        myName: viewer.name,
+        myAvatar: viewer.avatar,
+        workspaceAvatar,
+        isExternal,
+      }
+      if (cloudCreatorGen === startGen) cloudCreatorCache = next
+      return next
+    })
+    .finally(() => {
+      if (cloudCreatorInflight === req) cloudCreatorInflight = null
+    })
+  cloudCreatorInflight = req
+  return req
+}
+
 function useCloudCreatorContext() {
-  const [ctx, setCtx] = useState<{
-    isCloud: boolean
-    myAccountId: string
-    myName: string
-    myAvatar: string
-    workspaceAvatar: string
-    isExternal: boolean
-  }>({
-    isCloud: false,
-    myAccountId: '',
-    myName: '',
-    myAvatar: '',
-    workspaceAvatar: '',
-    isExternal: false,
-  })
+  const [ctx, setCtx] = useState<CloudCreatorContext>(() => cloudCreatorCache ?? DEFAULT_CLOUD_CREATOR_CONTEXT)
 
   useEffect(() => {
     let cancelled = false
     const load = (fresh = false) => {
-      void Promise.all([
-        loadViewerIdentity({ fresh }),
-        apiFetch('/api/account/active').then((r) => (r.ok ? r.json() : null)).catch(() => null),
-        apiFetch('/api/account/workspaces').then((r) => (r.ok ? r.json() : null)).catch(() => null),
-      ]).then(([viewer, active, listed]) => {
-        if (cancelled) return
-        const activeId = String((active as { workspaceId?: string } | null)?.workspaceId ?? '').trim()
-        const workspaces = Array.isArray((listed as { workspaces?: unknown[] } | null)?.workspaces)
-          ? ((listed as { workspaces: Array<{ id?: string; avatar?: string; location?: string; memberKind?: string }> }).workspaces)
-          : []
-        const current = workspaces.find((w) => w.id === activeId)
-        const isCloud = viewer.hostOnline || current?.location === 'cloud'
-        const isExternal = current?.memberKind === 'external' || current?.memberKind === 'guest'
-        const workspaceAvatar = String(current?.avatar ?? '').trim()
-        setCtx({
-          isCloud,
-          myAccountId: viewer.accountId,
-          myName: viewer.name,
-          myAvatar: viewer.avatar,
-          workspaceAvatar,
-          isExternal,
-        })
+      void loadCloudCreatorContext(fresh).then((next) => {
+        if (!cancelled) setCtx(next)
       })
     }
     load(false)
@@ -260,6 +295,9 @@ function useCloudCreatorContext() {
     const offWorkspaceMeta = onAppEvent('biu:workspace-meta', (detail) => {
       if (detail?.avatar === undefined) return
       const nextAvatar = String(detail.avatar ?? '').trim()
+      if (cloudCreatorCache && cloudCreatorCache.workspaceAvatar !== nextAvatar) {
+        cloudCreatorCache = { ...cloudCreatorCache, workspaceAvatar: nextAvatar }
+      }
       setCtx((prev) => (prev.workspaceAvatar === nextAvatar ? prev : { ...prev, workspaceAvatar: nextAvatar }))
     })
     return () => {
@@ -294,6 +332,24 @@ function crumbsToPreviewItems(path: string, viewId: string): DbRecord[] {
     emoji: row.emoji ?? '',
     ...(row.mascot != null ? { mascot: row.mascot } : {}),
   }))
+}
+
+function buildTreeChildrenMap(rows: DbRecord[], parentKey: string): Map<string, DbRecord[]> {
+  const ids = new Set<string>()
+  for (let i = 0; i < rows.length; i += 1) ids.add(rows[i]!.id)
+  const map = new Map<string, DbRecord[]>()
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!
+    const raw = String(row[parentKey] ?? '')
+    const parent = raw && raw !== row.id && ids.has(raw) ? raw : ''
+    let list = map.get(parent)
+    if (!list) {
+      list = []
+      map.set(parent, list)
+    }
+    list.push(row)
+  }
+  return map
 }
 
 function cachedDirectKidCount(path: string, recordId: string) {
@@ -439,6 +495,10 @@ function ViewRecordPreview({
     return groupRecords(state.items, state.schema, view.groupBy).filter((bucket) => bucket.rows.length)
   }, [grouping, state.items, state.schema, view.groupBy])
   const parentKey = nested ? parentFieldKey(state.schema, state.items) ?? 'parentId' : null
+  const itemsChildrenMap = useMemo(
+    () => (parentKey ? buildTreeChildrenMap(state.items, parentKey) : null),
+    [parentKey, state.items],
+  )
 
   function toggleKid(id: string) {
     setOpenKids((prev) => ({ ...prev, [id]: !prev[id] }))
@@ -514,15 +574,23 @@ function ViewRecordPreview({
     })
   }
 
-  function renderRecords(scope: DbRecord[], parentId = '', trail?: ReadonlySet<string>) {
+  function renderRecords(
+    scope: DbRecord[],
+    parentId = '',
+    trail?: ReadonlySet<string>,
+    childrenByParent?: Map<string, DbRecord[]>,
+  ) {
     const seen = trail ?? EMPTY_RECORD_TRAIL
-    const rows = parentKey ? treeChildren(scope, parentKey, parentId) : parentId ? [] : scope
+    const index = parentKey
+      ? childrenByParent ?? (scope === state.items && itemsChildrenMap ? itemsChildrenMap : buildTreeChildrenMap(scope, parentKey))
+      : null
+    const rows = index ? (index.get(parentId) ?? []) : parentId ? [] : scope
     return rows.map((row) => {
       if (seen.has(row.id)) return null
       const nextTrail = new Set(seen)
       nextTrail.add(row.id)
       const label = recordPreviewLabel(row)
-      const kids = parentKey ? treeChildren(scope, parentKey, row.id) : []
+      const kids = index ? (index.get(row.id) ?? []) : []
       const kidCount = kids.length
       const expanded = Boolean(openKids[row.id])
       const starred = isRecordStarred(starredRecords, path, row.id)
@@ -623,7 +691,7 @@ function ViewRecordPreview({
             starIcon={<StarIcon className="size-4 shrink-0" />}
           />
           <SidebarFold open={expanded}>
-            <div className="fsdb-record-kids">{renderRecords(scope, row.id, nextTrail)}</div>
+            <div className="fsdb-record-kids">{renderRecords(scope, row.id, nextTrail, index ?? undefined)}</div>
           </SidebarFold>
         </div>
       )

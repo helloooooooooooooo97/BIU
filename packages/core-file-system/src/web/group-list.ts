@@ -205,12 +205,12 @@ export async function listGroupedCollection(opts: {
 
 
 export function listAttributeGroups(opts: {
-  path: string; groupBy: string; query?: string; filters?: Record<string, unknown>; fresh?: boolean
+  path: string; groupBy: string; query?: string; filters?: Record<string, unknown>; fresh?: boolean; signal?: AbortSignal
 }) {
   const params = new URLSearchParams({ path: opts.path, field: opts.groupBy,
     q: opts.query ?? '', filter: JSON.stringify(opts.filters ?? {}),
   })
   return readJson<{ groups: Array<{ key: string; total: number }> | null }>(
-    `/api/db/groups?${params}`, undefined, { fresh: opts.fresh },
+    `/api/db/groups?${params}`, opts.signal ? { signal: opts.signal } : undefined, { fresh: opts.fresh },
   ).then(result => result.groups)
 }

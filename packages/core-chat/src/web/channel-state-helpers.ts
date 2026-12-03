@@ -173,10 +173,16 @@ export function reduceChannelSummaryUpdate(
 export function reduceRemoveChannel(prev: ChannelStoreState, channelId: string): ChannelStoreState {
   const nextDetails = { ...prev.details }
   delete nextDetails[channelId]
+  let nextTyping = prev.typingByChannel
+  if (channelId in prev.typingByChannel) {
+    nextTyping = { ...prev.typingByChannel }
+    delete nextTyping[channelId]
+  }
   return {
     ...prev,
     channels: prev.channels.filter((c) => c.id !== channelId),
     details: nextDetails,
+    typingByChannel: nextTyping,
     inspected: prev.inspected?.channelId === channelId ? null : prev.inspected,
   }
 }
@@ -497,6 +503,24 @@ export function reduceChannelMessageUpsert(
   }
 }
 
+function appendCoalescedRunEvents(
+  existing: readonly ChannelRunEvent[],
+  incoming: readonly ChannelRunEvent[],
+): ChannelRunEvent[] {
+  const next = existing.slice()
+  for (const ev of incoming) {
+    const last = next.at(-1)
+    if (ev.kind === 'delta' && last?.kind === 'delta') {
+      next[next.length - 1] = { ...last, text: last.text + ev.text, ts: ev.ts }
+    } else if (ev.kind === 'thinking' && last?.kind === 'thinking') {
+      next[next.length - 1] = { ...last, text: last.text + ev.text, ts: ev.ts }
+    } else {
+      next.push(ev)
+    }
+  }
+  return next
+}
+
 export function reduceQueuedRunEvents(
   prev: ChannelStoreState,
   batch: ReadonlyMap<string, ChannelRunEvent[]>,
@@ -517,7 +541,7 @@ export function reduceQueuedRunEvents(
     nextRuns[runId] = {
       ...run,
       status: nextStatus,
-      events: [...run.events, ...events],
+      events: appendCoalescedRunEvents(run.events, events),
     }
   }
   return changed ? { ...prev, runs: nextRuns } : prev

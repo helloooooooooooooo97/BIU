@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { computeFloatingPosition } from '@biu/biu-ui/floating-position'
 import { TOOLTIP_OVERLAY_Z, overlayZ } from '@biu/biu-ui/overlay-portal'
@@ -14,6 +14,7 @@ import {
   shouldKeepSidebarFlyout,
 } from './sidebar-flyout.ts'
 import { shellColumnStartWidth } from './chat-overlay.ts'
+import { subscribeTheme } from './theme.ts'
 
 export type ShellSidebarFrameProps = {
   visible: boolean
@@ -50,12 +51,20 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
   const effectiveNarrow = narrow && !drawerOpen
   const effectiveVisible = visible || drawerOpen
   const dragRef = useRef<{ startX: number; startWidth: number; last: number } | null>(null)
+  const dragCleanupRef = useRef<(() => void) | null>(null)
+  const onWidthChangeRef = useRef(onWidthChange)
+  const onWidthLiveRef = useRef(onWidthLive)
   const hostRef = useRef<HTMLDivElement | null>(null)
   const peekRef = useRef(false)
   const hideRef = useRef<number | null>(null)
   const [peek, setPeek] = useState(false)
   const prevVisibleRef = useRef(visible)
   const [entering, setEntering] = useState(false)
+
+  useLayoutEffect(() => {
+    onWidthChangeRef.current = onWidthChange
+    onWidthLiveRef.current = onWidthLive
+  })
 
   useLayoutEffect(() => {
     const wasVisible = prevVisibleRef.current
@@ -69,30 +78,45 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
   }, [visible])
 
   useEffect(() => {
-    const onMove = (event: PointerEvent) => {
+    return () => {
+      dragCleanupRef.current?.()
+    }
+  }, [])
+
+  const startResizeDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    dragCleanupRef.current?.()
+    const visual = shellColumnStartWidth(event.currentTarget, 'left', 0)
+    dragRef.current = { startX: event.clientX, startWidth: visual, last: visual }
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+    const onMove = (moveEvent: PointerEvent) => {
       const drag = dragRef.current
       if (!drag) return
-      const next = drag.startWidth + (event.clientX - drag.startX)
+      const next = drag.startWidth + (moveEvent.clientX - drag.startX)
       drag.last = next
-      if (onWidthLive) onWidthLive(next)
-      else onWidthChange?.(next)
+      if (onWidthLiveRef.current) onWidthLiveRef.current(next)
+      else onWidthChangeRef.current?.(next)
+    }
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      dragCleanupRef.current = null
+      document.body.style.removeProperty('cursor')
+      document.body.style.removeProperty('user-select')
     }
     const onUp = () => {
       const drag = dragRef.current
       dragRef.current = null
-      document.body.style.removeProperty('cursor')
-      document.body.style.removeProperty('user-select')
-      if (drag && onWidthLive) onWidthChange?.(drag.last)
+      cleanup()
+      if (drag && onWidthLiveRef.current) onWidthChangeRef.current?.(drag.last)
     }
+    dragCleanupRef.current = cleanup
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onUp)
-    return () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
-    }
-  }, [onWidthChange, onWidthLive])
+  }
 
   useEffect(() => {
     if (visible || drawerOpen) {
@@ -104,6 +128,18 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
       }
       return
     }
+
+    const readFlyoutWidth = () => {
+      const shell = hostRef.current?.parentElement
+      const raw = shell ? getComputedStyle(shell).getPropertyValue('--sidebar-flyout-width') : ''
+      return Number.parseFloat(raw) || 240
+    }
+    let flyoutWidth = readFlyoutWidth()
+    const refreshFlyoutWidth = () => {
+      flyoutWidth = readFlyoutWidth()
+    }
+    const unsubTheme = subscribeTheme(refreshFlyoutWidth)
+    window.addEventListener('resize', refreshFlyoutWidth)
 
     const openPeek = () => {
       if (hideRef.current != null) {
@@ -123,16 +159,13 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
     }
     const onPointer = (event: PointerEvent) => {
       const host = hostRef.current
-      const shell = host?.parentElement
-      const raw = shell ? getComputedStyle(shell).getPropertyValue('--sidebar-flyout-width') : ''
-      const width = Number.parseFloat(raw) || 240
       if (isSidebarFlyoutIgnoreTarget(event.target)) {
         if (peekRef.current) scheduleHide()
         return
       }
       if (
         isSidebarFlyoutKeepTarget(event.target, host) ||
-        shouldKeepSidebarFlyout(event.clientX, event.clientY, peekRef.current, width, window.innerWidth, window.innerHeight)
+        shouldKeepSidebarFlyout(event.clientX, event.clientY, peekRef.current, flyoutWidth, window.innerWidth, window.innerHeight)
       ) {
         openPeek()
         return
@@ -142,6 +175,8 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
     window.addEventListener('pointermove', onPointer)
     window.addEventListener('pointerdown', onPointer)
     return () => {
+      unsubTheme()
+      window.removeEventListener('resize', refreshFlyoutWidth)
       window.removeEventListener('pointermove', onPointer)
       window.removeEventListener('pointerdown', onPointer)
       if (hideRef.current != null) {
@@ -179,13 +214,7 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
           data-biu-ignore
           data-testid="sidebar-resize"
           title="拖动调整宽度"
-          onPointerDown={(event) => {
-            event.preventDefault()
-            const visual = shellColumnStartWidth(event.currentTarget, 'left', 0)
-            dragRef.current = { startX: event.clientX, startWidth: visual, last: visual }
-            document.body.style.cursor = 'col-resize'
-            document.body.style.userSelect = 'none'
-          }}
+          onPointerDown={startResizeDrag}
         />
       ) : null}
       {visible && narrow && !drawerOpen ? (

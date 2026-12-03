@@ -110,9 +110,9 @@ function mapFolded(folded: Set<number>, tr: Transaction, doc: Node) {
   return next
 }
 
-type PluginState = { decos: DecorationSet; folded: Set<number>; hostKey: string }
+type PluginState = { decos: DecorationSet; folded: Set<number>; hostKey: string; resolved: boolean }
 
-function decorations(doc: Node, collection: string, recordId: string, folded: Set<number>): PluginState {
+function decorations(doc: Node, collection: string, recordId: string, folded: Set<number>, resolved: boolean): PluginState {
   const hostKey = `${collection}\0${recordId}`
   const mode = presentOf(collection, recordId)
   const decos: Decoration[] = []
@@ -147,7 +147,7 @@ function decorations(doc: Node, collection: string, recordId: string, folded: Se
       )
     }
   }
-  return { decos: DecorationSet.create(doc, decos), folded, hostKey }
+  return { decos: DecorationSet.create(doc, decos), folded, hostKey, resolved }
 }
 
 export const pageOutline = Extension.create({
@@ -177,12 +177,16 @@ export const pageOutline = Extension.create({
       new Plugin({
         key,
         state: {
-          init: (_: unknown, state): PluginState => decorations(state.doc, '', '', new Set()),
+          init: (_: unknown, state): PluginState => decorations(state.doc, '', '', new Set(), false),
           apply(tr, old, _oldState, state) {
+            const meta = tr.getMeta(key)
+            if (!tr.docChanged && !meta && old.resolved) return old
             const host = hostFromDom(editor.view)
             const hostKey = `${host.collection}\0${host.id}`
-            const meta = tr.getMeta(key)
-            if (!tr.docChanged && !meta && old.hostKey === hostKey) return old
+            const resolved = Boolean(editor.view?.dom?.isConnected)
+            if (!tr.docChanged && !meta && old.hostKey === hostKey) {
+              return resolved === old.resolved ? old : { ...old, resolved }
+            }
             let folded = old.folded
             if (tr.docChanged) folded = mapFolded(folded, tr, state.doc)
             if (meta && typeof meta === 'object' && typeof meta.listFold === 'number') {
@@ -190,7 +194,7 @@ export const pageOutline = Extension.create({
               if (folded.has(meta.listFold)) folded.delete(meta.listFold)
               else folded.add(meta.listFold)
             }
-            return decorations(state.doc, host.collection, host.id, folded)
+            return decorations(state.doc, host.collection, host.id, folded, resolved)
           },
         },
         props: {

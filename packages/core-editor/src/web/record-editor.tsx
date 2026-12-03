@@ -544,9 +544,17 @@ function PageDocEditor({
   present,
 }: FsContentProps & { present: string }) {
   const source = present === 'source'
-  const saved = useRef(asMarkdown(value))
-  const savedDocSig = useRef(doc && isEditorDoc(doc) ? stableNodeJson(doc) : '')
-  const baseDocRef = useRef<EditorDoc | null>(doc && isEditorDoc(doc) ? normalizeEditorDoc(doc).doc : null)
+  const [initialDocState] = useState(() => {
+    const normalized = doc && isEditorDoc(doc) ? normalizeEditorDoc(doc).doc : null
+    return {
+      markdown: asMarkdown(value),
+      doc: normalized,
+      sig: normalized ? stableNodeJson(normalized) : '',
+    }
+  })
+  const saved = useRef(initialDocState.markdown)
+  const savedDocSig = useRef(initialDocState.sig)
+  const baseDocRef = useRef<EditorDoc | null>(initialDocState.doc)
   const sourceMode = useRef(source)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const idleCommitRef = useRef<number | null>(null)
@@ -628,7 +636,7 @@ function PageDocEditor({
       shouldRerenderOnTransaction: false,
       editable: writable !== false && status !== 'loading' && status !== 'failed',
       extensions,
-      content: doc && isEditorDoc(doc) ? normalizeEditorDoc(doc).doc : '',
+      content: initialDocState.doc ?? '',
       editorProps: {
         attributes: {
           class: 'tiptap',
@@ -1012,21 +1020,27 @@ function PageDocEditor({
     getPick()?.attach([ref])
   }
 
-  const commentPositions = new Map<string, { from: number; to: number }>()
-  const detachedCommentIds = new Set<string>()
-  if (editor && !editor.isDestroyed && !source) {
-    for (const thread of comments.threads) {
-      if (!thread.root.anchor) continue
-      const live = thread.root.status === 'open' ? getCommentRange(editor, thread.root.id) : null
-      const hit = live ?? resolveCommentAnchor(editor.state.doc, thread.root.anchor)
-      if (hit && hit.to > hit.from) {
-        commentPositions.set(thread.root.id, { from: hit.from, to: hit.to })
-      } else if (thread.root.status === 'open') {
-        detachedCommentIds.add(thread.root.id)
+  const { detachedCommentIds, orderedCommentThreads } = useMemo(() => {
+    const commentPositions = new Map<string, { from: number; to: number }>()
+    const detached = new Set<string>()
+    if (editor && !editor.isDestroyed && !source) {
+      for (const thread of comments.threads) {
+        if (!thread.root.anchor) continue
+        const live = thread.root.status === 'open' ? getCommentRange(editor, thread.root.id) : null
+        const hit = live ?? resolveCommentAnchor(editor.state.doc, thread.root.anchor)
+        if (hit && hit.to > hit.from) {
+          commentPositions.set(thread.root.id, { from: hit.from, to: hit.to })
+        } else if (thread.root.status === 'open') {
+          detached.add(thread.root.id)
+        }
       }
     }
-  }
-  const orderedCommentThreads = sortCommentThreadsByPosition(comments.threads, commentPositions)
+    return {
+      commentPositions,
+      detachedCommentIds: detached,
+      orderedCommentThreads: sortCommentThreadsByPosition(comments.threads, commentPositions),
+    }
+  }, [editor, source, comments.threads, value, doc])
   const [commentAnchorTops, setCommentAnchorTops] = useState<Map<string, number>>(() => new Map())
   const [draftCommentTop, setDraftCommentTop] = useState<number | null>(null)
   const [inlineEditTarget, setInlineEditTarget] = useState<InlineEditTarget | null>(null)
@@ -1139,15 +1153,23 @@ function PageDocEditor({
         setDraftCommentTop(null)
       }
     }
+    let rafId: number | null = null
+    const scheduleMeasure = () => {
+      if (rafId != null) return
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        measure()
+      })
+    }
     measure()
-    const raf = requestAnimationFrame(measure)
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+    scheduleMeasure()
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleMeasure) : null
     if (ro && hostRef.current) ro.observe(hostRef.current)
-    window.addEventListener('resize', measure)
+    window.addEventListener('resize', scheduleMeasure)
     return () => {
-      cancelAnimationFrame(raf)
+      if (rafId != null) cancelAnimationFrame(rafId)
       ro?.disconnect()
-      window.removeEventListener('resize', measure)
+      window.removeEventListener('resize', scheduleMeasure)
     }
   }, [commentsOpen, commentsUi.filter, editor, source, comments.threads, commentsUi.draftAnchor, value])
 

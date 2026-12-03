@@ -3,8 +3,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirro
 import { javascript } from '@codemirror/lang-javascript'
 import { json } from '@codemirror/lang-json'
 import { markdown } from '@codemirror/lang-markdown'
-import { languages } from '@codemirror/language-data'
-import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import { HighlightStyle, LanguageDescription, syntaxHighlighting } from '@codemirror/language'
 import { EditorSelection, EditorState, StateEffect, StateField } from '@codemirror/state'
 import { Decoration, EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
@@ -141,10 +140,47 @@ const mdHighlight = HighlightStyle.define([
 
 export type SourceLanguage = 'markdown' | 'json' | 'javascript'
 
+const markdownCodeLanguages: readonly LanguageDescription[] = [
+  LanguageDescription.of({
+    name: 'JavaScript',
+    alias: ['ecmascript', 'js', 'node'],
+    extensions: ['js', 'mjs', 'cjs'],
+    load: () => Promise.resolve(javascript()),
+  }),
+  LanguageDescription.of({
+    name: 'JSX',
+    extensions: ['jsx'],
+    load: () => Promise.resolve(javascript({ jsx: true })),
+  }),
+  LanguageDescription.of({
+    name: 'TypeScript',
+    alias: ['ts'],
+    extensions: ['ts', 'mts', 'cts'],
+    load: () => Promise.resolve(javascript({ typescript: true })),
+  }),
+  LanguageDescription.of({
+    name: 'TSX',
+    extensions: ['tsx'],
+    load: () => Promise.resolve(javascript({ jsx: true, typescript: true })),
+  }),
+  LanguageDescription.of({
+    name: 'JSON',
+    alias: ['json5', 'jsonc'],
+    extensions: ['json'],
+    load: () => Promise.resolve(json()),
+  }),
+  LanguageDescription.of({
+    name: 'Markdown',
+    alias: ['md', 'mkd'],
+    extensions: ['md', 'markdown', 'mkd'],
+    load: () => Promise.resolve(markdown()),
+  }),
+]
+
 function languageSupport(language: SourceLanguage) {
   if (language === 'json') return json()
   if (language === 'javascript') return javascript({ jsx: true, typescript: true })
-  return markdown({ codeLanguages: languages })
+  return markdown({ codeLanguages: markdownCodeLanguages })
 }
 
 const compactTheme = EditorView.theme({

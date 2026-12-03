@@ -786,18 +786,22 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
 
   const [outlineJump, setOutlineJump] = useState(0)
   const outlineTargetRef = useRef<string | null>(null)
+  const nodesRef = useRef(nodes)
+  useLayoutEffect(() => {
+    nodesRef.current = nodes
+  }, [nodes])
   useEffect(() => {
     const onGo = (event: Event) => {
       const id = nodeIdFromOutlineEvent(event)
       if (!id) return
-      const idx = turnIndexContaining(nodes, id)
+      const idx = turnIndexContaining(nodesRef.current, id)
       if (idx < 0) return
       outlineTargetRef.current = id
       setRevealStart((start) => Math.min(start, idx))
       setOutlineJump((value) => value + 1)
     }
     return onAppEvent('biu:chat-outline-go', (_detail, event) => onGo(event))
-  }, [nodes])
+  }, [])
 
   useLayoutEffect(() => {
     const id = outlineTargetRef.current

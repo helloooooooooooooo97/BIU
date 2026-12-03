@@ -60,10 +60,89 @@ export function requestMentionTitles(ids: Iterable<string>) {
   if (queued) void flushMentionTitles()
 }
 
+function invalidateKey(key: string): boolean {
+  const removedTitle = titles.delete(key)
+  const removedPending = pending.delete(key)
+  return removedTitle || removedPending
+}
+
+function invalidateKind(kind: string): boolean {
+  const prefix = `${kind}/`
+  let changed = false
+  for (const key of [...titles.keys()]) {
+    if (key.startsWith(prefix)) {
+      titles.delete(key)
+      changed = true
+    }
+  }
+  for (const key of [...pending]) {
+    if (key.startsWith(prefix)) {
+      pending.delete(key)
+      changed = true
+    }
+  }
+  return changed
+}
+
+export function invalidateMentionTitlesForChange(detail?: Record<string, unknown>) {
+  const rawPath = typeof detail?.path === 'string' ? detail.path.trim() : ''
+  const rawId =
+    typeof detail?.id === 'string'
+      ? detail.id.trim()
+      : typeof detail?.recordId === 'string'
+        ? detail.recordId.trim()
+        : ''
+
+  if (!rawPath && !rawId) {
+    clearMentionTitleCache()
+    return
+  }
+
+  let changed = false
+  if (rawPath) {
+    const normalizedPath = rawPath.replace(/\/+$/, '') || '/'
+    for (const [kind, colPath] of Object.entries(MENTION_KIND_PATH)) {
+      if (normalizedPath === colPath) {
+        changed = (rawId ? invalidateKey(`${kind}/${rawId}`) : invalidateKind(kind)) || changed
+        break
+      }
+      if (rawPath.startsWith(`${colPath}/`)) {
+        const recordId = rawPath.slice(colPath.length + 1).trim()
+        changed = (recordId ? invalidateKey(`${kind}/${recordId}`) : invalidateKind(kind)) || changed
+        break
+      }
+    }
+  } else if (rawId) {
+    const parsed = parseMentionId(rawId)
+    if (parsed) {
+      changed = invalidateKey(`${parsed.kind}/${parsed.recordId}`)
+    } else {
+      const suffix = `/${rawId}`
+      for (const key of [...titles.keys()]) {
+        if (key.endsWith(suffix)) {
+          titles.delete(key)
+          changed = true
+        }
+      }
+      for (const key of [...pending]) {
+        if (key.endsWith(suffix)) {
+          pending.delete(key)
+          changed = true
+        }
+      }
+    }
+  }
+
+  if (changed) {
+    cacheGen += 1
+    notify()
+  }
+}
+
 function bindChange() {
   if (bound || typeof window === 'undefined') return
   bound = true
-  onAppEvent('fsdb:change', clearMentionTitleCache)
+  onAppEvent('fsdb:change', (detail) => invalidateMentionTitlesForChange(detail))
 }
 
 async function flushMentionTitles() {

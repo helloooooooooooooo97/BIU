@@ -5,6 +5,40 @@ import { registerWorkspaceCache } from '@biu/biu-ui/cache'
 /** Unified HTTP error alias so callers checking `instanceof HttpError` share `@biu/biu-ui/api-client`. */
 export { ApiHttpError as HttpError }
 
+export function isAbortError(error: unknown): boolean {
+  if (!error) return false
+  if (error instanceof DOMException && error.name === 'AbortError') return true
+  if (error instanceof Error && error.name === 'AbortError') return true
+  return false
+}
+
+function createAbortError(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason
+  if (typeof DOMException !== 'undefined') return new DOMException('The operation was aborted.', 'AbortError')
+  const err = new Error('The operation was aborted.')
+  err.name = 'AbortError'
+  return err
+}
+
+function withAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) return Promise.reject(createAbortError(signal))
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(createAbortError(signal))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
 const GET_INFLIGHT_HOLD_MS = 400
 const STAT_CACHE_TTL_MS = 15_000
 const GROUPED_LIST_HOLD_MS = 400
@@ -108,15 +142,20 @@ export function invalidateStatCache(path?: string) {
 }
 
 /** Singleflight + short-TTL cached `/api/db/stat?path=...` to avoid duplicate stat round-trips. */
-export function statCollection<T>(path: string, opts?: { fresh?: boolean }): Promise<T> {
+export function statCollection<T>(path: string, opts?: { fresh?: boolean; signal?: AbortSignal }): Promise<T> {
+  if (opts?.signal?.aborted) return Promise.reject(createAbortError(opts.signal))
   if (!opts?.fresh) {
     const cached = peekStatCache<T>(path)
     if (cached) return Promise.resolve(cached)
     const inflight = statInflight.get(path)
-    if (inflight) return inflight as Promise<T>
+    if (inflight) return withAbortSignal(inflight as Promise<T>, opts?.signal)
   }
   const startGen = statCacheGen
-  const req = readJson<T>(`/api/db/stat?path=${encodeURIComponent(path)}`, undefined, { fresh: opts?.fresh })
+  const req = readJson<T>(
+    `/api/db/stat?path=${encodeURIComponent(path)}`,
+    opts?.signal ? { signal: opts.signal } : undefined,
+    { fresh: opts?.fresh },
+  )
     .then((res) => {
       if (statCacheGen === startGen && res != null) {
         seedStatCache(path, res)
@@ -130,8 +169,14 @@ export function statCollection<T>(path: string, opts?: { fresh?: boolean }): Pro
   return req
 }
 
-export async function readJson<T>(path: string, init?: RequestInit, opts?: { fresh?: boolean }): Promise<T> {
-  return apiJson<T>(path, init, {
+export async function readJson<T>(
+  path: string,
+  init?: RequestInit,
+  opts?: { fresh?: boolean; signal?: AbortSignal },
+): Promise<T> {
+  const signal = init?.signal ?? opts?.signal
+  const finalInit = signal && !init?.signal ? { ...init, signal } : init
+  return apiJson<T>(path, finalInit, {
     fresh: opts?.fresh,
     dedupeHoldMs: GET_INFLIGHT_HOLD_MS,
   })
@@ -164,7 +209,9 @@ export async function listCollection(opts: {
   columns?: string[]
   includeSchema?: boolean
   fresh?: boolean
+  signal?: AbortSignal
 }): Promise<ListPage> {
+  if (opts.signal?.aborted) throw createAbortError(opts.signal)
   let treeRoot = ''
   let wireFilters: Record<string, unknown> = opts.filters ?? {}
   if (opts.filters && typeof opts.filters.$treeRoot === 'string' && opts.filters.$treeRoot.trim()) {
@@ -190,7 +237,7 @@ export async function listCollection(opts: {
   if (opts.includeSchema === false) params.set('includeSchema', '0')
   const body = await apiJson<ListPage & { items?: DbRecord[]; total?: number; schema?: CollectionSchema }>(
     `/api/db/list?${params}`,
-    undefined,
+    opts.signal ? { signal: opts.signal } : undefined,
     {
       fresh: opts.fresh,
       dedupeHoldMs: GET_INFLIGHT_HOLD_MS,
@@ -214,6 +261,7 @@ export async function listGroupedCollectionBatch(opts: {
   columns?: string[]
   includeSchema?: boolean
   fresh?: boolean
+  signal?: AbortSignal
   groups: Array<{
     key: string
     filters: Record<string, unknown>
@@ -221,6 +269,7 @@ export async function listGroupedCollectionBatch(opts: {
     offset: number
   }>
 }): Promise<GroupedBatchResult> {
+  if (opts.signal?.aborted) throw createAbortError(opts.signal)
   const payloadStr = JSON.stringify({
     path: opts.path,
     q: opts.query ?? '',
@@ -245,7 +294,7 @@ export async function listGroupedCollectionBatch(opts: {
     }
   }
   const inflight = groupedBatchInflight.get(payloadStr)
-  if (inflight) return inflight
+  if (inflight) return withAbortSignal(inflight, opts.signal)
 
   const startGen = groupedBatchGen
   const req = readJson<{
@@ -255,6 +304,7 @@ export async function listGroupedCollectionBatch(opts: {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: payloadStr,
+    ...(opts.signal ? { signal: opts.signal } : {}),
   })
     .then((body): GroupedBatchResult => {
       const normalized: GroupedBatchResult = {
@@ -287,6 +337,7 @@ export async function bootstrapCollectionView(opts: {
   path: string
   includeSavedViews?: boolean
   includeTags?: boolean
+  signal?: AbortSignal
   list?: {
     query?: string
     sortField?: string
@@ -364,8 +415,9 @@ export async function bootstrapCollectionView(opts: {
     ...(groupedWire ? { grouped: groupedWire } : {}),
   })
 
+  if (opts.signal?.aborted) throw createAbortError(opts.signal)
   const inflight = bootstrapInflight.get(payloadStr)
-  if (inflight) return inflight
+  if (inflight) return withAbortSignal(inflight, opts.signal)
 
   const startGen = statCacheGen
   const req = readJson<{
@@ -382,6 +434,7 @@ export async function bootstrapCollectionView(opts: {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: payloadStr,
+    ...(opts.signal ? { signal: opts.signal } : {}),
   })
     .then((body): ViewBootstrapPayload => {
       if (statCacheGen === startGen && body.stat != null) {
