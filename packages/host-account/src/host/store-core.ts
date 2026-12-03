@@ -84,10 +84,19 @@ export class StoreCore {
       this.invalidateMembershipCache()
     })
     this.ensureBuiltInRoot()
+    this.scrubLegacyPasswordRecall()
     this.ensureActivityTable()
     this.ensureWorkspaceAvatarColumn()
     this.ensureWorkspacePermissionPolicyTable()
     this.authorization.setWorkspaceAgentShareCap((wsId) => agentShareRoleCeiling(this.workspacePermissionPolicy(wsId)))
+  }
+
+  private scrubLegacyPasswordRecall() {
+    const accCols = (this.db.prepare('PRAGMA table_info(accounts)').all() as Array<{ name: string }>).map((c) => c.name)
+    if (!accCols.includes('password_recall')) return
+    this.db
+      .prepare(`UPDATE accounts SET password_recall = '' WHERE password_recall IS NOT NULL AND password_recall != ''`)
+      .run()
   }
 
   private ensureWorkspacePermissionPolicyTable() {

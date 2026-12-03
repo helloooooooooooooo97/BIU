@@ -49,7 +49,13 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
     let applyingRemote = false
     const unsubLocal = account.store.authorization.onInvalidate(() => {
       if (applyingRemote) return
-      void realtime.publish('biu:authz:invalidate', { ts: Date.now() })
+      void (async () => {
+        try {
+          await realtime.publish('biu:authz:invalidate', { ts: Date.now() })
+        } catch (error) {
+          ctx.logger('account').warn('failed to publish authz invalidation', error)
+        }
+      })()
     })
     const unsubRemote = realtime.subscribe('biu:authz:invalidate', (message) => {
       if (message.originNodeId && message.originNodeId === realtime.nodeId) return

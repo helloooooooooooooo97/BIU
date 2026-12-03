@@ -278,7 +278,7 @@ test('membership() scopes resource_policies by active workspace, caches repeat c
   assert.ok(getSqlCount() > 0)
 })
 
-test('loginAsync combines writes in a single transaction and skips redundant password_recall updates', async () => {
+test('loginAsync combines writes in a single transaction without writing plaintext password_recall', async () => {
   const { collab, resetSqlCount, getSqlWrites, getExecLog } = setup()
   await collab.registerAsync('Ada', 1_000, 'secret123', 'ada-login@example.com')
 
@@ -287,6 +287,6 @@ test('loginAsync combines writes in a single transaction and skips redundant pas
   assert.ok(logged.token)
   assert.equal(getExecLog().filter((s) => s === 'BEGIN IMMEDIATE').length, 1)
   assert.equal(getExecLog().filter((s) => s === 'COMMIT').length, 1)
-  // password_recall already matches 'secret123' from registerAsync -> only 1 write (INSERT auth_sessions)
+  // password_recall stays empty -> only 1 write (INSERT auth_sessions)
   assert.equal(getSqlWrites(), 1)
 })

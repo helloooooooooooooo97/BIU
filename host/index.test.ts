@@ -4,7 +4,7 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
 import { loadAndRegisterHostPlugins } from './boot-plugins.ts'
-import { shouldAdoptPackedUserData } from './index.ts'
+import { attachHostLoggerExporter, formatHostLogLine, shouldAdoptPackedUserData } from './index.ts'
 
 test('production boot prints a BIU mark and clickable Local URL', () => {
   const src = readFileSync(resolve(import.meta.dirname, './index.ts'), 'utf8')
@@ -95,4 +95,103 @@ test('loadAndRegisterHostPlugins wraps import failures with plugin id and packag
       ),
     /failed to import host plugin "broken-mod" \(@biu\/broken-mod\): module not found/,
   )
+})
+
+test('formatHostLogLine formats text and JSON lines with and without active trace context', () => {
+  const prevFormat = process.env.BIU_LOG_FORMAT
+  const ts = Date.parse('2026-04-01T12:34:56.789Z')
+  try {
+    delete process.env.BIU_LOG_FORMAT
+
+    // Default text format without trace
+    const plainText = formatHostLogLine({
+      ts,
+      type: 'info',
+      name: 'boot',
+      args: ['ready', { port: 3000 }],
+    })
+    assert.equal(plainText, '12:34:56.789 info  boot ready {"port":3000}')
+
+    // Default text format with traceId only
+    const tracedOnly = formatHostLogLine(
+      { ts, type: 'warn', name: 'http', args: ['slow route'] },
+      { trace: { traceId: 'tr_abc123', workspaceId: '' } },
+    )
+    assert.equal(tracedOnly, '12:34:56.789 warn  http slow route [trace=tr_abc123]')
+
+    // Default text format with traceId and workspaceId
+    const tracedWithWs = formatHostLogLine(
+      { ts, type: 'error', name: 'account', args: ['denied'] },
+      { trace: { traceId: 'tr_abc123', workspaceId: 'ws_99' } },
+    )
+    assert.equal(tracedWithWs, '12:34:56.789 error account denied [trace=tr_abc123] ws=ws_99')
+
+    // JSON format via BIU_LOG_FORMAT=json without trace
+    process.env.BIU_LOG_FORMAT = 'json'
+    const jsonNoTrace = JSON.parse(
+      formatHostLogLine({ ts, type: 'info', name: 'boot', args: ['started'] }),
+    ) as Record<string, unknown>
+    assert.deepEqual(jsonNoTrace, {
+      ts: '2026-04-01T12:34:56.789Z',
+      level: 'info',
+      name: 'boot',
+      message: 'started',
+    })
+
+    // JSON format with traceId and workspaceId
+    const jsonTraced = JSON.parse(
+      formatHostLogLine(
+        { ts, type: 'info', name: 'http', args: ['GET /api/me', 200] },
+        { trace: { traceId: 'tr_xyz789', workspaceId: 'ws_42' } },
+      ),
+    ) as Record<string, unknown>
+    assert.deepEqual(jsonTraced, {
+      ts: '2026-04-01T12:34:56.789Z',
+      level: 'info',
+      name: 'http',
+      traceId: 'tr_xyz789',
+      workspaceId: 'ws_42',
+      message: 'GET /api/me 200',
+    })
+  } finally {
+    if (prevFormat === undefined) delete process.env.BIU_LOG_FORMAT
+    else process.env.BIU_LOG_FORMAT = prevFormat
+  }
+})
+
+test('attachHostLoggerExporter pulls currentTrace from mounted ObservabilityPort automatically', () => {
+  const prevFormat = process.env.BIU_LOG_FORMAT
+  process.env.BIU_LOG_FORMAT = 'json'
+  const ctx = new Context()
+  const lines: string[] = []
+  let activeTrace: { traceId: string; workspaceId: string } | undefined
+
+  ctx.provide('observability' as never, {
+    currentTrace: () => activeTrace,
+  } as never)
+
+  const dispose = attachHostLoggerExporter(ctx, (line) => lines.push(line))
+  try {
+    ctx.logger('boot').info('cold start')
+    activeTrace = { traceId: 'tr_live_1', workspaceId: 'ws_live' }
+    ctx.logger('http').warn('rate limited')
+    activeTrace = undefined
+
+    assert.equal(lines.length, 2)
+    const first = JSON.parse(lines[0]!) as Record<string, unknown>
+    assert.equal(first.name, 'boot')
+    assert.equal(first.message, 'cold start')
+    assert.equal(first.traceId, undefined)
+
+    const second = JSON.parse(lines[1]!) as Record<string, unknown>
+    assert.equal(second.name, 'http')
+    assert.equal(second.level, 'warn')
+    assert.equal(second.traceId, 'tr_live_1')
+    assert.equal(second.workspaceId, 'ws_live')
+    assert.equal(second.message, 'rate limited')
+  } finally {
+    dispose()
+    if (prevFormat === undefined) delete process.env.BIU_LOG_FORMAT
+    else process.env.BIU_LOG_FORMAT = prevFormat
+  }
 })
