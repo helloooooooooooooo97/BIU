@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import type { ChatNode } from '@biu/web-session-view'
+import { createElement } from 'react'
+import { MemoryRouter } from 'react-router-dom'
+import { act, cleanup, render } from '@testing-library/react'
+import { bindSessionView, type ChatNode, type SessionViewService, type SessionViewState } from '@biu/web-session-view'
+import { ChatThread } from './thread.tsx'
 import {
   bumpRevealStart,
   captureChatScroll,
@@ -27,6 +29,7 @@ import {
 } from './thread-reveal.ts'
 
 afterEach(() => {
+  cleanup()
   resetChatScrollMemoryForTests()
 })
 
@@ -404,26 +407,100 @@ describe('follow the sent message from the top', () => {
 })
 
 describe('thread follows the latest message', () => {
-  it('anchors a sent message to the top, then follows until the user scrolls up', () => {
-    const src = readFileSync(resolve(import.meta.dirname, './thread.tsx'), 'utf8')
-    const sendFollow = src.slice(src.indexOf('const applyFollow'), src.indexOf('maybePrefetchOlder'))
-    expect(sendFollow).toContain('followAnchorRef.current = latestUserId')
-    expect(sendFollow).toContain('followChatOutput')
-    expect(sendFollow).toContain('reserveLiveTurnRoom')
-    expect(readFileSync(resolve(import.meta.dirname, './thread-reveal.ts'), 'utf8')).toContain(
-      'chatVisibleRoom(parent)',
-    )
-    expect(sendFollow).toContain('applyFollow(parent)')
-    expect(sendFollow).not.toContain("kind: 'pin'")
-    expect(sendFollow).not.toContain('skipNextLayoutPin')
-    expect(sendFollow).not.toContain('skipNextResizePin')
-    expect(src).toContain('followedUserRef.current === latestUserId')
-    expect(src).toContain('ResizeObserver')
-    expect(src).toContain('pinChatToLatest')
-    expect(src).toContain('event.deltaY < 0')
-    expect(src).toContain('nextY > lastTouchY + 0.5')
-    expect(src).toContain('nextStickToLatest')
-    expect(src).toContain('revealedOlder && prependHeightRef.current')
-    expect(src).toContain('followAnchorRef.current = null')
+  it('anchors a sent message and follows ResizeObserver growth until user wheels up', () => {
+    const prevRO = globalThis.ResizeObserver
+    const roCallbacks: Array<() => void> = []
+    class FakeResizeObserver {
+      private cb: () => void
+      constructor(cb: () => void) {
+        this.cb = cb
+        roCallbacks.push(cb)
+      }
+      observe() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver
+
+    const listeners = new Set<() => void>()
+    let state = {
+      sessionId: 's-follow',
+      sessions: [],
+      nodes: [user('u-1'), reply('r-1')],
+      trajectory: [],
+      inbox: [],
+      pending: true,
+      switchingSession: false,
+      hasMoreOlder: false,
+      loadingOlder: false,
+      busySessions: {},
+    } as unknown as SessionViewState
+
+    const sessionView = {
+      subscribe: (fn: () => void) => {
+        listeners.add(fn)
+        return () => listeners.delete(fn)
+      },
+      get: () => state,
+      inspectCall: () => undefined,
+      forkCurrent: async () => 'fork-1',
+      loadOlder: async () => false,
+    } as unknown as SessionViewService
+
+    const scroller = document.createElement('div')
+    scroller.style.overflowY = 'auto'
+    Object.defineProperty(scroller, 'scrollHeight', { value: 2400, writable: true, configurable: true })
+    Object.defineProperty(scroller, 'clientHeight', { value: 800, configurable: true })
+    Object.defineProperty(scroller, 'scrollTop', { value: 0, writable: true, configurable: true })
+    scroller.getBoundingClientRect = () => box(0, 800)
+    document.body.appendChild(scroller)
+
+    try {
+      render(
+        createElement(
+          MemoryRouter,
+          null,
+          createElement(ChatThread, {
+            sessionView,
+            useSessionView: bindSessionView(sessionView),
+            renderSlot: () => null,
+          }),
+        ),
+        { container: scroller },
+      )
+
+      const liveTurn = scroller.querySelector<HTMLElement>('.chat-turn.is-live')
+      expect(liveTurn).toBeTruthy()
+      expect(liveTurn?.style.minHeight).toBe('800px')
+
+      const userEl = scroller.querySelector<HTMLElement>('[data-node-id="u-1"]')
+      const replyEl = scroller.querySelector<HTMLElement>('[data-node-id="r-1"]')
+      expect(userEl).toBeTruthy()
+      expect(replyEl).toBeTruthy()
+      liveTurn!.getBoundingClientRect = () => box(200, 2048)
+      userEl!.getBoundingClientRect = () => box(200, 48)
+      replyEl!.getBoundingClientRect = () => box(260, 2000)
+
+      // While stuck to latest, ResizeObserver growth pulls scrollTop to follow the tall reply
+      Object.defineProperty(scroller, 'scrollHeight', { value: 4200, writable: true, configurable: true })
+      scroller.scrollTop = 100
+      act(() => {
+        for (const cb of roCallbacks) cb()
+      })
+      expect(scroller.scrollTop).toBeGreaterThan(100)
+
+      // Upward wheel immediately releases follow so subsequent ResizeObserver growth does NOT yank scrollTop back
+      scroller.scrollTop = 450
+      act(() => {
+        scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -40 }))
+      })
+      Object.defineProperty(scroller, 'scrollHeight', { value: 4800, writable: true, configurable: true })
+      act(() => {
+        for (const cb of roCallbacks) cb()
+      })
+      expect(scroller.scrollTop).toBe(450)
+    } finally {
+      scroller.remove()
+      globalThis.ResizeObserver = prevRO
+    }
   })
 })

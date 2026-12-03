@@ -1,4 +1,7 @@
-import { test } from 'vitest'
+/** @vitest-environment jsdom */
+import { createElement } from 'react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -9,8 +12,17 @@ import * as appModules from '@biu/web-slots/app-modules'
 import * as snapshot from '@biu/web-snapshot'
 import * as sessionView from '@biu/web-session-view'
 import * as projectView from '@biu/web-slots/project-view'
-import * as chat from './index.ts'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import * as shell from '@biu/web-app-shell'
+import { getChatConfig, resetChatConfigGet, seedChatConfig } from './chat-config.ts'
+import { ChatConfigBanner } from './config-banner.tsx'
+import { ChatSelectBubble } from './chat-select-bubble.tsx'
+import * as chat from './index.ts'
+
+afterEach(() => {
+  cleanup()
+  resetChatConfigGet()
+})
 
 test('one plugin fills thread, trajectory, composer and approvals dock', async () => {
   const ctx = new Context()
@@ -35,31 +47,7 @@ test('one plugin fills thread, trajectory, composer and approvals dock', async (
   assert.equal(ctx.slots.list('inspector-panels').some((item) => item.id === 'chat-channel-run'), false)
 })
 
-test('composer banner and approvals share GET /api/chat/config', () => {
-  const composer = readFileSync(resolve(import.meta.dirname, './composer.tsx'), 'utf8')
-  const banner = readFileSync(resolve(import.meta.dirname, './config-banner.tsx'), 'utf8')
-  const approvals = readFileSync(resolve(import.meta.dirname, './approvals.tsx'), 'utf8')
-  const config = readFileSync(resolve(import.meta.dirname, './config.tsx'), 'utf8')
-  assert.match(composer, /getChatConfig/)
-  assert.doesNotMatch(composer, /fetch\('\/api\/chat\/config'\)/)
-  assert.match(banner, /getChatConfig/)
-  assert.doesNotMatch(banner, /fetch\('\/api\/chat\/config'\)/)
-  assert.match(banner, /biu:chat-config-changed/)
-  assert.doesNotMatch(banner, /setInterval/)
-  assert.match(banner, /chat-config-banner/)
-  assert.match(banner, /chat-config-banner-action/)
-  assert.match(banner, /尚未配置 API KEY：消息会本地回声，不会调用模型。/)
-  assert.match(banner, /点击配置模型的API KEY/)
-  assert.match(banner, /ModelConfigDialog/)
-  assert.match(banner, /setConfigOpen\(true\)/)
-  assert.doesNotMatch(banner, /biu:open-model-menu/)
-  assert.doesNotMatch(banner, /点击输入框里的/)
-  assert.doesNotMatch(banner, /输入框旁/)
-  assert.doesNotMatch(banner, /＋ 配置模型/)
-  assert.match(composer, /biu:open-model-menu/)
-  assert.match(composer, /setModelOpen\(true\)/)
-  assert.doesNotMatch(banner, /biu-business/)
-  assert.doesNotMatch(banner, /biu-input/)
+test('composer banner and approvals share GET /api/chat/config via singleflight cache and banner opens config dialog', async () => {
   const css =
     readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8') +
     readFileSync(resolve(import.meta.dirname, './composer.css'), 'utf8') +
@@ -71,31 +59,96 @@ test('composer banner and approvals share GET /api/chat/config', () => {
   assert.match(css, /html\.dark \.chat-config-banner\s*\{[^}]*color:\s*#bcbab7/s)
   assert.match(css, /html\.dark \.chat-config-banner-action\s*\{[^}]*color:\s*#d4d4d4/s)
   assert.match(css, /\.composer-model-panel,\s*\n\.composer-model-flyout\s*\{[^}]*background:\s*var\(--biu-color-bg-popover\)/s)
-  assert.match(approvals, /getChatConfig/)
-  assert.match(config, /seedChatConfig/)
-  assert.match(config, /getChatConfig<ChatPublicConfig>/)
+
+  const prevFetch = globalThis.fetch
+  let fetches = 0
+  let configured = false
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url === '/api/chat/config') {
+      fetches += 1
+      return new Response(JSON.stringify({ configured, provider: 'openai', model: 'gpt-4o' }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 })
+  }) as typeof fetch
+
+  try {
+    resetChatConfigGet()
+    const [a, b] = await Promise.all([getChatConfig<{ configured?: boolean }>(), getChatConfig<{ configured?: boolean }>()])
+    assert.equal(fetches, 1)
+    assert.equal(a?.configured, false)
+    assert.equal(b?.configured, false)
+
+    const view = render(createElement(ChatConfigBanner, { renderSlot: () => null }))
+    await waitFor(() => {
+      assert.ok(view.container.querySelector('.chat-config-banner'))
+    })
+    const banner = view.container.querySelector('.chat-config-banner')!
+    assert.ok(banner.textContent?.includes('尚未配置 API KEY：消息会本地回声，不会调用模型。'))
+    const actionBtn = banner.querySelector<HTMLButtonElement>('.chat-config-banner-action')
+    assert.ok(actionBtn)
+    assert.equal(actionBtn.textContent, '点击配置模型的API KEY')
+
+    let menuOpened = 0
+    const onMenu = () => {
+      menuOpened += 1
+    }
+    window.addEventListener('biu:open-model-menu', onMenu)
+    try {
+      seedChatConfig({
+        endpointId: 'openai',
+        provider: 'openai',
+        model: 'gpt-4o',
+        configured: false,
+        hint: '',
+        endpoints: [],
+        modelCatalog: [],
+      })
+      fireEvent.click(actionBtn)
+      assert.equal(menuOpened, 0)
+      const dialog = screen.getByTestId('model-config-dialog')
+      assert.ok(dialog)
+      fireEvent.click(dialog)
+      assert.equal(screen.queryByTestId('model-config-dialog'), null)
+    } finally {
+      window.removeEventListener('biu:open-model-menu', onMenu)
+    }
+
+    // Let ChatConfig's initial mount promise settle before updating config to configured=true
+    await new Promise((r) => setTimeout(r, 15))
+    configured = true
+    seedChatConfig({ configured: true })
+    emitAppEvent('biu:chat-config-changed')
+    await waitFor(() => {
+      assert.equal(Boolean(view.container.querySelector('.chat-config-banner')), false)
+    })
+  } finally {
+    cleanup()
+    globalThis.fetch = prevFetch
+  }
 })
 
-test('chat-ui first paint does not statically import thread, composer, or antd', () => {
-  const index = readFileSync(resolve(import.meta.dirname, './index.ts'), 'utf8')
-  const chrome = readFileSync(resolve(import.meta.dirname, './sessions-chrome.tsx'), 'utf8')
-  const hud = readFileSync(resolve(import.meta.dirname, './live-hud.tsx'), 'utf8')
-  const thumbs = readFileSync(resolve(import.meta.dirname, './image-thumbs.tsx'), 'utf8')
-  const tools = readFileSync(resolve(import.meta.dirname, './tool-card.tsx'), 'utf8')
-  assert.doesNotMatch(index, /from '\.\/thread\.tsx'/)
-  assert.doesNotMatch(index, /from '\.\/sessions-chrome\.tsx'/)
-  assert.doesNotMatch(index, /from '\.\/composer\.tsx'/)
-  assert.doesNotMatch(index, /from '\.\/live-hud\.tsx'/)
-  assert.doesNotMatch(index, /from '\.\/approvals\.tsx'/)
-  assert.doesNotMatch(index, /from '\.\/trajectory\.tsx'/)
-  assert.doesNotMatch(index, /from '\.\/usage-panel\.tsx'/)
-  assert.match(index, /lazySlot\(\(\) => import\('\.\/thread\.tsx'\)/)
-  assert.match(index, /lazySlot\(\(\) => import\('\.\/composer\.tsx'\)/)
-  assert.doesNotMatch(chrome, /from '\.\/thread\.tsx'/)
-  assert.match(chrome, /lazy\(\(\) => import\('\.\/thread\.tsx'\)/)
-  assert.doesNotMatch(hud, /from '\.\/thread\.tsx'/)
-  assert.match(hud, /from '\.\/reply-display\.ts'/)
-  assert.doesNotMatch(thumbs, /from 'antd'/)
-  assert.doesNotMatch(tools, /from 'antd'/)
-})
+test('chat-ui registers heavy chat panels as lazy slots for fast first paint', async () => {
+  const ctx = new Context()
+  await ctx.plugin(slots)
+  await ctx.plugin(appModules)
+  await ctx.plugin(sessionView)
+  await ctx.plugin(projectView)
+  await ctx.plugin(snapshot)
+  await ctx.plugin(shell)
+  await ctx.plugin(chat)
 
+  const threadEntry = ctx.slots.list('stage').find((item) => item.id === 'chat-thread')
+  const composerEntry = ctx.slots.list('composer').find((item) => item.id === 'chat')
+  const approvalsEntry = ctx.slots.list('dock').find((item) => item.id === 'approvals')
+  const hudEntry = ctx.slots.list('dock').find((item) => item.id === 'chat-live-hud')
+  const trajEntry = ctx.slots.list('trajectory').find((item) => item.id === 'trajectory')
+  const bubbleEntry = ctx.slots.list('root-overlays').find((item) => item.id === 'chat-select-bubble')
+
+  assert.equal(threadEntry?.Component.name, 'LazySlot')
+  assert.equal(composerEntry?.Component.name, 'LazySlot')
+  assert.equal(approvalsEntry?.Component.name, 'LazySlot')
+  assert.equal(hudEntry?.Component.name, 'LazySlot')
+  assert.equal(trajEntry?.Component.name, 'LazySlot')
+  assert.equal(bubbleEntry?.Component, ChatSelectBubble)
+})
