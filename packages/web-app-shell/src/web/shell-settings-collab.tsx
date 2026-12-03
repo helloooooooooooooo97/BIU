@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import './shell-settings-panes.css'
 import { readStorageString } from '@biu/biu-ui/client-storage'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { emitAppEvent, onAppEvents } from '@biu/biu-ui/app-events'

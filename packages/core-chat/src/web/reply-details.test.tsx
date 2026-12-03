@@ -90,7 +90,9 @@ describe('Details collapse UI', () => {
 
   it('keeps Details open chrome at sidebar-fg instead of the black active token', () => {
     const thread = readFileSync(resolve(import.meta.dirname, './thread.tsx'), 'utf8')
-    const css = readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8')
+    const css =
+      readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8') +
+      readFileSync(resolve(import.meta.dirname, './chat-thread.css'), 'utf8')
     expect(thread).toContain('data-testid="details-toggle"')
     expect(thread).toMatch(/detailsOpen \? ' bg-\(--biu-color-bg-hover\) text-\(--biu-color-text-muted\)'/)
     expect(thread).not.toMatch(/detailsOpen \? ' bg-\(--biu-color-bg-hover\) text-\(--biu-color-text\)'/)

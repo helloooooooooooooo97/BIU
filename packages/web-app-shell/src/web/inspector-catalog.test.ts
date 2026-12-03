@@ -14,6 +14,7 @@ const inspector = [
 const css = [
   readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8'),
   readFileSync(resolve(import.meta.dirname, '../../../../web/sidebar.css'), 'utf8'),
+  readFileSync(resolve(import.meta.dirname, './workbench.css'), 'utf8'),
 ].join('\n')
 
 test('inspector header places plus right after tabs, renders mascot when linked, and plus adds a catalog tab without popovers', () => {

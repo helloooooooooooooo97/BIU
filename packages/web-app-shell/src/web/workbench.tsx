@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from 'react'
 import { useStore } from 'zustand'
+import './workbench.css'
 import {
   LinkIcon,
   LinkSlashIcon,

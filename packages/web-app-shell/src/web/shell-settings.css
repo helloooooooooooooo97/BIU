@@ -1,0 +1,195 @@
+/* 设置浮层：Notion 风，左侧分组导航 + 右侧统一分区 */
+.settings-float {
+  width: min(920px, calc(100vw - 40px));
+  height: min(82vh, 700px);
+  flex-direction: row;
+  border-radius: var(--biu-radius-xl);
+  background: var(--biu-color-bg);
+  box-shadow: var(--biu-shadow-lg);
+  color: var(--biu-color-text);
+  font-size: var(--biu-font-size-4);
+  font-weight: var(--biu-font-weight-regular);
+  line-height: var(--biu-leading-normal);
+}
+
+.settings-rail {
+  display: flex;
+  width: 220px;
+  flex: none;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+  padding: 16px 10px 20px;
+  border-right: var(--biu-stroke-width) solid var(--biu-color-border-strong);
+  background: var(--biu-color-bg-subtle);
+  color: var(--biu-color-text-muted);
+}
+
+.settings-rail-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-rail-heading {
+  padding: 0 10px 4px;
+  color: var(--biu-color-text-subtle);
+  font-size: var(--biu-font-size-1);
+  font-weight: var(--biu-font-weight-semibold);
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+  user-select: none;
+}
+
+.settings-rail-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-muted {
+  color: var(--biu-color-text-subtle);
+  font-size: var(--biu-font-size-2);
+  font-weight: var(--biu-font-weight-regular);
+  line-height: 1.5;
+}
+
+.settings-float .settings-nav-btn {
+  display: flex;
+  width: 100%;
+  height: 30px;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  border: 0;
+  border-radius: var(--biu-radius-md);
+  background: transparent;
+  padding: 0 10px;
+  color: var(--biu-color-text-muted);
+  font-size: var(--biu-font-size-3);
+  font-weight: var(--biu-font-weight-medium);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.settings-float .settings-nav-btn svg {
+  flex: none;
+  color: var(--biu-color-icon);
+  transition: color 0.12s ease;
+}
+
+.settings-float .settings-nav-btn:hover {
+  background: var(--biu-color-bg-hover-weak);
+  color: var(--biu-color-text);
+}
+
+.settings-float .settings-nav-btn.is-on {
+  background: var(--biu-color-bg-hover);
+  color: var(--biu-color-text);
+  font-weight: var(--biu-font-weight-semibold);
+}
+
+.settings-float .settings-nav-btn:hover svg,
+.settings-float .settings-nav-btn.is-on svg {
+  color: var(--biu-color-text);
+}
+
+.settings-body {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  background: var(--biu-color-bg);
+}
+
+.settings-body-close {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  z-index: 2;
+  border-radius: var(--biu-radius-md);
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.settings-pane {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  padding: 32px 44px 48px;
+}
+
+.settings-pane > section {
+  width: 100%;
+  max-width: 620px;
+}
+
+.settings-pane-title {
+  margin: 0;
+  color: var(--biu-color-text);
+  font-size: var(--biu-font-size-5);
+  font-weight: var(--biu-font-weight-semibold);
+  letter-spacing: -0.015em;
+  line-height: 1.35;
+}
+
+.settings-pane-lead {
+  margin: 4px 0 16px;
+}
+
+@media (max-width: 720px) {
+  .settings-float {
+    flex-direction: column;
+  }
+
+  .settings-rail {
+    width: 100%;
+    flex-direction: row;
+    overflow-x: auto;
+    border-right: 0;
+    border-bottom: var(--biu-stroke-width) solid var(--biu-color-border-strong);
+    padding: 10px 12px;
+  }
+
+  .settings-pane {
+    padding: 20px 20px 32px;
+  }
+}
+.settings-cloud-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  padding: 2px;
+  border-radius: 8px;
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  background: var(--biu-color-bg-subtle);
+}
+
+.settings-cloud-tab {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--biu-color-text-subtle);
+  font: inherit;
+  font-size: var(--biu-font-size-3);
+  font-weight: var(--biu-font-weight-medium);
+  cursor: pointer;
+}
+
+.settings-cloud-tab:hover {
+  color: var(--biu-color-text);
+}
+
+.settings-cloud-tab.is-active {
+  background: var(--biu-color-bg);
+  color: var(--biu-color-text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}

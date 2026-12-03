@@ -5,7 +5,9 @@ import assert from 'node:assert/strict'
 
 test('tool panels match the step bar: sidebar fill, no border', () => {
   const source = readFileSync(resolve(import.meta.dirname, './tool-card.tsx'), 'utf8')
-  const css = readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8')
+  const css =
+    readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8') +
+    readFileSync(resolve(import.meta.dirname, './chat-thread.css'), 'utf8')
   assert.doesNotMatch(source, /#1e1f24|#e8eaed|#8ab4f8/)
   assert.match(source, /parsed\.kind === 'bash'[\s\S]*bg-\(--biu-color-bg-subtle\)[\s\S]*text-\(--biu-color-text-muted\)/)
   assert.match(source, /detail\.kind === 'bash'[\s\S]*bg-\(--biu-color-bg-subtle\)/)
@@ -64,7 +66,9 @@ test('tool panels match the step bar: sidebar fill, no border', () => {
 
 test('any tool result can be zoomed: shared float chrome, no height caps inside', () => {
   const source = readFileSync(resolve(import.meta.dirname, './tool-card.tsx'), 'utf8')
-  const css = readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8')
+  const css =
+    readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8') +
+    readFileSync(resolve(import.meta.dirname, './chat-thread.css'), 'utf8')
   // 放大按钮挂在每张卡的头上，不限工具类型
   assert.match(source, /data-testid="tool-call-zoom"/)
   assert.match(source, /ArrowsPointingOutIcon/)

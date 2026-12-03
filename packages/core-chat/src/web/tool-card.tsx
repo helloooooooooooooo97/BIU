@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useState } from 'react'
+import './chat-thread.css'
 import { createPortal } from 'react-dom'
 import { ImageLightbox } from './image-thumbs.tsx'
 import {

@@ -1,5 +1,6 @@
 import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { onAppEvent } from '@biu/biu-ui/app-events'
+import './chat-thread.css'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { useNavigate } from 'react-router-dom'
 import {

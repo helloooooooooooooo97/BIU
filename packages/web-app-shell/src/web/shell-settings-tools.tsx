@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import './shell-settings-panes.css'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { ArrowPathIcon, CheckIcon, ClipboardDocumentIcon, EyeIcon, EyeSlashIcon } from '@heroicons/react/16/solid'

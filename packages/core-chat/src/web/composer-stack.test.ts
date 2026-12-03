@@ -9,7 +9,11 @@ import { describe, expect, it } from 'vitest'
 
 const root = resolve(import.meta.dirname, '../../../..')
 const cssBundle = () =>
-  readFileSync(resolve(root, 'web/style.css'), 'utf8') + readFileSync(resolve(root, 'web/sidebar.css'), 'utf8')
+  readFileSync(resolve(root, 'web/style.css'), 'utf8') +
+  readFileSync(resolve(root, 'web/sidebar.css'), 'utf8') +
+  readFileSync(resolve(import.meta.dirname, './composer.css'), 'utf8') +
+  readFileSync(resolve(import.meta.dirname, './chat-thread.css'), 'utf8') +
+  readFileSync(resolve(import.meta.dirname, './trajectory.css'), 'utf8')
 
 describe('composer dock stacking above sticky user', () => {
   it('isolates chat-stage and keeps composer-dock above sticky user z-index', () => {

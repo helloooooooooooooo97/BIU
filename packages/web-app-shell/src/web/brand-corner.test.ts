@@ -8,7 +8,10 @@ const title = readFileSync(resolve(import.meta.dirname, './chat-session-title.ts
 const chat = readFileSync(resolve(import.meta.dirname, './chat-sidebar.tsx'), 'utf8')
 const frame = readFileSync(resolve(import.meta.dirname, './shell-sidebar-frame.tsx'), 'utf8')
 const cssDir = resolve(import.meta.dirname, '../../../../web')
-const css = readFileSync(resolve(cssDir, 'style.css'), 'utf8') + readFileSync(resolve(cssDir, 'sidebar.css'), 'utf8')
+const css =
+  readFileSync(resolve(cssDir, 'style.css'), 'utf8') +
+  readFileSync(resolve(cssDir, 'sidebar.css'), 'utf8') +
+  readFileSync(resolve(import.meta.dirname, './workbench.css'), 'utf8')
 
 test('brand mascot lives at the corner; sidebar head is title plus collapse', () => {
   assert.match(shell, /--sidebar-flyout-width/)

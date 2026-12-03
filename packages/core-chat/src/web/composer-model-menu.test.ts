@@ -22,7 +22,9 @@ test('composer model menu renders knobs from catalog, not hardcoded vendor rows'
   const menu = readFileSync(resolve(import.meta.dirname, './composer-model-menu.tsx'), 'utf8')
   const catalog = readFileSync(resolve(import.meta.dirname, '../host/model-catalog.ts'), 'utf8')
   const composer = readFileSync(resolve(import.meta.dirname, './composer.tsx'), 'utf8')
-  const css = readFileSync(resolve(root, 'web/style.css'), 'utf8')
+  const css =
+    readFileSync(resolve(root, 'web/style.css'), 'utf8') +
+    readFileSync(resolve(import.meta.dirname, './composer.css'), 'utf8')
   assert.match(composer, /ComposerModelMenu/)
   assert.doesNotMatch(composer, /composer-model-modes/)
   assert.match(menu, /modelKnobs\(capabilities\)/)
