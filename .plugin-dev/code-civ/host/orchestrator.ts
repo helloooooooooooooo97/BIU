@@ -33,6 +33,7 @@ import {
   type RdNode,
   type RdNodeKind,
 } from '../shared/types.ts'
+import { GREAT_PERSON_BY_ID, resolveGreatPerson } from '../shared/great-people.ts'
 import type { CivHostContext, DatabaseLike, DbCreatedEntry, DbRecordLike } from './db-types.ts'
 import {
   appendGateHistory,
@@ -257,10 +258,15 @@ export function normalizeCivConfig(raw: unknown): CivConfig {
         continue
       }
       seenAgentIds.add(agentId)
+      const personaId =
+        typeof entry.personaId === 'string' && GREAT_PERSON_BY_ID[entry.personaId.trim()]
+          ? entry.personaId.trim()
+          : undefined
       placedUnits.push({
         agentId,
         role,
         coord: { q: Math.round(coord.q), r: Math.round(coord.r) },
+        ...(personaId ? { personaId } : {}),
       })
     }
   }
@@ -1128,6 +1134,7 @@ export class CodeCivOrchestrator {
         unitId: `unit:${placed.agentId}`,
         role,
         agentId: placed.agentId,
+        ...(placed.personaId ? { personaId: placed.personaId } : {}),
         title: agentRow?.title || meta.label,
         coord,
         path,
@@ -1527,8 +1534,10 @@ export class CodeCivOrchestrator {
     const persisted = await this.loadWorkspaceState(ctx.database, wsId)
     const config = persisted.config
     const meta = CIV_UNIT_ROLE_META[req.role]
+    const persona = resolveGreatPerson(req.personaId, req.role)
+    const personaId = persona.id
     let agentId = asString(req.agentId)
-    let title = asString(req.title) || INTERNAL_UNIT_PRESET[req.role].title
+    let title = asString(req.title) || (req.personaId ? persona.name : INTERNAL_UNIT_PRESET[req.role].title)
 
     if (agentId) {
       // 复用已有原生 BIU Agent
@@ -1540,12 +1549,14 @@ export class CodeCivOrchestrator {
         /* use fallback title */
       }
     } else {
-      // 直接调用原生 /agents 创建真实 BIU Agent（严格匹配 /agents schema 字段）
+      // 直接调用原生 /agents 创建真实 BIU Agent（严格匹配 /agents schema 字段 + 注入伟人专属 systemPrompt）
       const preset = INTERNAL_UNIT_PRESET[req.role]
       const record: Record<string, unknown> = {
         title,
         emoji: preset.emoji,
-        systemPrompt: config.units[req.role].prompt || meta.defaultPrompt,
+        systemPrompt: req.personaId
+          ? persona.systemPrompt
+          : config.units[req.role].prompt || persona.systemPrompt || meta.defaultPrompt,
       }
       if (config.project.cwd) {
         record.projectPath = config.project.cwd
@@ -1560,7 +1571,7 @@ export class CodeCivOrchestrator {
     const prevPlaced = config.placedUnits ?? []
     const nextPlaced: CivPlacedUnit[] = [
       ...prevPlaced.filter((p) => p.agentId !== agentId),
-      { agentId, role: req.role, coord },
+      { agentId, role: req.role, coord, personaId },
     ]
     const nextUnits = { ...config.units }
     if (!nextUnits[req.role].agentId) {

@@ -1284,6 +1284,27 @@ export class HexRenderer {
     return worldToAxial(hitX, hitZ)
   }
 
+  /** 将画布 CSS 坐标反投影到 y=0 地面世界坐标 (x, z)，用于平滑缩放聚焦 */
+  pickGroundPoint(canvasX: number, canvasY: number): [number, number] | null {
+    if (!this.lastInvViewProj || this.cssWidth <= 0 || this.cssHeight <= 0) return null
+    const ndcX = (canvasX / this.cssWidth) * 2 - 1
+    const ndcY = 1 - (canvasY / this.cssHeight) * 2
+    const near = mat4TransformVec4(this.lastInvViewProj, ndcX, ndcY, -1, 1)
+    const far = mat4TransformVec4(this.lastInvViewProj, ndcX, ndcY, 1, 1)
+    if (Math.abs(near[3]) < 1e-6 || Math.abs(far[3]) < 1e-6) return null
+    const ox = near[0] / near[3]
+    const oy = near[1] / near[3]
+    const oz = near[2] / near[3]
+    const fx = far[0] / far[3]
+    const fy = far[1] / far[3]
+    const fz = far[2] / far[3]
+    const dy = fy - oy
+    if (Math.abs(dy) < 1e-6) return null
+    const t = -oy / dy
+    if (t <= 0) return null
+    return [ox + (fx - ox) * t, oz + (fz - oz) * t]
+  }
+
   /** 将 3D 世界坐标投影到 Canvas CSS 像素坐标（供 HTML 锚点标签叠加） */
   project(world: Vec3): { x: number; y: number; visible: boolean; depth: number } {
     if (!this.lastViewProj) {
