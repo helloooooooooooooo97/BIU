@@ -1,3 +1,4 @@
+import './chat-dock.css'
 import { memo, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   CircleStackIcon,

@@ -62,7 +62,8 @@ test('composer banner and approvals share GET /api/chat/config', () => {
   assert.doesNotMatch(banner, /biu-input/)
   const css =
     readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8') +
-    readFileSync(resolve(import.meta.dirname, './composer.css'), 'utf8')
+    readFileSync(resolve(import.meta.dirname, './composer.css'), 'utf8') +
+    readFileSync(resolve(import.meta.dirname, './chat-dock.css'), 'utf8')
   assert.match(css, /\.chat-config-banner\s*\{[^}]*background:\s*var\(--biu-color-bg-subtle\)/s)
   assert.match(css, /\.chat-config-banner\s*\{[^}]*color:\s*var\(--biu-color-text-muted\)/s)
   assert.match(css, /\.chat-config-banner-action\s*\{[^}]*color:\s*var\(--biu-color-text\)/s)

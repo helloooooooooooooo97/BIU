@@ -1,3 +1,4 @@
+import './pick-overlay.css'
 import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import type { SlotProps } from '@biu/types/slots'

@@ -8,7 +8,8 @@ import { describe, expect, it } from 'vitest'
 const root = resolve(import.meta.dirname, '../../../..')
 const styleCss = () =>
   readFileSync(resolve(root, 'web/style.css'), 'utf8') +
-  readFileSync(resolve(import.meta.dirname, './chat-thread.css'), 'utf8')
+  readFileSync(resolve(import.meta.dirname, './chat-thread.css'), 'utf8') +
+  readFileSync(resolve(root, 'packages/web-app-shell/src/web/overlay-chat.css'), 'utf8')
 const chatPane = () => readFileSync(resolve(root, 'packages/biu-ui/src/chat-pane.tsx'), 'utf8')
 
 describe('chat stream layout width stability', () => {

@@ -17,8 +17,8 @@ const INDEX_HTML = resolve(DIST_DIR, 'index.html')
 
 const ENTRY_RAW_LIMIT_KB = 120
 const ENTRY_GZIP_LIMIT_KB = 40
-const ENTRY_CSS_RAW_LIMIT_KB = 240
-const ENTRY_CSS_GZIP_LIMIT_KB = 42
+const ENTRY_CSS_RAW_LIMIT_KB = 185
+const ENTRY_CSS_GZIP_LIMIT_KB = 32
 const MAX_NON_EDITOR_JS_CHUNK_KB = 350
 const EXEMPT_LARGE_CHUNKS = ['codemirror-', 'tiptap-']
 const HEAVY_LAZY_PREFIXES = ['tiptap-', 'codemirror-', 'sandbox-compiler-', 'sandbox-compile-', 'katex-', 'highlight-']
@@ -83,6 +83,11 @@ if (entryCssMatch) {
     failures.push(`Entry CSS gzip size ${cssGzKb.toFixed(2)} kB exceeds ${ENTRY_CSS_GZIP_LIMIT_KB} kB`)
   }
   const entryCssText = cssBuf.toString('utf8')
+  for (const layerName of ['@layer tokens', '@layer components', '@layer utilities']) {
+    if (!entryCssText.includes(layerName)) {
+      failures.push(`Entry CSS "${entryCssFile}" is missing expected cascade layer "${layerName}"`)
+    }
+  }
   const lazyEntryCssGuards = [
     ['.site-hero-copy', 'Marketing site CSS'],
     ['.settings-studio-stage', 'Appearance studio CSS'],
@@ -94,6 +99,18 @@ if (entryCssMatch) {
     ['.composer-slash', 'Chat composer CSS'],
     ['.tool-zoom-overlay', 'Chat thread / tool-card CSS'],
     ['.usage-panel', 'Trajectory / usage-panel CSS'],
+    ['.shell-search-dialog', 'Global search modal CSS'],
+    ['.shell-notify-pop', 'Notices popover CSS'],
+    ['.auth-gate', 'Auth gate CSS'],
+    ['.shell-workspace-create-overlay', 'Workspace create dialog CSS'],
+    ['.shell-workspace-menu', 'Workspace switcher CSS'],
+    ['.chat-overlay-panel', 'Floating overlay chat CSS'],
+    ['.brand-corner-cluster', 'Brand corner mascot CSS'],
+    ['.chat-outline-rail', 'Outline rail CSS'],
+    ['.fsdb-emoji-picker', 'Emoji board CSS'],
+    ['.biu-confirm-overlay', 'Confirm dialog CSS'],
+    ['.chat-dock-toolbar', 'Chat dock & HUD CSS'],
+    ['.pick-overlay-box', 'Pick overlay & chips CSS'],
   ]
   for (const [selector, label] of lazyEntryCssGuards) {
     if (entryCssText.includes(selector)) {
@@ -170,6 +187,16 @@ const staticCssChecks = [
   { key: 'workbench', label: 'workbench CSS', jsMarker: '.inspector-split-leaf{', cssMarker: '.inspector-split-leaf' },
   { key: 'chat-thread', label: 'chat thread CSS', jsMarker: '.tool-zoom-overlay{', cssMarker: '.tool-zoom-overlay' },
   { key: 'composer', label: 'composer CSS', jsMarker: '.composer-slash{', cssMarker: '.composer-slash' },
+  { key: 'shell-search', label: 'shell search CSS', jsMarker: '.shell-search-dialog{', cssMarker: '.shell-search-dialog' },
+  { key: 'shell-auth', label: 'shell auth CSS', jsMarker: '.auth-gate{', cssMarker: '.auth-gate' },
+  { key: 'shell-notices', label: 'shell notices CSS', jsMarker: '.shell-notify-pop{', cssMarker: '.shell-notify-pop' },
+  { key: 'shell-workspace', label: 'shell workspace CSS', jsMarker: '.shell-workspace-menu{', cssMarker: '.shell-workspace-menu' },
+  { key: 'shell-workspace-create', label: 'shell workspace create CSS', jsMarker: '.shell-workspace-create-overlay{', cssMarker: '.shell-workspace-create-overlay' },
+  { key: 'overlay-chat', label: 'overlay chat CSS', jsMarker: '.chat-overlay-panel{', cssMarker: '.chat-overlay-panel' },
+  { key: 'brand-corner', label: 'brand corner CSS', jsMarker: '.brand-corner-cluster{', cssMarker: '.brand-corner-cluster' },
+  { key: 'outline-nav', label: 'outline nav CSS', jsMarker: '.chat-outline-rail{', cssMarker: '.chat-outline-rail' },
+  { key: 'chat-dock', label: 'chat dock CSS', jsMarker: '.chat-dock-toolbar{', cssMarker: '.chat-dock-toolbar' },
+  { key: 'pick-overlay', label: 'pick overlay CSS', jsMarker: '.pick-overlay-box{', cssMarker: '.pick-overlay-box' },
 ]
 const inlinedJsByKey = new Map()
 for (const file of jsFiles) {

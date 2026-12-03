@@ -1,3 +1,4 @@
+import './brand-corner.css'
 import { isValidElement, useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'

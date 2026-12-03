@@ -1,0 +1,214 @@
+/* Floating overlay chat panel styles (loaded lazily with overlay-window.tsx) */
+@layer components {
+@media (max-width: 460px) {
+  .chat-overlay-panel,
+  .chat-overlay-panel.is-compose-only,
+  .chat-overlay-panel .composer-pill {
+    min-width: 0;
+  }
+}
+
+html.dark .chat-overlay-panel {
+  --biu-color-icon: var(--biu-color-icon);
+  --biu-color-ok: #1fac60;
+  --biu-color-danger: #ff5949;
+  --biu-color-danger-muted: color-mix(in srgb, var(--biu-color-danger) 22%, transparent);
+}
+
+.chat-overlay-panel {
+  position: fixed;
+  top: auto;
+  bottom: 12px;
+  z-index: var(--biu-z-corner);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  box-sizing: border-box;
+  min-width: 420px;
+  min-height: 0;
+  max-height: calc(100dvh - 24px);
+  height: auto;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  pointer-events: none;
+}
+
+.chat-overlay-panel .chat-pane,
+.chat-overlay-panel .chat-composer-dock {
+  pointer-events: auto;
+}
+
+.chat-overlay-panel .chat-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  box-sizing: border-box;
+  min-height: 0;
+  max-height: none;
+  margin-bottom: 10px;
+  overflow: hidden;
+  padding-inline: 10px;
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  border-radius: 8px;
+  background: var(--biu-color-bg-subtle);
+  box-shadow: var(--biu-shadow-md);
+}
+
+.chat-overlay-panel.is-compose-only {
+  height: auto !important;
+  min-width: 420px;
+  min-height: 0;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.chat-overlay-panel.is-compose-only .chat-overlay-head {
+  display: none;
+}
+
+.chat-overlay-panel.is-compose-only .chat-overlay-thread {
+  display: none;
+}
+
+.chat-overlay-panel.is-compose-only .dock-approval-hint {
+  display: none;
+}
+
+.chat-overlay-panel.is-compose-only .chat-pane {
+  display: none;
+}
+
+.chat-overlay-panel.is-compose-only .chat-pane .chat-composer-dock {
+  position: relative;
+  bottom: auto;
+  padding: 0;
+  background: transparent;
+}
+
+.chat-overlay-panel.is-compose-only [data-testid^="chat-overlay-resize-"] {
+  display: none;
+}
+
+.chat-overlay-head {
+  flex: none;
+  position: relative;
+  z-index: 30;
+}
+
+.chat-overlay-panel [data-testid^="chat-overlay-resize-"] {
+  z-index: 40;
+  pointer-events: auto;
+}
+
+.chat-overlay-panel [data-testid="chat-overlay-resize-n"] {
+  height: 10px;
+}
+
+.chat-overlay-layout {
+  position: relative;
+  z-index: 12;
+}
+
+.chat-overlay-thread {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+}
+
+.chat-overlay-panel .chat-view-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  padding-inline: 4px;
+  color: var(--biu-color-text);
+}
+
+.chat-overlay-panel .chat-view-header-left {
+  justify-self: start;
+}
+
+.chat-overlay-panel .chat-view-session-title-wrap {
+  position: relative;
+  left: auto;
+  max-width: min(220px, 100%);
+  transform: none;
+}
+
+.chat-overlay-panel .chat-view-header-right {
+  justify-self: end;
+}
+
+.chat-overlay-panel .chat-pane .chat-stage,
+.chat-overlay-panel .chat-stage {
+  visibility: visible;
+  flex: 1 1 0;
+  min-height: 0;
+  height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding-top: 0;
+  padding-bottom: 8px;
+}
+
+.chat-overlay-panel .chat-stage .sticky {
+  position: static;
+}
+
+.chat-overlay-panel .chat-stage .chat-turn.is-live>[data-chat-kind='user'] {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: transparent;
+}
+
+.chat-overlay-panel .chat-overlay-thread,
+.chat-overlay-panel .chat-pane .chat-overlay-thread {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  padding-block: 0;
+}
+
+.chat-overlay-panel .chat-composer-dock {
+  position: relative;
+  inset: auto;
+  z-index: 20;
+  flex: none;
+  margin-top: auto;
+  height: auto;
+  overflow: visible;
+  isolation: isolate;
+  box-sizing: border-box;
+  padding: 0;
+  background: transparent;
+  pointer-events: none;
+}
+
+.chat-overlay-panel .chat-composer-dock>* {
+  pointer-events: auto;
+  width: 100%;
+  max-width: var(--biu-chat-max-width);
+  margin-inline: auto;
+}
+
+.chat-overlay-panel .composer-pill {
+  min-width: 420px;
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+}
+
+.app-shell-module.is-inspector-open .chat-overlay-panel {
+  right: var(--inspector-width, 320px);
+  width: min(var(--biu-chat-width), calc(100vw - var(--inspector-width, 320px) - 40px));
+}
+}

@@ -1794,3 +1794,80 @@ body.is-col-reordering,body.is-col-reordering *{cursor:grabbing!important;user-s
 /* Render containment for offscreen heavy detail/card/feed items */
 .fsdb-member-day,.tasks-minicard{content-visibility:auto;contain-intrinsic-size:auto 76px}
 .fsdb-member-feed li,.fsdb-member-grants li,.fsdb-proprow{contain:style}
+
+.fsdb-view-preview {
+  max-height: 256px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.fsdb-record-kids {
+  padding-left: 11px;
+}
+
+.fsdb-view-preview-hint,
+.fsdb-view-preview-more {
+  display: block;
+  width: 100%;
+  padding: 4px 8px 4px 19px;
+  border: 0;
+  background: transparent;
+  color: var(--biu-color-text-subtle);
+  font-size: var(--biu-font-size-4);
+  line-height: 1.25rem;
+  text-align: left;
+}
+
+.fsdb-view-preview-more {
+  cursor: pointer;
+}
+
+.fsdb-view-preview-more:hover {
+  color: var(--biu-color-text);
+}
+
+html:not(.dark) .fsdb-crumb-btn,
+html:not(.dark) .fsdb-crumb-btn:hover,
+html:not(.dark) .fsdb-crumb-btn.is-open,
+html:not(.dark) .fsdb-crumb .fsdb-crumb-btn {
+  color: var(--biu-color-text);
+}
+
+html:not(.dark) .tasks-viewdd-menu,
+html:not(.dark) .tasks-viewdd-head,
+html:not(.dark) .tasks-viewdd-item-main,
+html:not(.dark) .tasks-viewdd-item.is-active .tasks-viewdd-item-main,
+html:not(.dark) .tasks-viewdd-saveas,
+html:not(.dark) .tasks-viewdd-empty,
+html:not(.dark) .fsdb-tool-flyout,
+html:not(.dark) .tasks-sort-menu,
+html:not(.dark) .tasks-sort-head,
+html:not(.dark) .tasks-sort-search,
+html:not(.dark) .tasks-sort-item,
+html:not(.dark) .tasks-sort-item.is-active,
+html:not(.dark) .tasks-filter-menu,
+html:not(.dark) .fsdb-query-menu,
+html:not(.dark) .fsdb-query-menu .tasks-sort-head,
+html:not(.dark) .fsdb-query-menu .tasks-sort-search,
+html:not(.dark) .fsdb-col-menu,
+html:not(.dark) .fsdb-checkrow,
+html:not(.dark) .fsdb-filter-row,
+html:not(.dark) .tasks-filter-menu-label {
+  color: var(--biu-color-text-muted);
+}
+
+html:not(.dark) .tasks-viewdd-act,
+html:not(.dark) .tasks-viewdd-act svg,
+html:not(.dark) .tasks-viewdd-act:hover,
+html:not(.dark) .tasks-viewdd-act:hover svg,
+html:not(.dark) .tasks-viewdd-saveas svg,
+html:not(.dark) .tasks-sort-item svg,
+html:not(.dark) .tasks-sort-item:hover svg,
+html:not(.dark) .tasks-sort-item.is-active svg,
+html:not(.dark) .fsdb-query-menu svg,
+html:not(.dark) .fsdb-query-grip,
+html:not(.dark) .fsdb-checkrow-icon,
+html:not(.dark) .fsdb-checkrow-icon svg,
+html:not(.dark) .fsdb-checkrow>svg {
+  color: var(--biu-color-icon);
+}

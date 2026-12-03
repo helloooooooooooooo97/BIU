@@ -1,0 +1,219 @@
+/* Sidebar notices & notifications popover styles (loaded with shell-notices.tsx) */
+@layer components {
+.shell-side-pop-wrap {
+  position: relative;
+}
+
+.shell-side-pop {
+  --biu-color-bg-hover: var(--biu-color-bg-popover-hover);
+  position: absolute;
+  top: 0;
+  left: calc(100% + 8px);
+  z-index: 40;
+  width: 240px;
+  padding: 10px;
+  border: var(--biu-stroke-width) solid var(--biu-color-border-popover);
+  border-radius: var(--biu-radius-popover);
+  background: var(--biu-color-bg-popover);
+  box-shadow: var(--biu-shadow-popover);
+}
+
+.shell-notify-pop {
+  position: relative;
+  top: auto;
+  left: auto;
+  z-index: var(--biu-z-float);
+  width: 320px;
+  max-height: min(70vh, 420px);
+  overflow: auto;
+  padding: 6px;
+}
+
+.shell-notify-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  padding: 2px 6px 6px;
+}
+
+.shell-notify-head-title {
+  font-size: var(--biu-font-size-2);
+  font-weight: var(--biu-font-weight-semibold);
+  color: var(--biu-color-text-muted);
+}
+
+.shell-notify-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.shell-notify-all {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--biu-color-text-muted);
+  font-size: var(--biu-font-size-2);
+  user-select: none;
+  cursor: pointer;
+}
+
+.shell-notify-all:hover {
+  color: var(--biu-color-text);
+  background: var(--biu-color-bg-hover);
+}
+
+.shell-notify-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--biu-color-text-muted);
+  background: transparent;
+  opacity: 0;
+  user-select: none;
+  cursor: pointer;
+}
+
+.shell-notify-pop:hover .shell-notify-clear,
+.shell-notify-clear:focus-visible {
+  opacity: 1;
+}
+
+.shell-notify-clear:hover {
+  color: var(--biu-color-text);
+  background: var(--biu-color-bg-hover);
+}
+
+.shell-notify-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.shell-notify-item {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  margin: 0;
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.shell-notify-item:hover {
+  background: var(--biu-color-bg-hover);
+}
+
+.shell-notify-item.is-unread {
+  background: color-mix(in srgb, var(--biu-color-text) 10%, transparent);
+}
+
+.shell-notify-meta {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.shell-notify-kind {
+  color: var(--biu-color-text-subtle);
+  font-size: 11px;
+  font-weight: var(--biu-font-weight-semibold);
+  line-height: 1.2;
+}
+
+.shell-notify-time {
+  margin-left: auto;
+  color: var(--biu-color-text-subtle);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.shell-notify-title {
+  font-size: var(--biu-font-size-3);
+  font-weight: var(--biu-font-weight-semibold);
+  line-height: 1.3;
+}
+
+.shell-notify-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  color: var(--biu-color-text-subtle);
+  font-size: var(--biu-font-size-2);
+  line-height: 1.35;
+}
+
+.shell-notify-body>span:first-child {
+  flex: 1 0 100%;
+}
+
+.shell-notify-asset {
+  width: 48px;
+  height: 48px;
+  object-fit: cover;
+  border-radius: 6px;
+  background: var(--biu-color-bg-hover);
+}
+
+.shell-notify-file {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shell-notify-badge {
+  position: relative;
+  top: auto;
+  left: auto;
+  z-index: 1;
+  margin-left: auto;
+  flex: 0 0 auto;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: var(--biu-radius-full);
+  background: var(--biu-color-danger);
+  color: var(--biu-color-on-emphasis);
+  font-size: 10px;
+  font-weight: var(--biu-font-weight-bold);
+  line-height: 16px;
+  text-align: center;
+}
+
+.app-side-actions-item .shell-notify-badge {
+  position: relative;
+}
+
+.shell-chrome-pop-empty {
+  margin: 8px 2px 2px;
+  color: var(--biu-color-text-subtle);
+  font-size: var(--biu-font-size-2);
+}
+}

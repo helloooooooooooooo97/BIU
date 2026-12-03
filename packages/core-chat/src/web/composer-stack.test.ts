@@ -13,7 +13,11 @@ const cssBundle = () =>
   readFileSync(resolve(root, 'web/sidebar.css'), 'utf8') +
   readFileSync(resolve(import.meta.dirname, './composer.css'), 'utf8') +
   readFileSync(resolve(import.meta.dirname, './chat-thread.css'), 'utf8') +
-  readFileSync(resolve(import.meta.dirname, './trajectory.css'), 'utf8')
+  readFileSync(resolve(import.meta.dirname, './trajectory.css'), 'utf8') +
+  readFileSync(resolve(import.meta.dirname, './chat-dock.css'), 'utf8') +
+  readFileSync(resolve(root, 'packages/core-pick/src/web/pick-overlay.css'), 'utf8') +
+  readFileSync(resolve(root, 'packages/public-mascot/src/web/brand-corner.css'), 'utf8') +
+  readFileSync(resolve(root, 'packages/web-app-shell/src/web/overlay-chat.css'), 'utf8')
 
 describe('composer dock stacking above sticky user', () => {
   it('isolates chat-stage and keeps composer-dock above sticky user z-index', () => {
@@ -323,8 +327,10 @@ describe('composer dock stacking above sticky user', () => {
     expect(css).toMatch(/:root \{[^}]*--biu-color-usage-hist: color-mix\(in srgb, var\(--biu-color-ink-orange\) 22%, transparent\)/)
     expect(css).toMatch(/\.chat-assistant-action\s*\{[^}]*color:\s*var\(--biu-color-icon\)/s)
     expect(css).toMatch(/\.chat-reply-meta-icon\s*\{[^}]*color:\s*var\(--biu-color-icon\)/s)
-    expect(css).toMatch(/html\.dark \.chat-pane,\s*\nhtml\.dark \.chat-overlay-panel\s*\{[^}]*--biu-color-icon:\s*var\(--biu-color-icon\)/s)
-    expect(css).toMatch(/html\.dark \.chat-pane,\s*\nhtml\.dark \.chat-overlay-panel\s*\{[^}]*--biu-color-ok:\s*#1fac60/s)
+    expect(css).toMatch(/html\.dark \.chat-pane\s*\{[^}]*--biu-color-icon:\s*var\(--biu-color-icon\)/s)
+    expect(css).toMatch(/html\.dark \.chat-pane\s*\{[^}]*--biu-color-ok:\s*#1fac60/s)
+    expect(css).toMatch(/html\.dark \.chat-overlay-panel\s*\{[^}]*--biu-color-icon:\s*var\(--biu-color-icon\)/s)
+    expect(css).toMatch(/html\.dark \.chat-overlay-panel\s*\{[^}]*--biu-color-ok:\s*#1fac60/s)
     expect(css).toMatch(/html\.dark \.traj-usage-ring\.is-cache[\s\S]*color:\s*var\(--biu-color-ok\)/)
     expect(css).toMatch(/html\.dark \.traj-usage-ring\.is-hist\s*\{[^}]*color:\s*var\(--biu-color-warning\)/s)
     expect(css).toMatch(/html\.dark \.tool-call-status\.is-fail[\s\S]*color:\s*var\(--biu-color-danger\)/)

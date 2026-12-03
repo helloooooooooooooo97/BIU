@@ -1,3 +1,4 @@
+import './shell-workspace.css'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { resetWorkspaceClientCaches } from '@biu/biu-ui/cache'

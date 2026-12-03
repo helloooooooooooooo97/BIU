@@ -1,0 +1,160 @@
+/* Brand corner mascot cluster & agent switcher menu styles (loaded with brand-mascot.tsx) */
+@layer components {
+.chat-view-session-title-wrap .brand-corner-cluster {
+  position: relative;
+  right: auto;
+  bottom: auto;
+  z-index: 2;
+  flex: none;
+  pointer-events: auto;
+}
+
+.chat-view-session-title-wrap .brand-corner-mascot-btn {
+  width: var(--biu-size-control-md);
+  height: var(--biu-size-control-md);
+  border-radius: 6px;
+}
+
+.chat-view-session-title-wrap .brand-agent-menu {
+  top: calc(100% + 6px);
+  right: auto;
+  bottom: auto;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.brand-corner-cluster {
+  position: fixed;
+  right: 20px;
+  bottom: calc(1rem + 5px);
+  z-index: var(--biu-z-corner);
+  display: flex;
+  overflow: visible;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.session-inspector > .brand-corner-cluster {
+  position: absolute;
+  right: 20px;
+  bottom: calc(1rem + 5px);
+}
+
+.brand-corner-leading {
+  display: flex;
+  align-items: center;
+}
+
+.brand-corner-mascot {
+  position: relative;
+}
+
+.brand-corner-mascot-btn {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+
+.brand-corner-mascot-btn.is-dancing {
+  animation: brand-corner-tap-dance 0.7s ease-in-out 2;
+}
+
+.brand-corner-mascot-btn.is-active,
+.brand-corner-mascot-btn:hover,
+.brand-corner-mascot-btn:focus,
+.brand-corner-mascot-btn:focus-visible {
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+}
+
+@keyframes brand-corner-tap-dance {
+
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+
+  25% {
+    transform: translateY(-4px) rotate(-8deg);
+  }
+
+  50% {
+    transform: translateY(-2px) rotate(8deg);
+  }
+
+  75% {
+    transform: translateY(-5px) rotate(-4deg);
+  }
+}
+
+.brand-corner-leading .project-chip,
+.brand-corner-leading .project-chip-icon-only {
+  width: 32px;
+  height: 32px;
+  border: var(--biu-stroke-width) solid var(--biu-color-border);
+  border-radius: var(--biu-radius-full);
+  background: var(--biu-color-bg-muted);
+  color: var(--biu-color-text-muted);
+}
+
+.brand-agent-menu {
+  --biu-color-bg-hover: var(--biu-color-bg-popover-hover);
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 21;
+  box-sizing: border-box;
+  width: 320px;
+  min-width: 320px;
+  max-width: 320px;
+  max-height: 400px;
+  overflow: auto;
+  border: var(--biu-stroke-width) solid var(--biu-color-border-popover);
+  border-radius: var(--biu-radius-popover);
+  background: var(--biu-color-bg-popover);
+  padding: 4px;
+  box-shadow: var(--biu-shadow-popover);
+}
+
+.grok-bot-avatar svg,
+.session-mascot-mark svg {
+  display: block;
+}
+
+.session-mascot-mark {
+  border-radius: 8px;
+}
+
+.session-mascot-mark.is-busy svg {
+  animation: session-mascot-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes session-mascot-pulse {
+
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  50% {
+    opacity: 0.72;
+    transform: scale(0.94);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-mascot-mark.is-busy svg {
+    animation: none;
+    opacity: 0.85;
+  }
+}
+}

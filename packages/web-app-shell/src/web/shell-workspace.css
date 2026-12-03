@@ -1,0 +1,322 @@
+/* Workspace switcher & account menu styles (loaded with shell-workspace-switcher.tsx) */
+@layer components {
+.shell-workspace-head {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+}
+
+.shell-workspace-switcher {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  height: 32px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--biu-color-text);
+  font: inherit;
+  font-size: var(--biu-font-size-4);
+  font-weight: var(--biu-font-weight-medium);
+  outline: none;
+}
+
+.shell-workspace-switch-icon,
+.shell-workspace-menu-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  color: var(--biu-color-icon-fixed);
+}
+
+.shell-workspace-switch-icon.is-avatar,
+.shell-workspace-menu-icon.is-avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+}
+
+.shell-workspace-switch-wrap {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex: 1;
+}
+
+.shell-workspace-switch-copy {
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+}
+
+.shell-workspace-switch-copy strong {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  font-weight: var(--biu-font-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shell-workspace-switcher:hover,
+.shell-workspace-switcher:focus,
+.shell-workspace-switcher.is-open {
+  background: var(--biu-color-bg-hover);
+}
+
+.shell-workspace-switcher.is-open {
+  color: var(--biu-color-text);
+}
+
+.shell-workspace-menu {
+  --biu-color-bg-hover: var(--biu-color-bg-popover-hover);
+  display: flex;
+  max-height: min(420px, calc(100vh - 72px));
+  flex-direction: column;
+  overflow: hidden;
+  padding: 6px;
+  border: var(--biu-stroke-width) solid var(--biu-color-border-popover);
+  border-radius: var(--biu-radius-popover);
+  background: var(--biu-color-bg-popover);
+  box-shadow: var(--biu-shadow-popover);
+}
+
+html.dark .shell-workspace-menu {
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.shell-workspace-menu-list {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  overflow: auto;
+}
+
+.shell-workspace-menu-item,
+.shell-workspace-menu-action,
+.shell-workspace-menu-account {
+  box-sizing: border-box;
+  height: 36px;
+  min-height: 36px;
+}
+
+.shell-workspace-menu-item {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 8px;
+  padding: 0 8px;
+  background: transparent;
+  color: var(--biu-color-text-muted);
+  font: inherit;
+  font-size: var(--biu-font-size-4);
+  font-weight: var(--biu-font-weight-medium);
+  line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
+}
+
+.shell-workspace-menu-item:hover,
+.shell-workspace-menu-item.is-active {
+  background: var(--biu-color-bg-hover);
+  color: var(--biu-color-text);
+}
+
+.shell-workspace-menu-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+}
+
+.shell-workspace-menu-copy strong {
+  max-width: 100%;
+  overflow: hidden;
+  font-weight: var(--biu-font-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shell-workspace-menu-role {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  max-width: 160px;
+  font-size: var(--biu-font-size-3);
+}
+
+.shell-workspace-menu-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: var(--biu-stroke-width) solid var(--biu-color-border);
+}
+
+.shell-workspace-menu-action {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 8px;
+  padding: 0 8px;
+  background: transparent;
+  color: var(--biu-color-text-muted);
+  font-family: var(--font-sans);
+  font-size: var(--biu-font-size-4);
+  font-weight: var(--biu-font-weight-medium);
+  line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
+  transition: none;
+}
+
+.shell-workspace-menu-action::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: transparent;
+}
+
+.shell-workspace-menu-action>* {
+  position: relative;
+  z-index: 1;
+}
+
+.shell-workspace-menu-action svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  color: var(--biu-color-icon);
+}
+
+html.dark .shell-workspace-menu-action svg {
+  color: var(--biu-color-text);
+}
+
+.shell-workspace-menu-action:hover {
+  color: var(--biu-color-text);
+}
+
+.shell-workspace-menu-action:hover::before {
+  background: var(--biu-color-bg-hover);
+}
+
+.shell-workspace-menu-account {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  border-radius: 8px;
+  padding: 0 8px;
+  color: var(--biu-color-text-muted);
+  font-size: var(--biu-font-size-4);
+  font-weight: var(--biu-font-weight-medium);
+  line-height: 1.2;
+}
+
+.shell-workspace-menu-account:hover {
+  color: var(--biu-color-text);
+}
+
+.shell-workspace-menu-account>svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  color: var(--biu-color-icon-fixed);
+}
+
+.shell-workspace-menu-account-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.shell-workspace-menu-account button,
+.shell-workspace-menu-account-actions button {
+  display: grid;
+  flex: none;
+  width: var(--biu-size-control-md);
+  height: var(--biu-size-control-md);
+  margin: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  padding: 0;
+  background: transparent;
+  color: var(--biu-color-text-muted);
+  cursor: pointer;
+}
+
+.shell-workspace-menu-account button svg,
+.shell-workspace-menu-account-actions button svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+  color: var(--biu-color-icon-fixed);
+}
+
+.shell-workspace-menu-copy strong.is-empty {
+  color: var(--biu-color-text-subtle);
+  font-weight: var(--biu-font-weight-medium);
+}
+
+.shell-workspace-cloud-accounts {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px;
+}
+
+.shell-workspace-cloud-empty {
+  margin: 0;
+  padding: 8px;
+  color: var(--biu-color-text-subtle);
+  font-size: var(--biu-font-size-3);
+  font-weight: var(--biu-font-weight-medium);
+}
+
+.shell-workspace-menu-account button:hover,
+.shell-workspace-menu-account-actions button:hover {
+  background: var(--biu-color-bg-hover);
+}
+
+.shell-workspace-account-avatar {
+  display: inline-flex;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: 50%;
+  overflow: hidden;
+}
+
+.shell-workspace-account-avatar img,
+.shell-workspace-account-avatar svg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+}

@@ -1,3 +1,4 @@
+import './outline-nav.css'
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 
 export type OutlineNavItem = {

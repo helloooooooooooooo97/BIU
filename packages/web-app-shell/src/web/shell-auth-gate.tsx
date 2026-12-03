@@ -1,3 +1,4 @@
+import './shell-auth.css'
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { onAppEvent } from '@biu/biu-ui/app-events'
 import { apiFetch } from '@biu/biu-ui/api-client'

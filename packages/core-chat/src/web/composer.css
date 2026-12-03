@@ -799,3 +799,8 @@ html:not(.dark) .composer-plus {
     min-width: 0;
   }
 }
+
+html.dark .composer-model-panel,
+html.dark .composer-model-flyout {
+  color: #bcbab7;
+}

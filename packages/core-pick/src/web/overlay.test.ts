@@ -142,12 +142,16 @@ test('marquee inside inspector uses the inspector as the query root', () => {
 test('pick highlight portals to body', () => {
   assert.match(overlay, /createPortal/)
   assert.match(overlay, /createPortal\(layer, document\.body\)/)
-  const css = readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8')
+  const css =
+    readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8') +
+    readFileSync(resolve(import.meta.dirname, '../../../web-app-shell/src/web/overlay-chat.css'), 'utf8')
   assert.match(css, /box-shadow: none;\n  pointer-events: none;\n\}\n\n\.chat-overlay-panel \.chat-pane,\n\.chat-overlay-panel \.chat-composer-dock \{\n  pointer-events: auto;/)
 })
 
 test('pick mode uses a blue white-outline pointer and no hit pulse', () => {
-  const css = readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8')
+  const css =
+    readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8') +
+    readFileSync(resolve(import.meta.dirname, './pick-overlay.css'), 'utf8')
   const sandbox = readFileSync(resolve(import.meta.dirname, '../../../core-editor/src/web/sandbox/runtime.ts'), 'utf8')
   assert.match(css, /html\.pick-mode[\s\S]*cursor: url\("data:image\/svg\+xml/)
   assert.match(css, /%231a54c4/)
