@@ -1,0 +1,39 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": [
+      "ES2023",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "tsBuildInfoFile": "./node_modules/.cache/tsc/tsconfig.host.tsbuildinfo",
+    "types": [
+      "node",
+      "vitest/globals"
+    ]
+  },
+  "include": [
+    "host",
+    "packages/host-*/src/host",
+    "packages/core-*/src/host",
+    "packages/core-*/src/shared",
+    "packages/core-*/src/*.ts",
+    "packages/cap-*/src/host",
+    "packages/cap-*/src/shared",
+    "packages/type-*/src",
+    "packages/types/src",
+    "packages/web-slots/src/web/cordis-types.ts"
+  ],
+  "exclude": [
+    ".plugin-dev",
+    ".plugin",
+    "node_modules",
+    "dist",
+    "pack-host",
+    "release",
+    "web",
+    "packages/host-*/src/web/**",
+    "packages/core-*/src/web/**",
+    "packages/cap-*/src/web/**"
+  ]
+}

@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { performance } from 'node:perf_hooks'
 import type { Context } from 'cordis'
 import { HUB_CHANGE, type Method, type RouteContext, type RouteHandler, type RouteOptions, type RouteScope } from '@biu/types/http'
 import { currentPluginId, runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
@@ -15,6 +16,13 @@ import {
   mergeVaryHeader,
 } from './compress.ts'
 import { proxyShareUi, serveStatic } from './http-static.ts'
+import {
+  HostMetricsRegistry,
+  REQUEST_ID_HEADER,
+  normalizeRoutePath,
+  resolveRequestId,
+  runWithRequestContext,
+} from './observability.ts'
 
 export interface Route {
   method: Method
@@ -151,9 +159,9 @@ export function buildCorsHeaders(origin: string | undefined): Record<string, str
     ...(cors.varyOrigin ? { Vary: 'Origin' } : {}),
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers':
-      'Content-Type, Content-Encoding, Authorization, X-Biu-Workspace-Id, X-Biu-Resource-Path, X-Share-Password, If-Match, If-None-Match, Range, mcp-session-id, mcp-protocol-version, Last-Event-ID',
+      'Content-Type, Content-Encoding, Authorization, X-Biu-Workspace-Id, X-Biu-Resource-Path, X-Request-Id, X-Share-Password, If-Match, If-None-Match, Range, mcp-session-id, mcp-protocol-version, Last-Event-ID',
     'Access-Control-Expose-Headers':
-      'ETag, Content-Disposition, Last-Modified, Accept-Ranges, Content-Range, mcp-session-id, mcp-protocol-version',
+      'ETag, Content-Disposition, Last-Modified, Accept-Ranges, Content-Range, X-Request-Id, mcp-session-id, mcp-protocol-version',
     'Access-Control-Max-Age': '86400',
   }
 }
@@ -214,6 +222,12 @@ export class HttpRouter {
   private routes: Route[] = []
   private pluginAccessCache = new Map<string, { allowed: boolean; expiresAt: number }>()
   private lastPluginAccessStore: object | null = null
+
+  constructor(private metrics?: HostMetricsRegistry) {}
+
+  setMetrics(metrics: HostMetricsRegistry | undefined) {
+    this.metrics = metrics
+  }
 
   invalidatePluginAccessCache(predicate?: (meta: { accountId?: string; workspaceId?: string }) => boolean) {
     if (!predicate) {
@@ -303,50 +317,89 @@ export class HttpRouter {
     url.pathname = rewriteLegacyAgentApi(url.pathname)
     const method = (req.method ?? 'GET').toUpperCase() as Method
     const corsHeaders = buildCorsHeaders(req.headers.origin)
-
-    // CORS 预检：跨内网机器的浏览器请求，先给 OPTIONS 放行
-    if ((req.method ?? '').toUpperCase() === 'OPTIONS') {
-      if (shareOnly && !isSharePublicPath(url.pathname)) {
-        res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', ...corsHeaders })
-        res.end(JSON.stringify({ error: 'share-only listener' }))
-        return
-      }
-      res.writeHead(204, corsHeaders)
-      res.end()
-      return
-    }
-    if (shareOnly && !isSharePublicPath(url.pathname)) {
-      res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', ...corsHeaders })
-      res.end(JSON.stringify({ error: 'share-only listener — workstation stays on localhost' }))
-      return
+    const requestId = resolveRequestId(req.headers?.[REQUEST_ID_HEADER])
+    const startedAt = Date.now()
+    const startedPerf = performance.now()
+    if (!res.headersSent) {
+      res.setHeader?.(REQUEST_ID_HEADER, requestId)
     }
 
-    const match = this.match(method, url.pathname, shareOnly)
-    if (match) {
-      await this.dispatchMatchedRoute(ctx, req, res, url, method, match, corsHeaders)
-      return
+    let metricRoute = normalizeRoutePath(url.pathname)
+    const metrics = this.metrics
+    let metricsRecorded = false
+    const finalizeMetrics = () => {
+      if (metricsRecorded) return
+      metricsRecorded = true
+      if (!metrics) return
+      metrics.onRequestEnd()
+      metrics.recordHttpRequest({
+        method,
+        route: metricRoute,
+        statusCode: res.statusCode || 500,
+        durationMs: performance.now() - startedPerf,
+      })
+    }
+    if (metrics) {
+      metrics.onRequestStart()
+      res.once?.('finish', finalizeMetrics)
+      res.once?.('close', finalizeMetrics)
     }
 
-    if (method === 'GET') {
-      if (shareOnly && isShareApiPath(url.pathname)) {
+    return await runWithRequestContext({ requestId, method, path: url.pathname, startedAt }, async () => {
+      try {
+        // CORS 预检：跨内网机器的浏览器请求，先给 OPTIONS 放行
+        if ((req.method ?? '').toUpperCase() === 'OPTIONS') {
+          if (shareOnly && !isSharePublicPath(url.pathname)) {
+            res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', ...corsHeaders })
+            res.end(JSON.stringify({ error: 'share-only listener' }))
+            return
+          }
+          res.writeHead(204, corsHeaders)
+          res.end()
+          return
+        }
+        if (shareOnly && !isSharePublicPath(url.pathname)) {
+          res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', ...corsHeaders })
+          res.end(JSON.stringify({ error: 'share-only listener — workstation stays on localhost' }))
+          return
+        }
+
+        const match = this.match(method, url.pathname, shareOnly)
+        if (match) {
+          metricRoute = match.pattern
+          await this.dispatchMatchedRoute(ctx, req, res, url, method, match, corsHeaders)
+          return
+        }
+
+        if (method === 'GET') {
+          if (shareOnly && isShareApiPath(url.pathname)) {
+            res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', ...corsHeaders })
+            res.end(JSON.stringify({ error: 'not found' }))
+            return
+          }
+          // 未匹配的 /api/* 绝不能走 proxyShareUi（dev 模式下会反打回 Vite，再被 Vite 代理回 host 形成死循环直到连接池耗尽）
+          if (url.pathname.startsWith('/api/')) {
+            res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', ...corsHeaders })
+            res.end(JSON.stringify({ error: 'not found — 对应插件可能已卸载' }))
+            return
+          }
+          const proxied = await proxyShareUi(url.pathname, res)
+          if (proxied) return
+          await serveStatic(publicDir, req, url.pathname, res, shareOnly)
+          return
+        }
+
         res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', ...corsHeaders })
         res.end(JSON.stringify({ error: 'not found' }))
-        return
+      } catch (error) {
+        finalizeMetrics()
+        throw error
+      } finally {
+        if (res.writableEnded || res.destroyed) {
+          finalizeMetrics()
+        }
       }
-      // 未匹配的 /api/* 绝不能走 proxyShareUi（dev 模式下会反打回 Vite，再被 Vite 代理回 host 形成死循环直到连接池耗尽）
-      if (url.pathname.startsWith('/api/')) {
-        res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', ...corsHeaders })
-        res.end(JSON.stringify({ error: 'not found — 对应插件可能已卸载' }))
-        return
-      }
-      const proxied = await proxyShareUi(url.pathname, res)
-      if (proxied) return
-      await serveStatic(publicDir, req, url.pathname, res, shareOnly)
-      return
-    }
-
-    res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', ...corsHeaders })
-    res.end(JSON.stringify({ error: 'not found' }))
+    })
   }
 
   private async dispatchMatchedRoute(

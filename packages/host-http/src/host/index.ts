@@ -30,6 +30,39 @@ import {
   mergeVaryHeader,
   negotiateEncoding,
 } from './compress.ts'
+import {
+  DEFAULT_MAX_METRIC_ROUTES,
+  DEFAULT_RESERVOIR_SIZE,
+  HostMetricsRegistry,
+  MAX_REQUEST_ID_LENGTH,
+  OVERFLOW_ROUTE_KEY,
+  REQUEST_ID_HEADER,
+  createStructuredLogger,
+  generateRequestId,
+  getCurrentRequestId,
+  getRequestContext,
+  isLoopbackAddress,
+  isMetricsRequestLoopback,
+  normalizeRoutePath,
+  resolveLogFormat,
+  resolveLogLevel,
+  resolveRequestId,
+  runWithRequestContext,
+  sanitizeRequestId,
+  timingSafeTokenEqual,
+  type EventLoopDelaySnapshot,
+  type HostMetricsOptions,
+  type HostMetricsSnapshot,
+  type LatencyPercentiles,
+  type LogFormat,
+  type LogLevel,
+  type RequestContext,
+  type RouteMetricsSnapshot,
+  type StructuredLogEntry,
+  type StructuredLogger,
+  type StructuredLoggerOptions,
+  type WsStatsSnapshot,
+} from './observability.ts'
 
 export const HTTP_KEEP_ALIVE_TIMEOUT_MS = 65_000
 export const HTTP_HEADERS_TIMEOUT_MS = 70_000
@@ -59,20 +92,51 @@ export function applyServerTimeouts(server: Server) {
 }
 
 export {
+  DEFAULT_MAX_METRIC_ROUTES,
+  DEFAULT_RESERVOIR_SIZE,
+  HostMetricsRegistry,
+  MAX_REQUEST_ID_LENGTH,
+  OVERFLOW_ROUTE_KEY,
   PayloadTooLargeError,
+  REQUEST_ID_HEADER,
   buildCorsHeaders,
+  createStructuredLogger,
   deliverTenantEvent,
   encodeHttpPayload,
   encodeHttpPayloadAsync,
+  generateRequestId,
+  getCurrentRequestId,
+  getRequestContext,
   isDroppableStreamEvent,
+  isLoopbackAddress,
+  isMetricsRequestLoopback,
   matchesIfNoneMatch,
   maxBodyBytesForPath,
   mergeVaryHeader,
   negotiateEncoding,
+  normalizeRoutePath,
   paintDocumentTheme,
   readBody,
+  resolveLogFormat,
+  resolveLogLevel,
+  resolveRequestId,
   rewriteLegacyAgentApi,
+  runWithRequestContext,
+  sanitizeRequestId,
   sendNotModified,
+  timingSafeTokenEqual,
+  type EventLoopDelaySnapshot,
+  type HostMetricsOptions,
+  type HostMetricsSnapshot,
+  type LatencyPercentiles,
+  type LogFormat,
+  type LogLevel,
+  type RequestContext,
+  type RouteMetricsSnapshot,
+  type StructuredLogEntry,
+  type StructuredLogger,
+  type StructuredLoggerOptions,
+  type WsStatsSnapshot,
 }
 
 export type HttpListenConfig = {
@@ -115,7 +179,8 @@ function resolveListenConfig(config?: HttpListenConfig) {
 }
 
 export class HttpService extends Service {
-  private router = new HttpRouter()
+  private router: HttpRouter
+  private metrics: HostMetricsRegistry
   private wsHub: HttpWsHub
   private server: Server | null = null
   private draining = false
@@ -140,6 +205,33 @@ export class HttpService extends Service {
     return this.draining
   }
 
+  /** Live WebSocket connection counts across the default hub and plugin-registered custom paths. */
+  getWsStats(): WsStatsSnapshot {
+    const hub = this.wsHub as unknown as {
+      sockets?: Set<unknown>
+      customSockets?: Set<unknown>
+      socketsByWorkspace?: Map<string, Set<unknown>>
+      socketsByAccount?: Map<string, Set<unknown>>
+    }
+    const hubConnections = hub.sockets instanceof Set ? hub.sockets.size : 0
+    const customConnections = hub.customSockets instanceof Set ? hub.customSockets.size : 0
+    return {
+      activeConnections: hubConnections + customConnections,
+      customConnections,
+      workspaces: hub.socketsByWorkspace instanceof Map ? hub.socketsByWorkspace.size : 0,
+      accounts: hub.socketsByAccount instanceof Map ? hub.socketsByAccount.size : 0,
+    }
+  }
+
+  /** Current host observability metrics snapshot (HTTP latencies/counts, event-loop lag, WS gauges). */
+  getMetricsSnapshot(): HostMetricsSnapshot {
+    return this.metrics.snapshot()
+  }
+
+  getMetricsRegistry(): HostMetricsRegistry {
+    return this.metrics
+  }
+
   constructor(
     ctx: Context,
     public config: {
@@ -152,6 +244,10 @@ export class HttpService extends Service {
     },
   ) {
     super(ctx, 'http')
+    this.metrics = new HostMetricsRegistry({
+      getWsStats: () => this.getWsStats(),
+    })
+    this.router = new HttpRouter(this.metrics)
     this.wsHub = new HttpWsHub(
       ctx,
       (type, payload, workspaceId, accountId) => this.broadcast(type, payload, workspaceId, accountId),
@@ -161,12 +257,67 @@ export class HttpService extends Service {
     this.startServer(ctx, config)
   }
 
+  private canAccessMetrics(req: IncomingMessage, query: URLSearchParams): boolean {
+    if (isMetricsRequestLoopback(req)) return true
+    const { bearerToken, token } = extractRequestTokens(req)
+    const configuredMetricsToken = String(process.env.BIU_METRICS_TOKEN ?? '').trim()
+    if (configuredMetricsToken) {
+      const candidate = bearerToken || String(query.get('token') ?? '').trim()
+      if (timingSafeTokenEqual(candidate, configuredMetricsToken)) return true
+    }
+    if (token) {
+      try {
+        const accountId = getAccountPort(this.ctx)?.store?.accountByToken?.(token)?.id
+        if (accountId) return true
+      } catch {
+        // Ignore store lookup failures and fall through to deny.
+      }
+    }
+    return false
+  }
+
   private registerBuiltinRoutes() {
     this.route(
       'GET',
       '/healthz',
       (route) => {
         route.send(200, { ok: true, draining: this.draining })
+      },
+      { scope: 'public' },
+    )
+    this.route(
+      'GET',
+      '/healthz/metrics',
+      (route) => {
+        if (!this.canAccessMetrics(route.req, route.query)) {
+          route.send(403, { error: 'metrics endpoint requires loopback or authentication' })
+          return
+        }
+        const formatParam = String(route.query.get('format') ?? '')
+          .trim()
+          .toLowerCase()
+        const accept = String(route.req.headers.accept ?? '').toLowerCase()
+        const wantPrometheus =
+          formatParam === 'prometheus' ||
+          formatParam === 'prom' ||
+          (formatParam !== 'json' && (accept.includes('text/plain') || accept.includes('application/openmetrics-text')))
+
+        if (wantPrometheus) {
+          const text = this.metrics.formatPrometheus()
+          const buf = Buffer.from(text, 'utf8')
+          const corsHeaders = buildCorsHeaders(route.req.headers.origin)
+          route.res.writeHead(200, {
+            'content-type': 'text/plain; version=0.0.4; charset=utf-8',
+            'cache-control': 'no-store',
+            'content-length': String(buf.length),
+            ...corsHeaders,
+          })
+          route.res.end(buf)
+          return
+        }
+
+        route.res.setHeader('cache-control', 'no-store')
+        route.send(200, this.metrics.snapshot())
       },
       { scope: 'public' },
     )
@@ -296,6 +447,7 @@ export class HttpService extends Service {
         new Promise<void>((resolve) => {
           this.ready = false
           this.draining = true
+          this.metrics.dispose()
           detachWs()
           this.server = null
           server.closeAllConnections?.()

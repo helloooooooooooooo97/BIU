@@ -1,0 +1,36 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.cache/tsc/tsconfig.web.tsbuildinfo",
+    "types": [
+      "node",
+      "vite/client",
+      "vitest/globals"
+    ]
+  },
+  "include": [
+    "web",
+    "packages/web-*/src",
+    "packages/biu-ui/src",
+    "packages/reui/src",
+    "packages/public-*/src",
+    "packages/host-*/src/web",
+    "packages/core-*/src/web",
+    "packages/core-*/src/shared",
+    "packages/core-*/src/*.ts",
+    "packages/cap-*/src/web",
+    "packages/cap-*/src/shared",
+    "packages/type-*/src",
+    "packages/types/src"
+  ],
+  "exclude": [
+    ".plugin-dev",
+    ".plugin",
+    "node_modules",
+    "dist",
+    "pack-host",
+    "release",
+    "host",
+    "packages/**/src/host/**"
+  ]
+}
