@@ -8,9 +8,71 @@ import {
   type HostProfile,
 } from '@biu/host-plugin-loader'
 import { adoptPackedUserData, isOnlineRuntime, loadBiuEnv } from '@biu/host-plugin-loader/data-dir'
+import { getObservabilityPort, type RequestTraceContext } from '@biu/host-plugin-loader/ports'
 import { lanIPv4, printReadyBanner } from './banner.ts'
 import { loadAndRegisterHostPlugins } from './boot-plugins.ts'
 import './types.ts'
+
+export interface HostLogMessage {
+  ts: number
+  type: string
+  name: string
+  args: unknown[]
+}
+
+export interface HostLogFormatOptions {
+  format?: 'text' | 'json'
+  trace?: Pick<RequestTraceContext, 'traceId' | 'workspaceId'> | null
+}
+
+function serializeLogArg(item: unknown): string {
+  if (typeof item === 'string') return item
+  if (item instanceof Error) return item.stack || item.message
+  try {
+    return JSON.stringify(item)
+  } catch {
+    return String(item)
+  }
+}
+
+export function resolveHostLogFormat(raw: string | undefined = process.env.BIU_LOG_FORMAT): 'text' | 'json' {
+  return String(raw ?? '').trim().toLowerCase() === 'json' ? 'json' : 'text'
+}
+
+export function formatHostLogLine(message: HostLogMessage, opts: HostLogFormatOptions = {}): string {
+  const format = opts.format ?? resolveHostLogFormat()
+  const iso = new Date(message.ts).toISOString()
+  const text = message.args.map(serializeLogArg).join(' ')
+  const traceId = opts.trace?.traceId?.trim() || ''
+  const workspaceId = opts.trace?.workspaceId?.trim() || ''
+
+  if (format === 'json') {
+    return JSON.stringify({
+      ts: iso,
+      level: message.type,
+      name: message.name,
+      traceId: traceId || undefined,
+      workspaceId: workspaceId || undefined,
+      message: text,
+    })
+  }
+
+  const time = iso.slice(11, 23)
+  const suffixParts: string[] = []
+  if (traceId) suffixParts.push(`[trace=${traceId}]`)
+  if (workspaceId) suffixParts.push(`ws=${workspaceId}`)
+  const suffix = suffixParts.length > 0 ? ` ${suffixParts.join(' ')}` : ''
+  return `${time} ${message.type.padEnd(5)} ${message.name} ${text}${suffix}`
+}
+
+export function attachHostLoggerExporter(ctx: Context, sink: (line: string) => void = console.log) {
+  return ctx.logger.exporter({
+    export(message) {
+      const trace = getObservabilityPort(ctx)?.currentTrace()
+      sink(formatHostLogLine(message, { trace }))
+    },
+  })
+}
 
 /**
  * Electron packed user-data adoption is desktop-only.
@@ -39,13 +101,7 @@ function startHost() {
   }
 
   const ctx = new Context()
-  ctx.logger.exporter({
-    export(message) {
-      const time = new Date(message.ts).toISOString().slice(11, 23)
-      const args = message.args.map((item) => (typeof item === 'string' ? item : JSON.stringify(item))).join(' ')
-      console.log(`${time} ${message.type.padEnd(5)} ${message.name} ${args}`)
-    },
-  })
+  attachHostLoggerExporter(ctx)
 
   let shuttingDown = false
   async function gracefulShutdown(signal: string) {

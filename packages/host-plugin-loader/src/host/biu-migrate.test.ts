@@ -44,7 +44,7 @@ test('empty database fast path matches upgraded v1 fixture', () => {
 test('BIU_MIGRATIONS versions are unique and increasing', () => {
   assertBiuMigrationLog()
   assert.equal(BIU_MIGRATIONS.at(-1)?.version, LATEST_BIU_SCHEMA)
-  assert.equal(BIU_MIGRATIONS.at(-1)?.name, 'concurrency_perf_indexes_v2')
+  assert.equal(BIU_MIGRATIONS.at(-1)?.name, 'notices_and_content_turns_sqlite')
   assert.throws(() => assertBiuMigrationLog([{ version: 2 }, { version: 2 }]), /重复/)
   assert.throws(() => assertBiuMigrationLog([{ version: 3 }, { version: 1 }]), /单调递增/)
 })
@@ -548,6 +548,63 @@ test('v73 concurrency_perf_indexes_v2 adds attachments, access_requests, resourc
     )
     for (const idx of expected) {
       assert.equal(indexes.has(idx), true, `missing v73 index: ${idx}`)
+    }
+    db.close()
+  }
+})
+
+test('v74 notices_and_content_turns_sqlite creates tables and indexes idempotently on fresh and upgraded DBs', () => {
+  const fresh = openSqlite(':memory:')
+  migrateBiu(fresh)
+  const staged = openSqlite(':memory:')
+  staged.exec(CREATE_CORE_SQL)
+  setSchemaVersion(staged, 1)
+  migrateBiu(staged, {}, 73)
+  assert.equal(tableNames(staged).includes('notices'), false)
+  assert.equal(tableNames(staged).includes('content_turns'), false)
+  migrateBiu(staged)
+  // Running migrateBiu again at v74 is an idempotent no-op
+  migrateBiu(staged)
+
+  const expectedNoticeCols = [
+    'id',
+    'account_id',
+    'workspace_id',
+    'source_key',
+    'read',
+    'created_at',
+    'updated_at',
+    'payload_json',
+  ].sort()
+  const expectedTurnCols = [
+    'id',
+    'session_id',
+    'workspace_id',
+    'target_path',
+    'created_at',
+    'payload_json',
+  ].sort()
+  const expectedIndexes = [
+    'idx_notices_account_created',
+    'idx_notices_source',
+    'idx_notices_workspace',
+    'idx_content_turns_session',
+    'idx_content_turns_path',
+  ]
+
+  for (const db of [fresh, staged]) {
+    assert.equal(getSchemaVersion(db), LATEST_BIU_SCHEMA)
+    assert.equal(tableNames(db).includes('notices'), true)
+    assert.equal(tableNames(db).includes('content_turns'), true)
+    assert.deepEqual(tableColumnNames(db, 'notices').sort(), expectedNoticeCols)
+    assert.deepEqual(tableColumnNames(db, 'content_turns').sort(), expectedTurnCols)
+    const indexes = new Set(
+      (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'index'`).all() as Array<{ name: string }>).map(
+        (row) => row.name,
+      ),
+    )
+    for (const idx of expectedIndexes) {
+      assert.equal(indexes.has(idx), true, `missing v74 index: ${idx}`)
     }
     db.close()
   }

@@ -344,3 +344,165 @@ test('bwrap tmpfs --size honors BIU_SANDBOX_TMPFS_SIZE and human units, and stat
     else process.env.BIU_SANDBOX_TMPFS_SIZE = prevSize
   }
 })
+
+test('sandbox resource limits parse env overrides, support BIU_SANDBOX_LIMITS=0, and wrap bwrap/seatbelt argv', () => {
+  const prevLimits = process.env.BIU_SANDBOX_LIMITS
+  const prevMem = process.env.BIU_SANDBOX_MAX_MEM_MB
+  const prevProcs = process.env.BIU_SANDBOX_MAX_PROCS
+  const prevNofile = process.env.BIU_SANDBOX_MAX_NOFILE
+  const prevCpu = process.env.BIU_SANDBOX_MAX_CPU_SEC
+  try {
+    delete process.env.BIU_SANDBOX_LIMITS
+    delete process.env.BIU_SANDBOX_MAX_MEM_MB
+    delete process.env.BIU_SANDBOX_MAX_PROCS
+    delete process.env.BIU_SANDBOX_MAX_NOFILE
+    delete process.env.BIU_SANDBOX_MAX_CPU_SEC
+
+    // Safe defaults
+    assert.deepEqual(sandbox.resolveSandboxResourceLimits(), sandbox.DEFAULT_SANDBOX_LIMITS)
+
+    // Linux bwrap with prlimit available
+    const bwrapWithPrlimit = sandbox.buildBwrapArgv(
+      {
+        root: '/srv/biu/ws',
+        cwd: '/srv/biu/ws',
+        argv: ['/bin/sh', '-lc', 'echo ok'],
+      },
+      () => false,
+      '/usr/bin/prlimit',
+    )
+    const sepIdx = bwrapWithPrlimit.indexOf('--')
+    assert.deepEqual(bwrapWithPrlimit.slice(sepIdx), [
+      '--',
+      '/usr/bin/prlimit',
+      `--as=${1024 * 1024 * 1024}`,
+      '--nproc=128',
+      '--nofile=256',
+      '--cpu=300',
+      '--',
+      '/bin/sh',
+      '-lc',
+      'echo ok',
+    ])
+
+    // Linux bwrap fallback to POSIX /bin/sh ulimit wrapper when prlimit is absent
+    const bwrapFallback = sandbox.buildBwrapArgv(
+      {
+        root: '/srv/biu/ws',
+        cwd: '/srv/biu/ws',
+        argv: ['/bin/sh', '-lc', 'echo ok'],
+      },
+      () => false,
+      null,
+    )
+    const fallbackSep = bwrapFallback.indexOf('--')
+    assert.equal(bwrapFallback[fallbackSep + 1], '/bin/sh')
+    assert.equal(bwrapFallback[fallbackSep + 2], '-c')
+    assert.match(bwrapFallback[fallbackSep + 3]!, /ulimit -v 1048576/)
+    assert.match(bwrapFallback[fallbackSep + 3]!, /ulimit -u 128/)
+    assert.match(bwrapFallback[fallbackSep + 3]!, /ulimit -n 256/)
+    assert.match(bwrapFallback[fallbackSep + 3]!, /ulimit -t 300/)
+    assert.match(bwrapFallback[fallbackSep + 3]!, /exec "\$@"/)
+    assert.deepEqual(bwrapFallback.slice(-4), ['--', '/bin/sh', '-lc', 'echo ok'])
+
+    // Env var overrides propagate to both prlimit and macOS seatbelt argv
+    process.env.BIU_SANDBOX_MAX_MEM_MB = '512'
+    process.env.BIU_SANDBOX_MAX_PROCS = '64'
+    process.env.BIU_SANDBOX_MAX_NOFILE = '128'
+    process.env.BIU_SANDBOX_MAX_CPU_SEC = '45'
+    assert.deepEqual(sandbox.resolveSandboxResourceLimits(), {
+      enabled: true,
+      maxMemMb: 512,
+      maxProcs: 64,
+      maxNofile: 128,
+      maxCpuSec: 45,
+    })
+
+    const customPrlimit = sandbox.buildBwrapArgv(
+      {
+        root: '/srv/biu/ws',
+        cwd: '/srv/biu/ws',
+        argv: ['node', '-v'],
+      },
+      () => false,
+      '/usr/bin/prlimit',
+    )
+    assert.ok(customPrlimit.includes(`--as=${512 * 1024 * 1024}`))
+    assert.ok(customPrlimit.includes('--nproc=64'))
+    assert.ok(customPrlimit.includes('--nofile=128'))
+    assert.ok(customPrlimit.includes('--cpu=45'))
+
+    // macOS seatbelt uses POSIX ulimit guards for macOS-supported limits (avoiding unsupported -v/-u)
+    const seatbeltArgv = sandbox.buildSeatbeltArgv({
+      root: '/srv/biu/ws',
+      cwd: '/srv/biu/ws',
+      argv: ['/bin/sh', '-lc', 'echo hi'],
+      dataRoot: '/srv/biu',
+    })
+    assert.equal(seatbeltArgv[0], '-p')
+    assert.equal(seatbeltArgv[2], '--')
+    assert.equal(seatbeltArgv[3], '/bin/sh')
+    assert.equal(seatbeltArgv[4], '-c')
+    assert.match(seatbeltArgv[5]!, /ulimit -n 128/)
+    assert.match(seatbeltArgv[5]!, /ulimit -t 45/)
+    assert.doesNotMatch(seatbeltArgv[5]!, /ulimit -v/)
+    assert.doesNotMatch(seatbeltArgv[5]!, /ulimit -u/)
+    assert.match(seatbeltArgv[5]!, /exec "\$@"/)
+    assert.deepEqual(seatbeltArgv.slice(-4), ['--', '/bin/sh', '-lc', 'echo hi'])
+
+    // BIU_SANDBOX_LIMITS=0 escape hatch disables wrapping cleanly
+    process.env.BIU_SANDBOX_LIMITS = '0'
+    const unwrappedBwrap = sandbox.buildBwrapArgv(
+      {
+        root: '/srv/biu/ws',
+        cwd: '/srv/biu/ws',
+        argv: ['echo', 'raw'],
+      },
+      () => false,
+      '/usr/bin/prlimit',
+    )
+    assert.deepEqual(unwrappedBwrap.slice(-3), ['--', 'echo', 'raw'])
+    assert.equal(unwrappedBwrap.includes('/usr/bin/prlimit'), false)
+
+    const unwrappedSeatbelt = sandbox.buildSeatbeltArgv({
+      root: '/srv/biu/ws',
+      cwd: '/srv/biu/ws',
+      argv: ['echo', 'raw'],
+      dataRoot: '/srv/biu',
+    })
+    assert.deepEqual(unwrappedSeatbelt.slice(2), ['--', 'echo', 'raw'])
+  } finally {
+    if (prevLimits === undefined) delete process.env.BIU_SANDBOX_LIMITS
+    else process.env.BIU_SANDBOX_LIMITS = prevLimits
+    if (prevMem === undefined) delete process.env.BIU_SANDBOX_MAX_MEM_MB
+    else process.env.BIU_SANDBOX_MAX_MEM_MB = prevMem
+    if (prevProcs === undefined) delete process.env.BIU_SANDBOX_MAX_PROCS
+    else process.env.BIU_SANDBOX_MAX_PROCS = prevProcs
+    if (prevNofile === undefined) delete process.env.BIU_SANDBOX_MAX_NOFILE
+    else process.env.BIU_SANDBOX_MAX_NOFILE = prevNofile
+    if (prevCpu === undefined) delete process.env.BIU_SANDBOX_MAX_CPU_SEC
+    else process.env.BIU_SANDBOX_MAX_CPU_SEC = prevCpu
+  }
+})
+
+test('ulimit wrapper preserves exact stdout, stderr, and non-zero exit codes', async () => {
+  const ctx = new Context()
+  const root = mkdtempSync(join(tmpdir(), 'biu-ulimit-exec-'))
+  try {
+    await ctx.plugin(tools)
+    await ctx.plugin(fs, { root })
+    await ctx.plugin(sandbox, { driver: 'env-only' })
+    await ctx.plugin(subprocess)
+
+    const bounded = sandbox.wrapArgvWithResourceLimits(
+      ['/bin/sh', '-c', 'echo out-msg; echo err-msg >&2; exit 7'],
+      { platform: 'darwin' },
+    )
+    const res = await ctx.subprocess.run({ argv: bounded, cwd: root })
+    assert.equal(res.code, 7)
+    assert.equal(res.stdout.trim(), 'out-msg')
+    assert.equal(res.stderr.trim(), 'err-msg')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

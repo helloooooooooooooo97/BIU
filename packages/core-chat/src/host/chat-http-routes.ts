@@ -1,7 +1,7 @@
 import type { Context } from 'cordis'
 import { CLOUD_VIRTUAL_ROOT, createCloudFolder, listCloudFolders } from '@biu/host-plugin-loader/cloud-folders'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
-import { getAccountPort, getBlobPort } from '@biu/host-plugin-loader/ports'
+import { getAccountPort, getAgentDispatchPort, getBlobPort } from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import { estimateTokens, liftToolImages } from '@biu/host-sessions'
 import { persistDroppedFile, persistPastedImages, readArtifactFile, withPastedImagePicks } from '@biu/host-sessions/artifacts'
@@ -640,9 +640,6 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
     if (!(await requireManageableSession(route.params.id, route))) {
       return
     }
-    const agent = await ctx.agents.create(route.params.id)
-    // re-sync in-memory LLM without rewriting disk
-    await chat.patch({}, { persist: false })
     const extraTools = Array.isArray(payload.extraTools)
       ? [...new Set(payload.extraTools.map((name) => String(name).trim()).filter(Boolean))]
       : []
@@ -665,6 +662,43 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
         return route.send(400, { error: '粘贴的图片未能保存到本地，请重试' })
       }
     }
+    const dispatch = getAgentDispatchPort(ctx)
+    if (dispatch?.isDistributed === true) {
+      const accountId = currentAccountId().trim() || undefined
+      const workspaceId =
+        currentRequestWorkspaceId().trim() ||
+        getAccountPort(ctx)?.store?.activeWorkspaceId?.()?.trim() ||
+        undefined
+      try {
+        const turn = await dispatch.dispatchSessionTurn({
+          sessionId: route.params.id,
+          prompt: text,
+          ...(workspaceId ? { workspaceId } : {}),
+          ...(accountId ? { accountId } : {}),
+        })
+        const sessionId = turn.sessionId || route.params.id
+        if (payload.kind === 'inject') {
+          return route.send(200, {
+            sessionId,
+            queued: true,
+            inbox: ctx.agents?.listInbox?.(sessionId) ?? [],
+          })
+        }
+        return route.send(200, {
+          sessionId,
+          text: turn.text ?? '',
+          ...(turn.steps !== undefined ? { steps: turn.steps } : {}),
+          busy: false,
+          queued: payload.wait !== true,
+          inbox: ctx.agents?.listInbox?.(sessionId) ?? [],
+        })
+      } catch (error) {
+        return route.send(500, { error: String(error) })
+      }
+    }
+    const agent = await ctx.agents.create(route.params.id)
+    // re-sync in-memory LLM without rewriting disk
+    await chat.patch({}, { persist: false })
     const liveContext = sanitizeLiveUiContext(payload.liveContext)
     const sendOpts = {
       ...(extraTools.length ? { extraTools } : {}),
@@ -748,6 +782,12 @@ export function registerChatHttpRoutes(ctx: Context, chat: ChatService) {
   ctx.http.route('POST', '/api/agents/:id/cancel', async (route) => {
     const id = route.params.id
     if (!(await requireWritableSession(id, route))) return
+    const dispatch = getAgentDispatchPort(ctx)
+    if (dispatch?.isDistributed === true) {
+      const cancelled = await dispatch.cancelSessionTurn?.(id)
+      route.send(200, { ok: true, ...(typeof cancelled === 'boolean' ? { cancelled } : {}) })
+      return
+    }
     const agent = await ctx.agents.create(id)
     agent.cancel()
     route.send(200, { ok: true })

@@ -232,3 +232,160 @@ test('NoticesStore indexes by accountId/sourceKey for 200 concurrent accounts an
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('NoticesStore SQLite backing auto-imports legacy notices.json once and persists all mutations', async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { runWithAccount, runWithRequestWorkspace } = await import('@biu/host-plugin-loader/data-dir')
+  const dir = mkdtempSync(join(tmpdir(), 'biu-notices-sql-'))
+  const sqliteFile = join(dir, 'biu.sqlite')
+  const legacyFile = join(dir, 'notices.json')
+  try {
+    const attachmentContent = [{ name: 'orphan.png', href: '/api/db/file/orphan.png', image: true }]
+    writeFileSync(
+      legacyFile,
+      JSON.stringify([
+        {
+          id: 'legacy-1',
+          title: '历史审批通知',
+          body: '请审批',
+          kind: 'approval',
+          read: false,
+          href: '/database/pages/record/p1',
+          sourceKey: 'access-request:legacy-1',
+          accountId: 'ada',
+          workspaceId: 'ws-1',
+          content: { type: 'access-request', requestId: 'legacy-1', status: 'pending' },
+          createdAt: 1000,
+          updatedAt: 1500,
+        },
+        {
+          id: 'legacy-2',
+          title: '有 1 个附件没人用了',
+          body: '清理建议',
+          kind: 'system',
+          read: true,
+          href: '',
+          sourceKey: 'asset-gc:candidates',
+          accountId: 'ada',
+          workspaceId: 'ws-1',
+          content: attachmentContent,
+          createdAt: 900,
+          updatedAt: 950,
+        },
+        {
+          id: 'legacy-bob',
+          title: 'Bob 任务完成',
+          body: '',
+          kind: 'task',
+          read: false,
+          href: '/tasks/t1',
+          sourceKey: 'task:t1',
+          accountId: 'bob',
+          workspaceId: 'ws-1',
+          createdAt: 1200,
+          updatedAt: 1200,
+        },
+      ]),
+      'utf8',
+    )
+
+    const store = new NoticesStore().open(sqliteFile)
+    const adaInitial = runWithAccount('ada', () => runWithRequestWorkspace('ws-1', () => store.list()))
+    assert.equal(adaInitial.length, 2)
+    assert.equal(adaInitial[0]?.id, 'legacy-1')
+    assert.equal(adaInitial[0]?.read, false)
+    assert.equal(adaInitial[0]?.createdAt, 1000)
+    assert.equal(adaInitial[0]?.updatedAt, 1500)
+    assert.deepEqual(adaInitial[1]?.content, attachmentContent)
+    assert.equal(adaInitial[1]?.read, true)
+
+    // dedupeRead respects imported read notice
+    const suppressed = runWithAccount('ada', () =>
+      runWithRequestWorkspace('ws-1', () =>
+        store.push({
+          kind: 'system',
+          title: '有 1 个附件没人用了',
+          body: '清理建议',
+          sourceKey: 'asset-gc:candidates',
+          content: attachmentContent,
+          dedupeRead: true,
+        }),
+      ),
+    )
+    assert.equal(suppressed, null)
+
+    // updateBySource updates approver payload & persists across reopen
+    const touched = store.updateBySource('access-request:legacy-1', 'ws-1', (prev) => ({
+      read: true,
+      content: { ...(prev.content as Record<string, unknown>), status: 'approved' },
+    }))
+    assert.equal(touched.length, 1)
+
+    // Bob's notice is isolated and markSourceRead works
+    assert.equal(runWithAccount('bob', () => runWithRequestWorkspace('ws-1', () => store.markSourceRead('task:t1'))), 1)
+
+    store.dispose()
+
+    // Reopen SQLite and verify persistence
+    const reopened = new NoticesStore().open(sqliteFile)
+    const adaAfter = runWithAccount('ada', () => runWithRequestWorkspace('ws-1', () => reopened.list()))
+    assert.equal(adaAfter.length, 2)
+    const approved = adaAfter.find((row) => row.id === 'legacy-1')
+    assert.equal(approved?.read, true)
+    assert.equal((approved?.content as { status?: string })?.status, 'approved')
+
+    // Clear all notices for ada and bob, then reopen — legacy JSON must NOT re-import
+    assert.equal(runWithAccount('ada', () => runWithRequestWorkspace('ws-1', () => reopened.clear())), 2)
+    assert.equal(runWithAccount('bob', () => runWithRequestWorkspace('ws-1', () => reopened.clear())), 1)
+    reopened.dispose()
+
+    const reopenedAfterClear = new NoticesStore().open(sqliteFile)
+    assert.equal(runWithAccount('ada', () => runWithRequestWorkspace('ws-1', () => reopenedAfterClear.list().length)), 0)
+    assert.equal(runWithAccount('bob', () => runWithRequestWorkspace('ws-1', () => reopenedAfterClear.list().length)), 0)
+    reopenedAfterClear.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('NoticesStore SQLite mode enforces per-account SQL cap (dropping oldest read first) and supports injected DatabaseSync', async () => {
+  const { openAndMigrateBiu, runWithAccount, runWithRequestWorkspace } = await import('@biu/host-plugin-loader/data-dir')
+  const { MAX_NOTICES_PER_ACCOUNT } = await import('./notices-store.ts')
+  const db = openAndMigrateBiu(':memory:', { foreignKeys: false })
+  const store = new NoticesStore().open(db)
+
+  // Push MAX_NOTICES_PER_ACCOUNT + 10 notices for acct-a (mark the first 20 read)
+  runWithAccount('acct-a', () =>
+    runWithRequestWorkspace('ws-1', () => {
+      for (let i = 0; i < MAX_NOTICES_PER_ACCOUNT + 10; i += 1) {
+        const row = store.push({
+          kind: 'task',
+          title: `Notice ${i}`,
+          sourceKey: `task:${i}`,
+        })!
+        if (i < 20) store.update(row.id, { read: true })
+      }
+      const listed = store.list()
+      assert.equal(listed.length, MAX_NOTICES_PER_ACCOUNT)
+      // All unread notices (MAX_NOTICES_PER_ACCOUNT - 10 = 70 of them) survive; oldest read ones were evicted first
+      const unreadCount = listed.filter((r) => !r.read).length
+      assert.equal(unreadCount, MAX_NOTICES_PER_ACCOUNT - 10)
+    }),
+  )
+
+  // Another account in the same SQLite DB is unaffected
+  runWithAccount('acct-b', () =>
+    runWithRequestWorkspace('ws-1', () => {
+      store.push({ kind: 'task', title: 'Bob Notice', sourceKey: 'bob:1' })
+      assert.equal(store.list().length, 1)
+    }),
+  )
+
+  // Disposing a store backed by an injected DatabaseSync must not close the caller's DB
+  store.dispose()
+  const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM notices').get() as { cnt: number }
+  assert.equal(countRow.cnt, MAX_NOTICES_PER_ACCOUNT + 1)
+  db.close()
+})

@@ -1,8 +1,13 @@
+import { existsSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { Service, type Context } from 'cordis'
+import { dataHome, dataPath } from '@biu/host-plugin-loader/data-dir'
 import { getSessionsPort } from '@biu/host-plugin-loader/ports'
 import { currentSessionId } from '@biu/host-sessions/scope'
-import type { ContentEditSummary } from './content-turn-store.ts'
+import type { ContentEditSummary, ContentTurnStoreOpenOptions } from './content-turn-store.ts'
 import { ContentTurnStore } from './content-turn-store.ts'
+
+type DatabaseSync = import('node:sqlite').DatabaseSync
 
 function sameText(left: string, right: string) {
   return left.replace(/\r\n/g, '\n') === right.replace(/\r\n/g, '\n')
@@ -19,8 +24,26 @@ export class ContentTurnService extends Service {
     }, 'contentTurns.store-dispose')
   }
 
-  open(path: string) {
-    this.store.open(path)
+  open(target?: string | DatabaseSync, options?: ContentTurnStoreOpenOptions) {
+    if (typeof target === 'string' && target !== ':memory:' && target.toLowerCase().endsWith('.json')) {
+      const siblingSqlite = join(dirname(target), 'biu.sqlite')
+      let shouldUseSqlite = existsSync(siblingSqlite)
+      if (!shouldUseSqlite) {
+        try {
+          shouldUseSqlite = resolve(target) === resolve(dataPath(dataHome(), 'content-turns.json'))
+        } catch {
+          shouldUseSqlite = false
+        }
+      }
+      if (shouldUseSqlite) {
+        this.store.open(siblingSqlite, {
+          ...options,
+          legacyJsonPath: options?.legacyJsonPath ?? target,
+        })
+        return this
+      }
+    }
+    this.store.open(target, options)
     return this
   }
 

@@ -1,0 +1,19 @@
+{
+  "name": "@biu/host-drivers-cloud",
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency cloud infrastructure drivers (S3/OSS Blob, Redis Realtime Bus, Redis Distributed Agent Dispatch)",
+  "exports": {
+    ".": "./src/host/index.ts",
+    "./s3": "./src/host/s3-blob.ts",
+    "./redis": "./src/host/redis-realtime.ts",
+    "./agent-dispatch": "./src/host/redis-agent-dispatch.ts"
+  },
+  "dependencies": {
+    "@biu/biu-ui": "0.1.0",
+    "@biu/host-plugin-loader": "0.1.0",
+    "cordis": "4.0.0-rc.8"
+  }
+}

@@ -17,14 +17,19 @@ import { wrapStorePlugin } from './store-context.ts'
 export { HUB_CHANGE }
 export {
   STORE_ALLOWED_SERVICES,
+  STORE_BLOCKED_BROADCAST_TYPES,
   STORE_BLOCKED_SERVICES,
+  STORE_BROADCAST_MAX_PER_WINDOW,
+  STORE_BROADCAST_WINDOW_MS,
   STORE_RESERVED_ROUTE_PREFIXES,
   STORE_RESERVED_WS_EXACT,
   StoreCapabilityError,
+  assertStoreBroadcastAllowed,
   assertStoreRouteAllowed,
   assertStoreServicesAllowed,
   assertStoreWsAllowed,
   createRestrictedStoreContext,
+  createStorePluginContext,
   wrapStorePlugin,
 } from './store-context.ts'
 
@@ -46,6 +51,8 @@ function broadcastPluginsChanged(ctx: Context) {
 interface ForkRecord {
   entry: CatalogEntry
   fiber?: Fiber
+  failed?: boolean
+  error?: string
 }
 
 export class HubService extends Service {
@@ -178,15 +185,16 @@ export class HubService extends Service {
   snapshot() {
     const plugins = [
       ...this.kernelRows(),
-      ...[...this.forks.values()].map(({ entry, fiber }) => ({
+      ...[...this.forks.values()].map(({ entry, fiber, failed, error }) => ({
         id: entry.id,
         name: entry.name,
         layer: entry.layer,
         blurb: entry.blurb,
         inject: entry.inject ?? [],
         togglable: entry.togglable,
-        enabled: Boolean(fiber && fiber.uid !== null),
-        state: fiber ? STATE[fiber.state] ?? String(fiber.state) : 'off',
+        enabled: Boolean(fiber && fiber.uid !== null && !failed),
+        state: failed ? 'failed' : fiber ? STATE[fiber.state] ?? String(fiber.state) : 'off',
+        ...(error ? { error } : {}),
         ...(entry.web ? { web: entry.web } : {}),
         ...(entry.packageName ? { packageName: entry.packageName } : {}),
       })),
@@ -300,10 +308,11 @@ export class HubService extends Service {
       togglable: boolean
       enabled: boolean
       state: string
+      error?: string
       web?: string
       packageName?: string
     }> = [...this.kernelRows()]
-    for (const { entry, fiber } of this.forks.values()) {
+    for (const { entry, fiber, failed, error } of this.forks.values()) {
       const storePkg = isStorePackage(entry.packageName)
       if (storePkg && !access.allowed.has(entry.id)) continue
       let web = entry.web
@@ -322,8 +331,9 @@ export class HubService extends Service {
         blurb: entry.blurb,
         inject: entry.inject ?? [],
         togglable: entry.togglable,
-        enabled: Boolean(fiber && fiber.uid !== null),
-        state: fiber ? STATE[fiber.state] ?? String(fiber.state) : 'off',
+        enabled: Boolean(fiber && fiber.uid !== null && !failed),
+        state: failed ? 'failed' : fiber ? STATE[fiber.state] ?? String(fiber.state) : 'off',
+        ...(error ? { error } : {}),
         ...(web ? { web } : {}),
         ...(entry.packageName ? { packageName: entry.packageName } : {}),
       })
@@ -384,9 +394,25 @@ export class HubService extends Service {
     return this.snapshot()
   }
 
+  /** 运行时隔离插件异常崩溃后标记失败状态、回收 Fiber 与路由/工具，不拖垮主进程。 */
+  async markPluginFailed(id: string, reason: string) {
+    const record = this.forks.get(id)
+    if (!record) return
+    const fiber = record.fiber
+    record.fiber = undefined
+    record.failed = true
+    record.error = reason
+    if (fiber) {
+      await fiber.dispose().catch(() => undefined)
+    }
+    this.ctx.emit(HUB_CHANGE)
+  }
+
   private async mount(id: string) {
     const record = this.forks.get(id)
     if (!record || (record.fiber && record.fiber.uid !== null)) return
+    record.failed = false
+    record.error = undefined
     if (isStorePackage(record.entry.packageName)) {
       const wrapped = wrapStorePlugin(record.entry.plugin as Plugin, id)
       runWithPlugin(id, () =>
@@ -397,14 +423,26 @@ export class HubService extends Service {
     } else {
       record.fiber = this.ctx.plugin(record.entry.plugin as Plugin, record.entry.config)
     }
-    await record.fiber
+    try {
+      await record.fiber
+    } catch (error) {
+      record.failed = true
+      record.error = error instanceof Error ? error.message : String(error)
+      const failedFiber = record.fiber
+      record.fiber = undefined
+      if (failedFiber && failedFiber.uid !== null) {
+        await failedFiber.dispose().catch(() => undefined)
+      }
+      throw error
+    }
   }
 
   private async unmount(id: string) {
     const record = this.forks.get(id)
     if (!record?.fiber) return
-    await record.fiber.dispose()
+    const fiber = record.fiber
     record.fiber = undefined
+    await fiber.dispose()
   }
 }
 

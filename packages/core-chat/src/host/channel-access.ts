@@ -354,6 +354,21 @@ export class ChannelAccessHelper {
     }
   }
 
+  private publishRealtime(channel: string, payload: unknown) {
+    const realtime = getRealtimePort(this.ctx)
+    if (!realtime?.publish) return
+    try {
+      const pending = realtime.publish(channel, payload)
+      if (pending && typeof (pending as Promise<void>).catch === 'function') {
+        ;(pending as Promise<void>).catch((err) => {
+          this.ctx.logger?.('chat')?.warn(`realtime publish failed (${channel}): ${String(err)}`)
+        })
+      }
+    } catch (err) {
+      this.ctx.logger?.('chat')?.warn(`realtime publish failed (${channel}): ${String(err)}`)
+    }
+  }
+
   hasBroadcastSink(): boolean {
     return Boolean(this.httpPort() || getRealtimePort(this.ctx))
   }
@@ -364,7 +379,7 @@ export class ChannelAccessHelper {
       http.broadcast(type, payload, workspaceId, accountId)
       return
     }
-    void getRealtimePort(this.ctx)?.publish?.('biu:ws:broadcast', {
+    this.publishRealtime('biu:ws:broadcast', {
       type,
       payload,
       workspaceId,
@@ -379,7 +394,7 @@ export class ChannelAccessHelper {
       http.broadcastAccount(accountId, type, payload)
       return
     }
-    void getRealtimePort(this.ctx)?.publish?.('biu:ws:account', {
+    this.publishRealtime('biu:ws:account', {
       accountId,
       type,
       payload,
@@ -434,7 +449,7 @@ export class ChannelAccessHelper {
     }
     const realAccountIds = [...new Set(accounts.filter((id) => id && id !== 'local'))]
     if (realAccountIds.length === 0) return
-    void getRealtimePort(this.ctx)?.publish?.('biu:ws:accounts', {
+    this.publishRealtime('biu:ws:accounts', {
       accountIds: realAccountIds,
       type,
       payload,

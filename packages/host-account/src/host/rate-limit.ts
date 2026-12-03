@@ -155,7 +155,7 @@ export async function checkAuthRateLimit(
     if (!ipResult.allowed) return ipResult
   }
   const cleanId = String(opts.identifier ?? '').trim().toLowerCase() || '_anon'
-  return checkDistributedRateLimit(
+  return await checkDistributedRateLimit(
     realtime,
     fallback,
     authRateLimitKey(opts.action, opts.ip, cleanId),

@@ -103,3 +103,40 @@ test('host-account bridges authorization invalidation over RealtimeBusPort and o
     else process.env.BIU_ONLINE = prevOnline
   }
 })
+
+test('host-account awaits async RealtimeBusPort.publish and catches rejections cleanly', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-account-async-bus-'))
+  dirs.push(dir)
+  const ctx = new Context()
+  await ctx.plugin(realtimePlugin, { nodeId: 'node-async' })
+  const realtime = getRealtimePort(ctx)!
+  let publishAttempts = 0
+  let rejectedHandled = false
+  realtime.publish = (async () => {
+    publishAttempts += 1
+    if (publishAttempts === 2) {
+      rejectedHandled = true
+      throw new Error('simulated redis disconnect')
+    }
+  }) as typeof realtime.publish
+
+  const warnings: string[] = []
+  ctx.logger.exporter({
+    export(message) {
+      if (message.type === 'warn') warnings.push(message.args.map(String).join(' '))
+    },
+  })
+
+  await ctx.plugin(account, { sqlitePath: join(dir, 'biu.sqlite') })
+  try {
+    const accountSvc = ctx.get('account' as never) as unknown as account.AccountService
+    accountSvc.store.authorization.invalidateAll()
+    accountSvc.store.authorization.invalidateAll()
+    await new Promise((r) => setTimeout(r, 20))
+    assert.equal(publishAttempts, 2)
+    assert.equal(rejectedHandled, true)
+    assert.ok(warnings.some((w) => w.includes('failed to publish authz invalidation')))
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
