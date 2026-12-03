@@ -1,5 +1,6 @@
 import type { Context } from 'cordis'
 import type { DatabaseSync } from 'node:sqlite'
+import { BoundedMap } from '@biu/biu-ui/cache'
 import type { CollectionSpec } from '@biu/type-file-system'
 import { allocateRecordId } from '@biu/type-file-system'
 import type { LlmConfig } from '@biu/host-llm'
@@ -111,8 +112,10 @@ export class ChannelService {
   private readonly autoNamedAttempted = new Set<string>()
   private readonly defaultChannelSynced = new WeakMap<DatabaseSync, Map<string, WorkspaceDefaultSyncState>>()
   private readonly pendingMemberReads = new Map<string, PendingMemberReadBatch>()
-  private readonly typingLastSentByActor = new Map<string, number>()
-  private readonly typingWindowByChannel = new Map<string, { windowStart: number; count: number }>()
+  private readonly typingLastSentByActor = new BoundedMap<string, number>(MAX_TYPING_TRACKED_KEYS)
+  private readonly typingWindowByChannel = new BoundedMap<string, { windowStart: number; count: number }>(
+    MAX_TYPING_TRACKED_CHANNELS,
+  )
   private disposeCallbacks: Array<() => void> = []
 
   constructor(
@@ -1025,12 +1028,6 @@ export class ChannelService {
   }
 
   private recordTypingLastSent(actorKey: string, now: number) {
-    if (this.typingLastSentByActor.has(actorKey)) {
-      this.typingLastSentByActor.delete(actorKey)
-    } else if (this.typingLastSentByActor.size >= MAX_TYPING_TRACKED_KEYS) {
-      const oldest = this.typingLastSentByActor.keys().next().value
-      if (oldest !== undefined) this.typingLastSentByActor.delete(oldest)
-    }
     this.typingLastSentByActor.set(actorKey, now)
   }
 
@@ -1054,10 +1051,6 @@ export class ChannelService {
       }
       let win = this.typingWindowByChannel.get(channelId)
       if (!win || now - win.windowStart >= LARGE_CHANNEL_TYPING_USER_THROTTLE_MS) {
-        if (!win && this.typingWindowByChannel.size >= MAX_TYPING_TRACKED_CHANNELS) {
-          const oldestCh = this.typingWindowByChannel.keys().next().value
-          if (oldestCh !== undefined) this.typingWindowByChannel.delete(oldestCh)
-        }
         win = { windowStart: now, count: 0 }
         this.typingWindowByChannel.set(channelId, win)
       }

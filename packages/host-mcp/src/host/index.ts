@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { Service, type Context } from 'cordis'
+import { BoundedMap } from '@biu/biu-ui/cache'
 import {
   emptyActivationBundle,
   resolveAgentActivation,
@@ -62,15 +63,6 @@ function mcpIdleTimeoutMs(): number {
 
 function mcpIdleSweepMs(): number {
   return positiveIntEnv('BIU_MCP_IDLE_SWEEP_MS', DEFAULT_MCP_IDLE_SWEEP_MS)
-}
-
-function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number) {
-  if (map.has(key)) map.delete(key)
-  else if (map.size >= maxSize) {
-    const oldest = map.keys().next().value
-    if (oldest !== undefined) map.delete(oldest)
-  }
-  map.set(key, value)
 }
 
 function assertCloudTransportAllowed(transport: McpServerConfig['transport']) {
@@ -167,10 +159,10 @@ export class McpService extends Service {
   private defaultServers = new Map<string, ServerState>()
   private tenantServers: TenantStateMap<Map<string, ServerState>>
   private allBuckets = new Set<Map<string, ServerState>>()
-  private workspaceConfigs = new Map<string, Map<string, McpServerConfig>>()
+  private workspaceConfigs = new BoundedMap<string, Map<string, McpServerConfig>>(MAX_WORKSPACE_CONFIGS_CACHE)
   private workspaceRevisions = new Map<string, number>()
   private bucketRevisions = new WeakMap<Map<string, ServerState>, number>()
-  private userEnabledCache = new Map<string, Map<string, boolean>>()
+  private userEnabledCache = new BoundedMap<string, Map<string, boolean>>(MAX_USER_ENABLED_CACHE)
   private configPath: string
 
   constructor(ctx: Context) {
@@ -257,10 +249,7 @@ export class McpService extends Service {
   private loadUserEnabledMap(wsId: string, accountId: string): Map<string, boolean> {
     const key = `${wsId}\0${accountId}`
     const hit = this.userEnabledCache.get(key)
-    if (hit) {
-      setBoundedMap(this.userEnabledCache, key, hit, MAX_USER_ENABLED_CACHE)
-      return hit
-    }
+    if (hit) return hit
     const map = new Map<string, boolean>()
     const filePath = this.userEnabledFilePath(wsId, accountId)
     try {
@@ -275,7 +264,7 @@ export class McpService extends Service {
     } catch {
       /* 忽略损坏或尚未创建的个人开关文件 */
     }
-    setBoundedMap(this.userEnabledCache, key, map, MAX_USER_ENABLED_CACHE)
+    this.userEnabledCache.set(key, map)
     return map
   }
 
@@ -380,16 +369,13 @@ export class McpService extends Service {
 
   private sharedConfigsFor(wsId: string): Map<string, McpServerConfig> {
     let map = this.workspaceConfigs.get(wsId)
-    if (map) {
-      setBoundedMap(this.workspaceConfigs, wsId, map, MAX_WORKSPACE_CONFIGS_CACHE)
-      return map
-    }
+    if (map) return map
     map = new Map<string, McpServerConfig>()
     for (const config of readMcpConfig(this.currentConfigPath(wsId))) {
       if (config.id === 'echo') continue
       map.set(config.id, config)
     }
-    setBoundedMap(this.workspaceConfigs, wsId, map, MAX_WORKSPACE_CONFIGS_CACHE)
+    this.workspaceConfigs.set(wsId, map)
     this.workspaceRevisions.set(wsId, (this.workspaceRevisions.get(wsId) ?? 0) + 1)
     return map
   }
@@ -464,7 +450,7 @@ export class McpService extends Service {
         if (config.id === 'echo') continue
         fresh.set(config.id, config)
       }
-      setBoundedMap(this.workspaceConfigs, wsId, fresh, MAX_WORKSPACE_CONFIGS_CACHE)
+      this.workspaceConfigs.set(wsId, fresh)
       this.workspaceRevisions.set(wsId, (this.workspaceRevisions.get(wsId) ?? 0) + 1)
     } else {
       for (const config of readMcpConfig(this.currentConfigPath())) {

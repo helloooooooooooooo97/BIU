@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { access, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
+import { BoundedMap } from '@biu/biu-ui/cache'
 import type { StoreManifestFields } from './plugin-create.ts'
 import { buildZipArchiveAsync, type ZipEntry } from './zip.ts'
 
@@ -134,18 +135,12 @@ const MAX_VERIFIED_RELEASE_DIRS = 4096
  * - index.json            : 该插件的源码快照索引、发布版本索引、合规强制下架状态
  */
 export class PluginVersionStore {
-  private readonly indexCache = new Map<string, PluginVersionIndex>()
+  private readonly indexCache = new BoundedMap<string, PluginVersionIndex>(MAX_INDEX_CACHE_ENTRIES)
   private readonly verifiedReleaseDirs = new Set<string>()
 
   constructor(readonly versionsDir: string) {}
 
   private cacheIndex(pluginId: string, index: PluginVersionIndex) {
-    if (this.indexCache.has(pluginId)) {
-      this.indexCache.delete(pluginId)
-    } else if (this.indexCache.size >= MAX_INDEX_CACHE_ENTRIES) {
-      const oldest = this.indexCache.keys().next().value
-      if (oldest !== undefined) this.indexCache.delete(oldest)
-    }
     this.indexCache.set(pluginId, index)
   }
 

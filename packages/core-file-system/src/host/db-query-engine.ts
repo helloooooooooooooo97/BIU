@@ -193,7 +193,7 @@ export class DatabaseQueryEngine {
   private visibleCache = new BoundedMap<string, VisibleSortedPack>(VISIBLE_CACHE_CAPACITY)
   private visibleGen = 0
   private visibleGlobalGen = 0
-  private visibleGenByWorkspace = new Map<string, number>()
+  private visibleGenByWorkspace = new BoundedMap<string, number>(4096)
 
   constructor(private readonly host: DatabaseQueryHost) {}
 
@@ -211,10 +211,6 @@ export class DatabaseQueryEngine {
       return
     }
     this.visibleGenByWorkspace.set(workspaceId, (this.visibleGenByWorkspace.get(workspaceId) ?? 0) + 1)
-    if (this.visibleGenByWorkspace.size > 4096) {
-      const oldest = this.visibleGenByWorkspace.keys().next().value
-      if (oldest !== undefined) this.visibleGenByWorkspace.delete(oldest)
-    }
   }
 
   clearVisibleCaches(targetPath?: string, workspaceId?: string) {

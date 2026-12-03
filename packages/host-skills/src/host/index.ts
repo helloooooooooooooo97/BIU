@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Service, type Context } from 'cordis'
+import { BoundedMap } from '@biu/biu-ui/cache'
 import {
   emptyActivationBundle,
   resolveAgentActivation,
@@ -39,15 +40,6 @@ function sanitizeAccountSegment(id: string): string {
   return id.trim().replace(/[^a-zA-Z0-9_-]/g, '')
 }
 
-function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number) {
-  if (map.has(key)) map.delete(key)
-  else if (map.size >= maxSize) {
-    const oldest = map.keys().next().value
-    if (oldest !== undefined) map.delete(oldest)
-  }
-  map.set(key, value)
-}
-
 function writeFileAtomicSync(path: string, content: string) {
   const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
   try {
@@ -76,8 +68,8 @@ async function writeFileAtomicAsync(path: string, content: string) {
 
 export class SkillsService extends Service {
   private defaultStore: SkillsStore
-  private workspaceStores = new Map<string, SkillsStore>()
-  private userEnabledCache = new Map<string, Map<string, boolean>>()
+  private workspaceStores = new BoundedMap<string, SkillsStore>(MAX_WORKSPACE_STORES_CACHE)
+  private userEnabledCache = new BoundedMap<string, Map<string, boolean>>(MAX_USER_ENABLED_CACHE)
 
   constructor(ctx: Context) {
     super(ctx, 'skills')
@@ -137,15 +129,12 @@ export class SkillsService extends Service {
     if (!rawWorkspaceId) return null
     const safe = sanitizeSkillWorkspaceId(rawWorkspaceId)
     let store = this.workspaceStores.get(safe)
-    if (store) {
-      setBoundedMap(this.workspaceStores, safe, store, MAX_WORKSPACE_STORES_CACHE)
-      return store
-    }
+    if (store) return store
     store = new SkillsStore(workspaceSkillRoot(safe), safe, {
       isIdTaken: (id) => this.isIdTakenByOtherWorkspace(id, rawWorkspaceId),
       canReuseDraft: (id) => this.canReuseSkillDraft(id, rawWorkspaceId),
     })
-    setBoundedMap(this.workspaceStores, safe, store, MAX_WORKSPACE_STORES_CACHE)
+    this.workspaceStores.set(safe, store)
     return store
   }
 
@@ -210,34 +199,28 @@ export class SkillsService extends Service {
   private loadUserEnabledMap(wsId: string, accountId: string): Map<string, boolean> {
     const key = `${wsId}\0${accountId}`
     const hit = this.userEnabledCache.get(key)
-    if (hit) {
-      setBoundedMap(this.userEnabledCache, key, hit, MAX_USER_ENABLED_CACHE)
-      return hit
-    }
+    if (hit) return hit
     let map = new Map<string, boolean>()
     try {
       map = this.parseUserEnabledJson(readFileSync(this.userEnabledFilePath(wsId, accountId), 'utf8'))
     } catch {
       /* 忽略损坏或尚未初始化的个人开关文件 */
     }
-    setBoundedMap(this.userEnabledCache, key, map, MAX_USER_ENABLED_CACHE)
+    this.userEnabledCache.set(key, map)
     return map
   }
 
   private async loadUserEnabledMapAsync(wsId: string, accountId: string): Promise<Map<string, boolean>> {
     const key = `${wsId}\0${accountId}`
     const hit = this.userEnabledCache.get(key)
-    if (hit) {
-      setBoundedMap(this.userEnabledCache, key, hit, MAX_USER_ENABLED_CACHE)
-      return hit
-    }
+    if (hit) return hit
     let map = new Map<string, boolean>()
     try {
       map = this.parseUserEnabledJson(await readFile(this.userEnabledFilePath(wsId, accountId), 'utf8'))
     } catch {
       /* 忽略损坏或尚未初始化的个人开关文件 */
     }
-    setBoundedMap(this.userEnabledCache, key, map, MAX_USER_ENABLED_CACHE)
+    this.userEnabledCache.set(key, map)
     return map
   }
 

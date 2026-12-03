@@ -4,6 +4,7 @@ import { readdir, readFile, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { Service, type Context, type Plugin } from 'cordis'
+import { BoundedMap } from '@biu/biu-ui/cache'
 import type { CatalogEntry } from '@biu/host-hub'
 import { getAccountService } from '@biu/host-account'
 import { registerBuiltinPluginLookup } from '@biu/host-account/store'
@@ -140,7 +141,7 @@ export class PluginStoreService extends Service {
   private state: StoreState = emptyState()
   private stateWriteQueue: Promise<void> = Promise.resolve()
   private listCache: StoreListing[] | null = null
-  private builtinCache = new Map<string, BuiltinCacheEntry>()
+  private builtinCache = new BoundedMap<string, BuiltinCacheEntry>(MAX_BUILTIN_CACHE_ENTRIES)
   private contentDbs = new Map<string, PooledContentDb>()
   private sandboxWatch: FSWatcher | null = null
   private sandboxNotifyTimer: ReturnType<typeof setTimeout> | null = null
@@ -284,8 +285,10 @@ export class PluginStoreService extends Service {
       }
     }
     if (this.contentDbs.size >= MAX_CONTENT_DB_POOL) {
-      const oldestKey = this.contentDbs.keys().next().value
-      if (oldestKey !== undefined) this.invalidateContentDb(oldestKey)
+      for (const oldestKey of this.contentDbs.keys()) {
+        this.invalidateContentDb(oldestKey)
+        break
+      }
     }
     const conn = openAndMigrateBiu(key)
     let ino = 0
@@ -361,10 +364,6 @@ export class PluginStoreService extends Service {
       } catch {
         /* 坏清单不当内置 */
       }
-    }
-    if (!this.builtinCache.has(id) && this.builtinCache.size >= MAX_BUILTIN_CACHE_ENTRIES) {
-      const oldest = this.builtinCache.keys().next().value
-      if (oldest !== undefined) this.builtinCache.delete(oldest)
     }
     this.builtinCache.set(id, { value: result, checkedAt: now, sandboxMtimeMs, pluginMtimeMs })
     return result
