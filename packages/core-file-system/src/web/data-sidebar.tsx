@@ -888,9 +888,8 @@ export const DataSidebar = memo(function DataSidebar({
   }, [])
 
   const viewsByPath = useMemo(() => {
-    void viewsTick
-    void viewOrderVersion
     const map = new Map<string, SavedView[]>()
+    if (viewsTick < 0 || viewOrderVersion < 0) return map
     for (const table of listedTables) {
       const path = table.path
       const stored = loadViews(path)

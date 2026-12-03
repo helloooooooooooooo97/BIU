@@ -203,6 +203,7 @@ function crumbsForRoute(
   tables: CollectionInfo[],
   viaData = false,
   lightweight = false,
+  _cacheVersion = 0,
 ): { crumbs: Crumb[]; collection: string; viewId?: string; recordId?: string } {
   const pathname = href.split('?')[0] || href
   const parsed = parseAppPath(pathname, [DATA_MODULE])
@@ -377,10 +378,10 @@ export const DatabaseInspectorTab = memo(function DatabaseInspectorTab({
         hydratedTabRecords.delete(key)
       })
   }, [parsedRoute.collection, parsedRoute.recordId, tick])
-  const { crumbs } = useMemo(() => {
-    void tick
-    return crumbsForRoute(inspectorPath, tables, viaData, !active)
-  }, [active, inspectorPath, tables, tick, viaData])
+  const { crumbs } = useMemo(
+    () => crumbsForRoute(inspectorPath, tables, viaData, !active, tick),
+    [active, inspectorPath, tables, tick, viaData],
+  )
   const leaf = crumbs.at(-1)
   const leafChoice = leaf?.choices.find((item) => item.id === leaf.id)
   const rootChoice = crumbs[0]?.choices.find((item) => item.id === crumbs[0].id)
