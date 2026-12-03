@@ -2,15 +2,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BUILDING_STYLE_META,
+  CIV_ALERT_COLOR,
+  CIV_BASE_BUILDINGS,
+  CIV_BASE_STYLES,
   CIV_COMMON_STATUS_ENUM,
-  CIV_DEFAULT_BUILDING_STYLE_BY_KIND,
   CIV_UNIT_ROLE_META,
   DEFAULT_WORK_STATES,
   DISTRICT_PALETTE,
-  ROLE_BUILDING_STYLE,
   ROLE_MOTIF_COLOR,
-  TILE_COLOR_PALETTE,
   hexKey,
+  resolveBaseBuildingByRole,
+  resolveBaseBuildingStyle,
+  type BaseBuildingStyleKey,
   type BuildingStyleKey,
   type CivAgentSummary,
   type CivDispatchRequest,
@@ -25,12 +28,7 @@ import {
   type HexCoord,
   type RdNode,
   type RdNodeKind,
-  type TileColorKey,
 } from '../shared/types.ts'
-import {
-  WONDER_BUILDING_META,
-  resolveGreatPerson,
-} from '../shared/great-people.ts'
 import {
   applyCivStarterPreset,
   archiveCivSnapshot,
@@ -74,31 +72,27 @@ const DEFAULT_CAMERA: CameraState = {
 }
 
 const KIND_LABEL: Record<RdNodeKind, string> = {
-  domain: '产品',
-  incident: '设计',
-  work_item: '开发',
-  quality_gate: '测试',
-  milestone: '项目',
+  domain: '产品基地',
+  incident: '研发基地',
+  work_item: '研发基地',
+  quality_gate: '测试基地',
+  milestone: '产品基地',
 }
 
-/** 底部 Dock 与外观选择器的统一五维顺序：产品 / 设计 / 开发 / 测试 / 项目 */
-const DOCK_ROLE_ORDER: readonly CivUnitRole[] = ['scout', 'fixer', 'builder', 'qa', 'chronicler'] as const
-const WONDER_STYLE_ORDER: readonly BuildingStyleKey[] = ['dome', 'fortress', 'workshop', 'tower', 'academy'] as const
-
-/** 5 大超标签与奇观建筑夜间主题色（严格对齐 3D 沙盘地块与发光边框色） */
+/** 三大核心基地与 1:1 绑定主题色（琥珀金=产品基地，钴蓝=研发基地，青翠绿=测试基地；红色仅留给异常告警） */
 const TAG_COLOR_BY_KIND: Record<RdNodeKind, string> = {
-  domain: '#E5BE5C', // #产品
-  incident: '#E06D53', // #设计
-  work_item: '#3B82F6', // #开发
-  quality_gate: '#3BA676', // #测试
-  milestone: '#8B5CF6', // #项目
+  domain: CIV_BASE_BUILDINGS.dome.color,
+  incident: CIV_ALERT_COLOR.color,
+  work_item: CIV_BASE_BUILDINGS.workshop.color,
+  quality_gate: CIV_BASE_BUILDINGS.tower.color,
+  milestone: CIV_BASE_BUILDINGS.dome.color,
 }
 
 const VIEW_FILTER_ITEMS: ReadonlyArray<{ id: CivViewFilter; label: string; icon: string; accent: string }> = [
-  { id: 'default', label: '默认视图', icon: '🗺️', accent: '#E5BE5C' },
-  { id: 'alerts', label: '阻塞与告警', icon: '🚨', accent: '#E06D53' },
-  { id: 'load', label: '并发负载', icon: '⚡', accent: '#3B82F6' },
-  { id: 'pipeline', label: '研发链路', icon: '🔗', accent: '#8B5CF6' },
+  { id: 'default', label: '默认视图', icon: '🗺️', accent: CIV_BASE_BUILDINGS.dome.color },
+  { id: 'alerts', label: '阻塞与告警', icon: '🚨', accent: CIV_ALERT_COLOR.color },
+  { id: 'load', label: '并发负载', icon: '⚡', accent: CIV_BASE_BUILDINGS.workshop.color },
+  { id: 'pipeline', label: '研发链路', icon: '🔗', accent: CIV_BASE_BUILDINGS.tower.color },
 ]
 
 const BIOME_LABEL: Record<CivHexTile['biome'], string> = {
@@ -1283,21 +1277,14 @@ export function CivPanel() {
             showToast(`地块 (${coord.q}, ${coord.r}) 已有建筑「${existingNode.title}」`, 'warn')
             return
           }
-          const styleLabel = BUILDING_STYLE_META[payload.style].label
-          const wonderMeta = WONDER_BUILDING_META[payload.style]
-          const kindByStyle: Record<BuildingStyleKey, RdNodeKind> = {
-            dome: 'domain',
-            fortress: 'incident',
-            workshop: 'work_item',
-            tower: 'quality_gate',
-            academy: 'milestone',
-          }
+          const baseStyle = resolveBaseBuildingStyle(payload.style)
+          const baseSpec = CIV_BASE_BUILDINGS[baseStyle]
           const res = await createCivNode({
-            kind: kindByStyle[payload.style],
-            title: `${wonderMeta.wonderName} (${coord.q},${coord.r})`,
+            kind: baseSpec.kind,
+            title: `${baseSpec.name} (${coord.q},${coord.r})`,
             coord,
             values: {
-              建筑样式: styleLabel,
+              建筑样式: baseSpec.name,
               状态: '待开始',
               优先级: 'P1',
             },
@@ -1306,10 +1293,7 @@ export function CivPanel() {
           else await refreshState(false)
           setSelectedUnitId('')
           setSelectedHexKey(targetKey)
-          showToast(
-            `已在 (${coord.q}, ${coord.r}) 落成「${wonderMeta.wonderName}」（#${wonderMeta.professionLabel}）`,
-            'good',
-          )
+          showToast(`已在 (${coord.q}, ${coord.r}) 落成「${baseSpec.name}」`, 'good')
         } else if (payload.kind === 'existing_page') {
           if (existingNode) {
             showToast(`地块 (${coord.q}, ${coord.r}) 已有建筑占用`, 'warn')
@@ -1328,18 +1312,15 @@ export function CivPanel() {
           showToast(`已将 Page「${payload.page.title}」放置到 (${coord.q}, ${coord.r})`, 'good')
         } else if (payload.kind === 'agent' || payload.kind === 'existing_agent') {
           const role = payload.role
-          const wonder = WONDER_BUILDING_META[ROLE_BUILDING_STYLE[role]]
-          const isBlindBox = payload.kind === 'agent'
-          const res = isBlindBox
-            ? await createCivUnit({ role, coord })
-            : await createCivUnit({ role, agentId: payload.agent.id, coord })
+          const res =
+            payload.kind === 'agent'
+              ? await createCivUnit({ role, coord })
+              : await createCivUnit({ role, agentId: payload.agent.id, coord })
           if (res.state) setSnapshot(res.state)
           else await refreshState(false)
 
-          const rolledTitle = res.title || payload.label
-          const propLabel = (res as { propLabel?: string }).propLabel
+          const agentTitle = res.title || payload.label
 
-          // If dropped directly onto an existing building -> immediately start renovating/working on it!
           if (existingNode && res.agentId) {
             const action: CivDispatchRequest['action'] =
               existingNode.kind === 'incident'
@@ -1360,22 +1341,11 @@ export function CivPanel() {
             if (disp.state) setSnapshot(disp.state)
             setSelectedUnitId(res.unitId || '')
             setSelectedHexKey(targetKey)
-            showToast(
-              isBlindBox
-                ? `🎲 摇出了【${wonder.professionLabel}】${rolledTitle}！已立即开工翻修「${existingNode.title}」`
-                : `已派「${rolledTitle}」直接开工翻修「${existingNode.title}」`,
-              'good',
-              disp.sessionId,
-            )
+            showToast(`已派「${agentTitle}」投入「${existingNode.title}」`, 'good', disp.sessionId)
           } else {
             setSelectedUnitId(res.unitId || '')
             setSelectedHexKey(targetKey)
-            showToast(
-              isBlindBox
-                ? `🎲 摇出了【${wonder.professionLabel}】${rolledTitle}${propLabel ? `（道具：${propLabel}）` : ''}，已落地 (${coord.q}, ${coord.r})`
-                : `已在 (${coord.q}, ${coord.r}) 放置原生 Agent「${rolledTitle}」`,
-              'good',
-            )
+            showToast(`已在 (${coord.q}, ${coord.r}) 放置 Agent「${agentTitle}」`, 'good')
           }
         }
         setPendingPlace(null)
@@ -1803,13 +1773,13 @@ export function CivPanel() {
       if (unit.state === 'idle') {
         const id = `alert:idle:${unit.unitId}`
         if (!dismissedAlertIds[id]) {
-          const wonder = WONDER_BUILDING_META[ROLE_BUILDING_STYLE[unit.role]]
+          const base = resolveBaseBuildingByRole(unit.role)
           list.push({
             id,
             tone: 'info',
             icon: '⚡',
             title: unit.title,
-            sub: `${wonder.professionLabel}专家 待命`,
+            sub: `${base.name} Agent 待命`,
             unitId: unit.unitId,
             coord: unit.coord,
           })
@@ -2141,7 +2111,7 @@ export function CivPanel() {
         {/* Non-blocking Blank Map Hint Banner (100% open & freeform interactive map!) */}
         {!loading && !loadError && isEmptyWorld && !pendingPlace && !relocating ? (
           <div className="civ-mode-banner">
-            <span>🌉 硅谷湾区空白沙盘：从下方 Dock 拖拽或点击「产品/设计/开发/测试/项目」奇观建筑或盲盒专家到任意格子开拓</span>
+            <span>🌉 研发沙盘空白画布：从下方 Dock 拖拽或点击「产品基地 / 研发基地 / 测试基地」到任意格子开拓</span>
             <button
               type="button"
               className="civ-mode-banner-btn"
@@ -2277,7 +2247,7 @@ export function CivPanel() {
         {/* Right Floating Context Card: Agent Unit / Page Node / Empty Tile */}
         {selectedUnit ? (() => {
           const roleMeta = CIV_UNIT_ROLE_META[selectedUnit.role]
-          const persona = resolveGreatPerson(selectedUnit.personaId, selectedUnit.role)
+          const unitBase = resolveBaseBuildingByRole(selectedUnit.role)
           const targetNode = selectedUnit.targetNodeId ? nodeById.get(selectedUnit.targetNodeId) : undefined
           const matchingAction = snapshot?.turnQueue.find((a) => a.dispatch.role === selectedUnit.role)
           const unitElapsed = selectedUnit.telemetry?.startedAt
@@ -2317,8 +2287,12 @@ export function CivPanel() {
                   <div className="civ-right-pills">
                     <span
                       className={`civ-status-pill ${selectedUnit.state !== 'idle' ? 'is-stage-done' : ''}`}
+                      style={{
+                        borderColor: `${unitBase.color}aa`,
+                        background: `${unitBase.color}24`,
+                      }}
                     >
-                      {persona.professionLabel} · {persona.buildingName} · {stateLabel}
+                      {unitBase.name} · {stateLabel}
                     </span>
                     <span className="civ-status-pill">
                       坐标 ({selectedUnit.coord.q}, {selectedUnit.coord.r})
@@ -2334,10 +2308,6 @@ export function CivPanel() {
                     </button>
                   ) : null}
                 </div>
-              </div>
-
-              <div className="civ-persona-meta">
-                道具：{persona.propLabel} · {persona.tagline}
               </div>
 
               {targetNode ? (
@@ -2400,7 +2370,7 @@ export function CivPanel() {
                   className="civ-cta-btn is-tone-cobalt"
                   onClick={() => setConfigOpen(true)}
                 >
-                  ⚙️ 配置 {persona.professionLabel}专家 绑定与指令
+                  ⚙️ 配置 {unitBase.name} Agent 绑定与指令
                 </button>
               )}
 
@@ -2494,20 +2464,21 @@ export function CivPanel() {
               </div>
               <div className="civ-right-badges-row">
                 <div className="civ-right-pills">
-                  {selectedNode.buildingStyle ? (() => {
-                    const wonder = WONDER_BUILDING_META[selectedNode.buildingStyle]
+                  {(() => {
+                    const baseStyle = resolveBaseBuildingStyle(selectedNode.buildingStyle, selectedNode.kind)
+                    const base = CIV_BASE_BUILDINGS[baseStyle]
                     return (
                       <span
                         className="civ-status-pill civ-prof-badge"
                         style={{
-                          borderColor: `${wonder.flagColor}bb`,
-                          background: `${wonder.flagColor}2e`,
+                          borderColor: `${base.color}bb`,
+                          background: `${base.color}28`,
                         }}
                       >
-                        {wonder.professionLabel} · {wonder.wonderName}
+                        {base.name}
                       </span>
                     )
-                  })() : null}
+                  })()}
                   <span
                     className={`civ-status-pill is-kind-${selectedNode.kind} is-stage-${selectedNode.stage}`}
                   >
@@ -2699,64 +2670,45 @@ export function CivPanel() {
               </div>
             ) : null}
 
-            {/* Appearance Customization (Building Style & Tile Color -> Synced to BIU Super-Tag) */}
+            {/* Building Base Type Switcher (3 Bases, 1:1 Color-Bound -> Synced to BIU Super-Tag) */}
             <div className="civ-appearance-box">
               <div className="civ-appearance-row">
-                <span className="civ-quick-label">建筑样式</span>
+                <span className="civ-quick-label">基地类型</span>
                 <div className="civ-quick-pills">
-                  {WONDER_STYLE_ORDER.map((styleKey) => {
-                    const wonder = WONDER_BUILDING_META[styleKey]
-                    const styleLabel = BUILDING_STYLE_META[styleKey].label
-                    const curStyle =
-                      selectedNode.buildingStyle ?? CIV_DEFAULT_BUILDING_STYLE_BY_KIND[selectedNode.kind]
+                  {CIV_BASE_STYLES.map((styleKey: BaseBuildingStyleKey) => {
+                    const base = CIV_BASE_BUILDINGS[styleKey]
+                    const curStyle = resolveBaseBuildingStyle(selectedNode.buildingStyle, selectedNode.kind)
                     const isCur = curStyle === styleKey
                     return (
                       <button
                         key={styleKey}
                         type="button"
                         className={`civ-quick-pill ${isCur ? 'is-current' : ''}`}
+                        style={
+                          isCur
+                            ? { borderColor: base.color, background: `${base.color}28`, color: '#f8fafc' }
+                            : undefined
+                        }
                         disabled={isCur || Boolean(busyAction)}
                         onClick={() =>
                           void handleAppearanceUpdate(
                             selectedNode,
-                            { 建筑样式: styleLabel },
-                            `建筑样式（${wonder.wonderName}）`,
+                            { 建筑样式: BUILDING_STYLE_META[styleKey].label },
+                            `基地类型（${base.name}）`,
                           )
                         }
                       >
-                        {wonder.wonderName}
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-
-              <div className="civ-appearance-row">
-                <span className="civ-quick-label">地块颜色</span>
-                <div className="civ-color-swatch-row">
-                  {(Object.keys(TILE_COLOR_PALETTE) as TileColorKey[]).map((key) => {
-                    const item = TILE_COLOR_PALETTE[key]
-                    const curKey: TileColorKey = selectedNode.tileColor ?? 'default'
-                    const isCur = curKey === key
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        className={`civ-color-swatch ${isCur ? 'is-active' : ''}`}
-                        disabled={isCur || Boolean(busyAction)}
-                        title={item.label}
-                        onClick={() =>
-                          void handleAppearanceUpdate(selectedNode, { 地块颜色: item.label }, `地块颜色（${item.label}）`)
-                        }
-                      >
                         <span
-                          className="civ-color-swatch-dot"
                           style={{
-                            background:
-                              item.hex || 'linear-gradient(135deg, #94a856 50%, #d8b65a 50%)',
+                            width: 7,
+                            height: 7,
+                            borderRadius: 999,
+                            background: base.color,
+                            display: 'inline-block',
+                            marginRight: 5,
                           }}
                         />
-                        <span>{item.label}</span>
+                        {base.name}
                       </button>
                     )
                   })}
@@ -3017,18 +2969,15 @@ export function CivPanel() {
 
             <div className="civ-dock-bar">
               <div className="civ-dock-group">
-                <span className="civ-dock-group-label">建筑</span>
-                {DOCK_ROLE_ORDER.map((role) => {
-                  const style = ROLE_BUILDING_STYLE[role]
-                  const wonderMeta = WONDER_BUILDING_META[style]
-                  const roleMeta = CIV_UNIT_ROLE_META[role]
-                  const accent = wonderMeta.flagColor || ROLE_MOTIF_COLOR[role].light
+                <span className="civ-dock-group-label">建造</span>
+                {CIV_BASE_STYLES.map((style) => {
+                  const base = CIV_BASE_BUILDINGS[style]
                   const payload: DockPlacePayload = {
                     kind: 'building',
                     style,
-                    label: wonderMeta.wonderName,
-                    emoji: roleMeta.emoji,
-                    accent,
+                    label: base.name,
+                    emoji: base.icon,
+                    accent: base.color,
                   }
                   const isActive = pendingPlace?.kind === 'building' && pendingPlace.style === style
                   return (
@@ -3036,19 +2985,28 @@ export function CivPanel() {
                       key={style}
                       type="button"
                       className={`civ-dock-item ${isActive ? 'is-active' : ''}`}
-                      title={`拖拽或点击放置「${wonderMeta.wonderName} · ${wonderMeta.subtitle}」（1:1 关联 #${wonderMeta.professionLabel}）`}
+                      style={
+                        !isActive
+                          ? {
+                              borderColor: `${base.color}77`,
+                              background: `${base.color}1c`,
+                            }
+                          : {
+                              borderColor: base.color,
+                              background: `${base.color}38`,
+                            }
+                      }
+                      title={`拖拽或点击放置「${base.name}」— ${base.subtitle}`}
                       onPointerDown={(e) => startDockDrag(payload, e)}
                     >
                       <span
-                        className="civ-dock-prof-pill"
+                        className="civ-dock-dot"
                         style={{
-                          borderColor: `${accent}aa`,
-                          background: `${accent}30`,
+                          background: base.color,
+                          boxShadow: `0 0 8px ${base.color}aa`,
                         }}
-                      >
-                        {wonderMeta.professionLabel}
-                      </span>
-                      <span className="civ-dock-item-name">{wonderMeta.wonderName}</span>
+                      />
+                      <span className="civ-dock-item-name">{base.name}</span>
                     </button>
                   )
                 })}
@@ -3059,52 +3017,6 @@ export function CivPanel() {
                   title="将已有 BIU Page 放置到地图"
                 >
                   +已有Page
-                </button>
-              </div>
-
-              <div className="civ-dock-divider" />
-
-              <div className="civ-dock-group">
-                <span className="civ-dock-group-label">专家</span>
-                {DOCK_ROLE_ORDER.map((role) => {
-                  const wonder = WONDER_BUILDING_META[ROLE_BUILDING_STYLE[role]]
-                  const profAccent = wonder.flagColor || ROLE_MOTIF_COLOR[role].light
-                  const payload: DockPlacePayload = {
-                    kind: 'agent',
-                    role,
-                    label: `盲盒·${wonder.professionLabel}`,
-                    emoji: '🎲',
-                    accent: profAccent,
-                  }
-                  const isActive = pendingPlace?.kind === 'agent' && pendingPlace.role === role
-                  return (
-                    <button
-                      key={role}
-                      type="button"
-                      className={`civ-dock-item ${isActive ? 'is-active' : ''}`}
-                      style={
-                        !isActive
-                          ? {
-                              borderColor: `${profAccent}88`,
-                              background: `${profAccent}1f`,
-                            }
-                          : undefined
-                      }
-                      title={`拖拽或点击盲盒招募【${wonder.professionLabel}】专家（随机摇出 1 位隐藏伟人）；拖到建筑上直接开工`}
-                      onPointerDown={(e) => startDockDrag(payload, e)}
-                    >
-                      <span className="civ-dock-emoji">🎲</span>
-                      <span className="civ-dock-item-name">{wonder.professionLabel}</span>
-                    </button>
-                  )
-                })}
-                <button
-                  type="button"
-                  className={`civ-dock-item is-ghost ${dockPopover === 'agents' ? 'is-active' : ''}`}
-                  onClick={() => void openDockPopover('agents')}
-                  title="放置已有 BIU 原生 Agent"
-                >
-                  +已有Agent
                 </button>
               </div>
             </div>
@@ -3351,12 +3263,11 @@ export function CivPanel() {
                 })() : monitorTab === 'agents' ? (
                   <div className="civ-monitor-pane">
                     {snapshot.units.length === 0 ? (
-                      <div className="civ-monitor-empty">沙盘暂无在场 Agent，可从底部 Dock 拖入专家</div>
+                      <div className="civ-monitor-empty">沙盘暂无执行中的 Agent，点击任意基地即可派发任务</div>
                     ) : (
                       <div className="civ-monitor-list">
                         {snapshot.units.map((unit) => {
-                          const persona = resolveGreatPerson(unit.personaId, unit.role)
-                          const wonderMeta = WONDER_BUILDING_META[ROLE_BUILDING_STYLE[unit.role]]
+                          const unitBase = resolveBaseBuildingByRole(unit.role)
                           const elapsed = unit.telemetry?.startedAt
                             ? Math.max(0, Math.floor((nowTick - unit.telemetry.startedAt) / 1000))
                             : unit.telemetry?.elapsedSec ?? 0
@@ -3376,12 +3287,12 @@ export function CivPanel() {
                                 <span
                                   className="civ-monitor-badge"
                                   style={{
-                                    borderColor: `${wonderMeta.flagColor}aa`,
-                                    background: `${wonderMeta.flagColor}28`,
-                                    color: wonderMeta.flagColor,
+                                    borderColor: `${unitBase.color}aa`,
+                                    background: `${unitBase.color}28`,
+                                    color: unitBase.color,
                                   }}
                                 >
-                                  {persona.professionLabel}
+                                  {unitBase.name}
                                 </span>
                                 <span className="civ-monitor-row-title">{unit.title}</span>
                                 <span className="civ-monitor-chip">
@@ -5480,7 +5391,7 @@ const CIV_STYLES = `
 
 .civ-bottom-dock {
   position: absolute;
-  bottom: 34px;
+  bottom: 66px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 26;
@@ -5489,7 +5400,7 @@ const CIV_STYLES = `
   align-items: center;
   gap: 8px;
   pointer-events: none;
-  max-width: calc(100% - 160px);
+  max-width: calc(100% - 36px);
 }
 
 .civ-dock-bar {

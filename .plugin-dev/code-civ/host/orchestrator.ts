@@ -38,7 +38,6 @@ import {
   type RdNode,
   type RdNodeKind,
 } from '../shared/types.ts'
-import { GREAT_PERSON_BY_ID, getGreatPeopleByRole, resolveGreatPerson, type GreatPersonSpec } from '../shared/great-people.ts'
 import type { CivHostContext, DatabaseLike, DbCreatedEntry, DbRecordLike } from './db-types.ts'
 import {
   aggregateContainerChildren,
@@ -266,15 +265,10 @@ export function normalizeCivConfig(raw: unknown): CivConfig {
         continue
       }
       seenAgentIds.add(agentId)
-      const personaId =
-        typeof entry.personaId === 'string' && GREAT_PERSON_BY_ID[entry.personaId.trim()]
-          ? entry.personaId.trim()
-          : undefined
       placedUnits.push({
         agentId,
         role,
         coord: { q: Math.round(coord.q), r: Math.round(coord.r) },
-        ...(personaId ? { personaId } : {}),
       })
     }
   }
@@ -1930,7 +1924,7 @@ export class CodeCivOrchestrator {
     return { ok: true, nodeId, title, entry }
   }
 
-  /** 创建或放置原生 BIU Agent 小人到任意 (q, r) 地块（自动升格为陆地并持久化；未指定 personaId 时触发职业盲盒摇人）。 */
+  /** 创建或放置原生 BIU Agent 单位到任意 (q, r) 地块（自动升格为陆地并持久化）。 */
   async createUnit(
     ctx: CivHostContext,
     req: CivCreateUnitRequest,
@@ -1941,9 +1935,6 @@ export class CodeCivOrchestrator {
     agentId: string
     title: string
     role: CivUnitRole
-    personaId: string
-    propLabel: string
-    tagline: string
   }> {
     const wsId = this.workspaceIdOf(wsIdArg)
     if (!CIV_ROLES.includes(req.role)) throw new Error('无效的角色类型 role')
@@ -1954,24 +1945,9 @@ export class CodeCivOrchestrator {
 
     const persisted = await this.loadWorkspaceState(ctx.database, wsId)
     const config = persisted.config
-    const explicitPersonaId = asString(req.personaId)
-    let rolled: GreatPersonSpec
-    if (explicitPersonaId) {
-      rolled = resolveGreatPerson(explicitPersonaId, req.role)
-    } else {
-      const rolePool = getGreatPeopleByRole(req.role)
-      const placedPersonaIds = new Set(
-        (config.placedUnits ?? [])
-          .map((u) => u.personaId)
-          .filter((id): id is string => Boolean(id)),
-      )
-      const unplaced = rolePool.filter((p) => !placedPersonaIds.has(p.id))
-      const pool = unplaced.length > 0 ? unplaced : rolePool
-      rolled = pool[Math.floor(Math.random() * pool.length)] ?? resolveGreatPerson(undefined, req.role)
-    }
-    const personaId = rolled.id
+    const preset = INTERNAL_UNIT_PRESET[req.role]
     let agentId = asString(req.agentId)
-    let title = asString(req.title) || rolled.name
+    let title = asString(req.title) || preset.title
 
     if (agentId) {
       // 复用已有原生 BIU Agent
@@ -1983,12 +1959,11 @@ export class CodeCivOrchestrator {
         /* use fallback title */
       }
     } else {
-      // 直接调用原生 /agents 创建真实 BIU Agent（严格匹配 /agents schema 字段 + 注入伟人专属 systemPrompt）
-      const preset = INTERNAL_UNIT_PRESET[req.role]
+      // 直接调用原生 /agents 创建真实 BIU Agent
       const record: Record<string, unknown> = {
         title,
         emoji: preset.emoji,
-        systemPrompt: rolled.systemPrompt,
+        systemPrompt: config.units[req.role]?.prompt || CIV_UNIT_ROLE_META[req.role].defaultPrompt,
       }
       if (config.project.cwd) {
         record.projectPath = config.project.cwd
@@ -2003,7 +1978,7 @@ export class CodeCivOrchestrator {
     const prevPlaced = config.placedUnits ?? []
     const nextPlaced: CivPlacedUnit[] = [
       ...prevPlaced.filter((p) => p.agentId !== agentId),
-      { agentId, role: req.role, coord, personaId },
+      { agentId, role: req.role, coord },
     ]
     const nextUnits = { ...config.units }
     if (!nextUnits[req.role].agentId) {
@@ -2018,7 +1993,7 @@ export class CodeCivOrchestrator {
 
     this.pushLog(wsId, {
       tone: 'good',
-      text: `${INTERNAL_UNIT_PRESET[req.role].emoji} 已在 (${coord.q}, ${coord.r}) 放置 Agent「${title}」`,
+      text: `${preset.emoji} 已在 (${coord.q}, ${coord.r}) 放置 Agent「${title}」`,
     })
     ctx.http.broadcast?.('code-civ:state-changed', { wsId, reason: 'create-unit', agentId })
     return {
@@ -2027,9 +2002,6 @@ export class CodeCivOrchestrator {
       agentId,
       title,
       role: req.role,
-      personaId: rolled.id,
-      propLabel: rolled.propLabel,
-      tagline: rolled.tagline,
     }
   }
 

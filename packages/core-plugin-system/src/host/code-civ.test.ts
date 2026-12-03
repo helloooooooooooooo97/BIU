@@ -359,8 +359,8 @@ test('1. Pack & Sandbox Mount + 5 Native Super-Tags Bootstrap', async () => {
     assert.equal(byId.size, 5)
 
     assert.equal(byId.get(CIV_TAG_IDS.domain)?.title, '产品')
-    assert.equal(byId.get(CIV_TAG_IDS.incident)?.title, '设计')
-    assert.equal(byId.get(CIV_TAG_IDS.work_item)?.title, '开发')
+    assert.equal(byId.get(CIV_TAG_IDS.incident)?.title, '缺陷')
+    assert.equal(byId.get(CIV_TAG_IDS.work_item)?.title, '研发')
     assert.equal(byId.get(CIV_TAG_IDS.quality_gate)?.title, '测试')
     assert.equal(byId.get(CIV_TAG_IDS.milestone)?.title, '项目')
 
@@ -606,7 +606,7 @@ test('2. R&D Knowledge Graph Compilation, ref/multi-ref Edges & Blocking Propaga
         kind: 'work_item',
         title: '自选地块需求',
         coord: pickedCoord,
-        values: { 状态: '待规划', 优先级: 'P1', 所属模块: domRecordId, 建筑样式: '穹顶', 地块颜色: '石青' },
+        values: { 状态: '待规划', 优先级: 'P1', 所属模块: domRecordId, 建筑样式: '产品基地', 地块颜色: '石青' },
       },
     })
     assert.equal(pinnedRes.status, 200)
@@ -622,12 +622,12 @@ test('2. R&D Knowledge Graph Compilation, ref/multi-ref Edges & Blocking Propaga
     // Update building style & tile color via /api/code-civ/nodes/update and verify tag sync
     const styleUpdRes = await callRoute(env.routes, 'POST /api/code-civ/nodes/update', {
       workspaceId: wsId,
-      body: { nodeId: pinnedNodeId, values: { 建筑样式: '堡垒', 地块颜色: '雪原' } },
+      body: { nodeId: pinnedNodeId, values: { 建筑样式: '研发基地', 地块颜色: '雪原' } },
     })
     assert.equal(styleUpdRes.status, 200)
     const updatedSnap = styleUpdRes.body.state as CivWorldSnapshot
     const updatedNode = updatedSnap.graph.nodes.find((n) => n.id === pinnedNodeId)
-    assert.equal(updatedNode?.buildingStyle, 'fortress')
+    assert.equal(updatedNode?.buildingStyle, 'workshop')
     assert.equal(updatedNode?.tileColor, 'snow')
 
     // Delete node via /api/code-civ/nodes/delete -> removes underlying BIU Page & clears pinnedCoords
@@ -965,21 +965,20 @@ test('5. Starter Preset (POST /api/code-civ/preset) & Lightweight Simplified Civ
     assert.ok(presetSnapshot.graph.edges.some((e) => e.kind === 'blocks'), 'expected blocking edge in starter preset')
     assert.ok(presetSnapshot.graph.nodes.some((n) => n.stage === 'blocked'), 'expected blocked work_item in starter preset')
 
-    // Place a real native BIU Agent unit at (0, 0) with personaId 'linus-torvalds' (auto-promoting (0,0) to land!)
+    // Place a real native BIU Agent unit at (0, 0) (auto-promoting (0,0) to land!)
     const unitRes = await callRoute(env.routes, 'POST /api/code-civ/units', {
       workspaceId: wsId,
-      body: { role: 'builder', coord: { q: 0, r: 0 }, personaId: 'linus-torvalds' },
+      body: { role: 'builder', coord: { q: 0, r: 0 } },
     })
     assert.equal(unitRes.status, 200)
     assert.equal(unitRes.body.ok, true)
     const createdAgentId = String(unitRes.body.agentId)
     assert.ok(createdAgentId, 'expected native BIU agentId')
     const createdAgentRow = env.agents.rows.find((r) => r.id === createdAgentId)
-    assert.equal(createdAgentRow?.title, 'Linus Torvalds', 'expected native /agents record titled Linus Torvalds')
+    assert.ok(createdAgentRow?.title, 'expected native /agents record to have a title')
     const snapshot = unitRes.body.state as CivWorldSnapshot
     assert.equal(snapshot.units.length, 1, 'expected 1 placed native Agent unit')
     assert.equal(snapshot.units[0]?.agentId, createdAgentId)
-    assert.equal(snapshot.units[0]?.personaId, 'linus-torvalds')
     assert.deepEqual(snapshot.units[0]?.coord, { q: 0, r: 0 })
 
     // Build Simplified Civ VI 3D scene in Node without throwing
@@ -1005,18 +1004,16 @@ test('5. Starter Preset (POST /api/code-civ/preset) & Lightweight Simplified Civ
       `expected lightweight scene (< 1,500 instances, 85%+ lighter than LEGO planet), got ${totalInstances}`,
     )
 
-    // Verify double-line territory borders exist cleanly at y=0.032 and y=0.044 (zero Z-fighting)
-    const hasOuterBorder = staticBatch.instances.box.some((b) => Math.abs(b.y - 0.032) < 1e-4)
-    const hasInnerBorder = staticBatch.instances.box.some((b) => Math.abs(b.y - 0.044) < 1e-4)
-    assert.ok(hasOuterBorder, 'expected outer territory border bars at y=0.032')
-    assert.ok(hasInnerBorder, 'expected inner territory border bars at y=0.044')
+    // Verify restrained single-line architectural tile framing at y=0.018 (zero rainbow neon double-borders)
+    const hasTileRim = staticBatch.instances.box.some((b) => Math.abs(b.y - 0.018) < 1e-4)
+    assert.ok(hasTileRim, 'expected restrained architectural tile rim bars at y=0.018')
 
-    // Verify landmarks, sleek Civ Agent figurines & renovation effects generated across batches
+    // Verify 3-base landmarks, minimalist Agent pawns & renovation effects generated across batches
     assert.ok(staticBatch.instances.hex.length >= snapshot.tiles.length)
-    assert.ok(dynamicBatch.instances.cyl.length > 0, 'expected tower / character cylinders')
-    assert.ok(dynamicBatch.instances.cone.length > 0, 'expected roofs / tents / robes / arrow tips')
-    assert.ok(dynamicBatch.instances.gable.length > 0, 'expected classical pitched roofs')
-    assert.ok(dynamicBatch.instances.sphere.length > 0, 'expected rounded character heads & beacons')
+    assert.ok(dynamicBatch.instances.cyl.length > 0, 'expected base plinths / towers / pawns cylinders')
+    assert.ok(dynamicBatch.instances.cone.length > 0, 'expected product base beacons & arrow tips')
+    assert.ok(dynamicBatch.instances.box.length > 0, 'expected R&D twin-tower blocks & radar arms')
+    assert.ok(dynamicBatch.instances.sphere.length > 0, 'expected rounded dome / pawn heads & beacons')
 
     // Verify dashed crimson blocking arrows (#C83E35 -> r ≈ 0.784, g ≈ 0.243, b ≈ 0.208)
     const crimsonDashes = dynamicBatch.instances.box.filter(
@@ -1241,30 +1238,22 @@ test('7. >200-Page Placement Regression & Blind-Box Great Person Gacha Roll', as
     assert.notEqual(farTile.biome, 'fog', 'tile at (-6, 14) should be promoted to land, not fog')
     assert.equal(farTile.nodeId, createdNodeId, 'tile at (-6, 14) should bind nodeId === createdNodeId')
 
-    // 2. Blind-box gacha roll: POST /api/code-civ/units without personaId for role 'fixer' (设计)
-    const gachaCoord: HexCoord = { q: 2, r: -1 }
-    const gachaRes = await callRoute(env.routes, 'POST /api/code-civ/units', {
+    // 2. Role-based Agent placement without great-people gacha: POST /api/code-civ/units for role 'builder'
+    const unitCoord: HexCoord = { q: 2, r: -1 }
+    const unitRes = await callRoute(env.routes, 'POST /api/code-civ/units', {
       workspaceId: wsId,
-      body: { role: 'fixer', coord: gachaCoord },
+      body: { role: 'builder', coord: unitCoord },
     })
-    assert.equal(gachaRes.status, 200)
-    assert.equal(gachaRes.body.ok, true)
-    const designGreatPeople = new Set(['jony-ive', 'dieter-rams', 'don-norman', 'dylan-field', 'kenya-hara'])
-    const rolledPersonaId = String(gachaRes.body.personaId ?? '')
-    assert.ok(
-      designGreatPeople.has(rolledPersonaId),
-      `expected body.personaId to be one of the 5 Design Great People, got ${rolledPersonaId}`,
-    )
-    const rolledAgentId = String(gachaRes.body.agentId ?? '')
-    assert.ok(rolledAgentId, 'expected rolled agentId')
+    assert.equal(unitRes.status, 200)
+    assert.equal(unitRes.body.ok, true)
+    const placedAgentId = String(unitRes.body.agentId ?? '')
+    assert.ok(placedAgentId, 'expected placed agentId')
 
-    const gachaSnap = gachaRes.body.state as CivWorldSnapshot
-    const rolledUnit = gachaSnap.units.find(
-      (u) => u.agentId === rolledAgentId && u.personaId === rolledPersonaId,
-    )
-    assert.ok(rolledUnit, `expected state.units to contain rolled unit ${rolledAgentId} (${rolledPersonaId})`)
-    assert.equal(rolledUnit.role, 'fixer')
-    assert.deepEqual(rolledUnit.coord, gachaCoord)
+    const unitSnap = unitRes.body.state as CivWorldSnapshot
+    const placedUnit = unitSnap.units.find((u) => u.agentId === placedAgentId)
+    assert.ok(placedUnit, `expected state.units to contain placed unit ${placedAgentId}`)
+    assert.equal(placedUnit.role, 'builder')
+    assert.deepEqual(placedUnit.coord, unitCoord)
   } finally {
     await env.cleanup()
   }

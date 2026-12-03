@@ -739,21 +739,21 @@ void main() {
   float ndotl = max(dot(N, L), 0.0);
   float shadow = (ndotl > 0.01 && v_shade < 0.85) ? sampleShadow(v_lightClip, ndotl) : 1.0;
 
-  // Low-glare California twilight / midnight dark-navy hemisphere ambient
-  vec3 skyCol = vec3(0.24, 0.34, 0.48);
-  vec3 gndCol = vec3(0.09, 0.13, 0.20);
+  // Balanced architectural twilight hemisphere ambient (crisp legibility without muddy blacks)
+  vec3 skyCol = vec3(0.34, 0.45, 0.60);
+  vec3 gndCol = vec3(0.14, 0.19, 0.28);
   float hemi = N.y * 0.5 + 0.5;
-  vec3 ambient = mix(gndCol, skyCol, hemi) * 0.72;
+  vec3 ambient = mix(gndCol, skyCol, hemi) * 0.88;
 
-  // Cool-balanced soft moonlight directional key
-  vec3 moonCol = vec3(0.76, 0.84, 0.96);
-  float litFactor = mix(0.28, 1.0, shadow);
-  vec3 diffuse = moonCol * (ndotl * 0.62 * litFactor);
+  // Clean directional key light for crisp low-poly architectural facet separation
+  vec3 moonCol = vec3(0.90, 0.93, 1.00);
+  float litFactor = mix(0.32, 1.0, shadow);
+  vec3 diffuse = moonCol * (ndotl * 0.72 * litFactor);
 
   // Subtle cool-indigo fill bounce from opposite azimuth so dark low-poly facets stay crisp & legible
-  vec3 fillDir = normalize(vec3(-L.x, 0.38, -L.z));
-  float fill = max(dot(N, fillDir), 0.0) * 0.18;
-  vec3 fillLight = vec3(0.28, 0.38, 0.54) * fill;
+  vec3 fillDir = normalize(vec3(-L.x, 0.42, -L.z));
+  float fill = max(dot(N, fillDir), 0.0) * 0.22;
+  vec3 fillLight = vec3(0.32, 0.44, 0.62) * fill;
 
   vec3 color = base * (ambient + diffuse + fillLight);
 
