@@ -1,0 +1,167 @@
+import { AiAvatar } from '@biu/biu-ui/ai-avatar'
+import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
+import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
+import type { ChannelMemberView } from '../shared/channel-types.ts'
+
+export const PIN_STORAGE_KEY = 'channel.floatingSidebar.pinned'
+export const HOVER_CLOSE_DELAY_MS = 160
+export const MAX_RAIL_AVATARS = 6
+
+/**
+ * 视觉尺寸补偿常量：
+ * StaticMascotMark 内置 viewBox（-15 -15 259 259）带有约 22% 留白且为异形轮廓，
+ * 人类头像为满幅正圆，因此给 Agent 放大约 1.25x 放入同一光学格内，使两者视觉体量完全等大。
+ */
+export const RAIL_SLOT_PX = 24
+export const RAIL_HUMAN_PX = 22
+export const RAIL_AGENT_PX = 28
+
+export const ROW_SLOT_PX = 28
+export const ROW_HUMAN_PX = 24
+export const ROW_AGENT_PX = 30
+
+export const PRIMARY_TABS: Array<{
+  id: 'roster' | 'search' | 'pins' | 'saved' | 'summary'
+  label: string
+  testId: string
+}> = [
+  { id: 'roster', label: '成员', testId: 'channel-quick-roster' },
+  { id: 'search', label: '聊天', testId: 'channel-quick-search' },
+  { id: 'pins', label: '置顶', testId: 'channel-quick-pins' },
+  { id: 'saved', label: '收藏', testId: 'channel-quick-saved' },
+  { id: 'summary', label: '总结', testId: 'channel-quick-summarize' },
+]
+
+export function readInitialPinned(): boolean {
+  try {
+    return readStorageString(PIN_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function writePinned(pinned: boolean) {
+  try {
+    writeStorageString(PIN_STORAGE_KEY, pinned ? '1' : '0')
+  } catch {
+    /* ignore */
+  }
+}
+
+export function formatCompactTime(ts: number): string {
+  if (!ts) return ''
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return ''
+  const now = new Date()
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  const hhmm = d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+  if (sameDay) return hhmm
+  return `${d.getMonth() + 1}/${d.getDate()} ${hhmm}`
+}
+
+export function RosterAvatar({
+  avatar,
+  seed,
+  size = ROW_HUMAN_PX,
+}: {
+  avatar?: string
+  seed: string
+  size?: number
+}) {
+  const clean = avatar?.trim()
+  if (clean) {
+    return (
+      <img
+        src={clean}
+        alt=""
+        className="shrink-0 rounded-full object-cover"
+        style={{ width: size, height: size }}
+      />
+    )
+  }
+  return <AiAvatar seed={seed || 'biu-ai'} size={size} className="shrink-0 rounded-full" />
+}
+
+export function ChannelFloatingRail({
+  visible,
+  overflow,
+  busyAgentIds,
+  resolveAvatar,
+  isOnline,
+  onExpand,
+}: {
+  visible: ChannelMemberView[]
+  overflow: number
+  busyAgentIds: Set<string>
+  resolveAvatar: (accountId?: string, serverAvatar?: string) => string | undefined
+  isOnline: (accountId?: string) => boolean
+  onExpand: () => void
+}) {
+  const isSingleRailItem = visible.length === 1 && overflow === 0
+  return (
+    <button
+      type="button"
+      data-testid="channel-floating-rail"
+      data-single={isSingleRailItem ? 'true' : 'false'}
+      title="悬停或点击展开成员与快捷面板"
+      aria-label="展开成员与快捷面板"
+      onClick={onExpand}
+      className={
+        isSingleRailItem
+          ? 'pointer-events-auto flex cursor-pointer flex-col items-center rounded-full border-0 bg-transparent p-1 transition-all'
+          : 'pointer-events-auto flex cursor-pointer flex-col items-center gap-2 rounded-full border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover)/90 px-1.5 py-2 shadow-(--biu-shadow-popover) backdrop-blur-xl transition-all hover:bg-(--biu-color-bg-popover)'
+      }
+    >
+      {visible.map((m) =>
+        m.memberType === 'agent' ? (
+          <span
+            key={`rail:agent:${m.memberId}`}
+            data-testid={`channel-floating-rail-agent-${m.memberId}`}
+            className="relative flex shrink-0 items-center justify-center overflow-visible"
+            style={{ width: RAIL_SLOT_PX, height: RAIL_SLOT_PX }}
+            title={`${m.name}（Agent）`}
+          >
+            <SidebarMascot
+              size={RAIL_AGENT_PX}
+              sessionId={m.memberId}
+              identity={resolveSessionMascot(m.memberId, m.mascot)}
+              busy={busyAgentIds.has(m.memberId)}
+              animate={false}
+              className="shrink-0"
+              title=""
+            />
+          </span>
+        ) : (
+          <span
+            key={`rail:account:${m.memberId}`}
+            data-testid={`channel-floating-rail-account-${m.memberId}`}
+            className="relative flex shrink-0 items-center justify-center"
+            style={{ width: RAIL_SLOT_PX, height: RAIL_SLOT_PX }}
+            title={m.name}
+          >
+            <RosterAvatar
+              avatar={resolveAvatar(m.memberId, m.avatar)}
+              seed={m.memberId}
+              size={RAIL_HUMAN_PX}
+            />
+            {isOnline(m.memberId) ? (
+              <span
+                className={`absolute right-0 bottom-0 size-2 rounded-full bg-emerald-500 ring-[1.5px] ${
+                  isSingleRailItem ? 'ring-(--biu-color-bg)' : 'ring-(--biu-color-bg-popover)'
+                }`}
+              />
+            ) : null}
+          </span>
+        ),
+      )}
+      {overflow > 0 ? (
+        <span className="text-[10px] font-medium text-(--biu-color-text-subtle) tabular-nums">
+          +{overflow}
+        </span>
+      ) : null}
+    </button>
+  )
+}
