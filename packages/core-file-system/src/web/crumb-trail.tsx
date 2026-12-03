@@ -8,6 +8,12 @@ import { CrumbItemGlyph, TableGlyph } from './nav-glyphs.tsx'
 import { crumbButtonAction, type Crumb, type CrumbChoice, type CrumbTarget } from './sidebar-nav.ts'
 import { emitFsdbChange } from '@biu/type-file-system'
 import { FSDB_CRUMB_LABELS_EVENT, emitFsdbEvent } from './fsdb-events.ts'
+import {
+  isElementInInactivePane,
+  isElementInResizingSplit,
+  observePaneActive,
+  subscribeSplitResizeEnd,
+} from './inspector-pane-cost.ts'
 import { pullSavedViews } from './view-storage.ts'
 
 function canOpenCrumbMenu(crumb: Crumb) {
@@ -265,17 +271,41 @@ export function CrumbTrail({
     const node = trailRef.current
     const host = node?.parentElement
     if (!node || !host) return
+    let raf = 0
+    let deferredByResize = false
     const measure = () => {
+      if (isElementInInactivePane(node)) return
+      if (isElementInResizingSplit(node)) {
+        deferredByResize = true
+        return
+      }
       setLeafOnly(false)
-      requestAnimationFrame(() => {
+      if (raf) cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(() => {
+        raf = 0
         if (!trailRef.current || !host.isConnected) return
+        if (isElementInResizingSplit(trailRef.current)) {
+          deferredByResize = true
+          return
+        }
         setLeafOnly(trailRef.current.scrollWidth > host.clientWidth + 1)
       })
     }
     measure()
     const ro = new ResizeObserver(measure)
     ro.observe(host)
-    return () => ro.disconnect()
+    const stopPaneActive = observePaneActive(node, measure)
+    const stopResizeEnd = subscribeSplitResizeEnd(() => {
+      if (!deferredByResize) return
+      deferredByResize = false
+      measure()
+    })
+    return () => {
+      if (raf) cancelAnimationFrame(raf)
+      ro.disconnect()
+      stopPaneActive()
+      stopResizeEnd()
+    }
   }, [collapseToLeaf, crumbs])
 
   return (

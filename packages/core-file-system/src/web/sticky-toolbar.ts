@@ -1,4 +1,5 @@
 import { useLayoutEffect, type RefObject } from 'react'
+import { isElementInResizingSplit, subscribeSplitResizeEnd } from './inspector-pane-cost.ts'
 import { bindPageRead, supportsScrollDrivenProgress } from './page-read.ts'
 
 export function stickyHeadOffset(desired: number, tableTop: number, tableH: number, headH: number) {
@@ -29,13 +30,27 @@ export function useStickyToolbar(ref: RefObject<HTMLElement | null>) {
     const onScroll = () => read?.poke()
     let ro: ResizeObserver | null = null
     let mo: MutationObserver | null = null
+    let stopResizeEnd: (() => void) | null = null
+    let deferredByResize = false
     if (read && scroller) {
       onScroll()
       scroller.addEventListener('scroll', onScroll, { passive: true })
-      ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(onScroll)
+      const onResize = () => {
+        if (isElementInResizingSplit(el)) {
+          deferredByResize = true
+          return
+        }
+        onScroll()
+      }
+      ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(onResize)
       ro?.observe(scroller)
       const inner = scroller.firstElementChild
       if (inner) ro?.observe(inner)
+      stopResizeEnd = subscribeSplitResizeEnd(() => {
+        if (!deferredByResize) return
+        deferredByResize = false
+        onScroll()
+      })
       const wrap = el.parentElement?.querySelector('.tasks-table-wrap')
       mo = wrap ? new MutationObserver(onScroll) : null
       if (wrap instanceof Element) mo?.observe(wrap, { childList: true })
@@ -43,6 +58,7 @@ export function useStickyToolbar(ref: RefObject<HTMLElement | null>) {
     return () => {
       io.disconnect()
       ro?.disconnect()
+      stopResizeEnd?.()
       mo?.disconnect()
       read?.stop()
       if (read && scroller) scroller.removeEventListener('scroll', onScroll)

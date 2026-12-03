@@ -503,14 +503,29 @@ export function SessionRecordChat({
     const stageEl = stageRef.current
     const scroller = findEmbedScroller(paneRef.current)
     if (!stageEl || !scroller || typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(() => {
+    let deferredByResize = false
+    const syncBottom = () => {
       if (prependRef.current) return
+      if (stageEl.closest('.is-resizing, .is-split-resizing')) {
+        deferredByResize = true
+        return
+      }
       if (stickToBottomRef.current) {
         scroller.scrollTop = scroller.scrollHeight
       }
-    })
+    }
+    const ro = new ResizeObserver(syncBottom)
     ro.observe(stageEl)
-    return () => ro.disconnect()
+    const onResizeEnd = () => {
+      if (!deferredByResize) return
+      deferredByResize = false
+      syncBottom()
+    }
+    window.addEventListener('biu:split-resize-end', onResizeEnd)
+    return () => {
+      ro.disconnect()
+      window.removeEventListener('biu:split-resize-end', onResizeEnd)
+    }
   }, [sessionId])
 
   const sendToSession = useCallback(

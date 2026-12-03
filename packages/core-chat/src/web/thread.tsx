@@ -530,15 +530,29 @@ function NodeView({
     if (node.kind !== 'user') return
     const el = bubbleRef.current
     if (!el) return
+    let deferredByResize = false
     const measure = () => {
       if (expanded) return
+      if (el.closest('.is-resizing, .is-split-resizing')) {
+        deferredByResize = true
+        return
+      }
       setOverflows(userBubbleClips(el))
     }
     measure()
     if (typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(measure)
     ro.observe(el)
-    return () => ro.disconnect()
+    const onResizeEnd = () => {
+      if (!deferredByResize) return
+      deferredByResize = false
+      measure()
+    }
+    window.addEventListener('biu:split-resize-end', onResizeEnd)
+    return () => {
+      ro.disconnect()
+      window.removeEventListener('biu:split-resize-end', onResizeEnd)
+    }
   }, [expanded, node.kind, userText])
 
   if (node.kind === 'user') {
@@ -968,13 +982,27 @@ export const ChatThread = memo(function ChatThread(props: SlotProps) {
     const root = rootRef.current
     const parent = scrollRef.current
     if (!root || !parent) return
+    let deferredByResize = false
     const pin = () => {
       if (!stickToBottomRef.current) return
+      if (root.closest('.is-resizing, .is-split-resizing')) {
+        deferredByResize = true
+        return
+      }
       applyFollow(parent)
     }
     const ro = new ResizeObserver(pin)
     ro.observe(root)
-    return () => ro.disconnect()
+    const onResizeEnd = () => {
+      if (!deferredByResize) return
+      deferredByResize = false
+      pin()
+    }
+    window.addEventListener('biu:split-resize-end', onResizeEnd)
+    return () => {
+      ro.disconnect()
+      window.removeEventListener('biu:split-resize-end', onResizeEnd)
+    }
   }, [sessionId, scrollEpoch])
 
   useEffect(() => {
