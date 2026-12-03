@@ -375,6 +375,48 @@ export interface AgentDispatchPort {
   cancelSessionTurn?(sessionId: string): Promise<boolean> | boolean
 }
 
+export type SqlDialect = 'sqlite' | 'postgres'
+export type SqlRow = Record<string, unknown>
+
+export interface SqlRunResult {
+  changes: number
+  lastInsertRowid?: number | string
+}
+
+export interface SqlHealthResult {
+  ok: boolean
+  dialect: SqlDialect
+  latencyMs: number
+  error?: string
+}
+
+export interface SqlTx {
+  readonly dialect: SqlDialect
+  query<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T[]>
+  queryOne<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T | null>
+  execute(sql: string, params?: readonly unknown[]): Promise<SqlRunResult>
+  execRaw(sql: string): Promise<void>
+}
+
+export interface SqlDriverPort {
+  readonly driver: string
+  readonly dialect: SqlDialect
+  readonly isDistributed: boolean
+  query<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T[]>
+  queryOne<T = SqlRow>(sql: string, params?: readonly unknown[]): Promise<T | null>
+  execute(sql: string, params?: readonly unknown[]): Promise<SqlRunResult>
+  execRaw(sql: string): Promise<void>
+  transaction<T>(fn: (tx: SqlTx) => Promise<T>): Promise<T>
+  healthCheck(): Promise<SqlHealthResult>
+  close(): Promise<void>
+}
+
+declare module 'cordis' {
+  interface Context {
+    sqlDriver: SqlDriverPort
+  }
+}
+
 // ============================================================================
 // Runtime Observability Port
 // ============================================================================
@@ -627,4 +669,8 @@ export function getSkillsPort(ctx: Context): SkillsPort | undefined {
 
 export function getObservabilityPort(ctx: Context): ObservabilityPort | undefined {
   return safeGet<ObservabilityPort>(ctx, 'observability')
+}
+
+export function getSqlDriverPort(ctx: Context): SqlDriverPort | undefined {
+  return safeGet<SqlDriverPort>(ctx, 'sqlDriver')
 }
