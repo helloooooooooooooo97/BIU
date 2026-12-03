@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { join } from 'node:path'
@@ -60,6 +61,7 @@ export class HubService extends Service {
 
   constructor(ctx: Context, catalog: CatalogEntry[]) {
     super(ctx, 'hub')
+    const runDetached = AsyncLocalStorage.snapshot()
     let snapTimer: ReturnType<typeof setTimeout> | null = null
     let pendingGlobal = false
     const pendingWorkspaces = new Set<string>()
@@ -81,47 +83,53 @@ export class HubService extends Service {
         pendingGlobal = false
         pendingWorkspaces.clear()
         pendingAccounts.clear()
-        // Snapshot contains an account-specific plugin manifest. Push only an
-        // invalidation signal; every browser pulls its own filtered snapshot.
-        if (sendGlobal) {
-          broadcastPluginsChanged(ctx)
-          return
-        }
-        const httpSvc = getHttpPort(ctx) as
-          | {
-              broadcast?: (type: string, payload: unknown, workspaceId?: string, accountId?: string) => void
-              broadcastWorkspace?: (workspaceId: string, type: string, payload: unknown) => void
-              broadcastAccount?: (accountId: string, type: string, payload: unknown) => void
+        // Run in the constructor's detached AsyncLocalStorage snapshot so global
+        // broadcasts never inherit a stale workspaceId/accountId from whichever
+        // request happened to schedule snapTimer.
+        runDetached(() => {
+          // Snapshot contains an account-specific plugin manifest. Push only an
+          // invalidation signal; every browser pulls its own filtered snapshot.
+          if (sendGlobal) {
+            broadcastPluginsChanged(ctx)
+            return
+          }
+          const httpSvc = getHttpPort(ctx) as
+            | {
+                broadcast?: (type: string, payload: unknown, workspaceId?: string, accountId?: string) => void
+                broadcastWorkspace?: (workspaceId: string, type: string, payload: unknown) => void
+                broadcastAccount?: (accountId: string, type: string, payload: unknown) => void
+              }
+            | undefined
+          const rt = getRealtimePort(ctx)
+          for (const ws of workspaces) {
+            if (typeof httpSvc?.broadcastWorkspace === 'function') {
+              httpSvc.broadcastWorkspace(ws, 'plugins/changed', { ts })
+            } else if (typeof httpSvc?.broadcast === 'function') {
+              httpSvc.broadcast('plugins/changed', { ts, workspaceId: ws }, ws, '')
+            } else {
+              void rt?.publish?.('biu:ws:broadcast', {
+                type: 'plugins/changed',
+                payload: { ts, workspaceId: ws },
+                workspaceId: ws,
+              })
             }
-          | undefined
-        const rt = getRealtimePort(ctx)
-        for (const ws of workspaces) {
-          if (typeof httpSvc?.broadcastWorkspace === 'function') {
-            httpSvc.broadcastWorkspace(ws, 'plugins/changed', { ts })
-          } else if (typeof httpSvc?.broadcast === 'function') {
-            httpSvc.broadcast('plugins/changed', { ts, workspaceId: ws }, ws, '')
-          } else {
-            void rt?.publish?.('biu:ws:broadcast', {
-              type: 'plugins/changed',
-              payload: { ts, workspaceId: ws },
-              workspaceId: ws,
-            })
           }
-        }
-        for (const acct of accounts) {
-          if (typeof httpSvc?.broadcastAccount === 'function') {
-            httpSvc.broadcastAccount(acct, 'plugins/changed', { ts })
-          } else if (typeof httpSvc?.broadcast === 'function') {
-            httpSvc.broadcast('plugins/changed', { ts, accountId: acct }, undefined, acct)
-          } else {
-            void rt?.publish?.('biu:ws:broadcast', {
-              type: 'plugins/changed',
-              payload: { ts, accountId: acct },
-              accountId: acct,
-            })
+          for (const acct of accounts) {
+            if (typeof httpSvc?.broadcastAccount === 'function') {
+              httpSvc.broadcastAccount(acct, 'plugins/changed', { ts })
+            } else if (typeof httpSvc?.broadcast === 'function') {
+              httpSvc.broadcast('plugins/changed', { ts, accountId: acct }, undefined, acct)
+            } else {
+              void rt?.publish?.('biu:ws:broadcast', {
+                type: 'plugins/changed',
+                payload: { ts, accountId: acct },
+                accountId: acct,
+              })
+            }
           }
-        }
+        })
       }, 40)
+      snapTimer.unref?.()
     }
     ctx.effect(() => () => {
       if (snapTimer) {
@@ -190,12 +198,78 @@ export class HubService extends Service {
     }
   }
 
-  snapshotEtag(accountId: string, workspaceId: string): string {
-    const db = this.ctx.get('database') as
-      | { collectionsList?: () => Array<{ id: string; path: string; label?: string }> }
+  private resolveStorePluginAccess(accountId: string, workspaceId: string): {
+    allowed: Set<string>
+    pinned: Map<string, string>
+  } {
+    const allowed = new Set<string>()
+    const pinned = new Map<string, string>()
+    const storeIds: string[] = []
+    for (const { entry } of this.forks.values()) {
+      if (isStorePackage(entry.packageName)) storeIds.push(entry.id)
+    }
+    if (storeIds.length === 0) return { allowed, pinned }
+
+    const store = getAccountPort(this.ctx)?.store as
+      | (NonNullable<ReturnType<typeof getAccountPort>>['store'] & {
+          listUserPluginInstalls?: (
+            accountId: string,
+            workspaceId: string,
+          ) => Array<{ pluginId: string; versionHash?: string; enabled: boolean }>
+        })
       | undefined
-    const cols = db?.collectionsList ? db.collectionsList() : []
-    const store = getAccountPort(this.ctx)?.store
+    if (!store) return { allowed, pinned }
+
+    // Fast batch path: 2 SQLite queries total instead of 5*N per-plugin queries
+    if (typeof store.listUserPluginInstalls === 'function' && store.activations?.bundlesForKind) {
+      if (!accountId || !workspaceId) return { allowed, pinned }
+      if (store.isMember && !store.isMember(accountId, workspaceId)) return { allowed, pinned }
+      const installs = store.listUserPluginInstalls(accountId, workspaceId)
+      const installByPlugin = new Map<string, { versionHash?: string; enabled: boolean }>()
+      for (const inst of installs) {
+        installByPlugin.set(inst.pluginId, inst)
+      }
+      const bundles = store.activations.bundlesForKind({
+        workspaceId,
+        resourceKind: 'plugin',
+        accountId,
+      })
+      for (const pluginId of storeIds) {
+        const install = installByPlugin.get(pluginId)
+        const bundle = bundles.get(pluginId)
+        let isAllowed = false
+        if (bundle?.personalRule) {
+          if (bundle.personalRule.enabled) {
+            // listUserPluginInstalls already excludes taken-down plugins
+            isAllowed = install ? true : !store.isPluginTakenDown?.(pluginId)
+          }
+        } else {
+          isAllowed = Boolean(install?.enabled)
+        }
+        if (isAllowed) {
+          allowed.add(pluginId)
+          if (install?.versionHash) pinned.set(pluginId, install.versionHash)
+        }
+      }
+      return { allowed, pinned }
+    }
+
+    // Fallback for lightweight/mock stores: single pass per store plugin
+    for (const pluginId of storeIds) {
+      if (!store.canAccessPlugin?.(accountId, workspaceId, pluginId)) continue
+      allowed.add(pluginId)
+      const ver = store.pinnedPluginVersion?.(accountId, workspaceId, pluginId)
+      if (ver) pinned.set(pluginId, ver)
+    }
+    return { allowed, pinned }
+  }
+
+  private computeSnapshotEtag(
+    accountId: string,
+    workspaceId: string,
+    cols: Array<{ id: string; path: string; label?: string }>,
+    access: { allowed: Set<string>; pinned: Map<string, string> },
+  ): string {
     const hash = createHash('sha1')
     hash.update(`gen:${this.stateGen}\0acct:${accountId}\0ws:${workspaceId}\0`)
     for (const col of cols) {
@@ -203,9 +277,8 @@ export class HubService extends Service {
     }
     for (const { entry, fiber } of this.forks.values()) {
       if (!isStorePackage(entry.packageName)) continue
-      const allowed = Boolean(store?.canAccessPlugin?.(accountId, workspaceId, entry.id))
-      if (!allowed) continue
-      const pinned = store?.pinnedPluginVersion?.(accountId, workspaceId, entry.id) ?? ''
+      if (!access.allowed.has(entry.id)) continue
+      const pinned = access.pinned.get(entry.id) ?? ''
       const enabled = Boolean(fiber && fiber.uid !== null)
       hash.update(`p:${entry.id}:${enabled ? 1 : 0}:${pinned}:${entry.web ?? ''}\0`)
     }
@@ -213,36 +286,76 @@ export class HubService extends Service {
     return `W/"snap-${this.stateGen}-${cols.length}-${fp}"`
   }
 
-  snapshotFor(accountId: string, workspaceId: string) {
-    const snapshot = this.snapshot()
-    const store = getAccountPort(this.ctx)?.store
-    const allowed = new Set(
-      snapshot.plugins
-        .filter(
-          (plugin) =>
-            !isStorePackage(plugin.packageName) ||
-            Boolean(store?.canAccessPlugin?.(accountId, workspaceId, plugin.id)),
-        )
-        .map((plugin) => plugin.id),
-    )
-    const plugins = snapshot.plugins
-      .filter((plugin) => allowed.has(plugin.id))
-      .map((plugin) => {
-        if (!isStorePackage(plugin.packageName) || !plugin.web) return plugin
-        const pinned = store?.pinnedPluginVersion?.(accountId, workspaceId, plugin.id)
+  private buildSnapshotFor(
+    workspaceId: string,
+    collections: ReturnType<typeof listSnapshotCollections>,
+    access: { allowed: Set<string>; pinned: Map<string, string> },
+  ) {
+    const plugins: Array<{
+      id: string
+      name: string
+      layer: string
+      blurb: string
+      inject: string[]
+      togglable: boolean
+      enabled: boolean
+      state: string
+      web?: string
+      packageName?: string
+    }> = [...this.kernelRows()]
+    for (const { entry, fiber } of this.forks.values()) {
+      const storePkg = isStorePackage(entry.packageName)
+      if (storePkg && !access.allowed.has(entry.id)) continue
+      let web = entry.web
+      if (storePkg && web) {
+        const pinned = access.pinned.get(entry.id)
         const baseWeb = pinned
-          ? `/api/plugin-store/files/${encodeURIComponent(plugin.id)}/web.js?v=${encodeURIComponent(pinned)}`
-          : plugin.web
+          ? `/api/plugin-store/files/${encodeURIComponent(entry.id)}/web.js?v=${encodeURIComponent(pinned)}`
+          : web
         const separator = baseWeb.includes('?') ? '&' : '?'
-        return {
-          ...plugin,
-          web: `${baseWeb}${separator}workspaceId=${encodeURIComponent(workspaceId)}`,
-        }
+        web = `${baseWeb}${separator}workspaceId=${encodeURIComponent(workspaceId)}`
+      }
+      plugins.push({
+        id: entry.id,
+        name: entry.name,
+        layer: entry.layer,
+        blurb: entry.blurb,
+        inject: entry.inject ?? [],
+        togglable: entry.togglable,
+        enabled: Boolean(fiber && fiber.uid !== null),
+        state: fiber ? STATE[fiber.state] ?? String(fiber.state) : 'off',
+        ...(web ? { web } : {}),
+        ...(entry.packageName ? { packageName: entry.packageName } : {}),
       })
-    return {
-      ...snapshot,
-      plugins,
     }
+    return {
+      seq: ++this.seq,
+      plugins,
+      collections,
+    }
+  }
+
+  /** 单次查询构造 ETag 与延迟快照生成器，避免 GET /api/snapshot 在 ETag 与正文阶段重复查库。 */
+  prepareSnapshot(accountId: string, workspaceId: string) {
+    const collections = listSnapshotCollections(this.ctx)
+    const access = this.resolveStorePluginAccess(accountId, workspaceId)
+    const etag = this.computeSnapshotEtag(accountId, workspaceId, collections, access)
+    return {
+      etag,
+      buildSnapshot: () => this.buildSnapshotFor(workspaceId, collections, access),
+    }
+  }
+
+  snapshotEtag(accountId: string, workspaceId: string): string {
+    const collections = listSnapshotCollections(this.ctx)
+    const access = this.resolveStorePluginAccess(accountId, workspaceId)
+    return this.computeSnapshotEtag(accountId, workspaceId, collections, access)
+  }
+
+  snapshotFor(accountId: string, workspaceId: string) {
+    const collections = listSnapshotCollections(this.ctx)
+    const access = this.resolveStorePluginAccess(accountId, workspaceId)
+    return this.buildSnapshotFor(workspaceId, collections, access)
   }
 
   /** 运行时挂上商店已安装包（预编译 ESM），不改 cordis.plugins.json。 */
@@ -336,7 +449,7 @@ export function registerSnapshotRoute(ctx: Context, hubInstance?: HubService) {
   ctx.http.route('GET', '/api/snapshot', (route) => {
     const accountId = currentAccountId()
     const workspaceId = currentRequestWorkspaceId()
-    const etag = hub.snapshotEtag(accountId, workspaceId)
+    const { etag, buildSnapshot } = hub.prepareSnapshot(accountId, workspaceId)
     const vary = 'Authorization, Cookie, X-Biu-Workspace-Id'
     route.res.setHeader('cache-control', 'private, no-cache')
     route.res.setHeader('etag', etag)
@@ -349,7 +462,7 @@ export function registerSnapshotRoute(ctx: Context, hubInstance?: HubService) {
       })
       return
     }
-    route.send(200, hub.snapshotFor(accountId, workspaceId))
+    route.send(200, buildSnapshot())
   })
 }
 

@@ -68,6 +68,8 @@ export class StoreCore {
   readonly memberDisplayCache = new Map<string, { name: string; avatar: string }>()
   readonly accountBasicCache = new Map<string, { id: string; name: string; createdAt: number }>()
   readonly tokenAuthCache = new Map<string, CachedTokenAuth>()
+  readonly membershipMineCache = new Map<string, Set<string>>()
+  membershipAnyCache: Set<string> | null = null
 
   constructor(rawDb: DatabaseSync) {
     // 复用高频 SQLite prepared statement，避免 200+ 处鉴权/成员查询每次重复编译 SQL。
@@ -77,6 +79,9 @@ export class StoreCore {
       const requested = currentRequestWorkspaceId()
       if (requested && this.isMember(accountId, requested)) return requested
       return this.accountActiveWorkspace(accountId)
+    })
+    this.authorization.onInvalidate(() => {
+      this.invalidateMembershipCache()
     })
     this.ensureBuiltInRoot()
     this.ensureActivityTable()
@@ -313,20 +318,63 @@ export class StoreCore {
     if (!caller || caller === accountId) this.writeState('active', workspaceId)
   }
 
+  invalidateMembershipCache() {
+    this.membershipMineCache.clear()
+    this.membershipAnyCache = null
+  }
+
+  clearAllCaches() {
+    this.permissionPolicyCache.clear()
+    this.memberRoleCache.clear()
+    this.memberDisplayCache.clear()
+    this.accountBasicCache.clear()
+    this.tokenAuthCache.clear()
+    this.invalidateMembershipCache()
+  }
+
   membership() {
     const active = this.activeWorkspaceId()
     const home = this.homeWorkspaceId()
-    const rows = this.db
-      .prepare('SELECT workspace_id, collection, record_id FROM resource_policies')
-      .all() as Array<{ workspace_id: string; collection: string; record_id: string }>
-    const mine = new Set<string>()
-    const any = new Set<string>()
-    for (const row of rows) {
-      const key = `${row.collection}\t${row.record_id}`
-      any.add(key)
-      if (row.workspace_id === active) mine.add(key)
+    const strict = Boolean(currentAccountId())
+
+    let mine: Set<string>
+    if (!active) {
+      mine = new Set<string>()
+    } else {
+      const cachedMine = this.membershipMineCache.get(active)
+      if (cachedMine) {
+        mine = cachedMine
+      } else {
+        const rows = this.db
+          .prepare('SELECT collection, record_id FROM resource_policies WHERE workspace_id = ?')
+          .all(active) as Array<{ collection: string; record_id: string }>
+        mine = new Set<string>()
+        for (const row of rows) {
+          mine.add(`${row.collection}\t${row.record_id}`)
+        }
+        setBounded(this.membershipMineCache, active, mine, HOT_CACHE_MAX_ENTRIES)
+      }
     }
-    return { active, home, mine, any, strict: Boolean(currentAccountId()) }
+
+    // In strict mode (authenticated user) or non-home workspace, callers reject any record not in `mine`
+    // regardless of `any`, avoiding an unconditional full-table scan of other workspaces' rows.
+    let any: Set<string>
+    if (strict || active !== home) {
+      any = mine
+    } else if (this.membershipAnyCache) {
+      any = this.membershipAnyCache
+    } else {
+      const rows = this.db
+        .prepare('SELECT collection, record_id FROM resource_policies')
+        .all() as Array<{ collection: string; record_id: string }>
+      any = new Set<string>()
+      for (const row of rows) {
+        any.add(`${row.collection}\t${row.record_id}`)
+      }
+      this.membershipAnyCache = any
+    }
+
+    return { active, home, mine, any, strict }
   }
 
   invalidateMemberCache(workspaceId: string, accountId: string) {
@@ -338,6 +386,7 @@ export class StoreCore {
   invalidateWorkspaceCaches(workspaceId: string) {
     this.permissionPolicyCache.delete(workspaceId)
     this.presenceByWorkspace.delete(workspaceId)
+    this.invalidateMembershipCache()
     const prefix = `${workspaceId}\0`
     for (const key of this.memberRoleCache.keys()) {
       if (key.startsWith(prefix)) this.memberRoleCache.delete(key)

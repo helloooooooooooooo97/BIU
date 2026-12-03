@@ -2,6 +2,7 @@ import type { Context } from 'cordis'
 import { probeLlmConnection, type LlmConfig } from '@biu/host-llm'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import { sliceTailTurns } from '@biu/host-sessions/window'
+import { runWithToolPolicy } from '@biu/host-tools'
 import type { SessionConfig, SessionEvent } from '@biu/type-session'
 import {
   CHAT_PROVIDERS,
@@ -208,7 +209,7 @@ export function buildChatPublicView(ctx: Context, config: ChatConfig) {
         return ep ? endpointConfigured(config, ep) : false
       })(),
     })),
-    tools: ctx.tools.names(),
+    tools: runWithToolPolicy({ mode: config.agentMode, extras: config.extraTools }, () => ctx.tools.names()),
     toolCatalog: [
       {
         name: 'goal',

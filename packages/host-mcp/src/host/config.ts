@@ -1,6 +1,23 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { dataHome, dataPath } from '@biu/host-plugin-loader/data-dir'
+
+export function writeFileAtomicSync(path: string, content: string) {
+  mkdirSync(dirname(path), { recursive: true })
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  try {
+    writeFileSync(tmp, content, 'utf8')
+    renameSync(tmp, path)
+  } catch (error) {
+    try {
+      rmSync(tmp, { force: true })
+    } catch {
+      /* ignore cleanup errors */
+    }
+    throw error
+  }
+}
 
 export type McpTransportKind = 'stdio' | 'http' | 'sse'
 
@@ -183,8 +200,7 @@ export function readMcpConfig(path = mcpConfigPath()): McpServerConfig[] {
 }
 
 export function writeMcpConfig(servers: readonly McpServerConfig[], path = mcpConfigPath()) {
-  mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, `${JSON.stringify(serializeMcpConfig(servers), null, 2)}\n`, 'utf8')
+  writeFileAtomicSync(path, `${JSON.stringify(serializeMcpConfig(servers), null, 2)}\n`)
 }
 
 function matches(pattern: string, name: string) {

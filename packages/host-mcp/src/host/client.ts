@@ -59,7 +59,8 @@ export class McpConnection {
     this.transport = transport
   }
 
-  static async open(config: McpServerConfig) {
+  static async open(config: McpServerConfig, signal?: AbortSignal) {
+    if (signal?.aborted) throw new Error('cancelled')
     const client = new Client(CLIENT_INFO, { capabilities: {} })
     const transport = buildTransport(config)
     const connection = new McpConnection(config.id, client, transport)
@@ -69,7 +70,7 @@ export class McpConnection {
         connection.stderr = `${connection.stderr}${chunk.toString('utf8')}`.slice(-4000)
       })
     }
-    await client.connect(transport, { timeout: DEFAULT_TIMEOUT_MS })
+    await client.connect(transport, { timeout: DEFAULT_TIMEOUT_MS, ...(signal ? { signal } : {}) })
     return connection
   }
 
@@ -96,8 +97,12 @@ export class McpConnection {
     return this.stderr.trim()
   }
 
-  async listTools(): Promise<McpToolInfo[]> {
-    const listed = await this.client.listTools(undefined, { timeout: DEFAULT_TIMEOUT_MS })
+  async listTools(signal?: AbortSignal): Promise<McpToolInfo[]> {
+    if (signal?.aborted) throw new Error('cancelled')
+    const listed = await this.client.listTools(undefined, {
+      timeout: DEFAULT_TIMEOUT_MS,
+      ...(signal ? { signal } : {}),
+    })
     return (listed.tools ?? []).map((tool) => ({
       name: tool.name,
       description: String(tool.description ?? ''),
@@ -106,8 +111,12 @@ export class McpConnection {
     }))
   }
 
-  async callTool(name: string, args: Record<string, unknown>) {
-    return this.client.callTool({ name, arguments: args }, undefined, { timeout: DEFAULT_TIMEOUT_MS })
+  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal) {
+    if (signal?.aborted) throw new Error('cancelled')
+    return this.client.callTool({ name, arguments: args }, undefined, {
+      timeout: DEFAULT_TIMEOUT_MS,
+      ...(signal ? { signal } : {}),
+    })
   }
 
   async close() {

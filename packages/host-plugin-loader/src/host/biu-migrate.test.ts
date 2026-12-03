@@ -44,7 +44,7 @@ test('empty database fast path matches upgraded v1 fixture', () => {
 test('BIU_MIGRATIONS versions are unique and increasing', () => {
   assertBiuMigrationLog()
   assert.equal(BIU_MIGRATIONS.at(-1)?.version, LATEST_BIU_SCHEMA)
-  assert.equal(BIU_MIGRATIONS.at(-1)?.name, 'cleanup_dead_tables_and_plugin_loads')
+  assert.equal(BIU_MIGRATIONS.at(-1)?.name, 'concurrency_perf_indexes_v2')
   assert.throws(() => assertBiuMigrationLog([{ version: 2 }, { version: 2 }]), /重复/)
   assert.throws(() => assertBiuMigrationLog([{ version: 3 }, { version: 1 }]), /单调递增/)
 })
@@ -525,4 +525,30 @@ test('v72 migrates plugin_loads into resource_activations and drops dead tables'
     .get('ws-1', 'page-toc', 'acc-1') as { enabled: number; updated_by: string; updated_at: number } | undefined
   assert.deepEqual({ ...migrated }, { enabled: 1, updated_by: 'acc-1', updated_at: 1700000000000 })
   db.close()
+})
+
+test('v73 concurrency_perf_indexes_v2 adds attachments, access_requests, resource_policies, and resource_activations indexes', () => {
+  const fresh = openSqlite(':memory:')
+  migrateBiu(fresh)
+  const staged = openSqlite(':memory:')
+  migrateBiu(staged, {}, 72)
+  migrateBiu(staged)
+
+  const expected = [
+    'attachments_storage',
+    'access_requests_workspace_status',
+    'resource_policies_owner',
+    'resource_activations_account',
+  ]
+  for (const db of [fresh, staged]) {
+    const indexes = new Set(
+      (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'index'`).all() as Array<{ name: string }>).map(
+        (row) => row.name,
+      ),
+    )
+    for (const idx of expected) {
+      assert.equal(indexes.has(idx), true, `missing v73 index: ${idx}`)
+    }
+    db.close()
+  }
 })

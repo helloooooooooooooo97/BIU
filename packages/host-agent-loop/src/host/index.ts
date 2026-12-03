@@ -11,6 +11,7 @@ import { runWithToolPolicy, runWithToolProgress, type AgentToolMode } from '@biu
 
 /** 工具结果写入事件日志( tool/result )时统一上限字符数；超长裁剪，避免上下文被单次工具输出撑爆。 */
 export const MAX_TOOL_RESULT_CHARS = 16_000
+export const DEFAULT_MAX_AGENT_STEPS = 64
 const DEFAULT_TOOL_CONCURRENCY = 4
 
 type ReplyToolCall = AssistantReply['toolCalls'][number]
@@ -21,12 +22,20 @@ export interface AgentLoopPluginConfig {
   toolConcurrency?: number
   /** 上下文 token/字符裁剪预算（默认读 `BIU_CTX_BUDGET`）。 */
   ctxBudget?: number
+  /** 单回合最大工具循环步数上限（默认读 `BIU_AGENT_MAX_STEPS` 或 64），防止失控工具死循环。 */
+  maxSteps?: number
 }
 
 function toolConcurrency(override?: number) {
   const raw = override ?? Number(process.env.BIU_TOOL_CONCURRENCY ?? DEFAULT_TOOL_CONCURRENCY)
   const configured = Number(raw)
   return Number.isInteger(configured) && configured > 0 ? Math.min(configured, 32) : DEFAULT_TOOL_CONCURRENCY
+}
+
+function resolveMaxSteps(override?: number) {
+  const raw = override ?? Number(process.env.BIU_AGENT_MAX_STEPS ?? DEFAULT_MAX_AGENT_STEPS)
+  const configured = Number(raw)
+  return Number.isInteger(configured) && configured > 0 ? Math.min(configured, 1000) : DEFAULT_MAX_AGENT_STEPS
 }
 
 async function mapConcurrent<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
@@ -353,11 +362,19 @@ export class AgentLoop implements AgentRunner {
       }, 48)
     }
 
+    const maxSteps = resolveMaxSteps(this.options.maxSteps)
     for (let step = 0; ; step++) {
       if (this.signal.aborted) {
         await flushChunks()
         await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
         throw new Error('cancelled')
+      }
+      if (step >= maxSteps) {
+        const text = `已达到单回合最大步数上限（${maxSteps} 步），已自动停止。`
+        await session.append(this.sessionId, { type: 'assistant/message', text })
+        await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'max-steps' })
+        this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle', step })
+        return { text, steps, halt: true }
       }
       this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'running', step })
       await session.append(this.sessionId, { type: 'step/start', turn, step })

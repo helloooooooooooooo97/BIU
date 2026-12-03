@@ -55,6 +55,7 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
       if (message.originNodeId && message.originNodeId === realtime.nodeId) return
       applyingRemote = true
       try {
+        account.store.clearCaches()
         account.store.authorization.invalidateAll()
       } finally {
         applyingRemote = false

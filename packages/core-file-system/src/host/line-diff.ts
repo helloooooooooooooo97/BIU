@@ -11,23 +11,34 @@ function firstChangeLine(beforeLines: string[], afterLines: string[]) {
   return Math.min(i + 1, Math.max(afterLines.length, 1))
 }
 
+const MAX_LCS_CELLS = 40_000
+
 function lcsLength(a: string[], b: string[]) {
-  const n = a.length
-  const m = b.length
-  let prev = new Uint16Array(m + 1)
+  // Ensure inner loop iterates over the shorter dimension to keep row buffers tiny.
+  const [rows, cols] = a.length >= b.length ? [a, b] : [b, a]
+  const n = rows.length
+  const m = cols.length
+  let prev = new Uint32Array(m + 1)
+  let cur = new Uint32Array(m + 1)
   for (let i = 1; i <= n; i++) {
-    const cur = new Uint16Array(m + 1)
+    const rowVal = rows[i - 1]
+    cur[0] = 0
     for (let j = 1; j <= m; j++) {
-      cur[j] = a[i - 1] === b[j - 1] ? prev[j - 1] + 1 : prev[j] > cur[j - 1] ? prev[j] : cur[j - 1]
+      cur[j] = rowVal === cols[j - 1] ? prev[j - 1]! + 1 : prev[j]! > cur[j - 1]! ? prev[j]! : cur[j - 1]!
     }
+    const tmp = prev
     prev = cur
+    cur = tmp
   }
-  return prev[m]
+  return prev[m]!
 }
 
-function bagCounts(lines: string[]) {
+function bagCounts(lines: string[], start: number, end: number) {
   const bag = new Map<string, number>()
-  for (const line of lines) bag.set(line, (bag.get(line) ?? 0) + 1)
+  for (let i = start; i < end; i++) {
+    const line = lines[i]!
+    bag.set(line, (bag.get(line) ?? 0) + 1)
+  }
   return bag
 }
 
@@ -35,21 +46,42 @@ export function diffLineStats(before: string, after: string): LineDiffStats {
   if (before === after) return { added: 0, removed: 0, jump_line: 1 }
   const a = before.split('\n')
   const b = after.split('\n')
-  const jump_line = firstChangeLine(a, b)
-  if (a.length * b.length <= 250_000) {
-    const lcs = lcsLength(a, b)
-    return { added: b.length - lcs, removed: a.length - lcs, jump_line }
+
+  // Trim identical prefix & suffix lines first so edits to large docs avoid O(N*M) DP work.
+  const minLen = Math.min(a.length, b.length)
+  let start = 0
+  while (start < minLen && a[start] === b[start]) start += 1
+  const jump_line = Math.min(start + 1, Math.max(b.length, 1))
+
+  let endA = a.length
+  let endB = b.length
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA -= 1
+    endB -= 1
   }
-  const left = bagCounts(a)
+
+  const lenA = endA - start
+  const lenB = endB - start
+  if (lenA === 0 || lenB === 0) {
+    return { added: lenB, removed: lenA, jump_line }
+  }
+
+  if (lenA * lenB <= MAX_LCS_CELLS) {
+    const lcs = lcsLength(a.slice(start, endA), b.slice(start, endB))
+    return { added: lenB - lcs, removed: lenA - lcs, jump_line }
+  }
+
+  const left = bagCounts(a, start, endA)
   let shared = 0
-  for (const line of b) {
+  for (let i = start; i < endB; i++) {
+    const line = b[i]!
     const n = left.get(line) ?? 0
     if (n > 0) {
       shared += 1
       left.set(line, n - 1)
     }
   }
-  return { added: b.length - shared, removed: a.length - shared, jump_line }
+  return { added: lenB - shared, removed: lenA - shared, jump_line }
 }
 
 function visibleChars(s: string) {

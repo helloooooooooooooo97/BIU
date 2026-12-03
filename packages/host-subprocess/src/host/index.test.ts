@@ -53,3 +53,40 @@ test.skipIf(process.platform === 'win32')('abort kills pipeline children', async
   const elapsed = Date.now() - started
   assert.ok(elapsed < 2500, `abort still hung after ${elapsed}ms`)
 })
+
+test('ConcurrencyLimiter enforces maxQueue and queueTimeoutMs', async () => {
+  const limiter = new subprocess.ConcurrencyLimiter()
+  const hold = await limiter.acquire(1, undefined, { maxQueue: 1, queueTimeoutMs: 5000 })
+  const waiter = limiter.acquire(1, undefined, { maxQueue: 1, queueTimeoutMs: 5000 })
+  await assert.rejects(() => limiter.acquire(1, undefined, { maxQueue: 1, queueTimeoutMs: 5000 }), /queue full/)
+  hold()
+  const releaseWaiter = await waiter
+  await assert.rejects(() => limiter.acquire(1, undefined, { maxQueue: 4, queueTimeoutMs: 30 }), /timed out/)
+  releaseWaiter()
+  assert.equal(limiter.isIdle, true)
+})
+
+test('SubprocessService.getTenantLimiter never evicts active tenant limiters', async () => {
+  const ctx = await runtime()
+  const activeLim = ctx.subprocess.getTenantLimiter('tenant-active', 2)
+  const release = await activeLim.acquire(1)
+  ctx.subprocess.getTenantLimiter('tenant-idle-1', 2)
+  ctx.subprocess.getTenantLimiter('tenant-idle-2', 2)
+  // tenant-active must still be the exact same limiter instance (not evicted!)
+  const fetched = ctx.subprocess.getTenantLimiter('tenant-active', 2)
+  assert.equal(fetched, activeLim)
+  assert.equal(fetched.activeCount, 1)
+  release()
+})
+
+test.skipIf(process.platform === 'win32')('disposing subprocess service terminates live children', async () => {
+  const ctx = await runtime()
+  const started = Date.now()
+  const pending = ctx.subprocess.run({ argv: subprocess.posixShellArgv('sleep 30') })
+  await new Promise((r) => setTimeout(r, 150))
+  await ctx.fiber.dispose()
+  const result = await pending
+  const elapsed = Date.now() - started
+  assert.ok(elapsed < 2500, `dispose did not terminate child promptly (${elapsed}ms)`)
+  assert.notEqual(result.code, 0)
+})

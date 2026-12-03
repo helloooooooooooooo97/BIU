@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { liftToolImages } from './tool-images.ts'
+import { clearToolImageCache, liftToolImages, toolImageCacheStats } from './tool-images.ts'
 import { artifactsDir } from './artifacts.ts'
 import type { LlmMessage } from '@biu/host-llm'
 
@@ -288,4 +288,45 @@ test('liftToolImages hydrates user message artifact URLs from disk and drops mis
   assert.equal(firstParts[1]?.image_url?.url, DATA_URL)
   // 缺失图不会把相对路径漏给 LLM，退回纯文本
   assert.equal(lifted[1]?.content, '图删了')
+})
+
+test('liftToolImages caches unchanged images by path+mtime and invalidates on overwrite', async () => {
+  clearToolImageCache()
+  const baseDir = await mkdtemp(join(tmpdir(), 'biu-lift-cache-'))
+  const dir = artifactsDir('sess-cache', baseDir)
+  await mkdir(dir, { recursive: true })
+  const imgPath = join(dir, 'shot.png')
+  await writeFile(imgPath, TINY_PNG)
+
+  const messages: LlmMessage[] = [
+    {
+      role: 'tool',
+      tool_call_id: 'c1',
+      content: JSON.stringify({
+        artifacts: [{ name: 'shot.png', mime: 'image/png', url: '/api/agents/sess-cache/artifacts/shot.png' }],
+      }),
+    },
+  ]
+
+  const first = await liftToolImages(messages, 'sess-cache', { baseDir })
+  const stats1 = toolImageCacheStats()
+  assert.equal(stats1.misses, 1)
+  assert.equal(stats1.hits, 0)
+  assert.equal(stats1.entries, 1)
+
+  // Second step with unchanged file must hit LRU cache without re-reading/re-encoding
+  const second = await liftToolImages(messages, 'sess-cache', { baseDir })
+  const stats2 = toolImageCacheStats()
+  assert.equal(stats2.misses, 1)
+  assert.equal(stats2.hits, 1)
+  assert.deepEqual(second, first)
+
+  // Overwrite with different size/mtime -> must invalidate cache and re-read
+  const altPng = Buffer.concat([TINY_PNG, Buffer.from([0x00, 0x00, 0x00, 0x00])])
+  await writeFile(imgPath, altPng)
+  const third = await liftToolImages(messages, 'sess-cache', { baseDir })
+  const stats3 = toolImageCacheStats()
+  assert.equal(stats3.misses, 2)
+  const parts = third[0]?.content as Array<{ type: string; image_url?: { url: string } }>
+  assert.equal(parts[1]?.image_url?.url, `data:image/png;base64,${altPng.toString('base64')}`)
 })

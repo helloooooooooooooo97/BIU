@@ -1,5 +1,6 @@
 import type { Context } from 'cordis'
 import type { DatabaseSync } from 'node:sqlite'
+import { BoundedMap } from '@biu/biu-ui/cache'
 import type { CollectionSpec } from '@biu/type-file-system'
 import { allocateRecordId } from '@biu/type-file-system'
 import type { LlmConfig } from '@biu/host-llm'
@@ -38,7 +39,7 @@ import { channelsCollection } from './channels-collection.ts'
 import { ChannelAccessHelper } from './channel-access.ts'
 import { ChannelAgentRunner } from './channel-agent-runner.ts'
 import { ChannelAttachmentStore } from './channel-attachments.ts'
-import { ChannelDbHandle } from './channel-db.ts'
+import { ChannelDbHandle, runInImmediateTransaction } from './channel-db.ts'
 import { createChannelLlmResolver, registerChannelHttpRoutes } from './channel-http-routes.ts'
 import { ChannelMembersRepo } from './channel-members-repo.ts'
 import { ChannelMessagesRepo } from './channel-messages-repo.ts'
@@ -70,6 +71,34 @@ export {
   type ChannelLlmResolver,
 } from './channel-types.ts'
 
+const MAX_AUTO_NAMED_ATTEMPTED = 4096
+const LARGE_CHANNEL_BROADCAST_THRESHOLD = 32
+const LARGE_CHANNEL_READ_COALESCE_MS = 1500
+const LARGE_CHANNEL_MAX_MEMBER_READ_PER_FLUSH = 3
+const TYPING_PER_USER_THROTTLE_MS = 2500
+const LARGE_CHANNEL_TYPING_USER_THROTTLE_MS = 3500
+const LARGE_CHANNEL_TYPING_MAX_PER_WINDOW = 3
+const MAX_TYPING_TRACKED_KEYS = 4096
+const MAX_TYPING_TRACKED_CHANNELS = 1024
+
+type WorkspaceDefaultSyncState = {
+  wsMemberCount: number | null
+  syncedAccountIds: Set<string>
+}
+
+type PendingMemberReadUpdate = {
+  accountId: string
+  lastReadSeq: number
+  name: string
+  avatar?: string
+}
+
+type PendingMemberReadBatch = {
+  workspaceId: string
+  timer: ReturnType<typeof setTimeout>
+  updates: Map<string, PendingMemberReadUpdate>
+}
+
 export class ChannelService {
   private readonly dbHandle: ChannelDbHandle
   private readonly access: ChannelAccessHelper
@@ -81,6 +110,12 @@ export class ChannelService {
   private readonly runner: ChannelAgentRunner
   private readonly queues: Map<string, AgentQueueState>
   private readonly autoNamedAttempted = new Set<string>()
+  private readonly defaultChannelSynced = new WeakMap<DatabaseSync, Map<string, WorkspaceDefaultSyncState>>()
+  private readonly pendingMemberReads = new Map<string, PendingMemberReadBatch>()
+  private readonly typingLastSentByActor = new BoundedMap<string, number>(MAX_TYPING_TRACKED_KEYS)
+  private readonly typingWindowByChannel = new BoundedMap<string, { windowStart: number; count: number }>(
+    MAX_TYPING_TRACKED_CHANNELS,
+  )
   private disposeCallbacks: Array<() => void> = []
 
   constructor(
@@ -124,6 +159,13 @@ export class ChannelService {
       }
     }
     this.disposeCallbacks = []
+    for (const batch of this.pendingMemberReads.values()) {
+      clearTimeout(batch.timer)
+    }
+    this.pendingMemberReads.clear()
+    this.typingLastSentByActor.clear()
+    this.typingWindowByChannel.clear()
+    this.autoNamedAttempted.clear()
     this.runner.dispose()
     this.dbHandle.dispose()
   }
@@ -159,15 +201,32 @@ export class ChannelService {
 
   private wireTenantRevoked() {
     if (typeof this.ctx.on !== 'function') return
-    const off = this.ctx.on('tenant/revoked', (payload: TenantRevokedEvent) => {
+    const offRevoked = this.ctx.on('tenant/revoked', (payload: TenantRevokedEvent) => {
       if (!payload?.accountId) return
       try {
+        this.invalidateDefaultChannelSync(payload.workspaceId?.trim() || undefined)
         this.handleTenantRevoked(payload)
       } catch {
         /* ignore */
       }
     })
-    if (typeof off === 'function') this.disposeCallbacks.push(off)
+    if (typeof offRevoked === 'function') this.disposeCallbacks.push(offRevoked)
+    const offWsDeleted = this.ctx.on('workspace/deleted', (payload?: { workspaceId?: string }) => {
+      this.invalidateDefaultChannelSync(payload?.workspaceId?.trim() || undefined)
+    })
+    if (typeof offWsDeleted === 'function') this.disposeCallbacks.push(offWsDeleted)
+  }
+
+  private invalidateDefaultChannelSync(workspaceId?: string) {
+    try {
+      const db = this.db()
+      const map = this.defaultChannelSynced.get(db)
+      if (!map) return
+      if (workspaceId) map.delete(workspaceId)
+      else map.clear()
+    } catch {
+      /* ignore if db not ready */
+    }
   }
 
   private handleTenantRevoked(payload: TenantRevokedEvent) {
@@ -232,55 +291,158 @@ export class ChannelService {
 
   // --- Channel Lifecycle & Preferences ---
 
-  private ensureWorkspaceDefaultChannel(workspaceId: string, accountId: string) {
-    const defaultId = workspaceDefaultChannelId(workspaceId)
-    const db = this.db()
-    const now = Date.now()
-    const existing = db.prepare(`SELECT id FROM channels WHERE id = ? LIMIT 1`).get(defaultId)
-    if (!existing) {
-      db.prepare(
-        `INSERT OR IGNORE INTO channels (id, workspace_id, kind, dm_key, name, topic, access_mode, config_json, created_by, created_at, updated_at)
-         VALUES (?, ?, 'channel', '', '空间群', '', 'workspace', ?, ?, ?, 0)`,
-      ).run(defaultId, workspaceId, JSON.stringify({ workspaceDefault: true }), accountId || 'system', now)
+  private countInternalWorkspaceMembers(db: DatabaseSync, workspaceId: string): number | null {
+    try {
+      const row = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM workspace_members
+           WHERE workspace_id = ? AND COALESCE(member_kind, 'member') NOT IN ('external', 'guest')`,
+        )
+        .get(workspaceId) as { cnt?: number } | undefined
+      return Number(row?.cnt ?? 0)
+    } catch {
+      try {
+        const row = db
+          .prepare(`SELECT COUNT(*) AS cnt FROM workspace_members WHERE workspace_id = ?`)
+          .get(workspaceId) as { cnt?: number } | undefined
+        return Number(row?.cnt ?? 0)
+      } catch {
+        return null
+      }
     }
-    const insertMember = db.prepare(
-      `INSERT OR IGNORE INTO channel_members (channel_id, member_type, member_id, role, added_by, added_at)
-       VALUES (?, 'account', ?, ?, 'system', ?)`,
-    )
+  }
+
+  private loadLightweightWorkspaceMembers(
+    db: DatabaseSync,
+    workspaceId: string,
+    accountId: string,
+  ): { members: Array<{ id: string; role?: string; memberKind?: string }>; fromSqlTable: boolean } {
+    try {
+      const rows = db
+        .prepare(`SELECT account_id, role, member_kind FROM workspace_members WHERE workspace_id = ?`)
+        .all(workspaceId) as Array<{ account_id: string; role?: string; member_kind?: string }>
+      if (rows.length > 0) {
+        return {
+          members: rows.map((r) => ({ id: r.account_id, role: r.role, memberKind: r.member_kind })),
+          fromSqlTable: true,
+        }
+      }
+    } catch {
+      try {
+        const rows = db
+          .prepare(`SELECT account_id, role FROM workspace_members WHERE workspace_id = ?`)
+          .all(workspaceId) as Array<{ account_id: string; role?: string }>
+        if (rows.length > 0) {
+          return {
+            members: rows.map((r) => ({ id: r.account_id, role: r.role })),
+            fromSqlTable: true,
+          }
+        }
+      } catch {
+        /* workspace_members table absent in isolated tests; fallback below */
+      }
+    }
+    const store = this.access.accountStore()
+    if (store?.members) {
+      try {
+        return {
+          members: store.members(accountId, workspaceId).map((m) => ({ id: m.id, role: m.role })),
+          fromSqlTable: false,
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    return { members: [], fromSqlTable: false }
+  }
+
+  private ensureWorkspaceDefaultChannel(workspaceId: string, accountId: string) {
+    const db = this.db()
+    let byWs = this.defaultChannelSynced.get(db)
+    if (!byWs) {
+      byWs = new Map<string, WorkspaceDefaultSyncState>()
+      this.defaultChannelSynced.set(db, byWs)
+    }
+    const cached = byWs.get(workspaceId)
+    if (cached) {
+      if (!workspaceId) {
+        if (!accountId || cached.syncedAccountIds.has(accountId)) return
+      } else {
+        const needsSelfSync = Boolean(
+          accountId &&
+            accountId !== 'local' &&
+            !cached.syncedAccountIds.has(accountId) &&
+            this.access.isInternalWorkspaceMember(accountId, workspaceId),
+        )
+        if (!needsSelfSync && cached.wsMemberCount !== null) {
+          const currentCount = this.countInternalWorkspaceMembers(db, workspaceId)
+          if (currentCount !== null && currentCount === cached.wsMemberCount) return
+        }
+      }
+    }
+
+    const defaultId = workspaceDefaultChannelId(workspaceId)
+    const now = Date.now()
+    const syncedAccountIds = new Set<string>(cached?.syncedAccountIds)
+    let wsMemberCount: number | null = null
+
     if (workspaceId) {
-      let wsMembers: Array<{ id: string; role?: string }> = []
-      const store = this.access.accountStore()
-      if (store?.members) {
-        try {
-          wsMembers = store.members(accountId, workspaceId).map((m) => ({ id: m.id, role: m.role }))
-        } catch {
-          /* ignore */
-        }
-      }
-      if (wsMembers.length === 0) {
-        try {
-          const rows = db
-            .prepare(`SELECT account_id, role FROM workspace_members WHERE workspace_id = ?`)
-            .all(workspaceId) as Array<{ account_id: string; role?: string }>
-          wsMembers = rows.map((r) => ({ id: r.account_id, role: r.role }))
-        } catch {
-          /* ignore when workspace_members table absent in isolated tests */
-        }
-      }
+      const { members: wsMembers, fromSqlTable } = this.loadLightweightWorkspaceMembers(db, workspaceId, accountId)
+      const internalMembers: Array<{ id: string; role: 'owner' | 'admin' | 'member' }> = []
       for (const m of wsMembers) {
         if (!m.id) continue
+        if (m.memberKind === 'external' || m.memberKind === 'guest') continue
         if (!this.access.isInternalWorkspaceMember(m.id, workspaceId)) continue
         const role = m.role === 'owner' ? 'owner' : m.role === 'admin' ? 'admin' : 'member'
-        insertMember.run(defaultId, m.id, role, now)
+        internalMembers.push({ id: m.id, role })
       }
-    } else if (accountId) {
-      insertMember.run(defaultId, accountId, 'owner', now)
+      runInImmediateTransaction(db, () => {
+        const existing = db.prepare(`SELECT id FROM channels WHERE id = ? LIMIT 1`).get(defaultId)
+        if (!existing) {
+          db.prepare(
+            `INSERT OR IGNORE INTO channels (id, workspace_id, kind, dm_key, name, topic, access_mode, config_json, created_by, created_at, updated_at)
+             VALUES (?, ?, 'channel', '', '空间群', '', 'workspace', ?, ?, ?, 0)`,
+          ).run(defaultId, workspaceId, JSON.stringify({ workspaceDefault: true }), accountId || 'system', now)
+        }
+        const insertMember = db.prepare(
+          `INSERT OR IGNORE INTO channel_members (channel_id, member_type, member_id, role, added_by, added_at)
+           VALUES (?, 'account', ?, ?, 'system', ?)`,
+        )
+        for (const m of internalMembers) {
+          insertMember.run(defaultId, m.id, m.role, now)
+        }
+      })
+      syncedAccountIds.clear()
+      for (const m of internalMembers) syncedAccountIds.add(m.id)
+      wsMemberCount = fromSqlTable ? this.countInternalWorkspaceMembers(db, workspaceId) : null
+    } else {
+      runInImmediateTransaction(db, () => {
+        const existing = db.prepare(`SELECT id FROM channels WHERE id = ? LIMIT 1`).get(defaultId)
+        if (!existing) {
+          db.prepare(
+            `INSERT OR IGNORE INTO channels (id, workspace_id, kind, dm_key, name, topic, access_mode, config_json, created_by, created_at, updated_at)
+             VALUES (?, ?, 'channel', '', '空间群', '', 'workspace', ?, ?, ?, 0)`,
+          ).run(defaultId, workspaceId, JSON.stringify({ workspaceDefault: true }), accountId || 'system', now)
+        }
+        if (accountId) {
+          db.prepare(
+            `INSERT OR IGNORE INTO channel_members (channel_id, member_type, member_id, role, added_by, added_at)
+             VALUES (?, 'account', ?, 'owner', 'system', ?)`,
+          ).run(defaultId, accountId, now)
+        }
+      })
+      if (accountId) syncedAccountIds.add(accountId)
     }
+
+    byWs.set(workspaceId, { wsMemberCount, syncedAccountIds })
   }
 
   listChannels(): ChannelSummary[] {
     const { accountId, workspaceId } = this.access.currentActorIds()
-    if (workspaceId) this.members.pruneRemovedWorkspaceMembers({ workspaceId })
+    if (workspaceId) {
+      const pruned = this.members.pruneRemovedWorkspaceMembers({ workspaceId })
+      if (pruned.length > 0) this.invalidateDefaultChannelSync(workspaceId)
+    }
     this.ensureWorkspaceDefaultChannel(workspaceId, accountId)
     const db = this.db()
     const rows = db
@@ -340,6 +502,58 @@ export class ChannelService {
       )
   }
 
+  private enqueueLargeChannelMemberRead(
+    channelId: string,
+    workspaceId: string,
+    update: PendingMemberReadUpdate,
+  ) {
+    let batch = this.pendingMemberReads.get(channelId)
+    if (!batch) {
+      const timer = setTimeout(() => {
+        this.flushLargeChannelMemberReads(channelId)
+      }, LARGE_CHANNEL_READ_COALESCE_MS)
+      timer.unref?.()
+      batch = { workspaceId, timer, updates: new Map() }
+      this.pendingMemberReads.set(channelId, batch)
+    }
+    const prev = batch.updates.get(update.accountId)
+    if (!prev || update.lastReadSeq > prev.lastReadSeq) {
+      batch.updates.delete(update.accountId)
+      batch.updates.set(update.accountId, update)
+    }
+  }
+
+  private flushLargeChannelMemberReads(channelId: string) {
+    const batch = this.pendingMemberReads.get(channelId)
+    if (!batch) return
+    this.pendingMemberReads.delete(channelId)
+    if (batch.updates.size === 0) return
+    try {
+      const ch = this.db().prepare(`SELECT access_mode FROM channels WHERE id = ?`).get(channelId) as
+        | { access_mode?: string }
+        | undefined
+      if (!ch) return
+      const audience = this.access.channelHumanAccountIds(channelId, batch.workspaceId, ch.access_mode === 'workspace')
+      if (audience.length === 0) return
+      const entries = [...batch.updates.values()]
+      const toBroadcast =
+        entries.length > LARGE_CHANNEL_MAX_MEMBER_READ_PER_FLUSH
+          ? entries.slice(-LARGE_CHANNEL_MAX_MEMBER_READ_PER_FLUSH)
+          : entries
+      for (const item of toBroadcast) {
+        this.access.broadcastToAccounts(audience, batch.workspaceId, 'channel/member-read', {
+          channelId,
+          accountId: item.accountId,
+          lastReadSeq: item.lastReadSeq,
+          name: item.name,
+          ...(item.avatar ? { avatar: item.avatar } : {}),
+        })
+      }
+    } catch {
+      /* ignore if db closed on shutdown */
+    }
+  }
+
   markRead(channelId: string, upToSeq?: number): { ok: true; channelId: string; lastReadSeq: number } {
     const { accountId } = this.access.currentActorIds()
     const row = this.access.requireChannelRow(channelId, accountId)
@@ -352,24 +566,33 @@ export class ChannelService {
       typeof upToSeq === 'number' && Number.isFinite(upToSeq) && upToSeq > 0
         ? Math.min(maxSeq, Math.floor(upToSeq))
         : maxSeq
-    if (!this.access.isChannelMember(channelId, accountId)) {
+    const existingMember = this.access.isChannelMember(channelId, accountId)
+    const prevSeq = existingMember ? Number(existingMember.last_read_seq ?? 0) : 0
+    let finalSeq = prevSeq
+    if (!existingMember) {
       db.prepare(
         `INSERT OR IGNORE INTO channel_members (channel_id, member_type, member_id, role, last_read_seq, added_by, added_at)
          VALUES (?, 'account', ?, 'member', ?, ?, ?)`,
       ).run(channelId, accountId, targetSeq, accountId, Date.now())
-    } else {
+      const updatedRow = db
+        .prepare(
+          `SELECT last_read_seq FROM channel_members WHERE channel_id = ? AND member_type = 'account' AND member_id = ?`,
+        )
+        .get(channelId, accountId) as { last_read_seq?: number } | undefined
+      finalSeq = Number(updatedRow?.last_read_seq ?? targetSeq)
+    } else if (targetSeq > prevSeq) {
       db.prepare(
         `UPDATE channel_members
          SET last_read_seq = MAX(last_read_seq, ?)
          WHERE channel_id = ? AND member_type = 'account' AND member_id = ?`,
       ).run(targetSeq, channelId, accountId)
+      const updatedRow = db
+        .prepare(
+          `SELECT last_read_seq FROM channel_members WHERE channel_id = ? AND member_type = 'account' AND member_id = ?`,
+        )
+        .get(channelId, accountId) as { last_read_seq?: number } | undefined
+      finalSeq = Number(updatedRow?.last_read_seq ?? targetSeq)
     }
-    const updatedRow = db
-      .prepare(
-        `SELECT last_read_seq FROM channel_members WHERE channel_id = ? AND member_type = 'account' AND member_id = ?`,
-      )
-      .get(channelId, accountId) as { last_read_seq?: number } | undefined
-    const finalSeq = Number(updatedRow?.last_read_seq ?? targetSeq)
     const notices = getNoticesPort(this.ctx)
     try {
       notices?.markSourceRead?.(`channel-mention:${channelId}`)
@@ -380,15 +603,26 @@ export class ChannelService {
       channelId,
       lastReadSeq: finalSeq,
     })
-    if (finalSeq > 0) {
+    if (finalSeq > 0 && (!existingMember || finalSeq > prevSeq)) {
       const readerAvatar = this.access.accountAvatar(accountId, row.workspace_id)
-      this.access.broadcastToChannel(channelId, row.workspace_id, 'channel/member-read', {
-        channelId,
-        accountId,
-        lastReadSeq: finalSeq,
-        name: this.access.accountLabel(accountId, row.workspace_id),
-        ...(readerAvatar ? { avatar: readerAvatar } : {}),
-      })
+      const readerName = this.access.accountLabel(accountId, row.workspace_id)
+      const audience = this.access.channelHumanAccountIds(channelId, row.workspace_id, row.access_mode === 'workspace')
+      if (audience.length >= LARGE_CHANNEL_BROADCAST_THRESHOLD) {
+        this.enqueueLargeChannelMemberRead(channelId, row.workspace_id, {
+          accountId,
+          lastReadSeq: finalSeq,
+          name: readerName,
+          ...(readerAvatar ? { avatar: readerAvatar } : {}),
+        })
+      } else if (audience.length > 0) {
+        this.access.broadcastToAccounts(audience, row.workspace_id, 'channel/member-read', {
+          channelId,
+          accountId,
+          lastReadSeq: finalSeq,
+          name: readerName,
+          ...(readerAvatar ? { avatar: readerAvatar } : {}),
+        })
+      }
     }
     return { ok: true, channelId, lastReadSeq: finalSeq }
   }
@@ -592,6 +826,16 @@ export class ChannelService {
     return updated
   }
 
+  private rememberAutoNamed(channelId: string) {
+    if (this.autoNamedAttempted.has(channelId)) {
+      this.autoNamedAttempted.delete(channelId)
+    } else if (this.autoNamedAttempted.size >= MAX_AUTO_NAMED_ATTEMPTED) {
+      const oldest = this.autoNamedAttempted.values().next().value
+      if (oldest !== undefined) this.autoNamedAttempted.delete(oldest)
+    }
+    this.autoNamedAttempted.add(channelId)
+  }
+
   private maybeScheduleAutoName(channelId: string, row: ChannelRow, accountId: string) {
     if (row.kind === 'dm' || this.autoNamedAttempted.has(channelId)) return
     const countRow = this.db()
@@ -600,7 +844,7 @@ export class ChannelService {
     if (Number(countRow?.cnt ?? 0) < 2) return
     const expectedDefault = this.members.defaultNameForChannel(channelId, row.workspace_id)
     if (row.name !== expectedDefault) return
-    this.autoNamedAttempted.add(channelId)
+    this.rememberAutoNamed(channelId)
     void runWithAccount(accountId, () =>
       runWithRequestWorkspace(row.workspace_id, () => this.autoNameChannel(channelId)),
     ).catch(() => undefined)
@@ -674,15 +918,24 @@ export class ChannelService {
     if (!this.access.canManageChannel(row, accountId)) throw new Error('permission denied: 仅群主或管理员可解散群聊')
     const humanIds = this.access.channelHumanAccountIds(channelId, row.workspace_id, row.access_mode === 'workspace')
     this.runner.abortChannelQueues(channelId)
+    this.autoNamedAttempted.delete(channelId)
+    const pendingReads = this.pendingMemberReads.get(channelId)
+    if (pendingReads) {
+      clearTimeout(pendingReads.timer)
+      this.pendingMemberReads.delete(channelId)
+    }
+    this.typingWindowByChannel.delete(channelId)
     const db = this.db()
-    db.prepare(`DELETE FROM channel_webhooks WHERE channel_id = ?`).run(channelId)
-    db.prepare(`DELETE FROM channel_thread_follows WHERE channel_id = ?`).run(channelId)
-    db.prepare(`DELETE FROM channel_message_reactions WHERE channel_id = ?`).run(channelId)
-    db.prepare(`DELETE FROM channel_saved_messages WHERE channel_id = ?`).run(channelId)
-    db.prepare(`DELETE FROM channel_agent_runs WHERE channel_id = ?`).run(channelId)
-    db.prepare(`DELETE FROM channel_messages WHERE channel_id = ?`).run(channelId)
-    db.prepare(`DELETE FROM channel_members WHERE channel_id = ?`).run(channelId)
-    db.prepare(`DELETE FROM channels WHERE id = ?`).run(channelId)
+    runInImmediateTransaction(db, () => {
+      db.prepare(`DELETE FROM channel_webhooks WHERE channel_id = ?`).run(channelId)
+      db.prepare(`DELETE FROM channel_thread_follows WHERE channel_id = ?`).run(channelId)
+      db.prepare(`DELETE FROM channel_message_reactions WHERE channel_id = ?`).run(channelId)
+      db.prepare(`DELETE FROM channel_saved_messages WHERE channel_id = ?`).run(channelId)
+      db.prepare(`DELETE FROM channel_agent_runs WHERE channel_id = ?`).run(channelId)
+      db.prepare(`DELETE FROM channel_messages WHERE channel_id = ?`).run(channelId)
+      db.prepare(`DELETE FROM channel_members WHERE channel_id = ?`).run(channelId)
+      db.prepare(`DELETE FROM channels WHERE id = ?`).run(channelId)
+    })
     const accStore = this.access.accountStore()
     if (accStore?.cleanupChannelGrants) {
       accStore.cleanupChannelGrants(row.workspace_id, channelId)
@@ -774,20 +1027,46 @@ export class ChannelService {
     return { ok: true, channelId }
   }
 
+  private recordTypingLastSent(actorKey: string, now: number) {
+    this.typingLastSentByActor.set(actorKey, now)
+  }
+
   notifyTyping(channelId: string): { ok: true } {
     const { accountId } = this.access.currentActorIds()
     const row = this.access.requireChannelRow(channelId, accountId)
+    const now = Date.now()
+    const actorKey = `${channelId}\0${accountId}`
+    const prevSent = this.typingLastSentByActor.get(actorKey) ?? 0
+    if (prevSent > 0 && now - prevSent < TYPING_PER_USER_THROTTLE_MS) {
+      return { ok: true }
+    }
     const others = this.access
       .channelHumanAccountIds(channelId, row.workspace_id, row.access_mode === 'workspace')
       .filter((id) => id !== accountId)
-    if (others.length > 0) {
-      this.access.broadcastToAccounts(others, row.workspace_id, 'channel/typing', {
-        channelId,
-        accountId,
-        accountName: this.access.accountLabel(accountId, row.workspace_id),
-        ts: Date.now(),
-      })
+    if (others.length === 0) return { ok: true }
+
+    if (others.length + 1 >= LARGE_CHANNEL_BROADCAST_THRESHOLD) {
+      if (prevSent > 0 && now - prevSent < LARGE_CHANNEL_TYPING_USER_THROTTLE_MS) {
+        return { ok: true }
+      }
+      let win = this.typingWindowByChannel.get(channelId)
+      if (!win || now - win.windowStart >= LARGE_CHANNEL_TYPING_USER_THROTTLE_MS) {
+        win = { windowStart: now, count: 0 }
+        this.typingWindowByChannel.set(channelId, win)
+      }
+      if (win.count >= LARGE_CHANNEL_TYPING_MAX_PER_WINDOW) {
+        return { ok: true }
+      }
+      win.count += 1
     }
+
+    this.recordTypingLastSent(actorKey, now)
+    this.access.broadcastToAccounts(others, row.workspace_id, 'channel/typing', {
+      channelId,
+      accountId,
+      accountName: this.access.accountLabel(accountId, row.workspace_id),
+      ts: now,
+    })
     return { ok: true }
   }
 

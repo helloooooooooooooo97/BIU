@@ -223,3 +223,91 @@ test('toAsyncAccountStore wraps sync AccountStorePort methods into Promises whil
   assert.equal(await asyncStore.activeWorkspaceId?.(), 'ws-1')
   assert.equal(asyncStore.isSuperAdmin, undefined)
 })
+
+test('LocalFsBlobDriver putCas handles concurrent writes atomically with zero temp-file leakage and Uint8Array support', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-blob-cas-concurrent-'))
+  dirs.push(dir)
+  const ctx = new Context()
+  await ctx.plugin(blobPlugin, { rootDir: dir })
+  const driver = getBlobPort(ctx) as unknown as blobPlugin.LocalFsBlobDriver
+
+  const payload = Buffer.alloc(64 * 1024, 0xab)
+  const view = new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength)
+  const results = await Promise.all(
+    Array.from({ length: 16 }, (_, i) => driver.putCas(i % 2 === 0 ? payload : view, { ext: '.bin', rootDir: dir })),
+  )
+  const expectedName = hashedAssetName(payload, 'blob.bin')
+  for (const res of results) {
+    assert.equal(res.name, expectedName)
+    assert.equal(res.size, payload.length)
+  }
+  const stored = await driver.getCas(expectedName, { rootDir: dir })
+  assert.ok(stored)
+  assert.deepEqual(stored, payload)
+  const listed = await driver.list('', { rootDir: dir })
+  assert.deepEqual(listed, [hashedAssetRel(expectedName).replace(/\\/g, '/')])
+})
+
+test('MemoryRealtimeDriver bounds ephemeral, locks, and rateBuckets and preserves multi-window rate limits during pruning', async () => {
+  const ctx = new Context()
+  await ctx.plugin(realtimePlugin, {
+    nodeId: 'node-bound-test',
+    maxRateBuckets: 50,
+    maxEphemeralEntries: 10,
+    maxLockEntries: 5,
+  })
+  const realtime = getRealtimePort(ctx) as unknown as realtimePlugin.MemoryRealtimeDriver
+
+  try {
+    const t0 = 1_700_000_000_000
+    // Ephemeral hard cap + expiration pruning
+    for (let i = 0; i < 20; i += 1) {
+      realtime.setEphemeral(`eph-${i}`, `v-${i}`, 60_000, t0 + i)
+    }
+    const ephMap = (realtime as unknown as { ephemeral: Map<string, unknown> }).ephemeral
+    assert.equal(ephMap.size, 10, 'ephemeral map must be capped at maxEphemeralEntries')
+    assert.equal(realtime.getEphemeral('eph-0', t0 + 25), null, 'oldest ephemeral entry should be evicted')
+    assert.equal(realtime.getEphemeral('eph-19', t0 + 25), 'v-19')
+
+    // Locks hard cap + fail-closed without stealing unexpired locks + reclaims expired locks
+    for (let i = 0; i < 5; i += 1) {
+      assert.equal(realtime.acquireLock(`lock-${i}`, 'owner-a', 1_000, t0), true)
+    }
+    assert.equal(realtime.acquireLock('lock-overflow', 'owner-b', 1_000, t0 + 100), false, 'must fail closed at hard cap when all locks active')
+    assert.equal(realtime.acquireLock('lock-0', 'owner-b', 1_000, t0 + 100), false, 'active lock must not be stolen')
+    // After expiry, expired locks are pruned and new lock succeeds
+    assert.equal(realtime.acquireLock('lock-after-expiry', 'owner-b', 1_000, t0 + 2_000), true)
+
+    // Multi-window rate-limit bug fix: short-window prune must NOT evict long-window bucket timestamps!
+    const rLong1 = realtime.checkRateLimit('long-hour-key', { windowMs: 3_600_000, maxAttempts: 2, now: t0 })
+    assert.equal(rLong1.allowed, true)
+    // Fill > maxRateBuckets with short-window keys at t0 + 5_000 to force pruneRateBuckets(now)
+    for (let i = 0; i < 60; i += 1) {
+      realtime.checkRateLimit(`short-${i}`, { windowMs: 1_000, maxAttempts: 5, now: t0 + 5_000 })
+    }
+    // Re-touch long-hour-key at t0 + 5_000 (keep it alive against LRU if needed: use separate driver to test pure prune without LRU eviction)
+    const ctx2 = new Context()
+    await ctx2.plugin(realtimePlugin, { nodeId: 'node-window-test', maxRateBuckets: 5_000 })
+    const rt2 = getRealtimePort(ctx2) as unknown as realtimePlugin.MemoryRealtimeDriver
+    try {
+      assert.equal(rt2.checkRateLimit('long-key', { windowMs: 3_600_000, maxAttempts: 2, now: t0 }).allowed, true)
+      // Trigger prune via > 2000 short-window keys at t0 + 15_000 (past 1_000ms short window, still inside 3_600_000ms long window)
+      for (let i = 0; i < 2050; i += 1) {
+        rt2.checkRateLimit(`short-${i}`, { windowMs: 1_000, maxAttempts: 5, now: t0 + 15_000 })
+      }
+      // 2nd attempt on long-key allowed (remaining 0), 3rd MUST be rejected — proving t0 timestamp was NOT wiped!
+      const second = rt2.checkRateLimit('long-key', { windowMs: 3_600_000, maxAttempts: 2, now: t0 + 15_100 })
+      assert.equal(second.allowed, true)
+      assert.equal(second.remaining, 0)
+      const third = rt2.checkRateLimit('long-key', { windowMs: 3_600_000, maxAttempts: 2, now: t0 + 15_200 })
+      assert.equal(third.allowed, false, 'long-window bucket timestamp must survive short-window pruning')
+    } finally {
+      await ctx2.fiber.dispose()
+    }
+
+    const rateMap = (realtime as unknown as { rateBuckets: Map<string, unknown> }).rateBuckets
+    assert.ok(rateMap.size <= 50, 'rateBuckets must respect maxRateBuckets hard cap')
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

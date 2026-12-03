@@ -2,11 +2,21 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { allocateRecordId, isAssignableRecordId, recordBuiltinValues, type DbRecord } from '@biu/type-file-system'
-import { CREATE_EDITOR_V2_SQL } from '@biu/host-plugin-loader/data-dir'
+import { CREATE_EDITOR_V2_SQL, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
+type SQLInputValue = import('node:sqlite').SQLInputValue
+
+export const DEFAULT_COMMENTS_LIMIT = 500
+export const MAX_COMMENTS_LIMIT = 2000
 
 export type CommentStatus = 'open' | 'resolved'
+
+export type CommentListOptions = {
+  workspaceId?: string
+  limit?: number
+  offset?: number
+}
 
 export type CommentAnchorEndpoint = {
   blockId: string
@@ -37,6 +47,7 @@ export type CommentRow = {
   status: CommentStatus
   anchor: CommentAnchor | null
   author: string
+  workspaceId?: string
   createdAt: number
   updatedAt: number
 }
@@ -50,6 +61,7 @@ export type CommentInput = {
   status?: CommentStatus
   anchor?: CommentAnchor | string | null
   author?: string
+  workspaceId?: string
 }
 
 type SqlCommentRow = {
@@ -62,6 +74,7 @@ type SqlCommentRow = {
   status: string
   anchor_json: string
   author: string
+  workspace_id?: string
   created_at: number
   updated_at: number
 }
@@ -133,6 +146,7 @@ function nextCommentId(existing: Set<string>, requested?: string) {
 }
 
 function rowFromSql(row: SqlCommentRow): CommentRow {
+  const workspaceId = String(row.workspace_id ?? '').trim()
   return {
     id: row.id,
     title: row.title || summarizeBody(row.body),
@@ -143,6 +157,7 @@ function rowFromSql(row: SqlCommentRow): CommentRow {
     status: normalizeCommentStatus(row.status),
     anchor: normalizeCommentAnchor(row.anchor_json),
     author: row.author || '用户',
+    ...(workspaceId ? { workspaceId } : {}),
     createdAt: Number(row.created_at) || 0,
     updatedAt: Number(row.updated_at) || 0,
   }
@@ -164,26 +179,70 @@ export function commentToRecord(row: CommentRow): DbRecord {
 
 export class CommentsStore {
   private db: DatabaseSync | null = null
+  private ownsDb = false
   private file = ''
   private rows: CommentRow[] = []
 
+  private closeOwnedDb(except?: DatabaseSync | null) {
+    if (!this.db || this.db === except) return
+    const prev = this.db
+    const owned = this.ownsDb
+    this.db = null
+    this.ownsDb = false
+    if (owned) {
+      try {
+        prev.close()
+      } catch {
+        /* ignore already-closed handle */
+      }
+    }
+  }
+
+  private ensureWorkspaceColumn(db: DatabaseSync) {
+    const cols = db.prepare('PRAGMA table_info(editor_comments)').all() as Array<{ name: string }>
+    if (!cols.some((col) => col.name === 'workspace_id')) {
+      db.exec(`ALTER TABLE editor_comments ADD COLUMN workspace_id TEXT NOT NULL DEFAULT ''`)
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS editor_comments_ws_target ON editor_comments(workspace_id, target_path, created_at)')
+  }
+
+  private resolveWorkspaceId(explicit?: string) {
+    return (explicit !== undefined ? explicit : currentRequestWorkspaceId()).trim()
+  }
+
+  private clampListPage(opts?: CommentListOptions) {
+    const limit =
+      opts?.limit !== undefined && Number.isFinite(opts.limit)
+        ? Math.min(MAX_COMMENTS_LIMIT, Math.max(1, Math.floor(opts.limit)))
+        : MAX_COMMENTS_LIMIT
+    const offset =
+      opts?.offset !== undefined && Number.isFinite(opts.offset) ? Math.max(0, Math.floor(opts.offset)) : 0
+    return { limit, offset }
+  }
+
   /** Primary Route A storage: SQLite WAL transactional `editor_comments` table (auto-migrates legacy JSON). */
-  openSqlite(db: DatabaseSync, legacyJsonPath?: string) {
+  openSqlite(db: DatabaseSync, legacyJsonPath?: string, opts?: { closeOnDispose?: boolean }) {
+    this.closeOwnedDb(db)
     this.db = db
+    this.ownsDb = opts?.closeOnDispose ?? true
     this.file = ''
     this.rows = []
     db.exec(CREATE_EDITOR_V2_SQL)
+    this.ensureWorkspaceColumn(db)
     if (legacyJsonPath) {
       this.migrateLegacyJson(db, legacyJsonPath)
     }
     return this
   }
 
-  async openSqliteAsync(db: DatabaseSync, legacyJsonPath?: string) {
+  async openSqliteAsync(db: DatabaseSync, legacyJsonPath?: string, opts?: { closeOnDispose?: boolean }) {
+    this.closeOwnedDb(db)
     this.db = db
+    this.ownsDb = opts?.closeOnDispose ?? true
     this.file = ''
     this.rows = []
     db.exec(CREATE_EDITOR_V2_SQL)
+    this.ensureWorkspaceColumn(db)
     if (legacyJsonPath) {
       await this.migrateLegacyJsonAsync(db, legacyJsonPath)
     }
@@ -194,8 +253,8 @@ export class CommentsStore {
     if (!Array.isArray(parsed) || !parsed.length) return
     const insert = db.prepare(
       `INSERT OR IGNORE INTO editor_comments (
-         id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, workspace_id, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     db.exec('BEGIN IMMEDIATE')
     try {
@@ -212,6 +271,7 @@ export class CommentsStore {
           row.status,
           row.anchor ? JSON.stringify(row.anchor) : '',
           row.author,
+          row.workspaceId ?? '',
           row.createdAt,
           row.updatedAt,
         )
@@ -248,7 +308,9 @@ export class CommentsStore {
 
   /** Legacy file-backed mode (kept for standalone unit tests; uses atomic tmp+rename writes). */
   open(path: string) {
+    this.closeOwnedDb()
     this.db = null
+    this.ownsDb = false
     this.file = path
     this.rows = []
     try {
@@ -261,7 +323,9 @@ export class CommentsStore {
   }
 
   async openAsync(path: string) {
+    this.closeOwnedDb()
     this.db = null
+    this.ownsDb = false
     this.file = path
     this.rows = []
     try {
@@ -283,42 +347,56 @@ export class CommentsStore {
     }
   }
 
-  list(targetPath?: string): CommentRow[] {
+  list(targetPath?: string, opts?: CommentListOptions): CommentRow[] {
+    const norm = targetPath ? targetPath.trim() : ''
+    const ws = this.resolveWorkspaceId(opts?.workspaceId)
+    const { limit, offset } = this.clampListPage(opts)
     if (this.db) {
-      if (!targetPath) {
-        const rows = this.db
-          .prepare(
-            `SELECT id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, created_at, updated_at
-             FROM editor_comments ORDER BY created_at ASC, id ASC`,
-          )
-          .all() as SqlCommentRow[]
-        return rows.map(rowFromSql)
+      const clauses: string[] = []
+      const params: SQLInputValue[] = []
+      if (norm) {
+        clauses.push('target_path = ?')
+        params.push(norm)
       }
-      const norm = targetPath.trim()
+      if (ws) {
+        clauses.push('workspace_id = ?')
+        params.push(ws)
+      }
+      const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
       const rows = this.db
         .prepare(
-          `SELECT id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, created_at, updated_at
-           FROM editor_comments WHERE target_path = ? ORDER BY created_at ASC, id ASC`,
+          `SELECT id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, workspace_id, created_at, updated_at
+           FROM editor_comments ${whereSql} ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?`,
         )
-        .all(norm) as SqlCommentRow[]
+        .all(...params, limit, offset) as SqlCommentRow[]
       return rows.map(rowFromSql)
     }
-    if (!targetPath) return [...this.rows]
-    const norm = targetPath.trim()
-    return this.rows.filter((row) => row.targetPath === norm)
+    const filtered = this.rows.filter((row) => {
+      if (norm && row.targetPath !== norm) return false
+      if (ws && (row.workspaceId ?? '') !== ws) return false
+      return true
+    })
+    return filtered.slice(offset, offset + limit)
   }
 
-  get(id: string): CommentRow | null {
+  get(id: string, opts?: { workspaceId?: string }): CommentRow | null {
+    const ws = this.resolveWorkspaceId(opts?.workspaceId)
     if (this.db) {
       const row = this.db
         .prepare(
-          `SELECT id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, created_at, updated_at
+          `SELECT id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, workspace_id, created_at, updated_at
            FROM editor_comments WHERE id = ?`,
         )
         .get(id) as SqlCommentRow | undefined
-      return row ? rowFromSql(row) : null
+      if (!row) return null
+      const parsed = rowFromSql(row)
+      if (ws && (parsed.workspaceId ?? '') !== ws) return null
+      return parsed
     }
-    return this.rows.find((row) => row.id === id) ?? null
+    const hit = this.rows.find((row) => row.id === id) ?? null
+    if (!hit) return null
+    if (ws && (hit.workspaceId ?? '') !== ws) return null
+    return hit
   }
 
   create(input: CommentInput): CommentRow {
@@ -327,6 +405,7 @@ export class CommentsStore {
     const targetPath = String(input.targetPath ?? '').trim()
     const parentId = String(input.parentId ?? '').trim()
     const anchor = normalizeCommentAnchor(input.anchor)
+    const workspaceId = this.resolveWorkspaceId(input.workspaceId)
 
     if (this.db) {
       const hasStmt = this.db.prepare('SELECT 1 FROM editor_comments WHERE id = ? LIMIT 1')
@@ -344,14 +423,15 @@ export class CommentsStore {
         status: normalizeCommentStatus(input.status),
         anchor,
         author: String(input.author ?? '').trim() || '用户',
+        ...(workspaceId ? { workspaceId } : {}),
         createdAt: now,
         updatedAt: now,
       }
       this.db
         .prepare(
           `INSERT INTO editor_comments (
-             id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             id, title, body, target_path, thread_id, parent_id, status, anchor_json, author, workspace_id, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           row.id,
@@ -363,6 +443,7 @@ export class CommentsStore {
           row.status,
           row.anchor ? JSON.stringify(row.anchor) : '',
           row.author,
+          workspaceId,
           row.createdAt,
           row.updatedAt,
         )
@@ -382,6 +463,7 @@ export class CommentsStore {
       status: normalizeCommentStatus(input.status),
       anchor,
       author: String(input.author ?? '').trim() || '用户',
+      ...(workspaceId ? { workspaceId } : {}),
       createdAt: now,
       updatedAt: now,
     }
@@ -397,9 +479,11 @@ export class CommentsStore {
       status?: CommentStatus
       anchor?: CommentAnchor | string | null
     },
+    opts?: { workspaceId?: string },
   ): CommentRow {
+    const ws = this.resolveWorkspaceId(opts?.workspaceId)
     if (this.db) {
-      const cur = this.get(id)
+      const cur = this.get(id, opts)
       if (!cur) throw new Error(`unknown comment: ${id}`)
       const body = patch.body !== undefined ? String(patch.body).trim() : cur.body
       const status = patch.status !== undefined ? normalizeCommentStatus(patch.status) : cur.status
@@ -422,7 +506,7 @@ export class CommentsStore {
       return next
     }
 
-    const idx = this.rows.findIndex((row) => row.id === id)
+    const idx = this.rows.findIndex((row) => row.id === id && (!ws || (row.workspaceId ?? '') === ws))
     if (idx < 0) throw new Error(`unknown comment: ${id}`)
     const cur = this.rows[idx]!
     const body = patch.body !== undefined ? String(patch.body).trim() : cur.body
@@ -441,23 +525,33 @@ export class CommentsStore {
     return next
   }
 
-  remove(id: string): boolean {
+  remove(id: string, opts?: { workspaceId?: string }): boolean {
+    const ws = this.resolveWorkspaceId(opts?.workspaceId)
     if (this.db) {
-      const target = this.get(id)
+      const target = this.get(id, opts)
       if (!target) return false
       const isRoot = !target.parentId && target.threadId === target.id
       if (isRoot) {
-        this.db.prepare('DELETE FROM editor_comments WHERE id = ? OR thread_id = ?').run(id, id)
+        if (ws) {
+          this.db.prepare('DELETE FROM editor_comments WHERE (id = ? OR thread_id = ?) AND workspace_id = ?').run(id, id, ws)
+        } else {
+          this.db.prepare('DELETE FROM editor_comments WHERE id = ? OR thread_id = ?').run(id, id)
+        }
       } else {
-        this.db.prepare('DELETE FROM editor_comments WHERE id = ?').run(id)
+        if (ws) {
+          this.db.prepare('DELETE FROM editor_comments WHERE id = ? AND workspace_id = ?').run(id, ws)
+        } else {
+          this.db.prepare('DELETE FROM editor_comments WHERE id = ?').run(id)
+        }
       }
       return true
     }
 
-    const target = this.rows.find((row) => row.id === id)
+    const target = this.get(id, opts)
     if (!target) return false
     const isRoot = !target.parentId && target.threadId === target.id
     this.rows = this.rows.filter((row) => {
+      if (ws && (row.workspaceId ?? '') !== ws) return true
       if (row.id === id) return false
       if (isRoot && row.threadId === id) return false
       return true
@@ -467,15 +561,22 @@ export class CommentsStore {
   }
 
   /** Remove all comments anchored to a deleted targetPath (e.g., `/pages/p1`). */
-  removeByTarget(targetPath: string): number {
+  removeByTarget(targetPath: string, opts?: { workspaceId?: string }): number {
     const norm = targetPath.trim()
     if (!norm) return 0
+    const ws = this.resolveWorkspaceId(opts?.workspaceId)
     if (this.db) {
-      const info = this.db.prepare('DELETE FROM editor_comments WHERE target_path = ?').run(norm)
+      const info = ws
+        ? this.db.prepare('DELETE FROM editor_comments WHERE target_path = ? AND workspace_id = ?').run(norm, ws)
+        : this.db.prepare('DELETE FROM editor_comments WHERE target_path = ?').run(norm)
       return Number(info.changes) || 0
     }
     const before = this.rows.length
-    this.rows = this.rows.filter((row) => row.targetPath !== norm)
+    this.rows = this.rows.filter((row) => {
+      if (row.targetPath !== norm) return true
+      if (ws && (row.workspaceId ?? '') !== ws) return true
+      return false
+    })
     const removed = before - this.rows.length
     if (removed > 0) this.persist()
     return removed
@@ -489,6 +590,7 @@ export class CommentsStore {
     const body = String(obj.body ?? '')
     const parentId = String(obj.parentId ?? '').trim()
     const threadId = String(obj.threadId ?? '').trim() || parentId || id
+    const workspaceId = String(obj.workspaceId ?? '').trim()
     return {
       id,
       title: String(obj.title ?? '').trim() || summarizeBody(body),
@@ -499,6 +601,7 @@ export class CommentsStore {
       status: normalizeCommentStatus(obj.status),
       anchor: normalizeCommentAnchor(obj.anchor),
       author: String(obj.author ?? '').trim() || '用户',
+      ...(workspaceId ? { workspaceId } : {}),
       createdAt: Number(obj.createdAt) || 0,
       updatedAt: Number(obj.updatedAt) || 0,
     }
@@ -549,13 +652,15 @@ export class CommentsStore {
   }
 
   dispose() {
-    if (!this.flushTimer) return
-    clearTimeout(this.flushTimer)
-    this.flushTimer = null
-    try {
-      this.writeAtomicImmediate()
-    } catch {
-      /* ignore teardown persist error */
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer)
+      this.flushTimer = null
+      try {
+        this.writeAtomicImmediate()
+      } catch {
+        /* ignore teardown persist error */
+      }
     }
+    this.closeOwnedDb()
   }
 }

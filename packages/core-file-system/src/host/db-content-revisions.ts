@@ -46,7 +46,7 @@ export type DatabaseContentHost = {
   stampActor: (collection: string, recordId: string) => Promise<void>
   persistRecordTag: (spec: CollectionSpec, recordId: string, tag: unknown, record: DbRecord) => unknown
   indexTagRecord: (spec: CollectionSpec, record: DbRecord) => void
-  refreshContentRefs: (spec: CollectionSpec, record: DbRecord, refreshBody?: boolean) => void
+  refreshContentRefs: (spec: CollectionSpec, record: DbRecord, refreshBody?: boolean, knownBody?: string) => void
   notifyContent: (path: string, version?: number) => void
   bump: (path?: string) => void
   actorHost: () => ActorOverlayHost
@@ -81,6 +81,15 @@ export class DatabaseContentRevisions {
     }
   }
 
+  private async getRecordShallow(spec: CollectionSpec, id: string): Promise<DbRecord | null> {
+    if (isEditorContentSpec(spec) && spec.path === PAGES_COLLECTION_PATH) {
+      const rows = await spec.list({ ids: [id] })
+      const hit = rows.find((row) => row.id === id)
+      if (hit) return hit
+    }
+    return (await spec.get(id)) ?? null
+  }
+
   async content(path: string): Promise<{
     kind: 'content'
     path: string
@@ -98,7 +107,7 @@ export class DatabaseContentRevisions {
     if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
     const schema = schemaFor(spec)
     const field = schema.contentField ?? 'content'
-    const record = await spec.get(parts[1]!)
+    const record = await this.getRecordShallow(spec, parts[1]!)
     if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
     this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
     if (!schema.fields[field]) throw new Error(`no content field: ${field}`)
@@ -156,7 +165,7 @@ export class DatabaseContentRevisions {
     if (!spec.update) throw new Error(`collection cannot update: ${spec.path}`)
     const schema = schemaFor(spec)
     const field = schema.contentField ?? 'content'
-    const existing = await spec.get(parts[1]!)
+    const existing = await this.getRecordShallow(spec, parts[1]!)
     if (!existing) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
     this.host.assertLiveRecord(spec, existing.id, 'resource:update', existing)
     if (!schema.fields[field]) throw new Error(`no content field: ${field}`)
@@ -192,7 +201,12 @@ export class DatabaseContentRevisions {
       : { [field]: persisted }
     const record = await spec.update(parts[1]!, patch, isEditorContentSpec(spec) ? { persistContent: false } : undefined)
     await this.host.stampActor(spec.path, record.id)
-    this.host.refreshContentRefs(spec, this.host.withBanner(spec, record))
+    this.host.refreshContentRefs(
+      spec,
+      this.host.withBanner(spec, record),
+      true,
+      editorContent ? editorContent.body : undefined,
+    )
     this.host.notifyContent(`${spec.path}/${record.id}`, editorContent?.version)
     if (spec.path === PAGES_COLLECTION_PATH && !opts?.skipRevision) {
       const fields = this.snapshotPageFields(spec, record)
@@ -231,7 +245,7 @@ export class DatabaseContentRevisions {
     if (parts.length !== 2) throw new Error(`cannot list blocks: ${normalizeCollectionPath(path)}`)
     const spec = this.host.collection(`/${parts[0]}`)
     if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
-    const record = await spec.get(parts[1]!)
+    const record = await this.getRecordShallow(spec, parts[1]!)
     if (!record) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
     this.host.assertLiveRecord(spec, record.id, 'resource:read', record)
     const db = this.host.tags.ensure()
@@ -276,7 +290,7 @@ export class DatabaseContentRevisions {
       const spec = this.host.collection(`/${parts[0]}`)
       if (!spec) throw new Error(`unknown collection: /${parts[0]}`)
       if (!spec.update) throw new Error(`collection cannot update: ${spec.path}`)
-      const existing = await spec.get(parts[1]!)
+      const existing = await this.getRecordShallow(spec, parts[1]!)
       if (!existing) throw new Error(`unknown record: ${spec.path}/${parts[1]}`)
       this.host.assertLiveRecord(spec, existing.id, 'resource:update', existing)
       const db = this.host.tags.ensure()
@@ -315,7 +329,7 @@ export class DatabaseContentRevisions {
       const field = schema.contentField ?? 'content'
       const record = await spec.update(existing.id, { [field]: latest.body }, { persistContent: false })
       await this.host.stampActor(spec.path, record.id)
-      this.host.refreshContentRefs(spec, this.host.withBanner(spec, record))
+      this.host.refreshContentRefs(spec, this.host.withBanner(spec, record), true, latest.body)
       this.host.notifyContent(`${spec.path}/${record.id}`, version ?? latest.version)
       if (spec.path === PAGES_COLLECTION_PATH) {
         const fields = this.snapshotPageFields(spec, record)
@@ -433,7 +447,7 @@ export class DatabaseContentRevisions {
   async listPageRevisions(recordId: string, opts?: { limit?: number; offset?: number }) {
     const spec = this.host.collection(PAGES_COLLECTION_PATH)
     if (!spec) throw new Error(`unknown collection: ${PAGES_COLLECTION_PATH}`)
-    const current = await spec.get(recordId)
+    const current = await this.getRecordShallow(spec, recordId)
     if (!current) throw new Error(`unknown record: ${PAGES_COLLECTION_PATH}/${recordId}`)
     this.host.assertLiveRecord(spec, current.id, 'resource:read', current)
     return this.host.revisions.list(this.host.tags.ensure(), current.id, opts)
@@ -442,7 +456,7 @@ export class DatabaseContentRevisions {
   async getPageRevision(recordId: string, revisionId: number) {
     const spec = this.host.collection(PAGES_COLLECTION_PATH)
     if (!spec) throw new Error(`unknown collection: ${PAGES_COLLECTION_PATH}`)
-    const current = await spec.get(recordId)
+    const current = await this.getRecordShallow(spec, recordId)
     if (!current) throw new Error(`unknown record: ${PAGES_COLLECTION_PATH}/${recordId}`)
     this.host.assertLiveRecord(spec, current.id, 'resource:read', current)
     const rev = this.host.revisions.get(this.host.tags.ensure(), current.id, revisionId)
@@ -453,7 +467,7 @@ export class DatabaseContentRevisions {
   async restorePageRevision(recordId: string, revisionId: number) {
     const spec = this.host.collection(PAGES_COLLECTION_PATH)
     if (!spec || !spec.update) throw new Error(`unknown collection: ${PAGES_COLLECTION_PATH}`)
-    const current = await spec.get(recordId)
+    const current = await this.getRecordShallow(spec, recordId)
     if (!current) throw new Error(`unknown record: ${PAGES_COLLECTION_PATH}/${recordId}`)
     this.host.assertLiveRecord(spec, current.id, 'resource:update', current)
     const rev = this.host.revisions.get(this.host.tags.ensure(), current.id, revisionId)
@@ -469,14 +483,14 @@ export class DatabaseContentRevisions {
     }
     if (typeof restoredFields.parentId === 'string') {
       const nextParent = restoredFields.parentId.trim()
-      if (!nextParent || (nextParent !== current.id && (await spec.get(nextParent)))) {
+      if (!nextParent || (nextParent !== current.id && (await this.getRecordShallow(spec, nextParent)))) {
         updatePatch.parentId = nextParent
       }
     }
     if (Array.isArray(restoredFields.dependsOn)) {
       const validDeps: string[] = []
       for (const dep of restoredFields.dependsOn.map(String)) {
-        if (dep && dep !== current.id && (await spec.get(dep))) validDeps.push(dep)
+        if (dep && dep !== current.id && (await this.getRecordShallow(spec, dep))) validDeps.push(dep)
       }
       updatePatch.dependsOn = validDeps
     }
@@ -507,7 +521,7 @@ export class DatabaseContentRevisions {
     })
     await this.host.stampActor(spec.path, record.id)
     this.host.indexTagRecord(spec, this.host.decorateRecord(spec, record))
-    this.host.refreshContentRefs(spec, this.host.withBanner(spec, record))
+    this.host.refreshContentRefs(spec, this.host.withBanner(spec, record), true, rev.body)
     this.host.bump(spec.path)
 
     const afterFields = this.snapshotPageFields(spec, record)
@@ -540,7 +554,7 @@ export class DatabaseContentRevisions {
     const parts = splitPath(path)
     if (parts.length !== 2) return path
     const spec = this.host.collection(`/${parts[0]}`)
-    const record = spec ? await spec.get(parts[1]!) : null
+    const record = spec ? await this.getRecordShallow(spec, parts[1]!) : null
     const title = String(record?.title ?? record?.name ?? '').trim()
     return title || parts[1] || path
   }

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { access, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
+import { BoundedMap } from '@biu/biu-ui/cache'
 import type { StoreManifestFields } from './plugin-create.ts'
 import { buildZipArchiveAsync, type ZipEntry } from './zip.ts'
 
@@ -124,6 +125,9 @@ export async function computeSourceTreeHash(sandboxDir: string): Promise<{
   }
 }
 
+const MAX_INDEX_CACHE_ENTRIES = 2048
+const MAX_VERIFIED_RELEASE_DIRS = 4096
+
 /**
  * 不可变内容寻址插件版本仓（.plugin-versions/<pluginId>/）：
  * - sources/<sourceHash>/ : 每次源码内容哈希变化自动去重归档（s1, s2, ...），支持源码回溯
@@ -131,7 +135,37 @@ export async function computeSourceTreeHash(sandboxDir: string): Promise<{
  * - index.json            : 该插件的源码快照索引、发布版本索引、合规强制下架状态
  */
 export class PluginVersionStore {
+  private readonly indexCache = new BoundedMap<string, PluginVersionIndex>(MAX_INDEX_CACHE_ENTRIES)
+  private readonly verifiedReleaseDirs = new Set<string>()
+
   constructor(readonly versionsDir: string) {}
+
+  private cacheIndex(pluginId: string, index: PluginVersionIndex) {
+    this.indexCache.set(pluginId, index)
+  }
+
+  private rememberReleaseDir(dir: string) {
+    if (this.verifiedReleaseDirs.has(dir)) return
+    if (this.verifiedReleaseDirs.size >= MAX_VERIFIED_RELEASE_DIRS) {
+      const oldest = this.verifiedReleaseDirs.values().next().value
+      if (oldest !== undefined) this.verifiedReleaseDirs.delete(oldest)
+    }
+    this.verifiedReleaseDirs.add(dir)
+  }
+
+  /** 清除指定插件或全部插件的 index.json 与 release 目录缓存。 */
+  invalidateIndex(pluginId?: string) {
+    if (!pluginId) {
+      this.indexCache.clear()
+      this.verifiedReleaseDirs.clear()
+      return
+    }
+    this.indexCache.delete(pluginId)
+    const prefix = `${join(this.versionsDir, pluginId, 'releases')}${sep}`
+    for (const dir of this.verifiedReleaseDirs) {
+      if (dir.startsWith(prefix)) this.verifiedReleaseDirs.delete(dir)
+    }
+  }
 
   pluginRoot(pluginId: string) {
     if (!isSafePluginId(pluginId)) throw new Error(`invalid plugin id: ${pluginId}`)
@@ -173,20 +207,30 @@ export class PluginVersionStore {
 
   readIndex(pluginId: string): PluginVersionIndex {
     if (!isSafePluginId(pluginId)) return emptyIndex(pluginId)
+    const cached = this.indexCache.get(pluginId)
+    if (cached) return cached
+    let parsed: PluginVersionIndex
     try {
-      return this.parseIndexRaw(pluginId, readFileSync(this.indexPath(pluginId), 'utf8'))
+      parsed = this.parseIndexRaw(pluginId, readFileSync(this.indexPath(pluginId), 'utf8'))
     } catch {
-      return emptyIndex(pluginId)
+      parsed = emptyIndex(pluginId)
     }
+    this.cacheIndex(pluginId, parsed)
+    return parsed
   }
 
   async readIndexAsync(pluginId: string): Promise<PluginVersionIndex> {
     if (!isSafePluginId(pluginId)) return emptyIndex(pluginId)
+    const cached = this.indexCache.get(pluginId)
+    if (cached) return cached
+    let parsed: PluginVersionIndex
     try {
-      return this.parseIndexRaw(pluginId, await readFile(this.indexPath(pluginId), 'utf8'))
+      parsed = this.parseIndexRaw(pluginId, await readFile(this.indexPath(pluginId), 'utf8'))
     } catch {
-      return emptyIndex(pluginId)
+      parsed = emptyIndex(pluginId)
     }
+    this.cacheIndex(pluginId, parsed)
+    return parsed
   }
 
   private writeIndex(index: PluginVersionIndex) {
@@ -195,6 +239,7 @@ export class PluginVersionStore {
     const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
     writeFileSync(tmp, `${JSON.stringify(index, null, 2)}\n`)
     renameSync(tmp, file)
+    this.cacheIndex(index.pluginId, structuredClone(index))
   }
 
   private async writeIndexAsync(index: PluginVersionIndex) {
@@ -203,6 +248,7 @@ export class PluginVersionStore {
     const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
     await writeFile(tmp, `${JSON.stringify(index, null, 2)}\n`)
     await rename(tmp, file)
+    this.cacheIndex(index.pluginId, structuredClone(index))
   }
 
   /** 按源码内容哈希检测变更：哈希未变则直接复用已有快照，不产生重复记录。 */
@@ -214,7 +260,7 @@ export class PluginVersionStore {
     if (!isSafePluginId(pluginId) || !(await pathExists(sandboxDir))) return null
     const { sourceHash, files, totalBytes } = await computeSourceTreeHash(sandboxDir)
     if (files.length === 0) return null
-    const index = await this.readIndexAsync(pluginId)
+    const index = structuredClone(await this.readIndexAsync(pluginId))
     const dest = this.sourceDir(pluginId, sourceHash)
     const existing = index.sources.find((item) => item.sourceHash === sourceHash)
     const destExists = await pathExists(dest)
@@ -277,7 +323,7 @@ export class PluginVersionStore {
     if (!isSafeHash(codeHash)) throw new Error(`invalid release hash: ${codeHash}`)
     if (!(await pathExists(packedDir))) throw new Error(`packed dir not found: ${packedDir}`)
 
-    const index = await this.readIndexAsync(pluginId)
+    const index = structuredClone(await this.readIndexAsync(pluginId))
     const dest = this.releaseDir(pluginId, codeHash)
     const existing = index.releases.find((item) => item.codeHash === codeHash)
     const destHealthy =
@@ -315,6 +361,7 @@ export class PluginVersionStore {
       await rm(packedDir, { recursive: true, force: true })
     }
     if (existing) {
+      this.rememberReleaseDir(dest)
       return { created: false, entry: existing, dir: dest }
     }
     const [files, hasWeb, hasHost] = await Promise.all([
@@ -340,6 +387,7 @@ export class PluginVersionStore {
     index.nextReleaseSeq = seq + 1
     index.releases.push(entry)
     await this.writeIndexAsync(index)
+    this.rememberReleaseDir(dest)
     return { created: true, entry, dir: dest }
   }
 
@@ -360,7 +408,10 @@ export class PluginVersionStore {
     const hit = this.pickReleaseEntry(this.readIndex(pluginId), versionOrHash)
     if (!hit) return null
     const dir = this.releaseDir(pluginId, hit.codeHash)
-    if (!existsSync(dir)) return null
+    if (!this.verifiedReleaseDirs.has(dir)) {
+      if (!existsSync(dir)) return null
+      this.rememberReleaseDir(dir)
+    }
     return { entry: hit, dir }
   }
 
@@ -371,7 +422,10 @@ export class PluginVersionStore {
     const hit = this.pickReleaseEntry(await this.readIndexAsync(pluginId), versionOrHash)
     if (!hit) return null
     const dir = this.releaseDir(pluginId, hit.codeHash)
-    if (!(await pathExists(dir))) return null
+    if (!this.verifiedReleaseDirs.has(dir)) {
+      if (!(await pathExists(dir))) return null
+      this.rememberReleaseDir(dir)
+    }
     return { entry: hit, dir }
   }
 
@@ -498,7 +552,10 @@ export class PluginVersionStore {
       if (!info.isFile()) return null
       return await readFile(full, 'utf8')
     } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        this.verifiedReleaseDirs.delete(dir)
+        return null
+      }
       throw error
     }
   }
@@ -514,7 +571,7 @@ export class PluginVersionStore {
   }
 
   setTakedown(pluginId: string, active: boolean, opts?: { reason?: string; by?: string; now?: number }): TakedownRecord {
-    const index = this.readIndex(pluginId)
+    const index = structuredClone(this.readIndex(pluginId))
     const record: TakedownRecord = {
       active,
       reason: String(opts?.reason ?? '').trim(),
@@ -531,7 +588,7 @@ export class PluginVersionStore {
     active: boolean,
     opts?: { reason?: string; by?: string; now?: number },
   ): Promise<TakedownRecord> {
-    const index = await this.readIndexAsync(pluginId)
+    const index = structuredClone(await this.readIndexAsync(pluginId))
     const record: TakedownRecord = {
       active,
       reason: String(opts?.reason ?? '').trim(),
@@ -544,7 +601,7 @@ export class PluginVersionStore {
   }
 
   setPublicRelease(pluginId: string, codeHash: string, approved: boolean) {
-    const index = this.readIndex(pluginId)
+    const index = structuredClone(this.readIndex(pluginId))
     const set = new Set(index.publicReleases ?? [])
     const clean = codeHash.trim().toLowerCase()
     if (approved) {
@@ -559,7 +616,7 @@ export class PluginVersionStore {
   }
 
   async setPublicReleaseAsync(pluginId: string, codeHash: string, approved: boolean) {
-    const index = await this.readIndexAsync(pluginId)
+    const index = structuredClone(await this.readIndexAsync(pluginId))
     const set = new Set(index.publicReleases ?? [])
     const clean = codeHash.trim().toLowerCase()
     if (approved) {
@@ -583,7 +640,7 @@ export class PluginVersionStore {
 
   /** 将指定发布版本（可选）标记为 builtin（供超管审批时显式升级为官方内置插件）。 */
   markReleaseBuiltin(pluginId: string, codeHash: string) {
-    const index = this.readIndex(pluginId)
+    const index = structuredClone(this.readIndex(pluginId))
     const hit = index.releases.find((r) => r.codeHash === codeHash)
     if (hit) {
       hit.manifest = { ...hit.manifest, builtin: true }
@@ -600,7 +657,7 @@ export class PluginVersionStore {
   }
 
   async markReleaseBuiltinAsync(pluginId: string, codeHash: string) {
-    const index = await this.readIndexAsync(pluginId)
+    const index = structuredClone(await this.readIndexAsync(pluginId))
     const hit = index.releases.find((r) => r.codeHash === codeHash)
     if (hit) {
       hit.manifest = { ...hit.manifest, builtin: true }

@@ -184,12 +184,16 @@ export async function computePreviewStatus(
   }
 }
 
+const VISIBLE_CACHE_CAPACITY = 4096
+
 export class DatabaseQueryEngine {
   private inflightMatches = new Map<string, Promise<DbRecord[]>>()
   private inflightScans = new Map<string, Promise<DbRecord[]>>()
   private inflightVisible = new Map<string, Promise<VisibleSortedPack>>()
-  private visibleCache = new BoundedMap<string, VisibleSortedPack>(512)
+  private visibleCache = new BoundedMap<string, VisibleSortedPack>(VISIBLE_CACHE_CAPACITY)
   private visibleGen = 0
+  private visibleGlobalGen = 0
+  private visibleGenByWorkspace = new BoundedMap<string, number>(4096)
 
   constructor(private readonly host: DatabaseQueryHost) {}
 
@@ -197,40 +201,65 @@ export class DatabaseQueryEngine {
     return this.visibleGen
   }
 
-  clearVisibleCaches(targetPath?: string) {
+  private workspaceGen(workspaceId: string) {
+    return workspaceId ? (this.visibleGenByWorkspace.get(workspaceId) ?? 0) : 0
+  }
+
+  private bumpWorkspaceGen(workspaceId: string) {
+    if (!workspaceId) {
+      this.visibleGlobalGen += 1
+      return
+    }
+    this.visibleGenByWorkspace.set(workspaceId, (this.visibleGenByWorkspace.get(workspaceId) ?? 0) + 1)
+  }
+
+  clearVisibleCaches(targetPath?: string, workspaceId?: string) {
     this.visibleGen += 1
-    this.host.access.clearCaches()
     const clean = String(targetPath ?? '').trim()
-    if (!clean) {
+    const collection = clean ? normalizeCollectionPath(clean) : ''
+    const rawWs = String(workspaceId ?? '').trim()
+    // Public/builtin plugins can affect multiple workspaces; all other mutations stay scoped to workspaceId.
+    const effectiveWs = rawWs && collection !== PLUGINS_COLLECTION_PATH ? rawWs : ''
+    this.bumpWorkspaceGen(effectiveWs)
+    const scopedCol = collection && collection !== TAGS_COLLECTION_PATH ? collection : undefined
+    this.host.access.clearCaches(effectiveWs || undefined, scopedCol)
+
+    if (!clean && !effectiveWs) {
       this.inflightMatches.clear()
       this.inflightScans.clear()
       this.inflightVisible.clear()
       this.visibleCache.clear()
       return
     }
-    const collection = normalizeCollectionPath(clean)
-    if (!collection || collection === TAGS_COLLECTION_PATH) {
-      this.inflightMatches.clear()
-      this.inflightScans.clear()
-      this.inflightVisible.clear()
-      this.visibleCache.clear()
-      return
-    }
-    const matchKey = (key: string) =>
+
+    const clearAllCollections = !collection || collection === TAGS_COLLECTION_PATH
+    const matchCollectionKey = (key: string) =>
+      clearAllCollections ||
       key.startsWith(`${collection}\t`) ||
       key.startsWith(`${DATA_COLLECTION_PATH}\t`) ||
       key.startsWith(`${TAGS_COLLECTION_PATH}\t`)
+
+    const matchVisibleKey = (key: string) => {
+      const firstTab = key.indexOf('\t')
+      const secondTab = firstTab >= 0 ? key.indexOf('\t', firstTab + 1) : -1
+      const keyCol = firstTab >= 0 ? key.slice(0, firstTab) : key
+      const keyWs = firstTab >= 0 && secondTab >= 0 ? key.slice(firstTab + 1, secondTab) : ''
+      if (effectiveWs && keyWs && keyWs !== effectiveWs) return false
+      if (clearAllCollections) return true
+      return keyCol === collection || keyCol === DATA_COLLECTION_PATH || keyCol === TAGS_COLLECTION_PATH
+    }
+
     for (const key of [...this.inflightMatches.keys()]) {
-      if (matchKey(key)) this.inflightMatches.delete(key)
+      if (matchCollectionKey(key)) this.inflightMatches.delete(key)
     }
     for (const key of [...this.inflightScans.keys()]) {
-      if (matchKey(key)) this.inflightScans.delete(key)
+      if (matchCollectionKey(key)) this.inflightScans.delete(key)
     }
     for (const key of [...this.inflightVisible.keys()]) {
-      if (matchKey(key)) this.inflightVisible.delete(key)
+      if (matchVisibleKey(key)) this.inflightVisible.delete(key)
     }
     for (const key of [...this.visibleCache.keys()]) {
-      if (matchKey(key)) this.visibleCache.delete(key)
+      if (matchVisibleKey(key)) this.visibleCache.delete(key)
     }
   }
 
@@ -260,7 +289,6 @@ export class DatabaseQueryEngine {
 
   private decorateSlice(spec: CollectionSpec, rows: DbRecord[], wanted?: string[] | null) {
     if (!rows.length) return []
-    this.host.access.clearCaches()
     const need = listDecorateNeed(wanted)
     const packs = !need || need.tag || need.shareScope ? this.host.tags.list() : undefined
     return rows.map((row) => this.host.decorateRecord(spec, row, need, packs))
@@ -346,17 +374,21 @@ export class DatabaseQueryEngine {
       return this.visibleSortedCollectionRowsNow(spec, query, sortField, sortDir, sorts, overlay)
     }
     const actor = this.host.authorization()?.currentActor()
-    const actorKey = actor
-      ? `${actor.workspaceId}\t${actor.accountId}`
-      : `${resolveScopedWorkspaceId(this.host.ctx)}\t${currentAccountId()}`
+    const actorWorkspaceId = actor
+      ? String(actor.workspaceId ?? '').trim()
+      : resolveScopedWorkspaceId(this.host.ctx)
+    const actorAccountId = actor ? String(actor.accountId ?? '').trim() : currentAccountId()
     const rules = normalizeSorts(sorts, sortField, sortDir)
-    const key = `${spec.path}\t${load.trash ? 1 : 0}\t${load.q ?? ''}\t${overlay ? 1 : 0}\t${JSON.stringify(load.filter ?? {})}\t${(load.ids ?? []).join(',')}\t${JSON.stringify(rules)}\t${actorKey}`
+    const key = `${spec.path}\t${actorWorkspaceId}\t${actorAccountId}\t${load.trash ? 1 : 0}\t${load.q ?? ''}\t${overlay ? 1 : 0}\t${JSON.stringify(load.filter ?? {})}\t${(load.ids ?? []).join(',')}\t${JSON.stringify(rules)}`
     const cached = this.visibleCache.get(key)
     if (cached) return cached
     return shareInflight(this.inflightVisible, key, async () => {
-      const gen = this.visibleGen
+      const globalGen = this.visibleGlobalGen
+      const wsGen = this.workspaceGen(actorWorkspaceId)
       const pack = await this.visibleSortedCollectionRowsNow(spec, query, sortField, sortDir, sorts, overlay)
-      if (gen === this.visibleGen) this.visibleCache.set(key, pack)
+      if (globalGen === this.visibleGlobalGen && wsGen === this.workspaceGen(actorWorkspaceId)) {
+        this.visibleCache.set(key, pack)
+      }
       return pack
     })
   }

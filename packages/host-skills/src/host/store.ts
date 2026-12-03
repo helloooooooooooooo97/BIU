@@ -1,7 +1,7 @@
 import type { CollectionUpdateOptions } from '@biu/type-file-system'
 import { randomBytes } from 'node:crypto'
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { access, copyFile, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { access, copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, posix, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { biuSqlitePath, dataHome, dataPath, openAndMigrateBiu, readEditorContent, writeEditorContent } from '@biu/host-plugin-loader/data-dir'
@@ -357,8 +357,41 @@ export type SkillsStoreOptions = {
   canReuseDraft?: (id: string) => boolean
 }
 
+function writeFileAtomicSync(path: string, content: string) {
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  try {
+    writeFileSync(tmp, content, 'utf8')
+    renameSync(tmp, path)
+  } catch (error) {
+    try {
+      rmSync(tmp, { force: true })
+    } catch {
+      /* ignore */
+    }
+    throw error
+  }
+}
+
+async function writeFileAtomicAsync(path: string, content: string) {
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  try {
+    await writeFile(tmp, content, 'utf8')
+    await rename(tmp, path)
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => undefined)
+    throw error
+  }
+}
+
+function sortSkillRecords(records: SkillRecord[]): SkillRecord[] {
+  return records.sort((a, b) => a.name.localeCompare(b.name, 'zh') || a.id.localeCompare(b.id))
+}
+
 export class SkillsStore {
   private listed: SkillRecord[] | null = null
+  private listPending: Promise<SkillRecord[]> | null = null
+  private mutationSeq = 0
+  private rootEnsured = false
 
   constructor(
     private root = skillRoot(),
@@ -381,12 +414,18 @@ export class SkillsStore {
   }
 
   private ensureRoot() {
-    mkdirSync(this.root, { recursive: true })
+    if (!this.rootEnsured) {
+      mkdirSync(this.root, { recursive: true })
+      this.rootEnsured = true
+    }
     return this.root
   }
 
   private async ensureRootAsync() {
-    await mkdir(this.root, { recursive: true })
+    if (!this.rootEnsured) {
+      await mkdir(this.root, { recursive: true })
+      this.rootEnsured = true
+    }
     return this.root
   }
 
@@ -433,8 +472,7 @@ export class SkillsStore {
     }
   }
 
-  async writeFileAsync(id: string, rel: string, input: string | { content?: string; from?: string }) {
-    await this.requireAsync(id)
+  private async writeFileUnlockedAsync(id: string, rel: string, input: string | { content?: string; from?: string }) {
     const safe = assertSkillRelPath(rel)
     const dest = join(await this.filesDirAsync(id), ...safe.split('/'))
     await mkdir(join(dest, '..'), { recursive: true })
@@ -446,6 +484,22 @@ export class SkillsStore {
     const content = typeof input === 'string' ? input : String(input.content ?? '')
     await writeFile(dest, content)
     return { path: safe }
+  }
+
+  async writeFileAsync(id: string, rel: string, input: string | { content?: string; from?: string }) {
+    await this.requireAsync(id)
+    return this.writeFileUnlockedAsync(id, rel, input)
+  }
+
+  private async stageFilesAsync(id: string, files: SkillImportFile[]) {
+    const dir = await this.filesDirAsync(id)
+    await rm(dir, { recursive: true, force: true })
+    try {
+      for (const file of files) await this.writeFileUnlockedAsync(id, file.path, file)
+    } catch (error) {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+      throw error
+    }
   }
 
   async replaceFilesAsync(id: string, files: SkillImportFile[]) {
@@ -478,7 +532,9 @@ export class SkillsStore {
   }
 
   private require(id: string) {
-    const file = skillFile(this.root, id)
+    const safeId = assertSkillId(id)
+    if (this.listed?.some((item) => item.id === safeId)) return
+    const file = skillFile(this.root, safeId)
     let isFile = false
     try {
       isFile = statSync(file).isFile()
@@ -489,7 +545,9 @@ export class SkillsStore {
   }
 
   private async requireAsync(id: string) {
-    const file = skillFile(this.root, id)
+    const safeId = assertSkillId(id)
+    if (this.listed?.some((item) => item.id === safeId)) return
+    const file = skillFile(this.root, safeId)
     let isFile = false
     try {
       isFile = (await stat(file)).isFile()
@@ -499,8 +557,19 @@ export class SkillsStore {
     if (!isFile) throw new Error(`unknown skill: ${id}`)
   }
 
-  private invalidateList() {
-    this.listed = null
+  private upsertListedCache(record: SkillRecord) {
+    this.mutationSeq += 1
+    if (!this.listed) return
+    const next = this.listed.filter((item) => item.id !== record.id)
+    next.push(record)
+    this.listed = sortSkillRecords(next)
+  }
+
+  private removeFromListedCache(id: string) {
+    this.mutationSeq += 1
+    if (!this.listed) return
+    const safeId = assertSkillId(id)
+    this.listed = this.listed.filter((item) => item.id !== safeId)
   }
 
   private readFileRecord(id: string): SkillRecord | null {
@@ -573,11 +642,12 @@ export class SkillsStore {
       this.listed = []
       return this.listed
     }
-    this.listed = names
-      .filter((name) => name.endsWith('.md'))
-      .map((name) => this.readFileRecord(name.slice(0, -3)))
-      .filter((item): item is SkillRecord => Boolean(item))
-      .sort((a, b) => a.name.localeCompare(b.name, 'zh') || a.id.localeCompare(b.id))
+    this.listed = sortSkillRecords(
+      names
+        .filter((name) => name.endsWith('.md'))
+        .map((name) => this.readFileRecord(name.slice(0, -3)))
+        .filter((item): item is SkillRecord => Boolean(item)),
+    )
     return this.listed
   }
 
@@ -589,20 +659,27 @@ export class SkillsStore {
 
   async listAsync(): Promise<SkillRecord[]> {
     if (this.listed) return this.listed
-    let names: string[]
-    try {
-      names = await readdir(this.root)
-    } catch {
-      this.listed = []
-      return this.listed
-    }
-    const records = await Promise.all(
-      names.filter((name) => name.endsWith('.md')).map((name) => this.readFileRecordAsync(name.slice(0, -3))),
-    )
-    this.listed = records
-      .filter((item): item is SkillRecord => Boolean(item))
-      .sort((a, b) => a.name.localeCompare(b.name, 'zh') || a.id.localeCompare(b.id))
-    return this.listed
+    if (this.listPending) return this.listPending
+    const startSeq = this.mutationSeq
+    const task = (async () => {
+      let names: string[]
+      try {
+        names = await readdir(this.root)
+      } catch {
+        if (this.mutationSeq === startSeq) this.listed = []
+        return []
+      }
+      const records = await Promise.all(
+        names.filter((name) => name.endsWith('.md')).map((name) => this.readFileRecordAsync(name.slice(0, -3))),
+      )
+      const sorted = sortSkillRecords(records.filter((item): item is SkillRecord => Boolean(item)))
+      if (this.mutationSeq === startSeq) this.listed = sorted
+      return sorted
+    })().finally(() => {
+      if (this.listPending === task) this.listPending = null
+    })
+    this.listPending = task
+    return task
   }
 
   async getAsync(id: string): Promise<SkillRecord | null> {
@@ -612,18 +689,18 @@ export class SkillsStore {
   }
 
   put(record: SkillRecord, options?: CollectionUpdateOptions) {
-    this.invalidateList()
     const next = this.normalizePutRecord(record)
-    writeFileSync(skillFile(this.ensureRoot(), next.id), dumpSkill(next))
+    writeFileAtomicSync(skillFile(this.ensureRoot(), next.id), dumpSkill(next))
     this.persistEditorContent(next, options)
+    this.upsertListedCache(next)
     return next
   }
 
   async putAsync(record: SkillRecord, options?: CollectionUpdateOptions) {
-    this.invalidateList()
     const next = this.normalizePutRecord(record)
-    await writeFile(skillFile(await this.ensureRootAsync(), next.id), dumpSkill(next))
+    await writeFileAtomicAsync(skillFile(await this.ensureRootAsync(), next.id), dumpSkill(next))
     this.persistEditorContent(next, options)
+    this.upsertListedCache(next)
     return next
   }
 
@@ -747,6 +824,9 @@ export class SkillsStore {
       : await this.allocateIdAsync(slugify(name) || 'new-skill')
     if (await this.getAsync(id)) throw new Error(`skill already exists: ${id}`)
     const now = Date.now()
+    // Stage accompanying skill files BEFORE atomically publishing `<id>.md` so concurrent readers
+    // never observe a newly created skill with an incomplete file tree.
+    if (input.files?.length) await this.stageFilesAsync(id, input.files)
     const created = await this.putAsync({
       id,
       name,
@@ -759,7 +839,6 @@ export class SkillsStore {
       createdAt: now,
       updatedAt: now,
     })
-    if (input.files?.length) await this.replaceFilesAsync(id, input.files)
     return created
   }
 
@@ -784,7 +863,7 @@ export class SkillsStore {
   async importAsync(input: SkillImportInput) {
     const packed = await packSkillImportAsync(input.files ?? [])
     const description = String(input.description || packed.parsed.meta.description || '').trim()
-    const created = await this.createAsync({
+    return this.createAsync({
       id: trySkillId(String(input.id ?? '')) || trySkillId(packed.parsed.meta.name || '') || undefined,
       name: input.name || packed.parsed.meta.name,
       description,
@@ -793,10 +872,9 @@ export class SkillsStore {
       emoji: input.emoji,
       enabled: input.enabled,
       notes: packed.notes,
+      files: packed.files,
       draft: input.draft ?? !description,
     })
-    if (packed.files.length) await this.replaceFilesAsync(created.id, packed.files)
-    return created
   }
 
   private applyPatch(
@@ -828,7 +906,6 @@ export class SkillsStore {
   }
 
   remove(id: string) {
-    this.invalidateList()
     const file = skillFile(this.root, id)
     const dir = join(this.root, assertSkillId(id))
     let removed = false
@@ -844,11 +921,11 @@ export class SkillsStore {
     } catch {
       /* absent */
     }
+    this.removeFromListedCache(id)
     return removed
   }
 
   async removeAsync(id: string) {
-    this.invalidateList()
     const file = skillFile(this.root, id)
     const dir = join(this.root, assertSkillId(id))
     let removed = false
@@ -864,6 +941,7 @@ export class SkillsStore {
     } catch {
       /* absent */
     }
+    this.removeFromListedCache(id)
     return removed
   }
 }

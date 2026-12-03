@@ -40,7 +40,15 @@ export type AuthSessionDeps = {
   }>
 }
 
+const LAST_SEEN_TOUCH_MS = 60_000
+const LAST_SEEN_FLUSH_MS = 5_000
+const LAST_SEEN_FLUSH_BATCH_SIZE = 512
+
 export class AuthSessionStore {
+  private readonly pendingAuthLastSeen = new Map<string, number>()
+  private readonly pendingGuestLastSeen = new Map<string, number>()
+  private lastSeenFlushTimer: ReturnType<typeof setTimeout> | null = null
+
   constructor(
     private readonly core: StoreCore,
     private readonly deps: AuthSessionDeps,
@@ -48,6 +56,67 @@ export class AuthSessionStore {
 
   private get db() {
     return this.core.db
+  }
+
+  private queueLastSeenTouch(kind: 'auth' | 'guest', sessionId: string, now: number) {
+    const target = kind === 'auth' ? this.pendingAuthLastSeen : this.pendingGuestLastSeen
+    const prev = target.get(sessionId)
+    if (prev !== undefined && prev >= now) return
+    target.set(sessionId, now)
+    if (this.pendingAuthLastSeen.size + this.pendingGuestLastSeen.size >= LAST_SEEN_FLUSH_BATCH_SIZE) {
+      this.flushLastSeenUpdates()
+      return
+    }
+    if (!this.lastSeenFlushTimer) {
+      this.lastSeenFlushTimer = setTimeout(() => {
+        this.lastSeenFlushTimer = null
+        this.flushLastSeenUpdates()
+      }, LAST_SEEN_FLUSH_MS)
+      this.lastSeenFlushTimer.unref?.()
+    }
+  }
+
+  /** Flush coalesced `last_seen_at` session updates in a single SQLite write transaction. */
+  flushLastSeenUpdates(): number {
+    if (this.lastSeenFlushTimer) {
+      clearTimeout(this.lastSeenFlushTimer)
+      this.lastSeenFlushTimer = null
+    }
+    const authCount = this.pendingAuthLastSeen.size
+    const guestCount = this.pendingGuestLastSeen.size
+    if (authCount === 0 && guestCount === 0) return 0
+    const authEntries = authCount > 0 ? [...this.pendingAuthLastSeen.entries()] : []
+    const guestEntries = guestCount > 0 ? [...this.pendingGuestLastSeen.entries()] : []
+    this.pendingAuthLastSeen.clear()
+    this.pendingGuestLastSeen.clear()
+    try {
+      this.db.exec('BEGIN IMMEDIATE')
+      try {
+        if (authEntries.length > 0) {
+          const stmt = this.db.prepare(
+            'UPDATE auth_sessions SET last_seen_at = ? WHERE id = ? AND COALESCE(last_seen_at, 0) < ?',
+          )
+          for (const [sessionId, ts] of authEntries) stmt.run(ts, sessionId, ts)
+        }
+        if (guestEntries.length > 0) {
+          const stmt = this.db.prepare(
+            'UPDATE guest_sessions SET last_seen_at = ? WHERE id = ? AND COALESCE(last_seen_at, 0) < ?',
+          )
+          for (const [sessionId, ts] of guestEntries) stmt.run(ts, sessionId, ts)
+        }
+        this.db.exec('COMMIT')
+      } catch (error) {
+        try {
+          this.db.exec('ROLLBACK')
+        } catch {
+          /* ignore */
+        }
+        throw error
+      }
+      return authEntries.length + guestEntries.length
+    } catch {
+      return 0
+    }
   }
 
   async registerAsync(name: string, now = Date.now(), password = '', email = ''): Promise<Account & { token: string }> {
@@ -84,7 +153,9 @@ export class AuthSessionStore {
   async loginAsync(email: string, password: string, deviceName = '浏览器'): Promise<Account & { token: string }> {
     const normalized = email.trim().toLowerCase()
     const row = this.db
-      .prepare('SELECT id, name, email, avatar, token, password_hash, created_at, must_change_password FROM accounts WHERE email = ?')
+      .prepare(
+        'SELECT id, name, email, avatar, token, password_hash, password_recall, created_at, must_change_password FROM accounts WHERE email = ?',
+      )
       .get(normalized) as
       | {
           id: string
@@ -93,6 +164,7 @@ export class AuthSessionStore {
           avatar: string | null
           token: string
           password_hash: string
+          password_recall: string | null
           created_at: number
           must_change_password: number
         }
@@ -101,9 +173,23 @@ export class AuthSessionStore {
     if (!row.password_hash || !(await verifyPasswordAsync(password, row.password_hash))) {
       throw new CollabError('密码不正确', 401)
     }
-    const session = this.openSession(row.id, deviceName.slice(0, 120))
+    let session: { id: string; token: string; expiresAt: number }
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      session = this.openSession(row.id, deviceName.slice(0, 120))
+      if ((row.password_recall ?? '') !== password) {
+        this.rememberPassword(row.id, password)
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {
+        /* ignore */
+      }
+      throw error
+    }
     this.core.noteActiveAccount(row.id)
-    this.rememberPassword(row.id, password)
     return {
       id: row.id,
       name: row.name,
@@ -144,7 +230,9 @@ export class AuthSessionStore {
   login(email: string, password: string, deviceName = '浏览器'): Account & { token: string } {
     const normalized = email.trim().toLowerCase()
     const row = this.db
-      .prepare('SELECT id, name, email, avatar, token, password_hash, created_at, must_change_password FROM accounts WHERE email = ?')
+      .prepare(
+        'SELECT id, name, email, avatar, token, password_hash, password_recall, created_at, must_change_password FROM accounts WHERE email = ?',
+      )
       .get(normalized) as
       | {
           id: string
@@ -153,6 +241,7 @@ export class AuthSessionStore {
           avatar: string | null
           token: string
           password_hash: string
+          password_recall: string | null
           created_at: number
           must_change_password: number
         }
@@ -161,9 +250,23 @@ export class AuthSessionStore {
     if (!row.password_hash || !verifyPassword(password, row.password_hash)) {
       throw new CollabError('密码不正确', 401)
     }
-    const session = this.openSession(row.id, deviceName.slice(0, 120))
+    let session: { id: string; token: string; expiresAt: number }
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      session = this.openSession(row.id, deviceName.slice(0, 120))
+      if ((row.password_recall ?? '') !== password) {
+        this.rememberPassword(row.id, password)
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {
+        /* ignore */
+      }
+      throw error
+    }
     this.core.noteActiveAccount(row.id)
-    this.rememberPassword(row.id, password)
     return {
       id: row.id,
       name: row.name,
@@ -251,13 +354,24 @@ export class AuthSessionStore {
       throw new CollabError('当前密码不对', 401)
     }
     const nextHash = await hashPasswordAsync(next)
-    this.db
-      .prepare('UPDATE accounts SET password_hash = ?, must_change_password = 0, password_recall = ? WHERE id = ?')
-      .run(nextHash, next, accountId)
     const keepHash = keepToken ? this.core.digestToken(keepToken) : ''
-    this.db
-      .prepare('UPDATE auth_sessions SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL AND token_hash != ?')
-      .run(now, accountId, keepHash)
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.db
+        .prepare('UPDATE accounts SET password_hash = ?, must_change_password = 0, password_recall = ? WHERE id = ?')
+        .run(nextHash, next, accountId)
+      this.db
+        .prepare('UPDATE auth_sessions SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL AND token_hash != ?')
+        .run(now, accountId, keepHash)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {
+        /* ignore */
+      }
+      throw error
+    }
     this.core.invalidateTokensForAccount(accountId, keepToken)
     return { ok: true }
   }
@@ -272,13 +386,25 @@ export class AuthSessionStore {
     const next = nextPassword.trim()
     if (next.length < 6) throw new CollabError('密码至少 6 位', 400)
     this.assertPassword(accountId, currentPassword)
-    this.db
-      .prepare('UPDATE accounts SET password_hash = ?, must_change_password = 0, password_recall = ? WHERE id = ?')
-      .run(hashPassword(next), next, accountId)
+    const nextHash = hashPassword(next)
     const keepHash = keepToken ? this.core.digestToken(keepToken) : ''
-    this.db
-      .prepare('UPDATE auth_sessions SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL AND token_hash != ?')
-      .run(now, accountId, keepHash)
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.db
+        .prepare('UPDATE accounts SET password_hash = ?, must_change_password = 0, password_recall = ? WHERE id = ?')
+        .run(nextHash, next, accountId)
+      this.db
+        .prepare('UPDATE auth_sessions SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL AND token_hash != ?')
+        .run(now, accountId, keepHash)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {
+        /* ignore */
+      }
+      throw error
+    }
     this.core.invalidateTokensForAccount(accountId, keepToken)
     return { ok: true }
   }
@@ -337,6 +463,7 @@ export class AuthSessionStore {
   }
 
   listSessions(accountId: string) {
+    this.flushLastSeenUpdates()
     return this.db
       .prepare(
         `SELECT id, device_name, expires_at, revoked_at, created_at, last_seen_at
@@ -660,7 +787,6 @@ export class AuthSessionStore {
   }
 
   accountByToken(token: string, now = Date.now()): Account | null {
-    const LAST_SEEN_TOUCH_MS = 60_000
     const authzMode = getRuntimePolicy().authzMode
     const cached = this.core.tokenAuthCache.get(token)
     if (cached) {
@@ -668,8 +794,7 @@ export class AuthSessionStore {
       const unexpired = !cached.expiresAt || cached.expiresAt > now
       if (fresh && unexpired && cached.authzMode === authzMode) {
         if (cached.sessionId && (!cached.lastSeenAt || now - cached.lastSeenAt >= LAST_SEEN_TOUCH_MS)) {
-          const table = cached.kind === 'auth' ? 'auth_sessions' : 'guest_sessions'
-          this.db.prepare(`UPDATE ${table} SET last_seen_at = ? WHERE id = ?`).run(now, cached.sessionId)
+          this.queueLastSeenTouch(cached.kind, cached.sessionId, now)
           cached.lastSeenAt = now
         }
         return { ...cached.account }
@@ -700,9 +825,9 @@ export class AuthSessionStore {
       | undefined
     if (session) {
       if (session.revoked_at || (session.expires_at && session.expires_at <= now)) return null
-      let lastSeenAt = Number(session.last_seen_at ?? 0)
-      if (!session.last_seen_at || now - lastSeenAt >= LAST_SEEN_TOUCH_MS) {
-        this.db.prepare('UPDATE auth_sessions SET last_seen_at = ? WHERE id = ?').run(now, session.session_id)
+      let lastSeenAt = Math.max(Number(session.last_seen_at ?? 0), this.pendingAuthLastSeen.get(session.session_id) ?? 0)
+      if (!lastSeenAt || now - lastSeenAt >= LAST_SEEN_TOUCH_MS) {
+        this.queueLastSeenTouch('auth', session.session_id, now)
         lastSeenAt = now
       }
       const account: Account = {
@@ -752,11 +877,13 @@ export class AuthSessionStore {
       | undefined
     if (!row) return null
     if (authzMode === 'rbac' && !row.guest_session_id) return null
-    let lastSeenAt = Number(row.last_seen_at ?? 0)
+    let lastSeenAt = row.guest_session_id
+      ? Math.max(Number(row.last_seen_at ?? 0), this.pendingGuestLastSeen.get(row.guest_session_id) ?? 0)
+      : Number(row.last_seen_at ?? 0)
     if (row.guest_session_id) {
       if (row.revoked_at || Number(row.expires_at) <= now) return null
-      if (!row.last_seen_at || now - lastSeenAt >= LAST_SEEN_TOUCH_MS) {
-        this.db.prepare('UPDATE guest_sessions SET last_seen_at = ? WHERE id = ?').run(now, row.guest_session_id)
+      if (!lastSeenAt || now - lastSeenAt >= LAST_SEEN_TOUCH_MS) {
+        this.queueLastSeenTouch('guest', row.guest_session_id, now)
         lastSeenAt = now
       }
     }
@@ -786,6 +913,7 @@ export class AuthSessionStore {
 
   /** 本机模式下解析当前登录账号与空间（给本机 host MCP token 使用）。 */
   activeLocalActor(requestedWorkspaceId = '', now = Date.now()): { accountId: string; workspaceId: string } | null {
+    this.flushLastSeenUpdates()
     const requested = String(requestedWorkspaceId ?? '').trim()
     const sessionRow = this.db
       .prepare(

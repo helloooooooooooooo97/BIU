@@ -40,8 +40,15 @@ async function spine() {
   return { ctx, sessionId: session.id }
 }
 
-test('loop appends multiple assistant/chunk deltas from onDelta', async () => {
+test('loop emits coalesced assistant/chunk deltas over WS and compacts transient chunks once assistant/message persists', async () => {
   const { ctx, sessionId } = await spine()
+  const emittedChunks: string[] = []
+  ctx.on('session/event', (payload) => {
+    const ev = (payload as { event: { type: string; text?: string } }).event
+    if (ev.type === 'assistant/chunk' && typeof ev.text === 'string') {
+      emittedChunks.push(ev.text)
+    }
+  })
   const llm: LlmClient = {
     async chat(_messages, _tools, _signal, options) {
       await options?.onDelta?.('Hel')
@@ -52,12 +59,11 @@ test('loop appends multiple assistant/chunk deltas from onDelta', async () => {
   const loop = new AgentLoop(ctx, llm, sessionId, new AbortController().signal)
   const turn = await loop.run([{ kind: 'wake', text: 'hi' }])
   assert.equal(turn.text, 'Hello')
+  // onDelta 在 ~48ms 窗口内合并后再推送，同一步内多次 delta 合并广播
+  assert.deepEqual(emittedChunks, ['Hello'])
+  // assistant/message 落盘后，已被覆盖的瞬态正文 chunk 从持久日志中回收
   const chunks = (await ctx.sessions.require(sessionId)).events.filter((event) => event.type === 'assistant/chunk')
-  // onDelta 在 ~48ms 窗口内合并后再 append，同一步内多次 delta 落成一条 chunk
-  assert.deepEqual(
-    chunks.map((event) => (event.type === 'assistant/chunk' ? event.text : '')),
-    ['Hello'],
-  )
+  assert.equal(chunks.length, 0)
   const message = (await ctx.sessions.require(sessionId)).events.find((event) => event.type === 'assistant/message')
   assert.equal(message?.type === 'assistant/message' && message.usage?.inputTokens, 1)
 })
@@ -906,5 +912,66 @@ test('AgentLoop passes mounted BlobStorePort into liftToolImages on normal steps
   } finally {
     process.chdir(prevCwd)
     await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('AgentLoop maxSteps guardrail stops runaway tool loops cleanly', async () => {
+  const { ctx, sessionId } = await spine()
+  let calls = 0
+  ctx.tools.register({
+    name: 'ping',
+    description: 'ping',
+    parameters: { type: 'object', properties: {} },
+    execute: () => `pong-${++calls}`,
+  })
+  const infiniteLlm: LlmClient = {
+    async chat() {
+      return {
+        content: 'looping',
+        toolCalls: [{ id: `call-${calls + 1}`, name: 'ping', arguments: '{}' }],
+      }
+    },
+  }
+  const loop = new AgentLoop(ctx, infiniteLlm, sessionId, new AbortController().signal, { maxSteps: 3 })
+  const turn = await loop.run([{ kind: 'wake', text: 'forever' }])
+  assert.equal(calls, 3)
+  assert.equal(turn.steps.length, 3)
+  assert.equal(turn.halt, true)
+  assert.match(turn.text, /最大步数上限（3 步）/)
+  const events = (await ctx.sessions.require(sessionId)).events
+  const last = events.at(-1)
+  assert.equal(last?.type, 'turn/end')
+  if (last?.type === 'turn/end') {
+    assert.equal(last.reason, 'max-steps')
+  }
+})
+
+test('AgentLoop respects BIU_AGENT_MAX_STEPS env override', async () => {
+  const prev = process.env.BIU_AGENT_MAX_STEPS
+  process.env.BIU_AGENT_MAX_STEPS = '2'
+  try {
+    const { ctx, sessionId } = await spine()
+    let calls = 0
+    ctx.tools.register({
+      name: 'ping2',
+      description: 'ping2',
+      parameters: { type: 'object', properties: {} },
+      execute: () => `pong-${++calls}`,
+    })
+    const infiniteLlm: LlmClient = {
+      async chat() {
+        return {
+          content: null,
+          toolCalls: [{ id: `call-${calls + 1}`, name: 'ping2', arguments: '{}' }],
+        }
+      },
+    }
+    const loop = new AgentLoop(ctx, infiniteLlm, sessionId, new AbortController().signal)
+    const turn = await loop.run([{ kind: 'wake', text: 'env-cap' }])
+    assert.equal(calls, 2)
+    assert.equal(turn.halt, true)
+  } finally {
+    if (prev === undefined) delete process.env.BIU_AGENT_MAX_STEPS
+    else process.env.BIU_AGENT_MAX_STEPS = prev
   }
 })

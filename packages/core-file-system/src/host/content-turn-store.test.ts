@@ -1,6 +1,9 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { ContentTurnStore } from './content-turn-store.ts'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { ContentTurnStore, MAX_CONTENT_TURN_SESSIONS } from './content-turn-store.ts'
 
 test('content turn store keeps first before and latest after', () => {
   const store = new ContentTurnStore().open(':memory:')
@@ -58,4 +61,36 @@ test('summaries count lines and omit create ops', () => {
   assert.equal(sum[0]?.added, 1)
   assert.equal(sum[0]?.removed, 1)
   assert.equal(sum.filter((row) => row.kind === 'create').length, 0)
+})
+
+test('ContentTurnStore retains 200+ concurrent user sessions and persists atomically via temp+rename', async () => {
+  assert.ok(MAX_CONTENT_TURN_SESSIONS >= 256)
+  const dir = mkdtempSync(join(tmpdir(), 'biu-content-turns-'))
+  const file = join(dir, 'content-turns.json')
+  try {
+    const store = new ContentTurnStore().open(file)
+    for (let i = 0; i < 220; i += 1) {
+      store.record({
+        sessionId: `sess-${i}`,
+        turn: 1,
+        path: `/pages/p-${i}`,
+        title: `Page ${i}`,
+        before: 'a\n',
+        after: `a\nline-${i}\n`,
+      })
+    }
+    // All 220 sessions survive without premature eviction
+    assert.equal(store.snapshot('sess-0', 1, '/pages/p-0')?.after, 'a\nline-0\n')
+    assert.equal(store.snapshot('sess-219', 1, '/pages/p-219')?.after, 'a\nline-219\n')
+
+    // Concurrent flushes remain serialized and leave valid JSON with no leftover .tmp files
+    await Promise.all([store.flushNow(), store.flushNow(), store.flushNow()])
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { sessions: Record<string, unknown> }
+    assert.equal(Object.keys(parsed.sessions).length, 220)
+    const files = readdirSync(dir)
+    assert.equal(files.some((name) => name.endsWith('.tmp')), false)
+    store.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

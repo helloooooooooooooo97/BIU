@@ -94,3 +94,67 @@ test('core-file-system enforces RBAC on /api/content-turns/file, fails closed on
   }
   assert.equal(typeof db.visibleTagIds, 'function')
 })
+
+test('withInspectorReveal and workspace cache invalidation stay tenant-scoped', async () => {
+  const { runWithSession } = await import('@biu/host-sessions/scope')
+  const toolsPlugin = await import('@biu/host-tools')
+  const broadcasts: Array<{ type: string; payload: unknown; workspaceId?: string; accountId?: string }> = []
+  const ctx = new Context()
+  await ctx.plugin(toolsPlugin)
+  ctx.provide('http')
+  ctx.set('http', {
+    route: () => {},
+    broadcast(type: string, payload: unknown, workspaceId?: string, accountId?: string) {
+      broadcasts.push({ type, payload, workspaceId, accountId })
+    },
+  } as never)
+  await ctx.plugin(fsPlugin)
+
+  await runWithAccount('acc-alice', () =>
+    runWithRequestWorkspace('ws-alpha', () =>
+      runWithSession('sess-alice', () => ctx.tools.invoke('db_list', { path: '/views' })),
+    ),
+  )
+
+  const reveals = broadcasts.filter((b) => {
+    const p = b.payload as { reveal?: { collection?: string } }
+    return b.type === 'database' && p?.reveal?.collection === '/views'
+  })
+  assert.ok(reveals.length >= 2)
+  for (const ev of reveals) {
+    assert.equal(ev.workspaceId, 'ws-alpha')
+    assert.equal(ev.accountId, 'acc-alice')
+    assert.equal((ev.payload as { private?: boolean }).private, true)
+  }
+
+  // Verify visibleCache invalidation scoped to ws-alpha does not evict ws-beta entries
+  const db = ctx.get('database') as unknown as {
+    register: (spec: Record<string, unknown>) => void
+    list: (path: string) => Promise<{ items: unknown[] }>
+    bump: (path?: string) => void
+  }
+  let listCalls = 0
+  db.register({
+    id: 'notes',
+    path: '/notes',
+    schema: { fields: { id: { type: 'string' }, title: { type: 'string', writable: true } } },
+    list: () => {
+      listCalls += 1
+      return [{ id: 'n1', title: 'Note 1', createdAt: 1, updatedAt: 1 }]
+    },
+    get: () => ({ id: 'n1', title: 'Note 1', createdAt: 1, updatedAt: 1 }),
+  })
+
+  await runWithAccount('acc-a', () => runWithRequestWorkspace('ws-alpha', () => db.list('/notes')))
+  await runWithAccount('acc-b', () => runWithRequestWorkspace('ws-beta', () => db.list('/notes')))
+  assert.equal(listCalls, 2)
+
+  // Bump only ws-alpha /notes
+  runWithAccount('acc-a', () => runWithRequestWorkspace('ws-alpha', () => db.bump('/notes')))
+
+  // ws-beta stays cached (0 new list calls); ws-alpha recomputes (1 new list call)
+  await runWithAccount('acc-b', () => runWithRequestWorkspace('ws-beta', () => db.list('/notes')))
+  assert.equal(listCalls, 2)
+  await runWithAccount('acc-a', () => runWithRequestWorkspace('ws-alpha', () => db.list('/notes')))
+  assert.equal(listCalls, 3)
+})

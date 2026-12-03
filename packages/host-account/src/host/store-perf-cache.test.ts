@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, test } from 'vitest'
-import { openAndMigrateBiu, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
+import { openAndMigrateBiu, runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
 import { CollabStore, PRESENCE_STALE_MS } from './store.ts'
 
 const dirs: string[] = []
@@ -17,16 +17,27 @@ function setup() {
   dirs.push(dir)
   const rawDb = openAndMigrateBiu(join(dir, 'biu.sqlite'))
   let sqlExecs = 0
+  let sqlWrites = 0
+  const execLog: string[] = []
+  const preparedSqls: string[] = []
   const countedDb = new Proxy(rawDb, {
     get(target, prop, receiver) {
+      if (prop === 'exec') {
+        return (sql: string) => {
+          execLog.push(sql)
+          return target.exec(sql)
+        }
+      }
       if (prop === 'prepare') {
         return (sql: string) => {
+          preparedSqls.push(sql)
           const stmt = target.prepare(sql)
           return new Proxy(stmt, {
             get(sTarget, sProp, sReceiver) {
               if (sProp === 'get' || sProp === 'all' || sProp === 'run') {
                 return (...args: unknown[]) => {
                   sqlExecs += 1
+                  if (sProp === 'run') sqlWrites += 1
                   return (sTarget[sProp] as (...a: unknown[]) => unknown)(...args)
                 }
               }
@@ -46,8 +57,14 @@ function setup() {
     rawDb,
     resetSqlCount: () => {
       sqlExecs = 0
+      sqlWrites = 0
+      execLog.length = 0
+      preparedSqls.length = 0
     },
     getSqlCount: () => sqlExecs,
+    getSqlWrites: () => sqlWrites,
+    getExecLog: () => execLog,
+    getPreparedSqls: () => preparedSqls,
   }
 }
 
@@ -169,7 +186,7 @@ test('accountByToken caches hot auth lookups and immediately invalidates on revo
 })
 
 test('200-collaborator steady-state auth + membership + presence workload completes with zero SQL writes in <50ms', () => {
-  const { collab, resetSqlCount, getSqlCount } = setup()
+  const { collab, resetSqlCount, getSqlCount, getSqlWrites, getExecLog } = setup()
   const owner = collab.register('Owner')
   const ws = collab.createWorkspace(owner.id, 'SmallTeam200')
   const users: Array<{ id: string; token: string }> = []
@@ -200,4 +217,76 @@ test('200-collaborator steady-state auth + membership + presence workload comple
   assert.equal(present.length, 200)
   assert.equal(getSqlCount(), 0)
   assert.ok(elapsedMs < 50, `expected <50ms for 200-user steady-state round, got ${elapsedMs.toFixed(2)}ms`)
+
+  // Crossing the 60s last_seen_at boundary for all 200 users issues ZERO sync SQL writes on read path
+  resetSqlCount()
+  for (const u of users) {
+    assert.equal(collab.accountByToken(u.token, 10_100 + 60_000)?.id, u.id)
+  }
+  assert.equal(getSqlWrites(), 0, 'accountByToken must coalesce last_seen_at touches without sync writes')
+
+  // Single batched flush persists all 200 sessions inside one BEGIN IMMEDIATE transaction
+  const flushed = collab.flushLastSeenUpdates()
+  assert.equal(flushed, 200)
+  const beginCount = getExecLog().filter((s) => s === 'BEGIN IMMEDIATE').length
+  const commitCount = getExecLog().filter((s) => s === 'COMMIT').length
+  assert.equal(beginCount, 1)
+  assert.equal(commitCount, 1)
+})
+
+test('membership() scopes resource_policies by active workspace, caches repeat calls, and invalidates on attach/detach', () => {
+  const { collab, resetSqlCount, getSqlCount, getPreparedSqls } = setup()
+  const ada = collab.register('Ada', 1_000, 'secret123', 'ada@example.com')
+  const bob = collab.register('Bob', 1_000, 'secret123', 'bob@example.com')
+  const adaWs = collab.createWorkspace(ada.id, 'AdaWS')
+  const bobWs = collab.createWorkspace(bob.id, 'BobWS')
+  collab.attach(adaWs.id, '/pages', 'p-ada')
+  collab.attach(bobWs.id, '/pages', 'p-bob')
+
+  resetSqlCount()
+  const m1 = runWithAccount(ada.id, () => runWithRequestWorkspace(adaWs.id, () => collab.membership()))
+  assert.equal(m1.strict, true)
+  assert.equal(m1.mine.has('/pages\tp-ada'), true)
+  assert.equal(m1.mine.has('/pages\tp-bob'), false)
+  assert.ok(
+    getPreparedSqls().some((sql) => sql.includes('FROM resource_policies WHERE workspace_id = ?')),
+    'strict membership() must use workspace-scoped query',
+  )
+  assert.equal(
+    getPreparedSqls().some((sql) => sql.trim() === 'SELECT collection, record_id FROM resource_policies'),
+    false,
+    'strict membership() must not full-table scan resource_policies',
+  )
+
+  // Repeat call uses cached mine Set without re-querying resource_policies
+  resetSqlCount()
+  const m2 = runWithAccount(ada.id, () => runWithRequestWorkspace(adaWs.id, () => collab.membership()))
+  assert.equal(m2.mine.has('/pages\tp-ada'), true)
+  assert.equal(
+    getPreparedSqls().some((sql) => sql.includes('resource_policies')),
+    false,
+  )
+
+  // Attaching & detaching invalidates membership cache immediately
+  collab.attach(adaWs.id, '/pages', 'p-ada-2')
+  const m3 = runWithAccount(ada.id, () => runWithRequestWorkspace(adaWs.id, () => collab.membership()))
+  assert.equal(m3.mine.has('/pages\tp-ada-2'), true)
+
+  collab.detachRecord(adaWs.id, '/pages', 'p-ada-2')
+  const m4 = runWithAccount(ada.id, () => runWithRequestWorkspace(adaWs.id, () => collab.membership()))
+  assert.equal(m4.mine.has('/pages\tp-ada-2'), false)
+  assert.ok(getSqlCount() > 0)
+})
+
+test('loginAsync combines writes in a single transaction and skips redundant password_recall updates', async () => {
+  const { collab, resetSqlCount, getSqlWrites, getExecLog } = setup()
+  await collab.registerAsync('Ada', 1_000, 'secret123', 'ada-login@example.com')
+
+  resetSqlCount()
+  const logged = await collab.loginAsync('ada-login@example.com', 'secret123', 'web')
+  assert.ok(logged.token)
+  assert.equal(getExecLog().filter((s) => s === 'BEGIN IMMEDIATE').length, 1)
+  assert.equal(getExecLog().filter((s) => s === 'COMMIT').length, 1)
+  // password_recall already matches 'secret123' from registerAsync -> only 1 write (INSERT auth_sessions)
+  assert.equal(getSqlWrites(), 1)
 })

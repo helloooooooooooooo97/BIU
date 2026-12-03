@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, test } from 'vitest'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Context } from 'cordis'
 import * as tools from '@biu/host-tools'
 import * as mcp from './index.ts'
-import { incompleteReason, listToEnv, listToHeaders, parseMcpConfig, serializeMcpConfig, toolAllowed } from './config.ts'
+import { incompleteReason, listToEnv, listToHeaders, parseMcpConfig, serializeMcpConfig, toolAllowed, writeMcpConfig } from './config.ts'
 
 let dir = ''
 
@@ -235,5 +235,80 @@ test('mcp table only keeps enable, disable, and uninstall actions', () => {
   assert.match(src, /id: 'uninstall'/)
   for (const id of ['add', 'connect', 'disconnect', 'refresh', 'list_tools', 'select']) {
     assert.doesNotMatch(src, new RegExp(`id: '${id}'`), id)
+  }
+})
+
+test('mcp_call forwards AbortSignal down to mcp.call and connection.callTool', async () => {
+  const ctx = await boot()
+  const ac = new AbortController()
+  let receivedSignal: AbortSignal | undefined
+  const origCall = ctx.mcp.call.bind(ctx.mcp)
+  ctx.mcp.call = async (serverId, name, args, signal) => {
+    receivedSignal = signal
+    return origCall(serverId, name, args, signal)
+  }
+  const ok = (await ctx.tools.invoke(
+    'mcp_call',
+    { server: 'echo', name: 'mcp_echo', arguments: { text: 'ping' } },
+    ac.signal,
+  )) as { text: string }
+  assert.equal(ok.text, 'ping')
+  assert.equal(receivedSignal, ac.signal)
+
+  ac.abort()
+  await assert.rejects(() => ctx.mcp.call('echo', 'mcp_echo', { text: 'ping' }, ac.signal), /cancelled/)
+})
+
+test('writeMcpConfig writes atomically leaving no leftover temp files', () => {
+  const target = join(dir, 'atomic-mcp.json')
+  writeMcpConfig(
+    parseMcpConfig({ mcpServers: { demo: { command: 'node', args: ['-v'] } } }),
+    target,
+  )
+  const parsed = parseMcpConfig(JSON.parse(readFileSync(target, 'utf8')) as unknown)
+  assert.equal(parsed.length, 1)
+  assert.equal(parsed[0]?.id, 'demo')
+  const leftovers = readdirSync(dir).filter((name) => name.endsWith('.tmp'))
+  assert.deepEqual(leftovers, [])
+})
+
+test('McpService prunes idle connections and respects connection limits', async () => {
+  const prevIdle = process.env.BIU_MCP_IDLE_TIMEOUT_MS
+  process.env.BIU_MCP_IDLE_TIMEOUT_MS = '100'
+  try {
+    const ctx = await boot()
+    ctx.mcp.draft()
+    await ctx.mcp.patchConfig('new-server', { command: 'noop' })
+    let closedCount = 0
+    const fakeConn = {
+      id: 'new-server',
+      close: async () => {
+        closedCount += 1
+      },
+      callTool: async () => ({ ok: true }),
+      serverInfo: () => ({ name: 'fake', version: '1.0' }),
+    }
+    const map = (ctx.mcp as unknown as { defaultServers: Map<string, Record<string, unknown>> }).defaultServers
+    const state = map.get('new-server')!
+    state.connection = fakeConn
+    state.status = 'ready'
+    state.connectedAt = Date.now() - 500
+    state.lastUsedAt = Date.now() - 500
+    state.inFlightCalls = 1
+
+    // In-flight connection must NOT be pruned
+    assert.equal(await ctx.mcp.pruneIdleConnections(), 0)
+    assert.equal(closedCount, 0)
+
+    // Once idle, connection is pruned cleanly
+    state.inFlightCalls = 0
+    assert.equal(await ctx.mcp.pruneIdleConnections(), 1)
+    assert.equal(closedCount, 1)
+    assert.equal(state.connection, undefined)
+    assert.equal(state.status, 'idle')
+    assert.equal(state.idleDisconnected, true)
+  } finally {
+    if (prevIdle === undefined) delete process.env.BIU_MCP_IDLE_TIMEOUT_MS
+    else process.env.BIU_MCP_IDLE_TIMEOUT_MS = prevIdle
   }
 })

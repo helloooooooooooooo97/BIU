@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { Service, type Context } from 'cordis'
+import { BoundedMap } from '@biu/biu-ui/cache'
 import {
   emptyActivationBundle,
   resolveAgentActivation,
@@ -29,12 +30,40 @@ import {
   normalizeToolFilter,
   readMcpConfig,
   toolAllowed,
+  writeFileAtomicSync,
   writeMcpConfig,
   type McpServerConfig,
   type McpToolFilter,
 } from './config.ts'
 
 const CLOUD_STDIO_ERROR = 'stdio MCP servers are disabled in cloud runtime'
+export const DEFAULT_MAX_TENANT_MCP_CONNECTIONS = 10
+export const DEFAULT_MAX_GLOBAL_MCP_CONNECTIONS = 100
+export const DEFAULT_MCP_IDLE_TIMEOUT_MS = 30 * 60_000
+const DEFAULT_MCP_IDLE_SWEEP_MS = 60_000
+const MAX_USER_ENABLED_CACHE = 512
+const MAX_WORKSPACE_CONFIGS_CACHE = 256
+
+function positiveIntEnv(name: string, fallback: number): number {
+  const raw = Number(process.env[name])
+  return Number.isInteger(raw) && raw > 0 ? raw : fallback
+}
+
+function maxTenantMcpConnections(): number {
+  return positiveIntEnv('BIU_MCP_MAX_TENANT_CONNECTIONS', DEFAULT_MAX_TENANT_MCP_CONNECTIONS)
+}
+
+function maxGlobalMcpConnections(): number {
+  return positiveIntEnv('BIU_MCP_MAX_GLOBAL_CONNECTIONS', DEFAULT_MAX_GLOBAL_MCP_CONNECTIONS)
+}
+
+function mcpIdleTimeoutMs(): number {
+  return positiveIntEnv('BIU_MCP_IDLE_TIMEOUT_MS', DEFAULT_MCP_IDLE_TIMEOUT_MS)
+}
+
+function mcpIdleSweepMs(): number {
+  return positiveIntEnv('BIU_MCP_IDLE_SWEEP_MS', DEFAULT_MCP_IDLE_SWEEP_MS)
+}
 
 function assertCloudTransportAllowed(transport: McpServerConfig['transport']) {
   if (!getRuntimePolicy().allowHostProcess && transport === 'stdio') {
@@ -83,17 +112,36 @@ type ServerState = {
   tools: McpToolInfo[]
   connection?: McpConnection
   connectedAt: number
+  lastUsedAt: number
+  inFlightCalls: number
+  idleDisconnected?: boolean
   builtin: boolean
 }
 
 function echoState(): ServerState {
+  const now = Date.now()
   return {
     config: normalizeServerConfig('echo', { command: 'builtin:echo' })!,
     status: 'ready',
     error: '',
     tools: ECHO_TOOLS,
-    connectedAt: Date.now(),
+    connectedAt: now,
+    lastUsedAt: now,
+    inFlightCalls: 0,
     builtin: true,
+  }
+}
+
+function createIdleServerState(config: McpServerConfig): ServerState {
+  return {
+    config,
+    status: 'idle',
+    error: '',
+    tools: [],
+    connectedAt: 0,
+    lastUsedAt: 0,
+    inFlightCalls: 0,
+    builtin: false,
   }
 }
 
@@ -110,18 +158,21 @@ const MCP_DIAL_KEYS = ['transport', 'command', 'args', 'env', 'cwd', 'url', 'hea
 export class McpService extends Service {
   private defaultServers = new Map<string, ServerState>()
   private tenantServers: TenantStateMap<Map<string, ServerState>>
-  private workspaceConfigs = new Map<string, Map<string, McpServerConfig>>()
+  private allBuckets = new Set<Map<string, ServerState>>()
+  private workspaceConfigs = new BoundedMap<string, Map<string, McpServerConfig>>(MAX_WORKSPACE_CONFIGS_CACHE)
   private workspaceRevisions = new Map<string, number>()
   private bucketRevisions = new WeakMap<Map<string, ServerState>, number>()
-  private userEnabledCache = new Map<string, Map<string, boolean>>()
+  private userEnabledCache = new BoundedMap<string, Map<string, boolean>>(MAX_USER_ENABLED_CACHE)
   private configPath: string
 
   constructor(ctx: Context) {
     super(ctx, 'mcp')
     this.configPath = mcpConfigPath()
     this.defaultServers.set('echo', echoState())
+    this.allBuckets.add(this.defaultServers)
     this.tenantServers = new TenantStateMap(ctx, {
       onDispose: (bucket) => {
+        this.allBuckets.delete(bucket)
         for (const state of bucket.values()) void state.connection?.close()
       },
     })
@@ -145,7 +196,12 @@ export class McpService extends Service {
           this.userEnabledCache.delete(key)
         }
       })
+      const idleTimer = setInterval(() => {
+        void this.pruneIdleConnections()
+      }, mcpIdleSweepMs())
+      idleTimer.unref?.()
       return () => {
+        clearInterval(idleTimer)
         offDeleted()
         offRevoked()
         void this.closeAll()
@@ -186,10 +242,6 @@ export class McpService extends Service {
     return { wsId, accountId, rawWorkspaceId, rawAccountId }
   }
 
-  private userEnabledDir(wsId: string): string {
-    return dataPath(dataHome(), 'mcp', `${wsId}.user-enabled`)
-  }
-
   private userEnabledFilePath(wsId: string, accountId: string): string {
     return dataPath(dataHome(), 'mcp', `${wsId}.user-enabled`, `${accountId}.json`)
   }
@@ -219,8 +271,7 @@ export class McpService extends Service {
   private writeUserEnabled(wsId: string, accountId: string, serverId: string, enabled: boolean) {
     const map = this.loadUserEnabledMap(wsId, accountId)
     map.set(serverId, enabled)
-    mkdirSync(this.userEnabledDir(wsId), { recursive: true })
-    writeFileSync(this.userEnabledFilePath(wsId, accountId), JSON.stringify(Object.fromEntries(map), null, 2), 'utf8')
+    writeFileAtomicSync(this.userEnabledFilePath(wsId, accountId), JSON.stringify(Object.fromEntries(map), null, 2))
   }
 
   private isServerOwner(id: string, workspaceId: string, accountId: string): boolean {
@@ -318,15 +369,14 @@ export class McpService extends Service {
 
   private sharedConfigsFor(wsId: string): Map<string, McpServerConfig> {
     let map = this.workspaceConfigs.get(wsId)
-    if (!map) {
-      map = new Map<string, McpServerConfig>()
-      for (const config of readMcpConfig(this.currentConfigPath(wsId))) {
-        if (config.id === 'echo') continue
-        map.set(config.id, config)
-      }
-      this.workspaceConfigs.set(wsId, map)
-      this.workspaceRevisions.set(wsId, (this.workspaceRevisions.get(wsId) ?? 0) + 1)
+    if (map) return map
+    map = new Map<string, McpServerConfig>()
+    for (const config of readMcpConfig(this.currentConfigPath(wsId))) {
+      if (config.id === 'echo') continue
+      map.set(config.id, config)
     }
+    this.workspaceConfigs.set(wsId, map)
+    this.workspaceRevisions.set(wsId, (this.workspaceRevisions.get(wsId) ?? 0) + 1)
     return map
   }
 
@@ -351,14 +401,16 @@ export class McpService extends Service {
     for (const [id, config] of shared.entries()) {
       const existing = bucket.get(id)
       if (!existing) {
-        bucket.set(id, {
-          config: { ...config, args: [...config.args], env: { ...config.env }, headers: { ...config.headers }, tools: { allow: [...config.tools.allow], deny: [...config.tools.deny] } },
-          status: 'idle',
-          error: '',
-          tools: [],
-          connectedAt: 0,
-          builtin: false,
-        })
+        bucket.set(
+          id,
+          createIdleServerState({
+            ...config,
+            args: [...config.args],
+            env: { ...config.env },
+            headers: { ...config.headers },
+            tools: { allow: [...config.tools.allow], deny: [...config.tools.deny] },
+          }),
+        )
       } else {
         const dialChanged = MCP_DIAL_KEYS.some((key) => JSON.stringify(existing.config[key]) !== JSON.stringify(config[key]))
         existing.config = { ...config, args: [...config.args], env: { ...config.env }, headers: { ...config.headers }, tools: { allow: [...config.tools.allow], deny: [...config.tools.deny] } }
@@ -368,6 +420,7 @@ export class McpService extends Service {
           existing.tools = []
           existing.status = 'idle'
           existing.connectedAt = 0
+          existing.idleDisconnected = false
         }
       }
     }
@@ -378,7 +431,11 @@ export class McpService extends Service {
     if (!this.isTenantIsolated()) return this.defaultServers
     const wsId = this.currentWorkspaceSegment()
     if (!wsId) return new Map([['echo', echoState()]])
-    const bucket = this.tenantServers.getOrCreate(() => new Map([['echo', echoState()]]))
+    const bucket = this.tenantServers.getOrCreate(() => {
+      const created = new Map([['echo', echoState()]])
+      this.allBuckets.add(created)
+      return created
+    })
     this.syncBucketFromWorkspace(bucket, wsId)
     return bucket
   }
@@ -398,14 +455,7 @@ export class McpService extends Service {
     } else {
       for (const config of readMcpConfig(this.currentConfigPath())) {
         if (config.id === 'echo') continue
-        this.servers.set(config.id, {
-          config,
-          status: 'idle',
-          error: '',
-          tools: [],
-          connectedAt: 0,
-          builtin: false,
-        })
+        this.servers.set(config.id, createIdleServerState(config))
       }
     }
     const bucket = this.servers
@@ -443,22 +493,101 @@ export class McpService extends Service {
     writeMcpConfig(servers, this.currentConfigPath())
   }
 
+  private countActiveConnections(buckets: Iterable<Map<string, ServerState>>, exclude?: ServerState): number {
+    let count = 0
+    for (const bucket of buckets) {
+      for (const state of bucket.values()) {
+        if (state.builtin || state === exclude) continue
+        if (state.connection || state.status === 'connecting') count += 1
+      }
+    }
+    return count
+  }
+
+  private async evictOldestIdleConnection(
+    buckets: Iterable<Map<string, ServerState>>,
+    exclude?: ServerState,
+  ): Promise<boolean> {
+    let victim: ServerState | undefined
+    let oldestUsed = Infinity
+    for (const bucket of buckets) {
+      for (const state of bucket.values()) {
+        if (state.builtin || state === exclude) continue
+        if (!state.connection || state.inFlightCalls > 0) continue
+        const used = state.lastUsedAt || state.connectedAt || 0
+        if (used < oldestUsed) {
+          oldestUsed = used
+          victim = state
+        }
+      }
+    }
+    if (!victim?.connection) return false
+    const conn = victim.connection
+    victim.connection = undefined
+    victim.status = 'idle'
+    victim.connectedAt = 0
+    victim.idleDisconnected = true
+    await conn.close()
+    this.changed()
+    return true
+  }
+
+  private async enforceConnectionLimits(bucket: Map<string, ServerState>, target: ServerState) {
+    const tenantMax = maxTenantMcpConnections()
+    while (this.countActiveConnections([bucket], target) >= tenantMax) {
+      const evicted = await this.evictOldestIdleConnection([bucket], target)
+      if (!evicted) {
+        throw new Error(`mcp tenant connection limit reached (max ${tenantMax})`)
+      }
+    }
+    const globalMax = maxGlobalMcpConnections()
+    while (this.countActiveConnections(this.allBuckets, target) >= globalMax) {
+      const evicted = await this.evictOldestIdleConnection(this.allBuckets, target)
+      if (!evicted) {
+        throw new Error(`mcp global connection limit reached (max ${globalMax})`)
+      }
+    }
+  }
+
+  async pruneIdleConnections(now = Date.now()): Promise<number> {
+    const idleMs = mcpIdleTimeoutMs()
+    let closed = 0
+    for (const bucket of this.allBuckets) {
+      for (const state of bucket.values()) {
+        if (state.builtin || !state.connection || state.inFlightCalls > 0) continue
+        const lastUsed = state.lastUsedAt || state.connectedAt || 0
+        if (lastUsed > 0 && now - lastUsed >= idleMs) {
+          const conn = state.connection
+          state.connection = undefined
+          state.status = 'idle'
+          state.connectedAt = 0
+          state.idleDisconnected = true
+          await conn.close()
+          closed += 1
+        }
+      }
+    }
+    if (closed > 0) this.changed()
+    return closed
+  }
+
   private inFlightConnects = new Map<string, Promise<ReturnType<McpService['row']>>>()
 
   async connect(id: string) {
+    const bucket = this.servers
     const state = this.require(id)
     if (state.builtin) return this.row(state)
     const inflightKey = `${currentTenantScope().key}\0${id}`
     const existing = this.inFlightConnects.get(inflightKey)
     if (existing) return existing
-    const task = this.connectNow(id, state).finally(() => {
+    const task = this.connectNow(id, state, bucket).finally(() => {
       if (this.inFlightConnects.get(inflightKey) === task) this.inFlightConnects.delete(inflightKey)
     })
     this.inFlightConnects.set(inflightKey, task)
     return task
   }
 
-  private async connectNow(id: string, state: ReturnType<McpService['require']>) {
+  private async connectNow(id: string, state: ReturnType<McpService['require']>, bucket: Map<string, ServerState>) {
     if (!getRuntimePolicy().allowHostProcess && state.config.transport === 'stdio') {
       state.status = 'error'
       state.error = CLOUD_STDIO_ERROR
@@ -473,8 +602,10 @@ export class McpService extends Service {
       throw new Error(`mcp server not configured yet: ${id} — ${missing}`)
     }
     if (state.connection) await this.disconnect(id)
+    await this.enforceConnectionLimits(bucket, state)
     state.status = 'connecting'
     state.error = ''
+    state.idleDisconnected = false
     this.changed()
     try {
       const connection = await McpConnection.open(state.config)
@@ -485,18 +616,23 @@ export class McpService extends Service {
         state.status = 'error'
         state.error = reason || 'mcp server closed'
         state.tools = []
+        state.idleDisconnected = false
         this.changed()
       })
       state.connection = connection
       state.tools = await connection.listTools()
       state.status = 'ready'
-      state.connectedAt = Date.now()
+      const now = Date.now()
+      state.connectedAt = now
+      state.lastUsedAt = now
+      state.idleDisconnected = false
       state.error = ''
     } catch (error) {
       state.status = 'error'
       state.error = String(error instanceof Error ? error.message : error)
       state.tools = []
       state.connection = undefined
+      state.idleDisconnected = false
       this.changed()
       throw error
     }
@@ -512,6 +648,7 @@ export class McpService extends Service {
     state.tools = []
     state.status = 'idle'
     state.connectedAt = 0
+    state.idleDisconnected = false
     this.changed()
     return this.row(state)
   }
@@ -533,14 +670,7 @@ export class McpService extends Service {
       if (scope) this.writeUserEnabled(scope.wsId, scope.accountId, config.id, config.enabled)
       this.syncBucketFromWorkspace(this.servers, wsId)
     } else {
-      this.defaultServers.set(config.id, {
-        config,
-        status: 'idle',
-        error: '',
-        tools: [],
-        connectedAt: 0,
-        builtin: false,
-      })
+      this.defaultServers.set(config.id, createIdleServerState(config))
       this.persist()
     }
     if (this.resolveEnabled(config.id, config)) await this.connect(config.id)
@@ -671,14 +801,7 @@ export class McpService extends Service {
       this.syncBucketFromWorkspace(this.servers, wsId)
     } else {
       this.defaultServers.delete(id)
-      this.defaultServers.set(wanted, {
-        config,
-        status: 'idle',
-        error: '',
-        tools: [],
-        connectedAt: 0,
-        builtin: false,
-      })
+      this.defaultServers.set(wanted, createIdleServerState(config))
       this.persist()
     }
     if (wasConnected || (wasEnabled && !incompleteReason(config))) {
@@ -784,6 +907,7 @@ export class McpService extends Service {
     const state = this.require(id)
     if (state.builtin) return this.row(state)
     if (!state.connection) return this.connect(id)
+    state.lastUsedAt = Date.now()
     state.tools = await state.connection.listTools()
     this.changed()
     return this.row(state)
@@ -817,14 +941,7 @@ export class McpService extends Service {
       if (scope) this.writeUserEnabled(scope.wsId, scope.accountId, id, false)
       this.syncBucketFromWorkspace(this.servers, wsId)
     } else {
-      this.defaultServers.set(id, {
-        config,
-        status: 'idle',
-        error: '',
-        tools: [],
-        connectedAt: 0,
-        builtin: false,
-      })
+      this.defaultServers.set(id, createIdleServerState(config))
       this.persist()
     }
     this.changed()
@@ -938,7 +1055,8 @@ export class McpService extends Service {
     return [...this.servers.keys()].sort()
   }
 
-  async call(serverId: string, name: string, args: Record<string, unknown>) {
+  async call(serverId: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) {
+    if (signal?.aborted) throw new Error('cancelled')
     const state = this.require(serverId)
     if (state.builtin) {
       if (name !== 'mcp_echo') throw new Error(`unknown mcp tool: ${name}`)
@@ -962,15 +1080,26 @@ export class McpService extends Service {
       }
     } else if (!this.resolveEnabled(serverId, state.config)) {
       throw new Error(`mcp server not connected (disabled for current account): ${serverId}`)
+    } else if (!state.connection && state.idleDisconnected && !incompleteReason(state.config)) {
+      await this.connect(serverId).catch(() => undefined)
     }
+    if (signal?.aborted) throw new Error('cancelled')
     if (!state.connection) throw new Error(`mcp server not connected: ${serverId} (${state.error || state.status})`)
-    return state.connection.callTool(name, args)
+    state.lastUsedAt = Date.now()
+    state.inFlightCalls += 1
+    try {
+      return await state.connection.callTool(name, args, signal)
+    } finally {
+      state.inFlightCalls = Math.max(0, state.inFlightCalls - 1)
+      state.lastUsedAt = Date.now()
+    }
   }
 
   private async closeAll() {
     for (const state of this.defaultServers.values()) await state.connection?.close()
     this.defaultServers.clear()
     this.tenantServers.clear()
+    this.allBuckets.clear()
     this.workspaceConfigs.clear()
     this.workspaceRevisions.clear()
     this.userEnabledCache.clear()
@@ -1038,8 +1167,8 @@ export function apply(ctx: Context) {
       required: ['server', 'name'],
     },
     execution: (args) => mcp.toolExecutionMode(String(args.server), String(args.name)),
-    execute: (args) =>
-      mcp.call(String(args.server), String(args.name), (args.arguments as Record<string, unknown>) ?? {}),
+    execute: (args, signal) =>
+      mcp.call(String(args.server), String(args.name), (args.arguments as Record<string, unknown>) ?? {}, signal),
   })
   ctx.tools.register({
     name: 'mcp_add_stdio',

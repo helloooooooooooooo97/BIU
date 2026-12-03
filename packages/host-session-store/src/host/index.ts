@@ -7,6 +7,9 @@ import {
   lastSpokenAt,
   sessionDisplayTitle,
 } from '@biu/type-session'
+import type { SessionSummaryFilter } from './sqlite-session-store.ts'
+
+export type { SessionSummaryFilter }
 
 function toSummary(record: SessionRecord, updatedAt?: number): SessionSummary {
   const touched = updatedAt ?? record.events.at(-1)?.ts ?? 0
@@ -49,7 +52,7 @@ export class MemorySessionStore implements SessionStore {
     return [...this.records.keys()]
   }
 
-  async listSummaries() {
+  async listSummaries(_filter?: SessionSummaryFilter) {
     return [...this.records.values()]
       .map((record) => toSummary(record, this.touched.get(record.id)))
       .sort((a, b) => b.updatedAt - a.updatedAt)
@@ -86,8 +89,10 @@ export class SessionStoreService extends Service implements SessionStore {
     return this.inner.list()
   }
 
-  listSummaries() {
-    return this.inner.listSummaries()
+  listSummaries(filter?: SessionSummaryFilter) {
+    return (
+      this.inner.listSummaries as (filter?: SessionSummaryFilter) => Promise<SessionSummary[]>
+    )(filter)
   }
 
   peekSummary(id: string) {

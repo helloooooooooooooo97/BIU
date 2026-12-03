@@ -874,7 +874,7 @@ test('setRecordAccessMode and batchUpdateRecordPermissions protect the last live
   assert.equal(liveWorkspaceCount, 1)
 })
 
-test('accountByToken throttles last_seen_at writes within 60s window', () => {
+test('accountByToken throttles and batches last_seen_at writes across 60s window', () => {
   const dir = mkdtempSync(join(tmpdir(), 'biu-auth-throttle-'))
   dirs.push(dir)
   const db = openAndMigrateBiu(join(dir, 'biu.sqlite'))
@@ -894,11 +894,18 @@ test('accountByToken throttles last_seen_at writes within 60s window', () => {
   const t0 = readLastSeen()
   assert.ok(t0 > 0)
   assert.equal(collab.accountByToken(logged.token, t0 + 1_000)?.id, ada.id)
+  assert.equal(collab.flushLastSeenUpdates(), 0)
   assert.equal(readLastSeen(), t0)
 
   assert.equal(collab.accountByToken(logged.token, t0 + 30_000)?.id, ada.id)
+  assert.equal(collab.flushLastSeenUpdates(), 0)
   assert.equal(readLastSeen(), t0)
 
+  // Crossing 60s queues update in memory without immediate sync SQLite write on read path
   assert.equal(collab.accountByToken(logged.token, t0 + 60_000)?.id, ada.id)
+  assert.equal(readLastSeen(), t0)
+
+  // Flushing persists all coalesced last_seen_at updates in a single transaction
+  assert.equal(collab.flushLastSeenUpdates(), 1)
   assert.equal(readLastSeen(), t0 + 60_000)
 })

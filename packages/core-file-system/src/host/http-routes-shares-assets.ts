@@ -11,7 +11,7 @@ import {
   runWithRequestWorkspace,
 } from '@biu/host-plugin-loader/data-dir'
 import { getAccountService } from '@biu/host-account'
-import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-plugin-loader/runtime'
 import { getPluginStorePort } from '@biu/host-plugin-loader/ports'
 import { hostPluginDevDir, hostPluginDir, hostPluginVersionsDir } from '@biu/host-plugin-loader/env'
 import { DATABASE_CHANNEL, databaseChannelPayload } from '@biu/type-file-system'
@@ -892,7 +892,14 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
         storage: written.storage,
       })
       if (path) linkUploadedAsset(db, path, written.name)
-      ctx.http.broadcast?.(DATABASE_CHANNEL, databaseChannelPayload('asset', { asset: { name: written.name, etag: written.etag } }))
+      const assetWs = resolveScopedWorkspaceId(ctx)
+      const assetAccount = currentAccountId()
+      ctx.http.broadcast?.(
+        DATABASE_CHANNEL,
+        databaseChannelPayload('asset', { asset: { name: written.name, etag: written.etag } }),
+        assetWs || undefined,
+        assetAccount || undefined,
+      )
       route.send(200, { ok: true, ...written })
     } catch (error) {
       if (error instanceof AssetConflictError) {
@@ -923,7 +930,14 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
         storage: written.storage,
       })
       linkUploadedAsset(db, path, written.name)
-      ctx.http.broadcast?.(DATABASE_CHANNEL, databaseChannelPayload('asset', { asset: { name: written.name, etag: written.etag } }))
+      const assetWs = resolveScopedWorkspaceId(ctx)
+      const assetAccount = currentAccountId()
+      ctx.http.broadcast?.(
+        DATABASE_CHANNEL,
+        databaseChannelPayload('asset', { asset: { name: written.name, etag: written.etag } }),
+        assetWs || undefined,
+        assetAccount || undefined,
+      )
       route.send(200, { ok: true, ...written })
     } catch (error) {
       route.send(400, { error: String(error) })

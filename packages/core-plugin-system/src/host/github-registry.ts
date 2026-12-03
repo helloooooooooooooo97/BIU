@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { findRepoRoot } from '@biu/host-plugin-loader'
 import { hostPluginRegistryUrl } from '@biu/host-plugin-loader/env'
-import { buildZipArchive, parseZipArchive, type ZipEntry } from './zip.ts'
+import { buildZipArchiveAsync, parseZipArchiveAsync, type ZipEntry } from './zip.ts'
 import type { StoreManifestContributes } from './plugin-create.ts'
 
 export const ALLOWED_GITHUB_HOSTS = new Set([
@@ -472,8 +472,8 @@ export async function fetchGitHubPluginRegistry(opts?: {
   }
 }
 
-function extractSubdirZip(archiveBuf: Buffer, subdir: string, repoUrl: string): Buffer {
-  const rawEntries = parseZipArchive(archiveBuf)
+async function extractSubdirZip(archiveBuf: Buffer, subdir: string, repoUrl: string): Promise<Buffer> {
+  const rawEntries = await parseZipArchiveAsync(archiveBuf)
   if (rawEntries.length === 0) throw new Error('GitHub 归档压缩包为空')
 
   // GitHub codeload zip 顶层总是 <repo>-<ref>/，先剥离第一层目录
@@ -533,7 +533,7 @@ function extractSubdirZip(archiveBuf: Buffer, subdir: string, repoUrl: string): 
     return item
   })
 
-  return buildZipArchive(outEntries)
+  return buildZipArchiveAsync(outEntries)
 }
 
 /**
@@ -609,14 +609,14 @@ export async function fetchGitHubPluginZip(
       const archiveBuf = await safeGitHubFetchBytes(archiveUrl, { fetcher: opts?.fetcher })
       const archiveHash = sha256Hex(archiveBuf)
       if (expected && archiveHash !== expected) {
-        const extracted = extractSubdirZip(archiveBuf, parsed.subdir ?? '', parsed.repoUrl)
+        const extracted = await extractSubdirZip(archiveBuf, parsed.subdir ?? '', parsed.repoUrl)
         const extractedHash = sha256Hex(extracted)
         if (extractedHash !== expected) {
           throw new Error(`插件包 SHA-256 校验失败（期望 ${expected.slice(0, 12)}…，实际 ${extractedHash.slice(0, 12)}…），已拒绝安装`)
         }
         return { zipBuffer: extracted, sha256: extractedHash, resolvedUrl: archiveUrl, fromPrebuiltRelease: false }
       }
-      const zipBuffer = extractSubdirZip(archiveBuf, parsed.subdir ?? '', parsed.repoUrl)
+      const zipBuffer = await extractSubdirZip(archiveBuf, parsed.subdir ?? '', parsed.repoUrl)
       return {
         zipBuffer,
         sha256: sha256Hex(zipBuffer),

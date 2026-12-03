@@ -92,7 +92,7 @@ export function pageBlocksCollection(store: PagesStore, index: PageBlocksIndex):
     },
     records: { update: true },
     list: async (query) => {
-      await index.sync()
+      await index.syncIfStale()
       if (query?.ids?.length) {
         const rows: DbRecord[] = []
         for (const id of query.ids) {
@@ -104,7 +104,7 @@ export function pageBlocksCollection(store: PagesStore, index: PageBlocksIndex):
       return index.hydrateRecords(await index.list())
     },
     get: async (id) => {
-      await index.sync()
+      await index.syncIfStale()
       return hydratedRecord(index, await recordOf(store, index, id))
     },
     update: async (id, patch) => {
