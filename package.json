@@ -43,6 +43,7 @@
     "start:desktop": "NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--preserve-symlinks\" BIU_ONLINE=0 PORT=3151 HTTP_HOST=0.0.0.0 BIU_HOME=.local-data BIU_REMOTE_ORIGIN=http://127.0.0.1:3141 tsx host/index.ts",
     "start:both": "concurrently -k -n online,desktop \"npm:start\" \"npm:start:desktop\"",
     "test": "vitest run",
+    "test:smoke": "vitest run tests/smoke/",
     "typecheck": "tsc --noEmit",
     "typecheck:incremental": "tsc --noEmit --incremental",
     "typecheck:host": "tsc -p tsconfig.host.json --noEmit",
