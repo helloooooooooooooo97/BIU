@@ -219,7 +219,7 @@ test('GET /api/account/member-activity resolves grant record titles via $ids fil
       return { items: rows }
     },
   })
-  applyAccount(ctx, { sqlitePath })
+  await ctx.plugin({ apply: applyAccount }, { sqlitePath })
   try {
     const account = ctx.get('account') as AccountService
     const ada = account.store.register('Ada', Date.now(), 'secret1', 'ada-grants@example.com')
@@ -256,7 +256,7 @@ test('GET /api/account/member-activity resolves grant record titles via $ids fil
     assert.equal(byId.get('pg_empty')?.title, '未命名页面')
     assert.equal(byId.get('pg_trash')?.title, '已归档方案')
   } finally {
-    ctx.emit('dispose')
+    await ctx.fiber.dispose()
   }
 })
 
@@ -276,7 +276,7 @@ test('PATCH /api/account/workspaces/:id renames a cloud workspace directly in on
     broadcast() {},
     disconnectRevokedSessions() {},
   })
-  applyAccount(ctx, { sqlitePath })
+  await ctx.plugin({ apply: applyAccount }, { sqlitePath })
   try {
     const account = ctx.get('account') as AccountService
     const ada = account.store.register('Ada', Date.now(), 'secret1', 'ada-online@example.com')
@@ -305,7 +305,7 @@ test('PATCH /api/account/workspaces/:id renames a cloud workspace directly in on
     assert.equal(body.id, workspace.id)
     assert.equal(body.name, '云213端空间')
   } finally {
-    ctx.emit('dispose')
+    await ctx.fiber.dispose()
     if (prevOnline === undefined) delete process.env.BIU_ONLINE
     else process.env.BIU_ONLINE = prevOnline
   }

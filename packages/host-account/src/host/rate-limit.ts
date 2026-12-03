@@ -1,4 +1,5 @@
 import type { IncomingMessage } from 'node:http'
+import type { RealtimeBusPort } from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 
 const DEFAULT_WINDOW_MS = 60_000
@@ -59,4 +60,25 @@ export function authRateLimitMax(): number {
   }
   if (process.env.VITEST) return 0
   return getRuntimePolicy().enforceTenantQuotas ? DEFAULT_MAX_ATTEMPTS : 0
+}
+
+/**
+ * 优先委托给 `RealtimeBusPort.checkRateLimit`（支持多节点分布式限流）；
+ * 仅在未挂载 `realtime` 驱动时回退到进程内 `SlidingWindowLimiter`。
+ */
+export async function checkDistributedRateLimit(
+  realtime: Pick<RealtimeBusPort, 'checkRateLimit'> | undefined,
+  fallback: SlidingWindowLimiter,
+  key: string,
+  opts: { windowMs?: number; maxAttempts: number; now?: number },
+): Promise<RateLimitResult> {
+  const now = opts.now ?? Date.now()
+  const windowMs = opts.windowMs ?? DEFAULT_WINDOW_MS
+  if (opts.maxAttempts <= 0) {
+    return { allowed: true, remaining: Number.POSITIVE_INFINITY, retryAfterSec: 0 }
+  }
+  if (realtime) {
+    return await realtime.checkRateLimit(key, { windowMs, maxAttempts: opts.maxAttempts, now })
+  }
+  return fallback.check(key, now, opts.maxAttempts)
 }

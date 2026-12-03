@@ -369,3 +369,66 @@ test('isMcpWriteCall delegates to tools.executionMode for read-only vs write cla
   assert.equal(isMcpWriteCall(ctx.tools, 'db_content', { path: '/pages/p1', command: 'str_replace', old_str: 'a', new_str: 'b' }), true)
   assert.equal(isMcpWriteCall(ctx.tools, 'db_update', { path: '/pages/p1' }), true)
 })
+
+test('desktop MCP info and rotate prefer CloudBridgePort over AccountServicePort when cloudBridge is mounted', async () => {
+  const prevOnline = process.env.BIU_ONLINE
+  process.env.BIU_ONLINE = '0'
+  const ctx = new Context()
+  class BareAccount extends Service {
+    store = {
+      activeLocalActor: () => ({ accountId: 'acc-local', workspaceId: 'ws-cloud-9' }),
+    }
+    constructor(inner: Context) {
+      super(inner, 'account')
+    }
+  }
+  class FakeCloudBridge extends Service {
+    configuredCloudOrigin = () => 'https://remote.biu.example'
+    setConfiguredCloudOrigin = (raw: string) => raw
+    workspaceLocation = (wsId: string) => (wsId === 'ws-cloud-9' ? ('cloud' as const) : ('device' as const))
+    cloudConnection = (accId: string) =>
+      accId === 'acc-local'
+        ? {
+            localAccountId: accId,
+            origin: 'https://remote.biu.example',
+            remoteAccountId: 'rem-1',
+            remoteName: 'Remote',
+            remoteEmail: 'rem@example.com',
+            token: 'tok-rem',
+            connectedAt: Date.now(),
+          }
+        : null
+    linkedCloud = () => ({ origin: 'https://remote.biu.example', token: 'tok-rem' })
+    resolveCloudTarget = () => ({ origin: 'https://remote.biu.example', token: 'tok-rem', workspaceId: 'ws-cloud-9' })
+    markCloudWorkspace = () => {}
+    constructor(inner: Context) {
+      super(inner, 'cloudBridge')
+    }
+  }
+  const ready = new Promise<number>((resolve) => ctx.on('http/ready', ({ port }) => resolve(port)))
+  await ctx.plugin(BareAccount)
+  await ctx.plugin(FakeCloudBridge)
+  await ctx.plugin(http, { port: 0, host: '127.0.0.1', sharePort: 0 })
+  await ctx.plugin(tools)
+  await ctx.plugin(mcp)
+  const port = await ready
+  try {
+    const infoRes = await fetch(`http://127.0.0.1:${port}/api/mcp/info`)
+    assert.equal(infoRes.status, 200)
+    const info = (await infoRes.json()) as { url?: string; online?: boolean; workspaceId?: string; token?: string }
+    assert.equal(info.url, 'https://remote.biu.example/api/mcp')
+    assert.equal(info.online, true)
+    assert.equal(info.workspaceId, 'ws-cloud-9')
+    assert.equal(info.token, '')
+
+    const rotateRes = await fetch(`http://127.0.0.1:${port}/api/mcp/rotate`, {
+      method: 'POST',
+      headers: { 'X-Biu-Workspace-Id': 'ws-cloud-9' },
+    })
+    assert.equal(rotateRes.status, 410)
+  } finally {
+    await ctx.fiber.dispose()
+    if (prevOnline === undefined) delete process.env.BIU_ONLINE
+    else process.env.BIU_ONLINE = prevOnline
+  }
+}, 20000)

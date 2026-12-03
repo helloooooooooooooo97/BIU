@@ -1,3 +1,4 @@
+import type { CloudBridgePort } from '@biu/host-plugin-loader/ports'
 import type { RouteContext } from '@biu/types/http'
 import { CollabError } from './store.ts'
 import type { AccountService } from './index.ts'
@@ -22,7 +23,12 @@ export function fail(route: RouteContext, error: unknown): void {
   route.send(500, { error: String(error instanceof Error ? error.message : error) })
 }
 
-export function cacheWorkspaceList(account: AccountService, accountId: string, payload: Record<string, unknown>): void {
+export function cacheWorkspaceList(
+  account: AccountService,
+  accountId: string,
+  payload: Record<string, unknown>,
+  cloudBridge?: Pick<CloudBridgePort, 'markCloudWorkspace'>,
+): void {
   const workspaces = Array.isArray(payload.workspaces) ? payload.workspaces : []
   for (const item of workspaces) {
     if (!item || typeof item !== 'object') continue
@@ -36,6 +42,6 @@ export function cacheWorkspaceList(account: AccountService, accountId: string, p
       role: row.role,
       createdAt: row.createdAt,
     })
-    account.markCloudWorkspace(String(row.id))
+    cloudBridge?.markCloudWorkspace(String(row.id))
   }
 }

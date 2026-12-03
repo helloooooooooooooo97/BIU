@@ -5,7 +5,7 @@ import { emitTenantRevoked } from '@biu/host-plugin-loader/tenant-state'
 import type { RouteContext } from '@biu/types/http'
 import { CollabError } from './store.ts'
 import type { AccountService } from './account-service.ts'
-import { authRateLimitMax, clientIp, SlidingWindowLimiter } from './rate-limit.ts'
+import { authRateLimitMax, checkDistributedRateLimit, clientIp, SlidingWindowLimiter } from './rate-limit.ts'
 import { decodeBase64AvatarDataUrl } from './avatar-url.ts'
 import { bearer, fail } from './route-helpers.ts'
 import { rememberLogin, type AccountRouteKit } from './route-kit.ts'
@@ -24,122 +24,159 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
       },
       { scope: 'host' },
     )
-    handledRoute('GET', '/api/account/cloud', (route) => {
-      route.send(200, { available: false, connected: false, configuredOrigin: '' })
-    })
+    handledRoute(
+      'GET',
+      '/api/account/cloud',
+      (route) => {
+        route.send(200, { available: false, connected: false, configuredOrigin: '' })
+      },
+      { scope: 'host' },
+    )
   }
 
-  handledRoute('GET', '/api/account/active', async (route) => {
-    actor(route)
-    const workspaceId = account.store.activeWorkspaceId()
-    route.send(200, {
-      workspaceId,
-      ...(workspaceId ? { location: account.workspaceLocation(workspaceId) } : {}),
-    })
-  })
+  handledRoute(
+    'GET',
+    '/api/account/active',
+    async (route) => {
+      actor(route)
+      const workspaceId = account.store.activeWorkspaceId()
+      route.send(200, {
+        workspaceId,
+        ...(workspaceId ? { location: account.workspaceLocation(workspaceId) } : {}),
+      })
+    },
+    { scope: 'host' },
+  )
 
-  authedRoute('POST', '/api/account/active', async (route, me) => {
-    const body = (await route.json()) as { workspaceId?: string }
-    const workspaceId = account.store.setActive(me.id, String(body.workspaceId ?? ''))
-    route.send(200, { workspaceId, location: account.workspaceLocation(workspaceId) })
-  })
+  authedRoute(
+    'POST',
+    '/api/account/active',
+    async (route, me) => {
+      const body = (await route.json()) as { workspaceId?: string }
+      const workspaceId = account.store.setActive(me.id, String(body.workspaceId ?? ''))
+      route.send(200, { workspaceId, location: account.workspaceLocation(workspaceId) })
+    },
+    { scope: 'host' },
+  )
 
   const authLimiter = new SlidingWindowLimiter()
   const enforceAuthRateLimit = async (route: RouteContext, action: 'login' | 'register' | 'password') => {
     const limit = authRateLimitMax()
     if (limit <= 0) return true
     const key = `auth:${action}:${clientIp(route.req)}`
-    const realtime = getRealtimePort(ctx)
-    const result = realtime
-      ? await realtime.checkRateLimit(key, { windowMs: 60_000, maxAttempts: limit, now: Date.now() })
-      : authLimiter.check(`${action}:${clientIp(route.req)}`, Date.now(), limit)
+    const result = await checkDistributedRateLimit(
+      getRealtimePort(ctx),
+      authLimiter,
+      key,
+      { windowMs: 60_000, maxAttempts: limit },
+    )
     if (result.allowed) return true
     route.res.setHeader('retry-after', String(result.retryAfterSec))
     route.send(429, { error: '操作过于频繁，请稍后再试', retryAfterSec: result.retryAfterSec })
     return false
   }
 
-  ctx.http.route('POST', '/api/account/register', async (route) => {
-    if (!(await enforceAuthRateLimit(route, 'register'))) return
-    try {
-      const body = (await route.json()) as { email?: string; password?: string; name?: string }
-      const password = String(body.password ?? '')
-      const email = String(body.email ?? '')
-      const name = String(body.name ?? '')
-      if (!password.trim()) throw new CollabError('密码不能为空', 400)
-      if (!email.trim()) throw new CollabError('邮箱不能为空', 400)
-      const created = await account.store.registerAsync(name, Date.now(), password, email)
-      const workspaceId = account.store.enter(created.id)
-      const session = account.store.openSession(created.id, String(route.req.headers['user-agent'] ?? '浏览器').slice(0, 120))
-      rememberLogin(route, session.token)
-      ctx.http.broadcast('database', { ts: Date.now(), scope: 'records', path: '/workspace-members' }, workspaceId, created.id)
-      route.send(201, {
-        id: created.id,
-        name: created.name,
-        avatar: created.avatar ?? '',
-        createdAt: created.createdAt,
-        token: session.token,
-        workspaceId,
-      })
-    } catch (error) {
-      fail(route, error)
-    }
-  })
+  ctx.http.route(
+    'POST',
+    '/api/account/register',
+    async (route) => {
+      if (!(await enforceAuthRateLimit(route, 'register'))) return
+      try {
+        const body = (await route.json()) as { email?: string; password?: string; name?: string }
+        const password = String(body.password ?? '')
+        const email = String(body.email ?? '')
+        const name = String(body.name ?? '')
+        if (!password.trim()) throw new CollabError('密码不能为空', 400)
+        if (!email.trim()) throw new CollabError('邮箱不能为空', 400)
+        const created = await account.store.registerAsync(name, Date.now(), password, email)
+        const workspaceId = account.store.enter(created.id)
+        const session = account.store.openSession(created.id, String(route.req.headers['user-agent'] ?? '浏览器').slice(0, 120))
+        rememberLogin(route, session.token)
+        ctx.http.broadcast('database', { ts: Date.now(), scope: 'records', path: '/workspace-members' }, workspaceId, created.id)
+        route.send(201, {
+          id: created.id,
+          name: created.name,
+          avatar: created.avatar ?? '',
+          createdAt: created.createdAt,
+          token: session.token,
+          workspaceId,
+        })
+      } catch (error) {
+        fail(route, error)
+      }
+    },
+    { scope: 'host' },
+  )
 
-  ctx.http.route('POST', '/api/account/login', async (route) => {
-    if (!(await enforceAuthRateLimit(route, 'login'))) return
-    try {
-      const body = (await route.json()) as { email?: string; password?: string }
-      const found = await account.store.loginAsync(
-        String(body.email ?? ''),
-        String(body.password ?? ''),
-        String(route.req.headers['user-agent'] ?? '浏览器'),
+  ctx.http.route(
+    'POST',
+    '/api/account/login',
+    async (route) => {
+      if (!(await enforceAuthRateLimit(route, 'login'))) return
+      try {
+        const body = (await route.json()) as { email?: string; password?: string }
+        const found = await account.store.loginAsync(
+          String(body.email ?? ''),
+          String(body.password ?? ''),
+          String(route.req.headers['user-agent'] ?? '浏览器'),
+        )
+        const workspaceId = account.store.enter(found.id)
+        rememberLogin(route, found.token)
+        ctx.http.broadcast('database', { ts: Date.now(), scope: 'records', path: '/workspace-members' }, workspaceId, found.id)
+        route.send(200, {
+          id: found.id,
+          name: found.name,
+          avatar: found.avatar ?? '',
+          createdAt: found.createdAt,
+          token: found.token,
+          workspaceId,
+          mustChangePassword: found.mustChangePassword === true,
+        })
+      } catch (error) {
+        fail(route, error)
+      }
+    },
+    { scope: 'host' },
+  )
+
+  ctx.http.route(
+    'POST',
+    '/api/account/logout',
+    async (route) => {
+      const token = bearer(route)
+      const found = token ? account.store.accountByToken(token) : null
+      account.store.revokeSession(token)
+      if (found) {
+        ctx.http.disconnectRevokedSessions(found.id)
+        emitTenantRevoked(ctx, { accountId: found.id })
+      }
+      route.res.setHeader('set-cookie', [
+        'biu_account=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0',
+        'biu_legacy_account=; Path=/; SameSite=Strict; Max-Age=0',
+      ])
+      route.send(200, { ok: true })
+    },
+    { scope: 'host' },
+  )
+
+  authedRoute(
+    'POST',
+    '/api/account/password',
+    async (route, me) => {
+      if (!(await enforceAuthRateLimit(route, 'password'))) return
+      const body = (await route.json()) as { currentPassword?: string; nextPassword?: string }
+      const changed = await account.store.changePasswordAsync(
+        me.id,
+        String(body.currentPassword ?? ''),
+        String(body.nextPassword ?? ''),
+        bearer(route),
       )
-      const workspaceId = account.store.enter(found.id)
-      rememberLogin(route, found.token)
-      ctx.http.broadcast('database', { ts: Date.now(), scope: 'records', path: '/workspace-members' }, workspaceId, found.id)
-      route.send(200, {
-        id: found.id,
-        name: found.name,
-        avatar: found.avatar ?? '',
-        createdAt: found.createdAt,
-        token: found.token,
-        workspaceId,
-        mustChangePassword: found.mustChangePassword === true,
-      })
-    } catch (error) {
-      fail(route, error)
-    }
-  })
-
-  ctx.http.route('POST', '/api/account/logout', async (route) => {
-    const token = bearer(route)
-    const found = token ? account.store.accountByToken(token) : null
-    account.store.revokeSession(token)
-    if (found) {
-      ctx.http.disconnectRevokedSessions(found.id)
-      emitTenantRevoked(ctx, { accountId: found.id })
-    }
-    route.res.setHeader('set-cookie', [
-      'biu_account=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0',
-      'biu_legacy_account=; Path=/; SameSite=Strict; Max-Age=0',
-    ])
-    route.send(200, { ok: true })
-  })
-
-  authedRoute('POST', '/api/account/password', async (route, me) => {
-    if (!(await enforceAuthRateLimit(route, 'password'))) return
-    const body = (await route.json()) as { currentPassword?: string; nextPassword?: string }
-    const changed = await account.store.changePasswordAsync(
-      me.id,
-      String(body.currentPassword ?? ''),
-      String(body.nextPassword ?? ''),
-      bearer(route),
-    )
-    ctx.http.disconnectRevokedSessions(me.id)
-    emitTenantRevoked(ctx, { accountId: me.id })
-    route.send(200, changed)
-  })
+      ctx.http.disconnectRevokedSessions(me.id)
+      emitTenantRevoked(ctx, { accountId: me.id })
+      route.send(200, changed)
+    },
+    { scope: 'host' },
+  )
 
   authedRoute('GET', '/api/account/agents', async (route, me) => {
     const agents = account.store.listSessions(me.id)
@@ -232,34 +269,44 @@ export function registerAuthRoutes(ctx: Context, account: AccountService, kit: A
     { scope: 'public' },
   )
 
-  authedRoute('GET', '/api/account/me', async (route, me) => {
-    let wp: { name: string; fallbackName?: string; avatar: string } | null = null
-    try {
-      wp = account.store.workspaceProfile(me.id)
-    } catch {
-      /* 无活跃空间时回退全局账号 */
-    }
-    route.send(200, {
-      ...me,
-      name: wp ? (wp.name || wp.fallbackName || me.name) : me.name,
-      avatar: wp ? wp.avatar : me.avatar,
-      online: getRuntimePolicy().hostMode === 'cloud',
-      isSuperAdmin: account.store.isSuperAdmin(me.id),
-    })
-  })
+  authedRoute(
+    'GET',
+    '/api/account/me',
+    async (route, me) => {
+      let wp: { name: string; fallbackName?: string; avatar: string } | null = null
+      try {
+        wp = account.store.workspaceProfile(me.id)
+      } catch {
+        /* 无活跃空间时回退全局账号 */
+      }
+      route.send(200, {
+        ...me,
+        name: wp ? (wp.name || wp.fallbackName || me.name) : me.name,
+        avatar: wp ? wp.avatar : me.avatar,
+        online: getRuntimePolicy().hostMode === 'cloud',
+        isSuperAdmin: account.store.isSuperAdmin(me.id),
+      })
+    },
+    { scope: 'host' },
+  )
 
-  authedRoute('POST', '/api/account/profile', async (route, me) => {
-    const body = (await route.json()) as { name?: unknown; avatar?: unknown }
-    const updated = account.store.saveAccountProfile(me.id, {
-      ...(typeof body.name === 'string' ? { name: body.name } : {}),
-      ...(typeof body.avatar === 'string' ? { avatar: body.avatar } : {}),
-    })
-    route.send(200, {
-      ...updated,
-      online: getRuntimePolicy().hostMode === 'cloud',
-      isSuperAdmin: account.store.isSuperAdmin(me.id),
-    })
-  })
+  authedRoute(
+    'POST',
+    '/api/account/profile',
+    async (route, me) => {
+      const body = (await route.json()) as { name?: unknown; avatar?: unknown }
+      const updated = account.store.saveAccountProfile(me.id, {
+        ...(typeof body.name === 'string' ? { name: body.name } : {}),
+        ...(typeof body.avatar === 'string' ? { avatar: body.avatar } : {}),
+      })
+      route.send(200, {
+        ...updated,
+        online: getRuntimePolicy().hostMode === 'cloud',
+        isSuperAdmin: account.store.isSuperAdmin(me.id),
+      })
+    },
+    { scope: 'host' },
+  )
 
   authedRoute('GET', '/api/account/workspace-profile', async (route, me) => {
     route.send(200, account.store.workspaceProfile(me.id))
