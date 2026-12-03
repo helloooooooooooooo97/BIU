@@ -258,7 +258,7 @@ function parseIncidentStage(status: string): { stage: RdStage; progress: number 
 
 function parseMilestoneStage(status: string): { stage: RdStage; progress: number } {
   const s = status.trim()
-  if (s === DEFAULT_MILESTONE_STATES.done || s.toLowerCase() === 'done' || s === '已完成') {
+  if (s === DEFAULT_MILESTONE_STATES.done || s.toLowerCase() === 'done' || s === '已完成' || s === '已落成') {
     return { stage: 'done', progress: 1 }
   }
   if (s === DEFAULT_MILESTONE_STATES.backlog || s.toLowerCase() === 'backlog') {
@@ -398,7 +398,7 @@ export function compileRdGraph(
         kind,
         title,
         stage: 'active',
-        statusText: '治理中',
+        statusText: '活跃',
         priority: 'P1',
         progress: 1,
         retries: 0,

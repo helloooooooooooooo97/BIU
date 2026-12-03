@@ -424,7 +424,7 @@ test('2. R&D Knowledge Graph Compilation, ref/multi-ref Edges & Blocking Propaga
       body: {
         kind: 'milestone',
         title: 'v1.0 内核里程碑',
-        values: { 状态: '建设中', 奇观形态: '尖碑' },
+        values: { 状态: '进行中', 奇观形态: '尖碑' },
       },
     })
     assert.equal(msRes.status, 200)
@@ -551,6 +551,24 @@ test('2. R&D Knowledge Graph Compilation, ref/multi-ref Edges & Blocking Propaga
     assert.ok(snap.turnQueue.length > 0)
     assert.equal(snap.turnQueue[0]?.category, 'unblock')
     assert.equal(snap.turnQueue[0]?.nodeId, incNodeId)
+
+    // Create a node at a user-picked hex coordinate and verify it lands there
+    const pickedCoord: HexCoord = { q: -2, r: 1 }
+    const pinnedRes = await callRoute(env.routes, 'POST /api/code-civ/nodes', {
+      workspaceId: wsId,
+      body: {
+        kind: 'work_item',
+        title: '自选地块需求',
+        coord: pickedCoord,
+        values: { 状态: '待规划', 优先级: 'P1', 所属模块: domRecordId },
+      },
+    })
+    assert.equal(pinnedRes.status, 200)
+    const pinnedNodeId = String(pinnedRes.body.nodeId)
+    const pinnedSnap = pinnedRes.body.state as CivWorldSnapshot
+    assert.deepEqual(pinnedSnap.config.pinnedCoords?.[pinnedNodeId], pickedCoord)
+    const landedTile = pinnedSnap.tiles.find((t) => t.nodeId === pinnedNodeId)
+    assert.deepEqual(landedTile?.coord, pickedCoord)
   } finally {
     await env.cleanup()
   }

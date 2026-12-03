@@ -158,8 +158,8 @@ export const DEFAULT_INCIDENT_STATES = {
 
 export const DEFAULT_MILESTONE_STATES = {
   backlog: '规划中',
-  active: '建设中',
-  done: '已落成',
+  active: '进行中',
+  done: '已完成',
 } as const
 
 /** 5 张 BIU 原生超标签模板（完全基于原生 Page + ref / multi-ref / person 建图） */
@@ -168,10 +168,10 @@ export const CIV_TAG_TEMPLATES: CivTagTemplate[] = [
     slot: 'domain',
     id: CIV_TAG_IDS.domain,
     title: '模块',
-    description: '文明：代码空间超标签 — 业务模块/子系统，投影为六边形地图上的独立城区（District）。',
+    description: '研发图谱超标签 — 业务模块/子系统，在六边形地图上聚合成独立区域。',
     fields: [
       { key: '代码目录', type: 'string', example: 'packages/core-renderer' },
-      { key: '城区色系', type: 'select', enum: ['钴蓝', '翠绿', '赭金', '紫岩'], example: '钴蓝' },
+      { key: '城区色系', label: '模块色系', type: 'select', enum: ['钴蓝', '翠绿', '赭金', '紫岩'], example: '钴蓝' },
       { key: '负责人', type: 'person' },
     ],
   },
@@ -179,18 +179,18 @@ export const CIV_TAG_TEMPLATES: CivTagTemplate[] = [
     slot: 'milestone',
     id: CIV_TAG_IDS.milestone,
     title: '里程碑',
-    description: '文明：代码空间超标签 — 版本目标/大需求，投影为聚合子任务进度的世界奇观（Wonder）。',
+    description: '研发图谱超标签 — 版本目标与里程碑，自动聚合关联需求的交付进度。',
     fields: [
-      { key: '状态', type: 'select', enum: ['规划中', '建设中', '已落成'], example: '建设中' },
+      { key: '状态', type: 'select', enum: ['规划中', '进行中', '已完成'], example: '进行中' },
       { key: '目标日期', type: 'datetime' },
-      { key: '奇观形态', type: 'select', enum: ['尖碑', '圣殿', '灯塔'], example: '尖碑' },
+      { key: '奇观形态', label: '地标样式', type: 'select', enum: ['尖碑', '圣殿', '灯塔'], example: '尖碑' },
     ],
   },
   {
     slot: 'work_item',
     id: CIV_TAG_IDS.work_item,
     title: '需求',
-    description: '文明：代码空间超标签 — 研发需求与任务，投影为城区内的学院/工坊建筑。',
+    description: '研发图谱超标签 — 研发需求与任务，跟踪规划、开发、验收与交付状态。',
     fields: [
       { key: '状态', type: 'select', enum: ['待规划', '开发中', '待验收', '已交付'], example: '待规划' },
       { key: '优先级', type: 'select', enum: ['P0', 'P1', 'P2'], example: 'P1' },
@@ -198,7 +198,7 @@ export const CIV_TAG_TEMPLATES: CivTagTemplate[] = [
       { key: '关联里程碑', type: 'ref', collection: '/pages', description: '关联 #里程碑 Page recordId' },
       { key: '前置阻塞', type: 'multi-ref', collection: '/pages', description: '阻塞本需求的前置 #缺陷 或 #需求 recordId 列表' },
       { key: '验收门禁', type: 'multi-ref', collection: '/pages', description: '交付前需通过的 #门禁 recordId 列表' },
-      { key: '负责单位', type: 'person' },
+      { key: '负责单位', label: '负责人', type: 'person' },
       { key: '关联会话', type: 'string' },
       { key: '进度', type: 'number', example: 0 },
     ],
@@ -207,7 +207,7 @@ export const CIV_TAG_TEMPLATES: CivTagTemplate[] = [
     slot: 'incident',
     id: CIV_TAG_IDS.incident,
     title: '缺陷',
-    description: '文明：代码空间超标签 — 线上/测试故障与 Bug，投影为侵蚀城区的蛮族营地灾害。',
+    description: '研发图谱超标签 — 线上/测试缺陷与故障，可关联触发门禁与被阻塞的下游需求。',
     fields: [
       { key: '状态', type: 'select', enum: ['待排查', '修复中', '待验收', '已解决'], example: '待排查' },
       { key: '严重度', type: 'select', enum: ['P0', 'P1', 'P2'], example: 'P1' },
@@ -215,7 +215,7 @@ export const CIV_TAG_TEMPLATES: CivTagTemplate[] = [
       { key: '触发来源', type: 'ref', collection: '/pages', description: '触发该缺陷的 #门禁 或 #需求 recordId' },
       { key: '阻塞目标', type: 'multi-ref', collection: '/pages', description: '被本缺陷阻塞的 #需求 或 #里程碑 recordId 列表' },
       { key: '验收门禁', type: 'multi-ref', collection: '/pages', description: '修复后需复测的 #门禁 recordId 列表' },
-      { key: '负责单位', type: 'person' },
+      { key: '负责单位', label: '负责人', type: 'person' },
       { key: '关联会话', type: 'string' },
       { key: '重试次数', type: 'number', example: 0 },
       { key: '失败摘要', type: 'string' },
@@ -225,7 +225,7 @@ export const CIV_TAG_TEMPLATES: CivTagTemplate[] = [
     slot: 'quality_gate',
     id: CIV_TAG_IDS.quality_gate,
     title: '门禁',
-    description: '文明：代码空间超标签 — 单测、类型检查或性能压测门禁，投影为守护城区的石砌城墙与瞭望塔。',
+    description: '研发图谱超标签 — 单测、类型检查或性能压测门禁，自动采集指标并守护模块质量。',
     fields: [
       { key: '所属模块', type: 'ref', collection: '/pages', description: '守护的 #模块 Page recordId' },
       { key: '指标名', type: 'string', example: '耗时(ms)' },
@@ -244,13 +244,13 @@ export const CIV_UNIT_ROLE_META: Record<
   { label: string; shortLabel: string; emoji: string; accent: string; blurb: string; defaultPrompt: string }
 > = {
   scout: {
-    label: '斥候',
-    shortLabel: '探图',
+    label: '巡检 Agent',
+    shortLabel: '巡检',
     emoji: '🔭',
     accent: '#4a8b6f',
-    blurb: '扫描代码库、日志与门禁基线，拨开战争迷雾，发现真实问题自动创建 #缺陷 或 #需求。',
+    blurb: '扫描代码库、未闭环页面与门禁基线，发现真实问题自动创建 #缺陷 或 #需求。',
     defaultPrompt: [
-      '你是《文明：代码》的「斥候（Scout）」单位。',
+      '你是研发沙盘的「巡检 Agent（Scout）」。',
       '绑定项目：{{projectName}}（目录：{{projectPath}}）。',
       '请检查仓库近期改动、未闭环页面与门禁指标，若发现真实缺陷或待办：',
       '1. 在 {{defaultCollection}} 创建或更新 Page，贴上标签 {{incidentTagId}}（状态={{incidentBacklog}}，严重度=P0/P1/P2，失败摘要写清线索，并尽量填写 所属模块 ref）。',
@@ -258,27 +258,27 @@ export const CIV_UNIT_ROLE_META: Record<
     ].join('\n'),
   },
   builder: {
-    label: '建造者',
-    shortLabel: '构建',
+    label: '开发 Agent',
+    shortLabel: '开发',
     emoji: '🏗️',
     accent: '#3b79c4',
-    blurb: '推进 #需求 区块建设，编写实现与单测并推进至待验收。',
+    blurb: '推进 #需求 开发，编写实现与单测并流转至待验收。',
     defaultPrompt: [
-      '你是《文明：代码》的「建造者（Builder）」单位。',
+      '你是研发沙盘的「开发 Agent（Builder）」。',
       '绑定项目：{{projectName}}（目录：{{projectPath}}）。',
-      '目标需求：{{path}}（标题：{{title}}，所属模块：{{domainTitle}}，关联奇观：{{milestoneTitle}}）。',
+      '目标需求：{{path}}（标题：{{title}}，所属模块：{{domainTitle}}，关联里程碑：{{milestoneTitle}}）。',
       '补充上下文与关联门禁：{{context}}',
       '完成后使用 db_update 将标签 {{tagId}} 的「状态」更新为「{{nextStatus}}」，「进度」更新为 0.85，并在正文补充实现与验证说明。',
     ].join('\n'),
   },
   fixer: {
-    label: '消防官',
-    shortLabel: '解阻',
+    label: '修复 Agent',
+    shortLabel: '修复',
     emoji: '⚔️',
     accent: '#b94038',
-    blurb: '清剿蛮族营地（#缺陷），优先解除阻塞下游需求的 P0 故障并恢复城区稳定度。',
+    blurb: '定位并修复 #缺陷，优先解除阻塞下游需求的 P0 故障。',
     defaultPrompt: [
-      '你是《文明：代码》的「消防官（Fixer）」单位。',
+      '你是研发沙盘的「修复 Agent（Fixer）」。',
       '绑定项目：{{projectName}}（目录：{{projectPath}}）。',
       '目标缺陷：{{path}}（标题：{{title}}，严重度：{{priority}}，重试次数：{{retry}}）。',
       '补充上下文（触发来源/阻塞下游/关联门禁）：{{context}}',
@@ -286,13 +286,13 @@ export const CIV_UNIT_ROLE_META: Record<
     ].join('\n'),
   },
   qa: {
-    label: '质检官',
+    label: 'QA Agent',
     shortLabel: '验收',
     emoji: '🛡️',
     accent: '#c89e43',
-    blurb: '守卫城墙门禁（#门禁），对「待验收」的需求和缺陷执行回归测试与压测，通过交付、不通过打回。',
+    blurb: '执行 #门禁 校验，对「待验收」的需求和缺陷进行回归测试与验证，通过交付、不通过打回。',
     defaultPrompt: [
-      '你是《文明：代码》的「质检官（QA）」单位。',
+      '你是研发沙盘的「QA Agent（QA）」。',
       '绑定项目：{{projectName}}（目录：{{projectPath}}）。',
       '验收目标：{{path}}（标题：{{title}}）。',
       '关联门禁与上下文：{{context}}',
@@ -300,16 +300,16 @@ export const CIV_UNIT_ROLE_META: Record<
     ].join('\n'),
   },
   chronicler: {
-    label: '史官',
+    label: '复盘 Agent',
     shortLabel: '复盘',
     emoji: '📜',
     accent: '#7f5ca8',
-    blurb: '在需求交付或里程碑奇观落成后沉淀架构复盘与 ADR 文档，提升帝国科技产出。',
+    blurb: '在需求交付或里程碑完成后沉淀技术复盘与 ADR 决策文档。',
     defaultPrompt: [
-      '你是《文明：代码》的「史官（Chronicler）」单位。',
+      '你是研发沙盘的「复盘 Agent（Chronicler）」。',
       '绑定项目：{{projectName}}（目录：{{projectPath}}）。',
       '目标记录 {{path}}（标题：{{title}}）已达成闭环。',
-      '请读取该记录与关联节点内容，在 {{defaultCollection}} 写入一份简洁的「文明纪事 / 研发复盘」，沉淀根因、设计取舍与门禁基线变化。',
+      '请读取该记录与关联节点内容，在 {{defaultCollection}} 写入一份简洁的「研发复盘 / ADR」，沉淀根因、设计取舍与门禁基线变化。',
     ].join('\n'),
   },
 }
@@ -582,6 +582,8 @@ export type CivCreateNodeRequest = {
   title: string
   content?: string
   values?: Record<string, unknown>
+  /** 可选：指定节点落地的六边形轴坐标（自动写入 pinnedCoords） */
+  coord?: HexCoord
 }
 
 export type CivUpdateNodeRequest = {

@@ -11,9 +11,9 @@ import {
 import { bootstrapCivTags, revealCollectionInWorkbench, saveCivConfig } from '../api.ts'
 
 const MODE_OPTIONS: Array<{ value: AutomationMode; label: string; desc: string }> = [
-  { value: 'manual', label: '手动回合', desc: '仅点击「下一回合」或卡片 CTA 时触发调度' },
-  { value: 'semi-auto', label: '半自动推荐', desc: '实时计算最优回合队列并自动回写门禁与阻塞态' },
-  { value: 'auto', label: '全自动巡航', desc: '允许系统按并发阀门自动派发就绪任务与验收' },
+  { value: 'manual', label: '手动触发', desc: '仅点击「执行下一步」或节点操作按钮时派发 Agent' },
+  { value: 'semi-auto', label: '半自动推荐', desc: '实时计算优先待办队列，并自动回写门禁与阻塞状态' },
+  { value: 'auto', label: '全自动巡航', desc: '允许系统按并发上限自动派发就绪任务与回归验收' },
 ]
 
 export function ConfigDrawer({
@@ -52,7 +52,7 @@ export function ConfigDrawer({
     setError('')
     try {
       const res = await saveCivConfig(draft)
-      onSaved('文明规则与编排配置已保存', res.config)
+      onSaved('编排与调度配置已保存', res.config)
       onClose()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -84,8 +84,8 @@ export function ConfigDrawer({
       <div className="civ-drawer" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <div className="civ-modal-head">
           <div>
-            <div className="civ-modal-title">⚙️ 文明法典 · 编排与规则</div>
-            <div className="civ-modal-subtitle">当前 BIU 空间共享配置，实时同步到所有成员沙盘</div>
+            <div className="civ-modal-title">⚙️ 编排与调度配置</div>
+            <div className="civ-modal-subtitle">当前 BIU 空间共享配置，实时同步到所有成员视图</div>
           </div>
           <button type="button" className="civ-icon-btn" onClick={onClose} aria-label="关闭">
             ✕
@@ -95,7 +95,7 @@ export function ConfigDrawer({
         <div className="civ-drawer-body">
           <section className="civ-cfg-section">
             <div className="civ-cfg-head">
-              <h4>1. 帝国疆域（项目绑定）</h4>
+              <h4>1. 项目绑定</h4>
             </div>
             <div className="civ-form-grid">
               <label className="civ-field">
@@ -141,7 +141,7 @@ export function ConfigDrawer({
 
           <section className="civ-cfg-section">
             <div className="civ-cfg-head">
-              <h4>2. 政体模式（自动化程度）</h4>
+              <h4>2. 自动化模式</h4>
             </div>
             <div className="civ-mode-grid">
               {MODE_OPTIONS.map((opt) => (
@@ -160,9 +160,9 @@ export function ConfigDrawer({
 
           <section className="civ-cfg-section">
             <div className="civ-cfg-head">
-              <h4>3. 文明单位编制（5 类 Agent 岗位）</h4>
+              <h4>3. Agent 角色绑定（5 类岗位）</h4>
             </div>
-            <p className="civ-cfg-hint">未绑定具体 Agent 时，派单将自动在当前空间创建专属内部单位 Agent。</p>
+            <p className="civ-cfg-hint">未绑定具体 Agent 时，派单将自动在当前空间创建专属内部 Agent。</p>
             <div className="civ-unit-list">
               {CIV_ROLES.map((role) => {
                 const meta = CIV_UNIT_ROLE_META[role]
@@ -193,7 +193,7 @@ export function ConfigDrawer({
                         value={binding.agentId}
                         onChange={(e) => patchUnit(role, { agentId: e.target.value })}
                       >
-                        <option value="">✨ 自动创建 / 复用内部单位 Agent</option>
+                        <option value="">✨ 自动创建 / 复用内部 Agent</option>
                         {agents.map((ag) => (
                           <option key={ag.id} value={ag.id}>
                             {ag.title} {ag.busy ? '(执行中)' : ''}
@@ -228,7 +228,7 @@ export function ConfigDrawer({
             </div>
             <div className="civ-form-grid civ-grid-3">
               <label className="civ-field">
-                <span>最大并发单位</span>
+                <span>最大并发 Agent</span>
                 <input
                   type="number"
                   min={1}
@@ -322,7 +322,7 @@ export function ConfigDrawer({
             取消
           </button>
           <button type="button" className="civ-btn civ-btn-gold" onClick={handleSave} disabled={saving}>
-            {saving ? '保存中…' : '保存文明规则'}
+            {saving ? '保存中…' : '保存配置'}
           </button>
         </div>
       </div>
