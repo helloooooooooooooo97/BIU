@@ -37,11 +37,31 @@ interface LiveAgent {
 
 const DEFAULT_AGENT_IDLE_TTL_MS = 30 * 60_000
 const AGENT_SWEEP_INTERVAL_MS = 5 * 60_000
+export const DEFAULT_MAX_INBOX_SIZE = 64
+export const DEFAULT_MAX_LIVE_AGENTS = 512
 
 function agentIdleTtlMs(): number {
   const raw = Number(process.env.BIU_AGENT_IDLE_TTL_MS)
   if (Number.isFinite(raw) && raw > 0) return raw
   return DEFAULT_AGENT_IDLE_TTL_MS
+}
+
+function maxInboxSize(): number {
+  const raw = Number(process.env.BIU_AGENT_MAX_INBOX)
+  return Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_MAX_INBOX_SIZE
+}
+
+function maxLiveAgents(): number {
+  const raw = Number(process.env.BIU_AGENT_MAX_LIVES)
+  return Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_MAX_LIVE_AGENTS
+}
+
+function pushInboxItem(live: LiveAgent, item: ClaimedInput) {
+  const limit = maxInboxSize()
+  if (live.inbox.length >= limit) {
+    throw new Error(`agent inbox queue full (max ${limit})`)
+  }
+  live.inbox.push(item)
 }
 
 let inboxSeq = 0
@@ -179,13 +199,43 @@ export class AgentsService extends Service {
     this.ctx.emit('agent/inbox', { sessionId, inbox: this.listInbox(sessionId) })
   }
 
+  /** 当 lives 接近或达到容量上限时，优先按 LRU 淘汰最久未活跃的空闲 LiveAgent，防止 OOM。 */
+  private trimIdleToCapacity(targetSize: number): number {
+    if (this.lives.size <= targetSize) return 0
+    let evicted = this.evictIdle()
+    if (this.lives.size <= targetSize) return evicted
+    for (const [id, live] of [...this.lives]) {
+      if (this.lives.size <= targetSize) break
+      if (live.running || live.inbox.length > 0) continue
+      this.lives.delete(id)
+      evicted += 1
+    }
+    return evicted
+  }
+
+  private touchLive(id: string, live: LiveAgent) {
+    live.lastActiveAt = Date.now()
+    if (this.lives.get(id) === live) {
+      this.lives.delete(id)
+      this.lives.set(id, live)
+    }
+  }
+
   async create(sessionId?: string): Promise<AgentHandle> {
     const id = sessionId ?? (await this.ctx.sessions.create()).id
     if (!(await this.ctx.sessions.get(id))) await this.ctx.sessions.create(id)
     const existing = this.lives.get(id)
     if (existing) {
-      existing.lastActiveAt = Date.now()
+      this.touchLive(id, existing)
       return existing.handle
+    }
+
+    const capacity = maxLiveAgents()
+    if (this.lives.size >= capacity) {
+      this.trimIdleToCapacity(capacity - 1)
+      if (this.lives.size >= capacity) {
+        throw new Error(`active agent capacity reached (max ${capacity})`)
+      }
     }
 
     const tenant = getAccountPort(this.ctx)?.store?.tenantForRecord?.('/agents', id)
@@ -244,6 +294,8 @@ export class AgentsService extends Service {
             if (live.restartWhenIdle) {
               live.restartWhenIdle = false
               if (live.inbox.some((item) => item.kind === 'wake')) startKick(false)
+            } else if (live.inbox.length === 0 && this.lives.size > maxLiveAgents()) {
+              this.trimIdleToCapacity(maxLiveAgents())
             }
           }
         })
@@ -264,7 +316,7 @@ export class AgentsService extends Service {
     const handle: AgentHandle = {
       sessionId: id,
       send: async (text: string, opts?: AgentSendOptions) => {
-        live.lastActiveAt = Date.now()
+        this.touchLive(id, live)
         const trimmed = text.trim()
         const images = sanitizeImages(opts?.images)
         if (!trimmed && !images?.length) return { text: '请先输入内容。', steps: [] }
@@ -290,12 +342,12 @@ export class AgentsService extends Service {
 
         // Cursor 同款：忙碌且已有 wake 排队时，再发送 → inject（并入该 wake 的下一回合）
         if (live.running && live.inbox.some((item) => item.kind === 'wake')) {
-          live.inbox.push({ kind: 'inject', ...entry })
+          pushInboxItem(live, { kind: 'inject', ...entry })
           this.emitInbox(id)
           return { text: '', steps: [] }
         }
 
-        live.inbox.push({ kind: 'wake', ...entry })
+        pushInboxItem(live, { kind: 'wake', ...entry })
         this.emitInbox(id)
 
         if (live.running) {
@@ -308,12 +360,12 @@ export class AgentsService extends Service {
         return startKick(wait)
       },
       inject: (text: string, opts?: AgentSendOptions) => {
-        live.lastActiveAt = Date.now()
+        this.touchLive(id, live)
         const trimmed = text.trim()
         const images = sanitizeImages(opts?.images)
         if (!trimmed && !images?.length) return
         const extraTools = sanitizeExtraTools(opts?.extraTools)
-        live.inbox.push({
+        pushInboxItem(live, {
           kind: 'inject',
           text: trimmed || '（图片）',
           id: nextInboxId(),
@@ -430,6 +482,7 @@ export class AgentsService extends Service {
       return false
     }
     if (decision !== 'continue' || !goal) return false
+    if (live.inbox.length >= maxInboxSize()) return false
     await this.ctx.sessions.patchConfig(sessionId, { goal: { ...goal, turns: goal.turns + 1 } })
     live.inbox.push({
       kind: 'wake',
