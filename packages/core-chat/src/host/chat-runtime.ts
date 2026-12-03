@@ -1,0 +1,333 @@
+import type { Context } from 'cordis'
+import { probeLlmConnection, type LlmConfig } from '@biu/host-llm'
+import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
+import { sliceTailTurns } from '@biu/host-sessions/window'
+import type { SessionConfig, SessionEvent } from '@biu/type-session'
+import {
+  CHAT_PROVIDERS,
+  applyModeToLlm,
+  defaultModelFor,
+  describeProvider,
+  findEndpointPreset,
+  hasKnob,
+  inferModelCapabilities,
+  normalizeBaseUrl,
+  type ChatProvider,
+  type ContextWindow,
+  type ModelModeValues,
+} from './model-catalog.ts'
+import {
+  allEndpoints,
+  allModels,
+  effectiveBaseUrl,
+  endpointConfigured,
+  hint,
+  isLocalEndpoint,
+  prefKey,
+  resolveEndpoint,
+  type ChatConfig,
+} from './chat-config.ts'
+
+export interface TurnStat {
+  turn: number
+  stepCount: number
+  startTs?: number
+  endTs?: number
+  durationMs?: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  totalTokens: number
+}
+
+/**
+ * 按 turn 计算会话运行统计（纯函数）：
+ * - stepCount：该 turn 内 step/start 数
+ * - startTs/endTs/durationMs：turn/start → turn/end 的起止与耗时
+ * - 额度消耗：该 turn 内所有 assistant/message 事件 usage 的 input/output/cacheRead 汇总
+ * targetTurn 传入时只计算/返回该 turn 的单条统计；否则返回 { turn → stat } 映射。
+ */
+export function computeTurnStats(events: SessionEvent[], targetTurn?: number): Record<string, TurnStat> | TurnStat {
+  const stats: Record<string, TurnStat> = {}
+  let turn: number | null = null
+  let stepCount = 0
+  let startTs: number | null = null
+  let endTs: number | null = null
+  let inputTokens = 0
+  let outputTokens = 0
+  let cacheReadTokens = 0
+  let totalTokens = 0
+  const flush = (t: number) => {
+    if (!turn || turn !== t) return
+    if (targetTurn != null && turn !== targetTurn) return
+    stats[String(turn)] = {
+      turn,
+      stepCount,
+      ...(startTs != null ? { startTs } : {}),
+      ...(endTs != null ? { endTs } : {}),
+      ...(startTs != null && endTs != null ? { durationMs: endTs - startTs } : {}),
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      totalTokens,
+    }
+  }
+  for (const event of events) {
+    if (event.type === 'turn/start') {
+      if (turn != null) flush(turn)
+      turn = event.turn
+      stepCount = 0
+      startTs = event.ts
+      endTs = null
+      inputTokens = 0
+      outputTokens = 0
+      cacheReadTokens = 0
+      totalTokens = 0
+    } else if (event.type === 'turn/end' && turn === event.turn) {
+      endTs = event.ts
+    } else if (event.type === 'step/start' && turn === event.turn) {
+      stepCount += 1
+    } else if (event.type === 'assistant/message' && event.usage && turn != null) {
+      inputTokens += event.usage.inputTokens || 0
+      outputTokens += event.usage.outputTokens || 0
+      cacheReadTokens += event.usage.cacheReadTokens || 0
+      totalTokens += event.usage.totalTokens || (event.usage.inputTokens || 0) + (event.usage.outputTokens || 0)
+    }
+  }
+  if (turn != null) flush(turn)
+  if (targetTurn != null) return stats[String(targetTurn)]
+  return stats
+}
+
+export function databaseOf(ctx: Context) {
+  return ctx.get('database') as
+    | {
+        tags: { isDeleted: (collection: string, id: string) => boolean; deletedIds: (collection: string) => Set<string> }
+        remove: (path: string, query: { ids: string[] }) => Promise<unknown>
+      }
+    | undefined
+}
+
+export function liveSessionItems<T extends { id: string }>(ctx: Context, items: T[]) {
+  const hidden = databaseOf(ctx)?.tags.deletedIds('/agents')
+  if (!hidden?.size) return items
+  return items.filter((item) => !hidden.has(item.id))
+}
+
+export async function openSessionHttpPayload(ctx: Context, id: string, limitTurns: number) {
+  const record = await ctx.sessions.get(id)
+  if (!record || !ctx.sessions.inWorkspace(id)) return { status: 404 as const, body: { error: 'unknown session' } }
+  if (databaseOf(ctx)?.tags.isDeleted('/agents', record.id)) {
+    return { status: 404 as const, body: { error: 'unknown session' } }
+  }
+  const window = sliceTailTurns(record.events, limitTurns)
+  const payload: Record<string, unknown> = {
+    id: record.id,
+    version: record.version,
+    busy: Boolean(ctx.agents?.isBusy?.(record.id)),
+    events: window.events,
+    hasMore: window.hasMore,
+    totalTurns: window.totalTurns,
+    totalEvents: window.totalEvents,
+    oldestSeq: window.oldestSeq,
+    newestSeq: window.newestSeq,
+    ...(record.project ? { project: record.project } : {}),
+    ...(record.mascot ? { mascot: record.mascot } : {}),
+    ...(record.config ? { config: record.config } : {}),
+  }
+  return { status: 200 as const, body: payload }
+}
+
+export function buildChatPublicView(ctx: Context, config: ChatConfig) {
+  const endpoints = allEndpoints(config)
+  const models = allModels(config)
+  const current = resolveEndpoint(config, config.endpointId)
+  const providers: Record<string, { label: string; configured: boolean; hint: string; baseUrl: string; group: string; protocol: string }> = {}
+  for (const ep of endpoints) {
+    providers[ep.id] = {
+      label: ep.label,
+      configured: endpointConfigured(config, ep),
+      hint: hint(config.apiKeys[ep.id] ?? ''),
+      baseUrl: effectiveBaseUrl(config, ep),
+      group: ep.group,
+      protocol: ep.protocol,
+    }
+  }
+  // 兼容旧前端：三家协议维度也暴露
+  for (const p of CHAT_PROVIDERS) {
+    if (!providers[p]) {
+      providers[p] = {
+        label: describeProvider(p),
+        configured: Boolean((config.apiKeys[p] ?? '').trim()),
+        hint: hint(config.apiKeys[p] ?? ''),
+        baseUrl: findEndpointPreset(p)?.baseUrl ?? '',
+        group: 'official',
+        protocol: p === 'anthropic' ? 'anthropic' : 'openai-compat',
+      }
+    }
+  }
+  return {
+    endpointId: config.endpointId,
+    provider: config.provider,
+    model: config.model,
+    systemPrompt: config.systemPrompt,
+    agentMode: config.agentMode,
+    thinking: config.thinking,
+    reasoningEffort: config.reasoningEffort,
+    contextWindow: config.contextWindow,
+    speed: config.speed,
+    capabilities: inferModelCapabilities(config.model, config.provider),
+    /** 当前默认入口是否已配置（兼容旧语义，供 banner 等使用）。 */
+    configured: current ? endpointConfigured(config, current) : Boolean((config.apiKeys[config.provider] ?? '').trim()),
+    acceptsApiKeys: getRuntimePolicy().acceptsUserApiKeys,
+    secretsLocalOnly: !getRuntimePolicy().encryptSecretsAtRest,
+    hint: hint(config.apiKeys[config.endpointId] ?? config.apiKeys[config.provider] ?? ''),
+    baseUrl: current ? effectiveBaseUrl(config, current) : '',
+    /** 各入口是否已配置 key + baseUrl。 */
+    providers,
+    endpoints: endpoints.map((ep) => ({
+      id: ep.id,
+      label: ep.label,
+      group: ep.group,
+      protocol: ep.protocol,
+      provider: ep.provider,
+      baseUrl: effectiveBaseUrl(config, ep),
+      defaultBaseUrl: ep.baseUrl,
+      configured: endpointConfigured(config, ep),
+      hint: hint(config.apiKeys[ep.id] ?? ''),
+      placeholder: ep.placeholder ?? 'sk-…',
+      note: ep.note,
+      builtin: ep.builtin !== false && ep.group !== 'custom',
+    })),
+    modelCatalog: models.map((m) => ({
+      ...m,
+      capabilities: inferModelCapabilities(m.model, m.provider),
+      // 方便前端按入口过滤
+      endpointConfigured: (() => {
+        const ep = resolveEndpoint(config, m.endpointId)
+        return ep ? endpointConfigured(config, ep) : false
+      })(),
+    })),
+    tools: ctx.tools.names(),
+    toolCatalog: [
+      {
+        name: 'goal',
+        description: '挂上目标并一直做到完成。/goal 目标；/goal pause、resume、clear',
+        origin: 'core' as const,
+      },
+      ...ctx.tools.catalog().filter((item) => item.name !== 'goal'),
+    ],
+    extraTools: config.extraTools,
+  }
+}
+
+/** 全局默认 + 会话覆盖（不含 apiKey）。 */
+export function resolveEffectiveSessionConfig(ctx: Context, config: ChatConfig, sessionId?: string | null) {
+  const defaultsView = {
+    endpointId: config.endpointId,
+    provider: config.provider,
+    model: config.model,
+    systemPrompt: config.systemPrompt,
+    agentMode: config.agentMode,
+    extraTools: [...config.extraTools],
+  }
+  if (!sessionId) return { defaults: defaultsView, config: undefined as SessionConfig | undefined, effective: defaultsView }
+  const sessionConfig = ctx.sessions.peek(sessionId)?.config
+  // 会话仍可覆盖 provider/model；endpoint 跟随模型所属入口或全局
+  const provider = (sessionConfig?.provider as ChatProvider | undefined) ?? defaultsView.provider
+  const model = sessionConfig?.model ?? defaultsView.model
+  let endpointId = defaultsView.endpointId
+  const matched = allModels(config).find((m) => m.model === model && m.provider === provider)
+  if (matched) endpointId = matched.endpointId
+  else if (sessionConfig?.provider && CHAT_PROVIDERS.includes(sessionConfig.provider as ChatProvider)) {
+    endpointId = sessionConfig.provider as string
+  }
+  const effective = {
+    endpointId,
+    provider,
+    model,
+    systemPrompt:
+      typeof sessionConfig?.systemPrompt === 'string' ? sessionConfig.systemPrompt : defaultsView.systemPrompt,
+    agentMode: sessionConfig?.agentMode ?? defaultsView.agentMode,
+    extraTools: sessionConfig?.extraTools ? [...sessionConfig.extraTools] : [...defaultsView.extraTools],
+    ...(sessionConfig?.title ? { title: sessionConfig.title } : {}),
+  }
+  return { defaults: defaultsView, config: sessionConfig, effective }
+}
+
+/** 这条会话当前模型实际用的上下文窗口。 */
+export function resolveContextWindowFor(ctx: Context, config: ChatConfig, sessionId?: string | null): ContextWindow {
+  const { effective } = resolveEffectiveSessionConfig(ctx, config, sessionId)
+  const provider = effective.provider as ChatProvider
+  const caps = inferModelCapabilities(effective.model, provider)
+  const endpointId = (effective as { endpointId?: string }).endpointId ?? config.endpointId
+  const prefs = config.modelPrefs[prefKey(endpointId, effective.model)]
+  if (hasKnob(caps, 'context')) return prefs?.contextWindow ?? config.contextWindow
+  return '200k'
+}
+
+/** 根据有效入口取对应 apiKey + baseUrl。 */
+export function resolveLlmForSession(ctx: Context, config: ChatConfig, sessionId?: string | null): LlmConfig {
+  const { effective } = resolveEffectiveSessionConfig(ctx, config, sessionId)
+  const endpointId = (effective as { endpointId?: string }).endpointId ?? config.endpointId
+  const endpoint = resolveEndpoint(config, endpointId) ?? resolveEndpoint(config, effective.provider)
+  const provider: ChatProvider = endpoint?.provider ?? effective.provider
+  const apiKey =
+    (endpoint ? config.apiKeys[endpoint.id] : undefined) ??
+    config.apiKeys[provider] ??
+    ''
+  // 本地入口允许空 Key：上游常不校验，填占位避免部分网关拒空 Authorization
+  const key = apiKey.trim() || (endpoint && isLocalEndpoint(endpoint) ? 'local' : '')
+  const caps = inferModelCapabilities(effective.model, provider)
+  const prefs = config.modelPrefs[prefKey(endpointId, effective.model)]
+  const mode: ModelModeValues = {
+    thinking: prefs?.thinking ?? config.thinking,
+    speed: prefs?.speed ?? config.speed,
+    effort: prefs?.reasoningEffort ?? config.reasoningEffort,
+    context: prefs?.contextWindow ?? config.contextWindow,
+  }
+  return {
+    provider,
+    apiKey: key,
+    model: effective.model,
+    ...(endpoint ? { baseUrl: effectiveBaseUrl(config, endpoint) } : {}),
+    ...applyModeToLlm(caps, mode),
+  }
+}
+
+/** 探测指定入口连通性；可临时覆盖草稿 Key / URL / model（不落盘）。 */
+export async function probeChatEndpointConnection(
+  config: ChatConfig,
+  opts?: {
+    endpointId?: string
+    apiKey?: string
+    baseUrl?: string
+    model?: string
+  },
+) {
+  const endpointId = (opts?.endpointId || config.endpointId || config.provider).trim()
+  const endpoint = resolveEndpoint(config, endpointId)
+  if (!endpoint) {
+    return { ok: false as const, latencyMs: 0, detail: `未知入口：${endpointId}`, endpointId }
+  }
+  const draftKey = typeof opts?.apiKey === 'string' ? opts.apiKey.trim() : ''
+  const storedKey = (config.apiKeys[endpointId] ?? '').trim()
+  const apiKey = draftKey || storedKey || (isLocalEndpoint(endpoint) ? 'local' : '')
+  const baseUrl =
+    typeof opts?.baseUrl === 'string' && opts.baseUrl.trim()
+      ? normalizeBaseUrl(opts.baseUrl)
+      : effectiveBaseUrl(config, endpoint)
+  const model =
+    (typeof opts?.model === 'string' && opts.model.trim()) ||
+    allModels(config).find((m) => m.endpointId === endpointId)?.model ||
+    config.model ||
+    defaultModelFor(endpoint.provider)
+
+  const result = await probeLlmConnection({
+    provider: endpoint.provider,
+    apiKey,
+    model,
+    baseUrl,
+  })
+  return { ...result, endpointId, baseUrl, model }
+}

@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { mkdir, rename, writeFile } from 'node:fs/promises'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { allocateRecordId, isAssignableRecordId, recordBuiltinValues, type DbRecord } from '@biu/type-file-system'
 import { CREATE_EDITOR_V2_SQL } from '@biu/host-plugin-loader/data-dir'
@@ -173,19 +173,24 @@ export class CommentsStore {
     this.file = ''
     this.rows = []
     db.exec(CREATE_EDITOR_V2_SQL)
-    if (legacyJsonPath && existsSync(legacyJsonPath)) {
+    if (legacyJsonPath) {
       this.migrateLegacyJson(db, legacyJsonPath)
     }
     return this
   }
 
-  private migrateLegacyJson(db: DatabaseSync, path: string) {
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(readFileSync(path, 'utf8'))
-    } catch {
-      return
+  async openSqliteAsync(db: DatabaseSync, legacyJsonPath?: string) {
+    this.db = db
+    this.file = ''
+    this.rows = []
+    db.exec(CREATE_EDITOR_V2_SQL)
+    if (legacyJsonPath) {
+      await this.migrateLegacyJsonAsync(db, legacyJsonPath)
     }
+    return this
+  }
+
+  private insertLegacyRows(db: DatabaseSync, parsed: unknown) {
     if (!Array.isArray(parsed) || !parsed.length) return
     const insert = db.prepare(
       `INSERT OR IGNORE INTO editor_comments (
@@ -221,6 +226,26 @@ export class CommentsStore {
     }
   }
 
+  private migrateLegacyJson(db: DatabaseSync, path: string) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(readFileSync(path, 'utf8'))
+    } catch {
+      return
+    }
+    this.insertLegacyRows(db, parsed)
+  }
+
+  private async migrateLegacyJsonAsync(db: DatabaseSync, path: string) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(await readFile(path, 'utf8'))
+    } catch {
+      return
+    }
+    this.insertLegacyRows(db, parsed)
+  }
+
   /** Legacy file-backed mode (kept for standalone unit tests; uses atomic tmp+rename writes). */
   open(path: string) {
     this.db = null
@@ -228,17 +253,34 @@ export class CommentsStore {
     this.rows = []
     try {
       const raw = readFileSync(path, 'utf8')
-      const parsed = JSON.parse(raw) as unknown
-      if (Array.isArray(parsed)) {
-        for (const item of parsed) {
-          const row = this.fromRaw(item)
-          if (row) this.rows.push(row)
-        }
-      }
+      this.hydrateFromRawJson(raw)
     } catch {
       /* file may not exist yet */
     }
     return this
+  }
+
+  async openAsync(path: string) {
+    this.db = null
+    this.file = path
+    this.rows = []
+    try {
+      const raw = await readFile(path, 'utf8')
+      this.hydrateFromRawJson(raw)
+    } catch {
+      /* file may not exist yet */
+    }
+    return this
+  }
+
+  private hydrateFromRawJson(raw: string) {
+    const parsed = JSON.parse(raw) as unknown
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        const row = this.fromRaw(item)
+        if (row) this.rows.push(row)
+      }
+    }
   }
 
   list(targetPath?: string): CommentRow[] {
@@ -465,34 +507,43 @@ export class CommentsStore {
   private flushTimer: ReturnType<typeof setTimeout> | null = null
   private dirEnsured = false
 
+  private writeAtomicImmediate() {
+    if (!this.file || this.db) return
+    if (!this.dirEnsured) {
+      mkdirSync(dirname(this.file), { recursive: true })
+      this.dirEnsured = true
+    }
+    const tmp = `${this.file}.${process.pid}.tmp`
+    writeFileSync(tmp, JSON.stringify(this.rows), 'utf8')
+    renameSync(tmp, this.file)
+  }
+
+  async flushAsync() {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer)
+      this.flushTimer = null
+    }
+    if (!this.file || this.db) return
+    const target = this.file
+    if (!this.dirEnsured) {
+      await mkdir(dirname(target), { recursive: true })
+      this.dirEnsured = true
+    }
+    const tmp = `${target}.${process.pid}.${Date.now()}.tmp`
+    await writeFile(tmp, JSON.stringify(this.rows), 'utf8')
+    await rename(tmp, target)
+  }
+
   private persist() {
     if (!this.file || this.db) return
-    const payload = JSON.stringify(this.rows)
     if (process.env.VITEST) {
-      if (!this.dirEnsured) {
-        mkdirSync(dirname(this.file), { recursive: true })
-        this.dirEnsured = true
-      }
-      const tmp = `${this.file}.${process.pid}.tmp`
-      writeFileSync(tmp, payload, 'utf8')
-      renameSync(tmp, this.file)
+      this.writeAtomicImmediate()
       return
     }
     if (this.flushTimer) return
-    const target = this.file
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null
-      const latest = JSON.stringify(this.rows)
-      const tmp = `${target}.${process.pid}.${Date.now()}.tmp`
-      const ensure = this.dirEnsured
-        ? Promise.resolve()
-        : mkdir(dirname(target), { recursive: true }).then(() => {
-            this.dirEnsured = true
-          })
-      void ensure
-        .then(() => writeFile(tmp, latest, 'utf8'))
-        .then(() => rename(tmp, target))
-        .catch((error) => console.warn('[comments-store] async persist failed', error))
+      void this.flushAsync().catch((error) => console.warn('[comments-store] async persist failed', error))
     }, 50)
     this.flushTimer.unref?.()
   }
@@ -501,15 +552,8 @@ export class CommentsStore {
     if (!this.flushTimer) return
     clearTimeout(this.flushTimer)
     this.flushTimer = null
-    if (!this.file || this.db) return
     try {
-      if (!this.dirEnsured) {
-        mkdirSync(dirname(this.file), { recursive: true })
-        this.dirEnsured = true
-      }
-      const tmp = `${this.file}.${process.pid}.tmp`
-      writeFileSync(tmp, JSON.stringify(this.rows), 'utf8')
-      renameSync(tmp, this.file)
+      this.writeAtomicImmediate()
     } catch {
       /* ignore teardown persist error */
     }

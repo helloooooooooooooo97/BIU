@@ -85,44 +85,70 @@ export function skillsCollection(skills: SkillsService): CollectionSpec {
         },
       },
     },
-    list: () => skills.list().map((item) => asRecord(item, false)),
-    get: (id) => {
-      const skill = skills.recordOrNull(id)
-      return skill ? asRecord(skill, true, skills.filesOf(skill.id)) : null
+    list: async () => (skills.listAsync ? await skills.listAsync() : skills.list()).map((item) => asRecord(item, false)),
+    get: async (id) => {
+      const skill = skills.recordOrNullAsync ? await skills.recordOrNullAsync(id) : skills.recordOrNull(id)
+      if (!skill) return null
+      const files = skills.filesOfAsync ? await skills.filesOfAsync(skill.id) : skills.filesOf(skill.id)
+      return asRecord(skill, true, files)
     },
     create: async (rows) => {
       const out: DbRecord[] = []
       for (const fields of rows) {
         const pack = asCreateFiles(fields.files)
         const created = pack?.length
-          ? skills.import({
-              id: String(fields.id ?? '').trim() || undefined,
-              name: String(fields.title ?? fields.name ?? ''),
-              description: String(fields.description ?? ''),
-              source: String(fields.source ?? ''),
-              tags: fields.tags,
-              emoji: fields.emoji,
-              enabled: fields.enabled as boolean | undefined,
-              files: pack,
-              // 不传 draft：由 store 按“记录字段 + SKILL.md frontmatter”综合判定。
-            })
-          : skills.create({
-              id: String(fields.id ?? '').trim() || undefined,
-              name: String(fields.title ?? fields.name ?? ''),
-              description: String(fields.description ?? ''),
-              source: String(fields.source ?? ''),
-              tags: fields.tags,
-              emoji: fields.emoji,
-              enabled: fields.enabled as boolean | undefined,
-              notes: String(fields.notes ?? fields.body ?? ''),
-              draft: !String(fields.description ?? '').trim(),
-            })
-        out.push(asRecord(created, true, skills.filesOf(created.id)))
+          ? await (skills.importAsync
+              ? skills.importAsync({
+                  id: String(fields.id ?? '').trim() || undefined,
+                  name: String(fields.title ?? fields.name ?? ''),
+                  description: String(fields.description ?? ''),
+                  source: String(fields.source ?? ''),
+                  tags: fields.tags,
+                  emoji: fields.emoji,
+                  enabled: fields.enabled as boolean | undefined,
+                  files: pack,
+                  // 不传 draft：由 store 按“记录字段 + SKILL.md frontmatter”综合判定。
+                })
+              : skills.import({
+                  id: String(fields.id ?? '').trim() || undefined,
+                  name: String(fields.title ?? fields.name ?? ''),
+                  description: String(fields.description ?? ''),
+                  source: String(fields.source ?? ''),
+                  tags: fields.tags,
+                  emoji: fields.emoji,
+                  enabled: fields.enabled as boolean | undefined,
+                  files: pack,
+                }))
+          : await (skills.createAsync
+              ? skills.createAsync({
+                  id: String(fields.id ?? '').trim() || undefined,
+                  name: String(fields.title ?? fields.name ?? ''),
+                  description: String(fields.description ?? ''),
+                  source: String(fields.source ?? ''),
+                  tags: fields.tags,
+                  emoji: fields.emoji,
+                  enabled: fields.enabled as boolean | undefined,
+                  notes: String(fields.notes ?? fields.body ?? ''),
+                  draft: !String(fields.description ?? '').trim(),
+                })
+              : skills.create({
+                  id: String(fields.id ?? '').trim() || undefined,
+                  name: String(fields.title ?? fields.name ?? ''),
+                  description: String(fields.description ?? ''),
+                  source: String(fields.source ?? ''),
+                  tags: fields.tags,
+                  emoji: fields.emoji,
+                  enabled: fields.enabled as boolean | undefined,
+                  notes: String(fields.notes ?? fields.body ?? ''),
+                  draft: !String(fields.description ?? '').trim(),
+                }))
+        const files = skills.filesOfAsync ? await skills.filesOfAsync(created.id) : skills.filesOf(created.id)
+        out.push(asRecord(created, true, files))
       }
       return out
     },
-    update: (id, patch, options) => {
-      const next = skills.patch(id, {
+    update: async (id, patch, options) => {
+      const payload = {
         ...(patch.title !== undefined ? { name: patch.title } : {}),
         ...(patch.description !== undefined ? { description: patch.description } : {}),
         ...(patch.source !== undefined ? { source: patch.source } : {}),
@@ -130,12 +156,19 @@ export function skillsCollection(skills: SkillsService): CollectionSpec {
         ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
         ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
         ...(patch.emoji !== undefined ? { emoji: patch.emoji } : {}),
-      }, options)
-      return asRecord(next, true, skills.filesOf(next.id))
+      }
+      const next = skills.patchAsync
+        ? await skills.patchAsync(id, payload, options)
+        : skills.patch(id, payload, options)
+      const files = skills.filesOfAsync ? await skills.filesOfAsync(next.id) : skills.filesOf(next.id)
+      return asRecord(next, true, files)
     },
-    remove: (query) => {
+    remove: async (query) => {
       const ids = query.ids ?? []
-      for (const id of ids) skills.remove(id)
+      for (const id of ids) {
+        if (skills.removeAsync) await skills.removeAsync(id)
+        else skills.remove(id)
+      }
       return ids
     },
     actions: [
@@ -144,14 +177,14 @@ export function skillsCollection(skills: SkillsService): CollectionSpec {
         label: '启用',
         when: { enabled: false },
         requiredAction: 'resource:read',
-        run: (id) => skills.setEnabled(id, true),
+        run: (id) => (skills.setEnabledAsync ? skills.setEnabledAsync(id, true) : skills.setEnabled(id, true)),
       },
       {
         id: 'disable',
         label: '停用',
         when: { enabled: true },
         requiredAction: 'resource:read',
-        run: (id) => skills.setEnabled(id, false),
+        run: (id) => (skills.setEnabledAsync ? skills.setEnabledAsync(id, false) : skills.setEnabled(id, false)),
       },
       {
         id: 'delete',

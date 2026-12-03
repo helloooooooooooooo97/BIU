@@ -1,0 +1,216 @@
+import type { Context } from 'cordis'
+import { getDatabasePort } from '@biu/host-plugin-loader/ports'
+import { resolveScopedWorkspaceId } from '@biu/host-plugin-loader/runtime'
+import { emitTenantRevoked } from '@biu/host-plugin-loader/tenant-state'
+import { CollabError } from './store.ts'
+import type { ResourceRole } from './authorization.ts'
+import type { AccountService } from './account-service.ts'
+import type { AccountRouteKit } from './route-kit.ts'
+
+export function registerMemberRoutes(ctx: Context, account: AccountService, kit: AccountRouteKit) {
+  const { authedRoute, requireCollaborativeWorkspace } = kit
+
+  authedRoute('GET', '/api/account/workspaces/:id/members', async (route, me) => {
+    requireCollaborativeWorkspace(route.params.id!)
+    route.send(200, { members: account.store.members(me.id, route.params.id!) })
+  })
+
+  authedRoute('POST', '/api/account/workspaces/:id/members', async (route, me) => {
+    requireCollaborativeWorkspace(route.params.id!)
+    const body = (await route.json()) as { accountId?: string; email?: string }
+    const email = String(body.email ?? '').trim()
+    const members = email
+      ? account.store.addMemberByEmail(me.id, route.params.id!, email)
+      : account.store.addMember(me.id, route.params.id!, String(body.accountId ?? ''))
+    route.send(200, { members })
+  })
+
+  authedRoute('DELETE', '/api/account/workspaces/:id/members/:accountId', async (route, me) => {
+    requireCollaborativeWorkspace(route.params.id!)
+    const queryTransfer = String(route.query.get('transferToAccountId') ?? '').trim()
+    const body = (await route.json().catch(() => ({}))) as { transferToAccountId?: string }
+    const transferToAccountId = queryTransfer || String(body?.transferToAccountId ?? '').trim() || undefined
+    const removed = account.store.removeMember(me.id, route.params.id!, route.params.accountId!, {
+      ...(transferToAccountId ? { transferToAccountId } : {}),
+    })
+    ctx.http.disconnectTenant(route.params.accountId!, route.params.id!)
+    emitTenantRevoked(ctx, {
+      accountId: route.params.accountId!,
+      workspaceId: route.params.id!,
+      ...(removed.removedChannelIds.length > 0 ? { affectedChannelIds: removed.removedChannelIds } : {}),
+    })
+    route.send(200, {
+      members: account.store.members(me.id, route.params.id!),
+      transfer: removed,
+    })
+  })
+
+  authedRoute('GET', '/api/account/workspaces/:id/actor-scopes', async (route, me) => {
+    const workspaceId = route.params.id!
+    requireCollaborativeWorkspace(workspaceId)
+    const role = account.store.memberRole(me.id, workspaceId)
+    if (role !== 'owner' && role !== 'admin') throw new CollabError('仅管理员可查看代理作用域', 403)
+    const actorType = String(route.query.get('actorType') ?? '')
+    const actorId = String(route.query.get('actorId') ?? '').trim()
+    if ((actorType !== 'agent' && actorType !== 'mcp' && actorType !== 'public-link') || !actorId) {
+      throw new CollabError('参数 actorType / actorId 无效', 400)
+    }
+    const scope = account.authorization.getActorScope(workspaceId, actorType, actorId)
+    route.send(200, { scope })
+  })
+
+  authedRoute('POST', '/api/account/workspaces/:id/actor-scopes', async (route, me) => {
+    const workspaceId = route.params.id!
+    requireCollaborativeWorkspace(workspaceId)
+    const role = account.store.memberRole(me.id, workspaceId)
+    if (role !== 'owner' && role !== 'admin') throw new CollabError('仅管理员可配置代理作用域', 403)
+    const body = (await route.json()) as {
+      actorType?: string
+      actorId?: string
+      allowedCollections?: string[] | null
+      allowedViews?: string[] | null
+      maxRole?: ResourceRole
+      expiresAt?: number | null
+    }
+    const actorType = body.actorType
+    const actorId = String(body.actorId ?? '').trim()
+    if ((actorType !== 'agent' && actorType !== 'mcp' && actorType !== 'public-link') || !actorId) {
+      throw new CollabError('参数 actorType / actorId 无效', 400)
+    }
+    account.authorization.setActorScope(workspaceId, actorType, actorId, me.id, {
+      allowedCollections: Array.isArray(body.allowedCollections) ? body.allowedCollections : null,
+      allowedViews: Array.isArray(body.allowedViews) ? body.allowedViews : null,
+      maxRole: body.maxRole,
+      expiresAt: typeof body.expiresAt === 'number' ? body.expiresAt : null,
+    })
+    route.send(200, { scope: account.authorization.getActorScope(workspaceId, actorType, actorId) })
+  })
+
+  authedRoute('DELETE', '/api/account/workspaces/:id/actor-scopes', async (route, me) => {
+    const workspaceId = route.params.id!
+    requireCollaborativeWorkspace(workspaceId)
+    const role = account.store.memberRole(me.id, workspaceId)
+    if (role !== 'owner' && role !== 'admin') throw new CollabError('仅管理员可吊销代理作用域', 403)
+    const body = (await route.json()) as { actorType?: string; actorId?: string }
+    const actorType = body.actorType
+    const actorId = String(body.actorId ?? '').trim()
+    if ((actorType !== 'agent' && actorType !== 'mcp' && actorType !== 'public-link') || !actorId) {
+      throw new CollabError('参数 actorType / actorId 无效', 400)
+    }
+    account.authorization.revokeActorScope(workspaceId, actorType, actorId)
+    route.send(200, { ok: true })
+  })
+
+  authedRoute('PATCH', '/api/account/workspaces/:id/members/:accountId', async (route, me) => {
+    requireCollaborativeWorkspace(route.params.id!)
+    const body = (await route.json()) as { role?: string }
+    const role = String(body.role ?? '')
+    if (role !== 'owner' && role !== 'admin' && role !== 'member' && role !== 'viewer') {
+      throw new CollabError('角色只能是 owner、admin、member 或 viewer', 400)
+    }
+    account.store.updateMemberRole(me.id, route.params.id!, route.params.accountId!, role)
+    route.send(200, { members: account.store.members(me.id, route.params.id!) })
+  })
+
+  authedRoute('GET', '/api/account/member-activity', async (route, me) => {
+    const memberId = String(route.query.get('memberId') ?? '').trim() || me.id
+    const days = Number(route.query.get('days') ?? 182)
+    const limit = Number(route.query.get('limit') ?? 80)
+    const data = account.store.memberActivity(me.id, memberId, {
+      days: Number.isFinite(days) ? days : 182,
+      limit: Number.isFinite(limit) ? limit : 80,
+    })
+    const db = getDatabasePort(ctx)
+    const titleMap = new Map<string, string>()
+    for (const item of data.recent) {
+      const key = `${item.collection}\t${item.recordId}`
+      const title = item.recordTitle?.trim()
+      if (item.collection && item.recordId && title && !titleMap.has(key)) {
+        titleMap.set(key, title)
+      }
+    }
+    const collectionLabels = new Map<string, string>()
+    if (db?.list && data.grants.records.length) {
+      const byCollection = new Map<string, string[]>()
+      for (const grant of data.grants.records) {
+        const list = byCollection.get(grant.collection) ?? []
+        list.push(grant.recordId)
+        byCollection.set(grant.collection, list)
+      }
+      for (const [collection, ids] of byCollection) {
+        const spec = db.collection?.(collection)
+        const label = spec?.label?.trim() ?? ''
+        if (label) collectionLabels.set(collection, label)
+        const labelField = spec?.schema?.labelField?.trim()
+        const columns = [...new Set(['title', 'name', 'label', ...(labelField ? [labelField] : [])])]
+        const resolvedIds = new Set<string>()
+        const collectRows = (items: Array<Record<string, unknown>> | undefined) => {
+          for (const row of items ?? []) {
+            const id = String(row.id ?? '')
+            if (!id) continue
+            resolvedIds.add(id)
+            const rawTitle = String(
+              (labelField ? row[labelField] : undefined) ?? row.title ?? row.name ?? row.label ?? '',
+            ).trim()
+            titleMap.set(`${collection}\t${id}`, rawTitle || (label ? `未命名${label}` : '未命名'))
+          }
+        }
+        try {
+          const listed = await db.list(collection, { $ids: ids }, { columns, limit: Math.max(ids.length, 100) })
+          collectRows(listed?.items)
+          const missingIds = ids.filter((id) => !resolvedIds.has(id))
+          if (missingIds.length) {
+            const trashed = await db.list(
+              collection,
+              { $ids: missingIds, deleted: true },
+              { columns, limit: Math.max(missingIds.length, 100) },
+            )
+            collectRows(trashed?.items)
+          }
+        } catch {
+          /* 无法读取该集合时回退为已有标题或 recordId */
+        }
+      }
+    }
+    const viewNameMap = new Map<string, string>()
+    if (db?.viewCatalog && data.grants.views.length) {
+      const collections = new Set(data.grants.views.map((item) => item.collection))
+      for (const collection of collections) {
+        const label = db.collection?.(collection)?.label?.trim()
+        if (label) collectionLabels.set(collection, label)
+        try {
+          for (const view of db.viewCatalog.viewsFor(collection)) {
+            const id = String(view.id ?? '')
+            const name = String(view.name ?? '').trim()
+            if (id && name) viewNameMap.set(`${collection}\t${id}`, name)
+          }
+        } catch {
+          /* 视图目录不可用时回退为 viewId */
+        }
+      }
+    }
+    route.send(200, {
+      ...data,
+      grants: {
+        records: data.grants.records.map((grant) => ({
+          ...grant,
+          title: titleMap.get(`${grant.collection}\t${grant.recordId}`) ?? '',
+          collectionLabel: collectionLabels.get(grant.collection) ?? '',
+        })),
+        views: data.grants.views.map((grant) => ({
+          ...grant,
+          viewName: viewNameMap.get(`${grant.collection}\t${grant.viewId}`) ?? '',
+          collectionLabel: collectionLabels.get(grant.collection) ?? '',
+        })),
+      },
+    })
+  })
+
+  authedRoute('POST', '/api/account/presence', async (route, me) => {
+    const body = (await route.json()) as { workspaceId?: string; collection?: string; recordId?: string }
+    const workspaceId = String(body.workspaceId ?? '').trim() || (resolveScopedWorkspaceId(ctx) ?? '')
+    requireCollaborativeWorkspace(workspaceId)
+    account.store.pulse(me.id, workspaceId, String(body.collection ?? ''), String(body.recordId ?? ''))
+    route.send(200, { presence: account.store.presence(me.id, workspaceId) })
+  })
+}

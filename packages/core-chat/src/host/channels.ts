@@ -212,8 +212,8 @@ export class ChannelService {
     return this.attachments.uploadFilePathAsync(channelId, fileId)
   }
 
-  uploadFilePath(channelId: string, fileId: string): string | null {
-    return this.attachments.uploadFilePath(channelId, fileId)
+  async uploadFilePath(channelId: string, fileId: string): Promise<string | null> {
+    return this.attachments.uploadFilePathAsync(channelId, fileId)
   }
 
   async readUploadAsync(channelId: string, fileId: string): Promise<{ name: string; mime: string; data: Uint8Array } | null> {
@@ -222,16 +222,12 @@ export class ChannelService {
     return this.attachments.readUploadRaw(channelId, fileId)
   }
 
-  saveUpload(channelId: string, input: { name: string; mime?: string; data: Uint8Array }): ChannelAttachment {
-    const { accountId } = this.access.currentActorIds()
-    this.access.requireChannelRow(channelId, accountId)
-    return this.attachments.saveUpload(channelId, input)
+  async saveUpload(channelId: string, input: { name: string; mime?: string; data: Uint8Array }): Promise<ChannelAttachment> {
+    return this.saveUploadAsync(channelId, input)
   }
 
-  readUpload(channelId: string, fileId: string): { name: string; mime: string; data: Uint8Array } | null {
-    const { accountId } = this.access.currentActorIds()
-    this.access.requireChannelRow(channelId, accountId)
-    return this.attachments.readUpload(channelId, fileId)
+  async readUpload(channelId: string, fileId: string): Promise<{ name: string; mime: string; data: Uint8Array } | null> {
+    return this.readUploadAsync(channelId, fileId)
   }
 
   // --- Channel Lifecycle & Preferences ---

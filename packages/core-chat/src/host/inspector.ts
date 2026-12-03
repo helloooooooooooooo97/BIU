@@ -96,6 +96,7 @@ export function registerChatInspectorRoutes(
     const id = route.params.id
     const record = await visibleSession(id)
     if (!record) return route.send(404, { error: 'unknown session' })
+    await ctx.chat.activateAccount()
     const resolved = ctx.chat.resolveEffective(id)
     const mode: AgentToolMode = normalizeAgentMode(resolved.effective.agentMode)
     const pinnedExtras = Array.isArray(resolved.effective.extraTools) ? resolved.effective.extraTools : []

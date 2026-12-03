@@ -131,13 +131,13 @@ test('online ChatService isolates API keys per account concurrently and encrypts
     await ctx.plugin(agents)
     const chat = new ChatService(ctx)
 
-    runWithAccount('acct-alice', () => {
-      chat.activateAccount()
-      chat.patch({ endpointId: 'openai', setApiKey: { openai: 'sk-alice-token-1111' } })
+    await runWithAccount('acct-alice', async () => {
+      await chat.activateAccount()
+      await chat.patch({ endpointId: 'openai', setApiKey: { openai: 'sk-alice-token-1111' } })
     })
-    runWithAccount('acct-bob', () => {
-      chat.activateAccount()
-      chat.patch({ endpointId: 'openai', setApiKey: { openai: 'sk-bob-token-2222' } })
+    await runWithAccount('acct-bob', async () => {
+      await chat.activateAccount()
+      await chat.patch({ endpointId: 'openai', setApiKey: { openai: 'sk-bob-token-2222' } })
     })
 
     // Concurrent reads under different account scopes must never cross-contaminate

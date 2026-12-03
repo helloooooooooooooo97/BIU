@@ -1,4 +1,3 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import type { LlmContentPart } from '@biu/host-llm'
@@ -79,11 +78,8 @@ export class ChannelAttachmentStore {
     }
   }
 
-  uploadFilePath(channelId: string, fileId: string): string | null {
-    const safeId = basename(String(fileId ?? '').trim())
-    if (!safeId || safeId.includes('..') || safeId.endsWith('.meta.json')) return null
-    const filePath = join(this.uploadDirForChannel(channelId), safeId)
-    return existsSync(filePath) ? filePath : null
+  async uploadFilePath(channelId: string, fileId: string): Promise<string | null> {
+    return this.uploadFilePathAsync(channelId, fileId)
   }
 
   async readUploadRaw(channelId: string, fileId: string): Promise<StoredUpload | null> {
@@ -113,36 +109,15 @@ export class ChannelAttachmentStore {
     return { name, mime, data }
   }
 
-  saveUpload(channelId: string, input: { name: string; mime?: string; data: Uint8Array }): ChannelAttachment {
-    const { fileId, cleanName, mime, attachment } = this.prepareUpload(channelId, input)
-    if (this.useMemoryFallback()) {
-      this.memUploads.set(`${channelId}\0${fileId}`, { name: cleanName, mime, data: input.data })
-    } else {
-      const dir = this.uploadDirForChannel(channelId)
-      mkdirSync(dir, { recursive: true })
-      writeFileSync(join(dir, fileId), input.data)
-      writeFileSync(join(dir, `${fileId}.meta.json`), JSON.stringify({ name: cleanName, mime }), 'utf8')
-    }
-    return attachment
+  async saveUpload(
+    channelId: string,
+    input: { name: string; mime?: string; data: Uint8Array },
+  ): Promise<ChannelAttachment> {
+    return this.saveUploadAsync(channelId, input)
   }
 
-  readUpload(channelId: string, fileId: string): StoredUpload | null {
-    const safeId = basename(String(fileId ?? '').trim())
-    if (!safeId || safeId.includes('..') || safeId.endsWith('.meta.json')) return null
-    const mem = this.memUploads.get(`${channelId}\0${safeId}`)
-    if (mem) return mem
-    const dir = this.uploadDirForChannel(channelId)
-    const filePath = join(dir, safeId)
-    if (!existsSync(filePath)) return null
-    const metaPath = join(dir, `${safeId}.meta.json`)
-    let name = safeId
-    let mime = guessMime(safeId)
-    if (existsSync(metaPath)) {
-      const meta = safeJsonParse<{ name?: string; mime?: string }>(readFileSync(metaPath, 'utf8'), {})
-      if (meta.name) name = meta.name
-      if (meta.mime) mime = meta.mime
-    }
-    return { name, mime, data: readFileSync(filePath) }
+  async readUpload(channelId: string, fileId: string): Promise<StoredUpload | null> {
+    return this.readUploadRaw(channelId, fileId)
   }
 
   async extractToolChannelImageParts(toolOutput: unknown): Promise<LlmContentPart[]> {

@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { profilePath } from '@biu/host-plugin-loader/data-dir'
 
@@ -80,13 +80,17 @@ function parseWorkspaceProfileRaw(raw: Record<string, unknown>): WorkspaceProfil
   }
 }
 
-export function readWorkspaceProfile(): WorkspaceProfile {
+function readRawWorkspaceProfile(): Record<string, unknown> | null {
   try {
-    const raw = JSON.parse(readFileSync(workspaceProfilePath(), 'utf8')) as Record<string, unknown>
-    return parseWorkspaceProfileRaw(raw)
+    return JSON.parse(readFileSync(workspaceProfilePath(), 'utf8')) as Record<string, unknown>
   } catch {
-    return { ...EMPTY }
+    return null
   }
+}
+
+export function readWorkspaceProfile(): WorkspaceProfile {
+  const raw = readRawWorkspaceProfile()
+  return raw ? parseWorkspaceProfileRaw(raw) : { ...EMPTY }
 }
 
 export async function readWorkspaceProfileAsync(): Promise<WorkspaceProfile> {
@@ -136,6 +140,15 @@ export function profileExists() {
   return existsSync(workspaceProfilePath())
 }
 
+export async function profileExistsAsync(): Promise<boolean> {
+  try {
+    await access(workspaceProfilePath())
+    return true
+  } catch {
+    return false
+  }
+}
+
 function toPublicProfilePayload(current: WorkspaceProfile, pagePrefs: unknown) {
   return {
     name: current.name,
@@ -148,24 +161,17 @@ function toPublicProfilePayload(current: WorkspaceProfile, pagePrefs: unknown) {
 }
 
 export function asPublicProfile(profile?: WorkspaceProfile) {
-  let current: WorkspaceProfile
-  let pagePrefs: unknown
-  if (profile) {
-    current = profile
-    pagePrefs = profile.pagePrefs
-  } else {
-    try {
-      const raw = JSON.parse(readFileSync(workspaceProfilePath(), 'utf8')) as Record<string, unknown>
-      current = parseWorkspaceProfileRaw(raw)
-      pagePrefs =
-        raw.pagePrefs && typeof raw.pagePrefs === 'object' && !Array.isArray(raw.pagePrefs)
-          ? raw.pagePrefs
-          : current.pagePrefs
-    } catch {
-      current = { ...EMPTY }
-      pagePrefs = current.pagePrefs
-    }
+  if (profile) return toPublicProfilePayload(profile, profile.pagePrefs)
+  const raw = readRawWorkspaceProfile()
+  if (!raw) {
+    const current = { ...EMPTY }
+    return toPublicProfilePayload(current, current.pagePrefs)
   }
+  const current = parseWorkspaceProfileRaw(raw)
+  const pagePrefs =
+    raw.pagePrefs && typeof raw.pagePrefs === 'object' && !Array.isArray(raw.pagePrefs)
+      ? raw.pagePrefs
+      : current.pagePrefs
   return toPublicProfilePayload(current, pagePrefs)
 }
 

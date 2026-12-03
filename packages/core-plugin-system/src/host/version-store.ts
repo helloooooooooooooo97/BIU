@@ -152,27 +152,38 @@ export class PluginVersionStore {
     return join(this.pluginRoot(pluginId), 'releases', codeHash)
   }
 
+  private parseIndexRaw(pluginId: string, rawText: string): PluginVersionIndex {
+    const raw = JSON.parse(rawText) as Partial<PluginVersionIndex>
+    const sources = Array.isArray(raw.sources) ? raw.sources : []
+    const releases = Array.isArray(raw.releases) ? raw.releases : []
+    const maxSourceSeq = sources.reduce((m, s) => Math.max(m, Number(s.seq) || 0), 0)
+    const maxReleaseSeq = releases.reduce((m, r) => Math.max(m, Number(r.seq) || 0), 0)
+    return {
+      pluginId,
+      nextSourceSeq: Math.max(Number(raw.nextSourceSeq) || 1, maxSourceSeq + 1),
+      nextReleaseSeq: Math.max(Number(raw.nextReleaseSeq) || 1, maxReleaseSeq + 1),
+      sources,
+      releases,
+      ...(Array.isArray(raw.publicReleases)
+        ? { publicReleases: raw.publicReleases.map(String).filter((h) => isSafeHash(h)) }
+        : {}),
+      ...(raw.takedown && typeof raw.takedown === 'object' ? { takedown: raw.takedown } : {}),
+    }
+  }
+
   readIndex(pluginId: string): PluginVersionIndex {
     if (!isSafePluginId(pluginId)) return emptyIndex(pluginId)
-    const file = this.indexPath(pluginId)
-    if (!existsSync(file)) return emptyIndex(pluginId)
     try {
-      const raw = JSON.parse(readFileSync(file, 'utf8')) as Partial<PluginVersionIndex>
-      const sources = Array.isArray(raw.sources) ? raw.sources : []
-      const releases = Array.isArray(raw.releases) ? raw.releases : []
-      const maxSourceSeq = sources.reduce((m, s) => Math.max(m, Number(s.seq) || 0), 0)
-      const maxReleaseSeq = releases.reduce((m, r) => Math.max(m, Number(r.seq) || 0), 0)
-      return {
-        pluginId,
-        nextSourceSeq: Math.max(Number(raw.nextSourceSeq) || 1, maxSourceSeq + 1),
-        nextReleaseSeq: Math.max(Number(raw.nextReleaseSeq) || 1, maxReleaseSeq + 1),
-        sources,
-        releases,
-        ...(Array.isArray(raw.publicReleases)
-          ? { publicReleases: raw.publicReleases.map(String).filter((h) => isSafeHash(h)) }
-          : {}),
-        ...(raw.takedown && typeof raw.takedown === 'object' ? { takedown: raw.takedown } : {}),
-      }
+      return this.parseIndexRaw(pluginId, readFileSync(this.indexPath(pluginId), 'utf8'))
+    } catch {
+      return emptyIndex(pluginId)
+    }
+  }
+
+  async readIndexAsync(pluginId: string): Promise<PluginVersionIndex> {
+    if (!isSafePluginId(pluginId)) return emptyIndex(pluginId)
+    try {
+      return this.parseIndexRaw(pluginId, await readFile(this.indexPath(pluginId), 'utf8'))
     } catch {
       return emptyIndex(pluginId)
     }
@@ -203,7 +214,7 @@ export class PluginVersionStore {
     if (!isSafePluginId(pluginId) || !(await pathExists(sandboxDir))) return null
     const { sourceHash, files, totalBytes } = await computeSourceTreeHash(sandboxDir)
     if (files.length === 0) return null
-    const index = this.readIndex(pluginId)
+    const index = await this.readIndexAsync(pluginId)
     const dest = this.sourceDir(pluginId, sourceHash)
     const existing = index.sources.find((item) => item.sourceHash === sourceHash)
     const destExists = await pathExists(dest)
@@ -266,7 +277,7 @@ export class PluginVersionStore {
     if (!isSafeHash(codeHash)) throw new Error(`invalid release hash: ${codeHash}`)
     if (!(await pathExists(packedDir))) throw new Error(`packed dir not found: ${packedDir}`)
 
-    const index = this.readIndex(pluginId)
+    const index = await this.readIndexAsync(pluginId)
     const dest = this.releaseDir(pluginId, codeHash)
     const existing = index.releases.find((item) => item.codeHash === codeHash)
     const destHealthy =
@@ -332,42 +343,64 @@ export class PluginVersionStore {
     return { created: true, entry, dir: dest }
   }
 
+  private pickReleaseEntry(index: PluginVersionIndex, versionOrHash?: string): ReleaseSnapshotEntry | undefined {
+    if (index.releases.length === 0) return undefined
+    const raw = String(versionOrHash ?? '').trim()
+    if (!raw || raw === 'latest') return index.releases[index.releases.length - 1]
+    const lower = raw.toLowerCase()
+    return (
+      index.releases.find((r) => r.codeHash === lower) ??
+      index.releases.find((r) => r.label.toLowerCase() === lower) ??
+      index.releases.find((r) => r.codeHash.startsWith(lower))
+    )
+  }
+
   /** 按版本号（如 "v1"）或内容哈希（如 "a1b2c3d4e5f6"）或 "latest" 解析不可变发布版本。 */
   resolveRelease(pluginId: string, versionOrHash?: string): { entry: ReleaseSnapshotEntry; dir: string } | null {
-    const index = this.readIndex(pluginId)
-    if (index.releases.length === 0) return null
-    const raw = String(versionOrHash ?? '').trim()
-    let hit: ReleaseSnapshotEntry | undefined
-    if (!raw || raw === 'latest') {
-      hit = index.releases[index.releases.length - 1]
-    } else {
-      const lower = raw.toLowerCase()
-      hit =
-        index.releases.find((r) => r.codeHash === lower) ??
-        index.releases.find((r) => r.label.toLowerCase() === lower) ??
-        index.releases.find((r) => r.codeHash.startsWith(lower))
-    }
+    const hit = this.pickReleaseEntry(this.readIndex(pluginId), versionOrHash)
     if (!hit) return null
     const dir = this.releaseDir(pluginId, hit.codeHash)
     if (!existsSync(dir)) return null
     return { entry: hit, dir }
   }
 
-  /** 按源码快照标签（"s1"）、源码哈希或发布版本号（"v1"）解析不可变源码快照。 */
-  resolveSource(pluginId: string, ref: string): { entry: SourceSnapshotEntry; dir: string } | null {
-    const index = this.readIndex(pluginId)
+  async resolveReleaseAsync(
+    pluginId: string,
+    versionOrHash?: string,
+  ): Promise<{ entry: ReleaseSnapshotEntry; dir: string } | null> {
+    const hit = this.pickReleaseEntry(await this.readIndexAsync(pluginId), versionOrHash)
+    if (!hit) return null
+    const dir = this.releaseDir(pluginId, hit.codeHash)
+    if (!(await pathExists(dir))) return null
+    return { entry: hit, dir }
+  }
+
+  private pickSourceEntry(
+    index: PluginVersionIndex,
+    ref: string,
+    fallbackReleaseSourceHash?: string,
+  ): SourceSnapshotEntry | undefined {
     const raw = String(ref ?? '').trim()
-    if (!raw) return null
+    if (!raw) return undefined
     const lower = raw.toLowerCase()
-    let hit =
+    const direct =
       index.sources.find((s) => s.sourceHash === lower) ??
       index.sources.find((s) => s.label.toLowerCase() === lower) ??
       index.sources.find((s) => s.sourceHash.startsWith(lower))
+    if (direct) return direct
+    if (fallbackReleaseSourceHash) {
+      return index.sources.find((s) => s.sourceHash === fallbackReleaseSourceHash)
+    }
+    return undefined
+  }
+
+  /** 按源码快照标签（"s1"）、源码哈希或发布版本号（"v1"）解析不可变源码快照。 */
+  resolveSource(pluginId: string, ref: string): { entry: SourceSnapshotEntry; dir: string } | null {
+    const index = this.readIndex(pluginId)
+    let hit = this.pickSourceEntry(index, ref)
     if (!hit) {
-      const rel = this.resolveRelease(pluginId, raw)
-      if (rel?.entry.sourceHash) {
-        hit = index.sources.find((s) => s.sourceHash === rel.entry.sourceHash)
-      }
+      const rel = this.resolveRelease(pluginId, ref)
+      hit = this.pickSourceEntry(index, ref, rel?.entry.sourceHash)
     }
     if (!hit) return null
     const dir = this.sourceDir(pluginId, hit.sourceHash)
@@ -375,9 +408,22 @@ export class PluginVersionStore {
     return { entry: hit, dir }
   }
 
+  async resolveSourceAsync(pluginId: string, ref: string): Promise<{ entry: SourceSnapshotEntry; dir: string } | null> {
+    const index = await this.readIndexAsync(pluginId)
+    let hit = this.pickSourceEntry(index, ref)
+    if (!hit) {
+      const rel = await this.resolveReleaseAsync(pluginId, ref)
+      hit = this.pickSourceEntry(index, ref, rel?.entry.sourceHash)
+    }
+    if (!hit) return null
+    const dir = this.sourceDir(pluginId, hit.sourceHash)
+    if (!(await pathExists(dir))) return null
+    return { entry: hit, dir }
+  }
+
   /** 将沙箱源码还原到指定不可变源码快照（保留沙箱内 node_modules，防止误删依赖）。 */
   async restoreSourceToSandbox(pluginId: string, ref: string, sandboxDir: string): Promise<SourceSnapshotEntry> {
-    const resolved = this.resolveSource(pluginId, ref)
+    const resolved = await this.resolveSourceAsync(pluginId, ref)
     if (!resolved) throw new Error(`未找到源码快照：${ref}`)
     await mkdir(sandboxDir, { recursive: true })
     // 清理沙箱内旧源码（保留 node_modules 与 .git）
@@ -405,7 +451,7 @@ export class PluginVersionStore {
     buffer: Buffer
     sha256: string
   }> {
-    const resolved = this.resolveRelease(pluginId, versionOrHash)
+    const resolved = await this.resolveReleaseAsync(pluginId, versionOrHash)
     if (!resolved) throw new Error(`未找到可下载的插件版本：${versionOrHash || 'latest'}`)
     const files = await collectFiles(resolved.dir, SKIP_DIRS)
     const rootName = `${pluginId}-${resolved.entry.label}-${resolved.entry.codeHash}`
@@ -462,6 +508,11 @@ export class PluginVersionStore {
     return td?.active ? td : null
   }
 
+  async getTakedownAsync(pluginId: string): Promise<TakedownRecord | null> {
+    const td = (await this.readIndexAsync(pluginId)).takedown
+    return td?.active ? td : null
+  }
+
   setTakedown(pluginId: string, active: boolean, opts?: { reason?: string; by?: string; now?: number }): TakedownRecord {
     const index = this.readIndex(pluginId)
     const record: TakedownRecord = {
@@ -472,6 +523,23 @@ export class PluginVersionStore {
     }
     index.takedown = record
     this.writeIndex(index)
+    return record
+  }
+
+  async setTakedownAsync(
+    pluginId: string,
+    active: boolean,
+    opts?: { reason?: string; by?: string; now?: number },
+  ): Promise<TakedownRecord> {
+    const index = await this.readIndexAsync(pluginId)
+    const record: TakedownRecord = {
+      active,
+      reason: String(opts?.reason ?? '').trim(),
+      by: String(opts?.by ?? '').trim(),
+      at: opts?.now ?? Date.now(),
+    }
+    index.takedown = record
+    await this.writeIndexAsync(index)
     return record
   }
 
@@ -490,8 +558,27 @@ export class PluginVersionStore {
     this.writeIndex(index)
   }
 
+  async setPublicReleaseAsync(pluginId: string, codeHash: string, approved: boolean) {
+    const index = await this.readIndexAsync(pluginId)
+    const set = new Set(index.publicReleases ?? [])
+    const clean = codeHash.trim().toLowerCase()
+    if (approved) {
+      if (isSafeHash(clean)) set.add(clean)
+    } else if (clean) {
+      set.delete(clean)
+    } else {
+      set.clear()
+    }
+    index.publicReleases = [...set]
+    await this.writeIndexAsync(index)
+  }
+
   getPublicReleaseHashes(pluginId: string): string[] {
     return this.readIndex(pluginId).publicReleases ?? []
+  }
+
+  async getPublicReleaseHashesAsync(pluginId: string): Promise<string[]> {
+    return (await this.readIndexAsync(pluginId)).publicReleases ?? []
   }
 
   /** 将指定发布版本（可选）标记为 builtin（供超管审批时显式升级为官方内置插件）。 */
@@ -503,23 +590,59 @@ export class PluginVersionStore {
       this.writeIndex(index)
     }
     const manifestFile = join(this.releaseDir(pluginId, codeHash), 'manifest.json')
-    if (existsSync(manifestFile)) {
-      try {
-        const raw = JSON.parse(readFileSync(manifestFile, 'utf8')) as Record<string, unknown>
-        raw.builtin = true
-        writeFileSync(manifestFile, `${JSON.stringify(raw, null, 2)}\n`)
-      } catch {
-        /* ignore */
-      }
+    try {
+      const raw = JSON.parse(readFileSync(manifestFile, 'utf8')) as Record<string, unknown>
+      raw.builtin = true
+      writeFileSync(manifestFile, `${JSON.stringify(raw, null, 2)}\n`)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async markReleaseBuiltinAsync(pluginId: string, codeHash: string) {
+    const index = await this.readIndexAsync(pluginId)
+    const hit = index.releases.find((r) => r.codeHash === codeHash)
+    if (hit) {
+      hit.manifest = { ...hit.manifest, builtin: true }
+      await this.writeIndexAsync(index)
+    }
+    const manifestFile = join(this.releaseDir(pluginId, codeHash), 'manifest.json')
+    try {
+      const raw = JSON.parse(await readFile(manifestFile, 'utf8')) as Record<string, unknown>
+      raw.builtin = true
+      await writeFile(manifestFile, `${JSON.stringify(raw, null, 2)}\n`)
+    } catch {
+      /* ignore */
     }
   }
 
   listPluginIdsWithReleases(): string[] {
-    if (!existsSync(this.versionsDir)) return []
+    let entries: string[]
+    try {
+      entries = readdirSync(this.versionsDir).sort()
+    } catch {
+      return []
+    }
     const out: string[] = []
-    for (const name of readdirSync(this.versionsDir).sort()) {
+    for (const name of entries) {
       if (!isSafePluginId(name)) continue
       const idx = this.readIndex(name)
+      if (idx.releases.length > 0 || idx.takedown?.active) out.push(name)
+    }
+    return out
+  }
+
+  async listPluginIdsWithReleasesAsync(): Promise<string[]> {
+    let entries: string[]
+    try {
+      entries = (await readdir(this.versionsDir)).sort()
+    } catch {
+      return []
+    }
+    const out: string[] = []
+    for (const name of entries) {
+      if (!isSafePluginId(name)) continue
+      const idx = await this.readIndexAsync(name)
       if (idx.releases.length > 0 || idx.takedown?.active) out.push(name)
     }
     return out

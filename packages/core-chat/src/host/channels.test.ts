@@ -980,10 +980,10 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
 
       // 2. 上传图片附件并发送纯附件消息
       const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
-      const att = asUser(bob.id, () => svc.saveUpload(chId, { name: 'error.png', mime: 'image/png', data: pngBytes }))
+      const att = await asUser(bob.id, () => svc.saveUpload(chId, { name: 'error.png', mime: 'image/png', data: pngBytes }))
       assert.equal(att.kind, 'image')
       assert.equal(att.size, pngBytes.byteLength)
-      const loadedAtt = asUser(alice.id, () => svc.readUpload(chId, att.id))
+      const loadedAtt = await asUser(alice.id, () => svc.readUpload(chId, att.id))
       assert.ok(loadedAtt)
       assert.equal(loadedAtt.mime, 'image/png')
 
@@ -2070,7 +2070,7 @@ describe('Slack-style Group Channels: RBAC, Mention Dispatch, Per-Invoker Queue,
       targetChannelId = ch.channel.id
 
       // 1. Bob 上传截图并在群里 @视觉助手 -> 模型直接收到多模态 image_url
-      const att = asUser(bob.id, () => svc.saveUpload(ch.channel.id, { name: 'error.png', mime: 'image/png', data: tinyPng }))
+      const att = await asUser(bob.id, () => svc.saveUpload(ch.channel.id, { name: 'error.png', mime: 'image/png', data: tinyPng }))
       toolFileId = att.id
       const sent1 = asUser(bob.id, () =>
         svc.sendMessage(ch.channel.id, {

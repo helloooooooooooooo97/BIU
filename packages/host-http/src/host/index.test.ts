@@ -402,7 +402,7 @@ test('local HTTP uses the active workspace when the header is missing', async ()
     })
     assert.equal(missing.status, 200)
     assert.equal((await missing.json()).workspaceId, 'ws-local')
-    const src = readFileSync(join(import.meta.dirname, 'index.ts'), 'utf8')
+    const src = readFileSync(join(import.meta.dirname, 'http-router.ts'), 'utf8')
     assert.doesNotMatch(src, /if \(!isOnlineRuntime\(\) \|\| !accountId\) return ''/)
     assert.match(src, /hasAccountSystem &&[\s\S]*!requestedWorkspace/)
   } finally {
@@ -419,7 +419,7 @@ test('host prefers dist after vite build unless BIU_PUBLIC_DIR is set', () => {
 })
 
 test('index html is painted with the profile theme', () => {
-  const src = readFileSync(join(import.meta.dirname, 'index.ts'), 'utf8')
+  const src = readFileSync(join(import.meta.dirname, 'http-static.ts'), 'utf8')
   assert.match(src, /paintDocumentTheme/)
   assert.match(src, /profilePath\(\)/)
   assert.match(http.paintDocumentTheme('<html class="light" data-theme-source="static"><meta name="color-scheme" content="light">', 'dark'), /class="dark" data-theme-source="server"/)

@@ -53,7 +53,7 @@ test('local runtimes stay as addable presets, not default providers', () => {
   assert.equal(findEndpointPreset('vllm')?.group, 'local')
   assert.equal(findEndpointPreset('ollama')?.group, 'local')
   assert.equal(findEndpointPreset('lmstudio')?.group, 'local')
-  const host = readFileSync(resolve(import.meta.dirname, './index.ts'), 'utf8')
+  const host = readFileSync(resolve(import.meta.dirname, './chat-config.ts'), 'utf8')
   assert.match(host, /return Boolean\(\(config\.apiKeys\[endpoint\.id\] \?\? ''\)\.trim\(\)\)/)
   assert.doesNotMatch(host, /return isLocalEndpoint\(endpoint\)/)
   const composer = readFileSync(resolve(import.meta.dirname, '../web/composer.tsx'), 'utf8')
