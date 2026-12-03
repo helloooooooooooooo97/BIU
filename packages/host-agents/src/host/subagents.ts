@@ -46,6 +46,10 @@ export class SubagentsService extends Service {
     super(ctx, 'subagents')
   }
 
+  activeCount(): number {
+    return this.activeGlobal
+  }
+
   async spawn(options: SpawnOptions | string) {
     const opts: SpawnOptions = typeof options === 'string' ? { prompt: options } : options
     if (opts.signal?.aborted) throw new Error('cancelled')

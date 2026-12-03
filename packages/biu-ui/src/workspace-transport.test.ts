@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, describe, it } from 'vitest'
 import { apiFetch, registerApiRequestInterceptor } from './api-client.ts'
@@ -34,6 +34,13 @@ describe('WorkspaceTransport direct cloud routing', () => {
     // Host-shell paths stay relative (local 3151)
     for (const hostPath of [
       '/api/runtime',
+      '/api/ops',
+      '/api/ops/diagnostics',
+      '/api/ops/diagnostics?window=15m',
+      '/api/ops/diagnostics/export',
+      '/api/ops/traces/tr_123',
+      '/api/ops/profile/cpu',
+      '/api/ops/reset',
       '/api/account/me',
       '/api/account/active',
       '/api/account/cloud',
@@ -448,7 +455,8 @@ describe('WorkspaceTransport direct cloud routing', () => {
       resolve(import.meta.dirname, '../../host-http/src/host/index.ts'),
       resolve(import.meta.dirname, '../../host-account/src/host/index.ts'),
       resolve(import.meta.dirname, '../../host-account/src/host/desktop-cloud-link.ts'),
-    ]
+      resolve(import.meta.dirname, '../../host-observability/src/host/http-routes.ts'),
+    ].filter((file) => existsSync(file))
     const discoveredHostRoutes: string[] = []
     for (const file of backendFiles) {
       const src = readFileSync(file, 'utf8')
@@ -515,6 +523,7 @@ describe('WorkspaceTransport direct cloud routing', () => {
       '/api/account/presence',
       '/api/account/mcp/credentials',
       '/api/account/cloud-other',
+      '/api/ops-other',
     ]
     for (const path of dataPlanePaths) {
       assert.equal(isHostControlPath(path), false, `data-plane route ${path} must NOT be classified as host control`)

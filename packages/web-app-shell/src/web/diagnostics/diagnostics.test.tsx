@@ -1,0 +1,634 @@
+import assert from 'node:assert/strict'
+import { Suspense } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { removeStorageKey } from '@biu/biu-ui/client-storage'
+import { ShellSettingsNav, ShellSettingsOtherPane } from '../shell-settings-panes.tsx'
+import { ShellSettingsDiagnostics } from './index.tsx'
+import { formatBytes, formatMs, formatUptime, type DiagnosticsSnapshot } from './types.ts'
+
+function makeSnapshot(overrides: Partial<DiagnosticsSnapshot> = {}): DiagnosticsSnapshot {
+  const now = 1_760_000_000_000
+  return {
+    ts: now,
+    window: '15m',
+    health: 'degraded',
+    healthReasons: ['Event Loop P95 > 40ms', '发现 N+1 SQL 慢请求'],
+    runtime: {
+      profile: 'cloud-api',
+      nodeVersion: 'v22.17.1',
+      pid: 4242,
+      uptimeSec: 7540,
+      uvThreadpoolSize: 16,
+      eventLoop: { p50Ms: 4.2, p95Ms: 48.6, p99Ms: 92.1, maxMs: 164.5 },
+      libuvQueueMs: { latest: 3.1, p95: 9.4, max: 22.8 },
+      memory: {
+        rssBytes: 512 * 1024 * 1024,
+        heapUsedBytes: 240 * 1024 * 1024,
+        heapTotalBytes: 320 * 1024 * 1024,
+        externalBytes: 18 * 1024 * 1024,
+        arrayBuffersBytes: 6 * 1024 * 1024,
+      },
+      gc: {
+        count: 34,
+        totalPauseMs: 142.4,
+        maxPauseMs: 28.5,
+        byKind: { minor: { count: 29, totalMs: 60.2 }, major: { count: 5, totalMs: 82.2 } },
+      },
+      cpu: { userMs: 18_420, systemMs: 3_110 },
+      dbFiles: {
+        biuBytes: 120 * 1024 * 1024,
+        biuWalBytes: 14 * 1024 * 1024,
+        eventsBytes: 64 * 1024 * 1024,
+        eventsWalBytes: 4 * 1024 * 1024,
+        poolConnections: 6,
+        poolRefs: 18,
+      },
+    },
+    timeseries: [
+      {
+        ts: now - 60_000,
+        elP95Ms: 18.2,
+        elMaxMs: 42.0,
+        libuvMs: 2.1,
+        heapUsedMb: 210,
+        rssMb: 480,
+        httpRps: 54.2,
+        httpP95Ms: 62.5,
+        wsConnections: 140,
+        sqlQps: 310,
+        activeAgents: 12,
+      },
+      {
+        ts: now - 30_000,
+        elP95Ms: 32.5,
+        elMaxMs: 98.4,
+        libuvMs: 5.4,
+        heapUsedMb: 225,
+        rssMb: 496,
+        httpRps: 78.6,
+        httpP95Ms: 112.0,
+        wsConnections: 165,
+        sqlQps: 420,
+        activeAgents: 16,
+      },
+      {
+        ts: now,
+        elP95Ms: 48.6,
+        elMaxMs: 164.5,
+        libuvMs: 3.1,
+        heapUsedMb: 240,
+        rssMb: 512,
+        httpRps: 92.4,
+        httpP95Ms: 148.2,
+        wsConnections: 188,
+        sqlQps: 505,
+        activeAgents: 19,
+      },
+    ],
+    http: {
+      totalRequests: 14_230,
+      inFlight: 7,
+      error4xx: 31,
+      error5xx: 2,
+      p50Ms: 14.5,
+      p95Ms: 148.2,
+      p99Ms: 310.4,
+      routes: [
+        {
+          method: 'GET',
+          pattern: '/api/db/list',
+          count: 4200,
+          errors: 1,
+          p50Ms: 12.1,
+          p95Ms: 138.4,
+          p99Ms: 280.2,
+          maxMs: 612.0,
+        },
+        {
+          method: 'POST',
+          pattern: '/api/agents/:id/send',
+          count: 980,
+          errors: 2,
+          p50Ms: 24.0,
+          p95Ms: 220.5,
+          p99Ms: 410.0,
+          maxMs: 890.0,
+        },
+      ],
+    },
+    ws: {
+      connections: 188,
+      broadcastFrames: 82_400,
+      droppedFrames: 4,
+      kickedSlowClients: 1,
+      maxBufferedBytes: 512 * 1024,
+      lastSweepMs: 2.4,
+    },
+    sqlite: {
+      totalQueries: 195_000,
+      slowQueryCount: 41,
+      busyCount: 3,
+      txCount: 8420,
+      txMaxMs: 122.4,
+      txP95Ms: 26.8,
+      activeSql: 'SELECT * FROM records WHERE workspace_id = ? ORDER BY updated_at DESC',
+      topSlowSql: [
+        {
+          fingerprint: 'SELECT * FROM records WHERE workspace_id = ? AND collection = ?',
+          count: 120,
+          totalMs: 4800,
+          avgMs: 40,
+          p95Ms: 95,
+          maxMs: 210,
+          busyCount: 2,
+          lastRoute: 'GET /api/db/list',
+          lastSeenAt: now - 1000,
+        },
+        {
+          fingerprint: 'UPDATE sessions SET meta = ? WHERE id = ?',
+          count: 350,
+          totalMs: 2600,
+          avgMs: 7.4,
+          p95Ms: 32,
+          maxMs: 480,
+          busyCount: 1,
+          lastRoute: 'POST /api/agents/:id/send',
+          lastSeenAt: now - 2000,
+        },
+      ],
+    },
+    agentAndRuntime: {
+      activeAgents: 19,
+      activeSubagents: 6,
+      queuedInbox: 3,
+      sessionCacheEntries: 42,
+      sessionCacheBytes: 28 * 1024 * 1024,
+      llm: { requests: 610, errors: 4, timeouts: 1, ttftP50Ms: 620, ttftP95Ms: 1840 },
+      subprocess: { active: 4, limit: 16, queued: 1, queueWaitP95Ms: 42.3 },
+      jobs: { active: 3, retained: 48 },
+      webCurl: { active: 2, queued: 0, timeouts: 1 },
+      mcp: { connections: 5, calls: 215, errors: 2 },
+    },
+    slowTraces: [
+      {
+        traceId: 'tr_slow_001',
+        ts: now - 5000,
+        method: 'GET',
+        pattern: '/api/db/list',
+        status: 200,
+        workspaceId: 'ws_alpha',
+        totalMs: 462.5,
+        authMs: 18.2,
+        sqlMs: 340.0,
+        sqlCount: 44,
+        compressMs: 24.3,
+        nPlusOne: true,
+        topSql: [
+          { fingerprint: 'SELECT * FROM records WHERE workspace_id = ?', durationMs: 182.4 },
+          { fingerprint: 'SELECT * FROM attachments WHERE page_id = ?', durationMs: 98.1 },
+        ],
+      },
+    ],
+    stallSnapshots: [
+      {
+        ts: now - 12_000,
+        lagMs: 285.4,
+        activeSql: 'BEGIN IMMEDIATE; UPDATE attachments SET status = ? WHERE id IN (?)',
+        inFlightCount: 14,
+        inFlightRoutes: ['POST /api/pages/:id', 'GET /api/db/list'],
+        heapUsedMb: 238.5,
+        activeAgents: 18,
+        subprocessActive: 4,
+      },
+    ],
+    hotWorkspaces: [
+      {
+        workspaceId: 'ws_alpha',
+        httpRequests: 6120,
+        sqlCount: 84_200,
+        sqlTotalMs: 12_450,
+        wsBroadcasts: 31_000,
+        activeAgents: 9,
+      },
+      {
+        workspaceId: 'ws_beta',
+        httpRequests: 2410,
+        sqlCount: 22_000,
+        sqlTotalMs: 3_120,
+        wsBroadcasts: 9_400,
+        activeAgents: 4,
+      },
+    ],
+    caches: [
+      { name: 'sql.fingerprint', size: 1840, maxSize: 2048, utilization: 0.898 },
+      { name: 'auth.tokenCache', size: 320, maxSize: 1024, utilization: 0.3125 },
+    ],
+    profiler: {
+      cpuProfiling: false,
+      heapSpaces: [
+        {
+          name: 'old_space',
+          usedBytes: 180 * 1024 * 1024,
+          sizeBytes: 240 * 1024 * 1024,
+          availableBytes: 60 * 1024 * 1024,
+        },
+        {
+          name: 'new_space',
+          usedBytes: 12 * 1024 * 1024,
+          sizeBytes: 32 * 1024 * 1024,
+          availableBytes: 20 * 1024 * 1024,
+        },
+      ],
+    },
+    ...overrides,
+  }
+}
+
+afterEach(() => {
+  cleanup()
+  removeStorageKey('biu.diagnostics.window')
+  removeStorageKey('biu.diagnostics.refreshMs')
+  vi.restoreAllMocks()
+})
+
+describe('diagnostics formatting helpers', () => {
+  it('formats durations, byte sizes, and uptime cleanly', () => {
+    assert.equal(formatMs(4.25), '4.25ms')
+    assert.equal(formatMs(48.6), '48.6ms')
+    assert.equal(formatMs(1840), '1.84s')
+    assert.equal(formatBytes(512), '512 B')
+    assert.equal(formatBytes(2048), '2.0 KB')
+    assert.equal(formatBytes(240 * 1024 * 1024), '240.0 MB')
+    assert.equal(formatUptime(7540), '2h 5m')
+    assert.equal(formatUptime(90061), '1d 1h 1m')
+  })
+})
+
+describe('ShellSettingsDiagnostics', () => {
+  it('renders KPIs, health reasons, runtime badges, charts, and switches across all 5 sub-tabs', async () => {
+    const calls: string[] = []
+    const origFetch = globalThis.fetch
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      calls.push(url)
+      if (url.startsWith('/api/ops/diagnostics?window=')) {
+        const win = url.includes('window=60m') ? '60m' : url.includes('window=5m') ? '5m' : '15m'
+        return new Response(JSON.stringify(makeSnapshot({ window: win })), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    }) as unknown as typeof fetch
+
+    try {
+      const view = render(<ShellSettingsDiagnostics />)
+      await waitFor(() => {
+        assert.ok(view.queryByTestId('diag-health-badge'))
+      })
+
+      // Health badge + reasons + runtime badges + charts
+      assert.equal(view.getByTestId('diag-health-badge').textContent, '轻度延迟')
+      assert.match(view.getByTestId('diag-health-reasons').textContent ?? '', /Event Loop P95 > 40ms/)
+      const badgesText = view.getByTestId('diag-runtime-badges').textContent ?? ''
+      assert.match(badgesText, /cloud-api/)
+      assert.match(badgesText, /v22\.17\.1/)
+      assert.match(badgesText, /4242/)
+      assert.match(badgesText, /16/)
+      assert.ok(view.getByTestId('diag-chart-eventloop').querySelector('svg'))
+      assert.ok(view.getByTestId('diag-chart-memory').querySelector('svg'))
+      assert.match(view.getByTestId('diag-kpi-http').textContent ?? '', /92\.4 req\/s/)
+      assert.match(view.getByTestId('diag-kpi-ws').textContent ?? '', /188 连接/)
+      assert.match(view.getByTestId('diag-kpi-sqlite').textContent ?? '', /BUSY 3/)
+
+      // Switch time window to 60m -> triggers new diagnostics fetch
+      fireEvent.click(view.getByTestId('diag-window-60m'))
+      await waitFor(() => {
+        assert.ok(calls.some((u) => u.includes('/api/ops/diagnostics?window=60m')))
+      })
+
+      // Tab 2: 慢 SQL (filter & sort)
+      fireEvent.click(view.getByTestId('diag-tab-btn-slow-sql'))
+      assert.ok(view.getByTestId('diag-tab-slow-sql'))
+      assert.ok(view.getByTestId('diag-active-sql'))
+      const initialRows = Array.from(view.getByTestId('diag-slow-sql-table').querySelectorAll('tbody tr'))
+      assert.equal(initialRows.length, 2)
+      assert.match(initialRows[0]?.textContent ?? '', /SELECT \* FROM records/)
+
+      // Sort by maxMs -> UPDATE sessions (480ms) comes first
+      fireEvent.click(view.getByTestId('diag-sql-sort-maxMs'))
+      const maxSortedRows = Array.from(view.getByTestId('diag-slow-sql-table').querySelectorAll('tbody tr'))
+      assert.match(maxSortedRows[0]?.textContent ?? '', /UPDATE sessions/)
+
+      // Filter by route/sql
+      fireEvent.change(view.getByTestId('diag-sql-filter'), { target: { value: 'records' } })
+      const filteredRows = Array.from(view.getByTestId('diag-slow-sql-table').querySelectorAll('tbody tr'))
+      assert.equal(filteredRows.length, 1)
+
+      // Manual refresh button & auto-refresh selector
+      const callsBeforeRefresh = calls.filter((u) => u.startsWith('/api/ops/diagnostics?window=')).length
+      fireEvent.click(view.getByTestId('diag-refresh-2000'))
+      fireEvent.click(view.getByTestId('diag-refresh-0'))
+      fireEvent.click(view.getByTestId('diag-manual-refresh-btn'))
+      await waitFor(() => {
+        assert.ok(calls.filter((u) => u.startsWith('/api/ops/diagnostics?window=')).length > callsBeforeRefresh)
+      })
+
+      // Tab 3: 慢请求 & N+1 (expandable waterfall)
+      fireEvent.click(view.getByTestId('diag-tab-btn-slow-traces'))
+      assert.ok(view.getByTestId('diag-tab-slow-traces'))
+      assert.ok(view.getByTestId('diag-n-plus-one-badge'))
+      const traceHead = view.getByTestId('diag-trace-tr_slow_001').querySelector('button')
+      assert.ok(traceHead)
+      fireEvent.click(traceHead)
+      assert.ok(view.getByTestId('diag-trace-detail-tr_slow_001'))
+      assert.match(view.getByTestId('diag-trace-detail-tr_slow_001').textContent ?? '', /SELECT \* FROM attachments/)
+
+      // Tab 4: 卡顿 & 租户
+      fireEvent.click(view.getByTestId('diag-tab-btn-stalls-tenants'))
+      assert.ok(view.getByTestId('diag-tab-stalls-tenants'))
+      assert.match(view.getByTestId('diag-stall-timeline').textContent ?? '', /285ms/)
+      assert.match(view.getByTestId('diag-hot-workspaces-table').textContent ?? '', /ws_alpha/)
+
+      // Tab 5: 缓存 & 堆空间
+      fireEvent.click(view.getByTestId('diag-tab-btn-caches-heap'))
+      assert.ok(view.getByTestId('diag-tab-caches-heap'))
+      assert.match(view.getByTestId('diag-caches-grid').textContent ?? '', /sql\.fingerprint/)
+      assert.match(view.getByTestId('diag-heap-spaces-table').textContent ?? '', /old_space/)
+      assert.match(view.getByTestId('diag-db-files-grid').textContent ?? '', /120\.0 MB/)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('supports X-Trace-Id lookup (200 found and 404 not found)', async () => {
+    const origFetch = globalThis.fetch
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('/api/ops/diagnostics')) {
+        return new Response(JSON.stringify(makeSnapshot()), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.endsWith('/api/ops/traces/tr_found_99')) {
+        return new Response(
+          JSON.stringify({
+            trace: {
+              traceId: 'tr_found_99',
+              ts: 1_760_000_000_000,
+              method: 'POST',
+              pattern: '/api/pages/:id',
+              status: 500,
+              workspaceId: 'ws_prod',
+              totalMs: 810.0,
+              authMs: 12.0,
+              sqlMs: 620.0,
+              sqlCount: 52,
+              compressMs: 18.0,
+              nPlusOne: true,
+              topSql: [{ fingerprint: 'UPDATE pages SET body = ? WHERE id = ?', durationMs: 410.0 }],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.endsWith('/api/ops/traces/tr_missing')) {
+        return new Response(JSON.stringify({ error: 'Trace 不存在' }), {
+          status: 404,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({}), { status: 404 })
+    }) as unknown as typeof fetch
+
+    try {
+      const view = render(<ShellSettingsDiagnostics />)
+      await waitFor(() => assert.ok(view.queryByTestId('diag-tab-btn-slow-traces')))
+      fireEvent.click(view.getByTestId('diag-tab-btn-slow-traces'))
+
+      fireEvent.change(view.getByTestId('diag-trace-search-input'), { target: { value: 'tr_found_99' } })
+      fireEvent.click(view.getByTestId('diag-trace-search-submit'))
+
+      await waitFor(() => {
+        assert.ok(view.queryByTestId('diag-trace-lookup-result'))
+      })
+      assert.match(view.getByTestId('diag-trace-lookup-result').textContent ?? '', /\/api\/pages\/:id/)
+      assert.match(view.getByTestId('diag-trace-lookup-result').textContent ?? '', /UPDATE pages SET body/)
+
+      fireEvent.change(view.getByTestId('diag-trace-search-input'), { target: { value: 'tr_missing' } })
+      fireEvent.click(view.getByTestId('diag-trace-search-submit'))
+
+      await waitFor(() => {
+        assert.ok(view.queryByTestId('diag-trace-lookup-error'))
+      })
+      assert.match(view.getByTestId('diag-trace-lookup-error').textContent ?? '', /Trace 不存在/)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('handles export download, CPU profile (200 & 409 conflict), and reset + refresh actions', async () => {
+    const calls: Array<{ url: string; method: string; body?: string }> = []
+    let cpuAttempts = 0
+    const origFetch = globalThis.fetch
+    const origCreateObjectUrl = URL.createObjectURL
+    const origRevokeObjectUrl = URL.revokeObjectURL
+    const createdUrls: string[] = []
+    URL.createObjectURL = vi.fn(() => {
+      const u = `blob:mock-${createdUrls.length}`
+      createdUrls.push(u)
+      return u
+    })
+    URL.revokeObjectURL = vi.fn()
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      calls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined })
+      if (url.startsWith('/api/ops/diagnostics/export')) {
+        return new Response(JSON.stringify({ exportedAt: '2026-12-03T00:00:00Z' }), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'content-disposition': 'attachment; filename="biu-diagnostics-123.json"',
+          },
+        })
+      }
+      if (url.startsWith('/api/ops/diagnostics')) {
+        return new Response(JSON.stringify(makeSnapshot()), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url === '/api/ops/profile/cpu') {
+        cpuAttempts += 1
+        if (cpuAttempts === 1) {
+          return new Response(JSON.stringify({ error: '已有 CPU Profile 正在抓取中' }), {
+            status: 409,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response(JSON.stringify({ nodes: [] }), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'content-disposition': 'attachment; filename="biu-cpu-10s.cpuprofile"',
+          },
+        })
+      }
+      if (url === '/api/ops/reset') {
+        return new Response(JSON.stringify({ ok: true, resetAt: Date.now() }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    }) as unknown as typeof fetch
+
+    try {
+      const view = render(<ShellSettingsDiagnostics />)
+      await waitFor(() => assert.ok(view.queryByTestId('diag-export-btn')))
+
+      // 1. Export bundle
+      fireEvent.click(view.getByTestId('diag-export-btn'))
+      await waitFor(() => {
+        assert.match(view.getByTestId('diag-notice-banner').textContent ?? '', /biu-diagnostics-123\.json/)
+      })
+      assert.equal(clickSpy.mock.calls.length, 1)
+
+      // 2. CPU Profile 409 conflict handled gracefully
+      fireEvent.click(view.getByTestId('diag-cpu-profile-btn'))
+      await waitFor(() => {
+        assert.match(view.getByTestId('diag-error-banner').textContent ?? '', /正在抓取中/)
+      })
+
+      // 3. CPU Profile 200 downloads .cpuprofile
+      fireEvent.click(view.getByTestId('diag-cpu-profile-btn'))
+      await waitFor(() => {
+        assert.match(view.getByTestId('diag-notice-banner').textContent ?? '', /biu-cpu-10s\.cpuprofile/)
+      })
+      const cpuCall = calls.find((c) => c.url === '/api/ops/profile/cpu' && c.method === 'POST')
+      assert.deepEqual(JSON.parse(cpuCall?.body ?? '{}'), { durationSec: 10 })
+      assert.equal(clickSpy.mock.calls.length, 2)
+
+      // 4. Reset metrics calls POST /api/ops/reset and triggers refresh
+      const diagBeforeReset = calls.filter((c) => c.url.startsWith('/api/ops/diagnostics?window=')).length
+      fireEvent.click(view.getByTestId('diag-reset-btn'))
+      await waitFor(() => {
+        assert.ok(calls.some((c) => c.url === '/api/ops/reset' && c.method === 'POST'))
+        assert.ok(calls.filter((c) => c.url.startsWith('/api/ops/diagnostics?window=')).length > diagBeforeReset)
+      })
+    } finally {
+      globalThis.fetch = origFetch
+      URL.createObjectURL = origCreateObjectUrl
+      URL.revokeObjectURL = origRevokeObjectUrl
+    }
+  })
+
+  it('shows clear 403 forbidden state and disables operational buttons', async () => {
+    const origFetch = globalThis.fetch
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(JSON.stringify({ error: '仅 SuperAdmin 可访问' }), {
+        status: 403,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as unknown as typeof fetch
+
+    try {
+      const view = render(<ShellSettingsDiagnostics />)
+      await waitFor(() => {
+        assert.ok(view.queryByTestId('diag-forbidden-banner'))
+      })
+      assert.match(view.getByTestId('diag-forbidden-banner').textContent ?? '', /仅 SuperAdmin 可访问/)
+      expect((view.getByTestId('diag-export-btn') as HTMLButtonElement).disabled).toBe(true)
+      expect((view.getByTestId('diag-cpu-profile-btn') as HTMLButtonElement).disabled).toBe(true)
+      expect((view.getByTestId('diag-reset-btn') as HTMLButtonElement).disabled).toBe(true)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('shows generic error banner when snapshot request fails with 500', async () => {
+    const origFetch = globalThis.fetch
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(JSON.stringify({ error: '后端采集服务未就绪' }), {
+        status: 500,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as unknown as typeof fetch
+
+    try {
+      const view = render(<ShellSettingsDiagnostics />)
+      await waitFor(() => {
+        assert.ok(view.queryByTestId('diag-error-banner'))
+      })
+      assert.match(view.getByTestId('diag-error-banner').textContent ?? '', /后端采集服务未就绪/)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+})
+
+describe('ShellSettingsNav and ShellSettingsOtherPane diagnostics wiring', () => {
+  it('shows 系统诊断 under 平台管理 only for SuperAdmin and mounts diagnostics pane', async () => {
+    const origFetch = globalThis.fetch
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(JSON.stringify(makeSnapshot({ health: 'healthy', healthReasons: [] })), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as unknown as typeof fetch
+
+    try {
+      const nonAdminNav = render(
+        <ShellSettingsNav
+          settingsTab="account"
+          onSelectTab={() => {}}
+          workspaceLocation="cloud"
+          isSuperAdmin={false}
+        />,
+      )
+      assert.equal(nonAdminNav.queryByText('系统诊断'), null)
+      cleanup()
+
+      const selected: string[] = []
+      const adminNav = render(
+        <ShellSettingsNav
+          settingsTab="account"
+          onSelectTab={(tab) => selected.push(tab)}
+          workspaceLocation="cloud"
+          isSuperAdmin={true}
+        />,
+      )
+      const diagBtn = adminNav.getByText('系统诊断')
+      fireEvent.click(diagBtn)
+      assert.deepEqual(selected, ['diagnostics'])
+      cleanup()
+
+      // Non-admin cannot render diagnostics pane even if settingsTab === 'diagnostics'
+      const blockedPane = render(
+        <Suspense fallback={<div>loading</div>}>
+          <ShellSettingsOtherPane settingsTab="diagnostics" workspaceLocation="cloud" isSuperAdmin={false} />
+        </Suspense>,
+      )
+      assert.equal(blockedPane.container.querySelector('[data-settings-diagnostics]'), null)
+      cleanup()
+
+      // SuperAdmin renders diagnostics pane
+      const adminPane = render(
+        <Suspense fallback={<div>loading</div>}>
+          <ShellSettingsOtherPane settingsTab="diagnostics" workspaceLocation="cloud" isSuperAdmin={true} />
+        </Suspense>,
+      )
+      await waitFor(() => {
+        assert.ok(adminPane.container.querySelector('[data-settings-diagnostics]'))
+        assert.equal(adminPane.getByTestId('diag-health-badge').textContent, '健康')
+      })
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+})

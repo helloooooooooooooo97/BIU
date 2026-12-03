@@ -1,0 +1,243 @@
+export type DiagnosticsWindow = '5m' | '15m' | '60m'
+export type DiagnosticsRefreshInterval = 0 | 2000 | 5000
+export type DiagnosticsTab = 'overview' | 'slow-sql' | 'slow-traces' | 'stalls-tenants' | 'caches-heap'
+export type DiagnosticsHealth = 'healthy' | 'degraded' | 'critical'
+
+export interface DiagnosticsTimeseriesPoint {
+  ts: number
+  elP95Ms: number
+  elMaxMs: number
+  libuvMs: number
+  heapUsedMb: number
+  rssMb: number
+  httpRps: number
+  httpP95Ms: number
+  wsConnections: number
+  sqlQps: number
+  activeAgents: number
+}
+
+export interface DiagnosticsHttpRoute {
+  method: string
+  pattern: string
+  count: number
+  errors: number
+  p50Ms: number
+  p95Ms: number
+  p99Ms: number
+  maxMs: number
+}
+
+export interface DiagnosticsSlowSqlItem {
+  fingerprint: string
+  count: number
+  totalMs: number
+  avgMs: number
+  p95Ms: number
+  maxMs: number
+  busyCount: number
+  lastRoute: string
+  lastSeenAt: number
+}
+
+export interface DiagnosticsTraceItem {
+  traceId: string
+  ts: number
+  method: string
+  pattern: string
+  status: number
+  workspaceId: string
+  totalMs: number
+  authMs: number
+  sqlMs: number
+  sqlCount: number
+  compressMs: number
+  nPlusOne: boolean
+  topSql: Array<{ fingerprint: string; durationMs: number }>
+}
+
+export interface DiagnosticsStallSnapshot {
+  ts: number
+  lagMs: number
+  activeSql: string | null
+  inFlightCount: number
+  inFlightRoutes: string[]
+  heapUsedMb: number
+  activeAgents: number
+  subprocessActive: number
+}
+
+export interface DiagnosticsHotWorkspace {
+  workspaceId: string
+  httpRequests: number
+  sqlCount: number
+  sqlTotalMs: number
+  wsBroadcasts: number
+  activeAgents: number
+}
+
+export interface DiagnosticsCacheEntry {
+  name: string
+  size: number
+  maxSize: number
+  utilization: number
+}
+
+export interface DiagnosticsHeapSpace {
+  name: string
+  usedBytes: number
+  sizeBytes: number
+  availableBytes: number
+}
+
+export interface DiagnosticsSnapshot {
+  ts: number
+  window: DiagnosticsWindow
+  health: DiagnosticsHealth
+  healthReasons: string[]
+  runtime: {
+    profile: string
+    nodeVersion: string
+    pid: number
+    uptimeSec: number
+    uvThreadpoolSize: number
+    eventLoop: { p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number }
+    libuvQueueMs: { latest: number; p95: number; max: number }
+    memory: {
+      rssBytes: number
+      heapUsedBytes: number
+      heapTotalBytes: number
+      externalBytes: number
+      arrayBuffersBytes: number
+    }
+    gc: {
+      count: number
+      totalPauseMs: number
+      maxPauseMs: number
+      byKind: Record<string, { count: number; totalMs: number }>
+    }
+    cpu: { userMs: number; systemMs: number }
+    dbFiles: {
+      biuBytes: number
+      biuWalBytes: number
+      eventsBytes: number
+      eventsWalBytes: number
+      poolConnections: number
+      poolRefs: number
+    }
+  }
+  timeseries: DiagnosticsTimeseriesPoint[]
+  http: {
+    totalRequests: number
+    inFlight: number
+    error4xx: number
+    error5xx: number
+    p50Ms: number
+    p95Ms: number
+    p99Ms: number
+    routes: DiagnosticsHttpRoute[]
+  }
+  ws: {
+    connections: number
+    broadcastFrames: number
+    droppedFrames: number
+    kickedSlowClients: number
+    maxBufferedBytes: number
+    lastSweepMs: number
+  }
+  sqlite: {
+    totalQueries: number
+    slowQueryCount: number
+    busyCount: number
+    txCount: number
+    txMaxMs: number
+    txP95Ms: number
+    activeSql: string | null
+    topSlowSql: DiagnosticsSlowSqlItem[]
+  }
+  agentAndRuntime: {
+    activeAgents: number
+    activeSubagents: number
+    queuedInbox: number
+    sessionCacheEntries: number
+    sessionCacheBytes: number
+    llm: { requests: number; errors: number; timeouts: number; ttftP50Ms: number; ttftP95Ms: number }
+    subprocess: { active: number; limit: number; queued: number; queueWaitP95Ms: number }
+    jobs: { active: number; retained: number }
+    webCurl: { active: number; queued: number; timeouts: number }
+    mcp: { connections: number; calls: number; errors: number }
+  }
+  slowTraces: DiagnosticsTraceItem[]
+  stallSnapshots: DiagnosticsStallSnapshot[]
+  hotWorkspaces: DiagnosticsHotWorkspace[]
+  caches: DiagnosticsCacheEntry[]
+  profiler: {
+    cpuProfiling: boolean
+    heapSpaces: DiagnosticsHeapSpace[]
+  }
+}
+
+export const HEALTH_LABELS: Record<DiagnosticsHealth, { label: string; tone: 'ok' | 'warn' | 'danger' }> = {
+  healthy: { label: '健康', tone: 'ok' },
+  degraded: { label: '轻度延迟', tone: 'warn' },
+  critical: { label: '阻塞告警', tone: 'danger' },
+}
+
+export function formatMs(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms)) return '—'
+  if (ms >= 10_000) return `${(ms / 1000).toFixed(1)}s`
+  if (ms >= 1000) return `${(ms / 1000).toFixed(2)}s`
+  if (ms >= 100) return `${Math.round(ms)}ms`
+  if (ms >= 10) return `${ms.toFixed(1)}ms`
+  return `${ms.toFixed(2)}ms`
+}
+
+export function formatBytes(bytes: number | null | undefined): string {
+  if (bytes == null || !Number.isFinite(bytes)) return '—'
+  const abs = Math.abs(bytes)
+  if (abs >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+  if (abs >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  if (abs >= 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${Math.round(bytes)} B`
+}
+
+export function formatCount(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return '—'
+  if (Math.abs(value) >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`
+  if (Math.abs(value) >= 10_000) return `${(value / 1000).toFixed(1)}k`
+  return Math.round(value).toLocaleString('en-US')
+}
+
+export function formatRate(value: number | null | undefined, unit = '/s'): string {
+  if (value == null || !Number.isFinite(value)) return '—'
+  if (value >= 100) return `${Math.round(value)}${unit}`
+  if (value >= 10) return `${value.toFixed(1)}${unit}`
+  return `${value.toFixed(2)}${unit}`
+}
+
+export function formatUptime(sec: number | null | undefined): string {
+  if (sec == null || !Number.isFinite(sec) || sec < 0) return '—'
+  const total = Math.floor(sec)
+  const days = Math.floor(total / 86400)
+  const hours = Math.floor((total % 86400) / 3600)
+  const mins = Math.floor((total % 3600) / 60)
+  const secs = total % 60
+  if (days > 0) return `${days}d ${hours}h ${mins}m`
+  if (hours > 0) return `${hours}h ${mins}m`
+  if (mins > 0) return `${mins}m ${secs}s`
+  return `${secs}s`
+}
+
+export function formatClock(ts: number | null | undefined): string {
+  if (!ts || !Number.isFinite(ts) || ts <= 0) return '—'
+  const d = new Date(ts)
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  const ss = String(d.getSeconds()).padStart(2, '0')
+  return `${hh}:${mm}:${ss}`
+}
+
+export function formatPercent(ratio: number | null | undefined): string {
+  if (ratio == null || !Number.isFinite(ratio)) return '—'
+  return `${Math.round(Math.max(0, ratio) * 100)}%`
+}

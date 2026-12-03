@@ -92,6 +92,7 @@ export class WebConcurrencyLimiter {
       if (timeoutMs > 0) {
         entry.timer = setTimeout(() => {
           removeEntry()
+          notifyWebTimeout()
           reject(new WebError('WEB_PROVIDER_ERROR', `timed out waiting for web request slot (${timeoutMs}ms)`))
         }, timeoutMs)
         entry.timer.unref?.()
@@ -120,6 +121,42 @@ export class WebConcurrencyLimiter {
 }
 
 const webHttpLimiter = new WebConcurrencyLimiter()
+const webTimeoutListeners = new Set<() => void>()
+
+function notifyWebTimeout() {
+  for (const listener of webTimeoutListeners) {
+    try {
+      listener()
+    } catch {
+      /* ignore observer error */
+    }
+  }
+}
+
+export function onWebTimeout(listener: () => void): () => void {
+  webTimeoutListeners.add(listener)
+  return () => {
+    webTimeoutListeners.delete(listener)
+  }
+}
+
+export function getWebHttpGaugeStats(): { active: number; queued: number } {
+  return {
+    active: webHttpLimiter.activeCount,
+    queued: webHttpLimiter.pendingCount,
+  }
+}
+
+function isWebTimeoutError(error: unknown, callerSignal?: AbortSignal): boolean {
+  if (callerSignal?.aborted) return false
+  if (!error || typeof error !== 'object') return false
+  const rec = error as { name?: unknown; message?: unknown; cause?: unknown }
+  if (rec.name === 'TimeoutError') return true
+  const msg = String(rec.message ?? '')
+  if (/timed?\s*out|timeout/i.test(msg)) return true
+  if (rec.cause && rec.cause !== error) return isWebTimeoutError(rec.cause, callerSignal)
+  return false
+}
 
 async function withWebSlot<T>(signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
   const release = await webHttpLimiter.acquire(maxWebConcurrency(), signal)
@@ -313,8 +350,12 @@ function runCurlUnbounded(argv: string[], signal?: AbortSignal, options: RunCurl
         return
       }
       if (code !== 0) {
+        const stderrText = Buffer.concat(err).toString('utf8').slice(0, 200)
+        if (code === 28 || /timed?\s*out/i.test(stderrText)) {
+          notifyWebTimeout()
+        }
         settle(() =>
-          reject(new Error(`curl exited ${code}: ${Buffer.concat(err).toString('utf8').slice(0, 200)}`)),
+          reject(new Error(`curl exited ${code}: ${stderrText}`)),
         )
         return
       }
@@ -336,19 +377,24 @@ export type LoadTextOptions = {
 async function fetchText(url: string, init: LoadTextOptions) {
   const maxBytes = init.maxBytes ?? maxWebResponseBytes()
   return withWebSlot(init.signal, async () => {
-    const res = await fetch(url, {
-      method: init.method ?? 'GET',
-      body: init.body,
-      headers: fetchHeaders(init.headers),
-      signal: combineSignals(init.signal),
-      redirect: 'follow',
-    })
-    if (!res.ok) {
-      void res.body?.cancel().catch(() => undefined)
-      throw new Error(`HTTP ${res.status} ${url}`)
+    try {
+      const res = await fetch(url, {
+        method: init.method ?? 'GET',
+        body: init.body,
+        headers: fetchHeaders(init.headers),
+        signal: combineSignals(init.signal),
+        redirect: 'follow',
+      })
+      if (!res.ok) {
+        void res.body?.cancel().catch(() => undefined)
+        throw new Error(`HTTP ${res.status} ${url}`)
+      }
+      const bytes = await readResponseBytesCapped(res, maxBytes)
+      return bytes.toString('utf8')
+    } catch (error) {
+      if (isWebTimeoutError(error, init.signal)) notifyWebTimeout()
+      throw error
     }
-    const bytes = await readResponseBytesCapped(res, maxBytes)
-    return bytes.toString('utf8')
   })
 }
 
@@ -395,37 +441,42 @@ export type LoadRawOptions = {
 async function fetchRaw(url: string, init: LoadRawOptions = {}) {
   const maxBytes = init.maxBytes ?? maxWebResponseBytes()
   return withWebSlot(init.signal, async () => {
-    let currentUrl = url
-    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-      const res = await fetch(currentUrl, {
-        headers: fetchHeaders(init.headers),
-        signal: combineSignals(init.signal),
-        redirect: init.validateUrl ? 'manual' : 'follow',
-      })
-      if (init.validateUrl && REDIRECT_STATUSES.has(res.status)) {
-        const location = res.headers.get('location')
-        if (!location) {
-          const bytes = await readResponseBytesCapped(res, maxBytes)
-          return { status: res.status, url: res.url || currentUrl, type: res.headers.get('content-type') ?? '', bytes }
+    try {
+      let currentUrl = url
+      for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+        const res = await fetch(currentUrl, {
+          headers: fetchHeaders(init.headers),
+          signal: combineSignals(init.signal),
+          redirect: init.validateUrl ? 'manual' : 'follow',
+        })
+        if (init.validateUrl && REDIRECT_STATUSES.has(res.status)) {
+          const location = res.headers.get('location')
+          if (!location) {
+            const bytes = await readResponseBytesCapped(res, maxBytes)
+            return { status: res.status, url: res.url || currentUrl, type: res.headers.get('content-type') ?? '', bytes }
+          }
+          void res.body?.cancel().catch(() => undefined)
+          if (hop >= MAX_REDIRECTS) {
+            throw new WebError('WEB_PROVIDER_ERROR', `too many redirects (max ${MAX_REDIRECTS})`)
+          }
+          const nextUrl = new URL(location, currentUrl).href
+          await init.validateUrl(nextUrl)
+          currentUrl = nextUrl
+          continue
         }
-        void res.body?.cancel().catch(() => undefined)
-        if (hop >= MAX_REDIRECTS) {
-          throw new WebError('WEB_PROVIDER_ERROR', `too many redirects (max ${MAX_REDIRECTS})`)
+        const bytes = await readResponseBytesCapped(res, maxBytes)
+        return {
+          status: res.status,
+          url: res.url || currentUrl,
+          type: res.headers.get('content-type') ?? '',
+          bytes,
         }
-        const nextUrl = new URL(location, currentUrl).href
-        await init.validateUrl(nextUrl)
-        currentUrl = nextUrl
-        continue
       }
-      const bytes = await readResponseBytesCapped(res, maxBytes)
-      return {
-        status: res.status,
-        url: res.url || currentUrl,
-        type: res.headers.get('content-type') ?? '',
-        bytes,
-      }
+      throw new WebError('WEB_PROVIDER_ERROR', `too many redirects (max ${MAX_REDIRECTS})`)
+    } catch (error) {
+      if (isWebTimeoutError(error, init.signal)) notifyWebTimeout()
+      throw error
     }
-    throw new WebError('WEB_PROVIDER_ERROR', `too many redirects (max ${MAX_REDIRECTS})`)
   })
 }
 

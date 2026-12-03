@@ -1,7 +1,7 @@
 import { Service, type Context } from 'cordis'
 import { getAccountService } from '@biu/host-account'
 import { cloudUserWorkRoot, resolveCloudFolderPhysical } from '@biu/host-plugin-loader/cloud-folders'
-import { getChatPort, getDatabasePort, getLlmPort } from '@biu/host-plugin-loader/ports'
+import { getChatPort, getDatabasePort, getLlmPort, getObservabilityPort, type ObservabilityPort } from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import { basename, isAbsolute, resolve } from 'node:path'
 import { realpath, stat } from 'node:fs/promises'
@@ -630,6 +630,46 @@ export class SessionsService extends Service {
           fork: (id) => this.fork(id),
         }),
       )
+    })
+
+    let attachedObs: ObservabilityPort | undefined
+    let detachObs: (() => void) | undefined
+    const bindObs = (obs: ObservabilityPort | undefined) => {
+      if (!obs || obs === attachedObs) return
+      detachObs?.()
+      attachedObs = obs
+      const disposers = [
+        obs.registerGauge('sessions', () => ({
+          cacheEntries: this.cache.size,
+          cacheBytes: this.totalCacheBytes,
+        })),
+        obs.registerCacheStat('sessions.cache', () => ({
+          size: this.cache.size,
+          maxSize: sessionCacheMaxEntries(),
+        })),
+      ]
+      detachObs = () => {
+        for (const dispose of disposers) dispose()
+      }
+    }
+    ctx.effect(() => {
+      bindObs(getObservabilityPort(ctx))
+      return () => {
+        detachObs?.()
+        detachObs = undefined
+        attachedObs = undefined
+      }
+    }, 'sessions.observability')
+    ctx.inject(['observability'], (obsCtx) => {
+      const obs = getObservabilityPort(obsCtx)
+      bindObs(obs)
+      return () => {
+        if (attachedObs === obs) {
+          detachObs?.()
+          detachObs = undefined
+          attachedObs = undefined
+        }
+      }
     })
   }
 

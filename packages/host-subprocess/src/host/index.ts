@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { Service, type Context } from 'cordis'
 import { currentTenantScope } from '@biu/host-plugin-loader/data-dir'
+import { getObservabilityPort, type ObservabilityPort } from '@biu/host-plugin-loader/ports'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 export { posixShellArgv, posixShellBin, hostShellKind, describeHostRuntime } from './posix-shell.ts'
 
@@ -68,6 +69,7 @@ function appendCapped(current: string, chunk: string, truncated: { value: boolea
 export interface ConcurrencyAcquireOptions {
   maxQueue?: number
   queueTimeoutMs?: number
+  onQueueWait?: (waitMs: number) => void
 }
 
 export class ConcurrencyLimiter {
@@ -78,6 +80,8 @@ export class ConcurrencyLimiter {
     signal?: AbortSignal
     onAbort?: () => void
     timer?: ReturnType<typeof setTimeout>
+    enqueuedAt: number
+    onQueueWait?: (waitMs: number) => void
   }> = []
 
   get activeCount(): number {
@@ -105,7 +109,13 @@ export class ConcurrencyLimiter {
     }
     const queueTimeoutMs = options?.queueTimeoutMs ?? sandboxQueueTimeoutMs()
     return new Promise((resolve, reject) => {
-      const entry: (typeof this.queue)[number] = { resolve, reject, signal }
+      const entry: (typeof this.queue)[number] = {
+        resolve,
+        reject,
+        signal,
+        enqueuedAt: performance.now(),
+        onQueueWait: options?.onQueueWait,
+      }
       const removeEntry = () => {
         const idx = this.queue.indexOf(entry)
         if (idx >= 0) this.queue.splice(idx, 1)
@@ -151,6 +161,7 @@ export class ConcurrencyLimiter {
         if (next.signal && next.onAbort) next.signal.removeEventListener('abort', next.onAbort)
         if (next.signal?.aborted) continue
         this.active += 1
+        next.onQueueWait?.(performance.now() - next.enqueuedAt)
         next.resolve(this.makeRelease(limit))
         break
       }
@@ -169,6 +180,46 @@ export class SubprocessService extends Service {
     ctx.effect(() => () => {
       this.disposeAll()
     }, 'subprocess.dispose')
+
+    let attachedObs: ObservabilityPort | undefined
+    let detachObs: (() => void) | undefined
+    const bindObs = (obs: ObservabilityPort | undefined) => {
+      if (!obs || obs === attachedObs) return
+      detachObs?.()
+      attachedObs = obs
+      detachObs = obs.registerGauge('subprocess', () => this.getGaugeStats())
+    }
+    ctx.effect(() => {
+      bindObs(getObservabilityPort(ctx))
+      return () => {
+        detachObs?.()
+        detachObs = undefined
+        attachedObs = undefined
+      }
+    }, 'subprocess.observability')
+    ctx.inject(['observability'], (obsCtx) => {
+      const obs = getObservabilityPort(obsCtx)
+      bindObs(obs)
+      return () => {
+        if (attachedObs === obs) {
+          detachObs?.()
+          detachObs = undefined
+          attachedObs = undefined
+        }
+      }
+    })
+  }
+
+  getGaugeStats(): { active: number; limit: number; queued: number } {
+    let queued = this.limiter.pendingCount
+    for (const limiter of this.tenantLimiters.values()) {
+      queued += limiter.pendingCount
+    }
+    return {
+      active: Math.max(this.limiter.activeCount, this.activeStops.size),
+      limit: sandboxMaxConcurrency(),
+      queued,
+    }
   }
 
   private disposeAll() {
@@ -216,10 +267,13 @@ export class SubprocessService extends Service {
     const tenantLimit = tenantMaxConcurrency()
     const tenantKey = currentTenantScope().key
     const tenantLimiter = tenantLimit > 0 && tenantKey !== '\0' ? this.getTenantLimiter(tenantKey) : null
-    const releaseTenant = tenantLimiter ? await tenantLimiter.acquire(tenantLimit, signal) : () => {}
+    const onQueueWait = (waitMs: number) => {
+      getObservabilityPort(this.ctx)?.recordSubprocessQueueWait(waitMs)
+    }
+    const releaseTenant = tenantLimiter ? await tenantLimiter.acquire(tenantLimit, signal, { onQueueWait }) : () => {}
     let releaseGlobal: () => void
     try {
-      releaseGlobal = await this.limiter.acquire(sandboxMaxConcurrency(), signal)
+      releaseGlobal = await this.limiter.acquire(sandboxMaxConcurrency(), signal, { onQueueWait })
     } catch (error) {
       releaseTenant()
       if (tenantLimiter && this.tenantLimiters.size > MAX_TENANT_LIMITERS && tenantLimiter.isIdle) {

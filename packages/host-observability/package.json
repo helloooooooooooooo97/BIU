@@ -1,0 +1,17 @@
+{
+  "name": "@biu/host-observability",
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency runtime observability kernel (Prometheus /metrics, diagnostics snapshot, SQL profiler, request traces, stall capture, V8 CPU profiler)",
+  "exports": {
+    ".": "./src/host/index.ts"
+  },
+  "dependencies": {
+    "@biu/biu-ui": "0.1.0",
+    "@biu/host-plugin-loader": "0.1.0",
+    "@biu/types": "0.1.0",
+    "cordis": "4.0.0-rc.8"
+  }
+}

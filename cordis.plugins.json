@@ -3,6 +3,7 @@
     { "id": "driver-realtime", "package": "@biu/host-drivers-local/realtime", "togglable": false, "enabled": true },
     { "id": "driver-blob", "package": "@biu/host-drivers-local/blob", "togglable": false, "enabled": true },
     { "id": "driver-agent-dispatch", "package": "@biu/host-drivers-local/agent-dispatch", "togglable": false, "enabled": true },
+    { "id": "observability", "package": "@biu/host-observability", "togglable": false, "enabled": true },
     { "id": "http", "package": "@biu/host-http", "togglable": false, "enabled": true, "profiles": ["desktop", "cloud-api"] },
     { "id": "session-store", "package": "@biu/host-session-store", "togglable": false, "enabled": true },
     { "id": "sessions", "package": "@biu/host-sessions", "togglable": false, "enabled": true },

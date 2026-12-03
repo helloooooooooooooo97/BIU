@@ -1,0 +1,203 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomBytes } from 'node:crypto'
+import { BoundedMap } from '@biu/biu-ui/cache'
+import type { DiagnosticsSnapshot, RequestTraceContext } from '@biu/host-plugin-loader/ports'
+import { RingBuffer, round2 } from './metrics-registry.ts'
+
+const MAX_SLOW_TRACES = 200
+const DEFAULT_SLOW_REQ_MS = 300
+const DEFAULT_N_PLUS_ONE_SQL = 30
+
+export type SlowTraceRecord = DiagnosticsSnapshot['slowTraces'][number]
+
+export function resolveSlowReqMs(): number {
+  const parsed = Number(process.env.BIU_OBS_SLOW_REQ_MS)
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_SLOW_REQ_MS
+}
+
+export function resolveNPlusOneThreshold(): number {
+  const parsed = Number(process.env.BIU_OBS_N_PLUS_ONE_SQL)
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : DEFAULT_N_PLUS_ONE_SQL
+}
+
+interface InFlightRequest {
+  traceId: string
+  method: string
+  pattern: string
+  startedAt: number
+}
+
+export class TraceStore {
+  private readonly als = new AsyncLocalStorage<RequestTraceContext>()
+  private readonly slowTraces = new RingBuffer<SlowTraceRecord>(MAX_SLOW_TRACES)
+  private readonly traceById = new BoundedMap<string, SlowTraceRecord>(MAX_SLOW_TRACES)
+  private readonly inFlight = new Map<string, InFlightRequest>()
+  private readonly slowReqOverride?: number
+  private readonly nPlusOneOverride?: number
+
+  constructor(opts?: { slowReqMs?: number; nPlusOneSql?: number }) {
+    this.slowReqOverride = opts?.slowReqMs
+    this.nPlusOneOverride = opts?.nPlusOneSql
+  }
+
+  slowReqMs(): number {
+    return this.slowReqOverride ?? resolveSlowReqMs()
+  }
+
+  nPlusOneThreshold(): number {
+    return this.nPlusOneOverride ?? resolveNPlusOneThreshold()
+  }
+
+  runWithTrace<T>(
+    meta: { method: string; pattern: string; workspaceId?: string; traceId?: string },
+    fn: () => Promise<T> | T,
+  ): Promise<T> | T {
+    const traceId = (meta.traceId && meta.traceId.trim()) || randomBytes(8).toString('hex')
+    const trace: RequestTraceContext = {
+      traceId,
+      startedAt: Date.now(),
+      method: meta.method,
+      pattern: meta.pattern,
+      workspaceId: meta.workspaceId ?? '',
+      authMs: 0,
+      sqlMs: 0,
+      sqlCount: 0,
+      compressMs: 0,
+      topSql: [],
+    }
+    this.inFlight.set(traceId, {
+      traceId,
+      method: trace.method,
+      pattern: trace.pattern,
+      startedAt: trace.startedAt,
+    })
+
+    let isAsync = false
+    try {
+      const result = this.als.run(trace, fn)
+      if (result && typeof (result as PromiseLike<T>).then === 'function') {
+        isAsync = true
+        return (result as Promise<T>).finally(() => {
+          this.inFlight.delete(traceId)
+        })
+      }
+      return result
+    } finally {
+      if (!isAsync) {
+        this.inFlight.delete(traceId)
+      }
+    }
+  }
+
+  currentTrace(): RequestTraceContext | undefined {
+    return this.als.getStore()
+  }
+
+  recordAuthMs(ms: number): void {
+    const trace = this.als.getStore()
+    if (trace && Number.isFinite(ms) && ms >= 0) {
+      trace.authMs += ms
+    }
+  }
+
+  recordCompressMs(ms: number): void {
+    const trace = this.als.getStore()
+    if (trace && Number.isFinite(ms) && ms >= 0) {
+      trace.compressMs += ms
+    }
+  }
+
+  setTraceWorkspace(workspaceId: string): void {
+    const trace = this.als.getStore()
+    if (trace && workspaceId) {
+      trace.workspaceId = workspaceId
+    }
+  }
+
+  recordSql(fingerprint: string, durationMs: number): void {
+    const trace = this.als.getStore()
+    if (!trace) return
+    trace.sqlCount += 1
+    if (Number.isFinite(durationMs) && durationMs >= 0) {
+      trace.sqlMs += durationMs
+    }
+    const top = trace.topSql
+    if (top.length < 3 || durationMs > top[top.length - 1]!.durationMs) {
+      top.push({ fingerprint, durationMs })
+      top.sort((a, b) => b.durationMs - a.durationMs)
+      if (top.length > 3) top.length = 3
+    }
+  }
+
+  recordHttpFinish(info: {
+    method: string
+    pattern: string
+    status: number
+    totalMs: number
+    workspaceId?: string
+  }): SlowTraceRecord | null {
+    const trace = this.als.getStore()
+    const sqlCount = trace?.sqlCount ?? 0
+    const nPlusOne = sqlCount > this.nPlusOneThreshold()
+    const shouldCapture = info.totalMs > this.slowReqMs() || nPlusOne || info.status >= 500
+    if (!shouldCapture) return null
+
+    const traceId = trace?.traceId || randomBytes(8).toString('hex')
+    const record: SlowTraceRecord = {
+      traceId,
+      ts: Date.now(),
+      method: info.method || trace?.method || 'GET',
+      pattern: info.pattern || trace?.pattern || '',
+      status: info.status,
+      workspaceId: info.workspaceId || trace?.workspaceId || '',
+      totalMs: round2(info.totalMs),
+      authMs: round2(trace?.authMs ?? 0),
+      sqlMs: round2(trace?.sqlMs ?? 0),
+      sqlCount,
+      compressMs: round2(trace?.compressMs ?? 0),
+      nPlusOne,
+      topSql: (trace?.topSql ?? []).map((item) => ({
+        fingerprint: item.fingerprint,
+        durationMs: round2(item.durationMs),
+      })),
+    }
+
+    this.slowTraces.push(record)
+    this.traceById.set(traceId, record)
+    return record
+  }
+
+  getSlowTraces(): SlowTraceRecord[] {
+    return this.slowTraces.toArrayReverse()
+  }
+
+  getTraceById(traceId: string): SlowTraceRecord | undefined {
+    if (!traceId) return undefined
+    return this.traceById.get(traceId)
+  }
+
+  getInFlightCount(): number {
+    return this.inFlight.size
+  }
+
+  getInFlightRoutes(limit = 10): string[] {
+    const counts = new Map<string, number>()
+    for (const item of this.inFlight.values()) {
+      const label = `${item.method} ${item.pattern}`
+      counts.set(label, (counts.get(label) ?? 0) + 1)
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, limit)
+      .map(([route, n]) => (n > 1 ? `${route} (x${n})` : route))
+  }
+
+  getCacheStats(): { size: number; maxSize: number } {
+    return { size: this.traceById.size, maxSize: this.traceById.maxSize }
+  }
+
+  reset(): void {
+    this.slowTraces.clear()
+    this.traceById.clear()
+  }
+}

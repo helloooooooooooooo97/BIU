@@ -10,7 +10,7 @@ import {
   runWithRequestWorkspace,
 } from '@biu/host-plugin-loader/data-dir'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
-import { getAccountPort, getRealtimePort } from '@biu/host-plugin-loader/ports'
+import { getAccountPort, getObservabilityPort, getRealtimePort } from '@biu/host-plugin-loader/ports'
 import {
   GLOBAL_BROADCAST_EVENTS,
   WS_HEARTBEAT_INTERVAL_MS,
@@ -99,6 +99,26 @@ export class HttpWsHub {
       predicate?: (meta: { accountId?: string; workspaceId?: string }) => boolean,
     ) => void,
   ) {}
+
+  getWsGaugeStats(): { connections: number; maxBufferedBytes: number } {
+    let maxBufferedBytes = 0
+    for (const socket of this.sockets) {
+      const b = socket.bufferedAmount || 0
+      if (b > maxBufferedBytes) maxBufferedBytes = b
+    }
+    for (const socket of this.customSockets) {
+      const b = socket.bufferedAmount || 0
+      if (b > maxBufferedBytes) maxBufferedBytes = b
+    }
+    return {
+      connections: this.sockets.size + this.customSockets.size,
+      maxBufferedBytes,
+    }
+  }
+
+  getSessionReadCacheStats(): { size: number; maxSize: number } {
+    return { size: this.sessionReadCache.size, maxSize: SESSION_CACHE_MAX_ENTRIES }
+  }
 
   private dispatchBroadcast(type: string, payload: unknown, workspaceId?: string, accountId?: string) {
     if (this.emitBroadcast) {
@@ -490,6 +510,8 @@ export class HttpWsHub {
 
   /** 定期清理僵死连接，并分批/去重兜底复核云端 token/成员资格（不在每次广播热路径查 SQLite，也不在单 tick 阻塞 200 次同步写库）。 */
   sweepSockets(now = Date.now()) {
+    const obs = getObservabilityPort(this.ctx)
+    const sweepStarted = obs ? performance.now() : 0
     const store = getAccountPort(this.ctx)?.store
     const tokenAccountCache = new Map<string, string | null>()
     const memberCache = new Map<string, boolean>()
@@ -618,6 +640,9 @@ export class HttpWsHub {
           /* ignore */
         }
       })
+    }
+    if (obs) {
+      obs.recordWsSweep(performance.now() - sweepStarted)
     }
   }
 
@@ -873,92 +898,111 @@ export class HttpWsHub {
       }
     }
     if (this.sockets.size === 0) return
+    const obs = getObservabilityPort(this.ctx)
     const droppable = isDroppableStreamEvent(type, payload)
     const accountScopedDb = type === 'database' && Boolean(accountId) && isAccountScopedDatabaseEvent(payload)
     let serialized: string | null = null
     const getData = () => (serialized ??= JSON.stringify({ type, payload, ts: Date.now() }))
+    let sentCount = 0
+    let dropCount = 0
+    let kickCount = 0
+    const sendTracked = (socket: WebSocket) => {
+      const outcome = safeSocketSend(socket, getData(), droppable)
+      if (outcome === 'sent') sentCount += 1
+      else if (outcome === 'dropped') dropCount += 1
+      else if (outcome === 'kicked') kickCount += 1
+    }
     const sendIfEligible = (socket: WebSocket) => {
       if (socket.readyState !== socket.OPEN) return
       const meta = this.socketMeta.get(socket)
       if (!deliverTenantEvent(meta ?? {}, type, { workspaceId, accountId })) return
       if (accountScopedDb && meta?.accountId && meta.accountId !== accountId) return
-      safeSocketSend(socket, getData(), droppable)
+      sendTracked(socket)
     }
     const isGlobal =
       GLOBAL_BROADCAST_EVENTS.has(type) && !(type === 'plugins/changed' && (workspaceId || accountId))
-    if (!isGlobal) {
-      if (workspaceId) {
-        if (type !== 'database' && sessionId && getAccountPort(this.ctx)?.store?.canReadRecord) {
-          const visibility = this.resolveSessionVisibility(workspaceId, sessionId, accountId)
-          if (visibility.kind === 'private') {
-            const ownerSockets = this.socketsByAccount.get(visibility.ownerAccountId)
-            if (ownerSockets && ownerSockets.size > 0) {
-              for (const socket of ownerSockets) {
-                if (socket.readyState !== socket.OPEN) continue
-                const meta = this.socketMeta.get(socket)
-                if (meta?.workspaceId === workspaceId) {
-                  safeSocketSend(socket, getData(), droppable)
+    try {
+      if (!isGlobal) {
+        if (workspaceId) {
+          if (type !== 'database' && sessionId && getAccountPort(this.ctx)?.store?.canReadRecord) {
+            const visibility = this.resolveSessionVisibility(workspaceId, sessionId, accountId)
+            if (visibility.kind === 'private') {
+              const ownerSockets = this.socketsByAccount.get(visibility.ownerAccountId)
+              if (ownerSockets && ownerSockets.size > 0) {
+                for (const socket of ownerSockets) {
+                  if (socket.readyState !== socket.OPEN) continue
+                  const meta = this.socketMeta.get(socket)
+                  if (meta?.workspaceId === workspaceId) {
+                    sendTracked(socket)
+                  }
+                }
+              }
+            } else if (visibility.kind === 'shared-accounts') {
+              for (const allowedAcc of visibility.allowedAccounts) {
+                const acctSockets = this.socketsByAccount.get(allowedAcc)
+                if (!acctSockets || acctSockets.size === 0) continue
+                for (const socket of acctSockets) {
+                  if (socket.readyState !== socket.OPEN) continue
+                  const meta = this.socketMeta.get(socket)
+                  if (meta?.workspaceId === workspaceId) {
+                    sendTracked(socket)
+                  }
+                }
+              }
+            } else {
+              const wsSockets = this.socketsByWorkspace.get(workspaceId)
+              if (wsSockets && wsSockets.size > 0) {
+                const perAccountAllowed = new Map<string, boolean>()
+                for (const socket of wsSockets) {
+                  if (socket.readyState !== socket.OPEN) continue
+                  const meta = this.socketMeta.get(socket)
+                  if (!meta) continue
+                  let eligible = false
+                  if ((accountId && meta.accountId === accountId) || (!accountId && !meta.accountId)) {
+                    eligible = true
+                  } else if (meta.accountId) {
+                    let allowed = perAccountAllowed.get(meta.accountId)
+                    if (allowed === undefined) {
+                      allowed = this.canAccountReadSession(workspaceId, sessionId, meta.accountId)
+                      perAccountAllowed.set(meta.accountId, allowed)
+                    }
+                    eligible = allowed
+                  }
+                  if (eligible) sendTracked(socket)
                 }
               }
             }
-          } else if (visibility.kind === 'shared-accounts') {
-            for (const allowedAcc of visibility.allowedAccounts) {
-              const acctSockets = this.socketsByAccount.get(allowedAcc)
-              if (!acctSockets || acctSockets.size === 0) continue
-              for (const socket of acctSockets) {
-                if (socket.readyState !== socket.OPEN) continue
-                const meta = this.socketMeta.get(socket)
-                if (meta?.workspaceId === workspaceId) {
-                  safeSocketSend(socket, getData(), droppable)
-                }
-              }
+          } else if ((type !== 'database' || accountScopedDb) && accountId) {
+            const acctSockets = this.socketsByAccount.get(accountId)
+            if (acctSockets && acctSockets.size > 0) {
+              for (const socket of acctSockets) sendIfEligible(socket)
             }
           } else {
             const wsSockets = this.socketsByWorkspace.get(workspaceId)
             if (wsSockets && wsSockets.size > 0) {
-              const perAccountAllowed = new Map<string, boolean>()
-              for (const socket of wsSockets) {
-                if (socket.readyState !== socket.OPEN) continue
-                const meta = this.socketMeta.get(socket)
-                if (!meta) continue
-                let eligible = false
-                if ((accountId && meta.accountId === accountId) || (!accountId && !meta.accountId)) {
-                  eligible = true
-                } else if (meta.accountId) {
-                  let allowed = perAccountAllowed.get(meta.accountId)
-                  if (allowed === undefined) {
-                    allowed = this.canAccountReadSession(workspaceId, sessionId, meta.accountId)
-                    perAccountAllowed.set(meta.accountId, allowed)
-                  }
-                  eligible = allowed
-                }
-                if (eligible) safeSocketSend(socket, getData(), droppable)
-              }
+              for (const socket of wsSockets) sendIfEligible(socket)
             }
           }
-        } else if ((type !== 'database' || accountScopedDb) && accountId) {
+        } else if (accountId) {
           const acctSockets = this.socketsByAccount.get(accountId)
           if (acctSockets && acctSockets.size > 0) {
             for (const socket of acctSockets) sendIfEligible(socket)
           }
-        } else {
-          const wsSockets = this.socketsByWorkspace.get(workspaceId)
-          if (wsSockets && wsSockets.size > 0) {
-            for (const socket of wsSockets) sendIfEligible(socket)
-          }
         }
-      } else if (accountId) {
-        const acctSockets = this.socketsByAccount.get(accountId)
-        if (acctSockets && acctSockets.size > 0) {
-          for (const socket of acctSockets) sendIfEligible(socket)
+        if (this.unboundSockets.size > 0) {
+          for (const socket of this.unboundSockets) sendIfEligible(socket)
         }
+        return
       }
-      if (this.unboundSockets.size > 0) {
-        for (const socket of this.unboundSockets) sendIfEligible(socket)
+      for (const socket of this.sockets) sendIfEligible(socket)
+    } finally {
+      if (obs) {
+        const ws = workspaceId || undefined
+        if (sentCount > 0) obs.recordWsEvent('broadcast', sentCount, ws)
+        if (dropCount > 0) obs.recordWsEvent('drop', dropCount, ws)
+        if (kickCount > 0) obs.recordWsEvent('kick', kickCount, ws)
       }
-      return
     }
-    for (const socket of this.sockets) sendIfEligible(socket)
   }
 
   broadcastWorkspace(workspaceId: string, type: string, payload: unknown) {
@@ -1021,12 +1065,24 @@ export class HttpWsHub {
     }
     const bucket = this.socketsByAccount.get(accountId)
     if (!bucket || bucket.size === 0) return
+    const obs = getObservabilityPort(this.ctx)
     let serialized: string | null = null
     const droppable = isDroppableStreamEvent(type, payload)
+    let sentCount = 0
+    let dropCount = 0
+    let kickCount = 0
     for (const socket of bucket) {
       if (socket.readyState !== socket.OPEN) continue
       serialized ??= JSON.stringify({ type, payload, ts: Date.now() })
-      safeSocketSend(socket, serialized, droppable)
+      const outcome = safeSocketSend(socket, serialized, droppable)
+      if (outcome === 'sent') sentCount += 1
+      else if (outcome === 'dropped') dropCount += 1
+      else if (outcome === 'kicked') kickCount += 1
+    }
+    if (obs) {
+      if (sentCount > 0) obs.recordWsEvent('broadcast', sentCount)
+      if (dropCount > 0) obs.recordWsEvent('drop', dropCount)
+      if (kickCount > 0) obs.recordWsEvent('kick', kickCount)
     }
   }
 
@@ -1036,16 +1092,28 @@ export class HttpWsHub {
       this.onAuthzOrPluginsInvalidated?.((meta) => Boolean(meta.accountId && targetSet.has(meta.accountId)))
     }
     if (!accountIds?.length || this.socketsByAccount.size === 0) return
+    const obs = getObservabilityPort(this.ctx)
     let serialized: string | null = null
     const droppable = isDroppableStreamEvent(type, payload)
+    let sentCount = 0
+    let dropCount = 0
+    let kickCount = 0
     for (const accId of accountIds) {
       const bucket = this.socketsByAccount.get(accId)
       if (!bucket || bucket.size === 0) continue
       for (const socket of bucket) {
         if (socket.readyState !== socket.OPEN) continue
         serialized ??= JSON.stringify({ type, payload, ts: Date.now() })
-        safeSocketSend(socket, serialized, droppable)
+        const outcome = safeSocketSend(socket, serialized, droppable)
+        if (outcome === 'sent') sentCount += 1
+        else if (outcome === 'dropped') dropCount += 1
+        else if (outcome === 'kicked') kickCount += 1
       }
+    }
+    if (obs) {
+      if (sentCount > 0) obs.recordWsEvent('broadcast', sentCount)
+      if (dropCount > 0) obs.recordWsEvent('drop', dropCount)
+      if (kickCount > 0) obs.recordWsEvent('kick', kickCount)
     }
   }
 
