@@ -7,6 +7,8 @@ import {
 } from '@biu/type-file-system'
 import { databaseRevealForTool } from '../paths.ts'
 import { currentSessionId } from '@biu/host-sessions/scope'
+import { currentAccountId } from '@biu/host-plugin-loader/data-dir'
+import { resolveScopedWorkspaceId } from '@biu/host-plugin-loader/runtime'
 import { getHttpPort } from '@biu/host-plugin-loader/ports'
 import { AgentDbCompact } from './agent-payload.ts'
 import { resolveContentCommand } from './content-edit.ts'
@@ -116,15 +118,20 @@ function broadcastInspectorReveal(
   const http = getHttpPort(ctx)
   const contentJump = phase === 'done' ? parseContentJump(result) : null
   const savedView = savedViewFromToolResult(result)
+  const workspaceId = resolveScopedWorkspaceId(ctx)
+  const accountId = currentAccountId()
   http?.broadcast?.(
     DATABASE_CHANNEL,
     databaseChannelPayload(savedView ? 'views' : 'records', {
       reveal,
       phase,
       sessionId: currentSessionId(),
+      ...(accountId && !savedView ? { private: true } : {}),
       ...(savedView ? { savedView } : {}),
       ...(contentJump ? { contentJump } : {}),
     }),
+    workspaceId || undefined,
+    accountId || undefined,
   )
 }
 
@@ -140,7 +147,14 @@ async function withInspectorReveal<T>(
     const savedView = savedViewFromToolResult(result)
     if (savedView) {
       const http = getHttpPort(ctx)
-      http?.broadcast?.(DATABASE_CHANNEL, databaseChannelPayload('views', { savedView }))
+      const workspaceId = resolveScopedWorkspaceId(ctx)
+      const accountId = currentAccountId()
+      http?.broadcast?.(
+        DATABASE_CHANNEL,
+        databaseChannelPayload('views', { savedView }),
+        workspaceId || undefined,
+        accountId || undefined,
+      )
     }
     return result
   }

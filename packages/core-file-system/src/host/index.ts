@@ -240,7 +240,7 @@ export class DatabaseService extends Service implements Database {
       stampActor: (collection, recordId) => this.stampActor(collection, recordId),
       persistRecordTag: (spec, recordId, tag, record) => this.persistRecordTag(spec, recordId, tag, record),
       indexTagRecord: (spec, record) => this.indexTagRecord(spec, record),
-      refreshContentRefs: (spec, record, refreshBody) => this.refreshContentRefs(spec, record, refreshBody),
+      refreshContentRefs: (spec, record, refreshBody, knownBody) => this.refreshContentRefs(spec, record, refreshBody, knownBody),
       notifyContent: (path, version) => this.notifyContent(path, version),
       bump: (path) => this.bump(path),
       actorHost: () => this.actorHost(),
@@ -276,7 +276,7 @@ export class DatabaseService extends Service implements Database {
       stampActor: (collection, recordId) => this.stampActor(collection, recordId),
       persistRecordTag: (spec, recordId, tag, record) => this.persistRecordTag(spec, recordId, tag, record),
       indexTagRecord: (spec, record) => this.indexTagRecord(spec, record),
-      refreshContentRefs: (spec, record, refreshBody) => this.refreshContentRefs(spec, record, refreshBody),
+      refreshContentRefs: (spec, record, refreshBody, knownBody) => this.refreshContentRefs(spec, record, refreshBody, knownBody),
       disposeSessionAgents: (ids) => this.disposeSessionAgents(ids),
       notifyContent: (path) => this.notifyContent(path),
       notifyViewCatalog: (path) => this.notifyViewCatalog(path),
@@ -636,14 +636,15 @@ export class DatabaseService extends Service implements Database {
   }
 
   notifyShareChange() {
-    this.access.clearCaches()
+    const workspaceId = resolveScopedWorkspaceId(this.ctx)
+    this.access.clearCaches(workspaceId || undefined)
     this.bump()
   }
 
   notifyTagCatalog() {
-    this.queryEngine.clearVisibleCaches()
-    this.ctx.emit('database/change', TAGS_COLLECTION_PATH)
     const workspaceId = resolveScopedWorkspaceId(this.ctx)
+    this.queryEngine.clearVisibleCaches(TAGS_COLLECTION_PATH, workspaceId || undefined)
+    this.ctx.emit('database/change', TAGS_COLLECTION_PATH)
     const accountId = currentAccountId()
     const originClientId = currentOriginClientId()
     const base = databaseChannelPayload('tags')
@@ -657,14 +658,16 @@ export class DatabaseService extends Service implements Database {
   }
 
   purgeWorkspaceCaches(path?: string) {
-    this.queryEngine.clearVisibleCaches(path)
+    const workspaceId = resolveScopedWorkspaceId(this.ctx)
+    this.queryEngine.clearVisibleCaches(path, workspaceId || undefined)
   }
 
   notifyViewCatalog(path?: string) {
-    this.queryEngine.clearVisibleCaches(VIEWS_COLLECTION_PATH)
+    const workspaceId = resolveScopedWorkspaceId(this.ctx)
+    this.queryEngine.clearVisibleCaches(VIEWS_COLLECTION_PATH, workspaceId || undefined)
     this.ctx.emit('database/change', VIEWS_COLLECTION_PATH)
     const recPath = String(path ?? '').trim()
-    const workspaceId = resolveScopedWorkspaceId(this.ctx)
+    const accountId = currentAccountId()
     const originClientId = currentOriginClientId()
     const base = databaseChannelPayload('views', recPath ? { path: recPath } : {})
     broadcastDatabaseEvent(
@@ -672,6 +675,7 @@ export class DatabaseService extends Service implements Database {
       DATABASE_CHANNEL,
       originClientId ? { ...base, originClientId } : base,
       workspaceId || undefined,
+      accountId || undefined,
     )
   }
 
@@ -738,9 +742,9 @@ export class DatabaseService extends Service implements Database {
 
   bump(path?: string, delta?: FsdbRecordDelta, opts?: { privateDelta?: boolean }) {
     if (this.batchBumpDepth > 0) return
-    this.queryEngine.clearVisibleCaches(path)
-    this.ctx.emit('database/change', path)
     const workspaceId = resolveScopedWorkspaceId(this.ctx)
+    this.queryEngine.clearVisibleCaches(path, workspaceId || undefined)
+    this.ctx.emit('database/change', path)
     const accountId = currentAccountId()
     const originClientId = currentOriginClientId()
     const key = `${workspaceId}\0${accountId}\0${originClientId}`
@@ -905,12 +909,12 @@ export class DatabaseService extends Service implements Database {
     return next
   }
 
-  private refreshContentRefs(spec: CollectionSpec, record: DbRecord, refreshBody = true) {
+  private refreshContentRefs(spec: CollectionSpec, record: DbRecord, refreshBody = true, knownBody?: string) {
     const banner = this.tags.recordBanner(spec.path, record.id)
     const properties = this.decorateRecord(spec, record)
     const tag = this.tags.recordTag(spec.path, record.id) ?? properties.tag
     if (refreshBody) {
-      const body = readEditorContent(this.tags.ensure(), spec.path, record.id)
+      const body = knownBody !== undefined ? knownBody : readEditorContent(this.tags.ensure(), spec.path, record.id)
       this.tags.replaceContentRefs(
         spec.path,
         record.id,
@@ -1183,7 +1187,9 @@ export class DatabaseService extends Service implements Database {
         await this.ctx.get('contentTurns')?.recordEdit(path, before, after, title)
       },
       broadcast: (type, payload) => {
-        broadcastDatabaseEvent(this.ctx, type, payload)
+        const workspaceId = resolveScopedWorkspaceId(this.ctx)
+        const accountId = currentAccountId()
+        broadcastDatabaseEvent(this.ctx, type, payload, workspaceId || undefined, accountId || undefined)
       },
     }
   }

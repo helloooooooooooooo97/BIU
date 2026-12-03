@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { diffLineStats } from './line-diff.ts'
 
@@ -30,7 +30,7 @@ type StoreShape = {
   sessions: Record<string, Record<string, TurnBucket>>
 }
 
-const MAX_SESSIONS = 40
+export const MAX_CONTENT_TURN_SESSIONS = 512
 const MAX_TURNS = 32
 
 function asBucket(raw: unknown): TurnBucket {
@@ -51,6 +51,7 @@ export class ContentTurnStore {
   private flushTimer: ReturnType<typeof setTimeout> | null = null
   private flushInFlight: Promise<void> | null = null
   private flushDirty = false
+  private flushSeq = 0
 
   open(path: string) {
     this.file = path
@@ -77,6 +78,12 @@ export class ContentTurnStore {
   private bucket(sessionId: string, turn: number) {
     const sid = sessionId.trim()
     if (!sid || !Number.isInteger(turn) || turn < 1) return null
+    const existing = this.data.sessions[sid]
+    if (existing) {
+      // Refresh insertion order for LRU eviction across concurrent user sessions.
+      delete this.data.sessions[sid]
+      this.data.sessions[sid] = existing
+    }
     const turns = (this.data.sessions[sid] ??= {})
     return (turns[String(turn)] ??= { files: {}, ops: [] })
   }
@@ -134,8 +141,8 @@ export class ContentTurnStore {
 
   private trim(sessionId: string) {
     const ids = Object.keys(this.data.sessions)
-    if (ids.length > MAX_SESSIONS) {
-      for (const id of ids.slice(0, ids.length - MAX_SESSIONS)) delete this.data.sessions[id]
+    if (ids.length > MAX_CONTENT_TURN_SESSIONS) {
+      for (const id of ids.slice(0, ids.length - MAX_CONTENT_TURN_SESSIONS)) delete this.data.sessions[id]
     }
     const turns = this.data.sessions[sessionId]
     if (!turns) return
@@ -160,18 +167,30 @@ export class ContentTurnStore {
     this.flushTimer.unref?.()
   }
 
+  async flushNow() {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer)
+      this.flushTimer = null
+    }
+    if (this.flushInFlight) await this.flushInFlight
+    if (this.flushDirty) await this.drainFlush()
+  }
+
   private async drainFlush() {
-    if (this.flushInFlight) return
+    if (this.flushInFlight) return this.flushInFlight
     const targetFile = this.file
     if (!targetFile || targetFile === ':memory:') return
     this.flushInFlight = (async () => {
       while (this.flushDirty) {
         this.flushDirty = false
+        const tmpFile = `${targetFile}.${process.pid}.${++this.flushSeq}.tmp`
         try {
           const payload = JSON.stringify(this.data)
           await mkdir(dirname(targetFile), { recursive: true })
-          await writeFile(targetFile, payload)
+          await writeFile(tmpFile, payload, 'utf8')
+          await rename(tmpFile, targetFile)
         } catch {
+          await unlink(tmpFile).catch(() => {})
           /* non-fatal persistence error */
         }
       }

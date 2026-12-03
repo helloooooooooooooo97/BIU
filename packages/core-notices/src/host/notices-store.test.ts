@@ -176,3 +176,59 @@ test('dedupeRead suppresses duplicate unread notices when read notice content is
   assert.equal(changed.read, false)
   assert.equal(store.list().length, 2)
 })
+
+test('NoticesStore indexes by accountId/sourceKey for 200 concurrent accounts and flushes atomically via temp+rename', async () => {
+  const { mkdtempSync, readdirSync, readFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { runWithAccount, runWithRequestWorkspace } = await import('@biu/host-plugin-loader/data-dir')
+  const dir = mkdtempSync(join(tmpdir(), 'biu-notices-scale-'))
+  const file = join(dir, 'notices.json')
+  try {
+    const store = new NoticesStore().open(file)
+    // Seed 200 accounts x 5 notices = 1000 rows
+    for (let u = 0; u < 200; u += 1) {
+      for (let k = 0; k < 5; k += 1) {
+        store.push({
+          kind: 'task',
+          title: `Task ${k} for user ${u}`,
+          sourceKey: `task:${k}`,
+          accountId: `acc-${u}`,
+          workspaceId: 'ws-main',
+        })
+      }
+    }
+
+    // Per-account operations stay isolated and accurate
+    runWithAccount('acc-42', () =>
+      runWithRequestWorkspace('ws-main', () => {
+        const listed = store.list()
+        assert.equal(listed.length, 5)
+        assert.equal(store.get(listed[0]!.id)?.accountId, 'acc-42')
+        assert.equal(store.markSourceRead('task:0'), 1)
+        assert.equal(store.markAllRead(), 4)
+        store.remove(listed[0]!.id)
+        assert.equal(store.list().length, 4)
+      }),
+    )
+
+    // Another account is completely unaffected
+    runWithAccount('acc-99', () =>
+      runWithRequestWorkspace('ws-main', () => {
+        const listed = store.list()
+        assert.equal(listed.length, 5)
+        assert.equal(listed.every((row) => !row.read), true)
+      }),
+    )
+
+    // Concurrent serialized atomic flushes produce valid JSON with no leftover .tmp files
+    await Promise.all([store.flushNow(), store.flushNow(), store.flushNow()])
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown[]
+    assert.equal(parsed.length, 999)
+    const dirFiles = readdirSync(dir)
+    assert.equal(dirFiles.some((name) => name.endsWith('.tmp')), false)
+    store.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

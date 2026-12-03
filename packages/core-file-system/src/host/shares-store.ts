@@ -74,6 +74,12 @@ function publicShare(row: ShareRow): ShareRecord {
 export class SharesStore {
   private db: DatabaseSync | null = null
   private verifiedPasswordCache = new Map<string, number>()
+  private inflightPasswordVerifies = new Map<string, Promise<boolean>>()
+  private cacheRev = 0
+
+  mutationVersion() {
+    return this.cacheRev
+  }
 
   open(path = ':memory:') {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
@@ -152,7 +158,7 @@ export class SharesStore {
     return ok
   }
 
-  /** 非阻塞密码校验：走 libuv 线程池异步 scrypt，并缓存已通过的口令摘要，避免多资源并发加载阻塞主线程。 */
+  /** 非阻塞密码校验：走 libuv 线程池异步 scrypt，合并并发同口令校验并缓存已通过的口令摘要，避免 200 并发冷启动阻塞主线程与线程池。 */
   async verifyPasswordAsync(token: string, password: string): Promise<boolean> {
     const row = this.conn().prepare('SELECT password_salt, password_hash FROM shares WHERE token = ?').get(token) as
       | { password_salt: string; password_hash: string }
@@ -165,12 +171,25 @@ export class SharesStore {
     const now = Date.now()
     const cachedUntil = this.verifiedPasswordCache.get(cacheKey)
     if (cachedUntil && cachedUntil > now) return true
+    const pending = this.inflightPasswordVerifies.get(cacheKey)
+    if (pending) return pending
+    const revAtStart = this.cacheRev
     const salt = Buffer.from(row.password_salt, 'hex')
     const expected = Buffer.from(row.password_hash, 'hex')
-    const actual = await scryptAsync(rawPassword, salt, expected.length)
-    const ok = expected.length === actual.length && timingSafeEqual(expected, actual)
-    if (ok) this.rememberVerifiedPassword(cacheKey, now)
-    return ok
+    const task = (async () => {
+      const actual = await scryptAsync(rawPassword, salt, expected.length)
+      const ok = expected.length === actual.length && timingSafeEqual(expected, actual)
+      if (ok && revAtStart === this.cacheRev) {
+        this.rememberVerifiedPassword(cacheKey, Date.now())
+      }
+      return ok
+    })().finally(() => {
+      if (this.inflightPasswordVerifies.get(cacheKey) === task) {
+        this.inflightPasswordVerifies.delete(cacheKey)
+      }
+    })
+    this.inflightPasswordVerifies.set(cacheKey, task)
+    return task
   }
 
   async upsertAsync(input: Parameters<SharesStore['upsert']>[0]): Promise<ShareRecord> {
@@ -260,11 +279,13 @@ export class SharesStore {
       existing?.createdAt ?? now,
       now,
     )
+    this.cacheRev += 1
     return this.get(token)!
   }
 
   revokeByCreator(workspaceId: string, createdBy: string) {
     if (!createdBy) return
+    this.cacheRev += 1
     this.verifiedPasswordCache.clear()
     if (workspaceId) {
       this.conn().prepare('DELETE FROM shares WHERE workspace_id = ? AND created_by = ?').run(workspaceId, createdBy)
@@ -274,11 +295,13 @@ export class SharesStore {
   }
 
   revoke(token: string) {
+    this.cacheRev += 1
     this.verifiedPasswordCache.clear()
     this.conn().prepare('DELETE FROM shares WHERE token = ?').run(token)
   }
 
   revokeTarget(kind: ShareKind, collection: string, viewId = '', recordId = '') {
+    this.cacheRev += 1
     this.verifiedPasswordCache.clear()
     this.conn().prepare(
       'DELETE FROM shares WHERE kind = ? AND collection = ? AND view_id = ? AND record_id = ?',
@@ -288,6 +311,7 @@ export class SharesStore {
   revokeRecord(collection: string, recordId: string) {
     const id = String(recordId ?? '').trim()
     if (!id) return
+    this.cacheRev += 1
     this.verifiedPasswordCache.clear()
     this.conn().prepare('DELETE FROM shares WHERE kind = ? AND collection = ? AND record_id = ?').run(
       'record',

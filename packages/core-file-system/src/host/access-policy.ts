@@ -139,7 +139,7 @@ export type AccessPolicyHost = {
   deviceWorkspace(): boolean
 }
 
-const DEFAULT_CACHE_CAPACITY = 256
+const DEFAULT_CACHE_CAPACITY = 2048
 
 /**
  * 封装单逻辑表工作区数据归属（Notion 三态：私人 / 共享 / 空间 + 正交外部标记）、
@@ -150,14 +150,33 @@ export class DatabaseAccessPolicy {
   private readonly externalCollaboratorCache = new BoundedMap<string, Set<string>>(DEFAULT_CACHE_CAPACITY)
   private readonly ownerCache = new BoundedMap<string, Map<string, string>>(DEFAULT_CACHE_CAPACITY)
   private readonly recordShareCache = new BoundedMap<string, Set<string>>(DEFAULT_CACHE_CAPACITY)
+  private lastSharesVersion = -1
 
   constructor(private readonly host: AccessPolicyHost) {}
 
-  clearCaches() {
-    this.ownershipCache.clear()
-    this.externalCollaboratorCache.clear()
-    this.ownerCache.clear()
-    this.recordShareCache.clear()
+  clearCaches(workspaceId?: string, collection?: string) {
+    const ws = String(workspaceId ?? '').trim()
+    const col = String(collection ?? '').trim()
+    if (!ws && !col) {
+      this.ownershipCache.clear()
+      this.externalCollaboratorCache.clear()
+      this.ownerCache.clear()
+      this.recordShareCache.clear()
+      return
+    }
+    const matches = (key: string) => {
+      const tab = key.indexOf('\t')
+      const keyWs = tab >= 0 ? key.slice(0, tab) : ''
+      const keyCol = tab >= 0 ? key.slice(tab + 1) : key
+      if (ws && keyWs && keyWs !== ws) return false
+      if (col && keyCol !== col) return false
+      return true
+    }
+    for (const cache of [this.ownershipCache, this.externalCollaboratorCache, this.ownerCache, this.recordShareCache]) {
+      for (const key of [...cache.keys()]) {
+        if (matches(key)) cache.delete(key)
+      }
+    }
   }
 
   clearShareCaches() {
@@ -570,6 +589,11 @@ export class DatabaseAccessPolicy {
   }
 
   recordShareIds(collection: string) {
+    const sharesVer = typeof this.host.shares?.mutationVersion === 'function' ? this.host.shares.mutationVersion() : -1
+    if (sharesVer !== this.lastSharesVersion) {
+      this.recordShareCache.clear()
+      this.lastSharesVersion = sharesVer
+    }
     const workspaceId = this.resolveWorkspaceId()
     const key = `${workspaceId || this.cacheWorkspaceId()}\t${collection}`
     const cached = this.recordShareCache.get(key)

@@ -10,6 +10,7 @@ export const PAGE_BLOCK_HOT_WINDOW_MS = 5 * 60 * 1000
 export const PAGE_BLOCK_HOT_LIMIT = 24
 export const PAGE_BLOCK_WARM_LIMIT = 8
 export const PAGE_BLOCK_TICK_MS = 15_000
+export const PAGE_BLOCK_SYNC_FRESH_MS = 3_000
 export const EDITOR_BLOCK_COLLECTIONS = ['/pages', '/tags', '/skills', '/plugins'] as const
 
 type Cover = { collection: string; page_id: string; page_updated_at: number }
@@ -106,14 +107,25 @@ export type PageBlocksIndexOptions = {
   hotWindowMs?: number
   hotLimit?: number
   warmLimit?: number
+  syncFreshMs?: number
 }
+
+export type PageBlockSyncResult = { scanned: number; dirty: number; lastRunAt: number }
 
 /** 倒排只扫脏记录：先最近窗口，再少量补旧的；每拍有上限。 */
 export class PageBlocksIndex {
+  private syncInFlight: Promise<PageBlockSyncResult> | null = null
+  private lastSyncedAt = 0
+  private lastRemainingDirty = 0
+
   constructor(
     private store: PagesStore,
     private opts: PageBlocksIndexOptions = {},
   ) {}
+
+  private syncFreshMs() {
+    return this.opts.syncFreshMs ?? PAGE_BLOCK_SYNC_FRESH_MS
+  }
 
   private hotWindowMs() {
     return this.opts.hotWindowMs ?? PAGE_BLOCK_HOT_WINDOW_MS
@@ -264,7 +276,24 @@ export class PageBlocksIndex {
     }
   }
 
-  async sync(now = Date.now()) {
+  async syncIfStale(now = Date.now(), maxAgeMs = this.syncFreshMs()): Promise<PageBlockSyncResult> {
+    if (this.syncInFlight) return this.syncInFlight
+    if (this.lastSyncedAt > 0 && this.lastRemainingDirty === 0 && now - this.lastSyncedAt < maxAgeMs) {
+      return { scanned: 0, dirty: 0, lastRunAt: this.lastSyncedAt }
+    }
+    return this.sync(now)
+  }
+
+  async sync(now = Date.now()): Promise<PageBlockSyncResult> {
+    if (this.syncInFlight) return this.syncInFlight
+    const task = this.syncNow(now).finally(() => {
+      if (this.syncInFlight === task) this.syncInFlight = null
+    })
+    this.syncInFlight = task
+    return task
+  }
+
+  private async syncNow(now: number): Promise<PageBlockSyncResult> {
     const db = await this.db()
     const liveRows = db
       .prepare(
@@ -299,6 +328,8 @@ export class PageBlocksIndex {
     }
     await this.writeMeta('last_run_at', String(now))
     await this.writeMeta('last_batch', String(batch.length))
+    this.lastSyncedAt = now
+    this.lastRemainingDirty = Math.max(0, dirty.length - batch.length)
     return { scanned: batch.length, dirty: dirty.length, lastRunAt: now }
   }
 

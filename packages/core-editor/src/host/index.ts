@@ -9,8 +9,15 @@ import { runInlineEdit } from './inline-edit.ts'
 export const name = 'core-editor'
 export const inject = ['tools']
 
-export { CommentsStore, commentToRecord, normalizeCommentAnchor, normalizeCommentStatus } from './comments-store.ts'
-export type { CommentAnchor, CommentInput, CommentRow, CommentStatus } from './comments-store.ts'
+export {
+  CommentsStore,
+  DEFAULT_COMMENTS_LIMIT,
+  MAX_COMMENTS_LIMIT,
+  commentToRecord,
+  normalizeCommentAnchor,
+  normalizeCommentStatus,
+} from './comments-store.ts'
+export type { CommentAnchor, CommentInput, CommentListOptions, CommentRow, CommentStatus } from './comments-store.ts'
 export { COMMENTS_COLLECTION_PATH, commentsCollection } from './comments-collection.ts'
 export {
   INLINE_EDIT_SYSTEM_PROMPT,
@@ -49,10 +56,16 @@ export function apply(ctx: Context) {
       fsSvc?.workspace?.resolve?.('.biu/editor-comments.json') ?? resolve(process.cwd(), '.biu/editor-comments.json')
     const sqlitePath = fsSvc?.workspace?.resolve?.('.biu/biu.sqlite') ?? biuSqlitePath()
     const store = new CommentsStore()
+    let openedDb: import('node:sqlite').DatabaseSync | null = null
     try {
-      const db = openAndMigrateBiu(sqlitePath)
-      store.openSqlite(db, legacyFile)
+      openedDb = openAndMigrateBiu(sqlitePath)
+      store.openSqlite(openedDb, legacyFile)
     } catch {
+      try {
+        openedDb?.close()
+      } catch {
+        /* ignore */
+      }
       store.open(legacyFile)
     }
     inner.database.register(commentsCollection(store))

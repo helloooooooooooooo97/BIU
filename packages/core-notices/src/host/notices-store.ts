@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { writeFile } from 'node:fs/promises'
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { allocateRecordId, recordBuiltinValues, type DbRecord } from '@biu/type-file-system'
 import { currentTenantScope } from '@biu/host-plugin-loader/data-dir'
@@ -83,44 +83,103 @@ function parseRow(raw: unknown): NoticeRow | null {
 }
 
 export class NoticesStore {
-  private rows: NoticeRow[] = []
+  private byAccount = new Map<string, NoticeRow[]>()
+  private byId = new Map<string, NoticeRow>()
+  private bySource = new Map<string, Set<NoticeRow>>()
   private file = ''
+  private flushTimer: ReturnType<typeof setTimeout> | null = null
+  private flushInFlight: Promise<void> | null = null
+  private flushDirty = false
+  private flushSeq = 0
+
+  private resetIndexes() {
+    this.byAccount.clear()
+    this.byId.clear()
+    this.bySource.clear()
+  }
+
+  private indexRow(row: NoticeRow, prepend = false) {
+    const acct = row.accountId ?? ''
+    let bucket = this.byAccount.get(acct)
+    if (!bucket) {
+      bucket = []
+      this.byAccount.set(acct, bucket)
+    }
+    if (prepend) bucket.unshift(row)
+    else bucket.push(row)
+    this.byId.set(row.id, row)
+    let srcSet = this.bySource.get(row.sourceKey)
+    if (!srcSet) {
+      srcSet = new Set<NoticeRow>()
+      this.bySource.set(row.sourceKey, srcSet)
+    }
+    srcSet.add(row)
+  }
+
+  private unindexMetadata(row: NoticeRow) {
+    this.byId.delete(row.id)
+    const srcSet = this.bySource.get(row.sourceKey)
+    if (srcSet) {
+      srcSet.delete(row)
+      if (srcSet.size === 0) this.bySource.delete(row.sourceKey)
+    }
+  }
+
+  private allRows(): NoticeRow[] {
+    const out: NoticeRow[] = []
+    for (const bucket of this.byAccount.values()) {
+      for (const row of bucket) out.push(row)
+    }
+    return out
+  }
 
   open(path: string) {
     this.file = path
+    this.resetIndexes()
     if (path === ':memory:') {
-      this.rows = []
       return this
     }
     mkdirSync(dirname(path), { recursive: true })
     try {
       const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown
-      this.rows = Array.isArray(parsed) ? parsed.map(parseRow).filter((row): row is NoticeRow => Boolean(row)) : []
+      if (Array.isArray(parsed)) {
+        for (const raw of parsed) {
+          const row = parseRow(raw)
+          if (row && !this.byId.has(row.id)) this.indexRow(row, false)
+        }
+      }
     } catch {
-      this.rows = []
+      this.resetIndexes()
     }
     return this
   }
 
-  private matchesTenant(row: NoticeRow, scope = currentTenantScope()) {
-    const rowAcct = row.accountId ?? ''
+  private matchesWorkspace(row: NoticeRow, scope = currentTenantScope()) {
     const rowWs = row.workspaceId ?? ''
-    if (rowAcct !== scope.accountId) return false
     if (scope.workspaceId && rowWs && rowWs !== scope.workspaceId) return false
     if (!scope.workspaceId && rowWs) return false
     return true
   }
 
+  private matchesTenant(row: NoticeRow, scope = currentTenantScope()) {
+    const rowAcct = row.accountId ?? ''
+    if (rowAcct !== scope.accountId) return false
+    return this.matchesWorkspace(row, scope)
+  }
+
   list() {
     const scope = currentTenantScope()
-    return this.rows
-      .filter((row) => this.matchesTenant(row, scope))
+    const bucket = this.byAccount.get(scope.accountId)
+    if (!bucket || bucket.length === 0) return []
+    return bucket
+      .filter((row) => this.matchesWorkspace(row, scope))
       .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)
   }
 
   get(id: string) {
     const scope = currentTenantScope()
-    return this.rows.find((row) => row.id === id && this.matchesTenant(row, scope)) ?? null
+    const row = this.byId.get(id)
+    return row && this.matchesTenant(row, scope) ? row : null
   }
 
   push(input: NoticeInput) {
@@ -131,8 +190,9 @@ export class NoticesStore {
     const accountId = (input.accountId ?? scope.accountId).trim()
     const workspaceId = (input.workspaceId ?? scope.workspaceId).trim()
     const targetScope = { accountId, workspaceId, key: `${accountId}\0${workspaceId}` }
-    const unread = this.rows.find(
-      (row) => row.sourceKey === sourceKey && !row.read && this.matchesTenant(row, targetScope),
+    const acctBucket = this.byAccount.get(accountId) ?? []
+    const unread = acctBucket.find(
+      (row) => row.sourceKey === sourceKey && !row.read && this.matchesWorkspace(row, targetScope),
     )
     if (unread) {
       unread.title = title
@@ -146,8 +206,8 @@ export class NoticesStore {
     const body = input.body?.trim() || ''
     if (input.dedupeRead) {
       let latest: NoticeRow | null = null
-      for (const item of this.rows) {
-        if (item.sourceKey !== sourceKey || !this.matchesTenant(item, targetScope)) continue
+      for (const item of acctBucket) {
+        if (item.sourceKey !== sourceKey || !this.matchesWorkspace(item, targetScope)) continue
         if (!latest || item.updatedAt > latest.updatedAt) latest = item
       }
       if (
@@ -161,9 +221,8 @@ export class NoticesStore {
       }
     }
     const now = Date.now()
-    const existing = new Set(this.rows.map((item) => item.id))
     let id = allocateRecordId()
-    while (existing.has(id)) id = allocateRecordId()
+    while (this.byId.has(id)) id = allocateRecordId()
     const row: NoticeRow = {
       id,
       title,
@@ -178,8 +237,9 @@ export class NoticesStore {
       createdAt: now,
       updatedAt: now,
     }
-    this.rows.unshift(row)
-    const tenantRows = this.rows.filter((item) => this.matchesTenant(item, targetScope))
+    this.indexRow(row, true)
+    const bucket = this.byAccount.get(accountId)!
+    const tenantRows = bucket.filter((item) => this.matchesWorkspace(item, targetScope))
     if (tenantRows.length > MAX_NOTICES) {
       const extra = tenantRows.length - MAX_NOTICES
       const dropIds = new Set(
@@ -191,7 +251,16 @@ export class NoticesStore {
       if (dropIds.size < extra) {
         for (const item of tenantRows.slice(-(extra - dropIds.size))) dropIds.add(item.id)
       }
-      this.rows = this.rows.filter((item) => !dropIds.has(item.id))
+      const kept: NoticeRow[] = []
+      for (const item of bucket) {
+        if (dropIds.has(item.id)) {
+          this.unindexMetadata(item)
+        } else {
+          kept.push(item)
+        }
+      }
+      if (kept.length > 0) this.byAccount.set(accountId, kept)
+      else this.byAccount.delete(accountId)
     }
     this.flush()
     return row
@@ -208,9 +277,15 @@ export class NoticesStore {
 
   remove(id: string) {
     const scope = currentTenantScope()
-    const next = this.rows.filter((row) => !(row.id === id && this.matchesTenant(row, scope)))
-    if (next.length === this.rows.length) throw new Error('unknown notice')
-    this.rows = next
+    const target = this.get(id)
+    if (!target) throw new Error('unknown notice')
+    this.unindexMetadata(target)
+    const bucket = this.byAccount.get(scope.accountId)
+    if (bucket) {
+      const idx = bucket.indexOf(target)
+      if (idx >= 0) bucket.splice(idx, 1)
+      if (bucket.length === 0) this.byAccount.delete(scope.accountId)
+    }
     this.flush()
   }
 
@@ -218,10 +293,12 @@ export class NoticesStore {
     const key = sourceKey.trim()
     if (!key) return 0
     const scope = currentTenantScope()
+    const candidates = this.bySource.get(key)
+    if (!candidates || candidates.size === 0) return 0
     let n = 0
     const now = Date.now()
-    for (const row of this.rows) {
-      if (row.sourceKey !== key || row.read || !this.matchesTenant(row, scope)) continue
+    for (const row of candidates) {
+      if (row.read || !this.matchesTenant(row, scope)) continue
       row.read = true
       row.updatedAt = now
       n += 1
@@ -239,10 +316,11 @@ export class NoticesStore {
     const key = sourceKey.trim()
     const ws = workspaceId.trim()
     if (!key) return []
+    const candidates = this.bySource.get(key)
+    if (!candidates || candidates.size === 0) return []
     const touched: Array<{ accountId: string; workspaceId: string }> = []
     const now = Date.now()
-    for (const row of this.rows) {
-      if (row.sourceKey !== key) continue
+    for (const row of candidates) {
       if (ws && (row.workspaceId ?? '') !== ws) continue
       const patch = updater(row)
       if (patch.title !== undefined) row.title = patch.title
@@ -258,10 +336,12 @@ export class NoticesStore {
 
   markAllRead() {
     const scope = currentTenantScope()
+    const bucket = this.byAccount.get(scope.accountId)
+    if (!bucket || bucket.length === 0) return 0
     let n = 0
     const now = Date.now()
-    for (const row of this.rows) {
-      if (row.read || !this.matchesTenant(row, scope)) continue
+    for (const row of bucket) {
+      if (row.read || !this.matchesWorkspace(row, scope)) continue
       row.read = true
       row.updatedAt = now
       n += 1
@@ -272,40 +352,104 @@ export class NoticesStore {
 
   clear() {
     const scope = currentTenantScope()
-    const before = this.rows.length
-    this.rows = this.rows.filter((row) => !this.matchesTenant(row, scope))
-    const removed = before - this.rows.length
+    const bucket = this.byAccount.get(scope.accountId)
+    if (!bucket || bucket.length === 0) return 0
+    let removed = 0
+    const kept: NoticeRow[] = []
+    for (const row of bucket) {
+      if (this.matchesWorkspace(row, scope)) {
+        this.unindexMetadata(row)
+        removed += 1
+      } else {
+        kept.push(row)
+      }
+    }
     if (!removed) return 0
+    if (kept.length > 0) this.byAccount.set(scope.accountId, kept)
+    else this.byAccount.delete(scope.accountId)
     this.flush()
     return removed
   }
 
-  private flushTimer: ReturnType<typeof setTimeout> | null = null
+  private writeAtomicSync(target: string) {
+    mkdirSync(dirname(target), { recursive: true })
+    const tmp = `${target}.${process.pid}.${++this.flushSeq}.tmp`
+    try {
+      writeFileSync(tmp, `${JSON.stringify(this.allRows())}\n`, 'utf8')
+      renameSync(tmp, target)
+    } catch (error) {
+      try {
+        unlinkSync(tmp)
+      } catch {
+        /* ignore cleanup error */
+      }
+      throw error
+    }
+  }
+
+  private async drainFlush(): Promise<void> {
+    if (this.flushInFlight) return this.flushInFlight
+    const target = this.file
+    if (!target || target === ':memory:') return
+    this.flushInFlight = (async () => {
+      while (this.flushDirty) {
+        this.flushDirty = false
+        const tmp = `${target}.${process.pid}.${++this.flushSeq}.tmp`
+        try {
+          const payload = `${JSON.stringify(this.allRows())}\n`
+          await mkdir(dirname(target), { recursive: true })
+          await writeFile(tmp, payload, 'utf8')
+          await rename(tmp, target)
+        } catch (error) {
+          await unlink(tmp).catch(() => {})
+          console.warn('[notices-store] async flush failed', error)
+        }
+      }
+    })().finally(() => {
+      this.flushInFlight = null
+      if (this.flushDirty) void this.drainFlush()
+    })
+    await this.flushInFlight
+  }
+
+  /** Serialized atomic flush to disk (useful for tests & explicit durability checkpoints). */
+  async flushNow(): Promise<void> {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer)
+      this.flushTimer = null
+    }
+    if (!this.file || this.file === ':memory:') return
+    this.flushDirty = true
+    if (this.flushInFlight) await this.flushInFlight
+    if (this.flushDirty) await this.drainFlush()
+  }
 
   private flush() {
     if (!this.file || this.file === ':memory:') return
     if (process.env.VITEST) {
-      writeFileSync(this.file, `${JSON.stringify(this.rows)}\n`)
+      this.writeAtomicSync(this.file)
       return
     }
+    this.flushDirty = true
     if (this.flushTimer) return
-    const target = this.file
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null
-      void writeFile(target, `${JSON.stringify(this.rows)}\n`).catch((error) =>
-        console.warn('[notices-store] async flush failed', error),
-      )
+      void this.drainFlush()
     }, 50)
     this.flushTimer.unref?.()
   }
 
   dispose() {
-    if (!this.flushTimer) return
-    clearTimeout(this.flushTimer)
-    this.flushTimer = null
+    const hadPending = Boolean(this.flushTimer) || this.flushDirty
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer)
+      this.flushTimer = null
+    }
+    if (!hadPending) return
+    this.flushDirty = false
     if (!this.file || this.file === ':memory:') return
     try {
-      writeFileSync(this.file, `${JSON.stringify(this.rows)}\n`)
+      this.writeAtomicSync(this.file)
     } catch {
       /* ignore teardown flush error */
     }
