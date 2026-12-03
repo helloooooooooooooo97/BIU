@@ -4,7 +4,7 @@ import type { Context } from 'cordis'
 import { HUB_CHANGE, type Method, type RouteContext, type RouteHandler, type RouteOptions, type RouteScope } from '@biu/types/http'
 import { currentPluginId, runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
-import { getAccountPort, getBlobPort, getObservabilityPort } from '@biu/host-plugin-loader/ports'
+import { getAccountPort, getBlobPort, getDatabasePort, getObservabilityPort } from '@biu/host-plugin-loader/ports'
 import { isShareApiPath, isSharePublicPath } from './share-gate.ts'
 import { isAssetTicketEligiblePath, verifyAssetTicket } from './asset-ticket.ts'
 import { resolveCorsOrigin } from './ws-ticket.ts'
@@ -230,16 +230,43 @@ function isPresignRedirectAssetPattern(pattern: string): boolean {
   )
 }
 
+interface AssetAuthzDatabaseLike {
+  requireAsset?: (name: string, action: 'resource:read' | 'resource:update') => unknown
+  requireAssetForPath?: (name: string, path: string, action: 'resource:read' | 'resource:update') => unknown
+}
+
+function isSafePresignAssetName(name: string): boolean {
+  if (!name || name === '.' || name === '..') return false
+  if (name.includes('..') || name.includes('/') || name.includes('\\') || name.includes('\0')) return false
+  return true
+}
+
 async function tryPresignAssetRedirect(
   ctx: Context,
+  req: IncomingMessage,
   res: ServerResponse,
+  url: URL,
   corsHeaders: Record<string, string>,
   name: string,
   accountId: string,
   workspaceId: string,
 ): Promise<boolean> {
+  if (!isSafePresignAssetName(name)) return false
   const blob = getBlobPort(ctx)
   if (!blob || typeof blob.resolveDownloadUrl !== 'function') return false
+  const db = getDatabasePort(ctx) as AssetAuthzDatabaseLike | undefined
+  if (db) {
+    const resourcePath = url.searchParams.get('path') || String(req.headers['x-biu-resource-path'] ?? '')
+    try {
+      if (resourcePath && typeof db.requireAssetForPath === 'function') {
+        await db.requireAssetForPath(name, resourcePath, 'resource:read')
+      } else if (typeof db.requireAsset === 'function') {
+        await db.requireAsset(name, 'resource:read')
+      }
+    } catch {
+      return false
+    }
+  }
   try {
     const ticket =
       accountId && workspaceId && typeof blob.signAssetTicket === 'function'
@@ -653,7 +680,9 @@ export class HttpRouter {
             ) {
               const redirected = await tryPresignAssetRedirect(
                 ctx,
+                req,
                 res,
+                url,
                 corsHeaders,
                 params.name,
                 accountId,

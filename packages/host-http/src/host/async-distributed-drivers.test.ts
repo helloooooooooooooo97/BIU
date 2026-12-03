@@ -390,3 +390,108 @@ test('BIU_S3_PRESIGN_REDIRECT=1 redirects external presigned URLs with 302 and p
     await ctx.fiber.dispose()
   }
 })
+
+test('BIU_S3_PRESIGN_REDIRECT=1 enforces database asset RBAC and rejects traversal names before calling resolveDownloadUrl', async () => {
+  const publicDir = makePublicDir()
+  const ctx = new Context()
+
+  ctx.provide('account' as never)
+  ctx.set('account' as never, {
+    store: {
+      accountByToken: (token: string) => (token === 'tok-alice' ? { id: 'acc-alice' } : null),
+      activeWorkspaceId: () => 'ws-s3',
+      isMember: (acc: string, ws: string) => acc === 'acc-alice' && ws === 'ws-s3',
+    },
+  } as never)
+
+  const authzChecks: Array<{ op: 'asset' | 'path'; name: string; path?: string; action: string }> = []
+  ctx.provide('database' as never)
+  ctx.set('database' as never, {
+    requireAsset(name: string, action: string) {
+      authzChecks.push({ op: 'asset', name, action })
+      if (name === 'private.png') throw new Error('forbidden')
+    },
+    async requireAssetForPath(name: string, path: string, action: string) {
+      authzChecks.push({ op: 'path', name, path, action })
+      if (path === '/pages/secret') throw new Error('forbidden')
+    },
+  } as never)
+
+  const resolveCalls: string[] = []
+  new MockS3BlobDriver(ctx, (name) => {
+    resolveCalls.push(name)
+    return `https://s3.example.test/biu-assets/${encodeURIComponent(name)}?X-Amz-Signature=ok`
+  })
+
+  const ready = new Promise<number>((resolve) => ctx.on('http/ready', ({ port }) => resolve(port)))
+  await ctx.plugin(http, { port: 0, host: '127.0.0.1', publicDir, sharePort: 0 })
+  const port = await ready
+  const origin = `http://127.0.0.1:${port}`
+
+  ctx.http.route('GET', '/api/db/file/:name', (route) => {
+    route.send(404, { error: 'not found' })
+  })
+
+  const authHeaders = {
+    authorization: 'Bearer tok-alice',
+    'x-biu-workspace-id': 'ws-s3',
+  }
+
+  process.env.BIU_S3_PRESIGN_REDIRECT = '1'
+  try {
+    // 1. Denied by database.requireAsset -> must NOT call resolveDownloadUrl or return 302
+    const deniedAsset = await fetch(`${origin}/api/db/file/private.png`, {
+      headers: authHeaders,
+      redirect: 'manual',
+    })
+    assert.equal(deniedAsset.status, 404)
+    assert.equal(resolveCalls.length, 0)
+
+    // 2. Denied by database.requireAssetForPath (?path=...) -> must NOT call resolveDownloadUrl or return 302
+    const deniedPath = await fetch(`${origin}/api/db/file/shared.png?path=${encodeURIComponent('/pages/secret')}`, {
+      headers: authHeaders,
+      redirect: 'manual',
+    })
+    assert.equal(deniedPath.status, 404)
+    assert.equal(resolveCalls.length, 0)
+
+    // 3. Denied via x-biu-resource-path header -> must NOT call resolveDownloadUrl or return 302
+    const deniedHeaderPath = await fetch(`${origin}/api/db/file/shared.png`, {
+      headers: { ...authHeaders, 'x-biu-resource-path': '/pages/secret' },
+      redirect: 'manual',
+    })
+    assert.equal(deniedHeaderPath.status, 404)
+    assert.equal(resolveCalls.length, 0)
+
+    // 4. Traversal asset names (e.g. encoded ..%2Fsecret or ..) -> must NOT call resolveDownloadUrl or return 302
+    const traversal1 = await fetch(`${origin}/api/db/file/..%2Fsecret.png`, {
+      headers: authHeaders,
+      redirect: 'manual',
+    })
+    assert.equal(traversal1.status, 404)
+    const traversal2 = await fetch(`${origin}/api/db/file/a..b.png`, {
+      headers: authHeaders,
+      redirect: 'manual',
+    })
+    assert.equal(traversal2.status, 404)
+    assert.equal(resolveCalls.length, 0)
+
+    // 5. Allowed asset + allowed path -> 302 redirect proceeds
+    const allowedRes = await fetch(`${origin}/api/db/file/public.png?path=${encodeURIComponent('/pages/public')}`, {
+      headers: authHeaders,
+      redirect: 'manual',
+    })
+    assert.equal(allowedRes.status, 302)
+    assert.equal(
+      allowedRes.headers.get('location'),
+      'https://s3.example.test/biu-assets/public.png?X-Amz-Signature=ok',
+    )
+    assert.deepEqual(resolveCalls, ['public.png'])
+    assert.ok(authzChecks.some((c) => c.op === 'asset' && c.name === 'private.png' && c.action === 'resource:read'))
+    assert.ok(
+      authzChecks.some((c) => c.op === 'path' && c.name === 'public.png' && c.path === '/pages/public' && c.action === 'resource:read'),
+    )
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
