@@ -3,32 +3,14 @@ import { apiFetch } from '@biu/biu-ui/api-client'
 import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { KeyedSingleflight, registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { createExternalStore } from '@biu/biu-ui/external-store'
+import { DEFAULT_PAGE_PREFS, parsePagePrefs, type BodyScale, type PagePrefs } from '../shared/page-prefs.ts'
 import { PAGE_PREFS_EVENT } from './fsdb-events.ts'
 
 export type PageWidth = 'max' | 'full'
-export type BodyScale = 'sm' | 'md' | 'lg'
-
-export type PagePrefs = {
-  wide: boolean
-  outlineExpand: boolean
-  outlinePin: boolean
-  navPin: boolean
-  bodySize: BodyScale
-  bodyGap: BodyScale
-}
+export { parsePagePrefs, type BodyScale, type PagePrefs }
 
 const KEY = 'fsdb.pagePrefs'
 const LEGACY_WIDTH_KEY = 'fsdb.pageWidth'
-const SCALES = new Set<BodyScale>(['sm', 'md', 'lg'])
-
-const DEFAULT_PREFS: PagePrefs = {
-  wide: false,
-  outlineExpand: true,
-  outlinePin: false,
-  navPin: false,
-  bodySize: 'md',
-  bodyGap: 'md',
-}
 
 /** 局域网和外部分享页的默认版式，不写入访问者自己的配置。 */
 export const SHARE_PAGE_PREFS: PagePrefs = {
@@ -40,35 +22,14 @@ export const SHARE_PAGE_PREFS: PagePrefs = {
   bodyGap: 'md',
 }
 
-function asScale(value: unknown, fallback: BodyScale): BodyScale {
-  return typeof value === 'string' && SCALES.has(value as BodyScale) ? (value as BodyScale) : fallback
-}
-
-function asBool(value: unknown, fallback: boolean): boolean {
-  return typeof value === 'boolean' ? value : fallback
-}
-
-export function parsePagePrefs(value: unknown, fallback: PagePrefs = DEFAULT_PREFS): PagePrefs {
-  if (!value || typeof value !== 'object') return { ...fallback }
-  const rec = value as Partial<PagePrefs>
-  return {
-    wide: asBool(rec.wide, fallback.wide),
-    outlineExpand: asBool(rec.outlineExpand, fallback.outlineExpand),
-    outlinePin: asBool(rec.outlinePin, fallback.outlinePin),
-    navPin: asBool(rec.navPin, fallback.navPin),
-    bodySize: asScale(rec.bodySize, fallback.bodySize),
-    bodyGap: asScale(rec.bodyGap, fallback.bodyGap),
-  }
-}
-
 function readCachedPagePrefs(): PagePrefs {
   try {
     const raw = readStorageString(KEY, { scope: 'workspace' }) ?? readStorageString(KEY)
     if (raw) return parsePagePrefs(JSON.parse(raw) as unknown)
     const legacy = readStorageString(LEGACY_WIDTH_KEY, { scope: 'workspace' }) ?? readStorageString(LEGACY_WIDTH_KEY)
-    return { ...DEFAULT_PREFS, wide: legacy === 'full' }
+    return { ...DEFAULT_PAGE_PREFS, wide: legacy === 'full' }
   } catch {
-    return { ...DEFAULT_PREFS }
+    return { ...DEFAULT_PAGE_PREFS }
   }
 }
 
@@ -129,7 +90,7 @@ function samePagePrefs(a: PagePrefs, b: PagePrefs) {
 }
 
 const pagePrefsStore = createExternalStore<PagePrefs>(
-  typeof localStorage === 'undefined' ? { ...DEFAULT_PREFS } : readCachedPagePrefs(),
+  typeof localStorage === 'undefined' ? { ...DEFAULT_PAGE_PREFS } : readCachedPagePrefs(),
   { equals: samePagePrefs },
 )
 let prefsWriteGen = 0

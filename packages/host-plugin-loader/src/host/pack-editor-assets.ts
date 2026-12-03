@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { hashedAssetRel, isHashedAssetName } from './asset-cas.ts'
 import { assetNamesFromMarkdown } from '@biu/type-file-system/asset-ref'
 
-function rewritePackedName(body: string, name: string, dest: string) {
+export function rewritePackedAssetName(body: string, name: string, dest: string) {
   const patterns = [
     `/api/db/file/${name}`,
     `/api/page/file/${name}`,
@@ -35,7 +35,7 @@ export function copyReferencedEditorAssets(opts: { body: string; assetsDir: stri
     const from = resolveAssetPath(opts.assetsDir, name)
     if (!from) throw new Error(`pack missing asset: ${name}`)
     copyFileSync(from, join(assetsDest, name))
-    next = rewritePackedName(next, name, `assets/${name}`)
+    next = rewritePackedAssetName(next, name, `assets/${name}`)
   }
   return next
 }

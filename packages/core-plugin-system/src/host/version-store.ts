@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
-import { access, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import { BoundedMap } from '@biu/biu-ui/cache'
 import type { StoreManifestFields } from './plugin-create.ts'
+import { pathExists } from './plugin-manifest-io.ts'
 import { buildZipArchiveAsync, type ZipEntry } from './zip.ts'
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '.DS_Store'])
@@ -68,15 +69,6 @@ function isSafePluginId(id: string) {
 
 function isSafeHash(hash: string) {
   return /^[0-9a-f]{6,64}$/.test(hash)
-}
-
-async function pathExists(target: string): Promise<boolean> {
-  try {
-    await access(target)
-    return true
-  } catch {
-    return false
-  }
 }
 
 async function collectFiles(

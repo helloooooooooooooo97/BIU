@@ -7,6 +7,7 @@ import {
   currentRequestWorkspaceId,
   isHashedAssetName,
 } from '@biu/host-plugin-loader/data-dir'
+import { rewritePackedAssetName } from '@biu/host-plugin-loader/pack-editor-assets'
 import { getBlobPort, type BlobStorePort } from '@biu/host-plugin-loader/ports'
 import { assetNamesFromMarkdown } from '@biu/type-file-system/asset-ref'
 import {
@@ -38,19 +39,6 @@ import {
   type PackPluginResult,
   type PluginStoreInternals,
 } from './plugin-store-types.ts'
-
-function rewritePackedAssetName(body: string, name: string, dest: string) {
-  const patterns = [
-    `/api/db/file/${name}`,
-    `/api/page/file/${name}`,
-    `/api/doc/file/${name}`,
-    `assets/${name}`,
-    `.page/assets/${name}`,
-  ]
-  let next = body
-  for (const from of patterns) next = next.split(from).join(dest)
-  return next
-}
 
 /** 写入打包产物文件：提供 BlobStorePort 时走 blob.put，未提供时回退到本地 fs.writeFile。 */
 export async function writePluginPackAsset(

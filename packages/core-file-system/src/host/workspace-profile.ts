@@ -1,29 +1,13 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { profilePath } from '@biu/host-plugin-loader/data-dir'
+import { DEFAULT_PAGE_PREFS, parsePagePrefs, type BodyScale, type PagePrefs } from '../shared/page-prefs.ts'
+
+export { DEFAULT_PAGE_PREFS, parsePagePrefs, type BodyScale, type PagePrefs }
 
 export type ThemeMode = 'light' | 'dark'
 export type ThemeAccent = 'blue' | 'purple' | 'green' | 'orange' | 'pink' | 'red'
-export type BodyScale = 'sm' | 'md' | 'lg'
-
-export type PagePrefs = {
-  wide: boolean
-  outlineExpand: boolean
-  outlinePin: boolean
-  navPin: boolean
-  bodySize: BodyScale
-  bodyGap: BodyScale
-}
-
-export const DEFAULT_PAGE_PREFS: PagePrefs = {
-  wide: false,
-  outlineExpand: true,
-  outlinePin: false,
-  navPin: false,
-  bodySize: 'md',
-  bodyGap: 'md',
-}
 
 export type WorkspaceProfile = {
   name: string
@@ -34,7 +18,6 @@ export type WorkspaceProfile = {
 }
 
 const EMPTY: WorkspaceProfile = { name: '', avatar: '', theme: 'light', accent: 'blue', pagePrefs: { ...DEFAULT_PAGE_PREFS } }
-const SCALES = new Set<BodyScale>(['sm', 'md', 'lg'])
 const ACCENTS = new Set<ThemeAccent>(['blue', 'purple', 'green', 'orange', 'pink', 'red'])
 
 function parseTheme(value: unknown): ThemeMode {
@@ -43,27 +26,6 @@ function parseTheme(value: unknown): ThemeMode {
 
 function parseAccent(value: unknown): ThemeAccent {
   return typeof value === 'string' && ACCENTS.has(value as ThemeAccent) ? (value as ThemeAccent) : 'blue'
-}
-
-function asScale(value: unknown, fallback: BodyScale): BodyScale {
-  return typeof value === 'string' && SCALES.has(value as BodyScale) ? (value as BodyScale) : fallback
-}
-
-function asBool(value: unknown, fallback: boolean): boolean {
-  return typeof value === 'boolean' ? value : fallback
-}
-
-export function parsePagePrefs(value: unknown, fallback: PagePrefs = DEFAULT_PAGE_PREFS): PagePrefs {
-  if (!value || typeof value !== 'object') return { ...fallback }
-  const rec = value as Partial<PagePrefs>
-  return {
-    wide: asBool(rec.wide, fallback.wide),
-    outlineExpand: asBool(rec.outlineExpand, fallback.outlineExpand),
-    outlinePin: asBool(rec.outlinePin, fallback.outlinePin),
-    navPin: asBool(rec.navPin, fallback.navPin),
-    bodySize: asScale(rec.bodySize, fallback.bodySize),
-    bodyGap: asScale(rec.bodyGap, fallback.bodyGap),
-  }
 }
 
 export function workspaceProfilePath() {
@@ -134,19 +96,6 @@ export async function writeWorkspaceProfileAsync(
   await mkdir(dirname(file), { recursive: true })
   await writeFile(file, `${JSON.stringify(saved, null, 2)}\n`)
   return saved
-}
-
-export function profileExists() {
-  return existsSync(workspaceProfilePath())
-}
-
-export async function profileExistsAsync(): Promise<boolean> {
-  try {
-    await access(workspaceProfilePath())
-    return true
-  } catch {
-    return false
-  }
 }
 
 function toPublicProfilePayload(current: WorkspaceProfile, pagePrefs: unknown) {

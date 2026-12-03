@@ -15,6 +15,10 @@ import {
 } from '@biu/biu-ui/workspace-avatar'
 import { TagChip } from '@biu/biu-ui/tag-chip'
 import { ConfirmDialog } from '@biu/biu-ui/confirm-dialog'
+import {
+  defaultWorkspacePermissionPolicy,
+  type WorkspacePermissionPolicy,
+} from '@biu/host-account/workspace-permissions'
 import { chromeIcon } from './chrome-icon.ts'
 import { clearWorkspaceId, writeWorkspaceId } from './tenant-fetch.ts'
 import {
@@ -757,16 +761,6 @@ export function ShellSettingsMembers() {
   return <ShellSettingsCollab panel="members" />
 }
 
-type WorkspaceCollectionPermission = {
-  allowExternalShare: boolean
-  allowEditShare?: boolean
-}
-
-type WorkspacePermissionPolicyState = {
-  allowExternalShare: boolean
-  collections: Record<string, WorkspaceCollectionPermission>
-}
-
 const WORKSPACE_PERMISSION_COLLECTIONS: ReadonlyArray<{
   path: string
   label: string
@@ -780,27 +774,13 @@ const WORKSPACE_PERMISSION_COLLECTIONS: ReadonlyArray<{
   { path: '/mcp', label: 'MCP', desc: '外部工具服务连接配置' },
 ]
 
-function defaultClientWorkspacePolicy(): WorkspacePermissionPolicyState {
-  return {
-    allowExternalShare: true,
-    collections: {
-      '/pages': { allowExternalShare: true },
-      '/agents': { allowExternalShare: true, allowEditShare: true },
-      '/tags': { allowExternalShare: true },
-      '/plugins': { allowExternalShare: true },
-      '/skills': { allowExternalShare: true },
-      '/mcp': { allowExternalShare: true },
-    },
-  }
-}
-
 async function fetchWorkspacePermissionsData(token: string): Promise<
   | {
       ok: true
       activeId: string
       workspaceName: string
       workspaceLocation: 'device' | 'cloud'
-      policy?: WorkspacePermissionPolicyState
+      policy?: WorkspacePermissionPolicy
       canEdit: boolean
     }
   | { ok: false; error: string }
@@ -819,7 +799,7 @@ async function fetchWorkspacePermissionsData(token: string): Promise<
       return { ok: true, activeId: '', workspaceName, workspaceLocation, canEdit: false }
     }
     const res = (await accountFetch(token, `/api/account/workspaces/${encodeURIComponent(activeId)}/permissions`)) as {
-      policy?: WorkspacePermissionPolicyState
+      policy?: WorkspacePermissionPolicy
       canEdit?: boolean
     }
     return {
@@ -839,12 +819,12 @@ async function patchWorkspacePermissionsData(
   token: string,
   workspaceId: string,
   patch: Record<string, unknown>,
-): Promise<{ ok: true; policy?: WorkspacePermissionPolicyState } | { ok: false; error: string }> {
+): Promise<{ ok: true; policy?: WorkspacePermissionPolicy } | { ok: false; error: string }> {
   try {
     const res = (await accountFetch(token, `/api/account/workspaces/${encodeURIComponent(workspaceId)}/permissions`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
-    })) as { policy?: WorkspacePermissionPolicyState; canEdit?: boolean }
+    })) as { policy?: WorkspacePermissionPolicy; canEdit?: boolean }
     return { ok: true, policy: res.policy }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : '更新权限设置失败' }
@@ -856,7 +836,7 @@ export function ShellSettingsPermissions() {
   const [workspaceId, setWorkspaceId] = useState('')
   const [workspaceName, setWorkspaceName] = useState('')
   const [workspaceLocation, setWorkspaceLocation] = useState<'device' | 'cloud'>('device')
-  const [policy, setPolicy] = useState<WorkspacePermissionPolicyState>(() => defaultClientWorkspacePolicy())
+  const [policy, setPolicy] = useState<WorkspacePermissionPolicy>(() => defaultWorkspacePermissionPolicy())
   const [canEdit, setCanEdit] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)

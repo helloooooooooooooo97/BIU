@@ -11,6 +11,7 @@
     "./cloud-folders": "./src/host/cloud-folders.ts",
     "./data-dir": "./src/host/data-dir.ts",
     "./env": "./src/host/env.ts",
+    "./pack-editor-assets": "./src/host/pack-editor-assets.ts",
     "./ports": "./src/host/ports.ts",
     "./runtime": "./src/host/runtime.ts",
     "./tenant-state": "./src/host/tenant-state.ts"
