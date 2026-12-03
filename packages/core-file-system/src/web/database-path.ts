@@ -186,3 +186,16 @@ export function viewsCatalogSource(search: string): string {
   const raw = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search).get('source')
   return raw ? normalizeCollectionPath(raw) : ''
 }
+
+const ACCESS_REQUESTABLE_COLLECTIONS = new Set([
+  PAGES_COLLECTION_PATH,
+  AGENTS_COLLECTION_PATH,
+  TAGS_COLLECTION_PATH,
+  PLUGINS_COLLECTION_PATH,
+  SKILLS_COLLECTION_PATH,
+  MCP_COLLECTION_PATH,
+])
+
+export function isAccessRequestableCollection(collectionPath: string): boolean {
+  return ACCESS_REQUESTABLE_COLLECTIONS.has(String(collectionPath ?? '').trim())
+}

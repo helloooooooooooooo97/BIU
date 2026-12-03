@@ -8,19 +8,7 @@ import {
   type AccessRequestRole,
 } from './authz-api.ts'
 import { roleActionLabel } from '../shared/authz-labels.ts'
-
-const ACCESS_REQUESTABLE_COLLECTIONS = new Set([
-  '/pages',
-  '/agents',
-  '/tags',
-  '/plugins',
-  '/skills',
-  '/mcp',
-])
-
-export function isAccessRequestableCollection(collectionPath: string): boolean {
-  return ACCESS_REQUESTABLE_COLLECTIONS.has(String(collectionPath ?? '').trim())
-}
+export { isAccessRequestableCollection } from './database-path.ts'
 
 export function accessRequestRoleOptions(collection: string): Array<{ value: AccessRequestRole; label: string }> {
   if (collection === '/agents') {
