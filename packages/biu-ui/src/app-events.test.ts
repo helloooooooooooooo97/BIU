@@ -33,4 +33,37 @@ describe('app-events typed bus', () => {
     emitAppEvent('biu:inspector-open')
     expect(fn).toHaveBeenCalledTimes(2)
   })
+
+  it('supports extended editor, plugin, and fsdb events with synchronous detail handshake', () => {
+    const jumps: Array<unknown> = []
+    const offJump = onAppEvent('biu:content-jump', (detail) => jumps.push(detail))
+    const offTitle = onAppEvent('biu:focus-record-title', (detail) => {
+      if (detail && 'rejected' in detail) detail.rejected = true
+    })
+    const offTab = onAppEvent('biu:plugin-tab-open', (detail) => jumps.push(detail))
+    const offSaved = onAppEvent('fsdb:saved-view', (detail) => jumps.push(detail))
+    const offSandbox = onAppEvent('biu:sandbox-active', () => jumps.push('sandbox-active'))
+
+    emitAppEvent('biu:content-jump', { path: '/pages/p1', start_line: 3, end_line: 5, navigate: true })
+    emitAppEvent('biu:plugin-tab-open', { plugin: 'demo-plugin' })
+    emitAppEvent('fsdb:saved-view', { collection: '/tasks', view: { id: 'v1' } })
+    emitAppEvent('biu:sandbox-active')
+
+    const handshake = { recordId: 'r1', appendText: 'hello', rejected: false }
+    emitAppEvent('biu:focus-record-title', handshake)
+    expect(handshake.rejected).toBe(true)
+
+    expect(jumps).toEqual([
+      { path: '/pages/p1', start_line: 3, end_line: 5, navigate: true },
+      { plugin: 'demo-plugin' },
+      { collection: '/tasks', view: { id: 'v1' } },
+      'sandbox-active',
+    ])
+
+    offJump()
+    offTitle()
+    offTab()
+    offSaved()
+    offSandbox()
+  })
 })

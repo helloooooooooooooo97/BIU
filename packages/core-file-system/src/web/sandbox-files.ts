@@ -1,3 +1,4 @@
+import { apiFetch } from '@biu/biu-ui/api-client'
 import { asAttachmentList, type AttachmentValue } from '@biu/type-file-system'
 import { documentLogicalName, uploadDbAsset, uploadDbDocument } from './cell-media.tsx'
 
@@ -29,7 +30,7 @@ async function readDbAsset(
     ? `/api/db/file/${encodeURIComponent(name)}?path=${encodeURIComponent(path)}`
     : `/api/db/file/${encodeURIComponent(name)}`
   const init: RequestInit | undefined = path ? { headers: { 'x-biu-resource-path': path } } : undefined
-  const res = await fetch(url, init)
+  const res = await apiFetch(url, init)
   if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error || res.statusText)
   if (as === 'bytes') return new Uint8Array(await res.arrayBuffer())
   return res.text()

@@ -1,3 +1,4 @@
+import { apiFetch } from '@biu/biu-ui/api-client'
 import { memo, useCallback, useEffect, useRef, type MouseEvent } from 'react'
 import type { NodeViewProps } from '@tiptap/react'
 import { NodeViewWrapper } from '@tiptap/react'
@@ -15,7 +16,7 @@ async function copyPageAsset(from: string, to: string) {
   const src = assetName(from)
   const dest = assetName(to)
   const path = pageResourcePath()
-  const res = await fetch(pageFileUrl(src, { path }))
+  const res = await apiFetch(pageFileUrl(src, { path }))
   const text = res.ok ? await res.text() : ''
   const jsonName = /\.json$/i.test(dest)
   let body = text
@@ -34,7 +35,7 @@ async function copyPageAsset(from: string, to: string) {
   } else if (/\.html?$/i.test(dest)) {
     type = 'text/html; charset=utf-8'
   }
-  await fetch(pageFileUrl(dest, { path }), {
+  await apiFetch(pageFileUrl(dest, { path }), {
     method: 'PUT',
     headers: { 'Content-Type': type, ...(path ? { 'x-biu-resource-path': path } : {}) },
     body,

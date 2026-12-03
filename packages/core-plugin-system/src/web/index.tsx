@@ -213,8 +213,7 @@ function PluginWorkbenchTabsBridge(props: SlotProps) {
   }, [workbenchTabs])
 
   useEffect(() => {
-    const onOpenRequest = (event: Event) => {
-      const detail = (event as CustomEvent<{ plugin?: unknown }>).detail
+    return onAppEvent(PLUGIN_TAB_OPEN_EVENT, (detail) => {
       const pluginId = typeof detail?.plugin === 'string' ? detail.plugin.trim() : ''
       if (!pluginId) return
       const currentTabs = slots.list('workbench-tabs')
@@ -225,10 +224,8 @@ function PluginWorkbenchTabsBridge(props: SlotProps) {
         return
       }
       pendingOpenRef.current.set(pluginId, Date.now() + PENDING_OPEN_TTL_MS)
-      window.dispatchEvent(new CustomEvent(ENABLE_PAGE_BLOCK_PLUGIN, { detail: { plugin: pluginId } }))
-    }
-    window.addEventListener(PLUGIN_TAB_OPEN_EVENT, onOpenRequest)
-    return () => window.removeEventListener(PLUGIN_TAB_OPEN_EVENT, onOpenRequest)
+      emitAppEvent(ENABLE_PAGE_BLOCK_PLUGIN, { plugin: pluginId })
+    })
   }, [slots])
 
   return null

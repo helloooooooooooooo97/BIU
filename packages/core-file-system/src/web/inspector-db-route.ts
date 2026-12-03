@@ -1,5 +1,6 @@
 /** 检查器里每个数据库 Tab 有自己的路径，不改中间主界面。 */
 
+import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
 import { registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { CONTENT_JUMP_EVENT, parseContentJump } from '@biu/type-file-system'
@@ -250,7 +251,7 @@ function pickCanonicalPane(ids: string[], prefer?: string) {
 
 function emitInspectorPanesClosed(ids: string[]) {
   for (const id of ids) {
-    window.dispatchEvent(new CustomEvent(INSPECTOR_PANE_CLOSED_EVENT, { detail: id }))
+    emitAppEvent(INSPECTOR_PANE_CLOSED_EVENT, id)
   }
 }
 
@@ -283,7 +284,7 @@ function revealInspectorPane(
   opts?: { split?: InspectorSplitSide; sourcePaneId?: string },
 ) {
   setInspectorDbPath(paneId, href)
-  window.dispatchEvent(new Event(INSPECTOR_OPEN_EVENT))
+  emitAppEvent(INSPECTOR_OPEN_EVENT)
   const detail =
     opts?.split || opts?.sourcePaneId
       ? {
@@ -292,7 +293,7 @@ function revealInspectorPane(
           ...(opts.sourcePaneId ? { sourcePaneId: opts.sourcePaneId } : {}),
         }
       : paneId
-  window.dispatchEvent(new CustomEvent(INSPECTOR_TAB_EVENT, { detail }))
+  emitAppEvent(INSPECTOR_TAB_EVENT, detail)
 }
 
 function nextInspectorPaneId(tabId: string) {
@@ -406,7 +407,7 @@ export function applyDatabaseChannelPayload(payload: unknown, currentSessionId?:
   const tablePath = savedViewTablePath(savedRaw, collection)
   if (savedView && tablePath) {
     upsertSavedView(tablePath, savedView)
-    window.dispatchEvent(new CustomEvent(SAVED_VIEW_EVENT, { detail: { collection: tablePath, view: savedView } }))
+    emitAppEvent(SAVED_VIEW_EVENT, { collection: tablePath, view: savedView })
   }
   const sessionId = String((payload as { sessionId?: unknown }).sessionId ?? '').trim()
   const sessionOk = Boolean(sessionId && currentSessionId && sessionId === String(currentSessionId))
@@ -416,7 +417,7 @@ export function applyDatabaseChannelPayload(payload: unknown, currentSessionId?:
   }
   if (phase === 'done') {
     const jump = parseContentJump((payload as { contentJump?: unknown }).contentJump)
-    if (jump) window.dispatchEvent(new CustomEvent(CONTENT_JUMP_EVENT, { detail: jump }))
+    if (jump) emitAppEvent(CONTENT_JUMP_EVENT, jump)
   }
 }
 
@@ -461,17 +462,12 @@ export {
   SAVED_VIEW_EVENT,
 }
 
-function onInspectorReveal(event: Event) {
-  applyDatabaseReveal((event as CustomEvent).detail)
-}
-
-function onInspectorPaneClosed(event: Event) {
-  const detail = (event as CustomEvent).detail
-  const paneId = typeof detail === 'string' ? detail : String((detail as { paneId?: unknown })?.paneId ?? '')
-  if (paneId.startsWith('database:')) clearInspectorDbPath(paneId)
-}
-
 if (typeof window !== 'undefined') {
-  window.addEventListener(INSPECTOR_REVEAL_EVENT, onInspectorReveal)
-  window.addEventListener(INSPECTOR_PANE_CLOSED_EVENT, onInspectorPaneClosed)
+  onAppEvent(INSPECTOR_REVEAL_EVENT, (detail) => {
+    applyDatabaseReveal(detail)
+  })
+  onAppEvent(INSPECTOR_PANE_CLOSED_EVENT, (detail) => {
+    const paneId = typeof detail === 'string' ? detail : String((detail as { paneId?: unknown } | undefined)?.paneId ?? '')
+    if (paneId.startsWith('database:')) clearInspectorDbPath(paneId)
+  })
 }

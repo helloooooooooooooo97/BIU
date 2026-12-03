@@ -5,6 +5,7 @@ import type { CollectionSchema, DbRecord, FieldSpec } from '@biu/type-file-syste
 import type { EditorContentConflictState, EditorDoc } from '@biu/type-file-system/editor-doc'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronUpIcon, ClockIcon, HashtagIcon, ShareIcon } from '@heroicons/react/16/solid'
 import { AnchorMenu, RecordEmojiBoard, RecordIconView, isRecordImageIcon } from '@biu/biu-ui'
+import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import { contentFieldKey, fieldHasValue, formatField, resolveFieldType } from './fields.ts'
 import { LocalText, type LocalTextHandle } from './controls.tsx'
@@ -386,8 +387,8 @@ export function RecordDetail({
   const draftRef = useRef(draft)
   draftRef.current = draft
   useEffect(() => {
-    const onTitle = (event: Event) => {
-      const detail = (event as CustomEvent<FocusRecordTitleDetail | undefined>).detail
+    return onAppEvent(FOCUS_RECORD_TITLE, (rawDetail) => {
+      const detail = rawDetail as FocusRecordTitleDetail | undefined
       if (detail?.recordId && detail.recordId !== selected.id) return
       const appendText = detail?.appendText ?? ''
       if (appendText) {
@@ -417,11 +418,7 @@ export function RecordDetail({
       const go = () => focusRecordTitleNear(mainRef.current)
       go()
       requestAnimationFrame(go)
-    }
-    window.addEventListener(FOCUS_RECORD_TITLE, onTitle)
-    return () => {
-      window.removeEventListener(FOCUS_RECORD_TITLE, onTitle)
-    }
+    })
   }, [readOnly, schema, selected, setDraft, writeOne])
 
   useEffect(() => {
@@ -457,11 +454,7 @@ export function RecordDetail({
     setOpenPanes({})
     setOpenFolds({})
   }, [selected.id, headingOutline, visibleColumnsKey])
-  useEffect(() => {
-    const onOutline = () => setOutlineOn((prev) => !prev)
-    window.addEventListener(PAGE_OUTLINE_EVENT, onOutline)
-    return () => window.removeEventListener(PAGE_OUTLINE_EVENT, onOutline)
-  }, [])
+  useEffect(() => onAppEvent(PAGE_OUTLINE_EVENT, () => setOutlineOn((prev) => !prev)), [])
 
   const propertyEntries = Object.entries(schema.fields)
     .filter(([key, field]) => {
@@ -499,7 +492,7 @@ export function RecordDetail({
                   title={labelOf(selected)}
                   onChange={(next) => {
                     void Promise.resolve(writePatch(selected, { banner: next })).then(() => {
-                      window.dispatchEvent(new Event(FSDB_CHANGE_EVENT))
+                      emitAppEvent(FSDB_CHANGE_EVENT)
                     })
                   }}
                 />
@@ -558,14 +551,14 @@ export function RecordDetail({
                             mode: 'enter',
                             ...(after.length > 0 ? { insertText: after } : {}),
                           }
-                          window.dispatchEvent(new CustomEvent(FOCUS_RECORD_CONTENT, { detail }))
+                          emitAppEvent(FOCUS_RECORD_CONTENT, detail)
                           return
                         }
                         const detail: FocusRecordContentDetail = {
                           recordId: selected.id,
                           mode: 'move',
                         }
-                        window.dispatchEvent(new CustomEvent(FOCUS_RECORD_CONTENT, { detail }))
+                        emitAppEvent(FOCUS_RECORD_CONTENT, detail)
                       }}
                       onCommit={(raw) => {
                         const next = raw.trim()
@@ -777,7 +770,7 @@ export function RecordDetail({
                             return
                           event.preventDefault()
                           if (!focusRecordTitleNear(el)) {
-                            window.dispatchEvent(new Event(FOCUS_RECORD_TITLE))
+                            emitAppEvent(FOCUS_RECORD_TITLE)
                           }
                         }}
                         onCommit={(next) => {

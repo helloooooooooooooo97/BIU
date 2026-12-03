@@ -1,0 +1,499 @@
+import { mergeContentEditFiles, type SessionGoal, type SessionInspectorBind } from '@biu/type-session'
+import type { ChatNode, SessionEvent, TrajectoryRow } from './session-project.ts'
+
+export interface ApprovalItem {
+  id: string
+  name: string
+  args: Record<string, unknown>
+}
+
+export interface SessionListItem {
+  id: string
+  title: string
+  eventCount: number
+  updatedAt: number
+  /** 最近一次用户发消息的时间；没有消息时缺省，排序回退到 updatedAt */
+  lastMessageAt?: number
+  /** host 列表快照：该 session 的 agent 是否在跑 */
+  busy?: boolean
+  project?: { name: string; path?: string; boundAt: number }
+  mascot?: { shape: string; color: string; eye?: number }
+  tag?: { tags: string[]; values?: Record<string, Record<string, unknown>> }
+  pinned?: boolean
+  /** 创建者账号 ID（云端协作空间中用于展示其他创建人头像）。 */
+  createdBy?: string
+  /** 云端记录。本机只留缓存，改动走云端接口。 */
+  remote?: boolean
+  inspector?: SessionInspectorBind
+  goal?: SessionGoal
+}
+
+export type ConversationView = 'chat' | 'debug'
+export type ApprovalMode = 'auto' | 'hold'
+
+/** 当前 session agent inbox 中尚未 claim 的排队消息 */
+export type InboxQueueItem = {
+  id: string
+  kind: 'wake' | 'inject'
+  text: string
+}
+
+/** 打开会话与上翻分页都只拉最近 / 更早的 100 轮，不再一次全量。 */
+export const SESSION_TAIL_TURNS = 100
+export const TRAJECTORY_TAIL_TURNS = 48
+
+/** send 乐观 busy 后，列表短暂仍可能 busy:false；超过此时长以列表为准。 */
+export const BUSY_HOLD_MS = 1500
+export const SESSION_CACHE_MAX = 16
+
+export interface UsageTrendPoint {
+  seq: number
+  turn: number
+  input: number
+  output: number
+  cache: number
+}
+
+export interface UsageTrend {
+  points: UsageTrendPoint[]
+  /** 压缩点 seq：上下文在此重置的位置 */
+  compactions: number[]
+}
+
+export interface SessionViewState {
+  sessionId: string | null
+  events: SessionEvent[]
+  nodes: ChatNode[]
+  trajectory: TrajectoryRow[]
+  sessions: SessionListItem[]
+  view: ConversationView
+  focusCallId?: string
+  agentStatus: 'idle' | 'running'
+  agentStep?: number
+  pending: boolean
+  /** 忙碌时已入队、尚未开始的 wake/inject */
+  inbox: InboxQueueItem[]
+  /** 任意 session 的 busy（含 Live 派工的 worker）；侧栏 mascot 用 */
+  busySessions: Record<string, true>
+  approvalMode: ApprovalMode
+  approvals: ApprovalItem[]
+  project?: { name: string; path?: string; boundAt: number }
+  /** Chat 是否还有更早 turn */
+  hasMoreOlder: boolean
+  loadingOlder: boolean
+  /** Trajectory 索引是否还有更早 turn */
+  trajectoryHasMore: boolean
+  trajectoryLoading: boolean
+  totalTurns: number
+  /** 切会话且无缓存：保留上一段画面直到新数据到齐，避免先闪 EmptyHero */
+  switchingSession: boolean
+  /** 当前 session 的检查器绑定，只来自 GET /api/agents/:id */
+  sessionInspector?: SessionInspectorBind
+  inspectorReady: boolean
+  error?: string
+}
+
+export const EMPTY_SESSION_VIEW_STATE: SessionViewState = {
+  sessionId: null,
+  events: [],
+  nodes: [],
+  trajectory: [],
+  sessions: [],
+  view: 'chat',
+  agentStatus: 'idle',
+  pending: false,
+  inbox: [],
+  busySessions: {},
+  approvalMode: 'auto',
+  approvals: [],
+  hasMoreOlder: false,
+  loadingOlder: false,
+  trajectoryHasMore: false,
+  trajectoryLoading: false,
+  totalTurns: 0,
+  switchingSession: false,
+  inspectorReady: false,
+}
+
+export type SessionPayload = {
+  id: string
+  busy?: boolean
+  events: SessionEvent[]
+  hasMore?: boolean
+  totalTurns?: number
+  totalEvents?: number
+  project?: { name: string; path?: string; boundAt: number }
+  config?: { inspector?: SessionInspectorBind; goal?: SessionGoal }
+  inspector?: SessionInspectorBind
+}
+
+export type TrajectoryPayload = {
+  id: string
+  rows?: TrajectoryRow[]
+  hasMore?: boolean
+  totalTurns?: number
+}
+
+export type SessionCacheEntry = {
+  events: SessionEvent[]
+  nodes: ChatNode[]
+  project?: { name: string; path?: string; boundAt: number }
+  hasMoreOlder: boolean
+  totalTurns: number
+}
+
+export function pendingInspectorPatch(): Pick<SessionViewState, 'sessionInspector' | 'inspectorReady'> {
+  return { sessionInspector: undefined, inspectorReady: false }
+}
+
+export function emptyThreadResetPatch(): Partial<SessionViewState> {
+  return {
+    events: [],
+    nodes: [],
+    trajectory: [],
+    view: 'chat',
+    focusCallId: undefined,
+    hasMoreOlder: false,
+    loadingOlder: false,
+    trajectoryHasMore: false,
+    trajectoryLoading: false,
+    totalTurns: 0,
+    switchingSession: false,
+  }
+}
+
+export function isSameProjectMeta(
+  a?: { name: string; path?: string; boundAt: number },
+  b?: { name: string; path?: string; boundAt: number },
+): boolean {
+  return (
+    a === b ||
+    (Boolean(a) === Boolean(b) &&
+      a?.name === b?.name &&
+      a?.path === b?.path &&
+      a?.boundAt === b?.boundAt)
+  )
+}
+
+export function sessionsEqual(a: SessionListItem[], b: SessionListItem[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i]!
+    const right = b[i]!
+    if (
+      left.id !== right.id ||
+      left.title !== right.title ||
+      left.eventCount !== right.eventCount ||
+      left.updatedAt !== right.updatedAt ||
+      (left.lastMessageAt ?? 0) !== (right.lastMessageAt ?? 0) ||
+      left.project?.path !== right.project?.path ||
+      left.project?.name !== right.project?.name ||
+      left.mascot?.shape !== right.mascot?.shape ||
+      left.mascot?.color !== right.mascot?.color ||
+      left.mascot?.eye !== right.mascot?.eye ||
+      Boolean(left.busy) !== Boolean(right.busy) ||
+      Boolean(left.pinned) !== Boolean(right.pinned) ||
+      (left.tag?.tags ?? []).join('\0') !== (right.tag?.tags ?? []).join('\0') ||
+      JSON.stringify(left.inspector ?? null) !== JSON.stringify(right.inspector ?? null) ||
+      JSON.stringify(left.goal ?? null) !== JSON.stringify(right.goal ?? null)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+export function turnInProgress(events: { type: string }[]) {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const type = events[i]?.type
+    if (type === 'turn/end') return false
+    if (type === 'turn/start') return true
+  }
+  return false
+}
+
+/** 侧栏呼吸看 busySessions；检查器/列表项仍读 session.busy，两边必须一起改。 */
+export function patchSessionBusyList(
+  sessions: SessionListItem[],
+  sessionId: string | null | undefined,
+  busy: boolean,
+): SessionListItem[] | undefined {
+  if (!sessionId) return undefined
+  let changed = false
+  const next = sessions.map((item) => {
+    if (item.id !== sessionId || Boolean(item.busy) === busy) return item
+    changed = true
+    return { ...item, busy }
+  })
+  return changed ? next : undefined
+}
+
+export function forgetStaleListBusy(
+  sessions: SessionListItem[],
+  locallyIdle: ReadonlySet<string>,
+): SessionListItem[] {
+  if (!locallyIdle.size) return sessions
+  let changed = false
+  const next = sessions.map((item) => {
+    if (!item.busy || !locallyIdle.has(item.id)) return item
+    changed = true
+    return { ...item, busy: false }
+  })
+  return changed ? next : sessions
+}
+
+export function reconcileInboxWithLocals(
+  currentInbox: InboxQueueItem[],
+  serverInbox: InboxQueueItem[],
+): InboxQueueItem[] {
+  const server = Array.isArray(serverInbox) ? serverInbox : []
+  const used = new Set<string>()
+  const locals = currentInbox.filter((item) => item.id.startsWith('local-'))
+  const keep = locals.filter((local) => {
+    // Match by text even if server promoted/demoted kind between wake and inject.
+    const hit = server.find((item) => item.text === local.text && !used.has(item.id))
+    if (hit) {
+      used.add(hit.id)
+      return false
+    }
+    return true
+  })
+  return keep.length ? [...server, ...keep] : server
+}
+
+export function hydrateSessionDeltaEvent(existingList: SessionEvent[], event: SessionEvent): SessionEvent {
+  if (event.type === 'tool/call' && typeof event.argumentsDelta === 'string') {
+    const prev =
+      existingList.find((item) => item.seq === event.seq && item.type === 'tool/call') ??
+      [...existingList].reverse().find((item) => item.type === 'tool/call' && item.id === event.id)
+    const prevArgs = prev && prev.type === 'tool/call' ? prev.arguments : ''
+    const { argumentsDelta, ...rest } = event
+    return { ...rest, arguments: prevArgs + argumentsDelta }
+  }
+  if (event.type === 'tool/result' && typeof event.detailDelta === 'string') {
+    const prev =
+      existingList.find((item) => item.seq === event.seq && item.type === 'tool/result') ??
+      [...existingList].reverse().find((item) => item.type === 'tool/result' && item.id === event.id)
+    const prevDetail = prev && prev.type === 'tool/result' ? prev.detail : ''
+    const { detailDelta, ...rest } = event
+    return { ...rest, detail: prevDetail + detailDelta }
+  }
+  return event
+}
+
+/** 将单条实时 SessionEvent（含增量 chunk / tool delta / 乐观消息替换）纯函数式并入事件列表。 */
+export function applySessionEvent(base: SessionEvent[], rawEvent: SessionEvent): SessionEvent[] {
+  const event = hydrateSessionDeltaEvent(base, rawEvent)
+  const dropPartialTools =
+    event.type === 'step/end' ||
+    event.type === 'turn/end' ||
+    (event.type === 'assistant/message' && !event.tool_calls?.length)
+  const cleaned = dropPartialTools
+    ? base.filter((item) => !(item.type === 'tool/call' && item.partial))
+    : base
+  const withoutOptimistic =
+    event.type === 'user/message'
+      ? cleaned.filter(
+          (item) => !(item.type === 'user/message' && item.seq < 0 && item.text === event.text),
+        )
+      : cleaned
+  return upsertEvent(withoutOptimistic, event)
+}
+
+export function upsertEvent(events: SessionEvent[], event: SessionEvent): SessionEvent[] {
+  if (event.type === 'content/edits') {
+    const idx = events.findLastIndex((item) => item.type === 'content/edits' && item.turn === event.turn)
+    if (idx >= 0) {
+      const prev = events[idx]
+      if (prev?.type === 'content/edits') {
+        const next = [...events]
+        next[idx] = {
+          ...prev,
+          files: mergeContentEditFiles(prev.files, event.files),
+          ts: event.ts,
+        }
+        return next
+      }
+    }
+  }
+  if (event.type === 'tool/call') {
+    const idx = events.findLastIndex((item) => item.type === 'tool/call' && item.id === event.id)
+    if (idx >= 0) {
+      const prev = events[idx]
+      if (prev?.type === 'tool/call') {
+        const promoted = (prev.seq < 0 || Boolean(prev.partial)) && event.seq >= 0 && !event.partial
+        const next = [...events]
+        next[idx] = {
+          ...prev,
+          name: event.name || prev.name,
+          arguments: event.arguments,
+          ts: event.ts,
+          seq: promoted ? event.seq : prev.seq,
+          ...(event.partial && !promoted ? { partial: true } : { partial: undefined }),
+        }
+        return promoted ? next.sort(compareSessionEvents) : next
+      }
+    }
+  }
+  if (event.type === 'tool/result') {
+    const idx = events.findLastIndex((item) => item.type === 'tool/result' && item.id === event.id)
+    if (idx >= 0) {
+      const prev = events[idx]
+      if (prev?.type === 'tool/result') {
+        const next = [...events]
+        next[idx] = {
+          ...prev,
+          name: event.name || prev.name,
+          ok: event.ok,
+          detail: event.detail,
+          ts: event.ts,
+          seq: prev.seq,
+          ...(event.partial ? { partial: true } : { partial: undefined }),
+        }
+        return next
+      }
+    }
+  }
+  if (events.some((item) => item.seq === event.seq)) {
+    if (event.type === 'content/edits') {
+      return events.map((item) =>
+        item.seq === event.seq && item.type === 'content/edits'
+          ? { ...item, files: mergeContentEditFiles(item.files, event.files), ts: event.ts }
+          : item,
+      )
+    }
+    if (event.type === 'tool/call') {
+      return events.map((item) =>
+        item.seq === event.seq && item.type === 'tool/call'
+          ? { ...item, name: event.name || item.name, arguments: event.arguments, ts: event.ts }
+          : item,
+      )
+    }
+    if (event.type === 'tool/result') {
+      return events.map((item) =>
+        item.seq === event.seq && item.type === 'tool/result'
+          ? {
+              ...item,
+              name: event.name || item.name,
+              ok: event.ok,
+              detail: event.detail,
+              ts: event.ts,
+              ...(event.partial ? { partial: true } : { partial: undefined }),
+            }
+          : item,
+      )
+    }
+    return events
+  }
+  if (event.type === 'assistant/chunk') {
+    const last = events.at(-1)
+    if (last?.type === 'assistant/chunk' && (last.channel === 'reasoning') === (event.channel === 'reasoning')) {
+      return [
+        ...events.slice(0, -1),
+        { ...last, text: last.text + event.text, ts: event.ts },
+      ]
+    }
+  }
+  if (event.type === 'assistant/message') {
+    const last = events.at(-1)
+    if (last?.type === 'assistant/chunk' && last.channel !== 'reasoning') {
+      return [...events.slice(0, -1), event]
+    }
+  }
+  return [...events, event].sort(compareSessionEvents)
+}
+
+export function compareSessionEvents(a: SessionEvent, b: SessionEvent) {
+  const aOpt = a.seq < 0
+  const bOpt = b.seq < 0
+  if (aOpt !== bOpt) return aOpt ? 1 : -1
+  if (aOpt && bOpt) return a.ts - b.ts || b.seq - a.seq
+  return a.seq - b.seq
+}
+
+export function patchStreamingNodes(
+  nodes: ChatNode[],
+  chunk: Extract<SessionEvent, { type: 'assistant/chunk' }>,
+): ChatNode[] {
+  const last = nodes.at(-1)
+  if (last?.kind === 'reply') {
+    const parts = [...last.parts]
+    const lastPart = parts.at(-1)
+    const isThink = chunk.channel === 'reasoning'
+    if (lastPart?.kind === (isThink ? 'think' : 'assistant') && lastPart.streaming) {
+      if (lastPart.text === chunk.text) return nodes
+      parts[parts.length - 1] = { ...lastPart, text: chunk.text, streaming: true }
+    } else {
+      if (isThink) {
+        parts.push({ id: `think-${chunk.seq}`, kind: 'think', text: chunk.text, streaming: true })
+      } else {
+        if (lastPart?.kind === 'think' && lastPart.streaming) {
+          parts[parts.length - 1] = { ...lastPart, streaming: false }
+        }
+        parts.push({ id: `a-${chunk.seq}`, kind: 'assistant', text: chunk.text, streaming: true })
+      }
+    }
+    const copyText = parts
+      .filter((part) => part.kind === 'assistant')
+      .map((part) => (part.kind === 'assistant' ? part.text.trim() : ''))
+      .filter(Boolean)
+      .join('\n\n')
+    return [...nodes.slice(0, -1), { ...last, parts, copyText, streaming: true, finished: false }]
+  }
+  return [
+    ...nodes,
+    {
+      id: `r-${chunk.seq}`,
+      kind: 'reply',
+      parts: [{ id: `a-${chunk.seq}`, kind: chunk.channel === 'reasoning' ? 'think' : 'assistant', text: chunk.text, streaming: true }],
+      copyText: chunk.channel === 'reasoning' ? '' : chunk.text,
+      streaming: true,
+      finished: false,
+    },
+  ]
+}
+
+export function patchStreamingToolCall(
+  nodes: ChatNode[],
+  call: Extract<SessionEvent, { type: 'tool/call' }>,
+): ChatNode[] | null {
+  const last = nodes.at(-1)
+  if (last?.kind !== 'reply' || last.finished) return null
+  const parts = [...last.parts]
+  const existingIdx = parts.findIndex((part) => part.kind === 'tool' && part.callId === call.id)
+  if (existingIdx >= 0) {
+    const prev = parts[existingIdx]!
+    if (prev.kind !== 'tool') return null
+    const nextName = call.name || prev.name
+    const nextArgs = call.arguments || prev.arguments
+    if (prev.name === nextName && prev.arguments === nextArgs && Boolean(prev.streaming) === Boolean(call.partial)) {
+      return nodes
+    }
+    parts[existingIdx] = {
+      ...prev,
+      name: nextName,
+      arguments: nextArgs,
+      ...(call.partial ? { streaming: true } : { streaming: false }),
+    }
+    return [...nodes.slice(0, -1), { ...last, parts, streaming: true, finished: false }]
+  }
+  // 首次在当前 reply 挂载该工具预览：顺手关闭前一个流式气泡光标
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const p = parts[i]!
+    if ((p.kind === 'assistant' || p.kind === 'think') && p.streaming) {
+      parts[i] = { ...p, streaming: false }
+    }
+  }
+  const activeStep = last.steps?.at(-1)?.step
+  parts.push({
+    id: `t-${call.id}`,
+    kind: 'tool',
+    callId: call.id,
+    name: call.name,
+    arguments: call.arguments,
+    ...(call.partial ? { streaming: true } : {}),
+    ...(activeStep != null ? { step: activeStep } : {}),
+  })
+  return [...nodes.slice(0, -1), { ...last, parts, streaming: true, finished: false }]
+}

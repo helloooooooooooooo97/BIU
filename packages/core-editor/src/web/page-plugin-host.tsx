@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, type ComponentType, type ReactNode } from 'react'
 import { PlayIcon } from '@heroicons/react/16/solid'
 import { RenderBoundary } from '@biu/biu-ui'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { useBlockEditorSpec, type PageBlockViewProps } from './service.ts'
 import {
   ENABLE_PAGE_BLOCK_PLUGIN,
@@ -54,7 +55,7 @@ export function usePagePluginResolve(kind: string, plugin: string) {
     if (phase === 'ready') {
       if (retriedReady.current) return
       retriedReady.current = true
-      window.dispatchEvent(new CustomEvent(ENABLE_PAGE_BLOCK_PLUGIN, { detail: { plugin, kind } }))
+      emitAppEvent(ENABLE_PAGE_BLOCK_PLUGIN, { plugin, kind })
       return
     }
     requestEnablePageBlockPlugin(plugin, kind)

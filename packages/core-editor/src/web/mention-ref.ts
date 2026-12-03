@@ -1,3 +1,4 @@
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import type { MentionKind } from './mention-kind.tsx'
 
 export const MENTION_SCOPES: Array<{ kind: MentionKind; label: string; path: string }> = [
@@ -48,7 +49,7 @@ export function mentionReveal(id: string) {
 export function openMention(id: string) {
   const detail = mentionReveal(id)
   if (!detail || typeof window === 'undefined') return false
-  window.dispatchEvent(new CustomEvent(INSPECTOR_REVEAL, { detail }))
+  emitAppEvent(INSPECTOR_REVEAL, detail)
   return true
 }
 

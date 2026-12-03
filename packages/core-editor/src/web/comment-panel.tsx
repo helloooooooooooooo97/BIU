@@ -7,6 +7,7 @@ import {
   ArrowUturnLeftIcon,
 } from '@heroicons/react/16/solid'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { useMemberDirectory } from '@biu/core-file-system/person-cell'
 import { TrashGlyph } from '@biu/web-session-view/trash-glyph'
 import type { CommentAnchor } from './comment-anchor.ts'
@@ -29,21 +30,13 @@ export function openCommentAuthor(item: CommentItem): boolean {
   if (person.kind === 'user') {
     const recordId = String(person.accountId ?? '').trim()
     if (!recordId) return false
-    window.dispatchEvent(
-      new CustomEvent(INSPECTOR_REVEAL_EVENT, {
-        detail: { collection: '/workspace-members', recordId, unique: true },
-      }),
-    )
+    emitAppEvent(INSPECTOR_REVEAL_EVENT, { collection: '/workspace-members', recordId, unique: true })
     return true
   }
   if (person.kind === 'agent') {
     const recordId = String(person.sessionId ?? '').trim()
     if (!recordId) return false
-    window.dispatchEvent(
-      new CustomEvent(INSPECTOR_REVEAL_EVENT, {
-        detail: { collection: '/agents', recordId, unique: true },
-      }),
-    )
+    emitAppEvent(INSPECTOR_REVEAL_EVENT, { collection: '/agents', recordId, unique: true })
     return true
   }
   return false

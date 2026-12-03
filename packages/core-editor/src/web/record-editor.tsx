@@ -3,6 +3,7 @@ import { loadRecordLayouts, useActiveRecordLayout } from '@biu/core-file-system/
 import { hydrateRecordViewCatalog, useRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
 import { recordContentFallback } from '@biu/core-file-system/database-ui'
 import { HeadlessPopover } from '@biu/biu-ui'
+import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import type { SourceEditorHandle } from './source-editor.tsx'
 const SourceEditor = lazy(() => import('./source-editor.tsx').then((m) => ({ default: m.SourceEditor })))
 import { restorePageScroll } from './editor-scroll-pin.ts'
@@ -725,15 +726,11 @@ function PageDocEditor({
   }, [editor])
 
   useEffect(() => {
-    const onFind = (event: Event) => {
-      const id = (event as CustomEvent<{ recordId?: string }>).detail?.recordId
+    return onAppEvent(PAGE_FIND_OPEN_EVENT, (detail) => {
+      const id = (detail as { recordId?: string } | undefined)?.recordId
       if (id && id !== record.id) return
       patchPageFind(record.id, { open: true })
-    }
-    window.addEventListener(PAGE_FIND_OPEN_EVENT, onFind)
-    return () => {
-      window.removeEventListener(PAGE_FIND_OPEN_EVENT, onFind)
-    }
+    })
   }, [editor, record.id])
 
   useEffect(() => {
@@ -880,25 +877,21 @@ function PageDocEditor({
 
   useEffect(() => {
     if (!editor || editor.isDestroyed) return
-    const onFocus = (event: Event) => {
+    return onAppEvent(FOCUS_RECORD_CONTENT, (rawDetail) => {
       if (editor.isDestroyed || !editorHostIsLive(editor)) return
       if (status === 'loading' || status === 'failed') return
-      const detail = (event as CustomEvent<FocusRecordContentDetail | undefined>).detail
+      const detail = rawDetail as FocusRecordContentDetail | undefined
       if (detail?.recordId && detail.recordId !== record.id) return
       enterContentFromTitle(editor, detail)
-    }
-    window.addEventListener(FOCUS_RECORD_CONTENT, onFocus)
-    return () => window.removeEventListener(FOCUS_RECORD_CONTENT, onFocus)
+    })
   }, [editor, record.id, status])
 
   useEffect(() => {
     if (!editor || editor.isDestroyed) return
-    const onJump = () => {
+    return onAppEvent(CONTENT_JUMP_EVENT, () => {
       if (editor.isDestroyed) return
       jumpToPending(editor, asMarkdown(value), record.id, true)
-    }
-    window.addEventListener(CONTENT_JUMP_EVENT, onJump)
-    return () => window.removeEventListener(CONTENT_JUMP_EVENT, onJump)
+    })
   }, [editor, record.id, value])
 
   const runFind = (query: string, index: number) => {
@@ -1226,7 +1219,7 @@ function PageDocEditor({
       event.preventDefault()
       event.stopPropagation()
       if (!focusRecordTitleNear(event.currentTarget)) {
-        window.dispatchEvent(new Event(FOCUS_RECORD_TITLE))
+        emitAppEvent(FOCUS_RECORD_TITLE)
       }
     }
   }

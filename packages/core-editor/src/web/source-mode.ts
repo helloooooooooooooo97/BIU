@@ -1,3 +1,4 @@
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { PAGE_VIEW_EVENT } from './editor-view-state.ts'
 
@@ -15,7 +16,7 @@ export function isPageCustomView(mode: string) {
 const folded = new BoundedMap<string, Set<string>>(128)
 
 function bump() {
-  if (typeof window !== 'undefined') window.dispatchEvent(new Event(PAGE_VIEW_EVENT))
+  emitAppEvent(PAGE_VIEW_EVENT)
 }
 
 registerWorkspaceCache('editor-source-mode-folded', () => {

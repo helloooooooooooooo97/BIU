@@ -47,21 +47,13 @@ async function writeBlockTitle(id: string, title: string) {
 export function openSourcePage(pageId: string) {
   const id = pageId.trim()
   if (!id) return
-  window.dispatchEvent(
-    new CustomEvent(PAGE_REVEAL_EVENT, {
-      detail: { collection: '/pages', recordId: id, unique: true },
-    }),
-  )
+  emitAppEvent(PAGE_REVEAL_EVENT, { collection: '/pages', recordId: id, unique: true })
 }
 
 export function openBlockInInspector(blockId: string) {
   const id = blockId.trim()
   if (!id) return
-  window.dispatchEvent(
-    new CustomEvent(PAGE_REVEAL_EVENT, {
-      detail: { collection: '/editor-blocks', recordId: id, unique: true },
-    }),
-  )
+  emitAppEvent(PAGE_REVEAL_EVENT, { collection: '/editor-blocks', recordId: id, unique: true })
 }
 
 export function pageNameFromRecord(row: DbRecord | undefined, pageId: string) {

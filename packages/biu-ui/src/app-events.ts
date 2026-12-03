@@ -59,21 +59,35 @@ export interface BiuEventMap {
   // Pick, editor & fsdb bridge
   'biu:pick-mode': Record<string, unknown> | undefined
   'biu:pick-attached': Record<string, unknown> | undefined
+  'biu:sandbox-active': undefined
+  'biu:sandbox-pick': { el?: HTMLElement; type?: string } | Record<string, unknown> | undefined
   'biu:page-prefs': Record<string, unknown> | undefined
   'biu:page-outline': Record<string, unknown> | undefined
   'biu:page-view': Record<string, unknown> | undefined
   'biu:page-find': Record<string, unknown> | undefined
   'biu:page-find-open': Record<string, unknown> | undefined
-  'biu:enable-page-block-plugin': { plugin: string; kind?: string }
+  'biu:content-jump':
+    | { path?: string; start_line?: number; end_line?: number; navigate?: boolean; text?: string; [key: string]: unknown }
+    | Record<string, unknown>
+    | undefined
+  'biu:enable-page-block-plugin': { plugin: string; kind?: string; force?: boolean }
   'biu:page-block-plugin-phase': { plugin: string; phase: string }
+  'biu:plugin-tab-open': { plugin: string } | Record<string, unknown> | undefined
   'biu:asset-changed': Record<string, unknown> | undefined
-  'biu:focus-record-title': Record<string, unknown> | undefined
-  'biu:focus-record-content': Record<string, unknown> | undefined
-  'biu:focus-shell-table': Record<string, unknown> | undefined
-  'biu:clear-shell-table-cell': Record<string, unknown> | undefined
+  'biu:focus-record-title':
+    | { recordId?: string; appendText?: string; rejected?: boolean }
+    | Record<string, unknown>
+    | undefined
+  'biu:focus-record-content':
+    | { recordId?: string; mode?: 'move' | 'enter'; insertText?: string }
+    | Record<string, unknown>
+    | undefined
+  'biu:focus-shell-table': { pane?: 'main' | 'inspector' } | Record<string, unknown> | undefined
+  'biu:clear-shell-table-cell': { pane?: 'main' | 'inspector' } | Record<string, unknown> | undefined
   'biu:open-tag': Record<string, unknown> | undefined
   'fsdb:change': Record<string, unknown> | undefined
   'fsdb:detail-refresh': { path?: string; id?: string; recordId?: string } | undefined
+  'fsdb:saved-view': { collection?: string; view?: unknown } | Record<string, unknown> | undefined
 }
 
 export type BiuEventName = keyof BiuEventMap

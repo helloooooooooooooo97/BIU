@@ -112,6 +112,7 @@ export function tableKeyFromEditingTarget(target: EventTarget | null): boolean {
   return Boolean(el.closest('.fsdb-cell-pop, [role="menu"], [role="listbox"], .fsdb-headless-pop, dialog'))
 }
 
+import { emitAppEvent } from '@biu/biu-ui/app-events'
 import { CLEAR_SHELL_TABLE_CELL, FOCUS_SHELL_TABLE, INSPECTOR_OPEN_EVENT } from './fsdb-events.ts'
 
 export { CLEAR_SHELL_TABLE_CELL, FOCUS_SHELL_TABLE }
@@ -265,14 +266,14 @@ export function tablePaneFromEvent(event: Event): TablePane | null {
 export function requestTablePaneFocus(pane: TablePane) {
   pendingTablePane = { pane, at: Date.now() }
   if (typeof window === 'undefined') return
-  if (pane === 'inspector') window.dispatchEvent(new Event(INSPECTOR_OPEN_EVENT))
-  window.dispatchEvent(new CustomEvent(FOCUS_SHELL_TABLE, { detail: { pane } }))
+  if (pane === 'inspector') emitAppEvent(INSPECTOR_OPEN_EVENT)
+  emitAppEvent(FOCUS_SHELL_TABLE, { pane })
 }
 
 /** 左右栏同时只保留一个选中格：声明本栏占用，另一栏清掉。 */
 export function claimTableCellPick(pane: TablePane) {
   if (typeof window === 'undefined') return
-  window.dispatchEvent(new CustomEvent(CLEAR_SHELL_TABLE_CELL, { detail: { pane } }))
+  emitAppEvent(CLEAR_SHELL_TABLE_CELL, { pane })
 }
 
 export function consumePendingTablePane(pane: TablePane) {

@@ -1,3 +1,4 @@
+import { apiFetch } from '@biu/biu-ui/api-client'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CollectionInfo, DbRecord } from '@biu/type-file-system'
 import { stampRowOpenTarget } from '../catalog-views.ts'
@@ -67,7 +68,7 @@ async function readResponseEtag(res: Response) {
 async function loadJsonAsset(file: string, path: string): Promise<{ data: Record<string, unknown> | null; etag: string; missing: boolean }> {
   const name = assetName(file)
   if (!name) return { data: null, etag: '', missing: true }
-  const res = await fetch(assetFileUrl(name, path))
+  const res = await apiFetch(assetFileUrl(name, path))
   if (res.ok) {
     const etag = assetEtag(String(res.headers.get('etag') ?? ''))
     try {
@@ -119,7 +120,7 @@ async function saveJsonAsset(
     const headers: Record<string, string> = { 'Content-Type': 'application/json; charset=utf-8' }
     if (path) headers['x-biu-resource-path'] = path
     if (match) headers['If-Match'] = match
-    return fetch(url, { method: 'PUT', headers, body: JSON.stringify(data, null, 2) })
+    return apiFetch(url, { method: 'PUT', headers, body: JSON.stringify(data, null, 2) })
   }
   let res = await put(etag, payload)
   let merged: PersistedBlockViews | undefined
