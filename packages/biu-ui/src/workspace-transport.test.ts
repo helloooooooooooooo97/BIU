@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, describe, it } from 'vitest'
 import { apiFetch, registerApiRequestInterceptor } from './api-client.ts'
 import {
+  HOST_CONTROL_ROUTE_PATTERNS,
   installGlobalWorkspaceTransport,
   isHostControlPath,
   resetWorkspaceEndpoint,
@@ -429,6 +432,92 @@ describe('WorkspaceTransport direct cloud routing', () => {
       } else {
         Object.defineProperty(globalThis, 'MutationObserver', { configurable: true, value: prevObserver })
       }
+    }
+  })
+
+  it('covers every backend { scope: "host" } route via HOST_CONTROL_ROUTE_PATTERNS and never intercepts workspace data-plane routes', () => {
+    // 1. Every declared pattern in HOST_CONTROL_ROUTE_PATTERNS matches isHostControlPath
+    assert.ok(HOST_CONTROL_ROUTE_PATTERNS.length >= 12)
+    for (const entry of HOST_CONTROL_ROUTE_PATTERNS) {
+      const sample = entry.match === 'prefix' && entry.pattern.endsWith('/') ? `${entry.pattern}tok_123/accept` : entry.pattern
+      assert.equal(isHostControlPath(sample), true, `expected ${sample} to match isHostControlPath`)
+    }
+
+    // 2. Contract check: scan backend host-scoped route registrations and assert every one matches isHostControlPath
+    const backendFiles = [
+      resolve(import.meta.dirname, '../../host-http/src/host/index.ts'),
+      resolve(import.meta.dirname, '../../host-account/src/host/index.ts'),
+      resolve(import.meta.dirname, '../../host-account/src/host/desktop-cloud-link.ts'),
+    ]
+    const discoveredHostRoutes: string[] = []
+    for (const file of backendFiles) {
+      const src = readFileSync(file, 'utf8')
+      // Explicit { scope: 'host' } calls: route('METHOD', '/api/...', ..., { scope: 'host' }) or handledRoute/authedRoute(..., { scope: 'host' })
+      const explicitRe =
+        /(?:route|handledRoute|authedRoute)\(\s*'(?:GET|POST|PUT|PATCH|DELETE)'\s*,\s*'(\/api\/[^']+)'[\s\S]*?\{\s*scope:\s*'host'\s*\}/g
+      let match: RegExpExecArray | null
+      while ((match = explicitRe.exec(src)) !== null) {
+        const pathPattern = match[1]!
+        // Guard against greedy match spanning across multiple routes
+        if (match[0].indexOf("route('", 10) !== -1 || match[0].indexOf("Route('", 10) !== -1) continue
+        discoveredHostRoutes.push(pathPattern)
+      }
+      // desktop-cloud-link.ts wraps all handledRoute/authedRoute calls with { scope: 'host' }
+      if (file.endsWith('desktop-cloud-link.ts')) {
+        const helperRe = /(?:handledRoute|authedRoute)\(\s*'(?:GET|POST|PUT|PATCH|DELETE)'\s*,\s*'(\/api\/[^']+)'/g
+        while ((match = helperRe.exec(src)) !== null) {
+          discoveredHostRoutes.push(match[1]!)
+        }
+      }
+    }
+    const uniqueHostRoutes = [...new Set(discoveredHostRoutes)]
+    assert.ok(uniqueHostRoutes.includes('/api/runtime'), 'contract scan must discover /api/runtime')
+    assert.ok(uniqueHostRoutes.includes('/api/account/cloud/endpoint'), 'contract scan must discover /api/account/cloud/endpoint')
+    assert.ok(uniqueHostRoutes.includes('/api/account/cloud'), 'contract scan must discover /api/account/cloud')
+    for (const routePattern of uniqueHostRoutes) {
+      const concrete = routePattern.replace(/:[^/]+/g, 'sample_id')
+      assert.equal(
+        isHostControlPath(concrete),
+        true,
+        `backend host-scoped route ${routePattern} (sample: ${concrete}) must be matched by isHostControlPath`,
+      )
+    }
+
+    // 3. Workspace data-plane routes must NEVER be intercepted as host control paths
+    const dataPlanePaths = [
+      '/api/db/list',
+      '/api/db/list?path=/pages',
+      '/api/db/create',
+      '/api/db/content?path=/pages/p1',
+      '/api/db/file/image.png',
+      '/api/agents',
+      '/api/agents/ag_1/send',
+      '/api/agents/ag_1/pin',
+      '/api/pages',
+      '/api/pages/pg_1',
+      '/api/page/file/doc.pdf',
+      '/api/mcp',
+      '/api/mcp/info',
+      '/api/mcp/rotate',
+      '/api/snapshot',
+      '/api/plugins/catalog',
+      '/api/activations/resource?kind=mcp&id=echo',
+      '/api/account/workspaces/ws_1',
+      '/api/account/workspaces/ws_1/permissions',
+      '/api/account/workspaces/ws_1/members',
+      '/api/account/workspaces/ws_1/invites',
+      '/api/account/workspaces/ws_1/actor-scopes',
+      '/api/account/access',
+      '/api/account/access-requests',
+      '/api/account/workspace-profile',
+      '/api/account/starred',
+      '/api/account/member-activity',
+      '/api/account/presence',
+      '/api/account/mcp/credentials',
+      '/api/account/cloud-other',
+    ]
+    for (const path of dataPlanePaths) {
+      assert.equal(isHostControlPath(path), false, `data-plane route ${path} must NOT be classified as host control`)
     }
   })
 })

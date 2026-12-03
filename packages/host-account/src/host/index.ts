@@ -16,7 +16,7 @@ import {
 } from './access-helpers.ts'
 
 export type { Actor, Action, ResourceRef, ResourceRole, WorkspaceRole, Decision } from './authorization.ts'
-export { AccountService } from './account-service.ts'
+export { AccountService, type AccountConfig, type AccountSqliteDb } from './account-service.ts'
 
 declare module 'cordis' {
   interface Context {
@@ -37,7 +37,7 @@ export function getAccountService(ctx: Context): AccountService | undefined {
 }
 
 export const name = 'account'
-export const inject = ['http']
+export const inject = [] as const
 
 export function apply(ctx: Context, config: AccountConfig = {}) {
   const account = new AccountService(ctx, config)
@@ -65,6 +65,13 @@ export function apply(ctx: Context, config: AccountConfig = {}) {
       unsubRemote()
     }
   }, 'account.authz.realtime-bridge')
+
+  ctx.inject(['http'], (httpCtx) => {
+    registerAccountHttpRoutes(httpCtx, account)
+  })
+}
+
+function registerAccountHttpRoutes(ctx: Context, account: AccountService) {
 
   const broadcastAccessChange = (workspaceId: string, scope: 'views' | 'records', path?: string) => {
     const cleanPath = String(path ?? '').trim()

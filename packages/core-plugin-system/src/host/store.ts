@@ -12,7 +12,7 @@ import {
   currentRequestWorkspaceId,
   DATA_DIR_NAME,
 } from '@biu/host-plugin-loader/data-dir'
-import { getHttpPort } from '@biu/host-plugin-loader/ports'
+import { getHttpPort, getRealtimePort } from '@biu/host-plugin-loader/ports'
 import {
   findEntryAsync,
   HOST_ENTRIES,
@@ -254,8 +254,13 @@ export class PluginStoreService extends Service {
     this.sandboxNotifyTimer = setTimeout(() => {
       this.sandboxNotifyTimer = null
       this.invalidateList()
+      const payload = { ts: Date.now(), collection: '/plugins' }
       const http = getHttpPort(this.ctx)
-      http?.broadcast?.('database', { ts: Date.now(), collection: '/plugins' })
+      if (http?.broadcast) {
+        http.broadcast('database', payload)
+      } else {
+        void getRealtimePort(this.ctx)?.publish?.('biu:ws:broadcast', { type: 'database', payload })
+      }
     }, 80)
   }
 
@@ -326,9 +331,17 @@ export class PluginStoreService extends Service {
   }
 
   private broadcastPluginUpdate() {
+    const dbPayload = { ts: Date.now(), collection: '/plugins' }
+    const changedPayload = { ts: Date.now() }
     const http = getHttpPort(this.ctx)
-    http?.broadcast?.('database', { ts: Date.now(), collection: '/plugins' })
-    http?.broadcast?.('plugins/changed', { ts: Date.now() })
+    if (http?.broadcast) {
+      http.broadcast('database', dbPayload)
+      http.broadcast('plugins/changed', changedPayload)
+      return
+    }
+    const realtime = getRealtimePort(this.ctx)
+    void realtime?.publish?.('biu:ws:broadcast', { type: 'database', payload: dbPayload })
+    void realtime?.publish?.('biu:ws:broadcast', { type: 'plugins/changed', payload: changedPayload })
   }
 
   isTakenDown(id: string): boolean {
@@ -861,7 +874,9 @@ export async function openStore(ctx: Context) {
   } catch (error) {
     ctx.logger('core-plugin-system').error(error)
   }
-  registerPluginStoreRoutes(ctx, store)
+  ctx.inject(['http'], (httpCtx) => {
+    registerPluginStoreRoutes(httpCtx, store)
+  })
   return store
 }
 

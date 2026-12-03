@@ -357,8 +357,14 @@ export function eventsSqlitePath(parent = dataHome()) {
   return dataPath(parent, 'events.sqlite')
 }
 
+const RESERVED_HOST_PROFILES = new Set(['desktop', 'cloud-api', 'cloud-worker', 'all'])
+
 export function profilePath(parent = dataHome()) {
-  return process.env.BIU_PROFILE || dataPath(parent, 'profile.json')
+  const explicit = process.env.BIU_USER_PROFILE_PATH?.trim()
+  if (explicit) return explicit
+  const legacy = process.env.BIU_PROFILE?.trim()
+  if (legacy && !RESERVED_HOST_PROFILES.has(legacy.toLowerCase())) return legacy
+  return dataPath(parent, 'profile.json')
 }
 
 export function assetsRootPath(parent = dataHome()): string {

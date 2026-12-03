@@ -431,7 +431,7 @@ export class HttpWsHub {
    */
   filterReachableAccounts(accountIds: Iterable<string>): string[] {
     const realtime = getRealtimePort(this.ctx)
-    const localOnly = !realtime || realtime.driver === 'memory'
+    const localOnly = !realtime || !realtime.isDistributed
     const out: string[] = []
     const seen = new Set<string>()
     for (const raw of accountIds) {
@@ -538,7 +538,7 @@ export class HttpWsHub {
     if (!clean) return
     const realtime = getRealtimePort(this.ctx)
     if (realtime) {
-      if (realtime.driver === 'memory') {
+      if (!realtime.isDistributed) {
         const bucket = this.socketsByAccount.get(clean)
         if (!bucket || bucket.size === 0) return
       }

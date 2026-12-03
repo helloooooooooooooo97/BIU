@@ -5,6 +5,7 @@ import { join, relative, resolve } from 'node:path'
 import { Service, type Context } from 'cordis'
 import type { SpawnRequest } from '@biu/host-subprocess'
 import { dataHome } from '@biu/host-plugin-loader/data-dir'
+import { resolveExecutionRoot } from '@biu/host-plugin-loader/cloud-folders'
 import { assertSandboxDriverAllowed, getRuntimePolicy, type SandboxDriverKind } from '@biu/host-plugin-loader/runtime'
 
 export type SandboxDriver = SandboxDriverKind
@@ -235,7 +236,7 @@ export class SandboxService extends Service {
   }
 
   private root() {
-    return this.ctx.fs.effectiveRoot()
+    return resolveExecutionRoot(this.ctx)
   }
 
   private resolveCwd(root: string, requested?: string) {
@@ -299,7 +300,7 @@ export class SandboxService extends Service {
 }
 
 export const name = 'sandbox'
-export const inject = ['fs']
+export const inject = [] as const
 
 export function apply(ctx: Context, config: SandboxPluginConfig = {}) {
   new SandboxService(ctx, config)

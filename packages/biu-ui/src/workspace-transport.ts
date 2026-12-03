@@ -29,29 +29,60 @@ const DEFAULT_ENDPOINT: WorkspaceEndpoint = {
 let activeEndpoint: WorkspaceEndpoint = { ...DEFAULT_ENDPOINT }
 const endpointListeners = new Set<(endpoint: WorkspaceEndpoint) => void>()
 
+export interface HostControlRoutePattern {
+  readonly pattern: string
+  readonly match: 'exact' | 'prefix'
+  /** Why this route belongs to the local host Control Plane rather than the workspace Data Plane. */
+  readonly reason: string
+}
+
 /**
- * Host-shell control paths that always stay on the local desktop host (3151),
- * even when the active workspace is hosted on a remote cloud server.
- * Everything else under `/api/*` routes directly to the active workspace's cloud origin.
+ * Canonical Control Plane route table for the local desktop host (port 3151).
+ *
+ * Control Plane routes ALWAYS stay on the local host even when the active workspace is hosted on a
+ * remote cloud origin. Every other `/api/*` route belongs to the workspace Data Plane and routes
+ * directly to the active workspace's cloud origin — including workspace-scoped management routes
+ * under `/api/account/workspaces/:id/*` (`PATCH|DELETE /api/account/workspaces/:id`,
+ * `GET|PATCH /api/account/workspaces/:id/permissions`, `/members`, `/invites`, `/actor-scopes`),
+ * `/api/account/access*`, `/api/account/workspace-profile`, `/api/account/starred`,
+ * `/api/account/member-activity`, `/api/account/presence`, `/api/account/mcp/*`, `/api/db/*`,
+ * `/api/agents/*`, `/api/pages/*`, and `/api/mcp`.
+ *
+ * Exported so contract tests can verify every backend `{ scope: 'host' }` route matches `isHostControlPath`.
  */
-const HOST_CONTROL_EXACT_PATHS = new Set([
-  '/api/runtime',
-  '/api/update',
-  '/api/account/me',
-  '/api/account/active',
-  '/api/account/login',
-  '/api/account/register',
-  '/api/account/logout',
-  '/api/account/password',
-  '/api/account/profile',
-  '/api/account/workspaces',
-])
+export const HOST_CONTROL_ROUTE_PATTERNS: readonly HostControlRoutePattern[] = [
+  { pattern: '/api/runtime', match: 'exact', reason: 'Local host runtime policy and active workspace probe (scope: host)' },
+  { pattern: '/api/update', match: 'exact', reason: 'Desktop host self-updater' },
+  { pattern: '/api/account/me', match: 'exact', reason: 'Local host account identity (scope: host)' },
+  { pattern: '/api/account/active', match: 'exact', reason: 'Local host active workspace pointer (scope: host)' },
+  { pattern: '/api/account/login', match: 'exact', reason: 'Local host authentication (scope: host)' },
+  { pattern: '/api/account/register', match: 'exact', reason: 'Local host registration (scope: host)' },
+  { pattern: '/api/account/logout', match: 'exact', reason: 'Local host session revocation (scope: host)' },
+  { pattern: '/api/account/password', match: 'exact', reason: 'Local host password update (scope: host)' },
+  { pattern: '/api/account/profile', match: 'exact', reason: 'Local host account profile (scope: host)' },
+  { pattern: '/api/account/workspaces', match: 'exact', reason: 'Unified device + linked cloud workspace listing and creation (scope: host)' },
+  { pattern: '/api/account/cloud', match: 'prefix', reason: 'Desktop cloud-bridge linking and endpoint discovery (scope: host)' },
+  { pattern: '/api/account/invites/', match: 'prefix', reason: 'Workspace invite acceptance bridged by local host (scope: host)' },
+] as const
+
+const HOST_CONTROL_EXACT_PATHS = new Set(
+  HOST_CONTROL_ROUTE_PATTERNS.filter((entry) => entry.match === 'exact').map((entry) => entry.pattern),
+)
+
+const HOST_CONTROL_PREFIX_PATTERNS = HOST_CONTROL_ROUTE_PATTERNS.filter((entry) => entry.match === 'prefix').map(
+  (entry) => entry.pattern,
+)
 
 export function isHostControlPath(pathname: string): boolean {
   const clean = pathname.split('?')[0] || ''
   if (HOST_CONTROL_EXACT_PATHS.has(clean)) return true
-  if (clean === '/api/account/cloud' || clean.startsWith('/api/account/cloud/')) return true
-  if (clean.startsWith('/api/account/invites/')) return true
+  for (const prefix of HOST_CONTROL_PREFIX_PATTERNS) {
+    if (prefix.endsWith('/')) {
+      if (clean.startsWith(prefix)) return true
+    } else if (clean === prefix || clean.startsWith(`${prefix}/`)) {
+      return true
+    }
+  }
   return false
 }
 

@@ -54,12 +54,49 @@ export interface AccountAuthorizationPort {
   ): { allowed: boolean; reason?: string }
 }
 
+export interface CloudConnectionPort {
+  localAccountId: string
+  origin: string
+  remoteAccountId: string
+  remoteName: string
+  remoteEmail: string
+  token: string
+  connectedAt: number
+}
+
+/**
+ * Explicit desktop-only cloud-bridge port (`'cloudBridge'`), registered ONLY by
+ * `@biu/host-account/desktop-cloud-link` under `profiles: ["desktop"]`.
+ * Absent in `cloud-api` and `cloud-worker` profiles.
+ */
+export interface CloudBridgePort {
+  configuredCloudOrigin(): string
+  setConfiguredCloudOrigin(raw: string): string
+  workspaceLocation(workspaceId: string): 'device' | 'cloud'
+  cloudConnection(localAccountId: string): CloudConnectionPort | null
+  linkedCloud(localAccountId?: string): { origin: string; token: string } | null
+  resolveCloudTarget(workspaceId?: string, localAccountId?: string): RemoteCloudTargetPort | null
+  markCloudWorkspace(workspaceId: string): void
+  listCloudConnections?(localAccountId: string): Array<CloudConnectionPort & { active: boolean }>
+  relayAccount?(
+    route: unknown,
+    localAccountId: string,
+    path: string,
+    opts?: { body?: unknown; workspaceId?: string },
+  ): Promise<{ status: number; payload: Record<string, unknown> } | null>
+  purgeWorkspaceCache?(workspaceId: string): void
+}
+
 export interface AccountServicePort {
   store?: AccountStorePort
   authorization?: AccountAuthorizationPort
+  /** @deprecated Prefer `getCloudBridgePort(ctx)` */
   workspaceLocation?(workspaceId: string): 'device' | 'cloud'
+  /** @deprecated Prefer `getCloudBridgePort(ctx)` */
   cloudConnection?(localAccountId: string): { origin: string; token: string } | null
+  /** @deprecated Prefer `getCloudBridgePort(ctx)` */
   linkedCloud?(localAccountId?: string): { origin: string; token: string } | null
+  /** @deprecated Prefer `getCloudBridgePort(ctx)` */
   resolveCloudTarget?(workspaceId?: string, localAccountId?: string): RemoteCloudTargetPort | null
 }
 
@@ -175,6 +212,7 @@ export interface DatabasePort {
 
 export interface FsPort {
   workspace: { resolve: (p: string) => string }
+  effectiveRoot?(): string
   resolveIn: (r: string, p: string) => string
   readIn: (r: string, p: string) => Promise<string>
   writeIn: (r: string, p: string, c: string) => Promise<unknown>
@@ -220,6 +258,8 @@ export interface RateLimitCheckResult {
 export interface RealtimeBusPort {
   readonly driver: string
   readonly nodeId: string
+  /** True for cross-node distributed drivers (e.g. Redis); false/omitted for single-node in-memory drivers. */
+  readonly isDistributed?: boolean
   publish<T = unknown>(channel: string, payload: T): Promise<void> | void
   subscribe<T = unknown>(channel: string, handler: (message: RealtimeMessage<T>) => void): () => void
   issueWsTicket(input: {
@@ -280,6 +320,10 @@ function safeGet<T>(ctx: Context, name: string): T | undefined {
 
 export function getAccountPort(ctx: Context): AccountServicePort | undefined {
   return safeGet<AccountServicePort>(ctx, 'account')
+}
+
+export function getCloudBridgePort(ctx: Context): CloudBridgePort | undefined {
+  return safeGet<CloudBridgePort>(ctx, 'cloudBridge')
 }
 
 export function getChatPort(ctx: Context): ChatServicePort | undefined {

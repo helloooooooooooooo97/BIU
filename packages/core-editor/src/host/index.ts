@@ -7,7 +7,7 @@ import { commentsCollection } from './comments-collection.ts'
 import { runInlineEdit } from './inline-edit.ts'
 
 export const name = 'core-editor'
-export const inject = ['http', 'tools']
+export const inject = ['tools']
 
 export { CommentsStore, commentToRecord, normalizeCommentAnchor, normalizeCommentStatus } from './comments-store.ts'
 export type { CommentAnchor, CommentInput, CommentRow, CommentStatus } from './comments-store.ts'
@@ -62,45 +62,6 @@ export function apply(ctx: Context) {
   })
   const MAX_SANDBOX_SOURCE_BYTES = 512 * 1024
 
-  ctx.http.route('POST', '/api/page-sandbox/compile', async (route) => {
-    const body = await route.json<{ source?: string }>()
-    const source = typeof body.source === 'string' ? body.source : ''
-    if (Buffer.byteLength(source, 'utf8') > MAX_SANDBOX_SOURCE_BYTES) {
-      route.send(413, { ok: false, error: `sandbox source too large (max ${MAX_SANDBOX_SOURCE_BYTES} bytes)` })
-      return
-    }
-    const result = compileSandboxSource(source)
-    if (!result.ok) {
-      route.send(400, { ok: false, error: result.error, mode: result.mode, report: formatCompileReport(result) })
-      return
-    }
-    route.send(200, { ok: true, mode: result.mode, report: formatCompileReport(result) })
-  })
-
-  ctx.http.route('POST', '/api/editor/inline-edit', async (route) => {
-    try {
-      const body = await route.json<{
-        instruction?: string
-        selection?: string
-        before?: string
-        after?: string
-        title?: string
-        sessionId?: string
-      }>()
-      const text = await runInlineEdit(ctx, {
-        instruction: String(body.instruction ?? ''),
-        selection: typeof body.selection === 'string' ? body.selection : '',
-        before: typeof body.before === 'string' ? body.before : '',
-        after: typeof body.after === 'string' ? body.after : '',
-        title: typeof body.title === 'string' ? body.title : '',
-        sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
-      })
-      route.send(200, { ok: true, text })
-    } catch (error) {
-      route.send(400, { ok: false, error: error instanceof Error ? error.message : String(error) })
-    }
-  })
-
   ctx.tools.register({
     name: 'sandbox_compile',
     description:
@@ -120,5 +81,46 @@ export function apply(ctx: Context) {
       if (!result.ok) return { ok: false, error: result.error, mode: result.mode, report: formatCompileReport(result) }
       return { ok: true, mode: result.mode, report: formatCompileReport(result) }
     },
+  })
+
+  ctx.inject(['http'], (httpCtx) => {
+    httpCtx.http.route('POST', '/api/page-sandbox/compile', async (route) => {
+      const body = await route.json<{ source?: string }>()
+      const source = typeof body.source === 'string' ? body.source : ''
+      if (Buffer.byteLength(source, 'utf8') > MAX_SANDBOX_SOURCE_BYTES) {
+        route.send(413, { ok: false, error: `sandbox source too large (max ${MAX_SANDBOX_SOURCE_BYTES} bytes)` })
+        return
+      }
+      const result = compileSandboxSource(source)
+      if (!result.ok) {
+        route.send(400, { ok: false, error: result.error, mode: result.mode, report: formatCompileReport(result) })
+        return
+      }
+      route.send(200, { ok: true, mode: result.mode, report: formatCompileReport(result) })
+    })
+
+    httpCtx.http.route('POST', '/api/editor/inline-edit', async (route) => {
+      try {
+        const body = await route.json<{
+          instruction?: string
+          selection?: string
+          before?: string
+          after?: string
+          title?: string
+          sessionId?: string
+        }>()
+        const text = await runInlineEdit(httpCtx, {
+          instruction: String(body.instruction ?? ''),
+          selection: typeof body.selection === 'string' ? body.selection : '',
+          before: typeof body.before === 'string' ? body.before : '',
+          after: typeof body.after === 'string' ? body.after : '',
+          title: typeof body.title === 'string' ? body.title : '',
+          sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
+        })
+        route.send(200, { ok: true, text })
+      } catch (error) {
+        route.send(400, { ok: false, error: error instanceof Error ? error.message : String(error) })
+      }
+    })
   })
 }

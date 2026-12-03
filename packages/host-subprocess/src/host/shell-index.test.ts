@@ -102,3 +102,27 @@ test.skipIf(process.platform === 'win32')('bash ingests silently written workspa
     process.chdir(prev)
   }
 })
+
+test('shell and jobs mount cleanly without fs service and use CORDIS_WORKSPACE fallback', async () => {
+  const prevWs = process.env.CORDIS_WORKSPACE
+  const workspace = await mkdtemp(join(tmpdir(), 'cordis-sh-nofs-'))
+  process.env.CORDIS_WORKSPACE = workspace
+  try {
+    const ctx = new Context()
+    await ctx.plugin(tools)
+    await ctx.plugin(sandbox)
+    await ctx.plugin(subprocess)
+    await ctx.plugin(shell)
+    await ctx.plugin(jobs)
+
+    const bash = (await ctx.tools.invoke('bash', { command: 'echo no-fs-ok' })) as {
+      stdout: string
+      code: number | null
+    }
+    assert.equal(bash.code, 0)
+    assert.match(bash.stdout, /no-fs-ok/)
+  } finally {
+    if (prevWs === undefined) delete process.env.CORDIS_WORKSPACE
+    else process.env.CORDIS_WORKSPACE = prevWs
+  }
+})

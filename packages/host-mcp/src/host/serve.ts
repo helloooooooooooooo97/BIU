@@ -14,7 +14,7 @@ import {
   runWithRequestWorkspace,
 } from '@biu/host-plugin-loader/data-dir'
 import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
-import { getAccountPort } from '@biu/host-plugin-loader/ports'
+import { getAccountPort, getCloudBridgePort } from '@biu/host-plugin-loader/ports'
 import type { Context } from 'cordis'
 import type { RouteContext } from '@biu/types/http'
 import {
@@ -263,11 +263,17 @@ export function applyHostServer(ctx: Context) {
     if (!isLoopbackAddress(route.req.socket.remoteAddress) && mcpTenant(route) === false) return
     const actor = localActor(route)
     const workspaceId = actor?.workspaceId || ''
+    const cloudBridge = getCloudBridgePort(ctx)
     const account = getAccountPort(ctx)
-    if (workspaceId && account?.workspaceLocation?.(workspaceId) === 'cloud') {
+    const location = workspaceId
+      ? (cloudBridge?.workspaceLocation(workspaceId) ?? account?.workspaceLocation?.(workspaceId))
+      : undefined
+    if (workspaceId && location === 'cloud') {
       const connection =
-        (actor?.accountId ? account.cloudConnection?.(actor.accountId) : null) ??
-        account.linkedCloud?.(actor?.accountId)
+        (actor?.accountId ? cloudBridge?.cloudConnection(actor.accountId) : null) ??
+        cloudBridge?.linkedCloud(actor?.accountId) ??
+        (actor?.accountId ? account?.cloudConnection?.(actor.accountId) : null) ??
+        account?.linkedCloud?.(actor?.accountId)
       if (!connection?.origin) return route.send(401, { error: '请先连接云端账号' })
       return route.send(200, {
         url: `${connection.origin}/api/mcp`,
@@ -288,7 +294,10 @@ export function applyHostServer(ctx: Context) {
       return
     }
     const workspaceId = String(route.req.headers['x-biu-workspace-id'] ?? '').trim()
-    if (workspaceId && getAccountPort(ctx)?.workspaceLocation?.(workspaceId) === 'cloud') {
+    const location = workspaceId
+      ? (getCloudBridgePort(ctx)?.workspaceLocation(workspaceId) ?? getAccountPort(ctx)?.workspaceLocation?.(workspaceId))
+      : undefined
+    if (workspaceId && location === 'cloud') {
       route.send(410, { error: '云端空间请使用空间 MCP 凭证' })
       return
     }

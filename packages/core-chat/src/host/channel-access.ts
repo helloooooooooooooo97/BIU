@@ -6,7 +6,7 @@ import {
   runWithRequestWorkspace,
   type ActorRoomContext,
 } from '@biu/host-plugin-loader/data-dir'
-import { getAccountPort } from '@biu/host-plugin-loader/ports'
+import { getAccountPort, getHttpPort, getRealtimePort } from '@biu/host-plugin-loader/ports'
 import type { ChannelDbHandle } from './channel-db.ts'
 import {
   buildReadonlySessionContextSummary,
@@ -344,9 +344,51 @@ export class ChannelAccessHelper {
     }
   }
 
+  private httpPort() {
+    const port = getHttpPort(this.ctx)
+    if (port) return port
+    try {
+      return (this.ctx as { http?: ReturnType<typeof getHttpPort> }).http
+    } catch {
+      return undefined
+    }
+  }
+
+  hasBroadcastSink(): boolean {
+    return Boolean(this.httpPort() || getRealtimePort(this.ctx))
+  }
+
+  broadcastWorkspace(type: string, payload: unknown, workspaceId: string, accountId = '') {
+    const http = this.httpPort()
+    if (http?.broadcast) {
+      http.broadcast(type, payload, workspaceId, accountId)
+      return
+    }
+    void getRealtimePort(this.ctx)?.publish?.('biu:ws:broadcast', {
+      type,
+      payload,
+      workspaceId,
+      accountId,
+      sessionId: '',
+    })
+  }
+
+  broadcastAccount(accountId: string, type: string, payload: unknown) {
+    const http = this.httpPort()
+    if (http?.broadcastAccount) {
+      http.broadcastAccount(accountId, type, payload)
+      return
+    }
+    void getRealtimePort(this.ctx)?.publish?.('biu:ws:account', {
+      accountId,
+      type,
+      payload,
+    })
+  }
+
   filterReachableRealAccounts(accounts: Iterable<string>): string[] {
-    const http = this.ctx.http as
-      | (typeof this.ctx.http & { filterReachableAccounts?: (ids: Iterable<string>) => string[] })
+    const http = this.httpPort() as
+      | (ReturnType<typeof getHttpPort> & { filterReachableAccounts?: (ids: Iterable<string>) => string[] })
       | undefined
     if (typeof http?.filterReachableAccounts === 'function') {
       return http.filterReachableAccounts(accounts)
@@ -371,22 +413,31 @@ export class ChannelAccessHelper {
   }
 
   broadcastToAccounts(accounts: string[], workspaceId: string, type: string, payload: Record<string, unknown>) {
-    const http = this.ctx.http as
-      | (typeof this.ctx.http & { broadcastAccounts?: (ids: Iterable<string>, type: string, payload: unknown) => void })
+    const http = this.httpPort() as
+      | (ReturnType<typeof getHttpPort> & { broadcastAccounts?: (ids: Iterable<string>, type: string, payload: unknown) => void })
       | undefined
-    if (!http) return
     const hasRealAccounts = accounts.some((id) => id && id !== 'local')
     if (!hasRealAccounts) {
-      http.broadcast(type, payload, workspaceId, '')
+      this.broadcastWorkspace(type, payload, workspaceId, '')
       return
     }
-    if (typeof http.broadcastAccounts === 'function') {
-      http.broadcastAccounts(accounts, type, payload)
+    if (http) {
+      if (typeof http.broadcastAccounts === 'function') {
+        http.broadcastAccounts(accounts, type, payload)
+        return
+      }
+      for (const accId of new Set(accounts)) {
+        if (!accId || accId === 'local') continue
+        http.broadcastAccount?.(accId, type, payload)
+      }
       return
     }
-    for (const accId of new Set(accounts)) {
-      if (!accId || accId === 'local') continue
-      http.broadcastAccount(accId, type, payload)
-    }
+    const realAccountIds = [...new Set(accounts.filter((id) => id && id !== 'local'))]
+    if (realAccountIds.length === 0) return
+    void getRealtimePort(this.ctx)?.publish?.('biu:ws:accounts', {
+      accountIds: realAccountIds,
+      type,
+      payload,
+    })
   }
 }

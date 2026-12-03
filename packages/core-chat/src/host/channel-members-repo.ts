@@ -247,15 +247,14 @@ export class ChannelMembersRepo {
   }
 
   broadcastChannelMembersPerViewer(ch: ChannelRow, accountIds?: string[]) {
-    const http = this.access.ctx.http
-    if (!http) return
+    if (!this.access.hasBroadcastSink()) return
     const targets =
       accountIds ??
       this.access.channelHumanAccountIds(ch.id, ch.workspace_id, ch.access_mode === 'workspace')
     const hasRealAccounts = targets.some((id) => id && id !== 'local')
     if (!hasRealAccounts) {
       const members = this.listMembers(ch.id, 'local', ch.workspace_id, true)
-      http.broadcast('channel/members', { channelId: ch.id, members }, ch.workspace_id, '')
+      this.access.broadcastWorkspace('channel/members', { channelId: ch.id, members }, ch.workspace_id, '')
       return
     }
     const reachable = this.access.filterReachableRealAccounts(targets)
@@ -270,7 +269,7 @@ export class ChannelMembersRepo {
             ? m.ownerAccountId === accId || m.ownerAccountId === 'local'
             : m.memberId === accId,
       }))
-      http.broadcastAccount(accId, 'channel/members', { channelId: ch.id, members })
+      this.access.broadcastAccount(accId, 'channel/members', { channelId: ch.id, members })
     }
   }
 

@@ -1,7 +1,8 @@
 import { existsSync } from 'node:fs'
 import type { Context } from 'cordis'
 import { eventsSqlitePath, openAndMigrateEvents } from '@biu/host-plugin-loader/data-dir'
-import type { RouteContext } from '@biu/types/http'
+import { getCloudBridgePort } from '@biu/host-plugin-loader/ports'
+import type { RouteContext, RouteScope } from '@biu/types/http'
 import { CollabError } from './store.ts'
 import type { AccountService } from './account-service.ts'
 import { bearer, fail } from './route-helpers.ts'
@@ -26,36 +27,15 @@ export function requestPublicOrigin(route: RouteContext): string {
 }
 
 export async function relayAccount(
+  ctx: Context,
   route: RouteContext,
-  account: AccountService,
   localAccountId: string,
   path: string,
   opts?: { body?: unknown; workspaceId?: string },
 ) {
-  const connection = account.linkedCloud(localAccountId)
-  if (!connection) return null
-  const activeWorkspaceId = opts?.workspaceId ?? account.store.activeWorkspaceId()
-  const cloudWorkspaceId =
-    activeWorkspaceId && account.workspaceLocation(activeWorkspaceId) === 'cloud' ? activeWorkspaceId : ''
-  const method = route.req.method ?? 'GET'
-  const hasBody = method !== 'GET' && method !== 'HEAD'
-  const raw = hasBody ? (opts && 'body' in opts ? opts.body : await route.json().catch(() => ({}))) : undefined
-  let res: Response
-  try {
-    res = await fetch(`${connection.origin}${path}`, {
-      method,
-      headers: {
-        authorization: `Bearer ${connection.token}`,
-        ...(cloudWorkspaceId ? { 'x-biu-workspace-id': cloudWorkspaceId } : {}),
-        ...(hasBody ? { 'content-type': 'application/json' } : {}),
-      },
-      body: hasBody ? JSON.stringify(raw ?? {}) : undefined,
-    })
-  } catch {
-    throw new CollabError('云端暂时连不上', 503)
-  }
-  const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>
-  return { status: res.status, payload }
+  const bridge = getCloudBridgePort(ctx)
+  if (!bridge?.relayAccount) return null
+  return bridge.relayAccount(route, localAccountId, path, opts)
 }
 
 export function purgeSessionEvents(sessionIds: string[]) {
@@ -80,11 +60,17 @@ export type AuthenticatedAccount = NonNullable<ReturnType<AccountService['store'
 export type AccountRouteKit = {
   actor: (route: RouteContext) => AuthenticatedAccount
   requireCollaborativeWorkspace: (workspaceId: string) => void
-  handledRoute: (method: RouteMethod, path: string, fn: (route: RouteArg) => Promise<void> | void) => unknown
+  handledRoute: (
+    method: RouteMethod,
+    path: string,
+    fn: (route: RouteArg) => Promise<void> | void,
+    options?: { scope?: RouteScope },
+  ) => unknown
   authedRoute: (
     method: RouteMethod,
     path: string,
     fn: (route: RouteArg, me: AuthenticatedAccount) => Promise<void> | void,
+    options?: { scope?: RouteScope },
   ) => unknown
   broadcastAccessChange: (workspaceId: string, scope: 'views' | 'records', path?: string) => void
   broadcastRecordAccessChange: (workspaceId: string, collection: string, recordId: string) => void
@@ -110,17 +96,22 @@ export function createAccountRouteKit(
     }
   }
 
-  const handledRoute: AccountRouteKit['handledRoute'] = (method, path, fn) =>
-    ctx.http.route(method, path, async (route) => {
-      try {
-        await fn(route)
-      } catch (error) {
-        fail(route, error)
-      }
-    })
+  const handledRoute: AccountRouteKit['handledRoute'] = (method, path, fn, options) =>
+    ctx.http.route(
+      method,
+      path,
+      async (route) => {
+        try {
+          await fn(route)
+        } catch (error) {
+          fail(route, error)
+        }
+      },
+      options,
+    )
 
-  const authedRoute: AccountRouteKit['authedRoute'] = (method, path, fn) =>
-    handledRoute(method, path, (route) => fn(route, actor(route)))
+  const authedRoute: AccountRouteKit['authedRoute'] = (method, path, fn, options) =>
+    handledRoute(method, path, (route) => fn(route, actor(route)), options)
 
   return {
     actor,

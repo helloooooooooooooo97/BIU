@@ -15,11 +15,13 @@ import {
   DATA_DIR_NAME,
   adoptCasAssets,
   assetsRootPath,
+  contentAddressHash,
   dataHome,
   migrateLegacyPageDir,
   openAndMigrateBiu,
   PAGE_DB,
   PAGE_ROOT,
+  parseIfMatch,
   readDocument,
   writeDocument,
   AssetConflictError,
@@ -31,6 +33,7 @@ import {
   ASSET_GC_GRACE_MS as SHARED_ASSET_GC_GRACE_MS,
   workspaceFromSqlite,
 } from '@biu/host-plugin-loader/data-dir'
+import type { BlobStorePort } from '@biu/host-plugin-loader/ports'
 import { splitMarkdown } from './markdown.ts'
 
 export { PAGE_ROOT, PAGE_DB, PAGE_ASSETS } from '@biu/host-plugin-loader/data-dir'
@@ -156,7 +159,16 @@ export class PagesStore {
   constructor(
     private fs: WorkspaceFs,
     private assetsDir = assetsRootPath(dataHome()),
+    private blob?: BlobStorePort,
   ) {}
+
+  setBlobStore(blob?: BlobStorePort) {
+    this.blob = blob
+  }
+
+  blobStore(): BlobStorePort | undefined {
+    return this.blob
+  }
 
   private db: import('node:sqlite').DatabaseSync | null = null
 
@@ -313,22 +325,52 @@ export class PagesStore {
   async writeAsset(name: string, content: string | Buffer | Uint8Array, opts?: { etag?: string }) {
     const file = basename(name)
     if (!file || file !== name.replace(/\\/g, '/') || !isPageAssetFileName(file)) throw new Error('invalid asset')
-    const written = await writeDocument(join(this.assetsDir, 'name'), file, content, opts)
+    const mime = mimeOf(file)
+    let writtenName: string
+    let writtenEtag: string
+    let writtenBytes: number
+    if (this.blob) {
+      const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : Buffer.from(content)
+      const expected = parseIfMatch(opts?.etag)
+      const existing = await this.blob.get(`name/${file}`, { rootDir: this.assetsDir })
+      const current = existing ? contentAddressHash(existing) : ''
+      if (current) {
+        if (!expected || expected !== current) {
+          throw new AssetConflictError(current)
+        }
+      } else if (expected) {
+        throw new AssetConflictError('')
+      }
+      const meta = await this.blob.put(`name/${file}`, buf, { contentType: mime, rootDir: this.assetsDir })
+      writtenName = file
+      writtenEtag = meta.etag ?? contentAddressHash(buf)
+      writtenBytes = meta.size
+    } else {
+      const written = await writeDocument(join(this.assetsDir, 'name'), file, content, opts)
+      writtenName = written.name
+      writtenEtag = written.etag
+      writtenBytes = written.bytes.length
+    }
     const db = await this.openDb()
     upsertAttachmentRow(db, {
-      name: written.name,
-      etag: written.etag,
-      mime: mimeOf(written.name),
-      bytes: written.bytes.length,
+      name: writtenName,
+      etag: writtenEtag,
+      mime,
+      bytes: writtenBytes,
       kind: 'asset',
       storage: 'name',
     })
-    return { name: written.name, href: fileUrl(written.name), etag: written.etag }
+    return { name: writtenName, href: fileUrl(writtenName), etag: writtenEtag }
   }
 
   async readAsset(name: string): Promise<{ bytes: Buffer; type: string; etag: string }> {
     const file = basename(name)
     if (!file || file !== name.replace(/\\/g, '/')) throw new Error('invalid asset')
+    if (this.blob) {
+      const bytes = await this.blob.get(`name/${file}`, { rootDir: this.assetsDir })
+      if (!bytes) throw new Error('not found')
+      return { bytes, type: mimeOf(file), etag: contentAddressHash(bytes) }
+    }
     try {
       const { bytes, etag } = await readDocument(join(this.assetsDir, 'name'), file)
       return { bytes, type: mimeOf(file), etag }

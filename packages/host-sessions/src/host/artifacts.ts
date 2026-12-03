@@ -2,6 +2,7 @@ import { copyFile, mkdir, readFile, writeFile, access, readdir, stat } from 'nod
 import { basename, extname, isAbsolute, join, resolve, relative } from 'node:path'
 import { constants } from 'node:fs'
 import { DATA_DIR_NAME, LEGACY_DATA_DIR_NAME, dataDir, dataHome } from '@biu/host-plugin-loader/data-dir'
+import type { BlobStorePort } from '@biu/host-plugin-loader/ports'
 
 /** 视觉模型可识别的光栅图片扩展名。 */
 const VISION_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp'])
@@ -129,20 +130,21 @@ export async function findRecentImageFiles(root: string, sinceMs: number, maxDep
   return out
 }
 
-/** 将图片复制到 `.biu/artifacts/<sessionId>/`。工作区内相对路径 + 可读绝对路径均可。 */
+/** 将图片复制到 `.biu/artifacts/<sessionId>/`（提供 blob 时走 BlobStorePort）。工作区内相对路径 + 可读绝对路径均可。 */
 export async function ingestSessionImages(options: {
   sessionId: string
   candidates: string[]
   workspaceRoot: string
   baseDir?: string
+  blob?: BlobStorePort
 }): Promise<ArtifactMeta[]> {
-  const { sessionId, candidates, workspaceRoot } = options
+  const { sessionId, candidates, workspaceRoot, blob } = options
   const baseDir = options.baseDir ?? dataHome()
   if (!sessionId || candidates.length === 0) return []
 
   const root = resolve(workspaceRoot)
   const dir = artifactsDir(sessionId, baseDir)
-  await mkdir(dir, { recursive: true })
+  if (!blob) await mkdir(dir, { recursive: true })
 
   const used = new Set<string>()
   const seenSource = new Set<string>()
@@ -156,8 +158,9 @@ export async function ingestSessionImages(options: {
     // 相对路径必须在工作区内；绝对路径只要文件存在可读即可（bash 截图常落 /tmp）
     if (!isAbsolute(candidate) && !insideWorkspace) continue
     if (!(await fileExists(full))) continue
+    let head: Buffer
     try {
-      const head = await readFile(full)
+      head = await readFile(full)
       if (!sniffVisionBytes(head)) continue
     } catch {
       continue
@@ -165,11 +168,16 @@ export async function ingestSessionImages(options: {
     seenSource.add(full)
 
     const name = safeArtifactName(full, used)
-    const dest = join(dir, name)
-    await copyFile(full, dest)
+    const mime = artifactMime(name)
+    if (blob) {
+      await blob.put(name, head, { contentType: mime, rootDir: dir })
+    } else {
+      const dest = join(dir, name)
+      await copyFile(full, dest)
+    }
     out.push({
       name,
-      mime: artifactMime(name),
+      mime,
       url: `/api/agents/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(name)}`,
       source: insideWorkspace ? rel || basename(full) : full,
     })
@@ -212,20 +220,29 @@ function decodePastedDataUrl(url: string): { mime: string; data: Buffer } | null
   }
 }
 
-/** 把对话里粘贴的 data URL 写到 `.biu/artifacts/<sessionId>/`，返回带本机 path 的条目。 */
+/** 把对话里粘贴的 data URL 写到 `.biu/artifacts/<sessionId>/`（提供 blob 时走 BlobStorePort），返回带本机 path 的条目。 */
 export async function persistPastedImages(
   sessionId: string,
   images: Array<{ name?: string; mime?: string; url?: string }>,
   baseDir = dataHome(),
+  blob?: BlobStorePort,
 ): Promise<PastedImage[]> {
   if (!sessionId || !images.length) return []
   const dir = artifactsDir(sessionId, baseDir)
-  await mkdir(dir, { recursive: true })
   const used = new Set<string>()
-  try {
-    for (const entry of await readdir(dir)) used.add(entry)
-  } catch {
-    /* empty dir */
+  if (blob) {
+    try {
+      for (const entry of await blob.list('', { rootDir: dir })) used.add(basename(entry))
+    } catch {
+      /* empty prefix */
+    }
+  } else {
+    await mkdir(dir, { recursive: true })
+    try {
+      for (const entry of await readdir(dir)) used.add(entry)
+    } catch {
+      /* empty dir */
+    }
   }
   const out: PastedImage[] = []
   for (const item of images.slice(0, 6)) {
@@ -234,7 +251,11 @@ export async function persistPastedImages(
     const hint = String(item.name ?? '').trim() || `paste${extForMime(decoded.mime)}`
     const name = safeArtifactName(hint.endsWith(extForMime(decoded.mime)) ? hint : `${hint}${extForMime(decoded.mime)}`, used)
     const dest = join(dir, name)
-    await writeFile(dest, decoded.data)
+    if (blob) {
+      await blob.put(name, decoded.data, { contentType: decoded.mime, rootDir: dir })
+    } else {
+      await writeFile(dest, decoded.data)
+    }
     out.push({
       name,
       mime: decoded.mime,
@@ -255,28 +276,41 @@ export type DroppedFileMeta = {
   url: string
 }
 
-/** 把输入框拖入、浏览器拿不到 File.path 的文件写到 `.biu/artifacts/<sessionId>/`。 */
+/** 把输入框拖入、浏览器拿不到 File.path 的文件写到 `.biu/artifacts/<sessionId>/`（提供 blob 时走 BlobStorePort）。 */
 export async function persistDroppedFile(
   sessionId: string,
   file: { name?: string; mime?: string; data: Buffer | Uint8Array },
   baseDir = dataHome(),
+  blob?: BlobStorePort,
 ): Promise<DroppedFileMeta> {
   if (!sessionId) throw new Error('session required')
   if (file.data.byteLength > MAX_DROPPED_FILE_BYTES) throw new Error('file too large')
   const data = Buffer.from(file.data)
   const dir = artifactsDir(sessionId, baseDir)
-  await mkdir(dir, { recursive: true })
   const used = new Set<string>()
-  try {
-    for (const entry of await readdir(dir)) used.add(entry)
-  } catch {
-    /* empty dir */
+  if (blob) {
+    try {
+      for (const entry of await blob.list('', { rootDir: dir })) used.add(basename(entry))
+    } catch {
+      /* empty prefix */
+    }
+  } else {
+    await mkdir(dir, { recursive: true })
+    try {
+      for (const entry of await readdir(dir)) used.add(entry)
+    } catch {
+      /* empty dir */
+    }
   }
   const hint = String(file.name ?? '').trim() || 'file.bin'
   const name = safeArtifactName(hint, used, '.bin')
   const dest = join(dir, name)
-  await writeFile(dest, data)
   const mime = String(file.mime ?? '').trim() || artifactMime(name)
+  if (blob) {
+    await blob.put(name, data, { contentType: mime, rootDir: dir })
+  } else {
+    await writeFile(dest, data)
+  }
   return {
     name,
     mime,
@@ -308,9 +342,18 @@ export function withPastedImagePicks(text: string, images: Array<{ name: string;
   return body ? `${body}\n${picks}` : picks
 }
 
-export async function readArtifactFile(sessionId: string, name: string, baseDir = dataHome()) {
+export async function readArtifactFile(sessionId: string, name: string, baseDir = dataHome(), blob?: BlobStorePort) {
   const full = resolveArtifactFile(sessionId, name, baseDir)
   if (!full) return null
+  if (blob) {
+    try {
+      const data = await blob.get(name, { rootDir: artifactsDir(sessionId, baseDir) })
+      if (!data) return null
+      return { path: full, data, mime: artifactMime(name) }
+    } catch {
+      return null
+    }
+  }
   try {
     const data = await readFile(full)
     return { path: full, data, mime: artifactMime(name) }

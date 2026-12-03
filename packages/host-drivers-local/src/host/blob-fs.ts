@@ -1,8 +1,14 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
-import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
-import { dirname, join, relative, resolve } from 'node:path'
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { Service, type Context } from 'cordis'
-import { assetsRootPath, contentAddressHash, hashedAssetName } from '@biu/host-plugin-loader'
+import {
+  assetsRootPath,
+  contentAddressHash,
+  hashedAssetName,
+  hashedAssetRel,
+  isHashedAssetName,
+} from '@biu/host-plugin-loader'
 import type { BlobObjectMeta, BlobSignedTicket, BlobStorePort } from '@biu/host-plugin-loader/ports'
 
 const DEFAULT_ASSET_TICKET_TTL_MS = 15 * 60 * 1000
@@ -61,7 +67,14 @@ export class LocalFsBlobDriver extends Service implements BlobStorePort {
     const target = resolveInsideRoot(this.root(opts?.rootDir), key)
     await mkdir(dirname(target), { recursive: true })
     const buf = typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.from(data)
-    await writeFile(target, buf)
+    const tmp = `${target}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`
+    try {
+      await writeFile(tmp, buf)
+      await rename(tmp, target)
+    } catch (error) {
+      await unlink(tmp).catch(() => undefined)
+      throw error
+    }
     return {
       key: normalizeRelKey(key),
       size: buf.length,
@@ -139,21 +152,37 @@ export class LocalFsBlobDriver extends Service implements BlobStorePort {
 
   async putCas(
     data: Buffer | Uint8Array,
-    opts?: { ext?: string; rootDir?: string },
+    opts?: { ext?: string; hint?: string; rootDir?: string },
   ): Promise<{ hash: string; name: string; size: number }> {
     const buf = Buffer.from(data)
     const hash = contentAddressHash(buf)
-    const ext = opts?.ext ? (opts.ext.startsWith('.') ? opts.ext : `.${opts.ext}`) : ''
-    const name = hashedAssetName(buf, `blob${ext || '.bin'}`)
-    const existing = await this.head(name, { rootDir: opts?.rootDir })
+    let hint: string
+    if (opts?.hint) {
+      hint = opts.hint
+    } else if (opts?.ext) {
+      const trimmed = opts.ext.trim()
+      hint = trimmed ? `blob${trimmed.startsWith('.') ? trimmed : `.${trimmed}`}` : 'blob'
+    } else {
+      hint = 'blob'
+    }
+    const name = hashedAssetName(buf, hint)
+    const relKey = hashedAssetRel(name).replace(/\\/g, '/')
+    const existing = await this.head(relKey, { rootDir: opts?.rootDir })
     if (!existing) {
-      await this.put(name, buf, { rootDir: opts?.rootDir })
+      await this.put(relKey, buf, { rootDir: opts?.rootDir })
     }
     return { hash, name, size: buf.length }
   }
 
   async getCas(name: string, opts?: { rootDir?: string }): Promise<Buffer | null> {
-    return this.get(name, { rootDir: opts?.rootDir })
+    const normalized = String(name ?? '').replace(/\\/g, '/')
+    const file = basename(normalized)
+    if (!file || file !== normalized || !isHashedAssetName(file)) return null
+    const relKey = hashedAssetRel(file).replace(/\\/g, '/')
+    const sharded = await this.get(relKey, { rootDir: opts?.rootDir })
+    if (sharded !== null) return sharded
+    // Compatibility fallback for flat CAS files written before sharded layout
+    return this.get(file, { rootDir: opts?.rootDir })
   }
 
   signAssetTicket(input: {

@@ -1,7 +1,7 @@
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve as pathResolve, sep } from 'node:path'
 import { assetsRootPath, dataHome, migrateLegacyPageDir } from '@biu/host-plugin-loader/data-dir'
-import { getFsPort, type FsPort } from '@biu/host-plugin-loader/ports'
+import { getBlobPort, getFsPort, type FsPort } from '@biu/host-plugin-loader/ports'
 import type { Context } from 'cordis'
 import type { CollectionSpec } from '@biu/type-file-system'
 import { PagesStore, type WorkspaceFs } from './store.ts'
@@ -146,7 +146,15 @@ export function apply(ctx: Context) {
     write: (rel, content) => (activeHostFs ? activeHostFs.writeIn(root, rel, content) : fallbackFs.write(rel, content)),
     list: (rel) => (activeHostFs ? activeHostFs.listIn(root, rel ?? '.') : fallbackFs.list(rel)),
   }
-  const store = new PagesStore(fs, assetsRootPath(root))
+  const store = new PagesStore(fs, assetsRootPath(root), getBlobPort(ctx))
+  ctx.inject(['blob'], (inner) => {
+    const next = getBlobPort(inner)
+    if (!next) return
+    store.setBlobStore(next)
+    return () => {
+      if (store.blobStore() === next) store.setBlobStore(undefined)
+    }
+  })
   const index = new PageBlocksIndex(store)
   ctx.database.register(pagesCollection(store, index))
   ctx.database.register(pageBlocksCollection(store, index))

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { test } from 'vitest'
+import { Context, Service } from 'cordis'
+import { runWithAccount, runWithRequestWorkspace, runWithSession } from './data-dir.ts'
 import {
   CLOUD_VIRTUAL_ROOT,
   cloudUserWorkRoot,
@@ -11,6 +13,7 @@ import {
   normalizeCloudFolderRel,
   resolveCloudFolderPhysical,
   resolveCloudProjectSync,
+  resolveExecutionRoot,
 } from './cloud-folders.ts'
 
 test('cloudUserWorkRoot isolates per (workspaceId, accountId) and fails closed on missing tenant', () => {
@@ -97,5 +100,82 @@ test('createCloudFolder and listCloudFolders stay scoped to each user and block 
   } finally {
     rmSync(home, { recursive: true, force: true })
     rmSync(outside, { recursive: true, force: true })
+  }
+})
+
+test('resolveExecutionRoot works with fs, in cloud profiles without fs, and with desktop fallbacks', async () => {
+  const prevProfile = process.env.BIU_PROFILE
+  const prevOnline = process.env.BIU_ONLINE
+  const prevHome = process.env.BIU_HOME
+  const prevWs = process.env.CORDIS_WORKSPACE
+  const home = mkdtempSync(join(tmpdir(), 'biu-exec-root-'))
+  try {
+    process.env.BIU_HOME = home
+    delete process.env.BIU_ONLINE
+    process.env.BIU_PROFILE = 'desktop'
+
+    // 1. Delegates to fs.effectiveRoot() when fs service is mounted
+    const ctxWithFs = new Context()
+    const customFsRoot = join(home, 'fs-mounted')
+    class FakeFs extends Service {
+      constructor(inner: Context) {
+        super(inner, 'fs')
+      }
+      effectiveRoot() {
+        return customFsRoot
+      }
+    }
+    await ctxWithFs.plugin(FakeFs)
+    assert.equal(resolveExecutionRoot(ctxWithFs), customFsRoot)
+
+    // 2. Desktop without fs falls back to defaultRoot -> CORDIS_WORKSPACE -> cwd/.workspace
+    const ctxNoFs = new Context()
+    const explicitDefault = join(home, 'explicit-default')
+    assert.equal(resolveExecutionRoot(ctxNoFs, explicitDefault), resolve(explicitDefault))
+
+    const envWs = join(home, 'env-workspace')
+    process.env.CORDIS_WORKSPACE = envWs
+    assert.equal(resolveExecutionRoot(ctxNoFs), resolve(envWs))
+
+    delete process.env.CORDIS_WORKSPACE
+    assert.equal(resolveExecutionRoot(ctxNoFs), resolve(join(process.cwd(), '.workspace')))
+
+    // 3. Cloud profile without fs resolves per-tenant work root and bound cloud project
+    process.env.BIU_PROFILE = 'cloud-worker'
+    const ctxCloud = new Context()
+    class FakeSessions extends Service {
+      constructor(inner: Context) {
+        super(inner, 'sessions')
+      }
+      peek(id: string) {
+        if (id === 'sess-proj') return { project: { path: '/workspace/demo-app' } }
+        return undefined
+      }
+    }
+    await ctxCloud.plugin(FakeSessions)
+
+    const userRoot = runWithRequestWorkspace('ws-9', () =>
+      runWithAccount('acct-9', () => resolveExecutionRoot(ctxCloud)),
+    )
+    assert.ok(userRoot.endsWith(join('workspaces', 'ws-9', 'users', 'acct-9', 'work')))
+
+    await createCloudFolder('ws-9', 'acct-9', CLOUD_VIRTUAL_ROOT, 'demo-app', home)
+    const boundRoot = runWithRequestWorkspace('ws-9', () =>
+      runWithAccount('acct-9', () => runWithSession('sess-proj', () => resolveExecutionRoot(ctxCloud))),
+    )
+    assert.ok(boundRoot.endsWith(join('workspaces', 'ws-9', 'users', 'acct-9', 'work', 'demo-app')))
+
+    // Fail-closed when tenant context is missing in cloud mode
+    assert.throws(() => resolveExecutionRoot(ctxCloud), /workspace scope is required in cloud runtime/)
+  } finally {
+    if (prevProfile === undefined) delete process.env.BIU_PROFILE
+    else process.env.BIU_PROFILE = prevProfile
+    if (prevOnline === undefined) delete process.env.BIU_ONLINE
+    else process.env.BIU_ONLINE = prevOnline
+    if (prevHome === undefined) delete process.env.BIU_HOME
+    else process.env.BIU_HOME = prevHome
+    if (prevWs === undefined) delete process.env.CORDIS_WORKSPACE
+    else process.env.CORDIS_WORKSPACE = prevWs
+    rmSync(home, { recursive: true, force: true })
   }
 })

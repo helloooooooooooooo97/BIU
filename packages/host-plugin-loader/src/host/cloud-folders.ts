@@ -1,7 +1,10 @@
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { mkdir, readdir, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { currentAccountId, currentRequestWorkspaceId, dataHome } from './data-dir.ts'
+import type { Context } from 'cordis'
+import { currentAccountId, currentRequestWorkspaceId, currentSessionId, dataHome } from './data-dir.ts'
+import { getSessionsPort } from './ports.ts'
+import { getRuntimePolicy } from './runtime.ts'
 
 export const CLOUD_VIRTUAL_ROOT = '/workspace'
 
@@ -232,4 +235,36 @@ export async function createCloudFolder(
     hasGit: existsSync(join(created.physical, '.git')),
     updatedAt: Math.floor(st.mtimeMs),
   }
+}
+
+/**
+ * 解析当前执行根目录（沙箱 / shell 等执行面统一入口），不依赖 `fs` 服务必须挂载。
+ * 1. 若 `fs` 服务已挂载（desktop profile 或测试显式注入），委托 `fs.effectiveRoot()`；
+ * 2. 若策略启用云端目录隔离（`isolateWorkspaceDirs`），解析个人云端工作区及当前会话绑定的项目子目录；
+ * 3. 否则回退到 `defaultRoot ?? process.env.CORDIS_WORKSPACE ?? join(process.cwd(), '.workspace')`。
+ */
+export function resolveExecutionRoot(ctx: Context, defaultRoot?: string): string {
+  let fsSvc: { effectiveRoot?: () => string } | undefined
+  try {
+    fsSvc = ctx.get('fs' as never) as { effectiveRoot?: () => string } | undefined
+  } catch {
+    fsSvc = undefined
+  }
+  if (typeof fsSvc?.effectiveRoot === 'function') {
+    return fsSvc.effectiveRoot()
+  }
+  if (getRuntimePolicy().isolateWorkspaceDirs) {
+    const userRoot = cloudUserWorkRoot()
+    const sessionId = currentSessionId()
+    if (sessionId) {
+      const rawPath = getSessionsPort(ctx)?.peek?.(sessionId)?.project?.path
+      const projectPath = rawPath ? String(rawPath).trim() : ''
+      if (projectPath) {
+        const bound = resolveCloudProjectSync(userRoot, projectPath)
+        if (bound) return bound
+      }
+    }
+    return userRoot
+  }
+  return resolve(defaultRoot ?? process.env.CORDIS_WORKSPACE ?? join(process.cwd(), '.workspace'))
 }

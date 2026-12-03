@@ -186,3 +186,70 @@ test('liftToolImages unwraps db_action result.channelAttachment without duplicat
   assert.equal(parts.filter((part) => part.type === 'image_url').length, 1)
   assert.equal(parts[1]?.image_url?.url, DATA_URL)
 })
+
+test('liftToolImages reads session artifacts, CAS/named DB assets, and channel uploads via BlobStorePort when supplied', async () => {
+  const baseDir = await mkdtemp(join(tmpdir(), 'biu-lift-blob-'))
+  const casName = `${'a'.repeat(64)}.png`
+  const blob: import('@biu/host-plugin-loader/ports').BlobStorePort = {
+    driver: 'mock-blob',
+    async put() {
+      return { key: '', size: 0 }
+    },
+    async get(key) {
+      if (key === 'shot.png' || key === 'name/doc.png' || key === 'ch_9/upload.png') return TINY_PNG
+      return null
+    },
+    async head() {
+      return null
+    },
+    async delete() {
+      return false
+    },
+    async list() {
+      return []
+    },
+    async putCas() {
+      return { hash: 'a'.repeat(64), name: casName, size: TINY_PNG.length }
+    },
+    async getCas(name) {
+      return name === casName ? TINY_PNG : null
+    },
+    signAssetTicket: () => ({ uid: 'u', ws: 'w', exp: 0, sig: 's' }),
+    verifyAssetTicket: () => null,
+    resolveDownloadUrl: (name) => `/api/db/file/${name}`,
+  }
+
+  const messages: LlmMessage[] = [
+    {
+      role: 'tool',
+      tool_call_id: '1',
+      content: JSON.stringify({
+        artifacts: [{ name: 'shot.png', mime: 'image/png', url: '/api/agents/sess-b/artifacts/shot.png' }],
+      }),
+    },
+    {
+      role: 'tool',
+      tool_call_id: '2',
+      content: JSON.stringify({ name: casName, mime: 'image/png' }),
+    },
+    {
+      role: 'tool',
+      tool_call_id: '3',
+      content: JSON.stringify({ name: 'doc.png', mime: 'image/png' }),
+    },
+    {
+      role: 'tool',
+      tool_call_id: '4',
+      content: JSON.stringify({
+        channelAttachment: { channelId: 'ch_9', fileId: 'upload.png', mime: 'image/png' },
+      }),
+    },
+  ]
+
+  const lifted = await liftToolImages(messages, 'sess-b', { baseDir, blob })
+  for (let i = 0; i < lifted.length; i += 1) {
+    const parts = lifted[i]?.content as Array<{ type: string; image_url?: { url: string } }>
+    assert.equal(parts[1]?.type, 'image_url')
+    assert.equal(parts[1]?.image_url?.url, DATA_URL)
+  }
+})
