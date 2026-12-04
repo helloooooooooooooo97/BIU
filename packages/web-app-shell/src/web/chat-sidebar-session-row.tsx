@@ -32,7 +32,7 @@ export type SessionRowMainProps = {
 
 export const SessionRowMascot = memo(function SessionRowMascot({
   item,
-  size = 21,
+  size = 16,
   busy,
   dancing,
 }: {
@@ -100,7 +100,7 @@ export const SessionRow = memo(function SessionRow({
       {timeLabel}
     </span>
   ) : null
-  const mascotSize = iconRail ? 22 : 21
+  const mascotSize = iconRail ? 18 : 16
   const main = onOpen ? (
     <button type="button" {...rowMainProps} data-dock-tip={item.title} onClick={() => onOpen(item)}>
       <SessionRowMascot item={item} size={mascotSize} busy={busy} dancing={dancing} />

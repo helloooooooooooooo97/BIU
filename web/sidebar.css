@@ -859,8 +859,8 @@ html.dark .fsdb-views {
   position: absolute;
   right: -1px;
   bottom: -1px;
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--biu-color-ok);
   border: 1.5px solid var(--biu-color-bg-subtle);
