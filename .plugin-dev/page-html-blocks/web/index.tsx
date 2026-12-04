@@ -147,7 +147,13 @@ function HtmlSandbox({
         data-testid={live ? 'page-html-sandbox' : 'page-html-static-host'}
         data-html-sandbox=""
         data-page-block-capture=""
-        style={{ display: 'block', flex: 1, minHeight: live ? 80 : 0, width: '100%', height: '100%' }}
+        style={{
+          display: 'block',
+          flex: 1,
+          minHeight: 0,
+          width: '100%',
+          overflow: 'auto',
+        }}
       />
       {error ? (
         <div data-testid="html-sandbox-error" style={{ color: 'var(--biu-color-danger)', fontSize: 12, padding: 8 }}>
@@ -858,7 +864,7 @@ function HtmlFrameCard({ data, update, writable, selected }: BlockProps) {
   const ro = !writable
   const source = useHtmlSource(data, update, HTML_FRAME_SAMPLE)
   const html = source.html
-  const height = Number(data.height) || 300
+  const height = Number(data.height) || 400
   const deckOn = htmlDeckEnabled(data.deck)
   const title = htmlBlockTitle(data, '动态HTML')
   const [editing, setEditing] = useState(false)
@@ -963,7 +969,7 @@ export function apply(ctx: {
     hint: '文档内沙箱跑脚本/React，继承全局样式；源码必须 db_doc 附件，围栏只写 {"file":"assets/….html"}，写进围栏会被覆盖',
     aliases: ['iframe', 'htmlf', 'frame', '幻灯片', 'slide', '沙箱', '小网页', '动态演示'],
     assets: htmlBlockAssets,
-    defaults: () => ({ file: newHtmlFile(), height: 300, deck: true, title: '动态HTML' }),
+    defaults: () => ({ file: newHtmlFile(), height: 400, deck: true, title: '动态HTML' }),
     View: HtmlFrameCard,
   })
 }
