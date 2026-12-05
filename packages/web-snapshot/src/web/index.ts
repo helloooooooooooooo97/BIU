@@ -1,4 +1,6 @@
+import ReconnectingWebSocket from 'partysocket/ws'
 import { get as idbGet, set as idbSet } from 'idb-keyval'
+import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { isStorageAvailable, readAccountToken, readActiveWorkspaceId } from '@biu/biu-ui/storage'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { onAppEvent } from '@biu/biu-ui/app-events'
@@ -98,7 +100,7 @@ export class SnapshotService extends Service {
   private messageHandlers = new Map<string, Set<(payload: unknown) => void>>()
   /** 401/403 或租户握手被拒后不再重连，避免官网未登录时轮询 /api/snapshot。 */
   private authStopped = false
-  private socket: WebSocket | null = null
+  private socket: ReconnectingWebSocket | null = null
   private booted = false
   /** boot() 刚拉过就不必在第一条 WS 上再 pull 一次。 */
   private bootGotSnapshot = false
@@ -107,22 +109,22 @@ export class SnapshotService extends Service {
   private liveSnapshotGen = -1
   private acceptAnySeq = false
   private hasConnectedOnce = false
-  private lastWsSeqByEndpoint = new Map<string, number>()
-  private reconnectAttempt = 0
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private lastWsSeqByEndpoint = new BoundedMap<string, number>(MAX_TRACKED_WS_CURSORS)
+  private activeWsScopeKey = ''
+  private activeWsRequestedAfterSeq: number | undefined = undefined
   private pluginsPullTimer: ReturnType<typeof setTimeout> | null = null
   private inflightPull: Promise<boolean> | null = null
   private disposed = false
 
   constructor(ctx: Context) {
     super(ctx, 'snapshot')
+    this.ctx.effect(() =>
+      registerWorkspaceCache('web-snapshot-ws-cursors', () => {
+        this.lastWsSeqByEndpoint.clear()
+      }),
+    )
     this.ctx.effect(() => () => {
       this.disposed = true
-      this.connectSeq += 1
-      if (this.reconnectTimer !== null) {
-        clearTimeout(this.reconnectTimer)
-        this.reconnectTimer = null
-      }
       if (this.pluginsPullTimer !== null) {
         clearTimeout(this.pluginsPullTimer)
         this.pluginsPullTimer = null
@@ -233,12 +235,6 @@ export class SnapshotService extends Service {
     if (!Number.isFinite(seq) || seq <= 0) return
     const prev = this.lastWsSeqByEndpoint.get(scopeKey) ?? 0
     if (seq <= prev) return
-    if (!this.lastWsSeqByEndpoint.has(scopeKey) && this.lastWsSeqByEndpoint.size >= MAX_TRACKED_WS_CURSORS) {
-      for (const oldest of this.lastWsSeqByEndpoint.keys()) {
-        this.lastWsSeqByEndpoint.delete(oldest)
-        break
-      }
-    }
     this.lastWsSeqByEndpoint.set(scopeKey, seq)
   }
 
@@ -338,8 +334,13 @@ export class SnapshotService extends Service {
       clearTimeout(this.pluginsPullTimer)
       this.pluginsPullTimer = null
     }
-    this.socket?.close()
+    const prev = this.socket
     this.socket = null
+    try {
+      prev?.close()
+    } catch {
+      /* ignore */
+    }
   }
 
   private async boot() {
@@ -362,41 +363,54 @@ export class SnapshotService extends Service {
     }
   }
 
-  private connectSeq = 0
-
   private connect() {
-    if (this.disposed) return
-    if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer)
-      this.reconnectTimer = null
+    if (this.disposed || this.authStopped) return
+    if (typeof WebSocket === 'undefined') return
+    if (this.socket) {
+      this.socket.reconnect()
+      return
     }
-    const seq = ++this.connectSeq
-    const preview = isLandingPreview()
-    const workspaceId = preview ? '' : readCurrentWorkspaceId()
-    const scopeKey = this.currentScopeKey()
-    const afterSeq = preview ? undefined : this.lastWsSeqByEndpoint.get(scopeKey)
-    const params = new URLSearchParams()
-    if (preview) {
-      params.set('landingPreview', '1')
-    } else {
-      if (workspaceId) params.set('workspaceId', workspaceId)
-      if (typeof afterSeq === 'number' && afterSeq > 0) params.set('afterSeq', String(afterSeq))
-    }
-    const qs = params.toString()
-    const wsPath = qs ? `/ws?${qs}` : '/ws'
-    void resolveWorkspaceWsUrl(wsPath, { preview }).then((targetUrl) => {
-      if (this.disposed || seq !== this.connectSeq || this.authStopped) return
-      this.openSocket(targetUrl, scopeKey, afterSeq)
-    })
-  }
-
-  private openSocket(targetUrl: string, scopeKey: string, requestedAfterSeq?: number) {
+    const isTest = import.meta.env.MODE === 'test'
     try {
-      const ws = new WebSocket(targetUrl)
+      const ws = new ReconnectingWebSocket(
+        async () => {
+          const preview = isLandingPreview()
+          const workspaceId = preview ? '' : readCurrentWorkspaceId()
+          const scopeKey = this.currentScopeKey()
+          const afterSeq = preview ? undefined : this.lastWsSeqByEndpoint.get(scopeKey)
+          this.activeWsScopeKey = scopeKey
+          this.activeWsRequestedAfterSeq = afterSeq
+          const params = new URLSearchParams()
+          if (preview) {
+            params.set('landingPreview', '1')
+          } else {
+            if (workspaceId) params.set('workspaceId', workspaceId)
+            if (typeof afterSeq === 'number' && afterSeq > 0) params.set('afterSeq', String(afterSeq))
+          }
+          const qs = params.toString()
+          const wsPath = qs ? `/ws?${qs}` : '/ws'
+          return resolveWorkspaceWsUrl(wsPath, { preview })
+        },
+        undefined,
+        {
+          minReconnectionDelay: 1200,
+          maxReconnectionDelay: 15_000,
+          reconnectionDelayGrowFactor: 2,
+          ...(isTest ? { maxRetries: 0 } : {}),
+          shouldReconnectOnClose: (event) => {
+            if (this.disposed || this.authStopped) return false
+            // 4401 未登录、4403 不在这个空间：重连只会再打一遍 /api/snapshot。
+            if (event.code === 4401 || event.code === 4403) {
+              this.authStopped = true
+              return false
+            }
+            return true
+          },
+        },
+      )
       this.socket = ws
       ws.onopen = () => {
-        if (this.socket !== ws) return
-        this.reconnectAttempt = 0
+        if (this.socket !== ws || this.disposed) return
         const isInitialOpen = !this.hasConnectedOnce
         this.hasConnectedOnce = true
         if (isInitialOpen && (this.bootGotSnapshot || this.inflightPull)) {
@@ -408,12 +422,13 @@ export class SnapshotService extends Service {
         const view = this.ctx.get('sessionView') as { onSocketReconnect?: () => void } | undefined
         view?.onSocketReconnect?.()
         if (!isInitialOpen) {
-          this.emitReconnectEvent('reconnect', requestedAfterSeq)
+          this.emitReconnectEvent('reconnect', this.activeWsRequestedAfterSeq)
         }
       }
       ws.onmessage = (message) => {
-        if (this.socket !== ws) return
-        const parsed = JSON.parse(message.data) as { type: string; payload?: unknown; seq?: number }
+        if (this.socket !== ws || this.disposed) return
+        const scopeKey = this.activeWsScopeKey || this.currentScopeKey()
+        const parsed = JSON.parse(String(message.data)) as { type: string; payload?: unknown; seq?: number }
         if (typeof parsed.seq === 'number') {
           this.recordWsSeq(scopeKey, parsed.seq)
         }
@@ -491,23 +506,16 @@ export class SnapshotService extends Service {
         this.dispatch(parsed.type, parsed.payload)
       }
       ws.onclose = (event) => {
-        if (this.socket === ws) this.socket = null
-        if (this.disposed) return
-        if (import.meta.env.MODE === 'test') return
-        if (this.authStopped) return
-        // 4401 未登录、4403 不在这个空间：重连只会再打一遍 /api/snapshot。
+        if (this.socket !== ws) return
         if (event.code === 4401 || event.code === 4403) {
           this.authStopped = true
-          return
+          this.socket = null
+          try {
+            ws.close()
+          } catch {
+            /* ignore */
+          }
         }
-        const baseDelay = Math.min(15_000, 1200 * 2 ** Math.min(this.reconnectAttempt, 4))
-        this.reconnectAttempt += 1
-        const jitter = Math.round(baseDelay * (0.7 + Math.random() * 0.6))
-        if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer)
-        this.reconnectTimer = setTimeout(() => {
-          this.reconnectTimer = null
-          if (!this.disposed) this.connect()
-        }, jitter)
       }
     } catch {
       /* jsdom 无 WebSocket 实现时跳过 */

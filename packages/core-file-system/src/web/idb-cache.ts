@@ -1,3 +1,4 @@
+import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import { currentStorageWorkspaceId } from '@biu/biu-ui/client-storage'
 import { registerWorkspaceCache } from './workspace-client-store.ts'
 
@@ -29,7 +30,14 @@ export const IDB_SWEEP_WRITE_INTERVAL = 25
 const DEFAULT_TTL_MS = DEFAULT_IDB_TTL_MS
 const WRITE_COALESCE_MS = 180
 
-let dbPromise: Promise<IDBDatabase | null> | null = null
+interface IdbMirrorSchema extends DBSchema {
+  kv: {
+    key: string
+    value: IdbMirrorRow
+  }
+}
+
+let dbPromise: Promise<IDBPDatabase<IdbMirrorSchema> | null> | null = null
 let testAdapter: IdbMirrorAdapter | null = null
 let lastWorkspaceId = ''
 
@@ -51,157 +59,118 @@ function makeFullKey(workspaceId: string, kind: IdbMirrorKind, logicalKey: strin
   return `${workspaceId}::${kind}::${logicalKey}`
 }
 
-function openNativeDb(): Promise<IDBDatabase | null> {
+function openNativeDb(): Promise<IDBPDatabase<IdbMirrorSchema> | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null)
   if (!dbPromise) {
-    dbPromise = new Promise<IDBDatabase | null>((resolve) => {
+    dbPromise = new Promise<IDBPDatabase<IdbMirrorSchema> | null>((resolve) => {
+      let settled = false
+      const settle = (db: IDBPDatabase<IdbMirrorSchema> | null) => {
+        if (settled) return
+        settled = true
+        resolve(db)
+      }
       try {
-        const req = indexedDB.open(DB_NAME, DB_VERSION)
-        req.onupgradeneeded = () => {
-          const db = req.result
-          if (!db.objectStoreNames.contains(STORE_NAME)) {
-            db.createObjectStore(STORE_NAME, { keyPath: 'fullKey' })
-          }
-        }
-        req.onsuccess = () => resolve(req.result)
-        req.onerror = () => resolve(null)
-        req.onblocked = () => resolve(null)
+        openDB<IdbMirrorSchema>(DB_NAME, DB_VERSION, {
+          upgrade(db) {
+            if (!db.objectStoreNames.contains(STORE_NAME)) {
+              db.createObjectStore(STORE_NAME, { keyPath: 'fullKey' })
+            }
+          },
+          blocked() {
+            settle(null)
+          },
+        }).then(settle, () => settle(null))
       } catch {
-        resolve(null)
+        settle(null)
       }
     })
   }
   return dbPromise
 }
 
+async function deleteRangeByPrefix(prefix: string): Promise<void> {
+  const db = await openNativeDb()
+  if (!db) return
+  try {
+    const tx = db.transaction(STORE_NAME, 'readwrite')
+    const range = IDBKeyRange.bound(prefix, `${prefix}\uffff`)
+    let cursor = await tx.store.openKeyCursor(range)
+    const deletes: Array<Promise<void>> = []
+    while (cursor) {
+      deletes.push(tx.store.delete(cursor.primaryKey))
+      cursor = await cursor.continue()
+    }
+    await Promise.all([...deletes, tx.done])
+  } catch {
+    /* ignore quota / private browsing errors */
+  }
+}
+
 const nativeAdapter: IdbMirrorAdapter = {
   async get(fullKey) {
     const db = await openNativeDb()
     if (!db) return null
-    return new Promise<IdbMirrorRow | null>((resolve) => {
-      try {
-        const tx = db.transaction(STORE_NAME, 'readonly')
-        const req = tx.objectStore(STORE_NAME).get(fullKey)
-        req.onsuccess = () => resolve((req.result as IdbMirrorRow | undefined) ?? null)
-        req.onerror = () => resolve(null)
-      } catch {
-        resolve(null)
-      }
-    })
+    try {
+      return (await db.get(STORE_NAME, fullKey)) ?? null
+    } catch {
+      return null
+    }
   },
   async applyBatch(ops) {
     if (!ops.length) return
     const db = await openNativeDb()
     if (!db) return
-    await new Promise<void>((resolve) => {
-      try {
-        const tx = db.transaction(STORE_NAME, 'readwrite')
-        const store = tx.objectStore(STORE_NAME)
-        for (const item of ops) {
-          if (item.op === 'put') store.put(item.row)
-          else store.delete(item.fullKey)
-        }
-        tx.oncomplete = () => resolve()
-        tx.onerror = () => resolve()
-        tx.onabort = () => resolve()
-      } catch {
-        resolve()
-      }
-    })
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite')
+      await Promise.all([
+        ...ops.map((item) => (item.op === 'put' ? tx.store.put(item.row) : tx.store.delete(item.fullKey))),
+        tx.done,
+      ])
+    } catch {
+      /* ignore quota / private browsing errors */
+    }
   },
   async deleteByPrefix(workspaceId, kind, logicalPrefix) {
-    const db = await openNativeDb()
-    if (!db) return
-    const prefix = makeFullKey(workspaceId, kind, logicalPrefix)
-    await new Promise<void>((resolve) => {
-      try {
-        const tx = db.transaction(STORE_NAME, 'readwrite')
-        const store = tx.objectStore(STORE_NAME)
-        const range = IDBKeyRange.bound(prefix, `${prefix}\uffff`)
-        const cursorReq = store.openKeyCursor(range)
-        cursorReq.onsuccess = () => {
-          const cursor = cursorReq.result
-          if (!cursor) return
-          store.delete(cursor.primaryKey)
-          cursor.continue()
-        }
-        tx.oncomplete = () => resolve()
-        tx.onerror = () => resolve()
-        tx.onabort = () => resolve()
-      } catch {
-        resolve()
-      }
-    })
+    await deleteRangeByPrefix(makeFullKey(workspaceId, kind, logicalPrefix))
   },
   async clearWorkspace(workspaceId) {
-    const db = await openNativeDb()
-    if (!db) return
-    const prefix = `${workspaceId}::`
-    await new Promise<void>((resolve) => {
-      try {
-        const tx = db.transaction(STORE_NAME, 'readwrite')
-        const store = tx.objectStore(STORE_NAME)
-        const range = IDBKeyRange.bound(prefix, `${prefix}\uffff`)
-        const cursorReq = store.openKeyCursor(range)
-        cursorReq.onsuccess = () => {
-          const cursor = cursorReq.result
-          if (!cursor) return
-          store.delete(cursor.primaryKey)
-          cursor.continue()
-        }
-        tx.oncomplete = () => resolve()
-        tx.onerror = () => resolve()
-        tx.onabort = () => resolve()
-      } catch {
-        resolve()
-      }
-    })
+    await deleteRangeByPrefix(`${workspaceId}::`)
   },
   async prune({ now, maxAgeMs, maxEntries }) {
     const db = await openNativeDb()
     if (!db) return 0
-    return new Promise<number>((resolve) => {
-      try {
-        const tx = db.transaction(STORE_NAME, 'readwrite')
-        const store = tx.objectStore(STORE_NAME)
-        const expiredKeys: string[] = []
-        const liveEntries: Array<{ fullKey: string; savedAt: number }> = []
-        let deleted = 0
-        tx.oncomplete = () => resolve(deleted)
-        tx.onerror = () => resolve(0)
-        tx.onabort = () => resolve(0)
-        const cursorReq = store.openCursor()
-        cursorReq.onsuccess = () => {
-          const cursor = cursorReq.result
-          if (cursor) {
-            const row = cursor.value as IdbMirrorRow | undefined
-            const fullKey = String(cursor.primaryKey)
-            const savedAt = typeof row?.savedAt === 'number' ? row.savedAt : 0
-            if (now - savedAt > maxAgeMs) {
-              expiredKeys.push(fullKey)
-            } else {
-              liveEntries.push({ fullKey, savedAt })
-            }
-            cursor.continue()
-            return
-          }
-          for (const key of expiredKeys) {
-            store.delete(key)
-            deleted += 1
-          }
-          if (liveEntries.length > maxEntries) {
-            liveEntries.sort((a, b) => a.savedAt - b.savedAt)
-            const excess = liveEntries.length - maxEntries
-            for (let i = 0; i < excess; i += 1) {
-              store.delete(liveEntries[i]!.fullKey)
-              deleted += 1
-            }
-          }
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite')
+      const expiredKeys: string[] = []
+      const liveEntries: Array<{ fullKey: string; savedAt: number }> = []
+      let cursor = await tx.store.openCursor()
+      while (cursor) {
+        const row = cursor.value
+        const fullKey = String(cursor.primaryKey)
+        const savedAt = typeof row?.savedAt === 'number' ? row.savedAt : 0
+        if (now - savedAt > maxAgeMs) {
+          expiredKeys.push(fullKey)
+        } else {
+          liveEntries.push({ fullKey, savedAt })
         }
-      } catch {
-        resolve(0)
+        cursor = await cursor.continue()
       }
-    })
+      const deletes: Array<Promise<void>> = []
+      for (const key of expiredKeys) {
+        deletes.push(tx.store.delete(key))
+      }
+      if (liveEntries.length > maxEntries) {
+        liveEntries.sort((a, b) => a.savedAt - b.savedAt)
+        const excess = liveEntries.length - maxEntries
+        for (let i = 0; i < excess; i += 1) {
+          deletes.push(tx.store.delete(liveEntries[i]!.fullKey))
+        }
+      }
+      await Promise.all([...deletes, tx.done])
+      return deletes.length
+    } catch {
+      return 0
+    }
   },
 }
 

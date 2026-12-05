@@ -1,7 +1,8 @@
+import { LRUCache } from 'lru-cache'
 import type { CollectionInfo, CollectionSchema, DbRecord } from '@biu/type-file-system'
 import { ApiHttpError, apiJson, invalidateApiInflight } from '@biu/biu-ui/api-client'
 import { callApi } from '@biu/biu-ui/typed-api'
-import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { BoundedMap, KeyedSingleflight, registerWorkspaceCache, type SingleflightRunOptions } from '@biu/biu-ui/cache'
 import { FSDB_CONTRACTS, type ContractBody, type ContractResponse } from '@biu/types/api-contracts'
 
 /** Unified HTTP error alias so callers checking `instanceof HttpError` share `@biu/biu-ui/api-client`. */
@@ -78,9 +79,8 @@ let cachedRootCollections: CollectionInfo[] | null = null
 let rootCollectionsInflight: Promise<CollectionInfo[]> | null = null
 let rootCollectionsGen = 0
 
-type StatCacheEntry = { value: unknown; expiresAt: number }
-const statCache = new BoundedMap<string, StatCacheEntry>(128)
-const statInflight = new BoundedMap<string, Promise<unknown>>(128)
+const statCache = new LRUCache<string, NonNullable<unknown>>({ max: 128, ttl: STAT_CACHE_TTL_MS })
+const statInflight = new KeyedSingleflight<string, unknown>()
 let statCacheGen = 0
 
 export type GroupedBatchResult = {
@@ -88,11 +88,51 @@ export type GroupedBatchResult = {
   buckets: Array<{ key: string; items: Array<DbRecord & { path?: string }>; total: number }>
 }
 
-type ScopedEntry<T> = { collection: string; value: T; expiresAt?: number }
-const groupedBatchInflight = new BoundedMap<string, ScopedEntry<Promise<GroupedBatchResult>>>(64)
-const groupedBatchCache = new BoundedMap<string, ScopedEntry<GroupedBatchResult> & { expiresAt: number }>(64)
-const listReadInflight = new BoundedMap<string, ScopedEntry<Promise<ListPage>>>(64)
-const listReadCache = new BoundedMap<string, ScopedEntry<ListPage> & { expiresAt: number }>(64)
+type ScopedCacheEntry<T> = { collection: string; value: T }
+
+/** Per-collection-scope wrapper over KeyedSingleflight so writes only invalidate affected collections. */
+class ScopedSingleflight<V> {
+  private readonly byScope = new BoundedMap<string, KeyedSingleflight<string, V>>(64)
+
+  run(
+    scope: string,
+    key: string,
+    loader: () => Promise<V>,
+    opts?: SingleflightRunOptions<V>,
+  ): Promise<V> {
+    let sf = this.byScope.get(scope)
+    if (!sf) {
+      sf = new KeyedSingleflight<string, V>()
+      this.byScope.set(scope, sf)
+    }
+    return sf.run(key, loader, opts)
+  }
+
+  invalidateScope(scope: string): void {
+    for (const [entryScope, sf] of [...this.byScope.entries()]) {
+      if (matchesInvalidationScope(entryScope, scope)) {
+        sf.clear()
+        this.byScope.delete(entryScope)
+      }
+    }
+  }
+
+  clear(): void {
+    for (const sf of this.byScope.values()) sf.clear()
+    this.byScope.clear()
+  }
+}
+
+const groupedBatchInflight = new ScopedSingleflight<GroupedBatchResult>()
+const groupedBatchCache = new LRUCache<string, ScopedCacheEntry<GroupedBatchResult>>({
+  max: 64,
+  ttl: GROUPED_LIST_HOLD_MS,
+})
+const listReadInflight = new ScopedSingleflight<ListPage>()
+const listReadCache = new LRUCache<string, ScopedCacheEntry<ListPage>>({
+  max: 64,
+  ttl: GET_INFLIGHT_HOLD_MS,
+})
 let globalListReadGen = 0
 const collectionListGen = new BoundedMap<string, number>(128)
 
@@ -105,7 +145,7 @@ export type ViewBootstrapPayload = {
   grouped?: GroupedBatchResult
 }
 
-const bootstrapInflight = new BoundedMap<string, ScopedEntry<Promise<ViewBootstrapPayload | null>>>(64)
+const bootstrapInflight = new ScopedSingleflight<ViewBootstrapPayload | null>()
 
 function normalizeCollectionScope(path?: string | null): string | null {
   const raw = String(path ?? '').trim()
@@ -130,10 +170,10 @@ function matchesInvalidationScope(entryCollection: string, scope: string): boole
   return false
 }
 
-function deleteScopedEntries<T>(map: BoundedMap<string, ScopedEntry<T>>, scope: string) {
-  for (const [key, entry] of [...map.entries()]) {
+function deleteScopedCacheEntries<T>(cache: LRUCache<string, ScopedCacheEntry<T>>, scope: string) {
+  for (const [key, entry] of [...cache.entries()]) {
     if (matchesInvalidationScope(entry.collection, scope)) {
-      map.delete(key)
+      cache.delete(key)
     }
   }
 }
@@ -182,17 +222,12 @@ export function loadRootCollections(): Promise<CollectionInfo[]> {
 
 export function seedStatCache(path: string, value: unknown) {
   if (!path || value == null) return
-  statCache.set(path, { value, expiresAt: Date.now() + STAT_CACHE_TTL_MS })
+  statCache.set(path, value)
 }
 
 export function peekStatCache<T>(path: string): T | null {
   const hit = statCache.get(path)
-  if (!hit) return null
-  if (Date.now() > hit.expiresAt) {
-    statCache.delete(path)
-    return null
-  }
-  return hit.value as T
+  return hit !== undefined ? (hit as T) : null
 }
 
 export function invalidateStatCache(path?: string) {
@@ -218,26 +253,24 @@ export function statCollection<T>(path: string, opts?: { fresh?: boolean; signal
   if (!opts?.fresh) {
     const cached = peekStatCache<T>(path)
     if (cached) return Promise.resolve(cached)
-    const inflight = statInflight.get(path)
-    if (inflight) return withAbortSignal(inflight as Promise<T>, opts?.signal)
   }
   const startGen = statCacheGen
-  const req = callApi(FSDB_CONTRACTS.stat, {
-    query: { path },
-    signal: opts?.signal,
-    dedupe: { fresh: opts?.fresh, dedupeHoldMs: GET_INFLIGHT_HOLD_MS },
-  })
-    .then((res) => {
-      if (statCacheGen === startGen && res != null) {
-        seedStatCache(path, res)
-      }
-      return res as unknown as T
-    })
-    .finally(() => {
-      if (statInflight.get(path) === req) statInflight.delete(path)
-    })
-  statInflight.set(path, req)
-  return req
+  const req = statInflight.run(
+    path,
+    () =>
+      callApi(FSDB_CONTRACTS.stat, {
+        query: { path },
+        signal: opts?.signal,
+        dedupe: { fresh: opts?.fresh, dedupeHoldMs: GET_INFLIGHT_HOLD_MS },
+      }).then((res) => {
+        if (statCacheGen === startGen && res != null) {
+          seedStatCache(path, res)
+        }
+        return res
+      }),
+    { fresh: opts?.fresh },
+  )
+  return withAbortSignal(req as Promise<T>, opts?.signal)
 }
 
 export async function readJson<T>(
@@ -283,11 +316,11 @@ export function invalidateListReads(collection?: string) {
   }
   bumpCollectionGen(scope)
   if (scope !== '/data' && scope !== '/trash') bumpCollectionGen('/data')
-  deleteScopedEntries(groupedBatchCache, scope)
-  deleteScopedEntries(groupedBatchInflight, scope)
-  deleteScopedEntries(listReadCache, scope)
-  deleteScopedEntries(listReadInflight, scope)
-  deleteScopedEntries(bootstrapInflight, scope)
+  deleteScopedCacheEntries(groupedBatchCache, scope)
+  groupedBatchInflight.invalidateScope(scope)
+  deleteScopedCacheEntries(listReadCache, scope)
+  listReadInflight.invalidateScope(scope)
+  bootstrapInflight.invalidateScope(scope)
 }
 
 export async function listCollection(opts: {
@@ -333,41 +366,36 @@ export async function listCollection(opts: {
 
   if (!opts.fresh) {
     const cached = listReadCache.get(cacheKey)
-    if (cached) {
-      if (Date.now() <= cached.expiresAt) return cached.value
-      listReadCache.delete(cacheKey)
-    }
+    if (cached) return cached.value
   }
-  const inflight = listReadInflight.get(cacheKey)
-  if (inflight) return withAbortSignal(inflight.value, opts.signal)
 
   const startGen = listGenFor(scope)
-  const req = callApi(FSDB_CONTRACTS.list, {
-    query,
-    signal: opts.signal,
-    dedupe: {
-      fresh: true,
-      dedupeHoldMs: 0,
-    },
-  })
-    .then((body): ListPage => {
-      const items = Array.isArray(body.items) ? (body.items as Array<DbRecord & { path?: string }>) : []
-      const page: ListPage = {
-        items,
-        total: typeof body.total === 'number' ? body.total : items.length,
-        schema: body.schema as CollectionSchema | undefined,
-      }
-      if (listGenFor(scope) === startGen) {
-        listReadCache.set(cacheKey, { collection: scope, value: page, expiresAt: Date.now() + GET_INFLIGHT_HOLD_MS })
-      }
-      return page
-    })
-    .finally(() => {
-      if (listReadInflight.get(cacheKey)?.value === req) listReadInflight.delete(cacheKey)
-    })
-
-  listReadInflight.set(cacheKey, { collection: scope, value: req })
-  return req
+  const req = listReadInflight.run(
+    scope,
+    cacheKey,
+    () =>
+      callApi(FSDB_CONTRACTS.list, {
+        query,
+        signal: opts.signal,
+        dedupe: {
+          fresh: true,
+          dedupeHoldMs: 0,
+        },
+      }).then((body): ListPage => {
+        const items = Array.isArray(body.items) ? (body.items as Array<DbRecord & { path?: string }>) : []
+        const page: ListPage = {
+          items,
+          total: typeof body.total === 'number' ? body.total : items.length,
+          schema: body.schema as CollectionSchema | undefined,
+        }
+        if (listGenFor(scope) === startGen) {
+          listReadCache.set(cacheKey, { collection: scope, value: page })
+        }
+        return page
+      }),
+    { fresh: opts.fresh, shareInflightWhenFresh: true },
+  )
+  return withAbortSignal(req, opts.signal)
 }
 
 export async function listGroupedCollectionBatch(opts: {
@@ -408,43 +436,37 @@ export async function listGroupedCollectionBatch(opts: {
 
   if (!opts.fresh) {
     const cached = groupedBatchCache.get(payloadStr)
-    if (cached) {
-      if (Date.now() <= cached.expiresAt) return cached.value
-      groupedBatchCache.delete(payloadStr)
-    }
+    if (cached) return cached.value
   }
-  const inflight = groupedBatchInflight.get(payloadStr)
-  if (inflight) return withAbortSignal(inflight.value, opts.signal)
 
   const startGen = listGenFor(scope)
-  const req = callApi(FSDB_CONTRACTS.groupedList, {
-    body: payload,
-    signal: opts.signal,
-  })
-    .then((body): GroupedBatchResult => {
-      const normalized: GroupedBatchResult = {
-        schema: body.schema as CollectionSchema | undefined,
-        buckets: (Array.isArray(body.buckets) ? body.buckets : []).map((b) => ({
-          key: String(b.key ?? ''),
-          items: Array.isArray(b.items) ? (b.items as Array<DbRecord & { path?: string }>) : [],
-          total: typeof b.total === 'number' ? b.total : Array.isArray(b.items) ? b.items.length : 0,
-        })),
-      }
-      if (listGenFor(scope) === startGen) {
-        groupedBatchCache.set(payloadStr, {
-          collection: scope,
-          value: normalized,
-          expiresAt: Date.now() + GROUPED_LIST_HOLD_MS,
-        })
-      }
-      return normalized
-    })
-    .finally(() => {
-      if (groupedBatchInflight.get(payloadStr)?.value === req) groupedBatchInflight.delete(payloadStr)
-    })
-
-  groupedBatchInflight.set(payloadStr, { collection: scope, value: req })
-  return req
+  const req = groupedBatchInflight.run(
+    scope,
+    payloadStr,
+    () =>
+      callApi(FSDB_CONTRACTS.groupedList, {
+        body: payload,
+        signal: opts.signal,
+      }).then((body): GroupedBatchResult => {
+        const normalized: GroupedBatchResult = {
+          schema: body.schema as CollectionSchema | undefined,
+          buckets: (Array.isArray(body.buckets) ? body.buckets : []).map((b) => ({
+            key: String(b.key ?? ''),
+            items: Array.isArray(b.items) ? (b.items as Array<DbRecord & { path?: string }>) : [],
+            total: typeof b.total === 'number' ? b.total : Array.isArray(b.items) ? b.items.length : 0,
+          })),
+        }
+        if (listGenFor(scope) === startGen) {
+          groupedBatchCache.set(payloadStr, {
+            collection: scope,
+            value: normalized,
+          })
+        }
+        return normalized
+      }),
+    { fresh: opts.fresh, shareInflightWhenFresh: true },
+  )
+  return withAbortSignal(req, opts.signal)
 }
 
 /**
@@ -537,65 +559,64 @@ export async function bootstrapCollectionView(opts: {
   const scope = normalizeCollectionScope(opts.path) ?? opts.path
 
   if (opts.signal?.aborted) throw createAbortError(opts.signal)
-  const inflight = bootstrapInflight.get(payloadStr)
-  if (inflight) return withAbortSignal(inflight.value, opts.signal)
 
   const startGen = statCacheGen
-  const req = callApi(FSDB_CONTRACTS.viewBootstrap, {
-    body: payload,
-    signal: opts.signal,
-  })
-    .then((body): ViewBootstrapPayload => {
-      if (statCacheGen === startGen && body.stat != null) {
-        seedStatCache(opts.path, body.stat)
-      }
-      return {
-        path: String(body.path ?? opts.path),
-        stat: body.stat,
-        ...(Array.isArray(body.savedViews) ? { savedViews: body.savedViews } : {}),
-        ...(Array.isArray(body.tags) ? { tags: body.tags } : {}),
-        ...(body.list
-          ? {
-              list: {
-                items: Array.isArray(body.list.items)
-                  ? (body.list.items as Array<DbRecord & { path?: string }>)
-                  : [],
-                total:
-                  typeof body.list.total === 'number'
-                    ? body.list.total
-                    : Array.isArray(body.list.items)
-                      ? body.list.items.length
-                      : 0,
-                schema: body.list.schema as CollectionSchema | undefined,
-              },
-            }
-          : {}),
-        ...(body.grouped
-          ? {
-              grouped: {
-                schema: body.grouped.schema as CollectionSchema | undefined,
-                buckets: (Array.isArray(body.grouped.buckets) ? body.grouped.buckets : []).map((b) => ({
-                  key: String(b.key ?? ''),
-                  items: Array.isArray(b.items) ? (b.items as Array<DbRecord & { path?: string }>) : [],
-                  total: typeof b.total === 'number' ? b.total : Array.isArray(b.items) ? b.items.length : 0,
-                })),
-              },
-            }
-          : {}),
-      }
-    })
-    .catch((err) => {
-      if (err instanceof ApiHttpError && (err.status === 404 || err.status === 405)) {
-        return null
-      }
-      throw err
-    })
-    .finally(() => {
-      if (bootstrapInflight.get(payloadStr)?.value === req) bootstrapInflight.delete(payloadStr)
-    })
-
-  bootstrapInflight.set(payloadStr, { collection: scope, value: req })
-  return req
+  const req = bootstrapInflight.run(
+    scope,
+    payloadStr,
+    () =>
+      callApi(FSDB_CONTRACTS.viewBootstrap, {
+        body: payload,
+        signal: opts.signal,
+      })
+        .then((body): ViewBootstrapPayload => {
+          if (statCacheGen === startGen && body.stat != null) {
+            seedStatCache(opts.path, body.stat)
+          }
+          return {
+            path: String(body.path ?? opts.path),
+            stat: body.stat,
+            ...(Array.isArray(body.savedViews) ? { savedViews: body.savedViews } : {}),
+            ...(Array.isArray(body.tags) ? { tags: body.tags } : {}),
+            ...(body.list
+              ? {
+                  list: {
+                    items: Array.isArray(body.list.items)
+                      ? (body.list.items as Array<DbRecord & { path?: string }>)
+                      : [],
+                    total:
+                      typeof body.list.total === 'number'
+                        ? body.list.total
+                        : Array.isArray(body.list.items)
+                          ? body.list.items.length
+                          : 0,
+                    schema: body.list.schema as CollectionSchema | undefined,
+                  },
+                }
+              : {}),
+            ...(body.grouped
+              ? {
+                  grouped: {
+                    schema: body.grouped.schema as CollectionSchema | undefined,
+                    buckets: (Array.isArray(body.grouped.buckets) ? body.grouped.buckets : []).map((b) => ({
+                      key: String(b.key ?? ''),
+                      items: Array.isArray(b.items) ? (b.items as Array<DbRecord & { path?: string }>) : [],
+                      total: typeof b.total === 'number' ? b.total : Array.isArray(b.items) ? b.items.length : 0,
+                    })),
+                  },
+                }
+              : {}),
+          }
+        })
+        .catch((err) => {
+          if (err instanceof ApiHttpError && (err.status === 404 || err.status === 405)) {
+            return null
+          }
+          throw err
+        }),
+    { shareInflightWhenFresh: true },
+  )
+  return withAbortSignal(req, opts.signal)
 }
 
 // ---------------------------------------------------------------------------

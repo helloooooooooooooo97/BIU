@@ -1,3 +1,4 @@
+import { deepEqual } from 'fast-equals'
 import { mergeContentEditFiles, type SessionGoal, type SessionInspectorBind } from '@biu/type-session'
 import type { ChatNode, SessionEvent, TrajectoryRow } from './session-project.ts'
 
@@ -189,10 +190,8 @@ function tagsEqual(a?: string[], b?: string[]): boolean {
 }
 
 function jsonOptionalEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true
   if (a == null && b == null) return true
-  if (a == null || b == null) return false
-  return JSON.stringify(a) === JSON.stringify(b)
+  return deepEqual(a, b)
 }
 
 export function sessionsEqual(a: SessionListItem[], b: SessionListItem[]): boolean {

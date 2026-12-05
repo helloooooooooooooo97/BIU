@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import * as Comlink from 'comlink'
 import { beforeEach, describe, it } from 'vitest'
 import {
   SparseRowWindow,
@@ -258,26 +259,33 @@ describe('browser-list-cache & crumb-cache consistency', () => {
   it('computeCachedColumnSummary offloads >500-row aggregations to table-compute worker without blocking main thread', async () => {
     let workerDispatches = 0
     setTableWorkerFactoryForTest(() => {
-      const mock = {
-        onmessage: null as ((event: MessageEvent) => void) | null,
-        onerror: null as ((event: ErrorEvent) => void) | null,
-        terminate() {},
-        postMessage(raw: unknown) {
-          const req = raw as { id: number; op: string }
-          workerDispatches += 1
-          queueMicrotask(() => {
-            mock.onmessage?.({
-              data: {
-                id: req.id,
-                ok: true,
-                op: 'columnSummaries',
-                result: { points: { op: 'sum', label: '求和', value: '12345' } },
-              },
-            } as MessageEvent)
-          })
+      const channel = new MessageChannel()
+      Comlink.expose(
+        {
+          queryStatic() {
+            return { items: [], total: 0 }
+          },
+          listGroups() {
+            return []
+          },
+          columnSummaries() {
+            workerDispatches += 1
+            return { points: { op: 'sum', label: '求和', value: '12345' } }
+          },
+        },
+        channel.port1,
+      )
+      channel.port1.start()
+      channel.port2.start()
+      return {
+        postMessage: (msg, transfer) => channel.port2.postMessage(msg, transfer ?? []),
+        addEventListener: (type, listener, options) => channel.port2.addEventListener(type, listener, options),
+        removeEventListener: (type, listener, options) => channel.port2.removeEventListener(type, listener, options),
+        terminate: () => {
+          channel.port1.close()
+          channel.port2.close()
         },
       }
-      return mock
     })
     try {
       const bigRows = Array.from({ length: SUMMARY_WORKER_ROW_THRESHOLD + 50 }, (_, i) => ({

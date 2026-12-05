@@ -1,3 +1,4 @@
+import { deepEqual } from 'fast-equals'
 import {
   asAttachment,
   asAttachmentList,
@@ -577,13 +578,8 @@ export function resolvePasteTargetBounds(opts: {
 }
 
 function sameValue(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true
   if (a == null && b == null) return true
-  try {
-    return JSON.stringify(a) === JSON.stringify(b)
-  } catch {
-    return false
-  }
+  return deepEqual(a, b)
 }
 
 export function buildTablePastePlan(opts: {

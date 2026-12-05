@@ -1,6 +1,8 @@
+import * as Comlink from 'comlink'
 import { startTransition, useEffect, useState } from 'react'
+import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
 import type { HostSlot } from './sandbox-syntax.ts'
-import type { SandboxWorkerRequest, SandboxWorkerResponse } from './sandbox-compile.worker.ts'
+import type { SandboxCompileWorkerApi } from './sandbox-compile.worker.ts'
 import {
   buildSandboxFactory,
   compileHostSource,
@@ -8,99 +10,83 @@ import {
 } from './sandbox-compile.ts'
 
 const MAX_COMPILE_CACHE = 64
-const compileCache = new Map<string, HostCompileResult>()
+const compileCache = new BoundedMap<string, HostCompileResult>(MAX_COMPILE_CACHE)
 
-type WorkerLike = {
-  postMessage: (msg: unknown) => void
-  terminate: () => void
-  onmessage: ((event: MessageEvent<SandboxWorkerResponse>) => void) | null
-  onerror: ((event: ErrorEvent) => void) | null
+registerWorkspaceCache('sandbox-compile-cache', () => {
+  compileCache.clear()
+})
+
+export type SandboxWorkerEndpoint = Comlink.Endpoint & {
+  terminate?: () => void
 }
 
-type PendingCompile = {
-  resolve: (res: HostCompileResult) => void
-  fallback: () => HostCompileResult
+type WorkerHandle = {
+  endpoint: SandboxWorkerEndpoint
+  api: Comlink.Remote<SandboxCompileWorkerApi>
+  onError: () => void
+  errorSignal: Promise<never>
+  rejectError: (err: Error) => void
 }
 
-let workerInstance: WorkerLike | null = null
+let workerHandle: WorkerHandle | null = null
 let workerDisabled = false
-let workerFactory: (() => WorkerLike) | null = null
-let nextReqId = 1
-const pending = new Map<number, PendingCompile>()
+let workerFactory: (() => SandboxWorkerEndpoint) | null = null
 
 function cacheKey(source: string, slot: HostSlot): string {
   return `${slot}\0${source}`
 }
 
-function cacheGet(key: string): HostCompileResult | undefined {
-  const hit = compileCache.get(key)
-  if (!hit) return undefined
-  // Refresh LRU order
-  compileCache.delete(key)
-  compileCache.set(key, hit)
-  return hit
+function releaseWorker(err?: Error) {
+  const prev = workerHandle
+  workerHandle = null
+  if (!prev) return
+  try {
+    prev.endpoint.removeEventListener('error', prev.onError)
+  } catch {
+    /* ignore */
+  }
+  try {
+    prev.api[Comlink.releaseProxy]()
+  } catch {
+    /* ignore */
+  }
+  try {
+    prev.endpoint.terminate?.()
+  } catch {
+    /* ignore */
+  }
+  if (err) prev.rejectError(err)
 }
 
-function cacheSet(key: string, result: HostCompileResult) {
-  if (compileCache.has(key)) compileCache.delete(key)
-  compileCache.set(key, result)
-  if (compileCache.size > MAX_COMPILE_CACHE) {
-    const oldest = compileCache.keys().next().value
-    if (oldest !== undefined) compileCache.delete(oldest)
-  }
-}
-
-/** 仅供测试注入 Mock Worker 与重置 LRU 缓存。 */
-export function setSandboxWorkerFactoryForTest(factory: (() => WorkerLike) | null) {
-  if (workerInstance) {
-    try {
-      workerInstance.terminate()
-    } catch {
-      /* ignore */
-    }
-    workerInstance = null
-  }
-  for (const entry of pending.values()) entry.resolve(entry.fallback())
-  pending.clear()
+/** 仅供测试注入 Mock Worker Endpoint 与重置 LRU 缓存。 */
+export function setSandboxWorkerFactoryForTest(factory: (() => SandboxWorkerEndpoint) | null) {
+  releaseWorker(new Error('worker reset'))
   compileCache.clear()
   workerDisabled = false
   workerFactory = factory
 }
 
-function getWorker(): WorkerLike | null {
+function getWorker(): WorkerHandle | null {
   if (workerDisabled) return null
-  if (workerInstance) return workerInstance
+  if (workerHandle) return workerHandle
   if (!workerFactory && typeof Worker !== 'function') return null
   try {
-    const w: WorkerLike = workerFactory
+    const endpoint: SandboxWorkerEndpoint = workerFactory
       ? workerFactory()
       : new Worker(new URL('./sandbox-compile.worker.ts', import.meta.url), { type: 'module' })
-    w.onmessage = (event: MessageEvent<SandboxWorkerResponse>) => {
-      const msg = event.data
-      const entry = pending.get(msg.id)
-      if (!entry) return
-      pending.delete(msg.id)
-      if (!msg.ok) {
-        entry.resolve({ ok: false, error: msg.error })
-        return
-      }
-      try {
-        const factory = buildSandboxFactory(msg.code)
-        entry.resolve({ ok: true, code: msg.code, factory })
-      } catch (error) {
-        entry.resolve({ ok: false, error: error instanceof Error ? error.message : String(error) })
-      }
-    }
-    w.onerror = () => {
+    let rejectError!: (err: Error) => void
+    const errorSignal = new Promise<never>((_, reject) => {
+      rejectError = reject
+    })
+    errorSignal.catch(() => {})
+    const api = Comlink.wrap<SandboxCompileWorkerApi>(endpoint)
+    const onError = () => {
       workerDisabled = true
-      workerInstance = null
-      for (const [id, entry] of pending) {
-        pending.delete(id)
-        entry.resolve(entry.fallback())
-      }
+      releaseWorker(new Error('sandbox compile worker failed'))
     }
-    workerInstance = w
-    return w
+    endpoint.addEventListener('error', onError)
+    workerHandle = { endpoint, api, onError, errorSignal, rejectError }
+    return workerHandle
   } catch {
     workerDisabled = true
     return null
@@ -108,7 +94,7 @@ function getWorker(): WorkerLike | null {
 }
 
 export function peekCompiledHostSource(source: string, slot: HostSlot = 'Block'): HostCompileResult | undefined {
-  return cacheGet(cacheKey(source, slot))
+  return compileCache.get(cacheKey(source, slot))
 }
 
 /**
@@ -117,41 +103,43 @@ export function peekCompiledHostSource(source: string, slot: HostSlot = 'Block')
  * - 浏览器支持 Web Worker 时在独立线程运行 Sucrase 转译，避免阻塞主线程输入与动画
  * - Worker 不可用（jsdom/SSR/CSP 限制）或异常时无缝降级为主线程同步编译
  */
-export function compileHostSourceAsync(
+export async function compileHostSourceAsync(
   source: string,
   slot: HostSlot = 'Block',
 ): Promise<HostCompileResult> {
   const key = cacheKey(source, slot)
-  const hit = cacheGet(key)
-  if (hit) return Promise.resolve(hit)
+  const hit = compileCache.get(key)
+  if (hit) return hit
 
   const fallback = (): HostCompileResult => {
     const res = compileHostSource(source, slot)
-    cacheSet(key, res)
+    compileCache.set(key, res)
     return res
   }
 
-  const worker = getWorker()
-  if (!worker) return Promise.resolve(fallback())
+  const handle = getWorker()
+  if (!handle) return fallback()
 
-  const id = nextReqId++
-  return new Promise<HostCompileResult>((resolve) => {
-    pending.set(id, {
-      resolve: (res) => {
-        cacheSet(key, res)
-        resolve(res)
-      },
-      fallback,
-    })
-    try {
-      const req: SandboxWorkerRequest = { id, source, slot }
-      worker.postMessage(req)
-    } catch {
-      pending.delete(id)
-      workerDisabled = true
-      resolve(fallback())
+  try {
+    const msg = await Promise.race([handle.api.compile(source, slot), handle.errorSignal])
+    let res: HostCompileResult
+    if (!msg.ok) {
+      res = { ok: false, error: msg.error }
+    } else {
+      try {
+        const factory = buildSandboxFactory(msg.code)
+        res = { ok: true, code: msg.code, factory }
+      } catch (error) {
+        res = { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
     }
-  })
+    compileCache.set(key, res)
+    return res
+  } catch {
+    workerDisabled = true
+    releaseWorker()
+    return fallback()
+  }
 }
 
 /**
@@ -161,18 +149,18 @@ export function compileHostSourceAsync(
 export function useCompiledHostSource(source: string, slot: HostSlot = 'Block'): HostCompileResult {
   const [state, setState] = useState<{ key: string; result: HostCompileResult }>(() => {
     const key = cacheKey(source, slot)
-    const cached = cacheGet(key)
+    const cached = compileCache.get(key)
     if (cached) return { key, result: cached }
     if (!workerFactory && typeof Worker !== 'function') {
       const sync = compileHostSource(source, slot)
-      cacheSet(key, sync)
+      compileCache.set(key, sync)
       return { key, result: sync }
     }
     return { key: '', result: { ok: false, error: '' } }
   })
 
   const currentKey = cacheKey(source, slot)
-  const cachedNow = cacheGet(currentKey)
+  const cachedNow = compileCache.get(currentKey)
 
   useEffect(() => {
     if (cachedNow) {
@@ -198,7 +186,7 @@ export function useCompiledHostSource(source: string, slot: HostSlot = 'Block'):
   // 无 Worker 时在首帧同步算出，不闪烁
   if (!workerFactory && typeof Worker !== 'function') {
     const sync = compileHostSource(source, slot)
-    cacheSet(currentKey, sync)
+    compileCache.set(currentKey, sync)
     return sync
   }
   // 源码变更编译中：继续展示上一份已编译预览避免闪烁

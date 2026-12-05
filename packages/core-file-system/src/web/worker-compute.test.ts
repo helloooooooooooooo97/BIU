@@ -1,46 +1,58 @@
 /** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
+import * as Comlink from 'comlink'
 import { afterEach, test } from 'vitest'
 import type { DbRecord } from '@biu/type-file-system'
+import type { SandboxCompileWorkerApi } from './sandbox-compile.worker.ts'
 import {
   compileHostSourceAsync,
   peekCompiledHostSource,
   setSandboxWorkerFactoryForTest,
+  type SandboxWorkerEndpoint,
 } from './sandbox-compile-worker-client.ts'
+import type { TableComputeWorkerApi } from './table-compute.worker.ts'
 import {
   computeColumnSummariesAsync,
   queryStaticCollectionAsync,
   setTableWorkerFactoryForTest,
   TABLE_WORKER_ROW_THRESHOLD,
+  type TableWorkerEndpoint,
 } from './table-compute-worker-client.ts'
+
+function createComlinkChannelEndpoint<T extends object>(api: T): Comlink.Endpoint & { terminate: () => void } {
+  const channel = new MessageChannel()
+  Comlink.expose(api, channel.port1)
+  channel.port1.start()
+  channel.port2.start()
+  return {
+    postMessage: (message, transfer) => channel.port2.postMessage(message, transfer ?? []),
+    addEventListener: (type, listener, options) => channel.port2.addEventListener(type, listener, options),
+    removeEventListener: (type, listener, options) => channel.port2.removeEventListener(type, listener, options),
+    terminate: () => {
+      channel.port1.close()
+      channel.port2.close()
+    },
+  }
+}
 
 afterEach(() => {
   setSandboxWorkerFactoryForTest(null)
   setTableWorkerFactoryForTest(null)
 })
 
-test('sandbox compile worker client offloads transpilation to Worker, caches LRU hits, and falls back safely', async () => {
+test('sandbox compile worker client offloads transpilation to Worker via Comlink, caches LRU hits, and falls back safely', async () => {
   let workerCalls = 0
   setSandboxWorkerFactoryForTest(() => {
-    const mock = {
-      onmessage: null as ((event: MessageEvent) => void) | null,
-      onerror: null as ((event: ErrorEvent) => void) | null,
-      terminate() {},
-      postMessage(raw: unknown) {
-        const req = raw as { id: number; source: string }
+    const api: SandboxCompileWorkerApi = {
+      compile() {
         workerCalls += 1
-        queueMicrotask(() => {
-          mock.onmessage?.({
-            data: {
-              id: req.id,
-              ok: true,
-              code: 'const __Component = function Demo() { return React.createElement("div", null, "ok") }',
-            },
-          } as MessageEvent)
-        })
+        return {
+          ok: true,
+          code: 'const __Component = function Demo() { return React.createElement("div", null, "ok") }',
+        }
       },
     }
-    return mock
+    return createComlinkChannelEndpoint(api)
   })
 
   const src = 'export default function Demo() { return <div>ok</div> }'
@@ -56,13 +68,28 @@ test('sandbox compile worker client offloads transpilation to Worker, caches LRU
 
   // Worker error falls back seamlessly to main-thread compiler
   setSandboxWorkerFactoryForTest(() => {
-    const broken = {
-      onmessage: null as ((event: MessageEvent) => void) | null,
-      onerror: null as ((event: ErrorEvent) => void) | null,
-      terminate() {},
+    const listeners = new Map<string, Set<EventListenerOrEventListenerObject>>()
+    const broken: SandboxWorkerEndpoint = {
       postMessage() {
-        queueMicrotask(() => broken.onerror?.(new Event('error') as ErrorEvent))
+        queueMicrotask(() => {
+          for (const fn of listeners.get('error') ?? []) {
+            if (typeof fn === 'function') fn(new Event('error'))
+            else fn.handleEvent(new Event('error'))
+          }
+        })
       },
+      addEventListener(type, listener) {
+        let set = listeners.get(type)
+        if (!set) {
+          set = new Set()
+          listeners.set(type, set)
+        }
+        set.add(listener)
+      },
+      removeEventListener(type, listener) {
+        listeners.get(type)?.delete(listener)
+      },
+      terminate() {},
     }
     return broken
   })
@@ -70,30 +97,24 @@ test('sandbox compile worker client offloads transpilation to Worker, caches LRU
   assert.equal(fallbackRes.ok, true)
 })
 
-test('table compute worker client uses sync fast-path for small tables and dispatches large tables to Worker', async () => {
+test('table compute worker client uses sync fast-path for small tables and dispatches large tables to Worker via Comlink', async () => {
   let workerCalls = 0
-  setTableWorkerFactoryForTest(() => {
-    const mock = {
-      onmessage: null as ((event: MessageEvent) => void) | null,
-      onerror: null as ((event: ErrorEvent) => void) | null,
-      terminate() {},
-      postMessage(raw: unknown) {
-        const req = raw as { id: number; op: string }
+  setTableWorkerFactoryForTest((): TableWorkerEndpoint => {
+    const api: TableComputeWorkerApi = {
+      queryStatic() {
         workerCalls += 1
-        queueMicrotask(() => {
-          if (req.op === 'queryStatic') {
-            mock.onmessage?.({
-              data: { id: req.id, ok: true, op: 'queryStatic', result: { items: [{ id: 'w1', title: 'FromWorker' }], total: 200 } },
-            } as MessageEvent)
-          } else if (req.op === 'columnSummaries') {
-            mock.onmessage?.({
-              data: { id: req.id, ok: true, op: 'columnSummaries', result: { score: { op: 'sum', label: '求和', value: '999' } } },
-            } as MessageEvent)
-          }
-        })
+        return { items: [{ id: 'w1', title: 'FromWorker' }], total: 200 }
+      },
+      listGroups() {
+        workerCalls += 1
+        return []
+      },
+      columnSummaries() {
+        workerCalls += 1
+        return { score: { op: 'sum', label: '求和', value: '999' } }
       },
     }
-    return mock
+    return createComlinkChannelEndpoint(api)
   })
 
   const smallRows: DbRecord[] = [

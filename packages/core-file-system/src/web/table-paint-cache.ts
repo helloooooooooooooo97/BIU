@@ -1,3 +1,5 @@
+import { deepEqual } from 'fast-equals'
+
 export type RowStampEntry = { keys: string[]; vals: unknown[]; body: string }
 
 export type CellStampEntry<T = unknown> = {
@@ -5,8 +7,6 @@ export type CellStampEntry<T = unknown> = {
   rowStamp?: string
   /** Per-cell value reference (fast path for single-field columns) */
   value?: unknown
-  /** Serialized value when value is a non-null object/array */
-  valueJson?: string
   /** Row-level structural metadata (tree depth/fold/emoji/icon) */
   meta: string
   element: T
@@ -25,8 +25,8 @@ export function isCellStampSame<T>(
   if (composite) return cached.rowStamp === rowStamp
   const nextVal = row[colKey]
   if (Object.is(cached.value, nextVal)) return true
-  if (nextVal !== null && typeof nextVal === 'object' && cached.valueJson !== undefined) {
-    return JSON.stringify(nextVal) === cached.valueJson
+  if (nextVal !== null && typeof nextVal === 'object' && cached.value !== null && typeof cached.value === 'object') {
+    return deepEqual(cached.value, nextVal)
   }
   return false
 }
@@ -42,9 +42,7 @@ export function makeCellStampEntry<T>(
   if (composite) {
     return { rowStamp, meta, element }
   }
-  const value = row[colKey]
-  const valueJson = value !== null && typeof value === 'object' ? JSON.stringify(value) : undefined
-  return { value, valueJson, meta, element }
+  return { value: row[colKey], meta, element }
 }
 
 /** 行对象换成新的、字段值还是同一批引用时，不再 JSON.stringify。 */
