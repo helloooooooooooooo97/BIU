@@ -96,7 +96,7 @@ export const pageImage = Image.extend({
       className: 'page-image-node',
       stopEvent: ({ event }) => {
         const target = event.target as HTMLElement | null
-        return Boolean(target?.closest('input, button, .page-slide-bar, .page-image-resize, .page-image-lightbox'))
+        return Boolean(target?.closest('input, button, .page-slide-bar, .page-image-resize, .page-image-lightbox, .biu-image-preview'))
       },
     })
   },

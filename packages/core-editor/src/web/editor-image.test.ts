@@ -117,8 +117,10 @@ test('image chrome uses the same top slide bar as html and slide', () => {
     assert.ok(zoomBtn.querySelector('svg.page-slide-ico'))
 
     fireEvent.click(zoomBtn)
-    assert.ok(document.body.querySelector('.page-image-lightbox[role="dialog"]'))
+    assert.ok(document.body.querySelector('[data-testid="page-image-lightbox"][role="dialog"]'))
     assert.ok(slideBar.querySelector('button[aria-label="退出放大"]'))
+    fireEvent.keyDown(window, { key: 'Escape' })
+    assert.equal(document.body.querySelector('[data-testid="page-image-lightbox"][role="dialog"]'), null)
   } finally {
     editor.destroy()
   }

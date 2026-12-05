@@ -17,8 +17,8 @@ import {
   openMention,
 } from './mention-ref.ts'
 import { formatMentionMarkup, takeMentionMarkup } from '@biu/core-file-system/mention-markup'
+import { flip, offset, shift, size } from '@floating-ui/dom'
 import { rememberMentionTitle } from './mention-title-cache.ts'
-import { placeSlashInWindow } from './slash-place.ts'
 import { slashMayOpen } from './editor-live.ts'
 
 export type { MentionKind } from './mention-kind.tsx'
@@ -277,29 +277,21 @@ export const pageMention = Mention.extend({
       }
     },
     placement: 'bottom-start',
+    offset: { mainAxis: 0, crossAxis: 0 },
     flip: false,
     floatingUi: {
       strategy: 'fixed',
       middleware: [
-        {
-          name: 'keepInWindow',
-          fn({ rects, elements }: { rects: { reference: { x: number; y: number; height: number }; floating: { width: number; height: number } }; elements: { floating: HTMLElement } }) {
-            const placed = placeSlashInWindow({
-              caret: {
-                top: rects.reference.y,
-                bottom: rects.reference.y + rects.reference.height,
-                left: rects.reference.x,
-              },
-              menu: {
-                width: Math.max(rects.floating.width, 240),
-                height: Math.max(rects.floating.height, 1),
-              },
-              viewport: { width: window.innerWidth, height: window.innerHeight },
-            })
-            elements.floating.style.maxHeight = `${placed.maxHeight}px`
-            return { x: placed.left, y: placed.top }
+        offset(4),
+        flip({ padding: 8, crossAxis: false }),
+        shift({ padding: 8 }),
+        size({
+          padding: 8,
+          apply({ availableHeight, elements }) {
+            const maxHeight = Math.max(120, Math.min(280, Math.floor(availableHeight)))
+            elements.floating.style.maxHeight = `${maxHeight}px`
           },
-        },
+        }),
       ],
     },
     render: renderMentionMenu,

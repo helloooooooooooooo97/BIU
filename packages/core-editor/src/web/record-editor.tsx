@@ -41,7 +41,8 @@ import { PAGE_FIND_OPEN_EVENT, getPageFind, patchEditorCommentsUi, patchPageFind
 import { collectDriftedCommentAnchors } from './comment-plugin.ts'
 import { useRecordComments } from './comment-store.ts'
 import { CommentInlinePopover, CommentPanel } from './comment-panel.tsx'
-import { InlineEditPopover, isInlineEditHotkey, type InlineEditTarget } from './inline-edit-popover.tsx'
+import { matchesEditorHotkey, type HotkeyEventLike } from './editor-hotkeys.ts'
+import { InlineEditPopover, isInlineEditHotkey, type InlineEditAnchorRect, type InlineEditTarget } from './inline-edit-popover.tsx'
 import { PageBlocksTable } from './page-blocks-table.tsx'
 import { isLastColorHotkey, readLastEditorColor } from './color-swatches.ts'
 import { isSendChatHotkey, pickFromEditor, pickFromLocus } from './editor-ask.ts'
@@ -75,29 +76,34 @@ import { useRecordEditorComments } from './use-record-editor-comments.ts'
 
 export { pageTextBubbleOpen }
 
-function resolveSelectionPopoverCoords(editor: Editor, from: number, to: number): { top: number; left: number } {
+function resolveSelectionPopoverCoords(
+  editor: Editor,
+  from: number,
+  to: number,
+): { top: number; left: number; rect: InlineEditAnchorRect } {
   try {
     const startCoords = editor.view.coordsAtPos(from)
     const endCoords = to > from ? editor.view.coordsAtPos(to) : startCoords
-    return {
-      top: Math.round(Math.max(startCoords.bottom, endCoords.bottom) + 8),
+    const rect: InlineEditAnchorRect = {
+      top: Math.round(Math.min(startCoords.top, endCoords.top)),
+      bottom: Math.round(Math.max(startCoords.bottom, endCoords.bottom)),
       left: Math.round(startCoords.left),
+      right: Math.round(Math.max(startCoords.right, endCoords.right)),
+    }
+    return {
+      top: rect.bottom + 8,
+      left: rect.left,
+      rect,
     }
   } catch {
-    return { top: 120, left: 120 }
+    return { top: 120, left: 120, rect: { top: 92, bottom: 112, left: 120, right: 120 } }
   }
 }
 
 const LOCAL_EDIT_MS = 600
 
-export function isCommentHotkey(event: {
-  key: string
-  metaKey: boolean
-  ctrlKey: boolean
-  altKey: boolean
-  shiftKey: boolean
-}) {
-  return Boolean((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'm')
+export function isCommentHotkey(event: HotkeyEventLike) {
+  return matchesEditorHotkey(event, 'Mod+m')
 }
 
 /** 本地刚打过字时不要用远端正文盖掉光标；只看聚焦会挡住 db_content 的实时套入。 */
@@ -892,8 +898,8 @@ function PageDocEditor({
     const selection = to > from ? doc.textBetween(from, to, '\n') : ''
     const before = doc.textBetween(Math.max(0, from - 400), from, '\n')
     const after = doc.textBetween(to, Math.min(doc.content.size, to + 400), '\n')
-    const { top, left } = resolveSelectionPopoverCoords(editor, from, to)
-    setInlineEditTarget({ from, to, selection, before, after, top, left })
+    const { top, left, rect } = resolveSelectionPopoverCoords(editor, from, to)
+    setInlineEditTarget({ from, to, selection, before, after, top, left, rect })
   }
 
   const applyInlineEdit = (text: string, target: InlineEditTarget) => {
@@ -1150,6 +1156,7 @@ function PageDocEditor({
               threads={orderedCommentThreads}
               totalOpenCount={commentsUi.openCount}
               detachedIds={detachedCommentIds}
+              anchorRef={hostRef}
               onClose={() => {
                 setInlineComment(null)
                 if (!commentsUi.open) patchEditorCommentsUi(record.id, { activeId: '' })
@@ -1182,6 +1189,7 @@ function PageDocEditor({
             <InlineEditPopover
               target={inlineEditTarget}
               title={recordTitle(record)}
+              anchorRef={hostRef}
               onApply={applyInlineEdit}
               onClose={() => {
                 setInlineEditTarget(null)

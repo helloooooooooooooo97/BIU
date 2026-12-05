@@ -9,6 +9,7 @@ import {
   TrashIcon,
 } from '@heroicons/react/16/solid'
 import { HeadlessDismiss } from '@biu/biu-ui'
+import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { getPick, rememberPickClipboard, type PickRef } from '@biu/core-pick/web'
 import { pageBlockRecordId } from '../page-block-fence.ts'
 import { pageResourcePath } from './editor-image.ts'
@@ -239,9 +240,7 @@ export function PageBlockHandle({ editor }: { editor: Editor }) {
         ? `${window.location.origin}${blockPick.route}`
         : blockPick.route
     rememberPickClipboard(url, [blockPick])
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(url).catch(() => undefined)
-    }
+    void copyTextToClipboard(url)
   }
 
   return (

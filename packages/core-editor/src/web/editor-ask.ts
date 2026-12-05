@@ -6,25 +6,10 @@ import {
   type PickRef,
 } from '@biu/core-pick/web'
 import { markdownLocusFromSelection, type MarkdownLocus } from './markdown-locus.ts'
+import { matchesEditorHotkey, type HotkeyEventLike } from './editor-hotkeys.ts'
 
-function chord(
-  event: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; isComposing?: boolean },
-  key: string,
-) {
-  if (event.isComposing) return false
-  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return false
-  return event.key === key || event.key === key.toUpperCase()
-}
-
-export function isSendChatHotkey(event: {
-  key: string
-  metaKey: boolean
-  ctrlKey: boolean
-  altKey: boolean
-  shiftKey: boolean
-  isComposing?: boolean
-}) {
-  return chord(event, 'l')
+export function isSendChatHotkey(event: HotkeyEventLike) {
+  return matchesEditorHotkey(event, 'Mod+l')
 }
 
 export function pickFromLocus(
