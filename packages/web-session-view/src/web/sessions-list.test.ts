@@ -93,6 +93,43 @@ test('seedHomeSessionFetches pulls the list then the latest turns', async () => 
   }
 })
 
+test('seedHomeSessionFetches prefetches deep-linked /agents/:id in parallel instead of most recent session', async () => {
+  resetSessionsListGet()
+  localStorage.setItem('biu.account.token', 'tok')
+  const calls: string[] = []
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    calls.push(url)
+    if (url.endsWith('/api/agents')) {
+      return new Response(
+        JSON.stringify({
+          sessions: [
+            { id: 'old', updatedAt: 1 },
+            { id: 'newest', updatedAt: 99 },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({ id: 'old', events: [] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }) as typeof fetch
+  try {
+    seedHomeSessionFetches('/agents/old/w/default')
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.equal(calls.some((url) => url.includes('/api/agents/old?turns=100')), true)
+    assert.equal(calls.some((url) => url.includes('/api/agents/newest?turns=')), false)
+    assert.equal(calls.filter((url) => url.endsWith('/api/agents')).length, 1)
+  } finally {
+    globalThis.fetch = originalFetch
+    resetSessionsListGet()
+    localStorage.removeItem('biu.account.token')
+  }
+})
+
 test('resetWorkspaceClientCaches drops getSessionsList and getSessionTurns hold caches', async () => {
   resetSessionsListGet()
   let hits = 0
