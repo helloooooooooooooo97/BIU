@@ -11,7 +11,7 @@ import {
   type HostProfile,
 } from './index.ts'
 
-const DESKTOP_ONLY_IDS = ['update', 'terminal', 'lsp', 'desktop-cloud-link']
+const DESKTOP_ONLY_IDS = ['lsp', 'desktop-cloud-link']
 const REQUIRED_DRIVER_IDS = ['driver-realtime', 'driver-blob', 'driver-agent-dispatch']
 
 export interface ProfileInjectIssue {
@@ -28,9 +28,11 @@ export interface ProfileInjectClosureReport {
 }
 
 function stripComments(source: string): string {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/(^|[^:\\])\/\/.*$/gm, '$1')
+  // Preserve string & template literals (e.g. `'image/*'`) so `/*` or `//` inside strings never strip code.
+  return source.replace(
+    /'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
+    (match) => (match.startsWith('/') ? '' : match),
+  )
 }
 
 function parseStringArrayLiteral(arrayBody: string): string[] {

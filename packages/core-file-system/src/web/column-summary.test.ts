@@ -22,9 +22,24 @@ test('computeColumnSummary calculates numeric, boolean, date, and tag flat colum
   const plusKey = tagFlatColumnKey('tag-10', '+')
   const doneKey = tagFlatColumnKey('tag-10', '完成')
   const rows = [
-    { id: '1', title: 'A', ts: 1700000000000, tag: { tags: ['tag-10'], values: { 'tag-10': { '+': 100, 完成: true } } } },
-    { id: '2', title: 'B', ts: 1700100000000, tag: { tags: ['tag-10'], values: { 'tag-10': { '+': 250, 完成: false } } } },
-    { id: '3', title: '', ts: 1700200000000, tag: { tags: ['tag-10'], values: { 'tag-10': { '+': 50, 完成: true } } } },
+    {
+      id: '1',
+      title: 'A',
+      ts: new Date(2023, 10, 15, 12, 0, 0).getTime(),
+      tag: { tags: ['tag-10'], values: { 'tag-10': { '+': 100, 完成: true } } },
+    },
+    {
+      id: '2',
+      title: 'B',
+      ts: new Date(2023, 10, 16, 12, 0, 0).getTime(),
+      tag: { tags: ['tag-10'], values: { 'tag-10': { '+': 250, 完成: false } } },
+    },
+    {
+      id: '3',
+      title: '',
+      ts: new Date(2023, 10, 17, 12, 0, 0).getTime(),
+      tag: { tags: ['tag-10'], values: { 'tag-10': { '+': 50, 完成: true } } },
+    },
   ]
   assert.deepEqual(computeColumnSummary(rows, plusKey, { type: 'number' }, 'sum'), { op: 'sum', label: '求和', value: '400' })
   assert.deepEqual(computeColumnSummary(rows, plusKey, { type: 'number' }, 'median'), { op: 'median', label: '中位', value: '100' })

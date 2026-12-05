@@ -36,7 +36,6 @@ import {
 } from '@biu/web-slots/app-modules'
 import { ChatSessionShare, ChatSessionTitle } from './chat-session-title.tsx'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
-import { Workbench } from './workbench.tsx'
 import { FolderGlyph } from '@biu/web-session-view/folder-glyph'
 import { AuthGate } from './shell-auth-gate.tsx'
 import { getThemeVersion, readLayout, subscribeTheme } from './theme.ts'
@@ -81,6 +80,7 @@ import {
 export { isAgentSwitchHotkey, parseLegacyDatabaseReveal } from './shell-route-utils.ts'
 
 const OverlayChatWindow = lazy(() => import('./overlay-window.tsx').then((m) => ({ default: m.OverlayChatWindow })))
+const Workbench = lazy(() => import('./workbench.tsx').then((m) => ({ default: m.Workbench })))
 
 export const name = 'shell'
 export const inject = ['slots', 'snapshot', 'sessionView', 'projectView', 'appModules']
@@ -653,29 +653,31 @@ function Shell(props: SlotProps) {
         />
       </main>
 
-      <Workbench
-        open={inspectorVisible}
-        width={inspectorWidth}
-        overlay={inspectorOverlay}
-        fullOverlay={inspectorFullOverlay}
-        onCloseOverlay={closeWorkbench}
-        onCloseWorkbench={closeWorkbench}
-        onWidthChange={onInspectorWidthChange}
-        onWidthLive={onInspectorWidthLive}
-        useSessionView={useSessionView}
-        sessionView={sessionView}
-        slots={slots}
-        renderSlot={props.renderSlot}
-        collections={collections}
-        leftHidden={sidebarExpandOnWorkbench}
-        onExpandSidebar={expandSidebar}
-        chatCollapsed={chatHidden}
-        onExpandChat={expandChatPane}
-        locationPathname={location.pathname}
-        locationSearch={location.search}
-        onNavigate={navigate}
-        cornerDock={inspectorCornerDock}
-      />
+      <Suspense fallback={null}>
+        <Workbench
+          open={inspectorVisible}
+          width={inspectorWidth}
+          overlay={inspectorOverlay}
+          fullOverlay={inspectorFullOverlay}
+          onCloseOverlay={closeWorkbench}
+          onCloseWorkbench={closeWorkbench}
+          onWidthChange={onInspectorWidthChange}
+          onWidthLive={onInspectorWidthLive}
+          useSessionView={useSessionView}
+          sessionView={sessionView}
+          slots={slots}
+          renderSlot={props.renderSlot}
+          collections={collections}
+          leftHidden={sidebarExpandOnWorkbench}
+          onExpandSidebar={expandSidebar}
+          chatCollapsed={chatHidden}
+          onExpandChat={expandChatPane}
+          locationPathname={location.pathname}
+          locationSearch={location.search}
+          onNavigate={navigate}
+          cornerDock={inspectorCornerDock}
+        />
+      </Suspense>
 
       <ShellSessionConfigModal
         open={configOpen}

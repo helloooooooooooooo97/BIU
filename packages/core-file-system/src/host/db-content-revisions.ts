@@ -33,7 +33,7 @@ import {
 import { pickWritablePatch } from './schema-coerce.ts'
 import type { TagStore } from './tags-store.ts'
 import { isEditorContentSpec, schemaFor, splitPath, withoutContent } from './db-query-helpers.ts'
-import { isSqliteTxOwnedByCurrentContext, runInSqliteTx } from './db-mutation-engine.ts'
+import { isSqliteTxOwnedByCurrentContext, runInSqliteTx } from './sqlite-tx.ts'
 
 export type DatabaseContentHost = {
   tags: TagStore
