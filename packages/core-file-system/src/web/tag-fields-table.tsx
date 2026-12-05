@@ -21,6 +21,8 @@ import {
   XMarkIcon,
 } from '@heroicons/react/16/solid'
 import { TagChip, TagChips } from '@biu/biu-ui'
+import { HeadlessPopover } from '@biu/biu-ui/headless-popover'
+import { OVERLAY_Z } from '@biu/biu-ui/overlay-portal'
 import { CollectionBrowser } from './browser.tsx'
 import { defaultColumnSandboxCode } from './column-sandbox-model.ts'
 import { TAGS_COLLECTION_PATH } from './database-path.ts'
@@ -236,10 +238,11 @@ function KeyCopyCell({ fieldKey }: { fieldKey: string }) {
   )
 }
 
-function FieldViewEditorPanel({
+function FieldViewEditorPopover({
   tagId,
   field,
   view,
+  anchorEl,
   onRenameView,
   onSaveCode,
   onDeleteView,
@@ -248,6 +251,7 @@ function FieldViewEditorPanel({
   tagId: string
   field: SchemaPackField
   view: SchemaFieldView
+  anchorEl: HTMLElement | null
   onRenameView: (nextName: string) => void
   onSaveCode: (nextCode: string) => void
   onDeleteView: () => void
@@ -256,6 +260,8 @@ function FieldViewEditorPanel({
   const [nameDraft, setNameDraft] = useState(view.name)
   const [codeDraft, setCodeDraft] = useState(view.code)
   const [compileCheck, setCompileCheck] = useState<{ ok: boolean; error?: string } | null>(null)
+  const anchorRef = useRef<HTMLElement | null>(anchorEl)
+  anchorRef.current = anchorEl
   const fieldLabel = field.label ?? field.key
 
   useEffect(() => {
@@ -284,9 +290,30 @@ function FieldViewEditorPanel({
     if (clean !== view.name) onRenameView(clean)
   }
 
+  if (!anchorEl) return null
+
   return (
-    <div className="fsdb-tag-ft-editor-wrap" data-testid={`fsdb-tag-field-view-editor-${field.key}`}>
-      <div className="fsdb-tag-ft-editor-card">
+    <HeadlessPopover
+      open
+      anchorRef={anchorRef}
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
+      side="bottom"
+      align="start"
+      sideOffset={6}
+      avoidCollisions
+      zIndex={OVERLAY_Z.popover}
+      inside={(node) => Boolean(anchorEl.contains(node))}
+    >
+      <div
+        className="fsdb-tag-ft-editor-pop"
+        role="dialog"
+        aria-label={`${fieldLabel} 沙箱视图编辑器`}
+        data-testid={`fsdb-tag-field-view-editor-${field.key}`}
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => event.stopPropagation()}
+      >
         <div className="fsdb-tag-ft-editor-head">
           <span className="fsdb-tag-ft-editor-badge">
             <CodeBracketIcon aria-hidden className="size-3.5" />
@@ -332,6 +359,7 @@ function FieldViewEditorPanel({
                     tagFieldKey: field.key,
                   })
                 })
+                onClose()
               }}
             >
               <SparklesIcon aria-hidden className="size-3.5" />
@@ -349,7 +377,7 @@ function FieldViewEditorPanel({
               type="button"
               className="fsdb-tag-ft-icon-btn"
               aria-label="收起视图代码编辑器"
-              data-dock-tip="收起"
+              data-dock-tip="关闭"
               onClick={onClose}
             >
               <XMarkIcon aria-hidden className="size-3.5" />
@@ -383,7 +411,7 @@ function FieldViewEditorPanel({
           )}
         </div>
       </div>
-    </div>
+    </HeadlessPopover>
   )
 }
 
@@ -400,7 +428,11 @@ export function TagFieldsTable({
 }) {
   const [catalog, setCatalog] = useState(() => loadTags())
   const [typeNotice, setTypeNotice] = useState('')
-  const [editingView, setEditingView] = useState<{ fieldKey: string; viewId: string } | null>(null)
+  const [editingView, setEditingView] = useState<{
+    fieldKey: string
+    viewId: string
+    anchorEl: HTMLElement | null
+  } | null>(null)
   const [viewState, setViewState] = useState<{ views: SavedView[]; activeViewId: string }>(() => ({
     views: buildDefaultTagFieldViews(tagTitle || '属性'),
     activeViewId: 'live',
@@ -467,7 +499,7 @@ export function TagFieldsTable({
   )
 
   const addFieldView = useCallback(
-    (field: SchemaPackField) => {
+    (field: SchemaPackField, anchorEl: HTMLElement | null) => {
       const existing = field.views ?? []
       const id = `sv-${Date.now().toString(36)}`
       const name = `沙箱视图 ${existing.length + 1}`
@@ -478,7 +510,7 @@ export function TagFieldsTable({
       })
       const created: SchemaFieldView = { id, name, code }
       void updateFieldViews(field.key, [...existing, created])
-      setEditingView({ fieldKey: field.key, viewId: id })
+      setEditingView({ fieldKey: field.key, viewId: id, anchorEl })
     },
     [tagId, updateFieldViews],
   )
@@ -733,11 +765,12 @@ export function TagFieldsTable({
                     className={`fsdb-tag-ft-view-pill${active ? ' is-on' : ''}`}
                     aria-expanded={active}
                     title={`编辑视图「${view.name}」代码`}
-                    onClick={() => {
+                    onClick={(event) => {
+                      const anchor = event.currentTarget
                       setEditingView((prev) =>
                         prev?.fieldKey === field.key && prev.viewId === view.id
                           ? null
-                          : { fieldKey: field.key, viewId: view.id },
+                          : { fieldKey: field.key, viewId: view.id, anchorEl: anchor },
                       )
                     }}
                   >
@@ -750,7 +783,10 @@ export function TagFieldsTable({
                 type="button"
                 className="fsdb-tag-ft-mini-add"
                 aria-label={`为 ${label} 添加视图`}
-                onClick={() => addFieldView(field)}
+                onClick={(event) => {
+                  const anchor = event.currentTarget.closest<HTMLElement>('.fsdb-tag-ft-views') ?? event.currentTarget
+                  addFieldView(field, anchor)
+                }}
               >
                 <PlusIcon aria-hidden className="size-3" />
                 视图
@@ -779,6 +815,14 @@ export function TagFieldsTable({
   const activeView =
     activeField && editingView
       ? (activeField.views ?? []).find((item) => item.id === editingView.viewId) ?? null
+      : null
+  const activeAnchorEl =
+    editingView
+      ? (editingView.anchorEl?.isConnected ? editingView.anchorEl : null) ??
+        panelRef.current?.querySelector<HTMLElement>(
+          `[data-testid="fsdb-tag-field-views-${editingView.fieldKey}"]`,
+        ) ??
+        null
       : null
 
   return (
@@ -812,10 +856,11 @@ export function TagFieldsTable({
       />
 
       {activeField && activeView ? (
-        <FieldViewEditorPanel
+        <FieldViewEditorPopover
           tagId={tagId}
           field={activeField}
           view={activeView}
+          anchorEl={activeAnchorEl}
           onRenameView={(nextName) => {
             const nextViews = (activeField.views ?? []).map((item) =>
               item.id === activeView.id ? { ...item, name: nextName } : item,
