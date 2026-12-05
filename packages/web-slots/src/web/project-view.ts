@@ -1,6 +1,6 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 import { getWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
-import { useSyncExternalStore } from 'react'
 import { Service, type Context } from 'cordis'
 
 export interface SessionProjectMeta {
@@ -33,32 +33,31 @@ function projectMetaEqual(
 }
 
 export class ProjectViewService extends Service {
-  private value: ProjectViewState = empty
-  private listeners = new Set<() => void>()
+  private store = createExternalStore<ProjectViewState>(empty)
 
   constructor(ctx: Context) {
     super(ctx, 'projectView')
   }
 
-  subscribe = (listener: () => void) => {
-    this.listeners.add(listener)
-    return () => this.listeners.delete(listener)
-  }
+  subscribe = (listener: () => void) => this.store.subscribe(listener)
 
-  get = () => this.value
+  get = () => this.store.getSnapshot()
+
+  useSnapshot = <T,>(selector: (state: ProjectViewState) => T): T => this.store.useSnapshot(selector)
 
   /** 跟随当前 chat session。 */
   async attachSession(sessionId: string | null, project?: { name: string; path?: string; boundAt: number }) {
+    const current = this.get()
     const bound =
       project?.path
         ? { name: project.name, path: project.path, boundAt: project.boundAt }
         : undefined
-    const sameSession = this.value.sessionId === sessionId
+    const sameSession = current.sessionId === sessionId
     if (
       sameSession &&
-      projectMetaEqual(this.value.project, bound) &&
-      this.value.busy === false &&
-      this.value.error === undefined
+      projectMetaEqual(current.project, bound) &&
+      current.busy === false &&
+      current.error === undefined
     ) {
       return
     }
@@ -66,7 +65,7 @@ export class ProjectViewService extends Service {
       sessionId,
       project: bound,
       busy: false,
-      pickerOpen: sameSession ? this.value.pickerOpen : false,
+      pickerOpen: sameSession ? current.pickerOpen : false,
       error: undefined,
     })
   }
@@ -76,7 +75,7 @@ export class ProjectViewService extends Service {
   }
 
   closeCloudPicker() {
-    if (!this.value.pickerOpen) return
+    if (!this.get().pickerOpen) return
     this.replace({ pickerOpen: false })
   }
 
@@ -116,7 +115,7 @@ export class ProjectViewService extends Service {
         pickerOpen: false,
         error: undefined,
       })
-      return this.value.project
+      return this.get().project
     } catch (error) {
       this.replace({ busy: false, error: String(error) })
       throw error
@@ -145,7 +144,7 @@ export class ProjectViewService extends Service {
         pickerOpen: false,
         error: undefined,
       })
-      return this.value.project
+      return this.get().project
     } catch (error) {
       this.replace({ busy: false, error: String(error) })
       throw error
@@ -153,7 +152,7 @@ export class ProjectViewService extends Service {
   }
 
   async unbindFolder() {
-    const sessionId = this.value.sessionId
+    const sessionId = this.get().sessionId
     if (!sessionId) return
     this.replace({ busy: true, error: undefined })
     try {
@@ -173,18 +172,13 @@ export class ProjectViewService extends Service {
   }
 
   private replace(patch: Partial<ProjectViewState>) {
-    this.value = { ...this.value, ...patch }
-    for (const listener of this.listeners) listener()
+    this.store.set((prev) => ({ ...prev, ...patch }))
   }
 }
 
 export function bindProjectView(service: ProjectViewService) {
   return function useProjectView<T>(selector: (state: ProjectViewState) => T): T {
-    return useSyncExternalStore(
-      service.subscribe,
-      () => selector(service.get()),
-      () => selector(service.get()),
-    )
+    return service.useSnapshot(selector)
   }
 }
 

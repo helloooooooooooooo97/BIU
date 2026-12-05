@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import * as Select from '@radix-ui/react-select'
 import './shell-settings-panes.css'
 import { readStorageString } from '@biu/biu-ui/client-storage'
 import { copyTextToClipboard } from '@biu/biu-ui/clipboard'
 import { emitAppEvent, onAppEvents } from '@biu/biu-ui/app-events'
 import { resetWorkspaceClientCaches } from '@biu/biu-ui/cache'
+import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { CameraIcon, CheckIcon, ChevronDownIcon, ClipboardDocumentIcon, XMarkIcon } from '@heroicons/react/16/solid'
-import { AnchorMenu } from '@biu/biu-ui/anchor-menu'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import {
   DEFAULT_WORKSPACE_AVATAR_PRESET_ID,
@@ -59,60 +60,63 @@ function SettingsSelect<T extends string>({
   onChange: (next: T) => void
 }) {
   const [open, setOpen] = useState(false)
-  const [triggerEl, setTriggerEl] = useState<HTMLButtonElement | null>(null)
   const selected = options.find((item) => item.value === value) ?? options[0]
 
   return (
-    <>
-      <button
-        ref={setTriggerEl}
-        type="button"
-        role="combobox"
+    <Select.Root
+      open={open}
+      onOpenChange={setOpen}
+      value={value}
+      onValueChange={(next) => {
+        if (next !== value) onChange(next as T)
+      }}
+    >
+      <Select.Trigger
         aria-label={ariaLabel}
-        aria-haspopup="listbox"
-        aria-expanded={open}
         data-testid={testId}
         className={`settings-select-trigger${open ? ' is-open' : ''}${className ? ` ${className}` : ''}`}
-        onClick={() => setOpen((prev) => !prev)}
       >
-        <span className="settings-select-value">{selected?.label ?? value}</span>
-        <ChevronDownIcon aria-hidden className="settings-select-chevron size-3.5" />
-      </button>
-      {open ? (
-        <AnchorMenu
-          anchor={triggerEl}
-          onClose={() => setOpen(false)}
-          className="settings-select-menu"
-          role="listbox"
+        <span className="settings-select-value">
+          <Select.Value>{selected?.label ?? value}</Select.Value>
+        </span>
+        <Select.Icon asChild>
+          <ChevronDownIcon aria-hidden className="settings-select-chevron size-3.5" />
+        </Select.Icon>
+      </Select.Trigger>
+      <Select.Portal container={overlayPortalRoot() ?? undefined}>
+        <Select.Content
+          position="popper"
+          sideOffset={4}
+          collisionPadding={8}
           aria-label={ariaLabel}
-          minWidth={menuMinWidth}
-          zIndex={420}
+          className="settings-select-menu"
+          style={{ minWidth: menuMinWidth, zIndex: overlayZ(420) }}
         >
-          {options.map((opt) => {
-            const active = opt.value === value
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                role="option"
-                aria-selected={active}
-                className={`settings-select-option${active ? ' is-active' : ''}`}
-                onClick={() => {
-                  setOpen(false)
-                  if (opt.value !== value) onChange(opt.value)
-                }}
-              >
-                <span className="settings-select-option-copy">
-                  <strong>{opt.label}</strong>
-                  {opt.description ? <small>{opt.description}</small> : null}
-                </span>
-                {active ? <CheckIcon aria-hidden className="settings-select-check size-3.5" /> : null}
-              </button>
-            )
-          })}
-        </AnchorMenu>
-      ) : null}
-    </>
+          <Select.Viewport>
+            {options.map((opt) => {
+              const active = opt.value === value
+              return (
+                <Select.Item
+                  key={opt.value}
+                  value={opt.value}
+                  className={`settings-select-option${active ? ' is-active' : ''}`}
+                >
+                  <Select.ItemText asChild>
+                    <span className="settings-select-option-copy">
+                      <strong>{opt.label}</strong>
+                      {opt.description ? <small>{opt.description}</small> : null}
+                    </span>
+                  </Select.ItemText>
+                  <Select.ItemIndicator asChild>
+                    <CheckIcon aria-hidden className="settings-select-check size-3.5" />
+                  </Select.ItemIndicator>
+                </Select.Item>
+              )
+            })}
+          </Select.Viewport>
+        </Select.Content>
+      </Select.Portal>
+    </Select.Root>
   )
 }
 
@@ -480,23 +484,7 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
       ) : null}
       {panel === 'members' ? (
       <>
-      <form
-        className="settings-account-row settings-members-section"
-        onSubmit={(event) => {
-          event.preventDefault()
-          if (!token || !workspaceId || !inviteId.trim()) return
-          void accountFetch(token, `/api/account/workspaces/${workspaceId}/members`, {
-            method: 'POST',
-            body: JSON.stringify({ email: inviteId.trim() }),
-          })
-            .then((body) => {
-              setMembers(((body as { members?: CollabMember[] }).members) ?? [])
-              setInviteId('')
-              setError('')
-            })
-            .catch((err) => setError(err instanceof Error ? err.message : '邀请失败'))
-        }}
-      >
+      <div className="settings-account-row settings-members-section">
         <div className="settings-account-copy">
           <div className="settings-member-section-head">
             <label className="settings-account-label" htmlFor="settings-collab-invite">空间成员</label>
@@ -568,7 +556,23 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
         </div>
         {canManage ? (
           <div className="settings-member-invite">
-            <div className="settings-member-invite-block">
+            <form
+              className="settings-member-invite-block"
+              onSubmit={(event) => {
+                event.preventDefault()
+                if (!token || !workspaceId || !inviteId.trim()) return
+                void accountFetch(token, `/api/account/workspaces/${workspaceId}/members`, {
+                  method: 'POST',
+                  body: JSON.stringify({ email: inviteId.trim() }),
+                })
+                  .then((body) => {
+                    setMembers(((body as { members?: CollabMember[] }).members) ?? [])
+                    setInviteId('')
+                    setError('')
+                  })
+                  .catch((err) => setError(err instanceof Error ? err.message : '邀请失败'))
+              }}
+            >
               <div className="settings-member-invite-copy">
                 <p className="settings-account-label">邀请成员</p>
                 <p className="settings-muted settings-account-hint">通过登录邮箱直接将已有账号加入空间。</p>
@@ -587,7 +591,7 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
                   邀请
                 </button>
               </div>
-            </div>
+            </form>
             <div className="settings-member-invite-block">
               <div className="settings-member-invite-copy">
                 <p className="settings-account-label">邀请链接</p>
@@ -659,7 +663,7 @@ export function ShellSettingsCollab({ panel = 'members' }: { panel?: 'workspace'
             </div>
           </div>
         ) : null}
-      </form>
+      </div>
       <div className="settings-account-row">
         <div className="settings-account-copy">
           <div className="settings-member-section-head">

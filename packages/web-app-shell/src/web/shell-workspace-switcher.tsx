@@ -1,11 +1,12 @@
 import './shell-workspace.css'
 import { lazy, Suspense, useContext, useEffect, useRef, useState } from 'react'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { UNSAFE_NavigationContext } from 'react-router-dom'
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
 import { resetWorkspaceClientCaches } from '@biu/biu-ui/cache'
+import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import { syncWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
 import { ArrowRightStartOnRectangleIcon, ChevronRightIcon, CloudIcon, Cog6ToothIcon, ComputerDesktopIcon, PlusIcon } from '@heroicons/react/16/solid'
-import { AnchorMenu } from '@biu/biu-ui/anchor-menu'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { TagChip } from '@biu/biu-ui/tag-chip'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
@@ -58,8 +59,8 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
   const [creatingLocation, setCreatingLocation] = useState<'device' | 'cloud' | null>(null)
   const [createError, setCreateError] = useState('')
   const [cloudMenuOpen, setCloudMenuOpen] = useState(false)
-  const [triggerEl, setTriggerEl] = useState<HTMLButtonElement | null>(null)
-  const [cloudExpandEl, setCloudExpandEl] = useState<HTMLButtonElement | null>(null)
+  const pointerToggleRef = useRef(false)
+  const cloudPointerToggleRef = useRef(false)
   const switchingRef = useRef(false)
 
   useEffect(() => {
@@ -147,281 +148,311 @@ export function ShellWorkspaceSwitcher({ onWorkspaceSettings }: { onWorkspaceSet
   }
   return (
     <div className="shell-workspace-switch-wrap">
-      <button
-        ref={setTriggerEl}
-        type="button"
-        className={`shell-workspace-switcher${open ? ' is-open' : ''}`}
-        aria-label="切换空间"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        data-testid="shell-workspace-switcher"
-        onClick={() => setOpen((value) => !value)}
+      <DropdownMenu.Root
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next)
+          if (!next) setCloudMenuOpen(false)
+        }}
+        modal={false}
       >
-        {current.location === 'cloud' ? (
-          <CloudIcon
-            aria-hidden
-            className="shell-workspace-switch-icon"
-            data-testid="shell-workspace-switch-icon"
-            data-location="cloud"
-          />
-        ) : (
-          <ComputerDesktopIcon
-            aria-hidden
-            className="shell-workspace-switch-icon"
-            data-testid="shell-workspace-switch-icon"
-            data-location="device"
-          />
-        )}
-        <span className="shell-workspace-switch-copy">
-          <strong>{current.name}</strong>
-        </span>
-      </button>
-      {open ? (
-        <AnchorMenu
-          anchor={triggerEl}
-          onClose={() => {
-            setOpen(false)
-            setCloudMenuOpen(false)
-          }}
-          inside={(node) => node instanceof Element && Boolean(node.closest('.shell-workspace-cloud-accounts'))}
-          placement="bottom"
-          minWidth={240}
-          zIndex={100}
-          className="shell-workspace-menu"
-          role="menu"
-          aria-label="选择空间"
-          data-testid="shell-workspace-menu"
-        >
-          <div className="shell-workspace-menu-list">
-            {workspaces.map((workspace) => (
-              <button
-                key={workspace.id}
-                type="button"
-                role="menuitemradio"
-                aria-checked={workspace.id === active}
-                className={`shell-workspace-menu-item${workspace.id === active ? ' is-active' : ''}`}
-                onClick={() => switchTo(workspace.id)}
-              >
-                {workspace.location === 'cloud' ? (
-                  <CloudIcon aria-hidden className="shell-workspace-menu-icon" data-location="cloud" />
-                ) : (
-                  <ComputerDesktopIcon aria-hidden className="shell-workspace-menu-icon" data-location="device" />
-                )}
-                <span className="shell-workspace-menu-copy">
-                  <strong>{workspace.name}</strong>
-                </span>
-                <small className="shell-workspace-menu-role">
-                  <TagChip id={workspace.role} label={workspaceRoleLabel(workspace.role)} />
-                </small>
-              </button>
-            ))}
-          </div>
-          <div className="shell-workspace-menu-actions">
-            <button
-              type="button"
-              className="shell-workspace-menu-action"
-              disabled={Boolean(creatingLocation)}
-              onClick={() => {
-                setCreateError('')
-                if (hostOnline) {
-                  createWorkspace('cloud')
-                  return
-                }
-                setOpen(false)
-                setCreating(true)
-              }}
+        <DropdownMenu.Trigger asChild>
+          <button
+            type="button"
+            className={`shell-workspace-switcher${open ? ' is-open' : ''}`}
+            aria-label="切换空间"
+            data-testid="shell-workspace-switcher"
+            onPointerDown={(event) => {
+              if (event.button === 0 && !event.ctrlKey) {
+                pointerToggleRef.current = true
+              }
+            }}
+            onClick={() => {
+              if (pointerToggleRef.current) {
+                pointerToggleRef.current = false
+                return
+              }
+              setOpen((value) => {
+                const next = !value
+                if (!next) setCloudMenuOpen(false)
+                return next
+              })
+            }}
+          >
+            {current.location === 'cloud' ? (
+              <CloudIcon
+                aria-hidden
+                className="shell-workspace-switch-icon"
+                data-testid="shell-workspace-switch-icon"
+                data-location="cloud"
+              />
+            ) : (
+              <ComputerDesktopIcon
+                aria-hidden
+                className="shell-workspace-switch-icon"
+                data-testid="shell-workspace-switch-icon"
+                data-location="device"
+              />
+            )}
+            <span className="shell-workspace-switch-copy">
+              <strong>{current.name}</strong>
+            </span>
+          </button>
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Portal container={overlayPortalRoot() ?? undefined}>
+          <DropdownMenu.Content
+            align="start"
+            side="bottom"
+            sideOffset={4}
+            collisionPadding={8}
+            className="shell-workspace-menu"
+            aria-label="选择空间"
+            data-testid="shell-workspace-menu"
+            style={{ minWidth: 240, zIndex: overlayZ(100) }}
+            onCloseAutoFocus={(event) => event.preventDefault()}
+          >
+            <DropdownMenu.RadioGroup
+              value={active}
+              onValueChange={switchTo}
+              className="shell-workspace-menu-list"
             >
-              <PlusIcon className="size-4" />
-              <span>{hostOnline && creatingLocation ? '正在创建…' : '创建空间'}</span>
-            </button>
-            {hostOnline && createError ? <p className="shell-workspace-create-error" role="alert">{createError}</p> : null}
-            <button
-              type="button"
-              className="shell-workspace-menu-action"
-              onClick={() => {
-                setOpen(false)
-                onWorkspaceSettings?.()
-              }}
-            >
-              <Cog6ToothIcon className="size-4" />
-              <span>空间设置</span>
-            </button>
-            {hostOnline ? null : (() => {
-              const isDeviceActive = current.location !== 'cloud'
-              const localShownName = isDeviceActive
-                ? (workspaceProfile.name || workspaceProfile.fallbackName || localAccount || '本机账号')
-                : (localAccount || '本机账号')
-              const localShownAvatar = isDeviceActive
-                ? (workspaceProfile.hydrated ? workspaceProfile.avatar : (workspaceProfile.avatar || localAvatar))
-                : localAvatar
-              return (
-              <div className="shell-workspace-menu-account" data-testid="shell-workspace-local-account">
-                <span className="shell-workspace-account-avatar" aria-hidden>
-                  {localShownAvatar ? (
-                    <img src={localShownAvatar} alt="" />
-                  ) : (
-                    <AiAvatar seed={(isDeviceActive && workspaceProfile.accountId) || localAccountId || localShownName || 'biu-ai'} />
-                  )}
-                </span>
-                <span className="shell-workspace-menu-copy">
-                  <strong>{localShownName}</strong>
-                </span>
-                <button
-                  type="button"
-                  aria-label="退出"
-                  data-testid="shell-workspace-local-logout"
-                  onClick={() => {
-                    setOpen(false)
-                    writeAccountToken('')
-                  }}
+              {workspaces.map((workspace) => (
+                <DropdownMenu.RadioItem
+                  key={workspace.id}
+                  value={workspace.id}
+                  className={`shell-workspace-menu-item${workspace.id === active ? ' is-active' : ''}`}
                 >
-                  <ArrowRightStartOnRectangleIcon aria-hidden />
-                </button>
-              </div>
-              )
-            })()}
-            {(() => {
-              const activeCloud = cloudAccounts.find((item) => item.active)
-              const isCloudActive = current.location === 'cloud'
-              const shownName = workspaceProfile.name || workspaceProfile.fallbackName || localAccount
-              const shownAvatar = workspaceProfile.hydrated ? workspaceProfile.avatar : (workspaceProfile.avatar || localAvatar)
-              const cloudShownAvatar = isCloudActive
-                ? (workspaceProfile.hydrated ? workspaceProfile.avatar : (workspaceProfile.avatar || activeCloud?.avatar || ''))
-                : (activeCloud?.avatar || '')
-              const cloudShownName = isCloudActive
-                ? (workspaceProfile.name || workspaceProfile.fallbackName || activeCloud?.name || activeCloud?.email || '暂时无账号')
-                : (activeCloud?.name || activeCloud?.email || '暂时无账号')
-              return (
-                <div className="shell-workspace-menu-account" data-testid="shell-workspace-cloud-account">
-                  {hostOnline ? (
-                    <span className="shell-workspace-account-avatar" aria-hidden>
-                      {shownAvatar ? (
-                        <img src={shownAvatar} alt="" />
-                      ) : (
-                        <AiAvatar seed={workspaceProfile.accountId || localAccountId || shownName || 'biu-ai'} />
-                      )}
-                    </span>
-                  ) : activeCloud ? (
-                    <span className="shell-workspace-account-avatar" aria-hidden>
-                      {cloudShownAvatar ? (
-                        <img src={cloudShownAvatar} alt="" />
-                      ) : (
-                        <AiAvatar seed={(isCloudActive && workspaceProfile.accountId) || activeCloud.id || cloudShownName || activeCloud.email || 'biu-ai'} />
-                      )}
-                    </span>
+                  {workspace.location === 'cloud' ? (
+                    <CloudIcon aria-hidden className="shell-workspace-menu-icon" data-location="cloud" />
                   ) : (
-                    <CloudIcon aria-hidden />
+                    <ComputerDesktopIcon aria-hidden className="shell-workspace-menu-icon" data-location="device" />
                   )}
                   <span className="shell-workspace-menu-copy">
-                    <strong className={!hostOnline && !activeCloud ? 'is-empty' : ''}>
-                      {hostOnline ? (shownName || '云端账号') : cloudShownName}
-                    </strong>
+                    <strong>{workspace.name}</strong>
                   </span>
-                  <span className="shell-workspace-menu-account-actions">
-                    <button
-                      type="button"
-                      aria-label="退出"
-                      data-testid="shell-workspace-cloud-logout"
-                      onClick={() => {
-                        if (hostOnline) {
-                          setOpen(false)
-                          writeAccountToken('')
-                          return
-                        }
-                        const token = readAccountToken()
-                        const wasCloud = current.location === 'cloud'
-                        void accountFetch(token, '/api/account/cloud', { method: 'DELETE' })
-                          .then(async () => {
-                            if (wasCloud) {
-                              clearWorkspaceId()
-                              await syncWorkspaceEndpoint('', { force: true })
-                              resetWorkspaceClientCaches()
-                              setOpen(false)
-                            }
-                            emitAppEvent('biu:account-token', undefined)
-                            if (wasCloud) {
-                              emitAppEvent('biu:workspace-switch', { workspaceId: '' })
-                              navigateInApp('/')
-                            }
-                          })
-                          .catch((error) => {
-                            console.warn('[shell] cloud logout failed', error)
-                          })
-                      }}
-                    >
-                      <ArrowRightStartOnRectangleIcon aria-hidden />
-                    </button>
-                    {hostOnline ? null : (
-                      <button
-                        ref={setCloudExpandEl}
-                        type="button"
-                        aria-label="更多在线账号"
-                        aria-expanded={cloudMenuOpen}
-                        data-testid="shell-workspace-cloud-expand"
-                        onClick={() => setCloudMenuOpen((value) => !value)}
-                      >
-                        <ChevronRightIcon aria-hidden />
-                      </button>
+                  <small className="shell-workspace-menu-role">
+                    <TagChip id={workspace.role} label={workspaceRoleLabel(workspace.role)} />
+                  </small>
+                </DropdownMenu.RadioItem>
+              ))}
+            </DropdownMenu.RadioGroup>
+            <div className="shell-workspace-menu-actions">
+              <DropdownMenu.Item
+                className="shell-workspace-menu-action"
+                disabled={Boolean(creatingLocation)}
+                onSelect={(event) => {
+                  setCreateError('')
+                  if (hostOnline) {
+                    event.preventDefault()
+                    createWorkspace('cloud')
+                    return
+                  }
+                  setOpen(false)
+                  setCreating(true)
+                }}
+              >
+                <PlusIcon className="size-4" />
+                <span>{hostOnline && creatingLocation ? '正在创建…' : '创建空间'}</span>
+              </DropdownMenu.Item>
+              {hostOnline && createError ? <p className="shell-workspace-create-error" role="alert">{createError}</p> : null}
+              <DropdownMenu.Item
+                className="shell-workspace-menu-action"
+                onSelect={() => {
+                  setOpen(false)
+                  onWorkspaceSettings?.()
+                }}
+              >
+                <Cog6ToothIcon className="size-4" />
+                <span>空间设置</span>
+              </DropdownMenu.Item>
+              {hostOnline ? null : (() => {
+                const isDeviceActive = current.location !== 'cloud'
+                const localShownName = isDeviceActive
+                  ? (workspaceProfile.name || workspaceProfile.fallbackName || localAccount || '本机账号')
+                  : (localAccount || '本机账号')
+                const localShownAvatar = isDeviceActive
+                  ? (workspaceProfile.hydrated ? workspaceProfile.avatar : (workspaceProfile.avatar || localAvatar))
+                  : localAvatar
+                return (
+                <div className="shell-workspace-menu-account" data-testid="shell-workspace-local-account">
+                  <span className="shell-workspace-account-avatar" aria-hidden>
+                    {localShownAvatar ? (
+                      <img src={localShownAvatar} alt="" />
+                    ) : (
+                      <AiAvatar seed={(isDeviceActive && workspaceProfile.accountId) || localAccountId || localShownName || 'biu-ai'} />
                     )}
                   </span>
+                  <span className="shell-workspace-menu-copy">
+                    <strong>{localShownName}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="退出"
+                    data-testid="shell-workspace-local-logout"
+                    onClick={() => {
+                      setOpen(false)
+                      writeAccountToken('')
+                    }}
+                  >
+                    <ArrowRightStartOnRectangleIcon aria-hidden />
+                  </button>
                 </div>
-              )
-            })()}
-          </div>
-        </AnchorMenu>
-      ) : null}
-      {open && cloudMenuOpen && !hostOnline ? (
-        <AnchorMenu
-          anchor={cloudExpandEl}
-          onClose={() => setCloudMenuOpen(false)}
-          placement="right"
-          minWidth={220}
-          zIndex={120}
-          className="shell-workspace-menu shell-workspace-cloud-accounts"
-          role="menu"
-          aria-label="在线账号"
-          data-testid="shell-workspace-cloud-accounts"
-        >
-          {cloudAccounts.length ? cloudAccounts.map((item) => (
-            <button
-              key={`${item.origin ?? ''} ${item.id}`}
-              type="button"
-              className={`shell-workspace-menu-item${item.active ? ' is-active' : ''}`}
-              onClick={() => {
-                const token = readAccountToken()
-                void accountFetch(token, '/api/account/cloud/active', {
-                  method: 'POST',
-                  body: JSON.stringify({ remoteAccountId: item.id, origin: item.origin }),
-                })
-                  .then(async () => {
-                    clearWorkspaceId()
-                    await syncWorkspaceEndpoint('', { force: true })
-                    resetWorkspaceClientCaches()
-                    setCloudMenuOpen(false)
-                    setOpen(false)
-                    emitAppEvent('biu:account-token', undefined)
-                    emitAppEvent('biu:workspace-switch', { workspaceId: '' })
-                    navigateInApp('/')
-                  })
-                  .catch((error) => {
-                    console.warn('[shell] cloud account switch failed', item.id, error)
-                  })
-              }}
-            >
-              <span className="shell-workspace-account-avatar" aria-hidden>
-                {item.avatar ? (
-                  <img src={item.avatar} alt="" />
-                ) : (
-                  <AiAvatar seed={item.id || item.name || item.email || 'biu-ai'} />
-                )}
-              </span>
-              <span className="shell-workspace-menu-copy">
-                <strong>{item.name || item.email || '在线账号'}</strong>
-              </span>
-            </button>
-          )) : <p className="shell-workspace-cloud-empty">暂无在线账号</p>}
-        </AnchorMenu>
-      ) : null}
+                )
+              })()}
+              {(() => {
+                const activeCloud = cloudAccounts.find((item) => item.active)
+                const isCloudActive = current.location === 'cloud'
+                const shownName = workspaceProfile.name || workspaceProfile.fallbackName || localAccount
+                const shownAvatar = workspaceProfile.hydrated ? workspaceProfile.avatar : (workspaceProfile.avatar || localAvatar)
+                const cloudShownAvatar = isCloudActive
+                  ? (workspaceProfile.hydrated ? workspaceProfile.avatar : (workspaceProfile.avatar || activeCloud?.avatar || ''))
+                  : (activeCloud?.avatar || '')
+                const cloudShownName = isCloudActive
+                  ? (workspaceProfile.name || workspaceProfile.fallbackName || activeCloud?.name || activeCloud?.email || '暂时无账号')
+                  : (activeCloud?.name || activeCloud?.email || '暂时无账号')
+                return (
+                  <div className="shell-workspace-menu-account" data-testid="shell-workspace-cloud-account">
+                    {hostOnline ? (
+                      <span className="shell-workspace-account-avatar" aria-hidden>
+                        {shownAvatar ? (
+                          <img src={shownAvatar} alt="" />
+                        ) : (
+                          <AiAvatar seed={workspaceProfile.accountId || localAccountId || shownName || 'biu-ai'} />
+                        )}
+                      </span>
+                    ) : activeCloud ? (
+                      <span className="shell-workspace-account-avatar" aria-hidden>
+                        {cloudShownAvatar ? (
+                          <img src={cloudShownAvatar} alt="" />
+                        ) : (
+                          <AiAvatar seed={(isCloudActive && workspaceProfile.accountId) || activeCloud.id || cloudShownName || activeCloud.email || 'biu-ai'} />
+                        )}
+                      </span>
+                    ) : (
+                      <CloudIcon aria-hidden />
+                    )}
+                    <span className="shell-workspace-menu-copy">
+                      <strong className={!hostOnline && !activeCloud ? 'is-empty' : ''}>
+                        {hostOnline ? (shownName || '云端账号') : cloudShownName}
+                      </strong>
+                    </span>
+                    <span className="shell-workspace-menu-account-actions">
+                      <button
+                        type="button"
+                        aria-label="退出"
+                        data-testid="shell-workspace-cloud-logout"
+                        onClick={() => {
+                          if (hostOnline) {
+                            setOpen(false)
+                            writeAccountToken('')
+                            return
+                          }
+                          const token = readAccountToken()
+                          const wasCloud = current.location === 'cloud'
+                          void accountFetch(token, '/api/account/cloud', { method: 'DELETE' })
+                            .then(async () => {
+                              if (wasCloud) {
+                                clearWorkspaceId()
+                                await syncWorkspaceEndpoint('', { force: true })
+                                resetWorkspaceClientCaches()
+                                setOpen(false)
+                              }
+                              emitAppEvent('biu:account-token', undefined)
+                              if (wasCloud) {
+                                emitAppEvent('biu:workspace-switch', { workspaceId: '' })
+                                navigateInApp('/')
+                              }
+                            })
+                            .catch((error) => {
+                              console.warn('[shell] cloud logout failed', error)
+                            })
+                        }}
+                      >
+                        <ArrowRightStartOnRectangleIcon aria-hidden />
+                      </button>
+                      {hostOnline ? null : (
+                        <DropdownMenu.Sub open={cloudMenuOpen} onOpenChange={setCloudMenuOpen}>
+                          <DropdownMenu.SubTrigger asChild>
+                            <button
+                              type="button"
+                              aria-label="更多在线账号"
+                              aria-expanded={cloudMenuOpen}
+                              data-testid="shell-workspace-cloud-expand"
+                              onPointerDown={(event) => {
+                                if (event.button === 0 && !event.ctrlKey) {
+                                  cloudPointerToggleRef.current = true
+                                }
+                              }}
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                if (cloudPointerToggleRef.current) {
+                                  cloudPointerToggleRef.current = false
+                                  return
+                                }
+                                setCloudMenuOpen((value) => !value)
+                              }}
+                            >
+                              <ChevronRightIcon aria-hidden />
+                            </button>
+                          </DropdownMenu.SubTrigger>
+                          <DropdownMenu.Portal container={overlayPortalRoot() ?? undefined}>
+                            <DropdownMenu.SubContent
+                              sideOffset={8}
+                              collisionPadding={8}
+                              className="shell-workspace-menu shell-workspace-cloud-accounts"
+                              aria-label="在线账号"
+                              data-testid="shell-workspace-cloud-accounts"
+                              style={{ minWidth: 220, zIndex: overlayZ(120) }}
+                            >
+                              {cloudAccounts.length ? cloudAccounts.map((item) => (
+                                <DropdownMenu.Item
+                                  key={`${item.origin ?? ''} ${item.id}`}
+                                  className={`shell-workspace-menu-item${item.active ? ' is-active' : ''}`}
+                                  onSelect={() => {
+                                    const token = readAccountToken()
+                                    void accountFetch(token, '/api/account/cloud/active', {
+                                      method: 'POST',
+                                      body: JSON.stringify({ remoteAccountId: item.id, origin: item.origin }),
+                                    })
+                                      .then(async () => {
+                                        clearWorkspaceId()
+                                        await syncWorkspaceEndpoint('', { force: true })
+                                        resetWorkspaceClientCaches()
+                                        setCloudMenuOpen(false)
+                                        setOpen(false)
+                                        emitAppEvent('biu:account-token', undefined)
+                                        emitAppEvent('biu:workspace-switch', { workspaceId: '' })
+                                        navigateInApp('/')
+                                      })
+                                      .catch((error) => {
+                                        console.warn('[shell] cloud account switch failed', item.id, error)
+                                      })
+                                  }}
+                                >
+                                  <span className="shell-workspace-account-avatar" aria-hidden>
+                                    {item.avatar ? (
+                                      <img src={item.avatar} alt="" />
+                                    ) : (
+                                      <AiAvatar seed={item.id || item.name || item.email || 'biu-ai'} />
+                                    )}
+                                  </span>
+                                  <span className="shell-workspace-menu-copy">
+                                    <strong>{item.name || item.email || '在线账号'}</strong>
+                                  </span>
+                                </DropdownMenu.Item>
+                              )) : <p className="shell-workspace-cloud-empty">暂无在线账号</p>}
+                            </DropdownMenu.SubContent>
+                          </DropdownMenu.Portal>
+                        </DropdownMenu.Sub>
+                      )}
+                    </span>
+                  </div>
+                )
+              })()}
+            </div>
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Root>
       {creating && !hostOnline && typeof document !== 'undefined' ? (
         <Suspense fallback={null}>
           <ShellDesktopCreateWorkspaceDialog

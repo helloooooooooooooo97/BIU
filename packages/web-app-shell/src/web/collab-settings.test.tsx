@@ -20,6 +20,9 @@ import {
 } from './shell-chrome.tsx'
 
 beforeAll(async () => {
+  if (typeof HTMLElement !== 'undefined' && typeof HTMLElement.prototype.scrollIntoView !== 'function') {
+    HTMLElement.prototype.scrollIntoView = () => {}
+  }
   await Promise.all([
     import('./marketing-site/index.tsx'),
     import('./shell-desktop-cloud-panel.tsx'),

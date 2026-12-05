@@ -2,6 +2,7 @@ import './shell-search.css'
 import { callApi, callApiResult } from '@biu/biu-ui/typed-api'
 import { CHANNEL_CONTRACTS, FSDB_CONTRACTS } from '@biu/types/api-contracts'
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
+import { BoundedMap } from '@biu/biu-ui/cache'
 import { startTransition, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -538,7 +539,7 @@ export function useGlobalSearch({
   const [busy, setBusy] = useState(false)
   const [reloadSeq, setReloadSeq] = useState(0)
   const lastClearedReloadSeqRef = useRef(0)
-  const cacheRef = useRef(new Map<string, SearchHit[]>())
+  const cacheRef = useRef(new BoundedMap<string, SearchHit[]>(MAX_SEARCH_CACHE_ENTRIES))
   const hasLocalSessions = sessions.length > 0
   const [sessionActions, setSessionActions] = useState<SearchAction[] | undefined>(undefined)
 
@@ -617,14 +618,7 @@ export function useGlobalSearch({
         groups.forEach((rows, index) => {
           const kind = missing[index]?.id
           if (!kind) return
-          const key = keyOf(kind)
-          cacheRef.current.delete(key)
-          cacheRef.current.set(key, rows)
-          while (cacheRef.current.size > MAX_SEARCH_CACHE_ENTRIES) {
-            const oldest = cacheRef.current.keys().next().value
-            if (oldest === undefined) break
-            cacheRef.current.delete(oldest)
-          }
+          cacheRef.current.set(keyOf(kind), rows)
         })
         setHits(allRemote.flatMap((item) => cacheRef.current.get(keyOf(item.id)) ?? []))
         setBusy(false)

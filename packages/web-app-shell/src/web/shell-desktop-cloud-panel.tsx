@@ -1,7 +1,7 @@
 import './shell-workspace-create.css'
 import { useState } from 'react'
-import { createPortal } from 'react-dom'
 import { emitAppEvent } from '@biu/biu-ui/app-events'
+import { HeadlessDialog } from '@biu/biu-ui/headless-dialog'
 import { CloudIcon, ComputerDesktopIcon, XMarkIcon } from '@heroicons/react/16/solid'
 import { accountFetch } from './shell-account-api.ts'
 
@@ -407,57 +407,58 @@ export function ShellDesktopCreateWorkspaceDialog({
   onClose,
   onCreate,
 }: ShellDesktopCreateWorkspaceDialogProps) {
-  if (typeof document === 'undefined') return null
-  return createPortal(
-    <div
-      className="shell-workspace-create-overlay"
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !creatingLocation) onClose()
+  return (
+    <HeadlessDialog
+      open
+      onOpenChange={(next) => {
+        if (!next && !creatingLocation) onClose()
       }}
+      closeOnEscape={!creatingLocation}
+      closeOnOutside={!creatingLocation}
+      overlayClassName="shell-workspace-create-overlay"
+      contentClassName="shell-workspace-create-dialog"
+      zIndex={1000}
+      aria-label="创建新空间"
     >
-      <section className="shell-workspace-create-dialog" role="dialog" aria-modal="true" aria-label="创建新空间">
-        <header>
-          <div>
-            <h2>创建新空间</h2>
-            <p>选择数据保存的位置，创建后也可以继续添加其他空间。</p>
-          </div>
-          <button
-            type="button"
-            aria-label="关闭"
-            disabled={Boolean(creatingLocation)}
-            onClick={onClose}
-          >
-            <XMarkIcon className="size-4" />
-          </button>
-        </header>
-        <div className="shell-workspace-create-cards">
-          <button
-            type="button"
-            className="shell-workspace-create-card"
-            disabled={Boolean(creatingLocation)}
-            onClick={() => onCreate('device')}
-          >
-            <span className="shell-workspace-create-card-icon"><ComputerDesktopIcon aria-hidden /></span>
-            <strong>本机空间</strong>
-            <small>数据只保存在当前设备，不上传云端。可通过局域网链接临时分享。</small>
-            <em>{creatingLocation === 'device' ? '正在创建…' : '创建本机空间'}</em>
-          </button>
-          <button
-            type="button"
-            className="shell-workspace-create-card"
-            disabled={Boolean(creatingLocation)}
-            onClick={() => onCreate('cloud')}
-          >
-            <span className="shell-workspace-create-card-icon"><CloudIcon aria-hidden /></span>
-            <strong>云端空间</strong>
-            <small>数据保存在云端，可使用成员、权限和在线协作功能。</small>
-            <em>{creatingLocation === 'cloud' ? '正在创建…' : '创建云端空间'}</em>
-          </button>
+      <header>
+        <div>
+          <h2>创建新空间</h2>
+          <p>选择数据保存的位置，创建后也可以继续添加其他空间。</p>
         </div>
-        {createError ? <p className="shell-workspace-create-error" role="alert">{createError}</p> : null}
-      </section>
-    </div>,
-    document.body,
+        <button
+          type="button"
+          aria-label="关闭"
+          disabled={Boolean(creatingLocation)}
+          onClick={onClose}
+        >
+          <XMarkIcon className="size-4" />
+        </button>
+      </header>
+      <div className="shell-workspace-create-cards">
+        <button
+          type="button"
+          className="shell-workspace-create-card"
+          disabled={Boolean(creatingLocation)}
+          onClick={() => onCreate('device')}
+        >
+          <span className="shell-workspace-create-card-icon"><ComputerDesktopIcon aria-hidden /></span>
+          <strong>本机空间</strong>
+          <small>数据只保存在当前设备，不上传云端。可通过局域网链接临时分享。</small>
+          <em>{creatingLocation === 'device' ? '正在创建…' : '创建本机空间'}</em>
+        </button>
+        <button
+          type="button"
+          className="shell-workspace-create-card"
+          disabled={Boolean(creatingLocation)}
+          onClick={() => onCreate('cloud')}
+        >
+          <span className="shell-workspace-create-card-icon"><CloudIcon aria-hidden /></span>
+          <strong>云端空间</strong>
+          <small>数据保存在云端，可使用成员、权限和在线协作功能。</small>
+          <em>{creatingLocation === 'cloud' ? '正在创建…' : '创建云端空间'}</em>
+        </button>
+      </div>
+      {createError ? <p className="shell-workspace-create-error" role="alert">{createError}</p> : null}
+    </HeadlessDialog>
   )
 }

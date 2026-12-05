@@ -1,3 +1,5 @@
+import { matchesHotkey } from '@biu/biu-ui/hotkeys'
+
 /** 独立数据页 (/database) 已下线：解析旧链接，用于重定向回会话页并在右侧检查器打开对应数据。 */
 export function parseLegacyDatabaseReveal(pathname: string): {
   collection: string
@@ -25,15 +27,33 @@ export function parseLegacyDatabaseReveal(pathname: string): {
   return { collection, recordId: decodeURIComponent(parts[1]!), unique: true }
 }
 
-export function isAgentSwitchHotkey(event: {
+type AgentSwitchHotkeyInput = {
   key: string
   metaKey: boolean
   ctrlKey: boolean
   altKey: boolean
   shiftKey: boolean
   isComposing?: boolean
-}) {
-  if (event.isComposing) return false
-  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return false
-  return event.key === 'l' || event.key === 'L'
+  repeat?: boolean
+  code?: string
+  getModifierState?: (key: string) => boolean
+}
+
+export function isAgentSwitchHotkey(event: AgentSwitchHotkeyInput) {
+  const ev: KeyboardEvent =
+    typeof event.getModifierState === 'function'
+      ? (event as unknown as KeyboardEvent)
+      : ({
+          ...event,
+          code: event.code ?? '',
+          repeat: Boolean(event.repeat),
+          getModifierState: (mod: string) => {
+            if (mod === 'Meta') return Boolean(event.metaKey)
+            if (mod === 'Control') return Boolean(event.ctrlKey)
+            if (mod === 'Alt') return Boolean(event.altKey)
+            if (mod === 'Shift') return Boolean(event.shiftKey)
+            return false
+          },
+        } as unknown as KeyboardEvent)
+  return matchesHotkey(ev, 'Mod+l', { ignoreRepeat: false })
 }

@@ -129,9 +129,11 @@ html.dark .shell-workspace-menu {
 }
 
 .shell-workspace-menu-item:hover,
+.shell-workspace-menu-item[data-highlighted],
 .shell-workspace-menu-item.is-active {
   background: var(--biu-color-bg-hover);
   color: var(--biu-color-text);
+  outline: none;
 }
 
 .shell-workspace-menu-copy {
@@ -214,11 +216,14 @@ html.dark .shell-workspace-menu-action svg {
   color: var(--biu-color-text);
 }
 
-.shell-workspace-menu-action:hover {
+.shell-workspace-menu-action:hover,
+.shell-workspace-menu-action[data-highlighted] {
   color: var(--biu-color-text);
+  outline: none;
 }
 
-.shell-workspace-menu-action:hover::before {
+.shell-workspace-menu-action:hover::before,
+.shell-workspace-menu-action[data-highlighted]::before {
   background: var(--biu-color-bg-hover);
 }
 

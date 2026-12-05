@@ -1,6 +1,6 @@
-import { afterEach, expect, test } from 'vitest'
-import { cleanup, render } from '@testing-library/react'
-import { ReUI, installReUIStyles } from './index.tsx'
+import { afterEach, expect, test, vi } from 'vitest'
+import { cleanup, fireEvent, render } from '@testing-library/react'
+import { ConfirmDialog, ReUI, installReUIStyles } from './index.tsx'
 
 afterEach(() => {
   cleanup()
@@ -22,4 +22,23 @@ test('ReUI injects style element on mount and installReUIStyles is idempotent', 
   expect(document.querySelector('style[data-reui]')).toBeNull()
   installReUIStyles()
   expect(document.querySelector('style[data-reui]')).not.toBeNull()
+})
+
+test('ConfirmDialog portals alertdialog with Escape and backdrop dismissal', () => {
+  const onConfirm = vi.fn()
+  const onCancel = vi.fn()
+  const view = render(
+    <ConfirmDialog title="删除确认" message="确定删除吗？" onConfirm={onConfirm} onCancel={onCancel} />,
+  )
+  const dialog = document.body.querySelector('[role="alertdialog"]')
+  expect(dialog).not.toBeNull()
+  expect(dialog?.getAttribute('aria-modal')).toBe('true')
+  expect(dialog?.getAttribute('aria-labelledby')).toBeTruthy()
+  expect(view.container.querySelector('[role="alertdialog"]')).toBeNull()
+
+  fireEvent.keyDown(window, { key: 'Escape' })
+  expect(onCancel).toHaveBeenCalledTimes(1)
+
+  fireEvent.click(document.body.querySelector('.rui-dialog-actions button:last-child')!)
+  expect(onConfirm).toHaveBeenCalledTimes(1)
 })

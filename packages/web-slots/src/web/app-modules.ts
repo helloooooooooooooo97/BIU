@@ -1,3 +1,4 @@
+import { createExternalStore } from '@biu/biu-ui/external-store'
 import { useSyncExternalStore, type ComponentType } from 'react'
 import { Service, type Context } from 'cordis'
 
@@ -32,54 +33,44 @@ export function matchRegisteredModule(pathname: string, plugins: AppModule[]) {
   })
 }
 
+type AppModulesSnapshot = {
+  plugins: AppModule[]
+  list: AppModule[]
+  navReady: boolean
+}
+
 export class AppModulesService extends Service {
   private extras = new Map<string, AppModule>()
-  private listeners = new Set<() => void>()
-  private seq = 0
-  private navReady = false
-  private cachedPluginsSeq = -1
-  private cachedPlugins: AppModule[] = []
-  private cachedListSeq = -1
-  private cachedList: AppModule[] = []
+  private store = createExternalStore<AppModulesSnapshot>({
+    plugins: [],
+    list: [AGENT],
+    navReady: false,
+  })
 
   constructor(ctx: Context) {
     super(ctx, 'appModules')
   }
 
-  subscribe = (fn: () => void) => {
-    this.listeners.add(fn)
-    return () => this.listeners.delete(fn)
-  }
+  subscribe = (fn: () => void) => this.store.subscribe(fn)
 
-  version = () => this.seq
+  version = () => this.store.getVersion()
 
   plugins(): AppModule[] {
-    if (this.cachedPluginsSeq !== this.seq) {
-      this.cachedPlugins = [...this.extras.values()].sort(
-        (a, b) => (a.order ?? 50) - (b.order ?? 50) || a.id.localeCompare(b.id),
-      )
-      this.cachedPluginsSeq = this.seq
-    }
-    return this.cachedPlugins
+    return this.store.getSnapshot().plugins
   }
 
   list(): AppModule[] {
-    if (this.cachedListSeq !== this.seq) {
-      this.cachedList = [AGENT, ...this.plugins()]
-      this.cachedListSeq = this.seq
-    }
-    return this.cachedList
+    return this.store.getSnapshot().list
   }
 
   isNavReady() {
-    return this.navReady
+    return this.store.getSnapshot().navReady
   }
 
   /** 左侧栏等齐：File System 表入口和其它模块一起亮。 */
   markNavReady() {
-    if (this.navReady) return
-    this.navReady = true
-    this.bump()
+    if (this.store.getSnapshot().navReady) return
+    this.store.set((prev) => (prev.navReady ? prev : { ...prev, navReady: true }))
   }
 
   register(mod: AppModule) {
@@ -88,17 +79,20 @@ export class AppModulesService extends Service {
     if (path === '/' || path === '/s' || path === '/agents') throw new Error(`reserved module path: ${mod.path}`)
     return this.ctx.effect(() => {
       this.extras.set(mod.id, { ...mod, path })
-      this.bump()
+      this.commitModules()
       return () => {
         this.extras.delete(mod.id)
-        this.bump()
+        this.commitModules()
       }
     }, `appModules.register ${mod.id}`)
   }
 
-  private bump() {
-    this.seq += 1
-    for (const fn of this.listeners) fn()
+  private commitModules() {
+    const plugins = [...this.extras.values()].sort(
+      (a, b) => (a.order ?? 50) - (b.order ?? 50) || a.id.localeCompare(b.id),
+    )
+    const list = [AGENT, ...plugins]
+    this.store.set((prev) => ({ ...prev, plugins, list }))
   }
 }
 

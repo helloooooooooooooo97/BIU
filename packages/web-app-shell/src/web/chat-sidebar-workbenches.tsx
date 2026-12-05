@@ -1,5 +1,6 @@
-import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { createPortal } from 'react-dom'
+import { memo, useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
+import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import {
   ChevronRightIcon,
   DocumentTextIcon,
@@ -60,133 +61,134 @@ const ChatSidebarTabContextMenu = memo(function ChatSidebarTabContextMenu({
   ctx: SidebarTabContextState
   onClose: () => void
 }) {
-  const menuRef = useRef<HTMLDivElement>(null)
-
   useEffect(() => {
-    const onPointerDown = (event: PointerEvent) => {
-      if (menuRef.current?.contains(event.target as Node | null)) return
-      onClose()
+    if (typeof window === 'undefined') return
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && event.target === event.currentTarget) {
+        onClose()
+      }
     }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    window.addEventListener('pointerdown', onPointerDown, true)
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown, true)
-      window.removeEventListener('keydown', onKeyDown)
-    }
+    window.addEventListener('keydown', onWindowKeyDown, true)
+    return () => window.removeEventListener('keydown', onWindowKeyDown, true)
   }, [onClose])
 
   if (typeof document === 'undefined') return null
 
-  return createPortal(
-    <div
-      ref={menuRef}
-      role="menu"
-      aria-label="标签页操作"
-      className="inspector-tab-context-menu"
-      data-testid="sidebar-workbench-tab-context-menu"
-      style={{
-        left: Math.max(8, typeof window !== 'undefined' ? Math.min(ctx.x, window.innerWidth - 208) : ctx.x),
-        top: Math.max(8, typeof window !== 'undefined' ? Math.min(ctx.y, window.innerHeight - 280) : ctx.y),
+  return (
+    <DropdownMenu.Root
+      key={`${ctx.wbId}:${ctx.paneId}:${ctx.x}:${ctx.y}`}
+      open
+      onOpenChange={(next) => {
+        if (!next) onClose()
       }}
-      onContextMenu={(event) => event.preventDefault()}
+      modal={false}
     >
-      <button
-        type="button"
-        role="menuitem"
-        className="inspector-tab-context-item"
-        onClick={() => {
-          toggleCustomWorkbenchTabPin(ctx.wbId, ctx.paneId)
-          onClose()
-        }}
-      >
-        {ctx.isPinned ? <UnpinTabIcon className="size-3.5" /> : <PinTabIcon className="size-3.5" />}
-        <span>{ctx.isPinned ? '取消固定标签页' : '固定标签页'}</span>
-      </button>
-      <button
-        type="button"
-        role="menuitem"
-        className="inspector-tab-context-item"
-        onClick={() => {
-          duplicateCustomWorkbenchTab(ctx.wbId, ctx.paneId)
-          onClose()
-        }}
-      >
-        <DuplicateTabIcon className="size-3.5" />
-        <span>复制标签页</span>
-      </button>
-      <div className="inspector-tab-context-sep" />
-      <button
-        type="button"
-        role="menuitem"
-        className="inspector-tab-context-item"
-        onClick={() => {
-          splitCustomWorkbenchTab(ctx.wbId, ctx.paneId, 'row')
-          onClose()
-        }}
-      >
-        <SplitRightIcon className="size-3.5" />
-        <span>向右拆分</span>
-      </button>
-      <button
-        type="button"
-        role="menuitem"
-        className="inspector-tab-context-item"
-        onClick={() => {
-          splitCustomWorkbenchTab(ctx.wbId, ctx.paneId, 'column')
-          onClose()
-        }}
-      >
-        <SplitDownIcon className="size-3.5" />
-        <span>向下拆分</span>
-      </button>
-      {ctx.canClose || ctx.canCloseOthers || ctx.canCloseAfter ? (
-        <div className="inspector-tab-context-sep" />
-      ) : null}
-      {ctx.canClose ? (
-        <button
-          type="button"
-          role="menuitem"
-          className="inspector-tab-context-item"
-          onClick={() => {
-            closeCustomWorkbenchTab(ctx.wbId, ctx.paneId)
-            onClose()
+      <DropdownMenu.Trigger asChild>
+        <span
+          aria-hidden
+          style={{
+            position: 'fixed',
+            left: ctx.x,
+            top: ctx.y,
+            width: 0,
+            height: 0,
+            pointerEvents: 'none',
           }}
+        />
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal container={overlayPortalRoot() ?? undefined}>
+        <DropdownMenu.Content
+          align="start"
+          side="bottom"
+          collisionPadding={8}
+          aria-label="标签页操作"
+          className="inspector-tab-context-menu"
+          data-testid="sidebar-workbench-tab-context-menu"
+          style={{ zIndex: overlayZ(340) }}
+          onContextMenu={(event) => event.preventDefault()}
+          onCloseAutoFocus={(event) => event.preventDefault()}
         >
-          <XMarkIcon className="size-3.5" />
-          <span>关闭标签页</span>
-        </button>
-      ) : null}
-      {ctx.canCloseOthers ? (
-        <button
-          type="button"
-          role="menuitem"
-          className="inspector-tab-context-item"
-          onClick={() => {
-            closeOtherCustomWorkbenchTabs(ctx.wbId, ctx.paneId)
-            onClose()
-          }}
-        >
-          <span>关闭其他标签页</span>
-        </button>
-      ) : null}
-      {ctx.canCloseAfter ? (
-        <button
-          type="button"
-          role="menuitem"
-          className="inspector-tab-context-item"
-          onClick={() => {
-            closeCustomWorkbenchTabsAfter(ctx.wbId, ctx.paneId)
-            onClose()
-          }}
-        >
-          <span>关闭下方标签页</span>
-        </button>
-      ) : null}
-    </div>,
-    document.body,
+          <DropdownMenu.Item
+            className="inspector-tab-context-item"
+            onSelect={() => {
+              toggleCustomWorkbenchTabPin(ctx.wbId, ctx.paneId)
+              onClose()
+            }}
+          >
+            {ctx.isPinned ? <UnpinTabIcon className="size-3.5" /> : <PinTabIcon className="size-3.5" />}
+            <span>{ctx.isPinned ? '取消固定标签页' : '固定标签页'}</span>
+          </DropdownMenu.Item>
+          <DropdownMenu.Item
+            className="inspector-tab-context-item"
+            onSelect={() => {
+              duplicateCustomWorkbenchTab(ctx.wbId, ctx.paneId)
+              onClose()
+            }}
+          >
+            <DuplicateTabIcon className="size-3.5" />
+            <span>复制标签页</span>
+          </DropdownMenu.Item>
+          <DropdownMenu.Separator className="inspector-tab-context-sep" />
+          <DropdownMenu.Item
+            className="inspector-tab-context-item"
+            onSelect={() => {
+              splitCustomWorkbenchTab(ctx.wbId, ctx.paneId, 'row')
+              onClose()
+            }}
+          >
+            <SplitRightIcon className="size-3.5" />
+            <span>向右拆分</span>
+          </DropdownMenu.Item>
+          <DropdownMenu.Item
+            className="inspector-tab-context-item"
+            onSelect={() => {
+              splitCustomWorkbenchTab(ctx.wbId, ctx.paneId, 'column')
+              onClose()
+            }}
+          >
+            <SplitDownIcon className="size-3.5" />
+            <span>向下拆分</span>
+          </DropdownMenu.Item>
+          {ctx.canClose || ctx.canCloseOthers || ctx.canCloseAfter ? (
+            <DropdownMenu.Separator className="inspector-tab-context-sep" />
+          ) : null}
+          {ctx.canClose ? (
+            <DropdownMenu.Item
+              className="inspector-tab-context-item"
+              onSelect={() => {
+                closeCustomWorkbenchTab(ctx.wbId, ctx.paneId)
+                onClose()
+              }}
+            >
+              <XMarkIcon className="size-3.5" />
+              <span>关闭标签页</span>
+            </DropdownMenu.Item>
+          ) : null}
+          {ctx.canCloseOthers ? (
+            <DropdownMenu.Item
+              className="inspector-tab-context-item"
+              onSelect={() => {
+                closeOtherCustomWorkbenchTabs(ctx.wbId, ctx.paneId)
+                onClose()
+              }}
+            >
+              <span>关闭其他标签页</span>
+            </DropdownMenu.Item>
+          ) : null}
+          {ctx.canCloseAfter ? (
+            <DropdownMenu.Item
+              className="inspector-tab-context-item"
+              onSelect={() => {
+                closeCustomWorkbenchTabsAfter(ctx.wbId, ctx.paneId)
+                onClose()
+              }}
+            >
+              <span>关闭下方标签页</span>
+            </DropdownMenu.Item>
+          ) : null}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
   )
 })
 

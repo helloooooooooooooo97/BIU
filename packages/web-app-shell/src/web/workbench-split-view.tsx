@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
+import { overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
 import {
   ArrowsPointingInIcon,
   BookmarkIcon,
@@ -13,11 +15,8 @@ import {
   clampSplitRatio,
   DEFAULT_SPLIT_RATIO,
   type PaneDropZone,
-  type SplitBranchNode,
   type SplitDirection,
   type SplitDividerLayout,
-  type SplitLeafNode,
-  type SplitNode,
 } from './workbench-split-tree.ts'
 
 export function SplitRightIcon({ className = 'size-4' }: { className?: string }) {
@@ -52,158 +51,119 @@ export function WorkbenchPaneMoreMenu({
   onCollapseAll?: () => void
 }) {
   const [open, setOpen] = useState(false)
-  const [anchor, setAnchor] = useState<{ right: number; top: number } | null>(null)
-  const btnRef = useRef<HTMLButtonElement>(null)
-  const menuRef = useRef<HTMLDivElement>(null)
+  const pointerToggleRef = useRef(false)
 
+  // Bridge window-dispatched Escape events (Radix DismissableLayer listens on ownerDocument).
   useEffect(() => {
-    if (!open) return
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null
-      if (btnRef.current?.contains(target) || menuRef.current?.contains(target)) return
-      setOpen(false)
+    if (!open || typeof window === 'undefined') return
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && event.target === event.currentTarget) {
+        setOpen(false)
+      }
     }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false)
-    }
-    const onResize = () => setOpen(false)
-    window.addEventListener('pointerdown', onPointerDown, true)
-    window.addEventListener('keydown', onKeyDown)
-    window.addEventListener('resize', onResize)
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown, true)
-      window.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('resize', onResize)
-    }
+    window.addEventListener('keydown', onWindowKeyDown, true)
+    return () => window.removeEventListener('keydown', onWindowKeyDown, true)
   }, [open])
-
-  const toggle = (event: React.MouseEvent<HTMLButtonElement>) => {
-    event.stopPropagation()
-    if (open) {
-      setOpen(false)
-      return
-    }
-    const el = btnRef.current ?? event.currentTarget
-    if (el) {
-      const rect = el.getBoundingClientRect()
-      const vw = typeof window !== 'undefined' ? window.innerWidth : 1024
-      const vh = typeof window !== 'undefined' ? window.innerHeight : 800
-      setAnchor({
-        right: Math.max(8, vw - rect.right),
-        top: Math.max(8, Math.min(rect.bottom + 6, vh - 230)),
-      })
-    }
-    setOpen(true)
-  }
 
   return (
     <div className="inspector-pane-more-wrap">
-      <button
-        ref={btnRef}
-        type="button"
-        className={`chat-view-header-expand inspector-split-btn${open ? ' is-active' : ''}`}
-        title="更多操作"
-        aria-label="更多操作"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        data-testid={isSplit ? `inspector-pane-more-${leafId}` : 'inspector-pane-more'}
-        onClick={toggle}
-      >
-        <EllipsisHorizontalIcon aria-hidden className={compact ? 'size-3.5' : 'size-4'} />
-      </button>
-      {open ? (
-        <div
-          ref={menuRef}
-          role="menu"
-          aria-label="分栏与更多操作"
-          className="inspector-tab-context-menu inspector-pane-more-menu"
-          data-testid={isSplit ? `inspector-pane-more-menu-${leafId}` : 'inspector-pane-more-menu'}
-          style={anchor ? { right: anchor.right, top: anchor.top } : { right: 8, top: 44 }}
-          onClick={(event) => event.stopPropagation()}
-        >
-          {onExpandChat ? (
-            <>
-              <button
-                type="button"
-                role="menuitem"
-                className="inspector-tab-context-item"
-                data-testid="chat-pane-expand"
-                onClick={() => {
-                  setOpen(false)
-                  onExpandChat()
-                }}
-              >
-                <ChatBubbleLeftRightIcon aria-hidden className="size-3.5" />
-                <span>打开会话区</span>
-              </button>
-              <div className="inspector-tab-context-sep" />
-            </>
-          ) : null}
+      <DropdownMenu.Root open={open} onOpenChange={setOpen} modal={false}>
+        <DropdownMenu.Trigger asChild>
           <button
             type="button"
-            role="menuitem"
-            className="inspector-tab-context-item"
-            data-testid={isSplit ? `inspector-pane-split-right-${leafId}` : 'inspector-split-right'}
-            onClick={() => {
-              setOpen(false)
-              onSplitRight()
+            className={`chat-view-header-expand inspector-split-btn${open ? ' is-active' : ''}`}
+            title="更多操作"
+            aria-label="更多操作"
+            data-testid={isSplit ? `inspector-pane-more-${leafId}` : 'inspector-pane-more'}
+            onPointerDown={(event) => {
+              event.stopPropagation()
+              if (event.button === 0 && !event.ctrlKey) {
+                pointerToggleRef.current = true
+              }
+            }}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (pointerToggleRef.current) {
+                pointerToggleRef.current = false
+                return
+              }
+              setOpen((prev) => !prev)
             }}
           >
-            <SplitRightIcon className="size-3.5" />
-            <span>{isSplit ? '向右拆分此分栏' : '向右拆分'}</span>
-            <kbd className="inspector-tab-context-kbd">⌘\</kbd>
+            <EllipsisHorizontalIcon aria-hidden className={compact ? 'size-3.5' : 'size-4'} />
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="inspector-tab-context-item"
-            data-testid={isSplit ? `inspector-pane-split-down-${leafId}` : 'inspector-split-down'}
-            onClick={() => {
-              setOpen(false)
-              onSplitDown()
-            }}
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Portal container={overlayPortalRoot() ?? undefined}>
+          <DropdownMenu.Content
+            align="end"
+            sideOffset={6}
+            collisionPadding={8}
+            aria-label="分栏与更多操作"
+            className="inspector-tab-context-menu inspector-pane-more-menu"
+            data-testid={isSplit ? `inspector-pane-more-menu-${leafId}` : 'inspector-pane-more-menu'}
+            style={{ zIndex: overlayZ(340) }}
+            onClick={(event) => event.stopPropagation()}
+            onCloseAutoFocus={(event) => event.preventDefault()}
           >
-            <SplitDownIcon className="size-3.5" />
-            <span>{isSplit ? '向下拆分此分栏' : '向下拆分'}</span>
-            <kbd className="inspector-tab-context-kbd">⌘⇧\</kbd>
-          </button>
-          {isSplit && (onCloseLeaf || onCollapseAll) ? (
-            <>
-              <div className="inspector-tab-context-sep" />
-              {onCloseLeaf ? (
-                <button
-                  type="button"
-                  role="menuitem"
+            {onExpandChat ? (
+              <>
+                <DropdownMenu.Item
                   className="inspector-tab-context-item"
-                  data-testid={`inspector-pane-close-${leafId}`}
-                  onClick={() => {
-                    setOpen(false)
-                    onCloseLeaf()
-                  }}
+                  data-testid="chat-pane-expand"
+                  onSelect={() => onExpandChat()}
                 >
-                  <XMarkIcon className="size-3.5" />
-                  <span>关闭此分栏</span>
-                </button>
-              ) : null}
-              {onCollapseAll ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="inspector-tab-context-item"
-                  data-testid={`inspector-pane-collapse-${leafId}`}
-                  onClick={() => {
-                    setOpen(false)
-                    onCollapseAll()
-                  }}
-                >
-                  <MergePanesIcon className="size-3.5" />
-                  <span>合并为单栏</span>
-                </button>
-              ) : null}
-            </>
-          ) : null}
-        </div>
-      ) : null}
+                  <ChatBubbleLeftRightIcon aria-hidden className="size-3.5" />
+                  <span>打开会话区</span>
+                </DropdownMenu.Item>
+                <DropdownMenu.Separator className="inspector-tab-context-sep" />
+              </>
+            ) : null}
+            <DropdownMenu.Item
+              className="inspector-tab-context-item"
+              data-testid={isSplit ? `inspector-pane-split-right-${leafId}` : 'inspector-split-right'}
+              onSelect={() => onSplitRight()}
+            >
+              <SplitRightIcon className="size-3.5" />
+              <span>{isSplit ? '向右拆分此分栏' : '向右拆分'}</span>
+              <kbd className="inspector-tab-context-kbd">⌘\</kbd>
+            </DropdownMenu.Item>
+            <DropdownMenu.Item
+              className="inspector-tab-context-item"
+              data-testid={isSplit ? `inspector-pane-split-down-${leafId}` : 'inspector-split-down'}
+              onSelect={() => onSplitDown()}
+            >
+              <SplitDownIcon className="size-3.5" />
+              <span>{isSplit ? '向下拆分此分栏' : '向下拆分'}</span>
+              <kbd className="inspector-tab-context-kbd">⌘⇧\</kbd>
+            </DropdownMenu.Item>
+            {isSplit && (onCloseLeaf || onCollapseAll) ? (
+              <>
+                <DropdownMenu.Separator className="inspector-tab-context-sep" />
+                {onCloseLeaf ? (
+                  <DropdownMenu.Item
+                    className="inspector-tab-context-item"
+                    data-testid={`inspector-pane-close-${leafId}`}
+                    onSelect={() => onCloseLeaf()}
+                  >
+                    <XMarkIcon className="size-3.5" />
+                    <span>关闭此分栏</span>
+                  </DropdownMenu.Item>
+                ) : null}
+                {onCollapseAll ? (
+                  <DropdownMenu.Item
+                    className="inspector-tab-context-item"
+                    data-testid={`inspector-pane-collapse-${leafId}`}
+                    onSelect={() => onCollapseAll()}
+                  >
+                    <MergePanesIcon className="size-3.5" />
+                    <span>合并为单栏</span>
+                  </DropdownMenu.Item>
+                ) : null}
+              </>
+            ) : null}
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Root>
     </div>
   )
 }
@@ -280,325 +240,196 @@ export function WorkbenchTabContextMenu({
   onCloseLeaf: (leafId: string) => void
   onCollapseAll: () => void
 }) {
-  const ref = useRef<HTMLDivElement>(null)
-
   useEffect(() => {
-    if (!menu) return
-    const onPointerDown = (event: PointerEvent) => {
-      if (ref.current?.contains(event.target as Node | null)) return
-      onClose()
+    if (!menu || typeof window === 'undefined') return
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && event.target === event.currentTarget) {
+        onClose()
+      }
     }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    window.addEventListener('pointerdown', onPointerDown, true)
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown, true)
-      window.removeEventListener('keydown', onKeyDown)
-    }
+    window.addEventListener('keydown', onWindowKeyDown, true)
+    return () => window.removeEventListener('keydown', onWindowKeyDown, true)
   }, [menu, onClose])
 
   if (!menu) return null
 
-  const left = typeof window !== 'undefined' ? Math.min(menu.x, window.innerWidth - 216) : menu.x
-  const top = typeof window !== 'undefined' ? Math.min(menu.y, window.innerHeight - 360) : menu.y
-
   return (
-    <div
-      ref={ref}
-      role="menu"
-      aria-label="标签页操作"
-      className="inspector-tab-context-menu"
-      data-testid="inspector-tab-context-menu"
-      style={{ left: Math.max(8, left), top: Math.max(8, top) }}
-      onContextMenu={(event) => event.preventDefault()}
+    <DropdownMenu.Root
+      key={`${menu.leafId}:${menu.tabId}:${menu.x}:${menu.y}`}
+      open
+      onOpenChange={(next) => {
+        if (!next) onClose()
+      }}
+      modal={false}
     >
-      <button
-        type="button"
-        role="menuitem"
-        className="inspector-tab-context-item"
-        data-testid="inspector-ctx-pin"
-        onClick={() => {
-          onTogglePin(menu.leafId, menu.tabId)
-          onClose()
-        }}
-      >
-        {menu.isPinned ? <UnpinTabIcon className="size-3.5" /> : <PinTabIcon className="size-3.5" />}
-        <span>{menu.isPinned ? '取消固定标签页' : '固定标签页'}</span>
-      </button>
-      {menu.canDuplicate ? (
-        <button
-          type="button"
-          role="menuitem"
-          className="inspector-tab-context-item"
-          data-testid="inspector-ctx-duplicate"
-          onClick={() => {
-            onDuplicateTab(menu.leafId, menu.tabId)
-            onClose()
+      <DropdownMenu.Trigger asChild>
+        <span
+          aria-hidden
+          style={{
+            position: 'fixed',
+            left: menu.x,
+            top: menu.y,
+            width: 0,
+            height: 0,
+            pointerEvents: 'none',
           }}
+        />
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal container={overlayPortalRoot() ?? undefined}>
+        <DropdownMenu.Content
+          align="start"
+          side="bottom"
+          collisionPadding={8}
+          aria-label="标签页操作"
+          className="inspector-tab-context-menu"
+          data-testid="inspector-tab-context-menu"
+          style={{ zIndex: overlayZ(340) }}
+          onContextMenu={(event) => event.preventDefault()}
+          onCloseAutoFocus={(event) => event.preventDefault()}
         >
-          <DuplicateTabIcon className="size-3.5" />
-          <span>复制标签页</span>
-        </button>
-      ) : null}
-      <div className="inspector-tab-context-sep" />
-      <button
-        type="button"
-        role="menuitem"
-        className="inspector-tab-context-item"
-        data-testid="inspector-ctx-split-right"
-        onClick={() => {
-          onSplitDuplicate(menu.leafId, menu.tabId, 'row')
-          onClose()
-        }}
-      >
-        <SplitRightIcon className="size-3.5" />
-        <span>向右拆分（复制对照）</span>
-      </button>
-      <button
-        type="button"
-        role="menuitem"
-        className="inspector-tab-context-item"
-        data-testid="inspector-ctx-split-down"
-        onClick={() => {
-          onSplitDuplicate(menu.leafId, menu.tabId, 'column')
-          onClose()
-        }}
-      >
-        <SplitDownIcon className="size-3.5" />
-        <span>向下拆分（复制对照）</span>
-      </button>
-      {menu.canMoveSplit ? (
-        <>
-          <div className="inspector-tab-context-sep" />
-          <button
-            type="button"
-            role="menuitem"
+          <DropdownMenu.Item
             className="inspector-tab-context-item"
-            data-testid="inspector-ctx-move-right"
-            onClick={() => {
-              onSplitMove(menu.leafId, menu.tabId, 'row')
+            data-testid="inspector-ctx-pin"
+            onSelect={() => {
+              onTogglePin(menu.leafId, menu.tabId)
+              onClose()
+            }}
+          >
+            {menu.isPinned ? <UnpinTabIcon className="size-3.5" /> : <PinTabIcon className="size-3.5" />}
+            <span>{menu.isPinned ? '取消固定标签页' : '固定标签页'}</span>
+          </DropdownMenu.Item>
+          {menu.canDuplicate ? (
+            <DropdownMenu.Item
+              className="inspector-tab-context-item"
+              data-testid="inspector-ctx-duplicate"
+              onSelect={() => {
+                onDuplicateTab(menu.leafId, menu.tabId)
+                onClose()
+              }}
+            >
+              <DuplicateTabIcon className="size-3.5" />
+              <span>复制标签页</span>
+            </DropdownMenu.Item>
+          ) : null}
+          <DropdownMenu.Separator className="inspector-tab-context-sep" />
+          <DropdownMenu.Item
+            className="inspector-tab-context-item"
+            data-testid="inspector-ctx-split-right"
+            onSelect={() => {
+              onSplitDuplicate(menu.leafId, menu.tabId, 'row')
               onClose()
             }}
           >
             <SplitRightIcon className="size-3.5" />
-            <span>向右移动分栏</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
+            <span>向右拆分（复制对照）</span>
+          </DropdownMenu.Item>
+          <DropdownMenu.Item
             className="inspector-tab-context-item"
-            data-testid="inspector-ctx-move-down"
-            onClick={() => {
-              onSplitMove(menu.leafId, menu.tabId, 'column')
+            data-testid="inspector-ctx-split-down"
+            onSelect={() => {
+              onSplitDuplicate(menu.leafId, menu.tabId, 'column')
               onClose()
             }}
           >
             <SplitDownIcon className="size-3.5" />
-            <span>向下移动分栏</span>
-          </button>
-        </>
-      ) : null}
-      {menu.canCloseTab || menu.canCloseOthers || menu.canCloseRight || menu.isSplit ? (
-        <div className="inspector-tab-context-sep" />
-      ) : null}
-      {menu.canCloseTab ? (
-        <button
-          type="button"
-          role="menuitem"
-          className="inspector-tab-context-item"
-          data-testid="inspector-ctx-close-tab"
-          onClick={() => {
-            onCloseTab(menu.tabId)
-            onClose()
-          }}
-        >
-          <XMarkIcon className="size-3.5" />
-          <span>关闭标签页</span>
-        </button>
-      ) : null}
-      {menu.canCloseOthers ? (
-        <button
-          type="button"
-          role="menuitem"
-          className="inspector-tab-context-item"
-          data-testid="inspector-ctx-close-others"
-          onClick={() => {
-            onCloseOtherTabs(menu.leafId, menu.tabId)
-            onClose()
-          }}
-        >
-          <span>关闭其他标签页</span>
-        </button>
-      ) : null}
-      {menu.canCloseRight ? (
-        <button
-          type="button"
-          role="menuitem"
-          className="inspector-tab-context-item"
-          data-testid="inspector-ctx-close-right"
-          onClick={() => {
-            onCloseTabsToRight(menu.leafId, menu.tabId)
-            onClose()
-          }}
-        >
-          <span>关闭右侧标签页</span>
-        </button>
-      ) : null}
-      {menu.isSplit ? (
-        <>
-          <button
-            type="button"
-            role="menuitem"
-            className="inspector-tab-context-item"
-            data-testid="inspector-ctx-close-pane"
-            onClick={() => {
-              onCloseLeaf(menu.leafId)
-              onClose()
-            }}
-          >
-            <XMarkIcon className="size-3.5" />
-            <span>关闭此分栏</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="inspector-tab-context-item"
-            data-testid="inspector-ctx-collapse-all"
-            onClick={() => {
-              onCollapseAll()
-              onClose()
-            }}
-          >
-            <MergePanesIcon className="size-3.5" />
-            <span>合并为单栏</span>
-          </button>
-        </>
-      ) : null}
-    </div>
-  )
-}
-
-export function WorkbenchSplitTreeRenderer({
-  node,
-  onRatioChange,
-  renderLeaf,
-}: {
-  node: SplitNode
-  onRatioChange: (branchId: string, ratio: number) => void
-  renderLeaf: (leaf: SplitLeafNode) => ReactNode
-}) {
-  if (node.kind === 'leaf') {
-    return <>{renderLeaf(node)}</>
-  }
-  return (
-    <SplitBranchContainer
-      branch={node}
-      onRatioChange={onRatioChange}
-      renderLeaf={renderLeaf}
-    />
-  )
-}
-
-function SplitBranchContainer({
-  branch,
-  onRatioChange,
-  renderLeaf,
-}: {
-  branch: SplitBranchNode
-  onRatioChange: (branchId: string, ratio: number) => void
-  renderLeaf: (leaf: SplitLeafNode) => ReactNode
-}) {
-  const containerRef = useRef<HTMLDivElement>(null)
-  const isRow = branch.direction === 'row'
-  const firstPct = `${(branch.ratio * 100).toFixed(3)}%`
-  const secondPct = `${((1 - branch.ratio) * 100).toFixed(3)}%`
-
-  const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
-    event.preventDefault()
-    event.stopPropagation()
-    const el = containerRef.current
-    if (!el) return
-    const rect = el.getBoundingClientRect()
-    const total = isRow ? rect.width : rect.height
-    if (total <= 0) return
-
-    document.body.style.cursor = isRow ? 'col-resize' : 'row-resize'
-    document.body.style.userSelect = 'none'
-
-    let raf = 0
-    let lastRatio = branch.ratio
-    let hasMoved = false
-    const apply = () => {
-      raf = 0
-      onRatioChange(branch.id, lastRatio)
-    }
-    const onMove = (moveEvent: PointerEvent) => {
-      const pos = isRow ? moveEvent.clientX - rect.left : moveEvent.clientY - rect.top
-      lastRatio = clampSplitRatio(pos / total)
-      hasMoved = true
-      if (typeof requestAnimationFrame !== 'function') {
-        apply()
-      } else if (!raf) {
-        raf = requestAnimationFrame(apply)
-      }
-    }
-    const onUp = () => {
-      if (raf && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(raf)
-        raf = 0
-      }
-      document.body.style.removeProperty('cursor')
-      document.body.style.removeProperty('user-select')
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
-      if (hasMoved) onRatioChange(branch.id, lastRatio)
-    }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
-  }
-
-  return (
-    <div
-      ref={containerRef}
-      className={`inspector-split-branch is-${branch.direction}`}
-      data-testid={`inspector-split-branch-${branch.direction}`}
-      data-split-id={branch.id}
-    >
-      <div
-        className="inspector-split-child"
-        style={isRow ? { width: firstPct } : { height: firstPct }}
-      >
-        <WorkbenchSplitTreeRenderer
-          node={branch.first}
-          onRatioChange={onRatioChange}
-          renderLeaf={renderLeaf}
-        />
-      </div>
-      <div
-        role="separator"
-        aria-orientation={isRow ? 'vertical' : 'horizontal'}
-        aria-label={isRow ? '拖动调整左右分栏宽度' : '拖动调整上下分栏高度'}
-        title="拖动调整比例 · 双击均分 50/50"
-        className={`inspector-split-sash is-${branch.direction}`}
-        data-testid={`inspector-split-sash-${branch.id}`}
-        onPointerDown={startResize}
-        onDoubleClick={() => onRatioChange(branch.id, DEFAULT_SPLIT_RATIO)}
-      />
-      <div
-        className="inspector-split-child"
-        style={isRow ? { width: secondPct } : { height: secondPct }}
-      >
-        <WorkbenchSplitTreeRenderer
-          node={branch.second}
-          onRatioChange={onRatioChange}
-          renderLeaf={renderLeaf}
-        />
-      </div>
-    </div>
+            <span>向下拆分（复制对照）</span>
+          </DropdownMenu.Item>
+          {menu.canMoveSplit ? (
+            <>
+              <DropdownMenu.Separator className="inspector-tab-context-sep" />
+              <DropdownMenu.Item
+                className="inspector-tab-context-item"
+                data-testid="inspector-ctx-move-right"
+                onSelect={() => {
+                  onSplitMove(menu.leafId, menu.tabId, 'row')
+                  onClose()
+                }}
+              >
+                <SplitRightIcon className="size-3.5" />
+                <span>向右移动分栏</span>
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                className="inspector-tab-context-item"
+                data-testid="inspector-ctx-move-down"
+                onSelect={() => {
+                  onSplitMove(menu.leafId, menu.tabId, 'column')
+                  onClose()
+                }}
+              >
+                <SplitDownIcon className="size-3.5" />
+                <span>向下移动分栏</span>
+              </DropdownMenu.Item>
+            </>
+          ) : null}
+          {menu.canCloseTab || menu.canCloseOthers || menu.canCloseRight || menu.isSplit ? (
+            <DropdownMenu.Separator className="inspector-tab-context-sep" />
+          ) : null}
+          {menu.canCloseTab ? (
+            <DropdownMenu.Item
+              className="inspector-tab-context-item"
+              data-testid="inspector-ctx-close-tab"
+              onSelect={() => {
+                onCloseTab(menu.tabId)
+                onClose()
+              }}
+            >
+              <XMarkIcon className="size-3.5" />
+              <span>关闭标签页</span>
+            </DropdownMenu.Item>
+          ) : null}
+          {menu.canCloseOthers ? (
+            <DropdownMenu.Item
+              className="inspector-tab-context-item"
+              data-testid="inspector-ctx-close-others"
+              onSelect={() => {
+                onCloseOtherTabs(menu.leafId, menu.tabId)
+                onClose()
+              }}
+            >
+              <span>关闭其他标签页</span>
+            </DropdownMenu.Item>
+          ) : null}
+          {menu.canCloseRight ? (
+            <DropdownMenu.Item
+              className="inspector-tab-context-item"
+              data-testid="inspector-ctx-close-right"
+              onSelect={() => {
+                onCloseTabsToRight(menu.leafId, menu.tabId)
+                onClose()
+              }}
+            >
+              <span>关闭右侧标签页</span>
+            </DropdownMenu.Item>
+          ) : null}
+          {menu.isSplit ? (
+            <>
+              <DropdownMenu.Item
+                className="inspector-tab-context-item"
+                data-testid="inspector-ctx-close-pane"
+                onSelect={() => {
+                  onCloseLeaf(menu.leafId)
+                  onClose()
+                }}
+              >
+                <XMarkIcon className="size-3.5" />
+                <span>关闭此分栏</span>
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                className="inspector-tab-context-item"
+                data-testid="inspector-ctx-collapse-all"
+                onSelect={() => {
+                  onCollapseAll()
+                  onClose()
+                }}
+              >
+                <MergePanesIcon className="size-3.5" />
+                <span>合并为单栏</span>
+              </DropdownMenu.Item>
+            </>
+          ) : null}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
   )
 }
 

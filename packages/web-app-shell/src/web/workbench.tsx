@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from 'react'
 import { useStore } from 'zustand'
+import { bindHotkeys } from '@biu/biu-ui/hotkeys'
 import './workbench.css'
 import {
   LinkIcon,
@@ -1154,14 +1155,22 @@ export const Workbench = memo(function Workbench({
   // 快捷键：Cmd+\ 向右拆分，Cmd+Shift+\ 向下拆分
   useEffect(() => {
     if (!open) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey) return
-      if (event.key !== '\\' && event.key !== '|') return
+    const splitColumn = (event: KeyboardEvent) => {
       event.preventDefault()
-      splitLeafDuplicate(layoutStore.getState().focusedLeafId, event.shiftKey ? 'column' : 'row')
+      splitLeafDuplicate(layoutStore.getState().focusedLeafId, 'column')
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    return bindHotkeys(
+      window,
+      {
+        'Mod+\\': (event) => {
+          event.preventDefault()
+          splitLeafDuplicate(layoutStore.getState().focusedLeafId, 'row')
+        },
+        'Mod+Shift+\\': splitColumn,
+        'Mod+Shift+|': splitColumn,
+      },
+      { ignoreRepeat: false },
+    )
   }, [layoutStore, open, splitLeafDuplicate])
 
   const splitActive = isSplitTree(splitTree)

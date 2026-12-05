@@ -3,6 +3,7 @@
  * pack maps `import from '@biu/reui'` onto that singleton (same as React).
  */
 import * as React from 'react'
+import { createPortal } from 'react-dom'
 
 const CSS = `
 .rui-root{color:var(--biu-color-text);color-scheme:light;font:12.5px/1.45 var(--font-sans),ui-sans-serif,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
@@ -308,10 +309,49 @@ export function ConfirmDialog({
   onCancel: () => void
   testId?: string
 }) {
-  return (
-    <div className="rui-dialog-mask" role="presentation" onMouseDown={onCancel}>
-      <section className="rui-dialog" role="alertdialog" data-testid={testId} onMouseDown={(e: { stopPropagation: () => void }) => e.stopPropagation()}>
-        <h2>{title}</h2>
+  const titleId = React.useId()
+  const dialogRef = React.useRef<HTMLElement>(null)
+  const onCancelRef = React.useRef(onCancel)
+
+  React.useEffect(() => {
+    onCancelRef.current = onCancel
+  }, [onCancel])
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return
+    const prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    dialogRef.current?.focus()
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      onCancelRef.current()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      if (prevFocused?.isConnected) prevFocused.focus()
+    }
+  }, [])
+
+  const modal = (
+    <div
+      className="rui-dialog-mask"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onCancel()
+      }}
+    >
+      <section
+        ref={dialogRef}
+        className="rui-dialog"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        data-testid={testId}
+        onMouseDown={(e: { stopPropagation: () => void }) => e.stopPropagation()}
+      >
+        <h2 id={titleId}>{title}</h2>
         <div>{message as never}</div>
         <div className="rui-dialog-actions">
           <Button variant="secondary" onClick={onCancel}>{cancelLabel}</Button>
@@ -320,6 +360,8 @@ export function ConfirmDialog({
       </section>
     </div>
   )
+
+  return typeof document !== 'undefined' ? createPortal(modal, document.body) : modal
 }
 
 /** ReUI Tree (reui.io/components/tree)：缩进参考线 + chevron 文件夹。 */

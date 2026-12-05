@@ -1,4 +1,5 @@
 import { onAppEvent } from '@biu/biu-ui/app-events'
+import { HeadlessDialog } from '@biu/biu-ui/headless-dialog'
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -683,50 +684,45 @@ function Shell(props: SlotProps) {
         sessionId={sessionId}
       />
 
-      {settingsOpen
-        ? createPortal(
-            <div className="biu-float-overlay" data-testid="settings-dialog" onClick={() => setSettingsOpen(false)}>
-              <div
-                className="biu-float settings-float"
-                role="dialog"
-                aria-modal="true"
-                aria-label="设置"
-                onClick={(event) => event.stopPropagation()}
-              >
-                <ShellSettingsNav
-                  settingsTab={settingsTab}
-                  onSelectTab={setSettingsTab}
-                  workspaceLocation={workspaceLocation}
-                  isSuperAdmin={isSuperAdmin}
-                  extraLabels={{ mcp: { key: 'mcp', label: 'MCP' }, shortcuts: { key: 'shortcuts', label: '快捷键' } }}
-                />
-                <div className="settings-body">
-                  <button
-                    type="button"
-                    className="biu-float-close settings-body-close"
-                    title="关闭"
-                    aria-label="关闭"
-                    onClick={() => setSettingsOpen(false)}
-                  >
-                    <XMarkIcon {...chromeIcon} />
-                  </button>
-                  <div className="settings-pane">
-                    <Suspense fallback={null}>
-                      <ShellSettingsOtherPane
-                        settingsTab={settingsTab}
-                        workspaceLocation={workspaceLocation}
-                        isSuperAdmin={isSuperAdmin}
-                      />
-                      {settingsTab === 'mcp' ? <ShellSettingsMcp onLeave={() => setSettingsOpen(false)} /> : null}
-                      {settingsTab === 'shortcuts' ? <ShellSettingsShortcuts /> : null}
-                    </Suspense>
-                  </div>
-                </div>
-              </div>
-            </div>,
-            document.body,
-          )
-        : null}
+      <HeadlessDialog
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        overlayClassName="biu-float-overlay"
+        contentClassName="biu-float settings-float"
+        aria-label="设置"
+        data-testid="settings-dialog"
+        zIndex={240}
+      >
+        <ShellSettingsNav
+          settingsTab={settingsTab}
+          onSelectTab={setSettingsTab}
+          workspaceLocation={workspaceLocation}
+          isSuperAdmin={isSuperAdmin}
+          extraLabels={{ mcp: { key: 'mcp', label: 'MCP' }, shortcuts: { key: 'shortcuts', label: '快捷键' } }}
+        />
+        <div className="settings-body">
+          <button
+            type="button"
+            className="biu-float-close settings-body-close"
+            title="关闭"
+            aria-label="关闭"
+            onClick={() => setSettingsOpen(false)}
+          >
+            <XMarkIcon {...chromeIcon} />
+          </button>
+          <div className="settings-pane">
+            <Suspense fallback={null}>
+              <ShellSettingsOtherPane
+                settingsTab={settingsTab}
+                workspaceLocation={workspaceLocation}
+                isSuperAdmin={isSuperAdmin}
+              />
+              {settingsTab === 'mcp' ? <ShellSettingsMcp onLeave={() => setSettingsOpen(false)} /> : null}
+              {settingsTab === 'shortcuts' ? <ShellSettingsShortcuts /> : null}
+            </Suspense>
+          </div>
+        </div>
+      </HeadlessDialog>
       {searchOpen ? (
         <ShellSearchPortal useSessionView={useSessionView} focusSeq={searchFocusSeq} onClose={closeSearch} />
       ) : null}

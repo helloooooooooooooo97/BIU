@@ -1,6 +1,7 @@
 import './pick-overlay.css'
 import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
+import { bindHotkeys } from '@biu/biu-ui/hotkeys'
 import type { SlotProps } from '@biu/types/slots'
 import { getPick, usePickState } from './service.ts'
 import { boxFromPoints, pickSurfaceAtPoint, resolvePickFromEvent, resolvePickFromNode, resolvePicksInRect, visiblePickBox } from './resolve.ts'
@@ -166,14 +167,18 @@ export function PickOverlay(_props: SlotProps) {
       event.stopPropagation()
     }
 
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        pick.exit()
-        const active = document.activeElement
-        if (active instanceof HTMLElement) active.blur()
-      }
-    }
+    const offEscape = bindHotkeys(
+      window,
+      {
+        Escape: (event) => {
+          event.preventDefault()
+          pick.exit()
+          const active = document.activeElement
+          if (active instanceof HTMLElement) active.blur()
+        },
+      },
+      { capture: true, ignoreRepeat: false },
+    )
 
     const onSandbox = (event: Event) => {
       const detail = (event as CustomEvent<{ el?: HTMLElement; type?: string }>).detail
@@ -194,7 +199,6 @@ export function PickOverlay(_props: SlotProps) {
     window.addEventListener('pointercancel', onCancel, true)
     window.addEventListener('blur', onCancel)
     window.addEventListener('click', onClick, true)
-    window.addEventListener('keydown', onKey, true)
     window.addEventListener(SANDBOX_PICK_EVENT, onSandbox)
     return () => {
       stopDrag()
@@ -205,24 +209,21 @@ export function PickOverlay(_props: SlotProps) {
       window.removeEventListener('pointercancel', onCancel, true)
       window.removeEventListener('blur', onCancel)
       window.removeEventListener('click', onClick, true)
-      window.removeEventListener('keydown', onKey, true)
+      offEscape()
       window.removeEventListener(SANDBOX_PICK_EVENT, onSandbox)
     }
   }, [picking, pick])
 
   useEffect(() => {
-    const onHotkey = (event: KeyboardEvent) => {
-      if (event.repeat) return
-      if (!pick) return
-      const key = event.key.toLowerCase()
-      const pickChord = (event.metaKey || event.ctrlKey) && key === '2'
-      const legacy = event.altKey && key === 'c'
-      if (!pickChord && !legacy) return
+    if (!pick) return
+    const togglePick = (event: KeyboardEvent) => {
       event.preventDefault()
       pick.toggle()
     }
-    window.addEventListener('keydown', onHotkey)
-    return () => window.removeEventListener('keydown', onHotkey)
+    return bindHotkeys(window, {
+      'Mod+2': togglePick,
+      'Alt+c': togglePick,
+    })
   }, [pick])
 
   if (!picking) return null
