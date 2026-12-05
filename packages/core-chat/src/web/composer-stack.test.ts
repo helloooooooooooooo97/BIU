@@ -436,6 +436,7 @@ describe('composer dock stacking above sticky user', () => {
   it('switches composer-pill to 2-row rounded card inside narrow split panes so it never turns circular or overflows', () => {
     const css = cssBundle()
     expect(css).toMatch(/\.composer-stack\s*\{[^}]*container-type:\s*inline-size;[^}]*container-name:\s*composer/s)
+    expect(css).toMatch(/@container composer \(max-width: 440px\)\s*\{[\s\S]*\.composer-pill,\s*\n\s*\.chat-overlay-panel \.composer-pill\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s)
     expect(css).toMatch(/@container composer \(max-width: 360px\)\s*\{[\s\S]*border-radius:\s*16px/)
     expect(css).toMatch(/@container composer \(max-width: 360px\)[\s\S]*"editor editor editor"[\s\S]*"plus \. right"/)
     expect(css).toMatch(/@container composer \(max-width: 360px\)[\s\S]*\.composer-pill-right\s*\{[^}]*min-width:\s*0/s)

@@ -786,6 +786,21 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     return map
   }, [enrichedOffers])
 
+  const pinnedDirectories = useMemo(() => {
+    const offerByPath = new Map(enrichedOffers.map((offer) => [offer.path, offer]))
+    return starredViews
+      .filter((item) => item.viewId === COLLECTION_STAR_VIEW_ID && item.path && item.path !== '/_inspector-catalog')
+      .map((item) => {
+        const offer = offerByPath.get(item.path)
+        return {
+          path: item.path,
+          title: offer?.item.label || item.name || item.path.replace(/^\/+/, ''),
+          Icon: offer?.item.Icon ?? Squares2X2Icon,
+          offer: offer?.item,
+        }
+      })
+  }, [enrichedOffers, starredViews])
+
   const favoriteCards = useMemo<FavoriteCard[]>(() => {
     const pageById = new Map(recentPages.map((page) => [page.id, page]))
     const viewByKey = new Map(recentViews.map((view) => [`${view.tablePath}::${view.viewId}`, view]))
@@ -826,7 +841,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     }
 
     for (const item of starredViews) {
-      if (item.path === '/_inspector-catalog') continue
+      if (item.path === '/_inspector-catalog' || item.viewId === COLLECTION_STAR_VIEW_ID) continue
       const viewHit = viewByKey.get(`${item.path}::${item.viewId}`)
       const colLabel = collectionLabelByPath.get(item.path) || item.path.replace(/^\/+/, '') || '视图'
       cards.push({
@@ -1555,7 +1570,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
       className="workbench-home"
       data-testid="workbench-home"
     >
-      {/* Left Floating Navigation Rail + Bottom Add Trigger (only on Home; hides automatically on narrow edge collision) */}
+      {/* Left Floating Navigation Rail (only on Home; pinned dirs sit right above + inside the same capsule) */}
       <div className="workbench-home-rail-dock" data-testid="workbench-home-rail-dock">
         <nav
           className="workbench-home-rail"
@@ -1580,30 +1595,60 @@ export const WorkbenchHome = memo(function WorkbenchHome({
               </button>
             )
           })}
-        </nav>
 
-        <button
-          ref={addBtnRef}
-          type="button"
-          className={`workbench-home-rail-add${addOpen ? ' is-active' : ''}`}
-          aria-label="添加内容到首页"
-          aria-haspopup="dialog"
-          aria-expanded={addOpen}
-          title="添加页面、视图、代理或目录到首页"
-          data-testid="workbench-home-rail-add"
-          onClick={() => {
-            setAddOpen((prev) => {
-              const next = !prev
-              if (next) {
-                setAddQuery('')
-                setAddTab('all')
-              }
-              return next
-            })
-          }}
-        >
-          <PlusIcon className="size-4 shrink-0" aria-hidden />
-        </button>
+          {pinnedDirectories.length ? (
+            <>
+              <span className="workbench-home-rail-sep" aria-hidden />
+              {pinnedDirectories.map((dir) => {
+                const DirIcon = dir.Icon
+                return (
+                  <button
+                    key={dir.path}
+                    type="button"
+                    className="workbench-home-rail-btn"
+                    aria-label={dir.title}
+                    title={dir.title}
+                    data-testid={`workbench-home-rail-dir-${dir.path.replace(/^\/+/, '')}`}
+                    onClick={(event) => {
+                      const newTab = event.metaKey || event.ctrlKey
+                      if (dir.offer) {
+                        openOffer(dir.offer, newTab ? { newTab: true } : undefined)
+                      } else {
+                        openCollectionByPath(dir.path)
+                      }
+                    }}
+                  >
+                    <DirIcon className="size-4 shrink-0" aria-hidden />
+                  </button>
+                )
+              })}
+            </>
+          ) : null}
+
+          <span className="workbench-home-rail-sep" aria-hidden />
+          <button
+            ref={addBtnRef}
+            type="button"
+            className={`workbench-home-rail-btn workbench-home-rail-add${addOpen ? ' is-active' : ''}`}
+            aria-label="添加内容到首页"
+            aria-haspopup="dialog"
+            aria-expanded={addOpen}
+            title="添加页面、视图、代理或目录到首页"
+            data-testid="workbench-home-rail-add"
+            onClick={() => {
+              setAddOpen((prev) => {
+                const next = !prev
+                if (next) {
+                  setAddQuery('')
+                  setAddTab('all')
+                }
+                return next
+              })
+            }}
+          >
+            <PlusIcon className="size-4 shrink-0" aria-hidden />
+          </button>
+        </nav>
 
         {addOpen ? (
           <HeadlessPopover
@@ -1739,7 +1784,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                 )}
               </div>
               <div className="workbench-home-add-foot">
-                <span>添加后会展示在首页「我的收藏」中</span>
+                <span>页面/视图/代理展示在「我的收藏」，目录添加到左侧导航栏</span>
               </div>
             </div>
           </HeadlessPopover>

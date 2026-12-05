@@ -198,6 +198,7 @@ html.dark .chat-overlay-panel {
 .chat-overlay-panel .chat-composer-dock>* {
   pointer-events: auto;
   width: 100%;
+  min-width: 0;
   max-width: var(--biu-chat-max-width);
   margin-inline: auto;
 }
