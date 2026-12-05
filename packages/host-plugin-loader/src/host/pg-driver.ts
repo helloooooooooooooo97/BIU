@@ -303,8 +303,8 @@ function extractLastInsertRowid(rows: readonly Record<string, unknown>[]): numbe
 }
 
 /**
- * Distributed PostgreSQL `SqlDriverPort` built on the zero-dependency
- * native `node:net` / `node:tls` PostgreSQL Wire Protocol v3.0 pool.
+ * Distributed PostgreSQL `SqlDriverPort` backed by `node-postgres` (`pg`)
+ * via `PgWirePool`.
  */
 export class PostgresSqlDriver implements SqlDriverPort {
   readonly driver = 'postgres'

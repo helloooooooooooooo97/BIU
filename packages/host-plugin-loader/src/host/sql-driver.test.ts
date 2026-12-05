@@ -11,11 +11,13 @@ import * as sqlDriverPlugin from './sql-driver.ts'
 import {
   PG_OID,
   PG_SCHEMA_DDL,
+  PgWireConnection,
   PgWireError,
   PostgresSqlDriver,
   SqliteAsyncDriver,
   createConfiguredSqlDriver,
   currentTimestampSql,
+  decodePgValue,
   parsePostgresUrl,
   translateSqlForPostgres,
   upsertSql,
@@ -413,7 +415,12 @@ async function startMockPgServer(opts: MockPgServerOptions = {}) {
         const [, n2] = readCString(payload, off) // stmt
         off = n2
         const fmtCount = payload.readInt16BE(off)
-        off += 2 + fmtCount * 2
+        off += 2
+        const fmtCodes: number[] = []
+        for (let i = 0; i < fmtCount; i++) {
+          fmtCodes.push(payload.readInt16BE(off))
+          off += 2
+        }
         const paramCount = payload.readInt16BE(off)
         off += 2
         boundParams = []
@@ -423,7 +430,9 @@ async function startMockPgServer(opts: MockPgServerOptions = {}) {
           if (len < 0) {
             boundParams.push(null)
           } else {
-            boundParams.push(payload.subarray(off, off + len).toString('utf8'))
+            const slice = payload.subarray(off, off + len)
+            const fmt = fmtCount === 1 ? fmtCodes[0]! : (fmtCodes[i] ?? 0)
+            boundParams.push(fmt === 1 ? `\\x${slice.toString('hex')}` : slice.toString('utf8'))
             off += len
           }
         }
@@ -992,4 +1001,40 @@ test('driver-sql Cordis plugin provides ctx.sqlDriver via getSqlDriverPort and c
   await fork.dispose()
   const afterDispose = await port.healthCheck()
   assert.equal(afterDispose.ok, false)
+})
+
+test('PgWireConnection supports sslmode=require rejection, direct queries, serverParameters, and decodePgValue', async () => {
+  const server = await startMockPgServer({ authMode: 'trust', expectedUser: 'biu' })
+  try {
+    // sslmode=require must fail when server declines SSL ('N')
+    await assert.rejects(
+      PgWireConnection.connect(parsePostgresUrl(server.url('?sslmode=require'))),
+      /does not support SSL \(sslmode=require\)/,
+    )
+
+    // sslmode=prefer falls back cleanly to non-SSL and captures serverParameters
+    const conn = await PgWireConnection.connect(parsePostgresUrl(server.url('?sslmode=prefer')))
+    try {
+      assert.equal(conn.closed, false)
+      assert.equal(conn.txStatus, 'I')
+      assert.equal(conn.serverParameters.get('server_version'), '16.2')
+
+      const res = await conn.extendedQuery<{ ok: number }>('SELECT 1 AS ok', [])
+      assert.equal(res.rows[0]?.ok, 1)
+      assert.equal(res.fields[0]?.name, 'ok')
+      assert.equal(res.fields[0]?.typeOid, PG_OID.INT4)
+    } finally {
+      conn.close()
+      assert.equal(conn.closed, true)
+    }
+
+    // Backwards-compatible decodePgValue helper
+    assert.equal(decodePgValue(Buffer.from('t'), PG_OID.BOOL), true)
+    assert.equal(decodePgValue(Buffer.from('1764750000123'), PG_OID.INT8), 1764750000123)
+    assert.equal(decodePgValue(Buffer.from('99999999999999999999'), PG_OID.INT8), '99999999999999999999')
+    assert.deepEqual(decodePgValue(Buffer.from('{"a":1}'), PG_OID.JSONB), { a: 1 })
+    assert.equal((decodePgValue(Buffer.from('\\xdeadbeef'), PG_OID.BYTEA) as Buffer).toString('hex'), 'deadbeef')
+  } finally {
+    await server.close()
+  }
 })
