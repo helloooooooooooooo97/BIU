@@ -18,6 +18,7 @@ import {
   HomeIcon,
   LinkIcon,
   LinkSlashIcon,
+  TableCellsIcon,
   XMarkIcon,
   ChevronDoubleRightIcon,
 } from '@heroicons/react/16/solid'
@@ -30,6 +31,8 @@ import {
   type WorkbenchContentRoute,
 } from '@biu/web-session-view'
 import {
+  WORKBENCH_DIRECTORY_COLLECTION,
+  WORKBENCH_HOME_COLLECTION,
   resolveUrlToWorkbenchIntent,
   resolveWorkbenchTabContent,
   resolveWorkbenchToUrlAction,
@@ -91,6 +94,7 @@ import {
 import { WorkbenchPaneMoreMenu, WorkbenchSplitDividers } from './workbench-split-view.tsx'
 import {
   WORKBENCH_CATALOG_TAB_ID,
+  WORKBENCH_DIRECTORY_TAB_ID,
   createWorkbenchLayoutStore,
   paintLiveSplitLayout,
   readLocalWorkbenchBind,
@@ -114,6 +118,7 @@ export {
   INDEPENDENT_INSPECTOR_BIND_KEY,
   INSPECTOR_MODE_STORAGE_KEY,
   WORKBENCH_CATALOG_TAB_ID,
+  WORKBENCH_DIRECTORY_TAB_ID,
   WorkbenchStagePane,
   readInspectorMode,
   writeInspectorMode,
@@ -245,7 +250,10 @@ export const Workbench = memo(function Workbench({
       .map(({ priority: _priority, order: _order, ...tabItem }) => tabItem)
   }, [legacyExtras, workbenchEntries, sessionId])
 
-  const allowedTabs = useMemo(() => [...extraTabs.map((item) => item.id), WORKBENCH_CATALOG_TAB_ID], [extraTabs])
+  const allowedTabs = useMemo(
+    () => [...extraTabs.map((item) => item.id), WORKBENCH_CATALOG_TAB_ID, WORKBENCH_DIRECTORY_TAB_ID],
+    [extraTabs],
+  )
   const displayTabs = useMemo(() => extraTabs.filter((item) => !item.action), [extraTabs])
 
   const workbenchState = useWorkbenchState()
@@ -525,11 +533,59 @@ export const Workbench = memo(function Workbench({
   const lastWorkbenchKeyRef = useRef('')
 
   const resolveTabWorkbenchContent = useCallback((tabId: string): WorkbenchContentRoute | undefined => {
-    return resolveWorkbenchTabContent(tabId, getInspectorDbPath(tabId), WORKBENCH_CATALOG_TAB_ID)
+    return resolveWorkbenchTabContent(
+      tabId,
+      getInspectorDbPath(tabId),
+      WORKBENCH_CATALOG_TAB_ID,
+      WORKBENCH_DIRECTORY_TAB_ID,
+    )
   }, [])
+
+  const openDirectoryInFocusedLeaf = useCallback(
+    (persist = false) => {
+      const curState = layoutStore.getState()
+      const curTree = curState.splitTree
+      const focusLeafNode = findLeaf(curTree, curState.focusedLeafId) ?? listLeaves(curTree)[0]!
+      const existingDir = focusLeafNode.opened.find((id) => slotTabId(id) === WORKBENCH_DIRECTORY_TAB_ID)
+      if (existingDir) {
+        layoutStore.getState().setTabInLeaf(focusLeafNode.id, existingDir, { persist })
+      } else {
+        const activeHomeId =
+          slotTabId(focusLeafNode.activeTab) === WORKBENCH_CATALOG_TAB_ID ? focusLeafNode.activeTab : ''
+        const activeHomePinned = Boolean(activeHomeId && curState.pinned.includes(activeHomeId))
+        const dirId = nextRepeatableTabId(WORKBENCH_DIRECTORY_TAB_ID)
+        if (activeHomeId && !activeHomePinned && focusLeafNode.opened.includes(activeHomeId)) {
+          curState.replaceTabInLeaf(focusLeafNode.id, activeHomeId, dirId)
+        } else {
+          curState.openOrActivateTab(focusLeafNode.id, dirId, undefined, WORKBENCH_CATALOG_TAB_ID, { persist })
+        }
+      }
+    },
+    [layoutStore],
+  )
 
   const openContentInFocusedLeaf = useCallback(
     (content: WorkbenchContentRoute) => {
+      if (content.collection === WORKBENCH_HOME_COLLECTION) {
+        const curState = layoutStore.getState()
+        const curTree = curState.splitTree
+        const focusLeafNode = findLeaf(curTree, curState.focusedLeafId) ?? listLeaves(curTree)[0]!
+        const existingHome = focusLeafNode.opened.find((id) => slotTabId(id) === WORKBENCH_CATALOG_TAB_ID)
+        if (existingHome) {
+          layoutStore.getState().setTabInLeaf(focusLeafNode.id, existingHome, { persist: true })
+        } else {
+          layoutStore
+            .getState()
+            .openOrActivateTab(focusLeafNode.id, WORKBENCH_CATALOG_TAB_ID, undefined, WORKBENCH_CATALOG_TAB_ID, {
+              persist: true,
+            })
+        }
+        return
+      }
+      if (content.collection === WORKBENCH_DIRECTORY_COLLECTION) {
+        openDirectoryInFocusedLeaf(true)
+        return
+      }
       const dbPath = buildDbPathFromWorkbenchContent(content)
       const baseTabId = `database:${content.collection}`
       const curState = layoutStore.getState()
@@ -555,7 +611,7 @@ export const Workbench = memo(function Workbench({
         })
       }
     },
-    [layoutStore],
+    [layoutStore, openDirectoryInFocusedLeaf],
   )
 
   useLayoutEffect(() => {
@@ -603,6 +659,8 @@ export const Workbench = memo(function Workbench({
       setWorkbenchMode('follow')
     } else if (intent.kind === 'open-content') {
       openContentInFocusedLeaf(intent.content)
+    } else if (intent.kind === 'open-directory') {
+      openDirectoryInFocusedLeaf(false)
     } else if (intent.kind === 'reset-to-catalog') {
       resetFocusedLeafToCatalog()
     }
@@ -611,7 +669,7 @@ export const Workbench = memo(function Workbench({
         urlHydratingRef.current = false
       })
     }
-  }, [locationPathname, openContentInFocusedLeaf, resetFocusedLeafToCatalog])
+  }, [locationPathname, openContentInFocusedLeaf, openDirectoryInFocusedLeaf, resetFocusedLeafToCatalog])
 
   useEffect(() => {
     if (!onNavigate) return
@@ -806,6 +864,24 @@ export const Workbench = memo(function Workbench({
             },
           ]
         }
+        if (slotTabId(openedId) === WORKBENCH_DIRECTORY_TAB_ID) {
+          return [
+            {
+              entry: null,
+              id: openedId,
+              label: '数据目录',
+              Icon: TableCellsIcon as ComponentType<{ className?: string }> | undefined,
+              iconName: '',
+              description: '',
+              Tab: undefined as ComponentType<Record<string, unknown>> | undefined,
+              ensureTrajectory: false,
+              focusOnCall: false,
+              common: false,
+              repeatable: true,
+              action: '',
+            },
+          ]
+        }
         const item = displayTabs.find((tabItem) => tabItem.id === slotTabId(openedId))
         if (!item) return []
         return [{ ...item, id: openedId }]
@@ -821,7 +897,12 @@ export const Workbench = memo(function Workbench({
     if (open) {
       const visibleTabs = listLeaves(splitTree)
         .map((leaf) => leaf.activeTab)
-        .filter((id) => Boolean(id) && slotTabId(id) !== WORKBENCH_CATALOG_TAB_ID)
+        .filter(
+          (id) =>
+            Boolean(id) &&
+            slotTabId(id) !== WORKBENCH_CATALOG_TAB_ID &&
+            slotTabId(id) !== WORKBENCH_DIRECTORY_TAB_ID,
+        )
       for (const activeId of visibleTabs) {
         next = touchInspectorMountedPanes(next, activeId, opened)
       }
@@ -893,6 +974,43 @@ export const Workbench = memo(function Workbench({
     [layoutStore],
   )
 
+  const openDirectory = useCallback(
+    (opts?: { newTab?: boolean; split?: 'right' }, targetLeafId?: string) => {
+      const curState = layoutStore.getState()
+      const resolvedLeafId = targetLeafId ?? curState.focusedLeafId
+      const targetLeaf = findLeaf(curState.splitTree, resolvedLeafId) ?? listLeaves(curState.splitTree)[0]!
+      const activeHomeId =
+        slotTabId(targetLeaf.activeTab) === WORKBENCH_CATALOG_TAB_ID ? targetLeaf.activeTab : ''
+      const activeHomePinned = Boolean(activeHomeId && curState.pinned.includes(activeHomeId))
+      const nextId = nextRepeatableTabId(WORKBENCH_DIRECTORY_TAB_ID)
+
+      if (opts?.split === 'right') {
+        curState.openOrActivateTab(targetLeaf.id, nextId, 'right', WORKBENCH_CATALOG_TAB_ID)
+        return
+      }
+
+      if (opts?.newTab || activeHomePinned) {
+        const liveLeafOpened = targetLeaf.opened.filter((id) => !isInspectorPaneAbandoned(id))
+        const baseOpened =
+          liveLeafOpened.length === 0 && !isSplitTree(curState.splitTree) ? [WORKBENCH_CATALOG_TAB_ID] : liveLeafOpened
+        const nextTree = updateLeaf(curState.splitTree, targetLeaf.id, (leaf) => ({
+          ...leaf,
+          opened: baseOpened.includes(nextId) ? baseOpened : [...baseOpened, nextId],
+          activeTab: nextId,
+        }))
+        curState.commitTree(nextTree, targetLeaf.id)
+        return
+      }
+
+      if (activeHomeId && targetLeaf.opened.includes(activeHomeId)) {
+        curState.replaceTabInLeaf(targetLeaf.id, activeHomeId, nextId)
+      } else {
+        curState.openOrActivateTab(targetLeaf.id, nextId, undefined, WORKBENCH_CATALOG_TAB_ID)
+      }
+    },
+    [layoutStore],
+  )
+
   const pickOffer = useCallback(
     (item: WorkbenchTabMeta, opts?: { newTab?: boolean; split?: 'right' }, targetLeafId?: string) => {
       if (item.action) {
@@ -902,7 +1020,11 @@ export const Workbench = memo(function Workbench({
       const curState = layoutStore.getState()
       const resolvedLeafId = targetLeafId ?? curState.focusedLeafId
       const targetLeaf = findLeaf(curState.splitTree, resolvedLeafId) ?? listLeaves(curState.splitTree)[0]!
-      const activeCatalogId = slotTabId(targetLeaf.activeTab) === WORKBENCH_CATALOG_TAB_ID ? targetLeaf.activeTab : ''
+      const activeCatalogId =
+        slotTabId(targetLeaf.activeTab) === WORKBENCH_CATALOG_TAB_ID ||
+        slotTabId(targetLeaf.activeTab) === WORKBENCH_DIRECTORY_TAB_ID
+          ? targetLeaf.activeTab
+          : ''
       const activeCatalogPinned = Boolean(activeCatalogId && curState.pinned.includes(activeCatalogId))
       const nextId = item.repeatable ? nextRepeatableTabId(item.id) : item.id
 
@@ -955,6 +1077,9 @@ export const Workbench = memo(function Workbench({
     (sourceTabId: string): string => {
       if (!sourceTabId || slotTabId(sourceTabId) === WORKBENCH_CATALOG_TAB_ID) {
         return nextRepeatableTabId(WORKBENCH_CATALOG_TAB_ID)
+      }
+      if (slotTabId(sourceTabId) === WORKBENCH_DIRECTORY_TAB_ID) {
+        return nextRepeatableTabId(WORKBENCH_DIRECTORY_TAB_ID)
       }
       const baseId = slotTabId(sourceTabId)
       const meta = displayTabs.find((item) => item.id === baseId)
@@ -1366,6 +1491,7 @@ export const Workbench = memo(function Workbench({
                   onNavigate={onNavigate}
                   renderSlot={renderSlot}
                   onPickOffer={pickOffer}
+                  onOpenDirectory={openDirectory}
                 />
               </section>
             )

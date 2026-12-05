@@ -233,7 +233,7 @@ export function parseAppPath(pathname: string, plugins: AppModule[] = []): AppRo
     if (nested) return nested
     return { kind: 'module', moduleId: hit.id, path: hit.path }
   }
-  if (path === '/') return { kind: 'home' }
+  if (path === '/' || path === '/home') return { kind: 'home' }
   const share = path.match(/^\/share\/([^/]+)(?:\/r\/([^/]+))?$/)
   if (share?.[1]) {
     return {
@@ -247,7 +247,7 @@ export function parseAppPath(pathname: string, plugins: AppModule[] = []): AppRo
 
 export function isKnownAppPath(pathname: string, plugins: AppModule[] = []): boolean {
   const path = normalizePath(pathname)
-  if (path === '/' || path === '/login' || path === '/register' || path === '/signup') return true
+  if (path === '/' || path === '/home' || path === '/login' || path === '/register' || path === '/signup') return true
   if (/^\/share\/[^/]+(?:\/r\/[^/]+)?$/.test(path)) return true
   if (matchRegisteredModule(path, plugins)) return true
   return isWorkbenchAppPath(path) || isSessionAppPath(path) || isChannelAppPath(path)

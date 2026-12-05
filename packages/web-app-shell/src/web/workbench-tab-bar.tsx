@@ -17,6 +17,7 @@ function setTabDragPayload(dt: DataTransfer | null | undefined, tabId: string) {
 }
 import {
   WORKBENCH_CATALOG_TAB_ID,
+  WORKBENCH_DIRECTORY_TAB_ID,
   extractDragTabId,
   isSameLeafPinMismatch,
   type WorkbenchLayoutStore,
@@ -98,6 +99,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
       canDuplicate:
         repeatable ||
         slotTabId(targetTabId) === WORKBENCH_CATALOG_TAB_ID ||
+        slotTabId(targetTabId) === WORKBENCH_DIRECTORY_TAB_ID ||
         slotTabId(targetTabId).startsWith('database:'),
       canCloseTab: !targetPinned && orderedLeafIds.includes(targetTabId),
       canCloseOthers,

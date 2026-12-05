@@ -12,12 +12,17 @@ function normalizeSyncPath(pathname: string): string {
   return pathname.replace(/\/+$/, '') || '/'
 }
 
+export const WORKBENCH_HOME_COLLECTION = '/home'
+export const WORKBENCH_DIRECTORY_COLLECTION = '/directory'
+
 export function resolveWorkbenchTabContent(
   tabId: string,
   dbPath: string | undefined,
   catalogTabId: string,
+  directoryTabId = 'directory',
 ): WorkbenchContentRoute | undefined {
-  if (!tabId || slotTabId(tabId) === catalogTabId) return undefined
+  if (!tabId || slotTabId(tabId) === catalogTabId) return { collection: WORKBENCH_HOME_COLLECTION }
+  if (slotTabId(tabId) === directoryTabId) return { collection: WORKBENCH_DIRECTORY_COLLECTION }
   if (dbPath) {
     const parsed = parseDbPathToWorkbenchContent(dbPath)
     if (parsed) return parsed
@@ -69,6 +74,11 @@ type UrlToWorkbenchIntent =
       suppressUrlSync: boolean
       syncedPath: string
     }
+  | {
+      kind: 'open-directory'
+      suppressUrlSync: boolean
+      syncedPath: string
+    }
 
 interface UrlToWorkbenchInput {
   pathname: string
@@ -106,6 +116,23 @@ export function resolveUrlToWorkbenchIntent(input: UrlToWorkbenchInput): UrlToWo
         syncedPath: normalized,
       }
     }
+    if (route.content?.collection === WORKBENCH_HOME_COLLECTION) {
+      if (input.activeTabId && slotTabId(input.activeTabId) !== 'catalog') {
+        return {
+          kind: 'reset-to-catalog',
+          suppressUrlSync,
+          syncedPath: normalized,
+        }
+      }
+      return { kind: 'noop', syncedPath: normalized }
+    }
+    if (route.content?.collection === WORKBENCH_DIRECTORY_COLLECTION) {
+      return {
+        kind: 'open-directory',
+        suppressUrlSync,
+        syncedPath: normalized,
+      }
+    }
     if (route.content) {
       return {
         kind: 'open-content',
@@ -114,7 +141,7 @@ export function resolveUrlToWorkbenchIntent(input: UrlToWorkbenchInput): UrlToWo
         syncedPath: normalized,
       }
     }
-    if (input.didInit && slotTabId(input.activeTabId).startsWith('database:')) {
+    if (input.didInit && slotTabId(input.activeTabId) !== 'catalog') {
       return {
         kind: 'reset-to-catalog',
         suppressUrlSync,
@@ -135,6 +162,23 @@ export function resolveUrlToWorkbenchIntent(input: UrlToWorkbenchInput): UrlToWo
           syncedPath: normalized,
         }
       }
+      if (route.workbenchContent.collection === WORKBENCH_HOME_COLLECTION) {
+        if (input.activeTabId && slotTabId(input.activeTabId) !== 'catalog') {
+          return {
+            kind: 'reset-to-catalog',
+            suppressUrlSync: true,
+            syncedPath: normalized,
+          }
+        }
+        return { kind: 'noop', syncedPath: normalized }
+      }
+      if (route.workbenchContent.collection === WORKBENCH_DIRECTORY_COLLECTION) {
+        return {
+          kind: 'open-directory',
+          suppressUrlSync: true,
+          syncedPath: normalized,
+        }
+      }
       return {
         kind: 'open-content',
         content: route.workbenchContent,
@@ -142,14 +186,14 @@ export function resolveUrlToWorkbenchIntent(input: UrlToWorkbenchInput): UrlToWo
         syncedPath: normalized,
       }
     }
-    // 仅当停留在同一代理下从 /agents/:id/w/... 后退回 /agents/:id 时，才重置当前数据库标签回数据目录；
+    // 仅当停留在同一代理下从 /agents/:id/w/... 后退回 /agents/:id 时，才重置当前标签回首页；
     // 切换不同代理（route.sessionId !== currentSessionId）时绝不误改上一个代理的激活标签。
     const sameSession = !input.currentSessionId || route.sessionId === input.currentSessionId
     if (
       input.didInit &&
       sameSession &&
       input.inspectorMode === 'follow' &&
-      slotTabId(input.activeTabId).startsWith('database:')
+      slotTabId(input.activeTabId) !== 'catalog'
     ) {
       return {
         kind: 'reset-to-catalog',
@@ -232,7 +276,7 @@ export function resolveWorkbenchToUrlAction(input: WorkbenchToUrlInput): Workben
 
   const keepTrajectory =
     curRoute.kind === 'session' &&
-    !input.content &&
+    (!input.content || input.content.collection === WORKBENCH_HOME_COLLECTION) &&
     Boolean(input.locationSearch && input.locationSearch.includes('view=trajectory'))
   const nextUrl = keepTrajectory ? `${nextPath}${input.locationSearch}` : nextPath
   const shouldReplace =

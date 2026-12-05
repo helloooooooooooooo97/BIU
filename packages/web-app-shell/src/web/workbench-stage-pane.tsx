@@ -7,9 +7,10 @@ import {
 } from './data-bridge.ts'
 import { inspectorViewProps, slotTabId } from './inspector-panels.ts'
 import type { SessionHint } from './shell-search.tsx'
-import { WorkbenchHome } from './workbench-home.tsx'
+import { WorkbenchDirectoryView, WorkbenchHome } from './workbench-home.tsx'
 import {
   WORKBENCH_CATALOG_TAB_ID,
+  WORKBENCH_DIRECTORY_TAB_ID,
   canDropTabOnLeafEdge,
   extractDragTabId,
   type WorkbenchLayoutStore,
@@ -178,6 +179,7 @@ export interface WorkbenchLeafStageProps {
   onNavigate?: (to: string, opts?: { replace?: boolean }) => void
   renderSlot: (name: string) => ReactNode
   onPickOffer: (item: WorkbenchTabMeta, opts: { newTab?: boolean; split?: 'right' } | undefined, leafId: string) => void
+  onOpenDirectory: (opts: { newTab?: boolean; split?: 'right' } | undefined, leafId: string) => void
 }
 
 /**
@@ -198,6 +200,7 @@ export const WorkbenchLeafStage = memo(function WorkbenchLeafStage({
   onNavigate,
   renderSlot,
   onPickOffer,
+  onOpenDirectory,
 }: WorkbenchLeafStageProps) {
   const dropZone = useStore(layoutStore, (s) =>
     s.stageDropTarget?.leafId === leaf.id ? s.stageDropTarget.zone : null,
@@ -207,9 +210,15 @@ export const WorkbenchLeafStage = memo(function WorkbenchLeafStage({
     const item = headerTabById.get(id)
     return item ? [item] : []
   })
+  const activeBaseId = slotTabId(leaf.activeTab)
+  const isDirectoryActive = Boolean(leaf.activeTab && activeBaseId === WORKBENCH_DIRECTORY_TAB_ID)
   const leafExtraActive = leafTabs.find(
-    (item) => item.id === leaf.activeTab && slotTabId(item.id) !== WORKBENCH_CATALOG_TAB_ID,
+    (item) =>
+      item.id === leaf.activeTab &&
+      slotTabId(item.id) !== WORKBENCH_CATALOG_TAB_ID &&
+      slotTabId(item.id) !== WORKBENCH_DIRECTORY_TAB_ID,
   )
+  const isHomeActive = !leafExtraActive && !isDirectoryActive
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
     const sourceId = layoutStore.getState().draggingTabId
@@ -264,12 +273,27 @@ export const WorkbenchLeafStage = memo(function WorkbenchLeafStage({
         ) : null,
       )}
       <div
-        className={`inspector-stage-pane inspector-empty${leafExtraActive ? '' : ' is-active'}`}
-        data-testid={isSingle || isFocused ? 'inspector-catalog' : `inspector-catalog-${leaf.id}`}
+        className={`inspector-stage-pane inspector-empty${isHomeActive || isDirectoryActive ? ' is-active' : ''}`}
+        data-testid={
+          isDirectoryActive
+            ? isSingle || isFocused
+              ? 'inspector-directory'
+              : `inspector-directory-${leaf.id}`
+            : isSingle || isFocused
+              ? 'inspector-catalog'
+              : `inspector-catalog-${leaf.id}`
+        }
         aria-hidden={Boolean(leafExtraActive)}
         inert={leafExtraActive ? true : undefined}
       >
-        {!leafExtraActive && homeOffers.length ? (
+        {isDirectoryActive && homeOffers.length ? (
+          <WorkbenchDirectoryView
+            leafId={leaf.id}
+            homeOffers={homeOffers}
+            homeCatalogItems={homeCatalogItems}
+            onPickOffer={onPickOffer}
+          />
+        ) : isHomeActive && homeOffers.length ? (
           <WorkbenchHome
             leafId={leaf.id}
             homeOffers={homeOffers}
@@ -277,6 +301,7 @@ export const WorkbenchLeafStage = memo(function WorkbenchLeafStage({
             sessions={sessions}
             onNavigate={onNavigate}
             onPickOffer={onPickOffer}
+            onOpenDirectory={onOpenDirectory}
           />
         ) : null}
       </div>
