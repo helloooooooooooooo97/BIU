@@ -165,6 +165,18 @@ function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((item, idx) => item === b[idx])
 }
 
+function sameDbPathMap(a: Record<string, string> | undefined, b: Record<string, string> | undefined): boolean {
+  const recA = a ?? {}
+  const recB = b ?? {}
+  const keysA = Object.keys(recA)
+  const keysB = Object.keys(recB)
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) {
+    if (recA[key] !== recB[key]) return false
+  }
+  return true
+}
+
 export const Workbench = memo(function Workbench({
   open,
   width,
@@ -489,14 +501,46 @@ export const Workbench = memo(function Workbench({
     if (modeChanged && prevWbId && independentHydratedRef.current) {
       saveCustomWorkbenchBind(prevWbId, captureBind())
     }
-    const seq = ++hydrateSeqRef.current
     const prev = persistForRef.current
+    const followReadyNow = Boolean(sessionId && inspectorReady)
+    if (
+      !modeChanged &&
+      prev === sessionId &&
+      persistReadyRef.current &&
+      followReadyNow &&
+      !pendingUrlContentRef.current &&
+      sessionInspector
+    ) {
+      const incomingOpened = (sessionInspector.opened ?? []).filter(
+        (id) => !retired.has(slotTabId(id)) && !isInspectorPaneAbandoned(id),
+      )
+      const incomingOrdered = orderOpenedTabsWithPinned(incomingOpened, sessionInspector.pinned ?? [])
+      const incomingRawTab =
+        sessionInspector.tab &&
+        !retired.has(slotTabId(sessionInspector.tab)) &&
+        !isInspectorPaneAbandoned(sessionInspector.tab)
+          ? sessionInspector.tab
+          : ''
+      const incomingTab =
+        incomingRawTab && incomingOrdered.opened.includes(incomingRawTab)
+          ? incomingRawTab
+          : incomingRawTab || incomingOrdered.opened[0] || ''
+      if (
+        incomingTab === tabRef.current &&
+        sameStringList(incomingOrdered.opened, openedRef.current) &&
+        sameStringList(incomingOrdered.pinned, pinnedRef.current) &&
+        sameDbPathMap(sessionInspector.dbPaths, snapshotInspectorDbPaths())
+      ) {
+        return
+      }
+    }
+    const seq = ++hydrateSeqRef.current
     if (!modeChanged && prev && prev !== sessionId && persistReadyRef.current) {
       hydratingRef.current = false
       void sessionView.patchInspector(prev, captureBind())
     }
     persistForRef.current = sessionId
-    persistReadyRef.current = Boolean(sessionId && inspectorReady)
+    persistReadyRef.current = followReadyNow
     hydratingRef.current = true
     const bind = sessionId && inspectorReady ? sessionInspector : readLocalWorkbenchBind()
     const tabNext = applyHydrated(bind, `follow:${sessionId ?? ''}`)
@@ -550,15 +594,11 @@ export const Workbench = memo(function Workbench({
       if (existingDir) {
         layoutStore.getState().setTabInLeaf(focusLeafNode.id, existingDir, { persist })
       } else {
-        const activeHomeId =
-          slotTabId(focusLeafNode.activeTab) === WORKBENCH_CATALOG_TAB_ID ? focusLeafNode.activeTab : ''
-        const activeHomePinned = Boolean(activeHomeId && curState.pinned.includes(activeHomeId))
         const dirId = nextRepeatableTabId(WORKBENCH_DIRECTORY_TAB_ID)
-        if (activeHomeId && !activeHomePinned && focusLeafNode.opened.includes(activeHomeId)) {
-          curState.replaceTabInLeaf(focusLeafNode.id, activeHomeId, dirId)
-        } else {
-          curState.openOrActivateTab(focusLeafNode.id, dirId, undefined, WORKBENCH_CATALOG_TAB_ID, { persist })
-        }
+        curState.openOrActivateTab(focusLeafNode.id, dirId, undefined, WORKBENCH_CATALOG_TAB_ID, {
+          persist,
+          preserveEmptyHome: true,
+        })
       }
     },
     [layoutStore],
@@ -608,6 +648,7 @@ export const Workbench = memo(function Workbench({
       } else {
         layoutStore.getState().openOrActivateTab(focusLeafNode.id, targetPaneId, undefined, WORKBENCH_CATALOG_TAB_ID, {
           persist: true,
+          preserveEmptyHome: true,
         })
       }
     },
@@ -750,7 +791,9 @@ export const Workbench = memo(function Workbench({
       const cur = layoutStore.getState()
       const sourceLeafId =
         (sourcePaneId ? findLeafByTab(cur.splitTree, sourcePaneId)?.id : undefined) ?? cur.focusedLeafId
-      cur.openOrActivateTab(sourceLeafId, next, split, WORKBENCH_CATALOG_TAB_ID)
+      cur.openOrActivateTab(sourceLeafId, next, split, WORKBENCH_CATALOG_TAB_ID, {
+        preserveEmptyHome: true,
+      })
     }
     return onAppEvents(['biu:inspector-tab', 'biu:workbench-tab'], (_type, _detail, event) => {
       onTab(event)
@@ -979,9 +1022,6 @@ export const Workbench = memo(function Workbench({
       const curState = layoutStore.getState()
       const resolvedLeafId = targetLeafId ?? curState.focusedLeafId
       const targetLeaf = findLeaf(curState.splitTree, resolvedLeafId) ?? listLeaves(curState.splitTree)[0]!
-      const activeHomeId =
-        slotTabId(targetLeaf.activeTab) === WORKBENCH_CATALOG_TAB_ID ? targetLeaf.activeTab : ''
-      const activeHomePinned = Boolean(activeHomeId && curState.pinned.includes(activeHomeId))
       const nextId = nextRepeatableTabId(WORKBENCH_DIRECTORY_TAB_ID)
 
       if (opts?.split === 'right') {
@@ -989,24 +1029,16 @@ export const Workbench = memo(function Workbench({
         return
       }
 
-      if (opts?.newTab || activeHomePinned) {
-        const liveLeafOpened = targetLeaf.opened.filter((id) => !isInspectorPaneAbandoned(id))
-        const baseOpened =
-          liveLeafOpened.length === 0 && !isSplitTree(curState.splitTree) ? [WORKBENCH_CATALOG_TAB_ID] : liveLeafOpened
-        const nextTree = updateLeaf(curState.splitTree, targetLeaf.id, (leaf) => ({
-          ...leaf,
-          opened: baseOpened.includes(nextId) ? baseOpened : [...baseOpened, nextId],
-          activeTab: nextId,
-        }))
-        curState.commitTree(nextTree, targetLeaf.id)
-        return
-      }
-
-      if (activeHomeId && targetLeaf.opened.includes(activeHomeId)) {
-        curState.replaceTabInLeaf(targetLeaf.id, activeHomeId, nextId)
-      } else {
-        curState.openOrActivateTab(targetLeaf.id, nextId, undefined, WORKBENCH_CATALOG_TAB_ID)
-      }
+      // 打开数据目录时绝不关闭或替换首页标签页，始终保留首页并新增激活数据目录标签
+      const liveLeafOpened = targetLeaf.opened.filter((id) => !isInspectorPaneAbandoned(id))
+      const baseOpened =
+        liveLeafOpened.length === 0 && !isSplitTree(curState.splitTree) ? [WORKBENCH_CATALOG_TAB_ID] : liveLeafOpened
+      const nextTree = updateLeaf(curState.splitTree, targetLeaf.id, (leaf) => ({
+        ...leaf,
+        opened: baseOpened.includes(nextId) ? baseOpened : [...baseOpened, nextId],
+        activeTab: nextId,
+      }))
+      curState.commitTree(nextTree, targetLeaf.id)
     },
     [layoutStore],
   )
@@ -1020,12 +1052,9 @@ export const Workbench = memo(function Workbench({
       const curState = layoutStore.getState()
       const resolvedLeafId = targetLeafId ?? curState.focusedLeafId
       const targetLeaf = findLeaf(curState.splitTree, resolvedLeafId) ?? listLeaves(curState.splitTree)[0]!
-      const activeCatalogId =
-        slotTabId(targetLeaf.activeTab) === WORKBENCH_CATALOG_TAB_ID ||
-        slotTabId(targetLeaf.activeTab) === WORKBENCH_DIRECTORY_TAB_ID
-          ? targetLeaf.activeTab
-          : ''
-      const activeCatalogPinned = Boolean(activeCatalogId && curState.pinned.includes(activeCatalogId))
+      const activeDirectoryId =
+        slotTabId(targetLeaf.activeTab) === WORKBENCH_DIRECTORY_TAB_ID ? targetLeaf.activeTab : ''
+      const activeDirectoryPinned = Boolean(activeDirectoryId && curState.pinned.includes(activeDirectoryId))
       const nextId = item.repeatable ? nextRepeatableTabId(item.id) : item.id
 
       if (opts?.split === 'right') {
@@ -1033,7 +1062,8 @@ export const Workbench = memo(function Workbench({
         return
       }
 
-      if (opts?.newTab || activeCatalogPinned) {
+      // 打开其他标签页时绝不关闭或替换首页；仅当当前停留在未固定的数据目录页且非新标签打开时才允许原地替换目录页
+      if (opts?.newTab || !activeDirectoryId || activeDirectoryPinned) {
         const existingOwner = findLeafByTab(curState.splitTree, nextId)
         if (existingOwner) {
           curState.setTabInLeaf(existingOwner.id, nextId)
@@ -1054,8 +1084,8 @@ export const Workbench = memo(function Workbench({
       const existingOwner = findLeafByTab(curState.splitTree, nextId)
       if (existingOwner) {
         let nextTree = setLeafActiveTab(curState.splitTree, existingOwner.id, nextId)
-        if (activeCatalogId && targetLeaf.opened.includes(activeCatalogId)) {
-          const closed = curState.closeTab(activeCatalogId, { silent: true })
+        if (targetLeaf.opened.includes(activeDirectoryId)) {
+          const closed = curState.closeTab(activeDirectoryId, { silent: true })
           if (closed) {
             nextTree = setLeafActiveTab(closed.snapshot.tree, existingOwner.id, nextId)
           }
@@ -1064,10 +1094,12 @@ export const Workbench = memo(function Workbench({
         return
       }
 
-      if (activeCatalogId && targetLeaf.opened.includes(activeCatalogId)) {
-        curState.replaceTabInLeaf(targetLeaf.id, activeCatalogId, nextId)
+      if (targetLeaf.opened.includes(activeDirectoryId)) {
+        curState.replaceTabInLeaf(targetLeaf.id, activeDirectoryId, nextId)
       } else {
-        curState.openOrActivateTab(targetLeaf.id, nextId)
+        curState.openOrActivateTab(targetLeaf.id, nextId, undefined, WORKBENCH_CATALOG_TAB_ID, {
+          preserveEmptyHome: true,
+        })
       }
     },
     [layoutStore],

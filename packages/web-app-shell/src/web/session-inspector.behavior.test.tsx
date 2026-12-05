@@ -1,4 +1,4 @@
-import { act } from 'react'
+import { act, useState } from 'react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent, render, within } from '@testing-library/react'
 import { flushDeferredStorageWrites, removeStorageKey } from '@biu/biu-ui/client-storage'
@@ -142,9 +142,11 @@ test('clicking plus directly adds a data catalog tab without a popover and picki
   expect(tabsAfterAdd.at(-1)?.textContent).toContain('首页')
   expect(view.getByTestId('inspector-catalog').className).toContain('is-active')
 
-  // 从新建的首页标签页中点选已打开的页面，不去重，替换为新的页面标签页
+  // 从新建的首页标签页中点选已打开的页面，不去重且保留首页标签页不关闭，新增页面标签页
   fireEvent.click(view.getByTestId('inspector-empty-database:/pages'))
-  expect(view.container.querySelectorAll('.inspector-tabs [role="tab"]').length).toBe(3)
+  const tabsAfterPick = [...view.container.querySelectorAll('.inspector-tabs [role="tab"]')]
+  expect(tabsAfterPick.length).toBe(4)
+  expect(tabsAfterPick.some((el) => el.textContent?.includes('首页'))).toBe(true)
   expect(view.container.querySelectorAll('[data-pane]').length).toBe(2)
 })
 
@@ -277,7 +279,7 @@ test('persists and restores inspector tabs locally when session inspector is not
   flushDeferredStorageWrites()
   const saved = JSON.parse(window.localStorage.getItem('biu.inspector.bind') || '{}')
   expect(saved.tab).toBe('database:/pages::rec1')
-  expect(saved.opened).toEqual(['database:/pages::rec1'])
+  expect(saved.opened).toEqual(['catalog', 'database:/pages::rec1'])
 
   first.unmount()
 
@@ -905,5 +907,129 @@ test('follow mode does not bounce URL back to stale sessionId while switching ag
   })
   expect(navigated.every((item) => item.to.startsWith('/agents/s-2'))).toBe(true)
   expect(navigated).toEqual([{ to: '/agents/s-2/w/home', replace: false }])
+  localStorage.clear()
+})
+
+test('opening other tabs from 首页 keeps 首页 open and never triggers self-echo hydration loops', async () => {
+  localStorage.clear()
+  setWorkbenchMode('follow')
+  let mockState = {
+    sessionId: 's-home-keep',
+    sessions: [{ id: 's-home-keep', title: 'Home Agent' }],
+    busySessions: {},
+    focusCallId: null,
+    inspectorReady: true,
+    sessionInspector: { tab: '', opened: [] as string[], pinned: [] as string[], dbPaths: {} as Record<string, string> },
+  }
+  const listeners = new Set<() => void>()
+  let patchCount = 0
+  const source = {
+    subscribe: (fn: () => void) => {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
+    get: () => mockState,
+    async patchInspector(_id: string, bind: { tab?: string; opened?: string[]; pinned?: string[]; dbPaths?: Record<string, string> }) {
+      patchCount += 1
+      mockState = {
+        ...mockState,
+        sessionInspector: {
+          tab: bind.tab ?? '',
+          opened: [...(bind.opened ?? [])],
+          pinned: [...(bind.pinned ?? [])],
+          dbPaths: { ...(bind.dbPaths ?? {}) },
+        },
+      }
+      for (const fn of listeners) fn()
+    },
+    clearInspectCall() {},
+    ensureTrajectory() {},
+    releaseTrajectory() {},
+  }
+  const slots = {
+    subscribe: () => () => {},
+    getVersion: () => 1,
+    list: () => [
+      entry('database:/pages', '页面', true),
+      entry('database:/tags', '标签'),
+      entry('database:/mcp', 'MCP', true),
+    ],
+  }
+  const useSessionView = bindSessionView(source as unknown as SessionViewService)
+  const navHistory: string[] = []
+
+  function RoutedWorkbench() {
+    const [pathname, setPathname] = useState('/agents/s-home-keep/w/home')
+    return (
+      <SessionInspector
+        open
+        width={640}
+        onWidthChange={() => {}}
+        useSessionView={useSessionView}
+        sessionView={source as unknown as SessionViewService}
+        slots={slots as unknown as SlotsService}
+        renderSlot={() => null}
+        collections={[{ path: '/pages' }, { path: '/tags' }, { path: '/mcp' }]}
+        locationPathname={pathname}
+        onNavigate={(to) => {
+          navHistory.push(to)
+          setPathname(to)
+        }}
+      />
+    )
+  }
+
+  const view = render(<RoutedWorkbench />)
+  await act(async () => {
+    await Promise.resolve()
+  })
+
+  // 1. Clicking a shortcut on 首页 opens the collection in a new tab WITHOUT closing 首页
+  await act(async () => {
+    fireEvent.click(view.getByTestId('inspector-empty-database:/pages'))
+    await Promise.resolve()
+  })
+  expect(view.getByTestId('inspector-tab-catalog')).toBeTruthy()
+  expect(view.container.querySelectorAll('.inspector-tabs [role="tab"]').length).toBe(2)
+
+  // 2. Switch back to 首页 and open 数据目录 -> 首页 still stays open
+  await act(async () => {
+    fireEvent.click(view.getByTestId('inspector-tab-catalog').querySelector('button')!)
+    await Promise.resolve()
+  })
+  await act(async () => {
+    fireEvent.click(within(view.getByTestId('workbench-home-rail')).getByRole('button', { name: '目录' }))
+    await Promise.resolve()
+  })
+  expect(view.getByTestId('inspector-tab-catalog')).toBeTruthy()
+  expect(view.getByTestId('inspector-directory').className).toContain('is-active')
+  expect(view.container.querySelectorAll('.inspector-tabs [role="tab"]').length).toBe(3)
+
+  // 3. Switch back to 首页 and open a non-repeatable tab -> 首页 still stays open; revealing it again activates it without closing 首页
+  await act(async () => {
+    fireEvent.click(view.getByTestId('inspector-tab-catalog').querySelector('button')!)
+    await Promise.resolve()
+  })
+  await act(async () => {
+    fireEvent.click(view.getByTestId('inspector-empty-database:/tags'))
+    await Promise.resolve()
+  })
+  expect(view.getByTestId('inspector-tab-catalog')).toBeTruthy()
+  expect(view.getByTestId('inspector-tab-database:/tags')).toBeTruthy()
+
+  await act(async () => {
+    fireEvent.click(view.getByTestId('inspector-tab-catalog').querySelector('button')!)
+    await Promise.resolve()
+  })
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('biu:inspector-tab', { detail: 'database:/tags' }))
+    await Promise.resolve()
+  })
+  expect(view.getByTestId('inspector-tab-catalog')).toBeTruthy()
+  expect(view.getByTestId('inspector-tab-database:/tags').getAttribute('aria-selected')).toBe('true')
+
+  // Guard: finite patchInspector & navigation counts (no update-depth loop)
+  expect(patchCount).toBeLessThan(12)
+  expect(navHistory.length).toBeLessThan(12)
   localStorage.clear()
 })

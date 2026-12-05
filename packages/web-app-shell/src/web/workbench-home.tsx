@@ -1678,14 +1678,12 @@ export const WorkbenchHome = memo(function WorkbenchHome({
             title="添加页面、视图、代理或目录到首页"
             data-testid="workbench-home-rail-add"
             onClick={() => {
-              setAddOpen((prev) => {
-                const next = !prev
-                if (next) {
-                  setAddQuery('')
-                  setAddTab('all')
-                }
-                return next
-              })
+              const next = !addOpen
+              setAddOpen(next)
+              if (next) {
+                setAddQuery('')
+                setAddTab('all')
+              }
             }}
           >
             <PlusIcon className="size-4 shrink-0" aria-hidden />

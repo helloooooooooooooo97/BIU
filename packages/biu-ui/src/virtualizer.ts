@@ -90,6 +90,7 @@ export function useCompilerSafeVirtualizer<
     totalSize: 0,
     scrollMargin: options.scrollMargin ?? 0,
   })
+  const snapshotRef = useRef<VirtualSnapshot>(snapshot)
 
   const syncSnapshot = useCallback((instance: Virtualizer<TScrollElement, TItemElement>, sync: boolean) => {
     const next: VirtualSnapshot = {
@@ -97,6 +98,8 @@ export function useCompilerSafeVirtualizer<
       totalSize: instance.getTotalSize(),
       scrollMargin: instance.options.scrollMargin,
     }
+    if (sameSnapshot(snapshotRef.current, next)) return
+    snapshotRef.current = next
     const apply = () => setSnapshot((prev) => (sameSnapshot(prev, next) ? prev : next))
     if (sync && !inEffectRef.current) flushSync(apply)
     else apply()

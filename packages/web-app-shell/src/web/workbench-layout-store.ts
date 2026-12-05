@@ -163,7 +163,7 @@ interface WorkbenchLayoutState {
     tabId: string,
     split?: 'right',
     catalogTabId?: string,
-    opts?: { persist?: boolean },
+    opts?: { persist?: boolean; preserveEmptyHome?: boolean },
   ) => WorkbenchCommitSnapshot
   replaceTabInLeaf: (leafId: string, oldTabId: string, newTabId: string) => WorkbenchCommitSnapshot
   addCatalogTab: (
@@ -336,10 +336,22 @@ export function createWorkbenchLayoutStore(initial?: {
 
       openOrActivateTab(sourceLeafId, tabId, split, catalogTabId = WORKBENCH_CATALOG_TAB_ID, opts) {
         const state = get()
-        const { tree, leafId } =
-          split === 'right'
-            ? openTabInRightSplit(state.splitTree, sourceLeafId, tabId, catalogTabId)
-            : addOrActivateTabInLeaf(state.splitTree, sourceLeafId, tabId)
+        if (split === 'right') {
+          const { tree, leafId } = openTabInRightSplit(state.splitTree, sourceLeafId, tabId, catalogTabId)
+          return commitTree(tree, leafId, { persist: opts?.persist ?? true })
+        }
+        let baseTree = state.splitTree
+        if (opts?.preserveEmptyHome && !isSplitTree(baseTree) && tabId !== catalogTabId && !tabId.startsWith(`${catalogTabId}::`)) {
+          const target = findLeaf(baseTree, sourceLeafId) ?? listLeaves(baseTree)[0]
+          if (target && target.opened.length === 0) {
+            baseTree = updateLeaf(baseTree, target.id, (leaf) => ({
+              ...leaf,
+              opened: [catalogTabId],
+              activeTab: catalogTabId,
+            }))
+          }
+        }
+        const { tree, leafId } = addOrActivateTabInLeaf(baseTree, sourceLeafId, tabId)
         return commitTree(tree, leafId, { persist: opts?.persist ?? true })
       },
 
