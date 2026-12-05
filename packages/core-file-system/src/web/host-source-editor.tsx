@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { BoundedMap } from '@biu/biu-ui/cache'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { Compartment, EditorSelection, EditorState, type Extension } from '@codemirror/state'
@@ -46,7 +47,7 @@ const theme = EditorView.theme({
   },
 })
 
-const hostLanguageCache = new Map<HostSourceLanguage, Promise<Extension>>()
+const hostLanguageCache = new BoundedMap<HostSourceLanguage, Promise<Extension>>(8)
 
 function languageSupport(language: HostSourceLanguage): Promise<Extension> {
   const cached = hostLanguageCache.get(language)

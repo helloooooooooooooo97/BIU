@@ -614,6 +614,12 @@ test('ingest coalesces consecutive chunks and skips trajectory on chat view', as
   const trajBefore = view.get().trajectory
   view.ingest('s1', { type: 'assistant/chunk', text: 'hel', seq: 2, ts: 3 })
   view.ingest('s1', { type: 'assistant/chunk', text: 'lo', seq: 3, ts: 4 })
+  // get() must stay pure (no synchronous mutation during React 19 useSyncExternalStore render)
+  const snapBeforeFlushA = view.get()
+  const snapBeforeFlushB = view.get()
+  assert.equal(snapBeforeFlushA, snapBeforeFlushB)
+  assert.equal(snapBeforeFlushA.events.filter((event) => event.type === 'assistant/chunk').length, 0)
+  view.flushPendingStreamEvents()
   assert.equal(view.get().events.filter((event) => event.type === 'assistant/chunk').length, 1)
   assert.equal(
     view.get().events.find((event) => event.type === 'assistant/chunk')?.type === 'assistant/chunk' &&
@@ -642,6 +648,7 @@ test('ingest keeps reasoning chunks separate from the answer', async () => {
   view.ingest('s1', { type: 'session/open', version: 1, seq: 0, ts: 1 })
   view.ingest('s1', { type: 'assistant/chunk', text: '想', channel: 'reasoning', seq: 1, ts: 2 })
   view.ingest('s1', { type: 'assistant/chunk', text: '答', seq: 2, ts: 3 })
+  view.flushPendingStreamEvents()
   const chunks = view.get().events.filter((event) => event.type === 'assistant/chunk')
   assert.equal(chunks.length, 2)
   const reply = view.get().nodes.find((node) => node.kind === 'reply')

@@ -1,4 +1,5 @@
 import { useEffect, useImperativeHandle, useRef, forwardRef } from 'react'
+import { BoundedMap } from '@biu/biu-ui/cache'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { HighlightStyle, LanguageDescription, syntaxHighlighting } from '@codemirror/language'
 import { Compartment, EditorSelection, EditorState, StateEffect, StateField, type Extension } from '@codemirror/state'
@@ -145,7 +146,7 @@ const markdownCodeLanguages: readonly LanguageDescription[] = [
   }),
 ]
 
-const languageExtensionCache = new Map<SourceLanguage, Promise<Extension>>()
+const languageExtensionCache = new BoundedMap<SourceLanguage, Promise<Extension>>(8)
 
 function languageSupport(language: SourceLanguage): Promise<Extension> {
   const cached = languageExtensionCache.get(language)

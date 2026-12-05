@@ -234,6 +234,23 @@ async function sendChannelMessageSafe(
   }
 }
 
+function toResourceOptions(
+  pageMentions: PageMentionItem[],
+  section: 'page' | 'block',
+  limit: number,
+): ResourceMentionOption[] {
+  return pageMentions
+    .filter((item) => (section === 'block' ? item.kind === 'block' : item.kind !== 'block'))
+    .slice(0, limit)
+    .map((item) => ({
+      section,
+      id: item.id,
+      label: item.label,
+      kindLabel: item.kindLabel,
+      ...(item.sub ? { sub: item.sub } : {}),
+    }))
+}
+
 export const ChannelComposer = memo(
   forwardRef<ChannelComposerHandle, ChannelComposerProps>(function ChannelComposer(
     { channelId, threadRootId, isDm, channelKind, members, resolveAvatar, replyTo, onClearReplyTo, onError, pick, embed = false },
@@ -357,20 +374,14 @@ export const ChannelComposer = memo(
       )
     }, [members, mentionQuery, resolveAvatar])
 
-    const toResourceOptions = (section: 'page' | 'block', limit: number): ResourceMentionOption[] =>
-      pageMentions
-        .filter((item) => (section === 'block' ? item.kind === 'block' : item.kind !== 'block'))
-        .slice(0, limit)
-        .map((item) => ({
-          section,
-          id: item.id,
-          label: item.label,
-          kindLabel: item.kindLabel,
-          ...(item.sub ? { sub: item.sub } : {}),
-        }))
-
-    const pageOptions = useMemo(() => toResourceOptions('page', MAX_PAGE_MENTION_ITEMS), [pageMentions])
-    const blockOptions = useMemo(() => toResourceOptions('block', MAX_BLOCK_MENTION_ITEMS), [pageMentions])
+    const pageOptions = useMemo(
+      () => toResourceOptions(pageMentions, 'page', MAX_PAGE_MENTION_ITEMS),
+      [pageMentions],
+    )
+    const blockOptions = useMemo(
+      () => toResourceOptions(pageMentions, 'block', MAX_BLOCK_MENTION_ITEMS),
+      [pageMentions],
+    )
 
     const allMentionOptions = useMemo<UnifiedMentionOption[]>(
       () => [...memberOptions, ...pageOptions, ...blockOptions],

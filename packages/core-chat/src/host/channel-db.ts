@@ -2,6 +2,7 @@ import { statSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { LRUCache } from 'lru-cache'
 import {
   biuSqlitePath,
   currentRequestWorkspaceId,
@@ -84,7 +85,16 @@ type CachedChannelDb = {
 /** Manages SQLite connection caching (by path + inode) and one-time channel schema/index bootstrap. */
 export class ChannelDbHandle {
   private schemaReady = new WeakSet<DatabaseSync>()
-  private cachedDbByPath = new Map<string, CachedChannelDb>()
+  private cachedDbByPath = new LRUCache<string, CachedChannelDb>({
+    max: Math.max(256, maxOpenWorkspaceShards()),
+    dispose: (entry) => {
+      try {
+        entry.conn.close()
+      } catch {
+        /* ignore */
+      }
+    },
+  })
   private disposed = false
 
   constructor(private dbOverride: DatabaseSync | null) {}
@@ -98,13 +108,13 @@ export class ChannelDbHandle {
     entry.checkedAt = now
     void stat(sqlitePath)
       .then((st) => {
-        if (this.disposed || this.cachedDbByPath.get(sqlitePath) !== entry) return
+        if (this.disposed || this.cachedDbByPath.peek(sqlitePath) !== entry) return
         if (st.ino !== 0 && entry.ino !== 0 && st.ino !== entry.ino) {
           entry.stale = true
         }
       })
       .catch(() => {
-        if (this.disposed || this.cachedDbByPath.get(sqlitePath) !== entry) return
+        if (this.disposed || this.cachedDbByPath.peek(sqlitePath) !== entry) return
         entry.stale = true
       })
       .finally(() => {
@@ -124,8 +134,6 @@ export class ChannelDbHandle {
       const now = Date.now()
       const isVitest = Boolean(process.env.VITEST)
       if (!isVitest && cached && !cached.stale) {
-        this.cachedDbByPath.delete(sqlitePath)
-        this.cachedDbByPath.set(sqlitePath, cached)
         if (!cached.checking && now - cached.checkedAt >= PROD_INODE_RECHECK_MS) {
           this.scheduleAsyncInodeRecheck(sqlitePath, cached, now)
         }
@@ -138,30 +146,15 @@ export class ChannelDbHandle {
           ino = 0
         }
         if (cached && !cached.stale && ino !== 0 && cached.ino === ino) {
-          this.cachedDbByPath.delete(sqlitePath)
-          this.cachedDbByPath.set(sqlitePath, cached)
           cached.checkedAt = now
           conn = cached.conn
         } else {
           if (cached) {
             this.cachedDbByPath.delete(sqlitePath)
-            try {
-              cached.conn.close()
-            } catch {
-              /* ignore */
-            }
           }
           const maxOpen = maxOpenWorkspaceShards()
           while (this.cachedDbByPath.size >= maxOpen) {
-            const oldestKey = this.cachedDbByPath.keys().next().value
-            if (!oldestKey) break
-            const oldest = this.cachedDbByPath.get(oldestKey)
-            this.cachedDbByPath.delete(oldestKey)
-            try {
-              oldest?.conn.close()
-            } catch {
-              /* ignore */
-            }
+            if (!this.cachedDbByPath.pop()) break
           }
           conn = openWorkspaceBiuForBase(basePath, wsId)
           let finalIno = ino
@@ -192,13 +185,6 @@ export class ChannelDbHandle {
 
   dispose() {
     this.disposed = true
-    for (const cached of this.cachedDbByPath.values()) {
-      try {
-        cached.conn.close()
-      } catch {
-        /* ignore */
-      }
-    }
     this.cachedDbByPath.clear()
   }
 }

@@ -565,14 +565,12 @@ export function apply(ctx: Context) {
       window.clearTimeout(debounce)
       debounce = window.setTimeout(() => void sync(), 40)
     }
-    const offReconnect = snapshot.onMessage('ws/reconnect', onWsReconnect)
-    const offSyncReset = snapshot.onMessage('sync/reset', onWsReconnect)
-    const offCtxReconnect = (ctx as unknown as { on: (name: string, fn: () => void) => () => void }).on(
-      'ws/reconnect',
-      onWsReconnect,
-    )
-    window.addEventListener('ws/reconnect', onWsReconnect)
-    window.addEventListener('biu:ws-reconnect', onWsReconnect)
+    const hasSnapshotBus = typeof snapshot.onMessage === 'function'
+    const offReconnect = hasSnapshotBus ? snapshot.onMessage('ws/reconnect', onWsReconnect) : undefined
+    const offSyncReset = hasSnapshotBus ? snapshot.onMessage('sync/reset', onWsReconnect) : undefined
+    if (!hasSnapshotBus) {
+      window.addEventListener('ws/reconnect', onWsReconnect)
+    }
     const offNotices = snapshot.onMessage('notices/change', () => {
       emitAppEventCoalesced('biu:notices-change')
     })
@@ -630,11 +628,11 @@ export function apply(ctx: Context) {
       bindInspectorSnapshot(undefined)
       window.clearTimeout(debounce)
       offSnap?.()
-      offReconnect()
-      offSyncReset()
-      offCtxReconnect()
-      window.removeEventListener('ws/reconnect', onWsReconnect)
-      window.removeEventListener('biu:ws-reconnect', onWsReconnect)
+      offReconnect?.()
+      offSyncReset?.()
+      if (!hasSnapshotBus) {
+        window.removeEventListener('ws/reconnect', onWsReconnect)
+      }
       offNotices()
       off()
     }

@@ -1,5 +1,6 @@
 import type { DbRecord, FsdbChangeDetail, FsdbRecordDelta } from '@biu/type-file-system'
 import { isEditorDoc, serializeDocFallbackMarkdown, type EditorDoc } from '@biu/type-file-system/editor-doc'
+import { KeyedSingleflight } from '@biu/biu-ui/cache'
 import { BoundedMap } from './bounded-map.ts'
 import { readJson } from './db-client.ts'
 import { invalidateEntityPrefix, patchEntity, removeEntity, upsertEntity } from './entity-store.ts'
@@ -24,8 +25,8 @@ const HOVER_DEBOUNCE_MS = 60
 
 const recordCache = new BoundedMap<string, PrefetchedRecordEntry>(PREFETCH_MAX)
 const contentCache = new BoundedMap<string, PrefetchedContentEntry>(PREFETCH_MAX)
-const inflightRecord = new Map<string, Promise<DbRecord | null>>()
-const inflightContent = new Map<string, Promise<PrefetchedContentEntry | null>>()
+const inflightRecord = new KeyedSingleflight<string, DbRecord | null>()
+const inflightContent = new KeyedSingleflight<string, PrefetchedContentEntry | null>()
 const hoverTimers = new Map<string, ReturnType<typeof setTimeout>>()
 let detailChunkWarmed = false
 let cacheGen = 0
@@ -240,38 +241,34 @@ export function prefetchRecordNow(
     })
   }
   const recHit = recordCache.get(key)
-  if ((!recHit || !isFresh(recHit.fetchedAt)) && !inflightRecord.has(key)) {
-    const req = readJson<{ value?: DbRecord }>(`/api/db/read?path=${encodeURIComponent(key)}`)
-      .then((data) => {
-        const row = data?.value
-        if (cacheGen === startGen && row?.id) {
-          rememberPrefetchedRecord(key, row)
-          return row
-        }
-        return null
-      })
-      .catch(() => null)
-      .finally(() => {
-        if (inflightRecord.get(key) === req) inflightRecord.delete(key)
-      })
-    inflightRecord.set(key, req)
+  if (!recHit || !isFresh(recHit.fetchedAt)) {
+    void inflightRecord.run(key, () =>
+      readJson<{ value?: DbRecord }>(`/api/db/read?path=${encodeURIComponent(key)}`)
+        .then((data) => {
+          const row = data?.value
+          if (cacheGen === startGen && row?.id) {
+            rememberPrefetchedRecord(key, row)
+            return row
+          }
+          return null
+        })
+        .catch(() => null),
+    )
   }
   if (opts.includeContent !== false) {
     const bodyHit = contentCache.get(key)
-    if ((!bodyHit || !isFresh(bodyHit.fetchedAt)) && !inflightContent.has(key)) {
-      const req = readJson<{ value?: unknown; doc?: unknown; version?: number }>(
-        `/api/db/content?path=${encodeURIComponent(key)}&includeBody=0`,
+    if (!bodyHit || !isFresh(bodyHit.fetchedAt)) {
+      void inflightContent.run(key, () =>
+        readJson<{ value?: unknown; doc?: unknown; version?: number }>(
+          `/api/db/content?path=${encodeURIComponent(key)}&includeBody=0`,
+        )
+          .then((data) => {
+            if (cacheGen !== startGen) return null
+            rememberPrefetchedContent(key, data ?? {})
+            return contentCache.get(key) ?? null
+          })
+          .catch(() => null),
       )
-        .then((data) => {
-          if (cacheGen !== startGen) return null
-          rememberPrefetchedContent(key, data ?? {})
-          return contentCache.get(key) ?? null
-        })
-        .catch(() => null)
-        .finally(() => {
-          if (inflightContent.get(key) === req) inflightContent.delete(key)
-        })
-      inflightContent.set(key, req)
     }
   }
 }

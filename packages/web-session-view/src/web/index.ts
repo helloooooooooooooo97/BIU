@@ -248,9 +248,10 @@ export class SessionViewService extends Service {
     return () => this.listeners.delete(listener)
   }
 
-  get = () => {
-    this.realtime.flushPendingStreamEvents()
-    return this.value
+  get = () => this.value
+
+  flushPendingStreamEvents = () => {
+    this.realtime.flushChunkFrame()
   }
 
   setView(view: ConversationView) {
@@ -506,6 +507,7 @@ export class SessionViewService extends Service {
   }
 
   async load(sessionId: string, options: { view?: ConversationView; wait?: boolean } = {}) {
+    this.realtime.flushChunkFrame()
     const view = options.view ?? this.value.view
     const wait = options.wait === true
     const switching = Boolean(this.value.sessionId && this.value.sessionId !== sessionId)
@@ -709,6 +711,7 @@ export class SessionViewService extends Service {
   }
 
   private stashCurrent() {
+    this.realtime.flushChunkFrame()
     const id = this.value.sessionId
     if (!id || !this.value.nodes.length) return
     this.putCache(id, {
@@ -734,6 +737,7 @@ export class SessionViewService extends Service {
 
   /** 上滑加载更早 chat turn；返回是否真正拉到了数据 */
   async loadOlder(): Promise<boolean> {
+    this.realtime.flushChunkFrame()
     const { sessionId, hasMoreOlder, loadingOlder, events } = this.value
     if (!sessionId || !hasMoreOlder || loadingOlder) return false
     const beforeSeq = events[0]?.seq
@@ -1049,6 +1053,7 @@ export class SessionViewService extends Service {
     extraTools: string[] = [],
     images: Array<{ name: string; mime: string; url: string }> = [],
   ) {
+    this.realtime.flushChunkFrame()
     const content = text.trim()
     const pics = images
       .filter((item) => item?.url && /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i.test(item.url))
@@ -1221,6 +1226,7 @@ export class SessionViewService extends Service {
   }
 
   async cancel() {
+    this.realtime.flushChunkFrame()
     const sessionId = this.value.sessionId
     if (!sessionId) return
     const goal = this.value.sessions.find((item) => item.id === sessionId)?.goal

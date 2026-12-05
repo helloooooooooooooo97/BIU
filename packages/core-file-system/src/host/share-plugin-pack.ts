@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { access, readdir, readFile } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
+import { BoundedMap } from '@biu/biu-ui/cache'
 import { isSharePluginId } from '../share-resources.ts'
 import { zipByteFiles } from '../shared/zip.ts'
 
@@ -9,8 +10,8 @@ export { zipByteFiles }
 const SKIP = new Set(['node_modules', '.git', '.DS_Store'])
 const SHARE_PLUGIN_CACHE_TTL_MS = 15_000
 const SHARE_PLUGIN_CACHE_MAX = 32
-const sharePluginZipCache = new Map<string, { data: Uint8Array; expiresAt: number }>()
-const sharePluginWebJsCache = new Map<string, { body: string; expiresAt: number }>()
+const sharePluginZipCache = new BoundedMap<string, { data: Uint8Array; expiresAt: number }>(SHARE_PLUGIN_CACHE_MAX)
+const sharePluginWebJsCache = new BoundedMap<string, { body: string; expiresAt: number }>(SHARE_PLUGIN_CACHE_MAX)
 
 export type SharePluginPackOptions = {
   pluginDir?: string
@@ -228,10 +229,6 @@ export async function readSharePluginWebJsAsync(
     if (!file.startsWith(root + sep) && file !== root) continue
     try {
       const body = await readFile(file, 'utf8')
-      if (sharePluginWebJsCache.size >= SHARE_PLUGIN_CACHE_MAX) {
-        const oldest = sharePluginWebJsCache.keys().next().value
-        if (oldest !== undefined) sharePluginWebJsCache.delete(oldest)
-      }
       sharePluginWebJsCache.set(cacheKey, { body, expiresAt: now + SHARE_PLUGIN_CACHE_TTL_MS })
       return body
     } catch {
@@ -258,10 +255,6 @@ export async function zipSharePluginSourceAsync(
   await walkFilesAsync(root, root, files, includeHost)
   if (!files.length) return null
   const data = zipByteFiles(files.map((file) => ({ name: `${id}/${file.name}`, data: file.data })))
-  if (sharePluginZipCache.size >= SHARE_PLUGIN_CACHE_MAX) {
-    const oldest = sharePluginZipCache.keys().next().value
-    if (oldest !== undefined) sharePluginZipCache.delete(oldest)
-  }
   sharePluginZipCache.set(cacheKey, { data, expiresAt: now + SHARE_PLUGIN_CACHE_TTL_MS })
   return data
 }

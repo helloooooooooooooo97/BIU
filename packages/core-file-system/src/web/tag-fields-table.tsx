@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import {
   REQUIRED_RECORD_FIELDS,
   TAG_PROPERTY_TYPES,
@@ -260,8 +260,7 @@ function FieldViewEditorPopover({
   const [nameDraft, setNameDraft] = useState(view.name)
   const [codeDraft, setCodeDraft] = useState(view.code)
   const [compileCheck, setCompileCheck] = useState<{ ok: boolean; error?: string } | null>(null)
-  const anchorRef = useRef<HTMLElement | null>(anchorEl)
-  anchorRef.current = anchorEl
+  const anchorRef = useMemo<RefObject<HTMLElement | null>>(() => ({ current: anchorEl }), [anchorEl])
   const fieldLabel = field.label ?? field.key
 
   useEffect(() => {
@@ -811,6 +810,21 @@ export function TagFieldsTable({
     [viewState],
   )
 
+  const [fallbackAnchorEl, setFallbackAnchorEl] = useState<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    if (!editingView) {
+      setFallbackAnchorEl((prev) => (prev === null ? prev : null))
+      return
+    }
+    const next =
+      (editingView.anchorEl?.isConnected ? editingView.anchorEl : null) ??
+      panelRef.current?.querySelector<HTMLElement>(
+        `[data-testid="fsdb-tag-field-views-${editingView.fieldKey}"]`,
+      ) ??
+      null
+    setFallbackAnchorEl((prev) => (prev === next ? prev : next))
+  }, [editingView, tag])
+
   const activeField = editingView ? fieldByKey.get(editingView.fieldKey) ?? null : null
   const activeView =
     activeField && editingView
@@ -818,11 +832,7 @@ export function TagFieldsTable({
       : null
   const activeAnchorEl =
     editingView
-      ? (editingView.anchorEl?.isConnected ? editingView.anchorEl : null) ??
-        panelRef.current?.querySelector<HTMLElement>(
-          `[data-testid="fsdb-tag-field-views-${editingView.fieldKey}"]`,
-        ) ??
-        null
+      ? (editingView.anchorEl?.isConnected ? editingView.anchorEl : null) ?? fallbackAnchorEl
       : null
 
   return (
