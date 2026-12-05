@@ -227,10 +227,8 @@ test('workbench tabs support browser-style pinning, unified pane menu with Heroi
   assert.match(css, /\.inspector-tab\.is-pinned \.inspector-crumb-actions/)
   assert.doesNotMatch(css, /\.inspector-split-leaf\.is-focused::before/)
   assert.match(css, /\.inspector-split-leaf:not\(\.is-focused\) \.inspector-tab\.is-active[\s\S]*?color:\s*var\(--biu-color-text-muted\)/)
-  // Wide mode raises --fsdb-side-min instead of adding padding directly on .fsdb-detail-main > :not(.fsdb-page-banner),
-  // preventing double left padding on .fsdb-tag-collect (属性 / 引用) boards.
-  assert.match(css, /\.inspector-split-leaf-stage \.fsdb-page\.is-full-width,[\s\S]*?\.fsdb-tag-collect \.fsdb-page\.is-sheet\s*\{[^}]*--fsdb-side-min:\s*68px/)
-  assert.doesNotMatch(css, /\.inspector-split-leaf-stage \.fsdb-page\.is-full-width \.fsdb-detail-main > :not\(\.fsdb-page-banner\)\s*\{/)
+  // Non-home views do not mount the left floating rail, so workbench.css must not override .fsdb-page.is-full-width padding.
+  assert.doesNotMatch(css, /\.inspector-split-leaf-stage \.fsdb-page\.is-full-width/)
   // Layout prefs embedded in pane more-menu must beat .fsdb-tool-flyout specificity and match .inspector-tab-context-item (12.5px, 400).
   assert.match(
     css,

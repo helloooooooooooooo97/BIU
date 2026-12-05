@@ -1034,7 +1034,7 @@ test('opening other tabs from 首页 keeps 首页 open and never triggers self-e
   localStorage.clear()
 })
 
-test('left floating navigation rail stays visible across 主页, 数据目录, and collection view panes with live active state', async () => {
+test('left floating navigation rail renders only on 主页 and hides on 数据目录 and other view panes', async () => {
   localStorage.clear()
   setWorkbenchMode('follow')
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
@@ -1105,33 +1105,37 @@ test('left floating navigation rail stays visible across 主页, 数据目录, a
   expect(view.getByTestId('workbench-home-nav-catalog').className).not.toContain('is-active')
   expect(view.getByTestId('workbench-home-rail-dir-pages')).toBeTruthy()
 
-  // 2. Switch to 数据目录: rail remains visible and 目录 icon becomes active
+  // 2. Switch to 数据目录: rail is not rendered outside 主页
   await act(async () => {
     fireEvent.click(view.getByTestId('workbench-home-nav-catalog'))
     await Promise.resolve()
   })
   expect(view.getByTestId('inspector-directory').className).toContain('is-active')
-  expect(view.getByTestId('workbench-home-rail')).toBeTruthy()
-  expect(view.getByTestId('workbench-home-nav-catalog').className).toContain('is-active')
-  expect(view.getByTestId('workbench-home-nav-home').className).not.toContain('is-active')
+  expect(view.queryByTestId('workbench-home-rail')).toBeNull()
 
-  // 3. Open 页面 view from pinned rail icon: rail stays visible on the view pane and 页面 icon becomes active
+  // 3. Switch back to 主页 tab -> rail reappears, then open 页面 view -> rail hides on collection view
+  const getHomeTabBtn = () =>
+    view.getByRole('tab', { name: '主页' }).querySelector('.inspector-tab-main') as HTMLButtonElement
+  await act(async () => {
+    fireEvent.click(getHomeTabBtn())
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+  expect(view.getByTestId('workbench-home-rail')).toBeTruthy()
   await act(async () => {
     fireEvent.click(view.getByTestId('workbench-home-rail-dir-pages'))
     await Promise.resolve()
   })
   expect(view.container.querySelector('[data-pane^="database:/pages"]')).toBeTruthy()
-  expect(view.getByTestId('workbench-home-rail')).toBeTruthy()
-  expect(view.getByTestId('workbench-home-rail-dir-pages').className).toContain('is-active')
-  expect(view.getByTestId('workbench-home-nav-home').className).not.toContain('is-active')
-  expect(view.getByTestId('workbench-home-nav-catalog').className).not.toContain('is-active')
+  expect(view.queryByTestId('workbench-home-rail')).toBeNull()
 
-  // 4. Click 主页 icon on the rail from the collection view -> switches back to 主页
+  // 4. Switch back to 主页 tab -> rail is shown again with 主页 active
   await act(async () => {
-    fireEvent.click(view.getByTestId('workbench-home-nav-home'))
+    fireEvent.click(getHomeTabBtn())
     await Promise.resolve()
   })
   expect(view.getByTestId('inspector-catalog').className).toContain('is-active')
+  expect(view.getByTestId('workbench-home-rail')).toBeTruthy()
   expect(view.getByTestId('workbench-home-nav-home').className).toContain('is-active')
   localStorage.clear()
 })

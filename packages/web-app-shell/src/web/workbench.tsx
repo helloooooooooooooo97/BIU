@@ -1017,29 +1017,6 @@ export const Workbench = memo(function Workbench({
     [layoutStore],
   )
 
-  const openHome = useCallback(
-    (opts?: { newTab?: boolean }, targetLeafId?: string) => {
-      const curState = layoutStore.getState()
-      const resolvedLeafId = targetLeafId ?? curState.focusedLeafId
-      const targetLeaf = findLeaf(curState.splitTree, resolvedLeafId) ?? listLeaves(curState.splitTree)[0]!
-      if (opts?.newTab) {
-        addCatalogTab(targetLeaf.id)
-        return
-      }
-      const existingHome = targetLeaf.opened.find((id) => slotTabId(id) === WORKBENCH_CATALOG_TAB_ID)
-      if (existingHome) {
-        curState.setTabInLeaf(targetLeaf.id, existingHome)
-        return
-      }
-      if (targetLeaf.opened.length === 0) {
-        curState.setTabInLeaf(targetLeaf.id, '')
-        return
-      }
-      curState.openOrActivateTab(targetLeaf.id, WORKBENCH_CATALOG_TAB_ID, undefined, WORKBENCH_CATALOG_TAB_ID)
-    },
-    [addCatalogTab, layoutStore],
-  )
-
   const openDirectory = useCallback(
     (opts?: { newTab?: boolean; split?: 'right' }, targetLeafId?: string) => {
       const curState = layoutStore.getState()
@@ -1555,7 +1532,6 @@ export const Workbench = memo(function Workbench({
                   onNavigate={onNavigate}
                   renderSlot={renderSlot}
                   onPickOffer={pickOffer}
-                  onOpenHome={openHome}
                   onOpenDirectory={openDirectory}
                 />
               </section>
