@@ -87,14 +87,33 @@ export type OpenedAsset =
     }
 
 const MAX_DOC_ETAG_CACHE = 256
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/i
 
 export class FileSystemAssets {
   private docEtagCache = new BoundedMap<string, { size: number; mtimeMs: number; etag: string }>(MAX_DOC_ETAG_CACHE)
+  private docWriteLocks = new Map<string, Promise<void>>()
 
   constructor(
     private dir = assetsRootPath(dataHome()),
     private blob?: BlobStorePort,
   ) {}
+
+  private async serializeDocWrite<T>(key: string, run: () => Promise<T>): Promise<T> {
+    const prev = this.docWriteLocks.get(key) ?? Promise.resolve()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const tail = prev.then(() => gate, () => gate)
+    this.docWriteLocks.set(key, tail)
+    await prev
+    try {
+      return await run()
+    } finally {
+      release()
+      if (this.docWriteLocks.get(key) === tail) this.docWriteLocks.delete(key)
+    }
+  }
 
   setBlobStore(blob?: BlobStorePort) {
     this.blob = blob
@@ -133,25 +152,28 @@ export class FileSystemAssets {
   async writeDoc(name: string, content: string | Buffer | Uint8Array, opts?: { etag?: string }) {
     const file = basename(name)
     if (!file || file !== name.replace(/\\/g, '/') || !isAssetFileName(file)) throw new Error('invalid asset')
-    if (this.blob) {
-      const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : Buffer.from(content)
-      const expected = parseIfMatch(opts?.etag)
-      const existing = await this.blob.get(`name/${file}`, { rootDir: this.dir })
-      const currentEtag = existing ? contentAddressHash(existing) : ''
-      if (currentEtag) {
-        if (!expected || expected !== currentEtag) {
-          throw new AssetConflictError(currentEtag)
+    return this.serializeDocWrite(file, async () => {
+      if (this.blob) {
+        const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : Buffer.from(content)
+        const nextEtag = contentAddressHash(buf)
+        const expected = parseIfMatch(opts?.etag)
+        const existing = await this.blob.get(`name/${file}`, { rootDir: this.dir })
+        const currentEtag = existing ? contentAddressHash(existing) : ''
+        if (currentEtag) {
+          if (!expected || expected !== currentEtag) {
+            throw new AssetConflictError(currentEtag)
+          }
+        } else if (expected) {
+          throw new AssetConflictError('')
         }
-      } else if (expected) {
-        throw new AssetConflictError('')
+        const meta = await this.blob.put(`name/${file}`, buf, { contentType: mimeOfAsset(file), rootDir: this.dir })
+        this.docEtagCache.delete(join(this.docRoot(), file))
+        return { name: file, href: assetHref(file), etag: nextEtag, bytes: meta.size, storage: 'name' as const }
       }
-      const meta = await this.blob.put(`name/${file}`, buf, { contentType: mimeOfAsset(file), rootDir: this.dir })
+      const written = await writeDocument(this.docRoot(), file, content, opts)
       this.docEtagCache.delete(join(this.docRoot(), file))
-      return { name: file, href: assetHref(file), etag: meta.etag ?? contentAddressHash(buf), bytes: meta.size, storage: 'name' as const }
-    }
-    const written = await writeDocument(this.docRoot(), file, content, opts)
-    this.docEtagCache.delete(join(this.docRoot(), file))
-    return { name: written.name, href: assetHref(written.name), etag: written.etag, bytes: written.bytes.length, storage: 'name' as const }
+      return { name: written.name, href: assetHref(written.name), etag: written.etag, bytes: written.bytes.length, storage: 'name' as const }
+    })
   }
 
   async read(name: string) {
@@ -255,12 +277,12 @@ export class FileSystemAssets {
       if (!isHashedAssetName(file) && opts?.matchesEtag && typeof this.blob.head === 'function') {
         try {
           const meta = await this.blob.head(`name/${file}`, { rootDir: this.dir })
-          if (meta?.etag && opts.matchesEtag(`"${meta.etag}"`)) {
+          if (meta?.etag && SHA256_HEX_RE.test(meta.etag) && opts.matchesEtag(`"${meta.etag.toLowerCase()}"`)) {
             return {
               kind: 'not-modified',
               size: meta.size,
               type: mimeOfAsset(file),
-              etag: meta.etag,
+              etag: meta.etag.toLowerCase(),
               storage: 'name',
             }
           }
@@ -269,6 +291,15 @@ export class FileSystemAssets {
         }
       }
       const loaded = await this.readAny(file)
+      if (opts?.matchesEtag?.(`"${loaded.etag}"`)) {
+        return {
+          kind: 'not-modified',
+          size: loaded.bytes.length,
+          type: loaded.type,
+          etag: loaded.etag,
+          storage: loaded.storage,
+        }
+      }
       return {
         kind: 'buffer',
         bytes: loaded.bytes,

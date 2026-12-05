@@ -8,6 +8,7 @@ import {
   workspaceFromSqlite,
 } from '@biu/host-plugin-loader/data-dir'
 import type { BlobStorePort } from '@biu/host-plugin-loader/ports'
+import { runInSqliteTx } from './db-mutation-engine.ts'
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
 export type GcCasAssetsOpts = Parameters<typeof gcCasAssets>[0] & {
@@ -41,6 +42,7 @@ export type AssetGcNoticeSink = {
 
 export type AssetGcHooks = {
   db: DatabaseSync
+  extraDbs?: DatabaseSync[]
   assetsDir: string
   sqlitePath: string
   notices?: AssetGcNoticeSink
@@ -50,6 +52,8 @@ export type AssetGcHooks = {
 function assetGcContext(hooks: AssetGcHooks): GcCasAssetsOpts {
   return {
     db: hooks.db,
+    ...(hooks.extraDbs?.length ? { extraDbs: hooks.extraDbs } : {}),
+    runInDbTx: runInSqliteTx,
     assetsDir: hooks.assetsDir,
     ...workspaceFromSqlite(hooks.sqlitePath),
     ...(hooks.blob ? { blob: hooks.blob } : {}),

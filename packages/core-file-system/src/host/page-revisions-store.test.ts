@@ -355,3 +355,161 @@ test('PageRevisionStore stores compact fast-diff deltas, deduplicates unchanged 
     db.close()
   }
 })
+
+test('B5: PageRevisionStore.record preserves doc_json AST when op=fields omits docJson (both coalesced and outside coalesce window)', () => {
+  const db = openAndMigrateBiu(':memory:')
+  const store = new PageRevisionStore()
+  const alice = { kind: 'user' as const, id: 'alice', name: 'Alice' }
+  const richDoc = JSON.stringify({
+    type: 'doc',
+    content: [
+      { type: 'paragraph', attrs: { blockId: 'b1' }, content: [{ type: 'text', text: 'Rich AST paragraph' }] },
+      { type: 'editorBlock', attrs: { blockId: 'b2', kind: 'callout', plugin: 'core', data: { tone: 'info' } } },
+    ],
+  })
+
+  try {
+    store.record(db, {
+      recordId: 'p-ast',
+      op: 'create',
+      actor: alice,
+      title: 'v1',
+      body: 'init',
+      fields: { title: 'v1' },
+      now: 1_000,
+    })
+
+    // Save rich doc-v1 content at t=10_000 (version 2)
+    const rev2 = store.record(db, {
+      recordId: 'p-ast',
+      op: 'content',
+      actor: alice,
+      title: 'v1',
+      body: 'Rich AST paragraph',
+      docJson: richDoc,
+      fields: { title: 'v1' },
+      now: 10_000,
+    })!
+    assert.equal(rev2.version, 2)
+
+    // Within 5-minute coalesce window (t=12_000): title rename omits docJson -> MUST NOT wipe doc_json!
+    const coalesced = store.record(db, {
+      recordId: 'p-ast',
+      op: 'fields',
+      actor: alice,
+      title: 'Renamed Title',
+      body: 'Rich AST paragraph',
+      fields: { title: 'Renamed Title' },
+      changes: [{ field: 'title', label: '标题', before: 'v1', after: 'Renamed Title' }],
+      now: 12_000,
+    })!
+    assert.equal(coalesced.id, rev2.id, 'must coalesce into version 2')
+    assert.equal(store.get(db, 'p-ast', rev2.id)?.docJson, richDoc, 'coalesced fields edit must preserve doc_json AST')
+
+    // Outside 5-minute coalesce window (t=400_000): field edit omits docJson -> new version MUST also preserve doc_json!
+    const rev3 = store.record(db, {
+      recordId: 'p-ast',
+      op: 'fields',
+      actor: alice,
+      title: 'Renamed Again',
+      body: 'Rich AST paragraph',
+      fields: { title: 'Renamed Again' },
+      changes: [{ field: 'title', label: '标题', before: 'Renamed Title', after: 'Renamed Again' }],
+      now: 400_000,
+    })!
+    assert.equal(rev3.version, 3)
+    assert.equal(store.get(db, 'p-ast', rev3.id)?.docJson, richDoc, 'non-coalesced fields edit must preserve doc_json AST')
+  } finally {
+    db.close()
+  }
+})
+
+test('B5: db.update(fields) and db.restorePageRevision preserve EditorDoc AST end-to-end', async () => {
+  const ctx = new Context()
+  const db = new DatabaseService(ctx)
+  db.tags.open(':memory:')
+  const pageRows = new Map<string, { id: string; title: string; notes: string; parentId: string; dependsOn: string[]; createdAt: number; updatedAt: number }>()
+
+  db.register({
+    id: 'pages',
+    path: '/pages',
+    label: '页面',
+    schema: {
+      labelField: 'title',
+      contentField: 'notes',
+      parentField: 'parentId',
+      contentBackend: 'editorContent',
+      fields: {
+        id: { type: 'string' },
+        title: { type: 'string', label: '标题', writable: true },
+        notes: { type: 'file', label: '正文', writable: true },
+        parentId: { type: 'ref', label: '父级', writable: true },
+        dependsOn: { type: 'multi-ref', label: '依赖', writable: true },
+        createdAt: { type: 'datetime' },
+        updatedAt: { type: 'datetime' },
+      },
+    },
+    records: { create: true, update: true, delete: true },
+    list: async () => [...pageRows.values()],
+    get: async (id) => pageRows.get(id) ?? null,
+    create: async (rows) =>
+      rows.map((r, i) => {
+        const id = String(r.id || `ast-p-${i + 1}`)
+        const rec = {
+          id,
+          title: String(r.title ?? '未命名'),
+          notes: '',
+          parentId: String(r.parentId ?? ''),
+          dependsOn: [],
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        }
+        pageRows.set(id, rec)
+        return rec
+      }),
+    update: async (id, patch) => {
+      const cur = pageRows.get(id)!
+      if (patch.title !== undefined) cur.title = String(patch.title)
+      if (patch.notes !== undefined) cur.notes = String(patch.notes)
+      cur.updatedAt = Date.now()
+      return { ...cur }
+    },
+    remove: async (q) => {
+      for (const id of q.ids ?? []) pageRows.delete(id)
+      return q.ids ?? []
+    },
+  })
+
+  try {
+    const created = await db.create('/pages', [{ id: 'doc-p1', title: 'Doc V1 Page' }])
+    const pageId = String(created.items[0]!.value.id)
+    const richDoc = {
+      type: 'doc' as const,
+      content: [
+        { type: 'paragraph', attrs: { blockId: 'blk11111' }, content: [{ type: 'text', text: 'Structured AST body' }] },
+      ],
+    }
+
+    // Write structured doc-v1 content
+    await db.writeContent(`/pages/${pageId}`, 'Structured AST body', undefined, { doc: richDoc })
+
+    // Immediately rename title (triggers op='fields' within coalesce window!)
+    await db.update(`/pages/${pageId}`, { title: 'Doc V1 Renamed' })
+
+    const revsAfterRename = await db.listPageRevisions(pageId)
+    const latestRev = await db.getPageRevision(pageId, revsAfterRename.items[0]!.id)
+    assert.ok(latestRev.docJson, 'op=fields coalesced revision must preserve docJson')
+    assert.deepEqual(JSON.parse(latestRev.docJson!), richDoc)
+
+    // Restore back to that revision -> op='restore' revision MUST also retain docJson!
+    const restored = await db.restorePageRevision(pageId, latestRev.id)
+    assert.equal(restored.ok, true)
+    assert.ok(restored.revision)
+    const restoreRevDetail = await db.getPageRevision(pageId, restored.revision!.id)
+    assert.equal(restoreRevDetail.op, 'restore')
+    assert.ok(restoreRevDetail.docJson, 'op=restore revision must preserve docJson AST')
+    assert.deepEqual(JSON.parse(restoreRevDetail.docJson!), richDoc)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

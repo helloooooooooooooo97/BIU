@@ -1,6 +1,6 @@
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
-import { assetNamesFromHtml, assetNamesFromMarkdown, collectAssetNames } from '@biu/type-file-system/asset-ref'
+import { assetNamesFromMarkdown, collectAssetNames } from '@biu/type-file-system/asset-ref'
 import {
   applyEditorDocPatch,
   blockRowsToDoc,
@@ -29,6 +29,52 @@ import {
 } from '@biu/type-file-system/editor-doc'
 import { replacePageBlockRefs } from './adopt-cas-assets.ts'
 import { tableColumnNames, tableNames } from './biu-schema.ts'
+import { unwrapSqliteHandle } from './sqlite-pool.ts'
+
+let editorTxSavepointSeq = 0
+
+function isRawDbInTransaction(db: DatabaseSync): boolean {
+  const raw = unwrapSqliteHandle(db)
+  try {
+    return Boolean((raw as unknown as { isTransaction?: boolean }).isTransaction)
+  } catch {
+    return false
+  }
+}
+
+function runEditorSyncTx<T>(db: DatabaseSync, transaction: boolean | undefined, run: () => T): T {
+  if (transaction === false) return run()
+  if (isRawDbInTransaction(db)) {
+    const sp = `biu_ed_${++editorTxSavepointSeq}`
+    db.exec(`SAVEPOINT ${sp}`)
+    try {
+      const res = run()
+      db.exec(`RELEASE SAVEPOINT ${sp}`)
+      return res
+    } catch (error) {
+      try {
+        db.exec(`ROLLBACK TO SAVEPOINT ${sp}`)
+        db.exec(`RELEASE SAVEPOINT ${sp}`)
+      } catch {
+        /* ignore */
+      }
+      throw error
+    }
+  }
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const res = run()
+    db.exec('COMMIT')
+    return res
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* ignore */
+    }
+    throw error
+  }
+}
 
 const LEGACY_BODY: Record<string, { table: string; id: string; column: string }> = {
   '/pages': { table: 'pages', id: 'id', column: 'notes' },
@@ -624,7 +670,7 @@ export function writeEditorContent(
       collection,
       recordId,
       allContentAssets,
-      assetNamesFromHtml(bannerHtml(db, collection, recordId)),
+      collectAssetNames(bannerHtml(db, collection, recordId)),
     )
     if (tableNames(db).includes('block_refs')) {
       replacePageBlockRefs(db, collection, recordId, blockAssets)
@@ -649,22 +695,7 @@ export function writeEditorContent(
     }
   }
 
-  if (opts?.transaction === false) {
-    return run()
-  }
-  db.exec('BEGIN IMMEDIATE')
-  try {
-    const written = run()
-    db.exec('COMMIT')
-    return written
-  } catch (error) {
-    try {
-      db.exec('ROLLBACK')
-    } catch {
-      /* ignore */
-    }
-    throw error
-  }
+  return runEditorSyncTx(db, opts?.transaction, run)
 }
 
 /**
@@ -708,22 +739,7 @@ export function deleteEditorContent(
       }
     }
   }
-  if (opts?.transaction === false) {
-    run()
-    return
-  }
-  db.exec('BEGIN IMMEDIATE')
-  try {
-    run()
-    db.exec('COMMIT')
-  } catch (error) {
-    try {
-      db.exec('ROLLBACK')
-    } catch {
-      /* ignore */
-    }
-    throw error
-  }
+  runEditorSyncTx(db, opts?.transaction, run)
 }
 
 /**
@@ -783,20 +799,7 @@ export function patchEditorBlock(
     })
   }
 
-  if (opts?.transaction === false) return run()
-  db.exec('BEGIN IMMEDIATE')
-  try {
-    const res = run()
-    db.exec('COMMIT')
-    return res
-  } catch (error) {
-    try {
-      db.exec('ROLLBACK')
-    } catch {
-      /* ignore */
-    }
-    throw error
-  }
+  return runEditorSyncTx(db, opts?.transaction, run)
 }
 
 export type EditorBlockMutation =
@@ -896,20 +899,7 @@ export function mutateEditorBlock(
     return { ...written, blockId: affectedId, rank: affectedRank }
   }
 
-  if (opts?.transaction === false) return run()
-  db.exec('BEGIN IMMEDIATE')
-  try {
-    const res = run()
-    db.exec('COMMIT')
-    return res
-  } catch (error) {
-    try {
-      db.exec('ROLLBACK')
-    } catch {
-      /* ignore */
-    }
-    throw error
-  }
+  return runEditorSyncTx(db, opts?.transaction, run)
 }
 
 export function copyLegacyBodies(db: DatabaseSync, collection: string) {
@@ -964,7 +954,7 @@ export function rebuildContentRefs(db: DatabaseSync) {
       html?: string
     }>
     for (const row of rows) {
-      for (const name of assetNamesFromHtml(row.html ?? '')) {
+      for (const name of collectAssetNames(row.html ?? '')) {
         insert.run(row.collection, row.record_id, name, 'banner')
       }
     }

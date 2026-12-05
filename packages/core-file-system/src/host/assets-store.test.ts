@@ -148,3 +148,93 @@ test('FileSystemAssets routes all reads and writes through LocalFsBlobDriver wit
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('B7: named doc ETag stays consistent SHA-256 even when blob driver returns 32-char MD5, supports 304 openAny, and serializes concurrent writeDoc CAS', async () => {
+  const { createHash } = await import('node:crypto')
+  const { readdir } = await import('node:fs/promises')
+  const dir = await mkdtemp(join(tmpdir(), 'fs-assets-b7-'))
+  try {
+    // 1. Realistic S3-like BlobStorePort returning 32-char MD5 from put() and head()
+    const objects = new Map<string, { buf: Buffer; md5: string }>()
+    const md5Blob: BlobStorePort = {
+      driver: 's3',
+      async put(key, data) {
+        const buf = typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.from(data)
+        const md5 = createHash('md5').update(buf).digest('hex')
+        await new Promise((res) => setTimeout(res, 10))
+        objects.set(key, { buf, md5 })
+        return { key, size: buf.length, etag: md5, updatedAt: Date.now() }
+      },
+      async get(key) {
+        await new Promise((res) => setTimeout(res, 10))
+        return objects.get(key)?.buf ?? null
+      },
+      async head(key) {
+        const item = objects.get(key)
+        return item ? { key, size: item.buf.length, etag: item.md5, updatedAt: Date.now() } : null
+      },
+      async delete(key) {
+        return objects.delete(key)
+      },
+      async list() {
+        return [...objects.keys()]
+      },
+      async putCas() {
+        throw new Error('unused')
+      },
+      async getCas() {
+        return null
+      },
+      signAssetTicket: () => ({ uid: 'u', ws: 'w', exp: 0, sig: 's' }),
+      verifyAssetTicket: () => null,
+      resolveDownloadUrl: (n) => `/api/db/file/${n}`,
+    }
+
+    const blobAssets = new FileSystemAssets(dir, md5Blob)
+    const r1 = await blobAssets.writeDoc('board.excalidraw', '{"v":1}')
+    assert.match(r1.etag, /^[a-f0-9]{64}$/, 'writeDoc must return 64-char SHA-256 ETag, not S3 32-char MD5')
+
+    // Second write using r1.etag MUST succeed (previously threw 409 AssetConflictError on S3!)
+    const r2 = await blobAssets.writeDoc('board.excalidraw', '{"v":2}', { etag: r1.etag })
+    assert.match(r2.etag, /^[a-f0-9]{64}$/)
+    assert.notEqual(r2.etag, r1.etag)
+
+    // readDoc and openAny(matchesEtag) must agree on the exact same SHA-256 ETag and return 304
+    const read = await blobAssets.readDoc('board.excalidraw')
+    assert.equal(read.etag, r2.etag)
+    const opened304 = await blobAssets.openAny('board.excalidraw', {
+      matchesEtag: (quoted) => quoted === `"${r2.etag}"`,
+    })
+    assert.equal(opened304.kind, 'not-modified')
+    assert.equal(opened304.etag, r2.etag)
+
+    // Concurrent writeDoc with identical etag on blob store: AT MOST ONE succeeds, the other gets AssetConflictError
+    const blobRace = await Promise.allSettled([
+      blobAssets.writeDoc('board.excalidraw', '{"v":"winner-A"}', { etag: r2.etag }),
+      blobAssets.writeDoc('board.excalidraw', '{"v":"winner-B"}', { etag: r2.etag }),
+    ])
+    const blobOk = blobRace.filter((r) => r.status === 'fulfilled')
+    const blobErr = blobRace.filter((r) => r.status === 'rejected')
+    assert.equal(blobOk.length, 1, 'exactly one concurrent blob writeDoc must win')
+    assert.equal(blobErr.length, 1, 'concurrent stale blob writeDoc must fail with AssetConflictError')
+    assert.ok((blobErr[0] as PromiseRejectedResult).reason instanceof AssetConflictError)
+
+    // 2. Local FS concurrent writeDoc with identical etag: AT MOST ONE succeeds and zero temp files remain
+    const localAssets = new FileSystemAssets(dir)
+    const l1 = await localAssets.writeDoc('local.json', '{"v":1}')
+    const localRace = await Promise.allSettled([
+      localAssets.writeDoc('local.json', '{"v":"A"}', { etag: l1.etag }),
+      localAssets.writeDoc('local.json', '{"v":"B"}', { etag: l1.etag }),
+    ])
+    const localOk = localRace.filter((r) => r.status === 'fulfilled')
+    const localErr = localRace.filter((r) => r.status === 'rejected')
+    assert.equal(localOk.length, 1, 'exactly one concurrent local writeDoc must win')
+    assert.equal(localErr.length, 1, 'concurrent stale local writeDoc must fail with AssetConflictError')
+    assert.ok((localErr[0] as PromiseRejectedResult).reason instanceof AssetConflictError)
+
+    const docFiles = await readdir(join(dir, 'name'))
+    assert.deepEqual(docFiles, ['local.json'], 'atomic rename must leave zero temporary files')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

@@ -217,11 +217,21 @@ export class S3BlobDriver extends Service implements BlobStorePort {
   async put(key: string, data: Buffer | Uint8Array | string, opts?: { contentType?: string; rootDir?: string }): Promise<BlobObjectMeta> {
     const relKey = normalizeBlobKey(key)
     const buf = toBuffer(data)
+    const sha256 = contentAddressHash(buf)
     const fk = this.fullKey(relKey, opts?.rootDir)
-    const res = await this.exec('PUT', fk, (o) =>
-      this.s3.send(new PutObjectCommand({ Bucket: this.cfg.bucket, Key: fk, Body: buf, ContentType: opts?.contentType || 'application/octet-stream' }), o),
+    await this.exec('PUT', fk, (o) =>
+      this.s3.send(
+        new PutObjectCommand({
+          Bucket: this.cfg.bucket,
+          Key: fk,
+          Body: buf,
+          ContentType: opts?.contentType || 'application/octet-stream',
+          Metadata: { sha256 },
+        }),
+        o,
+      ),
     )
-    return { key: relKey, size: buf.length, contentType: opts?.contentType, etag: cleanEtag(res?.ETag) || contentAddressHash(buf), updatedAt: Date.now() }
+    return { key: relKey, size: buf.length, contentType: opts?.contentType, etag: sha256, updatedAt: Date.now() }
   }
 
   async get(key: string, opts?: { rootDir?: string }): Promise<Buffer | null> {
@@ -238,11 +248,13 @@ export class S3BlobDriver extends Service implements BlobStorePort {
     const fk = this.fullKey(relKey, opts?.rootDir)
     const res = await this.exec('HEAD', fk, (o) => this.s3.send(new HeadObjectCommand({ Bucket: this.cfg.bucket, Key: fk }), o), true)
     if (!res) return null
+    const metaSha = String(res.Metadata?.sha256 ?? '').trim().toLowerCase()
+    const etag = /^[a-f0-9]{64}$/.test(metaSha) ? metaSha : cleanEtag(res.ETag)
     return {
       key: relKey,
       size: typeof res.ContentLength === 'number' && Number.isFinite(res.ContentLength) ? res.ContentLength : 0,
       contentType: res.ContentType || undefined,
-      etag: cleanEtag(res.ETag),
+      etag,
       updatedAt: res.LastModified?.getTime(),
     }
   }

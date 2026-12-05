@@ -240,12 +240,6 @@ export class DatabaseQueryEngine {
     }
 
     const clearAllCollections = !collection || collection === TAGS_COLLECTION_PATH
-    const matchCollectionKey = (key: string) =>
-      clearAllCollections ||
-      key.startsWith(`${collection}\t`) ||
-      key.startsWith(`${DATA_COLLECTION_PATH}\t`) ||
-      key.startsWith(`${TAGS_COLLECTION_PATH}\t`)
-
     const matchVisibleKey = (key: string) => {
       const firstTab = key.indexOf('\t')
       const secondTab = firstTab >= 0 ? key.indexOf('\t', firstTab + 1) : -1
@@ -257,10 +251,10 @@ export class DatabaseQueryEngine {
     }
 
     for (const key of [...this.inflightMatches.keys()]) {
-      if (matchCollectionKey(key)) this.inflightMatches.delete(key)
+      if (matchVisibleKey(key)) this.inflightMatches.delete(key)
     }
     for (const key of [...this.inflightScans.keys()]) {
-      if (matchCollectionKey(key)) this.inflightScans.delete(key)
+      if (matchVisibleKey(key)) this.inflightScans.delete(key)
     }
     for (const key of [...this.inflightVisible.keys()]) {
       if (matchVisibleKey(key)) this.inflightVisible.delete(key)
@@ -334,28 +328,32 @@ export class DatabaseQueryEngine {
     overlay = true,
   ) {
     const actor = this.host.authorization()?.currentActor()
+    const workspaceId = resolveScopedWorkspaceId(this.host.ctx) || String(actor?.workspaceId ?? '').trim()
     const actorSuffix =
       spec.path === SKILLS_COLLECTION_PATH ||
       spec.path === MCP_COLLECTION_PATH ||
       spec.path === WORKSPACE_MEMBERS_COLLECTION_PATH ||
-      spec.path === CHANNELS_COLLECTION_PATH
-        ? `\t${resolveScopedWorkspaceId(this.host.ctx)}\t${actor ? actorCacheKey(actor) : currentAccountId()}`
+      spec.path === CHANNELS_COLLECTION_PATH ||
+      spec.path === PLUGINS_COLLECTION_PATH
+        ? `\t${actor ? actorCacheKey(actor) : currentAccountId()}`
         : ''
-    const key = `${spec.path}\t${query.trash ? 1 : 0}\t${q}\t${overlay ? 1 : 0}\t${JSON.stringify(query.filter ?? {})}\t${(query.ids ?? []).join(',')}${actorSuffix}`
+    const key = `${spec.path}\t${workspaceId}\t${query.trash ? 1 : 0}\t${q}\t${overlay ? 1 : 0}\t${JSON.stringify(query.filter ?? {})}\t${(query.ids ?? []).join(',')}${actorSuffix}`
     return shareInflight(this.inflightMatches, key, () => this.matchCollectionRowsNow(spec, query, filter, q, overlay))
   }
 
   private scanCollectionRows(spec: CollectionSpec, query: CollectionListQuery, overlay: boolean) {
     const load = specListQuery(query)
     const actor = this.host.authorization()?.currentActor()
+    const workspaceId = resolveScopedWorkspaceId(this.host.ctx) || String(actor?.workspaceId ?? '').trim()
     const actorSuffix =
       spec.path === SKILLS_COLLECTION_PATH ||
       spec.path === MCP_COLLECTION_PATH ||
       spec.path === WORKSPACE_MEMBERS_COLLECTION_PATH ||
-      spec.path === CHANNELS_COLLECTION_PATH
-        ? `\t${resolveScopedWorkspaceId(this.host.ctx)}\t${actor ? actorCacheKey(actor) : currentAccountId()}`
+      spec.path === CHANNELS_COLLECTION_PATH ||
+      spec.path === PLUGINS_COLLECTION_PATH
+        ? `\t${actor ? actorCacheKey(actor) : currentAccountId()}`
         : ''
-    const key = `${spec.path}\t${load.trash ? 1 : 0}\t${load.q ?? ''}\t${overlay ? 1 : 0}\t${JSON.stringify(load.filter ?? {})}\t${(load.ids ?? []).join(',')}${actorSuffix}`
+    const key = `${spec.path}\t${workspaceId}\t${load.trash ? 1 : 0}\t${load.q ?? ''}\t${overlay ? 1 : 0}\t${JSON.stringify(load.filter ?? {})}\t${(load.ids ?? []).join(',')}${actorSuffix}`
     return shareInflight(this.inflightScans, key, () => this.scanCollectionRowsNow(spec, load, overlay))
   }
 

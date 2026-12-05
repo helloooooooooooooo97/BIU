@@ -33,7 +33,7 @@ import {
 import { pickWritablePatch } from './schema-coerce.ts'
 import type { TagStore } from './tags-store.ts'
 import { isEditorContentSpec, schemaFor, splitPath, withoutContent } from './db-query-helpers.ts'
-import { isSqliteTxActive } from './db-mutation-engine.ts'
+import { isSqliteTxOwnedByCurrentContext, runInSqliteTx } from './db-mutation-engine.ts'
 
 export type DatabaseContentHost = {
   tags: TagStore
@@ -138,6 +138,11 @@ export class DatabaseContentRevisions {
     opts?: { skipRevision?: boolean; doc?: unknown; baseDoc?: unknown; patch?: unknown; force?: boolean; compact?: boolean },
   ) {
     const normalized = normalizeCollectionPath(path)
+    // If the current AsyncLocalStorage context already owns the exclusive SQLite tx (e.g. create()),
+    // run directly inside it to avoid AB-BA deadlock with serializeContentWrite.
+    if (isSqliteTxOwnedByCurrentContext(this.host.tags.ensure())) {
+      return this.writeContentNow(path, value, expectedVersion, opts)
+    }
     return this.serializeContentWrite(normalized, () => this.writeContentNow(path, value, expectedVersion, opts))
   }
 
@@ -184,14 +189,16 @@ export class DatabaseContentRevisions {
     const editorBacked = isEditorContentSpec(spec)
     if (editorBacked) {
       const db = this.host.tags.ensure()
-      const written = writeEditorContent(db, spec.path, parts[1]!, String(persisted ?? ''), {
-        transaction: !isSqliteTxActive(db),
-        expectedVersion: force ? undefined : expectedVersion,
-        doc,
-        baseDoc,
-        patch: docPatch,
-        skipMerge: force,
-      })
+      const written = await runInSqliteTx(db, () =>
+        writeEditorContent(db, spec.path, parts[1]!, String(persisted ?? ''), {
+          transaction: false,
+          expectedVersion: force ? undefined : expectedVersion,
+          doc,
+          baseDoc,
+          patch: docPatch,
+          skipMerge: force,
+        }),
+      )
       merged = Boolean(written.merged)
       editorContent = {
         body: written.body,
@@ -300,34 +307,36 @@ export class DatabaseContentRevisions {
       let blockId = input.blockId ?? ''
       let rank: number | undefined
       let version: number | undefined
-      if (input.op === 'patch_block') {
-        if (!input.blockId) throw new Error('block_id is required for patch_block')
-        const res = patchEditorBlock(
-          db,
-          spec.path,
-          existing.id,
-          input.blockId,
-          { plugin: input.plugin, data: input.data, replace: input.replace },
-          { expectedVersion },
-        )
-        version = res.version
-      } else {
-        const res = mutateEditorBlock(
-          db,
-          spec.path,
-          existing.id,
-          input.op === 'delete_block'
-            ? { op: 'delete_block', blockId: String(input.blockId ?? '') }
-            : input.op === 'replace_block'
-              ? { op: 'replace_block', blockId: String(input.blockId ?? ''), markdown: input.markdown }
-              : { op: 'insert_block', afterBlockId: input.afterBlockId, markdown: input.markdown },
-          { expectedVersion },
-        )
-        blockId = res.blockId
-        rank = res.rank
-        version = res.version
-      }
-      const latest = readEditorDocRecord(db, spec.path, existing.id)
+      const latest = await runInSqliteTx(db, () => {
+        if (input.op === 'patch_block') {
+          if (!input.blockId) throw new Error('block_id is required for patch_block')
+          const res = patchEditorBlock(
+            db,
+            spec.path,
+            existing.id,
+            input.blockId,
+            { plugin: input.plugin, data: input.data, replace: input.replace },
+            { expectedVersion, transaction: false },
+          )
+          version = res.version
+        } else {
+          const res = mutateEditorBlock(
+            db,
+            spec.path,
+            existing.id,
+            input.op === 'delete_block'
+              ? { op: 'delete_block', blockId: String(input.blockId ?? '') }
+              : input.op === 'replace_block'
+                ? { op: 'replace_block', blockId: String(input.blockId ?? ''), markdown: input.markdown }
+                : { op: 'insert_block', afterBlockId: input.afterBlockId, markdown: input.markdown },
+            { expectedVersion, transaction: false },
+          )
+          blockId = res.blockId
+          rank = res.rank
+          version = res.version
+        }
+        return readEditorDocRecord(db, spec.path, existing.id)
+      })
       const schema = schemaFor(spec)
       const field = schema.contentField ?? 'content'
       const record = await spec.update(existing.id, { [field]: latest.body }, { persistContent: false })
@@ -520,7 +529,7 @@ export class DatabaseContentRevisions {
         /* ignore */
       }
     }
-    await this.writeContent(`${PAGES_COLLECTION_PATH}/${current.id}`, rev.body, undefined, {
+    const writtenContent = await this.writeContent(`${PAGES_COLLECTION_PATH}/${current.id}`, rev.body, undefined, {
       skipRevision: true,
       doc: restoredDoc,
       force: true,
@@ -536,11 +545,17 @@ export class DatabaseContentRevisions {
 
     const afterFields = this.snapshotPageFields(spec, record, decoratedRecord)
     const changes = this.diffPageFields(beforeFields, afterFields)
+    const restoredDocJson = writtenContent.doc
+      ? JSON.stringify(writtenContent.doc)
+      : restoredDoc
+        ? JSON.stringify(restoredDoc)
+        : (rev.docJson ?? '')
     const createdRev = await this.recordPageRevisionSafe({
       recordId: record.id,
       op: 'restore',
       title: String(afterFields.title ?? record.title ?? ''),
       body: rev.body,
+      docJson: restoredDocJson,
       fields: afterFields,
       changes,
       restoreFromVersion: rev.version,

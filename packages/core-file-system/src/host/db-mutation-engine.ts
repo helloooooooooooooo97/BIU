@@ -1,8 +1,9 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   currentAccountId,
   currentRequestWorkspaceId,
   deleteEditorContent,
-  readEditorContent,
+  readEditorDocRecord,
 } from '@biu/host-plugin-loader/data-dir'
 import { getRuntimePolicy, resolveScopedWorkspaceId } from '@biu/host-plugin-loader/runtime'
 import type { AccountService } from '@biu/host-account'
@@ -137,11 +138,37 @@ export type DatabaseMutationHost = {
 
 type SqliteDb = import('node:sqlite').DatabaseSync
 
-const activeSqliteTxDepth = new WeakMap<object, number>()
+const sqliteDbFileCache = new WeakMap<object, string>()
+const sqliteTxQueuesByPath = new Map<string, Promise<void>>()
+const sqliteTxQueuesByRef = new WeakMap<object, Promise<void>>()
+const activeSqliteTxHolders = new Set<string | object>()
+const activeSqliteTxStore = new AsyncLocalStorage<Set<string | object>>()
+let sqliteSavepointSeq = 0
 
-export function isSqliteTxActive(db: SqliteDb | null | undefined): boolean {
-  if (!db) return false
-  if ((activeSqliteTxDepth.get(db) ?? 0) > 0) return true
+function nextSqliteSavepointName(prefix: string): string {
+  sqliteSavepointSeq = (sqliteSavepointSeq + 1) % Number.MAX_SAFE_INTEGER
+  return `${prefix}_${sqliteSavepointSeq}`
+}
+
+function resolveSqliteLockKey(db: SqliteDb): string | object {
+  let cached = sqliteDbFileCache.get(db)
+  if (cached === undefined) {
+    cached = ''
+    try {
+      const rows = db.prepare('PRAGMA database_list').all() as Array<{ name?: string; file?: string }>
+      const main = rows.find((r) => r.name === 'main') ?? rows[0]
+      if (main && typeof main.file === 'string' && main.file.trim()) {
+        cached = main.file.trim()
+      }
+    } catch {
+      cached = ''
+    }
+    sqliteDbFileCache.set(db, cached)
+  }
+  return cached || db
+}
+
+function isRawSqliteTransaction(db: SqliteDb): boolean {
   try {
     return Boolean((db as unknown as { isTransaction?: boolean }).isTransaction)
   } catch {
@@ -149,32 +176,89 @@ export function isSqliteTxActive(db: SqliteDb | null | undefined): boolean {
   }
 }
 
-async function runInSqliteTx<T>(db: SqliteDb | null | undefined, run: () => T | Promise<T>): Promise<T> {
-  if (!db || isSqliteTxActive(db)) return run()
-  let started = false
+export function isSqliteTxOwnedByCurrentContext(db: SqliteDb | null | undefined): boolean {
+  if (!db) return false
+  const store = activeSqliteTxStore.getStore()
+  return Boolean(store && store.has(resolveSqliteLockKey(db)))
+}
+
+export function isSqliteTxActive(db: SqliteDb | null | undefined): boolean {
+  if (!db) return false
+  const key = resolveSqliteLockKey(db)
+  if (activeSqliteTxStore.getStore()?.has(key)) return true
+  if (activeSqliteTxHolders.has(key)) return false
+  return isRawSqliteTransaction(db)
+}
+
+export async function runInSqliteTx<T>(db: SqliteDb | null | undefined, run: () => T | Promise<T>): Promise<T> {
+  if (!db) return run()
+  const key = resolveSqliteLockKey(db)
+  const currentSet = activeSqliteTxStore.getStore()
+  if (currentSet?.has(key)) return run()
+
+  const prev =
+    typeof key === 'string'
+      ? (sqliteTxQueuesByPath.get(key) ?? Promise.resolve())
+      : (sqliteTxQueuesByRef.get(key) ?? Promise.resolve())
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const tail = prev.then(() => gate, () => gate)
+  if (typeof key === 'string') sqliteTxQueuesByPath.set(key, tail)
+  else sqliteTxQueuesByRef.set(key, tail)
+
+  await prev
+
+  const nextSet = new Set<string | object>(currentSet)
+  nextSet.add(key)
+  activeSqliteTxHolders.add(key)
+
+  let startedTx = false
+  let savepointName = ''
   try {
-    db.exec('BEGIN IMMEDIATE')
-    started = true
-  } catch (error) {
-    if (!/within a transaction/i.test(String(error))) throw error
-  }
-  if (!started) return run()
-  activeSqliteTxDepth.set(db, (activeSqliteTxDepth.get(db) ?? 0) + 1)
-  try {
-    const result = await run()
-    db.exec('COMMIT')
+    if (isRawSqliteTransaction(db)) {
+      savepointName = nextSqliteSavepointName('biu_tx_sp')
+      db.exec(`SAVEPOINT ${savepointName}`)
+    } else {
+      try {
+        db.exec('BEGIN IMMEDIATE')
+        startedTx = true
+      } catch (error) {
+        if (!/within a transaction/i.test(String(error))) throw error
+        savepointName = nextSqliteSavepointName('biu_tx_sp')
+        db.exec(`SAVEPOINT ${savepointName}`)
+      }
+    }
+    const result = await activeSqliteTxStore.run(nextSet, () => run())
+    if (startedTx) {
+      db.exec('COMMIT')
+    } else if (savepointName) {
+      db.exec(`RELEASE SAVEPOINT ${savepointName}`)
+    }
     return result
   } catch (error) {
-    try {
-      db.exec('ROLLBACK')
-    } catch {
-      /* ignore */
+    if (startedTx) {
+      try {
+        db.exec('ROLLBACK')
+      } catch {
+        /* ignore */
+      }
+    } else if (savepointName) {
+      try {
+        db.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`)
+        db.exec(`RELEASE SAVEPOINT ${savepointName}`)
+      } catch {
+        /* ignore */
+      }
     }
     throw error
   } finally {
-    const next = (activeSqliteTxDepth.get(db) ?? 1) - 1
-    if (next <= 0) activeSqliteTxDepth.delete(db)
-    else activeSqliteTxDepth.set(db, next)
+    activeSqliteTxHolders.delete(key)
+    release()
+    if (typeof key === 'string' && sqliteTxQueuesByPath.get(key) === tail) {
+      sqliteTxQueuesByPath.delete(key)
+    }
   }
 }
 
@@ -502,16 +586,17 @@ export class DatabaseMutationEngine {
       const runAll = async () => {
         for (const target of targets) {
           const useSavepoint = useSingleTx && isSqliteTxActive(tagsDb)
-          if (useSavepoint) tagsDb.exec('SAVEPOINT batch_update_item')
+          const spName = useSavepoint ? nextSqliteSavepointName('batch_update_item') : ''
+          if (spName) tagsDb.exec(`SAVEPOINT ${spName}`)
           try {
             await this.update(`${colPath}/${target.id}`, structuredClone(target.fields))
-            if (useSavepoint) tagsDb.exec('RELEASE batch_update_item')
+            if (spName) tagsDb.exec(`RELEASE SAVEPOINT ${spName}`)
             updatedIds.push(target.id)
           } catch (error) {
-            if (useSavepoint) {
+            if (spName) {
               try {
-                tagsDb.exec('ROLLBACK TO batch_update_item')
-                tagsDb.exec('RELEASE batch_update_item')
+                tagsDb.exec(`ROLLBACK TO SAVEPOINT ${spName}`)
+                tagsDb.exec(`RELEASE SAVEPOINT ${spName}`)
               } catch {
                 /* ignore */
               }
@@ -765,15 +850,19 @@ export class DatabaseMutationEngine {
         const afterPageFields = this.host.contentService.snapshotPageFields(spec, record, decoratedRecord)
         const changes = this.host.contentService.diffPageFields(beforePageFields, afterPageFields)
         if (changes.length) {
-          const body =
-            knownBody !== undefined
-              ? knownBody
-              : readEditorContent(this.host.tags.ensure(), PAGES_COLLECTION_PATH, record.id)
+          const editorDocRecord = readEditorDocRecord(this.host.tags.ensure(), PAGES_COLLECTION_PATH, record.id)
+          const body = knownBody !== undefined ? knownBody : editorDocRecord.body
+          const docJson = editorDocRecord.doc
+            ? JSON.stringify(editorDocRecord.doc)
+            : editorDocRecord.version > 0
+              ? ''
+              : undefined
           await this.host.contentService.recordPageRevisionSafe({
             recordId: record.id,
             op: 'fields',
             title: String(afterPageFields.title ?? title),
             body,
+            ...(docJson !== undefined ? { docJson } : {}),
             fields: afterPageFields,
             changes,
           })
@@ -852,6 +941,7 @@ export class DatabaseMutationEngine {
     if (rows.length > 500) {
       throw new Error(`cannot create more than 500 records in one request (got ${rows.length})`)
     }
+    const parentField = spec.schema.parentField || (schema.fields.parentId ? 'parentId' : '')
     const records: Record<string, unknown>[] = []
     const banners: Array<PageBanner | null | undefined> = []
     const requestedIds: string[] = []
@@ -877,6 +967,18 @@ export class DatabaseMutationEngine {
         row.tag = coerceTagPatch(row.tag, emptySchemaValue(), (id) => this.host.tags.get(id))
       }
       const patch = pickWritablePatch(schema, row)
+      if (authorization && actor && parentField && parentField in patch) {
+        const parentRecordId = String(patch[parentField] ?? '').trim()
+        if (parentRecordId) {
+          const target = authorization.authorize(actor, 'resource:create-child', {
+            type: 'record',
+            workspaceId: actor.workspaceId,
+            collection: spec.path,
+            recordId: parentRecordId,
+          })
+          if (!target.allowed) throw new Error(`permission denied: ${target.reason}`)
+        }
+      }
       await assertSameTableLinks(spec, patch)
       records.push(patch)
     }
@@ -904,7 +1006,6 @@ export class DatabaseMutationEngine {
       spec.path !== WORKSPACE_MEMBERS_COLLECTION_PATH &&
       spec.path !== COMMENTS_COLLECTION_PATH &&
       Boolean(this.host.collabStore())
-    const parentField = spec.schema.parentField
     const device = this.host.deviceWorkspace()
     const personalOnly = isPersonalOnlyCollection(spec.path)
     const editorBacked = isEditorContentSpec(spec)
@@ -1121,12 +1222,15 @@ export class DatabaseMutationEngine {
       listQuery.ids?.length && !q && (!filter || Object.keys(filter).length === 0),
     )
     let targetRows: DbRecord[]
+    let purgingTrash = false
     if (directIdsOnly) {
       const fetched = await this.fetchRowsByIds(spec, listQuery.ids!)
       const { live, trash } = this.partitionRowsByTrash(spec, fetched)
+      purgingTrash = Boolean(query.purge && trash.length > 0)
       targetRows = query.purge ? (trash.length ? trash : live) : live
     } else if (query.purge) {
       const matchedTrash = await this.host.query.matchCollectionRows(spec, { ...listQuery, trash: true }, filter, q)
+      purgingTrash = matchedTrash.length > 0
       targetRows = matchedTrash.length
         ? matchedTrash
         : await this.host.query.matchCollectionRows(spec, { ...listQuery, trash: false }, filter, q)
@@ -1148,10 +1252,12 @@ export class DatabaseMutationEngine {
         if (sqlDesc.length > 0) {
           const { live, trash } = this.partitionRowsByTrash(spec, sqlDesc)
           const pool = query.purge
-            ? (() => {
-                const seen = new Set(trash.map((row) => String(row.id)))
-                return [...trash, ...live.filter((row) => !seen.has(String(row.id)))]
-              })()
+            ? purgingTrash
+              ? trash
+              : (() => {
+                  const seen = new Set(trash.map((row) => String(row.id)))
+                  return [...trash, ...live.filter((row) => !seen.has(String(row.id)))]
+                })()
             : live
           const allowedIds = new Set(
             this.host.visibleRecords(spec.path, pool, 'resource:delete').map((row) => String(row.id)),
@@ -1165,12 +1271,17 @@ export class DatabaseMutationEngine {
           if (descendants.length) matched = [...direct, ...descendants]
         }
       } else {
-        const livePool = await this.host.query.loadCollectionRows(spec, { trash: false })
-        let pool = livePool
-        if (query.purge) {
-          const trashPool = await this.host.query.loadCollectionRows(spec, { trash: true })
-          const seenPool = new Set(trashPool.map((row) => String(row.id)))
-          pool = [...trashPool, ...livePool.filter((row) => !seenPool.has(String(row.id)))]
+        let pool: DbRecord[]
+        if (query.purge && purgingTrash) {
+          pool = await this.host.query.loadCollectionRows(spec, { trash: true })
+        } else {
+          const livePool = await this.host.query.loadCollectionRows(spec, { trash: false })
+          pool = livePool
+          if (query.purge) {
+            const trashPool = await this.host.query.loadCollectionRows(spec, { trash: true })
+            const seenPool = new Set(trashPool.map((row) => String(row.id)))
+            pool = [...trashPool, ...livePool.filter((row) => !seenPool.has(String(row.id)))]
+          }
         }
         const allowedIds = new Set(
           this.host.visibleRecords(spec.path, pool, 'resource:delete').map((row) => String(row.id)),
@@ -1256,7 +1367,9 @@ export class DatabaseMutationEngine {
     await spec.remove({ ids })
     if (isEditorContentSpec(spec)) {
       const db = this.host.tags.ensure()
-      for (const id of ids) deleteEditorContent(db, spec.path, String(id))
+      await runInSqliteTx(db, () => {
+        for (const id of ids) deleteEditorContent(db, spec.path, String(id), { transaction: false })
+      })
     }
     // 彻底删除父记录后，系统级解绑所有因权限不足等原因幸存的子记录（清空 parentId 与 parent_record_id），杜绝死链接。
     if (parentKey && ids.length) {

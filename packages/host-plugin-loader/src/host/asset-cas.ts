@@ -1,8 +1,41 @@
-import { createHash } from 'node:crypto'
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { createHash, randomBytes } from 'node:crypto'
+import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 
 const HASH_RE = /^[a-f0-9]{64}(?:\.[a-z0-9]{1,12})?$/i
+let atomicTmpSeq = 0
+const docWriteQueues = new Map<string, Promise<void>>()
+
+async function writeFileAtomic(dest: string, bytes: Buffer): Promise<void> {
+  const dir = dirname(dest)
+  await mkdir(dir, { recursive: true })
+  const tmp = join(dir, `.${basename(dest)}.biu-tmp-${process.pid}-${++atomicTmpSeq}-${randomBytes(4).toString('hex')}`)
+  try {
+    await writeFile(tmp, bytes)
+    await rename(tmp, dest)
+  } catch (error) {
+    await unlink(tmp).catch(() => {})
+    throw error
+  }
+}
+
+async function serializeDocumentWrite<T>(dest: string, run: () => Promise<T>): Promise<T> {
+  const key = resolve(dest)
+  const prev = docWriteQueues.get(key) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>((res) => {
+    release = res
+  })
+  const tail = prev.then(() => gate, () => gate)
+  docWriteQueues.set(key, tail)
+  await prev
+  try {
+    return await run()
+  } finally {
+    release()
+    if (docWriteQueues.get(key) === tail) docWriteQueues.delete(key)
+  }
+}
 
 export function contentAddressHash(bytes: Buffer) {
   return createHash('sha256').update(bytes).digest('hex')
@@ -42,7 +75,7 @@ export async function writeContentAddressed(root: string, hint: string, content:
   try {
     await stat(dest)
   } catch {
-    await writeFile(dest, bytes)
+    await writeFileAtomic(dest, bytes)
   }
   return { name, etag: name, bytes, rel, path: dest }
 }
@@ -74,22 +107,24 @@ export async function writeDocument(root: string, name: string, content: string 
   const next = typeof content === 'string' ? Buffer.from(content) : Buffer.from(content)
   const etag = contentAddressHash(next)
   const dest = join(root, file)
-  await mkdir(root, { recursive: true })
-  const expected = parseIfMatch(opts?.etag)
-  let current = ''
-  try {
-    current = contentAddressHash(await readFile(dest))
-  } catch {
-    current = ''
-  }
-  if (current) {
-    if (!expected) throw new AssetConflictError(current)
-    if (expected !== current) throw new AssetConflictError(current)
-  } else if (expected) {
-    throw new AssetConflictError('')
-  }
-  await writeFile(dest, next)
-  return { name: file, etag, bytes: next, path: dest }
+  return serializeDocumentWrite(dest, async () => {
+    await mkdir(root, { recursive: true })
+    const expected = parseIfMatch(opts?.etag)
+    let current = ''
+    try {
+      current = contentAddressHash(await readFile(dest))
+    } catch {
+      current = ''
+    }
+    if (current) {
+      if (!expected) throw new AssetConflictError(current)
+      if (expected !== current) throw new AssetConflictError(current)
+    } else if (expected) {
+      throw new AssetConflictError('')
+    }
+    await writeFileAtomic(dest, next)
+    return { name: file, etag, bytes: next, path: dest }
+  })
 }
 
 export async function readDocument(root: string, name: string) {

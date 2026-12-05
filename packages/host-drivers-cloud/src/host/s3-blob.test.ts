@@ -296,3 +296,51 @@ test('S3BlobDriver honors opts.rootDir to isolate plugin staging and CAS namespa
   assert.throws(() => s3Plugin.deriveS3RootPrefix('../escape'), /invalid blob rootDir/)
   await assert.rejects(() => blob.put('web.js', 'bad', { rootDir: '/tmp/../escape' }), /invalid blob rootDir/)
 })
+
+test('B7: S3BlobDriver stores sha256 metadata and returns consistent 64-char SHA-256 ETag even when S3 returns 32-char MD5 ETag', async () => {
+  const objects = new Map<string, { body: Buffer; contentType: string; md5: string; metadata?: Record<string, string> }>()
+  const md5Client = {
+    async send(command: unknown) {
+      if (command instanceof PutObjectCommand) {
+        const key = command.input.Key!
+        const raw = command.input.Body
+        const body = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as Uint8Array)
+        const md5 = createHash('md5').update(body).digest('hex')
+        objects.set(key, {
+          body,
+          contentType: command.input.ContentType ?? 'application/octet-stream',
+          md5,
+          metadata: command.input.Metadata,
+        })
+        return { ETag: `"${md5}"` }
+      }
+      if (command instanceof HeadObjectCommand) {
+        const entry = objects.get(command.input.Key!)
+        if (!entry) throw makeS3HttpError(404, 'NotFound')
+        return {
+          ContentLength: entry.body.length,
+          ContentType: entry.contentType,
+          ETag: `"${entry.md5}"`,
+          Metadata: entry.metadata,
+          LastModified: new Date(),
+        }
+      }
+      throw new Error(`Unexpected S3 command: ${String(command)}`)
+    },
+    destroy() {},
+  } as unknown as S3Client
+
+  const ctx = new Context()
+  await ctx.plugin(s3Plugin, { bucket: 'biu-b7', prefix: 'biu/', client: md5Client })
+  cleanups.push(() => ctx.fiber.dispose())
+
+  const blob = getBlobPort(ctx) as unknown as s3Plugin.S3BlobDriver
+  const payload = Buffer.from('{"scene":"excalidraw"}')
+  const expectedSha = createHash('sha256').update(payload).digest('hex')
+
+  const putMeta = await blob.put('name/scene.json', payload, { contentType: 'application/json' })
+  assert.equal(putMeta.etag, expectedSha, 'put() must return 64-char SHA-256 ETag')
+
+  const headMeta = await blob.head('name/scene.json')
+  assert.equal(headMeta?.etag, expectedSha, 'head() must return matching 64-char SHA-256 ETag from object metadata')
+})
