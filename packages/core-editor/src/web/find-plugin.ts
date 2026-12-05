@@ -26,18 +26,26 @@ type FindPluginState = {
 /** 超过该顶层块数时，文档编辑期间先 map 既有高亮装饰，再防抖重搜，避免大文档打字每键全扫。 */
 const LARGE_FIND_DEBOUNCE_BLOCKS = 40
 const FIND_REFRESH_DEBOUNCE_MS = 120
+/** 单次最多渲染的查找高亮装饰数量（围绕当前命中窗口裁剪，避免万级命中拖慢查找与键入 map）。 */
+const MAX_FIND_DECORATIONS = 200
 
 function decorationsFromHits(doc: Node, hits: ReturnType<typeof findInPmDoc>, index: number) {
   if (!hits.length) return DecorationSet.empty
   const current = wrapFindIndex(index, hits.length)
-  return DecorationSet.create(
-    doc,
-    hits.map((hit, i) => {
-      const cls = i === current ? 'page-find-hit is-current' : 'page-find-hit'
-      if (hit.node) return Decoration.node(hit.from, hit.to, { class: cls })
-      return Decoration.inline(hit.from, hit.to, { class: cls })
-    }),
-  )
+  let sliceStart = 0
+  let sliceEnd = hits.length
+  if (hits.length > MAX_FIND_DECORATIONS) {
+    const half = Math.floor(MAX_FIND_DECORATIONS / 2)
+    sliceStart = Math.max(0, Math.min(hits.length - MAX_FIND_DECORATIONS, current - half))
+    sliceEnd = sliceStart + MAX_FIND_DECORATIONS
+  }
+  const decos: Decoration[] = []
+  for (let i = sliceStart; i < sliceEnd; i += 1) {
+    const hit = hits[i]!
+    const cls = i === current ? 'page-find-hit is-current' : 'page-find-hit'
+    decos.push(hit.node ? Decoration.node(hit.from, hit.to, { class: cls }) : Decoration.inline(hit.from, hit.to, { class: cls }))
+  }
+  return DecorationSet.create(doc, decos)
 }
 
 export const pageFind = Extension.create({

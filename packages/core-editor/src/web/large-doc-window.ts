@@ -1,0 +1,338 @@
+import {
+  editorNodeBlockId,
+  serializeDocFallbackMarkdown,
+  type EditorDoc,
+  type EditorNode,
+} from '@biu/type-file-system/editor-doc'
+
+/** 顶层块数超过该阈值时启用窗口化挂载，避免 ProseMirror 一次性创建数千~数万个 DOM 节点。 */
+export const LARGE_DOC_WINDOW_THRESHOLD = 300
+/** 单次挂载到 ProseMirror 的活跃编辑窗口块数（首开与键入成本恒定 O(WINDOW_SIZE)）。 */
+export const LARGE_DOC_WINDOW_SIZE = 160
+/** 距离窗口边缘小于该块数时触发滑动换窗。 */
+export const LARGE_DOC_WINDOW_OVERSCAN = 40
+
+export interface LargeDocWindowState {
+  active: boolean
+  fullDoc: EditorDoc
+  start: number
+  end: number
+  beforeHeight: number
+  afterHeight: number
+  totalBlocks: number
+  /** 每个顶层块的估算高度表（支持滚动坐标 ↔ 块索引快速映射，也支持实测高度回填）。 */
+  heights: number[]
+}
+
+export interface LargeDocWindowMetrics {
+  active: boolean
+  start: number
+  end: number
+  beforeHeight: number
+  afterHeight: number
+  totalBlocks: number
+}
+
+export const INACTIVE_WINDOW_METRICS: LargeDocWindowMetrics = {
+  active: false,
+  start: 0,
+  end: 0,
+  beforeHeight: 0,
+  afterHeight: 0,
+  totalBlocks: 0,
+}
+
+export function isLargeDoc(
+  doc: EditorDoc | null | undefined,
+  threshold = LARGE_DOC_WINDOW_THRESHOLD,
+): doc is EditorDoc {
+  return Boolean(doc && Array.isArray(doc.content) && doc.content.length > threshold)
+}
+
+function estimateInlineTextLength(node: EditorNode): number {
+  let len = 0
+  if (typeof node.text === 'string') len += node.text.length
+  if (Array.isArray(node.content)) {
+    for (let i = 0; i < node.content.length; i += 1) {
+      const child = node.content[i]
+      if (child) len += estimateInlineTextLength(child)
+    }
+  }
+  return len
+}
+
+export function estimateEditorBlockHeight(node: EditorNode | undefined): number {
+  if (!node) return 34
+  const type = node.type
+  if (type === 'heading') {
+    const level = Number((node.attrs as { level?: unknown } | undefined)?.level) || 2
+    if (level <= 1) return 52
+    if (level === 2) return 44
+    return 38
+  }
+  if (type === 'pageBlock' || type === 'editorBlock' || type === 'codeBlock') return 160
+  if (type === 'horizontalRule') return 24
+  if (type === 'table') {
+    const rows = Array.isArray(node.content) ? node.content.length : 2
+    return Math.min(480, Math.max(80, rows * 40))
+  }
+  if (type === 'bulletList' || type === 'orderedList' || type === 'taskList') {
+    const items = Array.isArray(node.content) ? node.content.length : 1
+    return Math.max(36, items * 30)
+  }
+  if (type === 'blockquote') {
+    const children = Array.isArray(node.content) ? node.content.length : 1
+    return Math.max(44, children * 34)
+  }
+  const textLen = estimateInlineTextLength(node)
+  return 34 + Math.floor(textLen / 90) * 24
+}
+
+export function computeWindowBounds(
+  total: number,
+  centerIndex: number,
+  windowSize = LARGE_DOC_WINDOW_SIZE,
+): { start: number; end: number } {
+  if (total <= 0) return { start: 0, end: 0 }
+  if (total <= windowSize) return { start: 0, end: total }
+  const clampedCenter = Math.max(0, Math.min(total - 1, Math.floor(centerIndex)))
+  const half = Math.floor(windowSize / 2)
+  let start = clampedCenter - half
+  if (start < 0) start = 0
+  let end = start + windowSize
+  if (end > total) {
+    end = total
+    start = Math.max(0, end - windowSize)
+  }
+  return { start, end }
+}
+
+function sumRange(arr: readonly number[], from: number, to: number): number {
+  let total = 0
+  const s = Math.max(0, from)
+  const e = Math.min(arr.length, to)
+  for (let i = s; i < e; i += 1) total += arr[i]!
+  return total
+}
+
+export function createLargeDocWindow(
+  fullDoc: EditorDoc,
+  centerIndex = 0,
+  opts?: { threshold?: number; windowSize?: number },
+): LargeDocWindowState {
+  const threshold = opts?.threshold ?? LARGE_DOC_WINDOW_THRESHOLD
+  const windowSize = opts?.windowSize ?? LARGE_DOC_WINDOW_SIZE
+  const content = fullDoc.content
+  const totalBlocks = content.length
+  if (totalBlocks <= threshold) {
+    return {
+      active: false,
+      fullDoc,
+      start: 0,
+      end: totalBlocks,
+      beforeHeight: 0,
+      afterHeight: 0,
+      totalBlocks,
+      heights: [],
+    }
+  }
+  const heights = new Array<number>(totalBlocks)
+  for (let i = 0; i < totalBlocks; i += 1) {
+    heights[i] = estimateEditorBlockHeight(content[i])
+  }
+  const { start, end } = computeWindowBounds(totalBlocks, centerIndex, windowSize)
+  return {
+    active: true,
+    fullDoc,
+    start,
+    end,
+    beforeHeight: sumRange(heights, 0, start),
+    afterHeight: sumRange(heights, end, totalBlocks),
+    totalBlocks,
+    heights,
+  }
+}
+
+export function windowMetricsOf(state: LargeDocWindowState | null | undefined): LargeDocWindowMetrics {
+  if (!state || !state.active) return INACTIVE_WINDOW_METRICS
+  return {
+    active: true,
+    start: state.start,
+    end: state.end,
+    beforeHeight: state.beforeHeight,
+    afterHeight: state.afterHeight,
+    totalBlocks: state.totalBlocks,
+  }
+}
+
+export function sliceWindowDoc(state: LargeDocWindowState): EditorDoc {
+  if (!state.active) return state.fullDoc
+  return {
+    type: 'doc',
+    content: state.fullDoc.content.slice(state.start, state.end),
+  }
+}
+
+/**
+ * 将活跃窗口内 ProseMirror 编辑后的局部 slice 回写到完整文档，
+ * 窗口外所有未触碰块 100% 保持原对象引用（确保下游增量 Diff/签名 O(Δ) 零拷贝）。
+ */
+export function mergeWindowSliceIntoFullDoc(
+  state: LargeDocWindowState,
+  editedSlice: EditorDoc,
+): LargeDocWindowState {
+  if (!state.active) {
+    return {
+      ...state,
+      fullDoc: editedSlice,
+      end: editedSlice.content.length,
+      totalBlocks: editedSlice.content.length,
+    }
+  }
+  const prevContent = state.fullDoc.content
+  const sliceNodes = editedSlice.content
+  const oldSliceLen = state.end - state.start
+  let unchanged = sliceNodes.length === oldSliceLen
+  if (unchanged) {
+    for (let i = 0; i < sliceNodes.length; i += 1) {
+      if (prevContent[state.start + i] !== sliceNodes[i]) {
+        unchanged = false
+        break
+      }
+    }
+  }
+  if (unchanged) return state
+
+  const nextContent = new Array<EditorNode>(prevContent.length - oldSliceLen + sliceNodes.length)
+  for (let i = 0; i < state.start; i += 1) nextContent[i] = prevContent[i]!
+  for (let i = 0; i < sliceNodes.length; i += 1) nextContent[state.start + i] = sliceNodes[i]!
+  const tailOffset = state.start + sliceNodes.length
+  for (let i = state.end; i < prevContent.length; i += 1) {
+    nextContent[tailOffset + (i - state.end)] = prevContent[i]!
+  }
+
+  const nextHeights = new Array<number>(nextContent.length)
+  for (let i = 0; i < state.start; i += 1) nextHeights[i] = state.heights[i] ?? 34
+  for (let i = 0; i < sliceNodes.length; i += 1) {
+    nextHeights[state.start + i] = estimateEditorBlockHeight(sliceNodes[i])
+  }
+  for (let i = state.end; i < state.heights.length; i += 1) {
+    nextHeights[tailOffset + (i - state.end)] = state.heights[i] ?? 34
+  }
+
+  const nextEnd = state.start + sliceNodes.length
+  return {
+    active: true,
+    fullDoc: { type: 'doc', content: nextContent },
+    start: state.start,
+    end: nextEnd,
+    beforeHeight: state.beforeHeight,
+    afterHeight: sumRange(nextHeights, nextEnd, nextHeights.length),
+    totalBlocks: nextContent.length,
+    heights: nextHeights,
+  }
+}
+
+export function needsWindowSlide(
+  state: LargeDocWindowState,
+  targetIndex: number,
+  overscan = LARGE_DOC_WINDOW_OVERSCAN,
+): boolean {
+  if (!state.active) return false
+  const clamped = Math.max(0, Math.min(state.totalBlocks - 1, Math.floor(targetIndex)))
+  if (clamped < state.start || clamped >= state.end) return true
+  if (state.start > 0 && clamped < state.start + overscan) return true
+  if (state.end < state.totalBlocks && clamped >= state.end - overscan) return true
+  return false
+}
+
+export function slideLargeDocWindow(
+  state: LargeDocWindowState,
+  editedSlice: EditorDoc | null,
+  targetIndex: number,
+  opts?: { windowSize?: number; overscan?: number; force?: boolean },
+): { next: LargeDocWindowState; changed: boolean } {
+  const merged = editedSlice ? mergeWindowSliceIntoFullDoc(state, editedSlice) : state
+  if (!merged.active) return { next: merged, changed: false }
+  const overscan = opts?.overscan ?? LARGE_DOC_WINDOW_OVERSCAN
+  if (!opts?.force && !needsWindowSlide(merged, targetIndex, overscan)) {
+    return { next: merged, changed: false }
+  }
+  const windowSize = opts?.windowSize ?? LARGE_DOC_WINDOW_SIZE
+  const { start, end } = computeWindowBounds(merged.totalBlocks, targetIndex, windowSize)
+  if (start === merged.start && end === merged.end) {
+    return { next: merged, changed: false }
+  }
+  return {
+    changed: true,
+    next: {
+      ...merged,
+      start,
+      end,
+      beforeHeight: sumRange(merged.heights, 0, start),
+      afterHeight: sumRange(merged.heights, end, merged.totalBlocks),
+    },
+  }
+}
+
+/** 将文档内相对 Y 坐标（px）映射到对应的顶层块索引。 */
+export function estimateBlockIndexAtOffset(state: LargeDocWindowState, offsetY: number): number {
+  if (!state.active || !state.heights.length) return 0
+  if (offsetY <= 0) return 0
+  let acc = 0
+  for (let i = 0; i < state.heights.length; i += 1) {
+    acc += state.heights[i]!
+    if (acc >= offsetY) return i
+  }
+  return state.heights.length - 1
+}
+
+export function findBlockIndexById(doc: EditorDoc, blockId: string): number {
+  if (!blockId) return -1
+  const content = doc.content
+  for (let i = 0; i < content.length; i += 1) {
+    if (editorNodeBlockId(content[i]!) === blockId) return i
+  }
+  return -1
+}
+
+function collectNodePlainText(node: EditorNode, out: string[]): void {
+  if (typeof node.text === 'string' && node.text) out.push(node.text)
+  if (Array.isArray(node.content)) {
+    for (let i = 0; i < node.content.length; i += 1) {
+      const child = node.content[i]
+      if (child) collectNodePlainText(child, out)
+    }
+  }
+}
+
+export function findBlocksMatchingQuery(
+  doc: EditorDoc,
+  rawQuery: string,
+): Array<{ blockIndex: number; blockId: string; count: number }> {
+  const needle = rawQuery.trim().toLowerCase()
+  if (!needle) return []
+  const matches: Array<{ blockIndex: number; blockId: string; count: number }> = []
+  const content = doc.content
+  const parts: string[] = []
+  for (let i = 0; i < content.length; i += 1) {
+    parts.length = 0
+    collectNodePlainText(content[i]!, parts)
+    if (!parts.length) continue
+    const haystack = parts.join(' ').toLowerCase()
+    let pos = haystack.indexOf(needle)
+    if (pos < 0) continue
+    let count = 0
+    while (pos >= 0) {
+      count += 1
+      pos = haystack.indexOf(needle, pos + needle.length)
+    }
+    matches.push({ blockIndex: i, blockId: editorNodeBlockId(content[i]!), count })
+  }
+  return matches
+}
+
+/** 从任意窗口状态安全提取完整文档 Markdown（供源码视图切换使用）。 */
+export function fullDocMarkdownFromWindow(state: LargeDocWindowState): string {
+  return serializeDocFallbackMarkdown(state.fullDoc)
+}

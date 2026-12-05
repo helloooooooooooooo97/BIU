@@ -308,6 +308,68 @@ export function replaceContentRefs(
   for (const name of banner) insert.run(collection, recordId, name, 'banner')
 }
 
+function syncEditorBlocksRowsPatch(
+  db: DatabaseSync,
+  collection: string,
+  recordId: string,
+  doc: EditorDoc,
+  now: number,
+  touchedIds: Set<string>,
+  deletedIds: Set<string>,
+  existingMeta: Map<string, { rank: number; version: number }>,
+  rawByBlockId?: Map<string, string>,
+) {
+  if (!hasEditorBlocksTable(db)) return
+  if (deletedIds.size > 0) {
+    const delStmt = db.prepare('DELETE FROM editor_blocks WHERE collection = ? AND record_id = ? AND block_id = ?')
+    for (const id of deletedIds) {
+      delStmt.run(collection, recordId, id)
+    }
+  }
+  const updateRankStmt = db.prepare(
+    'UPDATE editor_blocks SET rank = ? WHERE collection = ? AND record_id = ? AND block_id = ?',
+  )
+  const upsert = db.prepare(
+    `INSERT OR REPLACE INTO editor_blocks (
+       collection, record_id, block_id, parent_id, rank, type, kind, plugin,
+       attrs_json, content_json, text_plain, markdown, version, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+  const content = doc.content
+  for (let i = 0; i < content.length; i += 1) {
+    const node = content[i]!
+    const blockId = editorNodeBlockId(node)
+    const prev = existingMeta.get(blockId)
+    if (prev && !touchedIds.has(blockId)) {
+      if (prev.rank !== i) {
+        updateRankStmt.run(i, collection, recordId, blockId)
+      }
+      continue
+    }
+    const [row] = docToBlockRows({ type: 'doc', content: [node] }, (n) => {
+      const id = editorNodeBlockId(n)
+      return rawByBlockId?.get(id) ?? serializeNodeFallbackMarkdown(n)
+    })
+    if (!row) continue
+    upsert.run(
+      collection,
+      recordId,
+      row.blockId,
+      row.parentId,
+      i,
+      row.type,
+      row.kind,
+      row.plugin,
+      JSON.stringify(row.attrs),
+      JSON.stringify(row.content),
+      row.textPlain,
+      row.markdown,
+      prev ? prev.version + 1 : 1,
+      now,
+    )
+  }
+}
+
 function syncEditorBlocksRows(
   db: DatabaseSync,
   collection: string,
@@ -411,6 +473,11 @@ export function writeEditorContent(
     let finalDoc: EditorDoc | null = explicitDoc
     let merged = false
     let preservedMdByBlockId: Map<string, string> | undefined
+    let patchBlockMeta: {
+      touched: Set<string>
+      deleted: Set<string>
+      existing: Map<string, { rank: number; version: number }>
+    } | null = null
 
     if (patch) {
       const remoteDoc = current.doc ?? (current.body ? parseMarkdownBlocks(current.body).doc : { type: 'doc' as const, content: [] })
@@ -436,13 +503,19 @@ export function writeEditorContent(
         ...Object.keys(patch.update ?? {}),
         ...(patch.insert ?? []).map((item) => editorNodeBlockId(item.node)),
       ])
+      const deleted = new Set<string>(patch.remove ?? [])
       const existingMd = new Map<string, string>()
+      const existingMeta = new Map<string, { rank: number; version: number }>()
       if (hasEditorBlocksTable(db)) {
         const rows = db
-          .prepare('SELECT block_id, markdown FROM editor_blocks WHERE collection = ? AND record_id = ?')
-          .all(collection, recordId) as Array<{ block_id: string; markdown: string }>
+          .prepare('SELECT block_id, rank, version, markdown FROM editor_blocks WHERE collection = ? AND record_id = ?')
+          .all(collection, recordId) as Array<{ block_id: string; rank: number; version: number; markdown: string }>
         for (const r of rows) {
+          existingMeta.set(r.block_id, { rank: Number(r.rank) || 0, version: Number(r.version) || 1 })
           if (!touched.has(r.block_id) && r.markdown) existingMd.set(r.block_id, r.markdown)
+        }
+        if (!merged && existingMeta.size > 0) {
+          patchBlockMeta = { touched, deleted, existing: existingMeta }
         }
       }
       preservedMdByBlockId = existingMd
@@ -526,7 +599,21 @@ export function writeEditorContent(
       ).run(finalText, now, collection, recordId)
     }
 
-    syncEditorBlocksRows(db, collection, recordId, blocksDoc, now, preservedMdByBlockId ?? parsedFromMd?.rawBlocks)
+    if (patchBlockMeta && !unchanged) {
+      syncEditorBlocksRowsPatch(
+        db,
+        collection,
+        recordId,
+        blocksDoc,
+        now,
+        patchBlockMeta.touched,
+        patchBlockMeta.deleted,
+        patchBlockMeta.existing,
+        preservedMdByBlockId,
+      )
+    } else if (!unchanged) {
+      syncEditorBlocksRows(db, collection, recordId, blocksDoc, now, preservedMdByBlockId ?? parsedFromMd?.rawBlocks)
+    }
 
     // Transactional extraction of content_refs AND block_refs directly from AST + Markdown
     const mdAssetNames = assetNamesFromMarkdown(finalText)
