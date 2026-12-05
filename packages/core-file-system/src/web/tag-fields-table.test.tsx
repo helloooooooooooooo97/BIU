@@ -1,5 +1,7 @@
 /** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeAll, describe, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { REQUIRED_RECORD_FIELDS, type CollectionSchema, type CollectionSchemaPack } from '@biu/type-file-system'
@@ -38,6 +40,14 @@ beforeAll(() => {
       value: MockResizeObserver,
     })
   }
+  if (typeof globalThis.CSS?.escape !== 'function') {
+    Object.defineProperty(globalThis, 'CSS', {
+      writable: true,
+      value: { ...(globalThis.CSS ?? {}), escape: (s: string) => s },
+    })
+  }
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, value: 1200 })
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, value: 600 })
 })
 
 async function seedCatalog(tags: CollectionSchemaPack[]) {
@@ -63,7 +73,7 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-describe('TagFieldsTable, TagFieldsSummary, and TagCollectBoard tabs', () => {
+describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCollectBoard tabs', () => {
   it('RecordDetail renders /tags fields row as non-expandable summary chips without TagPackEditor', async () => {
     await seedCatalog([
       {
@@ -103,18 +113,15 @@ describe('TagFieldsTable, TagFieldsSummary, and TagCollectBoard tabs', () => {
       />,
     )
 
-    // Summary chips are rendered directly; legacy collapsible TagPackEditor is NOT mounted
     const summary = view.getByTestId('fsdb-tag-fields-summary')
     assert.ok(summary.textContent?.includes('优先级'))
     assert.ok(summary.textContent?.includes('说明'))
     assert.equal(view.queryByTestId('fsdb-tag-fields'), null)
 
-    // The fields property row must NOT have a fold/expand toggle
     const row = summary.closest('tr')
     assert.ok(row)
     assert.equal(row.classList.contains('is-tag-fold'), false)
 
-    // Clicking a summary chip emits TAG_DETAIL_TAB_EVENT targeting that field
     fireEvent.click(view.getByText('优先级'))
     assert.deepEqual(received, [{ tagId: 'tag-demo', tab: 'fields', fieldKey: 'f1' }])
     stop()
@@ -131,7 +138,7 @@ describe('TagFieldsTable, TagFieldsSummary, and TagCollectBoard tabs', () => {
     stop()
   })
 
-  it('TagFieldsTable supports editing name, description, enum options, views, reordering, adding, and archiving/restoring', async () => {
+  it('TagFieldsTable reuses CollectionBrowser and supports creating, viewing/editing sandbox views, and archiving fields', async () => {
     await seedCatalog([
       {
         id: 'tag-1',
@@ -162,39 +169,38 @@ describe('TagFieldsTable, TagFieldsSummary, and TagCollectBoard tabs', () => {
       },
     ])
 
-    const view = render(<TagFieldsTable tagId="tag-1" />)
-    const table = view.getByTestId('fsdb-tag-fields-table')
-    for (const heading of ['字段', '类型', '描述', '选项', '视图', 'Key', '操作']) {
-      assert.ok(table.textContent?.includes(heading), `missing column header: ${heading}`)
-    }
+    const view = render(<TagFieldsTable tagId="tag-1" tagTitle="需求" />)
 
-    // 1. Edit description inline
-    const descInput = view.getByLabelText('负责人 描述') as HTMLInputElement
-    fireEvent.change(descInput, { target: { value: '跟进人姓名' } })
-    fireEvent.blur(descInput)
+    // Reuses CollectionBrowser (.fsdb-page.is-sheet) and renders standard table headers
     await waitFor(() => {
-      const updated = loadTags().find((t) => t.id === 'tag-1')?.fields.find((f) => f.key === 'owner')
-      assert.equal(updated?.description, '跟进人姓名')
+      assert.ok(view.container.querySelector('.fsdb-page.is-sheet[data-list-ready="1"]'))
+      const table = view.container.querySelector('.tasks-table')
+      assert.ok(table)
+      for (const heading of ['字段', '动作', '类型', '描述', '选项', '视图', 'Key']) {
+        assert.ok(table.textContent?.includes(heading), `missing column header: ${heading}`)
+      }
+      // Default 'live' view shows active fields and filters out archived 'legacy'
+      assert.ok(table.querySelector('tr[data-record-id="prio"]'))
+      assert.ok(table.querySelector('tr[data-record-id="owner"]'))
+      assert.equal(table.querySelector('tr[data-record-id="legacy"]'), null)
     })
 
-    // 2. Add and remove select options
-    fireEvent.click(view.getByLabelText('为 优先级 添加选项'))
-    const optInput = view.getByLabelText('添加 优先级 选项') as HTMLInputElement
-    fireEvent.change(optInput, { target: { value: 'P2' } })
-    fireEvent.keyDown(optInput, { key: 'Enter' })
+    // 1. Create a new field via CollectionBrowser's native 新建 button
+    fireEvent.click(view.getByRole('button', { name: '新建记录' }))
     await waitFor(() => {
-      const updated = loadTags().find((t) => t.id === 'tag-1')?.fields.find((f) => f.key === 'prio')
-      assert.deepEqual(updated?.enum, ['P0', 'P1', 'P2'])
+      const live = (loadTags().find((t) => t.id === 'tag-1')?.fields ?? []).filter((f) => !f.deleted)
+      assert.equal(live.length, 3)
+      assert.ok(live.some((f) => f.label === '新属性'))
     })
 
-    // 3. Add a sandbox view and rename + delete it in the expanded editor row
+    // 2. Add, rename, and delete a field sandbox view via the custom views cell
     fireEvent.click(view.getByLabelText('为 优先级 添加视图'))
     await waitFor(() => {
       const updated = loadTags().find((t) => t.id === 'tag-1')?.fields.find((f) => f.key === 'prio')
       assert.equal(updated?.views?.length, 1)
     })
-    const editorRow = await view.findByTestId('fsdb-tag-field-view-editor-prio')
-    assert.ok(editorRow)
+    const editorPanel = await view.findByTestId('fsdb-tag-field-view-editor-prio')
+    assert.ok(editorPanel)
     const viewNameInput = view.getByLabelText('视图名称') as HTMLInputElement
     fireEvent.change(viewNameInput, { target: { value: '徽章视图' } })
     fireEvent.blur(viewNameInput)
@@ -208,41 +214,23 @@ describe('TagFieldsTable, TagFieldsSummary, and TagCollectBoard tabs', () => {
       assert.equal(updated?.views, undefined)
     })
 
-    // 4. Reorder: move '负责人' up above '优先级'
-    fireEvent.click(view.getByLabelText('上移 负责人'))
+    // 3. Archive a field via CollectionBrowser's native 归档 row action
+    const prioRow = view.container.querySelector('tr[data-record-id="prio"]')!
+    const archiveBtn = Array.from(prioRow.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('归档'),
+    )
+    assert.ok(archiveBtn, 'expected native 归档 row action button')
+    fireEvent.click(archiveBtn)
     await waitFor(() => {
-      const liveKeys = (loadTags().find((t) => t.id === 'tag-1')?.fields ?? [])
-        .filter((f) => !f.deleted)
-        .map((f) => f.key)
-      assert.deepEqual(liveKeys, ['owner', 'prio'])
-    })
-
-    // 5. Add a new field with description
-    fireEvent.click(view.getByTestId('fsdb-tag-fields-add'))
-    fireEvent.change(view.getByLabelText('新属性名称'), { target: { value: '预计耗时' } })
-    fireEvent.change(view.getByLabelText('新属性描述'), { target: { value: '单位小时' } })
-    fireEvent.click(view.getByRole('button', { name: '添加' }))
-    await waitFor(() => {
-      const added = loadTags().find((t) => t.id === 'tag-1')?.fields.find((f) => f.label === '预计耗时')
-      assert.ok(added)
-      assert.equal(added.description, '单位小时')
-    })
-
-    // 6. Archive live field & restore archived field
-    fireEvent.click(view.getByLabelText('删除 优先级'))
-    await waitFor(() => {
-      assert.ok(view.getByTestId('fsdb-type-change-hint').textContent?.includes('已归档字段「优先级」'))
-    })
-    const archivedSection = view.getByTestId('fsdb-tag-archived-fields')
-    fireEvent.click(archivedSection.querySelector('button')!)
-    fireEvent.click(view.getByLabelText('恢复 旧字段'))
-    await waitFor(() => {
-      const restored = loadTags().find((t) => t.id === 'tag-1')?.fields.find((f) => f.key === 'legacy')
-      assert.equal(restored?.deleted, undefined)
+      const archived = loadTags().find((t) => t.id === 'tag-1')?.fields.find((f) => f.key === 'prio')
+      assert.equal(archived?.deleted, true)
     })
   })
 
-  it('TagCollectBoard switches between 属性 and 收集 tabs and responds to TAG_DETAIL_TAB_EVENT', async () => {
+  it('TagCollectBoard labels tabs 属性 and 引用, switches cleanly, and keeps equal toolbar spacing in CSS', async () => {
+    const css = readFileSync(resolve(process.cwd(), 'packages/core-file-system/src/web/fsdb.css'), 'utf8')
+    assert.match(css, /\.fsdb-tag-collect\{[^}]*gap:0/)
+
     await seedCatalog([
       {
         id: 'tag-tab',
@@ -260,24 +248,25 @@ describe('TagFieldsTable, TagFieldsSummary, and TagCollectBoard tabs', () => {
     const fieldsTab = view.getByTestId('fsdb-tag-tab-fields')
     const collectTab = view.getByTestId('fsdb-tag-tab-collect')
 
-    // Defaults to 属性 tab with live field count & stamp count badges
     assert.equal(fieldsTab.getAttribute('aria-selected'), 'true')
     assert.equal(collectTab.getAttribute('aria-selected'), 'false')
+    assert.ok(fieldsTab.textContent?.includes('属性'))
     assert.ok(fieldsTab.textContent?.includes('1'))
+    assert.ok(collectTab.textContent?.includes('引用'))
     assert.ok(collectTab.textContent?.includes('5'))
     assert.ok(view.getByTestId('fsdb-tag-fields-panel'))
 
-    // Switch to 收集 tab
+    // Switch to 引用 tab
     fireEvent.click(collectTab)
     assert.equal(collectTab.getAttribute('aria-selected'), 'true')
     assert.equal(view.queryByTestId('fsdb-tag-fields-panel'), null)
 
-    // Emitting TAG_DETAIL_TAB_EVENT switches back to 属性 tab and highlights the field row
+    // Emitting TAG_DETAIL_TAB_EVENT switches back to 属性 tab and highlights the target row
     emitFsdbEvent(TAG_DETAIL_TAB_EVENT, { tagId: 'tag-tab', tab: 'fields', fieldKey: 'stage' })
     await waitFor(() => {
       assert.equal(fieldsTab.getAttribute('aria-selected'), 'true')
-      const row = view.getByTestId('fsdb-tag-fields-table').querySelector('tr[data-field-key="stage"]')
-      assert.ok(row?.classList.contains('is-highlighted'))
+      const row = view.container.querySelector('tr[data-record-id="stage"]')
+      assert.ok(row?.classList.contains('fsdb-tag-ft-row-hi'))
     })
   })
 })

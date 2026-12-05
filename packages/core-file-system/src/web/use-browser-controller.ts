@@ -943,6 +943,7 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
     loadTreeKidsRef,
     quietUntilRef: quietUntil,
     tableEditHistoryRef,
+    staticSourceRef,
   })
 
   const landCreatedTitleCellRef = useRef<(rowId: string) => void>(() => {})
@@ -1005,6 +1006,7 @@ export function useBrowserController(props: CollectionBrowserProps, dom: Browser
     fieldWriteQueueRef: detailLoader.fieldWriteQueueRef,
     pendingFieldTrackerRef: detailLoader.pendingFieldTrackerRef,
     landCreatedTitleCell: (rowId) => landCreatedTitleCellRef.current(rowId),
+    staticSourceRef,
   })
 
   useLayoutEffect(() => {

@@ -1,4 +1,4 @@
-import type { CollectionSchema, DbRecord } from '@biu/type-file-system'
+import type { CollectionActionInfo, CollectionSchema, DbRecord } from '@biu/type-file-system'
 import {
   matchListFilterRecord,
   parseSortsInput,
@@ -7,9 +7,20 @@ import {
 } from '../query-logic.ts'
 import type { StatResult } from './browser-list-cache.ts'
 
+export type StaticCollectionMutations = {
+  create?: (fields: Record<string, unknown>) => Promise<DbRecord> | DbRecord
+  update?: (row: DbRecord, patch: Record<string, unknown>) => Promise<DbRecord | void> | DbRecord | void
+  remove?: (rows: DbRecord[]) => Promise<string[] | void> | string[] | void
+  action?: (
+    row: DbRecord,
+    action: CollectionActionInfo,
+  ) => Promise<{ notice?: string } | void> | { notice?: string } | void
+}
+
 export type StaticCollectionSource = {
   stat: StatResult
   items: Array<DbRecord & { path?: string }>
+  mutations?: StaticCollectionMutations
 }
 
 function recordMatchesSearch(row: DbRecord, needle: string, schema?: CollectionSchema): boolean {

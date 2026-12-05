@@ -15,6 +15,7 @@ import { invalidateListReads, readJson } from './db-client.ts'
 import { DndGrip } from './dnd-grip.tsx'
 import type { GroupBucket, ViewMode } from './fields.ts'
 import { RowCheck } from './browser-row-controls.tsx'
+import type { StaticCollectionSource } from './static-collection.ts'
 import type { TableEditHistory } from './table-edit-history.ts'
 import { assignRef } from './table-ref-helpers.ts'
 import type { FlatRowEntry, RowDropTarget } from './table-row-reorder.ts'
@@ -63,6 +64,7 @@ export interface UseBrowserRowReorderOptions {
   loadTreeKidsRef: RefObject<(parentId: string, force?: boolean) => Promise<void>>
   quietUntilRef: RefObject<number>
   tableEditHistoryRef: RefObject<TableEditHistory>
+  staticSourceRef?: RefObject<StaticCollectionSource | undefined>
 }
 
 /**
@@ -101,6 +103,7 @@ export function useBrowserRowReorder(opts: UseBrowserRowReorderOptions) {
     loadTreeKidsRef,
     quietUntilRef,
     tableEditHistoryRef,
+    staticSourceRef,
   } = opts
 
   const paintCheckHover = useCallback(
@@ -140,7 +143,7 @@ export function useBrowserRowReorder(opts: UseBrowserRowReorderOptions) {
   const hasExplicitSort = !isDefaultViewSort && !isManualSort
   const canDragRows =
     mode === 'table' &&
-    !hasStaticSource &&
+    (!hasStaticSource || Boolean(staticSourceRef?.current?.mutations?.update)) &&
     !fetchQuery &&
     dataPath !== DATA_COLLECTION_PATH &&
     !hasExplicitSort &&
@@ -332,6 +335,11 @@ export function useBrowserRowReorder(opts: UseBrowserRowReorderOptions) {
             patch: item.patch,
             read: async () => item.prev,
             write: async (patch) => {
+              const staticUpdate = staticSourceRef?.current?.mutations?.update
+              if (staticUpdate) {
+                const updated = await staticUpdate({ id: item.id, ...item.prev } as DbRecord, patch)
+                return (updated ?? patch) as Record<string, unknown>
+              }
               const data = await readJson<{ value?: DbRecord }>('/api/db/update', {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },

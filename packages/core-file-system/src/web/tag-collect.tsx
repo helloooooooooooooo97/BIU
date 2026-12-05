@@ -34,6 +34,7 @@ export function TagCollectBoard({
   openRecord?: (recordId: string, collection?: string) => void
 }) {
   const tagId = String(record.id ?? '').trim()
+  const tagTitle = String(record.title ?? tagId)
   const lockedFilters = useMemo(() => ({ tag: tagId }), [tagId])
   const [tab, setTab] = useState<TagBoardTab>('fields')
   const [focusTarget, setFocusTarget] = useState<{ key: string; seq: number } | null>(null)
@@ -111,7 +112,7 @@ export function TagCollectBoard({
             onClick={() => setTab('collect')}
           >
             <RectangleStackIcon aria-hidden className="size-3.5" />
-            <span>收集</span>
+            <span>引用</span>
             <span className="fsdb-tag-board-tab-count">{stampCount}</span>
           </button>
         </div>
@@ -122,10 +123,11 @@ export function TagCollectBoard({
           id="fsdb-tag-panel-fields"
           role="tabpanel"
           aria-labelledby="fsdb-tag-tab-fields"
-          className="fsdb-tag-board-panel"
+          className="fsdb-tag-board-panel is-browser"
         >
           <TagFieldsTable
             tagId={tagId}
+            tagTitle={tagTitle}
             focusFieldKey={focusTarget?.key ?? null}
             focusSeq={focusTarget?.seq ?? 0}
           />
@@ -135,14 +137,14 @@ export function TagCollectBoard({
           id="fsdb-tag-panel-collect"
           role="tabpanel"
           aria-labelledby="fsdb-tag-tab-collect"
-          className="fsdb-tag-board-panel is-collect"
+          className="fsdb-tag-board-panel is-browser is-collect"
         >
           <CollectionBrowser
             embed
             sheet
             chrome={collectChrome}
             collectionPath={DATA_COLLECTION_PATH}
-            title={String(record.title ?? tagId)}
+            title={tagTitle}
             blurb=""
             tables={tables}
             lockedFilters={lockedFilters}
