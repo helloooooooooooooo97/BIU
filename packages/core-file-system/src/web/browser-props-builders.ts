@@ -535,6 +535,7 @@ export function buildRecordStageNonRefProps(
     currentTable: s.currentTable,
     collectionPath,
     localData: s.shellChrome.localData,
+    localKnown: s.shellChrome.localKnown,
     rowActionColumn: s.tableModel.rowActionColumn,
     renderRecordActions: renderers.renderRecordActions,
     nested: s.nested,
