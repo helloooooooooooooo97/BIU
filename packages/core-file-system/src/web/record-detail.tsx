@@ -361,7 +361,7 @@ export function RecordDetail({
   actionProperty?: ReactNode
   share?: ReactNode
   collectionPath?: string
-  localOnly?: boolean
+  localOnly?: boolean | null
   recordKind?: string
   onDelete?: () => void
   onHistory?: () => void

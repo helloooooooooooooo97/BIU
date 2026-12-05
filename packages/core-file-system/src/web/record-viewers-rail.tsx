@@ -102,14 +102,20 @@ function ViewerAvatar({ avatar, seed, size }: { avatar?: string; seed: string; s
   return <AiAvatar seed={seed || 'biu-user'} size={size} className="shrink-0 rounded-full" />
 }
 
+type PresenceFetchResult = {
+  ok: boolean
+  unsupported: boolean
+  viewers: RecordViewer[] | null
+}
+
 async function fetchPresenceViewers(
   token: string,
   normalizedCollection: string,
   recordId: string,
   isCancelled: () => boolean,
-): Promise<RecordViewer[] | null> {
+): Promise<PresenceFetchResult> {
   const workspaceId = await resolvePresenceWorkspaceId(token)
-  if (isCancelled()) return null
+  if (isCancelled()) return { ok: false, unsupported: false, viewers: null }
   const payload: Record<string, string> = {
     collection: normalizedCollection,
     recordId,
@@ -123,8 +129,8 @@ async function fetchPresenceViewers(
     },
     body: JSON.stringify(payload),
   })
-  if (isCancelled()) return null
-  if (!res.ok) return []
+  if (isCancelled()) return { ok: false, unsupported: res.status === 404, viewers: null }
+  if (!res.ok) return { ok: false, unsupported: res.status === 404, viewers: [] }
   const data = (await res.json().catch(() => null)) as { presence?: RecordViewer[] } | null
   const rows = Array.isArray(data?.presence) ? data.presence : []
   const seen = new Set<string>()
@@ -144,7 +150,7 @@ async function fetchPresenceViewers(
       seenAt: Number(row.seenAt ?? 0),
     })
   }
-  return matched
+  return { ok: true, unsupported: false, viewers: matched }
 }
 
 export const RecordViewersRail = memo(function RecordViewersRail({
@@ -154,7 +160,7 @@ export const RecordViewersRail = memo(function RecordViewersRail({
 }: {
   collectionPath?: string
   recordId: string
-  localOnly?: boolean
+  localOnly?: boolean | null
 }) {
   const normalizedCollection = collectionPath ? normalizeCollectionPath(collectionPath) : ''
   const profile = useWorkspaceProfile()
@@ -165,7 +171,9 @@ export const RecordViewersRail = memo(function RecordViewersRail({
   const [viewers, setViewers] = useState<RecordViewer[]>([])
   const [open, setOpen] = useState(false)
 
-  const enabled = Boolean(!localOnly && normalizedCollection && recordId)
+  // localOnly === null means workspace dataLocation is not hydrated yet (e.g. hard refresh);
+  // wait until confirmed cloud (localOnly === false) before pulsing collaborative presence.
+  const enabled = Boolean(localOnly === false && normalizedCollection && recordId)
 
   useLayoutEffect(() => {
     if (!enabled) {
@@ -207,6 +215,8 @@ export const RecordViewersRail = memo(function RecordViewersRail({
     }
 
     let cancelled = false
+    let didPulseSuccess = false
+    let presenceUnsupported = false
     if (pendingLeaveTimer !== null) {
       window.clearTimeout(pendingLeaveTimer)
       pendingLeaveTimer = null
@@ -214,7 +224,7 @@ export const RecordViewersRail = memo(function RecordViewersRail({
     activeRailCount += 1
 
     const pulse = async () => {
-      if (cancelled) return
+      if (cancelled || presenceUnsupported) return
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       const curToken = readStorageString(ACCOUNT_TOKEN_KEY) ?? ''
       if (!curToken) {
@@ -222,18 +232,23 @@ export const RecordViewersRail = memo(function RecordViewersRail({
         return
       }
       await fetchPresenceViewers(curToken, normalizedCollection, recordId, () => cancelled)
-        .then((matched) => {
-          if (!cancelled && matched !== null) setViewers(matched)
+        .then((result) => {
+          if (result.unsupported) {
+            presenceUnsupported = true
+            window.clearInterval(timer)
+          }
+          if (result.ok) didPulseSuccess = true
+          if (!cancelled && result.viewers !== null) setViewers(result.viewers)
         })
         .catch(() => {
           if (!cancelled) setViewers([])
         })
     }
 
-    void pulse()
     const timer = window.setInterval(() => {
       void pulse()
     }, HEARTBEAT_MS)
+    void pulse()
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible') void pulse()
@@ -250,7 +265,7 @@ export const RecordViewersRail = memo(function RecordViewersRail({
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisibility)
       offApp()
-      if (activeRailCount === 0) {
+      if (activeRailCount === 0 && didPulseSuccess && !presenceUnsupported) {
         if (pendingLeaveTimer !== null) window.clearTimeout(pendingLeaveTimer)
         pendingLeaveTimer = window.setTimeout(() => {
           pendingLeaveTimer = null

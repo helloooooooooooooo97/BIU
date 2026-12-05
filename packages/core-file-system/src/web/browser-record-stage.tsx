@@ -90,6 +90,7 @@ export type BrowserRecordStageProps = {
   currentTable?: CollectionInfo
   collectionPath: string
   localData: boolean
+  localKnown?: boolean
   rowActionColumn: boolean
   renderRecordActions: (row: DbRecord) => ReactNode
   nested: boolean
@@ -183,6 +184,7 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
     currentTable,
     collectionPath,
     localData,
+    localKnown = true,
     rowActionColumn,
     renderRecordActions,
     nested,
@@ -350,6 +352,7 @@ export const BrowserRecordStage = memo(function BrowserRecordStage(props: Browse
         currentTable={currentTable}
         collectionPath={collectionPath}
         localData={localData}
+        localKnown={localKnown}
         rowActionColumn={rowActionColumn}
         renderRecordActions={renderRecordActions}
         activeViewId={activeViewId}

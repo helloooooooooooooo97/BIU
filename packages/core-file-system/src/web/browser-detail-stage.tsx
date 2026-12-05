@@ -44,6 +44,7 @@ export interface BrowserDetailStageProps {
   currentTable?: CollectionInfo
   collectionPath: string
   localData: boolean
+  localKnown?: boolean
   rowActionColumn: boolean
   renderRecordActions: (row: DbRecord) => ReactNode
   activeViewId: string | null
@@ -88,6 +89,7 @@ export function BrowserDetailStage(props: BrowserDetailStageProps) {
     currentTable,
     collectionPath,
     localData,
+    localKnown = true,
     rowActionColumn,
     renderRecordActions,
     activeViewId,
@@ -194,7 +196,7 @@ export function BrowserDetailStage(props: BrowserDetailStageProps) {
         canPrev={canStepPrev}
         canNext={canStepNext}
         collectionPath={collectionPath}
-        localOnly={localData}
+        localOnly={localKnown ? localData : null}
         recordKind={recordKind}
         inspectorPaneId={inspectorPaneId}
         visibleColumns={visibleColumns}

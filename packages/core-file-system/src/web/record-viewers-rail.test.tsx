@@ -167,3 +167,54 @@ test('RecordViewersRail stays hidden when localOnly or unauthenticated', () => {
   assert.equal(anonView.queryByTestId('record-viewers-rail'), null)
   assert.equal(fetchMock.mock.calls.length, 0)
 })
+
+test('RecordViewersRail waits when localOnly is null (hard refresh before workspace location resolves) and avoids 404 on device workspace', async () => {
+  window.localStorage.setItem('biu.account.token', 'tok-live')
+  window.sessionStorage.setItem('biu.workspaceId', 'ws-local')
+  const fetchMock = vi.fn(async () => new Response(JSON.stringify({ error: 'local' }), { status: 404 }))
+  vi.stubGlobal('fetch', fetchMock)
+
+  const view = render(
+    <div className="fsdb-detail-stage">
+      <div className="fsdb-detail-main" />
+      <RecordViewersRail collectionPath="/pages" recordId="pg-1" localOnly={null} />
+    </div>,
+  )
+  assert.equal(fetchMock.mock.calls.length, 0)
+
+  // Workspace profile resolves as device/local -> still zero presence POSTs
+  view.rerender(
+    <div className="fsdb-detail-stage">
+      <div className="fsdb-detail-main" />
+      <RecordViewersRail collectionPath="/pages" recordId="pg-1" localOnly={true} />
+    </div>,
+  )
+  view.unmount()
+  await new Promise((r) => setTimeout(r, 400))
+  assert.equal(fetchMock.mock.calls.length, 0)
+})
+
+test('RecordViewersRail does not send leave-heartbeat POST after a 404 response', async () => {
+  window.localStorage.setItem('biu.account.token', 'tok-live')
+  window.sessionStorage.setItem('biu.workspaceId', 'ws-local')
+  const presenceCalls: string[] = []
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/api/account/presence')) presenceCalls.push(url)
+    return new Response(JSON.stringify({ error: 'local workspace' }), { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  const view = render(
+    <div className="fsdb-detail-stage">
+      <div className="fsdb-detail-main" />
+      <RecordViewersRail collectionPath="/pages" recordId="pg-1" localOnly={false} />
+    </div>,
+  )
+  await waitFor(() => {
+    assert.equal(presenceCalls.length, 1)
+  })
+  view.unmount()
+  await new Promise((r) => setTimeout(r, 420))
+  assert.equal(presenceCalls.length, 1)
+})
