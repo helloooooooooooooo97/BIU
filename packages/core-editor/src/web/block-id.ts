@@ -1,5 +1,6 @@
 import { Extension } from '@tiptap/core'
 import { Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/pm/state'
+import { AttrStep, ReplaceAroundStep } from '@tiptap/pm/transform'
 import type { Node as PmNode } from '@tiptap/pm/model'
 import type { Editor } from '@tiptap/core'
 import { kindLabel } from './block-kind-label.ts'
@@ -96,6 +97,10 @@ function adjustIdCount(counts: Map<string, number>, id: string, delta: number) {
   else counts.set(id, next)
 }
 
+export function getBlockIdCounts(state: EditorState): ReadonlyMap<string, number> | null {
+  return assignKey.getState(state)?.idCounts ?? null
+}
+
 function applyBlockIdState(
   tr: Transaction,
   prev: BlockIdPluginState,
@@ -112,10 +117,16 @@ function applyBlockIdState(
   }
 
   // O(1) 热路径：单步原位编辑（99.9% 的打字/删除/加粗），顶层块数量未变且被编辑块已有唯一合法 blockId
-  if (tr.steps.length === 1 && oldDoc.childCount === newDoc.childCount) {
+  const singleStep = tr.steps.length === 1 ? tr.steps[0]! : null
+  if (
+    singleStep &&
+    oldDoc.childCount === newDoc.childCount &&
+    !(singleStep instanceof ReplaceAroundStep) &&
+    !(singleStep instanceof AttrStep)
+  ) {
     let fastOk = true
     let touched = false
-    tr.steps[0]!.getMap().forEach((oldStart, oldEnd, newStart, newEnd) => {
+    singleStep.getMap().forEach((oldStart, oldEnd, newStart, newEnd) => {
       if (!fastOk) return
       touched = true
       const oldRange = topLevelChildRange(oldDoc, oldStart, oldEnd)
@@ -144,12 +155,13 @@ function applyBlockIdState(
   const idCounts = new Map(prev.idCounts)
   const finalRanges: Array<{ from: number; to: number }> = []
   for (let s = 0; s < tr.steps.length; s += 1) {
+    const step = tr.steps[s]!
     const beforeDoc = tr.docs[s]!
     const afterDoc = s + 1 < tr.docs.length ? tr.docs[s + 1]! : newDoc
     const afterMapping = tr.mapping.slice(s + 1)
     let prevOldEnd = -1
     let prevNewEnd = -1
-    tr.steps[s]!.getMap().forEach((oldStart, oldEnd, newStart, newEnd) => {
+    const applyRange = (oldStart: number, oldEnd: number, newStart: number, newEnd: number) => {
       const oldRange = topLevelChildRange(beforeDoc, oldStart, oldEnd)
       const oldFromIdx = Math.max(oldRange.startIdx, prevOldEnd)
       for (let idx = oldFromIdx; idx < oldRange.endIdx; idx += 1) {
@@ -170,7 +182,23 @@ function applyBlockIdState(
         from: Math.min(mappedFrom, mappedTo),
         to: Math.max(mappedFrom, mappedTo),
       })
-    })
+    }
+
+    if (step instanceof ReplaceAroundStep) {
+      // ReplaceAroundStep 的 StepMap 仅报告两端开闭标签区间，遗漏中间被 lift/wrap 的 gap；
+      // 按完整 [step.from, step.to] -> [step.from, newEnd] 统一更新 idCounts 与脏块范围。
+      const newEnd = step.from + (step.gapTo - step.gapFrom) + step.slice.size
+      applyRange(step.from, step.to, step.from, newEnd)
+    } else if (step instanceof AttrStep) {
+      // AttrStep 的 StepMap 为空，需显式覆盖被修改属性节点所在的顶层块。
+      const beforeNode = beforeDoc.nodeAt(step.pos)
+      const afterNode = afterDoc.nodeAt(step.pos)
+      const oldEnd = step.pos + (beforeNode ? beforeNode.nodeSize : 1)
+      const newEnd = step.pos + (afterNode ? afterNode.nodeSize : 1)
+      applyRange(step.pos, oldEnd, step.pos, newEnd)
+    } else {
+      step.getMap().forEach(applyRange)
+    }
   }
 
   const dirtySet = new Set<number>()

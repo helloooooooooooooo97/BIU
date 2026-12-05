@@ -52,4 +52,35 @@ test('remote insert applies when the wysiwyg editor is not live', () => {
   )
   assert.equal(recentlyLocalEdit(Date.now()), true)
   assert.equal(recentlyLocalEdit(Date.now() - 2000), false)
+  // E5: uncommitted local edit protection blocks remote overwrite even past 600ms or when hasJump is true
+  assert.equal(
+    shouldApplyRemoteMarkdown({
+      focused: true,
+      live: true,
+      hasJump: false,
+      recentlyLocal: false,
+      pendingLocalCommit: true,
+    }),
+    false,
+  )
+  assert.equal(
+    shouldApplyRemoteMarkdown({
+      focused: true,
+      live: true,
+      hasJump: true,
+      recentlyLocal: true,
+      pendingLocalCommit: true,
+    }),
+    false,
+  )
+  assert.equal(
+    shouldApplyRemoteMarkdown({
+      focused: false,
+      live: true,
+      hasJump: true,
+      recentlyLocal: false,
+      pendingLocalCommit: true,
+    }),
+    false,
+  )
 })

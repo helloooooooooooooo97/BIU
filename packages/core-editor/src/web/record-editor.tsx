@@ -47,7 +47,12 @@ import {
   type InlineEditPreviewUpdate,
   type InlineEditTarget,
 } from './inline-edit-popover.tsx'
-import { applyMarkdownInlineEdit, setInlineEditDiffPreview } from './inline-edit-diff-plugin.ts'
+import {
+  applyMarkdownInlineEdit,
+  getInlineEditDiffRange,
+  setInlineEditDiffPreview,
+  setInlineEditTargetRange,
+} from './inline-edit-diff-plugin.ts'
 import { PageBlocksTable } from './page-blocks-table.tsx'
 import { readLastEditorColor } from './color-swatches.ts'
 import { pickFromEditor, pickFromLocus } from './editor-ask.ts'
@@ -107,13 +112,15 @@ function resolveSelectionPopoverCoords(
 
 const LOCAL_EDIT_MS = 600
 
-/** 本地刚打过字时不要用远端正文盖掉光标；只看聚焦会挡住 db_content 的实时套入。 */
+/** 本地刚打过字或仍有未提交防抖/空闲落盘时不要用远端正文盖掉本地编辑；只看聚焦会挡住 db_content 的实时套入。 */
 export function shouldApplyRemoteMarkdown(args: {
   focused: boolean
   live: boolean
   hasJump: boolean
   recentlyLocal: boolean
+  pendingLocalCommit?: boolean
 }) {
+  if (args.pendingLocalCommit) return false
   if (args.hasJump) return true
   if (args.focused && args.live && args.recentlyLocal) return false
   return true
@@ -263,6 +270,10 @@ function PageDocEditor({
   const sourceMode = useRef(source)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const idleCommitRef = useRef<number | null>(null)
+  const pendingMicrotaskSeqRef = useRef(0)
+  const pendingMicrotaskActiveRef = useRef(false)
+  const hasPendingLocalCommit = () =>
+    timer.current !== null || idleCommitRef.current !== null || pendingMicrotaskActiveRef.current
   const cancelScheduledCommit = () => {
     let hadPending = false
     if (timer.current) {
@@ -275,6 +286,11 @@ function PageDocEditor({
         window.cancelIdleCallback(idleCommitRef.current)
       }
       idleCommitRef.current = null
+      hadPending = true
+    }
+    if (pendingMicrotaskActiveRef.current) {
+      pendingMicrotaskSeqRef.current += 1
+      pendingMicrotaskActiveRef.current = false
       hadPending = true
     }
     return hadPending
@@ -470,7 +486,13 @@ function PageDocEditor({
           if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
             idleCommitRef.current = window.requestIdleCallback(runCommit, { timeout: 250 })
           } else {
-            queueMicrotask(runCommit)
+            const seq = ++pendingMicrotaskSeqRef.current
+            pendingMicrotaskActiveRef.current = true
+            queueMicrotask(() => {
+              if (pendingMicrotaskSeqRef.current !== seq) return
+              pendingMicrotaskActiveRef.current = false
+              runCommit()
+            })
           }
         }, 400)
       },
@@ -478,7 +500,11 @@ function PageDocEditor({
         if (hydratedId.current !== recordIdRef.current) return
         if (writableRef.current === false) return
         cancelScheduledCommit()
+        const seq = ++pendingMicrotaskSeqRef.current
+        pendingMicrotaskActiveRef.current = true
         queueMicrotask(() => {
+          if (pendingMicrotaskSeqRef.current !== seq) return
+          pendingMicrotaskActiveRef.current = false
           if (current.isDestroyed || writableRef.current === false) return
           commitEditorChange(current, false)
         })
@@ -631,6 +657,7 @@ function PageDocEditor({
         live: editorHostIsLive(editor),
         hasJump: Boolean(contentJumpForRecord(record.id)),
         recentlyLocal: recentlyLocalEdit(typedAt.current),
+        pendingLocalCommit: hasPendingLocalCommit(),
       })
     if (!canPaint()) {
       if (remoteTimer.current) clearTimeout(remoteTimer.current)
@@ -906,7 +933,7 @@ function PageDocEditor({
     const after = doc.textBetween(to, Math.min(doc.content.size, to + 400), '\n')
     const { top, left, rect } = resolveSelectionPopoverCoords(editor, from, to)
     setInlineEditDiffActive(false)
-    setInlineEditDiffPreview(editor, null)
+    setInlineEditTargetRange(editor, { from, to })
     setInlineEditTarget({ from, to, selection, before, after, top, left, rect })
   }
 
@@ -915,13 +942,21 @@ function PageDocEditor({
       if (!editor || editor.isDestroyed) return
       if (!preview || !inlineEditTarget) {
         setInlineEditDiffActive(false)
+        setInlineEditDiffPreview(editor, null, { keepTargetRange: Boolean(inlineEditTarget) })
+        return
+      }
+      const liveRange = getInlineEditDiffRange(editor)
+      if (liveRange?.invalidated) {
+        setInlineEditDiffActive(false)
         setInlineEditDiffPreview(editor, null)
         return
       }
+      const from = liveRange ? liveRange.from : inlineEditTarget.from
+      const to = liveRange ? liveRange.to : inlineEditTarget.to
       setInlineEditDiffActive(true)
       setInlineEditDiffPreview(editor, {
-        from: inlineEditTarget.from,
-        to: inlineEditTarget.to,
+        from,
+        to,
         originalText: inlineEditTarget.selection,
         proposedText: preview.proposedText,
         streaming: preview.streaming,
@@ -931,6 +966,7 @@ function PageDocEditor({
   )
 
   const applyInlineEdit = (text: string, target: InlineEditTarget) => {
+    const liveRange = editor && !editor.isDestroyed ? getInlineEditDiffRange(editor) : null
     setInlineEditDiffActive(false)
     setInlineEditTarget(null)
     if (!editor || editor.isDestroyed) return
@@ -938,7 +974,9 @@ function PageDocEditor({
     if (writable !== false && status !== 'loading' && status !== 'failed') {
       editor.setEditable(true)
     }
-    applyMarkdownInlineEdit(editor, { from: target.from, to: target.to }, text)
+    if (liveRange?.invalidated) return
+    const range = liveRange ? { from: liveRange.from, to: liveRange.to } : { from: target.from, to: target.to }
+    applyMarkdownInlineEdit(editor, range, text)
   }
 
   const onEditorHotkey = (event: KeyboardEvent<HTMLDivElement>) => {

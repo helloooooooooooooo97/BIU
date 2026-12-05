@@ -139,3 +139,58 @@ test('captureCommentAnchor skips empty trailing boundary and captures full multi
     editor.destroy()
   }
 })
+
+test('E2: Tier 0 exact round-trip does not drift to wrong duplicate occurrence in later block', () => {
+  const itemText = 'Check deployment status for staging env'
+  const md = `${'a'.repeat(99)}\n\n- ${itemText}\n- ${itemText}\n- ${itemText}\n- ${itemText}`
+  const editor = createTestEditor(md)
+  try {
+    const doc = editor.state.doc
+    // Locate the 2nd list item's "deployment" span
+    const matches: Array<{ from: number; to: number }> = []
+    doc.descendants((node, pos) => {
+      if (node.isText && node.text?.includes('deployment')) {
+        const idx = node.text.indexOf('deployment')
+        matches.push({ from: pos + idx, to: pos + idx + 'deployment'.length })
+      }
+    })
+    assert.equal(matches.length, 4)
+    const second = matches[1]!
+    const anchor = captureCommentAnchor(doc, second.from, second.to)
+    assert.ok(anchor)
+    assert.equal(anchor.offset, 146)
+
+    // Resolving on the unmodified document MUST round-trip to the exact 2nd item with no drift
+    const resolved = resolveCommentAnchor(doc, anchor)
+    assert.ok(resolved)
+    assert.equal(resolved.from, second.from)
+    assert.equal(resolved.to, second.to)
+    assert.equal(resolved.confidence, 'exact-offset')
+    assert.equal(resolved.updated, undefined)
+
+    // Also verify when Block 0 text duplicates Block 1's list items and selection is at localIdx === 0
+    const dupLine = '012345678901234567890123456789'
+    const dupEditor = createTestEditor(`${dupLine}\n\n- ${dupLine}\n- ${dupLine}`)
+    try {
+      const dupMatches: Array<{ from: number; to: number }> = []
+      dupEditor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text?.startsWith('01234')) {
+          dupMatches.push({ from: pos, to: pos + 5 })
+        }
+      })
+      assert.equal(dupMatches.length, 3)
+      const firstListItem = dupMatches[1]!
+      const dupAnchor = captureCommentAnchor(dupEditor.state.doc, firstListItem.from, firstListItem.to)!
+      const dupResolved = resolveCommentAnchor(dupEditor.state.doc, dupAnchor)
+      assert.ok(dupResolved)
+      assert.equal(dupResolved.from, firstListItem.from)
+      assert.equal(dupResolved.to, firstListItem.to)
+      assert.equal(dupResolved.confidence, 'exact-offset')
+      assert.equal(dupResolved.updated, undefined)
+    } finally {
+      dupEditor.destroy()
+    }
+  } finally {
+    editor.destroy()
+  }
+})

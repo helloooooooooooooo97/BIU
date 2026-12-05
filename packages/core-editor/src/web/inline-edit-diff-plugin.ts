@@ -20,10 +20,22 @@ export type InlineEditDiffStats = {
   removed: number
 }
 
+export type InlineEditMappedRange = {
+  from: number
+  to: number
+  hadSelection: boolean
+  invalidated: boolean
+}
+
 type InlineEditDiffState = {
+  targetRange: InlineEditMappedRange | null
   preview: InlineEditDiffPreview | null
   decorations: DecorationSet
 }
+
+type InlineEditDiffMeta =
+  | { kind: 'target'; range: { from: number; to: number } | null }
+  | { preview: InlineEditDiffPreview | null; keepTargetRange?: boolean }
 
 export const INLINE_EDIT_DIFF_PLUGIN = new PluginKey<InlineEditDiffState>('page-inline-edit-diff')
 
@@ -457,9 +469,75 @@ export function buildInlineEditDiffDecorations(
 
   const parsedProp = parseLogicalMarkdownLines(proposed)
   const comparableProp = parsedProp.filter((item) => item.plain.length > 0)
-  const origComparable = blocks.map((b) => b.text)
-  const diff = lineDiff(origComparable.join('\n'), comparableProp.map((item) => item.plain).join('\n'))
 
+  // Map every original diff line back to its owning SelectedBlock and exact ProseMirror span so
+  // multi-line blocks (e.g. codeBlock containing internal '\n') stay 1-to-1 with lineDiff rows.
+  type OrigDiffLine = {
+    block: SelectedBlock
+    blockIdx: number
+    text: string
+    lineFrom: number
+    lineTo: number
+    isWholeBlock: boolean
+  }
+  const origLines: OrigDiffLine[] = []
+  const blockLineTotals = new Array<number>(blocks.length).fill(0)
+  for (let blockIdx = 0; blockIdx < blocks.length; blockIdx += 1) {
+    const blk = blocks[blockIdx]!
+    if (!blk.text.includes('\n')) {
+      origLines.push({
+        block: blk,
+        blockIdx,
+        text: blk.text.replace(/\r/g, ''),
+        lineFrom: blk.selFrom,
+        lineTo: blk.selTo,
+        isWholeBlock: true,
+      })
+      blockLineTotals[blockIdx] = 1
+      continue
+    }
+    const { text: sliceText, posMap } = extractInlineSliceMap(doc, blk.selFrom, blk.selTo)
+    let lineStart = 0
+    let addedForBlock = 0
+    for (let idx = 0; idx <= sliceText.length; idx += 1) {
+      if (idx < sliceText.length && sliceText[idx] !== '\n') continue
+      const cleanPart = sliceText.slice(lineStart, idx).replace(/\r$/, '')
+      if (cleanPart.length > 0) {
+        const startPos = posMap[lineStart]
+        const endPos = posMap[lineStart + cleanPart.length - 1]
+        origLines.push({
+          block: blk,
+          blockIdx,
+          text: cleanPart,
+          lineFrom: startPos ?? blk.selFrom,
+          lineTo: startPos != null && endPos != null ? endPos + 1 : startPos ?? blk.selFrom,
+          isWholeBlock: false,
+        })
+        addedForBlock += 1
+      }
+      lineStart = idx + 1
+    }
+    if (addedForBlock === 0) {
+      origLines.push({
+        block: blk,
+        blockIdx,
+        text: '',
+        lineFrom: blk.selFrom,
+        lineTo: blk.selTo,
+        isWholeBlock: true,
+      })
+      blockLineTotals[blockIdx] = 1
+    } else {
+      blockLineTotals[blockIdx] = addedForBlock
+    }
+  }
+
+  const diff = lineDiff(
+    origLines.map((item) => item.text).join('\n'),
+    comparableProp.map((item) => item.plain).join('\n'),
+  )
+
+  const removedPerBlock = new Array<number>(blocks.length).fill(0)
   let origIdx = 0
   let propIdx = 0
   let lastBlock: SelectedBlock | null = null
@@ -469,27 +547,33 @@ export function buildInlineEditDiffDecorations(
   while (i < diff.length) {
     const row = diff[i]!
     if (row.type === 'equal') {
-      lastBlock = blocks[origIdx] ?? lastBlock
+      const entry = origLines[origIdx]
+      if (entry) lastBlock = entry.block
       origIdx += 1
       propIdx += 1
       i += 1
       continue
     }
     if (row.type === 'remove') {
-      const blk = blocks[origIdx]
-      if (blk) {
-        if (blk.selTo > blk.selFrom) {
+      const entry = origLines[origIdx]
+      if (entry) {
+        if (entry.lineTo > entry.lineFrom) {
           decos.push(
-            Decoration.inline(blk.selFrom, blk.selTo, {
+            Decoration.inline(entry.lineFrom, entry.lineTo, {
               class: 'editor-inline-diff-del',
               'data-inline-diff': 'del',
             }),
           )
         }
-        if (blk.fullBlock) {
-          decos.push(Decoration.node(blk.blockPos, blk.blockPos + blk.nodeSize, { class: 'editor-inline-diff-del-block' }))
+        removedPerBlock[entry.blockIdx] = (removedPerBlock[entry.blockIdx] ?? 0) + 1
+        if (entry.block.fullBlock && removedPerBlock[entry.blockIdx] === blockLineTotals[entry.blockIdx]) {
+          decos.push(
+            Decoration.node(entry.block.blockPos, entry.block.blockPos + entry.block.nodeSize, {
+              class: 'editor-inline-diff-del-block',
+            }),
+          )
         }
-        lastBlock = blk
+        lastBlock = entry.block
       }
       origIdx += 1
       i += 1
@@ -516,20 +600,86 @@ export const inlineEditDiff = Extension.create({
       new Plugin<InlineEditDiffState>({
         key: INLINE_EDIT_DIFF_PLUGIN,
         state: {
-          init: () => ({ preview: null, decorations: DecorationSet.empty }),
+          init: () => ({ targetRange: null, preview: null, decorations: DecorationSet.empty }),
           apply(tr, prev) {
-            const meta = tr.getMeta(INLINE_EDIT_DIFF_PLUGIN) as { preview: InlineEditDiffPreview | null } | undefined
+            const meta = tr.getMeta(INLINE_EDIT_DIFF_PLUGIN) as InlineEditDiffMeta | undefined
             if (meta !== undefined) {
+              if ('kind' in meta) {
+                if (!meta.range) {
+                  return { targetRange: null, preview: null, decorations: DecorationSet.empty }
+                }
+                const size = tr.doc.content.size
+                const from = Math.max(0, Math.min(meta.range.from, size))
+                const to = Math.max(from, Math.min(meta.range.to, size))
+                return {
+                  targetRange: { from, to, hadSelection: to > from, invalidated: false },
+                  preview: null,
+                  decorations: DecorationSet.empty,
+                }
+              }
+              if (!meta.preview) {
+                return {
+                  targetRange: meta.keepTargetRange ? prev.targetRange : null,
+                  preview: null,
+                  decorations: DecorationSet.empty,
+                }
+              }
+              if (prev.targetRange?.invalidated) {
+                return {
+                  targetRange: prev.targetRange,
+                  preview: null,
+                  decorations: DecorationSet.empty,
+                }
+              }
+              const size = tr.doc.content.size
+              const from = Math.max(0, Math.min(meta.preview.from, size))
+              const to = Math.max(from, Math.min(meta.preview.to, size))
+              const targetRange: InlineEditMappedRange = prev.targetRange
+                ? { ...prev.targetRange, from, to }
+                : { from, to, hadSelection: to > from, invalidated: false }
+              const nextPreview: InlineEditDiffPreview = { ...meta.preview, from, to }
               return {
-                preview: meta.preview,
-                decorations: buildInlineEditDiffDecorations(tr.doc, meta.preview),
+                targetRange,
+                preview: nextPreview,
+                decorations: buildInlineEditDiffDecorations(tr.doc, nextPreview),
               }
             }
-            if (tr.docChanged && prev.preview) {
-              const from = tr.mapping.map(prev.preview.from, 1)
-              const to = tr.mapping.map(prev.preview.to, -1)
-              const nextPreview = { ...prev.preview, from, to: Math.max(from, to) }
+            if (tr.docChanged && (prev.targetRange || prev.preview)) {
+              const baseRange: InlineEditMappedRange = prev.targetRange ?? {
+                from: prev.preview!.from,
+                to: prev.preview!.to,
+                hadSelection: prev.preview!.to > prev.preview!.from,
+                invalidated: false,
+              }
+              let nextTargetRange = baseRange
+              if (!baseRange.invalidated) {
+                const fromRes = tr.mapping.mapResult(baseRange.from, 1)
+                const toRes = tr.mapping.mapResult(baseRange.to, -1)
+                const collapsed = baseRange.hadSelection ? toRes.pos <= fromRes.pos : fromRes.deleted
+                const size = tr.doc.content.size
+                const from = Math.max(0, Math.min(fromRes.pos, size))
+                const to = Math.max(from, Math.min(toRes.pos, size))
+                nextTargetRange = {
+                  from,
+                  to,
+                  hadSelection: baseRange.hadSelection,
+                  invalidated: collapsed,
+                }
+              }
+              if (nextTargetRange.invalidated || !prev.preview) {
+                return {
+                  targetRange: nextTargetRange,
+                  preview: null,
+                  decorations: DecorationSet.empty,
+                }
+              }
+              const nextPreview: InlineEditDiffPreview = {
+                ...prev.preview,
+                from: nextTargetRange.from,
+                to: nextTargetRange.to,
+              }
               return {
+                targetRange: nextTargetRange,
                 preview: nextPreview,
                 decorations: buildInlineEditDiffDecorations(tr.doc, nextPreview),
               }
@@ -547,9 +697,39 @@ export const inlineEditDiff = Extension.create({
   },
 })
 
-export function setInlineEditDiffPreview(editor: Editor, preview: InlineEditDiffPreview | null) {
+export function setInlineEditTargetRange(editor: Editor, range: { from: number; to: number } | null) {
   if (editor.isDestroyed) return
-  editor.view.dispatch(editor.state.tr.setMeta(INLINE_EDIT_DIFF_PLUGIN, { preview }))
+  editor.view.dispatch(editor.state.tr.setMeta(INLINE_EDIT_DIFF_PLUGIN, { kind: 'target', range } satisfies InlineEditDiffMeta))
+}
+
+export function getInlineEditDiffRange(editor: Editor): InlineEditMappedRange | null {
+  if (editor.isDestroyed) return null
+  const state = INLINE_EDIT_DIFF_PLUGIN.getState(editor.state)
+  if (!state) return null
+  if (state.targetRange) return state.targetRange
+  if (state.preview) {
+    return {
+      from: state.preview.from,
+      to: state.preview.to,
+      hadSelection: state.preview.to > state.preview.from,
+      invalidated: false,
+    }
+  }
+  return null
+}
+
+export function setInlineEditDiffPreview(
+  editor: Editor,
+  preview: InlineEditDiffPreview | null,
+  opts?: { keepTargetRange?: boolean },
+) {
+  if (editor.isDestroyed) return
+  editor.view.dispatch(
+    editor.state.tr.setMeta(INLINE_EDIT_DIFF_PLUGIN, {
+      preview,
+      ...(opts?.keepTargetRange ? { keepTargetRange: true } : {}),
+    } satisfies InlineEditDiffMeta),
+  )
 }
 
 /**

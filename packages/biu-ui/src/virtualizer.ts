@@ -44,11 +44,24 @@ export type CompilerSafeVirtualizerResult<TItemElement extends Element = Element
 type VirtualSnapshot = { items: VirtualItem[]; totalSize: number; scrollMargin: number }
 
 function sameSnapshot(a: VirtualSnapshot, b: VirtualSnapshot): boolean {
-  if (a.totalSize !== b.totalSize || a.scrollMargin !== b.scrollMargin || a.items.length !== b.items.length) return false
+  if (
+    !Object.is(a.totalSize, b.totalSize) ||
+    !Object.is(a.scrollMargin, b.scrollMargin) ||
+    a.items.length !== b.items.length
+  ) {
+    return false
+  }
   for (let i = 0; i < a.items.length; i++) {
     const x = a.items[i]!
     const y = b.items[i]!
-    if (x.key !== y.key || x.index !== y.index || x.start !== y.start || x.size !== y.size || x.end !== y.end || x.lane !== y.lane) {
+    if (
+      !Object.is(x.key, y.key) ||
+      !Object.is(x.index, y.index) ||
+      !Object.is(x.start, y.start) ||
+      !Object.is(x.size, y.size) ||
+      !Object.is(x.end, y.end) ||
+      !Object.is(x.lane, y.lane)
+    ) {
       return false
     }
   }
