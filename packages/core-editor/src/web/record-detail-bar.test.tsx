@@ -1,11 +1,34 @@
 import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { RecordDetailBar } from './record-detail-bar.tsx'
 import { DEFAULT_RECORD_LAYOUT_ID, DEFAULT_RECORD_PROP_VIEW_ID } from '@biu/type-file-system/record-views'
 import { getRecordViewCatalog, patchRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
 import { getPageFind, patchPageFind } from './editor-view-state.ts'
 import { getActiveRecordLayout, persistRecordLayoutDisplay } from '@biu/core-file-system/record-layouts'
+
+function ensureSettingsOpen(queries: ReturnType<typeof render>) {
+  if (!queries.queryByTestId('fsdb-detail-view-settings')) {
+    fireEvent.click(queries.getByTestId('fsdb-detail-view-settings-btn'))
+  }
+  return queries.getByTestId('fsdb-detail-view-settings')
+}
+
+function openSettingsTab(queries: ReturnType<typeof render>, tabName: string) {
+  const dlg = ensureSettingsOpen(queries)
+  fireEvent.click(within(dlg).getByRole('tab', { name: tabName }))
+  return dlg
+}
+
+function openAccordion(queries: ReturnType<typeof render>, accTestId: 'fsdb-detail-prop-acc' | 'fsdb-detail-content-acc') {
+  const dlg = openSettingsTab(queries, '视图')
+  const acc = within(dlg).getByTestId(accTestId)
+  const trigger = acc.querySelector<HTMLButtonElement>('button.fsdb-group-acc-btn')!
+  if (trigger.getAttribute('aria-expanded') !== 'true') {
+    fireEvent.click(trigger)
+  }
+  return acc
+}
 
 afterEach(() => {
   cleanup()
@@ -60,16 +83,17 @@ test('left view menu composes layouts and does not list content modes', () => {
   patchRecordViewCatalog('/pages', 'p0133', {
     views: [{ id: 'site1', name: '官网', kind: 'sandbox', file: 'view-p0133-site1.jsx', dataFile: 'view-data-p0133-site1.json' }],
   })
-  const { getByText, getByTestId, getByLabelText, queryByText } = render(<RecordDetailBar record={{ id: 'p0133', title: '演示' }} collectionPath="/pages" />)
+  const view = render(<RecordDetailBar record={{ id: 'p0133', title: '演示' }} collectionPath="/pages" />)
+  const { getByText, getByTestId, queryByText } = view
   fireEvent.click(getByTestId('page-layout-tab'))
   assert.ok(getByText('添加视图'))
   assert.equal(queryByText('新建沙盒视图'), null)
   assert.equal(queryByText('新建内容视图'), null)
   assert.equal(queryByText('大纲'), null)
   assert.equal(queryByText('源码'), null)
-  fireEvent.click(getByLabelText('查看模式'))
-  assert.ok(getByText('新建内容视图'))
-  fireEvent.click(getByTestId('page-view-site1'))
+  const contentAcc = openAccordion(view, 'fsdb-detail-content-acc')
+  assert.ok(within(contentAcc).getByText('新建内容视图'))
+  fireEvent.click(within(contentAcc).getByTestId('page-view-site1'))
   assert.equal(getRecordViewCatalog('/pages', 'p0133').contentViewId || 'doc', 'site1')
 })
 
@@ -81,10 +105,11 @@ test('detail bar deletes a content sandbox from the present-mode menu', async ()
   const original = globalThis.fetch
   globalThis.fetch = async () => new Response('{}', { status: 200 })
   try {
-    const { getByLabelText, getByText } = render(<RecordDetailBar record={{ id: 'p0133', title: '演示' }} collectionPath="/pages" />)
-    fireEvent.click(getByLabelText('查看模式'))
-    assert.ok(getByText('官网'))
-    fireEvent.click(getByLabelText('删除 官网'))
+    const view = render(<RecordDetailBar record={{ id: 'p0133', title: '演示' }} collectionPath="/pages" />)
+    fireEvent.click(view.getByLabelText('查看模式'))
+    const contentAcc = openAccordion(view, 'fsdb-detail-content-acc')
+    assert.ok(within(contentAcc).getByTestId('page-view-site1').textContent?.includes('官网'))
+    fireEvent.click(within(contentAcc).getByLabelText('删除 官网'))
     await waitFor(() => {
       assert.equal(getRecordViewCatalog('/pages', 'p0133').views.length, 0)
     })
@@ -94,32 +119,35 @@ test('detail bar deletes a content sandbox from the present-mode menu', async ()
   }
 })
 
-test('detail bar switches document and source modes from the content icon', () => {
+test('detail bar switches document and source modes from the content icon', async () => {
   patchRecordViewCatalog('/pages', 'p0133', { contentViewId: 'doc' })
-  const { getByText, getByLabelText, container, queryByText, getByTestId } = render(<RecordDetailBar record={{ id: 'p0133' }} collectionPath="/pages" />)
+  const view = render(<RecordDetailBar record={{ id: 'p0133' }} collectionPath="/pages" />)
+  const { getByLabelText, queryByText, getByTestId } = view
   fireEvent.click(getByTestId('page-layout-tab'))
   assert.equal(queryByText('大纲'), null)
-  fireEvent.click(getByLabelText('查看模式'))
-  fireEvent.click(getByText('大纲'))
+  let contentAcc = openAccordion(view, 'fsdb-detail-content-acc')
+  fireEvent.click(within(contentAcc).getByText('大纲'))
   assert.equal(getRecordViewCatalog('/pages', 'p0133').contentViewId || 'doc', 'outline')
-  fireEvent.click(getByLabelText('查看模式'))
-  fireEvent.click(getByText('表格'))
+  contentAcc = openAccordion(view, 'fsdb-detail-content-acc')
+  fireEvent.click(within(contentAcc).getByText('表格'))
   assert.equal(getRecordViewCatalog('/pages', 'p0133').contentViewId || 'doc', 'table')
-  fireEvent.click(getByLabelText('查看模式'))
-  fireEvent.click(getByText('源码'))
+  contentAcc = openAccordion(view, 'fsdb-detail-content-acc')
+  fireEvent.click(within(contentAcc).getByText('源码'))
   assert.equal(getRecordViewCatalog('/pages', 'p0133').contentViewId, 'source')
-  assert.ok(getByLabelText('排序').querySelector('[data-icon="sort"]'))
-  fireEvent.click(getByLabelText('查看模式'))
-  assert.ok(container.querySelector('.tasks-viewdd-item-ico'))
+  const sortDlg = openSettingsTab(view, '排序')
+  fireEvent.click(within(sortDlg).getByText('按标题 A→Z'))
+  await waitFor(() => assert.ok(getByLabelText('排序').querySelector('[data-icon="sort"]')))
+  contentAcc = openAccordion(view, 'fsdb-detail-content-acc')
+  assert.ok(contentAcc.querySelector('.tasks-viewdd-item-ico'))
 })
 
 test('detail bar config uses the table sliders icon and hosts extra menu', () => {
-  const { getByLabelText, getByText, queryByText } = render(
+  const view = render(
     <RecordDetailBar record={{ id: 'p0133' }} collectionPath="/pages" configMenu={<button type="button">删除页面</button>} />,
   )
-  fireEvent.click(getByLabelText('表格配置'))
-  assert.ok(getByText('删除页面'))
-  assert.equal(queryByText('切换标题大纲'), null)
+  ensureSettingsOpen(view)
+  assert.ok(view.getByText('删除页面'))
+  assert.equal(view.queryByText('切换标题大纲'), null)
 })
 
 test('detail bar search expands in the toolbar with prev and next', () => {
@@ -175,29 +203,27 @@ test('detail bar never shows prev or next even when only one side is available',
 })
 
 test('detail bar visible columns host the same flyout as the table view', () => {
-  const { getByLabelText, getByText } = render(
+  const view = render(
     <RecordDetailBar
       record={{ id: 'p0133' }}
       collectionPath="/pages"
       columnMenu={<div data-testid="view-column-menu">视图列</div>}
     />,
   )
-  const btn = getByLabelText('可见列')
-  assert.equal(btn.getAttribute('title'), '可见列')
-  fireEvent.click(btn)
-  assert.ok(getByText('视图列'))
+  const dlg = openSettingsTab(view, '属性')
+  assert.ok(within(dlg).getByText('视图列'))
 })
 
 test('builtin property table view has no copy action', () => {
   patchRecordViewCatalog('/pages', 'p0133', {
     propViews: [{ id: 'card1', name: '卡片', kind: 'sandbox', file: 'prop-view-p0133-card1.jsx', dataFile: 'prop-view-data-p0133-card1.json' }],
   })
-  const { getByLabelText, getByTestId, queryAllByTitle } = render(<RecordDetailBar record={{ id: 'p0133', title: '演示' }} collectionPath="/pages" />)
-  fireEvent.click(getByLabelText('属性展示'))
-  const table = getByTestId('page-prop-view-table')
+  const view = render(<RecordDetailBar record={{ id: 'p0133', title: '演示' }} collectionPath="/pages" />)
+  const propAcc = openAccordion(view, 'fsdb-detail-prop-acc')
+  const table = within(propAcc).getByTestId('page-prop-view-table')
   assert.equal(table.parentElement?.querySelector('[title="拷贝视图"]'), null)
-  assert.ok(getByTestId('page-prop-view-card1').parentElement?.querySelector('[title="拷贝视图"]'))
-  assert.ok(queryAllByTitle('拷贝视图').length >= 1)
+  assert.ok(within(propAcc).getByTestId('page-prop-view-card1').parentElement?.querySelector('[title="拷贝视图"]'))
+  assert.ok(within(propAcc).queryAllByTitle('拷贝视图').length >= 1)
 })
 
 test('detail bar new menu creates property and content views', () => {
@@ -218,62 +244,63 @@ test('toolbar icons match the selected flyout item', () => {
   patchRecordViewCatalog('/pages', 'p0133', {
     views: [{ id: 'site1', name: '官网', kind: 'sandbox', file: 'view-p0133-site1.jsx', dataFile: 'view-data-p0133-site1.json' }],
   })
-  const { getByLabelText, getByTestId } = render(<RecordDetailBar record={{ id: 'p0133', title: '演示' }} collectionPath="/pages" />)
-  fireEvent.click(getByLabelText('属性展示'))
-  assert.ok(getByTestId('page-prop-view-source'))
-  fireEvent.click(getByTestId('page-prop-view-source'))
+  const view = render(<RecordDetailBar record={{ id: 'p0133', title: '演示' }} collectionPath="/pages" />)
+  const { getByLabelText, getByTestId } = view
+  let propAcc = openAccordion(view, 'fsdb-detail-prop-acc')
+  assert.ok(within(propAcc).getByTestId('page-prop-view-source'))
+  fireEvent.click(within(propAcc).getByTestId('page-prop-view-source'))
   assert.equal(getRecordViewCatalog('/pages', 'p0133').propViewId, 'source')
-  fireEvent.click(getByLabelText('属性展示'))
+  propAcc = openAccordion(view, 'fsdb-detail-prop-acc')
   assert.equal(
     getByTestId('page-prop-view').querySelector('svg')?.innerHTML,
-    getByTestId('page-prop-view-source').querySelector('svg')?.innerHTML,
+    within(propAcc).getByTestId('page-prop-view-source').querySelector('svg')?.innerHTML,
   )
-  fireEvent.click(getByTestId('page-prop-view-hidden'))
-  fireEvent.click(getByLabelText('属性展示'))
+  fireEvent.click(within(propAcc).getByTestId('page-prop-view-hidden'))
+  propAcc = openAccordion(view, 'fsdb-detail-prop-acc')
   assert.equal(
     getByTestId('page-prop-view').querySelector('svg')?.innerHTML,
-    getByTestId('page-prop-view-hidden').querySelector('svg')?.innerHTML,
+    within(propAcc).getByTestId('page-prop-view-hidden').querySelector('svg')?.innerHTML,
   )
-  fireEvent.click(getByTestId('page-prop-view-card1'))
-  fireEvent.click(getByLabelText('属性展示'))
+  fireEvent.click(within(propAcc).getByTestId('page-prop-view-card1'))
+  propAcc = openAccordion(view, 'fsdb-detail-prop-acc')
   assert.equal(
     getByTestId('page-prop-view').querySelector('svg')?.innerHTML,
-    getByTestId('page-prop-view-card1').querySelector('svg')?.innerHTML,
+    within(propAcc).getByTestId('page-prop-view-card1').querySelector('svg')?.innerHTML,
   )
-  assert.match(getByTestId('page-prop-view-card1').querySelector('svg')?.getAttribute('fill') ?? '', /biu-color-ink-purple/)
-  fireEvent.click(getByLabelText('查看模式'))
-  fireEvent.click(getByTestId('page-view-hidden'))
+  assert.match(within(propAcc).getByTestId('page-prop-view-card1').querySelector('svg')?.getAttribute('fill') ?? '', /biu-color-ink-purple/)
+  let contentAcc = openAccordion(view, 'fsdb-detail-content-acc')
+  fireEvent.click(within(contentAcc).getByTestId('page-view-hidden'))
   fireEvent.click(getByTestId('page-layout-tab'))
   assert.equal(
     getByTestId('page-layout-tab').querySelector('svg')?.innerHTML,
     getByTestId(`page-layout-${DEFAULT_RECORD_LAYOUT_ID}`).querySelector('svg')?.innerHTML,
   )
-  fireEvent.click(getByLabelText('查看模式'))
-  fireEvent.click(getByTestId('page-view-site1'))
-  fireEvent.click(getByLabelText('查看模式'))
+  contentAcc = openAccordion(view, 'fsdb-detail-content-acc')
+  fireEvent.click(within(contentAcc).getByTestId('page-view-site1'))
+  contentAcc = openAccordion(view, 'fsdb-detail-content-acc')
   assert.equal(
     getByLabelText('查看模式').querySelector('svg')?.innerHTML,
-    getByTestId('page-view-site1').querySelector('svg')?.innerHTML,
+    within(contentAcc).getByTestId('page-view-site1').querySelector('svg')?.innerHTML,
   )
 })
 
 test('content and property menus include a builtin hidden view', () => {
   patchRecordViewCatalog('/pages', 'p0133', { contentViewId: 'doc' })
   patchRecordViewCatalog('/pages', 'p0133', { propViewId: DEFAULT_RECORD_PROP_VIEW_ID })
-  const { getByLabelText, getByTestId, getByText } = render(<RecordDetailBar record={{ id: 'p0133', title: '演示' }} collectionPath="/pages" />)
-  fireEvent.click(getByLabelText('属性展示'))
-  fireEvent.click(getByTestId('page-prop-view-hidden'))
+  const view = render(<RecordDetailBar record={{ id: 'p0133', title: '演示' }} collectionPath="/pages" />)
+  let propAcc = openAccordion(view, 'fsdb-detail-prop-acc')
+  fireEvent.click(within(propAcc).getByTestId('page-prop-view-hidden'))
   assert.equal(getRecordViewCatalog('/pages', 'p0133').propViewId, 'hidden')
   assert.equal(getRecordViewCatalog('/pages', 'p0133').contentViewId || 'doc', 'doc')
-  fireEvent.click(getByLabelText('查看模式'))
-  fireEvent.click(getByTestId('page-view-hidden'))
+  let contentAcc = openAccordion(view, 'fsdb-detail-content-acc')
+  fireEvent.click(within(contentAcc).getByTestId('page-view-hidden'))
   assert.equal(getRecordViewCatalog('/pages', 'p0133').contentViewId || 'doc', 'hidden')
   assert.equal(getRecordViewCatalog('/pages', 'p0133').propViewId, 'hidden')
-  fireEvent.click(getByLabelText('查看模式'))
-  fireEvent.click(getByText('文档'))
+  contentAcc = openAccordion(view, 'fsdb-detail-content-acc')
+  fireEvent.click(within(contentAcc).getByRole('menuitemradio', { name: '文档' }))
   assert.equal(getRecordViewCatalog('/pages', 'p0133').contentViewId || 'doc', 'doc')
-  fireEvent.click(getByLabelText('属性展示'))
-  fireEvent.click(getByTestId('page-prop-view-table'))
+  propAcc = openAccordion(view, 'fsdb-detail-prop-acc')
+  fireEvent.click(within(propAcc).getByTestId('page-prop-view-table'))
   assert.equal(getRecordViewCatalog('/pages', 'p0133').propViewId, DEFAULT_RECORD_PROP_VIEW_ID)
 })
 
@@ -283,14 +310,14 @@ test('property and content presentation bind to the active layout independently'
   patchRecordViewCatalog('/pages', 'p0133', {
     propViews: [{ id: 'card1', name: '卡片', kind: 'sandbox', file: 'prop-view-p0133-card1.jsx', dataFile: 'prop-view-data-p0133-card1.json' }],
   })
-  const { getByLabelText, getByTestId, getByText } = render(<RecordDetailBar record={{ id: 'p0133', title: '演示' }} collectionPath="/pages" />)
-  fireEvent.click(getByLabelText('属性展示'))
-  assert.ok(getByText('新建属性视图'))
-  fireEvent.click(getByTestId('page-prop-view-card1'))
+  const view = render(<RecordDetailBar record={{ id: 'p0133', title: '演示' }} collectionPath="/pages" />)
+  const propAcc = openAccordion(view, 'fsdb-detail-prop-acc')
+  assert.ok(within(propAcc).getByText('新建属性视图'))
+  fireEvent.click(within(propAcc).getByTestId('page-prop-view-card1'))
   assert.equal(getRecordViewCatalog('/pages', 'p0133').propViewId, 'card1')
   assert.equal(getRecordViewCatalog('/pages', 'p0133').contentViewId || 'doc', 'doc')
-  fireEvent.click(getByLabelText('查看模式'))
-  fireEvent.click(getByText('大纲'))
+  const contentAcc = openAccordion(view, 'fsdb-detail-content-acc')
+  fireEvent.click(within(contentAcc).getByText('大纲'))
   assert.equal(getRecordViewCatalog('/pages', 'p0133').contentViewId || 'doc', 'outline')
   assert.equal(getRecordViewCatalog('/pages', 'p0133').propViewId, 'card1')
 })
@@ -300,14 +327,14 @@ test('tag property view switch writes catalog like pages', async () => {
   globalThis.fetch = async () => new Response('{}', { status: 200 })
   try {
     const propViews = [{ id: 'p1', name: '新视图', kind: 'sandbox' as const, file: 'prop-view-need-p1.jsx' }]
-    const { getByLabelText, getByTestId } = render(
+    const view = render(
       <RecordDetailBar record={{ id: 'need', title: '需求', propViews }} collectionPath="/tags" />,
     )
-    fireEvent.click(getByLabelText('属性展示'))
-    fireEvent.click(getByTestId('page-prop-view-p1'))
+    let propAcc = openAccordion(view, 'fsdb-detail-prop-acc')
+    fireEvent.click(within(propAcc).getByTestId('page-prop-view-p1'))
     assert.equal(getRecordViewCatalog('/tags', 'need').propViewId, 'p1')
-    fireEvent.click(getByLabelText('属性展示'))
-    fireEvent.click(getByTestId('page-prop-view-table'))
+    propAcc = openAccordion(view, 'fsdb-detail-prop-acc')
+    fireEvent.click(within(propAcc).getByTestId('page-prop-view-table'))
     assert.equal(getRecordViewCatalog('/tags', 'need').propViewId, 'table')
   } finally {
     globalThis.fetch = original
@@ -324,15 +351,15 @@ test('tag detail bar deletes property and content views against /tags', async ()
   try {
     const views = [{ id: 'v1', name: '卡片', kind: 'sandbox' as const, file: 'view-need-v1.jsx', dataFile: 'view-data-need-v1.json' }]
     const propViews = [{ id: 'p1', name: '宽表', kind: 'sandbox' as const, file: 'prop-view-need-p1.jsx', dataFile: 'prop-view-data-need-p1.json' }]
-    const { getByLabelText, getByTestId, queryByTestId } = render(
+    const view = render(
       <RecordDetailBar record={{ id: 'need', title: '需求', views, propViews }} collectionPath="/tags" />,
     )
-    fireEvent.click(getByLabelText('属性展示'))
-    fireEvent.click(getByTestId('page-prop-view-delete-p1'))
-    await waitFor(() => assert.equal(queryByTestId('page-prop-view-p1'), null))
-    fireEvent.click(getByLabelText('查看模式'))
-    fireEvent.click(getByTestId('page-view-delete-v1'))
-    await waitFor(() => assert.equal(queryByTestId('page-view-v1'), null))
+    const propAcc = openAccordion(view, 'fsdb-detail-prop-acc')
+    fireEvent.click(within(propAcc).getByTestId('page-prop-view-delete-p1'))
+    await waitFor(() => assert.equal(view.queryByTestId('page-prop-view-p1'), null))
+    const contentAcc = openAccordion(view, 'fsdb-detail-content-acc')
+    fireEvent.click(within(contentAcc).getByTestId('page-view-delete-v1'))
+    await waitFor(() => assert.equal(view.queryByTestId('page-view-v1'), null))
     assert.ok(bodies.some((item) => item.includes('/tags/need') && item.includes('propViews')))
     assert.ok(bodies.some((item) => item.includes('/tags/need') && item.includes('"views"')))
     assert.equal(bodies.some((item) => item.includes('/pages/need')), false)
@@ -342,15 +369,15 @@ test('tag detail bar deletes property and content views against /tags', async ()
 })
 
 test('detail bar sort and filter write page view state', async () => {
-  const { getByLabelText, getByText, queryByText } = render(<RecordDetailBar record={{ id: 'p0133' }} collectionPath="/pages" />)
-  fireEvent.click(getByLabelText('排序'))
-  assert.ok(getByText('原文顺序'))
-  assert.ok(getByText('按块类型'))
-  assert.equal(queryByText('段落'), null)
-  fireEvent.click(getByText('按标题 A→Z'))
+  const view = render(<RecordDetailBar record={{ id: 'p0133' }} collectionPath="/pages" />)
+  const sortDlg = openSettingsTab(view, '排序')
+  assert.ok(within(sortDlg).getByText('原文顺序'))
+  assert.ok(within(sortDlg).getByText('按块类型'))
+  assert.equal(within(sortDlg).queryByText('段落'), null)
+  fireEvent.click(within(sortDlg).getByText('按标题 A→Z'))
   await waitFor(() => assert.equal(getActiveRecordLayout('/pages', 'p0133', 'doc').sort, 'title-asc'))
-  fireEvent.click(getByLabelText('筛选'))
-  fireEvent.click(getByText('标题'))
+  const filterDlg = openSettingsTab(view, '筛选')
+  fireEvent.click(within(filterDlg).getByText('标题'))
   await waitFor(() => assert.deepEqual(getActiveRecordLayout('/pages', 'p0133', 'doc').filterKinds, ['heading']))
 })
 

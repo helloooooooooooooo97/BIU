@@ -41,11 +41,13 @@ test('accessRequestRoleOptions omits commenter for /agents and includes viewer/c
 test('AccessRequestGate renders empty-permission prompt, submits role/note request, and supports cancel & retry', async () => {
   const createdBodies: Array<Record<string, unknown>> = []
   let cancelledId = ''
+  let initialGetCount = 0
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://test.local')
       if (url.pathname === '/api/account/access-requests' && (!init?.method || init.method === 'GET')) {
+        initialGetCount += 1
         return new Response(JSON.stringify({ items: [] }), {
           status: 200,
           headers: { 'content-type': 'application/json' },
@@ -93,6 +95,7 @@ test('AccessRequestGate renders empty-permission prompt, submits role/note reque
 
   const gate = screen.getByTestId('fsdb-access-request-gate')
   assert.match(gate.textContent ?? '', /暂无访问权限或内容不存在/)
+  await waitFor(() => assert.ok(initialGetCount >= 1))
   fireEvent.change(screen.getByTestId('fsdb-access-request-role'), { target: { value: 'commenter' } })
   fireEvent.change(screen.getByTestId('fsdb-access-request-note'), { target: { value: '需要评审文档' } })
   fireEvent.click(screen.getByTestId('fsdb-access-request-submit'))
@@ -120,11 +123,13 @@ test('AccessRequestGate renders empty-permission prompt, submits role/note reque
 test('AccessUpgradeBar lets viewer expand note input, request editor role, and withdraw pending request', async () => {
   const createdBodies: Array<Record<string, unknown>> = []
   let cancelled = false
+  let initialGetCount = 0
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), 'http://test.local')
       if (url.pathname === '/api/account/access-requests' && (!init?.method || init.method === 'GET')) {
+        initialGetCount += 1
         return new Response(JSON.stringify({ items: [] }), { status: 200 })
       }
       if (url.pathname === '/api/account/access-requests' && init?.method === 'POST') {
@@ -156,6 +161,7 @@ test('AccessUpgradeBar lets viewer expand note input, request editor role, and w
 
   const bar = screen.getByTestId('fsdb-access-upgrade-bar')
   assert.match(bar.textContent ?? '', /当前为只读权限/)
+  await waitFor(() => assert.ok(initialGetCount >= 1))
   fireEvent.click(screen.getByTestId('fsdb-access-upgrade-trigger'))
   fireEvent.click(screen.getByTestId('fsdb-access-upgrade-submit'))
 

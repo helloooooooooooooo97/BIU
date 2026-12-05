@@ -283,7 +283,7 @@ describe('Session list, Workspace Switcher & Account resilience end-to-end smoke
     })
 
     // 3. Trigger workspace settings callback from switcher menu
-    fireEvent.click(view.getByRole('button', { name: '空间设置' }))
+    fireEvent.click(view.getByRole('menuitem', { name: '空间设置' }))
     expect(onWorkspaceSettings).toHaveBeenCalledTimes(1)
 
     // 4. Wait for SessionViewService to hydrate sessions and verify ChatSidebar renders session rows

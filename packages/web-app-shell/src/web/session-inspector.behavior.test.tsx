@@ -1,6 +1,7 @@
 import { act } from 'react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, within } from '@testing-library/react'
+import { flushDeferredStorageWrites, removeStorageKey } from '@biu/biu-ui/client-storage'
 import { bindSessionView, type SessionViewService } from '@biu/web-session-view'
 import type { SlotsService } from '@biu/web-slots'
 import type { SlotEntry, SlotProps } from '@biu/types/slots'
@@ -60,12 +61,13 @@ function harness() {
     ensureTrajectory() {},
     releaseTrajectory() {},
   }
+  const slotEntries = [entry('database:/pages', '页面', true), entry('database:/tags', '标签')]
   const slots = {
     subscribe(_name: string, _event: string, fn: () => void) {
       return () => fn()
     },
     getVersion: () => 1,
-    list: () => [entry('database:/pages', '页面', true), entry('database:/tags', '标签')],
+    list: () => slotEntries,
   }
   const widths: number[] = []
   const view = render(
@@ -127,21 +129,22 @@ test('switching, closing, and resizing the inspector', () => {
   fireEvent.pointerDown(view.getByTestId('inspector-resize'), { clientX: 400, pointerId: 1 })
   fireEvent.pointerMove(window, { clientX: 460 })
   fireEvent.pointerUp(window)
-  expect(widths.at(-1)).toBe(300)
+  // Default layout is 'inspector-left': dragging right (+60px) widens the workbench from 360 to 420
+  expect(widths.at(-1)).toBe(420)
 })
 
 test('clicking plus directly adds a data catalog tab without a popover and picking an already-open page opens a new tab without deduplication', () => {
   const { view } = harness()
   fireEvent.click(view.getByTestId('inspector-add'))
   expect(view.queryByTestId('inspector-add-menu')).toBeNull()
-  const tabsAfterAdd = [...view.container.querySelectorAll('[role="tab"]')]
+  const tabsAfterAdd = [...view.container.querySelectorAll('.inspector-tabs [role="tab"]')]
   expect(tabsAfterAdd.length).toBe(3)
   expect(tabsAfterAdd.at(-1)?.textContent).toContain('首页')
   expect(view.getByTestId('inspector-catalog').className).toContain('is-active')
 
   // 从新建的首页标签页中点选已打开的页面，不去重，替换为新的页面标签页
   fireEvent.click(view.getByTestId('inspector-empty-database:/pages'))
-  expect(view.container.querySelectorAll('[role="tab"]').length).toBe(3)
+  expect(view.container.querySelectorAll('.inspector-tabs [role="tab"]').length).toBe(3)
   expect(view.container.querySelectorAll('[data-pane]').length).toBe(2)
 })
 
@@ -185,7 +188,7 @@ test('empty workbench shows default 首页 tab in header and plus adds another h
   expect(view.getByTestId('inspector-catalog').className).toContain('is-active')
 
   fireEvent.click(view.getByTestId('inspector-add'))
-  expect(view.container.querySelectorAll('[role="tab"]').length).toBe(2)
+  expect(view.container.querySelectorAll('.inspector-tabs [role="tab"]').length).toBe(2)
 })
 
 test('a closed inspector is hidden', () => {
@@ -225,7 +228,7 @@ test('a closed inspector is hidden', () => {
 })
 
 test('persists and restores inspector tabs locally when session inspector is not ready (e.g. database route refresh)', () => {
-  window.localStorage.removeItem('biu.inspector.bind')
+  removeStorageKey('biu.inspector.bind')
   const state = {
     sessionId: 's1',
     sessions: [{ id: 's1', title: '会话', mascot: null }],
@@ -271,6 +274,7 @@ test('persists and restores inspector tabs locally when session inspector is not
 
   fireEvent(window, new CustomEvent('biu:inspector-tab', { detail: 'database:/pages::rec1' }))
   expect(first.getByTestId('inspector-database:/pages::rec1').className).toContain('is-active')
+  flushDeferredStorageWrites()
   const saved = JSON.parse(window.localStorage.getItem('biu.inspector.bind') || '{}')
   expect(saved.tab).toBe('database:/pages::rec1')
   expect(saved.opened).toEqual(['database:/pages::rec1'])
@@ -289,7 +293,7 @@ test('persists and restores inspector tabs locally when session inspector is not
     />,
   )
   expect(second.getByTestId('inspector-database:/pages::rec1').className).toContain('is-active')
-  window.localStorage.removeItem('biu.inspector.bind')
+  removeStorageKey('biu.inspector.bind')
 })
 
 test('default empty inspector renders the 6 curated collections as a table with descriptions and opens on click', () => {
@@ -345,11 +349,16 @@ test('default empty inspector renders the 6 curated collections as a table with 
     'inspector-empty-database:/skills',
     'inspector-empty-database:/mcp',
   ])
-  expect(catalog.textContent).toContain('汇总工作区全部业务数据记录')
-  expect(catalog.textContent).toContain('外部 MCP 服务器')
 
-  fireEvent.click(view.getByTestId('inspector-empty-database:/mcp'))
-  expect(catalog.getAttribute('aria-hidden')).toBe('true')
+  // Switch to the Directory tab (/directory) where curated collections render as a full table with descriptions
+  fireEvent.click(within(view.getByTestId('workbench-home-rail')).getByRole('button', { name: '目录' }))
+  const directory = view.getByTestId('inspector-directory')
+  expect(directory.className).toContain('is-active')
+  expect(directory.textContent).toContain('汇总工作区全部业务数据记录')
+  expect(directory.textContent).toContain('外部 MCP 服务器')
+
+  fireEvent.click(within(directory).getByTestId('inspector-empty-database:/mcp'))
+  expect(view.getByTestId('inspector-catalog').getAttribute('aria-hidden')).toBe('true')
   expect(view.container.querySelector('[data-pane^="database:/mcp"]')).toBeTruthy()
 })
 
@@ -886,7 +895,7 @@ test('follow mode does not bounce URL back to stale sessionId while switching ag
   // Must NOT revert URL back to /agents/s-1
   expect(navigated).toEqual([])
 
-  // Once sessionView catches up to s-2, staying on /agents/s-2 still causes zero bounces
+  // Once sessionView catches up to s-2, follow mode canonicalizes to /agents/s-2/w/home and never bounces back to s-1
   act(() => {
     mockState = { ...mockState, sessionId: 's-2' }
     for (const fn of listeners) fn()
@@ -894,6 +903,7 @@ test('follow mode does not bounce URL back to stale sessionId while switching ag
   await act(async () => {
     await Promise.resolve()
   })
-  expect(navigated).toEqual([])
+  expect(navigated.every((item) => item.to.startsWith('/agents/s-2'))).toBe(true)
+  expect(navigated).toEqual([{ to: '/agents/s-2/w/home', replace: false }])
   localStorage.clear()
 })

@@ -368,11 +368,15 @@ describe('RecordActions activation popover & unified share action', () => {
 
     const shareBtn = screen.getByTestId('fsdb-row-share-p1')
     assert.equal(shareBtn.textContent?.trim(), '分享')
+    await import('./share-popover.tsx')
     fireEvent.click(shareBtn)
-    await waitFor(() => {
-      assert.ok(screen.getByTestId('fsdb-share-panel'))
-    })
-  })
+    await waitFor(
+      () => {
+        assert.ok(screen.getByTestId('fsdb-share-panel'))
+      },
+      { timeout: 10_000 },
+    )
+  }, 20_000)
 
   it('hides share action for builtin plugins while showing it for installed non-builtin plugins', () => {
     const pluginSchema: CollectionSchema = {

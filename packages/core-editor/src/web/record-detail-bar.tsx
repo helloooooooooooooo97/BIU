@@ -175,7 +175,8 @@ export function RecordDetailBar({
   const toolbarRef = useRef<HTMLDivElement>(null)
   const bindToolbar = useToolbarOverflow(toolbarRef)
   useStickyToolbar(toolbarRef)
-  const contentId = selectedViewCatalogId(path, record, 'views')
+  const contentId =
+    catalog.contentViewId || activeLayout.contentViewId || selectedViewCatalogId(path, record, 'views')
   const builtinModes = [...registeredModes, HIDDEN_MODE]
   const contentMode = listedContentViews.find((item) => item.id === contentId)
     ? { id: contentId, label: listedContentViews.find((item) => item.id === contentId)!.name, Icon: SandboxKindIcon }
