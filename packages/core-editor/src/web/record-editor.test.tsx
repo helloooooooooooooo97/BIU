@@ -409,3 +409,95 @@ test('switching record.id reuses the TipTap editor instance while isolating undo
   assert.equal(secondEditor?.can().undo(), false)
 })
 
+test('E5: remote prop update past 600ms or with pending content jump does not clobber uncommitted local edits', async () => {
+  const { getLivePageEditor } = await import('./editor-live-instance.ts')
+  const { CONTENT_JUMP_EVENT } = await import('@biu/type-file-system')
+  const { act } = await import('@testing-library/react')
+  const { vi } = await import('vitest')
+
+  const origIdle = window.requestIdleCallback
+  const origCancelIdle = window.cancelIdleCallback
+  const idleQueue = new Map<number, () => void>()
+  let nextIdleId = 1
+  window.requestIdleCallback = ((cb: IdleRequestCallback) => {
+    const id = nextIdleId++
+    idleQueue.set(id, () => cb({ didTimeout: true, timeRemaining: () => 0 }))
+    return id
+  }) as typeof window.requestIdleCallback
+  window.cancelIdleCallback = ((id: number) => {
+    idleQueue.delete(id)
+  }) as typeof window.cancelIdleCallback
+
+  const committed: unknown[] = []
+  try {
+    const { container, rerender } = render(
+      <RecordEditor
+        record={{ id: 'p-e5-guard', title: '保护测试' }}
+        field="notes"
+        spec={{ type: 'file', label: '正文' }}
+        value="初始正文"
+        path="/pages/p-e5-guard"
+        writable
+        onChange={(payload) => committed.push(payload)}
+      />,
+    )
+    await waitFor(() => {
+      assert.match(container.textContent ?? '', /初始正文/)
+    })
+    const editor = getLivePageEditor()
+    assert.ok(editor)
+
+    idleQueue.clear()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      // Simulate local typing at t = 0
+      act(() => {
+        editor.commands.insertContent('本地未提交输入')
+      })
+      // Advance 400ms so debounce fires and schedules requestIdleCallback (still pending!)
+      act(() => {
+        vi.advanceTimersByTime(405)
+      })
+      assert.equal(idleQueue.size, 1)
+      assert.equal(committed.length, 0)
+
+      // Advance past 600ms LOCAL_EDIT_MS window while idle commit is STILL pending + trigger a jump
+      act(() => {
+        vi.advanceTimersByTime(250)
+      })
+      window.dispatchEvent(
+        new CustomEvent(CONTENT_JUMP_EVENT, {
+          detail: { path: '/pages/p-e5-guard', start_line: 1, end_line: 1 },
+        }),
+      )
+      rerender(
+        <RecordEditor
+          record={{ id: 'p-e5-guard', title: '保护测试' }}
+          field="notes"
+          spec={{ type: 'file', label: '正文' }}
+          value="远端覆盖正文"
+          path="/pages/p-e5-guard"
+          writable
+          onChange={(payload) => committed.push(payload)}
+        />,
+      )
+
+      // Uncommitted local edit MUST NOT be clobbered!
+      assert.match(editor.getText(), /本地未提交输入/)
+      assert.doesNotMatch(editor.getText(), /远端覆盖正文/)
+
+      // Flush the pending idle commit -> local edit commits cleanly via onChange
+      act(() => {
+        for (const fn of [...idleQueue.values()]) fn()
+        idleQueue.clear()
+      })
+      assert.equal(committed.length, 1)
+    } finally {
+      vi.useRealTimers()
+    }
+  } finally {
+    window.requestIdleCallback = origIdle
+    window.cancelIdleCallback = origCancelIdle
+  }
+})
+

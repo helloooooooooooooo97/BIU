@@ -102,16 +102,29 @@ export interface ApiFetchOptions extends RequestInit {
  */
 export async function apiFetch(path: string, init?: ApiFetchOptions): Promise<Response> {
   const { scoped, signal, ...rest } = init ?? {}
-  const pendingSync =
-    path.startsWith('/api/') && !isHostControlPath(path) ? getPendingWorkspaceEndpointSync() : null
-  if (!scoped) {
-    if (pendingSync) {
+  if (signal?.aborted) {
+    throw createCallerAbortError(signal)
+  }
+  // Await any in-flight blocking workspace endpoint sync BEFORE registering `ctrl` in
+  // `activeControllers`. Otherwise `syncWorkspaceEndpoint` -> `setWorkspaceEndpoint` ->
+  // `resetWorkspaceClientCaches()` -> `abortApiScope()` aborts the very requests waiting on it.
+  if (path.startsWith('/api/') && !isHostControlPath(path)) {
+    while (true) {
+      const pendingSync = getPendingWorkspaceEndpointSync()
+      if (!pendingSync) break
       try {
-        await pendingSync
-      } catch {
+        await withCallerAbortSignal(pendingSync, signal)
+      } catch (error) {
+        if (signal?.aborted) throw error
         /* fall back to active endpoint */
       }
+      if (signal?.aborted) {
+        throw createCallerAbortError(signal)
+      }
+      if (getPendingWorkspaceEndpointSync() === pendingSync) break
     }
+  }
+  if (!scoped) {
     const prepared = applyInterceptors(path, rest)
     const resolved = resolveApiRequest(path, prepared)
     const finalInit = signal ? { ...resolved.init, signal } : resolved.init
@@ -120,18 +133,6 @@ export async function apiFetch(path: string, init?: ApiFetchOptions): Promise<Re
   const ctrl = new AbortController()
   activeControllers.add(ctrl)
   try {
-    if (pendingSync) {
-      try {
-        await pendingSync
-      } catch {
-        /* fall back to active endpoint */
-      }
-      if (ctrl.signal.aborted) {
-        throw ctrl.signal.reason instanceof Error
-          ? ctrl.signal.reason
-          : new Error(`Request aborted: ${String(ctrl.signal.reason ?? 'aborted')}`)
-      }
-    }
     const prepared = applyInterceptors(path, rest)
     const resolved = resolveApiRequest(path, prepared)
     return await globalThis.fetch(resolved.url, { ...resolved.init, signal: mergeSignals(signal, ctrl.signal) })
@@ -209,24 +210,21 @@ function withCallerAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal | nu
  */
 export async function apiJson<T>(path: string, init?: ApiFetchOptions, opts?: ApiJsonOptions): Promise<T> {
   const method = String(init?.method ?? 'GET').toUpperCase()
-  if (method !== 'GET' || init?.body) {
+  const hasCustomHeaders = init?.headers != null && [...new Headers(init.headers)].length > 0
+  if (method !== 'GET' || init?.body || hasCustomHeaders) {
     return fetchJsonNow<T>(path, init)
   }
   const callerSignal = init?.signal
   if (callerSignal?.aborted) throw createCallerAbortError(callerSignal)
-  // Never bind an individual caller's AbortSignal to a shared singleflight GET,
-  // otherwise aborting caller A rejects caller B who coalesced onto the same request.
-  const canShare = !opts?.fresh || Boolean(opts?.shareInflightWhenFresh)
-  const sharedInit =
-    canShare && callerSignal
-      ? (({ signal: _ignored, ...rest }) => rest)(init)
-      : init
+  // Never bind an individual caller's AbortSignal to a shared singleflight GET (even when `fresh: true`,
+  // because subsequent callers can still coalesce onto its in-flight entry in `inflightGets`).
+  const sharedInit = callerSignal ? (({ signal: _ignored, ...rest }) => rest)(init) : init
   const req = inflightGets.run(path, () => fetchJsonNow<T>(path, sharedInit), {
     fresh: opts?.fresh,
     holdMs: opts?.dedupeHoldMs ?? DEFAULT_INFLIGHT_HOLD_MS,
     shareInflightWhenFresh: opts?.shareInflightWhenFresh,
   }) as Promise<T>
-  return canShare ? withCallerAbortSignal(req, callerSignal) : req
+  return withCallerAbortSignal(req, callerSignal)
 }
 
 registerWorkspaceCache('api-client', () => {

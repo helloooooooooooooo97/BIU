@@ -10,6 +10,7 @@ import {
   resetWorkspaceEndpoint,
   resolveApiRequest,
   resolveAssetUrl,
+  resolveWorkspaceWsUrl,
   resolveWsUrl,
   rewriteElementAssetUrls,
   setWorkspaceEndpoint,
@@ -806,5 +807,145 @@ describe('WorkspaceTransport direct cloud routing', () => {
         Object.defineProperty(globalThis, 'HTMLImageElement', { configurable: true, value: prevImgCtor })
       }
     }
+  })
+
+  it('does not self-abort scoped apiFetch requests waiting on blocking syncWorkspaceEndpoint', async () => {
+    setWorkspaceEndpoint({
+      mode: 'cloud',
+      origin: 'https://cloud-a.biu.example',
+      workspaceId: 'ws_a',
+      token: 'tok_a',
+    })
+    let releaseEndpoint!: () => void
+    const endpointGate = new Promise<void>((resolve) => {
+      releaseEndpoint = resolve
+    })
+    const calls: Array<{ url: string; ws: string | null; auth: string | null }> = []
+    const prevFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const headers = new Headers(init?.headers)
+      calls.push({ url, ws: headers.get('x-biu-workspace-id'), auth: headers.get('authorization') })
+      if (url.startsWith('/api/account/cloud/endpoint')) {
+        await endpointGate
+        return new Response(
+          JSON.stringify({
+            mode: 'cloud',
+            origin: 'https://cloud-b.biu.example',
+            workspaceId: 'ws_b',
+            token: 'tok_b',
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }) as typeof globalThis.fetch
+
+    try {
+      const syncing = syncWorkspaceEndpoint('ws_b')
+      const scopedReq = apiFetch('/api/db/list?path=/pages', { scoped: true })
+      const callerAc = new AbortController()
+      const callerAbortedReq = apiFetch('/api/db/list?path=/pages', { scoped: true, signal: callerAc.signal })
+      callerAc.abort()
+      await assert.rejects(
+        () => callerAbortedReq,
+        (err: unknown) => err instanceof Error && err.name === 'AbortError',
+      )
+
+      releaseEndpoint()
+      const [ep, res] = await Promise.all([syncing, scopedReq])
+      assert.equal(ep.workspaceId, 'ws_b')
+      assert.equal(res.status, 200)
+      const dbCall = calls.find((c) => c.url.includes('/api/db/list'))
+      assert.deepEqual(dbCall, {
+        url: 'https://cloud-b.biu.example/api/db/list?path=/pages',
+        ws: 'ws_b',
+        auth: 'Bearer tok_b',
+      })
+    } finally {
+      globalThis.fetch = prevFetch
+    }
+  })
+
+  it('pairs minted wsTicket with the snapshotted endpoint even if activeEndpoint switches mid-flight', async () => {
+    setWorkspaceEndpoint({
+      mode: 'cloud',
+      origin: 'https://cloud-a.biu.example',
+      workspaceId: 'ws_a',
+      token: 'tok_a',
+    })
+    let releaseTicket!: () => void
+    const ticketGate = new Promise<void>((resolve) => {
+      releaseTicket = resolve
+    })
+    const prevFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input) === 'https://cloud-a.biu.example/api/ws-ticket') {
+        await ticketGate
+        return new Response(JSON.stringify({ ticket: 'wst_for_a' }), { status: 200 })
+      }
+      return new Response(JSON.stringify({}), { status: 404 })
+    }) as typeof globalThis.fetch
+
+    try {
+      const urlPromise = resolveWorkspaceWsUrl('/ws')
+      // Switch global activeEndpoint to workspace B while ticket for workspace A is in flight
+      setWorkspaceEndpoint({
+        mode: 'cloud',
+        origin: 'https://cloud-b.biu.example',
+        workspaceId: 'ws_b',
+        token: 'tok_b',
+      })
+      releaseTicket()
+      const wsUrl = await urlPromise
+      assert.equal(wsUrl, 'wss://cloud-a.biu.example/ws?workspaceId=ws_a&wsTicket=wst_for_a')
+    } finally {
+      globalThis.fetch = prevFetch
+    }
+  })
+
+  it('adopts updated src/href on reused DOM elements instead of reverting to stale data-biu-asset-src', () => {
+    const makeEl = (tagName: string, attrs: Record<string, string>) => {
+      const map = new Map(Object.entries(attrs))
+      return {
+        tagName,
+        getAttribute: (k: string) => map.get(k) ?? null,
+        setAttribute: (k: string, v: string) => map.set(k, v),
+        hasAttribute: (k: string) => map.has(k),
+        removeAttribute: (k: string) => map.delete(k),
+      } as unknown as Element
+    }
+
+    const exp = Date.now() + 60_000
+    setWorkspaceEndpoint({
+      mode: 'cloud',
+      origin: 'https://cloud.biu.example',
+      workspaceId: 'ws_1',
+      token: 'tok',
+      assetTicket: { uid: 'acc_1', ws: 'ws_1', exp, sig: 'sig1' },
+    })
+
+    const img = makeEl('IMG', { src: '/api/db/file/1.png' })
+    rewriteElementAssetUrls(img)
+    assert.equal(
+      img.getAttribute('src'),
+      `https://cloud.biu.example/api/db/file/1.png?uid=acc_1&ws=ws_1&exp=${exp}&sig=sig1`,
+    )
+    assert.equal(img.getAttribute('data-biu-asset-src'), '/api/db/file/1.png')
+
+    // React reuses the same <img> element and sets src to a new asset path
+    img.setAttribute('src', '/api/db/file/2.png')
+    rewriteElementAssetUrls(img)
+    assert.equal(
+      img.getAttribute('src'),
+      `https://cloud.biu.example/api/db/file/2.png?uid=acc_1&ws=ws_1&exp=${exp}&sig=sig1`,
+    )
+    assert.equal(img.getAttribute('data-biu-asset-src'), '/api/db/file/2.png')
+
+    // React later sets src to a non-signed external URL: must NOT revert back to /api/db/file/2.png
+    img.setAttribute('src', 'https://cdn.other.example/avatar.png')
+    rewriteElementAssetUrls(img)
+    assert.equal(img.getAttribute('src'), 'https://cdn.other.example/avatar.png')
+    assert.equal(img.getAttribute('data-biu-asset-src'), null)
   })
 })

@@ -133,3 +133,61 @@ test('apiJson isolates per-caller AbortSignal so aborting caller 1 does not pois
     globalThis.fetch = original
   }
 })
+
+test('apiJson isolates caller AbortSignal even when first caller uses fresh: true and bypasses coalescing for custom headers', async () => {
+  invalidateApiInflight()
+  const original = globalThis.fetch
+  let resolveShared!: (res: Response) => void
+  let calls = 0
+  const seenHeaders: Array<string | null> = []
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls += 1
+    const url = String(input)
+    seenHeaders.push(new Headers(init?.headers).get('x-custom'))
+    if (url.includes('/fresh-shared')) {
+      return new Promise<Response>((resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+        })
+        resolveShared = resolve
+      })
+    }
+    return new Response(JSON.stringify({ header: new Headers(init?.headers).get('x-custom') }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  try {
+    const ac1 = new AbortController()
+    const p1 = apiJson<{ ok: boolean }>(
+      '/api/fresh-shared',
+      { signal: ac1.signal },
+      { fresh: true, shareInflightWhenFresh: true },
+    )
+    const p2 = apiJson<{ ok: boolean }>('/api/fresh-shared')
+    ac1.abort()
+
+    await assert.rejects(() => p1, (err: unknown) => err instanceof Error && err.name === 'AbortError')
+    resolveShared(
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    assert.deepEqual(await p2, { ok: true })
+    assert.equal(calls, 1)
+
+    // Custom headers must NOT coalesce with requests carrying different headers
+    const [h1, h2] = await Promise.all([
+      apiJson<{ header: string | null }>('/api/header-test', { headers: { 'x-custom': 'A' } }),
+      apiJson<{ header: string | null }>('/api/header-test', { headers: { 'x-custom': 'B' } }),
+    ])
+    assert.deepEqual(h1, { header: 'A' })
+    assert.deepEqual(h2, { header: 'B' })
+    assert.deepEqual(seenHeaders.slice(-2), ['A', 'B'])
+  } finally {
+    invalidateApiInflight()
+    globalThis.fetch = original
+  }
+})

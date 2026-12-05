@@ -244,14 +244,14 @@ export function allOccurrences(haystack: string, needle: string): number[] {
   return out
 }
 
-function scoreOccurrence(indexed: IndexedDoc, idx: number, len: number, anchor: CommentAnchor) {
+function scoreOccurrence(indexed: IndexedDoc, idx: number, len: number, anchor: CommentAnchor, baseOffset = 0) {
   const text = indexed.text
   const left = text.slice(Math.max(0, idx - CONTEXT_LEN), idx)
   const right = text.slice(idx + len, Math.min(text.length, idx + len + CONTEXT_LEN))
   const preScore = commonSuffixLen(left, anchor.prefix)
   const sufScore = commonPrefixLen(right, anchor.suffix)
   const blockBonus = anchor.blockId && indexed.blockMap[idx] === anchor.blockId ? 12 : 0
-  const distPenalty = Math.min(10, Math.abs(idx - anchor.offset) / 40)
+  const distPenalty = Math.min(10, Math.abs(baseOffset + idx - anchor.offset) / 40)
   return preScore * 3 + sufScore * 3 + blockBonus - distPenalty
 }
 
@@ -372,13 +372,41 @@ export function resolveCommentAnchor(doc: PmNode, anchor: CommentAnchor | null |
     const blockEntry = getBlockIndex(doc).get(anchor.blockId)
     if (blockEntry) {
       const localIndexed = indexSingleBlock(blockEntry.node, blockEntry.pos, anchor.blockId)
+      // Check exact offset inside the block first so unmodified docs always round-trip cleanly
+      // even when duplicate quotes exist near block boundaries or after large preceding blocks.
+      const exactLocalIdx = anchor.offset - blockEntry.charOffset
+      if (
+        exactLocalIdx >= 0 &&
+        exactLocalIdx + quote.length <= localIndexed.text.length &&
+        localIndexed.text.slice(exactLocalIdx, exactLocalIdx + quote.length) === quote
+      ) {
+        const localLeft = localIndexed.text.slice(Math.max(0, exactLocalIdx - CONTEXT_LEN), exactLocalIdx)
+        const localRight = localIndexed.text.slice(
+          exactLocalIdx + quote.length,
+          Math.min(localIndexed.text.length, exactLocalIdx + quote.length + CONTEXT_LEN),
+        )
+        const contextMatches =
+          (!anchor.prefix || anchor.prefix.endsWith(localLeft)) &&
+          (!anchor.suffix || anchor.suffix.startsWith(localRight))
+        if (contextMatches) {
+          const exactRange = charRangeToDocRange(localIndexed, exactLocalIdx, exactLocalIdx + quote.length)
+          if (exactRange) {
+            return {
+              from: exactRange.from,
+              to: exactRange.to,
+              blockId: anchor.blockId,
+              confidence: 'exact-offset',
+            }
+          }
+        }
+      }
       const localHits = allOccurrences(localIndexed.text, quote)
       if (localHits.length > 0) {
         let bestLocalIdx = localHits[0]!
         if (localHits.length > 1) {
           let bestScore = -Infinity
           for (const idx of localHits) {
-            const s = scoreOccurrence(localIndexed, idx, quote.length, anchor)
+            const s = scoreOccurrence(localIndexed, idx, quote.length, anchor, blockEntry.charOffset)
             if (s > bestScore) {
               bestScore = s
               bestLocalIdx = idx

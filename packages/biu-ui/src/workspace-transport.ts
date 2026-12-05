@@ -317,9 +317,9 @@ export async function resolveWorkspaceWsUrl(
   const ep = opts?.endpoint ?? activeEndpoint
   if (ep.mode === 'cloud' && ep.origin) {
     const wsTicket = await mintWsTicket(ep)
-    return resolveWsUrl(normalizedPath, { wsTicket })
+    return resolveWsUrl(normalizedPath, { wsTicket, endpoint: ep })
   }
-  return resolveWsUrl(normalizedPath)
+  return resolveWsUrl(normalizedPath, { endpoint: ep })
 }
 
 /**
@@ -327,8 +327,11 @@ export async function resolveWorkspaceWsUrl(
  * In cloud mode, prefers a single-use `wsTicket` when provided (keeping long-lived Bearer
  * tokens out of URL query strings); falls back to `token` only when no ticket is supplied.
  */
-export function resolveWsUrl(path = '/ws', opts?: { wsTicket?: string | null }): string {
-  const ep = activeEndpoint
+export function resolveWsUrl(
+  path = '/ws',
+  opts?: { wsTicket?: string | null; endpoint?: WorkspaceEndpoint },
+): string {
+  const ep = opts?.endpoint ?? activeEndpoint
   if (ep.mode === 'cloud' && ep.origin) {
     const wsOrigin = ep.origin.replace(/^http:\/\//i, 'ws://').replace(/^https:\/\//i, 'wss://')
     const url = new URL(path.startsWith('/') ? path : `/${path}`, wsOrigin)
@@ -393,6 +396,8 @@ export function resolveAssetUrl(rawUrl: string): string {
 
 const ASSET_SRC_ATTR = 'data-biu-asset-src'
 const ASSET_HREF_ATTR = 'data-biu-asset-href'
+const ASSET_SRC_REWRITTEN_ATTR = 'data-biu-asset-src-rewritten'
+const ASSET_HREF_REWRITTEN_ATTR = 'data-biu-asset-href-rewritten'
 
 function isEditorManagedElement(el: Element): boolean {
   return typeof el.closest === 'function' && Boolean(el.closest('.ProseMirror, [contenteditable="true"]'))
@@ -445,10 +450,39 @@ function isSameSignedAssetTarget(current: string, next: string): boolean {
  */
 export function rewriteElementAssetUrls(root: { querySelectorAll?: (selector: string) => Iterable<Element> } | Element): void {
   if (!isCloudEndpoint()) return
-  const applyAttr = (el: Element, attr: 'src' | 'href', logicalAttr: string) => {
+  const clearAttr = (el: Element, name: string) => {
+    if (typeof el.removeAttribute === 'function') {
+      el.removeAttribute(name)
+    } else if (el.hasAttribute(name)) {
+      el.setAttribute(name, '')
+    }
+  }
+  const applyAttr = (el: Element, attr: 'src' | 'href', logicalAttr: string, rewrittenAttr: string) => {
     const current = el.getAttribute(attr) || ''
-    const logical = el.getAttribute(logicalAttr) || current
-    if (!isSignedAssetPath(logical)) return
+    const storedLogical = el.getAttribute(logicalAttr) || ''
+    const lastRewritten = el.getAttribute(rewrittenAttr) || ''
+    // If React/DOM mutated `src`/`href` to a new value distinct from our last rewritten URL,
+    // adopt `current` as the new logical source instead of reverting back to a stale `data-biu-asset-*`.
+    const externallyChanged = Boolean(lastRewritten && current !== lastRewritten)
+    let logical: string
+    if (externallyChanged) {
+      logical = current
+    } else if (!lastRewritten && storedLogical && isSignedAssetPath(current)) {
+      logical = current
+    } else {
+      logical = storedLogical || current
+    }
+    if (!isSignedAssetPath(logical)) {
+      if (externallyChanged) {
+        clearAttr(el, logicalAttr)
+        clearAttr(el, rewrittenAttr)
+      }
+      return
+    }
+    if (externallyChanged || (storedLogical && storedLogical !== logical)) {
+      el.setAttribute(logicalAttr, logical)
+      if (externallyChanged) clearAttr(el, rewrittenAttr)
+    }
     if (!isAvatarAssetPath(logical) && !hasValidAssetTicket(activeEndpoint)) {
       if (activeEndpoint.token && activeEndpoint.workspaceId) {
         void ensureWorkspaceAssetTicket(activeEndpoint)
@@ -456,11 +490,15 @@ export function rewriteElementAssetUrls(root: { querySelectorAll?: (selector: st
       return
     }
     const next = resolveAssetUrl(logical)
-    if (next === current) return
+    if (next === current) {
+      if (el.getAttribute(rewrittenAttr) !== next) el.setAttribute(rewrittenAttr, next)
+      return
+    }
     if (attr === 'src' && isLoadedImageElement(el) && isSameSignedAssetTarget(current, next)) {
       return
     }
-    if (!el.hasAttribute(logicalAttr)) el.setAttribute(logicalAttr, logical)
+    if (el.getAttribute(logicalAttr) !== logical) el.setAttribute(logicalAttr, logical)
+    el.setAttribute(rewrittenAttr, next)
     el.setAttribute(attr, next)
   }
   const apply = (el: Element) => {
@@ -470,9 +508,9 @@ export function rewriteElementAssetUrls(root: { querySelectorAll?: (selector: st
     if (isEditorManagedElement(el)) return
     const tag = el.tagName?.toUpperCase()
     if (tag === 'IMG' || tag === 'VIDEO' || tag === 'AUDIO' || tag === 'SOURCE') {
-      applyAttr(el, 'src', ASSET_SRC_ATTR)
+      applyAttr(el, 'src', ASSET_SRC_ATTR, ASSET_SRC_REWRITTEN_ATTR)
     } else if (tag === 'A') {
-      applyAttr(el, 'href', ASSET_HREF_ATTR)
+      applyAttr(el, 'href', ASSET_HREF_ATTR, ASSET_HREF_REWRITTEN_ATTR)
     }
   }
   if ('tagName' in root && typeof root.tagName === 'string') {

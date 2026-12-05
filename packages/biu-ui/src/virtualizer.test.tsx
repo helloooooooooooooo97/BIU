@@ -73,4 +73,36 @@ describe('useCompilerSafeVirtualizer', () => {
     view.rerender(<List count={200} enabled={false} />)
     assert.equal(view.queryAllByTestId('vrow').length, 0)
   })
+
+  test('converges without infinite layout-effect loop when estimateSize or scrollMargin returns NaN', () => {
+    let renders = 0
+    function NanList() {
+      renders += 1
+      const scrollRef = useRef<HTMLDivElement | null>(null)
+      const virtual = useCompilerSafeVirtualizer({
+        count: 10,
+        getScrollElement: () => scrollRef.current,
+        estimateSize: () => Number.NaN,
+        scrollMargin: Number.NaN,
+      })
+
+      return (
+        <div
+          ref={(el) => {
+            if (el) mockScrollMetrics(el, 200)
+            scrollRef.current = el
+          }}
+          style={{ height: 200, overflow: 'auto' }}
+        >
+          <div data-testid="nan-stage" data-total-size={String(virtual.totalSize)}>
+            {virtual.items.length}
+          </div>
+        </div>
+      )
+    }
+
+    const view = render(<NanList />)
+    assert.ok(view.getByTestId('nan-stage'))
+    assert.ok(renders < 10, `expected bounded renders on NaN sizes, got ${renders}`)
+  })
 })
