@@ -162,7 +162,7 @@ export function tagsCollection(
       fields: {
         title: { type: 'string', label: '标签', writable: true },
         fieldCount: { type: 'number', label: '字段', computed: true },
-        stampCount: { type: 'number', label: '收集', computed: true, sortable: true },
+        stampCount: { type: 'number', label: '引用', computed: true, sortable: true },
         fields: {
           type: 'string',
           label: '属性',

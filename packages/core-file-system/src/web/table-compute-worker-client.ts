@@ -110,9 +110,10 @@ export function queryStaticCollectionAsync(
   if (source.items.length < TABLE_WORKER_ROW_THRESHOLD) {
     return Promise.resolve(queryStaticCollection(source, opts))
   }
+  const cloneableSource: StaticCollectionSource = { stat: source.stat, items: source.items }
   return dispatchWorker(
-    (id) => ({ id, op: 'queryStatic', source, opts }),
-    () => queryStaticCollection(source, opts),
+    (id) => ({ id, op: 'queryStatic', source: cloneableSource, opts }),
+    () => queryStaticCollection(cloneableSource, opts),
   )
 }
 

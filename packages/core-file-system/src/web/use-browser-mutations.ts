@@ -51,6 +51,7 @@ import { ENABLE_PAGE_BLOCK_PLUGIN_EVENT, OPEN_SESSION_EVENT } from './fsdb-event
 import { seedGroupRecord } from './group-create.ts'
 import { rememberInspectorWorkingView, showRecordInInspector } from './inspector-db-route.ts'
 import type { KeyedSerialQueue, PendingFieldPatchTracker } from './record-write-queue.ts'
+import type { StaticCollectionSource } from './static-collection.ts'
 import type { TableEditHistory } from './table-edit-history.ts'
 import { persistCollapsedGroups } from './view-storage.ts'
 
@@ -223,6 +224,7 @@ export type BrowserMutationsOptions = {
   loadTreeKids: (parentId: string, force?: boolean) => Promise<void> | void
   landCreatedTitleCell: (rowId: string) => void
   onCloseRecord?: () => void
+  staticSourceRef?: MutableRefObject<StaticCollectionSource | undefined>
 }
 
 export function createBrowserMutations(opts: BrowserMutationsOptions) {
@@ -300,6 +302,7 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
     loadTreeKids,
     landCreatedTitleCell,
     onCloseRecord,
+    staticSourceRef,
   } = opts
 
   async function executeAction(row: DbRecord, action: CollectionActionInfo) {
@@ -310,6 +313,14 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
     const sourceId = String(row.sourceId ?? '').trim()
     const actionPath = sourceRecordPath(row, row.id)
     try {
+      const staticAction = staticSourceRef?.current?.mutations?.action
+      if (staticAction) {
+        const res = await staticAction(row, action)
+        quietUntil.current = 0
+        await reload({ force: true })
+        flashNotice?.(res?.notice || `${action.label}成功`)
+        return
+      }
       const cornerSessionId =
         typeof document === 'undefined'
           ? ''
@@ -514,12 +525,19 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
                 mapListedRecords((item) => (item.id === row.id ? overlayListedRow(item, { ...item, ...patch }) : item))
                 setDetailRow((prev) => (prev?.id === row.id ? overlayListedRow(prev, { ...prev, ...patch }) : prev))
               }
-              const data = await readJson<{ value?: DbRecord }>('/api/db/update', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ path, content: patch }),
-              })
-              const next = data.value
+              const staticUpdate = staticSourceRef?.current?.mutations?.update
+              let next: DbRecord | undefined
+              if (staticUpdate) {
+                const updated = await staticUpdate(initialRow, patch)
+                next = updated ?? overlayListedRow(initialRow, { ...initialRow, ...patch })
+              } else {
+                const data = await readJson<{ value?: DbRecord }>('/api/db/update', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ path, content: patch }),
+                })
+                next = data.value
+              }
               if (!next) throw new Error('保存失败：服务端没有返回记录')
               if (dataPathRef.current === dataPath) {
                 const displayed = next.id === row.id ? next : overlayListedRow(row, { ...next, id: row.id })
@@ -572,16 +590,22 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
     scope: typeof createScope = createScope,
   ) {
     try {
-      const data = await readJson<{ items?: Array<{ value?: DbRecord }> }>('/api/db/create', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          path: targetPath,
-          records: [fields],
-          scope,
-        }),
-      })
-      const created = data.items?.[0]?.value
+      const staticCreate = staticSourceRef?.current?.mutations?.create
+      let created: DbRecord | undefined
+      if (staticCreate) {
+        created = await staticCreate(fields)
+      } else {
+        const data = await readJson<{ items?: Array<{ value?: DbRecord }> }>('/api/db/create', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            path: targetPath,
+            records: [fields],
+            scope,
+          }),
+        })
+        created = data.items?.[0]?.value
+      }
       const sourceId = created?.id
       if (!created || !sourceId) {
         setError('没有写入')
@@ -758,6 +782,13 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
       removeRecords(target.path, [target.id])
     }
     try {
+      const staticRemove = staticSourceRef?.current?.mutations?.remove
+      if (staticRemove) {
+        await staticRemove([row])
+        quietUntil.current = 0
+        await reload({ force: true })
+        return
+      }
       let res: { path?: string; ids?: string[] } | undefined
       if (dataPath === TRASH_COLLECTION_PATH) {
         res = await readJson<{ path?: string; ids?: string[] }>('/api/db/action', {
@@ -816,6 +847,13 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
     dropListedRecords(ids)
     removeRecords(dataPath, ids)
     try {
+      const staticRemove = staticSourceRef?.current?.mutations?.remove
+      if (staticRemove) {
+        await staticRemove(initialDeletedRows.length ? initialDeletedRows : ids.map((id) => ({ id })))
+        quietUntil.current = 0
+        await reload({ force: true })
+        return
+      }
       const extraDropIds = new Set<string>(ids.map(String))
       const deletedByTable = new Map<string, Set<string>>()
       if (dataPath === TRASH_COLLECTION_PATH) {
@@ -1042,12 +1080,19 @@ export function createBrowserMutations(opts: BrowserMutationsOptions) {
                 patchRecord(path, patch, { groupBy: groupByRef.current, invalidateReads: false })
                 setDetailRow((prev) => (prev?.id === row.id ? overlayListedRow(prev, { ...prev, ...patch }) : prev))
               }
-              const data = await readJson<{ value?: DbRecord }>('/api/db/update', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ path, content: patch }),
-              })
-              const next = data.value
+              const staticUpdate = staticSourceRef?.current?.mutations?.update
+              let next: DbRecord | undefined
+              if (staticUpdate) {
+                const updated = await staticUpdate(beforeRow, patch)
+                next = updated ?? overlayListedRow(beforeRow, { ...beforeRow, ...patch })
+              } else {
+                const data = await readJson<{ value?: DbRecord }>('/api/db/update', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ path, content: patch }),
+                })
+                next = data.value
+              }
               if (!next) throw new Error('保存失败：服务端没有返回记录')
               if (dataPathRef.current === dataPath) {
                 const displayed = next.id === row.id ? next : overlayListedRow(row, { ...next, id: row.id })

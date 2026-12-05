@@ -378,7 +378,7 @@ export function useBrowserViewLifecycle(opts: UseBrowserViewLifecycleOptions) {
       setActiveViewId(view.id)
       applyViewDisplay(
         view,
-        sheet
+        sheet && !hasExternalViews
           ? collectSheetColumns(sheetPack)
           : pinActionColumn(nextSchema, view.columns, hasRowActionColumn(dataPath, nextSchema)),
       )
@@ -637,7 +637,7 @@ export function useBrowserViewLifecycle(opts: UseBrowserViewLifecycleOptions) {
         setActiveViewId(next.id)
         applyViewDisplay(
           next,
-          sheet
+          sheet && !hasExternalViews
             ? collectSheetColumns(sheetPack)
             : pinActionColumn(
                 cached?.stat?.schema,

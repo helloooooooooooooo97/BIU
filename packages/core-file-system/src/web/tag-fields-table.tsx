@@ -1,11 +1,18 @@
-import { Fragment, lazy, Suspense, useEffect, useRef, useState } from 'react'
-import type { AtomicFieldType, CollectionSchemaPack, SchemaFieldView, SchemaPackField } from '@biu/type-file-system'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArchiveBoxIcon,
-  ArrowUturnLeftIcon,
+  REQUIRED_RECORD_FIELDS,
+  TAG_PROPERTY_TYPES,
+  type AtomicFieldType,
+  type CollectionSchema,
+  type CollectionSchemaPack,
+  type DbRecord,
+  type FieldType,
+  type SchemaFieldView,
+  type SchemaPackField,
+} from '@biu/type-file-system'
+import type { CollectionChrome } from '@biu/type-file-system/ui'
+import {
   CheckIcon,
-  ChevronDownIcon,
-  ChevronUpIcon,
   ClipboardDocumentIcon,
   CodeBracketIcon,
   PlusIcon,
@@ -13,13 +20,28 @@ import {
   TrashIcon,
   XMarkIcon,
 } from '@heroicons/react/16/solid'
-import { TagChip } from '@biu/biu-ui'
+import { TagChip, TagChips } from '@biu/biu-ui'
+import { CollectionBrowser } from './browser.tsx'
 import { defaultColumnSandboxCode } from './column-sandbox-model.ts'
 import { TAGS_COLLECTION_PATH } from './database-path.ts'
-import { enumDisplayLabel, isLossyFieldTypeChange, tagFlatColumnKey } from './fields.ts'
+import {
+  asStringList,
+  enumDisplayLabel,
+  isLossyFieldTypeChange,
+  tagFlatColumnKey,
+} from './fields.ts'
 import { FieldGlyph } from './fsdb-cells.tsx'
-import { TYPE_LABEL, TypeMenu } from './schema-field.tsx'
-import { loadTags, persistTags, pullTags, registerTagFieldKey, subscribeTags, tagFieldLabelOk } from './tag-catalog.ts'
+import type { SavedView } from './saved-view.ts'
+import { TYPE_LABEL } from './schema-field.tsx'
+import type { StaticCollectionSource } from './static-collection.ts'
+import {
+  loadTags,
+  persistTags,
+  pullTags,
+  registerTagFieldKey,
+  subscribeTags,
+  tagFieldLabelOk,
+} from './tag-catalog.ts'
 
 const loadColumnSandboxView = () => import('./column-sandbox-view.tsx')
 
@@ -27,8 +49,125 @@ const HostSourceEditor = lazy(() =>
   import('./host-source-editor.tsx').then((m) => ({ default: m.HostSourceEditor })),
 )
 
-function persistPack(pack: CollectionSchemaPack) {
-  void persistTags([pack])
+const TYPE_ENUM_LABELS: Record<string, string> = Object.fromEntries(
+  TAG_PROPERTY_TYPES.map((type) => [type, TYPE_LABEL[type] ?? type]),
+)
+
+const TAG_FIELDS_SCHEMA: CollectionSchema = {
+  labelField: 'title',
+  columns: ['title', 'actions', 'type', 'summary', 'enum', 'views', 'key'],
+  records: {
+    create: true,
+    update: true,
+    delete: true,
+    share: false,
+    batchPermissions: false,
+  },
+  actions: [
+    {
+      id: 'archive',
+      label: '归档',
+      for: 'user',
+      placement: ['row'],
+      tone: 'danger',
+      when: { status: '启用' },
+    },
+    {
+      id: 'restore',
+      label: '恢复',
+      for: 'user',
+      placement: ['row'],
+      when: { status: '已归档' },
+    },
+  ],
+  fields: {
+    ...REQUIRED_RECORD_FIELDS,
+    title: { type: 'string', label: '字段', writable: true, sortable: true },
+    type: {
+      type: 'select',
+      label: '类型',
+      writable: true,
+      sortable: true,
+      enum: [...TAG_PROPERTY_TYPES],
+      enumLabels: TYPE_ENUM_LABELS,
+    },
+    summary: { type: 'string', label: '描述', writable: true },
+    enum: { type: 'multi-select', label: '选项', writable: true },
+    views: { type: 'string', label: '视图', writable: false },
+    key: { type: 'string', label: 'Key', writable: false },
+    status: {
+      type: 'select',
+      label: '状态',
+      writable: false,
+      enum: ['启用', '已归档'],
+      sortable: true,
+    },
+    sortOrder: { type: 'number', label: '顺序', writable: true, sortable: true },
+  },
+}
+
+function buildDefaultTagFieldViews(title: string): SavedView[] {
+  return [
+    {
+      id: 'live',
+      name: title || '属性',
+      mode: 'table',
+      sortField: 'sortOrder',
+      sortDir: 'asc',
+      sorts: [{ id: 'sort-order', field: 'sortOrder', dir: 'asc' }],
+      filters: { status: '启用' },
+      columns: ['title', 'actions', 'type', 'summary', 'enum', 'views', 'key'],
+      pageSize: 100,
+    },
+    {
+      id: 'archived',
+      name: '已归档',
+      mode: 'table',
+      sortField: 'sortOrder',
+      sortDir: 'asc',
+      sorts: [{ id: 'sort-order', field: 'sortOrder', dir: 'asc' }],
+      filters: { status: '已归档' },
+      columns: ['title', 'actions', 'type', 'summary', 'key', 'status'],
+      pageSize: 100,
+    },
+    {
+      id: 'all',
+      name: '全部',
+      mode: 'table',
+      sortField: 'sortOrder',
+      sortDir: 'asc',
+      sorts: [{ id: 'sort-order', field: 'sortOrder', dir: 'asc' }],
+      filters: {},
+      columns: ['title', 'actions', 'type', 'summary', 'enum', 'views', 'key', 'status'],
+      pageSize: 100,
+    },
+  ]
+}
+
+function fieldToRecord(field: SchemaPackField, index: number): DbRecord {
+  return {
+    id: field.key,
+    title: field.label ?? field.key,
+    type: field.type,
+    summary: field.description ?? '',
+    enum: field.enum ?? [],
+    views: (field.views ?? []).map((item) => item.name).join('、'),
+    key: field.key,
+    status: field.deleted ? '已归档' : '启用',
+    sortOrder: (index + 1) * 1000,
+    createdAt: 0,
+    updatedAt: 0,
+  }
+}
+
+function nextDefaultFieldName(liveFields: SchemaPackField[]): string {
+  const used = liveFields.map((item) => item.label ?? item.key)
+  if (tagFieldLabelOk('新属性', used)) return '新属性'
+  for (let i = 2; i <= 999; i += 1) {
+    const candidate = `新属性 ${i}`
+    if (tagFieldLabelOk(candidate, used)) return candidate
+  }
+  return `新属性 ${Date.now()}`
 }
 
 function updateFieldType(fields: SchemaPackField[], key: string, nextType: AtomicFieldType): SchemaPackField[] {
@@ -46,297 +185,58 @@ function updateFieldType(fields: SchemaPackField[], key: string, nextType: Atomi
   })
 }
 
-function softDeleteField(fields: SchemaPackField[], key: string): SchemaPackField[] {
-  return fields.map((row) => (row.key === key ? { ...row, deleted: true } : row))
+function reorderPackFieldsBySortOrder(
+  fields: SchemaPackField[],
+  movedKey: string,
+  nextSortOrder: number,
+): SchemaPackField[] {
+  const weighted = fields.map((field, idx) => ({
+    field,
+    weight: field.key === movedKey ? nextSortOrder : (idx + 1) * 1000,
+    orig: idx,
+  }))
+  weighted.sort((a, b) => (a.weight !== b.weight ? a.weight - b.weight : a.orig - b.orig))
+  return weighted.map((item) => item.field)
 }
 
-function restoreArchivedField(fields: SchemaPackField[], key: string): SchemaPackField[] {
-  return fields.map((row) => {
-    if (row.key !== key) return row
-    const next = { ...row }
-    delete next.deleted
-    return next
-  })
-}
+function KeyCopyCell({ fieldKey }: { fieldKey: string }) {
+  const [copied, setCopied] = useState(false)
 
-function moveLiveField(fields: SchemaPackField[], key: string, direction: -1 | 1): SchemaPackField[] {
-  const liveIndices = fields.reduce<number[]>((acc, item, index) => {
-    if (!item.deleted) acc.push(index)
-    return acc
-  }, [])
-  const currentPos = liveIndices.findIndex((index) => fields[index]?.key === key)
-  const targetPos = currentPos + direction
-  if (currentPos < 0 || targetPos < 0 || targetPos >= liveIndices.length) return fields
-  const fromIdx = liveIndices[currentPos]!
-  const toIdx = liveIndices[targetPos]!
-  const next = [...fields]
-  const tmp = next[fromIdx]!
-  next[fromIdx] = next[toIdx]!
-  next[toIdx] = tmp
-  return next
-}
-
-function FieldNameCell({
-  field,
-  onRename,
-}: {
-  field: SchemaPackField
-  onRename: (next: string) => boolean
-}) {
-  const name = field.label ?? field.key
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState(name)
-  const [error, setError] = useState('')
-  const inputRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => {
-    setDraft(name)
-  }, [name])
-
-  useEffect(() => {
-    if (editing) inputRef.current?.focus()
-  }, [editing])
-
-  function finish(next = name) {
-    setEditing(false)
-    setDraft(next)
-    setError('')
+  function copy() {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(fieldKey).catch(() => undefined)
+    }
+    setCopied(true)
+    window.setTimeout(() => setCopied(false), 1400)
   }
 
-  function commit() {
-    const clean = draft.trim()
-    if (!clean || clean === name) {
-      finish(name)
-      return
-    }
-    if (!onRename(clean)) {
-      setError('不能与系统字段或已有属性重名')
-      return
-    }
-    finish(clean)
-  }
-
-  if (!editing) {
-    return (
+  return (
+    <div
+      className="fsdb-tag-ft-key"
+      onClick={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+    >
+      <code className="fsdb-tag-ft-key-code" title={fieldKey}>
+        {fieldKey}
+      </code>
       <button
         type="button"
-        className="fsdb-tag-ft-name-btn"
-        title={`点击重命名 ${name}`}
-        onClick={() => setEditing(true)}
+        className="fsdb-tag-ft-icon-btn"
+        aria-label={`复制键 ${fieldKey}`}
+        data-dock-tip={copied ? '已复制' : '复制 Key'}
+        onClick={copy}
       >
-        <FieldGlyph kind={field.type} />
-        <span className="fsdb-tag-ft-name-text">{name}</span>
-      </button>
-    )
-  }
-
-  return (
-    <div className="fsdb-tag-ft-name-edit">
-      <div className="fsdb-tag-ft-name-edit-row">
-        <FieldGlyph kind={field.type} />
-        <input
-          ref={inputRef}
-          className="fsdb-tag-ft-input"
-          value={draft}
-          aria-label={`重命名 ${name}`}
-          onChange={(event) => {
-            setDraft(event.target.value)
-            if (error) setError('')
-          }}
-          onBlur={commit}
-          onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-            if (event.key === 'Enter') {
-              event.preventDefault()
-              commit()
-            }
-            if (event.key === 'Escape') {
-              event.preventDefault()
-              finish(name)
-            }
-          }}
-        />
-      </div>
-      {error ? <span className="fsdb-schema-addprop-err">{error}</span> : null}
-    </div>
-  )
-}
-
-function FieldDescCell({
-  field,
-  onDescribe,
-}: {
-  field: SchemaPackField
-  onDescribe: (next: string) => void
-}) {
-  const saved = String(field.description ?? '').trim()
-  const [draft, setDraft] = useState(saved)
-  const name = field.label ?? field.key
-
-  useEffect(() => {
-    setDraft(saved)
-  }, [saved])
-
-  function commit() {
-    const next = draft.trim()
-    if (next !== saved) onDescribe(next)
-    setDraft(next)
-  }
-
-  return (
-    <input
-      className="fsdb-tag-ft-desc-input"
-      value={draft}
-      placeholder="添加描述…"
-      aria-label={`${name} 描述`}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={commit}
-      onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-        if (event.key === 'Enter') {
-          event.preventDefault()
-          commit()
-          ;(event.currentTarget as HTMLInputElement).blur()
-        }
-        if (event.key === 'Escape') {
-          event.preventDefault()
-          setDraft(saved)
-          ;(event.currentTarget as HTMLInputElement).blur()
-        }
-      }}
-    />
-  )
-}
-
-function FieldOptionsCell({
-  field,
-  onChangeEnum,
-}: {
-  field: SchemaPackField
-  onChangeEnum: (nextEnum: string[]) => void
-}) {
-  const isEnumType = field.type === 'select' || field.type === 'multi-select'
-  const [adding, setAdding] = useState(false)
-  const [draft, setDraft] = useState('')
-  const inputRef = useRef<HTMLInputElement>(null)
-  const name = field.label ?? field.key
-
-  useEffect(() => {
-    if (adding) inputRef.current?.focus()
-  }, [adding])
-
-  if (!isEnumType) {
-    return <span className="fsdb-tag-ft-empty">—</span>
-  }
-
-  const options = field.enum ?? []
-
-  function commitAdd() {
-    const clean = draft.trim()
-    if (clean && !options.includes(clean)) {
-      onChangeEnum([...options, clean])
-    }
-    setDraft('')
-    setAdding(false)
-  }
-
-  function removeOption(option: string) {
-    onChangeEnum(options.filter((item) => item !== option))
-  }
-
-  return (
-    <div className="fsdb-tag-ft-options" data-testid={`fsdb-tag-field-options-${field.key}`}>
-      {options.map((opt) => (
-        <TagChip
-          key={opt}
-          id={opt}
-          label={enumDisplayLabel(field, opt)}
-          onRemove={() => removeOption(opt)}
-        />
-      ))}
-      {adding ? (
-        <input
-          ref={inputRef}
-          className="fsdb-tag-ft-opt-input"
-          value={draft}
-          placeholder="输入选项…"
-          aria-label={`添加 ${name} 选项`}
-          onChange={(event) => setDraft(event.target.value)}
-          onBlur={commitAdd}
-          onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-            if (event.key === 'Enter') {
-              event.preventDefault()
-              commitAdd()
-            }
-            if (event.key === 'Escape') {
-              event.preventDefault()
-              setDraft('')
-              setAdding(false)
-            }
-          }}
-        />
-      ) : (
-        <button
-          type="button"
-          className="fsdb-tag-ft-mini-add"
-          aria-label={`为 ${name} 添加选项`}
-          onClick={() => setAdding(true)}
-        >
-          <PlusIcon aria-hidden className="size-3" />
-          选项
-        </button>
-      )}
-    </div>
-  )
-}
-
-function FieldViewsCell({
-  field,
-  editingViewId,
-  onToggleEdit,
-  onAddView,
-}: {
-  field: SchemaPackField
-  editingViewId: string | null
-  onToggleEdit: (view: SchemaFieldView) => void
-  onAddView: () => void
-}) {
-  const views = field.views ?? []
-  const name = field.label ?? field.key
-
-  return (
-    <div className="fsdb-tag-ft-views" data-testid={`fsdb-tag-field-views-${field.key}`}>
-      {views.map((view) => {
-        const active = editingViewId === view.id
-        return (
-          <button
-            key={view.id}
-            type="button"
-            className={`fsdb-tag-ft-view-pill${active ? ' is-on' : ''}`}
-            aria-expanded={active}
-            title={`编辑视图「${view.name}」代码`}
-            onClick={() => onToggleEdit(view)}
-          >
-            <CodeBracketIcon aria-hidden className="size-3" />
-            <span>{view.name}</span>
-          </button>
-        )
-      })}
-      <button
-        type="button"
-        className="fsdb-tag-ft-mini-add"
-        aria-label={`为 ${name} 添加视图`}
-        onClick={onAddView}
-      >
-        <PlusIcon aria-hidden className="size-3" />
-        视图
+        {copied ? (
+          <CheckIcon aria-hidden className="size-3" />
+        ) : (
+          <ClipboardDocumentIcon aria-hidden className="size-3" />
+        )}
       </button>
     </div>
   )
 }
 
-function FieldViewEditorRow({
+function FieldViewEditorPanel({
   tagId,
   field,
   view,
@@ -385,272 +285,131 @@ function FieldViewEditorRow({
   }
 
   return (
-    <tr className="fsdb-tag-ft-editor-tr" data-testid={`fsdb-tag-field-view-editor-${field.key}`}>
-      <td colSpan={7}>
-        <div className="fsdb-tag-ft-editor-card">
-          <div className="fsdb-tag-ft-editor-head">
-            <span className="fsdb-tag-ft-editor-badge">
-              <CodeBracketIcon aria-hidden className="size-3.5" />
-              {fieldLabel} · 沙箱视图
-            </span>
-            <input
-              className="fsdb-tag-ft-editor-name"
-              value={nameDraft}
-              aria-label="视图名称"
-              onChange={(event) => setNameDraft(event.target.value)}
-              onBlur={commitName}
-              onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-                if (event.key === 'Enter') {
-                  event.preventDefault()
-                  commitName()
-                  ;(event.currentTarget as HTMLInputElement).blur()
-                }
-                if (event.key === 'Escape') {
-                  event.preventDefault()
-                  setNameDraft(view.name)
-                  ;(event.currentTarget as HTMLInputElement).blur()
-                }
-              }}
-            />
-            <code className="fsdb-tag-ft-key-code">{view.id}</code>
-            <div className="fsdb-tag-ft-editor-acts">
-              <button
-                type="button"
-                className="fsdb-tag-ft-icon-btn"
-                aria-label={`让 Agent 修改 ${view.name}`}
-                data-dock-tip="让 Agent 修改"
-                onClick={() => {
-                  void loadColumnSandboxView().then((mod) => {
-                    mod.askAgentEditColumnSandbox({
-                      collectionPath: TAGS_COLLECTION_PATH,
-                      viewId: null,
-                      columnKey: tagFlatColumnKey(tagId, field.key),
-                      columnLabel: fieldLabel,
-                      kind: field.type,
-                      sandbox: view,
-                      tagPackId: tagId,
-                      tagFieldKey: field.key,
-                    })
+    <div className="fsdb-tag-ft-editor-wrap" data-testid={`fsdb-tag-field-view-editor-${field.key}`}>
+      <div className="fsdb-tag-ft-editor-card">
+        <div className="fsdb-tag-ft-editor-head">
+          <span className="fsdb-tag-ft-editor-badge">
+            <CodeBracketIcon aria-hidden className="size-3.5" />
+            {fieldLabel} · 沙箱视图
+          </span>
+          <input
+            className="fsdb-tag-ft-editor-name"
+            value={nameDraft}
+            aria-label="视图名称"
+            onChange={(event) => setNameDraft(event.target.value)}
+            onBlur={commitName}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                commitName()
+                ;(event.currentTarget as HTMLInputElement).blur()
+              }
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                setNameDraft(view.name)
+                ;(event.currentTarget as HTMLInputElement).blur()
+              }
+            }}
+          />
+          <code className="fsdb-tag-ft-key-code">{view.id}</code>
+          <div className="fsdb-tag-ft-editor-acts">
+            <button
+              type="button"
+              className="fsdb-tag-ft-icon-btn"
+              aria-label={`让 Agent 修改 ${view.name}`}
+              data-dock-tip="让 Agent 修改"
+              onClick={() => {
+                void loadColumnSandboxView().then((mod) => {
+                  mod.askAgentEditColumnSandbox({
+                    collectionPath: TAGS_COLLECTION_PATH,
+                    viewId: null,
+                    columnKey: tagFlatColumnKey(tagId, field.key),
+                    columnLabel: fieldLabel,
+                    kind: field.type,
+                    sandbox: view,
+                    tagPackId: tagId,
+                    tagFieldKey: field.key,
                   })
-                }}
-              >
-                <SparklesIcon aria-hidden className="size-3.5" />
-              </button>
-              <button
-                type="button"
-                className="fsdb-tag-ft-icon-btn is-danger"
-                aria-label={`删除视图 ${view.name}`}
-                data-dock-tip="删除视图"
-                onClick={onDeleteView}
-              >
-                <TrashIcon aria-hidden className="size-3.5" />
-              </button>
-              <button
-                type="button"
-                className="fsdb-tag-ft-icon-btn"
-                aria-label="收起视图代码编辑器"
-                data-dock-tip="收起"
-                onClick={onClose}
-              >
-                <XMarkIcon aria-hidden className="size-3.5" />
-              </button>
-            </div>
-          </div>
-          <div className="fsdb-col-view-cm">
-            <Suspense fallback={<div className="fsdb-col-view-loading">加载编辑器…</div>}>
-              <HostSourceEditor
-                key={`${field.key}:${view.id}`}
-                value={codeDraft}
-                writable
-                language="javascript"
-                testId="fsdb-tag-field-sandbox-editor"
-                onChange={(nextCode) => {
-                  setCodeDraft(nextCode)
-                  onSaveCode(nextCode)
-                }}
-              />
-            </Suspense>
-          </div>
-          <div className="fsdb-col-view-status">
-            {compileCheck?.ok ? (
-              <span className="fsdb-col-view-ok">编译正常 · 已实时保存</span>
-            ) : compileCheck ? (
-              <span className="fsdb-col-view-fail" title={compileCheck.error}>
-                {compileCheck.error || '编译失败'}
-              </span>
-            ) : (
-              <span className="fsdb-col-view-ok">校验中…</span>
-            )}
+                })
+              }}
+            >
+              <SparklesIcon aria-hidden className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              className="fsdb-tag-ft-icon-btn is-danger"
+              aria-label={`删除视图 ${view.name}`}
+              data-dock-tip="删除视图"
+              onClick={onDeleteView}
+            >
+              <TrashIcon aria-hidden className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              className="fsdb-tag-ft-icon-btn"
+              aria-label="收起视图代码编辑器"
+              data-dock-tip="收起"
+              onClick={onClose}
+            >
+              <XMarkIcon aria-hidden className="size-3.5" />
+            </button>
           </div>
         </div>
-      </td>
-    </tr>
-  )
-}
-
-function KeyCopyCell({ fieldKey }: { fieldKey: string }) {
-  const [copied, setCopied] = useState(false)
-
-  function copy() {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(fieldKey).catch(() => undefined)
-    }
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1400)
-  }
-
-  return (
-    <div className="fsdb-tag-ft-key">
-      <code className="fsdb-tag-ft-key-code" title={fieldKey}>
-        {fieldKey}
-      </code>
-      <button
-        type="button"
-        className="fsdb-tag-ft-icon-btn"
-        aria-label={`复制键 ${fieldKey}`}
-        data-dock-tip={copied ? '已复制' : '复制 Key'}
-        onClick={copy}
-      >
-        {copied ? <CheckIcon aria-hidden className="size-3" /> : <ClipboardDocumentIcon aria-hidden className="size-3" />}
-      </button>
-    </div>
-  )
-}
-
-function AddFieldBar({
-  onAdd,
-}: {
-  onAdd: (name: string, type: AtomicFieldType, description: string) => boolean
-}) {
-  const [open, setOpen] = useState(false)
-  const [name, setName] = useState('')
-  const [type, setType] = useState<AtomicFieldType>('string')
-  const [desc, setDesc] = useState('')
-  const [error, setError] = useState('')
-  const inputRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => {
-    if (open) inputRef.current?.focus()
-  }, [open])
-
-  function reset() {
-    setName('')
-    setType('string')
-    setDesc('')
-    setError('')
-    setOpen(false)
-  }
-
-  function commit() {
-    const clean = name.trim()
-    if (!clean) {
-      reset()
-      return
-    }
-    if (!onAdd(clean, type, desc.trim())) {
-      setError('不能与系统字段或已有属性重名')
-      return
-    }
-    reset()
-  }
-
-  if (!open) {
-    return (
-      <button
-        type="button"
-        className="fsdb-tag-ft-add-btn"
-        data-testid="fsdb-tag-fields-add"
-        onClick={() => setOpen(true)}
-      >
-        <PlusIcon aria-hidden className="size-3.5" />
-        添加属性
-      </button>
-    )
-  }
-
-  return (
-    <div className="fsdb-tag-ft-add-form" data-testid="fsdb-tag-fields-add-form">
-      <input
-        ref={inputRef}
-        className="fsdb-tag-ft-input fsdb-tag-ft-add-name"
-        value={name}
-        placeholder="属性名称"
-        aria-label="新属性名称"
-        onChange={(event) => {
-          setName(event.target.value)
-          if (error) setError('')
-        }}
-        onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-          if (event.key === 'Enter') {
-            event.preventDefault()
-            commit()
-          }
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            reset()
-          }
-        }}
-      />
-      <TypeMenu value={type} onChange={setType} />
-      <input
-        className="fsdb-tag-ft-input fsdb-tag-ft-add-desc"
-        value={desc}
-        placeholder="描述（可选）"
-        aria-label="新属性描述"
-        onChange={(event) => setDesc(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-          if (event.key === 'Enter') {
-            event.preventDefault()
-            commit()
-          }
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            reset()
-          }
-        }}
-      />
-      <button
-        type="button"
-        className="fsdb-schema-addprop-ok"
-        disabled={!name.trim()}
-        onClick={commit}
-      >
-        添加
-      </button>
-      <button
-        type="button"
-        className="fsdb-tag-ft-cancel-btn"
-        onClick={reset}
-      >
-        取消
-      </button>
-      {error ? <span className="fsdb-schema-addprop-err">{error}</span> : null}
+        <div className="fsdb-col-view-cm">
+          <Suspense fallback={<div className="fsdb-col-view-loading">加载编辑器…</div>}>
+            <HostSourceEditor
+              key={`${field.key}:${view.id}`}
+              value={codeDraft}
+              writable
+              language="javascript"
+              testId="fsdb-tag-field-sandbox-editor"
+              onChange={(nextCode) => {
+                setCodeDraft(nextCode)
+                onSaveCode(nextCode)
+              }}
+            />
+          </Suspense>
+        </div>
+        <div className="fsdb-col-view-status">
+          {compileCheck?.ok ? (
+            <span className="fsdb-col-view-ok">编译正常 · 已实时保存</span>
+          ) : compileCheck ? (
+            <span className="fsdb-col-view-fail" title={compileCheck.error}>
+              {compileCheck.error || '编译失败'}
+            </span>
+          ) : (
+            <span className="fsdb-col-view-ok">校验中…</span>
+          )}
+        </div>
+      </div>
     </div>
   )
 }
 
 export function TagFieldsTable({
   tagId,
+  tagTitle,
   focusFieldKey,
   focusSeq = 0,
 }: {
   tagId: string
+  tagTitle?: string
   focusFieldKey?: string | null
   focusSeq?: number
 }) {
   const [catalog, setCatalog] = useState(() => loadTags())
   const [typeNotice, setTypeNotice] = useState('')
-  const [archivedOpen, setArchivedOpen] = useState(false)
   const [editingView, setEditingView] = useState<{ fieldKey: string; viewId: string } | null>(null)
-  const [highlightedKey, setHighlightedKey] = useState<string | null>(null)
-  const tableRef = useRef<HTMLTableElement>(null)
+  const [viewState, setViewState] = useState<{ views: SavedView[]; activeViewId: string }>(() => ({
+    views: buildDefaultTagFieldViews(tagTitle || '属性'),
+    activeViewId: 'live',
+  }))
+  const panelRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => subscribeTags(undefined, () => setCatalog(loadTags())), [])
 
-  const tag = catalog.find((item) => item.id === tagId)
+  const tag = useMemo(() => catalog.find((item) => item.id === tagId) ?? null, [catalog, tagId])
 
   useEffect(() => {
     if (!tag && tagId) {
@@ -661,389 +420,422 @@ export function TagFieldsTable({
   useEffect(() => {
     setEditingView(null)
     setTypeNotice('')
-  }, [tagId])
+    setViewState({
+      views: buildDefaultTagFieldViews(tagTitle || '属性'),
+      activeViewId: 'live',
+    })
+  }, [tagId, tagTitle])
 
   useEffect(() => {
     if (!focusFieldKey) return
-    setHighlightedKey(focusFieldKey)
-    const rows = tableRef.current?.querySelectorAll<HTMLElement>('tr[data-field-key]')
-    const row = rows ? Array.from(rows).find((item) => item.dataset.fieldKey === focusFieldKey) : undefined
-    row?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+    setViewState((prev) => (prev.activeViewId === 'archived' ? { ...prev, activeViewId: 'live' } : prev))
+    const frame = requestAnimationFrame(() => {
+      const rows = panelRef.current?.querySelectorAll<HTMLElement>('tr[data-record-id]')
+      const row = rows ? Array.from(rows).find((item) => item.dataset.recordId === focusFieldKey) : undefined
+      if (!row) return
+      row.classList.add('fsdb-tag-ft-row-hi')
+      row.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+    })
     const timer = window.setTimeout(() => {
-      setHighlightedKey((prev) => (prev === focusFieldKey ? null : prev))
+      panelRef.current?.querySelectorAll('.fsdb-tag-ft-row-hi').forEach((el) => {
+        el.classList.remove('fsdb-tag-ft-row-hi')
+      })
     }, 1800)
-    return () => window.clearTimeout(timer)
+    return () => {
+      cancelAnimationFrame(frame)
+      window.clearTimeout(timer)
+    }
   }, [focusFieldKey, focusSeq])
 
-  if (!tag) {
-    return (
-      <div className="fsdb-tag-fields-panel" data-testid="fsdb-tag-fields-panel">
-        <p className="fsdb-muted">这条标签已不在目录里。</p>
-      </div>
-    )
-  }
-
-  const pack = tag
-  const live = pack.fields.filter((field) => !field.deleted)
-  const archived = pack.fields.filter((field) => field.deleted)
-
-  function addField(name: string, type: AtomicFieldType, description: string): boolean {
-    const clean = name.trim()
-    const deletedMatch = pack.fields.find(
-      (item) => item.deleted && (item.label ?? item.key).trim().toLowerCase() === clean.toLowerCase(),
-    )
-    if (deletedMatch) {
-      persistPack({
-        ...pack,
-        fields: pack.fields.map((row) => {
-          if (row.key !== deletedMatch.key) return row
-          const restored: SchemaPackField = { ...row, type, label: clean }
-          if (description) restored.description = description
-          delete restored.deleted
-          return restored
+  const updateFieldViews = useCallback(
+    async (fieldKey: string, nextViews: SchemaFieldView[]) => {
+      const current = loadTags().find((item) => item.id === tagId)
+      if (!current) return
+      const nextPack: CollectionSchemaPack = {
+        ...current,
+        fields: current.fields.map((row) => {
+          if (row.key !== fieldKey) return row
+          const updated = { ...row }
+          if (nextViews.length) updated.views = nextViews
+          else delete updated.views
+          return updated
         }),
+      }
+      await persistTags([nextPack])
+    },
+    [tagId],
+  )
+
+  const addFieldView = useCallback(
+    (field: SchemaPackField) => {
+      const existing = field.views ?? []
+      const id = `sv-${Date.now().toString(36)}`
+      const name = `沙箱视图 ${existing.length + 1}`
+      const code = defaultColumnSandboxCode({
+        key: tagFlatColumnKey(tagId, field.key),
+        label: field.label ?? field.key,
+        kind: field.type,
       })
-      setTypeNotice(`已恢复同名归档字段「${clean}」，关联的历史数据将自动回显。`)
-      return true
-    }
-    const key = registerTagFieldKey(clean, {
-      keys: pack.fields.map((item) => item.key),
-      labels: live.map((item) => item.label ?? item.key),
-    })
-    if (!key) return false
-    const field: SchemaPackField = {
-      key,
-      type,
-      label: clean,
-      writable: true,
-      ...(description ? { description } : {}),
-    }
-    persistPack({ ...pack, fields: [...pack.fields, field] })
-    return true
-  }
+      const created: SchemaFieldView = { id, name, code }
+      void updateFieldViews(field.key, [...existing, created])
+      setEditingView({ fieldKey: field.key, viewId: id })
+    },
+    [tagId, updateFieldViews],
+  )
 
-  function renameField(from: string, name: string): boolean {
-    const others = live.filter((item) => item.key !== from)
-    if (!tagFieldLabelOk(name, others.map((item) => item.label ?? item.key))) return false
-    const label = name.trim()
-    persistPack({
-      ...pack,
-      fields: pack.fields.map((row) => (row.key === from ? { ...row, label } : row)),
-    })
-    return true
-  }
+  const staticSource = useMemo<StaticCollectionSource>(() => {
+    const fields = tag?.fields ?? []
+    return {
+      stat: { schema: TAG_FIELDS_SCHEMA },
+      items: fields.map((field, index) => fieldToRecord(field, index)),
+      mutations: {
+        create: async (seedFields) => {
+          const current = loadTags().find((item) => item.id === tagId)
+          if (!current) throw new Error('这条标签已不在目录里')
+          const live = current.fields.filter((item) => !item.deleted)
+          const rawTitle = String(seedFields.title ?? '').trim()
+          const name = rawTitle || nextDefaultFieldName(live)
+          const rawType = String(seedFields.type ?? '').trim() as AtomicFieldType
+          const type: AtomicFieldType = (TAG_PROPERTY_TYPES as readonly string[]).includes(rawType)
+            ? rawType
+            : 'string'
+          const desc = String(seedFields.summary ?? seedFields.description ?? '').trim()
 
-  function describeField(key: string, next: string) {
-    const desc = next.trim()
-    persistPack({
-      ...pack,
-      fields: pack.fields.map((row) => {
-        if (row.key !== key) return row
-        const updated = { ...row }
-        if (desc) updated.description = desc
-        else delete updated.description
-        return updated
-      }),
-    })
-  }
-
-  function changeFieldType(key: string, nextType: AtomicFieldType) {
-    const current = pack.fields.find((row) => row.key === key)
-    if (!current || current.type === nextType) return
-    persistPack({ ...pack, fields: updateFieldType(pack.fields, key, nextType) })
-    const label = current.label ?? current.key
-    if (isLossyFieldTypeChange(current.type, nextType)) {
-      setTypeNotice(
-        `已将「${label}」切换为${TYPE_LABEL[nextType] ?? nextType}：历史旧值已原样保留，不兼容值会在对应记录标出，切回「${TYPE_LABEL[current.type] ?? current.type}」可无损还原。`,
-      )
-    } else {
-      setTypeNotice('')
-    }
-  }
-
-  function changeFieldEnum(key: string, nextEnum: string[]) {
-    persistPack({
-      ...pack,
-      fields: pack.fields.map((row) => {
-        if (row.key !== key) return row
-        const updated = { ...row }
-        if (nextEnum.length) {
-          updated.enum = nextEnum
-          if (updated.enumLabels) {
-            const kept = Object.fromEntries(
-              Object.entries(updated.enumLabels).filter(([k]) => nextEnum.includes(k)),
-            )
-            if (Object.keys(kept).length) updated.enumLabels = kept
-            else delete updated.enumLabels
+          const deletedMatch = current.fields.find(
+            (item) => item.deleted && (item.label ?? item.key).trim().toLowerCase() === name.toLowerCase(),
+          )
+          if (deletedMatch) {
+            const nextFields = current.fields.map((row) => {
+              if (row.key !== deletedMatch.key) return row
+              const restored: SchemaPackField = { ...row, type, label: name }
+              if (desc) restored.description = desc
+              delete restored.deleted
+              return restored
+            })
+            await persistTags([{ ...current, fields: nextFields }])
+            setTypeNotice(`已恢复同名归档字段「${name}」，关联的历史数据将自动回显。`)
+            const idx = nextFields.findIndex((item) => item.key === deletedMatch.key)
+            return fieldToRecord(nextFields[idx]!, idx)
           }
-        } else {
-          delete updated.enum
-          delete updated.enumLabels
-        }
-        return updated
-      }),
-    })
-  }
 
-  function updateFieldViews(key: string, nextViews: SchemaFieldView[]) {
-    persistPack({
-      ...pack,
-      fields: pack.fields.map((row) => {
-        if (row.key !== key) return row
-        const updated = { ...row }
-        if (nextViews.length) updated.views = nextViews
-        else delete updated.views
-        return updated
-      }),
-    })
-  }
+          const key = registerTagFieldKey(name, {
+            keys: current.fields.map((item) => item.key),
+            labels: live.map((item) => item.label ?? item.key),
+          })
+          if (!key) throw new Error('不能与系统字段或已有属性重名')
+          const created: SchemaPackField = {
+            key,
+            type,
+            label: name,
+            writable: true,
+            ...(desc ? { description: desc } : {}),
+          }
+          const nextFields = [...current.fields, created]
+          await persistTags([{ ...current, fields: nextFields }])
+          return fieldToRecord(created, nextFields.length - 1)
+        },
 
-  function addFieldView(field: SchemaPackField) {
-    const existing = field.views ?? []
-    const id = `sv-${Date.now().toString(36)}`
-    const name = `沙箱视图 ${existing.length + 1}`
-    const code = defaultColumnSandboxCode({
-      key: tagFlatColumnKey(tagId, field.key),
-      label: field.label ?? field.key,
-      kind: field.type,
-    })
-    const created: SchemaFieldView = { id, name, code }
-    updateFieldViews(field.key, [...existing, created])
-    setEditingView({ fieldKey: field.key, viewId: id })
-  }
+        update: async (row, patch) => {
+          const current = loadTags().find((item) => item.id === tagId)
+          if (!current) throw new Error('这条标签已不在目录里')
+          const key = String(row.id)
+          const target = current.fields.find((item) => item.key === key)
+          if (!target) throw new Error(`未找到属性：${key}`)
 
-  function renameFieldView(field: SchemaPackField, viewId: string, nextName: string) {
-    const nextViews = (field.views ?? []).map((item) =>
-      item.id === viewId ? { ...item, name: nextName } : item,
-    )
-    updateFieldViews(field.key, nextViews)
-  }
+          let nextFields = current.fields
 
-  function saveFieldViewCode(field: SchemaPackField, viewId: string, nextCode: string) {
-    const nextViews = (field.views ?? []).map((item) =>
-      item.id === viewId ? { ...item, code: nextCode } : item,
-    )
-    updateFieldViews(field.key, nextViews)
-  }
+          if (patch.title !== undefined) {
+            const nextName = String(patch.title ?? '').trim()
+            const others = nextFields.filter((item) => !item.deleted && item.key !== key)
+            if (!tagFieldLabelOk(nextName, others.map((item) => item.label ?? item.key))) {
+              throw new Error('不能与系统字段或已有属性重名')
+            }
+            nextFields = nextFields.map((item) => (item.key === key ? { ...item, label: nextName } : item))
+          }
 
-  function removeFieldView(field: SchemaPackField, viewId: string) {
-    const nextViews = (field.views ?? []).filter((item) => item.id !== viewId)
-    if (editingView?.fieldKey === field.key && editingView.viewId === viewId) {
-      setEditingView(null)
+          if (patch.type !== undefined) {
+            const nextType = String(patch.type ?? '').trim() as AtomicFieldType
+            if (!(TAG_PROPERTY_TYPES as readonly string[]).includes(nextType)) {
+              throw new Error(`不支持的属性类型：${nextType}`)
+            }
+            if (nextType !== target.type) {
+              nextFields = updateFieldType(nextFields, key, nextType)
+              const label = target.label ?? target.key
+              if (isLossyFieldTypeChange(target.type, nextType)) {
+                setTypeNotice(
+                  `已将「${label}」切换为${TYPE_LABEL[nextType] ?? nextType}：历史旧值已原样保留，不兼容值会在对应记录标出，切回「${TYPE_LABEL[target.type] ?? target.type}」可无损还原。`,
+                )
+              } else {
+                setTypeNotice('')
+              }
+            }
+          }
+
+          if (patch.summary !== undefined || patch.description !== undefined) {
+            const desc = String(patch.summary ?? patch.description ?? '').trim()
+            nextFields = nextFields.map((item) => {
+              if (item.key !== key) return item
+              const updated = { ...item }
+              if (desc) updated.description = desc
+              else delete updated.description
+              return updated
+            })
+          }
+
+          if (patch.enum !== undefined) {
+            const currentAfterType = nextFields.find((item) => item.key === key)
+            if (currentAfterType?.type === 'select' || currentAfterType?.type === 'multi-select') {
+              const cleaned = [...new Set(asStringList(patch.enum).map((v) => v.trim()).filter(Boolean))]
+              nextFields = nextFields.map((item) => {
+                if (item.key !== key) return item
+                const updated = { ...item }
+                if (cleaned.length) {
+                  updated.enum = cleaned
+                  if (updated.enumLabels) {
+                    const kept = Object.fromEntries(
+                      Object.entries(updated.enumLabels).filter(([k]) => cleaned.includes(k)),
+                    )
+                    if (Object.keys(kept).length) updated.enumLabels = kept
+                    else delete updated.enumLabels
+                  }
+                } else {
+                  delete updated.enum
+                  delete updated.enumLabels
+                }
+                return updated
+              })
+            }
+          }
+
+          if (patch.sortOrder !== undefined) {
+            const order = Number(patch.sortOrder)
+            if (Number.isFinite(order)) {
+              nextFields = reorderPackFieldsBySortOrder(nextFields, key, order)
+            }
+          }
+
+          await persistTags([{ ...current, fields: nextFields }])
+          const updatedIdx = nextFields.findIndex((item) => item.key === key)
+          return fieldToRecord(nextFields[updatedIdx]!, updatedIdx)
+        },
+
+        remove: async (rows) => {
+          const current = loadTags().find((item) => item.id === tagId)
+          if (!current) return []
+          const dropSet = new Set(rows.map((item) => String(item.id)))
+          if (editingView && dropSet.has(editingView.fieldKey)) setEditingView(null)
+          const targets = current.fields.filter((item) => dropSet.has(item.key))
+          const nextFields = current.fields.map((item) =>
+            dropSet.has(item.key) ? { ...item, deleted: true } : item,
+          )
+          await persistTags([{ ...current, fields: nextFields }])
+          if (targets.length === 1) {
+            setTypeNotice(
+              `已归档字段「${targets[0]!.label ?? targets[0]!.key}」：历史数据未删除，可切到「已归档」视图随时恢复。`,
+            )
+          } else if (targets.length > 1) {
+            setTypeNotice(`已归档 ${targets.length} 个字段：历史数据未删除，可切到「已归档」视图随时恢复。`)
+          }
+          return [...dropSet]
+        },
+
+        action: async (row, action) => {
+          const current = loadTags().find((item) => item.id === tagId)
+          if (!current) return
+          const key = String(row.id)
+          const target = current.fields.find((item) => item.key === key)
+          if (!target) return
+          const label = target.label ?? target.key
+          if (action.id === 'archive') {
+            if (editingView?.fieldKey === key) setEditingView(null)
+            const nextFields = current.fields.map((item) =>
+              item.key === key ? { ...item, deleted: true } : item,
+            )
+            await persistTags([{ ...current, fields: nextFields }])
+            const msg = `已归档字段「${label}」：历史数据未删除，可切到「已归档」视图随时恢复。`
+            setTypeNotice(msg)
+            return { notice: msg }
+          }
+          if (action.id === 'restore') {
+            const nextFields = current.fields.map((item) => {
+              if (item.key !== key) return item
+              const next = { ...item }
+              delete next.deleted
+              return next
+            })
+            await persistTags([{ ...current, fields: nextFields }])
+            setTypeNotice('')
+            return { notice: `已恢复字段「${label}」` }
+          }
+        },
+      },
     }
-    updateFieldViews(field.key, nextViews)
-  }
+  }, [editingView, tag, tagId])
 
-  function reorderField(key: string, direction: -1 | 1) {
-    persistPack({ ...pack, fields: moveLiveField(pack.fields, key, direction) })
-  }
+  const fieldByKey = useMemo(
+    () => new Map((tag?.fields ?? []).map((field) => [field.key, field])),
+    [tag],
+  )
 
-  function removeField(key: string) {
-    const target = pack.fields.find((row) => row.key === key)
-    if (editingView?.fieldKey === key) setEditingView(null)
-    persistPack({ ...pack, fields: softDeleteField(pack.fields, key) })
-    if (target) {
-      setTypeNotice(
-        `已归档字段「${target.label ?? target.key}」：历史数据未删除，可在下方「已归档字段」或记录属性区随时恢复。`,
-      )
-    }
-  }
+  const chrome = useMemo<CollectionChrome>(
+    () => ({
+      Icon: ({ record }) => <FieldGlyph kind={(record?.type as FieldType) || 'string'} />,
+      openRow: () => false,
+      cells: {
+        enum: ({ record }) => {
+          const field = fieldByKey.get(String(record.id))
+          const kind = String(field?.type ?? record.type ?? '')
+          if (kind !== 'select' && kind !== 'multi-select') {
+            return (
+              <span
+                className="fsdb-tag-ft-empty"
+                onClick={(event) => event.stopPropagation()}
+                onDoubleClick={(event) => event.stopPropagation()}
+              >
+                —
+              </span>
+            )
+          }
+          const options = field?.enum ?? asStringList(record.enum)
+          if (!options.length) {
+            return <span className="fsdb-tag-ft-empty">添加选项…</span>
+          }
+          return (
+            <TagChips>
+              {options.map((opt) => (
+                <TagChip
+                  key={opt}
+                  id={opt}
+                  label={field ? enumDisplayLabel(field, opt) : opt}
+                />
+              ))}
+            </TagChips>
+          )
+        },
+        views: ({ record }) => {
+          const field = fieldByKey.get(String(record.id))
+          if (!field) return null
+          const views = field.views ?? []
+          const label = field.label ?? field.key
+          return (
+            <div
+              className="fsdb-tag-ft-views"
+              data-testid={`fsdb-tag-field-views-${field.key}`}
+              onClick={(event) => event.stopPropagation()}
+              onDoubleClick={(event) => event.stopPropagation()}
+            >
+              {views.map((view) => {
+                const active = editingView?.fieldKey === field.key && editingView.viewId === view.id
+                return (
+                  <button
+                    key={view.id}
+                    type="button"
+                    className={`fsdb-tag-ft-view-pill${active ? ' is-on' : ''}`}
+                    aria-expanded={active}
+                    title={`编辑视图「${view.name}」代码`}
+                    onClick={() => {
+                      setEditingView((prev) =>
+                        prev?.fieldKey === field.key && prev.viewId === view.id
+                          ? null
+                          : { fieldKey: field.key, viewId: view.id },
+                      )
+                    }}
+                  >
+                    <CodeBracketIcon aria-hidden className="size-3" />
+                    <span>{view.name}</span>
+                  </button>
+                )
+              })}
+              <button
+                type="button"
+                className="fsdb-tag-ft-mini-add"
+                aria-label={`为 ${label} 添加视图`}
+                onClick={() => addFieldView(field)}
+              >
+                <PlusIcon aria-hidden className="size-3" />
+                视图
+              </button>
+            </div>
+          )
+        },
+        key: ({ record }) => <KeyCopyCell fieldKey={String(record.key ?? record.id)} />,
+      },
+    }),
+    [addFieldView, editingView, fieldByKey],
+  )
 
-  function restoreFieldByKey(key: string) {
-    persistPack({ ...pack, fields: restoreArchivedField(pack.fields, key) })
-    setTypeNotice('')
-  }
+  const externalViews = useMemo(
+    () => ({
+      views: viewState.views,
+      activeViewId: viewState.activeViewId,
+      onChange: (nextViews: SavedView[], nextActiveId: string) => {
+        setViewState({ views: nextViews, activeViewId: nextActiveId })
+      },
+    }),
+    [viewState],
+  )
+
+  const activeField = editingView ? fieldByKey.get(editingView.fieldKey) ?? null : null
+  const activeView =
+    activeField && editingView
+      ? (activeField.views ?? []).find((item) => item.id === editingView.viewId) ?? null
+      : null
 
   return (
-    <div className="fsdb-tag-fields-panel" data-testid="fsdb-tag-fields-panel">
+    <div ref={panelRef} className="fsdb-tag-fields-browser" data-testid="fsdb-tag-fields-panel">
       {typeNotice ? (
-        <div className="fsdb-schema-compat-notice" data-testid="fsdb-type-change-hint" role="status">
-          <span>{typeNotice}</span>
-          <button
-            type="button"
-            className="fsdb-schema-compat-close"
-            aria-label="关闭提示"
-            onClick={() => setTypeNotice('')}
-          >
-            <XMarkIcon aria-hidden className="size-3" />
-          </button>
+        <div className="fsdb-tag-ft-notice-wrap">
+          <div className="fsdb-schema-compat-notice" data-testid="fsdb-type-change-hint" role="status">
+            <span>{typeNotice}</span>
+            <button
+              type="button"
+              className="fsdb-schema-compat-close"
+              aria-label="关闭提示"
+              onClick={() => setTypeNotice('')}
+            >
+              <XMarkIcon aria-hidden className="size-3" />
+            </button>
+          </div>
         </div>
       ) : null}
 
-      <div className="fsdb-tag-ft-wrap">
-        <table ref={tableRef} className="tasks-table fsdb-tag-ft-table" data-testid="fsdb-tag-fields-table">
-          <thead>
-            <tr>
-              <th className="fsdb-tag-ft-col-name">字段</th>
-              <th className="fsdb-tag-ft-col-type">类型</th>
-              <th className="fsdb-tag-ft-col-desc">描述</th>
-              <th className="fsdb-tag-ft-col-opts">选项</th>
-              <th className="fsdb-tag-ft-col-views">视图</th>
-              <th className="fsdb-tag-ft-col-key">Key</th>
-              <th className="fsdb-tag-ft-col-acts">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {live.length ? (
-              live.map((field, index) => {
-                const activeView =
-                  editingView?.fieldKey === field.key
-                    ? (field.views ?? []).find((item) => item.id === editingView.viewId) ?? null
-                    : null
-                const label = field.label ?? field.key
-                return (
-                  <Fragment key={field.key}>
-                    <tr
-                      data-field-key={field.key}
-                      className={`fsdb-tag-ft-row${highlightedKey === field.key ? ' is-highlighted' : ''}`}
-                    >
-                      <td className="fsdb-tag-ft-col-name">
-                        <FieldNameCell
-                          field={field}
-                          onRename={(next) => renameField(field.key, next)}
-                        />
-                      </td>
-                      <td className="fsdb-tag-ft-col-type">
-                        <TypeMenu
-                          value={field.type}
-                          onChange={(next) => changeFieldType(field.key, next)}
-                        />
-                      </td>
-                      <td className="fsdb-tag-ft-col-desc">
-                        <FieldDescCell
-                          field={field}
-                          onDescribe={(next) => describeField(field.key, next)}
-                        />
-                      </td>
-                      <td className="fsdb-tag-ft-col-opts">
-                        <FieldOptionsCell
-                          field={field}
-                          onChangeEnum={(nextEnum) => changeFieldEnum(field.key, nextEnum)}
-                        />
-                      </td>
-                      <td className="fsdb-tag-ft-col-views">
-                        <FieldViewsCell
-                          field={field}
-                          editingViewId={activeView?.id ?? null}
-                          onToggleEdit={(view) => {
-                            setEditingView((prev) =>
-                              prev?.fieldKey === field.key && prev.viewId === view.id
-                                ? null
-                                : { fieldKey: field.key, viewId: view.id },
-                            )
-                          }}
-                          onAddView={() => addFieldView(field)}
-                        />
-                      </td>
-                      <td className="fsdb-tag-ft-col-key">
-                        <KeyCopyCell fieldKey={field.key} />
-                      </td>
-                      <td className="fsdb-tag-ft-col-acts">
-                        <div className="fsdb-tag-ft-acts">
-                          <button
-                            type="button"
-                            className="fsdb-tag-ft-icon-btn"
-                            disabled={index === 0}
-                            aria-label={`上移 ${label}`}
-                            data-dock-tip="上移"
-                            onClick={() => reorderField(field.key, -1)}
-                          >
-                            <ChevronUpIcon aria-hidden className="size-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            className="fsdb-tag-ft-icon-btn"
-                            disabled={index === live.length - 1}
-                            aria-label={`下移 ${label}`}
-                            data-dock-tip="下移"
-                            onClick={() => reorderField(field.key, 1)}
-                          >
-                            <ChevronDownIcon aria-hidden className="size-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            className="fsdb-tag-ft-icon-btn is-danger"
-                            aria-label={`删除 ${label}`}
-                            data-dock-tip="归档字段"
-                            onClick={() => removeField(field.key)}
-                          >
-                            <TrashIcon aria-hidden className="size-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                    {activeView ? (
-                      <FieldViewEditorRow
-                        tagId={tagId}
-                        field={field}
-                        view={activeView}
-                        onRenameView={(nextName) => renameFieldView(field, activeView.id, nextName)}
-                        onSaveCode={(nextCode) => saveFieldViewCode(field, activeView.id, nextCode)}
-                        onDeleteView={() => removeFieldView(field, activeView.id)}
-                        onClose={() => setEditingView(null)}
-                      />
-                    ) : null}
-                  </Fragment>
-                )
-              })
-            ) : (
-              <tr>
-                <td colSpan={7} className="fsdb-tag-ft-empty-row">
-                  暂无属性字段，点击下方「添加属性」定义这个标签的结构。
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+      <CollectionBrowser
+        embed
+        sheet
+        collectionPath={`${TAGS_COLLECTION_PATH}/${tagId}/fields`}
+        title={tagTitle || tag?.label || '属性'}
+        blurb=""
+        chrome={chrome}
+        staticSource={staticSource}
+        externalViews={externalViews}
+        onOpenRow={() => true}
+      />
 
-      <div className="fsdb-tag-ft-foot">
-        <AddFieldBar onAdd={addField} />
-        {archived.length ? (
-          <div className="fsdb-schema-archived fsdb-tag-ft-archived" data-testid="fsdb-tag-archived-fields">
-            <button
-              type="button"
-              className="fsdb-schema-archived-head"
-              aria-expanded={archivedOpen}
-              onClick={() => setArchivedOpen((open) => !open)}
-            >
-              <ArchiveBoxIcon aria-hidden className="size-3.5" />
-              <span>已归档字段（{archived.length}）</span>
-              <ChevronDownIcon
-                aria-hidden
-                className={`size-3 fsdb-schema-archived-caret${archivedOpen ? ' is-open' : ''}`}
-              />
-            </button>
-            {archivedOpen ? (
-              <div className="fsdb-tag-ft-archived-list">
-                {archived.map((field) => {
-                  const label = field.label ?? field.key
-                  return (
-                    <div key={`archived:${field.key}`} className="fsdb-tag-ft-archived-row">
-                      <span className="fsdb-tag-ft-archived-name" title={label}>
-                        <FieldGlyph kind={field.type} />
-                        <span>{label}</span>
-                      </span>
-                      <span className="fsdb-muted">{TYPE_LABEL[field.type] ?? field.type}</span>
-                      <span className="fsdb-tag-ft-archived-desc">{field.description || '—'}</span>
-                      <code className="fsdb-tag-ft-key-code">{field.key}</code>
-                      <button
-                        type="button"
-                        className="fsdb-tag-ft-restore-btn"
-                        aria-label={`恢复 ${label}`}
-                        onClick={() => restoreFieldByKey(field.key)}
-                      >
-                        <ArrowUturnLeftIcon aria-hidden className="size-3" />
-                        恢复
-                      </button>
-                    </div>
-                  )
-                })}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
+      {activeField && activeView ? (
+        <FieldViewEditorPanel
+          tagId={tagId}
+          field={activeField}
+          view={activeView}
+          onRenameView={(nextName) => {
+            const nextViews = (activeField.views ?? []).map((item) =>
+              item.id === activeView.id ? { ...item, name: nextName } : item,
+            )
+            void updateFieldViews(activeField.key, nextViews)
+          }}
+          onSaveCode={(nextCode) => {
+            const nextViews = (activeField.views ?? []).map((item) =>
+              item.id === activeView.id ? { ...item, code: nextCode } : item,
+            )
+            void updateFieldViews(activeField.key, nextViews)
+          }}
+          onDeleteView={() => {
+            const nextViews = (activeField.views ?? []).filter((item) => item.id !== activeView.id)
+            setEditingView(null)
+            void updateFieldViews(activeField.key, nextViews)
+          }}
+          onClose={() => setEditingView(null)}
+        />
+      ) : null}
     </div>
   )
 }
