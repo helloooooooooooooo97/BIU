@@ -182,7 +182,7 @@ test('automatically migrates legacy single-DB workspace rows losslessly into per
       const wsA = store.createWorkspace(alice.id, 'Legacy A')
       const wsB = store.createWorkspace(alice.id, 'Legacy B')
 
-      // Pages + editor content
+      // Pages + editor content + page_revisions + record_banners + banner_gallery
       legacyDb
         .prepare('INSERT INTO pages (id, title, parent_id, depends_on_json, emoji, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
         .run('p-a', 'Page A', null, '[]', '', 100, 100)
@@ -193,6 +193,29 @@ test('automatically migrates legacy single-DB workspace rows losslessly into per
       writeEditorContent(legacyDb, '/pages', 'p-b', 'Body of B')
       store.attachAs(wsA.id, '/pages', 'p-a', alice.id)
       store.attachAs(wsB.id, '/pages', 'p-b', alice.id)
+      legacyDb.exec(`ALTER TABLE page_revisions ADD COLUMN body_encoding TEXT NOT NULL DEFAULT 'full'`)
+      legacyDb.exec(`ALTER TABLE page_revisions ADD COLUMN doc_encoding TEXT NOT NULL DEFAULT 'full'`)
+      legacyDb
+        .prepare(
+          `INSERT INTO page_revisions (record_id, version, op, title, body, body_encoding, doc_json, doc_encoding, created_at, updated_at)
+           VALUES (?, 1, 'create', ?, ?, 'full', ?, 'full', 100, 100)`,
+        )
+        .run('p-a', 'Page A', 'Body of A', '{"type":"doc","content":[]}')
+      legacyDb
+        .prepare(
+          `INSERT INTO page_revisions (record_id, version, op, title, body, body_encoding, doc_json, doc_encoding, created_at, updated_at)
+           VALUES (?, 1, 'create', ?, ?, 'full', ?, 'full', 200, 200)`,
+        )
+        .run('p-b', 'Page B', 'Body of B', '{"type":"doc","content":[]}')
+      legacyDb
+        .prepare(`INSERT INTO record_banners (collection, record_id, kind, html) VALUES ('/pages', 'p-a', 'image', ?)`)
+        .run('{"url":"/api/db/file/banner-a.png","positionY":50}')
+      legacyDb
+        .prepare(`INSERT INTO record_banners (collection, record_id, kind, html) VALUES ('/pages', 'p-b', 'image', ?)`)
+        .run('{"url":"/api/db/file/banner-b.png","positionY":50}')
+      legacyDb
+        .prepare(`INSERT INTO banner_gallery (id, kind, style, title, html, created_at) VALUES ('bg-1', 'image', 'mine', 'Custom', ?, 100)`)
+        .run('{"url":"/api/db/file/gallery-custom.png","positionY":50}')
 
       // Agents + events
       legacyDb
@@ -236,6 +259,24 @@ test('automatically migrates legacy single-DB workspace rows losslessly into per
 
         const chsA = (shardA.prepare('SELECT id FROM channels').all() as Array<{ id: string }>).map((r) => r.id)
         assert.deepEqual(chsA, ['ch-a'])
+
+        // B5: page_revisions (including encoding columns), record_banners, and banner_gallery migrated cleanly
+        const revsA = shardA
+          .prepare('SELECT record_id, body_encoding, doc_json, doc_encoding FROM page_revisions')
+          .all() as Array<{ record_id: string; body_encoding: string; doc_json: string; doc_encoding: string }>
+        assert.equal(revsA.length, 1)
+        assert.equal(revsA[0]?.record_id, 'p-a')
+        assert.equal(revsA[0]?.body_encoding, 'full')
+        assert.equal(revsA[0]?.doc_json, '{"type":"doc","content":[]}')
+        assert.equal(revsA[0]?.doc_encoding, 'full')
+
+        const bannersA = (
+          shardA.prepare('SELECT record_id, html FROM record_banners').all() as Array<{ record_id: string; html: string }>
+        ).map((r) => r.record_id)
+        assert.deepEqual(bannersA, ['p-a'])
+
+        const galleryA = (shardA.prepare('SELECT id FROM banner_gallery').all() as Array<{ id: string }>).map((r) => r.id)
+        assert.deepEqual(galleryA, ['bg-1'])
       } finally {
         shardA.close()
       }

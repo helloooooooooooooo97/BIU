@@ -335,13 +335,35 @@ export function ensureWorkspaceShardSeeded(
 
     shardDb.exec('BEGIN IMMEDIATE')
     try {
-      // 1. Pages & Editor & Attachments
+      // 1. Pages & Editor & Attachments & Revisions & Banners
       copyRowsByIds(legacyDb, shardDb, 'pages', 'id', pageIds)
       copyRowsByCollectionPairs(legacyDb, shardDb, 'editor_content', 'collection', 'record_id', byCollection)
       copyRowsByCollectionPairs(legacyDb, shardDb, 'editor_blocks', 'collection', 'record_id', byCollection)
       copyRowsByCollectionPairs(legacyDb, shardDb, 'content_refs', 'collection', 'record_id', byCollection)
       copyRowsByCollectionPairs(legacyDb, shardDb, 'block_refs', 'collection', 'record_id', byCollection)
       copyRowsByIds(legacyDb, shardDb, 'page_block_refs', 'page_id', pageIds)
+      if (tableExists(legacyDb, 'page_revisions') && tableExists(shardDb, 'page_revisions')) {
+        const legacyRevCols = new Set(tableColumns(legacyDb, 'page_revisions'))
+        const shardRevCols = new Set(tableColumns(shardDb, 'page_revisions'))
+        if (legacyRevCols.has('doc_json') && !shardRevCols.has('doc_json')) {
+          shardDb.exec(`ALTER TABLE page_revisions ADD COLUMN doc_json TEXT NOT NULL DEFAULT ''`)
+        }
+        if (legacyRevCols.has('body_encoding') && !shardRevCols.has('body_encoding')) {
+          shardDb.exec(`ALTER TABLE page_revisions ADD COLUMN body_encoding TEXT NOT NULL DEFAULT 'full'`)
+        }
+        if (legacyRevCols.has('doc_encoding') && !shardRevCols.has('doc_encoding')) {
+          shardDb.exec(`ALTER TABLE page_revisions ADD COLUMN doc_encoding TEXT NOT NULL DEFAULT 'full'`)
+        }
+        copyRowsByIds(legacyDb, shardDb, 'page_revisions', 'record_id', pageIds)
+      }
+      copyRowsByCollectionPairs(legacyDb, shardDb, 'record_banners', 'collection', 'record_id', byCollection)
+      if (tableExists(legacyDb, 'banner_gallery') && tableExists(shardDb, 'banner_gallery')) {
+        if (tableColumns(legacyDb, 'banner_gallery').includes('workspace_id')) {
+          copyTableRows(legacyDb, shardDb, 'banner_gallery', 'WHERE workspace_id = ?', [ws])
+        } else {
+          copyTableRows(legacyDb, shardDb, 'banner_gallery', '', [])
+        }
+      }
       if (tableColumns(legacyDb, 'editor_comments').includes('workspace_id')) {
         copyTableRows(legacyDb, shardDb, 'editor_comments', 'WHERE workspace_id = ?', [ws])
       }

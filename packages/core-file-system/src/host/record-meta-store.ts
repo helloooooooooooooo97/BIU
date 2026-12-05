@@ -20,6 +20,47 @@ import {
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
+let metaSavepointSeq = 0
+
+function runMetaSyncTx<T>(db: DatabaseSync, run: () => T): T {
+  let inTx = false
+  try {
+    inTx = Boolean((db as unknown as { isTransaction?: boolean }).isTransaction)
+  } catch {
+    inTx = false
+  }
+  if (inTx) {
+    const sp = `biu_meta_${++metaSavepointSeq}`
+    db.exec(`SAVEPOINT ${sp}`)
+    try {
+      const res = run()
+      db.exec(`RELEASE SAVEPOINT ${sp}`)
+      return res
+    } catch (error) {
+      try {
+        db.exec(`ROLLBACK TO SAVEPOINT ${sp}`)
+        db.exec(`RELEASE SAVEPOINT ${sp}`)
+      } catch {
+        /* ignore */
+      }
+      throw error
+    }
+  }
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const res = run()
+    db.exec('COMMIT')
+    return res
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* ignore */
+    }
+    throw error
+  }
+}
+
 export type RecordMetaSnapshot = {
   emoji: string | null
   sortOrder: string | null
@@ -291,20 +332,14 @@ export class RecordMetaStore {
 
   replaceContentRefs(collection: string, recordId: string, content: Iterable<string>, banner: Iterable<string> = []) {
     const db = this.ensureDb()
-    db.exec('BEGIN IMMEDIATE')
-    try {
+    runMetaSyncTx(db, () => {
       replaceContentRefsRows(db, collection, recordId, content, banner)
-      db.exec('COMMIT')
-    } catch (error) {
-      db.exec('ROLLBACK')
-      throw error
-    }
+    })
   }
 
   replaceAssetRefs(collection: string, recordId: string, names: Iterable<string>) {
     const db = this.ensureDb()
-    db.exec('BEGIN IMMEDIATE')
-    try {
+    runMetaSyncTx(db, () => {
       db.prepare('DELETE FROM content_refs WHERE collection = ? AND record_id = ? AND source = ?').run(
         collection,
         recordId,
@@ -317,11 +352,7 @@ export class RecordMetaStore {
         const file = String(name ?? '').trim()
         if (file) insert.run(collection, recordId, file, 'asset')
       }
-      db.exec('COMMIT')
-    } catch (error) {
-      db.exec('ROLLBACK')
-      throw error
-    }
+    })
   }
 
   upsertBlockRef(collection: string, recordId: string, blockId: string, name: string, source: string) {
@@ -341,8 +372,7 @@ export class RecordMetaStore {
     refs: Array<{ name: string; source: string }>,
   ) {
     const db = this.ensureDb()
-    db.exec('BEGIN IMMEDIATE')
-    try {
+    runMetaSyncTx(db, () => {
       db.prepare('DELETE FROM block_refs WHERE collection = ? AND record_id = ? AND block_id = ?').run(
         collection,
         recordId,
@@ -352,11 +382,7 @@ export class RecordMetaStore {
         'INSERT INTO block_refs (collection, record_id, block_id, name, source) VALUES (?, ?, ?, ?, ?)',
       )
       for (const ref of refs) insert.run(collection, recordId, blockId, ref.name, ref.source)
-      db.exec('COMMIT')
-    } catch (error) {
-      db.exec('ROLLBACK')
-      throw error
-    }
+    })
   }
 
   dropBlockRefs(collection: string, recordId: string, blockId?: string) {

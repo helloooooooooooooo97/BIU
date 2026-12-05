@@ -1,22 +1,196 @@
 import { unlink } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { createRequire } from 'node:module'
+import { basename, dirname, join, resolve } from 'node:path'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { assetNamesFromHtml, assetNamesFromMarkdown, collectAssetNames } from '@biu/type-file-system/asset-ref'
+import { assetNamesFromMarkdown, collectAssetNames } from '@biu/type-file-system/asset-ref'
 import { collectBlockDataAssetNames, extractDocAssets, isEditorDoc } from '@biu/type-file-system/editor-doc'
 import { listCasAssetFiles, listDocAssetFiles } from './adopt-cas-assets.ts'
 import { isHashedAssetName } from './asset-cas.ts'
 import { hasEditorContent } from './editor-content.ts'
 import { tableColumnNames, tableNames } from './biu-schema.ts'
 import type { BlobStorePort } from './ports.ts'
+import { openSqlite } from './sqlite-open.ts'
 import { unwrapSqliteHandle } from './sqlite-pool.ts'
+import { WORKSPACES_DIR_NAME } from './workspace-shards.ts'
 
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
 const ensuredCandidatesDbs = new WeakSet<DatabaseSync>()
 const BLOCK_ASSET_KEY_RE = /"(?:file|dataFile|src|href|bgm|poster|cover|url|audio|video|image|script|tracks)"/
+const HASHED_ASSET_PATTERN = /\b[0-9a-f]{64}\.[a-z0-9]{1,12}\b/gi
+let gcSavepointSeq = 0
 
 function mayContainAssetUrl(text: string): boolean {
   return text.includes('assets/') || text.includes('/api/')
+}
+
+function addHashedAssetPatterns(live: Set<string>, text: string) {
+  for (const match of text.matchAll(HASHED_ASSET_PATTERN)) {
+    if (match[0]) live.add(match[0])
+  }
+}
+
+function applyCompactDiff(base: string, encoded: string): string {
+  let ops: unknown
+  try {
+    ops = JSON.parse(encoded)
+  } catch {
+    return encoded
+  }
+  if (!Array.isArray(ops)) return encoded
+  let pos = 0
+  const out: string[] = []
+  for (const op of ops) {
+    if (typeof op === 'number') {
+      if (op > 0) {
+        out.push(base.slice(pos, pos + op))
+        pos += op
+      } else if (op < 0) {
+        pos += -op
+      }
+    } else if (typeof op === 'string') {
+      out.push(op)
+    }
+  }
+  return out.join('')
+}
+
+function scanDocJsonAssets(docJson: string, live: Set<string>) {
+  if (!docJson) return
+  if (mayContainAssetUrl(docJson) || docJson.includes('"editorBlock"')) {
+    try {
+      const parsed = JSON.parse(docJson) as unknown
+      if (isEditorDoc(parsed)) {
+        for (const name of extractDocAssets(parsed).contentAssets) live.add(name)
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function isRawDbInTransaction(db: DatabaseSync): boolean {
+  const raw = unwrapSqliteHandle(db)
+  try {
+    return Boolean((raw as unknown as { isTransaction?: boolean }).isTransaction)
+  } catch {
+    return false
+  }
+}
+
+async function runGcDbTx<T>(
+  db: DatabaseSync,
+  runInDbTx: (<R>(targetDb: DatabaseSync, fn: () => R | Promise<R>) => Promise<R>) | undefined,
+  fn: () => T,
+): Promise<T> {
+  if (runInDbTx) {
+    return runInDbTx(db, fn)
+  }
+  if (isRawDbInTransaction(db)) {
+    const sp = `biu_gc_${++gcSavepointSeq}`
+    db.exec(`SAVEPOINT ${sp}`)
+    try {
+      const res = fn()
+      db.exec(`RELEASE SAVEPOINT ${sp}`)
+      return res
+    } catch (error) {
+      try {
+        db.exec(`ROLLBACK TO SAVEPOINT ${sp}`)
+        db.exec(`RELEASE SAVEPOINT ${sp}`)
+      } catch {
+        /* ignore */
+      }
+      throw error
+    }
+  }
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const res = fn()
+    db.exec('COMMIT')
+    return res
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      /* ignore */
+    }
+    throw error
+  }
+}
+
+function resolveDbFilePath(db: DatabaseSync): string {
+  try {
+    const rows = db.prepare('PRAGMA database_list').all() as Array<{ name?: string; file?: string }>
+    const main = rows.find((r) => r.name === 'main') ?? rows[0]
+    if (main && typeof main.file === 'string' && main.file.trim()) {
+      return resolve(main.file.trim())
+    }
+  } catch {
+    /* ignore */
+  }
+  return ''
+}
+
+function resolveRootDataDir(db: DatabaseSync, dataDir?: string): string | undefined {
+  const dbFile = resolveDbFilePath(db)
+  const candidate = dataDir?.trim() || (dbFile ? dirname(dbFile) : '')
+  if (!candidate) return undefined
+  const resolved = resolve(candidate)
+  if (basename(dirname(resolved)) === WORKSPACES_DIR_NAME) {
+    return dirname(dirname(resolved))
+  }
+  return resolved
+}
+
+function discoverShardSqlitePaths(rootDataDir: string | undefined, excludePath: string): string[] {
+  if (!rootDataDir) return []
+  const excluded = excludePath ? resolve(excludePath) : ''
+  const found = new Set<string>()
+  const globalPath = resolve(join(rootDataDir, 'biu.sqlite'))
+  if (globalPath !== excluded && existsSync(globalPath)) {
+    found.add(globalPath)
+  }
+  const workspacesDir = join(rootDataDir, WORKSPACES_DIR_NAME)
+  if (existsSync(workspacesDir)) {
+    try {
+      if (statSync(workspacesDir).isDirectory()) {
+        for (const entry of readdirSync(workspacesDir, { withFileTypes: true })) {
+          if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+          const shardPath = resolve(join(workspacesDir, entry.name, 'biu.sqlite'))
+          if (shardPath !== excluded && existsSync(shardPath)) {
+            found.add(shardPath)
+          }
+        }
+      }
+    } catch (error) {
+      throw new Error(`[asset-gc] failed to list workspace shards in ${workspacesDir}: ${String(error)}`)
+    }
+  }
+  return [...found].sort()
+}
+
+function scanExternalSqlitePath(filePath: string, live: Set<string>): void {
+  let extDb: DatabaseSync | null = null
+  try {
+    try {
+      const { DatabaseSync: NodeDatabaseSync } = createRequire(import.meta.url)(
+        'node:sqlite',
+      ) as typeof import('node:sqlite')
+      extDb = new NodeDatabaseSync(filePath, { readOnly: true })
+      extDb.exec('PRAGMA busy_timeout = 5000')
+    } catch {
+      extDb = openSqlite(filePath, { foreignKeys: false, checkpointOnOpen: false })
+    }
+    scanBodies(extDb, live)
+  } catch (error) {
+    throw new Error(`[asset-gc] failed to scan sqlite db ${filePath}: ${String(error)}`)
+  } finally {
+    try {
+      extDb?.close()
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
 export const ASSET_GC_GRACE_MS = 24 * 60 * 60 * 1000
@@ -122,19 +296,61 @@ function scanBodies(db: DatabaseSync, live: Set<string>) {
   }
   if (tables.has('page_revisions')) {
     const revCols = tableColumnNames(db, 'page_revisions')
-    const sql = revCols.includes('doc_json')
-      ? `SELECT body, doc_json FROM page_revisions WHERE length(body) > 0 OR length(doc_json) > 0`
-      : `SELECT body FROM page_revisions WHERE length(body) > 0`
-    for (const row of db.prepare(sql).iterate() as Iterable<{ body?: string; doc_json?: string }>) {
-      if (row.body && mayContainAssetUrl(row.body)) addPrecise(live, row.body)
-      if (row.doc_json && (mayContainAssetUrl(row.doc_json) || row.doc_json.includes('"editorBlock"'))) {
-        try {
-          const parsed = JSON.parse(row.doc_json) as unknown
-          if (isEditorDoc(parsed)) {
-            for (const name of extractDocAssets(parsed).contentAssets) live.add(name)
-          }
-        } catch {
-          /* ignore */
+    const hasDocJson = revCols.includes('doc_json')
+    const hasBodyEnc = revCols.includes('body_encoding')
+    const hasDocEnc = revCols.includes('doc_encoding')
+    const hasRecordId = revCols.includes('record_id')
+    const hasVersion = revCols.includes('version')
+    const hasId = revCols.includes('id')
+    const selectParts = [
+      hasRecordId ? 'record_id' : `'' AS record_id`,
+      'body',
+      hasBodyEnc ? 'body_encoding' : `'full' AS body_encoding`,
+      hasDocJson ? 'doc_json' : `'' AS doc_json`,
+      hasDocEnc ? 'doc_encoding' : `'full' AS doc_encoding`,
+    ]
+    const orderBy = hasRecordId && hasVersion ? `ORDER BY record_id ASC, version ASC${hasId ? ', id ASC' : ''}` : ''
+    const sql = `SELECT ${selectParts.join(', ')} FROM page_revisions ${orderBy}`
+    let curRecordId = ''
+    let curBody = ''
+    let curDoc = ''
+    for (const row of db.prepare(sql).iterate() as Iterable<{
+      record_id?: string
+      body?: string
+      body_encoding?: string
+      doc_json?: string
+      doc_encoding?: string
+    }>) {
+      const recId = String(row.record_id ?? '')
+      if (recId !== curRecordId) {
+        curRecordId = recId
+        curBody = ''
+        curDoc = ''
+      }
+      const rawBody = row.body ?? ''
+      const bodyEnc = row.body_encoding || 'full'
+      if (bodyEnc === 'same') {
+        // unchanged from curBody (already scanned)
+      } else if (bodyEnc === 'diff') {
+        addHashedAssetPatterns(live, rawBody)
+        curBody = applyCompactDiff(curBody, rawBody)
+        if (curBody && mayContainAssetUrl(curBody)) addPrecise(live, curBody)
+      } else {
+        curBody = rawBody
+        if (curBody && mayContainAssetUrl(curBody)) addPrecise(live, curBody)
+      }
+      if (hasDocJson) {
+        const rawDoc = row.doc_json ?? ''
+        const docEnc = row.doc_encoding || 'full'
+        if (docEnc === 'same') {
+          // unchanged from curDoc (already scanned)
+        } else if (docEnc === 'diff') {
+          addHashedAssetPatterns(live, rawDoc)
+          curDoc = applyCompactDiff(curDoc, rawDoc)
+          scanDocJsonAssets(curDoc, live)
+        } else {
+          curDoc = rawDoc
+          scanDocJsonAssets(curDoc, live)
         }
       }
     }
@@ -144,7 +360,16 @@ function scanBodies(db: DatabaseSync, live: Set<string>) {
       .prepare(`SELECT html FROM record_banners WHERE length(html) > 0`)
       .iterate() as Iterable<{ html?: string }>) {
       if (row.html && mayContainAssetUrl(row.html)) {
-        for (const name of assetNamesFromHtml(row.html)) live.add(name)
+        for (const name of collectAssetNames(row.html)) live.add(name)
+      }
+    }
+  }
+  if (tables.has('banner_gallery')) {
+    for (const row of db
+      .prepare(`SELECT html FROM banner_gallery WHERE length(html) > 0`)
+      .iterate() as Iterable<{ html?: string }>) {
+      if (row.html && mayContainAssetUrl(row.html)) {
+        for (const name of collectAssetNames(row.html)) live.add(name)
       }
     }
   }
@@ -170,10 +395,24 @@ function scanBodies(db: DatabaseSync, live: Set<string>) {
   }
 }
 
-export function liveAssetNames(db: DatabaseSync, opts?: { dataDir?: string; workspace?: string }) {
+export function liveAssetNames(
+  db: DatabaseSync,
+  opts?: { dataDir?: string; workspace?: string; extraDbs?: DatabaseSync[] },
+) {
   const live = new Set<string>()
   scanBodies(db, live)
+  for (const extra of opts?.extraDbs ?? []) {
+    if (extra && extra !== db) scanBodies(extra, live)
+  }
+  const dbFile = resolveDbFilePath(db)
+  const rootDataDir = resolveRootDataDir(db, opts?.dataDir)
+  for (const shardPath of discoverShardSqlitePaths(rootDataDir, dbFile)) {
+    scanExternalSqlitePath(shardPath, live)
+  }
   scanSkillFiles(opts?.dataDir, live)
+  if (rootDataDir && (!opts?.dataDir || resolve(opts.dataDir) !== rootDataDir)) {
+    scanSkillFiles(rootDataDir, live)
+  }
   scanPluginReadmes(opts?.workspace, live)
   return live
 }
@@ -203,6 +442,10 @@ export function listGcCandidates(db: DatabaseSync) {
 
 export interface GcAssetsOptions {
   db: DatabaseSync
+  /** Additional SQLite handles (e.g. other workspace shards) to scan for live asset references. */
+  extraDbs?: DatabaseSync[]
+  /** Optional transaction coordinator to serialize gc_candidates updates with async writers. */
+  runInDbTx?: <T>(db: DatabaseSync, fn: () => T | Promise<T>) => Promise<T>
   assetsDir?: string
   /** Optional BlobStorePort (e.g. S3/object storage) used instead of local filesystem scanning/deletion. */
   blob?: BlobStorePort
@@ -340,7 +583,7 @@ function planGc(opts: GcAssetsOptions): GcPlan {
   const fuseRatio = opts.fuseRatio ?? ASSET_GC_FUSE_RATIO
   const fuseMin = opts.fuseMin ?? ASSET_GC_FUSE_MIN
   const now = opts.now ?? Date.now()
-  const live = liveAssetNames(opts.db, { dataDir: opts.dataDir, workspace: opts.workspace })
+  const live = liveAssetNames(opts.db, { dataDir: opts.dataDir, workspace: opts.workspace, extraDbs: opts.extraDbs })
   const existingCandidates = loadExistingCandidates(opts.db)
   const files = listLocalAssetFiles(opts.assetsDir, graceMs)
   return buildGcPlanFromFiles(files, live, existingCandidates, { now, candidateMs, fuseRatio, fuseMin })
@@ -352,17 +595,20 @@ async function planGcAsync(opts: GcAssetsOptions): Promise<GcPlan> {
   const fuseRatio = opts.fuseRatio ?? ASSET_GC_FUSE_RATIO
   const fuseMin = opts.fuseMin ?? ASSET_GC_FUSE_MIN
   const now = opts.now ?? Date.now()
-  const live = liveAssetNames(opts.db, { dataDir: opts.dataDir, workspace: opts.workspace })
+  const liveOpts = { dataDir: opts.dataDir, workspace: opts.workspace, extraDbs: opts.extraDbs }
+  const liveBefore = liveAssetNames(opts.db, liveOpts)
   const existingCandidates = loadExistingCandidates(opts.db)
   const files = opts.blob
     ? await listBlobAssetFiles(opts.blob, {
         rootDir: opts.blobRootDir ?? opts.assetsDir,
         graceMs,
         now,
-        live,
+        live: liveBefore,
         existingCandidates,
       })
     : listLocalAssetFiles(opts.assetsDir, graceMs)
+  // Re-scan live references after async blob listing so concurrent uploads during listing are never doomed.
+  const live = opts.blob ? liveAssetNames(opts.db, liveOpts) : liveBefore
   return buildGcPlanFromFiles(files, live, existingCandidates, { now, candidateMs, fuseRatio, fuseMin })
 }
 
@@ -390,26 +636,18 @@ export async function previewGcCasAssetsAsync(opts: GcAssetsOptions) {
 
 export async function gcCasAssetsAsync(opts: GcAssetsOptions) {
   const now = opts.now ?? Date.now()
+  const liveOpts = { dataDir: opts.dataDir, workspace: opts.workspace, extraDbs: opts.extraDbs }
   const plan = await planGcAsync(opts)
   if (plan.toDrop.length > 0 || plan.toUpsert.length > 0) {
-    const drop = opts.db.prepare('DELETE FROM gc_candidates WHERE name = ?')
-    const upsert = opts.db.prepare(
-      `INSERT INTO gc_candidates(name, first_seen, last_seen) VALUES(?, ?, ?)
-       ON CONFLICT(name) DO UPDATE SET last_seen = excluded.last_seen`,
-    )
-    opts.db.exec('BEGIN IMMEDIATE')
-    try {
+    await runGcDbTx(opts.db, opts.runInDbTx, () => {
+      const drop = opts.db.prepare('DELETE FROM gc_candidates WHERE name = ?')
+      const upsert = opts.db.prepare(
+        `INSERT INTO gc_candidates(name, first_seen, last_seen) VALUES(?, ?, ?)
+         ON CONFLICT(name) DO UPDATE SET last_seen = excluded.last_seen`,
+      )
       for (const name of plan.toDrop) drop.run(name)
       for (const item of plan.toUpsert) upsert.run(item.name, item.firstSeen, now)
-      opts.db.exec('COMMIT')
-    } catch (error) {
-      try {
-        opts.db.exec('ROLLBACK')
-      } catch {
-        /* ignore */
-      }
-      throw error
-    }
+    })
   }
   if (plan.fused) {
     console.warn(
@@ -418,8 +656,15 @@ export async function gcCasAssetsAsync(opts: GcAssetsOptions) {
     return { deleted: [] as string[], fused: true, pending: plan.pending.map((file) => file.name) }
   }
   const deleted: string[] = []
+  const resurrected: string[] = []
   const blobOpts = (opts.blobRootDir ?? opts.assetsDir) ? { rootDir: opts.blobRootDir ?? opts.assetsDir } : undefined
   for (const file of plan.doomed) {
+    // Re-check live references immediately before deleting each doomed file to prevent CAS re-upload TOCTOU.
+    const latestLive = liveAssetNames(opts.db, liveOpts)
+    if (latestLive.has(file.name)) {
+      resurrected.push(file.name)
+      continue
+    }
     try {
       if (opts.blob && file.blobKey !== undefined) {
         const removed = await opts.blob.delete(file.blobKey, blobOpts)
@@ -436,20 +681,12 @@ export async function gcCasAssetsAsync(opts: GcAssetsOptions) {
       /* gone */
     }
   }
-  if (deleted.length > 0) {
-    const drop = opts.db.prepare('DELETE FROM gc_candidates WHERE name = ?')
-    opts.db.exec('BEGIN IMMEDIATE')
-    try {
-      for (const name of deleted) drop.run(name)
-      opts.db.exec('COMMIT')
-    } catch (error) {
-      try {
-        opts.db.exec('ROLLBACK')
-      } catch {
-        /* ignore */
-      }
-      throw error
-    }
+  const toClear = [...deleted, ...resurrected]
+  if (toClear.length > 0) {
+    await runGcDbTx(opts.db, opts.runInDbTx, () => {
+      const drop = opts.db.prepare('DELETE FROM gc_candidates WHERE name = ?')
+      for (const name of toClear) drop.run(name)
+    })
   }
   return { deleted, fused: false, pending: plan.pending.map((file) => file.name) }
 }

@@ -54,7 +54,7 @@ import { matchActionWhen } from '../shared/fields.ts'
 export { matchActionWhen }
 import { dataCollection, isDataOverviewSource } from './data-collection.ts'
 import { type SharedViewDef } from '../share-view-match.ts'
-import { FileSystemAssets, collectAssetNames, assetNamesFromMarkdown, assetNamesFromHtml, isHashedAssetName } from './assets-store.ts'
+import { FileSystemAssets, collectAssetNames, assetNamesFromMarkdown, isHashedAssetName } from './assets-store.ts'
 import { tagsCollection, parseStampRecordId } from './tags-collection.ts'
 import { trashCollection } from './trash-collection.ts'
 import { runWorkspaceAssetGc } from './asset-gc-run.ts'
@@ -1074,7 +1074,7 @@ export class DatabaseService extends Service implements Database {
     if (refreshBody) {
       const body = knownBody !== undefined ? knownBody : readEditorContent(db, spec.path, record.id)
       const contentAssets = assetNamesFromMarkdown(body)
-      const bannerAssets = assetNamesFromHtml(banner && 'html' in banner ? String(banner.html ?? '') : '')
+      const bannerAssets = collectAssetNames(banner)
       if (inTx) {
         replaceContentRefsInDb(db, spec.path, record.id, contentAssets, bannerAssets)
       } else {

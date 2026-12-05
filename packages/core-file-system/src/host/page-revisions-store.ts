@@ -400,7 +400,6 @@ export class PageRevisionStore {
     if (!recordId) return null
     const now = input.now ?? Date.now()
     const body = normalizeText(input.body ?? '')
-    const docJson = String(input.docJson ?? '')
     const title = String(input.title ?? '').trim()
     const actorKind: PageRevisionActorKind = input.actor.kind === 'agent' ? 'agent' : 'user'
     const actorId = String(input.actor.id ?? '').trim()
@@ -419,6 +418,12 @@ export class PageRevisionStore {
             : this.materializeFieldAt(db, recordId, Number(latest.version), 'body').current,
         )
       : ''
+    const latestDoc = latest
+      ? isFullEncoding(latest.doc_encoding)
+        ? String(latest.doc_json ?? '')
+        : this.materializeFieldAt(db, recordId, Number(latest.version), 'doc_json').current
+      : ''
+    const docJson = input.docJson !== undefined ? String(input.docJson) : latestDoc
     const bodyChangedFromLatest = latest ? prevBody !== body : body.length > 0
     if (
       input.op !== 'create' &&
@@ -519,11 +524,7 @@ export class PageRevisionStore {
 
     const version = (latest ? Number(latest.version) : 0) + 1
     const forceFull = !latest || version % CHECKPOINT_INTERVAL === 0
-    const prevDoc = latest
-      ? isFullEncoding(latest.doc_encoding)
-        ? String(latest.doc_json ?? '')
-        : this.materializeFieldAt(db, recordId, Number(latest.version), 'doc_json').current
-      : null
+    const prevDoc = latest ? latestDoc : null
     const storedBody = encodeContentForStorage(latest ? prevBody : null, body, forceFull)
     const storedDoc = encodeContentForStorage(prevDoc, docJson, forceFull)
 
