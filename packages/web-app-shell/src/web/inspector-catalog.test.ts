@@ -231,6 +231,11 @@ test('workbench tabs support browser-style pinning, unified pane menu with Heroi
   // preventing double left padding on .fsdb-tag-collect (属性 / 引用) boards.
   assert.match(css, /\.inspector-split-leaf-stage \.fsdb-page\.is-full-width,[\s\S]*?\.fsdb-tag-collect \.fsdb-page\.is-sheet\s*\{[^}]*--fsdb-side-min:\s*68px/)
   assert.doesNotMatch(css, /\.inspector-split-leaf-stage \.fsdb-page\.is-full-width \.fsdb-detail-main > :not\(\.fsdb-page-banner\)\s*\{/)
+  // Layout prefs embedded in pane more-menu must beat .fsdb-tool-flyout specificity and match .inspector-tab-context-item (12.5px, 400).
+  assert.match(
+    css,
+    /\.inspector-pane-layout-prefs \.fsdb-layout-menu\.is-anchored \.fsdb-layout-row,\s*\.inspector-pane-layout-prefs \.fsdb-layout-menu\.is-anchored \.fsdb-layout-scale\s*\{[^}]*font-size:\s*12\.5px[^}]*font-weight:\s*var\(--biu-font-weight-regular,\s*400\)/,
+  )
 
   const ordered = orderOpenedTabsWithPinned(['a', 'b', 'c', 'd'], ['c', 'a'])
   assert.deepEqual(ordered.opened, ['a', 'c', 'b', 'd'])
