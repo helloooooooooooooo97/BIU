@@ -215,6 +215,7 @@ test('left floating rail is slim icon-only and search box avoids focus highlight
   expect(css).toMatch(/\.workbench-home-inner\s*\{[^}]*padding:\s*clamp\(32px,\s*6\.5vh,\s*68px\)\s+32px\s+56px;/s)
   expect(css).not.toMatch(/\.workbench-home-catalog-stage\s*\{[^}]*padding-left:/s)
   expect(css).not.toMatch(/\.workbench-home-rail\s*\{[^}]*position:\s*static;/s)
+  expect(css).toMatch(/\.workbench-home-search\s*\{[^}]*border-radius:\s*var\(--biu-radius-full\);/s)
   expect(css).toMatch(
     /\.workbench-home-search:focus-within,\s*\.workbench-home-search\.is-active\s*\{[^}]*border-color:\s*var\(--biu-color-border-strong\);[^}]*outline:\s*none;/s,
   )
