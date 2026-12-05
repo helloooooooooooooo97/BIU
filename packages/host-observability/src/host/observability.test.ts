@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from 'cordis'
+import { register as globalPromRegister } from 'prom-client'
 import { afterEach, describe, test } from 'vitest'
 import type { Method, RouteContext, RouteHandler, RouteOptions } from '@biu/types/http'
 import {
@@ -90,6 +91,51 @@ describe('MetricsRegistry', () => {
     assert.ok(text.includes('test_latency_ms_bucket{op="read",le="+Inf"} 5'))
     assert.ok(text.includes('test_latency_ms_count{op="read"} 5'))
     assert.ok(text.endsWith('\n'))
+  })
+
+  test('isolates each MetricsRegistry from the global prom-client registry and supports collectDefaultMetrics + async metrics()', async () => {
+    const regA = new MetricsRegistry({ collectDefaultMetrics: true })
+    const regB = new MetricsRegistry()
+
+    const cA = regA.counter('isolated_counter_total', 'Counter in registry A')
+    const cB = regB.counter('isolated_counter_total', 'Counter in registry B')
+    cA.inc({ env: 'a' }, 3)
+    cB.inc({ env: 'b' }, 9)
+
+    // Dynamic label expansion on Histogram preserves prior bucket observations without duplicating series
+    const h = regB.histogram('dynamic_hist_ms', 'Dynamic histogram', [10, 50])
+    h.observe(5, { op: 'read' })
+    h.observe(25, { op: 'read', route: '/items' })
+    h.observe(40, { op: 'read' })
+
+    // Neither registry pollutes prom-client's global default registry
+    assert.equal(globalPromRegister.getMetricsAsArray().length, 0)
+    assert.notEqual(regA.getPromRegistry(), regB.getPromRegistry())
+
+    const syncA = regA.renderPrometheus()
+    const asyncA = await regA.renderPrometheusAsync()
+    assert.ok(syncA.includes('isolated_counter_total{env="a"} 3'))
+    assert.ok(!syncA.includes('env="b"'))
+    assert.ok(syncA.includes('nodejs_heap_size_total_bytes'))
+    assert.ok(syncA.includes('nodejs_eventloop_lag_seconds'))
+    assert.ok(asyncA.includes('isolated_counter_total{env="a"} 3'))
+    assert.ok(asyncA.includes('nodejs_version_info'))
+
+    const syncB = regB.renderPrometheus()
+    assert.ok(syncB.includes('isolated_counter_total{env="b"} 9'))
+    assert.ok(!syncB.includes('env="a"'))
+    assert.ok(syncB.includes('dynamic_hist_ms_count{op="read"} 2'))
+    assert.ok(syncB.includes('dynamic_hist_ms_count{op="read",route="/items"} 1'))
+
+    // Unregistering dynamic collectors cleans up stale prom-client gauges
+    let active = true
+    const unsub = regB.registerCollector('ephemeral', () =>
+      active ? [{ name: 'ephemeral_gauge', help: 'Ephemeral gauge', value: 7 }] : [],
+    )
+    assert.ok(regB.renderPrometheus().includes('ephemeral_gauge 7'))
+    active = false
+    assert.ok(!regB.renderPrometheus().includes('ephemeral_gauge'))
+    unsub()
   })
 })
 

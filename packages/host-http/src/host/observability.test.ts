@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, test } from 'vitest'
 import { Context, Service } from 'cordis'
+import { register as globalPromRegister } from 'prom-client'
 import { WebSocket } from 'ws'
 import * as http from './index.ts'
 import {
@@ -187,7 +188,7 @@ describe('HostMetricsRegistry', () => {
     }
   })
 
-  test('computes exact rolling P50/P95/P99 latency percentiles and Prometheus exposition text', () => {
+  test('computes exact rolling P50/P95/P99 latency percentiles and Prometheus exposition text', async () => {
     const registry = new HostMetricsRegistry({
       reservoirSize: 100,
       getWsStats: () => ({ activeConnections: 7, customConnections: 2, workspaces: 3, accounts: 5 }),
@@ -236,6 +237,12 @@ describe('HostMetricsRegistry', () => {
       assert.match(prom, /biu_http_request_duration_ms\{method="GET",route="\/api\/items\/:id",quantile="0\.95"\} 10/)
       assert.match(prom, /biu_ws_connections_active 7/)
       assert.match(prom, /biu_event_loop_delay_milliseconds\{quantile="0\.99"\}/)
+
+      // Isolated prom-client Registry: async metrics() works and global default registry stays clean
+      assert.equal(globalPromRegister.getMetricsAsArray().length, 0)
+      const promAsync = await registry.formatPrometheusAsync()
+      assert.match(promAsync, /biu_http_requests_total\{method="GET",route="\/api\/items\/:id"\} 200/)
+      assert.match(promAsync, /biu_ws_connections_active 7/)
     } finally {
       registry.dispose()
       registry.dispose() // idempotent

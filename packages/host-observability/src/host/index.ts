@@ -189,21 +189,31 @@ export class ObservabilityService extends Service implements ObservabilityPort {
   constructor(ctx: Context) {
     super(ctx, 'observability')
 
-    this.httpRequestsCounter = this.registry.counter('biu_http_requests_total', 'Total HTTP requests handled')
+    this.httpRequestsCounter = this.registry.counter('biu_http_requests_total', 'Total HTTP requests handled', {
+      labelNames: ['method', 'route', 'status', 'overflow'],
+    })
     this.httpDurationHistogram = this.registry.histogram(
       'biu_http_request_duration_ms',
       'HTTP request duration in milliseconds',
       HTTP_BUCKETS_MS,
+      { labelNames: ['method', 'route', 'overflow'] },
     )
-    this.sqlQueriesCounter = this.registry.counter('biu_sqlite_queries_total', 'Total SQLite queries executed')
+    this.sqlQueriesCounter = this.registry.counter('biu_sqlite_queries_total', 'Total SQLite queries executed', {
+      labelNames: ['op', 'status', 'overflow'],
+    })
     this.sqlDurationHistogram = this.registry.histogram(
       'biu_sqlite_query_duration_ms',
       'SQLite query duration in milliseconds',
       SQL_BUCKETS_MS,
+      { labelNames: ['op', 'overflow'] },
     )
     this.sqlBusyCounter = this.registry.counter('biu_sqlite_busy_total', 'Total SQLITE_BUSY errors')
-    this.wsEventsCounter = this.registry.counter('biu_ws_events_total', 'Total WebSocket events')
-    this.llmRequestsCounter = this.registry.counter('biu_llm_requests_total', 'Total LLM requests')
+    this.wsEventsCounter = this.registry.counter('biu_ws_events_total', 'Total WebSocket events', {
+      labelNames: ['event', 'overflow'],
+    })
+    this.llmRequestsCounter = this.registry.counter('biu_llm_requests_total', 'Total LLM requests', {
+      labelNames: ['status', 'overflow'],
+    })
     this.llmTtftHistogram = this.registry.histogram(
       'biu_llm_ttft_ms',
       'LLM time-to-first-token in milliseconds',
@@ -215,29 +225,36 @@ export class ObservabilityService extends Service implements ObservabilityPort {
       SUBPROCESS_WAIT_BUCKETS_MS,
     )
     this.webTimeoutsCounter = this.registry.counter('biu_web_timeouts_total', 'Total web fetch/curl timeouts')
-    this.mcpCallsCounter = this.registry.counter('biu_mcp_calls_total', 'Total MCP tool calls')
+    this.mcpCallsCounter = this.registry.counter('biu_mcp_calls_total', 'Total MCP tool calls', {
+      labelNames: ['status', 'overflow'],
+    })
     this.rumVitalsHistogram = this.registry.histogram(
       'biu_rum_web_vital',
       'Frontend Real User Monitoring Web Vitals',
       RUM_LATENCY_BUCKETS_MS,
+      { labelNames: ['metric', 'overflow'] },
     )
 
-    this.runtimeCollector = new RuntimeCollector({
-      getActiveSql: () => this.sqlProfiler.getStallSql(),
-      getInFlight: () => ({
-        count: this.traceStore.getInFlightCount(),
-        routes: this.traceStore.getInFlightRoutes(10),
-      }),
-      getHttpStats: () => ({
-        totalRequests: this.httpTotalRequests,
-        p95Ms: computePercentile(this.httpDurations.toArray(), 0.95),
-      }),
-      getSqlTotalQueries: () => this.sqlProfiler.getTotalQueries(),
-      getWsConnections: () => this.readGaugeValue(['ws.connections', 'ws_connections'], 0),
-      getActiveAgents: () =>
-        this.readGaugeValue(['agents.activeAgents', 'agents.active', 'agent.activeAgents', 'activeAgents'], 0),
-      getSubprocessActive: () => this.readGaugeValue(['subprocess.active', 'subprocessActive'], 0),
-    })
+    this.runtimeCollector = new RuntimeCollector(
+      {
+        getActiveSql: () => this.sqlProfiler.getStallSql(),
+        getInFlight: () => ({
+          count: this.traceStore.getInFlightCount(),
+          routes: this.traceStore.getInFlightRoutes(10),
+        }),
+        getHttpStats: () => ({
+          totalRequests: this.httpTotalRequests,
+          p95Ms: computePercentile(this.httpDurations.toArray(), 0.95),
+        }),
+        getSqlTotalQueries: () => this.sqlProfiler.getTotalQueries(),
+        getWsConnections: () => this.readGaugeValue(['ws.connections', 'ws_connections'], 0),
+        getActiveAgents: () =>
+          this.readGaugeValue(['agents.activeAgents', 'agents.active', 'agent.activeAgents', 'activeAgents'], 0),
+        getSubprocessActive: () => this.readGaugeValue(['subprocess.active', 'subprocessActive'], 0),
+      },
+      { registry: this.registry },
+    )
+    this.runtimeCollector.enablePromDefaultMetrics()
 
     // Register core internal observability caches so utilization is always visible
     this.registerCacheStat('obs:sql-fingerprints', () => getFingerprintCacheStats())
@@ -791,6 +808,10 @@ export class ObservabilityService extends Service implements ObservabilityPort {
 
   renderPrometheusMetrics(): string {
     return this.registry.renderPrometheus()
+  }
+
+  renderPrometheusMetricsAsync(): Promise<string> {
+    return this.registry.renderPrometheusAsync()
   }
 
   getTrace(traceId: string): SlowTraceRecord | undefined {
