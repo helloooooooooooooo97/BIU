@@ -2,7 +2,7 @@ import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { emptyActivationBundle, resolveViewerActivation } from '@biu/host-plugin-loader/activation'
 import { currentAccountId, currentRequestWorkspaceId } from '@biu/host-plugin-loader/data-dir'
-import { listingCreatedAt } from './plugin-create.ts'
+import { findEntryAsync, HOST_ENTRIES, listingCreatedAt, WEB_ENTRIES } from './plugin-create.ts'
 import {
   fetchGitHubPluginRegistry,
   isAppVersionCompatible,
@@ -26,6 +26,7 @@ import {
   type MarketplacePluginItem,
   type PluginStoreInternals,
   type PluginVersionsResult,
+  type SandboxSummary,
   type StoreListing,
   type StoreManifest,
 } from './plugin-store-types.ts'
@@ -235,6 +236,68 @@ export function withViewerLoads(store: PluginStoreInternals, items: StoreListing
   return result
 }
 
+const listCacheIndex = new WeakMap<StoreListing[], Map<string, StoreListing>>()
+
+function getListCacheById(cached: StoreListing[]): Map<string, StoreListing> {
+  let idx = listCacheIndex.get(cached)
+  if (!idx) {
+    idx = new Map(cached.map((item) => [item.id, item]))
+    listCacheIndex.set(cached, idx)
+  }
+  return idx
+}
+
+async function readSingleInstalledListing(
+  store: PluginStoreInternals,
+  dir: string,
+  running: Set<string>,
+  state: ReturnType<PluginStoreInternals['getState']>,
+): Promise<StoreListing | null> {
+  try {
+    if (!(await isDirectory(dir))) return null
+    if (!(await pathExists(join(dir, 'manifest.json')))) return null
+    const manifest = await readManifest(dir)
+    const enabled = store.isEnabled(manifest.id)
+    const [stats, codeVersion, vIndex] = await Promise.all([
+      pluginDirStats(dir),
+      hashInstalledPluginCode(dir),
+      store.versionStore.readIndexAsync(manifest.id),
+    ])
+    const latestRel = vIndex.releases[vIndex.releases.length - 1]
+    const matchedRel = codeVersion ? vIndex.releases.find((r) => r.codeHash === codeVersion) : undefined
+    const td = store.takedownInfo(manifest.id)
+    const isBuiltin = Boolean(manifest.builtin || store.isBuiltin(manifest.id))
+    const publicHashes = store.approvedPublicHashesFor(manifest.id)
+    return {
+      ...manifest,
+      ...(isBuiltin ? { builtin: true } : {}),
+      ...(!isBuiltin && publicHashes.size > 0 ? { publicPlugin: true, publicVersionCount: publicHashes.size } : {}),
+      enabled: td?.active ? false : enabled,
+      running: td?.active ? false : running.has(manifest.id),
+      bytes: stats.bytes,
+      createdAt: listingCreatedAt(manifest.createdAt),
+      updatedAt: stats.updatedAt,
+      lastRunAt: state.lastRunAt[manifest.id] ?? null,
+      hasHost: stats.hasHost,
+      hasWeb: stats.hasWeb,
+      ...(codeVersion ? { codeVersion } : {}),
+      ...(matchedRel ? { versionLabel: matchedRel.label } : latestRel ? { versionLabel: latestRel.label } : {}),
+      ...(latestRel
+        ? { latestVersion: latestRel.codeHash, latestVersionLabel: latestRel.label }
+        : codeVersion
+          ? { latestVersion: codeVersion }
+          : {}),
+      ...(vIndex.releases.length > 0 ? { versionCount: vIndex.releases.length } : {}),
+      ...(vIndex.sources.length > 0 ? { sourceSnapshotCount: vIndex.sources.length } : {}),
+      ...(td?.active ? { takedown: true, takedownReason: td.reason } : {}),
+      ...(manifest.headless ? { headless: true } : {}),
+    }
+  } catch (error) {
+    if (isNotFound(error)) return null
+    throw error
+  }
+}
+
 export async function listInstalledPluginsOp(store: PluginStoreInternals): Promise<StoreListing[]> {
   const cached = store.getListCache()
   if (cached) return withViewerLoads(store, cached)
@@ -247,55 +310,208 @@ export async function listInstalledPluginsOp(store: PluginStoreInternals): Promi
       .map((row) => row.id),
   )
   const state = store.getState()
-  const items: StoreListing[] = []
-  for (const name of names.sort()) {
-    const dir = join(store.pluginDir, name)
-    try {
-      if (!(await isDirectory(dir))) continue
-      if (!(await pathExists(join(dir, 'manifest.json')))) continue
-      const manifest = await readManifest(dir)
-      const enabled = store.isEnabled(manifest.id)
-      const [stats, codeVersion, vIndex] = await Promise.all([
-        pluginDirStats(dir),
-        hashInstalledPluginCode(dir),
-        store.versionStore.readIndexAsync(manifest.id),
-      ])
-      const latestRel = vIndex.releases[vIndex.releases.length - 1]
-      const matchedRel = codeVersion ? vIndex.releases.find((r) => r.codeHash === codeVersion) : undefined
-      const td = store.takedownInfo(manifest.id)
-      const isBuiltin = Boolean(manifest.builtin || store.isBuiltin(manifest.id))
-      const publicHashes = store.approvedPublicHashesFor(manifest.id)
-      items.push({
-        ...manifest,
-        ...(isBuiltin ? { builtin: true } : {}),
-        ...(!isBuiltin && publicHashes.size > 0 ? { publicPlugin: true, publicVersionCount: publicHashes.size } : {}),
-        enabled: td?.active ? false : enabled,
-        running: td?.active ? false : running.has(manifest.id),
-        bytes: stats.bytes,
-        createdAt: listingCreatedAt(manifest.createdAt),
-        updatedAt: stats.updatedAt,
-        lastRunAt: state.lastRunAt[manifest.id] ?? null,
-        hasHost: stats.hasHost,
-        hasWeb: stats.hasWeb,
-        ...(codeVersion ? { codeVersion } : {}),
-        ...(matchedRel ? { versionLabel: matchedRel.label } : latestRel ? { versionLabel: latestRel.label } : {}),
-        ...(latestRel
-          ? { latestVersion: latestRel.codeHash, latestVersionLabel: latestRel.label }
-          : codeVersion
-            ? { latestVersion: codeVersion }
-            : {}),
-        ...(vIndex.releases.length > 0 ? { versionCount: vIndex.releases.length } : {}),
-        ...(vIndex.sources.length > 0 ? { sourceSnapshotCount: vIndex.sources.length } : {}),
-        ...(td?.active ? { takedown: true, takedownReason: td.reason } : {}),
-        ...(manifest.headless ? { headless: true } : {}),
-      })
-    } catch (error) {
-      if (isNotFound(error)) continue
-      throw error
-    }
-  }
+  const sortedNames = [...names].sort()
+  const scanned = await Promise.all(
+    sortedNames.map((name) => readSingleInstalledListing(store, join(store.pluginDir, name), running, state)),
+  )
+  const items = scanned.filter((item): item is StoreListing => item !== null)
   store.setListCache(items)
   return withViewerLoads(store, items)
+}
+
+/** O(1) single-plugin lookup for installed/detached/public listing without scanning all plugins. */
+export async function getInstalledPluginOp(store: PluginStoreInternals, id: string): Promise<StoreListing | null> {
+  if (!isSafeId(id)) return null
+  const cached = store.getListCache()
+  let base: StoreListing | null = null
+  if (cached) {
+    base = getListCacheById(cached).get(id) ?? null
+  } else {
+    const running = new Set(
+      store
+        .hub()
+        .snapshot()
+        .plugins.filter((row) => row.enabled || row.state === 'active')
+        .map((row) => row.id),
+    )
+    base = await readSingleInstalledListing(store, store.pluginPath(id), running, store.getState())
+  }
+  const account = store.accountStore()
+  const accountId = currentAccountId()
+  const workspaceId = currentRequestWorkspaceId() || String(account?.activeWorkspaceId?.() ?? '').trim()
+  const isSuperAdmin = store.viewerIsSuperAdmin()
+  const state = store.getState()
+
+  if (!accountId || !workspaceId) {
+    const activations = account?.activations
+    const bundles = activations?.bundlesForKind({
+      workspaceId: workspaceId || 'default',
+      resourceKind: 'plugin',
+      accountId: accountId || 'local',
+    })
+    if (base) {
+      if (base.takedown && !isSuperAdmin) return null
+      const pinned = state.pinnedVersions[id]
+      const vIndex = await store.versionStore.readIndexAsync(id)
+      const pinnedRel = pinned ? vIndex.releases.find((r) => r.codeHash === pinned) : undefined
+      const row = pinned
+        ? {
+            ...base,
+            codeVersion: pinned,
+            pinnedVersion: pinned,
+            ...(pinnedRel ? { versionLabel: pinnedRel.label } : {}),
+          }
+        : base
+      if (!bundles) return row
+      const bundle = bundles.get(id) ?? emptyActivationBundle()
+      const view = resolveViewerActivation('plugin', bundle, row.enabled)
+      return { ...row, enabled: view.enabled, running: view.enabled, activationScope: view.summary }
+    }
+    const pinnedHash = state.pinnedVersions[id]
+    if (!pinnedHash) return null
+    return buildDetachedListing(store, id, pinnedHash, '', {}, store.isEnabled(id), Date.now())
+  }
+
+  const loaded = new Set(account?.pluginLoadsFor?.(accountId, workspaceId) ?? [])
+  const bundles = account?.activations?.bundlesForKind({
+    workspaceId,
+    resourceKind: 'plugin',
+    accountId,
+  })
+  const install = account?.getUserPluginInstall?.(accountId, workspaceId, id) ?? null
+
+  if (base) {
+    if (base.takedown && !isSuperAdmin) return null
+    const isLoaded = !base.takedown && loaded.has(id)
+    const bundle = bundles?.get(id) ?? emptyActivationBundle()
+    const view = resolveViewerActivation('plugin', bundle, isLoaded)
+    const vIndex = await store.versionStore.readIndexAsync(id)
+    const pinnedRel = install ? vIndex.releases.find((r) => r.codeHash === install.versionHash) : undefined
+    const canReadSource = store.viewerCanReadSourceRecord(id)
+    const publicHashes = store.approvedPublicHashesFor(id)
+    const isPublicOnly = !base.builtin && publicHashes.size > 0 && rbacEnforced() && !canReadSource
+    const approvedRels = isPublicOnly ? vIndex.releases.filter((r) => publicHashes.has(r.codeHash)) : []
+    const latestPublicRel = approvedRels[approvedRels.length - 1]
+    const detached = Boolean(install && rbacEnforced() && !canReadSource && !isPublicOnly)
+    return {
+      ...base,
+      enabled: isLoaded,
+      running: isLoaded,
+      activationScope: view.summary,
+      ...(!base.builtin && publicHashes.size > 0
+        ? { publicPlugin: true, publicVersionCount: publicHashes.size }
+        : {}),
+      ...(install
+        ? {
+            codeVersion: install.versionHash,
+            pinnedVersion: install.versionHash,
+            versionLabel: pinnedRel?.label || install.versionLabel || base.versionLabel,
+          }
+        : isPublicOnly && latestPublicRel
+          ? {
+              codeVersion: latestPublicRel.codeHash,
+              versionLabel: latestPublicRel.label,
+            }
+          : {}),
+      ...(isPublicOnly && latestPublicRel
+        ? {
+            latestVersion: latestPublicRel.codeHash,
+            latestVersionLabel: latestPublicRel.label,
+            versionCount: approvedRels.length,
+          }
+        : {}),
+      ...(detached
+        ? {
+            detached: true,
+            latestVersion: install!.versionHash,
+            latestVersionLabel: pinnedRel?.label || install!.versionLabel || base.versionLabel,
+            versionCount: 1,
+          }
+        : {}),
+    }
+  }
+
+  if (install) {
+    const isLoaded = loaded.has(id)
+    const detached = buildDetachedListing(
+      store,
+      id,
+      install.versionHash,
+      install.versionLabel,
+      install.manifest,
+      isLoaded,
+      install.updatedAt || install.installedAt,
+    )
+    if (!detached) return null
+    const bundle = bundles?.get(id) ?? emptyActivationBundle()
+    const view = resolveViewerActivation('plugin', bundle, isLoaded)
+    return { ...detached, activationScope: view.summary }
+  }
+
+  const pub = (account?.listPublicPluginReleases?.() ?? []).find((entry) => entry.pluginId === id)
+  if (!pub) return null
+  const resolved = await store.versionStore.resolveReleaseAsync(id, pub.versionHash)
+  if (!resolved) return null
+  const isLoaded = loaded.has(id)
+  const bundle = bundles?.get(id) ?? emptyActivationBundle()
+  const view = resolveViewerActivation('plugin', bundle, isLoaded)
+  const publicHashes = store.approvedPublicHashesFor(id)
+  const manifest = resolved.entry.manifest
+  return {
+    ...manifest,
+    author: manifest.author || pub.authorName,
+    publicPlugin: true,
+    publicVersionCount: publicHashes.size,
+    enabled: isLoaded,
+    running: isLoaded,
+    activationScope: view.summary,
+    bytes: resolved.entry.bytes,
+    createdAt: listingCreatedAt(manifest.createdAt) || pub.approvedAt,
+    updatedAt: pub.approvedAt,
+    lastRunAt: state.lastRunAt[id] ?? null,
+    hasHost: resolved.entry.hasHost,
+    hasWeb: resolved.entry.hasWeb,
+    codeVersion: resolved.entry.codeHash,
+    versionLabel: resolved.entry.label,
+    latestVersion: resolved.entry.codeHash,
+    latestVersionLabel: resolved.entry.label,
+    versionCount: publicHashes.size,
+    ...(manifest.headless ? { headless: true } : {}),
+  }
+}
+
+/** O(1) single-sandbox lookup without scanning the entire `.plugin-dev/` directory. */
+export async function getSandboxSummaryOp(store: PluginStoreInternals, id: string): Promise<SandboxSummary | null> {
+  if (!isSafeId(id)) return null
+  const dir = store.sandboxPath(id)
+  try {
+    if (!(await isDirectory(dir))) return null
+    if (!(await pathExists(join(dir, 'manifest.json')))) return null
+    const manifest = await readManifest(dir)
+    if (!manifest.builtin && !store.canSeeSandboxes()) return null
+    const [stats, hostEntry, webEntry] = await Promise.all([
+      pluginDirStats(dir),
+      findEntryAsync(dir, HOST_ENTRIES),
+      findEntryAsync(dir, WEB_ENTRIES),
+    ])
+    return {
+      id: manifest.id,
+      name: manifest.name,
+      blurb: manifest.blurb,
+      tags: manifest.tags,
+      author: manifest.author,
+      authorUrl: manifest.authorUrl,
+      ...(manifest.builtin ? { builtin: true } : {}),
+      hasHost: Boolean(hostEntry),
+      hasWeb: Boolean(webEntry),
+      ...(manifest.headless ? { headless: true } : {}),
+      createdAt: listingCreatedAt(manifest.createdAt),
+      updatedAt: stats.updatedAt,
+    }
+  } catch (error) {
+    if (isNotFound(error)) return null
+    throw error
+  }
 }
 
 /** 列出插件的可安装版本（releases）与源码快照（sources，仅作者/超管可见）。 */

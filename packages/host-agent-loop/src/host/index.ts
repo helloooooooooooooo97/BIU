@@ -183,6 +183,20 @@ export class AgentLoop implements AgentRunner {
     return this.ctx.waterfall('agent/post-step', req, () => req).text
   }
 
+  private async appendMany(
+    session: AgentLoop['ctx']['sessions'],
+    bodies: Parameters<AgentLoop['ctx']['sessions']['append']>[1][],
+  ) {
+    if (bodies.length === 0) return
+    if (bodies.length > 1 && typeof session.appendBatch === 'function') {
+      await session.appendBatch(this.sessionId, bodies)
+      return
+    }
+    for (const body of bodies) {
+      await session.append(this.sessionId, body)
+    }
+  }
+
   /** 超过上限时在本步工具结果之后写压缩点，不插进 tool/call 和 tool/result 中间。 */
   private async writeAutoCompact(inputTokens: number | undefined, toolCalls: PostStepReq['toolCalls']) {
     const session = this.ctx.sessions
@@ -197,19 +211,21 @@ export class AgentLoop implements AgentRunner {
     const events = (await session.get(this.sessionId))?.events ?? []
     const text = mechanicalCompactText(events)
     const id = `auto-compact-${Date.now().toString(36)}`
-    await session.append(this.sessionId, {
-      type: 'tool/call',
-      id,
-      name: 'context_compact_submit',
-      arguments: JSON.stringify({ text }),
-    })
-    await session.append(this.sessionId, {
-      type: 'tool/result',
-      id,
-      name: 'context_compact_submit',
-      ok: true,
-      detail: '已自动压缩。旧内容可用检索找回。',
-    })
+    await this.appendMany(session, [
+      {
+        type: 'tool/call',
+        id,
+        name: 'context_compact_submit',
+        arguments: JSON.stringify({ text }),
+      },
+      {
+        type: 'tool/result',
+        id,
+        name: 'context_compact_submit',
+        ok: true,
+        detail: '已自动压缩。旧内容可用检索找回。',
+      },
+    ])
   }
 
   private async runInSession(claimed: ClaimedInput[]): Promise<AgentTurn> {
@@ -239,27 +255,22 @@ export class AgentLoop implements AgentRunner {
     const hasNewImages = req.messages.some((item) => Boolean(item.images?.length))
     if (hasNewImages) await session.allowLlmImages(this.sessionId)
 
-    for (const item of req.messages) {
-      if (this.signal.aborted) {
-        await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
-        throw new Error('cancelled')
-      }
-      await session.append(this.sessionId, {
-        type: 'user/message',
-        text: item.text,
-        kind: item.kind,
-        ...(item.sender ? { sender: item.sender } : {}),
-        ...(item.images?.length ? { images: item.images } : {}),
-      })
-    }
-
     if (this.signal.aborted) {
       await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'cancelled' })
       throw new Error('cancelled')
     }
     // 分段 prompt 只在 turn 开头写入一次，避免每 step 污染权威日志；derive 取最后一条 system/prompt。
     const live = [...claimed].reverse().find((item) => item.liveContext)?.liveContext
-    await session.append(this.sessionId, { type: 'system/prompt', text: this.ctx.systemPrompt.assemble(live) })
+    await this.appendMany(session, [
+      ...req.messages.map((item) => ({
+        type: 'user/message' as const,
+        text: item.text,
+        kind: item.kind,
+        ...(item.sender ? { sender: item.sender } : {}),
+        ...(item.images?.length ? { images: item.images } : {}),
+      })),
+      { type: 'system/prompt' as const, text: this.ctx.systemPrompt.assemble(live) },
+    ])
 
     const steps: AgentTurn['steps'] = []
     let final = '（空回复）'
@@ -403,8 +414,10 @@ export class AgentLoop implements AgentRunner {
         }
         if (step >= maxSteps) {
           const text = `已达到单回合最大步数上限（${maxSteps} 步），已自动停止。`
-          await session.append(this.sessionId, { type: 'assistant/message', text })
-          await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'max-steps' })
+          await this.appendMany(session, [
+            { type: 'assistant/message', text },
+            { type: 'turn/end', turn, reason: 'max-steps' },
+          ])
           this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle', step })
           return { text, steps, halt: true }
         }
@@ -468,9 +481,11 @@ export class AgentLoop implements AgentRunner {
           }
           if (recovered.kind === 'fail') {
             const text = `模型调用失败：${recovered.detail}`
-            await session.append(this.sessionId, { type: 'assistant/message', text })
-            await session.append(this.sessionId, { type: 'step/end', turn, step })
-            await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'llm-error' })
+            await this.appendMany(session, [
+              { type: 'assistant/message', text },
+              { type: 'step/end', turn, step },
+              { type: 'turn/end', turn, reason: 'llm-error' },
+            ])
             this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle' })
             return { text, steps, halt: true }
           }
@@ -487,8 +502,10 @@ export class AgentLoop implements AgentRunner {
             ...(usage ? { usage } : {}),
           })
           await this.writeAutoCompact(usage?.inputTokens, [])
-          await session.append(this.sessionId, { type: 'step/end', turn, step })
-          await session.append(this.sessionId, { type: 'turn/end', turn, reason: 'complete' })
+          await this.appendMany(session, [
+            { type: 'step/end', turn, step },
+            { type: 'turn/end', turn, reason: 'complete' },
+          ])
           this.ctx.emit('session/finished', { sessionId: this.sessionId, text: final })
           this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle', step })
           void session.autoRenameOnFirstReply?.(this.sessionId)
@@ -514,10 +531,16 @@ export class AgentLoop implements AgentRunner {
           return { call, args, mode: this.ctx.tools.executionMode(call.name, args) }
         })
 
-        // 先把整批调用都推给前端，这样并行工具会同时显示为“运行中”。
-        for (const { call } of prepared) {
-          await session.append(this.sessionId, { type: 'tool/call', id: call.id, name: call.name, arguments: call.arguments })
-        }
+        // 先把整批调用在单次批写里落盘并推给前端，这样并行工具会同时显示为“运行中”。
+        await this.appendMany(
+          session,
+          prepared.map(({ call }) => ({
+            type: 'tool/call' as const,
+            id: call.id,
+            name: call.name,
+            arguments: call.arguments,
+          })),
+        )
 
         let appendQueue = Promise.resolve()
         const enqueueAppend = (body: Parameters<typeof session.append>[1]) => {
@@ -528,8 +551,20 @@ export class AgentLoop implements AgentRunner {
           )
           return next
         }
+        const enqueueBatch = (bodies: Parameters<typeof session.append>[1][]) => {
+          const next = appendQueue.then(() => this.appendMany(session, bodies))
+          appendQueue = next.then(
+            () => undefined,
+            () => undefined,
+          )
+          return next
+        }
 
-        const executeCall = async (call: ReplyToolCall, args: Record<string, unknown>): Promise<ToolOutcome> => {
+        const executeCall = async (
+          call: ReplyToolCall,
+          args: Record<string, unknown>,
+          deferPersist = false,
+        ): Promise<ToolOutcome & { callId: string }> => {
           let detail = ''
           let ok = true
           try {
@@ -570,11 +605,15 @@ export class AgentLoop implements AgentRunner {
           } catch (error) {
             ok = false
             detail = String(error)
-            await enqueueAppend({ type: 'tool/result', id: call.id, name: call.name, ok, detail })
-            return { name: call.name, ok, detail, cancelled: this.signal.aborted || isCancelError(error) }
+            if (!deferPersist) {
+              await enqueueAppend({ type: 'tool/result', id: call.id, name: call.name, ok, detail })
+            }
+            return { callId: call.id, name: call.name, ok, detail, cancelled: this.signal.aborted || isCancelError(error) }
           }
-          await enqueueAppend({ type: 'tool/result', id: call.id, name: call.name, ok, detail })
-          return { name: call.name, ok, detail, cancelled: this.signal.aborted }
+          if (!deferPersist) {
+            await enqueueAppend({ type: 'tool/result', id: call.id, name: call.name, ok, detail })
+          }
+          return { callId: call.id, name: call.name, ok, detail, cancelled: this.signal.aborted }
         }
 
         const stepOutcomes: ToolOutcome[] = []
@@ -593,13 +632,24 @@ export class AgentLoop implements AgentRunner {
           if (!parallel.length) return
           const batch = parallel
           parallel = []
-          await recordOutcomes(
-            await mapConcurrent(
-              batch,
-              toolConcurrency(this.options.toolConcurrency),
-              ({ call, args }) => executeCall(call, args),
-            ),
+          const deferBatch = batch.length > 1
+          const outcomes = await mapConcurrent(
+            batch,
+            toolConcurrency(this.options.toolConcurrency),
+            ({ call, args }) => executeCall(call, args, deferBatch),
           )
+          if (deferBatch) {
+            await enqueueBatch(
+              outcomes.map((item) => ({
+                type: 'tool/result' as const,
+                id: item.callId,
+                name: item.name,
+                ok: item.ok,
+                detail: item.detail,
+              })),
+            )
+          }
+          await recordOutcomes(outcomes)
         }
 
         for (const item of prepared) {
@@ -626,8 +676,10 @@ export class AgentLoop implements AgentRunner {
           if (maxRepeatFailures > 0 && repeatFailureStreak >= maxRepeatFailures) {
             const toolNames = [...new Set(stepOutcomes.map((o) => o.name))].join(', ')
             const notice = `检测到连续 ${repeatFailureStreak} 步重复触发相同的工具失败（${toolNames}），为避免原地打转已自动熔断。`
-            await enqueueAppend({ type: 'assistant/message', text: notice })
-            await enqueueAppend({ type: 'turn/end', turn, reason: 'tool-loop-detected' })
+            await enqueueBatch([
+              { type: 'assistant/message', text: notice },
+              { type: 'turn/end', turn, reason: 'tool-loop-detected' },
+            ])
             this.ctx.emit('session/finished', { sessionId: this.sessionId, text: notice })
             this.ctx.emit('agent/status', { sessionId: this.sessionId, status: 'idle', step })
             return { text: notice, steps, halt: true }

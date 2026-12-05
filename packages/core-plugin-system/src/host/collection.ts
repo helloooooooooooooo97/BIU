@@ -11,6 +11,8 @@ import {
   PLUGIN_WRITE_FILE_DESCRIPTION,
 } from './plugin-create.ts'
 import type { PluginStoreService, StoreListing } from './store.ts'
+import type { PluginStoreInternals } from './plugin-store-types.ts'
+import { getInstalledPluginOp, getSandboxSummaryOp } from './plugin-records-repo.ts'
 
 type SandboxListing = Awaited<ReturnType<PluginStoreService['listSandboxes']>>[number]
 
@@ -127,8 +129,19 @@ export function pluginsCollection(store: PluginStoreService): CollectionSpec {
       .map((id) => mergeLifecycle(byInstalled.get(id), bySandbox.get(id), store))
   }
   const find = async (id: string) => {
-    const row = (await list()).find((item) => item.id === id) ?? null
-    if (!row) return null
+    const internals = (store as unknown as { internals?: PluginStoreInternals }).internals
+    let row: DbRecord | null = null
+    if (internals) {
+      const [installed, sandbox] = await Promise.all([
+        getInstalledPluginOp(internals, id),
+        getSandboxSummaryOp(internals, id),
+      ])
+      if (!installed && !sandbox) return null
+      row = mergeLifecycle(installed ?? undefined, sandbox ?? undefined, store)
+    } else {
+      row = (await list()).find((item) => item.id === id) ?? null
+      if (!row) return null
+    }
     return { ...row, readme: await store.readReadme(id) }
   }
   return {
