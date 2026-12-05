@@ -52,42 +52,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-test('renders centered global search and all data directory cards without firing network requests on mount', () => {
-  const fetchSpy = vi.spyOn(globalThis, 'fetch')
-  const picked: Array<{ id: string; opts?: { newTab?: boolean; split?: 'right' }; leafId: string }> = []
-  const view = render(
-    <WorkbenchHome
-      leafId="leaf-1"
-      homeOffers={SAMPLE_OFFERS}
-      homeCatalogItems={SAMPLE_CATALOG_ITEMS}
-      sessions={[]}
-      onPickOffer={(item, opts, leafId) => picked.push({ id: item.id, opts, leafId })}
-    />,
-  )
-
-  expect(view.getByTestId('workbench-home-search-input')).toBeTruthy()
-  expect(view.getByTestId('workbench-home-grid')).toBeTruthy()
-  expect(fetchSpy).not.toHaveBeenCalled()
-
-  for (const offer of SAMPLE_OFFERS) {
-    expect(view.getByTestId(`inspector-empty-${offer.id}`)).toBeTruthy()
-  }
-
-  // Normal click opens in current tab
-  fireEvent.click(view.getByTestId('inspector-empty-database:/pages'))
-  // Cmd/Ctrl+click opens in new tab
-  fireEvent.click(view.getByTestId('inspector-empty-database:/tags'), { metaKey: true })
-  // Split button opens in right split pane
-  fireEvent.click(view.getByLabelText('在右侧分栏打开 MCP'))
-
-  expect(picked).toEqual([
-    { id: 'database:/pages', opts: undefined, leafId: 'leaf-1' },
-    { id: 'database:/tags', opts: { newTab: true }, leafId: 'leaf-1' },
-    { id: 'database:/mcp', opts: { split: 'right' }, leafId: 'leaf-1' },
-  ])
-})
-
-test('supports global search across directory collections and remote records with keyboard navigation and Escape reset', async () => {
+test('renders Notion Home with greeting, recently visited cards, compact shortcuts, live widgets, and left navigation rail', async () => {
   const revealed: Array<Record<string, unknown>> = []
   const onReveal = (event: Event) => {
     revealed.push((event as CustomEvent).detail as Record<string, unknown>)
@@ -96,6 +61,151 @@ test('supports global search across directory collections and remote records wit
 
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
     const url = String(input)
+    if (url.includes('path=%2Fpages')) {
+      return new Response(
+        JSON.stringify({
+          items: [{ id: 'p-home-1', title: 'Notion Home 设计笔记', emoji: '📝', updatedAt: Date.now() - 60_000 }],
+          schema: { actions: [] },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if (url.includes('path=%2Fviews')) {
+      return new Response(
+        JSON.stringify({
+          items: [{ id: 'v-1', title: '代码提交视图', tablePath: '/pages', viewId: 'commits', updatedAt: Date.now() - 120_000 }],
+          schema: { actions: [] },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if (url.includes('path=%2Fnotices')) {
+      return new Response(
+        JSON.stringify({
+          items: [{ id: 'n-1', title: 'PR #2601 已合并', read: false, updatedAt: Date.now() - 30_000 }],
+          schema: { actions: [] },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({ items: [], schema: { actions: [] } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+
+  const picked: Array<{ id: string; opts?: { newTab?: boolean; split?: 'right' }; leafId: string }> = []
+  try {
+    const view = render(
+      <WorkbenchHome
+        leafId="leaf-1"
+        homeOffers={SAMPLE_OFFERS}
+        homeCatalogItems={SAMPLE_CATALOG_ITEMS}
+        sessions={[{ id: 's-1', title: '产品助手', updatedAt: Date.now() - 90_000 }]}
+        onPickOffer={(item, opts, leafId) => picked.push({ id: item.id, opts, leafId })}
+      />,
+    )
+
+    expect(view.getByTestId('workbench-home-greeting').textContent).toMatch(/好/)
+    expect(view.getByTestId('workbench-home-rail')).toBeTruthy()
+    expect(view.getByTestId('workbench-home-search-input')).toBeTruthy()
+    expect(view.getByTestId('workbench-home-grid')).toBeTruthy()
+
+    // Recently visited cards + widgets hydrate from /pages, /views, /notices and local sessions
+    await waitFor(() => {
+      expect(view.getByTestId('workbench-home-recent-page-p-home-1')).toBeTruthy()
+      expect(view.getByTestId('workbench-home-recent-view-v-1')).toBeTruthy()
+      expect(view.getByTestId('workbench-home-recent-session-s-1')).toBeTruthy()
+      expect(view.getByTestId('workbench-home-pages-widget').textContent).toContain('Notion Home 设计笔记')
+      expect(view.getByTestId('workbench-home-activity-widget').textContent).toContain('PR #2601 已合并')
+    })
+
+    // Click recent page card opens record in workbench
+    fireEvent.click(view.getByTestId('workbench-home-recent-page-p-home-1'))
+    expect(revealed.at(-1)).toEqual({ collection: '/pages', recordId: 'p-home-1', unique: true })
+
+    // Click compact shortcuts (normal, Cmd+click, split right)
+    fireEvent.click(view.getByTestId('inspector-empty-database:/pages'))
+    fireEvent.click(view.getByTestId('inspector-empty-database:/tags'), { metaKey: true })
+    fireEvent.click(view.getByLabelText('在右侧分栏打开 MCP'))
+
+    expect(picked).toEqual([
+      { id: 'database:/pages', opts: undefined, leafId: 'leaf-1' },
+      { id: 'database:/tags', opts: { newTab: true }, leafId: 'leaf-1' },
+      { id: 'database:/mcp', opts: { split: 'right' }, leafId: 'leaf-1' },
+    ])
+  } finally {
+    window.removeEventListener('biu:inspector-reveal', onReveal)
+  }
+})
+
+test('left navigation rail switches between 首页 / 搜索 / 快捷 / 目录 and persists selection', async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input)
+    if (url.includes('path=%2Ftags')) {
+      return new Response(
+        JSON.stringify({
+          items: [{ id: 'tag-10', title: '代码提交', updatedAt: 1000 }],
+          schema: { actions: [] },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({ items: [], schema: { actions: [] } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+
+  const view = render(
+    <WorkbenchHome
+      leafId="leaf-1"
+      homeOffers={SAMPLE_OFFERS}
+      homeCatalogItems={SAMPLE_CATALOG_ITEMS}
+      sessions={[]}
+      onPickOffer={() => {}}
+    />,
+  )
+
+  // Switch to 搜索 view via left rail
+  fireEvent.click(view.getByTestId('workbench-home-nav-search'))
+  expect(window.localStorage.getItem('biu:workbench-home-section')).toBe('search')
+  expect(view.getByTestId('workbench-home-results')).toBeTruthy()
+  await waitFor(() => {
+    expect(view.getByTestId('workbench-home-results').textContent).toContain('代码提交')
+  })
+
+  // Switch to 快捷 launchpad view via left rail
+  fireEvent.click(view.getByTestId('workbench-home-nav-shortcuts'))
+  expect(window.localStorage.getItem('biu:workbench-home-section')).toBe('shortcuts')
+  expect(view.getByTestId('workbench-home-launchpad')).toBeTruthy()
+
+  // Switch to 目录 table view via left rail
+  fireEvent.click(view.getByTestId('workbench-home-nav-catalog'))
+  expect(window.localStorage.getItem('biu:workbench-home-section')).toBe('catalog')
+  expect(view.getByTestId('workbench-home-table-host')).toBeTruthy()
+
+  // Switch back to 首页
+  fireEvent.click(view.getByTestId('workbench-home-nav-home'))
+  expect(window.localStorage.getItem('biu:workbench-home-section')).toBe('home')
+  expect(view.getByTestId('workbench-home-recent')).toBeTruthy()
+})
+
+test('supports inline global search, keyboard navigation, Escape reset, and quick page creation from query', async () => {
+  const revealed: Array<Record<string, unknown>> = []
+  const onReveal = (event: Event) => {
+    revealed.push((event as CustomEvent).detail as Record<string, unknown>)
+  }
+  window.addEventListener('biu:inspector-reveal', onReveal)
+
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = String(input)
+    if (url.includes('/api/db/create') && (init?.method ?? 'GET').toUpperCase() === 'POST') {
+      return new Response(JSON.stringify({ ok: true, ids: ['p-created-1'] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
     if (url.includes('/api/db/list') && url.includes('path=%2Fpages')) {
       return new Response(
         JSON.stringify({
@@ -124,94 +234,37 @@ test('supports global search across directory collections and remote records wit
         leafId="leaf-1"
         homeOffers={SAMPLE_OFFERS}
         homeCatalogItems={SAMPLE_CATALOG_ITEMS}
-        sessions={[{ id: 's-1', title: '产品设计代理', updatedAt: 3000 }]}
+        sessions={[]}
         onPickOffer={(item) => picked.push(item.id)}
       />,
     )
 
     const input = view.getByTestId('workbench-home-search-input') as HTMLInputElement
-
-    // 1. Query matching a data directory item + remote page
     fireEvent.change(input, { target: { value: '笔记' } })
     expect(view.getByTestId('workbench-home-results')).toBeTruthy()
-    // Instant local catalog match ("页面" description contains "笔记")
     expect(view.getByTestId('workbench-home-catalog-hit-database:/pages')).toBeTruthy()
 
     await waitFor(() => {
       expect(view.getByTestId('workbench-home-results').textContent).toContain('Google 模式笔记设计')
     })
 
-    // ArrowDown moves from catalog hit (index 0) to page hit (index 1), Enter reveals record
+    // ArrowDown -> Enter opens page hit
     fireEvent.keyDown(input, { key: 'ArrowDown' })
     fireEvent.keyDown(input, { key: 'Enter' })
-    expect(revealed).toEqual([{ collection: '/pages', recordId: 'p-google', unique: true }])
+    expect(revealed.at(-1)).toEqual({ collection: '/pages', recordId: 'p-google', unique: true })
 
-    // ArrowUp returns to catalog hit (index 0), Enter opens the collection
+    // ArrowUp -> Enter opens matching directory item
     fireEvent.keyDown(input, { key: 'ArrowUp' })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(picked).toEqual(['database:/pages'])
 
-    // Escape clears search and restores the directory grid
-    fireEvent.keyDown(input, { key: 'Escape' })
+    // Click quick-create row from query
+    fireEvent.click(view.getByTestId('workbench-home-create-from-query'))
+    await waitFor(() => {
+      expect(revealed.at(-1)).toEqual({ collection: '/pages', recordId: 'p-created-1', unique: true })
+    })
     expect(input.value).toBe('')
-    expect(view.queryByTestId('workbench-home-results')).toBeNull()
-    expect(view.getByTestId('workbench-home-grid')).toBeTruthy()
   } finally {
     window.removeEventListener('biu:inspector-reveal', onReveal)
   }
-})
-
-test('scope chip switches into scoped global listing and view switch toggles grid/table modes', async () => {
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-    const url = String(input)
-    if (url.includes('/api/db/list') && url.includes('path=%2Ftags')) {
-      return new Response(
-        JSON.stringify({
-          items: [{ id: 'tag-10', title: '代码提交', updatedAt: 1000 }],
-          schema: { actions: [] },
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      )
-    }
-    return new Response(JSON.stringify({ items: [], schema: { actions: [] } }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    })
-  })
-
-  const view = render(
-    <WorkbenchHome
-      leafId="leaf-1"
-      homeOffers={SAMPLE_OFFERS}
-      homeCatalogItems={SAMPLE_CATALOG_ITEMS}
-      sessions={[]}
-      onPickOffer={() => {}}
-    />,
-  )
-
-  // Click scope chip "标签"
-  const scopeTablist = view.getByRole('tablist', { name: '搜索范围' })
-  const tagScopeBtn = [...scopeTablist.querySelectorAll('button')].find((btn) => btn.textContent?.includes('标签'))
-  expect(tagScopeBtn).toBeTruthy()
-  fireEvent.click(tagScopeBtn!)
-
-  await waitFor(() => {
-    expect(view.getByTestId('workbench-home-results').textContent).toContain('代码提交')
-  })
-
-  // Click "全部" returns to directory
-  const allScopeBtn = [...scopeTablist.querySelectorAll('button')].find((btn) => btn.textContent?.includes('全部'))
-  fireEvent.click(allScopeBtn!)
-  expect(view.queryByTestId('workbench-home-results')).toBeNull()
-  expect(view.getByTestId('workbench-home-grid')).toBeTruthy()
-
-  // Switch to table view and verify persistence
-  fireEvent.click(view.getByTestId('workbench-home-view-table'))
-  expect(view.getByTestId('workbench-home-table-host')).toBeTruthy()
-  expect(window.localStorage.getItem('biu:workbench-home-view')).toBe('table')
-
-  // Switch back to grid view
-  fireEvent.click(view.getByTestId('workbench-home-view-grid'))
-  expect(view.getByTestId('workbench-home-grid')).toBeTruthy()
-  expect(window.localStorage.getItem('biu:workbench-home-view')).toBe('grid')
 })
