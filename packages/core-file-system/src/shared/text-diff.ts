@@ -1,3 +1,5 @@
+import fastDiff from 'fast-diff'
+
 export type DiffLine = {
   type: 'same' | 'add' | 'del'
   text: string
@@ -15,16 +17,59 @@ function splitLines(value: string): string[] {
   return norm.split('\n')
 }
 
+// UTF-16 BMP single-code-unit space excluding surrogate range 0xD800..0xDFFF (63,488 unique lines)
+const SURROGATE_START = 0xd800
+const SURROGATE_END = 0xdfff
+const MAX_UNIQUE_BMP_LINES = 0x10000 - (SURROGATE_END - SURROGATE_START + 1)
+
+function nextSafeCodeUnit(current: number): number {
+  let code = current + 1
+  if (code === SURROGATE_START) code = SURROGATE_END + 1
+  return code
+}
+
+function encodeLinesToCodepoints(
+  a: readonly string[],
+  b: readonly string[],
+): { encodedA: string; encodedB: string; codeToLine: Map<number, string> } | null {
+  const lineToCode = new Map<string, number>()
+  const codeToLine = new Map<number, string>()
+  let nextCode = 0
+
+  const encodeSeq = (lines: readonly string[]): string | null => {
+    const chars: string[] = new Array(lines.length)
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i]!
+      let code = lineToCode.get(line)
+      if (code === undefined) {
+        if (lineToCode.size >= MAX_UNIQUE_BMP_LINES) return null
+        code = nextCode
+        nextCode = nextSafeCodeUnit(nextCode)
+        lineToCode.set(line, code)
+        codeToLine.set(code, line)
+      }
+      chars[i] = String.fromCharCode(code)
+    }
+    return chars.join('')
+  }
+
+  const encodedA = encodeSeq(a)
+  if (encodedA === null) return null
+  const encodedB = encodeSeq(b)
+  if (encodedB === null) return null
+  return { encodedA, encodedB, codeToLine }
+}
+
 /**
  * 计算两段 Markdown/文本的逐行 Diff（支持行号）。
- * 行数乘积适中时用 LCS 精准回溯；超大文本退化为公共前后缀 + 块替换，避免 O(N*M) 卡顿。
+ * 基于 `fast-diff` 的 Myers O(ND) 算法与 BMP 行编码，消除大文档 500 行退化悬崖。
  */
 export function computeLineDiff(before: string, after: string): DiffLine[] {
   const a = splitLines(before)
   const b = splitLines(after)
   if (!a.length && !b.length) return []
 
-  // 先剥离共同前后缀，大幅缩小矩阵规模
+  // 先剥离共同前后缀，缩小中间比对范围
   let prefix = 0
   while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) {
     prefix += 1
@@ -49,44 +94,43 @@ export function computeLineDiff(before: string, after: string): DiffLine[] {
   const m = midB.length
 
   if (n > 0 || m > 0) {
-    if (n * m <= 250_000) {
-      const dp: Uint16Array[] = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1))
-      for (let i = n - 1; i >= 0; i--) {
-        const row = dp[i]!
-        const next = dp[i + 1]!
-        for (let j = m - 1; j >= 0; j--) {
-          row[j] = midA[i] === midB[j] ? next[j + 1]! + 1 : Math.max(next[j]!, row[j + 1]!)
-        }
-      }
-      let i = 0
-      let j = 0
-      while (i < n && j < m) {
-        if (midA[i] === midB[j]) {
-          out.push({ type: 'same', text: midA[i]!, oldLine: prefix + i + 1, newLine: prefix + j + 1 })
-          i += 1
-          j += 1
-        } else if (dp[i + 1]![j]! >= dp[i]![j + 1]!) {
-          out.push({ type: 'del', text: midA[i]!, oldLine: prefix + i + 1 })
-          i += 1
-        } else {
-          out.push({ type: 'add', text: midB[j]!, newLine: prefix + j + 1 })
-          j += 1
-        }
-      }
-      while (i < n) {
-        out.push({ type: 'del', text: midA[i]!, oldLine: prefix + i + 1 })
-        i += 1
-      }
-      while (j < m) {
+    if (n === 0) {
+      for (let j = 0; j < m; j++) {
         out.push({ type: 'add', text: midB[j]!, newLine: prefix + j + 1 })
-        j += 1
       }
-    } else {
+    } else if (m === 0) {
       for (let i = 0; i < n; i++) {
         out.push({ type: 'del', text: midA[i]!, oldLine: prefix + i + 1 })
       }
-      for (let j = 0; j < m; j++) {
-        out.push({ type: 'add', text: midB[j]!, newLine: prefix + j + 1 })
+    } else {
+      const encoded = encodeLinesToCodepoints(midA, midB)
+      if (encoded) {
+        const diffs = fastDiff(encoded.encodedA, encoded.encodedB)
+        let oldCursor = prefix + 1
+        let newCursor = prefix + 1
+        for (const [op, chunk] of diffs) {
+          for (let k = 0; k < chunk.length; k += 1) {
+            const text = encoded.codeToLine.get(chunk.charCodeAt(k)) ?? ''
+            if (op === fastDiff.EQUAL) {
+              out.push({ type: 'same', text, oldLine: oldCursor, newLine: newCursor })
+              oldCursor += 1
+              newCursor += 1
+            } else if (op === fastDiff.DELETE) {
+              out.push({ type: 'del', text, oldLine: oldCursor })
+              oldCursor += 1
+            } else {
+              out.push({ type: 'add', text, newLine: newCursor })
+              newCursor += 1
+            }
+          }
+        }
+      } else {
+        for (let i = 0; i < n; i++) {
+          out.push({ type: 'del', text: midA[i]!, oldLine: prefix + i + 1 })
+        }
+        for (let j = 0; j < m; j++) {
+          out.push({ type: 'add', text: midB[j]!, newLine: prefix + j + 1 })
+        }
       }
     }
   }

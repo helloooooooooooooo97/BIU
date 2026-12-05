@@ -1,98 +1,98 @@
+import * as Comlink from 'comlink'
 import type { CollectionSchema, DbRecord, FieldSpec } from '@biu/type-file-system'
 import type { SortRule } from '../query-logic.ts'
 import { computeColumnSummary, type ColumnSummaryOp, type ColumnSummaryResult } from '../shared/column-summary.ts'
 import { queryStaticCollection, type StaticCollectionSource } from './static-collection.ts'
-import type { TableWorkerRequest, TableWorkerResponse } from './table-compute.worker.ts'
+import type { TableComputeWorkerApi } from './table-compute.worker.ts'
 
 /** 超过该行数时自动下沉到 Web Worker，避免主线程筛选/排序/汇总引发 50ms+ Long Task。 */
 export const TABLE_WORKER_ROW_THRESHOLD = 150
 
-type PendingEntry = {
-  resolve: (value: unknown) => void
-  reject: (reason?: unknown) => void
+export type TableWorkerEndpoint = Comlink.Endpoint & {
+  terminate?: () => void
 }
 
-type WorkerLike = {
-  postMessage: (msg: unknown) => void
-  terminate: () => void
-  onmessage: ((event: MessageEvent<TableWorkerResponse>) => void) | null
-  onerror: ((event: ErrorEvent) => void) | null
+type WorkerHandle = {
+  endpoint: TableWorkerEndpoint
+  api: Comlink.Remote<TableComputeWorkerApi>
+  onError: () => void
+  errorSignal: Promise<never>
+  rejectError: (err: Error) => void
 }
 
-let workerInstance: WorkerLike | null = null
+let workerHandle: WorkerHandle | null = null
 let workerDisabled = false
-let workerFactory: (() => WorkerLike) | null = null
-let nextReqId = 1
-const pending = new Map<number, PendingEntry>()
+let workerFactory: (() => TableWorkerEndpoint) | null = null
 
-/** 仅供测试注入自定义 Mock Worker。 */
-export function setTableWorkerFactoryForTest(factory: (() => WorkerLike) | null) {
-  if (workerInstance) {
-    try {
-      workerInstance.terminate()
-    } catch {
-      /* ignore */
-    }
-    workerInstance = null
+function releaseWorker(err?: Error) {
+  const prev = workerHandle
+  workerHandle = null
+  if (!prev) return
+  try {
+    prev.endpoint.removeEventListener('error', prev.onError)
+  } catch {
+    /* ignore */
   }
-  for (const entry of pending.values()) entry.reject(new Error('worker reset'))
-  pending.clear()
+  try {
+    prev.api[Comlink.releaseProxy]()
+  } catch {
+    /* ignore */
+  }
+  try {
+    prev.endpoint.terminate?.()
+  } catch {
+    /* ignore */
+  }
+  if (err) prev.rejectError(err)
+}
+
+/** 仅供测试注入自定义 Mock Worker Endpoint（如 MessageChannel + Comlink.expose）。 */
+export function setTableWorkerFactoryForTest(factory: (() => TableWorkerEndpoint) | null) {
+  releaseWorker(new Error('worker reset'))
   workerDisabled = false
   workerFactory = factory
 }
 
-function getWorker(): WorkerLike | null {
+function getWorker(): WorkerHandle | null {
   if (workerDisabled) return null
-  if (workerInstance) return workerInstance
+  if (workerHandle) return workerHandle
   if (!workerFactory && typeof Worker !== 'function') return null
   try {
-    const w: WorkerLike = workerFactory
+    const endpoint: TableWorkerEndpoint = workerFactory
       ? workerFactory()
       : new Worker(new URL('./table-compute.worker.ts', import.meta.url), { type: 'module' })
-    w.onmessage = (event: MessageEvent<TableWorkerResponse>) => {
-      const msg = event.data
-      const entry = pending.get(msg.id)
-      if (!entry) return
-      pending.delete(msg.id)
-      if (msg.ok) entry.resolve(msg.result)
-      else entry.reject(new Error(msg.error))
-    }
-    w.onerror = () => {
+    let rejectError!: (err: Error) => void
+    const errorSignal = new Promise<never>((_, reject) => {
+      rejectError = reject
+    })
+    errorSignal.catch(() => {})
+    const api = Comlink.wrap<TableComputeWorkerApi>(endpoint)
+    const onError = () => {
       workerDisabled = true
-      workerInstance = null
-      for (const [id, entry] of pending) {
-        pending.delete(id)
-        entry.reject(new Error('table compute worker failed'))
-      }
+      releaseWorker(new Error('table compute worker failed'))
     }
-    workerInstance = w
-    return w
+    endpoint.addEventListener('error', onError)
+    workerHandle = { endpoint, api, onError, errorSignal, rejectError }
+    return workerHandle
   } catch {
     workerDisabled = true
     return null
   }
 }
 
-function dispatchWorker<T>(
-  buildReq: (id: number) => TableWorkerRequest,
+async function dispatchWorker<T>(
+  invoke: (api: Comlink.Remote<TableComputeWorkerApi>) => Promise<T>,
   fallback: () => T,
 ): Promise<T> {
-  const worker = getWorker()
-  if (!worker) return Promise.resolve(fallback())
-  const id = nextReqId++
-  return new Promise<T>((resolve) => {
-    pending.set(id, {
-      resolve: (val) => resolve(val as T),
-      reject: () => resolve(fallback()),
-    })
-    try {
-      worker.postMessage(buildReq(id))
-    } catch {
-      pending.delete(id)
-      workerDisabled = true
-      resolve(fallback())
-    }
-  })
+  const handle = getWorker()
+  if (!handle) return fallback()
+  try {
+    return await Promise.race([invoke(handle.api), handle.errorSignal])
+  } catch {
+    workerDisabled = true
+    releaseWorker()
+    return fallback()
+  }
 }
 
 export function queryStaticCollectionAsync(
@@ -112,7 +112,7 @@ export function queryStaticCollectionAsync(
   }
   const cloneableSource: StaticCollectionSource = { stat: source.stat, items: source.items }
   return dispatchWorker(
-    (id) => ({ id, op: 'queryStatic', source: cloneableSource, opts }),
+    (api) => api.queryStatic(cloneableSource, opts),
     () => queryStaticCollection(cloneableSource, opts),
   )
 }
@@ -132,7 +132,7 @@ export function computeColumnSummariesAsync(
     return Promise.resolve(computeSync())
   }
   return dispatchWorker(
-    (id) => ({ id, op: 'columnSummaries', rows, specs }),
+    (api) => api.columnSummaries(rows, specs),
     computeSync,
   )
 }

@@ -1,3 +1,4 @@
+import * as Comlink from 'comlink'
 import { transform } from 'sucrase'
 import {
   hasForbiddenModuleSyntax,
@@ -6,17 +7,15 @@ import {
   type HostSlot,
 } from './sandbox-syntax.ts'
 
-export type SandboxWorkerRequest = {
-  id: number
-  source: string
-  slot: HostSlot
+export type SandboxCompileWorkerResult =
+  | { ok: true; code: string }
+  | { ok: false; error: string }
+
+export type SandboxCompileWorkerApi = {
+  compile(source: string, slot: HostSlot): SandboxCompileWorkerResult
 }
 
-export type SandboxWorkerResponse =
-  | { id: number; ok: true; code: string }
-  | { id: number; ok: false; error: string }
-
-function runCompile(source: string, slot: HostSlot): { ok: true; code: string } | { ok: false; error: string } {
+function runCompile(source: string, slot: HostSlot): SandboxCompileWorkerResult {
   const text = String(source ?? '').trim()
   if (!text) return { ok: false, error: 'empty source' }
   if (hasForbiddenModuleSyntax(text, false)) {
@@ -39,17 +38,12 @@ function runCompile(source: string, slot: HostSlot): { ok: true; code: string } 
   }
 }
 
-const workerScope = self as unknown as {
-  onmessage: ((event: MessageEvent<SandboxWorkerRequest>) => void) | null
-  postMessage: (msg: SandboxWorkerResponse) => void
+export const sandboxCompileWorkerApi: SandboxCompileWorkerApi = {
+  compile(source, slot) {
+    return runCompile(source, slot)
+  },
 }
 
-workerScope.onmessage = (event: MessageEvent<SandboxWorkerRequest>) => {
-  const { id, source, slot } = event.data
-  const result = runCompile(source, slot)
-  if (result.ok) {
-    workerScope.postMessage({ id, ok: true, code: result.code })
-  } else {
-    workerScope.postMessage({ id, ok: false, error: result.error })
-  }
+if (typeof self !== 'undefined' && typeof window === 'undefined') {
+  Comlink.expose(sandboxCompileWorkerApi)
 }

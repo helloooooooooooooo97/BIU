@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { deepEqual } from 'fast-equals'
 import {
   normalizeSchemaValue,
   retagSchemaValue,
@@ -221,12 +222,7 @@ function CellPopCaretField({
 }
 
 function sameDraft(left: unknown, right: unknown) {
-  if (left === right) return true
-  try {
-    return JSON.stringify(left) === JSON.stringify(right)
-  } catch {
-    return false
-  }
+  return deepEqual(left, right)
 }
 
 function prettyTagFieldsJson(text: string): string {

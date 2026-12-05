@@ -1,3 +1,5 @@
+import { deepEqual } from 'fast-equals'
+import { LRUCache } from 'lru-cache'
 import type {
   CollectionSchema,
   CollectionSchemaPack,
@@ -202,29 +204,6 @@ export function arrayVersionToken(arr: readonly unknown[]): number {
   return ver
 }
 
-function sameValueShallow(a: unknown, b: unknown, depth: number): boolean {
-  if (Object.is(a, b)) return true
-  if (depth >= 4 || !a || !b || typeof a !== 'object' || typeof b !== 'object') return false
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
-    for (let i = 0; i < a.length; i += 1) {
-      if (!sameValueShallow(a[i], b[i], depth + 1)) return false
-    }
-    return true
-  }
-  const ao = a as Record<string, unknown>
-  const bo = b as Record<string, unknown>
-  const aKeys = Object.keys(ao)
-  const bKeys = Object.keys(bo)
-  if (aKeys.length !== bKeys.length) return false
-  for (let i = 0; i < aKeys.length; i += 1) {
-    const k = aKeys[i]!
-    if (!Object.prototype.hasOwnProperty.call(bo, k)) return false
-    if (!sameValueShallow(ao[k], bo[k], depth + 1)) return false
-  }
-  return true
-}
-
 /**
  * Early-exit record array equality:
  * returns in O(1) on reference match, length mismatch, or first differing row/field
@@ -242,7 +221,7 @@ export function sameRecordsFast(
     const rb = b[i]!
     if (ra === rb) continue
     if (ra.id !== rb.id || ra.updatedAt !== rb.updatedAt) return false
-    if (!sameValueShallow(ra, rb, 0)) return false
+    if (!deepEqual(ra, rb)) return false
   }
   return true
 }
@@ -283,11 +262,13 @@ export type BlockPageEntry = {
   items: Array<DbRecord & { path?: string }>
   total: number
   schema?: CollectionSchema
-  expiresAt: number
 }
 
 export const listCache = new BoundedMap<string, ListCacheSnap>(LIST_CACHE_MAX)
-const blockPageCache = new BoundedMap<string, BlockPageEntry>(SPARSE_BLOCK_CACHE_MAX)
+const blockPageCache = new LRUCache<string, BlockPageEntry>({
+  max: SPARSE_BLOCK_CACHE_MAX,
+  ttl: SPARSE_BLOCK_TTL_MS,
+})
 
 registerWorkspaceCache('browser-list-cache', () => {
   listCache.clear()
@@ -315,20 +296,13 @@ export function rememberBlockPage(
     items: entry.items,
     total: entry.total,
     schema: entry.schema,
-    expiresAt: Date.now() + SPARSE_BLOCK_TTL_MS,
   })
 }
 
 export function peekBlockPage(identityKey: string, blockIndex: number, blockSize: number): BlockPageEntry | undefined {
   if (!identityKey || blockIndex < 0 || blockSize <= 0) return undefined
   const key = blockPageCacheKey(identityKey, blockIndex, blockSize)
-  const hit = blockPageCache.get(key)
-  if (!hit) return undefined
-  if (Date.now() > hit.expiresAt) {
-    blockPageCache.delete(key)
-    return undefined
-  }
-  return hit
+  return blockPageCache.get(key)
 }
 
 export function forgetBlockPages(collectionPath?: string) {
@@ -641,17 +615,21 @@ export function applyDeltaToListCache(delta: FsdbRecordDelta): boolean {
         return { ...row, ...delta.patch }
       })
       if (blockChanged) {
-        blockPageCache.set(key, { ...entry, items: nextItems })
+        blockPageCache.set(key, { ...entry, items: nextItems }, { noUpdateTTL: true })
         touched = true
       }
     } else if (delta.op === 'delete') {
       const nextItems = entry.items.filter((row) => String(row.id) !== delta.recordId)
       if (nextItems.length !== entry.items.length) {
-        blockPageCache.set(key, {
-          ...entry,
-          items: nextItems,
-          total: Math.max(0, entry.total - (entry.items.length - nextItems.length)),
-        })
+        blockPageCache.set(
+          key,
+          {
+            ...entry,
+            items: nextItems,
+            total: Math.max(0, entry.total - (entry.items.length - nextItems.length)),
+          },
+          { noUpdateTTL: true },
+        )
         touched = true
       }
     }

@@ -4,6 +4,40 @@ import { Context } from 'cordis'
 import { resetWorkspaceEndpoint, setWorkspaceEndpoint } from '@biu/biu-ui/workspace-transport'
 import * as snapshot from './index.ts'
 
+class FakeSocket extends EventTarget {
+  static CONNECTING = 0
+  static OPEN = 1
+  static CLOSING = 2
+  static CLOSED = 3
+  url: string
+  readyState = FakeSocket.CONNECTING
+  binaryType = 'blob'
+  closed = false
+  constructor(url: string, collector: FakeSocket[]) {
+    super()
+    this.url = url
+    collector.push(this)
+  }
+  emitOpen() {
+    this.readyState = FakeSocket.OPEN
+    this.dispatchEvent(new Event('open'))
+  }
+  emitMessage(data: string) {
+    this.dispatchEvent(new MessageEvent('message', { data }))
+  }
+  emitClose(code = 1000, reason = '') {
+    this.readyState = FakeSocket.CLOSED
+    const ev = new Event('close') as Event & { code: number; reason: string }
+    ev.code = code
+    ev.reason = reason
+    this.dispatchEvent(ev)
+  }
+  close() {
+    this.closed = true
+    this.readyState = FakeSocket.CLOSED
+  }
+}
+
 test('未登录不请求 snapshot，登录后再拉', async () => {
   localStorage.removeItem('biu.account.token')
   const originalFetch = globalThis.fetch
@@ -43,18 +77,9 @@ test('snapshot fetch carries workspace and auth headers on boot and skips redund
   const requests: Array<{ url: string; workspaceId: string | null; authorization: string | null }> = []
   const sockets: FakeSocket[] = []
 
-  class FakeSocket {
-    url: string
-    onopen: (() => void) | null = null
-    onmessage: ((event: { data: string }) => void) | null = null
-    onclose: ((event: { code: number }) => void) | null = null
-    closed = false
+  class MockWebSocket extends FakeSocket {
     constructor(url: string) {
-      this.url = url
-      sockets.push(this)
-    }
-    close() {
-      this.closed = true
+      super(url, sockets)
     }
   }
 
@@ -71,7 +96,7 @@ test('snapshot fetch carries workspace and auth headers on boot and skips redund
       json: async () => ({ seq: 10, plugins: [{ id: 'p-1' }], collections: [] }),
     } as Response
   }) as typeof fetch
-  globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket
+  globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket
 
   const ctx = new Context()
   const fork = ctx.plugin(snapshot)
@@ -86,12 +111,12 @@ test('snapshot fetch carries workspace and auth headers on boot and skips redund
     assert.equal(sockets.length, 1)
 
     // Initial ws.onopen right after bootGotSnapshot=true should not trigger a duplicate pull
-    sockets[0]?.onopen?.()
+    sockets[0]?.emitOpen()
     await new Promise((resolve) => setTimeout(resolve, 25))
     assert.equal(requests.length, 1)
 
     // Subsequent ws.onopen (e.g. reconnect) pulls fresh snapshot again
-    sockets[0]?.onopen?.()
+    sockets[0]?.emitOpen()
     await new Promise((resolve) => setTimeout(resolve, 25))
     assert.equal(requests.length, 2)
     assert.equal(requests[1]?.workspaceId, 'ws_boot_456')
@@ -153,7 +178,7 @@ test('switching workspace endpoint resets snapshot seq so lower-seq target host 
   }
 })
 
-test('tracks monotonic WS seq per workspace, passes ?afterSeq on reconnect, handles sync/reset, and emits ws/reconnect', async () => {
+test('tracks monotonic WS seq per workspace, passes ?afterSeq on reconnect, handles sync/reset, and stops on 4401/4403', async () => {
   resetWorkspaceEndpoint()
   localStorage.setItem('biu.account.token', 'tok_cursor')
   localStorage.setItem('biu.workspaceId', 'ws_cursor')
@@ -163,18 +188,9 @@ test('tracks monotonic WS seq per workspace, passes ?afterSeq on reconnect, hand
   const sockets: FakeSocket[] = []
   let snapshotPulls = 0
 
-  class FakeSocket {
-    url: string
-    onopen: (() => void) | null = null
-    onmessage: ((event: { data: string }) => void) | null = null
-    onclose: ((event: { code: number }) => void) | null = null
-    closed = false
+  class MockWebSocket extends FakeSocket {
     constructor(url: string) {
-      this.url = url
-      sockets.push(this)
-    }
-    close() {
-      this.closed = true
+      super(url, sockets)
     }
   }
 
@@ -186,7 +202,7 @@ test('tracks monotonic WS seq per workspace, passes ?afterSeq on reconnect, hand
       json: async () => ({ seq: snapshotPulls, plugins: [{ id: 'p-1' }], collections: [] }),
     } as Response
   }) as typeof fetch
-  globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket
+  globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket
 
   const ctx = new Context()
   const fork = ctx.plugin(snapshot)
@@ -206,9 +222,9 @@ test('tracks monotonic WS seq per workspace, passes ?afterSeq on reconnect, hand
     assert.equal(sockets[0]!.url.includes('afterSeq='), false)
 
     // Initial open + receive sequenced frames
-    sockets[0]!.onopen?.()
-    sockets[0]!.onmessage?.({ data: JSON.stringify({ type: 'database', seq: 41, payload: { path: '/pages' } }) })
-    sockets[0]!.onmessage?.({ data: JSON.stringify({ type: 'database', seq: 42, payload: { path: '/pages' } }) })
+    sockets[0]!.emitOpen()
+    sockets[0]!.emitMessage(JSON.stringify({ type: 'database', seq: 41, payload: { path: '/pages' } }))
+    sockets[0]!.emitMessage(JSON.stringify({ type: 'database', seq: 42, payload: { path: '/pages' } }))
 
     // Trigger reconnect via internal connect() -> must include ?afterSeq=42
     ;(svc as unknown as { connect: () => void }).connect()
@@ -217,14 +233,14 @@ test('tracks monotonic WS seq per workspace, passes ?afterSeq on reconnect, hand
     assert.match(sockets[1]!.url, /[?&]afterSeq=42\b/)
 
     // Reconnect onopen emits ws/reconnect on both SnapshotService bus and window
-    sockets[1]!.onopen?.()
+    sockets[1]!.emitOpen()
     await new Promise((resolve) => setTimeout(resolve, 25))
     assert.equal(reconnectEvents.length, 1)
     assert.equal(windowReconnectEvents.length, 1)
 
     // Receiving sync/reset clears cursor, pulls snapshot, and emits ws/reconnect(sync-reset)
     const pullsBeforeReset = snapshotPulls
-    sockets[1]!.onmessage?.({ data: JSON.stringify({ type: 'sync/reset', payload: {} }) })
+    sockets[1]!.emitMessage(JSON.stringify({ type: 'sync/reset', payload: {} }))
     await new Promise((resolve) => setTimeout(resolve, 25))
     assert.equal(snapshotPulls, pullsBeforeReset + 1)
     assert.equal(reconnectEvents.length, 2)
@@ -235,6 +251,14 @@ test('tracks monotonic WS seq per workspace, passes ?afterSeq on reconnect, hand
     await new Promise((resolve) => setTimeout(resolve, 25))
     assert.equal(sockets.length, 3)
     assert.equal(sockets[2]!.url.includes('afterSeq='), false)
+
+    // Closing with 4401 stops reconnection permanently
+    sockets[2]!.emitOpen()
+    sockets[2]!.emitClose(4401, 'unauthorized')
+    ;(svc as unknown as { connect: () => void }).connect()
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    assert.equal(sockets.length, 3)
+
     offMsg()
   } finally {
     window.removeEventListener('ws/reconnect', onWindowReconnect)

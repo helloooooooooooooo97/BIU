@@ -1,3 +1,5 @@
+import { deepEqual } from 'fast-equals'
+
 export type TableEditPatch = Record<string, unknown>
 export type TableEditEntry = {
   key: string
@@ -62,7 +64,7 @@ export class TableEditHistory {
           const before = pick(await entry.read(), keys)
           const saved = await entry.write(copy(entry.patch))
           const after = pick(saved, keys, entry.patch)
-          if (JSON.stringify(before) === JSON.stringify(after)) continue
+          if (deepEqual(before, after)) continue
           recorded.push({ key: entry.key, before, after, write: entry.write })
         } catch (err) {
           if (firstError === null) firstError = err

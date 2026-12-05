@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { evictCellCache, reuseRowStamp } from './table-paint-cache.ts'
+import { evictCellCache, isCellStampSame, makeCellStampEntry, reuseRowStamp } from './table-paint-cache.ts'
 
 test('refreshing row objects and dropping offscreen cells', () => {
   const fields = Array.from({ length: 12 }, (_, index) => `f${index}`)
@@ -39,4 +39,25 @@ test('refreshing row objects and dropping offscreen cells', () => {
   assert.equal(cells.size, 4)
   assert.equal(removed, 296)
   console.log(`cell cache after one column window: 300 -> ${cells.size}`)
+})
+
+test('isCellStampSame compares nested cell objects via deepEqual without eager JSON.stringify', () => {
+  const rowA = { id: 'r1', tag: { tags: ['t1'], values: { t1: { score: 1, label: 'ok' } } } }
+  const entry = makeCellStampEntry(rowA, 'tag', 'm1', 's1', false, 'el')
+
+  // Structurally equal object with different reference & key order matches
+  const rowSame = { id: 'r1', tag: { values: { t1: { label: 'ok', score: 1 } }, tags: ['t1'] } }
+  assert.equal(isCellStampSame(entry, rowSame, 'tag', 'm1', 's2', false), true)
+
+  // Nested change invalidates
+  const rowDiff = { id: 'r1', tag: { tags: ['t1'], values: { t1: { score: 2, label: 'ok' } } } }
+  assert.equal(isCellStampSame(entry, rowDiff, 'tag', 'm1', 's2', false), false)
+
+  // Meta change invalidates
+  assert.equal(isCellStampSame(entry, rowSame, 'tag', 'm2', 's1', false), false)
+
+  // Composite column compares rowStamp
+  const compEntry = makeCellStampEntry(rowA, 'actions', 'm1', 's1', true, 'el')
+  assert.equal(isCellStampSame(compEntry, rowDiff, 'actions', 'm1', 's1', true), true)
+  assert.equal(isCellStampSame(compEntry, rowDiff, 'actions', 'm1', 's2', true), false)
 })
