@@ -1092,6 +1092,17 @@
   }
 }
 
+.workbench-home.is-full-width .workbench-home-inner {
+  max-width: none;
+}
+
+@container (min-width: 1001px) {
+  .workbench-home.is-full-width .workbench-home-inner {
+    padding-left: 72px;
+    padding-right: 40px;
+  }
+}
+
 /* Responsive: Narrow Split Panes tighten inner padding and grid columns */
 @container (max-width: 680px) {
   .workbench-home-inner {

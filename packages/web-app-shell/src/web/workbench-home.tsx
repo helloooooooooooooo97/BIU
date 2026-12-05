@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type MouseEvent,
 } from 'react'
@@ -29,7 +30,12 @@ import { callApiResult } from '@biu/biu-ui/typed-api'
 import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
 import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
 import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
-import { InspectorHomeCatalog, type ShellInspectorCatalogItem } from './data-bridge.ts'
+import {
+  InspectorHomeCatalog,
+  getPagePrefs,
+  subscribePageWidth,
+  type ShellInspectorCatalogItem,
+} from './data-bridge.ts'
 import { inspectorCollectionMeta } from './inspector-panels.ts'
 import {
   SEARCH_SCOPES,
@@ -621,6 +627,11 @@ export const WorkbenchHome = memo(function WorkbenchHome({
   hideNavRail = false,
 }: WorkbenchHomeProps) {
   const workspaceProfile = useWorkspaceProfile()
+  const isFullWidth = useSyncExternalStore(
+    subscribePageWidth,
+    () => Boolean(getPagePrefs().wide),
+    () => false,
+  )
   const [query, setQuery] = useState('')
   const [scope, setScope] = useState<'all' | SearchKind>('all')
   const [activeIndex, setActiveIndex] = useState(0)
@@ -1284,7 +1295,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
 
   return (
     <div
-      className="workbench-home"
+      className={`workbench-home${isFullWidth ? ' is-full-width' : ''}`}
       data-testid="workbench-home"
     >
       {!hideNavRail ? (

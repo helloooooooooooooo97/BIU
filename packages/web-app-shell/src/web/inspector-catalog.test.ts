@@ -9,6 +9,7 @@ import { mergeInspectorBind, normalizeInspectorBind } from '../../../type-sessio
 import { orderOpenedTabsWithPinned, reorderOpenedTabsRespectingPins } from './workbench-store.ts'
 import { inspectorCollectionMeta, inspectorHomeRank, isInspectorHomeOffer, nextRepeatableTabId, pruneOpenedForCollections, resolveInspectorTab, slotTabId } from './inspector-panels.ts'
 import { createWorkbenchLayoutStore, WORKBENCH_CATALOG_TAB_ID } from './workbench-layout-store.ts'
+import { registerShellDataBridge } from './data-bridge.ts'
 import { WorkbenchTabBar } from './workbench-tab-bar.tsx'
 import { MergePanesIcon, SplitDownIcon, SplitRightIcon, WorkbenchPaneMoreMenu } from './workbench-split-view.tsx'
 import type { WorkbenchTabMeta } from './workbench-stage-pane.tsx'
@@ -188,22 +189,39 @@ test('sidebar create-agent button is hidden when expanded and only shown when co
 test('workbench tabs support browser-style pinning, unified pane menu with Heroicons, and pin-aware ordering', () => {
   const onSplitRight = vi.fn()
   const onSplitDown = vi.fn()
-  const menuView = render(
-    createElement(WorkbenchPaneMoreMenu, {
-      leafId: 'leaf-main',
-      isSplit: false,
-      onSplitRight,
-      onSplitDown,
-    }),
-  )
-  fireEvent.click(screen.getByTestId('inspector-pane-more'))
-  const menu = screen.getByTestId('inspector-pane-more-menu')
-  assert.ok(menu)
-  assert.ok(menu.querySelectorAll('svg').length >= 2)
-  assert.ok(render(createElement(SplitRightIcon)).container.querySelector('svg'))
-  assert.ok(render(createElement(SplitDownIcon)).container.querySelector('svg'))
-  assert.ok(render(createElement(MergePanesIcon)).container.querySelector('svg'))
-  assert.ok(menuView.container)
+  const unregister = registerShellDataBridge({
+    LayoutPrefsMenu: (props: Record<string, unknown>) =>
+      createElement(
+        'div',
+        { 'data-testid': 'mock-layout-prefs-menu', className: String(props.className ?? '') },
+        '宽屏',
+      ),
+  })
+  try {
+    const menuView = render(
+      createElement(WorkbenchPaneMoreMenu, {
+        leafId: 'leaf-main',
+        isSplit: false,
+        onSplitRight,
+        onSplitDown,
+      }),
+    )
+    fireEvent.click(screen.getByTestId('inspector-pane-more'))
+    const menu = screen.getByTestId('inspector-pane-more-menu')
+    assert.ok(menu)
+    assert.ok(menu.querySelectorAll('svg').length >= 2)
+    const prefsWrap = screen.getByTestId('inspector-pane-layout-prefs')
+    assert.ok(prefsWrap)
+    const prefsMenu = screen.getByTestId('mock-layout-prefs-menu')
+    assert.ok(prefsMenu.className.includes('is-anchored'))
+    assert.match(prefsMenu.textContent ?? '', /宽屏/)
+    assert.ok(render(createElement(SplitRightIcon)).container.querySelector('svg'))
+    assert.ok(render(createElement(SplitDownIcon)).container.querySelector('svg'))
+    assert.ok(render(createElement(MergePanesIcon)).container.querySelector('svg'))
+    assert.ok(menuView.container)
+  } finally {
+    unregister()
+  }
 
   assert.match(css, /\.inspector-tab\.is-pinned/)
   assert.match(css, /\.inspector-tab\.is-pinned \.inspector-crumb-actions/)
