@@ -59,7 +59,7 @@ test('inspector supports repeatable tabs, pin-aware closing, and middle-click cl
       'catalog',
       {
         id: 'catalog',
-        label: '数据目录',
+        label: '首页',
         repeatable: true,
         props: {},
       } as unknown as WorkbenchTabMeta,

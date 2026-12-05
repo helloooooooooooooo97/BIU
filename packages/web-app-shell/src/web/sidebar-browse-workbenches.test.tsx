@@ -329,7 +329,7 @@ describe('sidebar 浏览 section, level-2 workbench tabs, and tab drag-and-drop'
     assert.deepEqual(sidebarTabOrder, ['database:/plugins', 'database:/pages', 'database:/skills'])
   })
 
-  it('adds a default 数据目录 tab when clicking the hover + button on a workbench row', async () => {
+  it('adds a default 首页 tab when clicking the hover + button on a workbench row', async () => {
     const { source, slots, useSessionView } = makeInspectorFixture()
     const view = render(
       <MemoryRouter initialEntries={['/agents/s-1']}>
@@ -365,8 +365,8 @@ describe('sidebar 浏览 section, level-2 workbench tabs, and tab drag-and-drop'
       view.getByTestId('sidebar-workbench-tabs-default').querySelectorAll('[data-testid^="sidebar-workbench-tab-default-"]'),
     )
     assert.equal(subTabs.length, 2)
-    assert.equal(subTabs[0]!.textContent, '数据目录')
-    assert.equal(subTabs[1]!.textContent, '数据目录')
+    assert.equal(subTabs[0]!.textContent, '首页')
+    assert.equal(subTabs[1]!.textContent, '首页')
 
     // Clicking + again while already on default workbench appends another catalog tab
     await act(async () => {

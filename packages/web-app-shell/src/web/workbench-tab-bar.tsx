@@ -1,6 +1,6 @@
 import { memo, useSyncExternalStore, type MouseEvent, type RefObject } from 'react'
 import { useStore } from 'zustand'
-import { PlusIcon, Squares2X2Icon, XMarkIcon } from '@heroicons/react/16/solid'
+import { HomeIcon, PlusIcon, Squares2X2Icon, XMarkIcon } from '@heroicons/react/16/solid'
 import { RecordIconView } from '@biu/biu-ui/record-icon'
 import { chromeIcon } from './chrome-icon.ts'
 import { getInspectorCaption, getInspectorCaptionVersion, subscribeInspectorCaptions } from './inspector-captions.ts'
@@ -127,7 +127,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
       {leafTabs.length === 0
         ? (() => {
             const catalogCaption = captionRev >= 0 ? getInspectorCaption(WORKBENCH_CATALOG_TAB_ID) : undefined
-            const catalogLabel = catalogCaption?.label || '数据目录'
+            const catalogLabel = catalogCaption?.label || '首页'
             const isCatalogPinned = pinnedSet.has(WORKBENCH_CATALOG_TAB_ID)
             return (
               <div
@@ -149,7 +149,7 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
                   {catalogCaption?.emoji ? (
                     <RecordIconView value={catalogCaption.emoji} className="fsdb-record-emoji" />
                   ) : (
-                    <Squares2X2Icon {...chromeIcon} />
+                    <HomeIcon {...chromeIcon} />
                   )}
                   {isCatalogPinned ? null : <span className="inspector-tab-label">{catalogLabel}</span>}
                 </button>
@@ -291,8 +291,8 @@ export const WorkbenchTabBar = memo(function WorkbenchTabBar({
       <button
         type="button"
         className="chat-view-header-expand inspector-tab-add shrink-0"
-        title="新建数据目录"
-        aria-label="新建数据目录"
+        title="新建标签页"
+        aria-label="新建标签页"
         data-testid={attachRef ? 'inspector-add' : `inspector-pane-add-${leaf.id}`}
         onClick={() => onAddCatalogTab(leaf.id)}
       >
