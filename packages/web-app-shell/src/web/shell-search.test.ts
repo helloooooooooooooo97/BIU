@@ -14,8 +14,8 @@ import {
   tagsFromRecord,
   pluginRecordEnabled,
   visibleRowActions,
-  isGlobalSearchHotkey,
 } from './shell-search.tsx'
+import { useShellSearchState } from './use-shell-workspace-sync.ts'
 import { registerShellDataBridge } from './data-bridge.ts'
 import { consumeComposerFocusPending, isComposerFocusPending } from './chat-overlay.ts'
 
@@ -367,11 +367,32 @@ test('search hit actions delegate to registered collection chrome.Actions and em
 })
 
 test('⌘⇧F always opens global search; ⌘F skips the page editor', () => {
-  assert.equal(isGlobalSearchHotkey({ key: 'f', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true }), true)
-  assert.equal(isGlobalSearchHotkey({ key: 'F', metaKey: false, ctrlKey: true, altKey: false, shiftKey: true }, { inPageEditor: true }), true)
-  assert.equal(isGlobalSearchHotkey({ key: 'f', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }), true)
-  assert.equal(isGlobalSearchHotkey({ key: 'f', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }, { inPageEditor: true }), false)
-  assert.equal(isGlobalSearchHotkey({ key: 'f', metaKey: false, ctrlKey: false, altKey: false, shiftKey: true }), false)
+  function Harness() {
+    const { searchOpen, closeSearch } = useShellSearchState()
+    return createElement(
+      'div',
+      null,
+      createElement('div', { 'data-testid': 'search-open' }, String(searchOpen)),
+      createElement('button', { type: 'button', onClick: closeSearch }, 'close'),
+      createElement('div', { className: 'page-editor' }, createElement('input', { 'data-testid': 'editor-input' })),
+    )
+  }
+  const view = render(createElement(Harness))
+  const editorInput = view.getByTestId('editor-input')
+  const openState = () => view.getByTestId('search-open').textContent
+
+  assert.equal(openState(), 'false')
+  fireEvent.keyDown(editorInput, { key: 'f', metaKey: true })
+  assert.equal(openState(), 'false')
+  fireEvent.keyDown(editorInput, { key: 'F', ctrlKey: true, shiftKey: true })
+  assert.equal(openState(), 'true')
+  fireEvent.click(view.getByText('close'))
+  assert.equal(openState(), 'false')
+  fireEvent.keyDown(window, { key: 'f', metaKey: true })
+  assert.equal(openState(), 'true')
+  fireEvent.click(view.getByText('close'))
+  fireEvent.keyDown(window, { key: 'f', shiftKey: true })
+  assert.equal(openState(), 'false')
 })
 
 test('opening a session on the left via Shift+Enter navigates, closes search, and requests composer focus', async () => {

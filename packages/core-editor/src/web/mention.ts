@@ -1,9 +1,7 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { mergeAttributes } from '@tiptap/core'
-import { OVERLAY_Z, overlayZ } from '@biu/biu-ui/overlay-portal'
 import Mention, { type MentionNodeAttrs } from '@tiptap/extension-mention'
-import type { SuggestionProps } from '@tiptap/suggestion'
-import { ReactNodeViewRenderer, ReactRenderer } from '@tiptap/react'
+import { ReactNodeViewRenderer } from '@tiptap/react'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { pickChipAttrs, pickKindTone } from '@biu/core-pick/web'
 import { MentionList, type MentionPick } from './mention-list.tsx'
@@ -17,9 +15,9 @@ import {
   openMention,
 } from './mention-ref.ts'
 import { formatMentionMarkup, takeMentionMarkup } from '@biu/core-file-system/mention-markup'
-import { flip, offset, shift, size } from '@floating-ui/dom'
 import { rememberMentionTitle } from './mention-title-cache.ts'
 import { slashMayOpen } from './editor-live.ts'
+import { createSuggestionFloatingMiddleware, createSuggestionMenuRenderer } from './slash.ts'
 
 export type { MentionKind } from './mention-kind.tsx'
 export {
@@ -115,58 +113,6 @@ function mentionAnchor(target: EventTarget | null, root: Element) {
   const el = target.closest('a[data-type="mention"], span[data-type="mention"]')
   if (!(el instanceof HTMLElement) || !root.contains(el)) return null
   return el
-}
-
-type MentionRenderProps = SuggestionProps<MentionPick, MentionNodeAttrs> & {
-  mount?: (el: HTMLElement) => () => void
-}
-
-function renderMentionMenu() {
-  let component: ReactRenderer | null = null
-  let unmount: (() => void) | undefined
-  let cancelled = false
-  let pending: MentionRenderProps | null = null
-
-  return {
-    onStart(props: MentionRenderProps) {
-      cancelled = false
-      pending = props
-      if (!slashMayOpen(props.editor)) return
-      queueMicrotask(() => {
-        if (cancelled || !pending) return
-        const renderer = new ReactRenderer(MentionList, {
-          props: pending,
-          editor: pending.editor,
-        })
-        component = renderer
-        const el = renderer.element as HTMLElement
-        el.style.zIndex = String(overlayZ(OVERLAY_Z.expandLift, pending.editor.view?.dom))
-        el.style.maxHeight = `${Math.min(280, Math.max(120, window.innerHeight - 16))}px`
-        unmount = pending.mount?.(el)
-      })
-    },
-    onUpdate(props: MentionRenderProps) {
-      pending = { ...(pending ?? {}), ...props }
-      component?.updateProps(props)
-    },
-    onKeyDown(props: { event: KeyboardEvent }) {
-      if (props.event.key === 'Escape') {
-        cancelled = true
-        unmount?.()
-        return true
-      }
-      const ref = component?.ref as { onKeyDown?: (props: { event: KeyboardEvent }) => boolean } | null
-      return ref?.onKeyDown?.(props) ?? false
-    },
-    onExit() {
-      cancelled = true
-      pending = null
-      unmount?.()
-      unmount = undefined
-      component?.destroy()
-      component = null
-    },
-  }
 }
 
 export const pageMention = Mention.extend({
@@ -281,19 +227,8 @@ export const pageMention = Mention.extend({
     flip: false,
     floatingUi: {
       strategy: 'fixed',
-      middleware: [
-        offset(4),
-        flip({ padding: 8, crossAxis: false }),
-        shift({ padding: 8 }),
-        size({
-          padding: 8,
-          apply({ availableHeight, elements }) {
-            const maxHeight = Math.max(120, Math.min(280, Math.floor(availableHeight)))
-            elements.floating.style.maxHeight = `${maxHeight}px`
-          },
-        }),
-      ],
+      middleware: createSuggestionFloatingMiddleware(),
     },
-    render: renderMentionMenu,
+    render: createSuggestionMenuRenderer<MentionPick, MentionNodeAttrs>(MentionList),
   },
 })

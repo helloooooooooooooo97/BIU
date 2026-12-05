@@ -6,7 +6,7 @@ import { PickOverlay } from './overlay.tsx'
 
 export { PickService, getPick, usePickService, usePickState } from './service.ts'
 export { formatPicks, formatPick, parsePicks, splitPickStream, dedupePicks, chipLabel, chipCaption, pickKey, pickPreview, pickIdFromText, textPickFromSelection, textPickFromPlain, filePickFromPath, pathLeaf, pickDomAttrs, pickChipAttrs, pickRefFromAttrs, withPickLocus, withHostSource, lineSpanLabel, chipSpanLabel, type PickRef, type PickRangeCell } from './types.ts'
-export { PICK_CLIPBOARD_MIME, rememberPickClipboard, clearPickClipboard, readPickClipboard, isPlainPasteHotkey, markPlainPasteIntent, consumePlainPasteIntent } from './clipboard.ts'
+export { PICK_CLIPBOARD_MIME, rememberPickClipboard, clearPickClipboard, readPickClipboard, markPlainPasteIntent, consumePlainPasteIntent } from './clipboard.ts'
 export { bindEditorTextHost, editorHostFromNode } from './editor-host.ts'
 export { PickChip, PickChipLabel, PickKindGlyph, pickKindIcon, pickKindTone, canonicalPickKind, collectionPickKind, pickInspectCard, inspectPathTarget, revealInspectPath } from './chip.tsx'
 export { resolvePickFromNode, resolvePickFromEvent, resolvePickAtPoint, resolvePicksInRect, visiblePickBox, pickSurfaceFromNode, pickSurfaceAtPoint, serializeHtmlPickElement, sandboxInnerFromEvent } from './resolve.ts'

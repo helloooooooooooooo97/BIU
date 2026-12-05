@@ -1,13 +1,12 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { HeadlessDismiss } from '@biu/biu-ui/headless-dismiss'
 import { OVERLAY_Z, overlayPortalRoot, overlayZ } from '@biu/biu-ui/overlay-portal'
-import { autoUpdate, computePosition, flip, offset, shift, type VirtualElement } from '@floating-ui/dom'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowPathIcon, ArrowUpIcon, SparklesIcon } from '@heroicons/react/16/solid'
 import { resolveSessionMascot, SidebarMascot } from '@biu/public-mascot'
 import { useCordisService } from '@biu/web-slots'
-import { matchesEditorHotkey, type HotkeyEventLike } from './editor-hotkeys.ts'
+import { bindFloatingRect } from './comment-panel.tsx'
 
 type SessionListEntry = {
   id: string
@@ -80,10 +79,6 @@ function useInlineEditAgent(): GlobalAgentSnapshot | null {
     return next
   }, [view])
   return useSyncExternalStore(subscribe, getSnapshot, () => null)
-}
-
-export function isInlineEditHotkey(event: HotkeyEventLike) {
-  return matchesEditorHotkey(event, 'Mod+k')
 }
 
 export type InlineEditAnchorRect = {
@@ -200,52 +195,14 @@ export function InlineEditPopover({
   useLayoutEffect(() => {
     const el = boxRef.current
     if (!el) return
-    const rect = resolveInlineEditRect(target)
-    const virtualRef: VirtualElement = {
-      getBoundingClientRect: () => ({
-        x: rect.left,
-        y: rect.top,
-        top: rect.top,
-        bottom: rect.bottom,
-        left: rect.left,
-        right: rect.right,
-        width: Math.max(0, rect.right - rect.left),
-        height: Math.max(0, rect.bottom - rect.top),
-      }),
-    }
-    let cancelled = false
-    const update = () => {
+    return bindFloatingRect(resolveInlineEditRect(target), el, (nextLeft, nextTop) => {
       const width = inlineEditWidth()
-      const rootBoundary =
-        typeof document !== 'undefined' &&
-        typeof window !== 'undefined' &&
-        (document.documentElement.clientHeight === 0 || document.documentElement.clientWidth === 0)
-          ? { x: 0, y: 0, width: window.innerWidth || 1280, height: window.innerHeight || 800 }
-          : undefined
-      void computePosition(virtualRef, el, {
-        placement: 'bottom-start',
-        strategy: 'fixed',
-        middleware: [
-          offset(8),
-          flip({ padding: 12, crossAxis: false, ...(rootBoundary ? { rootBoundary } : {}) }),
-          shift({ padding: 12, ...(rootBoundary ? { rootBoundary } : {}) }),
-        ],
-      }).then(({ x, y }) => {
-        if (cancelled) return
-        const nextLeft = Math.round(x)
-        const nextTop = Math.round(y)
-        setPos((prev) =>
-          prev.top === nextTop && prev.left === nextLeft && prev.width === width
-            ? prev
-            : { top: nextTop, left: nextLeft, width },
-        )
-      })
-    }
-    const stop = autoUpdate(virtualRef, el, update)
-    return () => {
-      cancelled = true
-      stop()
-    }
+      setPos((prev) =>
+        prev.top === nextTop && prev.left === nextLeft && prev.width === width
+          ? prev
+          : { top: nextTop, left: nextLeft, width },
+      )
+    })
   }, [target])
 
   const submit = async () => {

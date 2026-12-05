@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useState } from 'react'
+import { memo, useLayoutEffect, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom'
 import {
@@ -50,6 +50,38 @@ export const ChannelLoadingSkeleton = memo(function ChannelLoadingSkeleton() {
     </div>
   )
 })
+
+function ChannelMenuItem({
+  testId,
+  danger,
+  icon,
+  label,
+  onClose,
+  onRun,
+}: {
+  testId?: string
+  danger?: boolean
+  icon: ReactNode
+  label: string
+  onClose: () => void
+  onRun: () => void
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      data-testid={testId}
+      className={`flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] hover:bg-(--biu-color-bg-popover-hover) ${danger ? 'text-(--biu-color-danger)' : 'text-(--biu-color-text)'}`}
+      onClick={() => {
+        onClose()
+        onRun()
+      }}
+    >
+      {icon}
+      <span>{label}</span>
+    </button>
+  )
+}
 
 export const ChannelMessageMenu = memo(function ChannelMessageMenu({
   channelId,
@@ -127,117 +159,74 @@ export const ChannelMessageMenu = memo(function ChannelMessageMenu({
         style={{ top: pos.top, left: pos.left }}
         className="fixed z-50 w-44 rounded-[var(--biu-radius-popover)] border border-(--biu-color-border-popover) bg-(--biu-color-bg-popover) p-1 shadow-(--biu-shadow-popover)"
       >
-        <button
-          type="button"
-          role="menuitem"
-          className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
-          onClick={() => {
-            onClose()
-            onReply(targetMsg)
-          }}
-        >
-          <ArrowUturnLeftIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
-          <span>引用回复</span>
-        </button>
-        <button
-          type="button"
-          role="menuitem"
-          className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
-          onClick={() => {
-            onClose()
+        <ChannelMenuItem
+          icon={<ArrowUturnLeftIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />}
+          label="引用回复"
+          onClose={onClose}
+          onRun={() => onReply(targetMsg)}
+        />
+        <ChannelMenuItem
+          icon={<Square2StackIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />}
+          label="复制内容"
+          onClose={onClose}
+          onRun={() => {
             if (targetMsg.text.trim()) void copyTextToClipboard(targetMsg.text)
           }}
-        >
-          <Square2StackIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
-          <span>复制内容</span>
-        </button>
-        <button
-          type="button"
-          role="menuitem"
-          data-testid={`channel-msg-pin-${targetMsg.id}`}
-          className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
-          onClick={() => {
-            onClose()
-            void toggleChannelPinMessage(channelId, targetMsg.id)
-          }}
-        >
-          <BookmarkIcon className={`size-3.5 shrink-0 ${targetMsg.pinnedAt ? 'text-amber-500' : 'text-(--biu-color-icon)'}`} />
-          <span>{targetMsg.pinnedAt ? '取消置顶' : '置顶消息'}</span>
-        </button>
-        <button
-          type="button"
-          role="menuitem"
-          data-testid={`channel-msg-save-${targetMsg.id}`}
-          className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
-          onClick={() => {
-            onClose()
-            void toggleChannelSaveMessage(channelId, targetMsg.id)
-          }}
-        >
-          <StarIcon className={`size-3.5 shrink-0 ${targetMsg.savedByMe ? 'text-amber-400' : 'text-(--biu-color-icon)'}`} />
-          <span>{targetMsg.savedByMe ? '取消收藏' : '收藏消息'}</span>
-        </button>
-        <button
-          type="button"
-          role="menuitem"
-          data-testid={`channel-msg-to-page-${targetMsg.id}`}
-          className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
-          onClick={() => {
-            onClose()
-            onSaveAsPage(targetMsg)
-          }}
-        >
-          <DocumentPlusIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
-          <span>存为页面</span>
-        </button>
+        />
+        <ChannelMenuItem
+          testId={`channel-msg-pin-${targetMsg.id}`}
+          icon={<BookmarkIcon className={`size-3.5 shrink-0 ${targetMsg.pinnedAt ? 'text-amber-500' : 'text-(--biu-color-icon)'}`} />}
+          label={targetMsg.pinnedAt ? '取消置顶' : '置顶消息'}
+          onClose={onClose}
+          onRun={() => void toggleChannelPinMessage(channelId, targetMsg.id)}
+        />
+        <ChannelMenuItem
+          testId={`channel-msg-save-${targetMsg.id}`}
+          icon={<StarIcon className={`size-3.5 shrink-0 ${targetMsg.savedByMe ? 'text-amber-400' : 'text-(--biu-color-icon)'}`} />}
+          label={targetMsg.savedByMe ? '取消收藏' : '收藏消息'}
+          onClose={onClose}
+          onRun={() => void toggleChannelSaveMessage(channelId, targetMsg.id)}
+        />
+        <ChannelMenuItem
+          testId={`channel-msg-to-page-${targetMsg.id}`}
+          icon={<DocumentPlusIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />}
+          label="存为页面"
+          onClose={onClose}
+          onRun={() => onSaveAsPage(targetMsg)}
+        />
         {mIsOwnAgent ? (
-          <button
-            type="button"
-            role="menuitem"
-            data-testid={`channel-msg-sync-${targetMsg.id}`}
-            className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
-            onClick={() => {
-              onClose()
-              onSyncToAgent(targetMsg)
-            }}
-          >
-            {syncedMsgIds[targetMsg.id] ? (
-              <CheckIcon className="size-3.5 shrink-0 text-emerald-500" />
-            ) : (
-              <BookmarkSquareIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
-            )}
-            <span>{syncedMsgIds[targetMsg.id] ? '已同步到 1v1' : '同步到 1v1'}</span>
-          </button>
+          <ChannelMenuItem
+            testId={`channel-msg-sync-${targetMsg.id}`}
+            icon={
+              syncedMsgIds[targetMsg.id] ? (
+                <CheckIcon className="size-3.5 shrink-0 text-emerald-500" />
+              ) : (
+                <BookmarkSquareIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
+              )
+            }
+            label={syncedMsgIds[targetMsg.id] ? '已同步到 1v1' : '同步到 1v1'}
+            onClose={onClose}
+            onRun={() => onSyncToAgent(targetMsg)}
+          />
         ) : null}
         {mCanEdit ? (
-          <button
-            type="button"
-            role="menuitem"
-            data-testid={`channel-msg-edit-${targetMsg.id}`}
-            className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-text) hover:bg-(--biu-color-bg-popover-hover)"
-            onClick={() => {
-              onClose()
-              onStartEdit(targetMsg)
-            }}
-          >
-            <PencilSquareIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
-            <span>编辑</span>
-          </button>
+          <ChannelMenuItem
+            testId={`channel-msg-edit-${targetMsg.id}`}
+            icon={<PencilSquareIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />}
+            label="编辑"
+            onClose={onClose}
+            onRun={() => onStartEdit(targetMsg)}
+          />
         ) : null}
         {mCanRecall ? (
-          <button
-            type="button"
-            role="menuitem"
-            data-testid={`channel-msg-recall-${targetMsg.id}`}
-            className="flex w-full cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-(--biu-color-danger) hover:bg-(--biu-color-bg-popover-hover)"
-            onClick={() => {
-              onClose()
-              onRecall(targetMsg)
-            }}
-          >
-            <ArrowUturnLeftIcon className="size-3.5 shrink-0" />
-            <span>撤回消息</span>
-          </button>
+          <ChannelMenuItem
+            testId={`channel-msg-recall-${targetMsg.id}`}
+            danger
+            icon={<ArrowUturnLeftIcon className="size-3.5 shrink-0" />}
+            label="撤回消息"
+            onClose={onClose}
+            onRun={() => onRecall(targetMsg)}
+          />
         ) : null}
       </div>
     </HeadlessDismiss>,

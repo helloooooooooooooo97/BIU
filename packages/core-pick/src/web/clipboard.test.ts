@@ -1,10 +1,11 @@
+/** @vitest-environment jsdom */
 import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
+import { matchesHotkey } from '@biu/biu-ui/hotkeys'
 import {
   PICK_CLIPBOARD_MIME,
   clearPickClipboard,
   consumePlainPasteIntent,
-  isPlainPasteHotkey,
   markPlainPasteIntent,
   readPickClipboard,
   rememberPickClipboard,
@@ -63,18 +64,9 @@ test('empty plain clipboard match expires after TTL', () => {
 })
 
 test('plain paste hotkey and intent work for Cmd+Shift+V / Ctrl+Shift+V', () => {
-  assert.equal(
-    isPlainPasteHotkey({ key: 'v', metaKey: true, ctrlKey: false, shiftKey: true, altKey: false }),
-    true,
-  )
-  assert.equal(
-    isPlainPasteHotkey({ key: 'V', metaKey: false, ctrlKey: true, shiftKey: true, altKey: false }),
-    true,
-  )
-  assert.equal(
-    isPlainPasteHotkey({ key: 'v', metaKey: true, ctrlKey: false, shiftKey: false, altKey: false }),
-    false,
-  )
+  assert.equal(matchesHotkey(new KeyboardEvent('keydown', { key: 'v', metaKey: true, shiftKey: true }), 'Mod+Shift+v', { ignoreRepeat: false }), true)
+  assert.equal(matchesHotkey(new KeyboardEvent('keydown', { key: 'V', ctrlKey: true, shiftKey: true }), 'Mod+Shift+v', { ignoreRepeat: false }), true)
+  assert.equal(matchesHotkey(new KeyboardEvent('keydown', { key: 'v', metaKey: true }), 'Mod+Shift+v', { ignoreRepeat: false }), false)
 
   markPlainPasteIntent(1000)
   assert.equal(consumePlainPasteIntent(1200), true)

@@ -3,8 +3,9 @@ import { afterEach, test, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { Context, Service } from 'cordis'
+import { matchesHotkey } from '@biu/biu-ui/hotkeys'
 import { CordisProvider } from '@biu/web-slots'
-import { InlineEditPopover, bindInlineEditSessionView, isInlineEditHotkey } from './inline-edit-popover.tsx'
+import { InlineEditPopover, bindInlineEditSessionView } from './inline-edit-popover.tsx'
 
 afterEach(() => {
   cleanup()
@@ -12,12 +13,12 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-test('isInlineEditHotkey matches Cmd/Ctrl+K only and guards isComposing', () => {
-  assert.equal(isInlineEditHotkey({ key: 'k', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }), true)
-  assert.equal(isInlineEditHotkey({ key: 'K', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false }), true)
-  assert.equal(isInlineEditHotkey({ key: 'k', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, isComposing: true }), false)
-  assert.equal(isInlineEditHotkey({ key: 'k', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true }), false)
-  assert.equal(isInlineEditHotkey({ key: 'l', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }), false)
+test('inline edit hotkey Mod+k matches Cmd/Ctrl+K only and guards isComposing', () => {
+  assert.equal(matchesHotkey(new KeyboardEvent('keydown', { key: 'k', metaKey: true }), 'Mod+k'), true)
+  assert.equal(matchesHotkey(new KeyboardEvent('keydown', { key: 'K', ctrlKey: true }), 'Mod+k'), true)
+  assert.equal(matchesHotkey(new KeyboardEvent('keydown', { key: 'k', metaKey: true, isComposing: true }), 'Mod+k'), false)
+  assert.equal(matchesHotkey(new KeyboardEvent('keydown', { key: 'k', metaKey: true, shiftKey: true }), 'Mod+k'), false)
+  assert.equal(matchesHotkey(new KeyboardEvent('keydown', { key: 'l', metaKey: true }), 'Mod+k'), false)
 })
 
 test('InlineEditPopover uses global agent avatar, forwards sessionId, submits on Enter, and closes on Escape', async () => {

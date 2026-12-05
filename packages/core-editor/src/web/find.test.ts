@@ -7,8 +7,8 @@ import { Editor } from '@tiptap/core'
 import { NodeSelection } from '@tiptap/pm/state'
 import { findInPmDoc, findRanges, htmlVisibleText, wrapFindIndex } from './find-ranges.ts'
 import { applyEditorFind } from './find-plugin.ts'
+import { matchesHotkey } from '@biu/biu-ui/hotkeys'
 import { recordEditorExtensions } from './kit.ts'
-import { isFindHotkey } from './find-bar.tsx'
 import { EditorDetailSearch } from './editor-detail-search.tsx'
 import { EDITOR_DETAIL_TOOLS } from './editor-content-views.ts'
 import { patchPageFind } from './editor-view-state.ts'
@@ -94,10 +94,10 @@ test('findInPmDoc matches across marks in one paragraph', () => {
   editor.destroy()
 })
 
-test('isFindHotkey is command/ctrl f without shift', () => {
-  assert.equal(isFindHotkey({ key: 'f', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }), true)
-  assert.equal(isFindHotkey({ key: 'f', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false }), true)
-  assert.equal(isFindHotkey({ key: 'f', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true }), false)
+test('find hotkey Mod+f matches Cmd/Ctrl+F without shift', () => {
+  assert.equal(matchesHotkey(new KeyboardEvent('keydown', { key: 'f', metaKey: true }), 'Mod+f'), true)
+  assert.equal(matchesHotkey(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true }), 'Mod+f'), true)
+  assert.equal(matchesHotkey(new KeyboardEvent('keydown', { key: 'f', metaKey: true, shiftKey: true }), 'Mod+f'), false)
 })
 
 test('page find lives inline in the detail toolbar (not a portal) with prev/next navigation', () => {

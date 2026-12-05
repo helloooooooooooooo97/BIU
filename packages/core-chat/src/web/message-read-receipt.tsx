@@ -172,11 +172,7 @@ export const MessageReadReceipt = memo(function MessageReadReceipt({
         ref={btnRef}
         type="button"
         className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-[11px] leading-none transition-colors hover:bg-(--biu-color-bg-hover) hover:text-(--biu-color-text)${
-          allRead
-            ? ' text-(--biu-color-text-muted)'
-            : readCount > 0
-              ? ' text-(--biu-color-text-muted)'
-              : ' text-(--biu-color-text-subtle)'
+          readCount > 0 ? ' text-(--biu-color-text-muted)' : ' text-(--biu-color-text-subtle)'
         }`}
         data-testid={`channel-msg-read-${messageId}`}
         aria-label={ariaLabel}
@@ -220,34 +216,28 @@ export const MessageReadReceipt = memo(function MessageReadReceipt({
               role="tablist"
               aria-label="已读与未读成员"
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === 'read'}
-                data-testid={`channel-msg-read-tab-read-${messageId}`}
-                className={`cursor-pointer border-0 border-b-2 bg-transparent pb-1.5 text-[12px] font-medium transition-colors ${
-                  tab === 'read'
-                    ? 'border-(--biu-color-emphasis) text-(--biu-color-text)'
-                    : 'border-transparent text-(--biu-color-text-muted) hover:text-(--biu-color-text)'
-                }`}
-                onClick={() => setTab('read')}
-              >
-                已读 ({readers.length})
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === 'unread'}
-                data-testid={`channel-msg-read-tab-unread-${messageId}`}
-                className={`cursor-pointer border-0 border-b-2 bg-transparent pb-1.5 text-[12px] font-medium transition-colors ${
-                  tab === 'unread'
-                    ? 'border-(--biu-color-emphasis) text-(--biu-color-text)'
-                    : 'border-transparent text-(--biu-color-text-muted) hover:text-(--biu-color-text)'
-                }`}
-                onClick={() => setTab('unread')}
-              >
-                未读 ({unreaders.length})
-              </button>
+              {(
+                [
+                  { id: 'read', label: `已读 (${readers.length})` },
+                  { id: 'unread', label: `未读 (${unreaders.length})` },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === item.id}
+                  data-testid={`channel-msg-read-tab-${item.id}-${messageId}`}
+                  className={`cursor-pointer border-0 border-b-2 bg-transparent pb-1.5 text-[12px] font-medium transition-colors ${
+                    tab === item.id
+                      ? 'border-(--biu-color-emphasis) text-(--biu-color-text)'
+                      : 'border-transparent text-(--biu-color-text-muted) hover:text-(--biu-color-text)'
+                  }`}
+                  onClick={() => setTab(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
             </div>
             <div className="max-h-[220px] overflow-y-auto p-1.5">
               {activeList.length === 0 ? (

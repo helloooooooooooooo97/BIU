@@ -5,21 +5,10 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, test } from 'vitest'
 import { inferModelCapabilities, type ModelModeValues } from '../shared/model-catalog.ts'
 import { modelKnobs } from './model-mode.tsx'
-import { ComposerModelMenu, placeComposerModelFlyout, type ComposerModelOption } from './composer-model-menu.tsx'
+import { ComposerModelMenu, type ComposerModelOption } from './composer-model-menu.tsx'
 
 afterEach(() => {
   cleanup()
-})
-
-test('model flyout opens left when the panel sits on the right edge', () => {
-  const box = placeComposerModelFlyout({ left: 1100, right: 1328, bottom: 700 }, 200, 1440, 800)
-  assert.equal(box.left, 1100 - 6 - 200)
-  assert.equal(box.bottom, 100)
-})
-
-test('model flyout opens right when there is room', () => {
-  const box = placeComposerModelFlyout({ left: 40, right: 268, bottom: 700 }, 200, 1440, 800)
-  assert.equal(box.left, 268 + 6)
 })
 
 test('modelKnobs derives localized toggle and choice controls from model capabilities', () => {

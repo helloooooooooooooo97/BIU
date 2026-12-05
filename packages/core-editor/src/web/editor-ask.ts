@@ -6,11 +6,6 @@ import {
   type PickRef,
 } from '@biu/core-pick/web'
 import { markdownLocusFromSelection, type MarkdownLocus } from './markdown-locus.ts'
-import { matchesEditorHotkey, type HotkeyEventLike } from './editor-hotkeys.ts'
-
-export function isSendChatHotkey(event: HotkeyEventLike) {
-  return matchesEditorHotkey(event, 'Mod+l')
-}
 
 export function pickFromLocus(
   path: string | undefined,

@@ -1,13 +1,15 @@
+/** @vitest-environment jsdom */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
+import { matchesHotkey } from '@biu/biu-ui/hotkeys'
 import { Editor } from '@tiptap/core'
 import { recordEditorExtensions } from './kit.ts'
-import { isSendChatHotkey, pickFromEditor, pickFromLocus } from './editor-ask.ts'
+import { pickFromEditor, pickFromLocus } from './editor-ask.ts'
 
 test('chat hotkey is command/ctrl l', () => {
-  assert.equal(isSendChatHotkey({ key: 'l', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false }), true)
-  assert.equal(isSendChatHotkey({ key: 'l', metaKey: true, ctrlKey: false, altKey: true, shiftKey: false }), false)
-  assert.equal(isSendChatHotkey({ key: 'k', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }), false)
+  assert.equal(matchesHotkey(new KeyboardEvent('keydown', { key: 'l', ctrlKey: true }), 'Mod+l'), true)
+  assert.equal(matchesHotkey(new KeyboardEvent('keydown', { key: 'l', metaKey: true, altKey: true }), 'Mod+l'), false)
+  assert.equal(matchesHotkey(new KeyboardEvent('keydown', { key: 'k', metaKey: true }), 'Mod+l'), false)
 })
 
 test('pickFromLocus keeps path and markdown lines', () => {

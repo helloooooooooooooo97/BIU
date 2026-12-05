@@ -3,9 +3,9 @@ import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { FSDB_CHANGE_EVENT, parseFsdbChange } from '@biu/type-file-system'
+import { matchesHotkey } from '@biu/biu-ui/hotkeys'
 import { computePosition, type VirtualElement } from '@floating-ui/dom'
 import { CommentInlinePopover, CommentPanel, INLINE_COMMENT_POPOVER_MIDDLEWARE, layoutRailCards } from './comment-panel.tsx'
-import { isCommentHotkey } from './record-editor.tsx'
 import { apiUpdateComment, sortCommentThreadsByPosition, type CommentThread } from './comment-store.ts'
 
 afterEach(() => {
@@ -209,13 +209,13 @@ test('layoutRailCards aligns cards to anchor lines and prevents vertical overlap
   assert.equal(totalHeight, 690)
 })
 
-test('isCommentHotkey matches Cmd+M / Ctrl+M without Alt/Shift and guards isComposing', () => {
-  assert.equal(isCommentHotkey({ key: 'm', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }), true)
-  assert.equal(isCommentHotkey({ key: 'M', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false }), true)
-  assert.equal(isCommentHotkey({ key: 'm', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, isComposing: true }), false)
-  assert.equal(isCommentHotkey({ key: 'm', metaKey: true, ctrlKey: false, altKey: true, shiftKey: false }), false)
-  assert.equal(isCommentHotkey({ key: 'm', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true }), false)
-  assert.equal(isCommentHotkey({ key: 'k', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }), false)
+test('comment hotkey Mod+m matches Cmd/Ctrl+M without Alt/Shift and guards isComposing', () => {
+  assert.equal(matchesHotkey(new KeyboardEvent('keydown', { key: 'm', metaKey: true }), 'Mod+m'), true)
+  assert.equal(matchesHotkey(new KeyboardEvent('keydown', { key: 'M', ctrlKey: true }), 'Mod+m'), true)
+  assert.equal(matchesHotkey(new KeyboardEvent('keydown', { key: 'm', metaKey: true, isComposing: true }), 'Mod+m'), false)
+  assert.equal(matchesHotkey(new KeyboardEvent('keydown', { key: 'm', metaKey: true, altKey: true }), 'Mod+m'), false)
+  assert.equal(matchesHotkey(new KeyboardEvent('keydown', { key: 'm', metaKey: true, shiftKey: true }), 'Mod+m'), false)
+  assert.equal(matchesHotkey(new KeyboardEvent('keydown', { key: 'k', metaKey: true }), 'Mod+m'), false)
 })
 
 test('INLINE_COMMENT_POPOVER_MIDDLEWARE places popover below anchor like Cmd+K and flips above near bottom', async () => {

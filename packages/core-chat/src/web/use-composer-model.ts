@@ -1,4 +1,5 @@
 import { onAppEvent } from '@biu/biu-ui/app-events'
+import { runWithFinally } from '@biu/biu-ui/async-utils'
 import { useEffect, useState } from 'react'
 import {
   EFFORT_KNOB,
@@ -16,7 +17,6 @@ import {
   normalizeModelCatalog,
   parseEndpointConfig,
   postChatConfig,
-  runAsyncFinally,
   type ChatConfigPayload,
   type ModelOption,
   type ToolCatalogItem,
@@ -125,7 +125,7 @@ export function useComposerModel(modelOpen: boolean) {
   async function selectModel(option: ModelOption) {
     if (modelBusy || option.id === modelOption.id) return
     setModelBusy(true)
-    await runAsyncFinally(
+    await runWithFinally(
       async () => {
         const data = await postChatConfig<{
           provider?: string
@@ -151,7 +151,7 @@ export function useComposerModel(modelOpen: boolean) {
 
   async function patchModelMode(next: Partial<ModelModeValues>) {
     setModelBusy(true)
-    await runAsyncFinally(
+    await runWithFinally(
       async () => {
         const data = await postChatConfig<{
           thinking?: ThinkingMode

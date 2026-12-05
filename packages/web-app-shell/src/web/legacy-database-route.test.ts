@@ -1,3 +1,4 @@
+/** @vitest-environment jsdom */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { isAgentSwitchHotkey, parseLegacyDatabaseReveal } from './index.tsx'
@@ -12,11 +13,11 @@ test('isAgentPagePath distinguishes agent pages from channels and other routes',
 })
 
 test('isAgentSwitchHotkey matches Cmd+L / Ctrl+L without extra modifiers', () => {
-  assert.equal(isAgentSwitchHotkey({ key: 'l', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }), true)
-  assert.equal(isAgentSwitchHotkey({ key: 'L', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false }), true)
-  assert.equal(isAgentSwitchHotkey({ key: 'l', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true }), false)
-  assert.equal(isAgentSwitchHotkey({ key: 'l', metaKey: true, ctrlKey: false, altKey: true, shiftKey: false }), false)
-  assert.equal(isAgentSwitchHotkey({ key: 'k', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }), false)
+  assert.equal(isAgentSwitchHotkey(new KeyboardEvent('keydown', { key: 'l', metaKey: true })), true)
+  assert.equal(isAgentSwitchHotkey(new KeyboardEvent('keydown', { key: 'L', ctrlKey: true })), true)
+  assert.equal(isAgentSwitchHotkey(new KeyboardEvent('keydown', { key: 'l', metaKey: true, shiftKey: true })), false)
+  assert.equal(isAgentSwitchHotkey(new KeyboardEvent('keydown', { key: 'l', metaKey: true, altKey: true })), false)
+  assert.equal(isAgentSwitchHotkey(new KeyboardEvent('keydown', { key: 'k', metaKey: true })), false)
 })
 
 test('parseLegacyDatabaseReveal maps /database routes to inspector reveal payloads', () => {
