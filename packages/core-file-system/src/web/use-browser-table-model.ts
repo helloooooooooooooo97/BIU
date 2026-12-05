@@ -16,9 +16,9 @@ import { collectQueryFields, type FilterGroup, type SortRule } from '../query-lo
 import { flatMapKey } from './browser-chrome-locks.ts'
 import {
   LIST_SEED_COLUMNS,
+  arrayVersionToken,
   collectSheetColumns,
   isListColumn,
-  recordsFingerprint,
   retainSavedColumn,
   rowsWithTreeKids,
   type StatResult,
@@ -59,7 +59,7 @@ import { TABLE_WINDOW_OVERSCAN, tableColumnWidth, tablePinColOffsets, tablePinCo
 import { loadTags } from './tag-catalog.ts'
 import { TREE_HAS_KIDS, listTreeChildren } from './tree-list.ts'
 import { cellFieldWritable } from './use-browser-cell-selection.ts'
-import { withManualOrderSorts } from './use-browser-list-loader.ts'
+import { getBlockPrefetcher, withManualOrderSorts } from './use-browser-list-loader.ts'
 import { loadCollapsedGroups } from './view-storage.ts'
 import type { TablePaintNode } from './windowed-table.tsx'
 
@@ -708,17 +708,25 @@ export function useBrowserTableModel(opts: UseBrowserTableModelOptions) {
     assignRef(loadTreeKidsRef, loadTreeKids)
   }, [loadTreeKids, loadTreeKidsRef])
 
-  const pickableIds = useMemo(() => {
-    const rows = grouping ? grouped.flatMap((group) => group.rows) : visible
-    return flattenRows(rows).map((item) => item.row.id)
-  }, [flattenRows, grouped, grouping, visible])
+  const summaryConfigStamp = useMemo(() => JSON.stringify(columnSummaries), [columnSummaries])
+  const hasAnyActiveSummary = useMemo(
+    () =>
+      columns.some((col) => {
+        if (col.key === 'actions') return false
+        const op = columnSummaries[col.key]
+        return Boolean(op && op !== 'none')
+      }),
+    [columnSummaries, columns],
+  )
 
-  const tablePaintNodes = useMemo(() => {
+  const paintModel = useMemo(() => {
     const nodes: TablePaintNode[] = []
+    const rowIds: string[] = []
+    const rowKeys: string[] = []
     if (grouping) {
       if (!grouped.length) {
         nodes.push({ kind: 'empty', key: 'empty' })
-        return nodes
+        return { nodes, rowIds, rowKeys }
       }
       for (const group of grouped) {
         const groupKey = group.key || 'unset'
@@ -737,38 +745,69 @@ export function useBrowserTableModel(opts: UseBrowserTableModelOptions) {
         const pageIndex = Math.min(groupPages[groupKey] ?? 0, pages - 1)
         const paged =
           group.total != null ? group.rows : group.rows.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize)
-        const listed = flattenRows(paged)
-        for (let idx = 0; idx < listed.length; idx += 1) {
-          const item = listed[idx]!
-          nodes.push({
-            kind: 'row',
-            key: `${groupKey}:${item.row.id}`,
-            keyPrefix: `${group.key}:`,
-            row: item.row,
-            depth: item.depth,
-            hasKids: item.hasKids,
-            kidCount: item.kidCount,
-            rowNumber: pageIndex * pageSize + idx + 1,
-            fold: collapsed[item.row.id] !== false,
-            treeOn,
-          })
-        }
-        if (
-          listed.length &&
-          columns.some((col) => {
-            if (col.key === 'actions') return false
-            const op = columnSummaries[col.key]
-            return Boolean(op && op !== 'none')
-          })
-        ) {
-          const groupRows = listed.map((item) => item.row)
-          nodes.push({
-            kind: 'summary',
-            key: `gs:${groupKey}`,
-            rows: groupRows,
-            stamp: `${JSON.stringify(columnSummaries)}\0${recordsFingerprint(groupRows)}\0${count}`,
-            partial: count > paged.length,
-          })
+        const keyPrefix = `${group.key}:`
+        if (!parentKey || !treeOn) {
+          for (let idx = 0; idx < paged.length; idx += 1) {
+            const row = paged[idx]!
+            const nodeKey = `${groupKey}:${row.id}`
+            nodes.push({
+              kind: 'row',
+              key: nodeKey,
+              keyPrefix,
+              row,
+              depth: 0,
+              hasKids: false,
+              kidCount: 0,
+              rowNumber: pageIndex * pageSize + idx + 1,
+              fold: true,
+              treeOn: false,
+            })
+            if (row.id) {
+              rowIds.push(row.id)
+              rowKeys.push(nodeKey)
+            }
+          }
+          if (paged.length && hasAnyActiveSummary) {
+            nodes.push({
+              kind: 'summary',
+              key: `gs:${groupKey}`,
+              rows: paged,
+              stamp: `${summaryConfigStamp}\0v${arrayVersionToken(paged)}\0${count}`,
+              partial: count > paged.length,
+            })
+          }
+        } else {
+          const listed = flattenRows(paged)
+          for (let idx = 0; idx < listed.length; idx += 1) {
+            const item = listed[idx]!
+            const nodeKey = `${groupKey}:${item.row.id}`
+            nodes.push({
+              kind: 'row',
+              key: nodeKey,
+              keyPrefix,
+              row: item.row,
+              depth: item.depth,
+              hasKids: item.hasKids,
+              kidCount: item.kidCount,
+              rowNumber: pageIndex * pageSize + idx + 1,
+              fold: collapsed[item.row.id] !== false,
+              treeOn,
+            })
+            if (item.row.id) {
+              rowIds.push(item.row.id)
+              rowKeys.push(nodeKey)
+            }
+          }
+          if (listed.length && hasAnyActiveSummary) {
+            const groupRows = listed.map((item) => item.row)
+            nodes.push({
+              kind: 'summary',
+              key: `gs:${groupKey}`,
+              rows: groupRows,
+              stamp: `${summaryConfigStamp}\0v${arrayVersionToken(paged)}\0${listed.length}\0${count}`,
+              partial: count > paged.length,
+            })
+          }
         }
         if (count > pageSize) {
           nodes.push({
@@ -781,12 +820,50 @@ export function useBrowserTableModel(opts: UseBrowserTableModelOptions) {
           })
         }
       }
-      return nodes
+      return { nodes, rowIds, rowKeys }
     }
+
+    if (!visible.length) {
+      nodes.push({ kind: 'empty', key: 'empty' })
+      return { nodes, rowIds, rowKeys }
+    }
+    const baseRowNumber = page * pageSize
+    if (!parentKey || !treeOn) {
+      for (let idx = 0; idx < visible.length; idx += 1) {
+        const row = visible[idx]!
+        nodes.push({
+          kind: 'row',
+          key: row.id,
+          keyPrefix: '',
+          row,
+          depth: 0,
+          hasKids: false,
+          kidCount: 0,
+          rowNumber: baseRowNumber + idx + 1,
+          fold: true,
+          treeOn: false,
+        })
+        if (row.id) {
+          rowIds.push(row.id)
+          rowKeys.push(row.id)
+        }
+      }
+      if (hasAnyActiveSummary) {
+        nodes.push({
+          kind: 'summary',
+          key: 'summary:all',
+          rows: visible,
+          stamp: `${summaryConfigStamp}\0v${arrayVersionToken(visible)}\0${total}`,
+          partial: total > visible.length,
+        })
+      }
+      return { nodes, rowIds, rowKeys }
+    }
+
     const listed = flattenRows(visible)
     if (!listed.length) {
       nodes.push({ kind: 'empty', key: 'empty' })
-      return nodes
+      return { nodes, rowIds, rowKeys }
     }
     for (let idx = 0; idx < listed.length; idx += 1) {
       const item = listed[idx]!
@@ -798,53 +875,59 @@ export function useBrowserTableModel(opts: UseBrowserTableModelOptions) {
         depth: item.depth,
         hasKids: item.hasKids,
         kidCount: item.kidCount,
-        rowNumber: page * pageSize + idx + 1,
+        rowNumber: baseRowNumber + idx + 1,
         fold: collapsed[item.row.id] !== false,
         treeOn,
       })
+      if (item.row.id) {
+        rowIds.push(item.row.id)
+        rowKeys.push(item.row.id)
+      }
     }
-    if (
-      listed.length &&
-      columns.some((col) => {
-        if (col.key === 'actions') return false
-        const op = columnSummaries[col.key]
-        return Boolean(op && op !== 'none')
-      })
-    ) {
+    if (hasAnyActiveSummary) {
       const allRows = listed.map((item) => item.row)
       nodes.push({
         kind: 'summary',
         key: 'summary:all',
         rows: allRows,
-        stamp: `${JSON.stringify(columnSummaries)}\0${recordsFingerprint(allRows)}\0${total}`,
+        stamp: `${summaryConfigStamp}\0v${arrayVersionToken(visible)}\0${listed.length}\0${total}`,
         partial: total > visible.length,
       })
     }
-    return nodes
+    return { nodes, rowIds, rowKeys }
   }, [
     collapsed,
     collapsedGroups,
-    columnSummaries,
-    columns,
     flattenRows,
     groupPages,
     grouped,
     grouping,
+    hasAnyActiveSummary,
     page,
     pageSize,
+    parentKey,
+    summaryConfigStamp,
     total,
     treeOn,
     visible,
   ])
 
+  const tablePaintNodes = paintModel.nodes
+  const pickableIds = useMemo(() => {
+    if (!grouping) return paintModel.rowIds
+    const rows = grouped.flatMap((group) => group.rows)
+    if (!parentKey || !treeOn) return rows.map((row) => row.id)
+    return flattenRows(rows).map((item) => item.row.id)
+  }, [flattenRows, grouped, grouping, paintModel.rowIds, parentKey, treeOn])
+
   const selectionModel = useMemo<TableSelectionModel>(
     () => ({
-      rowIds: tablePaintNodes.flatMap((node) => (node.kind === 'row' && node.row.id ? [node.row.id] : [])),
-      rowKeys: tablePaintNodes.flatMap((node) => (node.kind === 'row' && node.row.id ? [node.key] : [])),
+      rowIds: paintModel.rowIds,
+      rowKeys: paintModel.rowKeys,
       keys: tableNavKeys(columns),
       writable: new Set(columns.filter((col) => cellFieldWritable(col.field)).map((col) => col.key)),
     }),
-    [tablePaintNodes, columns],
+    [paintModel.rowIds, paintModel.rowKeys, columns],
   )
   const selectionModelRef = useRef(selectionModel)
   const liveSelectionRef = useRef<LiveTableCellSelection | null>(null)
@@ -897,8 +980,8 @@ export function useBrowserTableModel(opts: UseBrowserTableModelOptions) {
         page,
         pageSize,
         detailId ?? '',
-        pickedIds.join(','),
-        items.map((row) => row.id).join(','),
+        `${pickedIds.length}:${arrayVersionToken(pickedIds)}`,
+        `${items.length}:${arrayVersionToken(items)}`,
         grouped.map((group) => `${group.key}:${group.rows.length}`).join(','),
         flatMapKey(collapsed),
         flatMapKey(collapsedGroups),
@@ -909,7 +992,12 @@ export function useBrowserTableModel(opts: UseBrowserTableModelOptions) {
 
   const onVisibleRange = useCallback(
     (start: number, end: number) => {
-      if (!grouping) return
+      if (!grouping) {
+        if (visible.length > 0 && end >= visible.length - TABLE_WINDOW_OVERSCAN && (page + 1) * pageSize < total) {
+          getBlockPrefetcher(itemsRef)?.(page + 1)
+        }
+        return
+      }
       const until = Math.min(tablePaintNodes.length, end + TABLE_WINDOW_OVERSCAN)
       const needed = new Set<string>()
       for (let i = start; i < until; i += 1) {
@@ -939,7 +1027,7 @@ export function useBrowserTableModel(opts: UseBrowserTableModelOptions) {
         return changed ? next : prev
       })
     },
-    [grouped, grouping, groupPages, pageSize, setGroupFillKeys, tablePaintNodes],
+    [grouped, grouping, groupPages, itemsRef, page, pageSize, setGroupFillKeys, tablePaintNodes, total, visible.length],
   )
 
   return {

@@ -2,13 +2,34 @@ import { useEffect, useRef, type Dispatch, type RefObject, type SetStateAction }
 import { fsdbRecordChangeReloadsList, parseFsdbChange, type DbRecord } from '@biu/type-file-system'
 import type { SortRule } from '../query-logic.ts'
 import { CLIENT_TAB_ID } from './db-client.ts'
-import { canApplyDeltaInPlace, patchRecordsWithDelta } from './delta-sync.ts'
+import { canApplyDeltaInPlace, patchRecordsWithDelta, type ExtendedRecordDelta } from './delta-sync.ts'
 import type { GroupBucket } from './fields.ts'
 import { FSDB_CHANGE_EVENT, FSDB_SHARES_CHANGE_EVENT, parseFsdbChangeMeta } from './fsdb-events.ts'
 import { isElementInInactivePane, observePaneActive } from './inspector-pane-cost.ts'
 import { peekPrefetchedContent } from './record-prefetch.ts'
 import { applyRecordDelta, invalidateCollection } from './record-repository.ts'
 import { pullTags } from './tag-catalog.ts'
+
+function extractCreateDelta(event: Event): ExtendedRecordDelta | undefined {
+  const detail = (event as CustomEvent<{ delta?: unknown } | undefined>).detail
+  const raw = detail?.delta
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const rec = raw as Record<string, unknown>
+  if (rec.op !== 'create') return undefined
+  const collection = String(rec.collection ?? '').trim()
+  const recordId = String(rec.recordId ?? '').trim()
+  const record = rec.record
+  if (!collection.startsWith('/') || !recordId || !record || typeof record !== 'object' || Array.isArray(record)) {
+    return undefined
+  }
+  return {
+    op: 'create',
+    collection,
+    recordId,
+    record: record as DbRecord,
+    ...(typeof rec.rev === 'number' && Number.isFinite(rec.rev) ? { rev: rec.rev } : {}),
+  }
+}
 
 export interface UseBrowserSseSyncOptions {
   hasStaticSource: boolean
@@ -161,14 +182,20 @@ export function useBrowserSseSync(opts: UseBrowserSseSyncOptions) {
         if (change.scope === 'records' && change.delta) {
           applyRecordDelta(change.delta)
         }
-        if (change.scope === 'records' && change.delta && change.delta.collection === dataPathRef.current) {
-          const delta = change.delta
+        const effectiveDelta: ExtendedRecordDelta | undefined =
+          change.scope === 'records' ? (change.delta ?? extractCreateDelta(event)) : undefined
+        if (change.scope === 'records' && effectiveDelta && effectiveDelta.collection === dataPathRef.current) {
+          const delta = effectiveDelta
           if (delta.op === 'update' && detailIdRef.current && detailIdRef.current === delta.recordId) {
             setDetailRow((prev) =>
               prev && String(prev.id) === delta.recordId
                 ? applyPendingDetailPatches({ ...prev, ...delta.patch })
                 : prev,
             )
+          }
+          const sortOpts = {
+            sortField: deltaViewRef.current.sortField,
+            sorts: deltaViewRef.current.sorts,
           }
           const inPlace = canApplyDeltaInPlace(delta, {
             dataPath: dataPathRef.current,
@@ -180,18 +207,20 @@ export function useBrowserSseSync(opts: UseBrowserSseSyncOptions) {
           if (inPlace) {
             const hadRow = itemsRef.current.some((row) => String(row.id) === delta.recordId)
             setItems((prev) => {
-              const patched = patchRecordsWithDelta(prev, delta)
+              const patched = patchRecordsWithDelta(prev, delta, sortOpts)
               return patched.changed ? patched.next : prev
             })
             if (delta.op === 'delete' && hadRow) {
               setTotal((prev) => Math.max(0, prev - 1))
+            } else if (delta.op === 'create' && !hadRow) {
+              setTotal((prev) => prev + 1)
             }
             if (groupByRef.current) {
               setGroupBuckets((prev) => {
                 if (!prev?.length) return prev
                 let bucketsChanged = false
                 const next = prev.map((bucket) => {
-                  const patched = patchRecordsWithDelta(bucket.rows, delta)
+                  const patched = patchRecordsWithDelta(bucket.rows, delta, sortOpts)
                   if (!patched.changed) return bucket
                   bucketsChanged = true
                   return {
@@ -224,6 +253,18 @@ export function useBrowserSseSync(opts: UseBrowserSseSyncOptions) {
       debounce = window.setTimeout(flush, 120)
     }
 
+    const onWsReconnect = () => {
+      pendingData = true
+      pendingViews = true
+      if (isElementInInactivePane(pageRef.current)) {
+        window.clearTimeout(debounce)
+        debounce = 0
+        return
+      }
+      window.clearTimeout(debounce)
+      debounce = window.setTimeout(flush, 120)
+    }
+
     const stopPaneActive = observePaneActive(pageRef.current, () => {
       if (!pendingViews && !pendingTags && !pendingData && !pendingShares && !pendingContent) return
       window.clearTimeout(debounce)
@@ -232,11 +273,15 @@ export function useBrowserSseSync(opts: UseBrowserSseSyncOptions) {
     })
     window.addEventListener(FSDB_CHANGE_EVENT, onChange)
     window.addEventListener(FSDB_SHARES_CHANGE_EVENT, onChange)
+    window.addEventListener('ws/reconnect', onWsReconnect)
+    window.addEventListener('biu:ws-reconnect', onWsReconnect)
     return () => {
       window.clearTimeout(debounce)
       stopPaneActive()
       window.removeEventListener(FSDB_CHANGE_EVENT, onChange)
       window.removeEventListener(FSDB_SHARES_CHANGE_EVENT, onChange)
+      window.removeEventListener('ws/reconnect', onWsReconnect)
+      window.removeEventListener('biu:ws-reconnect', onWsReconnect)
     }
   }, [
     applyPendingDetailPatches,

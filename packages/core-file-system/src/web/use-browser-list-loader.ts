@@ -24,8 +24,10 @@ import { listAttributeGroups, listGroupedCollection } from './group-list.ts'
 import { listTreeCollection } from './tree-list.ts'
 import {
   collectSheetColumns,
-  recordsFingerprint,
+  peekBlockPage,
+  rememberBlockPage,
   rememberListCache,
+  sameRecordsFast,
   sameSavedViews,
   schemaFingerprint,
   type StatResult,
@@ -100,9 +102,15 @@ export function sameGroupBuckets(a: GroupBucket[], b: GroupBucket[]): boolean {
     if (x.key !== y.key || x.label !== y.label || x.total !== y.total || x.rows.length !== y.rows.length) {
       return false
     }
-    if (recordsFingerprint(x.rows) !== recordsFingerprint(y.rows)) return false
+    if (!sameRecordsFast(x.rows, y.rows)) return false
   }
   return true
+}
+
+const blockPrefetchers = new WeakMap<object, (blockIndex: number) => void>()
+
+export function getBlockPrefetcher(key: object): ((blockIndex: number) => void) | undefined {
+  return blockPrefetchers.get(key)
 }
 
 export interface UseBrowserListLoaderOptions {
@@ -259,10 +267,91 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
     async () => true,
   )
   const listAbortRef = useRef<AbortController | null>(null)
+  const prefetchAbortRef = useRef<AbortController | null>(null)
+  const prefetchInflightRef = useRef<Set<string>>(new Set())
+
+  const prefetchBlock = useCallback(
+    (blockIndex: number) => {
+      if (blockIndex < 0 || groupBy || staticSourceRef.current) return
+      if (pendingPathQueryRef.current || tableHoldRef.current) return
+      const reqPageSize = pageSize
+      if (peekBlockPage(listIdentityKey, blockIndex, reqPageSize)) return
+      const inflightKey = `${listIdentityKey}\0${reqPageSize}\0${blockIndex}`
+      if (prefetchInflightRef.current.has(inflightKey)) return
+      prefetchInflightRef.current.add(inflightKey)
+      const controller = new AbortController()
+      prefetchAbortRef.current?.abort()
+      prefetchAbortRef.current = controller
+      const reqSorts = withManualOrderSorts(sorts, schemaRef.current?.labelField ?? 'title')
+      const reqEffectiveSortField = reqSorts[0]?.field ?? sortField
+      const reqEffectiveSortDir = reqSorts[0]?.dir ?? sortDir
+      const fetchPath = dataPath
+      void listCollection({
+        path: fetchPath,
+        limit: reqPageSize,
+        offset: blockIndex * reqPageSize,
+        query: fetchQuery,
+        sortField: reqEffectiveSortField,
+        sortDir: reqEffectiveSortDir,
+        sorts: reqSorts,
+        filters: queryFilters,
+        columns: listColumns,
+        includeSchema: false,
+        signal: controller.signal,
+      })
+        .then((res) => {
+          if (controller.signal.aborted || dataPathRef.current !== fetchPath) return
+          rememberBlockPage(fetchPath, listIdentityKey, blockIndex, reqPageSize, {
+            items: res.items,
+            total: res.total,
+            schema: res.schema,
+          })
+          upsertEntities(fetchPath, res.items)
+        })
+        .catch(() => {
+          /* background prefetch is best-effort */
+        })
+        .finally(() => {
+          prefetchInflightRef.current.delete(inflightKey)
+          if (prefetchAbortRef.current === controller) prefetchAbortRef.current = null
+        })
+    },
+    [
+      dataPath,
+      dataPathRef,
+      fetchQuery,
+      groupBy,
+      listColumns,
+      listIdentityKey,
+      pageSize,
+      pendingPathQueryRef,
+      queryFilters,
+      schemaRef,
+      sortDir,
+      sortField,
+      sorts,
+      staticSourceRef,
+      tableHoldRef,
+    ],
+  )
+
+  useEffect(() => {
+    blockPrefetchers.set(itemsRef, prefetchBlock)
+    return () => {
+      if (blockPrefetchers.get(itemsRef) === prefetchBlock) {
+        blockPrefetchers.delete(itemsRef)
+      }
+      prefetchAbortRef.current?.abort()
+      prefetchAbortRef.current = null
+    }
+  }, [itemsRef, prefetchBlock])
+
   useEffect(() => {
     return () => {
       listAbortRef.current?.abort()
       listAbortRef.current = null
+      prefetchAbortRef.current?.abort()
+      prefetchAbortRef.current = null
     }
   }, [])
 
@@ -455,8 +544,19 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
           let nextStat: StatResult
           let listed: { items: Array<DbRecord & { path?: string }>; total: number; schema?: CollectionSchema }
           let buckets: GroupBucket[] = []
+          const targetBlockIndex = switching ? 0 : page
+          const prefetchedBlock =
+            !reloadOpts?.force && !switching && !localStatic && !reqGroupBy && !reqTree && hasKnownSchema
+              ? peekBlockPage(listIdentityKey, targetBlockIndex, reqPageSize)
+              : undefined
           const loadUngrouped = () =>
-            listPage({ ...listOpts, limit: reqPageSize, offset: switching ? 0 : page * reqPageSize })
+            prefetchedBlock
+              ? Promise.resolve({
+                  items: prefetchedBlock.items,
+                  total: prefetchedBlock.total,
+                  schema: prefetchedBlock.schema ?? schemaRef.current,
+                })
+              : listPage({ ...listOpts, limit: reqPageSize, offset: targetBlockIndex * reqPageSize })
           if (reqGroupBy) {
             const cachedSchema = switching ? undefined : schemaRef.current
             const cachedKeys = groupListKeys(cachedSchema, reqGroupBy, extraGroupValues(cachedSchema), tagCatalog)
@@ -550,10 +650,14 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
               ? prev
               : { ...nextStat, schema: nextSchema },
           )
-          const listedIds = new Set(listed.items.map((row) => String(row.id)))
-          const keptCreates = itemsRef.current.filter(
-            (item) => confirmedCreates.current.has(String(item.id)) && !listedIds.has(String(item.id)),
-          )
+          const hasConfirmedCreates = confirmedCreates.current.size > 0
+          const listedIds = hasConfirmedCreates ? new Set(listed.items.map((row) => String(row.id))) : null
+          const keptCreates =
+            hasConfirmedCreates && listedIds
+              ? itemsRef.current.filter(
+                  (item) => confirmedCreates.current.has(String(item.id)) && !listedIds.has(String(item.id)),
+                )
+              : []
           let nextBuckets = buckets
           if (reqGroupBy && keptCreates.length) {
             const parentField = parentFieldKey(nextSchema)
@@ -570,14 +674,18 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
                 setTotal(listed.total)
                 return listed.items
               }
-              const kept = prev.filter(
-                (item) =>
-                  confirmedCreates.current.has(String(item.id)) && !listed.items.some((row) => row.id === item.id),
-              )
-              for (const row of listed.items) confirmedCreates.current.delete(String(row.id))
+              let kept: Array<DbRecord & { path?: string }> = []
+              if (confirmedCreates.current.size > 0) {
+                const currentListedIds = listedIds ?? new Set(listed.items.map((row) => String(row.id)))
+                kept = prev.filter(
+                  (item) =>
+                    confirmedCreates.current.has(String(item.id)) && !currentListedIds.has(String(item.id)),
+                )
+                for (const id of currentListedIds) confirmedCreates.current.delete(id)
+              }
               const next = kept.length ? [...kept, ...listed.items] : listed.items
               setTotal(listed.total + kept.length)
-              return recordsFingerprint(prev) === recordsFingerprint(next) ? prev : next
+              return sameRecordsFast(prev, next) ? prev : next
             })
             const openId = detailIdRef.current
             if (openId) {
@@ -590,7 +698,17 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
             }
           })
           upsertEntities(dataPath, listed.items)
+          const nextLoadedIdentity = pendingView
+            ? `${dataPath}\0${reqPageSize}\0${pendingView.fetchQuery}\0${pendingView.sortField}\0${pendingView.sortDir}\0${sortsStateKey(pendingView.sorts)}\0${JSON.stringify(pendingView.queryFilters)}\0${pendingView.activeViewId}\0${customView ? 'full' : 'proj'}\0${pendingView.groupBy}\0tree:${pendingView.tree && reqParentKey && dataPath !== DATA_COLLECTION_PATH ? reqParentKey : ''}`
+            : listIdentityKey
           if (!localStatic) {
+            if (!reqGroupBy && !reqTree) {
+              rememberBlockPage(dataPath, nextLoadedIdentity, targetBlockIndex, reqPageSize, {
+                items: listed.items,
+                total: listed.total,
+                schema: nextSchema,
+              })
+            }
             rememberListCache(
               cachePath,
               {
@@ -606,9 +724,7 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
             if (reqViewId) rememberPreviewTotalForView(collectionPath, reqViewId, listed.total)
           }
           setError('')
-          loadedIdentityRef.current = pendingView
-            ? `${dataPath}\0${reqPageSize}\0${pendingView.fetchQuery}\0${pendingView.sortField}\0${pendingView.sortDir}\0${sortsStateKey(pendingView.sorts)}\0${JSON.stringify(pendingView.queryFilters)}\0${pendingView.activeViewId}\0${customView ? 'full' : 'proj'}\0${pendingView.groupBy}\0tree:${pendingView.tree && reqParentKey && dataPath !== DATA_COLLECTION_PATH ? reqParentKey : ''}`
-            : listIdentityKey
+          loadedIdentityRef.current = nextLoadedIdentity
           loadedColumnsRef.current = reqColumns ? new Set(reqColumns) : null
           loadedPagesRef.current = { ...groupPagesRef.current }
           if (reloadOpts?.force && !pendingView && reqTree && reqParentKey) {
@@ -663,5 +779,5 @@ export function useBrowserListLoader(opts: UseBrowserListLoaderOptions) {
   )
   reloadRef.current = reload
 
-  return { reload, reloadRef }
+  return { reload, reloadRef, prefetchBlock }
 }

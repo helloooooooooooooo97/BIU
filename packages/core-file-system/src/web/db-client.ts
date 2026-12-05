@@ -1,7 +1,7 @@
 import type { CollectionInfo, CollectionSchema, DbRecord } from '@biu/type-file-system'
 import { ApiHttpError, apiJson, invalidateApiInflight } from '@biu/biu-ui/api-client'
 import { callApi } from '@biu/biu-ui/typed-api'
-import { registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
 import { FSDB_CONTRACTS, type ContractBody, type ContractResponse } from '@biu/types/api-contracts'
 
 /** Unified HTTP error alias so callers checking `instanceof HttpError` share `@biu/biu-ui/api-client`. */
@@ -79,8 +79,8 @@ let rootCollectionsInflight: Promise<CollectionInfo[]> | null = null
 let rootCollectionsGen = 0
 
 type StatCacheEntry = { value: unknown; expiresAt: number }
-const statCache = new Map<string, StatCacheEntry>()
-const statInflight = new Map<string, Promise<unknown>>()
+const statCache = new BoundedMap<string, StatCacheEntry>(128)
+const statInflight = new BoundedMap<string, Promise<unknown>>(128)
 let statCacheGen = 0
 
 export type GroupedBatchResult = {
@@ -88,10 +88,13 @@ export type GroupedBatchResult = {
   buckets: Array<{ key: string; items: Array<DbRecord & { path?: string }>; total: number }>
 }
 
-type GroupedCacheEntry = { value: GroupedBatchResult; expiresAt: number }
-const groupedBatchInflight = new Map<string, Promise<GroupedBatchResult>>()
-const groupedBatchCache = new Map<string, GroupedCacheEntry>()
-let groupedBatchGen = 0
+type ScopedEntry<T> = { collection: string; value: T; expiresAt?: number }
+const groupedBatchInflight = new BoundedMap<string, ScopedEntry<Promise<GroupedBatchResult>>>(64)
+const groupedBatchCache = new BoundedMap<string, ScopedEntry<GroupedBatchResult> & { expiresAt: number }>(64)
+const listReadInflight = new BoundedMap<string, ScopedEntry<Promise<ListPage>>>(64)
+const listReadCache = new BoundedMap<string, ScopedEntry<ListPage> & { expiresAt: number }>(64)
+let globalListReadGen = 0
+const collectionListGen = new BoundedMap<string, number>(128)
 
 export type ViewBootstrapPayload = {
   path: string
@@ -102,7 +105,38 @@ export type ViewBootstrapPayload = {
   grouped?: GroupedBatchResult
 }
 
-const bootstrapInflight = new Map<string, Promise<ViewBootstrapPayload | null>>()
+const bootstrapInflight = new BoundedMap<string, ScopedEntry<Promise<ViewBootstrapPayload | null>>>(64)
+
+function normalizeCollectionScope(path?: string | null): string | null {
+  const raw = String(path ?? '').trim()
+  if (!raw || raw === '/') return null
+  const firstSegment = raw.split('/').filter(Boolean)[0]
+  return firstSegment ? `/${firstSegment}` : null
+}
+
+function listGenFor(collection: string | null): string {
+  const colGen = collection ? (collectionListGen.get(collection) ?? 0) : 0
+  return `${globalListReadGen}:${colGen}`
+}
+
+function bumpCollectionGen(collection: string) {
+  collectionListGen.set(collection, (collectionListGen.get(collection) ?? 0) + 1)
+}
+
+function matchesInvalidationScope(entryCollection: string, scope: string): boolean {
+  if (entryCollection === scope) return true
+  // Derived /data overview aggregates across user collections
+  if (scope !== '/data' && scope !== '/trash' && entryCollection === '/data') return true
+  return false
+}
+
+function deleteScopedEntries<T>(map: BoundedMap<string, ScopedEntry<T>>, scope: string) {
+  for (const [key, entry] of [...map.entries()]) {
+    if (matchesInvalidationScope(entry.collection, scope)) {
+      map.delete(key)
+    }
+  }
+}
 
 registerWorkspaceCache('db-client-root-collections', () => {
   rootCollectionsGen += 1
@@ -111,9 +145,12 @@ registerWorkspaceCache('db-client-root-collections', () => {
   statCacheGen += 1
   statCache.clear()
   statInflight.clear()
-  groupedBatchGen += 1
+  globalListReadGen += 1
+  collectionListGen.clear()
   groupedBatchCache.clear()
   groupedBatchInflight.clear()
+  listReadCache.clear()
+  listReadInflight.clear()
   bootstrapInflight.clear()
 })
 
@@ -225,13 +262,32 @@ export type ListPage = {
   schema?: CollectionSchema
 }
 
-/** Drop briefly-held GETs & grouped-list batch caches so a write/view switch cannot reuse stale pages. */
-export function invalidateListReads() {
-  groupedBatchGen += 1
-  groupedBatchCache.clear()
-  groupedBatchInflight.clear()
-  bootstrapInflight.clear()
-  invalidateApiInflight()
+/**
+ * Drop briefly-held list/grouped-list caches so writes cannot reuse stale pages.
+ * When `collection` is provided (e.g. `'/pages'`), ONLY that collection (and derived `/data` overview)
+ * is invalidated — preserving `groupedBatchCache`, `listReadCache`, and in-flight requests for other
+ * collections like `/agents`, `/plugins`, or `/tags`.
+ */
+export function invalidateListReads(collection?: string) {
+  const scope = normalizeCollectionScope(collection)
+  if (!scope) {
+    globalListReadGen += 1
+    collectionListGen.clear()
+    groupedBatchCache.clear()
+    groupedBatchInflight.clear()
+    listReadCache.clear()
+    listReadInflight.clear()
+    bootstrapInflight.clear()
+    invalidateApiInflight()
+    return
+  }
+  bumpCollectionGen(scope)
+  if (scope !== '/data' && scope !== '/trash') bumpCollectionGen('/data')
+  deleteScopedEntries(groupedBatchCache, scope)
+  deleteScopedEntries(groupedBatchInflight, scope)
+  deleteScopedEntries(listReadCache, scope)
+  deleteScopedEntries(listReadInflight, scope)
+  deleteScopedEntries(bootstrapInflight, scope)
 }
 
 export async function listCollection(opts: {
@@ -257,35 +313,61 @@ export async function listCollection(opts: {
     delete rest.$treeRoot
     wireFilters = rest
   }
-  const body = await callApi(FSDB_CONTRACTS.list, {
-    query: {
-      path: opts.path,
-      limit: Math.max(1, opts.limit),
-      offset: Math.max(0, opts.offset ?? 0),
-      q: opts.query ?? '',
-      sort: opts.sortField || 'title',
-      dir: opts.sortDir === 'desc' ? 'desc' : 'asc',
-      filter: JSON.stringify(wireFilters),
-      ...(treeRoot ? { treeRoot } : {}),
-      ...(opts.sorts?.length
-        ? { sorts: JSON.stringify(opts.sorts.map((item) => ({ field: item.field, dir: item.dir }))) }
-        : {}),
-      ...(opts.columns?.length ? { columns: opts.columns.join(',') } : {}),
-      ...(opts.includeSchema === false ? { includeSchema: false } : {}),
-    },
+  const query = {
+    path: opts.path,
+    limit: Math.max(1, opts.limit),
+    offset: Math.max(0, opts.offset ?? 0),
+    q: opts.query ?? '',
+    sort: opts.sortField || 'title',
+    dir: (opts.sortDir === 'desc' ? 'desc' : 'asc') as 'asc' | 'desc',
+    filter: JSON.stringify(wireFilters),
+    ...(treeRoot ? { treeRoot } : {}),
+    ...(opts.sorts?.length
+      ? { sorts: JSON.stringify(opts.sorts.map((item) => ({ field: item.field, dir: item.dir }))) }
+      : {}),
+    ...(opts.columns?.length ? { columns: opts.columns.join(',') } : {}),
+    ...(opts.includeSchema === false ? { includeSchema: false } : {}),
+  }
+  const scope = normalizeCollectionScope(opts.path) ?? opts.path
+  const cacheKey = JSON.stringify(query)
+
+  if (!opts.fresh) {
+    const cached = listReadCache.get(cacheKey)
+    if (cached) {
+      if (Date.now() <= cached.expiresAt) return cached.value
+      listReadCache.delete(cacheKey)
+    }
+  }
+  const inflight = listReadInflight.get(cacheKey)
+  if (inflight) return withAbortSignal(inflight.value, opts.signal)
+
+  const startGen = listGenFor(scope)
+  const req = callApi(FSDB_CONTRACTS.list, {
+    query,
     signal: opts.signal,
     dedupe: {
-      fresh: opts.fresh,
-      dedupeHoldMs: GET_INFLIGHT_HOLD_MS,
-      shareInflightWhenFresh: true,
+      fresh: true,
+      dedupeHoldMs: 0,
     },
   })
-  const items = Array.isArray(body.items) ? (body.items as Array<DbRecord & { path?: string }>) : []
-  return {
-    items,
-    total: typeof body.total === 'number' ? body.total : items.length,
-    schema: body.schema as CollectionSchema | undefined,
-  } satisfies ListPage
+    .then((body): ListPage => {
+      const items = Array.isArray(body.items) ? (body.items as Array<DbRecord & { path?: string }>) : []
+      const page: ListPage = {
+        items,
+        total: typeof body.total === 'number' ? body.total : items.length,
+        schema: body.schema as CollectionSchema | undefined,
+      }
+      if (listGenFor(scope) === startGen) {
+        listReadCache.set(cacheKey, { collection: scope, value: page, expiresAt: Date.now() + GET_INFLIGHT_HOLD_MS })
+      }
+      return page
+    })
+    .finally(() => {
+      if (listReadInflight.get(cacheKey)?.value === req) listReadInflight.delete(cacheKey)
+    })
+
+  listReadInflight.set(cacheKey, { collection: scope, value: req })
+  return req
 }
 
 export async function listGroupedCollectionBatch(opts: {
@@ -322,6 +404,7 @@ export async function listGroupedCollectionBatch(opts: {
     })),
   }
   const payloadStr = JSON.stringify(payload)
+  const scope = normalizeCollectionScope(opts.path) ?? opts.path
 
   if (!opts.fresh) {
     const cached = groupedBatchCache.get(payloadStr)
@@ -331,9 +414,9 @@ export async function listGroupedCollectionBatch(opts: {
     }
   }
   const inflight = groupedBatchInflight.get(payloadStr)
-  if (inflight) return withAbortSignal(inflight, opts.signal)
+  if (inflight) return withAbortSignal(inflight.value, opts.signal)
 
-  const startGen = groupedBatchGen
+  const startGen = listGenFor(scope)
   const req = callApi(FSDB_CONTRACTS.groupedList, {
     body: payload,
     signal: opts.signal,
@@ -347,16 +430,20 @@ export async function listGroupedCollectionBatch(opts: {
           total: typeof b.total === 'number' ? b.total : Array.isArray(b.items) ? b.items.length : 0,
         })),
       }
-      if (groupedBatchGen === startGen) {
-        groupedBatchCache.set(payloadStr, { value: normalized, expiresAt: Date.now() + GROUPED_LIST_HOLD_MS })
+      if (listGenFor(scope) === startGen) {
+        groupedBatchCache.set(payloadStr, {
+          collection: scope,
+          value: normalized,
+          expiresAt: Date.now() + GROUPED_LIST_HOLD_MS,
+        })
       }
       return normalized
     })
     .finally(() => {
-      if (groupedBatchInflight.get(payloadStr) === req) groupedBatchInflight.delete(payloadStr)
+      if (groupedBatchInflight.get(payloadStr)?.value === req) groupedBatchInflight.delete(payloadStr)
     })
 
-  groupedBatchInflight.set(payloadStr, req)
+  groupedBatchInflight.set(payloadStr, { collection: scope, value: req })
   return req
 }
 
@@ -447,10 +534,11 @@ export async function bootstrapCollectionView(opts: {
     ...(groupedWire ? { grouped: groupedWire } : {}),
   }
   const payloadStr = JSON.stringify(payload)
+  const scope = normalizeCollectionScope(opts.path) ?? opts.path
 
   if (opts.signal?.aborted) throw createAbortError(opts.signal)
   const inflight = bootstrapInflight.get(payloadStr)
-  if (inflight) return withAbortSignal(inflight, opts.signal)
+  if (inflight) return withAbortSignal(inflight.value, opts.signal)
 
   const startGen = statCacheGen
   const req = callApi(FSDB_CONTRACTS.viewBootstrap, {
@@ -503,10 +591,10 @@ export async function bootstrapCollectionView(opts: {
       throw err
     })
     .finally(() => {
-      if (bootstrapInflight.get(payloadStr) === req) bootstrapInflight.delete(payloadStr)
+      if (bootstrapInflight.get(payloadStr)?.value === req) bootstrapInflight.delete(payloadStr)
     })
 
-  bootstrapInflight.set(payloadStr, req)
+  bootstrapInflight.set(payloadStr, { collection: scope, value: req })
   return req
 }
 

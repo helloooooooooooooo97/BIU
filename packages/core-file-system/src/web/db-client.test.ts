@@ -341,3 +341,67 @@ test('bootstrapCollectionView seeds stat cache and gracefully returns null on 40
     globalThis.fetch = original
   }
 })
+
+test('scoped invalidateListReads(collection) only invalidates that collection and preserves other collections caches', async () => {
+  const counts = new Map<string, number>()
+  const original = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    let col = ''
+    if (url.includes('/api/db/grouped-list') && typeof init?.body === 'string') {
+      col = (JSON.parse(init.body) as { path?: string }).path ?? ''
+    } else {
+      const parsed = new URL(url, 'http://localhost')
+      col = parsed.searchParams.get('path') ?? ''
+    }
+    const nextCount = (counts.get(col) ?? 0) + 1
+    counts.set(col, nextCount)
+    if (url.includes('/api/db/grouped-list')) {
+      return new Response(
+        JSON.stringify({ buckets: [{ key: 'a', items: [{ id: `${col}-${nextCount}` }], total: 1 }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(
+      JSON.stringify({ items: [{ id: `${col}-${nextCount}` }], total: 1 }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+  }) as typeof fetch
+
+  try {
+    invalidateListReads()
+    const pagesGroup = { path: '/pages', groups: [{ key: 'a', filters: { status: 'a' }, limit: 20, offset: 0 }] }
+    const pluginsGroup = { path: '/plugins', groups: [{ key: 'a', filters: { status: 'a' }, limit: 20, offset: 0 }] }
+
+    // Prime listReadCache and groupedBatchCache across /pages, /agents, /plugins, /tags
+    await listCollection({ path: '/pages', limit: 20 })
+    await listCollection({ path: '/agents', limit: 20 })
+    await listCollection({ path: '/tags', limit: 20 })
+    await listGroupedCollectionBatch(pagesGroup)
+    await listGroupedCollectionBatch(pluginsGroup)
+
+    assert.equal(counts.get('/pages'), 2)
+    assert.equal(counts.get('/agents'), 1)
+    assert.equal(counts.get('/tags'), 1)
+    assert.equal(counts.get('/plugins'), 1)
+
+    // Invalidate ONLY /pages (even with a record sub-path /pages/p1)
+    invalidateListReads('/pages/p1')
+
+    // /agents, /tags, /plugins MUST remain cached (0 additional fetches)
+    await listCollection({ path: '/agents', limit: 20 })
+    await listCollection({ path: '/tags', limit: 20 })
+    await listGroupedCollectionBatch(pluginsGroup)
+    assert.equal(counts.get('/agents'), 1)
+    assert.equal(counts.get('/tags'), 1)
+    assert.equal(counts.get('/plugins'), 1)
+
+    // /pages MUST re-fetch both list and grouped batch
+    await listCollection({ path: '/pages', limit: 20 })
+    await listGroupedCollectionBatch(pagesGroup)
+    assert.equal(counts.get('/pages'), 4)
+  } finally {
+    invalidateListReads()
+    globalThis.fetch = original
+  }
+})

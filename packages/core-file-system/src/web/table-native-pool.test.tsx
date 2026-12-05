@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import type { DbRecord } from '@biu/type-file-system'
 import { WindowedTable, type TableChromeBag, type TablePaintBag, type TablePaintNode } from './windowed-table.tsx'
+import { createBrowserTablePaint, type BrowserTablePaintDeps } from './browser-table-paint.tsx'
 import { NativeRowPool, type NativeCellDescribe, type NativePoolFrame } from './table-native-pool.ts'
 import type { TableColumnSlice } from './table-window.ts'
 
@@ -680,5 +681,324 @@ describe('Before vs After benchmark: React TableBody vs NativeRowPool + Portal H
     expect(buttonsAfterIdle.every((btn) => btn.textContent === '运行')).toBe(true)
     // Title portals must remain cached and NOT re-render when only actionStamp changes
     expect(titleRenders).toBe(titleRendersBeforeIdle)
+  })
+
+  it('renders standard title cells natively with 0 React portals, delegated actions, and 0 scroll-tick portal churn', () => {
+    const nodes = makeNodes(120)
+    const actions: Array<{ rowId: string; action: string }> = []
+    const tableClicks = vi.fn()
+    const poolHolder: { current: NativeRowPool | null } = { current: null }
+    const wrapRef = createRef<HTMLDivElement>()
+    const tableRef = createRef<HTMLTableElement>()
+    const stageRef = createRef<HTMLDivElement>()
+    const checkStackRef = createRef<HTMLDivElement>()
+    const checkHoverRef = { current: null as string | 'head' | null }
+    const colsNoActions = COLUMNS.filter((c) => c.key !== 'actions')
+    const colWindowRef = {
+      current: { pin: 1, start: 1, end: colsNoActions.length, padLeft: 0, padRight: 0 } as TableColumnSlice,
+    }
+    let portalRenders = 0
+
+    const paintRef = {
+      current: {
+        colSpan: colsNoActions.length + 1,
+        error: '',
+        renderNode: () => null,
+        describeNativeCell: (node: Extract<TablePaintNode, { kind: 'row' }>, colKey: string): NativeCellDescribe => {
+          if (colKey === 'title') {
+            return {
+              spec: {
+                kind: 'title',
+                label: String(node.row.title ?? ''),
+                emoji: node.row.id === 'r-0' ? '🚀' : undefined,
+                iconKind: 'document',
+                active: node.row.id === 'r-0',
+                treeOn: true,
+                depth: node.row.id === 'r-1' ? 1 : 0,
+                hasKids: node.row.id === 'r-0',
+                collapsed: true,
+                shareScope: node.row.id === 'r-0' ? { tone: 'shared', text: '共享', tip: '分享范围：共享' } : undefined,
+                shareRole: node.row.id === 'r-0' ? { tone: 'edit', text: '编辑', tip: '我的权限：编辑' } : undefined,
+              },
+            }
+          }
+          return makeDescribe(node, colKey)
+        },
+        renderPortalCellContent: () => {
+          portalRenders += 1
+          return <span className="unexpected-portal" />
+        },
+        onNativeTitleAction: (rowId, action) => actions.push({ rowId, action }),
+        onPoolReady: (pool) => {
+          poolHolder.current = pool
+        },
+      } as TablePaintBag,
+    }
+    const chromeRef = {
+      current: {
+        paintHeadTh: (col) => <th key={col.key}>{col.key}</th>,
+        onPointerDown: undefined,
+        onPointerMove: undefined,
+        onClick: tableClicks,
+        onMouseOver: undefined,
+      } as TableChromeBag,
+    }
+
+    const view = render(
+      <div className="fsdb-right-body" style={{ height: 600, width: 1600, overflow: 'auto' }}>
+        <div ref={wrapRef} className="tasks-table-wrap" style={{ width: 1600, overflowX: 'auto' }}>
+          <WindowedTable
+            columns={colsNoActions}
+            columnWidths={COLUMN_WIDTHS}
+            columnPinCount={1}
+            wrapCells={false}
+            truncateCells={false}
+            resizingCol={null}
+            nodes={nodes}
+            error=""
+            pickMode={false}
+            resetKey="native-title-zero-portal"
+            forceLiveChecks={false}
+            checkLayoutExtra=""
+            paintRef={paintRef}
+            chromeRef={chromeRef}
+            colWindowRef={colWindowRef}
+            tableRef={tableRef}
+            wrapRef={wrapRef}
+            stageRef={stageRef}
+            checkStackRef={checkStackRef}
+            checkHoverRef={checkHoverRef}
+            paintCheckHover={() => {}}
+            renderCheckHead={() => null}
+            renderCheckRow={() => null}
+            activeRowId={null}
+          />
+        </div>
+      </div>,
+    )
+
+    // Verify 0 React Portals mounted and native title DOM structure is complete
+    expect(portalRenders).toBe(0)
+    expect(poolHolder.current?.stats.portalCellsMounted).toBe(0)
+    const firstRow = view.container.querySelector('tbody.fsdb-grid-body tr[data-record-id="r-0"]')!
+    expect(firstRow).not.toBeNull()
+    expect(firstRow.querySelector('.fsdb-title-text')?.textContent).toBe('Task item #0')
+    expect(firstRow.querySelector('.fsdb-record-emoji')?.textContent).toBe('🚀')
+    expect(firstRow.querySelector('[data-testid="fsdb-title-scope-icon"]')?.getAttribute('data-scope')).toBe('shared')
+    expect(firstRow.querySelector('[data-testid="fsdb-title-role-icon"]')?.getAttribute('data-role')).toBe('edit')
+
+    // Click delegated native title buttons: split, open, tree-toggle
+    fireEvent.click(firstRow.querySelector('[data-testid="record-title-split"]')!)
+    fireEvent.click(firstRow.querySelector('[data-testid="record-title-open"]')!)
+    fireEvent.click(firstRow.querySelector('button.tasks-tree-toggle')!)
+    expect(actions).toEqual([
+      { rowId: 'r-0', action: 'split' },
+      { rowId: 'r-0', action: 'open' },
+      { rowId: 'r-0', action: 'tree-toggle' },
+    ])
+    expect(tableClicks).not.toHaveBeenCalled()
+
+    // Scroll 15 ticks and assert ZERO portals mounted and ZERO React portal renders
+    const page = view.container.querySelector<HTMLElement>('.fsdb-right-body')!
+    poolHolder.current?.resetStats()
+    for (let s = 1; s <= 15; s += 1) {
+      act(() => {
+        page.scrollTop = s * 160
+        page.dispatchEvent(new Event('scroll'))
+      })
+    }
+    expect(portalRenders).toBe(0)
+    expect(poolHolder.current?.stats.portalCellsMounted).toBe(0)
+    expect(poolHolder.current?.stats.rowsRecycled).toBeGreaterThan(0)
+  })
+
+  it('TableCheckRail computes slot coordinates from virtualizer metrics with zero tr.offsetHeight/offsetTop reflow reads', () => {
+    const nodes = makeNodes(40)
+    const wrapRef = createRef<HTMLDivElement>()
+    const tableRef = createRef<HTMLTableElement>()
+    const stageRef = createRef<HTMLDivElement>()
+    const checkStackRef = createRef<HTMLDivElement>()
+    const checkHoverRef = { current: null as string | 'head' | null }
+    const colWindowRef = { current: { pin: 1, start: 1, end: 4, padLeft: 0, padRight: 0 } as TableColumnSlice }
+    const paintRef = {
+      current: {
+        colSpan: 5,
+        error: '',
+        renderNode: () => null,
+        describeNativeCell: (node: Extract<TablePaintNode, { kind: 'row' }>, colKey: string): NativeCellDescribe =>
+          colKey === 'title'
+            ? {
+                spec: {
+                  kind: 'title',
+                  label: String(node.row.title ?? ''),
+                  iconKind: 'document',
+                  active: false,
+                  treeOn: false,
+                  depth: 0,
+                  hasKids: false,
+                  collapsed: true,
+                },
+              }
+            : makeDescribe(node, colKey),
+        renderPortalCellContent: () => null,
+      } as TablePaintBag,
+    }
+    const chromeRef = {
+      current: {
+        paintHeadTh: (col) => <th key={col.key}>{col.key}</th>,
+        onPointerDown: undefined,
+        onPointerMove: undefined,
+        onClick: () => {},
+        onMouseOver: undefined,
+      } as TableChromeBag,
+    }
+
+    let trOffsetReads = 0
+    Object.defineProperty(HTMLTableRowElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get() {
+        trOffsetReads += 1
+        return 32
+      },
+    })
+    Object.defineProperty(HTMLTableRowElement.prototype, 'offsetTop', {
+      configurable: true,
+      get() {
+        trOffsetReads += 1
+        return 0
+      },
+    })
+
+    try {
+      const view = render(
+        <div className="fsdb-right-body" style={{ height: 600, width: 1200, overflow: 'auto' }}>
+          <div ref={wrapRef} className="tasks-table-wrap" style={{ width: 1200, overflowX: 'auto' }}>
+            <WindowedTable
+              columns={COLUMNS.slice(0, 4)}
+              columnWidths={COLUMN_WIDTHS}
+              columnPinCount={1}
+              wrapCells={false}
+              truncateCells={false}
+              resizingCol={null}
+              nodes={nodes}
+              error=""
+              pickMode={false}
+              resetKey="zero-reflow-check-rail"
+              forceLiveChecks
+              checkLayoutExtra=""
+              paintRef={paintRef}
+              chromeRef={chromeRef}
+              colWindowRef={colWindowRef}
+              tableRef={tableRef}
+              wrapRef={wrapRef}
+              stageRef={stageRef}
+              checkStackRef={checkStackRef}
+              checkHoverRef={checkHoverRef}
+              paintCheckHover={() => {}}
+              renderCheckHead={() => <span data-testid="chk-head" />}
+              renderCheckRow={(id) => <span data-testid={`chk-${id}`} />}
+              activeRowId={null}
+            />
+          </div>
+        </div>,
+      )
+
+      const page = view.container.querySelector<HTMLElement>('.fsdb-right-body')!
+      act(() => {
+        page.scrollTop = 320
+        page.dispatchEvent(new Event('scroll'))
+      })
+
+      expect(trOffsetReads).toBe(0)
+      const railSlots = view.container.querySelectorAll('[data-testid="fsdb-check-rail"] .fsdb-check-slot')
+      expect(railSlots.length).toBeGreaterThan(5)
+    } finally {
+      delete (HTMLTableRowElement.prototype as { offsetHeight?: number }).offsetHeight
+      delete (HTMLTableRowElement.prototype as { offsetTop?: number }).offsetTop
+    }
+  })
+
+  it('createBrowserTablePaint emits native title spec by default and falls back to portal when custom chrome.Title is active', () => {
+    const titleCol = { key: 'title', kind: 'string' as const, field: { type: 'string' as const, label: '标题', writable: true } }
+    const schema = { labelField: 'title', fields: { title: titleCol.field } }
+    const rowNode: Extract<TablePaintNode, { kind: 'row' }> = {
+      kind: 'row',
+      key: 'p1',
+      keyPrefix: '',
+      row: { id: 'p1', title: 'Hello Native', emoji: '📝', shareScope: '空间', shareRole: '编辑' },
+      depth: 0,
+      hasKids: false,
+      kidCount: 0,
+    }
+    const baseDeps = {
+      collectionPath: '/pages',
+      activeViewId: 'all',
+      detailId: null,
+      mode: 'table' as const,
+      sheet: false,
+      embed: false,
+      schema,
+      columns: [titleCol],
+      columnsByKey: new Map([['title', titleCol]]),
+      tableIcons: { byPath: new Map(), byLabel: new Map() },
+      groupBy: '',
+      collapsedGroups: {},
+      setCollapsedGroups: () => {},
+      collapsed: {},
+      setCollapsed: () => {},
+      treeOn: false,
+      canCreate: true,
+      creatingGroup: null,
+      freezeTitle: false,
+      pinOffsets: new Map(),
+      queryFields: new Set<string>(),
+      resizingCol: null,
+      columnSummaries: {},
+      columnViews: {},
+      openColMenuKey: null,
+      pageSize: 20,
+      error: '',
+      setGroupPages: () => {},
+      changePageSize: () => {},
+      tableHoldRef: { current: null },
+      cellPickRef: { current: null },
+      cellRangeSetRef: { current: new Set<string>() },
+      colWindowRef: { current: { pin: 1, start: 1, end: 1, padLeft: 0, padRight: 0 } },
+      tablePaintRef: { current: { colSpan: 2, error: '', renderNode: () => null } as TablePaintBag },
+      listReadySent: { current: true },
+      captureTableFoldSnapshot: () => {},
+      groupCreateSeed: () => null,
+      createInGroup: async () => {},
+      startColResize: () => {},
+      renderCell: () => null,
+      cellValueText: () => '',
+      cellPickOf: () => ({}),
+      cellFieldWritable: () => true,
+      recordPick: () => ({}),
+      renderRecordActions: () => null,
+      openRow: () => {},
+      openRowSplit: () => {},
+      writePatch: async () => {},
+      items: [rowNode.row],
+      loadTreeKids: async () => {},
+      flattenRows: (rows: DbRecord[]) => rows.map((row) => ({ row, depth: 0, hasKids: false, kidCount: 0 })),
+    } as unknown as BrowserTablePaintDeps
+
+    const defaultPaint = createBrowserTablePaint(baseDeps)
+    const nativeDesc = defaultPaint.describeNativeCell(rowNode, 'title')
+    expect(nativeDesc?.spec.kind).toBe('title')
+    if (nativeDesc?.spec.kind === 'title') {
+      expect(nativeDesc.spec.label).toBe('Hello Native')
+      expect(nativeDesc.spec.emoji).toBe('📝')
+      expect(nativeDesc.spec.shareScope?.tone).toBe('workspace')
+      expect(nativeDesc.spec.shareRole?.tone).toBe('edit')
+    }
+
+    const customPaint = createBrowserTablePaint({
+      ...baseDeps,
+      chrome: { Title: ({ label }: { label: string }) => <span>{label}</span> },
+    })
+    const portalDesc = customPaint.describeNativeCell(rowNode, 'title')
+    expect(portalDesc?.spec.kind).toBe('portal')
   })
 })

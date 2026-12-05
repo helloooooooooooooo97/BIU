@@ -560,6 +560,27 @@ export function apply(ctx: Context) {
     fromSnap()
     const offSnap = snapshot.subscribe?.(fromSnap)
     let debounce = 0
+    let lastReconnectAt = 0
+    const onWsReconnect = () => {
+      const now = Date.now()
+      if (now - lastReconnectAt < 100) return
+      lastReconnectAt = now
+      invalidateListReads()
+      invalidateListCacheForFsdbChange({ scope: 'records' })
+      invalidatePrefetchedForFsdbChange({ scope: 'records' })
+      invalidatePreviewTotalsForFsdbChange({ scope: 'records' })
+      emitFsdbChange({ scope: 'records' })
+      window.clearTimeout(debounce)
+      debounce = window.setTimeout(() => void sync(), 40)
+    }
+    const offReconnect = snapshot.onMessage('ws/reconnect', onWsReconnect)
+    const offSyncReset = snapshot.onMessage('sync/reset', onWsReconnect)
+    const offCtxReconnect = (ctx as unknown as { on: (name: string, fn: () => void) => () => void }).on(
+      'ws/reconnect',
+      onWsReconnect,
+    )
+    window.addEventListener('ws/reconnect', onWsReconnect)
+    window.addEventListener('biu:ws-reconnect', onWsReconnect)
     const offNotices = snapshot.onMessage('notices/change', () => {
       emitAppEventCoalesced('biu:notices-change')
     })
@@ -587,7 +608,13 @@ export function apply(ctx: Context) {
           typeof rawRec?.version === 'number' && Number.isInteger(rawRec.version) ? rawRec.version : undefined
         const isSelfContentEcho = change.scope === 'content' && originClientId === CLIENT_TAB_ID
         if (!isSelfContentEcho) {
-          invalidateListReads()
+          const mutatedCollection =
+            change.scope === 'records'
+              ? (change.delta?.collection ?? change.path)
+              : change.scope === 'views' || change.scope === 'content'
+                ? change.path
+                : undefined
+          invalidateListReads(mutatedCollection)
           if (change.scope === 'records' && change.delta) {
             applyDeltaToListCache(change.delta)
             applyDeltaToPrefetched(change.delta)
@@ -611,6 +638,11 @@ export function apply(ctx: Context) {
       bindInspectorSnapshot(undefined)
       window.clearTimeout(debounce)
       offSnap?.()
+      offReconnect()
+      offSyncReset()
+      offCtxReconnect()
+      window.removeEventListener('ws/reconnect', onWsReconnect)
+      window.removeEventListener('biu:ws-reconnect', onWsReconnect)
       offNotices()
       off()
     }

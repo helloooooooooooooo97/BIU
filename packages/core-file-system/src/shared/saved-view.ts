@@ -361,12 +361,14 @@ export function rankListedViews(listed: SavedView[], previous: SavedView[] = lis
   return sortViewsByRank(prepared).map((view, rank) => (view.rank === rank ? view : { ...view, rank }))
 }
 
-export const PAGE_SIZES = [20, 50, 100] as const
+export const PAGE_SIZES = [20, 50, 100, 500, 1000] as const
 export const DEFAULT_VIEW_PAGE_SIZE = PAGE_SIZES[0]
+export const MAX_VIEW_PAGE_SIZE = 10_000
 
 export function normalizePageSize(value: unknown) {
   const n = Number(value)
   if (PAGE_SIZES.includes(n as (typeof PAGE_SIZES)[number])) return n
+  if (Number.isInteger(n) && n >= PAGE_SIZES[0] && n <= MAX_VIEW_PAGE_SIZE) return n
   return DEFAULT_VIEW_PAGE_SIZE
 }
 
