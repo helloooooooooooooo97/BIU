@@ -1,7 +1,22 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
-import { currentRequestWorkspaceId, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
-import { DatabaseAccessPolicy, type AccessPolicyHost, type WorkspaceFiles } from './access-policy.ts'
+import {
+  currentRequestWorkspaceId,
+  openAndMigrateBiu,
+  runWithAccount,
+  runWithActorContext,
+  runWithRequestWorkspace,
+} from '@biu/host-plugin-loader/data-dir'
+import { Context } from 'cordis'
+import { CollabStore } from '@biu/host-account/store'
+import {
+  actorCacheKey,
+  DatabaseAccessPolicy,
+  shouldBypassActorReadCache,
+  type AccessPolicyHost,
+  type WorkspaceFiles,
+} from './access-policy.ts'
+import { DatabaseService } from './index.ts'
 
 describe('DatabaseAccessPolicy multi-tenant bounded LRU caches', () => {
   it('avoids thrashing across 10 interleaved workspaces (99% hit rate over 1000 calls)', () => {
@@ -217,5 +232,292 @@ describe('DatabaseAccessPolicy multi-tenant bounded LRU caches', () => {
     const read = await svc.content('/pages/p1')
     assert.equal(read.value, '# Updated body')
     assert.equal(getCalls, 0)
+  })
+})
+
+describe('ACL cache-key collision isolation (RoomFloor & ActorScope)', () => {
+  it('actorCacheKey distinguishes agent sessionId, mcp credentialId, scope, and canonical roomContext', () => {
+    const accKey = actorCacheKey({ type: 'account', accountId: 'ada', workspaceId: 'ws-1' })
+    const agentS1 = actorCacheKey({
+      type: 'agent',
+      accountId: 'ada',
+      delegatedBy: 'ada',
+      workspaceId: 'ws-1',
+      sessionId: 'sess-1',
+    })
+    const agentS2 = actorCacheKey({
+      type: 'agent',
+      accountId: 'ada',
+      delegatedBy: 'ada',
+      workspaceId: 'ws-1',
+      sessionId: 'sess-2',
+    })
+    const agentRoomDeny = actorCacheKey({
+      type: 'agent',
+      accountId: 'ada',
+      delegatedBy: 'ada',
+      workspaceId: 'ws-1',
+      sessionId: 'sess-1',
+      roomContext: {
+        channelId: 'ch-1',
+        denyPersonal: true,
+        hasExternalMember: false,
+        audienceAccountIds: ['bob', 'ada'],
+      },
+    })
+    const agentRoomDenySameOrder = actorCacheKey({
+      type: 'agent',
+      accountId: 'ada',
+      delegatedBy: 'ada',
+      workspaceId: 'ws-1',
+      sessionId: 'sess-1',
+      roomContext: {
+        channelId: 'ch-1',
+        denyPersonal: true,
+        hasExternalMember: false,
+        audienceAccountIds: ['ada', 'bob'],
+      },
+    })
+    const agentRoomExt = actorCacheKey({
+      type: 'agent',
+      accountId: 'ada',
+      delegatedBy: 'ada',
+      workspaceId: 'ws-1',
+      sessionId: 'sess-1',
+      roomContext: {
+        channelId: 'ch-1',
+        denyPersonal: true,
+        hasExternalMember: true,
+        audienceAccountIds: ['ada', 'bob'],
+      },
+    })
+    const mcpC1 = actorCacheKey({
+      type: 'mcp',
+      accountId: 'ada',
+      delegatedBy: 'ada',
+      workspaceId: 'ws-1',
+      credentialId: 'cred-1',
+      scope: { allowedCollections: ['/pages', '/tasks'], maxRole: 'viewer' },
+    })
+    const mcpC2 = actorCacheKey({
+      type: 'mcp',
+      accountId: 'ada',
+      delegatedBy: 'ada',
+      workspaceId: 'ws-1',
+      credentialId: 'cred-2',
+      scope: { allowedCollections: ['/tasks'], maxRole: 'viewer' },
+    })
+
+    assert.notEqual(accKey, agentS1)
+    assert.notEqual(agentS1, agentS2)
+    assert.notEqual(agentS1, agentRoomDeny)
+    assert.equal(agentRoomDeny, agentRoomDenySameOrder, 'audienceAccountIds should be canonicalized by sorting')
+    assert.notEqual(agentRoomDeny, agentRoomExt)
+    assert.notEqual(accKey, mcpC1)
+    assert.notEqual(mcpC1, mcpC2)
+    assert.equal(shouldBypassActorReadCache({ type: 'account', accountId: 'ada', workspaceId: 'ws-1' }), false)
+    assert.equal(
+      shouldBypassActorReadCache({
+        type: 'agent',
+        accountId: 'ada',
+        delegatedBy: 'ada',
+        workspaceId: 'ws-1',
+        sessionId: 'sess-1',
+      }),
+      true,
+    )
+    assert.equal(
+      shouldBypassActorReadCache({
+        type: 'mcp',
+        accountId: 'ada',
+        delegatedBy: 'ada',
+        workspaceId: 'ws-1',
+        credentialId: 'cred-1',
+      }),
+      true,
+    )
+  })
+
+  it('resolvePushdownAllowedIds never leaks private records across account, agent RoomFloor, and scoped MCP actors', () => {
+    let currentActor: Record<string, unknown> = { type: 'account', accountId: 'ada', workspaceId: 'ws-1' }
+    const ownership = new Map<string, 'personal' | 'workspace' | 'shared'>([
+      ['ws-doc', 'workspace'],
+      ['priv-doc', 'personal'],
+    ])
+    const owners = new Map<string, string>([
+      ['ws-doc', 'ada'],
+      ['priv-doc', 'ada'],
+    ])
+    const store: WorkspaceFiles = {
+      activeWorkspaceId: () => 'ws-1',
+      membership: () => ({ active: 'ws-1', home: 'ws-1', mine: new Set(), any: new Set() }),
+      attach: () => {},
+      collectionOwnership: () => ownership,
+      collectionRecordOwners: () => owners,
+    }
+    const authorization = {
+      currentActor: () => currentActor,
+      membershipKind: () => 'member' as const,
+      preloadCollection: () => {},
+      releaseCollection: () => {},
+      authorize: (actor: Record<string, unknown>, _action: string, res: { collection: string; recordId: string }) => {
+        const room = actor.roomContext as { denyPersonal?: boolean } | undefined
+        const scope = actor.scope as { allowedCollections?: string[] | null } | undefined
+        if (scope?.allowedCollections && !scope.allowedCollections.includes(res.collection)) {
+          return { allowed: false, reason: 'INSUFFICIENT_PERMISSION' }
+        }
+        if (room?.denyPersonal && ownership.get(res.recordId) === 'personal') {
+          return { allowed: false, reason: 'PRIVATE_RESOURCE' }
+        }
+        return { allowed: true, effectiveRole: 'owner', source: 'ownership' }
+      },
+    }
+    const policy = new DatabaseAccessPolicy({
+      tags: { isDeleted: () => false } as unknown as AccessPolicyHost['tags'],
+      shares: {} as AccessPolicyHost['shares'],
+      collabStore: () => store,
+      authorization: () => authorization as unknown as ReturnType<AccessPolicyHost['authorization']>,
+      deviceWorkspace: () => false,
+    })
+
+    // 1. Prime pushdown cache as unrestricted account 'ada'
+    assert.deepEqual(policy.resolvePushdownAllowedIds('/pages'), ['ws-doc', 'priv-doc'])
+
+    // 2. Group-chat agent with denyPersonal=true must NOT get 'priv-doc' from cache
+    currentActor = {
+      type: 'agent',
+      accountId: 'ada',
+      delegatedBy: 'ada',
+      workspaceId: 'ws-1',
+      sessionId: 'sess-group',
+      roomContext: { channelId: 'ch-1', denyPersonal: true, audienceAccountIds: ['ada', 'bob'] },
+    }
+    assert.deepEqual(policy.resolvePushdownAllowedIds('/pages'), ['ws-doc'])
+
+    // 3. Different agent session without denyPersonal still sees both
+    currentActor = {
+      type: 'agent',
+      accountId: 'ada',
+      delegatedBy: 'ada',
+      workspaceId: 'ws-1',
+      sessionId: 'sess-dm',
+    }
+    assert.deepEqual(policy.resolvePushdownAllowedIds('/pages'), ['ws-doc', 'priv-doc'])
+
+    // 4. Scoped MCP credential restricted to /tasks must NOT read /pages from cache
+    currentActor = {
+      type: 'mcp',
+      accountId: 'ada',
+      delegatedBy: 'ada',
+      workspaceId: 'ws-1',
+      credentialId: 'cred-tasks-only',
+      scope: { allowedCollections: ['/tasks'], maxRole: 'viewer' },
+    }
+    assert.deepEqual(policy.resolvePushdownAllowedIds('/pages'), [])
+  })
+
+  it('DatabaseService.list visibleCache never leaks unrestricted account private records to group-chat Agent or scoped MCP', async () => {
+    const sqlite = openAndMigrateBiu(':memory:')
+    const collab = new CollabStore(sqlite)
+    const ada = collab.register('Ada', Date.now(), 'secret1', 'ada@example.com')
+    const bob = collab.register('Bob', Date.now(), 'secret1', 'bob@example.com')
+    const ws = collab.createWorkspace(ada.id, 'Team WS')
+    collab.addMemberByEmail(ada.id, ws.id, bob.email)
+
+    const ctx = new Context()
+    ctx.provide('account')
+    ctx.set('account', { store: collab, authorization: collab.authorization } as never)
+    const db = new DatabaseService(ctx)
+    db.tags.open(':memory:')
+    const rows = [
+      { id: 'ws-page', title: 'Workspace Doc', createdAt: 1, updatedAt: 1 },
+      { id: 'ada-secret', title: 'Ada Private Secret', createdAt: 2, updatedAt: 2 },
+    ]
+    db.register({
+      id: 'pages',
+      path: '/pages',
+      schema: { fields: { id: { type: 'string' }, title: { type: 'string', writable: true } } },
+      list: () => rows,
+      get: (id) => rows.find((r) => r.id === id) ?? null,
+    })
+
+    runWithAccount(ada.id, () =>
+      runWithRequestWorkspace(ws.id, () => {
+        collab.attach(ws.id, '/pages', 'ws-page', 1, { accessMode: 'members', memberDefaultRole: 'editor' })
+        collab.attach(ws.id, '/pages', 'ada-secret', 2, { accessMode: 'private' })
+      }),
+    )
+
+    try {
+      // 1. Prime visibleCache with Ada's unrestricted human account list -> sees both ws-page & ada-secret
+      const humanList = await runWithAccount(ada.id, () =>
+        runWithRequestWorkspace(ws.id, () => db.list('/pages')),
+      )
+      assert.equal(humanList.kind, 'collection')
+      if (humanList.kind === 'collection') {
+        assert.deepEqual(
+          humanList.items.map((r) => r.id).sort(),
+          ['ada-secret', 'ws-page'],
+        )
+      }
+
+      // 2. Immediately list /pages as group-chat Agent (denyPersonal=true, audience=[ada, bob]) -> MUST NOT leak ada-secret!
+      const groupAgentList = await runWithAccount(ada.id, () =>
+        runWithRequestWorkspace(ws.id, () =>
+          runWithActorContext(
+            {
+              type: 'agent',
+              actorId: 'sess-room-1',
+              delegatedBy: ada.id,
+              invokerId: bob.id,
+              roomContext: {
+                channelId: 'ch-team',
+                denyPersonal: true,
+                hasExternalMember: false,
+                audienceAccountIds: [ada.id, bob.id],
+              },
+            },
+            () => db.list('/pages'),
+          ),
+        ),
+      )
+      assert.equal(groupAgentList.kind, 'collection')
+      if (groupAgentList.kind === 'collection') {
+        assert.deepEqual(
+          groupAgentList.items.map((r) => r.id),
+          ['ws-page'],
+          'group-chat agent with denyPersonal=true must never receive cached private records',
+        )
+      }
+
+      // 3. Immediately list /pages as MCP credential restricted to /tasks -> MUST NOT leak any /pages records!
+      collab.authorization.setActorScope(ws.id, 'mcp', 'cred-1', ada.id, {
+        allowedCollections: ['/tasks'],
+        maxRole: 'viewer',
+      })
+      const scopedMcpList = await runWithAccount(ada.id, () =>
+        runWithRequestWorkspace(ws.id, () =>
+          runWithActorContext(
+            {
+              type: 'mcp',
+              actorId: 'cred-1',
+              delegatedBy: ada.id,
+            },
+            () => db.list('/pages'),
+          ),
+        ),
+      )
+      assert.equal(scopedMcpList.kind, 'collection')
+      if (scopedMcpList.kind === 'collection') {
+        assert.deepEqual(
+          scopedMcpList.items.map((r) => r.id),
+          [],
+          'scoped MCP credential restricted to /tasks must never receive cached /pages records',
+        )
+      }
+    } finally {
+      await ctx.fiber.dispose()
+      sqlite.close()
+    }
   })
 })

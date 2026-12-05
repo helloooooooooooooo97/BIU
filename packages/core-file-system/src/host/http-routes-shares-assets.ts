@@ -1,3 +1,4 @@
+import { BoundedMap } from '@biu/biu-ui/cache'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import type { IncomingMessage } from 'node:http'
@@ -318,7 +319,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
             const got = (await db.read(`${share.collection}/${share.recordId}`)) as { value?: { title?: unknown; name?: unknown } }
             title = String(got.value?.title ?? got.value?.name ?? share.recordId)
           } catch {
-            shares.revoke(share.token)
+            // GET 请求不得产生破坏性写副作用：遇到失效/不可读记录仅跳过，不撤销持久化 share
             continue
           }
         } else {
@@ -550,7 +551,7 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     const withWs = () => (share.workspaceId ? runWithRequestWorkspace(share.workspaceId, fn) : fn())
     return share.createdBy ? runWithAccount(share.createdBy, withWs) : withWs()
   }
-  const sharePwFailBuckets = new Map<string, number[]>()
+  const sharePwFailBuckets = new BoundedMap<string, number[]>(2048)
   const SHARE_PW_WINDOW_MS = 60_000
   const SHARE_PW_MAX_FAILURES = 20
   const shareClientIp = (req: RouteContext['req']) => {
@@ -587,10 +588,6 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
       return true
     }
     active.push(now)
-    if (sharePwFailBuckets.size >= 2048) {
-      const oldest = sharePwFailBuckets.keys().next().value
-      if (oldest !== undefined) sharePwFailBuckets.delete(oldest)
-    }
     sharePwFailBuckets.set(bucketKey, active)
     route.send(401, { needsPassword: true })
     return false
@@ -664,9 +661,11 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
     }
   })
 
-  const shareAssetManifestCache = new Map<string, { assets: Set<string>; gen: number; expiresAt: number }>()
   const MAX_SHARE_MANIFEST_CACHE = 128
   const SHARE_MANIFEST_TTL_MS = 15_000
+  const shareAssetManifestCache = new BoundedMap<string, { assets: Set<string>; gen: number; expiresAt: number }>(
+    MAX_SHARE_MANIFEST_CACHE,
+  )
 
   ctx.http.route('GET', '/api/share/:token/file/:name', async (route) => {
     const token = route.params.token ?? ''
@@ -700,10 +699,6 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
           assets: new Set(snapshot.assets),
           gen,
           expiresAt: now + SHARE_MANIFEST_TTL_MS,
-        }
-        if (shareAssetManifestCache.size >= MAX_SHARE_MANIFEST_CACHE) {
-          const oldest = shareAssetManifestCache.keys().next().value
-          if (oldest !== undefined) shareAssetManifestCache.delete(oldest)
         }
         shareAssetManifestCache.set(cacheKey, cached)
       }
@@ -891,14 +886,20 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
         kind: 'asset',
         storage: written.storage,
       })
+      db.rememberAssetUploader?.(written.name)
       if (path) linkUploadedAsset(db, path, written.name)
       const assetWs = resolveScopedWorkspaceId(ctx)
       const assetAccount = currentAccountId()
+      const assetPrivacy = db.resolveAssetBroadcastPrivacy?.(written.name, path)
+      const targetAccount = assetPrivacy?.accountId || assetAccount
       ctx.http.broadcast?.(
         DATABASE_CHANNEL,
-        databaseChannelPayload('asset', { asset: { name: written.name, etag: written.etag } }),
+        databaseChannelPayload('asset', {
+          asset: { name: written.name, etag: written.etag },
+          ...(assetPrivacy?.privateOnly ? { private: true } : {}),
+        }),
         assetWs || undefined,
-        assetAccount || undefined,
+        targetAccount || undefined,
       )
       route.send(200, { ok: true, ...written })
     } catch (error) {
@@ -929,14 +930,20 @@ export function registerDatabaseShareAndAssetRoutes(routeCtx: DatabaseHttpRouteC
         kind: 'asset',
         storage: written.storage,
       })
+      db.rememberAssetUploader?.(written.name)
       linkUploadedAsset(db, path, written.name)
       const assetWs = resolveScopedWorkspaceId(ctx)
       const assetAccount = currentAccountId()
+      const assetPrivacy = db.resolveAssetBroadcastPrivacy?.(written.name, path)
+      const targetAccount = assetPrivacy?.accountId || assetAccount
       ctx.http.broadcast?.(
         DATABASE_CHANNEL,
-        databaseChannelPayload('asset', { asset: { name: written.name, etag: written.etag } }),
+        databaseChannelPayload('asset', {
+          asset: { name: written.name, etag: written.etag },
+          ...(assetPrivacy?.privateOnly ? { private: true } : {}),
+        }),
         assetWs || undefined,
-        assetAccount || undefined,
+        targetAccount || undefined,
       )
       route.send(200, { ok: true, ...written })
     } catch (error) {

@@ -34,10 +34,12 @@ import {
 import { normalizeSorts, parseTagFlatColumnKey } from '../query-logic.ts'
 import type { SharedViewDef } from '../share-view-match.ts'
 import {
+  actorCacheKey,
   type DatabaseAccessPolicy,
   isBuiltinPluginRow,
   isRecordInWorkspace,
   resolveScopeTarget,
+  shouldBypassActorReadCache,
 } from './access-policy.ts'
 import { applyRecordPersonOverlay, type ActorOverlayHost } from './actor-overlay.ts'
 import { isDataOverviewSource, overviewRecord } from './data-collection.ts'
@@ -331,12 +333,13 @@ export class DatabaseQueryEngine {
     q: string,
     overlay = true,
   ) {
+    const actor = this.host.authorization()?.currentActor()
     const actorSuffix =
       spec.path === SKILLS_COLLECTION_PATH ||
       spec.path === MCP_COLLECTION_PATH ||
       spec.path === WORKSPACE_MEMBERS_COLLECTION_PATH ||
       spec.path === CHANNELS_COLLECTION_PATH
-        ? `\t${resolveScopedWorkspaceId(this.host.ctx)}\t${currentAccountId()}`
+        ? `\t${resolveScopedWorkspaceId(this.host.ctx)}\t${actor ? actorCacheKey(actor) : currentAccountId()}`
         : ''
     const key = `${spec.path}\t${query.trash ? 1 : 0}\t${q}\t${overlay ? 1 : 0}\t${JSON.stringify(query.filter ?? {})}\t${(query.ids ?? []).join(',')}${actorSuffix}`
     return shareInflight(this.inflightMatches, key, () => this.matchCollectionRowsNow(spec, query, filter, q, overlay))
@@ -344,12 +347,13 @@ export class DatabaseQueryEngine {
 
   private scanCollectionRows(spec: CollectionSpec, query: CollectionListQuery, overlay: boolean) {
     const load = specListQuery(query)
+    const actor = this.host.authorization()?.currentActor()
     const actorSuffix =
       spec.path === SKILLS_COLLECTION_PATH ||
       spec.path === MCP_COLLECTION_PATH ||
       spec.path === WORKSPACE_MEMBERS_COLLECTION_PATH ||
       spec.path === CHANNELS_COLLECTION_PATH
-        ? `\t${resolveScopedWorkspaceId(this.host.ctx)}\t${currentAccountId()}`
+        ? `\t${resolveScopedWorkspaceId(this.host.ctx)}\t${actor ? actorCacheKey(actor) : currentAccountId()}`
         : ''
     const key = `${spec.path}\t${load.trash ? 1 : 0}\t${load.q ?? ''}\t${overlay ? 1 : 0}\t${JSON.stringify(load.filter ?? {})}\t${(load.ids ?? []).join(',')}${actorSuffix}`
     return shareInflight(this.inflightScans, key, () => this.scanCollectionRowsNow(spec, load, overlay))
@@ -407,16 +411,19 @@ export class DatabaseQueryEngine {
     const actorWorkspaceId = actor
       ? String(actor.workspaceId ?? '').trim()
       : resolveScopedWorkspaceId(this.host.ctx)
-    const actorAccountId = actor ? String(actor.accountId ?? '').trim() : currentAccountId()
+    const actorKey = actor ? actorCacheKey(actor) : `anon:${currentAccountId()}`
+    const bypassCache = shouldBypassActorReadCache(actor)
     const rules = normalizeSorts(sorts, sortField, sortDir)
-    const key = `${spec.path}\t${actorWorkspaceId}\t${actorAccountId}\t${load.trash ? 1 : 0}\t${load.q ?? ''}\t${overlay ? 1 : 0}\t${JSON.stringify(load.filter ?? {})}\t${(load.ids ?? []).join(',')}\t${JSON.stringify(rules)}`
-    const cached = this.visibleCache.get(key)
-    if (cached) return cached
+    const key = `${spec.path}\t${actorWorkspaceId}\t${actorKey}\t${load.trash ? 1 : 0}\t${load.q ?? ''}\t${overlay ? 1 : 0}\t${JSON.stringify(load.filter ?? {})}\t${(load.ids ?? []).join(',')}\t${JSON.stringify(rules)}`
+    if (!bypassCache) {
+      const cached = this.visibleCache.get(key)
+      if (cached) return cached
+    }
     return shareInflight(this.inflightVisible, key, async () => {
       const globalGen = this.visibleGlobalGen
       const wsGen = this.workspaceGen(actorWorkspaceId)
       const pack = await this.visibleSortedCollectionRowsNow(spec, query, sortField, sortDir, sorts, overlay)
-      if (globalGen === this.visibleGlobalGen && wsGen === this.workspaceGen(actorWorkspaceId)) {
+      if (!bypassCache && globalGen === this.visibleGlobalGen && wsGen === this.workspaceGen(actorWorkspaceId)) {
         this.visibleCache.set(key, pack)
       }
       return pack

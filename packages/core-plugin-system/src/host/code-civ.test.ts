@@ -355,7 +355,10 @@ test('1. Pack & Sandbox Mount + 5 Native Super-Tags Bootstrap', async () => {
 
     // Inspect /tags records and assert the 5 new super-tag titles (产品/设计/开发/测试/项目) + native field specs
     const tagList = await env.db.list('/tags', undefined, { limit: 50, offset: 0 })
-    const byId = new Map((tagList.items ?? []).map((t) => [String(t.id), t]))
+    if (tagList.kind !== 'collection') {
+      throw new Error(`expected collection list for /tags, got ${tagList.kind}`)
+    }
+    const byId = new Map(tagList.items.map((t) => [String(t.id), t]))
     assert.equal(byId.size, 5)
 
     assert.equal(byId.get(CIV_TAG_IDS.domain)?.title, '产品')
@@ -419,7 +422,10 @@ test('1. Pack & Sandbox Mount + 5 Native Super-Tags Bootstrap', async () => {
       workspaceId: 'ws-boot',
     })
     const upgradedList = await env.db.list('/tags', undefined, { limit: 50, offset: 0 })
-    const upgradedWorkRow = (upgradedList.items ?? []).find((t) => String(t.id) === CIV_TAG_IDS.work_item)
+    if (upgradedList.kind !== 'collection') {
+      throw new Error(`expected collection list for /tags, got ${upgradedList.kind}`)
+    }
+    const upgradedWorkRow = upgradedList.items.find((t) => String(t.id) === CIV_TAG_IDS.work_item)
     const upgradedWorkFields = Array.isArray(upgradedWorkRow?.fields)
       ? (upgradedWorkRow.fields as Array<{ key: string; type: string }>)
       : (JSON.parse(String(upgradedWorkRow?.fields ?? '[]')) as Array<{ key: string; type: string }>)
@@ -1125,9 +1131,12 @@ test('6. Child Page Container Aggregation, Unpin (Keep Source Page), Snapshot Ar
 
     // Verify the generated #项目 snapshot Page exists in /pages with 记录类型=阶段快照
     const snapPageRead = await env.db.read(snapshotPageNodeId)
+    if (snapPageRead.kind !== 'record') {
+      throw new Error(`expected record read for ${snapshotPageNodeId}, got ${snapPageRead.kind}`)
+    }
     assert.ok(snapPageRead.value, 'snapshot Page should exist in /pages')
-    assert.equal(snapPageRead.value?.title, '阶段快照：Master Plan 验收')
-    const snapPageTag = snapPageRead.value?.tag as { tags?: string[]; values?: Record<string, Record<string, unknown>> } | undefined
+    assert.equal(snapPageRead.value.title, '阶段快照：Master Plan 验收')
+    const snapPageTag = snapPageRead.value.tag as { tags?: string[]; values?: Record<string, Record<string, unknown>> } | undefined
     assert.ok(snapPageTag?.tags?.includes(CIV_TAG_IDS.milestone), 'snapshot Page should carry #项目 tag')
     assert.equal(snapPageTag?.values?.[CIV_TAG_IDS.milestone]?.['记录类型'], '阶段快照')
 
@@ -1183,6 +1192,8 @@ test('6. Child Page Container Aggregation, Unpin (Keep Source Page), Snapshot Ar
     for (const viewFilter of ['default', 'pipeline', 'alerts', 'load'] as const) {
       const dynamicBatch = new HexBatch()
       const res = buildCivDynamicScene(dynamicBatch, sceneSnap, {
+        selectedHexKey: '',
+        hoveredHexKey: '',
         showRelations: true,
         viewFilter,
         time: 1.5,

@@ -177,7 +177,9 @@ export function apply(ctx: Context) {
         }
       } catch (error) {
         if (!route.res?.headersSent) {
-          route.send(400, { ok: false, error: error instanceof Error ? error.message : String(error) })
+          const rawStatus = (error as { status?: unknown } | null)?.status
+          const status = typeof rawStatus === 'number' && rawStatus >= 400 && rawStatus < 600 ? rawStatus : 400
+          route.send(status, { ok: false, error: error instanceof Error ? error.message : String(error) })
         }
       }
     })
