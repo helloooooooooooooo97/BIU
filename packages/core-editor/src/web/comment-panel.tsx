@@ -492,21 +492,25 @@ export function inlinePopoverMiddleware(rootBoundary?: { x: number; y: number; w
 export const INLINE_COMMENT_POPOVER_MIDDLEWARE = inlinePopoverMiddleware()
 
 export function bindFloatingRect(
-  rect: InlineCommentAnchorRect,
+  rectOrGetter: InlineCommentAnchorRect | (() => InlineCommentAnchorRect),
   el: HTMLElement,
   onPos: (x: number, y: number) => void,
+  placement: 'bottom-start' | 'top-start' = 'bottom-start',
 ) {
   const virtualRef: VirtualElement = {
-    getBoundingClientRect: () => ({
-      x: rect.left,
-      y: rect.top,
-      top: rect.top,
-      bottom: rect.bottom,
-      left: rect.left,
-      right: rect.right,
-      width: Math.max(0, rect.right - rect.left),
-      height: Math.max(0, rect.bottom - rect.top),
-    }),
+    getBoundingClientRect: () => {
+      const rect = typeof rectOrGetter === 'function' ? rectOrGetter() : rectOrGetter
+      return {
+        x: rect.left,
+        y: rect.top,
+        top: rect.top,
+        bottom: rect.bottom,
+        left: rect.left,
+        right: rect.right,
+        width: Math.max(0, rect.right - rect.left),
+        height: Math.max(0, rect.bottom - rect.top),
+      }
+    },
   }
   let cancelled = false
   const stop = autoUpdate(virtualRef, el, () => {
@@ -517,7 +521,7 @@ export function bindFloatingRect(
         ? { x: 0, y: 0, width: window.innerWidth || 1280, height: window.innerHeight || 800 }
         : undefined
     void computePosition(virtualRef, el, {
-      placement: 'bottom-start',
+      placement,
       strategy: 'fixed',
       middleware: rootBoundary ? inlinePopoverMiddleware(rootBoundary) : INLINE_COMMENT_POPOVER_MIDDLEWARE,
     }).then(({ x, y }) => {

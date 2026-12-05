@@ -6,10 +6,8 @@ import { createPortal } from 'react-dom'
 import {
   ArrowPathIcon,
   ArrowUpIcon,
-  CheckIcon,
   SparklesIcon,
   StopIcon,
-  XMarkIcon,
 } from '@heroicons/react/16/solid'
 import { resolveSessionMascot, SidebarMascot } from '@biu/public-mascot'
 import { useCordisService } from '@biu/web-slots'
@@ -225,6 +223,24 @@ async function executeInlineEdit(
   }
 }
 
+function ReturnKeyIcon() {
+  return (
+    <svg
+      className="editor-inline-edit-kbd-icon"
+      viewBox="0 0 12 12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M9.5 2.5v3.25a1.5 1.5 0 0 1-1.5 1.5H2.75" />
+      <path d="M5 5 2.5 7.25 5 9.5" />
+    </svg>
+  )
+}
+
 function resolveInlineEditRect(target: InlineEditTarget): InlineEditAnchorRect {
   if (target.rect) return target.rect
   const bottom = Math.max(0, target.top - 8)
@@ -234,6 +250,32 @@ function resolveInlineEditRect(target: InlineEditTarget): InlineEditAnchorRect {
     left: target.left,
     right: target.left,
   }
+}
+
+/** 审阅/流式态动态读取正文内所有 diff 节点的联合包围盒，避免浮层压在展开的新增正文上。 */
+function resolveLiveDiffAnchorRect(
+  target: InlineEditTarget,
+  anchorEl: Element | null,
+  activeDiff: boolean,
+): InlineEditAnchorRect {
+  const base = resolveInlineEditRect(target)
+  if (!activeDiff || !anchorEl) return base
+  const nodes = anchorEl.querySelectorAll('[data-inline-diff], .editor-inline-diff-del-block')
+  if (!nodes.length) return base
+  let top = Infinity
+  let left = Infinity
+  let right = -Infinity
+  let bottom = -Infinity
+  for (const node of nodes) {
+    const r = node.getBoundingClientRect()
+    if (r.width === 0 && r.height === 0) continue
+    if (r.top < top) top = r.top
+    if (r.left < left) left = r.left
+    if (r.right > right) right = r.right
+    if (r.bottom > bottom) bottom = r.bottom
+  }
+  if (!Number.isFinite(top) || !Number.isFinite(bottom)) return base
+  return { top, left, right, bottom }
 }
 
 function inlineEditWidth() {
@@ -310,15 +352,21 @@ export function InlineEditPopover({
   useLayoutEffect(() => {
     const el = boxRef.current
     if (!el) return
-    return bindFloatingRect(resolveInlineEditRect(target), el, (nextLeft, nextTop) => {
-      const width = inlineEditWidth()
-      setPos((prev) =>
-        prev.top === nextTop && prev.left === nextLeft && prev.width === width
-          ? prev
-          : { top: nextTop, left: nextLeft, width },
-      )
-    })
-  }, [target, phase])
+    const activeDiff = phase !== 'prompt'
+    return bindFloatingRect(
+      () => resolveLiveDiffAnchorRect(target, resolvedAnchor, activeDiff),
+      el,
+      (nextLeft, nextTop) => {
+        const width = inlineEditWidth()
+        setPos((prev) =>
+          prev.top === nextTop && prev.left === nextLeft && prev.width === width
+            ? prev
+            : { top: nextTop, left: nextLeft, width },
+        )
+      },
+      activeDiff ? 'top-start' : 'bottom-start',
+    )
+  }, [target, resolvedAnchor, phase, proposedText])
 
   const accept = useCallback(() => {
     if (phase !== 'review' || !proposedText) return
@@ -501,9 +549,9 @@ export function InlineEditPopover({
             className="editor-inline-edit-input"
             placeholder={
               phase === 'review'
-                ? '继续追问调整，或按 ⌘↩ 接受…'
+                ? '继续微调，或直接回车接受…'
                 : busy
-                  ? '正在生成修改建议…'
+                  ? '正在生成修改…'
                   : target.selection
                     ? '输入修改指令…'
                     : '输入要生成的内容…'
@@ -549,8 +597,9 @@ export function InlineEditPopover({
               <ArrowPathIcon className="editor-inline-edit-spin" aria-hidden />
               正在原地生成对比…
             </span>
-            <button type="button" className="editor-inline-edit-btn" onClick={stopStreaming}>
-              取消 <kbd>Esc</kbd>
+            <button type="button" className="editor-inline-edit-btn is-reject" onClick={stopStreaming}>
+              停止
+              <kbd className="editor-inline-edit-kbd">Esc</kbd>
             </button>
           </div>
         ) : null}
@@ -581,8 +630,8 @@ export function InlineEditPopover({
                 data-testid="editor-inline-edit-reject"
                 onClick={reject}
               >
-                <XMarkIcon className="size-[13px]" aria-hidden />
-                拒绝 <kbd>{modKey}⌫</kbd>
+                拒绝
+                <kbd className="editor-inline-edit-kbd">Esc</kbd>
               </button>
               <button
                 type="button"
@@ -590,8 +639,11 @@ export function InlineEditPopover({
                 data-testid="editor-inline-edit-accept"
                 onClick={accept}
               >
-                <CheckIcon className="size-[13px]" aria-hidden />
-                接受 <kbd>{modKey}↩</kbd>
+                接受
+                <kbd className="editor-inline-edit-kbd">
+                  <span>{modKey}</span>
+                  <ReturnKeyIcon />
+                </kbd>
               </button>
             </div>
           </div>

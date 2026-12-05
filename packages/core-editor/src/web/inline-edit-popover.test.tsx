@@ -86,6 +86,11 @@ test('InlineEditPopover enters review phase with diff preview, accepts on Cmd+En
   assert.equal(captured.sentBody?.stream, true)
   assert.ok(screen.getByTestId('editor-inline-edit-review-bar'))
   assert.deepEqual(previews[previews.length - 1], { proposedText: '精简后的结果', streaming: false })
+  // Never render emoji-prone U+21A9 (↩) in placeholder or shortcut badges
+  const dialog = screen.getByTestId('editor-inline-edit')
+  assert.doesNotMatch(dialog.textContent ?? '', /\u21a9/)
+  assert.doesNotMatch((input as HTMLInputElement).placeholder, /\u21a9/)
+  assert.ok(screen.getByTestId('editor-inline-edit-accept').querySelector('svg.editor-inline-edit-kbd-icon'))
 
   // Accepting via Cmd+Enter applies the text and clears preview
   await act(async () => {
