@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,7 +10,6 @@ import {
   type ResourceLimits,
 } from 'node:worker_threads'
 import type { Context, Plugin } from 'cordis'
-import { BoundedMap } from '@biu/biu-ui/cache'
 import {
   STORE_ALLOWED_SERVICES,
   STORE_BLOCKED_BROADCAST_TYPES,
@@ -43,6 +43,7 @@ const DEFAULT_SHUTDOWN_GRACE_MS = 400
 const DEFAULT_LIVENESS_PING_MS = 250
 const MAX_TRACKED_HANDLERS = 1024
 const MAX_PENDING_INVOCATIONS = 2048
+const MAX_PENDING_PINGS = 256
 
 /**
  * Minimal allowlist of non-secret environment variables forwarded into plugin workers.
@@ -77,7 +78,7 @@ const STRIPPED_REQUEST_HEADERS = new Set([
 /** Explicit per-service RPC method whitelist (strictly scoped to STORE_ALLOWED_SERVICES). */
 export const PLUGIN_WORKER_SERVICE_METHODS: Readonly<Record<string, ReadonlySet<string>>> = {
   http: new Set(['route', 'unroute', 'broadcast', 'broadcastWorkspace']),
-  tools: new Set(['register', 'unregister', 'annotate', 'schemas', 'list', 'originOf', 'invoke']),
+  tools: new Set(['register', 'unregister', 'annotate', 'schemas', 'list', 'originOf']),
   database: new Set([
     'collectionsList',
     'stat',
@@ -298,6 +299,8 @@ export interface PluginWorkerHostOptions {
   rpcTimeoutMs?: number
   shutdownGraceMs?: number
   livenessPingMs?: number
+  maxTrackedHandlers?: number
+  maxPendingInvocations?: number
   resourceLimits?: Partial<ResourceLimits>
   onFault?: (reason: string, error?: Error) => void | Promise<void>
 }
@@ -325,6 +328,8 @@ export class PluginWorkerHost {
   readonly rpcTimeoutMs: number
   private readonly shutdownGraceMs: number
   private readonly livenessPingMs: number
+  private readonly maxTrackedHandlers: number
+  private readonly maxPendingInvocations: number
   private readonly config: unknown
   private readonly onFault?: (reason: string, error?: Error) => void | Promise<void>
   private readonly restrictedCtx: Context
@@ -338,13 +343,12 @@ export class PluginWorkerHost {
   private _pluginName: string
   private _declaredInject: string[] = []
 
-  private nextInvokeId = 1
   private nextPingId = 1
-  private pendingInvocations = new BoundedMap<number, PendingInvocation>(MAX_PENDING_INVOCATIONS)
-  private activeInvocationScopes = new BoundedMap<number, <T>(fn: () => T) => T>(MAX_PENDING_INVOCATIONS)
-  private pendingPings = new BoundedMap<number, PendingPing>(256)
-  private routeDisposers = new BoundedMap<number, DisposerFn>(MAX_TRACKED_HANDLERS)
-  private toolDisposers = new BoundedMap<number, DisposerFn>(MAX_TRACKED_HANDLERS)
+  private pendingInvocations = new Map<string, PendingInvocation>()
+  private activeInvocationScopes = new Map<string, <T>(fn: () => T) => T>()
+  private pendingPings = new Map<number, PendingPing>()
+  private routeDisposers = new Map<number, DisposerFn>()
+  private toolDisposers = new Map<number, DisposerFn>()
   private miscDisposers: DisposerFn[] = []
 
   private bootPromise: Promise<void> | null = null
@@ -363,8 +367,20 @@ export class PluginWorkerHost {
     this.rpcTimeoutMs = resolveWorkerRpcTimeoutMs(process.env, opts.rpcTimeoutMs)
     this.shutdownGraceMs = opts.shutdownGraceMs ?? DEFAULT_SHUTDOWN_GRACE_MS
     this.livenessPingMs = opts.livenessPingMs ?? DEFAULT_LIVENESS_PING_MS
+    this.maxTrackedHandlers =
+      typeof opts.maxTrackedHandlers === 'number' && opts.maxTrackedHandlers > 0
+        ? Math.floor(opts.maxTrackedHandlers)
+        : MAX_TRACKED_HANDLERS
+    this.maxPendingInvocations =
+      typeof opts.maxPendingInvocations === 'number' && opts.maxPendingInvocations > 0
+        ? Math.floor(opts.maxPendingInvocations)
+        : MAX_PENDING_INVOCATIONS
     this.onFault = opts.onFault
     this.restrictedCtx = createRestrictedStoreContext(ctx, opts.pluginId)
+  }
+
+  private nextInvocationToken(): string {
+    return randomBytes(16).toString('hex')
   }
 
   get status(): PluginWorkerStatus {
@@ -590,8 +606,30 @@ export class PluginWorkerHost {
   private async handleRpcCall(
     msg: Extract<WorkerToHostMessage, { type: 'rpc:call' }>,
   ): Promise<void> {
-    const runScoped =
-      msg.invocationId !== undefined ? this.activeInvocationScopes.get(msg.invocationId) : undefined
+    let runScoped: (<T>(fn: () => T) => T) | undefined
+    if (msg.invocationId !== undefined) {
+      runScoped =
+        typeof msg.invocationId === 'string' && msg.invocationId.length > 0
+          ? this.activeInvocationScopes.get(msg.invocationId)
+          : undefined
+      if (!runScoped) {
+        if (this.hostPort) {
+          this.postToWorker({
+            type: 'rpc:response',
+            id: msg.id,
+            ok: false,
+            error: serializeHostError(
+              new StoreCapabilityError(
+                this.pluginId,
+                'rpc:invocation',
+                'invalid or expired invocation token',
+              ),
+            ),
+          })
+        }
+        return
+      }
+    }
 
     const exec = async () => this.dispatchAllowedRpc(msg.service, msg.method, msg.args)
 
@@ -660,6 +698,13 @@ export class PluginWorkerHost {
       ]
       assertStoreRouteAllowed(this.pluginId, rawPattern)
       const handlerId = Number(rawHandlerId)
+      if (!this.routeDisposers.has(handlerId) && this.routeDisposers.size >= this.maxTrackedHandlers) {
+        throw new StoreCapabilityError(
+          this.pluginId,
+          'http.route:limit',
+          `route handler limit exceeded (max ${this.maxTrackedHandlers})`,
+        )
+      }
       const disposer = http.route(
         rawMethod,
         rawPattern,
@@ -745,6 +790,13 @@ export class PluginWorkerHost {
         number,
       ]
       const handlerId = Number(rawHandlerId)
+      if (!this.toolDisposers.has(handlerId) && this.toolDisposers.size >= this.maxTrackedHandlers) {
+        throw new StoreCapabilityError(
+          this.pluginId,
+          'tools.register:limit',
+          `tool handler limit exceeded (max ${this.maxTrackedHandlers})`,
+        )
+      }
       const disposer = tools.register({
         name: String(meta.name),
         description: String(meta.description ?? ''),
@@ -783,6 +835,13 @@ export class PluginWorkerHost {
     }
 
     if (method === 'annotate') {
+      if (this.miscDisposers.length >= this.maxTrackedHandlers) {
+        throw new StoreCapabilityError(
+          this.pluginId,
+          'tools.annotate:limit',
+          `tool annotation limit exceeded (max ${this.maxTrackedHandlers})`,
+        )
+      }
       const [name, note] = args as [string, string]
       const disposer = tools.annotate?.(name, note)
       if (typeof disposer === 'function') {
@@ -794,9 +853,6 @@ export class PluginWorkerHost {
     if (method === 'schemas') return tools.schemas?.() ?? []
     if (method === 'list') return tools.list?.() ?? []
     if (method === 'originOf') return tools.originOf?.(String(args[0] ?? ''))
-    if (method === 'invoke') {
-      return tools.invoke?.(String(args[0] ?? ''), (args[1] as Record<string, unknown>) ?? {})
-    }
 
     throw new StoreCapabilityError(this.pluginId, `tools.${method}`, 'unsupported tools RPC method')
   }
@@ -822,7 +878,14 @@ export class PluginWorkerHost {
       queryEntries: route.query ? [...route.query.entries()] : [],
       body,
     }
-    const invokeId = this.nextInvokeId++
+    if (
+      this.pendingInvocations.size >= this.maxPendingInvocations ||
+      this.activeInvocationScopes.size >= this.maxPendingInvocations
+    ) {
+      route.send(503, { error: `plugin "${this.pluginId}" invocation queue is full` })
+      return
+    }
+    const invokeId = this.nextInvocationToken()
     this.activeInvocationScopes.set(invokeId, AsyncLocalStorage.snapshot())
     try {
       const res = (await this.sendInvocation(
@@ -861,7 +924,13 @@ export class PluginWorkerHost {
     if (this._status !== 'active' || !this.hostPort) {
       throw new Error(`plugin "${this.pluginId}" is unavailable`)
     }
-    const invokeId = this.nextInvokeId++
+    if (
+      this.pendingInvocations.size >= this.maxPendingInvocations ||
+      this.activeInvocationScopes.size >= this.maxPendingInvocations
+    ) {
+      throw new Error(`plugin "${this.pluginId}" invocation queue is full (max ${this.maxPendingInvocations})`)
+    }
+    const invokeId = this.nextInvocationToken()
     this.activeInvocationScopes.set(invokeId, AsyncLocalStorage.snapshot())
     const onAbort = () => {
       if (this.hostPort) {
@@ -890,11 +959,16 @@ export class PluginWorkerHost {
   }
 
   private sendInvocation(
-    id: number,
+    id: string,
     operation: string,
     message: HostToWorkerMessage,
     timeoutMs = this.rpcTimeoutMs,
   ): Promise<unknown> {
+    if (this.pendingInvocations.size >= this.maxPendingInvocations) {
+      return Promise.reject(
+        new Error(`plugin "${this.pluginId}" invocation queue is full (max ${this.maxPendingInvocations})`),
+      )
+    }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingInvocations.delete(id)
@@ -917,6 +991,7 @@ export class PluginWorkerHost {
 
   private async probeLivenessOrFault(operation: string): Promise<void> {
     if (this._status !== 'active' || !this.hostPort) return
+    if (this.pendingPings.size >= MAX_PENDING_PINGS) return
     const pingId = this.nextPingId++
     const alive = await new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
@@ -1044,7 +1119,7 @@ export class PluginWorkerHost {
 
       // Give the worker a short grace period to run ctx.effect cleanup callbacks before terminating.
       if (wasActive && this.hostPort && this.worker) {
-        const shutdownId = this.nextInvokeId++
+        const shutdownId = this.nextInvocationToken()
         await new Promise<void>((resolve) => {
           const timer = setTimeout(() => {
             this.pendingInvocations.delete(shutdownId)

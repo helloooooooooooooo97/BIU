@@ -751,7 +751,7 @@ export async function takedownPluginOp(store: PluginStoreInternals, id: string, 
     account.setPluginTakedown(id, true, { reason, byAccountId: by, now })
     record = { active: true, reason: reason.trim(), by, at: now }
   } else {
-    record = store.versionStore.setTakedown(id, true, { reason, by, now })
+    record = await store.versionStore.setTakedownAsync(id, true, { reason, by, now })
   }
   await store.hub().drop(id).catch(() => undefined)
   if (store.isEnabled(id)) await store.setEnabled(id, false)
@@ -775,7 +775,7 @@ export async function liftTakedownOp(store: PluginStoreInternals, id: string) {
     account.setPluginTakedown(id, false, { reason: '', byAccountId: by, now })
     record = { active: false, reason: '', by, at: now }
   } else {
-    record = store.versionStore.setTakedown(id, false, { reason: '', by, now })
+    record = await store.versionStore.setTakedownAsync(id, false, { reason: '', by, now })
   }
   store.invalidateList()
   store.broadcastPluginUpdate()

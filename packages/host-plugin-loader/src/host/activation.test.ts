@@ -209,3 +209,50 @@ test('ResourceActivationStore caches DDL per handle via WeakSet and filters bund
     rawDb.close()
   }
 })
+
+test('C7: deleteResourceForWorkspace isolates deletion to one workspace and hasAnyEnabledRuleAcrossWorkspaces checks cross-workspace state', () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    createLatestSchema(db)
+    const store = new ResourceActivationStore(db)
+
+    store.setRule({
+      workspaceId: 'ws-a',
+      resourceKind: 'plugin',
+      resourceId: 'shared-plugin',
+      scopeKind: 'account',
+      accountId: 'alice',
+      enabled: true,
+    })
+    store.setRule({
+      workspaceId: 'ws-b',
+      resourceKind: 'plugin',
+      resourceId: 'shared-plugin',
+      scopeKind: 'account',
+      accountId: 'bob',
+      enabled: true,
+    })
+
+    assert.equal(store.hasAnyEnabledRuleAcrossWorkspaces('plugin', 'shared-plugin'), true)
+    assert.equal(
+      store.hasAnyEnabledRuleAcrossWorkspaces('plugin', 'shared-plugin', { workspaceId: 'ws-a' }),
+      true,
+    )
+
+    // Deleting for ws-a must NOT touch ws-b
+    store.deleteResourceForWorkspace('ws-a', 'plugin', 'shared-plugin')
+    assert.equal(store.hasAnyEnabledRule('ws-a', 'plugin', 'shared-plugin'), false)
+    assert.equal(store.hasAnyEnabledRule('ws-b', 'plugin', 'shared-plugin'), true)
+    assert.equal(store.hasAnyEnabledRuleAcrossWorkspaces('plugin', 'shared-plugin'), true)
+    assert.equal(
+      store.hasAnyEnabledRuleAcrossWorkspaces('plugin', 'shared-plugin', { workspaceId: 'ws-b' }),
+      false,
+    )
+
+    // Empty workspaceId must be a no-op (never falls back to global delete)
+    store.deleteResourceForWorkspace('   ', 'plugin', 'shared-plugin')
+    assert.equal(store.hasAnyEnabledRule('ws-b', 'plugin', 'shared-plugin'), true)
+  } finally {
+    db.close()
+  }
+})

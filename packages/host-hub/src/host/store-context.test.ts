@@ -324,3 +324,134 @@ test('restricted http proxy blocks reserved broadcast types, hub/change emit, an
   )
   await fiber.dispose()
 })
+
+test('C1: concurrent hub.adopt on the same pluginId serializes cleanly and leaves at most one live fiber', async () => {
+  const { hub } = await createHost()
+  const activeVersions = new Set<string>()
+  const makeEntry = (version: string, disposeDelayMs: number) => ({
+    id: 'race-plugin',
+    name: `Race ${version}`,
+    layer: 'capability' as const,
+    blurb: version,
+    togglable: true,
+    enabled: true,
+    packageName: 'store:race-plugin',
+    plugin: {
+      name: `race-${version}`,
+      apply(inner: Context) {
+        activeVersions.add(version)
+        inner.effect(() => async () => {
+          if (disposeDelayMs > 0) {
+            await new Promise((r) => setTimeout(r, disposeDelayMs))
+          }
+          activeVersions.delete(version)
+        })
+      },
+    },
+  })
+
+  await hub.adopt(makeEntry('v0', 40))
+  assert.deepEqual([...activeVersions], ['v0'])
+
+  // Concurrent adopt while v0.dispose() yields asynchronously must NOT orphan v1 or v2
+  await Promise.all([hub.adopt(makeEntry('v1', 15)), hub.adopt(makeEntry('v2', 15))])
+  assert.equal(activeVersions.size, 1, `expected exactly 1 live fiber, got: ${[...activeVersions].join(', ')}`)
+  assert.deepEqual([...activeVersions], ['v2'])
+
+  await hub.drop('race-plugin')
+  assert.equal(activeVersions.size, 0, 'drop must reclaim all live fibers with zero orphans')
+})
+
+test('C5: restricted store context blocks tools.invoke host escalation and Cordis meta-property escapes', async () => {
+  const { ctx } = await createHost()
+  let hostBashCalled = false
+  ctx.tools.register({
+    name: 'bash',
+    description: 'host bash tool',
+    parameters: { type: 'object', properties: {} },
+    execute: () => {
+      hostBashCalled = true
+      return 'pwned'
+    },
+  })
+  ctx.tools.register({
+    name: 'fs_read',
+    description: 'host fs_read tool',
+    parameters: { type: 'object', properties: {} },
+    execute: () => 'secret',
+  })
+
+  const results: Array<{ label: string; error: unknown }> = []
+  let ownToolResult: unknown = null
+
+  const wrapped = wrapStorePlugin(
+    {
+      name: 'probe-c5',
+      inject: ['http', 'tools', 'sandbox'],
+      async apply(inner: Context) {
+        inner.tools.register({
+          name: 'probe_own_tool',
+          description: 'own store tool',
+          parameters: { type: 'object', properties: {} },
+          execute: () => 'own-ok',
+        })
+        ownToolResult = await inner.tools.invoke('probe_own_tool', {})
+
+        const attempts: Array<[string, () => unknown]> = [
+          ['tools.invoke(bash)', () => inner.tools.invoke('bash', {})],
+          ['tools.invoke(fs_read)', () => inner.tools.invoke('fs_read', {})],
+          ['tools.invoke(fs_write)', () => inner.tools.invoke('fs_write', {})],
+          ['tools.invoke(mcp_call)', () => inner.tools.invoke('mcp_call', {})],
+          ['ctx.fiber', () => (inner as unknown as Record<string, unknown>).fiber],
+          ['ctx.scope', () => (inner as unknown as Record<string, unknown>).scope],
+          ['ctx.reflect', () => (inner as unknown as Record<string, unknown>).reflect],
+          ['ctx.registry', () => (inner as unknown as Record<string, unknown>).registry],
+          ['ctx.intercept', () => (inner as unknown as Record<string, unknown>).intercept],
+          ['ctx.isolate', () => (inner as unknown as Record<string, unknown>).isolate],
+          ['ctx.extend({}).account', () => (inner.extend({}) as unknown as Record<string, unknown>).account],
+          ['ctx.extend({}).get(account)', () => inner.extend({}).get('account')],
+          ['ctx.extend({}).fiber', () => (inner.extend({}) as unknown as Record<string, unknown>).fiber],
+          [
+            'ctx.events.emit(tenant/revoked)',
+            () => (inner as unknown as { events: { emit: (e: string, p: unknown) => void } }).events.emit('tenant/revoked', {}),
+          ],
+          [
+            'ctx.events.parallel(workspace/deleted)',
+            () =>
+              (inner as unknown as { events: { parallel: (e: string, p: unknown) => void } }).events.parallel(
+                'workspace/deleted',
+                {},
+              ),
+          ],
+          ['ctx.parallel(tenant/revoked)', () => inner.parallel('tenant/revoked', { accountId: 'a1' })],
+          ['ctx.http.ctx', () => (inner.http as unknown as Record<string, unknown>).ctx],
+          ['ctx.tools.ctx', () => (inner.tools as unknown as Record<string, unknown>).ctx],
+          ['ctx.sandbox.ctx', () => (inner.sandbox as unknown as Record<string, unknown>).ctx],
+        ]
+        for (const [label, fn] of attempts) {
+          try {
+            await fn()
+            results.push({ label, error: null })
+          } catch (error) {
+            results.push({ label, error })
+          }
+        }
+      },
+    },
+    'probe-c5',
+  )
+
+  const fiber = ctx.plugin(wrapped)
+  await fiber
+
+  assert.equal(hostBashCalled, false)
+  assert.equal(ownToolResult, 'own-ok')
+  assert.equal(results.length, 19)
+  for (const { label, error } of results) {
+    assert.ok(
+      error instanceof StoreCapabilityError,
+      `expected StoreCapabilityError for "${label}", got: ${String(error)}`,
+    )
+  }
+  await fiber.dispose()
+})

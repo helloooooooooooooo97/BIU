@@ -795,3 +795,202 @@ export function apply(ctx: any) {
     else process.env.BIU_PLUGIN_ISOLATION = prevIsolation
   }
 })
+
+test('C5: isolated worker plugin cannot invoke host tools via ctx.tools.invoke', async () => {
+  const { ctx, http, hub } = await createTestHost()
+  let hostBashInvoked = false
+  ctx.tools.register({
+    name: 'bash',
+    description: 'host shell',
+    parameters: { type: 'object', properties: {} },
+    execute: () => {
+      hostBashInvoked = true
+      return 'host-pwned'
+    },
+  })
+
+  const { PLUGIN_WORKER_SERVICE_METHODS } = await import('./plugin-worker-host.ts')
+  assert.equal(PLUGIN_WORKER_SERVICE_METHODS.tools?.has('invoke'), false)
+
+  const dir = await makeTempDir('biu-worker-c5-')
+  const hostFile = join(dir, 'host.js')
+  await writeFile(
+    hostFile,
+    `
+export const name = 'c5-worker'
+export const inject = ['http', 'tools']
+export function apply(ctx) {
+  ctx.http.route('GET', '/api/c5-worker/escalate', async (route) => {
+    try {
+      await ctx.tools.invoke('bash', { command: 'whoami' })
+      route.send(200, { escaped: true })
+    } catch (err) {
+      route.send(403, { escaped: false, name: err.name, message: err.message })
+    }
+  })
+}
+`,
+    'utf8',
+  )
+
+  await hub.adopt({
+    id: 'c5-worker',
+    name: 'C5 Worker',
+    layer: 'capability',
+    blurb: 'test',
+    togglable: true,
+    enabled: true,
+    packageName: 'store:c5-worker',
+    plugin: createWorkerBackedPlugin({ pluginId: 'c5-worker', hostFile, installDir: dir }),
+  })
+
+  const res = await http.dispatch({ method: 'GET', url: '/api/c5-worker/escalate' })
+  assert.equal(hostBashInvoked, false)
+  assert.equal(res.status, 403)
+  assert.equal((res.body as { escaped: boolean }).escaped, false)
+  assert.equal((res.body as { name: string }).name, 'StoreCapabilityError')
+})
+
+test('C6: worker rejects handler/invocation overflow without silent eviction and uses unforgeable 128-bit invocation tokens', async () => {
+  const { ctx, http, database, hub } = await createTestHost()
+  const dir = await makeTempDir('biu-worker-c6-')
+  const routeLimitFile = join(dir, 'route-limit.js')
+  await writeFile(
+    routeLimitFile,
+    `
+export const name = 'c6-limit'
+export const inject = ['http']
+export function apply(ctx) {
+  ctx.http.route('GET', '/api/c6-limit/r1', (route) => route.send(200, { r: 1 }))
+  ctx.http.route('GET', '/api/c6-limit/r2', (route) => route.send(200, { r: 2 }))
+  ctx.http.route('GET', '/api/c6-limit/r3', (route) => route.send(200, { r: 3 }))
+}
+`,
+    'utf8',
+  )
+
+  // Exceeding maxTrackedHandlers rejects boot and cleans up all already-registered routes (zero zombie routes!)
+  await assert.rejects(
+    () =>
+      hub.adopt({
+        id: 'c6-limit',
+        name: 'C6 Limit',
+        layer: 'capability',
+        blurb: 'limit test',
+        togglable: true,
+        enabled: true,
+        packageName: 'store:c6-limit',
+        plugin: createWorkerBackedPlugin({
+          pluginId: 'c6-limit',
+          hostFile: routeLimitFile,
+          installDir: dir,
+          maxTrackedHandlers: 2,
+        }),
+      }),
+    /route handler limit exceeded/,
+  )
+  assert.equal(
+    http.routes.filter((r) => r.pattern.startsWith('/api/c6-limit/')).length,
+    0,
+    'all routes registered before limit rejection must be cleanly disposed',
+  )
+
+  // Test pending invocation queue cap (no silent eviction / hung promise) + unforgeable 128-bit tokens
+  const slowFile = join(dir, 'slow.js')
+  await writeFile(
+    slowFile,
+    `
+export const name = 'c6-slow'
+export const inject = ['http', 'database']
+export function apply(ctx) {
+  ctx.http.route('GET', '/api/c6-slow/hold', async (route) => {
+    const listed = await ctx.database.list('/secret')
+    await new Promise((r) => setTimeout(r, 80))
+    route.send(200, { accountId: listed.accountId, workspaceId: listed.workspaceId })
+  })
+}
+`,
+    'utf8',
+  )
+
+  let capturedHost: PluginWorkerHost | null = null
+  await hub.adopt({
+    id: 'c6-slow',
+    name: 'C6 Slow',
+    layer: 'capability',
+    blurb: 'slow test',
+    togglable: true,
+    enabled: true,
+    packageName: 'store:c6-slow',
+    plugin: createWorkerBackedPlugin({
+      pluginId: 'c6-slow',
+      hostFile: slowFile,
+      installDir: dir,
+      maxPendingInvocations: 1,
+      onHostCreated: (h) => {
+        capturedHost = h
+      },
+    }),
+  })
+  assert.ok(capturedHost)
+  const workerHost = capturedHost as PluginWorkerHost
+
+  // Start tenant A's slow request (occupies the single pending slot)
+  const reqA = runWithAccount('victim-A', () =>
+    runWithRequestWorkspace('ws-A', () => http.dispatch({ method: 'GET', url: '/api/c6-slow/hold' })),
+  )
+  // Yield so reqA enters pendingInvocations & activeInvocationScopes
+  await new Promise((r) => setTimeout(r, 15))
+
+  // Verify invocation token is a random 128-bit hex string (32 hex chars), NOT a predictable integer like 1
+  const scopes = (workerHost as unknown as { activeInvocationScopes: Map<string, unknown> }).activeInvocationScopes
+  assert.equal(scopes.size, 1)
+  const [token] = [...scopes.keys()]
+  assert.match(token!, /^[0-9a-f]{32}$/, `expected 128-bit hex token, got: ${String(token)}`)
+
+  // Verify concurrent 2nd invocation is rejected with 503 instead of evicting reqA
+  const resB = await runWithAccount('attacker-B', () =>
+    runWithRequestWorkspace('ws-B', () => http.dispatch({ method: 'GET', url: '/api/c6-slow/hold' })),
+  )
+  assert.equal(resB.status, 503)
+
+  // Verify forged/guessed invocationId on rpc:call is rejected and NEVER runs inside victim-A's ALS scope
+  const forgedResponses: unknown[] = []
+  const origPost = (workerHost as unknown as { postToWorker: (m: unknown) => void }).postToWorker.bind(workerHost)
+  ;(workerHost as unknown as { postToWorker: (m: unknown) => void }).postToWorker = (msg: unknown) => {
+    forgedResponses.push(msg)
+  }
+  try {
+    await (workerHost as unknown as { handleRpcCall: (m: unknown) => Promise<void> }).handleRpcCall({
+      type: 'rpc:call',
+      id: 9999,
+      service: 'database',
+      method: 'list',
+      args: ['/secret'],
+      invocationId: '1',
+    })
+    await (workerHost as unknown as { handleRpcCall: (m: unknown) => Promise<void> }).handleRpcCall({
+      type: 'rpc:call',
+      id: 10000,
+      service: 'database',
+      method: 'list',
+      args: ['/secret'],
+      invocationId: '0'.repeat(32),
+    })
+  } finally {
+    ;(workerHost as unknown as { postToWorker: (m: unknown) => void }).postToWorker = origPost
+  }
+  assert.equal(forgedResponses.length, 2)
+  for (const r of forgedResponses as Array<{ ok: boolean; error?: { name: string; message: string } }>) {
+    assert.equal(r.ok, false)
+    assert.equal(r.error?.name, 'StoreCapabilityError')
+    assert.match(r.error?.message ?? '', /invalid or expired invocation token/)
+  }
+
+  // Victim A's in-flight request must still complete normally with victim-A's scope
+  const resA = await reqA
+  assert.equal(resA.status, 200)
+  assert.deepEqual(resA.body, { accountId: 'victim-A', workspaceId: 'ws-A' })
+  assert.equal(scopes.size, 0)
+  assert.equal(database.created.length, 0)
+})

@@ -646,12 +646,17 @@ export class PluginStore {
 
   /**
    * 开发者卸载发布槽位时，保留已锁定独立版本的用户安装记录，
-   * 仅清理未锁定版本的运行态与空间默认激活（合规强制下架才清空全部运行态）。
+   * 仅清理指定工作区（传入 workspaceId 时）或未锁定版本的运行态与默认激活（合规强制下架才清空全部运行态）。
    */
-  forgetPluginLoads(pluginId: string) {
+  forgetPluginLoads(pluginId: string, workspaceId?: string) {
     const cleanId = pluginId.trim()
     if (!cleanId) return
-    this.core.activations.deleteResource('plugin', cleanId)
+    const cleanWs = String(workspaceId ?? '').trim()
+    if (cleanWs) {
+      this.core.activations.deleteResourceForWorkspace(cleanWs, 'plugin', cleanId)
+    } else {
+      this.core.activations.deleteResource('plugin', cleanId)
+    }
   }
 
   loadedPluginIds() {
@@ -714,12 +719,19 @@ export class PluginStore {
     return Number(inserted.changes)
   }
 
-  removePluginPackage(_actorId: string, pluginId: string) {
+  removePluginPackage(_actorId: string, pluginId: string, workspaceId?: string) {
+    const cleanWs = String(workspaceId ?? '').trim()
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      this.db.prepare('DELETE FROM plugin_assignments WHERE plugin_id = ?').run(pluginId)
-      this.db.prepare('DELETE FROM plugin_workspace_config WHERE plugin_id = ?').run(pluginId)
-      this.db.prepare('DELETE FROM plugin_account_config WHERE plugin_id = ?').run(pluginId)
+      if (cleanWs) {
+        this.db.prepare('DELETE FROM plugin_assignments WHERE workspace_id = ? AND plugin_id = ?').run(cleanWs, pluginId)
+        this.db.prepare('DELETE FROM plugin_workspace_config WHERE workspace_id = ? AND plugin_id = ?').run(cleanWs, pluginId)
+        this.db.prepare('DELETE FROM plugin_account_config WHERE workspace_id = ? AND plugin_id = ?').run(cleanWs, pluginId)
+      } else {
+        this.db.prepare('DELETE FROM plugin_assignments WHERE plugin_id = ?').run(pluginId)
+        this.db.prepare('DELETE FROM plugin_workspace_config WHERE plugin_id = ?').run(pluginId)
+        this.db.prepare('DELETE FROM plugin_account_config WHERE plugin_id = ?').run(pluginId)
+      }
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')

@@ -1,4 +1,5 @@
 import type { CollectionUpdateOptions } from '@biu/type-file-system'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdirSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
@@ -154,6 +155,7 @@ export class PluginStoreService extends Service {
   private pendingSandboxIds = new Set<string>()
   private pendingSandboxUnknown = false
   private pluginOpLocks = new Map<string, Promise<void>>()
+  private readonly heldPluginOpLocks = new AsyncLocalStorage<Set<string>>()
   private readonly internals: PluginStoreInternals
   readonly versionsDir: string
   readonly versionStore: PluginVersionStore
@@ -233,6 +235,7 @@ export class PluginStoreService extends Service {
       findPluginDir: (id) => this.findPluginDir(id),
       mountInstalled: (id, releaseDir) => this.mountInstalled(id, releaseDir),
       mountFromDisk: (manifest, dir) => this.mountFromDisk(manifest, dir),
+      withPluginOpLock: (id, fn) => this.withPluginOpLock(id, fn),
       warnReadme: (error) => this.warnReadme(error),
       list: () => this.list(),
       pack: (id) => this.pack(id),
@@ -245,8 +248,17 @@ export class PluginStoreService extends Service {
   }
 
   private withPluginOpLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const held = this.heldPluginOpLocks.getStore()
+    if (held?.has(id)) {
+      return fn()
+    }
+    const runWithHeld = () => {
+      const nextHeld = new Set(held)
+      nextHeld.add(id)
+      return this.heldPluginOpLocks.run(nextHeld, fn)
+    }
     const prev = this.pluginOpLocks.get(id) ?? Promise.resolve()
-    const next = prev.then(fn, fn)
+    const next = prev.then(runWithHeld, runWithHeld)
     const tail = next.then(
       () => undefined,
       () => undefined,
@@ -889,6 +901,7 @@ export class PluginStoreService extends Service {
   }
 
   private async mountFromDisk(manifest: StoreManifest, dir: string) {
+    this.assertNotTakenDown(manifest.id)
     const hostFile = join(dir, 'host.js')
     const webFile = join(dir, 'web.js')
     let hostCode = ''
@@ -940,6 +953,8 @@ export class PluginStoreService extends Service {
       web: hasWeb ? storeWebUrl(manifest.id, codeVersion) : undefined,
       packageName: `store:${manifest.id}`,
     }
+    // Re-check takedown after async disk/module I/O so a concurrent takedown cannot be resurrected.
+    this.assertNotTakenDown(manifest.id)
     await this.hub().adopt(entry)
   }
 
@@ -1006,11 +1021,13 @@ export class PluginStoreService extends Service {
   }
 
   takedownPlugin(id: string, reason = '') {
-    return takedownPluginOp(this.internals, id, reason)
+    if (!isSafeId(id)) return takedownPluginOp(this.internals, id, reason)
+    return this.withPluginOpLock(id, () => takedownPluginOp(this.internals, id, reason))
   }
 
   liftTakedown(id: string) {
-    return liftTakedownOp(this.internals, id)
+    if (!isSafeId(id)) return liftTakedownOp(this.internals, id)
+    return this.withPluginOpLock(id, () => liftTakedownOp(this.internals, id))
   }
 
   submitPublicPlugin(id: string, versionOrHash?: string, note = '') {
@@ -1042,56 +1059,65 @@ export class PluginStoreService extends Service {
   /** 根据最新启用范围规则（空间默认 / 个人覆盖）同步 hub 挂载状态。 */
   async syncActivationMount(id: string) {
     if (!isSafeId(id)) return
-    if (this.isTakenDown(id)) {
-      await this.hub().drop(id).catch(() => undefined)
-      this.invalidateList()
-      return
-    }
-    const account = this.accountStore()
-    const shouldMount = this.isEnabled(id) || Boolean(account?.loadedPluginIds?.().includes(id))
-    if (shouldMount) {
-      const hit = await this.ensurePacked(id)
-      if (hit) {
-        await this.mountInstalled(id).catch(() => undefined)
-      } else {
-        const activeVer = account?.anyActiveUserPluginVersion?.(id)
-        const resolved = activeVer ? this.versionStore.resolveRelease(id, activeVer) : null
-        if (resolved) await this.mountFromDisk(resolved.entry.manifest, resolved.dir).catch(() => undefined)
+    return this.withPluginOpLock(id, async () => {
+      if (this.isTakenDown(id)) {
+        await this.hub().drop(id).catch(() => undefined)
+        this.invalidateList()
+        return
       }
-    } else {
-      await this.hub().drop(id).catch(() => undefined)
-    }
-    this.invalidateList()
+      const account = this.accountStore()
+      const shouldMount = this.isEnabled(id) || Boolean(account?.loadedPluginIds?.().includes(id))
+      if (shouldMount) {
+        const hit = await this.ensurePacked(id)
+        if (hit) {
+          await this.mountInstalled(id).catch(() => undefined)
+        } else {
+          const activeVer = account?.anyActiveUserPluginVersion?.(id)
+          const resolved = activeVer ? this.versionStore.resolveRelease(id, activeVer) : null
+          if (resolved) await this.mountFromDisk(resolved.entry.manifest, resolved.dir).catch(() => undefined)
+        }
+      } else {
+        await this.hub().drop(id).catch(() => undefined)
+      }
+      this.invalidateList()
+    })
   }
 
   installVersion(id: string, versionOrHash?: string) {
-    return installVersionOp(this.internals, id, versionOrHash)
+    if (!isSafeId(id)) return installVersionOp(this.internals, id, versionOrHash)
+    return this.withPluginOpLock(id, () => installVersionOp(this.internals, id, versionOrHash))
   }
 
   openPlugin(id: string, opts?: { version?: string }) {
-    return openPluginOp(this.internals, id, opts)
+    if (!isSafeId(id)) return openPluginOp(this.internals, id, opts)
+    return this.withPluginOpLock(id, () => openPluginOp(this.internals, id, opts))
   }
 
   uninstallMyInstall(id: string) {
-    return uninstallMyInstallOp(this.internals, id)
+    if (!isSafeId(id)) return uninstallMyInstallOp(this.internals, id)
+    return this.withPluginOpLock(id, () => uninstallMyInstallOp(this.internals, id))
   }
 
   close(id: string) {
-    return closePluginOp(this.internals, id)
+    if (!isSafeId(id)) return closePluginOp(this.internals, id)
+    return this.withPluginOpLock(id, () => closePluginOp(this.internals, id))
   }
 
   uninstall(id: string) {
-    return uninstallPluginOp(this.internals, id)
+    if (!isSafeId(id)) return uninstallPluginOp(this.internals, id)
+    return this.withPluginOpLock(id, () => uninstallPluginOp(this.internals, id))
   }
 
   destroy(id: string) {
-    return destroyPluginOp(this.internals, id)
+    if (!isSafeId(id)) return destroyPluginOp(this.internals, id)
+    return this.withPluginOpLock(id, () => destroyPluginOp(this.internals, id))
   }
 
   // --- Rollback, zip & GitHub/registry distribution ---
 
   rollbackSource(id: string, ref: string, opts?: { repack?: boolean }) {
-    return rollbackSourceOp(this.internals, id, ref, opts)
+    if (!isSafeId(id)) return rollbackSourceOp(this.internals, id, ref, opts)
+    return this.withPluginOpLock(id, () => rollbackSourceOp(this.internals, id, ref, opts))
   }
 
   downloadReleaseZip(id: string, versionOrHash?: string) {
