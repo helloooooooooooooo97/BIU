@@ -1,12 +1,20 @@
-import type { CollectionSpec, DbRecord } from '@biu/type-file-system'
+import type {
+  CollectionListPageQuery,
+  CollectionListPageResult,
+  CollectionSpec,
+  DbRecord,
+} from '@biu/type-file-system'
 import { hostCtxBudget } from '@biu/host-plugin-loader/env'
 import { recordBuiltinValues, normalizeSchemaValue } from '@biu/type-file-system'
 import {
   isSessionCompactPoint,
   nameFromSessionMascot,
+  normalizeSessionConfig,
   type MessageSender,
   type SessionConfig,
   type SessionEvent,
+  type SessionMascot,
+  type SessionProject,
   type SessionSummary,
 } from '@biu/type-session'
 import { COMPACT_GUIDE, lastUsageBeforeCompact, retrieveHistory } from './session-compact.ts'
@@ -43,6 +51,8 @@ type SessionRecordLike = {
 
 type SessionsLike = {
   listSummaries: () => Promise<SessionSummary[]>
+  listPage?: (query: CollectionListPageQuery) => Promise<CollectionListPageResult | null> | CollectionListPageResult | null
+  sqlite?: () => import('node:sqlite').DatabaseSync | null | undefined
   rename: (id: string, title: string) => Promise<unknown>
   patchConfig: (id: string, patch: SessionConfig) => Promise<unknown>
   delete: (id: string) => Promise<boolean>
@@ -204,6 +214,222 @@ function sessionProgress(record: SessionRecordLike, opts: { afterSeq?: number; t
   }
 }
 
+type SqlAgentRow = {
+  id: string
+  version: number
+  project_json: string | null
+  mascot_json: string | null
+  config_json: string | null
+  event_count: number
+  title: string
+  updated_at: number
+}
+
+function summaryFromSqlAgent(row: SqlAgentRow): SessionSummary {
+  let project: SessionProject | undefined
+  if (row.project_json) {
+    try {
+      project = JSON.parse(row.project_json) as SessionProject
+    } catch {
+      project = undefined
+    }
+  }
+  let mascot: SessionMascot | undefined
+  if (row.mascot_json) {
+    try {
+      const parsed = JSON.parse(row.mascot_json) as unknown
+      if (isSessionMascot(parsed)) mascot = ensureSessionMascot(row.id, parsed)
+    } catch {
+      mascot = undefined
+    }
+  }
+  let config: SessionConfig | undefined
+  if (row.config_json) {
+    try {
+      config = normalizeSessionConfig(JSON.parse(row.config_json))
+    } catch {
+      config = undefined
+    }
+  }
+  return {
+    id: row.id,
+    version: Number(row.version) || 1,
+    eventCount: Number(row.event_count) || 0,
+    title: row.title || (mascot ? nameFromSessionMascot(mascot) : row.id.slice(0, 8)),
+    updatedAt: Number(row.updated_at) || 0,
+    ...(project ? { project } : {}),
+    ...(mascot ? { mascot } : {}),
+    ...(config ? { config } : {}),
+  }
+}
+
+/** `/agents` 集合的 SQL 下推分页查询：在 `agents` 表索引层完成过滤、排序与分页，仅对命中的 limit 行做 JSON 解析。 */
+export function queryAgentsListPage(
+  db: import('node:sqlite').DatabaseSync,
+  query: CollectionListPageQuery,
+): CollectionListPageResult | null {
+  const joins: string[] = []
+  const joinParams: import('node:sqlite').SQLInputValue[] = []
+  const where: string[] = []
+  const params: import('node:sqlite').SQLInputValue[] = []
+
+  const hasTable = (name: string) =>
+    Boolean(db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1`).get(name))
+
+  const hasMeta = hasTable('record_meta')
+  if (query.trash) {
+    if (!hasMeta) return { rows: [], total: 0 }
+    joins.push(`INNER JOIN record_meta rm ON rm.collection = '/agents' AND rm.record_id = a.id AND rm.deleted_at IS NOT NULL`)
+  } else if (hasMeta) {
+    const anyDeleted = db
+      .prepare(`SELECT 1 FROM record_meta WHERE collection = '/agents' AND deleted_at IS NOT NULL LIMIT 1`)
+      .get()
+    if (anyDeleted) {
+      where.push(
+        `NOT EXISTS (SELECT 1 FROM record_meta rm WHERE rm.collection = '/agents' AND rm.record_id = a.id AND rm.deleted_at IS NOT NULL)`,
+      )
+    }
+  }
+
+  if (query.tagId) {
+    if (!hasTable('tag_stamps')) return null
+    joins.push(`INNER JOIN tag_stamps ts ON ts.collection = '/agents' AND ts.record_id = a.id AND ts.tag_id = ?`)
+    joinParams.push(query.tagId)
+  }
+
+  if (query.ids?.length) {
+    if (query.ids.length <= 250) {
+      where.push(`a.id IN (${query.ids.map(() => '?').join(', ')})`)
+      params.push(...query.ids)
+    } else {
+      where.push(`a.id IN (SELECT value FROM json_each(?))`)
+      params.push(JSON.stringify(query.ids))
+    }
+  }
+
+  const q = String(query.q ?? '').trim().toLowerCase()
+  if (q) {
+    const pat = `%${q.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_')}%`
+    where.push(
+      `(lower(a.id) LIKE ? ESCAPE '\\' OR lower(a.title) LIKE ? ESCAPE '\\' OR lower(COALESCE(a.project_json, '')) LIKE ? ESCAPE '\\')`,
+    )
+    params.push(pat, pat, pat)
+  }
+
+  if (query.filter) {
+    let attrIdx = 0
+    for (const [key, rawVal] of Object.entries(query.filter)) {
+      if (rawVal === undefined || rawVal === '') continue
+      if (key === 'tag') continue
+      if (key === '$tree' || key === '$treeRoot' || key.startsWith('$')) return null
+      if (key === 'id' && typeof rawVal === 'string') {
+        where.push('a.id = ?')
+        params.push(rawVal)
+        continue
+      }
+      if (key === 'title' && typeof rawVal === 'string') {
+        where.push('a.title = ?')
+        params.push(rawVal)
+        continue
+      }
+      if (key === 'eventCount') {
+        const n = Number(rawVal)
+        if (!Number.isFinite(n)) return null
+        where.push('a.event_count = ?')
+        params.push(n)
+        continue
+      }
+      if (key === 'provider' && typeof rawVal === 'string') {
+        where.push(`json_extract(a.config_json, '$.provider') = ?`)
+        params.push(rawVal)
+        continue
+      }
+      if (key === 'model' && typeof rawVal === 'string') {
+        where.push(`json_extract(a.config_json, '$.model') = ?`)
+        params.push(rawVal)
+        continue
+      }
+      if (key === 'agentMode' && typeof rawVal === 'string') {
+        where.push(`json_extract(a.config_json, '$.agentMode') = ?`)
+        params.push(rawVal)
+        continue
+      }
+      if (key === 'projectPath' && typeof rawVal === 'string') {
+        where.push(`COALESCE(json_extract(a.project_json, '$.path'), '') = ?`)
+        params.push(rawVal)
+        continue
+      }
+      if (key.startsWith('tag::')) {
+        const rest = key.slice(5)
+        const split = rest.indexOf('::')
+        if (split <= 0 || !hasTable('tag_attr_index')) return null
+        if (typeof rawVal !== 'string' && typeof rawVal !== 'number' && typeof rawVal !== 'boolean') return null
+        const packId = rest.slice(0, split)
+        const fieldKey = rest.slice(split + 2)
+        const alias = `ai_${attrIdx++}`
+        joins.push(
+          `INNER JOIN tag_attr_index ${alias} ON ${alias}.collection = '/agents' AND ${alias}.pack_id = ? AND ${alias}.field_key = ? AND ${alias}.record_id = a.id`,
+        )
+        joinParams.push(packId, fieldKey)
+        if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+          where.push(`${alias}.val_num = ?`)
+          params.push(rawVal)
+        } else {
+          where.push(`${alias}.val_text = ?`)
+          params.push(typeof rawVal === 'boolean' ? (rawVal ? 'true' : 'false') : String(rawVal))
+        }
+        continue
+      }
+      return null
+    }
+  }
+
+  const specs = query.sorts?.length ? query.sorts : [{ field: query.sortField, dir: query.sortDir }]
+  const orderTerms: string[] = []
+  for (const spec of specs) {
+    const dir = spec.dir === 'desc' ? 'DESC' : 'ASC'
+    const field = spec.field.trim() || 'updatedAt'
+    if (field === 'updatedAt') orderTerms.push(`a.updated_at ${dir}`)
+    else if (field === 'createdAt') orderTerms.push(`COALESCE(CAST(json_extract(a.config_json, '$.createdAt') AS INTEGER), a.updated_at) ${dir}`)
+    else if (field === 'title') orderTerms.push(`a.title COLLATE NOCASE ${dir}`)
+    else if (field === 'eventCount') orderTerms.push(`a.event_count ${dir}`)
+    else if (field === 'id') orderTerms.push(`a.id ${dir}`)
+    else return null
+  }
+  const tieDir = specs[0]?.dir === 'desc' ? 'DESC' : 'ASC'
+  orderTerms.push(`a.id ${tieDir}`)
+
+  const joinSql = joins.join('\n')
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
+  const countRow = db
+    .prepare(`SELECT COUNT(*) AS total FROM agents a ${joinSql} ${whereSql}`)
+    .get(...joinParams, ...params) as { total?: number } | undefined
+  const total = Number(countRow?.total ?? 0)
+  if (total === 0 || query.offset >= total) return { rows: [], total }
+
+  const sqlRows = db
+    .prepare(
+      `SELECT a.id, a.version, a.project_json, a.mascot_json, a.config_json, a.event_count, a.title, a.updated_at
+       FROM agents a
+       ${joinSql}
+       ${whereSql}
+       ORDER BY ${orderTerms.join(', ')}
+       LIMIT ? OFFSET ?`,
+    )
+    .all(...joinParams, ...params, query.limit, query.offset) as SqlAgentRow[]
+
+  return { rows: sqlRows.map((row) => asRecord(summaryFromSqlAgent(row))), total }
+}
+
+function summarySortValue(row: SessionSummary, field: string): number | string {
+  if (field === 'updatedAt') return Number(row.updatedAt) || 0
+  if (field === 'createdAt') return sessionCreatedAt(row)
+  if (field === 'eventCount') return Number(row.eventCount) || 0
+  if (field === 'title') return row.title ?? ''
+  if (field === 'id') return row.id
+  return ''
+}
+
 export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { peek: (id: string) => DbRecord | undefined } {
   const list = async () => (await sessions.listSummaries()).map(asRecord)
   return {
@@ -244,6 +470,75 @@ export function sessionsCollection(sessions: SessionsLike): CollectionSpec & { p
       },
     },
     list,
+    listPage: async (query) => {
+      if (typeof sessions.listPage === 'function') {
+        return sessions.listPage(query)
+      }
+      const db = sessions.sqlite?.()
+      if (db) {
+        return queryAgentsListPage(db, query)
+      }
+      // Without direct SQLite access, only push down pre-authorized ID-scoped requests (trash already resolved by RBAC)
+      if (!query.ids?.length || query.trash || query.tagId) return null
+      if (query.filter) {
+        for (const [key, rawVal] of Object.entries(query.filter)) {
+          if (rawVal === undefined || rawVal === '') continue
+          if (key === 'tag') continue
+          if (key === '$tree' || key === '$treeRoot' || key.startsWith('$')) return null
+          if (!['id', 'title', 'provider', 'model', 'agentMode', 'projectPath', 'eventCount'].includes(key)) {
+            return null
+          }
+        }
+      }
+      const specs = query.sorts?.length ? query.sorts : [{ field: query.sortField, dir: query.sortDir }]
+      const sortable = new Set(['updatedAt', 'createdAt', 'eventCount', 'title', 'id'])
+      if (specs.some((s) => !sortable.has(s.field.trim() || 'updatedAt'))) return null
+
+      const allowSet = new Set(query.ids)
+      const q = String(query.q ?? '').trim().toLowerCase()
+      const all = await sessions.listSummaries()
+      const matched = all.filter((item) => {
+        if (!allowSet.has(item.id)) return false
+        if (q) {
+          const hay = `${item.id} ${item.title} ${item.project?.path ?? ''} ${item.config?.model ?? ''} ${item.config?.provider ?? ''}`.toLowerCase()
+          if (!hay.includes(q)) return false
+        }
+        if (query.filter) {
+          for (const [key, val] of Object.entries(query.filter)) {
+            if (val === undefined || val === '' || key === 'tag') continue
+            if (key === 'id' && item.id !== String(val)) return false
+            if (key === 'title' && item.title !== String(val)) return false
+            if (key === 'provider' && (item.config?.provider ?? '') !== String(val)) return false
+            if (key === 'model' && (item.config?.model ?? '') !== String(val)) return false
+            if (key === 'agentMode' && (item.config?.agentMode ?? '') !== String(val)) return false
+            if (key === 'projectPath' && (item.project?.path ?? '') !== String(val)) return false
+            if (key === 'eventCount' && Number(item.eventCount) !== Number(val)) return false
+          }
+        }
+        return true
+      })
+
+      matched.sort((a, b) => {
+        for (const spec of specs) {
+          const field = spec.field.trim() || 'updatedAt'
+          const av = summarySortValue(a, field)
+          const bv = summarySortValue(b, field)
+          const cmp =
+            typeof av === 'number' && typeof bv === 'number'
+              ? av - bv
+              : String(av).localeCompare(String(bv), 'zh')
+          if (cmp !== 0) return spec.dir === 'desc' ? -cmp : cmp
+        }
+        return a.id.localeCompare(b.id)
+      })
+
+      const total = matched.length
+      if (total === 0 || query.offset >= total) return { rows: [], total }
+      return {
+        rows: matched.slice(query.offset, query.offset + query.limit).map(asRecord),
+        total,
+      }
+    },
     get: async (id) => {
       // 只有真正要读正文（events）时才 require；列表投影只需要摘要字段。
       // 不要在这里 await list()：那是全表重列 + 逐条 mascot 迁移，会把表格卡住。
