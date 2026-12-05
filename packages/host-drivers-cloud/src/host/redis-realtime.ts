@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
+import { Redis, ReplyError, type RedisOptions } from 'ioredis'
 import { Service, type Context } from 'cordis'
 import type {
   RateLimitCheckResult,
@@ -6,21 +7,13 @@ import type {
   RealtimeMessage,
   WsTicketRecord,
 } from '@biu/host-plugin-loader/ports'
-import {
-  RedisPubSubClient,
-  RedisReplyError,
-  RedisRespClient,
-  type RedisConnectionOptions,
-} from './redis-client.ts'
 
 const DEFAULT_WS_TICKET_TTL_MS = 30_000
 const MAX_WS_TICKET_TTL_MS = 2 * 60_000
 
 export const GETDEL_FALLBACK_LUA = `
 local v = redis.call('GET', KEYS[1])
-if v then
-  redis.call('DEL', KEYS[1])
-end
+if v then redis.call('DEL', KEYS[1]) end
 return v
 `.trim()
 
@@ -30,24 +23,18 @@ local now = tonumber(ARGV[1])
 local windowMs = tonumber(ARGV[2])
 local limit = tonumber(ARGV[3])
 local member = ARGV[4]
-local cutoff = now - windowMs
-redis.call('ZREMRANGEBYSCORE', key, '-inf', cutoff)
+redis.call('ZREMRANGEBYSCORE', key, '-inf', now - windowMs)
 local count = redis.call('ZCARD', key)
 if count >= limit then
   local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
-  local oldestScore = now
-  if oldest and oldest[2] then
-    oldestScore = tonumber(oldest[2]) or now
-  end
-  local retryAfterMs = math.max(1, oldestScore + windowMs - now)
-  local retryAfterSec = math.max(1, math.ceil(retryAfterMs / 1000))
+  local oldestScore = (oldest and oldest[2]) and tonumber(oldest[2]) or now
+  local retryAfterSec = math.max(1, math.ceil(math.max(1, oldestScore + windowMs - now) / 1000))
   redis.call('PEXPIRE', key, windowMs)
   return {0, 0, retryAfterSec}
 end
 redis.call('ZADD', key, now, member)
 redis.call('PEXPIRE', key, windowMs)
-local remaining = math.max(0, limit - (count + 1))
-return {1, remaining, 0}
+return {1, math.max(0, limit - (count + 1)), 0}
 `.trim()
 
 export const RELEASE_LOCK_LUA = `
@@ -63,9 +50,7 @@ export interface RedisRealtimeConfig {
   nodeId?: string
   connectTimeoutMs?: number
   commandTimeoutMs?: number
-  keepAliveIntervalMs?: number
-  reconnectBaseDelayMs?: number
-  reconnectMaxDelayMs?: number
+  createClient?: (url: string, options: RedisOptions) => Redis
 }
 
 interface RealtimeEnvelope<T = unknown> {
@@ -75,9 +60,24 @@ interface RealtimeEnvelope<T = unknown> {
   ts: number
 }
 
-function normalizeRedisPrefix(raw: string | undefined): string {
-  const trimmed = String(raw ?? '').trim()
-  return trimmed || 'biu:'
+export function openRedisClient(
+  url: string,
+  options: RedisOptions,
+  createClient?: (url: string, options: RedisOptions) => Redis,
+  onError?: (err: Error) => void,
+): Redis {
+  const needsInsecureTls =
+    url.startsWith('rediss://') && /[?&]rejectUnauthorized=(?:false|0)(?:&|$)/.test(url)
+  const merged: RedisOptions = {
+    lazyConnect: true,
+    enableReadyCheck: false,
+    maxRetriesPerRequest: null,
+    ...(needsInsecureTls ? { tls: { rejectUnauthorized: false } } : {}),
+    ...options,
+  }
+  const client = createClient ? createClient(url, merged) : new Redis(url, merged)
+  if (onError) client.on('error', onError)
+  return client
 }
 
 export class RedisRealtimeDriver extends Service implements RealtimeBusPort {
@@ -86,11 +86,11 @@ export class RedisRealtimeDriver extends Service implements RealtimeBusPort {
   readonly nodeId: string
 
   private readonly prefix: string
-  private readonly cmdClient: RedisRespClient
-  private readonly subClient: RedisPubSubClient
-  private subscribers = new Map<string, Set<(message: RealtimeMessage<unknown>) => void>>()
-  private redisUnsubs = new Map<string, () => void>()
+  private readonly cmd: Redis
+  private readonly sub: Redis
+  private readonly subscribers = new Map<string, Set<(message: RealtimeMessage<unknown>) => void>>()
   private supportsGetDel = true
+  private disposed = false
 
   constructor(ctx: Context, config?: RedisRealtimeConfig) {
     super(ctx, 'realtime')
@@ -99,39 +99,52 @@ export class RedisRealtimeDriver extends Service implements RealtimeBusPort {
       throw new Error('BIU_REDIS_URL is required to initialize RedisRealtimeDriver')
     }
     this.nodeId = config?.nodeId?.trim() || randomUUID()
-    this.prefix = normalizeRedisPrefix(config?.prefix ?? process.env.BIU_REDIS_PREFIX)
+    this.prefix = String(config?.prefix ?? process.env.BIU_REDIS_PREFIX ?? '').trim() || 'biu:'
 
     const logger = ctx.logger('driver-realtime-redis')
-    const connOpts: RedisConnectionOptions = {
-      url,
-      connectTimeoutMs: config?.connectTimeoutMs,
-      commandTimeoutMs: config?.commandTimeoutMs,
-      keepAliveIntervalMs: config?.keepAliveIntervalMs,
-      reconnectBaseDelayMs: config?.reconnectBaseDelayMs,
-      reconnectMaxDelayMs: config?.reconnectMaxDelayMs,
-      onError: (err) => {
-        logger.warn(`redis connection error: ${err.message}`)
-      },
+    const onError = (err: Error) => {
+      if (!this.disposed) logger.warn(`redis connection error: ${err.message}`)
+    }
+    const baseOpts: RedisOptions = {
+      connectTimeout: Math.max(250, config?.connectTimeoutMs ?? 5_000),
+      ...(config?.commandTimeoutMs ? { commandTimeout: config.commandTimeoutMs } : { commandTimeout: 10_000 }),
     }
 
-    this.cmdClient = new RedisRespClient(connOpts)
-    this.subClient = new RedisPubSubClient(connOpts)
+    this.cmd = openRedisClient(url, baseOpts, config?.createClient, onError)
+    this.sub = openRedisClient(
+      url,
+      { ...baseOpts, commandTimeout: undefined, autoResubscribe: true },
+      config?.createClient,
+      onError,
+    )
+
+    const channelPrefix = `${this.prefix}ch:`
+    this.sub.on('message', (redisCh: string, raw: string) => {
+      if (this.disposed || !redisCh.startsWith(channelPrefix)) return
+      const channel = redisCh.slice(channelPrefix.length)
+      let parsed: RealtimeEnvelope<unknown>
+      try {
+        parsed = JSON.parse(raw) as RealtimeEnvelope<unknown>
+      } catch {
+        return
+      }
+      if (parsed.originNodeId === this.nodeId) return
+      this.deliverLocal(channel, {
+        channel: parsed.channel || channel,
+        payload: parsed.payload,
+        originNodeId: parsed.originNodeId,
+        ts: typeof parsed.ts === 'number' ? parsed.ts : Date.now(),
+      })
+    })
 
     ctx.effect(() => {
       return () => {
-        this.disposeClients()
+        this.disposed = true
+        this.subscribers.clear()
+        this.sub.disconnect(false)
+        this.cmd.disconnect(false)
       }
     }, 'driver-realtime-redis.dispose')
-  }
-
-  private disposeClients(): void {
-    for (const unsub of this.redisUnsubs.values()) {
-      unsub()
-    }
-    this.redisUnsubs.clear()
-    this.subscribers.clear()
-    this.subClient.close()
-    this.cmdClient.close()
   }
 
   private redisChannel(channel: string): string {
@@ -157,12 +170,10 @@ export class RedisRealtimeDriver extends Service implements RealtimeBusPort {
       originNodeId: this.nodeId,
       ts: Date.now(),
     }
-    // Immediate local delivery on the publishing node
     this.deliverLocal(channel, envelope)
-
-    if (this.cmdClient.isClosed) return
+    if (this.disposed) return
     try {
-      await this.cmdClient.command(['PUBLISH', this.redisChannel(channel), JSON.stringify(envelope)])
+      await this.cmd.publish(this.redisChannel(channel), JSON.stringify(envelope))
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
       this.ctx.logger('driver-realtime-redis').warn(`redis publish failed (${channel}): ${msg}`)
@@ -179,25 +190,12 @@ export class RedisRealtimeDriver extends Service implements RealtimeBusPort {
     const wrapped = handler as (message: RealtimeMessage<unknown>) => void
     set.add(wrapped)
 
-    if (isFirst) {
-      const redisCh = this.redisChannel(channel)
-      const unsubRedis = this.subClient.subscribe(redisCh, (_ch, raw) => {
-        let parsed: RealtimeEnvelope<unknown>
-        try {
-          parsed = JSON.parse(raw) as RealtimeEnvelope<unknown>
-        } catch {
-          return
+    if (isFirst && !this.disposed) {
+      void this.sub.subscribe(this.redisChannel(channel)).catch((err: unknown) => {
+        if (!this.disposed) {
+          this.ctx.logger('driver-realtime-redis').warn(`redis subscribe failed (${channel}): ${String(err)}`)
         }
-        // Skip echo from our own node (already delivered synchronously in publish)
-        if (parsed.originNodeId === this.nodeId) return
-        this.deliverLocal(channel, {
-          channel: parsed.channel || channel,
-          payload: parsed.payload,
-          originNodeId: parsed.originNodeId,
-          ts: typeof parsed.ts === 'number' ? parsed.ts : Date.now(),
-        })
       })
-      this.redisUnsubs.set(channel, unsubRedis)
     }
 
     return () => {
@@ -206,17 +204,11 @@ export class RedisRealtimeDriver extends Service implements RealtimeBusPort {
       current.delete(wrapped)
       if (current.size === 0) {
         this.subscribers.delete(channel)
-        const unsubRedis = this.redisUnsubs.get(channel)
-        if (unsubRedis) {
-          this.redisUnsubs.delete(channel)
-          unsubRedis()
+        if (!this.disposed) {
+          void this.sub.unsubscribe(this.redisChannel(channel)).catch(() => undefined)
         }
       }
     }
-  }
-
-  waitUntilSubscribed(channel: string, timeoutMs = 5_000): Promise<void> {
-    return this.subClient.waitForSubscription(this.redisChannel(channel), timeoutMs)
   }
 
   async issueWsTicket(input: {
@@ -237,7 +229,7 @@ export class RedisRealtimeDriver extends Service implements RealtimeBusPort {
     const exp = now + ttl
     const ticket = `biu_wst_${randomBytes(24).toString('base64url')}`
     const record: WsTicketRecord = { accountId, workspaceId, sessionToken, exp }
-    await this.cmdClient.command(['SET', `${this.prefix}wst:${ticket}`, JSON.stringify(record), 'PX', ttl])
+    await this.cmd.set(`${this.prefix}wst:${ticket}`, JSON.stringify(record), 'PX', ttl)
     return { ticket, exp, workspaceId }
   }
 
@@ -249,10 +241,14 @@ export class RedisRealtimeDriver extends Service implements RealtimeBusPort {
 
     if (this.supportsGetDel) {
       try {
-        const res = await this.cmdClient.command<string | null>(['GETDEL', redisKey])
+        const res = await this.cmd.getdel(redisKey)
         raw = typeof res === 'string' ? res : null
       } catch (error) {
-        if (error instanceof RedisReplyError && /unknown command/i.test(error.message)) {
+        const isUnknownCmd =
+          error instanceof Error &&
+          (error instanceof ReplyError || error.name === 'ReplyError') &&
+          /unknown command/i.test(error.message)
+        if (isUnknownCmd) {
           this.supportsGetDel = false
         } else {
           throw error
@@ -261,15 +257,14 @@ export class RedisRealtimeDriver extends Service implements RealtimeBusPort {
     }
 
     if (!this.supportsGetDel) {
-      const res = await this.cmdClient.command<string | null>(['EVAL', GETDEL_FALLBACK_LUA, 1, redisKey])
+      const res = await this.cmd.eval(GETDEL_FALLBACK_LUA, 1, redisKey)
       raw = typeof res === 'string' ? res : null
     }
 
     if (!raw) return null
     try {
       const entry = JSON.parse(raw) as WsTicketRecord
-      if (!entry || typeof entry.exp !== 'number' || entry.exp <= now) return null
-      return entry
+      return entry && typeof entry.exp === 'number' && entry.exp > now ? entry : null
     } catch {
       return null
     }
@@ -286,18 +281,15 @@ export class RedisRealtimeDriver extends Service implements RealtimeBusPort {
     const now = opts.now ?? Date.now()
     const windowMs = Math.max(1, Math.floor(opts.windowMs))
     const member = `${now}:${randomBytes(6).toString('hex')}`
-    const redisKey = `${this.prefix}rl:${key}`
-
-    const res = await this.cmdClient.command<unknown[]>([
-      'EVAL',
+    const res = (await this.cmd.eval(
       RATE_LIMIT_SLIDING_WINDOW_LUA,
       1,
-      redisKey,
+      `${this.prefix}rl:${key}`,
       now,
       windowMs,
       limit,
       member,
-    ])
+    )) as unknown[]
 
     const allowed = Number(res?.[0] ?? 0) === 1
     const remaining = Math.max(0, Number(res?.[1] ?? 0))
@@ -306,40 +298,25 @@ export class RedisRealtimeDriver extends Service implements RealtimeBusPort {
   }
 
   async setEphemeral(key: string, value: string, ttlMs: number): Promise<void> {
-    const ttl = Math.max(1, Math.floor(ttlMs))
-    await this.cmdClient.command(['SET', `${this.prefix}eph:${key}`, value, 'PX', ttl])
+    await this.cmd.set(`${this.prefix}eph:${key}`, value, 'PX', Math.max(1, Math.floor(ttlMs)))
   }
 
   async getEphemeral(key: string): Promise<string | null> {
-    const res = await this.cmdClient.command<string | null>(['GET', `${this.prefix}eph:${key}`])
+    const res = await this.cmd.get(`${this.prefix}eph:${key}`)
     return typeof res === 'string' ? res : null
   }
 
   async deleteEphemeral(key: string): Promise<void> {
-    await this.cmdClient.command(['DEL', `${this.prefix}eph:${key}`])
+    await this.cmd.del(`${this.prefix}eph:${key}`)
   }
 
   async acquireLock(key: string, owner: string, ttlMs: number): Promise<boolean> {
-    const ttl = Math.max(1, Math.floor(ttlMs))
-    const res = await this.cmdClient.command<string | null>([
-      'SET',
-      `${this.prefix}lock:${key}`,
-      owner,
-      'NX',
-      'PX',
-      ttl,
-    ])
+    const res = await this.cmd.set(`${this.prefix}lock:${key}`, owner, 'PX', Math.max(1, Math.floor(ttlMs)), 'NX')
     return res === 'OK'
   }
 
   async releaseLock(key: string, owner: string): Promise<boolean> {
-    const res = await this.cmdClient.command<number>([
-      'EVAL',
-      RELEASE_LOCK_LUA,
-      1,
-      `${this.prefix}lock:${key}`,
-      owner,
-    ])
+    const res = await this.cmd.eval(RELEASE_LOCK_LUA, 1, `${this.prefix}lock:${key}`, owner)
     return Number(res) === 1
   }
 }
