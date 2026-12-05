@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { Context, Service } from 'cordis'
 import { openAndMigrateBiu, runWithAccount, runWithRequestWorkspace } from '@biu/host-plugin-loader/data-dir'
 import { CollabStore } from '@biu/host-account/store'
-import { buildZipArchive } from './zip.ts'
+import { buildZipArchiveAsync } from './zip.ts'
 import { PluginStoreService } from './store.ts'
 
 function stubHub(ctx: Context) {
@@ -468,21 +468,21 @@ test('zip upload, public plugin submission, super-admin review (public vs builti
     )
 
     // 7. 离线 .zip 上传：安全拦截云端 host.js / 伪装 builtin；合法纯前端 .zip 可直接导入并投稿，且超管可批准并升为官方内置！
-    const badHostZip = buildZipArchive([
+    const badHostZip = await buildZipArchiveAsync([
       {
         path: 'bad-host/manifest.json',
         data: Buffer.from(JSON.stringify({ id: 'bad-host', name: 'BadHost', headless: true })),
       },
       { path: 'bad-host/host.js', data: Buffer.from('export function apply() {}') },
     ])
-    const badBuiltinZip = buildZipArchive([
+    const badBuiltinZip = await buildZipArchiveAsync([
       {
         path: 'bad-builtin/manifest.json',
         data: Buffer.from(JSON.stringify({ id: 'bad-builtin', name: 'BadBuiltin', headless: true, builtin: true })),
       },
       { path: 'bad-builtin/web.js', data: Buffer.from('export const name="bad-builtin";export function apply(){}') },
     ])
-    const goodZip = buildZipArchive([
+    const goodZip = await buildZipArchiveAsync([
       {
         path: 'uploaded-pack/manifest.json',
         data: Buffer.from(JSON.stringify({ id: 'uploaded-pack', name: '离线上传插件', author: 'DevA', headless: true })),

@@ -18,7 +18,7 @@ import {
   type RegistryPluginEntry,
 } from './github-registry.ts'
 import { PluginStoreService } from './store.ts'
-import { buildZipArchive, parseZipArchive } from './zip.ts'
+import { buildZipArchiveAsync, parseZipArchiveAsync } from './zip.ts'
 
 function stubHub(ctx: Context) {
   const adopted = new Map<string, { id: string; web?: string }>()
@@ -70,7 +70,7 @@ function makePrebuiltPluginZip(opts: {
       data: Buffer.from(`export const name = ${JSON.stringify(opts.id)}; export function apply() {}\n`, 'utf8'),
     })
   }
-  return buildZipArchive(entries)
+  return buildZipArchiveAsync(entries)
 }
 
 function makeRepoSubdirArchiveZip(opts: {
@@ -103,7 +103,7 @@ function makeRepoSubdirArchiveZip(opts: {
       data: Buffer.from(`export const name = ${JSON.stringify(opts.id)}\nexport function apply() {}\n`, 'utf8'),
     })
   }
-  return buildZipArchive(entries)
+  return buildZipArchiveAsync(entries)
 }
 
 test('parseGitHubPluginUrl parses shorthand, tree/blob subdir, release zip, codeload, and rejects non-GitHub URLs', () => {
@@ -290,7 +290,7 @@ test('fetchGitHubPluginRegistry parses remote registry and falls back to repo pl
 })
 
 test('fetchGitHubPluginZip enforces SHA-256 on prebuilt release zip and extracts repo subdir with repository metadata', async () => {
-  const prebuiltZip = makePrebuiltPluginZip({ id: 'hello-zip', version: '1.0.0' })
+  const prebuiltZip = await makePrebuiltPluginZip({ id: 'hello-zip', version: '1.0.0' })
   const validSha = sha256Hex(prebuiltZip)
   const entry: RegistryPluginEntry = {
     id: 'hello-zip',
@@ -326,7 +326,7 @@ test('fetchGitHubPluginZip enforces SHA-256 on prebuilt release zip and extracts
   )
 
   // 4. 仓库子目录 archive 提取（自动尝试 main -> master，且回填 repository）
-  const repoArchive = makeRepoSubdirArchiveZip({
+  const repoArchive = await makeRepoSubdirArchiveZip({
     topDir: 'monorepo-master',
     subdir: 'plugins/sub-demo',
     id: 'sub-demo',
@@ -344,7 +344,7 @@ test('fetchGitHubPluginZip enforces SHA-256 on prebuilt release zip and extracts
     'https://codeload.github.com/alice/monorepo/zip/main',
     'https://codeload.github.com/alice/monorepo/zip/master',
   ])
-  const entries = parseZipArchive(extracted.zipBuffer)
+  const entries = await parseZipArchiveAsync(extracted.zipBuffer)
   const manifestEntry = entries.find((e) => e.path === 'manifest.json')
   assert.ok(manifestEntry)
   const manifestObj = JSON.parse(manifestEntry.data.toString('utf8')) as Record<string, unknown>
@@ -367,7 +367,7 @@ test('PluginStoreService installs from GitHub registry, imports from GitHub subd
       join(dir, '.plugin-versions'),
     )
 
-    const prebuiltZip = makePrebuiltPluginZip({
+    const prebuiltZip = await makePrebuiltPluginZip({
       id: 'gh-prebuilt',
       name: 'GitHub 成品插件',
       version: '1.0.0',
@@ -375,21 +375,21 @@ test('PluginStoreService installs from GitHub registry, imports from GitHub subd
       builtin: true, // 尝试伪造 builtin: true，必须被剥离
     })
     const prebuiltSha = sha256Hex(prebuiltZip)
-    const incompatibleZip = makePrebuiltPluginZip({
+    const incompatibleZip = await makePrebuiltPluginZip({
       id: 'gh-future',
       name: '未来版本插件',
       version: '2.0.0',
       minAppVersion: '99.0.0',
     })
     const incompatibleSha = sha256Hex(incompatibleZip)
-    const hostZip = makePrebuiltPluginZip({
+    const hostZip = await makePrebuiltPluginZip({
       id: 'gh-host-only',
       name: '带服务端插件',
       version: '1.0.0',
       includeHost: true,
     })
     const hostSha = sha256Hex(hostZip)
-    const subdirArchive = makeRepoSubdirArchiveZip({
+    const subdirArchive = await makeRepoSubdirArchiveZip({
       topDir: 'community-main',
       subdir: 'plugins/gh-subdir',
       id: 'gh-subdir',
