@@ -506,3 +506,58 @@ test('ulimit wrapper preserves exact stdout, stderr, and non-zero exit codes', a
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('D6(b): SandboxService.resolveCwd rejects symlink cwd escaping tenant workspace in isolated mode', async () => {
+  const prevProfile = process.env.BIU_PROFILE
+  const prevHome = process.env.BIU_HOME
+  const prevDriver = process.env.BIU_SANDBOX_DRIVER
+  const prevUnsafe = process.env.BIU_ALLOW_UNSAFE_SANDBOX
+  const tempHome = mkdtempSync(join(tmpdir(), 'biu-sbx-d6b-'))
+  const outsideDir = mkdtempSync(join(tmpdir(), 'biu-sbx-d6b-outside-'))
+  process.env.BIU_PROFILE = 'cloud-api'
+  process.env.BIU_HOME = tempHome
+  process.env.BIU_SANDBOX_DRIVER = 'env-only'
+  process.env.BIU_ALLOW_UNSAFE_SANDBOX = '1'
+  try {
+    const { symlinkSync, mkdirSync } = await import('node:fs')
+    const ctx = new Context()
+    await ctx.plugin(tools)
+    await ctx.plugin(sessionStore, { driver: 'memory' })
+    await ctx.plugin(sessions)
+    await ctx.plugin(fs, { root: join(tempHome, 'default') })
+    await ctx.plugin(sandbox)
+
+    runWithRequestWorkspace('ws-d6', () =>
+      runWithAccount('acc-d6', () => {
+        const tenantRoot = ctx.fs.effectiveRoot()
+        mkdirSync(tenantRoot, { recursive: true })
+        symlinkSync(outsideDir, join(tenantRoot, 'link-out'))
+        symlinkSync(join(outsideDir, 'missing-subdir'), join(tenantRoot, 'dangling-out'))
+
+        assert.throws(
+          () => ctx.sandbox.wrap({ argv: ['echo', 'hi'], cwd: 'link-out' }),
+          /cwd outside sandbox/,
+        )
+        assert.throws(
+          () => ctx.sandbox.wrap({ argv: ['echo', 'hi'], cwd: '/workspace/link-out' }),
+          /cwd outside sandbox/,
+        )
+        assert.throws(
+          () => ctx.sandbox.wrap({ argv: ['echo', 'hi'], cwd: 'dangling-out' }),
+          /cwd outside sandbox/,
+        )
+      }),
+    )
+  } finally {
+    if (prevProfile === undefined) delete process.env.BIU_PROFILE
+    else process.env.BIU_PROFILE = prevProfile
+    if (prevHome === undefined) delete process.env.BIU_HOME
+    else process.env.BIU_HOME = prevHome
+    if (prevDriver === undefined) delete process.env.BIU_SANDBOX_DRIVER
+    else process.env.BIU_SANDBOX_DRIVER = prevDriver
+    if (prevUnsafe === undefined) delete process.env.BIU_ALLOW_UNSAFE_SANDBOX
+    else process.env.BIU_ALLOW_UNSAFE_SANDBOX = prevUnsafe
+    rmSync(tempHome, { recursive: true, force: true })
+    rmSync(outsideDir, { recursive: true, force: true })
+  }
+})

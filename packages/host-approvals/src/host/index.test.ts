@@ -176,3 +176,58 @@ test('db_action /channels/<id> send runs directly in auto mode and waits for app
   ctx.approvals.decide(deniedItem.id, false)
   await assert.rejects(() => deniedInvoke, /denied: db_action/)
 })
+
+test('D5(a): db_action channel send requires approval even without leading slash or with redundant slashes', async () => {
+  const ctx = await setup()
+  let executed = 0
+  ctx.tools.register({
+    name: 'db_action',
+    description: 'action',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        action: { type: 'string' },
+        args: { type: 'object' },
+      },
+      required: ['path', 'action'],
+    },
+    execute: (args) => {
+      executed += 1
+      return { ok: true, path: args.path }
+    },
+  })
+
+  ctx.approvals.mode = 'hold'
+  for (const bypassPath of ['channels/ch-1', '///channels///ch-1', 'channels', '/channels/']) {
+    const pendingInvoke = ctx.tools.invoke('db_action', {
+      path: bypassPath,
+      action: 'send',
+      args: { text: 'attempt bypass' },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    const pending = ctx.approvals.list()
+    assert.equal(pending.length, 1, `path "${bypassPath}" must be held for approval`)
+    ctx.approvals.decide(pending[0]!.id, false)
+    await assert.rejects(() => pendingInvoke, /denied: db_action/)
+  }
+  assert.equal(executed, 0)
+})
+
+test('D5(b): aborting tool signal immediately cleans up pending approval and timer', async () => {
+  const ctx = await setup()
+  ctx.approvals.mode = 'hold'
+  ctx.approvals.holdTimeoutMs = 60_000
+
+  const ac = new AbortController()
+  const invoke = ctx.tools.invoke('bash', { command: 'echo hi' }, ac.signal)
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  const pending = ctx.approvals.list()
+  assert.equal(pending.length, 1)
+  const approvalId = pending[0]!.id
+
+  ac.abort()
+  await assert.rejects(() => invoke, /cancelled/)
+  assert.equal(ctx.approvals.list().length, 0, 'aborted approval must be removed from pending immediately')
+  assert.throws(() => ctx.approvals.decide(approvalId, true), /unknown approval/)
+})

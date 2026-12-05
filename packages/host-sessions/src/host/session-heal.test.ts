@@ -299,6 +299,52 @@ test('deriveMessages skips orphan tool results after error assistant', () => {
   assert.match(String(messages[1]?.content), /interrupted/)
 })
 
+test('D2-companion: rebuildHealedEvents with closeOpenTurn=false heals orphan tools without closing active turn/step', () => {
+  const events = [
+    ev({ type: 'turn/start', turn: 1, seq: 0, ts: 1 }),
+    ev({ type: 'user/message', text: 'prev', kind: 'wake', seq: 1, ts: 2 }),
+    ev({
+      type: 'assistant/message',
+      text: '',
+      tool_calls: [{ id: 'orphan-1', name: 'bash', arguments: '{}' }],
+      seq: 2,
+      ts: 3,
+    }),
+    ev({ type: 'turn/end', turn: 1, reason: 'cancelled', seq: 3, ts: 4 }),
+    // Active turn 2 is currently open mid-flight
+    ev({ type: 'turn/start', turn: 2, seq: 4, ts: 5 }),
+    ev({ type: 'user/message', text: 'continue', kind: 'wake', seq: 5, ts: 6 }),
+    ev({ type: 'step/start', turn: 2, step: 1, seq: 6, ts: 7 }),
+  ]
+
+  const midTurn = rebuildHealedEvents(events, 99, { closeOpenTurn: false })
+  assert.ok(midTurn)
+  assert.equal(midTurn!.filter((e) => e.type === 'tool/result').length, 1)
+  assert.equal(midTurn!.filter((e) => e.type === 'turn/end').length, 1)
+  assert.equal(
+    midTurn!.some((e) => e.type === 'turn/end' && e.reason === 'host-restart'),
+    false,
+    'mid-turn heal must not synthetically close active turn',
+  )
+  assert.equal(
+    midTurn!.some((e) => e.type === 'step/end' && e.turn === 2),
+    false,
+    'mid-turn heal must not synthetically close active step',
+  )
+
+  // Default (startup/reload recovery) still closes open turn & step
+  const startup = rebuildHealedEvents(events, 99)
+  assert.ok(startup)
+  assert.equal(
+    startup!.some((e) => e.type === 'step/end' && e.turn === 2 && e.step === 1),
+    true,
+  )
+  assert.equal(
+    startup!.some((e) => e.type === 'turn/end' && e.turn === 2 && e.reason === 'host-restart'),
+    true,
+  )
+})
+
 test('rebuildHealedEvents keeps tool/call then matching tool/result', () => {
   assert.equal(
     rebuildHealedEvents([

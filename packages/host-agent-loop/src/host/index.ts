@@ -141,7 +141,8 @@ export class AgentLoop implements AgentRunner {
       if (!messagesHaveImages(messages)) return { kind: 'fail', detail: String(error) }
       next = omitted.next
     } else if (kind === 'orphan-tools') {
-      const healed = await session.healOpenLog(this.sessionId)
+      // Mid-turn recovery: repair orphan tool calls without synthetically closing the currently open turn/step.
+      const healed = await session.healOpenLog(this.sessionId, { closeOpenTurn: false })
       if (!healed) return { kind: 'fail', detail: String(error) }
       const lifted = await liftToolImages(session.deriveMessages(this.sessionId), this.sessionId, {
         blob: getBlobPort(this.ctx),

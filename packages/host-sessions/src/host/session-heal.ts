@@ -5,6 +5,13 @@ export type OpenTurnStep = {
   openStep: { turn: number; step: number } | null
 }
 
+export interface RebuildHealedEventsOptions {
+  /** 是否合成闭合末尾尚未结束的 step/turn（默认 true，供启动/加载恢复使用；回合中途修复应传 false）。 */
+  closeOpenTurn?: boolean
+}
+
+const SESSION_FORCE_REPLACE = Symbol.for('biu.session.forceReplace')
+
 const INTERRUPTED_TOOL_DETAIL =
   'interrupted: tool call was not completed (host restart or crash before tool/result)'
 
@@ -86,6 +93,7 @@ function stripSeqTs(event: SessionEvent): SessionEventBody {
 export function rebuildHealedEvents(
   events: SessionEvent[],
   now = Date.now(),
+  opts?: RebuildHealedEventsOptions,
 ): SessionEvent[] | null {
   const out: SessionEvent[] = []
   const pending = new Map<string, string>()
@@ -187,18 +195,28 @@ export function rebuildHealedEvents(
 
   flushPending()
 
-  const { openTurn, openStep } = findOpenTurnStep(out)
-  if (openStep) {
-    changed = true
-    push({ type: 'step/end', turn: openStep.turn, step: openStep.step }, now)
-  }
-  if (openTurn != null) {
-    changed = true
-    push({ type: 'turn/end', turn: openTurn, reason: 'host-restart' }, now)
+  const closeOpenTurn = opts?.closeOpenTurn ?? true
+  if (closeOpenTurn) {
+    const { openTurn, openStep } = findOpenTurnStep(out)
+    if (openStep) {
+      changed = true
+      push({ type: 'step/end', turn: openStep.turn, step: openStep.step }, now)
+    }
+    if (openTurn != null) {
+      changed = true
+      push({ type: 'turn/end', turn: openTurn, reason: 'host-restart' }, now)
+    }
   }
 
   if (!changed) return null
-  return out.map((event, i) => ({ ...event, seq: i }))
+  const rebuilt = out.map((event, i) => ({ ...event, seq: i }))
+  Object.defineProperty(rebuilt, SESSION_FORCE_REPLACE, {
+    value: true,
+    configurable: true,
+    enumerable: false,
+    writable: true,
+  })
+  return rebuilt
 }
 
 /**

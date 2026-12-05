@@ -46,7 +46,7 @@ export interface ToolRequest {
   deny?: string
 }
 
-export type ToolGuard = (req: ToolRequest) => ToolRequest | Promise<ToolRequest>
+export type ToolGuard = (req: ToolRequest, signal?: AbortSignal) => ToolRequest | Promise<ToolRequest>
 
 /** 极简=底座两工具；文件=文件系统 db_*；标准=全部。旧创造配置并入标准。 */
 const AGENT_TOOL_MODES = ['minimal', 'file', 'standard'] as const
@@ -348,7 +348,7 @@ export class ToolsService extends Service {
       throw new Error(`invalid arguments for ${resolved}: expected JSON object`)
     }
     let req: ToolRequest = { name: resolved, args }
-    for (const guard of this.guards) req = await raceAbort(signal, Promise.resolve(guard(req)))
+    for (const guard of this.guards) req = await raceAbort(signal, Promise.resolve(guard(req, signal)))
     req = this.ctx.waterfall('tools/pre-execute', req, () => req)
     if (req.deny) {
       if (this.hasPostExecuteListeners()) {

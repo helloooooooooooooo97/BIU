@@ -34,7 +34,7 @@ import {
   pickSessionMascot,
   type SessionMascot as AssignedMascot,
 } from './session-mascot.ts'
-import { rebuildHealedEvents } from './session-heal.ts'
+import { rebuildHealedEvents, type RebuildHealedEventsOptions } from './session-heal.ts'
 import {
   formatUserMessagesForTitle,
   lastUserMessages,
@@ -50,6 +50,7 @@ export {
   findOpenTurnStep,
   healInterruptedTurnBodies,
   rebuildHealedEvents,
+  type RebuildHealedEventsOptions,
 } from './session-heal.ts'
 
 function pushDerived(messages: LlmMessage[], message: LlmMessage, seq: number) {
@@ -435,6 +436,7 @@ const DEFAULT_MAX_SESSION_CACHE = 64
 const DEFAULT_MAX_SESSION_CACHE_BYTES = 64 * 1024 * 1024
 const STREAM_PERSIST_MS = process.env.VITEST ? 80 : 400
 const SESSION_DIRTY_SEQS = Symbol.for('biu.session.dirtySeqs')
+const SESSION_FORCE_REPLACE = Symbol.for('biu.session.forceReplace')
 const DEFAULT_VIEW_ACCESS = (_id: string, _record?: { id?: unknown }) => false
 
 function sessionCacheMaxEntries(): number {
@@ -456,6 +458,20 @@ function markDirtySeq(record: SessionRecord, seq: number) {
     carrier[SESSION_DIRTY_SEQS] = set
   }
   set.add(seq)
+}
+
+function markForceReplace(record: SessionRecord) {
+  const carrier = record as SessionRecord & {
+    [SESSION_DIRTY_SEQS]?: Set<number>
+    [SESSION_FORCE_REPLACE]?: boolean
+  }
+  Object.defineProperty(carrier, SESSION_FORCE_REPLACE, {
+    value: true,
+    configurable: true,
+    enumerable: false,
+    writable: true,
+  })
+  carrier[SESSION_DIRTY_SEQS]?.clear()
 }
 
 function estimateEventBytes(event: SessionEvent): number {
@@ -859,6 +875,7 @@ export class SessionsService extends Service {
   /** 用来自受信任同步端的完整记录替换本地缓存与持久化副本。 */
   async replace(record: SessionRecord) {
     this.clearPersistTimer(record.id)
+    markForceReplace(record)
     this.setCache(record.id, record, estimateRecordBytes(record))
     await this.saveRecord(record)
     this.attachSession(record.id)
@@ -900,6 +917,7 @@ export class SessionsService extends Service {
     const rebuilt = rebuildHealedEvents(record.events)
     if (!rebuilt) return record
     record.events = rebuilt
+    markForceReplace(record)
     this.evictDerivedCaches(record.id)
     await this.persist(record)
     this.ctx.logger('sessions').info(
@@ -1334,11 +1352,12 @@ export class SessionsService extends Service {
   }
 
   /** 进程内也修一次崩溃残留（缺 tool/result），不只等下次从磁盘 load。 */
-  async healOpenLog(id: string) {
+  async healOpenLog(id: string, opts?: RebuildHealedEventsOptions) {
     const record = await this.require(id)
-    const rebuilt = rebuildHealedEvents(record.events)
+    const rebuilt = rebuildHealedEvents(record.events, Date.now(), opts)
     if (!rebuilt) return false
     record.events = rebuilt
+    markForceReplace(record)
     this.evictDerivedCaches(id)
     this.setCache(id, record, estimateRecordBytes(record))
     await this.saveRecord(record)

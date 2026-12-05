@@ -1,7 +1,9 @@
-import { copyFile, mkdir, readFile, writeFile, access, readdir, stat } from 'node:fs/promises'
+import { mkdir, readFile, writeFile, access, readdir, stat } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, resolve, relative } from 'node:path'
-import { constants } from 'node:fs'
+import { constants, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { DATA_DIR_NAME, LEGACY_DATA_DIR_NAME, dataDir, dataHome } from '@biu/host-plugin-loader/data-dir'
+import { getRuntimePolicy } from '@biu/host-plugin-loader/runtime'
 import type { BlobStorePort } from '@biu/host-plugin-loader/ports'
 
 /** 视觉模型可识别的光栅图片扩展名。 */
@@ -169,7 +171,16 @@ export async function findRecentImageFiles(root: string, sinceMs: number, maxDep
   return out
 }
 
-/** 将图片复制到 `.biu/artifacts/<sessionId>/`（提供 blob 时走 BlobStorePort）。工作区内相对路径 + 可读绝对路径均可。 */
+function isInsideRealDir(targetReal: string, baseReal: string): boolean {
+  const rel = relative(baseReal, targetReal)
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
+/**
+ * 将图片复制到 `.biu/artifacts/<sessionId>/`（提供 blob 时走 BlobStorePort）。
+ * 强制校验 realpath 落在 workspaceRoot 内（阻止相对/绝对软链越界读取）；
+ * 仅在非隔离桌面模式下额外放行位于 os.tmpdir() 内的绝对路径截图。
+ */
 export async function ingestSessionImages(options: {
   sessionId: string
   candidates: string[]
@@ -182,6 +193,23 @@ export async function ingestSessionImages(options: {
   if (!sessionId || candidates.length === 0) return []
 
   const root = resolve(workspaceRoot)
+  let rootReal = root
+  try {
+    rootReal = realpathSync(root)
+  } catch {
+    rootReal = root
+  }
+
+  const isolateWorkspaceDirs = getRuntimePolicy().isolateWorkspaceDirs
+  let allowedDesktopTmpReal: string | null = null
+  if (!isolateWorkspaceDirs) {
+    try {
+      allowedDesktopTmpReal = realpathSync(tmpdir())
+    } catch {
+      allowedDesktopTmpReal = resolve(tmpdir())
+    }
+  }
+
   const dir = artifactsDir(sessionId, baseDir)
   if (!blob) await mkdir(dir, { recursive: true })
 
@@ -191,34 +219,51 @@ export async function ingestSessionImages(options: {
 
   for (const candidate of candidates) {
     const full = isAbsolute(candidate) ? resolve(candidate) : resolve(root, candidate)
-    if (!isVisionImagePath(full) || seenSource.has(full)) continue
-    const rel = relative(root, full)
-    const insideWorkspace = !rel.startsWith('..') && !isAbsolute(rel)
-    // 相对路径必须在工作区内；绝对路径只要文件存在可读即可（bash 截图常落 /tmp）
-    if (!isAbsolute(candidate) && !insideWorkspace) continue
-    if (!(await fileExists(full))) continue
+    if (!isVisionImagePath(full)) continue
+    const lexicalRel = relative(root, full)
+    const lexicalInsideWorkspace = !lexicalRel.startsWith('..') && !isAbsolute(lexicalRel)
+    if (!isAbsolute(candidate) && !lexicalInsideWorkspace) continue
+
+    let realFull: string
+    try {
+      realFull = realpathSync(full)
+    } catch {
+      continue
+    }
+    if (seenSource.has(realFull)) continue
+
+    const realRel = relative(rootReal, realFull)
+    const insideWorkspace = !realRel.startsWith('..') && !isAbsolute(realRel)
+    const insideAllowedTmp = Boolean(
+      !isolateWorkspaceDirs &&
+        isAbsolute(candidate) &&
+        allowedDesktopTmpReal &&
+        isInsideRealDir(realFull, allowedDesktopTmpReal),
+    )
+    if (!insideWorkspace && !insideAllowedTmp) continue
+    if (!(await fileExists(realFull))) continue
     let head: Buffer
     try {
-      head = await readFile(full)
+      head = await readFile(realFull)
       if (!sniffVisionBytes(head)) continue
     } catch {
       continue
     }
-    seenSource.add(full)
+    seenSource.add(realFull)
 
-    const name = safeArtifactName(full, used)
+    const name = safeArtifactName(realFull, used)
     const mime = artifactMime(name)
     if (blob) {
       await blob.put(name, head, { contentType: mime, rootDir: dir })
     } else {
       const dest = join(dir, name)
-      await copyFile(full, dest)
+      await writeFile(dest, head)
     }
     out.push({
       name,
       mime,
       url: `/api/agents/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(name)}`,
-      source: insideWorkspace ? rel || basename(full) : full,
+      source: insideWorkspace ? realRel || basename(realFull) : realFull,
     })
   }
 

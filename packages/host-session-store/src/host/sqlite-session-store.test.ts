@@ -5,7 +5,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, test } from 'vitest'
 import { SESSION_FORMAT_VERSION, type SessionRecord } from '@biu/type-session'
-import { ensureSqliteSessionStore, SESSION_DIRTY_SEQS } from './sqlite-session-store.ts'
+import {
+  ensureSqliteSessionStore,
+  SESSION_DIRTY_SEQS,
+  SESSION_FORCE_REPLACE,
+} from './sqlite-session-store.ts'
+import { rebuildHealedEvents } from '@biu/host-sessions'
 
 const require = createRequire(import.meta.url)
 const { DatabaseSync } = require('node:sqlite') as typeof import('node:sqlite')
@@ -181,6 +186,102 @@ test('SqliteSessionStore.listSummaries pushes workspace_id filtering down into S
     // Home workspace with includeUnclaimed includes unclaimed legacy but still excludes ws-b
     const wsAWithLegacy = await store.listSummaries({ workspaceId: 'ws-a', includeUnclaimed: true })
     assert.deepEqual(new Set(wsAWithLegacy.map((s) => s.id)), new Set(['sess-a', 'sess-legacy']))
+  } finally {
+    store.close()
+  }
+})
+
+test('D1: SqliteSessionStore.save persists full rewritten/reordered/shifted logs after rebuildHealedEvents and force-replace', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'biu-session-d1-'))
+  dirs.push(dir)
+  const store = await ensureSqliteSessionStore(join(dir, 'biu.sqlite'), join(dir, 'events.sqlite'))
+  try {
+    // 1. Equal-length reorder: tool/result(c2) then tool/result(c1) -> healed to c1 then c2
+    const reordered: SessionRecord = {
+      id: 'sess-d1-reorder',
+      version: SESSION_FORMAT_VERSION,
+      events: [
+        { seq: 0, ts: 1000, type: 'session/open', version: SESSION_FORMAT_VERSION },
+        { seq: 1, ts: 1001, type: 'user/message', text: 'run both', kind: 'wake' },
+        {
+          seq: 2,
+          ts: 1002,
+          type: 'assistant/message',
+          text: '',
+          tool_calls: [
+            { id: 'c1', name: 'bash', arguments: '{}' },
+            { id: 'c2', name: 'bash', arguments: '{}' },
+          ],
+        },
+        { seq: 3, ts: 1003, type: 'tool/result', id: 'c2', name: 'bash', ok: true, detail: 'res-c2' },
+        { seq: 4, ts: 1004, type: 'tool/result', id: 'c1', name: 'bash', ok: true, detail: 'res-c1' },
+      ],
+    }
+    await store.save(reordered)
+    const healedReorder = rebuildHealedEvents(reordered.events, 2000)
+    assert.ok(healedReorder)
+    assert.equal(healedReorder.length, reordered.events.length)
+    reordered.events = healedReorder
+    await store.save(reordered)
+
+    const loadedReorder = await store.load('sess-d1-reorder')
+    assert.deepEqual(loadedReorder?.events, reordered.events)
+    assert.equal((loadedReorder?.events[3] as { id?: string }).id, 'c1')
+    assert.equal((loadedReorder?.events[4] as { id?: string }).id, 'c2')
+    assert.equal(
+      (reordered.events as unknown as Record<symbol, unknown>)[SESSION_FORCE_REPLACE],
+      undefined,
+      'force-replace marker should be cleared after commit',
+    )
+
+    // 2. Mid-log insertion shifting subsequent events (eventCount > storedCount with same seq numbering)
+    const shifted: SessionRecord = {
+      id: 'sess-d1-shift',
+      version: SESSION_FORMAT_VERSION,
+      events: [
+        { seq: 0, ts: 1000, type: 'session/open', version: SESSION_FORMAT_VERSION },
+        { seq: 1, ts: 1001, type: 'user/message', text: 'turn 1', kind: 'wake' },
+        {
+          seq: 2,
+          ts: 1002,
+          type: 'assistant/message',
+          text: '',
+          tool_calls: [
+            { id: 'c1', name: 'bash', arguments: '{}' },
+            { id: 'c2', name: 'bash', arguments: '{}' },
+          ],
+        },
+        { seq: 3, ts: 1003, type: 'tool/result', id: 'c1', name: 'bash', ok: true, detail: 'ok-1' },
+        // Missing tool/result for c2; turn 2 already appended after it
+        { seq: 4, ts: 1004, type: 'user/message', text: 'turn 2', kind: 'wake' },
+        { seq: 5, ts: 1005, type: 'assistant/message', text: 'done 2' },
+      ],
+    }
+    await store.save(shifted)
+    const healedShift = rebuildHealedEvents(shifted.events, 2000)
+    assert.ok(healedShift)
+    assert.equal(healedShift.length, 7)
+    shifted.events = healedShift
+    await store.save(shifted)
+
+    const loadedShift = await store.load('sess-d1-shift')
+    assert.deepEqual(loadedShift?.events, shifted.events)
+    assert.equal(loadedShift?.events[4]?.type, 'tool/result')
+    assert.equal((loadedShift?.events[4] as { id?: string }).id, 'c2')
+
+    // 3. Explicit SESSION_FORCE_REPLACE marker on record (e.g. SessionsService.replace)
+    const replaced: SessionRecord & { [SESSION_FORCE_REPLACE]?: boolean } = {
+      id: 'sess-d1-shift',
+      version: SESSION_FORMAT_VERSION,
+      events: loadedShift!.events.map((ev, idx) =>
+        idx === 1 && ev.type === 'user/message' ? { ...ev, text: 'replaced turn 1' } : ev,
+      ),
+      [SESSION_FORCE_REPLACE]: true,
+    }
+    await store.save(replaced)
+    const loadedReplaced = await store.load('sess-d1-shift')
+    assert.equal((loadedReplaced?.events[1] as { text?: string }).text, 'replaced turn 1')
+    assert.equal(replaced[SESSION_FORCE_REPLACE], undefined)
   } finally {
     store.close()
   }

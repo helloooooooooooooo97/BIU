@@ -10,6 +10,14 @@ const DEFAULT_DISPATCH_TIMEOUT_MS = 10 * 60 * 1000
 const DEFAULT_WORKER_CONCURRENCY = 8
 const DEFAULT_BRPOP_TIMEOUT_SEC = 2
 const DEFAULT_LOCK_RETRY_MS = 50
+const MIN_LOCK_RENEW_INTERVAL_MS = 50
+
+export const RENEW_LOCK_LUA = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[2]))
+end
+return 0
+`.trim()
 
 export interface RedisAgentDispatchConfig {
   url?: string
@@ -193,7 +201,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     if (!this.workerEnabled && this.localFallback) {
       const agents = getAgentsPort(this.ctx)
       if (agents && (typeof agents.get === 'function' || typeof agents.create === 'function')) {
-        return this.executeTurnLocally({ ...input, sessionId })
+        return this.executeTurnWithLocalFallbackLock({ ...input, sessionId })
       }
     }
 
@@ -254,6 +262,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     const id = String(sessionId ?? '').trim()
     if (!id) return false
 
+    if (this.activeSessions.has(id)) this.cancelledSessions.add(id)
     const localHandle = getAgentsPort(this.ctx)?.get?.(id)
     localHandle?.cancel?.()
     if (this.disposed) return Boolean(localHandle)
@@ -328,9 +337,71 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     }
   }
 
+  private async renewSessionLock(sessionId: string, owner: string): Promise<boolean> {
+    if (this.disposed) return false
+    try {
+      const res = await this.cmd.eval(RENEW_LOCK_LUA, 1, this.lockKey(sessionId), owner, this.lockTtlMs)
+      return Number(res) === 1
+    } catch {
+      return false
+    }
+  }
+
+  private startLockLeaseRenewal(sessionId: string, owner: string): () => void {
+    const renewIntervalMs = Math.max(MIN_LOCK_RENEW_INTERVAL_MS, Math.floor(this.lockTtlMs / 3))
+    let stopped = false
+    const timer = setInterval(() => {
+      if (stopped || this.disposed) return
+      void this.renewSessionLock(sessionId, owner)
+    }, renewIntervalMs)
+    timer.unref?.()
+    return () => {
+      stopped = true
+      clearInterval(timer)
+    }
+  }
+
+  private async executeTurnWithLocalFallbackLock(input: {
+    sessionId: string
+    prompt: string
+    workspaceId?: string
+    accountId?: string
+  }): Promise<{ text: string; sessionId: string; steps?: number }> {
+    const owner = `local:${randomUUID()}`
+    let lockAcquired = false
+    let stopRenewal: (() => void) | null = null
+    const status = (this.cmd as unknown as { status?: string }).status
+    const redisDisconnected = status === 'end' || status === 'close'
+    if (!redisDisconnected) {
+      let redisFailed = false
+      try {
+        lockAcquired = await this.acquireSessionLock(input.sessionId, owner)
+      } catch {
+        // Redis unreachable during local fallback: degrade gracefully to local execution.
+        redisFailed = true
+      }
+      if (!redisFailed && !lockAcquired) {
+        throw new Error(`could not acquire distributed session lock for ${input.sessionId}`)
+      }
+    }
+    try {
+      if (lockAcquired) {
+        stopRenewal = this.startLockLeaseRenewal(input.sessionId, owner)
+      }
+      this.activeSessions.add(input.sessionId)
+      return await this.executeTurnLocally(input)
+    } finally {
+      this.activeSessions.delete(input.sessionId)
+      this.cancelledSessions.delete(input.sessionId)
+      stopRenewal?.()
+      if (lockAcquired) await this.releaseSessionLock(input.sessionId, owner)
+    }
+  }
+
   private async processJob(job: DispatchJobPayload): Promise<void> {
     const replyCh = this.replyChannel(job.jobId)
     let lockAcquired = false
+    let stopRenewal: (() => void) | null = null
     try {
       lockAcquired = await this.acquireSessionLock(job.sessionId, job.jobId)
       if (!lockAcquired) {
@@ -341,6 +412,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
         return
       }
 
+      stopRenewal = this.startLockLeaseRenewal(job.sessionId, job.jobId)
       this.activeSessions.add(job.sessionId)
       const result = await this.executeTurnLocally({
         sessionId: job.sessionId,
@@ -354,6 +426,7 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     } finally {
       this.activeSessions.delete(job.sessionId)
       this.cancelledSessions.delete(job.sessionId)
+      stopRenewal?.()
       if (lockAcquired) await this.releaseSessionLock(job.sessionId, job.jobId)
     }
   }
@@ -379,12 +452,18 @@ export class RedisAgentDispatchDriver extends Service implements AgentDispatchPo
     }
 
     const execute = async () => {
+      if (this.cancelledSessions.has(input.sessionId)) {
+        return { text: '', sessionId: input.sessionId, steps: 0 }
+      }
       const existing = agents.get?.(input.sessionId)
       const handle = existing && typeof existing.send === 'function' ? existing : await agents.create?.(input.sessionId)
       if (!handle || typeof handle.send !== 'function') {
         throw new Error(`unable to resolve agent handle for session: ${input.sessionId}`)
       }
-      if (this.cancelledSessions.has(input.sessionId)) handle.cancel?.()
+      if (this.cancelledSessions.has(input.sessionId)) {
+        handle.cancel?.()
+        return { text: '', sessionId: handle.sessionId || input.sessionId, steps: 0 }
+      }
       const turn = await handle.send(input.prompt)
       return {
         text: String(turn?.text ?? ''),

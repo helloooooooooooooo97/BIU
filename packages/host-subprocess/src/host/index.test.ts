@@ -90,3 +90,47 @@ test.skipIf(process.platform === 'win32')('disposing subprocess service terminat
   assert.ok(elapsed < 2500, `dispose did not terminate child promptly (${elapsed}ms)`)
   assert.notEqual(result.code, 0)
 })
+
+test('D8: SubprocessService.run rejects NUL-byte argv and releases concurrency slots on synchronous spawn throws', async () => {
+  const { runWithAccount, runWithRequestWorkspace } = await import('@biu/host-plugin-loader/data-dir')
+  const prevMax = process.env.BIU_SANDBOX_MAX_CONCURRENCY
+  const prevTenantMax = process.env.BIU_TENANT_SUBPROCESS_MAX_CONCURRENCY
+  process.env.BIU_SANDBOX_MAX_CONCURRENCY = '2'
+  process.env.BIU_TENANT_SUBPROCESS_MAX_CONCURRENCY = '2'
+  try {
+    const ctx = await runtime()
+
+    await runWithRequestWorkspace('ws-d8', () =>
+      runWithAccount('acc-d8', async () => {
+        // Repeat more times than the concurrency cap (2) — must never leak slots
+        for (let i = 0; i < 5; i += 1) {
+          await assert.rejects(() => ctx.subprocess.run({ argv: ['echo\0hi'] }), /NUL/)
+          await assert.rejects(() => ctx.subprocess.run({ argv: ['echo', 'a\0b'] }), /NUL/)
+          await assert.rejects(() => ctx.subprocess.run({ argv: [] }), /non-empty/)
+          // Trigger synchronous spawn throw AFTER passing argv validation (NUL byte in env value)
+          await assert.rejects(
+            () => ctx.subprocess.run({ argv: ['echo', 'ok'], env: { BAD_ENV: 'foo\0bar' } }),
+            /ERR_INVALID_ARG_VALUE|null bytes|NUL/i,
+          )
+        }
+
+        const stats = ctx.subprocess.getGaugeStats()
+        assert.equal(stats.active, 0, 'global limiter must not leak slots after sync spawn throws')
+        const tenantLim = ctx.subprocess.getTenantLimiter('ws-d8\0acc-d8')
+        assert.equal(tenantLim.activeCount, 0, 'tenant limiter must not leak slots after sync spawn throws')
+
+        // Subsequent valid command runs immediately without hitting queue/deadlock
+        if (process.platform !== 'win32') {
+          const ok = await ctx.subprocess.run({ argv: subprocess.posixShellArgv('printf alive') })
+          assert.equal(ok.code, 0)
+          assert.equal(ok.stdout, 'alive')
+        }
+      }),
+    )
+  } finally {
+    if (prevMax === undefined) delete process.env.BIU_SANDBOX_MAX_CONCURRENCY
+    else process.env.BIU_SANDBOX_MAX_CONCURRENCY = prevMax
+    if (prevTenantMax === undefined) delete process.env.BIU_TENANT_SUBPROCESS_MAX_CONCURRENCY
+    else process.env.BIU_TENANT_SUBPROCESS_MAX_CONCURRENCY = prevTenantMax
+  }
+})

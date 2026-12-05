@@ -263,7 +263,9 @@ export class SubprocessService extends Service {
 
   async run(req: SpawnRequest, signal?: AbortSignal): Promise<SpawnResult> {
     if (this.disposed) throw new Error('subprocess service disposed')
+    validateSpawnArgv(req.argv)
     const wrapped = this.ctx.sandbox.wrap(req)
+    validateSpawnArgv(wrapped.argv)
     const tenantLimit = tenantMaxConcurrency()
     const tenantKey = currentTenantScope().key
     const tenantLimiter = tenantLimit > 0 && tenantKey !== '\0' ? this.getTenantLimiter(tenantKey) : null
@@ -281,7 +283,10 @@ export class SubprocessService extends Service {
       }
       throw error
     }
+    let released = false
     const release = () => {
+      if (released) return
+      released = true
       releaseGlobal()
       releaseTenant()
       if (tenantLimiter && this.tenantLimiters.size > MAX_TENANT_LIMITERS && tenantLimiter.isIdle) {
@@ -293,15 +298,22 @@ export class SubprocessService extends Service {
       throw new Error('subprocess service disposed')
     }
     return new Promise((resolve, reject) => {
-      // Unix：独立进程组，超时才能杀管道子进程。否则只 SIGTERM shell，
-      // grep|cat 仍占着 stdout，child.close 永远不来，agent 整回合卡死。
-      const child = spawn(wrapped.argv[0]!, wrapped.argv.slice(1), {
-        cwd: wrapped.cwd,
-        env: wrapped.env,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true,
-        detached: process.platform !== 'win32',
-      })
+      let child: ChildProcess
+      try {
+        // Unix：独立进程组，超时才能杀管道子进程。否则只 SIGTERM shell，
+        // grep|cat 仍占着 stdout，child.close 永远不来，agent 整回合卡死。
+        child = spawn(wrapped.argv[0]!, wrapped.argv.slice(1), {
+          cwd: wrapped.cwd,
+          env: wrapped.env,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true,
+          detached: process.platform !== 'win32',
+        })
+      } catch (error) {
+        release()
+        reject(error)
+        return
+      }
       let stdout = ''
       let stderr = ''
       const stdoutTrunc = { value: false }
@@ -367,6 +379,18 @@ export class SubprocessService extends Service {
         settle(() => resolve({ code, stdout, stderr }))
       })
     })
+  }
+}
+
+function validateSpawnArgv(argv: readonly string[]) {
+  if (!Array.isArray(argv) || argv.length === 0 || typeof argv[0] !== 'string' || argv[0].length === 0) {
+    throw new TypeError('invalid subprocess argv: expected non-empty command array')
+  }
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (typeof arg !== 'string' || arg.includes('\0')) {
+      throw new TypeError(`invalid subprocess argv[${i}]: arguments must not contain NUL bytes`)
+    }
   }
 }
 

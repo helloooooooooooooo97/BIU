@@ -908,6 +908,17 @@ test('AgentLoop passes mounted BlobStorePort into liftToolImages on normal steps
       assert.equal(attempt, 2)
       assert.deepEqual(recoveredUrls, [expectedDataUrl])
       assert.ok(getCalls.filter((c) => c.key === 'snap.png' && c.rootDir === expectedRoot).length >= 2)
+
+      // D2-companion: mid-turn orphan-tools recovery must preserve turn/step bracketing without synthetic host-restart close
+      const events = (await ctx.sessions.get(sessionId))?.events ?? []
+      const turnEnds = events.filter((e) => e.type === 'turn/end')
+      assert.equal(turnEnds.length, 1, 'active turn must have exactly one turn/end')
+      assert.equal(turnEnds[0]?.type === 'turn/end' && turnEnds[0].reason, 'complete')
+      assert.equal(
+        events.some((e) => e.type === 'turn/end' && e.reason === 'host-restart'),
+        false,
+        'recoverLlmChat must not emit synthetic host-restart turn/end',
+      )
     }
   } finally {
     process.chdir(prevCwd)

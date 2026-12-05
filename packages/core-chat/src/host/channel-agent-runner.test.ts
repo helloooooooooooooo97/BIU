@@ -183,3 +183,183 @@ test('ChannelAgentRunner passes BlobStorePort into liftToolImages for tool artif
     await rm(base, { recursive: true, force: true })
   }
 })
+
+test('D4: unwinding cancelled drainAgentQueue never deletes a newer live queue state (single-active invariant)', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'biu-channel-runner-d4-'))
+  const prevCwd = process.cwd()
+  process.chdir(base)
+  const dbHandle = new ChannelDbHandle(null)
+  try {
+    const ctx = new Context()
+    ctx.provide('tools' as never)
+    ctx.set('tools' as never, {
+      schemas: () => [],
+      invoke: async () => ({}),
+    } as never)
+
+    const db = dbHandle.db()
+    const now = Date.now()
+    db.prepare(
+      `INSERT INTO channels (id, workspace_id, name, topic, kind, access_mode, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, '', 'text', 'workspace', 'local', ?, ?)`,
+    ).run('ch-d4', 'ws-1', 'general', now, now)
+
+    const access = {
+      ctx,
+      agentMeta: () => ({ id: 'agent-d4', name: 'Bot', ownerAccountId: 'local', systemPrompt: '' }),
+      accountLabel: () => 'User',
+      webhookLabel: () => 'Webhook',
+      buildRoomContext: () => ({ channelId: 'ch-d4', workspaceId: 'ws-1', memberIds: [] }),
+      buildAgentReadonlyProjection: async () => '',
+      hasBroadcastSink: () => false,
+      broadcastToAccounts: () => {},
+    } as unknown as ChannelAccessHelper
+
+    const attachments = {
+      readUploadRaw: async () => null,
+      extractToolChannelImageParts: async () => [],
+    } as unknown as ChannelAttachmentStore
+
+    const members = {
+      listMembers: () => [],
+    } as unknown as ChannelMembersRepo
+
+    let callIndex = 0
+    let activeNonCancelledCount = 0
+    let maxConcurrentLive = 0
+    let job1Started!: () => void
+    const job1StartedPromise = new Promise<void>((r) => {
+      job1Started = r
+    })
+    let releaseJob1!: () => void
+    const releaseJob1Promise = new Promise<void>((r) => {
+      releaseJob1 = r
+    })
+    let job2Started!: () => void
+    const job2StartedPromise = new Promise<void>((r) => {
+      job2Started = r
+    })
+    let releaseJob2!: () => void
+    const releaseJob2Promise = new Promise<void>((r) => {
+      releaseJob2 = r
+    })
+    let completedLiveReplies = 0
+    let allDone!: () => void
+    const allDonePromise = new Promise<void>((r) => {
+      allDone = r
+    })
+
+    const llm: LlmClient = {
+      async chat(_messages, _tools, _signal) {
+        const idx = ++callIndex
+        if (idx === 1) {
+          job1Started()
+          // Simulate slow cancellation unwind AFTER abortAgentQueue + job2 starts
+          await releaseJob1Promise
+          throw new Error('cancelled')
+        }
+        activeNonCancelledCount += 1
+        maxConcurrentLive = Math.max(maxConcurrentLive, activeNonCancelledCount)
+        try {
+          if (idx === 2) {
+            job2Started()
+            await releaseJob2Promise
+            return { content: 'reply-2', toolCalls: [] }
+          }
+          return { content: 'reply-3', toolCalls: [] }
+        } finally {
+          activeNonCancelledCount -= 1
+        }
+      },
+    }
+
+    const runner = new ChannelAgentRunner(
+      dbHandle,
+      access,
+      attachments,
+      members,
+      () => llm,
+      {
+        insertMessage: (input) => {
+          if (input.senderType === 'agent') {
+            completedLiveReplies += 1
+            if (completedLiveReplies === 2) allDone()
+          }
+          return {
+            id: `msg-${Math.random()}`,
+            channelId: input.channelId,
+            seq: 1,
+            senderType: input.senderType,
+            senderId: input.senderId,
+            senderName: 'Bot',
+            text: input.text,
+            attachments: [],
+            mentions: [],
+            replyToId: input.replyToId ?? '',
+            traceId: input.traceId ?? '',
+            ephemeralTo: input.ephemeralTo ?? '',
+            createdAt: Date.now(),
+          }
+        },
+        updateApprovalMessageStatus: () => {},
+      },
+    )
+
+    // 1. Start job1 (drain1)
+    runner.enqueueAgentRun({
+      channelId: 'ch-d4',
+      workspaceId: 'ws-1',
+      agentId: 'agent-d4',
+      invokerId: 'u1',
+      originMessageId: 'm1',
+      senderName: 'U1',
+      text: 'first',
+      hopCount: 0,
+      visitedAgents: new Set(),
+    })
+    await job1StartedPromise
+
+    // 2. Abort queue (deletes state1 from map) and enqueue job2 (creates state2 + drain2)
+    runner.abortAgentQueue('ch-d4', 'agent-d4')
+    runner.enqueueAgentRun({
+      channelId: 'ch-d4',
+      workspaceId: 'ws-1',
+      agentId: 'agent-d4',
+      invokerId: 'u2',
+      originMessageId: 'm2',
+      senderName: 'U2',
+      text: 'second',
+      hopCount: 0,
+      visitedAgents: new Set(),
+    })
+    await job2StartedPromise
+
+    // 3. Let cancelled drain1 unwind completely — must NOT delete live state2!
+    releaseJob1()
+    await new Promise((r) => setTimeout(r, 20))
+
+    // 4. Enqueue job3 while job2 is still running — must queue into state2, NOT spawn concurrent drain3!
+    runner.enqueueAgentRun({
+      channelId: 'ch-d4',
+      workspaceId: 'ws-1',
+      agentId: 'agent-d4',
+      invokerId: 'u3',
+      originMessageId: 'm3',
+      senderName: 'U3',
+      text: 'third',
+      hopCount: 0,
+      visitedAgents: new Set(),
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    assert.equal(maxConcurrentLive, 1, 'drain2 and drain3 must never run concurrently')
+
+    releaseJob2()
+    await allDonePromise
+    assert.equal(maxConcurrentLive, 1)
+    assert.equal(completedLiveReplies, 2)
+  } finally {
+    dbHandle.dispose()
+    process.chdir(prevCwd)
+    await rm(base, { recursive: true, force: true })
+  }
+})

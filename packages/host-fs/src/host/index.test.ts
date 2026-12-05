@@ -124,6 +124,31 @@ test('cloud runtime enforces fail-closed tenant workspace isolation and blocks h
           await symlink(hostSecretDir, escapeLink)
           await assert.rejects(() => ctx.fs.read('escape-link/secret.txt'), /escapes workspace/)
 
+          // D6(a): Dangling symlink write escape (direct, chained, and dangling parent dir) must be rejected
+          const danglingTarget = join(hostSecretDir, 'pwned.txt')
+          const danglingLink = join(expectedUserRoot, 'dangling-escape')
+          await symlink(danglingTarget, danglingLink)
+          await assert.rejects(() => ctx.fs.write('dangling-escape', 'EXPLOIT'), /escapes workspace/)
+          await assert.rejects(
+            () =>
+              ctx.tools.invoke('str_replace_editor', {
+                command: 'create',
+                path: 'dangling-escape',
+                file_text: 'EXPLOIT',
+              }),
+            /escapes workspace/,
+          )
+          // Chained symlink: chain-a -> dangling-escape -> hostSecretDir/pwned.txt
+          await symlink('dangling-escape', join(expectedUserRoot, 'chain-a'))
+          await assert.rejects(() => ctx.fs.write('chain-a', 'EXPLOIT'), /escapes workspace/)
+          // Dangling directory symlink: dangling-dir -> hostSecretDir/new-subdir
+          await symlink(join(hostSecretDir, 'new-subdir'), join(expectedUserRoot, 'dangling-dir'))
+          await assert.rejects(() => ctx.fs.write('dangling-dir/pwned.txt', 'EXPLOIT'), /escapes workspace/)
+          // Ensure nothing was created outside tenant workspace
+          const { existsSync } = await import('node:fs')
+          assert.equal(existsSync(danglingTarget), false)
+          assert.equal(existsSync(join(hostSecretDir, 'new-subdir')), false)
+
           // Valid cloud subfolder binding resolves inside tenant work root
           const projDir = join(expectedUserRoot, 'my-proj')
           await mkdir(projDir, { recursive: true })

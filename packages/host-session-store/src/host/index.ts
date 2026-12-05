@@ -7,9 +7,13 @@ import {
   lastSpokenAt,
   sessionDisplayTitle,
 } from '@biu/type-session'
-import type { SessionSummaryFilter } from './sqlite-session-store.ts'
+import {
+  SESSION_DIRTY_SEQS,
+  SESSION_FORCE_REPLACE,
+  type SessionSummaryFilter,
+} from './sqlite-session-store.ts'
 
-export type { SessionSummaryFilter }
+export { SESSION_DIRTY_SEQS, SESSION_FORCE_REPLACE, type SessionSummaryFilter }
 
 function toSummary(record: SessionRecord, updatedAt?: number): SessionSummary {
   const touched = updatedAt ?? record.events.at(-1)?.ts ?? 0
