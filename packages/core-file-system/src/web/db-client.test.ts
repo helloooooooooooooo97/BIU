@@ -405,3 +405,61 @@ test('scoped invalidateListReads(collection) only invalidates that collection an
     globalThis.fetch = original
   }
 })
+
+test('aborting one caller does not cancel another caller sharing singleflight bootstrap/list/stat requests', async () => {
+  const original = globalThis.fetch
+  let resolveFetch!: (res: Response) => void
+  let calls = 0
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    calls += 1
+    return new Promise<Response>((resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+      })
+      resolveFetch = resolve
+    })
+  }) as typeof fetch
+
+  try {
+    invalidateStatCache()
+    invalidateListReads()
+    const ac1 = new AbortController()
+    const ac2 = new AbortController()
+    const p1 = bootstrapCollectionView({
+      path: '/pages',
+      includeSavedViews: true,
+      signal: ac1.signal,
+      list: { limit: 20, offset: 0 },
+    })
+    // Caller 1 aborts synchronously before Caller 2 joins the same in-flight key (exact browser reload race)
+    ac1.abort()
+    const p2 = bootstrapCollectionView({
+      path: '/pages',
+      includeSavedViews: true,
+      signal: ac2.signal,
+      list: { limit: 20, offset: 0 },
+    })
+
+    await assert.rejects(() => p1, (err: unknown) => err instanceof Error && err.name === 'AbortError')
+    resolveFetch(
+      new Response(
+        JSON.stringify({
+          path: '/pages',
+          stat: { kind: 'collection', schema: { fields: { title: { type: 'string' } } } },
+          savedViews: [],
+          tags: [],
+          list: { items: [{ id: 'p-1', title: '页面一' }], total: 1 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+    const result = await p2
+    assert.equal(calls, 1)
+    assert.equal(result?.list?.total, 1)
+    assert.equal(result?.list?.items[0]?.id, 'p-1')
+  } finally {
+    invalidateStatCache()
+    invalidateListReads()
+    globalThis.fetch = original
+  }
+})

@@ -260,7 +260,6 @@ export function statCollection<T>(path: string, opts?: { fresh?: boolean; signal
     () =>
       callApi(FSDB_CONTRACTS.stat, {
         query: { path },
-        signal: opts?.signal,
         dedupe: { fresh: opts?.fresh, dedupeHoldMs: GET_INFLIGHT_HOLD_MS },
       }).then((res) => {
         if (statCacheGen === startGen && res != null) {
@@ -376,7 +375,6 @@ export async function listCollection(opts: {
     () =>
       callApi(FSDB_CONTRACTS.list, {
         query,
-        signal: opts.signal,
         dedupe: {
           fresh: true,
           dedupeHoldMs: 0,
@@ -446,7 +444,6 @@ export async function listGroupedCollectionBatch(opts: {
     () =>
       callApi(FSDB_CONTRACTS.groupedList, {
         body: payload,
-        signal: opts.signal,
       }).then((body): GroupedBatchResult => {
         const normalized: GroupedBatchResult = {
           schema: body.schema as CollectionSchema | undefined,
@@ -567,7 +564,6 @@ export async function bootstrapCollectionView(opts: {
     () =>
       callApi(FSDB_CONTRACTS.viewBootstrap, {
         body: payload,
-        signal: opts.signal,
       })
         .then((body): ViewBootstrapPayload => {
           if (statCacheGen === startGen && body.stat != null) {
