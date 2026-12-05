@@ -91,6 +91,7 @@ test('InlineEditPopover enters review phase with diff preview, accepts on Cmd+En
   assert.doesNotMatch(dialog.textContent ?? '', /\u21a9/)
   assert.doesNotMatch((input as HTMLInputElement).placeholder, /\u21a9/)
   assert.ok(screen.getByTestId('editor-inline-edit-accept').querySelector('svg.editor-inline-edit-kbd-icon'))
+  assert.match(screen.getByTestId('editor-inline-edit-stats').textContent ?? '', /字$/)
 
   // Accepting via Cmd+Enter applies the text and clears preview
   await act(async () => {
@@ -243,4 +244,35 @@ test('InlineEditPopover prefers CordisProvider sessionView service over module g
 
   fiberA.dispose()
   fiberB.dispose()
+})
+
+test('InlineEditPopover formats diff stats with 段 for multi-paragraph edits and omits zero counts', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () =>
+      new Response(JSON.stringify({ ok: true, text: '第一段\n\n第二段\n\n第三段' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    ),
+  )
+
+  render(
+    <InlineEditPopover
+      target={{ from: 1, to: 1, selection: '', before: '', after: '', top: 60, left: 60 }}
+      title="测试"
+      onApply={() => {}}
+      onClose={() => {}}
+    />,
+  )
+
+  const input = screen.getByLabelText('原地修改指令')
+  fireEvent.change(input, { target: { value: '写三段' } })
+  await act(async () => {
+    fireEvent.keyDown(input, { key: 'Enter' })
+  })
+
+  const stats = screen.getByTestId('editor-inline-edit-stats')
+  assert.equal(stats.textContent, '+3段')
+  assert.equal(stats.getAttribute('title'), '新增 3 段')
 })

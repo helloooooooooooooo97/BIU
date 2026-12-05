@@ -607,10 +607,22 @@ export function InlineEditPopover({
         {phase === 'review' ? (
           <div className="editor-inline-edit-bar" data-testid="editor-inline-edit-review-bar">
             <div className="editor-inline-edit-bar-left">
-              {diffStats ? (
-                <span className="editor-inline-edit-stats" data-testid="editor-inline-edit-stats">
-                  <span className="is-add">+{diffStats.added}</span>
-                  <span className="is-del">−{diffStats.removed}</span>
+              {diffStats && (diffStats.added > 0 || diffStats.removed > 0) ? (
+                <span
+                  className="editor-inline-edit-stats"
+                  data-testid="editor-inline-edit-stats"
+                  title={
+                    [
+                      diffStats.added > 0 ? `新增 ${diffStats.added} ${diffStats.mode === 'line' ? '段' : '字'}` : '',
+                      diffStats.removed > 0 ? `删除 ${diffStats.removed} ${diffStats.mode === 'line' ? '段' : '字'}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join('，')
+                  }
+                >
+                  {diffStats.added > 0 ? <span className="is-add">+{diffStats.added}</span> : null}
+                  {diffStats.removed > 0 ? <span className="is-del">−{diffStats.removed}</span> : null}
+                  <span className="is-unit">{diffStats.mode === 'line' ? '段' : '字'}</span>
                 </span>
               ) : null}
               <button
