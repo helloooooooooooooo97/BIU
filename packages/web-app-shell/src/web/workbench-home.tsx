@@ -1,19 +1,40 @@
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+} from 'react'
+import {
+  BellIcon,
+  ClockIcon,
+  DocumentTextIcon,
+  HomeIcon,
   MagnifyingGlassIcon,
+  PlusIcon,
   Squares2X2Icon,
   TableCellsIcon,
   ViewColumnsIcon,
   XMarkIcon,
 } from '@heroicons/react/16/solid'
-import { TagChip, TagChips } from '@biu/biu-ui'
+import { RecordIconView, normalizeRecordIconValue } from '@biu/biu-ui'
+import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
+import { formatRelativeTime } from '@biu/biu-ui/time-format'
+import { callApiResult } from '@biu/biu-ui/typed-api'
+import { useWorkspaceProfile } from '@biu/biu-ui/use-workspace-profile'
+import { SidebarMascot, resolveSessionMascot } from '@biu/public-mascot'
+import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
 import { InspectorHomeCatalog, type ShellInspectorCatalogItem } from './data-bridge.ts'
 import { inspectorCollectionMeta } from './inspector-panels.ts'
 import {
-  KindGlyph,
   SEARCH_SCOPES,
   SearchHitRow,
   executeSearchHitOpen,
+  recordUpdatedAt,
   useGlobalSearch,
   type SearchHit,
   type SearchKind,
@@ -22,68 +43,173 @@ import {
 import type { WorkbenchTabMeta } from './workbench-stage-pane.tsx'
 import './workbench-home.css'
 
-const HOME_VIEW_MODE_STORAGE_KEY = 'biu:workbench-home-view'
+const HOME_SECTION_STORAGE_KEY = 'biu:workbench-home-section'
 
-type HomeViewMode = 'grid' | 'table'
+export type HomeSection = 'home' | 'search' | 'shortcuts' | 'catalog'
 
-type AccentTone = 'blue' | 'purple' | 'green' | 'orange' | 'pink' | 'gold' | 'brown' | 'gray'
+const HOME_RAIL_ITEMS: Array<{
+  id: HomeSection
+  label: string
+  title: string
+  Icon: typeof HomeIcon
+}> = [
+  { id: 'home', label: '首页', title: 'Notion 风格工作台首页', Icon: HomeIcon },
+  { id: 'search', label: '搜索', title: '全局搜索工作区内容', Icon: MagnifyingGlassIcon },
+  { id: 'shortcuts', label: '快捷', title: '全部快捷入口', Icon: Squares2X2Icon },
+  { id: 'catalog', label: '目录', title: '完整数据目录表格', Icon: TableCellsIcon },
+]
 
-const COLLECTION_ACCENT_BY_PATH: Record<string, AccentTone> = {
-  '/data': 'blue',
-  '/pages': 'blue',
-  '/agents': 'purple',
-  '/channels': 'green',
-  '/tags': 'orange',
-  '/plugins': 'pink',
-  '/skills': 'gold',
-  '/mcp': 'brown',
-  '/workspace-members': 'green',
-  '/views': 'purple',
-  '/notices': 'orange',
-  '/comments': 'blue',
-  '/editor-blocks': 'pink',
-  '/trash': 'gray',
+type RecentPageRow = {
+  id: string
+  title: string
+  emoji?: string
+  updatedAt: number
+  record: Record<string, unknown>
 }
 
-function readHomeViewMode(): HomeViewMode {
-  if (typeof window === 'undefined') return 'grid'
-  try {
-    return window.localStorage.getItem(HOME_VIEW_MODE_STORAGE_KEY) === 'table' ? 'table' : 'grid'
-  } catch {
-    return 'grid'
-  }
+type RecentViewRow = {
+  id: string
+  title: string
+  tablePath: string
+  viewId: string
+  updatedAt: number
+  record: Record<string, unknown>
 }
 
-function writeHomeViewMode(mode: HomeViewMode) {
-  if (typeof window === 'undefined') return
-  try {
-    window.localStorage.setItem(HOME_VIEW_MODE_STORAGE_KEY, mode)
-  } catch {
-    // ignore storage errors
-  }
+type RecentNoticeRow = {
+  id: string
+  title: string
+  read: boolean
+  href?: string
+  updatedAt: number
+  record: Record<string, unknown>
 }
 
-function collectionAccent(path: string, groupTone: string): AccentTone {
-  if (path && COLLECTION_ACCENT_BY_PATH[path]) return COLLECTION_ACCENT_BY_PATH[path]!
-  if (groupTone === 'overview') return 'blue'
-  if (groupTone === 'core') return 'purple'
-  if (groupTone === 'public') return 'orange'
-  if (groupTone === 'custom') return 'pink'
-  return 'gray'
-}
+type RecentVisitedCard =
+  | {
+      key: string
+      kind: 'page'
+      id: string
+      title: string
+      emoji?: string
+      updatedAt: number
+      record: Record<string, unknown>
+    }
+  | {
+      key: string
+      kind: 'view'
+      id: string
+      title: string
+      tablePath: string
+      viewId: string
+      updatedAt: number
+      record: Record<string, unknown>
+    }
+  | {
+      key: string
+      kind: 'session'
+      id: string
+      title: string
+      mascot?: { shape: string; color: string; eye?: number }
+      updatedAt: number
+    }
 
 type EnrichedOffer = {
   item: WorkbenchTabMeta
   path: string
   group: string
-  groupTone: string
   description: string
-  accent: AccentTone
 }
 
 type UnifiedSearchEntry =
   | { kind: 'catalog'; offer: EnrichedOffer }
   | { kind: 'hit'; hit: SearchHit }
+
+function readHomeSection(): HomeSection {
+  if (typeof window === 'undefined') return 'home'
+  try {
+    const raw = window.localStorage.getItem(HOME_SECTION_STORAGE_KEY)
+    if (raw === 'search' || raw === 'shortcuts' || raw === 'catalog') return raw
+    return 'home'
+  } catch {
+    return 'home'
+  }
+}
+
+function writeHomeSection(section: HomeSection) {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(HOME_SECTION_STORAGE_KEY, section)
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function greetingForHour(hour: number) {
+  if (hour >= 5 && hour < 11) return '早上好'
+  if (hour >= 11 && hour < 14) return '中午好'
+  if (hour >= 14 && hour < 18) return '下午好'
+  return '晚上好'
+}
+
+function rowTitle(row: Record<string, unknown>, fallback = '未命名') {
+  const raw = String(row.title ?? row.name ?? row.label ?? '').trim()
+  return raw || fallback
+}
+
+function parsePageRow(row: Record<string, unknown>): RecentPageRow | null {
+  const id = String(row.id ?? '').trim()
+  if (!id) return null
+  return {
+    id,
+    title: rowTitle(row, '未命名页面'),
+    emoji: normalizeRecordIconValue(row.emoji) || undefined,
+    updatedAt: recordUpdatedAt(row),
+    record: row,
+  }
+}
+
+function parseViewRow(row: Record<string, unknown>): RecentViewRow | null {
+  const id = String(row.id ?? '').trim()
+  const tablePath = String(row.tablePath ?? '').trim()
+  const viewId = String(row.viewId ?? '').trim()
+  if (!id || !tablePath || !viewId) return null
+  return {
+    id,
+    title: rowTitle(row, '未命名视图'),
+    tablePath,
+    viewId,
+    updatedAt: recordUpdatedAt(row),
+    record: row,
+  }
+}
+
+function parseNoticeRow(row: Record<string, unknown>): RecentNoticeRow | null {
+  const id = String(row.id ?? '').trim()
+  if (!id) return null
+  const read = row.read === true || row.read === 'true'
+  return {
+    id,
+    title: rowTitle(row, String(row.body ?? '新通知').slice(0, 60)),
+    read,
+    href: typeof row.href === 'string' ? row.href.trim() : undefined,
+    updatedAt: recordUpdatedAt(row),
+    record: row,
+  }
+}
+
+function extractCreatedId(data: Record<string, unknown> | undefined): string {
+  if (!data) return ''
+  const ids = data.ids
+  if (Array.isArray(ids) && typeof ids[0] === 'string' && ids[0].trim()) return ids[0].trim()
+  if (typeof data.id === 'string' && data.id.trim()) return data.id.trim()
+  const record = data.record
+  if (record && typeof record === 'object' && !Array.isArray(record)) {
+    const rid = (record as { id?: unknown }).id
+    if (typeof rid === 'string' && rid.trim()) return rid.trim()
+  }
+  return ''
+}
 
 export interface WorkbenchHomeProps {
   leafId: string
@@ -106,15 +232,87 @@ export const WorkbenchHome = memo(function WorkbenchHome({
   onNavigate,
   onPickOffer,
 }: WorkbenchHomeProps) {
+  const workspaceProfile = useWorkspaceProfile()
+  const [section, setSection] = useState<HomeSection>(readHomeSection)
   const [query, setQuery] = useState('')
   const [scope, setScope] = useState<'all' | SearchKind>('all')
   const [activeIndex, setActiveIndex] = useState(0)
-  const [viewMode, setViewMode] = useState<HomeViewMode>(readHomeViewMode)
+  const [rightCardTab, setRightCardTab] = useState<'notices' | 'views'>('notices')
+  const [creatingPage, setCreatingPage] = useState(false)
+  const [recentPages, setRecentPages] = useState<RecentPageRow[]>([])
+  const [recentViews, setRecentViews] = useState<RecentViewRow[]>([])
+  const [recentNotices, setRecentNotices] = useState<RecentNoticeRow[]>([])
+  const [reloadTick, setReloadTick] = useState(0)
+
   const inputRef = useRef<HTMLInputElement>(null)
   const resultsRef = useRef<HTMLDivElement>(null)
 
   const trimmedQuery = query.trim()
-  const isSearching = Boolean(trimmedQuery) || scope !== 'all'
+  const isDedicatedSearch = section === 'search'
+  const isSearching = isDedicatedSearch || Boolean(trimmedQuery) || scope !== 'all'
+
+  useEffect(() => {
+    return onAppEvent('fsdb:change', () => setReloadTick((tick) => tick + 1))
+  }, [])
+
+  useLayoutEffect(() => {
+    if (section === 'search') {
+      inputRef.current?.focus()
+    }
+  }, [section])
+
+  useEffect(() => {
+    if (section !== 'home') return
+    const ac = new AbortController()
+    const fetchHomeFeed = async () => {
+      try {
+        const [pagesRes, viewsRes, noticesRes] = await Promise.all([
+          callApiResult(FSDB_CONTRACTS.list, {
+            query: { path: '/pages', limit: 8, offset: 0, q: '', sort: 'updatedAt', dir: 'desc', filter: '{}' },
+            signal: ac.signal,
+          }),
+          callApiResult(FSDB_CONTRACTS.list, {
+            query: { path: '/views', limit: 6, offset: 0, q: '', sort: 'updatedAt', dir: 'desc', filter: '{}' },
+            signal: ac.signal,
+          }),
+          callApiResult(FSDB_CONTRACTS.list, {
+            query: { path: '/notices', limit: 5, offset: 0, q: '', sort: 'updatedAt', dir: 'desc', filter: '{}' },
+            signal: ac.signal,
+          }),
+        ])
+        if (ac.signal.aborted) return
+
+        if (pagesRes.ok) {
+          const rows = Array.isArray((pagesRes.data as { items?: unknown }).items)
+            ? ((pagesRes.data as { items: Array<Record<string, unknown>> }).items)
+            : []
+          setRecentPages(rows.map(parsePageRow).filter((row): row is RecentPageRow => Boolean(row)))
+        }
+        if (viewsRes.ok) {
+          const rows = Array.isArray((viewsRes.data as { items?: unknown }).items)
+            ? ((viewsRes.data as { items: Array<Record<string, unknown>> }).items)
+            : []
+          setRecentViews(
+            rows
+              .map(parseViewRow)
+              .filter((row): row is RecentViewRow => Boolean(row && row.tablePath !== '/_inspector-catalog')),
+          )
+        }
+        if (noticesRes.ok) {
+          const rows = Array.isArray((noticesRes.data as { items?: unknown }).items)
+            ? ((noticesRes.data as { items: Array<Record<string, unknown>> }).items)
+            : []
+          setRecentNotices(rows.map(parseNoticeRow).filter((row): row is RecentNoticeRow => Boolean(row)))
+        }
+      } catch {
+        // Silent fallback when offline or in isolated unit tests
+      }
+    }
+    void fetchHomeFeed()
+    return () => {
+      ac.abort()
+    }
+  }, [reloadTick, section])
 
   const enrichedOffers = useMemo<EnrichedOffer[]>(
     () =>
@@ -124,26 +322,46 @@ export const WorkbenchHome = memo(function WorkbenchHome({
           item,
           path: meta.path,
           group: meta.group,
-          groupTone: meta.groupTone,
           description: meta.description,
-          accent: collectionAccent(meta.path, meta.groupTone),
         }
       }),
     [homeOffers],
   )
 
-  const groupedOffers = useMemo(() => {
-    const map = new Map<string, { group: string; tone: string; items: EnrichedOffer[] }>()
-    for (const offer of enrichedOffers) {
-      let bucket = map.get(offer.group)
-      if (!bucket) {
-        bucket = { group: offer.group, tone: offer.groupTone, items: [] }
-        map.set(offer.group, bucket)
-      }
-      bucket.items.push(offer)
-    }
-    return [...map.values()]
-  }, [enrichedOffers])
+  const recentVisited = useMemo<RecentVisitedCard[]>(() => {
+    const cards: RecentVisitedCard[] = [
+      ...recentPages.map((page) => ({
+        key: `page:${page.id}`,
+        kind: 'page' as const,
+        id: page.id,
+        title: page.title,
+        emoji: page.emoji,
+        updatedAt: page.updatedAt,
+        record: page.record,
+      })),
+      ...recentViews.map((view) => ({
+        key: `view:${view.id}`,
+        kind: 'view' as const,
+        id: view.id,
+        title: view.title,
+        tablePath: view.tablePath,
+        viewId: view.viewId,
+        updatedAt: view.updatedAt,
+        record: view.record,
+      })),
+      ...sessions.slice(0, 6).map((session) => ({
+        key: `session:${session.id}`,
+        kind: 'session' as const,
+        id: session.id,
+        title: session.title || session.id,
+        mascot: session.mascot,
+        updatedAt: session.updatedAt ?? 0,
+      })),
+    ]
+    return cards
+      .sort((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
+      .slice(0, 10)
+  }, [recentPages, recentViews, sessions])
 
   const { needle, grouped: remoteGroups, flat: remoteFlat, busy } = useGlobalSearch({
     sessions,
@@ -184,9 +402,13 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     if (typeof node?.scrollIntoView === 'function') node.scrollIntoView({ block: 'nearest' })
   }, [clampedActive, isSearching, unifiedEntries.length])
 
-  const handleSetViewMode = useCallback((next: HomeViewMode) => {
-    setViewMode(next)
-    writeHomeViewMode(next)
+  const handleSelectSection = useCallback((next: HomeSection) => {
+    setSection(next)
+    writeHomeSection(next)
+    setActiveIndex(0)
+    if (next !== 'search') {
+      setScope('all')
+    }
   }, [])
 
   const clearSearch = useCallback(() => {
@@ -202,6 +424,18 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     [leafId, onPickOffer],
   )
 
+  const openCollectionByPath = useCallback(
+    (path: string) => {
+      const hit = homeOffers.find((item) => inspectorCollectionMeta(item.id, item.label, item.description).path === path)
+      if (hit) {
+        openOffer(hit)
+      } else {
+        emitAppEvent('biu:inspector-reveal', { collection: path, unique: true })
+      }
+    },
+    [homeOffers, openOffer],
+  )
+
   const handleSelectHit = useCallback(
     (hit: SearchHit, side: 'right' | 'left') => {
       executeSearchHitOpen(hit, side, {
@@ -211,21 +445,81 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     [onNavigate],
   )
 
+  const handleCreatePage = useCallback(
+    async (title?: string) => {
+      if (creatingPage) return
+      setCreatingPage(true)
+      try {
+        const cleanTitle = (title ?? '').trim() || '未命名页面'
+        const res = await callApiResult(FSDB_CONTRACTS.create, {
+          body: { path: '/pages', records: [{ title: cleanTitle }] },
+        })
+        if (res.ok) {
+          const createdId = extractCreatedId(res.data as Record<string, unknown>)
+          emitAppEvent('fsdb:change')
+          if (createdId) {
+            emitAppEvent('biu:inspector-reveal', {
+              collection: '/pages',
+              recordId: createdId,
+              unique: true,
+            })
+            clearSearch()
+            return
+          }
+        }
+        openCollectionByPath('/pages')
+      } finally {
+        setCreatingPage(false)
+      }
+    },
+    [clearSearch, creatingPage, openCollectionByPath],
+  )
+
+  const handleOpenRecentCard = useCallback((card: RecentVisitedCard) => {
+    if (card.kind === 'page') {
+      emitAppEvent('biu:inspector-reveal', { collection: '/pages', recordId: card.id, unique: true })
+      return
+    }
+    if (card.kind === 'view') {
+      emitAppEvent('biu:inspector-reveal', {
+        collection: card.tablePath,
+        viewId: card.viewId,
+        unique: true,
+      })
+      return
+    }
+    emitAppEvent('biu:inspector-reveal', { collection: '/agents', recordId: card.id, unique: true })
+  }, [])
+
+  const handleOpenNotice = useCallback(
+    (notice: RecentNoticeRow) => {
+      if (notice.href && onNavigate) {
+        onNavigate(notice.href)
+        return
+      }
+      emitAppEvent('biu:inspector-reveal', { collection: '/notices', recordId: notice.id, unique: true })
+    },
+    [onNavigate],
+  )
+
   const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Escape') {
-      if (isSearching) {
+      if (trimmedQuery || scope !== 'all') {
         event.preventDefault()
         clearSearch()
+      } else if (section === 'search') {
+        event.preventDefault()
+        handleSelectSection('home')
       }
       return
     }
-    if (!isSearching || !unifiedEntries.length) return
-    if (event.key === 'ArrowDown') {
+    if (!isSearching) return
+    if (event.key === 'ArrowDown' && unifiedEntries.length) {
       event.preventDefault()
       setActiveIndex((prev) => Math.min(prev + 1, unifiedEntries.length - 1))
       return
     }
-    if (event.key === 'ArrowUp') {
+    if (event.key === 'ArrowUp' && unifiedEntries.length) {
       event.preventDefault()
       setActiveIndex((prev) => Math.max(prev - 1, 0))
       return
@@ -245,350 +539,673 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     }
   }
 
-  const handleCardClick = (event: MouseEvent, item: WorkbenchTabMeta) => {
+  const handleShortcutClick = (event: MouseEvent, item: WorkbenchTabMeta) => {
     openOffer(item, event.metaKey || event.ctrlKey ? { newTab: true } : undefined)
   }
 
-  const handleCardAuxClick = (event: MouseEvent, item: WorkbenchTabMeta) => {
+  const handleShortcutAuxClick = (event: MouseEvent, item: WorkbenchTabMeta) => {
     if (event.button === 1) {
       event.preventDefault()
       openOffer(item, { newTab: true })
     }
   }
 
-  const activeScopeLabel =
-    scope === 'all' ? '' : (SEARCH_SCOPES.find((item) => item.id === scope)?.label ?? '')
+  const greetingName = (workspaceProfile.name || workspaceProfile.fallbackName || '').trim()
+  const greetingText = `${greetingForHour(new Date().getHours())}${greetingName ? `，${greetingName}` : ''}`
+  const unreadNoticeCount = recentNotices.filter((item) => !item.read).length
+  const effectiveRightTab =
+    rightCardTab === 'notices' && !recentNotices.length && recentViews.length ? 'views' : rightCardTab
 
   let hitCursor = -1
 
-  return (
-    <div className="workbench-home" data-testid="workbench-home">
-      <div className={`workbench-home-inner${viewMode === 'table' && !isSearching ? ' is-table-mode' : ''}`}>
-        <header className="workbench-home-hero">
-          <div className="workbench-home-search-wrap">
-            <div className={`workbench-home-search${isSearching ? ' is-active' : ''}`}>
-              <button
-                type="button"
-                className="workbench-home-search-icon"
-                aria-label="全局搜索"
-                aria-busy={busy}
-                onClick={() => inputRef.current?.focus()}
-              >
-                <MagnifyingGlassIcon className="size-4 shrink-0" />
-              </button>
-              <input
-                ref={inputRef}
-                type="text"
-                className="workbench-home-search-input"
-                value={query}
-                placeholder={
-                  scope === 'all'
-                    ? '全局搜索页面、视图、代理、标签、插件、聊天记录或数据目录…'
-                    : `搜索${activeScopeLabel}…`
-                }
-                aria-label="全局搜索"
-                data-testid="workbench-home-search-input"
-                onChange={(event) => {
-                  setQuery(event.target.value)
-                  setActiveIndex(0)
-                }}
-                onKeyDown={handleSearchKeyDown}
-              />
-              {busy ? (
-                <span className="workbench-home-search-status" aria-live="polite">
-                  搜索中…
-                </span>
-              ) : null}
-              {isSearching ? (
-                <button
-                  type="button"
-                  className="workbench-home-search-clear"
-                  title="清空搜索 (Esc)"
-                  aria-label="清空搜索"
-                  data-testid="workbench-home-search-clear"
-                  onClick={() => {
-                    clearSearch()
-                    inputRef.current?.focus()
-                  }}
-                >
-                  <XMarkIcon className="size-3.5 shrink-0" />
-                </button>
-              ) : (
-                <span className="workbench-home-search-kbd" aria-hidden>
-                  ⌘F
-                </span>
-              )}
-            </div>
-            <div className="workbench-home-scopes" role="tablist" aria-label="搜索范围">
-              <TagChips>
-                <TagChip
-                  id="all"
-                  label="全部"
-                  active={scope === 'all'}
-                  icon={<KindGlyph kind="all" compact />}
-                  onClick={() => {
-                    setScope('all')
-                    setActiveIndex(0)
-                  }}
-                />
-                {SEARCH_SCOPES.map((item) => (
-                  <TagChip
-                    key={item.id}
-                    id={item.id}
-                    label={item.label}
-                    active={scope === item.id}
-                    icon={<KindGlyph kind={item.id} compact />}
-                    onClick={() => {
-                      setScope(item.id)
-                      setActiveIndex(0)
-                    }}
-                  />
-                ))}
-              </TagChips>
-            </div>
-          </div>
-        </header>
-
-        {isSearching ? (
-          <section
-            ref={resultsRef}
-            className="workbench-home-results"
-            aria-label="全局搜索结果"
-            aria-busy={busy}
-            data-testid="workbench-home-results"
+  const renderSearchBarAndResults = (dedicated: boolean) => (
+    <div className={`workbench-home-search-wrap${dedicated ? ' is-dedicated' : ''}`}>
+      <div className={`workbench-home-search${isSearching ? ' is-active' : ''}`}>
+        <button
+          type="button"
+          className="workbench-home-search-icon"
+          aria-label="全局搜索"
+          aria-busy={busy}
+          onClick={() => inputRef.current?.focus()}
+        >
+          <MagnifyingGlassIcon className="size-4 shrink-0" />
+        </button>
+        <input
+          ref={inputRef}
+          type="text"
+          className="workbench-home-search-input"
+          value={query}
+          placeholder="搜索页面、视图、代理、标签、插件或数据目录…"
+          aria-label="全局搜索"
+          data-testid="workbench-home-search-input"
+          onChange={(event) => {
+            setQuery(event.target.value)
+            setActiveIndex(0)
+          }}
+          onKeyDown={handleSearchKeyDown}
+        />
+        {busy ? (
+          <span className="workbench-home-search-status" aria-live="polite">
+            搜索中…
+          </span>
+        ) : null}
+        {trimmedQuery || scope !== 'all' ? (
+          <button
+            type="button"
+            className="workbench-home-search-clear"
+            title="清空搜索 (Esc)"
+            aria-label="清空搜索"
+            data-testid="workbench-home-search-clear"
+            onClick={() => {
+              clearSearch()
+              inputRef.current?.focus()
+            }}
           >
-            <div className="workbench-home-results-body">
-              {matchingCatalogOffers.length ? (
-                <section className="shell-search-group">
-                  <h3 className="shell-search-group-title">数据目录</h3>
-                  {matchingCatalogOffers.map((offer) => {
-                    hitCursor += 1
-                    const idx = hitCursor
-                    const isActive = idx === clampedActive
-                    const Icon = offer.item.Icon ?? Squares2X2Icon
-                    return (
-                      <div
-                        key={offer.item.id}
-                        role="option"
-                        aria-selected={isActive}
-                        data-home-hit={idx}
-                        data-testid={`workbench-home-catalog-hit-${offer.item.id}`}
-                        className={`shell-search-hit workbench-home-catalog-hit${isActive ? ' is-active' : ''}`}
-                        onMouseEnter={() => setActiveIndex(idx)}
-                        onClick={(event) => handleCardClick(event, offer.item)}
-                      >
-                        <span
-                          className={`workbench-home-mini-badge is-${offer.accent}`}
-                          aria-hidden
-                        >
-                          <Icon className="size-3.5 shrink-0" />
-                        </span>
-                        <span className="shell-search-hit-title">
-                          <span className="shell-search-hit-title-text">{offer.item.label}</span>
-                          {offer.path ? (
-                            <span className="workbench-home-hit-path">{offer.path}</span>
-                          ) : null}
-                        </span>
-                        <span className="workbench-home-hit-group">{offer.group}</span>
-                      </div>
-                    )
-                  })}
-                </section>
-              ) : null}
-
-              {remoteGroups.map((group) => (
-                <section key={group.kind} className="shell-search-group">
-                  {scope === 'all' ? (
-                    <h3 className="shell-search-group-title">{group.label}</h3>
-                  ) : null}
-                  {group.items.map((item) => {
-                    hitCursor += 1
-                    const idx = hitCursor
-                    return (
-                      <div key={`${item.kind}:${item.id}`} data-home-hit={idx}>
-                        <SearchHitRow
-                          item={item}
-                          index={idx}
-                          active={idx === clampedActive}
-                          onHover={setActiveIndex}
-                          onSelect={handleSelectHit}
-                        />
-                      </div>
-                    )
-                  })}
-                </section>
-              ))}
-
-              {!busy && !unifiedEntries.length ? (
-                <div className="workbench-home-empty">
-                  <p className="workbench-home-empty-text">
-                    {trimmedQuery
-                      ? `没有匹配「${trimmedQuery}」的结果`
-                      : `暂无${activeScopeLabel}记录`}
-                  </p>
-                  <button
-                    type="button"
-                    className="workbench-home-empty-reset"
-                    onClick={() => {
-                      clearSearch()
-                      inputRef.current?.focus()
-                    }}
-                  >
-                    返回数据目录
-                  </button>
-                </div>
-              ) : null}
-            </div>
-            <div className="workbench-home-results-foot">
-              <span>↑↓ 选择</span>
-              <span>↵ 打开</span>
-              <span>⇧↵ 左侧打开</span>
-              <span>Esc 返回目录</span>
-            </div>
-          </section>
+            <XMarkIcon className="size-3.5 shrink-0" />
+          </button>
         ) : (
-          <section className="workbench-home-directory" aria-label="数据目录">
-            <div className="workbench-home-dir-bar">
-              <div className="workbench-home-dir-heading">
-                <span className="workbench-home-dir-title">数据目录</span>
-                <span className="workbench-home-dir-count">{enrichedOffers.length}</span>
-              </div>
-              <div className="workbench-home-view-switch" role="group" aria-label="展示方式">
-                <button
-                  type="button"
-                  className={`workbench-home-view-btn${viewMode === 'grid' ? ' is-active' : ''}`}
-                  aria-pressed={viewMode === 'grid'}
-                  title="卡片视图"
-                  data-testid="workbench-home-view-grid"
-                  onClick={() => handleSetViewMode('grid')}
-                >
-                  <Squares2X2Icon className="size-3.5 shrink-0" />
-                  <span>卡片</span>
-                </button>
-                <button
-                  type="button"
-                  className={`workbench-home-view-btn${viewMode === 'table' ? ' is-active' : ''}`}
-                  aria-pressed={viewMode === 'table'}
-                  title="表格目录视图"
-                  data-testid="workbench-home-view-table"
-                  onClick={() => handleSetViewMode('table')}
-                >
-                  <TableCellsIcon className="size-3.5 shrink-0" />
-                  <span>表格</span>
-                </button>
-              </div>
-            </div>
-
-            {viewMode === 'table' ? (
-              <div className="workbench-home-table-host" data-testid="workbench-home-table-host">
-                <InspectorHomeCatalog
-                  items={homeCatalogItems}
-                  onPick={(id, opts) => {
-                    const hit = homeOffers.find((item) => item.id === id)
-                    if (hit) openOffer(hit, opts)
-                  }}
-                  fallback={
-                    <div className="inspector-empty-table-wrap">
-                      <table className="inspector-empty-table" aria-label="数据目录">
-                        <thead>
-                          <tr>
-                            <th scope="col">数据项</th>
-                            <th scope="col">分类</th>
-                            <th scope="col">作用与说明</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {enrichedOffers.map((offer) => {
-                            const Icon = offer.item.Icon ?? Squares2X2Icon
-                            return (
-                              <tr
-                                key={offer.item.id}
-                                className="inspector-empty-row"
-                                onClick={(event) => handleCardClick(event, offer.item)}
-                                data-testid={`inspector-empty-${offer.item.id}`}
-                              >
-                                <td className="inspector-empty-name">
-                                  <span className="inspector-empty-name-in">
-                                    <Icon className="size-4 shrink-0" />
-                                    <span>{offer.item.label}</span>
-                                  </span>
-                                </td>
-                                <td className="inspector-empty-group">{offer.group}</td>
-                                <td className="inspector-empty-desc">{offer.description}</td>
-                              </tr>
-                            )
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  }
-                />
-              </div>
-            ) : (
-              <div className="workbench-home-groups" data-testid="workbench-home-grid">
-                {groupedOffers.map((section) => (
-                  <div key={section.group} className="workbench-home-group">
-                    <h2 className="workbench-home-group-title">{section.group}</h2>
-                    <div className="workbench-home-grid">
-                      {section.items.map((offer) => {
-                        const Icon = offer.item.Icon ?? Squares2X2Icon
-                        return (
-                          <div
-                            key={offer.item.id}
-                            className="workbench-home-card"
-                            role="button"
-                            tabIndex={0}
-                            data-testid={`inspector-empty-${offer.item.id}`}
-                            data-collection-path={offer.path}
-                            onClick={(event) => handleCardClick(event, offer.item)}
-                            onAuxClick={(event) => handleCardAuxClick(event, offer.item)}
-                            onKeyDown={(event) => {
-                              if (event.key === 'Enter' || event.key === ' ') {
-                                event.preventDefault()
-                                openOffer(
-                                  offer.item,
-                                  event.metaKey || event.ctrlKey ? { newTab: true } : undefined,
-                                )
-                              }
-                            }}
-                          >
-                            <div className="workbench-home-card-top">
-                              <span className={`workbench-home-card-icon is-${offer.accent}`} aria-hidden>
-                                <Icon className="size-5 shrink-0" />
-                              </span>
-                              <button
-                                type="button"
-                                className="workbench-home-card-split"
-                                title="在右侧分栏打开"
-                                aria-label={`在右侧分栏打开 ${offer.item.label}`}
-                                onClick={(event) => {
-                                  event.stopPropagation()
-                                  openOffer(offer.item, { split: 'right' })
-                                }}
-                              >
-                                <ViewColumnsIcon className="size-3.5 shrink-0" />
-                              </button>
-                            </div>
-                            <div className="workbench-home-card-meta">
-                              <span className="workbench-home-card-title">{offer.item.label}</span>
-                              {offer.path ? (
-                                <span className="workbench-home-card-path">{offer.path}</span>
-                              ) : null}
-                            </div>
-                            <p className="workbench-home-card-desc" title={offer.description}>
-                              {offer.description}
-                            </p>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
+          <button
+            type="button"
+            className="workbench-home-new-btn"
+            disabled={creatingPage}
+            data-testid="workbench-home-new-page"
+            onClick={() => void handleCreatePage()}
+          >
+            <PlusIcon className="size-3.5 shrink-0" />
+            <span>新建页面</span>
+          </button>
         )}
       </div>
+
+      {isSearching ? (
+        <section
+          ref={resultsRef}
+          className={`workbench-home-results${dedicated ? ' is-dedicated' : ''}`}
+          aria-label="全局搜索结果"
+          aria-busy={busy}
+          data-testid="workbench-home-results"
+        >
+          <div className="workbench-home-scope-bar" role="tablist" aria-label="搜索范围">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={scope === 'all'}
+              className={`workbench-home-scope-tab${scope === 'all' ? ' is-active' : ''}`}
+              onClick={() => {
+                setScope('all')
+                setActiveIndex(0)
+              }}
+            >
+              全部
+            </button>
+            {SEARCH_SCOPES.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={scope === item.id}
+                className={`workbench-home-scope-tab${scope === item.id ? ' is-active' : ''}`}
+                onClick={() => {
+                  setScope(item.id)
+                  setActiveIndex(0)
+                }}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="workbench-home-results-body">
+            {matchingCatalogOffers.length ? (
+              <section className="shell-search-group">
+                <h3 className="shell-search-group-title">快捷入口</h3>
+                {matchingCatalogOffers.map((offer) => {
+                  hitCursor += 1
+                  const idx = hitCursor
+                  const isActive = idx === clampedActive
+                  const Icon = offer.item.Icon ?? Squares2X2Icon
+                  return (
+                    <div
+                      key={offer.item.id}
+                      role="option"
+                      aria-selected={isActive}
+                      data-home-hit={idx}
+                      data-testid={`workbench-home-catalog-hit-${offer.item.id}`}
+                      className={`shell-search-hit${isActive ? ' is-active' : ''}`}
+                      onMouseEnter={() => setActiveIndex(idx)}
+                      onClick={(event) => handleShortcutClick(event, offer.item)}
+                    >
+                      <span className="shell-search-hit-icon" aria-hidden>
+                        <Icon className="size-4 shrink-0" />
+                      </span>
+                      <span className="shell-search-hit-title">
+                        <span className="shell-search-hit-title-text">{offer.item.label}</span>
+                      </span>
+                      <span className="workbench-home-hit-muted">{offer.group}</span>
+                    </div>
+                  )
+                })}
+              </section>
+            ) : null}
+
+            {remoteGroups.map((group) => (
+              <section key={group.kind} className="shell-search-group">
+                {scope === 'all' ? (
+                  <h3 className="shell-search-group-title">{group.label}</h3>
+                ) : null}
+                {group.items.map((item) => {
+                  hitCursor += 1
+                  const idx = hitCursor
+                  return (
+                    <div key={`${item.kind}:${item.id}`} data-home-hit={idx}>
+                      <SearchHitRow
+                        item={item}
+                        index={idx}
+                        active={idx === clampedActive}
+                        onHover={setActiveIndex}
+                        onSelect={handleSelectHit}
+                      />
+                    </div>
+                  )
+                })}
+              </section>
+            ))}
+
+            {!busy && !unifiedEntries.length ? (
+              <div className="workbench-home-empty">
+                <p className="workbench-home-empty-text">
+                  {trimmedQuery ? `没有匹配「${trimmedQuery}」的内容` : '输入关键词即可跨全库检索'}
+                </p>
+              </div>
+            ) : null}
+
+            {trimmedQuery ? (
+              <button
+                type="button"
+                className="workbench-home-create-row"
+                disabled={creatingPage}
+                data-testid="workbench-home-create-from-query"
+                onClick={() => void handleCreatePage(trimmedQuery)}
+              >
+                <PlusIcon className="size-4 shrink-0" />
+                <span>新建页面「{trimmedQuery}」</span>
+              </button>
+            ) : null}
+          </div>
+
+          <div className="workbench-home-results-foot">
+            <span>↑↓ 选择</span>
+            <span>↵ 打开</span>
+            <span>⇧↵ 左侧打开</span>
+            <span>Esc {dedicated && !trimmedQuery ? '返回首页' : '清空'}</span>
+          </div>
+        </section>
+      ) : null}
+    </div>
+  )
+
+  return (
+    <div
+      className={`workbench-home${section === 'catalog' ? ' is-catalog-mode' : ''}`}
+      data-testid="workbench-home"
+    >
+      {/* Left Floating Navigation Rail (WeTab-inspired view switcher for Home) */}
+      <nav
+        className="workbench-home-rail"
+        aria-label="首页内容导航"
+        data-testid="workbench-home-rail"
+      >
+        {HOME_RAIL_ITEMS.map((navItem) => {
+          const NavIcon = navItem.Icon
+          const active = section === navItem.id
+          return (
+            <button
+              key={navItem.id}
+              type="button"
+              className={`workbench-home-rail-btn${active ? ' is-active' : ''}`}
+              aria-current={active ? 'page' : undefined}
+              title={navItem.title}
+              data-testid={`workbench-home-nav-${navItem.id}`}
+              onClick={() => handleSelectSection(navItem.id)}
+            >
+              <NavIcon className="size-4 shrink-0" aria-hidden />
+              <span>{navItem.label}</span>
+            </button>
+          )
+        })}
+      </nav>
+
+      {section === 'catalog' ? (
+        <div className="workbench-home-catalog-stage" data-testid="workbench-home-table-host">
+          <InspectorHomeCatalog
+            items={homeCatalogItems}
+            onPick={(id, opts) => {
+              const hit = homeOffers.find((item) => item.id === id)
+              if (hit) openOffer(hit, opts)
+            }}
+            fallback={
+              <div className="inspector-empty-table-wrap">
+                <table className="inspector-empty-table" aria-label="数据目录">
+                  <thead>
+                    <tr>
+                      <th scope="col">数据项</th>
+                      <th scope="col">分类</th>
+                      <th scope="col">作用与说明</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {enrichedOffers.map((offer) => {
+                      const Icon = offer.item.Icon ?? Squares2X2Icon
+                      return (
+                        <tr
+                          key={offer.item.id}
+                          className="inspector-empty-row"
+                          onClick={(event) => handleShortcutClick(event, offer.item)}
+                          data-testid={`inspector-empty-${offer.item.id}`}
+                        >
+                          <td className="inspector-empty-name">
+                            <span className="inspector-empty-name-in">
+                              <Icon className="size-4 shrink-0" />
+                              <span>{offer.item.label}</span>
+                            </span>
+                          </td>
+                          <td className="inspector-empty-group">{offer.group}</td>
+                          <td className="inspector-empty-desc">{offer.description}</td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            }
+          />
+        </div>
+      ) : (
+        <div className="workbench-home-scroll">
+          <div className="workbench-home-inner">
+            {section === 'search' ? (
+              <header className="workbench-home-hero is-search-page">
+                <h1 className="workbench-home-greeting" data-testid="workbench-home-greeting">
+                  全局搜索
+                </h1>
+                {renderSearchBarAndResults(true)}
+              </header>
+            ) : null}
+
+            {section === 'shortcuts' ? (
+              <>
+                <header className="workbench-home-hero is-shortcuts-page">
+                  <h1 className="workbench-home-greeting" data-testid="workbench-home-greeting">
+                    快捷入口
+                  </h1>
+                  {renderSearchBarAndResults(false)}
+                </header>
+                <section className="workbench-home-section" aria-label="快捷入口">
+                  <div className="workbench-home-launchpad" data-testid="workbench-home-launchpad">
+                    {enrichedOffers.map((offer) => {
+                      const Icon = offer.item.Icon ?? Squares2X2Icon
+                      return (
+                        <div
+                          key={offer.item.id}
+                          className="workbench-home-app-tile"
+                          role="button"
+                          tabIndex={0}
+                          title={offer.description}
+                          data-testid={`inspector-empty-${offer.item.id}`}
+                          data-collection-path={offer.path}
+                          onClick={(event) => handleShortcutClick(event, offer.item)}
+                          onAuxClick={(event) => handleShortcutAuxClick(event, offer.item)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter' || event.key === ' ') {
+                              event.preventDefault()
+                              openOffer(
+                                offer.item,
+                                event.metaKey || event.ctrlKey ? { newTab: true } : undefined,
+                              )
+                            }
+                          }}
+                        >
+                          <span className="workbench-home-app-icon" aria-hidden>
+                            <Icon className="size-5 shrink-0" />
+                          </span>
+                          <span className="workbench-home-app-label">{offer.item.label}</span>
+                          <button
+                            type="button"
+                            className="workbench-home-app-split"
+                            title="在右侧分栏打开"
+                            aria-label={`在右侧分栏打开 ${offer.item.label}`}
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              openOffer(offer.item, { split: 'right' })
+                            }}
+                          >
+                            <ViewColumnsIcon className="size-3.5 shrink-0" />
+                          </button>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </section>
+              </>
+            ) : null}
+
+            {section === 'home' ? (
+              <>
+                {/* 1. Notion Home Hero: Greeting + Minimal Unified Search Bar */}
+                <header className="workbench-home-hero">
+                  <h1 className="workbench-home-greeting" data-testid="workbench-home-greeting">
+                    {greetingText}
+                  </h1>
+                  {renderSearchBarAndResults(false)}
+                </header>
+
+                {/* 2. Recently Visited — Notion Home Signature Horizontal Mini Cards */}
+                <section
+                  className="workbench-home-section"
+                  aria-label="最近访问"
+                  data-testid="workbench-home-recent"
+                >
+                  <div className="workbench-home-section-head">
+                    <span className="workbench-home-section-label">
+                      <ClockIcon className="size-3.5 shrink-0" />
+                      <span>最近访问</span>
+                    </span>
+                  </div>
+                  <div className="workbench-home-recent-rail">
+                    {recentVisited.map((card) => {
+                      const kindLabel = card.kind === 'page' ? '页面' : card.kind === 'view' ? '视图' : '代理'
+                      const timeText = card.updatedAt ? formatRelativeTime(card.updatedAt) : ''
+                      return (
+                        <button
+                          key={card.key}
+                          type="button"
+                          className="workbench-home-recent-card"
+                          data-testid={`workbench-home-recent-${card.kind}-${card.id}`}
+                          onClick={() => handleOpenRecentCard(card)}
+                        >
+                          <div className={`workbench-home-recent-cover is-${card.kind}`} aria-hidden />
+                          <div className="workbench-home-recent-body">
+                            <span className="workbench-home-recent-icon" aria-hidden>
+                              {card.kind === 'page' ? (
+                                card.emoji ? (
+                                  <RecordIconView value={card.emoji} className="workbench-home-recent-emoji" />
+                                ) : (
+                                  <DocumentTextIcon className="size-4 shrink-0" />
+                                )
+                              ) : card.kind === 'view' ? (
+                                <TableCellsIcon className="size-4 shrink-0" />
+                              ) : (
+                                <SidebarMascot
+                                  size={20}
+                                  sessionId={card.id}
+                                  identity={resolveSessionMascot(card.id, card.mascot)}
+                                  animate={false}
+                                  title=""
+                                />
+                              )}
+                            </span>
+                            <span className="workbench-home-recent-title">{card.title}</span>
+                            <span className="workbench-home-recent-meta">
+                              {timeText ? `${kindLabel} · ${timeText}` : kindLabel}
+                            </span>
+                          </div>
+                        </button>
+                      )
+                    })}
+                    <button
+                      type="button"
+                      className="workbench-home-recent-card is-new"
+                      disabled={creatingPage}
+                      onClick={() => void handleCreatePage()}
+                    >
+                      <PlusIcon className="size-5 shrink-0" />
+                      <span>新建页面</span>
+                    </button>
+                  </div>
+                </section>
+
+                {/* 3. Compact Shortcuts — Clean 2-Row Data Directory Launcher */}
+                <section className="workbench-home-section" aria-label="快捷入口">
+                  <div className="workbench-home-section-head">
+                    <span className="workbench-home-section-label">
+                      <Squares2X2Icon className="size-3.5 shrink-0" />
+                      <span>快捷入口</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="workbench-home-subtle-btn"
+                      title="打开完整数据目录表格"
+                      data-testid="workbench-home-view-table"
+                      onClick={() => handleSelectSection('catalog')}
+                    >
+                      <TableCellsIcon className="size-3.5 shrink-0" />
+                      <span>表格目录</span>
+                    </button>
+                  </div>
+                  <div className="workbench-home-shortcuts" data-testid="workbench-home-grid">
+                    {enrichedOffers.map((offer) => {
+                      const Icon = offer.item.Icon ?? Squares2X2Icon
+                      return (
+                        <div
+                          key={offer.item.id}
+                          className="workbench-home-shortcut"
+                          role="button"
+                          tabIndex={0}
+                          title={offer.description}
+                          data-testid={`inspector-empty-${offer.item.id}`}
+                          data-collection-path={offer.path}
+                          onClick={(event) => handleShortcutClick(event, offer.item)}
+                          onAuxClick={(event) => handleShortcutAuxClick(event, offer.item)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter' || event.key === ' ') {
+                              event.preventDefault()
+                              openOffer(
+                                offer.item,
+                                event.metaKey || event.ctrlKey ? { newTab: true } : undefined,
+                              )
+                            }
+                          }}
+                        >
+                          <span className="workbench-home-shortcut-icon" aria-hidden>
+                            <Icon className="size-4 shrink-0" />
+                          </span>
+                          <span className="workbench-home-shortcut-label">{offer.item.label}</span>
+                          <button
+                            type="button"
+                            className="workbench-home-shortcut-split"
+                            title="在右侧分栏打开"
+                            aria-label={`在右侧分栏打开 ${offer.item.label}`}
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              openOffer(offer.item, { split: 'right' })
+                            }}
+                          >
+                            <ViewColumnsIcon className="size-3.5 shrink-0" />
+                          </button>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </section>
+
+                {/* 4. Notion Home Bottom 2-Column Live Workspace Panels */}
+                <section className="workbench-home-widgets" aria-label="工作台动态">
+                  <div className="workbench-home-widget" data-testid="workbench-home-pages-widget">
+                    <div className="workbench-home-widget-head">
+                      <span className="workbench-home-section-label">
+                        <DocumentTextIcon className="size-3.5 shrink-0" />
+                        <span>最近页面</span>
+                      </span>
+                      <div className="workbench-home-widget-actions">
+                        <button
+                          type="button"
+                          className="workbench-home-subtle-btn"
+                          disabled={creatingPage}
+                          onClick={() => void handleCreatePage()}
+                        >
+                          <PlusIcon className="size-3.5 shrink-0" />
+                          <span>新建</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="workbench-home-subtle-btn"
+                          onClick={() => openCollectionByPath('/pages')}
+                        >
+                          全部
+                        </button>
+                      </div>
+                    </div>
+                    <div className="workbench-home-widget-list">
+                      {recentPages.length ? (
+                        recentPages.slice(0, 5).map((page) => (
+                          <button
+                            key={page.id}
+                            type="button"
+                            className="workbench-home-widget-row"
+                            onClick={() =>
+                              emitAppEvent('biu:inspector-reveal', {
+                                collection: '/pages',
+                                recordId: page.id,
+                                unique: true,
+                              })
+                            }
+                          >
+                            <span className="workbench-home-widget-row-icon" aria-hidden>
+                              {page.emoji ? (
+                                <RecordIconView value={page.emoji} className="fsdb-record-emoji" />
+                              ) : (
+                                <DocumentTextIcon className="size-4 shrink-0" />
+                              )}
+                            </span>
+                            <span className="workbench-home-widget-row-title">{page.title}</span>
+                            {page.updatedAt ? (
+                              <span className="workbench-home-widget-row-time">
+                                {formatRelativeTime(page.updatedAt)}
+                              </span>
+                            ) : null}
+                          </button>
+                        ))
+                      ) : (
+                        <div className="workbench-home-widget-empty">
+                          <span>还没有最近编辑的页面</span>
+                          <button
+                            type="button"
+                            className="workbench-home-subtle-btn"
+                            disabled={creatingPage}
+                            onClick={() => void handleCreatePage()}
+                          >
+                            新建第一篇页面
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="workbench-home-widget" data-testid="workbench-home-activity-widget">
+                    <div className="workbench-home-widget-head">
+                      <div className="workbench-home-widget-tabs" role="tablist" aria-label="动态切换">
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={effectiveRightTab === 'notices'}
+                          className={`workbench-home-widget-tab${effectiveRightTab === 'notices' ? ' is-active' : ''}`}
+                          onClick={() => setRightCardTab('notices')}
+                        >
+                          <BellIcon className="size-3.5 shrink-0" />
+                          <span>通知</span>
+                          {unreadNoticeCount > 0 ? (
+                            <span
+                              className="workbench-home-unread-dot"
+                              aria-label={`${unreadNoticeCount} 条未读`}
+                            >
+                              {unreadNoticeCount}
+                            </span>
+                          ) : null}
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={effectiveRightTab === 'views'}
+                          className={`workbench-home-widget-tab${effectiveRightTab === 'views' ? ' is-active' : ''}`}
+                          onClick={() => setRightCardTab('views')}
+                        >
+                          <TableCellsIcon className="size-3.5 shrink-0" />
+                          <span>视图</span>
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        className="workbench-home-subtle-btn"
+                        onClick={() => openCollectionByPath(effectiveRightTab === 'notices' ? '/notices' : '/views')}
+                      >
+                        全部
+                      </button>
+                    </div>
+                    <div className="workbench-home-widget-list">
+                      {effectiveRightTab === 'notices' ? (
+                        recentNotices.length ? (
+                          recentNotices.slice(0, 5).map((notice) => (
+                            <button
+                              key={notice.id}
+                              type="button"
+                              className="workbench-home-widget-row"
+                              onClick={() => handleOpenNotice(notice)}
+                            >
+                              <span
+                                className={`workbench-home-notice-dot${notice.read ? '' : ' is-unread'}`}
+                                aria-hidden
+                              />
+                              <span className="workbench-home-widget-row-title">{notice.title}</span>
+                              {notice.updatedAt ? (
+                                <span className="workbench-home-widget-row-time">
+                                  {formatRelativeTime(notice.updatedAt)}
+                                </span>
+                              ) : null}
+                            </button>
+                          ))
+                        ) : (
+                          <div className="workbench-home-widget-empty">
+                            <span>暂无新通知</span>
+                          </div>
+                        )
+                      ) : recentViews.length ? (
+                        recentViews.slice(0, 5).map((view) => (
+                          <button
+                            key={view.id}
+                            type="button"
+                            className="workbench-home-widget-row"
+                            onClick={() =>
+                              emitAppEvent('biu:inspector-reveal', {
+                                collection: view.tablePath,
+                                viewId: view.viewId,
+                                unique: true,
+                              })
+                            }
+                          >
+                            <span className="workbench-home-widget-row-icon" aria-hidden>
+                              <TableCellsIcon className="size-4 shrink-0" />
+                            </span>
+                            <span className="workbench-home-widget-row-title">{view.title}</span>
+                            {view.updatedAt ? (
+                              <span className="workbench-home-widget-row-time">
+                                {formatRelativeTime(view.updatedAt)}
+                              </span>
+                            ) : null}
+                          </button>
+                        ))
+                      ) : (
+                        <div className="workbench-home-widget-empty">
+                          <span>还没有保存的视图</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </section>
+              </>
+            ) : null}
+          </div>
+        </div>
+      )}
     </div>
   )
 })
