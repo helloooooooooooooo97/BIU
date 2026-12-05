@@ -1,4 +1,3 @@
-import { matchesHotkey } from '@biu/biu-ui/hotkeys'
 import { pickRefFromAttrs, type PickRef } from './types.ts'
 
 export const PICK_CLIPBOARD_MIME = 'application/x-biu-picks'
@@ -65,36 +64,6 @@ export function readPickClipboard(
   if (normalized !== normalizePlain(rememberedClipboard.plain)) return null
   if (!normalized && now - rememberedClipboard.at > EMPTY_PLAIN_TTL_MS) return null
   return rememberedClipboard.refs.slice()
-}
-
-/** ⌘⇧V / Ctrl+Shift+V：用户明确要求按纯文本粘贴，不转成芯片。 */
-export function isPlainPasteHotkey(event: {
-  key: string
-  metaKey: boolean
-  ctrlKey: boolean
-  shiftKey: boolean
-  altKey: boolean
-  isComposing?: boolean
-  repeat?: boolean
-  code?: string
-  getModifierState?: (key: string) => boolean
-}) {
-  const ev: KeyboardEvent =
-    typeof event.getModifierState === 'function'
-      ? (event as unknown as KeyboardEvent)
-      : ({
-          ...event,
-          code: event.code ?? '',
-          repeat: Boolean(event.repeat),
-          getModifierState: (mod: string) => {
-            if (mod === 'Meta') return Boolean(event.metaKey)
-            if (mod === 'Control') return Boolean(event.ctrlKey)
-            if (mod === 'Alt') return Boolean(event.altKey)
-            if (mod === 'Shift') return Boolean(event.shiftKey)
-            return false
-          },
-        } as unknown as KeyboardEvent)
-  return matchesHotkey(ev, 'Mod+Shift+v', { ignoreRepeat: false })
 }
 
 export function markPlainPasteIntent(now = Date.now()) {

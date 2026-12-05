@@ -3,6 +3,7 @@ import { loadRecordLayouts, useActiveRecordLayout } from '@biu/core-file-system/
 import { hydrateRecordViewCatalog, useRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
 import { recordContentFallback } from '@biu/core-file-system/database-ui'
 import { emitAppEvent, onAppEvent } from '@biu/biu-ui/app-events'
+import { matchesHotkey } from '@biu/biu-ui/hotkeys'
 import type { SourceEditorHandle } from './source-editor.tsx'
 const SourceEditor = lazy(() => import('./source-editor.tsx').then((m) => ({ default: m.SourceEditor })))
 import { restorePageScroll } from './editor-scroll-pin.ts'
@@ -25,7 +26,6 @@ import { tryContentJump, contentJumpForRecord } from './content-jump.ts'
 import { CONTENT_JUMP_EVENT } from '@biu/type-file-system'
 import { bindEditorTextHost, getPick } from '@biu/core-pick/web'
 import { markdownLocusFromElement, markdownLocusFromSelection } from './markdown-locus.ts'
-import { isFindHotkey } from './find-bar.tsx'
 import { applyEditorFind } from './find-plugin.ts'
 import {
   applyStoredBlockIds,
@@ -41,11 +41,10 @@ import { PAGE_FIND_OPEN_EVENT, getPageFind, patchEditorCommentsUi, patchPageFind
 import { collectDriftedCommentAnchors } from './comment-plugin.ts'
 import { useRecordComments } from './comment-store.ts'
 import { CommentInlinePopover, CommentPanel } from './comment-panel.tsx'
-import { matchesEditorHotkey, type HotkeyEventLike } from './editor-hotkeys.ts'
-import { InlineEditPopover, isInlineEditHotkey, type InlineEditAnchorRect, type InlineEditTarget } from './inline-edit-popover.tsx'
+import { InlineEditPopover, type InlineEditAnchorRect, type InlineEditTarget } from './inline-edit-popover.tsx'
 import { PageBlocksTable } from './page-blocks-table.tsx'
-import { isLastColorHotkey, readLastEditorColor } from './color-swatches.ts'
-import { isSendChatHotkey, pickFromEditor, pickFromLocus } from './editor-ask.ts'
+import { readLastEditorColor } from './color-swatches.ts'
+import { pickFromEditor, pickFromLocus } from './editor-ask.ts'
 import {
   INACTIVE_WINDOW_METRICS,
   createLargeDocWindow,
@@ -101,10 +100,6 @@ function resolveSelectionPopoverCoords(
 }
 
 const LOCAL_EDIT_MS = 600
-
-export function isCommentHotkey(event: HotkeyEventLike) {
-  return matchesEditorHotkey(event, 'Mod+m')
-}
 
 /** 本地刚打过字时不要用远端正文盖掉光标；只看聚焦会挡住 db_content 的实时套入。 */
 export function shouldApplyRemoteMarkdown(args: {
@@ -408,7 +403,7 @@ function PageDocEditor({
           'data-testid': 'page-editor',
         },
         handleKeyDown: (view, event) => {
-          if (isFindHotkey(event)) {
+          if (matchesHotkey(event, 'Mod+f')) {
             event.preventDefault()
             const { from, to } = view.state.selection
             const activeRecordId = recordIdRef.current
@@ -917,7 +912,8 @@ function PageDocEditor({
       event.stopPropagation()
       return
     }
-    if (isFindHotkey(event)) {
+    const native = event.nativeEvent
+    if (matchesHotkey(native, 'Mod+f')) {
       event.preventDefault()
       event.stopPropagation()
       const { from, to } = !source && editor && !editor.isDestroyed ? editor.state.selection : { from: 0, to: 0 }
@@ -927,25 +923,25 @@ function PageDocEditor({
       })
       return
     }
-    if (isSendChatHotkey(event)) {
+    if (matchesHotkey(native, 'Mod+l')) {
       event.preventDefault()
       event.stopPropagation()
       sendToChat()
       return
     }
-    if (isInlineEditHotkey(event) && !source && writable !== false && editor && !editor.isDestroyed) {
+    if (matchesHotkey(native, 'Mod+k') && !source && writable !== false && editor && !editor.isDestroyed) {
       event.preventDefault()
       event.stopPropagation()
       startInlineEditFromSelection()
       return
     }
-    if (isCommentHotkey(event)) {
+    if (matchesHotkey(native, 'Mod+m')) {
       event.preventDefault()
       event.stopPropagation()
       startCommentFromSelection()
       return
     }
-    if (isLastColorHotkey(event) && !source && editor && !editor.isDestroyed) {
+    if (matchesHotkey(native, 'Mod+Shift+h') && !source && editor && !editor.isDestroyed) {
       const last = readLastEditorColor()
       if (last) {
         event.preventDefault()

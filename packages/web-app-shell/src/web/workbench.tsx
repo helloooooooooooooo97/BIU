@@ -101,7 +101,6 @@ import {
   type WorkbenchCommitSnapshot,
 } from './workbench-layout-store.ts'
 import {
-  InspectorStagePane,
   WorkbenchLeafStage,
   WorkbenchPaneMenuSlot,
   WorkbenchStagePane,
@@ -116,14 +115,10 @@ export {
   INSPECTOR_MODE_STORAGE_KEY,
   WORKBENCH_CATALOG_TAB_ID,
   WorkbenchStagePane,
-  InspectorStagePane,
   readInspectorMode,
   writeInspectorMode,
   type InspectorFollowMode,
 }
-
-/** @deprecated 请优先使用 WORKBENCH_CATALOG_TAB_ID */
-export const INSPECTOR_CATALOG_TAB_ID = WORKBENCH_CATALOG_TAB_ID
 
 export type WorkbenchProps = {
   open: boolean
@@ -148,9 +143,6 @@ export type WorkbenchProps = {
   onNavigate?: (to: string, opts?: { replace?: boolean }) => void
   cornerDock?: ReactNode
 }
-
-/** @deprecated 请优先使用 WorkbenchProps */
-export type SessionInspectorProps = WorkbenchProps
 
 const noopSubscribe = () => () => {}
 
@@ -1406,6 +1398,3 @@ export const Workbench = memo(function Workbench({
     </>
   )
 })
-
-/** @deprecated 请优先使用 Workbench */
-export const SessionInspector = Workbench

@@ -1,5 +1,6 @@
 import { onAppEvent } from '@biu/biu-ui/app-events'
 import { runWithFinally } from '@biu/biu-ui/async-utils'
+import { matchesHotkey } from '@biu/biu-ui/hotkeys'
 import {
   forwardRef,
   memo,
@@ -30,7 +31,6 @@ import { resolveAssetUrl } from '@biu/biu-ui/workspace-transport'
 import { fetchMentionItems } from '@biu/core-editor/mention'
 import {
   consumePlainPasteIntent,
-  isPlainPasteHotkey,
   markPlainPasteIntent,
   pickKey,
   readPickClipboard,
@@ -71,6 +71,7 @@ import {
   writeChannelDraft,
   type ChannelMentionSuggestionHandlers,
 } from './channel-composer-tiptap.ts'
+import { handleComposerFormDragOver, runWithBoolFlag } from './composer-helpers.ts'
 import { ImageThumbs } from './image-thumbs.tsx'
 import { notifyChannelTyping, sendChannelMessage, uploadChannelAttachment } from './channel-store.ts'
 
@@ -93,23 +94,15 @@ type MemberMentionOption = {
   mascot?: ChannelMemberView['mascot']
 }
 
-type PageMentionOption = {
-  section: 'page'
+type ResourceMentionOption = {
+  section: 'page' | 'block'
   id: string
   label: string
   kindLabel: string
   sub?: string
 }
 
-type BlockMentionOption = {
-  section: 'block'
-  id: string
-  label: string
-  kindLabel: string
-  sub?: string
-}
-
-type UnifiedMentionOption = MemberMentionOption | PageMentionOption | BlockMentionOption
+type UnifiedMentionOption = MemberMentionOption | ResourceMentionOption
 
 export type ChannelComposerHandle = {
   focus: () => void
@@ -204,15 +197,6 @@ function revokeObjectUrlSafe(url: string) {
     URL.revokeObjectURL(url)
   } catch {
     /* ignore in environments without revokeObjectURL */
-  }
-}
-
-function runWithRefFlag(flagRef: { current: boolean }, fn: () => void) {
-  flagRef.current = true
-  try {
-    fn()
-  } finally {
-    flagRef.current = false
   }
 }
 
@@ -373,35 +357,20 @@ export const ChannelComposer = memo(
       )
     }, [members, mentionQuery, resolveAvatar])
 
-    const pageOptions = useMemo<PageMentionOption[]>(
-      () =>
-        pageMentions
-          .filter((item) => item.kind !== 'block')
-          .slice(0, MAX_PAGE_MENTION_ITEMS)
-          .map((item) => ({
-            section: 'page',
-            id: item.id,
-            label: item.label,
-            kindLabel: item.kindLabel,
-            ...(item.sub ? { sub: item.sub } : {}),
-          })),
-      [pageMentions],
-    )
+    const toResourceOptions = (section: 'page' | 'block', limit: number): ResourceMentionOption[] =>
+      pageMentions
+        .filter((item) => (section === 'block' ? item.kind === 'block' : item.kind !== 'block'))
+        .slice(0, limit)
+        .map((item) => ({
+          section,
+          id: item.id,
+          label: item.label,
+          kindLabel: item.kindLabel,
+          ...(item.sub ? { sub: item.sub } : {}),
+        }))
 
-    const blockOptions = useMemo<BlockMentionOption[]>(
-      () =>
-        pageMentions
-          .filter((item) => item.kind === 'block')
-          .slice(0, MAX_BLOCK_MENTION_ITEMS)
-          .map((item) => ({
-            section: 'block',
-            id: item.id,
-            label: item.label,
-            kindLabel: item.kindLabel,
-            ...(item.sub ? { sub: item.sub } : {}),
-          })),
-      [pageMentions],
-    )
+    const pageOptions = useMemo(() => toResourceOptions('page', MAX_PAGE_MENTION_ITEMS), [pageMentions])
+    const blockOptions = useMemo(() => toResourceOptions('block', MAX_BLOCK_MENTION_ITEMS), [pageMentions])
 
     const allMentionOptions = useMemo<UnifiedMentionOption[]>(
       () => [...memberOptions, ...pageOptions, ...blockOptions],
@@ -634,7 +603,7 @@ export const ChannelComposer = memo(
           return false
         },
         handleKeyDown(view, event) {
-          if (isPlainPasteHotkey(event)) {
+          if (matchesHotkey(event, 'Mod+Shift+v', { ignoreRepeat: false })) {
             markPlainPasteIntent()
             return false
           }
@@ -849,7 +818,7 @@ export const ChannelComposer = memo(
       const draft = readChannelDraft(draftKey)
       const currentPick = live.current.pick
       const keep = !switching ? (currentPick?.refs.slice() ?? []) : []
-      runWithRefFlag(restoringDraftRef, () => {
+      runWithBoolFlag(restoringDraftRef, () => {
         if (!currentPick?.picking) currentPick?.clear()
         pickKeysRef.current = new Set()
         if (switching) {
@@ -1009,12 +978,7 @@ export const ChannelComposer = memo(
         ref={formRef}
         className={`composer-pill${expanded ? ' is-expanded' : ''}${hasChips ? ' has-chips' : ''}`}
         onSubmit={onFormSubmit}
-        onDragOver={(event) => {
-          if ([...(event.dataTransfer?.types ?? [])].includes('Files')) {
-            event.preventDefault()
-            event.dataTransfer.dropEffect = 'copy'
-          }
-        }}
+        onDragOver={handleComposerFormDragOver}
         onDrop={onFormDrop}
       >
         {/* 统一 @ 弹层：分区展示「成员与 Agent」及「页面与记录」 */}
@@ -1026,104 +990,74 @@ export const ChannelComposer = memo(
             aria-label="提及成员、Agent 或页面"
             data-testid="channel-mention-menu"
           >
-            {memberOptions.length > 0 ? (
-              <>
-                <div className="composer-slash-head">成员与 Agent · 输入过滤 · Enter 选用</div>
-                {memberOptions.map((opt, idx) => (
-                  <button
-                    key={`${opt.kind}:${opt.id}`}
-                    type="button"
-                    role="option"
-                    aria-selected={idx === mentionIdx}
-                    className={`composer-slash-item !flex items-center gap-2${idx === mentionIdx ? ' is-active' : ''}`}
-                    onMouseEnter={() => {
-                      mentionKeyboardNavRef.current = false
-                      setMentionIdx(idx)
-                    }}
-                    onMouseDown={(e) => {
-                      e.preventDefault()
-                      pickOption(opt)
-                    }}
-                  >
-                    {opt.kind === 'agent' ? (
-                      <SidebarMascot
-                        size={18}
-                        sessionId={opt.id}
-                        identity={resolveSessionMascot(opt.id, opt.mascot)}
-                        animate={false}
-                        title=""
-                      />
-                    ) : opt.kind === 'account' ? (
-                      <ComposerMemberAvatar avatar={opt.avatar} seed={opt.id} />
-                    ) : (
-                      <UserGroupIcon className="size-4 shrink-0 text-(--biu-color-icon)" />
-                    )}
-                    <span className="composer-slash-name !font-sans font-medium">@{opt.label}</span>
-                    {opt.sub ? <span className="composer-slash-desc ml-auto">{opt.sub}</span> : null}
-                  </button>
-                ))}
-              </>
-            ) : null}
-
-            {pageOptions.length > 0 ? (
-              <>
-                <div className="composer-slash-head">页面与记录 · 插入行内引用芯片</div>
-                {pageOptions.map((opt, pageOffset) => {
-                  const idx = memberOptions.length + pageOffset
-                  return (
-                    <button
-                      key={`page:${opt.id}`}
-                      type="button"
-                      role="option"
-                      aria-selected={idx === mentionIdx}
-                      className={`composer-slash-item !flex items-center gap-2${idx === mentionIdx ? ' is-active' : ''}`}
-                      onMouseEnter={() => {
-                      mentionKeyboardNavRef.current = false
-                      setMentionIdx(idx)
-                    }}
-                      onMouseDown={(e) => {
-                        e.preventDefault()
-                        pickOption(opt)
-                      }}
-                    >
-                      <DocumentIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
-                      <span className="composer-slash-name !font-sans font-medium">{opt.label}</span>
-                      <span className="composer-slash-desc ml-auto">{opt.kindLabel}</span>
-                    </button>
-                  )
-                })}
-              </>
-            ) : null}
-
-            {blockOptions.length > 0 ? (
-              <>
-                <div className="composer-slash-head">页面组件 · 插入活体组件预览</div>
-                {blockOptions.map((opt, blockOffset) => {
-                  const idx = memberOptions.length + pageOptions.length + blockOffset
-                  return (
-                    <button
-                      key={`block:${opt.id}`}
-                      type="button"
-                      role="option"
-                      aria-selected={idx === mentionIdx}
-                      className={`composer-slash-item !flex items-center gap-2${idx === mentionIdx ? ' is-active' : ''}`}
-                      onMouseEnter={() => {
-                      mentionKeyboardNavRef.current = false
-                      setMentionIdx(idx)
-                    }}
-                      onMouseDown={(e) => {
-                        e.preventDefault()
-                        pickOption(opt)
-                      }}
-                    >
-                      <RectangleGroupIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
-                      <span className="composer-slash-name !font-sans font-medium">{opt.label}</span>
-                      <span className="composer-slash-desc ml-auto">{opt.sub || opt.kindLabel}</span>
-                    </button>
-                  )
-                })}
-              </>
-            ) : null}
+            {(
+              [
+                { head: '成员与 Agent · 输入过滤 · Enter 选用', items: memberOptions, offset: 0 },
+                { head: '页面与记录 · 插入行内引用芯片', items: pageOptions, offset: memberOptions.length },
+                {
+                  head: '页面组件 · 插入活体组件预览',
+                  items: blockOptions,
+                  offset: memberOptions.length + pageOptions.length,
+                },
+              ] as const
+            ).map((group) =>
+              group.items.length > 0 ? (
+                <div key={group.head}>
+                  <div className="composer-slash-head">{group.head}</div>
+                  {group.items.map((opt, localIdx) => {
+                    const idx = group.offset + localIdx
+                    const key = opt.section === 'member' ? `${opt.kind}:${opt.id}` : `${opt.section}:${opt.id}`
+                    const desc =
+                      opt.section === 'member'
+                        ? opt.sub
+                        : opt.section === 'page'
+                          ? opt.kindLabel
+                          : opt.sub || opt.kindLabel
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        role="option"
+                        aria-selected={idx === mentionIdx}
+                        className={`composer-slash-item !flex items-center gap-2${idx === mentionIdx ? ' is-active' : ''}`}
+                        onMouseEnter={() => {
+                          mentionKeyboardNavRef.current = false
+                          setMentionIdx(idx)
+                        }}
+                        onMouseDown={(e) => {
+                          e.preventDefault()
+                          pickOption(opt)
+                        }}
+                      >
+                        {opt.section === 'member' ? (
+                          opt.kind === 'agent' ? (
+                            <SidebarMascot
+                              size={18}
+                              sessionId={opt.id}
+                              identity={resolveSessionMascot(opt.id, opt.mascot)}
+                              animate={false}
+                              title=""
+                            />
+                          ) : opt.kind === 'account' ? (
+                            <ComposerMemberAvatar avatar={opt.avatar} seed={opt.id} />
+                          ) : (
+                            <UserGroupIcon className="size-4 shrink-0 text-(--biu-color-icon)" />
+                          )
+                        ) : opt.section === 'page' ? (
+                          <DocumentIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
+                        ) : (
+                          <RectangleGroupIcon className="size-3.5 shrink-0 text-(--biu-color-icon)" />
+                        )}
+                        <span className="composer-slash-name !font-sans font-medium">
+                          {opt.section === 'member' ? `@${opt.label}` : opt.label}
+                        </span>
+                        {desc ? <span className="composer-slash-desc ml-auto">{desc}</span> : null}
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : null,
+            )}
           </div>
         ) : null}
 

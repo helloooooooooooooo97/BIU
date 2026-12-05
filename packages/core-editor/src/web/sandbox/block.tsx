@@ -42,12 +42,6 @@ function newSandboxFiles() {
   return files
 }
 
-function legacySource(data: Record<string, unknown>) {
-  if (typeof data.source === 'string' && data.source.trim()) return data.source
-  if (typeof data.html === 'string' && data.html.trim()) return data.html
-  return ''
-}
-
 async function readSandboxJsonFile(
   current: string,
   dataEtagRef: { current: string },
@@ -71,8 +65,7 @@ function useSandboxSource(
 ) {
   const file = typeof data.file === 'string' ? data.file.trim() : ''
   const dataFile = typeof data.dataFile === 'string' ? data.dataFile.trim() : ''
-  const inline = legacySource(data)
-  const [source, setSource] = useState(inline || sample)
+  const [source, setSource] = useState(sample)
   const [rev, setRev] = useState(0)
   const etagRef = useRef('')
   const dataEtagRef = useRef('')
@@ -92,9 +85,8 @@ function useSandboxSource(
     update({
       file: moduleOk ? file : created.file,
       dataFile: dataFile || created.dataFile,
-      ...(inline ? { source: undefined, html: undefined } : {}),
     })
-  }, [file, dataFile, inline, update])
+  }, [file, dataFile, update])
   useEffect(() => {
     const from = typeof data.cloneDataFrom === 'string' ? data.cloneDataFrom.trim() : ''
     if (!from || !dataFile) return
@@ -112,20 +104,18 @@ function useSandboxSource(
   }, [data.cloneDataFrom, dataFile, update])
   useEffect(() => {
     if (!file || !sandboxModuleFile(file)) return
-    if (inline) update({ source: undefined, html: undefined })
     let gone = false
-    void loadTextAsset(file, sourceRef.current || inline || sample, { bust: rev > 0 }).then((loaded) => {
+    void loadTextAsset(file, sourceRef.current || sample, { bust: rev > 0 }).then((loaded) => {
       if (gone) return
       quietUntil.current = Date.now() + 1200
       etagRef.current = loaded.etag
       if (!looksLikeJsx(loaded.text) && looksLikeJsx(sourceRef.current)) return
       setSource(loaded.text)
-      if (inline) update({ source: undefined, html: undefined })
     })
     return () => {
       gone = true
     }
-  }, [file, rev, inline, sample, update])
+  }, [file, rev, sample])
   useEffect(() => {
     const onAsset = (event: Event) => {
       const detail = (event as CustomEvent<{ name?: string; etag?: string }>).detail

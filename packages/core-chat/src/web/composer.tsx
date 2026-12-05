@@ -1,4 +1,5 @@
 import { onAppEvent, onAppEvents } from '@biu/biu-ui/app-events'
+import { matchesHotkey } from '@biu/biu-ui/hotkeys'
 import './composer.css'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { ChevronDownIcon, FlagIcon, PauseIcon, PencilSquareIcon, PlayIcon, XMarkIcon } from '@heroicons/react/16/solid'
@@ -9,7 +10,6 @@ import { bindSessionView, useSessionViewValue, type InboxQueueItem, type Session
 import {
   consumePlainPasteIntent,
   filePickFromPath,
-  isPlainPasteHotkey,
   markPlainPasteIntent,
   pickKey,
   readPickClipboard,
@@ -239,7 +239,7 @@ const ChatComposerCore = memo(function ChatComposerCore({
         return false
       },
       handleKeyDown(view, event) {
-        if (isPlainPasteHotkey(event)) {
+        if (matchesHotkey(event, 'Mod+Shift+v', { ignoreRepeat: false })) {
           markPlainPasteIntent()
           return false
         }

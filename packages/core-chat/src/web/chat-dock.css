@@ -374,14 +374,6 @@ html.dark .chat-config-banner-action {
   cursor: help;
 }
 
-/* legacy panel styles kept minimal for tests / empty states */
-.project-panel {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  flex-direction: column;
-}
-
 /* 对话主列：预留 gutter，避免细滚动条出现时挤布局（样式走全局 * 规则） */
 .chat-select-bubble {
   position: fixed;
@@ -433,14 +425,6 @@ html.dark .chat-config-banner-action {
   width: 32px;
   height: 32px;
   border-radius: 6px;
-}
-
-html:not(.dark) .chat-select-bubble {
-  color: var(--biu-color-text-muted);
-}
-
-html:not(.dark) .chat-select-bubble-icon {
-  color: var(--biu-color-icon);
 }
 
 /* Render containment for offscreen heavy list/trajectory cards */

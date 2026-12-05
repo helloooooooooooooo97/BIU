@@ -124,6 +124,141 @@ function formatTime(ms: number) {
 
 const DRAFT_KEY = '__draft__'
 
+function CommentThreadCard({
+  thread,
+  isActive,
+  detached,
+  members,
+  replyValue,
+  top,
+  cardRef,
+  onSelect,
+  onReplyChange,
+  onSubmitReply,
+  onSetStatus,
+  onDelete,
+  onAskAi,
+}: {
+  thread: CommentThread
+  isActive: boolean
+  detached: boolean
+  members: ReadonlyMap<string, CommentMemberInfo>
+  replyValue: string
+  top?: number
+  cardRef?: (el: HTMLDivElement | null) => void
+  onSelect?: () => void
+  onReplyChange: (value: string) => void
+  onSubmitReply: () => void
+  onSetStatus: (status: 'open' | 'resolved') => void
+  onDelete: (id: string) => void
+  onAskAi?: (thread: CommentThread) => void
+}) {
+  const { root, replies } = thread
+  const quoteText = root.anchor?.quote || root.anchor?.originalQuote || ''
+  return (
+    <div
+      ref={cardRef}
+      className={`editor-comment-card${isActive ? ' is-active' : ''}${root.status === 'resolved' ? ' is-resolved' : ''}`}
+      data-testid="editor-comment-card"
+      data-comment-thread={root.id}
+      style={top != null ? { top } : undefined}
+      onClick={onSelect}
+    >
+      {quoteText ? (
+        <div className={`editor-comment-quote${detached ? ' is-detached' : ''}`} title={quoteText}>
+          <span>{quoteText}</span>
+          {detached ? <em className="editor-comment-detached-tag">原文已变更或删除</em> : null}
+        </div>
+      ) : null}
+
+      <div className="editor-comment-meta">
+        <CommentAuthorBadge item={root} members={members} />
+        <span className="editor-comment-time">{formatTime(root.createdAt)}</span>
+        <div className="editor-comment-actions" onClick={(e) => e.stopPropagation()}>
+          {onAskAi ? (
+            <button
+              type="button"
+              className="editor-comment-icon-btn"
+              aria-label="交给 AI 处理"
+              title="交给 AI 处理"
+              onClick={() => onAskAi(thread)}
+            >
+              <ChatBubbleLeftRightIcon aria-hidden className="size-[13px]" />
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="editor-comment-icon-btn"
+            aria-label={root.status === 'open' ? '解决批注' : '重新打开批注'}
+            title={root.status === 'open' ? '解决' : '重新打开'}
+            onClick={() => onSetStatus(root.status === 'open' ? 'resolved' : 'open')}
+          >
+            {root.status === 'open' ? (
+              <CheckIcon aria-hidden className="size-[13px]" />
+            ) : (
+              <ArrowUturnLeftIcon aria-hidden className="size-[13px]" />
+            )}
+          </button>
+          <button
+            type="button"
+            className="editor-comment-icon-btn is-danger"
+            aria-label="删除批注"
+            title="删除"
+            onClick={() => onDelete(root.id)}
+          >
+            <TrashGlyph aria-hidden className="size-[13px]" />
+          </button>
+        </div>
+      </div>
+
+      <div className="editor-comment-text">{root.body}</div>
+
+      {replies.length > 0 ? (
+        <div className="editor-comment-replies">
+          {replies.map((reply) => (
+            <div key={reply.id} className="editor-comment-reply">
+              <div className="editor-comment-meta">
+                <CommentAuthorBadge item={reply} members={members} />
+                <span className="editor-comment-time">{formatTime(reply.createdAt)}</span>
+                <div className="editor-comment-actions" onClick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    className="editor-comment-icon-btn is-danger"
+                    aria-label="删除回复"
+                    title="删除回复"
+                    onClick={() => onDelete(reply.id)}
+                  >
+                    <TrashGlyph aria-hidden className="size-[12px]" />
+                  </button>
+                </div>
+              </div>
+              <div className="editor-comment-text">{reply.body}</div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      <div className="editor-comment-reply-box" onClick={(e) => e.stopPropagation()}>
+        <input
+          type="text"
+          className="editor-comment-reply-input"
+          placeholder="回复…"
+          aria-label="回复批注"
+          value={replyValue}
+          onChange={(e) => onReplyChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault()
+              onSubmitReply()
+            }
+          }}
+        />
+      </div>
+    </div>
+  )
+}
+
 export function CommentPanel({
   threads,
   filter = 'open',
@@ -312,116 +447,24 @@ export function CommentPanel({
           </div>
         ) : null}
 
-        {visible.map((thread) => {
-          const { root, replies } = thread
-          const isActive = activeId === root.id
-          const detached = root.status === 'open' && Boolean(root.anchor) && detachedIds.has(root.id)
-          const quoteText = root.anchor?.quote || root.anchor?.originalQuote || ''
-          const top = layout?.tops.get(root.id)
-          return (
-            <div
-              key={root.id}
-              ref={bindCardRef(root.id)}
-              className={`editor-comment-card${isActive ? ' is-active' : ''}${root.status === 'resolved' ? ' is-resolved' : ''}`}
-              data-testid="editor-comment-card"
-              data-comment-thread={root.id}
-              style={top != null ? { top } : undefined}
-              onClick={() => onSelectThread(root.id)}
-            >
-              {quoteText ? (
-                <div className={`editor-comment-quote${detached ? ' is-detached' : ''}`} title={quoteText}>
-                  <span>{quoteText}</span>
-                  {detached ? <em className="editor-comment-detached-tag">原文已变更或删除</em> : null}
-                </div>
-              ) : null}
-
-              <div className="editor-comment-meta">
-                <CommentAuthorBadge item={root} members={members} />
-                <span className="editor-comment-time">{formatTime(root.createdAt)}</span>
-                <div className="editor-comment-actions" onClick={(e) => e.stopPropagation()}>
-                  {onAskAi ? (
-                    <button
-                      type="button"
-                      className="editor-comment-icon-btn"
-                      aria-label="交给 AI 处理"
-                      title="交给 AI 处理"
-                      onClick={() => onAskAi(thread)}
-                    >
-                      <ChatBubbleLeftRightIcon aria-hidden className="size-[13px]" />
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="editor-comment-icon-btn"
-                    aria-label={root.status === 'open' ? '解决批注' : '重新打开批注'}
-                    title={root.status === 'open' ? '解决' : '重新打开'}
-                    onClick={() => void onSetStatus(root.id, root.status === 'open' ? 'resolved' : 'open')}
-                  >
-                    {root.status === 'open' ? (
-                      <CheckIcon aria-hidden className="size-[13px]" />
-                    ) : (
-                      <ArrowUturnLeftIcon aria-hidden className="size-[13px]" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    className="editor-comment-icon-btn is-danger"
-                    aria-label="删除批注"
-                    title="删除"
-                    onClick={() => void onDelete(root.id)}
-                  >
-                    <TrashGlyph aria-hidden className="size-[13px]" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="editor-comment-text">{root.body}</div>
-
-              {replies.length > 0 ? (
-                <div className="editor-comment-replies">
-                  {replies.map((reply) => (
-                    <div key={reply.id} className="editor-comment-reply">
-                      <div className="editor-comment-meta">
-                        <CommentAuthorBadge item={reply} members={members} />
-                        <span className="editor-comment-time">{formatTime(reply.createdAt)}</span>
-                        <div className="editor-comment-actions" onClick={(e) => e.stopPropagation()}>
-                          <button
-                            type="button"
-                            className="editor-comment-icon-btn is-danger"
-                            aria-label="删除回复"
-                            title="删除回复"
-                            onClick={() => void onDelete(reply.id)}
-                          >
-                            <TrashGlyph aria-hidden className="size-[12px]" />
-                          </button>
-                        </div>
-                      </div>
-                      <div className="editor-comment-text">{reply.body}</div>
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-
-              <div className="editor-comment-reply-box" onClick={(e) => e.stopPropagation()}>
-                <input
-                  type="text"
-                  className="editor-comment-reply-input"
-                  placeholder="回复…"
-                  aria-label="回复批注"
-                  value={replyDrafts[root.id] ?? ''}
-                  onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [root.id]: e.target.value }))}
-                  onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing) return
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault()
-                      void submitReply(root.id)
-                    }
-                  }}
-                />
-              </div>
-            </div>
-          )
-        })}
+        {visible.map((thread) => (
+          <CommentThreadCard
+            key={thread.root.id}
+            thread={thread}
+            isActive={activeId === thread.root.id}
+            detached={thread.root.status === 'open' && Boolean(thread.root.anchor) && detachedIds.has(thread.root.id)}
+            members={members}
+            replyValue={replyDrafts[thread.root.id] ?? ''}
+            top={layout?.tops.get(thread.root.id)}
+            cardRef={bindCardRef(thread.root.id)}
+            onSelect={() => onSelectThread(thread.root.id)}
+            onReplyChange={(val) => setReplyDrafts((prev) => ({ ...prev, [thread.root.id]: val }))}
+            onSubmitReply={() => void submitReply(thread.root.id)}
+            onSetStatus={(status) => void onSetStatus(thread.root.id, status)}
+            onDelete={(id) => void onDelete(id)}
+            onAskAi={onAskAi}
+          />
+        ))}
       </div>
     </aside>
   )
@@ -438,11 +481,54 @@ export type InlineCommentPopoverTarget =
   | { kind: 'compose'; from: number; to: number; anchor: CommentAnchor; rect: InlineCommentAnchorRect }
   | { kind: 'view'; threadIds: string[]; rect: InlineCommentAnchorRect }
 
-export const INLINE_COMMENT_POPOVER_MIDDLEWARE = [
-  offset(8),
-  flip({ padding: 12, crossAxis: false }),
-  shift({ padding: 12 }),
-]
+export function inlinePopoverMiddleware(rootBoundary?: { x: number; y: number; width: number; height: number }) {
+  return [
+    offset(8),
+    flip({ padding: 12, crossAxis: false, ...(rootBoundary ? { rootBoundary } : {}) }),
+    shift({ padding: 12, ...(rootBoundary ? { rootBoundary } : {}) }),
+  ]
+}
+
+export const INLINE_COMMENT_POPOVER_MIDDLEWARE = inlinePopoverMiddleware()
+
+export function bindFloatingRect(
+  rect: InlineCommentAnchorRect,
+  el: HTMLElement,
+  onPos: (x: number, y: number) => void,
+) {
+  const virtualRef: VirtualElement = {
+    getBoundingClientRect: () => ({
+      x: rect.left,
+      y: rect.top,
+      top: rect.top,
+      bottom: rect.bottom,
+      left: rect.left,
+      right: rect.right,
+      width: Math.max(0, rect.right - rect.left),
+      height: Math.max(0, rect.bottom - rect.top),
+    }),
+  }
+  let cancelled = false
+  const stop = autoUpdate(virtualRef, el, () => {
+    const rootBoundary =
+      typeof document !== 'undefined' &&
+      typeof window !== 'undefined' &&
+      (document.documentElement.clientHeight === 0 || document.documentElement.clientWidth === 0)
+        ? { x: 0, y: 0, width: window.innerWidth || 1280, height: window.innerHeight || 800 }
+        : undefined
+    void computePosition(virtualRef, el, {
+      placement: 'bottom-start',
+      strategy: 'fixed',
+      middleware: rootBoundary ? inlinePopoverMiddleware(rootBoundary) : INLINE_COMMENT_POPOVER_MIDDLEWARE,
+    }).then(({ x, y }) => {
+      if (!cancelled) onPos(Math.round(x), Math.round(y))
+    })
+  })
+  return () => {
+    cancelled = true
+    stop()
+  }
+}
 
 export function CommentInlinePopover({
   target,
@@ -510,45 +596,9 @@ export function CommentInlinePopover({
   useLayoutEffect(() => {
     const el = boxRef.current
     if (!el) return
-    const rect = target.rect
-    const virtualRef: VirtualElement = {
-      getBoundingClientRect: () => ({
-        x: rect.left,
-        y: rect.top,
-        top: rect.top,
-        bottom: rect.bottom,
-        left: rect.left,
-        right: rect.right,
-        width: Math.max(0, rect.right - rect.left),
-        height: Math.max(0, rect.bottom - rect.top),
-      }),
-    }
-    let cancelled = false
-    const update = () => {
-      const rootBoundary =
-        typeof document !== 'undefined' &&
-        typeof window !== 'undefined' &&
-        (document.documentElement.clientHeight === 0 || document.documentElement.clientWidth === 0)
-          ? { x: 0, y: 0, width: window.innerWidth || 1280, height: window.innerHeight || 800 }
-          : undefined
-      void computePosition(virtualRef, el, {
-        placement: 'bottom-start',
-        strategy: 'fixed',
-        middleware: rootBoundary
-          ? [offset(8), flip({ padding: 12, crossAxis: false, rootBoundary }), shift({ padding: 12, rootBoundary })]
-          : INLINE_COMMENT_POPOVER_MIDDLEWARE,
-      }).then(({ x, y }) => {
-        if (cancelled) return
-        const nextTop = Math.round(y)
-        const nextLeft = Math.round(x)
-        setPos((prev) => (prev.top === nextTop && prev.left === nextLeft ? prev : { top: nextTop, left: nextLeft }))
-      })
-    }
-    const stop = autoUpdate(virtualRef, el, update)
-    return () => {
-      cancelled = true
-      stop()
-    }
+    return bindFloatingRect(target.rect, el, (nextLeft, nextTop) => {
+      setPos((prev) => (prev.top === nextTop && prev.left === nextLeft ? prev : { top: nextTop, left: nextLeft }))
+    })
   }, [target, viewedThreads.length, replyDrafts])
 
   const submitDraft = async () => {
@@ -634,117 +684,27 @@ export function CommentInlinePopover({
         </div>
       ) : (
         <div className="editor-comment-popover-stack">
-          {viewedThreads.map((thread) => {
-            const { root, replies } = thread
-            const detached = root.status === 'open' && Boolean(root.anchor) && detachedIds.has(root.id)
-            const quoteText = root.anchor?.quote || root.anchor?.originalQuote || ''
-            return (
-              <div
-                key={root.id}
-                className={`editor-comment-card is-active${root.status === 'resolved' ? ' is-resolved' : ''}`}
-                data-testid="editor-comment-card"
-                data-comment-thread={root.id}
-              >
-                {quoteText ? (
-                  <div className={`editor-comment-quote${detached ? ' is-detached' : ''}`} title={quoteText}>
-                    <span>{quoteText}</span>
-                    {detached ? <em className="editor-comment-detached-tag">原文已变更或删除</em> : null}
-                  </div>
-                ) : null}
-
-                <div className="editor-comment-meta">
-                  <CommentAuthorBadge item={root} members={members} />
-                  <span className="editor-comment-time">{formatTime(root.createdAt)}</span>
-                  <div className="editor-comment-actions">
-                    {onAskAi ? (
-                      <button
-                        type="button"
-                        className="editor-comment-icon-btn"
-                        aria-label="交给 AI 处理"
-                        title="交给 AI 处理"
-                        onClick={() => onAskAi(thread)}
-                      >
-                        <ChatBubbleLeftRightIcon aria-hidden className="size-[13px]" />
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="editor-comment-icon-btn"
-                      aria-label={root.status === 'open' ? '解决批注' : '重新打开批注'}
-                      title={root.status === 'open' ? '解决' : '重新打开'}
-                      onClick={() => {
-                        void onSetStatus(root.id, root.status === 'open' ? 'resolved' : 'open')
-                        if (root.status === 'open' && viewedThreads.length <= 1) onClose()
-                      }}
-                    >
-                      {root.status === 'open' ? (
-                        <CheckIcon aria-hidden className="size-[13px]" />
-                      ) : (
-                        <ArrowUturnLeftIcon aria-hidden className="size-[13px]" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      className="editor-comment-icon-btn is-danger"
-                      aria-label="删除批注"
-                      title="删除"
-                      onClick={() => {
-                        void onDelete(root.id)
-                        if (viewedThreads.length <= 1) onClose()
-                      }}
-                    >
-                      <TrashGlyph aria-hidden className="size-[13px]" />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="editor-comment-text">{root.body}</div>
-
-                {replies.length > 0 ? (
-                  <div className="editor-comment-replies">
-                    {replies.map((reply) => (
-                      <div key={reply.id} className="editor-comment-reply">
-                        <div className="editor-comment-meta">
-                          <CommentAuthorBadge item={reply} members={members} />
-                          <span className="editor-comment-time">{formatTime(reply.createdAt)}</span>
-                          <div className="editor-comment-actions">
-                            <button
-                              type="button"
-                              className="editor-comment-icon-btn is-danger"
-                              aria-label="删除回复"
-                              title="删除回复"
-                              onClick={() => void onDelete(reply.id)}
-                            >
-                              <TrashGlyph aria-hidden className="size-[12px]" />
-                            </button>
-                          </div>
-                        </div>
-                        <div className="editor-comment-text">{reply.body}</div>
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-
-                <div className="editor-comment-reply-box">
-                  <input
-                    type="text"
-                    className="editor-comment-reply-input"
-                    placeholder="回复…"
-                    aria-label="回复批注"
-                    value={replyDrafts[root.id] ?? ''}
-                    onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [root.id]: e.target.value }))}
-                    onKeyDown={(e) => {
-                      if (e.nativeEvent.isComposing) return
-                      if (e.key === 'Enter' && !e.shiftKey) {
-                        e.preventDefault()
-                        void submitReply(root.id)
-                      }
-                    }}
-                  />
-                </div>
-              </div>
-            )
-          })}
+          {viewedThreads.map((thread) => (
+            <CommentThreadCard
+              key={thread.root.id}
+              thread={thread}
+              isActive
+              detached={thread.root.status === 'open' && Boolean(thread.root.anchor) && detachedIds.has(thread.root.id)}
+              members={members}
+              replyValue={replyDrafts[thread.root.id] ?? ''}
+              onReplyChange={(val) => setReplyDrafts((prev) => ({ ...prev, [thread.root.id]: val }))}
+              onSubmitReply={() => void submitReply(thread.root.id)}
+              onSetStatus={(status) => {
+                void onSetStatus(thread.root.id, status)
+                if (thread.root.status === 'open' && viewedThreads.length <= 1) onClose()
+              }}
+              onDelete={(id) => {
+                void onDelete(id)
+                if (id === thread.root.id && viewedThreads.length <= 1) onClose()
+              }}
+              onAskAi={onAskAi}
+            />
+          ))}
           {totalOpenCount > 1 ? (
             <button
               type="button"

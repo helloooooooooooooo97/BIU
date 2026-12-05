@@ -89,9 +89,6 @@ export type SearchHit = {
   actions?: SearchAction[]
 }
 
-/** ⌘⇧F always opens global search. ⌘F does too, except inside the page editor. */
-export { isGlobalSearchHotkey } from './search-hotkey.ts'
-
 export type SessionHint = {
   id: string
   title: string

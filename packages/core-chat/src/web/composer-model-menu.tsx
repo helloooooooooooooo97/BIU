@@ -27,21 +27,6 @@ const FLYOUT_PAD = 8
 /** 二级菜单要比一级 panel / 同级 tip 更高；遇到聊天浮层时走 overlayZ 抬升。 */
 const FLYOUT_Z = 260
 
-export function placeComposerModelFlyout(
-  anchor: Pick<DOMRect, 'left' | 'right' | 'bottom'>,
-  menuWidth: number,
-  viewportWidth: number,
-  viewportHeight: number,
-) {
-  const fitsRight = anchor.right + FLYOUT_GAP + menuWidth <= viewportWidth - FLYOUT_PAD
-  const rawLeft = fitsRight ? anchor.right + FLYOUT_GAP : anchor.left - FLYOUT_GAP - menuWidth
-  const maxLeft = Math.max(FLYOUT_PAD, viewportWidth - menuWidth - FLYOUT_PAD)
-  return {
-    left: Math.min(Math.max(FLYOUT_PAD, Math.round(rawLeft)), maxLeft),
-    bottom: Math.round(viewportHeight - anchor.bottom),
-  }
-}
-
 function groupTitle(key: string, labels: Record<string, string>) {
   return (
     labels[key] ||

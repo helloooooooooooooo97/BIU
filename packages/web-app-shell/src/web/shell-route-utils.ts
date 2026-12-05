@@ -27,33 +27,6 @@ export function parseLegacyDatabaseReveal(pathname: string): {
   return { collection, recordId: decodeURIComponent(parts[1]!), unique: true }
 }
 
-type AgentSwitchHotkeyInput = {
-  key: string
-  metaKey: boolean
-  ctrlKey: boolean
-  altKey: boolean
-  shiftKey: boolean
-  isComposing?: boolean
-  repeat?: boolean
-  code?: string
-  getModifierState?: (key: string) => boolean
-}
-
-export function isAgentSwitchHotkey(event: AgentSwitchHotkeyInput) {
-  const ev: KeyboardEvent =
-    typeof event.getModifierState === 'function'
-      ? (event as unknown as KeyboardEvent)
-      : ({
-          ...event,
-          code: event.code ?? '',
-          repeat: Boolean(event.repeat),
-          getModifierState: (mod: string) => {
-            if (mod === 'Meta') return Boolean(event.metaKey)
-            if (mod === 'Control') return Boolean(event.ctrlKey)
-            if (mod === 'Alt') return Boolean(event.altKey)
-            if (mod === 'Shift') return Boolean(event.shiftKey)
-            return false
-          },
-        } as unknown as KeyboardEvent)
-  return matchesHotkey(ev, 'Mod+l', { ignoreRepeat: false })
+export function isAgentSwitchHotkey(event: KeyboardEvent) {
+  return matchesHotkey(event, 'Mod+l', { ignoreRepeat: false })
 }
