@@ -396,7 +396,6 @@ export const BIU_UI_EXPORTS = [
   'clampChatOverlayZ',
   'closeAllOverlays',
   'cn',
-  'computeFloatingPosition',
   'copyTextToClipboard',
   'ensureAttachmentListStyle',
   'ensureButtonStyle',

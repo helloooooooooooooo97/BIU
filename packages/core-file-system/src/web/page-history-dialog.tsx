@@ -11,7 +11,7 @@ import {
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { runWithFinally } from '@biu/biu-ui/async-utils'
 import { ensureStyleTag } from '@biu/biu-ui/style-tag'
-import { collapseDiffContext, computeLineDiff } from '../shared/text-diff.ts'
+import { collapseDiffContext, lineDiff } from '@biu/types/text-diff'
 
 export type PageRevisionFieldChange = {
   field: string
@@ -267,7 +267,7 @@ export function PageHistoryDialog({
 
   const diffLines = useMemo(() => {
     if (!detail) return []
-    return computeLineDiff(detail.prevBody, detail.body)
+    return lineDiff(detail.prevBody, detail.body)
   }, [detail])
 
   const hunks = useMemo(() => {
@@ -524,12 +524,12 @@ export function PageHistoryDialog({
                             ) : (
                               <div
                                 key={`l-${idx}`}
-                                className={`phist-diff-line${item.line.type === 'add' ? ' is-add' : item.line.type === 'del' ? ' is-del' : ''}`}
+                                className={`phist-diff-line${item.line.type === 'add' ? ' is-add' : item.line.type === 'remove' ? ' is-del' : ''}`}
                               >
                                 <span className="phist-ln">{item.line.oldLine ?? ''}</span>
                                 <span className="phist-ln">{item.line.newLine ?? ''}</span>
                                 <span className="phist-sig">
-                                  {item.line.type === 'add' ? '+' : item.line.type === 'del' ? '-' : ' '}
+                                  {item.line.type === 'add' ? '+' : item.line.type === 'remove' ? '-' : ' '}
                                 </span>
                                 <span>{item.line.text || ' '}</span>
                               </div>

@@ -1,4 +1,4 @@
-import { diffStats, lineDiff, type DiffLine } from '@biu/biu-ui/text-diff'
+import { diffStats, lineDiff, type DiffLine } from '@biu/types/text-diff'
 
 export { diffStats, lineDiff, type DiffLine }
 

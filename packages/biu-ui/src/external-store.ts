@@ -3,9 +3,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { createStore, type StoreApi } from 'zustand/vanilla'
 
 export interface ExternalStoreOptions<T> {
-  /** Custom equality comparator; defaults to `Object.is`. */
   equals?: (prev: T, next: T) => boolean
-  /** Optional callback invoked whenever a listener subscribes (e.g. lazy server hydration). */
   onSubscribe?: () => void
 }
 
@@ -14,57 +12,44 @@ export interface ExternalStore<T> {
   getSnapshot: () => T
   getVersion: () => number
   set: (next: T | ((prev: T) => T)) => T
-  /** Reset cached snapshot to re-evaluate lazily on next read (if lazy) or back to a value, then notify. */
   reset: (next?: T) => void
-  /** React 19 Compiler-safe hook reading the immutable snapshot or a selector slice. */
-  useSnapshot: {
-    (): T
-    <S>(selector: (snapshot: T) => S): S
-  }
+  useSnapshot: { (): T; <S>(selector: (snapshot: T) => S): S }
 }
 
-type StoreBox<T> = {
-  value: T
-  version: number
-}
+type StoreBox<T> = { value: T; version: number }
 
-/**
- * 统一的不可变外部状态原语（底层基于 `zustand/vanilla` + `useStore` + `useShallow`）：
- * - 每次变更生成新的不可变 snapshot 引用，经 Zustand + `useShallow` 驱动 React 19 订阅，
- *   消除未 memoize 的派生 selector 在 React 19 下触发无限重渲染的隐患；
- * - 内置 `Object.is` / 自定义相等判定跳过冗余通知，并隔离订阅者异常；
- * - 支持惰性初始化工厂（`() => T`），便于工作区切换时通过 `reset()` 清空并按需重建。
- */
+/** Immutable external store primitive built on `zustand/vanilla` + `useStore` + `useShallow`. */
 export function createExternalStore<T>(
   initial: T | (() => T),
   options: ExternalStoreOptions<T> = {},
 ): ExternalStore<T> {
   const equals = options.equals ?? Object.is
-  const isFactory = typeof initial === 'function'
-  const initFn = isFactory ? (initial as () => T) : null
-
-  let initialized = !isFactory
+  const initFn = typeof initial === 'function' ? (initial as () => T) : null
+  let initialized = !initFn
 
   const baseStore = createStore<StoreBox<T>>(() => ({
-    value: (isFactory ? undefined : initial) as T,
+    value: (initFn ? undefined : initial) as T,
     version: 0,
   }))
 
   const resolveBox = (box: StoreBox<T>): T => {
     if (!initialized) {
-      const computed = initFn!()
-      box.value = computed
+      box.value = initFn!()
       initialized = true
     }
     return box.value
   }
 
-  const getSnapshot = (): T => resolveBox(baseStore.getState())
+  const readBox = (): StoreBox<T> => {
+    const box = baseStore.getState()
+    resolveBox(box)
+    return box
+  }
 
-  const subscribe = (listener: () => void): (() => void) => {
-    const unsub = baseStore.subscribe(() => {
+  const safeSubscribe: StoreApi<StoreBox<T>>['subscribe'] = (listener) => {
+    const unsub = baseStore.subscribe((state, prev) => {
       try {
-        listener()
+        listener(state, prev)
       } catch {
         /* isolate subscriber errors */
       }
@@ -75,68 +60,42 @@ export function createExternalStore<T>(
 
   const storeApi: StoreApi<StoreBox<T>> = {
     ...baseStore,
-    subscribe: (listener) => {
-      const unsub = baseStore.subscribe((state, prevState) => {
-        try {
-          listener(state, prevState)
-        } catch {
-          /* isolate subscriber errors */
-        }
-      })
-      options.onSubscribe?.()
-      return unsub
-    },
-    getState: () => {
-      const box = baseStore.getState()
-      resolveBox(box)
-      return box
-    },
-    getInitialState: () => {
-      const box = baseStore.getState()
-      resolveBox(box)
-      return box
-    },
+    subscribe: safeSubscribe,
+    getState: readBox,
+    getInitialState: readBox,
   }
+
+  const getSnapshot = (): T => resolveBox(baseStore.getState())
 
   const set = (nextOrUpdater: T | ((prev: T) => T)): T => {
     const prev = getSnapshot()
-    const next =
-      typeof nextOrUpdater === 'function'
-        ? (nextOrUpdater as (prev: T) => T)(prev)
-        : nextOrUpdater
+    const next = typeof nextOrUpdater === 'function' ? (nextOrUpdater as (prev: T) => T)(prev) : nextOrUpdater
     if (equals(prev, next)) return prev
     initialized = true
-    const nextVersion = baseStore.getState().version + 1
-    baseStore.setState({ value: next, version: nextVersion }, true)
+    baseStore.setState({ value: next, version: baseStore.getState().version + 1 }, true)
     return next
   }
 
   const reset = (next?: T): void => {
-    const nextVersion = baseStore.getState().version + 1
-    if (next !== undefined) {
-      initialized = true
-      baseStore.setState({ value: next, version: nextVersion }, true)
-    } else if (initFn) {
-      initialized = false
-      baseStore.setState({ value: undefined as T, version: nextVersion }, true)
-    } else {
-      initialized = true
-      baseStore.setState({ value: initial as T, version: nextVersion }, true)
-    }
+    initialized = next !== undefined || !initFn
+    baseStore.setState(
+      { value: (next !== undefined ? next : initFn ? undefined : initial) as T, version: baseStore.getState().version + 1 },
+      true,
+    )
   }
 
   function useSnapshot(): T
   function useSnapshot<S>(selector: (state: T) => S): S
   function useSnapshot<S>(selector?: (state: T) => S): T | S {
-    const shallowSelector = useShallow((box: StoreBox<T>) => {
+    const shallow = useShallow((box: StoreBox<T>) => {
       const current = resolveBox(box)
       return selector ? selector(current) : current
     })
-    return useStore(storeApi, shallowSelector)
+    return useStore(storeApi, shallow)
   }
 
   return {
-    subscribe,
+    subscribe: (listener) => safeSubscribe(() => listener()),
     getSnapshot,
     getVersion: () => baseStore.getState().version,
     set,

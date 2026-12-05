@@ -64,12 +64,9 @@ export {
   overlayZ,
 } from './overlay-portal.ts'
 export {
-  computeFloatingPosition,
   useFloatingPosition,
   type FloatingPlacement,
   type FloatingPosition,
-  type FloatingRect,
-  type ComputeFloatingOptions,
   type UseFloatingPositionOptions,
 } from './floating-position.ts'
 export { RecordEmojiBoard } from './emoji-board.tsx'

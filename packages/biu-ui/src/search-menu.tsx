@@ -59,15 +59,12 @@ const CSS = `
 `
 
 const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
+const DbCommandContext = createContext(false)
 
-/**
- * Guard DOM APIs that `cmdk` expects (`ResizeObserver`, `Element.prototype.scrollIntoView`)
- * in headless test environments such as jsdom. No-op in real browsers.
- */
 function ensureCmdkDom() {
   if (typeof window === 'undefined') return
   if (typeof globalThis.ResizeObserver === 'undefined') {
-    globalThis.ResizeObserver = class ResizeObserver {
+    globalThis.ResizeObserver = class {
       observe() {}
       unobserve() {}
       disconnect() {}
@@ -78,97 +75,38 @@ function ensureCmdkDom() {
   }
 }
 
-const DbCommandContext = createContext(false)
+export const useInsideDbCommand = () => useContext(DbCommandContext)
+export const ensureDbSearchStyle = () => ensureStyleTag(STYLE_ID, CSS)
+export const DbCommandInput = Command.Input
+export const DbCommandList = Command.List
+export const DbCommandEmpty = Command.Empty
+export const DbCommandItem = Command.Item
 
-export function useInsideDbCommand(): boolean {
-  return useContext(DbCommandContext)
-}
-
-export function ensureDbSearchStyle() {
-  ensureStyleTag(STYLE_ID, CSS)
-}
-
-export function DbCommand({
-  shouldFilter = false,
-  loop = true,
-  children,
-  ...rest
-}: ComponentPropsWithRef<typeof Command>) {
-  useIsomorphicLayoutEffect(() => {
-    ensureCmdkDom()
-  }, [])
+export function DbCommand({ shouldFilter = false, loop = true, children, ...rest }: ComponentPropsWithRef<typeof Command>) {
+  useIsomorphicLayoutEffect(ensureCmdkDom, [])
   return (
-    <DbCommandContext.Provider value={true}>
+    <DbCommandContext value={true}>
       <Command shouldFilter={shouldFilter} loop={loop} {...rest}>
         {children}
       </Command>
-    </DbCommandContext.Provider>
+    </DbCommandContext>
   )
 }
 
-export function DbCommandInput(props: ComponentPropsWithRef<typeof Command.Input>) {
-  return <Command.Input {...props} />
-}
-
-export function DbCommandList(props: ComponentPropsWithRef<typeof Command.List>) {
-  return <Command.List {...props} />
-}
-
-export function DbCommandEmpty(props: ComponentPropsWithRef<typeof Command.Empty>) {
-  return <Command.Empty {...props} />
-}
-
-export function DbCommandItem({
-  children,
-  ...rest
-}: ComponentPropsWithRef<typeof Command.Item>) {
-  const inside = useContext(DbCommandContext)
-  if (!inside) {
-    if (rest.asChild) return <>{children}</>
-    return (
-      <div className={rest.className} style={rest.style}>
-        {children}
-      </div>
-    )
-  }
-  return <Command.Item {...rest}>{children}</Command.Item>
-}
-
-function handleCommandKeyDown(
-  event: ReactKeyboardEvent<HTMLDivElement>,
-  options: { onClose?: () => void; onEnter?: () => void },
-) {
+function handleCommandKeyDown(event: ReactKeyboardEvent<HTMLDivElement>, options: { onClose?: () => void; onEnter?: () => void }) {
   if (event.key === 'Escape' && options.onClose) {
     event.preventDefault()
     options.onClose()
-    return
-  }
-  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+  } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     event.stopPropagation()
-    return
-  }
-  if (event.key === 'Enter') {
+  } else if (event.key === 'Enter') {
     event.stopPropagation()
-    const composing = event.nativeEvent.isComposing || event.keyCode === 229
-    if (composing) return
-    const selected = event.currentTarget.querySelector('[cmdk-item=""][aria-selected="true"]')
-    if (!selected && options.onEnter) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (options.onEnter && !event.currentTarget.querySelector('[cmdk-item=""][aria-selected="true"]')) {
       event.preventDefault()
       options.onEnter()
     }
   }
-}
-
-function SearchMark() {
-  return (
-    <svg aria-hidden viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
-      <path
-        fillRule="evenodd"
-        d="M11.5 7a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0Zm-.82 4.26a6 6 0 1 1 1.06-1.06l3.04 3.04a.75.75 0 1 1-1.06 1.06l-3.04-3.04Z"
-        clipRule="evenodd"
-      />
-    </svg>
-  )
 }
 
 export function DbMenu({
@@ -185,16 +123,9 @@ export function DbMenu({
   footer?: ReactNode
   className?: string
 } & Record<string, unknown>) {
-  useIsomorphicLayoutEffect(() => {
-    ensureDbSearchStyle()
-  }, [])
+  useIsomorphicLayoutEffect(ensureDbSearchStyle, [])
   return (
-    <AnchorMenu
-      anchor={anchor}
-      onClose={onClose}
-      className={className ? `db-search-menu fsdb-page ${className}` : 'db-search-menu fsdb-page'}
-      {...rest}
-    >
+    <AnchorMenu anchor={anchor} onClose={onClose} className={className ? `db-search-menu fsdb-page ${className}` : 'db-search-menu fsdb-page'} {...rest}>
       {children}
       {footer ? <div className="db-search-foot">{footer}</div> : null}
     </AnchorMenu>
@@ -242,14 +173,14 @@ export function DbSearchMenu({
         onKeyDown={(event) => handleCommandKeyDown(event, { onClose, onEnter })}
       >
         <label className="db-search-field">
-          <SearchMark />
-          <Command.Input
-            ref={inputRef}
-            value={query}
-            placeholder={placeholder}
-            aria-label={placeholder}
-            onValueChange={onQuery}
-          />
+          <svg aria-hidden viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
+            <path
+              fillRule="evenodd"
+              d="M11.5 7a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0Zm-.82 4.26a6 6 0 1 1 1.06-1.06l3.04 3.04a.75.75 0 1 1-1.06 1.06l-3.04-3.04Z"
+              clipRule="evenodd"
+            />
+          </svg>
+          <Command.Input ref={inputRef} value={query} placeholder={placeholder} aria-label={placeholder} onValueChange={onQuery} />
         </label>
         <Command.List className="db-search-list" label={placeholder}>
           {children}
@@ -281,9 +212,7 @@ export function PickPanel({
   className?: string
   defaultValue?: string
 }) {
-  useIsomorphicLayoutEffect(() => {
-    ensureDbSearchStyle()
-  }, [])
+  useIsomorphicLayoutEffect(ensureDbSearchStyle, [])
   return (
     <DbCommand
       className={className ? `db-pick ${className}` : 'db-pick'}
@@ -293,13 +222,7 @@ export function PickPanel({
     >
       {picked ? <div className="db-pick-picked">{picked}</div> : null}
       <label className="db-search-field">
-        <Command.Input
-          value={query}
-          autoFocus
-          placeholder={placeholder}
-          aria-label={placeholder || '搜索'}
-          onValueChange={onQuery}
-        />
+        <Command.Input value={query} autoFocus placeholder={placeholder} aria-label={placeholder || '搜索'} onValueChange={onQuery} />
       </label>
       <Command.List className="db-pick-list" label={placeholder || '选项'}>
         {children}
@@ -324,24 +247,6 @@ export function PickOption({
   title?: string
   value?: string
 }) {
-  const inside = useContext(DbCommandContext)
-  if (!inside) {
-    return (
-      <button
-        type="button"
-        title={title}
-        aria-pressed={selected || undefined}
-        className={`db-pick-option${selected ? ' is-on' : ''}${className ? ` ${className}` : ''}`}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={(event) => {
-          event.stopPropagation()
-          onClick()
-        }}
-      >
-        {children}
-      </button>
-    )
-  }
   return (
     <Command.Item asChild value={value} onSelect={() => onClick()}>
       <button
@@ -371,23 +276,6 @@ export function DbSearchOption({
   mark?: ReactNode
   value?: string
 }) {
-  const inside = useContext(DbCommandContext)
-  if (!inside) {
-    return (
-      <button
-        type="button"
-        className={`db-search-option${selected ? ' is-selected' : ''}`}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={(event) => {
-          event.stopPropagation()
-          onClick()
-        }}
-      >
-        <span className="db-search-option-main">{children}</span>
-        {mark}
-      </button>
-    )
-  }
   return (
     <Command.Item asChild value={value} onSelect={() => onClick()}>
       <button
