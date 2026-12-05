@@ -1,25 +1,94 @@
-function decodeEntities(text: string) {
-  return text
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16)))
+import { load, type Cheerio } from 'cheerio'
+
+const BLOCK_TAGS = new Set([
+  'address',
+  'article',
+  'aside',
+  'blockquote',
+  'br',
+  'caption',
+  'dd',
+  'details',
+  'dialog',
+  'div',
+  'dl',
+  'dt',
+  'fieldset',
+  'figcaption',
+  'figure',
+  'footer',
+  'form',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'hgroup',
+  'hr',
+  'li',
+  'main',
+  'nav',
+  'ol',
+  'p',
+  'pre',
+  'section',
+  'summary',
+  'table',
+  'tbody',
+  'td',
+  'tfoot',
+  'th',
+  'thead',
+  'title',
+  'tr',
+  'ul',
+])
+
+const SKIP_TAGS = new Set(['script', 'style', 'noscript', 'template'])
+
+type DomLikeNode = {
+  type?: string
+  name?: string
+  data?: string
+  children?: unknown[]
 }
 
-export function stripTags(html: string) {
-  return decodeEntities(
-    html
-      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-      .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
-      .replace(/<[^>]+>/g, ' '),
-  )
-    .replace(/\s+/g, ' ')
-    .trim()
+function collectVisibleText(node: DomLikeNode, chunks: string[]): void {
+  if (node.type === 'text') {
+    if (node.data) chunks.push(node.data)
+    return
+  }
+  const tag = node.name?.toLowerCase()
+  if (tag && SKIP_TAGS.has(tag)) return
+  const isBlock = Boolean(tag && BLOCK_TAGS.has(tag))
+  if (isBlock) chunks.push(' ')
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) {
+      if (child && typeof child === 'object') {
+        collectVisibleText(child as DomLikeNode, chunks)
+      }
+    }
+  }
+  if (isBlock) chunks.push(' ')
+}
+
+function extractSelectionText(selection: Cheerio<unknown>): string {
+  const chunks: string[] = []
+  selection.each((_, node) => {
+    if (node && typeof node === 'object') {
+      collectVisibleText(node as DomLikeNode, chunks)
+    }
+  })
+  return chunks.join('').replace(/\s+/g, ' ').trim()
+}
+
+export function stripTags(html: string): string {
+  if (!html) return ''
+  const isFullDoc = /<(?:!doctype|html|head|body)\b/i.test(html)
+  const $ = load(html, null, isFullDoc)
+  return extractSelectionText($.root())
 }
 
 export type SearchHit = { url: string; title: string; snippet: string }
@@ -50,35 +119,48 @@ export function unwrapBingHref(href: string) {
 }
 
 export function parseDuckDuckGoHtml(html: string): SearchHit[] {
+  const $ = load(html)
   const hits: SearchHit[] = []
   const seen = new Set<string>()
-  const blockRe =
-    /<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>([\s\S]*?)(?=<a[^>]*class="[^"]*result__a|$)/gi
-  for (const match of html.matchAll(blockRe)) {
-    const url = unwrapDuckHref(decodeEntities(match[1] ?? ''))
-    const title = stripTags(match[2] ?? '')
-    const snippetMatch = /class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/(?:a|td|div)>/i.exec(match[3] ?? '')
-    const snippet = stripTags(snippetMatch?.[1] ?? '')
-    if (!title || !url || seen.has(url)) continue
-    seen.add(url)
-    hits.push({ title, url, snippet })
-  }
+  let current: SearchHit | null = null
+
+  $('a.result__a, .result__snippet').each((_, el) => {
+    const $el = $(el)
+    if ($el.is('a.result__a')) {
+      const url = unwrapDuckHref($el.attr('href') ?? '')
+      const title = extractSelectionText($el)
+      if (!title || !url || seen.has(url)) {
+        current = null
+        return
+      }
+      seen.add(url)
+      current = { title, url, snippet: '' }
+      hits.push(current)
+    } else if (current && !current.snippet) {
+      current.snippet = extractSelectionText($el)
+    }
+  })
+
   return hits
 }
 
 export function parseBingHtml(html: string): SearchHit[] {
+  const $ = load(html)
   const hits: SearchHit[] = []
   const seen = new Set<string>()
-  const blockRe = /<li class="b_algo"[\s\S]*?<h2[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>([\s\S]*?)<\/li>/gi
-  for (const match of html.matchAll(blockRe)) {
-    const url = unwrapBingHref(decodeEntities(match[1] ?? ''))
-    const title = stripTags(match[2] ?? '')
-    const snippetMatch = /<p[^>]*>([\s\S]*?)<\/p>/i.exec(match[3] ?? '')
-    const snippet = stripTags(snippetMatch?.[1] ?? '')
-    if (!title || !/^https?:/i.test(url) || /bing\.com\/(ck|search|aclick)/i.test(url) || seen.has(url)) continue
+
+  $('li.b_algo').each((_, el) => {
+    const $item = $(el)
+    const $link = $item.find('h2 a[href]').first()
+    if (!$link.length) return
+    const url = unwrapBingHref($link.attr('href') ?? '')
+    const title = extractSelectionText($link)
+    const snippet = extractSelectionText($item.find('p').first())
+    if (!title || !/^https?:/i.test(url) || /bing\.com\/(ck|search|aclick)/i.test(url) || seen.has(url)) return
     seen.add(url)
     hits.push({ title, url, snippet })
-  }
+  })
+
   return hits
 }
 
@@ -137,11 +219,13 @@ export function extForImage(type: string, url: string) {
   return match ? match[0].toLowerCase().replace('jpeg', 'jpg') : '.bin'
 }
 
-export function extractPageImages(html: string, pageUrl: string, limit = 12) {
+export function extractPageImages(html: string, pageUrl: string, limit = 12): string[] {
+  const $ = load(html)
   const out: string[] = []
   const seen = new Set<string>()
-  const push = (raw: string) => {
-    const href = decodeEntities(raw.trim())
+  const push = (raw: string | undefined) => {
+    if (!raw || out.length >= limit) return
+    const href = raw.trim()
     if (!href || href.startsWith('data:')) return
     let url: URL
     try {
@@ -154,24 +238,25 @@ export function extractPageImages(html: string, pageUrl: string, limit = 12) {
     seen.add(url.href)
     out.push(url.href)
   }
-  for (const match of html.matchAll(/<meta[^>]+(?:property|name)="(?:og:image|twitter:image)"[^>]+content="([^"]+)"/gi)) {
-    push(match[1] ?? '')
-    if (out.length >= limit) return out
-  }
-  for (const match of html.matchAll(/<meta[^>]+content="([^"]+)"[^>]+(?:property|name)="(?:og:image|twitter:image)"/gi)) {
-    push(match[1] ?? '')
-    if (out.length >= limit) return out
-  }
-  for (const match of html.matchAll(/<img[^>]+src="([^"]+)"/gi)) {
-    push(match[1] ?? '')
-    if (out.length >= limit) return out
-  }
-  if (out.length < limit) {
-    for (const match of html.matchAll(/<img[^>]+src='([^']+)'/gi)) {
-      push(match[1] ?? '')
-      if (out.length >= limit) break
+
+  $('meta[content]').each((_, el) => {
+    if (out.length >= limit) return false
+    const $el = $(el)
+    const key = ($el.attr('property') ?? $el.attr('name') ?? '').trim().toLowerCase()
+    if (key === 'og:image' || key === 'twitter:image') {
+      push($el.attr('content'))
     }
+    return undefined
+  })
+
+  if (out.length < limit) {
+    $('img[src]').each((_, el) => {
+      if (out.length >= limit) return false
+      push($(el).attr('src'))
+      return undefined
+    })
   }
+
   return out
 }
 
