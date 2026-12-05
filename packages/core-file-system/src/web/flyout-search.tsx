@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { useOptionCursor } from '@biu/biu-ui/db-search'
+import { DbCommand, DbCommandInput, DbCommandList, useInsideDbCommand } from '@biu/biu-ui/db-search'
 
 export function flyoutQueryMatch(text: string, q: string) {
   const needle = q.trim().toLowerCase()
@@ -17,10 +17,35 @@ export function FlyoutSearch({
   onListKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void
 }) {
   const ref = useRef<HTMLInputElement>(null)
+  const insideCommand = useInsideDbCommand()
   useEffect(() => {
     const id = window.requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }))
     return () => window.cancelAnimationFrame(id)
   }, [])
+  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Escape') {
+      if (!value) return
+      event.preventDefault()
+      event.stopPropagation()
+      onChange('')
+      return
+    }
+    onListKeyDown?.(event)
+  }
+  if (insideCommand) {
+    return (
+      <DbCommandInput
+        ref={ref}
+        className="tasks-sort-search font-medium"
+        data-testid="tasks-sort-search"
+        value={value}
+        placeholder="搜索…"
+        aria-label="搜索"
+        onValueChange={onChange}
+        onKeyDown={handleKeyDown}
+      />
+    )
+  }
   return (
     <input
       ref={ref}
@@ -30,16 +55,7 @@ export function FlyoutSearch({
       placeholder="搜索…"
       aria-label="搜索"
       onChange={(event) => onChange(event.target.value)}
-      onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
-        if (event.key === 'Escape') {
-          if (!value) return
-          event.preventDefault()
-          event.stopPropagation()
-          onChange('')
-          return
-        }
-        onListKeyDown?.(event)
-      }}
+      onKeyDown={handleKeyDown}
     />
   )
 }
@@ -60,13 +76,21 @@ export function SearchableFlyout({
   children: (q: string) => ReactNode
 }) {
   const [q, setQ] = useState('')
-  const { listRef, onKeyDown } = useOptionCursor(q)
   return (
-    <div className={`fsdb-tool-flyout ${className}`} role="menu" onKeyDown={(event) => onKeyDown(event)}>
-      <FlyoutSearch value={q} onChange={setQ} onListKeyDown={onKeyDown} />
-      <div className="tasks-sort-list" ref={listRef}>
+    <DbCommand
+      className={`fsdb-tool-flyout ${className}`}
+      role="menu"
+      label="搜索"
+      onKeyDown={(event) => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter') {
+          event.stopPropagation()
+        }
+      }}
+    >
+      <FlyoutSearch value={q} onChange={setQ} />
+      <DbCommandList className="tasks-sort-list" label="选项">
         {children(q)}
-      </div>
-    </div>
+      </DbCommandList>
+    </DbCommand>
   )
 }

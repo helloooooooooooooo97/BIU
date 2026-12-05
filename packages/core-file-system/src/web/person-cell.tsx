@@ -426,6 +426,7 @@ export function PersonPickPanel({
       {visibleMembers.map((member) => (
         <PickOption
           key={`user:${member.id}`}
+          value={`user:${member.id}`}
           className="fsdb-person-option"
           selected={selected === `user:${member.id}`}
           onClick={() => pick({ kind: 'user', name: member.name, accountId: member.id })}
@@ -445,6 +446,7 @@ export function PersonPickPanel({
       {visibleAgents.map((person) => (
         <PickOption
           key={person.id}
+          value={person.id}
           className="fsdb-person-option"
           selected={selected === person.id}
           onClick={() =>

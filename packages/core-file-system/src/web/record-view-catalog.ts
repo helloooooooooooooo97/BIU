@@ -1,6 +1,6 @@
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
 import { apiFetch } from '@biu/biu-ui/api-client'
-import { useSyncExternalStore } from 'react'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 import { FSDB_CHANGE_EVENT, emitFsdbChange, parseFsdbChange } from '@biu/type-file-system'
 import {
   parseRecordLayouts,
@@ -34,8 +34,7 @@ const store = new BoundedMap<string, RecordViewCatalog>(200)
 registerWorkspaceCache('record-view-catalog', () => {
   store.clear()
 })
-let seq = 0
-const listeners = new Set<() => void>()
+const catalogTick = createExternalStore(0)
 
 export function recordViewCatalogKey(collectionPath: string, recordId: string) {
   return `${normalizeCollectionPath(collectionPath)}\0${String(recordId ?? '').trim()}`
@@ -48,8 +47,7 @@ export function recordViewCatalogPath(collectionPath: string, recordId: string) 
 }
 
 function bump() {
-  seq += 1
-  for (const fn of listeners) fn()
+  catalogTick.set((v) => v + 1)
 }
 
 function readJson(key: string): Record<string, unknown> {
@@ -174,12 +172,11 @@ export function hydrateRecordViewCatalog(
 }
 
 export function subscribeRecordViewCatalog(fn: () => void) {
-  listeners.add(fn)
-  return () => listeners.delete(fn)
+  return catalogTick.subscribe(fn)
 }
 
 export function useRecordViewCatalog(collectionPath: string, recordId: string) {
-  const version = useSyncExternalStore(subscribeRecordViewCatalog, () => seq)
+  const version = catalogTick.useSnapshot()
   return version >= 0
     ? getRecordViewCatalog(collectionPath, recordId)
     : ({ views: [], propViews: [] } as unknown as ReturnType<typeof getRecordViewCatalog>)

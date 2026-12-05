@@ -1,6 +1,6 @@
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
-import { useSyncExternalStore } from 'react'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 import { BIU_ASSET_CHANGED_EVENT } from '@biu/type-file-system'
 import type { RecordSandboxView } from '@biu/type-file-system/record-views'
 import { parseRecordLayouts, parseRecordSandboxes, seedRecordSandbox } from '@biu/type-file-system/record-views'
@@ -20,14 +20,12 @@ export function assetEtag(raw: string) {
 
 const MAX_FILE_CACHE_ENTRIES = 200
 const fileCache = new BoundedMap<string, { text: string; etag: string }>(MAX_FILE_CACHE_ENTRIES)
-let fileSeq = 0
-const fileListeners = new Set<() => void>()
+const fileTick = createExternalStore(0)
 
 registerWorkspaceCache('record-sandboxes-files', () => {
   if (fileCache.size === 0) return
   fileCache.clear()
-  fileSeq += 1
-  for (const fn of fileListeners) fn()
+  fileTick.set((v) => v + 1)
 })
 
 export class RecordViewFileConflictError extends Error {
@@ -45,8 +43,7 @@ function cacheKey(collectionPath: string, recordId: string, name: string) {
 }
 
 function bumpFile() {
-  fileSeq += 1
-  for (const fn of fileListeners) fn()
+  fileTick.set((v) => v + 1)
 }
 
 function touchCache(key: string, entry: { text: string; etag: string }) {
@@ -61,14 +58,11 @@ export function peekRecordViewFile(collectionPath: string, recordId: string, nam
   return fileCache.get(cacheKey(collectionPath, recordId, name))?.text
 }
 export function subscribeRecordViewFileTick(fn: () => void) {
-  fileListeners.add(fn)
-  return () => {
-    fileListeners.delete(fn)
-  }
+  return fileTick.subscribe(fn)
 }
 
 export function useRecordViewFileTick() {
-  return useSyncExternalStore(subscribeRecordViewFileTick, () => fileSeq)
+  return fileTick.useSnapshot()
 }
 
 /** 远端改了沙盒 jsx：丢掉内存缓存。etag 相同则是本机刚写过，不刷。 */

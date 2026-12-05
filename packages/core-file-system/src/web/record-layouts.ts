@@ -1,5 +1,6 @@
 import { readStorageString, writeStorageString } from '@biu/biu-ui/client-storage'
 import { apiFetch } from '@biu/biu-ui/api-client'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 import { useSyncExternalStore } from 'react'
 import { withClientTabHeaders } from './db-client.ts'
 import { emitViewCatalogChange, getRecordViewCatalog, patchRecordViewCatalog, subscribeRecordViewCatalog } from './record-view-catalog.ts'
@@ -22,8 +23,7 @@ export { DEFAULT_RECORD_LAYOUT_ID, DEFAULT_RECORD_PROP_VIEW_ID, defaultRecordLay
 const DISPLAY_KEY = 'biu.record.layout.display'
 
 const display = new Map<string, Partial<RecordLayoutView>>()
-let seq = 0
-const listeners = new Set<() => void>()
+const layoutsTick = createExternalStore(0)
 
 registerWorkspaceCache('record-layouts-display', () => {
   if (display.size === 0) return
@@ -32,15 +32,14 @@ registerWorkspaceCache('record-layouts-display', () => {
 })
 
 function bump() {
-  seq += 1
-  for (const fn of listeners) fn()
+  layoutsTick.set((v) => v + 1)
 }
 
 export function subscribeRecordLayouts(fn: () => void) {
   const offCatalog = subscribeRecordViewCatalog(fn)
-  listeners.add(fn)
+  const offLayouts = layoutsTick.subscribe(fn)
   return () => {
-    listeners.delete(fn)
+    offLayouts()
     offCatalog()
   }
 }
@@ -121,12 +120,12 @@ export function setActiveRecordLayoutId(collectionPath: string, recordId: string
 }
 
 export function useRecordLayouts(collectionPath: string, recordId: string, fallbackContent = 'doc') {
-  const version = useSyncExternalStore(subscribeRecordLayouts, () => seq)
+  const version = useSyncExternalStore(subscribeRecordLayouts, () => layoutsTick.getSnapshot())
   return version >= 0 ? listedRecordLayouts(collectionPath, recordId, fallbackContent) : []
 }
 
 export function useActiveRecordLayout(collectionPath: string, recordId: string, fallbackContent = 'doc') {
-  const version = useSyncExternalStore(subscribeRecordLayouts, () => seq)
+  const version = useSyncExternalStore(subscribeRecordLayouts, () => layoutsTick.getSnapshot())
   return version >= 0
     ? getActiveRecordLayout(collectionPath, recordId, fallbackContent)
     : ({ id: DEFAULT_RECORD_LAYOUT_ID, name: '', contentViewId: fallbackContent } as ReturnType<typeof getActiveRecordLayout>)

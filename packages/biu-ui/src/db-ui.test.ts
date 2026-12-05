@@ -35,10 +35,30 @@ test('CellSelect opens shared DbSearchMenu, filters options, supports keyboard n
   // Empty-value options must not appear in the menu
   assert.equal(screen.queryByText('空项应被过滤'), null)
 
+  // Combobox / listbox ARIA semantics from cmdk
+  assert.equal(searchInput.getAttribute('role'), 'combobox')
+  assert.ok(searchInput.getAttribute('aria-controls'))
+  assert.ok(document.querySelector('[role="listbox"]'))
+  assert.ok(document.querySelectorAll('[role="option"]').length === 2)
+
+  // ArrowDown moves selection from first option ('open') to second ('done'), ArrowUp moves back, Escape closes
+  fireEvent.keyDown(searchInput, { key: 'ArrowDown' })
+  const optionsAfterDown = Array.from(document.querySelectorAll('[role="option"]'))
+  assert.equal(optionsAfterDown[1]?.getAttribute('aria-selected'), 'true')
+  fireEvent.keyDown(searchInput, { key: 'ArrowUp' })
+  assert.equal(optionsAfterDown[0]?.getAttribute('aria-selected'), 'true')
+
   // Filtering and pressing Enter selects the matched option
   fireEvent.change(searchInput, { target: { value: '完成' } })
   fireEvent.keyDown(searchInput, { key: 'Enter' })
   assert.deepEqual(picked, ['done'])
+
+  // Re-open and verify Escape dismisses the menu
+  fireEvent.click(trigger)
+  const reopenInput = document.querySelector('.db-search-field input') as HTMLInputElement
+  assert.ok(reopenInput)
+  fireEvent.keyDown(reopenInput, { key: 'Escape' })
+  assert.equal(document.querySelector('.db-search-menu'), null)
 })
 
 test('CellMulti displays TagChips without inline text input and toggles/creates tags inside DbMenu', () => {

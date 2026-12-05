@@ -1,5 +1,6 @@
 import type { CollectionSchema, DbRecord } from '@biu/type-file-system'
 import { BoundedMap, registerWorkspaceCache } from '@biu/biu-ui/cache'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 import { normalizeRecordIconValue } from '@biu/biu-ui/record-icon'
 import type { SavedView } from './saved-view.ts'
 import { DATA_COLLECTION_PATH, TRASH_COLLECTION_PATH } from './database-path.ts'
@@ -98,8 +99,7 @@ export function nextPreviewLimit(loaded: number, total: number) {
 }
 
 const totalCache = new BoundedMap<string, number>(256)
-const totalListeners = new Set<() => void>()
-let totalsVersion = 0
+const totalsTick = createExternalStore(0)
 
 registerWorkspaceCache('sidebar-preview-totals', () => {
   invalidatePreviewTotals()
@@ -132,14 +132,12 @@ export function invalidatePreviewTotalsForFsdbChange(change: { scope?: string; p
 export function rememberPreviewTotal(key: string, total: number) {
   if (totalCache.get(key) === total) return
   totalCache.set(key, total)
-  totalsVersion += 1
-  for (const fn of totalListeners) fn()
+  totalsTick.set((v) => v + 1)
 }
 
 export function invalidatePreviewTotals() {
   totalCache.clear()
-  totalsVersion += 1
-  for (const fn of totalListeners) fn()
+  totalsTick.set((v) => v + 1)
 }
 
 /** Drop sibling-view counts for this table so they refetch; keep the open view’s bumped total. */
@@ -153,8 +151,7 @@ export function forgetPreviewTotalsForPath(path: string, keepPrefix?: string) {
     dropped = true
   }
   if (!dropped) return
-  totalsVersion += 1
-  for (const fn of totalListeners) fn()
+  totalsTick.set((v) => v + 1)
 }
 
 export function rememberPreviewTotalForView(path: string, viewId: string | null | undefined, total: number) {
@@ -175,7 +172,7 @@ export function rememberPreviewTotalForView(path: string, viewId: string | null 
 }
 
 export function getPreviewTotalsVersion() {
-  return totalsVersion
+  return totalsTick.getSnapshot()
 }
 
 export function getPreviewTotal(key: string) {
@@ -183,10 +180,7 @@ export function getPreviewTotal(key: string) {
 }
 
 export function subscribePreviewTotals(fn: () => void) {
-  totalListeners.add(fn)
-  return () => {
-    totalListeners.delete(fn)
-  }
+  return totalsTick.subscribe(fn)
 }
 
 export function viewTotalKey(path: string, view: Pick<SavedView, 'id' | 'sortField' | 'sortDir' | 'filters' | 'query'>) {

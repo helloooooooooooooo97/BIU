@@ -1,4 +1,5 @@
 import { BoundedMap } from '@biu/biu-ui/cache'
+import { createExternalStore } from '@biu/biu-ui/external-store'
 
 export type CrumbRecord = { id: string; label: string; emoji?: string; mascot?: unknown }
 
@@ -26,23 +27,18 @@ function keepCrumbLabel(row: CrumbRecord, prev?: CrumbRecord) {
   return next || last || row.id
 }
 
-let crumbsVersion = 0
-const crumbListeners = new Set<() => void>()
+const crumbsTick = createExternalStore(0)
 
 function emitCrumbs() {
-  crumbsVersion += 1
-  for (const fn of crumbListeners) fn()
+  crumbsTick.set((v) => v + 1)
 }
 
 export function getCrumbsVersion() {
-  return crumbsVersion
+  return crumbsTick.getSnapshot()
 }
 
 export function subscribeCrumbs(fn: () => void) {
-  crumbListeners.add(fn)
-  return () => {
-    crumbListeners.delete(fn)
-  }
+  return crumbsTick.subscribe(fn)
 }
 
 export function rememberRecords(collectionPath: string, rows: CrumbRecord[], viewId?: string) {
