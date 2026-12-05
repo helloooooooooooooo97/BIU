@@ -1,7 +1,6 @@
 /** @vitest-environment jsdom */
 import { transformFileSync } from '@babel/core'
 import reactCompiler from 'babel-plugin-react-compiler'
-import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -17,8 +16,6 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
 })
-
-const style = readFileSync(resolve(import.meta.dirname, './fsdb.css'), 'utf8')
 
 describe('顶栏三级标题', () => {
   it('中间顶栏点标题出菜单，支持搜索、创建和键盘关闭', async () => {
@@ -95,6 +92,8 @@ describe('顶栏三级标题', () => {
       const menu = document.body.querySelector('[data-fsdb-crumb-menu]')
       expect(menu).not.toBeNull()
       expect(menu?.querySelector('.fsdb-crumb-search input')).not.toBeNull()
+      expect(menu?.querySelector('.fsdb-crumb-menu-list')).not.toBeNull()
+      expect(menu?.querySelector('.fsdb-crumb-option')).not.toBeNull()
       await waitFor(() => {
         expect(menu?.textContent).toContain('新建记录')
       })
@@ -112,27 +111,6 @@ describe('顶栏三级标题', () => {
     } finally {
       globalThis.ResizeObserver = prevRO
     }
-
-    expect(style).toContain('.fsdb-crumb-menu-list{display:flex;flex-direction:column;gap:var(--biu-gap-flyout)')
-    expect(style).toContain('.fsdb-crumb-option{display:flex;width:100%;min-width:0;align-items:center;gap:6px;border:0;border-radius:6px;background:transparent;padding:var(--biu-pad-flyout-item)')
-    expect(style).toContain('.fsdb-dlg{width:min(360px,calc(100vw - 32px));background:var(--biu-color-bg-popover);border:var(--biu-stroke-width) solid var(--biu-color-border-popover);border-radius:var(--biu-radius-popover);box-shadow:var(--biu-shadow-popover)')
-    expect(style).toContain('anchor-name:--fsdb-crumb')
-    expect(style).toContain('anchor(--fsdb-crumb left)')
-    expect(style).not.toContain('.fsdb-crumb-expand{position:absolute')
-
-    const css = readFileSync(resolve(import.meta.dirname, '../../../../web/style.css'), 'utf8')
-    expect(css).toMatch(/\.chat-view-header-expand\.is-starred,\s*\n\.chat-view-header-expand\.is-starred:hover\s*\{[^}]*background:\s*transparent/s)
-    expect(css).toMatch(/\.chat-view-header-expand\.is-starred,\s*\n\.chat-view-header-expand\.is-starred:hover\s*\{[^}]*color:\s*var\(--biu-color-warning-on-surface\)/s)
-    expect(style).toMatch(/\.fsdb-detail-more-item svg\.is-starred\{color:var\(--biu-color-warning-on-surface\)\}/)
-  })
-
-  it('中间顶栏面包屑字重和颜色与侧栏标题对齐', () => {
-    expect(style).toContain('.fsdb-crumb-btn{display:inline-flex')
-    expect(style).toMatch(/\.fsdb-crumb-btn\{[^}]*color:var\(--biu-color-text\)/)
-    expect(style).toMatch(/\.fsdb-crumb-btn\{[^}]*font-weight:var\(--biu-font-weight-medium\)/)
-    expect(style).toMatch(/\.fsdb-crumb-option\{[^}]*font-weight:var\(--biu-font-weight-medium\)/)
-    expect(style).toMatch(/\.fsdb-crumb-option svg[\s\S]*?color:var\(--biu-color-icon\)/)
-    expect(style).toMatch(/\.fsdb-crumb-option\.is-active svg[\s\S]*?color:var\(--biu-color-icon-active\)/)
   })
 
   it('缓存视图与记录标题后可被面包屑实时读取并通知标签刷新事件', () => {

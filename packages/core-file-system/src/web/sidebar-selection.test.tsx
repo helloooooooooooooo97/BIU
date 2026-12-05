@@ -36,9 +36,19 @@ beforeEach(() => {
     disconnect() {}
   })
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains('fsdb-right-body') ? 600 : 37
+  })
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(960)
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains('fsdb-right-body') ? 600 : 37
+  })
   Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://test.local')
+    if (url.pathname === '/api/db/view-bootstrap') {
+      return new Response('Not Found', { status: 404 })
+    }
     const path = url.searchParams.get('path') ?? ''
     const body = url.pathname === '/api/db/saved-views'
       ? {
@@ -112,6 +122,10 @@ test('sidebar view clicks do not close a record through the previous view route'
     </>
   }
   const result = render(<RoutedCollection />)
+  const toggleBtn = await result.findByTestId(`sidebar-toggle-table-${path}`)
+  if (toggleBtn.getAttribute('aria-expanded') !== 'true') {
+    fireEvent.click(toggleBtn)
+  }
   const button = await result.findByRole('button', { name: target.name })
   await waitFor(() => assert.ok(result.container.querySelector('tr[data-record-id="/selection-views-row"]')))
   fireEvent.click(button)
@@ -189,16 +203,22 @@ test('highlighted sidebar row backgrounds activate the title action without hija
     id: 'hit-area-view', name: '整行可点击视图', mode: 'table',
     sortField: 'title', sortDir: 'asc', columns: ['title'], filters: {}, groupBy: '',
   })
+  const fallbackView = normalizeSavedView({
+    id: 'hit-area-keep', name: '保留视图', mode: 'table',
+    sortField: 'title', sortDir: 'asc', columns: ['title'], filters: {}, groupBy: '',
+  })
   upsertSavedView(path, target)
+  upsertSavedView(path, fallbackView)
   const starredBefore = getStarredViews()
   const onOpenTable = vi.fn(), onApplyView = vi.fn()
   const onDeleteView = vi.fn(), onAddView = vi.fn(), onExpandedViewKeyChange = vi.fn()
   const result = render(<DataSidebar collectionPath={path} title="点击区域表"
     tables={[{ id: path.slice(1), path, kind: 'collection', label: '点击区域表', view: null }]}
-    views={[target]} activeViewId="all" onOpenTable={onOpenTable}
+    views={[target, fallbackView]} activeViewId="all" onOpenTable={onOpenTable}
     onApplyView={onApplyView} onDeleteView={onDeleteView}
     onAddView={onAddView} onExpandedViewKeyChange={onExpandedViewKeyChange} />)
   try {
+    fireEvent.click(result.getByTestId(`sidebar-toggle-table-${path}`))
     const label = result.getByRole('button', { name: target.name })
     const row = label.closest<HTMLElement>('.chat-session-row')!
     for (const hit of [row, row.querySelector('.chat-session-row-main')!, label]) {
@@ -211,7 +231,8 @@ test('highlighted sidebar row backgrounds activate the title action without hija
     }
     onOpenTable.mockClear()
     onApplyView.mockClear()
-    fireEvent.click(within(row).getByRole('button', { name: `删除 ${target.name}` }))
+    fireEvent.click(within(row).getByTestId('sidebar-row-more'))
+    fireEvent.click(result.getByTestId('sidebar-row-menu-delete'))
     fireEvent.click(within(row).getByRole('button', { name: `收藏 ${target.name}` }))
     assert.equal(onExpandedViewKeyChange.mock.calls.length, 0)
     assert.equal(onDeleteView.mock.calls.length, 1)
