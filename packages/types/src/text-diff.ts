@@ -1,8 +1,22 @@
 import fastDiff from 'fast-diff'
 
 export type DiffLine = { type: 'add' | 'remove' | 'equal'; text: string; oldLine?: number; newLine?: number }
+export type DiffSpan = { type: 'add' | 'remove' | 'equal'; text: string }
 export type DiffStats = { added: number; removed: number }
 export type DiffHunkItem = { kind: 'line'; line: DiffLine } | { kind: 'collapse'; count: number }
+
+/** Character-level Myers diff via `fast-diff`. */
+export function textDiff(oldText: string, newText: string): DiffSpan[] {
+  const a = String(oldText ?? '')
+  const b = String(newText ?? '')
+  if (a === b) return a ? [{ type: 'equal', text: a }] : []
+  return fastDiff(a, b)
+    .filter(([, text]) => text.length > 0)
+    .map(([op, text]) => ({
+      type: op === fastDiff.INSERT ? 'add' : op === fastDiff.DELETE ? 'remove' : 'equal',
+      text,
+    }))
+}
 
 const MAX_BMP_LINES = 0x10000 - (0xdfff - 0xd800 + 1)
 

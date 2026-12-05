@@ -19,6 +19,7 @@ import { pageBlockIds } from './block-id.ts'
 import { pageFilter } from './filter-plugin.ts'
 import { pageOutline } from './outline-plugin.ts'
 import { pageAgentEdit } from './agent-edit-plugin.ts'
+import { inlineEditDiff } from './inline-edit-diff-plugin.ts'
 import { slashCommand } from './slash.ts'
 import { pageMention } from './mention.ts'
 import { pageMathematics } from './page-math.ts'
@@ -184,12 +185,13 @@ export function recordEditorExtensions() {
     pageFind,
     editorComments,
     pageAgentEdit,
+    inlineEditDiff,
     slashCommand,
     pageMention,
   ]
 }
 
-const EMBED_SKIP = new Set(['pageBlockIds', 'pageFilter', 'pageOutline', 'pageFind', 'editorComments', 'pageAgentEdit'])
+const EMBED_SKIP = new Set(['pageBlockIds', 'pageFilter', 'pageOutline', 'pageFind', 'editorComments', 'pageAgentEdit', 'inlineEditDiff'])
 
 export function pageEmbedExtensions() {
   return recordEditorExtensions().filter((ext) => !EMBED_SKIP.has(ext.name))

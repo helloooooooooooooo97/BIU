@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { loadRecordLayouts, useActiveRecordLayout } from '@biu/core-file-system/record-layouts'
 import { hydrateRecordViewCatalog, useRecordViewCatalog } from '@biu/core-file-system/record-view-catalog'
 import { recordContentFallback } from '@biu/core-file-system/database-ui'
@@ -41,7 +41,13 @@ import { PAGE_FIND_OPEN_EVENT, getPageFind, patchEditorCommentsUi, patchPageFind
 import { collectDriftedCommentAnchors } from './comment-plugin.ts'
 import { useRecordComments } from './comment-store.ts'
 import { CommentInlinePopover, CommentPanel } from './comment-panel.tsx'
-import { InlineEditPopover, type InlineEditAnchorRect, type InlineEditTarget } from './inline-edit-popover.tsx'
+import {
+  InlineEditPopover,
+  type InlineEditAnchorRect,
+  type InlineEditPreviewUpdate,
+  type InlineEditTarget,
+} from './inline-edit-popover.tsx'
+import { applyMarkdownInlineEdit, setInlineEditDiffPreview } from './inline-edit-diff-plugin.ts'
 import { PageBlocksTable } from './page-blocks-table.tsx'
 import { readLastEditorColor } from './color-swatches.ts'
 import { pickFromEditor, pickFromLocus } from './editor-ask.ts'
@@ -750,10 +756,13 @@ function PageDocEditor({
     return () => cancelAnimationFrame(id)
   }, [source, present])
 
+  const [inlineEditTarget, setInlineEditTarget] = useState<InlineEditTarget | null>(null)
+  const [inlineEditDiffActive, setInlineEditDiffActive] = useState(false)
+
   useEffect(() => {
     if (!editor || editor.isDestroyed) return
-    editor.setEditable(writable !== false && status !== 'loading' && status !== 'failed')
-  }, [editor, writable, status])
+    editor.setEditable(writable !== false && status !== 'loading' && status !== 'failed' && !inlineEditDiffActive)
+  }, [editor, writable, status, inlineEditDiffActive])
 
   useEffect(() => {
     const flushOnChange = onChange
@@ -855,10 +864,11 @@ function PageDocEditor({
     if (ref) getPick()?.attach([ref])
   }
 
-  const [inlineEditTarget, setInlineEditTarget] = useState<InlineEditTarget | null>(null)
   useEffect(() => {
     setInlineEditTarget(null)
-  }, [record.id])
+    setInlineEditDiffActive(false)
+    if (editor && !editor.isDestroyed) setInlineEditDiffPreview(editor, null)
+  }, [record.id, editor])
 
   const {
     commentsUi,
@@ -883,6 +893,7 @@ function PageDocEditor({
     doc,
     comments,
     inlineEditTarget,
+    inlineEditDiffActive,
     setInlineEditTarget,
   })
 
@@ -894,16 +905,40 @@ function PageDocEditor({
     const before = doc.textBetween(Math.max(0, from - 400), from, '\n')
     const after = doc.textBetween(to, Math.min(doc.content.size, to + 400), '\n')
     const { top, left, rect } = resolveSelectionPopoverCoords(editor, from, to)
+    setInlineEditDiffActive(false)
+    setInlineEditDiffPreview(editor, null)
     setInlineEditTarget({ from, to, selection, before, after, top, left, rect })
   }
 
+  const handleInlineEditPreviewChange = useCallback(
+    (preview: InlineEditPreviewUpdate | null) => {
+      if (!editor || editor.isDestroyed) return
+      if (!preview || !inlineEditTarget) {
+        setInlineEditDiffActive(false)
+        setInlineEditDiffPreview(editor, null)
+        return
+      }
+      setInlineEditDiffActive(true)
+      setInlineEditDiffPreview(editor, {
+        from: inlineEditTarget.from,
+        to: inlineEditTarget.to,
+        originalText: inlineEditTarget.selection,
+        proposedText: preview.proposedText,
+        streaming: preview.streaming,
+      })
+    },
+    [editor, inlineEditTarget],
+  )
+
   const applyInlineEdit = (text: string, target: InlineEditTarget) => {
+    setInlineEditDiffActive(false)
     setInlineEditTarget(null)
     if (!editor || editor.isDestroyed) return
-    const maxPos = editor.state.doc.content.size
-    const from = Math.max(0, Math.min(target.from, maxPos))
-    const to = Math.max(from, Math.min(target.to, maxPos))
-    editor.chain().focus().insertContentAt({ from, to }, text).run()
+    setInlineEditDiffPreview(editor, null)
+    if (writable !== false && status !== 'loading' && status !== 'failed') {
+      editor.setEditable(true)
+    }
+    applyMarkdownInlineEdit(editor, { from: target.from, to: target.to }, text)
   }
 
   const onEditorHotkey = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -1186,10 +1221,15 @@ function PageDocEditor({
               target={inlineEditTarget}
               title={recordTitle(record)}
               anchorRef={hostRef}
+              onPreviewChange={handleInlineEditPreviewChange}
               onApply={applyInlineEdit}
               onClose={() => {
+                setInlineEditDiffActive(false)
                 setInlineEditTarget(null)
-                if (editor && !editor.isDestroyed) editor.commands.focus()
+                if (editor && !editor.isDestroyed) {
+                  setInlineEditDiffPreview(editor, null)
+                  editor.commands.focus()
+                }
               }}
             />
           ) : null}

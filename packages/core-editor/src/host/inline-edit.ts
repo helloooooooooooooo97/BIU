@@ -18,6 +18,15 @@ export type InlineEditInput = {
   after?: string
   title?: string
   sessionId?: string
+  /** Follow-up 追问：上一版 AI 给出的修改建议 */
+  previousDraft?: string
+  /** Follow-up 追问：上一轮用户指令 */
+  previousInstruction?: string
+}
+
+export type RunInlineEditOptions = {
+  signal?: AbortSignal
+  onDelta?: (delta: string) => void | Promise<void>
 }
 
 export function buildInlineEditUserMessage(input: InlineEditInput) {
@@ -26,6 +35,8 @@ export function buildInlineEditUserMessage(input: InlineEditInput) {
   const before = String(input.before ?? '').slice(-400)
   const after = String(input.after ?? '').slice(0, 400)
   const selection = String(input.selection ?? '')
+  const previousDraft = String(input.previousDraft ?? '').trim()
+  const previousInstruction = String(input.previousInstruction ?? '').trim()
   const instruction = String(input.instruction ?? '').trim()
 
   if (title) parts.push(`文档标题：${title}`)
@@ -36,7 +47,13 @@ export function buildInlineEditUserMessage(input: InlineEditInput) {
     parts.push('当前选区为空（请在光标处生成要插入的文本）。')
   }
   if (after.trim()) parts.push(`后文上下文：\n${after}`)
-  parts.push(`修改指令：${instruction}`)
+  if (previousDraft) {
+    if (previousInstruction) parts.push(`上一条修改指令：${previousInstruction}`)
+    parts.push(`上一版修改建议：\n${previousDraft}`)
+    parts.push(`请基于上一版修改建议继续调整，直接输出最终文本。新的调整指令：${instruction}`)
+  } else {
+    parts.push(`修改指令：${instruction}`)
+  }
   return parts.join('\n\n')
 }
 
@@ -65,7 +82,7 @@ export function formatInlineEditSessionUserText(input: InlineEditInput) {
   return `${header}\n\n${quoted}`
 }
 
-export async function runInlineEdit(ctx: Context, input: InlineEditInput) {
+export async function runInlineEdit(ctx: Context, input: InlineEditInput, opts?: RunInlineEditOptions) {
   const instruction = String(input.instruction ?? '').trim()
   if (!instruction) throw new Error('请输入修改指令')
 
@@ -109,6 +126,8 @@ export async function runInlineEdit(ctx: Context, input: InlineEditInput) {
       chat: (
         messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
         tools?: unknown[],
+        signal?: AbortSignal,
+        options?: { onDelta?: (delta: string) => void | Promise<void> },
       ) => Promise<{ content?: string | null; usage?: Record<string, unknown> }>
     }
   >({
@@ -124,6 +143,8 @@ export async function runInlineEdit(ctx: Context, input: InlineEditInput) {
       { role: 'user', content: buildInlineEditUserMessage(input) },
     ],
     [],
+    opts?.signal,
+    opts?.onDelta ? { onDelta: opts.onDelta } : undefined,
   )
 
   const text = sanitizeInlineEditOutput(String(reply.content ?? ''), input.selection, instruction)

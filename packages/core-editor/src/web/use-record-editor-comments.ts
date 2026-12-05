@@ -59,6 +59,7 @@ export function useRecordEditorComments({
   doc,
   comments,
   inlineEditTarget,
+  inlineEditDiffActive,
   setInlineEditTarget,
 }: {
   editor: Editor | null
@@ -70,6 +71,7 @@ export function useRecordEditorComments({
   doc: unknown
   comments: ReturnType<typeof useRecordComments>
   inlineEditTarget: InlineEditTarget | null
+  inlineEditDiffActive?: boolean
   setInlineEditTarget: (target: InlineEditTarget | null) => void
 }) {
   const commentsUi = useEditorCommentsUi(record.id)
@@ -112,7 +114,7 @@ export function useRecordEditorComments({
   useEffect(() => {
     if (!editor || editor.isDestroyed || source) return
     const range =
-      inlineEditTarget && inlineEditTarget.to > inlineEditTarget.from
+      inlineEditTarget && !inlineEditDiffActive && inlineEditTarget.to > inlineEditTarget.from
         ? { from: inlineEditTarget.from, to: inlineEditTarget.to }
         : inlineComment?.kind === 'compose' && inlineComment.to > inlineComment.from
           ? { from: inlineComment.from, to: inlineComment.to }
@@ -121,7 +123,7 @@ export function useRecordEditorComments({
     return () => {
       if (!editor.isDestroyed) setEditorPendingSelection(editor, null)
     }
-  }, [editor, source, inlineEditTarget, inlineComment])
+  }, [editor, source, inlineEditTarget, inlineEditDiffActive, inlineComment])
 
   const { detachedCommentIds, orderedCommentThreads } = useMemo(() => {
     const commentPositions = new Map<string, { from: number; to: number }>()

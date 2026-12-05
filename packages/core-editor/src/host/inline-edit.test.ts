@@ -84,3 +84,55 @@ test('buildInlineEditUserMessage handles empty selection for cursor insertion', 
   assert.match(msg, /当前选区为空/)
   assert.match(msg, /补充一个总结句/)
 })
+
+test('buildInlineEditUserMessage includes previousDraft and previousInstruction for follow-up edits', () => {
+  const msg = buildInlineEditUserMessage({
+    instruction: '再精简一半',
+    selection: '原文案很长',
+    previousInstruction: '润色一下',
+    previousDraft: '润色后的第一版文案',
+  })
+  assert.match(msg, /上一条修改指令：润色一下/)
+  assert.match(msg, /上一版修改建议：\n润色后的第一版文案/)
+  assert.match(msg, /新的调整指令：再精简一半/)
+})
+
+test('runInlineEdit streams deltas via onDelta and forwards AbortSignal', async () => {
+  const deltas: string[] = []
+  let receivedSignal: AbortSignal | undefined
+  const ctx = {
+    get(key: string) {
+      if (key === 'chat') {
+        return { resolveLlm: () => ({ provider: 'openai', apiKey: 'sk-test', model: 'gpt-4o-mini' }) }
+      }
+      if (key === 'llm') {
+        return {
+          forConfig: () => ({
+            chat: async (
+              _messages: unknown,
+              _tools?: unknown,
+              signal?: AbortSignal,
+              options?: { onDelta?: (delta: string) => void | Promise<void> },
+            ) => {
+              receivedSignal = signal
+              await options?.onDelta?.('前半句')
+              await options?.onDelta?.('后半句')
+              return { content: '前半句后半句' }
+            },
+          }),
+        }
+      }
+      return undefined
+    },
+  } as unknown as Context
+
+  const ac = new AbortController()
+  const out = await runInlineEdit(
+    ctx,
+    { instruction: '改写', selection: '旧句子' },
+    { signal: ac.signal, onDelta: (d) => { deltas.push(d) } },
+  )
+  assert.equal(out, '前半句后半句')
+  assert.deepEqual(deltas, ['前半句', '后半句'])
+  assert.equal(receivedSignal, ac.signal)
+})
