@@ -57,7 +57,7 @@ const STYLE_CSS = `
 .biu-pub-tag{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:11px;border:var(--biu-stroke-width) solid var(--biu-color-border);color:var(--biu-color-text-muted)}
 .biu-pub-tag.is-accent{border-color:var(--biu-color-emphasis-border);background:var(--biu-color-emphasis-muted);color:var(--biu-color-emphasis);font-weight:600}
 .biu-pub-tag.is-danger{border-color:var(--biu-color-danger);color:var(--biu-color-danger)}
-.biu-pub-code{font-family:var(--biu-font-mono,ui-monospace,SFMono-Regular,monospace);font-size:11px;color:var(--biu-color-text-subtle)}
+.biu-pub-code{font-family:var(--font-mono,ui-monospace,SFMono-Regular,monospace);font-size:11px;color:var(--biu-color-text-subtle)}
 .biu-pub-meta{font-size:11.5px;color:var(--biu-color-text-subtle);display:flex;gap:10px;flex-wrap:wrap}
 .biu-pub-note{margin:0;padding:6px 8px;border-radius:7px;background:var(--biu-color-bg-hover);font-size:12px;line-height:1.45}
 .biu-pub-actions{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}

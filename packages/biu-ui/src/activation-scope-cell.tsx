@@ -93,7 +93,7 @@ const STYLE_CSS = `
 .biu-act-batch-row svg{width:13px;height:13px;flex:none;color:var(--biu-color-icon)}
 .biu-act-batch-name{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .biu-act-batch-meta{flex:none;font-size:11px;color:var(--biu-color-text-subtle)}
-.biu-act-batch-foot{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding-top:6px;border-top:var(--biu-stroke-width) solid var(--biu-color-border-subtle,var(--biu-color-border))}
+.biu-act-batch-foot{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding-top:6px;border-top:var(--biu-stroke-width) solid var(--biu-color-border)}
 .biu-act-batch-action{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:28px;padding:0 8px;border:0;border-radius:7px;font:inherit;font-size:12px;font-weight:600;cursor:pointer;transition:background .12s ease,transform .09s ease,opacity .12s ease}
 .biu-act-batch-action.is-on{background:color-mix(in srgb,var(--biu-color-ink-green,#16a34a) 18%,transparent);color:var(--biu-color-ink-green,#15803d)}
 .biu-act-batch-action.is-on:hover:not(:disabled){background:color-mix(in srgb,var(--biu-color-ink-green,#16a34a) 28%,transparent)}

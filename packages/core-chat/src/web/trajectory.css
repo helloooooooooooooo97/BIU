@@ -1,3 +1,4 @@
+@layer components {
 /* Debug log — compact event ledger (full bleed, no outer card) */
 .traj-root {
   display: flex;
@@ -945,3 +946,4 @@
 }
 
 .traj-io-section, .traj-history-item { content-visibility: auto; contain-intrinsic-size: auto 96px; }
+}

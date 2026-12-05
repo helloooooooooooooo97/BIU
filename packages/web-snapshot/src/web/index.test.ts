@@ -269,3 +269,91 @@ test('tracks monotonic WS seq per workspace, passes ?afterSeq on reconnect, hand
     localStorage.removeItem('biu.workspaceId')
   }
 })
+
+test('seedSnapshotFetch pre-fetches /api/snapshot and SnapshotService consumes it without duplicate HTTP requests', async () => {
+  resetWorkspaceEndpoint()
+  snapshot.resetSnapshotSeed()
+  localStorage.setItem('biu.account.token', 'tok_seed_1')
+  localStorage.setItem('biu.workspaceId', 'ws_seed_1')
+
+  const originalFetch = globalThis.fetch
+  const calls: Array<{ url: string; workspaceId: string | null; auth: string | null }> = []
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const headers = new Headers(init?.headers)
+    calls.push({
+      url: String(input),
+      workspaceId: headers.get('x-biu-workspace-id'),
+      auth: headers.get('authorization'),
+    })
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ seq: 77, plugins: [{ id: 'seeded-plugin' }], collections: [] }),
+    } as Response
+  }) as typeof fetch
+
+  snapshot.seedSnapshotFetch()
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]?.url, '/api/snapshot')
+  assert.equal(calls[0]?.workspaceId, 'ws_seed_1')
+  assert.equal(calls[0]?.auth, 'Bearer tok_seed_1')
+
+  const ctx = new Context()
+  const fork = ctx.plugin(snapshot)
+  try {
+    await fork
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    const svc = ctx.get('snapshot') as snapshot.SnapshotService
+    assert.equal(svc.get().seq, 77)
+    assert.equal(svc.get().plugins[0]?.id, 'seeded-plugin')
+    assert.equal(calls.length, 1, 'SnapshotService must consume seeded fetch instead of re-fetching')
+  } finally {
+    await fork.dispose()
+    snapshot.resetSnapshotSeed()
+    globalThis.fetch = originalFetch
+    localStorage.removeItem('biu.account.token')
+    localStorage.removeItem('biu.workspaceId')
+  }
+})
+
+test('SnapshotService ignores seeded fetch when workspace scope changed before boot', async () => {
+  resetWorkspaceEndpoint()
+  snapshot.resetSnapshotSeed()
+  localStorage.setItem('biu.account.token', 'tok_seed_2')
+  localStorage.setItem('biu.workspaceId', 'ws_old')
+
+  const originalFetch = globalThis.fetch
+  const requestedWorkspaces: Array<string | null> = []
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const ws = new Headers(init?.headers).get('x-biu-workspace-id')
+    requestedWorkspaces.push(ws)
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ seq: ws === 'ws_new' ? 88 : 11, plugins: [{ id: `plugin-${ws}` }], collections: [] }),
+    } as Response
+  }) as typeof fetch
+
+  snapshot.seedSnapshotFetch()
+  assert.deepEqual(requestedWorkspaces, ['ws_old'])
+
+  // Switch workspace before SnapshotService boots
+  localStorage.setItem('biu.workspaceId', 'ws_new')
+
+  const ctx = new Context()
+  const fork = ctx.plugin(snapshot)
+  try {
+    await fork
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    const svc = ctx.get('snapshot') as snapshot.SnapshotService
+    assert.deepEqual(requestedWorkspaces, ['ws_old', 'ws_new'])
+    assert.equal(svc.get().seq, 88)
+    assert.equal(svc.get().plugins[0]?.id, 'plugin-ws_new')
+  } finally {
+    await fork.dispose()
+    snapshot.resetSnapshotSeed()
+    globalThis.fetch = originalFetch
+    localStorage.removeItem('biu.account.token')
+    localStorage.removeItem('biu.workspaceId')
+  }
+})

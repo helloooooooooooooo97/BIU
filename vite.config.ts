@@ -28,6 +28,36 @@ const viteCacheDir = ownNodeModules
       isVitest ? 'vitest' : String(webPort),
     )
 
+// Modern browsers all support WOFF2; strip legacy .woff/.ttf fallbacks from KaTeX CSS (~800 kB in dist/assets).
+function stripLegacyKatexFonts() {
+  return {
+    name: 'strip-legacy-katex-fonts',
+    enforce: 'pre' as const,
+    transform(code: string, id: string) {
+      if (!id.includes('katex') || !id.endsWith('.css')) return null
+      const next = code.replace(
+        /,?\s*url\([^)]+\.(?:woff|ttf)\)\s*format\(["'](?:woff|truetype)["']\)/g,
+        '',
+      )
+      return next === code ? null : { code: next, map: null }
+    },
+  }
+}
+
+// Sucrase and sandbox-compile.ts have no global side effects; marking them pure lets Rollup
+// drop bare side-effect imports in sandbox hosts that only re-import zero-sucrase runtime helpers.
+function markSucrasePure() {
+  return {
+    name: 'mark-sucrase-pure',
+    transform(code: string, id: string) {
+      if (id.includes('node_modules/sucrase/') || id.endsWith('/packages/core-file-system/src/web/sandbox-compile.ts')) {
+        return { code, map: null, moduleSideEffects: false }
+      }
+      return null
+    },
+  }
+}
+
 // Vite 自己的 SIGTERM 会等浏览器把连接关完。页面开着时 make restart 就会卡在这里。
 // 先拆掉现有连接，后面的关闭才能马上结束。
 function releaseDevServerOnStop() {
@@ -66,6 +96,8 @@ export default defineConfig({
           },
     ),
     tailwindcss(),
+    stripLegacyKatexFonts(),
+    markSucrasePure(),
     releaseDevServerOnStop(),
     cordisPluginsVite(root),
   ],
@@ -86,7 +118,6 @@ export default defineConfig({
             return 'react-vendor'
           }
           if (id.includes('node_modules/@floating-ui/')) return 'floating-ui'
-          if (id.includes('node_modules/@heroicons/react')) return 'heroicons'
           if (
             id.includes('node_modules/react-day-picker') ||
             id.includes('node_modules/date-fns') ||

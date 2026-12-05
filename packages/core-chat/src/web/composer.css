@@ -1,3 +1,4 @@
+@layer components {
 /* Composer slash tool picker + Cursor-like pill input */
 .composer-pill {
   position: relative;
@@ -803,4 +804,5 @@ html:not(.dark) .composer-plus {
 html.dark .composer-model-panel,
 html.dark .composer-model-flyout {
   color: #bcbab7;
+}
 }

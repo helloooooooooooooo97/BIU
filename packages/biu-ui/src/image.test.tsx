@@ -57,3 +57,33 @@ test('ImageLightbox supports onPrev/onNext, caption, keyboard arrows, and Escape
   fireEvent.keyDown(document, { key: 'Escape' })
   assert.equal(onClose.mock.calls.length, 1)
 })
+
+test('Image defaults to loading=lazy and decoding=async, allows overrides, and syncs cached complete images without skeleton flash', () => {
+  const { rerender } = render(<Image src="/lazy.png" alt="lazy-pic" />)
+  const img = screen.getByAltText('lazy-pic') as HTMLImageElement
+  assert.equal(img.getAttribute('loading'), 'lazy')
+  assert.equal(img.getAttribute('decoding'), 'async')
+
+  rerender(<Image src="/eager.png" alt="eager-pic" loading="eager" decoding="sync" />)
+  const eagerImg = screen.getByAltText('eager-pic') as HTMLImageElement
+  assert.equal(eagerImg.getAttribute('loading'), 'eager')
+  assert.equal(eagerImg.getAttribute('decoding'), 'sync')
+
+  // Simulate already-cached browser image where complete=true & naturalWidth>0 before layout effect runs
+  const origComplete = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'complete')
+  const origNaturalWidth = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'naturalWidth')
+  Object.defineProperty(HTMLImageElement.prototype, 'complete', { configurable: true, get: () => true })
+  Object.defineProperty(HTMLImageElement.prototype, 'naturalWidth', { configurable: true, get: () => 120 })
+  try {
+    cleanup()
+    render(<Image src="/cached.png" alt="cached-pic" />)
+    assert.equal(document.querySelector('.biu-image-skeleton'), null)
+    const cachedImg = screen.getByAltText('cached-pic')
+    assert.match(cachedImg.className, /opacity-100/)
+  } finally {
+    if (origComplete) Object.defineProperty(HTMLImageElement.prototype, 'complete', origComplete)
+    else delete (HTMLImageElement.prototype as unknown as Record<string, unknown>).complete
+    if (origNaturalWidth) Object.defineProperty(HTMLImageElement.prototype, 'naturalWidth', origNaturalWidth)
+    else delete (HTMLImageElement.prototype as unknown as Record<string, unknown>).naturalWidth
+  }
+})

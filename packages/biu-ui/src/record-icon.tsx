@@ -423,10 +423,10 @@ const STYLE_ID = 'biu-public-ui-record-icon'
 const CSS = `
 .biu-record-icon{display:inline-flex;align-items:center;justify-content:center;flex:none;line-height:1;user-select:none;vertical-align:middle}
 .biu-record-icon-svg svg{width:86%;height:86%;display:block}
-.biu-record-icon-img{overflow:hidden;border-radius:22%;background:color-mix(in srgb,var(--biu-color-surface,#ffffff) 88%,var(--biu-color-hover,#f4f4f5));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--biu-color-border,rgba(0,0,0,.1)) 70%,transparent)}
+.biu-record-icon-img{overflow:hidden;border-radius:22%;background:color-mix(in srgb,var(--biu-color-surface,#ffffff) 88%,var(--biu-color-bg-hover,#f4f4f5));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--biu-color-border,rgba(0,0,0,.1)) 70%,transparent)}
 .biu-record-icon-img.is-circle{border-radius:9999px}
 .biu-record-icon-img img{width:100%;height:100%;object-fit:cover;display:block}
-.biu-record-icon-broken{width:100%;height:100%;display:inline-flex;align-items:center;justify-content:center;color:var(--biu-color-muted,#71717a);opacity:.72}
+.biu-record-icon-broken{width:100%;height:100%;display:inline-flex;align-items:center;justify-content:center;color:var(--biu-color-text-subtle,#71717a);opacity:.72}
 `
 
 export function ensureRecordIconStyle() {

@@ -1,3 +1,4 @@
+@layer components {
 .settings-theme-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1799,4 +1800,5 @@
   .settings-mcp-grid {
     grid-template-columns: 1fr;
   }
+}
 }

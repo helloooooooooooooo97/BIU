@@ -50,7 +50,7 @@ const STYLE_ID = 'biu-agent-cap-popover-style'
 const STYLE_CSS = `
 .agent-cap-pop{width:320px;max-width:calc(100vw - 24px);padding:10px 10px 8px;border:var(--biu-stroke-width) solid var(--biu-color-border-popover,var(--biu-color-border));border-radius:var(--biu-radius-popover,12px);background:var(--biu-color-bg-popover,var(--biu-color-surface));box-shadow:var(--biu-shadow-popover);color:var(--biu-color-text);display:flex;flex-direction:column;gap:8px;font-size:13px}
 .agent-cap-inline{width:100%;color:var(--biu-color-text);display:flex;flex-direction:column;gap:8px;font-size:13px}
-.agent-cap-top{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:8px;border-bottom:var(--biu-stroke-width) solid var(--biu-color-border-subtle,var(--biu-color-border))}
+.agent-cap-top{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:8px;border-bottom:var(--biu-stroke-width) solid var(--biu-color-border)}
 .agent-cap-tabs{display:inline-flex;align-items:center;gap:2px}
 .agent-cap-tab{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 9px;border:0;border-radius:7px;background:transparent;color:var(--biu-color-text-muted);font:inherit;font-size:13px;font-weight:var(--biu-font-weight-medium,500);cursor:pointer;transition:background 120ms ease,color 120ms ease}
 .agent-cap-tab:hover{background:color-mix(in srgb,var(--biu-color-bg-hover) 65%,transparent);color:var(--biu-color-text)}
