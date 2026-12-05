@@ -1,8 +1,7 @@
 import './confirm-dialog.css'
-import { useEffect, useRef, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
+import { useRef, type ReactNode } from 'react'
 import { Button } from './button.tsx'
-import { overlayPortalRoot, overlayZ } from './overlay-portal.ts'
+import { HeadlessDialog } from './headless-dialog.tsx'
 
 export function ConfirmDialog({
   title,
@@ -29,58 +28,41 @@ export function ConfirmDialog({
 }) {
   const cancelRef = useRef<HTMLButtonElement>(null)
 
-  useEffect(() => {
-    cancelRef.current?.focus()
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      onCancel()
-    }
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [onCancel])
-
-  if (typeof document === 'undefined') return null
-  return createPortal(
-    <div
-      className="biu-confirm-overlay"
-      style={{ zIndex: overlayZ(260) }}
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onCancel()
+  return (
+    <HeadlessDialog
+      open
+      onOpenChange={(next) => {
+        if (!next) onCancel()
       }}
+      role="alertdialog"
+      initialFocusRef={cancelRef}
+      overlayClassName="biu-confirm-overlay"
+      contentClassName="biu-confirm-dialog"
+      zIndex={260}
+      aria-labelledby={`${testId}-title`}
+      aria-describedby={`${testId}-message`}
+      data-testid={testId}
     >
-      <section
-        className="biu-confirm-dialog"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby={`${testId}-title`}
-        aria-describedby={`${testId}-message`}
-        data-testid={testId}
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <div className={`biu-confirm-mark${danger ? ' is-danger' : ''}`} aria-hidden>
-          {icon ?? '!'}
-        </div>
-        <div className="biu-confirm-copy">
-          <h2 id={`${testId}-title`}>{title}</h2>
-          <div id={`${testId}-message`}>{message}</div>
-        </div>
-        <div className="biu-confirm-actions">
-          <Button ref={cancelRef} variant="secondary" className="biu-confirm-cancel" onClick={onCancel}>
-            {cancelLabel}
-          </Button>
-          <Button
-            danger={danger}
-            disabled={confirmDisabled}
-            className={`biu-confirm-submit${danger ? ' is-danger' : ''}`}
-            onClick={onConfirm}
-          >
-            {confirmLabel}
-          </Button>
-        </div>
-      </section>
-    </div>,
-    overlayPortalRoot() ?? document.body,
+      <div className={`biu-confirm-mark${danger ? ' is-danger' : ''}`} aria-hidden>
+        {icon ?? '!'}
+      </div>
+      <div className="biu-confirm-copy">
+        <h2 id={`${testId}-title`}>{title}</h2>
+        <div id={`${testId}-message`}>{message}</div>
+      </div>
+      <div className="biu-confirm-actions">
+        <Button ref={cancelRef} variant="secondary" className="biu-confirm-cancel" onClick={onCancel}>
+          {cancelLabel}
+        </Button>
+        <Button
+          danger={danger}
+          disabled={confirmDisabled}
+          className={`biu-confirm-submit${danger ? ' is-danger' : ''}`}
+          onClick={onConfirm}
+        >
+          {confirmLabel}
+        </Button>
+      </div>
+    </HeadlessDialog>
   )
 }

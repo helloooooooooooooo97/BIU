@@ -1,10 +1,11 @@
-/** ReUI / shadcn 拷贝源日历（reui.io），宿主 `@biu/biu-ui` 导出。 */
+/** ReUI / shadcn 风格日历（底层基于 `react-day-picker` v9），宿主 `@biu/biu-ui` 导出。 */
 import { cva } from 'class-variance-authority'
-import { useMemo, useState, type HTMLAttributes } from 'react'
+import { useState, type ButtonHTMLAttributes, type HTMLAttributes } from 'react'
+import { DayPicker, type ChevronProps, type DayButtonProps } from 'react-day-picker'
 import { Button } from './button.tsx'
 import { cn } from './cn.ts'
 
-const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日']
+const WEEKDAY_BY_DOW = ['日', '一', '二', '三', '四', '五', '六']
 
 export function startOfDay(value: Date) {
   return new Date(value.getFullYear(), value.getMonth(), value.getDate())
@@ -20,19 +21,6 @@ function monthTitle(value: Date) {
 
 function monthHead(value: Date) {
   return new Date(value.getFullYear(), value.getMonth(), 1)
-}
-
-function monthGrid(view: Date) {
-  const first = monthHead(view)
-  const weekday = first.getDay()
-  const mondayOffset = weekday === 0 ? 6 : weekday - 1
-  const start = new Date(first)
-  start.setDate(first.getDate() - mondayOffset)
-  return Array.from({ length: 42 }, (_, index) => {
-    const day = new Date(start)
-    day.setDate(start.getDate() + index)
-    return startOfDay(day)
-  })
 }
 
 function dayKey(day: Date) {
@@ -65,6 +53,91 @@ function NavMark({ dir }: { dir: 'prev' | 'next' }) {
   )
 }
 
+function CalendarChevron({ orientation }: ChevronProps) {
+  return <NavMark dir={orientation === 'left' ? 'prev' : 'next'} />
+}
+
+function CalendarNavButton({
+  className,
+  children,
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <Button
+      variant="ghost"
+      className={cn('h-[var(--biu-size-control-md)] w-[var(--biu-size-control-md)] px-0', className)}
+      {...props}
+    >
+      {children}
+    </Button>
+  )
+}
+
+function CalendarDayButton({
+  day,
+  modifiers,
+  className,
+  ...props
+}: DayButtonProps) {
+  const tone = modifiers.disabled
+    ? 'disabled'
+    : modifiers.selected
+      ? 'selected'
+      : modifiers.today
+        ? 'today'
+        : modifiers.outside
+          ? 'outside'
+          : 'idle'
+  return (
+    <button
+      {...props}
+      type="button"
+      disabled={Boolean(modifiers.disabled)}
+      aria-current={modifiers.today ? 'date' : undefined}
+      aria-pressed={Boolean(modifiers.selected)}
+      aria-label={dayKey(day.date)}
+      className={cn(calendarDayVariants({ tone }), className)}
+    >
+      {day.date.getDate()}
+    </button>
+  )
+}
+
+const CALENDAR_COMPONENTS = {
+  Chevron: CalendarChevron,
+  PreviousMonthButton: CalendarNavButton,
+  NextMonthButton: CalendarNavButton,
+  DayButton: CalendarDayButton,
+}
+
+const CALENDAR_FORMATTERS = {
+  formatCaption: (date: Date) => monthTitle(date),
+  formatWeekdayName: (date: Date) => WEEKDAY_BY_DOW[date.getDay()] ?? '',
+}
+
+const CALENDAR_LABELS = {
+  labelPrevious: () => '上个月',
+  labelNext: () => '下个月',
+  labelDayButton: (date: Date) => dayKey(date),
+}
+
+const CALENDAR_CLASS_NAMES = {
+  root: 'relative',
+  months: 'relative',
+  month: 'w-full',
+  month_caption: 'mb-2 flex h-[var(--biu-size-control-md)] items-center justify-center px-8',
+  caption_label: 'min-w-0 truncate text-center text-[length:var(--biu-font-size-3)] font-semibold tracking-tight',
+  nav: 'pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center justify-between',
+  button_previous: 'pointer-events-auto',
+  button_next: 'pointer-events-auto',
+  month_grid: 'w-full border-collapse',
+  weekdays: 'mb-1 grid grid-cols-7 text-center text-[length:var(--biu-font-size-1)] font-medium text-biu-text-subtle',
+  weekday: 'h-[22px] font-medium leading-[22px]',
+  weeks: 'flex flex-col gap-y-0.5',
+  week: 'grid grid-cols-7 justify-items-center',
+  day: 'p-0',
+}
+
 export function Calendar({
   value,
   defaultValue,
@@ -89,21 +162,11 @@ export function Calendar({
   const monthControlled = month !== undefined && typeof onMonthChange === 'function'
   const [innerMonth, setInnerMonth] = useState(() => monthHead(month ?? defaultMonth ?? selected ?? new Date()))
   const view = monthHead(monthControlled ? month! : innerMonth)
-  const today = startOfDay(new Date())
-  const days = useMemo(() => monthGrid(view), [view])
 
   function showMonth(next: Date) {
     const head = monthHead(next)
     if (!monthControlled) setInnerMonth(head)
     onMonthChange?.(head)
-  }
-
-  function dayTone(day: Date, outside: boolean, disabled: boolean, isToday: boolean, isSelected: boolean) {
-    if (disabled) return 'disabled' as const
-    if (isSelected) return 'selected' as const
-    if (isToday) return 'today' as const
-    if (outside) return 'outside' as const
-    return 'idle' as const
   }
 
   return (
@@ -114,60 +177,33 @@ export function Calendar({
       )}
       {...rest}
     >
-      <div className="mb-2 flex items-center justify-between gap-1">
-        <Button
-          variant="ghost"
-          className="h-[var(--biu-size-control-md)] w-[var(--biu-size-control-md)] px-0"
-          aria-label="上个月"
-          onClick={() => showMonth(new Date(view.getFullYear(), view.getMonth() - 1, 1))}
-        >
-          <NavMark dir="prev" />
-        </Button>
-        <div className="min-w-0 flex-1 text-center text-[length:var(--biu-font-size-3)] font-semibold tracking-tight">{monthTitle(view)}</div>
-        <Button
-          variant="ghost"
-          className="h-[var(--biu-size-control-md)] w-[var(--biu-size-control-md)] px-0"
-          aria-label="下个月"
-          onClick={() => showMonth(new Date(view.getFullYear(), view.getMonth() + 1, 1))}
-        >
-          <NavMark dir="next" />
-        </Button>
-      </div>
-      <div className="mb-1 grid grid-cols-7 text-center text-[length:var(--biu-font-size-1)] font-medium text-biu-text-subtle">
-        {WEEKDAYS.map((label) => (
-          <span key={label} className="h-[22px] leading-[22px]">
-            {label}
-          </span>
-        ))}
-      </div>
-      <div className="grid grid-cols-7 justify-items-center gap-y-0.5">
-        {days.map((day) => {
-          const outside = day.getMonth() !== view.getMonth()
-          const disabled = Boolean(disabledDate?.(day))
-          const isToday = sameDay(day, today)
-          const isSelected = Boolean(selected && sameDay(day, selected))
-          return (
-            <button
-              key={dayKey(day)}
-              type="button"
-              disabled={disabled}
-              aria-current={isToday ? 'date' : undefined}
-              aria-pressed={isSelected}
-              aria-label={dayKey(day)}
-              className={calendarDayVariants({
-                tone: dayTone(day, outside, disabled, isToday, isSelected),
-              })}
-              onClick={() => {
-                if (disabled) return
-                if (outside) showMonth(day)
-                onChange?.(day)
-              }}
-            >
-              {day.getDate()}
-            </button>
-          )
-        })}
-      </div>
+      <DayPicker
+        mode="single"
+        required
+        weekStartsOn={1}
+        showOutsideDays
+        fixedWeeks
+        month={view}
+        onMonthChange={showMonth}
+        selected={selected ?? undefined}
+        disabled={disabledDate}
+        onSelect={(day) => {
+          if (!day) return
+          const normalized = startOfDay(day)
+          if (disabledDate?.(normalized)) return
+          if (
+            normalized.getMonth() !== view.getMonth() ||
+            normalized.getFullYear() !== view.getFullYear()
+          ) {
+            showMonth(normalized)
+          }
+          onChange?.(normalized)
+        }}
+        components={CALENDAR_COMPONENTS}
+        formatters={CALENDAR_FORMATTERS}
+        labels={CALENDAR_LABELS}
+        classNames={CALENDAR_CLASS_NAMES}
+      />
     </div>
   )
 }

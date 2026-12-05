@@ -87,6 +87,14 @@ export default defineConfig({
           }
           if (id.includes('node_modules/@floating-ui/')) return 'floating-ui'
           if (id.includes('node_modules/@heroicons/react')) return 'heroicons'
+          if (
+            id.includes('node_modules/react-day-picker') ||
+            id.includes('node_modules/date-fns') ||
+            id.includes('node_modules/@date-fns/')
+          ) {
+            return 'day-picker'
+          }
+          if (id.includes('node_modules/cmdk')) return 'cmdk'
           // Document-editor-only Tiptap extensions (table, markdown+marked, code-block-lowlight,
           // highlight, text-style, bubble/floating menus, math) split out so chat composers
           // only load lean `tiptap-core` without statically pulling `tiptap-editor-ext` or `hljs-core`.
@@ -101,8 +109,7 @@ export default defineConfig({
             id.includes('node_modules/@tiptap/extension-text-style') ||
             id.includes('node_modules/@tiptap/extension-bubble-menu') ||
             id.includes('node_modules/@tiptap/extension-floating-menu') ||
-            id.includes('node_modules/@tiptap/react/dist/menus') ||
-            id.includes('node_modules/@tiptap/extension-mathematics')
+            id.includes('node_modules/@tiptap/react/dist/menus')
           ) {
             return 'tiptap-editor-ext'
           }
