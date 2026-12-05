@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, expectTypeOf, it } from 'vitest'
 import { ACCOUNT_CONTRACTS, CHANNEL_CONTRACTS, defineApiContract, FSDB_CONTRACTS, SESSION_CONTRACTS } from '@biu/types/api-contracts'
-import { s, SchemaValidationError } from '@biu/types/api-schema'
+import { SchemaValidationError, z } from '@biu/types/api-schema'
 import { ApiHttpError, registerApiRequestInterceptor } from './api-client.ts'
 import { buildContractPath, callApi, callApiResult } from './typed-api.ts'
 
@@ -110,7 +110,7 @@ describe('@biu/biu-ui/typed-api', () => {
     const contract = defineApiContract({
       method: 'GET',
       path: '/api/demo/item',
-      response: s.object({ id: s.string(), count: s.number() }),
+      response: z.object({ id: z.string(), count: z.number() }),
     })
 
     globalThis.fetch = (async () =>
