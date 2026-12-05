@@ -28,6 +28,7 @@ export type ShellSidebarFrameProps = {
   onSettings?: (tab?: string) => void
   onSearch?: () => void
   searchOpen?: boolean
+  inspectorOpen?: boolean
   children: ReactNode
 }
 
@@ -45,6 +46,7 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
   onSettings,
   onSearch,
   searchOpen = false,
+  inspectorOpen = true,
   children,
 }: ShellSidebarFrameProps) {
   const effectiveNarrow = narrow && !drawerOpen
@@ -254,6 +256,8 @@ export const ShellSidebarFrame = memo(function ShellSidebarFrame({
             onSettings={() => onSettings()}
             onSearch={onSearch}
             searchOpen={searchOpen}
+            inspectorOpen={inspectorOpen}
+            onExplore={drawerOpen ? onDrawerClose : undefined}
           />
         </div>
       ) : null}

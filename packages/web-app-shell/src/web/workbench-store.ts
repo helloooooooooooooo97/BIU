@@ -110,7 +110,7 @@ export function workbenchTabLabel(paneId: string): string {
   const caption = workbenchTabCaption(paneId)
   if (caption?.label?.trim()) return caption.label.trim()
   const base = slotTabId(paneId)
-  if (!base || base === 'catalog') return '首页'
+  if (!base || base === 'catalog') return '主页'
   if (base.startsWith('database:')) {
     const path = base.slice('database:'.length)
     if (KNOWN_COLLECTION_LABELS[path]) return KNOWN_COLLECTION_LABELS[path]
@@ -162,7 +162,7 @@ function defaultCustomWorkbench(seedBind?: SessionInspectorBind): CustomWorkbenc
   const now = Date.now()
   return {
     id: DEFAULT_CUSTOM_WORKBENCH_ID,
-    name: '独立工作台',
+    name: '探索',
     createdAt: now,
     updatedAt: now,
     ...(seedBind ? { bind: seedBind } : {}),
@@ -414,6 +414,29 @@ export function selectCustomWorkbench(id: string, targetTabId?: string) {
   if (targetTabId && alreadyHere && typeof window !== 'undefined') {
     emitAppEvent('biu:inspector-tab', targetTabId)
   }
+}
+
+/** 打开或切换到单一默认独立工作台（侧栏「探索」入口）。 */
+export function openDefaultWorkbench() {
+  const cur = ensureState()
+  const target =
+    cur.workbenches.find((item) => item.id === DEFAULT_CUSTOM_WORKBENCH_ID) ?? cur.workbenches[0]
+  if (!target) {
+    const seeded = defaultCustomWorkbench(readLegacyIndependentBind())
+    commit(
+      {
+        ...cur,
+        mode: 'independent',
+        activeWorkbenchId: seeded.id,
+        workbenches: [seeded],
+      },
+      { persistMode: true, persistList: true, persistActive: true },
+    )
+    writeLegacyIndependentBind(seeded.bind)
+    requestOpenInspectorPane()
+    return
+  }
+  selectCustomWorkbench(target.id)
 }
 
 /** 向指定自定义工作台新增一个「数据目录」标签页并激活该工作台。 */

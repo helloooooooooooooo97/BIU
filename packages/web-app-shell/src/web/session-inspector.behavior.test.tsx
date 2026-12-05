@@ -139,18 +139,18 @@ test('clicking plus directly adds a data catalog tab without a popover and picki
   expect(view.queryByTestId('inspector-add-menu')).toBeNull()
   const tabsAfterAdd = [...view.container.querySelectorAll('.inspector-tabs [role="tab"]')]
   expect(tabsAfterAdd.length).toBe(3)
-  expect(tabsAfterAdd.at(-1)?.textContent).toContain('首页')
+  expect(tabsAfterAdd.at(-1)?.textContent).toContain('主页')
   expect(view.getByTestId('inspector-catalog').className).toContain('is-active')
 
-  // 从新建的首页标签页中点选已打开的页面，不去重且保留首页标签页不关闭，新增页面标签页
+  // 从新建的主页标签页中点选已打开的页面，不去重且保留主页标签页不关闭，新增页面标签页
   fireEvent.click(view.getByTestId('inspector-empty-database:/pages'))
   const tabsAfterPick = [...view.container.querySelectorAll('.inspector-tabs [role="tab"]')]
   expect(tabsAfterPick.length).toBe(4)
-  expect(tabsAfterPick.some((el) => el.textContent?.includes('首页'))).toBe(true)
+  expect(tabsAfterPick.some((el) => el.textContent?.includes('主页'))).toBe(true)
   expect(view.container.querySelectorAll('[data-pane]').length).toBe(2)
 })
 
-test('empty workbench shows default 首页 tab in header and plus adds another home tab', () => {
+test('empty workbench shows default 主页 tab in header and plus adds another home tab', () => {
   const state = {
     sessionId: 's1',
     sessions: [{ id: 's1', title: '会话', mascot: null, inspector: { tab: '', opened: [] as string[], dbPaths: {} } }],
@@ -186,7 +186,7 @@ test('empty workbench shows default 首页 tab in header and plus adds another h
 
   const defaultTab = view.getByTestId('inspector-tab-catalog')
   expect(defaultTab.getAttribute('aria-selected')).toBe('true')
-  expect(defaultTab.textContent).toContain('首页')
+  expect(defaultTab.textContent).toContain('主页')
   expect(view.getByTestId('inspector-catalog').className).toContain('is-active')
 
   fireEvent.click(view.getByTestId('inspector-add'))

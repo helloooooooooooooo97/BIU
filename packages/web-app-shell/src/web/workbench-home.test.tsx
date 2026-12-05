@@ -214,7 +214,7 @@ test('left floating rail is slim icon-only and search box avoids focus highlight
   )
 
   for (const [id, label] of [
-    ['home', '首页'],
+    ['home', '主页'],
     ['catalog', '目录'],
   ] as const) {
     const btn = view.getByTestId(`workbench-home-nav-${id}`)

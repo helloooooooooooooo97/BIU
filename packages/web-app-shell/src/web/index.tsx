@@ -607,6 +607,7 @@ function Shell(props: SlotProps) {
           onSettings={openSettings}
           onSearch={openSearch}
           searchOpen={searchOpen}
+          inspectorOpen={inspectorVisible}
           renderSlot={props.renderSlot}
         />
       ) : null}

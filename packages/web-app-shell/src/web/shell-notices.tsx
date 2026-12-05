@@ -6,7 +6,7 @@ import { emitAppEvent, onAppEvent, onAppEvents } from '@biu/biu-ui/app-events'
 import { apiFetch } from '@biu/biu-ui/api-client'
 import { callApi, callApiResult } from '@biu/biu-ui/typed-api'
 import { FSDB_CONTRACTS } from '@biu/types/api-contracts'
-import { BellIcon, CheckIcon, Cog6ToothIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
+import { BellIcon, CheckIcon, Cog6ToothIcon, GlobeAltIcon, MagnifyingGlassIcon } from '@heroicons/react/16/solid'
 import { AnchorMenu } from '@biu/biu-ui/anchor-menu'
 import { AiAvatar } from '@biu/biu-ui/ai-avatar'
 import { hydrateWorkspaceProfile, resetWorkspaceProfileHydrate } from '@biu/biu-ui/workspace-profile'
@@ -16,6 +16,7 @@ import { chromeIcon } from './chrome-icon.ts'
 import { applyNoticeClick, isActionableApprovalNotice, markAllNoticesRead, noticeIdOf } from './notice-open.ts'
 import { NoticeApprovalModal } from './notice-approval-modal.tsx'
 import { getAccountMe, isLandingPreview, readAccountToken } from './shell-account-api.ts'
+import { openDefaultWorkbench, useWorkbenchState } from './workbench-store.ts'
 
 function SideAction({
   title,
@@ -355,12 +356,18 @@ export function ShellSidePlaces({
   onSettings,
   onSearch,
   searchOpen = false,
+  inspectorOpen = true,
+  onExplore,
 }: {
   onSettings: () => void
   onSearch?: () => void
   searchOpen?: boolean
+  inspectorOpen?: boolean
+  onExplore?: () => void
 }) {
   const [notifyOpen, setNotifyOpen] = useState(false)
+  const workbenchState = useWorkbenchState()
+  const exploreActive = inspectorOpen && workbenchState.mode === 'independent'
 
   return (
     <div className="app-side-actions shell-side-places" role="navigation" aria-label="面板" data-testid="shell-side-places">
@@ -377,6 +384,17 @@ export function ShellSidePlaces({
       <NoticeBell
         open={notifyOpen}
         onOpenChange={setNotifyOpen}
+      />
+      <SideAction
+        title="探索"
+        active={exploreActive}
+        testId="chrome-explore"
+        icon={<GlobeAltIcon {...chromeIcon} />}
+        onClick={() => {
+          setNotifyOpen(false)
+          openDefaultWorkbench()
+          onExplore?.()
+        }}
       />
       <SideAction
         title="设置"
