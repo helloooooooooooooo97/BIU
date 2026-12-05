@@ -53,9 +53,10 @@ import {
   retainArchivedSchemaValue,
 } from './fields.ts'
 import { createTag, tagFieldLabelOk, tagLabel, jumpTag, loadTags, persistTags, registerTagFieldKey, subscribeTags } from './tag-catalog.ts'
+import { TAG_DETAIL_TAB_EVENT, emitFsdbEvent } from './fsdb-events.ts'
 import { peekRecord, subscribeCrumbs } from './view-storage.ts'
 
-const TYPE_LABEL: Partial<Record<FieldType, string>> = {
+export const TYPE_LABEL: Partial<Record<FieldType, string>> = {
   string: '文本',
   number: '数字',
   boolean: '是/否',
@@ -74,7 +75,7 @@ const TYPE_LABEL: Partial<Record<FieldType, string>> = {
   'multi-ref': '多引用',
 }
 
-function TypeMenu({ value, onChange }: { value: AtomicFieldType; onChange: (next: AtomicFieldType) => void }) {
+export function TypeMenu({ value, onChange }: { value: AtomicFieldType; onChange: (next: AtomicFieldType) => void }) {
   const [open, setOpen] = useState(false)
   return (
     <div className="fsdb-schema-type">
@@ -382,6 +383,73 @@ function restoreArchivedField(fields: SchemaPackField[], key: string): SchemaPac
     delete next.deleted
     return next
   })
+}
+
+function parseFallbackTagFields(value: unknown): Array<{ key: string; type: FieldType; label: string }> {
+  let listed: unknown = value
+  if (typeof value === 'string') {
+    const text = value.trim()
+    if (!text) return []
+    try {
+      listed = JSON.parse(text)
+    } catch {
+      return []
+    }
+  }
+  if (!Array.isArray(listed)) return []
+  return listed.flatMap((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return []
+    const row = item as Record<string, unknown>
+    if (row.deleted === true) return []
+    const label = String(row.label ?? row.key ?? '').trim()
+    if (!label) return []
+    const type = String(row.type ?? 'string') as FieldType
+    return [{ key: String(row.key ?? label), type, label }]
+  })
+}
+
+export function TagFieldsSummary({ tagId, fallbackValue }: { tagId: string; fallbackValue?: unknown }) {
+  const [catalog, setCatalog] = useState(() => loadTags())
+  useEffect(() => subscribeTags(undefined, () => setCatalog(loadTags())), [])
+  const tag = catalog.find((item) => item.id === tagId)
+  const jumpToFields = (fieldKey?: string) => {
+    emitFsdbEvent(TAG_DETAIL_TAB_EVENT, { tagId, tab: 'fields', ...(fieldKey ? { fieldKey } : {}) })
+  }
+
+  const items = tag
+    ? tag.fields
+        .filter((field) => !field.deleted)
+        .map((field) => ({ key: field.key, type: field.type as FieldType, label: field.label ?? field.key }))
+    : parseFallbackTagFields(fallbackValue)
+
+  if (!items.length) {
+    return (
+      <button
+        type="button"
+        className="fsdb-tag-fields-summary-empty"
+        data-testid="fsdb-tag-fields-summary"
+        onClick={() => jumpToFields()}
+      >
+        暂无属性
+      </button>
+    )
+  }
+
+  return (
+    <div className="fsdb-tag-fields-summary" data-testid="fsdb-tag-fields-summary">
+      <TagChips>
+        {items.map((field) => (
+          <SchemaChip
+            key={field.key}
+            id={field.key}
+            label={field.label}
+            icon={<FieldGlyph kind={field.type} />}
+            onClick={() => jumpToFields(field.key)}
+          />
+        ))}
+      </TagChips>
+    </div>
+  )
 }
 
 export function TagPackEditor({ tagId }: { tagId: string }) {
