@@ -55,6 +55,50 @@ export function extractDirectionalRange(
 }
 
 type Node = { key: string; kind: string; row?: { id: string } }
+
+/**
+ * Lazy O(1)-init node lookup index for 100k-row tables:
+ * avoids eagerly allocating two O(N) Maps on every `nodes` array change when no key/row lookup occurs.
+ */
+export class LazyNodeIndex {
+  private readonly nodes: readonly Node[]
+  private keyMap: Map<string, number> | null = null
+  private rowMap: Map<string, number> | null = null
+
+  constructor(nodes: readonly Node[]) {
+    this.nodes = nodes
+  }
+
+  getByKey(key: string): number | undefined {
+    if (!key) return undefined
+    let map = this.keyMap
+    if (!map) {
+      map = new Map<string, number>()
+      const list = this.nodes
+      for (let i = 0; i < list.length; i += 1) {
+        map.set(list[i]!.key, i)
+      }
+      this.keyMap = map
+    }
+    return map.get(key)
+  }
+
+  getByRowId(id: string): number | undefined {
+    if (!id) return undefined
+    let map = this.rowMap
+    if (!map) {
+      map = new Map<string, number>()
+      const list = this.nodes
+      for (let i = 0; i < list.length; i += 1) {
+        const row = list[i]!.row
+        if (row && !map.has(row.id)) map.set(row.id, i)
+      }
+      this.rowMap = map
+    }
+    return map.get(id)
+  }
+}
+
 export function useTableViewport(options: {
   nodes: Node[]; wrapCells: boolean; resetKey: string; layoutKey: string; measureKey?: string
   tableRef: RefObject<HTMLTableElement | null>; wrapRef: RefObject<HTMLDivElement | null>
@@ -67,12 +111,7 @@ export function useTableViewport(options: {
   const scrollDirRef = useRef<ViewportScrollDirection>('idle')
   const lastStartRef = useRef(0)
   const interactedHistory = useMemo(() => new Set<string>(), [options.resetKey])
-  const keyIndices = useMemo(() => new Map(nodes.map((node, index) => [node.key, index])), [nodes])
-  const rowIndices = useMemo(() => {
-    const first = new Map<string, number>()
-    nodes.forEach((node, index) => { if (node.row && !first.has(node.row.id)) first.set(node.row.id, index) })
-    return first
-  }, [nodes])
+  const nodeIndex = useMemo(() => new LazyNodeIndex(nodes), [nodes])
   // The wrap belongs to the parent. Passive effects run after all DOM refs are attached.
   useEffect(() => {
     const wrap = wrapRef.current, table = tableRef.current
@@ -138,14 +177,20 @@ export function useTableViewport(options: {
       lastStartRef.current = range.startIndex
     }
     const indices = new Set(extractDirectionalRange(range, scrollDirRef.current))
-    const retained = options.retainedRowKey ? keyIndices.get(options.retainedRowKey) : options.retainedRowId ? rowIndices.get(options.retainedRowId) : undefined
+    const retained = options.retainedRowKey
+      ? nodeIndex.getByKey(options.retainedRowKey)
+      : options.retainedRowId
+        ? nodeIndex.getByRowId(options.retainedRowId)
+        : undefined
     if (retained != null) indices.add(retained)
-    const interacted = interactedRow ? keyIndices.get(interactedRow) ?? rowIndices.get(interactedRow) : undefined
+    const interacted = interactedRow ? nodeIndex.getByKey(interactedRow) ?? nodeIndex.getByRowId(interactedRow) : undefined
     if (interacted != null) indices.add(interacted)
     const focused = document.activeElement
     if (focused instanceof Element && tableRef.current?.contains(focused)) {
       const row = focused.closest<HTMLTableRowElement>('tr[data-record-id]')
-      const index = row?.dataset.rowKey ? keyIndices.get(row.dataset.rowKey) : rowIndices.get(row?.dataset.recordId ?? '')
+      const index = row?.dataset.rowKey
+        ? nodeIndex.getByKey(row.dataset.rowKey)
+        : nodeIndex.getByRowId(row?.dataset.recordId ?? '')
       if (index != null) indices.add(index)
     }
     if (options.preserveMountedRows) {
@@ -159,12 +204,12 @@ export function useTableViewport(options: {
         }
       }
       for (const key of interactedHistory) {
-        const index = keyIndices.get(key) ?? rowIndices.get(key)
+        const index = nodeIndex.getByKey(key) ?? nodeIndex.getByRowId(key)
         if (index != null) indices.add(index)
       }
     }
     return [...indices].sort((a, b) => a - b)
-  }, [nodes, options.retainedRowId, options.retainedRowKey, options.preserveMountedRows, interactedRow, rowIndices, keyIndices, tableRef, interactedHistory])
+  }, [nodes, options.retainedRowId, options.retainedRowKey, options.preserveMountedRows, interactedRow, nodeIndex, tableRef, interactedHistory])
   const getScrollElement = useCallback(() => scroller, [scroller])
   const getItemKey = useCallback((index: number) => `${options.resetKey}\0${nodes[index]!.key}`, [nodes, options.resetKey])
   const estimateSize = useCallback(
@@ -210,9 +255,9 @@ export function useTableViewport(options: {
     lastStartRef.current = 0
   }, [options.resetKey])
   const revealRow = useCallback((id: string, rowKey?: string) => {
-    const index = rowKey ? keyIndices.get(rowKey) : rowIndices.get(id)
+    const index = rowKey ? nodeIndex.getByKey(rowKey) : nodeIndex.getByRowId(id)
     if (index != null) current.current.scrollToIndex(index, { align: 'auto', behavior: 'auto' })
-  }, [rowIndices, keyIndices])
+  }, [nodeIndex])
   return {
     virtualizer,
     items: virtualizer.getVirtualItems(),

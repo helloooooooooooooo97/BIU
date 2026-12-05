@@ -1,10 +1,12 @@
-import { lazy, Suspense, type Dispatch, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject, type SetStateAction } from 'react'
+import { lazy, Suspense, useSyncExternalStore, type Dispatch, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject, type SetStateAction } from 'react'
 import { PlusIcon } from '@heroicons/react/16/solid'
 import type { CollectionInfo, CollectionSchema, DbRecord, FieldSpec, FieldType } from '@biu/type-file-system'
 import type { CollectionChrome } from '@biu/type-file-system/ui'
+import { parseRecordIcon } from '@biu/biu-ui/record-icon'
 import { tagTone as schemaTagTone } from '@biu/biu-ui/tag-chip'
 import { TagFieldChips } from './tag-chip-helpers.tsx'
 import { computeColumnSummary, type ColumnSummaryOp, type ColumnSummaryResult } from './column-summary.ts'
+import { registerWorkspaceCache } from './workspace-client-store.ts'
 import {
   activeColumnSandboxItem,
   resolveColumnSandboxItems,
@@ -31,13 +33,21 @@ import {
   type ViewMode,
 } from './fields.ts'
 import { padColBox, type TablePaintBag, type TablePaintNode } from './windowed-table.tsx'
-import type { NativeCellDescribe, NativeCellSpec } from './table-native-pool.ts'
+import {
+  registerNativeTitleHandler,
+  type NativeCellDescribe,
+  type NativeCellSpec,
+  type NativeTitleAction,
+} from './table-native-pool.ts'
 import { EMPTY_HOLD_NODES, type TableHoldSnap } from './browser-list-cache.ts'
-import { RecordTitle } from './browser-row-title.tsx'
+import { isRecordActive, RecordTitle } from './browser-row-title.tsx'
 import { FieldGlyph } from './fsdb-cells.tsx'
 import { TagChip } from '@biu/biu-ui/tag-chip'
-import { TableGlyph, UiGlyph } from './nav-glyphs.tsx'
-import { TAGS_COLLECTION_PATH } from './database-path.ts'
+import { idleTableIconKind, TableGlyph, UiGlyph } from './nav-glyphs.tsx'
+import { AGENTS_COLLECTION_PATH, TAGS_COLLECTION_PATH } from './database-path.ts'
+import { recordPreviewMascot } from './record-mark.tsx'
+import { accessText, accessTone, scopeText, scopeTone } from './share-scope-label.tsx'
+import { normalizeRecordEmoji, recordPreviewEmoji } from './sidebar-preview.ts'
 import { persistCollapsedGroups } from './view-storage.ts'
 import { tableColWidthVar, tablePinColOffsets, type PinnedColOffset, type TableColumnSlice } from './table-window.ts'
 import { tableCellRangeKey, tableNavKeys, type TableCellCursor } from './table-keys.ts'
@@ -139,9 +149,41 @@ export type BrowserTablePaintDeps = {
   flattenRows: (rows: DbRecord[]) => Array<{ row: DbRecord; depth: number; hasKids: boolean; kidCount: number }>
 }
 
-const summaryResultCache = new WeakMap<DbRecord[], Map<string, ColumnSummaryResult | null>>()
+export const SUMMARY_WORKER_ROW_THRESHOLD = 500
 
-function computeCachedColumnSummary(
+let summaryResultCache = new WeakMap<DbRecord[], Map<string, ColumnSummaryResult | null>>()
+let summaryPending = new WeakMap<DbRecord[], Set<string>>()
+let summaryRevision = 0
+const summaryListeners = new Set<() => void>()
+
+registerWorkspaceCache('browser-table-summary-cache', () => {
+  summaryResultCache = new WeakMap()
+  summaryPending = new WeakMap()
+  summaryRevision += 1
+  for (const fn of summaryListeners) fn()
+})
+
+function subscribeSummaryRevision(listener: () => void) {
+  summaryListeners.add(listener)
+  return () => {
+    summaryListeners.delete(listener)
+  }
+}
+
+function getSummaryRevision() {
+  return summaryRevision
+}
+
+function notifySummaryRevision() {
+  summaryRevision += 1
+  for (const fn of summaryListeners) fn()
+}
+
+function loadTableSummaryWorker() {
+  return import('./table-compute-worker-client.ts')
+}
+
+export function computeCachedColumnSummary(
   rows: DbRecord[],
   stamp: string,
   colKey: string,
@@ -156,9 +198,85 @@ function computeCachedColumnSummary(
   }
   const cacheKey = `${stamp}\0${colKey}\0${op}`
   if (byColOp.has(cacheKey)) return byColOp.get(cacheKey) ?? null
+  if (rows.length > SUMMARY_WORKER_ROW_THRESHOLD) {
+    let pendingSet = summaryPending.get(rows)
+    if (!pendingSet) {
+      pendingSet = new Set()
+      summaryPending.set(rows, pendingSet)
+    }
+    if (!pendingSet.has(cacheKey)) {
+      pendingSet.add(cacheKey)
+      const targetCache = byColOp
+      const targetPending = pendingSet
+      void loadTableSummaryWorker()
+        .then((mod) => mod.computeColumnSummariesAsync(rows, [{ key: colKey, field, op }]))
+        .then((res) => {
+          targetPending.delete(cacheKey)
+          targetCache.set(cacheKey, res[colKey] ?? null)
+          notifySummaryRevision()
+        })
+        .catch(() => {
+          targetPending.delete(cacheKey)
+          targetCache.set(cacheKey, computeColumnSummary(rows, colKey, field, op))
+          notifySummaryRevision()
+        })
+    }
+    return null
+  }
   const computed = computeColumnSummary(rows, colKey, field, op)
   byColOp.set(cacheKey, computed)
   return computed
+}
+
+function AsyncSummaryCellButton({
+  rows,
+  stamp,
+  col,
+  op,
+  onOpenColMenu,
+}: {
+  rows: DbRecord[]
+  stamp: string
+  col: BrowserTableColumn
+  op: ColumnSummaryOp
+  onOpenColMenu?: (target: ColumnHeaderMenuTarget) => void
+}) {
+  const rev = useSyncExternalStore(subscribeSummaryRevision, getSummaryRevision, getSummaryRevision)
+  const result = rev >= 0 ? computeCachedColumnSummary(rows, stamp, col.key, col.field, op) : null
+  const pending = op !== 'none' && result === null && rows.length > SUMMARY_WORKER_ROW_THRESHOLD
+  return (
+    <button
+      type="button"
+      className={`fsdb-summary-btn${result ? ' is-set' : ''}`}
+      onClick={(event) => {
+        event.stopPropagation()
+        onOpenColMenu?.({
+          col,
+          rect: event.currentTarget.getBoundingClientRect(),
+          anchorEl: event.currentTarget,
+          mode: 'summary',
+        })
+      }}
+    >
+      {result ? (
+        <>
+          <span className="fsdb-summary-label">{result.label}</span>
+          <span className="fsdb-summary-val">{result.value}</span>
+        </>
+      ) : (
+        <span className="fsdb-summary-hint">{pending ? '计算中…' : '统计'}</span>
+      )}
+    </button>
+  )
+}
+
+function prefetchPathForRow(row: DbRecord): string {
+  const direct = typeof row.path === 'string' ? row.path.trim() : ''
+  if (direct && direct.split('/').filter(Boolean).length >= 2) return direct
+  const table = typeof row.tablePath === 'string' ? row.tablePath.trim() : ''
+  const sourceId = typeof row.sourceId === 'string' ? row.sourceId.trim() : ''
+  if (table && sourceId) return `${table}/${sourceId}`
+  return ''
 }
 
 export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
@@ -592,10 +710,80 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
       : columnsByKey?.get(colKey)
   }
 
-  function resolveNativeCellSpec(row: DbRecord, col: BrowserTableColumn, paintSchema: CollectionSchema | null | undefined): NativeCellSpec {
+  function resolveNativeTitleSpec(
+    node: Extract<TablePaintNode, { kind: 'row' }>,
+    paintSchema: CollectionSchema | null | undefined,
+  ): NativeCellSpec {
+    if (chrome?.Title || chrome?.Icon) return { kind: 'portal' }
+    const row = node.row
+    if (Boolean(recordPreviewMascot(row)) || row.tablePath === AGENTS_COLLECTION_PATH) {
+      return { kind: 'portal' }
+    }
+    if (row.tablePath === TAGS_COLLECTION_PATH) {
+      return { kind: 'portal' }
+    }
+    const rawEmoji = recordPreviewEmoji(row)
+    let emoji: string | undefined
+    if (rawEmoji) {
+      const parsedIcon = parseRecordIcon(rawEmoji)
+      if (parsedIcon.kind === 'emoji') {
+        emoji = parsedIcon.emoji
+      } else if (parsedIcon.kind !== 'empty') {
+        return { kind: 'portal' }
+      }
+    }
+    const label = String(row[paintSchema?.labelField ?? 'title'] ?? '')
+    const typeIcon = typeof row.tableIcon === 'string' && row.tableIcon.trim() ? row.tableIcon : currentTable?.view?.icon
+    const iconKind = idleTableIconKind(typeIcon)
+    const rawScope = typeof row.shareScope === 'string' ? row.shareScope.trim() : ''
+    const rawRole = typeof row.shareRole === 'string' ? row.shareRole.trim() : ''
+    const shareScope = rawScope
+      ? (() => {
+          const text = scopeText(rawScope)
+          const tone = scopeTone(rawScope)
+          const hasExternal = Boolean((row as { hasExternal?: unknown }).hasExternal)
+          const tip = hasExternal ? `分享范围：${text}（已对外公开或邀请外部访客）` : `分享范围：${text}`
+          return { tone, text, tip }
+        })()
+      : undefined
+    const shareRole = rawRole
+      ? (() => {
+          const text = accessText(rawRole)
+          const tone = accessTone(text)
+          return { tone, text, tip: `我的权限：${text}` }
+        })()
+      : undefined
+    const prefetchPath = prefetchPathForRow(row)
+    return {
+      kind: 'title',
+      label,
+      ...(emoji ? { emoji } : {}),
+      iconKind,
+      active: isRecordActive(row),
+      treeOn,
+      depth: node.depth,
+      hasKids: node.hasKids,
+      collapsed: collapsed[row.id] !== false,
+      ...(prefetchPath ? { prefetchPath } : {}),
+      ...(shareScope ? { shareScope } : {}),
+      ...(shareRole ? { shareRole } : {}),
+      openPickAttrs: recordPick(row),
+    }
+  }
+
+  function resolveNativeCellSpec(
+    node: Extract<TablePaintNode, { kind: 'row' }>,
+    col: BrowserTableColumn,
+    paintSchema: CollectionSchema | null | undefined,
+  ): NativeCellSpec {
+    const row = node.row
     const key = col.key
+    if (key === paintSchema?.labelField) {
+      const activeSandbox = resolveActiveColumnSandbox(key)
+      if (activeSandbox) return { kind: 'portal' }
+      return resolveNativeTitleSpec(node, paintSchema)
+    }
     if (
-      key === paintSchema?.labelField ||
       key === 'actions' ||
       key === 'shareScope' ||
       key === 'shareRole' ||
@@ -673,13 +861,38 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
         ? 'is-cell-range'
         : ''
     return {
-      spec: resolveNativeCellSpec(row, col, paintSchema),
+      spec: resolveNativeCellSpec(node, col, paintSchema),
       pinLeft: pin?.left,
       pinEdge: pin?.isEdge,
       cellClass: cellClass || undefined,
       pickAttrs: cellPickOf(row, col.key, col.field),
     }
   }
+
+  function onNativeTitleAction(rowId: string, action: NativeTitleAction, payload?: { emoji?: string }) {
+    const row = items?.find((item) => String(item.id) === rowId)
+    if (!row) return
+    if (action === 'open') {
+      openRow(row)
+      return
+    }
+    if (action === 'split') {
+      openRowSplit(row)
+      return
+    }
+    if (action === 'tree-toggle') {
+      const expanding = collapsed[row.id] !== false
+      captureTableFoldSnapshot()
+      setCollapsed((prev) => ({ ...prev, [row.id]: prev[row.id] === false }))
+      if (expanding) void loadTreeKids(String(row.id))
+      return
+    }
+    if (action === 'emoji') {
+      void writePatch(row, { emoji: normalizeRecordEmoji(payload?.emoji ?? '') })
+    }
+  }
+
+  registerNativeTitleHandler(describeNativeCell, onNativeTitleAction)
 
   function renderPortalCellContent(node: Extract<TablePaintNode, { kind: 'row' }>, colKey: string): ReactNode {
     const col = resolvePaintColumn(colKey)
@@ -830,6 +1043,19 @@ export function createBrowserTablePaint(deps: BrowserTablePaintDeps) {
           return <td key={col.key} data-col-key={col.key} style={pinStyle} className={[pinCls, 'fsdb-summary-td'].filter(Boolean).join(' ')} />
         }
         const op = columnSummaries[col.key] ?? 'none'
+        if (node.rows.length > SUMMARY_WORKER_ROW_THRESHOLD) {
+          return (
+            <td key={col.key} data-col-key={col.key} style={pinStyle} className={[pinCls, 'fsdb-summary-td'].filter(Boolean).join(' ')}>
+              <AsyncSummaryCellButton
+                rows={node.rows}
+                stamp={node.stamp}
+                col={col}
+                op={op}
+                onOpenColMenu={onOpenColMenu}
+              />
+            </td>
+          )
+        }
         const result = computeCachedColumnSummary(node.rows, node.stamp, col.key, col.field, op)
         return (
           <td key={col.key} data-col-key={col.key} style={pinStyle} className={[pinCls, 'fsdb-summary-td'].filter(Boolean).join(' ')}>

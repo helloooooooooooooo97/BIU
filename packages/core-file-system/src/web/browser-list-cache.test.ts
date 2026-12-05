@@ -1,18 +1,26 @@
 import assert from 'node:assert/strict'
 import { beforeEach, describe, it } from 'vitest'
 import {
+  SparseRowWindow,
+  applyDeltaToListCache,
+  arrayVersionToken,
   dropListCacheRecords,
   forgetListCache,
   invalidateListCacheForFsdbChange,
   listCache,
   patchListCacheRecords,
+  peekBlockPage,
   peekListCache,
   publishDeletedRowsToTrash,
   publishListedMutation,
   recordsFingerprint,
+  rememberBlockPage,
   rememberListCache,
+  sameRecordsFast,
   upsertListCacheRecord,
 } from './browser-list-cache.ts'
+import { computeCachedColumnSummary, SUMMARY_WORKER_ROW_THRESHOLD } from './browser-table-paint.tsx'
+import { setTableWorkerFactoryForTest } from './table-compute-worker-client.ts'
 import { clearCrumbCache, peekRecord, rememberRecords } from './crumb-cache.ts'
 import { DATA_COLLECTION_PATH, TRASH_COLLECTION_PATH } from './database-path.ts'
 import {
@@ -202,5 +210,91 @@ describe('browser-list-cache & crumb-cache consistency', () => {
 
     assert.notEqual(recordsFingerprint([base[1]!, base[0]!]), fp0)
     assert.equal(recordsFingerprint([]), '0')
+  })
+
+  it('arrayVersionToken and sameRecordsFast provide O(1) versioning and early-exit equality', () => {
+    const a = [{ id: '1', title: 'A', updatedAt: 10 }]
+    const b = [{ id: '1', title: 'A', updatedAt: 10 }]
+    const c = [{ id: '1', title: 'B', updatedAt: 11 }]
+    assert.equal(arrayVersionToken(a), arrayVersionToken(a))
+    assert.notEqual(arrayVersionToken(a), arrayVersionToken(b))
+    assert.equal(sameRecordsFast(a, a), true)
+    assert.equal(sameRecordsFast(a, b), true)
+    assert.equal(sameRecordsFast(a, c), false)
+    assert.equal(sameRecordsFast(a, []), false)
+  })
+
+  it('SparseRowWindow manages bounded 100k-row blocks with adjacent prefetch and delta patching', () => {
+    const win = new SparseRowWindow({ blockSize: 100, maxBlocks: 8 })
+    win.setTotal(100_000)
+
+    // Visible rows 200..220 need block 2 plus adjacent prefetch blocks 1 and 3
+    assert.deepEqual(win.missingBlocksForRange(200, 220, 1), [1, 2, 3])
+    win.setBlock(
+      2,
+      Array.from({ length: 100 }, (_, i) => ({ id: `r-${200 + i}`, title: `Row ${200 + i}` })),
+    )
+    assert.equal(win.getRow(205)?.id, 'r-205')
+    assert.equal(win.getRow(50), undefined)
+    assert.deepEqual(win.missingBlocksForRange(200, 220, 1), [1, 3])
+
+    // Apply delta in place inside loaded block
+    assert.equal(
+      win.applyDelta({ op: 'update', collection: '/pages', recordId: 'r-205', patch: { title: 'Updated 205' } }),
+      true,
+    )
+    assert.equal(win.getRow(205)?.title, 'Updated 205')
+
+    // Bounded block page cache also patches on delta
+    rememberBlockPage('/pages', 'id-1', 1, 100, {
+      items: [{ id: 'p-100', title: 'Old' }],
+      total: 500,
+    })
+    assert.equal(peekBlockPage('id-1', 1, 100)?.items[0]?.title, 'Old')
+    applyDeltaToListCache({ op: 'update', collection: '/pages', recordId: 'p-100', patch: { title: 'New' } })
+    assert.equal(peekBlockPage('id-1', 1, 100)?.items[0]?.title, 'New')
+  })
+
+  it('computeCachedColumnSummary offloads >500-row aggregations to table-compute worker without blocking main thread', async () => {
+    let workerDispatches = 0
+    setTableWorkerFactoryForTest(() => {
+      const mock = {
+        onmessage: null as ((event: MessageEvent) => void) | null,
+        onerror: null as ((event: ErrorEvent) => void) | null,
+        terminate() {},
+        postMessage(raw: unknown) {
+          const req = raw as { id: number; op: string }
+          workerDispatches += 1
+          queueMicrotask(() => {
+            mock.onmessage?.({
+              data: {
+                id: req.id,
+                ok: true,
+                op: 'columnSummaries',
+                result: { points: { op: 'sum', label: '求和', value: '12345' } },
+              },
+            } as MessageEvent)
+          })
+        },
+      }
+      return mock
+    })
+    try {
+      const bigRows = Array.from({ length: SUMMARY_WORKER_ROW_THRESHOLD + 50 }, (_, i) => ({
+        id: `r-${i}`,
+        points: i + 1,
+      }))
+      // First synchronous call returns null immediately and schedules worker
+      const initial = computeCachedColumnSummary(bigRows, 'v1', 'points', { type: 'number' }, 'sum')
+      assert.equal(initial, null)
+      // Wait for dynamic import + worker microtask
+      await new Promise((r) => setTimeout(r, 30))
+      assert.equal(workerDispatches, 1)
+      // Second call returns cached worker result synchronously
+      const resolved = computeCachedColumnSummary(bigRows, 'v1', 'points', { type: 'number' }, 'sum')
+      assert.equal(resolved?.value, '12345')
+    } finally {
+      setTableWorkerFactoryForTest(null)
+    }
   })
 })

@@ -2,7 +2,9 @@ import {
   cloneElement,
   createContext,
   isValidElement,
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -43,17 +45,23 @@ import {
   type TableColumnSlice,
 } from './table-window.ts'
 import {
+  getNativeTitleHandler,
   NativeRowPool,
   type NativeCellDescribe,
   type NativePoolFrame,
   type NativePoolRowInput,
+  type NativeTitleAction,
+  type NativeTitleActionHandler,
   type PortalCellMount,
 } from './table-native-pool.ts'
+import { cancelRecordPrefetch, prefetchRecordNow, scheduleRecordPrefetch } from './record-prefetch.ts'
 import { subscribeTags, tagCatalogRevision } from './tag-catalog.ts'
+
+const LazyNativeEmojiBoard = lazy(() =>
+  import('@biu/biu-ui/emoji-board').then((m) => ({ default: m.RecordEmojiBoard })),
+)
 import {
-  isElementInInactivePane,
   isElementInResizingSplit,
-  observePaneActive,
   subscribeSplitResizeEnd,
 } from './inspector-pane-cost.ts'
 
@@ -81,6 +89,8 @@ export type TablePaintBag = {
   recordPickAttrs?: (row: DbRecord) => Record<string, string>
   /** 原生可写布尔单元格点击切换回调。 */
   onNativeBoolToggle?: (rowId: string, colKey: string) => void
+  /** 原生标题单元格委托动作回调（open / split / tree-toggle / emoji）。 */
+  onNativeTitleAction?: NativeTitleActionHandler
   /** 调试/压测钩子：暴露当前 NativeRowPool 实例以读取复用统计。 */
   onPoolReady?: (pool: NativeRowPool | null) => void
   /** 需要按整行 stamp 失效的复合列（如 actions、tag:*、自定义 chrome.cells） */
@@ -162,17 +172,6 @@ export function measureTableCheckSlots(table: HTMLTableElement): CheckSlot[] | n
   return next
 }
 
-function sameCheckSlots(a: CheckSlot[] | null, b: CheckSlot[] | null) {
-  if (a === b) return true
-  if (!a || !b || a.length !== b.length) return false
-  for (let i = 0; i < a.length; i += 1) {
-    const x = a[i]!
-    const y = b[i]!
-    if (x.kind !== y.kind || x.id !== y.id || x.top !== y.top || x.h !== y.h) return false
-  }
-  return true
-}
-
 export const TableCheckRail = memo(function TableCheckRail({
   tableRef,
   stackRef,
@@ -181,7 +180,7 @@ export const TableCheckRail = memo(function TableCheckRail({
   items,
   nodes,
   margin,
-  isScrolling = false,
+  isScrolling: _isScrolling = false,
   forceLive,
   paintCheckHover,
   renderHead,
@@ -204,7 +203,6 @@ export const TableCheckRail = memo(function TableCheckRail({
 }) {
   const [live, setLive] = useState(false)
   const [headHeight, setHeadHeight] = useState(37)
-  const [domSlots, setDomSlots] = useState<CheckSlot[] | null>(null)
   // Subscribe to pick store locally so checkbox toggles never force WindowedTable to re-render.
   const checkVersion = useSyncExternalStore(
     checkStore ? checkStore.subscribe : NOOP_SUBSCRIBE,
@@ -221,82 +219,37 @@ export const TableCheckRail = memo(function TableCheckRail({
     return () => stage.removeEventListener('mouseenter', arm)
   }, [live, stageRef])
 
-  const syncDomSlots = useCallback(() => {
-    const table = tableRef.current
-    if (!table || !active) {
-      setDomSlots((prev) => (prev ? null : prev))
-      return
-    }
-    if (isElementInInactivePane(table)) return
-    const head = table.tHead?.offsetHeight ?? 0
-    if (head > 0) setHeadHeight((prev) => (prev === head ? prev : head))
-    const measured = measureTableCheckSlots(table)
-    if (!measured) return
-    setDomSlots((prev) => (sameCheckSlots(prev, measured) ? prev : measured))
-  }, [active, tableRef])
-
-  // Sync directly from actual tr.offsetTop / tr.offsetHeight after commit so grouped headers,
-  // pagers, borders, and wrapped rows never drift from the left checkbox rail (zero getBoundingClientRect).
-  // 滚动期间跳过每帧同步 DOM 测量，直接走 virtualSlots，避免强制回流 + 同帧二次渲染导致快滑闪烁；停滚后立即校准。
-  useLayoutEffect(() => {
-    if (isScrolling) return
-    syncDomSlots()
-  }, [isScrolling, syncDomSlots, items, nodes, margin])
-
-  // Observe table size changes once without rebinding on scroll.
+  // Track thead height passively via ResizeObserver (zero synchronous offsetHeight/offsetTop reads on scroll).
   useEffect(() => {
     if (!active) return
-    const table = tableRef.current
-    if (!table) return
-    let raf = 0
-    let deferredByResize = false
-    const schedule = () => {
-      if (isElementInInactivePane(table)) return
-      if (isElementInResizingSplit(table)) {
-        deferredByResize = true
-        return
-      }
-      if (raf) return
-      raf = requestAnimationFrame(() => {
-        raf = 0
-        if (isElementInResizingSplit(table)) {
-          deferredByResize = true
-          return
-        }
-        syncDomSlots()
-      })
-    }
-    const ro = new ResizeObserver(schedule)
-    ro.observe(table)
-    const stopPaneActive = observePaneActive(table, schedule)
-    const stopResizeEnd = subscribeSplitResizeEnd(() => {
-      if (!deferredByResize) return
-      deferredByResize = false
-      schedule()
+    const thead = tableRef.current?.tHead
+    if (!thead || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (!entry) return
+      const box = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect?.height ?? 0
+      const next = Math.round(box)
+      if (next > 0) setHeadHeight((prev) => (prev === next ? prev : next))
     })
+    ro.observe(thead)
     return () => {
-      cancelAnimationFrame(raf)
       ro.disconnect()
-      stopPaneActive()
-      stopResizeEnd()
     }
-  }, [active, syncDomSlots, tableRef])
+  }, [active, tableRef])
 
-  // Fallback coordinates from TanStack virtual items when DOM layout height is unavailable (e.g. JSDOM).
-  const virtualSlots = useMemo<CheckSlot[]>(() => {
+  // Derive checkbox rail positions directly from TanStack virtualizer row metrics (zero forced layout reflow).
+  const checkSlots = useMemo<CheckSlot[]>(() => {
     if (!active) return []
     const slots: CheckSlot[] = [{ kind: 'head', top: 0, h: headHeight }]
     for (const item of items) {
       const node = nodes[item.index]
       if (!node || node.kind !== 'row') continue
-      const top = headHeight + (item.start - margin)
-      const h = item.size
+      const top = headHeight + Math.max(0, Math.round(item.start - margin))
+      const h = Math.max(1, Math.round(item.size))
       slots.push({ kind: 'row', id: String(node.row.id), top, h })
     }
     return slots
   }, [active, headHeight, items, margin, nodes])
-
-  const checkSlots = active ? (isScrolling ? virtualSlots : (domSlots ?? virtualSlots)) : []
 
   useLayoutEffect(() => {
     paintCheckHover(hoverRef.current, true)
@@ -480,6 +433,11 @@ function nativeSpecStamp(describe: NativeCellDescribe): string {
   const spec = describe.spec
   if (spec.kind === 'text') return `t\0${spec.text}`
   if (spec.kind === 'bool') return `b\0${spec.on ? 1 : 0}${spec.writable ? 1 : 0}`
+  if (spec.kind === 'title') {
+    const scopePart = spec.shareScope ? `${spec.shareScope.tone}\0${spec.shareScope.tip}` : ''
+    const rolePart = spec.shareRole ? `${spec.shareRole.tone}\0${spec.shareRole.tip}` : ''
+    return `T\0${spec.label}\0${spec.emoji ?? ''}\0${spec.iconKind}\0${spec.active ? 1 : 0}\0${spec.treeOn ? 1 : 0}\0${spec.depth}\0${spec.hasKids ? 1 : 0}\0${spec.collapsed ? 1 : 0}\0${spec.prefetchPath ?? ''}\0${scopePart}\0${rolePart}`
+  }
   if (spec.kind === 'tags') {
     if (!spec.items.length) return 'g\0'
     let out = 'g'
@@ -523,6 +481,12 @@ const NativeTableBody = memo(function NativeTableBody({
   const paintedWindow = useRef('')
   const prevPortalsRef = useRef<PortalCellMount[]>([])
   const [portals, setPortals] = useState<PortalCellMount[]>([])
+  const [emojiPicker, setEmojiPicker] = useState<{
+    rowId: string
+    anchor: HTMLElement
+    value: string
+    resourcePath?: string
+  } | null>(null)
 
   const layout = columnLayout(colKeys)
   const { rowNodesByKey, structuralItems, enterDelay, windowKey } = prepareNativeTableWindow(
@@ -663,8 +627,63 @@ const NativeTableBody = memo(function NativeTableBody({
         ref={poolBodyRef}
         className="fsdb-grid-body"
         style={{ height: `${totalPx}px`, '--fsdb-pad-row': `${padRow}px` } as CSSProperties}
+        onPointerDown={(event) => {
+          const target = event.target as Element | null
+          if (!target) return
+          if (target.closest('button.tasks-tree-toggle, button.fsdb-table-emoji-btn')) {
+            event.stopPropagation()
+            return
+          }
+          const host = target.closest<HTMLElement>('.fsdb-title-host[data-prefetch-path]')
+          const prefetchPath = host?.dataset.prefetchPath
+          if (prefetchPath) prefetchRecordNow(prefetchPath)
+        }}
+        onMouseOver={(event) => {
+          const target = event.target as Element | null
+          const host = target?.closest<HTMLElement>('.fsdb-title-host[data-prefetch-path]')
+          const prefetchPath = host?.dataset.prefetchPath
+          if (!prefetchPath) return
+          const related = event.relatedTarget as Node | null
+          if (related && host.contains(related)) return
+          scheduleRecordPrefetch(prefetchPath)
+        }}
+        onMouseOut={(event) => {
+          const target = event.target as Element | null
+          const host = target?.closest<HTMLElement>('.fsdb-title-host[data-prefetch-path]')
+          const prefetchPath = host?.dataset.prefetchPath
+          if (!prefetchPath) return
+          const related = event.relatedTarget as Node | null
+          if (related && host.contains(related)) return
+          cancelRecordPrefetch(prefetchPath)
+        }}
         onClick={(event) => {
-          const btn = (event.target as Element | null)?.closest('button.fsdb-boolbtn[data-native-bool="1"]')
+          const target = event.target as Element | null
+          if (!target) return
+          const titleActBtn = target.closest<HTMLElement>('[data-native-title-action]')
+          if (titleActBtn) {
+            const tr = titleActBtn.closest<HTMLTableRowElement>('tr[data-record-id]')
+            const rowId = tr?.dataset.recordId
+            const action = titleActBtn.dataset.nativeTitleAction as NativeTitleAction | undefined
+            if (!rowId || !action) return
+            event.stopPropagation()
+            if (action === 'emoji') {
+              const glyph = titleActBtn.querySelector<HTMLElement>('.fsdb-record-emoji')
+              const host = titleActBtn.closest<HTMLElement>('.fsdb-title-host')
+              const currentVal = glyph?.textContent ?? ''
+              const resourcePath = host?.dataset.prefetchPath || undefined
+              setEmojiPicker((prev) =>
+                prev && prev.rowId === rowId
+                  ? null
+                  : { rowId, anchor: titleActBtn, value: currentVal, resourcePath },
+              )
+              return
+            }
+            const handler =
+              paintRef.current.onNativeTitleAction ?? getNativeTitleHandler(paintRef.current.describeNativeCell)
+            handler?.(rowId, action, { anchor: titleActBtn })
+            return
+          }
+          const btn = target.closest('button.fsdb-boolbtn[data-native-bool="1"]')
           if (!btn) return
           const td = btn.closest<HTMLTableCellElement>('td[data-col-key]')
           const tr = btn.closest<HTMLTableRowElement>('tr[data-record-id]')
@@ -700,6 +719,28 @@ const NativeTableBody = memo(function NativeTableBody({
             })
           : null}
       </tbody>
+      {emojiPicker ? (
+        <Suspense fallback={null}>
+          <LazyNativeEmojiBoard
+            anchor={emojiPicker.anchor}
+            value={emojiPicker.value}
+            resourcePath={emojiPicker.resourcePath}
+            onPick={(next) => {
+              const handler =
+                paintRef.current.onNativeTitleAction ?? getNativeTitleHandler(paintRef.current.describeNativeCell)
+              handler?.(emojiPicker.rowId, 'emoji', { emoji: next })
+              setEmojiPicker(null)
+            }}
+            onClear={() => {
+              const handler =
+                paintRef.current.onNativeTitleAction ?? getNativeTitleHandler(paintRef.current.describeNativeCell)
+              handler?.(emojiPicker.rowId, 'emoji', { emoji: '' })
+              setEmojiPicker(null)
+            }}
+            onClose={() => setEmojiPicker(null)}
+          />
+        </Suspense>
+      ) : null}
     </>
   )
 })

@@ -92,7 +92,7 @@ test('canApplyDeltaInPlace allows 0-HTTP patch when mutated fields do not affect
     false,
   )
 
-  // Delete without extra pages is applied in place; with extra pages falls back to top up
+  // Delete is always applied in place (both full lists and paginated tables) without forcing full HTTP reload
   assert.equal(
     canApplyDeltaInPlace(
       { op: 'delete', collection: '/tasks', recordId: 'r1' },
@@ -105,7 +105,125 @@ test('canApplyDeltaInPlace allows 0-HTTP patch when mutated fields do not affect
       { op: 'delete', collection: '/tasks', recordId: 'r1' },
       { dataPath: '/tasks', records: ROWS, total: 50 },
     ),
+    true,
+  )
+})
+
+test('canApplyDeltaInPlace and patchRecordsWithDelta reposition updatedAt-sorted updates locally via binary insert', () => {
+  const datedRows: DbRecord[] = [
+    { id: 'p3', title: 'Newest', updatedAt: 3000 },
+    { id: 'p2', title: 'Middle', updatedAt: 2000 },
+    { id: 'p1', title: 'Oldest', updatedAt: 1000 },
+  ]
+  const updateDelta: FsdbRecordDelta = {
+    op: 'update',
+    collection: '/pages',
+    recordId: 'p1',
+    patch: { title: 'Edited Oldest', updatedAt: 4000 },
+  }
+
+  // Page 0 paginated table: bumping updatedAt moves row to index 0, safely within loaded window!
+  assert.equal(
+    canApplyDeltaInPlace(updateDelta, {
+      dataPath: '/pages',
+      sortField: 'updatedAt',
+      sortDir: 'desc',
+      sorts: [{ field: 'updatedAt', dir: 'desc' }],
+      records: datedRows,
+      total: 500,
+      offset: 0,
+    }),
+    true,
+  )
+
+  const patched = patchRecordsWithDelta(datedRows, updateDelta, {
+    sortField: 'updatedAt',
+    sorts: [{ field: 'updatedAt', dir: 'desc' }],
+  })
+  assert.equal(patched.changed, true)
+  assert.deepEqual(
+    patched.next.map((r) => r.id),
+    ['p1', 'p3', 'p2'],
+  )
+  assert.equal(patched.next[0]?.title, 'Edited Oldest')
+
+  // Middle page (offset > 0): moving above first row crosses out of window -> falls back to server reload
+  assert.equal(
+    canApplyDeltaInPlace(updateDelta, {
+      dataPath: '/pages',
+      sortField: 'updatedAt',
+      sorts: [{ field: 'updatedAt', dir: 'desc' }],
+      records: datedRows,
+      total: 500,
+      offset: 20,
+    }),
     false,
+  )
+
+  // Middle page (offset > 0): update staying within [first, last] bounds applies in place!
+  assert.equal(
+    canApplyDeltaInPlace(
+      { op: 'update', collection: '/pages', recordId: 'p1', patch: { updatedAt: 2500 } },
+      {
+        dataPath: '/pages',
+        sortField: 'updatedAt',
+        sorts: [{ field: 'updatedAt', dir: 'desc' }],
+        records: datedRows,
+        total: 500,
+        offset: 20,
+      },
+    ),
+    true,
+  )
+})
+
+test('canApplyDeltaInPlace and patchRecordsWithDelta support in-place create matching active view filter', () => {
+  const sortedRows: DbRecord[] = [
+    { id: 't3', title: 'Three', status: 'todo', updatedAt: 300 },
+    { id: 't1', title: 'One', status: 'todo', updatedAt: 100 },
+  ]
+  const createMatching = {
+    op: 'create' as const,
+    collection: '/tasks',
+    recordId: 't2',
+    record: { id: 't2', title: 'Two', status: 'todo', updatedAt: 200 },
+  }
+  const createNonMatching = {
+    op: 'create' as const,
+    collection: '/tasks',
+    recordId: 't4',
+    record: { id: 't4', title: 'Four', status: 'done', updatedAt: 400 },
+  }
+
+  assert.equal(
+    canApplyDeltaInPlace(createMatching, {
+      dataPath: '/tasks',
+      filter: { status: 'todo' },
+      sorts: [{ field: 'updatedAt', dir: 'desc' }],
+      records: sortedRows,
+      total: 2,
+    }),
+    true,
+  )
+  assert.equal(
+    canApplyDeltaInPlace(createNonMatching, {
+      dataPath: '/tasks',
+      filter: { status: 'todo' },
+      sorts: [{ field: 'updatedAt', dir: 'desc' }],
+      records: sortedRows,
+      total: 2,
+    }),
+    false,
+  )
+
+  const inserted = patchRecordsWithDelta(sortedRows, createMatching, {
+    sorts: [{ field: 'updatedAt', dir: 'desc' }],
+  })
+  assert.equal(inserted.changed, true)
+  assert.equal(inserted.added, true)
+  assert.deepEqual(
+    inserted.next.map((r) => r.id),
+    ['t3', 't2', 't1'],
   )
 })
 

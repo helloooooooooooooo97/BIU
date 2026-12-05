@@ -7,8 +7,11 @@ import { afterEach, test } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { Context, Service } from 'cordis'
 import * as slots from '@biu/web-slots'
+import { DATABASE_CHANNEL, FSDB_CHANGE_EVENT } from '@biu/type-file-system'
 import { HIDDEN_CONTENT_VIEW_ID } from '@biu/type-file-system/record-views'
 import { DEFAULT_CHROME_PATH } from '@biu/type-file-system/ui'
+import { clearListCache, peekListCache, rememberListCache } from './browser-list-cache.ts'
+import { invalidateListReads, listCollection } from './db-client.ts'
 import { RecordDetailBar } from '../../../core-editor/src/web/record-detail-bar.tsx'
 import { EDITOR_CONTENT_VIEWS } from '../../../core-editor/src/web/editor-content-views.ts'
 import { parseSharePath } from '../share-snapshot.ts'
@@ -257,4 +260,84 @@ test('detail PropertyRow folds tag packs cleanly and SchemaFieldEditor shows arc
   assert.match(css, /\.fsdb-proprow\.is-tag-fold \.fsdb-prop-val\.is-schema>\.fsdb-pop-host[\s\S]*?align-content:center/)
   assert.match(css, /\.fsdb-schema-prop\.is-orphan \.fsdb-schema-prop-k\{/)
   assert.match(css, /\.fsdb-schema-prop-restore\{/)
+})
+
+test('FSDB plugin subscribes to ws/reconnect for clean catch-up and scopes database WS invalidations per collection', async () => {
+  const handlers = new Map<string, Set<(payload: unknown) => void>>()
+  class MockSnapshot extends Service {
+    constructor(ctx: Context) {
+      super(ctx, 'snapshot')
+    }
+    get() {
+      return { collections: [] }
+    }
+    subscribe() {
+      return () => undefined
+    }
+    onMessage(type: string, handler: (payload: unknown) => void) {
+      let set = handlers.get(type)
+      if (!set) {
+        set = new Set()
+        handlers.set(type, set)
+      }
+      set.add(handler)
+      return () => set?.delete(handler)
+    }
+  }
+
+  const origFetch = globalThis.fetch
+  const fetchCounts = new Map<string, number>()
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'http://localhost')
+    const path = url.searchParams.get('path') ?? ''
+    fetchCounts.set(path, (fetchCounts.get(path) ?? 0) + 1)
+    return new Response(JSON.stringify({ items: [{ id: 'x1' }], total: 1 }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }) as typeof fetch
+
+  const ctx = new Context()
+  await ctx.plugin(slots)
+  new MockAppModules(ctx)
+  new MockSnapshot(ctx)
+  const fsdbScope = ctx.plugin(fsdbUi)
+  await fsdbScope
+
+  const changeEvents: unknown[] = []
+  const onFsdbChange = (ev: Event) => changeEvents.push((ev as CustomEvent).detail)
+  window.addEventListener(FSDB_CHANGE_EVENT, onFsdbChange)
+
+  try {
+    invalidateListReads()
+    clearListCache()
+    await listCollection({ path: '/pages', limit: 20 })
+    await listCollection({ path: '/plugins', limit: 20 })
+    assert.equal(fetchCounts.get('/pages'), 1)
+    assert.equal(fetchCounts.get('/plugins'), 1)
+
+    // Database WS event on /pages must NOT wipe /plugins list read cache
+    for (const fn of handlers.get(DATABASE_CHANNEL) ?? []) {
+      fn({ ts: Date.now(), scope: 'records', path: '/pages' })
+    }
+    await listCollection({ path: '/plugins', limit: 20 })
+    await listCollection({ path: '/pages', limit: 20 })
+    assert.equal(fetchCounts.get('/plugins'), 1)
+    assert.equal(fetchCounts.get('/pages'), 2)
+
+    // ws/reconnect must invalidate stale caches and emit fsdb:change so views refresh cleanly
+    rememberListCache('/plugins', { items: [{ id: 'p1' }], total: 1, stat: null }, 'all')
+    changeEvents.length = 0
+    for (const fn of handlers.get('ws/reconnect') ?? []) {
+      fn({})
+    }
+    assert.equal(peekListCache('/plugins', 'all'), undefined)
+    assert.equal(changeEvents.length, 1)
+  } finally {
+    window.removeEventListener(FSDB_CHANGE_EVENT, onFsdbChange)
+    await fsdbScope.dispose()
+    invalidateListReads()
+    clearListCache()
+    globalThis.fetch = origFetch
+  }
 })

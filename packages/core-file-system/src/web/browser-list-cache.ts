@@ -189,6 +189,64 @@ export function recordsFingerprint(rows: Array<DbRecord & { path?: string }>) {
   return `${len}:${(state.h1 >>> 0).toString(36)}:${(state.h2 >>> 0).toString(36)}`
 }
 
+const arrayVersionMap = new WeakMap<readonly unknown[], number>()
+let nextArrayVersion = 1
+
+/** O(1) monotonic version token per immutable array instance (avoids O(N) join/hash on 100k rows). */
+export function arrayVersionToken(arr: readonly unknown[]): number {
+  let ver = arrayVersionMap.get(arr)
+  if (ver === undefined) {
+    ver = nextArrayVersion++
+    arrayVersionMap.set(arr, ver)
+  }
+  return ver
+}
+
+function sameValueShallow(a: unknown, b: unknown, depth: number): boolean {
+  if (Object.is(a, b)) return true
+  if (depth >= 4 || !a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i += 1) {
+      if (!sameValueShallow(a[i], b[i], depth + 1)) return false
+    }
+    return true
+  }
+  const ao = a as Record<string, unknown>
+  const bo = b as Record<string, unknown>
+  const aKeys = Object.keys(ao)
+  const bKeys = Object.keys(bo)
+  if (aKeys.length !== bKeys.length) return false
+  for (let i = 0; i < aKeys.length; i += 1) {
+    const k = aKeys[i]!
+    if (!Object.prototype.hasOwnProperty.call(bo, k)) return false
+    if (!sameValueShallow(ao[k], bo[k], depth + 1)) return false
+  }
+  return true
+}
+
+/**
+ * Early-exit record array equality:
+ * returns in O(1) on reference match, length mismatch, or first differing row/field
+ * instead of hashing every field of every row across 100k rows.
+ */
+export function sameRecordsFast(
+  a: readonly (DbRecord & { path?: string })[],
+  b: readonly (DbRecord & { path?: string })[],
+): boolean {
+  if (a === b) return true
+  const len = a.length
+  if (len !== b.length) return false
+  for (let i = 0; i < len; i += 1) {
+    const ra = a[i]!
+    const rb = b[i]!
+    if (ra === rb) continue
+    if (ra.id !== rb.id || ra.updatedAt !== rb.updatedAt) return false
+    if (!sameValueShallow(ra, rb, 0)) return false
+  }
+  return true
+}
+
 export function schemaFingerprint(schema?: CollectionSchema) {
   if (!schema) return ''
   const fields = schema.fields ?? {}
@@ -205,6 +263,9 @@ export function schemaFingerprint(schema?: CollectionSchema) {
 }
 
 export const LIST_CACHE_MAX = 32
+export const SPARSE_BLOCK_CACHE_MAX = 96
+export const SPARSE_BLOCK_TTL_MS = 30_000
+
 export type ListCacheSnap = {
   items: Array<DbRecord & { path?: string }>
   total: number
@@ -213,10 +274,170 @@ export type ListCacheSnap = {
   groupBy?: string
   listLimit?: number
 }
+
+export type BlockPageEntry = {
+  collection: string
+  identityKey: string
+  blockIndex: number
+  blockSize: number
+  items: Array<DbRecord & { path?: string }>
+  total: number
+  schema?: CollectionSchema
+  expiresAt: number
+}
+
 export const listCache = new BoundedMap<string, ListCacheSnap>(LIST_CACHE_MAX)
+const blockPageCache = new BoundedMap<string, BlockPageEntry>(SPARSE_BLOCK_CACHE_MAX)
+
 registerWorkspaceCache('browser-list-cache', () => {
   listCache.clear()
+  blockPageCache.clear()
 })
+
+export function blockPageCacheKey(identityKey: string, blockIndex: number, blockSize: number) {
+  return `${identityKey}\x1f${blockSize}\x1f${blockIndex}`
+}
+
+export function rememberBlockPage(
+  collection: string,
+  identityKey: string,
+  blockIndex: number,
+  blockSize: number,
+  entry: { items: Array<DbRecord & { path?: string }>; total: number; schema?: CollectionSchema },
+) {
+  if (!identityKey || blockIndex < 0 || blockSize <= 0) return
+  const key = blockPageCacheKey(identityKey, blockIndex, blockSize)
+  blockPageCache.set(key, {
+    collection,
+    identityKey,
+    blockIndex,
+    blockSize,
+    items: entry.items,
+    total: entry.total,
+    schema: entry.schema,
+    expiresAt: Date.now() + SPARSE_BLOCK_TTL_MS,
+  })
+}
+
+export function peekBlockPage(identityKey: string, blockIndex: number, blockSize: number): BlockPageEntry | undefined {
+  if (!identityKey || blockIndex < 0 || blockSize <= 0) return undefined
+  const key = blockPageCacheKey(identityKey, blockIndex, blockSize)
+  const hit = blockPageCache.get(key)
+  if (!hit) return undefined
+  if (Date.now() > hit.expiresAt) {
+    blockPageCache.delete(key)
+    return undefined
+  }
+  return hit
+}
+
+export function forgetBlockPages(collectionPath?: string) {
+  if (!collectionPath) {
+    blockPageCache.clear()
+    return
+  }
+  for (const [key, entry] of [...blockPageCache.entries()]) {
+    if (entry.collection === collectionPath || entry.collection === DATA_COLLECTION_PATH) {
+      blockPageCache.delete(key)
+    }
+  }
+}
+
+/**
+ * Sparse block-paged virtual row window for smooth 100k-row scrolling with bounded O(1) memory:
+ * holds a bounded LRU set of page blocks and computes which blocks (including adjacent prefetch blocks)
+ * are missing for any visible row range `[startIndex, endIndex]`.
+ */
+export class SparseRowWindow {
+  readonly blockSize: number
+  readonly maxBlocks: number
+  private totalCount = 0
+  private blocks: BoundedMap<number, Array<DbRecord & { path?: string }>>
+
+  constructor(opts: { blockSize?: number; maxBlocks?: number } = {}) {
+    this.blockSize = Math.max(1, opts.blockSize ?? 100)
+    this.maxBlocks = Math.max(4, opts.maxBlocks ?? 32)
+    this.blocks = new BoundedMap<number, Array<DbRecord & { path?: string }>>(this.maxBlocks)
+  }
+
+  get total(): number {
+    return this.totalCount
+  }
+
+  get loadedBlockCount(): number {
+    return this.blocks.size
+  }
+
+  setTotal(total: number) {
+    this.totalCount = Math.max(0, total)
+  }
+
+  setBlock(blockIndex: number, rows: Array<DbRecord & { path?: string }>, total?: number) {
+    if (blockIndex < 0) return
+    if (total != null) this.totalCount = Math.max(0, total)
+    this.blocks.set(blockIndex, rows)
+  }
+
+  hasBlock(blockIndex: number): boolean {
+    return this.blocks.has(blockIndex)
+  }
+
+  getRow(virtualIndex: number): (DbRecord & { path?: string }) | undefined {
+    if (virtualIndex < 0 || virtualIndex >= this.totalCount) return undefined
+    const blockIndex = Math.floor(virtualIndex / this.blockSize)
+    const block = this.blocks.get(blockIndex)
+    if (!block) return undefined
+    return block[virtualIndex - blockIndex * this.blockSize]
+  }
+
+  /**
+   * Returns missing block indices needed to cover `[startIndex, endIndex]` plus `prefetchBlocks`
+   * adjacent blocks ahead/behind for 0ms seamless scroll transitions.
+   */
+  missingBlocksForRange(startIndex: number, endIndex: number, prefetchBlocks = 1): number[] {
+    if (this.totalCount <= 0) return []
+    const maxBlock = Math.max(0, Math.ceil(this.totalCount / this.blockSize) - 1)
+    const first = Math.max(0, Math.floor(Math.max(0, startIndex) / this.blockSize) - prefetchBlocks)
+    const last = Math.min(maxBlock, Math.floor(Math.max(0, endIndex) / this.blockSize) + prefetchBlocks)
+    const missing: number[] = []
+    for (let b = first; b <= last; b += 1) {
+      if (!this.blocks.has(b)) missing.push(b)
+    }
+    return missing
+  }
+
+  applyDelta(delta: FsdbRecordDelta): boolean {
+    let changed = false
+    for (const [blockIndex, rows] of [...this.blocks.entries()]) {
+      if (delta.op === 'update') {
+        let blockChanged = false
+        const next = rows.map((row) => {
+          if (String(row.id) !== delta.recordId) return row
+          if (!patchChangesRow(row, delta.patch)) return row
+          blockChanged = true
+          return { ...row, ...delta.patch }
+        })
+        if (blockChanged) {
+          this.blocks.set(blockIndex, next)
+          changed = true
+        }
+      } else if (delta.op === 'delete') {
+        const next = rows.filter((row) => String(row.id) !== delta.recordId)
+        if (next.length !== rows.length) {
+          this.blocks.set(blockIndex, next)
+          this.totalCount = Math.max(0, this.totalCount - (rows.length - next.length))
+          changed = true
+        }
+      }
+    }
+    return changed
+  }
+
+  clear() {
+    this.blocks.clear()
+    this.totalCount = 0
+  }
+}
 
 export function listCacheKey(path: string, viewId?: string | null) {
   return `${path}\0${viewId ?? ''}`
@@ -293,12 +514,14 @@ export async function hydrateListCacheFromIdb(
 
 export function forgetListCache(path: string) {
   forgetExactPathCache(path)
+  forgetBlockPages(path)
   idbDeletePrefix('list', `${path}\0`)
   forgetDerivedOverviewCache(path)
 }
 
 export function clearListCache() {
   listCache.clear()
+  blockPageCache.clear()
   idbDeletePrefix('list', '/')
 }
 
@@ -406,6 +629,33 @@ export function applyDeltaToListCache(delta: FsdbRecordDelta): boolean {
       }
     }
   }
+  // Also patch cached sparse block pages in place so prefetched pages stay fresh
+  for (const [key, entry] of [...blockPageCache.entries()]) {
+    if (entry.collection !== delta.collection) continue
+    if (delta.op === 'update') {
+      let blockChanged = false
+      const nextItems = entry.items.map((row) => {
+        if (String(row.id) !== delta.recordId) return row
+        if (!patchChangesRow(row, delta.patch)) return row
+        blockChanged = true
+        return { ...row, ...delta.patch }
+      })
+      if (blockChanged) {
+        blockPageCache.set(key, { ...entry, items: nextItems })
+        touched = true
+      }
+    } else if (delta.op === 'delete') {
+      const nextItems = entry.items.filter((row) => String(row.id) !== delta.recordId)
+      if (nextItems.length !== entry.items.length) {
+        blockPageCache.set(key, {
+          ...entry,
+          items: nextItems,
+          total: Math.max(0, entry.total - (entry.items.length - nextItems.length)),
+        })
+        touched = true
+      }
+    }
+  }
   forgetDerivedOverviewCache(delta.collection)
   return touched
 }
@@ -415,17 +665,20 @@ export function invalidateListCacheForFsdbChange(change: { scope?: string; path?
   if (!change) return
   if (change.scope === 'tags') {
     listCache.clear()
+    blockPageCache.clear()
     return
   }
   if (change.scope !== 'records') return
   const raw = String(change.path ?? '').trim()
   if (!raw) {
     listCache.clear()
+    blockPageCache.clear()
     return
   }
   const firstSegment = raw.split('/').filter(Boolean)[0]
   if (!firstSegment) {
     listCache.clear()
+    blockPageCache.clear()
     return
   }
   forgetListCache(`/${firstSegment}`)
@@ -564,8 +817,13 @@ export function remapTreeKidsRecords(
   let changed = false
   const next: Record<string, DbRecord[]> = {}
   for (const [parentId, kids] of entries) {
-    const mapped = kids.map((item) => map(item))
-    if (recordsFingerprint(kids) !== recordsFingerprint(mapped)) {
+    let kidsChanged = false
+    const mapped = kids.map((item) => {
+      const nextItem = map(item)
+      if (nextItem !== item) kidsChanged = true
+      return nextItem
+    })
+    if (kidsChanged && !sameRecordsFast(kids, mapped)) {
       changed = true
       next[parentId] = mapped
     } else {
@@ -615,6 +873,7 @@ export function patchListCacheRecords(path: string, map: (row: DbRecord) => DbRe
         : snap.groupBuckets,
     })
   }
+  forgetBlockPages(path)
   forgetDerivedOverviewCache(path)
 }
 
@@ -646,6 +905,7 @@ export function dropListCacheRecords(path: string, ids: string[]) {
       groupBuckets,
     })
   }
+  forgetBlockPages(path)
   forgetDerivedOverviewCache(path)
 }
 
@@ -664,6 +924,7 @@ export function upsertListCacheRecord(path: string, row: DbRecord, groupBy?: str
   const targetKey = listCacheKey(path, viewId)
   // 新建记录无法准确预测兄弟视图的筛选与排序，直接失效兄弟视图与 /data 总览，避免切过去读到旧快照。
   forgetExactPathCache(path, targetKey)
+  forgetBlockPages(path)
   forgetDerivedOverviewCache(path)
   const snap = peekListCache(path, viewId)
   // 目标视图尚未缓存时，不再伪造 total=1 的冷缓存快照（避免例如回收站首帧只显示 1 条、遮蔽历史数据）。
