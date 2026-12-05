@@ -8,7 +8,7 @@ import {
   workspaceFromSqlite,
 } from '@biu/host-plugin-loader/data-dir'
 import type { BlobStorePort } from '@biu/host-plugin-loader/ports'
-import { runInSqliteTx } from './db-mutation-engine.ts'
+import { runInSqliteTx } from './sqlite-tx.ts'
 type DatabaseSync = import('node:sqlite').DatabaseSync
 
 export type GcCasAssetsOpts = Parameters<typeof gcCasAssets>[0] & {

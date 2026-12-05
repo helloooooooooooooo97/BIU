@@ -9,16 +9,17 @@ import {
 } from './mention-markup.ts'
 
 test('mention markup keeps id and drops label on strip', () => {
-  const raw = '见 [@ id="page/p053" label="未命名页面"] 和 [@ id="task/t1" label="甲"]。'
+  const raw = '见 [@ id="page/p053" label="未命名页面"] 和 [@ id="tag/t1" label="甲"]。'
   assert.deepEqual(
     listMentionRefs(raw).map((item) => item.id),
-    ['page/p053', 'task/t1'],
+    ['page/p053', 'tag/t1'],
   )
-  assert.equal(stripMentionLabels(raw), '见 [@ id="page/p053"] 和 [@ id="task/t1"]。')
+  assert.equal(stripMentionLabels(raw), '见 [@ id="page/p053"] 和 [@ id="tag/t1"]。')
   assert.equal(
-    projectMentionLabels(stripMentionLabels(raw), { 'page/p053': '现在的标题', 'task/t1': '任务甲' }),
-    '见 [@ id="page/p053" label="现在的标题"] 和 [@ id="task/t1" label="任务甲"]。',
+    projectMentionLabels(stripMentionLabels(raw), { 'page/p053': '现在的标题', 'tag/t1': '标签甲' }),
+    '见 [@ id="page/p053" label="现在的标题"] 和 [@ id="tag/t1" label="标签甲"]。',
   )
+  assert.deepEqual(listMentionRefs('已移除 [@ id="task/t1" label="旧任务"]'), [])
 })
 
 test('takeMentionMarkup reads id at the start of a string', () => {

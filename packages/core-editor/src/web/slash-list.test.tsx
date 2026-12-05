@@ -19,7 +19,8 @@ test('scrollMenuChild only moves the menu scrollTop', () => {
 
 test('slash list keeps overflow-y auto', () => {
   const style = document.createElement('style')
-  style.textContent = PAGE_EDITOR_STYLE
+  // jsdom's CSSOM parser does not understand CSS `@layer` wrappers; unwrap outer `@layer components { ... }` for computed-style checks.
+  style.textContent = PAGE_EDITOR_STYLE.replace(/^\s*@layer\s+[\w-]+\s*\{([\s\S]*)\}\s*$/, '$1')
   document.head.appendChild(style)
   const ref = createRef<{ onKeyDown: (props: { event: KeyboardEvent }) => boolean }>()
   const { container } = render(<SlashList ref={ref} items={SLASH_ITEMS} command={() => undefined} />)
