@@ -230,6 +230,7 @@ export type ListDecorateNeed = {
   tag: boolean
   people: boolean
   meta: boolean
+  banner: boolean
   shareScope: boolean
   shareRole: boolean
 }
@@ -242,6 +243,7 @@ export function listDecorateNeed(wanted: string[] | null | undefined): ListDecor
     tag: shareScope || set.has('tag') || wanted.some((key) => key.startsWith('tag::')),
     people: set.has('createdBy') || set.has('updatedBy'),
     meta: set.has('emoji'),
+    banner: set.has('banner'),
     shareScope,
     shareRole: set.has('shareRole'),
   }

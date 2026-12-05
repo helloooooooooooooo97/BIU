@@ -375,3 +375,108 @@ test('clicking + 新建页面 opens the newly created page record rather than fa
     window.removeEventListener('biu:inspector-reveal', onReveal)
   }
 })
+
+test('recent visited cards render image and html banners when records have banners', async () => {
+  const seenUrls: string[] = []
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input)
+    seenUrls.push(url)
+    if (url.includes('path=%2Fpages')) {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: 'p-img',
+              title: '带封面图的页面',
+              updatedAt: 3000,
+              banner: {
+                kind: 'image',
+                url: '/api/db/file/banner-photo.png',
+                positionY: 28,
+                fallbackBg: 'rgb(18, 52, 86)',
+              },
+            },
+            {
+              id: 'p-plain',
+              title: '无封面页面',
+              updatedAt: 2500,
+            },
+          ],
+          schema: { actions: [] },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if (url.includes('path=%2Fviews')) {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: 'v-html',
+              title: '带自定义背景的视图',
+              tablePath: '/pages',
+              viewId: 'custom-v',
+              updatedAt: 2000,
+              banner: { kind: 'html', html: '<div style="background:#336699"></div>' },
+            },
+          ],
+          schema: { actions: [] },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if (url.includes('path=%2Fagents')) {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: 's-banner',
+              banner: { kind: 'image', url: 'https://example.com/agent-cover.jpg', positionY: 60 },
+            },
+          ],
+          schema: { actions: [] },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    return new Response(JSON.stringify({ items: [], schema: { actions: [] } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  })
+
+  const view = render(
+    <WorkbenchHome
+      leafId="leaf-1"
+      homeOffers={SAMPLE_OFFERS}
+      homeCatalogItems={SAMPLE_CATALOG_ITEMS}
+      sessions={[{ id: 's-banner', title: '带封面代理', updatedAt: 1500 }]}
+      onPickOffer={() => {}}
+    />,
+  )
+
+  await waitFor(() => {
+    const pageCard = view.getByTestId('workbench-home-recent-page-p-img')
+    const img = pageCard.querySelector('img.workbench-home-recent-cover-img') as HTMLImageElement | null
+    expect(img).toBeTruthy()
+    expect(img?.getAttribute('src')).toBe('/api/db/file/banner-photo.png')
+    expect(img?.style.objectPosition).toBe('50% 28%')
+
+    const plainCard = view.getByTestId('workbench-home-recent-page-p-plain')
+    expect(plainCard.querySelector('img.workbench-home-recent-cover-img')).toBeNull()
+    expect(plainCard.querySelector('iframe.workbench-home-recent-cover-frame')).toBeNull()
+
+    const viewCard = view.getByTestId('workbench-home-recent-view-v-html')
+    const iframe = viewCard.querySelector('iframe.workbench-home-recent-cover-frame')
+    expect(iframe).toBeTruthy()
+
+    const sessionCard = view.getByTestId('workbench-home-recent-session-s-banner')
+    const sessionImg = sessionCard.querySelector('img.workbench-home-recent-cover-img') as HTMLImageElement | null
+    expect(sessionImg?.getAttribute('src')).toBe('https://example.com/agent-cover.jpg')
+    expect(sessionImg?.style.objectPosition).toBe('50% 60%')
+  })
+
+  expect(seenUrls.some((u) => u.includes('path=%2Fpages') && u.includes('banner'))).toBe(true)
+  expect(seenUrls.some((u) => u.includes('path=%2Fviews') && u.includes('banner'))).toBe(true)
+  expect(seenUrls.some((u) => u.includes('path=%2Fagents') && u.includes('banner'))).toBe(true)
+})

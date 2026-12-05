@@ -59,10 +59,15 @@ const HOME_RAIL_ITEMS: Array<{
   { id: 'catalog', label: '目录', title: '完整数据目录表格', Icon: TableCellsIcon },
 ]
 
+type RecentCardBanner =
+  | { kind: 'image'; url: string; positionY: number; fallbackBg?: string }
+  | { kind: 'html' | 'htmlframe'; html: string }
+
 type RecentPageRow = {
   id: string
   title: string
   emoji?: string
+  banner?: RecentCardBanner
   updatedAt: number
   record: Record<string, unknown>
 }
@@ -72,6 +77,7 @@ type RecentViewRow = {
   title: string
   tablePath: string
   viewId: string
+  banner?: RecentCardBanner
   updatedAt: number
   record: Record<string, unknown>
 }
@@ -92,6 +98,7 @@ type RecentVisitedCard =
       id: string
       title: string
       emoji?: string
+      banner?: RecentCardBanner
       updatedAt: number
       record: Record<string, unknown>
     }
@@ -102,6 +109,7 @@ type RecentVisitedCard =
       title: string
       tablePath: string
       viewId: string
+      banner?: RecentCardBanner
       updatedAt: number
       record: Record<string, unknown>
     }
@@ -111,6 +119,7 @@ type RecentVisitedCard =
       id: string
       title: string
       mascot?: { shape: string; color: string; eye?: number }
+      banner?: RecentCardBanner
       updatedAt: number
     }
 
@@ -157,13 +166,120 @@ function rowTitle(row: Record<string, unknown>, fallback = '未命名') {
   return raw || fallback
 }
 
+function isSafeBannerImageUrl(raw: string): boolean {
+  const url = raw.trim()
+  if (!url) return false
+  if (url.startsWith('/api/')) return true
+  if (url.startsWith('data:image/')) return true
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:'
+  } catch {
+    return false
+  }
+}
+
+function clampBannerPositionY(value: unknown, fallback = 50): number {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(0, Math.min(100, Math.round(n * 10) / 10))
+}
+
+function parseRecentBanner(raw: unknown): RecentCardBanner | null {
+  if (raw == null || raw === false || raw === '') return null
+  if (typeof raw === 'string') {
+    const text = raw.trim()
+    if (!text) return null
+    if (isSafeBannerImageUrl(text) && !text.startsWith('<')) {
+      return { kind: 'image', url: text, positionY: 50 }
+    }
+    return { kind: 'html', html: text }
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) return null
+  const rec = raw as Record<string, unknown>
+  if (rec.kind === 'image' || (typeof rec.url === 'string' && !rec.html && !rec.source)) {
+    const url = typeof rec.url === 'string' ? rec.url.trim() : ''
+    if (!isSafeBannerImageUrl(url)) return null
+    const fallbackBg = typeof rec.fallbackBg === 'string' && rec.fallbackBg.trim() ? rec.fallbackBg.trim() : undefined
+    return {
+      kind: 'image',
+      url,
+      positionY: clampBannerPositionY(rec.positionY, 50),
+      ...(fallbackBg ? { fallbackBg } : {}),
+    }
+  }
+  const html = typeof rec.html === 'string' ? rec.html : typeof rec.source === 'string' ? rec.source : ''
+  if (!html.trim()) return null
+  return { kind: rec.kind === 'htmlframe' ? 'htmlframe' : 'html', html }
+}
+
+function recentBannerSrcDoc(html: string): string {
+  const trimmed = html.trim()
+  if (/^\s*<(!doctype|html[\s>])/i.test(trimmed)) return trimmed
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;height:100%;max-height:100%;overflow:hidden;background:transparent}*{box-sizing:border-box}</style></head><body>${html}</body></html>`
+}
+
+function RecentCardCover({
+  kind,
+  banner,
+}: {
+  kind: 'page' | 'view' | 'session'
+  banner?: RecentCardBanner
+}) {
+  const [imgBroken, setImgBroken] = useState(false)
+  const imageUrl = banner?.kind === 'image' ? banner.url : ''
+  useEffect(() => {
+    setImgBroken(false)
+  }, [imageUrl])
+
+  if (!banner) {
+    return <div className={`workbench-home-recent-cover is-${kind}`} aria-hidden />
+  }
+  if (banner.kind === 'image') {
+    return (
+      <div
+        className={`workbench-home-recent-cover is-${kind} has-banner`}
+        style={banner.fallbackBg ? { background: banner.fallbackBg } : undefined}
+        aria-hidden
+      >
+        {!imgBroken ? (
+          <img
+            className="workbench-home-recent-cover-img"
+            src={banner.url}
+            alt=""
+            draggable={false}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            style={{ objectPosition: `50% ${banner.positionY}%` }}
+            onError={() => setImgBroken(true)}
+          />
+        ) : null}
+      </div>
+    )
+  }
+  return (
+    <div className={`workbench-home-recent-cover is-${kind} has-banner`} aria-hidden>
+      <iframe
+        className="workbench-home-recent-cover-frame"
+        title=""
+        srcDoc={recentBannerSrcDoc(banner.html)}
+        sandbox={banner.kind === 'htmlframe' ? 'allow-scripts' : ''}
+        tabIndex={-1}
+        aria-hidden="true"
+      />
+    </div>
+  )
+}
+
 function parsePageRow(row: Record<string, unknown>): RecentPageRow | null {
   const id = String(row.id ?? '').trim()
   if (!id) return null
+  const banner = parseRecentBanner(row.banner) ?? undefined
   return {
     id,
     title: rowTitle(row, '未命名页面'),
     emoji: normalizeRecordIconValue(row.emoji) || undefined,
+    ...(banner ? { banner } : {}),
     updatedAt: recordUpdatedAt(row),
     record: row,
   }
@@ -174,11 +290,13 @@ function parseViewRow(row: Record<string, unknown>): RecentViewRow | null {
   const tablePath = String(row.tablePath ?? '').trim()
   const viewId = String(row.viewId ?? '').trim()
   if (!id || !tablePath || !viewId) return null
+  const banner = parseRecentBanner(row.banner) ?? undefined
   return {
     id,
     title: rowTitle(row, '未命名视图'),
     tablePath,
     viewId,
+    ...(banner ? { banner } : {}),
     updatedAt: recordUpdatedAt(row),
     record: row,
   }
@@ -258,6 +376,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
   const [recentPages, setRecentPages] = useState<RecentPageRow[]>([])
   const [recentViews, setRecentViews] = useState<RecentViewRow[]>([])
   const [recentNotices, setRecentNotices] = useState<RecentNoticeRow[]>([])
+  const [agentBanners, setAgentBanners] = useState<Record<string, RecentCardBanner>>({})
   const [reloadTick, setReloadTick] = useState(0)
 
   const inputRef = useRef<HTMLInputElement>(null)
@@ -282,17 +401,48 @@ export const WorkbenchHome = memo(function WorkbenchHome({
     const ac = new AbortController()
     const fetchHomeFeed = async () => {
       try {
-        const [pagesRes, viewsRes, noticesRes] = await Promise.all([
+        const [pagesRes, viewsRes, noticesRes, agentsRes] = await Promise.all([
           callApiResult(FSDB_CONTRACTS.list, {
-            query: { path: '/pages', limit: 8, offset: 0, q: '', sort: 'updatedAt', dir: 'desc', filter: '{}' },
+            query: {
+              path: '/pages',
+              limit: 8,
+              offset: 0,
+              q: '',
+              sort: 'updatedAt',
+              dir: 'desc',
+              filter: '{}',
+              columns: 'id,title,emoji,banner,updatedAt,createdAt',
+            },
             signal: ac.signal,
           }),
           callApiResult(FSDB_CONTRACTS.list, {
-            query: { path: '/views', limit: 6, offset: 0, q: '', sort: 'updatedAt', dir: 'desc', filter: '{}' },
+            query: {
+              path: '/views',
+              limit: 6,
+              offset: 0,
+              q: '',
+              sort: 'updatedAt',
+              dir: 'desc',
+              filter: '{}',
+              columns: 'id,title,tablePath,viewId,banner,updatedAt,createdAt',
+            },
             signal: ac.signal,
           }),
           callApiResult(FSDB_CONTRACTS.list, {
             query: { path: '/notices', limit: 5, offset: 0, q: '', sort: 'updatedAt', dir: 'desc', filter: '{}' },
+            signal: ac.signal,
+          }),
+          callApiResult(FSDB_CONTRACTS.list, {
+            query: {
+              path: '/agents',
+              limit: 12,
+              offset: 0,
+              q: '',
+              sort: 'updatedAt',
+              dir: 'desc',
+              filter: '{}',
+              columns: 'id,banner',
+            },
             signal: ac.signal,
           }),
         ])
@@ -319,6 +469,18 @@ export const WorkbenchHome = memo(function WorkbenchHome({
             ? ((noticesRes.data as { items: Array<Record<string, unknown>> }).items)
             : []
           setRecentNotices(rows.map(parseNoticeRow).filter((row): row is RecentNoticeRow => Boolean(row)))
+        }
+        if (agentsRes.ok) {
+          const rows = Array.isArray((agentsRes.data as { items?: unknown }).items)
+            ? ((agentsRes.data as { items: Array<Record<string, unknown>> }).items)
+            : []
+          const nextBanners: Record<string, RecentCardBanner> = {}
+          for (const row of rows) {
+            const id = String(row.id ?? '').trim()
+            const parsed = id ? parseRecentBanner(row.banner) : null
+            if (id && parsed) nextBanners[id] = parsed
+          }
+          setAgentBanners(nextBanners)
         }
       } catch {
         // Silent fallback when offline or in isolated unit tests
@@ -352,6 +514,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
         id: page.id,
         title: page.title,
         emoji: page.emoji,
+        banner: page.banner,
         updatedAt: page.updatedAt,
         record: page.record,
       })),
@@ -362,6 +525,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
         title: view.title,
         tablePath: view.tablePath,
         viewId: view.viewId,
+        banner: view.banner,
         updatedAt: view.updatedAt,
         record: view.record,
       })),
@@ -371,13 +535,14 @@ export const WorkbenchHome = memo(function WorkbenchHome({
         id: session.id,
         title: session.title || session.id,
         mascot: session.mascot,
+        banner: agentBanners[session.id],
         updatedAt: session.updatedAt ?? 0,
       })),
     ]
     return cards
       .sort((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
       .slice(0, 10)
-  }, [recentPages, recentViews, sessions])
+  }, [agentBanners, recentPages, recentViews, sessions])
 
   const { needle, grouped: remoteGroups, flat: remoteFlat, busy } = useGlobalSearch({
     sessions,
@@ -940,7 +1105,7 @@ export const WorkbenchHome = memo(function WorkbenchHome({
                           data-testid={`workbench-home-recent-${card.kind}-${card.id}`}
                           onClick={() => handleOpenRecentCard(card)}
                         >
-                          <div className={`workbench-home-recent-cover is-${card.kind}`} aria-hidden />
+                          <RecentCardCover kind={card.kind} banner={card.banner} />
                           <div className="workbench-home-recent-body">
                             <span className="workbench-home-recent-icon" aria-hidden>
                               {card.kind === 'page' ? (
