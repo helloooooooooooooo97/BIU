@@ -647,3 +647,29 @@ test('account control routes recover from stale x-biu-workspace-id while tenant 
     await fiber.dispose()
   }
 })
+
+test('CORS preflight allows X-Biu-Client-Id and X-Lan-Member for cross-origin cloud writes', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'biu-http-cors-client-id-'))
+  await writeFile(join(dir, 'index.html'), '<html></html>')
+  const ctx = new Context()
+  const ready = new Promise<number>((resolve) => ctx.on('http/ready', ({ port }) => resolve(port)))
+  const fiber = await ctx.plugin(http, { port: 0, host: '127.0.0.1', publicDir: dir })
+  const port = await ready
+  try {
+    const preflight = await fetch(`http://127.0.0.1:${port}/api/db/create`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'http://127.0.0.1:3151',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'authorization, content-type, x-biu-client-id, x-biu-workspace-id',
+      },
+    })
+    assert.equal(preflight.status, 204)
+    const allowHeaders = (preflight.headers.get('access-control-allow-headers') ?? '').toLowerCase()
+    assert.ok(allowHeaders.includes('x-biu-client-id'), `expected x-biu-client-id in ${allowHeaders}`)
+    assert.ok(allowHeaders.includes('x-lan-member'), `expected x-lan-member in ${allowHeaders}`)
+    assert.ok(allowHeaders.includes('x-biu-workspace-id'), `expected x-biu-workspace-id in ${allowHeaders}`)
+  } finally {
+    await fiber.dispose()
+  }
+})

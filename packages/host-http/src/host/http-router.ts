@@ -161,7 +161,7 @@ export function buildCorsHeaders(origin: string | undefined): Record<string, str
     ...(cors.varyOrigin ? { Vary: 'Origin' } : {}),
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers':
-      'Content-Type, Content-Encoding, Authorization, X-Biu-Workspace-Id, X-Biu-Resource-Path, X-Request-Id, X-Share-Password, If-Match, If-None-Match, Range, mcp-session-id, mcp-protocol-version, Last-Event-ID',
+      'Content-Type, Content-Encoding, Authorization, X-Biu-Workspace-Id, X-Biu-Resource-Path, X-Biu-Client-Id, X-Request-Id, X-Share-Password, X-Lan-Member, If-Match, If-None-Match, Range, mcp-session-id, mcp-protocol-version, Last-Event-ID',
     'Access-Control-Expose-Headers':
       'ETag, Content-Disposition, Last-Modified, Accept-Ranges, Content-Range, X-Request-Id, X-Trace-Id, mcp-session-id, mcp-protocol-version',
     'Access-Control-Max-Age': '86400',
