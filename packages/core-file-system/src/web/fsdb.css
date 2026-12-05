@@ -834,8 +834,11 @@ body.fsdb-row-dragging,body.fsdb-row-dragging *{cursor:grabbing!important;user-s
 .fsdb-banner-err{font-size:12px;color:var(--biu-color-danger,#dc2626)}
 .fsdb-tag-collect{display:flex;flex-direction:column;flex:none;min-width:0;width:100%;min-height:320px;gap:0;margin-top:6px}
 .fsdb-tag-collect>.fsdb-page,.fsdb-tag-board-panel.is-browser>.fsdb-page,.fsdb-tag-fields-browser>.fsdb-page{flex:1;min-width:0;min-height:320px;background:transparent}
-.fsdb-tag-board-tabs-wrap,.fsdb-tag-ft-notice-wrap,.fsdb-tag-ft-editor-wrap{box-sizing:border-box;width:100%;max-width:var(--biu-chat-max-width);margin-inline:auto;padding-left:max(var(--biu-pad-page),var(--fsdb-side-min));padding-right:max(var(--biu-pad-page),var(--fsdb-side-min))}
-.fsdb-page.is-full-width .fsdb-tag-board-tabs-wrap,.fsdb-page.is-full-width .fsdb-tag-ft-notice-wrap,.fsdb-page.is-full-width .fsdb-tag-ft-editor-wrap{max-width:none}
+.fsdb-tag-collect .fsdb-page.is-sheet .fsdb-main{position:relative;padding-top:10px}
+.fsdb-tag-collect .fsdb-page.is-sheet .fsdb-main > [data-fsdb-stick-mark]{position:absolute!important;top:0;left:0;margin:0!important}
+.fsdb-tag-collect .fsdb-page.is-sheet .fsdb-main > .tasks-toolbar{height:var(--biu-size-control-md);min-height:var(--biu-size-control-md);padding-top:0}
+.fsdb-tag-board-tabs-wrap,.fsdb-tag-ft-notice-wrap{box-sizing:border-box;width:100%;max-width:var(--biu-chat-max-width);margin-inline:auto;padding-left:max(var(--biu-pad-page),var(--fsdb-side-min));padding-right:max(var(--biu-pad-page),var(--fsdb-side-min))}
+.fsdb-page.is-full-width .fsdb-tag-board-tabs-wrap,.fsdb-page.is-full-width .fsdb-tag-ft-notice-wrap{max-width:none}
 .fsdb-tag-board-tabs{display:flex;align-items:center;gap:18px;height:36px;border-bottom:var(--biu-stroke-width) solid var(--biu-color-border)}
 .fsdb-tag-board-tab{position:relative;display:inline-flex;align-items:center;gap:6px;height:100%;margin:0;border:0;padding:0 2px;background:transparent;color:var(--biu-color-text-muted);font:inherit;font-size:var(--biu-font-size-3);font-weight:var(--biu-font-weight-semibold);cursor:pointer;transition:color 120ms ease}
 .fsdb-tag-board-tab svg{color:var(--biu-color-icon)}
@@ -866,8 +869,8 @@ body.fsdb-row-dragging,body.fsdb-row-dragging *{cursor:grabbing!important;user-s
 .fsdb-tag-ft-icon-btn{display:inline-grid;place-items:center;flex:none;width:22px;height:22px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--biu-color-icon);cursor:pointer}
 .fsdb-tag-ft-icon-btn:hover:not(:disabled){background:var(--biu-color-bg-hover);color:var(--biu-color-icon-active)}
 .fsdb-tag-ft-icon-btn.is-danger:hover:not(:disabled){color:var(--biu-color-danger)}
-.fsdb-tag-ft-editor-wrap{padding-top:10px;padding-bottom:16px}
-.fsdb-tag-ft-editor-card{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:var(--biu-stroke-width) solid var(--biu-color-border);border-radius:var(--biu-radius-sm,8px);background:color-mix(in srgb,var(--biu-color-bg-hover) 45%,transparent)}
+.fsdb-tag-ft-editor-pop{display:flex;flex-direction:column;gap:8px;width:min(460px,calc(100vw - 32px));box-sizing:border-box;padding:10px 12px;border:var(--biu-stroke-width) solid var(--biu-color-border-popover);border-radius:var(--biu-radius-popover);background:var(--biu-color-bg-popover);color:var(--biu-color-text);box-shadow:var(--biu-shadow-popover)}
+.fsdb-tag-ft-editor-pop .fsdb-col-view-cm{max-height:260px}
 .fsdb-tag-ft-editor-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .fsdb-tag-ft-editor-badge{display:inline-flex;align-items:center;gap:5px;font-size:var(--biu-font-size-2);font-weight:var(--biu-font-weight-semibold);color:var(--biu-color-text-muted)}
 .fsdb-tag-ft-editor-name{width:180px;height:26px;box-sizing:border-box;border:var(--biu-stroke-width) solid var(--biu-color-border);border-radius:6px;padding:0 8px;background:var(--biu-color-bg);color:var(--biu-color-text);font:inherit;font-size:var(--biu-font-size-2);outline:none}

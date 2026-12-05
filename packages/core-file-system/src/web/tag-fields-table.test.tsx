@@ -185,22 +185,15 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
       assert.equal(table.querySelector('tr[data-record-id="legacy"]'), null)
     })
 
-    // 1. Create a new field via CollectionBrowser's native 新建 button
-    fireEvent.click(view.getByRole('button', { name: '新建记录' }))
-    await waitFor(() => {
-      const live = (loadTags().find((t) => t.id === 'tag-1')?.fields ?? []).filter((f) => !f.deleted)
-      assert.equal(live.length, 3)
-      assert.ok(live.some((f) => f.label === '新属性'))
-    })
-
-    // 2. Add, rename, and delete a field sandbox view via the custom views cell
+    // 1. Add, rename, and delete a field sandbox view via the floating popover editor
     fireEvent.click(view.getByLabelText('为 优先级 添加视图'))
     await waitFor(() => {
       const updated = loadTags().find((t) => t.id === 'tag-1')?.fields.find((f) => f.key === 'prio')
       assert.equal(updated?.views?.length, 1)
     })
-    const editorPanel = await view.findByTestId('fsdb-tag-field-view-editor-prio')
-    assert.ok(editorPanel)
+    const editorPop = await view.findByTestId('fsdb-tag-field-view-editor-prio')
+    assert.equal(editorPop.getAttribute('role'), 'dialog')
+    assert.ok(editorPop.classList.contains('fsdb-tag-ft-editor-pop'))
     const viewNameInput = view.getByLabelText('视图名称') as HTMLInputElement
     fireEvent.change(viewNameInput, { target: { value: '徽章视图' } })
     fireEvent.blur(viewNameInput)
@@ -212,6 +205,14 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
     await waitFor(() => {
       const updated = loadTags().find((t) => t.id === 'tag-1')?.fields.find((f) => f.key === 'prio')
       assert.equal(updated?.views, undefined)
+    })
+
+    // 2. Create a new field via CollectionBrowser's native 新建 button
+    fireEvent.click(view.getByRole('button', { name: '新建记录' }))
+    await waitFor(() => {
+      const live = (loadTags().find((t) => t.id === 'tag-1')?.fields ?? []).filter((f) => !f.deleted)
+      assert.equal(live.length, 3)
+      assert.ok(live.some((f) => f.label === '新属性'))
     })
 
     // 3. Archive a field via CollectionBrowser's native 归档 row action
@@ -230,6 +231,9 @@ describe('TagFieldsTable (CollectionBrowser reuse), TagFieldsSummary, and TagCol
   it('TagCollectBoard labels tabs 属性 and 引用, switches cleanly, and keeps equal toolbar spacing in CSS', async () => {
     const css = readFileSync(resolve(process.cwd(), 'packages/core-file-system/src/web/fsdb.css'), 'utf8')
     assert.match(css, /\.fsdb-tag-collect\{[^}]*gap:0/)
+    assert.match(css, /\.fsdb-tag-collect \.fsdb-page\.is-sheet \.fsdb-main\{[^}]*padding-top:10px/)
+    assert.match(css, /\.fsdb-tag-collect \.fsdb-page\.is-sheet \.fsdb-main > \[data-fsdb-stick-mark\]\{[^}]*position:absolute!important/)
+    assert.match(css, /\.fsdb-tag-collect \.fsdb-page\.is-sheet \.fsdb-main > \.tasks-toolbar\{[^}]*padding-top:0/)
 
     await seedCatalog([
       {
